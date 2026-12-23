@@ -2,7 +2,7 @@
 
 import heapq
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -55,8 +55,10 @@ from .series_catalog_links import (
     FOREIGN_LINK_ERROR,
     FilmCatalogMatch,
     LinkPruneReport,
+    SeriesLinkEvidence,
     catalog_by_films,
     foreign_reason,
+    link_evidence,
     prune_links,
 )
 from .series_work_numbers import LibrarySpellings, load_library_spellings, rename_work, unique_by_key
@@ -359,6 +361,23 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             report = await prune_links(session, dry_run=dry_run)
             await session.commit()
             return report
+
+    async def list_series_link_evidence(self, catalog_ids: Collection[int] | None = None) -> list[SeriesLinkEvidence]:
+        """(fork) 已有关联与影片快照给出的 DMM 系列 ID, 供 ``handlers/series_link_check.py`` 核对 (只读)."""
+        async with self._session() as session:
+            return await link_evidence(session, catalog_ids)
+
+    async def set_series_link_doubt(self, series_id: int, error: str | None) -> None:
+        """(fork) 保留关联, 只记 (或清掉) 它与影片不符的原因."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            link = await session.get(SeriesCatalogLink, series_id)
+            if link is None or link.catalog_id is None:
+                return
+            link.error = error
+            link.checked_at = _utcnow()
+            session.add(link)
+            await session.commit()
 
     async def mark_series_unresolved(self, series_id: int, error: str) -> None:
         async with self._write_session() as session:
@@ -846,13 +865,16 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             return len(await self._alert_rows(session))
 
     async def list_unresolved_series(self) -> list[UnresolvedSeries]:
-        """没能确定 DMM 系列 ID 的本地系列; 名下已经没有影片的不列 (刷新也不再解析它, 见 ``list_series_without_catalog``)."""
+        """没能确定 DMM 系列 ID 的本地系列, 与 (fork) 关联和影片的 DMM 系列 ID 不符而暂时保留的;
+        名下已经没有影片的不列 (刷新也不再解析它, 见 ``list_series_without_catalog``)."""
         async with self._session() as session:
             has_films = exists(select(col(Metadata.id)).where(col(Metadata.series) == col(Series.name)))
             stmt = (
                 select(Series, SeriesCatalogLink)
                 .join(SeriesCatalogLink, col(SeriesCatalogLink.series_id) == col(Series.id))
-                .where(col(SeriesCatalogLink.catalog_id).is_(None), has_films)
+                .where(
+                    col(SeriesCatalogLink.catalog_id).is_(None) | col(SeriesCatalogLink.error).is_not(None), has_films
+                )
                 .order_by(col(Series.name))
             )
             return [

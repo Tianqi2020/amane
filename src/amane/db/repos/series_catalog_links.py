@@ -3,14 +3,16 @@
 from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Any, Final
 
+from sqlalchemy import bindparam, func, text
 from sqlalchemy import delete as sqla_delete
-from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.stale import IDENTITY_MARK, STALE_MARK, current_sources
 from ...crawlers.series_link import is_foreign_link, names_related
+from ...enums import SiteName
 from ..models import (
     Metadata,
     Series,
@@ -146,6 +148,66 @@ async def carry_links_on_merge(session: AsyncSession, target_id: int, source_ids
             session.add(target)
     await session.flush()
     await session.exec(sqla_delete(SeriesCatalogLink).where(col(SeriesCatalogLink.series_id).in_(list(source_ids))))
+
+
+@dataclass(frozen=True)
+class SeriesLinkEvidence:
+    """一条已有关联, 与本地系列名下影片的来源快照给出的 (系列名, DMM 系列 ID)."""
+
+    series_id: int
+    series_name: str
+    catalog_id: int
+    dmm_series_id: str
+    subscribed: bool
+    error: str | None
+    named_ids: frozenset[tuple[str, str]]
+
+
+# 只取快照的系列名、系列 ID 与两个标记, 不把整列 raw 读进内存. 系列 ID 只有 DMM 与 r18dev (按语言分开存) 的快照带.
+_EVIDENCE_SQL = f"""
+    SELECT DISTINCT l.series_id, s.name, c.id, c.dmm_series_id, c.subscribed_at IS NOT NULL, l.error,
+           json_extract(j.value, '$.series'), json_extract(j.value, '$.series_id'),
+           json_type(j.value, '$.{STALE_MARK}'),
+           json_type(j.value, '$.{IDENTITY_MARK}'), json_extract(j.value, '$.{IDENTITY_MARK}.state')
+    FROM series_catalog_links AS l
+    JOIN series AS s ON s.id = l.series_id
+    JOIN series_catalogs AS c ON c.id = l.catalog_id
+    JOIN metadata AS m ON m.series = s.name AND m.raw IS NOT NULL, json_each(m.raw) AS j
+    WHERE j.type = 'object' AND (j.key IN (:dmm, :r18dev) OR j.key LIKE :r18dev_lang)
+      AND json_extract(j.value, '$.series_id') IS NOT NULL
+"""
+
+
+async def link_evidence(session: AsyncSession, catalog_ids: Collection[int] | None) -> list[SeriesLinkEvidence]:
+    """已有关联与影片快照里的系列 ID (旧快照与身份存疑的不算); 快照没给过 ID 的关联不列. ``catalog_ids`` 为空表示全部."""
+    if catalog_ids is not None and not catalog_ids:
+        return []
+    params: dict[str, Any] = {
+        "dmm": str(SiteName.DMM),
+        "r18dev": str(SiteName.R18DEV),
+        "r18dev_lang": f"{SiteName.R18DEV}:%",
+    }
+    stmt = text(_EVIDENCE_SQL)
+    if catalog_ids is not None:
+        stmt = text(f"{_EVIDENCE_SQL} AND c.id IN :catalogs").bindparams(bindparam("catalogs", expanding=True))
+        params["catalogs"] = list(catalog_ids)
+    links: dict[int, tuple[Any, ...]] = {}
+    named: dict[int, set[tuple[str, str]]] = defaultdict(set)
+    for *link, name, dmm_id, stale_type, identity_type, state in (
+        await (await session.connection()).execute(stmt, params)
+    ).all():
+        links[link[0]] = tuple(link)
+        snapshot: dict[str, Any] = {}
+        if stale_type is not None:
+            snapshot[STALE_MARK] = {}
+        if identity_type is not None:
+            snapshot[IDENTITY_MARK] = {"state": state}
+        if isinstance(name, str) and isinstance(dmm_id, str) and dmm_id and current_sources({"_": snapshot}):
+            named[link[0]].add((name, dmm_id))
+    return [
+        SeriesLinkEvidence(sid, series_name, catalog_id, dmm_series_id, bool(subscribed), error, frozenset(named[sid]))
+        for sid, series_name, catalog_id, dmm_series_id, subscribed, error in links.values()
+    ]
 
 
 MIN_FILM_MATCHES: Final = 2

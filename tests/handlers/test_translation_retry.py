@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -15,7 +16,7 @@ from amane.config import HotSettings
 from amane.db.repo_types import WriteMode
 from amane.enums import Language, MetadataField
 from amane.handlers import RecomputeHandler, RecomputePayload, ScrapeHandler, ScrapePayload
-from amane.handlers.models import PlotOutcome, ScrapePart
+from amane.handlers.models import CacheKind, PlotOutcome, ScrapePart
 from amane.handlers.protocol import FollowupTask
 from amane.handlers.rule_rerun import ADOPT_PRIORITY
 from amane.handlers.translation_retry import MAX_RETRIES, mostly_chinese, plot_outcome, retry_followups
@@ -44,17 +45,20 @@ RESIDUE_STORED = RESIDUE.replace("⟦T1⟧", "松本いちか")
 
 
 class Script:
-    """按顺序答复的模型; 答完了还问就失败."""
+    """按顺序答复的模型; 异常则抛出; 答完了还问就失败."""
 
     def __init__(self) -> None:
-        self.replies: list[str] = []
+        self.replies: list[str | Exception] = []
         self.calls = 0
 
     def respond(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         self.calls += 1
-        return ModelResponse(parts=[TextPart(self.replies.pop(0))])
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return ModelResponse(parts=[TextPart(reply)])
 
-    def expect(self, *replies: str) -> None:
+    def expect(self, *replies: str | Exception) -> None:
         assert self.replies == []
         self.replies, self.calls = list(replies), 0
 
@@ -74,7 +78,9 @@ class Rig:
             translator=LLMTranslator(FunctionModel(self.script.respond), cache, rate_limit=1000),
         )
 
-    async def run(self, payload: ScrapePayload | FollowupTask, *replies: str) -> tuple[PlotOutcome | None, str | None]:
+    async def run(
+        self, payload: ScrapePayload | FollowupTask, *replies: str | Exception
+    ) -> tuple[PlotOutcome | None, str | None]:
         """跑一次刮削; 答复必须正好用完. 返回 (结论, 库里的简介), 后继里的重译留在 ``retries``."""
         self.script.expect(*replies)
         if isinstance(payload, FollowupTask):
@@ -153,6 +159,19 @@ async def test_forced_retranslation_that_fails_keeps_the_stored_chinese(rig: Rig
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ModelHTTPError(502, "m"), TimeoutError("slow"), ConnectionError("refused")])
+async def test_unavailable_service_never_replaces_the_stored_chinese(rig: Rig, error: Exception) -> None:
+    """服务没给出译文: 库里有中文的留着并排队尾重译 (简介没有假名, 空闲时的自动重译找不到它); 没有中文的照旧保留原文, 不排."""
+    assert await rig.run(FIRST, error, error) == (None, PLOT)
+    assert rig.retries == []
+    await rig.run(FIRST, RESIDUE, RESIDUE)
+    forced = FIRST.model_copy(update={"use_cache": {CacheKind.metadata}, "parts": {ScrapePart.translation}})
+    assert await rig.run(forced, error, error) == (PlotOutcome.UNAVAILABLE, RESIDUE_STORED)
+    (retry,) = rig.retries
+    assert await rig.run(retry, GOOD) == (PlotOutcome.OK, GOOD_STORED)
+
+
+@pytest.mark.asyncio
 async def test_not_queued_offline_or_when_the_plot_is_locked(rig: Rig) -> None:
     await rig.run(FIRST, RESIDUE, RESIDUE)
     offline = FIRST.model_copy(update={"offline": True})
@@ -192,23 +211,24 @@ PLOT_FIELD, TITLE_FIELD = MetadataField.PLOT, MetadataField.TITLE
 
 
 @pytest.mark.parametrize(
-    ("failures", "answered", "residue", "failed", "expected"),
+    ("failures", "answered", "residue", "kept", "failed", "expected"),
     [
-        ([], set(), False, [], None),  # 缓存命中 / 不用翻译
-        ([], {PLOT_FIELD}, False, [], PlotOutcome.OK),
-        ([], {TITLE_FIELD}, False, [], None),  # 只译了标题
-        ([], {PLOT_FIELD}, True, [], PlotOutcome.RESIDUE),
-        ([(PLOT_FIELD, "names_altered")], {PLOT_FIELD}, False, ["plot"], PlotOutcome.NAMES_ALTERED),
-        ([(PLOT_FIELD, "invalid_output")], set(), False, ["plot"], PlotOutcome.INVALID_OUTPUT),
-        ([(PLOT_FIELD, "unreachable")], set(), False, ["plot"], None),  # 服务不可用由恢复后的自动重译负责
-        ([(PLOT_FIELD, "timeout")], set(), False, ["plot"], None),
-        ([(TITLE_FIELD, "invalid_output")], {PLOT_FIELD}, False, ["title"], PlotOutcome.OK),
+        ([], set(), False, False, [], None),  # 缓存命中 / 不用翻译
+        ([], {PLOT_FIELD}, False, False, [], PlotOutcome.OK),
+        ([], {TITLE_FIELD}, False, False, [], None),  # 只译了标题
+        ([], {PLOT_FIELD}, True, False, [], PlotOutcome.RESIDUE),
+        ([(PLOT_FIELD, "names_altered")], {PLOT_FIELD}, False, True, ["plot"], PlotOutcome.NAMES_ALTERED),
+        ([(PLOT_FIELD, "invalid_output")], set(), False, False, ["plot"], PlotOutcome.INVALID_OUTPUT),
+        ([(PLOT_FIELD, "unreachable")], set(), False, False, ["plot"], None),  # 简介仍是原文: 恢复后由自动重译负责
+        ([(PLOT_FIELD, "timeout")], set(), False, True, ["plot"], PlotOutcome.UNAVAILABLE),
+        ([(TITLE_FIELD, "invalid_output")], {PLOT_FIELD}, False, False, ["title"], PlotOutcome.OK),
     ],
 )
 def test_plot_outcome(
     failures: list[tuple[MetadataField, str]],
     answered: set[MetadataField],
     residue: bool,
+    kept: bool,
     failed: list[str],
     expected: PlotOutcome | None,
 ) -> None:
@@ -217,6 +237,7 @@ def test_plot_outcome(
         successes=len(answered),
         answered=answered,
         plot_residue=residue,
+        plot_kept=kept,
     )
     assert plot_outcome(recorder, failed) is expected
 

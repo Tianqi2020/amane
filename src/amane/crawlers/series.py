@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 import structlog
 
+from ..net.errors import FailureReason, SourceError
 from .models import MediaMetadata, SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
@@ -70,13 +71,25 @@ class SeriesCatalogSource:
     async def list_works(self, series_id: str) -> list[SeriesWork]:
         """系列全部作品. DMM 失败抛 ``SourceError``; r18 只补充, 失败不影响结果. 同番号以 DMM 的行为准.
 
-        (fork) 配信柜台一部都没有时改取通販柜台的系列一览 (只在通販挂了系列的作品).
+        (fork) 配信柜台一部都没有时改取通販柜台的系列一览 (只在通販挂了系列的作品). 通販系列页已被 DMM 删除 (404) 时以 r18 镜像的作品为准,
+        镜像也没有才抛错; 403、超时、空白页是没取到, 不等于系列已删除, 照常抛错.
         """
         rows = await self._dmm.series_works(series_id)
+        removed: SourceError | None = None
         if not rows:
-            rows = await self._dmm.mono_series_works(series_id)
+            try:
+                rows = await self._dmm.mono_series_works(series_id)
+            except SourceError as e:
+                if e.reason is not FailureReason.NOT_FOUND:
+                    raise
+                removed = e
         works = _merge(rows)
-        for extra in await self._r18_works(series_id):
+        extras = await self._r18_works(series_id)
+        if removed is not None:
+            if not extras:
+                raise removed
+            logger.info("series page removed, using r18 mirror", series_id=series_id, works=len(extras))
+        for extra in extras:
             known = works.get(extra.number)
             works[extra.number] = extra if known is None else _fill_gaps(known, extra)
         return [_landscape_cover(work) for work in _one_per_work(works).values()]

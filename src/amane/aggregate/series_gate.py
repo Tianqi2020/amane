@@ -18,6 +18,9 @@
 同片商、同厂牌 (发行商)、番号前缀相同 (含满 999 后换的新前缀)、同导演 (双方都有导演名). 相似点 >= 2 直接取, 恰好 1 个进待审 (``SeriesGate.pending``), 0 个不取.
 没有库内统计 (``census`` 为 ``None``) 时不做这一关.
 
+比相似点之前先看官方系列清单是否列有这部片 (``SeriesCensus.lists``): 本片网上来源带的 DMM 商品编号在清单里, 且清单的系列名与第三方给的同名, 就是官方把这部片
+列在这个系列下, 直接取, 并优先于别的第三方写法. 按商品编号对 (店铺前缀 + 字母前缀 + 数字), 只有番号相同的不算: 同一番号可以是两部片.
+
 官方都没给系列、别的来源说法不一时, 按独立站点组 (``site_group``) 多数取; 票数打平就不取 (留空), 由调用方写日志 (``SeriesGate.note``).
 """
 
@@ -28,9 +31,11 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from ..crawlers.editions import ProductKey
 from ..utils.language import is_romanized
 from ..utils.name_key import match_key
 from .actor_merge import OFFICIAL_ACTOR_SITES, site_group
+from .unmask import wildcard_either
 
 __all__ = [
     "FilmFacts",
@@ -100,13 +105,15 @@ def name_keys(value: str | None) -> frozenset[str]:
 
 @dataclass(frozen=True, slots=True)
 class FilmFacts:
-    """一部片拿来比相似点的资料: 番号 + 片商 / 厂牌 / 导演的比对键 + 发行日 (都可能缺)."""
+    """一部片拿来比相似点的资料: 番号 + 片商 / 厂牌 / 导演的比对键 + 发行日 + DMM 商品编号 (都可能缺)."""
 
     number: str
     studios: frozenset[str] = frozenset()
     publishers: frozenset[str] = frozenset()
     directors: frozenset[str] = frozenset()
     release: date | None = None
+    products: frozenset[ProductKey] = frozenset()
+    """网上来源带的 DMM 商品编号; 只有本片需要, 库里别的片不填."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +155,17 @@ class SeriesCensus:
     """(12-21 补认第一部) 系列比对键 -> 官方系列清单 (``series_catalogs``) 里这个系列的作品 (只有番号与发行日)."""
     runs: Mapping[tuple[str, str], PrefixRun] = field(default_factory=dict)
     """(12-21 补认第一部) (厂牌比对键, 番号前缀) -> 这个厂牌下这个前缀的发行范围: 判断满 999 后换的新前缀."""
+    listed: Mapping[ProductKey, frozenset[str]] = field(default_factory=dict)
+    """DMM 商品编号 -> 列有它的官方系列清单的系列比对键."""
+
+    def lists(self, value: str, mine: FilmFacts) -> bool:
+        """官方系列清单把本片 (按商品编号) 列在与 ``value`` 同名的系列下; 清单的系列名被和谐时按打码写法对."""
+        key = match_key(value)
+        return any(
+            name == key or wildcard_either(name, key)
+            for product in mine.products
+            for name in self.listed.get(product, frozenset())
+        )
 
     def official_elsewhere(self, value: str, number: str) -> bool:
         """这个系列值在库里别的番号上有官方来源给的 (不含本片): 官方给过同名系列, 本片只是官方漏了."""
@@ -418,6 +436,11 @@ def build_series_gate(
         # (fork, 12-21 补认第一部, 用户 17:01Z) 官方没给: 第三方给的系列名要官方给过同名系列才可能补 (库里别的番号上官方给过, 或官方系列清单里有),
         # 再拿本片与官方同名系列里的片比相似点: >= 2 项直接取, 1 项进待审, 0 项不取. 身份未定的官方站不查这一关.
         mine = facts if facts is not None else FilmFacts(number)
+        listed = {k for k, v in shaped if k not in distrust and census.lists(v, mine)}
+        if listed:
+            gate.allowed = listed
+            gate.rejected.update({k: "官方系列清单列有本片, 只取清单上的系列" for k, _ in shaped if k not in listed})
+            return gate
         kept: list[tuple[str, str]] = []
         for key, value in shaped:
             if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES:

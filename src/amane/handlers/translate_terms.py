@@ -162,8 +162,8 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
             ends += [t[1:] for t in list(ends) if len(t) > 1 and t[0] in _LEADING_PARTICLES]
         best, level = "", 0
         for token in ends:
-            if not _MIN_TOKEN <= len(token) <= _MAX_TOKEN or token in found:
-                continue
+            if not _MIN_TOKEN <= len(token) <= _MAX_TOKEN or token in found or token in _PARTICLES:
+                continue  # 「はちゃんと」去掉首尾剩「ちゃん」, 恰是别名「〇〇ちゃん」的结尾, 不是名
             score = _tail_score(pool, token, kind)
             if score > level:
                 best, level = token, score
