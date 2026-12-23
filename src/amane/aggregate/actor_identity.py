@@ -1609,11 +1609,17 @@ def _year(value: object) -> int | None:
 
 
 def _page_name_is_hers(
-    site: str, res: Resolution, present: Mapping[str, ActorMetadata], display_name: str | None
+    site: str,
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    display_name: str | None,
+    *,
+    aliases: bool = False,
 ) -> bool:
-    """页面主名 / 现名是全名 (太短的、只有名没有姓的不算), 且就是她的展示名, 或另一个作品核对通过的页面的主名 / 别名 (互相印证)."""
+    """页面主名 / 现名 (``aliases`` 时连同页面别名) 是全名 (太短的、只有名没有姓的不算), 且就是她的展示名, 或另一个作品核对通过的页面的主名 / 别名 (互相印证)."""
     meta = present[site]
-    own = {identity_key(n) for n in (meta.name, meta.current_name) if n and not (is_weak_name(n) or is_generic_name(n))}
+    names = (meta.name, meta.current_name, *(meta.aliases if aliases else ()))
+    own = {identity_key(n) for n in names if n and not (is_weak_name(n) or is_generic_name(n))}
     hers = {identity_key(display_name)} if display_name else set()
     for other, page in present.items():
         if other != site and other not in res.status and res.assessments[other].evidence is Evidence.CONFIRMED:
@@ -1629,11 +1635,14 @@ def _apply_birthday_contradiction(
 ) -> None:
     """(fork, 用户 12-21 第 8 项 3) 生日反证: 更强来源 (官方档, 或两个以上作品核对通过的独立来源组年份一致) 定下的年份与某页面生日相差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年,
     这个页面又没有作品重合、名字也没有互证时, 不是她: 按「不是同一人」处置 (``FOREIGN``). (用户 12-22) 生日普遍不真实, 单凭年份差不否定
-    有作品重合或全名互证的页面: 页面照用, 只是它的生日不参与计票 (``far_birthday_sites``). 只有弱来源、定不了年份的不做这一步; 官方档来源自己不被反证."""
+    有作品重合或全名互证的页面: 页面照用, 只是它的生日不参与计票 (``far_birthday_sites``). 只有弱来源、定不了年份的不做这一步; 官方档来源自己不被反证.
+    只有一个来源组作品核对通过时, 它的年份只用来反证「页面上没有一个她的全名」的页面 (``_page_name_is_hers`` 连别名一起看):
+    那样的页面只靠太短的别名 (``可憐``) 连到她, 同名的人多."""
     pages = {site: _year(meta.birthday) for site, meta in present.items() if site not in res.status}
     pages = {site: year for site, year in pages.items() if year is not None}
     official = {year for site, year in pages.items() if tier_rank(None, site) <= OFFICIAL_RANK_MAX}
     strong: int | None = next(iter(official)) if len(official) == 1 else None
+    lone: int | None = None
     if strong is None and not official:
         years_of: dict[str, set[int]] = {}
         for site, year in pages.items():
@@ -1645,27 +1654,31 @@ def _apply_birthday_contradiction(
                 groups.setdefault(next(iter(years)), set()).add(group)
         backed = [year for year, g in groups.items() if len(g) >= 2]
         strong = backed[0] if len(backed) == 1 else None
-    if strong is None:
-        return
+        lone = next(iter(groups)) if len(groups) == 1 else None
     res.strong_birth_year = strong
+    limit = strong if strong is not None else lone
+    if limit is None:
+        return
     far: set[str] = set()
     kept_far: set[str] = set()
     for site, year in pages.items():
-        if abs(year - strong) >= BIRTHDAY_CONTRADICTION_YEARS and tier_rank(None, site) > OFFICIAL_RANK_MAX:
+        if abs(year - limit) >= BIRTHDAY_CONTRADICTION_YEARS and tier_rank(None, site) > OFFICIAL_RANK_MAX:
             a = res.assessments[site]
+            if strong is None and (
+                a.evidence is Evidence.CONFIRMED or _page_name_is_hers(site, res, present, display_name, aliases=True)
+            ):
+                continue
             if a.evidence is Evidence.CONFIRMED or _page_name_is_hers(site, res, present, display_name):
                 kept_far.add(site)
                 continue
             # (fork, 用户 12-21 第 2 轮) 这个页面的主名 / 现名是另一个人的名字: 别的页面把它列成别名也不写
             far.update(k for n in (present[site].name, present[site].current_name) if n and (k := identity_key(n)))
             res.status[site] = SiteStatus.FOREIGN
-            res.reasons[site] = (
-                f"页面生日年份 {year} 与更强来源定下的 {strong} 相差 {abs(year - strong)} 年: 不是同一人"
-            )
+            res.reasons[site] = f"页面生日年份 {year} 与更强来源定下的 {limit} 相差 {abs(year - limit)} 年: 不是同一人"
             res.assessments[site] = dataclasses.replace(
                 res.assessments[site],
                 evidence=Evidence.FOREIGN,
-                detail={**res.assessments[site].detail, "birthday_contradiction": strong},
+                detail={**res.assessments[site].detail, "birthday_contradiction": limit},
             )
     res.far_birthday_names = frozenset(far)
     res.far_birthday_sites = frozenset(kept_far)

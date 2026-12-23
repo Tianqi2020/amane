@@ -51,5 +51,6 @@ def test_usable_birthday(
 
 
 def test_generic_names() -> None:
-    person = known_person_of(Actor(name="山田花子"), ["山田花子", "はな", "Hanako", "花"])
-    assert person.generic_names == {"はな", "Hanako", "花"}
+    person = known_person_of(Actor(name="山田花子"), ["山田花子", "はな", "Hanako", "花", "可憐", "花田花"])
+    assert person.generic_names == {"はな", "Hanako", "花", "可憐"}
+    assert known_person_of(Actor(name="可憐"), ["可憐"]).generic_names == frozenset()  # 展示名本身不按别名的口径算

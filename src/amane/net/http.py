@@ -27,7 +27,7 @@ from ..concurrency.net_activity import current_activity, net_waiting  # (fork) �
 from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按任务优先级排队
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
-from .exit_errors import ExitsUnavailable  # (fork) 代理池
+from .exit_errors import ExitsUnavailable, curl_failure_message  # (fork) 代理池
 from .host_exclusive import HostExclusive  # (fork) 独占段
 from .proxied_egress import ensure_allowed as ensure_site_egress  # (fork) 经代理的站点域名不按本机解析判内网
 from .proxied_egress import resolves_remotely  # (fork)
@@ -891,6 +891,7 @@ class WebClient:
             issued = 0
             lease: ExitLease | None = None  # (fork)
             failover = False  # (fork)
+            proxy: str | None = None  # (fork)
             impersonate = self._fingerprints.select(key)
             # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
             http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
@@ -938,6 +939,9 @@ class WebClient:
                     if self._sessions is not None and host:
                         self._sessions.record_request(host)  # 请求预算: 只数真正发出的 (含重试与换指纹重发)
                     sent_cookies = cast("Mapping[str, str] | None", cookies() if callable(cookies) else cookies)
+                    proxy = (
+                        (lease.proxy if lease is not None else self._proxy_for(host)) if use_proxy else None
+                    )  # (fork)
                     resp = await session.request(
                         method,
                         url,
@@ -945,9 +949,7 @@ class WebClient:
                         cookies=dict(sent_cookies) if sent_cookies else None,
                         data=data,
                         json=json,
-                        proxy=(lease.proxy if lease is not None else self._proxy_for(host))
-                        if use_proxy
-                        else None,  # (fork)
+                        proxy=proxy,
                         timeout=timeout or self._timeout,
                         allow_redirects=allow_redirects,
                         impersonate=impersonate,
@@ -1033,7 +1035,9 @@ class WebClient:
                         permanent=True,
                     )
                 else:
-                    failure = RequestFailure(kind=FailureKind.CURL, message=f"curl error: {e}")
+                    failure = RequestFailure(  # (fork) 代理没开着时消息不同: 请求没发到站点
+                        kind=FailureKind.CURL, message=curl_failure_message(e, proxied=bool(proxy))
+                    )
                     should_retry = True
             except TimeoutError:
                 failure = RequestFailure(kind=FailureKind.TIMEOUT, message="timeout")
