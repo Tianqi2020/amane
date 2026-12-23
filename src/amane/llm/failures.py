@@ -118,6 +118,10 @@ class TranslationRecorder:
     failures: list[FailureEvent] = dc_field(default_factory=list)
     successes: int = 0
     """真正发出 LLM 请求并拿到可用译文的次数 (缓存命中、无需翻译、与别的任务合并的请求都不计)."""
+    answered: set[MetadataField] = dc_field(default_factory=set)
+    """(fork) 上面那些请求各是哪个字段的."""
+    plot_residue: bool = False
+    """(fork) 定稿的简介译文里还夹着漏译的日文 (``llm/term_keep.py`` 的口径)."""
 
 
 _collector: ContextVar[TranslationRecorder | None] = ContextVar("translation_failures", default=None)
@@ -148,7 +152,15 @@ def recorded_failures() -> tuple[FailureEvent, ...]:
     return tuple(recorder.failures) if recorder is not None else ()
 
 
-def record_success() -> None:
+def record_success(field: MetadataField) -> None:
     recorder = _collector.get()
     if recorder is not None:
         recorder.successes += 1
+        recorder.answered.add(field)
+
+
+def record_plot_residue() -> None:
+    """(fork) 定稿的简介译文里还夹着漏译的日文."""
+    recorder = _collector.get()
+    if recorder is not None:
+        recorder.plot_residue = True

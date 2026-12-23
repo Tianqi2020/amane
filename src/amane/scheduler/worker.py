@@ -21,6 +21,7 @@ from ..secret_scrub import scrub_text
 from .post_batch_dedup import chain_after  # (fork)
 from .site_hold import SiteHolds, holds_from_result, merge_blocked
 from .slot_park import ParkRegistry
+from .translation_hold import TranslationHold  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
@@ -225,6 +226,7 @@ class AsyncWorker:
         self._unavailable_sites = unavailable_sites
         self._site_holds = SiteHolds()
         self._held_logged: frozenset[str] = frozenset()
+        self._translation_hold = TranslationHold()  # (fork) 简介译文连续不合格: 队尾的重译任务等一会儿再出队
         # 其它 (已退役、仍在排空的) worker 正在跑的任务数; 认领时计入并发上限, 重建期间总数不超限.
         self._external_active = external_active
         self._active_recorders: dict[int, Recorder] = {}  # 未 finalize 的 Recorder, shutdown 时关闭
@@ -418,6 +420,8 @@ class AsyncWorker:
     async def _claim(self, exclude: Collection[TaskType], *, fair_slots: int) -> Task | None:
         blocked = self._blocked_sites()
         extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
+        if self._translation_hold.active():
+            extra["skip_translation_retries"] = True
         return await self._claim_filtered(exclude, fair_slots=fair_slots, extra=extra)
 
     async def _claim_filtered(
@@ -749,6 +753,7 @@ class AsyncWorker:
 
                 if task.type is TaskType.SCRAPE:
                     self._note_deferred_sites(result.as_dict())  # (fork) 站点「没发请求的推迟」: 同站的单站任务暂缓出队
+                    self._translation_hold.note(result.as_dict())  # (fork)
                 if result.success:
                     duration_s = round(time.monotonic() - start_time, 2)
                     followups = [(f.key, f.task_type, f.payload, f.priority) for f in (result.followups or [])]

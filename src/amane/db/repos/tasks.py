@@ -6,7 +6,7 @@ from typing import Any, NamedTuple, cast
 
 import structlog
 from pydantic import BaseModel
-from sqlalchemy import and_, asc, bindparam, case, func, insert, or_, text, update
+from sqlalchemy import Integer, and_, asc, bindparam, case, func, insert, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -110,6 +110,12 @@ def _not_only_sites(blocked: Collection[str]) -> ColumnElement[bool]:
         bindparam("blocked_sites", sorted(set(blocked)), expanding=True),
     )
     return cast("ColumnElement[bool]", clause)
+
+
+def _is_translation_retry() -> ColumnElement[bool]:
+    """(fork) 简介译文不合格后排到队尾的重译 (``ScrapePayload.translation_retry``)."""
+    retry = func.coalesce(func.json_extract(col(Task.payload), "$.translation_retry", type_=Integer), 0)
+    return and_(col(Task.type) == TaskType.SCRAPE, retry > 0)
 
 
 def _latest_scrape_ids() -> SelectOfScalar[int | None]:
@@ -1423,11 +1429,14 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         only_types: Collection[TaskType] | None = None,
         min_priority: int | None = None,
         skip_only_sites: Collection[str] = (),
+        skip_translation_retries: bool = False,
     ) -> Task | None:
         """认领优先级最高的 QUEUED 行, 标为 RUNNING; ``exclude_types`` 里的类型不参与认领 (留在队列里).
 
         (fork) ``skip_only_sites`` 给出时, 只补抓这些站 (刮削载荷的 ``only_sites`` 非空且全部落在其中) 的刮削任务不参与认领: 站点现在发不出请求
         (暂停 / 预算用完 / 登录熔断), 任务留在队列里等它恢复, 不白跑整条管线 (见 ``scheduler/site_hold.py``).
+
+        (fork) ``skip_translation_retries`` 为真时, 简介译文不合格的重译任务 (载荷带 ``translation_retry``) 不参与认领 (见 ``scheduler/translation_hold.py``).
 
         (fork) ``only_types`` 给出时只从这些类型里取; ``min_priority`` 给出时只取优先级不低于它的行 (公平分配工作位用, 见 ``scheduler/worker.py``).
 
@@ -1446,6 +1455,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 query = query.where(col(Task.priority) >= min_priority)
             if skip_only_sites:
                 query = query.where(_not_only_sites(skip_only_sites))
+            if skip_translation_retries:
+                query = query.where(~_is_translation_retry())
             for serial_type, field in _SERIAL_FIELDS.items():
                 if serial_type not in exclude_types:
                     query = query.where(~_serial_conflict(serial_type, field))
@@ -1734,20 +1745,36 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
     async def auto_retranslate_history(self) -> dict[int, tuple[int, datetime]]:
         """(fork) 自动重译的历史: ``{media_file_id: (已排次数, 最近一次排的时间)}``.
 
-        来自「自动」翻译重译组 (``TaskGroupKind.RETRANSLATE`` 且 ``params.auto``) 下的刮削任务, 存在库里, 重启不清零.
+        来自「自动」翻译重译组 (``TaskGroupKind.RETRANSLATE`` 且 ``params.auto``) 下的刮削任务, 以及任何组里译文不合格后排到队尾的重译
+        (``ScrapePayload.translation_retry``); 存在库里, 重启不清零.
         """
         async with self._session() as session:
             groups = (
                 await session.exec(select(TaskGroup).where(col(TaskGroup.kind) == TaskGroupKind.RETRANSLATE))
             ).all()
             auto_ids = [g.id for g in groups if g.id is not None and g.params.get("auto")]
-            out: dict[int, tuple[int, datetime]] = {}
+            tasks = {t.id: t for t in (await session.exec(select(Task).where(_is_translation_retry()))).all()}
             for chunk in chunks(auto_ids):
                 rows = (await session.exec(select(Task).where(col(Task.group_id).in_(chunk)))).all()
-                for task in rows:
-                    media_id = task.payload.get("media_file_id") if isinstance(task.payload, dict) else None
-                    if not isinstance(media_id, int):
-                        continue
+                tasks.update((t.id, t) for t in rows)
+            # 离线重算替影片排的重译不带文件, 按结果里的影片找它的文件
+            unbound = {
+                t.result["metadata_id"]
+                for t in tasks.values()
+                if t.payload.get("media_file_id") is None and t.result and t.result.get("metadata_id")
+            }
+            files: dict[int, list[int]] = {}
+            for chunk in chunks(sorted(unbound)):
+                pairs = select(col(MediaFile.metadata_id), col(MediaFile.id)).where(
+                    col(MediaFile.metadata_id).in_(chunk)
+                )
+                for metadata_id, media_id in (await session.exec(pairs)).all():
+                    if metadata_id is not None and media_id is not None:
+                        files.setdefault(metadata_id, []).append(media_id)
+            out: dict[int, tuple[int, datetime]] = {}
+            for task in tasks.values():
+                bound = task.payload.get("media_file_id")
+                for media_id in [bound] if bound else files.get((task.result or {}).get("metadata_id", 0), []):
                     count_so_far, last = out.get(media_id, (0, task.created_at))
                     out[media_id] = (count_so_far + 1, max(last, task.created_at))
             return out

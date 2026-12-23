@@ -170,6 +170,8 @@ class ScrapePayload(BaseModel):
     (免得没译的原文盖掉库里的译文). 默认关, 不序列化."""
     readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
     """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
+    translation_retry: int = Field(default=0, ge=0, exclude_if=lambda v: not v)
+    """(fork) 这是简介译文不合格后的第几次重译 (``handlers/translation_retry.py`` 排的); 0 = 不是, 不序列化."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
@@ -324,6 +326,18 @@ class TranslationFailure(BaseModel):
     """失败的请求次数 (标签按条各请求一次)."""
 
 
+class PlotOutcome(StrEnum):  # (fork)
+    """简介译文的结论; 不合格的由 ``handlers/translation_retry.py`` 排到队尾重译."""
+
+    OK = "ok"
+    NAMES_ALTERED = "names_altered"
+    """人名没原样保住."""
+    INVALID_OUTPUT = "invalid_output"
+    """模型答的不是译文."""
+    RESIDUE = "residue"
+    """译文采用了, 但还夹着漏译的日文."""
+
+
 class ScrapeResult(BaseModel):
     type: Literal[TaskType.SCRAPE] = TaskType.SCRAPE
     held: HeldCount = 0
@@ -379,6 +393,8 @@ class ScrapeResult(BaseModel):
     """多源合并时补进演员名单的人 → 给出他 (含佐证) 的来源; 没有补入时不出现在载荷里."""
     warnings: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """聚合期的数据质量提示 (如「演员可能不全」: javlibrary 每部最多只列 10 人); 没有时不出现在载荷里."""
+    plot_outcome: PlotOutcome | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork) 这次问模型得到的简介译文合不合格; 没问过模型 (含服务不可用) 时不出现在载荷里."""
     duration_check_failed: bool = Field(default=False, exclude_if=lambda v: not v)
     """片长核对出错, 这次没排自动整理 (片长不符的文件不能在审核记录建出来之前被整理走); 无此情况时不出现在载荷里. 重刮或下次核对会补上."""
     excluded_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -1011,6 +1027,8 @@ class RecomputeResult(BaseModel):
     """(fork) ``adopt_differs`` 时排了离线采用的片数."""
     auto_held: list[int] = Field(default_factory=list)
     """(fork) ``adopt_differs`` 时因有字段从有值变成空而没自动采用、留给人审的影片 id."""
+    translation_retries: int = 0
+    """(fork) ``adopt_differs`` 且允许调模型时, 简介译文不合格而排到队尾重译的片数."""
 
 
 # --- OUTPUTS CHECK ---

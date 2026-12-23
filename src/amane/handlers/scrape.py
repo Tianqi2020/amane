@@ -152,6 +152,7 @@ from ..llm.failures import (
     TranslationFailureKind,
     collect_failures,
     record_failure,
+    record_plot_residue,
     recorded_failures,
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
@@ -261,6 +262,7 @@ from .scrape_sandbox import (
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
+from .translation_retry import mostly_chinese, plot_outcome, retry_followups  # (fork) 译文不合格排到队尾重译
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
@@ -1146,6 +1148,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             elif sb is not None:
                 sb.block("note_translation_health")
 
+        # (fork) 简介译文不合格的排到队尾重译 (``translation_retry``); 只读缓存 (离线) 时没问过模型, 简介锁着或不在范围内时重译也写不进去, 都不算
+        retryable = (
+            translator is not None
+            and scope.translates
+            and not offline.blocking()
+            and str(MetadataField.PLOT)
+            not in (locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope, *scope.keep_fields)})
+        )
+        plot_result = plot_outcome(recorder, translation_failed) if retryable else None
+
         # (fork) AI 破解片的标签: 在类别收敛之后加, 模型名不会被拿去翻译或送待审
         if scope.reads_text:
             crack_tags = await apply_crack_tags(self._repo, result.metadata, prior, file, start_hot.cloud115)
@@ -1277,6 +1289,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         prior,
                     ),
                 },
+                plot_outcome=plot_result,
             )
             return TaskResult(success=True)
 
@@ -1739,6 +1752,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors) if scope.actor_followups else []  # (fork)
         image_followups = _image_redo_followups(payload, variant, meta.id, sorted(image_drifted))  # (fork)
+        retry_translation = retry_followups(  # (fork)
+            plot_result,
+            metadata_id=meta.id,
+            number=payload.number,
+            content_type=payload.content_type,
+            variant=variant,
+            media_file_id=payload.media_file_id,
+            retried=payload.translation_retry,
+        )
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
         organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
 
@@ -1800,6 +1822,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 # 翻译字段全关 (暂停翻译) 时翻译器还在但什么也没翻: 不算跑过翻译, 不能盖掉此前的翻译失败标记
                 translation_ran=translator is not None and bool(translate_hot.llm.translate_fields),
                 translation_failures=translation_failures,
+                plot_outcome=plot_result,
                 warnings=list(result.warnings),
                 actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},
                 duration_check_failed=not duration_checked,
@@ -1814,7 +1837,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 else None,
                 field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
-            followups=[*actor_followups, *image_followups, *organize_followups],
+            followups=[*actor_followups, *image_followups, *retry_translation, *organize_followups],
         )
 
     def _swap_masked_sources(
@@ -3411,7 +3434,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and plot_source
                 != NFO_SOURCE  # (fork, 2026-12-19) 来自旧 NFO 的库内译文不顶替网上原文 (旧 NFO 不是可信来源)
                 and target is not None
-                and self._usable_existing_plot(existing_plot, target, terms)
+                and (
+                    self._usable_existing_plot(existing_plot, target, terms)
+                    # (fork) 库里的中文简介夹着几个漏译的日文词, 也比整篇日文原文好
+                    or (
+                        target in (Language.ZH_CN, Language.ZH_TW)
+                        and mostly_chinese(existing_plot, (*terms[0], *terms[1]))
+                        and not looks_repetitive(existing_plot)
+                    )
+                )
             ):
                 # 译文改了人名或不合格且重试仍不合格: 库里已有目标语言的简介就留着, 不用外语原文去覆盖它 (简介要全是中文).
                 # 仍记进翻译失败字段, 不静默保留 (旧简介是这次翻译之前留下的, 没通过这次的校验).
@@ -3727,6 +3758,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         (``also_in`` 是两次译文, 词要在每一份里都原样出现; 没有第二次译文时为空, 此时不算保留)."""
         judgement = judge_residue(text, plot, _residue_names(terms))
         if judgement.failed:
+            record_plot_residue()  # (fork)
             current().warning("plot translation still has Japanese", number=number, residue=list(judgement.failed[:3]))
         if kept_out is not None and also_in:
             kept_out.extend(t for t in judgement.kept if all(t in text_ for text_ in also_in))

@@ -721,7 +721,7 @@ class LLMTranslator:
             logger.warning("translation refused by model, dropped", field=str(field))
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
-        record_success()
+        record_success(field)
         translated_at = datetime.now(UTC)
         if self._cache is not None:
             translated_at = await self._cache.put(
