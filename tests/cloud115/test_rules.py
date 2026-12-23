@@ -33,6 +33,7 @@ from amane.cloud115.classify import (
     has_copy_suffix,
     looks_truncated,
     match_key,
+    same_film,
 )
 from amane.cloud115.session_store import clear_session, load_session, save_session, session_path
 from amane.cloud115.web_api import WebApi, check, parse_app_entry, parse_page, parse_recycled, parse_web_entry
@@ -136,6 +137,24 @@ def test_archived_name_adds_only_a_missing_number(name: str, folders: list[str],
     derived = derive(RULES, name, 10 * MB, is_dir=False, folders=folders)
     result = archived_name(file_row("1", f"/{name}", number=derived.number, number_from=derived.number_from), number)
     assert result == expected and len(result.encode()) <= MAX_NAME_BYTES
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "same"),
+    [
+        ("ABC-123", "abc123", True),
+        ("300MIUM-123", "MIUM-123", True),
+        ("104ABCDE-818", "ABCDE-818", True),
+        ("FC2-PPV-1234567", "FC2-1234567", True),
+        ("200MIUM-123", "300MIUM-123", False),
+        ("3DSVR-123", "DSVR-123", False),
+        ("300MIUM-123", "MIUM-1234", False),
+        ("300MIUM-123", "MIUM-0123", False),
+        ("010115-001", "010115-002", False),
+    ],
+)
+def test_same_film_ignores_a_series_code_on_one_side(left: str, right: str, same: bool) -> None:
+    assert same_film(left, right) is same and same_film(right, left) is same
 
 
 def test_match_key_agrees_with_javlibrary_sync() -> None:
