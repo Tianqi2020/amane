@@ -4,7 +4,7 @@
 缓存模式下旧快照在 ``aggregate/stale.py`` 的冷却期 (``RETRY_COOLDOWN``, 如 24 小时) 内照常复用, 冷却一过 ``retry_decision`` 给 ``retry``,
 但没有任务去触发. 这里挂在定时检查上补这个洞:
 
-- 每 ``POLL_SECONDS`` (10 分钟) 一轮; 任务队列暂停、或排队的演员刮削多于 ``BUSY_QUEUED`` (20) 个时这一轮不排; 每轮最多 ``BATCH`` (20) 个;
+- 每 ``POLL_SECONDS`` (10 分钟) 一轮; 任务队列暂停、或排队的演员刮削多于 ``BUSY_QUEUED`` (20) 个时这一轮不排; 每轮最多 ``BATCH`` (20) 个 (两个数都按 ``round_scale`` 放大);
 - 对象: 快照带失败类 ``_stale`` 标记、冷却已过 (``retry_decision == "retry"``) 的 (演员, 站); 「查无此人 / 没有可用资料」(``not_found`` /
   ``no_usable_metadata``) 不是请求问题, 不排 (它们走每月更新);
 - 从没取到过的站失败时没有快照可标: ``actor_first_fetch.py`` 在 ``actor_site_retries`` 记 0 次, 这里一并重排;
@@ -81,6 +81,12 @@ def retry_due(retries: int, last_retry_at: datetime | None, now: datetime) -> bo
     if retries <= 0 or last_retry_at is None:
         return True
     return now >= _aware(last_retry_at) + BACKOFF[min(retries - 1, len(BACKOFF) - 1)]
+
+
+def round_scale(hot: HotSettings) -> float:
+    """每轮排的个数放大几倍: av_league 使用 Surfshark 节点时按整站合计上限放大, 否则每轮的个数会先成为瓶颈."""
+    nodes = hot.network.surfshark
+    return nodes.total_multiple if nodes.enabled and "av_league" in nodes.sites else 1.0
 
 
 async def schedule_actor_retries(
@@ -198,14 +204,17 @@ class ActorRetryScheduler:
         (fork) 顺带检查新增 / 新启用的资料站有没有对存量演员补抓过 (``actor_site_backfill``): 没有就排一次."""
         if self._worker_paused():
             return 0
-        if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.ACTOR_SCRAPE]) > BUSY_QUEUED:
+        scale = round_scale(self._get_hot())
+        if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.ACTOR_SCRAPE]) > BUSY_QUEUED * scale:
             return 0
         try:
             with as_system_origin():  # (fork) 新启用资料站的存量补抓是系统自己排的, 不进手动的零散任务组
                 await sync_new_profile_sites(self._repo, self._get_hot(), self._crawlers)
         except Exception:
             logger.warning("actor site backfill failed", exc_info=True)
-        queued = await schedule_actor_retries(self._repo, self._get_hot(), last_round=self._last_round)
+        queued = await schedule_actor_retries(
+            self._repo, self._get_hot(), limit=round(BATCH * scale), last_round=self._last_round
+        )
         if queued:
             logger.info("actor site retries queued", count=queued)
         return queued

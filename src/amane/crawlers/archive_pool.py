@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import httpx2 as httpx
@@ -74,12 +75,13 @@ class ArchiveGatePool:
     ) -> T:
         """在某个空闲出口上执行 ``call``. 等空闲出口的时间记进 ``QueueClock``, 最长 ``queue_limit`` 秒
         (``SourceError(TIMEOUT, detail="queue_timeout")``); 全部出口冷却且等不起时 ``SourceError(RATE_LIMITED, detail="cooldown")``;
-        一个出口 429 就冷却它 (按 ``Retry-After``, 否则 30 / 60 / 120 秒递增, 封顶 600 秒) 并换下一个, 都 429 抛最后一个 429; 没拿到 HTTP 回应的网络错误 (TLS 中途断开、连不上、超时) 同样换下一个出口, 用完 ``MAX_EXIT_TRIES`` 个才抛最后一个错误."""
+        一个出口 429 就冷却它 (整站已暂停时直接抛出; 按 ``Retry-After``, 否则 30 / 60 / 120 秒递增, 封顶 600 秒) 并换下一个, 都 429 抛最后一个 429; 没拿到 HTTP 回应的网络错误 (TLS 中途断开、连不上、超时) 同样换下一个出口, 用完 ``MAX_EXIT_TRIES`` 个才抛最后一个错误."""
         health = router.health
         clock = current_queue_clock()
         last_error: RequestError | None = None
         tried = 0
-        while tried < min(len(plan.exits), MAX_EXIT_TRIES):
+        limit = min(len(plan.exits), MAX_EXIT_TRIES)
+        while tried < limit:
             with net_waiting():  # (fork) 任务层让位: 等空闲出口也是排队
                 spec = await self._claim(router, plan, host, queue_limit, sleep, clock)
             tried += 1
@@ -92,6 +94,8 @@ class ArchiveGatePool:
                     with pin_exit(spec):
                         result = await call()
                 except RequestError as exc:
+                    if spec.node is not None:  # 离开 Surfshark 节点后只走原线路, 不换别的节点
+                        plan = replace(plan, exits=tuple(e for e in plan.exits if e.node is None))
                     if exc.http_status is None:
                         # 没拿到 HTTP 回应 (出口连不上, 或 TLS 被对端中途断开 / 超时等): 这是这个出口的问题, 不是网页的问题, 换下一个出口重试.
                         # 连不上的出口 WebClient 已标不可达; 其余情形不标, 轮转到下一个出口即可 (最多 MAX_EXIT_TRIES 个).
@@ -100,6 +104,8 @@ class ArchiveGatePool:
                     if exc.http_status != 429:
                         raise
                     retry_after = exc.failure.retry_after if exc.failure else None
+                    if health.paused_in(host) > 0:  # 使用 Surfshark 节点的网站可能已整站暂停: 不换出口
+                        raise
                     health.cool(spec, host, retry_after, ladder=EXIT_COOL_LADDER, cap=EXIT_COOL_CAP)
                     last_error = exc
                     continue

@@ -893,6 +893,7 @@ class TestShutdownOrdering:
         runtime.watcher_service = None
         runtime.playback_factory = None
         runtime.browser = None
+        runtime.exit_health = None  # (fork)
         runtime.web_client.close = AsyncMock()
         runtime.translation_cache = None
         runtime.ruling_store = None
