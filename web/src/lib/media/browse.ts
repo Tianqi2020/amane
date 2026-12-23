@@ -155,11 +155,13 @@ export const metaSearchSchema = z.object({
     .catch(undefined),
   content_type: z.enum(CONTENT_TYPES).optional(),
   saved_query_id: z.coerce.number().int().positive().optional(),
-  /** 缺指定项 (任一缺即命中); 与 missing_required 同时给时取并集. */
+  /** 缺指定项 (任一缺即命中). */
   missing: missingItemsSchema.optional(),
-  /** 缺任意必需项 (必需项在设置里配). */
+  /** 缺任意必需项 (必需项在设置里配), 不含来源没有的. */
   missing_required: z.enum(["true"]).optional().catch(undefined),
-  /** 只看没刮到的: 排除来源本来就没有的缺项. */
+  /** 任意必需项是来源没有的. */
+  required_source_none: z.enum(["true"]).optional().catch(undefined),
+  /** 缺指定项里只看没刮到的: 排除来源本来就没有的缺项. */
   missing_unscraped: z.enum(["true"]).optional().catch(undefined),
   /** 变性/伪娘类演员标记: 提示依据 (any = 确认 + 疑似). */
   performer_flag: z.enum(PERFORMER_FLAG_LEVELS).optional().catch(undefined),

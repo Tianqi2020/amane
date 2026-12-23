@@ -4,7 +4,8 @@
 (原网址 302 到 ``now_printing.jpg``, 回 200), 页面就显示占位图; 同号通販行的封面往往还在.
 刷新系列清单时这里把每部作品的封面与剧照下到本地:
 
-- 封面按来源给的候选顺序试 (``SeriesWork.covers``: DMM 配信 → r18 镜像的配信 / 通販行), 取第一张真图;
+- 封面按来源给的候选顺序试 (``SeriesWork.covers``: DMM 配信 → r18 镜像的配信 / 通販行), 取第一张真图; 都确定没有时再试 DVD 封套候选
+  (``SeriesWork.dvd_covers``), 最后到自存封面的兜底站找 (``more_covers``, 见 ``handlers/series_cover_rescue.py``);
 - 取到的是竖图时接着试其余封面候选与同一部片的 DVD 封套 (``SeriesWork.dvd_covers``), 有横图就换成它 (存成 ``jacket``: 文件名变了, 浏览器不会继续用
   旧封面); 都没有就留竖图, ``info.json`` 的 ``landscape`` 记假, 隔 ``JACKET_RETRY_AFTER`` 再找. 没记过横竖的旧缓存下次刷新时量一次, 横图只补记;
 - 剧照按组试 (``SeriesWork.still_sets``), 取第一组能下到的; 组内遇到第一张下不到或是占位图就停 (DMM 的剧照张数未知, 按序号推导);
@@ -19,7 +20,7 @@
   主机名被 DNS 答成内网地址被出站策略拒绝不算 (``net/egress.py``), 按临时失败再试;
 - 新结果是 ``failed`` / ``not_found`` 而旧结果是 ``cached`` 时保留旧的 ``info.json`` 与文件, 只更新 ``fetched_at`` 与失败次数.
 
-已有 ``info.json`` 的作品不再下载; ``not_found`` 隔 ``RETRY_AFTER``, 判定口径早于 ``NOT_FOUND_RULE`` 的立即重试一次; ``failed`` 与剧照不全的从 ``FAILED_RETRY_AFTER`` 起按连续失败次数指数退避, 封顶 ``RETRY_AFTER``. 图片只按作品番号存, 与片库的
+已有 ``info.json`` 的作品不再下载; ``not_found`` 隔 ``RETRY_AFTER`` (发售前后的隔 ``NEW_RELEASE_RETRY_AFTER``, 兜底站没答复的按连续次数退避), 判定口径早于 ``NOT_FOUND_RULE`` 的立即重试一次; ``failed`` 与剧照不全的从 ``FAILED_RETRY_AFTER`` 起按连续失败次数指数退避, 封顶 ``RETRY_AFTER``. 图片只按作品番号存, 与片库的
 ``resources`` (``Resource`` 表, 由清理任务按影片引用回收) 无关, 清掉整个目录只是下次刷新时重下 (已下架的可能下不回来).
 """
 
@@ -31,7 +32,7 @@ import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -39,13 +40,15 @@ from uuid import uuid4
 import structlog
 
 from ..net.egress import EgressPolicy
+from ..net.errors import SourceError
 from ..net.http import FAILURE_PERMANENT, FAILURE_SIZE_CAP
+from ..utils.dates import normalize_calendar_date
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_oriented_size
 from .placeholders import SizePolicy, is_placeholder_sha256, is_placeholder_url, size_calibrated
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 
     from ..crawlers.models import SeriesWork
     from ..net.http import WebClient
@@ -57,6 +60,9 @@ MAX_WORK_BYTES = 5 * 1024 * 1024
 """每部作品封面加剧照的总字节上限 (用户 2026-12 定「每部片大约不超过 5 MB, 含剧照」)."""
 RETRY_AFTER = timedelta(days=7)
 """``not_found`` 的作品隔多久再试."""
+NEW_RELEASE_RETRY_AFTER = timedelta(days=1)
+"""上次试的时候还没发售、或发售不满 ``NEW_RELEASE_WINDOW`` 的 ``not_found`` 作品隔多久再试: 图多在发售前后才上."""
+NEW_RELEASE_WINDOW = timedelta(days=14)
 FAILED_RETRY_AFTER = timedelta(hours=1)
 """``failed`` (临时失败没拿到封面) 与剧照没下全的作品首次隔多久再试; 之后每连续失败一次翻倍, 封顶 ``RETRY_AFTER``."""
 JACKET_RETRY_AFTER = timedelta(days=30)
@@ -64,9 +70,9 @@ JACKET_RETRY_AFTER = timedelta(days=30)
 LANDSCAPE_MIN_RATIO = 1.2
 """宽高比低于它的封面算竖图; 与 ``web/src/components/series/series-work-cover.tsx`` 的同名常量一致."""
 INFO_NAME = "info.json"
-NOT_FOUND_RULE = 2
+NOT_FOUND_RULE = 3
 """「确定没有」的判定口径版本, 写进 ``info.json`` 的 ``rule``; 口径收紧时加一, 旧口径记的 ``not_found`` 不等 ``RETRY_AFTER`` 立即重试.
-2: DNS 答成内网的出站拒绝改按临时失败 (1 时记成了 ``not_found``)."""
+2: DNS 答成内网的出站拒绝改按临时失败 (1 时记成了 ``not_found``). 3: 没有封面候选或候选都没有时, 还试 DVD 封套候选与自存封面的兜底站."""
 
 ImageStatus = Literal["cached", "not_found", "failed", "pending"]
 
@@ -106,7 +112,7 @@ class CachedWork:
     still_set: int = 0
     """剧照取自 ``SeriesWork.still_sets`` 的第几组; 补剧照时接着这一组往下下."""
     failures: int = 0
-    """连续临时失败的次数 (``failed`` 或剧照不全); 下全或确定没有时清零, 重试间隔据此退避."""
+    """连续临时失败的次数 (``failed``、剧照不全, 或 ``not_found`` 而有兜底站没答复); 下全或确定没有时清零, 重试间隔据此退避."""
     cover_source: str | None = None
     fetched_at: datetime | None = None
     sources_tried: tuple[str, ...] = field(default=())
@@ -114,6 +120,20 @@ class CachedWork:
     """封面是横图; 假是找过 DVD 封套仍只有竖图; None 是没量过 (旧缓存) 或找封套时遇到临时失败, 下次刷新再找."""
     rule: int = NOT_FOUND_RULE
     """写这份结果时的判定口径 (``NOT_FOUND_RULE``); 没写这个键的旧文件按 1."""
+    release: str | None = None
+    """清单里的发售日, 只用来定重试间隔; 写入时取作品自己的."""
+
+
+@dataclass(frozen=True)
+class ExtraCovers:
+    """一个兜底站给的封面候选; ``transient`` 是该站这次没答复, ``client`` 是下这些图要用的通道 (缺省用缓存自己的)."""
+
+    urls: tuple[str, ...] = ()
+    transient: bool = False
+    client: WebClient | None = None
+
+
+type MoreCovers = Callable[[SeriesWork], AsyncIterator[ExtraCovers]]
 
 
 @dataclass(frozen=True)
@@ -136,6 +156,14 @@ def retry_delay(failures: int) -> timedelta:
     return min(FAILED_RETRY_AFTER * 2 ** min(max(failures - 1, 0), 16), RETRY_AFTER)
 
 
+def _not_found_delay(cached: CachedWork, fetched_at: datetime) -> timedelta:
+    """``not_found`` 的重试间隔."""
+    release = normalize_calendar_date(cached.release)
+    fresh = release is not None and fetched_at.date() < date.fromisoformat(release) + NEW_RELEASE_WINDOW
+    delay = NEW_RELEASE_RETRY_AFTER if fresh else RETRY_AFTER
+    return min(delay, retry_delay(cached.failures)) if cached.failures else delay
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -156,11 +184,13 @@ class SeriesCatalogImageCache:
         *,
         confirmed_placeholder: Callable[[], frozenset[str]] = frozenset,
         max_work_bytes: int = MAX_WORK_BYTES,
+        more_covers: MoreCovers | None = None,
     ) -> None:
         self._base = base_dir
         self._client = client
         self._confirmed = confirmed_placeholder
         self._max = max_work_bytes
+        self._more_covers = more_covers
 
     @property
     def base_dir(self) -> Path:
@@ -202,6 +232,7 @@ class SeriesCatalogImageCache:
             sources_tried=tuple(u for u in tried if isinstance(u, str)) if isinstance(tried, list) else (),
             landscape=landscape if isinstance(landscape := data.get("landscape"), bool) else None,
             rule=rule if isinstance(rule, int) and not isinstance(rule, bool) and rule > 0 else 1,
+            release=release if isinstance(release := data.get("release"), str) else None,
         )
 
     def status(self, number: str) -> tuple[ImageStatus, CachedWork | None]:
@@ -223,7 +254,7 @@ class SeriesCatalogImageCache:
         return path if path.is_file() else None
 
     def due(self, number: str, *, now: datetime | None = None) -> bool:
-        """这部作品要不要 (再) 下载: 没缓存过; 或没找到已过 ``RETRY_AFTER`` (旧口径记的立即); 或临时失败 / 剧照不全已过 ``retry_delay``;
+        """这部作品要不要 (再) 下载: 没缓存过; 或没找到已过 ``_not_found_delay`` (旧口径记的立即); 或临时失败 / 剧照不全已过 ``retry_delay``;
         或封面没量过横竖, 或只有竖图已过 ``JACKET_RETRY_AFTER``."""
         cached = self.read(number)
         if cached is None:
@@ -236,7 +267,11 @@ class SeriesCatalogImageCache:
             return True
         if cached.fetched_at is None:
             return True
-        retry = RETRY_AFTER if cached.status == "not_found" else retry_delay(cached.failures)
+        retry = (
+            _not_found_delay(cached, cached.fetched_at)
+            if cached.status == "not_found"
+            else retry_delay(cached.failures)
+        )
         return (now or _now()) - cached.fetched_at >= retry
 
     async def fill(
@@ -262,20 +297,18 @@ class SeriesCatalogImageCache:
         tried: list[str] = []
         cover: str | None = None
         cover_source: str | None = None
-        transient = False
+        transient = unanswered = False
         if keep_cover is not None and prev is not None and not force:
             cover, cover_source = keep_cover, prev.cover_source
             budget -= (target / keep_cover).stat().st_size
         else:
-            for url in work.covers():
-                tried.append(url)
-                got = await self._download(url, target, "cover", "cover", budget, pause)
-                if got.name is not None:
-                    cover, size = got.name, got.size
-                    cover_source = url
-                    budget -= size
-                    break
-                transient = transient or got.transient
+            got = await self._first_cover(work.covers(), target, budget, pause, tried)
+            transient = got.transient
+            if got.name is None and not transient:
+                got, unanswered = await self._rescue_cover(work, target, budget, pause, tried)
+                transient = got.transient
+            cover, cover_source = got.name, got.source
+            budget -= got.size
         if cover is None:
             if keep_cover is not None and prev is not None:
                 # 旧的已缓存, 这次没拿到: 保留旧文件与旧信息, 只记下这次的时间与失败次数.
@@ -290,7 +323,7 @@ class SeriesCatalogImageCache:
             failed = transient
             result = CachedWork(
                 status="failed" if failed else "not_found",
-                failures=(prev.failures if prev is not None else 0) + 1 if failed else 0,
+                failures=(prev.failures if prev is not None else 0) + 1 if failed or unanswered else 0,
                 fetched_at=_now(),
                 sources_tried=tuple(tried),
             )
@@ -358,6 +391,49 @@ class SeriesCatalogImageCache:
         self._write_info(target, work, result)
         self._remove_stale(target, {INFO_NAME, *(n for n in (cover, *stills) if n)})
         return result
+
+    async def _first_cover(
+        self,
+        urls: Iterable[str],
+        target: Path,
+        budget: int,
+        pause: Callable[[], Awaitable[None]] | None,
+        tried: list[str],
+        client: WebClient | None = None,
+    ) -> _Fetch:
+        """依次试 ``urls`` 里没试过的, 返回第一张真图; 都没有时 ``transient`` 表示其中有临时失败的."""
+        transient = False
+        for url in urls:
+            if url in tried:
+                continue
+            tried.append(url)
+            got = await self._download(url, target, "cover", "cover", budget, pause, client)
+            if got.name is not None:
+                return replace(got, source=url)
+            transient = transient or got.transient
+        return _Fetch(transient=transient)
+
+    async def _rescue_cover(
+        self,
+        work: SeriesWork,
+        target: Path,
+        budget: int,
+        pause: Callable[[], Awaitable[None]] | None,
+        tried: list[str],
+    ) -> tuple[_Fetch, bool]:
+        """来源给的封面候选都确定没有: 试 DVD 封套候选, 再逐个问兜底站. 返回 (下载结果, 有兜底站没答复).
+        兜底站自己的失败不算作品的临时失败, 免得一个站断线时误判成网络不通而停掉整批下图."""
+        got = await self._first_cover(work.dvd_covers, target, budget, pause, tried)
+        if got.name is not None or got.transient or self._more_covers is None:
+            return got, False
+        unanswered = False
+        async for extra in self._more_covers(work):
+            got = await self._first_cover(extra.urls, target, budget, pause, tried, extra.client)
+            if got.name is not None:
+                logger.info("series work cover rescued", number=work.number, url=got.source)
+                return got, False
+            unanswered = unanswered or extra.transient or got.transient
+        return _Fetch(), unanswered
 
     async def _find_jacket(
         self,
@@ -427,10 +503,12 @@ class SeriesCatalogImageCache:
         kind: str,
         budget: int,
         pause: Callable[[], Awaitable[None]] | None = None,
+        client: WebClient | None = None,
     ) -> _Fetch:
         """下一张图, 是真图就改名成 ``{stem}.{ext}`` 并返回文件名与字节数; 否则 ``name`` 为 None, ``transient`` 区分
         临时失败 (连接 / 超时 / 5xx / 429 / 写盘出错, 过一阵再试有希望) 与确定没有 (占位图、非图片、4xx、超预算)."""
-        assert self._client is not None
+        client = client or self._client
+        assert client is not None
         if budget <= 0:
             return _Fetch()
         if pause is not None:
@@ -447,7 +525,7 @@ class SeriesCatalogImageCache:
             return False
 
         try:
-            ok = await self._client.download(
+            ok = await client.download(
                 url,
                 tmp,
                 egress=_EGRESS,
@@ -466,11 +544,15 @@ class SeriesCatalogImageCache:
             data = tmp.read_bytes()
             if is_placeholder_sha256(hashlib.sha256(data).hexdigest(), self._confirmed()):
                 return _Fetch()
-            if _SIZES.suspect_reason(kind, len(data), None, check_floor=size_calibrated(url)) is not None:
+            original = url.split("id_/", 1)[-1]  # 网页存档的副本按原址的主机判大小
+            if _SIZES.suspect_reason(kind, len(data), None, check_floor=size_calibrated(original)) is not None:
                 return _Fetch()
             name = f"{stem}.{_EXT.get(mime or '', 'jpg')}"
             tmp.replace(target / name)
             return _Fetch(name=name, size=len(data))
+        except SourceError as exc:  # 存档站的下载通道限速后抛出
+            logger.warning("series work image source unavailable", url=url, error=str(exc))
+            return _Fetch(transient=True)
         except OSError:
             logger.warning("series work image write failed", url=url, exc_info=True)
             return _Fetch(transient=True)

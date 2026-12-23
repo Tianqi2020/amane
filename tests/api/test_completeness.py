@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
+from amane.db.online_check_models import OnlineCheck
 from amane.enums import CompletenessItem
 from tests.db.test_completeness import _seed
 
@@ -34,8 +35,17 @@ class TestHttp:
         assert (
             await client.patch("config", json={"completeness": {"required": ["directors", "series"]}})
         ).status_code == 200
-        resp = await client.get("metadata", params={"missing_required": "true", "missing_unscraped": "true"})
+        # 「缺必需项」不含来源没有的; 来源没有的单独筛
+        resp = await client.get("metadata", params={"missing_required": "true"})
         assert {item["id"] for item in resp.json()["items"]} == {ids["bare"]}
+        resp = await client.get("metadata", params={"required_source_none": "true"})
+        assert {item["id"] for item in resp.json()["items"]} == {ids["no_director"], ids["not_scraped"]}
+        await repo.save_online_checks([OnlineCheck(metadata_id=ids["no_director"], items=["directors"])])
+        resp = await client.get("metadata", params={"missing_required": "true"})
+        by_id = {item["id"]: item for item in resp.json()["items"]}
+        assert set(by_id) == {ids["bare"], ids["no_director"]}
+        assert by_id[ids["no_director"]]["missing_source_none"] == ["series"]
+        await repo.delete_online_checks([ids["no_director"]])
         resp = await client.get("metadata", params={"missing": ["directors"], "search": "CMP-002"})
         item = resp.json()["items"][0]
         assert item["missing"] == ["directors", "series"]

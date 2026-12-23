@@ -607,7 +607,7 @@ class TestSyntheticKeysSkipGenericRequests:
         assert spy.raw_requests == [] and spy.dmm_requests == []
 
     def test_snapshot_downloader_unsupported_method_raises_clear_error(self) -> None:
-        downloader = ast._SnapshotDownloader(web_of(FakeWeb()), HttpClient(web=web_of(FakeWeb())), "https://x/raw")
+        downloader = ast.SnapshotDownloader(web_of(FakeWeb()), HttpClient(web=web_of(FakeWeb())), "https://x/raw")
         with pytest.raises(NotImplementedError, match="head_info"):
             downloader.head_info  # noqa: B018
         assert not hasattr(downloader, "_private")  # 下划线开头的探测仍是 AttributeError

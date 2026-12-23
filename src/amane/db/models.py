@@ -2180,6 +2180,7 @@ from . import download_models as _download_models  # noqa: E402, F401  (fork)
 from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
 from . import localized_name_models as _localized_name_models  # noqa: E402, F401  (fork)
+from . import online_check_models as _online_check_models  # noqa: E402, F401  (fork)
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401
 from . import pinned_url_models as _pinned_url_models  # noqa: E402, F401
 from . import processing_hold_models as _processing_hold_models  # noqa: E402, F401  (fork) 暂停处理标记

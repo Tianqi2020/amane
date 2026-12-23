@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from .resource_store import ResourceStore
 
 ARCHIVE_KEY_PREFIX = "https://web.archive.org/web/id_/"
-"""存档剧照副本的资源键前缀 (``archive_still.archive_key``): 合成地址, 不能直接请求; 资源表里的这类行只能经存档门 (``_SnapshotDownloader``) 下载."""
+"""存档剧照副本的资源键前缀 (``archive_still.archive_key``): 合成地址, 不能直接请求; 资源表里的这类行只能经存档门 (``SnapshotDownloader``) 下载."""
 
 
 def is_archive_key(url: str) -> bool:
