@@ -113,6 +113,60 @@ describe("节点选择框", () => {
   });
 
   it.each([
+    ["多选", [], " “苏黎世”\n", '["ch-zur"]', false],
+    ["多选", ["us-nyc"], "zurich", '["us-nyc","ch-zur"]', false],
+    ["多选", ["ch-zur"], "苏黎世", '["ch-zur"]', false],
+    ["多选", [], "美国", "[]", true],
+    ["多选", [], "没有这个城市", "[]", true],
+    ["多选", [], "“”", "[]", true],
+    ["单选", "", "苏黎世", '"ch-zur"', false],
+    ["单选", "us-nyc", "苏黎世", '"ch-zur"', false],
+    ["单选", "us-nyc", "美国", '"us-nyc"', false],
+  ])(
+    "%s (已选 %j): 输入 %j 后点别处, 得到 %s, 提示没有选中: %s",
+    async (_, saved, typed, chosen, hint) => {
+      reply.mockImplementation(() => Response.json({ nodes: NODES }));
+      render(<Picker saved={saved} />);
+      const input = screen.getByRole("combobox");
+      act(() => input.focus());
+      await screen.findByText("印度 · 德里 Delhi (in-vir) · 虚拟位置");
+      fireEvent.change(input, { target: { value: typed } });
+      act(() => input.blur());
+      expect(screen.getByRole("status").textContent).toBe(chosen);
+      expect(screen.queryAllByText(/^没有选中/)).toHaveLength(hint ? 1 : 0);
+      act(() => input.focus());
+      expect(screen.queryAllByText(/^没有选中/)).toHaveLength(0);
+    },
+  );
+
+  it("打字时列表还没取到, 到了以后按回车也能选中", async () => {
+    client.setConfig({
+      fetch: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return Response.json({ nodes: NODES });
+      },
+    });
+    render(<Picker saved={[]} />);
+    const input = screen.getByRole("combobox");
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "苏黎世" } });
+    expect(fireEvent.keyDown(input, { key: "Enter", code: "Enter" })).toBe(false); // 没有提交表单
+    await screen.findByText("瑞士 · 苏黎世 Zurich (ch-zur)");
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(screen.getByRole("status").textContent).toBe('["ch-zur"]');
+  });
+
+  it("选过的节点不再列出, 再点一次不会取消", async () => {
+    reply.mockImplementation(() => Response.json({ nodes: NODES }));
+    render(<Picker saved={["ch-zur"]} />);
+    act(() => screen.getByRole("combobox").focus());
+    await screen.findByText("印度 · 德里 Delhi (in-vir) · 虚拟位置");
+    expect(screen.queryAllByRole("option").map((o) => o.textContent)).not.toContain(
+      "瑞士 · 苏黎世 Zurich (ch-zur)",
+    );
+  });
+
+  it.each([
     ["多选", [], "苏黎世", '["ch-zur"]'],
     ["多选", [], "Zurich", '["ch-zur"]'],
     ["多选", [], "没有这个城市", "[]"],

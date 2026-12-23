@@ -10,6 +10,15 @@ export function countryName(code: string, language: string): string {
   }
 }
 
+/** 只比较文字和数字: 粘贴来的内容常带引号、空格或标点. */
+const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/** 输入的文字能找到哪些选项; 只有标点时与没有输入一样, 返回全部. */
+export function matchNodes<T extends { label: string }>(options: readonly T[], typed: string): T[] {
+  const wanted = plain(typed);
+  return options.filter((option) => plain(option.label).includes(wanted));
+}
+
 /** 下拉的选项: 按国家名、城市排列. `saved` 里不在列表中的节点 (已下架, 或列表没有取到) 排在最后, 只显示短名. */
 export function nodeOptions(
   nodes: readonly Pick<NodeOption, "code" | "country_code" | "city" | "virtual">[],

@@ -4557,6 +4557,7 @@
     "pickPlaceholder": "按国家或城市搜索",
     "listLoading": "正在取节点列表…",
     "noMatch": "没有匹配的节点",
+    "notPicked": "没有选中: 找不到「{{text}}」, 或找到了不止一个. 请从列表里点选",
     "listFailed": "取不到节点列表",
     "virtualLocation": "虚拟位置",
     "status": {
