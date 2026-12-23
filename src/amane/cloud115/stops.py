@@ -67,10 +67,13 @@ async def check_key(repo: Repository, hot: HotSettings, kind: DiscardPackKind) -
     """这种包设了密码, 且所用的钥匙导出过: 钥匙丢了, 传上去的包就再也打不开."""
     key_id = hot.discard.key_id_for(hot.discard.password_for(kind))
     if key_id is None:
-        raise NotReady(Cloud115PauseReason.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置」里填好默认密码")
+        raise NotReady(
+            Cloud115PauseReason.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置与回收站」里填好默认密码"
+        )
     if key_id not in await repo.exported_keys():
         raise NotReady(
-            Cloud115PauseReason.KEY_NOT_EXPORTED, "现在用的钥匙还没导出过: 先在「设置 → 弃置」里导出一份钥匙表收好"
+            Cloud115PauseReason.KEY_NOT_EXPORTED,
+            "现在用的钥匙还没导出过: 先在「设置 → 弃置与回收站」里导出一份钥匙表收好",
         )
 
 

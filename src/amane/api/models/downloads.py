@@ -41,7 +41,7 @@ class DownloadBrief(BaseModel):
     link_count: int = Field(default=0, description="视频来源的链接条数 (不含外挂字幕文件)")
     has_subtitle_file: bool = False
     best_quality: ForumQuality | None = Field(default=None, description="视频链接所在帖子标题里最高的清晰度")
-    target_met: bool = Field(default=False, description="已抽出的链接是否达到停止条件 (设置 > 论坛)")
+    target_met: bool = Field(default=False, description="已抽出的链接是否达到停止条件 (设置 → 论坛下载)")
     next_search_at: datetime | None = None
     last_searched_at: datetime | None = None
     jl_state: JlWantState = Field(description="JavLibrary「我想要」写入状态")

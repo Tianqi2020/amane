@@ -703,8 +703,8 @@
       "listed": "Account: {{owned}} owned, {{watched}} watched, {{wanted}} wanted",
       "planned": "Planned: {{add}} to add, {{remove}} to remove",
       "done": "Done: {{added}} added, {{removed}} removed, {{failed}} failed",
-      "deletedPending_one": "{{count}} deleted film is waiting for your decision (Settings > JavLibrary sync)",
-      "deletedPending_other": "{{count}} deleted films are waiting for your decision (Settings > JavLibrary sync)",
+      "deletedPending_one": "{{count}} deleted film is waiting for your decision (Downloads → JavLibrary sync)",
+      "deletedPending_other": "{{count}} deleted films are waiting for your decision (Downloads → JavLibrary sync)",
       "wanted": "Wanted list: {{added}} new, {{removed}} dropped",
       "failures": "Failures: {{value}}"
     },

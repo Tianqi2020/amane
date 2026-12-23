@@ -173,7 +173,8 @@ class _Upload:
         """钥匙丢了, 传上去的包就再也打不开."""
         if parcels and not {parcel.pack.key_id for parcel in parcels} <= await self._repo.exported_keys():
             raise JobTrouble(
-                Cloud115JobProblem.KEY_NOT_EXPORTED, "包用的钥匙还没导出过: 先在「设置 → 弃置」里导出一份钥匙表收好"
+                Cloud115JobProblem.KEY_NOT_EXPORTED,
+                "包用的钥匙还没导出过: 先在「设置 → 弃置与回收站」里导出一份钥匙表收好",
             )
 
     # --- 重新打包 ---
@@ -184,7 +185,7 @@ class _Upload:
         discard = self._ctx.hot.discard
         if discard.key_id_for(discard.password_for(kind)) is None:
             raise JobTrouble(
-                Cloud115JobProblem.KEY_NOT_EXPORTED, "还没设置压缩包的密码: 先在「设置 → 弃置」里填好默认密码"
+                Cloud115JobProblem.KEY_NOT_EXPORTED, "还没设置压缩包的密码: 先在「设置 → 弃置与回收站」里填好默认密码"
             )
         target = aside(parcel.path, self._root, REDONE_FOLDER)
         files = self._ctx.work / "files"
