@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 from curl_cffi.requests.exceptions import Timeout
 
-from amane.cloud115.api import ROOT_ID, Cloud115LoginApp, LoginLost, Rejected, Session, Throttled, Unreachable
+from amane.cloud115.api import ROOT_ID, Cloud115LoginApp, LoginLost, Session, Throttled, Unreachable
 from amane.cloud115.cloud_download.api import AddOutcome, CloudTaskStatus, WebCloudDownload, find_tasks, parse_added
 from amane.cloud115.cloud_download.check import SAMPLE, CloudDownloadCheck
 from amane.cloud115.web_api import WebApi
@@ -83,6 +83,32 @@ async def test_add_reports_each_link(bench: Bench) -> None:
     assert (quota.total, quota.left) == (2, 0)
 
 
+@pytest.mark.parametrize("sealed", [False, True])
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [
+        (10008, AddOutcome.EXISTS),
+        (10004, AddOutcome.BAD_LINK),
+        (10010, AddOutcome.NO_QUOTA),
+        (911, AddOutcome.REFUSED),
+        (12345, AddOutcome.REFUSED),
+    ],
+)
+async def test_refused_link_is_a_result_not_an_error(
+    bench: Bench, code: int, outcome: AddOutcome, sealed: bool
+) -> None:
+    """没收下时 115 把原因写在最外层."""
+    reply: dict[str, Any] = {"state": False, "errno": code, "errcode": code, "error_msg": "没收下"}
+    data = bench.cloud.crypto.seal_response(reply) if sealed else "不是密文"
+    bench.cloud.fail["add"] = (200, {**reply, "data": data})
+    for urls in ([A], [A, B]):
+        links = await bench.api.add(urls, "9")
+        assert [(link.url, link.outcome, link.code, link.info_hash, link.message) for link in links] == [
+            (url, outcome, code, None, "没收下") for url in urls
+        ]
+    assert bench.cloud.actions == ["add"] * 2
+
+
 async def test_tasks_are_found_on_later_pages_and_canceled_without_deleting_files(bench: Bench) -> None:
     await bench.api.add([A, B, C], "9")
     found = await find_tasks(bench.api, ["a" * 40, "f" * 40])
@@ -118,7 +144,6 @@ async def test_odd_replies_to_add(body: dict[str, Any], urls: list[str], outcome
     [
         ((200, {"state": False, "errno": 990001, "error": "登录超时"}), LoginLost),
         ((405, {}), Throttled),
-        ((200, {"state": False, "errno": 1, "error": "不行"}), Rejected),
         ((200, {"state": True, "data": "不是密文"}), Unreachable),
     ],
 )

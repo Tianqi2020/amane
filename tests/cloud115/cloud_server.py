@@ -1,4 +1,4 @@
-"""本机上的假 115 云下载服务: 交任务、任务列表、配额与取消. 配额与列表的字段、请求与应答的加密按真接口核对, 其余按 p115client 的说明写."""
+"""本机上的假 115 云下载服务: 交任务、任务列表、配额与取消. 按真接口核对过; 配额用完与链接不对的应答按 p115client 的说明写."""
 
 from __future__ import annotations
 
@@ -41,7 +41,13 @@ class FakeCloud:
     def add(self, fields: dict[str, str]) -> dict[str, Any]:
         urls = [fields[key] for key in sorted(fields) if key.startswith("url[")]
         results = [self._add_one(url, fields["wp_path_id"]) for url in urls]
+        if len(results) == 1 and not results[0]["state"]:
+            return {key: value for key, value in results[0].items() if key not in ("info_hash", "url")}
         return {"state": True, "errno": 0, "errcode": 0, "result": results}
+
+    def seal(self, reply: dict[str, Any]) -> dict[str, Any]:
+        """只交一条而没收下时, 原因写在最外层, 不加密."""
+        return {"state": True, "data": self.crypto.seal_response(reply)} if reply["state"] else reply
 
     def _add_one(self, url: str, folder: str) -> dict[str, Any]:
         found = re.search(r"btih:([0-9a-f]{40})", url)
@@ -117,7 +123,7 @@ def _handler(fake: FakeCloud) -> type[BaseHTTPRequestHandler]:
                 assert "115wangpan_android" in self.headers["User-Agent"]
                 fields = fake.crypto.open_request(self._form()["data"])
                 assert fields["ac"] == "add_task_urls"
-                self._answer("add", lambda: {"state": True, "data": fake.crypto.seal_response(fake.add(fields))})
+                self._answer("add", lambda: fake.seal(fake.add(fields)))
             else:
                 assert parse_qs(url.query)["ac"] == ["task_del"]
                 form = self._form()

@@ -59,7 +59,10 @@ class FakeLinks:
 
     async def add(self, urls: Sequence[str], folder_id: str) -> list[AddedLink]:
         self.added.append(tuple(urls))
-        return [self._add(url, folder_id) for url in urls]
+        added = [self._add(url, folder_id) for url in urls]
+        if len(added) == 1 and added[0].outcome is AddOutcome.EXISTS:
+            return [replace(added[0], info_hash=None)]  # 115 只收到一条重复的时, 不说是哪个任务
+        return added
 
     def _add(self, url: str, folder_id: str) -> AddedLink:
         key = content_key(url)
