@@ -383,7 +383,7 @@
     "toLogs": "去看日志",
     "toTrash": "去回收站",
     "toDownloads": "去下载页",
-    "toAccounts": "账号、密钥与密码"
+    "toAccounts": "账号与密钥"
   },
   "featureHidden": {
     "notice": "此功能已在设置中隐藏入口, 仍可通过当前地址使用.",

@@ -37,7 +37,7 @@ test("收藏按钮: 影片与系列都只剩收藏的, 海报与列表一致, �
   await page.locator("main").getByText("列表", { exact: true }).first().click();
   await expect.poll(async () => (await shownNumbers(page)).toSorted()).toEqual(favorites);
 
-  await page.getByRole("tab", { name: "系列" }).click();
+  await page.getByRole("tab", { name: "系列", exact: true }).click();
   for (const name of Object.keys(manifest.facets.series)) {
     await expect(page.locator("main").getByText(name, { exact: true })).toHaveCount(
       manifest.favorite_series.includes(name) ? 1 : 0,
