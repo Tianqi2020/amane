@@ -1768,14 +1768,14 @@ class MetadataRepoMixin(RepositoryMixinBase):
             return True
 
     async def discard_pack_files(self, paths: Collection[str]) -> dict[str, PackFile]:
-        """(fork) 这些登记路径上现在那个包登记的字节数与 SHA-1; 没有登记行的不在结果里."""
+        """(fork) 这些登记路径上现在那个包登记的字节数、SHA-1 与在 115 上的位置; 没有登记行的不在结果里."""
         async with self._session() as session:
             rows = await session.exec(
-                select(DiscardPack.path, DiscardPack.size, DiscardPack.sha1).where(
+                select(DiscardPack.path, DiscardPack.size, DiscardPack.sha1, DiscardPack.remote_path).where(
                     col(DiscardPack.path).in_(list(paths)), col(DiscardPack.state).in_(("active", "restore_pending"))
                 )
             )
-            return {path: PackFile(size, sha1) for path, size, sha1 in rows.all()}
+            return {path: PackFile(size, sha1, remote_path) for path, size, sha1, remote_path in rows.all()}
 
     async def import_discard_packs(self, packs: Sequence[DiscardPack]) -> int:
         """(fork) 导入的包登记: 缺的补上 (按路径加钥匙认), 已有的不动. 返回新增行数."""

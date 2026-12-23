@@ -58,6 +58,8 @@ class PackFile:
 
     size: int | None = None
     sha1: str | None = None
+    remote_path: str | None = None
+    """传到 115 以后的位置; 没传过为空."""
 
     @property
     def has_sums(self) -> bool:

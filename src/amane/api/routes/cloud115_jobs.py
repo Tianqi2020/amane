@@ -195,6 +195,14 @@ def _copy(option: list[CloudCopy]) -> Cloud115Copy:
     )
 
 
+async def _held(repo: RepoDep, number: str) -> bool:
+    """暂停处理的片; 清单读不出来时按暂停算."""
+    try:
+        return (await film_holds(repo)).holds(number)
+    except HoldsUnavailable:
+        return True
+
+
 @router.get("/copies")
 async def cloud115_jobs_copies(
     number: Annotated[str, Query(min_length=1, max_length=100)], repo: RepoDep, config: ConfigDep, service: ServiceDep
@@ -203,14 +211,10 @@ async def cloud115_jobs_copies(
     key = match_key(number)
     running = (await repo.cloud115_live_jobs([key])).get(key, [])
     fetching = next((job for job in running if job.kind == Cloud115JobKind.FETCH), None)
-    try:
-        held = (await film_holds(repo)).holds(number)
-    except HoldsUnavailable:
-        held = True
     return Cloud115Copies(
         number=number,
         options=[_copy(option) for option in together(await copies_of(repo, config.hot.cloud115, key))],
-        held=held,
+        held=await _held(repo, number),
         fetching=job_item(fetching, service.live.get(fetching.id or 0)) if fetching is not None else None,
     )
 
@@ -222,6 +226,8 @@ async def cloud115_jobs_fetch(
     """把挑的这一份取回本机. 这部片已经在取回时返回那一件."""
     if not config.hot.cloud115.fetch_folder:
         raise HTTPException(status_code=409, detail="还没设置取回的影片放在哪")
+    if await _held(repo, req.number):
+        raise HTTPException(status_code=409, detail="这部片暂停处理, 现在不能取回")
     key = match_key(req.number)
     present = {copy.id for copy in await copies_of(repo, config.hot.cloud115, key)}
     if not present.issuperset(req.ids):
