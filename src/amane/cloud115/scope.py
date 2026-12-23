@@ -19,6 +19,8 @@ def _within(path: str, folder: str) -> bool:
 
 STAGING = "打包暂存"
 """归档文件夹里放传到一半的新包的文件夹: 不盘点、不整理."""
+REVIEW = "待审核"
+"""归档文件夹里放等用户在 115 上看过的片的文件夹, 里面按归档后的结构分."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +68,10 @@ class Scope:
     def archived(self, path: str) -> bool:
         """在归档文件夹里."""
         return _within(path, self.archive)
+
+    def reviewing(self, path: str) -> bool:
+        """在「待审核」里: 用户说通过之前不归档、不删、不重新打包."""
+        return _within(path, f"{self.archive}/{REVIEW}")
 
     def verified(self, path: str, manual_number: str | None, origin: str | None = None) -> bool:
         """内容是否核实过: 手动填过番号, 在核实过的文件夹里, 或已在归档分组里 (只有核实过的会归到那里).

@@ -338,12 +338,15 @@ async def test_sources_are_reviewed_by_folder_and_picked_per_file(client: AsyncC
     assert (top["undecided"], [(f["path"], f["files"], f["undecided"]) for f in top["folders"]]) == (2, [("/片", 3, 2)])
     below = await sources(parent="/片", undecided_only=True)
     assert [(f["name"], f["versions"], f["rule"]) for f in below["folders"]] == [("某系列", {}, None)]
-    undecided = (await client.get("cloud115/plan", params={"view": "undecided"})).json()
-    assert undecided["counts"]["undecided"] == 2
-    assert {item["reason"] for item in undecided["items"]} == {"undecided"}
+    review = (await client.get("cloud115/plan", params={"view": "review"})).json()
+    assert (review["counts"]["review"], review["counts"]["approved"]) == (2, 0)
+    assert {item["target_path"] for item in review["items"]} == {
+        f"/Amane/待审核/未核实/SSIS/{number}/某系列/{number}.mp4" for number in ("SSIS-002", "SSIS-003")
+    }
+    assert (await client.get("cloud115/plan", params={"view": "undecided"})).status_code == 422
 
     # 单个文件选来源, 其余由文件夹定.
-    file_id = next(item["file"]["id"] for item in undecided["items"] if item["file"]["name"] == "SSIS-002.mp4")
+    file_id = next(item["file"]["id"] for item in review["items"] if item["file"]["name"] == "SSIS-002.mp4")
     for version, status in (("没登记的", 422), ("x" * 101, 422), ("MGSTAGE-月额", 200)):
         assert (await client.patch(f"cloud115/files/{file_id}", json={"version": version})).status_code == status
     rule = {"path": "/片/某系列", "version": "R18", "transcoded": True}

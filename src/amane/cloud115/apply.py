@@ -22,7 +22,7 @@ from ..db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, C
 from ..db.repos.cloud115 import ROOT_ID, child_path
 from ..parsing import parse_file_info
 from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
-from .plan import DeleteStep
+from .plan import Cloud115PlanKind, DeleteStep
 from .scan import list_all, listed_entries
 
 if TYPE_CHECKING:
@@ -427,7 +427,8 @@ class Applier:
                 )
             )
             await self._repo.cloud115_index_moved(row.id, parent_id=target_id, name=step.name, path=step.target_path)
-            self._emptied[row.parent_id] = source_path
+            if step.kind.value != Cloud115PlanKind.REVIEW.value:  # 还没审核: 原来的文件夹空了也留着
+                self._emptied[row.parent_id] = source_path
 
     async def _remove_emptied(self) -> None:
         """整理腾空的来源文件夹删到回收站, 再往上看它的上级是否也空了. 范围的起点 (归档文件夹、指定的文件夹) 与范围外的不删."""

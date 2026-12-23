@@ -183,8 +183,9 @@ async def test_packed_originals_go_into_their_source_folder_unrenamed(repo: Repo
         (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/IKOA-原版/ABP-001.part2.rar"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001.zip"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001.srt"),
+        (Cloud115PlanKind.REVIEW, "/Amane/待审核/未核实/ABP/ABP-002/没写来源/ABP-002.rar"),
     }
-    assert [row.name for row in plan.undecided] == ["ABP-002.rar"] and plan.blocked == []
+    assert plan.blocked == []
 
 
 @pytest.mark.usefixtures("holds_ready")
@@ -256,7 +257,7 @@ async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> No
         (f"/Amane/未分类/ABP/ABP-009/{name}", f"/Amane/系列/某系列/ABP-009/{name}", library)
         for name in ("DMM-原版/ABP-009.mp4", "DMM-原版/ABP-009.srt")
     } | {("/下载/DMM/SSIS-003.mp4", "/Amane/未分类/SSIS/SSIS-003/DMM-原版/SSIS-003.mp4", other)}
-    assert plan.in_place == 1 and [row.name for row in plan.undecided] == ["ABP-009 4K.mp4"]
+    assert plan.in_place == 2
 
 
 @pytest.mark.asyncio
