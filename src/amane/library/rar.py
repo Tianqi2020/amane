@@ -326,11 +326,11 @@ def version_warning(banner: str) -> str | None:
     return None
 
 
-_version_cache: dict[tuple[str, float], str | None] = {}
+_version_cache: dict[tuple[str, float], str] = {}
 
 
-def exe_warning(exe: str) -> str | None:
-    """(同步) 这个 rar 程序的版本提示; 按路径与修改时间缓存."""
+def exe_banner(exe: str) -> str | None:
+    """(同步) 这个 rar 程序无参数运行打出的抬头; 按路径与修改时间缓存. 运行不了为空."""
     try:
         key = (exe, Path(exe).stat().st_mtime)
         if key not in _version_cache:
@@ -342,10 +342,16 @@ def exe_warning(exe: str) -> str | None:
                 check=False,
                 creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
-            _version_cache[key] = version_warning(run.stdout.decode("utf-8", errors="replace"))
+            _version_cache[key] = run.stdout.decode("utf-8", errors="replace")
         return _version_cache[key]
     except OSError, subprocess.TimeoutExpired:
         return None
+
+
+def exe_warning(exe: str) -> str | None:
+    """(同步) 这个 rar 程序的版本提示."""
+    banner = exe_banner(exe)
+    return version_warning(banner) if banner is not None else None
 
 
 def rar_warnings(config: DiscardConfig) -> list[str]:

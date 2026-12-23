@@ -50,6 +50,7 @@ import { arrangeNav } from "@/components/layout/nav-layout"; // (fork)
 import { VersionMenu } from "@/components/layout/version-menu";
 import { GlobalSearch } from "@/components/layout/global-search"; // (fork)
 import { ConnectionAlertBadge, ConnectionNavDot } from "@/components/connections/connection-alert"; // (fork)
+import { DependencyUpdatesBadge } from "@/components/dependencies/dependency-updates-badge"; // (fork)
 import { SeriesAlertBell } from "@/components/series/series-alert-badge";
 import { TranslationServiceBanner } from "@/components/llm-service/translation-service-banner";
 import { SystemAlertsBanner } from "./system-alerts-banner";
@@ -139,8 +140,13 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
     active: isNavActive(pathname, item.to, item.end),
     variant: "filled" as const,
     style: { borderRadius: "var(--mantine-radius-md)" },
-    // (fork) 「系统」旁的红点: 连接与网络里有现在用不了的项
-    rightSection: item.to === "/system" ? <ConnectionNavDot /> : undefined,
+    // (fork) 「系统」旁的红点: 连接与网络里有现在用不了的项; 「设置」旁的数字: 有新版的依赖项
+    rightSection:
+      item.to === "/system" ? (
+        <ConnectionNavDot />
+      ) : item.to === "/settings" ? (
+        <DependencyUpdatesBadge />
+      ) : undefined,
   };
   // 列表条目携带该页的默认参数: 入口地址不残留搜索词、页码与 agent 深链.
   // 路由的参数类型各不相同, 因此按 `to` 分支给字面量目标. 分类入口是种类索引页, 没有可承载的参数.

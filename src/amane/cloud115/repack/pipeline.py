@@ -447,10 +447,6 @@ class Repacker:
         """新包移到影片的文件夹, 再把旧文件删到回收站."""
         assert row.id is not None and row.number is not None and row.pack_name is not None
         original_id, name = row.id, row.pack_name
-        if row.key_id not in await self._repo.exported_keys():
-            raise OriginalTrouble(
-                Cloud115OriginalProblem.KEY_NOT_EXPORTED, "新包已传好; 先把钥匙表导出一份, 再换掉旧文件"
-            )
         async with self._remote:
             await self._ensure_free(row)
             old = await self._old_files(row)

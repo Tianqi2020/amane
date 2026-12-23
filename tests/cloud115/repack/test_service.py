@@ -32,7 +32,7 @@ from amane.cloud115.transfer.courier import TransferSlots
 from amane.cloud115.transfer.slots import Lane, Slots
 from amane.config import HotSettings
 from amane.config.manager import Cloud115Config, NetworkConfig, SurfsharkConfig
-from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, DiscardKeyExport
+from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
 from amane.db.models import DiscardPack, Library
 from amane.db.repos.cloud115_originals import OriginalQuery
 from amane.enums import TaskType
@@ -42,7 +42,7 @@ from amane.net.surfshark import NodeCatalog
 
 from ..fake_mihomo import PRIVATE_KEY, node
 from ..jobs.links import FakeLinks
-from .bench import CONFIG, KEY, VIDEO, Bench, archive, headers
+from .bench import CONFIG, VIDEO, Bench, archive, headers
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -126,7 +126,6 @@ async def _settled(stage: Stage) -> Cloud115RepackState:
 
 @pytest_asyncio.fixture
 async def stage(repo: Repository, fake_rar: str, tmp_path: Path, holds_ready: None) -> AsyncGenerator[Stage]:
-    await repo.note_keys_exported([KEY.id])
     bench = Bench(repo, fake_rar, tmp_path / "work")
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -263,13 +262,6 @@ async def _no_rar(stage: Stage) -> None:
     )
 
 
-async def _not_exported(stage: Stage) -> None:
-    async with stage.bench.repo._session() as session:
-        row = await session.get(DiscardKeyExport, KEY.id)
-        await session.delete(row)
-        await session.commit()
-
-
 async def _missing_folder(stage: Stage) -> None:
     stage.change(repack_folder=str(stage.data_dir / "没有"))
 
@@ -288,7 +280,6 @@ async def _inside_library(stage: Stage) -> None:
     ("spoil", "reason", "text"),
     [
         pytest.param(_bad_password, Cloud115PauseReason.NO_PASSWORD, "密码", id="没设密码"),
-        pytest.param(_not_exported, Cloud115PauseReason.KEY_NOT_EXPORTED, "导出", id="钥匙没导出过"),
         pytest.param(_no_rar, Cloud115PauseReason.NO_RAR, "rar", id="找不到 rar"),
         pytest.param(_missing_folder, Cloud115PauseReason.BAD_FOLDER, "不存在", id="临时文件夹不存在"),
         pytest.param(_relative_folder, Cloud115PauseReason.BAD_FOLDER, "完整路径", id="临时文件夹不是完整路径"),

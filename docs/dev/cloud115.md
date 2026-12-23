@@ -67,13 +67,13 @@
 - 新包的文件名 (`originals.py::pack_name`) 含分辨率与帧率, 同一番号、来源的不同版本靠它区分; 包里附各视频的 MediaInfo 报告 (弃置的视频包也附).
 - 新包保留原来的文件夹结构 (`library/pack_io.py::PackDraft.tree`), 弃置的包只平铺.
 - 一份原档的步骤 (`Cloud115OriginalStep`) 每步写库. 重启后先核对本机文件或 115 上的新包是否还在, 不在的从头做.
-- 新包先传到归档文件夹的「打包暂存」, 盘点与清单都不看这个文件夹. 换包按「移入新包 → 旧文件进回收站」的顺序, 之前必须: 新包按密码测过且与清单一致, 115 上的大小与 SHA-1 与本机一致, 所用钥匙导出过 (`discard_key_exports`), 旧文件的名字、大小与 SHA-1 没变.
+- 新包先传到归档文件夹的「打包暂存」, 盘点与清单都不看这个文件夹. 换包按「移入新包 → 旧文件进回收站」的顺序, 之前必须: 新包按密码测过且与清单一致, 115 上的大小与 SHA-1 与本机一致, 旧文件的名字、大小与 SHA-1 没变.
 - 换包经 `apply.py::Applier` 写 `cloud115_ops`, 批次号为原档 id 的负数 (`pipeline.py::batch_of`), 与任务 id 分开; 撤销走同一个 `CLOUD115_APPLY`. 撤销过的原档标为「不再管」, 用户点「重试」才再做.
 - 没打包的视频排在压缩包之后做, 同一个文件已经在核实过的新包里时 (`cloud115_originals.py::cloud115_packed_copies`) 不再下载打包; 它列进清单的「完全相同的副本」, 只由用户执行清单时删除.
 - 有问题的原档记下原因后跳过, 不影响其他原档. 只有 `pipeline.py::ACCEPTABLE` 里的问题允许用户「照样做」.
 - 登录失效、风控、缺密码、磁盘满等影响全部原档的问题使服务自己停下, 原因 (`Cloud115PauseReason`) 存库并登记告警 `cloud115_repack_stopped`, 重启后再次登记.
 - 线程数与每日上限途中生效; 别的任务用硬盘时只降低下载的名额 (`transfer/courier.py::TransferSlots`), 上传是最慢的一步, 不降.
-- 下载与上传可以走专用线路 (`connection.py::dedicated_line`): 本程序用自己下载的 mihomo (`net/mihomo_program.py`, 版本与校验值固定) 连接一个 Surfshark 城市, 密钥取自共用的 `network.surfshark`. 起不来就停下提醒, 不改走别的代理; 途中断了重新开始一轮. 接口仍按代理设置, 下载可以另设为直连.
+- 下载与上传可以走专用线路 (`connection.py::dedicated_line`): 本程序用自己下载的 mihomo ([dependencies.md](dependencies.md)) 连接一个 Surfshark 城市, 密钥取自共用的 `network.surfshark`. 起不来就停下提醒, 不改走别的代理; 途中断了重新开始一轮. 接口仍按代理设置, 下载可以另设为直连.
 - 其余设置改变时, 正在做的一轮立即结束并按新设置重新开始. 临时文件夹换位置时删除旧位置的中间文件.
 - 钥匙与密码取自弃置设置, 包登记在 `discard_packs` (种类 `archive`), 见 [fork-discard.md](fork-discard.md).
 

@@ -122,7 +122,6 @@ async def test_packs_without_media_info_or_password_are_packed_again(film: Film,
     if old is not None:
         film.bench.hot.discard.keys.append(old)
         film.case.hot.discard.keys.append(old)
-        await repo.note_keys_exported([old.id])
 
     job = await film.bench.upload(film.id)
 
@@ -187,13 +186,14 @@ async def test_restored_or_busy_films_are_left_alone(film: Film) -> None:
     assert film.bench.on_cloud() == set()
 
 
-async def test_key_must_have_been_exported(film: Film) -> None:
-    film.key(DiscardKey(id="new", password="没导出过"))
+async def test_unlocked_pack_needs_a_password(film: Film) -> None:
+    """没加密的旧包传之前要重新打包加密: 没设密码就停下, 不传."""
+    film.key(None)
     await film.discard()
 
     job = await film.bench.upload(film.id)
 
-    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.KEY_NOT_EXPORTED)
+    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.NO_PASSWORD)
     assert film.bench.on_cloud() == set()
 
 

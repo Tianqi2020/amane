@@ -36,7 +36,6 @@ class Cloud115PauseReason(StrEnum):
     UNREACHABLE = "unreachable"
     TOO_MANY_REJECTED = "too_many_rejected"
     NO_PASSWORD = "no_password"
-    KEY_NOT_EXPORTED = "key_not_exported"
     NO_RAR = "no_rar"
     NO_LINE = "no_line"
     """专用线路起不来."""
@@ -63,17 +62,11 @@ def check_rar(hot: HotSettings) -> None:
         raise NotReady(Cloud115PauseReason.NO_RAR, str(exc)) from None
 
 
-async def check_key(repo: Repository, hot: HotSettings, kind: DiscardPackKind) -> None:
-    """这种包设了密码, 且所用的钥匙导出过: 钥匙丢了, 传上去的包就再也打不开."""
-    key_id = hot.discard.key_id_for(hot.discard.password_for(kind))
-    if key_id is None:
+def check_key(hot: HotSettings, kind: DiscardPackKind) -> None:
+    """这种包设了密码."""
+    if hot.discard.key_id_for(hot.discard.password_for(kind)) is None:
         raise NotReady(
             Cloud115PauseReason.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置与回收站」里填好默认密码"
-        )
-    if key_id not in await repo.exported_keys():
-        raise NotReady(
-            Cloud115PauseReason.KEY_NOT_EXPORTED,
-            "现在用的钥匙还没导出过: 先在「设置 → 弃置与回收站」里导出一份钥匙表收好",
         )
 
 

@@ -14,14 +14,25 @@ interface ActionEntry {
   placeKey?: string;
 }
 
+/** 用到的外部程序 (WinRAR、浏览器后端、Ollama、claude) 的位置与更新都在「依赖项」页. */
+const TO_DEPENDENCIES: ActionEntry = {
+  target: { to: "/settings", section: "dependencies" },
+  labelKey: "toDependencies",
+};
+
 /** 整页的入口 (页 id). */
 const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
   data: [
     { target: { to: "/data", tab: "usage" }, labelKey: "dataPage" },
     { target: { to: "/system", tab: "logs" }, labelKey: "toLogs" },
   ],
-  cleanup: [{ target: { to: "/data", tab: "trash" }, labelKey: "toTrash" }],
-  sites: [{ target: { to: "/system", tab: "network" }, labelKey: "toConnections" }],
+  cleanup: [{ target: { to: "/data", tab: "trash" }, labelKey: "toTrash" }, TO_DEPENDENCIES],
+  sites: [
+    { target: { to: "/system", tab: "network" }, labelKey: "toConnections" },
+    TO_DEPENDENCIES,
+  ],
+  llm: [TO_DEPENDENCIES],
+  ruling: [TO_DEPENDENCIES],
 };
 
 /** 挂在某个块上的入口 (块锚点, 即该块的 title 或 section 名; 合并页里各块各自带自己的入口). */
