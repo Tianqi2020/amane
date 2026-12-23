@@ -51,6 +51,7 @@ from .localized_names import ActorNameEvidence, LocalizedNamesRepoMixin  # (fork
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
+from .online_checks import OnlineChecksRepoMixin  # (fork)
 from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
@@ -154,6 +155,7 @@ __all__ = [
     "MetadataRepoMixin",
     "NfoReviewRow",
     "NfoReviewsRepoMixin",
+    "OnlineChecksRepoMixin",  # (fork)
     "OrganizeHistoryRepoMixin",
     "OrganizeIntentsRepoMixin",
     "OrphanCleanupBusy",

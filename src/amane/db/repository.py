@@ -62,6 +62,7 @@ class Repository(
     repos.PostBatchDedupRepoMixin,  # (fork)
     repos.CastRosterRepoMixin,  # (fork)
     repos.RescueFailuresRepoMixin,  # (fork)
+    repos.OnlineChecksRepoMixin,  # (fork)
     repos.ReviewRejudgeRepoMixin,  # (fork)
     repos.RuleRerunsRepoMixin,  # (fork)
     repos.ReleaseVersionsRepoMixin,  # (fork)
