@@ -524,6 +524,10 @@ class ExitRouter:
         """host 是站点页面的 host (计划里精确匹配); 按图床域匹配到的资源下载不算."""
         return host is not None and host in self._plans
 
+    def lanes(self, host: str) -> int:
+        """来源自己的主机门 (``crawlers/host_gate.py``) 应按几个 IP 放行; 这里不分, 仍是整站一个一个来."""
+        return 1
+
     def exit_names(self) -> list[str]:
         """全部出现过的出口名 (去重, 保序)."""
         names: dict[str, None] = {}
