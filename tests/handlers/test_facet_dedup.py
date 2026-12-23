@@ -1227,6 +1227,27 @@ async def test_rejected_single_series_flag_is_not_proposed_again(repo: Repositor
     assert [r.status for r in rows] == [FacetDedupStatus.REJECTED]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("films", [1, 2])
+@pytest.mark.parametrize(
+    ("site", "name", "asked"),
+    [
+        ("mgstage", "尻。", False),
+        ("official", "尻。", False),
+        ("javdb", "尻。", True),
+        ("local_nfo", "尻。", True),
+        ("official", "ABC-001", True),
+    ],
+)
+async def test_short_series_name_given_by_an_official_site_is_not_flagged(
+    repo: Repository, films: int, site: str, name: str, asked: bool
+) -> None:
+    await _series_rows(repo, [(f"A-{i}", name, "S", {site: {"series": name}}) for i in range(films)])
+    await _series_run(repo)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.names for r in rows] == ([[name]] if asked else [])
+
+
 async def _series_rows(
     repo: Repository, rows: Sequence[tuple[str, str, str | None, dict[str, dict[str, Any]]]]
 ) -> None:

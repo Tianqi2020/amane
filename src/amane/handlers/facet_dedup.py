@@ -1628,21 +1628,20 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             problem = series_name_problem(entity.name, series_films, is_known_series=known)
             if problem is None:
                 continue
-            if len(series_films) == 1:
-                # 只有 1 部片: 官方来源 (按各站快照里逐字给出这个系列名判) 给了它就是真系列, 不提「片名当系列 / 过短」.
-                sites = await self._repo.facet_name_sites(FacetKind.SERIES, entity.name)
-                official = any(site.split(":", 1)[0] in OFFICIAL_SERIES_SITES for site in sites)
-                if (
-                    official
-                    and series_name_problem(entity.name, series_films, is_known_series=known, is_official=True) is None
-                ):
+            # 官方来源 (按各站快照里逐字给出这个系列名判) 给了它就是真系列, 不提「片名当系列 / 过短」.
+            sites = await self._repo.facet_name_sites(FacetKind.SERIES, entity.name)
+            official = any(site.split(":", 1)[0] in OFFICIAL_SERIES_SITES for site in sites)
+            if (
+                official
+                and series_name_problem(entity.name, series_films, is_known_series=known, is_official=True) is None
+            ):
+                continue
+            if len(series_films) == 1 and not official:
+                verdict = await self._official_supplement(run, entity.name)
+                if verdict is True:
                     continue
-                if not official:
-                    verdict = await self._official_supplement(run, entity.name)
-                    if verdict is True:
-                        continue
-                    if isinstance(verdict, str):
-                        problem = f"{verdict}; {problem}"
+                if isinstance(verdict, str):
+                    problem = f"{verdict}; {problem}"
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[entity.name],
