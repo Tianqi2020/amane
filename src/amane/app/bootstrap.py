@@ -26,6 +26,7 @@ from ..db.profiling import DbLogPolicy
 from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
 from ..db.task_group_context import as_system_origin
+from ..dependencies.registry import build_dependency_service  # (fork)
 from ..downloads.auto import DownloadsAuto  # (fork)
 from ..events import EventBus
 from ..forum.auto import ForumAuto  # (fork)
@@ -472,6 +473,15 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, catalog=surfshark_nodes)  # (fork)
     cloud115_jobs = JobService(repo, lambda: config.hot, cold.data_dir, cloud115_hub, alerts=alerts)  # (fork)
     cloud115_repack = RepackService(repo, lambda: config.hot, cold.data_dir, alerts=alerts, hub=cloud115_hub)  # (fork)
+    llm_service = LocalServiceManager(config, repo)
+    dependencies = build_dependency_service(  # (fork)
+        lambda: config.hot,
+        cold.data_dir,
+        cold.log_dir,
+        llm_service=llm_service,
+        hub=cloud115_hub,
+        catalog=surfshark_nodes,
+    )
     handlers = build_handlers(
         repo,
         factory,
@@ -741,8 +751,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
         cloud115_repack=cloud115_repack,  # (fork)
         cloud115_jobs=cloud115_jobs,  # (fork)
+        dependencies=dependencies,  # (fork)
         started_at=facet_rule_rerun.started_at,  # (fork)
-        llm_service=LocalServiceManager(config, repo),
+        llm_service=llm_service,
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service
@@ -759,6 +770,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         cloud115_jobs.start()  # 与 115 传输: 接着做没做完的
         cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
         runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
+    dependencies.start()  # (fork) 定期检查外部程序有没有新版
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
     runtime.start_translation_guard()  # 翻译连不上 / 模型不存在: 等条件满足再重试, 服务没起由软件起
     runtime.start_connection_checker()  # 每 30 分钟检查一次需要登录的站 (状态页的「上次验证」)

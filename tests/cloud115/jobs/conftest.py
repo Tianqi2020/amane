@@ -81,7 +81,6 @@ async def film(
     data_dir.mkdir()
     made = Film(case, resource_store, JobBench(repo, case.hot, data_dir))
     made.key(KEY)
-    await repo.note_keys_exported([KEY.id])
     await made.bench.scan()
     yield made
     await made.bench.service.aclose()

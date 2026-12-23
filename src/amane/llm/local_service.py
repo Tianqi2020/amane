@@ -26,6 +26,7 @@ import structlog
 from pydantic import BaseModel, Field
 
 from ..db.models import TaskStatus
+from ..dependencies.replacements import OLLAMA
 from ..sr.gpu_guard import llm_task_types
 from .availability import translation_gate
 from .service_detect import DetectResult, configured_models_dir, detect_local_service
@@ -339,6 +340,16 @@ class LocalServiceManager:
         running = await self._repo.count_tasks(statuses=[TaskStatus.RUNNING], task_types=types)
         return ServiceImpact(queued=queued, running=running)
 
+    def log_file(self) -> Path | None:
+        """服务的日志文件; 没有交给 Amane 管理或设置不对时为空."""
+        ls = self._config.hot.llm.local_service
+        if not ls.enabled:
+            return None
+        try:
+            return self._log_path(ls)
+        except LocalServiceError:
+            return None
+
     async def log_tail(self, lines: int) -> LogTail:
         ls = self._config.hot.llm.local_service
         if not ls.enabled:
@@ -441,7 +452,7 @@ class LocalServiceManager:
                 False,
                 [],
             )
-        command = _resolve_command(ls.command)
+        command = _resolve_command(await self._program(ls))
         log = self._log_path(ls)
         argv = [command, *ls.args]
         cwd = Path(command).parent if Path(command).is_absolute() else None
@@ -492,7 +503,7 @@ class LocalServiceManager:
                 )
             return True, "服务没有在运行", []
         exe = await asyncio.to_thread(process_exe, pid)
-        if not exe_matches(exe, ls.command):
+        if not self._is_service(exe, ls):
             raise LocalServiceError(
                 ErrorCode.MISMATCH,
                 f"端口 {ep.port} 上的进程 {pid} ({exe or '读不到可执行文件路径'}) 不是配置的 {ls.command}, 已拒绝中止",
@@ -505,12 +516,21 @@ class LocalServiceManager:
         current = await asyncio.to_thread(listener_pid, ep.port)
         if current is None:
             return True, f"已中止进程 {pid} 及其子进程", []
-        if current != pid or not exe_matches(await asyncio.to_thread(process_exe, current), ls.command):
+        if current != pid or not self._is_service(await asyncio.to_thread(process_exe, current), ls):
             return False, f"端口 {ep.port} 上的进程已变为 {current}, 不再强制结束", []
         await asyncio.to_thread(terminate_tree, pid, force=True)
         if await self._wait_released(ep.port, self._kill_wait):
             return True, f"已强制结束进程 {pid} 及其子进程", []
         return False, f"进程 {pid} 仍占着端口 {ep.port}, 没能结束", []
+
+    async def _program(self, ls: LocalServiceConfig) -> str:
+        """「依赖项」页更新过时用更新到的版本, 否则用设置里的程序."""
+        updated = await asyncio.to_thread(OLLAMA.updated_path, self._config.cold.data_dir)
+        return str(updated) if updated is not None else ls.command
+
+    def _is_service(self, exe: str | None, ls: LocalServiceConfig) -> bool:
+        """占着端口的是不是翻译服务: 设置里的程序, 或「依赖项」页下载的某个版本."""
+        return exe_matches(exe, ls.command) or OLLAMA.owns(self._config.cold.data_dir, exe)
 
     async def _wait_released(self, port: int, seconds: float) -> bool:
         loop = asyncio.get_running_loop()

@@ -6,6 +6,7 @@ import { useNavigate } from "@tanstack/react-router";
 export type ActionTarget =
   | { to: "/system"; tab: "logs" | "network" }
   | { to: "/data"; tab: "usage" | "trash" }
+  | { to: "/settings"; section: string }
   | { to: "/forum-links" }
   | { to: "/actors" }
   | { to: "/catalog/$kind"; kind: "studio" | "publisher" | "tag" | "series" | "director" }
@@ -26,6 +27,9 @@ export function ActionLink({ target, label }: ActionLinkProps) {
         return;
       case "/system":
         void navigate({ to: "/system", search: { tab: target.tab } });
+        return;
+      case "/settings":
+        void navigate({ to: "/settings", search: { section: target.section } });
         return;
       case "/data":
         void navigate({ to: "/data", search: { tab: target.tab } });

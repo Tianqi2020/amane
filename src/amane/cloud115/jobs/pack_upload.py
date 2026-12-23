@@ -135,7 +135,6 @@ class _Upload:
         for index, parcel in enumerate(parcels):
             if parcel.pack.key_id is None or (parcel.is_video and not _has_media_info(parcel)):
                 parcels[index] = await self._pack_again(parcel)
-        await self._check_keys(parcels)
         total = sum(parcel.pack.size or 0 for parcel in parcels) + sum(item.size for item in self._files)
         await self._repo.cloud115_change_job(self._job_id, size=total)
         for parcel in parcels:
@@ -169,13 +168,6 @@ class _Upload:
             found.append(_Parcel(pack, path, archive))
         return sorted(found, key=lambda parcel: (parcel.is_video, parcel.pack.path))
 
-    async def _check_keys(self, parcels: Sequence[_Parcel]) -> None:
-        """钥匙丢了, 传上去的包就再也打不开."""
-        if parcels and not {parcel.pack.key_id for parcel in parcels} <= await self._repo.exported_keys():
-            raise JobTrouble(
-                Cloud115JobProblem.KEY_NOT_EXPORTED, "包用的钥匙还没导出过: 先在「设置 → 弃置」里导出一份钥匙表收好"
-            )
-
     # --- 重新打包 ---
 
     async def _pack_again(self, parcel: _Parcel) -> _Parcel:
@@ -183,9 +175,7 @@ class _Upload:
         kind = DiscardPackKind(parcel.pack.kind)
         discard = self._ctx.hot.discard
         if discard.key_id_for(discard.password_for(kind)) is None:
-            raise JobTrouble(
-                Cloud115JobProblem.KEY_NOT_EXPORTED, "还没设置压缩包的密码: 先在「设置 → 弃置」里填好默认密码"
-            )
+            raise JobTrouble(Cloud115JobProblem.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置」里填好默认密码")
         target = aside(parcel.path, self._root, REDONE_FOLDER)
         files = self._ctx.work / "files"
         await asyncio.to_thread(_empty, files)

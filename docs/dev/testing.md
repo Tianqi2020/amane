@@ -26,6 +26,7 @@
 | 影片 `FilmActor` coerce / 聚合填空 / 建演员写入 | `tests/crawlers/test_film_actor.py` · `tests/aggregate/test_engine.py` · `tests/db/test_actor_gender_seed.py` | — |
 | 写出用性别表 (「只收女演员」: 正面男性证据、女性证据否决) | `tests/db/test_film_actor_genders.py` | — |
 | 旧 NFO 独有的名字之后成了别名 / 实体 / 合并时补挂 (Q185 后续) | `tests/db/test_actor_relink_unlinked.py` | — |
+| (fork) 依赖项 (版本记录与下载 / 检查与自动更新的规则 / 各程序的试运行与退回) | `tests/dependencies/` | `tests/api/test_dependencies.py` 列表、202/404/409/422、日志 |
 | 只留女演员 (名单剔除男演员)、别名与异性演员同键 | `tests/aggregate/test_actors_female_only.py`、`tests/db/test_actor_alias_gender_clash.py` | — |
 | 各站已查、来源没有资料 / 演员站点失败定期重排 | `tests/handlers/test_actor_data_exhausted.py`、`tests/handlers/test_actor_retry.py`、`tests/handlers/test_actor_first_fetch.py` | — |
 | 身份核对补强: unchecked 记待审、性别 / 影片变了排离线重算、影片侧佐证与合并待审、缓存按天数过期 | `tests/handlers/test_actor_identity_recheck.py`、`tests/crawlers/test_actor_film_paging.py` | — |

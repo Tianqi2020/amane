@@ -279,7 +279,6 @@
       "unreachable": "Stopped: 115 was unreachable for an hour",
       "too_many_rejected": "Stopped: 115 rejected several in a row",
       "no_password": "Stopped: no archive password is set",
-      "key_not_exported": "Stopped: the current key was never exported",
       "no_rar": "Stopped: rar was not found",
       "no_line": "Stopped: the dedicated line does not connect",
       "bad_folder": "Stopped: the temporary folder cannot be used",
@@ -331,8 +330,7 @@
       "too_big": "Too big for the temporary folder or for a single file on 115",
       "pack_failed": "Packing failed",
       "bad_upload": "Upload did not match",
-      "changed": "The old files on 115 changed since the scan",
-      "key_not_exported": "The key was never exported"
+      "changed": "The old files on 115 changed since the scan"
     },
     "search": "Number or path",
     "empty": "No originals yet: after a scan, unpacked archives and videos in trusted folders are listed here",
@@ -497,7 +495,7 @@
       "busy": "Another task of this movie is still running",
       "not_discarded": "No longer discarded",
       "no_folder": "The local folder is not set or not usable",
-      "key_not_exported": "The key was never exported",
+      "no_password": "No archive password is set",
       "pack_missing": "Pack not found",
       "pack_changed": "The pack differs from the record",
       "bad_archive": "Cannot be unpacked, or the content does not match",

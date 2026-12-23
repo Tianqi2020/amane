@@ -15,6 +15,7 @@ from .config import router as config_router
 from .connections import router as connections_router
 from .costars import router as costars_router
 from .data_usage import router as data_usage_router
+from .dependencies import router as dependencies_router  # (fork) 依赖项
 from .discard_keys import router as discard_keys_router  # (fork)
 from .downloads import router as downloads_router  # (fork)
 from .duplicate_reviews import router as duplicate_reviews_router
@@ -113,6 +114,7 @@ router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)
 router.include_router(cloud115_router)  # (fork) 115 网盘整理
 router.include_router(cloud115_jobs_router)  # (fork) 与 115 传输
+router.include_router(dependencies_router)  # (fork) 依赖项
 router.include_router(cloud115_repack_router)  # (fork) 115 后台重新打包
 router.include_router(downloads_router)  # (fork)
 router.include_router(unmask_records_router)

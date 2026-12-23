@@ -12,6 +12,8 @@ import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
 import { ProxyExitStatusCard } from "@/components/proxy-exits/proxy-exit-status-card"; // (fork)
 import { SurfsharkStatusCard } from "@/components/proxy-exits/surfshark-status-card"; // (fork)
+import { DependencyPage } from "@/components/dependencies/dependency-page"; // (fork)
+import { DependencyUpdatesBadge } from "@/components/dependencies/dependency-updates-badge"; // (fork)
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { FeatureVisibilityCard } from "@/components/ui-features/feature-visibility-card"; // (fork)
@@ -22,7 +24,6 @@ import { OTHER_PAGE_ID, type ResolvedGroup, type ResolvedPage } from "./resolve"
 /** 挂在某个 section 第一块上方的专属卡片. */
 const SECTION_CARDS: Record<string, () => ReactNode> = {
   test_mode: () => <TestModeCard />,
-  llm: () => <LlmServiceCard />,
   performer_flag: () => <PerformerFlagCard />,
   forum: () => <ForumCard />, // (fork)
   discard: () => <DiscardKeysCard />, // (fork)
@@ -33,6 +34,12 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
 const BLOCK_CARDS: Partial<Record<string, () => ReactNode>> = {
   proxyExits: () => <ProxyExitStatusCard />, // 代理池的出口状态
   surfshark: () => <SurfsharkStatusCard />,
+  localService: () => <LlmServiceCard />, // 本机翻译服务
+};
+
+/** (fork) 设置块之外还有别的页签的页: 收到渲染好的设置块, 自己决定放在哪. */
+const PAGE_SHELLS: Partial<Record<string, (settings: ReactNode) => ReactNode>> = {
+  dependencies: (settings) => <DependencyPage settings={settings} />,
 };
 
 const blockDomId = (anchor: string) => `settings-block-${anchor}`;
@@ -109,6 +116,7 @@ export function SettingsNav({
                 key={page.id}
                 label={label.page(page)}
                 active={current === page.id}
+                rightSection={page.id === "dependencies" ? <DependencyUpdatesBadge /> : undefined} // (fork)
                 onClick={() => onSelect(page.id)}
                 variant="filled"
                 style={{ borderRadius: "var(--mantine-radius-md)" }}
@@ -151,6 +159,59 @@ export function SettingsPageBody({
     );
     return () => cancelAnimationFrame(frame);
   }, [scrollTo]);
+  const blocks = page.blocks.map((block) => {
+    const title = block.title ? label.block(block.title) : label.section(block.section);
+    const note = block.title
+      ? label.blockNote(block.title)
+      : block.primary
+        ? label.sectionNote(block.section)
+        : "";
+    const card =
+      BLOCK_CARDS[block.title ?? ""] ?? // (fork)
+      (block.primary ? SECTION_CARDS[block.section] : undefined);
+    return (
+      <Paper
+        key={block.key}
+        id={blockDomId(block.anchor)}
+        withBorder
+        p="md"
+        style={{ scrollMarginTop: 12 }}
+      >
+        {/* 只有一块时页名就是标题, 不再重复 */}
+        {!single && (
+          <Text fw={600} mb="md">
+            {title}
+          </Text>
+        )}
+        {note ? (
+          <Text size="sm" c="dimmed" mb="md">
+            {note}
+          </Text>
+        ) : null}
+        <SettingsActionLinks blockAnchor={block.anchor} />
+        {card?.()}
+        {/* (fork) 「显示的功能」整块是开关卡片, 切换即保存, 不走通用表单 */}
+        {block.section === "ui" ? (
+          <FeatureVisibilityCard />
+        ) : (
+          <SchemaForm
+            schema={block.schema}
+            prefix={block.section}
+            values={values[block.section] ?? {}}
+            i18nPrefix="settings:fields"
+            actionsPlacement={single ? "affix" : "inline"}
+            onSave={(patch) => onSave(block.section, patch)}
+            saving={saving}
+            serverErrors={serverErrors}
+            savedAt={saved?.section === block.section ? saved.at : undefined}
+            advancedKeys={block.advanced}
+            advancedLabel={label.advanced}
+          />
+        )}
+      </Paper>
+    );
+  });
+  const shell = PAGE_SHELLS[page.id]; // (fork)
   return (
     <Stack gap="md">
       <Text fw={600} size="lg">
@@ -163,58 +224,7 @@ export function SettingsPageBody({
           {label.otherNote}
         </Text>
       )}
-      {page.blocks.map((block) => {
-        const title = block.title ? label.block(block.title) : label.section(block.section);
-        const note = block.title
-          ? label.blockNote(block.title)
-          : block.primary
-            ? label.sectionNote(block.section)
-            : "";
-        const card =
-          BLOCK_CARDS[block.title ?? ""] ?? // (fork)
-          (block.primary ? SECTION_CARDS[block.section] : undefined);
-        return (
-          <Paper
-            key={block.key}
-            id={blockDomId(block.anchor)}
-            withBorder
-            p="md"
-            style={{ scrollMarginTop: 12 }}
-          >
-            {/* 只有一块时页名就是标题, 不再重复 */}
-            {!single && (
-              <Text fw={600} mb="md">
-                {title}
-              </Text>
-            )}
-            {note ? (
-              <Text size="sm" c="dimmed" mb="md">
-                {note}
-              </Text>
-            ) : null}
-            <SettingsActionLinks blockAnchor={block.anchor} />
-            {card?.()}
-            {/* (fork) 「显示的功能」整块是开关卡片, 切换即保存, 不走通用表单 */}
-            {block.section === "ui" ? (
-              <FeatureVisibilityCard />
-            ) : (
-              <SchemaForm
-                schema={block.schema}
-                prefix={block.section}
-                values={values[block.section] ?? {}}
-                i18nPrefix="settings:fields"
-                actionsPlacement={single ? "affix" : "inline"}
-                onSave={(patch) => onSave(block.section, patch)}
-                saving={saving}
-                serverErrors={serverErrors}
-                savedAt={saved?.section === block.section ? saved.at : undefined}
-                advancedKeys={block.advanced}
-                advancedLabel={label.advanced}
-              />
-            )}
-          </Paper>
-        );
-      })}
+      {shell ? shell(blocks) : blocks}
     </Stack>
   );
 }
