@@ -4,42 +4,12 @@
  */
 import { useMemo } from "react";
 import { SchemaForm } from "@/components/schema-form/schema-form";
-import {
-  isDict,
-  isHidden,
-  isObject,
-  isVisibleForKey,
-  type JSONSchemaObject,
-  type ObjectJSONSchema,
-} from "@/components/schema-form/schema";
+import { isDict, isObject, type JSONSchemaObject } from "@/components/schema-form/schema";
 import { isRecord } from "@/lib/utils";
-
-const CREDENTIAL_FIELDS = [
-  "api_token",
-  "api_user",
-  "login_username",
-  "login_password",
-  "cookie",
-  "base_url",
-] as const;
-
-/** 这个站用得上的凭据字段, 按显示顺序. 用密钥访问的站不列 Cookie, 要填去「站点」页. */
-export function siteCredentialKeys(entry: ObjectJSONSchema, site: string): string[] {
-  const usable = CREDENTIAL_FIELDS.filter((key) => {
-    const field = entry.properties?.[key];
-    return (
-      field !== undefined &&
-      typeof field !== "boolean" &&
-      !isHidden(field) &&
-      isVisibleForKey(field, site)
-    );
-  });
-  return usable.includes("api_token") ? usable.filter((key) => key !== "cookie") : usable;
-}
+import { SITE_CONFIG_PATH, siteCredentialKeys } from "./site-credential-keys";
 
 /** 表单内部的字段前缀: 与站点设置共用 `site_config.$` 的文案. */
 const PREFIX = "$";
-export const SITE_CONFIG_PATH = "scraping.site_config";
 
 /** 这个站用得上的凭据字段; 没有凭据的站返回 null. */
 export function siteCredentialSchema(

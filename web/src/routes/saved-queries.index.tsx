@@ -23,6 +23,7 @@ import {
   updateSavedQueryMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SavedQueryEntity, SavedQueryResponse } from "@/client/types.gen";
+import { AssistantTabs } from "@/components/agent/assistant-tabs"; // (fork)
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { PageHeader } from "@/components/common/page-header";
@@ -211,14 +212,13 @@ function SavedQueriesPage() {
           </Button>
         }
       />
-
+      <AssistantTabs active="/saved-queries" /> {/* (fork) */}
       <TextInput
         value={search}
         onChange={(e) => setSearch(e.currentTarget.value)}
         placeholder={t("searchPlaceholder")}
         leftSection={<IconSearch size={16} />}
       />
-
       <Group gap="xs" wrap="wrap">
         <EnumToggle
           options={ENTITY_FILTERS}
@@ -229,7 +229,6 @@ function SavedQueriesPage() {
           }
         />
       </Group>
-
       <Group gap="sm" wrap="wrap" align="center">
         <Checkbox
           size="sm"
@@ -257,31 +256,26 @@ function SavedQueriesPage() {
           </>
         )}
       </Group>
-
       {listQuery.isPending && (
         <Group justify="center" py="xl">
           <Loader size="sm" />
         </Group>
       )}
-
       {listQuery.isError && (
         <Text c="red" size="sm">
           {t("loadFailed")}
         </Text>
       )}
-
       {!listQuery.isPending && !listQuery.isError && items.length === 0 && (
         <Text c="dimmed" size="sm" ta="center" py="xl">
           {t("empty")}
         </Text>
       )}
-
       {!listQuery.isPending && !listQuery.isError && items.length > 0 && visible.length === 0 && (
         <Text c="dimmed" size="sm" ta="center" py="xl">
           {t("emptyFiltered")}
         </Text>
       )}
-
       {visible.length > 0 && (
         <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
           {visible.map((query) => (
@@ -302,7 +296,6 @@ function SavedQueriesPage() {
           ))}
         </SimpleGrid>
       )}
-
       <FormModal
         opened={createOpen}
         onClose={() => setCreateOpen(false)}
@@ -314,7 +307,6 @@ function SavedQueriesPage() {
       >
         <SavedQueryFormFields value={createForm} onChange={setCreateForm} entityEditable />
       </FormModal>
-
       <FormModal
         opened={editing != null}
         onClose={() => setEditing(null)}

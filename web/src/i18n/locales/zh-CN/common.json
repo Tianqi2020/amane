@@ -104,7 +104,30 @@
     "trash": "回收站",
     "recompute": "离线重算",
     "logsAndData": "日志与数据",
-    "assistant": "助理"
+    "assistant": "助理",
+    "aliases": {
+      "meta": "影片 | 收藏",
+      "actors": "女优 | 男优",
+      "catalog": "标签 | 系列 | 片商 | 厂牌 | 导演 | 映射 | 归并",
+      "assistant": "Amane | 智能体 | 对话 | AI",
+      "forum-links": "论坛 | 链接 | JavLibrary 同步",
+      "feeds": "订阅 | 订阅源",
+      "libraries": "扫描 | 整理 | 落盘",
+      "cloud115": "来源 | 整理清单 | 操作记录 | 传输 | 原版核实 | 盘点 | 归档 | 重新打包",
+      "nfo-reviews": "处理 | 审核 | 冲突 | 裁决 | 打码还原 | 视频身份 | 片长 | 封面 | 演员重复",
+      "tasks": "运行 | 进度 | 队列",
+      "data": "系统 | 占用 | 存储",
+      "settings": "系统 | 选项 | 配置",
+      "series-gaps": "缺片 | 全集",
+      "saved-queries": "预设",
+      "logs": "系统 | 运行日志",
+      "usage": "数据 | 缓存 | 清理",
+      "trash": "删除 | 还原",
+      "lineage": "溯源 | 来源对比 | 三层数据",
+      "recompute": "重算",
+      "schedules": "定时 | 计划任务 | cron",
+      "manual": "帮助 | 说明书"
+    }
   },
   "defaults": {
     "set": "设为默认",

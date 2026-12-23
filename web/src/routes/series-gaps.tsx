@@ -30,6 +30,7 @@ import {
 } from "@/components/series/use-series-catalog-list";
 import { tabView } from "@/lib/last-view";
 import { useFromHere } from "@/lib/origin";
+import { LibraryTabs } from "@/components/library-shelf/library-tabs"; // (fork)
 import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/common/page-header";
 import { SortableTh } from "@/components/common/sortable-th";
@@ -87,12 +88,14 @@ function SeriesLink({
 const OVERVIEW_SORT_FIELDS = ["series", "error", "refreshed"] as const;
 
 function SeriesGapsPage() {
-  const { t } = useTranslation("seriesGaps");
+  const { t } = useTranslation(["seriesGaps", "common"]);
   const { tab = "overview" } = Route.useSearch();
   const navigate = Route.useNavigate();
   return (
     <Stack gap="md">
-      <PageHeader title={t("title")} description={t("description")} />
+      {/* 是片库的一个页签 (地址不变), 标题与片库一致. */}
+      <PageHeader title={t("common:nav.meta")} description={t("description")} />
+      <LibraryTabs active="gaps" />
       <Tabs
         value={tab}
         onChange={(value) => {

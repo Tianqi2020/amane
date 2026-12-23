@@ -6,7 +6,7 @@ import { useConfigSchema } from "@/hooks/use-config";
 import { useConnections } from "@/hooks/use-connections";
 import { resolveSettingsLayout } from "./resolve";
 import { buildSettingsIndex, type SettingEntry, type SettingsTexts } from "./settings-search";
-import { SITE_CONFIG_PATH } from "./site-credentials-form";
+import { SITE_CONFIG_PATH } from "./site-credential-keys";
 
 export function useSettingsTexts(): SettingsTexts {
   const { t, i18n } = useTranslation("settings");

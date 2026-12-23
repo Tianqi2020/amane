@@ -24,7 +24,7 @@ import { useCloud115Status } from "@/components/cloud115/use-cloud115";
 import { ConnectionsPage } from "@/components/connections/connections-page";
 import { DiscardKeysCard } from "@/components/metadata/discard-keys-card";
 import { focusWithin } from "./settings-focus";
-import { SITE_CONFIG_PATH } from "./site-credentials-form";
+import { SITE_CONFIG_PATH } from "./site-credential-keys";
 
 /** 状态表里的行 (按后端给的名字) → 表单所在的块. 不在这里的是各站自己的账号 / 密钥. */
 const ROW_BLOCKS: Readonly<Record<string, string>> = {

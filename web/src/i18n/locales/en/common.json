@@ -104,7 +104,30 @@
     "trash": "Recycle bin",
     "recompute": "Offline recompute",
     "logsAndData": "Logs & data",
-    "assistant": "Assistant"
+    "assistant": "Assistant",
+    "aliases": {
+      "meta": "films | movies | favorites",
+      "actors": "performers | cast",
+      "catalog": "tags | series | studios | labels | directors | mapping",
+      "assistant": "Amane | agent | chat | AI",
+      "forum-links": "forum | links | JavLibrary sync",
+      "feeds": "subscriptions",
+      "libraries": "scan | organize",
+      "cloud115": "sources | plan | transfers | originals | scan | repack",
+      "nfo-reviews": "reviews | conflicts | rulings | unmasking | duration",
+      "tasks": "queue | progress | jobs",
+      "data": "system | storage",
+      "settings": "system | options | config",
+      "series-gaps": "missing films",
+      "saved-queries": "presets",
+      "logs": "system",
+      "usage": "data | cache | cleanup",
+      "trash": "deleted | restore",
+      "lineage": "provenance",
+      "recompute": "recalculate",
+      "schedules": "cron | timer",
+      "manual": "help | guide"
+    }
   },
   "defaults": {
     "set": "Set as default",

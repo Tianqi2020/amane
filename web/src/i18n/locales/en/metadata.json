@@ -90,12 +90,11 @@
       "suspected": "Suspected",
       "name_only": "Name only"
     },
-    "placeholder": "Search number, title…",
-    "globalLabel": "Search films and categories",
-    "globalFilms": "Search films for “{{term}}”",
+    "placeholder": "Search number, title, actor…",
+    "globalLabel": "Search films, actors, categories, settings and pages",
+    "globalFilms": "Search the library for “{{term}}”",
     "globalCount_one": "{{count}} film",
     "globalCount_other": "{{count}} films",
-    "globalNoFacet": "No matching actors, series, tags and so on",
     "advanced": "Filters",
     "appliedFilters": "Applied filters",
     "clearFilters": "Clear filters",
@@ -140,7 +139,16 @@
       "uncensored": "Uncensored",
       "cracked": "Cracked",
       "leaked": "Leaked"
-    }
+    },
+    "globalPlaceholder": "Search films, actors, settings…",
+    "globalNothing": "No matching films, actors, categories, settings or pages",
+    "globalGroups": {
+      "films": "Films",
+      "pages": "Pages"
+    },
+    "globalAlias": "also {{name}}",
+    "globalAllSettings_one": "See {{count}} match in Settings",
+    "globalAllSettings_other": "See all {{count}} matches in Settings"
   },
   "filePhase": {
     "subtitle": "SUB",

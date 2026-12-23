@@ -1,7 +1,6 @@
 /** (fork) 设置搜索的结果: 按所在的页分组, 点一项跳到那里并标出来. */
 import { Button, Group, Loader, Paper, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconChevronRight } from "@tabler/icons-react";
-import { useNavigate } from "@tanstack/react-router";
 import { useDeferredValue, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { EmptyState } from "@/components/common/empty-state";
@@ -10,22 +9,13 @@ import {
   searchSettings,
   type SettingEntry,
   type SettingsHitGroup,
-  type SettingsHitTarget,
 } from "./settings-search";
 import classes from "./settings-search-results.module.css";
+import { useOpenSetting } from "./use-open-setting";
 import { useSettingsIndex } from "./use-settings-index";
 
 /** 每页先列几项, 其余点「还有 N 项」. */
 const PER_PAGE = 6;
-
-/** 跳到一条搜索结果. */
-export function useOpenSetting(): (target: SettingsHitTarget) => void {
-  const navigate = useNavigate();
-  return (target) => {
-    if (target.to === "/settings") void navigate({ to: "/settings", search: target.search });
-    else void navigate({ to: "/forum-links", search: target.search });
-  };
-}
 
 export function SettingsSearchResults({ query }: { query: string }) {
   const { t } = useTranslation("settings");

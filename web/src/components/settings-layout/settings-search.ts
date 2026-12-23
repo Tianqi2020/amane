@@ -13,7 +13,7 @@ import {
 } from "@/components/schema-form/schema";
 import { foldText } from "@/lib/fold-text";
 import type { ResolvedGroup, ResolvedPage } from "./resolve";
-import { SITE_CONFIG_PATH, siteCredentialKeys } from "./site-credentials-form";
+import { SITE_CONFIG_PATH, siteCredentialKeys } from "./site-credential-keys";
 
 /** 点结果后去哪: 设置页的某处, 或 (JavLibrary 同步的设置在「下载」页里) 别的页面. */
 export type SettingsHitTarget =

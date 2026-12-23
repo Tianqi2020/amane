@@ -41,7 +41,7 @@ import {
 } from "@tabler/icons-react";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { APP_SHELL_HEADER_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -49,6 +49,7 @@ import { ManualLink } from "@/components/layout/manual-link"; // (fork)
 import { arrangeNav, navOwner, visibleNav } from "@/components/layout/nav-layout"; // (fork)
 import { VersionMenu } from "@/components/layout/version-menu";
 import { GlobalSearch } from "@/components/layout/global-search"; // (fork)
+import { searchablePages } from "@/components/layout/page-search"; // (fork)
 import { ConnectionAlertBadge, ConnectionNavDot } from "@/components/connections/connection-alert"; // (fork)
 import { DependencyUpdatesBadge } from "@/components/dependencies/dependency-updates-badge"; // (fork)
 import { SeriesAlertBell } from "@/components/series/series-alert-badge";
@@ -356,15 +357,13 @@ function ConnectionIndicator() {
 }
 
 function HeaderSearch() {
-  const location = useLocation();
-
-  // 快捷入口: 已在片库页时隐藏, 避免与页内搜索重复
-  if (location.pathname === "/meta" || location.pathname.startsWith("/meta/")) {
-    return <div style={{ flex: 1, minWidth: 0 }} />;
-  }
-
-  // (fork) 搜索框带分类建议 (演员、系列、标签等), 见 global-search.tsx.
-  return <GlobalSearch />;
+  // (fork) 每一页都有, 带影片、演员、分类、设置与页面的建议, 见 global-search.tsx.
+  const hidden = useHiddenFeatures();
+  const pages = useMemo(
+    () => searchablePages(SIDEBAR_GROUPS, (to) => isPathVisible(hidden, to)),
+    [hidden],
+  );
+  return <GlobalSearch pages={pages} />;
 }
 
 function HeaderBrand() {
