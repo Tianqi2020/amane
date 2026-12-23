@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import AbstractAsyncContextManager
 from urllib.parse import quote
 
 from parsel import Selector
@@ -32,7 +33,7 @@ from amane.utils.dates import normalize_calendar_date
 
 from ...archive import COOLDOWN_DEFAULT, COOLDOWN_MAX
 from ...base import CrawlerProfile
-from ...host_gate import gate_for, paced
+from ...host_gate import cool_host, gate_for, one_visit, paced
 from ...parsing import is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -181,6 +182,9 @@ class AvLeagueActorCrawler(ActorCrawler):
             f"{self.base_url}/search/search.php?k={quote('葵つかさ')}", cookies=self.cookies, headers=self.headers
         )
 
+    def visit(self) -> AbstractAsyncContextManager[None]:
+        return one_visit(self.client, HOST)
+
     async def _get(self, url: str) -> str | None:
         """取页; 404 / 410 是「站内没有」(``None``), 其它失败冒泡. (fork) Surfshark 节点取到的不是正常页面 (质询页或认不出的页面) 时回到原线路重取一次."""
         text = await self._get_once(url)
@@ -204,8 +208,8 @@ class AvLeagueActorCrawler(ActorCrawler):
                 # 站点自己的「ページを表示できません」封锁页 (不是 Cloudflare, 没有 Retry-After): 按限速处理 —— 门冷却, 冷却期内排队的和新来的
                 # 请求直接以 rate_limited 失败, 不当「站内没有」、不马上重试 (出口层已把这个出口记入冷却并换了另一个出口).
                 retry_after = exc.failure.retry_after if exc.failure else None
-                gate_for(self.client, HOST).cool_down(
-                    min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX)
+                cool_host(
+                    self.client, HOST, min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX)
                 )
             raise
 

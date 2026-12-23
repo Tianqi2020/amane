@@ -5,25 +5,31 @@
 - ``idle_s`` 内没有请求就断开; 连接失败、mihomo 退出或节点全部断线时, ``RETRY_S`` 后有请求才再连;
 - 只连接 ``count`` 个. 有节点断线或被正在访问的网站拦下时, 隔 ``SWAP_S`` 重连一次, 留下能用的, 其余换成没试过的;
   一个网站一天内拦下 ``MAX_BARRED`` 个节点后不再为它换;
-- 哪个节点在哪个网站被拦也记在这里, 断开重连后仍然有效, 只在内存里.
+- 别的代理软件正在使用的节点不连接; 使用中的节点被别的软件选中时立刻换掉;
+- 换节点前先停止分配, 等正在进行的请求结束 (最多 ``DRAIN_S``), 能用的节点上的请求不会中断;
+- 哪个节点在哪个网站被拦、上次使用了哪些节点也记在这里, 保存在 ``home`` 旁边, 重启后仍然有效.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
 
 import structlog
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
+from pydantic import BaseModel, ValidationError
 
 from .mihomo_exits import MihomoExits, mihomo_exits
 from .mihomo_line import LineError, WireGuardNode
+from .nodes_in_use import nodes_in_use
 from .proxy_pool import ExitHealth, ExitSpec
 from .surfshark import WIREGUARD_PORT, NodeCatalog, ServerListError, SurfsharkNode, choose_nodes
 
@@ -38,6 +44,10 @@ SWAP_S = 300.0
 """连接后至少过多久才换节点: 每个节点先试几次, 要换的攒在一起换. 重连的几秒内请求走原线路."""
 MAX_BARRED = 12
 """一个网站一天内拦下这么多节点, 说明它在普遍拦 VPN, 再换也没有用."""
+DRAIN_S = 60.0
+"""换节点前最多等正在进行的请求多久: 请求在发出之前还要等该节点的访问间隔."""
+SETTLE_S = 120.0
+"""原线路不能使用时, 最多等连接或换节点多久."""
 LOST_AFTER = 3
 """连续多少次请求没有拿到回应就停用该节点."""
 DEAD_S = 6 * 3600.0
@@ -58,6 +68,7 @@ class LineSettings:
     count: int
     prefer: tuple[str, ...] = ()
     skip: frozenset[str] = frozenset()
+    in_use_urls: tuple[str, ...] = ()
     idle_s: float = 600.0
 
 
@@ -86,6 +97,35 @@ class LineStatus:
     nodes: list[NodeStatus] = field(default_factory=list)
 
 
+class _Barred(BaseModel):
+    site: str
+    code: str
+    until: datetime
+
+
+class NodeMemory(BaseModel):
+    """重启后仍然需要的记录: 不重新试用已经被拦的节点, 沿用能用的节点."""
+
+    last_used: list[str] = []
+    barred: list[_Barred] = []
+
+
+def read_memory(path: Path) -> NodeMemory:
+    """(同步) 没有或已损坏时返回空记录."""
+    try:
+        return NodeMemory.model_validate_json(path.read_bytes())
+    except OSError, ValidationError:
+        return NodeMemory()
+
+
+def write_memory(path: Path, memory: NodeMemory) -> None:
+    """(同步) 先写临时文件再替换."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(".tmp")
+    partial.write_text(memory.model_dump_json(), encoding="utf-8")
+    partial.replace(path)
+
+
 class OpenExits(Protocol):
     def __call__(
         self,
@@ -97,6 +137,10 @@ class OpenExits(Protocol):
         stagger: float,
         probe: Callable[[str, str, float], Awaitable[str | None]],
     ) -> AbstractAsyncContextManager[MihomoExits]: ...
+
+
+class InUse(Protocol):
+    def __call__(self, urls: Sequence[str], *, lingering: bool = False) -> Awaitable[frozenset[str]]: ...
 
 
 async def public_address(proxy: str, url: str, timeout: float) -> str:
@@ -117,6 +161,7 @@ class NodeLine:
         clock: Callable[[], float] = time.monotonic,
         open_exits: OpenExits = mihomo_exits,
         address: Callable[[str, str, float], Awaitable[str]] = public_address,
+        in_use: InUse = nodes_in_use,
     ) -> None:
         self._home = home
         self._catalog = catalog
@@ -125,6 +170,7 @@ class NodeLine:
         self._clock = clock
         self._open = open_exits
         self._address = address
+        self._in_use = in_use
         self._settings: LineSettings | None = None
         self._task: asyncio.Task[None] | None = None
         self._nodes: dict[str, _Node] = {}
@@ -136,6 +182,14 @@ class NodeLine:
         self._dead: dict[str, float] = {}
         self._barred: dict[tuple[str, str], float] = {}
         self._passes: dict[tuple[str, str], int] = {}
+        self._memory_path = home.with_name("nodes.json")
+        self._saved: NodeMemory | None = None
+        self._saving: asyncio.Task[None] | None = None
+        self._draining = False
+        self._settled = asyncio.Event()  # 正在连接或换节点时没有设置
+        self._settled.set()
+        self._in_flight: Counter[str] = Counter()
+        self._answers: Counter[str] = Counter()
 
     # -- 设置与生命周期 --
 
@@ -151,6 +205,7 @@ class NodeLine:
             self._report(None)
         if self._task is not None:
             self._task.cancel()
+            self._settled.set()  # 还没有开始就被取消的任务不会自己设置
 
     async def aclose(self) -> None:
         self._settings = None
@@ -168,25 +223,49 @@ class NodeLine:
         self._wanted[site] = now
         if self._task is None or self._task.done():
             if now >= self._retry_at:
+                self._settled.clear()
                 self._task = asyncio.create_task(self._run(settings), name="surfshark-nodes")
             return ()
         return self._usable(site)
 
+    @property
+    def changing(self) -> bool:
+        """正在连接或换节点, 很快会有节点可用."""
+        return not self._settled.is_set()
+
+    async def settled(self) -> None:
+        """等到连接或换节点结束 (无论是否成功), 最多 ``SETTLE_S``."""
+        with suppress(TimeoutError):
+            async with asyncio.timeout(SETTLE_S):
+                await self._settled.wait()
+
+    def take(self, code: str) -> None:
+        """一个请求分到了节点 ``code``."""
+        self._in_flight[code] += 1
+
+    def give_back(self, code: str) -> None:
+        self._in_flight[code] -= 1
+
     def _usable(self, site: str) -> tuple[ExitSpec, ...]:
+        if self._draining:
+            return ()
         return tuple(n.spec for n in self._nodes.values() if n.failures < LOST_AFTER and not self._is_barred(site, n))
 
     async def _run(self, settings: LineSettings) -> None:
         try:
+            await self._recall()
             program = await self._program()
             while await self._connect(settings, program):
                 self._disconnected()
-            logger.info("surfshark nodes idle, disconnected")
+            logger.info("surfshark nodes idle, disconnected", answers=dict(self._answers))
         except (LineError, ServerListError) as exc:
             self._give_up(str(exc))
         except Exception as exc:  # 只记类型: 异常的内容可能带有配置
             self._give_up(f"意外错误: {type(exc).__name__}")
         finally:
             self._disconnected()
+            self._settled.set()
+            await asyncio.shield(self._remember())
 
     async def _connect(self, settings: LineSettings, program: Path) -> bool:
         """连接一批节点并保持. 要换节点而断开时返回真, 没有请求而断开时返回假."""
@@ -204,12 +283,56 @@ class NodeLine:
         ) as exits:
             self._adopt(chosen, exits)
             self._report(None)
+            self._settled.set()
             logger.info("surfshark nodes connected", nodes=list(self._nodes))
             return await self._hold(settings, exits)
 
     def _disconnected(self) -> None:
         self._nodes = {}
         self._addresses = {}
+        self._draining = False
+
+    async def _recall(self) -> None:
+        """本进程第一次连接前读取上次保存的记录."""
+        if self._saved is not None:
+            return
+        self._saved = await asyncio.to_thread(read_memory, self._memory_path)
+        now, wall = self._clock(), datetime.now(UTC)
+        for item in self._saved.barred:
+            left = (item.until - wall).total_seconds()
+            if left > 0:
+                self._barred.setdefault((item.site, item.code), now + min(left, BARRED_S))
+        self._last_used = self._last_used or tuple(self._saved.last_used)
+
+    async def _remember(self) -> None:
+        """记录有变化时保存. 保存单独作为一个任务: 本协程被取消时线程仍在写文件, 下一次保存与断开都要等它写完."""
+        if self._saving is not None:
+            await asyncio.wait({self._saving})
+        if self._saved is None:
+            return
+        now, wall = self._clock(), datetime.now(UTC).replace(microsecond=0)
+        kept = {(item.site, item.code): item for item in self._saved.barred}
+        barred: list[_Barred] = []
+        for (site, code), until in sorted(self._barred.items()):
+            if until <= now:
+                continue
+            item = _Barred(site=site, code=code, until=wall + timedelta(seconds=until - now))
+            old = kept.get((site, code))
+            same = old is not None and abs(old.until - item.until) < timedelta(minutes=1)
+            barred.append(old if old is not None and same else item)
+        memory = NodeMemory(last_used=list(self._last_used), barred=barred)
+        if memory == self._saved:
+            return
+        self._saved = memory
+        self._saving = asyncio.create_task(self._save(memory), name="surfshark-node-record")
+        await asyncio.wait({self._saving})
+
+    async def _save(self, memory: NodeMemory) -> None:
+        """保存失败只影响重启之后, 不影响使用."""
+        try:
+            await asyncio.to_thread(write_memory, self._memory_path, memory)
+        except OSError as exc:
+            logger.warning("surfshark node record not saved", problem=type(exc).__name__)
 
     def _give_up(self, problem: str) -> None:
         self._retry_at = self._clock() + RETRY_S
@@ -225,7 +348,8 @@ class NodeLine:
         now = self._clock()
         self._dead = {code: until for code, until in self._dead.items() if until > now}
         self._barred = {key: until for key, until in self._barred.items() if until > now}
-        skip = settings.skip | self._dead.keys() | {code for _, code in self._barred}
+        elsewhere = await self._in_use(settings.in_use_urls, lingering=True)
+        skip = settings.skip | elsewhere | self._dead.keys() | {code for _, code in self._barred}
         nodes = choose_nodes(
             await self._catalog.nodes(),
             settings.count,
@@ -272,13 +396,27 @@ class NodeLine:
                 raise LineError("mihomo 意外退出")
             if all(node.failures >= LOST_AFTER for node in self._nodes.values()):
                 raise LineError("节点全部断线")
+            if taken := await self._in_use(settings.in_use_urls) & self._nodes.keys():
+                logger.info("surfshark nodes used elsewhere", nodes=sorted(taken))
+                self._settled.clear()
+                return True
             if self._clock() >= swap_at:
                 swap_at = self._clock() + SWAP_S
                 if any(self._is_short(site, settings) for site in sites) and await self._has_untried(settings):
-                    logger.info("surfshark nodes swapping", nodes=list(self._nodes))
+                    logger.info("surfshark nodes swapping", nodes=list(self._nodes), answers=dict(self._answers))
+                    await self._drain()
                     return True
+            await self._remember()
             await asyncio.sleep(CHECK_S)
         return False
+
+    async def _drain(self) -> None:
+        """停止分配节点, 等正在进行的请求结束."""
+        self._draining = True
+        self._settled.clear()
+        deadline = self._clock() + DRAIN_S
+        while any(self._in_flight[code] > 0 for code in self._nodes) and self._clock() < deadline:
+            await asyncio.sleep(min(CHECK_S, 0.5))
 
     def _active_sites(self, settings: LineSettings) -> list[str]:
         now = self._clock()
@@ -307,6 +445,7 @@ class NodeLine:
         node = self._nodes.get(code)
         if node is not None:
             node.failures = 0
+        self._answers[code] += 1
         self._passes[(site, code)] = self._passes.get((site, code), 0) + 1
 
     def silent(self, code: str) -> None:

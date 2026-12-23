@@ -6,13 +6,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
+from ..concurrency.priority import PrioritySemaphore
 from ..net.errors import RequestError
 from ..net.proxy_pool import ExitRouter
 from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate
+from .queue_clock import queued_semaphore
 
 if TYPE_CHECKING:
     from .http import HttpClient
@@ -55,6 +59,41 @@ def _lanes(client: HttpClient, host: str) -> int:
     """(fork) ``host`` 正在用几个 IP 请求 (见 ``ExitRouter.lanes``)."""
     router = client.web_client.exit_router
     return router.lanes(host) if isinstance(router, ExitRouter) else 1
+
+
+def cool_host(client: HttpClient, host: str, seconds: float) -> None:
+    """(fork) 被限速后冷却主机门. 还有 Surfshark 节点可用时不冷却: 被拒绝的出口已由出口层单独冷却, 其余请求照常发出."""
+    router = client.web_client.exit_router
+    if not (isinstance(router, ExitRouter) and router.nodes_ready(host)):
+        gate_for(client, host).cool_down(seconds)
+
+
+@dataclass(slots=True)
+class _Seats:
+    limit: int = 1
+    turns: PrioritySemaphore = field(default_factory=lambda: PrioritySemaphore(1))
+
+    def fit(self, limit: int) -> None:
+        change, self.limit = limit - self.limit, limit
+        if change:
+            self.turns.add_seats(change)
+
+
+_SEATS: WeakKeyDictionary[Any, dict[str, _Seats]] = WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def one_visit(client: HttpClient, host: str) -> AsyncGenerator[None]:
+    """(fork) 块内是查询一位演员的全部请求. 同时查询的演员数等于正在使用的 IP 数, 一位查完再开始下一位:
+    请求分散到所有排队的演员时, 中途被限速会使整批都查不完."""
+    seats = _SEATS.setdefault(client.web_client, {}).setdefault(host, _Seats())
+    seats.fit(_lanes(client, host))
+    try:
+        async with queued_semaphore(seats.turns):
+            seats.fit(_lanes(client, host))
+            yield
+    finally:
+        seats.fit(_lanes(client, host))
 
 
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:

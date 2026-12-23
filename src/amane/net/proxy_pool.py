@@ -141,6 +141,7 @@ class ExitHealth:
         ] = {}  # 被拒暂停的升档计数, 与 429 / 质询的 ``_Streak.count`` 分开
         self._ok_at: dict[tuple[str, str], float] = {}
         self._pauses: dict[str, _Streak] = {}  # host → 整站暂停, 与出口无关
+        self._paused_sites: dict[str, tuple[str, ...]] = {}  # host → 因此不能请求的来源
         self._specs: dict[str, ExitSpec] = {}
         self._notes: dict[str, str] = {}
         self._extras: dict[str, Any] = {}
@@ -172,9 +173,10 @@ class ExitHealth:
         cooling = max(0.0, entry.until - self.clock()) if entry is not None else 0.0
         return max(cooling, self.paused_in(host))
 
-    def pause_host(self, host: str, retry_after: float | None) -> float:
+    def pause_host(self, host: str, retry_after: float | None, sites: Iterable[str] = ()) -> float:
         """整站暂停: 任何出口都不再请求 host. 有 ``Retry-After`` 按它 (封顶 ``COOL_MAX``), 否则走 ``PAUSE_LADDER``. 返回还要暂停多少秒.
-        已在暂停中时不升档: 同时发出的请求会陆续失败."""
+        已在暂停中时不升档: 同时发出的请求会陆续失败. ``sites``: 因此不能请求的来源, 见 ``paused_sites``."""
+        self._paused_sites[host] = tuple(sites)
         now = self.clock()
         entry = self._pauses.setdefault(host, _Streak())
         if entry.until > now:
@@ -197,6 +199,10 @@ class ExitHealth:
     def paused_hosts(self) -> dict[str, float]:
         """正在整站暂停的 host → 剩余秒数."""
         return {host: left for host in self._pauses if (left := self.paused_in(host)) > 0}
+
+    def paused_sites(self) -> frozenset[str]:
+        """因整站暂停而不能请求的来源."""
+        return frozenset(site for host in self.paused_hosts() for site in self._paused_sites.get(host, ()))
 
     def down_in(self, key: str, host: str) -> float:
         """该出口在 host 上还要标记不可达多少秒; 0 = 未标记. 按 (出口, host) 记: 一个 host 的隧道失败不连累别的 host."""
@@ -527,6 +533,10 @@ class ExitRouter:
     def lanes(self, host: str) -> int:
         """来源自己的主机门 (``crawlers/host_gate.py``) 应按几个 IP 放行; 这里不分, 仍是整站一个一个来."""
         return 1
+
+    def nodes_ready(self, host: str) -> bool:
+        """``host`` 现在有没有可以使用的 Surfshark 节点; 这里没有节点."""
+        return False
 
     def exit_names(self) -> list[str]:
         """全部出现过的出口名 (去重, 保序)."""

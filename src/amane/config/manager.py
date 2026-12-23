@@ -1837,6 +1837,13 @@ class SurfsharkConfig(SettingsModel):
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},
         description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
     )
+    in_use_urls: list[str] = Field(
+        default_factory=list,
+        description=(
+            "代理软件 (Clash / mihomo 内核) 的查询地址, 如 http://127.0.0.1:9090/proxies/名称. "
+            "这里读到的正在使用的节点自动避开; 软件没有运行时不影响使用"
+        ),
+    )
     idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
 
     @field_validator("private_key", "address")
@@ -1848,6 +1855,15 @@ class SurfsharkConfig(SettingsModel):
     @classmethod
     def _tidy_nodes(cls, value: list[str]) -> list[str]:
         return [code for code in dict.fromkeys(item.strip().lower() for item in value) if code]
+
+    @field_validator("in_use_urls")
+    @classmethod
+    def _check_urls(cls, value: list[str]) -> list[str]:
+        urls = [url for url in dict.fromkeys(item.strip() for item in value) if url]
+        for url in urls:
+            if not url.startswith(("http://", "https://")):
+                raise ValueError(f"查询地址要以 http:// 或 https:// 开头: {url}")
+        return urls
 
 
 class NetworkConfig(SettingsModel):

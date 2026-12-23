@@ -64,6 +64,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "network.default_exits[]",  # 同上: 无账号站默认出口, 只是出口名
         "network.surfshark.nodes[]",  # (fork) 节点短名
         "network.surfshark.skip_nodes[]",  # (fork) 同上
+        "network.surfshark.in_use_urls[]",  # (fork) 本机代理软件的查询地址, 不是凭据
         "cloud115.archive_root",  # (fork) 115 归档根文件夹名, 不是凭据
         "cloud115.repack_folder",
         "cloud115.fetch_folder",

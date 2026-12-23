@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,16 +13,22 @@ import pytest_asyncio
 
 from amane.net import surfshark_line
 from amane.net.mihomo_line import LineError
+from amane.net.nodes_in_use import nodes_in_use
 from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import (
     BARRED_S,
+    DRAIN_S,
     LOST_AFTER,
     MAX_BARRED,
     RETRY_S,
     SWAP_S,
     TRIAL_PASSES,
+    InUse,
     LineSettings,
     NodeLine,
+    NodeMemory,
+    read_memory,
+    write_memory,
 )
 from tests.net.surfshark_fakes import CODES, PRIVATE_KEY, Clock, FakeMihomo, server_list
 
@@ -58,6 +65,7 @@ async def make(tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) ->
         problems: list[str | None] | None = None,
         download: Callable[[], Awaitable[bytes]] = listed,
         program: Callable[[], Awaitable[Path]] = installed,
+        in_use: InUse = nodes_in_use,
     ) -> NodeLine:
         line = NodeLine(
             tmp_path / "home",
@@ -67,6 +75,7 @@ async def make(tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) ->
             clock=clock,
             open_exits=mihomo,
             address=mihomo.address,
+            in_use=in_use,
         )
         lines.append(line)
         return line
@@ -298,6 +307,88 @@ async def test_a_site_that_blocks_every_node_stops_the_swapping(
     await asyncio.sleep(0.05)
     assert [len(batch) for batch in mihomo.opened] == [4] * (MAX_BARRED // 4)
     assert len({code for batch in mihomo.opened for code in batch}) == MAX_BARRED
+
+
+async def test_swapping_waits_for_requests_in_progress(make: Make, settings: LineSettings, clock: Clock) -> None:
+    """换节点时能用的节点也会断开: 先停止分配, 等正在进行的请求结束; 一直不结束的到时间也断开."""
+    mihomo = FakeMihomo()
+    line = make(mihomo)
+    line.configure(replace(settings, idle_s=SWAP_S * 9))
+    await _settled(line)
+    assert not line.changing
+    line.take("bb-two")
+    line.bar(SITE, "aa-one", "challenge")
+    clock.now += SWAP_S + 1
+    line.exits(SITE)
+    async with asyncio.timeout(5):
+        while line.exits(SITE):
+            await asyncio.sleep(0.001)
+    await asyncio.sleep(0.02)
+    assert line.changing and len(mihomo.opened) == 1 and mihomo.running == 1
+    waiting = asyncio.create_task(line.settled())
+    line.give_back("bb-two")
+    await asyncio.wait_for(waiting, 5)
+    assert mihomo.opened[1] == ["bb-two", "cc-tri"] and _codes(line) == ["bb-two", "cc-tri"]
+    line.take("cc-tri")
+    line.bar(SITE, "bb-two", "challenge")
+    clock.now += SWAP_S + 1
+    line.exits(SITE)
+    async with asyncio.timeout(5):
+        while line.exits(SITE):
+            await asyncio.sleep(0.001)
+    clock.now += DRAIN_S + 1
+    await _wait(line, mihomo, 3)
+    assert mihomo.opened[2] == ["cc-tri", "dd-for"]
+
+
+@pytest.mark.parametrize("write_s", [0.0, 0.05])
+async def test_node_record_survives_a_restart(
+    make: Make, settings: LineSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_s: float
+) -> None:
+    """保存到一半时断开, 也要等写完才算断开: 否则旧内容会在断开之后才落盘."""
+
+    def write(path: Path, memory: NodeMemory) -> None:
+        time.sleep(write_s)
+        write_memory(path, memory)
+
+    monkeypatch.setattr(surfshark_line, "write_memory", write)
+    first = make(FakeMihomo())
+    first.configure(replace(settings, prefer=("aa-one", "ff-six")))
+    assert await _settled(first) == ["aa-one", "ff-six"]
+    first.bar(SITE, "aa-one", "challenge")
+    await first.aclose()
+    mihomo = FakeMihomo()
+    second = make(mihomo)
+    second.configure(settings)
+    assert await _settled(second) == ["ff-six", "bb-two"]  # 沿用能用的, 不再试用被拦的
+    await second.aclose()
+    record = tmp_path / "nodes.json"
+    assert read_memory(record).last_used == ["ff-six", "bb-two"]
+    record.write_text("{", encoding="utf-8")
+    third = make(FakeMihomo())
+    third.configure(settings)
+    assert await _settled(third) == ["aa-one", "bb-two"]  # 记录损坏时重新挑选
+
+
+async def test_nodes_used_by_other_programs_are_left_to_them(make: Make, settings: LineSettings) -> None:
+    """别的软件正在使用的节点不连接, 旧连接还在使用的也不连接; 使用中的节点被别的软件选中时立刻换掉, 不等到换节点的时间."""
+    url = "http://127.0.0.1:1/proxies/x"
+    selected, connected = {"aa-one"}, {"bb-two"}
+
+    async def in_use(urls: Sequence[str], *, lingering: bool = False) -> frozenset[str]:
+        assert tuple(urls) == (url,)
+        return frozenset(selected | connected if lingering else selected)
+
+    mihomo = FakeMihomo()
+    line = make(mihomo, in_use=in_use)
+    line.configure(replace(settings, in_use_urls=(url,)))
+    assert await _settled(line) == ["cc-tri", "dd-for"]
+    selected.add("ee-fiv")  # 与使用中的节点无关: 不打断
+    await asyncio.sleep(0.02)
+    assert len(mihomo.opened) == 1
+    selected.add("cc-tri")
+    await _wait(line, mihomo, 2)
+    assert mihomo.opened[1] == ["dd-for", "ff-six"] and mihomo.running == 1
 
 
 async def test_without_a_list_the_line_reports_why(make: Make, settings: LineSettings) -> None:
