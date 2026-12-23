@@ -19,7 +19,6 @@ from amane.cloud115.repack.records import contents_of
 from amane.cloud115.repack.table import refresh_originals
 from amane.cloud115.scope import Scope
 from amane.cloud115.transfer.download import ChecksumMismatch
-from amane.config.manager import DiscardKey
 from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
 from amane.db.holds import ProcessingHeld
 from amane.db.models import Metadata
@@ -36,7 +35,6 @@ if TYPE_CHECKING:
 
 @pytest_asyncio.fixture
 async def bench(repo: Repository, fake_rar: str, tmp_path: Path, holds_ready: None) -> Bench:
-    await repo.note_keys_exported([KEY.id])
     return Bench(repo, fake_rar, tmp_path / "work")
 
 
@@ -245,22 +243,6 @@ async def test_refused_volume_stops_the_others(bench: Bench) -> None:
     with pytest.raises(Throttled):
         await bench.process(row)
     assert bench.courier.active == 0 and bench.courier.downloads <= 2  # 其余的不再下
-
-
-@pytest.mark.asyncio
-async def test_key_must_be_exported_first(bench: Bench) -> None:
-    """新包传好但钥匙没导出过: 旧文件不删; 导出以后接着换, 不重新下载."""
-    key = DiscardKey(id="key-2", password="更新的密码")
-    bench.discard = bench.discard.model_copy(update={"password": key.password, "keys": [KEY, key]})
-    bench.courier.put("/片/ABC-001.rar", archive({"ABC-001.mp4": VIDEO}))
-    await bench.scan()
-    row = await bench.process(await bench.only())
-    assert (row.problem, row.step) == (Cloud115OriginalProblem.KEY_NOT_EXPORTED, Cloud115OriginalStep.UPLOADED)
-    assert bench.files() == {"/片/ABC-001.rar", f"/原档/打包暂存/{Path(TARGET).name}"}
-    await bench.repo.note_keys_exported([key.id])
-    row = await bench.again(row)
-    assert (row.status, bench.courier.downloads, bench.courier.uploads) == (Cloud115OriginalStatus.VERIFIED, 1, 1)
-    assert bench.files() == {TARGET}
 
 
 @pytest.mark.asyncio

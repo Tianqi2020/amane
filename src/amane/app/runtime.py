@@ -128,6 +128,7 @@ if TYPE_CHECKING:
     from ..connections.checks import ConnectionChecker
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
+    from ..dependencies.service import DependencyService
     from ..events import EventBus
     from ..handlers.actor_retry import ActorRetryScheduler
     from ..handlers.budget_retry import BudgetRetryScheduler
@@ -545,6 +546,8 @@ class AppRuntime:
     """(fork) 115 后台重新打包 (``cloud115/repack/service.py``); 进程级, 热重载不重建."""
     cloud115_jobs: JobService | None = None
     """(fork) 与 115 传输: 弃置包上传与取回 (``cloud115/jobs/service.py``); 进程级, 热重载不重建."""
+    dependencies: DependencyService | None = None
+    """(fork) 外部程序的检查与更新 (``dependencies/service.py``); 进程级, 热重载不重建."""
     recompute_worker: WorkerEntry | None = None
     """(fork) 离线重算子进程入口 (``app/recompute_worker.py::worker_main``), 由 bootstrap 注入, 热重载重建处理器时传回."""
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -1085,6 +1088,8 @@ class AppRuntime:
                 return
             if closing:
                 self._closing = True
+            if self.dependencies is not None:  # (fork) 先停: 试运行新版时会让 115 的传输停下
+                await self.dependencies.aclose()
             if self.cloud115_repack is not None:  # (fork) 先停: 它自己连着 115, 做了一半的留着进度
                 await self.cloud115_repack.aclose()
             if self.cloud115_jobs is not None:  # (fork)

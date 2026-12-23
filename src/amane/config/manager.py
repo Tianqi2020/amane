@@ -4601,6 +4601,26 @@ class Cloud115Config(SettingsModel):
         return self
 
 
+class AutoUpdatable(StrEnum):
+    """(fork) 可以自动更新的依赖项; 值是依赖项的 id (``dependencies/registry.py``)."""
+
+    MIHOMO = "mihomo"
+    OLLAMA = "ollama"
+    WAIFU2X = "waifu2x"
+    CLAUDE = "claude"
+
+
+class DependenciesConfig(SettingsModel):
+    """(fork) 依赖项的检查与更新."""
+
+    check_updates: bool = Field(default=True, description="定期检查有没有新版. 关闭后只在点「检查更新」时检查")
+    check_every_days: int = Field(default=7, ge=1, le=90, description="每隔几天检查一次")
+    auto_update: list[AutoUpdatable] = Field(
+        default_factory=list,
+        description="检查到新版后自动更新这些; 没选的只提醒. 正在使用时等空闲再更新, 新版试运行不通过就继续用原来的版本",
+    )
+
+
 class HotSettings(SettingsModel):
     """运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败."""
 
@@ -4672,6 +4692,7 @@ class HotSettings(SettingsModel):
     test_mode: TestModeConfig = Field(default_factory=TestModeConfig)
     discard: DiscardConfig = Field(default_factory=DiscardConfig)
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
+    dependencies: DependenciesConfig = Field(default_factory=DependenciesConfig)  # (fork)
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)

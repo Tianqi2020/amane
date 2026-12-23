@@ -24,6 +24,8 @@ from amane.config import ColdSettings, ConfigManager, HotSettings, LLMConfig
 from amane.config.manager import LocalServiceConfig
 from amane.db.models import TaskType
 from amane.db.repository import Repository
+from amane.dependencies.records import Choice, RecordBook
+from amane.dependencies.replacements import OLLAMA
 from amane.llm import service_process
 from amane.llm.local_service import (
     ErrorCode,
@@ -447,6 +449,30 @@ async def test_stop_refuses_when_listener_is_not_the_configured_executable(tmp_p
     finally:
         terminate_tree(proc.pid, force=True)
         proc.wait(timeout=10)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="用脚本冒充程序")
+@pytest.mark.usefixtures("cleanup_port")
+@pytest.mark.asyncio
+async def test_version_from_the_dependency_page_is_started_and_can_be_stopped(
+    tmp_path: Path, port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 「依赖项」页更新过之后, 启停的是更新到的版本, 不是设置里的那一份."""
+    config = make_config(tmp_path, port, command=str(tmp_path / "installed" / "ollama"))
+    config.cold.data_dir = tmp_path / "data"
+    program = OLLAMA.path(config.cold.data_dir, "9.9.9")
+    program.parent.mkdir(parents=True)
+    program.write_text(f'#!/bin/sh\nexec "{PYTHON}" "$@"\n')
+    program.chmod(0o755)
+    RecordBook(config.cold.data_dir).choose(OLLAMA.name, Choice(version="9.9.9", previous="0.1"))
+    manager = make_manager(config)
+    assert (await manager.start()).ok
+
+    exe = str(program)
+    monkeypatch.setattr("amane.llm.local_service.process_exe", lambda _pid: exe)  # 脚本换成了解释器, 读到的不是它
+    RecordBook(config.cold.data_dir).choose(OLLAMA.name, Choice(version="0.1", skipped="9.9.9"))
+    assert (await manager.stop()).ok  # 退回之后, 停的还是正在运行的那一版
+    assert listener_pid(port) is None
 
 
 @pytest.mark.asyncio

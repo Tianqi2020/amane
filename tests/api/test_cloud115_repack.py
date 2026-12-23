@@ -115,10 +115,12 @@ async def test_blocked_until_ready(desk: Desk) -> None:
         assert refused.status_code == 409 and refused.json()["detail"] == status["blocker"]["text"]
         return status["blocker"]["reason"]
 
+    discard = desk.config.hot.discard
+    desk.config.hot.discard = discard.model_copy(update={"password": ""})
     assert await blocked() == "not_logged_in"
     desk.log_in()
-    assert await blocked() == "key_not_exported"
-    await desk.repo.note_keys_exported([KEY.id])
+    assert await blocked() == "no_password"
+    desk.config.hot.discard = discard
 
     assert (await desk.client.get(f"{URL}/status")).json()["blocker"] is None
     assert (await desk.client.post(f"{URL}/start", json={"trial": 3})).status_code == 204

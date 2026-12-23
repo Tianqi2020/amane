@@ -365,6 +365,7 @@
     "discardMovieNfoAt": "Rewrite movie.nfo for discarded films in Data › Usage & cleanup",
     "dataPage": "Open usage & cleanup",
     "toConnections": "See login & connection status",
+    "toDependencies": "Program locations and updates",
     "toLogs": "Open logs",
     "toTrash": "Open the recycle bin",
     "toDownloads": "Open Downloads",

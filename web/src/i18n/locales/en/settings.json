@@ -41,7 +41,8 @@
     "community_cast": "FC2 community records",
     "name_zh": "Chinese names",
     "series_catalog": "Series completion images",
-    "series_shelf": "Library series rows"
+    "series_shelf": "Library series rows",
+    "dependencies": "Checks and updates"
   },
   "layout": {
     "groups": {
@@ -68,6 +69,7 @@
       "ruling": "Review & rulings",
       "ui": "General",
       "tasks": "Tasks, file monitoring & checks",
+      "dependencies": "Dependencies",
       "data": "Sources DB & logs",
       "other": "Other (ungrouped)",
       "javlibrary_sync": "JavLibrary sync"
@@ -85,7 +87,12 @@
       "nfoImport": "Legacy NFO import",
       "nameZh": "Chinese names",
       "nameZhNfo": "NFO: original or Chinese names",
-      "nameZhDisplay": "Name display"
+      "nameZhDisplay": "Name display",
+      "localService": "Local translation service (Ollama)",
+      "rar": "WinRAR",
+      "claudeCli": "Claude CLI",
+      "browserPrograms": "Browser backends",
+      "psql": "psql"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -100,7 +107,9 @@
       "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below.",
       "nameZh": "Adds a Chinese version for actors, series, studios and labels (titles optional), used only for display and NFO output; scraping, dedup, mapping and series completion keep using the original names. Order: manual > recognized (at least two independent sources agree) > glyph conversion (names without kana) > machine translation, which is marked in the UI.",
       "nameZhNfo": "Choose per field. \"Reliable only\" skips machine translations; the original is written when there is no Chinese version. Folder names and paths are not affected; with a Chinese title, originaltitle keeps the Japanese title; with Chinese actor names, avatar push looks people up by the Chinese name. After a change, written NFOs show up as stale in the NFO stale check.",
-      "nameZhDisplay": "How names are shown in the library, actor and catalog pages. Search matches both Chinese and original names."
+      "nameZhDisplay": "How names are shown in the library, actor and catalog pages. Search matches both Chinese and original names.",
+      "browserPrograms": "Which backends open a page that needs a browser, in what order, and where each one is.",
+      "claudeCli": "Used once the provider on the review page is set to the local Claude CLI."
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual."
@@ -4265,6 +4274,28 @@
       "edge_hover_seconds": {
         "label": "Hover delay (seconds)",
         "description": "How long to hover before it starts flipping"
+      }
+    },
+    "dependencies": {
+      "check_updates": {
+        "label": "Check for new versions regularly",
+        "description": "Looks up the latest official version of each program at the interval below. When off, checks run only when you press the button, and nothing is updated automatically"
+      },
+      "check_every_days": {
+        "label": "Days between checks",
+        "description": "1 to 90"
+      },
+      "auto_update": {
+        "label": "Update these automatically",
+        "description": "Selected programs are updated when a new version is found; the rest only show a reminder. Updates wait until the program is idle. A new version is checked against the official checksum and tried first; if that fails the old one stays",
+        "$": {
+          "options": {
+            "mihomo": "mihomo",
+            "ollama": "Ollama",
+            "waifu2x": "Poster upscaler",
+            "claude": "Claude CLI"
+          }
+        }
       }
     }
   },

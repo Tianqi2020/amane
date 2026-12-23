@@ -143,7 +143,6 @@ export const SETTINGS_LAYOUT = [
               "rate_header_adapt",
               "rate_header_slow_fraction",
               "rate_header_max_wait_seconds",
-              "browser",
             ],
             advanced: [
               "max_retries",
@@ -161,7 +160,15 @@ export const SETTINGS_LAYOUT = [
           // (fork) 原「r18.dev 数据库」页
           {
             section: "r18",
-            advanced: ["db_name", "read_user", "read_password", "read_timeout", "psql_path"],
+            fields: [
+              "dsn",
+              "db_name",
+              "read_user",
+              "read_password",
+              "read_timeout",
+              "download_url",
+            ],
+            advanced: ["db_name", "read_user", "read_password", "read_timeout"],
           },
         ],
       },
@@ -289,7 +296,19 @@ export const SETTINGS_LAYOUT = [
       {
         id: "cleanup",
         blocks: [
-          { section: "discard", advanced: ["recovery_percent"] },
+          {
+            section: "discard",
+            fields: [
+              "archive_root",
+              "password",
+              "video_password",
+              "data_password",
+              "internal_password",
+              "recovery_percent",
+              "preset_reasons",
+            ],
+            advanced: ["recovery_percent"],
+          },
           // (fork) 清除旧文件 / 回收站
           { section: "legacy_cleanup" },
           { section: "trash" },
@@ -413,6 +432,20 @@ export const SETTINGS_LAYOUT = [
         blocks: [
           {
             section: "llm",
+            fields: [
+              "enabled",
+              "translate_fields",
+              "system_prompt",
+              "field_prompts",
+              "api_key",
+              "api_type",
+              "base_url",
+              "model",
+              "english_model",
+              "rate_limit",
+              "max_concurrency",
+              "timeout",
+            ],
             advanced: [
               "system_prompt",
               "field_prompts",
@@ -445,14 +478,10 @@ export const SETTINGS_LAYOUT = [
               "api_type",
               "base_url",
               "model",
-              "cli_path",
               "min_confidence",
               "rate_limit",
-              "cli_max_concurrency",
-              "cli_timeout",
-              "cli_workdir",
             ],
-            advanced: ["rate_limit", "cli_max_concurrency", "cli_timeout", "cli_workdir"],
+            advanced: ["rate_limit"],
           },
 
           // (fork) 原「审核重审」页
@@ -487,6 +516,22 @@ export const SETTINGS_LAYOUT = [
           // (fork) 原在「整理前检查」页: 都是文件探测 / 扫描的调度细节
           { section: "video_info", advanced: ["probe_concurrency"] },
           { section: "file_marks", advanced: ["settle_seconds"] },
+        ],
+      },
+      {
+        id: "dependencies", // (fork) 外部程序: 状态、设置、日志三个页签, 这里登记的是「设置」页签
+        blocks: [
+          { section: "dependencies" },
+          { section: "llm", title: "localService", fields: ["local_service"] },
+          { section: "discard", title: "rar", fields: ["rar_path"] },
+          {
+            section: "nfo_import",
+            title: "claudeCli",
+            fields: ["cli_path", "cli_max_concurrency", "cli_timeout", "cli_workdir"],
+            advanced: ["cli_max_concurrency", "cli_timeout", "cli_workdir"],
+          },
+          { section: "network", title: "browserPrograms", fields: ["browser"] },
+          { section: "r18", title: "psql", fields: ["psql_path"] },
         ],
       },
       {

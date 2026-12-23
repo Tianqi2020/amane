@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx2 as httpx
 import structlog
 
+from ..dependencies.replacements import WAIFU2X  # (fork)
 from .tool import SrTool, get_download_url, get_tool_meta, normalize_arch
 
 logger = structlog.get_logger()
@@ -23,6 +24,8 @@ def get_tool_dir(data_dir: Path) -> Path:
 
 def _install_dir(tool: SrTool, data_dir: Path) -> Path:
     """按平台与架构隔离: 同一 data_dir 换平台或架构后不复用异构二进制."""
+    if tool is SrTool.WAIFU2X and (updated := WAIFU2X.updated_path(data_dir)):  # (fork) 「依赖项」页更新到的版本
+        return updated.parent
     return get_tool_dir(data_dir) / tool / f"{sys.platform}-{normalize_arch(platform.machine())}"
 
 

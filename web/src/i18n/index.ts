@@ -14,6 +14,7 @@ import enCloud115 from "./locales/en/cloud115.json"; // (fork)
 import enCommon from "./locales/en/common.json";
 import enConnections from "./locales/en/connections.json";
 import enDataUsage from "./locales/en/dataUsage.json";
+import enDependencies from "./locales/en/dependencies.json"; // (fork)
 import enManual from "./locales/en/manual.json";
 import enNetworkCheck from "./locales/en/networkCheck.json";
 import enFeeds from "./locales/en/feeds.json";
@@ -36,6 +37,7 @@ import zhCNCloud115 from "./locales/zh-CN/cloud115.json"; // (fork)
 import zhCNCommon from "./locales/zh-CN/common.json";
 import zhCNConnections from "./locales/zh-CN/connections.json";
 import zhCNDataUsage from "./locales/zh-CN/dataUsage.json";
+import zhCNDependencies from "./locales/zh-CN/dependencies.json"; // (fork)
 import zhCNManual from "./locales/zh-CN/manual.json";
 import zhCNNetworkCheck from "./locales/zh-CN/networkCheck.json";
 import zhCNFeeds from "./locales/zh-CN/feeds.json";
@@ -79,6 +81,7 @@ export const resources = {
     nfoReviews: zhCNNfoReviews,
     seriesGaps: zhCNSeriesGaps,
     agent: zhCNAgent,
+    dependencies: zhCNDependencies, // (fork)
   },
   en: {
     common: enCommon,
@@ -102,6 +105,7 @@ export const resources = {
     nfoReviews: enNfoReviews,
     seriesGaps: enSeriesGaps,
     agent: enAgent,
+    dependencies: enDependencies, // (fork)
   },
 } as const;
 
