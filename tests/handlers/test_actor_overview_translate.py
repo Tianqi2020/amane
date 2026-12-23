@@ -842,6 +842,9 @@ def test_actor_terms_tiers() -> None:
         "マドンナ",
         "無垢",
     ]  # 片商 / 系列只进参考表  # 纯汉字片商 / 系列与别名可省略; 过短的假名名「ひな」不全库匹配
+    ordinary = "可愛い女優。熟女系のマドンナ専属、杏樹と三宮つばき。"
+    known = ([], ["マドンナ"], ["可愛", "熟女", "マドンナ", "杏樹", "三宮つばき"])
+    assert actor_terms("水谷あおい", ["可愛", "マドンナ"], ordinary, known) == ([], ["三宮つばき"], ["マドンナ"])
     assert (
         usable_term("田中")
         and not usable_term("アイドル")

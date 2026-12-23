@@ -20,35 +20,48 @@ from .term_guard import squash
 
 __all__ = ["Dressed", "Role", "assign_roles", "current_roles", "dress", "playing"]
 
-_WOMEN = (
-    "奈津子",
-    "佐知子",
-    "美奈子",
-    "由希子",
-    "加奈子",
-    "沙也加",
-    "佐和子",
-    "美佐子",
-    "久美子",
-    "千佳子",
-    "佳代子",
-    "多香子",
-    "奈保子",
-    "小夜子",
-    "早智子",
-    "志津子",
-    "和歌子",
-    "美智子",
-    "千代子",
-    "百合香",
-    "杏奈",
-    "朋美",
-    "奈央",
-    "茉奈",
-    "香澄",
-    "知佳",
-)
-_MEN = ("拓也", "秀明", "健二", "孝太郎", "康平", "慎一郎", "洋平", "幸太郎", "直人", "克己")
+_WOMEN = {
+    "奈津子": "Natsuko",
+    "佐知子": "Sachiko",
+    "美奈子": "Minako",
+    "由希子": "Yukiko",
+    "加奈子": "Kanako",
+    "沙也加": "Sayaka",
+    "佐和子": "Sawako",
+    "美佐子": "Misako",
+    "久美子": "Kumiko",
+    "千佳子": "Chikako",
+    "佳代子": "Kayoko",
+    "多香子": "Takako",
+    "奈保子": "Nahoko",
+    "小夜子": "Sayoko",
+    "早智子": "Sachiko",
+    "志津子": "Shizuko",
+    "和歌子": "Wakako",
+    "美智子": "Michiko",
+    "千代子": "Chiyoko",
+    "百合香": "Yurika",
+    "杏奈": "Anna",
+    "朋美": "Tomomi",
+    "奈央": "Nao",
+    "茉奈": "Mana",
+    "香澄": "Kasumi",
+    "知佳": "Chika",
+}
+_MEN = {
+    "拓也": "Takuya",
+    "秀明": "Hideaki",
+    "健二": "Kenji",
+    "孝太郎": "Kotaro",
+    "康平": "Kohei",
+    "慎一郎": "Shinichiro",
+    "洋平": "Yohei",
+    "幸太郎": "Kotaro",
+    "直人": "Naoto",
+    "克己": "Katsumi",
+}
+"""名 -> 罗马字: 模型有时在译文里替名字加注读音."""
+_ROMAJI = _WOMEN | _MEN
 _SURNAMES = (
     "白石",
     "青木",
@@ -117,6 +130,8 @@ class Dressed:
     owners: dict[str, int]
     spellings: tuple[tuple[int, ...], ...] = ()
     """整名有几种写法的人: 原文里依次用的占位符编号."""
+    romaji: tuple[str, ...] = ()
+    """用到的替身名的罗马字."""
 
     def undress(self, translated: str) -> str:
         """译文里的替身换回占位符. 整名只剩姓或只剩名时也认得出是谁.
@@ -125,6 +140,7 @@ class Dressed:
         """
         if not self.owners:
             return translated
+        translated = _without_romaji(translated, self.romaji)
         pattern = re.compile("|".join(re.escape(s) for s in sorted(self.owners, key=lambda s: (-len(s), s))))
         found = [self.owners[m[0]] for m in pattern.finditer(translated)]
         for order in self.spellings:
@@ -134,6 +150,22 @@ class Dressed:
                     found[at] = owner
         owners = iter(found)
         return pattern.sub(lambda _: f"⟦T{next(owners)}⟧", translated)
+
+
+def _without_romaji(text: str, romaji: Sequence[str]) -> str:
+    """去掉括号里替身名的罗马字 (「（日语：…，英语：Shiraishi Natsuko）」), 括号空了连括号一起去掉."""
+    if not romaji:
+        return text
+    noted = re.compile(rf"\b(?:{'|'.join(romaji)})\b", re.IGNORECASE)
+
+    def clean(match: re.Match[str]) -> str:
+        if noted.search(match[2]) is None:
+            return match[0]
+        kept = [part for part in re.split("([、，,;；])", match[2]) if noted.search(part) is None]
+        inner = re.sub("([、，,;；])[、，,;；]+", r"\1", "".join(kept)).lstrip("、，,;； ").rstrip("、，,;；")
+        return f"{match[1]}{inner}{match[3]}" if inner else ""
+
+    return re.sub("([（(])([^（）()]*)([）)])", clean, text)
 
 
 def dress(text: str, roles: Sequence[Role]) -> Dressed:
@@ -175,11 +207,13 @@ def dress(text: str, roles: Sequence[Role]) -> Dressed:
         _MARK.sub(lambda m: shown.get(int(m[1]) - 1, m[0]), text),
         owners,
         tuple(order for order in spellings if len(set(order)) > 1),
+        tuple(sorted({_ROMAJI[given] for given in given_of.values()})),
     )
 
 
-def _free(pool: Sequence[str], text: str) -> Iterator[str]:
-    return (name for name in pool if name not in text)
+def _free(pool: Iterable[str], text: str) -> Iterator[str]:
+    lowered = text.lower()
+    return (name for name in pool if name not in text and _ROMAJI.get(name, name).lower() not in lowered)
 
 
 _ROLES: ContextVar[tuple[Role, ...]] = ContextVar("stand_in_roles", default=())

@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 
+from ..llm.plot_words import is_maker_name
 from ..llm.term_guard import HONORIFICS, compiled_term, is_katakana_name, squash, starts_a_word
 from ..llm.term_keep import is_common_katakana
 from ..utils.language import has_han
@@ -42,6 +43,15 @@ def usable_term(name: str, *, own: bool = False) -> bool:
     if (len(name) <= _MAX_SHORT_KATAKANA and is_katakana_name(name)) or is_common_katakana(name):
         return False
     return len(name) >= _MIN_GLOBAL_LEN or all(has_han(ch) for ch in name)
+
+
+_ORDINARY_ALIASES = frozenset({"可愛", "熟女", "人妻", "美女", "素人", "女優"})
+
+
+def _usable_alias(name: str) -> bool:
+    """别名能不能当术语: 资料站会把片商名与普通词列成别名, 保护起来会把「可愛い」拆开."""
+    name = name.strip()
+    return usable_term(name) and name not in _ORDINARY_ALIASES and not is_maker_name(name)
 
 
 def _in_text(name: str, text: str, squashed: str | None = None) -> bool:
@@ -81,19 +91,20 @@ def actor_terms(
 ) -> tuple[list[str], list[str], list[str]]:
     """演员简介的术语表 ``(必需, 可省略, 片商系列参考表)``; ``known`` = ``Repository.list_protected_names()`` 的三组.
 
-    必需 = 本人展示名 (简介开头写的是别名时, 那个别名也算, 免得主语被译丢), 加简介里出现的库内其他演员名; 可省略 = 本人别名、其他演员别名、2 个汉字的其他演员名
-    (太短可能只是普通词; 译文可以省略, 保留则必须原样); 参考表 = 简介里出现的片商 / 系列 / 厂牌名
+    必需 = 本人展示名 (简介开头写的是别名时, 那个别名也算, 免得主语被译丢), 加简介里出现的库内其他演员名;
+    可省略 = 本人别名、其他演员 3 字以上的别名、2 个汉字的其他演员名 (太短可能只是普通词; 译文可以省略, 保留则必须原样); 参考表 = 简介里出现的片商 / 系列 / 厂牌名
     (不做占位符, 只在提示词里要求不要音译成汉字).
     """
     people, orgs, known_aliases = known
-    own_aliases = [n.strip() for n in own_aliases if usable_term(n)]
+    own_aliases = [n.strip() for n in own_aliases if _usable_alias(n)]
     required = [name.strip()] if usable_term(name, own=True) and _in_text(name.strip(), text) else []
     required += [n for n in own_aliases if _opens(n, text)]
     optional: list[str] = []
     for n in known_names_in(text, people):
         (optional if len(n) <= 2 else required).append(n)
     optional += [n for n in own_aliases if _in_text(n, text)]
-    optional += known_names_in(text, known_aliases)
+    # 别人的 2 字别名多半是普通词的一截, 不要
+    optional += known_names_in(text, (n for n in known_aliases if _usable_alias(n) and len(n.strip()) > 2))
     required = [*dict.fromkeys(required)]
     return (
         required,
@@ -273,7 +284,7 @@ def film_terms(
             required.append(base)
         if inner and usable_term(inner):
             optional.append(inner)
-    optional += [a.strip() for a in aliases if usable_term(a)]
+    optional += [a.strip() for a in aliases if _usable_alias(a)]
     required = [*dict.fromkeys(required)]
     glossary = [o.strip() for o in dict.fromkeys(orgs) if o and o.strip() and _in_text(o.strip(), text)]
     return required, [*dict.fromkeys(n for n in optional if n not in required)], glossary

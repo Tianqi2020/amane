@@ -7,9 +7,9 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Syst
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.enums import Language, MetadataField
-from amane.llm.plot_words import maker_names, plain_words
+from amane.llm.plot_words import listed_makers, maker_names, plain_words
 from amane.llm.stand_in import Role, assign_roles, dress, playing
-from amane.llm.term_guard import PLACEHOLDER_NOTE, protect
+from amane.llm.term_guard import PLACEHOLDER_NOTE, glossary_note, protect
 from amane.llm.translator import LLMTranslator
 from amane.utils import zhconv
 
@@ -37,9 +37,23 @@ def test_each_way_of_spacing_the_same_name_goes_back_to_itself() -> None:
 
 
 @pytest.mark.parametrize(
+    ("translated", "expected"),
+    [
+        ("白石奈津子（Kamishiro Natsuko）是演员。", "⟦T1⟧是演员。"),
+        ("白石奈津子（日语：あい，英语：Shiraishi Natsuko）是演员。", "⟦T1⟧（日语：あい）是演员。"),
+        ("白石奈津子（Natsuko，1995年 - ）是演员。", "⟦T1⟧（1995年 - ）是演员。"),
+        ("白石奈津子（Prestige，专属）。", "⟦T1⟧（Prestige，专属）。"),
+    ],
+)
+def test_romaji_of_a_stand_in_does_not_stay_in_the_translation(translated: str, expected: str) -> None:
+    assert dress("⟦T1⟧は女優。", (Role(0, False),)).undress(translated) == expected
+
+
+@pytest.mark.parametrize(
     ("text", "roles", "expected"),
     [
         ("奈津子と⟦T1⟧。", (Role(0, True),), "奈津子と佐知子。"),  # 不与原文撞字
+        ("NATSUKOと⟦T1⟧。", (Role(0, True),), "NATSUKOと佐知子。"),
         ("⟦T1⟧監督。", (Role(0, False, man=True),), "白石拓也監督。"),
         ("⟦T1⟧たんと⟦T1⟧チャン。", (Role(0, True),), "奈津子ちゃんと奈津子ちゃん。"),
         ("⟦T1⟧と⟦T9⟧。", (Role(0, True),), "奈津子と⟦T9⟧。"),  # 不是本次的编号
@@ -119,6 +133,14 @@ def test_plain_words(text: str, expected: str) -> None:
 )
 def test_maker_names(text: str, expected: str) -> None:
     assert maker_names(text) == expected
+
+
+def test_the_reference_list_uses_the_same_maker_spelling_as_the_text() -> None:
+    note = glossary_note(["溜池ゴロー", "マドンナ", "隣のマドンナ", "ダスッ！"])
+    listed = listed_makers(note)
+    assert "厂牌名: Das、MADONNA、Tameike Goro、隣のマドンナ. " in listed
+    assert "不要把マドンナ写成玛当劳" in listed  # 说明里的例子不动
+    assert listed_makers("") == ""
 
 
 @pytest.mark.parametrize(("name", "dressed"), [("sakura-14b-v2", True), ("qwen3-14b", False)])

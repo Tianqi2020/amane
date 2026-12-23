@@ -57,7 +57,7 @@ from .failures import (
 )
 from .model import build_model
 from .model_switch import ModelSwitch
-from .plot_words import maker_names, plain_words
+from .plot_words import listed_makers, maker_names, plain_words
 from .stand_in import current_roles, dress
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
@@ -278,9 +278,11 @@ class _Translated:
 
 
 def _notes_for(text: str, source: str, notes: Sequence[str]) -> list[str]:
-    """(fork) ``text`` 的占位符在发出的原文 ``source`` 里都换了替身时, 不带占位符说明."""
+    """(fork) 与发出的原文 ``source`` 一致的说明: 占位符都换了替身时不带占位符说明, 参考表里的片商名同样换写."""
+    if source == text:
+        return list(notes)
     dressed = has_placeholders(text) and not has_placeholders(source)
-    return [n for n in notes if n != PLACEHOLDER_NOTE or not dressed]
+    return [listed_makers(n) for n in notes if n != PLACEHOLDER_NOTE or not dressed]
 
 
 def _sha256(text: str) -> str:
