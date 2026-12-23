@@ -12,15 +12,18 @@ import pytest
 import pytest_asyncio
 
 from amane.cloud115.classify import Classifier
-from amane.cloud115.jobs.records import JobFile, JobPlan
+from amane.cloud115.jobs.records import CloudFile, CloudProgress, JobFile, JobPlan
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
+from amane.db.repos.forum import LinkRow, ResourceRow
 from amane.db.repos.processing_holds import HoldEntry
+from amane.enums import ForumSource
 
 from ..cloud115.conftest import holds_ready  # noqa: F401
 from ..cloud115.fake import FakeCloud115
+from ..cloud115.jobs.links import magnet
 from ..cloud115.repack.bench import CONFIG
 
 if TYPE_CHECKING:
@@ -270,3 +273,96 @@ async def test_problems_are_listed_with_their_reason(desk: Desk) -> None:
     [item] = await desk.jobs(status="problem")
     assert (item["problem"], item["detail"], item["moved"]) == ("no_space", "满了", None)
     assert (await desk.status())["counts"] == {"problem": 1}
+
+
+async def _post(desk: Desk, number: str, source: ForumSource, url: str) -> None:
+    await desk.repo.forum_resource_save(ResourceRow(resource_id=number, number=number, title=f"{number} 4K"))
+    await desk.repo.forum_links_add([LinkRow(number, number, source.value, url)])
+
+
+async def test_films_with_usable_links_are_handed_to_115(desk: Desk) -> None:
+    await _post(desk, "ABC-001", ForumSource.MAGNET, magnet("a"))
+    await _post(desk, "ABC-002", ForumSource.FICHIER, "https://example.com/a")
+    await _post(desk, "ABC-003", ForumSource.MAGNET, magnet("c"))
+    await desk.repo.add_processing_holds([HoldEntry("ABC-003")])
+    film = await desk.repo.upsert_metadata(number="ABC-001", title="t")
+
+    asked = await desk.client.post(f"{URL}/cloud", json={"numbers": ["ABC-001", "ABC-001", "ABC-002", "ABC-003"]})
+
+    assert (asked.status_code, asked.json()) == (
+        202,
+        {
+            "queued": 1,
+            "skipped": [{"number": "ABC-002", "reason": "no_links"}, {"number": "ABC-003", "reason": "held"}],
+        },
+    )
+    [job] = await desk.jobs()
+    assert (job["kind"], job["number"], job["metadata_id"]) == ("cloud", "ABC-001", film.id)
+    assert (job["can_change_post"], job["can_accept"], job["can_fetch"], job["percent"]) == (True, False, False, None)
+    for bad in ({"numbers": []}, {}):
+        assert (await desk.client.post(f"{URL}/cloud", json=bad)).status_code == 422
+
+
+async def _cloud_job(desk: Desk, status: Cloud115JobStatus, problem: Cloud115JobProblem | None = None) -> str:
+    """一件云下载, 存在旧的文件夹里; 返回它的地址."""
+    path = "/旧/ABC-001/ABC-001.mp4"
+    done = status is Cloud115JobStatus.DONE
+    plan = JobPlan(
+        cloud=CloudProgress(title="帖子", hashes=["a"], percent=40, folder="/旧/ABC-001"),
+        cloud_files=[CloudFile(id="1", parent_id="2", name="ABC-001.mp4", path=path, size=5)] if done else [],
+    )
+    row = await desk.repo.cloud115_add_job(
+        Cloud115Job(
+            kind=Cloud115JobKind.CLOUD, number="ABC-001", match_key="abc-001", plan=plan.model_dump(mode="json")
+        )
+    )
+    assert row.id is not None
+    await desk.repo.cloud115_change_job(row.id, status=status, problem=problem)
+    return f"{URL}/{row.id}"
+
+
+async def test_a_cloud_download_says_what_the_user_can_do(desk: Desk) -> None:
+    mismatch = await _cloud_job(desk, Cloud115JobStatus.PROBLEM, Cloud115JobProblem.NUMBER_MISMATCH)
+    [job] = await desk.jobs()
+    assert (job["post"], job["percent"]) == ("帖子", 40)
+    assert (job["can_change_post"], job["can_accept"], job["can_fetch"]) == (True, True, False)
+
+    assert (await desk.client.post(f"{mismatch}/fetch")).json() == {"changed": 0}
+    assert (await desk.client.post(f"{mismatch}/accept")).json() == {"changed": 1}
+    assert (await desk.client.post(f"{mismatch}/accept")).json() == {"changed": 0}
+    assert (await desk.client.post(f"{mismatch}/another-post")).json() == {"changed": 1}
+    [job] = await desk.jobs()
+    assert (job["status"], job["can_accept"]) == ("pending", False)
+    for action in ("accept", "another-post", "fetch"):
+        assert (await desk.client.post(f"{URL}/9999/{action}")).json() == {"changed": 0}
+
+
+async def test_a_finished_cloud_download_is_fetched_once(desk: Desk) -> None:
+    done = await _cloud_job(desk, Cloud115JobStatus.DONE)
+    [job] = await desk.jobs()
+    assert (job["places"], job["can_fetch"], job["can_change_post"]) == (["/旧/ABC-001"], True, False)
+
+    assert (await desk.client.post(f"{done}/fetch")).json() == {"changed": 1}
+
+    offered = {item["kind"]: (item["can_fetch"], item["can_change_post"]) for item in await desk.jobs()}
+    assert offered == {"cloud": (False, False), "fetch": (False, True)}
+    desk.config.hot.cloud115 = CONFIG
+    assert (await desk.client.post(f"{done}/fetch")).status_code == 409
+
+
+async def test_cloud_films_can_follow_a_new_folder(desk: Desk) -> None:
+    await _cloud_job(desk, Cloud115JobStatus.DONE)
+    assert (await desk.status())["cloud_folder"] == "/云下载/Amane"
+
+    left = (await desk.client.get(f"{URL}/cloud-left-behind")).json()
+    assert left == {"folder": "/云下载/Amane", "films": 1, "size": 5, "places": ["/旧"]}
+    stay = (await desk.client.get(f"{URL}/cloud-left-behind", params={"folder": "旧/"})).json()
+    assert (stay["folder"], stay["films"]) == ("/旧", 0)
+    assert (await desk.client.post(f"{URL}/cloud-move")).json() == {"changed": 1}
+    assert [job["kind"] for job in await desk.jobs(status="pending")] == ["cloud_move"]
+
+
+@pytest.mark.parametrize("folder", ["", "/", CONFIG.archive_root, "/云下载/a:b"])
+async def test_a_bad_cloud_folder_is_refused(desk: Desk, folder: str) -> None:
+    refused = await desk.client.patch("config", json={"cloud115": {"cloud_folder": folder}})
+    assert refused.status_code == 422

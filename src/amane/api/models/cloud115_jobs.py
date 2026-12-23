@@ -1,6 +1,7 @@
-"""与 115 传输 (fork): 弃置包上传、取回本机、撤销弃置时补下载的接口模型."""
+"""与 115 传输 (fork): 弃置包上传、云下载、取回本机、撤销弃置时补下载的接口模型."""
 
 from datetime import datetime
+from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
@@ -23,11 +24,13 @@ class Cloud115JobItem(BaseModel):
     version: str | None = Field(default=None, description="取回的这一份的版本文件夹名, 如「DMM-原版」")
     problem: Cloud115JobProblem | None = None
     detail: str | None = None
+    post: str | None = Field(default=None, description="云下载用的是哪个帖子的链接 (帖子标题)")
+    percent: float | None = Field(default=None, description="115 云下载到百分之几; 不在云下载的为空")
     size: int = Field(description="要传的总字节数; 0 = 还不知道")
     moved: int | None = Field(default=None, description="程序这次运行以来传了多少字节; 不在做的为空")
     download_rate: float = 0
     upload_rate: float = 0
-    places: list[str] = Field(description="做完的文件放在哪: 上传的是 115 上的位置, 其余是本机位置")
+    places: list[str] = Field(description="做完的文件放在哪: 上传的与云下载的是 115 上的位置, 其余是本机位置")
     task_id: int | None = Field(default=None, description="包取回来以后提交的撤销弃置任务")
     wait_until: datetime | None = Field(default=None, description="等着的, 什么时候再看")
     created_at: datetime
@@ -35,6 +38,9 @@ class Cloud115JobItem(BaseModel):
     finished_at: datetime | None = None
     can_retry: bool
     can_cancel: bool
+    can_change_post: bool = Field(description="云下载的, 可以换一个帖子的链接")
+    can_accept: bool = Field(description="云下载的影片番号对不上, 用户看过后可以照样要")
+    can_fetch: bool = Field(description="云下载好了, 还没取回本机")
 
 
 class Cloud115JobPage(BaseModel):
@@ -53,6 +59,7 @@ class Cloud115JobsStatus(BaseModel):
     unsent_size: int
     upload_discards: bool = Field(description="弃置后自动上传")
     fetch_folder: str = Field(description="取回的影片放在本机哪里; 空 = 还没设置")
+    cloud_folder: str = Field(description="云下载存到 115 的哪个文件夹")
 
 
 class Cloud115JobIds(BaseModel):
@@ -108,8 +115,31 @@ class Cloud115FetchRequest(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=50)
 
 
+class Cloud115CloudRequest(BaseModel):
+    numbers: list[str] = Field(min_length=1, max_length=MAX_JOB_IDS)
+
+
+class Cloud115CloudSkip(StrEnum):
+    """为什么没有交给 115."""
+
+    HELD = "held"
+    """影片暂停处理."""
+    NO_LINKS = "no_links"
+    """论坛还没找到磁力或 ed2k 链接."""
+
+
+class Cloud115CloudSkipped(BaseModel):
+    number: str
+    reason: Cloud115CloudSkip
+
+
+class Cloud115CloudQueued(BaseModel):
+    queued: int
+    skipped: list[Cloud115CloudSkipped]
+
+
 class Cloud115LeftBehind(BaseModel):
-    """不在这个文件夹里、还没入库的取回影片."""
+    """换文件夹时留在原处的: 取回本机、还没入库的影片, 或云下载好的影片."""
 
     folder: str
     films: int

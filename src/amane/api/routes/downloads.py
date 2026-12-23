@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...cloud115.classify import Cloud115Category, match_key
 from ...cloud115.versions import Versions
-from ...db.cloud115_models import Cloud115JobKind
+from ...db.cloud115_models import Cloud115JobKind, Cloud115JobStatus
 from ...db.models import TaskStatus, TaskType
 from ...db.repos.downloads import STATUS_ACTIVE
 from ...downloads.briefs import build_briefs, forum_task_running
@@ -46,6 +46,10 @@ def _service(repo: RepoDep, config: ConfigDep) -> DownloadService:
     return DownloadService(repo, lambda: config.hot.forum)
 
 
+def _before(moment: datetime, start: datetime | None) -> bool:
+    return start is not None and moment.replace(tzinfo=UTC) < start.replace(tzinfo=UTC)
+
+
 def _response(results: list, task_id: int | None = None) -> DownloadActionResponse:
     return DownloadActionResponse(
         results=[DownloadActionResult(number=r.number, result=r.result) for r in results], task_id=task_id
@@ -72,12 +76,14 @@ async def list_downloads(
         for found in await repo.cloud115_for_keys(set(keys.values()))
         if found.category in (Cloud115Category.VIDEO, Cloud115Category.ARCHIVE)
     }
-    jobs = await repo.cloud115_live_jobs(set(keys.values()))
+    jobs = await repo.cloud115_last_jobs(set(keys.values()), [Cloud115JobKind.CLOUD, Cloud115JobKind.FETCH])
     live = runtime.cloud115_jobs.live if runtime.cloud115_jobs is not None else {}
     versions = Versions.from_config(config.hot.cloud115)
     items = []
     for row in rows:
-        fetching = next((job for job in jobs.get(keys[row.number], []) if job.kind == Cloud115JobKind.FETCH), None)
+        job = jobs.get(keys[row.number])
+        if job is not None and job.status == Cloud115JobStatus.DONE and _before(job.created_at, row.created_at):
+            job = None  # 上次下载时的
         brief = briefs[row.number]
         info = library.get(row.number)
         items.append(
@@ -91,7 +97,7 @@ async def list_downloads(
                 discarded=bool(info and info.discarded),
                 in_library=bool(info and info.has_video),
                 on_cloud115=keys[row.number] in stored,
-                fetching=job_item(fetching, live.get(fetching.id or 0), versions) if fetching is not None else None,
+                transfer=job_item(job, live.get(job.id or 0), versions) if job is not None else None,
                 created_at=row.created_at,
                 done_at=row.done_at,
                 canceled_at=row.canceled_at,

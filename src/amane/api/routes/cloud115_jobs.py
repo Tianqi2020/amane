@@ -1,4 +1,4 @@
-"""与 115 传输 (fork): 弃置包上传、取回本机、撤销弃置时补下载的排队与开关."""
+"""与 115 传输 (fork): 弃置包上传、云下载、取回本机、撤销弃置时补下载的排队与开关."""
 
 from __future__ import annotations
 
@@ -8,16 +8,28 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...cloud115.classify import match_key
+from ...cloud115.cloud_download.links import film_link_sets
 from ...cloud115.holds import HoldsUnavailable, film_holds
+from ...cloud115.jobs.cloud_move import cloud_left_behind
 from ...cloud115.jobs.copies import copies_of, together
 from ...cloud115.jobs.records import JobPlan, plan_of
 from ...cloud115.jobs.relocate import left_behind
 from ...cloud115.jobs.service import JobService
 from ...cloud115.stops import Cloud115PauseReason
 from ...cloud115.versions import Versions
-from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus, Cloud115OriginalStatus
+from ...db.cloud115_models import (
+    Cloud115Job,
+    Cloud115JobKind,
+    Cloud115JobProblem,
+    Cloud115JobStatus,
+    Cloud115OriginalStatus,
+)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115_jobs import (
+    Cloud115CloudQueued,
+    Cloud115CloudRequest,
+    Cloud115CloudSkip,
+    Cloud115CloudSkipped,
     Cloud115Copies,
     Cloud115Copy,
     Cloud115FetchRequest,
@@ -54,14 +66,21 @@ ServiceDep = Annotated[JobService, Depends(_service)]
 def _places(job: Cloud115Job, plan: JobPlan) -> list[str]:
     if job.kind == Cloud115JobKind.UPLOAD:
         paths = [str(PurePosixPath(item.cloud_path).parent) for item in plan.files if item.cloud_path]
+    elif job.kind == Cloud115JobKind.CLOUD:
+        paths = [str(PurePosixPath(item.path).parent) for item in plan.cloud_files]
     else:
         paths = [str(Path(item.local_path).parent) for item in plan.files if item.local_path]
     return list(dict.fromkeys(paths))
 
 
-def job_item(job: Cloud115Job, live: LiveJob | None, versions: Versions) -> Cloud115JobItem:
+def job_item(
+    job: Cloud115Job, live: LiveJob | None, versions: Versions, fetch: Cloud115Job | None = None
+) -> Cloud115JobItem:
+    """``fetch``: 这部片最近一次取回, 判断云下载好的取回过没有."""
     assert job.id is not None
     plan = plan_of(job)
+    cloud, over = plan.cloud, job.status in _OVER
+    fetched = fetch is not None and (fetch.id or 0) > job.id
     version = versions.named(plan.version, transcoded=plan.transcoded) if plan.version is not None else None
     return Cloud115JobItem(
         id=job.id,
@@ -70,6 +89,8 @@ def job_item(job: Cloud115Job, live: LiveJob | None, versions: Versions) -> Clou
         number=job.number,
         metadata_id=job.metadata_id,
         version=version.folder if version is not None else plan.version,
+        post=(cloud.title or None) if cloud is not None else None,
+        percent=cloud.percent if cloud is not None and job.kind == Cloud115JobKind.CLOUD and cloud.hashes else None,
         problem=job.problem,
         detail=job.detail,
         size=job.size,
@@ -83,7 +104,14 @@ def job_item(job: Cloud115Job, live: LiveJob | None, versions: Versions) -> Clou
         updated_at=job.updated_at,
         finished_at=job.finished_at,
         can_retry=job.status in _RETRYABLE,
-        can_cancel=job.status not in _OVER,
+        can_cancel=not over,
+        can_change_post=not over and (cloud is not None or job.kind == Cloud115JobKind.CLOUD),
+        can_accept=cloud is not None
+        and (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.NUMBER_MISMATCH),
+        can_fetch=job.kind == Cloud115JobKind.CLOUD
+        and job.status == Cloud115JobStatus.DONE
+        and bool(plan.cloud_files)
+        and not fetched,
     )
 
 
@@ -101,6 +129,7 @@ async def cloud115_jobs_status(repo: RepoDep, config: ConfigDep, service: Servic
         unsent_size=sum(film.size for film in unsent),
         upload_discards=config.hot.cloud115.upload_discards,
         fetch_folder=config.hot.cloud115.fetch_folder,
+        cloud_folder=config.hot.cloud115.cloud_folder,
     )
 
 
@@ -118,7 +147,11 @@ async def cloud115_jobs(
         status or list(Cloud115JobStatus), metadata_id=metadata_id, offset=offset, limit=limit
     )
     live, versions = service.live, Versions.from_config(config.hot.cloud115)
-    return Cloud115JobPage(items=[job_item(row, live.get(row.id or 0), versions) for row in rows], total=total)
+    clouds = {row.match_key for row in rows if row.kind == Cloud115JobKind.CLOUD}
+    fetches = await repo.cloud115_last_jobs(clouds, [Cloud115JobKind.FETCH])
+    return Cloud115JobPage(
+        items=[job_item(row, live.get(row.id or 0), versions, fetches.get(row.match_key)) for row in rows], total=total
+    )
 
 
 @router.post("/pause", status_code=204)
@@ -287,6 +320,90 @@ async def cloud115_jobs_relocate(repo: RepoDep, config: ConfigDep, service: Serv
                 variant=fetched.variant,
                 match_key=fetched.match_key,
                 metadata_id=fetched.metadata_id,
+            )
+        )
+    return Cloud115JobsChanged(changed=len(films))
+
+
+# --- 云下载 ---
+
+
+@router.post("/cloud", status_code=202)
+async def cloud115_jobs_cloud(
+    req: Cloud115CloudRequest, repo: RepoDep, config: ConfigDep, service: ServiceDep
+) -> Cloud115CloudQueued:
+    """论坛找到的链接交给 115 云下载. 暂停处理的、没有能交的链接的跳过; 已经在做的不重复排."""
+    queued, skipped = 0, []
+    for number in dict.fromkeys(req.numbers):
+        if await _held(repo, number):
+            skipped.append(Cloud115CloudSkipped(number=number, reason=Cloud115CloudSkip.HELD))
+        elif not await film_link_sets(repo, config.hot.forum, number):
+            skipped.append(Cloud115CloudSkipped(number=number, reason=Cloud115CloudSkip.NO_LINKS))
+        else:
+            film = await repo.get_metadata_by_number(number)
+            await service.add(
+                Cloud115Job(
+                    kind=Cloud115JobKind.CLOUD,
+                    number=number,
+                    match_key=match_key(number),
+                    metadata_id=film.id if film is not None else None,
+                )
+            )
+            queued += 1
+    return Cloud115CloudQueued(queued=queued, skipped=skipped)
+
+
+@router.post("/{job_id}/another-post", status_code=202)
+async def cloud115_jobs_another_post(job_id: int, service: ServiceDep) -> Cloud115JobsChanged:
+    """云下载换一个帖子的链接; 已经下到 115 上的留着."""
+    return Cloud115JobsChanged(changed=int(await service.another_post(job_id) is not None))
+
+
+@router.post("/{job_id}/accept", status_code=202)
+async def cloud115_jobs_accept(job_id: int, service: ServiceDep) -> Cloud115JobsChanged:
+    """云下载的影片番号对不上, 照样要."""
+    return Cloud115JobsChanged(changed=int(await service.accept(job_id)))
+
+
+@router.post("/{job_id}/fetch", status_code=202)
+async def cloud115_jobs_fetch_cloud(job_id: int, config: ConfigDep, service: ServiceDep) -> Cloud115JobsChanged:
+    """云下载好的取回本机."""
+    if not config.hot.cloud115.fetch_folder:
+        raise HTTPException(status_code=409, detail="还没设置取回的影片放在哪")
+    return Cloud115JobsChanged(changed=int(await service.fetch_cloud(job_id) is not None))
+
+
+@router.get("/cloud-left-behind")
+async def cloud115_jobs_cloud_left_behind(
+    repo: RepoDep,
+    config: ConfigDep,
+    folder: Annotated[str | None, Query(description="假如换到 115 的这个文件夹; 不传 = 现在设置的")] = None,
+) -> Cloud115LeftBehind:
+    """云下载好、不在 115 的这个文件夹里的影片: 换文件夹时问用户要不要搬过去. 只查我们自己的记录."""
+    root = config.hot.cloud115.cloud_folder if folder is None else "/" + folder.strip().strip("/")
+    found = await cloud_left_behind(repo, root)
+    places = [str(PurePosixPath(cloud.folder).parent) for left in found if (cloud := plan_of(left.job).cloud)]
+    return Cloud115LeftBehind(
+        folder=root,
+        films=len({(left.job.match_key, left.job.variant) for left in found}),
+        size=sum(left.size for left in found),
+        places=list(dict.fromkeys(places)),
+    )
+
+
+@router.post("/cloud-move", status_code=202)
+async def cloud115_jobs_cloud_move(repo: RepoDep, config: ConfigDep, service: ServiceDep) -> Cloud115JobsChanged:
+    """留在原处的云下载影片在 115 上搬到现在的文件夹, 一部片一件."""
+    found = await cloud_left_behind(repo, config.hot.cloud115.cloud_folder)
+    films = {(left.job.match_key, left.job.variant): left.job for left in found}
+    for downloaded in films.values():
+        await service.add(
+            Cloud115Job(
+                kind=Cloud115JobKind.CLOUD_MOVE,
+                number=downloaded.number,
+                variant=downloaded.variant,
+                match_key=downloaded.match_key,
+                metadata_id=downloaded.metadata_id,
             )
         )
     return Cloud115JobsChanged(changed=len(films))
