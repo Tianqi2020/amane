@@ -25,13 +25,16 @@ def test_small_sample_site_inherits_placeholder_written_by_others() -> None:
     samples = {
         "minnano": [*_uniform(1000, 1), *placeholders],  # 样本够, 11-30 扎堆
         "wikidata": [*_uniform(80, 2), *placeholders[:12]],  # 样本不足 200, 但 11-30 也扎堆
+        "av_league": [*_uniform(280, 5), *placeholders[:5]],  # 样本过了 200, 5 次凑不够自己判的 8 次
+        "clean_large": _uniform(280, 6),  # 同样的样本, 没有这个写法: 不沿用
         "tiny": [*_uniform(10, 3), *placeholders[:3]],  # 样本太小: 不沿用
         "clean_small": _uniform(90, 4),  # 样本小但没有这个写法: 不沿用
     }
     found = {(e.site, e.kind, e.value) for e in detect_placeholders(samples, PlaceholderConfig())}
     assert ("minnano", "month_day", "11-30") in found
     assert ("wikidata", "month_day", "11-30") in found
-    assert not {s for s, _, _ in found} & {"tiny", "clean_small"}
+    assert ("av_league", "month_day", "11-30") in found
+    assert not {s for s, _, _ in found} & {"tiny", "clean_small", "clean_large"}
 
 
 def _entry(site: str, value: str, count: int = 200, sample: int = 2000) -> PlaceholderEntry:

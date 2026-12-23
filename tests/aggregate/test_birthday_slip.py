@@ -124,6 +124,11 @@ def test_better_day(given: dict[str, list[str]], expected: str) -> None:
             {"1991-10-10"},
             id="月日一样时看同一年的",
         ),
+        pytest.param(
+            {"1997-06-09": ["minnano", "avbase", "av_league"], "1996-06-09": ["javstash"], "1996-06-08": ["stashdb"]},
+            {"1997-06-09"},
+            id="只差年份又错开一天: 两边都算支持",
+        ),
     ],
 )
 def test_widest_backed(given: dict[str, list[str]], expected: set[str]) -> None:
