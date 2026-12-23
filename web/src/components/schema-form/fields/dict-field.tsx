@@ -1,7 +1,7 @@
-import { Group, Paper, ScrollArea, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
+import { Box, Group, Paper, ScrollArea, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import type { AnyFieldApi } from "@tanstack/react-form";
-import { useRef, useState, type FocusEvent } from "react";
+import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { isEmptyDictValue } from "../encode";
 import { useDictKeyI18n, useDictTagI18n } from "../hooks";
@@ -17,9 +17,11 @@ import {
 import classes from "./dict-field.module.css";
 import { asDict, DictEntryScope, dictEntryForm } from "./dict-entry-form";
 import { DictKeyTagFilter, filterKeysByTags, type KeyTagSelection } from "./dict-key-tag-filter";
+import { DictKeyPicker, filterKeys } from "./dict-key-picker"; // (fork)
 import { DictTable, isTableDictValue } from "./dict-table";
 import { SiteCookiePanel } from "@/components/site-cookie/site-cookie-panel";
 import { FieldRouter } from "./field-router";
+import { focusWithin, useSettingsFocus } from "@/components/settings-layout/settings-focus"; // (fork)
 import { EmptyState } from "@/components/common/empty-state";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
@@ -55,6 +57,18 @@ export function DictField({
   const keyTags = frozenKeys ? schema["x-key-tags"] : undefined;
   const keyTagGroups = keyTags ? schema["x-key-tag-groups"] : undefined;
   const [tagSelection, setTagSelection] = useState<KeyTagSelection>({});
+  // (fork) 清单里的搜索词; 从搜索结果跳到某一条时直接选中它.
+  const [keyTerm, setKeyTerm] = useState("");
+  const focusRest = focusWithin(useSettingsFocus(), name);
+  const focusKey = keyTags
+    ? Object.keys(keyTags).find((key) => focusRest === key || focusRest?.startsWith(`${key}.`))
+    : undefined;
+  useEffect(() => {
+    if (focusKey === undefined) return;
+    setActiveTab(focusKey);
+    setTagSelection({});
+    setKeyTerm("");
+  }, [focusKey, focusRest]);
   // 标题栏滚轮不得切换条目 (部分浏览器把 tablist 当 radio group).
   const ignoreWheelTabChange = useRef(false);
   const ignoreWheelTabTimer = useRef(0);
@@ -68,8 +82,9 @@ export function DictField({
         const dictValue = asDict(field.state.value);
         const allKeys = Object.keys(dictValue);
         const entries = allKeys.map((k) => [k, dictValue[k]] as const);
-        const tabKeys =
+        const taggedKeys =
           keyTags && keyTagGroups ? filterKeysByTags(allKeys, keyTags, tagSelection) : allKeys;
+        const tabKeys = keyTags ? filterKeys(taggedKeys, getKeyLabel, keyTerm) : taggedKeys; // (fork)
         const tabEntries = entries.filter(([k]) => tabKeys.includes(k));
         const resolvedTab = tabKeys.includes(activeTab) ? activeTab : (tabKeys[0] ?? "");
 
@@ -121,6 +136,65 @@ export function DictField({
             setActiveTab(remaining.length > 0 ? remaining[0] : "");
           }
         };
+
+        /** 一条的内容 (标题、删除按钮与各项字段). */
+        const entryBody = (key: string): ReactNode => (
+          <>
+            <Group justify="space-between" mb="sm">
+              <Text size="sm" fw={500}>
+                {getKeyLabel(key)}
+              </Text>
+              {canModifyKeys && (
+                <HintedActionIcon
+                  label={`Remove ${key}`}
+                  variant="subtle"
+                  color="gray"
+                  size="sm"
+                  onClick={() => handleRemove(key)}
+                >
+                  <IconTrash size={14} />
+                </HintedActionIcon>
+              )}
+            </Group>
+
+            {isObject(valueSchema) && valueSchema.properties ? (
+              <DictEntryScope parentField={field} entryKey={key} bindEntry={false}>
+                <Stack gap={0} pl="xs">
+                  {Object.entries(valueSchema.properties).map(
+                    ([fieldName, fieldSchema]) =>
+                      isVisibleForKey(fieldSchema, key) && (
+                        // (fork) 标出设置路径, 供搜索结果跳过来
+                        <Box key={fieldName} data-setting-path={`${name}.${key}.${fieldName}`}>
+                          <FieldRouter
+                            name={fieldName}
+                            // i18n lookup uses "$" wildcard so all dict entries share one translation set
+                            i18nPath={`${i18nPath}.$.${fieldName}`}
+                            i18nPrefix={i18nPrefix}
+                            schema={fieldSchema}
+                            form={dictEntryForm}
+                          />
+                        </Box>
+                      ),
+                  )}
+                </Stack>
+                {name === SITE_CONFIG_PATH && <SiteCookiePanel site={key} />}
+              </DictEntryScope>
+            ) : (
+              <DictEntryScope parentField={field} entryKey={key} bindEntry>
+                <Stack gap={0} pl="xs" onBlur={(event) => handleEntryBlur(key, event)}>
+                  <FieldRouter
+                    name={`${name}:${key}`}
+                    i18nPath={`${i18nPath}.$`}
+                    i18nPrefix={i18nPrefix}
+                    schema={valueSchema}
+                    form={dictEntryForm}
+                    variant={isArray(valueSchema) ? "bare" : "default"}
+                  />
+                </Stack>
+              </DictEntryScope>
+            )}
+          </>
+        );
 
         return (
           <Stack gap="xs" py="xs">
@@ -265,7 +339,19 @@ export function DictField({
                     clearLabel={tc("emptyState.clearFilters")}
                   />
                 )}
-                {tabEntries.length === 0 ? (
+                {keyTags && (tabKeys.length > 0 || keyTerm !== "") ? (
+                  // (fork) 条目多: 竖排清单, 只挂载选中的那一条 (值都在上级表单里, 换条目不丢)
+                  <DictKeyPicker
+                    keys={tabKeys}
+                    active={resolvedTab}
+                    term={keyTerm}
+                    onTermChange={setKeyTerm}
+                    getLabel={getKeyLabel}
+                    onSelect={setActiveTab}
+                  >
+                    {resolvedTab ? <div key={resolvedTab}>{entryBody(resolvedTab)}</div> : null}
+                  </DictKeyPicker>
+                ) : tabEntries.length === 0 ? (
                   <EmptyState variant="filtered" onClearFilters={() => setTagSelection({})} />
                 ) : (
                   <Tabs
@@ -302,61 +388,7 @@ export function DictField({
 
                       {tabEntries.map(([key]) => (
                         <Tabs.Panel key={key} value={key} p="md">
-                          <Group justify="space-between" mb="sm">
-                            <Text size="sm" fw={500}>
-                              {getKeyLabel(key)}
-                            </Text>
-                            {canModifyKeys && (
-                              <HintedActionIcon
-                                label={`Remove ${key}`}
-                                variant="subtle"
-                                color="gray"
-                                size="sm"
-                                onClick={() => handleRemove(key)}
-                              >
-                                <IconTrash size={14} />
-                              </HintedActionIcon>
-                            )}
-                          </Group>
-
-                          {isObject(valueSchema) && valueSchema.properties ? (
-                            <DictEntryScope parentField={field} entryKey={key} bindEntry={false}>
-                              <Stack gap={0} pl="xs">
-                                {Object.entries(valueSchema.properties).map(
-                                  ([fieldName, fieldSchema]) =>
-                                    isVisibleForKey(fieldSchema, key) && (
-                                      <FieldRouter
-                                        key={fieldName}
-                                        name={fieldName}
-                                        // i18n lookup uses "$" wildcard so all dict entries share one translation set
-                                        i18nPath={`${i18nPath}.$.${fieldName}`}
-                                        i18nPrefix={i18nPrefix}
-                                        schema={fieldSchema}
-                                        form={dictEntryForm}
-                                      />
-                                    ),
-                                )}
-                              </Stack>
-                              {name === SITE_CONFIG_PATH && <SiteCookiePanel site={key} />}
-                            </DictEntryScope>
-                          ) : (
-                            <DictEntryScope parentField={field} entryKey={key} bindEntry>
-                              <Stack
-                                gap={0}
-                                pl="xs"
-                                onBlur={(event) => handleEntryBlur(key, event)}
-                              >
-                                <FieldRouter
-                                  name={`${name}:${key}`}
-                                  i18nPath={`${i18nPath}.$`}
-                                  i18nPrefix={i18nPrefix}
-                                  schema={valueSchema}
-                                  form={dictEntryForm}
-                                  variant={isArray(valueSchema) ? "bare" : "default"}
-                                />
-                              </Stack>
-                            </DictEntryScope>
-                          )}
+                          {entryBody(key)}
                         </Tabs.Panel>
                       ))}
                     </Paper>

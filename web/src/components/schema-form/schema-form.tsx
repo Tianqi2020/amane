@@ -8,6 +8,7 @@ import { isRecord } from "@/lib/utils";
 import { encodeFormBody } from "./encode";
 import { FieldRouter } from "./fields";
 import { ServerErrorsContext } from "./fields/server-errors";
+import { focusWithin, useSettingsFocus } from "@/components/settings-layout/settings-focus"; // (fork)
 import type { JSONSchemaObject } from "./schema";
 import {
   createSchemaValidator,
@@ -174,6 +175,22 @@ interface SchemaFormProps {
   formId?: string;
   /** (fork) `create` 模式不渲染自带的提交栏 (由外部页脚负责提交). */
   hideCreateActions?: boolean;
+  /** (fork) 有没有未保存的改动, 变化时告诉外面 (分段页在分段标签上标点). */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** (fork) 各项的设置路径前缀 (`data-setting-path`); 缺省同 `prefix`. */
+  settingPath?: string;
+}
+
+/** (fork) 把「有没有未保存的改动」报给外面. */
+function DirtyReporter({
+  dirty,
+  onChange,
+}: {
+  dirty: boolean;
+  onChange: (dirty: boolean) => void;
+}) {
+  useEffect(() => onChange(dirty), [dirty, onChange]);
+  return null;
 }
 
 const NO_ERRORS: Record<string, string> = {};
@@ -196,6 +213,8 @@ export function SchemaForm({
   formId: formIdProp,
   hideCreateActions = false,
   advancedLabel,
+  onDirtyChange,
+  settingPath = prefix,
 }: SchemaFormProps) {
   const { t } = useTranslation("common");
   const autoFormId = useId();
@@ -219,7 +238,15 @@ export function SchemaForm({
     () => (advancedProps ? layoutFieldRows(advancedProps, fieldLayout === "grid") : []),
     [advancedProps, fieldLayout],
   );
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // (fork) 要跳到的那一项在「高级」里时先展开.
+  const focus = useSettingsFocus();
+  const focusAdvanced =
+    advancedProps !== null &&
+    Object.keys(advancedProps).some((key) => focusWithin(focus, `${settingPath}.${key}`) !== null);
+  const [advancedOpen, setAdvancedOpen] = useState(focusAdvanced);
+  useEffect(() => {
+    if (focusAdvanced) setAdvancedOpen(true);
+  }, [focusAdvanced, focus]);
 
   // Build defaultValues as { [prefix]: { field1: val1, field2: val2, ... } }
   // TanStack Form resolves dot-path names like "prefix.field1" to this nested object.
@@ -367,15 +394,18 @@ export function SchemaForm({
         }
 
         return (
-          <UnsavedChangesBar
-            dirty={dirty}
-            saving={saving}
-            saveDisabled={!isValid || submitDisabled}
-            formId={formId}
-            onDiscard={handleReset}
-            submitLabel={submitLabel}
-            placement={actionsPlacement === "affix" ? "affix" : "sticky"}
-          />
+          <>
+            {onDirtyChange && <DirtyReporter dirty={dirty} onChange={onDirtyChange} />}
+            <UnsavedChangesBar
+              dirty={dirty}
+              saving={saving}
+              saveDisabled={!isValid || submitDisabled}
+              formId={formId}
+              onDiscard={handleReset}
+              submitLabel={submitLabel}
+              placement={actionsPlacement === "affix" ? "affix" : "sticky"}
+            />
+          </>
         );
       }}
     </form.Subscribe>
@@ -384,13 +414,15 @@ export function SchemaForm({
   const renderRows = (list: FieldNode[][]): ReactNode[] =>
     list.map((row, rowIdx) => {
       const fields = row.map(({ key, schema: fieldSchema }) => (
-        <FieldRouter
-          key={key}
-          name={`${prefix}.${key}`}
-          schema={fieldSchema}
-          form={form}
-          i18nPrefix={i18nPrefix}
-        />
+        // (fork) 标出设置路径, 供搜索结果跳过来
+        <Box key={key} data-setting-path={`${settingPath}.${key}`}>
+          <FieldRouter
+            name={`${prefix}.${key}`}
+            schema={fieldSchema}
+            form={form}
+            i18nPrefix={i18nPrefix}
+          />
+        </Box>
       ));
       const rowStyle =
         rowIdx > 0 ? { borderTop: "1px solid var(--mantine-color-default-border)" } : undefined;
