@@ -290,15 +290,13 @@ async def test_a_site_that_blocks_every_node_stops_the_swapping(
     line = make(mihomo, download=download)
     line.configure(replace(settings, count=4, idle_s=10 * SWAP_S))
     await _settled(line)
-    for _ in range(3 * MAX_BARRED):
-        opened = len(mihomo.opened)
+    for opened in range(1, MAX_BARRED // 4 + 1):
+        await _wait(line, mihomo, opened)
         for code in _codes(line):
             line.bar(SITE, code, "challenge")
         clock.now += SWAP_S + 1
-        await asyncio.sleep(0.01)
-        if len(mihomo.opened) == opened:
-            break
-        await _wait(line, mihomo, opened + 1)
+    await asyncio.sleep(0.05)
+    assert [len(batch) for batch in mihomo.opened] == [4] * (MAX_BARRED // 4)
     assert len({code for batch in mihomo.opened for code in batch}) == MAX_BARRED
 
 
