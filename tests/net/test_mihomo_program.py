@@ -98,7 +98,7 @@ async def test_nothing_is_left_behind_when_it_cannot_be_used(
 @pytest.mark.asyncio
 async def test_folder_that_cannot_be_written(tmp_path: Path) -> None:
     content = gzip.compress(PROGRAM)
-    (tmp_path / "tools").write_text("占着位置的文件")
+    (tmp_path / "tools").touch()  # 同名的文件占着位置
     with pytest.raises(LineError, match="放不进数据文件夹"):
         await ensure_mihomo(tmp_path, package=_package(content), fetch=Site(content).fetch)
 
