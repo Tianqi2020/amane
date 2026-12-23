@@ -1003,8 +1003,8 @@
       "noCastField": "FC2CMADB 页面上没有演员栏 (站点可能改版了)",
       "empty": "FC2CMADB 没有记载演员",
       "none": "还没有查过",
-      "needLogin": "在站点设置里登录 FC2CMADB (fc2ppvdb) 后才能查",
-      "loginExpired": "FC2CMADB 登录已过期, 请在站点设置里重新登录",
+      "needLogin": "在「设置 › 账号与密钥」里登录 FC2CMADB (fc2ppvdb) 后才能查",
+      "loginExpired": "FC2CMADB 登录已过期, 请到「设置 › 账号与密钥」重新登录",
       "failed": "这次没查成 ({{reason}}), 原有记录没变",
       "refresh": "到 FC2CMADB 重新查一次"
     },
@@ -1024,7 +1024,7 @@
       "unknown": "不明",
       "discover": "用 wiki 记载的作品到 FC2CMADB 找她 (最多查 {{n}} 部)",
       "discoverNone": "查了 {{n}} 部, 都没对上她",
-      "needLogin": "在站点设置里登录 FC2CMADB (fc2ppvdb) 后才能查她在站内的作品",
+      "needLogin": "在「设置 › 账号与密钥」里登录 FC2CMADB (fc2ppvdb) 后才能查她在站内的作品",
       "worksFailed": "这次没取到 ({{reason}}), 原有记录没变",
       "worksNotFound": "FC2CMADB 上没有这位站内演员的页面",
       "worksNoField": "FC2CMADB 页面上没有作品列表 (站点可能改版了)"

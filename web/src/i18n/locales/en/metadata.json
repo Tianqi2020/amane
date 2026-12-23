@@ -1074,8 +1074,8 @@
       "noCastField": "The FC2CMADB page has no cast section (the site may have changed)",
       "empty": "FC2CMADB lists no cast",
       "none": "Not looked up yet",
-      "needLogin": "Log in to FC2CMADB (fc2ppvdb) in site settings to look this up",
-      "loginExpired": "FC2CMADB login has expired; log in again in site settings",
+      "needLogin": "Log in to FC2CMADB (fc2ppvdb) under Settings › Accounts & keys to look this up",
+      "loginExpired": "FC2CMADB login has expired; log in again under Settings › Accounts & keys",
       "failed": "Lookup failed ({{reason}}); the saved record is unchanged",
       "refresh": "Look up on FC2CMADB again"
     },
@@ -1095,7 +1095,7 @@
       "unknown": "unknown",
       "discover": "Look her up on FC2CMADB via wiki-listed works (up to {{n}})",
       "discoverNone": "Checked {{n}}, none matched her",
-      "needLogin": "Log in to FC2CMADB (fc2ppvdb) in site settings to list her works there",
+      "needLogin": "Log in to FC2CMADB (fc2ppvdb) under Settings › Accounts & keys to list her works there",
       "worksFailed": "Could not load this time ({{reason}}); the saved list is unchanged",
       "worksNotFound": "FC2CMADB has no page for this performer",
       "worksNoField": "The FC2CMADB page has no work list (the site may have changed)"

@@ -633,15 +633,15 @@
       "listed": "账号现状: 已拥有 {{owned}}, 看过了 {{watched}}, 想要 {{wanted}}",
       "planned": "计划: 要加 {{add}}, 要撤 {{remove}}",
       "done": "完成: 加 {{added}}, 撤 {{removed}}, 失败 {{failed}}",
-      "deletedPending": "有 {{count}} 部删掉的片待你决定 (设置 > JavLibrary 同步)",
+      "deletedPending": "有 {{count}} 部删掉的片待你决定 (下载 › JavLibrary 同步)",
       "wanted": "想要清单: 新增 {{added}}, 移除 {{removed}}",
       "failures": "失败: {{value}}"
     },
     "forumSearch": {
       "skipped": "已跳过: {{value}}",
       "stopped": {
-        "login_required": "已停止: 论坛登录已失效, 请到设置 › 论坛下载点「登录」",
-        "challenge_required": "已停止: 人机验证没有通过, 请到设置 › 论坛下载点「登录」过一次验证",
+        "login_required": "已停止: 论坛登录已失效, 请到「设置 › 账号与密钥」点 x999x 论坛的「登录」",
+        "challenge_required": "已停止: 人机验证没有通过, 请到「设置 › 账号与密钥」点 x999x 论坛的「登录」过一次验证",
         "browser_busy": "已跳过: 登录窗口正在使用浏览器",
         "user_active": "已推迟: 你正在用电脑 (手动搜索也要等你离开电脑才会跑), 15 分钟后自动再试",
         "screen_locked": "已推迟: 屏幕已锁定 (手动搜索也要等你离开电脑才会跑), 15 分钟后自动再试",

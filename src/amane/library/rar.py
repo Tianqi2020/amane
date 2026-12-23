@@ -300,7 +300,7 @@ def locate_rar(configured: str) -> str:
     """
     value = configured.strip()
     if not value:
-        raise RarError("尚未设置 rar 程序路径 (设置 → 弃置 → rar_path)")
+        raise RarError("尚未设置 rar 程序路径 (设置 › 依赖项 › WinRAR)")
     if "/" in value or "\\" in value:
         if not Path(value).is_file():
             raise RarError(f"找不到 rar 程序: {value}")

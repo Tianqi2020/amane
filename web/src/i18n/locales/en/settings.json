@@ -1888,7 +1888,7 @@
     "network": {
       "proxy": {
         "label": "Proxy",
-        "description": "HTTP/SOCKS5 proxy address (e.g. socks5://127.0.0.1:1080); individual sites can use their own proxy or none under Scraping → Sites"
+        "description": "HTTP/SOCKS5 proxy address (e.g. socks5://127.0.0.1:1080); individual sites can use their own proxy or none under Settings › Sites"
       },
       "timeout": {
         "label": "Request Timeout",
@@ -4017,7 +4017,7 @@
       },
       "repack_line_city": {
         "label": "Repacking: city for the dedicated line",
-        "description": "While repacking, this app connects to this Surfshark city, sends downloads and uploads through it, and disconnects when done. Your proxy app is not affected. This is much faster than uploading through a proxy app. Enter your key first in Settings › Sites & network › Surfshark. Do not pick the city your proxy app is using: one key on the same city twice disconnects both. Leave empty to use the proxy above"
+        "description": "While repacking, this app connects to this Surfshark city, sends downloads and uploads through it, and disconnects when done. Your proxy app is not affected. This is much faster than uploading through a proxy app. Enter your key first in Settings › Proxy & network › Surfshark. Do not pick the city your proxy app is using: one key on the same city twice disconnects both. Leave empty to use the proxy above"
       },
       "cloud_folder": {
         "label": "Cloud download folder",

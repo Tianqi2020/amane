@@ -54,7 +54,7 @@
   "imageTrash": {
     "tooltip": "Replaced images trash",
     "title": "Replaced images trash",
-    "hint": "With Keep existing images off, images, trailers and stills replaced during organizing are moved here; old NFOs, images and trailers moved by Clear legacy files are here too (batch kind Legacy file cleanup); deleted files and folders are moved here first as well (batch kind Delete) and are only purged for good after the retention period in Settings > Trash. When restoring, files currently at the original location are moved into a new restore batch first.",
+    "hint": "With Keep existing images off, images, trailers and stills replaced during organizing are moved here; old NFOs, images and trailers moved by Clear legacy files are here too (batch kind Legacy file cleanup); deleted files and folders are moved here first as well (batch kind Delete) and are only purged for good after the retention period in Settings › Discard & trash. When restoring, files currently at the original location are moved into a new restore batch first.",
     "empty": "No replaced images to restore",
     "truncated": "Too many files; only the most recent {{num}} are shown at a time. Restore a batch and reopen to see the rest (it takes several rounds)",
     "searchPlaceholder": "Search by path or file name",
@@ -316,7 +316,7 @@
   "saveAsTemplateDone": "Saved as the default templates for new libraries",
   "saveAsTemplateFailed": "Failed to save default templates",
   "applyTemplate": "Apply default templates",
-  "applyTemplateHint": "Fill the path templates below from Settings → Organize → Default templates. Nothing changes until you save. Saving moves no files and starts no organize; organized files move to the new layout only on the next organize of this library.",
+  "applyTemplateHint": "Fill the path templates below from Settings › Organize rules › Library templates. Nothing changes until you save. Saving moves no files and starts no organize; organized files move to the new layout only on the next organize of this library.",
   "applyTemplateRedirectedHint": "This library organizes into another library, which uses its own templates; apply them there to change where files land.",
   "applyTemplateDone": "Default templates filled in; review and save to apply",
   "templateRedirectedNote": "This library organizes into another library: files land by that library's path templates, not these. Configure the target library to change where files land.",

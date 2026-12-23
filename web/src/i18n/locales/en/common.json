@@ -277,7 +277,7 @@
     "retried": "Retrying: scraping for this site resumes",
     "siteLoginLost": {
       "title": "{{site}} login has expired",
-      "body": "Scraping for {{site}} is paused (skipped without sending requests). Re-import the cookie in Settings; changing the cookie resumes it automatically, or press Retry."
+      "body": "Scraping for {{site}} is paused (skipped without sending requests). Re-import the cookie under Settings › Accounts & keys; changing the cookie resumes it automatically, or press Retry."
     },
     "siteAccountSuspended": {
       "title": "{{site}} account is temporarily suspended",
@@ -298,7 +298,7 @@
     },
     "forumLoginRequired": {
       "title": "Forum login has expired",
-      "body": "Forum download has stopped (no more requests). Open Settings › Forum download and click Login to sign in again in the window; the next search resumes by itself."
+      "body": "Forum download has stopped (no more requests). Open Settings › Accounts & keys and click Login for the x999x forum to sign in again in the window; the next search resumes by itself."
     },
     "cornerWindowRequired": {
       "title": "{{site}} needs a human verification",
@@ -314,7 +314,7 @@
     },
     "forumChallengeRequired": {
       "title": "Forum needs the human check again",
-      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings › Forum download and click Login to pass the check once in the window."
+      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings › Accounts & keys and click Login for the x999x forum to pass the check once in the window."
     },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",

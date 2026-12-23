@@ -175,7 +175,10 @@ class _Upload:
         kind = DiscardPackKind(parcel.pack.kind)
         discard = self._ctx.hot.discard
         if discard.key_id_for(discard.password_for(kind)) is None:
-            raise JobTrouble(Cloud115JobProblem.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置」里填好默认密码")
+            raise JobTrouble(
+                Cloud115JobProblem.NO_PASSWORD,
+                "还没设置压缩包的密码: 先在「设置 › 账号与密钥 › 压缩包密码」里填好默认密码",
+            )
         target = aside(parcel.path, self._root, REDONE_FOLDER)
         files = self._ctx.work / "files"
         await asyncio.to_thread(_empty, files)

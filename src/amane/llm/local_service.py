@@ -665,7 +665,7 @@ class ManagerTranslationBackend:
             return False
 
 
-_DISABLED_MESSAGE = "未启用本机翻译服务管理 (设置 → 翻译 → 本机翻译服务)"
+_DISABLED_MESSAGE = "未启用本机翻译服务管理 (设置 › 依赖项 › 本机翻译服务)"
 
 
 def _is_within(path: Path, root: Path) -> bool:

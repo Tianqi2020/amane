@@ -167,7 +167,7 @@
     },
     "plugins": {
       "name": "Source plugins",
-      "note": "Installed source plugins and their data. Cannot be cleared; uninstall them on the Plugins page."
+      "note": "Installed source plugins and their data. Cannot be cleared; uninstall them under Settings › Plugins."
     },
     "test_mode": {
       "name": "Test mode journal",

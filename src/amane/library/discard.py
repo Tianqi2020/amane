@@ -222,7 +222,7 @@ def check_archive_root(archive_root: str, library_roots: Sequence[Path]) -> Path
     字面路径与真实路径两种写法都比较.
     """
     if not archive_root.strip():
-        raise DiscardError("尚未设置等待上传文件夹 (设置 → 弃置 → archive_root)")
+        raise DiscardError("尚未设置等待上传文件夹 (设置 › 弃置与回收站)")
     root = Path(archive_root)
     if not root.is_absolute():
         raise DiscardError(f"等待上传文件夹必须是绝对路径: {archive_root}")
