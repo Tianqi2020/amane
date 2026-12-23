@@ -85,6 +85,7 @@ from .proxy_exits import (  # (fork) 代理池
     PROXY_EXITS_PATH,
     SITES_WITH_EXIT_SCOPE,
     SITES_WITHOUT_EXIT_SCOPE,
+    NodeSite,
     apply_site_field_omission,
     check_account_sites_scope,
     fill_missing_site_fields,
@@ -1790,7 +1791,9 @@ class BrowserConfig(SettingsModel):
 
 
 class SurfsharkConfig(SettingsModel):
-    """(fork) Surfshark 账号的 WireGuard 密钥. 用到它的功能各自选节点, 都经程序自带的 mihomo 连接 (``net/mihomo_line.py``)."""
+    """(fork) Surfshark 账号的 WireGuard 密钥, 以及用多个节点访问不登录的网站的设置 (``enabled`` 起).
+
+    密钥由用到 Surfshark 的功能共用, 都经程序自带的 mihomo 连接. 说明见 ``docs/dev/proxy-pool.md``「Surfshark 节点」."""
 
     private_key: str = Field(
         default="",
@@ -1804,11 +1807,42 @@ class SurfsharkConfig(SettingsModel):
         default="10.14.0.2",
         description="Surfshark 分配的隧道地址, 就是它的配置文件里 Address 那一项 (不带 /16). 一般不用改",
     )
+    enabled: bool = Field(
+        default=False,
+        description="有任务访问下面的网站时, 由本程序启动 mihomo 连接几个 Surfshark 节点, 和原线路轮流使用; 没有任务时自动断开",
+    )
+    sites: list[NodeSite] = Field(
+        default=["av_league"],
+        description="哪些网站使用这些节点",
+    )
+    node_count: int = Field(default=4, ge=1, le=16, description="同时使用几个节点")
+    total_multiple: float = Field(
+        default=3.0,
+        ge=1.0,
+        le=10.0,
+        description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变",
+    )
+    nodes: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
+        description="优先使用的节点 (日本节点除外); 留空或数量不够时, 按负载从低到高自动挑选, 不选虚拟位置",
+    )
+    skip_nodes: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
+        description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
+    )
+    idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
 
     @field_validator("private_key", "address")
     @classmethod
     def _strip(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("nodes", "skip_nodes")
+    @classmethod
+    def _tidy_nodes(cls, value: list[str]) -> list[str]:
+        return [code for code in dict.fromkeys(item.strip().lower() for item in value) if code]
 
 
 class NetworkConfig(SettingsModel):
@@ -1846,7 +1880,7 @@ class NetworkConfig(SettingsModel):
     rate_header_max_wait_seconds: float = Field(default=300.0, ge=1.0, le=3600.0)
     """(fork) 按响应头单次最多等多久 (秒); 站点说要等更久也只等这么久."""
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
-    surfshark: SurfsharkConfig = Field(default_factory=SurfsharkConfig)
+    surfshark: SurfsharkConfig = Field(default_factory=SurfsharkConfig)  # (fork)
 
     rate_limits: dict[str, Annotated[float, Field(gt=0, le=100)]] = Field(default_factory=dict)
     """主机名 → 每秒请求数. 优先级高于站点配置; 键规范化为小写主机名 (去掉协议、路径与端口), 与出站请求的限速查找同一写法."""

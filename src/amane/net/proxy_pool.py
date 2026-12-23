@@ -60,6 +60,10 @@ REJECT_OTHER_OK_WINDOW = 1800.0
 """「别的出口成功过」只认这么多秒以内的成功 (更早的成功不能证明站点现在对别的出口放行)."""
 REJECT_THRESHOLD = 3
 """连续被拒多少次 (中间没有成功) 才暂停出口: 单次 403 可能只是这个指纹 / 这个请求的事 (换指纹会先试)."""
+PAUSE_LADDER: tuple[float, ...] = (600.0, 1800.0, 3600.0)
+"""整站暂停 (``ExitHealth.pause_host``) 没有 ``Retry-After`` 时的秒数, 连续再暂停升档."""
+PAUSE_FORGET_S = 3600.0
+"""上次整站暂停结束后这么久没有再暂停, 升档重新算."""
 DOWN_LADDER: tuple[float, ...] = (60.0, 300.0)
 """出口连不上时的不可达标记秒数 (连续再失败升到下一档)."""
 MAX_FAILOVERS = 3
@@ -83,6 +87,8 @@ class ExitSpec:
     group: str
     key: str
     max_concurrency: int | None = None
+    node: str | None = None
+    """Surfshark 节点的短名 (``surfshark_line.py``); 其它出口为空."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +140,7 @@ class ExitHealth:
             tuple[str, str], int
         ] = {}  # 被拒暂停的升档计数, 与 429 / 质询的 ``_Streak.count`` 分开
         self._ok_at: dict[tuple[str, str], float] = {}
+        self._pauses: dict[str, _Streak] = {}  # host → 整站暂停, 与出口无关
         self._specs: dict[str, ExitSpec] = {}
         self._notes: dict[str, str] = {}
         self._extras: dict[str, Any] = {}
@@ -160,9 +167,36 @@ class ExitHealth:
         self._notes = {k: v for k, v in self._notes.items() if k in keep}
 
     def ready_in(self, group: str, host: str) -> float:
-        """该出口组在 host 上还要冷却多少秒; 0 = 可用."""
+        """该出口组在 host 上还要冷却多少秒 (含整站暂停); 0 = 可用."""
         entry = self._cool.get((group, host))
+        cooling = max(0.0, entry.until - self.clock()) if entry is not None else 0.0
+        return max(cooling, self.paused_in(host))
+
+    def pause_host(self, host: str, retry_after: float | None) -> float:
+        """整站暂停: 任何出口都不再请求 host. 有 ``Retry-After`` 按它 (封顶 ``COOL_MAX``), 否则走 ``PAUSE_LADDER``. 返回还要暂停多少秒.
+        已在暂停中时不升档: 同时发出的请求会陆续失败."""
+        now = self.clock()
+        entry = self._pauses.setdefault(host, _Streak())
+        if entry.until > now:
+            return entry.until - now
+        if now - entry.until > PAUSE_FORGET_S:
+            entry.count = 0
+        if retry_after is not None and retry_after > 0:
+            seconds = min(retry_after, COOL_MAX)
+        else:
+            seconds = PAUSE_LADDER[min(entry.count, len(PAUSE_LADDER) - 1)]
+        entry.count += 1
+        entry.until = now + seconds
+        return seconds
+
+    def paused_in(self, host: str) -> float:
+        """host 还要整站暂停多少秒; 0 = 没有暂停."""
+        entry = self._pauses.get(host)
         return max(0.0, entry.until - self.clock()) if entry is not None else 0.0
+
+    def paused_hosts(self) -> dict[str, float]:
+        """正在整站暂停的 host → 剩余秒数."""
+        return {host: left for host in self._pauses if (left := self.paused_in(host)) > 0}
 
     def down_in(self, key: str, host: str) -> float:
         """该出口在 host 上还要标记不可达多少秒; 0 = 未标记. 按 (出口, host) 记: 一个 host 的隧道失败不连累别的 host."""
@@ -350,6 +384,11 @@ class ExitLease:
         """只有真代理、且计划里还有别的出口可换时才记不可达; 直连永远不标, 单出口保持原来的重试次数 (钉住的请求同样)."""
         return self.spec.proxy is not None and len(self.plan.exits) > 1
 
+    @property
+    def rotates_fingerprint(self) -> bool:
+        """遇到质询时是否先在这个出口上换 TLS 指纹再试."""
+        return True
+
     def slot(self) -> AbstractAsyncContextManager[None]:
         """并发名额: 站点 (或 站点 × 出口组) 的名额, 再加出口自己的合计上限; 等待记进排队时间."""
         return self.router.slot(self)
@@ -463,6 +502,10 @@ class ExitRouter:
 
     # -- 查询 --
 
+    @property
+    def plans(self) -> Mapping[str, SitePlan]:
+        return self._plans
+
     def plan_for(self, host: str | None) -> SitePlan | None:
         """host 的出口用法: 先精确匹配, 再按图床域 (含子域) 由近到远匹配."""
         if not host:
@@ -490,8 +533,8 @@ class ExitRouter:
 
     # -- 分配 --
 
-    async def begin(self, host: str | None) -> ExitLease | None:
-        """给 host 的一次尝试取出口. host 不在池里返回 ``None`` (走原路径). 全部出口冷却 / 不可达时: 最早恢复在
+    async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
+        """给 host 的一次尝试取出口; ``after`` 是同一请求刚换下的出口 (这里不用, 见 ``surfshark_exits.py``). host 不在池里返回 ``None`` (走原路径). 全部出口冷却 / 不可达时: 最早恢复在
         ``ALL_COOLING_WAIT_MAX`` 秒内就等 (计入排队时间), 否则抛 ``ExitsUnavailable`` (429, ``exits_cooling``; 全不可达是 ``exits_down``)."""
         plan = self.plan_for(host)
         if plan is None or host is None:
@@ -546,10 +589,13 @@ class ExitRouter:
         return chosen
 
     def _lease(self, plan: SitePlan, spec: ExitSpec, host: str, *, pinned: bool) -> ExitLease:
+        self._occupy(spec)
+        return ExitLease(self, plan, spec, host, pinned=pinned)
+
+    def _occupy(self, spec: ExitSpec) -> None:
         use = self._use.setdefault(spec.key, _ExitUse())
         use.inflight += 1
         use.last_used = self.health.clock()
-        return ExitLease(self, plan, spec, host, pinned=pinned)
 
     def release(self, lease: ExitLease) -> None:
         use = self._use.get(lease.spec.key)

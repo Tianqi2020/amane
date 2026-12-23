@@ -172,7 +172,13 @@ async def test_browser_backend_report(client: HttpxClient, app: FastAPI, monkeyp
 async def test_exit_status_lists_names_and_cooling_but_never_addresses(app: FastAPI, client: HttpxClient) -> None:
     """GET /network/exits: 池里出口的冷却与不可达状态; 只有名字与秒数."""
     empty = await client.get("network/exits")
-    assert empty.status_code == 200 and empty.json() == {"exits": [], "buckets": [], "rate_headers": []}
+    assert empty.status_code == 200 and empty.json() == {
+        "exits": [],
+        "buckets": [],
+        "rate_headers": [],
+        "surfshark": {"state": "off", "problem": None, "retry_in_s": 0, "list_problem": None, "nodes": []},
+        "paused": {},
+    }
     health = app.state.runtime.exit_health
     spec = ExitSpec("jp1", "http://FAKE-USER:FAKE-PW-1@jp1.exit.test:1", "jp", "g", "jp1-key")
     health.cool(spec, "web.archive.org", 90)
@@ -196,3 +202,16 @@ async def test_exit_status_lists_rate_buckets_by_queue_then_usage(app: FastAPI, 
         {"host": "javdb.com", "exit": "site", "waiting": 1, "sent_1h": 1, "sent_24h": 1},
         {"host": "img.example.test", "exit": "jp1", "waiting": 0, "sent_1h": 2, "sent_24h": 2},
     ]
+
+
+@pytest.mark.asyncio
+async def test_exit_status_shows_paused_sites_and_why_nodes_are_unavailable(app: FastAPI, client: HttpxClient) -> None:
+    """(fork) 整站暂停的剩余时间, 以及启用了节点却没填私钥时的原因 (告警栏同样提示)."""
+    app.state.runtime.exit_health.pause_host("www.av-league.com", 600)
+    saved = await client.patch("config", json={"network": {"surfshark": {"enabled": True}}})
+    assert saved.status_code == 200
+    body = (await client.get("network/exits")).json()
+    assert 0 < body["paused"]["www.av-league.com"] <= 600
+    assert body["surfshark"]["problem"] == "没有填写 Surfshark 的 WireGuard 私钥"
+    alerts = (await client.get("system/alerts")).json()["items"]
+    assert [a["code"] for a in alerts if a["code"].startswith("surfshark")] == ["surfshark_unavailable"]

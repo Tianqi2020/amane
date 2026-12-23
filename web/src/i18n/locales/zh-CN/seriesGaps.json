@@ -19,7 +19,7 @@
   "posterNoCover": "没有正片封面",
   "empty": "还没有系列清单, 点「刷新全部」生成.",
   "unresolvedTitle": "未找到系列 ID",
-  "unresolvedHint": "这些系列名下有影片, 但没能确定 DMM 系列 ID; 每次刷新全部都会重新尝试.",
+  "unresolvedHint": "这些系列名下有影片, 但没能确定 DMM 系列 ID, 或者现有清单与影片给出的 DMM 系列 ID 不符 (暂时保留原清单); 每次刷新全部都会重新尝试.",
   "status": {
     "owned": "有视频",
     "metadata_only": "只有资料",

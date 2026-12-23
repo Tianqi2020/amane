@@ -10,7 +10,8 @@ from sqlmodel import col, select
 
 from amane.config import HotSettings
 from amane.db.models import Task, TaskType
-from amane.handlers.actor_retry import MAX_RETRIES, ActorRetryScheduler, schedule_actor_retries
+from amane.handlers import actor_retry
+from amane.handlers.actor_retry import BATCH, MAX_RETRIES, ActorRetryScheduler, schedule_actor_retries
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -144,3 +145,31 @@ async def test_tick_does_nothing_when_paused_or_queue_is_busy(
     monkeypatch.setattr(repo, "count_tasks", busy)
     assert await ActorRetryScheduler(repo, HotSettings).tick() == 0
     assert await _queued(repo) == []
+
+
+@pytest.mark.parametrize(
+    ("surfshark", "waiting", "expected"),
+    [
+        pytest.param({}, 20, BATCH, id="没有启用节点"),
+        pytest.param({}, 21, 0, id="没有启用节点且队列忙"),
+        pytest.param({"enabled": True, "total_multiple": 1.5}, 30, 30, id="按合计上限放大"),
+        pytest.param({"enabled": True, "total_multiple": 1.5}, 31, 0, id="放大后队列忙"),
+        pytest.param({"enabled": True, "sites": ["archive"]}, 20, BATCH, id="节点不用于这个来源"),
+    ],
+)
+async def test_round_size_follows_the_total_rate_of_surfshark_nodes(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, surfshark: dict[str, object], waiting: int, expected: int
+) -> None:
+    for index in range(35):
+        await _actor(repo, f"演员{index}", {"av_league": _stale("rate_limited", 24 * 365 * 9)})
+
+    async def count(*_a: object, **_k: object) -> int:
+        return waiting
+
+    async def no_backfill(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(repo, "count_tasks", count)
+    monkeypatch.setattr(actor_retry, "sync_new_profile_sites", no_backfill)
+    hot = HotSettings.model_validate({"network": {"surfshark": surfshark}})
+    assert await ActorRetryScheduler(repo, lambda: hot).tick() == expected

@@ -1627,10 +1627,20 @@ class DmmCrawler(Crawler):
                 return works
 
     async def mono_series_works(self, series_id: str) -> list[SeriesWork]:
-        """(fork) 通販柜台系列一览里的全部商品, 按页翻到声明的总数; 同号的 DVD 行排在蓝光 / 按需刻录行前面 (调用方按番号合并时以它为准)."""
+        """(fork) 通販柜台系列一览里的全部商品, 按页翻到声明的总数; 同号的 DVD 行排在蓝光 / 按需刻录行前面 (调用方按番号合并时以它为准).
+
+        请求失败抛 ``SourceError``; ``NOT_FOUND`` 只表示系列页本身已不存在 (第一页 404).
+        """
         items: list[dmm_mono_series.MonoSeriesItem] = []
         for page_no in range(1, dmm_mono_series.MONO_SERIES_MAX_PAGES + 1):
-            text = await self.client.get_html(dmm_mono_series.mono_series_url(series_id, page_no), cookies=self.cookies)
+            try:
+                text = await self.client.get_html(
+                    dmm_mono_series.mono_series_url(series_id, page_no), cookies=self.cookies
+                )
+            except SourceError as e:
+                if page_no > 1 and e.reason is FailureReason.NOT_FOUND:
+                    break  # 最后一页恰好排满, 页面又没有声明总数: 下一页不存在
+                raise
             page = dmm_mono_series.parse_series_page(text)
             items.extend(page.items)
             if not page.items or len(page.items) < dmm_mono_series.MONO_SERIES_PAGE_SIZE:

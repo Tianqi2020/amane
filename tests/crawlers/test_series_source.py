@@ -109,6 +109,47 @@ async def test_list_works_mono_failure_raises() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "mirror", "expected"),
+    [
+        # 系列页已被 DMM 删除: 以 r18 镜像的作品为准.
+        pytest.param(
+            FailureReason.NOT_FOUND, [R18SeriesWork(content_id="abc00001", dvd_id="ABC-001")], ["ABC-001"], id="removed"
+        ),
+        pytest.param(FailureReason.NOT_FOUND, [], None, id="removed-mirror-empty"),
+        pytest.param(FailureReason.NOT_FOUND, RuntimeError("镜像不可用"), None, id="removed-mirror-down"),
+        # 被拦、超时、空白页只是没取到: 镜像有作品也照常抛错.
+        *(
+            pytest.param(reason, [R18SeriesWork(content_id="abc00001", dvd_id="ABC-001")], None, id=str(reason))
+            for reason in (
+                FailureReason.HTTP_ERROR,
+                FailureReason.GEO_RESTRICTED,
+                FailureReason.TIMEOUT,
+                FailureReason.EMPTY_RESPONSE,
+                FailureReason.SERVER_ERROR,
+            )
+        ),
+    ],
+)
+async def test_list_works_uses_mirror_only_when_series_page_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+    reason: FailureReason,
+    mirror: list[R18SeriesWork] | Exception,
+    expected: list[str] | None,
+) -> None:
+    _fake_repo(monkeypatch, works=mirror)
+    dmm = _dmm([])
+    dmm.mono_series_works.side_effect = SourceError(reason, detail="失败")
+    source = SeriesCatalogSource(dmm, _fake_r18_database())
+    if expected is None:
+        with pytest.raises(SourceError) as exc:
+            await source.list_works("4600001")
+        assert exc.value.reason is reason
+    else:
+        assert [w.number for w in await source.list_works("4600001")] == expected
+
+
+@pytest.mark.asyncio
 async def test_list_works_unions_by_number_and_dmm_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_repo(
         monkeypatch,
