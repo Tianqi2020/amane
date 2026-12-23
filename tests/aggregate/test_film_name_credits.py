@@ -73,6 +73,12 @@ NEW = [_credit("NEW-001", "2022-01-01", "新名"), _credit("NEW-002", "2023-01-0
         pytest.param([OLD, *NEW], ["更晚的名字"], [], None, id="要取代的名字没署过: 可能更晚才改"),
         pytest.param([OLD, *NEW], ["旧名", "更晚的名字"], [], None, id="要比每个名字都新"),
         pytest.param([*NEW, _credit("OLD-002", "2022-09-01", "旧名")], ["旧名"], [], None, id="两个名字并用"),
+        pytest.param(
+            [_credit("NEW-000", "2019-01-01", "新名"), OLD, *NEW], ["旧名"], ["新名"], None, id="两个名字交替着用"
+        ),
+        pytest.param(
+            [_credit("NEW-000", "2019-10-01", "新名"), OLD, *NEW], ["旧名"], [], "新名", id="改名前拍的片晚几个月发行"
+        ),
         pytest.param([_credit("A-1", "2020-01-01", None)], ["旧名"], [], None, id="没有能用的署名"),
         pytest.param([], [], [], None, id="没有影片"),
         pytest.param([_credit("A-1", "2020-01-01", None, ("新名", "旧名"))], ["旧名"], [], "新名", id="官方括号"),

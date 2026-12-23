@@ -42,7 +42,7 @@ MIN_CREDITS = 2
 """一个名字至少署在这么多部影片上才单凭署名认作现名; 只有一部的要有资料站的主名也是它 (``newest_credit`` 的 ``vouched``)."""
 
 MIN_NEWER_DAYS = 180
-"""最近一次署名要比另一个名字的最近一次晚这么多天, 才算那个名字已经不用."""
+"""最近一次署名要比另一个名字的最近一次晚这么多天, 才算那个名字已经不用; 两个名字交替着用的跨度超过这么多天也不下结论."""
 
 _CREDIT_SITES = (OFFICIAL_ACTOR_SITES - {str(SiteName.R18DEV)}) | {str(SiteName.AVBASE)}
 
@@ -135,8 +135,10 @@ def _by_dates(films: Sequence[NameCredit], beaten: Sequence[str], vouched: Colle
     credited = [f for f in films if f.name]
     if not credited:
         return None
+    first: dict[str, NameCredit] = {}
     last: dict[str, NameCredit] = {}
     for film in sorted(credited, key=lambda f: f.release):
+        first.setdefault(match_key(film.name or ""), film)
         last[match_key(film.name or "")] = film
     counts = Counter(match_key(f.name or "") for f in credited)
     top = max(last, key=lambda key: last[key].release)
@@ -145,6 +147,8 @@ def _by_dates(films: Sequence[NameCredit], beaten: Sequence[str], vouched: Colle
         return None
     if any((newest.release - film.release).days < MIN_NEWER_DAYS for key, film in last.items() if key != top):
         return None  # 两个名字并用
+    if any((film.release - first[top].release).days > MIN_NEWER_DAYS for key, film in last.items() if key != top):
+        return None  # 用上新名之后很久还署过别的名字: 交替着用, 最近一部署哪个是碰巧
     if any(match_key(n) not in last for n in beaten):
         return None
     olds = "、".join(f"「{f.name}」{f.number} ({f.release})" for key, f in last.items() if key != top)

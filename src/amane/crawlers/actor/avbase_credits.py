@@ -25,6 +25,7 @@ __all__ = [
     "is_compilation_title",
     "is_original_work",
     "latest_original_credit",
+    "parallel_names",
 ]
 
 MAX_ORIGINAL_CAST = 3
@@ -45,6 +46,9 @@ _COMPILATION_TITLE = re.compile(
 _MONTHS = {
     m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)
 }
+# 「两个名字并用」的依据写法: 写 (``latest_original_credit``) 与读 (``parallel_names``) 共用, 库里旧快照也是这个写法.
+_PARALLEL = "avbase 一年内「{newest}」与「{rivals}」都有原创作品, 两个名字并用"
+_PARALLEL_BASIS = re.compile(r"^avbase 一年内「(?P<newest>.+?)」与「(?P<rivals>.+)」都有原创作品, 两个名字并用$")
 # ``works[].min_date`` 是 JS 的 Date 字符串 (``Fri Mar 05 2027 09:00:00 GMT+0900 (...)``).
 _JS_DATE = re.compile(r"^\w{3} (?P<month>\w{3}) (?P<day>\d{1,2}) (?P<year>\d{4})")
 
@@ -109,10 +113,14 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         if (newest - when).days <= AMBIGUOUS_DAYS and match_key(other) != match_key(name)
     }
     if rivals:
-        return LatestCredit(
-            None, f"avbase 一年内「{name}」与「{'」「'.join(sorted(rivals))}」都有原创作品, 两个名字并用"
-        )
+        return LatestCredit(None, _PARALLEL.format(newest=name, rivals="」「".join(sorted(rivals))))
     return LatestCredit(name, f"avbase 最新原创作品 {number} ({newest.isoformat()}) 的署名")
+
+
+def parallel_names(basis: str | None) -> tuple[str, ...]:
+    """依据写着「两个名字并用」时那几个名字, 最近一部署的排最前; 别的依据为空."""
+    match = _PARALLEL_BASIS.match(basis or "")
+    return (match["newest"], *match["rivals"].split("」「")) if match is not None else ()
 
 
 def _credited_name(actors: Sequence[object], talent_id: str) -> str:

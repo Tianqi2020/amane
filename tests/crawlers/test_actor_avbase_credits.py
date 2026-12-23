@@ -6,7 +6,12 @@ import pytest
 
 from amane.aggregate.actor_identity import snapshot_fingerprint
 from amane.crawlers.actor import ActorMetadata
-from amane.crawlers.actor.avbase_credits import LatestCredit, is_original_work, latest_original_credit
+from amane.crawlers.actor.avbase_credits import (
+    LatestCredit,
+    is_original_work,
+    latest_original_credit,
+    parallel_names,
+)
 from amane.crawlers.actor.sites.avbase import build_metadata
 
 ME = 1019
@@ -201,3 +206,23 @@ def test_credit_derived_current_name_does_not_change_the_page_fingerprint() -> N
     declared = before.model_copy(update={"current_name": "別名"})
     assert snapshot_fingerprint(after) == snapshot_fingerprint(before)
     assert snapshot_fingerprint(declared) != snapshot_fingerprint(before)
+
+
+def test_parallel_names_reads_back_the_written_basis() -> None:
+    works = [
+        _work(f"{name}-{i}", f"2024 {month} 0{i}", name)
+        for name, month in (("甲", "Jan"), ("乙", "Mar"), ("丙", "Feb"))
+        for i in (1, 2)
+    ]
+    found = latest_original_credit(works, ME)
+    assert found is not None and found.name is None
+    names = parallel_names(found.basis)
+    assert names[0] == "乙"  # 最近一部署的排最前
+    assert set(names) == {"甲", "乙", "丙"}
+
+
+@pytest.mark.parametrize(
+    "basis", [None, "", "avbase 作品表第 1 页没有原创单体作品", "avbase 最新原创作品 A-1 (2024-01-01) 的署名"]
+)
+def test_parallel_names_is_empty_for_other_reasons(basis: str | None) -> None:
+    assert parallel_names(basis) == ()

@@ -194,3 +194,65 @@ def test_older_page_name_is_not_taken_as_the_latest(
         if expected == "新名":  # 已经改错的, 没有 sougouwiki 结果时也改得回来
             alone = decide_current_name(snapshots, None, start, [], credits)
             assert alone is not None and alone.name == expected
+
+
+def _parallel(*names: str) -> str:
+    return f"avbase 一年内「{names[0]}」与「{'」「'.join(names[1:])}」都有原创作品, 两个名字并用"
+
+
+def _bracket(new: str, old: str) -> NameCredit:
+    return NameCredit("AAA-001", date(2024, 1, 2), None, ((new, old),))
+
+
+# 库里影片最近署的是乙, 单看这一小部分作品会以为已经改名
+_LIBRARY_SAYS_B = [
+    NameCredit("A-1", date(2020, 1, 1), "甲"),
+    *(NameCredit(f"B-{y}", date(y, 1, 1), "乙") for y in (2022, 2023)),
+]
+
+
+@pytest.mark.parametrize(
+    ("parallel", "minnano", "credits", "display", "expected"),
+    [
+        pytest.param(("乙", "甲"), "甲", _LIBRARY_SAYS_B, "甲", "甲", id="展示名是并用的名字: 不照库里影片改"),
+        pytest.param(
+            ("甲", "乙"),
+            "乙",
+            [_bracket("乙", "甲")],
+            "甲",
+            "甲",
+            id="最近一部又署回展示名: 官方括号与 minnano 都没跟上",
+        ),
+        pytest.param(("乙", "甲"), "乙", [], "甲", "乙", id="最近一部署新名, minnano 主名也是它"),
+        pytest.param(("乙", "甲"), None, [_bracket("乙", "甲")], "甲", "乙", id="最近一部署新名, 官方括号也认它"),
+        pytest.param(("乙", "甲", "丙"), "丙", [], "甲", "甲", id="最近一部与 minnano 主名不同: 不改"),
+        pytest.param(
+            ("乙", "丙"), "丙", [_bracket("丙", "乙")], "甲", "丙", id="展示名早已不用: 取 minnano 与官方认的"
+        ),
+        pytest.param(
+            ("乙", "丙"), "丙", [_bracket("乙", "丙")], "甲", "跳转名", id="展示名早已不用, 两个来源各说一个: 看下一条"
+        ),
+        pytest.param(("乙", "丙"), "丙", [], "別人", "跳转名", id="展示名不在这一页: 证明不了是同一个人"),
+    ],
+)
+def test_parallel_names_are_settled_among_themselves(
+    parallel: tuple[str, ...], minnano: str | None, credits: list[NameCredit], display: str, expected: str
+) -> None:
+    snapshots = {
+        "avbase": _avbase("头条", None, _parallel(*parallel)).model_copy(update={"aliases": ["甲", "乙", "丙"]})
+    }
+    if minnano is not None:
+        snapshots["minnano"] = ActorMetadata(name=minnano)
+    jump = ActorMetadata(name="x", current_name="跳转名")
+    for _ in range(3):  # 拿结果当展示名再算, 不来回翻
+        decided = decide_current_name(snapshots, jump, display, [], credits)
+        assert decided is not None and decided.name == expected
+        if expected == "跳转名":
+            break
+        display = decided.name
+
+
+@pytest.mark.parametrize(("display", "expected"), [("花野あい", None), ("モカ", "Alice")])
+def test_full_name_is_not_replaced_by_a_generic_name(display: str, expected: str | None) -> None:
+    decided = decide_current_name({}, None, display, [], [_bracket("Alice", display)])
+    assert (decided.name if decided is not None else None) == expected
