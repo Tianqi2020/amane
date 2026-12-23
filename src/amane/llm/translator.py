@@ -34,7 +34,7 @@ from ..utils.language import (
 from ..utils.text import decode_entities, has_entity
 from . import offline
 from .adjudicator import is_refusal
-from .ask_style import AskRequest, is_sakura, next_request, sakura_requests
+from .ask_style import AskRequest, configured_request, is_sakura, next_request, sakura_requests
 from .availability import Pause, TranslationGate, translation_gate
 from .cache import (
     BASELINE_MODEL,
@@ -584,11 +584,15 @@ class LLMTranslator:
         system = self.overview_prompt(target, glossary)
         notes = [PLACEHOLDER_NOTE, *([glossary_note(glossary)] if glossary else [])]
         if offline.blocking():
-            done = await self._translate_llm(text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes)
+            done = await self._translate_llm(
+                text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes, overview=True
+            )
         else:
             done = await self._coalescer.run(
                 (text, target, MetadataField.PLOT, system),
-                lambda: self._translate_llm(text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes),
+                lambda: self._translate_llm(
+                    text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes, overview=True
+                ),
             )
         return (
             done.text if done is not None else None
@@ -628,6 +632,7 @@ class LLMTranslator:
         *,
         use_cache: bool,
         notes: Sequence[str] = (),
+        overview: bool = False,
     ) -> _Translated | None:
         """合并键内的一次完整翻译: 读缓存, 请求模型, 回写缓存."""
         # 缓存命中即跳过 LLM: 全缓存重刮, 配置不变时不重复翻译, 也避免 temperature 漂移.
@@ -659,7 +664,7 @@ class LLMTranslator:
             return _Translated(prior.output, True, BASIS_INFERRED, at)
         model = self._model_for(text)  # (fork) 按原文的文字选模型
         model_name = str(model.model_name)
-        request = await self._ask_request(text, target, field, system_prompt, model_name, notes)  # (fork)
+        request = await self._ask_request(text, target, field, system_prompt, model_name, notes, overview)  # (fork)
         try:
             result = await self._ask(model, system_prompt=request.system, user_prompt=request.user, field=field)
         except offline.ModelCallSkipped:
@@ -741,9 +746,14 @@ class LLMTranslator:
         system_prompt: str,
         model_name: str,
         notes: Sequence[str],
+        overview: bool,
     ) -> AskRequest:
-        """(fork) 这次请求发什么: 默认是 ``system_prompt`` 加原文; sakura 系模型译日文简介时换问法, 见 ``ask_style``."""
-        customized = (self._system_prompt or "").strip() or self._field_prompts.get(field, "").strip()
+        """(fork) 这次请求发什么: 默认是 ``system_prompt`` 加原文; sakura 系模型译日文简介时换问法, 见 ``ask_style``.
+        ``overview`` 为真是演员简介: 字段说明固定, 不看影片简介的自定义说明."""
+        general = configured_request(text, system_prompt)
+        customized = (self._system_prompt or "").strip() or (
+            not overview and self._field_prompts.get(field, "").strip()
+        )
         if (
             customized
             or field is not MetadataField.PLOT
@@ -751,8 +761,10 @@ class LLMTranslator:
             or not is_sakura(model_name)
             or not _KANA.search(text)
         ):
-            return AskRequest(system_prompt, text, system_prompt)
-        requests = sakura_requests(text, build_retry_prompts(target, text, notes, sakura=True))
+            return general
+        requests = sakura_requests(
+            text, build_retry_prompts(target, text, notes, sakura=True), general if overview else None
+        )
         if self._cache is None:
             return requests[0]
         asked = await self._cache.asked_at(text, target, field, model_name, [r.system for r in requests])

@@ -1,4 +1,4 @@
-"""(fork) sakura 系模型译日文简介的问法: 先只发原文, 不合格换官方格式, 之后轮着来; 别的模型、字段与自定义提示词不受影响."""
+"""(fork) sakura 系模型译日文简介的问法: 先用官方格式, 不合格换另一种, 之后轮着来; 别的模型、字段与自定义提示词不受影响."""
 
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
@@ -65,17 +65,31 @@ async def test_rejected_translations_are_asked_again_in_the_other_style(cache: T
     for _ in range(4):
         translator = LLMTranslator(model, cache, rate_limit=1000.0)
         assert await translator.translate(SRC, ZH, PLOT, use_cache=False) == GOOD
-    assert [_kind(*call) for call in seen] == [BARE, OFFICIAL, BARE, OFFICIAL]
-    assert seen[0][1] == SRC
-    assert seen[1] == build_retry_prompts(ZH, SRC, [PLACEHOLDER_NOTE], sakura=True)
+    assert [_kind(*call) for call in seen] == [OFFICIAL, BARE, OFFICIAL, BARE]
+    assert seen[0] == build_retry_prompts(ZH, SRC, [PLACEHOLDER_NOTE], sakura=True)
+    assert seen[1][1] == SRC
+
+
+@pytest.mark.parametrize("field_prompts", [None, {PLOT: "影片简介的自定义说明"}])
+@pytest.mark.asyncio
+async def test_overviews_never_send_the_bare_text(
+    cache: TranslationCache, field_prompts: Mapping[MetadataField, str] | None
+) -> None:
+    """演员简介只发原文时模型会编造履历: 另一种问法用通用提示词; 影片简介的自定义说明与它无关."""
+    model, seen = _recorder("sakura-14b")
+    translator = LLMTranslator(model, cache, rate_limit=1000.0, field_prompts=field_prompts)
+    for _ in range(3):
+        assert await translator.translate_overview(SRC, ZH, use_cache=False) == GOOD
+    assert [_kind(*call) for call in seen] == [OFFICIAL, CONFIGURED, OFFICIAL]
+    assert seen[1][0] == translator.overview_prompt(ZH)
 
 
 @pytest.mark.parametrize(
     ("model_name", "field", "target", "text", "system_prompt", "field_prompts", "expected"),
     [
-        ("Sakura-32B", PLOT, ZH, SRC, None, None, BARE),
-        ("sakura-14b", PLOT, ZH, SRC, "  ", {PLOT: ""}, BARE),  # 空白的自定义等于没设
-        ("sakura-14b", PLOT, ZH, SRC, None, {MetadataField.TITLE: "标题说明"}, BARE),  # 只改了别的字段
+        ("Sakura-32B", PLOT, ZH, SRC, None, None, OFFICIAL),
+        ("sakura-14b", PLOT, ZH, SRC, "  ", {PLOT: ""}, OFFICIAL),  # 空白的自定义等于没设
+        ("sakura-14b", PLOT, ZH, SRC, None, {MetadataField.TITLE: "标题说明"}, OFFICIAL),  # 只改了别的字段
         ("sakura-14b", PLOT, ZH, SRC, "自己写的指令", None, CONFIGURED),
         ("sakura-14b", PLOT, ZH, SRC, None, {PLOT: "自己写的说明"}, CONFIGURED),
         ("sakura-14b", MetadataField.TITLE, ZH, SRC, None, None, CONFIGURED),
@@ -98,12 +112,15 @@ async def test_only_sakura_plots_with_builtin_prompts_change_style(
     translator = LLMTranslator(model, None, rate_limit=1000.0, system_prompt=system_prompt, field_prompts=field_prompts)
     await translator.translate(text, target, field)
     system, user = seen[0]
-    assert user == text
-    if expected == BARE:
-        assert system is None
+    if expected == OFFICIAL:
+        assert (system, user) == build_retry_prompts(target, text, [PLACEHOLDER_NOTE], sakura=True)
     else:
-        assert system is not None and system.startswith(
-            build_system_prompt(target, field, system_prompt=system_prompt, field_prompts=field_prompts)
+        assert (
+            user == text
+            and system is not None
+            and system.startswith(
+                build_system_prompt(target, field, system_prompt=system_prompt, field_prompts=field_prompts)
+            )
         )
 
 
@@ -114,7 +131,7 @@ async def test_other_models_rows_do_not_count_as_asked(cache: TranslationCache) 
     await LLMTranslator(other, cache, rate_limit=1000.0).translate(SRC, ZH, PLOT, use_cache=False)
     model, seen = _recorder("sakura-14b")
     await LLMTranslator(model, cache, rate_limit=1000.0).translate(SRC, ZH, PLOT, use_cache=False)
-    assert [_kind(*call) for call in seen] == [BARE]
+    assert [_kind(*call) for call in seen] == [OFFICIAL]
 
 
 @pytest.mark.parametrize(
@@ -140,6 +157,6 @@ def test_next_request_rejects_mismatched_lengths() -> None:
 
 def test_echo_source_excludes_the_original_text() -> None:
     assert sakura_requests("原文", ("系统", "指令：原文")) == (
-        AskRequest("", "原文", ""),
         AskRequest("系统", "指令：原文", "系统 指令："),
+        AskRequest("", "原文", ""),
     )
