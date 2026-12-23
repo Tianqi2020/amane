@@ -29,6 +29,9 @@
 8. (fork) 一条里连写了几个名字 (``split_joined_alias``): 括号外的「、」或逗号两边都像名字时拆开 (``滝冬ひかり、巴ひかり``, 维基数据的别名多是「名字、读音」); 「＝」只在两边都有汉字时拆
    (``若菜あゆみ＝椎名綾``), 片假名外国人名里的「＝」是连字符, 不拆. 先拆后清, 见 ``clean_actor_aliases``.
 
+9. (fork) 整条就是职业说明 (``アイドル``) 或内置影片类别的日文名 (``イメージビデオ``, 三个字以上) 的丢弃: 资料站把称呼、体裁填进了别名栏,
+   留着会让简介里的普通词被当成人名. 只比整条, 名字里含这些词的 (``モデル系あやか``) 不动.
+
 保留: 单字艺名、``@LISA`` 这类带符号的名字、``あかね麗（二階堂麗）`` 这类括号里是另一个艺名的写法 (由 ``split_actor_aliases`` 拆)、
 ``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
 数字在第 5 条只认紧挨「vol / file / # / TV / 発禁」之类系列词的, 第 6 条再认「三个字以上的名字之后紧跟编号」.
@@ -36,8 +39,11 @@
 
 import re
 import unicodedata
+from functools import lru_cache
 
+from ..utils.name_key import match_key
 from .actor_name import _EAST_ASIAN_NAME_CHAR, split_outside_brackets
+from .genre_canon import load_genres
 from .placeholder import is_placeholder
 
 _FOOTNOTE = re.compile(r"\s*[*＊]\s*[0-9０-９]+\s*$")
@@ -71,7 +77,9 @@ _MAX_KANJI_NAME = 16
 _DANGLING_PUNCT = re.compile(r"^(?P<head>.*[^\s\-‐－–—,，、])\s*[\-‐－–—,，、]+$")
 _EDITOR_TAIL = re.compile(r"^(?P<head>.+?)\s*【[^【】]*】$")
 _TAIL_GROUP = re.compile(r"^(?P<head>[^（）()]+?)\s*[（(]\s*(?P<inner>[^（）()]+?)\s*[）)]$")
-_DESCRIPTOR = re.compile(r"(?:AV|セクシー|グラビア|元)?(?:女優|タレント|アイドル|モデル|歌手|声優|ストリッパー)")
+_DESCRIPTOR = re.compile(
+    r"(?:AV|セクシー|グラビア|元|黒|白)?(?:女優|タレント|アイドル|モデル|歌手|声優|ストリッパー|ギャル|グラドル|コスプレイヤー|インフルエンサー|配信者)"
+)
 _HAN = re.compile(r"[\u3005\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _LATIN_ONLY = re.compile(r"[A-Za-z][A-Za-z\s.'\-/／]*")
 _LATIN_NAME = re.compile(r"@?[A-Za-z][A-Za-z0-9\s.'\-@]*")
@@ -84,6 +92,8 @@ _LEADING_EDITOR = re.compile(r"^【[^【】]*】\s*(?P<rest>.+)$")
 _EDITOR_MARK = re.compile(r"【[^【】]*】")
 _LIST_SEPARATOR = re.compile("[、，,]")
 _EQUALS = re.compile("[＝=]")
+# (fork) 第 9 条: 两个字的类别名 (``人妻``) 与艺名撞上的可能大, 不比
+_MIN_COMMON_WORD = 3
 
 
 def _balance(text: str) -> str:
@@ -124,6 +134,7 @@ RULE_ANNOTATION = "6 注记"
 RULE_TITLE_MARKS = "6 作品名 / 伏字 / 留言"
 RULE_BRACKET_NOTE = "7 读音 / 说明 / 编辑标记"
 RULE_JOINED = "8 几个名字连写"
+RULE_COMMON_WORD = "9 普通词"
 #: (fork) 只改写、不丢名字的规则: 哪个站都没列过的别名行也按它们改写 (``handlers/actor_alias_clean.py::plan_alias_cleaning``).
 REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE, RULE_JOINED})
 #: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
@@ -203,7 +214,25 @@ def _clean(value: str, rules: list[str]) -> str | None:
     if _looks_like_title(text):
         rules.append(RULE_TITLE_MARKS)
         return None
+    if _is_common_word(text):  # (fork) 第 9 条
+        rules.append(RULE_COMMON_WORD)
+        return None
     return text
+
+
+def _is_descriptor(text: str) -> bool:
+    return _DESCRIPTOR.fullmatch(unicodedata.normalize("NFKC", text).replace(" ", "")) is not None
+
+
+@lru_cache(maxsize=1)
+def _genre_words() -> frozenset[str]:
+    """内置影片类别的日文名 (用「・」并列的再拆开各算一个) 的比对键."""
+    names = {word.strip() for genre in load_genres() for word in (genre.ja, *genre.ja.split("・"))}
+    return frozenset(match_key(n) for n in names if len(n) >= _MIN_COMMON_WORD and _EAST_ASIAN_NAME_CHAR.search(n))
+
+
+def _is_common_word(text: str) -> bool:
+    return _is_descriptor(text) or match_key(text) in _genre_words()
 
 
 def _bracket_note_head(text: str) -> str | None:
@@ -217,7 +246,7 @@ def _bracket_note_head(text: str) -> str | None:
     if match is None:
         return None
     head, inner = match.group("head").strip(), match.group("inner")
-    if _DESCRIPTOR.fullmatch(unicodedata.normalize("NFKC", inner).replace(" ", "")):
+    if _is_descriptor(inner):
         return head
     latin_head = _LATIN_NAME.fullmatch(unicodedata.normalize("NFKC", head)) is not None
     if _KANA_ONLY.fullmatch(inner) and (_HAN.search(head) or latin_head):

@@ -1,8 +1,8 @@
-"""同名区分年份的别名不会被第 6 条 (作品标题 / 伏字 / 留言) 删掉."""
+"""别名清洗: 同名区分年份的写法留下, 连写的拆开, 普通词丢掉."""
 
 import pytest
 
-from amane.parsing.alias_clean import clean_actor_alias, clean_actor_aliases
+from amane.parsing.alias_clean import RULE_COMMON_WORD, clean_actor_alias, clean_actor_aliases, explain_actor_alias
 
 
 @pytest.mark.parametrize("alias", ["橋本ありな(2013)", "橋本ありな（2013）", "高瀬りな2020"])
@@ -45,3 +45,17 @@ def test_slash_inside_brackets_is_still_one_fragment() -> None:
 )
 def test_joined_names_are_split_before_cleaning(value: str, expected: list[str]) -> None:
     assert clean_actor_aliases(value) == expected
+
+
+@pytest.mark.parametrize("value", ["アイドル", "元アイドル", "ｱｲﾄﾞﾙ", "黒ギャル", "イメージビデオ", "女教師", "フェラ"])
+def test_words_that_are_not_names_are_dropped(value: str) -> None:
+    """整条是职业说明或影片类别名: 不是名字."""
+    assert explain_actor_alias(value) == (None, RULE_COMMON_WORD)
+
+
+@pytest.mark.parametrize(
+    "value", ["アイドルあやか", "モデル花野", "花野メイド", "さやか", "ギャル花野", "人妻", "KAHO"]
+)
+def test_names_containing_common_words_are_kept(value: str) -> None:
+    """只比整条; 两个字的类别名可能就是艺名, 不比."""
+    assert explain_actor_alias(value) == (value, None)

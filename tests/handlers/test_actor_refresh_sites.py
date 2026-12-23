@@ -12,6 +12,7 @@ from sqlmodel import col, select
 
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
+from amane.crawlers.actor.base import known_site_ids
 from amane.crawlers.block import FailureReason
 from amane.db.models import FacetKind, Task, TaskType
 from amane.enums import ActorGender, SiteName
@@ -222,3 +223,26 @@ async def _single(repo: Repository, name: str) -> int:
     saved = await repo.save_actor(actor)
     assert saved is not None and saved.id is not None
     return saved.id
+
+
+async def test_scrape_naming_one_site_still_passes_the_known_ids(repo: Repository) -> None:
+    """只点名按编号查人的站 (补抓、失败重试) 时, 库里已知的编号照样交给爬虫, 否则它一次都不请求."""
+    actor_id = await _actor(repo)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.provider_ids = {"fanza": "1034355"}
+    await repo.save_actor(actor)
+    seen: list[object] = []
+
+    class _ById(_Crawler):
+        async def fetch(self, name: str) -> ActorMetadata | None:
+            seen.append(known_site_ids.get())
+            return await super().fetch(name)
+
+    hot = _hot()
+    hot.actor_scraping.profile_sites = [SiteName.AVBASE, SiteName.DMM]
+    handler = ActorScrapeHandler(
+        repo, _Factory({"dmm": _ById(ActorMetadata(name="甲", height=161))}), AsyncMock(), hot, web_client=None
+    )
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, only_sites=["dmm"], no_organize=True))).success
+    assert seen == [{"fanza": "1034355"}]
