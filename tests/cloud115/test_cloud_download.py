@@ -138,7 +138,7 @@ async def test_check_passes_and_leaves_nothing_behind(bench: Bench) -> None:
         "交一条磁力",
         "再交一次同一条",
         "等它下完",
-        "取消已下完的任务, 文件还在",
+        "取消这个任务, 文件还在",
         "清理",
     ]
     assert [task["info_hash"] for task in bench.cloud.tasks] == ["a" * 40], "原有的任务不动"
@@ -153,6 +153,15 @@ async def test_check_stops_waiting_and_reports(bench: Bench) -> None:
     failed = {step.name: step.detail for step in report.steps if not step.ok}
     assert failed.keys() == {"等它下完"}
     assert "没有下完: running, 0%" in failed["等它下完"]
+    assert bench.cloud.tasks == [], "没下完的任务也取消"
+
+
+async def test_check_leaves_a_task_the_user_already_has(bench: Bench) -> None:
+    await bench.api.add([SAMPLE], "9")
+    report = await bench.check().run()
+    assert {step.name: step.detail for step in report.steps if not step.ok}.keys() == {"交一条磁力"}
+    assert "列表里本来就有这一条" in next(step.detail for step in report.steps if not step.ok)
+    assert [task["info_hash"] for task in bench.cloud.tasks] == [SAMPLE_HASH]
 
 
 @pytest.mark.parametrize(

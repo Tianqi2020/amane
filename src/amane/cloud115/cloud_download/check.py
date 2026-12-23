@@ -129,8 +129,9 @@ class CloudDownloadCheck:
             detail.append("应答的字段: " + _fields(body))
             added = parse_added(body, [self._magnet])[0]
             detail.append(f"结果 {added.outcome} {added.code or ''} {added.message}".rstrip())
+            assert added.outcome is not AddOutcome.EXISTS, "列表里本来就有这一条, 不去动它: 用 --magnet 换一条再试"
+            assert added.outcome is AddOutcome.ADDED and added.info_hash is not None, "115 没有接收"
             info_hash = added.info_hash
-            assert added.outcome is AddOutcome.ADDED and info_hash is not None, "115 没有接收"
         if info_hash is None:
             return
         async with self._step("再交一次同一条") as detail:
@@ -147,8 +148,8 @@ class CloudDownloadCheck:
             detail.append("文件夹里有: " + "、".join(f"{e.name}{'/' if e.is_dir else ''} ({e.size})" for e in files))
             assert files, "文件夹里没有东西"
             detail.append("任务给的文件编号对得上" if task.entry_id in {e.id for e in files} else "文件编号对不上")
-        async with self._step("取消已下完的任务, 文件还在"):
-            await self._cloud.cancel([info_hash])
+        async with self._step("取消这个任务, 文件还在"):
+            await self._cloud.cancel([info_hash])  # 没下完的也取消, 不留在用户的列表里
             assert await self._gone(info_hash), "取消后任务还在列表里"
             assert {e.id for e in await list_all(self._api, folder, 1000)} == {e.id for e in files}, "文件跟着变了"
 
