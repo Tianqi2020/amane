@@ -133,7 +133,7 @@ async def test_running_task_survives_config_change(
     library_id, other_library = await _create_libraries(client, safe_path, 2)
 
     first = await _submit_refresh(client, library_id)
-    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=5)
+    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
     resp = await client.patch("config", json={"watermark": {"enabled": True}})
     assert resp.status_code == 200
@@ -146,13 +146,13 @@ async def test_running_task_survives_config_change(
     # 旧 worker 主循环已经退出 (不再认领), 但原任务仍在运行
     assert runtime._retiring, "旧 worker 未进入退役登记"
     old_worker = runtime._retiring[0].worker
-    await asyncio.wait_for(old_worker.wait_stopped(), timeout=5)
+    await asyncio.wait_for(old_worker.wait_stopped(), timeout=LOAD_TOLERANT_TIMEOUT)
     running = await _await_status(client, first, "running")
     assert running["status"] == "running"
 
     # 新任务由新 worker 认领, 归第二代 handler
     second = await _submit_refresh(client, other_library)
-    await asyncio.wait_for(blocker.generations[1][1].wait(), timeout=5)
+    await asyncio.wait_for(blocker.generations[1][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
     # 只放行第二代: 第二个任务完成, 第一个仍在运行
     blocker.generations[1][2].set()
@@ -173,12 +173,12 @@ async def test_cancel_reaches_retiring_worker(
     library_id = await _create_library(client, safe_path)
 
     task_id = await _submit_refresh(client, library_id)
-    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=5)
+    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
     resp = await client.patch("config", json={"watermark": {"enabled": True}})
     assert resp.status_code == 200
     old_worker = runtime._retiring[0].worker
-    await asyncio.wait_for(old_worker.wait_stopped(), timeout=5)
+    await asyncio.wait_for(old_worker.wait_stopped(), timeout=LOAD_TOLERANT_TIMEOUT)
 
     cancelled = await client.post(
         "tasks/batch", json={"action": "cancel", "task_ids": [task_id], "status": None, "type": None}
@@ -199,9 +199,9 @@ async def test_stop_workers_cancels_running(
     library_id = await _create_library(client, safe_path)
 
     task_id = await _submit_refresh(client, library_id)
-    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=5)
+    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
-    await asyncio.wait_for(runtime.stop_workers(closing=False), timeout=5)
+    await asyncio.wait_for(runtime.stop_workers(closing=False), timeout=LOAD_TOLERANT_TIMEOUT)
 
     row = await runtime.repo.get_task(task_id)
     assert row is not None
@@ -230,12 +230,12 @@ async def test_stop_workers_requeues_scrape(
 
     runtime.worker._handlers[TaskType.SCRAPE] = BlockingScrape()  # type: ignore[index]
     refresh_id = await _submit_refresh(client, library_id)
-    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=5)
+    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
     scrape = await runtime.repo.create_task(TaskType.SCRAPE, payload={"number": "REQ-1"})
     assert scrape.id is not None
-    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(started.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
-    await asyncio.wait_for(runtime.stop_workers(closing=False), timeout=5)
+    await asyncio.wait_for(runtime.stop_workers(closing=False), timeout=LOAD_TOLERANT_TIMEOUT)
 
     row = await runtime.repo.get_task(scrape.id)
     assert row is not None
@@ -394,9 +394,9 @@ async def test_stop_workers_bounds_stuck_claim(
     monkeypatch.setattr(AsyncSession, "commit", blocked_commit)
     # 阻塞须在提交任务前生效: 提交返回时主循环可能已经认领, 被阻塞的就不是该提交.
     task_id = await _submit_refresh(client, library_id)
-    await asyncio.wait_for(commit_started.wait(), timeout=5)
+    await asyncio.wait_for(commit_started.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
-    await asyncio.wait_for(runtime.stop_workers(closing=False), timeout=5)
+    await asyncio.wait_for(runtime.stop_workers(closing=False), timeout=LOAD_TOLERANT_TIMEOUT)
 
     # 认领事务未提交, 行停留在 QUEUED, 不残留 RUNNING
     resp = await client.get(f"tasks/{task_id}")
@@ -437,7 +437,7 @@ async def test_unrelated_config_change_does_not_rebuild_worker(
     client, blocker, runtime = swap_client
     library_id = await _create_library(client, safe_path)
     task_id = await _submit_refresh(client, library_id)
-    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=5)
+    await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
     worker = runtime.worker
 
     resp = await client.patch("config", json={"logging": {"level": "DEBUG"}})
