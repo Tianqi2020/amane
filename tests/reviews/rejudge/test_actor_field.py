@@ -46,9 +46,9 @@ def test_vote_copying_group_ties_with_a_single_site() -> None:
 def test_vote_treats_the_day_before_a_placeholder_as_a_placeholder() -> None:
     vote = vote_for_candidates(
         "birthday",
-        {"1990-11-30": ["minnano"], "1990-11-29": ["javdb"]},
+        {"1990-11-30": ["minnano", "avbase"], "1990-11-29": ["javdb"]},
         order=ORDER,
-        placeholders=PlaceholderTable({"minnano": frozenset({"11-30"})}),
+        placeholders=PlaceholderTable({"minnano": frozenset({"11-30"}), "avbase": frozenset({"11-30"})}),
     )
     assert vote is not None and vote.winner == "1990-00-00"
 
