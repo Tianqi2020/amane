@@ -270,14 +270,20 @@ export function ConnectionRow({
   // 打开过就一直挂着, 填了一半的内容还在; 没打开的不挂载.
   const [editorMounted, setEditorMounted] = useState(false);
   const root = useRef<HTMLTableRowElement>(null);
-  const targeted = actions.isTarget?.(item) === true;
+  // 又指了一次 (`nonce` 变了) 时重新展开.
+  const target = actions.isTarget?.(item) === true ? (actions.nonce ?? "") : null;
+  const [seenTarget, setSeenTarget] = useState<string | null>(null);
+  if (seenTarget !== target) {
+    setSeenTarget(target);
+    if (target !== null) {
+      setOpen(true);
+      setShowEditor(true);
+      setEditorMounted(true);
+    }
+  }
   useEffect(() => {
-    if (!targeted) return;
-    setOpen(true);
-    setShowEditor(true);
-    setEditorMounted(true);
-    root.current?.scrollIntoView({ block: "center" });
-  }, [targeted, actions.nonce]);
+    if (target !== null) root.current?.scrollIntoView({ block: "center" });
+  }, [target]);
   const span = columns === "login" ? 8 : columns === "key" ? 6 : 5;
   const hasCookiePanel = columns === "login" && item.id.startsWith("site:");
   return (

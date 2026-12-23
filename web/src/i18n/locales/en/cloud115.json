@@ -592,5 +592,11 @@
     "upload": "Upload to 115",
     "fetch": "Fetch from 115 and restore",
     "fetchConfirm": "Downloads the packs from 115 first, then unpacks them back to their original place. The copy on 115 stays"
+  },
+  "sections": {
+    "overview": "Overview",
+    "organize": "Organize",
+    "transfer": "Transfers & packing",
+    "files": "Files"
   }
 }

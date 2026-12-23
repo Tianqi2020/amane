@@ -244,9 +244,11 @@ export function SchemaForm({
     advancedProps !== null &&
     Object.keys(advancedProps).some((key) => focusWithin(focus, `${settingPath}.${key}`) !== null);
   const [advancedOpen, setAdvancedOpen] = useState(focusAdvanced);
-  useEffect(() => {
+  const [seenFocus, setSeenFocus] = useState(focus);
+  if (seenFocus !== focus) {
+    setSeenFocus(focus);
     if (focusAdvanced) setAdvancedOpen(true);
-  }, [focusAdvanced, focus]);
+  }
 
   // Build defaultValues as { [prefix]: { field1: val1, field2: val2, ... } }
   // TanStack Form resolves dot-path names like "prefix.field1" to this nested object.

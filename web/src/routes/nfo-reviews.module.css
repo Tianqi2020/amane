@@ -1,17 +1,17 @@
-/* 分页按组排: 组名在上, 分页在下, 组间一条竖线. 整条超宽时照常横向滚动. */
+/* 窄屏一行: 组名在上, 分页在下, 组间一条竖线. 整条超宽时照常横向滚动. */
 .groups {
   gap: var(--mantine-spacing-xs);
   align-items: stretch;
 }
 
 /* 组名靠上、分页靠下: 带数字徽标的分页比不带的高, 不拉开的话组名高低不一. */
-.group {
+.groups .group {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
 }
 
-.group + .group {
+.groups .group + .group {
   border-inline-start: 1px solid var(--mantine-color-default-border);
   padding-inline-start: var(--mantine-spacing-xs);
 }
@@ -20,6 +20,33 @@
   line-height: 1.4;
 }
 
-.groupTabs {
+.groups .groupTabs {
   display: flex;
+}
+
+/* 宽屏竖排在左侧: 往下滚动时留在视野里. */
+.side {
+  flex: none;
+  width: 11rem;
+  align-self: flex-start;
+  position: sticky;
+  top: calc(var(--app-shell-header-height, 0px) + var(--mantine-spacing-md));
+}
+
+.side .group + .group {
+  margin-top: var(--mantine-spacing-sm);
+}
+
+.side .groupTabs {
+  display: flex;
+  flex-direction: column;
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+}
+
+.side + .content {
+  padding-inline-start: var(--mantine-spacing-lg);
 }

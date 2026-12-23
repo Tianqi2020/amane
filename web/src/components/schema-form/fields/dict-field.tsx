@@ -1,7 +1,7 @@
 import { Box, Group, Paper, ScrollArea, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import type { AnyFieldApi } from "@tanstack/react-form";
-import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { isEmptyDictValue } from "../encode";
 import { useDictKeyI18n, useDictTagI18n } from "../hooks";
@@ -63,12 +63,15 @@ export function DictField({
   const focusKey = keyTags
     ? Object.keys(keyTags).find((key) => focusRest === key || focusRest?.startsWith(`${key}.`))
     : undefined;
-  useEffect(() => {
-    if (focusKey === undefined) return;
-    setActiveTab(focusKey);
-    setTagSelection({});
-    setKeyTerm("");
-  }, [focusKey, focusRest]);
+  const [seenFocus, setSeenFocus] = useState<string | null>(null);
+  if (seenFocus !== focusRest) {
+    setSeenFocus(focusRest);
+    if (focusKey !== undefined) {
+      setActiveTab(focusKey);
+      setTagSelection({});
+      setKeyTerm("");
+    }
+  }
   // 标题栏滚轮不得切换条目 (部分浏览器把 tablist 当 radio group).
   const ignoreWheelTabChange = useRef(false);
   const ignoreWheelTabTimer = useRef(0);

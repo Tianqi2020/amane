@@ -144,7 +144,7 @@
       "pages": "页面"
     },
     "globalAlias": "又名 {{name}}",
-    "globalAllSettings_other": "在设置里看全部 {{count}} 项"
+    "globalAllSettings": "在设置里看全部 {{count}} 项"
   },
   "filePhase": {
     "subtitle": "中字",
@@ -1148,5 +1148,13 @@
       "age_unverified": "年龄待核实",
       "other": "其它"
     }
+  },
+  "detailTabs": {
+    "watch": "播放与评论",
+    "watchPlayback": "播放",
+    "watchComments": "评论",
+    "files": "文件与 115",
+    "records": "来源与记录",
+    "more": "更多"
   }
 }

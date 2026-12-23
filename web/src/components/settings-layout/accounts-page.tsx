@@ -190,12 +190,19 @@ function ExtraAccountRow({
     setMounted(true);
     setOpen((value) => !value);
   };
+  // 又指了一次 (`nonce` 变了) 时重新展开.
+  const target = targeted ? nonce : null;
+  const [seenTarget, setSeenTarget] = useState(target);
+  if (seenTarget !== target) {
+    setSeenTarget(target);
+    if (target !== null) {
+      setMounted(true);
+      setOpen(true);
+    }
+  }
   useEffect(() => {
-    if (!targeted) return;
-    setMounted(true);
-    setOpen(true);
-    root.current?.scrollIntoView({ block: "center" });
-  }, [targeted, nonce]);
+    if (target !== null) root.current?.scrollIntoView({ block: "center" });
+  }, [target]);
   return (
     <Box ref={root} data-testid={testId}>
       <Divider />

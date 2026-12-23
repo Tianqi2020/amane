@@ -1,7 +1,8 @@
-// (fork) 「115 网盘」: 概况 (登录、盘点、报告) / 来源 / 整理清单 / 原版核实 / 传输 / 文件 / 操作记录七个分页, 分页与筛选都进地址.
-import { Stack, Tabs } from "@mantine/core";
+// (fork) 「115 网盘」: 概况 (登录、盘点、报告) / 整理 (来源、整理清单、操作记录) / 传输与打包 (传输、原版核实) / 文件.
+// 地址里的 `tab` 是最里面那一层, 顶上的分页由它推出来; 筛选也进地址.
+import { Box, Stack, Tabs } from "@mantine/core";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { Cloud115BatchesTab } from "@/components/cloud115/batches-tab";
@@ -12,6 +13,7 @@ import { Cloud115PlanTab } from "@/components/cloud115/plan-tab";
 import { CLOUD115_SOURCE_SHOWS, Cloud115SourcesTab } from "@/components/cloud115/sources-tab";
 import { Cloud115TransfersTab } from "@/components/cloud115/transfers-tab";
 import { useRefreshWhenDone } from "@/components/cloud115/use-cloud115";
+import { EnumToggle } from "@/components/common/enum-toggle";
 import { PageHeader } from "@/components/common/page-header";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { SettingsLink } from "@/components/common/settings-link";
@@ -26,9 +28,17 @@ import {
 import { tabView } from "@/lib/last-view";
 import { useSearchUpdater, useUrlEnum } from "@/lib/url-state";
 
-const TABS = ["overview", "sources", "plan", "originals", "transfers", "files", "batches"] as const;
+const SECTIONS = [
+  { key: "overview", tabs: ["overview"] },
+  { key: "organize", tabs: ["sources", "plan", "batches"] },
+  { key: "transfer", tabs: ["transfers", "originals"] },
+  { key: "files", tabs: ["files"] },
+] as const;
+type Cloud115Tab = (typeof SECTIONS)[number]["tabs"][number];
 
-/** 来源、清单、原版核实与文件四页钉高, 表格在内部滚动、分页贴底; 概况与操作记录整块滚动. */
+const TABS = SECTIONS.flatMap((section): readonly Cloud115Tab[] => section.tabs);
+
+/** 来源、清单与文件三页钉高, 表格在内部滚动、分页贴底; 其余整块滚动. */
 const PANEL_STYLE: CSSProperties = {
   flex: 1,
   minHeight: 0,
@@ -62,11 +72,43 @@ export const Route = createFileRoute("/cloud115")({
   component: Cloud115Page,
 });
 
+const CONTENT = {
+  overview: { style: SCROLL_PANEL_STYLE, render: () => <Cloud115OverviewTab /> },
+  sources: { style: PANEL_STYLE, render: () => <Cloud115SourcesTab /> },
+  plan: { style: PANEL_STYLE, render: () => <Cloud115PlanTab /> },
+  batches: { style: SCROLL_PANEL_STYLE, render: () => <Cloud115BatchesTab /> },
+  transfers: { style: SCROLL_PANEL_STYLE, render: () => <Cloud115TransfersTab /> },
+  originals: { style: SCROLL_PANEL_STYLE, render: () => <Cloud115OriginalsTab /> },
+  files: { style: PANEL_STYLE, render: () => <Cloud115FilesTab /> },
+} as const satisfies Record<Cloud115Tab, { style: CSSProperties; render: () => ReactNode }>;
+
 function Cloud115Page() {
   const { t } = useTranslation("cloud115");
   const [tab] = useUrlEnum("tab", TABS, "overview");
   const patchSearch = useSearchUpdater();
   useRefreshWhenDone();
+  const section =
+    SECTIONS.find((item) => item.tabs.some((candidate) => candidate === tab)) ?? SECTIONS[0];
+  const inner: readonly Cloud115Tab[] = section.tabs;
+
+  function open(next: Cloud115Tab) {
+    // 筛选只属于各自的分页, 换分页时一并清掉
+    patchSearch({
+      tab: next === "overview" ? undefined : next,
+      page: undefined,
+      view: undefined,
+      q: undefined,
+      category: undefined,
+      state: undefined,
+      show: undefined,
+      folder: undefined,
+      status: undefined,
+      problem: undefined,
+      job: undefined,
+      ...tabView("/cloud115", next), // 那个页签自己上次的筛选
+    });
+  }
+
   return (
     <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
       <PageHeader
@@ -75,55 +117,35 @@ function Cloud115Page() {
         actions={<SettingsLink section="cloud115" label={t("settings")} />}
       />
       <Tabs
-        value={tab}
+        value={section.key}
         keepMounted={false}
         style={PANEL_STYLE}
         onChange={(value) => {
-          const next = TABS.find((item) => item === value) ?? "overview";
-          // 筛选只属于各自的分页, 换分页时一并清掉
-          patchSearch({
-            tab: next === "overview" ? undefined : next,
-            page: undefined,
-            view: undefined,
-            q: undefined,
-            category: undefined,
-            state: undefined,
-            show: undefined,
-            folder: undefined,
-            status: undefined,
-            problem: undefined,
-            job: undefined,
-            ...tabView("/cloud115", next), // 那个页签自己上次的筛选
-          });
+          const next = SECTIONS.find((item) => item.key === value);
+          if (next) open(next.tabs[0]);
         }}
       >
         <ScrollTabsList>
-          {TABS.map((item) => (
-            <Tabs.Tab key={item} value={item}>
-              {t(`tabs.${item}`)}
+          {SECTIONS.map((item) => (
+            <Tabs.Tab key={item.key} value={item.key}>
+              {t(`sections.${item.key}`)}
             </Tabs.Tab>
           ))}
         </ScrollTabsList>
-        <Tabs.Panel value="overview" pt="md" style={SCROLL_PANEL_STYLE}>
-          <Cloud115OverviewTab />
-        </Tabs.Panel>
-        <Tabs.Panel value="sources" pt="md" style={PANEL_STYLE}>
-          <Cloud115SourcesTab />
-        </Tabs.Panel>
-        <Tabs.Panel value="plan" pt="md" style={PANEL_STYLE}>
-          <Cloud115PlanTab />
-        </Tabs.Panel>
-        <Tabs.Panel value="originals" pt="md" style={SCROLL_PANEL_STYLE}>
-          <Cloud115OriginalsTab />
-        </Tabs.Panel>
-        <Tabs.Panel value="transfers" pt="md" style={SCROLL_PANEL_STYLE}>
-          <Cloud115TransfersTab />
-        </Tabs.Panel>
-        <Tabs.Panel value="files" pt="md" style={PANEL_STYLE}>
-          <Cloud115FilesTab />
-        </Tabs.Panel>
-        <Tabs.Panel value="batches" pt="md" style={SCROLL_PANEL_STYLE}>
-          <Cloud115BatchesTab />
+        <Tabs.Panel value={section.key} pt="md" style={PANEL_STYLE}>
+          {inner.length > 1 && (
+            <Box pb="md" style={{ flexShrink: 0 }}>
+              <EnumToggle
+                options={inner}
+                value={tab}
+                getLabel={(item) => t(`tabs.${item}`)}
+                onChange={open}
+              />
+            </Box>
+          )}
+          <Box key={tab} style={CONTENT[tab].style}>
+            {CONTENT[tab].render()}
+          </Box>
         </Tabs.Panel>
       </Tabs>
     </Stack>

@@ -6,9 +6,7 @@ import {
   Card,
   Group,
   Loader,
-  Menu,
   Modal,
-  SimpleGrid,
   Skeleton,
   Stack,
   Text,
@@ -19,20 +17,15 @@ import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
   IconAlertCircle,
-  IconCheck,
   IconCrop,
   IconExternalLink,
   IconFileInfo,
   IconFolders,
-  IconGitMerge,
-  IconLock,
-  IconLockOpen,
   IconPencil,
   IconPhotoOff,
   IconPlayerPlay,
   IconRefresh,
   IconStar,
-  IconTrash,
   IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -72,7 +65,9 @@ import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase
 import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { MetaDownloadControl } from "@/components/downloads/meta-download";
-import { DiscardButton, DiscardedPanel, RestoreInternalCard } from "@/components/metadata/discard";
+import { DiscardedPanel, RestoreInternalCard, useDiscardFilm } from "@/components/metadata/discard";
+import { FILM_TABS, FilmDetailTabs } from "@/components/metadata/detail-tabs"; // (fork)
+import { FilmMoreMenu } from "@/components/metadata/film-more-menu"; // (fork)
 import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
@@ -82,10 +77,11 @@ import { useWideStills } from "@/components/metadata/wide-stills"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
+import { useConfig } from "@/hooks/use-config"; // (fork)
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { USER_TAG_FACET_LIST } from "@/lib/facets";
-import { FIELD_LABEL_KEY, LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
+import { LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
 import { formatFileSize, proxyImageUrl } from "@/lib/utils";
 import { mediaFileStatusColor } from "@/lib/ui-colors";
 import { PageHeader } from "@/components/common/page-header";
@@ -116,6 +112,8 @@ import { originSearchParam, useCurrentOrigin } from "@/lib/origin";
  */
 const metaDetailSearchSchema = z.object({
   t: z.coerce.number().int().min(0).optional().catch(undefined),
+  /** (fork) 下半部的页签, 缺省是第一个. */
+  tab: z.enum(FILM_TABS).optional().catch(undefined),
   /** (fork) 来处: 从别的功能页点进来时的站内地址, 面包屑第一节据此指回去. */
   from: originSearchParam,
 });
@@ -190,6 +188,7 @@ function TitleDetailPage() {
   const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
   const [canSeek, setCanSeek] = useState(false);
   const showPlayback = useFeatureVisible("playback"); // (fork)
+  const trailerMuted = useConfig().data?.ui?.trailer_muted ?? true; // (fork)
   const showComments = useFeatureVisible("comments"); // (fork)
   const seekFromUrlRef = useRef<number | null>(null);
   // 跳转请求在处理之后会被清空, 因此 nonce 不能取自请求本身: 每次都从 1 重新计数时, 播放器会把
@@ -214,6 +213,7 @@ function TitleDetailPage() {
       // replace: 时间戳是定位而不是导航, 不该在历史里堆一串记录.
       // resetScroll: 路由默认在位置提交后把页面滚动到顶部, 与定位的语义冲突; 滚动由播放器按需调整.
       void navigate({
+        from: Route.fullPath, // (fork) `tab` 与别页的同名参数取值不同, 要指明是本页的地址参数
         to: "/meta/$metadataId",
         params: { metadataId },
         search: (prev) => ({ ...prev, t: seconds }),
@@ -262,6 +262,7 @@ function TitleDetailPage() {
       }),
   });
 
+  const discard = useDiscardFilm(id); // (fork)
   const sitesPicker = useScrapeSitesPicker();
   const scrapeDefs = useScrapeItemDefs();
   const scrapeItems = [
@@ -501,7 +502,6 @@ function TitleDetailPage() {
     : (data.trailer_local_url ?? item.trailer_url ?? null);
   const hasExtrafanart = item.extrafanart && item.extrafanart.length > 0;
   const runtime = formatRuntime(item.runtime);
-  const allLocked = LOCKABLE_FIELDS.every((field) => lockedFields.has(field));
 
   function applyLocks(
     fields: readonly MetadataField[],
@@ -662,72 +662,20 @@ function TitleDetailPage() {
             >
               {t("common:actions.edit")}
             </Button>
-            <Menu shadow="md" position="bottom-start">
-              <Menu.Target>
-                <Button
-                  size="sm"
-                  variant={allLocked ? "light" : "default"}
-                  color="yellow"
-                  leftSection={<IconLock size={16} />}
-                  loading={lockMutation.isPending}
-                >
-                  {t("lock.manage")}
-                </Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item
-                  onClick={() =>
-                    applyLocks(
-                      allLocked ? [] : LOCKABLE_FIELDS,
-                      null,
-                      allLocked ? [] : LOCKABLE_FIELDS,
-                    )
-                  }
-                >
-                  {allLocked ? t("lock.clearAll") : t("lock.all")}
-                </Menu.Item>
-                <Menu.Divider />
-                {LOCKABLE_FIELDS.map((field) => (
-                  <Menu.Item
-                    key={field}
-                    onClick={() => toggleLock(field)}
-                    leftSection={
-                      lockedFields.has(field) ? <IconLock size={14} /> : <IconLockOpen size={14} />
-                    }
-                    rightSection={lockedFields.has(field) ? <IconCheck size={14} /> : undefined}
-                  >
-                    {t(FIELD_LABEL_KEY[field])}
-                  </Menu.Item>
-                ))}
-              </Menu.Dropdown>
-            </Menu>
-            <Button
-              size="sm"
-              variant="default"
-              leftSection={<IconGitMerge size={16} />}
-              onClick={() => setMergeOpen(true)}
-            >
-              {t("merge.title")}
-            </Button>
             {data.files.length === 0 && <MetaDownloadControl number={item.number} />}
-            {!item.discarded_at && (
-              <DiscardButton
-                metadataId={id}
-                disabled={data.files.length === 0}
-                size="sm"
-                variant="default"
-              />
-            )}
-            <Button
-              size="sm"
-              variant="light"
-              color="red"
-              leftSection={<IconTrash size={16} />}
-              loading={deleteMutation.isPending}
-              onClick={() => void handleDelete()}
-            >
-              {t("common:actions.delete")}
-            </Button>
+            {/* (fork) 字段锁定、对比来源、弃置、删除收进「更多」 */}
+            <FilmMoreMenu
+              busy={lockMutation.isPending || deleteMutation.isPending || discard.busy}
+              lockedFields={lockedFields}
+              onToggleLock={toggleLock}
+              onLockAll={(locked) =>
+                applyLocks(locked ? LOCKABLE_FIELDS : [], null, locked ? LOCKABLE_FIELDS : [])
+              }
+              onMerge={() => setMergeOpen(true)}
+              onDiscard={item.discarded_at ? null : discard.open}
+              canDiscard={data.files.length > 0}
+              onDelete={() => void handleDelete()}
+            />
           </>
         }
       />
@@ -791,6 +739,7 @@ function TitleDetailPage() {
                         kind={trailerKind(trailerUrl)}
                         seekable
                         autoPlay
+                        startMuted={trailerMuted} // (fork)
                         onFailed={() => setFailedTrailerUrl(trailerUrl)}
                       />
                     </Suspense>
@@ -1081,96 +1030,103 @@ function TitleDetailPage() {
 
       {data.internal_restore_pending && <RestoreInternalCard metadataId={id} />}
 
-      {item.discarded_at ? (
-        <DiscardedPanel item={item} />
-      ) : showPlayback ? (
-        <PlaybackPanel
-          metadataId={id}
-          seekRequest={seekRequest}
-          onSeekHandled={() => setSeekRequest(null)}
-          onCanSeekChange={setCanSeek}
-        />
-      ) : null}
+      {item.discarded_at && <DiscardedPanel item={item} />}
 
-      {/* 宽屏下并排, 窄屏落回上下叠放; 各自保持自然高度, 拉平会把空白挪进较短的一栏. */}
-      <SimpleGrid
-        cols={{ base: 1, lg: showComments ? 2 : 1 }}
-        spacing="md"
-        style={{ alignItems: "start" }}
-      >
-        <Card withBorder radius="md" p="md">
-          <Title order={5} mb="sm">
-            {t("detail.connections")}
-          </Title>
-          {data.files.length === 0 ? (
-            <Text size="sm" c="dimmed">
-              {t("detail.noFiles")}
-            </Text>
-          ) : (
-            <Stack gap={6}>
-              {data.files.map((f) => (
-                <Group key={f.id} justify="space-between" gap="xs" wrap="nowrap">
-                  <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
-                    <Text size="sm" truncate="end" ff="monospace">
-                      {f.path}
-                    </Text>
-                    <Group gap={4}>
-                      <Tooltip label={t("library:columns.size")}>
-                        <Badge
-                          size="xs"
-                          variant="light"
-                          color="gray"
-                          c="var(--mantine-color-text)"
-                          leftSection={<IconFileInfo size={10} aria-hidden />}
-                        >
-                          {formatFileSize(f.size)}
-                        </Badge>
-                      </Tooltip>
-                      <FilePhaseBadges phase={f} variant="light" />
+      {/* (fork) 下半部分成三个页签 */}
+      <FilmDetailTabs
+        metadataId={id}
+        playback={
+          showPlayback && !item.discarded_at ? (
+            <PlaybackPanel
+              metadataId={id}
+              seekRequest={seekRequest}
+              onSeekHandled={() => setSeekRequest(null)}
+              onCanSeekChange={setCanSeek}
+            />
+          ) : null
+        }
+        comments={
+          showComments ? (
+            <CommentSection
+              metadataId={id}
+              comments={data.comments ?? []}
+              canSeek={canSeek}
+              onSeek={requestSeek}
+            />
+          ) : null
+        }
+        fileCount={data.files.length}
+        files={
+          <>
+            <Card withBorder radius="md" p="md">
+              <Title order={5} mb="sm">
+                {t("detail.connections")}
+              </Title>
+              {data.files.length === 0 ? (
+                <Text size="sm" c="dimmed">
+                  {t("detail.noFiles")}
+                </Text>
+              ) : (
+                <Stack gap={6}>
+                  {data.files.map((f) => (
+                    <Group key={f.id} justify="space-between" gap="xs" wrap="nowrap">
+                      <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
+                        <Text size="sm" truncate="end" ff="monospace">
+                          {f.path}
+                        </Text>
+                        <Group gap={4}>
+                          <Tooltip label={t("library:columns.size")}>
+                            <Badge
+                              size="xs"
+                              variant="light"
+                              color="gray"
+                              c="var(--mantine-color-text)"
+                              leftSection={<IconFileInfo size={10} aria-hidden />}
+                            >
+                              {formatFileSize(f.size)}
+                            </Badge>
+                          </Tooltip>
+                          <FilePhaseBadges phase={f} variant="light" />
+                        </Group>
+                      </Stack>
+                      {/* (fork) 状态翻译与配色同媒体库详情 */}
+                      <Badge size="sm" variant="light" color={mediaFileStatusColor(f.status)}>
+                        {t(`library:filters.${f.status}`)}
+                      </Badge>
+                      {/* 逐文件的删除只在媒体库详情页做: 这里只把人送过去, 并按该文件的路径过滤列表. */}
+                      <HintedActionIcon
+                        label={t("detail.openInLibrary")}
+                        variant="subtle"
+                        size="sm"
+                        onClick={() =>
+                          void navigate({
+                            to: "/libraries/$libraryId",
+                            params: { libraryId: String(f.library_id) },
+                            search: { q: f.path, from: here },
+                          })
+                        }
+                      >
+                        <IconFolders size={16} />
+                      </HintedActionIcon>
                     </Group>
-                  </Stack>
-                  {/* (fork) 状态翻译与配色同媒体库详情 */}
-                  <Badge size="sm" variant="light" color={mediaFileStatusColor(f.status)}>
-                    {t(`library:filters.${f.status}`)}
-                  </Badge>
-                  {/* 逐文件的删除只在媒体库详情页做: 这里只把人送过去, 并按该文件的路径过滤列表. */}
-                  <HintedActionIcon
-                    label={t("detail.openInLibrary")}
-                    variant="subtle"
-                    size="sm"
-                    onClick={() =>
-                      void navigate({
-                        to: "/libraries/$libraryId",
-                        params: { libraryId: String(f.library_id) },
-                        search: { q: f.path, from: here },
-                      })
-                    }
-                  >
-                    <IconFolders size={16} />
-                  </HintedActionIcon>
-                </Group>
-              ))}
-            </Stack>
-          )}
-        </Card>
+                  ))}
+                </Stack>
+              )}
+            </Card>
+            <Cloud115MoviePanel metadataId={id} number={item.number} />
+          </>
+        }
+        records={
+          <>
+            <LineagePanel metadataId={id} />
+            <PinnedUrlsPanel metadataId={id} />
+            <OutputsPanel metadataId={id} />
+            <UnmaskEvidenceCard metadataId={id} />
+          </>
+        }
+      />
 
-        {showComments && (
-          <CommentSection
-            metadataId={id}
-            comments={data.comments ?? []}
-            canSeek={canSeek}
-            onSeek={requestSeek}
-          />
-        )}
-      </SimpleGrid>
-
-      {/* (fork) 115 原档 */}
-      <Cloud115MoviePanel metadataId={id} number={item.number} />
-      <LineagePanel metadataId={id} />
-      <PinnedUrlsPanel metadataId={id} />
-      <OutputsPanel metadataId={id} />
-      <UnmaskEvidenceCard metadataId={id} />
-
+      {discard.modal}
       {sitesPicker.modal}
 
       <Modal

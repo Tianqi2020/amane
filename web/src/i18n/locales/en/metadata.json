@@ -1222,5 +1222,13 @@
       "age_unverified": "Age not verified",
       "other": "Other"
     }
+  },
+  "detailTabs": {
+    "watch": "Playback & comments",
+    "watchPlayback": "Playback",
+    "watchComments": "Comments",
+    "files": "Files & 115",
+    "records": "Sources & records",
+    "more": "More"
   }
 }
