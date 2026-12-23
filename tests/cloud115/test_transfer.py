@@ -201,9 +201,18 @@ async def test_download_waiting_for_its_own_link_leaves_slots_to_others(bench: B
 
 async def test_download_refused_on_every_connection_stops(bench: Bench, tmp_path: Path) -> None:
     bench.fake.link_query, bench.fake.open_limit = "?c=5", 0
+    download = bench.download(tmp_path / "a.rar")
+    refused, seen = download._refused, []
+
+    async def count(*args: Any) -> None:
+        # 数下载端收到的拒绝. 服务端发出的不作数: 拒绝在路上断了连接时, 下载端按中断重试, 服务端会多数几次
+        seen.append(args)
+        await refused(*args)
+
+    download._refused = count  # type: ignore[method-assign]
     with pytest.raises(Throttled):
-        await bench.download(tmp_path / "a.rar").run()
-    assert bench.fake.refused <= 6 and bench.fake.requests.count("downurl") == 1
+        await download.run()
+    assert 1 <= len(seen) <= 5 and bench.fake.requests.count("downurl") == 1
 
 
 async def test_download_renews_link_expired_for_all_connections_once(bench: Bench, tmp_path: Path) -> None:
