@@ -694,7 +694,7 @@ class AppRuntime:
             from ..handlers.actor_retry import ActorRetryScheduler
 
             self.actor_retry = ActorRetryScheduler(
-                self.repo, lambda: self.config.hot, lambda: self.worker.is_paused, crawlers=self.factory
+                self.repo, lambda: self.config.hot, lambda: self.worker.is_paused, get_crawlers=lambda: self.factory
             )
         self.actor_retry.start()
 
