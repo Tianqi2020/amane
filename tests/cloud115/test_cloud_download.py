@@ -19,7 +19,7 @@ from .fake import FakeCloud115, Node
 from .transfer_server import USER_ID
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -36,6 +36,7 @@ async def _no_wait(_seconds: float) -> None:
 class Bench:
     drive: FakeCloud115
     cloud: FakeCloud
+    web: WebApi
     api: WebCloudDownload
 
     def check(self, **kwargs: Any) -> CloudDownloadCheck:
@@ -62,7 +63,7 @@ async def bench(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Bench]:
     )
     with serve_cloud(cloud) as base:
         web = WebApi(session, gap=(0.0, 0.0))
-        yield Bench(drive, cloud, WebCloudDownload(web, base=base))
+        yield Bench(drive, cloud, web, WebCloudDownload(web, base=base))
         await web.close()
 
 
@@ -78,7 +79,7 @@ async def test_add_reports_each_link(bench: Bench) -> None:
     ]
     assert links[0].message == "任务已存在"
     quota = await bench.api.quota()
-    assert (quota.total, quota.used, quota.left) == (2, 2, 0)
+    assert (quota.total, quota.left) == (2, 0)
 
 
 async def test_tasks_are_found_on_later_pages_and_canceled_without_deleting_files(bench: Bench) -> None:
@@ -139,8 +140,10 @@ async def test_check_passes_and_leaves_nothing_behind(bench: Bench) -> None:
         "再交一次同一条",
         "等它下完",
         "取消这个任务, 文件还在",
+        "用掉的配额",
         "清理",
     ]
+    assert report.steps[-2].detail == "2 个"
     assert [task["info_hash"] for task in bench.cloud.tasks] == ["a" * 40], "原有的任务不动"
     assert not any("任务aaaa" in step.detail for step in report.steps), "不输出别的任务的名称"
     assert FOLDER not in {bench.drive.path_of(node_id) for node_id in bench.drive.nodes}
@@ -159,9 +162,64 @@ async def test_check_stops_waiting_and_reports(bench: Bench) -> None:
 async def test_check_leaves_a_task_the_user_already_has(bench: Bench) -> None:
     await bench.api.add([SAMPLE], "9")
     report = await bench.check().run()
-    assert {step.name: step.detail for step in report.steps if not step.ok}.keys() == {"交一条磁力"}
-    assert "列表里本来就有这一条" in next(step.detail for step in report.steps if not step.ok)
+    assert {step.name: step.detail for step in report.steps if not step.ok}.keys() == {"任务列表"}
+    assert "列表里本来就有要试的这一条" in next(step.detail for step in report.steps if not step.ok)
     assert [task["info_hash"] for task in bench.cloud.tasks] == [SAMPLE_HASH]
+    assert bench.cloud.used == 1, "一个配额也不用"
+
+
+async def test_check_hands_a_link_over_again_when_the_reply_is_lost(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hand_over, lost = bench.api.raw_add, []
+
+    async def lose_first(urls: Sequence[str], folder_id: str) -> dict[str, Any]:
+        body = await hand_over(urls, folder_id)
+        if urls[0] in lost:
+            return body
+        lost.append(urls[0])
+        raise Unreachable("连不上 115: Timeout")
+
+    monkeypatch.setattr(bench.api, "raw_add", lose_first)
+    report = await bench.check().run()
+    assert report.ok, [step for step in report.steps if not step.ok]
+    assert len(lost) == 2 and bench.cloud.used == 2 and bench.cloud.tasks == []
+
+
+async def test_check_takes_its_task_back_when_115_goes_away(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw_page = bench.api.raw_page
+
+    async def gone_once_added(number: int) -> dict[str, Any]:
+        if bench.cloud.tasks:
+            raise Unreachable("连不上 115: Timeout")
+        return await raw_page(number)
+
+    monkeypatch.setattr(bench.api, "raw_page", gone_once_added)
+    report = await bench.check().run()
+    assert [(step.name, step.ok) for step in report.steps[-3:]] == [
+        ("没人做种的磁力", False),
+        ("取消留下的任务", True),
+        ("清理", True),
+    ]
+    assert bench.cloud.tasks == []
+
+
+@pytest.mark.parametrize(
+    "body", [{"state": True}, {"state": True, "quota": 5}, {"state": True, "total": "?", "quota": 5}]
+)
+async def test_unknown_quota_reply(bench: Bench, body: dict[str, Any]) -> None:
+    bench.cloud.fail["quota"] = (200, body)
+    with pytest.raises(Unreachable, match="配额认不出"):
+        await bench.api.quota()
+
+
+async def test_only_reading_is_sent_again(bench: Bench) -> None:
+    bench.web._retry_waits = (0.0, 0.0)
+    bench.cloud.fail = dict.fromkeys(("quota", "list", "add", "cancel"), (502, {}))
+    for call in (bench.api.quota(), bench.api.page(1), bench.api.add([A], "9"), bench.api.cancel(["a" * 40])):
+        with pytest.raises(Unreachable):
+            await call
+    assert bench.cloud.actions == [*["quota"] * 3, *["list"] * 3, "add", "cancel"]
 
 
 @pytest.mark.parametrize(

@@ -330,13 +330,17 @@ class WebApi:
         return await self._send(method, url, params, data)
 
     async def _get(self, url: str, *, params: Mapping[str, object] | None = None) -> dict[str, Any]:
+        return await self.again(lambda: self._call("GET", url, params=params))
+
+    async def again[T](self, read: Callable[[], Awaitable[T]]) -> T:
+        """只读请求连不上时按 ``retry_waits`` 重发."""
         for wait in self._retry_waits:
             try:
-                return await self._call("GET", url, params=params)
+                return await read()
             except Unreachable as exc:
                 logger.warning("cloud115 request failed, retrying", error=str(exc), wait_s=wait)
                 await self._sleep(wait)
-        return await self._call("GET", url, params=params)
+        return await read()
 
     async def _send(
         self, method: str, url: str, params: Mapping[str, object] | None, data: Mapping[str, object] | None

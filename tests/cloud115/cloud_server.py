@@ -1,4 +1,4 @@
-"""本机上的假 115 云下载服务: 交任务、任务列表、配额与取消. 应答的结构按 p115client 的说明写, 请求与应答的加密按真接口核对."""
+"""本机上的假 115 云下载服务: 交任务、任务列表、配额与取消. 配额与列表的字段、请求与应答的加密按真接口核对, 其余按 p115client 的说明写."""
 
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ def _handler(fake: FakeCloud) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             query = {key: values[0] for key, values in parse_qs(urlsplit(self.path).query).items()}
             if query["ac"] == "get_quota_info":
-                body = {"state": True, "quota": fake.quota, "surplus": fake.quota - fake.used, "used": fake.used}
+                body = {"state": True, "quota": fake.quota - fake.used, "total": fake.quota}
                 self._answer("quota", lambda: body)
             else:
                 assert query["ac"] == "task_lists"

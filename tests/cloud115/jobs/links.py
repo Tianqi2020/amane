@@ -55,7 +55,7 @@ class FakeLinks:
         return url
 
     async def quota(self) -> CloudQuota:
-        return CloudQuota(self.left, 0)
+        return CloudQuota(self.left, self.left)
 
     async def add(self, urls: Sequence[str], folder_id: str) -> list[AddedLink]:
         self.added.append(tuple(urls))

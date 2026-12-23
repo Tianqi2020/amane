@@ -87,11 +87,7 @@ class CloudTaskPage:
 @dataclass(frozen=True, slots=True)
 class CloudQuota:
     total: int
-    used: int
-
-    @property
-    def left(self) -> int:
-        return max(self.total - self.used, 0)
+    left: int
 
 
 class CloudDownloadApi(Protocol):
@@ -206,15 +202,14 @@ class WebCloudDownload:
         return (await self._web.raw(method, url, params=params, data=data, headers=headers)).json()
 
     async def raw_quota(self) -> dict[str, Any]:
-        return await self._json("GET", {"ac": "get_quota_info"})
+        return await self._web.again(lambda: self._json("GET", {"ac": "get_quota_info"}))
 
     async def quota(self) -> CloudQuota:
         body = await self.raw_quota()
-        total, left = _int(body.get("quota")), _int(body.get("surplus"))
-        used = _int(body.get("used"))
-        if total is None or (left is None and used is None):
+        total, left = _int(body.get("total")), _int(body.get("quota"))  # quota 是剩余, 不是总数
+        if total is None or left is None:
             raise Unreachable("115 返回的云下载配额认不出")
-        return CloudQuota(total, used if used is not None else total - (left or 0))
+        return CloudQuota(total, left)
 
     async def raw_add(self, urls: Sequence[str], folder_id: str) -> dict[str, Any]:
         """交链接的应答 (已解密), 整批被拒时抛 ``Rejected``."""
@@ -245,7 +240,8 @@ class WebCloudDownload:
         return parse_added(await self.raw_add(urls, folder_id), urls)
 
     async def raw_page(self, number: int) -> dict[str, Any]:
-        return await self._json("GET", {"ac": "task_lists", "page": number, "page_size": _PAGE_SIZE})
+        params = {"ac": "task_lists", "page": number, "page_size": _PAGE_SIZE}
+        return await self._web.again(lambda: self._json("GET", params))
 
     async def page(self, number: int) -> CloudTaskPage:
         body = await self.raw_page(number)
