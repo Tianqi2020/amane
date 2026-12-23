@@ -26,6 +26,15 @@ def test_a_person_keeps_one_name_and_goes_back_to_the_placeholder() -> None:
     assert dress("⟦T1⟧。", ROLES).undress("奈津子。") == "⟦T1⟧。"  # 整名只剩名
 
 
+def test_each_way_of_spacing_the_same_name_goes_back_to_itself() -> None:
+    roles = assign_roles(("咲坂 花恋", "咲坂花恋"), ("咲坂花恋",))
+    dressed = dress("⟦T1⟧。⟦T2⟧は⟦T2⟧。", roles)
+    assert dressed.text == "白石 奈津子。白石奈津子は白石奈津子。"
+    assert dressed.undress("白石 奈津子。白石奈津子是奈津子。") == "⟦T1⟧。⟦T2⟧是⟦T2⟧。"  # 只剩名: 归用得最多的写法
+    single = dress("⟦T1⟧。", assign_roles(("咲坂花恋",), ("咲坂花恋",)))
+    assert single.undress("白石 奈津子。") == "⟦T1⟧。"  # 模型自己加了空格
+
+
 @pytest.mark.parametrize(
     ("text", "roles", "expected"),
     [
@@ -59,7 +68,7 @@ def test_stand_ins_are_written_the_same_in_every_variant() -> None:
     ("terms", "known", "men", "expected"),
     [
         (("夢実かなえ", "かなえ"), ("夢実かなえ", "かなえ"), (), (Role(0, False), Role(0, True))),
-        (("かなえ", "夢実 かなえ"), ("夢実かなえ",), (), (Role(1, True), Role(1, False))),
+        (("かなえ", "夢実 かなえ"), ("夢実かなえ",), (), (Role(1, True), Role(1, False, spaced=True))),
         (("さり",), ("香坂紗梨", "こうさかさり"), (), (Role(0, True),)),
         (("ももか",), ("ももか",), (), (Role(0, True),)),  # 只有名的艺名
         (("監督太郎",), ("監督太郎",), ("監督太郎",), (Role(0, False, man=True),)),

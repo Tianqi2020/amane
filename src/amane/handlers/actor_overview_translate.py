@@ -28,6 +28,7 @@ from ..db.models import ActorOverviewTranslation, OverviewTranslationStatus, Tas
 from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
 from ..llm.protocol import OverviewTranslator
+from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import protect, unromanized_glossary
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana
@@ -299,14 +300,16 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         translated: str | None = None
         required, aliases, glossary = terms
         guarded = protect(source.text, required, aliases)
+        roles = assign_roles(guarded.terms, (*required, *aliases))
         with collect_failures() as recorder:
             for attempt in (1, 2):
                 # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
                 raw: str | None = None
                 try:
-                    raw = await translator.translate_overview(
-                        guarded.text, target, use_cache=not force and attempt == 1, glossary=glossary
-                    )
+                    with playing(roles):  # (fork) 人名换成替身再送模型, 见 ``llm/stand_in.py``
+                        raw = await translator.translate_overview(
+                            guarded.text, target, use_cache=not force and attempt == 1, glossary=glossary
+                        )
                 except Exception as exc:
                     logger.warning("actor overview translation raised", actor=actor_name, error=str(exc))
                     kind, status_code = classify_exception(exc)

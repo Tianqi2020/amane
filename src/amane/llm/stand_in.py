@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -79,6 +80,8 @@ class Role:
     person: int
     given_only: bool
     man: bool = False
+    spaced: bool = False
+    """原文的写法姓名之间有空格 (「水谷 あおい」)."""
 
 
 def assign_roles(terms: Sequence[str], known: Iterable[str], men: Iterable[str] = ()) -> tuple[Role, ...]:
@@ -95,7 +98,10 @@ def assign_roles(terms: Sequence[str], known: Iterable[str], men: Iterable[str] 
         if given[i]:
             owner = next((j for j, full in enumerate(names) if not given[j] and full.endswith(name)), None)
             person[i] = person[owner] if owner is not None else names.index(name)
-    return tuple(Role(person[i], given[i], names[i] in male) for i in range(len(names)))
+    return tuple(
+        Role(person[i], given[i], name in male, not given[i] and name != terms[i].strip())
+        for i, name in enumerate(names)
+    )
 
 
 def _is_full(name: str) -> bool:
@@ -120,13 +126,15 @@ class Dressed:
 def dress(text: str, roles: Sequence[Role]) -> Dressed:
     """``text`` 里的占位符换成替身. 同样的原文与名单永远得到同样的替身; 替身用完时其余的留着占位符."""
     text = _NICKNAME.sub(r"\1ちゃん", text)
-    used = sorted({int(m[1]) - 1 for m in _MARK.finditer(text)} & set(range(len(roles))))
+    used = Counter(i for m in _MARK.finditer(text) if (i := int(m[1]) - 1) in range(len(roles)))
     women, men, surnames = (_free(pool, text) for pool in (_WOMEN, _MEN, _SURNAMES))
     given_of: dict[int, str] = {}
     surname_of: dict[int, str] = {}
     shown: dict[int, str] = {}
     owners: dict[str, int] = {}
-    for i in sorted(used, key=lambda i: (roles[i].given_only, i)):
+    loose: list[tuple[str, int]] = []
+    # 同一个人有几种写法 (带不带空格) 时, 译文里认不准的归原文用得最多的那种
+    for i in sorted(used, key=lambda i: (-used[i], i)):
         role = roles[i]
         given = given_of.get(role.person) or next(men if role.man else women, None)
         if given is None:
@@ -140,9 +148,11 @@ def dress(text: str, roles: Sequence[Role]) -> Dressed:
         if surname is None:
             continue
         surname_of[role.person] = surname
-        shown[i] = surname + given
-        for form in (surname + given, given, surname):
-            owners.setdefault(form, i + 1)
+        shown[i] = f"{surname} {given}" if role.spaced else surname + given
+        owners.setdefault(shown[i], i + 1)
+        loose += [(form, i + 1) for form in (surname + given, f"{surname} {given}", given, surname)]
+    for form, owner in loose:
+        owners.setdefault(form, owner)
     return Dressed(_MARK.sub(lambda m: shown.get(int(m[1]) - 1, m[0]), text), owners)
 
 
