@@ -28,6 +28,7 @@ from ...aggregate.actor_identity import (
     apply_year_only_rule,
     assess_film_overlap,
     library_values,
+    source_group,
     stored_values,
     vote_fields,
 )
@@ -95,7 +96,9 @@ def vote_for_candidates(
             results[site] = ActorMetadata.model_validate({"name": "", field: site_value})
     if not results:
         return None
-    for site, (raw, reduced) in slipped_placeholders({s: m.birthday for s, m in results.items()}, lowered).items():
+    given = {site: str(value) for value, sites in candidates.items() for site in sites if site in results}
+    slipped = slipped_placeholders(given, lowered, source_group, confirmed_sites) if lowered else {}
+    for site, (raw, reduced) in slipped.items():
         results[site] = ActorMetadata(name="", birthday=reduced)
         demoted.setdefault(raw, reduced)
     full_order = [*order, *(site for site in results if site not in order)]

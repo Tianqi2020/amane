@@ -528,14 +528,14 @@ class FieldVote:
     alt_years: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """生日: 与胜者月日相同、只差年份的其它取值及给出它们的站点 (默认年份取档次高的来源; 另一个年份留在第二层, 标明来源)."""
     tiebreak: str = ""
-    """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序; (fork) ``backing``: 全部来源组里支持更多, 只有生日), 这时 ``conflict`` 为假、``winner`` 有值;
+    """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序; (fork) ``backing``: 作品核对通过的来源支持更多, 只有生日), 这时 ``conflict`` 为假、``winner`` 有值;
     调用方要记一条已结案的记录供改判."""
 
     @property
     def tie_reason(self) -> str:
         """(fork) 打平后怎样定的, 写进结案记录."""
         if self.tiebreak == "backing":
-            return f"同档的独立来源票数相同, 取全部来源里支持更多的 {self.winner_site} 的值"
+            return f"同档的独立来源票数相同, 取作品核对通过的来源支持更多的 {self.winner_site} 的值"
         return f"独立来源票数相同, 按资料来源顺序取 {self.winner_site} 的值"
 
 
@@ -578,7 +578,7 @@ def apply_year_only_rule(votes: dict[str, FieldVote]) -> None:
 def _settle_birthday_day(
     vote: FieldVote, order: Sequence[str], tiers: Mapping[str, str] | None, evidence: Mapping[str, Evidence]
 ) -> FieldVote:
-    """(fork) 计票选出的生日前后一天里, 写的来源组更多的那一天胜出 (``birthday_slip.better_day``). 库内值与官方档定下的不动."""
+    """(fork) 计票选出的生日, 后一天写的来源组更多时取后一天 (``birthday_slip.better_day``). 库内值与官方档定下的不动."""
     if vote.field != "birthday" or vote.conflict or vote.winner is None:
         return vote
     winner = str(vote.winner)
@@ -709,8 +709,8 @@ def vote_fields(
     得票多者胜; 平票时先看有作品佐证的组 (同样的分法) 的票数, 再看页面主名就是库里展示名的站 (``preferred``) 一边的票数;
     仍平票即冲突, 不按站点顺序挑; 例外是 ``tiebreak_fields`` 里的字段: 生日 (Q207), 以及身体数据 (同票各取值相差不超过 ``TIEBREAK_MAX_GAP`` 与 2 倍容差里小的那个):
     平票时取最先出现在 ``order`` 里的站所在的取值
-    (``FieldVote.tiebreak == "priority"``), 不算冲突; (fork) 生日这样取出的一方在全部档次里支持的来源组更少时取另一方 (``"backing"``),
-    前后只差一天的几种写法再按来源组数定是哪一天 (``birthday_slip``).
+    (``FieldVote.tiebreak == "priority"``), 不算冲突; (fork) 生日打平的各方都只有弱页面时, 先取作品核对通过的来源组支持更多的一方 (``"backing"``),
+    选出的日期再按 ``birthday_slip`` 看是不是早了一天.
 
     ``library`` (字段 -> 库内已有的值, 见 ``library_values``) 作为 ``LIBRARY_SITE`` 这一独立组参与, 排在所有站之后.
     库内值所在的取值胜出时 ``winner_site`` 为 ``LIBRARY_SITE`` (调用方不要覆盖, 保留库内值). 库内值卷进平票时不让来源按顺序覆盖它:
@@ -832,14 +832,16 @@ def vote_fields(
             if not pool:
                 votes[name] = FieldVote(name, None, True, candidates)
                 continue
-            pick = min(pool, key=lambda i: min(rank[s] for s in sites_of[i]))
             settled = "priority"
-            backed = {str(reps[pick])}
-            if name == "birthday":
-                backed = widest_backed([str(reps[i]) for i in pool], candidates, source_group)
-            if str(reps[pick]) not in backed:  # (fork) 全部来源组里另一方支持更多
-                pick = min((i for i in pool if str(reps[i]) in backed), key=lambda i: min(rank[s] for s in sites_of[i]))
-                settled, counted = "backing", by_group
+            if name == "birthday" and not any(confirmed[i] for i in pool):  # (fork) 打平的各方都只有弱页面
+                checked = {
+                    v: [s for s in sites if evidence.get(s) is Evidence.CONFIRMED] for v, sites in candidates.items()
+                }
+                backed = widest_backed([str(reps[i]) for i in pool], checked, source_group)
+                if len(backed) < len(pool):
+                    pool = [i for i in pool if str(reps[i]) in backed]
+                    settled, counted = "backing", by_group
+            pick = min(pool, key=lambda i: min(rank[s] for s in sites_of[i]))
             first = min(sites_of[pick], key=lambda s: rank[s])
             votes[name] = FieldVote(
                 name, reps[pick], False, candidates, first, tied=tuple(str(reps[i]) for i in top), tiebreak=settled
@@ -1816,7 +1818,12 @@ def _demote_birthdays(
             voting[site] = meta.model_copy(update={"birthday": reduced})
             res.birthday_demoted[site] = (value, reduced)
             demoted_values[value] = reduced
-    slipped = slipped_placeholders({site: meta.birthday for site, meta in usable.items()}, res.birthday_demoted)
+    slipped = slipped_placeholders(
+        {site: meta.birthday for site, meta in usable.items()},
+        res.birthday_demoted,
+        source_group,
+        {site for site, found in res.assessments.items() if found.evidence is Evidence.CONFIRMED},
+    )
     for site, (value, reduced) in slipped.items():  # (fork)
         voting[site] = usable[site].model_copy(update={"birthday": reduced})
         res.birthday_demoted[site] = (value, reduced)
