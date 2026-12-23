@@ -610,10 +610,6 @@ class ExitRouter:
         if self._active.get(id(lease.plan)) == lease.spec.key:
             del self._active[id(lease.plan)]
 
-    def pause_site(self, host: str, retry_after: float | None) -> bool:
-        """host 被限速 (429) 时是否改为整站暂停; 这里不暂停, 由调用方换出口."""
-        return False
-
     # -- 限速与并发 --
 
     def limiter(self, lease: ExitLease) -> AsyncLimiter | SpacedLimiter:

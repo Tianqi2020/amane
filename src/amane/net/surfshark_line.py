@@ -3,7 +3,8 @@
 - 会话级对象 (挂在 ``ExitHealth`` 上), 热重载时保留; 设置有变才断开重连;
 - ``exits`` 由路由在每次请求时调用: 没有连接就在后台开始连接并先返回空, 请求照走原线路, 不等待;
 - ``idle_s`` 内没有请求就断开; 连接失败、mihomo 退出或节点全部断线时, ``RETRY_S`` 后有请求才再连;
-- 只连接 ``count`` 个. 断线或被拦的节点不当场换新的, 下次连接时才另选;
+- 只连接 ``count`` 个. 有节点断线或被正在访问的网站拦下时, 隔 ``SWAP_S`` 重连一次, 留下能用的, 其余换成没试过的;
+  一个网站一天内拦下 ``MAX_BARRED`` 个节点后不再为它换;
 - 哪个节点在哪个网站被拦也记在这里, 断开重连后仍然有效, 只在内存里.
 """
 
@@ -33,6 +34,10 @@ TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 STAGGER_S = 1.0
 RETRY_S = 600.0
 CHECK_S = 5.0
+SWAP_S = 300.0
+"""连接后至少过多久才换节点: 每个节点先试几次, 要换的攒在一起换. 重连的几秒内请求走原线路."""
+MAX_BARRED = 12
+"""一个网站一天内拦下这么多节点, 说明它在普遍拦 VPN, 再换也没有用."""
 LOST_AFTER = 3
 """连续多少次请求没有拿到回应就停用该节点."""
 DEAD_S = 6 * 3600.0
@@ -124,7 +129,7 @@ class NodeLine:
         self._task: asyncio.Task[None] | None = None
         self._nodes: dict[str, _Node] = {}
         self._addresses: dict[str, str] = {}
-        self._wanted_at = float("-inf")
+        self._wanted: dict[str, float] = {}  # 网站 → 最近一次请求的时刻
         self._retry_at = float("-inf")
         self._problem: str | None = None
         self._last_used: tuple[str, ...] = ()
@@ -160,40 +165,51 @@ class NodeLine:
         if settings is None:
             return ()
         now = self._clock()
-        self._wanted_at = now
+        self._wanted[site] = now
         if self._task is None or self._task.done():
             if now >= self._retry_at:
                 self._task = asyncio.create_task(self._run(settings), name="surfshark-nodes")
             return ()
+        return self._usable(site)
+
+    def _usable(self, site: str) -> tuple[ExitSpec, ...]:
         return tuple(n.spec for n in self._nodes.values() if n.failures < LOST_AFTER and not self._is_barred(site, n))
 
     async def _run(self, settings: LineSettings) -> None:
         try:
             program = await self._program()
-            chosen = await self._choose(settings)
-            async with self._open(
-                program,
-                self._home,
-                {
-                    n.code: WireGuardNode(settings.address, settings.private_key, n.public_key, n.host, WIREGUARD_PORT)
-                    for n in chosen
-                },
-                TRACE_URL,
-                stagger=STAGGER_S,
-                probe=self._probe,
-            ) as exits:
-                self._adopt(chosen, exits)
-                self._report(None)
-                logger.info("surfshark nodes connected", nodes=list(self._nodes))
-                await self._hold(settings, exits)
+            while await self._connect(settings, program):
+                self._disconnected()
             logger.info("surfshark nodes idle, disconnected")
         except (LineError, ServerListError) as exc:
             self._give_up(str(exc))
         except Exception as exc:  # 只记类型: 异常的内容可能带有配置
             self._give_up(f"意外错误: {type(exc).__name__}")
         finally:
-            self._nodes = {}
-            self._addresses = {}
+            self._disconnected()
+
+    async def _connect(self, settings: LineSettings, program: Path) -> bool:
+        """连接一批节点并保持. 要换节点而断开时返回真, 没有请求而断开时返回假."""
+        chosen = await self._choose(settings)
+        async with self._open(
+            program,
+            self._home,
+            {
+                n.code: WireGuardNode(settings.address, settings.private_key, n.public_key, n.host, WIREGUARD_PORT)
+                for n in chosen
+            },
+            TRACE_URL,
+            stagger=STAGGER_S,
+            probe=self._probe,
+        ) as exits:
+            self._adopt(chosen, exits)
+            self._report(None)
+            logger.info("surfshark nodes connected", nodes=list(self._nodes))
+            return await self._hold(settings, exits)
+
+    def _disconnected(self) -> None:
+        self._nodes = {}
+        self._addresses = {}
 
     def _give_up(self, problem: str) -> None:
         self._retry_at = self._clock() + RETRY_S
@@ -248,14 +264,38 @@ class NodeLine:
         self._nodes = ready
         self._last_used = tuple(ready)
 
-    async def _hold(self, settings: LineSettings, exits: MihomoExits) -> None:
-        """保持连接到没有请求为止."""
-        while self._clock() - self._wanted_at < settings.idle_s:
+    async def _hold(self, settings: LineSettings, exits: MihomoExits) -> bool:
+        """保持连接到没有请求 (返回假) 或该换节点 (返回真) 为止."""
+        swap_at = self._clock() + SWAP_S
+        while sites := self._active_sites(settings):
             if not exits.alive:
                 raise LineError("mihomo 意外退出")
             if all(node.failures >= LOST_AFTER for node in self._nodes.values()):
                 raise LineError("节点全部断线")
+            if self._clock() >= swap_at:
+                swap_at = self._clock() + SWAP_S
+                if any(self._is_short(site, settings) for site in sites) and await self._has_untried(settings):
+                    logger.info("surfshark nodes swapping", nodes=list(self._nodes))
+                    return True
             await asyncio.sleep(CHECK_S)
+        return False
+
+    def _active_sites(self, settings: LineSettings) -> list[str]:
+        now = self._clock()
+        return [site for site, at in self._wanted.items() if now - at < settings.idle_s]
+
+    def _is_short(self, site: str, settings: LineSettings) -> bool:
+        """``site`` 可用的节点不足, 并且值得再换."""
+        now = self._clock()
+        barred = sum(until > now for (barred_site, _), until in self._barred.items() if barred_site == site)
+        return barred < MAX_BARRED and len(self._usable(site)) < settings.count
+
+    async def _has_untried(self, settings: LineSettings) -> bool:
+        try:
+            chosen = await self._choose(settings)
+        except LineError, ServerListError:  # 没有别的节点可换: 继续用现有的
+            return False
+        return any(node.code not in self._nodes for node in chosen)
 
     # -- 各节点的表现 --
 

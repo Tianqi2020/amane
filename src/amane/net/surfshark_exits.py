@@ -3,8 +3,8 @@
 在 ``ExitRouter`` 之上只改这些网站 (``network.surfshark.sites``) 的行为:
 
 - 请求在原线路和节点之间分配, 每个 IP 各按站点设置限速, 合计另受 ``total_multiple`` 限制;
-- 任何线路收到 429、已试用通过的节点收到 403、原线路连续收到 403: 整站暂停, 不换线路;
-- 节点收到 429 或 403、遇到人机验证: 该节点一天内不再用于这个网站; 没有整站暂停时, 当次请求回到原线路;
+- 原线路收到 429 或连续收到 403、已试用通过的节点收到 429 或 403: 整站暂停, 不换线路;
+- 节点收到 429 或 403、遇到人机验证: 该节点一天内不再用于这个网站, 由 ``NodeLine`` 换一个; 没有整站暂停时, 当次请求回到原线路;
 - 一个请求离开节点之后只走原线路, 不再换到别的节点.
 """
 
@@ -71,6 +71,7 @@ class NodeLease(ExitLease):
         super().__init__(router, plan, spec, host, pinned=pinned)
         self._node_host = node_host
         self._line = line
+        self._pause = router.pause_site
 
     @property
     def rotates_fingerprint(self) -> bool:
@@ -96,7 +97,7 @@ class NodeLease(ExitLease):
         if len(self.plan.exits) == 1 or self.plan.sticky:  # 其余情况 ``ExitLease.failed`` 已经记过
             health.reject(self.spec, self.host, ())
         if health.rejects(self.spec, self.host) >= REJECT_THRESHOLD:
-            self.router.pause_site(self.host, None)
+            self._pause(self.host, None)
 
     def failed(
         self,
@@ -108,12 +109,13 @@ class NodeLease(ExitLease):
         challenged: bool = False,
         fingerprint_trial: bool = False,
     ) -> bool:
-        if status == 429:  # 节点的 IP 有很多人共用, 次数可能已被别人用完: 暂停结束后也不再用它, 否则会反复整站暂停
-            self.bar("http_429")
-            if not self.pinned and not owns_429:
-                self.router.pause_site(self.host, retry_after)
-                return True
         node = self.spec.node
+        if status == 429:
+            if node is not None and not self.bar("http_429"):
+                return not self.pinned  # 试用期内: 节点的 IP 有很多人共用, 次数多半是别人用完的, 只停用它
+            if self.pinned or not owns_429:
+                self._pause(self.host, retry_after)
+                return not self.pinned
         if node is None:
             switched = super().failed(
                 status=status,
@@ -136,7 +138,7 @@ class NodeLease(ExitLease):
             return True
         if status in _BLOCKED_STATUSES:
             if self.bar(f"http_{status}"):
-                self.router.pause_site(self.host, None)
+                self._pause(self.host, None)
             return True
         return False
 
@@ -192,14 +194,11 @@ class NodeExitRouter(ExitRouter):
         note_node_use(lease if spec.node is not None else None)
         return lease
 
-    def pause_site(self, host: str, retry_after: float | None) -> bool:
-        found = self.node_hosts.get(host)
-        if found is None:
-            return False
+    def pause_site(self, host: str, retry_after: float | None) -> None:
+        found = self.node_hosts[host]
         for name in found.hosts:
             seconds = self.health.pause_host(name, retry_after)
         logger.warning("site paused", site=found.site, hosts=list(found.hosts), pause_s=round(seconds))
-        return True
 
 
 def line_settings(hot: HotSettings) -> tuple[LineSettings | None, str | None]:

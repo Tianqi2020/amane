@@ -185,7 +185,8 @@ class TestRouting:
     async def test_a_single_reload_keeps_connection_and_pause(self, rig: Rig) -> None:
         await rig.client(ByProxy())
         router = rig.router(rig.hot())
-        assert router is not None and router.pause_site(HOST, 900)
+        assert isinstance(router, NodeExitRouter)
+        router.pause_site(HOST, 900)
         again = rig.router(rig.hot())
         assert again is not None and rig.mihomo.running == 1
         with pytest.raises(ExitsUnavailable):
@@ -198,6 +199,7 @@ class TestBlocked:
         "reply",
         [
             pytest.param(_StubResponse(status=403), id="403"),
+            pytest.param(_StubResponse(status=429, headers={"Retry-After": "900"}), id="429"),
             pytest.param(_StubResponse(status=403, headers=CHALLENGE), id="人机验证"),
         ],
     )
@@ -319,20 +321,27 @@ async def test_archive_429_pauses_both_archive_hosts_without_switching(
 
 
 @pytest.mark.asyncio
-async def test_archive_429_on_a_node_also_drops_the_node(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("passed", [False, True], ids=["试用期内", "试用通过后"])
+async def test_archive_429_on_a_node_drops_the_node(rig: Rig, monkeypatch: pytest.MonkeyPatch, passed: bool) -> None:
     monkeypatch.setattr(archive, "ARCHIVE_MIN_INTERVAL", 0.0)
     session = ByProxy({AA: [_StubResponse(status=429)]})
     client = await rig.client(session, rig.hot(surfshark={"sites": ["archive"]}), site="archive")
-    router = client.exit_router
-    assert router is not None
-    with pytest.raises(RequestError) as err:
-        for _ in range(len(CODES)):
-            await find_snapshots_cdx(HttpClient(web=client), "https://www.example.com/a")
-    assert err.value.http_status == 429 and session.proxies[-1] == AA
-    assert _barred(rig) == {"aa-one": ["archive"]} and "web.archive.org" in rig.health.paused_hosts()
-    rig.clock.now += PAUSE_LADDER[0] + 1
-    plan = router.plan_for("web.archive.org")
-    assert plan is not None and AA not in [e.proxy for e in plan.exits]
+    for _ in range(TRIAL_PASSES if passed else 0):
+        rig.line.answered("archive", "aa-one")
+    archived = HttpClient(web=client)
+    failed = 0
+    while AA not in session.proxies:
+        try:
+            await find_snapshots_cdx(archived, "https://www.example.com/a")
+        except RequestError as exc:
+            assert exc.http_status == 429
+            failed += 1
+    assert _barred(rig) == {"aa-one": ["archive"]}
+    if passed:  # 是我们自己访问得太多: 不换线路, 整站暂停
+        assert failed == 1 and session.proxies[-1] == AA and "web.archive.org" in rig.health.paused_hosts()
+    else:  # 改走原线路, 不换别的节点
+        assert failed == 0 and session.proxies[-2] == AA and session.proxies[-1] in {None, GLOBAL}
+        assert rig.health.paused_hosts() == {}
 
 
 @pytest.mark.parametrize(

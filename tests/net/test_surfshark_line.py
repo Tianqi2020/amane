@@ -13,7 +13,16 @@ import pytest_asyncio
 from amane.net import surfshark_line
 from amane.net.mihomo_line import LineError
 from amane.net.surfshark import NodeCatalog, ServerListError
-from amane.net.surfshark_line import BARRED_S, LOST_AFTER, RETRY_S, TRIAL_PASSES, LineSettings, NodeLine
+from amane.net.surfshark_line import (
+    BARRED_S,
+    LOST_AFTER,
+    MAX_BARRED,
+    RETRY_S,
+    SWAP_S,
+    TRIAL_PASSES,
+    LineSettings,
+    NodeLine,
+)
 from tests.net.surfshark_fakes import CODES, PRIVATE_KEY, Clock, FakeMihomo, server_list
 
 pytestmark = pytest.mark.asyncio
@@ -176,7 +185,7 @@ async def test_program_that_quits_is_reported(make: Make, settings: LineSettings
     assert line.status().problem == "mihomo 意外退出" and line.exits(SITE) == ()
 
 
-async def test_silent_node_is_dropped_and_replaced_only_after_reconnecting(
+async def test_silent_node_is_dropped_until_the_line_reconnects(
     make: Make, settings: LineSettings, clock: Clock
 ) -> None:
     line = make(FakeMihomo())
@@ -210,7 +219,7 @@ async def test_barred_node_is_only_barred_on_that_site(make: Make, settings: Lin
     for _ in range(TRIAL_PASSES):
         line.answered(SITE, "bb-two")
     assert line.bar(SITE, "bb-two", "http_403") is True
-    assert _codes(line) == []  # 不当场换别的节点
+    assert _codes(line) == []
     assert _codes(line, "archive") == ["aa-one", "bb-two"]
     assert line.status().nodes[0].barred_sites == [SITE]
     line.configure(replace(settings, idle_s=2 * BARRED_S))  # 断开重连后仍然有效
@@ -221,6 +230,76 @@ async def test_barred_node_is_only_barred_on_that_site(make: Make, settings: Lin
     line.configure(replace(settings, prefer=("aa-one",)))
     await _until(line, "idle")
     assert await _settled(line) == ["aa-one", "cc-tri"]  # 过了一天可以再用
+
+
+async def _wait(line: NodeLine, mihomo: FakeMihomo, opened: int) -> None:
+    """等到第 ``opened`` 次连接完成."""
+    async with asyncio.timeout(5):
+        while len(mihomo.opened) < opened or line.status().state != "running":
+            await asyncio.sleep(0.001)
+
+
+async def test_unusable_nodes_are_swapped_and_working_ones_stay(
+    make: Make, settings: LineSettings, clock: Clock
+) -> None:
+    settings = replace(settings, count=3, idle_s=10 * SWAP_S)
+    mihomo = FakeMihomo(dead=["bb-two"])
+    line = make(mihomo)
+    line.configure(settings)
+    assert await _settled(line) == ["aa-one", "cc-tri"]
+    line.bar(SITE, "aa-one", "http_429")
+    clock.now += SWAP_S - 1
+    await asyncio.sleep(0.01)
+    assert len(mihomo.opened) == 1 and _codes(line) == ["cc-tri"]  # 攒一会再换
+    clock.now += 2
+    await _wait(line, mihomo, 2)
+    assert _codes(line) == ["cc-tri", "dd-for", "ee-fiv"] and mihomo.running == 1
+    clock.now += SWAP_S + 1
+    await asyncio.sleep(0.01)
+    assert len(mihomo.opened) == 2  # 够用了, 不再重连
+
+
+@pytest.mark.parametrize("reason", ["只在别的网站被拦", "没有别的节点", "网站在普遍拦节点"])
+async def test_nodes_are_not_swapped_in_vain(
+    make: Make, settings: LineSettings, clock: Clock, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    settings = replace(settings, idle_s=10 * SWAP_S)
+    mihomo = FakeMihomo()
+    line = make(mihomo)
+    if reason == "没有别的节点":
+        settings = replace(settings, skip=frozenset(CODES[2:]))
+    if reason == "网站在普遍拦节点":
+        monkeypatch.setattr(surfshark_line, "MAX_BARRED", 1)
+    line.configure(settings)
+    await _settled(line)
+    line.bar("archive" if reason == "只在别的网站被拦" else SITE, "aa-one", "challenge")
+    clock.now += SWAP_S + 1
+    await asyncio.sleep(0.02)
+    assert len(mihomo.opened) == 1 and line.status().state == "running"
+
+
+async def test_a_site_that_blocks_every_node_stops_the_swapping(
+    make: Make, settings: LineSettings, clock: Clock
+) -> None:
+    codes = [f"n{i:02}-city" for i in range(3 * MAX_BARRED)]
+
+    async def download() -> bytes:
+        return server_list(codes)
+
+    mihomo = FakeMihomo()
+    line = make(mihomo, download=download)
+    line.configure(replace(settings, count=4, idle_s=10 * SWAP_S))
+    await _settled(line)
+    for _ in range(3 * MAX_BARRED):
+        opened = len(mihomo.opened)
+        for code in _codes(line):
+            line.bar(SITE, code, "challenge")
+        clock.now += SWAP_S + 1
+        await asyncio.sleep(0.01)
+        if len(mihomo.opened) == opened:
+            break
+        await _wait(line, mihomo, opened + 1)
+    assert len({code for batch in mihomo.opened for code in batch}) == MAX_BARRED
 
 
 async def test_without_a_list_the_line_reports_why(make: Make, settings: LineSettings) -> None:
