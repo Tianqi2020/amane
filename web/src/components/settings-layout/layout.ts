@@ -60,6 +60,12 @@ export interface LayoutPage {
   blocks: readonly LayoutBlock[];
   /** (fork) 不在设置侧栏与分页里显示 (字段仍登记, 由别处的面板取用, 如「下载」页的 JavLibrary 同步). */
   hidden?: boolean;
+  /** (fork) 这一页的块不算该 section 的首块: 旧链接 `?section=<section>`、section 卡片与说明仍归原来那页. */
+  secondary?: boolean;
+  /** (fork) 很长的页: 各块排成分段, 一次看一段; 没显示的段仍挂载, 没保存的内容不丢. */
+  sectioned?: boolean;
+  /** (fork) 没有登记字段、内容由 settings-layout-view.tsx 的 PAGE_SHELLS 给的页. */
+  panel?: boolean;
 }
 
 export interface LayoutGroup {
@@ -68,6 +74,121 @@ export interface LayoutGroup {
 }
 
 export const SETTINGS_LAYOUT = [
+  {
+    id: "account",
+    pages: [
+      // 账号、密码与密钥都在这一页; 密钥绑定的地址与代理 (后端 x-secret-bound-to) 必须和它放在同一块, 否则改地址时会被拒. 各站自己的凭据仍是 scraping.site_config 的一部分, 这一页用 site-credentials-form.tsx 取其中几项来改.
+      {
+        id: "accounts",
+        secondary: true,
+        blocks: [
+          {
+            section: "forum",
+            title: "forumAccount",
+            fields: ["base_url", "login_username", "login_password", "proxy"],
+          },
+          {
+            section: "cloud115",
+            title: "cloud115Account",
+            fields: ["login_username", "login_password", "login_app", "proxy"],
+          },
+          {
+            section: "actor_scraping",
+            title: "dmmAccount",
+            fields: ["dmm_affiliate_api_id", "dmm_affiliate_id"],
+          },
+          {
+            section: "llm",
+            title: "llmAccount",
+            fields: ["api_type", "base_url", "api_key", "model", "english_model"],
+          },
+          {
+            section: "agent",
+            title: "agentAccount",
+            fields: ["api_type", "base_url", "api_key", "model"],
+          },
+          {
+            section: "nfo_import",
+            title: "rulingAccount",
+            fields: ["provider", "api_type", "base_url", "api_key", "model"],
+          },
+          {
+            section: "media_server",
+            title: "mediaAccount",
+            fields: ["url", "api_key", "verify_tls"],
+          },
+          {
+            section: "r18",
+            title: "r18Account",
+            fields: ["dsn", "db_name", "read_user", "read_password"],
+          },
+          {
+            section: "discard",
+            title: "discardPasswords",
+            fields: ["password", "video_password", "data_password", "internal_password"],
+          },
+        ],
+      },
+      {
+        id: "sites",
+        blocks: [
+          {
+            section: "scraping",
+            title: "sites",
+            fields: [
+              "site_config",
+              "minnano_film_page_reuse_days",
+              "budget_retry_max_attempts",
+              "anon_wall_threshold",
+              "anon_wall_cooldown_minutes",
+            ],
+            advanced: [
+              "minnano_film_page_reuse_days",
+              "budget_retry_max_attempts",
+              "anon_wall_threshold",
+              "anon_wall_cooldown_minutes",
+            ],
+          },
+          { section: "r18", fields: ["read_timeout", "download_url"], advanced: ["read_timeout"] },
+        ],
+      },
+      {
+        id: "network",
+        blocks: [
+          {
+            section: "network",
+            fields: [
+              "proxy",
+              "timeout",
+              "max_retries",
+              "tls_insecure_hosts",
+              "host_gate_actor_first",
+              "challenge_rotations",
+              "rate_header_adapt",
+              "rate_header_slow_fraction",
+              "rate_header_max_wait_seconds",
+            ],
+            advanced: [
+              "max_retries",
+              "tls_insecure_hosts",
+              "host_gate_actor_first",
+              "challenge_rotations",
+              "rate_header_adapt",
+              "rate_header_slow_fraction",
+              "rate_header_max_wait_seconds",
+            ],
+          },
+          { section: "network", title: "proxyExits", fields: ["proxy_exits", "default_exits"] },
+          { section: "network", title: "surfshark", fields: ["surfshark"] },
+          {
+            section: "network",
+            title: "hostRateLimits",
+            fields: ["rate_limits", "default_rate_limit"],
+          },
+        ],
+      },
+    ],
+  },
   {
     id: "scrape",
     pages: [
@@ -104,76 +225,8 @@ export const SETTINGS_LAYOUT = [
         ],
       },
       {
-        id: "sites",
-        blocks: [
-          {
-            section: "scraping",
-            title: "sites",
-            fields: [
-              "site_config",
-              "minnano_film_page_reuse_days",
-              "budget_retry_max_attempts",
-              "anon_wall_threshold",
-              "anon_wall_cooldown_minutes",
-            ],
-            advanced: [
-              "minnano_film_page_reuse_days",
-              "budget_retry_max_attempts",
-              "anon_wall_threshold",
-              "anon_wall_cooldown_minutes",
-            ], // (fork) minnano 已抓过的演员页不再重抓; 预算 / 过盾补抓的次数上限
-          },
-          {
-            section: "network",
-            title: "hostRateLimits",
-            fields: ["rate_limits", "default_rate_limit"],
-            advanced: ["rate_limits", "default_rate_limit"],
-          },
-
-          // (fork) 原「网络与浏览器」页
-          {
-            section: "network",
-            fields: [
-              "proxy",
-              "timeout",
-              "max_retries",
-              "tls_insecure_hosts",
-              "host_gate_actor_first",
-              "challenge_rotations",
-              "rate_header_adapt",
-              "rate_header_slow_fraction",
-              "rate_header_max_wait_seconds",
-            ],
-            advanced: [
-              "max_retries",
-              "tls_insecure_hosts",
-              "host_gate_actor_first",
-              "challenge_rotations",
-              "rate_header_adapt",
-              "rate_header_slow_fraction",
-              "rate_header_max_wait_seconds",
-            ],
-          },
-          { section: "network", title: "proxyExits", fields: ["proxy_exits", "default_exits"] }, // (fork) 代理池
-          { section: "network", title: "surfshark", fields: ["surfshark"] }, // (fork) Surfshark 密钥与节点
-
-          // (fork) 原「r18.dev 数据库」页
-          {
-            section: "r18",
-            fields: [
-              "dsn",
-              "db_name",
-              "read_user",
-              "read_password",
-              "read_timeout",
-              "download_url",
-            ],
-            advanced: ["db_name", "read_user", "read_password", "read_timeout"],
-          },
-        ],
-      },
-      {
         id: "images",
+        sectioned: true,
         blocks: [
           {
             section: "scraping",
@@ -181,7 +234,7 @@ export const SETTINGS_LAYOUT = [
             fields: [
               "download_resources",
               "crop_poster",
-              "poster_min_height", // (fork) 第六批: 海报挑选
+              "poster_min_height",
               "poster_prefer_hires",
               "placeholder_auto",
               "verify_cover",
@@ -208,11 +261,7 @@ export const SETTINGS_LAYOUT = [
               "trailer_offload_video_threshold",
             ],
           },
-          // (fork) 原在「整理前检查」页: 同属图片怎么处理
           { section: "scraping", title: "existingImages", fields: ["keep_existing_images"] },
-          { section: "series_catalog" }, // (fork) 系列补全刷新时下作品图片的节奏
-
-          // (fork) 原「水印与超分」页
           { section: "watermark" },
           {
             section: "sr",
@@ -229,23 +278,73 @@ export const SETTINGS_LAYOUT = [
       },
       {
         id: "actor_scraping",
+        sectioned: true,
         blocks: [
-          { section: "actor_scraping", advanced: ["gfriends_repo"] },
-          // (fork) 原「变性/伪娘类演员标记」页
+          {
+            section: "actor_scraping",
+            title: "actorProfile",
+            fields: [
+              "profile_sites",
+              "image_sites",
+              "javdb_mode",
+              "fill_only_mode",
+              "cache_max_age_days",
+              "download_images",
+              "auto_scrape",
+              "auto_push",
+              "withdraw_untrusted",
+              "defer_slow_sites",
+              "defer_max_wait_seconds",
+              "gfriends_repo",
+            ],
+            advanced: ["gfriends_repo"],
+          },
+          {
+            section: "actor_scraping",
+            title: "actorBirthday",
+            fields: [
+              "birthday_source_tiers",
+              "birthday_placeholder_cross_check",
+              "birthday_placeholder_cross_min_pairs",
+              "birthday_placeholder_cross_min_conflict_ratio",
+              "birthday_placeholder_detect",
+              "birthday_placeholder_md_factor",
+              "birthday_placeholder_day_factor",
+              "birthday_placeholder_min_sample",
+              "birthday_placeholder_min_count",
+              "birthday_placeholder_refresh_days",
+              "birthday_placeholder_manual",
+            ],
+          },
+          {
+            section: "actor_scraping",
+            title: "actorIdentity",
+            fields: [
+              "identity_min_foreign_films",
+              "identity_foreign_conflict_ratio",
+              "identity_female_only_sites",
+              "identity_ts_genres",
+              "identity_virtual_genres",
+              "identity_virtual_makers",
+              "identity_virtual_title_keywords",
+              "identity_virtual_keyword_min_films",
+              "identity_anonymous_patterns",
+              "identity_official_extra_min_groups",
+              "height_review_gap_cm",
+            ],
+          },
           { section: "performer_flag" },
-          // (fork) FC2 社区记载的界面选项
           { section: "community_cast" },
         ],
       },
       {
         id: "names",
+        sectioned: true,
         blocks: [
           { section: "unmask", advanced: ["tag_exclude_sources"] },
-          // (fork) 原「片商 / 厂牌名」页
           { section: "facet_names", advanced: ["studio_order", "publisher_order", "exclude"] },
-          // (fork) 原「重名查重」页
           { section: "facet_dedup", advanced: ["min_confidence"] },
-          // (fork) 名称中文版: 生成规则在这里, NFO 写法与界面显示各在「NFO」「片库显示」页
+          // 名称中文版: 怎么生成、NFO 里怎么写、界面上怎么显示
           {
             section: "name_zh",
             title: "nameZh",
@@ -261,12 +360,22 @@ export const SETTINGS_LAYOUT = [
             ],
             advanced: ["min_sources", "mdcx_actor_url", "cron", "machine_minutes"],
           },
+          {
+            section: "name_zh",
+            title: "nameZhNfo",
+            fields: ["nfo_title", "nfo_actors", "nfo_series", "nfo_studio", "nfo_publisher"],
+          },
+          {
+            section: "name_zh",
+            title: "nameZhDisplay",
+            fields: ["display_names", "display_title"],
+          },
         ],
       },
     ],
   },
   {
-    id: "organize",
+    id: "files",
     pages: [
       {
         id: "nfo",
@@ -275,111 +384,66 @@ export const SETTINGS_LAYOUT = [
             section: "nfo",
             fields: ["tags", "write_set", "male_actors", "lockdata", "mpaa", "backup_existing"],
           },
-          // (fork) 原「整理前检查」页的第一块: 同属 nfo section
           {
             section: "nfo",
             title: "organizeChecks",
             fields: ["duplicate_check", "series_folder_check", "gate_disabled_kinds"],
           },
-
-          // (fork) 名称中文版: NFO 各字段写原名还是中文版
-          {
-            section: "name_zh",
-            title: "nameZhNfo",
-            fields: ["nfo_title", "nfo_actors", "nfo_series", "nfo_studio", "nfo_publisher"],
-          },
-          // (fork) 原「媒体库默认模板」页
           { section: "library_defaults" },
         ],
       },
-      { id: "media_server", blocks: [{ section: "media_server" }] },
+      { id: "media_server", blocks: [{ section: "media_server", fields: ["carry_bif"] }] },
       {
         id: "cleanup",
         blocks: [
           {
             section: "discard",
-            fields: [
-              "archive_root",
-              "password",
-              "video_password",
-              "data_password",
-              "internal_password",
-              "recovery_percent",
-              "preset_reasons",
-            ],
+            fields: ["archive_root", "recovery_percent", "preset_reasons"],
             advanced: ["recovery_percent"],
           },
-          // (fork) 清除旧文件 / 回收站
           { section: "legacy_cleanup" },
           { section: "trash" },
         ],
       },
-    ],
-  },
-  {
-    id: "library",
-    pages: [
       {
-        id: "library_view",
-        blocks: [
-          { section: "completeness" },
-          { section: "feature_tags" },
-          { section: "release_versions" }, // (fork) 影片版本登记表
-          {
-            section: "name_zh",
-            title: "nameZhDisplay",
-            fields: ["display_names", "display_title"],
-          }, // (fork)
-        ],
-      },
-      {
-        id: "forum", // (fork) 论坛下载 (x1080x / x999x)
-        blocks: [
-          {
-            section: "forum",
-            advanced: [
-              "base_url",
-              "cron",
-              "request_gap_min_s",
-              "request_gap_max_s",
-              "search_min_interval_s",
-              "search_cooldown_default_s",
-              "search_cooldown_max_s",
-              "proxy",
-            ],
-          },
-        ],
-      },
-      {
-        id: "cloud115", // (fork) 115 网盘整理
+        id: "cloud115",
+        sectioned: true,
         blocks: [
           {
             section: "cloud115",
+            title: "cloud115Scope",
+            fields: ["include_paths", "trusted_paths", "exclude_paths"],
+          },
+          {
+            section: "cloud115",
+            title: "cloud115Archive",
             fields: [
-              "login_username",
-              "login_password",
-              "login_app",
-              "include_paths",
-              "trusted_paths",
-              "exclude_paths",
               "archive_root",
               "archive_groups",
-              "unsorted_folder",
-              "unverified_folder",
               "sources",
               "crack_models",
+              "unsorted_folder",
+              "unverified_folder",
               "folder_rules",
+            ],
+            advanced: ["unsorted_folder", "unverified_folder", "folder_rules"],
+          },
+          {
+            section: "cloud115",
+            title: "cloud115Cleanup",
+            fields: [
               "junk_extensions",
               "junk_keywords",
               "junk_keyword_max_mb",
-              "ops_per_run",
               "video_extensions",
               "subtitle_extensions",
-              "list_api",
-              "page_size",
-              "request_gap_min_s",
-              "request_gap_max_s",
-              "proxy",
+            ],
+            advanced: ["video_extensions", "subtitle_extensions"],
+          },
+          {
+            section: "cloud115",
+            title: "cloud115Repack",
+            fields: [
               "repack_folder",
               "repack_max_gb",
               "repack_downloads",
@@ -388,25 +452,66 @@ export const SETTINGS_LAYOUT = [
               "repack_proxy",
               "repack_download_direct",
               "repack_line_city",
-              "fetch_folder",
-              "cloud_folder",
-              "upload_discards",
             ],
-            advanced: [
-              "unsorted_folder",
-              "unverified_folder",
-              "folder_rules",
-              "video_extensions",
-              "subtitle_extensions",
+          },
+          {
+            section: "cloud115",
+            title: "cloud115Fetch",
+            fields: ["fetch_folder", "cloud_folder", "upload_discards"],
+          },
+          {
+            section: "cloud115",
+            title: "cloud115Pace",
+            fields: [
+              "ops_per_run",
               "list_api",
               "page_size",
               "request_gap_min_s",
               "request_gap_max_s",
-              "proxy",
             ],
           },
         ],
       },
+    ],
+  },
+  {
+    id: "fetch",
+    pages: [
+      {
+        id: "forum",
+        blocks: [
+          {
+            section: "forum",
+            fields: [
+              "enabled",
+              "daily_limit_per_board",
+              "source_priority",
+              "post_order",
+              "quality_priority",
+              "stop_min_quality",
+              "stop_require_subtitle",
+              "window_mode",
+              "idle_minutes",
+              "cron",
+              "request_gap_min_s",
+              "request_gap_max_s",
+              "search_min_interval_s",
+              "search_cooldown_default_s",
+              "search_cooldown_max_s",
+            ],
+            advanced: [
+              "cron",
+              "request_gap_min_s",
+              "request_gap_max_s",
+              "search_min_interval_s",
+              "search_cooldown_default_s",
+              "search_cooldown_max_s",
+            ],
+          },
+        ],
+      },
+      // 系列补全的下图节奏与片库系列行
+      { id: "series", blocks: [{ section: "series_catalog" }, { section: "series_shelf" }] },
       {
         id: "javlibrary_sync",
         hidden: true,
@@ -437,11 +542,6 @@ export const SETTINGS_LAYOUT = [
               "translate_fields",
               "system_prompt",
               "field_prompts",
-              "api_key",
-              "api_type",
-              "base_url",
-              "model",
-              "english_model",
               "rate_limit",
               "max_concurrency",
               "timeout",
@@ -454,37 +554,24 @@ export const SETTINGS_LAYOUT = [
               "timeout",
             ],
           },
-
-          // (fork) 原「智能体与语义检索」页
-          { section: "agent", advanced: ["max_tokens", "retry_initial_s", "retry_max_s"] },
-          { section: "semantic" }, // (fork) 原在「片库显示与检索」页: 语义检索是助理的检索工具
+          {
+            section: "agent",
+            fields: ["thinking", "max_tokens", "retry_initial_s", "retry_max_s"],
+            advanced: ["max_tokens", "retry_initial_s", "retry_max_s"],
+          },
+          { section: "semantic" },
         ],
       },
       {
         id: "ruling",
         blocks: [
-          // (fork) 原「旧 NFO 导入」页 (刮削组) 的三项: 开关在这里, 紧挨着裁决用的大模型设置
-          {
-            section: "nfo_import",
-            title: "nfoImport",
-            fields: ["auto_on_scrape", "llm_enabled"],
-          },
+          { section: "nfo_import", title: "nfoImport", fields: ["auto_on_scrape", "llm_enabled"] },
           {
             section: "nfo_import",
             title: "ruling",
-            fields: [
-              "provider",
-              "api_key",
-              "api_type",
-              "base_url",
-              "model",
-              "min_confidence",
-              "rate_limit",
-            ],
+            fields: ["min_confidence", "rate_limit"],
             advanced: ["rate_limit"],
           },
-
-          // (fork) 原「审核重审」页
           { section: "reviews" },
         ],
       },
@@ -497,11 +584,10 @@ export const SETTINGS_LAYOUT = [
         id: "ui",
         blocks: [
           { section: "ui" },
-          // (fork) 允许访问的网段 (局域网访问)
+          { section: "completeness" },
+          { section: "feature_tags" },
+          { section: "release_versions" },
           { section: "access" },
-          // (fork) 片库「系列」页签的左右翻
-          { section: "series_shelf" },
-          // (fork) 原「测试模式」页
           { section: "test_mode" },
         ],
       },
@@ -513,13 +599,13 @@ export const SETTINGS_LAYOUT = [
             advanced: ["start_interval_exempt_types", "type_concurrency", "max_parked"],
           },
           { section: "watcher", advanced: ["debounce_seconds", "poll_interval_seconds"] },
-          // (fork) 原在「整理前检查」页: 都是文件探测 / 扫描的调度细节
           { section: "video_info", advanced: ["probe_concurrency"] },
           { section: "file_marks", advanced: ["settle_seconds"] },
         ],
       },
+      // 外部程序: 状态、设置、日志三个页签, 这里登记的是「设置」页签
       {
-        id: "dependencies", // (fork) 外部程序: 状态、设置、日志三个页签, 这里登记的是「设置」页签
+        id: "dependencies",
         blocks: [
           { section: "dependencies" },
           { section: "llm", title: "localService", fields: ["local_service"] },
@@ -544,6 +630,7 @@ export const SETTINGS_LAYOUT = [
           },
         ],
       },
+      { id: "plugins", panel: true, blocks: [] },
     ],
   },
 ] as const satisfies readonly LayoutGroup[];

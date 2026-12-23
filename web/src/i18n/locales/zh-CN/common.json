@@ -73,7 +73,6 @@
     "schedules": "定时任务",
     "settings": "设置",
     "client": "客户端设置",
-    "system": "系统",
     "logs": "日志",
     "networkCheck": "网络检测",
     "dataUsage": "占用与清理",
@@ -93,18 +92,19 @@
       "manage": "管理",
       "ops": "运行",
       "fetch": "获取",
-      "process": "处理",
-      "system": "系统"
+      "files": "文件",
+      "progress": "进度",
+      "program": "程序"
     },
     "nfoReviews": "待处理",
     "seriesGaps": "系列补全",
     "lineage": "来源追溯",
     "rss": "RSS 订阅",
     "feedsRead": "阅读",
-    "data": "数据",
     "trash": "回收站",
     "recompute": "离线重算",
-    "connections": "连接与网络"
+    "logsAndData": "日志与数据",
+    "assistant": "助理"
   },
   "defaults": {
     "set": "设为默认",
@@ -328,7 +328,10 @@
   "dictField": {
     "select": "选择...",
     "noEntries": "暂无条目",
-    "newKey": "新键..."
+    "newKey": "新键...",
+    "filter": "按名字找",
+    "clearFilter": "清空",
+    "noMatch": "没有对得上的"
   },
   "emptyState": {
     "filtered": "没有符合筛选条件的结果",
@@ -353,12 +356,11 @@
     "unmaskReviews": "去审核打码还原",
     "discardMovieNfoAt": "去 数据 › 占用与清理 补写已弃置影片的 movie.nfo",
     "dataPage": "去看占用与清理",
-    "toConnections": "看连接状态",
     "toDependencies": "外部程序的位置与更新",
     "toLogs": "去看日志",
     "toTrash": "去回收站",
     "toDownloads": "去下载页",
-    "networkSettings": "网络与代理设置"
+    "toAccounts": "账号、密钥与密码"
   },
   "featureHidden": {
     "notice": "此功能已在设置中隐藏入口, 仍可通过当前地址使用.",
@@ -373,7 +375,6 @@
     "submit": "开始刮削"
   },
   "pages": {
-    "system": "各站点、密钥与本机服务现在能不能用, 网络检测, 运行日志",
-    "data": "程序自己存的东西: 占用与清理、回收站、每个值的来源、按新规则重算"
+    "data": "运行日志, 以及程序自己存的东西: 占用与清理、回收站、每个值的来源、按新规则重算"
   }
 }

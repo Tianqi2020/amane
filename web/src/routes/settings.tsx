@@ -2,7 +2,7 @@ import { Alert, Anchor, Box, Center, Code, Group, Loader, Stack, Text, Title } f
 import { notifications } from "@mantine/notifications";
 import { IconAlertCircle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute, Navigate, useLocation } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
@@ -21,6 +21,8 @@ import { FormModal } from "@/components/common/form-modal";
 import { isDict, type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { findSettingsTarget, resolveSettingsLayout } from "@/components/settings-layout/resolve";
 import { SettingsNav, SettingsPageBody } from "@/components/settings-layout/settings-layout-view";
+import { SettingsSearchBox } from "@/components/settings-layout/settings-search-box"; // (fork)
+import { SettingsSearchResults } from "@/components/settings-layout/settings-search-results"; // (fork)
 import {
   RestartPendingBanner,
   useRestartFieldLabel,
@@ -79,6 +81,10 @@ const settingsSearchSchema = z.object({
   section: z.string().optional(),
   // (fork) 页内要滚到的块 (块锚点, 见 settings-layout/resolve.ts); 旧页 id 的链接会自动带上.
   block: z.string().optional(),
+  // (fork) 要跳到的那一项设置 (设置路径), 如搜索结果 `scraping.site_config.javdb.cookie`.
+  field: z.string().optional(),
+  // (fork) 设置搜索的词; 有词时右侧换成搜索结果.
+  q: z.string().optional().catch(undefined),
   // (fork) 「依赖项」页的页签与日志里选中的程序
   tab: z.enum(["status", "settings", "log"]).optional().catch(undefined),
   item: z.string().optional(),
@@ -91,7 +97,8 @@ export const Route = createFileRoute("/settings")({
 
 function SettingsPage() {
   const { t } = useTranslation("settings");
-  const { section, block } = Route.useSearch();
+  const { section, block, field, q } = Route.useSearch();
+  const jump = useLocation({ select: (l) => l.state.key ?? "" });
   const navigate = Route.useNavigate();
   const narrow = useNarrowViewport("md");
   const { data: schema, isLoading: schemaLoading, error: schemaError } = useConfigSchema();
@@ -278,7 +285,11 @@ function SettingsPage() {
     return (
       <Navigate
         to="/settings"
-        search={{ section: currentPage.id, ...(landing?.anchor ? { block: landing.anchor } : {}) }}
+        search={{
+          section: currentPage.id,
+          ...(landing?.anchor ? { block: landing.anchor } : {}),
+          ...(field ? { field } : {}),
+        }}
         replace
       />
     );
@@ -360,19 +371,37 @@ function SettingsPage() {
             current={currentPage.id}
             narrow={narrow}
             onSelect={(id) => void navigate({ search: { section: id } })}
+            search={
+              <SettingsSearchBox
+                value={q ?? ""}
+                onChange={(next) =>
+                  void navigate({
+                    search: (before) => ({ ...before, q: next || undefined }),
+                    replace: true,
+                  })
+                }
+              />
+            }
           />
           <Box style={{ flex: 1, minWidth: 0 }}>
-            <SettingsPageBody
-              key={currentPage.id}
-              page={currentPage}
-              scrollTo={landing?.anchor ?? null}
-              // Schema 顶层 key 运行时才知; 桥接到按 section 切分的表单 values.
-              values={values as Record<string, Record<string, unknown>>}
-              onSave={save}
-              saving={saveMutation.isPending}
-              serverErrors={serverErrors}
-              saved={lastSaved}
-            />
+            {q ? <SettingsSearchResults query={q} /> : null}
+            {/* (fork) 搜索时表单只是藏起来, 不卸载: 没保存的内容还在. */}
+            <Box style={q ? { display: "none" } : undefined}>
+              <SettingsPageBody
+                key={currentPage.id}
+                page={currentPage}
+                root={resolvedSchema}
+                scrollTo={landing?.anchor ?? null}
+                focus={q ? null : (field ?? null)}
+                nonce={jump}
+                // Schema 顶层 key 运行时才知; 桥接到按 section 切分的表单 values.
+                values={values as Record<string, Record<string, unknown>>}
+                onSave={save}
+                saving={saveMutation.isPending}
+                serverErrors={serverErrors}
+                saved={lastSaved}
+              />
+            </Box>
           </Box>
         </Group>
       )}

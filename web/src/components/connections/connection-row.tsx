@@ -1,21 +1,13 @@
 import { Badge, Box, Button, Collapse, Group, Progress, Stack, Table, Text } from "@mantine/core";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
-import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ConnectionItem } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { SiteCookiePanel } from "@/components/site-cookie/site-cookie-panel";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { toneColor } from "@/lib/ui-colors";
-import {
-  daysLeft,
-  formatDate,
-  formatIsoDate,
-  formatStamp,
-  levelColor,
-  settingsTarget,
-} from "./connection-format";
+import { daysLeft, formatDate, formatIsoDate, formatStamp, levelColor } from "./connection-format";
 
 export type ConnectionColumns = "login" | "key" | "local";
 
@@ -23,6 +15,11 @@ export interface ConnectionActions {
   busyId: string | null;
   onRecheck: (item: ConnectionItem) => void;
   onLogin: (item: ConnectionItem) => void;
+  /** 这一项的账号 / 密钥表单, 展开行时显示; 没有可填的返回 null. */
+  renderEditor?: (item: ConnectionItem) => ReactNode;
+  /** 从链接或搜索结果指到这一项时直接展开它的表单; `nonce` 变了表示又指了一次. */
+  isTarget?: (item: ConnectionItem) => boolean;
+  nonce?: string;
 }
 
 /** 说明列用的参数: 把原因代码带的固定类别换成本地化文案, 时间戳换成本地时间. */
@@ -179,19 +176,20 @@ function ActionsCell({
   actions,
   expanded,
   onToggleImport,
+  editing,
+  onToggleEdit,
 }: {
   item: ConnectionItem;
   actions: ConnectionActions;
   expanded: boolean;
   onToggleImport: () => void;
+  editing: boolean;
+  /** 没有表单可填时不给. */
+  onToggleEdit?: () => void;
 }) {
   const { t } = useTranslation("connections");
-  const navigate = useNavigate();
   const busy = actions.busyId === item.id;
-  const goSettings = () => {
-    const target = settingsTarget(item);
-    void navigate({ to: "/settings", search: target });
-  };
+  const unfilled = item.actions?.includes("fill_key") ?? false;
   return (
     <Group gap={6} wrap="wrap" style={{ minWidth: 110, maxWidth: 150 }}>
       {item.actions?.map((action) => {
@@ -234,22 +232,21 @@ function ActionsCell({
                 {t(`action.${action}`)}
               </Button>
             );
-          case "fill_key":
-          case "settings":
-            return (
-              <Button
-                key={action}
-                size="compact-xs"
-                variant={action === "fill_key" ? "light" : "default"}
-                onClick={goSettings}
-              >
-                {t(`action.${action}`)}
-              </Button>
-            );
+          // 「去填写」「去设置」就是展开这一行的表单, 统一放在最后.
           default:
             return null;
         }
       })}
+      {onToggleEdit && (
+        <Button
+          size="compact-xs"
+          variant={editing ? "filled" : unfilled ? "light" : "default"}
+          aria-expanded={editing}
+          onClick={onToggleEdit}
+        >
+          {t(unfilled ? "action.fill_key" : "action.edit")}
+        </Button>
+      )}
     </Group>
   );
 }
@@ -268,11 +265,24 @@ export function ConnectionRow({
   const ago = useAgo();
   const [open, setOpen] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showEditor, setShowEditor] = useState(false);
+  const editor = actions.renderEditor?.(item) ?? null;
+  // 打开过就一直挂着, 填了一半的内容还在; 没打开的不挂载.
+  const [editorMounted, setEditorMounted] = useState(false);
+  const root = useRef<HTMLTableRowElement>(null);
+  const targeted = actions.isTarget?.(item) === true;
+  useEffect(() => {
+    if (!targeted) return;
+    setOpen(true);
+    setShowEditor(true);
+    setEditorMounted(true);
+    root.current?.scrollIntoView({ block: "center" });
+  }, [targeted, actions.nonce]);
   const span = columns === "login" ? 8 : columns === "key" ? 6 : 5;
   const hasCookiePanel = columns === "login" && item.id.startsWith("site:");
   return (
     <>
-      <Table.Tr data-testid={`connection-row-${item.id}`} data-level={item.level}>
+      <Table.Tr ref={root} data-testid={`connection-row-${item.id}`} data-level={item.level}>
         <Table.Td w={36} px={4}>
           <HintedActionIcon
             label={open ? t("collapse") : t("expand")}
@@ -315,6 +325,16 @@ export function ConnectionRow({
               setShowImport((value) => !value);
               setOpen(true);
             }}
+            editing={open && showEditor}
+            onToggleEdit={
+              editor === null
+                ? undefined
+                : () => {
+                    setShowEditor(!(open && showEditor));
+                    setEditorMounted(true);
+                    setOpen(true);
+                  }
+            }
           />
         </Table.Td>
       </Table.Tr>
@@ -324,6 +344,11 @@ export function ConnectionRow({
             <Stack gap="sm" p="md" bg="var(--mantine-color-default-hover)">
               <ChecksPanel item={item} />
               {hasCookiePanel && showImport && <SiteCookiePanel site={item.name} />}
+              {editor !== null && editorMounted && (
+                <Box style={{ display: showEditor ? undefined : "none", maxWidth: 760 }}>
+                  {editor}
+                </Box>
+              )}
             </Stack>
           </Collapse>
         </Table.Td>

@@ -7,7 +7,7 @@
  */
 
 import { isHidden, type JSONSchemaObject } from "@/components/schema-form/schema";
-import { SETTINGS_LAYOUT } from "./layout";
+import { type LayoutBlock, SETTINGS_LAYOUT } from "./layout";
 
 export const OTHER_GROUP_ID = "other";
 export const OTHER_PAGE_ID = "other";
@@ -33,6 +33,8 @@ export interface ResolvedPage {
   blocks: ResolvedBlock[];
   /** (fork) 来自登记表的 hidden: 不进侧栏与分页. */
   hidden?: boolean;
+  /** (fork) 各块排成分段, 一次看一段. */
+  sectioned?: boolean;
 }
 
 export interface ResolvedGroup {
@@ -50,7 +52,16 @@ function visibleFields(sectionSchema: JSONSchemaObject): string[] {
 function pick(sectionSchema: JSONSchemaObject, keys: string[]): JSONSchemaObject {
   const props = sectionSchema.properties ?? {};
   const out: NonNullable<JSONSchemaObject["properties"]> = {};
-  for (const key of keys) if (key in props) out[key] = props[key];
+  for (const key of keys) {
+    const field = props[key];
+    if (field === undefined) continue;
+    // (fork) 决定显不显示的那一项不在同一块里 (如 claude 的位置在「依赖项」, 裁决方式在「账号与密钥」): 本块照常显示.
+    const when = typeof field === "boolean" ? undefined : field["x-visible-when"];
+    out[key] =
+      when && typeof field !== "boolean" && !keys.includes(when.field)
+        ? { ...field, "x-visible-when": undefined }
+        : field;
+  }
   return { ...sectionSchema, properties: out } as JSONSchemaObject;
 }
 
@@ -76,7 +87,9 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
     const pages: ResolvedPage[] = [];
     for (const page of group.pages) {
       const blocks: ResolvedBlock[] = [];
-      page.blocks.forEach((block, index) => {
+      const secondary = "secondary" in page && page.secondary === true; // (fork)
+      const listed: readonly LayoutBlock[] = page.blocks;
+      listed.forEach((block, index) => {
         const sectionSchema = sections.get(block.section);
         if (!sectionSchema) return;
         const taken = claim(block.section);
@@ -99,16 +112,18 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
           advanced,
           title: "title" in block ? (block.title as string) : null,
           anchor: "title" in block ? (block.title as string) : block.section,
-          primary: !seenSection.has(block.section),
+          primary: !secondary && !seenSection.has(block.section),
         });
-        seenSection.add(block.section);
+        if (!secondary) seenSection.add(block.section);
       });
-      if (blocks.length > 0)
+      // (fork) panel 页没有登记字段, 内容由界面给.
+      if (blocks.length > 0 || ("panel" in page && page.panel === true))
         pages.push({
           id: page.id,
           groupId: group.id,
           blocks,
           hidden: "hidden" in page && page.hidden === true,
+          sectioned: "sectioned" in page && page.sectioned === true,
         });
     }
     if (pages.length > 0) groups.push({ id: group.id, pages });
@@ -143,7 +158,8 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
 /** (fork) 已并入别页的旧页 id -> 现在所在的页与块锚点 (块锚点见 `ResolvedBlock.anchor`; 旧 section 名由下面按 section 查找, 不用登记). */
 const LEGACY_PAGE_IDS: Readonly<Record<string, { page: string; anchor?: string }>> = {
   checks: { page: "nfo", anchor: "organizeChecks" }, // 「整理前检查」拆到 NFO 页 / 图片页 / 任务页
-  network: { page: "sites", anchor: "network" }, // 「网络与浏览器」
+  scraping: { page: "sources" }, // section 名; 「站点」页排在前面, 旧链接指的是来源顺序
+  connections: { page: "accounts" }, // 「登录与连接」
   r18: { page: "sites", anchor: "r18" },
   art: { page: "images", anchor: "watermark" }, // 「水印与超分」
   performer_flag: { page: "actor_scraping", anchor: "performer_flag" },
@@ -155,6 +171,7 @@ const LEGACY_PAGE_IDS: Readonly<Record<string, { page: string; anchor?: string }
   agent: { page: "llm", anchor: "agent" }, // 「智能体与语义检索」
   reviews: { page: "ruling", anchor: "reviews" },
   test_mode: { page: "ui", anchor: "test_mode" },
+  library_view: { page: "ui", anchor: "completeness" }, // 「片库显示」
 };
 
 function withAnchor(page: ResolvedPage, anchor: string | null | undefined): SettingsTarget {
@@ -183,6 +200,12 @@ export function findSettingsTarget(
   const pages = groups.flatMap((group) => group.pages).filter((page) => !page.hidden);
   if (id) {
     const byId = pages.find((page) => page.id === id);
+    // (fork) 块搬到了别的页 (如 `sites` 的代理池搬到 `network`): 跟着块走.
+    const moved =
+      byId && block && !byId.blocks.some((item) => item.anchor === block)
+        ? pages.find((page) => page.blocks.some((item) => item.anchor === block))
+        : undefined;
+    if (moved) return withAnchor(moved, block);
     if (byId) return withAnchor(byId, block);
     const legacy = LEGACY_PAGE_IDS[id];
     const byLegacy = legacy ? pages.find((page) => page.id === legacy.page) : undefined;

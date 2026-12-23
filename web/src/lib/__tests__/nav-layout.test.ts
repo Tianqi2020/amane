@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { NAV_GROUPS, SIDEBAR_GROUPS } from "@/components/layout/app-shell";
-import { arrangeNav, PLACED, SIDEBAR } from "@/components/layout/nav-layout";
+import {
+  arrangeNav,
+  navOwner,
+  PLACED,
+  SIDEBAR,
+  TAB_PAGES,
+  visibleNav,
+} from "@/components/layout/nav-layout";
 import { movedTo } from "@/lib/moved-pages";
 
 const sidebarPaths = SIDEBAR.flatMap((group) => group.items.map((item): string => item.to));
@@ -25,6 +32,35 @@ describe("侧栏登记表", () => {
       if ("movedTo" in placement) expect(movedTo(path, {})?.to, path).toBe(placement.movedTo);
       else expect(movedTo(path, {}), path).toBeNull();
     }
+  });
+
+  it("有自己名字的页签页与登记的去处一致", () => {
+    const placed: Record<string, object> = PLACED;
+    for (const page of TAB_PAGES) expect(placed[page.to], page.to).toEqual({ tabOf: page.of });
+  });
+
+  it.each<[string, readonly string[], string | null]>([
+    ["/", [], "/"],
+    ["/meta/12", [], "/meta"],
+    ["/series-gaps/3", [], "/meta"],
+    ["/saved-queries/1", [], "/"],
+    ["/feeds/sources", [], "/feeds"],
+    ["/manual", [], null],
+    // 助理隐藏时「查询预设」自己占一项.
+    ["/saved-queries", ["/"], "/saved-queries"],
+  ])("%s (隐藏 %o) 高亮 %s", (pathname, hidden, expected) => {
+    const items = visibleNav(SIDEBAR_GROUPS, (to) => !hidden.includes(to)).flatMap(
+      (group) => group.items,
+    );
+    expect(navOwner(pathname, items)).toBe(expected);
+  });
+
+  it("助理与查询预设都隐藏时, 两个都不显示", () => {
+    const items = visibleNav(SIDEBAR_GROUPS, (to) => to !== "/" && to !== "/saved-queries").flatMap(
+      (group) => group.items,
+    );
+    expect(items.map((item) => item.to)).not.toContain("/");
+    expect(items.map((item) => item.to)).not.toContain("/saved-queries");
   });
 
   it("上游删掉某一项而登记表还在引用时报出是哪一项", () => {

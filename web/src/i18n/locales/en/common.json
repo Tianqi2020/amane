@@ -73,7 +73,6 @@
     "schedules": "Schedules",
     "settings": "Settings",
     "client": "Client",
-    "system": "System",
     "logs": "Logs",
     "networkCheck": "Network Check",
     "dataUsage": "Usage & cleanup",
@@ -93,18 +92,19 @@
       "manage": "Manage",
       "ops": "Run",
       "fetch": "Get",
-      "process": "Process",
-      "system": "System"
+      "files": "Files",
+      "progress": "Progress",
+      "program": "Program"
     },
     "nfoReviews": "To review",
     "seriesGaps": "Series gaps",
     "lineage": "Source trace",
     "rss": "RSS feeds",
     "feedsRead": "Read",
-    "data": "Data",
     "trash": "Recycle bin",
     "recompute": "Offline recompute",
-    "connections": "Connections & network"
+    "logsAndData": "Logs & data",
+    "assistant": "Assistant"
   },
   "defaults": {
     "set": "Set as default",
@@ -339,7 +339,10 @@
   "dictField": {
     "select": "Select...",
     "noEntries": "No entries",
-    "newKey": "New key..."
+    "newKey": "New key...",
+    "filter": "Find an entry",
+    "clearFilter": "Clear",
+    "noMatch": "No match"
   },
   "emptyState": {
     "filtered": "No results match the current filters",
@@ -364,12 +367,11 @@
     "unmaskReviews": "Review unmasked names",
     "discardMovieNfoAt": "Rewrite movie.nfo for discarded films in Data › Usage & cleanup",
     "dataPage": "Open usage & cleanup",
-    "toConnections": "See login & connection status",
     "toDependencies": "Program locations and updates",
     "toLogs": "Open logs",
     "toTrash": "Open the recycle bin",
     "toDownloads": "Open Downloads",
-    "networkSettings": "Network & proxy settings"
+    "toAccounts": "Accounts, keys & passwords"
   },
   "featureHidden": {
     "notice": "This feature is hidden from the navigation in Settings. You can still use it from this address.",
@@ -384,7 +386,6 @@
     "submit": "Start scraping"
   },
   "pages": {
-    "system": "Whether sites, keys and local services work right now, network checks and logs",
-    "data": "What the app stores itself: usage and cleanup, recycle bin, where values came from, recompute with new rules"
+    "data": "Logs, and what the app stores itself: usage and cleanup, recycle bin, where values came from, recompute with new rules"
   }
 }
