@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from curl_cffi import CurlError
+from pydantic import ValidationError
 
 from amane.config import HotSettings
 from amane.crawlers import archive, host_gate
@@ -484,6 +485,7 @@ def test_settings_reach_the_line(rig: Rig) -> None:
             "node_count": 5,
             "nodes": [" US-NYC ", "us-nyc"],
             "skip_nodes": ["ca-tor"],
+            "in_use_urls": [" http://127.0.0.1:9/proxies/a ", ""],
             "idle_minutes": 3,
         },
         cloud115={"repack_line_city": "US-BOS"},
@@ -498,6 +500,9 @@ def test_settings_reach_the_line(rig: Rig) -> None:
         {"ca-tor", "us-bos"},
         180,
     )
+    assert settings.in_use_urls == ("http://127.0.0.1:9/proxies/a",)
+    with pytest.raises(ValidationError, match="http://"):
+        rig.hot(surfshark={"in_use_urls": ["127.0.0.1:9/proxies/a"]})
 
 
 @pytest.mark.parametrize(

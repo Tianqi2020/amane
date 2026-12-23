@@ -5,6 +5,7 @@
 - ``idle_s`` 内没有请求就断开; 连接失败、mihomo 退出或节点全部断线时, ``RETRY_S`` 后有请求才再连;
 - 只连接 ``count`` 个. 有节点断线或被正在访问的网站拦下时, 隔 ``SWAP_S`` 重连一次, 留下能用的, 其余换成没试过的;
   一个网站一天内拦下 ``MAX_BARRED`` 个节点后不再为它换;
+- 别的代理软件正在使用的节点不连接; 使用中的节点被别的软件选中时立刻换掉;
 - 哪个节点在哪个网站被拦也记在这里, 断开重连后仍然有效, 只在内存里.
 """
 
@@ -24,6 +25,7 @@ from curl_cffi.requests.exceptions import RequestException
 
 from .mihomo_exits import MihomoExits, mihomo_exits
 from .mihomo_line import LineError, WireGuardNode
+from .nodes_in_use import nodes_in_use
 from .proxy_pool import ExitHealth, ExitSpec
 from .surfshark import WIREGUARD_PORT, NodeCatalog, ServerListError, SurfsharkNode, choose_nodes
 
@@ -58,6 +60,7 @@ class LineSettings:
     count: int
     prefer: tuple[str, ...] = ()
     skip: frozenset[str] = frozenset()
+    in_use_urls: tuple[str, ...] = ()
     idle_s: float = 600.0
 
 
@@ -99,6 +102,10 @@ class OpenExits(Protocol):
     ) -> AbstractAsyncContextManager[MihomoExits]: ...
 
 
+class InUse(Protocol):
+    def __call__(self, urls: Sequence[str], *, lingering: bool = False) -> Awaitable[frozenset[str]]: ...
+
+
 async def public_address(proxy: str, url: str, timeout: float) -> str:
     """经 ``proxy`` 访问 ``url`` 得到的公网 IP. 失败时抛 ``RequestException``, 内容不对时返回空."""
     async with AsyncSession(proxy=proxy) as http:
@@ -117,6 +124,7 @@ class NodeLine:
         clock: Callable[[], float] = time.monotonic,
         open_exits: OpenExits = mihomo_exits,
         address: Callable[[str, str, float], Awaitable[str]] = public_address,
+        in_use: InUse = nodes_in_use,
     ) -> None:
         self._home = home
         self._catalog = catalog
@@ -125,6 +133,7 @@ class NodeLine:
         self._clock = clock
         self._open = open_exits
         self._address = address
+        self._in_use = in_use
         self._settings: LineSettings | None = None
         self._task: asyncio.Task[None] | None = None
         self._nodes: dict[str, _Node] = {}
@@ -225,7 +234,8 @@ class NodeLine:
         now = self._clock()
         self._dead = {code: until for code, until in self._dead.items() if until > now}
         self._barred = {key: until for key, until in self._barred.items() if until > now}
-        skip = settings.skip | self._dead.keys() | {code for _, code in self._barred}
+        elsewhere = await self._in_use(settings.in_use_urls, lingering=True)
+        skip = settings.skip | elsewhere | self._dead.keys() | {code for _, code in self._barred}
         nodes = choose_nodes(
             await self._catalog.nodes(),
             settings.count,
@@ -272,6 +282,9 @@ class NodeLine:
                 raise LineError("mihomo 意外退出")
             if all(node.failures >= LOST_AFTER for node in self._nodes.values()):
                 raise LineError("节点全部断线")
+            if taken := await self._in_use(settings.in_use_urls) & self._nodes.keys():
+                logger.info("surfshark nodes used elsewhere", nodes=sorted(taken))
+                return True
             if self._clock() >= swap_at:
                 swap_at = self._clock() + SWAP_S
                 if any(self._is_short(site, settings) for site in sites) and await self._has_untried(settings):

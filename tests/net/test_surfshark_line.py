@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,6 +12,7 @@ import pytest_asyncio
 
 from amane.net import surfshark_line
 from amane.net.mihomo_line import LineError
+from amane.net.nodes_in_use import nodes_in_use
 from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import (
     BARRED_S,
@@ -20,6 +21,7 @@ from amane.net.surfshark_line import (
     RETRY_S,
     SWAP_S,
     TRIAL_PASSES,
+    InUse,
     LineSettings,
     NodeLine,
 )
@@ -58,6 +60,7 @@ async def make(tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) ->
         problems: list[str | None] | None = None,
         download: Callable[[], Awaitable[bytes]] = listed,
         program: Callable[[], Awaitable[Path]] = installed,
+        in_use: InUse = nodes_in_use,
     ) -> NodeLine:
         line = NodeLine(
             tmp_path / "home",
@@ -67,6 +70,7 @@ async def make(tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) ->
             clock=clock,
             open_exits=mihomo,
             address=mihomo.address,
+            in_use=in_use,
         )
         lines.append(line)
         return line
@@ -298,6 +302,27 @@ async def test_a_site_that_blocks_every_node_stops_the_swapping(
     await asyncio.sleep(0.05)
     assert [len(batch) for batch in mihomo.opened] == [4] * (MAX_BARRED // 4)
     assert len({code for batch in mihomo.opened for code in batch}) == MAX_BARRED
+
+
+async def test_nodes_used_by_other_programs_are_left_to_them(make: Make, settings: LineSettings) -> None:
+    """别的软件正在使用的节点不连接, 旧连接还在使用的也不连接; 使用中的节点被别的软件选中时立刻换掉, 不等到换节点的时间."""
+    url = "http://127.0.0.1:1/proxies/x"
+    selected, connected = {"aa-one"}, {"bb-two"}
+
+    async def in_use(urls: Sequence[str], *, lingering: bool = False) -> frozenset[str]:
+        assert tuple(urls) == (url,)
+        return frozenset(selected | connected if lingering else selected)
+
+    mihomo = FakeMihomo()
+    line = make(mihomo, in_use=in_use)
+    line.configure(replace(settings, in_use_urls=(url,)))
+    assert await _settled(line) == ["cc-tri", "dd-for"]
+    selected.add("ee-fiv")  # 与使用中的节点无关: 不打断
+    await asyncio.sleep(0.02)
+    assert len(mihomo.opened) == 1
+    selected.add("cc-tri")
+    await _wait(line, mihomo, 2)
+    assert mihomo.opened[1] == ["dd-for", "ff-six"] and mihomo.running == 1
 
 
 async def test_without_a_list_the_line_reports_why(make: Make, settings: LineSettings) -> None:
