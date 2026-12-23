@@ -538,7 +538,7 @@ class ExitRouter:
     # -- 分配 --
 
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
-        """给 host 的一次尝试取出口; ``after`` 是同一请求刚换下的出口 (这里不用, 见 ``surfshark_exits.py``). host 不在池里返回 ``None`` (走原路径). 全部出口冷却 / 不可达时: 最早恢复在
+        """给 host 的一次尝试取出口; ``after`` 是同一请求上一次尝试用的出口 (这里不用, 见 ``surfshark_exits.py``). host 不在池里返回 ``None`` (走原路径). 全部出口冷却 / 不可达时: 最早恢复在
         ``ALL_COOLING_WAIT_MAX`` 秒内就等 (计入排队时间), 否则抛 ``ExitsUnavailable`` (429, ``exits_cooling``; 全不可达是 ``exits_down``)."""
         plan = self.plan_for(host)
         if plan is None or host is None:
