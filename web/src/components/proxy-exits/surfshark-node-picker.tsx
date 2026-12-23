@@ -53,6 +53,7 @@ function NodeSelect({
 }) {
   const { t, i18n } = useTranslation("settings");
   const [opened, setOpened] = useState(false);
+  const [search, setSearch] = useState("");
   // 没有选过节点时, 展开下拉才取列表: 不用此功能的人打开设置页不会访问 Surfshark.
   const list = useQuery({
     ...listSurfsharkNodesOptions(),
@@ -65,6 +66,10 @@ function NodeSelect({
     data: nodeOptions(list.data?.nodes ?? [], saved, i18n.language, t("surfshark.virtualLocation")),
     onDropdownOpen: () => setOpened(true),
     searchable: true,
+    onSearchChange: setSearch,
+    // 没有高亮的选项时, 回车不会选中而是提交整个表单, 离开输入框后打的字又被清空, 看上去是「选了却不显示」.
+    // 没有打字时不高亮: 选完再按一次回车不会多选一个.
+    selectFirstOptionOnChange: search !== "",
     clearable: true,
     placeholder: saved.length === 0 ? t("surfshark.pickPlaceholder") : undefined,
     nothingFoundMessage: list.isFetching ? t("surfshark.listLoading") : t("surfshark.noMatch"),
