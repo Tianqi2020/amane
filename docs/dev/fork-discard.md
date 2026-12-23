@@ -37,7 +37,7 @@
 - 登记行的 `sha1` 为空 (旧包、启动时补登记的行) 时改比 `size`, 对不上; `size` 也为空就只看 `written_at`. 回填后 `sha1` 仍为空 —— 登记里有 `sha1` 表示包里带 `SHA1SUMS`, 旧包没有;
 - 行是 `writing` 或 `replaced`.
 
-上传由 [cloud115.md](cloud115.md)「上传弃置包与取回」负责, 位置由它定, 这里不拼 115 路径.
+上传由 [cloud115.md](cloud115.md)「上传弃置包、云下载与取回」负责, 位置由它定, 这里不拼 115 路径.
 
 `discard.archive_root` 是**本机**的等待上传文件夹; `cloud115.archive_root` 是 **115 上**的归档根. 两个设置互不相干.
 
