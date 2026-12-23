@@ -165,7 +165,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         note="重跑补 minnano 的简介; 维基漏查的要联网重抓 (refresh_sites)",
     ),
     RuleChange(
-        id="PR373",
+        id="PR375",
         title="演员库里留着的占位生日也降精度; minnano 简介只取讲经历的区块",
         effective_at=datetime(2026, 12, 23, 2, 25, 0, tzinfo=UTC),
         commit="",
