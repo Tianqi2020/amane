@@ -188,6 +188,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="PR409",
+        title="生日错开一天算同一个, 罩杯跟着胸围取; 混着两个人的页面不用; 重名待审由程序定",
+        effective_at=datetime(2026, 12, 24, 19, 10, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
