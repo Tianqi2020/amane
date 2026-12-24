@@ -212,7 +212,7 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
                     need.append((name, None if decision.drop else row))
         counts.changed += await self._save(drafts, source="rules")
         for name in stale:
-            removed = await self._repo.delete_localized_name(kind, name, str(target))
+            removed = await self._repo.delete_localized_name(kind, name, str(target), record=False)
             if removed is not None:
                 await record_removed(removed, source="rules", decided_by="system")
                 counts.changed += 1

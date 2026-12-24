@@ -1756,17 +1756,29 @@ class FacetsRepoMixin(RepositoryMixinBase):
         if not ids:
             return 0, 0
         deleted = 0
-        async with self._write_session() as session:
-            for chunk in chunks(ids):
-                rows = (
-                    await session.exec(
-                        select(FacetRule).where(col(FacetRule.id).in_(chunk), col(FacetRule.kind) == kind)
-                    )
-                ).all()
+        async with self._write_session() as session, staged(session) as records:
+            batch = new_batch() if len(ids) > BATCH_SIZE else None  # (fork)
+            for offset in range(0, len(ids), BATCH_SIZE):
+                part = ids[offset : offset + BATCH_SIZE]
+                stmt = select(FacetRule).where(col(FacetRule.id).in_(part), col(FacetRule.kind) == kind)
+                rows = (await session.exec(stmt)).all()
+                if not rows:
+                    continue
+                entry = records.new(
+                    kind="rule_delete",
+                    title=f"删除{_FACET_LABELS[kind]}规则: {rows[0].source_name}"
+                    if len(rows) == 1
+                    else f"删除{_FACET_LABELS[kind]}规则 {len(rows)} 条 ({'、'.join(r.source_name for r in rows[:3])} 等)",
+                    action="delete",
+                    entity="facet_rules",
+                    batch=batch,
+                )
+                await entry.capture("facet_rules", [rule.id for rule in rows])
                 for rule in rows:
                     await session.delete(rule)
                     deleted += 1
-            await session.commit()
+                await entry.stage()
+            await records.commit()
         return deleted, len(ids) - deleted
 
     async def list_user_tags(self) -> list[UserTag]:
