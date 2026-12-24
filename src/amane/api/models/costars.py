@@ -18,6 +18,9 @@ class CostarItem(BaseModel):
     reason: (
         Literal[
             "single_source",
+            "no_longer_conflict",
+            "superseded",
+            "unrevoked",
             "identity_ambiguous",
             "identity_suspect",
             "identity_confirmed",

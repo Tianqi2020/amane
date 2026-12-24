@@ -61,9 +61,9 @@ async def test_replace_keeps_user_decisions_and_pending_listing(repo: Repository
     # 重刮: 采纳过的行保留, 同名新行不再写 (不变回待审)
     await repo.replace_costar_records(meta.id, [_entry("乙", "pending", "single_source"), _entry("丁", "pending")])
     after = {r.name: (r.status.value, r.reason) for r in await repo.list_costar_records(meta.id)}
-    assert after == {"乙": ("adopted", "approved"), "丁": ("pending", None)}
+    assert after == {"甲": ("withdrawn", "no_longer_conflict"), "乙": ("adopted", "approved"), "丁": ("pending", None)}
 
-    # 撤回再撤销撤回: 记录删掉, 重刮按规则重判
+    # 撤回再撤销撤回: 记录转历史, 重刮按规则重判
     assert await repo.revoke_costar(meta.id, "丁")
     revoked = next(r for r in await repo.list_costar_records(meta.id) if r.name == "丁")
     assert revoked.id is not None and await repo.revoked_costar_names(meta.id) == ["丁"]
@@ -336,7 +336,7 @@ async def test_source_gone_row_can_be_revoked_and_unrevoked(repo: Repository) ->
     assert (await repo.list_costar_records(meta.id))[0].status is CostarStatus.REVOKED
     # 撤销撤回: 行删掉, 下次重刮按规则重判
     assert await repo.unrevoke_costar(row.id)
-    assert await repo.list_costar_records(meta.id) == []
+    assert [(r.status.value, r.reason) for r in await repo.list_costar_records(meta.id)] == [("withdrawn", "unrevoked")]
     await repo.replace_costar_records(meta.id, [_entry("深月めい", "pending", "single_source")])
     assert [(r.status, r.reason) for r in await repo.list_costar_records(meta.id)] == [
         (CostarStatus.PENDING, "single_source")
