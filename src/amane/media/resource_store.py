@@ -39,7 +39,7 @@ from ..db.shielded import new_session
 from ..net.egress import EgressPolicy
 from ..net.http import RemoteInfo, _replace_with_retry
 from ..sources import resource_context as rc
-from .content_check import DEFECT_TRUNCATED, content_defect  # (fork) 坏文件不采用
+from .content_check import DEFECT_TRUNCATED, DEFECT_WEB_PAGE, content_defect  # (fork) 坏文件不采用
 from .cover_watermark import carries_stamp, is_watermarked_url  # (fork) javdb 水印
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
@@ -56,7 +56,13 @@ from .placeholders import (
     size_calibrated,
 )
 from .placeholders import is_placeholder_url as _is_placeholder_url
-from .rejections import RETRY_DAYS, Rejection, RejectionLedger, retry_requested  # (fork) 拒收记录
+from .rejections import (  # (fork) 拒收记录
+    RETRY_DAYS,
+    Rejection,
+    RejectionLedger,
+    placeholder_retry_days,
+    retry_requested,
+)
 from .stills_round import (  # (fork) 下架片剧照兜底
     VERDICT_STAMPED,
     VERDICT_TRANSIENT,
@@ -700,6 +706,7 @@ class ResourceStore:
                     str(info.get("suspect") or info.get("defect") or outcome),
                     stamped=info.get("suspect") == META_STAMP,
                     sha256=sha256,
+                    placeholder=outcome == rc.OUTCOME_PLACEHOLDER_REJECTED and kind != "actor",
                 )
             await rc.note_resource_fetch(
                 url,
@@ -775,7 +782,8 @@ class ResourceStore:
             defect = await asyncio.to_thread(content_defect, tmp) if kind is not None or image_only else None
             if defect is not None:
                 logger.warning("downloaded file is broken, not adopted", url=url, defect=defect)
-                failed_download = {"download": "failed"} if defect == DEFECT_TRUNCATED else {}
+                # 网页多半是站点临时给的 (限流 / 维护 / 确认页): 与截断一样按瞬时失败, 不记拒收
+                failed_download = {"download": "failed"} if defect in (DEFECT_TRUNCATED, DEFECT_WEB_PAGE) else {}
                 return await rejected(
                     CHECK_CHANGED_UNFETCHED,
                     {"defect": defect, **failed_download},
@@ -1023,7 +1031,8 @@ class ResourceStore:
         if not checked:
             return True
         if recheck_hours is None:  # (fork) 用缓存时: 拒收结论沿用 30 天
-            recheck_hours = 0 if retry_requested() else RETRY_DAYS * 24
+            days = RETRY_DAYS if isinstance(ph, dict) and META_STAMP in ph else placeholder_retry_days()
+            recheck_hours = 0 if retry_requested() else days * 24
         return ResourceStore._recheck_due({"checked_at": checked}, recheck_hours)
 
     def _load_placeholder_memory(self) -> None:
@@ -1158,6 +1167,10 @@ class ResourceStore:
             "checked_at": (now or datetime.now(UTC)).isoformat(),
             "check": check,
         }
+
+    def is_video(self, record: Resource) -> bool:
+        """(fork) 这一行是不是视频 (按记录的 mime 或网址后缀)."""
+        return self._is_video(record, None) or record.url.split("?", 1)[0].lower().endswith(".mp4")
 
     @staticmethod
     def _is_video(record: Resource, kind: ResourceKind | None) -> bool:
