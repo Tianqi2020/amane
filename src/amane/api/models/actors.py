@@ -154,6 +154,9 @@ class ActorIdentityRecordResponse(BaseModel):
 class ActorFieldReviewResponse(BaseModel):
     """多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做)."""
 
+    id: int
+    resolution: str | None = None
+    """(fork) 结案方式; ``auto_`` 开头是程序按规则结的, 可撤销、可改为「是她」."""
     field: str
     kind: str
     status: str

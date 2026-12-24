@@ -373,7 +373,7 @@
     "nothingHandled": "Nothing to retry: already handled or no longer pending"
   },
   "costars": {
-    "hint": "When the cast list is not empty but other sources list co-stars missing from it: those listed by at least two independent sources are added automatically; this tab holds the ones listed by a single source or whose name matches several people. Adopted ones are added on the next re-scrape; rejected ones are not added again.",
+    "hint": "When the cast list is not empty but other sources list co-stars missing from it: those listed by at least two independent sources are added automatically; this tab holds the ones listed by a single source or whose name matches several people. Adopting recomputes the movie and adds them to the cast; rejected ones are not added again.",
     "empty": "No co-star records",
     "done": "Done",
     "status": {
@@ -515,6 +515,8 @@
     "collapse": "Collapse",
     "go": "Handle",
     "confirmKeep": "Keep current value",
+    "splitActor": "Split",
+    "samePerson": "One person",
     "confirmSame": "Same person",
     "actorResolved": "Confirmed",
     "kind": {

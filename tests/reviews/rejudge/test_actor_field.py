@@ -10,10 +10,11 @@ import pytest
 from amane.aggregate.actor_basis import KIND_MULTI, encode_basis
 from amane.aggregate.actor_identity import TIEBREAK_FIELDS
 from amane.aggregate.birthday_precision import PlaceholderTable
+from amane.config import HotSettings
 from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, TaskType
 from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
 from amane.enums import ActorField
-from amane.reviews.rejudge.actor_field import vote_for_candidates
+from amane.reviews.rejudge.actor_field import ActorFieldRejudger, vote_for_candidates
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 
 from .helpers import assert_no_forbidden_tasks, outcome_of, preview, run
@@ -463,3 +464,17 @@ async def test_height_gap_of_10cm_or_more_is_resolved_by_source_tier(repo: Repos
     await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.status is ActorFieldReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio
+async def test_split_row_is_left_for_a_person(repo: Repository) -> None:
+    """(fork) 「可能混了两个人」不是来源页面待审: 重审不撤它."""
+    actor_id = await _actor(repo, "架空混同", raw=_raw("minnano"))
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [ActorFieldReviewDraft("identity:split", ActorFieldReviewKind.UNVERIFIED, {}, None, "合成")],
+    )
+    rows = await repo.list_actor_field_reviews(actor_id=actor_id)
+    rejudger = ActorFieldRejudger(repo, HotSettings())
+    (verdict,) = await rejudger.judge_all([r.id for r in rows if r.id is not None])
+    assert verdict.outcome is RejudgeOutcome.KEEP

@@ -519,6 +519,8 @@
       "suspect": "Possible wrong person",
       "unverified": "Page name not corroborated, not used, needs review",
       "conflict": "Conflicting values (pending review)",
+      "isHer": "This is her",
+      "adopted": "Confirmed; recomputing the profile from cache",
       "trustFailed": "Request failed",
       "trust": "Trust this site",
       "untrusted": "Stopped trusting this site",
