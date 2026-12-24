@@ -352,7 +352,7 @@ _THREE = {"minnano": "1999-10-06", "javstash": "1997-10-05", "wikipedia": "1998-
 @pytest.mark.parametrize(
     ("birthdays", "relayed", "expected"),
     [
-        pytest.param({**_THREE, "avbase": "2001-09-30"}, {"avbase"}, set(_THREE), id="三个来源组同月日"),
+        pytest.param({**_THREE, "avbase": "2001-09-30"}, {"avbase"}, set(_THREE), id="几个来源组同月日"),
         pytest.param({**_THREE, "avbase": "2001-09-30"}, set(), set(), id="核对通过的页面直接对上她的片"),
         pytest.param(
             {**_THREE, "avbase": "2001-09-30", "javdb": "2001-09-30"}, {"avbase"}, set(), id="有一家是直接对上的"
@@ -361,12 +361,20 @@ _THREE = {"minnano": "1999-10-06", "javstash": "1997-10-05", "wikipedia": "1998-
             {**_THREE, "avbase": "2001-09-30", "javdb": None}, {"avbase"}, set(_THREE), id="直接对上的没写生日"
         ),
         pytest.param(
-            {"minnano": "1999-10-06", "wikipedia": "1998-10-06", "wikidata": "1998-10-06", "avbase": "2001-09-30"},
+            {"wikipedia": "1998-10-06", "wikidata": "1998-10-06", "avbase": "2001-09-30"},
             {"avbase"},
             set(),
             id="同一来源组的只算一家",
         ),
-        pytest.param({**_THREE, "wikipedia": "1998-10-08", "avbase": "2001-09-30"}, {"avbase"}, set(), id="月日不同"),
+        pytest.param(
+            {**_THREE, "wikipedia": "1998-10-08", "avbase": "2001-09-30"},
+            {"avbase"},
+            {"minnano", "javstash"},
+            id="月日不同的那家不算",
+        ),
+        pytest.param(
+            {"minnano": "1999-10-06", "javstash": "1999-10-04", "avbase": "2001-09-30"}, {"avbase"}, set(), id="差两天"
+        ),
         pytest.param(
             {"minnano": "1999-11-30", "javstash": "1997-11-30", "wikipedia": "1998-11-30", "avbase": "2001-09-30"},
             {"avbase"},

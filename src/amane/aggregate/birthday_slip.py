@@ -37,8 +37,8 @@ __all__ = [
 SLIP_DAYS = 1
 """两个生日相差不超过这么多天, 按同一个日期错开处理."""
 
-OUTNUMBERING_GROUPS = 3
-"""弱页面里至少几个来源组写同一个月日, 才和转一手核对通过的页面一起计票."""
+OUTNUMBERING_GROUPS = 2
+"""弱页面里至少几个来源组写同一个月日, 才和转一手核对通过的页面一起计票: 只有一个来源的不采用."""
 
 
 def days_apart(a: object, b: object) -> int | None:
