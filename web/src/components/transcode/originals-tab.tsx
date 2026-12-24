@@ -198,7 +198,7 @@ export function TranscodeOriginalsTab() {
                   <Table.Th>{t("originals.number")}</Table.Th>
                   <Table.Th ta="right">{t("originals.size")}</Table.Th>
                   <Table.Th ta="right">{t("originals.librarySize")}</Table.Th>
-                  <Table.Th>{t("table.status")}</Table.Th>
+                  <Table.Th miw={130}>{t("table.status")}</Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>

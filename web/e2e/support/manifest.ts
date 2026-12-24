@@ -43,6 +43,8 @@ export interface Manifest {
   forum: { number: string; tracked: string };
   /** 115 核实表里的几份: 待处理、有问题的番号, 认不出番号的文件名. */
   cloud115: { pending: string; problem: string; unnamed: string };
+  /** 转码的几件: 可以替换的、换好了还没传的、有问题的、省得太少的、排队中的; 取回文件夹里没转过的. */
+  transcode: Record<"ready" | "unsent" | "problem" | "skipped" | "pending" | "original", string>;
 }
 
 export function loadManifest(dataDir: string): Manifest {

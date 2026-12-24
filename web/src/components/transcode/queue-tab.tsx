@@ -18,7 +18,7 @@ import { TRANSCODE_STATUSES } from "@/lib/exhaustive-maps";
 import { toneColor } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater } from "@/lib/url-state";
 import { JobList } from "./job-list";
-import { useAskFirst } from "./job-table";
+import { idsOf, useAskFirst } from "./job-table";
 import { TranscodeStatusCard } from "./status-card";
 import { useTranscodeActions, useTranscodeStatus } from "./use-transcode";
 
@@ -87,7 +87,7 @@ export function TranscodeQueueTab() {
         filtered={view !== undefined || number !== ""}
         onClearFilters={() => patch({ status: undefined, q: undefined, page: undefined })}
         empty={t("list.empty")}
-        actions={(picked) => <QueueActions picked={picked} status={data} />}
+        renderActions={(picked) => <QueueActions picked={picked} status={data} />}
       />
     </Stack>
   );
@@ -107,7 +107,6 @@ function QueueActions({
   const again = picked.filter((job) => job.can_retry && job.status !== "skipped");
   const restartable = picked.filter((job) => job.can_restart);
   const stoppable = picked.filter((job) => job.can_cancel);
-  const idsOf = (jobs: TranscodeItem[]) => jobs.map((job) => job.id);
   return (
     <>
       <Button

@@ -8,7 +8,6 @@
     "replace": "替换片库"
   },
   "card": {
-    "title": "转码",
     "resume": "继续",
     "pause": "暂停",
     "todo": "还有 {{count}} 件",
@@ -98,7 +97,8 @@
     "score": "画质 {{score}}",
     "newScore": "新的在相同片段上 {{score}}",
     "estimate": "预计 {{size}}",
-    "existing": "现有 {{facts}}"
+    "existing": "现有 {{facts}}",
+    "before": "原来 {{facts}}"
   },
   "actions": {
     "retry": "重试",

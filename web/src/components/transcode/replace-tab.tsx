@@ -10,7 +10,7 @@ import { toneColor } from "@/lib/ui-colors";
 import { useUrlEnum } from "@/lib/url-state";
 import { FolderNeeded } from "./folder-modal";
 import { JobList } from "./job-list";
-import { useAskFirst } from "./job-table";
+import { idsOf, useAskFirst } from "./job-table";
 import { useTranscodeActions, useTranscodeStatus } from "./use-transcode";
 
 export const TRANSCODE_REPLACE_VIEWS = ["ready", "unsent"] as const;
@@ -50,7 +50,7 @@ export function TranscodeReplaceTab() {
         status={data}
         query={view === "ready" ? { replaceable: true } : { unsent: true }}
         empty={t(`replace.empty.${view}`)}
-        actions={(picked) =>
+        renderActions={(picked) =>
           view === "ready" ? (
             <ReadyActions picked={picked} status={data} />
           ) : (
@@ -103,7 +103,7 @@ function UnsentActions({
         leftSection={<IconCloudUpload size={14} />}
         loading={upload.isPending}
         disabled={picked.length === 0}
-        onClick={() => upload.mutate({ body: { ids: picked.map((job) => job.id) } })}
+        onClick={() => upload.mutate({ body: { ids: idsOf(picked) } })}
       >
         {t("actions.upload")}
       </Button>

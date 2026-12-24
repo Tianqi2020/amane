@@ -47,31 +47,33 @@ const VERDICT_TONE: Record<TranscodeVerdict, StatusTone> = {
   unknown: "warning",
 };
 
-const idsOf = (jobs: readonly TranscodeItem[]) => jobs.map((job) => job.id);
+export const idsOf = (jobs: readonly TranscodeItem[]) => jobs.map((job) => job.id);
+
+function askFirst(title: string, message: string, go: () => void) {
+  void confirm({ title, message, confirmLabel: title }).then((ok) => {
+    if (ok) go();
+  });
+}
 
 /** 带确认框的几项操作; 单件与成批共用. */
 export function useAskFirst(status: TranscodeStatusResponse) {
   const { t } = useTranslation("transcode");
   const { cancel, retry, replace, drop } = useTranscodeActions();
-  const ask = (title: string, message: string, danger: boolean, go: () => void) =>
-    void confirm({ title, message, confirmLabel: title, danger }).then((ok) => {
-      if (ok) go();
-    });
   return {
     cancel: (jobs: readonly TranscodeItem[]) => {
       const go = () => cancel.mutate({ body: { ids: idsOf(jobs) } });
       if (jobs.some((job) => job.cq != null))
-        ask(t("actions.cancel"), t("confirm.cancel", { count: jobs.length }), true, go);
+        askFirst(t("actions.cancel"), t("confirm.cancel", { count: jobs.length }), go);
       else go();
     },
     restart: (jobs: readonly TranscodeItem[]) => {
       const go = () => retry.mutate({ body: { ids: idsOf(jobs), restart: true } });
       if (jobs.some((job) => job.cq != null))
-        ask(t("actions.restart"), t("confirm.restart", { count: jobs.length }), true, go);
+        askFirst(t("actions.restart"), t("confirm.restart", { count: jobs.length }), go);
       else go();
     },
     replace: (jobs: readonly TranscodeItem[]) =>
-      ask(
+      askFirst(
         t("actions.replace"),
         [
           t("confirm.replace", { count: jobs.length, folder: status.replaced_folder }),
@@ -79,11 +81,10 @@ export function useAskFirst(status: TranscodeStatusResponse) {
         ]
           .filter((part) => part !== "")
           .join(" "),
-        true,
         () => replace.mutate({ body: { ids: idsOf(jobs) } }),
       ),
     drop: (jobs: readonly TranscodeItem[]) =>
-      ask(t("actions.drop"), t("confirm.drop", { count: jobs.length }), true, () =>
+      askFirst(t("actions.drop"), t("confirm.drop", { count: jobs.length }), () =>
         drop.mutate({ body: { ids: idsOf(jobs) } }),
       ),
   };
@@ -118,11 +119,11 @@ export function JobTable({
                 }
               />
             </Table.Th>
-            <Table.Th>{t("table.film")}</Table.Th>
-            <Table.Th>{t("table.status")}</Table.Th>
+            <Table.Th miw={150}>{t("table.film")}</Table.Th>
+            <Table.Th miw={150}>{t("table.status")}</Table.Th>
             <Table.Th>{t("table.original")}</Table.Th>
             <Table.Th>{t("table.result")}</Table.Th>
-            <Table.Th>{t("table.library")}</Table.Th>
+            <Table.Th miw={170}>{t("table.library")}</Table.Th>
             <Table.Th />
           </Table.Tr>
         </Table.Thead>
@@ -255,7 +256,9 @@ function Versus({ job }: { job: TranscodeItem }) {
       </Badge>
       {facts.length > 0 && (
         <Text size="xs" c="dimmed" title={old?.path}>
-          {t("table.existing", { facts: facts.join(" · ") })}
+          {t(job.replaced_at == null ? "table.existing" : "table.before", {
+            facts: facts.join(" · "),
+          })}
         </Text>
       )}
       {old?.new_score != null && (

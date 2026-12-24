@@ -21,7 +21,7 @@ export function JobList({
   filtered = false,
   onClearFilters,
   empty,
-  actions,
+  renderActions,
 }: {
   status: TranscodeStatusResponse;
   query: Omit<NonNullable<TranscodeJobsData["query"]>, "limit" | "offset">;
@@ -29,7 +29,7 @@ export function JobList({
   onClearFilters?: () => void;
   empty: string;
   /** 成批操作的按钮. */
-  actions: (picked: TranscodeItem[]) => ReactNode;
+  renderActions: (picked: TranscodeItem[]) => ReactNode;
 }) {
   const [page, setPage] = useUrlPage();
   // 勾选只对当时看着的那一页有效
@@ -65,7 +65,7 @@ export function JobList({
       totalPages={Math.max(1, Math.ceil(total / PAGE_SIZE))}
       page={page}
       onChange={setPage}
-      header={<SelectionBar count={picked.length}>{actions(picked)}</SelectionBar>}
+      header={<SelectionBar count={picked.length}>{renderActions(picked)}</SelectionBar>}
     >
       <JobTable
         items={items}
