@@ -845,6 +845,19 @@ async def test_altered_names_retry_once_bypassing_cache_then_succeed(repo: Repos
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["⟦T1⟧はマドンナの専属女優。千葉県出身です。", None])
+async def test_untranslated_answer_is_asked_again_without_the_cache(repo: Repository, bad: str | None) -> None:
+    """第一次拿到的 (可能是缓存里的) 还是日文: 跳过缓存再问一次; 没有译文的是服务失败, 不再问."""
+    actor_id = await _names_setup(repo)
+    translator = GuardTranslator([bad, "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"])
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and res.result.translated == (1 if bad else 0)
+    assert [use_cache for _, use_cache in translator.calls] == ([True, False] if bad else [True])
+
+
+@pytest.mark.asyncio
 async def test_altered_names_twice_is_failed_and_not_stored(repo: Repository) -> None:
     actor_id = await _names_setup(repo)
     bad = "水谷蔚是玛当劳专属女优。千叶县出身。"

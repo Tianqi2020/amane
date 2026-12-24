@@ -308,7 +308,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         roles = assign_roles(guarded.terms, (*required, *aliases))
         with collect_failures() as recorder:
             for attempt in (1, 2):
-                # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
+                # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存. 原因以最后一次为准.
+                error_kind = None
                 raw: str | None = None
                 try:
                     with playing(roles):  # (fork) 人名换成替身再送模型, 见 ``llm/stand_in.py``
@@ -320,13 +321,11 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     kind, status_code = classify_exception(exc)
                     error_kind = str(kind)
                 if not raw:
-                    if error_kind == str(TranslationFailureKind.NAMES_ALTERED):
-                        error_kind = None  # 重试时服务没出译文: 原因以服务失败为准
                     break
                 cleaned = chinese_variant(raw.strip(), target) if target in _ZH_LOCALE else raw.strip()
                 if cleaned == guarded.text or still_source_language(cleaned, lang):
                     error_kind = str(TranslationFailureKind.INVALID_OUTPUT)
-                    break
+                    continue
                 restored = guarded.restore(cleaned)
                 if restored is not None and not guarded.missing(restored):
                     translated, error_kind = restored, None
