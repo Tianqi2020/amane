@@ -285,6 +285,9 @@
   },
   "systemAlerts": {
     "backgroundFailure": {
+      "dismiss": "知道了",
+      "showDetails": "查看明细",
+      "hideDetails": "收起明细",
       "body": "原因: {{reason}}。{{hint}}"
     },
     "title": "系统告警",

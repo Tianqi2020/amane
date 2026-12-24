@@ -632,11 +632,11 @@ async def reconcile_organize_intent(
             try:
                 await asyncio.to_thread(source.unlink)
             except OSError as exc:
-                failures.note(
-                    f"organize_intent:{media_id}",
-                    f"整理中断后删原文件没删掉, 现在源和目标各有一份 (文件 {media_id})",
-                    exc,
-                    threshold=1,
+                failures.item(
+                    "organize_intent",
+                    media_id,
+                    "有 {n} 个文件整理中断后没收好",
+                    f"文件 {media_id} 删原文件没删掉, 源和目标各有一份: {exc}",
                     hint=failures.NEXT_START,
                 )  # (fork)
                 logger.error(
@@ -665,11 +665,11 @@ async def reconcile_organize_intent(
     try:
         found = await commit_organized_media_file(repo, media, dest, Path(intent.library_root), dest_library)
     except Exception as exc:
-        failures.note(
-            f"organize_intent:{media_id}",
-            f"整理中断后库记录没能补提交 (文件 {media_id})",
-            exc,
-            threshold=1,
+        failures.item(
+            "organize_intent",
+            media_id,
+            "有 {n} 个文件整理中断后没收好",
+            f"文件 {media_id} 库记录没能补提交: {exc}",
             hint=failures.NEXT_START,
         )  # (fork)
         logger.error(

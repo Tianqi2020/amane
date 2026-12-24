@@ -5,13 +5,20 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request, Response
+from pydantic import BaseModel
 
+from ... import failures
 from ...app.alerts import CODE_MANUAL_OPS_RECOVERED
 from ...library import op_intents
 from ...release import is_newer
 from ...version import get_version
 from ..deps import ConfigDep, RuntimeDep
 from ..models import DesktopResponse, ReleaseResponse, SystemAlertResponse, SystemAlertsResponse
+
+
+class AlertDismissRequest(BaseModel):
+    key: str
+
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -65,6 +72,12 @@ async def dismiss_manual_ops_alert(runtime: RuntimeDep) -> None:
     """(fork) 中断的写盘操作里拿不准、保留的记录, 用户处理完后消掉: 只删记录, 不碰任何文件."""
     op_intents.dismiss_kept()
     runtime.alerts.clear(CODE_MANUAL_OPS_RECOVERED)
+
+
+@router.post("/alerts/background/dismiss", status_code=204)
+async def dismiss_background_alert(body: AlertDismissRequest) -> None:
+    """(fork) 后台出错告警点「知道了」: 撤掉这一条, 计数清零; 再出错会重新报."""
+    failures.dismiss(body.key)
 
 
 @router.get("/alerts", response_model=SystemAlertsResponse)
