@@ -699,6 +699,22 @@ async def test_followup_gating() -> None:
     assert len(overview_translate_followups(1, JA, _hot())) == 1
 
 
+@pytest.mark.parametrize(
+    ("overview", "english_model", "priority"),
+    [
+        (JA, "qwen", -2),
+        (EN, "qwen", -3),  # 另用一个模型: 等日文的全部译完
+        (EN, "", -2),  # 没配英译模型: 同一个模型译, 不用排后
+        (EN, "sakura", -2),  # 与主模型相同
+    ],
+)
+def test_romanized_overviews_wait_for_the_japanese_ones(overview: str, english_model: str, priority: int) -> None:
+    hot = _hot()
+    hot.llm = hot.llm.model_copy(update={"model": "sakura", "english_model": english_model})
+    [followup] = overview_translate_followups(1, overview, hot)
+    assert followup.priority == priority
+
+
 def test_default_type_concurrency_limits_overview_translation() -> None:
     # 内置默认只在 worker 一处; 配置模型默认为空, 用户列出同一类型则以用户为准
     assert DEFAULT_TYPE_CONCURRENCY == {

@@ -31,7 +31,7 @@ from ..llm.protocol import OverviewTranslator
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import protect, unromanized_glossary
 from ..utils import zhconv
-from ..utils.language import has_han, has_kana
+from ..utils.language import has_han, has_kana, is_romanized
 from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import actor_terms
@@ -48,6 +48,9 @@ __all__ = ["OVERVIEW_TRANSLATE_PRIORITY", "ActorOverviewTranslateHandler", "over
 
 OVERVIEW_TRANSLATE_PRIORITY = -2
 """补译与演员刮削后继的优先级: 低于刮削、推送 (-1) 与一般任务, 不挤占它们."""
+
+ROMANIZED_TRANSLATE_PRIORITY = OVERVIEW_TRANSLATE_PRIORITY - 1
+"""(fork) 罗马字原文另用一个模型 (``llm.english_model``) 时再低一档: 日文的全部译完才轮到, 不然两种按入队先后交替, 本机服务来回换载模型."""
 
 _FAILURES_LIMIT = 50
 _ZHCONV_DIGEST = "zhconv"
@@ -70,7 +73,9 @@ def overview_translate_followups(actor_id: int, overview: str | None, hot: HotSe
             key=f"actor-overview-translate:{actor_id}",
             task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
             payload=ActorOverviewTranslatePayload(actor_ids=[actor_id], push_after=True).model_dump(mode="json"),
-            priority=OVERVIEW_TRANSLATE_PRIORITY,
+            priority=ROMANIZED_TRANSLATE_PRIORITY
+            if hot.llm.english_model.strip() not in ("", hot.llm.model) and is_romanized(overview)
+            else OVERVIEW_TRANSLATE_PRIORITY,
         )
     ]
 
