@@ -40,7 +40,7 @@ SUBTITLE = "字幕"
 """单独存放的字幕. 与 ``CRACKED`` / ``LEAKED`` 一样按登记表里的名字对上, 登记表里删掉就不再认."""
 UNKNOWN_SELLER = "未知卖家"
 
-UNKNOWN_LEVEL = len(Cloud115Grade) + 2
+UNKNOWN_LEVEL = len(Cloud115Grade) + 1
 """来源还没定的一份排在所有级别后面 (见 ``Version.level``)."""
 
 _GRADES = tuple(Cloud115Grade)
@@ -94,9 +94,7 @@ class Version:
 
     @property
     def level(self) -> int:
-        """越小越好: 登记的级别由高到低, 破解的, 转码后的."""
-        if self.transcoded:
-            return len(_GRADES) + 1
+        """越小越好: 登记的级别由高到低, 最后是破解的."""
         return _GRADES.index(self.grade) if self.grade is not None else len(_GRADES)
 
 
@@ -160,7 +158,7 @@ class Versions:
             folder=folder,
             transcoded=transcoded,
             rank=entry.rank,
-            grade=entry.grade,
+            grade=Cloud115Grade.CONVERTED if transcoded else entry.grade,
             review=entry.review,
         )
 

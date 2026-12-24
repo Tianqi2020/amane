@@ -41,6 +41,11 @@ VERSIONS = Versions.from_config(CONFIG)
         ("/片/原版 - 1080官方/ABC-001.rar", "1080-原版"),
         ("/片/无广告水印版 - JavBus磁链/ABC-001.mp4", "JavBus-无水印版"),
         ("/片/外挂字幕 - 简体中文/ABC-001.rar", "字幕"),
+        # 同一个论坛的原版与去水印的分开; 光碟转成的不是光碟原档.
+        ("/片/原版 - 馒头论坛合集/ABC-001.rar", "馒头论坛-原版"),
+        ("/片/无广告水印版 - 馒头论坛/ABC-001.rar", "馒头论坛-无水印版"),
+        ("/片/原版 - ISO/ABC-001.rar", "ISO-原版"),
+        ("/片/原版 - ISO转MP4 (H264)/ABC-001.rar", "ISO转MP4"),
         # 最近的文件夹先说了算; 定不了来源的往上看.
         ("/片/DMM/原版 - R18官方/ABC-001.rar", "R18-原版"),
         ("/片/DMM/某系列/ABC-001.rar", "DMM-原版"),
@@ -165,10 +170,11 @@ def _source(name: str, **fields: object) -> dict[str, object]:
     return {"name": name, "words": [name], **fields}
 
 
-def test_levels_run_from_official_to_transcoded() -> None:
+def test_levels_run_from_official_to_cracked() -> None:
     sources = [
         _source("去水印", label="无水印版"),
         _source("分享", grade="shared"),
+        _source("转成的", grade="converted"),
         _source("官方"),
         _source("写明的", label="无水印版", grade="official"),
     ]
@@ -177,9 +183,11 @@ def test_levels_run_from_official_to_transcoded() -> None:
     )
 
     # 没写级别的按后缀; 写了的以写的为准. 登记次序不影响级别.
-    assert versions.levels == {"官方": 0, "写明的": 0, "分享": 1, "去水印": 2, "AI破解-L2DX": 3, "破解": 3}
+    assert versions.levels == {"官方": 0, "写明的": 0, "分享": 1, "去水印": 2, "转成的": 3, "AI破解-L2DX": 4, "破解": 4}
+    assert max(versions.levels.values()) < UNKNOWN_LEVEL
+    # 由原档转码来的, 不管原来是什么来源.
     transcoded = versions.named("官方", transcoded=True)
-    assert transcoded is not None and max(versions.levels.values()) < transcoded.level < UNKNOWN_LEVEL
+    assert transcoded is not None and transcoded.level == versions.levels["转成的"]
 
 
 def test_unknown_grade_is_refused() -> None:

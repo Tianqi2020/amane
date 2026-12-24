@@ -3860,7 +3860,8 @@
             "options": {
               "official": "Official original",
               "shared": "Original shared by users",
-              "cleaned": "Ads and watermarks removed"
+              "cleaned": "Ads and watermarks removed",
+              "converted": "Re-encoded"
             }
           },
           "review": {

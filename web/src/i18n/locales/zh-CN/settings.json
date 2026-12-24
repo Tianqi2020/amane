@@ -3860,7 +3860,8 @@
             "options": {
               "official": "官方原版",
               "shared": "网友分享的原版",
-              "cleaned": "去掉广告水印的"
+              "cleaned": "去掉广告水印的",
+              "converted": "转过码的"
             }
           },
           "review": {

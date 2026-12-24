@@ -544,7 +544,8 @@
     "grade": {
       "official": "Official original",
       "shared": "Shared original",
-      "cleaned": "Ads removed"
+      "cleaned": "Ads removed",
+      "converted": "Re-encoded"
     },
     "trust": {
       "checked": "Checked",

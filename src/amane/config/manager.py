@@ -4232,6 +4232,7 @@ class Cloud115Grade(StrEnum):
     OFFICIAL = "official"
     SHARED = "shared"
     CLEANED = "cleaned"
+    CONVERTED = "converted"
 
 
 class Cloud115Source(BaseModel):
@@ -4248,7 +4249,7 @@ class Cloud115Source(BaseModel):
     )
     grade: Cloud115Grade = Field(
         default=Cloud115Grade.OFFICIAL,
-        description="级别: official 官方原版 / shared 网友分享的原版 / cleaned 去掉广告水印的. 同一番号有几份时先打包、先取回级别高的",
+        description="级别: official 官方原版 / shared 网友分享的原版 / cleaned 去掉广告水印的 / converted 转过码的. 同一番号有几份时先打包、先取回级别高的",
     )
     review: bool = Field(
         default=False, description="先放「待审核」: 这个来源的片先移到归档文件夹里的「待审核」, 你在 115 上看过再归档"
@@ -4257,7 +4258,7 @@ class Cloud115Source(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _grade_from_label(cls, data: object) -> object:
-        """有级别以前存下的登记表没有这一项: 后缀写着无水印的不是原版."""
+        """没写级别时 (有级别以前存下的登记表) 按后缀: 写着无水印的不是原版."""
         if isinstance(data, dict) and "grade" not in data and "无水印" in str(data.get("label", "")):
             return {**data, "grade": Cloud115Grade.CLEANED}
         return data
@@ -4325,7 +4326,11 @@ def _default_cloud115_sources() -> list[Cloud115Source]:
         Cloud115Source(name="ISO", words=["ISO"]),
         Cloud115Source(name="1080", words=["1080官方"]),
         Cloud115Source(name="JavBus", label="无水印版", words=["JavBus"]),
-        Cloud115Source(name="馒头论坛", label="无水印版", words=["馒头"]),
+        Cloud115Source(name="馒头论坛", grade=Cloud115Grade.SHARED, words=["馒头"]),
+        Cloud115Source(
+            name="馒头论坛-无水印版", label="", grade=Cloud115Grade.CLEANED, words=["无广告水印版 - 馒头论坛"]
+        ),
+        Cloud115Source(name="ISO转MP4", label="", grade=Cloud115Grade.CONVERTED, words=["ISO转MP4"]),
         Cloud115Source(name="字幕", label="", words=["外挂字幕", "外掛字幕"]),
     ]
 
