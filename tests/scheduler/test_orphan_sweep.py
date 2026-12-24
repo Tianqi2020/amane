@@ -8,6 +8,7 @@ from sqlmodel import col, select
 
 from amane.db.models import (
     Actor,
+    ActorAlias,
     ActorCorrection,
     CostarRecord,
     CostarStatus,
@@ -39,7 +40,8 @@ class _Clock:
 
 
 def _sweep(repo: Repository, tmp_path: Path, clock: _Clock) -> OrphanSweep:
-    return OrphanSweep(repo, tmp_path / "amane.db", tmp_path, clock=clock)
+    fk = tmp_path / "amane-fk.db"  # fk_repo 的库文件
+    return OrphanSweep(repo, fk if fk.exists() else tmp_path / "amane.db", tmp_path, clock=clock)
 
 
 async def _add(repo: Repository, *rows: object) -> None:
@@ -138,7 +140,8 @@ async def test_hand_typed_ids_count_as_touched(repo: Repository, tmp_path: Path)
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_archive_keeps_cascaded_rows_and_restore_stays(repo: Repository, tmp_path: Path) -> None:
+async def test_archive_keeps_cascaded_rows_and_restore_stays(fk_repo: Repository, tmp_path: Path) -> None:
+    repo = fk_repo  # 连带删除要开外键 (与生产一致)
     await _add(repo, Actor(id=8, name="空人"))
     await _add(repo, ActorCorrection(batch_id="b", actor_id=8, kind="alias", target="旧名"))
     assert await _sweep(repo, tmp_path, _Clock()).tick() == 1
@@ -147,7 +150,7 @@ async def test_archive_keeps_cascaded_rows_and_restore_stays(repo: Repository, t
     assert [c["target"] for c in row["children"]["actor_corrections"]] == ["旧名"]
     assert find_archived(tmp_path / "archive", file, kind, 8) == row
     assert find_archived(tmp_path / "archive", "../amane.db", kind, 8) is None
-    assert await repo.restore_orphan(FacetKind.ACTOR, row) == 8
+    assert await repo.restore_orphan(FacetKind.ACTOR, row) == (8, 0)
 
     async with repo._session() as session:
         assert [c.target for c in (await session.exec(select(ActorCorrection))).all()] == ["旧名"]
@@ -156,6 +159,45 @@ async def test_archive_keeps_cascaded_rows_and_restore_stays(repo: Repository, t
     request_orphan_sweep()
     assert await _sweep(repo, tmp_path, _Clock()).tick() == 0
     assert await _names(repo, Actor) == {"空人"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_writes_linked_rows_whose_ids_were_reused(fk_repo: Repository, tmp_path: Path) -> None:
+    repo = fk_repo  # 连带删除要开外键 (与生产一致)
+    await _add(repo, Actor(id=8, name="空人"))
+    await _add(
+        repo,
+        ActorAlias(actor_id=8, name="旧名"),
+        ActorCorrection(batch_id="b", actor_id=8, kind="alias", target="旧名"),
+    )
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 1
+    [(_, _, row)] = read_orphan_archive(tmp_path / "archive", 10)
+    # 新演员的别名与纠正行占用了刚腾出的行号
+    await _add(repo, Actor(id=9, name="新人"))
+    await _add(
+        repo,
+        ActorAlias(actor_id=9, name="新名"),
+        ActorCorrection(batch_id="c", actor_id=9, kind="alias", target="新名"),
+    )
+
+    assert await repo.restore_orphan(FacetKind.ACTOR, row) == (8, 0)
+    async with repo._session() as session:
+        aliases = (await session.exec(select(ActorAlias))).all()
+        notes = (await session.exec(select(ActorCorrection))).all()
+    assert sorted((a.actor_id, a.name) for a in aliases) == [(8, "旧名"), (9, "新名")]
+    assert sorted((n.actor_id, n.target) for n in notes) == [(8, "旧名"), (9, "新名")]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_counts_rows_that_could_not_be_written(fk_repo: Repository, tmp_path: Path) -> None:
+    repo = fk_repo  # 连带删除要开外键 (与生产一致)
+    await _add(repo, Actor(id=8, name="空人"))
+    await _add(repo, ActorAlias(actor_id=8, name="旧名"))
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 1
+    [(_, _, row)] = read_orphan_archive(tmp_path / "archive", 10)
+    row["children"]["actor_aliases"] *= 2  # 第二行撞唯一键, 写不进去
+
+    assert await repo.restore_orphan(FacetKind.ACTOR, row) == (8, 1)
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -21,6 +21,7 @@ from ..models.maintenance import (
     OrphanItem,
     OrphanKindReport,
     RescueFilledRevertResponse,
+    RestoredOrphan,
 )
 
 logger = structlog.get_logger()
@@ -116,8 +117,8 @@ async def list_orphan_archive(
     ]
 
 
-@router.post("/orphans/restore", status_code=204)
-async def restore_orphan(req: ArchivedOrphan, repo: RepoDep, config: ConfigDep) -> None:
+@router.post("/orphans/restore")
+async def restore_orphan(req: ArchivedOrphan, repo: RepoDep, config: ConfigDep) -> RestoredOrphan:
     """(fork) 按留档放回一个条目与连带记录; 放回过的不再当空条目清."""
     row = await asyncio.to_thread(
         find_archived, config.cold.data_dir / ARCHIVE_DIRNAME, req.file, str(req.kind), req.id
@@ -125,10 +126,11 @@ async def restore_orphan(req: ArchivedOrphan, repo: RepoDep, config: ConfigDep) 
     if row is None:
         raise HTTPException(status_code=404, detail="留档里没有这一条")
     try:
-        await repo.restore_orphan(req.kind, row)
+        _, missing = await repo.restore_orphan(req.kind, row)
     except OrphanRestoreConflict as exc:
         raise HTTPException(status_code=409, detail="同名条目已经在库里") from exc
-    logger.info("orphan entry restored", kind=str(req.kind), name=row["raw"]["name"])
+    logger.info("orphan entry restored", kind=str(req.kind), name=row["raw"]["name"], missing=missing)
+    return RestoredOrphan(missing=missing)
 
 
 @router.post("/rescue-filled/revert")

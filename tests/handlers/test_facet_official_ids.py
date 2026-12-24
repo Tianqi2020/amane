@@ -44,6 +44,12 @@ def test_nobody_has_works_stays_for_a_person() -> None:
     assert outcome is RejudgeOutcome.KEEP
 
 
+@pytest.mark.parametrize("kind", [FacetKind.PUBLISHER, FacetKind.DIRECTOR])
+def test_name_without_any_official_entry_stays_for_a_person(kind: FacetKind) -> None:
+    outcome, reason, _ = judge_names(kind, ["甲社", "甲舎"], {"甲社": {1: 3}, "甲舎": {}})
+    assert outcome is RejudgeOutcome.KEEP and "查不到「甲舎」" in reason
+
+
 @pytest.mark.asyncio
 async def test_pending_publisher_pair_is_declined_by_the_rejudge(repo: Repository, monkeypatch) -> None:
     async def works(hot: object, kind: object, names: object) -> dict[str, dict[int, int]]:
