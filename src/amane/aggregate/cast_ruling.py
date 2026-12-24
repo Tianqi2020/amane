@@ -663,7 +663,7 @@ def rule_cast(
         entity = film.entity(person.name)
         who = "演员库里身份核对过" if entity and entity.identity_verified else "演员库里没核对过她"
         entry = _entry(film, person.name, "pending", "single_source")
-        entry["basis"] = f"{person.mentioned_by} 的素人百科页写她与本片共演 ({who}); 只凭这一句不自动加"
+        entry["basis"] = f"{person.mentioned_by} 的素人百科页条目里写了她也在本片 ({who}); 只凭这一句不自动加"
         result.entries.append({**entry, "sources": ["sougouwiki"], "groups": [source_group("sougouwiki")]})
     for entry in result.entries:
         if text := basis(str(entry["name"]), str(entry["reason"])):
