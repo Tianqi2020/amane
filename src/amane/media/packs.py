@@ -74,7 +74,8 @@ class Packed:
     """密码指纹; 与 ``key_id`` 都为 ``None`` 即没有加密."""
     file: PackFile
     """包的字节数与 SHA-1 (算不出来时为空, 不算失败)."""
-    draft: PackDraft
+    draft: PackDraft | None
+    """(fork) 沿用的旧包没有: 撤掉时不动它."""
 
 
 async def in_thread[**P, R](stop: threading.Event, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
@@ -143,7 +144,7 @@ async def pack_files(
 
 async def withdraw_packs(repo: Repository, packed: Sequence[Packed]) -> None:
     """撤掉 ``pack_files`` 刚写出、还没转正的包与它们占住的登记. 删不掉的包留着登记, 它的钥匙仍然占着."""
-    await asyncio.shield(_withdraw(repo, [pack.draft for pack in packed]))
+    await asyncio.shield(_withdraw(repo, [pack.draft for pack in packed if pack.draft is not None]))
 
 
 async def check_pack(
@@ -192,6 +193,14 @@ async def unpack(
         return sorted(dest.iterdir())
 
     return await in_thread(stop, extract)
+
+
+async def matches_current_key(
+    config: DiscardConfig, kind: DiscardPackKind, key_id: str | None, password_id: str | None
+) -> bool:
+    """(fork) 按登记的钥匙打的包, 是不是现在这种包要用的那把."""
+    key = await asyncio.to_thread(_choose_key, config, kind)
+    return (key.key_id, key.password_id) == (key_id, password_id)
 
 
 async def pack_sums(

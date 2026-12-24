@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
 import structlog
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from ...crawlers.actor import actor_registry
@@ -28,6 +28,7 @@ from ...handlers.actor_site_backfill import queue_site_backfill
 from ...media import manual_crop_image
 from ...media.user_import import import_upload
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
+from ...undo import new_batch
 from ...utils.collections import unique_ids
 from ...utils.dates import normalize_partial_date
 from ...utils.model import to_resp
@@ -62,6 +63,7 @@ from ..models.actors import normalize_actor_locks
 from ..support.actor_pages import snapshot_page_url, used_page_urls  # (fork)
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.performer_flag import flag_info  # (fork)
+from ..support.undo_header import offer_undo
 from .saved_queries import resolve_saved_query_id_subquery
 
 logger = structlog.get_logger()
@@ -251,10 +253,11 @@ async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRe
 
 
 @router.post("/batch/user-tags")
-async def batch_actor_user_tags(req: ActorUserTagsRequest, repo: RepoDep) -> UserTagLinksResponse:
+async def batch_actor_user_tags(req: ActorUserTagsRequest, repo: RepoDep, response: Response) -> UserTagLinksResponse:
     """把一组用户标签应用到一组演员; 未知标签 id 返回 404, 不存在的演员 id 计入 missing."""
+    batch = new_batch()  # (fork)
     try:
-        result = await repo.apply_actor_user_tags(req.ids, req.user_tag_ids, action=req.action)
+        result = await repo.apply_actor_user_tags(req.ids, req.user_tag_ids, action=req.action, batch=batch)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     logger.info(
@@ -264,19 +267,26 @@ async def batch_actor_user_tags(req: ActorUserTagsRequest, repo: RepoDep) -> Use
         unchanged=result.unchanged,
         missing=result.missing,
     )
+    offer_undo(response, batch, result.changed)
     return UserTagLinksResponse(changed=result.changed, unchanged=result.unchanged, missing=result.missing)
 
 
 @router.post("/batch/gender")
-async def batch_actor_gender(req: ActorGenderBatchRequest, repo: RepoDep) -> ActorGenderBatchResponse:
+async def batch_actor_gender(
+    req: ActorGenderBatchRequest, repo: RepoDep, response: Response
+) -> ActorGenderBatchResponse:
     """批量写入性别; 写入字段与单条 PATCH 一样自动加锁, 不存在的演员 id 计入 missing."""
-    updated, missing = await repo.batch_set_actor_gender(req.ids, req.gender)
+    batch = new_batch()  # (fork)
+    updated, missing = await repo.batch_set_actor_gender(req.ids, req.gender, batch=batch)
     logger.info("actor gender batch updated", updated=updated, missing=missing)
+    offer_undo(response, batch, updated)
     return ActorGenderBatchResponse(updated=updated, missing=missing)
 
 
 @router.post("/batch")
-async def batch_actors(req: ActorBatchRequest, repo: RepoDep, config: ConfigDep) -> ActorBatchResponse:
+async def batch_actors(
+    req: ActorBatchRequest, repo: RepoDep, config: ConfigDep, response: Response
+) -> ActorBatchResponse:
     """对一批演员执行同一动作; 单个事务; 不存在的 id 计入 missing 而不报 404.
 
     收藏写入配置 ``feature_tags.favorite`` 名的用户标签, 由服务端现解析名称, 调用方不读配置.
@@ -284,6 +294,7 @@ async def batch_actors(req: ActorBatchRequest, repo: RepoDep, config: ConfigDep)
     """
     ids = unique_ids(req.ids)
     skipped = len(req.ids) - len(ids)
+    batch = new_batch()  # (fork)
     match req.action:
         case ActorBatchAction.FAVORITE | ActorBatchAction.UNFAVORITE:
             result = await repo.apply_feature_user_tag(
@@ -291,6 +302,7 @@ async def batch_actors(req: ActorBatchRequest, repo: RepoDep, config: ConfigDep)
                 name=config.hot.feature_tags.favorite,
                 action="attach" if req.action == ActorBatchAction.FAVORITE else "detach",
                 scope="actor",
+                batch=batch,
             )
             logger.info(
                 "actor batch favorite",
@@ -299,6 +311,7 @@ async def batch_actors(req: ActorBatchRequest, repo: RepoDep, config: ConfigDep)
                 unchanged=result.unchanged,
                 missing=result.missing,
             )
+            offer_undo(response, batch, result.changed)
             return ActorBatchResponse(
                 changed=result.changed,
                 unchanged=result.unchanged,

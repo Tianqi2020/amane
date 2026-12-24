@@ -9,6 +9,7 @@ import {
   listUndoRecordsOptions,
   restoreUndoBatchMutation,
   restoreUndoRecordMutation,
+  revertConfigChangeMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { UndoRecordItem, UndoRestoreResponse } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
@@ -16,6 +17,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { ListPagination } from "@/components/common/list-pagination";
 import { TabToolbar } from "@/components/common/tab-toolbar";
+import { FieldChanges } from "@/components/provenance/field-changes";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
@@ -127,6 +129,11 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
   };
   const restore = useMutation({ ...restoreUndoRecordMutation(), onSuccess: done });
   const restoreBatch = useMutation({ ...restoreUndoBatchMutation(), onSuccess: done });
+  // 设置的改回走保存设置那条路, 不走通用恢复.
+  const revertConfig = useMutation({
+    ...revertConfigChangeMutation(),
+    onSuccess: () => void queryClient.invalidateQueries(),
+  });
 
   async function onRestore(item: UndoRecordItem, whole: boolean) {
     const ok = await confirm({
@@ -137,12 +144,13 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
     });
     if (!ok) return;
     setResult(null);
-    if (whole && item.batch) restoreBatch.mutate({ path: { batch: item.batch } });
+    if (item.kind === "config_change") revertConfig.mutate({ path: { record_id: item.id } });
+    else if (whole && item.batch) restoreBatch.mutate({ path: { batch: item.batch } });
     else restore.mutate({ path: { record_id: item.id } });
   }
 
   const total = list.data?.total ?? 0;
-  const error = list.error ?? restore.error ?? restoreBatch.error;
+  const error = list.error ?? restore.error ?? restoreBatch.error ?? revertConfig.error;
   return (
     <Stack gap="md">
       <TabToolbar
@@ -269,6 +277,9 @@ export function UndoRecordsButton({ scope }: { scope: UndoScope }) {
         cancelLabel={t("close")}
       >
         {opened ? <UndoRecordsPanel scope={scope} /> : null}
+        {opened && scope.entity === "metadata" && scope.entityId !== undefined ? (
+          <FieldChanges metadataId={scope.entityId} />
+        ) : null}
       </FormModal>
     </>
   );

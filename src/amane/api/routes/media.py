@@ -1,6 +1,7 @@
 from collections import Counter
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
 
@@ -11,7 +12,7 @@ from ...db.models import MediaFile, MediaFileStatus, MediaSortField, SortOrder
 from ...handlers.duration_review import recheck_after_removal
 from ...handlers.file_marks import FileMarksImageOutcome, update_file_marks
 from ...handlers.nfo_rating import update_nfo_rating
-from ...media.nfo_backup import RestoreOutcome, restore_nfo_backup
+from ...media.nfo_backup import NfoVersion, RestoreOutcome, nfo_backup_times, restore_nfo_backup
 from ...media.nfo_marks import FileMarksNfoOutcome, NfoRatingOutcome
 from ...media.watermarks import user_watermark_dir
 from ...parsing import ContentType, Mosaic
@@ -22,6 +23,7 @@ from ..models import (
     FileMarksNfoCounts,
     MediaBatchDeleteRequest,
     MediaBatchDeleteResponse,
+    MediaBatchNfoBackupsResponse,
     MediaBatchRestoreNfoRequest,
     MediaBatchRestoreNfoResponse,
     MediaBatchStereoFormatRequest,
@@ -33,6 +35,7 @@ from ..models import (
     MediaFileResponse,
     MediaFileUpdateRequest,
     MediaListResponse,
+    NfoBackupDates,
     NfoRatingCounts,
     to_media_file_response,
 )
@@ -123,6 +126,29 @@ async def batch_delete_media(
     return MediaBatchDeleteResponse(deleted=removed.count, missing=missing)
 
 
+@router.post("/batch/nfo-backups")
+async def batch_nfo_backups(req: MediaBatchRestoreNfoRequest, repo: RepoDep) -> MediaBatchNfoBackupsResponse:
+    """(fork) 还原前查: 两个选项各能还原多少个、备份是哪天的. 只读."""
+    times: dict[NfoVersion, list[float]] = {version: [] for version in NfoVersion}
+    for media in await repo.list_media_files(ids=req.ids, limit=None):
+        found = await nfo_backup_times(Path(media.path))
+        for version, stamp in (found or {}).items():
+            times[version].append(stamp)
+
+    def dates(stamps: list[float]) -> NfoBackupDates:
+        if not stamps:
+            return NfoBackupDates()
+        return NfoBackupDates(
+            files=len(stamps),
+            earliest=datetime.fromtimestamp(min(stamps), UTC),
+            latest=datetime.fromtimestamp(max(stamps), UTC),
+        )
+
+    return MediaBatchNfoBackupsResponse(
+        previous=dates(times[NfoVersion.PREVIOUS]), original=dates(times[NfoVersion.ORIGINAL])
+    )
+
+
 @router.post("/batch/restore-nfo")
 async def batch_restore_nfo(
     req: MediaBatchRestoreNfoRequest, repo: RepoDep, runtime: RuntimeDep
@@ -159,7 +185,7 @@ async def batch_restore_nfo(
                 continue
             lib = libraries.get(media.library_id)
             root = Path(lib.root_for(media.path)) if lib is not None else None
-            outcome = await restore_nfo_backup(Path(media.path), library_root=root)
+            outcome = await restore_nfo_backup(Path(media.path), library_root=root, version=req.version)
             buckets[outcome].append(media.id)
     logger.info(
         "nfo backups restored",

@@ -47,6 +47,7 @@ from ..utils.settle import settle_before_cancel  # (fork)
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
 from .discard_data_pack import build_pack_material, data_job
+from .discard_leftovers import find_leftovers
 from .discard_movie_nfo import combine_mirror, ensure_movie_nfos, mirror_notes, remove_movie_nfos
 from .duration_review import recheck_after_removal
 from .models import DiscardPayload, DiscardRestorePayload, DiscardRestoreResult, DiscardResult
@@ -239,10 +240,15 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             media_files, libraries = await self._collect(metadata)
             sources = await self._sources(media_files, libraries)
             names = await self._pack_names(metadata, sources)
+            # (fork) 上次弃置后撤销留下的包: 沿用或移进回收目录
+            old = await find_leftovers(self._repo, config, metadata, sources, archive_root, names)
             plans = await asyncio.to_thread(
-                files.precheck_sources, sources, archive_root, config.recovery_percent, names
+                files.precheck_sources, sources, archive_root, config.recovery_percent, names, old.replaceable
             )
-            return await self._execute(payload, metadata, config, archive_root, media_files, libraries, plans)
+            await old.clear(archive_root)
+            return await self._execute(
+                payload, metadata, config, archive_root, media_files, libraries, plans, old.reuse
+            )
 
     async def _pack_names(self, metadata: Metadata, sources: Sequence[files.SourceFile]) -> list[str]:
         """(fork) 每个视频的包名 (规则见 ``pack_stems``); 避开这部片没退役、又已传到 115 或本机已经没有的包名 (可能传走了没回填)."""
@@ -272,6 +278,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         media_files: Sequence[MediaFile],
         libraries: dict[int, Library],
         plans: list[files.PackPlan],
+        reused: Mapping[Path, Packed],
     ) -> TaskResult[DiscardResult]:
         discarded_at = datetime.now(UTC)
         packed: list[Packed] = []
@@ -295,7 +302,8 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         )
         pictures = {plan.archive: await probe_video_size(plan.source.video) for plan in plans}  # (fork)
         try:
-            packed = await self._pack_videos(metadata, config, archive_root, plans)
+            fresh = [plan for plan in plans if plan.archive not in reused]  # (fork)
+            packed = await self._pack_videos(metadata, config, archive_root, fresh) if fresh else []
             logger.info("discard archives ready", archives=[str(plan.archive) for plan in plans])
             packed += await self._pack_data(payload, metadata, config, plans, discarded_at)
             for plan in plans:  # 预检之后原文件一直没变过, 才能移走
@@ -310,7 +318,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             raise
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
         return await settle_before_cancel(
-            self._commit(payload, media_files, libraries, plans, discarded_at, packed, pictures, token)
+            self._commit(payload, media_files, libraries, plans, discarded_at, packed, pictures, token, reused)
         )
 
     async def _pack_videos(
@@ -355,11 +363,12 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         packed: Sequence[Packed],
         pictures: Mapping[Path, VideoSize | None],
         token: str | None = None,
+        reused: Mapping[Path, Packed] | None = None,
     ) -> TaskResult[DiscardResult]:
         total = len(plans)
         staged: list[tuple[Path, Path]] = []
         committed = False
-        by_path = {pack.path: pack for pack in packed}
+        by_path = {**(reused or {}), **{pack.path: pack for pack in packed}}
         try:
             staged = await asyncio.to_thread(files.stage_sources, plans, token)
             logger.info("discard sources staged", files=len(staged))
@@ -374,7 +383,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
                 record,
                 media_ids,
                 at=discarded_at,
-                packs={str(path): pack.file for path, pack in by_path.items()},
+                packs={str(pack.path): pack.file for pack in packed},  # (fork) 沿用的旧包没重写, 不算新写
             )
             if updated is None:
                 raise files.DiscardError("写入弃置状态失败 (影片已被删除或已是弃置状态), 原文件已放回")

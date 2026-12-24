@@ -1,5 +1,6 @@
 """/media/batch/delete HTTP 接线: 计数口径与单条批量删除."""
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -190,3 +191,53 @@ class TestMediaStereoFormat:
         assert len((await client.get("media", params={"definition": "5K"})).json()["items"]) == 1
         meta_resp = await client.get("metadata", params={"definition": "6K"})
         assert meta_resp.status_code == 200
+
+
+class TestRestoreNfoVersion:
+    """改写过不止一次的 NFO: 默认回到上一版, 另可回到最早那份."""
+
+    async def _seed(self, repo: Repository, tmp_path: Path) -> tuple[int, Path]:
+        directory = tmp_path / "ABC-005"
+        directory.mkdir()
+        for name, text, day in (
+            ("ABC-005.nfo.bak", "最早", 1),
+            (f"ABC-005.nfo.{'a' * 12}.bak", "上一版", 2),
+            ("ABC-005.nfo", "现在的", 3),
+        ):
+            path = directory / name
+            path.write_text(text, encoding="utf-8")
+            os.utime(path, (day * 86_400, day * 86_400))
+        library = await repo.create_library(name="versions", path=str(tmp_path))
+        assert library.id is not None
+        media = await repo.create_media_file(library_id=library.id, path=str(directory / "ABC-005.mp4"))
+        assert media.id is not None
+        return media.id, directory
+
+    @pytest.mark.parametrize(("version", "text"), [(None, "上一版"), ("previous", "上一版"), ("original", "最早")])
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_restores_the_chosen_version(
+        self, client: AsyncClient, repo: Repository, tmp_path: Path, version: str | None, text: str
+    ) -> None:
+        media_id, directory = await self._seed(repo, tmp_path)
+        body: dict[str, object] = {"ids": [media_id]}
+        if version is not None:
+            body["version"] = version
+
+        resp = await client.post("media/batch/restore-nfo", json=body)
+
+        assert resp.json()["restored"] == [media_id]
+        assert (directory / "ABC-005.nfo").read_text(encoding="utf-8") == text
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_preview_tells_which_day(self, client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+        """还原前要能看到两份各是哪一天的; 预览不动磁盘."""
+        media_id, directory = await self._seed(repo, tmp_path)
+
+        resp = await client.post("media/batch/nfo-backups", json={"ids": [media_id]})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["previous"]["files"] == 1
+        assert body["previous"]["latest"].startswith("1970-01-03")
+        assert body["original"]["earliest"].startswith("1970-01-02")
+        assert (directory / "ABC-005.nfo").read_text(encoding="utf-8") == "现在的"

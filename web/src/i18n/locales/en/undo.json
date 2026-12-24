@@ -33,6 +33,11 @@
     "skipped": "{{value}} values were left as they are:"
   },
   "close": "Close",
+  "toast": {
+    "undo": "Undo",
+    "done": "Undone: {{value}} items",
+    "partial": "Undone: {{value}} items; some could not be restored, see Change history"
+  },
   "tables": {
     "metadata": "movie",
     "actors": "performer",
@@ -59,5 +64,30 @@
     "feed_items": "feed item",
     "schedules": "schedule",
     "localized_names": "localized name"
+  },
+  "fieldChanges": {
+    "title": "Field changes",
+    "time": "Time",
+    "field": "Field",
+    "before": "Before",
+    "after": "After",
+    "source": "Source"
+  },
+  "auto": {
+    "title": "Undo automatic actions",
+    "placeholders": "Placeholder verdicts",
+    "placeholdersConfirm": "Move this rule's automatic verdicts back to the review list and remove its placeholder marks (files are not touched)?",
+    "placeholdersDone": "Moved back {{verdicts}} verdicts, removed {{rows}} marks",
+    "rules": {
+      "calibrated": "Calibrated sources",
+      "same_as_other_site": "Compared with other sites' covers",
+      "shared_url": "URL shared by several releases"
+    },
+    "rescue": "Reopen auto-closed failures",
+    "rescueConfirm": "Reopen the failures that were closed automatically because the data was filled elsewhere?",
+    "rescueDone": "Reopened {{value}} rows",
+    "withdraw": "Restore withdrawn aliases and fields",
+    "withdrawConfirm": "Restore the aliases and fields withdrawn by this scrape? Values edited since then are kept.",
+    "withdrawDone": "Restored {{value}}, skipped {{skipped}}"
   }
 }

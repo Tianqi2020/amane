@@ -1,7 +1,7 @@
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...crawlers.r18dev_version import imported_at
 from ...db.models import (
@@ -17,6 +17,7 @@ from ...db.repo_types import FacetBatchResult, FacetItem
 from ...db.review_sort import FilmRuleSortField  # (fork)
 from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_report
 from ...handlers.tag_translation import follow_tag_translations
+from ...undo import new_batch
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
@@ -45,6 +46,7 @@ from ..models import (
 )
 from ..support.facet_covers import FACET_LIST_MAX, facet_covers  # (fork)
 from ..support.facet_sync import submit_change_sync
+from ..support.undo_header import offer_undo
 
 logger = structlog.get_logger()
 
@@ -252,7 +254,9 @@ async def batch_delete_facet_rules(
 
 
 @router.post("/{kind}/batch")
-async def batch_facets(kind: FacetKind, req: FacetBatchRequest, repo: RepoDep) -> FacetBatchResponse:
+async def batch_facets(
+    kind: FacetKind, req: FacetBatchRequest, repo: RepoDep, response: Response
+) -> FacetBatchResponse:
     """对一批分类执行同一个动作, 单个事务.
 
     不存在的 id 计入 ``missing`` 而不报 404 — 批量请求里某个 id 已失效不该让整批无结果. 动作语义
@@ -260,11 +264,12 @@ async def batch_facets(kind: FacetKind, req: FacetBatchRequest, repo: RepoDep) -
     """
     if req.action is not FacetBatchAction.DELETE and kind not in FAVORITE_FACET_KINDS:
         raise HTTPException(status_code=400, detail="该分类不支持收藏")
+    batch = new_batch()  # (fork)
     match req.action:
         case FacetBatchAction.FAVORITE:
-            result = await repo.set_facets_favorite(kind, req.facet_ids, is_favorite=True)
+            result = await repo.set_facets_favorite(kind, req.facet_ids, is_favorite=True, batch=batch)
         case FacetBatchAction.UNFAVORITE:
-            result = await repo.set_facets_favorite(kind, req.facet_ids, is_favorite=False)
+            result = await repo.set_facets_favorite(kind, req.facet_ids, is_favorite=False, batch=batch)
         case FacetBatchAction.DELETE:
             changed, missing = await repo.batch_delete_facets(kind, req.facet_ids, add_rule=req.add_rule)
             result = FacetBatchResult(changed=changed, unchanged=0, missing=missing)
@@ -276,7 +281,13 @@ async def batch_facets(kind: FacetKind, req: FacetBatchRequest, repo: RepoDep) -
         unchanged=result.unchanged,
         missing=result.missing,
     )
-    return FacetBatchResponse(changed=result.changed, unchanged=result.unchanged, missing=result.missing)
+    if req.action is not FacetBatchAction.DELETE:
+        offer_undo(response, batch, result.changed)
+    return FacetBatchResponse(
+        changed=result.changed,
+        unchanged=result.unchanged,
+        missing=result.missing,
+    )
 
 
 @router.get("/{kind}/{facet_id}")
