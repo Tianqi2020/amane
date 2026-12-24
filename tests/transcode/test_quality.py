@@ -42,6 +42,17 @@ def test_search_finds_the_largest_passing_value(goal: Goal, curve: dict[str, flo
     assert tried <= 7
 
 
+@pytest.mark.parametrize(
+    ("goal", "smaller"),
+    [(Goal(1.5, 6, 95), True), (Goal(3, 2, 95), True), (Goal(3, 6, 85), False)],
+    ids=["max_loss", "max_loss_worst", "good_enough"],
+)
+def test_each_part_of_the_goal_changes_the_choice(goal: Goal, smaller: bool) -> None:
+    curve = {"ceiling": 94, "knee": 20, "slope": 0.5}
+    usual, changed = _search(Goal(3, 6, 95), curve)[0], _search(goal, curve)[0]
+    assert (changed.cq < usual.cq - 1) if smaller else (changed.cq > usual.cq + 1)
+
+
 def test_the_worst_segment_counts() -> None:
     goal = Goal(loss=3, worst_loss=5, enough=99)
     reference = _trial(20, 95, 95, 95, 95)

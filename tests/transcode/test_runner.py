@@ -15,7 +15,7 @@ from amane.db.repos import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStep
 from amane.transcode.probe import read_facts
 from amane.transcode.records import MARK, NotWorthIt, TranscodeTrouble, TranscodeWaits, plan_of
-from amane.transcode.runner import Transcoder
+from amane.transcode.runner import Source, Transcoder
 
 from .conftest import x265
 
@@ -26,10 +26,10 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
-def _transcoder(repo: Repository, tools: Tools, tmp_path: Path) -> Transcoder:
+def _transcoder(repo: Repository, tools: Tools, tmp_path: Path, kind: type[Transcoder] = Transcoder) -> Transcoder:
     output = tmp_path / "out"
     output.mkdir(exist_ok=True)
-    return Transcoder(
+    return kind(
         repo=repo,
         tools=tools,
         config=TranscodeConfig(hardware_decode=False, score_threads=2),
@@ -135,6 +135,51 @@ async def test_small_saving_is_skipped_unless_told(repo: Repository, tools: Tool
     plan.anyway = True
     row = await repo.change_transcode_job(row.id or 0, plan=plan.model_dump(mode="json"))
     assert (await _transcoder(repo, tools, tmp_path).run(row)).step == TranscodeStep.PLACED
+
+
+async def test_the_saving_wanted_is_adjustable(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    transcoder = _transcoder(repo, tools, tmp_path)
+    transcoder.config.min_saving_percent = 90
+    with pytest.raises(NotWorthIt, match="90%"):
+        await transcoder.run(await _job(repo, film))
+
+
+FAULTS: list[tuple[list[str] | None, str]] = [
+    (["-an"], "音轨"),
+    (["-sn"], "字幕"),
+    (["-map_chapters", "-1"], "章节"),
+    (["-t", "6"], "帧数"),
+    (None, "解码时有错误"),
+]
+"""合并以后动的手脚 (``None`` = 中间坏了一块), 与核对时说的原因."""
+
+
+async def test_a_faulty_result_is_never_delivered(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    """少了音轨、字幕、章节、画面, 或不能完整播放: 不放进输出文件夹, 因此不会换进片库. 只转一次, 逐项核对."""
+
+    def spoil(good: Path, args: list[str] | None) -> Path:
+        bad = good.with_name("bad.mp4")
+        if args is not None:
+            cmd = [tools.ffmpeg, "-v", "error", "-y", "-i", good, "-map", "0", "-c", "copy", *args, bad]
+            subprocess.run(cmd, check=True)
+            return bad
+        data = bytearray(good.read_bytes())
+        middle = len(data) // 2
+        data[middle : middle + 4000] = bytes(4000)
+        bad.write_bytes(data)
+        return bad
+
+    class Faulty(Transcoder):
+        async def _check(self, job: TranscodeJob, source: Source, joined: Path) -> TranscodeJob:
+            for args, says in FAULTS:
+                with pytest.raises(TranscodeTrouble) as caught:
+                    await Transcoder._check(self, job, source, spoil(joined, args))
+                assert caught.value.problem == TranscodeProblem.MISMATCH and says in caught.value.detail
+            return await Transcoder._check(self, job, source, spoil(joined, ["-an"]))
+
+    with pytest.raises(TranscodeTrouble, match="音轨"):
+        await _transcoder(repo, tools, tmp_path, Faulty).run(await _job(repo, film))
+    assert not list((tmp_path / "out").rglob("ABC-123*"))
 
 
 async def test_a_changed_or_missing_source_stops(repo: Repository, tools: Tools, tmp_path: Path) -> None:

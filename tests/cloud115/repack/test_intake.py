@@ -208,8 +208,10 @@ async def test_what_was_transcoded_or_canceled_is_not_taken(
 ) -> None:
     await shelf.film("ABC-001.mp4")
     [row] = await shelf.seeds(("DMM", 1080, VERIFIED))
-    job = TranscodeJob(origin=origin, status=status, match_key="abc-1", source="/in/a.mp4", source_size=1)
-    job.source_mtime_ns, job.version = 1, "DMM"
+    job = TranscodeJob(
+        origin=origin, status=status, match_key="abc-1", source="/in/a.mp4", source_size=1, source_mtime_ns=1
+    )
+    job.version = "DMM"
     job.original_id = row.id if origin is TranscodeOrigin.REPACK else None
     await shelf.repo.add_transcode_jobs([job])
 
@@ -279,6 +281,8 @@ async def test_waits_when_full(shelf: Shelf, monkeypatch: pytest.MonkeyPatch, si
     spare = 50 * _GB - stops.KEEP_FREE + 1
 
     assert await shelf.intake.full(shelf.work, spare) is full
+    shelf.change(take_max_gb=20)
+    assert await shelf.intake.full(shelf.work, spare) is (free == 50 * _GB), "上限调大以后只看硬盘"
     shelf.change(take_repacked=False)
     assert await shelf.intake.full(shelf.work, spare) is False
 
