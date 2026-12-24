@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
+import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -64,6 +67,22 @@ def _stub_client() -> WebClient:
     return AsyncMock(spec=WebClient, download=download)
 
 
+OLD_BACKUP = "amane.db.pre-migrate-0.1-20260101T000000Z.bak"
+NEW_BACKUP = "amane.db.pre-migrate-0.2-20260102T000000Z.bak"
+
+
+def _backup(path: Path, size: int) -> None:
+    """能通过完整性检查的备份, 补到指定大小; 修改时间调到很久以前."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA page_size = 512")
+        conn.execute("CREATE TABLE t (x)")
+        conn.commit()
+    with path.open("ab") as handle:
+        handle.write(b"\0" * (size - path.stat().st_size))
+    os.utime(path, (1_767_225_600, 1_767_225_600))
+
+
 @dataclass
 class World:
     data_dir: Path
@@ -90,8 +109,8 @@ async def world(
     log_dir = tmp_path / "logs"
 
     # 数据目录里各类文件.
-    _write(data_dir / "amane.db.pre-migrate-0.1-20260101T000000Z.bak", 1000)
-    _write(data_dir / "amane.db.pre-migrate-0.2-20260102T000000Z.bak", 2000)
+    _backup(data_dir / OLD_BACKUP, 4096)
+    _backup(data_dir / NEW_BACKUP, 8192)
     _write(data_dir / "gfriends.json", 40)
     _write(data_dir / "gfriends.etag", 2)
     _write(data_dir / "tools" / "realesrgan" / "bin.exe", 4000)
@@ -161,7 +180,7 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
     items = _by_key(body)
 
     expected = {
-        "data_dir/database_backup": (3000, 2, "safe"),
+        "data_dir/database_backup": (12288, 2, "safe"),
         "data_dir/gfriends_index": (42, 2, "redownload"),
         "data_dir/sr_tools": (4000, 1, "redownload"),
         "data_dir/sr_posters": (1234, 1, "redownload"),
@@ -292,6 +311,8 @@ async def test_clear_rejects_invalid_and_protected_without_touching_anything(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: AsyncClient, world: World) -> None:
+    patched = await client.patch("config", json={"backup": {"keep_last": 1, "keep_days": 0, "keep_weeks": 0}})
+    assert patched.status_code == 200
     resp = await client.post(
         "data-usage/clear",
         json={
@@ -302,14 +323,15 @@ async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: As
 
     assert resp.status_code == 200
     results = {r["key"]: r for r in resp.json()["results"]}
-    assert results["data_dir/database_backup"]["freed_bytes"] == 3000
+    assert results["data_dir/database_backup"]["freed_bytes"] == 4096
     assert results["data_dir/gfriends_index"]["freed_bytes"] == 42
     assert results["log_dir/app_logs"]["freed_bytes"] == 1110
     assert results["log_dir/task_logs"]["freed_bytes"] == 800
     assert all(r["status"] == "cleared" for r in results.values())
-    assert resp.json()["freed_bytes"] == 3000 + 42 + 1110 + 800
+    assert resp.json()["freed_bytes"] == 4096 + 42 + 1110 + 800
 
-    assert not list(world.data_dir.glob("amane.db.pre-migrate-*"))
+    # (fork) 备份按保留规则清: 只删过期的那份
+    assert [p.name for p in world.data_dir.glob("amane.db.pre-migrate-*")] == [NEW_BACKUP]
     assert not (world.data_dir / "gfriends.json").exists()
     # 数据库、配置、其它类别的东西原样保留.
     assert (world.data_dir / "amane.db").is_file()
@@ -692,3 +714,37 @@ def test_backups_directory_is_a_database_backup() -> None:
 
     assert classify_data_name("backups") is DataUsageType.DATABASE_BACKUP
     assert classify_data_name("amane.db.pre-migrate-x.bak") is DataUsageType.DATABASE_BACKUP
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backup_details_and_clear_never_empties_backups(client: AsyncClient, world: World) -> None:
+    nested = "backups/genre-canon/amane.db.pre-migrate-x-20260101T000500Z.bak"
+    _backup(world.data_dir / nested, 2048)
+    _backup(world.data_dir / "backups" / "amane.db.before-y-20251201T000000Z.bak", 2048)
+    broken = "backups/amane.db.before-z-20250101T000000Z.bak"
+    _write(world.data_dir / broken, 300)
+    os.utime(world.data_dir / broken, (1_767_225_600, 1_767_225_600))
+    assert (await client.patch("config", json={"backup": {"keep_last": 1, "keep_days": 0, "keep_weeks": 0}})).is_success
+
+    body = (await client.get("data-usage/backups")).json()
+    entries = {e["name"]: e for e in body["entries"]}
+    assert set(entries) == {OLD_BACKUP, NEW_BACKUP, nested, broken, "backups/amane.db.before-y-20251201T000000Z.bak"}
+    assert entries[NEW_BACKUP]["reasons"] == ["latest"]
+    assert entries[OLD_BACKUP]["drop_reason"] == "duplicate"  # 与 nested 相隔 5 分钟, 只留后一份
+    assert entries[nested]["drop_reason"] == "expired"
+    assert entries[NEW_BACKUP]["database"] == "amane.db"
+    assert body["recent"] == []
+    assert entries[NEW_BACKUP]["checked"] is None
+
+    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/database_backup"]})
+    (result,) = resp.json()["results"]
+    assert (result["status"], result["removed"]) == ("partial", 3)
+    assert "没通过检查" in result["error"]
+    assert (world.data_dir / NEW_BACKUP).is_file()
+    assert (world.data_dir / broken).is_file()
+
+    after = (await client.get("data-usage/backups")).json()
+    checked = {e["name"]: (e["checked"], e["reasons"]) for e in after["entries"]}
+    assert checked == {NEW_BACKUP: ("ok", ["latest"]), broken: ("bad", ["failed_check"])}
+    assert len(after["recent"]) == 3
+    assert [w["code"] for w in after["warnings"]] == ["failed_check"]

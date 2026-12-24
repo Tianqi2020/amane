@@ -2332,6 +2332,27 @@ class TrashConfig(SettingsModel):
     )
 
 
+class BackupConfig(SettingsModel):
+    """(fork) 数据库备份的分层保留 (``db/backup_retention``). 每个库各算各的, 满足任一条就留."""
+
+    enabled: bool = Field(
+        default=True,
+        description="自动清理过期的数据库备份: 做完备份后、程序启动后和每天一次. 测试模式开着时不清. 关闭后只在「数据 › 占用与清理」手动清",
+    )
+    keep_last: int = Field(default=3, ge=1, le=100, description="每个库最近这么多份备份始终保留, 总量超限也不删")
+    keep_days: int = Field(default=4, ge=0, le=366, description="每个库最近这么多个有备份的日子, 每天保留最后一份")
+    keep_weeks: int = Field(
+        default=3, ge=0, le=520, description="每个库最近这么多个有备份的星期 (周一起算), 每周保留最后一份"
+    )
+    max_total_gb: float = Field(
+        default=20,
+        ge=0,
+        le=1_000_000,
+        allow_inf_nan=False,
+        description="全部库的备份合计上限 (GB), 超过时从最旧的开始删, 各库最近几份不动. 0 表示不限",
+    )
+
+
 class SourcesPurgeScope(StrEnum):
     SUPERSEDED_ONLY = "superseded_only"
     """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照不清."""
@@ -4738,6 +4759,7 @@ class HotSettings(SettingsModel):
     dependencies: DependenciesConfig = Field(default_factory=DependenciesConfig)  # (fork)
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
+    backup: BackupConfig = Field(default_factory=BackupConfig)  # (fork) 数据库备份保留
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
     community_cast: CommunityCastConfig = Field(default_factory=CommunityCastConfig)  # (fork)
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)

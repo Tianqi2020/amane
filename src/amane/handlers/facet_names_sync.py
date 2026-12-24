@@ -114,7 +114,7 @@ __all__ = ["FacetNamesSyncHandler", "UnmappedItem", "facet_names_followup", "unm
 NAME_KINDS = (FacetKind.STUDIO, FacetKind.PUBLISHER)
 _BACKUP_KEEP = 5
 _BACKUP_SUBDIR = "facet-names"
-"""同步的备份放 ``backups/facet-names/``, 与孤儿清理等放在 ``backups/`` 里的备份分开轮换 (保留最近 5 份各自算)."""
+"""同步的备份放 ``backups/facet-names/``, (fork) 保留规则见 ``db/backup_retention``, 按库计算, 与子目录无关."""
 REFUSE_REMOVED_RATIO = 0.2
 REFUSE_REMOVED_MIN = 50
 """要删的自动规则超过现有的 20% 且超过 50 条时拒绝执行 (r18dev 数据包被换成不完整的表时不会整批清掉规则)."""

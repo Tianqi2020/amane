@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -10,6 +11,7 @@ import pytest
 from sqlmodel import select
 
 from amane.config import HotSettings
+from amane.db.backup_retention import RetentionPolicy, apply_retention
 from amane.db.models import GenreMapping, Metadata, MetadataTag, Tag, TagTranslation, TaskType
 from amane.enums import GenreMappingAction, GenreMappingOrigin, Language, MetadataField
 from amane.handlers import GenreCanonicalizeHandler, GenreCanonicalizePayload
@@ -564,13 +566,19 @@ async def test_backup_error_or_missing_db_fails_without_touching_rows(
     assert await _counts(repo) == before
 
 
-async def test_repeated_real_runs_keep_only_five_backups(repo: Repository, tmp_path: Path) -> None:
+async def test_repeated_real_runs_leave_pruning_to_retention(repo: Repository, tmp_path: Path) -> None:
+    """(fork) 做备份不再按份数当场删旧的; 过了保护时间后, 10 分钟内的几份按分层保留只留最后一份."""
     await _seed(repo, FILMS)
     handler = _backed_handler(repo, tmp_path)
     for _ in range(6):
         outcome = await handler.handle(GenreCanonicalizePayload(use_llm=False))
         assert outcome.success
-    assert len(list((tmp_path / "backups" / "genre-canonicalize").glob("*.bak"))) == 5
+    folder = tmp_path / "backups" / "genre-canonicalize"
+    made = sorted(folder.glob("*.bak"))
+    assert len(made) == 6
+
+    apply_retention(tmp_path, RetentionPolicy(), now=datetime.now(UTC) + timedelta(hours=1))
+    assert list(folder.glob("*.bak")) == made[-1:]
 
 
 async def test_stored_payload_with_unknown_legacy_key_still_runs(repo: Repository) -> None:

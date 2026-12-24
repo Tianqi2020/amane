@@ -55,7 +55,7 @@ r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Ale
 
 1. **当前 revision 已是 head**: 什么都不做 (不备份、不升级).
 2. **库中 revision 不在脚本树内** (程序被回退): 不备份、不升级, 直接报错, 保留现有备份待手工恢复.
-3. **落后 head**: 先用 sqlite3 **online backup API** 写 `{db}.pre-migrate-{oldrev}-{utc}.bak` (含 WAL 一致快照; 同目录保留最近 5 份), 再升级.
+3. **落后 head**: 先用 sqlite3 **online backup API** 写 `{db}.pre-migrate-{oldrev}-{utc}.bak` (含 WAL 一致快照; 保留规则见下文「备份保留」), 再升级.
 4. **迁移连接**单独 `autocommit=False` + Alembic `transactional_ddl=True`: 单次 revision 内 DDL 与 `alembic_version` 同事务, 失败则回滚, 避免「表已创建但版本未升」的半成品. 业务连接不修改事务模式, 仍只开 WAL + FK.
 5. **统计刷新**: 迁移完成后在业务引擎的短连接上执行 `PRAGMA analysis_limit=2000` + `ANALYZE`, 补齐 `sqlite_stat1`; 不用 `PRAGMA optimize`: 它依据 btree 路径的粗糙行数估计判断是否重新分析, 阈值边缘的结论跨平台不一致. 否则规划器对等值谓词一律估 10 行, 多个谓词并存的查询会选错索引. 该连接把 `busy_timeout` 降到 1s, 写锁被占用时放弃刷新并记 warning, 不阻断启动.
 
@@ -66,6 +66,15 @@ CLI (`uv run alembic …`) 使用同一套 `env.py` 事务性 DDL, 但**不会**
 SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须依赖 `sqlite_migrate` 在导入时注册的字符串转换, 否则会触发 Python 3.12 已弃用的默认转换.
 
 用户更新版本后**不需要手动迁移**; 启动失败时可用 `AMANE_DATA_DIR` 指向独立目录隔离, 或用最近的 `*.pre-migrate-*.bak` 恢复 (先停服务, 换回主库文件并删除 `-wal` / `-shm`).
+
+## 备份保留 (fork)
+
+规则与执行在 `src/amane/db/backup_retention.py` (分层、总量上限、认哪些文件见模块说明), 接线在 `app/backup_janitor.py`. 跨模块约定:
+
+- `backup_sqlite_database` 只负责做备份与当场检查; 删旧备份一律经 `backup_retention`, 按库计算, 与子目录和调用方无关, 调用处的 `keep` 不起作用.
+- 执行器在 `start_app` 里先于建库登记; 没登记 (CLI、脚本、精简构造) 时做备份不删任何东西.
+- 自动清理 (做完备份后、启动后、每天) 在测试模式开着或账本有可撤回记录时跳过, 关了 `backup.enabled` 同样跳过; 数据页的手动清理不受这两项限制, 用同一套规则.
+- 进度记在数据目录 `backups/`: `verified.json` (检查结果, 按大小与修改时间失效) 与 `cleanup-log.jsonl` (只追加).
 
 ## Batch Mode
 

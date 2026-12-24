@@ -818,6 +818,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
+    "backup.enabled": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.keep_last": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.keep_weeks": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.max_total_gb": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "sources.retention_days": ("tests/sources/test_purge.py::test_retention_days_setting_moves_the_cutoff",),
     "sources.purge_scope": (
         "tests/sources/test_purge.py::test_all_scope_can_purge_current_rows_but_layer_two_still_protects",

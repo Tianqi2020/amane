@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
 
 from ..config.source_guard import ensure_outside_source_checkout
+from . import backup_retention  # (fork) 备份分层保留
 
 logger = structlog.get_logger()
 
@@ -62,7 +63,11 @@ def backup_sqlite_database(
     keep: int = _DEFAULT_KEEP,
     label: str | None = None,
 ) -> Path | None:
-    """online backup API 生成含 WAL 的一致快照. 库文件不存在或大小为 0 时返回 None."""
+    """online backup API 生成含 WAL 的一致快照. 库文件不存在或大小为 0 时返回 None.
+
+    (fork) 先写 ``.part``, 通过完整性检查才改成正式名, 不通过则删掉并抛 ``RuntimeError``; 之后按
+    ``backup_retention`` 的分层规则在后台清理. ``keep`` 只为兼容签名, 不再起作用.
+    """
     if not db_path.is_file() or db_path.stat().st_size == 0:
         return None
 
@@ -73,46 +78,34 @@ def backup_sqlite_database(
     bak_path = dest_dir / f"{db_path.name}.pre-migrate-{safe_label}-{stamp}.bak"
 
     # 在线 backup, 含 WAL; 禁止只复制主文件.
+    part = bak_path.with_name(f"{bak_path.name}.part")  # (fork) 写完并检查过才改成正式名
     src = sqlite3.connect(db_path)
     try:
-        dst = sqlite3.connect(bak_path)
+        dst = sqlite3.connect(part)
         try:
             src.backup(dst)
         except BaseException:
             dst.close()
-            bak_path.unlink(missing_ok=True)  # 中途失败不留残缺的备份
+            part.unlink(missing_ok=True)  # 中途失败不留残缺的备份
             raise
         finally:
             dst.close()
     finally:
         src.close()
 
-    # 排空超出 keep 的旧备份
-    pruned = prune_migrate_backups(db_path, dest_dir=dest_dir, keep=keep)
-    logger.info(
-        "sqlite pre-migrate backup created",
-        backup=str(bak_path),
-        source=str(db_path),
-        pruned=pruned,
-    )
+    # (fork) 新备份立即检查
+    state = backup_retention.check_backup(part)
+    if state in (backup_retention.CheckState.BAD, backup_retention.CheckState.UNKNOWN):
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"新做的备份没通过完整性检查, 已删除: {bak_path.name}")
+    part.replace(bak_path)
+    logger.info("sqlite pre-migrate backup created", backup=str(bak_path), source=str(db_path))
+
+    runner = backup_retention.get_cleanup_runner()
+    if runner is not None and runner.covers(db_path):
+        runner.note_new_backup(bak_path, state)
+        runner.request()
     return bak_path
-
-
-def prune_migrate_backups(db_path: Path, *, dest_dir: Path, keep: int) -> int:
-    """按修改时间只保留最新 keep 份 ``{db}.pre-migrate-*.bak``."""
-    if keep < 1:
-        raise ValueError("keep must be >= 1")
-    prefix = f"{db_path.name}.pre-migrate-"
-    backups = sorted(
-        (p for p in dest_dir.iterdir() if p.is_file() and p.name.startswith(prefix) and p.suffix == ".bak"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    removed = 0
-    for old in backups[keep:]:
-        old.unlink(missing_ok=True)
-        removed += 1
-    return removed
 
 
 def current_revision(db_path: Path) -> str | None:

@@ -63,7 +63,7 @@ DEFAULT_TAG_TARGET = Language.ZH_CN
 _BATCH = 500
 _BACKUP_SUBDIR = "genre-canonicalize"
 _BACKUP_KEEP = 5
-"""真跑前的备份放 ``backups/genre-canonicalize/``, 与其它任务的备份分开轮换 (保留最近 5 份)."""
+"""真跑前的备份放 ``backups/genre-canonicalize/``, (fork) 保留规则见 ``db/backup_retention``."""
 _LLM_BATCH = 40
 _FIRST_ROUND = 0.8
 _SECOND_ROUND = 0.7
