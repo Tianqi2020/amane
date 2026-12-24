@@ -78,6 +78,11 @@
         "name": "Newhalf / otokonoko performer",
         "sample": "Newhalf"
       },
+      "compilation": {
+        "name": "Compilation",
+        "sample": "Best-of 6",
+        "note": "Best-of, joined clips or re-edit, with the number of films inside. A green check means all of them are in the library."
+      },
       "held": {
         "name": "On hold",
         "sample": "On hold"

@@ -181,6 +181,11 @@ def _has_keyword(title: str) -> bool:
     return _KEYWORDS.search(unicodedata.normalize("NFKC", title)) is not None
 
 
+def has_compilation_keyword(title: str) -> bool:
+    """(fork) 标题带合集字样, 且不是重制版或无剪辑版 (供 ``compilation.infer`` 用)."""
+    return _EXCLUDED.search(unicodedata.normalize("NFKC", title)) is None and _has_keyword(title)
+
+
 def _is_best(entry: KindEntry) -> bool:
     return bool(BEST_CATEGORY_IDS.intersection(entry.category_ids))
 

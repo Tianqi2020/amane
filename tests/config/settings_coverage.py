@@ -551,6 +551,28 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/cloud115/repack/test_service.py::test_transfers_go_through_the_dedicated_line",
         "tests/net/test_surfshark_city.py::test_city_that_cannot_be_used",
     ),
+    # --- 合集识别 (fork) ---
+    "compilation.enabled": (
+        "tests/compilation/test_library.py::test_handler_when_disabled_or_without_data_dir",
+        "tests/compilation/test_library.py::test_auto_queues_once_and_only_when_enabled",
+    ),
+    "compilation.lookup": ("tests/compilation/test_library.py::test_lookup_settings",),
+    "compilation.lookup_requests": ("tests/compilation/test_library.py::test_lookup_settings",),
+    "compilation.folder": ("tests/compilation/test_placement.py::test_compilations_leave_for_their_own_folders",),
+    "compilation.series_folder": (
+        "tests/compilation/test_placement.py::test_compilations_leave_for_their_own_folders",
+    ),
+    "compilation.folder_kinds": ("tests/compilation/test_placement.py::test_nothing_is_split_off",),
+    "compilation.sound_take": ("tests/compilation/test_sound_service.py::test_transcoded_files_are_taken_at_any_hour",),
+    "compilation.sound_find": ("tests/compilation/test_sound_service.py::test_comparing_can_be_off_while_taking",),
+    "compilation.sound_fill": ("tests/compilation/test_sound_service.py::test_settings_decide_what_is_taken",),
+    "compilation.sound_hours_start": (
+        "tests/compilation/test_sound_service.py::test_library_waits_for_its_hours_but_the_user_does_not",
+    ),
+    "compilation.sound_hours_end": (
+        "tests/compilation/test_sound_service.py::test_library_waits_for_its_hours_but_the_user_does_not",
+    ),
+    "compilation.list_in_plot": ("tests/compilation/test_contents.py::test_plot_lists_what_is_known",),
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
         "tests/performer_flag/test_sync_and_handler.py::test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop",

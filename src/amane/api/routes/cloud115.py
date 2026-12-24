@@ -654,7 +654,7 @@ async def cloud115_plan(
     await ensure_rules(repo, classifier, latest.rules_fp if latest is not None else None)
     lookup = await _lookup(repo, config)
     try:
-        plan = await current_plan(repo, cfg, lookup.films)
+        plan = await current_plan(repo, cfg, lookup.films, config.hot.compilation.folder_kinds)
     except HoldsUnavailable as exc:
         return Cloud115PlanPreview(ready=True, unavailable=str(exc), counts={}, sizes={}, view=view, items=[], total=0)
     counts = plan.counts()

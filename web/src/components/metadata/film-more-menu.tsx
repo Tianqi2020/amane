@@ -7,6 +7,7 @@ import {
   IconGitMerge,
   IconLock,
   IconLockOpen,
+  IconStack2,
   IconTrash,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
@@ -20,6 +21,7 @@ export function FilmMoreMenu({
   onToggleLock,
   onLockAll,
   onMerge,
+  onAddSource,
   onDiscard,
   canDiscard,
   onDelete,
@@ -29,6 +31,8 @@ export function FilmMoreMenu({
   onToggleLock: (field: MetadataField) => void;
   onLockAll: (locked: boolean) => void;
   onMerge: () => void;
+  /** 手动记下这部片收录了哪一部 (合集识别). */
+  onAddSource: () => void;
   /** 已弃置的不出这一项. */
   onDiscard: (() => void) | null;
   canDiscard: boolean;
@@ -75,6 +79,9 @@ export function FilmMoreMenu({
         </Menu.Sub>
         <Menu.Item leftSection={<IconGitMerge size={14} />} onClick={onMerge}>
           {t("merge.title")}
+        </Menu.Item>
+        <Menu.Item leftSection={<IconStack2 size={14} />} onClick={onAddSource}>
+          {t("compilation.add.menu")}
         </Menu.Item>
         <Menu.Divider />
         {onDiscard !== null && (

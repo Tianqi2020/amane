@@ -191,6 +191,26 @@ const DIMENSIONS: Dimension<Filter>[] = [
     ],
   },
   {
+    name: "合集",
+    values: [
+      ANY,
+      {
+        label: "精选",
+        value: {
+          params: () => ({ compilation_kind: "selection" }),
+          keep: (x) => x.compilation?.kind === "selection",
+        },
+      },
+      {
+        label: "不是合集",
+        value: {
+          params: () => ({ compilation_kind: "none" }),
+          keep: (x) => x.compilation === null,
+        },
+      },
+    ],
+  },
+  {
     name: "弃置",
     values: [
       // 不选弃置状态时片库不列弃置的影片 (这里没有搜索词).

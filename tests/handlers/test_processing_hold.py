@@ -157,6 +157,7 @@ COVERAGE: dict[TaskType, str] = {
     TaskType.PERFORMER_FLAG_SYNC: "None: 同步演员名单, 不按影片请求",
     TaskType.PERFORMER_FLAG_RECOMPUTE: "None: 只用已存名单重算标记表",
     TaskType.CLOUD115_SCAN: "None: 只读列出网盘",
+    TaskType.COMPILATION_SYNC: "tests.compilation.test_library::test_held_films_are_neither_looked_up_nor_tagged",
 }
 
 

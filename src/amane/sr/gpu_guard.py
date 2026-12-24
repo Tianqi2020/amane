@@ -41,6 +41,7 @@ _NON_LLM_TASKS = (
     "outputs_stale_check",  # (fork) 只读清单 / 第二层 / 主库, 不调模型
     "performer_flag_sync",  # (fork)
     "performer_flag_recompute",  # (fork)
+    "compilation_sync",  # (fork)
     "nfo_field_sync",
     "file_marks",  # (fork)
     "cloud115_scan",  # (fork)

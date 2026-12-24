@@ -7,6 +7,7 @@ from .manager import (
     AgentThinkingMode,
     BrowserConfig,
     ColdSettings,
+    CompilationConfig,  # (fork)
     ConfigManager,
     DiscardConfig,
     DownloadableResource,
@@ -54,6 +55,7 @@ __all__ = [
     "AgentThinkingMode",
     "BrowserConfig",
     "ColdSettings",
+    "CompilationConfig",  # (fork)
     "ConfigManager",
     "DiscardConfig",
     "DownloadableResource",

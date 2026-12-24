@@ -17,6 +17,8 @@ import type {
   Cloud115OriginalStatus,
   Cloud115PlanKind,
   Cloud115PlanView,
+  CompilationFilterKind,
+  CompilationKind,
   CompletenessItem,
   ContentType,
   DownloadableResource,
@@ -30,6 +32,8 @@ import type {
   LibraryAutomation,
   LibraryIngest,
   LibrarySeriesKind,
+  LinkBasis,
+  LinkLevel,
   LinkMode,
   LoggingConfig,
   MediaFileStatus,
@@ -48,6 +52,7 @@ import type {
   ScanMode,
   SiteOutcomeKind,
   SortOrder,
+  SourcePresence,
   StereoFormat,
   SubmitTaskData,
   TaskStatus,
@@ -73,6 +78,7 @@ export type PanelOnlyTaskType =
   | "actor_dup_merge"
   | "performer_flag_sync"
   | "performer_flag_recompute"
+  | "compilation_sync"
   | "javlibrary_sync"
   | "javlibrary_want"
   | "file_marks"
@@ -170,6 +176,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "actor_dup_merge",
   "performer_flag_sync",
   "performer_flag_recompute",
+  "compilation_sync",
   "javlibrary_sync",
   "javlibrary_want",
   "forum_search",
@@ -525,6 +532,29 @@ export const PERFORMER_CATEGORIES = exhaustiveTuple<PerformerCategory>()(
   "crossdress_any",
   "unknown",
 );
+
+/** 合集识别 (fork): 种类、片库筛选、依据 (最可靠的在前)、原片在不在库里. */
+export const COMPILATION_KINDS = exhaustiveTuple<CompilationKind>()("clips", "selection", "recut");
+export const COMPILATION_FILTER_KINDS = exhaustiveTuple<CompilationFilterKind>()(
+  "clips",
+  "selection",
+  "recut",
+  "none",
+);
+export const LINK_BASES = exhaustiveTuple<LinkBasis>()(
+  "user",
+  "sound",
+  "avbase",
+  "plot",
+  "inferred",
+);
+export const LINK_LEVELS = exhaustiveTuple<LinkLevel>()(
+  "confirmed",
+  "stated",
+  "inferred",
+  "candidate",
+);
+export const SOURCE_PRESENCES = exhaustiveTuple<SourcePresence>()("all", "some", "none");
 
 /** 论坛链接的来源; 顺序即默认显示顺序 (与后端 ForumSource 对齐). */
 export const FORUM_SOURCES = exhaustiveTuple<ForumSource>()(

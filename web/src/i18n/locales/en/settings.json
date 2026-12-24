@@ -25,6 +25,7 @@
     "facet_dedup": "Duplicate names",
     "facet_names": "Studio / label names",
     "performer_flag": "Performer flag",
+    "compilation": "Compilations",
     "file_marks": "File marks update",
     "video_info": "Duration check",
     "legacy_cleanup": "Legacy file cleanup",
@@ -60,6 +61,7 @@
       "sites": "Sites",
       "images": "Images & art",
       "actor_scraping": "Actors",
+      "compilation": "Compilations",
       "names": "Names",
       "nfo": "Organize rules",
       "media_server": "Media server",
@@ -113,6 +115,8 @@
       "actorBirthday": "Birthday",
       "actorIdentity": "Identity & height checks",
       "cloud115Scope": "Scope",
+      "compilationFind": "Detection",
+      "compilationFolders": "Compilation folders",
       "cloud115Archive": "Archive location & naming",
       "cloud115Cleanup": "Junk files & extensions",
       "cloud115Repack": "Repacking",
@@ -122,7 +126,8 @@
       "transcodeFiles": "Where files go",
       "transcodeQuality": "Quality and size",
       "transcodeQueue": "What and when",
-      "transcodeLoad": "Resources"
+      "transcodeLoad": "Resources",
+      "compilationSound": "Audio fingerprints (for compilations)"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -161,6 +166,7 @@
       "names": "unmask | studio names | label names | duplicate names",
       "images": "art | watermark | super resolution",
       "actor_scraping": "actor scraping | performer",
+      "compilation": "compilation | best of | omnibus | recut",
       "nfo": "pre-organize checks | default templates | output",
       "cleanup": "discard | legacy cleanup | trash",
       "series": "series gaps | series rows",
@@ -176,7 +182,8 @@
       "forumAccount": "forum login x1080x",
       "discardPasswords": "key | encryption | discard password",
       "trailerPlayback": "mute | sound | volume | speaker | video",
-      "cover_marks": "Badges | Marks | Overlay | Poster | Cover | Age | Censored | Score | Font | Color | Size | Position | Reset"
+      "cover_marks": "Badges | Marks | Overlay | Poster | Cover | Age | Censored | Score | Font | Color | Size | Position | Reset",
+      "transcode": "audio fingerprint | compilation"
     },
     "unsaved": "Unsaved changes"
   },
@@ -192,6 +199,7 @@
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
+    "compilation": "Finds clip collections, best-of compilations and re-edits in the library, and lists which films each one contains. Lists come from avbase and product descriptions; when neither says, sources are inferred from series, cast and release dates and marked as inferred. Films whose sources are stated or confirmed get a tag for their kind",
     "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check",
     "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Downloads page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link",
     "cloud115": "Organizes files on the 115 drive. Inventory and runs are on the 115 drive page; account, password and proxy are under Accounts & keys",
@@ -2195,6 +2203,7 @@
           "actor_dup_merge": "Merge duplicate actors by site ids",
           "performer_flag_sync": "Sync performer flag lists",
           "performer_flag_recompute": "Recompute performer flags",
+          "compilation_sync": "Detect compilations",
           "nfo_field_sync": "NFO field sync",
           "file_marks": "Update file marks",
           "poster_upscale": "Upscale posters",
@@ -2246,6 +2255,7 @@
             "actor_dup_merge": "Merge duplicate actors by site ids",
             "performer_flag_sync": "Sync performer flag lists",
             "performer_flag_recompute": "Recompute performer flags",
+            "compilation_sync": "Detect compilations",
             "nfo_field_sync": "NFO field sync",
             "file_marks": "Update file marks",
             "poster_upscale": "Upscale posters",
@@ -2301,6 +2311,7 @@
           "actor_dup_merge": "Merge duplicate actors by site ids",
           "performer_flag_sync": "Sync performer flag lists",
           "performer_flag_recompute": "Recompute performer flags",
+          "compilation_sync": "Detect compilations",
           "nfo_field_sync": "NFO field sync",
           "file_marks": "Update file marks",
           "poster_upscale": "Upscale posters",
@@ -2352,6 +2363,7 @@
           "actor_dup_merge": "Merge duplicate actors by site ids",
           "performer_flag_sync": "Sync performer flag lists",
           "performer_flag_recompute": "Recompute performer flags",
+          "compilation_sync": "Detect compilations",
           "nfo_field_sync": "NFO field sync",
           "file_marks": "Update file marks",
           "poster_upscale": "Upscale posters",
@@ -2403,6 +2415,7 @@
             "actor_dup_merge": "Merge duplicate actors by site ids",
             "performer_flag_sync": "Sync performer flag lists",
             "performer_flag_recompute": "Recompute performer flags",
+            "compilation_sync": "Detect compilations",
             "nfo_field_sync": "NFO field sync",
             "file_marks": "Update file marks",
             "poster_upscale": "Upscale posters",
@@ -3441,6 +3454,68 @@
         "description": "With only a name match and no work evidence, names this short (spaces removed) are treated as common names and not prompted"
       }
     },
+    "compilation": {
+      "enabled": {
+        "label": "Detect compilations",
+        "description": "Recomputed when films are added, or once a day. Turning this off keeps the existing results"
+      },
+      "lookup": {
+        "label": "Look up on avbase",
+        "description": "Look up films whose contents are not known yet. When off, only data already fetched while scraping is used"
+      },
+      "lookup_requests": {
+        "label": "Requests per lookup",
+        "description": "Stops after this many requests and continues next time. Requests are about 6 seconds apart"
+      },
+      "folder_kinds": {
+        "label": "Kinds kept apart",
+        "description": "Only when the title or a site says so, or it is confirmed; inferred ones do not count. The 115 archive option \"Only compilations\" uses the same choice",
+        "$": {
+          "options": {
+            "selection": "Best-of selection",
+            "recut": "Re-edit",
+            "clips": "Merged clips"
+          }
+        }
+      },
+      "folder": {
+        "label": "Compilations go to",
+        "description": "Organizing moves compilations here, whether 2D, VR, FC2 or amateur. If it is not a library yet, the first run creates one with the source library's templates. Leave empty to organize them as usual. Only libraries that organize by moving are split"
+      },
+      "series_folder": {
+        "label": "Compilation series go to",
+        "description": "Compilations that belong to a series go here, grouped by series name. Leave empty to use the folder above"
+      },
+      "list_in_plot": {
+        "label": "List contents in the plot",
+        "description": "Append the numbers a compilation contains to the plot in its NFO, so Emby shows them. Only stated and confirmed ones. Existing NFO files change the next time they are organized or scraped"
+      },
+      "sound_take": {
+        "label": "Take audio fingerprints after transcoding",
+        "description": "Reads each finished file once to take a fingerprint, used to tell whether one film is contained in another. About a minute per film, no AI, no GPU; a failure does not affect transcoding"
+      },
+      "sound_find": {
+        "label": "Compare automatically",
+        "description": "Compare each new fingerprint with films it may be related to. When off, films are compared only when you use \"Check by audio\" on a film"
+      },
+      "sound_fill": {
+        "label": "Fingerprint existing films",
+        "description": "Reads each video from start to end, 1–2 minutes for a 1080p film. A library of about 10,000 films takes over a week of reading and about 35 GB",
+        "options": {
+          "off": "Off",
+          "related": "Compilations and films they may contain",
+          "all": "All films"
+        }
+      },
+      "sound_hours_start": {
+        "label": "Start hour",
+        "description": "0 to 23. Films just transcoded or checked by hand do not wait for this window"
+      },
+      "sound_hours_end": {
+        "label": "End hour",
+        "description": "Same as the start hour means all day"
+      }
+    },
     "facet_names": {
       "enabled": {
         "label": "Sync studio / label names",
@@ -3892,6 +3967,10 @@
               "series": "Only with a series",
               "single": "Only singles"
             }
+          },
+          "compilation": {
+            "label": "Only compilations",
+            "description": "Which kinds count is chosen under Compilations. Keep this row near the top, or another group takes them first"
           },
           "split_by": {
             "label": "Subfolders",

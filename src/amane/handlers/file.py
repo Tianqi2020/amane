@@ -16,6 +16,7 @@ import structlog
 from PIL import Image
 
 from ..aggregate.stills_rescue import round_added_keys  # (fork) 下架片剧照兜底
+from ..compilation.placement import ApartLibraries, apart_libraries  # (fork) 总集编单独放
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
@@ -283,12 +284,15 @@ async def _note_intent_problem(
 ) -> None:
     """对账出的问题写进去向库根的工作文件 (写失败只记警告).
 
-    与整理一致, 只在源库设了整理去向 (工作文件才存在) 时写; ``always`` 时不看这一条 (库内行已不存在、查不到源库,
+    与整理一致, 只在源库设了整理去向、或这次是整理到别的库 (工作文件才存在) 时写; ``always`` 时不看这一条 (库内行已不存在、查不到源库,
     恰恰最需要人核对). 同一条 (源 / 目标 / 说明) 已写过就不再写.
     """
     if not always and (
         source_library is None
-        or (source_library.organize_target_id is None and source_library.misfit_target_id is None)
+        or (
+            intent.dest_library_id is None
+            and (source_library.organize_target_id is None and source_library.misfit_target_id is None)
+        )
     ):
         return
     root = Path(intent.library_root)
@@ -1096,6 +1100,7 @@ async def apply_file_operations(
                     actor_genders,
                     config.scraping.download_resources,
                     set(copy_resources) if copy_resources is not None else set(DownloadableResource),
+                    list_sources=config.compilation.list_in_plot,
                 )
             )
             if write_nfo
@@ -2021,12 +2026,17 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 return TaskResult(success=False, error=target)
         assert not isinstance(organize_target, str) and not isinstance(misfit_target, str)
 
-        # 本库与两个去向库的锁按 id 升序依次取: 去向库自己的整理 / 删除不会与这次并发, 也不会死锁.
-        lock_ids = sorted({library.id, *(t.id for t in (organize_target, misfit_target) if t and t.id is not None)})
+        apart = await apart_libraries(self._repo, self._hot().compilation, library, self._safe_dirs)  # (fork) 总集编
+        if isinstance(apart, str):
+            return TaskResult(success=False, error=apart)
+
+        # 本库与各去向库的锁按 id 升序依次取: 去向库自己的整理 / 删除不会与这次并发, 也不会死锁.
+        targets = (organize_target, misfit_target, *apart.others)
+        lock_ids = sorted({library.id, *(t.id for t in targets if t and t.id is not None)})
         async with AsyncExitStack() as stack:
             for lock_id in lock_ids:
                 await stack.enter_async_context(await self._library_locks.get(lock_id))
-            result = await self._handle_unlocked(payload, library, organize_target, misfit_target)
+            result = await self._handle_unlocked(payload, library, organize_target, misfit_target, apart)
         # 整理结束后安排一次到期预告片本机缓存的清理: 后台跑、进程内节流, 不拖整理任务也不改它的状态
         # (测试模式开着或账本里还有可撤回记录时清理整个跳过, 见 sweep_test_mode_state).
         schedule_trailer_sweep(self._resource_store, self._repo, self._hot)
@@ -2054,6 +2064,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         library: Library,
         organize_target: Library | None,
         misfit_target: Library | None,
+        apart: ApartLibraries,
     ) -> TaskResult[OrganizeResult]:
         indexed = await self._load_scope(payload, library)
         # 开始时就「附属文件待补」的文件: 本任务没能把它整理成功 (被跳过 / 失败) 时, 结束前清掉标记并写工作文件,
@@ -2081,9 +2092,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             min_file_size=library.min_file_size,
             media_extensions=media_extensions,
         )
-        # 工作文件只在设了整理去向的库里写, 位置是整理去向库根, 没设则本库根.
+        # 工作文件只在会整理到别的库时写, 位置是整理去向库根, 没设则本库根.
         worklog: OrganizeWorklog | None = None
-        if library.organize_target_id is not None or library.misfit_target_id is not None:
+        if library.organize_target_id is not None or library.misfit_target_id is not None or apart.others:
             worklog = OrganizeWorklog(
                 Path((organize_target or library).path), self._safe_dirs, library.name, library.path
             )
@@ -2322,13 +2333,19 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     # 放错库的影片去纠错库, 不再套本库的系列文件夹校验 (它按本库的布局判断).
                     # (fork, 12-21 系列门槛) 系列没激活 (本库只有 1 部) 按单集片算; 激活后已在单集库的那部下次整理判成放错库.
                     series_active = await self._repo.series_active(metadata.series)
-                    is_misplaced = misfit_target is not None and is_misfit(
-                        library.series_kind, metadata.series, active=series_active
+                    # (fork) 总集编先看: 有单独的文件夹就去那里, 不再判断放没放错库.
+                    apart_library = await apart.library_for(self._repo, metadata, series_active=series_active)
+                    to_apart = apart_library is not None and apart_library.id != library.id
+                    is_misplaced = (
+                        misfit_target is not None
+                        and apart_library is None
+                        and is_misfit(library.series_kind, metadata.series, active=series_active)
                     )
-                    dest_library = misfit_target if is_misplaced else organize_target
+                    dest_library = apart_library if to_apart else misfit_target if is_misplaced else organize_target
 
                     if (
                         not is_misplaced
+                        and not to_apart
                         and file_hot.nfo.series_folder_check
                         and not await series_folder_gate(self._repo, media_file, metadata, library_root)
                     ):

@@ -1,5 +1,6 @@
 import { Input } from "@mantine/core";
 import { IconAlertTriangle, IconLanguage, IconMovie, IconTags } from "@tabler/icons-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   ContentType,
@@ -66,6 +67,8 @@ interface FacetFilterControlsProps {
   /** 变性/伪娘类演员标记筛选 (fork). */
   performerFlag: PerformerFlagFilters;
   onPerformerFlagChange: (value: PerformerFlagFilters) => void;
+  /** 合集识别的筛选组 (fork). */
+  compilation: ReactNode;
   /** 简介翻译状态筛选 (fork); null = 不限. */
   plotTranslation: PlotTranslationState | null;
   onPlotTranslationChange: (value: PlotTranslationState | null) => void;
@@ -109,7 +112,7 @@ function BooleanFilter({
  */
 const UNSET = "\u0000unset";
 
-function EnumFilter<T extends string>({
+export function EnumFilter<T extends string>({
   label,
   options,
   getLabel,
@@ -157,6 +160,7 @@ export function FacetFilterControls({
   onCompletenessChange,
   performerFlag,
   onPerformerFlagChange,
+  compilation,
   plotTranslation,
   onPlotTranslationChange,
 }: FacetFilterControlsProps) {
@@ -279,6 +283,7 @@ export function FacetFilterControls({
           />
         </div>
       </BrowseFilterSection>
+      {compilation}
       <CompletenessFilterControls
         value={completeness}
         onChange={onCompletenessChange}

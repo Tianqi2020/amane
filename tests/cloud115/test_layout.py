@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from sqlmodel import select
 
 from amane.cloud115.classify import Classifier, match_key
 from amane.cloud115.holds import HoldsUnavailable
@@ -15,7 +16,7 @@ from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.crawlers.series_facets import WorkFormat
 from amane.db.holds import ProcessingHoldUnavailable
-from amane.db.models import Series, SeriesCatalog, SeriesCatalogLink, SeriesCatalogWork
+from amane.db.models import Series, SeriesCatalog, SeriesCatalogLink, SeriesCatalogWork, SeriesWorkKind
 from amane.db.repos import HoldEntry
 from amane.db.repos.cloud115 import LibraryFilm, ListedWork
 from amane.handlers.cloud115 import current_plan
@@ -57,6 +58,23 @@ GROUPS: dict[str, Any] = {
         ({}, "DSVR-001", FilmFacts(), "Amane/未分类/DSVR/DSVR-001"),
         ({}, "FC2-1234567", FilmFacts(), "Amane/FC2/未知卖家/FC2-1234567"),
         ({}, "FC2-1234567", FilmFacts(True, ContentType.FC2, "", seller="卖/家"), "Amane/FC2/卖 家/FC2-1234567"),
+        # 总集编排在最前: VR、FC2、素人的也归它; 不知道是不是总集编的不猜.
+        ({}, "XYZ-001", FilmFacts(True, None, "", compilation=True), "Amane/总集编/单集/XYZ/XYZ-001"),
+        ({}, "XYZ-001", FilmFacts(True, None, None, compilation=True), "Amane/总集编/单集/XYZ/XYZ-001"),
+        (
+            {},
+            "DSVR-001",
+            FilmFacts(True, None, "精选", WorkFormat.VR, compilation=True),
+            "Amane/总集编/系列/精选/DSVR-001",
+        ),
+        (
+            {},
+            "FC2-1234567",
+            FilmFacts(True, ContentType.FC2, "", compilation=True),
+            "Amane/总集编/单集/FC2/FC2-1234567",
+        ),
+        ({}, "XYZ-001", FilmFacts(True, None, "精选", compilation=None), "Amane/未分类/XYZ/XYZ-001"),
+        (GROUPS, "XYZ-001", FilmFacts(True, None, "精选", compilation=True), "库/总集编/系列/精选/XYZ-001"),
         # 系列名里的非法字符与末尾的点按本机整理的写法处理; 剩不下字符时按不知道系列.
         ({}, "SSIS-001", FilmFacts(True, None, ' A/B: "C"?.. '), "Amane/系列/A B  C/SSIS-001"),
         ({}, "SSIS-001", FilmFacts(True, None, "??"), "Amane/未分类/SSIS/SSIS-001"),
@@ -104,17 +122,36 @@ def test_film_facts_prefer_library_and_drop_conflicts() -> None:
             "a2": [film(2, "甲"), film(3, "")],
             "a3": [film(4, "", ContentType.FC2), film(5, "")],
             "a4": [film(6, "", ContentType.FC2)],
+            "a5": [film(7, "")],
+            "a6": [film(8, ""), film(9, "")],
         },
         {1, 4},
-        {"a1": ListedWork("清单里的名字", WorkFormat.FLAT), "b1": ListedWork("乙", WorkFormat.VR)},
+        {
+            "a1": ListedWork("清单里的名字", WorkFormat.FLAT),
+            "b1": ListedWork("乙", WorkFormat.VR),
+            "b2": ListedWork("乙", WorkFormat.FLAT, compilation=True),
+        },
+        {7, 8},
     )
     assert facts == {
         "a1": FilmFacts(True, ContentType.CENSORED, "甲", WorkFormat.VR),
         "a2": FilmFacts(True, ContentType.CENSORED, None, WorkFormat.FLAT),
         "a3": FilmFacts(True, None, "", None, "某片商"),
         "a4": FilmFacts(True, ContentType.FC2, "", WorkFormat.FLAT, "某片商"),
+        "a5": FilmFacts(True, ContentType.CENSORED, "", WorkFormat.FLAT, compilation=True),
+        "a6": FilmFacts(True, ContentType.CENSORED, "", WorkFormat.FLAT, compilation=None),
         "b1": FilmFacts(False, None, "乙", WorkFormat.VR),
+        "b2": FilmFacts(False, None, "乙", WorkFormat.FLAT, compilation=True),
     }
+
+
+def test_saved_groups_gain_the_compilation_groups_once() -> None:
+    old = Cloud115Config.model_validate({"archive_groups": [{"folder": "甲"}, {"folder": "总集编/单集"}]})
+    assert [group.folder for group in old.archive_groups] == ["总集编/系列", "甲", "总集编/单集"]
+    saved = old.model_dump(mode="json")
+    saved["archive_groups"] = saved["archive_groups"][1:]
+    assert [group.folder for group in Cloud115Config.model_validate(saved).archive_groups] == ["甲", "总集编/单集"]
+    assert Cloud115Config.model_validate({"archive_groups": []}).archive_groups == []
 
 
 async def _catalog(
@@ -146,6 +183,13 @@ async def test_series_of_films_missing_from_the_library_comes_from_catalogs(repo
         match_key("SSIS-002"): ListedWork(None, None),
         match_key("ABP-001"): ListedWork("没关联的", WorkFormat.VR),
     }
+    async with repo._write_session() as session:
+        work = (await session.exec(select(SeriesCatalogWork).where(SeriesCatalogWork.number == "SSIS-001"))).one()
+        work.kind = SeriesWorkKind.COMPILATION
+        session.add(work)
+        await session.commit()
+    assert (await repo.cloud115_listed_works())[match_key("SSIS-001")].compilation is True
+    assert (await repo.cloud115_listed_works([]))[match_key("SSIS-001")].compilation is False
     tagged = await repo.upsert_metadata("DSVR-001", tags=["VR専用"])
     titled = await repo.upsert_metadata("DSVR-002", title="【VR】片名")
     await repo.upsert_metadata("SVR-003", title="片名")
