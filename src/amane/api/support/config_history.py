@@ -157,6 +157,6 @@ async def recorded_changes(repo: Repository, record_id: int) -> list[dict[str, A
             return None
         try:
             body = read_archive(undo_dir(session), record.file)
-        except FileNotFoundError:
+        except OSError:
             return None
     return body["payload"]["changes"]

@@ -123,7 +123,7 @@ class UndoRepoMixin(RepositoryMixinBase):
                 return record, None
             try:
                 return record, await asyncio.to_thread(read_archive, undo_dir(session), record.file)
-            except FileNotFoundError:
+            except OSError:
                 return record, None
 
     async def restore_undo(self, record_id: int) -> RestoreResult | None:
@@ -147,9 +147,9 @@ class UndoRepoMixin(RepositoryMixinBase):
         for record_id in ids:
             try:
                 one = await self.restore_undo(record_id)
-            except RestoreBlocked as exc:
+            except Exception as exc:  # 一条出错记下来, 别的照放
                 total.already = False
-                total.notes.append(str(exc))
+                total.notes.append(f"第 {record_id} 条没能放回: {exc}")
                 continue
             if one is None:
                 continue

@@ -10,6 +10,7 @@ from sqlmodel import SQLModel, select
 from amane.db.models import Actor, Comment, FacetKind, Metadata, Studio
 from amane.db.repository import Repository
 from amane.db.shielded import ShieldedSession
+from amane.db.undo_models import UndoRecord
 from amane.undo import recording, undo_dir
 
 
@@ -183,3 +184,23 @@ async def test_film_added_again_gets_the_users_data_back(repo: Repository) -> No
     assert not result.missing
     assert [c.metadata_id for c in await _all(repo, Comment)] == [new]
     assert {m.number: m.actors for m in await _all(repo, Metadata)} == {"TST-009": [], "TST-001": ["乙"]}
+
+
+async def test_one_broken_archive_does_not_stop_the_batch(repo: Repository) -> None:
+    ids = [(await repo.upsert_metadata(f"TST-00{i}")).id or 0 for i in range(1, 4)]
+    for film in ids:
+        await repo.delete_metadata(film)
+    records, _ = await repo.list_undo_records()
+    async with repo._session() as session:
+        directory = undo_dir(session)
+        for record in records:
+            row = await session.get(UndoRecord, record.id)
+            row.batch = "b1"
+            session.add(row)
+        await session.commit()
+    (directory / records[1].file).write_bytes(b"broken")
+
+    result = await repo.restore_undo_batch("b1")
+
+    assert result is not None and result.notes
+    assert sorted(m.number for m in await _all(repo, Metadata)) == ["TST-001", "TST-003"]

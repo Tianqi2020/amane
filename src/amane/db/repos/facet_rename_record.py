@@ -139,7 +139,7 @@ async def _reversible(session: AsyncSession, scope: RenameScope) -> tuple[int, d
         return None
     try:
         payload = read_archive(undo_dir(session), record.file).get("payload") or {}
-    except FileNotFoundError:
+    except OSError:
         return None
     same = (payload.get("old"), payload.get("new"), payload.get("films")) == (scope.new, scope.old, list(scope.films))
     return (record.id, datetime.fromisoformat(payload["stamp"])) if same else None

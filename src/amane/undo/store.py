@@ -141,4 +141,8 @@ def write_archive(directory: Path, name: str, body: dict[str, Any]) -> int:
 
 
 def read_archive(directory: Path, name: str) -> dict[str, Any]:
-    return json.loads(zstd.decompress((directory / name).read_bytes()), object_hook=_decode)
+    data = (directory / name).read_bytes()
+    try:
+        return json.loads(zstd.decompress(data), object_hook=_decode)
+    except (zstd.ZstdError, ValueError) as exc:  # 坏文件与缺文件一样按 OSError 处理
+        raise OSError(f"留档解不开: {name}") from exc

@@ -394,8 +394,8 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
     directory = undo_dir(session)
     try:
         body = await asyncio.to_thread(read_archive, directory, record.file)
-    except FileNotFoundError as exc:
-        raise RestoreBlocked("留档文件已经不在 (可能已按保留期限清掉)") from exc
+    except OSError as exc:
+        raise RestoreBlocked("留档文件坏了或不在了 (可能已按保留期限清掉)") from exc
     result = RestoreResult()
     async with recording(
         session,
