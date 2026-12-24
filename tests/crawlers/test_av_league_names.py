@@ -183,9 +183,9 @@ def _no_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _crawler_with_list(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profiles: dict[str, str] | None = None, **pages: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pages: dict[str, str] | None = None
 ) -> tuple[AvLeagueActorCrawler, list[str]]:
-    web, requested = _web(LIST_PAGES | (profiles or {}) | {_search_url(name): text for name, text in pages.items()})
+    web, requested = _web(LIST_PAGES | (pages or {}))
     crawler = AvLeagueActorCrawler(HttpClient(web=web), data_dir=tmp_path)
     monkeypatch.setattr(av_league, "LIST_WORTH_WAITING", 0)
     with bind_task_priority(-2):
@@ -216,7 +216,7 @@ async def test_batch_retries_do_not_search_for_unlisted_actors(
 ) -> None:
     unlisted = ["名前一", "名前二"]
     crawler, requested = await _crawler_with_list(
-        monkeypatch, tmp_path, **dict.fromkeys(unlisted, _page("search_no_result"))
+        monkeypatch, tmp_path, dict.fromkeys(map(_search_url, unlisted), _page("search_no_result"))
     )
     async with crawler.visit():
         with bind_task_priority(priority):
@@ -255,7 +255,7 @@ async def test_unlisted_actor_is_searched_with_her_first_names_only(
 ) -> None:
     unlisted = ["名前一", "名前二", "名前三", "名前四", "名前五"]
     crawler, requested = await _crawler_with_list(
-        monkeypatch, tmp_path, **dict.fromkeys(unlisted, _page("search_no_result"))
+        monkeypatch, tmp_path, dict.fromkeys(map(_search_url, unlisted), _page("search_no_result"))
     )
     for _ in range(2):  # 每位演员分别计算
         async with crawler.visit():
