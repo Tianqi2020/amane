@@ -9,6 +9,7 @@ import {
   listUndoRecordsOptions,
   restoreUndoBatchMutation,
   restoreUndoRecordMutation,
+  revertConfigChangeMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { UndoRecordItem, UndoRestoreResponse } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
@@ -128,6 +129,11 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
   };
   const restore = useMutation({ ...restoreUndoRecordMutation(), onSuccess: done });
   const restoreBatch = useMutation({ ...restoreUndoBatchMutation(), onSuccess: done });
+  // 设置的改回走保存设置那条路, 不走通用恢复.
+  const revertConfig = useMutation({
+    ...revertConfigChangeMutation(),
+    onSuccess: () => void queryClient.invalidateQueries(),
+  });
 
   async function onRestore(item: UndoRecordItem, whole: boolean) {
     const ok = await confirm({
@@ -138,12 +144,13 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
     });
     if (!ok) return;
     setResult(null);
-    if (whole && item.batch) restoreBatch.mutate({ path: { batch: item.batch } });
+    if (item.kind === "config_change") revertConfig.mutate({ path: { record_id: item.id } });
+    else if (whole && item.batch) restoreBatch.mutate({ path: { batch: item.batch } });
     else restore.mutate({ path: { record_id: item.id } });
   }
 
   const total = list.data?.total ?? 0;
-  const error = list.error ?? restore.error ?? restoreBatch.error;
+  const error = list.error ?? restore.error ?? restoreBatch.error ?? revertConfig.error;
   return (
     <Stack gap="md">
       <TabToolbar

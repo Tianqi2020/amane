@@ -34,6 +34,7 @@ from ...llm.service_detect import detect_local_service
 from ...secret_scrub import collect_secret_values
 from ..config_errors import validation_error_items
 from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
+from ..support.config_history import keep_secrets, previous_sections, record_config_change  # (fork)
 
 logger = structlog.get_logger()
 
@@ -258,6 +259,8 @@ async def save_config_patch(
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )
     await _record_replaced_cookies(before, config, repo)  # (fork)
+    if before is not None:  # (fork) 前后值记进修改记录, 可改回
+        await record_config_change(repo, dict(before), config.hot.model_dump(mode="json"))
 
     # 片长核对容差变了: 后台按新值重判已有数据 (只用已存的时长与标称片长; 与评分重算同一做法, 保存时自动触发).
     if runtime.schedule_duration_recheck():
@@ -286,6 +289,21 @@ class RestartPendingResponse(BaseModel):
     """字段路径 (如 ``watcher.poll_interval_seconds``), 只给路径不给值."""
     can_restart: bool
     """有监督者在场, 可以从界面直接重启 (``POST /system/restart``)."""
+
+
+@router.post("/history/{record_id}/revert", response_model=None, responses={200: {"model": HotSettings}})
+async def revert_config_change(
+    record_id: int, request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
+) -> dict[str, Any]:
+    """(fork) 把这次改过的设置段改回改之前的值 (密钥沿用现在的); 走与保存设置一样的校验, 改回本身也记一条."""
+    old = await previous_sections(repo, record_id)
+    if old is None:
+        raise HTTPException(status_code=409, detail="这条记录改不回: 不是设置改动、已经改回过, 或留档不在了")
+    current = public_config(config)
+    patch = {key: keep_secrets(value, current.get(key)) for key, value in old.items()}
+    await save_config_patch(patch, config, runtime, repo, origin=request_origin(request))
+    await repo.mark_undo_restored(record_id)
+    return public_config(config)
 
 
 @router.get("/restart-pending", response_model=RestartPendingResponse)
