@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from sqlalchemy import text
 from sqlmodel import select
 
@@ -10,6 +11,9 @@ from amane.db.repository import Repository
 from amane.undo import undo_dir
 
 _NAME = "orphan-cleanup-20260102T030405000000Z.jsonl"
+
+
+pytestmark = pytest.mark.asyncio
 
 
 async def test_old_jsonl_is_imported_once_and_restores(repo: Repository) -> None:

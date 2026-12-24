@@ -10,6 +10,8 @@ from amane.db.pinned_url_models import PinnedSourceUrl
 from amane.db.repository import Repository
 from amane.undo import RestoreBlocked
 
+pytestmark = pytest.mark.asyncio
+
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:
     async with repo._session() as session:

@@ -1,9 +1,12 @@
 """(fork) 删分类实体 (演员 / 片商 / 用户标签): 记进修改记录, 放回连影片真值与剔除规则一起."""
 
+import pytest
 from sqlmodel import SQLModel, select
 
 from amane.db.models import Actor, FacetKind, FacetRule, Metadata, MetadataActor, Studio, UserTag
 from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio
 
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:

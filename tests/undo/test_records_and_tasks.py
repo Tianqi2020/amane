@@ -1,11 +1,14 @@
 """(fork) 删文件记录与任务记录: 记进修改记录, 能放回; 放回的任务不自己跑."""
 
+import pytest
 from sqlmodel import SQLModel, select
 
 from amane.db.models import MediaFile, Task, TaskGroup, TaskStatus
 from amane.db.repository import Repository
 from amane.enums import TaskType
 from amane.parsing import StereoFormat
+
+pytestmark = pytest.mark.asyncio
 
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:

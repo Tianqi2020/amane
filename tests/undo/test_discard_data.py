@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from amane.db import raw_archive
 from amane.db.repository import Repository
 from amane.lineage.store import LineageStore
@@ -10,6 +12,8 @@ from amane.media.discard_data import DeleteStores, delete_discarded_data, discar
 from amane.sources.pages import RawPageStore
 from amane.sources.store import SourcesStore
 from tests.media.test_discard_data import COVER, _gone, _put
+
+pytestmark = pytest.mark.asyncio
 
 
 async def test_deleted_discarded_data_comes_back(repo: Repository, tmp_path: Path) -> None:

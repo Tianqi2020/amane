@@ -340,5 +340,5 @@ async def test_digit_and_cjk_discard_password_in_task_error_is_masked(repo: Repo
     stored = await repo.get_task(task.id or 0)
     assert stored is not None and stored.error is not None
     detail = str((stored.result or {}).get("_error_detail", ""))  # 原文挪到详情里, 那里照样要掩掉
-    assert password not in stored.error
-    assert password not in detail and "***" in detail
+    shown = f"{stored.error}\n{detail}"  # 中文原文本来就直接当任务错误, 不另放详情
+    assert password not in shown and "***" in shown
