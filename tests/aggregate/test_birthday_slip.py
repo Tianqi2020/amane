@@ -325,7 +325,7 @@ def test_same_birthday_a_day_apart_is_one_ballot_box(birthdays: dict[str, str], 
     ("birthdays", "expected"),
     [
         pytest.param({"minnano": "1997-07-07", "javstash": "1997-07-06"}, "1997-07-07", id="两家错开一天: 两个来源"),
-        pytest.param({"minnano": "1997-07-07"}, "1997-07-07", id="只有一家: 与旧值的来源站重投, 作品核对通过的胜出"),
+        pytest.param({"minnano": "1997-07-07"}, None, id="只有一家: 转人工审"),
         pytest.param({"minnano": "1997-07-07", "javstash": "1997-07-05"}, None, id="差两天是两个日期"),
     ],
 )
