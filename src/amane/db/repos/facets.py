@@ -34,7 +34,7 @@ from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.placeholder import is_placeholder
-from ...undo import BATCH_SIZE, Recorder, new_batch, recording  # (fork)
+from ...undo import BATCH_SIZE, Recorder, new_batch, recording, restore  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
@@ -96,6 +96,8 @@ from ..repo_types import (
     FacetBatchResult,
     FacetChange,
     FacetItem,
+    FacetRename,
+    MetadataFacetChange,
     UserTagLinkAction,
     UserTagLinkResult,
     UserTagScope,
@@ -117,6 +119,7 @@ from .costars import NFO_SOURCE, actor_has_profile
 from .facet_helpers import (
     LINK_FACETS,
     SCALAR_FACETS,
+    _load_facet_values_by_ids,
     add_one_actor_alias,
     any_entity_exists,
     apply_user_tags_to_actors,
@@ -138,6 +141,18 @@ from .facet_helpers import (
     rename_scalar_facet,
     replace_actor_aliases,
     set_facets_favorite,
+)
+from .facet_rename_record import (  # (fork)
+    RENAME_KIND,
+    RenameScope,
+    add_changes,
+    add_translation_follow,
+    entity_name,
+    films_of,
+    reversible_rename,
+)
+from .facet_rename_record import (
+    snapshot as rename_snapshot,
 )
 from .undoable import capture_links, in_recorded_batches, note_new_links
 
@@ -283,6 +298,12 @@ async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:
     actor.locked_fields = []
     actor.updated_at = _utcnow()
     session.add(actor)
+
+
+async def _film_names(session: AsyncSession, kind: FacetKind, films: Sequence[int]) -> dict[int, list[str]]:
+    """(fork) 这些影片里本类分类现在的取值."""
+    values = await _load_facet_values_by_ids(session, films)
+    return {film: values[film].names(kind) for film in films if film in values}
 
 
 def _clear_record(actors: Sequence[Actor], batch: str | None) -> dict[str, Any]:
@@ -1592,32 +1613,98 @@ class FacetsRepoMixin(RepositoryMixinBase):
 
         冲突判定与写入同处一个写事务: 并发同名改名不会双双通过判定后撞唯一索引.
         """
+        if kind not in LINK_FACETS and kind not in SCALAR_FACETS:
+            raise ValueError(f"unknown facet kind: {kind}")
+        if (back := await self._rename_back(kind, facet_id, new_name)) is not None:  # (fork)
+            return back
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            if kind in LINK_FACETS:
-                change = await rename_link_facet(session, LINK_FACETS[kind], facet_id, new_name)
-            elif kind in SCALAR_FACETS:
-                change = await rename_scalar_facet(session, SCALAR_FACETS[kind], facet_id, new_name)
-            else:
-                raise ValueError(f"unknown facet kind: {kind}")
-            if kind == FacetKind.ACTOR:
-                for renamed in change.renames:
-                    # 用户亲手定的展示名: 留一条标记, sougouwiki 之后不再改它 (``facet_name_pinned``).
-                    session.add(
-                        FacetDedupReview(
-                            kind=kind,
-                            names=[renamed.old, renamed.new],
-                            counts={},
-                            suggested_canonical=renamed.new,
-                            reason="用户手动改了展示名",
-                            source=FacetDedupSource.MANUAL,
-                            status=FacetDedupStatus.RENAMED,
-                            decided_canonical=renamed.new,
-                            decided_at=_utcnow(),
-                        )
-                    )
-            await session.commit()
+            old = await entity_name(session, kind, facet_id)
+            if old is None or old == new_name:
+                change = await self._rename_entity(session, kind, facet_id, new_name)
+                await session.commit()
+                return change
+            scope = RenameScope(kind, facet_id, old, new_name, await films_of(session, kind, facet_id, old))
+            async with recording(  # (fork) 改了哪些行都记下, 可在修改记录里改回
+                session,
+                kind=RENAME_KIND,
+                title=f"改名: {old} → {new_name}",
+                action="rename",
+                entity=kind.value,
+                entity_id=facet_id,
+                payload={"old": old, "new": new_name, "films": list(scope.films)},
+            ) as rec:
+                before = await rename_snapshot(session, scope)
+                change = await self._rename_entity(session, kind, facet_id, new_name)
+                add_changes(rec, before, await rename_snapshot(session, scope))
+                if kind == FacetKind.TAG:
+                    await add_translation_follow(session, rec, scope)
+                rec.payload["stamp"] = _utcnow().isoformat()  # 这一步写完的时刻, 之后定的规则算新变化
+                await rec.commit()
             return change
+
+    async def _rename_back(self, kind: FacetKind, facet_id: int, new_name: str) -> FacetChange | None:
+        """(fork) 改回上一个名字且之后没有别的变化: 放回那次改名, 别名规则与手改标记都不留."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            old = await entity_name(session, kind, facet_id)
+            if old is None or old == new_name:
+                return None
+            films = await films_of(session, kind, facet_id, old)
+            found = await reversible_rename(session, RenameScope(kind, facet_id, old, new_name, films))
+            if found is None:
+                return None
+            record_id, stamp = found
+            newer = select(FacetRule.id).where(col(FacetRule.updated_at) > stamp).limit(1)
+            if (await session.exec(newer)).first() is not None:  # 之后又定过规则: 照常改名, 让新规则生效
+                return None
+            names = await _film_names(session, kind, films)
+            await restore(session, record_id)
+        async with self._session() as session:
+            if await entity_name(session, kind, facet_id) != new_name:  # 名字没放回来, 照常改名
+                return None
+            after = await _film_names(session, kind, films)
+            item = await get_facet(session, kind, facet_id)
+        changes = [
+            MetadataFacetChange(metadata_id=film, before=names[film], after=after[film])
+            for film in films
+            if names[film] != after[film]
+        ]
+        return FacetChange(item=item, renames=[FacetRename(kind=kind, old=old, new=new_name)], changes=changes)
+
+    async def _rename_entity(self, session: AsyncSession, kind: FacetKind, facet_id: int, new_name: str) -> FacetChange:
+        """改名本身 (不提交)."""
+        # (fork) 改回用过的名字: 上次改名留下的「新名 → 现名」规则要先撤掉, 不然它留在表里, 重刮又改回去.
+        current = await entity_name(session, kind, facet_id)
+        if current is not None and kind != FacetKind.ACTOR and current != new_name:
+            await session.exec(
+                sqla_delete(FacetRule).where(
+                    col(FacetRule.kind) == kind,
+                    col(FacetRule.source_name) == new_name,
+                    col(FacetRule.target_name) == current,
+                )
+            )
+        if kind in LINK_FACETS:
+            change = await rename_link_facet(session, LINK_FACETS[kind], facet_id, new_name)
+        else:
+            change = await rename_scalar_facet(session, SCALAR_FACETS[kind], facet_id, new_name)
+        if kind == FacetKind.ACTOR:
+            for renamed in change.renames:
+                # 用户亲手定的展示名: 留一条标记, sougouwiki 之后不再改它 (``facet_name_pinned``).
+                session.add(
+                    FacetDedupReview(
+                        kind=kind,
+                        names=[renamed.old, renamed.new],
+                        counts={},
+                        suggested_canonical=renamed.new,
+                        reason="用户手动改了展示名",
+                        source=FacetDedupSource.MANUAL,
+                        status=FacetDedupStatus.RENAMED,
+                        decided_canonical=renamed.new,
+                        decided_at=_utcnow(),
+                    )
+                )
+        return change
 
     async def merge_facets(self, kind: FacetKind, target_id: int, source_ids: list[int]) -> FacetItem | None:
         """见 ``merge_facets_change``; 只取实体项."""
