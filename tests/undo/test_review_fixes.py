@@ -1,9 +1,16 @@
 """(fork) 审核发现的问题各一条回归."""
 
+import asyncio
+import os
+import time
+
+import pytest
 from sqlmodel import SQLModel, select
 
 from amane.db.models import Actor, FacetKind, Metadata, Studio
 from amane.db.repository import Repository
+from amane.db.shielded import ShieldedSession
+from amane.undo import undo_dir
 
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:
@@ -41,3 +48,43 @@ async def test_restore_of_a_rename_leaves_a_later_namesake_alone(repo: Repositor
     await _restore_oldest(repo, "facet_rename")
 
     assert sorted(a.name for a in await _all(repo, Actor)) == ["丙", "乙"]
+
+
+async def test_cancel_during_commit_keeps_the_archive(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    meta = await repo.upsert_metadata("TST-001")
+    real = ShieldedSession.commit
+
+    async def commit_then_cancel(self: ShieldedSession) -> None:
+        await real(self)
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ShieldedSession, "commit", commit_then_cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await repo.delete_metadata(meta.id or 0)
+    assert await _all(repo, Metadata) == []
+
+    await _restore_oldest(repo, "film_delete")
+
+    assert [m.number for m in await _all(repo, Metadata)] == ["TST-001"]
+
+
+async def test_startup_drops_old_archives_without_a_record(repo: Repository) -> None:
+    await repo.upsert_metadata("TST-001")
+    [meta] = await _all(repo, Metadata)
+    await repo.delete_metadata(meta.id)
+    async with repo._session() as session:
+        directory = undo_dir(session)
+    [record], _ = await repo.list_undo_records()
+    orphan = directory / "202601" / "000000-orphan.json.zst"
+    fresh = directory / "202601" / "000001-fresh.json.zst"
+    orphan.parent.mkdir(parents=True, exist_ok=True)
+    for path in (orphan, fresh):
+        path.write_bytes(b"x")
+    old = time.time() - 30 * 86400
+    os.utime(orphan, (old, old))
+    os.utime(directory / record.file, (old, old))
+
+    await repo.check_undo_records()
+
+    assert not orphan.exists() and fresh.exists() and (directory / record.file).is_file()

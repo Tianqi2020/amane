@@ -2,6 +2,7 @@
 
 import asyncio
 import shutil
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -42,6 +43,27 @@ def _unlink(directory: Path, rows: Iterable[UndoRecord]) -> None:
             (directory / row.file).unlink(missing_ok=True)
             (directory / f"{row.file}.db").unlink(missing_ok=True)
             shutil.rmtree(files_dir(directory, row.file), ignore_errors=True)  # 过期的弃置片缓存, 到这里才真删
+
+
+_ORPHAN_AGE = 7 * 86400
+"""没有记录指向的留档放这么久才删: 主库刚从备份换回来时还有机会找回."""
+
+
+def _drop_orphans(directory: Path, known: set[str], cutoff: float) -> int:
+    """提交没做成 (断电、取消) 或记录已没了而留下的文件."""
+    dropped = 0
+    for path in [*directory.glob("*/*.json.zst*"), *directory.glob("*/*.files")]:
+        name = path.relative_to(directory).as_posix()
+        for suffix in (".part", ".db", ".files"):
+            name = name.removesuffix(suffix)
+        if name in known or path.stat().st_mtime > cutoff:
+            continue
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        dropped += 1
+    return dropped
 
 
 def _readable(directory: Path, name: str) -> bool:
@@ -223,14 +245,17 @@ class UndoRepoMixin(RepositoryMixinBase):
             record = await rec.stage()
             if record is not None:
                 record.bytes += sum((data_dir / m["from"]).stat().st_size for m in moves)
-            await session.commit()
             rec.committed = True
+            await session.commit()
             directory = undo_dir(session)
         if record is not None:
             await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
 
     async def check_undo_records(self, limit: int = 200) -> int:
-        """启动时核最近的记录: 留档不在或解不开的标上原因. 返回标了几条."""
+        """启动时核最近的记录: 留档不在或解不开的标上原因 (返回标了几条); 顺带清掉没有记录指向的旧留档."""
+        async with self._session() as session:
+            known = set((await session.exec(select(UndoRecord.file))).all())
+            await asyncio.to_thread(_drop_orphans, undo_dir(session), known, time.time() - _ORPHAN_AGE)
         async with self._session() as session:
             stmt = (
                 select(UndoRecord)

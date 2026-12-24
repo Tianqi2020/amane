@@ -201,8 +201,8 @@ class Recorder:
     async def commit(self) -> UndoRecord | None:
         """``stage`` 之后提交事务."""
         record = await self.stage()
+        self.committed = True  # 可能已提交: 取消会在提交做完后才抛出来, 从这里起出什么错都不删留档
         await self._session.commit()
-        self.committed = True
         return record
 
     def discard(self) -> None:
@@ -233,9 +233,9 @@ class Staged:
         return recorder
 
     async def commit(self) -> None:
-        await self._session.commit()
         for recorder in self._recorders:
-            recorder.committed = True
+            recorder.committed = True  # 同 ``Recorder.commit``; 真没提交成的留档由启动核对清掉
+        await self._session.commit()
 
     def discard(self) -> None:
         for recorder in self._recorders:
