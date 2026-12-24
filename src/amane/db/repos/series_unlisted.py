@@ -8,6 +8,7 @@ DMM 会漏把个别影片挂进系列, 只看一览的话, 影片页写着这个
 
 from collections.abc import Collection, Mapping
 
+import structlog
 from sqlalchemy import case, func
 from sqlalchemy import select as sa_select
 from sqlmodel import col, exists, select
@@ -23,6 +24,8 @@ from ..models import (
 )
 
 __all__ = ["is_unlisted", "site_listing", "unlisted_works"]
+
+logger = structlog.get_logger()
 
 # 标题优先取 DMM / r18 快照的日文原题, 与一览的作品一致: 画面形态与发行形态都靠原题上的标记判.
 _SOURCE_TITLES = ("$.dmm.title", '$."r18dev:jp".title')
@@ -70,8 +73,13 @@ async def unlisted_works(
     if catalog_ids is not None:
         stmt = stmt.where(col(SeriesCatalogLink.catalog_id).in_(list(catalog_ids)))
     found: dict[int, dict[str, tuple[SeriesCatalogWork, str]]] = {}
-    conn = await session.connection()
-    for catalog_id, number, title, release, actors, status in (await conn.execute(stmt)).all():
+    try:
+        conn = await session.connection()
+        rows = (await conn.execute(stmt)).all()
+    except Exception as e:
+        logger.warning("series unlisted films query failed", catalogs=catalog_ids and len(catalog_ids), error=str(e))
+        raise
+    for catalog_id, number, title, release, actors, status in rows:
         if catalog_id is None:
             continue
         films = found.setdefault(catalog_id, {})
@@ -88,4 +96,12 @@ async def unlisted_works(
             films[number] = (work, status)
         elif status == SeriesWorkStatus.OWNED.value:
             films[number] = (kept[0], status)
+    if found:
+        logger.info(
+            "series unlisted films merged",
+            catalogs_queried="all" if catalog_ids is None else len(catalog_ids),
+            catalogs=len(found),
+            rows=len(rows),
+            films=sum(len(films) for films in found.values()),
+        )
     return {catalog_id: list(films.values()) for catalog_id, films in found.items()}

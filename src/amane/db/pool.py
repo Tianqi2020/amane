@@ -30,7 +30,7 @@ def pool_limits(concurrency: int, max_parked: int) -> tuple[int, int]:
     return POOL_SIZE, max(MIN_OVERFLOW, 2 * (concurrency + max_parked))
 
 
-def _holder_label() -> str:
+def holder_label() -> str:
     bound = structlog.contextvars.get_contextvars()
     if bound.get("task_id") is not None:
         return f"task {bound['task_id']} {bound.get('task_type', '')}".strip()
@@ -56,7 +56,7 @@ class WatchedQueuePool(AsyncAdaptedQueuePool):
         except RuntimeError:
             return super().connect()
         started = time.monotonic()
-        label = _holder_label()
+        label = holder_label()
         self.waiting += 1
         timer = loop.call_later(self.warn_after, self._warn, label, started)
         try:
@@ -89,7 +89,7 @@ def watch_holders(sync_engine: Any) -> None:
         pool = sync_engine.pool
         if isinstance(pool, WatchedQueuePool):
             record.info[_KEY] = id(record)
-            pool.holders[id(record)] = (_holder_label(), time.monotonic())
+            pool.holders[id(record)] = (holder_label(), time.monotonic())
 
     @event.listens_for(sync_engine, "checkin")
     def _checkin(dbapi_conn: Any, record: Any) -> None:

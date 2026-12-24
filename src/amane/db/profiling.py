@@ -13,6 +13,9 @@ import structlog
 from sqlalchemy import event
 from sqlalchemy.exc import InvalidRequestError
 
+from .pool import holder_label  # (fork)
+from .slow_summary import SlowSummary, statement_kind  # (fork)
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -22,7 +25,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-# 超过该时长各记一条 warning: 提交不限速, 语句受 LOG_INTERVAL_S 约束.
+# 超过该时长记 warning; (fork) 同一类每分钟合并成一条, 特别慢的单独写 (``slow_summary``).
 SLOW_COMMIT_MS = 200.0
 SLOW_STATEMENT_MS = 100.0
 # 同一类别两次日志之间的最小间隔; 窗口内被抑制的条数由下一次日志的 count 交代.
@@ -73,6 +76,7 @@ class DbLogPolicy:
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
+        self.slow = SlowSummary(clock)  # (fork)
         self._last_error_log: dict[DbErrorKind, float] = {}
         self._suppressed_errors: dict[DbErrorKind, int] = {}
         self._last_slow_statement_log = float("-inf")
@@ -126,9 +130,11 @@ def install_profiling(engine: AsyncEngine, policy: DbLogPolicy) -> None:
             # (fork) 另拆成: 各语句耗时之和 (sql_ms)、语句之外的时间 (outside_sql_ms)、最慢的一条.
             # 注意: ``commit`` 事件在真正提交之前派发, 所以这里的耗时不含提交本身; SQLite 等写锁发生在 BEGIN IMMEDIATE / 第一条写语句里, 算进 sql_ms
             # (等锁时 slowest_statement 会是 BEGIN IMMEDIATE). outside_sql_ms 大说明事务开着时在做 Python / 协程的事 (事件循环忙、事务里 await 别的东西), 不是等锁.
-            logger.warning(
+            policy.slow.add(  # (fork) 按最慢那条语句归类合并
                 "slow db commit",
-                duration_ms=round(duration_ms, 1),
+                statement_kind(slowest or (trail[0] if trail else "")),
+                duration_ms,
+                who=holder_label(),
                 sql_ms=round(sql_ms, 1),
                 outside_sql_ms=round(max(0.0, duration_ms - sql_ms), 1),
                 slowest_statement_ms=round(slowest_ms, 1),
@@ -175,13 +181,13 @@ def install_profiling(engine: AsyncEngine, policy: DbLogPolicy) -> None:
             spent[0] += duration_ms
             if duration_ms > spent[1]:
                 spent[1], spent[2] = duration_ms, statement[:_TRAIL_SNIPPET]
-        count = policy.slow_statement(duration_ms)
-        if count is not None:
-            logger.warning(
+        if duration_ms >= SLOW_STATEMENT_MS:  # (fork) 按类合并
+            policy.slow.add(
                 "slow db statement",
-                duration_ms=round(duration_ms, 1),
+                statement_kind(statement),
+                duration_ms,
+                who=holder_label(),
                 statement=_snippet(statement),
-                count=count,
             )
 
     @event.listens_for(engine.sync_engine, "handle_error")

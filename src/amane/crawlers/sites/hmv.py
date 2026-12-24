@@ -183,7 +183,7 @@ class HmvCrawler(Crawler):
         """检索 → 逐个核对商品页的カタログNo, 第一个相同的采用 (所以不走基类的单地址 ``_search`` → ``_scrape``)."""
         candidates = (await self._candidates(query))[:_MAX_CANDIDATES]
         if not candidates:
-            self.logger.warning("search miss", number=query.number)
+            self.logger.info("search miss", number=query.number)
             return None
         for url in candidates:
             with capture_detail():
@@ -193,7 +193,7 @@ class HmvCrawler(Crawler):
                 self.logger.info("scrape ok", number=query.number, url=url)
                 return result
             self.logger.info("catalog number mismatch, next candidate", number=query.number, url=url)
-        self.logger.warning("search miss: no candidate has the catalog number", number=query.number)
+        self.logger.info("search miss: no candidate has the catalog number", number=query.number)
         return None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
