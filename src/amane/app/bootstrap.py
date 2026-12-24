@@ -128,6 +128,12 @@ from .alerts import (
     refresh_dependency_alerts,
     suspension_listener,
 )
+from .backup_janitor import (  # (fork)
+    register_backup_cleanup,
+    run_backup_cleanup_daily,
+    stop_backup_cleanup,
+    watch_backup_cleanup,
+)
 from .holds_import import import_holds_file, skip_while_holds_broken  # (fork)
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
@@ -215,6 +221,7 @@ class AppSession:
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _image_upkeep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _backup_cleanup_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -272,6 +279,11 @@ class AppSession:
             self._image_upkeep_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._image_upkeep_task
+        if self._backup_cleanup_task is not None:  # (fork)
+            self._backup_cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._backup_cleanup_task
+            await stop_backup_cleanup()
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -360,6 +372,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     journal.set_active(hot.test_mode.enabled)
     set_journal(journal)
     op_intents.configure(cold.data_dir / "op_intents")  # (fork)
+    backup_cleanup = register_backup_cleanup(config)  # (fork) 要在建库之前: 迁移前备份做完就按保留规则清理
     # 成果清单 (第三层): 一直在记 (测试模式开或关都记), 独立 SQLite, 只追加, 不经 Alembic; 首次有东西要记才建文件.
     outputs_store = OutputsStore(cold.data_dir / OUTPUTS_DB_NAME)
     outputs_store.task_id_source = get_task_id
@@ -402,6 +415,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     broadcast_changes(alerts, event_bus)
     failures.bind(alerts)  # (fork) 出错往告警栏说
     release_retry.configure(cold.data_dir)  # (fork) 上次没排上的补排整理
+    watch_backup_cleanup(backup_cleanup, alerts)  # (fork)
     sessions = SessionStore(
         persist=make_cookie_persister(config),
         on_login_state=login_state_listener(alerts),
@@ -767,6 +781,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批, 暂停名单读不出时不做)
         run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir) if holds_ok else asyncio.sleep(0)
     )
+    backup_cleanup_task = asyncio.create_task(run_backup_cleanup_daily(backup_cleanup))  # (fork)
 
     watcher_service = None
     try:
@@ -903,6 +918,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _rejudge_task=rejudge_task,  # (fork)
         _orphan_sweep_task=orphan_sweep_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
+        _backup_cleanup_task=backup_cleanup_task,  # (fork)
         _loop_watch_task=loop_watch_task,  # (fork)
         _image_upkeep_task=image_upkeep_task,  # (fork)
     )

@@ -372,7 +372,7 @@ class TestProjectAlembicPath:
             conn.execute("UPDATE alembic_version SET version_num = ?", (stored_revision,))
             conn.commit()
 
-        # keep=1: 误写新备份会挤掉这份可恢复备份
+        # 库版本高于代码时不写新备份, 已有的可恢复备份原样留着
         precious = tmp_path / f"amane.db.pre-migrate-{stored_revision}-20260101T000000Z.bak"
         shutil.copy2(db, precious)
         os.utime(precious, (0, 0))
@@ -390,7 +390,8 @@ class TestProjectAlembicPath:
         assert stored_revision in bak.name
         assert not needs_upgrade(db)
         assert "facet_rules" in _tables(db)
-        assert list(tmp_path.glob("amane.db.pre-migrate-*.bak")) == [bak]
+        # (fork) 做备份不再按份数当场删旧的, 清理归 backup_retention
+        assert sorted(tmp_path.glob("amane.db.pre-migrate-*.bak")) == sorted([precious, bak])
 
     def test_actor_alias_migration_rows_out_bag_and_rules(self, tmp_path: Path) -> None:
         """别名袋与 actor alias 规则行化进 actor_aliases, 规则行删除 (block 保留)."""

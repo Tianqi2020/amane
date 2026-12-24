@@ -365,6 +365,11 @@
     "manualOpsRecovered": {
       "title": "Interrupted file operations were handled",
       "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}}"
+    },
+    "backupCleanup": {
+      "title": "Database backup cleanup needs attention",
+      "body": "Items to look at: {{value}} ({{detail}}). The data usage page says what to do for each.",
+      "stopped": "Cleanup did not run ({{detail}}). The data usage page says why."
     }
   },
   "dictField": {
@@ -388,6 +393,7 @@
     "retentionSettings": "Retention settings",
     "logSettings": "Log retention settings",
     "trashSettings": "Trash retention settings",
+    "backupSettings": "Backup retention settings",
     "browserSettings": "Browser backend settings",
     "dedupAt": "Find duplicates on the {{place}}",
     "studioPage": "studio page",

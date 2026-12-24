@@ -45,6 +45,10 @@ CODE_MANUAL_OPS_RECOVERED = "manual_ops_recovered"
 """(fork) 启动时处理了上次中断的手动写盘操作: ``params = {"finished", "reverted", "kept": 条数, "detail": 说明}``."""
 
 
+CODE_BACKUP_CLEANUP = "database_backup_cleanup"
+"""(fork) 数据库备份清理没做成或有提醒: ``params = {"reason": 整轮没做的原因 (可为空), "count": 涉及个数, "detail": 文件名或报错}``."""
+
+
 CODE_SURFSHARK_UNAVAILABLE = "surfshark_unavailable"
 """(fork) 启用了 Surfshark 节点但连接不上: ``params = {"reason": 原因}``; 期间请求照走原线路."""
 
