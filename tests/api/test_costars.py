@@ -140,7 +140,7 @@ async def test_adopt_queues_an_offline_recompute_of_that_film(repo: Repository, 
     await repo.replace_costar_records(meta.id, [_entry("乙", "pending", "single_source")])
     record = (await client.get("costars", params={"status": "pending"})).json()["items"][0]
     assert (await client.post(f"costars/{record['id']}/adopt")).status_code == 200
-    tasks, _ = await repo.list_tasks(task_types=[TaskType.SCRAPE], limit=10)
+    tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE], limit=10)
     assert [(t.payload["number"], t.payload["offline"], t.payload["no_organize"]) for t in tasks] == [
         ("ZZZ-009", True, True)
     ]

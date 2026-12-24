@@ -488,15 +488,14 @@ async def test_agreeing_sources_record_a_basis_and_the_value_then_counts_as_a_vo
     assert review.field == "birthday" and review.status is ActorFieldReviewStatus.PENDING
 
 
-async def test_single_source_value_is_revoted_by_source_tier(repo: Repository) -> None:
-    """(fork) 库内生日只有单一来源 (javdb, 低可信) 支持, 可信度更高的站单独给出差一年以上的值: 按档次重投, 采用后者, 记结案行."""
+async def test_single_source_value_far_from_the_library_one_goes_to_review(repo: Repository) -> None:
+    """(fork) 库内生日只有单一来源 (javdb, 低可信) 支持, 可信度更高的站单独给出差一年以上的值: 不自动换, 转人工 (用户 12-16 单源差一年转审)."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="javdb")
     await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1993-11-11" and "birthday#basis" not in actor.field_sources
+    assert actor is not None and actor.birthday == "1987-12-25"
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert review.field == "birthday" and review.status is ActorFieldReviewStatus.RESOLVED
-    assert "重投" in review.reason
+    assert review.field == "birthday" and review.status is ActorFieldReviewStatus.PENDING
 
 
 async def test_single_source_value_is_replaced_by_a_near_new_value_or_by_two_agreeing_sources(

@@ -37,7 +37,9 @@ async def test_retry_after_archive_failure_does_not_refetch(
         resource_store=resource_store,
         pipeline_config=_hot(),
     )
-    payload = ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED)
+    payload = ScrapePayload(
+        number="ABC-123", content_type=ContentType.CENSORED, use_cache=set()
+    )  # 真去取, 才有旧值要归档
     token = _task_id_ctx.set(987)
     blocker = tmp_path / "file"
     blocker.write_bytes(b"")
