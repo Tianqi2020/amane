@@ -281,7 +281,7 @@ type CheckCostarIdentity = Callable[
     [Mapping[str, Collection[int]]], Coroutine[Any, Any, Mapping[str, tuple[str, frozenset[str]]]]
 ]
 type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
-type LoadCastPages = Callable[[], Coroutine[Any, Any, Sequence[tuple[str, tuple[str, ...], tuple[str, ...]]]]]  # (fork)
+type LoadCastPages = Callable[[], Coroutine[Any, Any, Sequence[tuple[str, tuple[str, ...], tuple[str, ...], bool]]]]  # (fork)
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,

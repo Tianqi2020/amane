@@ -218,6 +218,7 @@ JUDGMENT_ALLOWED: dict[tuple[str, str], str] = {
     ("aggregate/engine.py", "_contradicts_hint"): "排除: 旧 NFO 站点的结果不拿线索丢弃 (它不参与判断)",
     ("aggregate/engine.py", "_fetch_one"): "排除: 同号复查只看网上快照 / 旧 NFO 快照不规范化网址",
     ("aggregate/engine.py", "_collect_rescue"): "排除: 兜底来源参照的片长不含旧 NFO",
+    ("aggregate/engine.py", "_rule_cast"): "排除: 出演名单裁定只看网上快照",
     ("aggregate/engine.py", "_web_snapshots"): "排除: 共演保护判断只取网上快照, 旧 NFO 的标签 / 标题 / 演员标记不算",
     ("aggregate/engine.py", "_fill_foreign_only_plot"): "排除: 简介只剩罗马字候选时的兜底不取旧 NFO",
     ("aggregate/engine.py", "_judge_unfetched_stale"): "排除: 旧快照与主群比对时跳过旧 NFO",
