@@ -563,6 +563,8 @@ class DeleteResult(BaseModel):
     deleted: int
     changed: int
     failed: int
+    held_failed: int = 0
+    """(fork) ``failed`` 里因影片暂停处理而留下的项数."""
     freed_bytes: int = 0
     """按 inode 归并后的释放空间; 硬链接名字不齐时不计入. 删除挪进回收目录, 不释放空间, 因此恒为 0, 只有清理回收目录时非 0."""
     trashed_bytes: int = 0

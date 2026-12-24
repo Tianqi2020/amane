@@ -63,6 +63,19 @@ def _simple(
     return count
 
 
+def _scan_invalid(result: Result) -> Counts:
+    # 库根读不出时处理器自己就失败了; 走到这里根目录扫过了, 子目录读不出只算部分
+    return Counts(_n(result, "skipped_dirs"), 1, "目录读不出")
+
+
+def _delete(result: Result) -> Counts:
+    failed, held = _n(result, "failed"), _n(result, "held_failed")
+    reason = "删除出错"
+    if held:
+        reason = "影片暂停处理, 按设置留下没删" if held >= failed else f"删除出错, 另有 {held} 项暂停处理留下没删"
+    return Counts(failed, _n(result, "deleted"), reason)
+
+
 def _actor_scrape(result: Result) -> Counts:
     blocked = {str(r) for r in FailureReason} - {str(FailureReason.NOT_FOUND), str(FailureReason.NO_USABLE_METADATA)}
     outcomes = result.get("outcomes") or []
@@ -168,7 +181,7 @@ RULES: dict[TaskType, Rule] = {
         ),
         "成果一个也没核对成",
     ),
-    TaskType.SCAN_INVALID: Rule(_simple(("skipped_dirs",), ("entries", "dirs"), "目录读不出"), "扫描目录读不出"),
+    TaskType.SCAN_INVALID: Rule(_scan_invalid, "扫描目录读不出"),
     TaskType.UPSCALE: Rule(_simple(("failed",), ("upscaled",), "放大出错"), "图片一张也没放大成"),
     TaskType.POSTER_UPSCALE: Rule(
         _simple(
@@ -187,7 +200,7 @@ RULES: dict[TaskType, Rule] = {
     TaskType.DISCARD_DATA_PACK: Rule(
         _simple(("failed",), ("written", "internal_written", "already"), "数据包写不进"), "数据包一个也没写成"
     ),
-    TaskType.DELETE: Rule(_simple(("failed",), ("deleted",), "删除出错"), "一个也没删掉", redo=False),
+    TaskType.DELETE: Rule(_delete, "一个也没删掉", redo=False),
     TaskType.LEGACY_CLEANUP: Rule(_simple(("failed",), ("moved",), "挪不进回收站"), "旧文件一个也没清掉", redo=False),
     TaskType.TEST_MODE_UNDO: Rule(_simple(("failed",), ("undone", "noop"), "还原出错"), "一项也没还原成"),
     TaskType.ORGANIZE: Rule(

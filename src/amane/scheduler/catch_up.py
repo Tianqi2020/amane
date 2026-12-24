@@ -77,6 +77,8 @@ class CatchUp:
             old = state.get(root)
             if old is not None and old["files"] and listing.empty:
                 return  # 挂载掉了露出空目录: 清单原样留着, 下次再比
+            if old is None and listing.empty:
+                return  # 第一次就是空的 (可能盘没挂上): 不记, 免得下次把没登记的全当新文件
             old_files = old["files"] if old else []
             rows = await self._repo.list_media_files_under(library_id, root)
             compare = old is not None and (library_id, root) not in self._compared
