@@ -40,6 +40,7 @@ def test_retry_of_interrupted_step_sees_tasks_on_the_current_worker(
     monkeypatch.setattr(Repository, "recover_interrupted_tasks", broken_once)
     with _client(tmp_path) as client:
         monkeypatch.setattr(AppRuntime, "running_task_count", property(lambda _self: 1))
+        before = len(calls)
         response = client.post("/api/system/startup-steps/interrupted_tasks/retry")
-        assert response.status_code >= 400, response.text
-    assert len(calls) == 1
+        assert response.status_code == 409 and "有任务正在跑" in response.text, response.text
+    assert len(calls) == before
