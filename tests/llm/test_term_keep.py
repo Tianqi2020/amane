@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from amane.llm.term_keep import is_proper_noun, judge_residue, kana_residue
+from amane.llm.term_keep import is_proper_noun, judge_residue, kana_residue, stray_kana
 
 LONG = "，她在这场没有退路的调教里一步步失去了抵抗的力气，现场的所有人都屏住了呼吸。"
 
@@ -134,3 +134,23 @@ def test_judge_residue_ignores_actor_names() -> None:
 
 def test_three_kana_is_not_residue() -> None:
     assert kana_residue("在这里吃カラダ", []) == []
+
+
+@pytest.mark.parametrize(
+    ("translated", "source", "expected"),
+    [
+        ("真夏合宿相部屋で汗だく的诱惑", "真夏の合宿相部屋で汗だくの誘惑", 3),
+        ("她穿着泳装ギャル!", "彼女は水着ギャル!", 3),
+        ("木下ひまり穿着泳装", "木下ひまりは水着", 0),  # 人名
+        # 原文括号里原样留下的: 角色名、作品名
+        ("超级美女「あや」与“はじめ”", "超美人の「あや」と“はじめ”", 0),
+        ("原作《雌ノ宿～妻ハ乱レ～》在此", "原作「雌ノ宿～妻ハ乱レ～」はこちら", 0),
+        ("「今から全家人都要…」", "「今から家族全員…」", 2),  # 括号里只译了一半
+        ("堀田真央（ほった）出道", "堀田真央（ほった）がデビュー", 0),  # 注音
+        ("哦ー哦ーー", "おーおーー", 0),
+        ("她全裸でおねだり", "彼女は全裸でおねだり", 0),  # 4 个以上由 kana_residue 管
+        ("", "", 0),
+    ],
+)
+def test_stray_kana(translated: str, source: str, expected: int) -> None:
+    assert stray_kana(translated, source, ["木下ひまり"]) == expected
