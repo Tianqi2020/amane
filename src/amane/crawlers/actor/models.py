@@ -78,10 +78,10 @@ class ActorMetadata(BaseModel):
     @model_validator(mode="after")
     def _split_joined_name(self) -> Self:
         """(fork) 主名里连写着几个名字 (``碧しの（篠めぐみ）``、``若菜あゆみ＝椎名綾``) 时主名取第一个, 其余进别名: 整串认不出是展示名."""
-        first, *others = split_joined_alias(self.name) if self.name else [None]
-        if others:
-            self.name = first
-            self.aliases = list(dict.fromkeys([*others, *self.aliases]))
+        names = split_joined_alias(self.name) if self.name else []
+        if len(names) > 1:
+            self.name = names[0]
+            self.aliases = list(dict.fromkeys([*names[1:], *self.aliases]))
         return self
 
     @field_validator("overview")

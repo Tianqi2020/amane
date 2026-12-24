@@ -34,6 +34,7 @@ from ..utils.name_key import match_key
 from ..utils.name_variants import latin_name_fits
 from .actor_dup import is_group_name, normalize_id
 from .actor_identity import source_group
+from .name_keyed_pages import NAME_KEYED_SITES
 
 __all__ = [
     "EXCLUDED_SITES",
@@ -64,9 +65,6 @@ SITE_ID_KEYS: Mapping[str, str] = {
 
 SPLIT_ID_KEYS: Mapping[str, str] = {**SITE_ID_KEYS, "javstash": "javstash", "stashdb": "stashdb"}
 """(fork) 看站点有没有给两人各立一页的站; javstash / stashdb 编号不同只用于判断「不构成证据」, 不当合并的反证."""
-
-NAME_KEYED_SITES: frozenset[str] = frozenset({"javdatabase"})
-"""(fork) 页面按名字的罗马字归在一起的站."""
 
 _MAX_SHOWN = 3
 

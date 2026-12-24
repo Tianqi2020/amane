@@ -68,6 +68,7 @@ from .actor_identity_rules import (
 from .actor_overview_pick import prefer_wiki_overview  # (fork)
 from .birthday_precision import PlaceholderTable
 from .birthday_slip import agreeing_sites, better_day, slipped_placeholders, widest_backed  # (fork)
+from .name_keyed_pages import misfiled_page, vouches_for_others  # (fork)
 from .name_strength import is_generic_name, is_weak_name
 
 __all__ = [
@@ -1220,18 +1221,21 @@ CROSS_SITE_MIN_COMMON = 3
 """别的站已核对通过时, 本站作品号与它们至少重合这么多部才放行 (``_release_by_cross_site_numbers``)."""
 
 
-def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessments: dict[str, Assessment]) -> None:
+def _release_by_cross_site_numbers(
+    present: Mapping[str, ActorMetadata], assessments: dict[str, Assessment], display_keys: Collection[str] = ()
+) -> None:
     """跨站作品号重合放行: 没有库内佐证的站 (``NONE``), 作品号与 **另一个站点组** 已核对通过 (``CONFIRMED`` 且有番号命中) 的站
     重合 >= ``CROSS_SITE_MIN_COMMON`` 部, 判为同一个人 (两个独立站各自的作品表不会碰巧共有 3 部). 判成 ``FOREIGN`` 的站不作证;
     只放行一轮 (不靠刚放行的站再放行别人). 判定依据记在 ``detail.cross_site_numbers`` / ``cross_site_with``.
 
     (fork) 零重合判成 ``FOREIGN`` 或只差几部待核对 (``THIN_ZERO_OVERLAP``) 的站 (人工维护的作品表漏了库里的片) 也看: 与别的站 (不限站点组:
     抄了本人页面的作品表也还是本人) 已核对通过 (任何依据) 的页面重合够 ``CROSS_SITE_MIN_COMMON`` 部就放行, 重合 1 部起至少不判「不是同一人」、
-    不转待核对, 降为 ``NONE`` 照常按名字处置."""
+    不转待核对, 降为 ``NONE`` 照常按名字处置. 按罗马字归页的站混着同音的别人时不作证 (``name_keyed_pages``)."""
     anchors = {
         site: numbers
         for site, meta in present.items()
         if assessments[site].evidence is Evidence.CONFIRMED
+        and vouches_for_others(site, meta, display_keys, identity_key)
         and (numbers := {fold_number(n) for n in meta.film_numbers if n})
     }
     for site, meta in present.items():
@@ -1361,7 +1365,8 @@ def resolve_site_results(
             )
     _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
-    _release_by_cross_site_numbers(present, res.assessments)
+    display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
+    _release_by_cross_site_numbers(present, res.assessments, display_keys)
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
         if site in res.assessments and ids:
             res.assessments[site] = dataclasses.replace(
@@ -1397,7 +1402,6 @@ def resolve_site_results(
                     else f"{a.reason}, 但官方出演者名单冲突超过比例, 页面混了别人的作品且主名不是她: 判不了, 待核对"
                 )
                 mixed_held.add(site)
-    display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
     claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {})
     if external_female is not None:
         res.female_evidence, res.gender_basis = external_female
@@ -1417,6 +1421,7 @@ def resolve_site_results(
             res.female_evidence = site
             res.gender_basis = f"female_only_site:{site}" if site in female_only else f"作品番号核对通过:{site}"
     _apply_birthday_contradiction(res, present, evidence, display_name)
+    _apply_misfiled_pages(res, present, display_name, refs, placeholders)
     _apply_occupation(res, present, display_name)
     _apply_alias_only_contradiction(res, present)
     _apply_namesake_page(res, present, display_name, refs)
@@ -1682,6 +1687,49 @@ def _apply_birthday_contradiction(
             )
     res.far_birthday_names = frozenset(far)
     res.far_birthday_sites = frozenset(kept_far)
+
+
+def _apply_misfiled_pages(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    display_name: str | None,
+    refs: FilmRefs | Mapping[str, FilmRefs],
+    placeholders: PlaceholderTable | None,
+) -> None:
+    """(fork) 按罗马字归页的站, 日文主名没有依据说是她的整页不用 (``name_keyed_pages.misfiled_page``)."""
+    display_key = identity_key(display_name) if display_name else ""
+    checked = {
+        site: meta.birthday
+        for site, meta in present.items()
+        if site not in res.status
+        and site not in PASSIVE_SITES
+        and (
+            res.assessments[site].evidence is Evidence.CONFIRMED
+            or (display_key and identity_key(meta.name or "") == display_key)
+        )
+    }
+    for site, meta in present.items():
+        if site in res.status:
+            continue
+        own = {key: is_generic_name(n) for n in (meta.name, meta.current_name) if n and (key := identity_key(n))}
+        credited = {key for key, _ in (refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())).cast_hits}
+        named = display_key in own or any(key in credited for key, generic in own.items() if not generic)
+        spelled = bool(display_name and meta.name and variant_matches(display_name, meta.name))
+        why = misfiled_page(
+            site,
+            meta,
+            hers=named or spelled or _page_name_is_hers(site, res, present, display_name),
+            birthdays=checked,
+            is_placeholder=lambda s, day: placeholders is not None and placeholders.demote(s, day) != day,
+            group_of=source_group,
+        )
+        if why is not None:
+            res.status[site] = SiteStatus.UNUSED
+            res.reasons[site] = why
+            a = res.assessments[site]
+            res.assessments[site] = dataclasses.replace(
+                a, evidence=Evidence.NONE, detail={**a.detail, "misfiled_page": meta.name}
+            )
 
 
 def _mark_foreign(res: Resolution, site: str, reason: str, **detail: object) -> None:
