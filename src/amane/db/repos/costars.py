@@ -1,7 +1,7 @@
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlmodel import col, func, select
 
@@ -150,6 +150,10 @@ class CostarRow:
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
+    if TYPE_CHECKING:  # (fork) 实现在 ``ProcessingHoldsRepoMixin``
+
+        async def held_metadata_ids(self, metadata_ids: Iterable[int | None]) -> set[int]: ...
+
     async def replace_costar_records(
         self, metadata_id: int, entries: Sequence[Mapping[str, Any]], entity_ids: Mapping[str, int] | None = None
     ) -> None:
