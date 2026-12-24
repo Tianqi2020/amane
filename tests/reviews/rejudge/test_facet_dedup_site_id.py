@@ -110,6 +110,21 @@ async def test_same_site_id_difference_blocks_alias_merge(repo: Repository) -> N
     assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP), row) is RejudgeOutcome.KEEP
 
 
+async def test_a_renamed_page_wins_over_separate_pages_and_birthdays(repo: Repository) -> None:
+    """(fork) 两人采信同一页、那一页写明改过名, 又有别的站互列: 别的站各有一页、生日不同都不挡合并, 与分类重名的重审同一结论."""
+    renamed = {"name": "测试甲", "current_name": "测试乙", "aliases": ["测试乙"], "provider_ids": {"avbase": "9"}}
+    first = {"avbase": renamed, "javdb": _page(["测试乙"], javdb="AA"), "minnano": _page([], minnano="actress1")}
+    second = {"avbase": renamed, "minnano": _page([], minnano="actress2")}
+    b = await _actor(repo, "测试乙", 1, pages=second, birthday="1976-08-27")
+    await _actor(repo, "测试甲", 2, pages=first, birthday="1974-01-21")
+    row = await _row(repo, "测试甲", "测试乙")
+    p = await preview(repo, RejudgeKind.FACET_DEDUP)
+    assert outcome_of(p, row) is RejudgeOutcome.AUTO
+    assert "每个艺名各一页" in p.samples["auto"][0].reason
+    await run(repo, RejudgeKind.FACET_DEDUP, token=p.token)
+    assert await repo.get_actor(b) is None
+
+
 async def test_strong_ids_with_one_side_without_films_merge_without_cross_credit(repo: Repository) -> None:
     ids = {"minnano": _page([], minnano="actress100"), "avbase": _page([], avbase="55")}
     await _actor(repo, "测试甲", 2, pages=ids)

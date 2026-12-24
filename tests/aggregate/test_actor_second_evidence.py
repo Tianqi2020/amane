@@ -73,25 +73,30 @@ def test_shared_page_overrides_separate_pages_elsewhere(
         _side("乙", {"avbase": page, **{site: _meta("乙", ids={site: "2"}) for site in apart}}),
         far=far,
     )
-    assert ev.ok is ok and ev.strong is ok and ev.apart_groups == set(apart)
+    assert ev.ok is ok and ev.strong is ok and ev.apart_sites == set(apart)
     assert ("每个艺名各一页" in ev.id_note and "每个艺名各一页" in ev.summary()) is ok
     assert bool(ev.contradictions) is not ok
 
 
 @pytest.mark.parametrize(
-    ("ids", "kinds"),
+    ("apart", "close", "ok"),
     [
-        pytest.param(("7", "7"), ["site_id"], id="same"),
-        pytest.param(("7", "8"), [], id="different-is-no-contradiction"),
+        pytest.param(("minnano",), ("身高 170/170", "胸围 87/88", "腰围 60/58"), True, id="one-site-apart-close-body"),
+        pytest.param(("minnano",), ("身高 170/170", "胸围 87/88"), False, id="too-few-fields"),
+        pytest.param(("minnano", "javdb"), ("身高 170/170", "胸围 87/88", "腰围 60/58"), False, id="two-sites-apart"),
     ],
 )
-def test_tmdb_number_only_counts_when_equal(ids: tuple[str, str], kinds: list[str]) -> None:
-    """(fork) tmdb 按查找名记主名, 编号相同说明那一页两个名字都有; 编号不同说明不了什么."""
+def test_close_body_overrides_one_site_with_separate_pages(
+    apart: tuple[str, ...], close: tuple[str, ...], ok: bool
+) -> None:
+    """(fork) 两个独立站点组互列两个名字, 只有一个站给两人各立一页, 身高三围又相近: 当成每个艺名各一页."""
+    both = {"avbase": _meta("甲", ["乙"]), "javstash": _meta("甲", ["乙"])}
     ev = find_second_evidence(
-        _side("甲", {"tmdb": _meta("甲", ids={"tmdb": ids[0]})}),
-        _side("乙", {"tmdb": _meta("乙", ids={"tmdb": ids[1]})}),
+        _side("甲", {**both, **{site: _meta("甲", ids={site: "1"}) for site in apart}}),
+        _side("乙", {site: _meta("乙", ids={site: "2"}) for site in apart}),
+        close=close,
     )
-    assert [e.kind for e in ev.items] == kinds and not ev.contradictions and not ev.split
+    assert ev.ok is ok and ("身材相近" in ev.id_note) is ok
 
 
 @pytest.mark.parametrize("site", ["javstash", "minnano"])
@@ -101,7 +106,7 @@ def test_alias_on_a_site_with_both_pages_is_only_a_used_name(site: str) -> None:
         _side("甲", {site: _meta("甲", ["乙"], ids={site: "1"})}), _side("乙", {site: _meta("乙", ids={site: "2"})})
     )
     assert not ev.items and not ev.main_named
-    assert ev.split and ev.apart_groups == {site} and ev.listed_apart == (site,)
+    assert ev.split and ev.apart_sites == {site} and ev.listed_apart == (site,)
 
 
 @pytest.mark.parametrize(
@@ -136,11 +141,11 @@ def test_weak_name_site_pages_do_not_count_as_apart() -> None:
     """(fork) 弱名一方按名字搜到的页面说明不了什么: 只有作品核对过的站才算把两人分开; 弱名作页面主名也不算."""
     a, b = _meta("はるか", ids={"javdb": "A"}), _meta("初美沙希", ids={"javdb": "B"})
     loose = find_second_evidence(_side("はるか", {"javdb": a}), _side("初美沙希", {"javdb": b}), weak_names=["はるか"])
-    assert loose.contradictions and not loose.apart_groups
+    assert loose.contradictions and not loose.apart_sites
     checked = find_second_evidence(
         _side("はるか", {"javdb": a}, confirmed=["javdb"]), _side("初美沙希", {"javdb": b}), weak_names=["はるか"]
     )
-    assert checked.apart_groups == {"javdb"}
+    assert checked.apart_sites == {"javdb"}
     named = find_second_evidence(_side("初美沙希", {"minnano": a}), _side("はるか", {}), weak_names=["はるか"])
     assert named.main_named == ()
     assert find_second_evidence(_side("はるか", {"minnano": b}), _side("初美沙希", {})).main_named == ("minnano",)

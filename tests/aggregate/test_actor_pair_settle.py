@@ -33,7 +33,7 @@ def _evidence(
     return SecondEvidence(
         tuple(items),
         snapshot_count=snapshots,
-        apart_groups=frozenset(apart),
+        apart_sites=frozenset(apart),
         main_named=tuple(main_named),
         split=split or bool(apart),
         listed_apart=tuple(listed_apart),
@@ -220,4 +220,4 @@ def test_sougouwiki_pages_count_as_one_more_site(
     evidence = _evidence("javdb", "javstash", items=[_ALIAS])
     for first, second in ((a, b), (b, a)):
         reason = settle_pair(first, second, evidence, weak_names=weak)
-        assert (reason is not None and "minnano" in reason) is settled
+        assert (reason is not None and "sougouwiki 各有" in reason) is settled

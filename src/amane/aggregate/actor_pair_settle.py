@@ -92,8 +92,8 @@ def settle_pair(
     ``shared``: 两边共同的名字里多人共用的; ``far``: 差别很大的身高三围; ``weak_names``: 两人展示名里的弱名 (与 ``find_second_evidence`` 同一份)."""
     if evidence.main_named or any(e.kind != "alias" for e in evidence.items):
         return None
-    wiki = {source_group(str(SiteName.SOUGOUWIKI))} if _wiki_apart(a, b, weak_names) else set[str]()
-    apart = sorted(evidence.apart_groups | wiki)
+    sites = evidence.apart_sites | ({str(SiteName.SOUGOUWIKI)} if _wiki_apart(a, b, weak_names) else set())
+    apart = {source_group(site) for site in sites}
     if not evidence.items:
         common = common_names(a, b)
         multi = {match_key(n) for n in shared}
@@ -108,7 +108,7 @@ def settle_pair(
             return f"只靠单独一个名或多人共用的名字 ({'、'.join(weak)}) 连上, 不算同一人的证据"
     if len(apart) < NOT_SAME_MIN_GROUPS:
         return None
-    base = f"{'、'.join(apart)} 各有两人各自的页面, 没有站把两人当成一个人"
+    base = f"{'、'.join(sorted(sites))} 各有两人各自的页面, 没有站把两人当成一个人"
     if len(apart) > NOT_SAME_MIN_GROUPS:
         return base
     if evidence.listed_apart:

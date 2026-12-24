@@ -5,6 +5,7 @@
 1. **强证据但免了交叉署名** (一方在库里没有作品, 无从佐证): 合并前再核硬反证 (性别不同 / 出演名单把两人分开列), 有就转待审.
 2. **只有别名互相提到**: 至少 ``ALIAS_MERGE_GROUPS`` 个独立站点组 (sougouwiki / gfriends / 旧 NFO 不算) 的页面互列两个名字, 且没有硬反证
    (性别不同 / 同站 id 不同 / 名单分列没被推翻), 当强证据合并 (与分类重名的第二条证据 ``aggregate/actor_second_evidence.py`` 同一口径); 只有 1 组仍待审.
+   (fork) 站点 id 不同被推翻的 (``SecondEvidence.id_note``) 同样合并, 不看生日 (资料站的生日普遍不真实).
 3. **明确是不同的人** (``WeakKind.DIFFERENT``): 至少两个独立站点组的站点 id 不同、没有任何一个一致: 记为「不是同一人」, 以后不再提.
 4. **只有头像文件一致** (``WeakKind.IMAGE_ONLY``, gfriends 按名字找图, 不是证据): 撤回, 不进待审.
 5. (fork) 只靠弱名连上、或资料站已把两人分开 (``aggregate/actor_pair_settle.py``): 同样撤回.
@@ -87,14 +88,27 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
     check = await updater.pair_check(*group.members) if len(group.members) == 2 else None
     if check is not None and check.settled is not None:  # (fork)
         return Refined(RefinedAction.WITHDRAW, group, [check.settled])
+    if check is not None and check.second.strong and check.second.id_note and not check.hard:
+        # (fork) 站点 id 不同已被推翻 (每个艺名各一页): 与分类重名的重审同一结论
+        basis = check.second.summary()
+        merged = type(group)(
+            Verdict.STRONG,
+            list(group.members),
+            group.primary,
+            evidence=[*group.evidence, basis],
+            agree_groups=sorted(check.second.groups),
+            basis=basis,
+        )
+        return Refined(RefinedAction.MERGE, merged, [basis])
     if kind is WeakKind.ALIAS_ONLY and check is not None:
         alias_groups = sorted({e.group for e in check.second.items if e.kind == "alias"})
+        alias_sites = "、".join(sorted({e.site for e in check.second.items if e.kind == "alias"}))
         if check.hard or check.second.contradictions:
             why = "; ".join([*check.hard, *check.second.contradictions])
             return Refined(RefinedAction.PENDING, group, [f"有冲突: {why}"])
         if len(alias_groups) >= ALIAS_MERGE_GROUPS:
             alias_items = [e.describe() for e in check.second.items if e.kind == "alias"]
-            evidence = [f"{len(alias_groups)} 个独立站点组页面互列两个名字 ({'、'.join(alias_groups)})", *alias_items]
+            evidence = [f"{len(alias_groups)} 个独立站点组页面互列两个名字 ({alias_sites})", *alias_items]
             if check.note:
                 evidence.append(check.note)
             strong = type(group)(
@@ -103,7 +117,7 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
                 group.primary,
                 evidence=[*group.evidence, *evidence],
                 agree_groups=alias_groups,
-                basis=f"{len(alias_groups)} 个独立站点组 ({'、'.join(alias_groups)}) 的页面互列两个名字, 无硬反证 (性别 / 同站 id / 名单分列)",
+                basis=f"{len(alias_groups)} 个独立站点组 ({alias_sites}) 的页面互列两个名字, 无硬反证 (性别 / 同站 id / 名单分列)",
             )
             return Refined(RefinedAction.MERGE, strong, evidence)
         if alias_groups:

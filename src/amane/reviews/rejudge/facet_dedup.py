@@ -404,7 +404,8 @@ class FacetDedupRejudger(RowRejudger):
             second_summary = second.summary()
         elif note := check.note:
             second_summary = note
-        single_note = updater.single_source_note(evidence, profile=backed)
+        # (fork) 靠第二条证据合并的不写「靠单一信息源放宽」
+        single_note = "" if second_summary and evidence < need else updater.single_source_note(evidence, profile=backed)
         # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
         # (fork) 现名与刮削同一口径 (avbase 原创作品署名 > 资料站主名 > sougouwiki 跳转, ``StageNameUpdater.latest_name``)
         decided = await updater.latest_name(owner, meta)

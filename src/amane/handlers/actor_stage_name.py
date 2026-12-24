@@ -424,9 +424,16 @@ class StageNameUpdater:
         weak = [
             n for n in pair if is_weak_name(n) or is_short_kana(n) or await alias_is_shared(self._repo, n, ignore=pair)
         ]
-        _, far = profile_evidence(None, body_of(first), None, body_of(second))
+        close, far = profile_evidence(None, body_of(first), None, body_of(second))
         evidence = find_second_evidence(
-            side_a, side_b, weak_names=weak, apart=ctx.apart, multi_cast=ctx.multi, apart_hard=ctx.hard, far=far
+            side_a,
+            side_b,
+            weak_names=weak,
+            apart=ctx.apart,
+            multi_cast=ctx.multi,
+            apart_hard=ctx.hard,
+            far=far,
+            close=close,
         )
         hard: list[str] = []
         if (g := gender_contradiction(side_a, side_b)) is not None:
