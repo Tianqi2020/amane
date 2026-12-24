@@ -809,6 +809,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             debounce_seconds=hot.watcher.debounce_seconds,
             observer_timeout=watcher_observer_timeout(hot.watcher),
             video_info=lambda: config.hot.video_info,
+            catch_up=holds_ok,  # (fork) 启动后补扫监控库
         )
         await watcher_service.start()
     except Exception:
