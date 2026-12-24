@@ -15,7 +15,7 @@ from sqlmodel import SQLModel
 from amane.db import backup_manual, repository  # noqa: F401
 from amane.db import backup_retention as br
 from amane.db.backup_daily import daily_backup
-from amane.db.backup_entries import entry_key, export_lost, load_entries, lost_pins, save_entries
+from amane.db.backup_entries import Removals, entry_key, export_lost, load_entries, lost_pins, save_entries
 from amane.db.backup_judge import NOISE_TABLES
 from amane.db.backup_retention import RetentionPolicy, apply_retention, plan_retention
 from amane.db.raw_archive import set_archive_dir
@@ -28,6 +28,7 @@ POLICY = RetentionPolicy(max_total_gb=0)
 @pytest.fixture(autouse=True)
 def _old_files(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(br, "_birth_seconds", lambda _st: None)
+    monkeypatch.setattr(br.backup_trash, "free_bytes", lambda _folder: None)
 
 
 class Library:
@@ -188,8 +189,7 @@ def test_daily_backup(tmp_path: Path) -> None:
         conn.execute("CREATE TABLE t (x)")
         conn.commit()
 
-    assert daily_backup(tmp_path, busy=True, now=FIRST) == "busy"
-    assert daily_backup(tmp_path, busy=False, now=FIRST) == "made"
+    assert daily_backup(tmp_path, busy=True, now=FIRST) == "made", "一份备份都没有时不等任务"
     assert daily_backup(tmp_path, busy=False, now=FIRST + timedelta(hours=2)) == "not_due"
     assert daily_backup(tmp_path, busy=False, now=FIRST + timedelta(days=2)) == "unchanged"
     with closing(sqlite3.connect(database)) as conn:
@@ -219,9 +219,10 @@ def _add_with_merge(library: Library, alias_of: str | None) -> br.RetentionResul
             conn.execute("CREATE TABLE actor_aliases (actor_id INTEGER, name TEXT)")
             conn.execute("INSERT INTO actor_aliases VALUES (1, 'a99')")
             if alias_of == "record":
-                conn.execute("CREATE TABLE facet_dedup_reviews (kind, status, names, decided_canonical)")
+                conn.execute("CREATE TABLE facet_dedup_reviews (kind, status, names, decided_canonical, decided_at)")
                 conn.execute(
-                    "INSERT INTO facet_dedup_reviews VALUES ('ACTOR', 'MERGED', ?, 'a1')", (json.dumps(["a1", "a99"]),)
+                    "INSERT INTO facet_dedup_reviews VALUES ('ACTOR', 'MERGED', ?, 'a1', '2026-06-02 09:00:00')",
+                    (json.dumps(["a1", "a99"]),),
                 )
             conn.commit()
 
@@ -248,7 +249,7 @@ def test_reissued_id_is_not_the_same_actor(tmp_path: Path) -> None:
         ("new", FIRST + timedelta(days=1), load_entries(new) or {}),
     ]
 
-    pins = lost_pins(backups, {}, {})
+    pins = lost_pins(backups, Removals(), {})
 
     assert pins["old"].items == ("gone",)
     target = export_lost(old, ["2@2026-01-01 00:00:00"], tmp_path / "keep")

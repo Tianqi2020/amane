@@ -799,7 +799,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir) if holds_ok else asyncio.sleep(0)
     )
     backup_cleanup_task = asyncio.create_task(
-        run_backup_cleanup_daily(backup_cleanup, partial(run_daily_backup, cold.data_dir, repo, alerts))
+        run_backup_cleanup_daily(backup_cleanup, partial(run_daily_backup, config, repo, alerts))
     )  # (fork)
 
     watcher_service = None

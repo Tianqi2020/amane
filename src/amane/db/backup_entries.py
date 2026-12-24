@@ -10,12 +10,15 @@ import gzip
 import hashlib
 import json
 import sqlite3
+import zlib
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import closing
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
+from .backup_files import write_atomic
 from .backup_judge import Pin, merge_pin
 
 SUFFIX = ".ids.gz"
@@ -26,13 +29,48 @@ _QUERIES = {
     "media_files": "SELECT {key}, path FROM media_files",
     "actors": "SELECT {key}, name FROM actors",
 }
-_TABLES = tuple(_QUERIES)
+TABLES = tuple(_QUERIES)
 type Entries = dict[str, dict[str, str]]
 
 
 def entry_key(row_id: object, created_at: object) -> str:
     """编号会重发: 编号和创建时间都相同才算同一条."""
     return f"{row_id}@{str(created_at or '')[:19].replace('T', ' ')}"
+
+
+def as_time(value: object) -> datetime | None:
+    """ISO 时刻 (没写时区的按 UTC); 读不懂返回 ``None``."""
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+_CLOCK_SLACK = timedelta(minutes=1)
+"""备份的时刻取自文件名, 比真正读库早一点."""
+
+
+@dataclass
+class Removals:
+    """有据可查的删除. 删过又加回来的会再丢一次, 所以带时间: 最后一次见到之后才记的才算."""
+
+    removed: dict[str, dict[str, datetime]] = field(default_factory=dict)
+    """``{表: {条目: 最后一次记下的时间}}``."""
+    discarded: dict[str, datetime] = field(default_factory=dict)
+    """弃置包里的番号与打包时间; 打包后影片还会留一阵, 所以和第一次见到的时间比."""
+
+    def add(self, table: str, item: str, at: datetime | None) -> None:
+        if at is not None:
+            known = self.removed.setdefault(table, {})
+            known[item] = max(at, known.get(item, at))
+
+    def explains(self, table: str, item: str, first_seen: datetime, last_seen: datetime) -> bool:
+        at = self.removed.get(table, {}).get(item)
+        if at is not None and at + _CLOCK_SLACK >= last_seen:
+            return True
+        packed = self.discarded.get(item) if table == "metadata" else None
+        return packed is not None and packed + _CLOCK_SLACK >= first_seen
 
 
 def sidecar(backup: Path) -> Path:
@@ -93,12 +131,13 @@ def _actor_facts(conn: sqlite3.Connection, keys: Mapping[str, str]) -> Entries:
             fact["aliases"].append(str(name))
     merged: dict[str, str] = {}
     query = (
-        "SELECT names, decided_canonical FROM facet_dedup_reviews "
+        "SELECT names, decided_canonical, decided_at FROM facet_dedup_reviews "
         "WHERE lower(kind) = 'actor' AND lower(status) IN ('merged', 'auto_merged')"
     )
-    for names, kept in _rows(conn, query):
+    for names, kept, decided in _rows(conn, query):
         try:
-            merged.update({str(n): "" for n in json.loads(names) if n != kept})
+            for name in {str(n) for n in json.loads(names)} - {str(kept)}:
+                merged[name] = max(merged.get(name, ""), str(decided or ""))
         except ValueError, TypeError:
             continue
     return {
@@ -107,29 +146,34 @@ def _actor_facts(conn: sqlite3.Connection, keys: Mapping[str, str]) -> Entries:
     }
 
 
-def merged_away(name: str, facts: str | None, newest: Entries, films: Collection[str]) -> bool:
-    """不在了的演员算不算「已合并」: 有合并记录; 或名字成了某人的别名且她名下在库的片全挂着那个人、资料不矛盾.
+class Merges:
+    """不在了的演员算不算「已合并」, 按最新那份备份判."""
 
-    ``films``: 最新那份里还在的番号.
-    """
-    if name in newest.get("merged_names", {}):
-        return True
-    if facts is None:
-        return False
-    gone = json.loads(facts)
-    mine = set(gone["films"]) & set(films)
-    if not mine:
-        return False
-    for raw in newest.get("actor_facts", {}).values():
-        other = json.loads(raw)
-        if name not in other["aliases"] or not mine <= set(other["films"]):
-            continue
-        if gone["birthday"] and other["birthday"] and gone["birthday"] != other["birthday"]:
-            continue
-        if any(other["sites"].get(site, person) != person for site, person in gone["sites"].items()):
-            continue
-        return True
-    return False
+    def __init__(self, newest: Entries) -> None:
+        self._decided = {name: as_time(at) for name, at in newest.get("merged_names", {}).items()}
+        self._films = set(newest.get("metadata", {}).values())
+        self._by_alias: dict[str, list[dict]] = {}
+        for raw in newest.get("actor_facts", {}).values():
+            person = json.loads(raw)
+            for alias in person["aliases"]:
+                self._by_alias.setdefault(alias, []).append(person)
+
+    def explain(self, name: str, facts: str | None, last_seen: datetime) -> bool:
+        """最后一次见到之后定的合并; 或名字成了某人的别名且名下在库的片全挂着那个人、资料不矛盾."""
+        decided = self._decided.get(name)
+        if decided is not None and decided + _CLOCK_SLACK >= last_seen:
+            return True
+        candidates = self._by_alias.get(name)
+        if facts is None or not candidates:
+            return False
+        gone = json.loads(facts)
+        mine = set(gone["films"]) & self._films
+        return bool(mine) and any(
+            mine <= set(other["films"])
+            and not (gone["birthday"] and other["birthday"] and gone["birthday"] != other["birthday"])
+            and all(other["sites"].get(site, person) == person for site, person in gone["sites"].items())
+            for other in candidates
+        )
 
 
 def export_lost(backup: Path, actor_keys: Collection[str], dest: Path) -> Path | None:
@@ -153,20 +197,16 @@ def export_lost(backup: Path, actor_keys: Collection[str], dest: Path) -> Path |
                 continue
             found[table] = [dict(row) for row in rows]
     body = json.dumps(found, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
-    dest.mkdir(parents=True, exist_ok=True)
     target = dest / f"manual-lost-{hashlib.sha256(body).hexdigest()[:12]}.json.gz"
     if not target.exists():
-        part = target.with_name(target.name + ".part")
-        part.write_bytes(gzip.compress(body))
-        part.replace(target)
+        write_atomic(target, gzip.compress(body))
     return target
 
 
-def save_entries(backup: Path) -> None:
+def save_entries(backup: Path) -> Entries:
     entries = read_entries(backup)
-    part = sidecar(backup).with_name(sidecar(backup).name + ".part")
-    part.write_bytes(gzip.compress(json.dumps(entries, ensure_ascii=False).encode("utf-8")))
-    part.replace(sidecar(backup))
+    write_atomic(sidecar(backup), gzip.compress(json.dumps(entries, ensure_ascii=False).encode("utf-8")))
+    return entries
 
 
 def load_entries(backup: Path) -> Entries | None:
@@ -174,13 +214,13 @@ def load_entries(backup: Path) -> Entries | None:
     try:
         data = json.loads(gzip.decompress(sidecar(backup).read_bytes()))
         return {str(t): {str(k): str(v) for k, v in rows.items()} for t, rows in data.items()}
-    except OSError, ValueError, AttributeError, EOFError:
+    except OSError, ValueError, AttributeError, EOFError, zlib.error:
         return None
 
 
 def lost_pins(
     backups: Sequence[tuple[str, datetime, Entries]],
-    recorded: Mapping[str, Collection[str]],
+    removals: Removals,
     ignore: Mapping[str, Collection[str]],
     export: Callable[[str, list[str]], None] | None = None,
 ) -> dict[str, Pin]:
@@ -189,31 +229,35 @@ def lost_pins(
     pins: dict[str, Pin] = {}
     if len(ordered) < 2:
         return pins
-    for table in _TABLES:
+    for table in TABLES:
         key = f"{table}~lost"
-        series = [(n, at, e[table]) for n, at, e in ordered if table in e and n not in ignore.get(key, ())]
+        series = [b for b in ordered if table in b[2] and b[0] not in ignore.get(key, ())]
         if len(series) < 2:
             continue
-        gone = set(recorded.get(table, ()))
         newest = series[-1][2]
-        films = ordered[-1][2].get("metadata", {}).values()
-        facts = [e.get("actor_facts", {}) for n, _, e in ordered if table in e and n not in ignore.get(key, ())]
         first: dict[str, int] = {}
         last: dict[str, int] = {}
-        for index, (_, _, rows) in enumerate(series[:-1]):
-            for item in rows.keys() - newest.keys() - gone:
-                if table == "actors" and merged_away(rows[item], facts[index].get(item), ordered[-1][2], films):
-                    continue
+        for index, (_, _, entries) in enumerate(series[:-1]):
+            for item in entries[table].keys() - newest[table].keys():
                 first.setdefault(item, index)
                 last[item] = index
+        merges = Merges(newest) if table == "actors" and last else None
+        for item, index in list(last.items()):
+            _, seen, entries = series[index]
+            if removals.explains(table, item, series[first[item]][1], seen) or (
+                merges is not None
+                and merges.explain(entries[table][item], entries.get("actor_facts", {}).get(item), seen)
+            ):
+                del last[item]
         if not last:
             continue
-        step = max(len((a[2].keys() - b[2].keys()) & last.keys()) for a, b in pairwise(series))
+        step = max(len((a[2][table].keys() - b[2][table].keys()) & last.keys()) for a, b in pairwise(series))
         quiet = len(last) < TOTAL and step <= STEP
         left = sorted(last, key=lambda i: (last[i], i))
         while left:  # 一份能顶几条就顶几条
             at = last[left[0]]
-            name, _, rows = series[at]
+            name, _, entries = series[at]
+            rows = entries[table]
             covered = [i for i in left if first[i] <= at and i in rows]
             labels = tuple(rows[i] for i in covered[:20])
             if table == "actors" and export is not None:
@@ -223,3 +267,39 @@ def lost_pins(
             done = set(covered)
             left = [i for i in left if i not in done]
     return pins
+
+
+def only_here(
+    name: str,
+    seen: datetime,
+    entries: Entries,
+    kept: Sequence[tuple[datetime, Entries]],
+    removals: Removals,
+    ignore: Mapping[str, Collection[str]],
+) -> list[str]:
+    """这一份独有、又没有据可查的条目: 真删它之前必须是空的. ``kept``: 留着的备份 (时间, 清单)."""
+    found: list[str] = []
+    if not kept:
+        return ["*"]
+    newest = max(kept, key=lambda k: k[0])[1]
+    for table in TABLES:
+        if table not in entries or name in ignore.get(f"{table}~lost", ()):
+            continue
+        rest = entries[table].keys() - set().union(*(e.get(table, {}).keys() for _, e in kept))
+        merges = Merges(newest) if table == "actors" and rest else None
+        found.extend(
+            entries[table][item]
+            for item in sorted(rest)
+            if not removals.explains(table, item, seen, seen)
+            and not (
+                merges is not None
+                and merges.explain(entries[table][item], entries.get("actor_facts", {}).get(item), seen)
+            )
+        )
+    return found
+
+
+def recorded_count(table: str, before: Entries, after: Entries, removals: Removals, seen: datetime) -> int:
+    """从 ``before`` 到 ``after`` 不见了的条目里有据可查的条数."""
+    gone = before.get(table, {}).keys() - after.get(table, {}).keys()
+    return sum(removals.explains(table, item, seen, seen) for item in gone)

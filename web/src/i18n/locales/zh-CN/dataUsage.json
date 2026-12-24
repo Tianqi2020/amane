@@ -96,7 +96,7 @@
     },
     "database_backup": {
       "name": "数据库备份",
-      "note": "升级和批量改库前留下的数据库副本. 清理只删按保留规则过期的, 最近几份始终保留."
+      "note": "升级和批量改库前、以及每天留下的数据库副本. 清理只移走按保留规则过期的, 最近几份始终保留; 移走的在回收文件夹放 14 天."
     },
     "config": {
       "name": "配置与访问令牌",
@@ -458,12 +458,12 @@
       "future": "时间在未来, 先留着, 没算进保留数",
       "time_unknown": "时间看不出来, 先留着, 没算进保留数",
       "too_few_good": "这个库完整的备份不足 3 份, 这次不清",
-      "pins_lost": "钉住记录丢了, 这一轮先不清"
+      "pins_lost": "清理记录不全, 这一轮先不清"
     },
     "drop": {
-      "expired": "已过期, 下次清理时删",
-      "duplicate": "10 分钟内有更新的一份, 下次清理时删",
-      "over_limit": "超出总量上限, 下次清理时删",
+      "expired": "已过期, 下次清理时移走",
+      "duplicate": "10 分钟内有更新的一份, 下次清理时移走",
+      "over_limit": "超出总量上限, 下次清理时移走",
       "stale_part": "崩溃残留的半成品",
       "orphan_sidecar": "备份已不在, 剩下的旁文件"
     },
@@ -484,8 +484,8 @@
     "warnings": {
       "no_verified": "{{target}}: 没有一份备份通过核对, 这个库一份都不删",
       "failed_check": "{{target}}: 没通过检查, 不会自动删. 确认另有检查通过的备份后, 可以把这个文件 (连同同名的 -wal、-shm) 移到别处",
-      "over_limit": "只剩各库最近几份仍超过总量上限 {{target}} 其它库的先减; 还超的话, 下一次清理才减主库每天、每周的备份.",
-      "delete_failed": "{{target}}: 删除失败. 关掉占用它的程序后点清理重试",
+      "over_limit": "只剩各库最近几份和钉住的, 仍超过总量上限 {{target}}",
+      "delete_failed": "{{target}}: 没移走或没删掉. 关掉占用它的程序后点清理重试",
       "live_unreadable": "{{target}}: 在用的库读不到, 没法比, 这个库这次一份都不删",
       "dropped": "内容变少: {{day}} 的备份里 {{table}} 表从 {{before}} 行变成 {{after}} 行. {{target}} 已钉住不清; 如果是正常清理, 在备份明细里点「确认是正常变化」",
       "live_dropped": "行数突然变少: 在用的 {{target}} 里 {{table}} 表现在 {{after}} 行, {{day}} 的备份有 {{before}} 行; 这个库这次一份都不删",
@@ -495,18 +495,22 @@
       "backups_is_link": "backups 文件夹是一个指向别处的链接 (目录联接), 清理整个停下. 把它换成普通文件夹后才会继续",
       "reduced": "内容变少: {{target}} 里 {{table}} 表是 {{after}} 行, 参照是 {{before}} 行, 没有更早的好备份可钉",
       "too_few_good": "{{target}}: 完整的备份不足 3 份, 这个库这次一份都不清",
-      "pins_lost": "钉住记录丢了、坏了或写不进, 暂停清理. 看过备份明细后点「继续清理」",
-      "pin_missing": "钉住的备份这次看不见: {{target}}. 记录保留着, 放回原处即可"
+      "pins_lost": "两份钉住记录都没了, 钉住的备份和历史最大行数是从现存备份重算的, 可能不全. 暂停清理; 看过备份明细后点「继续清理」",
+      "pin_missing": "钉住的备份这次看不见: {{target}}. 记录保留着, 放回原处即可",
+      "main_over": "超过总量上限 {{target}}. 其它库的已先减; {{day}} 起再清主库每天、每周的备份. 不想清就调高上限",
+      "records_damaged": "清理记录 {{target}} 缺了、坏了或写不进, 这一轮一份都不清. 备份照做; 能补的已照完好的那份补上, 下一轮恢复",
+      "trash_unique": "{{target}}: 在回收文件夹里到期了, 但有别处没有的条目或核对不了, 先不真删",
+      "low_disk": "磁盘只剩 {{target}}, 不到 20 GB. 回收文件夹里的不会提前真删"
     },
-    "disabled": "自动清理已关闭.",
+    "disabled": "自动备份和清理已关闭.",
     "empty": "还没有数据库备份",
     "recent": "最近的清理记录",
     "noRecent": "还没有清理过",
     "loadError": "读取备份明细失败",
     "running": "正在核对并清理数据库备份, 大备份要读很久, 可以离开这一页.",
-    "done": "手动清理完成: 删了 {{value}} 个文件, 释放 {{size}}",
+    "done": "手动清理完成: {{value}} 个文件移进回收文件夹, 共 {{size}}",
     "failed": "数据库备份清理没做完",
-    "notDeleted": "没删成: ",
+    "notDeleted": "还在原处: ",
     "tables": {
       "metadata": "影片 metadata",
       "media_files": "视频文件 media_files",
@@ -528,7 +532,7 @@
       "failed": "清理出错: {{detail}}",
       "stopped": "程序关闭时中断了"
     },
-    "clearPlan": "将清除 {{value}} 份、共 {{size}}; 留下 {{keep}} 份.",
+    "clearPlan": "将把 {{value}} 份、共 {{size}} 移进回收文件夹, 14 天后真删; 留下 {{keep}} 份.",
     "clearUnchecked": "还没核对过的备份会先核对, 实际结果以清理后为准.",
     "confirm": "确认是正常变化",
     "confirmFailed": "确认没有成功, 请看过最新内容再试",
@@ -538,9 +542,9 @@
     },
     "confirmTitle": "确认这次变少是正常的",
     "confirmTable": "{{table}}: {{before}} 行变成 {{after}} 行",
-    "confirmWouldDelete": "确认后, 这 {{value}} 份以后会被清掉:",
-    "confirmLater": "现在不删, 到下次自动清理时处理.",
-    "confirmAutoOff": "自动清理关着, 只记下确认, 不会自动删.",
+    "confirmWouldDelete": "确认后, 这 {{value}} 份以后会移进回收文件夹:",
+    "confirmLater": "现在不动, 到下次自动清理时处理.",
+    "confirmAutoOff": "自动清理关着, 只记下确认, 不会自动清.",
     "lostItems": "不见了的: {{value}}",
     "lostTable": "{{value}} (按条目比, 无故不见)",
     "filledTable": "{{table}} 里 {{column}} 有值的",
@@ -550,7 +554,11 @@
       "nfo_field_reviews": "常见原因: 旧版本重导或重算时, 不再冲突字段的机器裁决行会直接删掉; 人工选过的行不删.",
       "actor_field_reviews": "常见原因: 重算后冲突消失的待审行被删掉; 已处理过的行不减少.",
       "actors~lost": "常见原因: 没有任何影片的空条目按孤儿规则清掉 (不因为是男演员而删); 或者它参演的片还在待审, 采纳后会重新建. 具体是谁见上面, 原来那几行另存在备份目录的小文件里."
-    }
+    },
+    "recorded": "其中 {{value}} 条有删除记录.",
+    "trash": "回收文件夹: {{value}} 份, {{size}}",
+    "trashNote": "不算进总量上限. 到期才真删, 超过 20 GB 时最旧的提前. 14 天内要用, 把文件移回原来的位置即可.",
+    "trashItem": "{{path}} (原在 {{file}}) · {{size}} · {{time}} 真删"
   },
   "backfill": {
     "title": "缺项补问",

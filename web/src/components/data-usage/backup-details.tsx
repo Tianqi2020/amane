@@ -14,7 +14,7 @@ import {
   listDatabaseBackupsQueryKey,
   previewDatabaseBackupConfirmMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { BackupPin, BackupWarning } from "@/client/types.gen";
+import type { BackupPin, BackupTrashItem, BackupWarning } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
@@ -39,6 +39,7 @@ function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
         after: warning.after,
         day: warning.at ? formatTime(warning.at) : "",
       })}
+      {warning.recorded ? ` ${t("backups.recorded", { value: warning.recorded })}` : null}
     </Text>
   ));
 }
@@ -246,6 +247,33 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
   );
 }
 
+/** 回收文件夹: 放在哪、什么时候真删; 占用另算. */
+function TrashList({ items }: { items: BackupTrashItem[] }) {
+  const { t } = useTranslation("dataUsage");
+  if (items.length === 0) return null;
+  const size = items.reduce((total, item) => total + item.size_bytes, 0);
+  return (
+    <Stack gap={4} data-testid="backup-trash">
+      <Text size="sm" fw={600}>
+        {t("backups.trash", { value: items.length, size: formatFileSize(size) })}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {t("backups.trashNote")}
+      </Text>
+      {items.map((item) => (
+        <Text key={item.path} size="xs" c="dimmed">
+          {t("backups.trashItem", {
+            path: item.path,
+            file: item.file,
+            size: formatFileSize(item.size_bytes),
+            time: formatTime(item.purge_at),
+          })}
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
 export function BackupDetails() {
   const { t } = useTranslation("dataUsage");
   const { data, error } = useQuery(listDatabaseBackupsOptions());
@@ -324,6 +352,7 @@ export function BackupDetails() {
           </Table>
         </Table.ScrollContainer>
       )}
+      <TrashList items={data.trash} />
       <Text size="sm" fw={600}>
         {t("backups.recent")}
       </Text>

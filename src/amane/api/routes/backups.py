@@ -7,8 +7,10 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ...app.backup_janitor import backup_policy
+from ...db import backup_trash
 from ...db.backup_judge import Pin, Verdict
 from ...db.backup_retention import (
+    BACKUP_DIRNAME,
     CheckState,
     ConfirmError,
     DropReason,
@@ -82,6 +84,8 @@ class BackupWarning(BaseModel):
     before: int = 0
     after: int = 0
     at: datetime | None = None
+    recorded: int = 0
+    """少掉的里面有删除记录的条数."""
 
 
 class BackupCleanupRecord(BaseModel):
@@ -93,11 +97,26 @@ class BackupCleanupRecord(BaseModel):
     """写下记录后没删成时为假."""
 
 
+class BackupTrashItem(BaseModel):
+    """清掉后放在回收文件夹里的一份; 要用就把它移回 ``<数据目录>/<file>``."""
+
+    file: str
+    """原来的位置 (相对数据目录)."""
+    path: str
+    """现在的位置 (相对数据目录)."""
+    size_bytes: int
+    moved_at: datetime
+    purge_at: datetime
+    """到这时才真删 (超过回收文件夹上限时最旧的会提前)."""
+
+
 class BackupListResponse(BaseModel):
     entries: list[BackupEntry]
     warnings: list[BackupWarning]
     recent: list[BackupCleanupRecord]
     """最近的清理记录, 新的在前."""
+    trash: list[BackupTrashItem]
+    """回收文件夹里的, 最早移走的在前; 不算进总量上限."""
     auto_enabled: bool
 
 
@@ -128,6 +147,7 @@ def _warning(warning: RetentionWarning) -> BackupWarning:
         before=warning.before,
         after=warning.after,
         at=warning.at,
+        recorded=warning.recorded,
     )
 
 
@@ -172,6 +192,7 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
     data_dir = runtime.config.cold.data_dir
     plan = await asyncio.to_thread(plan_retention, data_dir, backup_policy(hot.backup))
     records = await asyncio.to_thread(read_cleanup_log, data_dir)
+    trash = await asyncio.to_thread(backup_trash.listing, data_dir / BACKUP_DIRNAME)
     return BackupListResponse(
         entries=[
             BackupEntry(
@@ -192,6 +213,16 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
         recent=[
             BackupCleanupRecord(time=r.time, file=r.file, size_bytes=r.size_bytes, reason=r.reason, deleted=r.deleted)
             for r in records
+        ],
+        trash=[
+            BackupTrashItem(
+                file=item.file,
+                path=item.path.relative_to(data_dir).as_posix(),
+                size_bytes=item.size,
+                moved_at=item.moved_at,
+                purge_at=item.purge_at,
+            )
+            for item in trash
         ],
         auto_enabled=hot.backup.enabled,
     )

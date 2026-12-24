@@ -8,6 +8,7 @@
 - 和这张表的历史最大行数比: 少 5% 以上且不少于 ``MIN_LOST_ROWS`` 行时, 钉住最大那次 (或离它最近) 的好备份
   并提醒, 不改后面备份的判定.
 用户确认过的表, 之前的备份不再拿来比 (``ignore``), 历史最大从确认时的行数重新记.
+影片、媒体文件、演员另按条目比 (``by_entry``, 见 ``backup_entries``), 这里只看一次少一半以上或变空: 有删除记录也钉住.
 """
 
 from __future__ import annotations
@@ -72,6 +73,8 @@ class Pin:
     """无故不见的条目 (最多列 20 个)."""
     quiet: bool = False
     """只钉住、不提醒."""
+    recorded: int = 0
+    """影片等一次少一半以上时, 其中有删除记录的条数."""
 
 
 @dataclass(frozen=True)
@@ -91,7 +94,7 @@ def merge_pin(old: Pin | None, new: Pin) -> Pin:
     for table, (before, after) in new.tables.items():
         tables[table] = (tables[table][0] if table in tables else before, after)
     items = tuple(dict.fromkeys((*old.items, *new.items)))[:20]
-    return Pin(min(old.at, new.at), tables, items, old.quiet and new.quiet)
+    return Pin(min(old.at, new.at), tables, items, old.quiet and new.quiet, max(old.recorded, new.recorded))
 
 
 @dataclass
@@ -128,11 +131,13 @@ def judge(
     highs: Mapping[str, High] | None = None,
     removed: Collection[str] = (),
     by_entry: Collection[str] = (),
+    strict: bool = False,
 ) -> Judgement:
     """``candidates`` 是同一个库的.
 
     ``ignore``: ``{表: 不再拿来比的备份名}`` (用户确认过). ``highs``: 记下的历史最大.
     ``removed``: 迁移脚本里写明删掉或改名的表, 库版本不同时不见了不算变少.
+    ``strict``: 钉住记录丢了、正在重算: 比历史最大少一行也钉住.
     """
     ignore = ignore or {}
     ordered = sorted(candidates, key=lambda c: (c.when, c.name))
@@ -160,7 +165,7 @@ def judge(
                     del reference[table]
                     continue
             after = _without_deleted_rows(table, after, source.rows, item.rows)
-            if table in by_entry:  # 影片等按条目比 (有记录的删除不算), 不看总行数
+            if table in by_entry and not _halved(before, after):  # 影片等按条目比, 行数只看一次大批不见
                 continue
             if table in noise:
                 if _halved(before, after):
@@ -197,7 +202,8 @@ def judge(
             after = _without_deleted_rows(table, after, holder_rows, item.rows)
             if table not in item.rows and table in removed:
                 continue
-            if _lost_fraction(high.count, after) and high.count - after >= MIN_LOST_ROWS:
+            fewer = high.count - after
+            if (_lost_fraction(high.count, after) and fewer >= MIN_LOST_ROWS) or (strict and fewer > 0):
                 holder = high.name
                 if holder not in names:
                     near = [c for c in goods.get(table, []) if c.name not in ignore.get(table, ())]

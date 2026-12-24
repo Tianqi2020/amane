@@ -199,8 +199,9 @@ def _bak(folder: Path, day: int, *, db: str = "amane.db", why: str = "pre-x", ba
 
 @pytest.fixture(autouse=True)
 def _no_birth_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """测试里的文件都是刚建的, 而用例用固定的「现在」: 创建时间只在专门的用例里给."""
+    """测试里的文件都是刚建的, 而用例用固定的「现在」: 创建时间只在专门的用例里给. 剩余空间也不看真实的盘."""
     monkeypatch.setattr(br, "_birth_seconds", lambda _st: None)
+    monkeypatch.setattr(br.backup_trash, "free_bytes", lambda _folder: None)
 
 
 @pytest.fixture
@@ -457,9 +458,11 @@ def test_settings_change_what_is_deleted(
 
 
 def _already_warned(data: Path) -> None:
-    """超总量提醒过一次之后才动主库的备份."""
-    (data / BACKUP_DIRNAME).mkdir(parents=True, exist_ok=True)
-    (data / BACKUP_DIRNAME / br.OVER_FILE).write_text("{}", encoding="utf-8")
+    """超总量提醒满一天之后才动主库的备份."""
+    br.ensure_records(data)
+    state = backup_state.load_state(data / BACKUP_DIRNAME, started=True)
+    state.over_since = datetime(2026, 1, 1, tzinfo=UTC)
+    backup_state.save_state(data / BACKUP_DIRNAME, state)
 
 
 def _without_floor(config: ConfigManager) -> br.AutoSettings:
@@ -650,15 +653,15 @@ def test_record_is_written_before_deleting(data: Path, monkeypatch: pytest.Monke
     old, _new = _bak(data, 1), _bak(data, 2)
     seen: list[list[str]] = []
 
-    def locked(self: Path, missing_ok: bool = False) -> None:
+    def locked(_data: Path, _folder: Path, _rel: str) -> None:
         seen.append([r.file for r in read_cleanup_log(data)])
         raise PermissionError("in use")
 
     with monkeypatch.context() as patched:
-        patched.setattr(Path, "unlink", locked)
+        patched.setattr(br.backup_trash, "move_in", locked)
         result = apply_retention(data, ONE, now=NOW, tz=UTC)
 
-    assert seen == [[old.relative_to(data).as_posix()]]  # 删之前记录已经落盘
+    assert seen == [[old.relative_to(data).as_posix()]]  # 移走之前记录已经落盘
     assert result.deleted == []
     assert old.exists()
     (record,) = read_cleanup_log(data)
@@ -1072,9 +1075,10 @@ def test_orphan_sidecars_of_backups_are_removed(data: Path) -> None:
 def test_record_without_delete_is_not_shown_as_deleted(data: Path) -> None:
     """写完记录还没删就被强行结束: 文件还在就不算删了, 下一轮补删后才算."""
     old, _new = _bak(data, 1), _bak(data, 2)
-    (data / BACKUP_DIRNAME).mkdir()
+    br.ensure_records(data)
     record = {"time": NOW.isoformat(), "file": old.name, "size_bytes": 1, "reason": "expired", "kept": []}
-    (data / BACKUP_DIRNAME / "cleanup-log.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    with (data / BACKUP_DIRNAME / "cleanup-log.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps(record) + "\n")
     assert [r.deleted for r in read_cleanup_log(data)] == [False]
 
     apply_retention(data, ONE, now=NOW, tz=UTC)
@@ -1167,7 +1171,7 @@ def test_last_run_is_kept_and_reported(data: Path, monkeypatch: pytest.MonkeyPat
     _bak(data, 1, bad=True)
     if not writable:
         monkeypatch.setattr(br, "_writable", lambda _folder: False)
-        monkeypatch.setattr(br, "_write_json", _refuse)
+        monkeypatch.setattr(br, "write_json", _refuse)
     seen: list[br.LastRun] = []
     runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
     runner.listen(seen.append)
@@ -1577,12 +1581,13 @@ def test_lost_pin_file_is_rebuilt_from_the_log(data: Path, damage: str) -> None:
 def test_nothing_is_deleted_when_the_pins_cannot_be_rebuilt(data: Path) -> None:
     made = [_day(data, i, FULL) for i in range(5)]
     _tables(data / "amane.db", **FULL)
-    (data / BACKUP_DIRNAME / "pins.json").write_text("{", encoding="utf-8")
+    for name in backup_state.STATE_FILES:
+        (data / BACKUP_DIRNAME / name).write_text("{", encoding="utf-8")
 
     result = apply_retention(data, TIGHT, now=NOW, tz=UTC)
 
     assert result.deleted == []
-    assert br.WarningCode.PINS_LOST in _codes(result)
+    assert {br.WarningCode.PINS_LOST, br.WarningCode.RECORDS_DAMAGED} <= _codes(result)
     assert all(p.is_file() for p in made)
     assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == [], "用户确认前一直停着"
     br.confirm_lost(data)
@@ -1621,6 +1626,7 @@ def test_pinned_backup_survives_the_size_cap_and_takes_no_slot(data: Path) -> No
     assert [p.is_file() for p in made] == [False, False, True, True, True, True, True, True]
 
     tiny = RetentionPolicy(keep_last=1, keep_days=0, keep_weeks=0, max_total_gb=1e-9)
+    _already_warned(data)
     result = apply_retention(data, tiny, now=NOW, tz=UTC)
     assert made[3].is_file()
     assert br.WarningCode.OVER_LIMIT in _codes(result)
@@ -1692,6 +1698,7 @@ def test_rename_is_retried(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_manifest_goes_with_its_backup(data: Path) -> None:
     _tables(data / "amane.db", **FULL)
+    br.ensure_records(data)
     made = [_day(data, i, FULL, register=i == 0) for i in range(4)]
     orphan = data / BACKUP_DIRNAME / "amane.db.pre-y-20260101T100000Z.bak.json"
     orphan.write_text("{}", encoding="utf-8")
@@ -1791,17 +1798,18 @@ def test_both_records_gone_after_a_cleanup_stops_cleaning(data: Path) -> None:
     assert all(p.is_file() for p in made)
 
 
-def test_nothing_is_deleted_when_pins_cannot_be_written(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("name", backup_state.STATE_FILES)
+def test_nothing_is_deleted_when_pins_cannot_be_written(data: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     made = [_day(data, i, FULL) for i in range(5)]
     _tables(data / "amane.db", **FULL)
-    real = br._write_json
+    real = backup_state.write_json
 
     def failing(path: Path, value: object) -> None:
-        if path.name == br.PINS_FILE:
+        if path.name == name:
             raise PermissionError("in use")
-        real(path, value)  # type: ignore[arg-type]
+        real(path, value)
 
-    monkeypatch.setattr(br, "_write_json", failing)
+    monkeypatch.setattr(backup_state, "write_json", failing)
 
     assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == []
     assert all(p.is_file() for p in made)

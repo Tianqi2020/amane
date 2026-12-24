@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import TYPE_CHECKING
@@ -25,8 +24,6 @@ from .alerts import CODE_BACKUP_CLEANUP
 logger = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from ..config import ConfigManager
     from ..config.manager import BackupConfig
     from ..db.repository import Repository
@@ -60,12 +57,15 @@ def register_backup_cleanup(config: ConfigManager) -> CleanupRunner:
     return runner
 
 
-async def run_daily_backup(data_dir: Path, repo: Repository, alerts: AlertBoard) -> None:
-    """做一次当天的备份 (不到时间、没变化、任务在跑都跳过); 失败告警, 下一轮再试."""
-    running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
+async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: AlertBoard) -> None:
+    """做一次当天的备份 (不到时间、没变化、任务在跑都跳过); 失败告警, 下一轮再试. 和自动清理同一个开关: 没人清就不做."""
+    if not config.hot.backup.enabled:
+        alerts.clear("daily_backup")
+        return
     try:
-        await asyncio.to_thread(daily_backup, data_dir, busy=bool(running))
-    except (OSError, sqlite3.Error, RuntimeError) as exc:
+        running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
+        await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
+    except Exception as exc:
         logger.error("daily database backup failed", exc_info=True)
         alerts.raise_alert(
             CODE_BACKUP_CLEANUP, "daily_backup", "error", reason="daily_failed", count="1", detail=str(exc)
@@ -81,7 +81,10 @@ async def run_backup_cleanup_daily(runner: CleanupRunner, daily: Callable[[], Aw
     waited = RUN_INTERVAL_SECONDS
     while True:
         if daily is not None:
-            await daily()
+            try:
+                await daily()
+            except Exception:  # 循环停了就再也不备份、不清理, 到重启为止
+                logger.error("daily database backup check failed", exc_info=True)
         if waited >= RUN_INTERVAL_SECONDS:
             runner.request()
             waited = 0.0

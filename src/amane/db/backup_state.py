@@ -1,13 +1,15 @@
 """(fork) 备份清理的持久状态: 钉住的备份、主表历史最大行数、用户确认过的表.
 
-``pins.json`` 读不懂或丢了时从清理记录里的钉住 / 确认事件重建; 连记录也读不了就报 ``lost``, 这一轮不删.
+状态存两份一样的 (``STATE_FILES``), 各带校验与递增的序号; 状态里还记着清理记录 (只追加) 写到了哪, 也带校验.
+判断只有一条: 这三样本该有而有任何一样对不上, 这一轮一份都不删 (``State.damaged``), 不分是缺了、空了还是坏了一行.
+还有一份状态完好就照它补齐, 下一轮恢复. 两份都没了就从现存备份和清理记录里还读得懂的钉住事件重算, 停到用户确认 (``lost``).
 """
 
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -16,7 +18,14 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .backup_files import append_line, write_json
 from .backup_judge import High, Pin, merge_pin
+
+PINS_FILE = "pins.json"
+STATE_FILES = (PINS_FILE, "pins-copy.json")
+LOG_FILE = "cleanup-log.jsonl"
+_BROKEN = (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, RecursionError)
+"""读到的内容不对."""
 
 _SQL_REMOVAL = re.compile(
     r"(?:DROP TABLE(?: IF EXISTS)?|ALTER TABLE)\s+[\"'`]?(\w+)[\"'`]?(\s+RENAME TO)?", re.IGNORECASE
@@ -30,10 +39,15 @@ class State:
     """``{库名: {表: 历史最大}}``."""
     reported: list[str] = field(default_factory=list)
     """已经记过「损坏」事件的备份."""
+    over_since: datetime | None = None
+    """从什么时候起超总量、要减主库的了; 满一天才减."""
     lost: bool = False
-    """状态丢了且推不回来; 用户确认前不清."""
-    unreadable: bool = False
-    """``pins.json`` 这一刻读不了: 不覆盖它."""
+    """两份状态都没了, 现在的是重算的; 用户确认前不清."""
+    damaged: tuple[str, ...] = ()
+    """这次对不上的记录文件; 非空就一份都不删. 不存盘."""
+    busy: bool = False
+    """这一刻读不了 (被占用): 也不覆盖它们. 不存盘."""
+    serial: int = 0
 
 
 def _time(value: Any) -> datetime:
@@ -46,10 +60,12 @@ def pin_data(pin: Pin) -> dict[str, Any]:
         data["items"] = list(pin.items)
     if pin.quiet:
         data["quiet"] = True
+    if pin.recorded:
+        data["recorded"] = pin.recorded
     return data
 
 
-def state_data(state: State) -> dict[str, Any]:
+def _state_data(state: State) -> dict[str, Any]:
     return {
         "pins": {rel: pin_data(pin) for rel, pin in state.pins.items()},
         "highs": {
@@ -57,15 +73,18 @@ def state_data(state: State) -> dict[str, Any]:
             for db, tables in state.highs.items()
         },
         "reported": state.reported,
-    } | ({"lost": True} if state.lost else {})
+        "over_since": None if state.over_since is None else state.over_since.isoformat(),
+        "lost": state.lost,
+    }
 
 
 def _parse_pin(raw: Any) -> Pin:
     tables = {str(k): (int(v[0]), int(v[1])) for k, v in raw["tables"].items()}
-    return Pin(_time(raw["at"]), tables, tuple(map(str, raw.get("items", ()))), bool(raw.get("quiet", False)))
+    items = tuple(map(str, raw.get("items", ())))
+    return Pin(_time(raw["at"]), tables, items, bool(raw.get("quiet", False)), int(raw.get("recorded", 0)))
 
 
-def _parse(data: Any) -> State:
+def _parse(data: Any, serial: int) -> State:
     """结构不对抛异常."""
     return State(
         pins={str(rel): _parse_pin(raw) for rel, raw in data["pins"].items()},
@@ -74,61 +93,149 @@ def _parse(data: Any) -> State:
             for db, tables in data["highs"].items()
         },
         reported=[str(name) for name in data["reported"]],
-        lost=bool(data.get("lost", False)),
+        over_since=None if data["over_since"] is None else _time(data["over_since"]),
+        lost=bool(data["lost"]),
+        serial=serial,
     )
 
 
-def _from_log(lines: list[str]) -> tuple[dict[str, Pin], bool]:
-    """按清理记录重放钉住与确认; 返回 ``(钉子, 记录里有没有过钉住)``."""
-    pins: dict[str, Pin] = {}
-    any_pin = False
-    for line in lines:
+def _checksum(body: Any) -> str:
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _read_copy(path: Path) -> dict[str, Any]:
+    """一份状态的内容; 校验不过抛 ``ValueError``."""
+    raw = json.loads(path.read_bytes())
+    if raw["sha256"] != _checksum(raw["body"]):
+        raise ValueError(f"{path.name} does not match its checksum")
+    return raw["body"]
+
+
+def _log_mark(data: bytes) -> dict[str, Any]:
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _log_events(data: bytes) -> tuple[list[dict[str, Any]], bool]:
+    """``(读得懂的行, 是不是每一行都读得懂)``."""
+    rows: list[dict[str, Any]] = []
+    intact = not data or data.endswith(b"\n")
+    for line in data.splitlines():
         try:
             raw = json.loads(line)
-            event = raw.get("event")
-            if event == "pinned":
-                any_pin = True
-                name = str(raw["file"])
-                pins[name] = merge_pin(pins.get(name), _parse_pin(raw))
-            elif event == "confirmed":
-                name = str(raw["file"])
-                if name in pins:
-                    tables = {t: v for t, v in pins[name].tables.items() if t not in raw["tables"]}
-                    pins[name] = replace(pins[name], tables=tables)
-        except ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError:
-            continue
-    return {name: pin for name, pin in pins.items() if pin.tables}, any_pin
+        except ValueError, RecursionError:
+            raw = None
+        if isinstance(raw, dict):
+            rows.append(raw)
+        else:
+            intact = False
+    return rows, intact
 
 
-def load_state(path: Path, log: Path, witness: Path) -> State:
-    """``pins.json`` 与清理记录里的钉住 / 确认事件取并集; 推不回来记 ``lost``, 一直到用户确认.
+def _log_holds(data: bytes | None, mark: Any) -> bool:
+    """清理记录只追加: 上次记下的那一段必须原样还在, 之后的每一行都读得懂."""
+    if data is None:
+        return False
+    size = int(mark["size"])
+    return _log_mark(data[:size]) == mark and _log_events(data[size:])[1]
 
-    ``witness``: 清理过一次才有的文件; 它在而 ``pins.json`` 和记录都没了, 也算丢了.
-    """
-    saved: State | None = None
-    exists = os.path.lexists(path)
-    unreadable = False
-    if exists:
-        try:
-            saved = _parse(json.loads(path.read_text(encoding="utf-8")))
-        except OSError:
-            unreadable = True
-        except ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, RecursionError:
-            pass
+
+def _pins_from_log(data: bytes | None) -> dict[str, Pin]:
+    """按清理记录里还读得懂的钉住与确认事件重放."""
     pins: dict[str, Pin] = {}
-    any_pin = log_bad = log_missing = False
+    for raw in _log_events(data or b"")[0]:
+        try:
+            name = str(raw.get("file"))
+            if raw.get("event") == "pinned":
+                pins[name] = merge_pin(pins.get(name), _parse_pin(raw))
+            elif raw.get("event") == "confirmed" and name in pins:
+                tables = {t: v for t, v in pins[name].tables.items() if t not in raw["tables"]}
+                pins[name] = replace(pins[name], tables=tables)
+        except _BROKEN:
+            continue
+    return {name: pin for name, pin in pins.items() if pin.tables}
+
+
+def load_state(root: Path, *, started: bool) -> State:
+    """``started``: 备份文件夹里已经有本程序的痕迹, 这三样本该在; 没有痕迹才是第一次."""
+    bodies: list[dict[str, Any]] = []
+    states: list[State] = []
+    damaged: list[str] = []
+    busy = False
+    for name in STATE_FILES:
+        try:
+            body = _read_copy(root / name)
+            states.append(_parse(body["state"], int(body["serial"])))
+            bodies.append(body)
+        except FileNotFoundError:
+            damaged.append(name)
+        except OSError:
+            damaged.append(name)
+            busy = True
+        except _BROKEN:
+            damaged.append(name)
+    log: bytes | None = None
     try:
-        pins, any_pin = _from_log(log.read_text(encoding="utf-8", errors="replace").splitlines())
+        log = (root / LOG_FILE).read_bytes()
     except FileNotFoundError:
-        log_missing = True
+        pass
     except OSError:
-        log_bad = True
-    if saved is not None:
-        for rel, pin in pins.items():
-            saved.pins[rel] = merge_pin(pin, saved.pins[rel]) if rel in saved.pins else pin
-        return saved
-    lost = log_bad or not any_pin if exists else log_bad or (log_missing and os.path.lexists(witness))
-    return State(pins=pins, lost=lost, unreadable=unreadable)
+        busy = True
+    if not started and not states and log is None and not busy:
+        return State()
+    if states:
+        newest = max(range(len(states)), key=lambda i: states[i].serial)
+        state = states[newest]
+        if not _log_holds(log, bodies[newest]["log"]):
+            damaged.append(LOG_FILE)
+    else:
+        state = State(pins=_pins_from_log(log), lost=True)
+        if log is None or not _log_events(log)[1]:
+            damaged.append(LOG_FILE)
+    state.damaged = tuple(damaged)
+    state.busy = busy
+    return state
+
+
+def save_state(root: Path, state: State) -> None:
+    """两份都写, 写完读回来核对; 写不进或读回来不一样抛 ``OSError``. 清理记录要先写好 (这里记下它写到了哪)."""
+    if state.damaged:
+        append_line(
+            root / LOG_FILE,
+            {
+                "event": "records_damaged",
+                "time": datetime.now(UTC).isoformat(timespec="seconds"),
+                "files": list(state.damaged),
+            },
+        )
+    try:
+        log = (root / LOG_FILE).read_bytes()
+    except FileNotFoundError:
+        append_line(root / LOG_FILE, {"event": "started", "time": datetime.now(UTC).isoformat(timespec="seconds")})
+        log = (root / LOG_FILE).read_bytes()
+    current = {"state": _state_data(state), "log": _log_mark(log)}
+    if not state.damaged and state.serial and _saved_as(root, {**current, "serial": state.serial}):
+        return
+    state.serial += 1
+    body = {**current, "serial": state.serial}
+    for name in STATE_FILES:
+        write_json(root / name, {"sha256": _checksum(body), "body": body})
+    if not _saved_as(root, body):
+        raise OSError("backup cleanup state did not read back as written")
+    state.damaged = ()
+
+
+def _saved_as(root: Path, body: dict[str, Any]) -> bool:
+    try:
+        return all(_read_copy(root / name) == body for name in STATE_FILES)
+    except (OSError, *_BROKEN):
+        return False
+
+
+def ensure_state(root: Path, *, started: bool) -> None:
+    """第一次在这个文件夹里留东西之前先建好记录; 已经有痕迹的不建 (缺了就是丢了)."""
+    if not started:
+        root.mkdir(parents=True, exist_ok=True)
+        save_state(root, State())
 
 
 def load_ignores(path: Path) -> dict[str, dict[str, set[str]]]:
