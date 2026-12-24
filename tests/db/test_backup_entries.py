@@ -188,7 +188,7 @@ def test_every_table_of_the_main_database_is_classified() -> None:
     cleared = set(NOISE_TABLES["amane.db"])
     manual = {*backup_manual.WHOLE, *backup_manual.PARTIAL}
     other = set(backup_manual.OTHER)
-    tables = set(SQLModel.metadata.tables)
+    tables = {t for t in SQLModel.metadata.tables if not t.startswith("_")}  # 下划线开头的是别的测试临时建的
 
     assert tables - cleared - manual - other == set(), "新表要归类: 程序会清空 / 人工数据 / 其他"
     assert not (cleared & manual or cleared & other or manual & other)

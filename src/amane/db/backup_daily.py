@@ -50,7 +50,7 @@ def daily_backup(data_dir: Path, *, busy: bool, now: datetime | None = None) -> 
     last = _newest(root, f"{database.name}.pre-migrate-{_LABEL}-*.bak", now)
     try:
         saved = json.loads((root / STATE_FILE).read_text(encoding="utf-8"))
-        noted, signature = datetime.fromisoformat(saved["time"]), saved["signature"]
+        noted, signature = datetime.fromisoformat(saved["time"]).astimezone(UTC), saved["signature"]
         if noted <= now:
             last = noted if last is None else max(last, noted)
     except OSError, ValueError, KeyError, TypeError:
