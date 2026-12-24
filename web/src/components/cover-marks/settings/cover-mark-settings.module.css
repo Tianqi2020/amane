@@ -1,0 +1,196 @@
+/* (fork) 封面标记设置页 */
+.page {
+  container-type: inline-size;
+}
+
+.columns {
+  display: grid;
+  gap: var(--mantine-spacing-md);
+  align-items: start;
+}
+
+.side {
+  display: grid;
+  gap: var(--mantine-spacing-md);
+  min-width: 0;
+}
+
+/* 按这一页自己的宽度分栏: 左边还有设置的分页栏. */
+@container (min-width: 720px) {
+  .columns {
+    grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+  }
+
+  .preview {
+    position: sticky;
+    top: calc(var(--app-shell-header-height, 0px) + 12px);
+  }
+}
+
+.cover {
+  overflow: hidden;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+}
+
+.art {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+}
+
+.art img,
+.blank {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.blank[data-tint="0"] {
+  background: linear-gradient(140deg, #6e8fd0, #274a63);
+}
+
+.blank[data-tint="1"] {
+  background: linear-gradient(140deg, #d07a96, #6b3a2c);
+}
+
+.blank[data-tint="2"] {
+  background: linear-gradient(140deg, #d0a06e, #5d5a2b);
+}
+
+.blank[data-tint="3"] {
+  background: linear-gradient(140deg, #6ec7ac, #2c4f6b);
+}
+
+/* 预览里的标记: 可以按住拖, 触屏上也一样. */
+.handle {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.handle:focus-visible,
+.handle[data-current] {
+  outline: 2px solid var(--mantine-color-blue-5);
+  outline-offset: 2px;
+}
+
+.handle[data-dragging] {
+  opacity: 0.35;
+}
+
+/* 拖动时的八个落点: 上下各两行贴边, 中间空着. */
+.zones {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  grid-template: 14% 14% minmax(0, 1fr) 14% 14% / 1fr 1fr;
+  gap: 4px;
+  padding: 5px;
+  pointer-events: none;
+}
+
+.zone {
+  border: 1.5px dashed rgba(255, 255, 255, 0.8);
+  border-radius: var(--mantine-radius-sm);
+  background: rgba(0, 40, 110, 0.4);
+}
+
+.zone[data-over] {
+  background: rgba(26, 113, 255, 0.75);
+}
+
+.gap {
+  grid-column: 1 / -1;
+}
+
+.ghost {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.places {
+  display: grid;
+  grid-template: 28px 28px 10px 28px 28px / 72px 72px;
+  gap: 4px;
+  width: max-content;
+  padding: 6px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+}
+
+.place {
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default-hover);
+}
+
+.place[aria-pressed="true"] {
+  border-color: var(--mantine-primary-color-filled);
+  background: var(--mantine-primary-color-filled);
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: minmax(64px, 96px) minmax(0, 1fr);
+  gap: var(--mantine-spacing-md) var(--mantine-spacing-sm);
+  align-items: center;
+}
+
+.marks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
+  gap: var(--mantine-spacing-xs);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+}
+
+.item[data-current] {
+  border-color: var(--mantine-color-blue-5);
+  background: light-dark(var(--mantine-color-blue-0), var(--mantine-color-default-hover));
+}
+
+.pick {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+}
+
+.item[data-hidden] .pick {
+  opacity: 0.55;
+}
+
+.dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-start: 6px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--mantine-color-yellow-filled);
+}
+
+/* 与片库海报墙的卡片差不多宽, 手机上两列. */
+.wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+  gap: var(--mantine-spacing-md);
+  max-width: 740px;
+}
+
+.wall[data-surface="work"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
+  max-width: 960px;
+}

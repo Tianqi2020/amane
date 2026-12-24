@@ -80,7 +80,8 @@
       "network": "Proxy & network",
       "series": "Series",
       "plugins": "Plugins",
-      "transcode": "Transcode"
+      "transcode": "Transcode",
+      "cover_marks": "Cover badges"
     },
     "blocks": {
       "sourceOrder": "Source order & values",
@@ -176,7 +177,8 @@
       "surfshark": "node | WireGuard | private key | VPN",
       "forumAccount": "forum login x1080x",
       "discardPasswords": "key | encryption | discard password",
-      "trailerPlayback": "mute | sound | volume | speaker | video"
+      "trailerPlayback": "mute | sound | volume | speaker | video",
+      "cover_marks": "Badges | Marks | Overlay | Poster | Cover | Age | Censored | Score | Font | Color | Size | Position | Reset"
     },
     "unsaved": "Unsaved changes"
   },
@@ -4122,6 +4124,71 @@
       "trailer_muted": {
         "label": "Mute trailers by default",
         "description": "Trailers start without sound; use the speaker button on the player to turn it on at any time. When off, trailers start at the last volume used"
+      },
+      "cover_marks": {
+        "label": "Cover badges",
+        "description": "Visibility, position and look of each badge; edit them on the Cover badges page",
+        "$": {
+          "id": {
+            "label": "Badge"
+          },
+          "visible": {
+            "label": "Show"
+          },
+          "position": {
+            "label": "Position",
+            "options": {
+              "top_left": "Top left",
+              "top_left_2": "Top left, second row",
+              "top_right": "Top right",
+              "top_right_2": "Top right, second row",
+              "bottom_left": "Bottom left",
+              "bottom_left_2": "Bottom left, second row",
+              "bottom_right": "Bottom right",
+              "bottom_right_2": "Bottom right, second row"
+            }
+          },
+          "order": {
+            "label": "Order"
+          },
+          "content": {
+            "label": "Content",
+            "options": {
+              "both": "Icon and text",
+              "icon": "Icon only",
+              "text": "Text only"
+            }
+          },
+          "size": {
+            "label": "Size"
+          },
+          "font": {
+            "label": "Font",
+            "options": {
+              "interface": "Interface",
+              "mono": "Monospace",
+              "hei": "Hei (sans)",
+              "song": "Song (serif)",
+              "kai": "Kai (script)",
+              "round": "Rounded"
+            }
+          },
+          "bold": {
+            "label": "Bold"
+          },
+          "text_color": {
+            "label": "Text color"
+          },
+          "icon_color": {
+            "label": "Icon color"
+          },
+          "background": {
+            "label": "Background"
+          },
+          "opacity": {
+            "label": "Background opacity"
+          }
+        }
       }
     },
     "reviews": {

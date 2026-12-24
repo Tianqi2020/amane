@@ -1,0 +1,77 @@
+/* (fork) 封面标记: 上下各一条横带, 每条两行, 每行左右各一格. */
+.band {
+  position: absolute;
+  inset-inline: 6px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* 封面本身能点 (进详情、看大图), 横带的空处不挡. */
+  pointer-events: none;
+}
+
+.top {
+  top: 6px;
+}
+
+/* 贴底的一行永远在最下, 上面的行有内容才出现. */
+.bottom {
+  bottom: 6px;
+  flex-direction: column-reverse;
+}
+
+/* 左格至少容得下最宽的一枚, 右格让出其余宽度并在自己里面换行: 两格绝不交叠. */
+.row {
+  display: grid;
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, max-content);
+  gap: 4px;
+}
+
+.cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  align-items: flex-start;
+  align-content: flex-start;
+}
+
+.bottom .cell {
+  align-items: flex-end;
+  align-content: flex-end;
+}
+
+.end {
+  justify-content: flex-end;
+}
+
+.mark {
+  display: inline-flex;
+  align-items: center;
+  /* 放不下时整枚换行, 不压缩自身; 单独一枚仍比格子宽时省略. */
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--mantine-radius-xl);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.left .mark {
+  max-width: none;
+}
+
+/* 有悬浮说明或能点的标记自己接住指针. */
+.active {
+  pointer-events: auto;
+}
+
+.icon {
+  flex-shrink: 0;
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

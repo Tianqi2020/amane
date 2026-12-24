@@ -1,5 +1,4 @@
 import {
-  Badge,
   Box,
   Button,
   Card,
@@ -52,7 +51,7 @@ import type {
   WorkSource,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
-import { DownloadBadge } from "@/components/downloads/download-badge";
+import { type DownloadBadgeProps, useDownloadMark } from "@/components/downloads/download-badge";
 import { DownloadButton } from "@/components/downloads/download-button";
 import { workDownloadUi } from "@/components/downloads/download-state";
 import { useDownloadActions } from "@/components/downloads/use-download-actions";
@@ -65,12 +64,6 @@ import { useUIStore } from "@/stores/ui";
 import { SeriesCounts } from "./series-counts";
 import { invalidateSeriesQueries } from "./series-queries";
 import { SeriesWorkCover } from "./series-work-cover";
-
-const STATUS_COLOR = exhaustiveRecord<SeriesWorkStatus>()({
-  owned: "teal",
-  metadata_only: "blue",
-  missing: "red",
-});
 
 const STATUS_I18N_KEY = exhaustiveRecord<SeriesWorkStatus>()({
   owned: "status.owned",
@@ -272,6 +265,22 @@ function kindBadgeText(work: SeriesWorkItem, t: TFunction<"seriesGaps">): string
   return work.kind_of ? t("kindOf", { kind: name, number: work.kind_of }) : name;
 }
 
+/** 版本与种类的标记; 正片没有. */
+function editionMark(work: SeriesWorkItem, readOnly: boolean, t: TFunction<"seriesGaps">) {
+  if (work.kind !== "original") {
+    return {
+      label: kindBadgeText(work, t),
+      title: readOnly ? undefined : (work.kind_reason ?? undefined),
+    };
+  }
+  if (!work.limited) return null;
+  return {
+    label: work.edition_form
+      ? t(`edition.${work.edition_form}`, { defaultValue: t("limited") })
+      : t("limited"),
+  };
+}
+
 /** 按番号在清单里找作品 (悬浮窗里的版本作品卡用); 先精确匹配, 再忽略大小写. */
 function findWork(works: Map<string, SeriesWorkItem>, number: string): SeriesWorkItem | undefined {
   return works.get(number) ?? works.get(number.toUpperCase());
@@ -410,7 +419,7 @@ function WorkCardView({
   actorHints,
   kindMenu,
   footer,
-  downloadBadge,
+  download,
 }: {
   work: SeriesWorkItem;
   readOnly?: boolean;
@@ -418,66 +427,29 @@ function WorkCardView({
   actorHints: ActorHints;
   kindMenu?: ReactNode;
   footer?: ReactNode;
-  /** 下载状态角标 (待下载 / 有链接 / 没找到 / 弃置 / 重下), 放在状态角标之后. */
-  downloadBadge?: ReactNode;
+  /** 下载状态 (待下载 / 有链接 / 没找到 / 弃置 / 重下), 标在封面上. */
+  download?: DownloadBadgeProps | null;
 }) {
   const { t } = useTranslation("seriesGaps");
+  const downloadMark = useDownloadMark(download);
   const release = seriesWorkRelease(work);
   const hint = actorHints.get(work.number);
   return (
     <Card padding={0} radius="md" withBorder h="100%" style={{ overflow: "hidden" }}>
-      <Box pos="relative">
-        <SeriesWorkCover work={work} readOnly={readOnly} />
-        <Group gap={4} pos="absolute" top={6} left={6}>
-          {work.discarded ? (
-            <Badge size="sm" color="red" variant="filled">
-              {t("discarded")}
-            </Badge>
-          ) : (
-            <Badge size="sm" color={STATUS_COLOR[work.status]} variant="filled">
-              {t(STATUS_I18N_KEY[work.status])}
-            </Badge>
-          )}
-          {work.held && (
-            <Badge size="sm" color="yellow" variant="filled">
-              {t("held")}
-            </Badge>
-          )}
-          {work.kind !== "original" ? (
-            <Tooltip
-              label={work.kind_reason ?? ""}
-              disabled={readOnly || !work.kind_reason}
-              multiline
-              maw={320}
-            >
-              <Badge size="sm" color="grape" variant="filled">
-                {kindBadgeText(work, t)}
-              </Badge>
-            </Tooltip>
-          ) : (
-            work.limited && (
-              <Badge size="sm" color="grape" variant="filled">
-                {work.edition_form
-                  ? t(`edition.${work.edition_form}`, {
-                      defaultValue: t("limited"),
-                    })
-                  : t("limited")}
-              </Badge>
-            )
-          )}
-          {downloadBadge}
-          {work.is_new && (
-            <Badge size="sm" color="yellow" variant="filled" autoContrast>
-              {t("new")}
-            </Badge>
-          )}
-          {!work.unlisted && !work.sources.includes("dmm") && (
-            <Badge size="sm" color="gray" variant="filled">
-              {t(SOURCE_LABEL_KEYS.mgstage)}
-            </Badge>
-          )}
-        </Group>
-      </Box>
+      <SeriesWorkCover
+        work={work}
+        readOnly={readOnly}
+        marks={{
+          ...downloadMark,
+          discarded: work.discarded && { label: t("discarded") },
+          [work.status]: !work.discarded && { label: t(STATUS_I18N_KEY[work.status]) },
+          held: work.held && { label: t("held") },
+          edition: editionMark(work, readOnly, t),
+          new: work.is_new && { label: t("new") },
+          mgstage: !work.unlisted &&
+            !work.sources.includes("dmm") && { label: t(SOURCE_LABEL_KEYS.mgstage) },
+        }}
+      />
       <Stack gap={4} p="xs" flex={1}>
         <Group gap="xs" justify="space-between" wrap="nowrap" data-testid="work-number-row">
           <Text size="sm" fw={600} ff="monospace">
@@ -548,14 +520,12 @@ export function WorkCard({
       work={work}
       worksByNumber={worksByNumber}
       actorHints={actorHints}
-      downloadBadge={
-        ui.badge && (
-          <DownloadBadge
-            kind={ui.badge}
-            number={ui.target}
-            hasLinks={(work.download?.link_count ?? 0) > 0}
-          />
-        )
+      download={
+        ui.badge && {
+          kind: ui.badge,
+          number: ui.target,
+          hasLinks: (work.download?.link_count ?? 0) > 0,
+        }
       }
       kindMenu={
         // 一览里没有的影片不在清单里, 没有种类可改

@@ -61,7 +61,9 @@ import { CompletenessDetail } from "@/components/media/completeness-detail";
 import { ProcessingHoldNotice } from "@/components/metadata/processing-hold"; // (fork)
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilmCommunityCast } from "@/components/community-cast/community-cast"; // (fork)
-import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
+import { CoverMarks } from "@/components/cover-marks/cover-marks"; // (fork)
+import { phaseMarks } from "@/components/cover-marks/movie-marks"; // (fork)
+import { FilePhaseBadges } from "@/components/media/file-phase-badges";
 import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { MetaDownloadControl } from "@/components/downloads/meta-download";
@@ -712,7 +714,9 @@ function TitleDetailPage() {
                 placeholder={<div style={{ aspectRatio: "16 / 9" }} aria-hidden />}
               />
             )}
-            {!playingTrailer && <FilePhaseOverlay phase={item.file_phase} />}
+            {!playingTrailer && ( // (fork) 与片库海报同一套标记设置
+              <CoverMarks surface="movie" marks={phaseMarks(item.file_phase, t)} />
+            )}
 
             {playingTrailer && trailerUrl != null ? (
               <>

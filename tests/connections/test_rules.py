@@ -136,7 +136,8 @@ def test_llm_states() -> None:
 def test_r18_and_media_server() -> None:
     assert judge_r18(enabled=False, reachable=False, imported=False).level == "off"
     assert judge_r18(enabled=True, reachable=False, imported=False).code == "unreachable"
-    assert judge_r18(enabled=True, reachable=True, imported=False).level == "warn"
+    unrecorded = judge_r18(enabled=True, reachable=True, imported=False)
+    assert (unrecorded.level, unrecorded.code) == ("ok", "no_import_record")
     assert judge_r18(enabled=True, reachable=True, imported=True).level == "ok"
     assert judge_media_server(enabled=False, outcome=None).level == "off"
     assert judge_media_server(enabled=True, outcome="auth").code == "auth_failed"

@@ -1,16 +1,10 @@
 import { AspectRatio, Box, Card, Center, Group, Stack, Text } from "@mantine/core";
-import {
-  IconCalendar,
-  IconGenderFemale,
-  IconGenderMale,
-  IconLanguageOff,
-  IconMovie,
-} from "@tabler/icons-react";
+import { IconCalendar } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActorResponse } from "@/client/types.gen";
-import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
+import { CoverMarks } from "@/components/cover-marks/cover-marks"; // (fork)
 import { ProxyImage } from "@/components/media/proxy-image";
 import { ageFromBirthday, birthdayLabel as formatBirthday } from "@/lib/format-birthday";
 import { proxyImageUrl } from "@/lib/utils";
@@ -20,20 +14,6 @@ import { useInheritedFrom } from "@/lib/origin";
 interface ActorCardProps {
   item: ActorResponse;
 }
-
-/** 海报墙性别符号角标: 仅已知性别渲染, unknown 不显示 (避免满墙灰色符号噪音). */
-const GENDER_CHIP = {
-  female: {
-    Icon: IconGenderFemale,
-    color: "var(--mantine-color-pink-3)",
-    label: "browse.person.genderFemale",
-  },
-  male: {
-    Icon: IconGenderMale,
-    color: "var(--mantine-color-blue-3)",
-    label: "browse.person.genderMale",
-  },
-} as const;
 
 export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
   const { t } = useTranslation("metadata");
@@ -49,8 +29,6 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
   const metaBits = [heightLabel, item.cup ? t("actors.cupShort", { cup: item.cup }) : null].filter(
     (v): v is string => Boolean(v),
   );
-  const genderChip =
-    item.gender === "female" || item.gender === "male" ? GENDER_CHIP[item.gender] : null;
 
   return (
     <Link
@@ -78,37 +56,20 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
               </Center>
             )}
           </AspectRatio>
-          <Box pos="absolute" top={6} right={6}>
-            <OverlayChip>
-              <IconMovie size={11} color="var(--mantine-color-grape-3)" />
-              <OverlayChipLabel>{item.count}</OverlayChipLabel>
-            </OverlayChip>
-          </Box>
-          {genderChip != null && (
-            <Box pos="absolute" top={6} left={6}>
-              <OverlayChip title={t(genderChip.label)} aria-label={t(genderChip.label)}>
-                <genderChip.Icon size={12} color={genderChip.color} />
-              </OverlayChip>
-            </Box>
-          )}
-          {item.overview_translation_status === "failed" && (
-            <Box pos="absolute" bottom={6} left={6}>
-              <OverlayChip title={t("browse.overviewTranslation.failedTitle")}>
-                <IconLanguageOff size={12} color="var(--mantine-color-red-4)" />
-                <OverlayChipLabel>{t("browse.overviewTranslation.failedShort")}</OverlayChipLabel>
-              </OverlayChip>
-            </Box>
-          )}
-          {age != null && (
-            <Box pos="absolute" bottom={6} right={6}>
-              <OverlayChip>
-                <IconCalendar size={12} color="var(--mantine-color-cyan-3)" />
-                <OverlayChipLabel ff="monospace" lts={0.3}>
-                  {t("actors.ageShort", { age })}
-                </OverlayChipLabel>
-              </OverlayChip>
-            </Box>
-          )}
+          {/* (fork) 封面上的标记, 按「设置 › 封面标记」显示; 性别未知不标, 免得满墙灰色符号 */}
+          <CoverMarks
+            surface="actor"
+            marks={{
+              female: item.gender === "female" && { label: t("browse.person.genderFemale") },
+              male: item.gender === "male" && { label: t("browse.person.genderMale") },
+              films: { label: item.count },
+              overview_failed: item.overview_translation_status === "failed" && {
+                label: t("browse.overviewTranslation.failedShort"),
+                title: t("browse.overviewTranslation.failedTitle"),
+              },
+              age: age != null && { label: t("actors.ageShort", { age }) },
+            }}
+          />
         </Box>
         <Stack gap={4} p="xs">
           <Text size="sm" fw={600} lineClamp={1} title={name}>

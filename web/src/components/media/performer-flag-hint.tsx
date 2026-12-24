@@ -1,17 +1,21 @@
 import { Badge, Collapse, List, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconAlertTriangle } from "@tabler/icons-react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { PerformerFlagInfo } from "@/client/types.gen";
-import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
 
 type FlagSubject = "movie" | "actor";
 
 /** 类别取值 -> 中文名 (界面一律中文, 来源上的日文原文放在依据里). */
-function useCategoryNames(flag: PerformerFlagInfo): string {
-  const { t } = useTranslation("metadata");
+function categoryNames(flag: PerformerFlagInfo, t: TFunction<"metadata">): string {
   const names = flag.categories.map((category) => t(`performerFlag.categories.${category}`));
   return names.join(" / ");
+}
+
+function useCategoryNames(flag: PerformerFlagInfo): string {
+  const { t } = useTranslation("metadata");
+  return categoryNames(flag, t);
 }
 
 function useHeadline(flag: PerformerFlagInfo, subject: FlagSubject): string {
@@ -135,32 +139,25 @@ function FlagDetailList({ flag }: { flag: PerformerFlagInfo }) {
   );
 }
 
-/** 海报角标: 悬停看依据. */
-export function PerformerFlagOverlayChip({
-  flag,
-  subject = "movie",
-}: {
-  flag: PerformerFlagInfo | null | undefined;
-  subject?: FlagSubject;
-}) {
-  const headline = useHeadline(flag ?? EMPTY_FLAG, subject);
-  const categories = useCategoryNames(flag ?? EMPTY_FLAG);
+/** 海报上的标记: 悬停看依据. */
+export function performerFlagMark(
+  flag: PerformerFlagInfo | null | undefined,
+  subject: FlagSubject,
+  t: TFunction<"metadata">,
+) {
   if (!flag) return null;
-  return (
-    <OverlayChip
-      title={
-        <Stack gap={2}>
-          <Text size="xs" fw={600}>
-            {headline} ({categories})
-          </Text>
-          <FlagDetailList flag={flag} />
-        </Stack>
-      }
-    >
-      <IconAlertTriangle size={12} color="var(--mantine-color-yellow-4)" />
-      <OverlayChipLabel>{categories}</OverlayChipLabel>
-    </OverlayChip>
-  );
+  const categories = categoryNames(flag, t);
+  return {
+    label: categories,
+    title: (
+      <Stack gap={2}>
+        <Text size="xs" fw={600}>
+          {t(`performerFlag.${subject}.${flag.level}`)} ({categories})
+        </Text>
+        <FlagDetailList flag={flag} />
+      </Stack>
+    ),
+  };
 }
 
 /** 列表行内的标记. */
