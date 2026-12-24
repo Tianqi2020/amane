@@ -68,7 +68,8 @@
     "result": "Result",
     "liveLogs": "Live Logs",
     "progress": "Progress",
-    "logs": "Task Logs"
+    "logs": "Task Logs",
+    "errorDetail": "Original error"
   },
   "warnings": {
     "filter": "With problems",

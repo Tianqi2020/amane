@@ -580,8 +580,8 @@ async def test_worker_crash_with_broken_failure_result(repo: Repository) -> None
     fetched = await repo.get_task(t.id)
     assert fetched is not None
     assert fetched.status == TaskStatus.FAILED
-    assert fetched.error == "boom"
-    assert fetched.result is None
+    assert (fetched.error or "").startswith("内部出错")
+    assert fetched.result == {"_error_detail": "RuntimeError: boom"}  # 失败载荷钩子出错: 只留报错原文
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -15,6 +15,7 @@ from ...db.models import (  # (fork)
     TaskErrorKind,
     is_cancel_error,
 )
+from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import (
     ActorDupMergePayload,
     ActorDupMergeResult,
@@ -253,6 +254,8 @@ class TaskResponse(TaskListItem):
     result: TaskResultPayload | None = None
     rescue_failures: list[TaskRescueFailure] = Field(default_factory=list)  # (fork)
     """这个任务记下的未解决兜底来源失败行 (只在详情里给); 固定失败与暂时失败分开标, 暂时失败带下次自动重试时间."""
+    error_detail: str | None = None  # (fork)
+    """报错的程序原文 (``error`` 是给人看的一句话时才有)."""
     warnings: list[TaskWarning] = Field(default_factory=list)  # (fork)
     """任务做完了但有问题的步骤 (只在详情里给)."""
 
@@ -269,6 +272,7 @@ class TaskResponse(TaskListItem):
                 RESULT_WARNINGS_KEY,
                 RESULT_TRANSIENT_KEY,
                 RESULT_REDO_KEY,
+                ERROR_DETAIL_KEY,
             )
             value = {k: v for k, v in value.items() if k not in internal}
             if not value:

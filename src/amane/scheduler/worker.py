@@ -16,6 +16,8 @@ from ..config import HotSettings
 from ..db import raw_archive  # (fork)
 from ..db.models import RESULT_ERROR_KIND_KEY, RESULT_REDO_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
+from ..error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
+from ..error_text import describe  # (fork)
 from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import RetryPlan, TaskResult
 from ..observability import Recorder
@@ -854,9 +856,13 @@ class AsyncWorker:
                     return
                 except Exception as e:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    crash_error = scrub_text(str(e))  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
-                    logger.exception("task crashed", error=crash_error, duration_s=duration_s)
-                    saved = await self._fail_or_defer(task, crash_error, e, _failure_payload())  # (fork)
+                    line, raw = describe(e)  # (fork) 一句中文说明加下一步, 原文放详情
+                    crash_error = scrub_text(line)  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
+                    logger.exception("task crashed", error=scrub_text(raw or line), duration_s=duration_s)
+                    payload_on_fail = _failure_payload()
+                    if raw is not None:
+                        payload_on_fail = {**(payload_on_fail or {}), ERROR_DETAIL_KEY: scrub_text(raw)}
+                    saved = await self._fail_or_defer(task, crash_error, e, payload_on_fail)  # (fork)
                     await _finalize_recorder(success=False, error=saved or crash_error)
                     if self._event_bus and saved is not None:
                         await self._event_bus.emit(
@@ -905,7 +911,7 @@ class AsyncWorker:
                         )
                 else:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    err = scrub_text(result.error or "Unknown error")
+                    err = scrub_text(result.error or "任务没做成, 处理器没有给出原因: 看任务日志")
                     result_dict = result.as_dict()
                     if result_dict and isinstance(result_dict.get("error"), str):
                         result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)

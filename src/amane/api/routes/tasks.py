@@ -21,6 +21,7 @@ from ...db.models import (  # (fork)
     TaskType,
     system_cancel_error,
 )
+from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind, ScrapePart
 from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
@@ -233,6 +234,7 @@ async def _to_resp(repo: RepoDep, task: Task, config: ConfigManager | None = Non
         update={  # (fork)
             "rescue_failures": await _rescue_failures_of(repo, task, config),
             "warnings": warnings_from_result(task.result),
+            "error_detail": (task.result or {}).get(ERROR_DETAIL_KEY),
         }
     )
     if task.result is None:

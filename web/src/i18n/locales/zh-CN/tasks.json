@@ -51,7 +51,8 @@
     "result": "结果",
     "liveLogs": "实时日志",
     "progress": "进度",
-    "logs": "任务日志"
+    "logs": "任务日志",
+    "errorDetail": "报错原文"
   },
   "warnings": {
     "filter": "有问题",

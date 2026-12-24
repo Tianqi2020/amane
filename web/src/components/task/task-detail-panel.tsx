@@ -167,6 +167,10 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
         </Text>
       ) : null}
 
+      {task.status === "failed" && detail?.error_detail ? (
+        <CollapsibleJson title={t("detail.errorDetail")} value={detail.error_detail} />
+      ) : null}
+
       {isTerminal && detail != null ? <TaskWarnings detail={detail} /> : null}
 
       {hasPayload && detail != null && (
