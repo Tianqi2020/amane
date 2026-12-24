@@ -47,7 +47,7 @@ function draftFromActor(actor: ActorResponse): ActorDraft {
     waist: actor.waist ?? "",
     hip: actor.hip ?? "",
     cup: actor.cup ?? "",
-    tagline: actor.tagline ?? "",
+    tagline: actor.tagline_original ?? actor.tagline ?? "",
     // 编辑的是第一层原文: actor.overview 是显示值 (译文生效时是译文), 原文在 overview_source.
     overview: actor.overview_source?.text ?? actor.overview ?? "",
     aliases: [...(actor.aliases ?? [])],
