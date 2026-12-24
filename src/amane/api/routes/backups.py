@@ -12,6 +12,7 @@ from ...db.backup_retention import (
     DropReason,
     KeepReason,
     WarningCode,
+    get_cleanup_runner,
     plan_retention,
     read_cleanup_log,
 )
@@ -31,6 +32,10 @@ class BackupEntry(BaseModel):
     drop_reason: DropReason | None = None
     checked: CheckState | None = None
     """``None`` 表示还没检查过 (下次清理时检查)."""
+    missing_tables: list[str]
+    """正在用的库里有数据、备份里还没有的表."""
+    short_tables: list[str]
+    """备份里是空的或行数不到一半的表."""
 
 
 class BackupWarning(BaseModel):
@@ -51,8 +56,42 @@ class BackupListResponse(BaseModel):
     recent: list[BackupCleanupRecord]
     """最近的清理记录, 新的在前."""
     auto_enabled: bool
-    test_mode: bool
-    """测试模式开着时不自动清理."""
+
+
+class BackupRunResult(BaseModel):
+    finished_at: datetime
+    deleted: int
+    freed_bytes: int
+    warnings: list[BackupWarning]
+    skipped: str | None = None
+    """整轮没做完的原因: ``not_writable`` / ``stopped`` / ``failed``."""
+
+
+class BackupCleanupStatus(BaseModel):
+    running: bool
+    """正在核对 / 清理 (自动的或手动的)."""
+    last_manual: BackupRunResult | None = None
+    """本次启动以来最近一次手动清理的结果; 进行中时为空."""
+
+
+@router.get("/status")
+async def database_backup_cleanup_status() -> BackupCleanupStatus:
+    runner = get_cleanup_runner()
+    if runner is None:
+        return BackupCleanupStatus(running=False)
+    last = runner.last_manual
+    return BackupCleanupStatus(
+        running=runner.running,
+        last_manual=None
+        if last is None
+        else BackupRunResult(
+            finished_at=last.finished_at,
+            deleted=len(last.result.deleted),
+            freed_bytes=last.result.freed_bytes,
+            warnings=[BackupWarning(code=w.code, target=w.target) for w in last.result.warnings],
+            skipped=last.result.skipped,
+        ),
+    )
 
 
 @router.get("")
@@ -73,6 +112,8 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
                 reasons=e.reasons,
                 drop_reason=e.drop_reason,
                 checked=e.checked,
+                missing_tables=e.missing_tables,
+                short_tables=e.short_tables,
             )
             for e in plan.entries
         ],
@@ -81,5 +122,4 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
             BackupCleanupRecord(time=r.time, file=r.file, size_bytes=r.size_bytes, reason=r.reason) for r in records
         ],
         auto_enabled=hot.backup.enabled,
-        test_mode=hot.test_mode.enabled,
     )

@@ -13,7 +13,6 @@ from ..db.backup_retention import (
     get_cleanup_runner,
     set_cleanup_runner,
 )
-from ..library.journal import get_journal
 
 if TYPE_CHECKING:
     from ..config import ConfigManager
@@ -32,15 +31,9 @@ def backup_policy(settings: BackupConfig) -> RetentionPolicy:
 
 
 def auto_settings(config: ConfigManager) -> AutoSettings:
-    """在清理线程里调用 (读测试模式账本是阻塞读盘)."""
-    hot = config.hot
-    journal = get_journal()
-    reason: str | None = None
-    if not hot.backup.enabled:
-        reason = "disabled"
-    elif hot.test_mode.enabled or journal.active or any(e.effective for e in journal.entries()):
-        reason = "test_mode"
-    return AutoSettings(policy=backup_policy(hot.backup), skip_reason=reason)
+    """测试模式不影响: 它管媒体库里的文件, 备份在数据目录里."""
+    settings = config.hot.backup
+    return AutoSettings(policy=backup_policy(settings), skip_reason=None if settings.enabled else "disabled")
 
 
 def register_backup_cleanup(config: ConfigManager) -> CleanupRunner:

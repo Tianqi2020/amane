@@ -93,17 +93,20 @@ def backup_sqlite_database(
     finally:
         src.close()
 
-    # (fork) 新备份立即检查
-    state = backup_retention.check_backup(part)
-    if state in (backup_retention.CheckState.BAD, backup_retention.CheckState.UNKNOWN):
+    # (fork) 新备份立即检查: quick_check 不过就删掉报错; 行数对不上的留着但不算好备份
+    runner = backup_retention.get_cleanup_runner()
+    if runner is not None and not runner.covers(db_path):
+        runner = None
+    live = None if runner is None else backup_retention.live_table_counts(db_path)
+    check = backup_retention.check_backup(part, live)
+    if check.state in (backup_retention.CheckState.BAD, backup_retention.CheckState.UNKNOWN):
         part.unlink(missing_ok=True)
         raise RuntimeError(f"新做的备份没通过完整性检查, 已删除: {bak_path.name}")
     part.replace(bak_path)
     logger.info("sqlite pre-migrate backup created", backup=str(bak_path), source=str(db_path))
 
-    runner = backup_retention.get_cleanup_runner()
-    if runner is not None and runner.covers(db_path):
-        runner.note_new_backup(bak_path, state)
+    if runner is not None:
+        runner.note_new_backup(bak_path, check)
         runner.request()
     return bak_path
 

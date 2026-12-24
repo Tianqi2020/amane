@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import threading
 from contextlib import closing
@@ -57,8 +58,8 @@ def _at(text: str) -> datetime:
     return datetime.fromisoformat(text).replace(tzinfo=UTC)
 
 
-def _items(*times: str, db: str = "amane.db", size: int = 1) -> list[BackupItem]:
-    return [BackupItem(db=db, path=Path(f"{db}.{t}.bak"), when=_at(t), size=size) for t in times]
+def _items(*times: str, db: str = "amane.db", size: int = 1, digest: str | None = None) -> list[BackupItem]:
+    return [BackupItem(db=db, path=Path(f"{db}.{t}.bak"), when=_at(t), size=size, digest=digest) for t in times]
 
 
 def _kept(items: list[BackupItem], policy: RetentionPolicy = NO_CAP, tz: tzinfo = UTC) -> dict[str, list[str]]:
@@ -74,18 +75,6 @@ def _kept(items: list[BackupItem], policy: RetentionPolicy = NO_CAP, tz: tzinfo 
             NO_CAP,
             {"2026-06-15T07:00", "2026-06-15T06:00", "2026-06-15T05:00"},
             id="same-day-many",
-        ),
-        pytest.param(
-            ["2026-06-15T10:00", "2026-06-15T10:09"],
-            RetentionPolicy(keep_last=2, max_total_gb=0),
-            {"2026-06-15T10:09"},
-            id="pair-within-10-minutes",
-        ),
-        pytest.param(
-            ["2026-06-15T10:00", "2026-06-15T10:10"],
-            RetentionPolicy(keep_last=2, max_total_gb=0),
-            {"2026-06-15T10:00", "2026-06-15T10:10"},
-            id="exactly-10-minutes-apart",
         ),
         pytest.param(
             # 停了几个月: 空着的日子和星期不占名额
@@ -104,7 +93,24 @@ def _kept(items: list[BackupItem], policy: RetentionPolicy = NO_CAP, tz: tzinfo 
     ],
 )
 def test_tiers(times: list[str], policy: RetentionPolicy, expected: set[str]) -> None:
-    assert set(_kept(_items(*times), policy)) == expected
+    assert set(_kept(_items(*times, digest=None), policy)) == expected
+
+
+@pytest.mark.parametrize(
+    ("second", "digests", "merged"),
+    [
+        pytest.param("2026-06-15T10:09", ("a", "a"), True, id="same-content-within-10-minutes"),
+        pytest.param("2026-06-15T10:09", ("a", "b"), False, id="different-content"),
+        pytest.param("2026-06-15T10:09", (None, None), False, id="not-fingerprinted-yet"),
+        pytest.param("2026-06-15T10:10", ("a", "a"), False, id="exactly-10-minutes-apart"),
+    ],
+)
+def test_duplicates_need_time_and_content(second: str, digests: tuple[str | None, str | None], merged: bool) -> None:
+    items = _items("2026-06-15T10:00", digest=digests[0]) + _items(second, digest=digests[1])
+    selection = select_keep(items, RetentionPolicy(keep_last=2, max_total_gb=0), UTC)
+    assert len(selection.keep) == (1 if merged else 2)
+    assert list(selection.drop.values()) == ([DropReason.DUPLICATE] if merged else [])
+    assert items[1].path in selection.keep
 
 
 def test_reasons_overlap_and_dbs_are_independent() -> None:
@@ -207,7 +213,7 @@ def test_apply_deletes_expired_with_sidecars_and_logs(data: Path) -> None:
     assert record.file == old.relative_to(data).as_posix()
     assert record.reason is DropReason.EXPIRED
     assert record.size_bytes == expected_size
-    assert record.kept == [new.relative_to(data).as_posix()]
+    assert record.kept == [br.KeptBackup(new.relative_to(data).as_posix(), "ok", [])]
     plan_after = plan_retention(data, ONE, now=NOW, tz=UTC)
     assert [e.checked for e in plan_after.entries] == [br.CheckState.OK]
 
@@ -302,9 +308,9 @@ def test_check_result_is_cached_by_size_and_mtime(data: Path, monkeypatch: pytes
     calls: list[Path] = []
     real = br.check_backup
 
-    def counting(path: Path) -> br.CheckState:
+    def counting(path: Path, live: dict[str, int] | None) -> br.CheckResult:
         calls.append(path)
-        return real(path)
+        return real(path, live)
 
     monkeypatch.setattr(br, "check_backup", counting)
     apply_retention(data, ONE, now=NOW, tz=UTC)
@@ -390,7 +396,7 @@ def test_without_runner_nothing_is_deleted(data: Path) -> None:
 
 
 def test_new_backup_failing_check_is_removed(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(br, "check_backup", lambda _path: br.CheckState.BAD)
+    monkeypatch.setattr(br, "check_backup", lambda _path, _live: br.CheckResult(br.CheckState.BAD))
     with pytest.raises(RuntimeError, match="完整性检查"):
         backup_sqlite_database(data / "amane.db", label="t")
     assert [p.name for p in data.iterdir()] == ["amane.db"]
@@ -430,7 +436,7 @@ def test_settings_change_what_is_deleted(
     ("hot", "reason"),
     [
         pytest.param({"test_mode": {"enabled": False}}, None, id="on"),
-        pytest.param({"test_mode": {"enabled": True}}, "test_mode", id="test-mode"),
+        pytest.param({"test_mode": {"enabled": True}}, None, id="test-mode-does-not-matter"),
         pytest.param({"backup": {"enabled": False}}, "disabled", id="disabled"),
     ],
 )
@@ -439,8 +445,201 @@ def test_auto_settings_skip_reason(tmp_path: Path, hot: dict[str, object], reaso
     assert auto_settings(config).skip_reason == reason
 
 
+# ==================== 行数核对 ====================
+
+
+def _tables(path: Path, **tables: int) -> Path:
+    """按 表名=行数 建库 (覆盖)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        for name, rows in tables.items():
+            conn.execute(f"CREATE TABLE {name} (x)")
+            conn.executemany(f"INSERT INTO {name} VALUES (?)", [(i,) for i in range(rows)])
+        conn.commit()
+    return path
+
+
+def _named(data: Path, day: int, **tables: int) -> Path:
+    path = _tables(data / f"amane.db.pre-x-202606{day:02d}T100000Z.bak", **tables)
+    _age(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("tables", "state", "missing", "short"),
+    [
+        pytest.param({"film": 10, "actor": 4}, "ok", [], [], id="same"),
+        pytest.param({"film": 5, "actor": 2}, "ok", [], [], id="exactly-half"),
+        pytest.param({"film": 4, "actor": 4}, "mismatch", [], ["film"], id="under-half"),
+        pytest.param({"film": 0, "actor": 0}, "mismatch", [], ["actor", "film"], id="main-tables-empty"),
+        pytest.param({"film": 10}, "ok", ["actor"], [], id="table-did-not-exist-yet"),
+        pytest.param({"other": 3}, "mismatch", ["actor", "film"], [], id="no-table-in-common"),
+    ],
+)
+def test_row_counts_against_database_in_use(
+    data: Path, tables: dict[str, int], state: str, missing: list[str], short: list[str]
+) -> None:
+    _tables(data / "amane.db", film=10, actor=4, empty_in_use=0)
+    good = _named(data, 1, film=10, actor=4)
+    newer = _named(data, 2, **tables)
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+    entry = next(e for e in plan_retention(data, ONE, now=NOW, tz=UTC).entries if e.item.path == newer)
+    assert (entry.checked, entry.missing_tables, entry.short_tables) == (br.CheckState(state), missing, short)
+    saved = json.loads((data / BACKUP_DIRNAME / "verified.json").read_text(encoding="utf-8"))
+    assert saved[newer.name]["rows"] == tables
+    if state == "ok":
+        # 好备份占名额: 较早那份过期删掉, 记录里带上留下那份的核对结果
+        assert result.deleted == [good]
+        (record,) = read_cleanup_log(data)
+        assert record.kept == [br.KeptBackup(newer.name, "ok", missing)]
+    else:
+        # 对不上的不占名额、不删、记警告
+        assert result.deleted == []
+        assert good.exists() and newer.exists()
+        assert (br.WarningCode.FAILED_CHECK, newer.name) in [(w.code, w.target) for w in result.warnings]
+
+
+def test_nothing_is_deleted_when_every_backup_has_empty_tables(data: Path) -> None:
+    _tables(data / "amane.db", film=10)
+    backups = [_named(data, day, film=0) for day in (1, 2, 3)]
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+    assert result.deleted == []
+    assert all(p.exists() for p in backups)
+    assert (br.WarningCode.NO_VERIFIED, "amane.db") in [(w.code, w.target) for w in result.warnings]
+
+
+@pytest.mark.parametrize("live", ["empty", "unreadable"])
+def test_nothing_is_deleted_when_database_in_use_cannot_be_compared(data: Path, live: str) -> None:
+    old, new = _bak(data, 1), _bak(data, 2)
+    if live == "empty":
+        _tables(data / "amane.db", t=0)
+    else:
+        (data / "amane.db").write_bytes(b"broken" * 100)
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+    assert result.deleted == []
+    assert old.exists() and new.exists()
+    assert (br.WarningCode.LIVE_UNREADABLE, "amane.db") in [(w.code, w.target) for w in result.warnings]
+
+
+def test_nothing_is_deleted_when_kept_backups_no_longer_match(data: Path) -> None:
+    """核对过的结论记下了行数: 库长大到没有一份留下的备份还对得上时, 这个库一份都不删."""
+    _tables(data / "amane.db", film=10)
+    first, second = _named(data, 1, film=10), _named(data, 2, film=10)
+    keep_both = RetentionPolicy(keep_last=2, keep_days=0, keep_weeks=0, max_total_gb=0)
+    apply_retention(data, keep_both, now=NOW, tz=UTC)
+
+    _tables(data / "amane.db", film=100)
+    assert apply_retention(data, ONE, now=NOW, tz=UTC).deleted == []
+    assert first.exists() and second.exists()
+
+
+# ==================== 指纹、半成品、手动清理、整套跑一遍 ====================
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_only_identical_backups_within_10_minutes_are_merged(data: Path, same: bool) -> None:
+    first = data / "amane.db.pre-a-20260601T100000Z.bak"
+    second = data / "amane.db.pre-b-20260601T100500Z.bak"
+    _db(first)
+    if same:
+        shutil.copy2(first, second)
+    else:
+        _tables(second, t=2)
+    _age(first)
+    _age(second)
+    policy = RetentionPolicy(keep_last=2, keep_days=0, keep_weeks=0, max_total_gb=0)
+
+    result = apply_retention(data, policy, now=NOW, tz=UTC)
+    assert result.deleted == ([first] if same else [])
+    assert second.exists()
+
+
+def test_two_backups_of_an_unchanged_database_have_the_same_fingerprint(data: Path) -> None:
+    first = backup_sqlite_database(data / "amane.db", label="a")
+    second = backup_sqlite_database(data / "amane.db", label="b")
+    assert first is not None and second is not None
+    assert br.check_backup(first, None).sha256 == br.check_backup(second, None).sha256
+
+
+@pytest.mark.parametrize(
+    ("name", "age", "removed"),
+    [
+        pytest.param("amane.db.pre-migrate-x-20260601T100000123456Z.bak.part", timedelta(days=2), True, id="ours"),
+        pytest.param("amane.db.pre-migrate-x-20260601T100000123456Z.bak.part", timedelta(hours=23), False, id="young"),
+        pytest.param("amane.db.pre-x-20260601T100000Z.bak.part", timedelta(days=2), False, id="not-our-name"),
+        pytest.param("gone.db.pre-migrate-x-20260601T100000123456Z.bak.part", timedelta(days=2), False, id="no-db"),
+        pytest.param("amane.db.download.part", timedelta(days=2), False, id="other-part"),
+    ],
+)
+def test_leftover_part_files(data: Path, name: str, age: timedelta, removed: bool) -> None:
+    part = data / BACKUP_DIRNAME / name
+    part.parent.mkdir()
+    part.write_bytes(b"half")
+    # 名字里的时刻与修改时间取较晚者
+    now = backup_stamp_or(name, NOW) + age
+    _age(part, now - age)
+    journal = part.with_name(part.name + "-wal")
+    journal.write_bytes(b"w")
+
+    apply_retention(data, ONE, now=now, tz=UTC)
+    assert part.exists() is not removed
+    assert journal.exists() is not removed
+    records = read_cleanup_log(data)
+    assert [(r.file, r.reason) for r in records] == (
+        [(part.relative_to(data).as_posix(), DropReason.STALE_PART)] if removed else []
+    )
+
+
+def test_manual_request_runs_in_background_even_when_disabled(data: Path) -> None:
+    old, _new = _bak(data, 1), _bak(data, 2)
+    gate = threading.Event()
+
+    def settings() -> br.AutoSettings:
+        assert gate.wait(30)
+        return br.AutoSettings(policy=ONE, skip_reason="disabled")
+
+    runner = br.CleanupRunner(data, settings)
+    runner.request(manual=True)  # 立即返回
+    assert runner.running and runner.last_manual is None
+    gate.set()
+    assert runner.wait(30)
+    assert not old.exists()
+    assert runner.last_manual is not None and runner.last_manual.result.deleted == [old]
+
+
+def test_sixty_days_of_backups(data: Path) -> None:
+    """跨 60 天、每天一份、两个库: 剩下的正好是规则该留的; 总量上限再紧, 每个库最近 3 份也在."""
+    _db(data / "sources.db")
+    folder = data / BACKUP_DIRNAME
+    made: dict[str, dict[int, Path]] = {}
+    for db in ("amane.db", "sources.db"):
+        for back in range(1, 61):
+            when = NOW - timedelta(days=back)
+            path = _db(folder / f"{db}.pre-x-{when:%Y%m%dT%H%M%SZ}.bak")
+            _age(path, when)
+            made.setdefault(db, {})[back] = path
+
+    def left(db: str) -> set[int]:
+        return {back for back, path in made[db].items() if path.exists()}
+
+    apply_retention(data, RetentionPolicy(), now=NOW, tz=UTC)
+    # NOW 是周二: 最近 4 个有备份的日子 + 最近 3 个有备份的星期 (6-29 周、6-22 周、6-15 周各最后一份)
+    assert left("amane.db") == left("sources.db") == {1, 2, 3, 4, 9}
+
+    apply_retention(data, RetentionPolicy(max_total_gb=1e-9), now=NOW, tz=UTC)
+    assert left("amane.db") == left("sources.db") == {1, 2, 3}
+
+
 def test_backup_dirname_matches_migration_module() -> None:
     assert br.BACKUP_DIRNAME == BACKUP_DIRNAME
+
+
+def backup_stamp_or(name: str, fallback: datetime) -> datetime:
+    return br.backup_stamp(name) or fallback
 
 
 def test_stamp_parsing() -> None:

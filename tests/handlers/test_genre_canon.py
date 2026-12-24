@@ -567,7 +567,8 @@ async def test_backup_error_or_missing_db_fails_without_touching_rows(
 
 
 async def test_repeated_real_runs_leave_pruning_to_retention(repo: Repository, tmp_path: Path) -> None:
-    """(fork) 做备份不再按份数当场删旧的; 过了保护时间后, 10 分钟内的几份按分层保留只留最后一份."""
+    """(fork) 做备份不再按份数当场删旧的; 过了保护时间后, 10 分钟内内容相同的几份只留最后一份,
+    第一次改动之前的那份内容不同, 照样留着."""
     await _seed(repo, FILMS)
     handler = _backed_handler(repo, tmp_path)
     for _ in range(6):
@@ -578,7 +579,7 @@ async def test_repeated_real_runs_leave_pruning_to_retention(repo: Repository, t
     assert len(made) == 6
 
     apply_retention(tmp_path, RetentionPolicy(), now=datetime.now(UTC) + timedelta(hours=1))
-    assert list(folder.glob("*.bak")) == made[-1:]
+    assert sorted(folder.glob("*.bak")) == [made[0], made[-1]]
 
 
 async def test_stored_payload_with_unknown_legacy_key_still_runs(repo: Repository) -> None:

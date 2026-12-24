@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ...db.backup_retention import WarningCode, apply_retention  # (fork)
+from ...db.backup_retention import get_cleanup_runner  # (fork)
 from ...handlers.file import collect_live_resource_refs
 from ...library.delete import DeleteTally, delete_target
 from ...library.journal import get_journal
@@ -19,7 +18,6 @@ from ...library.rules import TRASH_DIRNAME
 from ...media.resource_store import META_PLACED
 from ...media.trailer_retention import sweep_test_mode_state
 from ...utils.threads import in_thread
-from ..backup_janitor import backup_policy  # (fork)
 from .fs import files_usage, remove_entry
 from .models import (
     DATA_LOCATION,
@@ -85,12 +83,16 @@ class _Outcome:
     removed: int = 0
     errors: list[str] = field(default_factory=list)
     moved_to_undo: bool = False
+    started: bool = False
+    """(fork) 交给后台做了, 结果另查."""
 
     def result(self, key: str) -> DataClearResult:
         error = "; ".join(self.errors[:_ERROR_SAMPLE]) or None
         if error is not None and len(self.errors) > _ERROR_SAMPLE:
             error += f" (另有 {len(self.errors) - _ERROR_SAMPLE} 项失败)"
-        if self.errors:
+        if self.started:
+            status = DataClearStatus.STARTED
+        elif self.errors:
             status = DataClearStatus.PARTIAL if self.removed or self.freed else DataClearStatus.FAILED
         elif self.removed or self.freed or self.moved_to_undo:
             status = DataClearStatus.CLEARED
@@ -161,22 +163,13 @@ async def _clear_file_group(runtime: AppRuntime, kind: DataUsageType) -> _Outcom
     return await _remove_paths_sync(paths, data_dir)
 
 
-_BACKUP_ERRORS = {  # (fork)
-    WarningCode.NO_VERIFIED: "没有一份备份通过检查, 这个库一份都没删",
-    WarningCode.FAILED_CHECK: "没通过检查, 未删除",
-    WarningCode.DELETE_FAILED: "删除失败",
-}
-
-
-async def _clear_backups(runtime: AppRuntime) -> _Outcome:
-    """(fork) 手动清理与自动清理同一套保留规则: 只删过期的, 关了自动清理也可以手动清."""
-    result = await asyncio.to_thread(
-        apply_retention, runtime.config.cold.data_dir, backup_policy(runtime.config.hot.backup)
-    )
-    errors = [f"{w.target}: {_BACKUP_ERRORS[w.code]}" for w in result.warnings if w.code in _BACKUP_ERRORS]
-    if result.skipped is not None:
-        errors.append("备份目录不可写, 未清理")
-    return _Outcome(freed=result.freed_bytes, removed=len(result.deleted), errors=errors)
+async def _clear_backups() -> _Outcome:
+    """(fork) 手动清理与自动清理同一套保留规则, 交给后台执行器: 核对大备份很慢, 请求不等它. 关了自动清理也可以手动清."""
+    runner = get_cleanup_runner()
+    if runner is None:
+        return _Outcome(errors=["备份清理执行器未启动"])
+    runner.request(manual=True)
+    return _Outcome(started=True)
 
 
 async def _clear_translation_cache(runtime: AppRuntime) -> _Outcome:
@@ -298,7 +291,7 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
         return _Outcome(errors=["有任务开始执行, 已跳过"])
     match kind:
         case DataUsageType.DATABASE_BACKUP:  # (fork)
-            return await _clear_backups(runtime)
+            return await _clear_backups()
         case (
             DataUsageType.GFRIENDS_INDEX
             | DataUsageType.SR_TOOLS

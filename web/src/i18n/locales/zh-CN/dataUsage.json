@@ -85,7 +85,8 @@
       "cleared": "已清除",
       "partial": "部分清除",
       "failed": "失败",
-      "nothing": "没有可清除的内容"
+      "nothing": "没有可清除的内容",
+      "started": "正在核对"
     }
   },
   "types": {
@@ -447,31 +448,39 @@
     "drop": {
       "expired": "已过期, 下次清理时删",
       "duplicate": "10 分钟内有更新的一份, 下次清理时删",
-      "over_limit": "超出总量上限, 下次清理时删"
+      "over_limit": "超出总量上限, 下次清理时删",
+      "stale_part": "崩溃残留的半成品"
     },
     "dropped": {
       "expired": "过期",
       "duplicate": "10 分钟内有更新的一份",
-      "over_limit": "超出总量上限"
+      "over_limit": "超出总量上限",
+      "stale_part": "崩溃残留的半成品"
     },
     "checked": {
-      "ok": "通过",
+      "ok": "已核对",
       "empty": "空库",
       "bad": "损坏",
       "unknown": "没能检查",
-      "none": "未检查"
+      "none": "未检查",
+      "mismatch": "行数对不上"
     },
     "warnings": {
-      "no_verified": "{{target}}: 没有一份备份通过检查, 这个库一份都不删",
+      "no_verified": "{{target}}: 没有一份备份通过核对, 这个库一份都不删",
       "failed_check": "{{target}}: 没通过检查, 请人工处理",
       "over_limit": "只剩各库最近几份仍超过总量上限 {{target}}",
-      "delete_failed": "{{target}}: 删除失败"
+      "delete_failed": "{{target}}: 删除失败",
+      "live_unreadable": "{{target}}: 正在用的库读不到或没有数据, 没法核对, 一份都不删"
     },
-    "testMode": "测试模式开着, 现在不自动清理.",
     "disabled": "自动清理已关闭.",
     "empty": "还没有数据库备份",
     "recent": "最近的清理记录",
     "noRecent": "还没有清理过",
-    "loadError": "读取备份明细失败"
+    "loadError": "读取备份明细失败",
+    "running": "正在核对并清理数据库备份, 大备份要读很久, 可以离开这一页.",
+    "done": "手动清理完成: 删了 {{value}} 个文件, 释放 {{size}}",
+    "failed": "手动清理没做完",
+    "missingTables": "备份里还没有的表: {{tables}}",
+    "shortTables": "空或行数不到一半: {{tables}}"
   }
 }

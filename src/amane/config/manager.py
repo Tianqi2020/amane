@@ -2337,7 +2337,7 @@ class BackupConfig(SettingsModel):
 
     enabled: bool = Field(
         default=True,
-        description="自动清理过期的数据库备份: 做完备份后、程序启动后和每天一次. 测试模式开着时不清. 关闭后只在「数据 › 占用与清理」手动清",
+        description="自动清理过期的数据库备份: 做完备份后、程序启动后和每天一次. 关闭后只在「数据 › 占用与清理」手动清",
     )
     keep_last: int = Field(default=3, ge=1, le=100, description="每个库最近这么多份备份始终保留, 总量超限也不删")
     keep_days: int = Field(default=4, ge=0, le=366, description="每个库最近这么多个有备份的日子, 每天保留最后一份")

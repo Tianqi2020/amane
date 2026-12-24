@@ -1,9 +1,15 @@
 // (fork) 数据库备份明细: 每份备份的去留与检查结果, 以及最近的清理记录.
 
 import { Alert, Loader, Stack, Table, Text } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { listDatabaseBackupsOptions } from "@/client/@tanstack/react-query.gen";
+import {
+  databaseBackupCleanupStatusOptions,
+  getDataUsageQueryKey,
+  listDatabaseBackupsOptions,
+  listDatabaseBackupsQueryKey,
+} from "@/client/@tanstack/react-query.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
@@ -11,6 +17,51 @@ import { formatFileSize } from "@/lib/utils";
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 
 const formatTime = (value: string) => new Date(value).toLocaleString();
+
+/** 后台清理的状态: 进行中时轮询, 结束后刷新占用与明细; 手动清理的结果留在这里. */
+export function BackupRunStatus() {
+  const { t } = useTranslation("dataUsage");
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    ...databaseBackupCleanupStatusOptions(),
+    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+  });
+  const running = data?.running ?? false;
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void queryClient.invalidateQueries({ queryKey: getDataUsageQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() });
+    }
+    wasRunning.current = running;
+  }, [running, queryClient]);
+
+  if (running) {
+    return (
+      <Alert color={toneColor("progress")} variant="light" icon={<Loader size={16} />}>
+        {t("backups.running")}
+      </Alert>
+    );
+  }
+  const last = data?.last_manual;
+  if (!last) return null;
+  return (
+    <Alert color={toneColor(last.skipped ? "danger" : "success")} variant="light">
+      <Stack gap={4}>
+        <Text size="sm">
+          {last.skipped
+            ? t("backups.failed")
+            : t("backups.done", { value: last.deleted, size: formatFileSize(last.freed_bytes) })}
+        </Text>
+        {last.warnings.map((warning) => (
+          <Text key={`${warning.code}:${warning.target}`} size="xs" c={toneColor("warning")}>
+            {t(`backups.warnings.${warning.code}`, { target: warning.target })}
+          </Text>
+        ))}
+      </Stack>
+    </Alert>
+  );
+}
 
 export function BackupDetails() {
   const { t } = useTranslation("dataUsage");
@@ -27,11 +78,6 @@ export function BackupDetails() {
 
   return (
     <Stack gap="xs" data-testid="backup-details">
-      {data.test_mode ? (
-        <Text size="xs" c={toneColor("warning")}>
-          {t("backups.testMode")}
-        </Text>
-      ) : null}
       {data.auto_enabled ? null : (
         <Text size="xs" c={toneColor("warning")}>
           {t("backups.disabled")}
@@ -80,8 +126,18 @@ export function BackupDetails() {
                         : entry.reasons.map((reason) => t(`backups.reasons.${reason}`)).join(" / ")}
                     </Text>
                   </Table.Td>
-                  <Table.Td style={NOWRAP}>
+                  <Table.Td maw={260}>
                     <Text size="xs">{t(`backups.checked.${entry.checked ?? "none"}`)}</Text>
+                    {entry.short_tables.length > 0 ? (
+                      <Text size="xs" c={toneColor("warning")}>
+                        {t("backups.shortTables", { tables: entry.short_tables.join(", ") })}
+                      </Text>
+                    ) : null}
+                    {entry.missing_tables.length > 0 ? (
+                      <Text size="xs" c="dimmed">
+                        {t("backups.missingTables", { tables: entry.missing_tables.join(", ") })}
+                      </Text>
+                    ) : null}
                   </Table.Td>
                 </Table.Tr>
               ))}
