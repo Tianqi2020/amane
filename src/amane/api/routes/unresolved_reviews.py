@@ -24,6 +24,7 @@ from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
 from ...handlers.models import ActorScrapePayload, CacheKind
+from ...handlers.organize_preflight import OrganizeGate, organize_preflight
 from ...handlers.unresolved import enabled_kinds
 from ...media.file_type import detect_media_type, is_image_mime
 from ...media.pipeline import crop_poster_from_cover
@@ -43,8 +44,10 @@ from ..models.unresolved_reviews import (
     ImageReviewResolveRequest,
     ImageReviewResolveResponse,
     UnresolvedFilm,
+    UnresolvedGateHit,
     UnresolvedItemResponse,
     UnresolvedListResponse,
+    UnresolvedNonBlocking,
     UnresolvedReleaseFilter,
     UnresolvedReleaseRequest,
     UnresolvedReleaseResponse,
@@ -76,9 +79,15 @@ async def list_unresolved(
 ) -> UnresolvedListResponse:
     """有未决项的影片 (按番号排序, 分页) 与顶部汇总; 只算 ``nfo.gate_disabled_kinds`` 以外会挡落盘的类别."""
     kinds = enabled_kinds(config.hot)
+    hits = await organize_preflight(repo, config.hot)
     summary, page, total = await repo.unresolved_overview(
-        kinds, offset=offset, limit=limit, release=ReleaseFilter(release.value) if release else None
+        kinds,
+        offset=offset,
+        limit=limit,
+        release=ReleaseFilter(release.value) if release else None,
+        also_held={h.metadata_id for h in hits},
     )
+    loose = await repo.nonblocking_facet_reviews(kinds)
     states = await repo.organize_gate_states([row[0] for row in page], kinds)
     films = []
     for metadata_id, number, title in page:
@@ -118,6 +127,23 @@ async def list_unresolved(
             blocked_films=summary.blocked_films,
             released_films=summary.released_films,
             ready_films=summary.ready_films,
+            pending_films=summary.pending_films,
+            held_back_films=summary.held_back_films,
+            gate_films={
+                gate: len(ids) for gate in OrganizeGate if (ids := {h.metadata_id for h in hits if h.gate is gate})
+            },
+            gate_hits=[
+                UnresolvedGateHit.model_validate(h, from_attributes=True)
+                for h in sorted(
+                    hits, key=lambda h: (list(OrganizeGate).index(h.gate), h.number.lower(), h.media_file_id)
+                )
+            ],
+            nonblocking=UnresolvedNonBlocking(
+                reviews=loose.reviews,
+                by_kind=loose.by_kind,
+                films=len(loose.film_numbers),
+                film_numbers=loose.film_numbers[:200],
+            ),
             by_kind=summary.by_kind,
             gate_kinds=sorted(kinds, key=lambda k: list(UnresolvedKind).index(k)),
         ),

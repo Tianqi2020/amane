@@ -3,7 +3,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from ...db.models import ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
+from ...db.models import FacetKind, ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
+from ...handlers.organize_preflight import OrganizeGate
 
 
 class UnresolvedItemResponse(BaseModel):
@@ -42,13 +43,44 @@ class UnresolvedFilm(BaseModel):
     released_at: datetime | None = None
 
 
+class UnresolvedGateHit(BaseModel):
+    """待审项以外的门拦下的一个文件."""
+
+    gate: OrganizeGate
+    metadata_id: int
+    media_file_id: int
+    number: str
+    path: str
+    folder: str | None = None
+    series: str | None = None
+    detail: str = ""
+
+
+class UnresolvedNonBlocking(BaseModel):
+    """不挡整理的「写法或同一人」待审, 以及落盘后再合并会标成过期要重写 NFO 的影片."""
+
+    reviews: int
+    by_kind: dict[FacetKind, int]
+    films: int
+    film_numbers: list[str]
+    """按番号排序, 最多前 200 个."""
+
+
 class UnresolvedSummaryResponse(BaseModel):
     blocked_films: int
     """有未决项、整理时会被搁置的影片数 (已人工放行的不算)."""
     released_films: int = 0
     """有未决项、但已人工放行的影片数."""
     ready_films: int
-    """有媒体文件、没有未决项的影片数 (可以落盘)."""
+    """有还没整理过的文件、整理时哪一道门都不会拦的影片数 (可以落盘)."""
+    pending_films: int = 0
+    """有还没整理过的文件的影片数, 等于 ``ready_films + held_back_films``."""
+    held_back_films: int = 0
+    """其中整理时会被拦的 (待审项或别的门, 一部只算一次)."""
+    gate_films: dict[OrganizeGate, int] = Field(default_factory=dict)
+    """待审项以外的各道门影响的影片数; 一部片可能同时属于几类."""
+    gate_hits: list[UnresolvedGateHit] = Field(default_factory=list)
+    nonblocking: UnresolvedNonBlocking | None = None
     by_kind: dict[UnresolvedKind, int]
     """各类未决项影响的影片数."""
     gate_kinds: list[UnresolvedKind]
