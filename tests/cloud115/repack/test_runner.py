@@ -209,7 +209,10 @@ async def test_waits_while_transcoding_is_behind(repo: Repository) -> None:
 
     runner = _runner(repo, repacker, parallel=1, blocked=blocked)
     task = asyncio.create_task(runner.run())
-    await asyncio.sleep(0.2)
+    for _ in range(2000):
+        if runner.blocked:
+            break
+        await asyncio.sleep(0.005)
     assert len(repacker.calls) == 2 and runner.blocked and not task.done()
 
     repacker.calls.clear()
