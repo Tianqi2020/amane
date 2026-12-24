@@ -631,7 +631,9 @@ class TestUpstreamPlaceholderMemory:
         assert await resource_store.acquire(url, _wc(client)) is None
         assert resource_store.is_upstream_placeholder(url)
         real = module.time.time
-        monkeypatch.setattr(module.time, "time", lambda: real() + module.PLACEHOLDER_RETRY_HOURS * 3600 + 1)
+        monkeypatch.setattr(
+            module.time, "time", lambda: real() + module.RETRY_DAYS * 86400 + 1
+        )  # (fork) 拒收结论沿用 30 天
         assert await resource_store.acquire(url, _wc(_Client(_png("blue")))) is not None
         assert not resource_store.is_upstream_placeholder(url)
 

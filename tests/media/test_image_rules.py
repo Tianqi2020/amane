@@ -1,12 +1,14 @@
 """(fork) 图片取用规则: 坏文件不登记、剧照取整套、预告片编号核对、头像筛选、存量体检与补齐. 假网络, 编造的番号与名字."""
 
 import os
+import time
 from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from PIL import Image
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from amane.aggregate.actor_avatar import ImageHolder, NamedPage, gfriends_usable, order_avatars
 from amane.aggregate.media_urls import drop_unusable_media, trailer_matches
@@ -14,12 +16,13 @@ from amane.aggregate.models import AggregatedMetadata
 from amane.config.manager import HotSettings
 from amane.db.models import TaskType
 from amane.db.repository import Repository
-from amane.media import ResourceStore
+from amane.media import ResourceStore, rejections
 from amane.media.content_check import content_defect, quick_defect
 from amane.media.cover_watermark import is_watermarked_url
 from amane.media.image_upkeep import image_redo_reasons, run_image_upkeep
 from amane.media.placeholders import is_placeholder_url
-from amane.media.stills_round import ExtrafanartReport
+from amane.media.rejections import retry_scope
+from amane.media.stills_round import ExtrafanartReport, with_whole_sets
 from amane.net.http import WebClient
 
 
@@ -94,6 +97,74 @@ class TestBrokenDownloads:
         assert quick_defect(cut) == "truncated"
 
 
+class TestRejectionMemory:
+    @pytest.mark.asyncio
+    async def test_rejected_image_is_not_downloaded_again(self, resource_store: ResourceStore) -> None:
+        url = "https://img.example.com/a.jpg"
+        fake = FakeWeb({url: HTML})
+
+        for _ in range(2):
+            assert await resource_store.acquire(url, web(fake), kind="fanart") is None
+
+        assert fake.requested == [url]
+
+    @pytest.mark.asyncio
+    async def test_memory_survives_restart_and_user_retry_downloads(
+        self, resource_store: ResourceStore, resource_engine: AsyncEngine, tmp_path: Path
+    ) -> None:
+        url = "https://img.example.com/a.jpg"
+        fake = FakeWeb({url: HTML})
+        await resource_store.acquire(url, web(fake), kind="fanart")
+        resource_store.flush_placeholder_memory()
+        again = ResourceStore(engine=resource_engine, base_dir=tmp_path / "resources")
+
+        await again.acquire(url, web(fake), kind="fanart")
+        assert len(fake.requested) == 1
+        with retry_scope():
+            await again.acquire(url, web(fake), kind="fanart")
+        assert len(fake.requested) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["version", "month"])
+    async def test_retried_after_rule_change_or_a_month(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        url = "https://img.example.com/a.jpg"
+        fake = FakeWeb({url: HTML})
+        await resource_store.acquire(url, web(fake), kind="fanart")
+        if change == "version":
+            monkeypatch.setattr(rejections, "RULE_VERSION", rejections.RULE_VERSION + 1)
+        else:
+            later = time.time() + (rejections.RETRY_DAYS + 1) * 86400
+            monkeypatch.setattr(rejections.time, "time", lambda: later)
+
+        await resource_store.acquire(url, web(fake), kind="fanart")
+
+        assert len(fake.requested) == 2
+
+    @pytest.mark.asyncio
+    async def test_download_failure_is_not_remembered(self, resource_store: ResourceStore) -> None:
+        url = "https://img.example.com/gone.jpg"
+        fake = FakeWeb({})
+
+        for _ in range(2):
+            await resource_store.acquire(url, web(fake), kind="fanart")
+
+        assert len(fake.requested) == 2
+
+    @pytest.mark.asyncio
+    async def test_downloaded_avatar_with_old_stamp_mark_is_reused(self, resource_store: ResourceStore) -> None:
+        url = "https://c0.jdbstatic.com/avatars/ab/Abc12.jpg"
+        fake = FakeWeb({url: image_bytes(200, 200)})
+        await resource_store.acquire(url, web(fake), kind="actor")
+        await resource_store.patch_meta(
+            url, set_={"placeholder": {"stamp": None, "detected_at": "2000-01-01T00:00:00+00:00"}}
+        )
+
+        assert await resource_store.acquire(url, web(fake), kind="actor")
+        assert fake.requested == [url]
+
+
 class TestStillSets:
     @pytest.mark.asyncio
     async def test_incomplete_site_moves_on_and_complete_one_wins(self, resource_store: ResourceStore) -> None:
@@ -112,12 +183,12 @@ class TestStillSets:
 
     @pytest.mark.asyncio
     async def test_complete_first_site_stops(self, resource_store: ResourceStore) -> None:
-        first, second = urls("one", 2), urls("two", 5)
+        first, second = urls("one", 3), urls("two", 5)
         fake = FakeWeb(dict.fromkeys([*first, *second], image_bytes(800, 450)))
 
         paths = await resource_store.acquire_extrafanart({"one": first, "two": second}, ["one", "two"], web(fake))
 
-        assert len(paths) == 2
+        assert len(paths) == 3
         assert not set(fake.requested) & set(second)
 
     @pytest.mark.asyncio
@@ -128,6 +199,17 @@ class TestStillSets:
         await resource_store.acquire_extrafanart({"one": first, "two": second}, ["one", "two"], web(fake))
 
         assert not set(fake.requested) & set(second)
+
+    @pytest.mark.asyncio
+    async def test_one_or_two_stills_do_not_beat_a_whole_set(self, resource_store: ResourceStore) -> None:
+        tiny, whole = urls("one", 1), urls("two", 10)
+        fake = FakeWeb(dict.fromkeys([*tiny, *whole], image_bytes(800, 450)))
+
+        paths = await resource_store.acquire_extrafanart({"one": tiny, "two": whole}, ["one", "two"], web(fake))
+
+        assert len(paths) == 10
+        assert with_whole_sets({"one": tiny, "two": whole}, ["one"]) == ["one", "two"]
+        assert with_whole_sets({"one": urls("one", 8), "two": whole}, ["one"]) == ["one"]
 
     @pytest.mark.asyncio
     async def test_javdb_goes_last(self, resource_store: ResourceStore) -> None:
@@ -197,10 +279,12 @@ class TestAvatarRules:
 
     def test_given_name_needs_a_page_with_matching_work(self) -> None:
         page = NamedPage(["はな"], ["ZZAB-012"])
-        args = {"actor_names": ["はな"], "library_numbers": ["ZZAB-012"]}
 
-        assert not gfriends_usable("はな", pages=[NamedPage(["はな"], ["QQXY-999"])], **args)
-        assert gfriends_usable("はな", pages=[page], **args)
+        def usable(pages: list[NamedPage]) -> bool:
+            return gfriends_usable("はな", actor_names=["はな"], library_numbers=["ZZAB-012"], pages=pages)
+
+        assert not usable([NamedPage(["はな"], ["QQXY-999"])])
+        assert usable([page])
 
     def test_given_name_loses_shared_image_to_full_name(self) -> None:
         page = NamedPage(["はな"], ["ZZAB-012"])

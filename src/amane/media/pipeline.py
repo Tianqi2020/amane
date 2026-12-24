@@ -50,6 +50,7 @@ from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封
     hires_upgrade,
     lift_to_min_height,
 )
+from .rejections import retry_scope  # (fork)
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, internal_url_hash, is_user_import, unscaled_size
 from .stills_round import ExtrafanartReport, drop_stamped  # (fork) 下架片剧照兜底 + javdb 水印
 
@@ -449,28 +450,30 @@ async def materialize_images(
 
     # 注意: 封面 / 海报挑选 (``_acquire_front`` 借用剧照首张当海报候选) 与剧照任务可能同时取同一网址; ``ResourceStore`` 按网址串行写入,
     # 后到的命中缓存, 不会重复下载或写坏.
-    trailer_task = asyncio.create_task(acquire_trailer()) if DownloadableResource.trailer in kinds else None
-    fanart_task = asyncio.create_task(acquire_extrafanart()) if want_fanart else None
+    with retry_scope(revalidate_remote):  # (fork) 不用缓存重新取图时不沿用拒收记录 (任务创建时带上当前上下文)
+        trailer_task = asyncio.create_task(acquire_trailer()) if DownloadableResource.trailer in kinds else None
+        fanart_task = asyncio.create_task(acquire_extrafanart()) if want_fanart else None
     try:
-        return await _materialize_images(
-            poster_urls,
-            thumb_urls,
-            trailer_urls,
-            store,
-            client,
-            config,
-            data_dir,
-            content_type=content_type,
-            extrafanart_urls=extrafanart_urls,
-            fallback_poster_urls=fallback_poster_urls,
-            ratio_gate=ratio_gate,
-            pin_thumb=pin_thumb,
-            pin_poster=pin_poster,
-            revalidate_remote=revalidate_remote,
-            trailer_task=trailer_task,
-            fanart_task=fanart_task,
-            extrafanart_report=extrafanart_report,
-        )
+        with retry_scope(revalidate_remote):  # (fork)
+            return await _materialize_images(
+                poster_urls,
+                thumb_urls,
+                trailer_urls,
+                store,
+                client,
+                config,
+                data_dir,
+                content_type=content_type,
+                extrafanart_urls=extrafanart_urls,
+                fallback_poster_urls=fallback_poster_urls,
+                ratio_gate=ratio_gate,
+                pin_thumb=pin_thumb,
+                pin_poster=pin_poster,
+                revalidate_remote=revalidate_remote,
+                trailer_task=trailer_task,
+                fanart_task=fanart_task,
+                extrafanart_report=extrafanart_report,
+            )
     except BaseException:
         background = [task for task in (trailer_task, fanart_task) if task is not None]
         for task in background:

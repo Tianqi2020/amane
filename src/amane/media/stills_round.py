@@ -120,6 +120,23 @@ def drop_stamped(groups: dict[str, list[str]] | None, stamped: Collection[str]) 
 
 ROUND_CONCURRENCY = 4
 
+FRAGMENT_MAX = 2
+"""一组只列这么多张以内、而别的组是整套时, 它只是片段, 不当作完整一套."""
+WHOLE_SET_MIN = 5
+"""列到这么多张算整套."""
+
+
+def is_fragment(urls: Sequence[str], urls_by_site: dict[str, list[str]]) -> bool:
+    """这一组只有一两张, 而别的组列着整套."""
+    return len(urls) <= FRAGMENT_MAX and max(map(len, urls_by_site.values()), default=0) >= WHOLE_SET_MIN
+
+
+def with_whole_sets(urls_by_site: dict[str, list[str]], priority: list[str]) -> list[str]:
+    """``priority`` 里的组全是片段时, 把整套的组接在后面 (整理时兜底来源的组原本留到最后, 这里让它们参与挑选)."""
+    if not all(is_fragment(urls_by_site.get(key, []), urls_by_site) for key in priority):
+        return priority
+    return [*priority, *(k for k, urls in urls_by_site.items() if k not in priority and len(urls) >= WHOLE_SET_MIN)]
+
 
 async def acquire_probe_first(
     store: ResourceStore,
@@ -201,7 +218,8 @@ async def acquire_still_set(
             if url not in total.noted:
                 total.noted.add(url)
                 total.gone.append(url)
-        if paths and not one.transient and one.obtained + len(one.gone) >= len(urls):
+        complete = not one.transient and one.obtained + len(one.gone) >= len(urls)
+        if paths and complete and not is_fragment(urls, urls_by_site):
             best, winner = paths, site
             break
     if report is not None:

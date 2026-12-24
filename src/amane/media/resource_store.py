@@ -52,6 +52,7 @@ from .placeholders import (
     size_calibrated,
 )
 from .placeholders import is_placeholder_url as _is_placeholder_url
+from .rejections import RETRY_DAYS, Rejection, RejectionLedger, retry_requested  # (fork) 拒收记录
 from .stills_round import (  # (fork) 下架片剧照兜底
     VERDICT_STAMPED,
     VERDICT_TRANSIENT,
@@ -76,6 +77,9 @@ _PLACEHOLDER_FLUSH_SECONDS = 5.0
 """(fork) 占位记录变动后最多延迟这么久合并写盘一次."""
 
 RESOURCE_URL_PREFIX = "/api/resources"
+
+_REMEMBERED_REJECTIONS = frozenset({rc.OUTCOME_PLACEHOLDER_REJECTED, rc.OUTCOME_NOT_IMAGE})
+"""(fork) 这几类「不采用」记下来 (``media/rejections``); 下载失败、404 之类不记."""
 
 DISCARDED_DIRNAME = "discarded"
 """(fork) 数据目录下放弃置片文件的文件夹: ``discarded/resources/<分片>/<文件>`` 与 ``discarded/resources-sr/...``, 相对结构同原处.
@@ -337,6 +341,7 @@ class ResourceStore:
         # 重启后的第一次打开详情页又去上游取一遍 (Q201 复发).
         self._upstream_placeholders: OrderedDict[str, float] = OrderedDict()
         self._placeholder_memory_path = base_dir.parent / _PLACEHOLDER_MEMORY_FILE
+        self._rejections = RejectionLedger(base_dir.parent)  # (fork) 下到了但不采用的网址
         self._placeholder_dirty = False  # (fork) 占位记录有未落盘的变动
         self._placeholder_flush_handle: asyncio.TimerHandle | None = None
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
@@ -592,6 +597,10 @@ class ResourceStore:
         record = await self.get_by_url(url)
         cached: Path | None = None
         placeholder_row = False
+        # (fork) 按旧规则打过水印标记、现在不算带水印来源的行 (演员头像): 摘掉标记照缓存用, 不再重下
+        if record is not None and _stamp_flagged(record) and not is_watermarked_url(record.url):
+            await self._patch_meta_locked(url, {}, (META_PLACEHOLDER,))
+            record = await self.get_by_url(url)
         if record is not None:
             if self._row_is_placeholder(record):
                 await self._mark_placeholder_locked(record)
@@ -643,6 +652,19 @@ class ResourceStore:
                     CHECK_SOURCE_GONE
                 )  # (fork) 与已有占位行的分支同义: 剧照兜底按「已下架」判, 不当瞬时失败
             return cached if reason == REASON_REMOTE_CHANGED else None
+        # (fork) 上次下到了但判定不采用 (占位图、水印图等): 沿用结论, 不再下载. 远端变了的 (内容可能换了) 照常下.
+        if (
+            cached is None
+            and reason != REASON_REMOTE_CHANGED
+            and recheck_hours != 0  # 0: 调用方要求现在就核对
+            and (known := self._known_rejection(url)) is not None
+        ):
+            logger.debug("resource rejected before, not downloading again", url=url, reason=known.reason)
+            if verdict_out is not None:
+                verdict_out.append(known.check)
+                if known.stamped:
+                    verdict_out.append(VERDICT_STAMPED)
+            return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
 
@@ -665,6 +687,16 @@ class ResourceStore:
                     verdict_out.append(VERDICT_TRANSIENT)
             if outcome == rc.OUTCOME_PLACEHOLDER_REJECTED:
                 self._note_upstream_placeholder(url)
+            # (fork) 只按大小怀疑的 (min_bytes / ratio) 随设置与下一份内容而变, 不记; 水印疑似记
+            remembered = outcome in _REMEMBERED_REJECTIONS or info.get("suspect") == META_STAMP
+            if remembered and not info.get("download"):
+                self._rejections.note(
+                    url,
+                    check,
+                    str(info.get("suspect") or info.get("defect") or outcome),
+                    stamped=info.get("suspect") == META_STAMP,
+                    sha256=sha256,
+                )
             await rc.note_resource_fetch(
                 url,
                 outcome,
@@ -886,6 +918,7 @@ class ResourceStore:
                 await session.commit()
             if self._upstream_placeholders.pop(url, None) is not None:  # 拿到了正常内容, 以前记下的占位作废
                 self._mark_placeholder_dirty()
+            self._rejections.forget(url)  # (fork)
             # 第一层观测 (旁路, 失败只记 error): 首次采用 ok; 已有记录的重下按内容有没有变分开记.
             await rc.note_resource_fetch(
                 url,
@@ -975,12 +1008,17 @@ class ResourceStore:
     @staticmethod
     def _placeholder_retry_due(record: Resource, recheck_hours: float | None) -> bool:
         ph = (record.meta or {}).get(META_PLACEHOLDER)
-        checked = ph.get("checked_at") if isinstance(ph, dict) else None
+        # (fork) 打过标记还没重试过的水印图, 从标记时刻算起 (盘上就是那份内容, 重下只会得到同样的结论)
+        checked = (
+            (ph.get("checked_at") or (ph.get("detected_at") if META_STAMP in ph else None))
+            if isinstance(ph, dict)
+            else None
+        )
         if not checked:
             return True
-        return ResourceStore._recheck_due(
-            {"checked_at": checked}, PLACEHOLDER_RETRY_HOURS if recheck_hours is None else recheck_hours
-        )
+        if recheck_hours is None:  # (fork) 用缓存时: 拒收结论沿用 30 天
+            recheck_hours = 0 if retry_requested() else RETRY_DAYS * 24
+        return ResourceStore._recheck_due({"checked_at": checked}, recheck_hours)
 
     def _load_placeholder_memory(self) -> None:
         """(fork) 读回上次运行记下的占位网址 (过期的丢掉). 文件缺失 / 损坏都当空表: 只是少一层节流, 不影响正确性."""
@@ -1017,6 +1055,7 @@ class ResourceStore:
 
     def flush_placeholder_memory(self) -> None:
         """(fork) 把未落盘的占位记录写盘 (进程关闭时也调一次, 不丢去抖期内的变动)."""
+        self._rejections.flush()
         if self._placeholder_flush_handle is not None:
             self._placeholder_flush_handle.cancel()
             self._placeholder_flush_handle = None
@@ -1035,6 +1074,15 @@ class ResourceStore:
             logger.warning("cannot save upstream placeholder memory", error=f"{type(e).__name__}: {e}")
             with suppress(OSError):
                 tmp.unlink(missing_ok=True)
+
+    def _known_rejection(self, url: str) -> Rejection | None:
+        """(fork) 这个网址仍然有效的拒收记录; 用户要求重新取图、或已把这份内容判成正常图时当作没有."""
+        if retry_requested():
+            return None
+        item = self._rejections.lookup(url)
+        if item is not None and item.sha256 is not None and item.sha256 in self._ledger.confirmed_normal():
+            return None
+        return item
 
     def _note_upstream_placeholder(self, url: str) -> None:
         self._upstream_placeholders[url] = time.time()

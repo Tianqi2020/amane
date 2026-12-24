@@ -97,6 +97,7 @@ from ..enums import ActorField, ActorGender, SiteName
 from ..lineage.rule_changes import processed_before_latest_rule  # (fork)
 from ..media.images import probe_oriented_size  # (fork)
 from ..media.placeholders import size_policy_from_config
+from ..media.rejections import retry_scope  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import FailureReason, SourceError
 from ..net.urls import normalize_detail_url
@@ -898,7 +899,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         actor,
                         merged.image_urls,
                         aliases=existing_aliases,
-                        pages={**resolution.kept, SiteName.GFRIENDS: by_site.get(SiteName.GFRIENDS)},
+                        pages={
+                            SiteName(k): v
+                            for k, v in {**resolution.kept, SiteName.GFRIENDS: by_site.get(SiteName.GFRIENDS)}.items()
+                        },
                     )
                 }
             )
@@ -923,7 +927,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         # 界面要用时经图片代理按需下载
                         rec.info("actor image skipped: slow image host (earlier image landed)", url=url)
                         continue
-                    got = await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
+                    with retry_scope(CacheKind.metadata not in payload.use_cache):  # (fork)
+                        got = await self._resource_store.acquire(
+                            url, self._web_client, kind="actor", size_policy=policy
+                        )
                     # (fork) 下到的是横图 / 太小的不算: 接着下后面的候选
                     landed = landed or (got is not None and not bad_avatar(probe_oriented_size(got)))
             if choose:  # (fork) 下完才量得出尺寸: 再排一次
