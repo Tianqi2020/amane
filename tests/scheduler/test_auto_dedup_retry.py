@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,6 +12,7 @@ from amane.db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus
 from amane.handlers.facet_dedup import MODEL_FAILED_REASON
 from amane.llm.availability import Pause, translation_gate
 from amane.scheduler.auto_dedup_retry import BACKOFF_BASE_SECONDS, MAX_ATTEMPTS, AutoDedupRetry
+from amane.scheduler.retry_counts import RetryCounts, RetryState
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -89,3 +91,15 @@ async def test_backoff_and_attempt_limit(repo: Repository) -> None:
         assert await retry.tick() == 0  # 退避中
         clock.now += BACKOFF_BASE_SECONDS * 2 ** (attempt - 1) + 1
     assert await retry.tick() == 0  # 次数用完, 留给人工
+
+
+@pytest.mark.asyncio
+async def test_attempt_limit_survives_restart(repo: Repository, tmp_path: Path) -> None:
+    """(fork) 次数存盘: 换一个进程 (同一个状态文件) 不从零开始."""
+    await _review(repo, FacetKind.STUDIO, MODEL_FAILED_REASON)
+    path = tmp_path / "retry_counts.json"
+    hot = HotSettings()
+    hot.nfo_import.llm_enabled, hot.nfo_import.api_key = True, "k"
+    RetryCounts(path).set("dedup:studio", RetryState(MAX_ATTEMPTS, 0.0))
+    assert await AutoDedupRetry(repo, lambda: hot, _Clock(), counts=RetryCounts(path)).tick() == 0
+    assert await _dedup_tasks(repo) == []

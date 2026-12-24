@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.feed_keywords import item_matches_ignore_keywords
 from ..db.models import TaskGroupKind, TaskType
 from ..handlers.models import build_feed_scrape_payload
@@ -84,7 +85,8 @@ class FeedService:
         logger.info("feed service started", check_interval=_CHECK_INTERVAL)
         while self._running:
             try:
-                await self._tick()
+                with failures.watch("feeds", "订阅轮询一直出错"):
+                    await self._tick()
             except Exception:
                 logger.exception("feed service tick error")
             # 可被 stop() 立刻唤醒, 不必等满 check_interval.

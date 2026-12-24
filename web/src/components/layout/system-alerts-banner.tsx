@@ -6,6 +6,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   getSystemAlertsQueryKey,
+  dismissManualOpsAlertMutation,
   openCornerWindowMutation,
   retryLoginCircuitMutation,
 } from "@/client/@tanstack/react-query.gen";
@@ -36,6 +37,11 @@ export function SystemAlertsBanner() {
         queryKey: getSystemAlertsQueryKey(),
       });
     },
+  });
+
+  const dismissOps = useAppMutation({
+    mutationOptions: dismissManualOpsAlertMutation(),
+    invalidates: [getSystemAlertsQueryKey()],
   });
 
   const openWindow = useAppMutation({
@@ -85,6 +91,7 @@ export function SystemAlertsBanner() {
               onRetry={(site) => retry.mutate({ path: { site } })}
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
+              onDismiss={() => dismissOps.mutate({})}
               onSettings={() =>
                 void navigate({
                   to: "/settings",
@@ -105,6 +112,7 @@ type CommonT = ReturnType<typeof useTranslation<"common">>["t"];
 function settingsSection(code: string): string {
   if (code.startsWith("forum_")) return "forum";
   if (code === "corner_window_required" || code === "surfshark_unavailable") return "network";
+  if (code === "database_backup_cleanup") return "data"; // (fork)
   return "scraping";
 }
 
@@ -116,6 +124,7 @@ function suspendedUntil(alert: SystemAlertResponse): string {
 
 function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
+  if (alert.code === "background_failure") return alert.params.title ?? ""; // (fork)
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.title", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.title", { site });
@@ -135,9 +144,13 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "surfshark_unavailable") {
     return t("systemAlerts.surfsharkUnavailable.title"); // (fork)
   }
+  if (alert.code === "database_backup_cleanup") {
+    return t("systemAlerts.backupCleanup.title"); // (fork)
+  }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
   }
+  if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
       library: alert.params.library ?? "",
@@ -166,6 +179,13 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
 
 function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
+  if (alert.code === "background_failure") {
+    // (fork)
+    return t("systemAlerts.backgroundFailure.body", {
+      reason: alert.params.reason ?? "",
+      hint: alert.params.hint ?? "",
+    });
+  }
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.body", {
@@ -188,6 +208,26 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "surfshark_unavailable") {
     // (fork)
     return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
+  }
+  if (alert.code === "manual_ops_recovered") {
+    // (fork)
+    return t("systemAlerts.manualOpsRecovered.body", {
+      finished: alert.params.finished ?? "0",
+      reverted: alert.params.reverted ?? "0",
+      kept: alert.params.kept ?? "0",
+      detail: alert.params.detail ?? "",
+    });
+  }
+  if (alert.code === "database_backup_cleanup") {
+    // (fork)
+    return alert.params.reason
+      ? t("systemAlerts.backupCleanup.stopped", {
+          detail: alert.params.detail || alert.params.reason,
+        })
+      : t("systemAlerts.backupCleanup.body", {
+          value: alert.params.count ?? "",
+          detail: alert.params.detail ?? "",
+        });
   }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.body", {
@@ -225,6 +265,7 @@ function AlertActions({
   onRetry,
   opening,
   onOpenWindow,
+  onDismiss,
   onSettings,
 }: {
   alert: SystemAlertResponse;
@@ -232,9 +273,18 @@ function AlertActions({
   onRetry: (site: string) => void;
   opening: boolean;
   onOpenWindow: (site: string) => void;
+  onDismiss: () => void;
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
+  if (alert.code === "manual_ops_recovered") {
+    // (fork) 拿不准保留的记录: 用户处理完点掉 (只删记录)
+    return (
+      <Button size="xs" variant="outline" color="white" onClick={onDismiss}>
+        {t("systemAlerts.manualOpsRecovered.dismiss")}
+      </Button>
+    );
+  }
   if (alert.code === "cloud115_repack_stopped" || alert.code === "cloud115_transfer_stopped") {
     const tab = alert.code === "cloud115_repack_stopped" ? "originals" : "transfers";
     return (

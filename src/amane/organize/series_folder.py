@@ -16,6 +16,8 @@ from .template import PATH_FIELD_ELLIPSIS
 _EXEMPT_PREFIXES = ("(自定义)", "（自定义）")
 _MIN_PLAIN_CHARS = 2
 _STRIPPED = re.compile(r'[\s\\/:*?"<>|]+')
+_MIN_BARE_CHARS = 4
+"""只差标点 / 符号时, 剩下的字至少这么多个才算一致."""
 
 
 def series_folder_of(video: Path, number: str, library_root: Path) -> str | None:
@@ -43,6 +45,12 @@ def folder_key(value: str) -> str:
     return _STRIPPED.sub("", folded).rstrip(".")
 
 
+def _bare_key(value: str) -> str:
+    """只剩字母、数字 (汉字、假名、长音都算): 去掉标点、符号、空白和打码字 (``MASK_CHARS`` 里有按 Unicode 算字母 / 数字的)."""
+    folded = unicodedata.normalize("NFKC", value).casefold()
+    return "".join(ch for ch in folded if ch not in MASK_CHARS and unicodedata.category(ch)[0] in "LNM")
+
+
 def _wildcard_matches(key: str, other: str, *, prefix: bool) -> bool:
     """(12-21 审计 O1, 用户 12-10「打码还原通配一致」) 文件夹名比对键 ``key`` 里的打码字是单字通配, 其余字符须与 ``other`` 逐字一致.
 
@@ -58,7 +66,7 @@ def _wildcard_matches(key: str, other: str, *, prefix: bool) -> bool:
 
 
 def folder_matches(folder: str, candidates: Sequence[str | None]) -> bool:
-    """文件夹名与任一非空候选一致 (``folder_key`` 或 ``match_key`` 相等). 文件夹名以 ``…`` 结尾时 (整理会截断超长字段) 按前缀比对."""
+    """文件夹名与任一非空候选一致 (``folder_key`` 或 ``match_key`` 相等, 或去掉标点符号后剩下不少于 4 个字且全同). 文件夹名以 ``…`` 结尾时 (整理会截断超长字段) 按前缀比对."""
     truncated = folder.endswith(PATH_FIELD_ELLIPSIS)
     key = folder_key(folder.removesuffix(PATH_FIELD_ELLIPSIS) if truncated else folder)
     if not key:
@@ -75,6 +83,9 @@ def folder_matches(folder: str, candidates: Sequence[str | None]) -> bool:
         if not truncated and match_key(candidate) == match_key(folder) != "":
             return True
         if _wildcard_matches(key, other, prefix=truncated):
+            return True
+        # (fork) 只差标点、符号、空白或打码字: 整理后本来就改用系列名建文件夹, 不丢信息. 要求剩下的字整个相同 (不是前缀), 截断名的前缀比对因此不受影响; 名字本身以「…」结尾的系列只差引号时也认得出.
+        if len(bare := _bare_key(folder)) >= _MIN_BARE_CHARS and bare == _bare_key(candidate):
             return True
     return False
 

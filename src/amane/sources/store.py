@@ -32,7 +32,8 @@
 6 = 补列 ``restored_at`` (快照与下载记录: 还原出来的行保留期内不再被清) 与 ``page_fetches.size`` (``_migrate_5_to_6``);
 7 = ``purge_log`` 补列 ``retention_days`` (保留期改按天记; 旧行的 ``retention_months`` 原样留着不改, 新行只写天数, ``_migrate_6_to_7``);
 8 = ``page_fetches`` 补列 ``origin_kind`` / ``origin_time`` / ``origin_version`` / ``origin_detail`` (原始来源不是 HTTP 时的种类、来源自带的时间与版本、
-白名单键的详情) 与 ``body_stored`` (正文真存进原文库记 1, 只算了哈希记 0; 旧行为空, 由页面核对任务分类, ``_migrate_7_to_8``).
+白名单键的详情) 与 ``body_stored`` (正文真存进原文库记 1, 只算了哈希记 0; 旧行为空, 由页面核对任务分类, ``_migrate_7_to_8``);
+9 = ``page_fetches`` 补列 ``restored_at`` (清理掉又还原的搜索页保留期内不再被清, ``_migrate_8_to_9``).
 
 ``page_fetches`` 的 ``origin_kind`` 不为空 (``file`` / ``db`` / ``reuse``) 时 ``url`` 原样写入 (本机路径、``r18dev://...``, 不打码), ``origin_detail`` 只收
 ``ORIGIN_DETAIL_KEYS`` 里的键.
@@ -43,9 +44,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from compression import zstd
-from contextlib import suppress
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any
 import aiosqlite
 import structlog
 
+from .. import failures
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.errors import FailureReason
@@ -68,12 +69,14 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
+_FETCH_LOST = "来源库写不进, 下载观测丢了"  # (fork)
+
 SOURCES_DB_NAME = "sources.db"
 PENDING_RESOURCE_FETCHES_MAX = 5000
 """下载记录补写队列的上限 (内存里最多排这么多行); 超过丢新来的并记 error."""
 RESOURCE_FETCH_BATCH = 200
 """补写队列每次拿写入锁最多写的行数 (一个事务), 写完放锁."""
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -116,7 +119,7 @@ _PAGE_COLUMNS = (
     "snapshot_id INTEGER, seen_id INTEGER, attempt_id INTEGER, method TEXT, url TEXT, final_url TEXT, "
     "http_status INTEGER, content_type TEXT, fetched_at TEXT NOT NULL, rendered INTEGER NOT NULL DEFAULT 0, "
     "truncated INTEGER NOT NULL DEFAULT 0, page_sha256 TEXT, size INTEGER, "
-    "origin_kind TEXT, origin_time TEXT, origin_version TEXT, origin_detail TEXT, body_stored INTEGER"
+    "origin_kind TEXT, origin_time TEXT, origin_version TEXT, origin_detail TEXT, body_stored INTEGER, restored_at TEXT"
 )
 _ATTEMPT_COLUMNS = (
     "subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, metadata_id INTEGER, actor_id INTEGER, "
@@ -271,6 +274,8 @@ class SourcesStore:
                 await self._migrate_6_to_7(conn)
             if 0 < version < 8:
                 await self._migrate_7_to_8(conn)
+            if 0 < version < 9:
+                await self._migrate_8_to_9(conn)
             if version < SCHEMA_VERSION:
                 await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 await conn.commit()
@@ -349,6 +354,15 @@ class SourcesStore:
         """
         await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = '' WHERE detail_url IS NULL")
         await conn.execute(f"DROP INDEX IF EXISTS ix_{SNAPSHOTS}_key")
+        await conn.commit()
+
+    @staticmethod
+    async def _migrate_8_to_9(conn: aiosqlite.Connection) -> None:
+        """(fork) v8 -> v9: ``page_fetches`` 补列 ``restored_at``. 旧行为空, 可重复执行."""
+        async with conn.execute(f"PRAGMA table_info({PAGE_FETCHES})") as cur:
+            have = {r[1] for r in await cur.fetchall()}
+        if "restored_at" not in have:
+            await conn.execute(f"ALTER TABLE {PAGE_FETCHES} ADD COLUMN restored_at TEXT")
         await conn.commit()
 
     @staticmethod
@@ -528,10 +542,12 @@ class SourcesStore:
                 return None
             async with self._lock:
                 return await self._append_resource_fetch(conn, row)
-        except DatabaseUnavailable:
+        except DatabaseUnavailable as exc:
+            failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
             return None
-        except Exception:
+        except Exception as exc:
             logger.error("sources resource fetch record failed", url=url, outcome=outcome, exc_info=True)
+            failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
             return None
 
     async def latest_resource_kind(self, url: str) -> str | None:
@@ -553,7 +569,8 @@ class SourcesStore:
             rows = await ao.current_rows(conn, RESOURCE_FETCHES, {"url": url, "method": "GET"}, limit=1)
         except DatabaseUnavailable:
             return None
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources resource fetch lookup failed", url=url, exc_info=True)
             return None
         if not rows:
@@ -565,8 +582,8 @@ class SourcesStore:
             row["detail"] = {}
         return row
 
-    async def current_snapshot_times(self, *, subject_kind: str, subject_key: str) -> dict[str, datetime]:
-        """某个对象当前快照 (没被取代的) 各站的取得时刻 (``snapshots.fetched_at``), 站点键 -> 同站多份取最晚; 库不可用 / 出错返回空."""
+    async def current_snapshot_times(self, *, subject_kind: str, subject_key: str) -> dict[str, datetime] | None:
+        """某个对象当前快照 (没被取代的) 各站的取得时刻 (``snapshots.fetched_at``), 站点键 -> 同站多份取最晚; 库不可用 / 出错返回 ``None`` (读不出不当成没有)."""
         try:
             conn = await self.connection()
             async with conn.execute(
@@ -577,10 +594,11 @@ class SourcesStore:
                 rows = await cur.fetchall()
             return {str(site): datetime.fromisoformat(str(at)) for site, at in rows if site and at}
         except DatabaseUnavailable:
-            return {}
-        except Exception:
+            return None
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources snapshot times lookup failed", subject_key=subject_key, exc_info=True)
-            return {}
+            return None
 
     async def actor_snapshot_ids(self, actor_id: int) -> list[tuple[str, dict[str, str]]]:
         """(fork, 审查第 3 轮) 这位演员归档过的全部站点快照 (含已被取代的) 给过的外部编号: ``(站点, provider_ids)``; 库不可用 / 出错返回空."""
@@ -599,7 +617,8 @@ class SourcesStore:
             return out
         except DatabaseUnavailable:
             return []
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources actor ids lookup failed", actor_id=actor_id, exc_info=True)
             return []
 
@@ -619,7 +638,8 @@ class SourcesStore:
             return {(int(i), str(site)): (str(kind), datetime.fromisoformat(str(at))) for i, site, kind, at in rows}
         except DatabaseUnavailable:
             return {}
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources actor attempts lookup failed", exc_info=True)
             return {}
 
@@ -641,7 +661,8 @@ class SourcesStore:
             return min(found) if found else None
         except DatabaseUnavailable:
             return None
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources live-since lookup failed", exc_info=True)
             return None
 
@@ -831,8 +852,10 @@ class SourcesStore:
             lost = len(self._pending)
             self._pending.clear()
             logger.error("sources db unavailable: queued resource fetch records dropped", dropped=lost, error=str(exc))
-        except Exception:
+            failures.lost("resource_fetch", _FETCH_LOST, exc, count=max(lost, 1))  # (fork)
+        except Exception as exc:
             logger.error("sources resource fetch queue drain failed", pending=len(self._pending), exc_info=True)
+            failures.note("resource_queue", "下载观测的后台补写一直出错", exc)  # (fork)
         finally:
             if self._dropped:
                 logger.error("sources resource fetch queue overflowed: records dropped", dropped=self._dropped)
@@ -850,13 +873,14 @@ class SourcesStore:
         for row in batch:
             try:
                 await self._append_resource_fetch(conn, row)
-            except Exception:
+            except Exception as exc:
                 logger.error(
                     "sources resource fetch record failed",
                     url=row["values"]["url"],
                     outcome=row["values"]["outcome"],
                     exc_info=True,
                 )
+                failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
 
     async def flush(self) -> None:
         """等排队的下载记录补写完 (关闭前、测试里用)."""
@@ -880,6 +904,7 @@ class SourcesStore:
             except DatabaseUnavailable as exc:
                 # 原文库打不开 (坏库 / 冷却中): 降级. 页面只记元信息, 正文哈希记空 (库里没有这份正文), 快照照写, 并记一条 error
                 logger.error("raw pages store unavailable: snapshots written without page bodies", error=str(exc))
+                failures.lost("raw_pages", "原文库打不开, 页面正文没存", exc, count=len(usable))  # (fork)
                 return [None] * len(pages), [None] * len(pages)
             shas = [next(stored) if (not p.truncated and p.body) else None for p in pages]
             return shas, list(shas)
@@ -901,13 +926,14 @@ class SourcesStore:
         source: str = "scrape",
         decided_by: str = "system",
         note: str | None = None,
+        on_error: Callable[[Exception], None] | None = None,  # (fork) 写失败时告诉调用方 (回填按失败计)
     ) -> dict[str, str]:
         """一个对象 (一部片 / 一位演员) 的全部观测, 一个事务写完. 返回 ``{site_key: payload_sha256}`` (只含有快照的站).
 
         - 同键且哈希与当前行相同: 只写 ``snapshot_seen``; 内容不同: 追加新快照并取代旧行.
         - 空结果 (除番号外没有任何字段) 与 ``attempts`` (没找到 / 对不上 / 出错): 只写 ``fetch_attempts``, 不顶替.
         - 原文先放进原文库, 再写 ``page_fetches``.
-        写失败只记 error, 返回空字典, 不抛 (第一层是旁路, 不挡刮削).
+        写失败记 error、计入告警并调 ``on_error``, 返回空字典, 不抛 (第一层是旁路, 不挡刮削).
         """
         if not observations and not attempts:
             return {}
@@ -924,16 +950,18 @@ class SourcesStore:
                 decided_by=decided_by,
                 note=note,
             )
-        except DatabaseUnavailable:
-            return {}
-        except Exception:
-            logger.error(
-                "sources record failed",
-                subject_kind=subject_kind,
-                subject_key=subject_key,
-                sites=[o.key for o in observations],
-                exc_info=True,
-            )
+        except Exception as exc:
+            if not isinstance(exc, DatabaseUnavailable):  # 打不开的库另有日志
+                logger.error(
+                    "sources record failed",
+                    subject_kind=subject_kind,
+                    subject_key=subject_key,
+                    sites=[o.key for o in observations],
+                    exc_info=True,
+                )
+            failures.lost("sources_record", "来源库写不进, 站点快照没存下", exc)  # (fork)
+            if on_error is not None:
+                on_error(exc)
             return {}
 
     async def _record(
@@ -1215,8 +1243,11 @@ class SourcesStore:
         if self._closed:
             return
         try:
-            with suppress(Exception):
+            try:
                 await self.flush()
+            except Exception as exc:  # (fork) 关闭照常, 但丢了要说
+                logger.error("sources resource fetch flush on close failed", exc_info=True)
+                failures.lost("resource_fetch", _FETCH_LOST, exc, count=max(len(self._pending), 1))
         finally:  # 被取消时也要关掉连接
             self._closed = True
             if self._conn is not None:

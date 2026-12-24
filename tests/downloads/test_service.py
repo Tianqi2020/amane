@@ -321,3 +321,23 @@ async def test_brief_states_pending_has_links_not_found(repo: Repository) -> Non
         "1080p",
     )
     assert (briefs["ABC-003"].state, briefs["ABC-003"].phase) == ("not_found", "finished")
+
+
+async def test_brief_counts_a_link_repeated_across_posts_once(repo: Repository) -> None:
+    await service(repo).add(["ABC-001"])
+    for rid in ("r1", "r2"):
+        await repo.forum_resource_save(ResourceRow(rid, "ABC-001", "b", "板块", "ABC-001", downloaded_at=NOW))
+    same = "ed2k://|file|a.mp4|5|" + "A" * 32 + "|/"
+    await repo.forum_links_add(
+        [
+            LinkRow("ABC-001", "r1", "ed2k_115_video", same),
+            LinkRow("ABC-001", "r2", "ed2k_115_video", same.replace("|/", "|h=ZZZ|/")),
+            LinkRow("ABC-001", "r1", "magnet", "magnet:?xt=urn:btih:" + "c" * 40),
+            LinkRow("ABC-001", "r2", "magnet", "magnet:?xt=urn:btih:" + "C" * 40),
+            LinkRow("ABC-001", "r2", "fichier", "https://1fichier.com/?abc"),
+        ]
+    )
+
+    briefs, _ = await build_briefs(repo, ["ABC-001"], ForumConfig(enabled=True), now=NOW)
+
+    assert briefs["ABC-001"].link_count == 3

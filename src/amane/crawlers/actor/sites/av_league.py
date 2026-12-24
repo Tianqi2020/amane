@@ -10,6 +10,7 @@
 - 不存在的编号返回 **410** (不是 404), 按「站内没有」处理 (``None``, 不算来源失败).
 
 页面没有作品番号列表 (作品区是无番号的卡片, 只有标题与发售日), 所以不给 ``film_numbers``, 给 ``film_titles`` 与 ``film_dates`` (标题加发售日对库里影片, 页面只列一部分作品, 不当作全部), 身份核对靠它们与影片侧证据; 找法:
+(fork) 大批演员排队时先取站内一览的全部名字存在本机 (``av_league_names.py``), 之后按名字对编号, 名单里没有的才搜索.
 搜索结果里名字与查找名 (NFKC 折叠、忽略大小写) 相同的卡片恰好一张才取演员页, 同名多人不猜、不回退首条; 取到的页面名字 / 别名必须仍含查找名.
 
 头像不做 (只声明 ``ACTOR_PROFILE``). 出道日 (``デビュー``) ``ActorMetadata`` 没有对应字段, 不取; 推特 / Instagram 用户名不取 (不是本站自己的编号).
@@ -18,11 +19,16 @@
 from __future__ import annotations
 
 import re
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from parsel import Selector
 
+from amane.concurrency.priority import task_priority
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome
 from amane.net.errors import FailureReason, RequestError, SourceError
@@ -33,17 +39,31 @@ from amane.utils.dates import normalize_calendar_date
 
 from ...archive import COOLDOWN_DEFAULT, COOLDOWN_MAX
 from ...base import CrawlerProfile
-from ...host_gate import cool_host, gate_for, one_visit, paced
+from ...host_gate import cool_host, gate_for, one_visit, paced, visits_waiting
 from ...parsing import is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
+from .av_league_names import ListedPage, NameList
+
+if TYPE_CHECKING:
+    from ....config import SiteConfig
+    from ...http import HttpClient
 
 HOST = "www.av-league.com"
 MIN_INTERVAL = 3.0
 """同一主机相邻请求的最小间隔 (秒); 一位演员 2 次请求 (搜索 + 演员页)."""
 
+LIST_WORTH_WAITING = 20
+"""(fork) 至少有这么多位演员在排队时才取整份名单 (八十几次请求), 少于它时逐个名字搜索更快."""
+SEARCHES_WITH_LIST = 3
+"""(fork) 有名单时每位演员最多搜索几个名字. 查找名平均 7 个, 多的有几十个, 全部搜索会用完一个 IP 的次数."""
+_searched_names: ContextVar[list[str] | None] = ContextVar("av_league_searched_names", default=None)
+"""(fork) 正在查询的这位演员搜索过的名字. 不在 ``visit`` 里时为 ``None``."""
+
 _GONE = 410
 _ID = re.compile(r"/actress/(\d+)\.html")
+_LIST_PAGE = re.compile(r"/actress-list/all-\d+/all_all_default_(\d+)\.html")
+_READING = re.compile(r"\s*[（(].*$")
 _NON_LATIN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 _BIRTHDAY = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 _BUST = re.compile(r"B\s*:\s*(\d{2,3})(?:\s*[（(]\s*([A-Za-z]{1,2})\s*[）)])?")
@@ -84,6 +104,18 @@ def search_cards(text: str) -> list[tuple[str, str]]:
         if found and name:
             cards.append((name, found.group(1)))
     return cards
+
+
+def listed_page(text: str) -> ListedPage:
+    """(fork) 一览的一页: 演员的名字与编号, 翻页链接里最大的页码. 没有搜索结果那种卡片时取全部演员链接的文字. 名字后面括号里的读音去掉."""
+    cards = search_cards(text)
+    if not cards:
+        for link in Selector(text=text).xpath('//*[@id="contents"]//a[contains(@href,"/actress/")]'):
+            found = _ID.search(link.attrib["href"])
+            if found and (name := _squash(" ".join(link.xpath(".//text()").getall()))):
+                cards.append((name, found.group(1)))
+    cards = [(_READING.sub("", name) or name, actress_id) for name, actress_id in cards]
+    return ListedPage(cards=cards, last=max((int(n) for n in _LIST_PAGE.findall(text)), default=0))
 
 
 def _page_name(html: Selector) -> str:
@@ -167,6 +199,11 @@ def parse_actress_page(text: str, url: str, actress_id: str) -> ActorMetadata | 
 
 
 class AvLeagueActorCrawler(ActorCrawler):
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None, *, data_dir: Path | None = None) -> None:
+        super().__init__(client, config)
+        path = data_dir / "av_league" / "names.json" if data_dir is not None else None
+        self._names = NameList(path)  # (fork)
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -182,8 +219,14 @@ class AvLeagueActorCrawler(ActorCrawler):
             f"{self.base_url}/search/search.php?k={quote('葵つかさ')}", cookies=self.cookies, headers=self.headers
         )
 
-    def visit(self) -> AbstractAsyncContextManager[None]:
-        return one_visit(self.client, HOST)
+    @asynccontextmanager
+    async def visit(self) -> AsyncGenerator[None]:
+        async with one_visit(self.client, HOST):
+            token = _searched_names.set([])
+            try:
+                yield
+            finally:
+                _searched_names.reset(token)
 
     async def _get(self, url: str) -> str | None:
         """取页; 404 / 410 是「站内没有」(``None``), 其它失败冒泡. (fork) Surfshark 节点取到的不是正常页面 (质询页或认不出的页面) 时回到原线路重取一次."""
@@ -217,10 +260,7 @@ class AvLeagueActorCrawler(ActorCrawler):
         target = normalize_name(name)
         if not target or not _NON_LATIN.search(target):
             return None  # 站点按日文名检索, 罗马字查不到: 不发请求
-        text = await self._get(f"{self.base_url}/search/search.php?k={quote(target)}")
-        if text is None:
-            return None
-        ids = {i for n, i in search_cards(text) if is_same_name(n, target)}
+        ids = await self._ids(target)
         if len(ids) != 1:
             return None  # 没有、或同名多人: 查不准不回退首条
         actress_id = next(iter(ids))
@@ -231,6 +271,23 @@ class AvLeagueActorCrawler(ActorCrawler):
             return None
         names = [n for n in (meta.name, *meta.aliases) if n]
         return meta if any(is_same_name(n, target) for n in names) else None
+
+    async def _ids(self, target: str) -> set[str]:
+        """叫 ``target`` 的演员编号. (fork) 有名单时在名单里找; 名单里没有的才搜索 (名单不含站内全部演员), 每位演员最多搜索
+        ``SEARCHES_WITH_LIST`` 个名字, 其余名字不再请求."""
+        waiting = visits_waiting(self.client, HOST)
+        if await self._names.ready(self._listed_page, build=task_priority.get() < 0 and waiting >= LIST_WORTH_WAITING):
+            searched = _searched_names.get()
+            if (ids := self._names.ids(target)) or (searched is not None and len(searched) >= SEARCHES_WITH_LIST):
+                return ids
+            if searched is not None:
+                searched.append(target)
+        text = await self._get(f"{self.base_url}/search/search.php?k={quote(target)}")
+        return {i for n, i in search_cards(text) if is_same_name(n, target)} if text is not None else set()
+
+    async def _listed_page(self, year: int, page: int) -> ListedPage:
+        text = await self._get(f"{self.base_url}/actress-list/all-{year}/all_all_default_{page}.html")
+        return listed_page(text) if text is not None else ListedPage()
 
     async def _search(self, name: str) -> str | None:
         raise NotImplementedError("AvLeagueActorCrawler overrides _fetch()")

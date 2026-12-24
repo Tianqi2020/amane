@@ -342,7 +342,7 @@ async def test_backups_of_the_sync_rotate_apart_from_other_backups(repo: Reposit
         (other / f"amane.db.pre-migrate-orphans-2026010{index}T000000Z.bak").write_bytes(b"x")
     await repo.upsert_metadata("MAX-1", studio="マックスエー")
     await _run(_handler(repo, FakeR18(MAKERS, LABELS), tmp_path))
-    # 同步的备份在子目录里, 不挤掉孤儿清理那类备份 (共用轮换时 5 份上限会删掉最旧的一份).
+    # 同步的备份在子目录里; (fork) 做备份本身不删别处的备份, 清理归 backup_retention.
     assert len(list(other.glob("amane.db.pre-migrate-orphans-*.bak"))) == 5
     assert len(list((other / "facet-names").glob("*.bak"))) == 1
 

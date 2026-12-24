@@ -149,7 +149,11 @@ async def list_site_gaps(
         for row in page:
             if site not in {str(s) for s in routes.get(str(row["content_type"]), ())}:
                 failure = rescue_rows.get(row["id"])
-                if failure is not None and not await _still_wanted(repo, row["id"], failure.wanted):
+                if (
+                    failure is not None
+                    and not failure.costar_only
+                    and not await _still_wanted(repo, row["id"], failure.wanted)
+                ):
                     failure = None  # 当时想补的字段现在都有了: 不再算缺口
                 gap_state = "permanent" if failure is not None and is_permanent_row(failure.status) else "failed"
                 if failure is not None and gap_state in states:

@@ -207,6 +207,8 @@ class MetadataDetailResponse(BaseModel):
     metadata: MetadataResponse
     internal_restore_pending: bool = False
     """(fork) 撤销弃置时缓存包没还原成, 可经 ``POST /metadata/{id}/discard/restore-internal`` 补做."""
+    edition_gap_minutes: int | None = None
+    """(fork) 文件与各版本片长都对不上时, 比最接近的长 (正) / 短 (负) 多少分钟."""
     trailer_local_url: str | None = None
     """预告片已下载在本地资源库时的站内地址; 播放优先用它, 断网或换了出口也能看. 本地没有 (未下载 / 已清理) 为空."""
     poster_crop_source: str | None = None

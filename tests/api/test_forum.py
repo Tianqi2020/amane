@@ -764,3 +764,61 @@ async def test_a_corrupt_qr_png_never_breaks_the_link_list(
     links = resp.json()["items"][0]["links"]
     assert {link["source"] for link in links} == {"baidu_qr", "magnet"}  # 同一帖子的磁力还在
     assert sorted(link["decoded_url"] is not None for link in links if link["source"] == "baidu_qr") == [False, True]
+
+
+async def test_links_merge_across_posts_and_mark_volumes(client: AsyncClient, repo: Repository) -> None:
+    now = datetime.now(UTC)
+    for rid, board in (("r1", "高清有碼"), ("r2", "板二"), ("r4", "4K")):
+        await repo.forum_resource_save(ResourceRow(rid, "SSIS-961", "b", board, f"帖 {rid}", downloaded_at=now))
+
+    def ed2k(name: str, file_hash: str, tail: str = "|/") -> str:
+        return f"ed2k://|file|{name}|5|{file_hash * 32}{tail}"
+
+    await repo.forum_links_add(
+        [
+            LinkRow("SSIS-961", "r1", "ed2k_115_archive", ed2k("A.rar", "A"), None, "pw"),
+            LinkRow("SSIS-961", "r2", "ed2k_115_archive", ed2k("a.rar", "a", "|h=XYZ|/"), None, "pw"),
+            LinkRow("SSIS-961", "r4", "ed2k_115_archive", ed2k("x.part2.rar", "B"), None, "pw"),
+            LinkRow("SSIS-961", "r4", "ed2k_115_archive", ed2k("x.part1.rar", "C"), None, "pw"),
+            LinkRow("ABP-001", "r9", "fichier", "https://1fichier.com/?abc", None, None),
+        ]
+    )
+    body = (await client.get("forum/links", params={"limit": 1, "number": "SSIS"})).json()
+    links = body["items"][0]["links"]
+    assert body["total"] == 1 and body["link_total"] == 3 == len(links)
+    merged = next(link for link in links if link["resource_id"] == "r1")
+    assert merged["also_in"] == [{"resource_id": "r2", "board_name": "板二", "title": "帖 r2"}]
+    assert merged["volume"] is None
+    parts = [link["volume"] for link in links if link["resource_id"] == "r4"]
+    assert parts == [{"index": 1, "total": 2, "missing": []}, {"index": 2, "total": 2, "missing": []}]
+    # 总条数不受分页影响
+    assert (await client.get("forum/links", params={"limit": 1})).json()["link_total"] == 4
+    # 库里的记录原样保留
+    assert len(await repo.forum_links_of("SSIS-961")) == 4
+
+
+async def test_link_total_matches_what_the_pages_list(client: AsyncClient, repo: Repository) -> None:
+    now = datetime.now(UTC)
+    for rid in ("r1", "r2"):
+        await repo.forum_resource_save(ResourceRow(rid, "AAA-001", "b", "板", rid, downloaded_at=now))
+    part = "ed2k://|file|x.part2.rar|5|" + "A" * 32 + "|/"
+    links = [LinkRow("ONE-001", "r1", "fichier", "https://1fichier.com/?one", None, None)]
+    for number in ("AAA-001", "BBB-002"):
+        for rid in ("r1", "r2"):
+            links.append(LinkRow(number, rid, "ed2k_115_archive", part, None, None))
+            links.append(LinkRow(number, rid, "magnet", "magnet:?xt=urn:btih:" + number[0] * 40, None, None))
+    await repo.forum_links_add(links)
+    for first_only in (False, True):
+        listed = 0
+        for offset in range(3):
+            body = (
+                await client.get("forum/links", params={"limit": 1, "offset": offset, "first_only": first_only})
+            ).json()
+            listed += len(body["items"][0]["links"])
+        assert body["link_total"] == listed
+        assert (await client.get("forum/links", params={"first_only": first_only})).json()["link_total"] == listed
+    only = (await client.get("forum/links", params={"source": "magnet", "limit": 1})).json()
+    assert only["link_total"] == 2
+    one = (await client.get("forum/links", params={"number": "AAA"})).json()["items"][0]["links"]
+    volume = next(link["volume"] for link in one if link["volume"])
+    assert volume == {"index": 2, "total": 2, "missing": [1]}

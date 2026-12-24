@@ -1,0 +1,160 @@
+"""(fork) 影片字段取值的几类取错: 截短标题、同号另一部片、只在库里留着的旧快照、旧 NFO 放行记录、数字前缀普通商品的类型."""
+
+from collections import defaultdict
+
+import pytest
+
+from amane.aggregate import aggregate
+from amane.aggregate.content_retype import retyped
+from amane.aggregate.identity import (
+    Relation,
+    SiteView,
+    build_views,
+    compare_views,
+    judge_sites,
+    prefix_maker_scope,
+)
+from amane.aggregate.stale import is_identity_released, released_dims
+from amane.aggregate.title_completion import complete_title
+from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.enums import MetadataField, SiteName
+from amane.parsing import ContentType
+from tests.aggregate.test_engine import MockCrawler
+
+DMM, MG, OFF, BUS, WB = (str(s) for s in ("dmm", "mgstage", "official", "javbus", "wayback_dmm"))
+
+FULL = "放課後の教室で先生と二人きりになってしまった話の続きをお届けします"
+CUT = "放課後の教室で先生と二人きりになってしまった話の…"
+
+
+def _meta(title: str = FULL, **kwargs) -> MediaMetadata:
+    return MediaMetadata(number="ABC-001", title=title, **kwargs)
+
+
+def test_truncated_title_takes_the_longer_writing_of_the_same_title() -> None:
+    assert complete_title(CUT, [("mgstage", FULL)], set()) == ("mgstage", FULL)
+    # 打码位按通配
+    assert complete_title(CUT, [("javbus", FULL.replace("先生", "先●"))], set()) is not None
+    # 第一个是按字数截断的, 再往下取更长的
+    assert complete_title(CUT, [("javbus", FULL[:-4]), ("official", FULL)], set()) == ("official", FULL)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "放課後の教室で先生と二人きりになってしまった話の… 架空花子（18）・架空桜",
+        "放課後の教室で先生と二人きりになってしまった話の…（架空片商）",
+        "放課後の教室で先生と二人きりになってしまった話の （BOD）",
+        "まったく別の題名の作品です、続きがあります",
+    ],
+)
+def test_truncated_title_ignores_appendices_and_other_titles(other: str) -> None:
+    assert complete_title(CUT, [("official", other)], {"架空花子", "架空桜"}) is None
+
+
+def test_complete_title_keeps_a_normal_title() -> None:
+    assert complete_title(FULL[:-4], [("official", FULL)], set()) is None
+
+
+@pytest.mark.asyncio
+async def test_engine_completes_a_truncated_title_and_records_the_source() -> None:
+    crawlers = {DMM: MockCrawler(_meta(CUT))}
+    routes = defaultdict(lambda: [SiteName.DMM])
+    own = _meta(CUT).model_dump()
+    # 这次没取、只在库里留着的快照同样能补全
+    result = await aggregate(SearchQuery("ABC-001"), crawlers, routes, cache={DMM: own, OFF: _meta().model_dump()})
+    assert result.metadata.title == FULL
+    assert result.field_sources[MetadataField.TITLE] == OFF
+    assert "truncated_completed" in result.field_notes["title"]
+    # 带身份排除标记的不用
+    marked = {**_meta().model_dump(), "_identity": {"state": "excluded"}}
+    result = await aggregate(SearchQuery("ABC-001"), crawlers, routes, cache={DMM: own, OFF: marked})
+    assert result.metadata.title == CUT
+
+
+def _film(title: str, release: str, studio: str) -> MediaMetadata:
+    return _meta(title, release=release, runtime=108, studio=studio)
+
+
+def _views(
+    mg_release: str = "2022-06-22", mg_title: str = "街で声をかけた素人のお姉さんと一日過ごす"
+) -> list[SiteView]:
+    own = "緊縛飼育～危険な毒花～4"
+    return build_views(
+        [
+            (DMM, _film(own, "2022-02-10", "架空アソシエイツ")),
+            (MG, _film(mg_title, mg_release, "別の架空映像")),
+        ]
+    )
+
+
+def test_runtime_alone_does_not_make_the_same_film() -> None:
+    a, b = _views()
+    assert compare_views(a, b).relation is Relation.DIFFERENT
+
+
+def test_same_film_with_another_maker_spelling_is_not_split() -> None:
+    a, b = _views(mg_title="緊縛飼育 危険な毒花4")  # 标题对得上
+    assert compare_views(a, b).relation is not Relation.DIFFERENT
+    a, b = _views(mg_release="2022-03-01")  # 日期相近
+    assert compare_views(a, b).relation is not Relation.DIFFERENT
+
+
+def test_tied_groups_are_settled_by_the_maker_of_the_number_prefix() -> None:
+    views = _views()
+    assert not judge_sites(views).excluded
+    with prefix_maker_scope(frozenset({"架空アソシエイツ"})):
+        judgement = judge_sites(views)
+    assert list(judgement.excluded) == [MG]
+    assert judgement.excluded[MG].basis == "prefix_maker"
+
+
+@pytest.mark.asyncio
+async def test_stored_snapshot_of_another_film_is_marked_excluded() -> None:
+    own = _meta("金色の午後に出会った二人の物語を丁寧に描く", release="2014-05-31", runtime=130, studio="架空社")
+    other = _meta("麗しの女教師と過ごした放課後の記録", release="2007-06-13", runtime=120, studio="別会社")
+    stale = {**other.model_dump(), "_stale": {"at": "2026-01-01T00:00:00+00:00", "reason": "not_fetched"}}
+    routes = defaultdict(lambda: [SiteName.DMM])
+    result = await aggregate(
+        SearchQuery("ABC-001"),
+        {DMM: MockCrawler(own)},
+        routes,
+        cache={DMM: own.model_dump(), WB: stale},
+    )
+    assert result.identity_raw[WB]["_identity"]["state"] == "excluded"
+    assert "_stale" in result.identity_raw[WB]
+    same = {**own.model_dump(), "_stale": stale["_stale"]}
+    result = await aggregate(
+        SearchQuery("ABC-001"), {DMM: MockCrawler(own)}, routes, cache={DMM: own.model_dump(), WB: same}
+    )
+    assert WB not in result.identity_raw
+
+
+@pytest.mark.parametrize(
+    ("reason", "kept"),
+    [("旧 NFO 导入的身份判定: 视频就是这些站的那部 (把握 0.85)", False), ("用户确认是网上那部", True)],
+)
+def test_release_recorded_from_the_old_nfo_is_void(reason: str, kept: bool) -> None:
+    snapshot = {"title": "x", "_identity": {"state": "released", "reason": reason, "dims": {"runtime": 120}}}
+    assert is_identity_released(snapshot) is kept
+    assert (released_dims(snapshot) is not None) is kept
+
+
+def _dmm_page(url: str) -> dict:
+    return {"dmm": {"source_url": url}}
+
+
+@pytest.mark.parametrize(
+    ("number", "raw", "expected"),
+    [
+        ("24ID-001", _dmm_page("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=x/"), ContentType.CENSORED),
+        ("116ABC-040", _dmm_page("https://video.dmm.co.jp/av/content/?id=x"), ContentType.CENSORED),
+        ("24ID-001", {"r18dev:jp": {}}, ContentType.CENSORED),
+        ("259LUXU-001", _dmm_page("https://video.dmm.co.jp/av/content/?id=x"), ContentType.AMATEUR),
+        ("300MIUM-001", {"mgstage": {}}, ContentType.AMATEUR),
+        ("24ID-001", _dmm_page("https://video.dmm.co.jp/amateur/content/?id=x"), ContentType.AMATEUR),
+        ("24ID-001", {"r18dev:jp": {"_identity": {"state": "excluded"}}}, ContentType.AMATEUR),
+    ],
+)
+def test_normal_products_with_a_digit_prefix_are_not_amateur(number: str, raw: dict, expected: ContentType) -> None:
+    assert retyped(ContentType.AMATEUR, number, raw) is expected

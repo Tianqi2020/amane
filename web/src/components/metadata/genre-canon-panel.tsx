@@ -18,6 +18,9 @@ import { useVisitText } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import {
   getTaskOptions,
+  listGenreChangesOptions,
+  listGenreChangesQueryKey,
+  revertGenreChangeMutation,
   listGenreReviewsOptions,
   listGenresOptions,
   listTasksOptions,
@@ -530,6 +533,66 @@ function CatalogTab() {
 }
 
 /** 标签类别表 (标签管理的「类别」页签): 按 JavLibrary 类别表收敛标签 (先预览再执行), 待审映射的判定, 类别显示名的编辑. */
+/** 分类映射、译名、显示名的修改记录 (含启动时改判的手工映射), 可撤销; 影片标签由下一次收敛跟上. */
+function ChangesTab() {
+  const { t } = useTranslation("metadata");
+  const queryClient = useQueryClient();
+  const onError = useErrorToast();
+  const changes = useQuery(listGenreChangesOptions());
+  const revert = useMutation({
+    ...revertGenreChangeMutation(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: listGenreChangesQueryKey() }),
+    onError,
+  });
+  if (changes.data == null) return <Loader size="sm" />;
+  if (changes.data.length === 0)
+    return (
+      <Text size="sm" c="dimmed">
+        {t("genreCanon.changes.empty")}
+      </Text>
+    );
+  const shown = (row: Record<string, unknown> | null) =>
+    row == null
+      ? "—"
+      : String(
+          row.translated ??
+            row.zh_cn ??
+            [row.action, row.code ?? row.keep_name].filter(Boolean).join(" "),
+        );
+  return (
+    <Table fz="xs">
+      <Table.Thead>
+        <Table.Tr>
+          <Table.Th>{t("genreCanon.changes.tag")}</Table.Th>
+          <Table.Th>{t("genreCanon.changes.before")}</Table.Th>
+          <Table.Th>{t("genreCanon.changes.after")}</Table.Th>
+          <Table.Th />
+        </Table.Tr>
+      </Table.Thead>
+      <Table.Tbody>
+        {changes.data.map((c) => (
+          <Table.Tr key={c.id}>
+            <Table.Td>{c.source_name}</Table.Td>
+            <Table.Td>{shown(c.before)}</Table.Td>
+            <Table.Td>{shown(c.after)}</Table.Td>
+            <Table.Td>
+              <Button
+                size="compact-xs"
+                variant="default"
+                leftSection={<IconRestore size={12} />}
+                loading={revert.isPending && revert.variables?.path.change_id === c.id}
+                onClick={() => revert.mutate({ path: { change_id: c.id } })}
+              >
+                {t("genreCanon.changes.revert")}
+              </Button>
+            </Table.Td>
+          </Table.Tr>
+        ))}
+      </Table.Tbody>
+    </Table>
+  );
+}
+
 export function GenreCanonBody() {
   const { t } = useTranslation("metadata");
   return (
@@ -542,6 +605,7 @@ export function GenreCanonBody() {
           <Tabs.Tab value="converge">{t("genreCanon.tabs.converge")}</Tabs.Tab>
           <Tabs.Tab value="review">{t("genreCanon.tabs.review")}</Tabs.Tab>
           <Tabs.Tab value="catalog">{t("genreCanon.tabs.catalog")}</Tabs.Tab>
+          <Tabs.Tab value="changes">{t("genreCanon.tabs.changes")}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="converge" pt="sm">
           <ConvergeTab />
@@ -551,6 +615,9 @@ export function GenreCanonBody() {
         </Tabs.Panel>
         <Tabs.Panel value="catalog" pt="sm">
           <CatalogTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="changes" pt="sm">
+          <ChangesTab />
         </Tabs.Panel>
       </Tabs>
     </Stack>

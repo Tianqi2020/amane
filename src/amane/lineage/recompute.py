@@ -24,7 +24,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
+from ..aggregate.content_retype import retyped
 from ..aggregate.rating import compute_rating, score_counts_from_raw
+from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from ..aggregate.unmask import wildcard_equal
 from ..enums import MetadataField
 from ..utils.name_key import match_key
@@ -283,6 +285,20 @@ def _same_value(stored: Any, refused: Any) -> bool:
     return a == b or wildcard_equal(b, a)
 
 
+def _newly_excluded_stale(stored: Metadata, outcome: SandboxOutcome) -> list[str]:
+    """(fork) 库里没标记、这次判成另一部片的旧快照键: 字段没变也要采用, 标记才写得进库."""
+    before: Mapping[str, Any] = stored.raw or {}
+    return [
+        key
+        for key, snap in (getattr(outcome, "written_raw", None) or {}).items()
+        if (old := before.get(key)) is not None
+        and STALE_MARK in old
+        and IDENTITY_MARK not in old
+        and isinstance(mark := snap.get(IDENTITY_MARK), Mapping)
+        and mark.get("state") == "excluded"
+    ]
+
+
 def compare(
     stored: Metadata,
     outcome: SandboxOutcome,
@@ -329,6 +345,10 @@ def compare(
     for name, diff in image_drift(stored, outcome.metadata, locked_now, materialized=materialized).items():  # (fork)
         result.detail[name] = diff
         result.changed.append(name)
+    typed = retyped(stored.content_type, stored.number, getattr(outcome, "written_raw", None))  # (fork)
+    if typed is not stored.content_type:
+        result.detail["content_type"] = {"stored": str(stored.content_type), "candidate": str(typed)}
+        result.changed.append("content_type")
     stored_sources = dict(getattr(stored, "field_sources", None) or {})
     new_sources = dict(getattr(outcome, "field_sources", None) or {})
     barred = barred_sites(outcome)  # (fork)
@@ -344,7 +364,9 @@ def compare(
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
-    result.identity_marks = sorted(getattr(outcome, "voided_witness_marks", None) or ())
+    result.identity_marks = sorted(
+        {*(getattr(outcome, "voided_witness_marks", None) or ()), *_newly_excluded_stale(stored, outcome)}
+    )
     if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
         result.unmask_records = sorted(
             name

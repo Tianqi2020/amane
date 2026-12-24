@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .. import failures  # (fork)
 from .rar import RarError, RarTool, exe_warning, locate_rar
 
 if TYPE_CHECKING:
@@ -78,7 +79,14 @@ def sweep_leftovers(is_alive: Callable[[int], bool]) -> int:
                 continue
             shutil.rmtree(path)
             removed += 1
-        except OSError:
+        except OSError as exc:
+            failures.note(  # (fork) 里面有明文钥匙, 删不掉要说
+                "startup:export_leftovers",
+                "启动步骤失败: 删掉遗留的钥匙临时目录 (里面有明文钥匙)",
+                exc,
+                threshold=1,
+                hint=failures.NEXT_START,
+            )
             continue
     return removed
 

@@ -28,7 +28,6 @@ from .proxy_pool import (
     BLOCK_LADDER,
     EXIT_DIRECT,
     EXIT_GLOBAL,
-    PAUSE_LADDER,
     REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
@@ -50,6 +49,9 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 _BLOCKED_STATUSES = frozenset({403, 406})
+NODE_REST_LADDER: tuple[float, ...] = (2700.0, 5400.0, 10800.0)
+"""通过试用的节点收到 429 且没有 ``Retry-After`` 时休息的秒数, 连续再收到升档. AV-LEAGUE 实测: 休息 10 分钟的节点 1 分钟内又收到 429,
+休息 38 至 72 分钟的都能再答 20 次左右."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +133,9 @@ class NodeLease(ExitLease):
         if not self._line.proven(site, node):
             self.bar("http_429")
         elif self._ready(self.spec):
-            seconds = self.router.health.cool(self.spec, self.host, retry_after, ladder=PAUSE_LADDER)
+            seconds = self.router.health.cool(
+                self.spec, self.host, retry_after, ladder=NODE_REST_LADDER, cap=NODE_REST_LADDER[-1]
+            )
             self._line.rest(site, node, seconds)
 
     def failed(
@@ -225,17 +229,20 @@ class NodeExitRouter(ExitRouter):
             return await super().begin(host)
 
     async def _wait_for_an_ip(self, host: str | None) -> None:
-        """原线路都不能使用时, 等正在连接或更换的节点可用, 否则排队的请求会全部失败. 等过仍没有 IP 可用就整站暂停."""
+        """原线路都不能使用、或刚被拒绝过时, 等正在连接或更换的节点可用, 否则排队的请求会全部失败.
+        等过仍没有 IP 可用就整站暂停."""
         found = self.node_hosts.get(host) if host is not None else None
         if found is None or host is None or original_only() or pinned_exit() is not None:
             return
-        if self.health.paused_in(host) > 0 or super()._choose(found.base, host)[0] is not None:
+        original = super()._choose(found.base, host)[0]
+        if self.health.paused_in(host) > 0 or (original is not None and not self.health.rejects(original, host)):
             return
-        self._line.exits(found.site)  # 没有连接时开始连接
+        if self._line.exits(found.site):  # 没有连接时开始连接
+            return
         if self._line.changing:
             with queue_wait():
                 await self._line.settled()
-        if self._line.exits(found.site) or self._line.changing:
+        if original is not None or self._line.exits(found.site) or self._line.changing:
             return
         left = min(self._line.free_in(found.site), *(self.health.available_in(s, host) for s in found.base.exits))
         if left > ALL_COOLING_WAIT_MAX:

@@ -26,6 +26,7 @@
     "missing": "没有"
   },
   "new": "新",
+  "deliveryStart": "配信开始 {{date}}",
   "notInSource": "来源已无",
   "unlisted": "DMM 清单里没有",
   "actorHints": {

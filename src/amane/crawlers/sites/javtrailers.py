@@ -13,7 +13,7 @@
 - 同一个番号在站内可能有多部 (实测 MIDV-023: 2021 年现行版 ``midv00023`` 与 2010 年 Graffiti Japan 同号旧片 ``48midv00023``). 命中的发售日与参照发售日
   (``query.partial_result``) 都相差超过 ``javdatabase.DATE_TOLERANCE_DAYS`` (366 天) 的剔除; 剩下不止一部 (含没有参照日期时) 无法判断是哪部, 返回 ``None``, 不猜首条.
 - 详情页 ``data["video-<cid>"].video``: ``dvdId`` / ``contentId`` / ``jpTitle`` / ``title`` (英文机翻) / ``zhTitle`` (中文机翻) / ``releaseDate`` (UTC, 要换成日本时间) /
-  ``duration`` (分钟) / ``director`` / ``jpDirector`` / ``studio`` / ``series`` / ``casts[].jpName`` / ``categories[].jpName`` / ``image`` (``…pl.jpg``) /
+  ``duration`` (分钟) / ``director`` / ``jpDirector`` / ``studio.jpName`` / ``series.jpName`` / ``casts[].jpName`` / ``categories[].jpName`` / ``image`` (``…pl.jpg``) /
   ``gallery`` / ``trailerG`` / ``nowPrinting``. 不存在的 cid 返回 HTTP 404.
 
 字段取舍:
@@ -29,7 +29,7 @@
 **图片不是站点自己的图床**: 封面与剧照都指向 ``pics.dmm.co.jp`` (个别新片是 ``pics.r18.com``), 站点自己的域名只有预告 (``media.javtrailers.com``). DMM 下架的片
 (RCTD-072) 站点标 ``nowPrinting``, 剧照地址虽然列了 20 张, 取下来是 302 到占位图; 所以本来源**不能**为下架片提供剧照 (见 docs/dev/crawlers.md).
 
-- ``rescue_fields`` 只声明 标题 / 发售日 / 片长 / 导演 / 演员 / 封面 / 缩略图 / 剧照; 片商与系列名不确认与 DMM 的写法一致, 不声明 (原样留在快照里).
+- ``rescue_fields`` 声明 标题 / 发售日 / 片长 / 导演 / 片商 / 系列 / 演员 / 封面 / 缩略图 / 剧照; 片商与系列只取日文名 (英文名是站点的翻译).
 """
 
 from __future__ import annotations
@@ -188,6 +188,10 @@ def parse_video(entry: dict[str, Any], url: str) -> MediaMetadata | None:
         # 名字后面括号里是别名 / 旧名 (「ミュウ（夏目ミュウ、春川リサ、…）」), 取括号前的署名.
         if isinstance(cast, dict) and (name := _TRAILING_ALIASES.sub("", _text(cast.get("jpName"))))
     ]
+    # (fork) 片商与系列只取日文名: 英文名是站点的翻译.
+    studio, series = (
+        _text(block.get("jpName")) if isinstance(block := video.get(key), dict) else "" for key in ("studio", "series")
+    )
     director = _text(video.get("jpDirector"))
     trailer = _text(video.get("trailerG"))
     return MediaMetadata(
@@ -197,6 +201,8 @@ def parse_video(entry: dict[str, Any], url: str) -> MediaMetadata | None:
         release=to_jst_date(video.get("releaseDate")),
         runtime=runtime if isinstance(runtime, int) and not isinstance(runtime, bool) and runtime > 0 else None,
         directors=[director] if director else [],
+        studio=studio or None,
+        series=series or None,
         tags=[
             tag
             for category in _list(video.get("categories"))
@@ -233,6 +239,8 @@ class JavTrailersCrawler(Crawler):
                     MetadataField.RELEASE,
                     MetadataField.RUNTIME,
                     MetadataField.DIRECTORS,
+                    MetadataField.STUDIO,
+                    MetadataField.SERIES,
                     MetadataField.ACTORS,
                     MetadataField.POSTER_URLS,
                     MetadataField.THUMB_URLS,

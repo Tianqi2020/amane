@@ -34,6 +34,7 @@ import type {
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
+import { OrganizeGates } from "@/components/reviews/organize-gates";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
@@ -339,22 +340,25 @@ export function UnresolvedReviews() {
         description={t("unresolved.hint")}
         summary={
           summary != null && (
-            <Group gap="md">
-              <Badge size="lg" color={toneColor("success")} variant="light">
-                {t("unresolved.ready", { count: summary.ready_films })}
-              </Badge>
-              <Badge size="lg" color={toneColor("warning")} variant="light">
-                {t("unresolved.blocked", { count: summary.blocked_films })}
-              </Badge>
-              <Badge size="lg" color={toneColor("neutral")} variant="light">
-                {t("unresolved.released", { count: summary.released_films })}
-              </Badge>
-              {summary.gate_kinds.map((kind) => (
-                <Badge key={kind} variant="outline">
-                  {t(KIND_I18N_KEY[kind])}: {summary.by_kind[kind] ?? 0}
+            <Stack gap="xs">
+              <Group gap="md">
+                <Badge size="lg" color={toneColor("success")} variant="light">
+                  {t("unresolved.ready", { count: summary.ready_films })}
                 </Badge>
-              ))}
-            </Group>
+                <Badge size="lg" color={toneColor("warning")} variant="light">
+                  {t("unresolved.blocked", { count: summary.blocked_films })}
+                </Badge>
+                <Badge size="lg" color={toneColor("neutral")} variant="light">
+                  {t("unresolved.released", { count: summary.released_films })}
+                </Badge>
+                {summary.gate_kinds.map((kind) => (
+                  <Badge key={kind} variant="outline">
+                    {t(KIND_I18N_KEY[kind])}: {summary.by_kind[kind] ?? 0}
+                  </Badge>
+                ))}
+              </Group>
+              <OrganizeGates summary={summary} />
+            </Stack>
           )
         }
         toggle={

@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Literal
 from ..db.models import TaskType
 from .recompute import RESULTS as RECOMPUTE_RESULTS
 from .rule_changes_facet import FACET_RULES  # (fork) 分类规则登记数据
-from .rule_changes_movie import MOVIE_RULES, MOVIE_RULES_AFTER  # (fork) 影片规则登记数据
+from .rule_changes_movie import MOVIE_RULES, MOVIE_RULES_AFTER, MOVIE_RULES_REPARSE  # (fork) 影片规则登记数据
 from .rule_reruns import first_seen_times, rerun_rule_ids
 from .store import JUDGMENTS
 
@@ -58,6 +58,8 @@ class RuleChange:
     after: tuple[str, ...] = ()
     """(fork, 审查第 3 轮) 要等这些登记重跑完才能排的影片登记 (登记在 ``rule_changes_movie.MOVIE_RULES_AFTER``): 自动重跑先影片后演员,
     用到演员重算结果的影片规则要在演员做完之后再重算一遍. 为空 = 不等."""
+    reparse: tuple[str, ...] = ()
+    """(fork) 解析代码改了的来源 (``rule_changes_movie.MOVIE_RULES_REPARSE``): 重算前先用存着的原文重新解析."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -188,6 +190,39 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="PR-a3-text-actor",
+        title="演员简介去页面样式代码; 只有年份或名字的一句话介绍不当介绍",
+        effective_at=datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="A3-avatar",
+        title="选头像: 占位图与横图不用, 太小的排最后, javdb 头像不做水印判定, 通用名查到的 gfriends 图要有作品依据",
+        effective_at=datetime(2026, 12, 24, 6, 51, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="A3-actors",
+        title="按官方女优编号拆开混了两人的条目; 同一外部编号只归一位; 英寸三围与整句出身地改正; 别名只差大小写的留一个; 生日差与作品重合",
+        effective_at=datetime(2026, 12, 24, 11, 45, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        note="走缓存重算即可; 影片快照缺女优编号的要先重新解析影片来源",
+    ),
+    RuleChange(
+        id="A3-pending-actor",
+        title="来源页面待审按已存数据结案 (编号链、作品表); 生日与三围冲突按规则定; 英寸三围换算",
+        effective_at=datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
@@ -197,6 +232,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             subject="movie",
             rerun_task=TaskType.SCRAPE,
             after=MOVIE_RULES_AFTER.get(rule_id, ()),
+            reparse=MOVIE_RULES_REPARSE.get(rule_id, ()),
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),

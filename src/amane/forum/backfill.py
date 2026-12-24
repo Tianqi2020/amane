@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db.repos import ResourceRow
 from .extract import ArchiveRejected, extract_attachment
 from .gateway import MAX_ATTACHMENT_BYTES
@@ -66,6 +67,7 @@ async def backfill_local(repo: Repository, data_dir: Path) -> BackfillResult:
         try:
             added = await _reprocess(repo, resource, path, data_dir)
         except Exception as exc:
+            task_issues.warn("补处理论坛附件", str(resource.resource_id), exc)
             logger.warning("forum backfill failed", resource=resource.resource_id, error_class=type(exc).__name__)
             continue
         await asyncio.to_thread(marker.write_text, "1", "utf-8")

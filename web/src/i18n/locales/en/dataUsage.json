@@ -85,7 +85,8 @@
       "cleared": "Cleared",
       "partial": "Partly cleared",
       "failed": "Failed",
-      "nothing": "Nothing to clear"
+      "nothing": "Nothing to clear",
+      "started": "Checking"
     }
   },
   "types": {
@@ -94,8 +95,8 @@
       "note": "The main database holding metadata, tasks and settings. Cannot be cleared."
     },
     "database_backup": {
-      "name": "Pre-migration database backups",
-      "note": "Copies kept automatically when upgrading, only used to roll back a bad upgrade. Safe to clear."
+      "name": "Database backups",
+      "note": "Database copies taken before upgrades and bulk changes. Clearing only deletes the ones expired under the retention rules; the latest ones stay."
     },
     "config": {
       "name": "Config and access tokens",
@@ -423,7 +424,115 @@
       "series_catalog": "Series catalog link",
       "performer_flag": "Performer flag",
       "trusted_site": "Trusted site set",
-      "pending_costar": "In pending co-star review"
+      "pending_costar": "In pending co-star review",
+      "manual_id": "Manual ID",
+      "restored": "Restored"
+    },
+    "archived": "Removed entries",
+    "archivedNone": "Nothing yet",
+    "restore": "Restore",
+    "restoreFailed": "Restore failed"
+  },
+  "backups": {
+    "show": "Show each backup",
+    "hide": "Hide backups",
+    "columns": {
+      "database": "Database",
+      "time": "Time",
+      "size": "Size",
+      "why": "Fate",
+      "checked": "Check"
+    },
+    "reasons": {
+      "latest": "Among the latest",
+      "daily": "Last of its day",
+      "weekly": "Last of its week",
+      "recent": "Less than 10 minutes old",
+      "failed_check": "Failed the check, never deleted automatically",
+      "no_verified": "No backup of this database passed the check",
+      "before_drop": "Last good one before content shrank: pinned",
+      "live_dropped": "Rows suddenly dropped in the database in use, not deleting for now",
+      "live_unreadable": "Database in use cannot be read, not deleting for now",
+      "uncheckable": "Could not be checked, kept for now",
+      "future": "Dated in the future: kept, not counted",
+      "time_unknown": "Time unknown: kept, not counted",
+      "too_few_good": "Fewer than 3 complete backups of this database, nothing deleted"
+    },
+    "drop": {
+      "expired": "Expired, deleted at next cleanup",
+      "duplicate": "A newer one within 10 minutes, deleted at next cleanup",
+      "over_limit": "Over the size cap, deleted at next cleanup",
+      "stale_part": "Leftover of an interrupted backup",
+      "orphan_sidecar": "Side file left over from a removed backup"
+    },
+    "dropped": {
+      "expired": "Expired",
+      "duplicate": "A newer one within 10 minutes",
+      "over_limit": "Over the size cap",
+      "stale_part": "Leftover of an interrupted backup",
+      "orphan_sidecar": "Side file left over from a removed backup"
+    },
+    "checked": {
+      "ok": "Verified",
+      "empty": "Empty",
+      "bad": "Damaged",
+      "unknown": "Could not check",
+      "none": "Not verified"
+    },
+    "warnings": {
+      "no_verified": "{{target}}: no backup passed verification, nothing is deleted for this database",
+      "failed_check": "{{target}}: failed the check and is never deleted automatically. Once you have another verified backup you may move this file (with its -wal and -shm) elsewhere",
+      "over_limit": "Still over the size cap {{target}} with only the latest backups left",
+      "delete_failed": "{{target}}: could not be deleted. Close whatever holds it and clear again",
+      "live_unreadable": "{{target}}: the database in use cannot be read, so nothing is deleted for it this time",
+      "dropped": "Content shrank: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows. {{target}} is pinned; if this was a normal cleanup, choose \"Confirm as normal\" in the backup list",
+      "live_dropped": "Rows suddenly dropped: table {{table}} of {{target}} in use now has {{after}} rows, the backup of {{day}} had {{before}}; nothing is deleted for this database this time",
+      "uncheckable": "{{target}}: could not be opened or read this time, kept and checked again later. If it persists, look for a program holding it or a disk problem",
+      "future_time": "{{target}}: dated in the future, kept and not counted. Check the computer clock; if it is right, move the file away if you do not need it",
+      "time_unknown": "{{target}}: file time unreadable, kept and not counted. Move it away if you do not need it",
+      "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder",
+      "reduced": "Content shrank: table {{table}} of {{target}} has {{after}} rows against {{before}}, and there is no earlier good backup to pin",
+      "missing_tables": "{{target}}: table {{table}} is missing; treated as damaged, never a reference, never deleted automatically",
+      "too_few_good": "{{target}}: fewer than 3 complete backups, nothing is deleted for this database this time"
+    },
+    "disabled": "Automatic cleanup is off.",
+    "empty": "No database backups yet",
+    "recent": "Recent cleanup",
+    "noRecent": "Nothing has been cleaned up yet",
+    "loadError": "Could not load the backups",
+    "running": "Checking and cleaning up database backups. Large backups take a while to read; you can leave this page.",
+    "done": "Manual cleanup finished: {{value}} files deleted, {{size}} freed",
+    "failed": "Database backup cleanup did not finish",
+    "notDeleted": "Not deleted: ",
+    "tables": {
+      "metadata": "movies metadata",
+      "media_files": "video files media_files",
+      "actors": "actors",
+      "snapshots": "source snapshots snapshots",
+      "page_fetches": "page fetches page_fetches",
+      "pages": "raw pages pages",
+      "field_values": "field records field_values",
+      "identity_judgments": "identity judgments identity_judgments",
+      "translations": "translations",
+      "rulings": "rulings",
+      "outputs": "outputs",
+      "list_actors": "list performers list_actors",
+      "list_works": "list works list_works"
+    },
+    "skipped": {
+      "not_writable": "The backups folder is not writable, so no cleanup record can be kept and nothing was deleted. Check disk space and folder permissions",
+      "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder",
+      "failed": "Cleanup error: {{detail}}",
+      "stopped": "Interrupted by shutdown"
+    },
+    "clearPlan": "Backups to delete: {{value}} ({{size}}); kept: {{keep}}.",
+    "clearUnchecked": "Unverified backups are checked first, so the actual result may differ.",
+    "confirm": "Confirm as normal",
+    "confirmFailed": "Could not confirm",
+    "verdict": {
+      "reduced": "Content shrank",
+      "bad": "Missing tables",
+      "good": "Complete"
     }
   }
 }

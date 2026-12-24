@@ -7,6 +7,7 @@ import structlog
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
+from .pool import WatchedQueuePool, pool_limits, watch_holders
 from .profiling import DbLogPolicy, install_profiling
 from .shielded import new_session
 from .sqlite_migrate import upgrade_sqlite_database
@@ -54,10 +55,12 @@ async def _refresh_planner_stats(engine: AsyncEngine) -> None:
         logger.warning("planner stats refresh failed", elapsed_ms=elapsed_ms, error=error)
 
 
-async def create_async_engine_from_path(db_path: Path | str, *, policy: DbLogPolicy | None = None) -> AsyncEngine:
+async def create_async_engine_from_path(
+    db_path: Path | str, *, policy: DbLogPolicy | None = None, pool: tuple[int, int] | None = None
+) -> AsyncEngine:
     """先 ``upgrade_sqlite_database``, 再开业务引擎. 事务性 DDL 仅用于迁移连接.
 
-    ``policy`` 给出时注册慢路径日志.
+    ``policy`` 给出时注册慢路径日志. (fork) ``pool`` = ``(pool_size, max_overflow)``, 缺省按最低并发算.
     """
     path = Path(db_path)
     try:
@@ -66,7 +69,11 @@ async def create_async_engine_from_path(db_path: Path | str, *, policy: DbLogPol
         raise RuntimeError(f"Database migration failed: {e}") from e
 
     url = f"sqlite+aiosqlite:///{path}"
-    engine = create_async_engine(url, echo=False)
+    pool_size, max_overflow = pool or pool_limits(0, 0)  # (fork) 默认的 5 + 10 在整机变慢时不够用
+    engine = create_async_engine(
+        url, echo=False, poolclass=WatchedQueuePool, pool_size=pool_size, max_overflow=max_overflow
+    )
+    watch_holders(engine.sync_engine)
 
     @event.listens_for(engine.sync_engine, "connect")
     def _set_sqlite_pragma(dbapi_conn, connection_record):

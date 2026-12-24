@@ -100,7 +100,7 @@ class NagaeCrawler(Crawler):
         t0 = time.monotonic()
         result = await self._find(query)
         if result is None:
-            self.logger.warning("search miss", number=query.number)
+            self.logger.info("search miss", number=query.number)
             return None
         self.logger.info("search hit", number=query.number, url=result.source_url)
         self.logger.info(
@@ -137,9 +137,8 @@ class NagaeCrawler(Crawler):
             if (line := "".join(paragraph.xpath(".//text()").getall()).strip())
         )
         # 先各自规范化再回退: 原文是「未定」之类时不能压住另一个有效日期.
-        physical = normalize_calendar_date(extract_text(html, _info("セル発売日"))) or normalize_calendar_date(
-            extract_text(html, _info("レンタル開始日"))
-        )
+        # (fork) 「レンタル開始日」是出租开始日, 不是这部片的发行日 (与 dmm 租赁页不存发行日同一口径), 没有「セル発売日」就不填实体日.
+        physical = normalize_calendar_date(extract_text(html, _info("セル発売日")))
         digital = normalize_calendar_date(extract_text(html, _info("配信日")))
         runtime_match = _MINUTES.search(extract_text(html, _info("作品の長さ")))
         cover = extract_text(

@@ -182,6 +182,8 @@
     "title": "Edit film"
   },
   "detail": {
+    "editionLonger": "The file is {{minutes}} min longer than listed; no other edition matches",
+    "editionShorter": "The file is {{minutes}} min shorter than listed; no other edition matches",
     "variantHint": "Another film with the same number, told apart by year or ordinal",
     "fields": {
       "title": "Title",
@@ -368,6 +370,23 @@
       "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
       "retranslateRejectedTitle": "Latest re-translation failed",
       "retranslateRejectedBody": "The latest re-translation gave no usable result; the previous translation is still shown (reason: {{reason}}).",
+      "flawedTitle": "The translation may have problems",
+      "flaw": {
+        "placeholder": "leftover placeholder",
+        "html_entity": "leftover HTML entity",
+        "markup": "page style code",
+        "bad_date": "broken date",
+        "year_invented": "year not in the original",
+        "date_invented": "date not in the original",
+        "age_invented": "age not in the original",
+        "sentences_missing": "missing sentences",
+        "sentence_untranslated": "untranslated sentence",
+        "age_lost": "age dropped",
+        "year_lost": "year dropped",
+        "name_lost": "name dropped",
+        "name_rewritten": "name rewritten",
+        "kana_left": "kana word left"
+      },
       "failedTitle": "Bio translation failed",
       "failedBody": "No translation was produced; the original text is shown (reason: {{reason}}).",
       "failedShort": "Translation failed",
@@ -960,7 +979,8 @@
     "tabs": {
       "converge": "Converge",
       "review": "Review",
-      "catalog": "Genres"
+      "catalog": "Genres",
+      "changes": "Changes"
     },
     "converge": {
       "intro": "Preview first, then run. Tags missing from the table are judged by the LLM (needs the NFO import LLM enabled); uncertain ones go to Review and are kept as they are until decided.",
@@ -1002,6 +1022,13 @@
       "saved_other": "Saved; tags on {{count}} films were renamed.",
       "savedNoRename": "Saved.",
       "note": "Display name priority: manual translation in the translation table > edited here > built-in rewrite > JavLibrary name. Renaming also renames matching tags already in the library (library only; no NFO is written)."
+    },
+    "changes": {
+      "empty": "No changes yet",
+      "tag": "Tag",
+      "before": "Before",
+      "after": "After",
+      "revert": "Undo"
     }
   },
   "completeness": {

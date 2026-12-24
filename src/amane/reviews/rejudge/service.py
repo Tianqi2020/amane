@@ -152,6 +152,8 @@ class RescrapeNeeds:
     sites: dict[int, tuple[str, ...]] = field(default_factory=dict)
     probe_reviews: dict[int, list[int]] = field(default_factory=dict)
     """影片 id -> 为它补抓 MGS 的待审行 id: 任务真排出去的影片才给这些行记号."""
+    actors: dict[int, None] = field(default_factory=dict)
+    """(fork) 要按缓存离线重算的演员 (不联网, 不看 ``rescrape_needed``)."""
 
     def add(self, verdict: RejudgeVerdict) -> None:
         if verdict.metadata_id is None:
@@ -162,6 +164,21 @@ class RescrapeNeeds:
         probe = verdict.detail.get("mgs_probe_review")
         if isinstance(probe, int):
             self.probe_reviews.setdefault(verdict.metadata_id, []).append(probe)
+
+    async def submit_actors(self, ctx: RejudgeContext) -> None:
+        """(fork) 排只用库里快照的离线演员重算."""
+        if not self.actors:
+            return
+        from ...db.models import TaskType
+        from ...handlers.actor_refresh import BACKFILL_PRIORITY
+        from ...handlers.models import ActorScrapePayload
+
+        await ctx.repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i, offline=True, no_organize=True) for i in self.actors],
+            priority=BACKFILL_PRIORITY,
+            group_id=None,
+        )
 
     async def submit(self, ctx: RejudgeContext) -> tuple[list[int], list[int]]:
         """排重刮任务; 返回 (影片 id, 任务 id). 排了补抓 MGS 的待审行同时记一笔, 补抓没拿到时重审不再重复排."""
@@ -276,10 +293,13 @@ async def run(
                     result.skipped_changed += 1
             elif verdict.outcome is RejudgeOutcome.NEEDS_RESCRAPE and verdict.metadata_id is not None:
                 needs.add(verdict)
+            elif verdict.outcome is RejudgeOutcome.NEEDS_RESCRAPE and "recheck_actor" in verdict.detail:  # (fork)
+                needs.actors[int(verdict.detail["recheck_actor"])] = None
             if on_progress is not None and (done % 20 == 0 or done == total):
                 await on_progress(done, total, f"已判 {done}/{total}")
     result.counts = dict(counter)
     result.applied = dict(applied)
+    await needs.submit_actors(ctx)  # (fork)
     if rescrape_needed and needs.sites:
         result.rescrape_metadata_ids, result.follow_up_task_ids = await needs.submit(ctx)
     return result

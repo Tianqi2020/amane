@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -13,6 +14,7 @@ from amane.enums import MetadataField
 from amane.lineage import recompute as store_api
 from amane.llm.availability import Pause, translation_gate
 from amane.scheduler.auto_model_rerun import BACKOFF_BASE_SECONDS, MAX_ATTEMPTS, AutoModelRerun
+from amane.scheduler.retry_counts import RetryCounts, RetryState
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -135,3 +137,18 @@ async def test_missing_english_model_is_reported_once_and_only_for_romanized_ori
     with capture_logs() as logs:
         await _with(repo, _hot(english_model="m")).tick()
     assert _warnings(logs) == []
+
+
+@pytest.mark.asyncio
+async def test_attempt_limit_survives_restart(repo: Repository, pending_translate: list[int], tmp_path: Path) -> None:
+    """(fork) 次数存盘; 出现上次没见过的片才重新计数."""
+    path = tmp_path / "retry_counts.json"
+    RetryCounts(path).set("model_rerun", RetryState(MAX_ATTEMPTS, 0.0, (1, 2)))
+
+    def restarted() -> AutoModelRerun:
+        return AutoModelRerun(repo, _hot, lambda: object(), _Clock(), counts=RetryCounts(path))  # type: ignore[arg-type, return-value]
+
+    assert await restarted().tick() is None
+    pending_translate.append(3)
+    assert await restarted().tick() is not None
+    assert RetryCounts(path).get("model_rerun").count == 1

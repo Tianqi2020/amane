@@ -206,6 +206,7 @@ export const SETTINGS_LAYOUT = [
               "costar_supplement",
               "costar_gap_narrow",
               "rescue_auto_retry",
+              "online_backfill",
               "rescue_resolve_filled",
               "avwiki_alt_slug",
               "rescue_fault_threshold",
@@ -625,6 +626,7 @@ export const SETTINGS_LAYOUT = [
         id: "data",
         blocks: [
           { section: "sources" },
+          { section: "backup" },
           {
             section: "logging",
             advanced: ["debug_modules", "debug_capture_images", "debug_capture_videos"],

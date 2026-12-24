@@ -61,6 +61,7 @@ import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { Cloud115TasksSummary } from "@/components/cloud115/tasks-summary"; // (fork)
 import { ConnectionTasksHint } from "@/components/connections/connection-alert"; // (fork)
 import { HeldBanner } from "@/components/task/held-banner";
+import { PausedBanner } from "@/components/task/paused-banner"; // (fork)
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
 import { SchedulesPage } from "@/components/schedule/schedules-page"; // (fork)
@@ -227,6 +228,7 @@ function TasksRoute() {
     >
       <ResumeBanner />
       <HeldBanner />
+      <PausedBanner /> {/* (fork) */}
       <ConnectionTasksHint />
       <Cloud115TasksSummary /> {/* (fork) */}
       {narrow ? (

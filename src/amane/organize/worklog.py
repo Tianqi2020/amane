@@ -5,15 +5,18 @@
 """
 
 import csv
+import json
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 import structlog
 from pydantic import BaseModel
 
+from .. import failures  # (fork)
 from ..library.rules import WORK_LOG_FILENAME, WORK_PROGRESS_FILENAME
 from ..utils.path import is_any_descendant
 from ..utils.threads import in_thread
@@ -58,19 +61,65 @@ def _writable(path: Path, base: Path, safe_dirs: Sequence[Path] | None) -> bool:
     return safe_dirs is None or is_any_descendant(path, base, *safe_dirs)
 
 
+PENDING_FILENAME = "organize_worklog_pending.jsonl"
+"""(fork) 整理记录写不进去 (被别的程序占着) 的行先存在本机数据目录, 下次能写时补上."""
+
+
+def _read_pending(pending: Path) -> list[dict[str, Any]]:
+    try:
+        lines = pending.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:  # 写到一半被杀的末行
+            continue
+    return out
+
+
+def _queue(pending: Path, directory: Path, row: Sequence[str]) -> int:
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    with pending.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"directory": str(directory), "row": list(row)}, ensure_ascii=False) + "\n")
+    return sum(item["directory"] == str(directory) for item in _read_pending(pending))
+
+
 @in_thread
-def _append_row(directory: Path, safe_dirs: Sequence[Path] | None, row: Sequence[str]) -> None:
+def _append_row(
+    directory: Path, safe_dirs: Sequence[Path] | None, row: Sequence[str], pending: Path | None = None
+) -> None:
     target = directory / WORK_LOG_FILENAME
     if not _writable(target, directory, safe_dirs):
         logger.warning("organize worklog outside safe dirs", path=str(target))
         return
+    queued = _read_pending(pending) if pending is not None else []
+    mine = [item["row"] for item in queued if item["directory"] == str(directory)]
+    try:
+        _write_rows(target, [*mine, row])
+    except OSError as exc:
+        if pending is None:
+            raise
+        waiting = _queue(pending, directory, row)
+        logger.warning("organize worklog row queued", path=str(target), waiting=waiting, error=str(exc))
+        return
+    if mine and pending is not None:
+        rest = [item for item in queued if item["directory"] != str(directory)]
+        temp = pending.with_suffix(".tmp")
+        temp.write_text("".join(json.dumps(i, ensure_ascii=False) + "\n" for i in rest), encoding="utf-8")
+        temp.replace(pending)
+        logger.info("organize worklog queued rows written", path=str(target), rows=len(mine))
+
+
+def _write_rows(target: Path, rows: Sequence[Sequence[str]]) -> None:
     fresh = not target.exists() or target.stat().st_size == 0
     # 带 BOM 只在新建时写一次, Excel 直接打开不乱码; 追加时用无 BOM 的编码.
     with target.open("w" if fresh else "a", encoding="utf-8-sig" if fresh else "utf-8", newline="") as handle:
         writer = csv.writer(handle)
         if fresh:
             writer.writerow(CSV_HEADER)
-        writer.writerow(row)
+        writer.writerows(rows)
         handle.flush()
 
 
@@ -110,7 +159,15 @@ def _write_progress(
 class OrganizeWorklog:
     """一次 ORGANIZE 任务的工作文件写入; 写入位置是 ``directory`` (去向库根, 未设则本库根)."""
 
-    def __init__(self, directory: Path, safe_dirs: Sequence[Path] | None, source_name: str, source_path: str) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        safe_dirs: Sequence[Path] | None,
+        source_name: str,
+        source_path: str,
+        data_dir: Path | None = None,
+    ) -> None:
+        self._pending = data_dir / PENDING_FILENAME if data_dir is not None else None
         self._directory = directory
         self._safe_dirs = safe_dirs
         self._source_name = source_name
@@ -138,21 +195,23 @@ class OrganizeWorklog:
             note,
         )
         try:
-            await _append_row(self._directory, self._safe_dirs, row)
+            with failures.watch("worklog", "库根的整理记录写不进"):
+                await _append_row(self._directory, self._safe_dirs, row, self._pending)
         except OSError as exc:
             logger.warning("organize worklog write failed", path=str(self._directory), error=str(exc))
 
     async def finish(self, remaining: Sequence[RemainingFile]) -> None:
         """整份重写进度文件; 写失败只记警告."""
         try:
-            await _write_progress(
-                self._directory,
-                self._safe_dirs,
-                source_name=self._source_name,
-                source_path=self._source_path,
-                counts=self.counts,
-                remaining=remaining,
-            )
+            with failures.watch("worklog_progress", "整理进度文件写不进"):
+                await _write_progress(
+                    self._directory,
+                    self._safe_dirs,
+                    source_name=self._source_name,
+                    source_path=self._source_path,
+                    counts=self.counts,
+                    remaining=remaining,
+                )
         except OSError as exc:
             logger.warning("organize progress write failed", path=str(self._directory), error=str(exc))
 

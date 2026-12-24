@@ -7,6 +7,7 @@ from typing import IO, Literal
 import structlog
 from PIL import Image, ImageOps
 
+from .. import task_issues  # (fork)
 from ..enums import WatermarkCorner, WatermarkKind
 from ..parsing import ContentType, FileInfo, Mosaic, shows_uncensored
 from .watermarks import load_stamp
@@ -173,6 +174,7 @@ def crop_poster(
         _save_jpeg(cropped, poster_path, jpeg_quality)
         return True
     except Exception as e:
+        task_issues.warn("裁海报", thumb_path.name, e)
         logger.warning("poster crop failed", path=str(thumb_path), error=str(e))
         return False
 
@@ -345,6 +347,7 @@ def apply_cover_watermarks(
         _save_jpeg(img, path, jpeg_quality)
         return True
     except Exception as e:
+        task_issues.warn("叠封面水印", path.name, e)
         logger.warning("cover watermark failed", path=str(path), error=str(e))
         return False
 

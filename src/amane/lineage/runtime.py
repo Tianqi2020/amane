@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import structlog
 
+from .. import failures
 from ..observability import get_task_id
 from .guard import Scope
 from .rows import expand, value_row
@@ -58,5 +59,6 @@ async def flush_scope(sc: Scope) -> None:
             await store.record_changes(
                 "*", "", rows, fields=list(sc.bulk), source=sc.origin, decided_by=sc.decided_by, note=sc.note
             )
-    except Exception:
+    except Exception as exc:
         logger.error("lineage record failed", origin=sc.origin, exc_info=True)
+        failures.lost("lineage_record", "字段改动记录没写进第二层", exc)  # (fork)

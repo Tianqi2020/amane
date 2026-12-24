@@ -6,9 +6,11 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..enums import ActorGender, MoveMode
+from ..library.rules import MEDIA_EXTENSIONS
 from ..parsing import FileInfo, SubtitleIndex
 from ..utils.threads import in_thread
 from .file import PlaceOutcome, execute_organize
+from .multi_version import drop_owned_by_others
 from .path_templates import LEGACY_SUBTITLE_TEMPLATE_DEFAULT, resolve_subtitle_path
 
 if TYPE_CHECKING:
@@ -33,6 +35,10 @@ def discover_subtitles(video_path: Path, extensions: Sequence[str]) -> list[Path
 
     siblings = [child for child in parent.iterdir() if child.is_file()]
     matched = SubtitleIndex([child.name for child in siblings], exts).find(video_path)
+    # (fork) 同文件夹多个视频 (两个都留的两个版本): 名字明摆着属于另一个视频的字幕不带走.
+    matched = drop_owned_by_others(
+        matched, video_path.name, [c.name for c in siblings if c.suffix.lower() in MEDIA_EXTENSIONS]
+    )
     found = [parent / name for name in matched]
     found.sort(key=lambda p: p.name.casefold())
     return found

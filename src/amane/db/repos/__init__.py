@@ -13,6 +13,7 @@ from .actor_page_claims import ActorPageClaimsRepoMixin  # (fork)
 from .actor_refresh import ActorRefreshRepoMixin  # (fork)
 from .actor_retry import ActorRetryRepoMixin  # (fork)
 from .actor_site_backfill import ActorSiteBackfillRepoMixin  # (fork)
+from .actor_split import ActorSplitRepoMixin
 from .actor_trust import ActorTrustRepoMixin  # (fork)
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
@@ -31,6 +32,7 @@ from .facet_names import FacetNamesRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
 from .forum import ForumRepoMixin, LinkFact, LinkRow, ResourceRow, TrackingRow  # (fork)
+from .genre_changes import GenreChangesRepoMixin  # (fork)
 from .genres import GenresRepoMixin
 from .identity_reviews import (
     IdentityAlreadyResolved,
@@ -54,7 +56,14 @@ from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, Ta
 from .online_checks import OnlineChecksRepoMixin  # (fork)
 from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
-from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
+from .orphans import (
+    ORPHAN_KINDS,
+    OrphanCleanupBusy,
+    OrphanEntity,
+    OrphanKindScan,
+    OrphanRestoreConflict,
+    OrphansRepoMixin,
+)
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .pinned_urls import PinnedUrlsRepoMixin  # (fork)
 from .post_batch_dedup import PostBatchDedupRepoMixin  # (fork)
@@ -87,6 +96,7 @@ from .series_shelf import SeriesShelfRepoMixin, SeriesShelfRow, SeriesShelfSort 
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
+from .task_transient import TaskTransientRepoMixin  # (fork)
 from .tasks import TasksRepoMixin
 from .unmask import UnmaskDecisionInput, UnmaskRecordRow, UnmaskRepoMixin, decisions_by_field
 from .unresolved import ActorFieldAlreadyResolved, UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
@@ -107,6 +117,7 @@ __all__ = [
     "ActorRefreshRepoMixin",  # (fork)
     "ActorRetryRepoMixin",  # (fork)
     "ActorSiteBackfillRepoMixin",  # (fork)
+    "ActorSplitRepoMixin",  # (fork)
     "ActorTrustRepoMixin",  # (fork)
     "AgentRepoMixin",
     "BackfillMetadataRow",
@@ -131,6 +142,7 @@ __all__ = [
     "FilmCatalogMatch",
     "FilmSeriesNames",  # (fork)
     "ForumRepoMixin",
+    "GenreChangesRepoMixin",
     "GenresRepoMixin",
     "HoldEntry",
     "HoldStatus",
@@ -163,6 +175,7 @@ __all__ = [
     "OrphanCleanupBusy",
     "OrphanEntity",
     "OrphanKindScan",
+    "OrphanRestoreConflict",
     "OrphansRepoMixin",
     "PerformerFlagsRepoMixin",
     "PinnedUrlsRepoMixin",  # (fork)
@@ -205,6 +218,7 @@ __all__ = [
     "TagReviewCandidates",
     "TagTranslationsRepoMixin",
     "TaskGroupsRepoMixin",
+    "TaskTransientRepoMixin",
     "TasksRepoMixin",
     "TrackingRow",
     "TranslationCandidateRow",

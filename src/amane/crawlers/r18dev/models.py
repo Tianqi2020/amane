@@ -78,6 +78,17 @@ class R18SeriesWork(BaseModel):
     actresses: list[str] = Field(default_factory=list)
 
 
+class R18Product(BaseModel):
+    """(fork) 一部作品的一行商品 (配信 / 通販 / 租赁), 系列清单补资料用 (``crawlers/series_facts.py``)."""
+
+    content_id: str
+    dvd_id: str | None = None
+    service_code: str | None = None
+    release_date: datetime.date | None = None
+    runtime_mins: int | None = None
+    actresses: list[str] = Field(default_factory=list)
+
+
 class R18WorkTraits(BaseModel):
     """系列清单判定作品种类要的两样: 片长与相关分类 (``crawlers/series_kinds.py``)."""
 

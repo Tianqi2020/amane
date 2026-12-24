@@ -1,0 +1,55 @@
+"""(fork) 任务里某一步没做成、但任务本身照常完成: 记下来, 落进任务结果的「完成但有问题」 (``task_warnings``).
+
+出错的地方调 ``warn``; worker 用 ``run_collecting`` 跑处理器, 结束时把记下的并进 ``TaskResult.warnings``.
+收集器挂在上下文变量上, 子任务与 ``asyncio.to_thread`` 里同样记得到. 不在任务里时 (接口、后台循环) 退回告警栏.
+"""
+
+from __future__ import annotations
+
+from contextvars import ContextVar
+from typing import TYPE_CHECKING
+
+from . import failures
+from .task_warnings import TaskWarning
+
+if TYPE_CHECKING:
+    from pydantic import BaseModel
+
+    from .handlers.protocol import TaskHandler, TaskResult
+
+MAX_ITEMS = 200
+"""一个任务最多记这么多条不同的问题, 超出的只计条数."""
+
+_sink: ContextVar[dict[tuple[str, str, str], TaskWarning] | None] = ContextVar("task_issues", default=None)
+
+
+def warn(step: str, subject: str, reason: BaseException | str) -> None:
+    """``step`` 这一步对 ``subject`` 没做成. 同一步同一对象同一原因只记一条并累计次数."""
+    text = failures.reason_of(reason)
+    items = _sink.get()
+    if items is None:
+        failures.note(f"task_issue:{step}", f"{step}一直没做成", text)
+        return
+    key = (step, subject, text)
+    if key not in items and len(items) >= MAX_ITEMS:
+        key = (step, "其余", "")
+        text = "条数太多, 明细见任务日志"
+        subject = "其余"
+    if key in items:
+        items[key].count += 1
+    else:
+        items[key] = TaskWarning(step=step, subject=subject, reason=text)
+
+
+async def run_collecting[P: BaseModel | dict, R: BaseModel | dict](
+    handler: TaskHandler[P, R], payload: P
+) -> TaskResult[R]:
+    """跑一个处理器并收下它途中记的问题."""
+    items: dict[tuple[str, str, str], TaskWarning] = {}
+    token = _sink.set(items)
+    try:
+        result = await handler.handle(payload)
+    finally:
+        _sink.reset(token)
+    result.warnings.extend(items.values())
+    return result
