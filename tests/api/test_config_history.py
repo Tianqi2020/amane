@@ -75,3 +75,17 @@ async def test_revert_skips_items_changed_since(client: AsyncClient, repo: Repos
 
     assert reverted.json()["reverted"] == 0 and "worker.concurrency" in reverted.json()["skipped"][0]
     assert (await client.get("config")).json()["worker"]["concurrency"] == worker["concurrency"] + 2
+
+
+async def test_save_succeeds_when_the_record_cannot_be_written(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def full(**_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(repo, "record_kept", full)
+    old = (await client.get("config")).json()["scraping"]["placeholder_auto"]
+
+    resp = await client.patch("config", json={"scraping": {"placeholder_auto": not old}})
+
+    assert resp.status_code == 200 and resp.json()["scraping"]["placeholder_auto"] is not old, resp.text

@@ -8,10 +8,15 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
+
+from ... import failures
 from ...config import HotSettings
 from ...config.secrets import SECRET_PLACEHOLDER, redact_secrets, redact_urls_fallback
 from ...db import Repository
 from ...undo import HANDLERS, RestoreBlocked, read_archive, undo_dir
+
+logger = structlog.get_logger(__name__)
 
 KIND = "config_change"
 _TITLE_LIMIT = 200
@@ -127,13 +132,18 @@ def plan_revert(items: list[dict[str, Any]], current: dict[str, Any]) -> Revert:
 
 
 async def record_config_change(repo: Repository, before: dict[str, Any], after: dict[str, Any]) -> None:
-    items = changes(before, after, redacted(before), redacted(after))
-    if not items:
-        return
-    title = "改设置: " + "; ".join(_line(item) for item in items)
-    if len(title) > _TITLE_LIMIT:
-        title = f"{title[:_TITLE_LIMIT]}… 共 {len(items)} 项"
-    await repo.record_kept(kind=KIND, title=title, action="update", batch=None, payload={"changes": items})
+    """记不下来只告警: 设置此时已经生效, 不能让请求报失败、后面的步骤也不跑."""
+    try:
+        items = changes(before, after, redacted(before), redacted(after))
+        if not items:
+            return
+        title = "改设置: " + "; ".join(_line(item) for item in items)
+        if len(title) > _TITLE_LIMIT:
+            title = f"{title[:_TITLE_LIMIT]}… 共 {len(items)} 项"
+        await repo.record_kept(kind=KIND, title=title, action="update", batch=None, payload={"changes": items})
+    except Exception as exc:
+        logger.warning("config change not recorded", error=str(exc))
+        failures.note("config_history", "设置已保存, 但修改记录没写进去, 这次改动不能一键改回", exc, threshold=1)
 
 
 async def recorded_changes(repo: Repository, record_id: int) -> list[dict[str, Any]] | None:

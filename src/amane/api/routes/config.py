@@ -258,7 +258,10 @@ async def save_config_patch(
     logger.info(
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )
-    await _record_replaced_cookies(before, config, repo)  # (fork)
+    try:  # (fork) 设置已经生效: 记录写不进只告警, 后面的重判、规则重写、通知照跑
+        await _record_replaced_cookies(before, config, repo)
+    except Exception as e:
+        logger.warning("cookie replacement not recorded", error=scrub(str(e)))
     if before is not None:  # (fork) 前后值记进修改记录, 可改回
         await record_config_change(repo, dict(before), config.hot.model_dump(mode="json"))
 
