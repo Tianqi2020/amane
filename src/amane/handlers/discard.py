@@ -42,6 +42,7 @@ from ..media.packs import Packed, PackJob, in_thread, pack_files, withdraw_packs
 from ..media.video_probe import media_report, probe_video_size
 from ..organize.subtitles import discover_subtitles
 from ..parsing.file_info import parse_file_info
+from ..utils.path import path_key
 from ..utils.settle import settle_before_cancel  # (fork)
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
@@ -59,6 +60,14 @@ if TYPE_CHECKING:
     from ..parsing.file_info import VideoSize
 
 logger = structlog.get_logger()
+
+
+def _has_size(path: str, size: int) -> bool:
+    try:
+        return Path(path).stat().st_size == size
+    except OSError:
+        return False
+
 
 __all__ = ["DiscardHandler", "DiscardRestoreHandler", "build_tool"]
 
@@ -623,7 +632,9 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         for archive in record.archives:
             if archive.library_id not in libraries:
                 raise files.DiscardError(f"视频原所属的媒体库已不存在: {archive.video.path}")
-            if await self._repo.get_media_file_by_path(archive.video.path) is not None:
+            existing = await self._repo.get_media_file_by_path(archive.video.path)
+            # (fork) 没绑影片、大小相符的记录 (扫描把放回来的原文件又登记了一次) 由本次接管
+            if existing is not None and not (existing.metadata_id is None and existing.size == archive.video.size):
                 raise files.DiscardError(f"原位置已有同路径的文件记录, 不覆盖: {archive.video.path}")
             # 指纹比对是慢哈希, 放进线程.
             tool, probe = await asyncio.to_thread(_restore_tools, base_tool, config, archive)
@@ -739,6 +750,45 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             ),
         )
 
+    async def after_test_undo(self, restored: set[str]) -> None:
+        """(fork) 测试模式撤回只退文件不退数据库: 这次撤回放回了原文件的弃置片, 一并取消弃置状态、重新登记.
+
+        ``restored`` 是撤回过的路径 (``path_key``). 原文件不齐、大小不符或片在暂停处理的不动.
+        """
+        libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
+        for metadata_id in await self._repo.list_discarded_ids():
+            meta = await self._repo.get_metadata(metadata_id)
+            if meta is None:
+                continue
+            try:
+                record = DiscardRecord.model_validate(meta.discard or {})
+                members = [m for a in record.archives for m in a.members]
+                if not any(path_key(m.path) in restored for m in members):
+                    continue
+                if any(a.library_id not in libraries for a in record.archives):
+                    continue
+                if not await asyncio.to_thread(lambda ms=members: all(_has_size(m.path, m.size) for m in ms)):
+                    continue
+                await self._repo.ensure_not_held([meta.number])
+                try:
+                    prepared, _, pending = await self._prepare_internal(metadata_id, record)
+                except (files.DiscardError, RarError) as exc:
+                    task_issues.warn("还原缓存 (可在详情页补做)", meta.number, exc)
+                    prepared, pending = None, True
+                try:
+                    for archive in record.archives:
+                        await self._register(archive, libraries[archive.library_id], metadata_id)
+                    _, failed = await self._apply_internal(prepared)
+                    await self._repo.clear_metadata_discard(metadata_id)
+                    await self._move_cached_files_back(metadata_id)
+                    await self._record_internal_state(metadata_id, prepared, pending or failed)
+                finally:
+                    if prepared is not None:
+                        prepared.close()
+                logger.info("discard state cleared by test mode undo", metadata_id=metadata_id)
+            except (ProcessingHeld, ValueError, OSError) as exc:
+                task_issues.warn("撤回后取消弃置状态", meta.number, exc)
+
     async def _prepare_internal(
         self, metadata_id: int, record: DiscardRecord
     ) -> tuple[PreparedRestore | None, list[str], bool]:
@@ -795,7 +845,9 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         """视频放回后重新登记 (外挂字幕随目录扫描识别); 登记失败只记日志, 文件已在原位, 下次刷新会登记."""
         video = Path(archive.video.path)
         try:
-            media = await register_media_file(self._repo, archive.library_id, video, library=library)
+            media = await self._repo.get_media_file_by_path(str(video))  # (fork) 已有记录直接接管
+            if media is None:
+                media = await register_media_file(self._repo, archive.library_id, video, library=library)
             assert media.id is not None
             await finalize_media_file(self._repo, media.id, metadata_id)
         except Exception as exc:

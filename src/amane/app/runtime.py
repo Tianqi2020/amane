@@ -1292,7 +1292,13 @@ def build_handlers(
             library_locks=library_locks,
             hot_source=hot_source,
         ),
-        TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
+        TaskType.TEST_MODE_UNDO: TestModeUndoHandler(
+            repo,
+            library_locks=library_locks,
+            discard_restore=DiscardRestoreHandler(
+                repo, hot, library_locks=library_locks, resource_store=resource_store
+            ),
+        ),
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks, resource_store=resource_store),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(
             repo, hot, library_locks=library_locks, resource_store=resource_store

@@ -1623,6 +1623,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         await self._drop_embeddings(source_id_list)
         return target
 
+    async def list_discarded_ids(self) -> list[int]:
+        """(fork) 全部已弃置影片的 id."""
+        async with self._session() as session:
+            rows = (await session.exec(select(Metadata.id).where(col(Metadata.discarded_at).is_not(None)))).all()
+        return [i for i in rows if i is not None]
+
     async def list_discarded_video_dirs(self) -> list[str]:
         """全部已弃置条目记录的原视频所在目录 (去重); 弃置记录损坏的条目跳过.
 
