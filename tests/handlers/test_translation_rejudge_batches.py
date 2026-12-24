@@ -68,7 +68,7 @@ async def _translated_actors(repo: Repository, names: tuple[str, ...]) -> list[i
 
 
 async def _queued(repo: Repository) -> list[int]:
-    tasks, _ = await repo.list_tasks(task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE)
+    tasks = await repo.list_tasks(task_types=[TaskType.ACTOR_OVERVIEW_TRANSLATE])
     payloads = [ActorOverviewTranslatePayload.model_validate(t.payload) for t in tasks]
     return sorted(i for p in payloads for i in p.actor_ids or [])
 
@@ -118,10 +118,10 @@ async def test_rejudge_waits_for_rule_reruns(
     seen: list[int] = []
 
     async def ready() -> bool:
-        seen.append(len((await repo.list_tasks(task_type=TaskType.SCRAPE))[0]))
+        seen.append(len(await repo.list_tasks(task_types=[TaskType.SCRAPE])))
         return len(seen) > 2
 
     await rejudge_translations(repo, store, _hot(), ready)
     assert seen == [0, 0, 0]
-    assert len((await repo.list_tasks(task_type=TaskType.SCRAPE))[0]) == 1
+    assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1
     assert MetadataField.PLOT in _hot().llm.translate_fields
