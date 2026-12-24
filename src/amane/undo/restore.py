@@ -94,6 +94,8 @@ class _Restorer:
         self.recorder = recorder
         self.result = result
         self.ids: dict[tuple[str, Any], Any] = {}
+        self.done: dict[str, Any] = {}
+        """写回过的行 -> 它现在的编号: 只放回一部分的记录再点时不重复写."""
 
     def remap(self, table: str, row: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
         """把指向别表的列换成现在的编号; 第二项是指向的对象没放回来的列."""
@@ -168,6 +170,7 @@ class _Restorer:
         if has_rowid_id(table):
             row.setdefault("id", rowid)
             self.ids[(table, original["id"])] = row["id"]
+        self.done[_done_key(table, original)] = row.get("id")
         self.result.restored += 1
         self.result.inserted.append((table, row, root))
         self.recorder.add({"t": table, "before": None, "after": row, "root": root})
@@ -317,6 +320,10 @@ def _same_row(saved: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
     return created is None or "created_at" not in current or _same(created, current["created_at"])
 
 
+def _done_key(table: str, row: Mapping[str, Any]) -> str:
+    return json.dumps([table, _ident(table, row)], ensure_ascii=False, default=str)
+
+
 def _target(table: str, column: str) -> str:
     return dict(references(table)).get(column, "")
 
@@ -346,11 +353,17 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
         batch=record.batch and f"restore-{record.batch}",
     ) as recorder:
         restorer = _Restorer(session, recorder, result)
+        restorer.done = json.loads(record.restored_note or "{}").get("done", {})  # 上次只放回了一部分
         entries = _ordered(body["entries"])
         for saved in body.get("parents", []):
             await restorer.parent(saved)
         for entry in entries:
             if entry["after"] is None:
+                table, before = entry["t"], entry["before"]
+                if (key := _done_key(table, before)) in restorer.done:
+                    if "id" in before:
+                        restorer.ids[(table, before["id"])] = restorer.done[key]
+                    continue
                 await restorer.insert(entry)
         for entry in entries:
             if entry["after"] is not None and entry["before"] is not None:
@@ -362,9 +375,14 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
             await handler(session, record, body["payload"], result)
         await session.flush()
         await finish_restore(session, record, result)
-        if result.restored or not (result.missing or result.skipped):
-            record.restored_at = datetime.now(UTC)
+        if result.missing:  # 只放回一部分: 不算已恢复, 可以再点, 超容量清理也不当它恢复过
+            complete = False
+        else:
+            complete = bool(result.restored or restorer.done or not result.skipped)
+        if complete or restorer.done:
+            record.restored_at = datetime.now(UTC) if complete else None
             note = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}
+            note["done"] = restorer.done
             record.restored_note = json.dumps(note, ensure_ascii=False, default=str)
             session.add(record)
         new = await recorder.commit()

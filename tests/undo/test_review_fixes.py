@@ -7,7 +7,7 @@ import time
 import pytest
 from sqlmodel import SQLModel, select
 
-from amane.db.models import Actor, FacetKind, Metadata, Studio
+from amane.db.models import Actor, Comment, FacetKind, Metadata, Studio
 from amane.db.repository import Repository
 from amane.db.shielded import ShieldedSession
 from amane.undo import recording, undo_dir
@@ -115,3 +115,25 @@ async def test_locks_and_sources_are_reverted_key_by_key(repo: Repository) -> No
 
     [meta] = await _all(repo, Metadata)
     assert meta.locked_fields == ["studio"] and meta.field_sources == {"studio": "dmm"}
+
+
+async def test_partial_restore_can_be_retried_without_duplicates(repo: Repository) -> None:
+    films = [(await repo.upsert_metadata(number)).id or 0 for number in ("TST-001", "TST-002")]
+    ids = [(await repo.create_comment(film, f"评 {film}")).id for film in films]
+    async with repo._session() as session, recording(session, kind="t", title="t", action="delete") as rec:
+        await rec.capture("comments", ids)
+        for comment_id in ids:
+            await session.delete(await session.get(Comment, comment_id))
+        await rec.commit()
+    async with repo._session() as session:
+        await session.delete(await session.get(Metadata, films[1]))
+        await session.commit()
+
+    first = await _restore_oldest(repo, "t")
+    second = await _restore_oldest(repo, "t")
+
+    assert first.restored == 1 and len(first.missing) == 1
+    assert second.restored == 0 and len(second.missing) == 1 and not second.already
+    assert len(await _all(repo, Comment)) == 1
+    records, _ = await repo.list_undo_records(kind="t")
+    assert records[-1].restored_at is None and records[-1].restored_note

@@ -232,6 +232,11 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
                       >
                         {t("detail")}
                       </Button>
+                      {!item.restored_at && item.restored_note ? (
+                        <Badge variant="light" color="gray" style={{ flexShrink: 0 }}>
+                          {t("states.partial")}
+                        </Badge>
+                      ) : null}
                       {item.restored_at ? (
                         <Badge variant="light" color="gray" style={{ flexShrink: 0 }}>
                           {t("states.restored")}

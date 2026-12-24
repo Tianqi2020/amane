@@ -14,7 +14,8 @@
   "states": {
     "all": "All",
     "open": "Not restored",
-    "restored": "Restored"
+    "restored": "Restored",
+    "partial": "Partly restored"
   },
   "ops": {
     "delete": "Deleted",

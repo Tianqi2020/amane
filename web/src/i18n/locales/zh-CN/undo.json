@@ -14,7 +14,8 @@
   "states": {
     "all": "全部",
     "open": "未恢复",
-    "restored": "已恢复"
+    "restored": "已恢复",
+    "partial": "部分恢复"
   },
   "ops": {
     "delete": "删除",
