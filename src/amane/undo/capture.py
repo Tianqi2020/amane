@@ -40,6 +40,7 @@ class Recorder:
         self._name = new_name()
         self._before: dict[_Key, dict[str, Any]] = {}
         self._roots: dict[_Key, None] = {}
+        self._scans: list[tuple[str, str, tuple[Any, ...]]] = []
         self._parents: dict[tuple[str, Any], dict[str, Any]] = {}
         self.entries: list[dict[str, Any]] = []
         self.committed = False
@@ -59,10 +60,30 @@ class Recorder:
                 fresh.setdefault(key[0], []).append(row)
         for name, batch in fresh.items():
             await self._note_parents(name, batch)
+        await self._write_before()
+        return len(found)
+
+    async def capture_rows(self, table: str, column: str, values: Iterable[Any]) -> None:
+        """只取 ``table`` 里 ``column`` 在 ``values`` 中的这些行 (不带子表): 给「改了但不删」的行用.
+
+        改完之后按同样的条件再查一遍, 多出来的行记为新增.
+        """
+        await self._session.flush()
+        wanted = tuple(values)
+        self._scans.append((table, column, wanted))
+        fresh: list[dict[str, Any]] = []
+        for row in await select_rows(self._session, table, column, wanted):
+            key = _key(table, row)
+            if key not in self._before:
+                self._before[key] = row
+                fresh.append(row)
+        await self._note_parents(table, fresh)
+        await self._write_before()
+
+    async def _write_before(self) -> None:
         await self._write(
             [{"t": k[0], "before": _clean(k[0], r), "root": k in self._roots} for k, r in self._before.items()]
         )
-        return len(found)
 
     def add(self, entry: dict[str, Any]) -> None:
         """直接给一条改动 (放回时用): ``{"t", "before", "after", "root"}``."""
@@ -150,6 +171,12 @@ class Recorder:
                 if key not in self._before and key not in known:
                     known.add(key)
                     self.entries.append({"t": key[0], "before": None, "after": _clean(key[0], found), "root": False})
+        for table, column, values in self._scans:
+            for row in await select_rows(self._session, table, column, values):
+                key = _key(table, row)
+                if key not in self._before and key not in known:
+                    known.add(key)
+                    self.entries.append({"t": table, "before": None, "after": _clean(table, row), "root": False})
 
     async def stage(self) -> UndoRecord | None:
         """取后像、写留档、把记录加进事务 (不提交). 什么都没变返回 None."""
@@ -163,7 +190,8 @@ class Recorder:
             if e["after"] is None
             for column, target in references(e["t"])
         }
-        self._parents = {k: v for k, v in self._parents.items() if k in gone}
+        deleted = {(e["t"], e["before"].get("id")) for e in self.entries if e["after"] is None}  # 本身就在记录里的
+        self._parents = {k: v for k, v in self._parents.items() if k in gone and k not in deleted}
         await self._write(self.entries)
         if self.side_path.is_file():
             self.record.bytes += self.side_path.stat().st_size

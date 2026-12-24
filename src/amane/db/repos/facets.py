@@ -34,7 +34,7 @@ from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.placeholder import is_placeholder
-from ...undo import BATCH_SIZE, new_batch, recording  # (fork)
+from ...undo import BATCH_SIZE, new_batch, recording, staged  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
@@ -315,6 +315,17 @@ async def _write_actor_person(session: AsyncSession, actor: Actor) -> Actor | No
     db.updated_at = _utcnow()
     session.add(db)
     return db
+
+
+_FACET_LABELS = {
+    FacetKind.ACTOR: "演员",
+    FacetKind.DIRECTOR: "导演",
+    FacetKind.TAG: "标签",
+    FacetKind.USER_TAG: "用户标签",
+    FacetKind.STUDIO: "片商",
+    FacetKind.PUBLISHER: "发行商",
+    FacetKind.SERIES: "系列",
+}
 
 
 class FacetsRepoMixin(RepositoryMixinBase):
@@ -1623,22 +1634,53 @@ class FacetsRepoMixin(RepositoryMixinBase):
         ids = unique_ids(facet_ids)
         if not ids:
             return 0, 0
-        async with self._write_session() as session:
+        removed: set[int] = set()
+        async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
-            if kind == FacetKind.USER_TAG:
-                tags = list((await session.exec(select(UserTag).where(col(UserTag.id).in_(ids)))).all())
-                removed = {int(tag.id) for tag in tags if tag.id is not None}
-                if removed:
-                    await purge_user_tag_links(session, list(removed))
-                    for tag in tags:
+            entity: Any = (
+                UserTag
+                if kind == FacetKind.USER_TAG
+                else (LINK_FACETS[kind] if kind in LINK_FACETS else SCALAR_FACETS[kind]).entity
+            )
+            table = str(entity.__tablename__)
+            batch = new_batch() if len(ids) > BATCH_SIZE else None  # (fork) 每批一条撤销记录, 同一个事务
+            for offset in range(0, len(ids), BATCH_SIZE):
+                found = (
+                    await session.exec(select(entity).where(col(entity.id).in_(ids[offset : offset + BATCH_SIZE])))
+                ).all()
+                if not found:
+                    continue
+                part = [int(row.id) for row in found]
+                names = [row.name for row in found]
+                label = _FACET_LABELS[kind]
+                record = records.new(
+                    kind="facet_delete",
+                    title=f"删除{label}: {names[0]}"
+                    if len(found) == 1
+                    else f"删除{label} {len(found)} 个 ({'、'.join(names[:3])} 等)",
+                    action="delete",
+                    entity=table,
+                    entity_id=part[0] if len(part) == 1 else None,
+                    batch=batch,
+                )
+                await record.capture(table, part)
+                if kind == FacetKind.USER_TAG:
+                    await purge_user_tag_links(session, part)
+                    for tag in found:
                         await session.delete(tag)
-            elif kind in LINK_FACETS:
-                removed, _missing = await delete_link_facets(session, LINK_FACETS[kind], ids, add_rule=add_rule)
-            elif kind in SCALAR_FACETS:
-                removed, _missing = await delete_scalar_facets(session, SCALAR_FACETS[kind], ids, add_rule=add_rule)
-            else:
-                raise ValueError(f"unknown facet kind: {kind}")
-            await session.commit()
+                    removed |= set(part)
+                elif kind in LINK_FACETS:
+                    done, _missing = await delete_link_facets(
+                        session, LINK_FACETS[kind], part, add_rule=add_rule, recorder=record
+                    )
+                    removed |= set(done)
+                else:
+                    done, _missing = await delete_scalar_facets(
+                        session, SCALAR_FACETS[kind], part, add_rule=add_rule, recorder=record
+                    )
+                    removed |= set(done)
+                await record.stage()
+            await records.commit()
             request_orphan_sweep()  # (fork) 删分类会改影片, 别的条目可能空了
         deleted = len(removed)
         return deleted, len(ids) - deleted
