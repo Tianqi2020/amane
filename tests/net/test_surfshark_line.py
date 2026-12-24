@@ -199,6 +199,23 @@ async def test_node_that_worked_before_is_tried_again_soon(
     assert await _settled(line) == (["bb-two", "aa-one"] if proven else ["bb-two"])
 
 
+async def test_line_reconnects_as_soon_as_the_first_node_is_free(
+    make: Make, settings: LineSettings, clock: Clock
+) -> None:
+    """断开之后全部节点都在休息: 最早休息完的一到时间就连接, 不等满 ``RETRY_S``."""
+    line = make(FakeMihomo())
+    line.configure(replace(settings, skip=frozenset(CODES[2:])))
+    assert await _settled(line) == ["aa-one", "bb-two"]
+    clock.now += settings.idle_s + 1
+    await _until(line, "idle")
+    line.rest(SITE, "aa-one", 90)
+    line.rest(SITE, "bb-two", 2700)
+    assert await _settled(line) == []
+    assert line.status().problem == "没有可用的节点: 列表里的节点都被排除了" and line.free_in(SITE) == 90
+    clock.now += 91
+    assert await _settled(line) == ["aa-one"]
+
+
 async def test_program_that_cannot_be_installed_is_reported(make: Make, settings: LineSettings) -> None:
     async def missing() -> Path:
         raise LineError("下载 mihomo 失败: HTTP 503")

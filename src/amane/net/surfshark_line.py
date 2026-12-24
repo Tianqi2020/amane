@@ -354,8 +354,12 @@ class NodeLine:
             logger.warning("surfshark node record not saved", problem=type(exc).__name__)
 
     def _give_up(self, problem: str) -> None:
-        self._retry_at = self._clock() + RETRY_S
-        logger.warning("surfshark nodes unavailable", problem=problem, retry_s=RETRY_S)
+        """``RETRY_S`` 后再连接; 停用的节点在那之前到期的, 到期就连."""
+        now = self._clock()
+        waits = (until - now for until in (*self._barred.values(), *self._dead.values()) if until > now)
+        wait = min([RETRY_S, *waits])
+        self._retry_at = now + wait
+        logger.warning("surfshark nodes unavailable", problem=problem, retry_s=round(wait))
         self._report(problem)
 
     def _report(self, problem: str | None) -> None:
