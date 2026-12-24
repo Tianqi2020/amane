@@ -27,6 +27,7 @@ import structlog
 from structlog.contextvars import bind_contextvars
 
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
+from ..crawlers import partial as page_gaps
 from ..crawlers.cast_names import clean_cast_names  # (fork)
 from ..crawlers.editions import (  # (fork)
     FORMAT_KINDS,
@@ -3467,6 +3468,17 @@ def _decode_short_fields(meta: MediaMetadata) -> None:
         actor.name = decode_entities(actor.name)
 
 
+def _keep_full_cast(meta: MediaMetadata, previous: Any) -> None:
+    """(fork) 这次演员名单没取全 (``partial`` 带 cast) 时, 沿用库里同一页上次的完整名单; 标记保留, 下次仍补抓."""
+    if page_gaps.CAST not in meta.partial or meta.actors or not isinstance(previous, Mapping):
+        return
+    if page_gaps.CAST in (previous.get("partial") or ()) or not previous.get("actors"):
+        return
+    url = str(previous.get("source_url") or "")
+    if meta.source_url and normalize_detail_url(url) == normalize_detail_url(meta.source_url):
+        meta.actors = MediaMetadata.model_validate({"number": meta.number, "actors": previous["actors"]}).actors
+
+
 def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery, *, fetched: bool = False) -> bool:
     """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 站点的结果不过滤.
 
@@ -3970,6 +3982,7 @@ async def _fetch_one(
             return reused
         return node, None
     normalized = _normalize_source_text(fetched, site)
+    _keep_full_cast(normalized, raw_cached or _find_snapshot(_FROZEN_RAW.get(), site, lang))  # (fork)
     if (
         query.file_duration is not None
         and getattr(crawler, "picks_by_file_evidence", False)
@@ -5529,7 +5542,11 @@ async def _cdn_probe_result(
             return list(saved.thumbs), list(saved.posters)
     if cand.node.site in _CACHE_ONLY_SITES.get() or cand.node.site in state.frozen_sites:
         return (list(saved.thumbs), list(saved.posters)) if saved is not None else ([], [])
-    thumbs, posters = await probe(cand.data)
+    try:
+        thumbs, posters = await probe(cand.data)
+    except Exception:  # (fork) 图床没问到: 不记探测时间 (下次再探), 先用快照里已有的结果
+        current().warning("cdn probe failed", site=cand.node.site, exc_info=True)
+        return (list(saved.thumbs), list(saved.posters)) if saved is not None else ([], [])
     stamp = CdnProbe(thumbs=thumbs, posters=posters, probed_at=datetime.now(UTC).isoformat())
     cand.data.cdn_probe = stamp
     stored = state.fetched.get(cand.key)

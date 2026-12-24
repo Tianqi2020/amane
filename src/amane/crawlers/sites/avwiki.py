@@ -107,6 +107,7 @@ def parse_work_page(text: str, url: str) -> MediaMetadata | None:
     maker = _dd_text(dl, "メーカー")
     label = _dd_text(dl, "レーベル")
     release = _dd_text(dl, "配信開始日")
+    series = _dd_text(dl, "シリーズ")  # (fork)
     fanza = _dd_text(dl, "FANZA品番")
     cover = (html.xpath('//div[contains(@class,"article-thumbnail")]//img/@src').get() or "").split("?", 1)[0]
     return MediaMetadata(
@@ -115,6 +116,7 @@ def parse_work_page(text: str, url: str) -> MediaMetadata | None:
         actors=film_actors(names),
         studio=maker or None,
         publisher=label or None,
+        series=series or None,
         release=release or None,
         release_digital=release or None,
         thumb_urls=image_candidates(cover) if cover else [],
@@ -140,6 +142,7 @@ class AvWikiCrawler(Crawler):
                     MetadataField.ACTORS,
                     MetadataField.STUDIO,
                     MetadataField.PUBLISHER,
+                    MetadataField.SERIES,
                     MetadataField.POSTER_URLS,
                     MetadataField.THUMB_URLS,
                 }

@@ -13,7 +13,7 @@
 检索是关键词模糊匹配, 结果里可能混入别的商品 (同片的蓝光版、同名周边), 因此逐个核对商品页的「カタログNo」
 (``ld+json`` 的 ``productID``) 与番号去掉短横线后完全相同才采用, 最多核对 ``_MAX_CANDIDATES`` 个.
 
-字段: 标题、カタログNo、发售日、封面 (竖版正面, 约 140x190)、简介. 商品页没有时长、系列、标签.
+字段: 标题、カタログNo、发售日、封面 (竖版正面, 约 140x190)、简介; 时长只有部分商品写在简介里 (``収録時間: 110分``). 商品页没有系列、标签.
 片商 / 发行商不取: ``ld+json`` 的 ``manufacturer`` 与「レーベル」都是 HMV 的发行商 (实测不同片商的片都写 ティーアイエス), 不是片商.
 出演者: 多人作品读「キャスト」行, 单人作品 ``brand.name`` 即演员名 (商品要挂在同名艺人页下, 否则不取); 站内标题末尾会附上演员名, 已知演员名从标题末尾去掉.
 """
@@ -33,7 +33,7 @@ from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, fold_number
 
-_ENCODING = "cp932"
+ENCODING = "cp932"
 #: 年龄确认 cookie, 值与 ``/product/certifyset/age/18/`` 的 Set-Cookie 一致 (``VISIT_DATE`` 为空).
 _AGE_COOKIE = {"CERTIFY": "CERTIFY=18&VISIT%5FDATE="}
 _MAX_CANDIDATES = 3
@@ -42,6 +42,10 @@ _NOT_FOUND_TEXT = "は見つかりませんでした"
 _PLOT_SOURCE = re.compile(r"\s*[（(]販売元資料より[）)]\s*$")
 #: 站点把 ``<br>`` 双重转义后写成全角 ``＆lt;br＆gt;`` (不是 HTML 实体, 不会被解码), 按换行处理.
 _PLOT_BREAK = re.compile(r"＆lt;br\s*/?＆gt;", re.IGNORECASE)
+#: (fork) 「フォーマット」里算影碟的写法.
+_VIDEO_FORMAT = re.compile(r"(DVD|Blu-?ray|BD|ブルーレイ|UHD|4K)", re.IGNORECASE)
+#: (fork) 简介里写的片长.
+_PLOT_RUNTIME = re.compile(r"収録時間\s*[:：]\s*(\d+)\s*分")
 #: 标题末尾的版式注记.
 _FORMAT_SUFFIX = re.compile(r"\s*[（(](?:ブルーレイディスク|Blu-ray Disc|DVD)[）)]\s*$")
 #: 站内同名艺人的区分后缀 (``皆瀬あかり (Adult)``, 艺人页地址里写作 ``-Adult``), 不属于名字.
@@ -104,6 +108,18 @@ def _info_rows(html: Selector) -> dict[str, list[str]]:
     return rows
 
 
+def _non_video_formats(rows: dict[str, list[str]]) -> list[str]:
+    """「フォーマット」写了、却没有一个是影碟时返回它们 (页面没写版式的照旧收)."""
+    formats = rows.get("フォーマット") or []
+    return [] if any(map(_VIDEO_FORMAT.match, formats)) else formats
+
+
+def not_a_film(text: str) -> str | None:
+    """商品页明确是别的东西 (CD / 唱片) 时返回理由; 重新解析据此撤掉以前收下的快照."""
+    formats = _non_video_formats(_info_rows(Selector(text=text)))
+    return f"不是影碟: {'、'.join(formats)}" if formats else None
+
+
 def _plot(html: Selector) -> str | None:
     block = html.xpath(
         '//h2[contains(@class,"heading")][normalize-space()="内容詳細"]/parent::div/following-sibling::div[1]'
@@ -153,7 +169,7 @@ class HmvCrawler(Crawler):
         return CrawlerProfile(name=SiteName.HMV, base_url="https://www.hmv.co.jp", cookies=dict(_AGE_COOKIE))
 
     async def _get(self, url: str) -> str:
-        text = await self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING)
+        text = await self.client.get_html(url, cookies=self.cookies, encoding=ENCODING)
         if _SOLD_OUT_TEXT in _page_title(text):
             raise _SoldOutError(url)
         if _is_shell(text):
@@ -212,6 +228,9 @@ class HmvCrawler(Crawler):
             return None
 
         rows = _info_rows(html)
+        if formats := _non_video_formats(rows):  # (fork) 同样的カタログNo 也有 CD / 唱片
+            self.logger.info("product is not a video disc", url=url, format=formats)
+            return None
         performers = [name for name in map(_performer, rows.get("キャスト", [])) if name]
         if not performers:
             brand = product.get("brand")
@@ -226,11 +245,14 @@ class HmvCrawler(Crawler):
 
         release = _text(product, "releaseDate") or None
         cover = _text(product, "image")
+        plot = _plot(html)
+        runtime = _PLOT_RUNTIME.search(plot or "")  # (fork)
         return MediaMetadata(
             number=_hmv_number(catalog),
             title=title,
             actors=film_actors(performers),
-            plot=_plot(html),
+            plot=plot,
+            runtime=int(runtime.group(1)) if runtime else None,
             release=release,
             release_physical=release,
             poster_urls=[cover] if cover else [],

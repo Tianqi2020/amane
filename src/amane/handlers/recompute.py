@@ -32,6 +32,7 @@ from ..llm.offline import OfflineGate, offline_gate
 from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
 from ..sources import runtime as sources_runtime
+from ..sources.reparse import reparse_movies  # (fork)
 from .models import RecomputePayload, RecomputeResult, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .recompute_pool import PoolUnavailable, RecomputePool, WorkerEntry, WorkerJob, auto_processes
@@ -115,6 +116,25 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         times = await _last_processed_times(lineage)
         return [i for i in live if (t := times.get(i)) is None or t < since]
 
+    async def _reparse(
+        self, sites: list[str], ids: list[int], sources: SourcesStore, lineage: LineageStore, run_id: str
+    ) -> None:
+        async def progress(done: int, total: int) -> None:
+            await self.report_progress(done, total, "reparse")
+
+        numbers = await self._repo.get_metadata_numbers(ids)
+        await reparse_movies(
+            sources,
+            lineage,
+            sites=sites,
+            metadata_ids=set(ids),
+            numbers={number.upper() for number in numbers.values()},
+            roster=await self._repo.actor_match_entities(),
+            run_id=run_id,
+            task_id=get_task_id(),
+            progress=progress,
+        )
+
     async def handle(self, payload: RecomputePayload) -> TaskResult[RecomputeResult]:
         lineage = lineage_runtime.get_store()
         sources = sources_runtime.get_store()
@@ -128,6 +148,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         on_hold = await self._repo.held_metadata_ids(ids)  # (fork) 暂停处理的不重算
         ids = [i for i in ids if i not in on_hold]
         run_id = payload.run_id or uuid.uuid4().hex[:12]
+        if payload.reparse_sites:  # (fork) 解析代码改过: 先把存着的原文重新解析成新快照, 下面照常重算
+            await self._reparse(payload.reparse_sites, ids, sources, lineage, run_id)
         previous = await store_api.get_run(lineage, run_id) if payload.run_id else None
         counts: Counter[str] = Counter((previous or {}).get("counts") or {})
         if payload.allow_model_calls:

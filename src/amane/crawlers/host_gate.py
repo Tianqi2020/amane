@@ -104,6 +104,8 @@ def visits_waiting(client: HttpClient, host: str) -> int:
 
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
     """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒."""
+    if getattr(client.web_client, "offline_replay", False):  # (fork) 重新解析只读存着的网页, 不排队
+        return await call()
     slot_interval = SLOT_PACED_HOSTS.get(host)
     gate = gate_for(client, host)
     if slot_interval is None:

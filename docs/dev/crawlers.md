@@ -302,6 +302,14 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 **图片 URL 补全** (`mapper.py`): dump 中所有图片 URL 均为无域名、无扩展名的相对路径, 映射层负责补全并生成剧照全量列表; 单图标记见该文件, 域名与路径改写见下节.
 
+## 页面没取到不当完整 (`crawlers/partial.py`)
+
+「页面上没有」与「页面没取到」分开记: 候选页 / 补充页请求失败 (服务器明确回 404 / 410 的除外) 时结果带 `partial` (`edition` 版次没核全 / `cast` 演员名单不完整 / `stills` 剧照没取全), 缓存模式下次重新请求 (`aggregate/stale.retry_decision`), 请求不到仍用这份. 名单不完整时不给演员, 引擎沿用同一页上次的完整名单 (`engine._keep_full_cast`). 新加多页抓取的来源照此记 `partial.missed`.
+
+## 解析改了之后的存量
+
+改了某个来源的解析代码, 在规则登记的 `MOVIE_RULES_REPARSE` 里写上这个来源, 存量用存着的原文重新解析 (见 [recompute.md](recompute.md)). `_scrape` 只靠详情页就能解析的来源可直接用缺省入口; 还要检索页或其它应答的, 在 `sources/reparse.py` 给它单写入口, 保证要读的网页都在详情阶段被记下.
+
 ## 实体发售日与配信日
 
 `MediaMetadata.release_physical` / `release_digital` 由来源按各自日期含义声明, 无从区分的来源只填 `release`; 聚合沿 RELEASE 链各自取第一个非空值, `release` 实体优先, `field_sources["release"]` 指向给出该日期的站 (`aggregate/engine.py::_resolve_release_dates`). DMM 同号的配信页与通販页两页都抓并合并 (`sites/dmm.py::merge_digital_mono`): 通販页只补充, 失败回退配信页, 通販 cid 去掉厂商前缀后须与检索番号精确相等才合并. 旧 NFO 比对里发行日期不进大模型, 规则见 `aggregate/reconcile.py::compare_release`: 旧 NFO 不是可靠来源, 网上有日期就只取网上的 (实体日, 否则配信日), 不再沿用旧 NFO 的日期; 与旧 NFO 相差一年以上时值照取网上的、另留一条待人工审的判定行 (`FieldComparison.needs_review`); 但有文件片长且网上有片长时按它们判 (`reconcile.release_gap_note`, 容差同片长核对): 片长一致说明网上是同一部片、旧 NFO 的日期是再发 / 配信日, 不留待审 (规则说明里写明); 片长不符是身份问题, 由「片长不符」待审兜着, 日期也不另留; 没有文件片长或网上没有片长才留待人工. 刮削 (`ScrapeHandler`) 把文件片长传给 `reconcile(file=)`; 重审 / 重试 (`review_retry.plan_rule_pass`, `release_gap_comparison`) 按 `reason` 里的「旧 NFO 与网上相差一年以上」标记认出这类行, 取文件时长按同一规则离线结掉.

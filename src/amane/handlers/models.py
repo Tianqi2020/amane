@@ -973,6 +973,10 @@ class RecomputePayload(BaseModel):
         default_factory=list,
         description="只重算 raw 里有这些来源站快照的影片 (站键, 多选取并集; 站的快照变了 / 站的规则改了时用); 空 = 不按来源站缩小. 与 scope 取交集",
     )
+    reparse_sites: list[str] = Field(
+        default_factory=list,
+        description="(fork) 重算之前先用存着的原文把范围内影片在这些来源上的快照重新解析一遍 (不联网; 站键不带语言后缀, 见 sources/reparse.py); 解析代码改了时用",
+    )
     reuse_cache: bool = Field(
         default=True,
         description="输入 (主库当前值、各站快照、规则设置与代码版本) 与上次一样、且上次结果是「需要模型」的片, 直接沿用上次结果、不再重跑管线; 关掉 = 一律重算",
