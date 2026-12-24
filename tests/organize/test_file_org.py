@@ -474,6 +474,46 @@ class TestCreateVideoLink:
         assert result.error == f"目标位置有别的文件: {link}"
         assert link.read_text(encoding="utf-8") == old
 
+    @pytest.mark.parametrize(
+        ("old", "template"),
+        [
+            ("old/A.mp4", None),  # 相对库根
+            ("../lib/old/A.mp4", None),  # 相对链接所在目录
+            ("http://192.0.2.1/d/old/A.mp4", "http://192.0.2.1/d/{video_relpath}"),
+            ("/media/old/A.mp4", "/media/{video_relpath}"),
+            ("{extra}/old/A.mp4", None),  # 库的另一个文件夹
+        ],
+    )
+    def test_older_strm_formats_of_this_library_are_replaced(self, tmp_path: Path, old: str, template: str | None):
+        lib, extra = tmp_path / "lib", tmp_path / "extra"
+        for root in (lib, extra):
+            (root / "old").mkdir(parents=True)
+        (lib / "old" / "A.mp4").write_text("video")
+        target = lib / "new" / "A.mp4"
+        link = tmp_path / "emby" / "A.strm"
+        link.parent.mkdir()
+        link.write_text(old.replace("{extra}", str(extra)) + "\n", encoding="utf-8")
+        result = create_video_link.sync(
+            target, link, LinkMode.STRM, library_root=lib, other_roots=(extra,), strm_template=template
+        )
+        assert result.outcome is PlaceOutcome.PLACED, result.error
+
+    @pytest.mark.parametrize("old", ["http://192.0.2.1/d/other.mp4", "http://198.51.100.7/d/A.mp4", "gone/A.mp4"])
+    def test_strm_not_confirmed_as_this_library_is_kept(self, tmp_path: Path, old: str):
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        link = tmp_path / "A.strm"
+        link.write_text(old, encoding="utf-8")
+        result = create_video_link.sync(
+            lib / "A.mp4",
+            link,
+            LinkMode.STRM,
+            library_root=lib,
+            strm_template="http://192.0.2.1/d/{video_relpath}",
+        )
+        assert result.outcome is PlaceOutcome.FAILED
+        assert link.read_text(encoding="utf-8") == old
+
     def test_stale_strm_into_library_is_replaced_and_kept_in_trash(self, tmp_path: Path):
         lib = tmp_path / "lib"
         lib.mkdir()
