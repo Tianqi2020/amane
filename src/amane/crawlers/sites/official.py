@@ -394,14 +394,13 @@ class OfficialCrawler(Crawler):
 
         # 仅取作品信息表「女優」栏; 推荐作品区也有 /actress/detail/ 链接, 不允许用整页 XPath.
         actors: list[str] = []
-        for cell in html.xpath(
-            '//div[@class="th"][contains(text(),"女優")]/following-sibling::div[@class="td"]/div[@class="item"]'
-        ):
-            # (fork) 站内没有演员页的人只写纯文字 (``<p>``), 没有链接.
-            actors.extend(
-                extract_all_texts(cell, './/a[contains(@href,"/actress/detail/")]/text()')
-                or extract_all_texts(cell, "./p/text()")
-            )
+        for column in html.xpath('//div[@class="th"][contains(text(),"女優")]/following-sibling::div[@class="td"]'):
+            for cell in column.xpath('./div[@class="item"]') or [column]:  # 有的页面链接直接放在栏里
+                # (fork) 站内没有演员页的人只写纯文字 (``<p>``), 没有链接.
+                actors.extend(
+                    extract_all_texts(cell, './/a[contains(@href,"/actress/detail/")]/text()')
+                    or extract_all_texts(cell, "./p/text()")
+                )
         actors = list(dict.fromkeys(actors))
 
         release = extract_text(

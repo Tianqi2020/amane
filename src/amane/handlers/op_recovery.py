@@ -20,6 +20,7 @@ from ..app.alerts import CODE_MANUAL_OPS_RECOVERED
 from ..library import fsops, op_intents
 from ..library.discard import RESTORE_DIRNAME_PREFIX, STAGE_MARK
 from .delete import DeleteHandler
+from .duration_review import recheck_after_removal
 
 if TYPE_CHECKING:
     from ..app.alerts import AlertBoard
@@ -111,11 +112,13 @@ async def _restore(repo: Repository, record: dict[str, Any], report: RecoveryRep
         if placed and not archives_present:
             report.kept.append(f"{label}: 放回了一部分, 但压缩包不在, 已放回的文件保留")
             return False
+        removed = []
         for member in placed:
             if (row := await repo.get_media_file_by_path(member["path"])) is not None and row.id is not None:
-                await repo.delete_media_file(row.id)
+                removed.append(await repo.delete_media_file(row.id))
             if _size_is(member["path"], member["size"]):
                 fsops.remove(Path(member["path"]), library_root=Path(member["library_root"]))
+        await recheck_after_removal(repo, None, removed)  # 此处没有设置: 与删除的收尾一致, 由启动后的重判补上
     if archives_present:  # 临时目录里是解出来的副本, 包在才清
         for index, pack in enumerate(record["packs"]):
             temp = Path(pack).parent / f"{RESTORE_DIRNAME_PREFIX}{record['token']}-{index}"

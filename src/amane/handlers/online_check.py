@@ -167,7 +167,9 @@ def sites_for(
             continue
         third_stage = site not in routed or site in RESCUE_SOURCE_IDS
         usable = fields & _TRIGGERED if third_stage else fields
-        limits = _field_limits().get(site) if third_stage else None
+        config = scraping.site_config.get(SiteName(site))
+        # 按需站 (javdb) 点名问时也只给得出它声明的字段 (没有简介)
+        limits = _field_limits().get(site) if third_stage or (config is not None and config.on_demand) else None
         if any((limits is None or f in limits) and site not in blocked.get(f, ()) for f in usable):
             out.add(site)
     return out

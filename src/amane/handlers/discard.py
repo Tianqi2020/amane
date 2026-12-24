@@ -272,7 +272,9 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             metadata_id=payload.metadata_id,
             number=metadata.number,
             # 只记本次新写的包: 位置上已经有的 (以前留下的) 恢复时绝不删.
-            packs=await asyncio.to_thread(lambda: [str(p.archive) for p in plans if not os.path.lexists(p.archive)]),
+            packs=await asyncio.to_thread(
+                lambda: [str(x) for p in plans for x in (p.archive, p.data_path) if not os.path.lexists(x)]
+            ),
             partials=[str(path) for plan in plans for path in (plan.archive, plan.data_path)],
             members=[
                 {"path": str(m), "size": plan.snapshots[m].size, "library_root": str(plan.source.library_root)}

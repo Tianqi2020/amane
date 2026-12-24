@@ -1646,6 +1646,11 @@ def _page_name_is_hers(
 _NAME_QUALIFIER = re.compile(r"[（(][^（）()]*[）)]\s*$")
 
 
+def is_namesake_page(page_name: str | None, display_name: str | None) -> bool:
+    """(fork) 页面主名带站点用来区分同名者的括号后缀 (``甲（熟女）``), 而展示名没有."""
+    return bool(_NAME_QUALIFIER.search(page_name or "")) and not _NAME_QUALIFIER.search(display_name or "")
+
+
 def _shares_works(
     site: str,
     res: Resolution,
@@ -1656,8 +1661,7 @@ def _shares_works(
     """(fork) 页面作品表与任一个作品核对通过的页面重合 ``CROSS_SITE_MIN_COMMON`` 部以上 (不限来源组): 不因生日判成别人.
     页面主名带站点用来区分同名者的括号后缀 (``甲（熟女）``)、而库里她的影片一部都不在表里的除外: 那是同名的另一位."""
     page = present[site]
-    suffix = _NAME_QUALIFIER.search(page.name or "")
-    if suffix and not _NAME_QUALIFIER.search(display_name or "") and not res.assessments[site].common:
+    if is_namesake_page(page.name, display_name) and not res.assessments[site].common:
         return False
     mine = {fold_number(n) for n in page.film_numbers if n}
     return any(
