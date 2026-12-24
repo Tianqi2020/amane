@@ -148,6 +148,7 @@ async def schedule_backoff_retries(
                 fresh_sites=[row.site],
                 only_sites=[row.site],
                 no_organize=True,
+                own_retry=True,  # (fork)
             )
         )
         picked.append(row.id)

@@ -170,6 +170,14 @@ class UndoRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             return await import_orphan_archives(session, undo_dir(session).parent)
 
+    async def mark_undo_restored(self, record_id: int) -> None:
+        """在库外放回过的记录 (设置) 标成已恢复."""
+        async with self._write_session() as session:
+            if record := await session.get(UndoRecord, record_id):
+                record.restored_at = datetime.now(UTC)
+                session.add(record)
+                await session.commit()
+
     async def record_unrestorable(self, *, kind: str, title: str, action: str, entity: str, reason: str) -> None:
         """只记「改过了」、旧内容按规定不留的一条 (没有留档)."""
         async with self._write_session() as session:

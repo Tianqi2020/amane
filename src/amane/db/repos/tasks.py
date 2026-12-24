@@ -53,7 +53,7 @@ from .base import (
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
 from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
-from .task_transient import transient_due_clause  # (fork)
+from .task_transient import transient_due_clause, wake  # (fork)
 
 logger = structlog.get_logger()
 
@@ -556,6 +556,9 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     or (existing.payload.get("offline") is True and not row.payload.get("offline"))
                     # (审查第 3 轮) 在跑的那条可能已读过旧的数据: 另一位的判定 / 影片变了引出的重核要在它之后再跑一次
                     or row.payload.get("recheck")
+                    # (fork) 解析改了要先重解析的站: 在跑的那条没带就另排
+                    or not set(_str_list(row.payload.get("reparse_sites")))
+                    <= set(_str_list(existing.payload.get("reparse_sites")))
                 )
             ):
                 # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务 / 只用快照的离线重算: 用户要的完整重刮 (要联网) 不能被它顶替
@@ -595,6 +598,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                         ]
                     )
                 )
+                # (fork) 要先重解析 / 补抓的站同样两边取并集: 并进联网刮削也不能丢 (它做完盖了时间, 不会再排重解析)
+                reparse_union = {
+                    key: list(dict.fromkeys([*_str_list(existing.payload.get(key)), *_str_list(row.payload.get(key))]))
+                    for key in ("reparse_sites", "refetch_sites")
+                }
                 if incoming_offline:
                     # (审查第 3 轮) 连带重核并进了排着的普通任务: 记上层数, 规则重跑据此等它做完 (``actor_rechecks_active``)
                     if row.payload.get("recheck") and not existing.payload.get("recheck"):
@@ -650,6 +658,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "refresh_sites": refresh_union}
                     session.add(existing)
+                if existing.type == TaskType.ACTOR_SCRAPE and existing.status == TaskStatus.QUEUED:
+                    lost = {k: v for k, v in reparse_union.items() if v != _str_list(existing.payload.get(k))}
+                    if lost:
+                        existing.payload = {**existing.payload, **lost}
+                        session.add(existing)
                 if (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
@@ -658,6 +671,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "sync_nfo": sync_nfo}
                     session.add(existing)
+                wake(existing)  # (fork)
+                session.add(existing)
                 slots[index] = existing
                 continue
             first = first_index.get(key)
@@ -1290,6 +1305,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     fresh.append(index)
                     continue
                 task.payload = _merge_queued_scrape(task.payload or {}, data)  # (fork)
+                wake(task)  # (fork)
                 if group_id is not None or task.group_id is None:
                     task.group_id = group
                 session.add(task)
@@ -1548,8 +1564,10 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         task_id: int,
         result: dict[str, object] | None,
         followups: Sequence[tuple[str, TaskType, dict[str, object], int]],
+        *,
+        error: str | None = None,
     ) -> list[Task]:
-        """父完成与子创建须在同一事务. 同父同 key 只留第一条, UNIQUE(parent, key) 拒绝重复.
+        """(fork) ``error`` 给出时父任务记失败、后继照建 (结果改判为全失败的). 父完成与子创建须在同一事务. 同父同 key 只留第一条, UNIQUE(parent, key) 拒绝重复.
 
         先以条件 UPDATE 取得 ``RUNNING → DONE``; 命中 0 行说明父任务不在运行中 (已终态或已删除), 不创建后继.
         """
@@ -1558,7 +1576,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 update(Task)
                 .where(col(Task.id) == task_id, col(Task.status) == TaskStatus.RUNNING)
                 .values(
-                    status=TaskStatus.DONE,
+                    status=TaskStatus.DONE if error is None else TaskStatus.FAILED,
+                    error=error,
+                    retries=col(Task.retries) + (0 if error is None else 1),
                     result=result,
                     finished_at=_utcnow(),
                     # 裸任务成为链根: 指向自己.

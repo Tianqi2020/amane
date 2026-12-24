@@ -662,6 +662,20 @@ _RESULT_SORT_COLUMNS = {
 }
 
 
+async def unfinished_run_of(store: LineageStore, task_id: int, params: Mapping[str, Any]) -> str | None:
+    """(fork) 这个任务按同样的参数开过、没跑完的运行: 停机后放回队列的同一个任务接着它跑.
+
+    任务编号可能被重用, 参数对不上的不认; 同样参数的只看最新那次, 它已经跑完就从头开新的."""
+    conn = await store.connection()
+    rows = await ao.current_rows(conn, RUNS, {"task_id": task_id}, order_by="id")
+    for row in reversed(rows):
+        stored = json.loads(row.get("params") or "{}")
+        stored.pop("processes_used", None)  # 开跑后才记的实际进程数, 不是任务参数
+        if stored == dict(params):
+            return None if row["state"] == "done" else str(row["run_id"])
+    return None
+
+
 async def list_runs(store: LineageStore, limit: int = 50) -> list[dict[str, Any]]:
     conn = await store.connection()
     rows = await ao.current_rows(conn, RUNS, order_by="id")

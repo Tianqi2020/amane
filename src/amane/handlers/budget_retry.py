@@ -202,6 +202,7 @@ class BudgetRetryScheduler:
                         fresh_sites=[site],
                         only_sites=[site],
                         no_organize=True,
+                        own_retry=True,  # (fork)
                     )
                 )
                 numbers.append(gap.number)

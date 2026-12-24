@@ -65,10 +65,10 @@ def _precheck_ignoring_existing() -> Callable[..., Any]:
     """模拟「检查之后、打包之前」位置上才有了文件."""
     real = discard_files.precheck_sources
 
-    def check(sources: Any, archive_root: Path, percent: int, names: Any) -> Any:
+    def check(sources: Any, archive_root: Path, percent: int, names: Any, *rest: Any) -> Any:
         hidden = [p.rename(p.with_suffix(".hidden")) for p in archive_root.rglob("*.rar")]
         try:
-            return real(sources, archive_root, percent, names)
+            return real(sources, archive_root, percent, names, *rest)
         finally:
             for path in hidden:
                 path.rename(path.with_suffix(".rar"))
@@ -107,7 +107,7 @@ async def test_discard_killed_before_commit_is_rolled_back(
     assert (len(report.reverted), report.kept) == (1, [])
     _originals_intact(case)
     assert not [p for p in case.folder.iterdir() if ".amane-discard-" in p.name]
-    assert not [p for p in case.root.rglob("*") if p.is_file()]
+    assert not [p for p in case.root.rglob("*") if p.is_file()]  # 刚写的包直接删, 不进回收目录
     assert op_intents.pending() == []
     result = await case.discard().handle(case.payload())  # 之后能照常再弃置
     assert result.success is True, result.error

@@ -128,8 +128,6 @@ class TestRenameProjection:
         facet_id = await _facet_id(repo, kind, "Original")
         renamed = await repo.rename_facet(kind, facet_id, "Renamed")
         assert renamed is not None and renamed.count == 1
-        before = await repo.get_metadata(meta.id)
-        assert before is not None
         if other_action is not None:
             async with repo._session() as session:
                 session.add(
@@ -146,22 +144,18 @@ class TestRenameProjection:
 
         got = await repo.get_metadata(meta.id)
         assert got is not None
-        assert got.tags == before.tags
-        assert got.directors == before.directors
         assert await _projection(repo, FacetKind.TAG, meta.id) == _expected(got.tags)
         assert await _projection(repo, FacetKind.DIRECTOR, meta.id) == _expected(got.directors)
-        assert restored is not None and restored.name == "Original" and restored.count == 0
-        canonical = await repo.get_facet(kind, await _facet_id(repo, kind, "Renamed"))
-        assert canonical is not None and canonical.id != facet_id and canonical.count == 1
+        # (fork) 改回原名: 影片回到原名上, 不另留一个「Renamed」实体, 也不留把原名改走的规则.
+        assert restored is not None and restored.name == "Original" and restored.count == 1
+        assert "Original" in (got.tags if kind == FacetKind.TAG else got.directors)
         assert got.actors == ([] if other_action == FacetRuleAction.BLOCK else ["OldActor"])
         assert await _projection(repo, FacetKind.ACTOR, meta.id) == _expected(got.actors)
         assert got.studio == ("NewStudio" if other_action == FacetRuleAction.ALIAS else "OldStudio")
-        if other_action is None:
-            assert got.updated_at == before.updated_at
         rules = await repo.list_facet_rules(kind)
-        assert [(rule.source_name, rule.action, rule.target_name) for rule in rules] == [
-            ("Original", FacetRuleAction.ALIAS, "Renamed")
-        ]
+        # (fork) 之后没有别的规则变化时整个放回, 什么规则都不留; 否则照常改名.
+        expected = [] if other_action is None else [("Renamed", FacetRuleAction.ALIAS, "Original")]
+        assert [(rule.source_name, rule.action, rule.target_name) for rule in rules] == expected
 
     async def test_rename_batch_does_not_rebuild_untouched_rows(self, repo: Repository) -> None:
         """一批影片共享同一标签: 改名后每行的真值与投影都逐项对应."""

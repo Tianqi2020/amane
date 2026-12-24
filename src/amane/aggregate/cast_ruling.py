@@ -530,7 +530,21 @@ def rule_cast(
 
     # 官方署名查无其人
     real, waiting, backed = _real_cast_for_credits(film, lists, raw_names, listed, stated)
-    if real:
+    # 名单里有用户采纳过或受保护的人: 不自动换人 (只加不去会让同一个人出现两次), 新名字全部进待审
+    kept = next((n for n in listed if film.has(n, list(approved)) or protected(n)), None) if real else None
+    if kept is not None:
+        for name in dict.fromkeys([*real, *waiting]):
+            if (
+                film.has(name, listed)
+                or film.has(name, list(suppressed))
+                or any(e["name"] == name for e in result.entries)
+            ):
+                continue
+            entry = _entry(film, name, "pending", "single_source")
+            entry["basis"] = f"名单里的 {kept} 是用户采纳过或受保护的, 不自动换人"
+            result.entries.append(entry)
+        waiting = ()
+    elif real:
         replaced = [n for n in listed if not film.has(n, real)]
         for name in real:
             if not film.has(name, listed) and not film.has(name, list(suppressed)):

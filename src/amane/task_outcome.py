@@ -14,6 +14,7 @@ from typing import Any
 
 from .enums import TaskType
 from .handlers.protocol import RetryPlan, TaskResult
+from .handlers.site_failures import UNSENT_DETAILS, unsent_text
 from .net.errors import FailureReason
 from .task_warnings import TaskWarning
 from .transient import NETWORK_SITE_REASONS, network_reason
@@ -35,6 +36,8 @@ class Rule:
     """全部没做成时任务记的话."""
     redo: bool = True
     """原样重做有没有意义 (靠清单 / 预览的、只能由用户在原页面发起的为假)."""
+    handler_plans: bool = False
+    """处理器自己给重试办法: 它不给就是不自动重试, 这里不补一份整份重做的."""
 
 
 def _n(result: Result, *names: str) -> int:
@@ -60,13 +63,29 @@ def _simple(
     return count
 
 
+def _scan_invalid(result: Result) -> Counts:
+    # 库根读不出时处理器自己就失败了; 走到这里根目录扫过了, 子目录读不出只算部分
+    return Counts(_n(result, "skipped_dirs"), 1, "目录读不出")
+
+
+def _delete(result: Result) -> Counts:
+    failed, held = _n(result, "failed"), _n(result, "held_failed")
+    reason = "删除出错"
+    if held:
+        reason = "影片暂停处理, 按设置留下没删" if held >= failed else f"删除出错, 另有 {held} 项暂停处理留下没删"
+    return Counts(failed, _n(result, "deleted"), reason)
+
+
 def _actor_scrape(result: Result) -> Counts:
     blocked = {str(r) for r in FailureReason} - {str(FailureReason.NOT_FOUND), str(FailureReason.NO_USABLE_METADATA)}
     outcomes = result.get("outcomes") or []
     bad = [o for o in outcomes if o.get("outcome") == "failed" and o.get("reason") in blocked]
     good = [o for o in outcomes if o not in bad]
-    network = [o["site"] for o in bad if o.get("reason") in NETWORK_SITE_REASONS]
-    reason = f"{'、'.join(network)} 连不上" if network else "、".join(f"{o['site']}: {o['reason']}" for o in bad)
+    unsent = {o["site"]: o["detail"] for o in bad if o.get("detail") in UNSENT_DETAILS}
+    network = [o["site"] for o in bad if o.get("reason") in NETWORK_SITE_REASONS and o["site"] not in unsent]
+    parts = [f"{'、'.join(network)} 连不上"] if network else []
+    parts += [f"{site} {unsent_text(detail)}" for site, detail in unsent.items()]
+    reason = "; ".join(parts) or "、".join(f"{o['site']}: {o['reason']}" for o in bad)
     return Counts(len(bad), len(good), reason)
 
 
@@ -77,8 +96,6 @@ def _performer_sync(result: Result) -> Counts:
 
 
 def _facet_names(result: Result) -> Counts:
-    if result.get("skipped") == "r18_unavailable":
-        return Counts(1, 0, "r18dev 镜像连不上")
     return Counts(_n(result, "refused"), 1, _joined(result, "refused"))
 
 
@@ -116,7 +133,7 @@ def _facet_dedup(result: Result) -> Counts:
 
 
 RULES: dict[TaskType, Rule] = {
-    TaskType.ACTOR_SCRAPE: Rule(_actor_scrape, "各来源都没能查"),
+    TaskType.ACTOR_SCRAPE: Rule(_actor_scrape, "各来源都没能查", handler_plans=True),
     TaskType.ACTOR_PUSH: Rule(
         _simple(("failed",), ("updated", "images"), "媒体服务器没收下", "failures"), "一个演员也没推送成"
     ),
@@ -164,7 +181,7 @@ RULES: dict[TaskType, Rule] = {
         ),
         "成果一个也没核对成",
     ),
-    TaskType.SCAN_INVALID: Rule(_simple(("skipped_dirs",), ("entries", "dirs"), "目录读不出"), "扫描目录读不出"),
+    TaskType.SCAN_INVALID: Rule(_scan_invalid, "扫描目录读不出"),
     TaskType.UPSCALE: Rule(_simple(("failed",), ("upscaled",), "放大出错"), "图片一张也没放大成"),
     TaskType.POSTER_UPSCALE: Rule(
         _simple(
@@ -183,7 +200,7 @@ RULES: dict[TaskType, Rule] = {
     TaskType.DISCARD_DATA_PACK: Rule(
         _simple(("failed",), ("written", "internal_written", "already"), "数据包写不进"), "数据包一个也没写成"
     ),
-    TaskType.DELETE: Rule(_simple(("failed",), ("deleted",), "删除出错"), "一个也没删掉", redo=False),
+    TaskType.DELETE: Rule(_delete, "一个也没删掉", redo=False),
     TaskType.LEGACY_CLEANUP: Rule(_simple(("failed",), ("moved",), "挪不进回收站"), "旧文件一个也没清掉", redo=False),
     TaskType.TEST_MODE_UNDO: Rule(_simple(("failed",), ("undone", "noop"), "还原出错"), "一项也没还原成"),
     TaskType.ORGANIZE: Rule(
@@ -248,14 +265,20 @@ def apply(
     by_network = network is not None or _is_network(reason)
     plan = result.retry
     if counts.done <= 0:
-        if plan is None and (rule.redo or by_network):
+        if plan is None and not rule.handler_plans and (rule.redo or by_network):
             plan = RetryPlan(f"{rule.total}: {reason}", None, counts.failed, network=by_network)
         result.success = False
+        result.keep_followups = True
         result.error = f"{rule.total} ({counts.failed} 项): {reason}"
         result.retry = plan
+        result.no_retry = plan is None and rule.handler_plans
         return result
     if plan is None and rule.redo:
-        plan = RetryPlan(reason, payload, counts.failed, network=by_network)
+        if rule.handler_plans:  # 不自动排; 「重做失败项」仍可点, 只问没成的站
+            sites = sorted(o["site"] for o in data.get("outcomes") or [] if o.get("outcome") == "failed")
+            plan = RetryPlan(reason, {**payload, "only_sites": sites}, counts.failed, network=False)
+        else:
+            plan = RetryPlan(reason, payload, counts.failed, network=by_network)
     result.warnings.append(TaskWarning(step="部分没做成", subject=f"{counts.failed} 项", reason=reason))
     result.retry = plan
     return result

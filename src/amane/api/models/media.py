@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from ...db import MediaFile, MediaFileStatus
 from ...handlers.file_marks import FileMarksItem
 from ...handlers.nfo_rating import NfoRatingItem
+from ...media.nfo_backup import NfoVersion
 from ...parsing import (
     ContentType,
     Mosaic,
@@ -100,6 +101,20 @@ class MediaBatchRestoreNfoRequest(BaseModel):
     """把勾选视频旁的 .nfo.bak 改回 NFO; 不改数据库."""
 
     ids: list[int] = Field(min_length=1, max_length=1000, description="MediaFile ID 列表; 上限防 SQLite 绑定变量超限")
+    version: NfoVersion = Field(default=NfoVersion.PREVIOUS, description="(fork) 还原到上一版还是最早那份")
+
+
+class NfoBackupDates(BaseModel):
+    """(fork) 一个还原选项涉及的文件数, 与那些备份写出的时间范围."""
+
+    files: int = 0
+    earliest: datetime | None = None
+    latest: datetime | None = None
+
+
+class MediaBatchNfoBackupsResponse(BaseModel):
+    previous: NfoBackupDates
+    original: NfoBackupDates
 
 
 class MediaBatchRestoreNfoResponse(BaseModel):

@@ -3,6 +3,7 @@
 import re
 from collections.abc import Sequence
 
+from sqlalchemy import delete as sqla_delete
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
@@ -11,6 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...aggregate.stale import current_sources
 from ...enums import Language
 from ...parsing import is_protected_vr_spelling
+from ...undo import recording  # (fork)
 from ...utils.glyphs import is_target_glyph
 from ...utils.language import has_kana  # (fork)
 from ...utils.name_key import match_key
@@ -39,6 +41,14 @@ from ..repo_types import (
 from ..review_sort import TagTranslationSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet, restore_facet_values, revert_rule_changes
+from .facet_rename_record import (  # (fork)
+    RENAME_KIND,
+    RenameScope,
+    add_changes,
+    films_of,
+    roll_back,
+)
+from .facet_rename_record import snapshot as rename_snapshot  # (fork)
 
 _KANA_OR_LATIN = re.compile(r"[぀-ヿ･-ﾟA-Za-z]")
 """平假名、片假名 (含半角片假名) 与拉丁字母, 比台账 C24 的判据多了半角片假名 (它们是合法的假名原文); 汉字也算 Unicode 字母, 不能用 ``has_letter`` 判断."""
@@ -360,6 +370,10 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 session.add(row)
                 await session.commit()
                 return TagTranslationChange(item=row, old=old_name)
+            scope = await _translation_scope(session, translation_id, old_name, new_name)  # (fork)
+            moved = await _film_tags(session, scope.films)
+            if await roll_back(session, scope):  # (fork) 改回上次的译名: 整个放回
+                return await self._rolled_back(translation_id, old_name, new_name, moved)
             siblings = (
                 await session.exec(
                     select(TagTranslation)
@@ -367,20 +381,57 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                     .where(TagTranslation.target_lang == row.target_lang)
                 )
             ).all()
-            now = _utcnow()
-            for sibling in siblings:
-                sibling.translated = new_name
-                sibling.updated_at = now
-                if sibling.id == row.id:
-                    sibling.manual = True
-                session.add(sibling)
-            # 译名表与库里的标签在同一个事务里改: 要么都改, 要么都不改.
-            facet = await _move_library_tag(session, old_name, new_name)
-            if facet is not None:
-                await _record_tag_changes(session, facet.changes, source="manual")
-            await session.commit()
+            async with recording(  # (fork) 译名表与标签动过的行都记下, 可在修改记录里改回
+                session,
+                kind=RENAME_KIND,
+                title=f"改译名: {old_name} → {new_name}",
+                action="set_translation",
+                entity=scope.key,
+                entity_id=translation_id,
+                payload={"old": old_name, "new": new_name, "films": list(scope.films)},
+            ) as rec:
+                before = await rename_snapshot(session, scope)
+                now = _utcnow()
+                for sibling in siblings:
+                    sibling.translated = new_name
+                    sibling.updated_at = now
+                    if sibling.id == row.id:
+                        sibling.manual = True
+                    session.add(sibling)
+                # (fork) 改回上次的译名: 上次写下的「新译名 → 现译名」规则要先撤掉, 不然标签改不回去.
+                await session.exec(
+                    sqla_delete(FacetRule).where(
+                        col(FacetRule.kind) == FacetKind.TAG,
+                        col(FacetRule.source_name) == new_name,
+                        col(FacetRule.target_name) == old_name,
+                    )
+                )
+                # 译名表与库里的标签在同一个事务里改: 要么都改, 要么都不改.
+                facet = await _move_library_tag(session, old_name, new_name)
+                if facet is not None:
+                    await _record_tag_changes(session, facet.changes, source="manual")
+                add_changes(rec, before, await rename_snapshot(session, scope))
+                rec.payload["stamp"] = _utcnow().isoformat()
+                await rec.commit()
             await session.refresh(row)
             return TagTranslationChange(item=row, old=old_name, facet=facet)
+
+    async def _rolled_back(
+        self, translation_id: int, old_name: str, new_name: str, moved: dict[int, list[str]]
+    ) -> TagTranslationChange | None:
+        """(fork) 放回之后按实际结果拼出这次改动 (同步 NFO 用)."""
+        async with self._session() as session:
+            row = await session.get(TagTranslation, translation_id)
+            if row is None:
+                return None
+            now = await _film_tags(session, list(moved))
+        changes = [
+            MetadataFacetChange(metadata_id=film, before=tags, after=now[film])
+            for film, tags in moved.items()
+            if film in now and now[film] != tags
+        ]
+        renames = [FacetRename(kind=FacetKind.TAG, old=old_name, new=new_name)]
+        return TagTranslationChange(item=row, old=old_name, facet=FacetChange(renames=renames, changes=changes))
 
     async def sync_tag_translation_rename(self, old_name: str, new_name: str) -> int:
         """分类页把标签 ``old_name`` 改名 / 合并成 ``new_name`` 之后, 译名表里译名为旧名的行跟着改并置 ``manual``.
@@ -459,6 +510,29 @@ async def _record_tag_changes(
                 for c in chunk
             ],
         )
+
+
+async def _translation_scope(session: AsyncSession, translation_id: int, old: str, new: str) -> RenameScope:
+    """(fork) 改一行译名会动到的标签与影片."""
+    stmt = select(Tag).where(or_(col(Tag.match_key) == match_key(old), col(Tag.name) == new))
+    tags = sorted((await session.exec(stmt)).all(), key=lambda t: t.id or 0)
+    films: set[int] = set()
+    for tag in tags:
+        assert tag.id is not None
+        films.update(await films_of(session, FacetKind.TAG, tag.id, tag.name))
+    ids = tuple(tag.id for tag in tags if tag.id is not None)
+    return RenameScope(FacetKind.TAG, translation_id, old, new, tuple(sorted(films)), "tag_translations", ids)
+
+
+async def _film_tags(session: AsyncSession, films: Sequence[int]) -> dict[int, list[str]]:
+    out: dict[int, list[str]] = {}
+    for chunk in chunks(list(films)):
+        for film, tags in (
+            await session.exec(select(Metadata.id, Metadata.tags).where(col(Metadata.id).in_(chunk)))
+        ).all():
+            if film is not None:
+                out[film] = list(tags or [])
+    return out
 
 
 async def _move_library_tag(

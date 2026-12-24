@@ -2,10 +2,11 @@
 
 ``X.nfo.bak`` 是「那一份」备份, 只做一次. 备份已存在时, 现有 NFO 若是 Amane 写的就直接覆盖; 不是 Amane 写的 (用户后来又放了一份、改过)
 又与备份内容不同, 覆盖会丢它: 先按内容哈希另存一份 ``X.nfo.<sha12>.bak``. 这个名字不以 ``.nfo.bak`` 结尾, ``is_nfo_backup`` /
-``find_legacy_nfo`` / 还原都认不出它, 现有行为不变, 它只是留给人的安全副本.
+``find_legacy_nfo`` 都认不出它. (fork) 还原会认它: 默认回到上一版.
 """
 
 import hashlib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -160,21 +161,79 @@ def _find_backup(video_path: Path) -> Path | RestoreOutcome:
     return found
 
 
+class NfoVersion(StrEnum):
+    """(fork) 还原到哪一份. 备份的修改时间就是那一版写出的时间 (改名不改它)."""
+
+    PREVIOUS = "previous"
+    """内容和现在不同的备份里最新的一份."""
+    ORIGINAL = "original"
+    """``X.nfo.bak``: 改写之前最早的那份."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Choices:
+    target: Path
+    previous: Path
+    original: Path
+
+    def pick(self, version: NfoVersion) -> Path:
+        return self.original if version is NfoVersion.ORIGINAL else self.previous
+
+
+def _choices(video_path: Path) -> _Choices | RestoreOutcome:
+    found = _find_backup(video_path)
+    if isinstance(found, RestoreOutcome) and found is not RestoreOutcome.NO_BACKUP:
+        return found
+    first = found if isinstance(found, Path) else None
+    target = video_path.with_suffix(NFO_SUFFIX) if first is None else first.with_name(first.name[: -len(".bak")])
+    extra_name = re.compile(re.escape(target.name) + r"\.(?:[0-9a-f]{12}|[0-9a-f]{16}|[0-9a-f]{64})\.bak")
+    try:
+        extras = [p for p in video_path.parent.iterdir() if extra_name.fullmatch(p.name) and p.is_file()]
+        backups = sorted(extras, key=lambda p: (p.stat().st_mtime, p.name))
+    except FileNotFoundError, NotADirectoryError:
+        return RestoreOutcome.NO_BACKUP
+    except OSError:
+        return RestoreOutcome.FAILED
+    if first is not None:
+        backups.insert(0, first)
+    if not backups:
+        return RestoreOutcome.NO_BACKUP
+    current = _sha256(target)
+    different = [p for p in backups if current is None or _sha256(p) != current] or backups
+    previous = max(reversed(different), key=lambda p: p.stat().st_mtime)
+    return _Choices(target=target, previous=previous, original=backups[0])
+
+
 @in_thread
-def restore_nfo_backup(video_path: Path, *, library_root: Path | None = None) -> RestoreOutcome:
+def nfo_backup_times(video_path: Path) -> dict[NfoVersion, float] | None:
+    """(fork) 两个选项各是什么时候写的 (时间戳); 没有可还原的备份返回 ``None``. 只读."""
+    found = _choices(video_path)
+    if isinstance(found, RestoreOutcome):
+        return None
+    try:
+        return {version: found.pick(version).stat().st_mtime for version in NfoVersion}
+    except OSError:
+        return None
+
+
+@in_thread
+def restore_nfo_backup(
+    video_path: Path, *, library_root: Path | None = None, version: NfoVersion = NfoVersion.PREVIOUS
+) -> RestoreOutcome:
     """把视频旁的备份改回 NFO, 先删去 Amane 写出的同名 NFO.
 
     同名备份 (``{视频名}.nfo.bak``) 优先; 没有时取目录中唯一的备份, 覆盖 ``movie.nfo`` 一类非同名原件.
+    (fork) 改写过多次时默认回到上一版, ``version`` 选 ``original`` 回到最早那份.
     """
-    found = _find_backup(video_path)
-    if isinstance(found, RestoreOutcome):
-        return found
-    target = found.with_name(found.name[: -len(".bak")])
+    choices = _choices(video_path)
+    if isinstance(choices, RestoreOutcome):
+        return choices
+    found, target = choices.pick(version), choices.target
     try:
         fsops.remove(target, library_root=library_root, missing_ok=True)
         fsops.move(found, target, library_root=library_root, mover=fsops.rename)
     except OSError as exc:
         logger.warning("nfo restore failed", backup=str(found), error=str(exc))
         return RestoreOutcome.FAILED
-    logger.info("nfo restored", path=str(target))
+    logger.info("nfo restored", path=str(target), backup=found.name)
     return RestoreOutcome.RESTORED

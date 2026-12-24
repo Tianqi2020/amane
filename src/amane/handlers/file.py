@@ -896,7 +896,13 @@ async def execute_file_operations(
                 except ValueError as e:
                     return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=str(e))
             link_result = await create_video_link(
-                org_result.dest, paths.link, mode, content=strm_content, library_root=library_root
+                org_result.dest,
+                paths.link,
+                mode,
+                content=strm_content,
+                library_root=library_root,
+                other_roots=[Path(p) for p in library.extra_paths] if library is not None else (),
+                strm_template=library.strm_content_template if library is not None else None,
             )
             if link_result.outcome is not PlaceOutcome.PLACED:
                 return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=link_result.error)

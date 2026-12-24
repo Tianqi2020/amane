@@ -73,11 +73,14 @@ def purge_expired(
     max_bytes: int,
     now: datetime | None = None,
     keep: Callable[[list[str]], bool] | None = None,
+    ledger_only: bool = False,
 ) -> PurgeSummary:
     """清理 ``library_root`` 回收目录里到期或超出容量的删除批次.
 
     ``retention_days`` 为 0 不按时间清理, ``max_bytes`` 为 0 不按容量清理. 先清到期的, 再在剩下的里从最旧的
     开始清到总量不超过 ``max_bytes`` (容量按批次整批清理, 因此可能清得比上限略多).
+
+    ``ledger_only``: 没有台账的批次一律不碰 (库根之外的回收目录).
     """
     summary = PurgeSummary()
     if get_journal().active or (retention_days <= 0 and max_bytes <= 0):
@@ -106,6 +109,8 @@ def purge_expired(
             summary.failed.append(f"{child.name}: 批次清单读不出, 这一批不会自动清理")
             logger.warning("trash batch manifest unreadable", batch=str(child))
         if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
+            if ledger_only and not batch_originals(child):  # (fork)
+                continue
             if keep is not None and keep(batch_originals(child)):  # (fork) 里面有暂停处理的片: 不自动永久删除
                 summary.kept.append(child.name)
                 continue

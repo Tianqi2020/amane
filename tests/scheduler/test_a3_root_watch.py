@@ -88,6 +88,7 @@ async def test_deleted_record_with_file_kept_does_not_come_back(repo: Repository
 async def test_record_registered_while_running_is_remembered(repo: Repository, tmp_path: Path) -> None:
     root, data = tmp_path / "lib", tmp_path / "data"
     library = await _library(repo, root)
+    _video(root, "seed/SEED-000.mp4")  # 空目录第一次不记清单
     await _start(repo, data, library)
     path = _video(root, "ABC-001.mp4")
     assert library.id is not None
@@ -134,6 +135,7 @@ async def test_unreadable_folder_keeps_the_old_listing(repo: Repository, tmp_pat
 async def test_held_number_is_skipped_until_released(repo: Repository, tmp_path: Path, monkeypatch) -> None:
     root, data = tmp_path / "lib", tmp_path / "data"
     library = await _library(repo, root)
+    _video(root, "seed/SEED-000.mp4")  # 空目录第一次不记清单
     await _start(repo, data, library)
     _video(root, "ABC-001.mp4")
     held = {"on": True}
@@ -153,6 +155,7 @@ async def test_held_number_is_skipped_until_released(repo: Repository, tmp_path:
 async def test_polling_watcher_shares_its_own_walk(repo: Repository, tmp_path: Path) -> None:
     root, data = tmp_path / "lib", tmp_path / "data"
     library = await _library(repo, root)
+    _video(root, "seed/SEED-000.mp4")  # 空目录第一次不记清单
     await _start(repo, data, library)
     _video(root, "ABC-001.mp4")
     service = WatcherService(repo, EventBus(), use_polling=True, observer_timeout=60, manifest_dir=data)
@@ -186,6 +189,7 @@ async def test_folder_never_listed_is_recorded_not_registered(repo: Repository, 
 async def test_discarded_folder_is_skipped(repo: Repository, tmp_path: Path, monkeypatch) -> None:
     root, data = tmp_path / "lib", tmp_path / "data"
     library = await _library(repo, root)
+    _video(root, "seed/SEED-000.mp4")  # 空目录第一次不记清单
     await _start(repo, data, library)
     _video(root, "gone/ABC-001.mp4")
 

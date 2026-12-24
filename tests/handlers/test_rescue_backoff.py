@@ -52,6 +52,7 @@ async def test_no_request_failures_are_retried_on_backoff_not_counted_as_health(
     (task,) = await repo.list_tasks(task_types=[TaskType.SCRAPE])
     assert task.priority == PRIORITY < -1
     assert task.payload["only_sites"] == ["wayback_dmm"] and task.payload["no_organize"] is True
+    assert task.payload["own_retry"] is True  # (fork) 自己管退避
     # 第二次: 距上次补抓 6 小时
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=3)) == 0
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=7, minutes=2)) == 1

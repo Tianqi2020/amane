@@ -155,10 +155,17 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             return TaskResult(success=False, error=str(exc))
         on_hold = await self._repo.held_metadata_ids(ids)  # (fork) 暂停处理的不重算
         ids = [i for i in ids if i not in on_hold]
-        run_id = payload.run_id or uuid.uuid4().hex[:12]
+        params = payload.model_dump(mode="json", exclude={"metadata_ids"})
+        params["metadata_count"] = len(payload.metadata_ids)
+        task_id = get_task_id()
+        resumed = None  # (fork) 停机后放回队列的任务接着上次的运行, 不从头再算
+        if payload.run_id is None and task_id is not None:
+            resumed = await store_api.unfinished_run_of(lineage, task_id, params)
+        earlier = payload.run_id or resumed
+        run_id = earlier or uuid.uuid4().hex[:12]
         if payload.reparse_sites:  # (fork) 解析代码改过: 先把存着的原文重新解析成新快照, 下面照常重算
             await self._reparse(payload.reparse_sites, ids, sources, lineage, run_id)
-        previous = await store_api.get_run(lineage, run_id) if payload.run_id else None
+        previous = await store_api.get_run(lineage, run_id) if earlier else None
         counts: Counter[str] = Counter((previous or {}).get("counts") or {})
         if payload.allow_model_calls:
             # (fork) 用户 2026-12-21 定: 先译日文, 简介是英文的片排到最后, 日文都译完再切英译模型统一译 (见 ``llm/model_switch``).
@@ -176,9 +183,6 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             if after is not None:
                 ids = [i for i in ids if i > after]
         total = len(ids) + int(counts["done"])
-        params = payload.model_dump(mode="json", exclude={"metadata_ids"})
-        params["metadata_count"] = len(payload.metadata_ids)
-        task_id = get_task_id()
         rating_cfg = self._rating_config()
 
         async def save(state: str, last_id: int | None) -> None:

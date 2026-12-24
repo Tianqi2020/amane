@@ -1036,12 +1036,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 sb.online_not_found = True
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
             found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
+            plan = None if sb is not None else site_failures.scrape_retry(payload, found, partial=False)  # (fork)
             return TaskResult(
                 success=False,
+                no_retry=plan is None,
                 error=site_failures.scrape_message(payload.number, found, f"未找到 {payload.number} 的元数据")
                 + ("; 同号有多个条目, 无法确定这是哪一部片, 需要指定这部片的年份" if ambiguous else "")
                 + (f"; {legacy_failure}" if legacy_failure is not None else ""),
-                retry=None if sb is not None else site_failures.scrape_retry(payload, found, partial=False),
+                retry=plan,
                 result=ScrapeResult(
                     field_sources=result.field_sources,
                     failed_sites=list(result.failed_sites),
