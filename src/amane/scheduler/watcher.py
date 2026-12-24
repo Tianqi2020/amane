@@ -17,6 +17,7 @@ from ..library import MEDIA_EXTENSIONS, LibraryFileKind, LibraryScan
 from ..library.presence import RootState, probe_root
 from ..library.rules import is_in_reserved_dir
 from ..utils.path import path_is_under, path_key
+from .catch_up import Listing
 from .watcher_polling import GuardedPollingObserver
 
 if sys.platform == "win32":
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from watchdog.observers.api import BaseObserver, ObservedWatch
 
     from ..config.manager import WatcherConfig
+    from .watcher_polling import TreeSnapshot
 
 logger = structlog.get_logger()
 
@@ -63,6 +65,10 @@ class _Handler(FileSystemEventHandler):
         # (fork) _pending_dir_deletes 各路径的比较键 → 原路径. 一次可能有上千个目录消失, 逐条两两比较要数分钟.
         self._dir_delete_keys: dict[str, str] = {}
         self._pending_moves: dict[str, tuple[str, float]] = {}  # dest -> (src, timestamp)
+
+    @property
+    def scan(self) -> LibraryScan:
+        return self._scan
 
     def on_created(self, event):
         if not event.is_directory:
@@ -229,7 +235,9 @@ class FileWatcher:
         media_extensions: list[str] | None = None,
         debounce_seconds: float = _DEFAULT_DEBOUNCE_SECONDS,
         observer_timeout: float = _DEFAULT_OBSERVER_TIMEOUT,
+        on_listing: Callable[[int, str, Listing, LibraryScan], None] | None = None,
     ):
+        self._on_listing = on_listing  # (fork) 轮询模式每趟遍历完回报, 见 catch_up.py
         self._on_file_found = on_file_found
         self._on_file_deleted = on_file_deleted
         self._on_dir_deleted = on_dir_deleted
@@ -282,8 +290,18 @@ class FileWatcher:
         self._schedule(spec)
 
     def _new_observer(self) -> BaseObserver:
-        observer_class = GuardedPollingObserver if self._use_polling else _NativeObserver
-        return observer_class(timeout=self._observer_timeout)
+        if self._use_polling:
+            return GuardedPollingObserver(timeout=self._observer_timeout, on_snapshot=self._report_listing)
+        return _NativeObserver(timeout=self._observer_timeout)
+
+    def _report_listing(self, root: str, snapshot: TreeSnapshot) -> None:
+        """(fork) 在观察器线程里调用."""
+        if self._on_listing is None:
+            return
+        listing = Listing.of(snapshot)
+        for spec in self._specs():
+            if spec.path == root:
+                self._on_listing(spec.handler.library_id, root, listing, spec.handler.scan)
 
     def _schedule(self, spec: _WatchSpec) -> bool:
         """挂上一条监控, 返回是否挂上. 库根不可达或挂的瞬间断开时留待 ``revive``, 不影响其它库; 轮询观察器自己处理不可达的库根."""

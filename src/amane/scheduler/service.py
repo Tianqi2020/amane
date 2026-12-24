@@ -6,6 +6,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Coroutine, Sequence
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,17 +25,20 @@ from ..library.rules import POINTER_EXTENSIONS, media_file_size
 from ..library.watch_suspension import get_watch_suspension, grace_for_debounce
 from ..parsing import parse_file_info
 from ..utils.path import is_descendant
+from .catch_up import CatchUp, Listing
 from .clouddrive import CloudDriveChange, CloudDriveRoute, local_for, match_route
 from .removals import RemovalQueue
 from .watcher import FileWatcher
+from .watcher_polling import TreeSnapshot
 
 if TYPE_CHECKING:
     from ..config import VideoInfoConfig
     from ..db.models import MediaFile
     from ..db.repository import Repository
 
-from ..db.task_group_context import as_system_origin  # (fork)
 from . import root_watch  # (fork)
+
+_REMEMBER_SECONDS = 60.0
 
 logger = structlog.get_logger()
 
@@ -117,12 +121,13 @@ class WatcherService:
         revive_seconds: float = _REVIVE_SECONDS,
         observer_timeout: float = 1.0,
         video_info: Callable[[], VideoInfoConfig | None] | None = None,
-        catch_up: bool = False,
+        manifest_dir: Path | None = None,
     ):
         self._repo = repo
         self._event_bus = event_bus
-        # (fork) 启动后补扫一遍监控库 (停机期间放进来的文件监视不会补报); 定时看库目录还打不打得开.
-        self._catch_up = catch_up
+        # (fork) 启动后补登记停机期间新出现的文件 (监视不会补报), 见 catch_up.py; 定时看库目录还打不打得开.
+        self._catch_up = None if manifest_dir is None else CatchUp(repo, manifest_dir, self._on_file_found)
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._side_tasks: set[asyncio.Task[None]] = set()
         # 删行后重判片长用的当前容差 (热配置, 每次取); 未注入时不重判.
         self._video_info = video_info
@@ -163,6 +168,7 @@ class WatcherService:
             media_extensions=self._media_extensions,
             debounce_seconds=self._debounce_seconds,
             observer_timeout=self._observer_timeout,
+            on_listing=self._on_listing,
         )
 
     def _scan_for(self, lib: Library) -> LibraryScan:
@@ -301,6 +307,9 @@ class WatcherService:
 
         if not self._side_tasks:  # (fork)
             self._spawn(root_watch.run(self._repo))
+            self._loop = asyncio.get_running_loop()
+            if self._catch_up is not None:
+                self._spawn(self._remember_loop())
 
         libraries = await self._repo.list_libraries(watch_only=True)
         if not libraries:
@@ -316,7 +325,7 @@ class WatcherService:
         self._running = True
         if native:
             self._submit_native(self._init_native(native, self._cancel))
-        if self._catch_up and native:  # (fork)
+        if self._catch_up is not None and native and not self._use_polling:  # (fork) 轮询模式用监视自己的那趟
             self._spawn(self.catch_up(native))
         logger.info(
             "watcher service started",
@@ -329,20 +338,29 @@ class WatcherService:
         task = asyncio.create_task(coro)
         self._side_tasks.add(task)
 
+    def _on_listing(self, library_id: int, root: str, listing: Listing, scan: LibraryScan) -> None:
+        """(fork) 轮询模式的一趟遍历完了 (观察器线程)."""
+        if self._catch_up is not None and self._loop is not None and not self._loop.is_closed():
+            asyncio.run_coroutine_threadsafe(self._catch_up.observe(library_id, root, listing, scan), self._loop)
+
     async def catch_up(self, libraries: Sequence[Library]) -> None:
-        """(fork) 把停机期间放进来、库里还没有的文件按监视发现的口径登记一遍. 打不开的目录跳过 (另有告警)."""
+        """(fork) 原生监视没有定时遍历: 启动时在后台线程走一遍, 与上次清单比. 打不开的目录跳过 (另有告警)."""
+        if self._catch_up is None:
+            return
+        cancel = self._cancel
         for lib in libraries:
             assert lib.id is not None
             for root in lib.roots:
                 try:
-                    if await asyncio.to_thread(probe_root, root) is RootState.UNREACHABLE:
-                        continue
-                    with as_system_origin():
-                        for hit in await scan_library(Path(root), recursive=lib.recursive, scan=self._scan_for(lib)):
-                            if hit.kind is LibraryFileKind.MEDIA:
-                                await self._on_file_found(hit.path, lib.id)
+                    walk = partial(TreeSnapshot, root, recursive=lib.recursive, stopped=cancel.is_set)
+                    listing = Listing.of(await _run_in_daemon_thread(walk))
+                    await self._catch_up.observe(lib.id, root, listing, self._scan_for(lib))
+                except OSError:
+                    logger.warning("startup catch-up skipped, root unreadable", library_id=lib.id, path=root)
                 except Exception as exc:
-                    logger.warning("startup catch-up scan failed", library_id=lib.id, path=root, exc_info=True)
+                    if cancel.is_set():
+                        return
+                    logger.warning("startup catch-up failed", library_id=lib.id, path=root, exc_info=True)
                     failures.note(
                         f"catch_up:{lib.id}",
                         f"启动后补扫媒体库「{lib.name}」没做成",
@@ -350,6 +368,16 @@ class WatcherService:
                         threshold=1,
                         hint="到媒体库页手动扫描一次",
                     )
+
+    async def _remember_loop(self) -> None:
+        while self._catch_up is not None:
+            await asyncio.sleep(_REMEMBER_SECONDS)
+            try:
+                for lib in await self._repo.list_libraries(watch_only=True):
+                    assert lib.id is not None
+                    await self._catch_up.remember(lib.id)
+            except Exception:
+                logger.warning("file listing update failed", exc_info=True)
 
     async def stop(self) -> None:
         self._running = False

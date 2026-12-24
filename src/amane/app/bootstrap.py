@@ -810,7 +810,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             debounce_seconds=hot.watcher.debounce_seconds,
             observer_timeout=watcher_observer_timeout(hot.watcher),
             video_info=lambda: config.hot.video_info,
-            catch_up=holds_ok,  # (fork) 启动后补扫监控库
+            # (fork) 启动后补登记新出现的文件; 暂停处理清单读不出时不做
+            manifest_dir=cold.data_dir / "watch_manifest" if holds_ok else None,
         )
         await watcher_service.start()
     except Exception:

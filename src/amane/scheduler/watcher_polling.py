@@ -12,6 +12,7 @@ import os
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import partial
 from stat import S_ISDIR
 from typing import TYPE_CHECKING
 
@@ -226,8 +227,10 @@ class GuardedPollingEmitter(PollingEmitter):
         *,
         timeout: float = DEFAULT_EMITTER_TIMEOUT,
         event_filter: list[type[FileSystemEvent]] | None = None,
+        on_snapshot: Callable[[str, TreeSnapshot], None] | None = None,
     ) -> None:
         super().__init__(event_queue, watch, timeout=timeout, event_filter=event_filter)
+        self._on_snapshot = on_snapshot  # 启动补登记与监视共用这一趟遍历 (catch_up.py)
         self._baseline: TreeSnapshot | None = None
         self._offline_since: float | None = None
         self._kept: frozenset[str] = frozenset()
@@ -260,6 +263,8 @@ class GuardedPollingEmitter(PollingEmitter):
             return
         self._resume(root)
         self._note_kept(root, snapshot)
+        if self._on_snapshot is not None:
+            self._on_snapshot(root, snapshot)
         old, self._baseline = self._baseline, snapshot
         if old is None or self._mounted(old, snapshot):
             return
@@ -318,5 +323,11 @@ class GuardedPollingEmitter(PollingEmitter):
 
 
 class GuardedPollingObserver(PollingObserver):
-    def __init__(self, *, timeout: float = DEFAULT_OBSERVER_TIMEOUT) -> None:
-        BaseObserver.__init__(self, GuardedPollingEmitter, timeout=timeout)
+    def __init__(
+        self,
+        *,
+        timeout: float = DEFAULT_OBSERVER_TIMEOUT,
+        on_snapshot: Callable[[str, TreeSnapshot], None] | None = None,
+    ) -> None:
+        emitter = partial(GuardedPollingEmitter, on_snapshot=on_snapshot)
+        BaseObserver.__init__(self, emitter, timeout=timeout)  # pyright: ignore[reportArgumentType]
