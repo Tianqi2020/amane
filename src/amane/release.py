@@ -79,11 +79,12 @@ def pick_latest_release(body: Any) -> tuple[str, str | None] | None:
 
 
 class ReleaseSnapshot:
-    __slots__ = ("html_url", "latest")
+    __slots__ = ("checked_at", "html_url", "latest")
 
-    def __init__(self, latest: str | None, html_url: str | None) -> None:
+    def __init__(self, latest: str | None, html_url: str | None, checked_at: float | None = None) -> None:
         self.latest = latest
         self.html_url = html_url
+        self.checked_at = checked_at  # (fork) 最近一次查到的时间 (unix 秒)
 
 
 class _Entry:
@@ -112,11 +113,12 @@ class ReleaseChecker:
     def __init__(self) -> None:
         self._entries: dict[str, _Entry] = {}
 
-    async def fetch(self, *, proxy: str | None = None, url: str | None = None) -> ReleaseSnapshot:
+    async def fetch(self, *, proxy: str | None = None, url: str | None = None, force: bool = False) -> ReleaseSnapshot:
+        """``force`` (fork): 不用一小时内的缓存, 现在就查."""
         target = url.strip() if url else GITHUB_RELEASES_URL
         entry = self._entries.setdefault(target, _Entry())
         now = time.monotonic()
-        if entry.snapshot.latest is not None and now - entry.cached_at < _CACHE_TTL_S:
+        if not force and entry.snapshot.latest is not None and now - entry.cached_at < _CACHE_TTL_S:
             return entry.snapshot
         headers = {"User-Agent": _user_agent(), "Accept": "application/vnd.github+json"}
         if entry.etag is not None:
@@ -128,6 +130,7 @@ class ReleaseChecker:
             return entry.stale_or_empty()
         if resp.status_code == 304:
             entry.cached_at = now
+            entry.snapshot.checked_at = time.time()  # (fork)
             return entry.snapshot
         if resp.status_code != 200:
             # "拉不到" 与 "没有更新" 对调用方是同一个空快照, 因此在这里留一条日志区分两者.
@@ -145,6 +148,6 @@ class ReleaseChecker:
         tag, html_url = selected
         etag = resp.headers.get("etag")
         entry.etag = etag if isinstance(etag, str) else None
-        entry.snapshot = ReleaseSnapshot(tag, html_url or GITHUB_RELEASES_PAGE)
+        entry.snapshot = ReleaseSnapshot(tag, html_url or GITHUB_RELEASES_PAGE, time.time())
         entry.cached_at = now
         return entry.snapshot

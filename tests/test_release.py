@@ -79,6 +79,26 @@ async def test_fetch_parses_latest_and_caches() -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_force_skips_the_cache_and_stamps_the_time() -> None:
+    fake = _FakeClient(
+        [
+            _FakeResponse(200, {"tag_name": "v1.0.0", "html_url": "https://example.com/a"}, etag='"e1"'),
+            _FakeResponse(304),
+            _FakeResponse(500),
+        ]
+    )
+    with patch("amane.release.httpx.AsyncClient", return_value=fake):
+        checker = ReleaseChecker()
+        found = (await checker.fetch()).checked_at
+        unchanged = (await checker.fetch(force=True)).checked_at
+        failed = await checker.fetch(force=True)
+    assert found is not None and unchanged is not None and unchanged >= found
+    # 这次没查到: 仍是上次的结果与时间
+    assert (failed.latest, failed.checked_at) == ("v1.0.0", unchanged)
+    assert len(fake.calls) == 3
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_fetch_uses_override_url() -> None:
     fake = _FakeClient([_FakeResponse(200, {"tag_name": "v9.9.9", "html_url": "https://example.com/r"})])
     override = "http://127.0.0.1:18765/releases/latest"

@@ -185,3 +185,44 @@ test("模型: 填着具体型号时也能从下拉里换成「最新」, 保存�
   await open(page, "accounts&block=rulingAccount");
   await expect(field(page, "nfo_import.model")).toHaveValue("claude-sonnet-latest");
 });
+
+test("官方 amane 有新版: 顶栏和「本机服务」都提醒, 复制的更新请求写明版本", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const url = "https://github.com/sqzw-x/amane/releases/tag/v99.1.0";
+  await page.route("**/api/system/release", (route) =>
+    route.fulfill({ json: { current: "0.1.0", latest: "v99.1.0", html_url: url, newer: true } }),
+  );
+  await page.route("**/api/connections", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const item = body.items.find((x: { id: string }) => x.id === "service:amane");
+    Object.assign(item, { code: "upstream_newer", actions: ["copy_update", "recheck"] });
+    Object.assign(item.params, { latest: "99.1.0", url });
+    await route.fulfill({ response, json: body });
+  });
+  await open(page, "accounts");
+  const row = page.getByTestId("connection-row-service:amane");
+  await expect(row).toContainText("有新版");
+  await row.getByRole("button", { name: "复制更新请求" }).click();
+  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  await expect.poll(copied).toContain("把官方 amane v99.1.0 合并进我们的版本");
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+
+  await page.getByRole("button", { name: "版本与更新" }).click();
+  await expect(page.getByRole("button", { name: "版本与更新" })).toContainText("有新版 99.1.0");
+  await page.getByRole("menuitem", { name: "复制更新请求" }).click();
+  await expect.poll(copied).toContain(url);
+});
+
+test("查不到官方版本时说明, 「重新检查」不出错", async ({ page }) => {
+  await open(page, "accounts");
+  const row = page.getByTestId("connection-row-service:amane");
+  await expect(row).toContainText("没查到官方的最新版");
+  await row.getByRole("button", { name: "重新检查" }).click();
+  await expect(row.getByRole("button", { name: "重新检查" })).toBeEnabled();
+  await expect(row).toContainText("我们基于 v");
+  await expect(row.getByRole("button", { name: "修改" })).toHaveCount(0);
+});

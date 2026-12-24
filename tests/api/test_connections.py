@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -12,6 +13,7 @@ from amane.connections.checks import ConnectionChecker
 from amane.connections.collector import reset_probe_cache
 from amane.connections.log import KEY_INVALID, TRIGGER_REQUEST, connection_log
 from amane.net.anon_wall import anon_walls
+from amane.release import ReleaseChecker, ReleaseSnapshot
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -20,6 +22,27 @@ if TYPE_CHECKING:
 SECRET = "FAKE-SECRET-VALUE"
 FUTURE = int(time.time()) + 90 * 86400
 SOON = int(time.time()) + 3 * 86400
+
+
+class _Release:
+    """代替 GitHub 的发布列表; 默认查不到."""
+
+    latest: str | None = None
+
+    def __init__(self) -> None:
+        self.forced: list[bool] = []
+
+
+@pytest.fixture(autouse=True)
+def release(monkeypatch: pytest.MonkeyPatch) -> _Release:
+    stub = _Release()
+
+    async def fetch(self: ReleaseChecker, *, force: bool, **kwargs: Any) -> ReleaseSnapshot:
+        stub.forced.append(force)
+        return ReleaseSnapshot(stub.latest, "https://example.com/r" if stub.latest else None, 1.0)
+
+    monkeypatch.setattr(ReleaseChecker, "fetch", fetch)
+    return stub
 
 
 @pytest.fixture(autouse=True)
@@ -267,3 +290,35 @@ async def test_llm_model_missing_is_red_with_model_name(client: HttpxClient, app
     item = (await _items(client))["service:llm"]
     assert (item["level"], item["code"], item["paused"]) == ("error", "model_missing_no_dir", True)
     assert item["params"]["model"] == "some-model" and item["actions"] == ["settings"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_official_release_is_tracked(client: HttpxClient, release: _Release) -> None:
+    item = (await _items(client))["service:amane"]
+    assert (item["group"], item["level"], item["code"]) == ("local", "warn", "upstream_unknown")
+    assert item["actions"] == ["recheck"] and "url" not in item["params"]
+
+    # 没查到的结果也缓存一会儿; 「重新检查」现在就查
+    release.latest = "v999.0.0"
+    assert (await _items(client))["service:amane"]["code"] == "upstream_unknown"
+    assert release.forced == [False]
+    item = (await client.post("connections/service:amane/check")).json()
+    assert release.forced == [False, True]
+    assert (item["level"], item["code"], item["paused"]) == ("warn", "upstream_newer", False)
+    assert (item["params"]["latest"], item["params"]["url"]) == ("999.0.0", "https://example.com/r")
+    assert item["actions"] == ["copy_update", "recheck"] and item["last_verified_at"] == 1.0
+
+    release.latest = f"v{item['params']['current']}"
+    item = (await client.post("connections/service:amane/check")).json()
+    assert (item["level"], item["code"], item["actions"]) == ("ok", "upstream_latest", ["recheck"])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_slow_github_does_not_hold_up_the_page(client: HttpxClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(self: ReleaseChecker, **kwargs: Any) -> ReleaseSnapshot:
+        await asyncio.sleep(60)
+        raise AssertionError
+
+    monkeypatch.setattr(ReleaseChecker, "fetch", never)
+    monkeypatch.setattr("amane.connections.collector.PROBE_TIMEOUT_S", 0.05)
+    assert (await _items(client))["service:amane"]["code"] == "upstream_unknown"

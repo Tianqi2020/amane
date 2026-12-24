@@ -4,7 +4,7 @@
 
 - ``ok`` 绿: 最近一次检查已登录 / 密钥有效 / 服务可用.
 - ``warn`` 黄: 还能用但要注意 (Cookie 7 天内到期、超过 24 小时没验证、今日额度用了 90% 以上、账号被站点临时限制、
-  启用了但没填密钥、匿名登录墙冷却中、游客模式).
+  启用了但没填密钥、匿名登录墙冷却中、游客模式、官方 amane 有新版).
 - ``error`` 红: 现在用不了、该站刮削已暂停 (未登录 / Cookie 丢失或过期 / 密钥无效 / 要人机验证 / 登录熔断 / 服务连不上).
 - ``off`` 灰: 没有启用 (没被任何来源路由用到、总开关关闭).
 
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal
+
+from ..release import is_newer
 
 Level = Literal["ok", "warn", "error", "off"]
 
@@ -167,6 +169,18 @@ def judge_media_server(*, enabled: bool, outcome: str | None) -> Verdict:
     if outcome == "unreachable":
         return Verdict("error", "unreachable")
     return Verdict("warn", "not_verified")
+
+
+def judge_upstream(*, current: str, latest: str | None) -> Verdict:
+    """官方 amane 有没有比现在所基于的更新的版本; ``latest`` 为空 = 没查到."""
+    if latest is None:
+        return Verdict("warn", "upstream_unknown", {"current": current})
+    params = {"current": current, "latest": latest.removeprefix("v")}
+    return (
+        Verdict("warn", "upstream_newer", params)
+        if is_newer(latest, current)
+        else Verdict("ok", "upstream_latest", params)
+    )
 
 
 def count_levels(levels: list[Level]) -> dict[str, int]:

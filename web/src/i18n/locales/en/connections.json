@@ -64,7 +64,8 @@
     "dmm_affiliate": "DMM affiliate API",
     "llm": "Local translation",
     "r18dev": "r18dev database",
-    "media_server": "Emby / Jellyfin"
+    "media_server": "Emby / Jellyfin",
+    "amane": "Official amane release"
   },
   "sub": {
     "accountSet": "Account set",
@@ -73,7 +74,8 @@
     "llm": "Model {{model}}",
     "r18dev": "PostgreSQL mirror",
     "media_server": "Media server",
-    "llmNone": "Local translation service"
+    "llmNone": "Local translation service",
+    "amane": "Based on v{{current}}"
   },
   "missing": {
     "api_token": "API key",
@@ -107,7 +109,10 @@
     "unreachable": "Unreachable",
     "auth_failed": "Key rejected",
     "disabled": "Not in use",
-    "reserved": "Not wired"
+    "reserved": "Not wired",
+    "upstream_newer": "New release",
+    "upstream_latest": "Up to date",
+    "upstream_unknown": "Unknown"
   },
   "reason": {
     "guest_mode": "No login cookie set; visiting as a guest, which the site rate-limits.",
@@ -135,7 +140,10 @@
     "unreachable": "Cannot connect. Check that the service is running and that the address and network are fine.",
     "no_import_record": "The database is reachable but has no import record.",
     "connected": "Connection is fine.",
-    "auth_failed": "The server rejected the API key (HTTP 401 / 403). Check the key and its permissions."
+    "auth_failed": "The server rejected the API key (HTTP 401 / 403). Check the key and its permissions.",
+    "upstream_newer": "The official v{{latest}} is out. Press Copy update request and send it to the project chat; the model merges it, runs the tests and opens a PR.",
+    "upstream_latest": "The latest official release is v{{latest}}.",
+    "upstream_unknown": "Could not look up the latest official release (GitHub unreachable); it is retried automatically."
   },
   "action": {
     "login": "Log in",
@@ -179,5 +187,12 @@
     "tasksHint": "{{names}} cannot be used right now; related tasks wait in the queue and continue once it recovers.",
     "tasksHintOpen": "Fix it",
     "separator": ", "
+  },
+  "upstream": {
+    "copy": "Copy update request",
+    "notes": "Release notes",
+    "copied": "Copied. Paste it into the project chat to start the merge",
+    "copyFailed": "Copy failed",
+    "request": "Merge the official amane v{{latest}} into our version (currently based on v{{current}}): follow docs/dev/upstream-sync.md, run the tests, open a PR, and before merging tell me what changed upstream and whether it conflicts with our own changes. Release notes: {{url}}"
   }
 }

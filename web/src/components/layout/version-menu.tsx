@@ -1,4 +1,4 @@
-import { Menu, Text, UnstyledButton } from "@mantine/core";
+import { Badge, Group, Menu, Text, UnstyledButton } from "@mantine/core";
 import { IconExternalLink, IconRefresh, IconRotateClockwise } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -8,6 +8,7 @@ import {
   getReleaseOptions,
   healthCheckOptions,
 } from "@/client/@tanstack/react-query.gen";
+import { CopyUpdateMenuItem } from "@/components/connections/upstream-update"; // (fork)
 import { useRestartServer } from "@/hooks/use-restart-server";
 import { TmdbCredit } from "./tmdb-credit"; // (fork)
 
@@ -38,14 +39,22 @@ export function VersionMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
     <Menu opened={opened} onChange={setOpened} position="bottom-start" shadow="md" width={240}>
       <Menu.Target>
         <UnstyledButton visibleFrom={visibleFrom} aria-label={t("about.menu")}>
-          <Text
-            size="xs"
-            c={newer ? "blue" : "dimmed"}
-            ff="monospace"
-            style={{ whiteSpace: "nowrap" }}
-          >
-            {t("about.version", { version })}
-          </Text>
+          <Group gap={6} wrap="nowrap">
+            <Text
+              size="xs"
+              c={newer ? "blue" : "dimmed"}
+              ff="monospace"
+              style={{ whiteSpace: "nowrap" }}
+            >
+              {t("about.version", { version })}
+            </Text>
+            {/* (fork) 直接写出新版, 不用先点开 */}
+            {newer && latest ? (
+              <Badge size="xs" variant="light" style={{ cursor: "pointer", flexShrink: 0 }}>
+                {t("about.newer", { version: displayTag(latest) })}
+              </Badge>
+            ) : null}
+          </Group>
         </UnstyledButton>
       </Menu.Target>
       <Menu.Dropdown>
@@ -67,6 +76,12 @@ export function VersionMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
         >
           {t("about.check")}
         </Menu.Item>
+        {/* (fork) 合并由大模型在仓库里做 */}
+        {newer && latest && htmlUrl ? (
+          <CopyUpdateMenuItem
+            update={{ current: displayTag(version), latest: displayTag(latest), url: htmlUrl }}
+          />
+        ) : null}
         {newer && htmlUrl ? (
           <Menu.Item
             leftSection={<IconExternalLink size={14} />}

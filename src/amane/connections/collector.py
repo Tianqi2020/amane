@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import structlog
 
@@ -16,6 +16,8 @@ from ..crawlers.r18dev_version import mirror_version
 from ..forum.hub import TARGET_KEY
 from ..media_server import MediaServerAuthError, MediaServerClient, MediaServerError
 from ..net.anon_wall import anon_walls
+from ..release import ReleaseSnapshot
+from ..version import get_version
 from .log import KEY_INVALID, KEY_OK, connection_log
 from .models import ConnectionCheck, ConnectionCounts, ConnectionItem, ConnectionsResponse
 from .rules import (
@@ -29,10 +31,13 @@ from .rules import (
     judge_login_site,
     judge_media_server,
     judge_r18,
+    judge_upstream,
 )
 from .sites import LoginSite, key_sites, login_sites, missing_key, used_sites
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ..app.runtime import AppRuntime
     from ..config import ConfigManager, SiteConfig
     from ..db.repository import Repository
@@ -41,6 +46,8 @@ logger = structlog.get_logger()
 
 PROBE_TTL_S = 60.0
 PROBE_TIMEOUT_S = 5.0
+RELEASE_TTL_S = 600.0
+"""没查到官方版本时隔多久再查; 查到的另由 ``ReleaseChecker`` 缓存一小时."""
 FORUM_ID = TARGET_KEY
 
 _probe_cache: dict[str, tuple[float, object]] = {}
@@ -226,11 +233,11 @@ def _dmm_affiliate_item(config: ConfigManager) -> ConnectionItem:
 # -- 本机服务 ------------------------------------------------------------------
 
 
-async def _cached(key: str, force: bool, probe):
+async def _cached[T](key: str, force: bool, probe: Callable[[], Awaitable[T]], ttl: float = PROBE_TTL_S) -> T:
     now = time.monotonic()
     hit = _probe_cache.get(key)
-    if hit is not None and not force and now - hit[0] < PROBE_TTL_S:
-        return hit[1]
+    if hit is not None and not force and now - hit[0] < ttl:
+        return cast("T", hit[1])  # 同一个 key 只由同一个探测写入
     value = await probe()
     _probe_cache[key] = (time.monotonic(), value)
     return value
@@ -275,7 +282,7 @@ async def _r18_item(runtime: AppRuntime, config: ConfigManager, force: bool) -> 
             return version.fingerprint is not None, stamp
         return False, None
 
-    reachable, imported_at = await _cached("r18", force, probe)  # type: ignore[misc]
+    reachable, imported_at = await _cached("r18", force, probe)
     verdict = judge_r18(enabled=db is not None, reachable=reachable, imported=imported_at is not None)
     params = dict(verdict.params)
     if imported_at:
@@ -309,7 +316,7 @@ async def _media_server_item(config: ConfigManager, force: bool) -> ConnectionIt
         return "ok"
 
     outcome = await _cached("media_server", force, probe) if cfg.enabled else None
-    verdict = judge_media_server(enabled=cfg.enabled, outcome=outcome)  # type: ignore[arg-type]
+    verdict = judge_media_server(enabled=cfg.enabled, outcome=outcome)
     return _item(
         "service:media_server",
         "local",
@@ -319,6 +326,33 @@ async def _media_server_item(config: ConfigManager, force: bool) -> ConnectionIt
         actions=["recheck", "settings"],
         account_set=bool(cfg.api_key),
         last_verified_at=time.time() if outcome == "ok" else None,
+    )
+
+
+async def _upstream_item(runtime: AppRuntime, config: ConfigManager, force: bool) -> ConnectionItem:
+    """官方 amane 的最新版. 合并由大模型在仓库里做, 这里只提醒并给出更新请求 (前端 ``upstream-update.tsx``)."""
+
+    async def probe() -> ReleaseSnapshot:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(PROBE_TIMEOUT_S):
+                return await runtime.release_checker.fetch(
+                    proxy=config.hot.network.proxy or None, url=config.cold.update_url, force=force
+                )
+        return ReleaseSnapshot(None, None)
+
+    snapshot = await _cached("amane", force, probe, RELEASE_TTL_S)
+    verdict = judge_upstream(current=get_version(), latest=snapshot.latest)
+    params = dict(verdict.params)
+    if snapshot.html_url:
+        params["url"] = snapshot.html_url
+    return _item(
+        "service:amane",
+        "local",
+        "amane",
+        Verdict(verdict.level, verdict.code, params),
+        enabled=True,
+        actions=["copy_update", "recheck"] if verdict.code == "upstream_newer" else ["recheck"],
+        last_verified_at=snapshot.checked_at,
     )
 
 
@@ -345,5 +379,6 @@ async def collect(
         items.append(llm)
     items.append(await _r18_item(runtime, config, force))
     items.append(await _media_server_item(config, force))
+    items.append(await _upstream_item(runtime, config, force))
     counts = count_levels([item.level for item in items])
     return ConnectionsResponse(generated_at=stamp, counts=ConnectionCounts(**counts), items=items)

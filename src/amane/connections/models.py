@@ -39,7 +39,7 @@ class ConnectionItem(BaseModel):
     checks: list[ConnectionCheck] = Field(default_factory=list, description="最近几次检查, 新的在前")
     actions: list[str] = Field(
         default_factory=list,
-        description="可用的处理按钮: login / import_cookie / test / open_verify / fill_key / recheck / settings",
+        description="可用的处理按钮: login / import_cookie / test / open_verify / fill_key / recheck / copy_update / settings",
     )
 
 
