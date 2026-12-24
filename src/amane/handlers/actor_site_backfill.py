@@ -46,8 +46,8 @@ BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES) - KEYED_SI
 """本机制之前就有的资料站: 存量演员早已对它们刮过, 只记基线、不补. 要密钥的站不算: 列在默认来源里不等于请求过, 填好密钥那天起才有数据."""
 
 BACKFILL_PRIORITY = -3
-"""低于失败重试 (``actor_retry.PRIORITY``): 一次补抓有几千个, 优先级相同时别的站的重试要等它全部做完.
-重试等待限速时让出工作位, 补抓同时进行."""
+"""存量补抓与成批离线重算的优先级, 低于失败重试 (``actor_retry.PRIORITY``): 一次有几千个, 不低于时重试要等它们全部做完.
+重试等待限速时让出工作位, 两者同时进行."""
 
 
 SITE_ID_ONLY: dict[str, str] = {"dmm": "dmm"}

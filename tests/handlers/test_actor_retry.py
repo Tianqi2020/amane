@@ -11,7 +11,7 @@ from sqlmodel import col, select
 from amane.config import HotSettings
 from amane.db.models import Task, TaskType
 from amane.handlers import actor_retry
-from amane.handlers.actor_retry import BATCH, MAX_RETRIES, ActorRetryScheduler, schedule_actor_retries
+from amane.handlers.actor_retry import BATCH, MAX_RETRIES, MAX_WAITING, ActorRetryScheduler, schedule_actor_retries
 from amane.handlers.actor_site_backfill import queue_site_backfill
 
 if TYPE_CHECKING:
@@ -195,6 +195,8 @@ async def test_backfill_of_another_site_does_not_hold_retries_back(
         pytest.param({"enabled": True, "total_multiple": 1.5}, 30, 30, id="按合计上限放大"),
         pytest.param({"enabled": True, "total_multiple": 1.5}, 31, 0, id="放大后队列忙"),
         pytest.param({"enabled": True, "sites": ["archive"]}, 20, BATCH, id="节点不用于这个来源"),
+        pytest.param({"enabled": True, "total_multiple": 10}, 120, MAX_WAITING - 120, id="合计不超过上限"),
+        pytest.param({"enabled": True, "total_multiple": 10}, MAX_WAITING, 0, id="达到上限"),
     ],
 )
 async def test_round_size_follows_the_total_rate_of_surfshark_nodes(

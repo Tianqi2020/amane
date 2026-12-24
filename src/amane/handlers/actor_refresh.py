@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from ..crawlers.actor import ActorMetadata
 from ..db import TaskType
+from .actor_site_backfill import BACKFILL_PRIORITY
 from .models import ActorScrapePayload, CacheKind
 
 if TYPE_CHECKING:
@@ -110,7 +111,7 @@ async def queue_actor_refresh(
             )
             for actor_id in ids
         ],
-        priority=_ACTOR_PRIORITY,
+        priority=BACKFILL_PRIORITY if offline else _ACTOR_PRIORITY,
         group_id=group_id,
     )
     logger.info("actor refresh queued", actors=len(ids), offline=offline)
