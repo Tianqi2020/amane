@@ -99,6 +99,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
+from ..scheduler.interrupted import alert_interrupted_organize  # (fork)
 from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
@@ -552,6 +553,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
     if requeued or failed:
         logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
+    await alert_interrupted_organize(repo)  # (fork) 被打断的整理不自动重排, 只告警
     committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
     if committed or cleared or kept:
         logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)

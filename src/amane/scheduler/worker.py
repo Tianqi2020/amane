@@ -114,12 +114,12 @@ CANCEL_ERROR = TASK_CANCEL_ERROR
 SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 # 被中断 (优雅关停或强杀重启) 后放回队列自动重跑的类型白名单: 只收「重跑无害」的, 每个类型写明理由 (逐个核对过处理器的副作用).
 # 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回; 不在表里的类型标 FAILED, 交人工处理.
+# (fork) 整理不收: 落盘只由用户本人发起, 被中断的整理记失败并进告警栏, 不自动重排.
 # 不收: 会动文件 / 整理落盘以外的写入、或半途改过数据重跑会重复写的 (POSTER_UPSCALE 就地覆盖原图, FACET_DEDUP / GENRE_CANONICALIZE / 各类改名合并
 # 与 NFO 补救边改库边排 NFO 同步, JAVLIBRARY_SYNC 写用户账号, FORUM_SEARCH 下载附件, ACTOR_PUSH 写媒体服务器, DELETE / DISCARD 类).
 REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",
-    TaskType.ORGANIZE: "按库内记录逐个文件收尾, 重跑只处理没整理完的 (整理意图启动时另有对账)",
     TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 与 FILE_MARKS 在完成事务里一次性创建且对已有排队 / 运行中的去重 (已知缺口: 中途被打断时, 已写库的中字变化不再派生 FILE_MARKS, 见 docs/dev/task-system.md)",
     TaskType.SERIES_REFRESH: "只写系列清单表与数据目录里的图片缓存, 不动媒体库文件, 清单按系列 ID 合并, 重跑结果相同",
     TaskType.PERFORMER_FLAG_SYNC: "把名单来源整份同步进 performer-lists.db 再排重算, 不动文件, 重跑覆盖同一份",
@@ -132,6 +132,11 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",
     TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
     TaskType.CLOUD115_SCAN: "(fork) 只读 115, 每列完一个目录写一次索引, 重跑接着列没列完的目录",
+    TaskType.RESCRAPE: "(fork) 只挑条目排后继, 后继与完成同一事务, 被打断时一个后继也没建",
+    TaskType.RECOMPUTE: "(fork) 按当前规则和已存快照重算, 不动媒体库文件, 重跑结果相同",
+    TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",
+    TaskType.SOURCES_PAGES_CHECK: "(fork) 只读核对页面原文, 不写任何数据",
+    TaskType.ACTOR_OVERVIEW_TRANSLATE: "(fork) 只补简介译文, 已译好的跳过",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 # (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.
@@ -207,6 +212,7 @@ class AsyncWorker:
         self._main_task: asyncio.Task[None] | None = None
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
         self._cancel_errors: dict[int, str] = {}  # (fork) 系统取消登记的错误文案, 取消落库时取走
+        self._reached: dict[int, str] = {}  # (fork) 任务做到哪一步, 停机打断时写进错误
         self._active_types: dict[int, TaskType] = {}  # 按类型计数, 供 worker.type_concurrency 判断
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
@@ -549,8 +555,15 @@ class AsyncWorker:
                 waiter.cancel()
 
     def _cancel_error(self, task_id: int) -> str:
-        """(fork) 取消落库的文案: 系统取消 (API ``by=system``) 登记过就用它, 否则「已由用户取消」."""
-        return self._cancel_errors.pop(task_id, CANCEL_ERROR)
+        """(fork) 取消落库的文案: 系统取消 (API ``by=system``) 登记过就用它; 程序关闭打断的写「应用关闭」并带上做到哪一步;
+        否则「已由用户取消」."""
+        registered = self._cancel_errors.pop(task_id, None)
+        reached = self._reached.pop(task_id, None)
+        if registered is not None:
+            return registered
+        if not self._shutting_down:
+            return CANCEL_ERROR
+        return f"{SHUTDOWN_ERROR} ({reached})" if reached else SHUTDOWN_ERROR
 
     async def cancel_task(self, task_id: int, error: str | None = None) -> bool:
         asyncio_task = self._active_tasks.get(task_id)
@@ -690,6 +703,10 @@ class AsyncWorker:
 
             async def _report_progress(current_val: int, total: int, message: str = "") -> None:
                 nonlocal progress_seen
+                if total > 0:  # (fork)
+                    self._reached[task_id] = f"停在第 {current_val}/{total} 项" + (
+                        f", {message}" if any("\u4e00" <= c <= "\u9fff" for c in message) else ""
+                    )
                 if current_val > progress_seen:
                     progress_seen = current_val
                     await _mark_alive()
@@ -848,6 +865,7 @@ class AsyncWorker:
                 self._done_queue.put_nowait(task_id)
             finally:
                 grace_timer.cancel()
+                self._reached.pop(task_id, None)  # (fork)
                 if rec is not None:
                     self._active_recorders.pop(task_id, None)
                     rec.close()
