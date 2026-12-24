@@ -174,7 +174,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 
         await _all_or_cancel([one(actor_id) for actor_id in ids])
-        await self._taglines(payload, force=force)
+        tagline_failed = await self._taglines(payload, force=force)
         changed.sort()
         logger.info(
             "actor overview translate done",
@@ -196,14 +196,25 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     priority=RETRY_PRIORITY,
                 )
             )
+        if tagline_failed and payload.retried < MAX_QUALITY_RETRIES:  # 不 force: 只补没译成的
+            again = ActorOverviewTranslatePayload(actor_ids=payload.actor_ids, retried=payload.retried + 1)
+            followups.append(
+                FollowupTask(
+                    key=f"actor-tagline-retry:{payload.retried + 1}",
+                    task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
+                    payload=again.model_dump(mode="json"),
+                    priority=RETRY_PRIORITY,
+                )
+            )
         return TaskResult(success=True, result=result, followups=followups)
 
-    async def _taglines(self, payload: ActorOverviewTranslatePayload, *, force: bool) -> None:
+    async def _taglines(self, payload: ActorOverviewTranslatePayload, *, force: bool) -> bool:
         """(fork) 一句话介绍: 按写法去重后翻译, 译文另存 (原文不动)."""
         hot, translator = self._settings()
         target = hot.scraping.field_language.get(MetadataField.PLOT)
         if target is None or not isinstance(translator, OverviewTranslator):
-            return
+            return False
+        failed: list[str] = []
         texts = await self._repo.list_actor_taglines(payload.actor_ids or None)
         records = await self._repo.tagline_translations(texts)
         slots = asyncio.Semaphore(max(1, hot.llm.max_concurrency))
@@ -220,11 +231,14 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 record = await self._tagline(text, translator, target, use_cache=not force)
             if record is None:
                 return
+            if record.status is OverviewTranslationStatus.FAILED:
+                failed.append(text)
             if record.status is OverviewTranslationStatus.FAILED and old is not None and old.translated_text:
                 record.status, record.translated_text = OverviewTranslationStatus.OK, old.translated_text
             await self._repo.save_tagline_translation(record)
 
         await _all_or_cancel([one(text) for text in texts])
+        return bool(failed)
 
     async def _tagline(
         self, text: str, translator: OverviewTranslator, target: Language, *, use_cache: bool

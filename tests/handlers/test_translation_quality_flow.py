@@ -159,3 +159,16 @@ async def test_scrape_queues_translation_for_a_tagline_only_actor(repo: Reposito
     actor.tagline = "日本の女優"
     await repo.save_actor(actor)
     assert [f.task_type for f in await handler._followups(actor_id, None)] == [TaskType.ACTOR_OVERVIEW_TRANSLATE]
+
+
+@pytest.mark.asyncio
+async def test_failed_tagline_is_retried_a_limited_number_of_times(repo: Repository) -> None:
+    actor_id = await _actor(repo, "山田花子", None)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.tagline = "日本の女優"
+    await repo.save_actor(actor)
+    outcome = await _run(repo, FakeTranslator({}), actor_ids=[actor_id])
+    [retry] = outcome.followups
+    assert (retry.payload["retried"], retry.payload["force"]) == (1, False)
+    assert (await _run(repo, FakeTranslator({}), actor_ids=[actor_id], retried=3)).followups == []
