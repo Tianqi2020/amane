@@ -9,7 +9,7 @@ import re
 import shutil
 import stat
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -867,7 +867,15 @@ def _clone_after(text: str, slot: _NameSlot, value: str) -> str:
     return text[:end] + element + text[end:]
 
 
-def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoConfig, extra: Sequence[str] = ()) -> str:
+def _rename_slots(
+    text: str,
+    kind: FacetKind,
+    old: str,
+    new: str,
+    options: NfoConfig,
+    extra: Sequence[str] = (),
+    keep: Collection[str] = (),
+) -> str:
     """名字的比对键等于 ``old`` 的文本换成 ``new``; 替换后同组重复值只留第一个.
 
     ``new`` 为空表示删除 (整个元素); ``extra`` 是拆成多个名字时紧随新名写入的其余名字, 同组里已有的不重复写.
@@ -878,7 +886,10 @@ def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoCo
     slots = [
         s
         for s in _slots_for(text, kind, options)
-        if match_key(s.name) == key and s.name != new and not (protect_vr and is_protected_vr_spelling(s.name))
+        if match_key(s.name) == key
+        and s.name != new
+        and (s.name == old or s.name not in keep)  # (fork) 字面是另一个现有名字的不动
+        and not (protect_vr and is_protected_vr_spelling(s.name))
     ]
     if not slots:
         return text
@@ -921,12 +932,19 @@ def _rename_slots(text: str, kind: FacetKind, old: str, new: str, options: NfoCo
     return text
 
 
-def rename_facets_in_text(text: str, renames: Sequence[FacetRename], options: NfoConfig) -> TextPatch:
+def rename_facets_in_text(
+    text: str,
+    renames: Sequence[FacetRename],
+    options: NfoConfig,
+    keep: Mapping[FacetKind, Collection[str]] | None = None,
+) -> TextPatch:
     """纯文本变换: 按改名逐条替换 NFO 里的片商 / 发行商 / 系列 / 演员名与影片类型标签, 其它字节不变."""
     result = text
     for rename in renames:
         if rename.old != rename.new:
-            result = _rename_slots(result, rename.kind, rename.old, rename.new, options, rename.extra)
+            result = _rename_slots(
+                result, rename.kind, rename.old, rename.new, options, rename.extra, (keep or {}).get(rename.kind, ())
+            )
     if result == text:
         return TextPatch(outcome=PatchOutcome.UNCHANGED, text=text)
     return TextPatch(
@@ -946,11 +964,12 @@ def patch_nfo_facet_renames(
     nfo_path: Path | None = None,
     trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
     library_root: Path | None = None,
+    keep: Mapping[FacetKind, Collection[str]] | None = None,
 ) -> FileMarksNfoResult:
     """把视频旁 NFO 里命中的旧名换成新名 (比对键相等即命中); 无变化不写盘, 写法与备份同 ``patch_nfo_file_marks``."""
     return _patch_nfo(
         video_path,
-        lambda text: rename_facets_in_text(text, renames, options),
+        lambda text: rename_facets_in_text(text, renames, options, keep),
         options=options,
         nfo_path=nfo_path,
         trailer_pattern=trailer_pattern,

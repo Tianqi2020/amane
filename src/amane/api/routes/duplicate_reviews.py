@@ -22,9 +22,10 @@ from ...db.models import (
 )
 from ...db.repos import DuplicateReviewRow
 from ...db.siblings import match_sibling, new_variant_label
-from ...handlers.duplicates import find_duplicates, trash_media_file
+from ...handlers.duplicates import find_duplicates, finish_trash, trash_media_file
 from ...handlers.duration_review import recheck_after_removal
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
+from ...handlers.multi_version import keep_both_names, looks_same_file
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
 from ...organize.duplicates import (
     NfoSummary,
@@ -46,6 +47,7 @@ from ..models.duplicate_reviews import (
     DuplicateResolveResponse,
     DuplicateReviewItem,
     DuplicateReviewListResponse,
+    KeepBothNames,
 )
 
 logger = structlog.get_logger()
@@ -161,6 +163,16 @@ async def list_duplicate_reviews(
     libraries = await _libraries(repo)
     # 版本与 NFO 摘要要读 NFO, 整页放进线程里算.
     items = await asyncio.to_thread(lambda: [_row_item(row, libraries) for row in rows])
+    for row, item in zip(rows, items, strict=True):
+        if row.media is None or row.other is None:
+            continue
+        item.looks_same = looks_same_file(row.media, row.other)
+        if (
+            row.review.status is DuplicateReviewStatus.PENDING
+            and (metadata := await repo.get_metadata(row.review.metadata_id))
+            and (names := await keep_both_names(repo, row.media, row.other, metadata))
+        ):
+            item.keep_both_names = KeepBothNames(original=names[0], second=names[1])
     return DuplicateReviewListResponse(items=items, total=total)
 
 
@@ -393,6 +405,7 @@ async def _resolve_locked(
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
             await recheck_after_removal(repo, config.hot.video_info, await repo.delete_media_file(other.id))
+            finish_trash()
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.REPLACE, other_path=str(trashed))
             other = None
         case DuplicateAction.KEEP_OLD:
@@ -406,6 +419,7 @@ async def _resolve_locked(
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
             await recheck_after_removal(repo, config.hot.video_info, await repo.delete_media_file(media.id))
+            finish_trash()
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_OLD, path=str(trashed))
             queue_organize = False
             media = None

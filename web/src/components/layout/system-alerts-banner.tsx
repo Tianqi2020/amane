@@ -138,6 +138,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
   }
+  if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
       library: alert.params.library ?? "",
@@ -188,6 +189,15 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "surfshark_unavailable") {
     // (fork)
     return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
+  }
+  if (alert.code === "manual_ops_recovered") {
+    // (fork)
+    return t("systemAlerts.manualOpsRecovered.body", {
+      finished: alert.params.finished ?? "0",
+      reverted: alert.params.reverted ?? "0",
+      kept: alert.params.kept ?? "0",
+      detail: alert.params.detail ?? "",
+    });
   }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.body", {

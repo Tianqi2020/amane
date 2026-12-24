@@ -10,11 +10,22 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, Metadata
-from ..library import TrashBatch, fsops, move_to_trash, prune_empty_dirs, same_path, undo_trash
+from ..library import (
+    MEDIA_EXTENSIONS,
+    TrashBatch,
+    fsops,
+    move_to_trash,
+    op_intents,
+    prune_empty_dirs,
+    same_path,
+    undo_trash,
+)
 from ..library.rules import is_in_reserved_dir
 from ..library.scan import LibraryFileKind, LibraryScan
 from ..organize.duplicates import are_duplicates, file_version, web_runtimes_of
+from ..organize.multi_version import exclusive_subtitles, owner_stem
 from ..organize.subtitles import discover_subtitles
+from ..parsing.file_info import extract_number
 from ..utils.path import path_is_under
 from ..utils.threads import existing_disk_path
 
@@ -27,23 +38,38 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
 
 
-async def find_duplicates(repo: Repository, media_file: MediaFile, metadata: Metadata) -> list[MediaFile]:
+async def find_duplicates(
+    repo: Repository,
+    media_file: MediaFile,
+    metadata: Metadata,
+    *,
+    disk: bool = True,
+    also_held: frozenset[int] | set[int] = frozenset(),
+) -> list[MediaFile]:
     """库里 (所有媒体库) 与 ``media_file`` 重复的已有文件, 按 id 升序.
 
     已有文件须仍在磁盘上、不在保留目录, 且自己不处于待确认的重复审核: 同一批里两个新文件只拦下其中一个.
     已经以 ``KEEP_BOTH`` 批准过与 ``media_file`` 并存的文件不再算重复, 使整理已有文件时不反向拦下.
+
+    (fork) ``disk=False`` 给落盘前确认页用: 同一套规则, 但只看库里的记录, 不读盘; ``also_held`` 是按整理顺序推演出的、会先被拦下的文件.
     """
     assert media_file.id is not None and metadata.id is not None
     found: list[MediaFile] = []
     trailer_patterns = {lib.id: lib.trailer_pattern for lib in await repo.list_libraries() if lib.id is not None}
     media_version = await asyncio.to_thread(
-        file_version, media_file, metadata.content_type, trailer_patterns.get(media_file.library_id)
+        partial(
+            file_version,
+            media_file,
+            metadata.content_type,
+            trailer_patterns.get(media_file.library_id),
+            disk=disk,
+        )
     )
     web_runtimes = web_runtimes_of(metadata.raw)  # 库里网上刮到的各商品片长: 内容比对的参照
     for other in await repo.list_duplicate_candidates(metadata.id, media_file.id):
-        if other.id is None or is_in_reserved_dir(Path(other.path)):
+        if other.id is None or other.id in also_held or is_in_reserved_dir(Path(other.path)):
             continue
-        if await existing_disk_path(Path(other.path)) is None:
+        if disk and await existing_disk_path(Path(other.path)) is None:
             continue
         if not await asyncio.to_thread(
             partial(
@@ -54,6 +80,7 @@ async def find_duplicates(repo: Repository, media_file: MediaFile, metadata: Met
                 trailer_patterns,
                 media_version,
                 web_runtimes=web_runtimes,
+                disk=disk,
             )
         ):
             continue
@@ -142,14 +169,55 @@ def _number_folder(video: Path, library_root: Path, number: str | None, scan: Li
     if not _named_after(folder.name, number):
         return None
     video_name = _fold(video.name)
+    mine = extract_number(video.name)
     # 预告片、黑名单与小于最小视频大小的文件按库的扫描规则不算视频, 随文件夹一并回收.
     for current, _dirs, names in os.walk(folder):
         for name in names:
+            if _is_foreign(name, mine):  # (fork) 别的番号的字幕 / NFO / 图片: 不属于这份视频, 不整个搬走
+                return None
             if scan.classify(Path(current) / name) is LibraryFileKind.MEDIA and not (
                 same_path(Path(current), folder) and _fold(name) == video_name
             ):
                 return None
     return folder
+
+
+_SIDE_SUFFIXES = frozenset({".nfo", ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"})
+_ART_TAILS = ("-poster", "-thumb", "-fanart", "-trailer")
+
+
+def _is_foreign(name: str, number: str | None) -> bool:
+    """(fork) 名字认得出是别的番号的附属文件 (字幕、NFO、图片)."""
+    path = Path(name)
+    stem = path.stem
+    tail = next((t for t in _ART_TAILS if stem.casefold().endswith(t)), "")
+    if number is None or not (tail or path.suffix.casefold() in _SIDE_SUFFIXES):
+        return False
+    other = extract_number(f"{stem.removesuffix(stem[len(stem) - len(tail) :])}{path.suffix}")
+    return other is not None and other.casefold() != number.casefold()
+
+
+def _own_files(video: Path, subtitles: Sequence[Path], extensions: Sequence[str]) -> list[Path]:
+    """(fork) 同文件夹还有别的视频时, 随这份视频回收的: 只属于它的字幕与按它的名字命名的 NFO / 图片 / 缩略图轨;
+    共用字幕与按番号 / 文件夹命名的文件留给别的视频."""
+    if not video.parent.is_dir():
+        return list(subtitles)
+    names = [c.name for c in video.parent.iterdir() if c.is_file()]
+    videos = [
+        n for n in names if Path(n).suffix.lower() in MEDIA_EXTENSIONS and not Path(n).stem.lower().endswith("-trailer")
+    ]
+    if len(videos) < 2:
+        return list(subtitles)
+    exts = {e.lower() for e in extensions}
+    wanted = set(exclusive_subtitles([s.name for s in subtitles], video.name, videos, exts))
+    stems = [Path(n).stem for n in videos]
+    companions = [
+        n
+        for n in names
+        if Path(n).suffix.lower() in (".nfo", ".jpg", ".png", ".bif") or Path(n).stem.lower().endswith("-trailer")
+        if owner_stem(n, stems) == video.stem
+    ]
+    return [video.parent / n for n in sorted(wanted | set(companions))]
 
 
 def _named_after(name: str, number: str) -> bool:
@@ -175,6 +243,12 @@ def _trash_folder_sync(video: Path, folder: Path, batch: TrashBatch, library_roo
         raise
 
 
+def finish_trash() -> None:
+    """(fork) 回收与删行都做完 (或回收已整个退回): 清掉意图记录."""
+    op_intents.done(op_intents.recording())
+    op_intents.record_moves(None)
+
+
 async def trash_media_file(
     repo: Repository,
     media: MediaFile,
@@ -197,6 +271,10 @@ async def trash_media_file(
     if video is None:
         raise FileNotFoundError(media.path)
     library_root = Path(library.root_for(video))
+    # (fork) 动手前记下, 之后每次挪动都追记; 调用方删掉文件行后调 ``finish_trash``
+    op_intents.record_moves(
+        op_intents.begin("recycle", media_id=media.id, path=media.path, library_root=str(library_root), moves=[])
+    )
     scan = LibraryScan(
         trailer_pattern=library.trailer_pattern,
         blacklist_patterns=library.blacklist_patterns,
@@ -212,4 +290,5 @@ async def trash_media_file(
                 await prune_empty_dirs([folder.parent], library_root=library_root)
                 return trashed
     subtitles = await discover_subtitles(video, library.subtitle_extensions)
-    return await asyncio.to_thread(_trash_sync, video, subtitles, batch, library_root)
+    own = await asyncio.to_thread(_own_files, video, subtitles, library.subtitle_extensions)
+    return await asyncio.to_thread(_trash_sync, video, own, batch, library_root)

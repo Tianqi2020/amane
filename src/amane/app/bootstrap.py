@@ -44,12 +44,13 @@ from ..handlers.discard_keys import backfill_discard_key_ids
 from ..handlers.duration_review import check_durations
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.op_recovery import raise_recovery_alert, recover_interrupted_ops
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
 from ..handlers.video_info_backfill import queue_subtitle_rejudge  # (fork)
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
-from ..library import InventoryStore
+from ..library import InventoryStore, op_intents
 from ..library.discard_export import sweep_leftovers  # (fork)
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_outputs
@@ -328,6 +329,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     journal.task_id_source = get_task_id
     journal.set_active(hot.test_mode.enabled)
     set_journal(journal)
+    op_intents.configure(cold.data_dir / "op_intents")  # (fork)
     # 成果清单 (第三层): 一直在记 (测试模式开或关都记), 独立 SQLite, 只追加, 不经 Alembic; 首次有东西要记才建文件.
     outputs_store = OutputsStore(cold.data_dir / OUTPUTS_DB_NAME)
     outputs_store.task_id_source = get_task_id
@@ -527,6 +529,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
     if committed or cleared or kept:
         logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+    # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
+    raise_recovery_alert(alerts, await recover_interrupted_ops(repo))
     # (fork) 弃置片在数据目录里的文件对账 (存量迁移进 discarded/, 重复跑无副作用); 失败不拦启动
     try:
         moved = await migrate_discarded_resources(repo, resource_store)

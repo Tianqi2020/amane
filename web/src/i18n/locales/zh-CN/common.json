@@ -347,6 +347,10 @@
     "transferStopped": {
       "title": "115 传输停下了",
       "body": "{{detail}}"
+    },
+    "manualOpsRecovered": {
+      "title": "上次中断的写盘操作已处理",
+      "body": "程序被中途关闭时正在进行的弃置、删除或回收: 做完 {{finished}} 项, 退回 {{reverted}} 项, 拿不准没动 {{kept}} 项 (没有删掉任何原文件)。{{detail}}"
     }
   },
   "dictField": {

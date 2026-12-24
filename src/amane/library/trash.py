@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from ..utils.path import is_descendant, path_key
 from ..utils.threads import in_thread
-from . import fsops
+from . import fsops, op_intents
 from .recycle import (
     BATCH_MANIFEST_NAME,
     BATCH_META_NAMES,
@@ -111,6 +111,7 @@ def move_to_trash(target: Path, batch: TrashBatch, library_root: Path | None) ->
     trash_dir, relative = _trash_location(target, library_root)
     dest = _unique(batch.directory(trash_dir) / relative)
     fsops.mkdir(dest.parent, library_root=library_root)
+    op_intents.note_move(target, dest)  # (fork) 手动操作的意图记录
     fsops.move(target, dest, library_root=library_root, mover=_move)
     logger.info("moved to trash", source=str(target), dest=str(dest))
     return dest

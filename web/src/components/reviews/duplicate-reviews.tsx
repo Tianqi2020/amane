@@ -313,6 +313,19 @@ export function DuplicateReviews() {
                   )
                 )}
               </Group>
+              {item.looks_same && (
+                <Alert color={toneColor("warning")} variant="light" py={6}>
+                  {t("duplicates.looksSame")}
+                </Alert>
+              )}
+              {item.keep_both_names != null && (
+                <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
+                  {t("duplicates.keepBothNames", {
+                    original: item.keep_both_names.original,
+                    second: item.keep_both_names.second,
+                  })}
+                </Text>
+              )}
               {item.looks_different && (
                 <Alert color={toneColor("warning")} variant="light" py={6}>
                   {t("duplicates.looksDifferent")}
