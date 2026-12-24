@@ -18,6 +18,8 @@ from amane.undo import recording, undo_dir
 from amane.undo.store import clean_value
 from amane.undo.translations import KIND as TRANSLATIONS
 
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:
     async with repo._session() as session:

@@ -347,7 +347,7 @@ async def test_restart_in_the_middle_of_every_step(tmp_path: Path, monkeypatch: 
         tasks = await _settled(runtime)
         await _check(runtime, tasks, probe, ids)
     recomputes = [t for t in tasks if t.type is TaskType.RECOMPUTE]
-    assert [t.status for t in recomputes] == [TaskStatus.FAILED, TaskStatus.DONE, TaskStatus.DONE]
+    assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.DONE]  # 被打断的那条放回队列接着做
     await _restart_changes_nothing(tmp_path, tasks)
 
 
@@ -366,8 +366,8 @@ async def test_restart_during_the_recompute_that_waits_for_actors(
         tasks = await _settled(runtime)
         await _check(runtime, tasks, probe, ids)
     recomputes = [t for t in tasks if t.type is TaskType.RECOMPUTE]
-    assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.DONE]
-    assert recomputes[2].payload["rule_change_ids"] == WAITING
+    assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.DONE]
+    assert recomputes[1].payload["rule_change_ids"] == WAITING
     assert len(probe.recomputed) == 16  # 两遍各 8 部, 重启前做过的不再算
     await _restart_changes_nothing(tmp_path, tasks)
 
