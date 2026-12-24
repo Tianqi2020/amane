@@ -96,17 +96,17 @@ def agreeing_sites(
 def outnumbering_sites(
     weak: Collection[str],
     birthdays: Mapping[str, str | None],
-    relayed: Collection[str],
+    direct: Collection[str],
     is_placeholder: Callable[[str, str], bool],
     group_of: Callable[[str], str],
 ) -> set[str]:
-    """``weak`` (主名就是她的弱页面) 里够 ``OUTNUMBERING_GROUPS`` 个来源组写着同一个月日 (容许错开一天、年份不同) 的站.
+    """``weak`` (主名就是她的弱页面) 里够 ``OUTNUMBERING_GROUPS`` 个来源组写着同一个月日 (容许错开一天、年份不同) 的站. 占位的月日不算.
 
-    占位的月日不算. 不在 ``weak`` 里、又不是转一手 (``relayed``) 的站直接对上她的片, 更可靠: 有一个写了确切生日就返回空, 写的是占位时只认同一年的."""
-    direct = {site: value for site, value in birthdays.items() if value and site not in weak and site not in relayed}
-    if not all(is_placeholder(site, value) for site, value in direct.items()):
+    ``direct`` 是直接对上她的片的页面, 更可靠: 有一个写了确切生日就返回空, 写的是占位时只认同一年的."""
+    checked = {site: value for site in direct if (value := birthdays.get(site))}
+    if not all(is_placeholder(site, value) for site, value in checked.items()):
         return set()
-    years = {value[:4] for value in direct.values()}
+    years = {value[:4] for value in checked.values()}
     exact = {
         site: value
         for site in weak

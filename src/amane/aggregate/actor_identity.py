@@ -1489,8 +1489,13 @@ def resolve_site_results(
 
     weak -= agreeing_sites(weak, birthdays, is_placeholder, source_group)
     if display_name and not is_generic_name(display_name):
-        relayed = {s for s in usable if (a := res.assessments[s]).detail.get("cross_site_with") and not a.common}
-        weak -= outnumbering_sites(weak & prefer, birthdays, relayed, is_placeholder, source_group)
+        direct = {
+            s
+            for s in usable
+            if (a := res.assessments[s]).evidence is Evidence.CONFIRMED
+            and (a.common or not a.detail.get("cross_site_with"))
+        }
+        weak -= outnumbering_sites(weak & prefer, birthdays, direct, is_placeholder, source_group)
     if "birthday" in {**(library or {}), **(stored or {})} or any(birthdays.values()):
         weak |= PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
