@@ -85,6 +85,7 @@
     "savedQueries": "Saved queries",
     "forumLinks": "Downloads",
     "cloud115": "115 drive",
+    "transcode": "Transcode",
     "manual": "User manual",
     "agent": "Amane",
     "groups": {
@@ -114,6 +115,7 @@
       "feeds": "subscriptions",
       "libraries": "scan | organize",
       "cloud115": "sources | plan | transfers | originals | scan | repack",
+      "transcode": "H265 | compress | bitrate | quality | video | originals | replace",
       "nfo-reviews": "reviews | conflicts | rulings | unmasking | duration",
       "tasks": "queue | progress | jobs",
       "data": "system | storage",
@@ -378,6 +380,11 @@
       "title": "Database backup cleanup needs attention",
       "body": "Items to look at: {{value}} ({{detail}}). The data usage page says what to do for each.",
       "stopped": "Cleanup did not run ({{detail}}). The data usage page says why."
+    },
+    "transcodeStopped": {
+      "title": "Transcoding stopped",
+      "body": "{{reason}}. The queue is kept; fix this, then press Resume on the Transcode page",
+      "open": "Take a look"
     }
   },
   "dictField": {
@@ -416,6 +423,7 @@
     "toLogs": "Open logs",
     "toTrash": "Open the recycle bin",
     "toDownloads": "Open Downloads",
+    "toTranscode": "Go to Transcode",
     "toAccounts": "Accounts & keys"
   },
   "featureHidden": {

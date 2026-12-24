@@ -2,7 +2,6 @@
 
 - 弃置、撤销还在进行时先等着; 撤销了的不传.
 - 早先打的视频包没有媒体信息, 没设密码时打的包没加密: 先解开补上、重新打一份, 弃置记录改指新的, 旧的移到 ``REPLACED_FOLDER``.
-- 115 上已有内容相同的文件就不重传, 直接记上; 否则先到「打包暂存」, 核对过再归位. 目标位置有同名的别的文件时不覆盖.
 - 全部传完后本机的包移到 ``UPLOADED_FOLDER``, 不删; 撤销弃置按文件名找得到它们 (``library.pack_locate``).
 """
 
@@ -22,7 +21,7 @@ import structlog
 
 from ... import task_issues  # (fork)
 from ...config.manager import DiscardPackKind
-from ...db.cloud115_models import Cloud115JobProblem, Cloud115OpReason
+from ...db.cloud115_models import Cloud115JobProblem
 from ...db.discard import DiscardRecord
 from ...db.models import TaskStatus
 from ...enums import TaskType
@@ -31,17 +30,10 @@ from ...library.pack_locate import PackNotFound, locate_pack, recorded_name
 from ...library.rar import RarError
 from ...media.packs import PackJob, pack_files, pack_sums, unpack
 from ...media.video_probe import media_report, probe_video_size
-from ...parsing import frame_rate_label
-from ..api import Cloud115Error, LoginLost, Throttled, Unreachable
-from ..apply import Applier, StepRefused
-from ..placing import PackOnCloud, index_row, staged_row
-from ..plan import MoveStep
 from ..repack.inspect import DurationRule
-from ..repack.originals import pack_name, resolution_label
-from ..scan import list_all
-from ..staging import Staging
 from ..versions import Versions
-from .records import JobDropped, JobFile, JobTrouble, JobWaits, batch_of, ensure_free, plan_of
+from .records import JobDropped, JobFile, JobTrouble, JobWaits, ensure_free, plan_of
+from .sending import Outgoing, Sender
 from .source import Provenance, provenance
 
 if TYPE_CHECKING:
@@ -51,7 +43,6 @@ if TYPE_CHECKING:
     from ...db.discard import DiscardedArchive
     from ...db.models import DiscardPack
     from ...db.repository import Repository
-    from ..api import Entry
     from .records import JobContext
 
 logger = structlog.get_logger()
@@ -62,7 +53,6 @@ REDONE_FOLDER = "补过媒体信息"
 """等待上传文件夹里的三个子文件夹."""
 _DISCARD_TASKS = (TaskType.DISCARD, TaskType.DISCARD_RESTORE, TaskType.DISCARD_DATA_PACK)
 _BUSY_AGAIN_MIN = 2
-_MAX_SAME_NAME = 20
 _DISC = re.compile(r"-CD(\d+)$")
 
 
@@ -111,16 +101,8 @@ class _Upload:
         self._job_id = job.id
         self._ctx = ctx
         self._repo = ctx.repo
-        self._api = ctx.connection.api
-        self._remote = ctx.connection.remote
+        self._sender = Sender(job, ctx)
         self._files = plan_of(job).files
-
-    @cached_property
-    def _staging(self) -> Staging:
-        ctx = self._ctx
-        return Staging(
-            self._api, ctx.courier, ctx.scope, ctx.hot.cloud115.page_size, remote=self._remote, sleep=ctx.sleep
-        )
 
     @cached_property
     def _versions(self) -> Versions:
@@ -249,75 +231,21 @@ class _Upload:
         except RarError as exc:
             raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{parcel.path.name}: {exc}") from exc
 
-    async def _names(self, parcel: _Parcel, source: Provenance) -> list[str]:
-        """可以用的文件名, 前一个被别的文件占着就用下一个."""
-        if not parcel.is_video:
-            return [recorded_name(parcel.pack.path)]
-        picture = parcel.archive.picture
-        labels = (
-            resolution_label(picture.width, picture.height) if picture is not None else None,
-            frame_rate_label(picture.frame_rate) if picture is not None else None,
-        )
-        folders = [source.folder, *(f"{source.folder}-{order}".strip("-") for order in range(2, _MAX_SAME_NAME))]
-        job = self._job
-        try:
-            return [pack_name(job.number, parcel.cd, folder, labels, variant=job.variant) for folder in folders]
-        except ValueError as exc:
-            raise JobTrouble(Cloud115JobProblem.REJECTED, str(exc)) from None
-
     async def _send(self, parcel: _Parcel) -> None:
-        pack, ctx = parcel.pack, self._ctx
+        pack = parcel.pack
         if pack.size is None or pack.sha1 is None or parcel.path.stat().st_size != pack.size:
             raise JobTrouble(Cloud115JobProblem.PACK_CHANGED, f"{parcel.path.name} 和登记的大小不一样")
         source = await self._provenance(parcel)
-        film = await ctx.folders.film(self._job.number, self._job.match_key, verified=source.verified)
-        folders = (*film, source.folder) if parcel.is_video and source.folder else film
-        applier = Applier(
-            self._api,
-            self._repo,
-            ctx.classifier,
-            batch=batch_of(self._job_id),
-            scan_id=ctx.scan_id,
-            scope=ctx.scope,
-            step_limit=None,
-            page_size=ctx.hot.cloud115.page_size,
+        film = await self._sender.film_folders(source)
+        sent = await self._sender.send(
+            Outgoing(parcel.path, pack.size, pack.sha1, parcel.cd),
+            folders=(*film, source.folder) if parcel.is_video and source.folder else film,
+            names=self._sender.video_names(source, parcel.cd, parcel.archive.picture)
+            if parcel.is_video
+            else [recorded_name(pack.path)],
+            version=source.version if parcel.is_video else None,
         )
-        try:
-            if (kept := await self._same_content(pack.sha1, pack.size)) is not None:
-                await self._note(parcel, *kept)
-                return
-            async with self._remote:
-                folder_id = await applier.folder(folders)
-                entries = await list_all(self._api, folder_id, ctx.hot.cloud115.page_size)
-            name = _free_name(await self._names(parcel, source), entries)
-            if name is None:
-                where = "/".join(folders)
-                raise JobTrouble(Cloud115JobProblem.TARGET_TAKEN, f"115 的 {where} 里已有别的同名文件")
-            entry = await self._staging.put(parcel.path, name, size=pack.size, sha1=pack.sha1)
-            on_cloud = PackOnCloud(entry.id, name, pack.size, pack.sha1, datetime.now(UTC), self._job.number, parcel.cd)
-            async with self._remote:
-                await ensure_free(self._repo, self._job.number)
-                staged = staged_row(on_cloud, await self._staging.folder_id(), ctx.scope.staging)
-                step = MoveStep(Cloud115OpReason.UPLOAD, staged, self._job.number, folders, name)
-                parent_id = await applier.place(step, [])
-        except StepRefused as exc:
-            raise JobTrouble(Cloud115JobProblem.GONE, str(exc)) from None
-        except LoginLost, Throttled, Unreachable:
-            raise
-        except Cloud115Error as exc:
-            raise JobTrouble(Cloud115JobProblem.REJECTED, str(exc)) from None
-        row = index_row(ctx.classifier, on_cloud, step.target_path, parent_id, ctx.scan_id)
-        await self._repo.cloud115_index_file(row, version=source.version if parcel.is_video else None)
-        await self._note(parcel, entry.id, step.target_path)
-
-    async def _same_content(self, sha1: str, size: int) -> tuple[str, str] | None:
-        """115 上内容相同的一份: (文件 id, 路径). 按索引找, 再现列一次确认它还在."""
-        for row in await self._repo.cloud115_same_content(sha1, size):
-            async with self._remote:
-                entries = await list_all(self._api, row.parent_id, self._ctx.hot.cloud115.page_size)
-            if any((entry.id, entry.sha1, entry.size) == (row.id, sha1, size) for entry in entries):
-                return row.id, row.path
-        return None
+        await self._note(parcel, sent.id, sent.path)
 
     async def _note(self, parcel: _Parcel, remote_id: str, remote_path: str) -> None:
         pack = parcel.pack
@@ -377,11 +305,6 @@ def _pointed(archive: DiscardedArchive, kind: DiscardPackKind, path: Path, pack:
     return archive.model_copy(
         update={where: str(path), f"{prefix}key_id": pack.key_id, f"{prefix}password_id": pack.password_id}
     )
-
-
-def _free_name(names: Sequence[str], entries: Sequence[Entry]) -> str | None:
-    taken = {entry.name.casefold() for entry in entries}
-    return next((name for name in names if name.casefold() not in taken), None)
 
 
 def _empty(folder: Path) -> None:

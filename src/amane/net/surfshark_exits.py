@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import httpx2 as httpx
 import structlog
 
+from ..concurrency.priority import task_priority
 from ..config.proxy_exits import NODE_SITE_SOURCES, NodeSite
 from ..crawlers.queue_clock import queue_wait
 from .http import _make_limiter
@@ -28,7 +29,6 @@ from .proxy_pool import (
     BLOCK_LADDER,
     EXIT_DIRECT,
     EXIT_GLOBAL,
-    REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
     ExitLease,
@@ -50,7 +50,7 @@ logger = structlog.get_logger()
 
 _BLOCKED_STATUSES = frozenset({403, 406})
 NODE_REST_LADDER: tuple[float, ...] = (2700.0, 5400.0, 10800.0)
-"""通过试用的节点收到 429 且没有 ``Retry-After`` 时休息的秒数, 连续再收到升档. AV-LEAGUE 实测: 休息 10 分钟的节点 1 分钟内又收到 429,
+"""节点收到 429 且没有 ``Retry-After`` 时休息的秒数, 连续再收到升档. AV-LEAGUE 实测: 休息 10 分钟的节点 1 分钟内又收到 429,
 休息 38 至 72 分钟的都能再答 20 次左右."""
 
 
@@ -114,13 +114,14 @@ class NodeLease(ExitLease):
             self._line.bar(self._node_host.site, self.spec.node, reason)
 
     def _refused(self) -> None:
-        """原线路收到 403 且没有别的原线路可换: 连续 ``REJECT_THRESHOLD`` 次说明站点在拦这个出口, 只冷却它."""
+        """原线路收到 403 且没有别的原线路可换: 连续 ``REJECT_THRESHOLD`` 次说明站点在拦这个出口, 只冷却它.
+        每次恢复都会使分到它的那位演员查询失败, 而节点照常可用, 所以按 ``BLOCK_LADDER`` 停得久一些."""
         health = self.router.health
         if len(self.plan.exits) == 1 or self.plan.sticky:  # 其余情况 ``ExitLease.failed`` 已经记过
             health.reject(self.spec, self.host, ())
         if health.rejects(self.spec, self.host) >= REJECT_THRESHOLD and self._ready(self.spec):
             seconds = health.cool(
-                self.spec, self.host, None, ladder=REJECT_LADDER, cap=REJECT_LADDER[-1], note="rejected"
+                self.spec, self.host, None, ladder=BLOCK_LADDER, cap=BLOCK_LADDER[-1], note="rejected"
             )
             logger.info("proxy exit rejected", exit=self.name, host=self.host, pause_s=seconds)
 
@@ -128,15 +129,12 @@ class NodeLease(ExitLease):
         return self.router.health.ready_in(spec.group, self.host) <= 0
 
     def _limited(self, node: str, retry_after: float | None) -> None:
-        """节点收到 429. 试用期内多半是共用这个 IP 的别人用完了次数, 停用; 试用通过的是自己用完的, 休息后还能用."""
-        site = self._node_host.site
-        if not self._line.proven(site, node):
-            self.bar("http_429")
-        elif self._ready(self.spec):
+        """节点收到 429: 这个 IP 的次数用完了 (可能是共用它的别人用的), 休息后还能用."""
+        if self._ready(self.spec):
             seconds = self.router.health.cool(
                 self.spec, self.host, retry_after, ladder=NODE_REST_LADDER, cap=NODE_REST_LADDER[-1]
             )
-            self._line.rest(site, node, seconds)
+            self._line.rest(self._node_host.site, node, seconds)
 
     def failed(
         self,
@@ -229,13 +227,14 @@ class NodeExitRouter(ExitRouter):
             return await super().begin(host)
 
     async def _wait_for_an_ip(self, host: str | None) -> None:
-        """原线路都不能使用、或刚被拒绝过时, 等正在连接或更换的节点可用, 否则排队的请求会全部失败.
+        """成批补抓的请求 (任务优先级为负), 以及原线路都不能使用、刚被拒绝过时, 等正在连接或更换的节点可用, 否则排队的请求会全部失败.
         等过仍没有 IP 可用就整站暂停."""
         found = self.node_hosts.get(host) if host is not None else None
         if found is None or host is None or original_only() or pinned_exit() is not None:
             return
         original = super()._choose(found.base, host)[0]
-        if self.health.paused_in(host) > 0 or (original is not None and not self.health.rejects(original, host)):
+        usable = original is not None and not self.health.rejects(original, host) and task_priority.get() >= 0
+        if usable or self.health.paused_in(host) > 0:
             return
         if self._line.exits(found.site):  # 没有连接时开始连接
             return

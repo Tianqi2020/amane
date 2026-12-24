@@ -8,25 +8,35 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 from sqlmodel import col, select
 
+from amane.aggregate.models import SiteObservation
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.actor.base import known_site_ids
 from amane.crawlers.block import FailureReason
-from amane.db.models import FacetKind, Task, TaskType
+from amane.crawlers.http import CapturedPage
+from amane.db.models import FacetKind, Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_site_backfill import (
     avbase_credit_mark,
     avbase_renamed_mark,
+    minnano_page_mark,
     queue_avbase_credit_backfill,
     queue_avbase_renamed_backfill,
+    queue_minnano_page_backfill,
 )
 from amane.handlers.models import ActorScrapePayload
 from amane.net.errors import SourceError
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
+from amane.sources import runtime as sources_runtime
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -242,6 +252,132 @@ async def test_renamed_backfill_is_off_when_the_site_is_not_used(repo: Repositor
     hot = _hot()
     hot.actor_scraping = hot.actor_scraping.model_copy(update={"auto_scrape": False})
     assert await queue_avbase_renamed_backfill(repo, hot) == 0
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def sources(tmp_path: Path) -> AsyncIterator[SourcesStore]:
+    pages = RawPageStore(tmp_path / RAW_PAGES_DB_NAME)
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME, pages)
+    sources_runtime.set_store(store)
+    yield store
+    sources_runtime.set_store(None)
+    await store.close()
+    await pages.close()
+
+
+def _minnano_page(actor_id: int, *, with_body: bool) -> SiteObservation:
+    url = f"https://www.minnano-av.com/actress{actor_id}.html"
+    now = datetime.now(UTC)
+    page = CapturedPage(
+        method="GET",
+        url=url,
+        final_url=None,
+        http_status=200,
+        content_type="text/html; charset=utf-8",
+        fetched_at=now,
+        rendered=False,
+        truncated=not with_body,
+        body=b"<html>profile</html>" if with_body else b"",
+    )
+    payload = {"name": f"actor {actor_id}", "source_url": url}
+    return SiteObservation(key="minnano", payload=payload, detail_url=url, fetched_at=now, pages=[page])
+
+
+async def _minnano_actor(repo: Repository, name: str) -> int:
+    actor_id = await _actor(repo, name)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    url = f"https://www.minnano-av.com/actress{actor_id}.html"
+    actor.raw = {"minnano": {"name": name, "source_url": url}}
+    await repo.save_actor(actor)
+    return actor_id
+
+
+def _minnano_hot(**changes: object) -> HotSettings:
+    base = ActorScrapingConfig(profile_sites=[SiteName.MINNANO], image_sites=[], download_images=False)
+    return HotSettings(actor_scraping=base.model_copy(update=changes))
+
+
+async def test_minnano_page_backfill_queues_only_actors_without_a_stored_page(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    """有 minnano 快照而第一层没有页面正文的才排; 存着正文的、没有 minnano 快照的、请求过的不排."""
+    stored, hash_only, no_row = [await _minnano_actor(repo, n) for n in ("甲", "乙", "丙")]
+    other_site = await _actor(repo, "丁")
+    for actor_id, with_body in ((stored, True), (hash_only, False)):
+        await sources.record_observations(
+            subject_kind="actor",
+            subject_key=str(actor_id),
+            observations=[_minnano_page(actor_id, with_body=with_body)],
+            actor_id=actor_id,
+        )
+    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=set()) == 2
+    tasks = await _queued(repo)
+    assert {t.payload["actor_id"] for t in tasks} == {hash_only, no_row}
+    assert other_site not in {t.payload["actor_id"] for t in tasks}
+    for task in tasks:
+        assert task.payload["only_sites"] == ["minnano"] and task.payload["refresh_sites"] == ["minnano"]
+        assert task.payload["no_organize"] is True
+    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=set()) == 0  # 已有排队的不并进去
+
+
+async def test_minnano_page_backfill_goes_in_batches_and_tries_each_actor_once(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    first, second, fetched = [await _minnano_actor(repo, n) for n in ("甲", "乙", "丙")]
+    await repo.record_site_backfill(minnano_page_mark(fetched), origin="backfill", actors=1, now=datetime.now(UTC))
+    tried: set[int] = set()
+    for expected in (first, second):
+        assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=tried, limit=1) == 1
+        [task] = [t for t in await _queued(repo) if t.status is TaskStatus.QUEUED]
+        assert task.payload["actor_id"] == expected
+        assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=tried, limit=1) == 0  # 上一批没做完
+        async with repo._session() as session:
+            task.status = TaskStatus.FAILED
+            session.add(task)
+            await session.commit()
+    assert tried == {first, second}
+    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=tried) == 0
+
+
+async def test_refetching_an_unchanged_page_stores_the_missing_body(repo: Repository, sources: SourcesStore) -> None:
+    """快照内容没变也要存下正文: 当前快照从没存过正文时, 重取的那一次照样存."""
+    actor_id = await _minnano_actor(repo, "甲")
+    for with_body in (False, True):
+        await sources.record_observations(
+            subject_kind="actor",
+            subject_key=str(actor_id),
+            observations=[_minnano_page(actor_id, with_body=with_body)],
+            actor_id=actor_id,
+        )
+    assert await sources.subjects_with_stored_page(subject_kind="actor", site_key="minnano") == {str(actor_id)}
+    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=set()) == 0
+
+
+@pytest.mark.parametrize(("fail", "marked"), [(False, True), (True, False)])
+async def test_minnano_page_mark_is_recorded_only_after_a_settled_request(
+    repo: Repository, sources: SourcesStore, fail: bool, marked: bool
+) -> None:
+    actor_id = await _minnano_actor(repo, "甲")
+    crawler = _Crawler(None if fail else ActorMetadata(name="甲"), fail=fail)
+    handler = ActorScrapeHandler(repo, _Factory({"minnano": crawler}), AsyncMock(), _minnano_hot(), web_client=None)
+    payload = ActorScrapePayload(actor_id=actor_id, only_sites=["minnano"], refresh_sites=["minnano"])
+    await handler.handle(payload)
+    assert crawler.calls
+    assert (minnano_page_mark(actor_id) in await repo.list_backfilled_sites()) is marked
+
+
+@pytest.mark.parametrize("changes", [{"auto_scrape": False}, {"profile_sites": [SiteName.AVBASE]}])
+async def test_minnano_page_backfill_is_off_when_the_site_is_not_used(
+    repo: Repository, sources: SourcesStore, changes: dict[str, object]
+) -> None:
+    await _minnano_actor(repo, "甲")
+    assert await queue_minnano_page_backfill(repo, _minnano_hot(**changes), tried=set()) == 0
+
+
+async def test_minnano_page_backfill_waits_when_the_sources_store_is_missing(repo: Repository) -> None:
+    await _minnano_actor(repo, "甲")
+    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=set()) == 0
 
 
 async def _single(repo: Repository, name: str) -> int:

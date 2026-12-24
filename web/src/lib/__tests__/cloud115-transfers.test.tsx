@@ -74,12 +74,14 @@ const sent: { method: string; path: string; body: unknown }[] = [];
 let status: Cloud115JobsStatus;
 let jobs: Cloud115JobItem[];
 let copies: Cloud115Copies;
+let output: string;
 let left: Cloud115LeftBehind;
 let cloudLeft: Cloud115LeftBehind;
 
 beforeEach(() => {
   sent.length = 0;
   status = IDLE;
+  output = "/转好的";
   jobs = [];
   copies = { number: "ABC-001", options: [], held: false };
   left = { folder: "", films: 0, size: 0, places: [] };
@@ -94,6 +96,7 @@ beforeEach(() => {
       sent.push({ method: request.method, path, body: text === "" ? null : JSON.parse(text) });
       const bodies: Record<string, unknown> = {
         "/status": status,
+        "/api/transcode/status": { phase: "idle", counts: {}, output_folder: output },
         "": { items: jobs, total: jobs.length },
         "/copies": copies,
         "/left-behind": left,
@@ -205,6 +208,31 @@ describe("「取回本机」", () => {
         path: "/fetch",
         body: { number: "ABC-001", ids: ["b1", "b2"] },
       }),
+    );
+  });
+
+  it.each([
+    ["勾上就转", "/转好的", {}, true],
+    ["没选转好的放在哪时不能勾", "", {}, false],
+    ["转码过的那一份不能勾", "/转好的", { transcoded: true }, false],
+  ])("取回以后转码: %s", async (_name, folder, changes, allowed) => {
+    output = folder;
+    copies = { ...copies, options: [copy("a", changes)] };
+    await open(<FetchButton number="ABC-001" />);
+    await click(await button(/fetch\.action/));
+    await screen.findByText(folder === "" ? /transcodeOff/ : /transcodeHint/);
+    const box = screen.getByRole("checkbox", { name: /fetch\.transcode/ });
+    await waitFor(() => expect(box.matches(":disabled")).toBe(!allowed));
+    await click(box);
+    await click(await dialogButton(/fetch\.action/));
+    await waitFor(() =>
+      expect(posts()).toEqual([
+        {
+          method: "POST",
+          path: "/fetch",
+          body: { number: "ABC-001", ids: ["a"], transcode: allowed },
+        },
+      ]),
     );
   });
 

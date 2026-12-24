@@ -1,0 +1,339 @@
+// (fork) 「转码 › 挑原档」: 列出取回影片的文件夹 (或指定的位置) 里的视频, 勾选后排队转码.
+import {
+  Badge,
+  Button,
+  Center,
+  Checkbox,
+  Loader,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import { IconArrowBackUp, IconFolderSearch, IconPlaylistAdd } from "@tabler/icons-react";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { transcodeOriginals } from "@/client/sdk.gen";
+import type { TranscodeOriginal } from "@/client/types.gen";
+import { QueryError } from "@/components/cloud115/query-error";
+import { EmptyState } from "@/components/common/empty-state";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { FormModal } from "@/components/common/form-modal";
+import { ListToolbar } from "@/components/common/list-toolbar";
+import { SelectionBar } from "@/components/common/selection-bar";
+import { TabToolbar } from "@/components/common/tab-toolbar";
+import { PathPicker } from "@/components/path-picker";
+import { toneColor } from "@/lib/ui-colors";
+import { useRawSearchValue, useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { formatFileSize } from "@/lib/utils";
+import { FolderNeeded } from "./folder-modal";
+import { splitPath } from "./format";
+import { useTranscodeActions, useTranscodeStatus } from "./use-transcode";
+
+const PAGE_SIZE = 50;
+export const TRANSCODE_ORIGINAL_SHOWS = ["fresh", "all"] as const;
+
+const LIVE: ReadonlySet<string> = new Set(["pending", "working", "waiting", "problem"]);
+
+/** 还能排队的: 不是转码过的, 也不在队列里. */
+const canAdd = (item: TranscodeOriginal) =>
+  !item.transcoded && !(item.status != null && LIVE.has(item.status));
+const isFresh = (item: TranscodeOriginal) => !item.transcoded && item.status == null;
+
+function useOriginals(place: string) {
+  const paths = place === "" ? undefined : [place];
+  return useQuery({
+    queryKey: [{ _id: "transcodeOriginals", paths }],
+    queryFn: async ({ signal }) => {
+      const { data } = await transcodeOriginals({ body: { paths }, signal, throwOnError: true });
+      return data;
+    },
+  });
+}
+
+export function TranscodeOriginalsTab() {
+  const { t } = useTranslation("transcode");
+  const patch = useSearchUpdater();
+  const status = useTranscodeStatus();
+  const { add } = useTranscodeActions();
+  const [page, setPage] = useUrlPage();
+  const [show, setShow] = useUrlEnum("show", TRANSCODE_ORIGINAL_SHOWS, "fresh");
+  const rawPlace = useRawSearchValue("folder");
+  const place = typeof rawPlace === "string" ? rawPlace : "";
+  const originals = useOriginals(place);
+  const [looking, setLooking] = useState(false);
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const [numbers, setNumbers] = useState<Readonly<Record<string, string>>>({});
+
+  const all = originals.data?.items ?? [];
+  const listed = show === "all" ? all : all.filter(isFresh);
+  const pages = Math.max(1, Math.ceil(listed.length / PAGE_SIZE));
+  const at = Math.min(page, pages);
+  const items = listed.slice((at - 1) * PAGE_SIZE, at * PAGE_SIZE);
+  const usable = items.filter(canAdd);
+  const picked = all.filter((item) => chosen.has(item.path) && canAdd(item));
+  const pickedHere = usable.filter((item) => chosen.has(item.path)).length;
+  const noOutput = status.data?.output_folder === "";
+  const counts = { fresh: all.filter(isFresh).length, all: all.length };
+
+  function toggle(paths: string[], on: boolean) {
+    const next = new Set(chosen);
+    for (const path of paths) {
+      if (on) next.add(path);
+      else next.delete(path);
+    }
+    setChosen(next);
+  }
+
+  function queue() {
+    const files = picked.map((item) => ({
+      path: item.path,
+      number: numbers[item.path]?.trim() || undefined,
+    }));
+    add.mutate({ body: { files } }, { onSuccess: () => setChosen(new Set()) });
+  }
+
+  return (
+    <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
+      {noOutput && <FolderNeeded which="output_folder" />}
+      <TabToolbar
+        start={
+          <EnumToggle
+            options={TRANSCODE_ORIGINAL_SHOWS}
+            value={show}
+            onChange={setShow}
+            getLabel={(option) => `${t(`originals.show.${option}`)} ${counts[option]}`}
+            ariaLabel={t("originals.showLabel")}
+          />
+        }
+        end={
+          <>
+            {place !== "" && (
+              <Button
+                size="xs"
+                variant="default"
+                leftSection={<IconArrowBackUp size={14} />}
+                onClick={() => patch({ folder: undefined, page: undefined })}
+              >
+                {t("originals.back")}
+              </Button>
+            )}
+            <Button
+              size="xs"
+              variant="default"
+              leftSection={<IconFolderSearch size={14} />}
+              onClick={() => setLooking(true)}
+            >
+              {t("originals.elsewhere")}
+            </Button>
+          </>
+        }
+      />
+      {originals.data != null && originals.data.folders.length > 0 && (
+        <Text size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          {t("originals.in", { folder: originals.data.folders.join(", ") })}
+        </Text>
+      )}
+      {originals.isLoading && (
+        <Center>
+          <Loader size="sm" />
+        </Center>
+      )}
+      {originals.error && (
+        <QueryError error={originals.error} onRetry={() => void originals.refetch()} />
+      )}
+      {originals.data != null && listed.length === 0 && (
+        <EmptyState
+          variant={all.length > 0 ? "filtered" : "empty"}
+          message={t(
+            originals.data.folders.length === 0
+              ? "originals.noFolder"
+              : all.length > 0
+                ? "originals.noFresh"
+                : "originals.empty",
+          )}
+          onClearFilters={() => setShow("all")}
+        />
+      )}
+      {items.length > 0 && (
+        <ListToolbar
+          totalPages={pages}
+          page={at}
+          onChange={setPage}
+          header={
+            <SelectionBar count={picked.length}>
+              <Button
+                size="xs"
+                leftSection={<IconPlaylistAdd size={14} />}
+                loading={add.isPending}
+                disabled={picked.length === 0 || noOutput}
+                onClick={queue}
+              >
+                {t("originals.add")}
+              </Button>
+            </SelectionBar>
+          }
+        >
+          <Table.ScrollContainer minWidth={860}>
+            <Table verticalSpacing="xs">
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th w={36}>
+                    <Checkbox
+                      size="xs"
+                      aria-label={t("table.selectPage")}
+                      disabled={usable.length === 0}
+                      checked={usable.length > 0 && pickedHere === usable.length}
+                      indeterminate={pickedHere > 0 && pickedHere < usable.length}
+                      onChange={(event) =>
+                        toggle(
+                          usable.map((item) => item.path),
+                          event.currentTarget.checked,
+                        )
+                      }
+                    />
+                  </Table.Th>
+                  <Table.Th>{t("originals.file")}</Table.Th>
+                  <Table.Th>{t("originals.number")}</Table.Th>
+                  <Table.Th ta="right">{t("originals.size")}</Table.Th>
+                  <Table.Th ta="right">{t("originals.librarySize")}</Table.Th>
+                  <Table.Th miw={130}>{t("table.status")}</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {items.map((item) => (
+                  <OriginalRow
+                    key={item.path}
+                    item={item}
+                    chosen={chosen.has(item.path)}
+                    onChoose={(on) => toggle([item.path], on)}
+                    number={numbers[item.path] ?? item.number ?? ""}
+                    onNumber={(value) => setNumbers({ ...numbers, [item.path]: value })}
+                  />
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
+        </ListToolbar>
+      )}
+      {looking && (
+        <LookElsewhere
+          place={place}
+          onChoose={(next) => {
+            patch({ folder: next, page: undefined });
+            setLooking(false);
+          }}
+          onClose={() => setLooking(false)}
+        />
+      )}
+    </Stack>
+  );
+}
+
+function OriginalRow({
+  item,
+  chosen,
+  onChoose,
+  number,
+  onNumber,
+}: {
+  item: TranscodeOriginal;
+  chosen: boolean;
+  onChoose: (on: boolean) => void;
+  number: string;
+  onNumber: (value: string) => void;
+}) {
+  const { t } = useTranslation("transcode");
+  const { name, folder } = splitPath(item.path);
+  const usable = canAdd(item);
+  return (
+    <Table.Tr>
+      <Table.Td>
+        <Checkbox
+          size="xs"
+          aria-label={t("table.select", { name })}
+          disabled={!usable}
+          checked={chosen && usable}
+          onChange={(event) => onChoose(event.currentTarget.checked)}
+        />
+      </Table.Td>
+      <Table.Td maw={420}>
+        <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+          {name}
+        </Text>
+        <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          {folder}
+        </Text>
+      </Table.Td>
+      <Table.Td>
+        <TextInput
+          size="xs"
+          w={160}
+          aria-label={t("originals.numberOf", { name })}
+          placeholder={t("originals.noNumber")}
+          disabled={!usable}
+          value={number}
+          onChange={(event) => onNumber(event.currentTarget.value)}
+        />
+        {item.version != null && (
+          <Text size="xs" c="dimmed">
+            {item.version}
+          </Text>
+        )}
+      </Table.Td>
+      <Table.Td ta="right" style={{ whiteSpace: "nowrap" }}>
+        {formatFileSize(item.size)}
+      </Table.Td>
+      <Table.Td ta="right" style={{ whiteSpace: "nowrap" }}>
+        {item.library_size == null
+          ? t("originals.notInLibrary")
+          : formatFileSize(item.library_size)}
+      </Table.Td>
+      <Table.Td>
+        {item.transcoded ? (
+          <Text size="xs">{t("originals.alreadyTranscoded")}</Text>
+        ) : (
+          item.status != null && (
+            <Badge size="sm" variant="light" color={toneColor("neutral")}>
+              {t(`status.${item.status}`)}
+            </Badge>
+          )
+        )}
+      </Table.Td>
+    </Table.Tr>
+  );
+}
+
+function LookElsewhere({
+  place,
+  onChoose,
+  onClose,
+}: {
+  place: string;
+  onChoose: (place: string) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation("transcode");
+  const [path, setPath] = useState(place);
+  return (
+    <FormModal
+      opened
+      onClose={onClose}
+      title={t("originals.elsewhere")}
+      size="simple"
+      submitLabel={t("originals.look")}
+      submitDisabled={path.trim() === ""}
+      onSubmit={() => onChoose(path.trim())}
+    >
+      <PathPicker
+        label={t("originals.place")}
+        description={t("originals.placeHint")}
+        value={path}
+        onChange={setPath}
+        initialPath={place || undefined}
+        pathType="mixed"
+      />
+    </FormModal>
+  );
+}

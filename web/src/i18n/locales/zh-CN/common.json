@@ -85,6 +85,7 @@
     "savedQueries": "查询预设",
     "forumLinks": "下载",
     "cloud115": "115 网盘",
+    "transcode": "转码",
     "manual": "用户手册",
     "agent": "Amane",
     "groups": {
@@ -114,6 +115,7 @@
       "feeds": "订阅 | 订阅源",
       "libraries": "扫描 | 整理 | 落盘",
       "cloud115": "来源 | 整理清单 | 操作记录 | 传输 | 原版核实 | 盘点 | 归档 | 重新打包",
+      "transcode": "H265 | 压缩 | 码率 | 画质 | 视频转码 | 挑原档 | 替换片库",
       "nfo-reviews": "处理 | 审核 | 冲突 | 裁决 | 打码还原 | 视频身份 | 片长 | 封面 | 演员重复",
       "tasks": "运行 | 进度 | 队列",
       "data": "系统 | 占用 | 存储",
@@ -367,6 +369,11 @@
       "title": "数据库备份清理需要处理",
       "body": "有 {{value}} 处提醒: {{detail}}. 到数据用量页看每一条怎么处理.",
       "stopped": "清理没做成 ({{detail}}). 到数据用量页看原因."
+    },
+    "transcodeStopped": {
+      "title": "转码停下了",
+      "body": "{{reason}}. 队列还在, 处理好以后到「转码」页点「继续」",
+      "open": "去看看"
     }
   },
   "dictField": {
@@ -405,6 +412,7 @@
     "toLogs": "去看日志",
     "toTrash": "去回收站",
     "toDownloads": "去下载页",
+    "toTranscode": "去转码页",
     "toAccounts": "账号与密钥"
   },
   "featureHidden": {

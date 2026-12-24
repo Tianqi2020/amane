@@ -8,6 +8,7 @@ from zlib import crc32
 
 import pytest
 
+from amane.config import HotSettings
 from amane.db.models import FacetDedupStatus, FacetKind
 from amane.handlers.scrape import ScrapeHandler
 
@@ -26,7 +27,8 @@ async def _actor(repo: Repository, name: str, aliases: list[str] | None = None) 
 
 async def _run(repo: Repository, original: str) -> None:
     result = SimpleNamespace(field_notes={"actor_years": [f"placeholder:javdb:{original}"]})
-    await ScrapeHandler._record_year_namesakes(SimpleNamespace(_repo=repo), result, "NCYF-021")  # type: ignore[arg-type]
+    handler = SimpleNamespace(_repo=repo, _hot=HotSettings)
+    await ScrapeHandler._record_year_namesakes(handler, result, "NCYF-021")  # type: ignore[arg-type]
 
 
 async def _with_year_film(repo: Repository, actor_name: str, original: str) -> None:
@@ -47,12 +49,12 @@ async def test_single_namesake_with_evidence_gets_the_year_writing_as_alias(repo
 
 
 @pytest.mark.asyncio
-async def test_single_namesake_without_evidence_is_queued_not_merged(repo: Repository) -> None:
+async def test_single_namesake_without_evidence_is_left_alone(repo: Repository) -> None:
     actor_id = await _actor(repo, "高瀬りな")
     await _run(repo, "高瀬りな2020")
     assert await repo.get_actor_aliases(actor_id) == []
     rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR, statuses=[FacetDedupStatus.PENDING])
-    assert any("高瀬りな2020" in row.reason and "没有自动并入" in row.reason for row in rows)
+    assert rows == []  # 只有一位演员, 待审里没有可选的
 
 
 @pytest.mark.asyncio
@@ -75,6 +77,15 @@ async def test_several_namesakes_queue_a_review(repo: Repository) -> None:
     await _run(repo, "松嶋葵（2014）")
     rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR, statuses=[FacetDedupStatus.PENDING])
     assert any(set(row.names) == {"松嶋葵", "松島葵"} and "松嶋葵（2014）" in row.reason for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_namesakes_linked_only_by_a_given_name_are_not_queued(repo: Repository) -> None:
+    await _actor(repo, "なつき")
+    await _actor(repo, "甲野なつき", aliases=["なつき"])
+    await _run(repo, "なつき（2014）")
+    rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR, statuses=[FacetDedupStatus.PENDING])
+    assert rows == []
 
 
 @pytest.mark.asyncio

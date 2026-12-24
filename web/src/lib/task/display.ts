@@ -18,6 +18,7 @@ import {
   IconGauge,
   IconRefresh,
   IconRepeat,
+  IconReplace,
   IconSearch,
   IconSparkles,
   IconTagOff,
@@ -88,6 +89,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   name_localize: IconLanguage, // (fork)
   cloud115_scan: IconCloudSearch, // (fork)
   cloud115_apply: IconCloudCog, // (fork)
+  transcode_replace: IconReplace, // (fork)
 });
 
 const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {

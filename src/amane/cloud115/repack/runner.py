@@ -75,14 +75,18 @@ class RepackRunner:
         *,
         tune: Callable[[], Awaitable[None]],
         progress: Callable[[RepackReport, int], Awaitable[None]],
+        blocked: Callable[[], Awaitable[bool]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        """``tune``: 每隔几秒调一次, 按别的任务忙不忙改传输名额. ``progress(报告, 正在做的份数)``."""
+        """``tune``: 每隔几秒调一次, 按别的任务忙不忙改传输名额. ``progress(报告, 正在做的份数)``.
+        ``blocked``: 留给转码的占满了, 先不开始新的."""
         self._repo = repo
         self._repacker = repacker
         self._limits = limits
         self._tune = tune
         self._progress = progress
+        self._blocked = blocked
+        self.blocked = False
         self._sleep = sleep
         self._started = 0
         self._refused = 0
@@ -127,11 +131,12 @@ class RepackRunner:
             await asyncio.gather(*running, return_exceptions=True)
 
     async def _fill(self, running: dict[asyncio.Task[Cloud115Original], int]) -> bool:
-        """补到够数. 返回真表示没有可做的了 (或试运行的份数已满); 等网络、等上传额度时返回假."""
+        """补到够数. 返回真表示没有可做的了 (或试运行的份数已满); 等网络、等上传额度、等转码时返回假."""
         while len(running) < self._limits.parallel:
             if self._limits.count is not None and self._started >= self._limits.count:
                 return True
-            if self.offline or await self._over_daily():
+            self.blocked = self._blocked is not None and await self._blocked()
+            if self.blocked or self.offline or await self._over_daily():
                 return False
             rows = await self._repo.cloud115_next_originals(
                 1, skip=[*running.values(), *self._held], levels=self._limits.levels

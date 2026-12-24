@@ -338,6 +338,7 @@ class TaskType(StrEnum):
     )
     NAME_LOCALIZE = "name_localize"  # (fork) 生成名称中文版 (手动 / 公认 / 字形 / 机翻), 只写中文版表
     CLOUD115_SCAN = "cloud115_scan"  # (fork) 115 网盘盘点: 只读地列出整个网盘, 写本地文件索引
+    TRANSCODE_REPLACE = "transcode_replace"  # (fork) 用转好的文件换掉片库里的旧文件
     CLOUD115_APPLY = "cloud115_apply"  # (fork) 115 网盘整理: 删垃圾与相同副本到回收站、按番号归档, 或撤销一批
 
 

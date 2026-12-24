@@ -71,6 +71,17 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 )
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
 
+    async def list_actor_ids_with_site(self, site: str) -> list[int]:
+        """``Actor.raw`` 里有这个站的快照、库里有作品的演员 id (升序)."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(Actor.id)
+                .where(func.json_type(col(Actor.raw), f'$."{site}"') == "object")
+                .where(col(Actor.id).in_(select(col(MetadataActor.actor_id))))
+                .order_by(col(Actor.id))
+            )
+            return [int(i) for i in rows.all() if i is not None]
+
     async def list_actor_gaps(self) -> list[tuple[int, set[str], set[str], set[str]]]:
         """库里有作品、资料有缺项 (没锁定) 的演员: ``(id, 缺的项, 快照里有的站, 锁定的字段)``, 按 id 升序."""
         keys = select(func.group_concat(func.json_each(col(Actor.raw)).table_valued("key").c.key)).scalar_subquery()

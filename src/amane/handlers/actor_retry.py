@@ -32,7 +32,7 @@ from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
 from .actor_first_fetch import NOT_REQUEST_PROBLEMS
-from .actor_site_backfill import CrawlerSource, sync_new_profile_sites
+from .actor_site_backfill import CrawlerSource, queue_minnano_page_backfill, sync_new_profile_sites
 from .models import ActorScrapePayload
 
 if TYPE_CHECKING:
@@ -183,6 +183,8 @@ class ActorRetryScheduler:
         self._worker_paused = worker_paused
         self._poll = poll_seconds
         self._task: asyncio.Task[None] | None = None
+        self._pages_tried: set[int] = set()
+        """本次运行里为补存 minnano 原页排过的演员."""
         self._last_round: dict[str, set[int]] = {}
         """每站上一轮排过的演员, 判断整站是否恢复; 只在内存里, 重启后第一轮照常成批排."""
 
@@ -213,7 +215,7 @@ class ActorRetryScheduler:
     async def tick(self) -> int:
         """查一次: 队列暂停 / 正忙时不排, 否则排到期的重试; 返回排了几个.
 
-        (fork) 顺带检查新增 / 新启用的资料站有没有对存量演员补抓过 (``actor_site_backfill``): 没有就排一次."""
+        (fork) 顺带检查新增 / 新启用的资料站有没有对存量演员补抓过、minnano 原页有没有补存完 (``actor_site_backfill``): 没有就排."""
         if self._worker_paused():
             return 0
         scale = round_scale(self._get_hot())
@@ -231,6 +233,8 @@ class ActorRetryScheduler:
                 as_system_origin(),
             ):  # (fork) 新启用资料站的存量补抓是系统自己排的, 不进手动的零散任务组
                 await sync_new_profile_sites(self._repo, self._get_hot(), self._get_crawlers())
+                if "minnano" not in self._unavailable_sites():
+                    await queue_minnano_page_backfill(self._repo, self._get_hot(), tried=self._pages_tried)
         except Exception:
             logger.warning("actor site backfill failed", exc_info=True)
         queued = await schedule_actor_retries(

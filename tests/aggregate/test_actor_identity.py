@@ -1217,7 +1217,7 @@ class TestCrossSiteNumberRelease:
 class TestPageClaims:
     """(fork) 同一外部页库里另一位也采用着: 本演员没有身份证据就不用, 进待审."""
 
-    PAGE = ActorMetadata(name="Ayame Sakura", birthday="1990-01-01", provider_ids={"javdatabase": "sakura-ayame"})
+    PAGE = ActorMetadata(name="Ayame Sakura", birthday="1990-01-01", provider_ids={"javdb": "Sa01"})
 
     @pytest.mark.parametrize(
         ("page", "display", "claims", "accepted"),
@@ -1267,19 +1267,21 @@ class TestPageClaims:
     )
     def test_claimed_page(self, page: ActorMetadata, display: str, claims: list[PageClaim], accepted: bool) -> None:
         resolution = resolve_site_results(
-            {"javdatabase": page},
+            {"javdb": page},
             LIBRARY,
             display_name=display,
-            order=["javdatabase"],
-            page_claims={"javdatabase": claims},
-            page_ids={"javdatabase": {"javdatabase": "sakura-ayame"}},
+            order=["javdb"],
+            page_claims={"javdb": claims},
+            page_ids={"javdb": {"javdb": "Sa01"}},
         )
-        assert (resolution.status["javdatabase"] is SiteStatus.ACCEPTED) is accepted
-        detail = resolution.assessments["javdatabase"].detail
-        assert detail["page_ids"] == {"javdatabase": "sakura-ayame"}
+        assert (resolution.status["javdb"] is SiteStatus.ACCEPTED) is accepted
+        detail = resolution.assessments["javdb"].detail
+        assert detail["page_ids"] == {"javdb": "Sa01"}
         if not accepted and claims:
-            assert detail[CLAIM_HELD] is True and "javdatabase" in resolution.unvouched_sites
-            assert "桜あやめ" in resolution.reasons["javdatabase"]
+            assert detail[CLAIM_HELD] is True and "javdb" in resolution.unvouched_sites
+            assert "桜あやめ" in resolution.reasons["javdb"]
+            if "没有作品证据" in resolution.reasons["javdb"]:
+                assert ("主名就是她的展示名" in resolution.reasons["javdb"]) is (page.name == display)
 
 
 class TestMixedPage:

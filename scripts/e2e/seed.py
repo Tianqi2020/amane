@@ -50,6 +50,7 @@ from amane.parsing.file_info import ContentType
 from scripts.docs_screenshots.seed import ACTORS, MOVIES, VR_NUMBERS, find_font, seed
 from scripts.e2e.seed_cloud115 import CLOUD115, add_originals, cloud115_config
 from scripts.e2e.seed_reviews import DEDUP_NAMES, FORUM_NUMBER, REVIEWS, TRACKED_NUMBER, add_reviews
+from scripts.e2e.seed_transcode import TRANSCODE, add_transcodes, transcode_folders
 
 logger = logging.getLogger("e2e.seed")
 
@@ -84,10 +85,12 @@ def _config_toml(data_dir: Path) -> str:
         f"{key} = {json.dumps(paths, ensure_ascii=False)}"
         for key, paths in (("include_paths", cloud115.include_paths), ("trusted_paths", cloud115.trusted_paths))
     )
+    places = {name: json.dumps(str(path), ensure_ascii=False) for name, path in transcode_folders(data_dir).items()}
     return (
         f'[worker]\nheld_types = [{held}]\nresume_on_start = "continue"\n\n'
         f"[discard]\narchive_root = {archive_root}\nrar_path = {json.dumps(sys.executable, ensure_ascii=False)}\n\n"
-        f"[cloud115]\n{cloud115_paths}\n"
+        f"[cloud115]\n{cloud115_paths}\nfetch_folder = {places['fetched']}\n\n"
+        f"[transcode]\noutput_folder = {places['done']}\nreplaced_folder = {places['replaced']}\n"
     )
 
 
@@ -118,6 +121,7 @@ async def _apply_states(data_dir: Path, metadata_ids: dict[str, int]) -> None:
             await session.commit()
         await repo.apply_feature_user_tag(actor_ids, name=favorite_tag, action="attach", scope="actor")
         await add_originals(engine, repo)
+        await add_transcodes(repo, data_dir)
     finally:
         await engine.dispose()
 
@@ -197,6 +201,7 @@ async def _manifest(data_dir: Path, metadata_ids: dict[str, int]) -> dict[str, o
         "dedup_names": list(DEDUP_NAMES),
         "forum": {"number": FORUM_NUMBER, "tracked": TRACKED_NUMBER},
         "cloud115": CLOUD115,
+        "transcode": TRANSCODE,
     }
 
 

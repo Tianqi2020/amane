@@ -24,6 +24,7 @@ from amane.dependencies.base import (
     TrialError,
 )
 from amane.dependencies.items import ollama as ollama_item
+from amane.dependencies.items.ffmpeg import Ffmpeg
 from amane.dependencies.items.installed import ClaudeCli, Psql, WinRar
 from amane.dependencies.items.managed import ManagedProgram, ask_version
 from amane.dependencies.items.mihomo import Mihomo
@@ -490,6 +491,37 @@ async def test_claude_updates_itself(tmp_path: Path, after: str, says: str | Non
     else:
         with pytest.raises(DependencyError, match=says):
             await item.update(latest, Steps())
+
+
+# ---------------------------------------------------------------- 转码
+
+
+@SCRIPTS
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        ("exit 0", None),
+        ("echo No capable devices found >&2; exit 1", "不能转码: .*No capable devices"),
+        ('case "$*" in *libvmaf*) echo no such model >&2; exit 1;; esac', "no such model"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_ffmpeg_trial_encodes_and_scores(tmp_path: Path, body: str, says: str | None) -> None:
+    item, program = Ffmpeg(context(tmp_path), lambda: False), Path(script(tmp_path, "ffmpeg", body))
+    if says is None:
+        await item.trial(program, Steps())
+    else:
+        with pytest.raises(TrialError, match=says):
+            await item.trial(program, Steps())
+
+
+@pytest.mark.asyncio
+async def test_ffmpeg_is_wanted_once_transcoding_is_set_up(tmp_path: Path) -> None:
+    hot, working = HotSettings(), [True]
+    item = Ffmpeg(context(tmp_path, hot=hot), lambda: working[0])
+    assert not item.wanted() and await item.busy() == "正在转码"
+    hot.transcode.output_folder, working[0] = str(tmp_path), False
+    assert item.wanted() and await item.busy() is None
 
 
 # ---------------------------------------------------------------- 登记表

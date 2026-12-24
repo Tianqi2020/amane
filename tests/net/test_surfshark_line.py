@@ -177,6 +177,45 @@ async def test_failure_is_reported_and_retried_later(make: Make, settings: LineS
     assert problems == ["2 个节点都连接不上", None]
 
 
+@pytest.mark.parametrize("proven", [True, False], ids=["以前能用", "没有用过"])
+async def test_node_that_worked_before_is_tried_again_soon(
+    make: Make, settings: LineSettings, clock: Clock, proven: bool
+) -> None:
+    """重启时一时没有接通的节点, 以前能用的 ``RETRY_S`` 后再试, 不停用 ``DEAD_S``."""
+    first = make(FakeMihomo())
+    first.configure(replace(settings, skip=frozenset(CODES[2:])))
+    assert await _settled(first) == ["aa-one", "bb-two"]
+    for _ in range(TRIAL_PASSES if proven else 0):
+        first.answered(SITE, "aa-one")
+    await first.aclose()
+    mihomo = FakeMihomo(dead=["aa-one"])
+    line = make(mihomo)
+    line.configure(replace(settings, skip=frozenset(CODES[2:])))
+    assert await _settled(line) == ["bb-two"]
+    mihomo.dead.clear()
+    clock.now += RETRY_S + 1
+    line.exits(SITE)
+    await asyncio.sleep(0.05)
+    assert await _settled(line) == (["bb-two", "aa-one"] if proven else ["bb-two"])
+
+
+async def test_line_reconnects_as_soon_as_the_first_node_is_free(
+    make: Make, settings: LineSettings, clock: Clock
+) -> None:
+    """断开之后全部节点都在休息: 最早休息完的一到时间就连接, 不等满 ``RETRY_S``."""
+    line = make(FakeMihomo())
+    line.configure(replace(settings, skip=frozenset(CODES[2:])))
+    assert await _settled(line) == ["aa-one", "bb-two"]
+    clock.now += settings.idle_s + 1
+    await _until(line, "idle")
+    line.rest(SITE, "aa-one", 90)
+    line.rest(SITE, "bb-two", 2700)
+    assert await _settled(line) == []
+    assert line.status().problem == "没有可用的节点: 列表里的节点都被排除了" and line.free_in(SITE) == 90
+    clock.now += 91
+    assert await _settled(line) == ["aa-one"]
+
+
 async def test_program_that_cannot_be_installed_is_reported(make: Make, settings: LineSettings) -> None:
     async def missing() -> Path:
         raise LineError("下载 mihomo 失败: HTTP 503")
@@ -453,6 +492,23 @@ async def test_node_record_survives_a_restart(
     third = make(FakeMihomo())
     third.configure(settings)
     assert await _settled(third) == ["aa-one", "bb-two"]  # 记录损坏时重新挑选
+
+
+async def test_proven_nodes_need_no_new_trial_after_a_restart(make: Make, settings: LineSettings) -> None:
+    """重启之后, 试用通过的节点再被拦只停 ``PROVEN_BARRED_S``; 没有试用完的和通过之后又被拦的仍要试用."""
+    first = make(FakeMihomo())
+    first.configure(replace(settings, count=3))
+    aa, bb, cc = await _settled(first)
+    for code, passes in ((aa, TRIAL_PASSES), (bb, TRIAL_PASSES - 1), (cc, TRIAL_PASSES)):
+        for _ in range(passes):
+            first.answered(SITE, code)
+    first.bar(SITE, cc, "challenge")
+    await first.aclose()
+    second = make(FakeMihomo())
+    second.configure(replace(settings, count=3))
+    await _settled(second)
+    assert [second.proven(SITE, code) for code in (aa, bb, cc)] == [True, False, False]
+    assert not second.proven("wayback", aa)  # 各网站分别试用
 
 
 async def test_only_recent_faults_count_after_a_restart(make: Make, settings: LineSettings, tmp_path: Path) -> None:
