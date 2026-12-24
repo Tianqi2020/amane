@@ -39,12 +39,12 @@ async def test_ends_a_program_without_progress(frame: str, stuck: bool) -> None:
     started = time.monotonic()
     if stuck:
         with pytest.raises(ToolFailed, match="没有进展"):
-            await run_tool(_script(600, frame), on_line=note, patience=1.5)
-        assert time.monotonic() - started < 30, "没有等它自己结束"
+            await run_tool(_script(1200, frame), on_line=note, patience=5)
+        assert time.monotonic() - started < 60, "没有等它自己结束"
         assert last == 3
     else:
-        await run_tool(_script(30, frame), on_line=note, patience=1.5)
-        assert last == 29
+        await run_tool(_script(70, frame), on_line=note, patience=5)
+        assert last == 69
 
 
 async def test_a_silent_program_has_a_limit_too(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -83,11 +83,23 @@ class Work:
         return Fake(repo=repo, tools=tools, config=config, output=output, work=work, progress=progress)
 
 
+class Counted(TranscodeService):
+    """记着检查过几遍, 测试据此等它, 不靠固定的时间."""
+
+    rounds = 0
+
+    async def _step(self) -> bool:
+        try:
+            return await super()._step()
+        finally:
+            self.rounds += 1
+
+
 @dataclass
 class Bench:
     repo: Repository
     hot: HotSettings
-    service: TranscodeService
+    service: Counted
     work: Work
     ollama: FakeOllama
     alerts: AlertBoard
@@ -110,14 +122,20 @@ class Bench:
         return row
 
     async def until(self, check: Callable[[], object], what: str) -> None:
-        for _ in range(500):
+        for _ in range(2000):
             if check():
                 return
             await asyncio.sleep(0.01)
         raise AssertionError(f"没有等到: {what}")
 
+    async def looked(self) -> None:
+        """等它再从头到尾检查一遍. 正在转码时等不到."""
+        wanted = self.service.rounds + 2  # 正在检查的那一遍可能已经过了要看的地方
+        self.service.wake()
+        await self.until(lambda: self.service.rounds >= wanted, "再检查一遍")
+
     async def settled(self, job: TranscodeJob, status: TranscodeStatus) -> TranscodeJob:
-        for _ in range(500):
+        for _ in range(2000):
             row = await self.status(job)
             if row.status == status:
                 return row
@@ -138,7 +156,7 @@ async def bench(repo: Repository, tmp_path: Path):
     async def tools() -> Tools:
         return Tools(Path("ffmpeg"), Path("ffprobe"))
 
-    service = TranscodeService(
+    service = Counted(
         repo,
         lambda: hot,
         tmp_path,
@@ -182,7 +200,7 @@ async def test_yields_to_translation_and_continues(bench: Bench) -> None:
 
     bench.ollama.models = ["big"]
     bench.work.release.set()
-    await asyncio.sleep(0.1)
+    await bench.looked()
     assert bench.work.done == []
     await bench.repo.complete_task(task.id or 0, {})
     await bench.settled(job, TranscodeStatus.DONE)
@@ -369,15 +387,17 @@ async def test_fetched_originals_queue_themselves_once(
     )
     await bench.repo.cloud115_change_job(row.id or 0, status=Cloud115JobStatus.DONE)
     bench.hot.transcode.auto_fetched = auto
-    bench.service.wake()
-    await asyncio.sleep(0.15)
+    if queued:
+        await bench.until(bench.work.started.is_set, "排队并开始转")
+    else:
+        await bench.looked()
     jobs, total = await bench.repo.query_transcode_jobs(list(TranscodeStatus))
     assert total == queued
     if jobs:
         [job] = jobs
         assert (job.source, job.number, job.version, job.source_sha1) == (str(video), "AAA-001", "DMM", "AB" * 20)
         await bench.service.cancel(job.id or 0)
-        await asyncio.sleep(0.1)
+        await bench.looked()
         assert (await bench.repo.query_transcode_jobs(list(TranscodeStatus)))[1] == 1, "取消了的不再排"
 
 
@@ -401,7 +421,7 @@ async def test_the_copy_goes_after_upload_when_the_library_has_it(
     bench.service.start()
     if dropped:
         await bench.until(lambda: not output.parent.exists(), "删掉输出文件夹里的那一份")
-    await asyncio.sleep(0.1)
+    await bench.looked()
 
     assert output.exists() is not dropped
     assert ((await bench.status(row)).output is None) is dropped
@@ -463,7 +483,7 @@ async def test_never_replaces_by_itself(bench: Bench, tmp_path: Path, monkeypatc
     bench.work.release.set()
     [job] = await bench.add("AAA-001")
     row = await bench.settled(job, TranscodeStatus.DONE)
-    await asyncio.sleep(0.1)
+    await bench.looked()
     row = await bench.status(row)
     assert (row.verdict, row.replaced_at) == (TranscodeVerdict.BETTER, None)
     assert await bench.repo.list_tasks() == []
