@@ -64,6 +64,7 @@ from ..llm.service_process import pid_alive
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
 from ..media.discard_data import DeleteStores, finish_pending_deletes, migrate_discarded_resources
+from ..media.image_upkeep import run_image_upkeep  # (fork)
 from ..media.trailer_retention import (
     begin_sweep_shutdown,
     cancel_background_sweeps,
@@ -196,6 +197,7 @@ class AppSession:
     _model_rerun_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _image_upkeep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -241,6 +243,10 @@ class AppSession:
             self._loop_watch_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._loop_watch_task
+        if self._image_upkeep_task is not None:  # (fork)
+            self._image_upkeep_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._image_upkeep_task
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -689,6 +695,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
     loop_watch_task = asyncio.create_task(watch_event_loop())  # (fork) 事件循环停住时记下停在哪
+    image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批, 暂停名单读不出时不做)
+        run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir) if holds_ok else asyncio.sleep(0)
+    )
 
     watcher_service = None
     try:
@@ -815,4 +824,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _model_rerun_task=model_rerun_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
         _loop_watch_task=loop_watch_task,  # (fork)
+        _image_upkeep_task=image_upkeep_task,  # (fork)
     )

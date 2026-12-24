@@ -99,3 +99,27 @@
 - 自动结案 (`handlers/rescue_failures.py::resolve_filled_elsewhere`, 设置 `scraping.rescue_resolve_filled`): 想补的字段现在都已有值的未解决行标 `resolved_by='filled_elsewhere'` (`costar_only` 行与 `wanted` 为空的行不动). 启动顺序在 `app/bootstrap.py`: 迁移 → 恢复未完成任务 → `align_queued_priorities` → `resolve_filled_elsewhere` (全库一次) → `cancel_unneeded_followups` → worker 启动; 之后每次刮削写库后 `record_rescue_report` 对这部片再跑一遍. 撤销: `POST /api/maintenance/rescue-filled/revert` (按 `resolved_by` 恢复成未解决).
 - 存量回填是迁移 `7c3e91d2a5b8_rescue_failures_backfill` 里的数据步骤 (升级时从历史刮削任务结果里补失败行; 降级删除 `source='backfill'` 的行, 可还原). 口径与实时一致: 没有失败原因的 failed / timeout 当「查无此片」(不记失败), `cooldown` / `queue_timeout` 不计站点健康, `skipped` + `nothing_to_fill` 算已解决; 只写未解决且影片仍在库的行.
 - 任务列表的「兜底站失败」徽标 (任务列表项 `rescue_failed`: 该任务记的兜底失败行里还有未解决的) 与任务结果面板的失败提示已做; 按它筛选的列表过滤暂未做. `outcomes_from_report` 把「没有失败原因的 failed / timeout」(站点 200 但无数据) 当 `not_found`, 不记失败; 站点补缺口列表只列「当时想补的字段现在仍为空」的失败行.
+
+## 图片与头像的取用规则 (fork)
+
+下载到的文件要先过完好性判定 (`media/content_check.py`): 网页、播放列表当图片或视频收到的, 以及认得出是图片却不能整张解码的 (下载被截断), 一律不登记, 按原有的失败重试走.
+
+剧照 (`media/stills_round.py::acquire_still_set`): 逐站下载, 某站一张不缺 (缺的都是已下架或不可用) 就停; 不齐接着试下一站, 全部试完取下到张数最多的一站; javdb 排最后.
+
+封面本身是竖版正面图时不从它上面裁海报: 来源海报够高就用来源海报, 否则封面够高就直接当海报.
+
+取值时丢掉 (`aggregate/media_urls.py`): 只有图床根地址的网址; DMM 样式预告片网址里的商品编号与本片任何已知编号都对不上的.
+
+头像 (`aggregate/actor_avatar.py`): 占位图与横图 (宽超过高 1.2 倍) 不用, 短边不到 120 的排最后; `/avatars/` 下的头像不做水印判定.
+gfriends 只凭名字找图: 名字是通用名 (只有名没有姓、罗马字、库里另有别人叫这个名字) 时而资料页列得出作品时, 要有写了这个名字且作品对得上的一页; 同一张图另一位演员是凭全名查到的, 通用名一方不用.
+
+### 存量一次性体检与补齐
+
+`media/image_upkeep.py` 在启动约一分钟后于后台分批执行一次 (进度记在数据目录 `image_upkeep.json`):
+
+1. 已登记资源逐批体检 (只读文件尾部, 缺结束标记的才整张解码), 坏文件打标记并按原网址重取; 头像上误打的水印标记去掉.
+2. 从没下成功的 javdb 头像重取.
+3. 剧照没有一组下齐、预告片从没下到或网址挂错、官网封面没下过或合格却没用、海报从竖版封面裁出的影片, 各排一次「只重做图片」的刮削.
+
+暂停处理的影片整部跳过. 版本号 (`UPKEEP_VERSION`) 提高时重做一遍.
+

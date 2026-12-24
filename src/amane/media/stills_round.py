@@ -83,8 +83,11 @@ class ExtrafanartReport:
     """实际下到剧照的站 (按站点顺序第一个至少下到一张的); 没有或只靠存档兜底为 ``None``. 物化据此把该站排到 ``extrafanart_urls`` 最前."""
     stamped: list[str] = field(default_factory=list)
     """带来源水印不采用的地址 (也算在 ``gone`` 里)."""
+    noted: set[str] = field(default_factory=set)
+    """记过结果的地址."""
 
     def note(self, url: str, path: Path | None, verdicts: Sequence[str]) -> None:
+        self.noted.add(url)
         if path is None and VERDICT_STAMPED in verdicts:
             self.stamped.append(url)
         match classify(path, verdicts):
@@ -164,6 +167,52 @@ async def acquire_probe_first(
     return [head, *(p for p in more if p is not None)]
 
 
+async def acquire_still_set(
+    store: ResourceStore,
+    urls_by_site: dict[str, list[str]],
+    priority: list[str],
+    client: WebClient,
+    recheck_hours: float | None,
+    size_policy: SizePolicy | None,
+    *,
+    report: ExtrafanartReport | None = None,
+    concurrency: int,
+) -> list[Path]:
+    """取一套完整的剧照: 按站点顺序逐站下, 某站一张不缺 (缺的都是已下架 / 不可用) 就停; 没下齐就接着试下一站;
+    全部试完取下到张数最多的站 (张数一样取靠前的). javdb 排最后 (样图带水印). 同一网址在几个站里出现时只请求一次."""
+    seen: dict[str, tuple[Path | None, list[str]]] = {}
+    total = ExtrafanartReport()
+    best: list[Path] = []
+    winner: str | None = None
+    for site in sorted(priority, key=lambda key: key.split(":", 1)[0] == "javdb"):
+        urls = urls_by_site.get(site)
+        if not urls:
+            continue
+        one = ExtrafanartReport()
+        paths = await acquire_site_extrafanart(
+            store, urls, client, recheck_hours, size_policy, report=one, concurrency=concurrency, seen=seen
+        )
+        if len(paths) > len(best):
+            best, winner = paths, site
+        for url, (path, verdicts) in seen.items():
+            if url in urls and url not in total.noted:
+                total.note(url, path, verdicts)
+        for url in one.gone:  # 整站提前停跳过的地址没进 seen
+            if url not in total.noted:
+                total.noted.add(url)
+                total.gone.append(url)
+        if paths and not one.transient and one.obtained + len(one.gone) >= len(urls):
+            best, winner = paths, site
+            break
+    if report is not None:
+        report.gone.extend(total.gone)
+        report.transient.extend(total.transient)
+        report.stamped.extend(total.stamped)
+        report.obtained += total.obtained
+        report.winner = winner
+    return best
+
+
 async def acquire_site_extrafanart(
     store: ResourceStore,
     urls: list[str],
@@ -173,20 +222,26 @@ async def acquire_site_extrafanart(
     *,
     report: ExtrafanartReport | None = None,
     concurrency: int,
+    seen: dict[str, tuple[Path | None, list[str]]] | None = None,
 ) -> list[Path]:
     """一个站的剧照: 先下最前面的 ``EXTRAFANART_GONE_PROBE`` 张探路, 全部已下架就跳过同类别的其余地址 (见 ``ResourceStore.acquire_extrafanart``).
 
     给了 ``report`` 时逐张记下结果. 下载经 ``store._gated_acquire`` (与上游同一个信号量与 ``acquire``), 本函数只加提前停与统计.
     """
     gate = asyncio.Semaphore(concurrency)
+    memo = seen if seen is not None else {}
+
+    async def get(url: str, verdicts: list[str]) -> Path | None:
+        if (known := memo.get(url)) is not None:  # 别的站组刚请求过的同一网址: 沿用结果
+            verdicts.extend(known[1])
+            return known[0]
+        path = await store._gated_acquire(gate, url, client, recheck_hours, size_policy, verdict_out=verdicts)
+        memo[url] = (path, verdicts)
+        return path
+
     probe, rest = urls[:EXTRAFANART_GONE_PROBE], urls[EXTRAFANART_GONE_PROBE:]
     verdicts: list[list[str]] = [[] for _ in probe]
-    probed = await asyncio.gather(
-        *[
-            store._gated_acquire(gate, u, client, recheck_hours, size_policy, verdict_out=v)
-            for u, v in zip(probe, verdicts, strict=True)
-        ]
-    )
+    probed = await asyncio.gather(*[get(u, v) for u, v in zip(probe, verdicts, strict=True)])
     if (
         rest
         and len(probe) == EXTRAFANART_GONE_PROBE
@@ -207,12 +262,7 @@ async def acquire_site_extrafanart(
                 report.gone.extend(u for u in rest if u not in kept)
             rest = kept
     rest_verdicts: list[list[str]] = [[] for _ in rest]
-    more = await asyncio.gather(
-        *[
-            store._gated_acquire(gate, u, client, recheck_hours, size_policy, verdict_out=v)
-            for u, v in zip(rest, rest_verdicts, strict=True)
-        ]
-    )
+    more = await asyncio.gather(*[get(u, v) for u, v in zip(rest, rest_verdicts, strict=True)])
     if report is not None:
         for url, path, verdict in zip((*probe, *rest), (*probed, *more), (*verdicts, *rest_verdicts), strict=True):
             report.note(url, path, verdict)

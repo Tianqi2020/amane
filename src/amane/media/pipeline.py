@@ -743,6 +743,21 @@ async def _materialize_images(
             crop_fallback_winner = poster_winner
             poster_winner, cand_size = None, None  # 来源海报都不合格: 改从封面裁切
 
+    # (fork) 封面本身就是竖版正面图: 不从它上面裁. 来源海报比它矮 (原本会裁) 时, 它够高就直接当海报, 不够就留来源海报.
+    front_cover = thumb_kind is CoverKind.FRONT and not crop_from_pinned and pinned_posters is None
+    if (
+        front_cover
+        and DownloadableResource.poster in kinds
+        and crop_enabled
+        and thumb_src
+        and thumb_size
+        and should_crop_poster(thumb_size, cand_size, skip_ratio=config.scraping.poster_crop_skip_ratio)
+        and (poster_winner is None or thumb_size[1] >= min_height)
+    ):
+        poster_winner, cand_size, low_pick = thumb_src, thumb_size, None
+    if front_cover:
+        crop_enabled = False
+
     will_crop = bool(
         pinned_posters is None
         and thumb_local
