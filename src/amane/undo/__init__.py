@@ -13,16 +13,18 @@
 放回见 ``amane.undo.restore``.
 """
 
-from .capture import Recorder, recording, referencing
+from .capture import BATCH_SIZE, Recorder, new_batch, recording, referencing
 from .restore import HANDLERS, RestoreBlocked, RestoreResult, restore
 from .store import UndoWriteError, read_archive, undo_dir
 
 __all__ = [
+    "BATCH_SIZE",
     "HANDLERS",
     "Recorder",
     "RestoreBlocked",
     "RestoreResult",
     "UndoWriteError",
+    "new_batch",
     "read_archive",
     "recording",
     "referencing",

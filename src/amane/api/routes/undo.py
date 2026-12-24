@@ -6,8 +6,8 @@ from typing import Annotated, Any
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...undo import RestoreBlocked
-from ...undo.store import REDACTED, is_secret_column
+from ...undo import RestoreBlocked, RestoreResult
+from ...undo.store import is_hidden, is_secret_column
 from ...utils.model import to_resp
 from ..deps import RepoDep
 from ..models.undo import (
@@ -47,12 +47,26 @@ def _row_change(entry: dict[str, Any]) -> UndoRowChange:
         new = None if after is None else after.get(column)
         if old == new or (old in ("", "[]", "{}") and new is None):
             continue
-        if is_secret_column(column) or REDACTED in (old, new):
+        if is_secret_column(column) or is_hidden(old) or is_hidden(new):
             columns.append(UndoColumnChange(column=column, before=None, after=None, secret=True))
         else:
             columns.append(UndoColumnChange(column=column, before=_text(old), after=_text(new)))
     label = next((str(row[c]) for c in _LABEL_COLUMNS if row.get(c)), "")
     return UndoRowChange(table=entry["t"], op=op, id=str(row.get("id", "")), label=_text(label) or "", columns=columns)
+
+
+def _restore_response(result: RestoreResult) -> UndoRestoreResponse:
+    return UndoRestoreResponse(
+        already=result.already,
+        restored=result.restored,
+        missing=[UndoMissing(table=m["table"], id=str(m["id"]), reason=m["reason"]) for m in result.missing],
+        skipped=[
+            UndoSkipped(table=s["table"], id=str(s["id"]), column=s["column"], reason=s["reason"])
+            for s in result.skipped
+        ],
+        notes=result.notes,
+        record_id=result.record_id,
+    )
 
 
 @router.get("")
@@ -65,6 +79,7 @@ async def list_undo_records(
     since: datetime | None = None,
     until: datetime | None = None,
     restored: bool | None = None,
+    batch: str | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> UndoRecordList:
@@ -76,6 +91,7 @@ async def list_undo_records(
         since=since,
         until=until,
         restored=restored,
+        batch=batch,
         offset=offset,
         limit=limit,
     )
@@ -114,14 +130,13 @@ async def restore_undo_record(record_id: int, repo: RepoDep) -> UndoRestoreRespo
         skipped=len(result.skipped),
         already=result.already,
     )
-    return UndoRestoreResponse(
-        already=result.already,
-        restored=result.restored,
-        missing=[UndoMissing(table=m["table"], id=str(m["id"]), reason=m["reason"]) for m in result.missing],
-        skipped=[
-            UndoSkipped(table=s["table"], id=str(s["id"]), column=s["column"], reason=s["reason"])
-            for s in result.skipped
-        ],
-        notes=result.notes,
-        record_id=result.record_id,
-    )
+    return _restore_response(result)
+
+
+@router.post("/batch/{batch}/restore")
+async def restore_undo_batch(batch: str, repo: RepoDep) -> UndoRestoreResponse:
+    result = await repo.restore_undo_batch(batch)
+    if result is None:
+        raise HTTPException(status_code=404, detail="没有这个批次")
+    logger.info("undo batch restored", batch=batch, restored=result.restored, missing=len(result.missing))
+    return _restore_response(result)

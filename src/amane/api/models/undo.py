@@ -14,6 +14,7 @@ class UndoRecordItem(BaseModel):
     origin: str
     entity: str
     entity_id: int | None
+    batch: str | None
     bytes: int
     created_at: datetime
     restored_at: datetime | None

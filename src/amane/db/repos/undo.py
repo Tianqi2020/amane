@@ -3,12 +3,14 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func
 from sqlmodel import col, select
 
-from ...undo import RestoreResult, read_archive, restore, undo_dir
+from ... import failures
+from ...undo import RestoreBlocked, RestoreResult, read_archive, restore, undo_dir
 from ..undo_models import UndoRecord
 from .base import RepositoryMixinBase, acquire_write_lock
 
@@ -17,6 +19,14 @@ from .base import RepositoryMixinBase, acquire_write_lock
 class UndoCleanup:
     records: int
     bytes: int
+
+
+def _readable(directory: Path, name: str) -> bool:
+    try:
+        read_archive(directory, name)
+    except Exception:  # 空文件、半截文件、不在了都算
+        return False
+    return True
 
 
 class UndoRepoMixin(RepositoryMixinBase):
@@ -30,6 +40,7 @@ class UndoRepoMixin(RepositoryMixinBase):
         since: datetime | None = None,
         until: datetime | None = None,
         restored: bool | None = None,
+        batch: str | None = None,
         offset: int = 0,
         limit: int = 50,
     ) -> tuple[list[UndoRecord], int]:
@@ -39,6 +50,8 @@ class UndoRepoMixin(RepositoryMixinBase):
             where.append(col(UndoRecord.kind) == kind)
         if query:
             where.append(col(UndoRecord.title).contains(query, autoescape=True))
+        if batch:
+            where.append(col(UndoRecord.batch) == batch)
         if entity:
             where.append(col(UndoRecord.entity) == entity)
         if entity_id is not None:
@@ -77,6 +90,59 @@ class UndoRepoMixin(RepositoryMixinBase):
                 if table == "metadata":
                     await self.notify_media_changed(row["id"])
         return result
+
+    async def restore_undo_batch(self, batch: str) -> RestoreResult | None:
+        """整批放回 (后做的先放, 每条一个事务); 没有这个批次返回 None."""
+        async with self._session() as session:
+            stmt = select(UndoRecord.id).where(col(UndoRecord.batch) == batch).order_by(col(UndoRecord.id).desc())
+            ids = [i for i in (await session.exec(stmt)).all() if i is not None]
+        if not ids:
+            return None
+        total = RestoreResult(already=True)
+        for record_id in ids:
+            try:
+                one = await self.restore_undo(record_id)
+            except RestoreBlocked as exc:
+                total.already = False
+                total.notes.append(str(exc))
+                continue
+            if one is None:
+                continue
+            total.already = total.already and one.already
+            total.restored += one.restored
+            total.missing += one.missing
+            total.skipped += one.skipped
+            total.notes += one.notes
+        return total
+
+    async def check_undo_records(self, limit: int = 200) -> int:
+        """启动时核最近的记录: 留档不在或解不开的标上原因. 返回标了几条."""
+        async with self._session() as session:
+            stmt = (
+                select(UndoRecord)
+                .where(col(UndoRecord.restored_at).is_(None), col(UndoRecord.blocked_reason).is_(None))
+                .order_by(col(UndoRecord.id).desc())
+                .limit(limit)
+            )
+            rows = [r for r in (await session.exec(stmt)).all() if r.file]
+            directory = undo_dir(session)
+        bad = await asyncio.to_thread(lambda: [r.id for r in rows if not _readable(directory, r.file)])
+        if not bad:
+            return 0
+        async with self._write_session() as session:
+            for record_id in bad:
+                if record := await session.get(UndoRecord, record_id):
+                    record.blocked_reason = "留档文件坏了或不在了, 这条恢复不了"
+                    session.add(record)
+            await session.commit()
+        failures.note(
+            "undo_archive_check",
+            f"{len(bad)} 条修改记录的留档坏了或不在了, 这些恢复不了",
+            "undo archive unreadable",
+            threshold=1,
+            hint="在「修改记录」里可以看到是哪几条",
+        )
+        return len(bad)
 
     async def undo_usage(self) -> tuple[int, int]:
         """``(记录数, 留档总字节)``."""

@@ -20,6 +20,8 @@ class UndoRecord(SQLModel, table=True):
     """``user`` 或 ``task:<任务号>``."""
     entity: str = ""
     entity_id: int | None = Field(default=None, index=True)
+    batch: str | None = Field(default=None, index=True)
+    """一次批量操作分成的几条记录共用的批次号."""
     file: str = ""
     """相对 ``archive/undo`` 的文件名; 空 = 没有留档."""
     bytes: int = 0

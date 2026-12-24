@@ -73,6 +73,19 @@ async def select_rows(session: AsyncSession, table: str, column: str, values: It
     return out
 
 
+async def find_rows(
+    session: AsyncSession, table: str, keys: Iterable[tuple[Any, ...]]
+) -> dict[tuple[Any, ...], dict[str, Any]]:
+    """按主键一次取一批 (先按第一列查, 再按整个主键挑)."""
+    wanted = set(keys)
+    if not wanted:
+        return {}
+    pk = pk_of(table)
+    found = await select_rows(session, table, pk[0], [key[0] for key in wanted])
+    out = {tuple(row[c] for c in pk): row for row in found}
+    return {key: row for key, row in out.items() if key in wanted}
+
+
 async def find_row(session: AsyncSession, table: str, key: Mapping[str, Any]) -> dict[str, Any] | None:
     conn = await session.connection()
     where = " AND ".join(f'"{c}" IS :k{i}' for i, c in enumerate(key))

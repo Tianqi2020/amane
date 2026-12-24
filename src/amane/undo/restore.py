@@ -5,6 +5,7 @@
 - 新增的行删掉 (之后又改过的不删).
 """
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -29,7 +30,7 @@ from .rows import (
     unique_keys,
     update_row,
 )
-from .store import REDACTED, read_archive, undo_dir
+from .store import MASKED, is_hidden, read_archive, undo_dir
 
 _BOOKKEEPING = frozenset({"updated_at"})
 _GONE = object()
@@ -140,9 +141,10 @@ class _Restorer:
             ):
                 self.miss(table, original, f"{column} 指向的对象已经不在库里")
                 return
-        secret = [c for c, v in row.items() if v == REDACTED]
-        for column in secret:
-            row[column] = None
+        for column in [c for c, v in row.items() if is_hidden(v)]:
+            row[column] = row[column].get(MASKED)  # 整列是密钥的置空; 地址 / JSON 里只少了密钥那部分
+            if table == "feeds":
+                row["enabled"] = 0  # 缺密钥的订阅源先停着, 等用户补上
             self.result.skipped.append(
                 {"table": table, "id": _ident(table, original), "column": column, "reason": "旧值不保留, 恢复不了"}
             )
@@ -182,14 +184,14 @@ class _Restorer:
             return
         if "id" in before:
             self.ids[(table, before["id"])] = current["id"]
-        changed = [c for c in before if c in current and not _same(before[c], after.get(c))]
+        changed = [c for c in before if c in current and (is_hidden(before[c]) or not _same(before[c], after.get(c)))]
         mapped_before, _ = self.remap(table, before)
         mapped_after, _ = self.remap(table, after)
         values: dict[str, Any] = {}
         for column in changed:
             if column in pk_of(table) or column in _BOOKKEEPING:
                 continue
-            if before[column] == REDACTED:
+            if is_hidden(before[column]):
                 reason = "旧值不保留, 恢复不了"
             elif _same(current[column], mapped_before[column]):
                 continue
@@ -220,7 +222,7 @@ class _Restorer:
         edited = [
             c
             for c, v in after.items()
-            if c in current and c not in _BOOKKEEPING and c != "id" and v != REDACTED and not _same(current[c], v)
+            if c in current and c not in _BOOKKEEPING and c != "id" and not is_hidden(v) and not _same(current[c], v)
         ]
         if edited:
             for column in edited:
@@ -252,7 +254,7 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
         raise RestoreBlocked(record.blocked_reason)
     directory = undo_dir(session)
     try:
-        body = read_archive(directory, record.file)
+        body = await asyncio.to_thread(read_archive, directory, record.file)
     except FileNotFoundError as exc:
         raise RestoreBlocked("留档文件已经不在 (可能已按保留期限清掉)") from exc
     result = RestoreResult()
@@ -263,6 +265,7 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
         action="restore",
         entity=record.entity,
         entity_id=record.entity_id,
+        batch=record.batch and f"restore-{record.batch}",
     ) as recorder:
         restorer = _Restorer(session, recorder, result)
         entries = _ordered(body["entries"])

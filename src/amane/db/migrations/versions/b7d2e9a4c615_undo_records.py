@@ -25,6 +25,7 @@ def upgrade() -> None:
         sa.Column("origin", sa.String(), nullable=False),
         sa.Column("entity", sa.String(), nullable=False),
         sa.Column("entity_id", sa.Integer(), nullable=True),
+        sa.Column("batch", sa.String(), nullable=True),
         sa.Column("file", sa.String(), nullable=False),
         sa.Column("bytes", sa.Integer(), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
@@ -33,7 +34,7 @@ def upgrade() -> None:
         sa.Column("blocked_reason", sa.String(), nullable=True),
         sa.PrimaryKeyConstraint("id"),
     )
-    for column in ("kind", "entity_id", "created_at"):
+    for column in ("kind", "entity_id", "batch", "created_at"):
         op.create_index(f"ix_undo_records_{column}", "undo_records", [column])
 
 

@@ -191,3 +191,51 @@ async def test_cleanup_drops_old_records_and_their_files(repo: Repository, tmp_p
     assert len(list((tmp_path / "archive" / "undo").rglob("*.zst"))) == 1
     assert [r.id for r in (await repo.list_undo_records(query="metadata", restored=False))[0]] == [second]
     assert await repo.list_undo_records(restored=True) == ([], 0)
+
+
+async def test_secrets_inside_json_and_urls_are_not_archived(repo: Repository, tmp_path: Path) -> None:
+    feed = await repo.create_feed(name="源", url="https://rss.example.com/x?passkey=abcdef123456&token=zzz999zzz999")
+    assert feed.id is not None
+    schedule_payload = '{"library_id": 1, "api_key": "very-secret-key", "nested": [{"cookie": "c=1"}]}'
+    async with repo._write_session() as session:
+        conn = await session.connection()
+        await conn.execute(
+            text("INSERT INTO schedules (cron, task_type, payload, enabled) VALUES ('* * * * *', 'REFRESH', :p, 1)"),
+            {"p": schedule_payload},
+        )
+        await session.commit()
+    async with repo._write_session() as session, recording(session, kind="test", title="删", action="delete") as rec:
+        await rec.capture("feeds", [feed.id])
+        await rec.capture("schedules", [1])
+        conn = await session.connection()
+        await conn.execute(text("DELETE FROM feeds"))
+        await conn.execute(text("DELETE FROM schedules"))
+        record = await rec.commit()
+    assert record is not None and record.id is not None
+    found = await repo.get_undo_record(record.id)
+    assert found is not None
+    for secret in ("very-secret-key", "c=1", "zzz999zzz999"):
+        assert secret not in str(found[1])
+
+    result = await repo.restore_undo(record.id)
+    assert result is not None
+    assert sorted((s["table"], s["column"]) for s in result.skipped) == [("feeds", "url"), ("schedules", "payload")]
+    async with repo._session() as session:
+        conn = await session.connection()
+        [(url, enabled)] = (await conn.execute(text("SELECT url, enabled FROM feeds"))).all()
+        [(payload,)] = (await conn.execute(text("SELECT payload FROM schedules"))).all()
+    assert "zzz999zzz999" not in url and enabled == 0
+    assert "library_id" in payload and "very-secret-key" not in payload
+
+
+async def test_startup_check_blocks_broken_archives(repo: Repository, tmp_path: Path) -> None:
+    good = await _delete(repo, "metadata", await _film(repo))
+    bad = await _delete(repo, "metadata", await _film(repo, "BBB-002"))
+    async with repo._session() as session:
+        row = await session.get(UndoRecord, bad)
+        assert row is not None
+    (tmp_path / "archive" / "undo" / row.file).write_bytes(b"")
+
+    assert await repo.check_undo_records() == 1
+    reasons = {r.id: r.blocked_reason for r in await _all(repo, UndoRecord)}
+    assert reasons[good] is None and reasons[bad]
