@@ -3498,7 +3498,7 @@
       },
       "sound_fill": {
         "label": "Fingerprint existing films",
-        "description": "Reads each video from start to end, 1–2 minutes for a 1080p film. The whole library takes days of reading and about 30 GB",
+        "description": "Reads each video from start to end, 1–2 minutes for a 1080p film. A library of about 10,000 films takes over a week of reading and about 35 GB",
         "options": {
           "off": "Off",
           "related": "Compilations and films they may contain",

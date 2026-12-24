@@ -3954,8 +3954,8 @@ class CompilationConfig(SettingsModel):
     sound_fill: SoundScope = Field(
         default=SoundScope.RELATED,
         description=(
-            "给片库里现有的影片补取声纹: off 不补 / related 只补总集编和可能收录在里面的片, 约几十部 / all 全部. "
-            "每部要把视频文件从头到尾读一遍, 1080p 一部约 1–2 分钟; 全部影片要连续读几天, 声纹约占 30 GB"
+            "给片库里现有的影片补取声纹: off 不补 / related 只补总集编和可能收录在里面的片 / all 全部. "
+            "每部要把视频文件从头到尾读一遍, 1080p 一部约 1–2 分钟; 一万部左右的片库全部补取要连续读一周以上, 声纹约占 35 GB"
         ),
     )
     sound_hours_start: int = Field(default=2, ge=0, le=23, description="补取声纹从几点开始")
