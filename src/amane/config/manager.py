@@ -2340,6 +2340,17 @@ class TrashConfig(SettingsModel):
     )
 
 
+class UndoConfig(SettingsModel):
+    """(fork) 修改记录 (删除与改动之前的留档) 保留多久."""
+
+    retention_days: int = Field(
+        default=180, ge=0, le=3650, description="修改记录保留的天数, 过期连留档一起清掉, 之后恢复不了. 0 表示一直保留"
+    )
+    max_gb: float = Field(
+        default=2, ge=0, le=1_000_000, description="留档总量超过这么多 GB 时, 从最旧的已恢复记录开始清. 0 表示不限"
+    )
+
+
 class BackupConfig(SettingsModel):
     """(fork) 数据库备份的分层保留 (``db/backup_retention``). 每个库各算各的, 满足任一条就留."""
 
@@ -4766,6 +4777,7 @@ class HotSettings(SettingsModel):
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     dependencies: DependenciesConfig = Field(default_factory=DependenciesConfig)  # (fork)
     trash: TrashConfig = Field(default_factory=TrashConfig)
+    undo: UndoConfig = Field(default_factory=UndoConfig)  # (fork)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     backup: BackupConfig = Field(default_factory=BackupConfig)  # (fork) 数据库备份保留
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
