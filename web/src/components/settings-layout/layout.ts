@@ -472,6 +472,33 @@ export const SETTINGS_LAYOUT = [
           },
         ],
       },
+      {
+        id: "transcode",
+        blocks: [
+          {
+            section: "transcode",
+            title: "transcodeFiles",
+            fields: ["output_folder", "replaced_folder", "upload_replaced"],
+          },
+          {
+            section: "transcode",
+            title: "transcodeQuality",
+            fields: ["max_loss", "max_loss_worst", "good_enough", "min_saving_percent"],
+            advanced: ["max_loss_worst", "good_enough"],
+          },
+          {
+            section: "transcode",
+            title: "transcodeQueue",
+            fields: ["auto_fetched", "take_repacked", "take_max_gb", "hours_start", "hours_end"],
+          },
+          {
+            section: "transcode",
+            title: "transcodeLoad",
+            fields: ["min_free_memory_gb", "hardware_decode", "score_threads"],
+            advanced: ["hardware_decode", "score_threads"],
+          },
+        ],
+      },
     ],
   },
   {

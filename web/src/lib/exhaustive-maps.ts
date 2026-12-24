@@ -52,6 +52,7 @@ import type {
   SubmitTaskData,
   TaskStatus,
   TaskType,
+  TranscodeStatus,
   TranslationFailureKind,
 } from "@/client/types.gen";
 import { exhaustiveTuple } from "./exhaustive";
@@ -185,6 +186,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "name_localize", // (fork)
   "cloud115_scan", // (fork)
   "cloud115_apply", // (fork)
+  "transcode_replace", // (fork)
 );
 
 /** (fork) 115 文件的分类; 顺序即盘点报告的行序. */
@@ -238,6 +240,17 @@ export const CLOUD115_JOB_STATUSES = exhaustiveTuple<Cloud115JobStatus>()(
   "working",
   "waiting",
   "problem",
+  "done",
+  "canceled",
+);
+
+/** (fork) 转码的几种状态; 顺序即队列页的筛选顺序. */
+export const TRANSCODE_STATUSES = exhaustiveTuple<TranscodeStatus>()(
+  "working",
+  "pending",
+  "waiting",
+  "problem",
+  "skipped",
   "done",
   "canceled",
 );

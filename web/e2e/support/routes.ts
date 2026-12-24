@@ -49,6 +49,7 @@ export const PAGE_URLS: Record<string, string[]> = {
   "/cloud115": ["", "?tab=plan", "?tab=originals", "?tab=transfers", "?tab=files"].map(
     (search) => `/cloud115${search}`,
   ),
+  "/transcode": ["/transcode", "/transcode?tab=originals", "/transcode?tab=replace"],
   "/data": [
     "/data",
     "/data?tab=trash",

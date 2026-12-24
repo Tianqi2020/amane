@@ -1,0 +1,207 @@
+{
+  "title": "Transcode",
+  "description": "Use the GPU to turn originals into smaller H265 files. Originals are never changed or deleted, and library files are replaced only when you say so",
+  "settings": "Transcoding settings",
+  "tabs": {
+    "queue": "Queue",
+    "originals": "Pick originals",
+    "replace": "Replace in library"
+  },
+  "card": {
+    "title": "Transcoding",
+    "resume": "Resume",
+    "pause": "Pause",
+    "todo_one": "{{count}} to go",
+    "todo_other": "{{count}} to go",
+    "problems_one": "{{count}} with a problem",
+    "problems_other": "{{count}} with a problem",
+    "replaceable_one": "{{count}} ready for the library",
+    "replaceable_other": "{{count}} ready for the library",
+    "saved_one": "{{count}} done, {{before}} became {{after}} ({{percent}}%)",
+    "saved_other": "{{count}} done, {{before}} became {{after}} ({{percent}}%)",
+    "trials_one": "{{count}} setting tried",
+    "trials_other": "{{count}} settings tried",
+    "stopped": "Stopped: {{reason}}",
+    "speed": "{{value}} frames/s",
+    "left_one": "about {{count}} minute",
+    "left_other": "about {{count}} minutes"
+  },
+  "phase": {
+    "paused": "Paused",
+    "no_folder": "No folder chosen for the results",
+    "idle": "Nothing to transcode",
+    "off_hours": "Outside the allowed hours, continues when they start",
+    "low_memory": "Not enough memory, continues when some is free",
+    "gpu_busy": "Translation or upscaling is using the GPU, continues afterwards",
+    "preparing": "Getting ffmpeg ready",
+    "working": "Transcoding"
+  },
+  "stopped": {
+    "bad_folder": "The output folder is not usable",
+    "disk_full": "The disk is full",
+    "no_ffmpeg": "No usable ffmpeg",
+    "no_encoder": "The GPU cannot encode H265",
+    "holds_unknown": "Cannot tell which movies are on hold",
+    "failed": "Something went wrong, see the logs"
+  },
+  "stage": {
+    "reading": "Reading the original",
+    "sampling": "Trying clips to choose settings",
+    "encoding": "Encoding",
+    "joining": "Joining",
+    "checking": "Checking every frame",
+    "placing": "Moving to the output folder",
+    "comparing": "Comparing with the library file"
+  },
+  "status": {
+    "pending": "Queued",
+    "working": "Running",
+    "waiting": "Waiting",
+    "problem": "Problem",
+    "skipped": "Not worth it",
+    "done": "Done",
+    "canceled": "Canceled"
+  },
+  "problem": {
+    "held": "The movie is on hold",
+    "gone": "The original is gone or changed after it was queued",
+    "unreadable": "The file cannot be read",
+    "disc_image": "Disc images are not supported yet",
+    "unsupported": "Interlaced, rotated or Dolby Vision video is not supported yet",
+    "already_transcoded": "This file is itself a transcode, not an original",
+    "encode_failed": "Encoding failed",
+    "mismatch": "The result does not match the original",
+    "low_quality": "The quality target was not met",
+    "small_saving": "Saves too little",
+    "target_taken": "The output folder already has a file with this name",
+    "no_folder": "The output folder is not usable"
+  },
+  "verdict": {
+    "absent": "Not in the library",
+    "better": "Better quality",
+    "smaller": "Same quality, smaller",
+    "original": "Library has the original",
+    "worse": "Not better than the library file",
+    "unknown": "Cannot compare"
+  },
+  "list": {
+    "all": "All",
+    "number": "Number",
+    "empty": "Nothing yet. Tick files under Pick originals, or turn on automatic queueing in the settings"
+  },
+  "table": {
+    "selectPage": "Select this page",
+    "select": "Select {{name}}",
+    "film": "Movie",
+    "status": "Status",
+    "original": "Original",
+    "result": "Result",
+    "library": "Against the library file",
+    "waitUntil": "checked again at {{time}}",
+    "replacedAt": "in the library since {{time}}",
+    "uploadedAt": "on 115 since {{time}}",
+    "kept": "old file in {{path}}",
+    "score": "quality {{score}}",
+    "newScore": "new one scores {{score}} on the same clips",
+    "estimate": "about {{size}}",
+    "existing": "now {{facts}}"
+  },
+  "actions": {
+    "retry": "Retry",
+    "anyway": "Transcode anyway",
+    "restart": "Start over",
+    "cancel": "Cancel",
+    "top": "Do next",
+    "recompare": "Compare again",
+    "replace": "Put in library",
+    "upload": "Upload to 115",
+    "drop": "Delete the local copy"
+  },
+  "confirm": {
+    "cancel_one": "Cancel {{count}} item; half-finished work is deleted. The original is not touched",
+    "cancel_other": "Cancel {{count}} items; half-finished work is deleted. The originals are not touched",
+    "restart_one": "Transcode {{count}} item again, starting with the settings; a finished result is deleted first. The original is not touched",
+    "restart_other": "Transcode {{count}} items again, starting with the settings; finished results are deleted first. The originals are not touched",
+    "replace_one": "Put {{count}} result in place of the library file. The old file moves to {{folder}} and is not deleted. It is checked once more first; a mismatch is left alone.",
+    "replace_other": "Put {{count}} results in place of the library files. The old files move to {{folder}} and are not deleted. They are checked once more first; mismatches are left alone.",
+    "thenUpload": "Afterwards they are packed, encrypted and uploaded to 115.",
+    "drop_one": "Do not upload; delete {{count}} copy left in the output folder. The library file is not touched, and a copy missing from the library is kept",
+    "drop_other": "Do not upload; delete {{count}} copies left in the output folder. Library files are not touched, and copies missing from the library are kept"
+  },
+  "done": {
+    "added_one": "{{count}} item queued",
+    "added_other": "{{count}} items queued",
+    "canceled_one": "{{count}} item canceled",
+    "canceled_other": "{{count}} items canceled",
+    "cannotRestart": "The original is gone or changed, so it cannot be transcoded again",
+    "cannotCompare": "The original is gone or changed, so it cannot be compared again",
+    "replacing": "Replacing, progress is on the Tasks page",
+    "uploading_one": "{{count}} movie queued, progress is under 115 drive › Transfers",
+    "uploading_other": "{{count}} movies queued, progress is under 115 drive › Transfers",
+    "dropped_one": "{{count}} copy deleted",
+    "dropped_other": "{{count}} copies deleted"
+  },
+  "folder": {
+    "label": "Local folder",
+    "choose": "Choose folder",
+    "change": "Change",
+    "output_folder": {
+      "title": "Where results go",
+      "hint": "One folder per number; temporary files go there too. It cannot be inside a library and needs tens of GB free",
+      "unset": "No folder chosen for the results; transcoding starts once there is one",
+      "now": "Results go to {{folder}}"
+    },
+    "replaced_folder": {
+      "title": "Where replaced files go",
+      "hint": "After a replacement the old library file moves here, and you decide when to delete it. It cannot be inside a library",
+      "unset": "No folder chosen for replaced files; the library can be updated once there is one",
+      "now": "Replaced files go to {{folder}}"
+    }
+  },
+  "originals": {
+    "showLabel": "Which files",
+    "show": {
+      "fresh": "New",
+      "all": "All"
+    },
+    "in": "Videos in {{folder}} and its subfolders",
+    "back": "Back to fetched movies",
+    "elsewhere": "Look elsewhere",
+    "look": "List videos",
+    "place": "File or folder",
+    "placeHint": "Files are only listed for you to pick, nothing is changed. Pick originals that were never transcoded",
+    "add": "Queue",
+    "file": "File",
+    "number": "Number",
+    "numberOf": "Number of {{name}}",
+    "noNumber": "Not recognized",
+    "size": "Size",
+    "librarySize": "In the library",
+    "notInLibrary": "None",
+    "alreadyTranscoded": "A transcode, cannot be used",
+    "noFolder": "No folder is set for fetched movies. Use Look elsewhere to choose a folder or file",
+    "empty": "No videos here",
+    "noFresh": "Everything here has been transcoded"
+  },
+  "replace": {
+    "viewLabel": "Which items",
+    "view": {
+      "ready": "Ready",
+      "unsent": "Replaced, not on 115"
+    },
+    "hint": {
+      "ready": "Results were compared with the library file on the same clips; only better or smaller ones are listed. Quality is out of 100, and about 6 points are needed to see a difference",
+      "unsent": "A local copy is still here. Upload it to 115 or just delete it; the library file is not touched"
+    },
+    "empty": {
+      "ready": "Nothing to replace",
+      "unsent": "Nothing waiting to be uploaded"
+    }
+  },
+  "result": {
+    "replaced_one": "{{count}} of {{total}} replaced",
+    "replaced_other": "{{count}} of {{total}} replaced",
+    "moreProblems_one": "{{count}} more not replaced",
+    "moreProblems_other": "{{count}} more not replaced"
+  }
+}

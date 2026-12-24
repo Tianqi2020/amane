@@ -1,0 +1,191 @@
+{
+  "title": "转码",
+  "description": "用显卡把原档转成更小的 H265. 原档不改不删, 片库里的旧文件要你点了才换",
+  "settings": "转码设置",
+  "tabs": {
+    "queue": "队列",
+    "originals": "挑原档",
+    "replace": "替换片库"
+  },
+  "card": {
+    "title": "转码",
+    "resume": "继续",
+    "pause": "暂停",
+    "todo": "还有 {{count}} 件",
+    "problems": "{{count}} 件有问题",
+    "replaceable": "{{count}} 件可以换进片库",
+    "saved": "已转 {{count}} 件, {{before}} 变成 {{after}} ({{percent}}%)",
+    "trials": "已试 {{count}} 种参数",
+    "stopped": "停下了: {{reason}}",
+    "speed": "每秒 {{value}} 帧",
+    "left": "约 {{count}} 分钟"
+  },
+  "phase": {
+    "paused": "已暂停",
+    "no_folder": "还没选转好的影片放在哪",
+    "idle": "没有要转的",
+    "off_hours": "不在允许转码的时段, 到点接着转",
+    "low_memory": "内存不够, 空出来以后接着转",
+    "gpu_busy": "翻译或超分在用显卡, 用完接着转",
+    "preparing": "正在准备 ffmpeg",
+    "working": "正在转"
+  },
+  "stopped": {
+    "bad_folder": "输出文件夹不能用",
+    "disk_full": "硬盘空间不够",
+    "no_ffmpeg": "没有可用的 ffmpeg",
+    "no_encoder": "显卡不能编码 H265",
+    "holds_unknown": "不知道哪些影片暂停处理",
+    "failed": "程序出错, 详见日志"
+  },
+  "stage": {
+    "reading": "读取原档",
+    "sampling": "试转片段, 选参数",
+    "encoding": "编码",
+    "joining": "合并",
+    "checking": "逐帧核对",
+    "placing": "放进输出文件夹",
+    "comparing": "和片库现有的比较"
+  },
+  "status": {
+    "pending": "排队中",
+    "working": "正在转",
+    "waiting": "等待中",
+    "problem": "有问题",
+    "skipped": "不值得转",
+    "done": "转好了",
+    "canceled": "已取消"
+  },
+  "problem": {
+    "held": "这部片暂停处理",
+    "gone": "原档不在了, 或排队以后变过",
+    "unreadable": "读不出这个文件",
+    "disc_image": "光盘镜像还不能转",
+    "unsupported": "隔行扫描、旋转过或杜比视界的画面还不能转",
+    "already_transcoded": "这个文件本身是转码过的, 不能当原档",
+    "encode_failed": "编码失败",
+    "mismatch": "转好的和原档对不上",
+    "low_quality": "画质没有达到目标",
+    "small_saving": "省得太少",
+    "target_taken": "输出文件夹里已经有同名文件",
+    "no_folder": "输出文件夹不能用"
+  },
+  "verdict": {
+    "absent": "片库里没有",
+    "better": "画质更好",
+    "smaller": "画质一样, 更小",
+    "original": "现有的是原档",
+    "worse": "不比现有的好",
+    "unknown": "比不了"
+  },
+  "list": {
+    "all": "全部",
+    "number": "番号",
+    "empty": "还没有转过. 到「挑原档」里勾选, 或在设置里打开自动排队"
+  },
+  "table": {
+    "selectPage": "选中这一页",
+    "select": "选中 {{name}}",
+    "film": "影片",
+    "status": "状态",
+    "original": "原档",
+    "result": "转后",
+    "library": "和片库现有的比",
+    "waitUntil": "{{time}} 再看",
+    "replacedAt": "{{time}} 换进片库",
+    "uploadedAt": "{{time}} 传到 115",
+    "kept": "旧文件在 {{path}}",
+    "score": "画质 {{score}}",
+    "newScore": "新的在相同片段上 {{score}}",
+    "estimate": "预计 {{size}}",
+    "existing": "现有 {{facts}}"
+  },
+  "actions": {
+    "retry": "重试",
+    "anyway": "照样转",
+    "restart": "从头转",
+    "cancel": "取消",
+    "top": "排到最前",
+    "recompare": "重新比较",
+    "replace": "换进片库",
+    "upload": "传到 115",
+    "drop": "删掉本机这份"
+  },
+  "confirm": {
+    "cancel": "取消 {{count}} 件, 做了一半的会删掉. 原档不受影响",
+    "restart": "{{count}} 件从选参数开始重新转, 已经转好的那份会先删掉. 原档不受影响",
+    "replace": "把 {{count}} 件转好的放到片库里原来的位置. 旧文件移到 {{folder}}, 不删除. 替换之前会再核对一遍, 对不上的不换.",
+    "thenUpload": "换好以后打包加密, 传到 115.",
+    "drop": "不传 115, 删掉输出文件夹里留着的 {{count}} 份. 片库里的那份不受影响, 不在片库里的不删"
+  },
+  "done": {
+    "added": "{{count}} 件已排队",
+    "canceled": "已取消 {{count}} 件",
+    "cannotRestart": "原档不在了或变过, 不能重新转",
+    "cannotCompare": "原档不在了或变过, 不能重新比较",
+    "replacing": "正在替换, 进度在「任务」页",
+    "uploading": "{{count}} 部片已排队, 进度在「115 网盘 › 传输」",
+    "dropped": "已删掉 {{count}} 份"
+  },
+  "folder": {
+    "label": "本机文件夹",
+    "choose": "选文件夹",
+    "change": "换位置",
+    "output_folder": {
+      "title": "转好的影片放在哪",
+      "hint": "每部片一个番号文件夹, 临时文件也放在里面. 不能在媒体库里, 要留出几十 GB",
+      "unset": "还没选转好的影片放在哪, 选了才开始转",
+      "now": "转好的放在 {{folder}}"
+    },
+    "replaced_folder": {
+      "title": "换下来的旧文件放在哪",
+      "hint": "替换以后, 片库里原来的那份移到这里, 由你决定什么时候删. 不能在媒体库里",
+      "unset": "还没选换下来的旧文件放在哪, 选了才能换进片库",
+      "now": "换下来的旧文件放在 {{folder}}"
+    }
+  },
+  "originals": {
+    "showLabel": "看哪些",
+    "show": {
+      "fresh": "没转过的",
+      "all": "全部"
+    },
+    "in": "{{folder}} 里的视频, 连同子文件夹",
+    "back": "回到取回的影片",
+    "elsewhere": "看别的位置",
+    "look": "列出视频",
+    "place": "文件或文件夹",
+    "placeHint": "只列出来给你挑, 不改动里面的文件. 要挑没转过的原档",
+    "add": "排队转码",
+    "file": "文件",
+    "number": "番号",
+    "numberOf": "{{name}} 的番号",
+    "noNumber": "没认出, 可以填",
+    "size": "大小",
+    "librarySize": "片库现有的",
+    "notInLibrary": "没有",
+    "alreadyTranscoded": "转码过的, 不能再转",
+    "noFolder": "还没设置取回的影片放在哪. 点「看别的位置」选一个文件夹或文件",
+    "empty": "这里没有视频",
+    "noFresh": "这里的都转过了"
+  },
+  "replace": {
+    "viewLabel": "看哪些",
+    "view": {
+      "ready": "可以换",
+      "unsent": "换好了, 还没传到 115"
+    },
+    "hint": {
+      "ready": "转好以后和片库现有的在相同片段上比过画质, 这里只列更好或更小的. 画质分满分 100, 差 6 分左右才看得出来",
+      "unsent": "本机还留着一份, 可以传到 115 存档, 或直接删掉. 片库里的不受影响"
+    },
+    "empty": {
+      "ready": "没有可以换的",
+      "unsent": "没有等着传的"
+    }
+  },
+  "result": {
+    "replaced": "共 {{total}} 件, 换好 {{count}} 件",
+    "moreProblems": "还有 {{count}} 件没换成"
+  }
+}

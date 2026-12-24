@@ -13,6 +13,7 @@ import {
   IconDownload,
   IconGitCompare,
   IconSettings,
+  IconTransform,
   IconBookmark,
   IconBooks,
   type Icon,
@@ -60,7 +61,11 @@ export const SIDEBAR = [
   {
     key: "files",
     labelKey: "nav.groups.files",
-    items: [{ to: "/libraries" }, { to: "/cloud115", labelKey: "nav.cloud115", icon: IconCloud }],
+    items: [
+      { to: "/libraries" },
+      { to: "/cloud115", labelKey: "nav.cloud115", icon: IconCloud },
+      { to: "/transcode", labelKey: "nav.transcode", icon: IconTransform },
+    ],
   },
   {
     key: "progress",
