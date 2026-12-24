@@ -43,6 +43,14 @@ def _work(
     }
 
 
+def _linked(
+    number: str, day: str, credit: str, *, children: tuple[str, ...] = (), parents: tuple[str, ...] = ()
+) -> dict[str, object]:
+    """演员页作品表的写法: ``relworks`` 各项只有作品号, 没有日期."""
+    relworks = {"children": [{"work_id": n} for n in children], "parents": [{"work_id": n} for n in parents]}
+    return {**_work(number, day, credit), "relworks": relworks}
+
+
 def _js_date(day: str) -> str:
     year, month, dd = day.split()
     return f"Sat {month} {dd} {year} 09:00:00 GMT+0900 (Japan Standard Time)"
@@ -139,6 +147,42 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
             id="每个名字都只署一部: 定不下",
         ),
         pytest.param(
+            [
+                _linked("DVD-001", "2026 May 29", "最上ゆら", children=("NET-001", "NET-002")),
+                _work("NET-001", "2026 Apr 01", "最上ゆら"),
+                _work("NET-002", "2026 Mar 01", "最上ゆら"),
+            ],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 DVD-001 (2026-05-29) 的署名"),
+            id="收录的作品只有作品号: 到同一张表查日期, 都是新作",
+        ),
+        pytest.param(
+            [
+                _linked("DVD-002", "2026 May 29", "皆川ゆうな", children=("NET-003", "NET-004")),
+                *_twice("NET-003", "2026 Apr 01", "最上ゆら"),
+                _work("NET-004", "2020 Mar 01", "皆川ゆうな"),
+            ],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 NET-003 (2026-04-01) 的署名"),
+            id="查出有一部是旧作",
+        ),
+        pytest.param(
+            [
+                _linked("DVD-003", "2026 May 29", "皆川ゆうな", children=("NET-005", "GONE-001")),
+                *_twice("NET-005", "2026 Apr 01", "最上ゆら"),
+            ],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 NET-005 (2026-04-01) 的署名"),
+            id="有一部查不到日期: 按合集, 看收录进去的那几部",
+        ),
+        pytest.param(
+            [
+                _linked("CUT-002", "2026 May 29", "一回だけ", children=("CUT-00201", "CUT-00202")),
+                _linked("CUT-00201", "2026 Jun 29", "一回だけ", parents=("CUT-002",)),
+                _linked("CUT-00202", "2026 Jun 29", "一回だけ", parents=("CUT-002",)),
+                *_twice("A-007", "2024 Mar 01", "最上ゆら"),
+            ],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 A-007 (2024-03-01) 的署名"),
+            id="拆成几段发行的只算一部",
+        ),
+        pytest.param(
             [_work("KWBD-1", "2026 May 29", "皆川ゆうな", others=8)],
             LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品"),
             id="只有合集",
@@ -187,6 +231,10 @@ def test_latest_original_credit_needs_the_talent_id() -> None:
             {**_work("A-1", "2025 Jan 01", "X"), "relworks": {"children": [{"work_id": "A-0"}], "parents": []}},
             False,
             id="收录的作品没有日期",
+        ),
+        pytest.param(_linked("A-1", "2025 Jan 01", "X", children=("A-101", "a-1b")), True, id="收录的是它自己的分段"),
+        pytest.param(
+            _linked("A-1", "2025 Jan 01", "X", children=("A-101", "A-1003")), False, id="分段之外还有别的作品"
         ),
         pytest.param(
             {**_work("A-1", "2025 Jan 01", "X"), "relworks": {"children": "bad"}}, True, id="收录栏格式认不出"

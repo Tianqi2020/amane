@@ -27,6 +27,7 @@ __all__ = [
     "is_original_work",
     "latest_original_credit",
     "parallel_names",
+    "release_dates",
 ]
 
 MAX_ORIGINAL_CAST = 3
@@ -53,6 +54,7 @@ _MONTHS = {
 # 「两个名字并用」的依据写法: 写 (``latest_original_credit``) 与读 (``parallel_names``) 共用, 库里旧快照也是这个写法.
 _PARALLEL = "avbase 一年内「{newest}」与「{rivals}」都有原创作品, 两个名字并用"
 _PARALLEL_BASIS = re.compile(r"^avbase 一年内「(?P<newest>.+?)」与「(?P<rivals>.+)」都有原创作品, 两个名字并用$")
+_PART_SUFFIX = re.compile(r"(?:\d{2}|[A-Z])$")
 # ``works[].min_date`` 是 JS 的 Date 字符串 (``Fri Mar 05 2027 09:00:00 GMT+0900 (...)``).
 _JS_DATE = re.compile(r"^\w{3} (?P<month>\w{3}) (?P<day>\d{1,2}) (?P<year>\d{4})")
 
@@ -65,9 +67,9 @@ class LatestCredit:
     basis: str
 
 
-def is_original_work(work: Mapping[str, object]) -> bool:
-    """原创单体作品: 没有收录旧作、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样."""
-    if _collects_old_works(work):
+def is_original_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:
+    """原创单体作品: 没有收录旧作、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. ``released`` 见 ``release_dates``."""
+    if _collects_old_works(work, released or {}):
         return False
     actors = work.get("actors")
     if not isinstance(actors, list) or not 0 < len(actors) <= MAX_ORIGINAL_CAST:
@@ -76,15 +78,47 @@ def is_original_work(work: Mapping[str, object]) -> bool:
     return not is_compilation_title(title if isinstance(title, str) else None)
 
 
-def _collects_old_works(work: Mapping[str, object]) -> bool:
-    """收录的作品里有早于它 ``REISSUE_DAYS`` 天以上的; 收录了作品却看不出早多少 (两边有一方没有日期) 的也算."""
-    relworks = work.get("relworks")
-    children = relworks.get("children") if isinstance(relworks, Mapping) else None
-    if not isinstance(children, list) or not children:
+def release_dates(works: Sequence[object]) -> dict[str, date]:
+    """作品表里 作品号 -> 发售日: 演员页的 ``relworks`` 各项只有作品号, 日期要到同一张表里查."""
+    return {
+        number: when
+        for work in works
+        if isinstance(work, Mapping) and (number := _number(work)) and (when := _date(work.get("min_date"))) is not None
+    }
+
+
+def _collects_old_works(work: Mapping[str, object], released: Mapping[str, date]) -> bool:
+    """收录的作品 (它自己拆开的分段除外) 里有早于它 ``REISSUE_DAYS`` 天以上的.
+
+    收录了作品却看不出早多少的也算: 收录进去的作品自己也列在作品表里, 署名不会因此看漏."""
+    number = _number(work)
+    children = [c for c in _related(work, "children") if not _is_part(_number(c), number)]
+    if not children:
         return False
-    released = _date(work.get("min_date"))
-    dates = [d for child in children if isinstance(child, Mapping) and (d := _date(child.get("min_date"))) is not None]
-    return released is None or not dates or (released - min(dates)).days > REISSUE_DAYS
+    when = _date(work.get("min_date"))
+    dates = [_date(c.get("min_date")) or released.get(_number(c)) for c in children]
+    return when is None or any(d is None or (when - d).days > REISSUE_DAYS for d in dates)
+
+
+def _related(work: Mapping[str, object], side: str) -> list[Mapping[str, object]]:
+    relworks = work.get("relworks")
+    listed = relworks.get(side) if isinstance(relworks, Mapping) else None
+    return [w for w in listed if isinstance(w, Mapping)] if isinstance(listed, list) else []
+
+
+def _number(work: Mapping[str, object]) -> str:
+    return str(work.get("work_id") or "").upper()
+
+
+def _is_part(number: str, whole: str) -> bool:
+    """``number`` 是 ``whole`` 拆开发行的一段: 作品号后面多两位数字或一个字母."""
+    return bool(whole) and number.startswith(whole) and _PART_SUFFIX.match(number, len(whole)) is not None
+
+
+def _whole_number(work: Mapping[str, object]) -> str:
+    """分段记成完整版的作品号, 几段只算一部作品; 其余是自己的作品号."""
+    number = _number(work)
+    return next((w for p in _related(work, "parents") if _is_part(number, w := _number(p))), number)
 
 
 def is_compilation_title(title: str | None) -> bool:
@@ -98,6 +132,8 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         return None
     wanted = str(talent_id)
     credits: list[tuple[date, str, str]] = []
+    released = release_dates(works)
+    whole: dict[str, str] = {}
     saw_cast = False
     for work in works:
         cast = work.get("actors") if isinstance(work, Mapping) else None
@@ -106,15 +142,18 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         saw_cast = True
         when = _date(work.get("min_date"))
         name = _credited_name(cast, wanted)
-        if when is None or not name or not is_original_work(work):
+        if when is None or not name or not is_original_work(work, released):
             continue
-        credits.append((when, name, str(work.get("work_id") or "").upper()))
+        credits.append((when, name, _number(work)))
+        whole[_number(work)] = _whole_number(work)
     if not saw_cast:
         return None
     if not credits:
         return LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品")
-    # 按不同的作品计: 作品表里同一部作品有时列两次.
-    uses = Counter(key for key, _ in {(match_key(name), number or when.isoformat()) for when, name, number in credits})
+    # 按不同的作品计: 作品表里同一部作品有时列两次, 也有拆成几段各列一次的.
+    uses = Counter(
+        key for key, _ in {(match_key(name), whole[number] or when.isoformat()) for when, name, number in credits}
+    )
     credits = [c for c in credits if uses[match_key(c[1])] >= MIN_NAME_CREDITS]
     if not credits:
         return LatestCredit(None, f"avbase 作品表第 1 页没有署在 {MIN_NAME_CREDITS} 部以上原创单体作品上的名字")
