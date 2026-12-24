@@ -61,7 +61,6 @@ from .orphans import (
     OrphanCleanupBusy,
     OrphanEntity,
     OrphanKindScan,
-    OrphanRestoreConflict,
     OrphansRepoMixin,
 )
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
@@ -176,7 +175,6 @@ __all__ = [
     "OrphanCleanupBusy",
     "OrphanEntity",
     "OrphanKindScan",
-    "OrphanRestoreConflict",
     "OrphansRepoMixin",
     "PerformerFlagsRepoMixin",
     "PinnedUrlsRepoMixin",  # (fork)

@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from .restore import RestoreResult
 
 ORPHAN_KIND = "orphan_cleanup"
+RESTORED_MARK = "orphan_restored"
+"""``FacetRuleChange.change``: 放回过的空条目名字记在分类修改记录里 (``source_name`` 是名字), 之后不再当空条目清."""
 _FACET_TABLES = {
     "actors": "actor",
     "directors": "director",
@@ -24,7 +26,6 @@ _FACET_TABLES = {
 async def finish_restore(session: AsyncSession, record: UndoRecord, result: RestoreResult) -> None:
     from ..db.models import FacetKind, FacetRuleChange, Publisher, Series, Studio
     from ..db.repos.facet_helpers import _get_or_create_named
-    from ..db.repos.orphans import RESTORED_MARK
 
     if record.kind == "agent_session_delete":
         result.notes.append("会话记录文件在系统回收站里, 要看旧对话内容需在回收站里手动还原")

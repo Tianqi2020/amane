@@ -258,9 +258,9 @@ async def test_flagged_performer_actor_is_protected_and_deletion_archives_rows(r
     assert scan.protected == {"performer_flag": 1}
 
     scans = {s.kind: s for s in await repo.delete_orphan_facets([FacetKind.ACTOR, FacetKind.PUBLISHER])}
-    assert [r["name"] for r in scans[FacetKind.ACTOR].archived] == ["普通空演员"]
-    assert scans[FacetKind.ACTOR].archived[0]["id"] == plain_id
-    assert [r["name"] for r in scans[FacetKind.PUBLISHER].archived] == ["空厂牌"]
+    assert [i.id for i in scans[FacetKind.ACTOR].items] == [plain_id]
+    records = (await repo.list_undo_records(kind="orphan_cleanup"))[0]
+    assert sorted(r.title for r in records) == ["清掉空条目: 发行商 空厂牌", "清掉空条目: 演员 普通空演员"]
     async with repo._session() as session:
         assert [a.name for a in (await session.exec(select(Actor))).all()] == ["被标记的演员"]
 
