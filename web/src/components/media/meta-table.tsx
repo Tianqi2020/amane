@@ -39,6 +39,7 @@ import {
   mergeMetadataEntriesMutation,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { batchMetadata, batchMetadataUserTags } from "@/client/sdk.gen";
 import type { MetadataListItem, MetadataSortField, SortOrder } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { DeleteDiscardedDataButton } from "@/components/metadata/discarded-data-delete"; // (fork)
@@ -54,6 +55,7 @@ import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useSeenItems } from "@/hooks/use-seen-items";
 import { useResizableColumns } from "@/hooks/use-resizable-columns";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 import { USER_TAG_FACET_LIST } from "@/lib/facets";
@@ -448,14 +450,15 @@ export function MetaTable({
   const rowFavoriteRef = useLatestRef(rowFavorite);
   const { pendingIds: favoritePendingIds, run: runFavorite } = useFavoritePending();
 
+  const showUndo = useUndoToast(); // (fork)
+
   /** 批量按钮: 独立实例, 只让批量按钮进入 loading. */
   const batchFavorite = useMutation({
     ...batchMetadataMutation(),
+    mutationFn: (options: Parameters<typeof batchMetadata>[0]) =>
+      withUndoBatch(batchMetadata({ ...options, throwOnError: true })),
     onSuccess: (res) => {
-      notifications.show({
-        message: t("favorite.batchUpdated", { count: res.changed }),
-        color: "blue",
-      });
+      showUndo(t("favorite.batchUpdated", { count: res.changed }), "blue", res.undoBatch);
       invalidate();
     },
     onError: favoriteFail,
@@ -499,11 +502,10 @@ export function MetaTable({
 
   const batchTags = useMutation({
     ...batchMetadataUserTagsMutation(),
+    mutationFn: (options: Parameters<typeof batchMetadataUserTags>[0]) =>
+      withUndoBatch(batchMetadataUserTags({ ...options, throwOnError: true })),
     onSuccess: (res) => {
-      notifications.show({
-        message: t("common:toast.userTagBatchUpdated", { count: res.changed }),
-        color: "blue",
-      });
+      showUndo(t("common:toast.userTagBatchUpdated", { count: res.changed }), "blue", res.undoBatch);
       setTagModalOpen(false);
       setTagIds([]);
       invalidate();

@@ -32,5 +32,10 @@
     "missing": "{{value}} 行没能放回:",
     "skipped": "{{value}} 处没有改回:"
   },
-  "close": "关闭"
+  "close": "关闭",
+  "toast": {
+    "undo": "撤销",
+    "done": "已撤销 {{value}} 项",
+    "partial": "已撤销 {{value}} 项, 有内容没能改回, 见修改记录"
+  }
 }

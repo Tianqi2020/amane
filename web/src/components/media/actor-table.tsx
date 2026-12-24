@@ -40,7 +40,7 @@ import {
   listActorsQueryKey,
   listFacetsOptions,
 } from "@/client/@tanstack/react-query.gen";
-import { batchActorGender, batchActors, batchSubmitTasks } from "@/client/sdk.gen";
+import { batchActorGender, batchActors, batchActorUserTags, batchSubmitTasks } from "@/client/sdk.gen";
 import type {
   ActorGender,
   ActorResponse,
@@ -60,6 +60,7 @@ import { useFavoritePending } from "@/hooks/use-favorite-pending";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useResizableColumns } from "@/hooks/use-resizable-columns";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { USER_TAG_FACET_LIST } from "@/lib/facets";
@@ -487,14 +488,15 @@ export function ActorTable({
   const rowFavoriteRef = useLatestRef(rowFavorite);
   const { pendingIds: favoritePendingIds, run: runFavorite } = useFavoritePending();
 
+  const showUndo = useUndoToast(); // (fork)
+
   /** 批量按钮: 独立实例, 只让批量按钮进入 loading. */
   const batchFavorite = useMutation({
     ...batchActorsMutation(),
+    mutationFn: (options: Parameters<typeof batchActors>[0]) =>
+      withUndoBatch(batchActors({ ...options, throwOnError: true })),
     onSuccess: (res) => {
-      notifications.show({
-        message: t("favorite.batchUpdated", { count: res.changed }),
-        color: "teal",
-      });
+      showUndo(t("favorite.batchUpdated", { count: res.changed }), "teal", res.undoBatch);
       invalidateActors();
     },
     onError: favoriteFail,
@@ -514,12 +516,15 @@ export function ActorTable({
 
   const batchTags = useMutation({
     ...batchActorUserTagsMutation(),
-    onSuccess: (_res, variables) => {
+    mutationFn: (options: Parameters<typeof batchActorUserTags>[0]) =>
+      withUndoBatch(batchActorUserTags({ ...options, throwOnError: true })),
+    onSuccess: (res, variables) => {
       const attached = variables.body.action === "attach";
-      notifications.show({
-        message: attached ? t("common:toast.userTagAttached") : t("common:toast.userTagDetached"),
-        color: "teal",
-      });
+      showUndo(
+        attached ? t("common:toast.userTagAttached") : t("common:toast.userTagDetached"),
+        "teal",
+        res.undoBatch,
+      );
       setTagModalOpen(false);
       setTagIds([]);
       clear();
@@ -589,18 +594,18 @@ export function ActorTable({
     if (selectedIds.length === 0) return;
     setBatchGendering(true);
     try {
-      const { data } = await batchActorGender({
-        body: { ids: selectedIds, gender },
-        throwOnError: true,
-      });
+      const data = await withUndoBatch(
+        batchActorGender({ body: { ids: selectedIds, gender }, throwOnError: true }),
+      );
       if (data.updated > 0) {
-        notifications.show({
-          message: t("actors.batchGenderDone", {
+        showUndo(
+          t("actors.batchGenderDone", {
             count: data.updated,
             gender: t(GENDER_I18N_KEY[gender]),
           }),
-          color: "teal",
-        });
+          "teal",
+          data.undoBatch,
+        );
         clear();
         void queryClient.invalidateQueries({ queryKey: listActorsQueryKey() });
       }

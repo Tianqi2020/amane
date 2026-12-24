@@ -32,5 +32,10 @@
     "missing": "{{value}} rows could not be restored:",
     "skipped": "{{value}} values were left as they are:"
   },
-  "close": "Close"
+  "close": "Close",
+  "toast": {
+    "undo": "Undo",
+    "done": "Undone: {{value}} items",
+    "partial": "Undone: {{value}} items; some could not be restored, see Change history"
+  }
 }

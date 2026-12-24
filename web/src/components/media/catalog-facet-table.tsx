@@ -21,6 +21,7 @@ import {
   getFacetQueryKey,
   listFacetsQueryKey,
 } from "@/client/@tanstack/react-query.gen";
+import { batchFacets } from "@/client/sdk.gen";
 import type { FacetKind, FacetResponse, FacetSortField, SortOrder } from "@/client/types.gen";
 import { FacetFavoriteStar } from "./facet-favorite-star";
 import { FacetRulesPanel } from "./facet-rules-panel";
@@ -33,6 +34,7 @@ import { FacetRenameOptions } from "@/components/metadata/facet-rename-options";
 import { useFacetIdentityActions } from "@/hooks/use-facet-identity-actions";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useIdSelection } from "@/hooks/use-id-selection";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 import { extractErrorMessage } from "@/lib/api-error";
 import { isOneOf } from "@/lib/exhaustive";
 import { FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
@@ -196,14 +198,15 @@ export function CatalogFacetTable({
   // 收藏只在支持该分类的 kind 上渲染; 窄屏动作列只容得下一个按钮, 收藏改在详情页标题行.
   const isFavoriteKind = isOneOf(FAVORITE_FACET_KINDS, kind);
 
+  const showUndo = useUndoToast(); // (fork)
+
   // 批量收藏是整体赋值: 已处于目标取值的条目不动, 界面因此不做逐项取反.
   const favoriteMutation = useMutation({
     ...batchFacetsMutation(),
+    mutationFn: (options: Parameters<typeof batchFacets>[0]) =>
+      withUndoBatch(batchFacets({ ...options, throwOnError: true })),
     onSuccess: (res, variables) => {
-      notifications.show({
-        message: t("favorite.batchUpdated", { count: res.changed }),
-        color: "teal",
-      });
+      showUndo(t("favorite.batchUpdated", { count: res.changed }), "teal", res.undoBatch);
       // 前缀失效覆盖该 kind 的任意筛选组合; 详情页读单个分类, 只失效列表会让自身不刷新.
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
       for (const facetId of variables.body.facet_ids) {
