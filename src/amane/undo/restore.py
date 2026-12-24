@@ -341,7 +341,17 @@ class _Restorer:
             await self.recorder.capture(table, [current["id"]])
         else:
             self.recorder.add({"t": table, "before": current, "after": None, "root": entry.get("root")})
-        await delete_row(self.session, table, {c: current[c] for c in pk})
+        if table == "metadata":  # 放回之后又绑了文件等: 照删影片的做法解绑, 不撞外键
+            from ..db.models import Metadata
+            from ..db.repos.facet_helpers import cascade_delete_metadata
+            from ..db.repos.metadata import _delete_cascading_children
+
+            if film := await self.session.get(Metadata, current["id"], populate_existing=True):
+                await cascade_delete_metadata(self.session, film)
+                await _delete_cascading_children(self.session, [current["id"]])
+                await self.session.flush()
+        else:
+            await delete_row(self.session, table, {c: current[c] for c in pk})
         self.result.restored += 1
 
 

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlmodel import SQLModel, select
 
-from amane.db.models import Actor, Comment, FacetKind, Metadata, RoutineType, Schedule, Studio
+from amane.db.models import Actor, Comment, FacetKind, MediaFile, Metadata, RoutineType, Schedule, Studio
 from amane.db.repository import Repository
 from amane.db.shielded import ShieldedSession
 from amane.db.undo_models import UndoRecord
@@ -216,3 +216,19 @@ async def test_restored_schedule_does_not_fire_at_once(repo: Repository) -> None
 
     [back] = await _all(repo, Schedule)
     assert back.enabled and back.next_run is None
+
+
+async def test_undoing_a_restore_after_a_new_file_was_bound(repo: Repository) -> None:
+    library = await repo.create_library(name="库", path="/lib")
+    meta = await repo.upsert_metadata("TST-001")
+    await repo.delete_metadata(meta.id or 0)
+    first = await _restore_oldest(repo, "film_delete")
+    async with repo._session() as session:
+        session.add(MediaFile(path="/lib/n.mp4", path_key="/lib/n.mp4", library_id=library.id, metadata_id=meta.id))
+        await session.commit()
+
+    result = await repo.restore_undo(first.record_id or 0)
+
+    assert result is not None
+    assert await _all(repo, Metadata) == []
+    assert [m.metadata_id for m in await _all(repo, MediaFile)] == [None]
