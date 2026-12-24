@@ -229,15 +229,26 @@ async def _tasks(runtime: AppRuntime) -> list[Task]:
 async def _settled(runtime: AppRuntime, timeout: float = 120) -> list[Task]:
     """等登记全部记完、队列里没有任务, 再多等两次分组通知的间隔看有没有又冒出来的."""
     wanted = {c.id for c in RULE_CHANGES}
-    async with asyncio.timeout(timeout):
-        quiet = 0
-        while quiet < 8:
-            await asyncio.sleep(0.5)
-            tasks = await _tasks(runtime)
-            active = any(t.status in (TaskStatus.QUEUED, TaskStatus.RUNNING) for t in tasks)
-            store = lineage_runtime.get_store()
-            assert store is not None
-            quiet = 0 if active or await rerun_rule_ids(store) != wanted else quiet + 1
+    tasks: list[Task] = []
+    done: set[str] = set()
+    try:
+        async with asyncio.timeout(timeout):
+            quiet = 0
+            while quiet < 8:
+                await asyncio.sleep(0.5)
+                tasks = await _tasks(runtime)
+                active = any(t.status in (TaskStatus.QUEUED, TaskStatus.RUNNING) for t in tasks)
+                store = lineage_runtime.get_store()
+                assert store is not None
+                done = await rerun_rule_ids(store)
+                quiet = 0 if active or done != wanted else quiet + 1
+    except TimeoutError as exc:
+        left = [
+            (t.id, t.type.value, t.status.value, t.error, t.payload) for t in tasks if t.status is not TaskStatus.DONE
+        ]
+        raise TimeoutError(
+            f"没记完的登记: {sorted(wanted - done)}; 没做完的任务 (共 {len(tasks)} 个): {left[:8]}"
+        ) from exc
     return tasks
 
 

@@ -527,7 +527,9 @@ async def _cleanup(
         try:
             path = store.full_path(row)
             if store.contains(path) and path.is_file():  # 挪不走的 (不在数据目录里) 照旧删
-                await asyncio.to_thread(fsops.remove, path, missing_ok=True, kind=outputs.OutputKind.OTHER)
+                await asyncio.to_thread(
+                    fsops.remove, path, missing_ok=True, kind=outputs.OutputKind.OTHER, own_new_file=True
+                )
             report.bytes_freed += sizes[url] + await store.invalidate(url)
             report.resources_removed += 1
         except OSError as exc:

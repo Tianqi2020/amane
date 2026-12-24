@@ -80,7 +80,8 @@ class _World:
         _red(base / "poster.jpg")
         _red(base / "fanart.jpg")
         if linked:
-            (base / "MIDV-123.strm").write_text("stale pointer\n", encoding="utf-8")
+            # 认得出是指向本库视频的旧指针 (认不出来源的整理不覆盖).
+            (base / "MIDV-123.strm").write_text(f"{self.root / 'old' / 'MIDV-123.mp4'}\n", encoding="utf-8")
         kwargs: dict[str, Any] = {"video_template": "{studio}/{number}/{number}.{ext}"}
         if linked:
             kwargs["link_template"] = str(self.links / "{studio}" / "{number}" / "{number}.{ext}")

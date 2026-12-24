@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -206,9 +206,11 @@ class Recorder:
         return record
 
     def discard(self) -> None:
-        self.side_path.unlink(missing_ok=True)
+        with suppress(OSError):  # 清理不掉不能盖过原来的错误
+            self.side_path.unlink(missing_ok=True)
         if self.record.file:
-            (self._dir / self.record.file).unlink(missing_ok=True)
+            with suppress(OSError):
+                (self._dir / self.record.file).unlink(missing_ok=True)
             self.record.file = ""
 
 
