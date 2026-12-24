@@ -15,7 +15,7 @@ from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_scrape_result
 from ..aggregate.actor_avatar import bad_avatar, order_avatars  # (fork)
-from ..aggregate.actor_conflict_settle import SETTLED_FIELDS, user_decided  # (fork)
+from ..aggregate.actor_conflict_settle import user_decided  # (fork)
 from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
@@ -833,7 +833,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         stored = _recorded_snapshots(actor.raw)
         records = await self._repo.list_actor_identity_records(payload.actor_id)
         decided = user_decided(
-            {name: getattr(actor, name, None) for name in SETTLED_FIELDS},
+            {name: getattr(actor, name, None) for name in VOTE_FIELDS},
             actor.field_sources or {},
             (await self._repo.restored_actor_values(payload.actor_id)).fields,
         )
@@ -1414,7 +1414,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
                 kept_value=_scalar_of(getattr(actor, vote.field, None)),
-                reason=(
+                reason=vote.settled  # (fork) 用户定过的值遇到新证据: 写明是什么
+                or (
                     "只有一个来源给出新值, 与库内值相差一年以上, 保留库内原值待核对"
                     if vote.single_source
                     else "独立来源各执一词且没有作品佐证, 保留库内原值"
@@ -1445,7 +1446,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 resolution=AUTO_MAJORITY,
             )
             for vote in resolution.votes.values()
-            if vote.settled
+            if vote.settled and not vote.conflict
         )
         drafts.extend(  # 生日只差年份 (月日相同): 已采用 (取档次高的来源), 另一个年份与来源留在这一行
             ActorFieldReviewDraft(
