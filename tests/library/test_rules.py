@@ -229,8 +229,10 @@ def test_companion_subtitle_ignores_directories(tmp_path: Path):
     assert list_companion_subtitles.sync(tmp_path / "video.mp4", [".srt"]) == []
 
 
-def test_companion_subtitle_missing_directory_is_empty(tmp_path: Path):
-    assert list_companion_subtitles.sync(tmp_path / "gone" / "video.mp4", [".srt"]) == []
+def test_companion_subtitle_unreadable_directory_raises(tmp_path: Path):
+    """(fork) 读不到不等于没有字幕."""
+    with pytest.raises(OSError, match="gone"):
+        list_companion_subtitles.sync(tmp_path / "gone" / "video.mp4", [".srt"])
 
 
 SUBTITLE_ASSOCIATION_CASES = [

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures
 from ..build_info import code_version
 from ..db import Library, MediaFileStatus
 from ..db.repos import StageEntry
@@ -138,12 +140,13 @@ async def register_media_file(
     size = scan_hit.size if scan_hit is not None else await media_file_size(path)
     state: ExternalSubtitleState | None = None
     if library is not None:
-        state = await judge_external_subtitle(
-            path,
-            library.subtitle_extensions,
-            previous=None,
-            files=scan_hit.subtitles if scan_hit is not None else None,
-        )
+        with contextlib.suppress(OSError):  # (fork) 读不出: 留空, 下次扫描再判 (原因已记)
+            state = await judge_external_subtitle(
+                path,
+                library.subtitle_extensions,
+                previous=None,
+                files=scan_hit.subtitles if scan_hit is not None else None,
+            )
     video_size = await probe_video_size(path)
     return await repo.create_media_file(
         library_id=library_id,
@@ -268,9 +271,18 @@ async def judge_external_subtitle(
     ``files`` 是库扫描已经建好索引得到的字幕 (``LibraryHit.subtitles``), 缺省时列一次同目录.
     ``previous`` 是库里已有的判定记录: 字幕文件集合 (路径 / size / mtime_ns) 与规则版本都没变就沿用, 不重读.
     重新判定的每份字幕记日志 (编码、各比例、原因); 读不出的记 warning 并带路径与原因, 其余记 info.
+    (fork) 字幕目录读不出抛 ``OSError``: 调用方保留库里原来的结论.
     """
     if files is None:
-        files = await list_companion_subtitles(video_path, subtitle_extensions)
+        try:
+            files = await list_companion_subtitles(video_path, subtitle_extensions)
+        except OSError as exc:
+            logger.warning(
+                "subtitle directory unreadable, keeping stored result", video=str(video_path), error=str(exc)
+            )
+            failures.note("subtitle_dir", "字幕目录读不出, 中字标记保持原样", exc, hint="下次扫描会再读")
+            raise
+        failures.ok("subtitle_dir")
     result = await judge_subtitle_files(
         files, enabled=bool(subtitle_extensions), previous=previous, extensions=subtitle_extensions
     )
@@ -290,9 +302,12 @@ async def refresh_external_subtitle(repo: Repository, media: MediaFile, library:
 
     库 ``subtitle_extensions`` 为空表示关闭发现, 此时记 ``disabled`` 并写入假值, 早先命中的角标随之熄灭.
     """
-    state = await judge_external_subtitle(
-        Path(media.path), library.subtitle_extensions or [], previous=media.subtitle_judgement
-    )
+    try:
+        state = await judge_external_subtitle(
+            Path(media.path), library.subtitle_extensions or [], previous=media.subtitle_judgement
+        )
+    except OSError:  # (fork) 读不出: 库里原来的结论不动
+        return
     if media.id is None:
         return
     changes = state.changes_for(media)

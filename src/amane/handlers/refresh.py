@@ -1,3 +1,4 @@
+import contextlib
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -483,10 +484,13 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
         mark: FileMarksPayload | None = None
         # 字幕随遍历已建好索引 (hit.subtitles); 没有 (None) 时 judge_external_subtitle 自行列同目录.
         # 字幕文件与规则都没变时沿用库里的判定记录, 不重读.
+        state = None
         if library is not None:
-            state = await judge_external_subtitle(
-                hit.path, library.subtitle_extensions, previous=media.subtitle_judgement, files=hit.subtitles
-            )
+            with contextlib.suppress(OSError):  # (fork) 字幕目录读不出: 这次不动中字结论
+                state = await judge_external_subtitle(
+                    hit.path, library.subtitle_extensions, previous=media.subtitle_judgement, files=hit.subtitles
+                )
+        if library is not None and state is not None:
             changes = state.changes_for(media)
             mark, defer = await self._auto_file_marks(media, state, library) if changes else (None, False)
             if defer:
