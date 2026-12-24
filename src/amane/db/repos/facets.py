@@ -1453,12 +1453,23 @@ class FacetsRepoMixin(RepositoryMixinBase):
 
     async def remove_actor_alias(self, actor_id: int, name: str) -> bool:
         """删除单个别名行; 演员不存在 / 行不存在 → False."""
-        async with self._write_session() as session:
+        async with (
+            self._write_session() as session,
+            recording(
+                session,
+                kind="actor_alias_delete",
+                title=f"删除演员别名: {name}",
+                action="delete",
+                entity="actors",
+                entity_id=actor_id,
+            ) as entry,
+        ):
             if await session.get(Actor, actor_id) is None:
                 return False
+            await entry.capture_rows(str(ActorAlias.__tablename__), "actor_id", [actor_id])  # (fork)
             ok = await remove_one_actor_alias(session, actor_id, name)
             if ok:
-                await session.commit()
+                await entry.commit()
             return ok
 
     async def update_actor(

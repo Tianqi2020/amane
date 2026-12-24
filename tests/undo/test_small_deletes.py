@@ -5,7 +5,7 @@ from sqlmodel import SQLModel, select
 
 from amane.api.routes.config import _lost_cookie_sites
 from amane.db.actor_trust_models import ActorTrustedSite
-from amane.db.models import FacetKind, FacetRule, FacetRuleAction
+from amane.db.models import Actor, ActorAlias, FacetKind, FacetRule, FacetRuleAction
 from amane.db.pinned_url_models import PinnedSourceUrl
 from amane.db.repository import Repository
 from amane.undo import RestoreBlocked
@@ -14,6 +14,21 @@ from amane.undo import RestoreBlocked
 async def _all(repo: Repository, model: type[SQLModel]) -> list:
     async with repo._session() as session:
         return list((await session.exec(select(model))).all())
+
+
+async def test_removed_alias_comes_back(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-009", actors=["示例甲"])
+    [actor] = await _all(repo, Actor)
+    async with repo._session() as session:
+        session.add(ActorAlias(actor_id=actor.id, name="示例别名", position=0))
+        await session.commit()
+
+    assert await repo.remove_actor_alias(actor.id or 0, "示例别名")
+    [record], _ = await repo.list_undo_records()
+    result = await repo.restore_undo(record.id or 0)
+
+    assert result is not None and not result.missing
+    assert [a.name for a in await _all(repo, ActorAlias)] == ["示例别名"]
 
 
 async def test_small_deletes_come_back(repo: Repository) -> None:
