@@ -444,12 +444,13 @@
       "recent": "Less than 10 minutes old",
       "failed_check": "Failed the check, never deleted automatically",
       "no_verified": "No backup of this database passed the check",
-      "before_drop": "Around a sudden drop in rows, kept 30 more days",
+      "before_drop": "Last good one before content shrank: pinned",
       "live_dropped": "Rows suddenly dropped in the database in use, not deleting for now",
       "live_unreadable": "Database in use cannot be read, not deleting for now",
       "uncheckable": "Could not be checked, kept for now",
       "future": "Dated in the future: kept, not counted",
-      "time_unknown": "Time unknown: kept, not counted"
+      "time_unknown": "Time unknown: kept, not counted",
+      "too_few_good": "Fewer than 3 complete backups of this database, nothing deleted"
     },
     "drop": {
       "expired": "Expired, deleted at next cleanup",
@@ -478,12 +479,15 @@
       "over_limit": "Still over the size cap {{target}} with only the latest backups left",
       "delete_failed": "{{target}}: could not be deleted. Close whatever holds it and clear again",
       "live_unreadable": "{{target}}: the database in use cannot be read, so nothing is deleted for it this time",
-      "dropped": "Rows suddenly dropped: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows; {{target}} and the smaller one are both kept 30 more days",
+      "dropped": "Content shrank: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows. {{target}} is pinned; if this was a normal cleanup, choose \"Confirm as normal\" in the backup list",
       "live_dropped": "Rows suddenly dropped: table {{table}} of {{target}} in use now has {{after}} rows, the backup of {{day}} had {{before}}; nothing is deleted for this database this time",
       "uncheckable": "{{target}}: could not be opened or read this time, kept and checked again later. If it persists, look for a program holding it or a disk problem",
       "future_time": "{{target}}: dated in the future, kept and not counted. Check the computer clock; if it is right, move the file away if you do not need it",
       "time_unknown": "{{target}}: file time unreadable, kept and not counted. Move it away if you do not need it",
-      "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder"
+      "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder",
+      "reduced": "Content shrank: table {{table}} of {{target}} has {{after}} rows against {{before}}, and there is no earlier good backup to pin",
+      "missing_tables": "{{target}}: table {{table}} is missing; treated as damaged, never a reference, never deleted automatically",
+      "too_few_good": "{{target}}: fewer than 3 complete backups, nothing is deleted for this database this time"
     },
     "disabled": "Automatic cleanup is off.",
     "empty": "No database backups yet",
@@ -516,6 +520,13 @@
       "stopped": "Interrupted by shutdown"
     },
     "clearPlan": "Backups to delete: {{value}} ({{size}}); kept: {{keep}}.",
-    "clearUnchecked": "Unverified backups are checked first, so the actual result may differ."
+    "clearUnchecked": "Unverified backups are checked first, so the actual result may differ.",
+    "confirm": "Confirm as normal",
+    "confirmFailed": "Could not confirm",
+    "verdict": {
+      "reduced": "Content shrank",
+      "bad": "Missing tables",
+      "good": "Complete"
+    }
   }
 }

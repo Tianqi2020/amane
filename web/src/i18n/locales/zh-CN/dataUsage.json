@@ -444,12 +444,13 @@
       "recent": "刚做不到 10 分钟",
       "failed_check": "没通过检查, 不自动删",
       "no_verified": "这个库没有检查通过的备份",
-      "before_drop": "行数突然变少前后的两份, 多留 30 天",
+      "before_drop": "内容变少之前的最后一份好备份, 钉住不清",
       "live_dropped": "在用的库行数突然变少, 暂不删",
       "live_unreadable": "在用的库读不到, 暂不删",
       "uncheckable": "这次检查不了, 先留着",
       "future": "时间在未来, 先留着, 没算进保留数",
-      "time_unknown": "时间看不出来, 先留着, 没算进保留数"
+      "time_unknown": "时间看不出来, 先留着, 没算进保留数",
+      "too_few_good": "这个库完整的备份不足 3 份, 这次不清"
     },
     "drop": {
       "expired": "已过期, 下次清理时删",
@@ -478,12 +479,15 @@
       "over_limit": "只剩各库最近几份仍超过总量上限 {{target}}",
       "delete_failed": "{{target}}: 删除失败. 关掉占用它的程序后点清理重试",
       "live_unreadable": "{{target}}: 在用的库读不到, 没法比, 这个库这次一份都不删",
-      "dropped": "行数突然变少: {{day}} 的备份里 {{table}} 表从 {{before}} 行变成 {{after}} 行, {{target}} 和变少的那份都多留 30 天",
+      "dropped": "内容变少: {{day}} 的备份里 {{table}} 表从 {{before}} 行变成 {{after}} 行. {{target}} 已钉住不清; 如果是正常清理, 在备份明细里点「确认是正常变化」",
       "live_dropped": "行数突然变少: 在用的 {{target}} 里 {{table}} 表现在 {{after}} 行, {{day}} 的备份有 {{before}} 行; 这个库这次一份都不删",
       "uncheckable": "{{target}}: 这次打不开或读不了, 先留着, 下次清理再查. 一直这样就看看是不是被别的程序占着, 或硬盘有问题",
       "future_time": "{{target}}: 时间在未来, 先留着, 没算进保留数. 请核对电脑时间; 时间没错就按需移走这个文件",
       "time_unknown": "{{target}}: 文件时间看不出来, 先留着, 没算进保留数. 不需要的话手动移走",
-      "backups_is_link": "backups 文件夹是一个指向别处的链接 (目录联接), 清理整个停下. 把它换成普通文件夹后才会继续"
+      "backups_is_link": "backups 文件夹是一个指向别处的链接 (目录联接), 清理整个停下. 把它换成普通文件夹后才会继续",
+      "reduced": "内容变少: {{target}} 里 {{table}} 表是 {{after}} 行, 参照是 {{before}} 行, 没有更早的好备份可钉",
+      "missing_tables": "{{target}}: 缺了 {{table}} 表, 算损坏, 不当参照, 也不自动删",
+      "too_few_good": "{{target}}: 完整的备份不足 3 份, 这个库这次一份都不清"
     },
     "disabled": "自动清理已关闭.",
     "empty": "还没有数据库备份",
@@ -516,6 +520,13 @@
       "stopped": "程序关闭时中断了"
     },
     "clearPlan": "将清除 {{value}} 份、共 {{size}}; 留下 {{keep}} 份.",
-    "clearUnchecked": "还没核对过的备份会先核对, 实际结果以清理后为准."
+    "clearUnchecked": "还没核对过的备份会先核对, 实际结果以清理后为准.",
+    "confirm": "确认是正常变化",
+    "confirmFailed": "确认失败",
+    "verdict": {
+      "reduced": "内容变少",
+      "bad": "缺表",
+      "good": "完整"
+    }
   }
 }

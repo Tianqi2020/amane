@@ -1,11 +1,13 @@
 // (fork) 数据库备份明细: 每份备份的去留与检查结果, 以及最近的清理记录.
 
-import { Alert, Loader, Stack, Table, Text } from "@mantine/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, Loader, Stack, Table, Text } from "@mantine/core";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  confirmDatabaseBackupChangeMutation,
   databaseBackupCleanupStatusOptions,
+  databaseBackupCleanupStatusQueryKey,
   getDataUsageQueryKey,
   listDatabaseBackupsOptions,
   listDatabaseBackupsQueryKey,
@@ -118,6 +120,36 @@ export function BackupClearNote() {
   );
 }
 
+/** 钉住的那份上的「确认是正常变化」. */
+function ConfirmButton({ name }: { name: string }) {
+  const { t } = useTranslation("dataUsage");
+  const queryClient = useQueryClient();
+  const confirm = useMutation({
+    ...confirmDatabaseBackupChangeMutation(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: databaseBackupCleanupStatusQueryKey() });
+    },
+  });
+  return (
+    <>
+      <Button
+        size="compact-xs"
+        variant="light"
+        loading={confirm.isPending}
+        onClick={() => confirm.mutate({ body: { name } })}
+      >
+        {t("backups.confirm")}
+      </Button>
+      {confirm.error ? (
+        <Text size="xs" c={toneColor("danger")}>
+          {extractErrorMessage(confirm.error, t("backups.confirmFailed"))}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
 export function BackupDetails() {
   const { t } = useTranslation("dataUsage");
   const { data, error } = useQuery(listDatabaseBackupsOptions());
@@ -179,6 +211,12 @@ export function BackupDetails() {
                   </Table.Td>
                   <Table.Td style={NOWRAP}>
                     <Text size="xs">{t(`backups.checked.${entry.checked ?? "none"}`)}</Text>
+                    {entry.verdict && entry.verdict !== "good" ? (
+                      <Text size="xs" c={toneColor("warning")}>
+                        {t(`backups.verdict.${entry.verdict}`)}
+                      </Text>
+                    ) : null}
+                    {entry.pinned ? <ConfirmButton name={entry.name} /> : null}
                   </Table.Td>
                 </Table.Tr>
               ))}
