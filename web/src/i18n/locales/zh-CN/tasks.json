@@ -1191,6 +1191,10 @@
         "label": "清单",
         "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
       },
+      "catalog_ids": {
+        "label": "清单 (几个)",
+        "description": "只刷新这几个清单, 用于重做没刷新成的"
+      },
       "subscribed_only": {
         "label": "只刷新订阅的系列",
         "description": "只刷新已订阅的系列清单, 不查找未解析的系列; 不能与系列 / 清单同用"

@@ -1270,6 +1270,10 @@
         "label": "Catalog",
         "description": "Series catalog ID; use either this or the series ID, leave both empty for all series"
       },
+      "catalog_ids": {
+        "label": "Catalogs",
+        "description": "Refresh only these catalogs; used to redo the ones that failed"
+      },
       "subscribed_only": {
         "label": "Subscribed series only",
         "description": "Refresh only subscribed series catalogs and skip resolving new series; cannot be combined with series / catalog"
