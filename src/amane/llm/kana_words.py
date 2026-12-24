@@ -100,6 +100,6 @@ _WORDS: dict[str, tuple[tuple[str, str], ...]] = {
 @lru_cache(maxsize=4096)
 def ordinary_word_guard(name: str) -> str:
     """接在 ``name`` 的匹配前面的正则: 这一处落在普通词里就不匹配. 以「な」结尾的名后面是「がら」时是「〜ながら」."""
-    escaped = re.escape(name)
+    body = "[ 　]?".join(map(re.escape, name))  # 与 ``term_pattern`` 相同: 字间允许一个空格
     words = [*_WORDS.get(name, ()), *([("", "がら")] if name.endswith("な") else [])]
-    return "".join(f"(?!{f'(?<={before})' if before else ''}{escaped}{after})" for before, after in words)
+    return "".join(f"(?!{f'(?<={before})' if before else ''}{body}{after})" for before, after in words)

@@ -182,7 +182,7 @@ def test_short_hiragana_name_after_particle_still_a_name() -> None:
     ],
 )
 def test_three_letter_hiragana_name_is_found_after_any_letter(text: str, name: str, found: bool) -> None:
-    assert (protect(text, [name]).terms == (name,)) is found
+    assert protect(text, [name]).terms == ((name,) if found else ())
 
 
 def test_known_names_in_prefilter_matches_regex_and_is_fast() -> None:
