@@ -73,9 +73,10 @@ def _query(
     actors: list[FilmActor] | None = None,
     publisher: str | None = None,
     studio: str | None = None,
+    series: str | None = None,
     content_type: ContentType | None = ContentType.CENSORED,
 ) -> SearchQuery:
-    partial = AggregatedMetadata(number=number, actors=actors or [], publisher=publisher, studio=studio)
+    partial = AggregatedMetadata(number=number, actors=actors or [], publisher=publisher, studio=studio, series=series)
     return SearchQuery(number, content_type=content_type, partial_result=partial)
 
 
@@ -471,6 +472,44 @@ class TestSougouWikiFilmByActor:
         assert [a.name for a in meta.actors] == ["試験花子", "試験二郎子"]
         assert meta.source_url == url
         assert len(requested) == 1
+
+    @pytest.mark.asyncio
+    async def test_entry_without_a_cast_line_is_not_a_cast_list(self) -> None:
+        """条目没写「出演者」: 只说明她的页面列了这部片, 页面主人不能当整份名单."""
+        url = _label_url("試験花子")
+        crawler, _ = _sougou({url: _actor_page(entries="2021/02/19 TSTA-123<br />テスト作品の標題<br />")})
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert meta is not None and meta.title == "テスト作品の標題"
+        assert meta.actors == []
+
+    @pytest.mark.asyncio
+    async def test_actor_page_without_a_cast_line_goes_on_to_the_label_page(self) -> None:
+        url = _label_url("試験花子")
+        page = _actor_page(entries="2021/02/19 TSTA-123<br />テスト作品の標題<br />")
+        crawler, requested = _sougou({url: page, _label_url(): _label_page(), SUB_URL: _sub_page()})
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")], publisher=LABEL))
+        assert meta is not None and meta.source_url == SUB_URL
+        assert [a.name for a in meta.actors] == ["試験花子", "試験二郎子"]
+        assert [u for u, _ in requested] == [url, _label_url(), SUB_URL]
+
+    @pytest.mark.asyncio
+    async def test_series_page_is_tried_after_the_label_pages(self) -> None:
+        url, series = _label_url("試験花子"), "テストシリーズ"
+        page = _actor_page(entries="2019/05/05 TSTA-050<br />別<br />")
+        pages = {url: page, _label_url(): _not_found(_label_url()), _label_url(series): _sub_page()}
+        crawler, requested = _sougou(pages)
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")], publisher=LABEL, series=series))
+        assert meta is not None and meta.source_url == _label_url(series)
+        assert [a.name for a in meta.actors] == ["試験花子", "試験二郎子"]
+        assert [u for u, _ in requested] == [url, _label_url(), _label_url(series)]
+
+    @pytest.mark.asyncio
+    async def test_actor_page_hit_is_kept_when_no_table_lists_the_film(self) -> None:
+        url = _label_url("試験花子")
+        page = _actor_page(entries="2021/02/19 TSTA-123<br />テスト作品の標題<br />")
+        crawler, _ = _sougou({url: page, _label_url(): _not_found(_label_url())})
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")], publisher=LABEL))
+        assert meta is not None and meta.source_url == url and meta.actors == []
 
     @pytest.mark.asyncio
     async def test_redirect_page_is_followed_once(self) -> None:

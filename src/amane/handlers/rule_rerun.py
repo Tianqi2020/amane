@@ -60,6 +60,20 @@ FILM_FIELDS = frozenset({"title", "studio", "release", "runtime"})
 """(fork) 认「是哪一部片」的字段: 它们会改时, 别的字段变空可能是换成了另一部片的后果, 不能只凭闸门的理由放行."""
 
 
+def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mapping[str, Any]) -> list[str]:
+    """(fork) 链接 / 站内编号少了键、而那个站没有被身份排除或降级的字段: 同样不自动采用."""
+    gone = {key.split(":", 1)[0] for key, info in sites.items() if info.get("identity") or info.get("demoted")}
+    out = []
+    for name in ("external_ids", "source_urls"):
+        diff = detail.get(name)
+        if name not in changed or not isinstance(diff, Mapping):
+            continue
+        missing = set(diff.get("stored") or {}) - set(diff.get("candidate") or {})
+        if any(key.split(":", 1)[0] not in gone for key in missing):
+            out.append(name)
+    return out
+
+
 def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str]:
     """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算.
 
@@ -155,9 +169,14 @@ async def adopt_followups(
         metadata_id = int(row["metadata_id"])
         if metadata_id in on_hold:
             continue
-        detail = store_api.unpack_detail(row.get("detail")).get("fields", {})
+        unpacked = store_api.unpack_detail(row.get("detail"))
+        detail = unpacked.get("fields", {})
         changed = json.loads(row.get("changed_fields") or "[]")
-        if lost_fields(detail, changed) or (hold_fewer_actors and fewer_actors(detail, changed)):
+        if (
+            lost_refs(detail, changed, unpacked.get("sites") or {})
+            or lost_fields(detail, changed)
+            or (hold_fewer_actors and fewer_actors(detail, changed))
+        ):
             held.append(metadata_id)
             continue
         meta = await repo.get_metadata(metadata_id)

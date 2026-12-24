@@ -1441,6 +1441,7 @@ def build_handlers(
         cli_concurrency=lambda: (
             (hot_source.hot() if hot_source is not None else hot).nfo_import.cli_max_concurrency
         ),  # (fork)
+        r18_db=factory.r18_db,  # (fork)
     )
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
         config=hot.r18,

@@ -34,6 +34,7 @@ from ..observability.recorder import get_task_id, suppress_recorder
 from ..sources import runtime as sources_runtime
 from ..sources.reparse import reparse_movies  # (fork)
 from ..sources.reparse_sync import sync_reparsed  # (fork)
+from .mirror_fill import fill_from_mirror  # (fork)
 from .models import RecomputePayload, RecomputeResult, ScrapePayload
 from .protocol import FollowupTask, RetryPlan, TaskHandler, TaskResult
 from .recompute_pool import PoolUnavailable, RecomputePool, WorkerEntry, WorkerJob, auto_processes
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ..config import RatingConfig
+    from ..crawlers.r18dev import R18Database
     from ..db.facet_rules import RulesByKind
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
@@ -71,6 +73,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         *,
         worker: tuple[WorkerEntry, Path] | None = None,
         cli_concurrency: Callable[[], int] = lambda: 5,
+        r18_db: R18Database | None = None,
     ) -> None:
         super().__init__(payload_t=RecomputePayload, result_t=RecomputeResult)
         self._repo = repo
@@ -80,6 +83,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             llm_concurrency  # (fork) 调模型时同时重算几部的上限: 跟翻译器的并发名额 (llm.max_concurrency)
         )
         self._worker = worker  # (fork) 子进程入口与数据目录; 不给 (精简构造、测试) 时只在本进程计算
+        self._r18_db = r18_db  # (fork) 本机 r18 镜像, 存量补项用 (``mirror_fill``)
         self._cli_concurrency = cli_concurrency  # (fork) 子进程共用的 CLI 并发名额 (``nfo_import.cli_max_concurrency``)
 
     async def _select(self, payload: RecomputePayload, lineage: LineageStore) -> list[int]:
@@ -136,6 +140,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             progress=progress,
         )
         await sync_reparsed(self._repo, sources, lineage, ids)
+        if "r18dev_mirror" in sites and self._r18_db is not None:  # (fork) 查询规则改了: 重新解析补不出, 重查本机镜像
+            await fill_from_mirror(self._repo, sources, self._r18_db, ids, task_id=get_task_id(), progress=progress)
 
     async def handle(self, payload: RecomputePayload) -> TaskResult[RecomputeResult]:
         lineage = lineage_runtime.get_store()
