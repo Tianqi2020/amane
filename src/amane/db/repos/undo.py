@@ -12,6 +12,7 @@ from sqlmodel import col, select
 
 from ... import failures
 from ...undo import RestoreBlocked, RestoreResult, read_archive, recording, restore, undo_dir
+from ...undo.legacy import import_orphan_archives
 from ...undo.translations import KIND, backup_translations
 from ..undo_models import UndoRecord
 from .base import RepositoryMixinBase, acquire_write_lock
@@ -150,6 +151,11 @@ class UndoRepoMixin(RepositoryMixinBase):
             directory = undo_dir(session)
             rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
             await rec.commit()
+
+    async def import_legacy_orphan_archives(self) -> int:
+        """启动时把上一版空条目清理的 jsonl 留档转成撤销记录 (见 ``undo.legacy``)."""
+        async with self._write_session() as session:
+            return await import_orphan_archives(session, undo_dir(session).parent)
 
     async def check_undo_records(self, limit: int = 200) -> int:
         """启动时核最近的记录: 留档不在或解不开的标上原因. 返回标了几条."""
