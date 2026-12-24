@@ -9,8 +9,8 @@ import structlog
 
 from ..library import fsops
 from ..utils.threads import in_thread
+from ..write_errors import disk_reason
 from .nfo_backup import NfoBackup
-from .write_errors import disk_reason
 
 logger = structlog.get_logger()
 

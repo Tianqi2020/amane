@@ -880,6 +880,8 @@ class SourcesBackfillResult(BaseModel):
     archive_files: int = 0
     archive_rows: int = 0
     """读到的归档行数."""
+    failed_writes: int = 0
+    """(fork) 没写进来源库的观测次数; 大于 0 时任务记失败, 重跑即可补."""
     archive_skipped: int = 0
     """缺对象 / 站键 / 载荷 / 归档时间而跳过的归档行数."""
     scrape_tasks: int = 0

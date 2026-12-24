@@ -43,7 +43,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from compression import zstd
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any
 import aiosqlite
 import structlog
 
+from .. import failures
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.errors import FailureReason
@@ -880,6 +881,7 @@ class SourcesStore:
             except DatabaseUnavailable as exc:
                 # 原文库打不开 (坏库 / 冷却中): 降级. 页面只记元信息, 正文哈希记空 (库里没有这份正文), 快照照写, 并记一条 error
                 logger.error("raw pages store unavailable: snapshots written without page bodies", error=str(exc))
+                failures.lost("raw_pages", "原文库打不开, 页面正文没存", exc, count=len(usable))  # (fork)
                 return [None] * len(pages), [None] * len(pages)
             shas = [next(stored) if (not p.truncated and p.body) else None for p in pages]
             return shas, list(shas)
@@ -901,13 +903,14 @@ class SourcesStore:
         source: str = "scrape",
         decided_by: str = "system",
         note: str | None = None,
+        on_error: Callable[[Exception], None] | None = None,  # (fork) 写失败时告诉调用方 (回填按失败计)
     ) -> dict[str, str]:
         """一个对象 (一部片 / 一位演员) 的全部观测, 一个事务写完. 返回 ``{site_key: payload_sha256}`` (只含有快照的站).
 
         - 同键且哈希与当前行相同: 只写 ``snapshot_seen``; 内容不同: 追加新快照并取代旧行.
         - 空结果 (除番号外没有任何字段) 与 ``attempts`` (没找到 / 对不上 / 出错): 只写 ``fetch_attempts``, 不顶替.
         - 原文先放进原文库, 再写 ``page_fetches``.
-        写失败只记 error, 返回空字典, 不抛 (第一层是旁路, 不挡刮削).
+        写失败记 error、计入告警并调 ``on_error``, 返回空字典, 不抛 (第一层是旁路, 不挡刮削).
         """
         if not observations and not attempts:
             return {}
@@ -924,16 +927,18 @@ class SourcesStore:
                 decided_by=decided_by,
                 note=note,
             )
-        except DatabaseUnavailable:
-            return {}
-        except Exception:
-            logger.error(
-                "sources record failed",
-                subject_kind=subject_kind,
-                subject_key=subject_key,
-                sites=[o.key for o in observations],
-                exc_info=True,
-            )
+        except Exception as exc:
+            if not isinstance(exc, DatabaseUnavailable):  # 打不开的库另有日志
+                logger.error(
+                    "sources record failed",
+                    subject_kind=subject_kind,
+                    subject_key=subject_key,
+                    sites=[o.key for o in observations],
+                    exc_info=True,
+                )
+            failures.lost("sources_record", "来源库写不进, 站点快照没存下", exc)  # (fork)
+            if on_error is not None:
+                on_error(exc)
             return {}
 
     async def _record(

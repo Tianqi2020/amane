@@ -107,6 +107,11 @@ def _same_edition(stored: object, observed: object, *, variant: str = "") -> boo
     return before == now
 
 
+def _count_failed(result: SourcesBackfillResult) -> None:
+    """(fork) 有一部片的观测没写进来源库."""
+    result.failed_writes += 1
+
+
 class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfillResult]):
     def __init__(
         self,
@@ -165,6 +170,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         # Amane 自己写的 NFO 不是外部来源: 不记旧 NFO 快照, 只留一条尝试
                         result.nfo_own_output += 1
                         await store.record_observations(
+                            on_error=lambda _exc: _count_failed(result),
                             subject_kind="movie",
                             subject_key=row.number,
                             observations=[],
@@ -181,6 +187,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     else:
                         result.nfo_changed += 1
                     await store.record_observations(
+                        on_error=lambda _exc: _count_failed(result),
                         subject_kind="movie",
                         subject_key=row.number,
                         observations=[
@@ -317,6 +324,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                 if not observations and ambiguous:
                     result.r18dev_hint_ambiguous += 1
                     await store.record_observations(
+                        on_error=lambda _exc: _count_failed(result),
                         subject_kind="movie",
                         subject_key=row.number,
                         observations=[],
@@ -349,6 +357,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         reason="hint_conflict" if dropped else "r18dev_not_in_mirror",
                     )
                     await store.record_observations(
+                        on_error=lambda _exc: _count_failed(result),
                         subject_kind="movie",
                         subject_key=row.number,
                         observations=[],
@@ -366,6 +375,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     # 库里快照有版本信息、这次的新观测没有 (拿不到片长就重选不到特典 / 分割版, 落回同一个 cid 的普通写法): 写进去会替换掉带版本信息的旧行
                     result.r18dev_edition_info_lost += 1
                     await store.record_observations(
+                        on_error=lambda _exc: _count_failed(result),
                         subject_kind="movie",
                         subject_key=row.number,
                         observations=[],
@@ -385,6 +395,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     # 查到的是同号的另一版 (特典 / 重发 / 另一个条目): 不能当成这部片的当前快照写进去
                     result.r18dev_edition_mismatch += 1
                     await store.record_observations(
+                        on_error=lambda _exc: _count_failed(result),
                         subject_kind="movie",
                         subject_key=row.number,
                         observations=[],
@@ -402,6 +413,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                 if not matching:
                     continue
                 await store.record_observations(
+                    on_error=lambda _exc: _count_failed(result),
                     subject_kind="movie",
                     subject_key=row.number,
                     observations=matching,
@@ -621,5 +633,10 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             written=result.written,
             duplicates=result.duplicates,
             archive_rows=result.archive_rows,
+            failed_writes=result.failed_writes,
         )
+        if result.failed_writes:  # (fork) 没写进去的不算补上
+            return TaskResult(
+                False, result=result, error=f"有 {result.failed_writes} 次没写进来源库, 处理好磁盘后重跑即可补上"
+            )
         return TaskResult(True, result=result)

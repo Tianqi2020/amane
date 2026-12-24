@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .media.write_errors import disk_reason
 from .secret_scrub import redact_text, scrub_text
+from .write_errors import disk_reason
 
 if TYPE_CHECKING:
     from .app.alerts import AlertBoard
