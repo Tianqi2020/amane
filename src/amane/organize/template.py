@@ -367,6 +367,11 @@ def _metadata_values(
     }
 
 
+def metadata_missing(metadata: Metadata, actor_genders: Mapping[str, ActorGender] | None = None) -> frozenset[str]:
+    """(fork) 会写成 Unknown 的元数据占位符名."""
+    return frozenset(k for k, v in _metadata_values(metadata, actor_genders).items() if not v)
+
+
 def _build_variables(
     metadata: Metadata,
     ext: str = "",
@@ -451,7 +456,7 @@ class TemplateContext:
         variables = cast(dict[str, str], {**built})
         # {dir} 是 {raw_dir} 的别名, 不下发 schema.
         variables["dir"] = built["raw_dir"]
-        missing = frozenset(k for k, v in _metadata_values(metadata, actor_genders).items() if not v)
+        missing = metadata_missing(metadata, actor_genders)
         return cls(variables=variables, library_root=library_root, missing=missing)
 
     def apply_video(self, dest: Path, library_root: Path) -> None:

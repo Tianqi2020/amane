@@ -361,6 +361,10 @@
     "transferStopped": {
       "title": "115 transfers stopped",
       "body": "{{detail}}"
+    },
+    "manualOpsRecovered": {
+      "title": "Interrupted file operations were handled",
+      "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}}"
     }
   },
   "dictField": {

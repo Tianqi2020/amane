@@ -37,6 +37,9 @@ from ..models import (
     FacetDedupSource,
     FacetDedupStatus,
     FacetKind,
+    IdentityReview,
+    IdentityReviewKind,
+    IdentityReviewStatus,
     ImageReview,
     ImageReviewStatus,
     MediaFile,
@@ -48,6 +51,7 @@ from ..models import (
     NfoReviewStatus,
     OrganizeGateOverride,
     OrganizeHistory,
+    SeriesFolderReview,
     Tag,
     TaskStatus,
     TaskType,
@@ -55,6 +59,7 @@ from ..models import (
     UnresolvedKind,
 )
 from ..repo_types import _utcnow
+from ..series_state import active_names
 from .actor_field_reviews import ActorFieldReviewDraft, draft_fingerprint
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
@@ -189,7 +194,11 @@ class UnresolvedSummary:
     released_films: int = 0
     """有未决项、但已人工放行的影片数 (有媒体文件的)."""
     ready_films: int = 0
-    """有还没整理过的媒体文件、整理时不会被搁置 (没有未决项或已放行) 的影片数."""
+    """有还没整理过的媒体文件、整理时哪一道门都不会拦的影片数."""
+    pending_films: int = 0
+    """有还没整理过的媒体文件的影片数; 等于 ``ready_films + held_back_films``."""
+    held_back_films: int = 0
+    """其中整理时会被拦的 (未决项, 或别的门: ``handlers/organize_preflight.py``)."""
     by_kind: dict[UnresolvedKind, int] = field(default_factory=dict)
     """各类影响的 (有媒体文件的) 影片数."""
 
@@ -222,6 +231,25 @@ def _unmask_pending():
 
 def _is_site_id(review: FacetDedupReview) -> bool:
     return review.source in (FacetDedupSource.SITE_ID, FacetDedupSource.CAST_NAME)
+
+
+@dataclass(frozen=True)
+class NonBlockingFacets:
+    reviews: int
+    by_kind: dict[FacetKind, int]
+    film_numbers: list[str]
+
+
+@dataclass(frozen=True)
+class PreflightInputs:
+    pending: list[MediaFile]
+    """挂着影片、还没整理过的文件, 按 id 升序 (整理的处理顺序)."""
+    films: dict[int, Metadata]
+    multi_file_films: frozenset[int]
+    identity_files: frozenset[int]
+    duration_films: frozenset[int]
+    series_reviews: dict[int, SeriesFolderReview]
+    active_series: frozenset[str]
 
 
 class UnresolvedRepoMixin(RepositoryMixinBase):
@@ -460,11 +488,13 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
         offset: int,
         limit: int,
         release: ReleaseFilter | None = None,
+        also_held: Collection[int] = frozenset(),
     ) -> tuple[UnresolvedSummary, list[tuple[int, str, str | None]], int]:
         """汇总与分页的影片 (id、番号、标题; 按番号排序) 一次算出, 未决项只查一遍.
 
         只算有媒体文件的影片: ``blocked_films`` 是其中有未决项且没被人工放行的, ``released_films`` 是已放行的,
-        ``ready_films`` 是还有没整理过的文件且整理不会被搁置的. ``release`` 只留被挡 / 已放行的行."""
+        ``ready_films`` 是还有没整理过的文件且整理不会被搁置的. ``release`` 只留被挡 / 已放行的行.
+        ``also_held`` 是被待审项以外的整理门槛拦下的影片 (人工放行管不到它们)."""
         blocked = await self.blocked_metadata_by_kind(kinds)
         async with self._session() as session:
             with_files = set(
@@ -499,7 +529,9 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
         summary = UnresolvedSummary(
             blocked_films=len(all_blocked),
             released_films=len(released),
-            ready_films=len(pending_files - all_blocked),
+            ready_films=len(pending_files - all_blocked - set(also_held)),
+            pending_films=len(pending_files),
+            held_back_films=len(pending_files & (all_blocked | set(also_held))),
             by_kind={kind: len(ids) for kind, ids in by_kind.items()},
         )
         shown = {None: with_items, ReleaseFilter.BLOCKED: all_blocked, ReleaseFilter.RELEASED: released}[release]
@@ -512,6 +544,72 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 rows.extend((i, n, t) for i, n, t in (await session.exec(stmt)).all() if i is not None)
         rows.sort(key=lambda r: (r[1].lower(), r[0]))
         return summary, rows[offset : offset + limit], len(rows)
+
+    async def nonblocking_facet_reviews(self, kinds: Collection[UnresolvedKind] | None) -> NonBlockingFacets:
+        """待审的写法 / 同一人里现在不挡整理的: 条数, 以及合并后会改到名字 (NFO 随之过期要重写) 的影片."""
+        wanted = ALL_KINDS if kinds is None else frozenset(kinds)
+        async with self._session() as session:
+            blocking = {r.id for r in await self._pending_facet_reviews(session, wanted)}
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+                col(FacetDedupReview.kind).in_(_BLOCKING_FACETS),
+            )
+            rows = [r for r in (await session.exec(stmt)).all() if len(r.names) >= 2 and r.id not in blocking]
+            renamed: dict[FacetKind, set[str]] = defaultdict(set)
+            for review in rows:
+                keep = review.suggested_canonical if review.suggested_canonical in review.names else None
+                renamed[review.kind].update(n for n in review.names if n != keep)
+            films: set[int] = set()
+            for facet, names in renamed.items():
+                for ids in (await self._facet_entity_films(session, facet, names, None)).values():
+                    films |= ids
+            with_files = set((await session.exec(select(col(MediaFile.metadata_id)).distinct())).all())
+            films &= with_files
+            numbers: list[str] = []
+            for part in chunks(sorted(films)):
+                numbers.extend(
+                    (await session.exec(select(col(Metadata.number)).where(col(Metadata.id).in_(part)))).all()
+                )
+        by_kind: dict[FacetKind, int] = defaultdict(int)
+        for review in rows:
+            by_kind[review.kind] += 1
+        return NonBlockingFacets(len(rows), dict(by_kind), sorted(numbers))
+
+    async def preflight_inputs(self) -> PreflightInputs:
+        """整库推演整理门槛要用的行, 一次读出."""
+        async with self._session() as session:
+            files = list(
+                (
+                    await session.exec(
+                        select(MediaFile).where(col(MediaFile.metadata_id).is_not(None)).order_by(col(MediaFile.id))
+                    )
+                ).all()
+            )
+            organized = set((await session.exec(select(col(OrganizeHistory.media_file_id)))).all())
+            pending = [f for f in files if f.id not in organized]
+            films: dict[int, Metadata] = {}
+            for part in chunks(sorted({f.metadata_id for f in pending if f.metadata_id is not None})):
+                stmt = select(Metadata).where(col(Metadata.id).in_(part))
+                films.update({m.id: m for m in (await session.exec(stmt)).all() if m.id is not None})
+            identity = select(IdentityReview.media_file_id, IdentityReview.metadata_id, IdentityReview.kind).where(
+                col(IdentityReview.status) == IdentityReviewStatus.PENDING
+            )
+            reviews = (await session.exec(identity)).all()
+            series_reviews = {r.media_file_id: r for r in (await session.exec(select(SeriesFolderReview))).all()}
+            active = await active_names(session)
+        counts: dict[int, int] = defaultdict(int)
+        for f in files:
+            if f.metadata_id is not None:
+                counts[f.metadata_id] += 1
+        return PreflightInputs(
+            pending=pending,
+            films=films,
+            multi_file_films=frozenset(m for m, n in counts.items() if n > 1),
+            identity_files=frozenset(f for f, _, kind in reviews if kind is IdentityReviewKind.NFO),
+            duration_films=frozenset(m for _, m, kind in reviews if kind is IdentityReviewKind.DURATION),
+            series_reviews=series_reviews,
+            active_series=active,
+        )
 
     async def _overridden_ids(self, metadata_ids: Collection[int]) -> set[int]:
         found: set[int] = set()

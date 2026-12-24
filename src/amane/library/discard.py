@@ -332,11 +332,12 @@ def precheck_sources(
 # ---- 暂存与删除原文件 (经 fsops, 测试模式下可撤回)
 
 
-def stage_name(path: Path) -> Path:
-    return path.with_name(f"{path.name}{STAGE_MARK}{uuid.uuid4().hex[:8]}")
+def stage_name(path: Path, token: str | None = None) -> Path:
+    """``token`` 给定时暂存名可由意图记录推出 (fork)."""
+    return path.with_name(f"{path.name}{STAGE_MARK}{token or uuid.uuid4().hex[:8]}")
 
 
-def stage_sources(plans: Sequence[PackPlan]) -> list[tuple[Path, Path]]:
+def stage_sources(plans: Sequence[PackPlan], token: str | None = None) -> list[tuple[Path, Path]]:
     """把全部源文件在原目录里改成暂存名; 返回 (原路径, 暂存路径). 任何一个失败则全部放回并抛 ``DiscardError``.
 
     改名要求文件没被别的程序占用 (Windows 上占用中的文件改不了名), 同时让整批失败是可逆的.
@@ -346,7 +347,7 @@ def stage_sources(plans: Sequence[PackPlan]) -> list[tuple[Path, Path]]:
         for plan in plans:
             library_root = plan.source.library_root
             for member in plan.source.members:
-                target = stage_name(member)
+                target = stage_name(member, token)
                 fsops.move(member, target, library_root=library_root, mover=fsops.raw_move)
                 staged.append((member, target))
     except OSError as exc:
@@ -427,6 +428,7 @@ def extract_for_restore(
     log: Callable[[str], None],
     probe: Sequence[RarTool] = (),
     require_sums: bool = False,
+    name: str | None = None,
 ) -> Path:
     """校验 (``rar t``) 并解压 ``archive`` 到它所在目录 (等待上传文件夹内) 下新建的临时目录, 核对内容与记录一致后返回该目录.
 
@@ -436,7 +438,7 @@ def extract_for_restore(
     """
     if not archive.is_file():
         raise DiscardError(f"压缩包不存在: {archive}")
-    temp = archive.parent / f"{RESTORE_DIRNAME_PREFIX}{uuid.uuid4().hex[:8]}"
+    temp = archive.parent / f"{RESTORE_DIRNAME_PREFIX}{name or uuid.uuid4().hex[:8]}"  # (fork) name: 见意图记录
     temp.mkdir()
     try:
         timeout = rar_timeout(archive.stat().st_size)

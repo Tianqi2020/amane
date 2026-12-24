@@ -76,6 +76,12 @@ async def is_active(session: AsyncSession, name: str | None) -> bool:
     return stamp is not None
 
 
+async def active_names(session: AsyncSession) -> frozenset[str]:
+    """全部已激活的系列名 (整库推演用, 口径同 ``is_active``)."""
+    stmt = select(col(Series.name)).where(col(Series.activated_at).is_not(None))
+    return frozenset((await session.exec(stmt)).all())
+
+
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 

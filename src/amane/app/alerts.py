@@ -41,6 +41,10 @@ CODE_PROCESSING_HOLD_TRASH_KEPT = "processing_hold_trash_kept"
 """(fork) 暂停处理中, 回收目录有批次没自动清: ``params = {"library": 库名, "count": 批次数, "detail": 批次名}``."""
 
 
+CODE_MANUAL_OPS_RECOVERED = "manual_ops_recovered"
+"""(fork) 启动时处理了上次中断的手动写盘操作: ``params = {"finished", "reverted", "kept": 条数, "detail": 说明}``."""
+
+
 CODE_SURFSHARK_UNAVAILABLE = "surfshark_unavailable"
 """(fork) 启用了 Surfshark 节点但连接不上: ``params = {"reason": 原因}``; 期间请求照走原线路."""
 

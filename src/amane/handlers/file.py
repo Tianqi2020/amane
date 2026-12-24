@@ -118,6 +118,7 @@ from .models import (
     OrganizePayload,
     OrganizeResult,
 )
+from .multi_version import second_copy_paths
 from .protocol import TaskHandler, TaskResult
 from .series_folder import series_folder_gate
 from .unresolved import describe as describe_unresolved
@@ -1081,6 +1082,22 @@ async def apply_file_operations(
     paths = await _paths_avoiding_sibling(
         repo, media_file, metadata, target_library, paths, ext, file_info, safe_dirs, actor_genders
     )
+    # (fork) 「两个都留」的第二份: 改用 Emby 的多版本写法, 已在的图片不动, 共用的 NFO 不改写.
+    if second := await second_copy_paths(
+        repo,
+        media_file,
+        metadata,
+        target_library,
+        paths,
+        file_info=file_info,
+        safe_dirs=safe_dirs,
+        actor_genders=actor_genders,
+    ):
+        paths = second.paths
+        write_nfo = write_nfo and not second.shares_nfo
+        config = config.model_copy(
+            update={"scraping": config.scraping.model_copy(update={"keep_existing_images": True})}
+        )
 
     async def _record_intent(source: Path, dest: Path) -> None:
         try:
@@ -2121,7 +2138,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         worklog: OrganizeWorklog | None = None
         if library.organize_target_id is not None or library.misfit_target_id is not None:
             worklog = OrganizeWorklog(
-                Path((organize_target or library).path), self._safe_dirs, library.name, library.path
+                Path((organize_target or library).path),
+                self._safe_dirs,
+                library.name,
+                library.path,
+                self._data_dir,  # (fork) 写不进去的行先排队
             )
         live: list[MediaFile] = []
         removed: list[RemovedMediaFiles] = []  # 删掉的行: 删完重判片长 (副本少了一份)
