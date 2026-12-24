@@ -152,6 +152,8 @@ class ScrapePayload(BaseModel):
     only_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
     没点名的兜底来源也不请求 (点名的兜底站照常按第三段触发条件请求). 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""
+    own_retry: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 排任务的调度器自己管退避: 执行器不再叠一层网络重试."""
     ask_named: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) ``only_sites`` 点名的兜底站不看第三段触发条件也请求 (规则登记后的一次性补取用)."""
     no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
@@ -1739,6 +1741,8 @@ class ActorScrapePayload(BaseModel):
     )
     reparse_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """(fork) 这几个站的解析代码改了: 重算前先用存着的原文重新解析 (``sources/reparse_actor.py``)."""
+    own_retry: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 排任务的调度器自己管退避: 执行器不再叠一层网络重试."""
     refetch_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """(fork) ``reparse_sites`` 里没存原文时允许联网补抓的站 (``RuleChange.refetch``); 默认空 = 不联网, 等缓存到期."""
     backfill: bool = Field(default=False, exclude_if=lambda v: not v)

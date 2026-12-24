@@ -647,7 +647,8 @@ class AsyncWorker:
         reason = transient_reason(cause)
         allowed: Collection[TaskType] = REQUEUE_ON_SHUTDOWN
         payload: dict | None = None
-        if reason is None and not no_retry:
+        own = bool((task.payload or {}).get("own_retry"))  # 调度器自己管退避的
+        if reason is None and not (no_retry or own):
             allowed = NETWORK_RETRY_TYPES
             if plan is not None and plan.network:
                 reason, payload = plan.reason, plan.payload
@@ -687,7 +688,13 @@ class AsyncWorker:
     def _partial_retry(self, task: Task, result: TaskResult[Any]) -> tuple[RetryPlan | None, int]:
         """(fork) 成功结果里要重做的部分: ``(要排的办法, 已试次数)``; 同时在结果里记「完成但有问题」."""
         plan = result.retry
-        if plan is None or plan.payload is None or not plan.network or task.type not in NETWORK_RETRY_TYPES:
+        if (
+            plan is None
+            or plan.payload is None
+            or not plan.network
+            or task.type not in NETWORK_RETRY_TYPES
+            or (task.payload or {}).get("own_retry")
+        ):
             return None, 0
         done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)
         exhausted = done >= len(RETRY_DELAYS_S)
