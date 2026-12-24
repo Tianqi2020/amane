@@ -395,18 +395,35 @@ async def test_scrape_time_auto_merges_with_second_evidence(repo: Repository) ->
     assert await repo.get_actor(b) is None
 
 
-async def test_page_without_her_own_films_is_never_merged_by_rejudge(repo: Repository) -> None:
-    """(审查第 3 轮) 同名另一人的页面 (列了作品却与她零重合) 提的待审, 重审也不自动合并: 对方的作品再多、有第二条证据也一样."""
-    a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=2)
-    await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
-    meta = ActorMetadata(name="甲野花子", aliases=["乙川花子"], film_numbers=["B-0", "B-1"])
-    handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
-    assert (await handler.handle(ActorScrapePayload(actor_id=a))).success
-    [row] = [r for r in (await repo.list_facet_dedup_reviews())[0] if r.source is FacetDedupSource.SOUGOUWIKI]
-    assert row.status is FacetDedupStatus.PENDING and row.id is not None
+@pytest.mark.parametrize(
+    ("name", "sites", "expected"),
+    [
+        pytest.param("甲野花子", ("minnano",), RejudgeOutcome.KEEP, id="one-other-site"),
+        pytest.param("甲野花子", ("minnano", "javstash"), RejudgeOutcome.AUTO, id="two-other-sites-stand-on-their-own"),
+        pytest.param("なつき", (), RejudgeOutcome.WITHDRAW, id="found-by-a-given-name"),
+    ],
+)
+async def test_page_without_her_own_films_needs_other_sites(
+    repo: Repository, name: str, sites: tuple[str, ...], expected: RejudgeOutcome
+) -> None:
+    """(审查第 3 轮) 同名另一人的页面 (列了作品却与她零重合) 提的待审, 对方的作品再多、只有一个别的站互列也不自动合并;
+    (fork) 不靠这一页也有两个独立站点组互列时合并; 按通用名搜到的撤回, 刮削时也不提."""
+    a, b = await _sougou_pair(repo, name, "乙川花子", a_films=1, b_films=2)
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(kind=FacetKind.ACTOR, names=[name, "乙川花子"], reason="旧", source=FacetDedupSource.SOUGOUWIKI)
+    )
+    assert row is not None and row.id is not None
+    meta = ActorMetadata(name=name, aliases=["乙川花子"], film_numbers=["B-0", "B-1"], source_url="https://wiki/1")
+    await _give_snapshot(repo, a, "sougouwiki", meta, common=0)
+    for site in sites:
+        await _give_snapshot(repo, a, site, ActorMetadata(name=name, aliases=["乙川花子"]))
     p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
-    assert outcome_of(p, row.id) is RejudgeOutcome.KEEP and "作品表对不上" in p.samples["keep"][0].reason
-    assert await repo.get_actor(b) is not None
+    assert outcome_of(p, row.id) is expected
+    if expected is RejudgeOutcome.KEEP:
+        assert "作品表对不上" in p.samples["keep"][0].reason
+    outcome = await StageNameUpdater(repo, _hot()).apply(a, meta)
+    assert outcome.merged == int(expected is RejudgeOutcome.AUTO) and outcome.pending == 0
+    assert (await repo.get_actor(b) is None) is (expected is RejudgeOutcome.AUTO)
 
 
 async def _set_gender(repo: Repository, actor_id: int, gender: ActorGender) -> None:

@@ -217,14 +217,14 @@ class StageNameUpdater:
                     reason = f"{basis}已是另一个演员的名字"
                     own_evidence = await self._evidence(holder.id, page_ids, listed)
                     check = await self.pair_check(actor_id, holder.id)
-                    conflict = [*check.hard, *unbacked]
+                    conflict = [*check.hard, *([] if check.second.strong else unbacked)]
                     # 先看连接强弱 (与重审同口径: 弱连接不提也不并), 再看冲突
                     need = self.merge_min_films
                     backed = self.profile_backs(meta, own_evidence)
                     skip = (  # 弱连接 (多人共用的短别名) 照旧不提也不并: 单一信息源放宽的只是作品数, 不是连接强弱
                         own_evidence < MIN_MERGE_FILMS
                         and await self._link_weakness(holder, meta, own_evidence, actor.name) is not None
-                    )
+                    ) or (unbacked and is_generic_name(actor.name) and not check.second.strong)  # (fork)
                     if skip:
                         reason = ""
                     elif conflict:
@@ -270,9 +270,11 @@ class StageNameUpdater:
                     continue
                 evidence = await self._evidence(other.id, page_ids, listed)
                 check = await self.pair_check(actor_id, other.id)
-                conflict = [*check.hard, *unbacked]
+                conflict = [*check.hard, *([] if check.second.strong else unbacked)]
                 if conflict:  # 有冲突 (性别不同 / 名单分开列): 不自动合并, 提待审交人工 (连接可靠时才提)
-                    if await self._link_is_sound(other, meta, evidence, final):
+                    # (fork) 通用名搜到、又没有她的片的页面多半是同名的另一个人: 不提
+                    generic = bool(unbacked) and is_generic_name(actor.name) and not check.second.strong
+                    if not generic and await self._link_is_sound(other, meta, evidence, final):
                         await self._add_pending(outcome, [final, other.name], conflict)
                     else:
                         outcome.shared_alias_skipped += 1
@@ -422,25 +424,32 @@ class StageNameUpdater:
         weak = [
             n for n in pair if is_weak_name(n) or is_short_kana(n) or await alias_is_shared(self._repo, n, ignore=pair)
         ]
+        _, far = profile_evidence(None, body_of(first), None, body_of(second))
         evidence = find_second_evidence(
-            side_a, side_b, weak_names=weak, apart=ctx.apart, multi_cast=ctx.multi, apart_hard=ctx.hard
+            side_a, side_b, weak_names=weak, apart=ctx.apart, multi_cast=ctx.multi, apart_hard=ctx.hard, far=far
         )
         hard: list[str] = []
         if (g := gender_contradiction(side_a, side_b)) is not None:
             hard.append(g)
         if ctx.apart and not evidence.note:  # 名单分列是软反证, 被多站别名推翻 (note) 才放行; 多个来源都分列则推翻不了
             hard.append(f"出演名单把两人分开列 ({len(ctx.apart)} 部, 例 {min(ctx.apart)})")
-        return PairCheck(evidence, hard, await self._settled(first, second, side_a, side_b, evidence))
+        return PairCheck(evidence, hard, await self._settled(first, second, side_a, side_b, evidence, weak, far))
 
     async def _settled(
-        self, first: Actor, second: Actor, side_a: Side, side_b: Side, evidence: SecondEvidence
+        self,
+        first: Actor,
+        second: Actor,
+        side_a: Side,
+        side_b: Side,
+        evidence: SecondEvidence,
+        weak: Collection[str],
+        far: Collection[str],
     ) -> str | None:
         """(fork) 按库里已有的材料看这一对是不是不构成同一人的证据 (``settle_pair``)."""
         a, b = await self._pair_side(first, side_a), await self._pair_side(second, side_b)
         pair = (a.name, b.name)
         shared = [n for n in common_names(a, b) if await alias_is_shared(self._repo, n, ignore=pair)]
-        _, far = profile_evidence(None, body_of(first), None, body_of(second))
-        return settle_pair(a, b, evidence, shared=shared, far=far)
+        return settle_pair(a, b, evidence, shared=shared, far=far, weak_names=weak)
 
     async def _pair_side(self, actor: Actor, side: Side) -> PairSide:
         assert actor.id is not None
@@ -460,6 +469,7 @@ class StageNameUpdater:
                     key,
                     frozenset(match_key(n) for n in (m.name, m.current_name, *m.aliases) if n),
                     fold_all(m.film_numbers),
+                    m.source_url or "",
                 )
                 for key, m in pages.items()
             ),

@@ -10,11 +10,13 @@ sougouwiki 页面标题把两个演员列成同一人, 但各自只有 1 部独�
 只认**可信的快照**: 身份核对记录 (``actor_identity_records``) 里该站不是 ``held`` / ``suspect`` / ``foreign`` / ``unchecked``
 (没有记录的站不算: 离线判不出它说的是不是这个人). sougouwiki 自己、gfriends (只按名字找图, 不是独立站)、旧 NFO 不当证据.
 站点 id 与作品表还要「页面确实是这一方」: 该站身份核对有作品重合, 或页面上列着这一方自己的名字.
-javdatabase 的 id 是按名字生成的 (每个艺名一条, 同一个人的两个艺名 id 不同), 不参与 id 比对.
+javdatabase 的 id 是按名字的罗马字生成的 (每个艺名一条, 同一个人的两个艺名 id 不同), 不参与 id 比对;
+(fork) 罗马字相同的几个人又落在同一页, 它的作品表与主名也不当证据. 站给两人各立一页时, 一方的页面列着另一方的名字只是「用过这个名字」, 不当 ``alias`` 证据;
+页面列着两个名字、作品表里却没有本人的片时, 列出对方的片只说明那是对方的页面, 不当 ``films`` 证据. tmdb 只认编号相同 (同一页列着两个名字), 不同不当反证.
 
 反证优先 (有就一律不自动处理, 仍交人工): 两边在同一个站里站点 id 明确不同 (两个页面, 不是同一个人).
-(fork) 站点 id 不同是软反证 (有的站给每个艺名各建一页): 两人在另一个站采信的是同一页、这一页的主名与现名正好是两人的展示名 (站点写明改过名)、
-并且连它在内至少 ``SOFT_OVERRIDE_GROUPS`` 个独立站点组有证据时被推翻, 写进 ``id_note``.
+(fork) 站点 id 不同是软反证 (有的站给每个艺名各建一页): 连同页在内至少 ``SOFT_OVERRIDE_GROUPS`` 个独立站点组有证据、身材没有相差很大, 并且两人在另一个站采信的是同一页,
+这一页的主名与现名正好是两人的展示名 (站点写明改过名), 或列着两个名字而分开两人的只有一个独立站点组时被推翻, 写进 ``id_note``.
 被当证据的名字本身是短假名 / 多人共用别名 (``weak_names``, 调用方按现行口径给出) 时, ``alias`` 不成立.
 """
 
@@ -28,6 +30,7 @@ from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..enums import SiteName
 from ..utils.name_key import match_key
+from ..utils.name_variants import latin_name_fits
 from .actor_dup import is_group_name, normalize_id
 from .actor_identity import source_group
 
@@ -57,6 +60,15 @@ SITE_ID_KEYS: Mapping[str, str] = {
     "wikipedia": "wikidata",
 }
 """站 -> 该站快照里代表「同一个页面」的 provider_ids 键."""
+
+SAME_ID_KEYS: Mapping[str, str] = {**SITE_ID_KEYS, "tmdb": "tmdb"}
+"""(fork) 编号相同算证据的站; tmdb 由志愿者按片建档, 同一人常有几个编号, 不同不算反证."""
+
+SPLIT_ID_KEYS: Mapping[str, str] = {**SITE_ID_KEYS, "javstash": "javstash", "stashdb": "stashdb"}
+"""(fork) 看站点有没有给两人各立一页的站; javstash / stashdb 编号不同只用于判断「不构成证据」, 不当合并的反证."""
+
+NAME_KEYED_SITES: frozenset[str] = frozenset({"javdatabase"})
+"""(fork) 页面按名字的罗马字归在一起的站."""
 
 _MAX_SHOWN = 3
 
@@ -119,6 +131,10 @@ class SecondEvidence:
     """(fork) 站点 id 不同被同页改名推翻时的说明 (写进合并理由)."""
     apart_groups: frozenset[str] = frozenset()
     """(fork) 两人各有一页 (站点 id 不同) 的独立站点组; 弱名一方只认有作品重合的站 (``aggregate/actor_pair_settle.py`` 用)."""
+    split: bool = False
+    """(fork) 有站的站点 id 不同, 不论名字强弱."""
+    listed_apart: tuple[str, ...] = ()
+    """(fork) 给两人各立一页、又在一方的页面上列着另一方名字的站: 站点知道两人用过同一个名字, 仍当成两个人."""
     main_named: tuple[str, ...] = ()
     """(fork) 一方采信的页面以另一方的展示名 (弱名不算) 作主名或现名的站."""
 
@@ -126,6 +142,11 @@ class SecondEvidence:
     def ok(self) -> bool:
         """有至少一个独立站点组的证据, 且没有反证."""
         return bool(self.groups) and not self.contradictions
+
+    @property
+    def strong(self) -> bool:
+        """(fork) 不靠 sougouwiki 也成立: 至少 ``SOFT_OVERRIDE_GROUPS`` 个独立站点组, 且没有反证."""
+        return self.ok and len(self.groups) >= SOFT_OVERRIDE_GROUPS
 
     def summary(self) -> str:
         shown = "; ".join(e.describe() for e in self.items[:_MAX_SHOWN])
@@ -156,8 +177,8 @@ def _main_keys(meta: ActorMetadata) -> set[str]:
     return {k for n in (meta.name, meta.current_name) if n and (k := match_key(n))}
 
 
-def _site_id(site: str, meta: ActorMetadata) -> str | None:
-    key = SITE_ID_KEYS.get(site)
+def _site_id(site: str, meta: ActorMetadata, keys: Mapping[str, str] = SITE_ID_KEYS) -> str | None:
+    key = keys.get(site)
     if key is None or is_group_name(meta.name):
         return None
     return normalize_id(key, meta.provider_ids.get(key))
@@ -179,11 +200,13 @@ def find_second_evidence(
     apart: Collection[str] = (),
     multi_cast: Collection[str] = (),
     apart_hard: Collection[str] = (),
+    far: Collection[str] = (),
 ) -> SecondEvidence:
     """两个演员之间的第二条独立证据 (规则见模块说明).
 
     ``weak_names``: 弱名 (短假名 / 多人共用 / 太短或不含汉字假名), 不当名字互认的证据, 且这一方的站点 id / 作品表要有作品重合才算页面是它;
     ``apart``: 某个来源的出演名单把两人分开列的影片番号 (软反证: 站点常把新旧艺名都列进名单, 有 >=2 个独立站点组的页面互列两名时被推翻, 否则算反证); ``multi_cast``: 库里挂着多名演员、名单可能不全的影片番号, 不当作品证据;
+    ``far``: (fork) 差别很大的身高三围, 有就不推翻站点 id 不同;
     ``apart_hard``: ``apart`` 里被 >=2 个来源都分开列的影片 (硬反证: 多个来源各自把两人分开列, 不是单个站点的写法习惯, 别名互列也推翻不了).
     """
     items: list[Evidence2] = []
@@ -200,27 +223,60 @@ def find_second_evidence(
             return True
         return keys[side.name] not in weak and keys[side.name] in _page_names(meta)
 
+    # (fork) 站点给两人各立一页的站
+    split = {
+        site
+        for site in a.snapshots.keys() & b.snapshots.keys()
+        if (one := _site_id(site, a.snapshots[site], SPLIT_ID_KEYS))
+        and (two := _site_id(site, b.snapshots[site], SPLIT_ID_KEYS))
+        and one != two
+    }
+    listed_apart = {
+        site
+        for owner, other in ((a, b), (b, a))
+        for site in split
+        if keys[other.name] and keys[other.name] in _page_names(owner.snapshots[site])
+    }
+
     # alias: 某站的页面同时列出两边的名字
     if keys[a.name] and keys[b.name] and not ({keys[a.name], keys[b.name]} & weak):
         for owner, other in ((a, b), (b, a)):
             for site, meta in owner.snapshots.items():
                 names = _page_names(meta)
-                if keys[owner.name] in names and keys[other.name] in names:
+                if site not in split and keys[owner.name] in names and keys[other.name] in names:
                     items.append(
                         Evidence2("alias", site, f"{owner.name} 的页面同时列出「{owner.name}」「{other.name}」")
                     )
 
+    # (fork) 已有站写出两个名字时, 别的站组只写了对方名字的罗马字 (「叶ライラ」写成 Raira Kano) 也算互列
+    if explicit := {e.group for e in items}:
+        for owner, other in ((a, b), (b, a)):
+            for site, meta in owner.snapshots.items():
+                if site in split or source_group(site) in explicit or keys[owner.name] not in _page_names(meta):
+                    continue
+                if latin := next((n for n in meta.aliases if latin_name_fits(other.name, n)), None):
+                    items.append(
+                        Evidence2(
+                            "alias",
+                            site,
+                            f"{owner.name} 的页面同时列出「{owner.name}」与「{other.name}」的罗马字写法「{latin}」",
+                        )
+                    )
+
     # site_id: 同一个站的站点 id 一致 (证据) / 不同 (反证)
     id_conflicts: list[str] = []
-    apart_groups: set[str] = set()
+    apart_groups = {
+        source_group(site)
+        for site in split
+        if all(keys[side.name] not in weak or site in side.confirmed for side in (a, b))
+    }
     for site in sorted(a.snapshots.keys() & b.snapshots.keys()):
-        id_a, id_b = _site_id(site, a.snapshots[site]), _site_id(site, b.snapshots[site])
+        id_a, id_b = (_site_id(site, side.snapshots[site], SAME_ID_KEYS) for side in (a, b))
         if id_a is None or id_b is None:
             continue
         if id_a != id_b:
-            id_conflicts.append(f"{site} 的站点 id 不同 ({a.name}: {id_a} / {b.name}: {id_b})")
-            if all(keys[side.name] not in weak or site in side.confirmed for side in (a, b)):
-                apart_groups.add(source_group(site))
+            if site in SITE_ID_KEYS:
+                id_conflicts.append(f"{site} 的站点 id 不同 ({a.name}: {id_a} / {b.name}: {id_b})")
         elif is_side(a, site, a.snapshots[site]) and is_side(b, site, b.snapshots[site]):
             items.append(Evidence2("site_id", site, f"站点 id 一致 ({id_a})"))
 
@@ -230,7 +286,11 @@ def find_second_evidence(
         if not solo:
             continue
         for site, meta in owner.snapshots.items():
-            hit = sorted(solo & {fold_number(n) for n in meta.film_numbers if n})
+            listed = {fold_number(n) for n in meta.film_numbers if n}
+            hit = sorted(solo & listed)
+            # (fork) 按罗马字归页的站; 或页面列着两个名字而没有本人的片, 那是对方的页面
+            if site in NAME_KEYED_SITES or (keys[other.name] in _page_names(meta) and not owner.films & listed):
+                continue
             if hit and is_side(owner, site, meta):
                 items.append(
                     Evidence2("films", site, f"{owner.name} 的作品表列出 {other.name} 的 {len(hit)} 部 ({hit[0]})")
@@ -257,15 +317,18 @@ def find_second_evidence(
             site
             for owner, other in ((a, b), (b, a))
             for site, meta in owner.snapshots.items()
-            if keys[other.name] not in weak and keys[other.name] in _main_keys(meta)
+            if site not in split | NAME_KEYED_SITES
+            and keys[other.name] not in weak
+            and keys[other.name] in _main_keys(meta)
         }
     )
     id_note = ""
-    renamed = sorted(
-        e.site for e in items if e.kind == "site_id" and pair_keys <= _main_keys(a.snapshots[e.site]) and not weak
-    )
+    same_page = [] if weak or far else sorted(e.site for e in items if e.kind == "site_id")
+    renamed = [site for site in same_page if pair_keys <= _main_keys(a.snapshots[site])]
+    if not renamed and len(apart_groups) <= 1:
+        renamed = [s for s in same_page if pair_keys <= _page_names(a.snapshots[s]) | _page_names(b.snapshots[s])]
     if id_conflicts and renamed and len(groups) >= SOFT_OVERRIDE_GROUPS:
-        id_note = f"{'; '.join(id_conflicts)}: {'、'.join(renamed)} 的同一页写明改过名, 另有 {len(groups) - 1} 个站点组作证, 当成每个艺名各一页"
+        id_note = f"{'; '.join(id_conflicts)}: {'、'.join(renamed)} 的同一页写着两个名字, 另有 {len(groups) - 1} 个站点组作证, 当成每个艺名各一页"
     else:
         contradictions = [*id_conflicts, *contradictions]
     return SecondEvidence(
@@ -276,6 +339,8 @@ def find_second_evidence(
         note,
         id_note=id_note,
         apart_groups=frozenset(apart_groups),
+        split=bool(split),
+        listed_apart=tuple(sorted(listed_apart)),
         main_named=tuple(main_named),
     )
 

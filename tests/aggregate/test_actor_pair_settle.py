@@ -18,8 +18,8 @@ def _side(name: str, *aliases: str, films: Sequence[str] = (), pages: Sequence[P
     return PairSide(name, aliases, frozenset(films), tuple(pages))
 
 
-def _page(site: str, names: Sequence[str], films: Sequence[str]) -> PageList:
-    return PageList(site, frozenset(match_key(n) for n in names), frozenset(films))
+def _page(site: str, names: Sequence[str], films: Sequence[str], url: str = "") -> PageList:
+    return PageList(site, frozenset(match_key(n) for n in names), frozenset(films), url)
 
 
 def _evidence(
@@ -27,9 +27,16 @@ def _evidence(
     items: Sequence[Evidence2] = (),
     main_named: Sequence[str] = (),
     snapshots: int = 0,
+    split: bool = False,
+    listed_apart: Sequence[str] = (),
 ) -> SecondEvidence:
     return SecondEvidence(
-        tuple(items), snapshot_count=snapshots, apart_groups=frozenset(apart), main_named=tuple(main_named)
+        tuple(items),
+        snapshot_count=snapshots,
+        apart_groups=frozenset(apart),
+        main_named=tuple(main_named),
+        split=split or bool(apart),
+        listed_apart=tuple(listed_apart),
     )
 
 
@@ -65,6 +72,18 @@ _BOTH = ("甲野花子", "乙川花子")
         pytest.param(_side("小森あんな", "杏奈"), _side("杏奈"), _evidence(), (), (), None, id="two-kanji-alone"),
         pytest.param(
             _side("小森あんな", "杏奈"), _side("杏奈"), _evidence("javdb"), (), (), "杏奈", id="two-kanji-apart"
+        ),
+        pytest.param(
+            _side("小森あんな", "杏奈"), _side("杏奈"), _evidence(split=True), (), (), "杏奈", id="two-kanji-split-only"
+        ),
+        pytest.param(
+            _side("甲野花子", "乙川花子"),
+            _side("乙川花子"),
+            _evidence("minnano", "wikipedia", listed_apart=["minnano"]),
+            (),
+            (),
+            "用过的名字",
+            id="site-lists-the-name-and-keeps-two-pages",
         ),
         pytest.param(
             _side("小森あんな", "杏奈"),
@@ -169,3 +188,36 @@ def test_settle_pair(
     for first, second in ((a, b), (b, a)):
         reason = settle_pair(first, second, evidence, shared=shared, far=far)
         assert reason is None if settled is None else reason is not None and settled in reason
+
+
+@pytest.mark.parametrize(
+    ("names", "films", "urls", "weak", "settled"),
+    [
+        pytest.param((_BOTH, ["乙川花子"]), (["A1"], ["B1"]), ("/a", "/b"), (), True, id="a-page-each"),
+        pytest.param((_BOTH, ["乙川花子"]), (["A1"], ["B1"]), ("/a", "/a"), (), False, id="same-page"),
+        pytest.param((_BOTH, _BOTH), (["A1"], ["B1"]), ("/a", "/b"), (), False, id="pages-list-each-other"),
+        pytest.param(
+            (_BOTH, ["乙川花子"]), (["A1", "B1"], ["B1"]), ("/a", "/b"), (), False, id="lists-the-others-film"
+        ),
+        pytest.param(
+            (_BOTH, ["乙川花子"]), (["A1"], []), ("/a", "/b"), ["乙川花子"], False, id="weak-name-unproven-page"
+        ),
+        pytest.param(
+            (_BOTH, ["乙川花子"]), (["A1"], ["B1"]), ("/a", "/b"), ["乙川花子"], True, id="weak-name-own-film"
+        ),
+    ],
+)
+def test_sougouwiki_pages_count_as_one_more_site(
+    names: tuple[Sequence[str], Sequence[str]],
+    films: tuple[Sequence[str], Sequence[str]],
+    urls: tuple[str, str],
+    weak: Sequence[str],
+    settled: bool,
+) -> None:
+    """sougouwiki 给改过名的人只留一页: 两人各有一页时算分开两人的站点组 (与 minnano 同组)."""
+    a = _side("甲野花子", films=["A1"], pages=[_page("sougouwiki", names[0], films[0], urls[0])])
+    b = _side("乙川花子", films=["B1"], pages=[_page("sougouwiki", names[1], films[1], urls[1])])
+    evidence = _evidence("javdb", "javstash", items=[_ALIAS])
+    for first, second in ((a, b), (b, a)):
+        reason = settle_pair(first, second, evidence, weak_names=weak)
+        assert (reason is not None and "minnano" in reason) is settled

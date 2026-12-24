@@ -3145,7 +3145,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         current().info("year namesake kept off", number=number, original=original, actor_id=hits[0][0])
                 elif len(hits) > 1:
                     display = list(dict.fromkeys(name for _, name in hits))
-                    if len(display) > 1 and await StageNameUpdater(self._repo, self._hot).settled_names(display):
+                    if len(display) > 1 and await StageNameUpdater(self._repo, self._hot()).settled_names(display):
                         continue  # (fork) 库里的材料已说明不构成同一人的证据
                     if len(display) > 1:
                         await self._repo.add_pending_facet_dedup(

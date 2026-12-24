@@ -27,7 +27,7 @@ async def _actor(repo: Repository, name: str, aliases: list[str] | None = None) 
 
 async def _run(repo: Repository, original: str) -> None:
     result = SimpleNamespace(field_notes={"actor_years": [f"placeholder:javdb:{original}"]})
-    handler = SimpleNamespace(_repo=repo, _hot=HotSettings())
+    handler = SimpleNamespace(_repo=repo, _hot=HotSettings)
     await ScrapeHandler._record_year_namesakes(handler, result, "NCYF-021")  # type: ignore[arg-type]
 
 

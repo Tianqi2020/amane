@@ -47,28 +47,89 @@ def test_different_site_id_is_contradiction_even_with_other_evidence() -> None:
 
 
 @pytest.mark.parametrize(
-    ("current_name", "javstash_names", "ok"),
+    ("current_name", "javstash_names", "apart", "far", "ok"),
     [
-        pytest.param("乙", ["甲", "乙"], True, id="renamed-page-and-another-site"),
-        pytest.param("乙", ["甲"], False, id="renamed-page-alone"),
-        pytest.param(None, ["甲", "乙"], False, id="page-only-lists-both-names"),
+        pytest.param("乙", ["甲", "乙"], ("minnano", "javdb"), (), True, id="renamed-page-and-another-site"),
+        pytest.param("乙", ["甲"], ("minnano",), (), False, id="renamed-page-alone"),
+        pytest.param("乙", ["甲", "乙"], ("minnano",), ("臀围 82/98",), False, id="renamed-page-but-far-body"),
+        pytest.param(None, ["甲", "乙"], ("minnano",), (), True, id="page-lists-both-names-one-site-apart"),
+        pytest.param(None, ["甲", "乙"], ("minnano", "javdb"), (), False, id="page-lists-both-names-two-sites-apart"),
     ],
 )
-def test_renamed_page_overrides_separate_pages_elsewhere(
-    current_name: str | None, javstash_names: list[str], ok: bool
+def test_shared_page_overrides_separate_pages_elsewhere(
+    current_name: str | None, javstash_names: list[str], apart: tuple[str, ...], far: tuple[str, ...], ok: bool
 ) -> None:
-    """(fork) 两人采信同一页、那一页写明甲改名乙, 又有别的站作证: 别的站各有一页当成每个艺名各一页, 不算反证."""
+    """(fork) 两人采信同一页、那一页写明甲改名乙 (或列着两个名字而只有一个站组把两人分开), 又有别的站作证: 别的站各有一页当成每个艺名各一页, 不算反证."""
     page = ActorMetadata(name="甲", current_name=current_name, aliases=["乙"], provider_ids={"avbase": "9"})
     ev = find_second_evidence(
         _side(
             "甲",
-            {"avbase": page, "minnano": _meta("甲", ids={"minnano": "1"}), "javstash": _meta("甲", javstash_names)},
+            {
+                "avbase": page,
+                "javstash": _meta("甲", javstash_names),
+                **{site: _meta("甲", ids={site: "1"}) for site in apart},
+            },
         ),
-        _side("乙", {"avbase": page, "minnano": _meta("乙", ids={"minnano": "2"})}),
+        _side("乙", {"avbase": page, **{site: _meta("乙", ids={site: "2"}) for site in apart}}),
+        far=far,
     )
-    assert ev.ok is ok and ev.apart_groups == {"minnano"}
-    assert ("改过名" in ev.id_note and "改过名" in ev.summary()) is ok
+    assert ev.ok is ok and ev.strong is ok and ev.apart_groups == set(apart)
+    assert ("每个艺名各一页" in ev.id_note and "每个艺名各一页" in ev.summary()) is ok
     assert bool(ev.contradictions) is not ok
+
+
+@pytest.mark.parametrize(
+    ("ids", "kinds"),
+    [
+        pytest.param(("7", "7"), ["site_id"], id="same"),
+        pytest.param(("7", "8"), [], id="different-is-no-contradiction"),
+    ],
+)
+def test_tmdb_number_only_counts_when_equal(ids: tuple[str, str], kinds: list[str]) -> None:
+    """(fork) tmdb 按查找名记主名, 编号相同说明那一页两个名字都有; 编号不同说明不了什么."""
+    ev = find_second_evidence(
+        _side("甲", {"tmdb": _meta("甲", ids={"tmdb": ids[0]})}),
+        _side("乙", {"tmdb": _meta("乙", ids={"tmdb": ids[1]})}),
+    )
+    assert [e.kind for e in ev.items] == kinds and not ev.contradictions and not ev.split
+
+
+@pytest.mark.parametrize("site", ["javstash", "minnano"])
+def test_alias_on_a_site_with_both_pages_is_only_a_used_name(site: str) -> None:
+    """(fork) 站给两人各立一页, 又在甲的页面列着乙: 用过同一个名字, 不是互列."""
+    ev = find_second_evidence(
+        _side("甲", {site: _meta("甲", ["乙"], ids={site: "1"})}), _side("乙", {site: _meta("乙", ids={site: "2"})})
+    )
+    assert not ev.items and not ev.main_named
+    assert ev.split and ev.apart_groups == {site} and ev.listed_apart == (site,)
+
+
+@pytest.mark.parametrize(
+    ("site", "names", "listed", "kinds"),
+    [
+        pytest.param("javdb", ["甲"], ["B-1"], ["films"], id="page-credits-her-with-the-others-film"),
+        pytest.param("javdb", ["甲", "乙"], ["B-1"], ["alias"], id="the-others-page-with-both-names"),
+        pytest.param("javdb", ["甲", "乙"], ["A-1", "B-1"], ["alias", "films"], id="page-with-films-of-both"),
+        pytest.param("javdatabase", ["甲"], ["A-1", "B-1"], [], id="page-keyed-by-the-romaji"),
+    ],
+)
+def test_which_page_filmography_counts(site: str, names: list[str], listed: list[str], kinds: list[str]) -> None:
+    page = _meta(names[0], names[1:], films=listed)
+    ev = find_second_evidence(_side("甲", {site: page}, ["A-1"]), _side("乙", {}, ["B-1"]))
+    assert [e.kind for e in ev.items] == kinds
+
+
+@pytest.mark.parametrize(
+    ("latin", "explicit", "groups"),
+    [
+        pytest.param("Raira Kano", True, {"javstash", "wikipedia"}, id="given-name-matches"),
+        pytest.param("Marin Hoshimi", True, {"wikipedia"}, id="another-name"),
+        pytest.param("Raira Kano", False, set(), id="romaji-alone-is-not-evidence"),
+    ],
+)
+def test_romaji_of_the_other_name_backs_up_an_explicit_listing(latin: str, explicit: bool, groups: set[str]) -> None:
+    pages = {"javstash": _meta("櫻茉日", [latin]), "avbase": _meta("櫻茉日", ["叶ライラ"] if explicit else [])}
+    assert find_second_evidence(_side("櫻茉日", pages), _side("叶ライラ", {})).groups == groups
 
 
 def test_weak_name_site_pages_do_not_count_as_apart() -> None:

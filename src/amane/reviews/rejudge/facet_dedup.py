@@ -35,6 +35,7 @@ from ...aggregate.actor_dup import (
 )
 from ...aggregate.actor_identity import SiteStatus, page_entity_names  # (fork)
 from ...aggregate.actor_second_evidence import UNTRUSTED_STATUSES
+from ...aggregate.name_strength import is_generic_name
 from ...aggregate.unmask import MASK_CHARS, UnmaskOptions
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
@@ -377,7 +378,10 @@ class FacetDedupRejudger(RowRejudger):
                 f"有冲突: {'; '.join(hard)}, 现行规则不自动合并, 仍交人工",
                 {"evidence": evidence, "contradictions": hard},
             )
-        if not page_backed:
+        if not page_backed and not check.second.strong:
+            if is_generic_name(owner.name):  # (fork)
+                why = f"「{owner.name}」是通用名, 按它搜到的页面没有她的片, 多半是同名的另一个人, 页面上的名字不算她的"
+                return RejudgeOutcome.WITHDRAW, why, {"evidence": evidence, "link_lost": True}
             return RejudgeOutcome.KEEP, f"有冲突: {UNBACKED_PAGE}, 现行规则不自动合并, 仍交人工", {"evidence": evidence}
         second_summary = ""
         backed = updater.profile_backs(meta, evidence)  # (fork) 页面有资料 / 头像、不是占位: 不再要求独立作品数 (#9)
