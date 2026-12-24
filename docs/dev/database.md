@@ -69,14 +69,16 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 
 ## 备份保留 (fork)
 
-规则与执行在 `src/amane/db/backup_retention.py` (分层、总量上限、认哪些文件见模块说明), 接线在 `app/backup_janitor.py`. 跨模块约定:
+规则与执行在 `src/amane/db/backup_retention.py` (分层、总量上限、认哪些文件见模块说明), 单份备份的检查在 `db/backup_check.py`, 刚做完那一份的处理在 `db/backup_new.py`, 接线在 `app/backup_janitor.py`. 跨模块约定:
 
-- `backup_sqlite_database` 只负责做备份与当场检查; 删旧备份一律经 `backup_retention`, 按库计算, 与子目录和调用方无关, 调用处的 `keep` 不起作用.
+- `backup_sqlite_database` 只负责写备份, 检查与改名交 `backup_new`; 删旧备份一律经 `backup_retention`, 按库计算, 与子目录和调用方无关, 调用处的 `keep` 不起作用.
+- 只有结构损坏拦升级; 检查不了、改名不成 (留 `.part`, 满一天后清理时改回)、`quick_check` 报的个别行内容问题都照常继续并记警告.
 - 执行器在 `start_app` 里先于建库登记; 没登记 (CLI、脚本、精简构造) 时做备份不删任何东西.
-- 自动清理 (做完备份后、启动 10 分钟后、每天) 只在 `backup.enabled` 关着或数据目录不可写时跳过, 与测试模式无关 (测试模式管媒体库里的文件). 数据页的手动清理不看开关, 交给同一个执行器, 接口立即返回, 进度与结果另查.
-- 丢数据迹象只看 `MAIN_TABLES`: 相邻两份备份之间少了一半以上时, 记号与 30 天期限写在丢之前那份的 `verified.json` 条目里 (后一份删掉仍认); 删除前另数在用库的主要表, 比最新备份少一半以上就整库不删. 表改名或换主要表时改对照.
-- 清理记录先落盘再删, 没删成补一行 `failed`.
-- 进度记在数据目录 `backups/`: `verified.json` (检查结果, 按大小与修改时间失效) 与 `cleanup-log.jsonl` (只追加).
+- 自动清理启动 10 分钟内不做 (迁移备份触发的也等), 之后在做完备份时与每天各一次; 只在 `backup.enabled` 关着、`backups/` 不可写或它本身是链接时不做, 与测试模式无关 (测试模式管媒体库里的文件). 数据页的手动清理不看开关也不等, 交给同一个执行器, 接口立即返回.
+- 最近一次清理的结果记在内存与 `backups/last-run.json`, 有提醒或没做成时进系统告警栏.
+- 丢数据迹象只看 `MAIN_TABLES`: 相邻两份备份之间少了一半以上时两份都留 30 天, 每次从现有备份重新算, 不另记; 删除前另数在用库的主要表, 比最新备份少一半以上就整库不删. 表改名或换主要表时改对照.
+- 清理记录先落盘再删; 页面上「删没删成」以文件还在不在为准.
+- 记录都在数据目录 `backups/`: `verified.json` (检查结果, 按大小与修改时间失效, 通过的满 7 天重查) 、`cleanup-log.jsonl` (只追加) 与 `last-run.json`.
 
 ## Batch Mode
 
