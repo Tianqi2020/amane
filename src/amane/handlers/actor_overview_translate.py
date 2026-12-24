@@ -306,7 +306,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
                 raw: str | None = None
                 try:
-                    with playing(roles):  # (fork) 人名换成替身再送模型, 见 ``llm/stand_in.py``
+                    with playing(roles, attempt - 1):  # (fork) 人名换成替身再送模型, 见 ``llm/stand_in.py``
                         raw = await translator.translate_overview(
                             guarded.text, target, use_cache=not force and attempt == 1, glossary=glossary
                         )
