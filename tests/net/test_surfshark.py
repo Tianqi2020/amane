@@ -92,6 +92,23 @@ def test_choose_nodes(count: int, options: dict[str, list[str]], expected: list[
     assert [n.code for n in choose_nodes(_nodes(), count, **options)] == expected
 
 
+@pytest.mark.parametrize(
+    ("faults", "prefer", "expected"),
+    [
+        pytest.param({"us-nyc": 1}, [], ["ca-tor", "us-bos", "de-fra", "us-nyc"], id="不好用过的排到后面"),
+        pytest.param(
+            {"us-nyc": 1, "ca-tor": 3, "de-fra": 2}, [], ["us-bos", "us-nyc", "de-fra", "ca-tor"], id="次数少的先选"
+        ),
+        pytest.param({"gone": 5}, [], ["us-nyc", "ca-tor", "de-fra", "us-bos"], id="已不在列表里的记录不影响"),
+        pytest.param({"de-fra": 2}, ["de-fra"], ["de-fra", "us-nyc", "ca-tor", "us-bos"], id="用户指定的仍然先用"),
+    ],
+)
+def test_nodes_with_fewer_recent_faults_come_first(
+    faults: dict[str, int], prefer: list[str], expected: list[str]
+) -> None:
+    assert [n.code for n in choose_nodes(_nodes(), 4, prefer=prefer, faults=faults)] == expected
+
+
 def test_cache_round_trip_and_damage(tmp_path: Path) -> None:
     path = tmp_path / "net" / "servers.json"
     assert read_cache(path) is None

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -158,25 +158,31 @@ def choose_nodes(
     skip: Collection[str] = (),
     skip_countries: Collection[str] = ("JP",),
     prefer: Collection[str] = (),
+    faults: Mapping[str, int] | None = None,
 ) -> list[SurfsharkNode]:
     """挑选 ``count`` 个节点, 不足时有多少给多少.
 
     - ``skip``: 正被别的程序使用的节点. 同一把密钥同时连接同一个节点会互相打断, 必须排除;
-    - ``prefer``: 用户指定的或上次使用的节点, 仍在列表里就先用, 避免每天更换;
-    - 其余按负载从低到高, 排除虚拟位置; 每个国家先取一个, 国家取完后再取同国家的其它城市.
+    - ``prefer``: 用户指定的或上次能用的节点, 仍在列表里就先用, 避免每天更换;
+    - ``faults``: 各节点最近不好用的次数. 其余节点次数少的在前;
+    - 次数相同时按负载从低到高, 排除虚拟位置; 每个国家先取一个, 国家取完后再取同国家的其它城市.
     """
     banned = set(skip)
     usable = {n.code: n for n in nodes if n.code not in banned and n.country_code not in skip_countries}
     chosen = [usable[code] for code in dict.fromkeys(prefer) if code in usable][:count]
     taken = {n.code for n in chosen}
-    rest = sorted((n for n in usable.values() if n.code not in taken and not n.virtual), key=lambda n: (n.load, n.code))
+    bad = faults or {}
+    rest = sorted(
+        (n for n in usable.values() if n.code not in taken and not n.virtual),
+        key=lambda n: (bad.get(n.code, 0), n.load, n.code),
+    )
     seen: dict[str, int] = {}
     for node in chosen:
         seen[node.country_code] = seen.get(node.country_code, 0) + 1
-    ranked: list[tuple[int, int, SurfsharkNode]] = []
+    ranked: list[tuple[int, int, int, SurfsharkNode]] = []
     for index, node in enumerate(rest):
         nth = seen.get(node.country_code, 0)
         seen[node.country_code] = nth + 1
-        ranked.append((nth, index, node))
-    ranked.sort(key=lambda item: item[:2])
-    return chosen + [node for _, _, node in ranked[: count - len(chosen)]]
+        ranked.append((bad.get(node.code, 0), nth, index, node))
+    ranked.sort(key=lambda item: item[:3])
+    return chosen + [node for *_, node in ranked[: count - len(chosen)]]
