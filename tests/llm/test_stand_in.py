@@ -26,6 +26,23 @@ def test_a_person_keeps_one_name_and_goes_back_to_the_placeholder() -> None:
     assert dress("⟦T1⟧。", ROLES).undress("奈津子。") == "⟦T1⟧。"  # 整名只剩名
 
 
+@pytest.mark.parametrize(
+    ("text", "turn", "expected"),
+    [
+        ("⟦T1⟧。", 0, "奈津子。"),
+        ("⟦T1⟧。", 1, "佐知子。"),
+        ("⟦T1⟧。", 3, "由希子。"),
+        ("佐知子と⟦T1⟧。", 1, "佐知子と美奈子。"),  # 撞上原文的先去掉再轮
+        ("⟦T1⟧。", 26, "奈津子。"),  # 轮完一圈从头来
+        ("⟦T1⟧。", 27, "佐知子。"),
+    ],
+)
+def test_asking_again_uses_another_name(text: str, turn: int, expected: str) -> None:
+    dressed = dress(text, (Role(0, True),), turn)
+    assert dressed.text == expected
+    assert dressed.undress(expected) == text
+
+
 def test_each_way_of_spacing_the_same_name_goes_back_to_itself() -> None:
     roles = assign_roles(("咲坂 花恋", "咲坂花恋"), ("咲坂花恋",))
     dressed = dress("⟦T1⟧。⟦T2⟧は⟦T2⟧。", roles)

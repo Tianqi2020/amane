@@ -58,7 +58,7 @@ from .failures import (
 from .model import build_model
 from .model_switch import ModelSwitch
 from .plot_words import listed_makers, maker_names, plain_words
-from .stand_in import current_roles, dress
+from .stand_in import current_roles, current_turn, dress
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
 from .transport import llm_http_client
@@ -776,7 +776,7 @@ class LLMTranslator:
             or not _KANA.search(text)
         ):
             return general
-        dressed = dress(maker_names(text) if overview else plain_words(text), current_roles())
+        dressed = dress(maker_names(text) if overview else plain_words(text), current_roles(), current_turn())
         requests = sakura_requests(
             dressed.text,
             build_retry_prompts(target, dressed.text, _notes_for(text, dressed.text, notes), sakura=True),

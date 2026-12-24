@@ -24,6 +24,7 @@ from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LineageStore
 from amane.llm.cache import TranslationCache
 from amane.llm.failures import FailureEvent, TranslationFailureKind, TranslationRecorder
+from amane.llm.stand_in import current_turn
 from amane.llm.translator import LLMTranslator
 from amane.observability.recorder import _recorder_ctx
 from amane.parsing import ContentType
@@ -50,9 +51,11 @@ class Script:
     def __init__(self) -> None:
         self.replies: list[str | Exception] = []
         self.calls = 0
+        self.turns: list[int] = []
 
     def respond(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         self.calls += 1
+        self.turns.append(current_turn())
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -138,6 +141,7 @@ async def test_retries_stop_after_the_limit(rig: Rig) -> None:
         assert task.payload["translation_retry"] == number
         assert (await rig.run(task, ALTERED))[0] is PlotOutcome.NAMES_ALTERED
     assert rig.retries == []
+    assert len(set(rig.script.turns)) == len(rig.script.turns) == 2 + MAX_RETRIES  # 每次再问换一个替身名
 
 
 @pytest.mark.asyncio

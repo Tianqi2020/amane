@@ -262,7 +262,7 @@ from .scrape_sandbox import (
     unmask_spans_of,
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
-from .translate_terms import film_terms, split_parenthetical
+from .translate_terms import film_terms, named_in_text, split_parenthetical
 from .translation_retry import mostly_chinese, plot_outcome, retry_followups  # (fork) 译文不合格排到队尾重译
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
@@ -1127,7 +1127,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     prior_plots=_prior_plots(prior),
                     source_plot=_source_plot(prior),
                     plot_records=_plot_records(prior_records),
-                    retranslate=payload.translation_retry > 0,  # (fork)
+                    retried=payload.translation_retry,  # (fork)
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -3350,10 +3350,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         prior_plots: Sequence[str] = (),
         source_plot: str | None = None,
         plot_records: Mapping[str, PriorTranslation] | None = None,
-        retranslate: bool = False,
+        retried: int = 0,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
-        ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存. ``retranslate`` 为真 (队尾重译, fork) 时库里合格的旧简介也不沿用, 只在没译好时留着;
+        ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存. ``retried`` 不为 0 (第几次队尾重译, fork) 时库里合格的旧简介也不沿用, 只在没译好时留着;
         重译只为简介, 标题照常用缓存.
         返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名. ``kept_terms_out`` 非空时收集简介里合法保留的原文词.
         """
@@ -3363,7 +3363,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # (导入记录与落库值逐字比对) 已不存在 (比对只在网上完全没有这个字段时兜底).
         if MetadataField.TITLE in fields and metadata.title:
             translated = await self._translate_field(
-                translator, metadata.title, field_language, MetadataField.TITLE, use_cache or retranslate
+                translator, metadata.title, field_language, MetadataField.TITLE, use_cache or retried > 0
             )
             if translated:
                 metadata.title = translated
@@ -3373,7 +3373,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             terms = await self._plot_terms(metadata)
             kept: list[str] = []
             target = field_language.get(MetadataField.PLOT)
-            reuse_stored = use_cache and not retranslate  # (fork)
+            reuse_stored = use_cache and retried == 0  # (fork)
             # 基线: 缓存和第二层都没有这部片简介的译文记录 (``plot_has_record`` 为假), 库里的简介已是合格的目标语言译文 ->
             # 把它当作当前原文的译文, 不调模型 (没有证据表明原文变过); 以后原文哈希对不上才重新翻译.
             # 旧 NFO 不是可靠来源: 库里简介来自旧 NFO (或来源不明) 时不立基线, 在线照常翻译, 离线算「需要模型」并保留库里原值.
@@ -3439,7 +3439,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 metadata.plot = cleaned
                 return failed
             translated, names_altered = await self._translate_plot(
-                translator, metadata, field_language, use_cache, terms, kept_out=kept, baseline=baseline
+                translator,
+                metadata,
+                field_language,
+                use_cache,
+                terms,
+                kept_out=kept,
+                baseline=baseline,
+                retried=retried,
             )
             # (fork) 该翻译却没拿到译文 (模型答的不能用、服务没给出译文) 与改了人名同样处理: 留着库里的中文, 由队尾重译 (``translation_retry``)
             # 再试. 离线闸门拦下的不算: 那是「需要模型」, 不是失败
@@ -3723,6 +3730,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """影片简介的术语表 ``(必需, 可省略, 片商系列参考表)``, 口径见 ``translate_terms.film_terms``.
         别名取这部片演员在库里的别名; 查库失败时只用片内取值."""
         aliases: list[str] = []
+        renamed: list[str] = []
         try:
             names = [split_parenthetical(a.name)[0] for a in metadata.actors]
             actors = await self._repo.get_actors_by_names(names)
@@ -3730,15 +3738,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 split_parenthetical(a.name)[0] for a in metadata.actors if a.gender == ActorGender.MALE
             }
             for name in dict.fromkeys(n for n in names if n and n not in skip):
-                # (fork) 站点署名是旧艺名: 按别名找到唯一一位时用她的. 共用艺名认不出是谁, 不用; 男演员只会撞上女演员的别名, 不查
+                # (fork) 站点署名是旧艺名: 按别名找到唯一一位时用她的. 共用艺名看简介写的是哪一位, 认不出就不用; 男演员只会撞上女演员的别名, 不查
                 found = await self._repo.lookup_actors_by_name(name)
+                if len(found) > 1:
+                    known = await self._repo.get_actor_aliases_map([a.id for a in found if a.id is not None])
+                    who = named_in_text([[a.name, *known.get(a.id or 0, [])] for a in found], metadata.plot or "")
+                    found = [] if who is None else [found[who]]
                 if len(found) == 1:
                     actors.append(found[0])
                     aliases.append(found[0].name)
+                    renamed.append(found[0].name)
             ids = [a.id for a in actors if a.id is not None]
             if ids:
-                for known in (await self._repo.get_actor_aliases_map(ids)).values():
-                    aliases += known
+                for others in (await self._repo.get_actor_aliases_map(ids)).values():
+                    aliases += others
         except Exception as e:
             current().warning("actor aliases lookup for plot translation failed", error=str(e))
         return film_terms(
@@ -3747,6 +3760,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             aliases,
             [v for v in (metadata.studio, metadata.publisher, metadata.series) if v],
             metadata.plot or "",
+            renamed,
         )
 
     @staticmethod
@@ -3806,6 +3820,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         *,
         kept_out: list[str] | None = None,
         baseline: str | None = None,
+        retried: int = 0,
     ) -> tuple[str | None, bool]:
         """翻译影片简介并保护人名: 演员名等换成占位符送翻译, 译后还原并核对 (见 ``llm/term_guard.py``);
         片商 / 系列名只进提示词参考表. 占位符丢失或必需名字没有原样出现在译文里时跳过缓存重试一次, 仍不合格记
@@ -3878,7 +3893,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback_raw = ""  # 首译的模型原样输出 (含占位符), 回退时写回缓存
         roles = assign_roles(guarded.terms, (*required, *aliases), metadata.directors)
         for attempt in (1, 2):
-            with playing(roles):  # (fork) 人名换成替身再送模型, 见 ``llm/stand_in.py``
+            with playing(roles, 2 * retried + attempt - 1):  # (fork) 人名换成替身再送模型, 见 ``llm/stand_in.py``
                 raw = await self._translate_field(
                     translator,
                     guarded.text,

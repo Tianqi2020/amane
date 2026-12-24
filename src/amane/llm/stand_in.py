@@ -5,6 +5,8 @@
 
 替身用字中日同形、简繁同形, 不与原文撞字, 不会在中文里由相邻两个词拼出来 (「里沙」会命中「房间里沙发」), 也不是假名人名常被译成的写法
 (原文另有「さなえ」时模型写出的「早苗」会被当成替身). 纯函数, 名单由调用方经 ``playing`` 给出.
+
+同一篇再问时换一个名 (``turn``): 有的替身总被模型换成称呼, 换问法也留不住, 换个名就留得住.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from dataclasses import dataclass
 
 from .term_guard import squash
 
-__all__ = ["Dressed", "Role", "assign_roles", "current_roles", "dress", "playing"]
+__all__ = ["Dressed", "Role", "assign_roles", "current_roles", "current_turn", "dress", "playing"]
 
 _WOMEN = {
     "奈津子": "Natsuko",
@@ -168,12 +170,12 @@ def _without_romaji(text: str, romaji: Sequence[str]) -> str:
     return re.sub("([（(])([^（）()]*)([）)])", clean, text)
 
 
-def dress(text: str, roles: Sequence[Role]) -> Dressed:
-    """``text`` 里的占位符换成替身. 同样的原文与名单永远得到同样的替身; 替身用完时其余的留着占位符."""
+def dress(text: str, roles: Sequence[Role], turn: int = 0) -> Dressed:
+    """``text`` 里的占位符换成替身. 同样的原文、名单与 ``turn`` (这是第几次再问) 永远得到同样的替身; 替身用完时其余的留着占位符."""
     text = _NICKNAME.sub(r"\1ちゃん", text)
     marks = [i for m in _MARK.finditer(text) if (i := int(m[1]) - 1) in range(len(roles))]
     used = Counter(marks)
-    women, men, surnames = (_free(pool, text) for pool in (_WOMEN, _MEN, _SURNAMES))
+    women, men, surnames = _free(_WOMEN, text, turn), _free(_MEN, text, turn), _free(_SURNAMES, text)
     given_of: dict[int, str] = {}
     surname_of: dict[int, str] = {}
     shown: dict[int, str] = {}
@@ -211,23 +213,32 @@ def dress(text: str, roles: Sequence[Role]) -> Dressed:
     )
 
 
-def _free(pool: Iterable[str], text: str) -> Iterator[str]:
+def _free(pool: Iterable[str], text: str, turn: int = 0) -> Iterator[str]:
+    """不与原文撞字的替身, 从第 ``turn`` 个开始轮着给."""
     lowered = text.lower()
-    return (name for name in pool if name not in text and _ROMAJI.get(name, name).lower() not in lowered)
+    names = [name for name in pool if name not in text and _ROMAJI.get(name, name).lower() not in lowered]
+    start = turn % len(names) if names else 0
+    return iter(names[start:] + names[:start])
 
 
 _ROLES: ContextVar[tuple[Role, ...]] = ContextVar("stand_in_roles", default=())
+_TURN: ContextVar[int] = ContextVar("stand_in_turn", default=0)
 
 
 @contextmanager
-def playing(roles: Sequence[Role]) -> Generator[None]:
-    """这段时间里送翻译的原文, 占位符各是谁 (``assign_roles``). 没给时占位符原样送."""
-    token = _ROLES.set(tuple(roles))
+def playing(roles: Sequence[Role], turn: int = 0) -> Generator[None]:
+    """这段时间里送翻译的原文, 占位符各是谁 (``assign_roles``), 这是第几次再问 (``turn``). 没给时占位符原样送."""
+    token, turn_token = _ROLES.set(tuple(roles)), _TURN.set(turn)
     try:
         yield
     finally:
         _ROLES.reset(token)
+        _TURN.reset(turn_token)
 
 
 def current_roles() -> tuple[Role, ...]:
     return _ROLES.get()
+
+
+def current_turn() -> int:
+    return _TURN.get()

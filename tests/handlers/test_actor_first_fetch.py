@@ -43,10 +43,11 @@ async def _actor(repo: Repository, name: str, raw: dict[str, dict[str, object]] 
     return saved.id
 
 
-async def _take_tasks(repo: Repository) -> list[dict[str, object]]:
-    """取走排队中的演员刮削 (当作已跑完), 返回各自的参数."""
+async def _take_tasks(repo: Repository, *, only: int | None = None) -> list[dict[str, object]]:
+    """取走排队中的演员刮削 (当作已跑完), 返回各自的参数. ``only``: 只取这位演员的."""
     async with repo._write_session() as session:
         rows = list((await session.exec(select(Task).where(col(Task.type) == TaskType.ACTOR_SCRAPE))).all())
+        rows = [row for row in rows if only is None or row.payload["actor_id"] == only]
         payloads = [dict(row.payload) for row in rows]
         for row in rows:
             await session.delete(row)
@@ -233,6 +234,22 @@ async def test_blocked_site_is_probed_by_one_actor_until_it_recovers(repo: Repos
     await note_first_fetches(repo, ids[1], {}, [_outcome(FailureReason.NOT_FOUND)])  # 站点有了确定的答复: 已恢复
     stamp += timedelta(hours=30)
     assert await schedule_actor_retries(repo, HotSettings(), now=stamp, last_round=last_round) == 3
+
+
+async def test_slow_round_is_not_taken_for_a_blocked_site(repo: Repository) -> None:
+    """一位要查十几分钟, 比一轮长: 新排的都没跑完时, 按更早排过的演员后来有没有取到判断."""
+    ids = [await _actor(repo, name) for name in "甲乙丙丁戊"]
+    await repo.note_actor_sites_never_fetched({(i, SITE): NOW for i in ids})
+    last_round: dict[str, set[int]] = {}
+    stamp = NOW + timedelta(hours=2)
+    for expected in ({ids[0]}, {ids[0], ids[1]}):
+        assert await schedule_actor_retries(repo, HotSettings(), now=stamp, limit=1, last_round=last_round) == 1
+        assert last_round == {SITE: expected}
+        stamp += timedelta(minutes=10)
+    assert len(await _take_tasks(repo, only=ids[0])) == 1
+    await note_first_fetches(repo, ids[0], {}, [_outcome(FailureReason.NOT_FOUND)])
+    assert await schedule_actor_retries(repo, HotSettings(), now=stamp, last_round=last_round) == 3
+    assert last_round == {SITE: set(ids[1:])}
 
 
 async def test_probe_waits_while_last_round_is_still_running() -> None:
