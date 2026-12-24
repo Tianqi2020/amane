@@ -1,10 +1,10 @@
 # 115 网盘整理
 
-(fork) 盘点用户在 115 上选定的文件夹, 建立本地文件索引, 按番号与片库对应, 再按清单清理垃圾与完全相同的副本、把影片按番号与版本归档到顶层文件夹 (`cloud115.archive_root`). 同一番号的不同版本全部保留, 取舍不在当前范围. 可信文件夹里没加密的原档由后台下载、核对、加密重新打包后换掉. 弃置影片的包可以传到 115, 115 上的原档可以取回本机, 论坛找到的链接可以交给 115 云下载.
+(fork) 盘点用户在 115 上选定的文件夹, 建立本地文件索引, 按番号与片库对应, 再按清单清理垃圾与完全相同的副本、把影片按番号与版本归档到顶层文件夹 (`cloud115.archive_root`). 同一番号的不同版本全部保留, 取舍不在当前范围. 可信文件夹里没加密的原档由后台下载、核对、加密重新打包后换掉. 弃置影片的包与[转码](transcode.md)的成品可以传到 115, 115 上的原档可以取回本机, 论坛找到的链接可以交给 115 云下载.
 
 ## 模块与边界
 
-- 逻辑在 `cloud115/`, 任务处理器 `handlers/cloud115.py`, 接口 `api/routes/cloud115.py` (前缀 `/cloud115`), 表见 `db/cloud115_models.py`. 后台重新打包在 `cloud115/repack/`, 接口另在 `api/routes/cloud115_repack.py`; 弃置包上传、云下载与取回在 `cloud115/jobs/`, 接口另在 `api/routes/cloud115_jobs.py`.
+- 逻辑在 `cloud115/`, 任务处理器 `handlers/cloud115.py`, 接口 `api/routes/cloud115.py` (前缀 `/cloud115`), 表见 `db/cloud115_models.py`. 后台重新打包在 `cloud115/repack/`, 接口另在 `api/routes/cloud115_repack.py`; 弃置包与转码成品的上传、云下载与取回在 `cloud115/jobs/`, 接口另在 `api/routes/cloud115_jobs.py`.
 - 盘点 (`scan.py`)、清单 (`plan.py`)、执行与撤销 (`apply.py`) 只依赖 `api.py::Cloud115Api` 协议; 网页接口实现在 `web_api.py`. 测试使用内存网盘 (`tests/cloud115/fake.py`), 不访问 115.
 - 不依赖第三方 115 客户端: `web_api.py` 只实现上述步骤用到的接口, 全部请求经同一个间隔 (`request_gap_*`).
 - 索引不对 `metadata` 建外键, 按比对键 (`match_key`) 在查询时对应: 片库里没有的番号同样保留.
@@ -72,6 +72,7 @@
 - 换包经 `apply.py::Applier` 写 `cloud115_ops`, 批次号为原档 id 的负数 (`pipeline.py::batch_of`), 与任务 id 分开; 撤销走同一个 `CLOUD115_APPLY`. 撤销过的原档标为「不再管」, 用户点「重试」才再做.
 - 没打包的视频排在压缩包之后做, 同一个文件已经在核实过的新包里时 (`cloud115_originals.py::cloud115_packed_copies`) 不再下载打包; 它列进清单的「完全相同的副本」, 只由用户执行清单时删除.
 - 标称片长取片库的, 片库里没有这部片时取本机 r18.dev 数据的 (`repack/runtimes.py`); 都没有就不核对. 服务每次启动给已经换好、当时没得比的补核一遍, 不符只写进说明, 不改状态.
+- 打包以后解开的原档可以留给转码 (`pipeline.py::Intake`, 由 `transcode/intake.py` 实现), 新包的核对与换包不受影响. 留下的占满时, 下载之前停在 `TRANSCODING`.
 - 有问题的原档记下原因后跳过, 不影响其他原档. 只有 `pipeline.py::ACCEPTABLE` 里的问题允许用户「照样做」.
 - 登录失效、风控、缺密码、磁盘满等影响全部原档的问题使服务自己停下, 原因 (`Cloud115PauseReason`) 存库并登记告警 `cloud115_repack_stopped`, 重启后再次登记.
 - 线程数与每日上限途中生效; 别的任务用硬盘时只降低下载的名额 (`transfer/courier.py::TransferSlots`), 上传是最慢的一步, 不降.
@@ -79,17 +80,18 @@
 - 其余设置改变时, 正在做的一轮立即结束并按新设置重新开始. 临时文件夹换位置时删除旧位置的中间文件.
 - 钥匙与密码取自弃置设置, 包登记在 `discard_packs` (种类 `archive`), 见 [fork-discard.md](fork-discard.md).
 
-## 上传弃置包、云下载与取回
+## 上传、云下载与取回
 
 `cloud115_jobs` 每行是一部片的一件事 (`Cloud115JobKind`), 由 `jobs/service.py::JobService` 排队执行, 每种一个模块. 只和 115 交换几个请求的 (`service.py::_QUICK`) 有自己的位置, 不排在大文件后面. 与重新打包一样是常驻服务, 开关存 `cloud115_job_state`, 影响全部的问题使它自己停下并登记告警 `cloud115_transfer_stopped`.
 
 - 名额的先后 (`slots.py::Lane`): 用户点的取回、弃置包上传、后台重新打包.
 - 每一步先把结果写进 `plan` (`jobs/records.py::JobPlan`) 再往下做, 重启后按它接着做. 同一部片、同一种事只能有一件没做完的 (`cloud115_add_job`).
-- 上传的顺序: 全部传到「打包暂存」并核对 → 经 `apply.py::Applier` 移到番号文件夹 → `record_discard_pack_upload` → 本机的包移到等待上传文件夹的「已上传」, 不删除. 批次号见 `jobs/records.py::batch_of`, 不与任务 id、重新打包的批次重叠.
+- 弃置包与转码成品的上传共用 `jobs/sending.py`; 目标位置有同名的别的文件时换名字, 不覆盖.
+- 弃置包上传的顺序: 全部传到「打包暂存」并核对 → 经 `apply.py::Applier` 移到番号文件夹 → `record_discard_pack_upload` → 本机的包移到等待上传文件夹的「已上传」, 不删除. 批次号见 `jobs/records.py::batch_of`, 不与任务 id、重新打包的批次重叠.
 - 115 上已有大小与 SHA-1 都相同的包时不重传, 只登记.
-- 弃置的视频多由原档转码, 它的版本由 `jobs/source.py` 推出, 推不出时留给用户在「来源」页选. 视频包放版本文件夹, 数据包与缓存包放番号文件夹.
+- 弃置的视频多由原档转码, 它的版本由 `jobs/source.py` 推出, 本程序转码的以转码记录为最先, 推不出时留给用户在「来源」页选. 视频包放版本文件夹, 数据包与缓存包放番号文件夹.
 - 取回只读 115. 整部片先下载到临时文件夹, 核对并解开后才放进 `cloud115.fetch_folder/<番号>`, 字幕在前、视频在后, 不覆盖已有文件. 该文件夹没有默认值, 未设置时拒绝取回.
-- 取回时记下每个视频的 SHA-1 与版本: 之后弃置这部片时, 用它判断来源与是否核实过.
+- 取回时记下每个视频的 SHA-1 与版本: 之后弃置或转码这部片时, 用它判断来源与是否核实过.
 - 换取回位置时只搬还没入库的影片 (`jobs/relocate.py`); 已入库的由整理移动.
 - 云下载 (`jobs/cloud.py`): 一次交一组链接 (`cloud_download/links.py`, 次序同论坛的链接清单), 没下成换下一组. 等 115 下载时停在 `WAITING` + `CLOUD_RUNNING`, 到点再看, 几部片合用一份任务列表 (`cloud_download/board.py`). 只取消我们自己交的任务; 换链接或取消都不删已经下到的文件.
 - 取消云下载分两步: 先标 `CANCELED` + `CLOUD_RUNNING`, 下一轮由 `drop_canceled` 到 115 上取消任务后清掉原因. 暂停时取消的等继续后处理.
