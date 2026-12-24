@@ -258,7 +258,7 @@ async def queue_batch(
     if state.day != today:
         state.day, state.queued_today = today, 0
     room = DAILY_FILMS - state.queued_today
-    active = (TaskStatus.PENDING, TaskStatus.RUNNING)
+    active = (TaskStatus.QUEUED, TaskStatus.RUNNING)
     if room <= 0 or await repo.count_tasks(active, (TaskType.SCRAPE,), min_priority=0):
         return {"films": 0}
     scraping = config.scraping
