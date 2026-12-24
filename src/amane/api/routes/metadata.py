@@ -167,19 +167,25 @@ async def _performer_flag_of(repo: RepoDep, metadata_id: int) -> PerformerFlagIn
 
 @dataclass(frozen=True)
 class _ObtainedImages:
-    """(fork) 完整度判图片项要的两样: 开着下载的检查项, 与这批影片的图片地址里真下到的资源键."""
+    """(fork) 完整度判定要另查的: 开着下载的图片项, 这批影片的图片地址里真下到的资源键, 各片还有站没答复过的缺项."""
 
     downloaded: frozenset[CompletenessItem]
     usable: frozenset[str]
+    unchecked: Mapping[int, frozenset[CompletenessItem]]
 
     @classmethod
     async def load(cls, repo: RepoDep, config: ConfigDep, items: Sequence[Metadata]) -> Self:
         downloaded = downloaded_items(config.hot.scraping.download_resources)
         keys = {key for m in items for key in resource_keys(m, downloaded)}
-        return cls(downloaded, frozenset(await repo.usable_resource_keys(keys)) if keys else frozenset())
+        return cls(
+            downloaded,
+            frozenset(await repo.usable_resource_keys(keys)) if keys else frozenset(),
+            await repo.unchecked_items([m.id for m in items if m.id is not None]),
+        )
 
     def states(self, meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
-        return completeness_states(meta, downloaded=self.downloaded, usable=self.usable)
+        unchecked = self.unchecked.get(meta.id, frozenset()) if meta.id is not None else frozenset()
+        return completeness_states(meta, downloaded=self.downloaded, usable=self.usable, unchecked=unchecked)
 
 
 def _completeness_marks(
@@ -243,7 +249,7 @@ async def list_metadata(
 ) -> MetadataListResponse:
     held_ids = await repo.marked_metadata_ids() if processing_hold else None
     definition = require_known_definition(filters.definition)
-    missing_items = filters.missing_items(config.hot.completeness.required)
+    required = config.hot.completeness.required
     id_subquery_sql = None
     if filters.saved_query_id is not None:
         id_subquery_sql = await resolve_saved_query_id_subquery(repo, filters.saved_query_id, SavedQueryEntity.METADATA)
@@ -296,9 +302,11 @@ async def list_metadata(
         content_type=filters.content_type,
         id_subquery_sql=id_subquery_sql,
         random_seed=seed,
-        missing_items=missing_items,
+        missing_items=filters.missing or (),
         missing_unscraped=filters.missing_unscraped,
         missing_downloaded=downloaded_items(config.hot.scraping.download_resources),  # (fork)
+        missing_required=required if filters.missing_required else (),  # (fork)
+        source_none_items=required if filters.required_source_none else (),  # (fork)
         performer_flag=filters.performer_flag,  # (fork)
         plot_translation=filters.plot_translation,  # (fork)
     )
@@ -334,6 +342,7 @@ async def _semantic_list(
         raise HTTPException(status_code=503, detail="语义检索未启用")
     allowed_ids = None
     if filters.active or search or held_ids is not None:
+        required = config.hot.completeness.required
         allowed_ids = await repo.list_metadata_ids(
             ids=held_ids,
             keyword=search,
@@ -355,9 +364,11 @@ async def _semantic_list(
             definition=definition,
             content_type=filters.content_type,
             id_subquery_sql=id_subquery_sql,
-            missing_items=filters.missing_items(config.hot.completeness.required),
+            missing_items=filters.missing or (),
             missing_unscraped=filters.missing_unscraped,
             missing_downloaded=downloaded_items(config.hot.scraping.download_resources),  # (fork)
+            missing_required=required if filters.missing_required else (),  # (fork)
+            source_none_items=required if filters.required_source_none else (),  # (fork)
             performer_flag=filters.performer_flag,  # (fork)
             plot_translation=filters.plot_translation,  # (fork)
         )

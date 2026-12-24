@@ -91,13 +91,15 @@ def actor_terms(
 ) -> tuple[list[str], list[str], list[str]]:
     """演员简介的术语表 ``(必需, 可省略, 片商系列参考表)``; ``known`` = ``Repository.list_protected_names()`` 的三组.
 
-    必需 = 本人展示名 (简介开头写的是别名时, 那个别名也算, 免得主语被译丢), 加简介里出现的库内其他演员名;
+    必需 = 本人展示名 (简介开头写的是别名时, 那个别名也算, 免得主语被译丢) 与单独写出的名 (不带姓), 加简介里出现的库内其他演员名;
     可省略 = 本人别名、其他演员 3 字以上的别名、2 个汉字的其他演员名 (太短可能只是普通词; 译文可以省略, 保留则必须原样); 参考表 = 简介里出现的片商 / 系列 / 厂牌名
     (不做占位符, 只在提示词里要求不要音译成汉字).
     """
     people, orgs, known_aliases = known
     own_aliases = [n.strip() for n in own_aliases if _usable_alias(n)]
     required = [name.strip()] if usable_term(name, own=True) and _in_text(name.strip(), text) else []
+    own_names = [name, *own_aliases]
+    required += [*given_name_tokens(own_names, text), *own_given_names(own_names, text)]
     required += [n for n in own_aliases if _opens(n, text)]
     optional: list[str] = []
     for n in known_names_in(text, people):
@@ -280,7 +282,7 @@ def film_terms(
     required += [*given_name_tokens(own_names, text), *own_given_names(own_names, text)]
     for raw in (*actors, *directors):
         base, inner = split_parenthetical(raw)
-        if usable_term(base, own=True):
+        if usable_term(base, own=True) and not is_maker_name(base):  # 来源会把片商名填进导演栏
             required.append(base)
         if inner and usable_term(inner):
             optional.append(inner)

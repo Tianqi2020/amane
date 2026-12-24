@@ -172,6 +172,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="PR389",
+        title="同名别人的页面按年份排除; 最新艺名按影片署名先后与 avbase 并用名判定; 普通词不当别名; 变性提示不凭昵称与别名撞名",
+        effective_at=datetime(2026, 12, 23, 22, 19, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

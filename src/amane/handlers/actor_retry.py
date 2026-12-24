@@ -168,10 +168,11 @@ class ActorRetryScheduler:
         worker_paused: Callable[[], bool] = lambda: False,
         *,
         poll_seconds: float = POLL_SECONDS,
-        crawlers: CrawlerSource | None = None,
+        get_crawlers: Callable[[], CrawlerSource | None] = lambda: None,
         unavailable_sites: Callable[[], Collection[str]] = tuple,
     ) -> None:
-        self._crawlers = crawlers
+        """``get_crawlers`` 每轮取当前的抓取器工厂: 保存设置会重建工厂, 持有旧的就看不到新填的密钥."""
+        self._get_crawlers = get_crawlers
         self._unavailable_sites = unavailable_sites
         self._repo = repo
         self._get_hot = get_hot
@@ -219,7 +220,7 @@ class ActorRetryScheduler:
             return 0
         try:
             with as_system_origin():  # (fork) 新启用资料站的存量补抓是系统自己排的, 不进手动的零散任务组
-                await sync_new_profile_sites(self._repo, self._get_hot(), self._crawlers)
+                await sync_new_profile_sites(self._repo, self._get_hot(), self._get_crawlers())
         except Exception:
             logger.warning("actor site backfill failed", exc_info=True)
         queued = await schedule_actor_retries(

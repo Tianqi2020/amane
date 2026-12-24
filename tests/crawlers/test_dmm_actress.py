@@ -82,6 +82,10 @@ class TestParse:
         placeholder = parse_actress({"actress": {**ACTRESS, "imageUrl": "https://x.invalid/noimage.jpg"}}, "1")
         assert placeholder is not None and placeholder.image_urls == []
 
+    def test_old_name_in_brackets_becomes_an_alias(self) -> None:
+        meta = parse_actress({"actress": {**ACTRESS, "name": "花野みはる（星野杏）"}}, "1")
+        assert meta is not None and (meta.name, meta.aliases) == ("花野みはる", ["星野杏"])
+
     def test_unknown_actress_is_none(self) -> None:
         assert parse_actress({"actress": None}, "9") is None
         assert parse_actress({"actress": {"id": "9", "name": ""}}, "9") is None

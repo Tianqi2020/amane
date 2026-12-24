@@ -1,5 +1,5 @@
 import { Badge, List, Stack, Text, Tooltip } from "@mantine/core";
-import { IconAlertTriangle } from "@tabler/icons-react";
+import { IconAlertTriangle, IconMinus } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type { CompletenessItem, MetadataListItem } from "@/client/types.gen";
 import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
@@ -8,6 +8,17 @@ type CompletenessMarks = Pick<
   MetadataListItem,
   "missing" | "missing_source_none" | "actors_unknown"
 >;
+
+/** 角标内容: 还可能补上的缺项数; 缺的全是来源没有的只标「来源没有」; 不缺返回 null. */
+function useBadge(marks: CompletenessMarks) {
+  const { t } = useTranslation("metadata");
+  const missing = marks.missing?.length ?? 0;
+  const count = missing - (marks.missing_source_none?.length ?? 0);
+  if (missing === 0) return null;
+  return count > 0
+    ? { label: t("completeness.badge", { count }), color: "yellow", Icon: IconAlertTriangle }
+    : { label: t("completeness.sourceNone"), color: "gray", Icon: IconMinus };
+}
 
 /** 悬停提示: 缺哪几项, 其中来源本来就没有的单独标出. */
 function MissingList({ marks }: { marks: CompletenessMarks }) {
@@ -35,32 +46,30 @@ function MissingList({ marks }: { marks: CompletenessMarks }) {
 
 /** 海报角标; 没有缺项时不渲染. */
 export function CompletenessOverlayChip({ marks }: { marks: CompletenessMarks }) {
-  const { t } = useTranslation("metadata");
-  const count = marks.missing?.length ?? 0;
-  if (count === 0) return null;
+  const badge = useBadge(marks);
+  if (badge === null) return null;
   return (
     <OverlayChip title={<MissingList marks={marks} />}>
-      <IconAlertTriangle size={12} color="var(--mantine-color-yellow-4)" />
-      <OverlayChipLabel>{t("completeness.badge", { count })}</OverlayChipLabel>
+      <badge.Icon size={12} color={`var(--mantine-color-${badge.color}-4)`} />
+      <OverlayChipLabel>{badge.label}</OverlayChipLabel>
     </OverlayChip>
   );
 }
 
 /** 列表行内的缺项标记. */
 export function CompletenessBadge({ marks }: { marks: CompletenessMarks }) {
-  const { t } = useTranslation("metadata");
-  const count = marks.missing?.length ?? 0;
-  if (count === 0) return null;
+  const badge = useBadge(marks);
+  if (badge === null) return null;
   return (
     <Tooltip label={<MissingList marks={marks} />} multiline>
       <Badge
         size="xs"
-        color="yellow"
+        color={badge.color}
         variant="light"
-        leftSection={<IconAlertTriangle size={10} />}
+        leftSection={<badge.Icon size={10} />}
         style={{ flexShrink: 0 }}
       >
-        {t("completeness.badge", { count })}
+        {badge.label}
       </Badge>
     </Tooltip>
   );

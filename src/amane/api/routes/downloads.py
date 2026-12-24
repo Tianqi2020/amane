@@ -154,7 +154,7 @@ async def research_downloads(req: DownloadNumbersRequest, repo: RepoDep, config:
 
 @router.post("/start", status_code=202)
 async def start_downloads(req: DownloadStartRequest, repo: RepoDep, config: ConfigDep) -> DownloadActionResponse:
-    """把列表里的番号交给论坛: ``now`` 马上排一个只搜这些番号的论坛任务; ``schedule`` 只加入追踪, 等定时任务 (设置 > 论坛).
+    """把列表里的番号交给论坛: ``now`` 马上排一个只搜这些番号的论坛任务; ``schedule`` 只加入追踪, 等定时任务 (设置 → 论坛下载).
 
     论坛总开关关着时 409 ``forum_disabled`` (界面先问要不要开启定时任务), 登录状态不在这里拦 (任务会按登录失效如实报告)."""
     if not config.hot.forum.enabled:

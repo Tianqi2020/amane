@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
+from amane.aggregate.film_name_credits import NameCredit
 from amane.aggregate.latest_stage_name import SOUGOUWIKI_BASIS, CurrentName, decide_current_name
 from amane.crawlers.actor import ActorMetadata
 
@@ -132,3 +135,143 @@ def test_current_name_is_stable_when_recomputed_from_its_own_result() -> None:
     again = decide_current_name(snapshots, jump, "高宮菜々子", credited)
     assert again is not None
     assert again.name == "高宮菜々子"
+
+
+OLD_JUMP = ActorMetadata(name="旧名", current_name="旧名", aliases=["新名"])  # sougouwiki 页面名停在旧名
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "credits", "expected"),
+    [
+        pytest.param(
+            {"avbase": _avbase("旧名", None, UNDECIDED), "minnano": ActorMetadata(name="新名")},
+            [NameCredit("OLD-001", date(2022, 8, 16), "旧名"), NameCredit("NEW-001", date(2023, 7, 4), "新名")],
+            "新名",
+            id="库里影片最近署的是新名, minnano 主名也是它",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("旧名", None, UNDECIDED),
+                "minnano": ActorMetadata(name="新名"),
+                "javdb": ActorMetadata(name="新名", aliases=["旧名"]),
+            },
+            [],
+            "新名",
+            id="minnano 与另一个来源组的站主名一致",
+        ),
+        pytest.param(
+            {"minnano": ActorMetadata(name="新名"), "sougouwiki_like": ActorMetadata(name="別名")},
+            [],
+            "旧名",
+            id="只有 minnano 一站: 照 sougouwiki",
+        ),
+        pytest.param(
+            {"minnano": ActorMetadata(name="新名"), "avwiki_perfect": ActorMetadata(name="新名", aliases=["旧名"])},
+            [],
+            "旧名",
+            id="抄 minnano 的站不算另一个来源",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("新名"),
+                "minnano": ActorMetadata(name="新名"),
+                "javdb": ActorMetadata(name="新名", aliases=["旧名"]),
+            },
+            [],
+            "旧名",
+            id="avbase 快照没看过作品: 主名一致不算, 等补齐",
+        ),
+    ],
+)
+def test_older_page_name_is_not_taken_as_the_latest(
+    snapshots: dict[str, ActorMetadata], credits: list[NameCredit], expected: str
+) -> None:
+    """sougouwiki 页面名是旧艺名时不改回去; 展示名是新是旧结果都一样 (不来回翻)."""
+    for start in ("旧名", "新名"):
+        decided = decide_current_name(snapshots, OLD_JUMP, start, [], credits)
+        assert decided is not None
+        assert decided.name == expected, start
+        if expected == "新名":  # 已经改错的, 没有 sougouwiki 结果时也改得回来
+            alone = decide_current_name(snapshots, None, start, [], credits)
+            assert alone is not None and alone.name == expected
+
+
+def _parallel(*names: str) -> str:
+    return f"avbase 一年内「{names[0]}」与「{'」「'.join(names[1:])}」都有原创作品, 两个名字并用"
+
+
+def _bracket(new: str, old: str) -> NameCredit:
+    return NameCredit("AAA-001", date(2024, 1, 2), None, ((new, old),))
+
+
+# 库里影片最近署的是乙, 单看这一小部分作品会以为已经改名
+_LIBRARY_SAYS_B = [
+    NameCredit("A-1", date(2020, 1, 1), "甲"),
+    *(NameCredit(f"B-{y}", date(y, 1, 1), "乙") for y in (2022, 2023)),
+]
+
+
+@pytest.mark.parametrize(
+    ("parallel", "minnano", "credits", "display", "expected"),
+    [
+        pytest.param(("乙", "甲"), "甲", _LIBRARY_SAYS_B, "甲", "甲", id="展示名是并用的名字: 不照库里影片改"),
+        pytest.param(
+            ("甲", "乙"),
+            "乙",
+            [_bracket("乙", "甲")],
+            "甲",
+            "甲",
+            id="最近一部又署回展示名: 官方括号与 minnano 都没跟上",
+        ),
+        pytest.param(
+            ("乙", "甲"), "乙", [], "甲", "甲", id="最近一部署新名, 只有 minnano 主名也是它: 可能是一次性的名字"
+        ),
+        pytest.param(("乙", "甲"), None, [_bracket("乙", "甲")], "甲", "乙", id="最近一部署新名, 官方括号也认它"),
+        pytest.param(("乙", "甲", "丙"), "丙", [], "甲", "甲", id="最近一部与 minnano 主名不同: 不改"),
+        pytest.param(
+            ("乙", "丙"), "丙", [_bracket("丙", "乙")], "甲", "丙", id="展示名早已不用: 取 minnano 与官方认的"
+        ),
+        pytest.param(
+            ("乙", "丙"), "丙", [_bracket("乙", "丙")], "甲", "跳转名", id="展示名早已不用, 两个来源各说一个: 看下一条"
+        ),
+        pytest.param(("乙", "丙"), "丙", [], "別人", "跳转名", id="展示名不在这一页: 证明不了是同一个人"),
+    ],
+)
+def test_parallel_names_are_settled_among_themselves(
+    parallel: tuple[str, ...], minnano: str | None, credits: list[NameCredit], display: str, expected: str
+) -> None:
+    snapshots = {
+        "avbase": _avbase("头条", None, _parallel(*parallel)).model_copy(update={"aliases": ["甲", "乙", "丙"]})
+    }
+    if minnano is not None:
+        snapshots["minnano"] = ActorMetadata(name=minnano)
+    jump = ActorMetadata(name="x", current_name="跳转名")
+    for _ in range(3):  # 拿结果当展示名再算, 不来回翻
+        decided = decide_current_name(snapshots, jump, display, [], credits)
+        assert decided is not None and decided.name == expected
+        if expected == "跳转名":
+            break
+        display = decided.name
+
+
+@pytest.mark.parametrize(("display", "expected"), [("花野あい", None), ("モカ", "Alice")])
+def test_full_name_is_not_replaced_by_a_generic_name(display: str, expected: str | None) -> None:
+    decided = decide_current_name({}, None, display, [], [_bracket("Alice", display)])
+    assert (decided.name if decided is not None else None) == expected
+
+
+@pytest.mark.parametrize(
+    ("official", "expected"),
+    [
+        pytest.param([], "乙", id="minnano 与另一个来源组的站主名都是最近一部署的名字"),
+        pytest.param(["甲"], "甲", id="官方出演者栏还署着展示名: 不改"),
+    ],
+)
+def test_newest_parallel_name_is_taken_when_two_pages_agree(official: list[str], expected: str) -> None:
+    snapshots = {
+        "avbase": _avbase("甲", None, _parallel("乙", "甲")),
+        "minnano": ActorMetadata(name="乙", aliases=["甲"]),
+        "javstash": ActorMetadata(name="乙"),
+    }
+    decided = decide_current_name(snapshots, None, "甲", official)
+    assert decided is not None and decided.name == expected

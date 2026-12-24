@@ -14,7 +14,7 @@ from amane.crawlers import archive, archive_pool
 from amane.crawlers.archive import Snapshot, fetch_snapshot_html, find_snapshot
 from amane.crawlers.http import HttpClient
 from amane.crawlers.queue_clock import QueueClock, bind_queue_clock
-from amane.media.archive_still import _SnapshotDownloader
+from amane.media.archive_still import SnapshotDownloader
 from amane.net.errors import FailureKind, RequestError, RequestFailure, SourceError
 from amane.net.http import RateLimiters
 from amane.net.proxy_pool import ExitHealth, ExitRouter, pinned_exit
@@ -369,7 +369,7 @@ class TestFallbackToLegacyGate:
         client, _, health = _setup()
         web = Downloader(client.web_client.exit_router)
         raw_url = "https://web.archive.org/web/20190608123456id_/" + URL
-        downloader = _SnapshotDownloader(web, HttpClient(web=web), raw_url)  # type: ignore[arg-type]
+        downloader = SnapshotDownloader(web, HttpClient(web=web), raw_url)  # type: ignore[arg-type]
         assert await downloader.download("key", "dest") is True  # type: ignore[arg-type]
         assert seen == ["a", "b"]
         assert health.snapshot()[0]["cooling"] == {"web.archive.org": 20.0}

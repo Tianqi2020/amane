@@ -8,13 +8,19 @@ import { BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { COMPLETENESS_ITEMS } from "@/lib/exhaustive-maps";
 
-export type CompletenessMode = "any" | "required" | "items";
+export type CompletenessMode = "any" | "required" | "sourceNone" | "items";
 
-const MODES = ["any", "required", "items"] as const satisfies readonly CompletenessMode[];
+const MODES = [
+  "any",
+  "required",
+  "sourceNone",
+  "items",
+] as const satisfies readonly CompletenessMode[];
 
 export type CompletenessFilter = {
   mode: CompletenessMode;
   items: CompletenessItem[];
+  /** 只对「缺指定项」有效. */
   unscrapedOnly: boolean;
 };
 
@@ -25,7 +31,7 @@ interface CompletenessFilterControlsProps {
   enabled: boolean;
 }
 
-/** 「信息完整度」筛选: 不限 / 缺必需项 / 缺指定项, 附全库每项缺多少部. */
+/** 「信息完整度」筛选: 不限 / 缺必需项 (不含来源没有的) / 必需项来源没有 / 缺指定项, 附全库每项缺多少部. */
 export function CompletenessFilterControls({
   value,
   onChange,
@@ -40,8 +46,15 @@ export function CompletenessFilterControls({
     const entry = statsByItem.get(item);
     if (entry == null) return t(`completeness.items.${item}`);
     const unscraped = entry.missing - entry.source_none;
-    return `${t(`completeness.items.${item}`)} ${value.unscrapedOnly ? unscraped : entry.missing}`;
+    const count = {
+      any: entry.missing,
+      required: unscraped,
+      sourceNone: entry.source_none,
+      items: value.unscrapedOnly ? unscraped : entry.missing,
+    }[value.mode];
+    return `${t(`completeness.items.${item}`)} ${count}`;
   }
+  const requiredCounts = requiredItems.map(countLabel).join(" / ");
 
   return (
     <BrowseFilterSection label={t("completeness.section")} icon={<IconAlertTriangle size={16} />}>
@@ -71,12 +84,15 @@ export function CompletenessFilterControls({
       )}
       {value.mode === "required" && (
         <Text size="xs" c="dimmed">
-          {t("completeness.requiredHint", {
-            items: requiredItems.map(countLabel).join(" / "),
-          })}
+          {t("completeness.hints.required", { items: requiredCounts })}
         </Text>
       )}
-      {value.mode !== "any" && (
+      {value.mode === "sourceNone" && (
+        <Text size="xs" c="dimmed">
+          {t("completeness.hints.sourceNone", { items: requiredCounts })}
+        </Text>
+      )}
+      {value.mode === "items" && (
         <Switch
           size="sm"
           label={t("completeness.unscrapedOnly")}

@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import event
 from sqlmodel import select
 
+from amane.aggregate.actor_identity import identity_key
 from amane.db.models import Actor
 from amane.enums import ActorGender
 from amane.utils.name_key import match_key
@@ -125,3 +126,28 @@ async def test_solo_dates_skip_films_with_another_actress(repo: Repository) -> N
     assert refs.solo_dates == ("2020-01-01", "2022-01-01")  # 没有发行日的片不进窗口
     shared = await repo.get_actor_film_refs(ids["甲"], [ids["乙"]])
     assert shared.solo_dates == ("2020-01-01", "2022-01-01")
+
+
+@pytest.mark.parametrize(
+    ("linked", "listed", "record", "expected"),
+    [
+        pytest.param(["甲野花子"], ("乙野桃子", "甲野花"), None, [], id="两个名字都不认识"),
+        pytest.param(["甲野花子"], ("乙野桃子", "甲野花"), "pending", ["甲野花"], id="一个是转待审的人"),
+        pytest.param(["甲野花子"], ("乙野桃子", "甲野花"), "revoked", ["甲野花"], id="一个是用户撤回的人"),
+        pytest.param(["甲野花子"], ("乙野桃子",), "pending", ["乙野桃子"], id="只剩她: 可能是另一个写法"),
+        pytest.param(["甲野花子"], ("甲野花子", "乙野桃子"), "pending", [], id="名单里已有这位演员"),
+    ],
+)
+async def test_people_set_aside_for_review_stay_known(
+    repo: Repository, linked: list[str], listed: tuple[str, ...], record: str | None, expected: list[str]
+) -> None:
+    """只有参考站列了、转待审的人不是「没认出来的名字」: 不因为她不在名单上, 同片的人就失去影片侧佐证."""
+    meta = await repo.upsert_metadata("AAA-001", actors=linked, raw={"javlibrary": _cast(*listed)})
+    assert meta.id is not None
+    if record is not None:
+        entry = {"name": "乙野桃子", "status": record, "reason": "reference_only", "groups": ["javlibrary"]}
+        await repo.replace_costar_records(
+            meta.id, [{**entry, "reason": None if record == "revoked" else entry["reason"]}]
+        )
+    refs = await repo.get_actor_film_refs((await _ids(repo))["甲野花子"])
+    assert [key for key, _ in refs.cast_hits] == [identity_key(name) for name in expected]

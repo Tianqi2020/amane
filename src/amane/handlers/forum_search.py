@@ -47,8 +47,8 @@ _POSTPONE_TEXT = {
 }
 
 _STOP_TEXT = {
-    StopReason.LOGIN_REQUIRED: "论坛登录已失效, 请到设置 > 论坛里点「登录」重新登录",
-    StopReason.CHALLENGE_REQUIRED: "论坛的人机验证没有通过, 需要在登录窗口里过一次验证 (设置 > 论坛 > 登录)",
+    StopReason.LOGIN_REQUIRED: "论坛登录已失效, 请到「设置 → 论坛下载」里点「登录」重新登录",
+    StopReason.CHALLENGE_REQUIRED: "论坛的人机验证没有通过, 需要在「设置 → 论坛下载」里点「登录」, 在登录窗口里过一次验证",
     StopReason.BROWSER_UNAVAILABLE: "论坛浏览器起不来 (没装 camoufox 或没有显示环境), 请看日志",
     StopReason.TOO_MANY_FAILURES: "连续多个项目失败, 已停止 (多半是站点或登录有问题)",
 }

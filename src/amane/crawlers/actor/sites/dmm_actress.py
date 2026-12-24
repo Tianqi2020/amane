@@ -22,6 +22,7 @@ from amane.net.connectivity import ConnectivityOutcome
 from amane.net.errors import FailureReason, SourceError
 from amane.plugins.models import SourceCapability
 
+from ....parsing.actor_name import split_actor_aliases
 from ...base import CrawlerProfile
 from ...host_gate import paced
 from ..base import ActorCrawler, known_site_ids
@@ -65,7 +66,7 @@ def parse_actress(data: object, actress_id: str) -> ActorMetadata | None:
     actress = data.get("actress") if isinstance(data, dict) else None
     if not isinstance(actress, dict):
         return None
-    name = str(actress.get("name") or "").strip()
+    name, aliases = split_actor_aliases(str(actress.get("name") or ""))  # 改过名的写成 ``新名（旧名）``
     if not name:
         return None
     bust_text = str(actress.get("bust") or "").strip()
@@ -73,6 +74,7 @@ def parse_actress(data: object, actress_id: str) -> ActorMetadata | None:
     image = str(actress.get("imageUrl") or "").strip()
     return ActorMetadata(
         name=name,
+        aliases=aliases,
         gender=ActorGender.FEMALE,
         height=_cm(actress.get("height")),
         bust=int(bust.group(1)) if bust else None,
