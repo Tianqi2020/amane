@@ -142,6 +142,7 @@ async def test_revert_keeps_what_changed_after_the_split(repo: Repository) -> No
     assert (await _links(repo, films[2]))[1] == ["MIMI", "人工补的共演"]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("readable", [True, False])
 async def test_held_films_are_never_split(repo: Repository, monkeypatch: pytest.MonkeyPatch, readable: bool) -> None:
     actor_id, films = await _seed(repo)
