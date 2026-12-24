@@ -41,6 +41,7 @@ MIN_FILMS_UNRELATED: Final = 3
 SHARE_UNRELATED: Final = 0.8
 LEAD_FACTOR: Final = 2
 _SHOWN: Final = 5
+NO_OFFICIAL_ID: Final = "没有官方编号"
 _DMM_SITES: Final = frozenset({str(SiteName.DMM), str(SiteName.R18DEV)})
 _SITE_TEXT: Final = {
     str(SiteName.MGSTAGE): "MGStage",
@@ -163,4 +164,6 @@ def unresolved_reason(series: str, films: Sequence[Metadata]) -> str:
         parts.append(f"DMM 或 r18 收录了 {_shown(listed)}, 但没有挂系列")
     if absent:
         parts.append(f"DMM 与 r18 没有 {_shown(absent)} (没上架或已下架)")
-    return "; ".join(parts)
+    text = "; ".join(parts)
+    # DMM 与 r18 一部都没有, 或库里这个系列只有一部: 没有可对照的, 结案而不是待处理
+    return f"{NO_OFFICIAL_ID}: {text}" if films and (not listed or len(films) <= 1) else text

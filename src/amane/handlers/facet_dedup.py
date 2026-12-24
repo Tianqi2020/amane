@@ -82,6 +82,7 @@ from ..utils.name_variants import (
 from ..utils.series_name_check import SeriesFilm, series_name_problem
 from .actor_scrape import ActorCrawlerFactoryLike
 from .actor_stage_name import StageNameUpdater
+from .facet_official_ids import settle_pending  # (fork)
 from .genre_canon import GenreCanonService, tag_target
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_follow import follow_nfo
@@ -907,14 +908,15 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         (``db/repos/orphans.py``); 出了卡反倒让它一直留着."""
         if run.kind is not FacetKind.ACTOR:
             run.pending = [(draft, counts) for draft, counts in run.pending if not _names_empty(draft.names, counts)]
-        if not run.unattended:
+        if run.unattended:
+            for draft, _counts in run.pending:
+                await self._repo.add_pending_facet_dedup(draft)
+            await self._repo.withdraw_stale_pending_facet_dedup(
+                run.kind
+            )  # (fork) 只追加不替换: 名字已不存在的旧待审在这里清掉
+        else:
             await self._repo.replace_pending_facet_dedup(run.kind, run.pending)
-            return
-        for draft, _counts in run.pending:
-            await self._repo.add_pending_facet_dedup(draft)
-        await self._repo.withdraw_stale_pending_facet_dedup(
-            run.kind
-        )  # (fork) 只追加不替换: 名字已不存在的旧待审在这里清掉
+        await settle_pending(self._repo, self._hot, run.kind)  # (fork) 导演 / 厂牌按官方编号定
 
     async def _readings(self, kind: FacetKind, entities: Sequence[FacetDedupEntity]) -> Mapping[str, Sequence[Reading]]:
         """含汉字的名字的外部读音 (只有人名分类有); 来源缺失或查不到返回空表. 导演先查导演表, 演员先查演员表."""

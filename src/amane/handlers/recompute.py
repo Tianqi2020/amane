@@ -521,7 +521,9 @@ async def _legacy_review_fields_of(repo: Any, metadata_id: int) -> list[str]:
     return [
         str(row.review.field)
         for row in rows
-        if row.review.status is not NfoReviewStatus.MANUAL and not row.review.reason.startswith(RULE_REASON_PREFIX)
+        if row.review.status is not NfoReviewStatus.MANUAL
+        # (fork) 「片长对不上任何版本」的版次待定现在不进待审: 旧行算要结案的, 采用时撤掉
+        and (not row.review.reason.startswith(RULE_REASON_PREFIX) or "版本的片长都对不上" in row.review.reason)
     ]
 
 

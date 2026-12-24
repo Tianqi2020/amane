@@ -213,6 +213,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         note="走缓存重算即可; 影片快照缺女优编号的要先重新解析影片来源",
     ),
+    RuleChange(
+        id="A3-pending-actor",
+        title="来源页面待审按已存数据结案 (编号链、作品表); 生日与三围冲突按规则定; 英寸三围换算",
+        effective_at=datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

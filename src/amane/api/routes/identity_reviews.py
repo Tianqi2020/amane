@@ -52,7 +52,7 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         resolution=review.resolution,
         verdict=review.verdict,
         confidence=review.confidence,
-        reason=review.reason,
+        reason=_reason(review),
         file_duration=review.file_duration,
         difference_reasons=list(review.difference_reasons),
         differences=[IdentityDifference.model_validate(d) for d in review.differences if not d.get("context")],
@@ -60,6 +60,12 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         mgs_edition=_mgs_edition(review),
         updated_at=review.updated_at,
     )
+
+
+def _reason(review: IdentityReview) -> str:
+    """(fork) 片长不符的理由后面写清文件与各来源的分钟数."""
+    note = next((d.get("text") for d in review.differences if d.get("context") == "site_runtimes"), None)
+    return f"{review.reason} ({note})" if note else review.reason
 
 
 def _duration_gap(review: IdentityReview) -> IdentityDurationGap | None:

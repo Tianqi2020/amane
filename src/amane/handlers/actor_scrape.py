@@ -94,7 +94,7 @@ from ..db.repo_types import FacetChange, FacetGroupDraft, FacetRename, MetadataF
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..db.repos.facet_helpers import gender_source_label
-from ..enums import ActorField, ActorGender, MetadataField, SiteName
+from ..enums import LIBRARY_SITE, ActorField, ActorGender, MetadataField, SiteName
 from ..lineage.rule_changes import processed_before_latest_rule  # (fork)
 from ..media.images import probe_oriented_size  # (fork)
 from ..media.placeholders import size_policy_from_config
@@ -1365,7 +1365,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         """用户已人工结案 (如「保留库里现值」) 且候选没变的字段, 平票按来源顺序取的胜者不再覆盖库值.
 
         把该票改回「冲突」: 合并时该字段留空由库内值兜底; 随后记待审时指纹相同, 已结案的行不重开."""
-        ties = {name: vote for name, vote in resolution.votes.items() if vote.tiebreak}
+        ties = {name: vote for name, vote in resolution.votes.items() if vote.tiebreak or vote.settled}  # (fork)
         if not ties:
             return
         rows = await self._repo.list_actor_field_reviews(actor_id=actor_id, status=ActorFieldReviewStatus.RESOLVED)
@@ -1412,6 +1412,20 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 resolution=AUTO_PRIORITY,
             )
             for vote in resolution.tiebreaks
+        )
+        drafts.extend(  # (fork) 原本冲突、按规则定了的: 记一行已结案 (依据与候选保留, 可在审核页改判)
+            ActorFieldReviewDraft(
+                field=vote.field,
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+                kept_value=_scalar_of(
+                    getattr(actor, vote.field, None) if vote.winner_site == LIBRARY_SITE else vote.winner
+                ),
+                reason=vote.settled,
+                resolution=AUTO_MAJORITY,
+            )
+            for vote in resolution.votes.values()
+            if vote.settled
         )
         drafts.extend(  # 生日只差年份 (月日相同): 已采用 (取档次高的来源), 另一个年份与来源留在这一行
             ActorFieldReviewDraft(
@@ -1462,6 +1476,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for site, status in resolution.status.items()
             if status is SiteStatus.SUSPECT
         )
+        closed_from = len(drafts) - sum(1 for s in resolution.status.values() if s is SiteStatus.SUSPECT)  # (fork)
         drafts.extend(
             ActorFieldReviewDraft(
                 field=f"source:{site}",
@@ -1482,6 +1497,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             for site in sorted(resolution.unchecked_sites)
         )
+        drafts[closed_from:] = [_closed(draft, resolution) for draft in drafts[closed_from:]]  # (fork) 按规则结案
         await self._repo.replace_actor_field_reviews(actor_id, drafts)
         await self._repo.replace_actor_identity_records(
             actor_id,
@@ -2035,6 +2051,15 @@ def _one_draft_per_field(drafts: Sequence[ActorFieldReviewDraft]) -> list[ActorF
         reason = keep.reason if other.reason in keep.reason else f"{keep.reason}; {other.reason}"
         merged[draft.field] = replace(keep, reason=reason)
     return list(merged.values())
+
+
+def _closed(draft: ActorFieldReviewDraft, resolution: Resolution) -> ActorFieldReviewDraft:
+    """(fork) 来源待审按规则结案 (``aggregate/actor_unverified.py``); 没有结论的原样."""
+    found = resolution.closures.get(draft.field.partition(":")[2])
+    if found is None:
+        return draft
+    code, reason, digest = found
+    return replace(draft, reason=reason, resolution=code, evidence_digest=digest)
 
 
 def _scalar_of(value: object) -> str | int | None:
