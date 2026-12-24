@@ -2,9 +2,19 @@
 
 查重 (``actor_dup``)、站点结果的身份核对 (``actor_identity``) 与改名合并共用这一处判定."""
 
+import re
+import unicodedata
+
 from ..utils.name_key import has_han_or_kana, match_key
 
-__all__ = ["SHORT_KANA_MAX", "SHORT_NAME_MIN_KEY", "is_generic_name", "is_short_kana", "is_weak_name"]
+__all__ = [
+    "SHORT_KANA_MAX",
+    "SHORT_NAME_MIN_KEY",
+    "is_generic_name",
+    "is_given_only",
+    "is_short_kana",
+    "is_weak_name",
+]
 
 SHORT_NAME_MIN_KEY = 3
 """展示名的比对键至少几个字符才不算「短名」."""
@@ -19,6 +29,15 @@ def is_short_kana(name: str) -> bool:
     return 0 < len(text) <= SHORT_KANA_MAX and all(
         "\u3041" <= ch <= "\u3096" or "\u30a1" <= ch <= "\u30fa" or ch == "\u30fc" for ch in text
     )
+
+
+_ROMAJI_GIVEN = re.compile(r"[A-Za-z\u00c0-\u024f]{1,9}")
+"""单独一个词的罗马字; 再长的多半是姓名连写."""
+
+
+def is_given_only(name: str) -> bool:
+    """只有名没有姓: 短假名 (``かおり``), 或它的罗马字写法 (``Kaori``)."""
+    return is_short_kana(name) or _ROMAJI_GIVEN.fullmatch(unicodedata.normalize("NFKC", name).strip()) is not None
 
 
 def is_weak_name(name: str) -> bool:

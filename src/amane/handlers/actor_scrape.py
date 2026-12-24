@@ -119,7 +119,7 @@ from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
-from .actor_site_backfill import avbase_credit_mark  # (fork)
+from .actor_site_backfill import avbase_credit_mark, avbase_renamed_mark  # (fork)
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
@@ -743,7 +743,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
             # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
             await self._record_sources(actor, observations, attempts)
-            await self._mark_avbase_credit(payload, observations, attempts)  # (fork) 取到的 avbase 页与库里相同也算补过
+            await self._mark_avbase_credit(
+                payload, actor.name, observations, attempts
+            )  # (fork) 取到的 avbase 页与库里相同也算补过
             await note_first_fetches(self._repo, payload.actor_id, actor.raw, current().site_outcomes())  # (fork)
             await refund_unsent(self._repo, payload.actor_id, payload.only_sites, current().site_outcomes())  # (fork)
             rec.info("actor scrape unchanged", unchanged_sites=sorted(cache_hits), failed_sites=failed_sites)
@@ -966,7 +968,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 ),
             )
         # (fork) avbase 署名补齐: 这次真请求了 avbase 并得到确定的结果才记该演员已补; 请求不到的下次启动再排
-        await self._mark_avbase_credit(payload, observations, attempts)
+        await self._mark_avbase_credit(payload, actor.name, observations, attempts)
         await note_first_fetches(self._repo, payload.actor_id, saved.raw, current().site_outcomes())  # (fork)
         await refund_unsent(self._repo, payload.actor_id, payload.only_sites, current().site_outcomes())  # (fork)
         # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
@@ -1072,14 +1074,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         return any(row.status in unsettled for row in records)
 
     async def _mark_avbase_credit(
-        self, payload: ActorScrapePayload, observations: Sequence[SiteObservation], attempts: Sequence[FetchAttempt]
+        self,
+        payload: ActorScrapePayload,
+        name: str,
+        observations: Sequence[SiteObservation],
+        attempts: Sequence[FetchAttempt],
     ) -> None:
-        """(fork) avbase 署名补齐 (``refresh_sites`` 点了 avbase) 的完成标记: 这次真请求了 avbase 并得到确定的结果 (``avbase_credit_settled``)
-        才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记."""
+        """(fork) avbase 署名补齐与改名后重取 (``refresh_sites`` 点了 avbase) 的完成标记: 这次真请求了 avbase 并得到确定的结果 (``avbase_credit_settled``)
+        才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记. ``name``: 请求时的展示名."""
         if avbase_credit_settled(payload.refresh_sites, observations, attempts):
-            await self._repo.record_site_backfill(
-                avbase_credit_mark(payload.actor_id), origin="backfill", actors=1, now=datetime.now(UTC)
-            )
+            for mark in (avbase_credit_mark(payload.actor_id), avbase_renamed_mark(payload.actor_id, name)):
+                await self._repo.record_site_backfill(mark, origin="backfill", actors=1, now=datetime.now(UTC))
 
     @staticmethod
     async def _record_sources(actor: Actor, observations: list[SiteObservation], attempts: list[FetchAttempt]) -> None:
@@ -1539,7 +1544,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         """影片侧证据 (库里影片的网上出演名单写着页面上的名字) 采信了某个站, 而页面上的名字又是库里**另一位**演员的展示名或别名:
         两条实体很可能是同一个人 (改名前后). 只记一条待审 (``FacetDedupSource.CAST_NAME``), 不自动合并; 合并时按 12-16 的决定
         用现艺名、旧署名存为别名 (``suggested_canonical``: 页面主名 / 现名就是哪一方的名字就用哪一方). 用户判过不是同一个的组不再提.
-        (fork) 与 sougouwiki 艺名合并同一口径: 只靠多人共用的别名或只有名没有姓的短假名连到对方 (``StageNameUpdater.link_weakness``)、
+        (fork) 与 sougouwiki 艺名合并同一口径: 只靠多人共用的别名或只有名没有姓的短名连到对方 (``StageNameUpdater.cast_link_weakness``)、
         或对方在库里一部作品都没有时不提."""
         present = [meta for meta in results.values() if meta is not None]
         for site, assessment in resolution.assessments.items():
@@ -1550,22 +1555,25 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if not isinstance(matched, list) or not matched:
                 continue  # 不是靠影片侧证据采信的
             current_keys = {identity_key(n) for n in (meta.current_name, meta.name) if n}
-            for other_id in sorted(await self._stage_names.entity_ids_named(page_entity_names(meta, present))):
+            page_names = page_entity_names(meta, present)
+            for other_id in sorted(await self._stage_names.entity_ids_named(page_names)):
                 other = await self._repo.get_actor(other_id)
                 if other is None or other.id == actor.id:
                     continue
-                if await self._stage_names.link_weakness(other, meta, 0, actor.name) is not None:  # (fork)
+                if await self._stage_names.cast_link_weakness(other, meta, actor.name) is not None:  # (fork)
                     continue
                 if await self._stage_names.has_no_films([other.name]):  # (fork) 合并不影响片库, 不值得请人看
                     continue
                 canonical = other.name if identity_key(other.name) in current_keys else actor.name
+                # (fork) 写真正连到对方的名字: 名单上写着的那个 (``cast_name``) 可能只是这位自己的
+                links = [n for n in page_names if other_id in await self._stage_names.entity_ids_named([n])]
                 draft = FacetGroupDraft(
                     kind=FacetKind.ACTOR,
                     names=[actor.name, other.name],
                     suggested_canonical=canonical,
                     reason=(
-                        f"{site} 的页面名字「{assessment.detail.get('cast_name')}」同时是另一位演员的名字, "
-                        f"库里这位的 {len(matched)} 部影片的网上出演名单也写着它: 疑似同一人 (改名前后), 需要人工确认"
+                        f"{site} 的页面名字「{assessment.detail.get('cast_name')}」写在库里这位的 {len(matched)} 部影片的网上出演名单上, "
+                        f"页面又列着另一位演员的名字「{'、'.join(links)}」: 疑似同一人 (改名前后), 需要人工确认"
                     ),
                     source=FacetDedupSource.CAST_NAME,
                 )

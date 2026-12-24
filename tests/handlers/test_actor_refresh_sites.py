@@ -17,7 +17,12 @@ from amane.crawlers.block import FailureReason
 from amane.db.models import FacetKind, Task, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
-from amane.handlers.actor_site_backfill import avbase_credit_mark, queue_avbase_credit_backfill
+from amane.handlers.actor_site_backfill import (
+    avbase_credit_mark,
+    avbase_renamed_mark,
+    queue_avbase_credit_backfill,
+    queue_avbase_renamed_backfill,
+)
 from amane.handlers.models import ActorScrapePayload
 from amane.net.errors import SourceError
 
@@ -214,6 +219,29 @@ async def test_credit_backfill_queues_refresh_and_skips_done_and_single_name_act
     assert await queue_avbase_credit_backfill(repo, hot) == 1
     await repo.record_site_backfill(avbase_credit_mark(changed), origin="backfill", actors=1, now=datetime.now(UTC))
     assert await queue_avbase_credit_backfill(repo, hot) == 0
+
+
+async def test_actor_renamed_after_the_avbase_page_was_taken_is_fetched_once_by_the_new_name(repo: Repository) -> None:
+    """库里的 avbase 页没有现在的展示名 (改名前取的): 按新名重取一次; 页面列着展示名的、已按这个名字请求过的不排."""
+    renamed = await _actor(repo, "丁")  # 快照是「甲、乙」那一页
+    listed = await _actor(repo, "乙")
+    hot = _hot()
+    assert await queue_avbase_renamed_backfill(repo, hot) == 1
+    [task] = await _queued(repo)
+    assert task.payload["actor_id"] == renamed != listed
+    assert task.payload["only_sites"] == ["avbase"] and task.payload["refresh_sites"] == ["avbase"]
+    crawler = _Crawler(ActorMetadata(name="甲", aliases=["乙"]))  # 站点没有新名字的页, 仍给旧名那一页
+    await _run(repo, crawler, ActorScrapePayload.model_validate(task.payload))
+    assert crawler.calls[0] == "丁"
+    assert avbase_renamed_mark(renamed, "丁") in await repo.list_backfilled_sites()
+    assert await queue_avbase_renamed_backfill(repo, hot) == 0
+
+
+async def test_renamed_backfill_is_off_when_the_site_is_not_used(repo: Repository) -> None:
+    await _actor(repo, "丁")
+    hot = _hot()
+    hot.actor_scraping = hot.actor_scraping.model_copy(update={"auto_scrape": False})
+    assert await queue_avbase_renamed_backfill(repo, hot) == 0
 
 
 async def _single(repo: Repository, name: str) -> int:

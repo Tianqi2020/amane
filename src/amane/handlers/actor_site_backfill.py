@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
+from ..aggregate.actor_identity import identity_key
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
 from ..enums import SiteName, TaskType
 from .models import ActorScrapePayload
@@ -34,7 +35,10 @@ __all__ = [
     "BACKFILL_PRIORITY",
     "BASELINE_SITES",
     "KEYED_SITES",
+    "avbase_credit_mark",
+    "avbase_renamed_mark",
     "queue_avbase_credit_backfill",
+    "queue_avbase_renamed_backfill",
     "queue_site_backfill",
     "sync_new_profile_sites",
 ]
@@ -115,6 +119,38 @@ async def queue_avbase_credit_backfill(repo: Repository, hot: HotSettings, *, gr
             group_id=group_id,
         )
     logger.info("avbase credit basis backfill queued", actors=len(ids))
+    return len(ids)
+
+
+def avbase_renamed_mark(actor_id: int, name: str) -> str:
+    """「按这个展示名请求过 avbase」的标记, 与 ``avbase_credit_mark`` 同一张表; 再改名是另一条."""
+    return f"avbase_page_of_name:{actor_id}:{name}"
+
+
+async def queue_avbase_renamed_backfill(repo: Repository, hot: HotSettings, *, group_id: int | None = None) -> int:
+    """演员改名之后, 库里的 avbase 快照还是按旧名取到的那一页 (页面上没有现在的展示名: 站点给两个名字各建了一页) 的, 各排一条只刮 avbase 的任务:
+    avbase 先按展示名找页. 每个展示名只取一次: 站点没有这个名字的页时照旧退回旧名那一页, 不反复请求. 返回排了几位演员."""
+    cfg = hot.actor_scraping
+    if not cfg.auto_scrape or "avbase" not in {str(s) for s in cfg.profile_sites}:
+        return 0
+    done = await repo.list_backfilled_sites()
+    ids = [
+        actor_id
+        for actor_id, name, listed in await repo.list_avbase_pages_under_other_names()
+        if identity_key(name) not in {identity_key(n) for n in listed}
+        and avbase_renamed_mark(actor_id, name) not in done
+    ]
+    if ids:
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [
+                ActorScrapePayload(actor_id=i, only_sites=["avbase"], refresh_sites=["avbase"], no_organize=True)
+                for i in ids
+            ],
+            priority=BACKFILL_PRIORITY,
+            group_id=group_id,
+        )
+    logger.info("avbase renamed backfill queued", actors=len(ids))
     return len(ids)
 
 

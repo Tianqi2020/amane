@@ -28,7 +28,10 @@ from ..aggregate.actor_second_evidence import (
     trusted_snapshots,
 )
 from ..aggregate.latest_stage_name import SOUGOUWIKI_BASIS, CurrentName, decide_current_name  # (fork)
-from ..aggregate.name_strength import is_generic_name  # (fork)
+from ..aggregate.name_strength import (
+    is_generic_name,  # (fork)
+    is_given_only,  # (fork)
+)
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -502,6 +505,29 @@ class StageNameUpdater:
             ):
                 return None
         return f"只靠多人共用的别名连到 {other.name}, 没有全名互列 / 佐证作品, 现行规则不会据此提出合并"
+
+    async def cast_link_weakness(self, other: Actor, meta: ActorMetadata, owner_name: str) -> str | None:
+        """(fork) 影片侧证据采信的页面 (``cast_name`` 待审) 连到 ``other`` 的连接不可靠的理由.
+
+        比 ``link_weakness`` 多一条: 连到对方的全是单独一个名的写法, 罗马字也算 (``is_given_only``: 页面别名栏里的 ``Kaori`` 撞上展示名 KAORI 的
+        另一位). 百科标题是编者写明「又名」的, 不套这一条. 页面主名 / 现名就是对方展示名的不算靠别名连上."""
+        mains = {match_key(n) for n in (meta.name, meta.current_name) if n}
+        if match_key(other.name) not in mains:
+            hit = [
+                n
+                for n in self._title_names(meta)
+                if any(a.id == other.id for a in await self._repo.find_actors_like_name(n))
+            ]
+            pair = (other.name, owner_name)
+            keys = {match_key(n) for n in pair}
+            strong = [
+                n
+                for n in hit
+                if not is_given_only(n) and not await self._alias_is_shared(n, pair if match_key(n) in keys else ())
+            ]
+            if hit and not strong:
+                return f"只靠单独一个名或多人共用的写法 ({'、'.join(hit)}) 连到 {other.name}, 不算同一人的证据"
+        return await self._link_weakness(other, meta, 0, owner_name)
 
     # (fork) 重审 (``reviews.rejudge``) 复用的判定口径: 公开别名, 不另写一份规则.
     page_entity_ids = _page_entity_ids

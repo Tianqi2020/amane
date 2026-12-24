@@ -262,6 +262,13 @@ async def test_short_kana_display_name_is_not_a_weak_link(repo: Repository) -> N
     await repo.add_actor_alias(hatsumi.id, "はるか")  # type: ignore[arg-type]
     meta2 = ActorMetadata(name="某人", aliases=["はるか"], film_numbers=["B-0"])
     weak = await updater.link_weakness(hatsumi, meta2, 1)
+    # 影片侧证据采信的页面: 罗马字写的单独一个名 (Haruka) 与短假名同样对待, 姓名都写的不算
+    await repo.add_actor_alias(hatsumi.id, "Haruka")  # type: ignore[arg-type]
+    await repo.add_actor_alias(hatsumi.id, "Haruka Shiken")  # type: ignore[arg-type]
+    only_given = ActorMetadata(name="某人", aliases=["はるか", "Haruka"], film_numbers=["B-0"])
+    assert await updater.cast_link_weakness(hatsumi, only_given, "某人") is not None
+    full = ActorMetadata(name="某人", aliases=["Haruka Shiken"], film_numbers=["B-0"])
+    assert await updater.cast_link_weakness(hatsumi, full, "某人") is None
     assert weak is not None and "短假名" in weak
 
 

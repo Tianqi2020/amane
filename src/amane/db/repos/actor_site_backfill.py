@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from sqlalchemy import func, or_
@@ -56,6 +57,26 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                     )
                 )
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
+
+    async def list_avbase_pages_under_other_names(self) -> list[tuple[int, str, list[str]]]:
+        """avbase 快照的主名不是展示名的演员 (只取库里有作品的): ``(id, 展示名, 页面列着的全部名字)``, 按 id 升序."""
+        avbase = func.json_extract(col(Actor.raw), '$."avbase"')
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Actor.id), col(Actor.name), avbase)
+                .where(func.json_type(col(Actor.raw), '$."avbase"') == "object")
+                .where(func.json_extract(col(Actor.raw), '$."avbase"."name"') != col(Actor.name))
+                .where(col(Actor.id).in_(select(col(MetadataActor.actor_id))))
+                .order_by(col(Actor.id))
+            )
+            out: list[tuple[int, str, list[str]]] = []
+            for actor_id, name, page in rows.all():
+                if actor_id is None:
+                    continue
+                snapshot = json.loads(page)
+                listed = [snapshot.get("name"), snapshot.get("current_name"), *(snapshot.get("aliases") or [])]
+                out.append((actor_id, name, [n for n in listed if isinstance(n, str) and n]))
+            return out
 
     async def list_actor_ids_avbase_without_credit_basis(self, *, only_with_works: bool = True) -> list[int]:
         """有 avbase 快照、但快照里没有 ``current_name_basis`` (旧代码没看过作品署名) 的演员 id (升序); 默认只取库里有作品的.
