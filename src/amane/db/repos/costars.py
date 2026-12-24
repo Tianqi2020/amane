@@ -149,6 +149,11 @@ class CostarRow:
     title: str | None
 
 
+type FilmPageRow = (  # (fork) 第五项是「谁的页面写她共演」, 只有线索行有
+    tuple[str, tuple[str, ...], tuple[str, ...], bool] | tuple[str, tuple[str, ...], tuple[str, ...], bool, str]
+)
+
+
 class CostarsRepoMixin(RepositoryMixinBase):
     if TYPE_CHECKING:  # (fork) 实现在 ``ProcessingHoldsRepoMixin``
 
@@ -532,7 +537,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
 
     async def get_film_page_people(
         self, number: str, official_has: Callable[[str], Awaitable[bool]] | None = None
-    ) -> list[tuple[str, tuple[str, ...], tuple[str, ...], bool]]:
+    ) -> list[FilmPageRow]:
         """(fork) 资料页 (身份核对已采用) 作品表里有本片的非男演员: ``(展示名, 站, 展示名与别名, 本片早于她最早的作品)``.
 
         页面写的番号要与本片完全一致. 只差开头数字的 (``XYZ-061`` 与 ``24XYZ-061`` 是两部片) 要发行日和片名也对得上才算, 页面没给
@@ -572,7 +577,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 )
                 for actor_id, site in (await session.exec(stmt)).all():
                     accepted.setdefault(actor_id, set()).add(site)
-            out: list[tuple[str, tuple[str, ...], tuple[str, ...], bool]] = []
+            out: list[FilmPageRow] = []
             for actor_id in sorted(found):
                 actor = actors[actor_id]
                 sites = found[actor_id] & accepted.get(actor_id, set())

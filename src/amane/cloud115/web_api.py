@@ -19,6 +19,7 @@ import structlog
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException, Timeout
 
+from . import retry_notice  # (fork)
 from .api import (
     ROOT_ID,
     Account,
@@ -342,11 +343,12 @@ class WebApi:
 
     async def again[T](self, read: Callable[[], Awaitable[T]]) -> T:
         """只读请求连不上时按 ``retry_waits`` 重发."""
-        for wait in self._retry_waits:
+        for attempt, wait in enumerate(self._retry_waits, start=1):
             try:
                 return await read()
             except Unreachable as exc:
                 logger.warning("cloud115 request failed, retrying", error=str(exc), wait_s=wait)
+                await retry_notice.retrying(attempt, len(self._retry_waits), wait)  # (fork) 任务进度里写明
                 await self._sleep(wait)
         return await read()
 

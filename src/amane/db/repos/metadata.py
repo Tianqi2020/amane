@@ -1593,6 +1593,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         await self._drop_embeddings(source_id_list)
         return target
 
+    async def list_discarded_ids(self) -> list[int]:
+        """(fork) 全部已弃置影片的 id."""
+        async with self._session() as session:
+            rows = (await session.exec(select(Metadata.id).where(col(Metadata.discarded_at).is_not(None)))).all()
+        return [i for i in rows if i is not None]
+
     async def _merge_into(self, session: AsyncSession, target: Metadata, sources: list[Metadata]) -> None:
         target_id = target.id
         assert target_id is not None
@@ -2088,6 +2094,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         *,
         expect_count: int | None = None,
         only_ids: Collection[int] | None = None,
+        batch: str | None = None,
     ) -> list[DeletedFilm]:
         """(fork) 删除弃置片的数据库数据 (影片行、关联、挂在它名下的审核等记录), 只对已弃置的片生效.
 
@@ -2141,7 +2148,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 numbers=[f"{f.number}|{f.variant}" if f.variant else f.number for f in snapshots],
             )
             ids = [f.id for f in snapshots]
-            batch = new_batch() if len(rows) > 1 else None  # (fork)
+            batch = batch or (new_batch() if len(rows) > 1 else None)  # (fork)
             async with staged(session) as records:  # (fork) 一个事务, 记录每 200 部一条
                 for start in range(0, len(rows), BATCH_SIZE):
                     part = rows[start : start + BATCH_SIZE]

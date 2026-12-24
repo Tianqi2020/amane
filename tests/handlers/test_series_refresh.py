@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -813,7 +814,8 @@ async def test_prune_links_task_previews_then_cleans(repo: Repository) -> None:
 
 def test_payload_prune_links_validation() -> None:
     assert SeriesRefreshPayload(prune_links=True, dry_run=True).prune_links
-    for kwargs in ({"prune_links": True, "reclassify": True}, {"prune_links": True, "catalog_id": 1}):
+    cases: list[dict[str, Any]] = [{"prune_links": True, "reclassify": True}, {"prune_links": True, "catalog_id": 1}]
+    for kwargs in cases:
         with pytest.raises(ValidationError):
             SeriesRefreshPayload(**kwargs)
 

@@ -148,11 +148,15 @@ class TestDeleteMovesIntoTrash:
             fsops.remove(lib / "gone", library_root=lib)
         assert _trash_batches(lib) == []
 
-    def test_without_library_root_only_unlinks_a_file(self, tmp_path: Path) -> None:
-        """没有库根的目标 (链接树里的指针文件) 没有回收目录可挪, 直接删; 整目录删除必须有库根."""
+    def test_without_library_root_moves_a_file_to_the_trash_beside_it(self, tmp_path: Path) -> None:
+        """没有库根的目标 (链接树里的指针文件) 挪进它旁边的回收目录; 整目录删除必须有库根."""
         pointer = _write(tmp_path / "links" / "a.strm", b"path")
         fsops.remove(pointer)
         assert not pointer.exists()
+        assert [p.read_bytes() for p in (tmp_path / "links" / ".amane_trash").rglob("a.strm")] == [b"path"]
+        mine = _write(tmp_path / "links" / "new.zip", b"pack")
+        fsops.remove(mine, own_new_file=True)
+        assert not list((tmp_path / "links" / ".amane_trash").rglob("new.zip"))
         with pytest.raises(ValueError, match="库根"):
             fsops.remove_tree(tmp_path, library_root=None)  # type: ignore[arg-type]
 

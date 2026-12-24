@@ -78,7 +78,7 @@ function Changes({ recordId }: { recordId: number }) {
       {detail.data.changes.map((row) => (
         <Stack gap={0} key={`${row.table}-${row.id}-${row.op}-${row.label}`}>
           <Text size="xs" fw={600}>
-            {t(`ops.${row.op}`)} {row.table} {row.label}
+            {t(`ops.${row.op}`)} {t(`tables.${row.table}`, { defaultValue: row.table })} {row.label}
           </Text>
           {row.op === "update"
             ? row.columns.map((column) => (
@@ -208,12 +208,13 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
                       <Button
                         size="compact-xs"
                         variant="subtle"
+                        style={{ flexShrink: 0 }}
                         onClick={() => setOpen(open === item.id ? null : item.id)}
                       >
                         {t("detail")}
                       </Button>
                       {item.restored_at ? (
-                        <Badge variant="light" color="gray">
+                        <Badge variant="light" color="gray" style={{ flexShrink: 0 }}>
                           {t("states.restored")}
                         </Badge>
                       ) : (

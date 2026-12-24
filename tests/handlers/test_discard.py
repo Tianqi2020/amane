@@ -24,6 +24,8 @@ from amane.handlers import (
     DiscardRestorePayload,
     ScanInvalidHandler,
     ScanInvalidPayload,
+    TestModeUndoHandler,
+    TestModeUndoPayload,
 )
 from amane.library import InventoryStore
 from amane.library.journal import ChangeJournal
@@ -383,6 +385,40 @@ async def test_discard_test_mode_keeps_originals_recoverable(
     stored = list((tmp_path / "lib").rglob(".amane_undo/**/*.amane-discard-*"))
     assert len(stored) == 2  # 测试模式: 原件进存放处而不是真删
     assert test_mode_journal.effective_entries()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undoing_test_mode_also_clears_the_discard(
+    repo: Repository, tmp_path: Path, fake_rar: str, test_mode_journal: ChangeJournal
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+
+    undo = TestModeUndoHandler(repo, discard_restore=case.restore())
+    assert (await undo.handle(TestModeUndoPayload())).success is True
+
+    case.untouched()
+    fresh = await case.refreshed()
+    assert fresh.discarded_at is None and fresh.discard is None
+    media = await repo.get_media_file_by_path(str(case.videos[0]))
+    assert media is not None and media.metadata_id == case.metadata.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_adopts_an_unbound_row_for_the_same_file(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None and case.library.id is not None
+    case.videos[0].write_bytes(VIDEO)
+    case.subs[0].write_bytes(SUB)
+    row = await repo.create_media_file(case.library.id, path=str(case.videos[0]), size=len(VIDEO))
+
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+
+    assert result.success is True, result.error
+    media = await repo.get_media_file_by_path(str(case.videos[0]))
+    assert media is not None and media.id == row.id and media.metadata_id == case.metadata.id
+    assert (await case.refreshed()).discarded_at is None
 
 
 @pytest.mark.asyncio(loop_scope="function")

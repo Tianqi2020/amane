@@ -22,6 +22,7 @@ from ..crawlers.base import guard_site_access
 from ..net.errors import FailureReason, SourceError
 from ..net.host_exclusive import HostExclusive
 from ..net.site_session import BUDGET_EXHAUSTED_DETAIL
+from ..transient import NETWORK_SITE_REASONS
 from .errors import ItemFailed, StopReason, SyncStopped
 from .parse import (
     DetailState,
@@ -194,7 +195,12 @@ class HttpGateway:
 
     async def fetch_list(self, kind: ListKind, page: int) -> ListPage:
         url = f"{self._base}/cn/mv_{kind.value}.php?page={page}"
-        html = await self._guarded(url, lambda: self._client.get_html(url))
+        try:
+            html = await self._guarded(url, lambda: self._client.get_html(url))
+        except ItemFailed as exc:  # (fork) 清单页都取不到是整体连不上, 不是某一部片的事
+            if exc.category in NETWORK_SITE_REASONS:
+                raise SyncStopped(StopReason.UNREACHABLE) from exc
+            raise
         try:
             return parse_list_page(html)
         except NotAListPage as exc:

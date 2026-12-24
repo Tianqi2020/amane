@@ -735,7 +735,7 @@
     "deleteData": {
       "action": "Delete data",
       "title": "Delete discarded film data",
-      "confirmOne": "Deletes all data of {{number}} in the app (movie record, links, cached and manually imported images and trailers, processing records, scraped pages that belong only to it). A local backup is written first, but it cannot be restored from the UI. Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?",
+      "confirmOne": "Deletes all data of {{number}} in the app (movie record, links, cached and manually imported images and trailers, processing records, scraped pages that belong only to it). What is removed goes to change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?",
       "confirm": "Delete data",
       "done": "Film data deleted",
       "failed": "Delete failed",
@@ -748,7 +748,7 @@
       "doneAll_one": "Data of 1 discarded film deleted",
       "doneAll_other": "Data of {{count}} discarded films deleted",
       "incomplete": "Some data could not be removed yet; it will be retried at next start (see logs)",
-      "confirmAll": "Deletes the data of all {{count}} discarded movies in the app (records, links, cached and imported images and trailers, processing records, their own scraped pages). A local backup is written first, but it cannot be restored from the UI. Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?"
+      "confirmAll": "Deletes the data of all {{count}} discarded movies in the app (records, links, cached and imported images and trailers, processing records, their own scraped pages). What is removed goes to change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?"
     },
     "pack": {
       "video": "Video pack",

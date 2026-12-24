@@ -186,7 +186,10 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
             missing=counts.missing,
             failed=counts.failed,
         )
-        return TaskResult(success=success, result=self._result(counts))
+        error = None  # (fork) 全部失败时说清原因
+        if not success:
+            error = f"推送没成功 ({counts.failed} 个): " + ("; ".join(counts.failures[:3]) or "原因见任务日志")
+        return TaskResult(success=success, result=self._result(counts), error=error)
 
     async def _list_actors(self) -> list[Actor]:
         actors: list[Actor] = []

@@ -30,12 +30,12 @@ from . import fsops, pack_locate
 from .discard_pack import data_path_for, internal_path_for
 from .pack_io import MEDIA_NAME, FileSnapshot, content_entries, extract_checked, rar_timeout, snapshot_of
 from .rar import RarCancelled, RarError, RarTool, nfc
+from .recycle import STAGE_MARK
 from .rules import is_in_reserved_dir
 
 logger = structlog.get_logger()
 
 RAR_SUFFIX = ".rar"
-STAGE_MARK = ".amane-discard-"
 """暂存名 ``<原文件名>.amane-discard-<随机串>``; 不是媒体扩展名, 扫描与监控不会把它当成视频."""
 RESTORE_DIRNAME_PREFIX = ".amane-restore-"
 
@@ -392,7 +392,7 @@ def delete_staged(staged: Sequence[tuple[Path, Path]], plans: Sequence[PackPlan]
     problems: list[str] = []
     for original, temp in staged:
         try:
-            fsops.remove(temp, library_root=library_root_of(original, plans))
+            fsops.remove(temp, library_root=library_root_of(original, plans), name_as=original)
         except OSError as exc:
             problems.append(f"{temp}: {exc}")
     return problems

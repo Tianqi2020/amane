@@ -17,7 +17,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -623,7 +623,11 @@ class LineageStore:
             await conn.rollback()
 
     async def delete_film_records(
-        self, films: Iterable[tuple[int, str, str]], *, before: Mapping[int, str] | None = None
+        self,
+        films: Iterable[tuple[int, str, str]],
+        *,
+        before: Mapping[int, str] | None = None,
+        keep: Callable[[dict[str, list[dict[str, Any]]]], Awaitable[None]] | None = None,
     ) -> int:
         """(fork) 删掉这些影片名下的第二层记录, 返回删掉的行数. ``films`` 是 ``(影片 id, 番号, 版本)``.
 
@@ -636,6 +640,7 @@ class LineageStore:
             return 0
         conn = await self.connection()
         removed = 0
+        doomed: list[tuple[str, str, list[Any]]] = []
         async with self._lock:
             try:
                 async with conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'") as cur:
@@ -656,10 +661,20 @@ class LineageStore:
                         if before is not None and film_id in before:  # 同号又有片了: 只删删除之前写的行
                             cutoff = " AND julianday(created_at) < julianday(?)"
                             args.append(before[film_id])
-                        result = await conn.execute(
-                            f"DELETE FROM {table} WHERE number IN (?, ?) AND variant = ?{guard}{cutoff}", args
-                        )
-                        removed += max(result.rowcount, 0)
+                        doomed.append((table, f"number IN (?, ?) AND variant = ?{guard}{cutoff}", args))
+                if keep is not None:  # (fork) 修改记录: 删之前把要删的行交出去
+                    rows: dict[str, list[dict[str, Any]]] = {}
+                    for table, where, args in doomed:
+                        async with conn.execute(f"SELECT * FROM {table} WHERE {where}", args) as cur:
+                            names = [d[0] for d in cur.description]
+                            found = [dict(zip(names, row, strict=True)) async for row in cur]
+                        if found:
+                            rows.setdefault(table, []).extend(found)
+                    if rows:
+                        await keep(rows)
+                for table, where, args in doomed:
+                    result = await conn.execute(f"DELETE FROM {table} WHERE {where}", args)
+                    removed += max(result.rowcount, 0)
                 await conn.commit()
             except Exception:
                 await conn.rollback()

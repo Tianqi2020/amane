@@ -5,7 +5,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from sqlalchemy import and_, bindparam, distinct, exists, literal, tuple_, update
@@ -115,6 +115,9 @@ from .media import sync_definition
 from .name_search import actor_match, matched_other_names, name_match  # (fork)
 from .series_catalog_links import carry_links_on_merge  # (fork)
 from .series_namesakes import namesake_series  # (fork)
+
+if TYPE_CHECKING:
+    from ...undo import Recorder
 
 logger = structlog.get_logger()
 
@@ -1573,8 +1576,20 @@ async def _actor_delete_block_names(session: AsyncSession, actor: Actor, batch_i
     return blocked
 
 
+async def _capture_rules(recorder: Recorder | None, names: Iterable[str]) -> None:
+    """(fork) 写剔除规则之前, 把会被改到的规则行记进撤销记录."""
+    if recorder is not None:
+        for column in ("source_name", "target_name"):
+            await recorder.capture_rows("facet_rules", column, names)
+
+
 async def delete_link_facets(
-    session: AsyncSession, spec: _LinkFacetSpec, facet_ids: Sequence[int], *, add_rule: bool = False
+    session: AsyncSession,
+    spec: _LinkFacetSpec,
+    facet_ids: Sequence[int],
+    *,
+    add_rule: bool = False,
+    recorder: Recorder | None = None,
 ) -> tuple[list[int], set[int]]:
     """批量删除链接型分类; 返回 (实际删除的 id, 请求中不存在的 id 集合).
 
@@ -1599,9 +1614,16 @@ async def delete_link_facets(
             else:
                 blocked.add(entity.name)
         if add_rule:
+            await _capture_rules(recorder, blocked)  # (fork)
             # 返回值含被压成 block 的入边别名, 一并剔除 (见 _upsert_block).
             for name in list(blocked):
                 blocked |= await _upsert_block(session, spec.kind, name)
+        if recorder is not None:  # (fork) 要改写的影片与它们的关联行
+            named = list((await _named_entity_ids(session, spec.entity, blocked)).values())
+            if named:
+                films = [metadata_id for metadata_id, _ in await _load_linked_facet_values(session, spec, named)]
+                await recorder.capture_rows("metadata", "id", films)
+                await recorder.capture_rows(str(spec.link.__tablename__), "metadata_id", films)
         await _strip_names_from_link_metadata(session, spec, blocked)
     await session.exec(sqla_delete(spec.link).where(col(spec.link_fk).in_(removed)))
     if spec.kind == FacetKind.ACTOR:
@@ -1617,7 +1639,12 @@ async def delete_link_facets(
 
 
 async def delete_scalar_facets(
-    session: AsyncSession, spec: _ScalarFacetSpec, facet_ids: Sequence[int], *, add_rule: bool = False
+    session: AsyncSession,
+    spec: _ScalarFacetSpec,
+    facet_ids: Sequence[int],
+    *,
+    add_rule: bool = False,
+    recorder: Recorder | None = None,
 ) -> tuple[list[int], set[int]]:
     """批量删除标量型分类; 一次 ``IN`` 取回实体, 真值按标量列整体清空. 提交由调用方负责."""
     wanted = unique_ids(facet_ids)
@@ -1632,8 +1659,11 @@ async def delete_scalar_facets(
     # 剥离集合含 _upsert_block 返回的入边别名, 不只实体名.
     stripped = {entity.name for entity in entities}
     if add_rule:
+        await _capture_rules(recorder, stripped)  # (fork)
         for name in list(stripped):
             stripped |= await _upsert_block(session, spec.kind, name)
+    if recorder is not None:  # (fork) 要清掉这一列的影片
+        await recorder.capture_rows("metadata", _SCALAR_COLUMN[spec.kind], stripped)
     await _strip_names_from_scalar_metadata(session, spec.kind, stripped)
     for entity in entities:
         await session.delete(entity)

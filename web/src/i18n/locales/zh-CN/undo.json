@@ -37,5 +37,32 @@
     "undo": "撤销",
     "done": "已撤销 {{value}} 项",
     "partial": "已撤销 {{value}} 项, 有内容没能改回, 见修改记录"
+  },
+  "tables": {
+    "metadata": "影片",
+    "actors": "演员",
+    "directors": "导演",
+    "tags": "标签",
+    "studios": "片商",
+    "publishers": "发行商",
+    "series": "系列",
+    "user_tags": "用户标签",
+    "metadata_actors": "影片的演员",
+    "metadata_directors": "影片的导演",
+    "metadata_tags": "影片的标签",
+    "metadata_user_tags": "影片的用户标签",
+    "actor_user_tags": "演员的用户标签",
+    "actor_aliases": "演员别名",
+    "comments": "评论",
+    "media_files": "文件记录",
+    "libraries": "媒体库",
+    "tasks": "任务",
+    "task_links": "任务关系",
+    "facet_rules": "分类规则",
+    "resources": "缓存记录",
+    "feeds": "订阅源",
+    "feed_items": "订阅条目",
+    "schedules": "计划任务",
+    "localized_names": "中文名"
   }
 }

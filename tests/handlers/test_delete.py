@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.config import HotSettings
+from amane.db.repos.processing_holds import HoldEntry
 from amane.handlers import DeleteHandler, DeletePayload, ScanInvalidHandler, ScanInvalidPayload
 from amane.handlers import delete as delete_module
 from amane.library import ORPHAN_COOLDOWN_SECONDS, InventoryStore, OrphanScan
@@ -83,6 +84,27 @@ async def test_delete_executes_inventory(repo: Repository, tmp_path: Path) -> No
     inventory = store.get(inventory_id)
     assert inventory is not None
     assert inventory.executed is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_leaves_films_on_processing_hold(repo: Repository, tmp_path: Path) -> None:
+    lib_root = tmp_path / "lib"
+    (lib_root / "work").mkdir(parents=True)
+    held = lib_root / "work" / "ad-ZZT-901.mkv"
+    free = lib_root / "work" / "ad-ZZT-902.mkv"
+    held.write_bytes(b"x")
+    free.write_bytes(b"x")
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False, blacklist_patterns=["ad-"])
+    assert lib.id is not None
+    store = InventoryStore()
+    inventory_id = await _inventory_id(repo, store, lib.id)
+    await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
+
+    result = await DeleteHandler(repo, store).handle(DeletePayload(library_id=lib.id, inventory_id=inventory_id))
+
+    assert result.result is not None
+    assert held.exists() and not free.exists()
+    assert (result.result.deleted, result.result.failed) == (1, 1)
 
 
 @pytest.mark.asyncio(loop_scope="function")

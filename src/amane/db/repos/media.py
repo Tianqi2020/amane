@@ -1,5 +1,6 @@
 import os
 from collections.abc import Iterable, Sequence
+from pathlib import PurePath
 from typing import NamedTuple, Unpack
 
 from sqlalchemy import and_, func, or_
@@ -20,6 +21,7 @@ from ...parsing import (
     summarize_file_phases,
 )
 from ...parsing.file_info import SUBTITLE_MATCH_VERSION
+from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under, path_key
 from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
@@ -95,6 +97,11 @@ def file_phase_of(media: MediaFile) -> FilePhase:
         has_subtitle=media.has_subtitle,
         definition=media.definition,
     )
+
+
+def _record_parts[T](items: Sequence[T]) -> list[Sequence[T]]:
+    """(fork) 再按撤销记录的批大小切."""
+    return [items[at : at + BATCH_SIZE] for at in range(0, len(items), BATCH_SIZE)]
 
 
 class MetadataFilesSummary(NamedTuple):
@@ -404,18 +411,30 @@ class MediaRepoMixin(RepositoryMixinBase):
             await session.refresh(media)
             return MediaFilePathWrite(updated=media, occupant=None)
 
-    async def delete_media_file(self, media_id: int) -> RemovedMediaFiles:
+    async def delete_media_file(self, media_id: int, *, record: bool = True) -> RemovedMediaFiles:
         """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``).
 
-        这一行的整理意图记录同事务删掉: 意图表没有外键, 留着的记录在 id 复用后会被对账套到别的片上."""
-        async with self._write_session() as session:
+        这一行的整理意图记录同事务删掉: 意图表没有外键, 留着的记录在 id 复用后会被对账套到别的片上.
+        ``record=False``: 整理 / 对账时程序自己换行或清失效行, 不记进修改记录."""
+        async with self._write_session() as session, staged(session) as records:
             media = await session.get(MediaFile, media_id)
             if media is None:
                 return RemovedMediaFiles()
             metadata_id = media.metadata_id
+            if record:  # (fork)
+                entry = records.new(
+                    kind="media_delete",
+                    title=f"删除文件记录: {PurePath(media.path).name}",
+                    action="delete",
+                    entity="media_files",
+                    entity_id=media_id,
+                )
+                await entry.capture("media_files", [media_id])
             await session.delete(media)
             await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))
-            await session.commit()
+            if record:
+                await entry.stage()
+            await records.commit()
             return RemovedMediaFiles(1, frozenset({metadata_id}) if metadata_id is not None else frozenset())
 
     async def batch_delete_media_files(self, media_ids: Sequence[int]) -> tuple[RemovedMediaFiles, int]:
@@ -425,8 +444,22 @@ class MediaRepoMixin(RepositoryMixinBase):
             return RemovedMediaFiles(), 0
         deleted = 0
         metadata_ids: set[int] = set()
-        async with self._write_session() as session:
-            for chunk in chunks(ids):
+        async with self._write_session() as session, staged(session) as records:
+            batch = new_batch() if len(ids) > BATCH_SIZE else None
+            for chunk in (part for size in chunks(ids) for part in _record_parts(size)):
+                found = (await session.exec(select(col(MediaFile.path)).where(col(MediaFile.id).in_(chunk)))).all()
+                if not found:
+                    continue
+                entry = records.new(
+                    kind="media_delete",
+                    title=f"删除文件记录: {PurePath(found[0]).name}"
+                    if len(found) == 1
+                    else f"删除文件记录 {len(found)} 条",
+                    action="delete",
+                    entity="media_files",
+                    batch=batch,
+                )
+                await entry.capture("media_files", chunk)
                 result = await session.exec(
                     sqla_delete(MediaFile).where(col(MediaFile.id).in_(chunk)).returning(col(MediaFile.metadata_id))
                 )
@@ -434,7 +467,8 @@ class MediaRepoMixin(RepositoryMixinBase):
                 deleted += len(rows)
                 metadata_ids.update(row[0] for row in rows if row[0] is not None)
                 await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
-            await session.commit()
+                await entry.stage()
+            await records.commit()
         return RemovedMediaFiles(deleted, frozenset(metadata_ids)), len(ids) - deleted
 
     async def count_media_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, int]:

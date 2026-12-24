@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..cloud115 import retry_notice  # (fork)
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
@@ -186,7 +187,8 @@ class Cloud115ScanHandler(TaskHandler[Cloud115ScanPayload, Cloud115ScanResult]):
                 progress=self.report_progress,
             )
             self._report = scanner.report
-            report = await scanner.run()
+            with retry_notice.reporting(self.report_progress):  # (fork)
+                report = await scanner.run()
         finally:
             await api.close()
         self._ctx.forget_login(report.stopped)
@@ -219,7 +221,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
 
     async def handle(self, payload: Cloud115ApplyPayload) -> TaskResult[Cloud115ApplyResult]:
         async with self._quiet():
-            return await self._apply(payload)
+            with retry_notice.reporting(self.report_progress):  # (fork)
+                return await self._apply(payload)
 
     async def _apply(self, payload: Cloud115ApplyPayload) -> TaskResult[Cloud115ApplyResult]:
         self._report = None

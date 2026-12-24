@@ -30,6 +30,7 @@ from .recycle import (
     is_reparse,
     read_manifest,
     trash_location,
+    unstaged_name,
 )
 from .rules import TRASH_DIRNAME
 
@@ -241,7 +242,7 @@ def list_image_trash(library_root: Path, *, limit: int = IMAGE_TRASH_LIST_LIMIT)
                 TrashEntry(
                     path=relative.as_posix(),
                     size=size,
-                    original_exists=os.path.lexists(library_root / relative),
+                    original_exists=os.path.lexists(library_root / relative.with_name(unstaged_name(relative.name))),
                 )
             )
             remaining -= 1
@@ -270,7 +271,8 @@ def _resolve_restore(library_root: Path, item: RestoreItem) -> tuple[Path, Path,
         raise ValueError("不能还原到回收目录内")
     batch_dir = trash_dir / name
     source = batch_dir.joinpath(*parts)
-    dest = library_root.joinpath(*parts)
+    # 旧的弃置记录是按暂存名收进来的: 放回时用原名.
+    dest = library_root.joinpath(*parts[:-1], unstaged_name(parts[-1]))
     return source, dest, parts
 
 

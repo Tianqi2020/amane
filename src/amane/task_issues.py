@@ -23,6 +23,10 @@ MAX_ITEMS = 200
 CONSECUTIVE_WINDOW_S = 600.0
 """任务外的问题没有「做成了」的信号: 两次失败隔得比这久就不算连续."""
 
+_UNREACHABLE = frozenset({"unreachable", "timeout"})
+"""``llm.failures.TranslationFailureKind`` 里属连不上的值."""
+_BUSY = frozenset({429, 500, 502, 503, 504})
+
 _sink: ContextVar[dict[tuple[str, str, str], TaskWarning] | None] = ContextVar("task_issues", default=None)
 
 
@@ -48,11 +52,16 @@ async def run_collecting[P: BaseModel | dict, R: BaseModel | dict](
     handler: TaskHandler[P, R], payload: P
 ) -> TaskResult[R]:
     """跑一个处理器并收下它途中记的问题."""
+    from .llm.failures import collect_failures  # 放函数里: ``net.http`` 引本模块, 模块级引 ``llm`` 会成环
+
     items: dict[tuple[str, str, str], TaskWarning] = {}
     token = _sink.set(items)
     try:
-        result = await handler.handle(payload)
+        with collect_failures() as llm:
+            result = await handler.handle(payload)
     finally:
         _sink.reset(token)
     result.warnings.extend(items.values())
+    if any(event.kind in _UNREACHABLE or (event.status_code or 0) in _BUSY for event in llm.failures):
+        result.llm_unreachable = "翻译 / 模型服务连不上"
     return result

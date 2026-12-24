@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -112,6 +113,7 @@ async def delete_film_sources(
     urls_still_used: Collection[str],
     lineage_shas: Collection[str],
     before: Mapping[int, str] | None = None,
+    keep: Callable[[list[tuple[str, dict[str, list[dict[str, Any]]]]]], Awaitable[None]] | None = None,
 ) -> int:
     """删掉 ``films`` (``(id, 番号)``) 专属的第一层数据, 返回删掉的行数. 备份写不成抛 ``BackupFailed``.
 
@@ -207,6 +209,18 @@ async def delete_film_sources(
         )
     if not await asyncio.to_thread(raw_archive.archive_rows, backup):
         raise BackupFailed("第一层备份写入失败, 第一层没有删任何数据")
+    if keep is not None and backup:  # (fork) 修改记录: 原样行与所在的库, 删之前记
+        mine = {
+            SNAPSHOTS: list(snapshots.values()),
+            SNAPSHOT_SEEN: seen,
+            PAGE_FETCHES: list(fetches.values()),
+            FETCH_ATTEMPTS: list(attempts.values()),
+            RESOURCE_FETCHES: list(resources.values()),
+        }
+        kept = [(store.path, {table: rows for table, rows in mine.items() if rows})]
+        if orphan and pages is not None:
+            kept.append((pages.path, {"pages": await pages.stored_rows(orphan)}))
+        await keep(kept)
     async with store.write_lock:
         try:
             await delete_by_ids(

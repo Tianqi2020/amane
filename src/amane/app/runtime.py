@@ -5,6 +5,7 @@ import logging
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -987,7 +988,11 @@ class AppRuntime:
     async def _recompute_ratings(self, rating: RatingConfig) -> None:
         try:
             with failures.watch(
-                "rating_recompute", "改评分设置后的重算没做成", threshold=1, hint="改动设置或重启后会再算"
+                "rating_recompute",
+                "改评分设置后的重算没做成",
+                threshold=1,
+                hint="点「再试一次」; 改动设置或重启后也会再算",
+                retry=partial(self._recompute_ratings, rating),
             ):
                 changed = await self.repo.recompute_ratings(rating)
         except Exception:
@@ -1012,7 +1017,11 @@ class AppRuntime:
     async def _recheck_durations(self, config: VideoInfoConfig) -> None:
         try:
             with failures.watch(
-                "duration_recheck", "改容差后的片长重核没做成", threshold=1, hint="改动设置或重启后会再核"
+                "duration_recheck",
+                "改容差后的片长重核没做成",
+                threshold=1,
+                hint="点「再试一次」; 改动设置或重启后也会再核",
+                retry=partial(self._recheck_durations, config),
             ):
                 summary = await check_durations(self.repo, config)
         except Exception:
@@ -1283,7 +1292,13 @@ def build_handlers(
             library_locks=library_locks,
             hot_source=hot_source,
         ),
-        TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
+        TaskType.TEST_MODE_UNDO: TestModeUndoHandler(
+            repo,
+            library_locks=library_locks,
+            discard_restore=DiscardRestoreHandler(
+                repo, hot, library_locks=library_locks, resource_store=resource_store
+            ),
+        ),
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks, resource_store=resource_store),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(
             repo, hot, library_locks=library_locks, resource_store=resource_store

@@ -15,6 +15,8 @@ from amane.library.discard import DiscardError, PackPlan, SourceFile
 from amane.library.journal import ChangeJournal
 from amane.library.pack_io import draft_pack, place_drafts, write_draft
 from amane.library.rar import RarTool
+from amane.library.recycle import RecycleBatch, TrashBatchKind
+from amane.library.trash import RestoreItem, RestoreOutcome, TrashBatch, list_image_trash, restore_from_trash
 from tests.helpers import requires_symlink
 
 VIDEO_BYTES = b"video" * 200
@@ -233,6 +235,36 @@ def test_precheck_rejects_links(world: _World) -> None:
 def test_required_free_bytes_grows_with_recovery_record() -> None:
     assert files.required_free_bytes(1000, 3) == int(1000 * 1.05)
     assert files.required_free_bytes(1000, 10) > files.required_free_bytes(1000, 3)
+
+
+def test_deleted_originals_are_recycled_under_their_own_names(world: _World) -> None:
+    source = world.source()
+    plans = world.plans(source)
+
+    assert files.delete_staged(files.stage_sources(plans), plans) == []
+
+    trash = world.lib / ".amane_trash"
+    recycled = sorted(p.name for p in trash.rglob("ABC-123*") if p.is_file())
+    assert recycled == ["ABC-123.mp4", "ABC-123.srt"]
+    ledger = next(trash.rglob(".amane-items.jsonl")).read_text(encoding="utf-8")
+    assert files.STAGE_MARK not in ledger
+
+
+def test_restoring_an_old_staged_record_drops_the_suffix(tmp_path: Path) -> None:
+    lib = tmp_path / "lib"
+    staged = lib / "a" / f"ABC-123.mp4{files.STAGE_MARK}0123abcd"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"v")
+    batch = RecycleBatch.start()
+    fsops.remove(staged, library_root=lib, batch=batch)
+    listing = list_image_trash.sync(lib)
+    item = RestoreItem(batch=listing.batches[0].name, path=listing.batches[0].entries[0].path)
+
+    (result,) = restore_from_trash.sync(lib, [item], TrashBatch.start(TrashBatchKind.RESTORE))
+
+    assert result.outcome is RestoreOutcome.RESTORED
+    assert (lib / "a" / "ABC-123.mp4").read_bytes() == b"v"
+    assert not staged.exists()
 
 
 def test_stage_and_delete(world: _World) -> None:

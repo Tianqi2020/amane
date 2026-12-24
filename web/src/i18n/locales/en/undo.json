@@ -37,5 +37,32 @@
     "undo": "Undo",
     "done": "Undone: {{value}} items",
     "partial": "Undone: {{value}} items; some could not be restored, see Change history"
+  },
+  "tables": {
+    "metadata": "movie",
+    "actors": "performer",
+    "directors": "director",
+    "tags": "tag",
+    "studios": "studio",
+    "publishers": "publisher",
+    "series": "series",
+    "user_tags": "user tag",
+    "metadata_actors": "movie cast",
+    "metadata_directors": "movie director",
+    "metadata_tags": "movie tag",
+    "metadata_user_tags": "movie user tag",
+    "actor_user_tags": "performer user tag",
+    "actor_aliases": "performer alias",
+    "comments": "comment",
+    "media_files": "file record",
+    "libraries": "library",
+    "tasks": "task",
+    "task_links": "task link",
+    "facet_rules": "facet rule",
+    "resources": "cache record",
+    "feeds": "feed",
+    "feed_items": "feed item",
+    "schedules": "schedule",
+    "localized_names": "localized name"
   }
 }

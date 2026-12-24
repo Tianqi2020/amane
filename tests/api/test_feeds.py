@@ -108,7 +108,7 @@ class TestFeedsCrud:
         feed_id = created["id"]
         polled = await client.post(f"feeds/{feed_id}/poll")
         assert polled.status_code == 202
-        assert polled.json()["last_error"] == "test stub"
+        assert "test stub" in polled.json()["last_error"]
 
         items = await client.get(f"feeds/{feed_id}/items")
         assert items.status_code == 200

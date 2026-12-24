@@ -1,6 +1,7 @@
 """(fork) 撤销记录: 列表、详情、放回、清理."""
 
 import asyncio
+import shutil
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -11,7 +12,19 @@ from sqlalchemy import func
 from sqlmodel import col, select
 
 from ... import failures
-from ...undo import RestoreBlocked, RestoreResult, read_archive, recording, restore, undo_dir
+from ...undo import (
+    FILES_KIND,
+    RestoreBlocked,
+    RestoreResult,
+    files_dir,
+    move_files,
+    read_archive,
+    recording,
+    restore,
+    undo_dir,
+)
+from ...undo.legacy import import_orphan_archives
+from ...undo.rows import select_rows
 from ...undo.translations import KIND, backup_translations
 from ..undo_models import UndoRecord
 from .base import RepositoryMixinBase, acquire_write_lock
@@ -28,6 +41,7 @@ def _unlink(directory: Path, rows: Iterable[UndoRecord]) -> None:
         if row.file:
             (directory / row.file).unlink(missing_ok=True)
             (directory / f"{row.file}.db").unlink(missing_ok=True)
+            shutil.rmtree(files_dir(directory, row.file), ignore_errors=True)  # 过期的弃置片缓存, 到这里才真删
 
 
 def _readable(directory: Path, name: str) -> bool:
@@ -150,6 +164,62 @@ class UndoRepoMixin(RepositoryMixinBase):
             directory = undo_dir(session)
             rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
             await rec.commit()
+
+    async def import_legacy_orphan_archives(self) -> int:
+        """启动时把上一版空条目清理的 jsonl 留档转成撤销记录 (见 ``undo.legacy``)."""
+        async with self._write_session() as session:
+            return await import_orphan_archives(session, undo_dir(session).parent)
+
+    async def record_unrestorable(self, *, kind: str, title: str, action: str, entity: str, reason: str) -> None:
+        """只记「改过了」、旧内容按规定不留的一条 (没有留档)."""
+        async with self._write_session() as session:
+            session.add(
+                UndoRecord(kind=kind, title=title, action=action, entity=entity, blocked_reason=reason, file="")
+            )
+            await session.commit()
+
+    async def record_kept(
+        self, *, kind: str, title: str, action: str, batch: str | None, payload: dict[str, Any]
+    ) -> None:
+        """主库之外的东西删之前记一条 (``payload`` 交给 ``HANDLERS[kind]`` 放回); 写不进抛 ``UndoWriteError``."""
+        async with (
+            self._write_session() as session,
+            recording(session, kind=kind, title=title, action=action, payload=payload, batch=batch) as rec,
+        ):
+            await rec.commit()
+
+    async def keep_resource_files(
+        self, *, data_dir: Path, urls: list[str], files: list[Path], title: str, batch: str | None
+    ) -> None:
+        """要删的缓存: 资源行记进修改记录, 文件挪到记录旁边. 记录写成了才动文件."""
+        moves = [
+            {"from": path.relative_to(data_dir).as_posix(), "kept": f"{index}{path.suffix}"}
+            for index, path in enumerate(dict.fromkeys(files))
+            if path.is_file() and path.is_relative_to(data_dir)
+        ]
+        if not urls and not moves:
+            return
+        async with (
+            self._write_session() as session,
+            recording(
+                session,
+                kind=FILES_KIND,
+                title=title,
+                action="delete_discarded",
+                payload={"files": moves},
+                batch=batch,
+            ) as rec,
+        ):
+            for row in await select_rows(session, "resources", "url", urls):
+                rec.add({"t": "resources", "before": row, "after": None, "root": True})
+            record = await rec.stage()
+            if record is not None:
+                record.bytes += sum((data_dir / m["from"]).stat().st_size for m in moves)
+            await session.commit()
+            rec.committed = True
+            directory = undo_dir(session)
+        if record is not None:
+            await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
 
     async def check_undo_records(self, limit: int = 200) -> int:
         """启动时核最近的记录: 留档不在或解不开的标上原因. 返回标了几条."""
