@@ -64,13 +64,14 @@ def agreeing_sites(
 ) -> set[str]:
     """``weak`` 里生日与某个不在 ``weak`` 里的站是同一个日期的站. ``birthdays``: 站点 -> 页面上的生日; ``is_placeholder(站点, 生日)``: 月日是不是占位.
 
-    占位的月日谁都一样, 对得上只说明年份相同: 只差年份时不算; 核对通过的页面有两个来源组写同一个确切日期时, 同一天也不算."""
+    占位的月日谁都一样, 对得上只说明年份相同: 只差年份时不算; 核对通过的页面有两个来源组写同一个确切日期时, 同一天也不算,
+    除非它就是那个日期的前后一天."""
     checked = [(site, value) for site, value in birthdays.items() if site not in weak and value]
     exact: dict[str, set[str]] = defaultdict(set)
     for site, value in checked:
         if days_apart(value, value) is not None and not is_placeholder(site, value):
             exact[value].add(group_of(site))
-    settled = any(len(groups) > 1 for groups in exact.values())
+    settled = {value for value, groups in exact.items() if len(groups) > 1}
     out: set[str] = set()
     for site in weak:
         value = birthdays.get(site)
@@ -78,7 +79,7 @@ def agreeing_sites(
             continue
         for other_site, other in checked:
             placeholder = is_placeholder(site, value) or is_placeholder(other_site, other)
-            if (_slips(value, other) and not (placeholder and settled)) or (
+            if (_slips(value, other) and not (placeholder and settled and other not in settled)) or (
                 _same_month_day(value, other) and not placeholder
             ):
                 out.add(site)

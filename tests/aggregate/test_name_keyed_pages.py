@@ -36,17 +36,8 @@ def _resolve(
     ("page", "other", "display", "accepted"),
     [
         pytest.param(PAGE, HERS, "花野みく", False, id="another-name-another-birthday"),
-        pytest.param(PAGE, None, "花野みく", False, id="another-name-nothing-to-compare"),
-        pytest.param(PAGE.model_copy(update={"birthday": None}), HERS, "花野みく", False, id="no-birthday"),
         pytest.param(PAGE.model_copy(update={"name": "花野みく"}), HERS, "花野みく", True, id="her-name"),
         pytest.param(PAGE, HERS.model_copy(update={"aliases": ["華野美久"]}), "花野みく", True, id="listed-elsewhere"),
-        pytest.param(
-            PAGE,
-            ActorMetadata(name="別の人", aliases=["華野美久"], film_numbers=["ZZZ-001"]),
-            "花野みく",
-            False,
-            id="listed-only-on-an-unproven-page",
-        ),
         pytest.param(PAGE.model_copy(update={"birthday": "1997-11-13"}), HERS, "花野みく", True, id="same-birthday"),
         pytest.param(PAGE.model_copy(update={"birthday": "1997-11-12"}), HERS, "花野みく", True, id="one-day-early"),
         pytest.param(PAGE.model_copy(update={"name": "Miku Hanano"}), HERS, "花野みく", True, id="romaji-main-name"),
@@ -65,11 +56,42 @@ def test_page_needs_a_reason_to_be_hers(
         assert "javdatabase" not in resolution.unvouched_sites
 
 
+@pytest.mark.parametrize(
+    ("page", "hers", "refs", "accepted"),
+    [
+        pytest.param({"birthday": None}, {}, {}, True, id="page-has-no-birthday"),
+        pytest.param({}, {"birthday": None}, {}, True, id="she-has-no-birthday"),
+        pytest.param({}, {}, {}, False, id="birthdays-differ"),
+        pytest.param({"birthday": None}, {}, {"excluded_ids": (7,)}, False, id="the-name-is-another-library-actor"),
+        pytest.param({"birthday": None, "film_numbers": ["ZZZ-001"]}, {}, {}, False, id="none-of-her-films"),
+    ],
+)
+def test_own_film_is_enough_without_a_birthday_to_compare(
+    page: dict[str, object], hers: dict[str, object], refs: dict[str, tuple[int, ...]], accepted: bool
+) -> None:
+    """库里她的影片就在页面作品表里、没有生日可比、名字也不是库里另一位的: 没有反证, 照旧用."""
+    resolution = _resolve(
+        PAGE.model_copy(update=page), HERS.model_copy(update=hers), refs=dataclasses.replace(LIBRARY, **refs)
+    )
+    assert (resolution.status["javdatabase"] is SiteStatus.ACCEPTED) is accepted
+
+
 @pytest.mark.parametrize("credit", ["華野美久", "別の人"])
 def test_film_credit_with_the_page_name_keeps_the_page(credit: str) -> None:
     refs = dataclasses.replace(LIBRARY, cast_hits=((identity_key(credit), ("AAA-001",)),))
-    accepted = _resolve(PAGE, None, refs=refs).status["javdatabase"] is SiteStatus.ACCEPTED
+    accepted = _resolve(PAGE, refs=refs).status["javdatabase"] is SiteStatus.ACCEPTED
     assert accepted is (credit == PAGE.name)
+
+
+def test_listing_on_an_unproven_page_does_not_count() -> None:
+    stranger = ActorMetadata(name="別の人", aliases=["華野美久"], film_numbers=["ZZZ-001"])
+    resolution = resolve_site_results(
+        {"javdatabase": PAGE, "minnano": HERS, "javdb": stranger},
+        LIBRARY,
+        display_name="花野みく",
+        order=["minnano", "javdb", "javdatabase"],
+    )
+    assert resolution.status["javdatabase"] is SiteStatus.UNUSED
 
 
 def test_mixed_page_does_not_vouch_for_the_other_person() -> None:

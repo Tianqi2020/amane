@@ -1719,7 +1719,8 @@ def _apply_misfiled_pages(
         if site in res.status or site in adopted:
             continue
         own = {key: is_generic_name(n) for n in (meta.name, meta.current_name) if n and (key := identity_key(n))}
-        credited = {key for key, _ in (refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())).cast_hits}
+        films = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
+        credited = {key for key, _ in films.cast_hits}
         named = display_key in own or any(key in credited for key, generic in own.items() if not generic)
         spelled = bool(display_name and meta.name and variant_matches(display_name, meta.name))
         why = misfiled_page(
@@ -1729,6 +1730,7 @@ def _apply_misfiled_pages(
             birthdays=checked,
             is_placeholder=lambda s, day: placeholders is not None and placeholders.demote(s, day) != day,
             group_of=source_group,
+            own_film=res.assessments[site].common > 0 and not films.excluded_ids,
         )
         if why is not None:
             res.status[site] = SiteStatus.UNUSED

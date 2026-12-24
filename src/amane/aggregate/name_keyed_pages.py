@@ -4,7 +4,8 @@
 
 - 主名 / 现名就是展示名, 或另一个作品核对通过的页面列着它 (太短、只有名没有姓的不算);
 - 库里影片的网上出演名单写的就是这个名字;
-- 页面生日与另一个作品核对通过 (或主名就是展示名) 的页面是同一个日期 (错开一天、同一个月日只差年份也算, 占位日期不算, 见 ``birthday_slip``).
+- 页面生日与另一个作品核对通过 (或主名就是展示名) 的页面是同一个日期 (错开一天、同一个月日只差年份也算, 占位日期不算, 见 ``birthday_slip``);
+- 库里她的影片就在页面作品表里, 页面上的名字没有一个是库里另一位的, 又没有生日可比 (页面或别的页面没写): 没有反证, 照旧用.
 
 都没有的整页不用 (不进待审): 主名多半是同音的另一个人. 页面只给罗马字主名时没有别人的名字可混, 不在此列.
 """
@@ -31,16 +32,21 @@ def misfiled_page(
     birthdays: Mapping[str, str | None],
     is_placeholder: Callable[[str, str], bool],
     group_of: Callable[[str], str],
+    own_film: bool = False,
 ) -> str | None:
-    """这一页的日文主名没有一条依据说是她的时, 返回不用的原因. ``hers``: 名字已有依据; ``birthdays``: 能作证的页面的生日 (站点 -> 生日)."""
+    """这一页的日文主名没有一条依据说是她的时, 返回不用的原因. ``hers``: 名字已有依据; ``birthdays``: 能作证的页面的生日 (站点 -> 生日);
+    ``own_film``: 库里她的影片在页面作品表里, 且页面名字不牵涉库里另一位."""
     if site not in NAME_KEYED_SITES or hers or not meta.name or not has_han_or_kana(meta.name):
         return None
     checked = {other: value for other, value in birthdays.items() if other != site}
     if agreeing_sites({site}, {**checked, site: meta.birthday}, is_placeholder, group_of):
         return None
+    comparable = bool(meta.birthday) and any(checked.values())
+    if own_film and not comparable:
+        return None
     return (
         f"{site} 按罗马字归页, 作品对得上只说明读音相同; 页面主名「{meta.name}」不是这个演员, 别的核对通过的页面没有列着它,"
-        " 生日也对不上: 多半是同音的另一个人, 不用"
+        f" {'生日也对不上' if comparable else '也没有生日可对'}: 多半是同音的另一个人, 不用"
     )
 
 
