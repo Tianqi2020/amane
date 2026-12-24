@@ -1134,6 +1134,8 @@ async def execute_graph(
         check_costar_identity=check_costar_identity,
     )
     _fill_foreign_only_plot(graph, state)  # (fork)
+    title_chain = graph.field_chains.get(MetadataField.TITLE, [])
+    _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
     _freeze_unrequested_on_demand(state, snapshots)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
@@ -2363,8 +2365,6 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             _strip_foreign_edition(state, field, fallback[0])
         if field == MetadataField.SERIES:
             _complete_truncated_series(state)
-        if field == MetadataField.TITLE:
-            _complete_truncated_title(chain, state)  # (fork)
 
 
 def _same_or_unsettled(
@@ -2413,30 +2413,51 @@ _WIKI_TITLE_TAIL = re.compile(r"\s*（[^（）]*）\s*$")
 """(fork) 百科站在片名后接的「（片商／厂牌）」."""
 
 
-def _title_candidates(chain: Sequence[FetchNode], state: ExecutionState) -> list[tuple[str, str]]:
+def _stored_titles(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> dict[SourceKey, MediaMetadata]:
+    """(fork) 这次没取、只在库里留着的快照 (没带身份标记、不是旧快照): 片名开头对得上时同样能补全."""
+    out: dict[SourceKey, MediaMetadata] = {}
+    for key, snapshot in snapshots.items():
+        mark = snapshot.get(IDENTITY_MARK)
+        released = isinstance(mark, Mapping) and mark.get("state") == "released"
+        if key in state.fetched or is_stale(snapshot) or (mark is not None and not released):
+            continue
+        try:
+            out[key] = _normalize_source_text(MediaMetadata(**snapshot), key.split(":", 1)[0])
+        except TypeError, ValueError:
+            continue
+    return out
+
+
+def _title_candidates(
+    chain: Sequence[FetchNode], state: ExecutionState, snapshots: Mapping[SourceKey, dict]
+) -> list[tuple[str, str]]:
     """(fork) 可用来补全片名的 (来源键, 标题): 身份通过、不是降级商品、不是旧 NFO、日文; 片商官网在前, mgstage 次之, 其余照字段链."""
-    fetched = state.usable
+    fetched = {**_stored_titles(state, snapshots), **state.usable}
     barred = _disputed_site_names(state)
     demoted = set(state.demoted)
     out: list[tuple[int, str, str]] = []
-    for node in chain:
-        data = fetched.get(node.cache_key)
-        if data is None or not data.title or node.site == SiteName.LOCAL_NFO:
+    in_chain = [node.cache_key for node in chain]
+    for key in [*in_chain, *(k for k in fetched if k not in in_chain)]:  # 字段链之外的 (兜底站) 排在后面
+        data = fetched.get(key)
+        site = key.split(":", 1)[0]
+        if data is None or not data.title or site == SiteName.LOCAL_NFO:
             continue
-        if node.site in barred or node.cache_key in demoted:
+        if site in barred or key in demoted:
             continue
         title = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number)
-        if title and node.site.startswith("sougouwiki"):
+        if title and site.startswith("sougouwiki"):
             title = _WIKI_TITLE_TAIL.sub("", title)
         title = strip_edition_markers(title)
         if not title or not has_kana(title):
             continue
-        rank = 0 if node.site in STUDIO_OFFICIAL_SITES else (1 if node.site == SiteName.MGSTAGE else 2)
-        out.append((rank, node.cache_key, title))
+        rank = 0 if site in STUDIO_OFFICIAL_SITES else (1 if site == SiteName.MGSTAGE else 2)
+        out.append((rank, key, title))
     return [(key, title) for _, key, title in sorted(out, key=lambda item: item[0])]
 
 
-def _complete_truncated_title(chain: Sequence[FetchNode], state: ExecutionState) -> None:
+def _complete_truncated_title(
+    chain: Sequence[FetchNode], state: ExecutionState, snapshots: Mapping[SourceKey, dict]
+) -> None:
     """(fork) 取到的片名是站点截短的写法, 别的可用来源给了完整写法时换成完整的 (``title_completion``); 来源记实际取值的站."""
     title = state.result.title
     source = str(state.result.field_sources.get(MetadataField.TITLE) or "").split(":", 1)[0]
@@ -2453,7 +2474,7 @@ def _complete_truncated_title(chain: Sequence[FetchNode], state: ExecutionState)
         if actor.name
         for piece in (actor.name, *split_actor_aliases(actor.name)[1])
     }
-    found = complete_title(title, _title_candidates(chain, state), names, cut=cut)
+    found = complete_title(title, _title_candidates(chain, state, snapshots), names, cut=cut)
     if found is None:
         return
     key, full = found

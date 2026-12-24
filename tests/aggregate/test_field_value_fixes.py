@@ -58,12 +58,18 @@ def test_complete_title_keeps_a_normal_title() -> None:
 
 @pytest.mark.asyncio
 async def test_engine_completes_a_truncated_title_and_records_the_source() -> None:
-    crawlers = {DMM: MockCrawler(_meta(CUT)), MG: MockCrawler(_meta(FULL))}
-    routes = defaultdict(lambda: [SiteName.DMM, SiteName.MGSTAGE])
-    result = await aggregate(SearchQuery("ABC-001"), crawlers, routes)
+    crawlers = {DMM: MockCrawler(_meta(CUT))}
+    routes = defaultdict(lambda: [SiteName.DMM])
+    own = _meta(CUT).model_dump()
+    # 这次没取、只在库里留着的快照同样能补全
+    result = await aggregate(SearchQuery("ABC-001"), crawlers, routes, cache={DMM: own, OFF: _meta().model_dump()})
     assert result.metadata.title == FULL
-    assert result.field_sources[MetadataField.TITLE] == MG
+    assert result.field_sources[MetadataField.TITLE] == OFF
     assert "truncated_completed" in result.field_notes["title"]
+    # 带身份排除标记的不用
+    marked = {**_meta().model_dump(), "_identity": {"state": "excluded"}}
+    result = await aggregate(SearchQuery("ABC-001"), crawlers, routes, cache={DMM: own, OFF: marked})
+    assert result.metadata.title == CUT
 
 
 def _film(title: str, release: str, studio: str) -> MediaMetadata:
@@ -77,7 +83,7 @@ def _views(
     return build_views(
         [
             (DMM, _film(own, "2022-02-10", "架空アソシエイツ")),
-            (MG, _film(mg_title, mg_release, "OTHER")),
+            (MG, _film(mg_title, mg_release, "別の架空映像")),
         ]
     )
 
