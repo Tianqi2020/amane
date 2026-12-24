@@ -143,6 +143,10 @@ class Rig:
                 await asyncio.sleep(0.001)
         return client
 
+    def prove(self, *codes: str) -> None:
+        for code in codes * TRIAL_PASSES:
+            self.line.answered("av_league", code)
+
 
 @pytest.fixture
 def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Rig:
@@ -272,45 +276,58 @@ class TestBlocked:
         assert _barred(rig) == {"aa-one": ["av_league"]}
         assert rig.health.paused_hosts() == {}
 
-    async def test_challenge_after_trial_drops_the_node_without_pausing(self, rig: Rig) -> None:
-        client = await rig.client(ByProxy({AA: [_StubResponse(status=403, headers=CHALLENGE)]}))
-        for _ in range(TRIAL_PASSES):
-            rig.line.answered("av_league", "aa-one")
+    @pytest.mark.parametrize("headers", [CHALLENGE, {}], ids=["人机验证", "403"])
+    async def test_proven_node_that_is_blocked_is_dropped_without_pausing(
+        self, rig: Rig, headers: dict[str, str]
+    ) -> None:
+        client = await rig.client(ByProxy({AA: [_StubResponse(status=403, headers=headers)]}))
+        rig.prove("aa-one")
         for _ in range(3):
             await client.request("GET", URL)
             rig.clock.now += 1
         assert _barred(rig) == {"aa-one": ["av_league"]} and rig.health.paused_hosts() == {}
 
     @pytest.mark.parametrize(
-        ("reply", "pause"),
+        ("headers", "cooled"),
         [
-            pytest.param(_StubResponse(status=429), PAUSE_LADDER[0], id="节点429"),
-            pytest.param(_StubResponse(status=429, headers={"Retry-After": "90"}), 90, id="按站点给的时间"),
-            pytest.param(_StubResponse(status=403), PAUSE_LADDER[0], id="试用通过后403"),
+            pytest.param({}, PAUSE_LADDER[0], id="没有给时间"),
+            pytest.param({"Retry-After": "90"}, 90, id="按站点给的时间"),
         ],
     )
-    async def test_site_pauses_when_a_proven_node_is_refused(
-        self, rig: Rig, reply: _StubResponse, pause: float
+    async def test_limited_proven_node_rests_while_the_others_keep_working(
+        self, rig: Rig, headers: dict[str, str], cooled: float
     ) -> None:
-        """除了整站暂停, 该节点之后也不再使用."""
-        session = ByProxy({AA: [reply]})
+        session = ByProxy({AA: [_StubResponse(status=429, headers=headers)]})
         client = await rig.client(session)
-        for _ in range(TRIAL_PASSES):
-            rig.line.answered("av_league", "aa-one")
-        with pytest.raises(RequestError):
-            for _ in range(3):
-                await client.request("GET", URL)
-                rig.clock.now += 1
-        assert session.proxies[-1] == AA
-        sent = len(session.calls)
-        with pytest.raises(ExitsUnavailable) as err:
+        router = client.exit_router
+        assert router is not None
+        rig.prove("aa-one")
+        for _ in range(9):
+            assert (await client.request("GET", URL)).status_code == 200  # 当次请求回到原线路
+            rig.clock.now += 0.1
+        assert session.proxies.count(AA) == 1 and router.lanes(HOST) == 2 and router.nodes_ready(HOST)
+        assert rig.health.paused_hosts() == {} and _barred(rig) == {}
+        rig.clock.now += cooled
+        for _ in range(3):
             await client.request("GET", URL)
-        assert err.value.http_status == 429 and err.value.failure is not None
-        assert err.value.failure.retry_after == pytest.approx(pause, abs=3)
-        assert len(session.calls) == sent
-        assert _barred(rig) == {"aa-one": ["av_league"]}
-        rig.clock.now += pause + 1
-        assert (await client.request("GET", URL)).status_code == 200
+            rig.clock.now += 0.1
+        assert session.proxies.count(AA) == 2 and router.lanes(HOST) == 3
+
+    async def test_site_pauses_until_the_first_ip_recovers_when_all_are_limited(self, rig: Rig) -> None:
+        def limited(seconds: int) -> list[_StubResponse | Exception]:
+            return [_StubResponse(status=429, headers={"Retry-After": str(seconds)})]
+
+        session = ByProxy({GLOBAL: limited(1200), AA: limited(900), BB: limited(300)})
+        client = await rig.client(session)
+        rig.prove("aa-one", "bb-two")
+        for _ in range(3):
+            with pytest.raises(RequestError):
+                await client.request("GET", URL)
+        assert sorted(session.proxies, key=str) == sorted([GLOBAL, AA, BB])
+        assert rig.health.paused_hosts() == {HOST: pytest.approx(300, abs=1)}
+        assert rig.health.paused_sites() == {"av_league"}
+        rig.clock.now += 301
+        assert (await client.request("GET", URL)).status_code == 200 and session.proxies[-1] == BB
 
     @pytest.mark.parametrize("pooled", [False, True], ids=["一个原线路", "两个原线路"])
     @pytest.mark.parametrize(
@@ -558,6 +575,7 @@ def test_settings_reach_the_line(rig: Rig) -> None:
         surfshark={
             "address": "10.9.9.9",
             "node_count": 5,
+            "max_barred": 30,
             "nodes": [" US-NYC ", "us-nyc"],
             "skip_nodes": ["ca-tor"],
             "in_use_urls": [" http://127.0.0.1:9/proxies/a ", ""],
@@ -576,6 +594,7 @@ def test_settings_reach_the_line(rig: Rig) -> None:
         180,
     )
     assert settings.in_use_urls == ("http://127.0.0.1:9/proxies/a",)
+    assert settings.max_barred == 30
     with pytest.raises(ValidationError, match="http://"):
         rig.hot(surfshark={"in_use_urls": ["127.0.0.1:9/proxies/a"]})
 

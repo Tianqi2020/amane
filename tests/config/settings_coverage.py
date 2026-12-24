@@ -307,6 +307,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_SURFSHARK}::test_total_rate_of_a_site",
         "tests/handlers/test_actor_retry.py::test_round_size_follows_the_total_rate_of_surfshark_nodes",
     ),
+    "network.surfshark.max_barred": (
+        f"{_SURFSHARK}::test_settings_reach_the_line",
+        f"{_SURFSHARK_LINE}::test_blocked_nodes_are_replaced",
+    ),
     "network.surfshark.nodes": (
         f"{_SURFSHARK}::test_settings_reach_the_line",
         f"{_SURFSHARK_LINE}::test_same_settings_keep_the_connection_and_changes_reconnect",

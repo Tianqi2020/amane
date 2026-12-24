@@ -35,6 +35,7 @@ import structlog
 from ..db.models import FacetKind, TaskStatus, TaskType
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
 from ..lineage.rule_reruns import mark_rerun, note_first_seen, rerun_rule_ids
+from .actor_site_backfill import BACKFILL_PRIORITY
 from .models import (
     ActorScrapePayload,
     FacetDedupPayload,
@@ -61,8 +62,6 @@ FAILED_ACTORS_PARAM = "failed_actors"
 _UNFINISHED_PARAM = "unfinished"
 """演员重跑分组的参数: 失败的太多, 没记已重跑; 之后的分组通知不再逐人核对, 等下次启动补排."""
 MAX_ACTOR_ATTEMPTS = 3
-_ACTOR_PRIORITY = -1
-"""与刮削后继的演员任务同级, 不抢影片任务."""
 
 _DETERMINISTIC = (FacetKind.SERIES, FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.TAG)
 _BY_KEY = (FacetKind.DIRECTOR, FacetKind.ACTOR)
@@ -263,7 +262,7 @@ class FacetRuleRerun:
             )
             for i in actor_ids
         ]
-        group_id = await self._repo.create_rerun_group(ACTOR_RERUN_SOURCE, rule_ids, tasks, priority=_ACTOR_PRIORITY)
+        group_id = await self._repo.create_rerun_group(ACTOR_RERUN_SOURCE, rule_ids, tasks, priority=BACKFILL_PRIORITY)
         if group_id is not None:
             logger.info("actor rule rerun queued", group_id=group_id, rule_changes=rule_ids, actors=len(tasks))
         return _ActorStep(blocks=True, group_id=group_id)

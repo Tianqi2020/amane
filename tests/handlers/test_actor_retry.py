@@ -11,7 +11,8 @@ from sqlmodel import col, select
 from amane.config import HotSettings
 from amane.db.models import Task, TaskType
 from amane.handlers import actor_retry
-from amane.handlers.actor_retry import BATCH, MAX_RETRIES, ActorRetryScheduler, schedule_actor_retries
+from amane.handlers.actor_retry import BATCH, MAX_RETRIES, MAX_WAITING, ActorRetryScheduler, schedule_actor_retries
+from amane.handlers.actor_site_backfill import queue_site_backfill
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -168,6 +169,24 @@ async def test_running_scrapes_count_as_unfinished(repo: Repository) -> None:
     assert await ActorRetryScheduler(repo, HotSettings).tick() == 0
 
 
+async def test_backfill_of_another_site_does_not_hold_retries_back(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一次存量补抓有几千个: 重试照常排, 并且先被认领; 还排着补抓的演员这一轮不排."""
+
+    async def no_more_backfill(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(actor_retry, "sync_new_profile_sites", no_more_backfill)
+    for index in range(BATCH + 1):
+        await _actor(repo, f"演员{index}", {"av_league": _stale("rate_limited", 48)})
+    await queue_site_backfill(repo, ["tmdb"], only_with_works=False)
+    failed = await _actor(repo, "甲", {"av_league": _stale("rate_limited", 48)})
+    assert await ActorRetryScheduler(repo, HotSettings).tick() == 1
+    first = await repo.claim_next_task()
+    assert first is not None and (first.payload["actor_id"], first.payload["only_sites"]) == (failed, ["av_league"])
+
+
 @pytest.mark.parametrize(
     ("surfshark", "waiting", "expected"),
     [
@@ -176,6 +195,8 @@ async def test_running_scrapes_count_as_unfinished(repo: Repository) -> None:
         pytest.param({"enabled": True, "total_multiple": 1.5}, 30, 30, id="按合计上限放大"),
         pytest.param({"enabled": True, "total_multiple": 1.5}, 31, 0, id="放大后队列忙"),
         pytest.param({"enabled": True, "sites": ["archive"]}, 20, BATCH, id="节点不用于这个来源"),
+        pytest.param({"enabled": True, "total_multiple": 10}, 120, MAX_WAITING - 120, id="合计不超过上限"),
+        pytest.param({"enabled": True, "total_multiple": 10}, MAX_WAITING, 0, id="达到上限"),
     ],
 )
 async def test_round_size_follows_the_total_rate_of_surfshark_nodes(

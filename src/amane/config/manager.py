@@ -1827,6 +1827,12 @@ class SurfsharkConfig(SettingsModel):
         le=10.0,
         description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变",
     )
+    max_barred: int = Field(
+        default=0,
+        ge=0,
+        le=500,
+        description="一个网站 24 小时内拦下这么多节点后, 不再为它换新的; 0 表示不限制, 直到列表里的节点都试过",
+    )
     nodes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},
@@ -1835,13 +1841,13 @@ class SurfsharkConfig(SettingsModel):
     skip_nodes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},
-        description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
+        description="不使用的节点. 其他程序 (如 v2rayN) 用同一把密钥时, 它正在用的节点必须填在这里, 否则两边会互相断线",
     )
     in_use_urls: list[str] = Field(
         default_factory=list,
         description=(
             "代理软件 (Clash / mihomo 内核) 的查询地址, 如 http://127.0.0.1:9090/proxies/名称. "
-            "这里读到的正在使用的节点自动避开; 软件没有运行时不影响使用"
+            "这里读到的正在使用的节点自动避开; 软件没有运行时不影响使用. 只有两边用同一把密钥时才需要填写"
         ),
     )
     idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")

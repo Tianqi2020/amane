@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 
 from amane.db.models import Metadata, TaskGroupKind, TaskStatus, TaskType
+from amane.handlers.actor_site_backfill import BACKFILL_PRIORITY
 from amane.handlers.facet_rule_rerun import FacetRuleRerun, plan_tasks
 from amane.handlers.models import RecomputePayload
 from amane.lineage.recompute import needs_model_movie_ids
@@ -263,6 +264,7 @@ async def test_order_is_movie_then_actor_then_facet(repo: Repository, lineage: L
     assert actor_group is not None
     tasks = await repo.find_tasks(group_id=actor_group)
     assert [t.type for t in tasks] == [TaskType.ACTOR_SCRAPE] and tasks[0].payload["offline"] is True
+    assert tasks[0].priority == BACKFILL_PRIORITY  # 不挡住站点失败重试
     assert await rerun.queue() is None  # 演员没跑完: 分类等
     assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 0
     await _finish_all(repo, actor_group)

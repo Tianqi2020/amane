@@ -4,8 +4,9 @@
 
 - 请求在原线路和节点之间分配, 每个 IP 各按站点设置限速, 合计另受 ``total_multiple`` 限制;
 - 原线路收到 429 或连续收到 403: 只冷却这个出口, 节点照常使用; 原线路的出口都遇到人机验证时整站暂停;
-- 已试用通过的节点收到 429 或 403: 整站暂停, 不换线路;
-- 节点收到 429 或 403、遇到人机验证: 该节点一天内不再用于这个网站, 由 ``NodeLine`` 换一个; 没有整站暂停时, 当次请求回到原线路;
+- 已试用通过的节点收到 429: 只冷却它, 到时间后继续使用; 所有 IP 都在冷却时整站暂停到最早恢复的一个;
+- 试用期内的节点收到 429, 任何节点收到 403 或遇到人机验证: 一天内不再用于这个网站, 由 ``NodeLine`` 换一个;
+- 以上情况当次请求都回到原线路;
 - 一个请求重发时只走原线路 (换出口、换指纹、出错重试都算), 不换到节点.
 """
 
@@ -26,6 +27,7 @@ from .proxy_pool import (
     BLOCK_LADDER,
     EXIT_DIRECT,
     EXIT_GLOBAL,
+    PAUSE_LADDER,
     REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
@@ -92,6 +94,7 @@ class NodeLease(ExitLease):
         if self.spec.node is None:
             super().ok()
         else:
+            self.router.health.succeed(self.spec, self.host)
             self._line.answered(self._node_host.site, self.spec.node)
 
     def release(self) -> None:
@@ -120,6 +123,18 @@ class NodeLease(ExitLease):
     def _ready(self, spec: ExitSpec) -> bool:
         return self.router.health.ready_in(spec.group, self.host) <= 0
 
+    def _limited(self, node: str, retry_after: float | None) -> None:
+        """节点收到 429. 试用期内多半是共用这个 IP 的别人用完了次数, 停用; 试用通过的是自己用完的, 休息后还能用."""
+        if not self._line.proven(self._node_host.site, node):
+            self.bar("http_429")
+            return
+        if self._ready(self.spec):
+            seconds = self.router.health.cool(self.spec, self.host, retry_after, ladder=PAUSE_LADDER)
+            logger.info("surfshark node cooled", node=node, host=self.host, pause_s=round(seconds))
+        left = self._router.soonest(self.host)
+        if left > 0:
+            self._pause(left, "every_ip_limited")
+
     def failed(
         self,
         *,
@@ -131,12 +146,13 @@ class NodeLease(ExitLease):
         fingerprint_trial: bool = False,
     ) -> bool:
         node = self.spec.node
-        if status == 429 and (node is not None or self.pinned):
-            if node is not None and not self.bar("http_429"):
-                return not self.pinned  # 试用期内: 节点的 IP 有很多人共用, 次数多半是别人用完的, 只停用它
-            if self.pinned or not owns_429:
+        if status == 429 and self.pinned:
+            if node is None or self.bar("http_429"):
                 self._pause(retry_after, "http_429")
-                return not self.pinned
+            return False
+        if status == 429 and node is not None:
+            self._limited(node, retry_after)
+            return True
         if node is None:
             switched = super().failed(
                 status=status,
@@ -163,8 +179,7 @@ class NodeLease(ExitLease):
             self.bar("challenge")
             return True
         if status in _BLOCKED_STATUSES:
-            if self.bar(f"http_{status}"):
-                self._pause(None, f"http_{status}")
+            self.bar(f"http_{status}")
             return True
         return False
 
@@ -194,18 +209,28 @@ class NodeExitRouter(ExitRouter):
         return replace(found.base, exits=(*found.base.exits, *nodes))
 
     def lanes(self, host: str) -> int:
-        """正在使用的 IP 数 (节点加没有冷却的原线路); 节点没有连接时与不使用节点一样."""
+        """正在使用的 IP 数 (没有冷却的节点与原线路); 节点没有连接时与不使用节点一样."""
         found = self.node_hosts.get(host)
         plan = self.plan_for(host)
         if found is None or plan is None or plan is found.base:
             return super().lanes(host)
-        return sum(spec.node is not None or self.health.available_in(spec, host) <= 0 for spec in plan.exits)
+        return max(1, sum(self.health.available_in(spec, host) <= 0 for spec in plan.exits))
 
     def nodes_ready(self, host: str) -> bool:
         found = self.node_hosts.get(host)
         if found is None or self.health.paused_in(host) > 0:
             return False
-        return bool(self._line.exits(found.site)) or self._line.changing
+        return self._line.changing or any(self._rested(spec, host) for spec in self._line.exits(found.site))
+
+    def _rested(self, spec: ExitSpec, host: str) -> bool:
+        return self.health.available_in(spec, host) <= 0
+
+    def soonest(self, host: str) -> float:
+        """最早多少秒后有 IP 可用; 正在换节点时很快会有, 返回 0."""
+        plan = self.plan_for(host)
+        if plan is None or self._line.changing:
+            return 0.0
+        return min(self.health.available_in(spec, host) for spec in plan.exits)
 
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
         if after is None:
@@ -224,12 +249,12 @@ class NodeExitRouter(ExitRouter):
                 await self._line.settled()
 
     def _choose(self, plan: SitePlan, host: str) -> tuple[ExitSpec | None, float, bool]:
-        """原线路先按自己的规则选出一个, 再与各节点比较谁更空闲; 原线路都在冷却时只用节点."""
+        """原线路先按自己的规则选出一个, 再与没有冷却的节点比较谁更空闲; 原线路都在冷却时只用节点."""
         found = self.node_hosts.get(host)
         if found is None:
             return super()._choose(plan, host)
         spec, wait, down = super()._choose(found.base, host)
-        nodes = [s for s in plan.exits if s.node is not None]
+        nodes = [s for s in plan.exits if s.node is not None and self._rested(s, host)]
         if not nodes or self.health.paused_in(host) > 0:
             return spec, wait, down
         return min([*([spec] if spec is not None else []), *nodes], key=self._load), 0.0, False
@@ -272,6 +297,7 @@ def line_settings(hot: HotSettings) -> tuple[LineSettings | None, str | None]:
         prefer=tuple(cfg.nodes),
         skip=frozenset({*cfg.skip_nodes, hot.cloud115.repack_line_city} - {""}),  # 115 专用线路用同一把密钥
         in_use_urls=tuple(cfg.in_use_urls),
+        max_barred=cfg.max_barred,
         idle_s=cfg.idle_minutes * 60.0,
     )
     return settings, None
