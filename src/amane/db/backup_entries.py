@@ -79,6 +79,9 @@ def lost_pins(
             continue
         gone = set(recorded.get(table, ()))
         newest = series[-1][2]
+        if table == "actors":  # 名字成了别的演员的别名: 是并过去的 (删除记录之前的合并只有这个痕迹)
+            merged = set(recorded.get("actor_aliases", ()))
+            gone |= {key for _, _, rows in series for key, label in rows.items() if label in merged}
         first: dict[str, int] = {}
         last: dict[str, int] = {}
         for index, (_, _, rows) in enumerate(series[:-1]):

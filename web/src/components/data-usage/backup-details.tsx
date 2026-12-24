@@ -134,7 +134,12 @@ function ResumeButton() {
     },
   });
   return (
-    <Button size="compact-xs" variant="light" loading={resume.isPending} onClick={() => resume.mutate({})}>
+    <Button
+      size="compact-xs"
+      variant="light"
+      loading={resume.isPending}
+      onClick={() => resume.mutate({})}
+    >
       {t("backups.resume")}
     </Button>
   );

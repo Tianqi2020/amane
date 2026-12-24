@@ -576,12 +576,12 @@ def _by_entry(found: list[_Found], candidates: list[Candidate]) -> set[str]:
     return set.intersection(*(set(e) for e in listed)) if listed else set()
 
 
-def _discarded(data_dir: Path) -> set[str]:
-    """在用库里弃置包记的番号; 读不到当没有 (结果是多钉)."""
+def _live_column(data_dir: Path, query: str) -> set[str]:
+    """在用库里的一列; 读不到当没有 (结果是多钉)."""
     try:
         uri = f"{(data_dir / _MAIN_DB).resolve().as_uri()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as conn:
-            return {str(r[0]) for r in conn.execute("SELECT number FROM discard_packs")}
+            return {str(r[0]) for r in conn.execute(query)}
     except OSError, sqlite3.Error:
         return set()
 
@@ -597,7 +597,9 @@ def _lost(
             backups.append((candidate.name, candidate.when, entries))
     if len(backups) < 2:
         return {}
-    return lost_pins(backups, recorded_removals(data_dir, _discarded(data_dir)), ignore)
+    recorded = recorded_removals(data_dir, _live_column(data_dir, "SELECT number FROM discard_packs"))
+    recorded["actor_aliases"] = _live_column(data_dir, "SELECT name FROM actor_aliases")
+    return lost_pins(backups, recorded, ignore)
 
 
 @dataclass

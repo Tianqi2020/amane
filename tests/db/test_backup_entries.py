@@ -194,3 +194,19 @@ def test_daily_backup(tmp_path: Path) -> None:
         conn.commit()
     assert daily_backup(tmp_path, busy=False, now=FIRST + timedelta(days=3)) == "made"
     assert len(list((tmp_path / "backups").glob("*.bak"))) == 2
+
+
+def test_actor_whose_name_became_an_alias_was_merged(library: Library) -> None:
+    library.add(range(100))
+    path = library.data / "amane.db"
+    library.add(range(100), actors=99)
+    assert any("actors~lost" in pin.tables for pin in library.plan().pins.values())
+    (library.data / "backups" / "pins.json").unlink()
+    (library.data / "backups" / "cleanup-log.jsonl").unlink()
+    (library.data / "backups" / "last-run.json").unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE actor_aliases (name TEXT)")
+        conn.execute("INSERT INTO actor_aliases VALUES ('a99')")
+        conn.commit()
+
+    assert library.plan().pins == {}
