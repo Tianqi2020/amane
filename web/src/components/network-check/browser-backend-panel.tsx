@@ -55,6 +55,14 @@ export function BrowserBackendPanel() {
     staleTime: 0,
   });
 
+  // (fork) 按设置的顺位排, 没选用的排最后.
+  const selected = data?.selected ?? [];
+  const rank = (item: BrowserBackendItemResponse) => {
+    const order = selected.indexOf(item.backend);
+    return order < 0 ? selected.length : order;
+  };
+  const items = (data?.items ?? []).toSorted((a, b) => rank(a) - rank(b));
+
   const extras = (item: BrowserBackendItemResponse): string => {
     const parts: string[] = [];
     if (item.version != null) {
@@ -105,20 +113,25 @@ export function BrowserBackendPanel() {
         </Text>
       ) : (
         <Stack gap="xs">
-          {(data.items ?? []).map((item) => (
+          {items.map((item) => (
             <Stack key={item.backend} gap={2}>
               <Group gap="xs" wrap="nowrap">
                 <Text size="sm" fw={500}>
                   {backendLabel(item.backend)}
                 </Text>
-                {(data.selected ?? []).includes(item.backend) && (
-                  <Badge size="xs" variant="light">
+                {selected.includes(item.backend) && (
+                  <Badge size="xs" variant="light" style={{ flexShrink: 0 }}>
                     {t("backend.selected", {
-                      order: (data.selected ?? []).indexOf(item.backend) + 1,
+                      order: rank(item) + 1,
                     })}
                   </Badge>
                 )}
-                <Badge size="xs" color={item.available ? "teal" : "gray"} variant="light">
+                <Badge
+                  size="xs"
+                  color={item.available ? "teal" : "gray"}
+                  variant="light"
+                  style={{ flexShrink: 0 }}
+                >
                   {item.available ? t("backend.available") : t("backend.unavailable")}
                 </Badge>
                 <Tooltip label={[item.detail, extras(item)].filter(Boolean).join(" · ")}>
