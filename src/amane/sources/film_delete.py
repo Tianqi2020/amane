@@ -210,17 +210,17 @@ async def delete_film_sources(
     if not await asyncio.to_thread(raw_archive.archive_rows, backup):
         raise BackupFailed("第一层备份写入失败, 第一层没有删任何数据")
     if keep is not None and backup:  # (fork) 修改记录: 原样行与所在的库, 删之前记
-        mine = {
+        undo_tables = {
             SNAPSHOTS: list(snapshots.values()),
             SNAPSHOT_SEEN: seen,
             PAGE_FETCHES: list(fetches.values()),
             FETCH_ATTEMPTS: list(attempts.values()),
             RESOURCE_FETCHES: list(resources.values()),
         }
-        kept = [(store.path, {table: rows for table, rows in mine.items() if rows})]
+        undo_rows = [(store.path, {table: rows for table, rows in undo_tables.items() if rows})]
         if orphan and pages is not None:
-            kept.append((pages.path, {"pages": await pages.stored_rows(orphan)}))
-        await keep(kept)
+            undo_rows.append((pages.path, {"pages": await pages.stored_rows(orphan)}))
+        await keep(undo_rows)
     async with store.write_lock:
         try:
             await delete_by_ids(

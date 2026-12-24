@@ -1,6 +1,7 @@
 """库里已核实的 content_id 优先 (``SearchQuery.preferred_ids``): 来源挑商品 (r18dev 行 / DMM 页) 与年份线索 / 片长的先后, 版次核对, 回落."""
 
 import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -461,7 +462,7 @@ async def test_r18dev_edition_reselect_still_runs_after_the_preferred_row(monkey
 
         async def _build_detail(self, row, mono_row, edition, candidates):  # type: ignore[no-untyped-def,override]
             built.append(row["content_id"])
-            return object()
+            return SimpleNamespace(directors=["x"], series="x", label="x")  # 该补的字段都有, 不找别的记录
 
     repo = Repo(_FakeSession())  # type: ignore[arg-type]
     duration = FileDuration(160 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)  # 与偏好行的 120 分差得远

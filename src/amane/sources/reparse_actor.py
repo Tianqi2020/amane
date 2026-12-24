@@ -216,5 +216,10 @@ async def reparse_before_recompute(
         return
     missing = await reparse_actor(repo, sources, lineage, actor_id, sites, refetch)
     if missing:
-        payload = {"actor_id": actor_id, "only_sites": missing, "refresh_sites": missing, "no_organize": True}
+        payload: dict[str, object] = {
+            "actor_id": actor_id,
+            "only_sites": missing,
+            "refresh_sites": missing,
+            "no_organize": True,
+        }
         await repo.create_task(TaskType.ACTOR_SCRAPE, payload, priority=priority)

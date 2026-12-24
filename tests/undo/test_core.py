@@ -41,6 +41,7 @@ async def _film(repo: Repository, number: str = "AAA-001") -> int:
         tag = UserTag(name=f"标 {number}")
         session.add(tag)
         await session.flush()
+        assert tag.id is not None
         session.add(MetadataUserTag(metadata_id=meta.id, user_tag_id=tag.id))
         await session.commit()
     return meta.id

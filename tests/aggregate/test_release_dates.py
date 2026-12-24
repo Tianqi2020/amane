@@ -238,9 +238,16 @@ async def test_sync_rule_reviews_creates_replaces_and_clears(repo) -> None:  # t
 async def _reviews(repo, metadata_id: int):  # type: ignore[no-untyped-def]
     from sqlmodel import col, select
 
-    from amane.db.models import NfoFieldReview
+    from amane.db.models import NfoFieldReview, NfoReviewStatus
 
     async with repo._session() as session:
         return list(
-            (await session.exec(select(NfoFieldReview).where(col(NfoFieldReview.metadata_id) == metadata_id))).all()
+            (
+                await session.exec(
+                    select(NfoFieldReview).where(
+                        col(NfoFieldReview.metadata_id) == metadata_id,
+                        col(NfoFieldReview.status) != NfoReviewStatus.SUPERSEDED,  # 历史行另算
+                    )
+                )
+            ).all()
         )

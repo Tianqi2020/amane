@@ -1,6 +1,5 @@
 """(fork) 删媒体库、清空演员、评论、订阅源等: 都能放回."""
 
-from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -20,12 +19,13 @@ from amane.db.models import (
     FeedItem,
     Library,
     MediaFile,
+    RoutineType,
     SavedQuery,
     SavedQueryEntity,
     Schedule,
 )
 from amane.db.repository import Repository
-from amane.enums import Language, MetadataField, TaskType
+from amane.enums import Language, MetadataField
 from amane.llm.cache import TranslationCache
 from amane.parsing import StereoFormat
 
@@ -45,7 +45,7 @@ async def _add(repo: Repository, *rows: SQLModel) -> None:
 
 async def _restore_last(repo: Repository, kind: str):
     records, _ = await repo.list_undo_records(kind=kind)
-    assert records, kind
+    assert records and records[0].id is not None, kind
     result = await repo.restore_undo(records[0].id)
     assert result is not None
     return result
@@ -104,7 +104,7 @@ async def test_rebuilt_library_gets_its_file_bindings_back(repo: Repository) -> 
 async def _actor(repo: Repository, name: str) -> int:
     await repo.upsert_metadata(f"AAA-{name}", actors=[name])
     actor = next(a for a in await _all(repo, Actor) if a.name == name)
-    await repo.update_actor(actor.id, birthday=date(1990, 1, 2), height=160, aliases=[f"{name}别名"])
+    await repo.update_actor(actor.id, birthday="1990-01-02", height=160, aliases=[f"{name}别名"])
     return actor.id
 
 
@@ -134,8 +134,9 @@ async def _check_clear(repo: Repository, batch: bool) -> None:
 
 async def test_comment_edit_and_delete(repo: Repository) -> None:
     meta = await repo.upsert_metadata("AAA-001")
+    assert meta.id is not None
     comment = await repo.create_comment(meta.id, "原文")
-    assert comment is not None
+    assert comment is not None and comment.id is not None
     await repo.update_comment(comment.id, body="改后")
     await _restore_last(repo, "comment_edit")
     assert [c.body for c in await _all(repo, Comment)] == ["原文"]
@@ -163,7 +164,7 @@ async def test_feed_with_history_comes_back(repo: Repository) -> None:
 async def test_schedule_and_saved_query_and_tracking(repo: Repository) -> None:
     await _add(
         repo,
-        Schedule(cron="1 * * * *", task_type=TaskType.CLEANUP, payload={}, name="定时"),
+        Schedule(cron="1 * * * *", task_type=RoutineType.CLEANUP, payload={}, name="定时"),
         SavedQuery(sql="SELECT 1", name="查询", entity=SavedQueryEntity.METADATA, persisted=True),
     )
     [schedule] = await _all(repo, Schedule)
@@ -213,8 +214,9 @@ async def test_retention_setting_keeps_or_drops(repo: Repository) -> None:
 
 async def _check_retention(repo: Repository, days: int, left: int) -> None:
     meta = await repo.upsert_metadata(f"AAA-{days}")
+    assert meta.id is not None
     comment = await repo.create_comment(meta.id, "旧的")
-    assert comment is not None and await repo.delete_comment(comment.id)
+    assert comment is not None and comment.id is not None and await repo.delete_comment(comment.id)
     async with repo._write_session() as session:
         conn = await session.connection()
         await conn.execute(text("UPDATE undo_records SET created_at = '2020-01-01 00:00:00'"))

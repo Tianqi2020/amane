@@ -39,7 +39,7 @@ def _text(value: Any) -> str | None:
 
 def _row_change(entry: dict[str, Any]) -> UndoRowChange:
     before, after = entry.get("before"), entry.get("after")
-    row = before or after
+    row: dict[str, Any] = before or after or {}
     op = "insert" if before is None else "delete" if after is None else "update"
     columns: list[UndoColumnChange] = []
     for column in row:
