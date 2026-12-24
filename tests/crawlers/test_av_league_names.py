@@ -104,7 +104,7 @@ async def test_a_damaged_file_is_replaced(tmp_path: Path, content: bytes) -> Non
 
 
 async def test_a_file_that_cannot_be_written_does_not_stop_the_lookup(tmp_path: Path) -> None:
-    (tmp_path / "av_league").write_text("不是文件夹")
+    (tmp_path / "av_league").write_text("不是文件夹", encoding="utf-8")
     names = NameList(tmp_path / "av_league" / "names.json")
     assert await names.ready(Site(2).fetch, build=True) and names.ids("名前2") == {"2"}
 
