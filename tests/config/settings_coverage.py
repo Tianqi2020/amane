@@ -74,6 +74,7 @@ _WORKER_SWAP = "tests/api/test_worker_swap.py"
 _TRANSLATOR = "tests/llm/test_translator.py"
 _UNMASK = "tests/aggregate/test_unmask.py"
 _DISCARD = "tests/handlers/test_discard.py"
+_UNDO = "tests/undo/test_others.py::test_retention_setting"
 _SCAN = "tests/library/test_scan.py"
 _CRON = "tests/scheduler/test_cron.py"
 _CRON_LOCAL = "tests/scheduler/test_cron_local.py"
@@ -821,6 +822,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
+    "undo.retention_days": (f"{_UNDO}_drives_cleanup",),
+    "undo.max_gb": ("tests/undo/test_core.py::test_cleanup_drops_old_records_and_their_files",),
     "backup.enabled": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.keep_last": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),

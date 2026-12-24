@@ -2,12 +2,16 @@
 
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import text
 from sqlmodel import SQLModel, select
 
 from amane.agent.trace import delete_session_dir
+from amane.app.trash_janitor import TrashJanitor
+from amane.config.manager import UndoConfig
 from amane.db.models import (
     Actor,
     ActorAlias,
@@ -195,3 +199,28 @@ async def test_removed_session_directory_is_not_deleted_for_good(tmp_path: Path)
     delete_session_dir(tmp_path, 1)
     assert not folder.exists()
     assert [p.name for p in (tmp_path / "trash").rglob("messages.json")] == ["messages.json"]
+
+
+@pytest.mark.parametrize(("days", "left"), [(0, 1), (30, 0)])
+async def test_retention_setting_drives_cleanup(repo: Repository, days: int, left: int) -> None:
+    await _check_retention(repo, days, left)
+
+
+async def test_retention_setting_keeps_or_drops(repo: Repository) -> None:
+    await _check_retention(repo, 0, 1)
+    await _check_retention(repo, 30, 0)
+
+
+async def _check_retention(repo: Repository, days: int, left: int) -> None:
+    meta = await repo.upsert_metadata(f"AAA-{days}")
+    comment = await repo.create_comment(meta.id, "旧的")
+    assert comment is not None and await repo.delete_comment(comment.id)
+    async with repo._write_session() as session:
+        conn = await session.connection()
+        await conn.execute(text("UPDATE undo_records SET created_at = '2020-01-01 00:00:00'"))
+        await session.commit()
+    hot = SimpleNamespace(undo=UndoConfig(retention_days=days, max_gb=0))
+    janitor = TrashJanitor(repo, cast("Any", SimpleNamespace(hot=hot)), cast("Any", None))
+    await janitor.run_undo_once()
+    assert (await repo.list_undo_records())[1] == left
+    await repo.cleanup_undo(1, 0)
