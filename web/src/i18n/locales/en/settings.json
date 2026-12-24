@@ -2032,11 +2032,11 @@
         },
         "skip_nodes": {
           "label": "Nodes not to use",
-          "description": "Nodes that other programs (such as v2rayN) are using must be selected here, otherwise the two connections cut each other off. The node of the dedicated 115 line is left out automatically"
+          "description": "When another program (such as v2rayN) uses the same key, the nodes it is using must be selected here, otherwise the two connections cut each other off; with a separate key there is no need to. The node of the dedicated 115 line is left out automatically"
         },
         "in_use_urls": {
           "label": "Avoid nodes in use by other programs",
-          "description": "Query addresses of proxy programs (Clash / mihomo core), such as http://127.0.0.1:9090/proxies/NAME. When you change the city there, that node is given up here and another takes its place; nothing changes while the program is not running"
+          "description": "Query addresses of proxy programs (Clash / mihomo core), such as http://127.0.0.1:9090/proxies/NAME. When you change the city there, that node is given up here and another takes its place; nothing changes while the program is not running. Not needed when the two sides use different keys"
         },
         "idle_minutes": {
           "label": "Disconnect after idle (minutes)",

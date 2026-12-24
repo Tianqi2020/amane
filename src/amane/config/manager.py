@@ -1835,13 +1835,13 @@ class SurfsharkConfig(SettingsModel):
     skip_nodes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},
-        description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
+        description="不使用的节点. 其他程序 (如 v2rayN) 用同一把密钥时, 它正在用的节点必须填在这里, 否则两边会互相断线",
     )
     in_use_urls: list[str] = Field(
         default_factory=list,
         description=(
             "代理软件 (Clash / mihomo 内核) 的查询地址, 如 http://127.0.0.1:9090/proxies/名称. "
-            "这里读到的正在使用的节点自动避开; 软件没有运行时不影响使用"
+            "这里读到的正在使用的节点自动避开; 软件没有运行时不影响使用. 只有两边用同一把密钥时才需要填写"
         ),
     )
     idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
