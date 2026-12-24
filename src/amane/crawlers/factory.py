@@ -12,7 +12,7 @@ from ..net.connectivity import ConnectivityOutcome, SkipReason, probe_get
 from ..plugins.api import FilmSourceProvider, PluginContext
 from ..plugins.manager import PluginManager
 from ..plugins.models import PluginConfig, SourceDescriptor
-from .actor import ActorFetcher, GFriendsActorCrawler, actor_registry
+from .actor import ActorFetcher, AvLeagueActorCrawler, GFriendsActorCrawler, actor_registry
 from .base import Crawler
 from .registry import registry
 from .series import SeriesCatalogSource
@@ -223,6 +223,8 @@ class CrawlerFactory:
                 data_dir=self._data_dir,
                 repo_url=self._gfriends_repo,
             )
+        elif cls is AvLeagueActorCrawler:  # (fork) 演员名单存在数据目录
+            instance = AvLeagueActorCrawler(client, site_config, data_dir=self._data_dir)
         else:
             instance = cls(client=client, config=site_config)
         self._actor_instances[name] = instance
