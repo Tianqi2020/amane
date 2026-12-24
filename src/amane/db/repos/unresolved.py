@@ -585,7 +585,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
         waiting = [col(MediaFile.metadata_id).is_not(None), ~organized.exists()]
         async with self._session() as session:
             file_stmt = (
-                select(
+                select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]  # 标注只到 4 列
                     col(MediaFile.id),
                     col(MediaFile.metadata_id),
                     col(MediaFile.library_id),
@@ -596,7 +596,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 .order_by(col(MediaFile.id))
             )
             pending = cast("list[MediaFile]", list((await session.exec(file_stmt)).all()))
-            film_stmt = select(
+            film_stmt = select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
                 col(Metadata.id),
                 col(Metadata.number),
                 col(Metadata.series),
