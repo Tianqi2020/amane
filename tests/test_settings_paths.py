@@ -14,8 +14,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 LOCALE = ROOT / "web/src/i18n/locales/zh-CN"
 
-_PATH = re.compile(r"设置 (?:→|>) ([^」|\n]*)")
-_SEPARATOR = re.compile(r" (?:→|>) ")
+_PATH = re.compile(r"设置 [→>›] ([^」|\n]*)")
+_SEPARATOR = re.compile(r" [→>›] ")
 _TAIL = re.compile(r"[,;:()（\[\]{}\"`*]|\.(?!\w)")
 """位置之后的正文从这里开始; 名称自带的括号说明 (「来源顺序 (按类型)」) 同样不参与比较."""
 _OTHER_PROGRAMS = {"Webhook"}
@@ -68,14 +68,14 @@ def test_settings_paths_exist() -> None:
 @pytest.mark.parametrize(
     ("text", "wrong"),
     [
-        ("在「设置 → 网站与网络 → 站点配置 → javdb」中填写", []),
-        ("在「设置 → 网站与网络 → r18.dev 数据库」中填写", []),
-        ("| 设置 → 任务、文件监控与核对 → 文件监控 → 媒体扩展名 | 空 |", []),
+        ("在「设置 → 站点 → 站点配置 → javdb」中填写", []),
+        ("在「设置 › 账号与密钥 › r18.dev 数据库」中填写", []),
+        ("| 设置 → 任务与文件监控 → 文件监控 → 媒体扩展名 | 空 |", []),
         ("「设置 → 来源与取值 → 来源顺序 (按类型)」决定顺序", []),
         ("打开 **设置 → Webhook → 添加 Webhook**", []),
         ("在「设置 → 影片刮削 → 站点配置」中填写", ["设置 → 影片刮削 → 站点配置"]),
         ("相差超出容差 (设置 > 片长核对). 视频", ["设置 → 片长核对"]),
-        ("「设置 → 网站与网络 → 没有这一块」", ["设置 → 网站与网络 → 没有这一块"]),
+        ("「设置 → 站点 → 没有这一块」", ["设置 → 站点 → 没有这一块"]),
     ],
 )
 def test_detects_outdated_paths(text: str, wrong: list[str]) -> None:

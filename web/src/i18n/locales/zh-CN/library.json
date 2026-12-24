@@ -85,7 +85,7 @@
   "legacyCleanup": {
     "tooltip": "清除整理后留在源目录里的旧文件",
     "title": "清除旧文件",
-    "disabled": "「清除旧文件」默认关闭. 请先到 设置 › 弃置与回收站 打开「允许清除旧文件」",
+    "disabled": "「清除旧文件」默认关闭. 请先到「设置 › 弃置与回收站」打开「允许清除旧文件」",
     "openSettings": "去设置",
     "scanning": "正在核对整理记录与磁盘上的旧文件…",
     "summaryFilms": "{{count}} 部片",
