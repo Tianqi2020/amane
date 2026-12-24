@@ -74,8 +74,12 @@ def test_lexicon_restores(value: str, restored: str, status: UnmaskStatus, metho
 @pytest.mark.parametrize(
     ("value", "options", "suggestion"),
     [
-        # 几个整词都能填: 只列候选不自动填.
-        ("夜の●姦", ["屍", "強", "獣", "睡", "輪"], None),
+        # 2018 年起 JK / 女子校生 被打码, 统计上多半是它; 只建议不自动填.
+        ("女子●生", ["中", "校", "高"], "校"),
+        ("J●のお姉さん", ["C", "K", "S"], "K"),
+        ("美○女", ["少", "幼"], None),
+        # 「J●制服」: JK 与 強制 各盖住一侧的字, 打平.
+        ("J●制服リフレ", ["C", "K", "S", "強"], "K"),
     ],
 )
 def test_ambiguous_goes_to_review(value: str, options: list[str], suggestion: str | None) -> None:
@@ -241,7 +245,6 @@ def test_mask_next_to_number_is_restored(value: str, restored: str) -> None:
     assert got == restored and [s.status for s in spans] == [S.APPLIED]
 
 
-@pytest.mark.usefixtures("no_minor_rule")
 def test_several_masks_keep_positions() -> None:
     value = "痴●電車で輪●された女子●生"
     got, spans = unmask_text(value, {}, DEFAULT)
@@ -318,7 +321,6 @@ def test_unmask_metadata_skips_chinese_and_clean_values() -> None:
     assert meta.title == "被痴●的人妻在电车上"
 
 
-@pytest.mark.usefixtures("no_minor_rule")
 def test_pending_counts_review_spans() -> None:
     meta = _meta(title="女子●生とJ●")
     [result] = unmask_metadata(meta, {}, DEFAULT)
@@ -372,35 +374,51 @@ def test_legacy_nfo_guess_uses_plain_source() -> None:
 
 
 @pytest.mark.parametrize(
-    ("options", "value", "others", "restored", "status"),
+    ("options", "value", "others", "restored", "status", "suggestion"),
     [
-        # 涉及未成年的词: 只按明文还原; 词表定得下也保留打码, 不进待审.
-        (DEFAULT, "中●生の娘", {}, "中●生の娘", S.KEPT),
-        (DEFAULT, "小●生の娘", {}, "小●生の娘", S.KEPT),
-        (DEFAULT, "元●Cの娘", {}, "元●Cの娘", S.KEPT),
-        (DEFAULT, "現役●Sの娘", {}, "現役●Sの娘", S.KEPT),
-        (DEFAULT, "男子中●と", {}, "男子中●と", S.KEPT),
-        (DEFAULT, "女子●生", {}, "女子●生", S.KEPT),
-        (DEFAULT, "J●のお姉さん", {}, "J●のお姉さん", S.KEPT),
-        (DEFAULT, "美○女", {}, "美○女", S.KEPT),
-        # 来源写明原文、同片别处写出的照常还原.
-        (DEFAULT, "J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED),
-        (DEFAULT, "中●生の娘", {"javbus": "中学生の娘"}, "中学生の娘", S.APPLIED),
-        # 关闭 minor_words (只剩测试用): 来源明文也留给人定.
-        (MINOR_OFF, "J●制服", {"javbus": "JK制服"}, "J●制服", S.REVIEW),
-        (MINOR_OFF, "中●生の娘", {"javbus": "中学生の娘"}, "中●生の娘", S.REVIEW),
+        # 涉及未成年的词: 默认照常还原; 关闭 minor_words 时词表与来源明文都不自动填, 留给人定.
+        (MINOR_OFF, "中●生の娘", {}, "中●生の娘", S.REVIEW, "学"),
+        (MINOR_OFF, "J●制服", {"javbus": "JK制服"}, "J●制服", S.REVIEW, "K"),
+        (DEFAULT, "中●生の娘", {}, "中学生の娘", S.APPLIED, None),
+        (DEFAULT, "J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED, None),
+        # 首字母打码的 JC / JS (r18dev 里「●C」「●S」) 与男子中生 / 男子高生: 关闭时同样留给人定.
+        (MINOR_OFF, "元●Cの娘", {}, "元●Cの娘", S.REVIEW, "J"),
+        (MINOR_OFF, "現役●Sの娘", {}, "現役●Sの娘", S.REVIEW, "J"),
+        (MINOR_OFF, "男子中●と", {}, "男子中●と", S.REVIEW, "生"),
+        (DEFAULT, "元●Cの娘", {}, "元JCの娘", S.APPLIED, None),
         # 不涉及的词照常; 「●S」前是汉字时是别的词 (陵辱SEX), 不当 JS.
-        (MINOR_OFF, "痴●電車", {}, "痴漢電車", S.APPLIED),
-        (MINOR_OFF, "恫喝陵●SEX", {}, "恫喝陵辱SEX", S.APPLIED),
+        (MINOR_OFF, "痴●電車", {}, "痴漢電車", S.APPLIED, None),
+        (MINOR_OFF, "恫喝陵●SEX", {}, "恫喝陵辱SEX", S.APPLIED, None),
     ],
 )
 def test_minor_words(
-    options: UnmaskOptions, value: str, others: dict[str, str], restored: str, status: UnmaskStatus
+    options: UnmaskOptions,
+    value: str,
+    others: dict[str, str],
+    restored: str,
+    status: UnmaskStatus,
+    suggestion: str | None,
 ) -> None:
     got, [span] = unmask_text(value, others, options)
-    assert (got, span.status) == (restored, status)
-    if status is not S.APPLIED:
+    assert (got, span.status, span.suggestion) == (restored, status, suggestion)
+    if status is S.REVIEW:
         assert "未成年" in span.reason
+
+
+@pytest.mark.parametrize(
+    ("value", "others", "method", "word"),
+    [
+        ("中●生の娘", {}, M.LEXICON, "中学生"),
+        ("小●生の娘", {}, M.CONTEXT, "小学生"),
+        ("中●生の娘", {"javbus": "中学生の娘"}, M.SOURCE, "中学生"),
+    ],
+)
+def test_minor_words_every_path(value: str, others: dict[str, str], method: UnmaskMethod, word: str) -> None:
+    """关闭 minor_words 时, 词表唯一、上下文、来源明文三条路径定下的未成年词都进审核, 不改原值."""
+    got, [span] = unmask_text(value, others, MINOR_OFF)
+    assert (got, span.status, span.method, span.fill) == (value, S.REVIEW, method, None)
+    assert span.suggestion == "学"
+    assert f"「{word}」" in span.reason
 
 
 def test_unattested_pattern_goes_to_review() -> None:
@@ -522,7 +540,6 @@ def test_swap_limits_fields() -> None:
     assert swaps == [] and meta.title == "女子●生とJ●"
 
 
-@pytest.mark.usefixtures("no_minor_rule")
 def test_swap_keeps_original_when_no_clean_source() -> None:
     meta = _masked_meta()
     raw = {"official": {"title": "女子●生とJ●"}, "javbus": {"title": "女子●生とJ●"}}
@@ -597,7 +614,6 @@ def test_has_word_mask(text: str, masked: bool) -> None:
     assert has_word_mask(text) is masked
 
 
-@pytest.mark.usefixtures("no_minor_rule")
 def test_unresolved_masks_counts_review_spans_only() -> None:
     raw = {"dmm": {"plot": "痴●電車"}, "javbus": {"plot": "J●のお姉さん"}}
     meta = AggregatedMetadata(number="ABC-123", plot="J●と痴●電車", field_sources={"plot": "dmm"})
@@ -612,6 +628,23 @@ def test_unresolved_masks_counts_review_spans_only() -> None:
     assert unresolved_masks(meta, raw, MetadataField.PLOT, DEFAULT) is None
 
 
+@pytest.mark.parametrize(
+    ("value", "others", "restored", "status"),
+    [
+        # 默认: 只有一种结果的未成年词照常还原 (用户 12-10: 只有多种意思才审).
+        ("中●生の娘", {}, "中学生の娘", S.APPLIED),
+        ("J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED),
+        # 几个词都能填 (JK / JC / JS) 仍进审核.
+        ("J●のお姉さん", {}, "J●のお姉さん", S.REVIEW),
+    ],
+)
+def test_minor_words_default_restores_unique(
+    value: str, others: dict[str, str], restored: str, status: UnmaskStatus
+) -> None:
+    got, [span] = unmask_text(value, others, DEFAULT)
+    assert (got, span.status) == (restored, status)
+
+
 # --- 人工判定 (第二层) ---
 
 D = DecisionAction
@@ -621,7 +654,6 @@ def _decided(meta: AggregatedMetadata, field: MetadataField, value: str, decisio
     return unmask_metadata(meta, {}, DEFAULT, decisions={(field, original_sha256(value)): decisions})
 
 
-@pytest.mark.usefixtures("no_minor_rule")
 def test_manual_fill_settles_review_span() -> None:
     meta = _meta(title="女子●生とJ●")
     [result] = _decided(meta, MetadataField.TITLE, "女子●生とJ●", {(6, "●"): SpanDecision(D.FILL, "K")})
@@ -768,7 +800,9 @@ def test_swap_cleans_candidate_title_before_comparing() -> None:
     ("value", "restored"),
     [
         # 填的是片假名: 与相邻汉字是文字种类的边界, 不算「紧挨的汉字不在词里」.
-        ("オ●●コ娘", "オマンコ娘"),
+        ("ロ●娘", "ロリ娘"),
+        ("ロ●専科", "ロリ専科"),
+        ("ロ●名器娘", "ロリ名器娘"),
         # 々 (叠字符号) 不算紧挨的汉字.
         ("次々●す", "次々犯す"),
     ],

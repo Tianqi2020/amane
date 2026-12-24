@@ -35,12 +35,6 @@ def _restore(value: str) -> str:
         "●待ち合わせ\n●待ち合わせ",
         # 段末的评价记号.
         "感度は最高◎",
-        # 只露一个假名, 左边不是词的边界 (「幼…」一类不交大模型).
-        "マドンナのお●なさの残る顔",
-        "欲情して●い、責める",
-        # minor 词没有明文.
-        "絶頂●淫乱尻",
-        "今風ロ●せなちゃん",
         "型番K-●S 5●33を着せる",
         # 地名.
         "杉並の高●寺",
@@ -99,15 +93,6 @@ def test_unattested_word_covering_more_kanji_blocks_the_seen_one() -> None:
     assert {"犯", "買"} <= set(span.options)
 
 
-@pytest.mark.parametrize("value", ["J●制服リフレ", "女子●生", "今風ロ●せなちゃん"])
-def test_minor_words_never_reach_the_model(value: str) -> None:
-    got, spans = unmask_text(value, {}, DEFAULT)
-    assert got == value
-    assert [(span.status, span.reason) for span in spans] == [(UnmaskStatus.KEPT, guards.MINOR_REASON)]
-    record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=got, spans=spans)
-    assert build_questions([record]) == []
-
-
 def test_weak_kana_verb_is_left_to_the_model() -> None:
     """左边不是词界的「●す」: 词表不自动填, 大模型看上下文有把握才填."""
     value = "強請って●す場面"
@@ -144,6 +129,19 @@ def test_rescue_source_needs_whole_match(other: str, restored: str) -> None:
     value = "架空の青●空と散歩の記録"
     raw = {"sougouwiki_film": {"title": other, "_rescue": True}}
     assert unmask_value(value, raw, MetadataField.TITLE, "dmm", DEFAULT)[0] == restored
+
+
+@pytest.mark.parametrize(
+    ("value", "restored"),
+    [
+        # 涉及未成年的词与「幼…」不受「只露一个假名」那一道管, 照原样判定.
+        ("マドンナのお●なさの残る顔", "マドンナのお幼なさの残る顔"),
+        ("今風ロ●せなちゃん", "今風ロ●せなちゃん"),
+        ("中●生の娘", "中学生の娘"),
+    ],
+)
+def test_youth_words_keep_previous_judgement(value: str, restored: str) -> None:
+    assert _restore(value) == restored
 
 
 def test_new_words_are_in_lexicon() -> None:

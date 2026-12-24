@@ -14,9 +14,6 @@ from amane.enums import MetadataField, UnmaskDecisionAction
 A = UnmaskDecisionAction
 
 
-pytestmark = pytest.mark.usefixtures("no_minor_rule")
-
-
 def _record(value: str) -> FieldUnmask:
     restored, spans = unmask_text(value, {}, UnmaskOptions())
     return FieldUnmask(field=MetadataField.TITLE, original=value, restored=restored, spans=spans)
