@@ -468,7 +468,7 @@ function WorkCardView({
               {t("new")}
             </Badge>
           )}
-          {!work.sources.includes("dmm") && (
+          {!work.unlisted && !work.sources.includes("dmm") && (
             <Badge size="sm" color="gray" variant="filled">
               {t(SOURCE_LABEL_KEYS.mgstage)}
             </Badge>
@@ -503,9 +503,10 @@ function WorkCardView({
           </Text>
         )}
         {work.actors.length === 0 && hint && <ActorHintLine hint={hint} readOnly={readOnly} />}
+        {/* (fork) 一览漏列、按影片自己的系列列出的, 与「来源已无」分开标 */}
         {!work.in_source && (
-          <Text size="xs" c="yellow">
-            {t("notInSource")}
+          <Text size="xs" c={work.unlisted ? "dimmed" : "yellow"}>
+            {t(work.unlisted ? "unlisted" : "notInSource")}
           </Text>
         )}
         {footer && (
@@ -554,34 +555,37 @@ export function WorkCard({
         )
       }
       kindMenu={
-        <Menu position="bottom-end" withinPortal>
-          <Menu.Target>
-            <HintedActionIcon
-              variant="subtle"
-              size="sm"
-              color="gray"
-              loading={kindPending}
-              label={t("kindMenu.title")}
-            >
-              <IconTag size={14} />
-            </HintedActionIcon>
-          </Menu.Target>
-          <Menu.Dropdown>
-            <Menu.Label>{t("kindMenu.title")}</Menu.Label>
-            {KINDS.map((kind) => (
-              <Menu.Item
-                key={kind}
-                fw={work.kind === kind ? 700 : undefined}
-                onClick={() => onSetKind(work, kind)}
+        // 一览里没有的影片不在清单里, 没有种类可改
+        work.unlisted ? undefined : (
+          <Menu position="bottom-end" withinPortal>
+            <Menu.Target>
+              <HintedActionIcon
+                variant="subtle"
+                size="sm"
+                color="gray"
+                loading={kindPending}
+                label={t("kindMenu.title")}
               >
-                {t(`kind.${kind}`)}
-              </Menu.Item>
-            ))}
-            {work.kind_source === "manual" && (
-              <Menu.Item onClick={() => onSetKind(work, null)}>{t("kindMenu.reset")}</Menu.Item>
-            )}
-          </Menu.Dropdown>
-        </Menu>
+                <IconTag size={14} />
+              </HintedActionIcon>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Label>{t("kindMenu.title")}</Menu.Label>
+              {KINDS.map((kind) => (
+                <Menu.Item
+                  key={kind}
+                  fw={work.kind === kind ? 700 : undefined}
+                  onClick={() => onSetKind(work, kind)}
+                >
+                  {t(`kind.${kind}`)}
+                </Menu.Item>
+              ))}
+              {work.kind_source === "manual" && (
+                <Menu.Item onClick={() => onSetKind(work, null)}>{t("kindMenu.reset")}</Menu.Item>
+              )}
+            </Menu.Dropdown>
+          </Menu>
+        )
       }
       footer={
         (isScrapable(work) || ui.action !== "none") && (
@@ -746,7 +750,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
     (work) =>
       (!onlyDiscarded || discardedCount === 0 || work.discarded) &&
       shownFormats.includes(work.format) &&
-      work.sources.some((source) => shownSources.includes(source)),
+      (work.unlisted || work.sources.some((source) => shownSources.includes(source))),
   );
   const worksByNumber = useMemo(
     () => new Map((catalogWorks ?? []).map((work) => [work.number, work])),

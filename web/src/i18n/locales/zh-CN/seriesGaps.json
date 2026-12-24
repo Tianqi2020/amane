@@ -27,6 +27,7 @@
   },
   "new": "新",
   "notInSource": "来源已无",
+  "unlisted": "DMM 清单里没有",
   "actorHints": {
     "agreed": "演员库: {{names}}",
     "single": "仅 {{sites}}: {{names}}",

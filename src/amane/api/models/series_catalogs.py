@@ -126,7 +126,7 @@ class SeriesWorkEdition(BaseModel):
 
 class SeriesWorkItem(BaseModel):
     id: int
-    """作品 id, 用于手动改种类."""
+    """作品 id, 用于手动改种类; ``unlisted`` 的作品不在清单里, 为 0."""
     number: str
     content_id: str | None
     title: str | None
@@ -151,6 +151,8 @@ class SeriesWorkItem(BaseModel):
     is_new: bool
     in_source: bool
     """来源 (DMM / r18) 本次仍给出该作品; 否则为已下架或改号."""
+    unlisted: bool = False
+    """(fork) 网站的系列一览里没有这部, 是片库按影片自己的系列列出的; ``in_source`` 为假, ``sources`` 为空."""
     limited: bool
     """非正片 (种类不是 ``original``, 或其它发行形态: FANZA 限定版 / 蓝光 / DOD / 限定套装): 不计数、不进「刮削缺的全部」, 前端默认折叠."""
     kind: SeriesWorkKind
@@ -169,7 +171,7 @@ class SeriesWorkItem(BaseModel):
     format: WorkFormat
     """(fork) 画面形态; 不在清单 ``formats.shown`` 里的页面不显示."""
     sources: list[WorkSource]
-    """(fork) 出现过这部作品的网站系列一览; 与清单 ``sources.shown`` 没有交集的页面不显示."""
+    """(fork) 出现过这部作品的网站系列一览; 与清单 ``sources.shown`` 没有交集的页面不显示 (``unlisted`` 的除外)."""
     discarded: bool = False
     """(fork) 片库里这部片已弃置 (``Metadata.discarded_at``): 状态仍是「只有资料」, 角标另标「弃置」, 按钮是「重新下载」."""
     download: DownloadBrief | None = None

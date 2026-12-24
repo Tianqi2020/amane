@@ -61,6 +61,7 @@ from .series_catalog_links import (
     link_evidence,
     prune_links,
 )
+from .series_unlisted import is_unlisted, site_listing, unlisted_works  # (fork)
 from .series_work_numbers import LibrarySpellings, load_library_spellings, rename_work, unique_by_key
 
 
@@ -84,6 +85,8 @@ class SeriesWorkRow:
     """(fork) 画面形态 (``crawlers/series_facets.py``)."""
     sources: frozenset[WorkSource] = frozenset({WorkSource.DMM})
     """(fork) 出现过这部作品的网站系列一览."""
+    unlisted: bool = False
+    """(fork) 网站一览里没有, 是片库按影片自己的系列补进来的 (``series_unlisted.py``)."""
 
 
 @dataclass(frozen=True)
@@ -111,20 +114,27 @@ class CatalogView:
     sources: CatalogFacet[WorkSource]
 
     def visible(self, title: str | None, listed_on: Mapping[str, bool] | None) -> bool:
-        """形态在显示之列, 且出现过它的网站里至少有一个在显示之列."""
-        return work_format(title) in self.formats.shown and not work_sources(listed_on).isdisjoint(self.sources.shown)
+        """形态在显示之列, 且出现过它的网站里至少有一个在显示之列; ``listed_on`` 为空的 (一览里没有的影片) 只看形态."""
+        return work_format(title) in self.formats.shown and (
+            listed_on is None or not work_sources(listed_on).isdisjoint(self.sources.shown)
+        )
 
 
 def catalog_view(
     catalog: SeriesCatalog, works: Sequence[tuple[str | None, Mapping[str, bool] | None, bool]]
 ) -> CatalogView:
-    """``works``: 清单全部作品的 (标题, 出现过的网站, 是否非正片); 两个维度各自按正片计数, 互不过滤."""
+    """``works``: 清单全部作品的 (标题, 出现过的网站, 是否非正片); 两个维度各自按正片计数, 互不过滤.
+    一览里没有的影片 (出现过的网站为 ``None``) 不属于任何网站, 不计入来源网站的部数."""
     picked = [(title, listed_on) for title, listed_on, limited in works if not limited]
     if not picked:
         picked = [(title, listed_on) for title, listed_on, _ in works]
     return CatalogView(
         formats=_facet(WorkFormat, catalog.shown_formats, format_counts(title for title, _ in picked)),
-        sources=_facet(WorkSource, catalog.shown_sources, source_counts(listed_on for _, listed_on in picked)),
+        sources=_facet(
+            WorkSource,
+            catalog.shown_sources,
+            source_counts(listed_on for _, listed_on in picked if listed_on is not None),
+        ),
     )
 
 
@@ -744,6 +754,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 Metadata, metadata_number_matches(col(SeriesCatalogWork.number))
             )
             rows = _one_row_per_work((await session.exec(stmt)).all())
+            rows += [row for films in (await unlisted_works(session)).values() for row in films]  # (fork)
             entries: dict[int, list[CatalogEntry]] = {i: [] for i in ids}
             for work, _status in rows:
                 entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
@@ -755,9 +766,9 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     or canonical_number(work.number) in limited_by_catalog[work.catalog_id]
                 )
 
-            facts: dict[int, list[tuple[str | None, Mapping[str, bool], bool]]] = {i: [] for i in ids}
+            facts: dict[int, list[tuple[str | None, Mapping[str, bool] | None, bool]]] = {i: [] for i in ids}
             for work, _status in rows:
-                facts[work.catalog_id].append((work.title, work.listed_on, is_limited(work)))
+                facts[work.catalog_id].append((work.title, site_listing(work), is_limited(work)))
             views = {c.id: catalog_view(c, facts[c.id]) for c in catalogs if c.id is not None}
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
@@ -768,7 +779,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             covers: dict[int, list[tuple[tuple[bool, str, str], SeriesCatalogWork]]] = {i: [] for i in ids}
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
-                if not views[catalog_id].visible(work.title, work.listed_on):
+                if not views[catalog_id].visible(work.title, site_listing(work)):
                     continue
                 if is_limited(work):
                     limited[catalog_id] += 1
@@ -834,6 +845,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         works = await session.exec(select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id).in_(catalog_ids)))
         for work in works.all():
             members[work.catalog_id].append(work)
+        for i, films in (await unlisted_works(session, catalog_ids)).items():  # (fork)
+            members[i] += [work for work, _ in films]
         limited = {
             i: other_edition_numbers([CatalogEntry(w.number, w.content_id, w.title) for w in ws])
             for i, ws in members.items()
@@ -846,7 +859,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 [
                     (
                         w.title,
-                        w.listed_on,
+                        site_listing(w),
                         w.kind is not SeriesWorkKind.ORIGINAL or canonical_number(w.number) in limited[c.id],
                     )
                     for w in members[c.id]
@@ -914,6 +927,9 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 .order_by(col(SeriesCatalogWork.release).desc(), col(SeriesCatalogWork.number))
             )
             found = _one_row_per_work((await session.exec(stmt)).all())
+            if unlisted := (await unlisted_works(session, [catalog_id])).get(catalog_id):  # (fork)
+                found = sorted([*found, *unlisted], key=lambda row: row[0].number)
+                found.sort(key=lambda row: row[0].release or "", reverse=True)
             catalog_entries = [CatalogEntry(w.number, w.content_id, w.title) for w, _ in found]
             limited = other_edition_numbers(catalog_entries)
             editions = classify_editions(catalog_entries)
@@ -931,11 +947,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                         if number in by_number
                     ),
                     format=work_format(w.title),
-                    sources=work_sources(w.listed_on),
+                    sources=frozenset() if is_unlisted(w) else work_sources(w.listed_on),
+                    unlisted=is_unlisted(w),
                 )
                 for w, s in found
             ]
-        view = catalog_view(catalog, [(row.work.title, row.work.listed_on, row.limited) for row in works])
+        view = catalog_view(catalog, [(row.work.title, site_listing(row.work), row.limited) for row in works])
         return SeriesCatalogDetail(catalog=catalog, series=series, works=works, view=view)
 
     # --- 作品种类 (``handlers/series_classify.py``) ---

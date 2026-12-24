@@ -78,6 +78,23 @@ const blu = work("TEST-001-B", {
   other_editions: [{ number: "TEST-001", content_id: null, title: null, form: "original" }],
 });
 
+describe("作品卡: 一览没列出的影片", () => {
+  it.each<[string, Partial<SeriesWorkItem>, string | null, number]>([
+    ["一览仍列出", {}, null, 1],
+    ["来源已无", { in_source: false }, "notInSource", 1],
+    ["一览里没有", { id: 0, in_source: false, unlisted: true, sources: [] }, "unlisted", 0],
+  ])("%s", async (_name, extra, label, kindMenus) => {
+    const target = work("TEST-020", { status: "owned", ...extra });
+    await renderCard(target, [target]);
+    for (const key of ["notInSource", "unlisted"]) {
+      expect(screen.queryAllByText(key)).toHaveLength(key === label ? 1 : 0);
+    }
+    // 不在清单里的改不了种类; 也不属于 MGStage, 不出来源角标.
+    expect(screen.queryAllByLabelText("kindMenu.title")).toHaveLength(kindMenus);
+    expect(screen.queryByText("source.mgstage")).toBeNull();
+  });
+});
+
 describe("作品卡: 其它版本", () => {
   it("「含其它版本」是独立一行, 不在番号行里", async () => {
     await renderCard(base, [base, blu]);

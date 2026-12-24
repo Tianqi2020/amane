@@ -27,6 +27,7 @@
   },
   "new": "New",
   "notInSource": "Gone from source",
+  "unlisted": "Not on the DMM list",
   "actorHints": {
     "agreed": "Actor library: {{names}}",
     "single": "Only {{sites}}: {{names}}",

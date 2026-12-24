@@ -15,10 +15,11 @@ if TYPE_CHECKING:
 
 
 async def _catalog(repo: Repository) -> int:
-    await repo.upsert_metadata("SEED-001", series="系列甲")
+    seed = await repo.upsert_metadata("SEED-001", series="系列甲")
     [ref] = await repo.list_series_without_catalog()
     catalog = await repo.link_series_catalog(ref.id, "100", "系列甲")
-    assert catalog.id is not None
+    assert catalog.id is not None and seed.id is not None
+    await repo.delete_metadata(seed.id)  # 留着会作为「一览没列出的影片」出现在清单里
     return catalog.id
 
 
