@@ -24,7 +24,7 @@ async def test_shared_provider_id_goes_to_the_one_with_evidence(repo: Repository
     pages = {"avbase": ActorMetadata(name="架空甲子", film_numbers=["AAA-001"], provider_ids={"tmdb": "5"})}
     library = build_film_refs([("AAA-001", [], "2020-01-01")])
     resolution = resolve_site_results(pages, library, display_name="架空甲子", order=["avbase"])
-    merged, _ = merge_actor_checked(pages, resolution, profile_sites=["avbase"], image_sites=[])
+    merged = merge_actor_checked(pages, resolution, profile_sites=["avbase"], image_sites=[])
     fixed = await fix_profile(repo, mine, merged, resolution, pages, RestoredValues())
     assert fixed.provider_ids.get("tmdb") == "5"
     owner = await repo.get_actor(other.id)
@@ -46,7 +46,7 @@ async def _scrape_page(repo: Repository, mine: Actor, page: ActorMetadata):
     pages = {"avbase": page}
     library = build_film_refs([("AAA-001", [], "2020-01-01")])
     resolution = resolve_site_results(pages, library, display_name=mine.name, order=["avbase"])
-    merged, _ = merge_actor_checked(pages, resolution, profile_sites=["avbase"], image_sites=[])
+    merged = merge_actor_checked(pages, resolution, profile_sites=["avbase"], image_sites=[])
     restored = await repo.restored_actor_values(mine.id or 0)
     return await fix_profile(repo, mine, merged, resolution, pages, restored)
 
@@ -75,7 +75,7 @@ async def test_values_removed_from_the_actor_are_recorded_and_stay_restored(repo
     pages = {"avbase": page}
     library = build_film_refs([("AAA-001", [], "2020-01-01")])
     resolution = resolve_site_results(pages, library, display_name=mine.name, order=["avbase"])
-    merged, _ = merge_actor_checked(pages, resolution, profile_sites=["avbase"], image_sites=[])
+    merged = merge_actor_checked(pages, resolution, profile_sites=["avbase"], image_sites=[])
     merged.birthplace = "どこかで育ちました。"
     await fix_profile(repo, mine, merged, resolution, pages, RestoredValues())
     async with repo._session() as session:
