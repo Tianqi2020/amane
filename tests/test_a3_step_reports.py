@@ -9,6 +9,7 @@ import pytest
 
 from amane import failures, task_issues
 from amane.app.alerts import AlertBoard
+from amane.enums import ForumWindowMode
 from amane.forum import offscreen
 from amane.handlers import legacy_cleanup
 from amane.handlers.protocol import TaskResult
@@ -99,7 +100,7 @@ def test_desktop_probe_error_names_the_real_reason(board: AlertBoard) -> None:
     def probe() -> Any:
         raise OSError("probe broken")
 
-    reason = offscreen.launch_blocker("offscreen", 5, platform="win32", state=probe)
+    reason = offscreen.launch_blocker(ForumWindowMode.OFFSCREEN, 5, platform="win32", state=probe)
     assert reason is offscreen.StopReason.USER_ACTIVE
     assert "probe broken" in board.items()[0].params["reason"]
 

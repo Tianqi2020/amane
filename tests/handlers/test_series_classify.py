@@ -461,6 +461,7 @@ async def test_failed_trait_query_leaves_the_catalog_untouched(repo: Repository)
     await repo.upsert_metadata("A-1", series="系列甲")
     ref = (await repo.list_series_without_catalog())[0]
     catalog = await repo.link_series_catalog(ref.id, "111", "系列甲")
+    assert catalog.id is not None
     await repo.apply_series_works(catalog.id, [SeriesWork(number="BEST-001", content_id="best00001", title="总集编")])
     source = AsyncMock(spec=SeriesCatalogSource)
     source.work_traits.side_effect = SeriesLookupError("片长与分类")

@@ -26,9 +26,11 @@ class _Handler:
         broken = self.tmp_path / "TEST-001-thumb.jpg"
         broken.write_bytes(b"not an image")
         for _ in range(2):
-            await asyncio.to_thread(crop_poster, broken, self.tmp_path / "poster.jpg")
+            await asyncio.to_thread(
+                crop_poster, broken, self.tmp_path / "poster.jpg", poster_ratio=0.7, jpeg_quality=90
+            )
         LibraryImagePlacer._legacy_readable(self.tmp_path / "gone.jpg")
-        media_report(self.tmp_path / "gone.mp4")
+        media_report(self.tmp_path / "gone.mp4", "gone.mp4")
         return TaskResult(True, result={})
 
 

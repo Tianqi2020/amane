@@ -37,6 +37,7 @@ async def test_api_mapping_change_is_logged_and_revertible(client: AsyncClient, 
 async def test_translation_of_a_table_genre_cannot_be_overridden(client: AsyncClient, repo: Repository) -> None:
     row = await repo.add_tag_translation("尻フェチ", "美臀", Language.ZH_CN)
     free = await repo.add_tag_translation("编出来のもの", "编出来的", Language.ZH_CN)
+    assert free.id is not None
 
     assert (await client.patch(f"tag-translations/{row.id}", json={"translated": "臀控"})).status_code == 409
     assert (await client.patch(f"tag-translations/{free.id}", json={"translated": "另一个"})).status_code == 200

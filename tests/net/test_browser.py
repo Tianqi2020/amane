@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import types
 from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
@@ -1234,7 +1235,7 @@ async def test_solver_clearance_retries_reuse_once_when_refreshed_while_queued()
             if not self.calls:
                 # 本次判定失效之前, 别的请求已刷新了记录.
                 holder["s"]._clearances["jl"] = _Clearance(
-                    [{"name": "cf_clearance", "value": "new", "domain": ".javlibrary.com"}], "Firefox"
+                    [{"name": "cf_clearance", "value": "new", "domain": ".javlibrary.com"}], "Firefox", time.monotonic()
                 )
             return await super().__call__(url, ua, cookies, impersonate, proxy, timeout_s)
 
