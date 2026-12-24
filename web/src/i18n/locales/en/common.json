@@ -381,6 +381,7 @@
     "retentionSettings": "Retention settings",
     "logSettings": "Log retention settings",
     "trashSettings": "Trash retention settings",
+    "backupSettings": "Backup retention settings",
     "browserSettings": "Browser backend settings",
     "dedupAt": "Find duplicates on the {{place}}",
     "studioPage": "studio page",

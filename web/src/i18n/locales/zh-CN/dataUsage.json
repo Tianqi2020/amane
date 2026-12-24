@@ -94,8 +94,8 @@
       "note": "元数据、任务与各项设置所在的主数据库. 不可清除."
     },
     "database_backup": {
-      "name": "数据库迁移前备份",
-      "note": "升级时自动留下的数据库副本, 只在升级出问题要回退时才用. 放心清."
+      "name": "数据库备份",
+      "note": "升级和批量改库前留下的数据库副本. 清理只删按保留规则过期的, 最近几份始终保留."
     },
     "config": {
       "name": "配置与访问令牌",
@@ -425,5 +425,53 @@
       "trusted_site": "认定过可信站",
       "pending_costar": "在待审共演里"
     }
+  },
+  "backups": {
+    "show": "查看每份备份",
+    "hide": "收起备份明细",
+    "columns": {
+      "database": "库",
+      "time": "时间",
+      "size": "大小",
+      "why": "去留",
+      "checked": "检查"
+    },
+    "reasons": {
+      "latest": "最近几份",
+      "daily": "当天最后一份",
+      "weekly": "当周最后一份",
+      "recent": "刚做不到 10 分钟",
+      "failed_check": "没通过检查, 不自动删",
+      "no_verified": "这个库没有检查通过的备份"
+    },
+    "drop": {
+      "expired": "已过期, 下次清理时删",
+      "duplicate": "10 分钟内有更新的一份, 下次清理时删",
+      "over_limit": "超出总量上限, 下次清理时删"
+    },
+    "dropped": {
+      "expired": "过期",
+      "duplicate": "10 分钟内有更新的一份",
+      "over_limit": "超出总量上限"
+    },
+    "checked": {
+      "ok": "通过",
+      "empty": "空库",
+      "bad": "损坏",
+      "unknown": "没能检查",
+      "none": "未检查"
+    },
+    "warnings": {
+      "no_verified": "{{target}}: 没有一份备份通过检查, 这个库一份都不删",
+      "failed_check": "{{target}}: 没通过检查, 请人工处理",
+      "over_limit": "只剩各库最近几份仍超过总量上限 {{target}}",
+      "delete_failed": "{{target}}: 删除失败"
+    },
+    "testMode": "测试模式开着, 现在不自动清理.",
+    "disabled": "自动清理已关闭.",
+    "empty": "还没有数据库备份",
+    "recent": "最近的清理记录",
+    "noRecent": "还没有清理过",
+    "loadError": "读取备份明细失败"
   }
 }

@@ -94,8 +94,8 @@
       "note": "The main database holding metadata, tasks and settings. Cannot be cleared."
     },
     "database_backup": {
-      "name": "Pre-migration database backups",
-      "note": "Copies kept automatically when upgrading, only used to roll back a bad upgrade. Safe to clear."
+      "name": "Database backups",
+      "note": "Database copies taken before upgrades and bulk changes. Clearing only deletes the ones expired under the retention rules; the latest ones stay."
     },
     "config": {
       "name": "Config and access tokens",
@@ -425,5 +425,53 @@
       "trusted_site": "Trusted site set",
       "pending_costar": "In pending co-star review"
     }
+  },
+  "backups": {
+    "show": "Show each backup",
+    "hide": "Hide backups",
+    "columns": {
+      "database": "Database",
+      "time": "Time",
+      "size": "Size",
+      "why": "Fate",
+      "checked": "Check"
+    },
+    "reasons": {
+      "latest": "Among the latest",
+      "daily": "Last of its day",
+      "weekly": "Last of its week",
+      "recent": "Less than 10 minutes old",
+      "failed_check": "Failed the check, never deleted automatically",
+      "no_verified": "No backup of this database passed the check"
+    },
+    "drop": {
+      "expired": "Expired, deleted at next cleanup",
+      "duplicate": "A newer one within 10 minutes, deleted at next cleanup",
+      "over_limit": "Over the size cap, deleted at next cleanup"
+    },
+    "dropped": {
+      "expired": "Expired",
+      "duplicate": "A newer one within 10 minutes",
+      "over_limit": "Over the size cap"
+    },
+    "checked": {
+      "ok": "Passed",
+      "empty": "Empty",
+      "bad": "Damaged",
+      "unknown": "Could not check",
+      "none": "Not checked"
+    },
+    "warnings": {
+      "no_verified": "{{target}}: no backup passed the check, nothing is deleted for this database",
+      "failed_check": "{{target}}: failed the check, handle it by hand",
+      "over_limit": "Still over the size cap {{target}} with only the latest backups left",
+      "delete_failed": "{{target}}: could not be deleted"
+    },
+    "testMode": "Test mode is on, automatic cleanup is paused.",
+    "disabled": "Automatic cleanup is off.",
+    "empty": "No database backups yet",
+    "recent": "Recent cleanup",
+    "noRecent": "Nothing has been cleaned up yet",
+    "loadError": "Could not load the backups"
   }
 }

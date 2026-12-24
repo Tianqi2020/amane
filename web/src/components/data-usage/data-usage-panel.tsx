@@ -21,6 +21,7 @@ import {
   checkSourcePagesMutation,
   clearDataUsageItemsMutation,
   getDataUsageQueryKey,
+  listDatabaseBackupsQueryKey,
   lineageBackfillMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { DataClearResult } from "@/client/types.gen";
@@ -97,7 +98,7 @@ export function DataUsagePanel() {
 
   const clearMutation = useAppMutation({
     mutationOptions: clearDataUsageItemsMutation(),
-    invalidates: [getDataUsageQueryKey()],
+    invalidates: [getDataUsageQueryKey(), listDatabaseBackupsQueryKey()], // (fork) 备份明细
     successToast: (response) =>
       t("result.freedToast", { size: formatFileSize(response.freed_bytes) }),
     onSuccess: (response) => {
@@ -143,6 +144,7 @@ export function DataUsagePanel() {
 
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: getDataUsageQueryKey() });
+    void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() }); // (fork)
   }
 
   function resultName(result: DataClearResult): string {

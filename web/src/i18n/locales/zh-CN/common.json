@@ -370,6 +370,7 @@
     "retentionSettings": "保留期设置",
     "logSettings": "日志保留设置",
     "trashSettings": "回收站保留设置",
+    "backupSettings": "备份保留设置",
     "browserSettings": "浏览器后端设置",
     "dedupAt": "到{{place}}查找重复",
     "studioPage": "片商分类页",
