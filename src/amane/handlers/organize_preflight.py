@@ -5,6 +5,7 @@
 分段还没凑齐只拦自动整理, 不算.
 """
 
+import asyncio
 import re
 import unicodedata
 from collections.abc import Mapping
@@ -34,6 +35,9 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
 
 _ACTOR_PLACEHOLDERS = ("actor", "actors", "actress", "actresses")
+
+YIELD_EVERY = 50
+"""逐部判断每这么多部让出一次事件循环, 别的页面和任务不被卡住."""
 
 
 class OrganizeGate(StrEnum):
@@ -133,7 +137,9 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
     hits: list[GateHit] = []
     duplicate_held: set[int] = set()
     unsettled: list[tuple[MediaFile, Metadata, Path, Path, str]] = []
-    for media in rows.pending:
+    for index, media in enumerate(rows.pending):
+        if index % YIELD_EVERY == 0:
+            await asyncio.sleep(0)
         film = rows.films.get(media.metadata_id or 0)
         library = libraries.get(media.library_id)
         if film is None or library is None or media.id is None or film.id is None:

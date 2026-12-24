@@ -130,7 +130,10 @@ from ..db.models import (
     TaskType,
     UnresolvedKind,
 )
-from ..db.raw_archive import payload_sha256
+from ..db.raw_archive import (
+    ArchiveWriteError,  # (fork)
+    payload_sha256,
+)
 from ..db.repo_types import MANUAL_FIELD_SOURCE, FacetGroupDraft, parse_genre_codes
 from ..db.repos.metadata import KEEPABLE_FIELDS
 from ..db.repos.unmask import decisions_by_field
@@ -442,6 +445,10 @@ _RULE_REVIEW_FIELDS = frozenset(
 )
 
 
+_FETCHED: dict[int, dict[str, dict[str, Any]]] = {}
+"""(fork) 任务 id → 这次真请求到的快照; 只在因旧值归档写不进而失败时留到重来 (处理器会随设置重建, 故放模块级; 重启丢失即重新请求)."""
+
+
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     """不移动库内文件; 库目录落盘由 ORGANIZE 负责."""
 
@@ -568,8 +575,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if payload.backfill and not self._hot().scraping.online_backfill:  # (fork) 开关关掉后排着的补问不再发请求
             off = ScrapeResult(field_sources={}, failed_sites=[], skipped="backfill_off")
             return TaskResult(success=True, result=off)
-        with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
-            return await self._handle_scoped(payload)
+        task_id = get_task_id() or 0
+        try:
+            with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
+                result = await self._handle_scoped(payload)
+        except ArchiveWriteError:
+            raise  # 快照留着, 重来时用
+        except BaseException:
+            _FETCHED.pop(task_id, None)
+            raise
+        _FETCHED.pop(task_id, None)
+        return result
 
     async def _handle_scoped(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
@@ -618,7 +634,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         scope = PartsScope.of(payload)  # (fork) 按部分重刮: 一律用库里的快照, 不看 use_cache 的 metadata
         # 启用 metadata 缓存时读取 raw 快照.
-        use_metadata_cache = CacheKind.metadata in payload.use_cache or scope.active
+        fetched = _FETCHED.get(get_task_id() or 0, {})  # (fork) 上一次没存进库时刚取到的快照
+        use_metadata_cache = CacheKind.metadata in payload.use_cache or scope.active or bool(fetched)
         db_data = await self._repo.get_metadata_by_number(payload.number, variant) if use_metadata_cache else None
         if content_type is ContentType.AMATEUR:  # (fork) 库里快照说明是普通商品的, 这次按有码路由与裁图
             known = db_data or await self._repo.get_metadata_by_number(payload.number, variant)
@@ -638,6 +655,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if db_data is not None and payload.fresh_sites
             else (db_data.raw if db_data is not None else None)
         )
+        if fetched and db_data is not None:  # (fork) 只有刚取到的可复用, 除非本来就要用缓存
+            kept = cache_raw if CacheKind.metadata in payload.use_cache or scope.active else {}
+            cache_raw = {**(kept or {}), **fetched}
         if sb is not None and db_data is None:
             return TaskResult(success=False, error=f"番号 {payload.number} 还没有条目, 无从离线重算")
         if db_data is not None and db_data.raw and sb is None:
@@ -1964,6 +1984,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         演员刮削的接入见 ``handlers/actor_scrape.py::_record_sources`` (subject_kind=actor).
         返回 ``{站键: 快照哈希}`` (写失败 / 没启用时为空), 随后核对第二层看到的是同一份快照 (``_check_layer_hashes``).
         """
+        if (
+            task_id := get_task_id()
+        ) is not None and collector.observations:  # (fork) 内存里也留一份: 磁盘满时来源库可能同样写不进
+            _FETCHED.setdefault(task_id, {}).update({o.key: o.payload for o in collector.observations})
         store = sources_runtime.get_store()
         if store is None or not (collector.observations or collector.attempts):
             return {}

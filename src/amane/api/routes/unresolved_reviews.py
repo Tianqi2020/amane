@@ -44,6 +44,7 @@ from ..models.unresolved_reviews import (
     ImageReviewListResponse,
     ImageReviewResolveRequest,
     ImageReviewResolveResponse,
+    UnresolvedCountResponse,
     UnresolvedFilm,
     UnresolvedGateHit,
     UnresolvedItemResponse,
@@ -68,6 +69,13 @@ def item_key_of(item: UnresolvedItem) -> tuple[str, str]:
 
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
+
+
+@router.get("/unresolved/count")
+async def count_unresolved(repo: RepoDep, config: ConfigDep) -> UnresolvedCountResponse:
+    """只数被挡的影片: 不跑 ``organize_preflight``."""
+    summary = await repo.unresolved_summary(enabled_kinds(config.hot))
+    return UnresolvedCountResponse(blocked_films=summary.blocked_films)
 
 
 @router.get("/unresolved")
