@@ -12,7 +12,7 @@ from amane.app.alerts import AlertBoard
 from amane.forum import offscreen
 from amane.handlers import legacy_cleanup
 from amane.handlers.protocol import TaskResult
-from amane.library import fsops
+from amane.library import discard_export, fsops
 from amane.media import nfo_backup
 from amane.organize import legacy_assets
 from amane.performer_flag import service as performer_service
@@ -102,3 +102,14 @@ def test_desktop_probe_error_names_the_real_reason(board: AlertBoard) -> None:
     reason = offscreen.launch_blocker("offscreen", 5, platform="win32", state=probe)
     assert reason is offscreen.StopReason.USER_ACTIVE
     assert "probe broken" in board.items()[0].params["reason"]
+
+
+def test_key_temp_dir_that_stays_is_reported(
+    board: AlertBoard, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "amane-export-1-abc").mkdir()
+    monkeypatch.setattr(discard_export.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(discard_export.shutil, "rmtree", _denied)
+
+    assert discard_export.sweep_leftovers(lambda _pid: False) == 0
+    assert len(board.items()) == 1
