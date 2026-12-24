@@ -3,7 +3,8 @@
 站点按 IP 累计请求次数限制访问, 而一位演员的每个名字都要搜索一次 (曾用名多的有三十几个). 一览每页 60 位, 共八十几页,
 取一遍就能在本机按名字找到编号.
 
-- 取上一年的年间排行: 票数不再变化, 取的过程中先后不变; 没有票的演员也列在最后;
+- 上一年的年间排行: 票数不再变化, 取的过程中先后不变; 没有票的演员也列在最后;
+- 今年的年间排行 (另一份 ``NameList``): 补上今年新出道的. 取的过程中先后会变, 可能漏掉几位, 其余的上一年那份里都有;
 - 由正在查询的演员分头取, 直到取完; 取到的页随时保存, 被限速或重启之后只取剩下的;
 - 第一页认不出演员 (页面改版) 时 ``RETRY_S`` 内不再尝试, 照旧按名字搜索.
 """
@@ -27,7 +28,7 @@ from ...queue_clock import queue_wait
 logger = structlog.get_logger()
 
 KEEP_DAYS = 60
-"""名单用这么多天后重新取一遍. 名单里没有的演员由来源另外搜索 (``av_league.py::AvLeagueActorCrawler._ids``)."""
+"""名单用这么多天后重新取一遍."""
 RETRY_S = 24 * 3600.0
 SHOWN_WIDTH = 10
 """一览上的名字最多这么宽 (全角字算 2, 半角字算 1), 更长的被截短."""
@@ -76,9 +77,12 @@ def _write(path: Path, text: str) -> None:
 
 
 class NameList:
-    def __init__(self, path: Path | None, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
-        """``path`` 为空时只保存在内存里."""
+    def __init__(
+        self, path: Path | None, *, years_back: int = 1, now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    ) -> None:
+        """``path`` 为空时只保存在内存里. ``years_back``: 取几年前的排行, 0 是今年."""
         self._path = path
+        self._years_back = years_back
         self._now = now
         self._record: NameRecord | None = None
         self._ids: dict[str, set[str]] | None = None  # 重新取的期间仍是上一份
@@ -119,7 +123,7 @@ class NameList:
             record = self._record
             if record is None or self._now() - record.started_at > timedelta(days=KEEP_DAYS):
                 now = self._now()
-                record = self._record = NameRecord(started_at=now, year=now.year - 1)
+                record = self._record = NameRecord(started_at=now, year=now.year - self._years_back)
             if record.complete:
                 return None
             for page_no in range(1, max(record.last, 1) + 1):
@@ -133,7 +137,7 @@ class NameList:
     def _add(self, record: NameRecord, page_no: int, page: ListedPage) -> None:
         if page_no == 1 and not (page.cards and page.last):
             self._retry_at = time.monotonic() + RETRY_S
-            logger.warning("av_league name list not recognized", retry_s=RETRY_S)
+            logger.warning("av_league name list not recognized", year=record.year, retry_s=RETRY_S)
             return
         record.pages[page_no] = page.cards
         record.last = max(record.last, page.last)
@@ -146,7 +150,9 @@ class NameList:
         for name, actress_id in cards:
             self._ids.setdefault(fold_name(name), set()).add(actress_id)
         actresses = len({actress_id for _, actress_id in cards})
-        logger.info("av_league name list ready", pages=record.last, cards=len(cards), actresses=actresses)
+        logger.info(
+            "av_league name list ready", year=record.year, pages=record.last, cards=len(cards), actresses=actresses
+        )
 
     async def _load(self) -> None:
         async with self._loading:
