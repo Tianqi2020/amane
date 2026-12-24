@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -76,7 +76,8 @@ async def test_refetch_is_queued_before_the_rule_is_marked_done(
     monkeypatch.setattr(hook, "_queue_refetch", AsyncMock(side_effect=RuntimeError("中断")))
 
     with pytest.raises(RuntimeError):
-        await hook._advance_movies(SimpleNamespace(path="unused"), {c.id for c in RULE_CHANGES if c.id != "a3-cast2"})
+        store: Any = SimpleNamespace(path="unused")
+        await hook._advance_movies(store, {c.id for c in RULE_CHANGES if c.id != "a3-cast2"})
 
     mark.assert_not_awaited()
 
