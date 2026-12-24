@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from amane.concurrency.priority import bind_task_priority
+from amane.crawlers.actor.known_person import KnownPerson, known_person
 from amane.crawlers.actor.sites import av_league
 from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler, listed_page
 from amane.crawlers.actor.sites.av_league_names import KEEP_DAYS, ListedPage, NameList
@@ -182,9 +183,9 @@ def _no_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _crawler_with_list(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **pages: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profiles: dict[str, str] | None = None, **pages: str
 ) -> tuple[AvLeagueActorCrawler, list[str]]:
-    web, requested = _web(LIST_PAGES | {_search_url(name): text for name, text in pages.items()})
+    web, requested = _web(LIST_PAGES | (profiles or {}) | {_search_url(name): text for name, text in pages.items()})
     crawler = AvLeagueActorCrawler(HttpClient(web=web), data_dir=tmp_path)
     monkeypatch.setattr(av_league, "LIST_WORTH_WAITING", 0)
     with bind_task_priority(-2):
@@ -222,6 +223,31 @@ async def test_batch_retries_do_not_search_for_unlisted_actors(
             for name in unlisted:
                 assert await crawler.fetch(name) is None
     assert requested == [_search_url(name) for name in unlisted[:searches]]
+
+
+@pytest.mark.parametrize(
+    ("known", "births", "found"),
+    [
+        pytest.param("1990-08-14", {7: "1990年8月14日", 8: "1985年1月2日"}, "7", id="一位的生日相同"),
+        pytest.param("1990-08-14", {7: "不明", 8: "1990年8月14日"}, "8", id="另一位没有生日"),
+        pytest.param("1990-08-15", {7: "1990年8月14日", 8: "1985年1月2日"}, None, id="都不相同"),
+        pytest.param("1990-08-14", {7: "1990年8月14日", 8: "1990年8月14日"}, None, id="两位都相同"),
+        pytest.param(None, {}, None, id="库里没有生日"),
+    ],
+)
+async def test_same_name_is_settled_by_the_known_birthday(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, known: str | None, births: dict[int, str], found: str | None
+) -> None:
+    page = _page("actress_309").replace("葵つかさ", "同名")
+    assert "1990年8月14日" in page
+    pages = {f"{BASE}/actress/{i}.html": page.replace("1990年8月14日", born) for i, born in births.items()}
+    crawler, requested = await _crawler_with_list(monkeypatch, tmp_path, pages)
+    token = known_person.set(KnownPerson(display_name="同名", birthday=known))
+    try:
+        meta = await crawler.fetch("同名")
+    finally:
+        known_person.reset(token)
+    assert (meta.provider_ids["av_league"] if meta is not None else None) == found and requested == list(pages)
 
 
 async def test_unlisted_actor_is_searched_with_her_first_names_only(

@@ -11,7 +11,7 @@
 
 页面没有作品番号列表 (作品区是无番号的卡片, 只有标题与发售日), 所以不给 ``film_numbers``, 给 ``film_titles`` 与 ``film_dates`` (标题加发售日对库里影片, 页面只列一部分作品, 不当作全部), 身份核对靠它们与影片侧证据; 找法:
 (fork) 大批演员排队时先取站内一览的全部名字存在本机 (``av_league_names.py``), 之后按名字对编号, 名单里没有的才搜索.
-搜索结果里名字与查找名 (NFKC 折叠、忽略大小写) 相同的卡片恰好一张才取演员页, 同名多人不猜、不回退首条; 取到的页面名字 / 别名必须仍含查找名.
+搜索结果里名字与查找名 (NFKC 折叠、忽略大小写) 相同的卡片恰好一张才取演员页, 同名多人时只取生日与库里相同的那一位 (fork)、不回退首条; 取到的页面名字 / 别名必须仍含查找名.
 
 头像不做 (只声明 ``ACTOR_PROFILE``). 出道日 (``デビュー``) ``ActorMetadata`` 没有对应字段, 不取; 推特 / Instagram 用户名不取 (不是本站自己的编号).
 """
@@ -42,6 +42,7 @@ from ...base import CrawlerProfile
 from ...host_gate import cool_host, gate_for, one_visit, paced, visits_waiting
 from ...parsing import is_same_name, normalize_name
 from ..base import ActorCrawler
+from ..known_person import current_person
 from ..models import ActorMetadata
 from .av_league_names import ListedPage, NameList
 
@@ -58,6 +59,8 @@ LIST_WORTH_WAITING = 20
 SEARCHES_WITH_LIST = 1
 """(fork) 有名单时每位演员最多搜索几个名字. 名单里没有的几乎都搜不到 (12-24 实测 44 位只有 1 位搜到, 她在名单上的名字被截短了),
 查找名平均又有 7 个, 全部搜索会用完一个 IP 的次数."""
+SAME_NAME_MAX = 3
+"""(fork) 同名的最多这么多位时逐个取演员页核对生日."""
 BATCH_PRIORITY = -2
 """(fork) 优先级不高于它的是成批补抓 (``handlers/actor_retry.py``、``actor_site_backfill.py``): 有名单时不再搜索."""
 _searched_names: ContextVar[list[str] | None] = ContextVar("av_league_searched_names", default=None)
@@ -265,9 +268,17 @@ class AvLeagueActorCrawler(ActorCrawler):
         if not target or not _NON_LATIN.search(target):
             return None  # 站点按日文名检索, 罗马字查不到: 不发请求
         ids = await self._ids(target)
-        if len(ids) != 1:
-            return None  # 没有、或同名多人: 查不准不回退首条
-        actress_id = next(iter(ids))
+        if len(ids) == 1:
+            return await self._actress(next(iter(ids)), target)
+        born = current_person().birthday  # (fork) 同名多人: 只取生日与库里相同的那一位, 不回退首条
+        if born is None or len(ids) > SAME_NAME_MAX:
+            return None
+        pages = [await self._actress(actress_id, target) for actress_id in sorted(ids)]
+        same = [meta for meta in pages if meta is not None and meta.birthday == born]
+        return same[0] if len(same) == 1 else None
+
+    async def _actress(self, actress_id: str, target: str) -> ActorMetadata | None:
+        """编号 ``actress_id`` 的演员页; 页面名字和别名都不是 ``target`` 时为 ``None``."""
         url = f"{self.base_url}/actress/{actress_id}.html"
         page = await self._get(url)
         meta = parse_actress_page(page, url, actress_id) if page is not None else None
