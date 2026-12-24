@@ -13,9 +13,9 @@
 这个库一份都不删; 没通过的、检查不了的、做完不到 10 分钟的不删; 删之前先把记录写进 ``backups/cleanup-log.jsonl``
 并落盘. 时间在未来或看不出来的留着, 不占名额, 不参与任何比较.
 
-内容变少与缺表的判定见 ``backup_judge``: 内容变少的照常占名额, 变少之前的最后一份好备份钉住 (不占名额、不删),
-直到用户确认; 缺表的和检查不过的同样对待. 做备份时登记的行数、指纹、版本写在备份旁的 ``<备份>.json``,
-之后检查先和它对, 对不上算损坏. 一个库判为完整的不足 3 份时这次一份都不删; 最新的一份完整备份总是留着.
+内容变少的判定见 ``backup_judge``: 内容变少的照常占名额; 钉住的好备份不占名额、不删, 直到用户按表确认
+(状态见 ``backup_state``). 做备份时登记的行数、指纹、版本写在备份旁的 ``<备份>.json``, 之后检查先和它对,
+对不上算损坏. 一个库判为完整的备份不足 3 份时这次一份都不删, 最新的 3 份完整备份总是留着.
 正在用的库比最新一份备份少了一半以上, 或读不到: 这个库这次一份都不删.
 
 自己留下、满一天的 ``.part``: 检查通过的改回正式名, 损坏的删掉.
@@ -30,7 +30,7 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from enum import StrEnum
@@ -41,7 +41,8 @@ import structlog
 
 from ..utils.path import is_name_surrogate_dir
 from .backup_check import CheckResult, CheckState, check_backup, digest_of, live_table_counts
-from .backup_judge import Candidate, Judgement, Pin, Verdict, judge
+from .backup_judge import NOISE_TABLES, Candidate, Judgement, Pin, Verdict, judge, merge_pin
+from .backup_state import State, declared_removals, ignores_data, load_ignores, load_state, pin_data, state_data
 
 logger = structlog.get_logger()
 
@@ -126,6 +127,7 @@ class KeepReason(StrEnum):
     FUTURE = "future"
     TIME_UNKNOWN = "time_unknown"
     TOO_FEW_GOOD = "too_few_good"
+    PINS_LOST = "pins_lost"
 
 
 class DropReason(StrEnum):
@@ -145,7 +147,8 @@ class WarningCode(StrEnum):
     """内容变少了; ``target`` 是为此钉住的那份."""
     REDUCED = "reduced"
     """内容变少了, 但前面没有可钉的好备份; ``target`` 是变少的那份."""
-    MISSING_TABLES = "missing_tables"
+    PINS_LOST = "pins_lost"
+    """钉住记录丢了且推不回来, 这一轮不删."""
     TOO_FEW_GOOD = "too_few_good"
     """``target`` 是库名."""
     LIVE_DROPPED = "live_dropped"
@@ -178,8 +181,20 @@ class Selection:
     """减到只剩各库最近几份仍超过总量上限."""
 
 
-def select_keep(items: Sequence[BackupItem], policy: RetentionPolicy, tz: tzinfo | None = None) -> Selection:
-    """纯计算: 哪些留、为什么, 哪些删、为什么. ``tz`` 为 ``None`` 时用系统本地时区."""
+def select_keep(
+    items: Sequence[BackupItem],
+    policy: RetentionPolicy,
+    tz: tzinfo | None = None,
+    *,
+    complete: Collection[Path] = (),
+    full: Collection[Path] = (),
+    other_bytes: int = 0,
+) -> Selection:
+    """纯计算: 哪些留、为什么, 哪些删、为什么. ``tz`` 为 ``None`` 时用系统本地时区.
+
+    ``complete``: 判为完整的备份; ``full``: 其中没有比未确认的变少之前少的. 每个库两组各自最新的 ``min_good`` 份总是留. ``other_bytes``: 不参与分层但占着地方的
+    (损坏的、时间异常的、半成品), 只算进总量提醒.
+    """
     selection = Selection()
     by_db: dict[str, list[BackupItem]] = {}
     for item in items:
@@ -217,6 +232,12 @@ def select_keep(items: Sequence[BackupItem], policy: RetentionPolicy, tz: tzinfo
                     break
                 seen.add(key)
                 reasons.setdefault(item.path, []).append(reason)
+        for members in (complete, full):
+            for item in [item for item in unique if item.path in members][: policy.min_good]:
+                # 已经按别的理由留下的也要记上「最新」: 超总量时只有它不删
+                kept_for = reasons.setdefault(item.path, [])
+                if KeepReason.LATEST not in kept_for:
+                    kept_for.append(KeepReason.LATEST)
         for item in unique:
             if item.held:
                 reasons.setdefault(item.path, []).append(KeepReason.BEFORE_DROP)
@@ -238,7 +259,7 @@ def select_keep(items: Sequence[BackupItem], policy: RetentionPolicy, tz: tzinfo
             del selection.keep[item.path]
             selection.drop[item.path] = DropReason.OVER_LIMIT
             total -= item.size
-        selection.over_limit = total > limit
+        selection.over_limit = total + other_bytes > limit
     return selection
 
 
@@ -488,7 +509,9 @@ def manifest_path(backup: Path) -> Path:
 
 def write_manifest(backup: Path, check: CheckResult) -> None:
     """做完核对过后登记; 写不进去只记警告 (按没登记的备份对待)."""
-    data = {"rows": check.rows, "sha256": check.sha256, "version": check.version}
+    data: dict[str, Any] = {"rows": check.rows, "version": check.version}
+    if check.sha256:
+        data["sha256"] = check.sha256
     try:
         _write_json(manifest_path(backup), data)
     except OSError:
@@ -503,45 +526,47 @@ def _read_dict(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _manifest(backup: Path) -> dict[str, Any] | None:
+    """读得懂的登记; 没有或写坏了返回 ``None``."""
+    saved = _read_dict(manifest_path(backup))
+    return saved if isinstance(saved.get("rows"), dict) else None
+
+
 def _against_manifest(path: Path, check: CheckResult) -> CheckResult:
-    """和做备份时的登记对; 没有登记 (或读不懂) 原样返回."""
-    saved = _read_dict(manifest_path(path))
-    if check.state not in (CheckState.OK, CheckState.EMPTY) or "rows" not in saved:
+    """和做备份时的登记对; 指纹一时算不出记「没能检查」, 下次再对."""
+    saved = _manifest(path)
+    if check.state not in (CheckState.OK, CheckState.EMPTY) or saved is None:
         return check
-    differ = [
-        name
-        for name, now in (("rows", check.rows), ("sha256", check.sha256), ("version", check.version))
-        if saved.get(name) != now
-    ]
+    differ = [name for name, now in (("rows", check.rows), ("version", check.version)) if saved.get(name) != now]
+    if saved.get("sha256"):
+        if check.sha256 is None:
+            return replace(check, state=CheckState.UNKNOWN, detail="digest not readable")
+        if saved["sha256"] != check.sha256:
+            differ.append("sha256")
     if not differ:
         return check
     return replace(check, state=CheckState.BAD, detail=f"differs from manifest: {', '.join(differ)}")
 
 
-def _confirmed(data_dir: Path) -> dict[str, datetime]:
-    result: dict[str, datetime] = {}
-    for db, value in _read_dict(data_dir / BACKUP_DIRNAME / CONFIRMED_FILE).items():
-        try:
-            result[db] = datetime.fromisoformat(value).astimezone(UTC)
-        except TypeError, ValueError, OverflowError:
-            continue
-    return result
+def _removed_tables(db: str) -> frozenset[str]:
+    return declared_removals(Path(__file__).parent / "migrations" / "versions") if db == "amane.db" else frozenset()
 
 
-def _saved_pins(data_dir: Path) -> dict[str, Pin]:
-    result: dict[str, Pin] = {}
-    for rel, raw in _read_dict(data_dir / BACKUP_DIRNAME / PINS_FILE).items():
-        try:
-            tables = {str(k): (int(v[0]), int(v[1])) for k, v in raw["tables"].items()}
-            result[rel] = Pin(datetime.fromisoformat(raw["at"]).astimezone(UTC), tables)
-        except KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError:
-            continue
-    return result
+@dataclass
+class _Judged:
+    judgement: Judgement
+    state: State
+    """合并过记下的钉子与历史最大之后要保存的状态."""
 
 
-def _judge(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult | None]) -> Judgement:
+def _judge(
+    data_dir: Path,
+    found: list[_Found],
+    checks: dict[Path, CheckResult | None],
+    state: State,
+    ignores: dict[str, dict[str, set[str]]],
+) -> _Judged:
     """全部库一起判; 名字是相对数据目录的路径. 记下过的钉子并进来 (变少的那份之后被删掉也还认)."""
-    confirmed = _confirmed(data_dir)
     by_db: dict[str, list[Candidate]] = {}
     for backup in found:
         check = checks[backup.item.path]
@@ -552,25 +577,30 @@ def _judge(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult |
                     backup.item.when,
                     check.rows,
                     check.version,
-                    registered=manifest_path(backup.item.path).is_file(),
+                    registered=_manifest(backup.item.path) is not None,
                 )
             )
     result = Judgement()
+    highs = dict(state.highs)
     for db, candidates in by_db.items():
-        one = judge(candidates, confirmed.get(db))
+        one = judge(
+            candidates,
+            noise=NOISE_TABLES.get(db, {}),
+            ignore=ignores.get(db),
+            highs=state.highs.get(db),
+            removed=_removed_tables(db),
+        )
         result.verdicts.update(one.verdicts)
         result.pins.update(one.pins)
         result.reduced.update(one.reduced)
-        result.missing.update(one.missing)
-    names = {backup.rel: backup.item.db for backup in found}
-    for rel, pin in _saved_pins(data_dir).items():
-        if rel in names:
-            result.pins.setdefault(rel, pin)
-    for rel, pin in list(result.pins.items()):
-        since = confirmed.get(names[rel])
-        if since is not None and pin.at <= since:
-            del result.pins[rel]
-    return result
+        result.noise.update(one.noise)
+        highs[db] = one.highs
+    existing = {backup.rel for backup in found}
+    pins = {rel: pin for rel, pin in state.pins.items() if rel in existing}
+    for rel, pin in result.pins.items():
+        pins[rel] = merge_pin(pins.get(rel), pin)
+    result.pins = pins
+    return _Judged(result, State(pins=pins, highs=highs, reported=state.reported, lost=state.lost))
 
 
 def _latest(found: list[_Found], checks: dict[Path, CheckResult | None]) -> dict[str, tuple[_Found, CheckResult]]:
@@ -617,6 +647,29 @@ class RetentionPlan:
     """钉住的备份 (相对数据目录的路径)."""
 
 
+def _full(
+    found: list[_Found], checks: dict[Path, CheckResult | None], pins: dict[str, Pin], complete: set[Path]
+) -> set[Path]:
+    """完整的里面没有比未确认的变少之前少 5% 以上的: 只和前一份比时, 变少之后的备份也算完整."""
+    db_of = {f.rel: f.item.db for f in found}
+    lows: dict[str, list[tuple[datetime, str, int]]] = {}
+    for rel, pin in pins.items():
+        for table, (before, _) in pin.tables.items():
+            lows.setdefault(db_of.get(rel, ""), []).append((pin.at, table, before))
+    full: set[Path] = set()
+    for backup in found:
+        path = backup.item.path
+        check = checks[path]
+        rows = None if check is None else check.rows
+        short = rows is not None and any(
+            backup.item.when >= at and (before - rows.get(table, 0)) * 20 >= before
+            for at, table, before in lows.get(backup.item.db, ())
+        )
+        if path in complete and not short:
+            full.add(path)
+    return full
+
+
 def _plan(
     found: list[_Found],
     checks: dict[Path, CheckResult | None],
@@ -624,29 +677,34 @@ def _plan(
     now: datetime,
     tz: tzinfo | None,
     judged: Judgement,
+    lost: bool,
     live: dict[str, dict[str, int] | None],
 ) -> RetentionPlan:
     good: list[BackupItem] = []
+    complete: dict[str, set[Path]] = {}
     for backup in found:
         check = checks[backup.item.path]
-        if backup.odd is not None or judged.verdicts.get(backup.rel) is Verdict.BAD:
+        if backup.odd is not None:
             continue
         if check is not None and check.state is CheckState.OK:
             good.append(replace(backup.item, digest=check.sha256, held=backup.rel in judged.pins))
+            if judged.verdicts.get(backup.rel) is Verdict.GOOD:
+                complete.setdefault(backup.item.db, set()).add(backup.item.path)
         # 还没检查过的: 试算时先当作可用; 刚做的可能还没写完, 不占名额
         elif check is None and not backup.recent:
             good.append(backup.item)
-    selection = select_keep(good, policy, tz)
+            complete.setdefault(backup.item.db, set()).add(backup.item.path)
+    counted = {item.path for item in good}
+    selection = select_keep(
+        good,
+        policy,
+        tz,
+        complete=set().union(*complete.values()),
+        full=_full(found, checks, judged.pins, set().union(*complete.values())),
+        other_bytes=sum(f.item.size for f in found if f.item.path not in counted),
+    )
     verified_dbs = {item.db for item in good}
-    complete: dict[str, list[BackupItem]] = {}
-    for backup in found:
-        check = checks[backup.item.path]
-        unchecked = check is None and backup.odd is None and not backup.recent
-        if unchecked or judged.verdicts.get(backup.rel) is Verdict.GOOD:
-            complete.setdefault(backup.item.db, []).append(backup.item)
-    newest_complete = {max(items, key=lambda i: (i.when, str(i.path))).path for items in complete.values()}
-    too_few = {db for db in {f.item.db for f in found} if len(complete.get(db, [])) < policy.min_good}
-
+    too_few = {db for db in {f.item.db for f in found} if len(complete.get(db, ())) < policy.min_good}
     warnings: list[RetentionWarning] = []
     blocked: dict[str, KeepReason] = {}
     latest = _latest(found, checks)
@@ -684,15 +742,10 @@ def _plan(
         if backup.item.db in blocked:
             reasons.append(blocked[backup.item.db])
         verdict = judged.verdicts.get(backup.rel)
-        if path in newest_complete and drop is not None:
-            reasons.append(KeepReason.LATEST)
+        if lost and drop is not None:
+            reasons.append(KeepReason.PINS_LOST)
         if backup.item.db in too_few and drop is not None:
             reasons.append(KeepReason.TOO_FEW_GOOD)
-        if verdict is Verdict.BAD:
-            reasons.append(KeepReason.FAILED_CHECK)
-            warnings.extend(
-                RetentionWarning(WarningCode.MISSING_TABLES, backup.rel, table) for table in judged.missing[backup.rel]
-            )
         pin = judged.pins.get(backup.rel)
         if pin is not None:
             if KeepReason.BEFORE_DROP not in reasons:
@@ -719,16 +772,18 @@ def _plan(
     )
     # 没有可钉的好备份时也要告警
     pinned_times = {(names_db[rel], pin.at) for rel, pin in judged.pins.items() if rel in names_db}
-    oldest = {}
+    oldest: dict[str, _Found] = {}
     for backup in sorted(found, key=lambda f: (f.item.when, f.rel)):
         oldest.setdefault(backup.item.db, backup)
     for backup in oldest.values():  # 只有最早那份可能变少却没有可钉的
-        lost = judged.reduced.get(backup.rel, {})
+        shrunk = judged.reduced.get(backup.rel, {})
         if (backup.item.db, backup.item.when) not in pinned_times:
             warnings.extend(
                 RetentionWarning(WarningCode.REDUCED, backup.rel, table, before, after, backup.item.when)
-                for table, (before, after) in lost.items()
+                for table, (before, after) in shrunk.items()
             )
+    if lost:
+        warnings.append(RetentionWarning(WarningCode.PINS_LOST, PINS_FILE))
     blocked_dbs = {e.item.db for e in entries if KeepReason.TOO_FEW_GOOD in e.reasons}
     warnings.extend(RetentionWarning(WarningCode.TOO_FEW_GOOD, db) for db in sorted(blocked_dbs))
     if selection.over_limit:
@@ -736,57 +791,138 @@ def _plan(
     return RetentionPlan(entries=entries, warnings=warnings, over_limit=selection.over_limit, pins=judged.pins)
 
 
+def _load(data_dir: Path) -> tuple[State, dict[str, dict[str, set[str]]]]:
+    root = data_dir / BACKUP_DIRNAME
+    return load_state(root / PINS_FILE, root / LOG_FILE), load_ignores(root / CONFIRMED_FILE)
+
+
+@dataclass
+class _Preview:
+    """只读缓存算出来的结果."""
+
+    found: list[_Found]
+    checks: dict[Path, CheckResult | None]
+    live: dict[str, dict[str, int] | None]
+    state: State
+    ignores: dict[str, dict[str, set[str]]]
+
+
+def _preview(data_dir: Path, now: datetime) -> _Preview:
+    found = _scan(data_dir, now)
+    cache = _read_cache(data_dir)
+    cached = {f.item.path: _cached(cache, f) for f in found}
+    checks = {path: None if entry is None else entry.result for path, entry in cached.items()}
+    state, ignores = _load(data_dir)
+    return _Preview(found, checks, _live_counts(data_dir, found, _latest(found, checks)), state, ignores)
+
+
+def _planned(
+    view: _Preview, data_dir: Path, policy: RetentionPolicy, now: datetime, tz: tzinfo | None
+) -> tuple[RetentionPlan, State]:
+    judged = _judge(data_dir, view.found, view.checks, view.state, view.ignores)
+    plan = _plan(view.found, view.checks, policy, now, tz, judged.judgement, view.state.lost, view.live)
+    return plan, judged.state
+
+
 def plan_retention(
     data_dir: Path, policy: RetentionPolicy, *, now: datetime | None = None, tz: tzinfo | None = None
 ) -> RetentionPlan:
     """只算不删、不读备份内容; 检查结果取自缓存, 另数一下正在用的库的主要表."""
     now = now or datetime.now(UTC)
-    found = _scan(data_dir, now)
-    cache = _read_cache(data_dir)
-    cached = {f.item.path: _cached(cache, f) for f in found}
-    checks = {path: None if entry is None else entry.result for path, entry in cached.items()}
-    live = _live_counts(data_dir, found, _latest(found, checks))
-    plan = _plan(found, checks, policy, now, tz, _judge(data_dir, found, checks), live)
+    plan, _ = _planned(_preview(data_dir, now), data_dir, policy, now, tz)
     if _is_link_dir(data_dir / BACKUP_DIRNAME):
         plan.warnings.append(RetentionWarning(WarningCode.BACKUPS_IS_LINK, BACKUP_DIRNAME))
     return plan
 
 
-def confirm_pin(data_dir: Path, name: str, policy: RetentionPolicy) -> bool:
-    """用户确认 ``name`` 之后的那次变少是正常的: 解除这个库到那时为止的钉子. ``name`` 没被钉住返回 ``False``."""
-    with _APPLY_LOCK:
-        plan = plan_retention(data_dir, policy)
-        entry = next((e for e in plan.entries if e.name == name and e.pinned), None)
-        if entry is None:
-            return False
+class ConfirmError(Exception):
+    """确认做不了: ``busy`` (正在清理) 或 ``changed`` (和用户看到的不一样了)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class SeenPin:
+    """用户在页面上看到的那次变少."""
+
+    name: str
+    at: datetime
+    tables: dict[str, tuple[int, int]]
+
+
+def _confirmation(
+    data_dir: Path, seen: SeenPin, policy: RetentionPolicy, now: datetime
+) -> tuple[RetentionPlan, RetentionPlan, State, dict[str, dict[str, set[str]]]]:
+    """``(确认前的计划, 确认后的计划, 要保存的状态, 要保存的确认记录)``; 和用户看到的不一致抛 ``changed``."""
+    view = _preview(data_dir, now)
+    before, state = _planned(view, data_dir, policy, now, None)
+    pin = before.pins.get(seen.name)
+    if pin is None or pin.at != seen.at or pin.tables != seen.tables:
+        raise ConfirmError("changed")
+    db = next(f.item.db for f in view.found if f.rel == seen.name)
+    newest = _latest(view.found, view.checks).get(db)
+    older = {f.rel for f in view.found if f.item.db == db and (newest is None or f.rel != newest[0].rel)}
+    ignores = view.ignores
+    for table in seen.tables:
+        ignores.setdefault(db, {}).setdefault(table, set()).update(older)
+        state.highs.get(db, {}).pop(table, None)  # 历史最大从现在的行数重新记
+    del state.pins[seen.name]  # 只放开这一份上他看到的这几张表
+    view.state = state
+    after, _ = _planned(view, data_dir, policy, now, None)
+    return before, after, state, ignores
+
+
+def confirm_preview(
+    data_dir: Path, seen: SeenPin, policy: RetentionPolicy, *, now: datetime | None = None
+) -> list[str]:
+    """确认之后哪几份会变成可清的."""
+    before, after, _, _ = _confirmation(data_dir, seen, policy, now or datetime.now(UTC))
+    kept = {e.name for e in before.entries if e.keep}
+    return [e.name for e in after.entries if not e.keep and e.name in kept]
+
+
+def confirm_pin(data_dir: Path, seen: SeenPin, policy: RetentionPolicy, *, now: datetime | None = None) -> None:
+    """记下用户的确认; 不清理任何东西."""
+    if not _APPLY_LOCK.acquire(blocking=False):
+        raise ConfirmError("busy")
+    try:
+        _, _, state, ignores = _confirmation(data_dir, seen, policy, now or datetime.now(UTC))
         root = data_dir / BACKUP_DIRNAME
-        since = plan.pins[name].at
-        confirmed = {db: when.isoformat() for db, when in _confirmed(data_dir).items()}
-        confirmed[entry.item.db] = since.isoformat()
-        _write_json(root / CONFIRMED_FILE, confirmed)
-        _append_log(data_dir, {"event": "confirmed", "time": datetime.now(UTC).isoformat(), "file": name})
-        return True
+        record = {
+            "event": "confirmed",
+            "time": datetime.now(UTC).isoformat(timespec="seconds"),
+            "file": seen.name,
+            "tables": {t: list(v) for t, v in seen.tables.items()},
+        }
+        _append_log(data_dir, record)
+        _write_json(root / PINS_FILE, state_data(state))
+        _write_json(root / CONFIRMED_FILE, ignores_data(ignores))
+    finally:
+        _APPLY_LOCK.release()
 
 
-def _record_pins(data_dir: Path, plan: RetentionPlan) -> None:
-    """钉住的记进 ``pins.json``; 新钉的、新判为缺表或损坏的各记一条清理记录."""
-    saved = _saved_pins(data_dir)
-    bad = [e for e in plan.entries if e.verdict is Verdict.BAD or e.checked is CheckState.BAD]
-    root = data_dir / BACKUP_DIRNAME
-    known = _read_dict(root / PINS_FILE)
-    reported = set(known.get("", []))
-    pins: dict[str, Any] = {rel: {"at": pin.at.isoformat(), "tables": pin.tables} for rel, pin in plan.pins.items()}
+def _record_state(data_dir: Path, plan: RetentionPlan, state: State, noise: dict[str, Any]) -> None:
+    """钉子与历史最大写进 ``pins.json``; 新钉的、新判损坏的、队列类表清空的各记一条清理记录."""
+    saved, _ = _load(data_dir)
+    bad = sorted(e.name for e in plan.entries if e.checked is CheckState.BAD)
     now = datetime.now(UTC).isoformat(timespec="seconds")
     try:
-        for rel, pin in plan.pins.items():
-            if rel not in saved:
-                _append_log(data_dir, {"event": "pinned", "time": now, "file": rel, "tables": pin.tables})
-        for entry in bad:
-            if entry.name not in reported:
-                _append_log(data_dir, {"event": "bad", "time": now, "file": entry.name})
-        pins[""] = sorted(entry.name for entry in bad)
-        if pins != known:
-            _write_json(root / PINS_FILE, pins)
+        for rel, pin in state.pins.items():
+            if rel not in saved.pins or saved.pins[rel].tables != pin.tables:
+                _append_log(data_dir, {"event": "pinned", "time": now, "file": rel, **pin_data(pin)})
+        for name in bad:
+            if name not in saved.reported:
+                _append_log(data_dir, {"event": "bad", "time": now, "file": name})
+        for name, tables in noise.items():
+            if name not in saved.reported:
+                _append_log(data_dir, {"event": "emptied", "time": now, "file": name, "tables": tables})
+        state.reported = sorted({*bad, *noise})
+        path = data_dir / BACKUP_DIRNAME / PINS_FILE
+        data = state_data(state)
+        if not path.exists() or _read_dict(path) != data:
+            _write_json(path, data)
     except OSError:
         logger.warning("backup pins not saved", data_dir=str(data_dir), exc_info=True)
 
@@ -895,10 +1031,11 @@ def apply_retention(
                     _remember(data_dir, backup.rel, backup.signature, check, cached.checked_at if cached else None)
             checks[path] = check
 
-        judged = _judge(data_dir, found, checks)
+        saved, ignores = _load(data_dir)
         live = _live_counts(data_dir, found, _latest(found, checks))
-        plan = _plan(found, checks, policy, now, tz, judged, live)
-        _record_pins(data_dir, plan)  # 先记下再删
+        judged = _judge(data_dir, found, checks, saved, ignores)
+        plan = _plan(found, checks, policy, now, tz, judged.judgement, saved.lost, live)
+        _record_state(data_dir, plan, judged.state, judged.judgement.noise)  # 先记下再删
         result.warnings.extend(plan.warnings)
         by_path = {f.item.path: f for f in found}
         for entry in plan.entries:
@@ -909,9 +1046,7 @@ def apply_retention(
                 result.skipped = "stopped"
                 break
             same_db = [e for e in plan.entries if e.keep and e.item.db == entry.item.db]
-            survivors = [
-                by_path[e.item.path] for e in same_db if e.checked is CheckState.OK and e.verdict is not Verdict.BAD
-            ]
+            survivors = [by_path[e.item.path] for e in same_db if e.checked is CheckState.OK]
             if not survivors:
                 continue
             kept = [KeptBackup(e.name, "unchecked" if e.checked is None else e.checked.value) for e in same_db]

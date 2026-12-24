@@ -39,8 +39,7 @@ def finish_backup(part: Path, bak_path: Path, db_path: Path, source_rows: dict[s
     if check.state is backup_retention.CheckState.BAD:
         _reject(part, db_path, check.detail)
     if check.state is not backup_retention.CheckState.UNKNOWN and check.rows != source_rows:
-        differ = {t: (n, check.rows.get(t)) for t, n in source_rows.items() if check.rows.get(t) != n}
-        _reject(part, db_path, f"rows differ from source: {differ}")
+        _reject_counts(part, db_path, source_rows, check.rows)
     if check.detail:
         logger.warning("new database backup has problems", backup=str(bak_path), detail=check.detail)
 
@@ -59,6 +58,18 @@ def finish_backup(part: Path, bak_path: Path, db_path: Path, source_rows: dict[s
             runner.note_new_backup(bak_path, check)
         runner.request()
     return target
+
+
+def _reject_counts(part: Path, db_path: Path, source: dict[str, int], backup: dict[str, int]) -> None:
+    differ = [t for t in sorted({*source, *backup}) if source.get(t) != backup.get(t)]
+    detail = ", ".join(f"{t} 原库 {source.get(t, '无')} 行、备份 {backup.get(t, '无')} 行" for t in differ[:5])
+    logger.error("database backup row counts differ", database=str(db_path), detail=detail)
+    with contextlib.suppress(OSError):
+        part.unlink(missing_ok=True)
+    raise RuntimeError(
+        f"新做的备份和原库行数对不上 ({detail}), 已停下, 原库 {db_path} 没有改动. "
+        "请确认没有别的程序在写这个库、硬盘有剩余空间, 然后重新启动."
+    )
 
 
 def _check(part: Path) -> backup_retention.CheckResult:
