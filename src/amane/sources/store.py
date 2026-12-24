@@ -570,8 +570,8 @@ class SourcesStore:
             row["detail"] = {}
         return row
 
-    async def current_snapshot_times(self, *, subject_kind: str, subject_key: str) -> dict[str, datetime]:
-        """某个对象当前快照 (没被取代的) 各站的取得时刻 (``snapshots.fetched_at``), 站点键 -> 同站多份取最晚; 库不可用 / 出错返回空."""
+    async def current_snapshot_times(self, *, subject_kind: str, subject_key: str) -> dict[str, datetime] | None:
+        """某个对象当前快照 (没被取代的) 各站的取得时刻 (``snapshots.fetched_at``), 站点键 -> 同站多份取最晚; 库不可用 / 出错返回 ``None`` (读不出不当成没有)."""
         try:
             conn = await self.connection()
             async with conn.execute(

@@ -302,9 +302,9 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                 session.add(
                     ActorSiteId(
                         actor_id=new.id,
-                        site=row["site"],
-                        site_person_id=row["pid"],
-                        name=row["name"],
+                        site=str(row["site"]),
+                        site_person_id=str(row["pid"]),
+                        name=str(row["name"]),
                         films=row["films"],
                     )
                 )

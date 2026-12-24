@@ -131,9 +131,17 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         if not library.contains(path) or is_in_reserved_dir(path):
             continue
 
-        def hit(gate: OrganizeGate, *, _media: MediaFile = media, _film: Metadata = film, **extra: str | None) -> None:
+        def hit(
+            gate: OrganizeGate,
+            *,
+            folder: str | None = None,
+            series: str | None = None,
+            detail: str = "",
+            _media: MediaFile = media,
+            _film: Metadata = film,
+        ) -> None:
             assert _media.id is not None and _film.id is not None
-            hits.append(GateHit(gate, _film.id, _media.id, _film.number, _media.path, **extra))  # ty: ignore[invalid-argument-type]
+            hits.append(GateHit(gate, _film.id, _media.id, _film.number, _media.path, folder, series, detail))
 
         if media.id in held:
             hit(OrganizeGate.PROCESSING_HOLD)

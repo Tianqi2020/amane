@@ -138,10 +138,10 @@ async def keep_both_names(
 
     已经在目标位置的那份用原名; 都还没整理时, 放行的 ``media`` 会先整理、用原名.
     """
-    planned = [await _planned_video(repo, m, metadata) for m in (media, other)]
-    if planned[0] is None or planned[1] is None:
+    mine = await _planned_video(repo, media, metadata)
+    theirs = await _planned_video(repo, other, metadata)
+    if mine is None or theirs is None:
         return None
-    mine, theirs = planned
     if path_key(mine.parent) != path_key(theirs.parent) or mine.stem.casefold() != theirs.stem.casefold():
         return None
     there = path_key(Path(other.path).parent) == path_key(theirs.parent) and (

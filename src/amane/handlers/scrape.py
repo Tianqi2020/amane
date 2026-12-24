@@ -2708,8 +2708,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """(fork) 这部片的「重算有差异」记成现在的实情; 第二层写不进只记日志."""
         try:
             stored = await self._repo.get_metadata(metadata_id)
-            if stored is not None:
-                await settle_adopted(lineage_runtime.get_store(), stored)
+            store = lineage_runtime.get_store()
+            if stored is not None and store is not None:
+                await settle_adopted(store, stored)
         except Exception:
             current().exception("recompute result not settled", metadata_id=metadata_id)
 

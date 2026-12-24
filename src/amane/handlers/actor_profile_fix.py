@@ -16,7 +16,7 @@ from ..enums import ActorField
 from ..observability import current
 
 if TYPE_CHECKING:
-    from ..aggregate.models import AggregatedActor
+    from ..aggregate.actor import AggregatedActor
     from ..db.repos.actor_field_reviews import RestoredValues
     from ..db.repository import Repository
 

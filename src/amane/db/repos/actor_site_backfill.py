@@ -22,7 +22,9 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 select(images.c.value).where(images.c.value == url).exists()
             )
             return [
-                (int(i), str(name), raw or {}) for i, name, raw in (await session.exec(stmt)).all() if i is not None
+                (int(i), str(name), dict(raw or {}))
+                for i, name, raw in (await session.exec(stmt)).all()
+                if i is not None
             ]
 
     async def list_backfilled_sites(self) -> set[str]:
@@ -88,7 +90,7 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 if without_image:
                     missing.add("image_urls")
                 missing -= set(locked or ())
-                if missing:
+                if missing and actor_id is not None:
                     out.append((int(actor_id), missing, set(str(sites or "").split(",")) - {""}, set(locked or ())))
             return out
 
