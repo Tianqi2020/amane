@@ -259,7 +259,11 @@ def apply(
         result.no_retry = plan is None and rule.handler_plans
         return result
     if plan is None and rule.redo:
-        plan = RetryPlan(reason, payload, counts.failed, network=by_network)
+        if rule.handler_plans:  # 不自动排; 「重做失败项」仍可点, 只问没成的站
+            sites = sorted(o["site"] for o in data.get("outcomes") or [] if o.get("outcome") == "failed")
+            plan = RetryPlan(reason, {**payload, "only_sites": sites}, counts.failed, network=False)
+        else:
+            plan = RetryPlan(reason, payload, counts.failed, network=by_network)
     result.warnings.append(TaskWarning(step="部分没做成", subject=f"{counts.failed} 项", reason=reason))
     result.retry = plan
     return result

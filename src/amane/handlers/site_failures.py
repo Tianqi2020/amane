@@ -108,10 +108,13 @@ def scrape_retry(payload: ScrapePayload, found: SiteFailures, *, partial: bool) 
 
 
 def actor_retry(payload: ActorScrapePayload, outcomes: Sequence[SiteOutcomeRecord]) -> RetryPlan | None:
-    """演员部分站连不上: 只重做这些站. 全部连不上时由总判定 (``task_outcome``) 记失败后原样重做."""
+    """只重做连不上的站 (答了「查无」的不再问). 离线重算和缺项补问不排 (后者有自己的份额)."""
     found = classify(outcomes)
-    if not found.network or not found.ok or payload.offline or payload.backfill:
+    if not found.network or payload.offline or payload.backfill:
         return None
     sites = sorted(found.network)
-    again = payload.model_copy(update={"only_sites": sites, "refresh_sites": sites, "no_organize": True})
+    update: dict[str, object] = {"only_sites": sites, "refresh_sites": sites}
+    if found.ok:  # 资料已经有了一部分: 补的这次不链整理
+        update["no_organize"] = True
+    again = payload.model_copy(update=update)
     return RetryPlan(f"{'、'.join(sites)} 连不上", again.model_dump(mode="json"), len(sites))
