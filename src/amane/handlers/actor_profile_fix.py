@@ -120,11 +120,13 @@ async def _one_owner(
         if value is None or norm is None:
             continue
         held = normalize_id(key, (actor.provider_ids or {}).get(key)) == norm
-        mine = sum(
-            a.common or int(a.evidence is Evidence.CONFIRMED)
+        giving = [
+            a
             for site, a in resolution.assessments.items()
             if resolution.status.get(site) is SiteStatus.ACCEPTED and _page_id(results.get(site), key) == norm
-        )
+        ]
+        mine = sum(a.common or int(a.evidence is Evidence.CONFIRMED) for a in giving)
+        thin = bool(giving) and all(a.detail.get("chain_thin") for a in giving)  # 只对上一两部的页面不撤别人的
         keep = True
         for other_id in others:
             other = await repo.get_actor(other_id)
@@ -146,12 +148,12 @@ async def _one_owner(
                         source=FacetDedupSource.SITE_ID,
                     )
                 )
-                keep = keep and by_hand
-            elif mine:
+                keep = keep and (by_hand or held)  # 本来就带着的两边都不动
+            elif mine and not thin:
                 await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
             else:
                 # 都没有证据: 不写给新来的; 两人早就都带着的 (存量) 两边都撤
-                if not theirs and held:
+                if not theirs and held and not thin:
                     await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
                 keep = False
         if not keep:

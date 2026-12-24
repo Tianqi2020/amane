@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import bindparam, text
 from sqlalchemy import delete as sqla_delete
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -120,6 +122,24 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         for actor_id, name in rows:
             aliases.setdefault(int(actor_id), set()).add(name)
         return {name: aliases.get(int(actor_id or 0), set()) for actor_id, name in people}
+
+    async def films_listed_by_many(self, numbers: Collection[str], *, actors: int) -> set[str]:
+        """``numbers`` (折叠番号) 里被至少 ``actors`` 位演员的资料页作品表列着的 (合集)."""
+        if not numbers:
+            return set()
+        statement = text(
+            "SELECT a.id, j.value FROM actors a, json_each(a.raw) p, "
+            "json_each(CASE WHEN p.type = 'object' THEN p.value ELSE '{}' END, '$.film_numbers') j "
+            "WHERE lower(replace(replace(j.value, '-', ''), ' ', '')) IN :wanted"
+        ).bindparams(bindparam("wanted", expanding=True))
+        wanted = sorted({fold_number(n) for n in numbers})
+        async with self._session() as session:
+            connection = await session.connection()
+            rows = (await connection.execute(statement, {"wanted": wanted})).all()
+        owners: dict[str, set[int]] = {}
+        for actor_id, number in rows:
+            owners.setdefault(fold_number(str(number)), set()).add(int(actor_id))
+        return {number for number, ids in owners.items() if len(ids) >= actors}
 
     async def provider_id_evidence(self, actor_id: int, key: str, norm: str) -> int:
         """给出这个外部编号的页面, 对这位演员的作品证据有多少 (重合部数; 核对通过但没有番号的算 1)."""
