@@ -275,7 +275,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                 })}
               </List.Item>
             </List>
-            {preview.snapshots === 0 && preview.resource_fetches === 0 ? (
+            {preview.snapshots === 0 && preview.resource_fetches === 0 && preview.page_fetches === 0 ? (
               <Text size="sm" c="dimmed">
                 {t("sourcesPurge.nothing")}
               </Text>

@@ -32,7 +32,8 @@
 6 = 补列 ``restored_at`` (快照与下载记录: 还原出来的行保留期内不再被清) 与 ``page_fetches.size`` (``_migrate_5_to_6``);
 7 = ``purge_log`` 补列 ``retention_days`` (保留期改按天记; 旧行的 ``retention_months`` 原样留着不改, 新行只写天数, ``_migrate_6_to_7``);
 8 = ``page_fetches`` 补列 ``origin_kind`` / ``origin_time`` / ``origin_version`` / ``origin_detail`` (原始来源不是 HTTP 时的种类、来源自带的时间与版本、
-白名单键的详情) 与 ``body_stored`` (正文真存进原文库记 1, 只算了哈希记 0; 旧行为空, 由页面核对任务分类, ``_migrate_7_to_8``).
+白名单键的详情) 与 ``body_stored`` (正文真存进原文库记 1, 只算了哈希记 0; 旧行为空, 由页面核对任务分类, ``_migrate_7_to_8``);
+9 = ``page_fetches`` 补列 ``restored_at`` (清理掉又还原的搜索页保留期内不再被清, ``_migrate_8_to_9``).
 
 ``page_fetches`` 的 ``origin_kind`` 不为空 (``file`` / ``db`` / ``reuse``) 时 ``url`` 原样写入 (本机路径、``r18dev://...``, 不打码), ``origin_detail`` 只收
 ``ORIGIN_DETAIL_KEYS`` 里的键.
@@ -75,7 +76,7 @@ PENDING_RESOURCE_FETCHES_MAX = 5000
 """下载记录补写队列的上限 (内存里最多排这么多行); 超过丢新来的并记 error."""
 RESOURCE_FETCH_BATCH = 200
 """补写队列每次拿写入锁最多写的行数 (一个事务), 写完放锁."""
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -118,7 +119,7 @@ _PAGE_COLUMNS = (
     "snapshot_id INTEGER, seen_id INTEGER, attempt_id INTEGER, method TEXT, url TEXT, final_url TEXT, "
     "http_status INTEGER, content_type TEXT, fetched_at TEXT NOT NULL, rendered INTEGER NOT NULL DEFAULT 0, "
     "truncated INTEGER NOT NULL DEFAULT 0, page_sha256 TEXT, size INTEGER, "
-    "origin_kind TEXT, origin_time TEXT, origin_version TEXT, origin_detail TEXT, body_stored INTEGER"
+    "origin_kind TEXT, origin_time TEXT, origin_version TEXT, origin_detail TEXT, body_stored INTEGER, restored_at TEXT"
 )
 _ATTEMPT_COLUMNS = (
     "subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, metadata_id INTEGER, actor_id INTEGER, "
@@ -273,6 +274,8 @@ class SourcesStore:
                 await self._migrate_6_to_7(conn)
             if 0 < version < 8:
                 await self._migrate_7_to_8(conn)
+            if 0 < version < 9:
+                await self._migrate_8_to_9(conn)
             if version < SCHEMA_VERSION:
                 await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 await conn.commit()
@@ -351,6 +354,15 @@ class SourcesStore:
         """
         await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = '' WHERE detail_url IS NULL")
         await conn.execute(f"DROP INDEX IF EXISTS ix_{SNAPSHOTS}_key")
+        await conn.commit()
+
+    @staticmethod
+    async def _migrate_8_to_9(conn: aiosqlite.Connection) -> None:
+        """(fork) v8 -> v9: ``page_fetches`` 补列 ``restored_at``. 旧行为空, 可重复执行."""
+        async with conn.execute(f"PRAGMA table_info({PAGE_FETCHES})") as cur:
+            have = {r[1] for r in await cur.fetchall()}
+        if "restored_at" not in have:
+            await conn.execute(f"ALTER TABLE {PAGE_FETCHES} ADD COLUMN restored_at TEXT")
         await conn.commit()
 
     @staticmethod

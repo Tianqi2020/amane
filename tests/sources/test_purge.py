@@ -1664,3 +1664,8 @@ async def test_old_search_page_is_released_once_a_newer_miss_exists(env: Env) ->
     assert report.pages == 1 and report.page_fetches == 1
     assert await count(env, "page_fetches") == before - 1
     assert await count(env, "fetch_attempts") == 2
+    # 回收包能还原; 还原回来的搜索页在保留期内不再被清
+    restored = await env.purger.restore(report.purge_id or 0)
+    assert restored.page_fetches == 1 and await count(env, "page_fetches") == before
+    again = await purge(env)
+    assert (again.page_fetches, again.pages) == (0, 0) and await count(env, "page_fetches") == before
