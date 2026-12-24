@@ -40,6 +40,8 @@ class FakeCloud115:
     fail: dict[str, Cloud115Error] = field(default_factory=dict)
     """方法名 → 下一次调用时抛的错误 (抛一次就移除)."""
     fail_always: dict[str, Cloud115Error] = field(default_factory=dict)
+    unanswered: dict[str, Cloud115Error] = field(default_factory=dict)
+    """方法名 → 下一次做完以后抛的错误: 改动已经生效."""
     overwritten: list[str] = field(default_factory=list)
     """被同名移动覆盖掉 (找不回) 的文件 id; 整理永远不该让它非空."""
     closed: bool = False
@@ -86,6 +88,11 @@ class FakeCloud115:
     def dirs(self) -> set[str]:
         return {self.path_of(n.id) for n in self.nodes.values() if n.is_dir}
 
+    def _answer(self, method: str) -> None:
+        """做完了才出错: 115 做了, 应答没回来."""
+        if method in self.unanswered:
+            raise self.unanswered.pop(method)
+
     def _check(self, method: str) -> None:
         self.calls.append(method)
         if method in self.fail_always:
@@ -127,6 +134,7 @@ class FakeCloud115:
             raise Rejected("目录已存在", code=20004)
         new_id = str(next(self._ids))
         self.nodes[new_id] = Node(new_id, parent_id, name, True)
+        self._answer("mkdir")
         return new_id
 
     async def move(self, file_id: str, to_dir_id: str) -> None:
@@ -140,6 +148,7 @@ class FakeCloud115:
                 self.overwritten.append(other.id)
                 del self.nodes[other.id]
         node.parent_id = to_dir_id
+        self._answer("move")
 
     async def rename(self, file_id: str, name: str) -> None:
         self._check("rename")
@@ -147,6 +156,7 @@ class FakeCloud115:
         if node is None:
             raise Rejected("文件不存在")
         node.name = name
+        self._answer("rename")
 
     def _subtree(self, node_id: str) -> list[Node]:
         out: list[Node] = []
@@ -165,6 +175,7 @@ class FakeCloud115:
         for item in [node, *below]:
             del self.nodes[item.id]
         self.recycle.insert(0, (f"rb{file_id}", node, below))
+        self._answer("delete")
 
     async def recycled(self, offset: int, limit: int) -> list[RecycledEntry]:
         self._check("recycled")

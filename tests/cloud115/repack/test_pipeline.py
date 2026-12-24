@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
+from amane.cloud115 import apply
 from amane.cloud115.api import Rejected, Throttled, Unreachable
 from amane.cloud115.apply import Applier
 from amane.cloud115.classify import Classifier
@@ -267,8 +268,9 @@ async def test_downloads_are_retried(bench: Bench) -> None:
 
 
 @pytest.mark.asyncio
-async def test_interrupted_steps_continue(bench: Bench) -> None:
+async def test_interrupted_steps_continue(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
     """每一步断网后再来: 做完的不重做, 最后结果一样."""
+    monkeypatch.setattr(apply, "WRITE_WAITS", (0.0,))
     bench.courier.put("/片/ABC-001.rar", archive({"ABC-001.mp4": VIDEO}))
     await bench.scan()
     row = await bench.only()
@@ -283,9 +285,10 @@ async def test_interrupted_steps_continue(bench: Bench) -> None:
         if stage in bench.courier.fail:
             bench.courier.fail[stage] = [offline]
         else:
-            bench.cloud.fail[stage] = offline
+            bench.cloud.fail_always[stage] = offline
         with pytest.raises(Unreachable):
             await bench.process(row)
+        bench.cloud.fail_always.clear()
         kept = await bench.repo.cloud115_original(row.id or 0)
         assert kept is not None
         assert (kept.status, kept.step) == (Cloud115OriginalStatus.WORKING, step), stage

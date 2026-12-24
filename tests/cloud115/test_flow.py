@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.cloud115.api import LoginLost, Rejected, StopReason, Throttled, Unreachable
-from amane.cloud115.apply import MAX_CONSECUTIVE_REJECTED, Applier
+from amane.cloud115.apply import MAX_CONSECUTIVE_REJECTED, WRITE_WAITS, Applier
 from amane.cloud115.classify import Classifier, match_key
 from amane.cloud115.plan import Cloud115PlanKind, Plan
 from amane.cloud115.repack.originals import select_originals
@@ -15,6 +15,7 @@ from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
+from amane.db.cloud115_models import Cloud115OpKind
 from amane.handlers.cloud115 import current_plan, ensure_rules
 from amane.parsing import ContentType
 
@@ -79,7 +80,12 @@ async def _apply(
     batch: int = 7,
     limit: int | None = None,
     cfg: Cloud115Config | None = None,
+    waited: list[float] | None = None,
 ) -> Applier:
+    async def sleep(seconds: float) -> None:
+        if waited is not None:
+            waited.append(seconds)
+
     cfg = cfg or _cfg()
     classifier = Classifier.from_config(cfg)
     latest = await repo.cloud115_latest_scan(finished=True)
@@ -94,6 +100,7 @@ async def _apply(
         scope=Scope.from_config(cfg),
         step_limit=limit,
         page_size=2,
+        sleep=sleep,
     )
     deletes, moves = plan.selected(kinds)
     await applier.run(deletes, moves)
@@ -303,6 +310,40 @@ async def test_apply_never_overwrites_and_skips_files_changed_since_scan(repo: R
     assert any("不一样了" in text for text in report.problems)
     assert fake.tree()[f"/原档/未分类/ABP/ABP-123/DMM-原版/{occupant}"] == (1, "9" * 40)
     assert "/杂/abp-123/1.mp4" in fake.tree()
+
+
+@pytest.mark.parametrize("done", [True, False], ids=["done", "not_done"])
+@pytest.mark.parametrize("method", ["mkdir", "rename", "move", "delete"])
+async def test_unanswered_change_is_checked_before_sending_again(repo: Repository, method: str, done: bool) -> None:
+    fake = _messy()
+    await _scan(fake, repo)
+    before = fake.tree()
+    (fake.unanswered if done else fake.fail)[method] = Unreachable("Timeout")
+    waited: list[float] = []
+
+    report = (await _apply(fake, repo, ALL_KINDS, waited=waited)).report
+
+    assert (report.stopped, report.skipped, report.failed, report.remaining) == (None, 0, 0, 0)
+    assert waited == [WRITE_WAITS[0]] and fake.overwritten == []
+    assert (report.deleted, report.dirs_removed) == (2, 3)
+    recorded = [op.kind for op in await repo.cloud115_ops(7)]
+    # 已经做成的不再发; 每一步只记一次, 撤销才能照着做回去.
+    assert fake.calls.count(method) == recorded.count(Cloud115OpKind(method)) + (0 if done else 1)
+    await _undo(fake, repo, 7)
+    assert fake.tree() == before
+
+
+async def test_changes_stop_when_115_never_answers(repo: Repository) -> None:
+    fake = _messy()
+    await _scan(fake, repo)
+    before = fake.tree()
+    fake.fail_always["mkdir"] = Unreachable("Timeout")
+    waited: list[float] = []
+
+    report = (await _apply(fake, repo, {Cloud115PlanKind.ORGANIZE_OTHER}, waited=waited)).report
+
+    assert (report.stopped, report.steps, fake.tree()) == (StopReason.UNREACHABLE, 0, before)
+    assert waited == list(WRITE_WAITS)
 
 
 async def test_identical_copy_kept_when_keeper_disappeared(repo: Repository) -> None:
