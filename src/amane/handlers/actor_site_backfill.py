@@ -162,9 +162,18 @@ def minnano_page_mark(actor_id: int) -> str:
     return f"minnano_page:{actor_id}"
 
 
-async def queue_minnano_page_backfill(repo: Repository, hot: HotSettings, *, group_id: int | None = None) -> int:
+PAGE_BATCH = 60
+"""minnano 原页补存每轮最多排几位 (调度器 10 分钟一轮, 该站约 6 秒一次请求)."""
+
+
+async def queue_minnano_page_backfill(
+    repo: Repository, hot: HotSettings, *, tried: set[int], limit: int = PAGE_BATCH
+) -> int:
     """有 minnano 快照、第一层却没存演员页原文 (早先的代码不留原文) 的演员各排一条只刮 minnano 的任务: 别名栏里连写的作品名与简介的取舍
-    要对着原页判 (``actor_alias_clean.py::stored_minnano_work_titles``、``actor_minnano_overview.py``). 每位只请求一次. 返回排了几位演员."""
+    要对着原页判 (``actor_alias_clean.py::stored_minnano_work_titles``、``actor_minnano_overview.py``). 返回排了几位演员.
+
+    由 ``actor_retry.py::ActorRetryScheduler`` 每轮排一批, 上一批没做完不排. 已有演员刮削在排队的跳过 (并进成批离线重算的任务会让那一批去等本站的限速).
+    取到过的不再排; ``tried`` (调度器持有) 是本次运行里排过的, 没取到的重启后再试."""
     cfg, store = hot.actor_scraping, sources_runtime.get_store()
     if not cfg.auto_scrape or "minnano" not in {str(s) for s in cfg.profile_sites} or store is None:
         return 0
@@ -172,11 +181,14 @@ async def queue_minnano_page_backfill(repo: Repository, hot: HotSettings, *, gro
     if stored is None:
         return 0
     done = await repo.list_backfilled_sites()
+    busy = await repo.active_actor_scrape_ids()
+    if tried & busy:
+        return 0
     ids = [
         i
         for i in await repo.list_actor_ids_with_site("minnano")
-        if str(i) not in stored and minnano_page_mark(i) not in done
-    ]
+        if str(i) not in stored and minnano_page_mark(i) not in done and i not in tried and i not in busy
+    ][:limit]
     if ids:
         await repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
@@ -185,9 +197,9 @@ async def queue_minnano_page_backfill(repo: Repository, hot: HotSettings, *, gro
                 for i in ids
             ],
             priority=BACKFILL_PRIORITY,
-            group_id=group_id,
         )
-    logger.info("minnano page backfill queued", actors=len(ids))
+        tried.update(ids)
+        logger.info("minnano page backfill queued", actors=len(ids))
     return len(ids)
 
 

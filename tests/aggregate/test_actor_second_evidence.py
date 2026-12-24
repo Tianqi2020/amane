@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from amane.aggregate.actor_second_evidence import Side, find_second_evidence, fold_all, trusted_snapshots
 from amane.crawlers.actor import ActorMetadata
 
@@ -42,6 +44,45 @@ def test_different_site_id_is_contradiction_even_with_other_evidence() -> None:
     b = _meta("乙", ["甲"], ids={"javdb": "BBB"})
     ev = find_second_evidence(_side("甲", {"minnano": _meta("甲", ["乙"]), "javdb": a}), _side("乙", {"javdb": b}))
     assert ev.items and ev.contradictions and not ev.ok
+
+
+@pytest.mark.parametrize(
+    ("current_name", "javstash_names", "ok"),
+    [
+        pytest.param("乙", ["甲", "乙"], True, id="renamed-page-and-another-site"),
+        pytest.param("乙", ["甲"], False, id="renamed-page-alone"),
+        pytest.param(None, ["甲", "乙"], False, id="page-only-lists-both-names"),
+    ],
+)
+def test_renamed_page_overrides_separate_pages_elsewhere(
+    current_name: str | None, javstash_names: list[str], ok: bool
+) -> None:
+    """(fork) 两人采信同一页、那一页写明甲改名乙, 又有别的站作证: 别的站各有一页当成每个艺名各一页, 不算反证."""
+    page = ActorMetadata(name="甲", current_name=current_name, aliases=["乙"], provider_ids={"avbase": "9"})
+    ev = find_second_evidence(
+        _side(
+            "甲",
+            {"avbase": page, "minnano": _meta("甲", ids={"minnano": "1"}), "javstash": _meta("甲", javstash_names)},
+        ),
+        _side("乙", {"avbase": page, "minnano": _meta("乙", ids={"minnano": "2"})}),
+    )
+    assert ev.ok is ok and ev.apart_groups == {"minnano"}
+    assert ("改过名" in ev.id_note and "改过名" in ev.summary()) is ok
+    assert bool(ev.contradictions) is not ok
+
+
+def test_weak_name_site_pages_do_not_count_as_apart() -> None:
+    """(fork) 弱名一方按名字搜到的页面说明不了什么: 只有作品核对过的站才算把两人分开; 弱名作页面主名也不算."""
+    a, b = _meta("はるか", ids={"javdb": "A"}), _meta("初美沙希", ids={"javdb": "B"})
+    loose = find_second_evidence(_side("はるか", {"javdb": a}), _side("初美沙希", {"javdb": b}), weak_names=["はるか"])
+    assert loose.contradictions and not loose.apart_groups
+    checked = find_second_evidence(
+        _side("はるか", {"javdb": a}, confirmed=["javdb"]), _side("初美沙希", {"javdb": b}), weak_names=["はるか"]
+    )
+    assert checked.apart_groups == {"javdb"}
+    named = find_second_evidence(_side("初美沙希", {"minnano": a}), _side("はるか", {}), weak_names=["はるか"])
+    assert named.main_named == ()
+    assert find_second_evidence(_side("はるか", {"minnano": b}), _side("初美沙希", {})).main_named == ("minnano",)
 
 
 def test_javdatabase_slug_is_not_an_id() -> None:

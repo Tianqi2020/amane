@@ -1184,6 +1184,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 reason=f"{site} 的同一个人物页同时列着「{actor.name}」与「{claim.name}」两人的展示名, 两人都有这一页的快照: 疑似同一人, 需要人工确认",
                 source=FacetDedupSource.SITE_ID,
             )
+            if await self._stage_names.settled_names(draft.names) is not None:
+                continue
             if await self._repo.add_pending_facet_dedup(draft) is not None:
                 current().info(
                     "actor shared-page merge proposed", actor_id=actor.id, other_id=claim.actor_id, site=site
@@ -1539,6 +1541,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 reason=f"{' / '.join(sites)} 的页面作品与这位核对通过, 又把另一位的展示名列为她的别名: 疑似同一人, 需要人工确认",
                 source=FacetDedupSource.CAST_NAME,
             )
+            if await self._stage_names.settled_names(draft.names) is not None:
+                continue
             if await self._repo.add_pending_facet_dedup(draft) is not None:
                 current().info("actor alias pair proposed", actor_id=actor_id, other_id=other_id, sites=list(sites))
 
@@ -1581,6 +1585,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     ),
                     source=FacetDedupSource.CAST_NAME,
                 )
+                if await self._stage_names.settled_names(draft.names) is not None:  # (fork)
+                    continue
                 if await self._repo.add_pending_facet_dedup(draft) is not None:
                     current().info("actor cast-name merge proposed", actor_id=actor.id, other_id=other_id, site=site)
 

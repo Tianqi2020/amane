@@ -12,12 +12,15 @@
 """
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 
 import structlog
 
-from ..aggregate.actor_dup import is_short_kana, is_weak_name
+from ..aggregate.actor_dup import is_short_kana, is_weak_name, profile_evidence
+from ..aggregate.actor_identity import SiteStatus  # (fork)
 from ..aggregate.actor_identity_rules import has_real_profile
+from ..aggregate.actor_pair_settle import PageList, PairSide, common_names, settle_pair  # (fork)
 from ..aggregate.actor_second_evidence import (
     PairCast,
     SecondEvidence,
@@ -47,7 +50,14 @@ from .nfo_follow import follow_nfo
 
 logger = structlog.get_logger()
 
-__all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_film_count", "is_actor_scraped"]
+__all__ = [
+    "MIN_MERGE_FILMS",
+    "StageNameOutcome",
+    "StageNameUpdater",
+    "body_of",
+    "common_film_count",
+    "is_actor_scraped",
+]
 
 MIN_MERGE_FILMS = 2
 """自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
@@ -59,6 +69,12 @@ UNBACKED_PAGE = "本演员的影片与这一页的作品表对不上 (或页面�
 def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:
     """两份番号 (按番号规范化后) 的交集大小."""
     return len({fold_number(n) for n in library} & {fold_number(n) for n in listed})
+
+
+def body_of(actor: Actor) -> dict[str, int]:
+    """演员的身高 / 三围 (有值的才给), 比对内容用."""
+    values = {"height": actor.height, "bust": actor.bust, "waist": actor.waist, "hip": actor.hip}
+    return {key: value for key, value in values.items() if value}
 
 
 def is_actor_scraped(raw: Mapping[str, object] | None) -> bool:
@@ -87,6 +103,8 @@ class PairCheck:
     second: SecondEvidence
     hard: list[str]
     """硬冲突 (性别不同 / 名单分列没被推翻); 非空就不自动合并."""
+    settled: str | None = None
+    """(fork) 库里的材料已说明这一对不构成同一人的证据 (``aggregate/actor_pair_settle.py``): 不提待审, 已有的重审时撤回."""
 
     @property
     def note(self) -> str:
@@ -412,7 +430,45 @@ class StageNameUpdater:
             hard.append(g)
         if ctx.apart and not evidence.note:  # 名单分列是软反证, 被多站别名推翻 (note) 才放行; 多个来源都分列则推翻不了
             hard.append(f"出演名单把两人分开列 ({len(ctx.apart)} 部, 例 {min(ctx.apart)})")
-        return PairCheck(evidence, hard)
+        return PairCheck(evidence, hard, await self._settled(first, second, side_a, side_b, evidence))
+
+    async def _settled(
+        self, first: Actor, second: Actor, side_a: Side, side_b: Side, evidence: SecondEvidence
+    ) -> str | None:
+        """(fork) 按库里已有的材料看这一对是不是不构成同一人的证据 (``settle_pair``)."""
+        a, b = await self._pair_side(first, side_a), await self._pair_side(second, side_b)
+        pair = (a.name, b.name)
+        shared = [n for n in common_names(a, b) if await alias_is_shared(self._repo, n, ignore=pair)]
+        _, far = profile_evidence(None, body_of(first), None, body_of(second))
+        return settle_pair(a, b, evidence, shared=shared, far=far)
+
+    async def _pair_side(self, actor: Actor, side: Side) -> PairSide:
+        assert actor.id is not None
+        pages = dict(side.snapshots)
+        records = await self._repo.list_actor_identity_records(actor.id)
+        site = str(SiteName.SOUGOUWIKI)
+        if any(r.site == site and r.status == SiteStatus.ACCEPTED for r in records):
+            with suppress(ValueError):  # 旧快照解析不出就当没有
+                pages[site] = ActorMetadata.model_validate((actor.raw or {}).get(site))
+        listed = [n for m in pages.values() for n in (m.name, m.current_name, *m.aliases) if n]
+        return PairSide(
+            actor.name,
+            tuple(dict.fromkeys([*await self._repo.get_actor_aliases(actor.id), *listed])),
+            side.films,
+            tuple(
+                PageList(
+                    key,
+                    frozenset(match_key(n) for n in (m.name, m.current_name, *m.aliases) if n),
+                    fold_all(m.film_numbers),
+                )
+                for key, m in pages.items()
+            ),
+        )
+
+    async def settled_names(self, names: Sequence[str]) -> str | None:
+        """(fork) ``pair_check`` 的 ``settled``, 按两个展示名查; 不是正好两位在库的演员时为 ``None``. 提待审的各处写之前先问这里."""
+        ids = [a.id for a in await self._repo.get_actors_by_names(list(names)) if a.id is not None]
+        return (await self.pair_check(ids[0], ids[1])).settled if len(ids) == 2 else None
 
     async def second_evidence(self, first_id: int, second_id: int) -> SecondEvidence:
         """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
@@ -445,6 +501,9 @@ class StageNameUpdater:
         if empty := await self.has_no_films(names):  # 第六批 D 路: 一方在库里 0 部作品, 合并不影响片库
             outcome.no_films_skipped += 1
             logger.info("actor facet dedup skipped: no films", names=names, no_films=empty)
+            return
+        if (settled := await self.settled_names(names)) is not None:  # (fork)
+            logger.info("actor facet dedup skipped: settled", names=names, reason=settled)
             return
         why = f"有冲突: {'; '.join(conflict)}" if conflict else "独立作品不足以确认是同一人"
         draft = self._draft(names, f"sougouwiki 标题里的另一个艺名, 但{why}, 需要人工确认", names[0])

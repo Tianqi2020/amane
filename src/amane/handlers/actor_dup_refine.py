@@ -7,6 +7,7 @@
    (性别不同 / 同站 id 不同 / 名单分列没被推翻), 当强证据合并 (与分类重名的第二条证据 ``aggregate/actor_second_evidence.py`` 同一口径); 只有 1 组仍待审.
 3. **明确是不同的人** (``WeakKind.DIFFERENT``): 至少两个独立站点组的站点 id 不同、没有任何一个一致: 记为「不是同一人」, 以后不再提.
 4. **只有头像文件一致** (``WeakKind.IMAGE_ONLY``, gfriends 按名字找图, 不是证据): 撤回, 不进待审.
+5. (fork) 只靠弱名连上、或资料站已把两人分开 (``aggregate/actor_pair_settle.py``): 同样撤回.
 
 其余照旧待审. 误并比漏并严重: 任何一步拿不准都回到待审.
 """
@@ -83,9 +84,10 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
             group,
             ["只有头像文件一致 (gfriends 按名字找图, 不是独立站点, 不算证据), 不构成重复候选"],
         )
-    if kind is WeakKind.ALIAS_ONLY and len(group.members) == 2:
-        first, second = group.members
-        check = await updater.pair_check(first, second)
+    check = await updater.pair_check(*group.members) if len(group.members) == 2 else None
+    if check is not None and check.settled is not None:  # (fork)
+        return Refined(RefinedAction.WITHDRAW, group, [check.settled])
+    if kind is WeakKind.ALIAS_ONLY and check is not None:
         alias_groups = sorted({e.group for e in check.second.items if e.kind == "alias"})
         if check.hard or check.second.contradictions:
             why = "; ".join([*check.hard, *check.second.contradictions])

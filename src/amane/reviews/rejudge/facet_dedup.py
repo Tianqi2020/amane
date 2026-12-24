@@ -14,6 +14,7 @@
 - (fork) ``cast_name`` (演员刮削: 靠影片侧证据采信的页面名字是另一位演员的名字): 只撤回不合并. 名字已不存在 / 用户判过 / 一方没有作品 -> 撤回;
   任一方靠影片侧证据采信的站点快照仍命中对方时, 连接按 ``StageNameUpdater.link_weakness`` 判: 有一条可靠就保持待审, 命中的全是多人共用别名 /
   短假名 -> 撤回; 找不到命中对方的快照时不离线判, 保持.
+- (fork) 演员的待审按上面判为保持的, 再看库里材料是否已说明不构成同一人的证据 (``aggregate/actor_pair_settle.py``, 与提待审同一口径) -> 撤回.
 """
 
 from __future__ import annotations
@@ -136,6 +137,13 @@ class FacetDedupRejudger(RowRejudger):
                 # (fork, 审查第 3 轮) 这一来源的证据不成立了, 行上还有别的来源的证据: 不撤
                 outcome = RejudgeOutcome.KEEP
                 reason = f"{reason}; 但另有证据 ({'、'.join(sources[1:])}), 仍交人工"
+            if (
+                outcome in (RejudgeOutcome.KEEP, RejudgeOutcome.NEEDS_RESCRAPE) and row.kind is FacetKind.ACTOR
+            ):  # (fork)
+                if len(set(row.names)) < 2:
+                    outcome, reason = RejudgeOutcome.WITHDRAW, "两个名字已是同一位演员 (改过名 / 合并过)"
+                elif (settled := await updater.settled_names(row.names)) is not None:
+                    outcome, reason = RejudgeOutcome.WITHDRAW, settled
             out.append(
                 RejudgeVerdict(
                     row_id=row.id,

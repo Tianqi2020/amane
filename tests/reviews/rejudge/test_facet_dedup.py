@@ -302,6 +302,29 @@ async def _give_snapshot(
     await repo.replace_actor_identity_records(actor_id, records)
 
 
+@pytest.mark.parametrize(
+    "source", [FacetDedupSource.SOUGOUWIKI, FacetDedupSource.SITE_ID, FacetDedupSource.CAST_NAME, FacetDedupSource.RULE]
+)
+async def test_pair_that_proves_nothing_is_withdrawn_whatever_proposed_it(
+    repo: Repository, source: FacetDedupSource
+) -> None:
+    """(fork) 只靠单独一个名连上的旧待审, 哪个来源提的都撤回; 换成全名就留给人看."""
+    rows: dict[str, int] = {}
+    for name in ("なつき", "乙川花子"):
+        await repo.upsert_metadata(f"MY-{len(rows)}", actors=[f"甲野{name}"])
+        await repo.upsert_metadata(f"ELSE-{len(rows)}", actors=[name])
+        for actor_id in (await _female(repo, f"甲野{name}"), await _female(repo, name)):
+            await repo.update_actor(actor_id, aliases=[name])
+        row = await repo.add_pending_facet_dedup(
+            FacetGroupDraft(kind=FacetKind.ACTOR, names=[f"甲野{name}", name], reason="旧", source=source)
+        )
+        assert row is not None and row.id is not None
+        rows[name] = row.id
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, rows["なつき"]) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, rows["乙川花子"]) is not RejudgeOutcome.WITHDRAW
+
+
 async def test_second_site_evidence_turns_pending_into_auto_merge(repo: Repository) -> None:
     """只有 sougouwiki 一条别名、独立作品 0 部: 待审. 另一个站点组的快照 (minnano 页面同时列出两边的名字) 补上后重审自动合并, 依据写进合并记录, 可撤销."""
     hot = _hot()
@@ -412,6 +435,8 @@ async def test_weak_name_site_id_without_film_overlap_is_not_evidence(repo: Repo
     await repo.upsert_metadata("MY-1", actors=["甲野花子"])
     await repo.upsert_metadata("ELSE-1", actors=["YURI"])
     a, b = await _female(repo, "甲野花子"), await _female(repo, "YURI")
+    ids = {"avbase": "4826"}
+    await _give_snapshot(repo, b, "avbase", ActorMetadata(name="甲野花子", provider_ids=ids), common=0)
     handler = ActorScrapeHandler(
         repo,
         _Factory(
@@ -424,11 +449,9 @@ async def test_weak_name_site_id_without_film_overlap_is_not_evidence(repo: Repo
     assert (await handler.handle(ActorScrapePayload(actor_id=a))).success
     row = (await repo.list_facet_dedup_reviews())[0][0]
     assert row.id is not None and row.status is FacetDedupStatus.PENDING
-    ids = {"avbase": "4826"}
     await _give_snapshot(
         repo, a, "avbase", ActorMetadata(name="甲野花子", aliases=["YURI"], provider_ids=ids), common=0
     )
-    await _give_snapshot(repo, b, "avbase", ActorMetadata(name="甲野花子", provider_ids=ids), common=0)
     assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row.id) is RejudgeOutcome.KEEP
     await _give_snapshot(
         repo, a, "avbase", ActorMetadata(name="甲野花子", aliases=["YURI"], provider_ids=ids), common=1

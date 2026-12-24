@@ -13,6 +13,8 @@ sougouwiki 页面标题把两个演员列成同一人, 但各自只有 1 部独�
 javdatabase 的 id 是按名字生成的 (每个艺名一条, 同一个人的两个艺名 id 不同), 不参与 id 比对.
 
 反证优先 (有就一律不自动处理, 仍交人工): 两边在同一个站里站点 id 明确不同 (两个页面, 不是同一个人).
+(fork) 站点 id 不同是软反证 (有的站给每个艺名各建一页): 两人在另一个站采信的是同一页、这一页的主名与现名正好是两人的展示名 (站点写明改过名)、
+并且连它在内至少 ``SOFT_OVERRIDE_GROUPS`` 个独立站点组有证据时被推翻, 写进 ``id_note``.
 被当证据的名字本身是短假名 / 多人共用别名 (``weak_names``, 调用方按现行口径给出) 时, ``alias`` 不成立.
 """
 
@@ -113,6 +115,12 @@ class SecondEvidence:
     """比对用的可信快照份数 (两边合计); 为 0 说明没有其它站的快照可比."""
     note: str = ""
     """名单分列被多站别名推翻时的说明 (写进合并理由)."""
+    id_note: str = ""
+    """(fork) 站点 id 不同被同页改名推翻时的说明 (写进合并理由)."""
+    apart_groups: frozenset[str] = frozenset()
+    """(fork) 两人各有一页 (站点 id 不同) 的独立站点组; 弱名一方只认有作品重合的站 (``aggregate/actor_pair_settle.py`` 用)."""
+    main_named: tuple[str, ...] = ()
+    """(fork) 一方采信的页面以另一方的展示名 (弱名不算) 作主名或现名的站."""
 
     @property
     def ok(self) -> bool:
@@ -122,7 +130,7 @@ class SecondEvidence:
     def summary(self) -> str:
         shown = "; ".join(e.describe() for e in self.items[:_MAX_SHOWN])
         more = f" 等共 {len(self.items)} 条" if len(self.items) > _MAX_SHOWN else ""
-        return f"{shown}{more}" + (f"; {self.note}" if self.note else "")
+        return f"{shown}{more}" + "".join(f"; {n}" for n in (self.note, self.id_note) if n)
 
 
 def trusted_snapshots(raw: Mapping[str, object] | None, statuses: Mapping[str, str]) -> dict[str, ActorMetadata]:
@@ -141,6 +149,11 @@ def trusted_snapshots(raw: Mapping[str, object] | None, statuses: Mapping[str, s
 
 def _page_names(meta: ActorMetadata) -> set[str]:
     return {k for n in (meta.name, meta.current_name, *meta.aliases) if n and (k := match_key(n))}
+
+
+def _main_keys(meta: ActorMetadata) -> set[str]:
+    """(fork) 页面主名与现名的比对键."""
+    return {k for n in (meta.name, meta.current_name) if n and (k := match_key(n))}
 
 
 def _site_id(site: str, meta: ActorMetadata) -> str | None:
@@ -198,12 +211,16 @@ def find_second_evidence(
                     )
 
     # site_id: 同一个站的站点 id 一致 (证据) / 不同 (反证)
+    id_conflicts: list[str] = []
+    apart_groups: set[str] = set()
     for site in sorted(a.snapshots.keys() & b.snapshots.keys()):
         id_a, id_b = _site_id(site, a.snapshots[site]), _site_id(site, b.snapshots[site])
         if id_a is None or id_b is None:
             continue
         if id_a != id_b:
-            contradictions.append(f"{site} 的站点 id 不同 ({a.name}: {id_a} / {b.name}: {id_b})")
+            id_conflicts.append(f"{site} 的站点 id 不同 ({a.name}: {id_a} / {b.name}: {id_b})")
+            if all(keys[side.name] not in weak or site in side.confirmed for side in (a, b)):
+                apart_groups.add(source_group(site))
         elif is_side(a, site, a.snapshots[site]) and is_side(b, site, b.snapshots[site]):
             items.append(Evidence2("site_id", site, f"站点 id 一致 ({id_a})"))
 
@@ -233,7 +250,34 @@ def find_second_evidence(
                 f"出演名单把两人分开列 ({len(apart)} 部, 例 {min(apart)}), 别名互列的独立站点组不足 {SOFT_OVERRIDE_GROUPS} 个"
             )
     groups = frozenset(e.group for e in items)
-    return SecondEvidence(tuple(items), tuple(contradictions), groups, len(a.snapshots) + len(b.snapshots), note)
+    # (fork) 站点 id 不同: 有站写明两个名字是同一个人改名前后, 又有别的站作证时推翻, 否则仍是反证
+    pair_keys = set(keys.values())
+    main_named = sorted(
+        {
+            site
+            for owner, other in ((a, b), (b, a))
+            for site, meta in owner.snapshots.items()
+            if keys[other.name] not in weak and keys[other.name] in _main_keys(meta)
+        }
+    )
+    id_note = ""
+    renamed = sorted(
+        e.site for e in items if e.kind == "site_id" and pair_keys <= _main_keys(a.snapshots[e.site]) and not weak
+    )
+    if id_conflicts and renamed and len(groups) >= SOFT_OVERRIDE_GROUPS:
+        id_note = f"{'; '.join(id_conflicts)}: {'、'.join(renamed)} 的同一页写明改过名, 另有 {len(groups) - 1} 个站点组作证, 当成每个艺名各一页"
+    else:
+        contradictions = [*id_conflicts, *contradictions]
+    return SecondEvidence(
+        tuple(items),
+        tuple(contradictions),
+        groups,
+        len(a.snapshots) + len(b.snapshots),
+        note,
+        id_note=id_note,
+        apart_groups=frozenset(apart_groups),
+        main_named=tuple(main_named),
+    )
 
 
 def fold_all(numbers: Iterable[str]) -> frozenset[str]:

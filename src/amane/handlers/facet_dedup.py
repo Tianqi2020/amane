@@ -56,7 +56,7 @@ from ..aggregate.unmask import (
 from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..crawlers.priority_lock import fetch_as_actor
-from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
+from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft, FacetProfile
 from ..db.repos.director_align import write_key
 from ..db.repository import Repository
@@ -81,7 +81,7 @@ from ..utils.name_variants import (
 )
 from ..utils.series_name_check import SeriesFilm, series_name_problem
 from .actor_scrape import ActorCrawlerFactoryLike
-from .actor_stage_name import StageNameUpdater
+from .actor_stage_name import StageNameUpdater, body_of
 from .genre_canon import GenreCanonService, tag_target
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_follow import follow_nfo
@@ -769,12 +769,6 @@ class _Run:
         return self.auto_only_key or self.deterministic_only
 
 
-def _body(actor: Actor) -> dict[str, int]:
-    """演员的身高 / 三围 (有值的才给), 查重比对内容用."""
-    values = {"height": actor.height, "bust": actor.bust, "waist": actor.waist, "hip": actor.hip}
-    return {key: value for key, value in values.items() if value}
-
-
 class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     def __init__(
         self,
@@ -946,6 +940,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         entities = [e for e in await self._repo.list_facet_dedup_entities(run.kind) if e.name not in held]
         by_name = {entity.name: entity for entity in entities}
         for group in await self._variant_groups(run, entities, declined):
+            if run.kind is FacetKind.ACTOR and await self._stage_names.settled_names(sorted(group)) is not None:
+                continue  # (fork) 只是单独一个名的读音对得上, 或资料站已把两人分开
             if not any(group <= set(draft.names) for draft, _counts in run.pending):
                 run.pending.append(self._variant_draft(run, group, by_name))
         await self._save_pending(run)
@@ -1123,7 +1119,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         far: list[str] = []
         for index, first in enumerate(actors):
             for second in actors[index + 1 :]:
-                found_same, found_far = profile_evidence(first.birthday, _body(first), second.birthday, _body(second))
+                found_same, found_far = profile_evidence(
+                    first.birthday, body_of(first), second.birthday, body_of(second)
+                )
                 same.extend(item for item in found_same if item not in same)
                 far.extend(item for item in found_far if item not in far)
         return same, far
