@@ -26,8 +26,6 @@ const formatTime = (value: string) => new Date(value).toLocaleString();
 
 function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
   const { t } = useTranslation("dataUsage");
-  const pinTableName = (table: string) =>
-    table ? t(`backups.tables.${table}`, { defaultValue: table }) : "";
   return warnings.map((warning) => (
     <Text
       key={`${warning.code}:${warning.target}:${warning.table}`}
@@ -36,7 +34,7 @@ function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
     >
       {t(`backups.warnings.${warning.code}`, {
         target: warning.target,
-        table: pinTableName(warning.table ?? ""),
+        table: warning.table ? pinTableName(t, warning.table) : "",
         before: warning.before,
         after: warning.after,
         day: warning.at ? formatTime(warning.at) : "",
