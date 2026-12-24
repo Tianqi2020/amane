@@ -1,0 +1,224 @@
+"""(fork) 视频转码 (``transcode_jobs`` / ``transcode_state``) 的数据访问. 业务见 ``amane.transcode``."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, TypedDict, Unpack
+
+from sqlalchemy import case, func, or_
+from sqlalchemy import select as sa_select
+from sqlmodel import col, select
+
+from ..models import MediaFile, Metadata, metadata_number_predicate
+from ..transcode_models import (
+    REPLACEABLE,
+    TranscodeJob,
+    TranscodeOrigin,
+    TranscodeProblem,
+    TranscodeState,
+    TranscodeStatus,
+    TranscodeStep,
+    TranscodeVerdict,
+)
+from .base import RepositoryMixinBase, chunks
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Sequence
+
+    from sqlalchemy import ColumnElement
+
+LIVE = (TranscodeStatus.PENDING, TranscodeStatus.WORKING, TranscodeStatus.WAITING, TranscodeStatus.PROBLEM)
+"""还没结束的."""
+
+
+class TranscodeChanges(TypedDict, total=False):
+    status: TranscodeStatus
+    step: TranscodeStep
+    source_sha1: str | None
+    version: str | None
+    urgent: int
+    plan: dict[str, object]
+    problem: TranscodeProblem | None
+    detail: str | None
+    wait_until: datetime | None
+    output: str | None
+    output_size: int | None
+    output_sha1: str | None
+    verdict: TranscodeVerdict | None
+    media_file_id: int | None
+    replaced_at: datetime | None
+    finished_at: datetime | None
+
+
+def _replaceable() -> ColumnElement[bool]:
+    """转好了、比片库里现有的好、还没换的."""
+    return (
+        (col(TranscodeJob.status) == TranscodeStatus.DONE)
+        & col(TranscodeJob.verdict).in_(REPLACEABLE)
+        & col(TranscodeJob.replaced_at).is_(None)
+    )
+
+
+class TranscodeRepoMixin(RepositoryMixinBase):
+    async def add_transcode_jobs(self, jobs: Sequence[TranscodeJob]) -> list[TranscodeJob]:
+        """排队. 同一个文件还没结束的不重复排, 返回新排上的."""
+        async with self._write_session() as session:
+            taken: set[str] = set()
+            for chunk in chunks([job.source for job in jobs]):
+                stmt = select(TranscodeJob.source).where(
+                    col(TranscodeJob.source).in_(chunk), col(TranscodeJob.status).in_(LIVE)
+                )
+                taken |= set((await session.exec(stmt)).all())
+            added: list[TranscodeJob] = []
+            for job in jobs:
+                if job.source not in taken:
+                    taken.add(job.source)
+                    added.append(job)
+            session.add_all(added)
+            await session.commit()
+            for job in added:
+                await session.refresh(job)
+            return added
+
+    async def transcode_job(self, job_id: int) -> TranscodeJob | None:
+        async with self._session() as session:
+            return await session.get(TranscodeJob, job_id)
+
+    async def change_transcode_job(self, job_id: int, **changes: Unpack[TranscodeChanges]) -> TranscodeJob:
+        async with self._write_session() as session:
+            row = await session.get(TranscodeJob, job_id)
+            if row is None:
+                raise LookupError(f"没有这件转码 {job_id}")
+            row.sqlmodel_update({**changes, "updated_at": datetime.now(UTC)})
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def next_transcode_job(self, now: datetime) -> TranscodeJob | None:
+        """接下来做哪一件: 用户要求先做的在前, 再是做了一半的, 重新打包留下的 (占着地方), 最后按先来后到."""
+        async with self._session() as session:
+            stmt = (
+                select(TranscodeJob)
+                .where(
+                    or_(
+                        col(TranscodeJob.status).in_((TranscodeStatus.PENDING, TranscodeStatus.WORKING)),
+                        (col(TranscodeJob.status) == TranscodeStatus.WAITING) & (col(TranscodeJob.wait_until) <= now),
+                    )
+                )
+                .order_by(
+                    col(TranscodeJob.urgent).desc(),
+                    case((col(TranscodeJob.status) == TranscodeStatus.WORKING, 0), else_=1),
+                    case((col(TranscodeJob.origin) == TranscodeOrigin.REPACK, 0), else_=1),
+                    col(TranscodeJob.id),
+                )
+                .limit(1)
+            )
+            return (await session.exec(stmt)).first()
+
+    async def top_transcode_job(self, job_id: int) -> None:
+        """排到最前面."""
+        async with self._write_session() as session:
+            row = await session.get(TranscodeJob, job_id)
+            if row is None:
+                raise LookupError(f"没有这件转码 {job_id}")
+            most = (await session.exec(select(func.max(col(TranscodeJob.urgent))))).one()
+            row.urgent = (most or 0) + 1
+            session.add(row)
+            await session.commit()
+
+    async def query_transcode_jobs(
+        self,
+        statuses: Collection[TranscodeStatus],
+        *,
+        replaceable: bool = False,
+        match_key: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[TranscodeJob], int]:
+        """``replaceable``: 只要可以替换的. 等着做的按次序, 其余新的在前."""
+        chosen = _replaceable() if replaceable else col(TranscodeJob.status).in_(list(statuses))
+        if match_key is not None:
+            chosen &= col(TranscodeJob.match_key) == match_key
+        waiting = col(TranscodeJob.status).in_((TranscodeStatus.PENDING, TranscodeStatus.WORKING))
+        async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(TranscodeJob).where(chosen))).one()
+            stmt = (
+                select(TranscodeJob)
+                .where(chosen)
+                .order_by(
+                    case((col(TranscodeJob.status) == TranscodeStatus.WORKING, 0), (waiting, 1), else_=2),
+                    col(TranscodeJob.urgent).desc(),
+                    case((waiting, col(TranscodeJob.id)), else_=-col(TranscodeJob.id)),
+                )
+                .offset(offset)
+                .limit(limit)
+            )
+            return list((await session.exec(stmt)).all()), int(total)
+
+    async def transcode_counts(self) -> dict[TranscodeStatus, int]:
+        async with self._session() as session:
+            stmt = sa_select(col(TranscodeJob.status), func.count()).group_by(col(TranscodeJob.status))
+            rows = (await (await session.connection()).execute(stmt)).all()
+        return {TranscodeStatus(status): int(count) for status, count in rows}
+
+    async def transcode_replaceable_count(self) -> int:
+        async with self._session() as session:
+            stmt = select(func.count()).select_from(TranscodeJob).where(_replaceable())
+            return int((await session.exec(stmt)).one())
+
+    async def transcode_saved(self) -> tuple[int, int]:
+        """转好的那些, 原档一共多大、转后一共多大."""
+        async with self._session() as session:
+            stmt = sa_select(
+                func.coalesce(func.sum(col(TranscodeJob.source_size)), 0),
+                func.coalesce(func.sum(col(TranscodeJob.output_size)), 0),
+            ).where(col(TranscodeJob.status) == TranscodeStatus.DONE)
+            before, after = (await (await session.connection()).execute(stmt)).one()
+        return int(before or 0), int(after or 0)
+
+    async def last_transcodes(self, sources: Collection[str]) -> dict[str, TranscodeJob]:
+        """这些文件各自最近一次没取消的转码."""
+        found: dict[str, TranscodeJob] = {}
+        async with self._session() as session:
+            for chunk in chunks(sorted(sources)):
+                stmt = select(TranscodeJob).where(
+                    col(TranscodeJob.source).in_(chunk), col(TranscodeJob.status) != TranscodeStatus.CANCELED
+                )
+                rows = (await session.exec(stmt.order_by(col(TranscodeJob.id)))).all()
+                found |= {row.source: row for row in rows}
+        return found
+
+    async def transcodes_made(self, sha1s: Collection[str]) -> list[TranscodeJob]:
+        """内容是 ``sha1s`` 里某一个的转码成品, 新的在前."""
+        rows: list[TranscodeJob] = []
+        async with self._session() as session:
+            for chunk in chunks(sorted(sha1s)):
+                stmt = select(TranscodeJob).where(col(TranscodeJob.output_sha1).in_(chunk))
+                rows.extend((await session.exec(stmt)).all())
+        return sorted(rows, key=lambda row: row.id or 0, reverse=True)
+
+    async def transcodes_from(self, origin: TranscodeOrigin) -> list[TranscodeJob]:
+        """这一来源还没结束的."""
+        async with self._session() as session:
+            stmt = select(TranscodeJob).where(col(TranscodeJob.origin) == origin, col(TranscodeJob.status).in_(LIVE))
+            return list((await session.exec(stmt.order_by(col(TranscodeJob.id)))).all())
+
+    async def transcode_state(self) -> TranscodeState:
+        async with self._session() as session:
+            return await session.get(TranscodeState, 1) or TranscodeState()
+
+    async def set_transcode_state(self, *, paused: bool, stopped: str | None = None, error: str | None = None) -> None:
+        async with self._write_session() as session:
+            state = await session.get(TranscodeState, 1) or TranscodeState()
+            state.paused, state.stopped, state.error = paused, stopped, error
+            state.updated_at = datetime.now(UTC)
+            session.add(state)
+            await session.commit()
+
+    async def library_copies(self, number: str, variant: str) -> list[MediaFile]:
+        """片库里这部片的全部视频."""
+        async with self._session() as session:
+            film = select(Metadata.id).where(metadata_number_predicate(number), col(Metadata.variant) == variant)
+            stmt = select(MediaFile).where(col(MediaFile.metadata_id).in_(film)).order_by(col(MediaFile.path))
+            return list((await session.exec(stmt)).all())

@@ -1,0 +1,116 @@
+"""一次转码的记录 (``transcode_jobs.plan``) 与做不下去时抛的异常."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, Field
+
+from ..cloud115.holds import film_holds
+from ..db.holds import HELD_LABEL, paths_touch_holds
+from ..db.transcode_models import TranscodeProblem
+from .probe import MediaFacts
+from .quality import Trial
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from ..db.repository import Repository
+    from ..db.transcode_models import TranscodeJob
+
+_HELD_AGAIN_MIN = 60
+MARK = "amane-transcode"
+"""转好的文件在「注释」标签里带着它, 以后不会再当原档."""
+
+
+class TranscodeTrouble(Exception):
+    """这个文件转不了, 原因给用户看. 原档没有动."""
+
+    def __init__(self, problem: TranscodeProblem, detail: str) -> None:
+        self.problem = problem
+        self.detail = detail
+        super().__init__(detail)
+
+
+class TranscodeWaits(Exception):
+    """影片暂停处理, 过一会再看."""
+
+    def __init__(self) -> None:
+        self.until = datetime.now(UTC) + timedelta(minutes=_HELD_AGAIN_MIN)
+        super().__init__(HELD_LABEL)
+
+
+class NotWorthIt(Exception):
+    """预计省下的太少."""
+
+
+class Chunk(BaseModel, frozen=True):
+    """编好的一段."""
+
+    first: int
+    """第一帧."""
+    count: int
+    size: int
+
+
+class Compared(BaseModel, frozen=True):
+    """与片库里现有的那一份比的结果. 分数都以原档为准, 取相同的几个片段."""
+
+    path: str
+    size: int
+    codec: str = ""
+    width: int = 0
+    height: int = 0
+    old_score: float | None = None
+    new_score: float | None = None
+    note: str = ""
+    """比不了的原因."""
+
+
+class TranscodePlan(BaseModel):
+    facts: MediaFacts | None = None
+    """原档的概况."""
+    frames: int = 0
+    trials: list[Trial] = Field(default_factory=list)
+    """试转过的质量数值."""
+    cq: float | None = None
+    """选定的质量数值."""
+    estimate: int | None = None
+    """按片段估计的大小, 实际的常大出一成左右."""
+    settings: list[str] = Field(default_factory=list)
+    """编码参数. 选定后不再变, 中断后接着做时各段用的是同一套."""
+    expected: list[float] = Field(default_factory=list)
+    """核对用的几个片段各该得多少分."""
+    whole: bool = False
+    """不分段, 一次编完."""
+    chunks: list[Chunk] = Field(default_factory=list)
+    anyway: bool = False
+    """省得少也照样转."""
+    result: MediaFacts | None = None
+    """转好的文件的概况."""
+    scores: list[float] = Field(default_factory=list)
+    """转好的文件在核对用的几个片段上得的分."""
+    extras: list[str] = Field(default_factory=list)
+    """跟着放过去的外挂字幕的位置."""
+    compare: Compared | None = None
+
+    @property
+    def score(self) -> float | None:
+        return sum(self.scores) / len(self.scores) if self.scores else None
+
+
+def plan_of(job: TranscodeJob) -> TranscodePlan:
+    return TranscodePlan.model_validate(job.plan)
+
+
+async def ensure_free(repo: Repository, number: str | None, paths: Iterable[str]) -> None:
+    """影片暂停处理时抛 ``TranscodeWaits``. 每次动文件之前都要调. 清单读不出抛 ``cloud115.holds.HoldsUnavailable``."""
+    holds = await film_holds(repo)
+    if (number and holds.holds(number)) or paths_touch_holds(paths, holds.keys):
+        raise TranscodeWaits
+
+
+def comment_for(sha1: str, cq: float, score: float | None, old: str) -> str:
+    mark = f"{MARK} source-sha1={sha1} cq={cq:g}" + (f" vmaf={score:.1f}" if score is not None else "")
+    return f"{mark}; {old}" if old else mark

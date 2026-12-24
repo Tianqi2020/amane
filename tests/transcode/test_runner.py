@@ -1,0 +1,166 @@
+"""用真的 ffmpeg 走完整个流程 (编码器用 x265 代替显卡的). 本机没有合适的 ffmpeg 时跳过."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config.manager import TranscodeConfig
+from amane.db.repos import HoldEntry
+from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStep
+from amane.transcode.probe import read_facts
+from amane.transcode.records import MARK, NotWorthIt, TranscodeTrouble, TranscodeWaits, plan_of
+from amane.transcode.runner import Transcoder
+
+from .conftest import x265
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+    from amane.transcode.encoder import Tools
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+def _transcoder(repo: Repository, tools: Tools, tmp_path: Path, **config: float) -> Transcoder:
+    output = tmp_path / "out"
+    output.mkdir(exist_ok=True)
+    return Transcoder(
+        repo=repo,
+        tools=tools,
+        config=TranscodeConfig(hardware_decode=False, score_threads=2, **config),
+        output=output,
+        work=output / "amane-transcode" / "1",
+        encoder=x265,
+        window_s=0.4,
+        chunk_frames=lambda _facts: 150,
+    )
+
+
+async def _job(repo: Repository, path: Path, number: str | None = "ABC-123") -> TranscodeJob:
+    stat = path.stat()
+    job = TranscodeJob(
+        origin=TranscodeOrigin.PICKED,
+        number=number,
+        source=str(path),
+        source_size=stat.st_size,
+        source_mtime_ns=stat.st_mtime_ns,
+    )
+    return (await repo.add_transcode_jobs([job]))[0]
+
+
+async def test_transcodes_checks_and_places(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    source = tmp_path / "in" / film.name
+    source.parent.mkdir()
+    shutil.copy2(film, source)
+    source.with_suffix(".zh.srt").write_text("字幕", "utf-8")
+    before = source.read_bytes()
+
+    job = await _transcoder(repo, tools, tmp_path).run(await _job(repo, source))
+
+    assert job.step == TranscodeStep.PLACED
+    output = tmp_path / "out" / "ABC-123" / "ABC-123.mp4"
+    assert job.output == str(output)
+    assert output.with_suffix(".zh.srt").read_text("utf-8") == "字幕"
+    assert source.read_bytes() == before
+    old, new = await asyncio.gather(read_facts(tools.ffprobe, source), read_facts(tools.ffprobe, output))
+    assert new.video.codec == "hevc" and new.size < old.size
+    assert (new.audio, new.subtitles, new.chapters) == (old.audio, old.subtitles, old.chapters)
+    assert job.source_sha1 is not None and MARK in new.comment and job.source_sha1 in new.comment
+    plan = plan_of(job)
+    assert len(plan.chunks) == 3 and sum(chunk.count for chunk in plan.chunks) == plan.frames
+    assert plan.scores and all(abs(a - b) < 3 for a, b in zip(plan.scores, plan.expected, strict=True))
+
+
+async def test_resumes_where_it_stopped(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    """编到一半取消, 下次只编剩下的."""
+    first = _transcoder(repo, tools, tmp_path)
+    job = await _job(repo, film)
+    task = asyncio.create_task(first.run(job))
+    while True:
+        await asyncio.sleep(0.05)
+        row = await repo.transcode_job(job.id or 0)
+        assert row is not None and not task.done()
+        if plan_of(row).chunks:
+            break
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    kept = plan_of(row).chunks[0]
+    chunk = first.work / f"{kept.first:09d}.chunk"
+    written = chunk.stat().st_mtime_ns
+
+    done = await _transcoder(repo, tools, tmp_path).run(row)
+
+    assert done.step == TranscodeStep.PLACED
+    assert chunk.stat().st_mtime_ns == written, "做完的那一段又编了一次"
+    assert len(plan_of(done).trials) == len(plan_of(row).trials)
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (["-c", "copy", "-metadata", f"comment={MARK} source-sha1=X"], TranscodeProblem.ALREADY_TRANSCODED),
+        (["-t", "1", "-c:v", "libx264", "-flags", "+ildct+ilme", "-c:a", "copy"], TranscodeProblem.UNSUPPORTED),
+        (["-vn", "-c:a", "copy"], TranscodeProblem.UNREADABLE),
+    ],
+)
+async def test_refuses_what_it_cannot_do(
+    repo: Repository, tools: Tools, film: Path, tmp_path: Path, args: list[str], problem: TranscodeProblem
+) -> None:
+    source = tmp_path / "ABC-123.mp4"
+    subprocess.run([tools.ffmpeg, "-v", "error", "-i", film, "-map", "0:v?", "-map", "0:a", *args, source], check=True)
+    with pytest.raises(TranscodeTrouble) as caught:
+        await _transcoder(repo, tools, tmp_path).run(await _job(repo, source))
+    assert caught.value.problem == problem
+    assert not list((tmp_path / "out").rglob("*.mp4"))
+
+
+async def test_small_saving_is_skipped_unless_told(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    source = tmp_path / "ABC-123.mp4"
+    squeezed = ["-c:v", "libx264", "-crf", "38", "-an"]
+    subprocess.run([tools.ffmpeg, "-v", "error", "-i", film, *squeezed, source], check=True)
+    job = await _job(repo, source)
+    with pytest.raises(NotWorthIt, match="20%"):
+        await _transcoder(repo, tools, tmp_path).run(job)
+    row = await repo.transcode_job(job.id or 0)
+    assert row is not None and row.step == TranscodeStep.NEW
+    plan = plan_of(row)
+    assert plan.estimate is not None and plan.trials
+
+    plan.anyway = True
+    row = await repo.change_transcode_job(row.id or 0, plan=plan.model_dump(mode="json"))
+    assert (await _transcoder(repo, tools, tmp_path).run(row)).step == TranscodeStep.PLACED
+
+
+async def test_a_changed_or_missing_source_stops(repo: Repository, tools: Tools, tmp_path: Path) -> None:
+    """不需要 ffmpeg 能力以外的条件: 排队以后换过的文件不能接着转."""
+    source = tmp_path / "ABC-123.mp4"
+    source.write_bytes(b"one")
+    job = await _job(repo, source)
+    source.write_bytes(b"another")
+    with pytest.raises(TranscodeTrouble, match="变过"):
+        await _transcoder(repo, tools, tmp_path).run(job)
+    source.unlink()
+    with pytest.raises(TranscodeTrouble, match="不在了"):
+        await _transcoder(repo, tools, tmp_path).run(job)
+
+
+async def test_never_overwrites(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    taken = tmp_path / "out" / "ABC-123" / "ABC-123.mp4"
+    taken.parent.mkdir(parents=True)
+    taken.write_bytes(b"mine")
+    with pytest.raises(TranscodeTrouble) as caught:
+        await _transcoder(repo, tools, tmp_path).run(await _job(repo, film))
+    assert caught.value.problem == TranscodeProblem.TARGET_TAKEN
+    assert taken.read_bytes() == b"mine"
+
+
+async def test_held_films_wait(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    await repo.add_processing_holds([HoldEntry("ABC-123")])
+    with pytest.raises(TranscodeWaits):
+        await _transcoder(repo, tools, tmp_path).run(await _job(repo, film))

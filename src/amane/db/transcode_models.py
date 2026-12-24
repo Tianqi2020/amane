@@ -1,0 +1,150 @@
+"""视频转码的两张表 (fork 自有; 业务见 ``amane.transcode``).
+
+- ``transcode_jobs``: 要转码的一个视频文件一行: 做到哪一步、选了什么参数、核对与比较的结果.
+- ``transcode_state``: 转码的开关, 只有一行.
+"""
+
+from datetime import UTC, datetime
+from enum import StrEnum
+
+import sqlalchemy as sa
+from sqlmodel import Field, SQLModel
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class TranscodeOrigin(StrEnum):
+    """原档从哪来."""
+
+    FOLDER = "folder"
+    """在取回影片的文件夹里."""
+    PICKED = "picked"
+    """用户指定的文件."""
+    REPACK = "repack"
+    """115 后台重新打包时留下的一份, 转完即删."""
+
+
+class TranscodeStatus(StrEnum):
+    PENDING = "pending"
+    WORKING = "working"
+    """做了一部分, 中断后接着做."""
+    WAITING = "waiting"
+    """影片暂停处理, 到 ``wait_until`` 再看."""
+    PROBLEM = "problem"
+    """做不下去, 等用户处理. 原档没有动过."""
+    SKIPPED = "skipped"
+    """省下的太少, 不值得转; 原因在 ``problem``."""
+    DONE = "done"
+    CANCELED = "canceled"
+
+
+class TranscodeStep(StrEnum):
+    NEW = "new"
+    CHOSEN = "chosen"
+    """选好了质量数值."""
+    ENCODED = "encoded"
+    """各段都编完了."""
+    PLACED = "placed"
+    """核对过, 放进了输出文件夹."""
+    FINISHED = "finished"
+    """与片库里现有的比过."""
+
+
+class TranscodeProblem(StrEnum):
+    HELD = "held"
+    """影片暂停处理."""
+    GONE = "gone"
+    """原档不在了, 或排队以后变了."""
+    UNREADABLE = "unreadable"
+    DISC_IMAGE = "disc_image"
+    """光盘镜像."""
+    UNSUPPORTED = "unsupported"
+    """隔行扫描、旋转过的画面、杜比视界."""
+    ALREADY_TRANSCODED = "already_transcoded"
+    """本身就是转码过的文件."""
+    ENCODE_FAILED = "encode_failed"
+    MISMATCH = "mismatch"
+    """转好的与原档对不上: 帧数、时长、音轨、字幕、章节."""
+    LOW_QUALITY = "low_quality"
+    """转完以后在别的位置量, 画质分没有达标."""
+    SMALL_SAVING = "small_saving"
+    TARGET_TAKEN = "target_taken"
+    """输出文件夹里已有别的同名文件."""
+    NO_FOLDER = "no_folder"
+
+
+class TranscodeVerdict(StrEnum):
+    """新转的与片库里现有的那一份比."""
+
+    ABSENT = "absent"
+    """片库里没有这部片的视频."""
+    BETTER = "better"
+    """画质更好, 可以替换."""
+    SMALLER = "smaller"
+    """画质一样, 新的更小, 可以替换."""
+    ORIGINAL = "original"
+    """现有的就是原档, 可以替换."""
+    WORSE = "worse"
+    """不比现有的好, 不替换."""
+    UNKNOWN = "unknown"
+    """比不了, 原因在 ``plan.compare.note``."""
+
+
+REPLACEABLE = (TranscodeVerdict.BETTER, TranscodeVerdict.SMALLER, TranscodeVerdict.ORIGINAL)
+
+
+class TranscodeJob(SQLModel, table=True):
+    __tablename__ = "transcode_jobs"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    origin: TranscodeOrigin = Field(sa_type=sa.String)
+    status: TranscodeStatus = Field(default=TranscodeStatus.PENDING, sa_type=sa.String, index=True)
+    step: TranscodeStep = Field(default=TranscodeStep.NEW, sa_type=sa.String)
+    number: str | None = None
+    variant: str = ""
+    match_key: str = Field(default="", index=True)
+    """番号的比对键; 认不出番号的为空."""
+    cd: int | None = None
+    source: str = Field(index=True)
+    """原档的位置."""
+    source_size: int = Field(sa_type=sa.BigInteger)
+    source_mtime_ns: int = Field(sa_type=sa.BigInteger)
+    source_sha1: str | None = Field(default=None, index=True)
+    version: str | None = None
+    """原档的来源 (``cloud115.versions.Version.name``), 不知道为空."""
+    original_id: int | None = None
+    """由哪份 115 原档来的 (``cloud115_originals.id``); 不建外键."""
+    urgent: int = 0
+    """用户要求先做的, 数字越大越先."""
+    plan: dict[str, object] = Field(default_factory=dict, sa_column=sa.Column(sa.JSON, nullable=False))
+    """见 ``transcode.records.TranscodePlan``."""
+    problem: TranscodeProblem | None = Field(default=None, sa_type=sa.String)
+    detail: str | None = None
+    wait_until: datetime | None = None
+    output: str | None = None
+    """转好的文件的位置."""
+    output_size: int | None = Field(default=None, sa_type=sa.BigInteger)
+    output_sha1: str | None = Field(default=None, index=True)
+    verdict: TranscodeVerdict | None = Field(default=None, sa_type=sa.String)
+    media_file_id: int | None = None
+    """与片库里哪个文件比的; 不建外键."""
+    replaced_at: datetime | None = None
+    """换进片库的时间."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+    finished_at: datetime | None = None
+
+
+class TranscodeState(SQLModel, table=True):
+    """没有行 = 照常进行."""
+
+    __tablename__ = "transcode_state"  # type: ignore[assignment]
+
+    id: int = Field(default=1, primary_key=True)
+    paused: bool = False
+    stopped: str | None = None
+    """自己停下的原因 (``transcode.service.TranscodeStop``); 用户停的为空."""
+    error: str | None = None
+    updated_at: datetime = Field(default_factory=_utcnow)

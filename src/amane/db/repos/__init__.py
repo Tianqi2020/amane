@@ -88,6 +88,7 @@ from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackf
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
 from .tasks import TasksRepoMixin
+from .transcode import TranscodeRepoMixin  # (fork) 视频转码
 from .unmask import UnmaskDecisionInput, UnmaskRecordRow, UnmaskRepoMixin, decisions_by_field
 from .unresolved import ActorFieldAlreadyResolved, UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
 
@@ -207,6 +208,7 @@ __all__ = [
     "TaskGroupsRepoMixin",
     "TasksRepoMixin",
     "TrackingRow",
+    "TranscodeRepoMixin",  # (fork)
     "TranslationCandidateRow",
     "UnmaskDecisionInput",
     "UnmaskRecordRow",
