@@ -182,6 +182,11 @@ class _Restorer:
             return
         root = bool(entry.get("root"))
         row, lost = self.remap(table, original)
+        for column in [c for c in row if c not in table_of(table).columns]:
+            del row[column]
+            self.result.skipped.append(
+                {"table": table, "id": _ident(table, original), "column": column, "reason": "现在的库里没有这一列了"}
+            )
         if table == "metadata":
             for column, names in self.renamed.items():
                 if isinstance(row.get(column), str) and (listed := json.loads(row[column])):

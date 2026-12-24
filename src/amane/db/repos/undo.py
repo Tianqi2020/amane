@@ -263,7 +263,7 @@ class UndoRepoMixin(RepositoryMixinBase):
             await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
 
     async def check_undo_records(self, limit: int = 200) -> int:
-        """启动时核最近的记录: 留档不在或解不开的标上原因 (返回标了几条); 顺带清掉没有记录指向的旧留档."""
+        """启动时核没恢复过的记录: 留档 (及另带的备份库) 不在、最近 ``limit`` 条里解不开的标上原因 (返回标了几条); 顺带清掉没有记录指向的旧留档."""
         async with self._session() as session:
             known = set((await session.exec(select(UndoRecord.file))).all())
             await asyncio.to_thread(_drop_orphans, undo_dir(session), known, time.time() - _ORPHAN_AGE)
@@ -272,11 +272,20 @@ class UndoRepoMixin(RepositoryMixinBase):
                 select(UndoRecord)
                 .where(col(UndoRecord.restored_at).is_(None), col(UndoRecord.blocked_reason).is_(None))
                 .order_by(col(UndoRecord.id).desc())
-                .limit(limit)
             )
             rows = [r for r in (await session.exec(stmt)).all() if r.file]
             directory = undo_dir(session)
-        bad = await asyncio.to_thread(lambda: [r.id for r in rows if not _readable(directory, r.file)])
+
+        def broken() -> list[int | None]:
+            return [
+                r.id
+                for index, r in enumerate(rows)
+                if not (directory / r.file).is_file()
+                or (r.kind == KIND and not (directory / f"{r.file}.db").is_file())
+                or (index < limit and not _readable(directory, r.file))
+            ]
+
+        bad = await asyncio.to_thread(broken)
         if not bad:
             return 0
         async with self._write_session() as session:

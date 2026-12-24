@@ -15,6 +15,7 @@ from amane.db.shielded import ShieldedSession
 from amane.db.undo_models import UndoRecord
 from amane.undo import recording, undo_dir
 from amane.undo.store import clean_value
+from amane.undo.translations import KIND as TRANSLATIONS
 
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:
@@ -303,3 +304,19 @@ async def test_restore_reports_why_a_row_cannot_be_written(repo: Repository) -> 
 
     reasons = {m["table"]: m["reason"] for m in result.missing}
     assert "缺" in reasons["actors"] and "没有这张表" in reasons["gone_table"]
+
+
+async def test_dropped_columns_are_listed_and_old_missing_backups_are_flagged(repo: Repository) -> None:
+    async with repo._session() as session, recording(session, kind=TRANSLATIONS, title="t", action="delete") as rec:
+        rec.add({"t": "actors", "before": {"id": 5, "name": "甲", "gone_column": 1}, "after": None, "root": True})
+        await rec.commit()
+
+    assert await repo.check_undo_records(limit=0) == 1
+    async with repo._session() as session:
+        row = (await session.exec(select(UndoRecord))).one()
+        row.blocked_reason = None
+        session.add(row)
+        await session.commit()
+    result = await _restore_oldest(repo, TRANSLATIONS)
+
+    assert any(s["column"] == "gone_column" for s in result.skipped)
