@@ -23,7 +23,10 @@ from curl_cffi import CurlError, CurlHttpVersion
 from curl_cffi.const import CurlECode
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
-from .. import failures  # (fork)
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..concurrency.net_activity import current_activity, net_waiting  # (fork) 任务层让位
 from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按任务优先级排队
 from .egress import EgressPolicy, ensure_http_scheme
@@ -1487,6 +1490,7 @@ class WebClient:
             return True
         except OSError as e:
             logger.error("file write failed", path=str(dest), error=str(e))
+            task_issues.warn("下载的文件写不进磁盘", dest.name, e)  # (fork)
             return False
         finally:
             try:
@@ -1603,12 +1607,14 @@ class WebClient:
                                     await f.write(chunk)
                                 except OSError as e:
                                     logger.error("file write failed", path=str(tmp), error=str(e))
+                                    task_issues.warn("下载的文件写不进磁盘", tmp.name, e)  # (fork)
                                     return None
                         except CurlError as e:
                             # curl 的读流异常 (超时 / 断连 / 读不全) 同时是 OSError 子类, 须先于写盘错误判定.
                             interrupted = e
                 except OSError as e:
                     logger.error("file write failed", path=str(tmp), error=str(e))
+                    task_issues.warn("下载的文件写不进磁盘", tmp.name, e)  # (fork)
                     return None
                 except Exception as e:
                     logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
