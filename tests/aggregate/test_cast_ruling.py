@@ -310,3 +310,17 @@ def test_two_people_sharing_a_short_name_still_count_as_two():
     bracket = {"dmm": ["青空一花（はな）", "はな"], "avbase": ["青空一花", "山川三奈"]}
     once = _rule(["青空一花"], bracket, [_pending("山川三奈")], stated=2)
     assert _by_name(once)["山川三奈"] == ("pending", "single_source")
+
+
+def test_a_costar_mention_alone_only_waits_for_review():
+    """别人的页面写她共演: 只是线索, 不自动加人; 官方名单完整时结案并写明."""
+    sources = {"dmm": ["青空一花"]}
+    mention = [PagePerson("山川三奈", (), ("山川三奈",), False, "青空一花")]
+    waiting = _rule(["青空一花"], sources, pages=mention)
+    assert not waiting.added
+    assert _by_name(waiting)["山川三奈"] == ("pending", "single_source")
+    assert "青空一花" in waiting.entries[0]["basis"]
+    full = _rule(["青空一花"], sources, pages=mention, stated=1)
+    assert _by_name(full)["山川三奈"] == ("withdrawn", "official_complete")
+    own = [*mention, PagePerson("山川三奈", ("sougouwiki",))]
+    assert _by_name(_rule(["青空一花"], sources, pages=own))["山川三奈"] == ("adopted", "actor_pages")

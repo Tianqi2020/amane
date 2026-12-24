@@ -567,6 +567,19 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 early = bool(release and oldest and release < min(oldest))
                 aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
                 out.append((actor.name, tuple(sorted(sites)), (actor.name, *aliases.all()), early))
+            # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
+            for actor_id, site, written in sorted(listings):
+                if (
+                    site != "sougouwiki"
+                    or site not in accepted.get(actor_id, set())
+                    or site not in found.get(actor_id, set())
+                ):
+                    continue
+                owner = actors[actor_id]
+                mentioned = ((owner.raw or {}).get(site) or {}).get("film_costars") or {}
+                if number_match(written, number) is NumberMatch.NONE:
+                    continue
+                out.extend((name, (), (name,), False, owner.name) for name in mentioned.get(written, []))
             return out
 
     async def costar_identity_check(

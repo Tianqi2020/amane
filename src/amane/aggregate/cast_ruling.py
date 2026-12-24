@@ -85,6 +85,8 @@ class PagePerson:
     """她的展示名与别名."""
     early: bool = False
     """本片发行日早于她各站最早的作品: 页面列了也不算数, 不自动加."""
+    mentioned_by: str = ""
+    """非空 = 她自己的页面没说什么, 是这位演员的素人百科页写她共演: 只当线索."""
 
 
 @dataclass
@@ -617,7 +619,7 @@ def rule_cast(
     # 影片来源都没列、演员资料页有本片: 只有一个页面写的也能用 (B-25), 有反证才不补 (待审或结案, 都记下原因).
     # 记录里的来源组按 ``actor_identity.source_group`` 算
     joining: list[PagePerson] = []
-    for person in pages:
+    for person in (p for p in pages if not p.mentioned_by):
         groups = list(dict.fromkeys(source_group(s) for s in person.sites))
         names = (person.name, *person.names)
         if any(film.has(n, listed) or film.groups(n) or film.has(n, list(suppressed)) for n in names):
@@ -649,6 +651,20 @@ def rule_cast(
         result.entries.append(
             {**entry, "sources": list(person.sites), "groups": list(dict.fromkeys(map(source_group, person.sites)))}
         )
+    # 别人页面写的共演: 没有别的依据时只进待审
+    for person in (p for p in pages if p.mentioned_by):
+        names = (person.name, *person.names)
+        known = [*listed, *(str(e["name"]) for e in result.entries), *suppressed]
+        if any(film.has(n, known) or film.groups(n) for n in names):
+            continue
+        if complete:
+            close(person.name, "official_complete")
+            continue
+        entity = film.entity(person.name)
+        who = "演员库里身份核对过" if entity and entity.identity_verified else "演员库里没核对过她"
+        entry = _entry(film, person.name, "pending", "single_source")
+        entry["basis"] = f"{person.mentioned_by} 的素人百科页写她与本片共演 ({who}); 只凭这一句不自动加"
+        result.entries.append({**entry, "sources": ["sougouwiki"], "groups": [source_group("sougouwiki")]})
     for entry in result.entries:
         if text := basis(str(entry["name"]), str(entry["reason"])):
             entry["basis"] = text
