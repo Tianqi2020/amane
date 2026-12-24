@@ -64,5 +64,13 @@
     "feed_items": "feed item",
     "schedules": "schedule",
     "localized_names": "localized name"
+  },
+  "fieldChanges": {
+    "title": "Field changes",
+    "time": "Time",
+    "field": "Field",
+    "before": "Before",
+    "after": "After",
+    "source": "Source"
   }
 }

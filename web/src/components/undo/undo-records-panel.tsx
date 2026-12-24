@@ -16,6 +16,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { ListPagination } from "@/components/common/list-pagination";
 import { TabToolbar } from "@/components/common/tab-toolbar";
+import { FieldChanges } from "@/components/provenance/field-changes";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
@@ -269,6 +270,9 @@ export function UndoRecordsButton({ scope }: { scope: UndoScope }) {
         cancelLabel={t("close")}
       >
         {opened ? <UndoRecordsPanel scope={scope} /> : null}
+        {opened && scope.entity === "metadata" && scope.entityId !== undefined ? (
+          <FieldChanges metadataId={scope.entityId} />
+        ) : null}
       </FormModal>
     </>
   );

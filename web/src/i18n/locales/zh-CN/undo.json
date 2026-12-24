@@ -64,5 +64,13 @@
     "feed_items": "订阅条目",
     "schedules": "计划任务",
     "localized_names": "中文名"
+  },
+  "fieldChanges": {
+    "title": "字段改动",
+    "time": "时间",
+    "field": "字段",
+    "before": "改前",
+    "after": "改后",
+    "source": "来源"
   }
 }
