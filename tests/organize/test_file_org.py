@@ -459,6 +459,47 @@ class TestCreateVideoLink:
         assert result.outcome is PlaceOutcome.PLACED
         assert link.read_text(encoding="utf-8") == "/rel/A.mp4\n"
 
+    @pytest.mark.parametrize("old", ["http://192.0.2.1/stream/1\n", "{outside}\n", "a\nb\n"])
+    def test_strm_of_unknown_origin_is_not_overwritten(self, tmp_path: Path, old: str):
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        target = lib / "A.mp4"
+        target.write_text("video")
+        link = tmp_path / "emby" / "A.strm"
+        link.parent.mkdir()
+        old = old.format(outside=tmp_path / "other" / "A.mp4")
+        link.write_text(old, encoding="utf-8")
+        result = create_video_link.sync(target, link, LinkMode.STRM, library_root=lib)
+        assert result.outcome is PlaceOutcome.FAILED
+        assert result.error == f"目标位置有别的文件: {link}"
+        assert link.read_text(encoding="utf-8") == old
+
+    def test_stale_strm_into_library_is_replaced_and_kept_in_trash(self, tmp_path: Path):
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        target = lib / "new" / "A.mp4"
+        link = tmp_path / "emby" / "A.strm"
+        link.parent.mkdir()
+        old = f"{lib / 'old' / 'A.mp4'}\n"
+        link.write_text(old, encoding="utf-8")
+        result = create_video_link.sync(target, link, LinkMode.STRM, library_root=lib)
+        assert result.outcome is PlaceOutcome.PLACED
+        assert link.read_text(encoding="utf-8") == f"{target}\n"
+        kept = [p.read_text(encoding="utf-8") for p in (link.parent / ".amane_trash").rglob("A.strm")]
+        assert kept == [old]
+
+    @requires_symlink
+    def test_symlink_of_unknown_origin_is_not_overwritten(self, tmp_path: Path):
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        other = tmp_path / "other.mp4"
+        other.write_text("x")
+        link = tmp_path / "A.mp4"
+        link.symlink_to(other)
+        result = create_video_link.sync(lib / "A.mp4", link, LinkMode.SYMLINK, library_root=lib)
+        assert result.outcome is PlaceOutcome.FAILED
+        assert link.resolve() == other.resolve()
+
     def test_strm_refuses_regular_file(self, tmp_path: Path):
         target = tmp_path / "A.mp4"
         target.write_text("video")

@@ -1,8 +1,10 @@
 from pathlib import Path
 
 from ..enums import LinkMode
-from ..library import fsops
+from ..library import fsops, outputs
 from ..library.outputs import OutputKind
+from ..sources.safeopen import DatabaseUnavailable
+from ..utils.path import link_target, path_is_under, path_key
 from ..utils.threads import in_thread
 from .file import OrganizeResult, PlaceOutcome
 
@@ -14,43 +16,90 @@ def create_video_link(
     mode: LinkMode,
     *,
     content: str | None = None,
+    library_root: Path | None = None,
 ) -> OrganizeResult:
     """strm 默认写 target 的绝对路径 (一行 + 换行); content 非空时用该正文.
-    已就位则成功不改写. 占用路径若不是可替换的链接产物 (已有 strm / 符号链接) 则拒绝覆盖.
+    已就位则成功不改写. 链接位置上原有的 strm / 符号链接只有认得出是本程序写的 (成果清单有记录,
+    或指向本库的视频) 才换掉, 旧的进回收目录; 认不出来源的一律不覆盖.
     拒绝按失败上报: 链接缺失要能被后续整理重试补上.
     """
     try:
         fsops.mkdir(link_path.parent)
         if mode == LinkMode.STRM:
-            return _write_strm(target, link_path, content)
-        return _write_symlink(target, link_path)
+            return _write_strm(target, link_path, content, library_root)
+        return _write_symlink(target, link_path, library_root)
     except OSError as e:
         return OrganizeResult(outcome=PlaceOutcome.FAILED, error=str(e))
 
 
-def _write_strm(target: Path, link_path: Path, content: str | None = None) -> OrganizeResult:
+def _write_strm(target: Path, link_path: Path, content: str | None, library_root: Path | None) -> OrganizeResult:
     text = content if content is not None else f"{target}\n"
-    if link_path.exists() and not link_path.is_symlink():
-        if link_path.suffix.lower() == ".strm":
-            if link_path.read_text(encoding="utf-8") == text:
-                return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
-        else:
-            return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"拒绝覆盖 {link_path}")
-    if link_path.exists() or link_path.is_symlink():
-        fsops.remove(link_path, kind=OutputKind.STRM)
+    if link_path.is_symlink():
+        if not _points_into_library(link_target(link_path), target, library_root):
+            return _occupied(link_path)
+        _retire(link_path, library_root, OutputKind.STRM)
+    elif link_path.exists():
+        if link_path.suffix.lower() != ".strm" or not link_path.is_file():
+            return _occupied(link_path)
+        data = link_path.read_bytes()
+        try:
+            current = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return _occupied(link_path)
+        if current.replace("\r\n", "\n") == text:
+            return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
+        if not _own_strm(link_path, current, target, library_root):
+            return _occupied(link_path)
+        _retire(link_path, library_root, OutputKind.STRM)
     fsops.create(link_path, lambda: link_path.write_text(text, encoding="utf-8"), kind=OutputKind.STRM)
     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
 
 
-def _write_symlink(target: Path, link_path: Path) -> OrganizeResult:
+def _write_symlink(target: Path, link_path: Path, library_root: Path | None) -> OrganizeResult:
     if link_path.is_symlink():
         try:
             if link_path.resolve() == target.resolve():
                 return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
         except OSError:
             pass
-        fsops.remove(link_path, kind=OutputKind.LINK)
+        if not _points_into_library(link_target(link_path), target, library_root):
+            return _occupied(link_path)
+        _retire(link_path, library_root, OutputKind.LINK)
     elif link_path.exists():
-        return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"拒绝覆盖 {link_path}")
+        return _occupied(link_path)
     fsops.create(link_path, lambda: link_path.symlink_to(target), kind=OutputKind.LINK)
     return OrganizeResult(outcome=PlaceOutcome.PLACED, dest=link_path)
+
+
+def _own_strm(link_path: Path, current: str, target: Path, library_root: Path | None) -> bool:
+    try:
+        if outputs.is_recorded_file(link_path, outputs.file_sha256(link_path)):
+            return True
+    except DatabaseUnavailable:
+        pass  # 清单读不到: 只看内容
+    lines = [line.strip() for line in current.lstrip("\ufeff").splitlines() if line.strip()]
+    return len(lines) == 1 and _points_into_library(Path(lines[0]), target, library_root)
+
+
+def _points_into_library(pointed: Path, target: Path, library_root: Path | None) -> bool:
+    """指向的是本次的视频, 或库根里的一个视频文件 (扩展名与本次视频相同或是常见视频格式)."""
+    if not pointed.is_absolute() or ".." in pointed.parts:
+        return False
+    if path_key(pointed) == path_key(target):
+        return True
+    if library_root is None or not path_is_under(pointed, library_root):
+        return False
+    return pointed.suffix.lower() in _VIDEO_SUFFIXES | {target.suffix.lower()}
+
+
+def _retire(link_path: Path, library_root: Path | None, kind: OutputKind) -> None:
+    """旧链接进回收目录: 在库内用库的, 链接树在库外时用它旁边的."""
+    inside = library_root is not None and path_is_under(link_path, library_root)
+    fsops.remove(link_path, library_root=library_root if inside else None, kind=kind)
+
+
+def _occupied(link_path: Path) -> OrganizeResult:
+    return OrganizeResult(outcome=PlaceOutcome.FAILED, error=f"目标位置有别的文件: {link_path}")
+
+
+_VIDEO_SUFFIXES = frozenset({".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts", ".iso", ".wmv", ".flv"})
