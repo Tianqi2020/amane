@@ -47,6 +47,7 @@ from ..handlers.file import reconcile_organize_intents
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
+from ..handlers.translation_rejudge import rejudge_translations  # (fork)
 from ..handlers.video_info_backfill import queue_subtitle_rejudge  # (fork)
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore
@@ -194,6 +195,7 @@ class AppSession:
     _retranslate_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _dedup_retry_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _model_rerun_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _rejudge_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
@@ -229,6 +231,10 @@ class AppSession:
             self._dedup_retry_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._dedup_retry_task
+        if self._rejudge_task is not None:  # (fork)
+            self._rejudge_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._rejudge_task
         if self._model_rerun_task is not None:  # (fork)
             self._model_rerun_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -794,6 +800,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     model_rerun_task = asyncio.create_task(
         AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store).run() if holds_ok else asyncio.sleep(0)
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
+    rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
+        rejudge_translations(repo, lineage_store, config.hot) if holds_ok else asyncio.sleep(0)
+    )
 
     logger.info("amane service ready")
     return AppSession(
@@ -813,6 +822,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _retranslate_task=retranslate_task,  # (fork)
         _dedup_retry_task=dedup_retry_task,  # (fork)
         _model_rerun_task=model_rerun_task,  # (fork)
+        _rejudge_task=rejudge_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
         _loop_watch_task=loop_watch_task,  # (fork)
     )

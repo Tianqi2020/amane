@@ -152,6 +152,7 @@ from ..llm.failures import (
     TranslationFailureKind,
     collect_failures,
     record_failure,
+    record_plot_flawed,
     record_plot_kept,
     record_plot_residue,
 )
@@ -160,8 +161,9 @@ from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue, stray_kana
+from ..llm.translation_check import check_translation, severity
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
-from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translation_reason, prior_translations
+from ..llm.translator import LLMTranslator, PriorTranslation, asking_from, prior_translations, rejection_reason
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.cover_orient import poster_crop_origin
@@ -3397,7 +3399,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and self._usable_existing_plot(existing_plot, target, terms)
                 and not is_garbled(existing_plot)
                 and not is_refusal(existing_plot)
-                and invalid_translation_reason(existing_plot, metadata.plot, "", target) is None
+                and rejection_reason(existing_plot, metadata.plot, "", target, MetadataField.PLOT) is None
                 and not await self._old_plot_cached(translator, prior_plots, target, terms)
                 else None
             )
@@ -3433,7 +3435,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and self._usable_existing_plot(cleaned, target, terms)
                 and not is_garbled(cleaned)
                 and not is_refusal(cleaned)
-                and invalid_translation_reason(cleaned, metadata.plot, "", target) is None
+                and rejection_reason(cleaned, metadata.plot, "", target, MetadataField.PLOT) is None
                 # 原文只是去了套话 (旧原文去套话后就是现在的原文) 时, 缓存里有旧原文的译文行正说明库里译文就是它的译文
                 and (
                     any((strip_promo_boilerplate(old) or old) == metadata.plot for old in prior_plots)
@@ -3445,16 +3447,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
                 metadata.plot = cleaned
                 return failed
-            translated, names_altered = await self._translate_plot(
-                translator,
-                metadata,
-                field_language,
-                use_cache,
-                terms,
-                kept_out=kept,
-                baseline=baseline,
-                retried=retried,
-            )
+            with asking_from(retried):  # (fork) 排到队尾的重译换问法
+                translated, names_altered = await self._translate_plot(
+                    translator,
+                    metadata,
+                    field_language,
+                    use_cache,
+                    terms,
+                    kept_out=kept,
+                    baseline=baseline,
+                    retried=retried,
+                )
             # (fork) 该翻译却没拿到译文 (模型答的不能用、服务没给出译文) 与改了人名同样处理: 留着库里的中文, 由队尾重译 (``translation_retry``)
             # 再试. 离线闸门拦下的不算: 那是「需要模型」, 不是失败
             untranslated = target is not None and needs_llm_translation(metadata.plot.strip(), target)
@@ -3495,6 +3498,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return failed
             # 译文里可能带出机翻的宣传套话 (缓存里的旧译文也一样), 落库前再清一遍; 清空则保留原文.
             translated = strip_promo_boilerplate(translated)
+            if translated and target is not None:
+                translated = await self._weigh_translation(
+                    translator, metadata.plot, translated, existing_plot, field_language, terms, retried=retried
+                )
             if translated:
                 metadata.plot = translated
                 # 留痕记在落库值上: 套话清理之后仍在简介里的词才算.
@@ -3597,7 +3604,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             or looks_repetitive(existing_plot)
             or is_garbled(existing_plot)
             or is_refusal(existing_plot)
-            or invalid_translation_reason(existing_plot, plot, "", target) is not None
+            or rejection_reason(existing_plot, plot, "", target, MetadataField.PLOT) is not None
             # 库里的译文必须是译好的: 去掉本片人名后残留的假名段都得是原文里原样的专有名词 (「『さり』」「九十九メイ」这类), 不能是漏译.
             or judge_residue(existing_plot, plot, _residue_names(terms)).failed
         ):
@@ -3963,6 +3970,35 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return fallback, False
         record_failure(MetadataField.PLOT, TranslationFailureKind.NAMES_ALTERED)
         return None, True
+
+    async def _weigh_translation(
+        self,
+        translator: Translator,
+        plot: str,
+        translated: str,
+        existing: str | None,
+        field_language: FieldLanguage,
+        terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        *,
+        retried: int,
+    ) -> str:
+        """(fork) 译后检查: 有毛病的先用着、记下来排队再试; 重试的结果不比库里的好就留库里的 (取毛病最少的一次)."""
+        target = field_language.get(MetadataField.PLOT)
+        if target is None or translated == plot:
+            return translated
+        issues = check_translation(translated, plot, target, terms[0])
+        if retried and existing and existing != translated:
+            old = check_translation(existing, plot, target, terms[0])
+            if severity(old) <= severity(issues) and not needs_llm_translation(existing, target):
+                guarded = protect(plot, terms[0], terms[1])
+                await self._recache_first(
+                    translator, guarded.text, guarded.placeholderize(existing), field_language, terms[2]
+                )
+                translated, issues = existing, old
+        if issues:
+            record_plot_flawed()
+            current().warning("plot translation has problems", codes=sorted({i.code for i in issues}), retried=retried)
+        return translated
 
     @staticmethod
     def _translation_missed(value: str, field_language: FieldLanguage, field: MetadataField) -> bool:

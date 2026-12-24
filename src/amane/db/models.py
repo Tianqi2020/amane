@@ -828,6 +828,24 @@ class ActorOverviewTranslation(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class ActorTaglineTranslation(SQLModel, table=True):
+    """(fork) 演员一句话介绍的译文 (第二层数据), 主键是原文哈希: 全库只有几百种写法, 同一写法只译一次. 原文 (``Actor.tagline``) 不改."""
+
+    __tablename__ = "actor_tagline_translations"  # type: ignore[assignment]
+
+    source_hash: str = Field(primary_key=True)
+    """``db/actor_overview.py::source_hash(原文)``."""
+    source_text: str = Field(sa_column=Column(Text, nullable=False))
+    status: OverviewTranslationStatus = Field(nullable=False)
+    translated_text: str | None = Field(default=None, sa_column=Column(Text))
+    target_lang: Language | None = None
+    model: str | None = None
+    error_kind: str | None = None
+    """``failed`` 时的原因; ``ok`` 时可为 ``quality:…`` (译后检查的毛病, 见 ``llm/translation_check.py``)."""
+    attempts: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class ActorPushMark(SQLModel, table=True):
     """上次推送到媒体服务器的简介文本摘要; 摘要变了 (如译文生效) 推送才覆盖服务器上的简介, 不必 force."""
 

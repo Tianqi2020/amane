@@ -92,7 +92,7 @@ from ..db.repo_types import FacetGroupDraft
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..db.repos.facet_helpers import gender_source_label
-from ..enums import ActorField, ActorGender, SiteName
+from ..enums import ActorField, ActorGender, MetadataField, SiteName
 from ..lineage.rule_changes import processed_before_latest_rule  # (fork)
 from ..media.placeholders import size_policy_from_config
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
@@ -104,6 +104,7 @@ from ..parsing.actor_name import normalize_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
+from ..utils.language import needs_llm_translation
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
 from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
@@ -1607,7 +1608,18 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             actor_ids=[actor_id], include_manual=True
         ):
             translate = []
+        if not translate:  # (fork) 只有一句话介绍要译时也排
+            translate = overview_translate_followups(actor_id, await self._untranslated_tagline(actor_id), self._config)
         return translate or self._media_server_followups(actor_id)
+
+    async def _untranslated_tagline(self, actor_id: int) -> str | None:
+        """(fork) 该演员还没有译文记录、又需要翻译的一句话介绍."""
+        target = self._config.scraping.field_language.get(MetadataField.PLOT)
+        actor = await self._repo.get_actor(actor_id)
+        tagline = actor.tagline if actor is not None else None
+        if not tagline or target is None or not needs_llm_translation(tagline, target):
+            return None
+        return None if await self._repo.tagline_translations([tagline]) else tagline
 
     def _media_server_followups(self, actor_id: int) -> list[FollowupTask]:
         """刮削成功后把该演员推送到媒体服务器; 未配置或开关关闭时不入队."""

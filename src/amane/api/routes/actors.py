@@ -8,11 +8,12 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from ...crawlers.actor import actor_registry
-from ...db.actor_overview import OverviewSource, display_overview, overview_source, overview_status
+from ...db.actor_overview import OverviewSource, display_overview, display_tagline, overview_source, overview_status
 from ...db.models import (
     Actor,
     ActorOverviewFilter,
     ActorOverviewTranslation,
+    ActorTaglineTranslation,
     FacetKind,
     OverviewTranslationStatus,
     SavedQueryEntity,
@@ -99,6 +100,7 @@ def _from_actor(
     user_tags: list[UserTagResponse] | None = None,
     include_raw: bool = False,
     translation: ActorOverviewTranslation | None = None,
+    tagline_row: ActorTaglineTranslation | None = None,
 ) -> ActorResponse:
     """``overview`` 是显示值 (``display_overview``); 原文与来源在 ``overview_source``, 译文记录在 ``overview_translation``.
 
@@ -125,7 +127,8 @@ def _from_actor(
         overview_translation_status=_status_filter(overview_status(actor.overview, [live] if live else [])),
         overview_source=_source_response(source),
         overview_translation=to_resp(ActorOverviewTranslationResponse, live) if live is not None else None,
-        tagline=actor.tagline,
+        tagline=display_tagline(actor, tagline_row),
+        tagline_original=actor.tagline,  # (fork) 鼠标提示里给原文
         image_urls=list(actor.image_urls or []),
         provider_ids=dict(actor.provider_ids or {}),
         source_urls=dict(actor.source_urls or {}),
@@ -177,7 +180,13 @@ async def _detail_response(repo: RepoDep, actor: Actor) -> ActorResponse:
     translation = (await repo.live_overview_translations([actor])).get(actor.id)
     records = await repo.list_actor_identity_records(actor.id)  # (fork)
     return _from_actor(
-        actor, count=count, aliases=aliases, user_tags=user_tags, include_raw=True, translation=translation
+        actor,
+        count=count,
+        aliases=aliases,
+        user_tags=user_tags,
+        include_raw=True,
+        translation=translation,
+        tagline_row=(await repo.tagline_translations([actor.tagline])).get(actor.tagline or ""),
     ).model_copy(update={"source_urls": used_page_urls(actor, {r.site: r.status for r in records})})  # (fork)
 
 
