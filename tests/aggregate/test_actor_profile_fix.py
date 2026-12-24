@@ -39,7 +39,7 @@ def test_birthplace_must_be_a_place(text: str, kept: bool) -> None:
     [
         ("別野花子", ["BBB-001", "BBB-002", "BBB-003"], SiteStatus.ACCEPTED),
         ("別野花子", ["CCC-001"], SiteStatus.FOREIGN),
-        ("甲野舞（熟女）", ["BBB-001", "BBB-002", "BBB-003"], SiteStatus.FOREIGN),
+        ("別野花子（熟女）", ["BBB-001", "BBB-002", "BBB-003"], SiteStatus.FOREIGN),
     ],
 )
 def test_shared_works_outweigh_a_birthday_gap(page_name: str, films: list[str], status: SiteStatus) -> None:

@@ -21,6 +21,7 @@ from amane.db.models import (
 )
 from amane.db.repo_types import MergeRecord, MetadataFacetChange
 from amane.handlers.actor_scrape import unheld_split
+from amane.lineage.guard import lineage_write
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -122,7 +123,7 @@ async def test_revert_keeps_what_changed_after_the_split(repo: Repository) -> No
     actor_id, films = await _seed(repo)
     new_id = await repo.split_actor(actor_id, await repo.plan_actor_split(actor_id))
     assert new_id is not None
-    async with repo._write_session() as session:
+    async with lineage_write("manual"), repo._write_session() as session:
         actor = await session.get(Actor, actor_id)
         film = await session.get(Metadata, films[2])
         assert actor is not None and film is not None

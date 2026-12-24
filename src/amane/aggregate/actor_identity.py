@@ -1650,10 +1650,10 @@ def _shares_works(
     site: str,
     res: Resolution,
     present: Mapping[str, ActorMetadata],
-    evidence: Mapping[str, Evidence],
+    sound: Collection[str],
     display_name: str | None,
 ) -> bool:
-    """(fork) 页面作品表与任一个作品核对通过的页面重合 ``CROSS_SITE_MIN_COMMON`` 部以上 (不限来源组): 不因生日判成别人.
+    """(fork) 页面作品表与任一个生日对得上、没被排除的页面 (``sound``) 重合 ``CROSS_SITE_MIN_COMMON`` 部以上 (不限来源组): 不因生日判成别人.
     页面主名带站点用来区分同名者的括号后缀 (``甲（熟女）``)、而库里她的影片一部都不在表里的除外: 那是同名的另一位."""
     page = present[site]
     suffix = _NAME_QUALIFIER.search(page.name or "")
@@ -1663,7 +1663,7 @@ def _shares_works(
     return any(
         len(mine & {fold_number(n) for n in other.film_numbers if n}) >= CROSS_SITE_MIN_COMMON
         for name, other in present.items()
-        if name != site and name not in res.status and evidence.get(name) is Evidence.CONFIRMED
+        if name != site and name in sound and name not in res.status
     )
 
 
@@ -1701,6 +1701,12 @@ def _apply_birthday_contradiction(
         return
     far: set[str] = set()
     kept_far: set[str] = set()
+    sound = {  # (fork) 年份对得上 (或没给生日) 且作品没有反证的页面
+        site
+        for site in present
+        if evidence.get(site) is not Evidence.FOREIGN
+        and ((year := pages.get(site)) is None or abs(year - limit) < BIRTHDAY_CONTRADICTION_YEARS)
+    }
     for site, year in pages.items():
         if abs(year - limit) >= BIRTHDAY_CONTRADICTION_YEARS and tier_rank(None, site) > OFFICIAL_RANK_MAX:
             a = res.assessments[site]
@@ -1711,7 +1717,7 @@ def _apply_birthday_contradiction(
             if (
                 a.evidence is Evidence.CONFIRMED
                 or _page_name_is_hers(site, res, present, display_name)
-                or _shares_works(site, res, present, evidence, display_name)
+                or _shares_works(site, res, present, sound, display_name)
             ):
                 kept_far.add(site)
                 continue
