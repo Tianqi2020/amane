@@ -318,3 +318,28 @@ def test_same_birthday_a_day_apart_is_one_ballot_box(birthdays: dict[str, str], 
         tiers=DEFAULT_BIRTHDAY_TIERS,
     ).votes["birthday"]
     assert vote.winner == expected
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "expected"),
+    [
+        pytest.param({"minnano": "1997-07-07", "javstash": "1997-07-06"}, "1997-07-07", id="两家错开一天: 两个来源"),
+        pytest.param({"minnano": "1997-07-07"}, None, id="只有一家: 转人工审"),
+        pytest.param({"minnano": "1997-07-07", "javstash": "1997-07-05"}, None, id="差两天是两个日期"),
+    ],
+)
+def test_a_day_apart_counts_as_a_second_source_against_the_stored_value(
+    birthdays: dict[str, str], expected: str | None
+) -> None:
+    """新值与库里没核对过的旧值差一年以上时要两个来源: 写早一天的那家也算."""
+    films = ["AAA-001", "AAA-002"]
+    results = {site: ActorMetadata(name="つぼみ", birthday=day, film_numbers=films) for site, day in birthdays.items()}
+    vote = resolve_site_results(
+        results,
+        FilmRefs(numbers=frozenset({"aaa001", "aaa002"})),
+        display_name="つぼみ",
+        order=ORDER,
+        stored={"birthday": LibraryValue("1996-07-07", "av_league")},
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    ).votes["birthday"]
+    assert (vote.winner, vote.single_source) == (expected, expected is None)

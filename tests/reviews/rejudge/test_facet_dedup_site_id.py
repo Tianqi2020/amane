@@ -120,7 +120,7 @@ async def test_a_renamed_page_wins_over_separate_pages_and_birthdays(repo: Repos
     row = await _row(repo, "测试甲", "测试乙")
     p = await preview(repo, RejudgeKind.FACET_DEDUP)
     assert outcome_of(p, row) is RejudgeOutcome.AUTO
-    assert "每个艺名各一页" in p.samples["auto"][0].reason
+    assert "每个艺名各立一页" in p.samples["auto"][0].reason
     await run(repo, RejudgeKind.FACET_DEDUP, token=p.token)
     assert await repo.get_actor(b) is None
 

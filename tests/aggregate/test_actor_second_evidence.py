@@ -59,7 +59,7 @@ def test_different_site_id_is_contradiction_even_with_other_evidence() -> None:
 def test_shared_page_overrides_separate_pages_elsewhere(
     current_name: str | None, javstash_names: list[str], apart: tuple[str, ...], far: tuple[str, ...], ok: bool
 ) -> None:
-    """(fork) 两人采信同一页、那一页写明甲改名乙 (或列着两个名字而只有一个站组把两人分开), 又有别的站作证: 别的站各有一页当成每个艺名各一页, 不算反证."""
+    """(fork) 两人采信同一页、那一页写明甲改名乙 (或列着两个名字而只有一个站组把两人分开), 又有别的站作证: 别的站各有一页当成每个艺名各立一页, 不算反证."""
     page = ActorMetadata(name="甲", current_name=current_name, aliases=["乙"], provider_ids={"avbase": "9"})
     ev = find_second_evidence(
         _side(
@@ -74,7 +74,7 @@ def test_shared_page_overrides_separate_pages_elsewhere(
         far=far,
     )
     assert ev.ok is ok and ev.strong is ok and ev.apart_sites == set(apart)
-    assert ("每个艺名各一页" in ev.id_note and "每个艺名各一页" in ev.summary()) is ok
+    assert ("每个艺名各立一页" in ev.id_note and "每个艺名各一页" in ev.summary()) is ok
     assert bool(ev.contradictions) is not ok
 
 
@@ -89,7 +89,7 @@ def test_shared_page_overrides_separate_pages_elsewhere(
 def test_close_body_overrides_one_site_with_separate_pages(
     apart: tuple[str, ...], close: tuple[str, ...], ok: bool
 ) -> None:
-    """(fork) 两个独立站点组互列两个名字, 只有一个站给两人各立一页, 身高三围又相近: 当成每个艺名各一页."""
+    """(fork) 两个独立站点组互列两个名字, 只有一个站给两人各立一页, 身高三围又相近: 当成每个艺名各立一页."""
     both = {"avbase": _meta("甲", ["乙"]), "javstash": _meta("甲", ["乙"])}
     ev = find_second_evidence(
         _side("甲", {**both, **{site: _meta("甲", ids={site: "1"}) for site in apart}}),

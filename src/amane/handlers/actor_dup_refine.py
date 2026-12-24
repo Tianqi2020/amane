@@ -89,7 +89,7 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
     if check is not None and check.settled is not None:  # (fork)
         return Refined(RefinedAction.WITHDRAW, group, [check.settled])
     if check is not None and check.second.strong and check.second.id_note and not check.hard:
-        # (fork) 站点 id 不同已被推翻 (每个艺名各一页): 与分类重名的重审同一结论
+        # (fork) 站点 id 不同已被推翻 (每个艺名各立一页): 与分类重名的重审同一结论
         basis = check.second.summary()
         merged = type(group)(
             Verdict.STRONG,

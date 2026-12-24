@@ -67,7 +67,15 @@ from .actor_identity_rules import (
 )
 from .actor_overview_pick import prefer_wiki_overview  # (fork)
 from .birthday_precision import PlaceholderTable
-from .birthday_slip import agreeing_sites, better_day, pooled_days, slipped_placeholders, widest_backed  # (fork)
+from .birthday_slip import (  # (fork)
+    SLIP_DAYS,
+    agreeing_sites,
+    better_day,
+    days_apart,
+    pooled_days,
+    slipped_placeholders,
+    widest_backed,
+)
 from .name_keyed_pages import misfiled_page, vouches_for_others  # (fork)
 from .name_strength import is_generic_name, is_weak_name
 
@@ -1013,7 +1021,12 @@ def _finish_vote(
     if idx is None:
         return vote
     groups = sum(1 for touched in by_group.values() if idx in touched)
-    new_groups = sum(1 for group, touched in by_group.items() if group != LIBRARY_SITE and idx in touched)
+    same = {idx}
+    if vote.field == "birthday":  # (fork) 错开一天的是同一个生日 (``birthday_slip``), 也算一个来源
+        same |= {
+            i for i, rep in enumerate(reps) if (gap := days_apart(rep, vote.winner)) is not None and gap <= SLIP_DAYS
+        }
+    new_groups = sum(1 for group, touched in by_group.items() if group != LIBRARY_SITE and same & touched.keys())
     if (
         vote.field in SINGLE_SOURCE_REVIEW_FIELDS
         and vote.winner_site != LIBRARY_SITE

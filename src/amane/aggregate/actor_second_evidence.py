@@ -334,7 +334,7 @@ def find_second_evidence(
             why = f"身材相近 ({'、'.join(close)})"
         if why:
             sites = "、".join(sorted({e.site for e in items}))
-            id_note = f"{'; '.join(id_conflicts)}: {why}, 把两人当成一个人的有 {sites}, 当成每个艺名各一页"
+            id_note = f"{'; '.join(id_conflicts)}: {why}, {sites} 把两人当成一个人, 按每个艺名各立一页处理"
     if not id_note:
         contradictions = [*id_conflicts, *contradictions]
     return SecondEvidence(
