@@ -457,9 +457,14 @@ class NodeLine:
             self._dead[code] = self._clock() + DEAD_S
             logger.warning("surfshark node lost", node=code)
 
+    def proven(self, site: str, code: str) -> bool:
+        """节点在 ``site`` 上是否已经试用通过."""
+        return self._passes.get((site, code), 0) >= TRIAL_PASSES
+
     def bar(self, site: str, code: str, reason: str) -> bool:
         """``site`` 拦了这个节点, 一天内不再用于该网站. 返回此前是否已经试用通过."""
-        passed = self._passes.pop((site, code), 0) >= TRIAL_PASSES
+        passed = self.proven(site, code)
+        self._passes.pop((site, code), None)
         self._barred[(site, code)] = self._clock() + BARRED_S
         logger.warning("surfshark node barred", site=site, node=code, reason=reason, passed_trial=passed)
         return passed
