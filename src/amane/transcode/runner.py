@@ -105,7 +105,7 @@ class _Scores(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
-class _Source:
+class Source:
     """原档读出来的全部信息."""
 
     path: Path
@@ -129,6 +129,7 @@ class Transcoder:
     chunk_frames: Callable[[MediaFacts], int] = field(
         default=lambda facts: _CHUNK if facts.video.pixels <= encoder.LARGE else _CHUNK_LARGE
     )
+    _source: Source | None = field(default=None, repr=False)
 
     async def run(self, job: TranscodeJob) -> TranscodeJob:
         """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble`` / ``TranscodeWaits`` / ``NotWorthIt``."""
@@ -143,7 +144,7 @@ class Transcoder:
         if job.step in (TranscodeStep.PLACED, TranscodeStep.FINISHED):
             return job
         self.progress.enter(Stage.READING)
-        source = await self._open(job)
+        source = await self.open(job)
         target = self._target(job, source.facts)
         await asyncio.to_thread(self.work.mkdir, parents=True, exist_ok=True)
         if job.step == TranscodeStep.NEW:
@@ -159,7 +160,13 @@ class Transcoder:
 
     # --- 原档 ---
 
-    async def _open(self, job: TranscodeJob) -> _Source:
+    async def open(self, job: TranscodeJob) -> Source:
+        """核对原档没有变过, 读出它的信息. 同一件事里只读一次."""
+        if self._source is None:
+            self._source = await self._read(job)
+        return self._source
+
+    async def _read(self, job: TranscodeJob) -> Source:
         path = Path(job.source)
         await ensure_free(self.repo, job.number, [job.source])
         try:
@@ -176,7 +183,7 @@ class Transcoder:
             frames = await read_frames(self.tools.ffprobe, path, facts)
         except Unreadable as exc:
             raise TranscodeTrouble(TranscodeProblem.UNREADABLE, f"读不出视频信息: {exc}") from exc
-        return _Source(path, facts, frames)
+        return Source(path, facts, frames)
 
     def _target(self, job: TranscodeJob, facts: MediaFacts) -> Path:
         path = Path(job.source)
@@ -188,7 +195,7 @@ class Transcoder:
 
     # --- 选质量数值 ---
 
-    async def _choose(self, job: TranscodeJob, source: _Source) -> TranscodeJob:
+    async def _choose(self, job: TranscodeJob, source: Source) -> TranscodeJob:
         if job.source_sha1 is None:
             cancel = threading.Event()
             assert job.id is not None
@@ -223,7 +230,7 @@ class Transcoder:
         return await self._save(job, plan, TranscodeStep.CHOSEN)
 
     async def _search(
-        self, source: _Source, spans: Sequence[tuple[int, int]], goal: Goal, known: Sequence[Trial], start: float | None
+        self, source: Source, spans: Sequence[tuple[int, int]], goal: Goal, known: Sequence[Trial], start: float | None
     ) -> list[Trial]:
         """``known``: 上次试过的. ``start``: 参照之后先试这个数值, 达标就不再试更大的."""
         trials = [trial for trial in known if len(trial.scores) == len(spans)]
@@ -241,7 +248,7 @@ class Transcoder:
                 break
         return trials
 
-    async def _try(self, source: _Source, spans: Sequence[tuple[int, int]], cq: float) -> Trial:
+    async def _try(self, source: Source, spans: Sequence[tuple[int, int]], cq: float) -> Trial:
         settings, clip = self.encoder(source.facts.video, cq), self.work / "sample.chunk"
         scores: list[float] = []
         size = 0
@@ -256,13 +263,14 @@ class Transcoder:
         return Trial(cq=cq, scores=tuple(scores), size=size, seconds=seconds)
 
     async def score(
-        self, tested: Scene, source: _Source, span: tuple[int, int], shape: tuple[int, int] | None = None
+        self, tested: Scene, source: Source, span: tuple[int, int], shape: tuple[int, int] | None = None
     ) -> float:
         """``tested`` 从它的起点起, 与原档的 ``span`` 逐帧比, 返回平均分. ``shape``: 它的画面大小与原档不同时给出."""
         first, count = span
         video = source.facts.video
         original = Scene(source.path, video.index, source.frames.cut(first))
         report = self.work / encoder.SCORES_NAME
+        await asyncio.to_thread(self.work.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(report.unlink, missing_ok=True)
         cmd = encoder.score(self.tools, tested, original, video, count, self.config.score_threads, shape=shape)
         try:
@@ -278,7 +286,7 @@ class Transcoder:
 
     async def _encode_span(
         self,
-        source: _Source,
+        source: Source,
         target: Path,
         span: tuple[int, int],
         settings: Sequence[str],
@@ -309,7 +317,7 @@ class Transcoder:
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, f"编码失败: {exc}") from exc
         return seen
 
-    def _spans(self, source: _Source, plan: TranscodePlan) -> list[tuple[int, int]]:
+    def _spans(self, source: Source, plan: TranscodePlan) -> list[tuple[int, int]]:
         total = source.frames.total
         size = total if plan.whole else self.chunk_frames(source.facts)
         spans = [(first, min(size, total - first)) for first in range(0, total, size)]
@@ -322,7 +330,7 @@ class Transcoder:
         """扩展名不用视频的: 输出文件夹万一在媒体库里, 扫描不会把它当成影片."""
         return self.work / f"{first:09d}.chunk"
 
-    async def _encode(self, job: TranscodeJob, source: _Source) -> TranscodeJob:
+    async def _encode(self, job: TranscodeJob, source: Source) -> TranscodeJob:
         plan = plan_of(job)
         await asyncio.to_thread(self._check_room, source.facts, plan)
         done = {chunk.first: chunk for chunk in plan.chunks}
@@ -365,7 +373,7 @@ class Transcoder:
 
     # --- 合并与核对 ---
 
-    async def _join(self, job: TranscodeJob, source: _Source) -> Path:
+    async def _join(self, job: TranscodeJob, source: Source) -> Path:
         plan = plan_of(job)
         self.progress.enter(Stage.JOINING)
         target = self.work / f"joined{encoder.container_for(source.facts)}.part"
@@ -385,7 +393,7 @@ class Transcoder:
             logger.info("transcode join warnings", job=job.id, said=said[:500])
         return target
 
-    async def _check(self, job: TranscodeJob, source: _Source, joined: Path) -> TranscodeJob:
+    async def _check(self, job: TranscodeJob, source: Source, joined: Path) -> TranscodeJob:
         """帧数、时长、音轨、字幕、章节与原档一致, 从头解到尾没有错误, 画质与试转时相当, 而且更小."""
         plan = plan_of(job)
         self.progress.enter(Stage.CHECKING, total=source.frames.total)
@@ -422,13 +430,13 @@ class Transcoder:
     def _window(self, facts: MediaFacts) -> int:
         return max(round(float(facts.video.fps) * self.window_s), 1)
 
-    def check_windows(self, source: _Source) -> list[tuple[int, int]]:
+    def check_windows(self, source: Source) -> list[tuple[int, int]]:
         length = self._window(source.facts)
         return windows(source.frames.total, length, _CHECKS, between=True)
 
     # --- 放进输出文件夹 ---
 
-    async def _place(self, job: TranscodeJob, source: _Source, joined: Path, target: Path) -> TranscodeJob:
+    async def _place(self, job: TranscodeJob, source: Source, joined: Path, target: Path) -> TranscodeJob:
         self.progress.enter(Stage.PLACING)
         await ensure_free(self.repo, job.number, [job.source])
         cancel = threading.Event()
@@ -446,10 +454,6 @@ class Transcoder:
             output_sha1=sha1.upper(),
         )
 
-    async def reopen(self, job: TranscodeJob) -> _Source:
-        """转好以后与片库里的比较时, 再读一次原档."""
-        return await self._open(job)
-
 
 def suitable(facts: MediaFacts) -> None:
     """这个文件能不能转. 不能的抛 ``TranscodeTrouble``."""
@@ -466,7 +470,7 @@ def suitable(facts: MediaFacts) -> None:
         raise TranscodeTrouble(TranscodeProblem.UNSUPPORTED, f"还不能转{'、'.join(found)}")
 
 
-def _differences(source: _Source, facts: MediaFacts, frames: Frames) -> list[str]:
+def _differences(source: Source, facts: MediaFacts, frames: Frames) -> list[str]:
     old, new = source.facts, facts
     rows: list[tuple[str, object, object]] = [
         ("帧数", source.frames.total, frames.total),

@@ -8,6 +8,7 @@ from ..enums import BrowserBackendName
 from .base import Context
 from .fetch import WebFetch
 from .items.bundled import BrowserEngine, SemanticModel
+from .items.ffmpeg import Ffmpeg
 from .items.installed import BrowserSkill, ClaudeCli, Psql, Solver, WinRar
 from .items.mihomo import Mihomo
 from .items.ollama import Ollama
@@ -28,13 +29,19 @@ if TYPE_CHECKING:
 
 
 def build_dependencies(
-    context: Context, *, llm_service: LocalServiceManager, hub: ConnectionHub, catalog: NodeCatalog
+    context: Context,
+    *,
+    llm_service: LocalServiceManager,
+    hub: ConnectionHub,
+    catalog: NodeCatalog,
+    transcoding: Callable[[], bool] = lambda: False,
 ) -> tuple[Dependency, ...]:
     return (
         Mihomo(context, hub, catalog),
         Ollama(context, llm_service),
         WinRar(context),
         ClaudeCli(context),
+        Ffmpeg(context, transcoding),
         Upscaler(context),
         Solver(context),
         BrowserEngine(context, BrowserBackendName.PATCHRIGHT),
@@ -53,8 +60,9 @@ def build_dependency_service(
     llm_service: LocalServiceManager,
     hub: ConnectionHub,
     catalog: NodeCatalog,
+    transcoding: Callable[[], bool],
 ) -> DependencyService:
     records = RecordBook(data_dir)
     context = Context(hot, data_dir, WebFetch(lambda: hot().network.proxy), records)
-    items = build_dependencies(context, llm_service=llm_service, hub=hub, catalog=catalog)
+    items = build_dependencies(context, llm_service=llm_service, hub=hub, catalog=catalog, transcoding=transcoding)
     return DependencyService(items, hot, records, Journal(log_dir / "dependencies"))

@@ -4372,7 +4372,8 @@
             "mihomo": "mihomo",
             "ollama": "Ollama",
             "waifu2x": "Poster upscaler",
-            "claude": "Claude CLI"
+            "claude": "Claude CLI",
+            "ffmpeg": "Video transcoder (ffmpeg)"
           }
         }
       }

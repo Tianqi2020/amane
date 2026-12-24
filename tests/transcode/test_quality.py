@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from amane.transcode.quality import REFERENCE_CQ, Goal, Trial, best, next_cq, windows
@@ -62,7 +64,7 @@ def test_windows_stay_inside_and_apart(total: int, length: int, count: int, betw
     spans = windows(total, length, count, between=between)
     assert len(spans) == expected
     assert all(first >= 0 and size >= 1 and first + size <= total for first, size in spans)
-    assert all(a + size <= b for (a, size), (b, _) in zip(spans, spans[1:], strict=False))
+    assert all(a + size <= b for (a, size), (b, _) in itertools.pairwise(spans))
 
 
 def test_check_positions_differ_from_the_sampled_ones() -> None:

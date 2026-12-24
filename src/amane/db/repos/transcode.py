@@ -34,6 +34,8 @@ LIVE = (TranscodeStatus.PENDING, TranscodeStatus.WORKING, TranscodeStatus.WAITIN
 class TranscodeChanges(TypedDict, total=False):
     status: TranscodeStatus
     step: TranscodeStep
+    source_size: int
+    source_mtime_ns: int
     source_sha1: str | None
     version: str | None
     urgent: int
@@ -187,6 +189,15 @@ class TranscodeRepoMixin(RepositoryMixinBase):
                 )
                 rows = (await session.exec(stmt.order_by(col(TranscodeJob.id)))).all()
                 found |= {row.source: row for row in rows}
+        return found
+
+    async def transcoded_sources(self, sources: Collection[str]) -> set[str]:
+        """这些文件里排过转码的, 不论结果, 取消了的也算."""
+        found: set[str] = set()
+        async with self._session() as session:
+            for chunk in chunks(sorted(sources)):
+                stmt = select(TranscodeJob.source).where(col(TranscodeJob.source).in_(chunk))
+                found |= set((await session.exec(stmt)).all())
         return found
 
     async def transcodes_made(self, sha1s: Collection[str]) -> list[TranscodeJob]:

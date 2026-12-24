@@ -4696,10 +4696,6 @@ class TranscodeConfig(SettingsModel):
     take_max_gb: int = Field(
         default=300, ge=10, le=100_000, description="为转码留下的原档最多占多少 GB. 占满以后, 后台重新打包先等转码"
     )
-    recycle_originals: bool = Field(
-        default=False,
-        description="转好以后, 115 上有完全相同的一份时, 把本机的原档移到回收站. 只处理从 115 取回的文件夹里的",
-    )
     replaced_folder: str = Field(
         default="",
         description="点「替换」以后, 片库里原来的那一份移到哪个文件夹. 必须是已存在的文件夹, 不能在媒体库里. 没填时不能替换",

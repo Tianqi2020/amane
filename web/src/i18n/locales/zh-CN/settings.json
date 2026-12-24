@@ -4372,7 +4372,8 @@
             "mihomo": "mihomo",
             "ollama": "Ollama",
             "waifu2x": "海报超分程序",
-            "claude": "Claude 命令行"
+            "claude": "Claude 命令行",
+            "ffmpeg": "视频转码程序 (ffmpeg)"
           }
         }
       }

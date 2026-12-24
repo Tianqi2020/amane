@@ -26,13 +26,13 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
-def _transcoder(repo: Repository, tools: Tools, tmp_path: Path, **config: float) -> Transcoder:
+def _transcoder(repo: Repository, tools: Tools, tmp_path: Path) -> Transcoder:
     output = tmp_path / "out"
     output.mkdir(exist_ok=True)
     return Transcoder(
         repo=repo,
         tools=tools,
-        config=TranscodeConfig(hardware_decode=False, score_threads=2, **config),
+        config=TranscodeConfig(hardware_decode=False, score_threads=2),
         output=output,
         work=output / "amane-transcode" / "1",
         encoder=x265,
