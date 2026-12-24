@@ -58,6 +58,7 @@ from ..media.nfo_backup import NfoBackup, NfoBackupOutcome, backup_nfo
 from ..media.nfo_failure import nfo_backup_failed, undo_failed_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
+from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
 from ..media.still_choice import with_whole_sets  # (fork)
 from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
@@ -820,13 +821,16 @@ async def execute_file_operations(
         logger.debug("downloading images via store", number=metadata.number)
         kinds = set(copy_resources) if copy_resources is not None else set(DownloadableResource)
         # 第一层: 整理时补下载的图包同样要记下载记录, 带上这部片与各网址出自的站 (从库里的各站快照得出)
-        with resource_context(
-            subject_kind="movie",
-            subject_key=metadata.number,
-            metadata_id=metadata.id,
-            task_id=get_task_id(),
-            sites=sites_from_raw(metadata.raw),
-        ):
+        with (
+            resource_context(
+                subject_kind="movie",
+                subject_key=metadata.number,
+                metadata_id=metadata.id,
+                task_id=get_task_id(),
+                sites=sites_from_raw(metadata.raw),
+            ),
+            release_scope(metadata.release),
+        ):  # (fork)
             legacy_used = await _download_images_via_store(
                 metadata,
                 resource_store,

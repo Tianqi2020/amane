@@ -179,6 +179,7 @@ from ..media.dmm_dvd_cover import (
     unverified_cids,
 )
 from ..media.placeholders import size_policy_from_config
+from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
 from ..net.errors import FailureReason
 from ..net.site_session import backfill_share_scope  # (fork)
@@ -1363,18 +1364,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     # 第一层: 下载记录要带上这部片与各网址出自的站 (``item_sources``), 由 ResourceStore 在下载处写 ``resource_fetches``.
                     # (fork) 封面兜底回合再物化时 ``thumb_sources`` 是新封面候选出自的站
                     item_sources = with_thumb_sources(result.metadata.item_sources, thumb_sources)
-                    with resource_context(
-                        subject_kind="movie",
-                        subject_key=payload.number,
-                        metadata_id=prior.id if prior is not None else None,
-                        task_id=get_task_id(),
-                        sites=ResourceSites.build(
-                            item_sources,
-                            result.metadata.item_origins,
-                            result.metadata.extrafanart_urls,
-                            extra=result.metadata.poster_fallback,
+                    with (
+                        resource_context(
+                            subject_kind="movie",
+                            subject_key=payload.number,
+                            metadata_id=prior.id if prior is not None else None,
+                            task_id=get_task_id(),
+                            sites=ResourceSites.build(
+                                item_sources,
+                                result.metadata.item_origins,
+                                result.metadata.extrafanart_urls,
+                                extra=result.metadata.poster_fallback,
+                            ),
                         ),
-                    ):
+                        release_scope(result.metadata.release),
+                    ):  # (fork) 占位图重试间隔看发行日
                         return await materialize_images(
                             list(prior.poster_urls)
                             if pin_poster and prior is not None
