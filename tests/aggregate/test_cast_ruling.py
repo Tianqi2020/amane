@@ -293,3 +293,17 @@ def test_a_named_site_is_asked_even_without_a_trigger():
         assert with_asked_sites(reasons, ["avwiki"], eligible) == (reasons, ["avwiki", "sougouwiki_film"])
     with asked_rescue_sites(["javdb"]):
         assert with_asked_sites([], [], eligible) == ([], [])
+
+
+def test_two_people_sharing_a_short_name_still_count_as_two():
+    """短名是几位演员共用的别名: 不能和其中一位合成一个人, 否则人数碰巧对上或对不上."""
+    identity = {
+        "青空一花": ActorEntity(ids=frozenset({1}), known_names=("青空一花", "はな")),
+        "はな": ActorEntity(ambiguous=True, candidates=frozenset({1, 2})),
+    }
+    sources = {"dmm": ["青空一花", "はな"], "avbase": ["青空一花", "山川三奈"]}
+    result = _rule(["青空一花"], sources, [_pending("山川三奈")], identity, stated=2)
+    assert _by_name(result)["山川三奈"] == ("withdrawn", "official_complete")
+    bracket = {"dmm": ["青空一花（はな）", "はな"], "avbase": ["青空一花", "山川三奈"]}
+    once = _rule(["青空一花"], bracket, [_pending("山川三奈")], stated=2)
+    assert _by_name(once)["山川三奈"] == ("pending", "single_source")
