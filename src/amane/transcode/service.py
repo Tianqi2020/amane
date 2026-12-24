@@ -232,6 +232,8 @@ class TranscodeService:
         row = await self._repo.transcode_job(job_id)
         if row is None or row.status != TranscodeStatus.DONE or row.replaced_at is not None:
             return False
+        if plan_of(row).swap is not None:
+            return False
         if await asyncio.to_thread(_stat, Path(row.source)) != (row.source_size, row.source_mtime_ns):
             return False
         await self._repo.change_transcode_job(job_id, status=TranscodeStatus.PENDING, verdict=None, finished_at=None)
@@ -354,6 +356,8 @@ class TranscodeService:
     async def _drop_output(self, job: TranscodeJob) -> bool:
         """换进片库的, 删掉输出文件夹里留着的那一份. 片库里的不在时不删; 测试模式里可能要撤回, 也不删."""
         if get_journal().active or job.replaced_at is None or job.output is None or job.media_file_id is None:
+            return False
+        if plan_of(job).swap is not None:  # 正在换回去
             return False
         media = await self._repo.get_media_file(job.media_file_id)
         if job.id is None or media is None:

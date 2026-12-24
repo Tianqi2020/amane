@@ -53,13 +53,28 @@ class TranscodeChanges(TypedDict, total=False):
     finished_at: datetime | None
 
 
+def _unfinished(*, back: bool) -> ColumnElement[bool]:
+    """换到一半的 (``plan.swap``). ``back``: 在换回旧文件."""
+    return func.json_extract(col(TranscodeJob.plan), "$.swap.back") == int(back)
+
+
 def _replaceable() -> ColumnElement[bool]:
-    """转好了、比片库里现有的好、还没换的."""
-    return (
+    """转好了、比片库里现有的好、还没换的, 与换到一半的."""
+    ready = (
         (col(TranscodeJob.status) == TranscodeStatus.DONE)
         & col(TranscodeJob.verdict).in_(REPLACEABLE)
         & col(TranscodeJob.replaced_at).is_(None)
+        & func.json_extract(col(TranscodeJob.plan), "$.swap").is_(None)
     )
+    return ready | _unfinished(back=False)
+
+
+def _restorable() -> ColumnElement[bool]:
+    """换进了片库、可以把旧文件换回去的, 与换回到一半的."""
+    ready = col(TranscodeJob.replaced_at).is_not(None) & func.json_extract(col(TranscodeJob.plan), "$.kept").is_not(
+        None
+    )
+    return ready | _unfinished(back=True)
 
 
 def _unsent() -> ColumnElement[bool]:
@@ -146,14 +161,23 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         *,
         replaceable: bool = False,
         unsent: bool = False,
+        restorable: bool = False,
         match_key: str | None = None,
         offset: int = 0,
         limit: int = 50,
     ) -> tuple[list[TranscodeJob], int]:
-        """``replaceable``: 只要可以替换的; ``unsent``: 只要换进了片库还没传的. 等着做的按次序, 其余新的在前."""
-        chosen = (
-            _replaceable() if replaceable else _unsent() if unsent else col(TranscodeJob.status).in_(list(statuses))
-        )
+        """``replaceable``: 只要可以替换的; ``unsent``: 只要换进了片库还没传的; ``restorable``: 只要可以换回旧文件的.
+
+        等着做的按次序, 其余新的在前.
+        """
+        if replaceable:
+            chosen = _replaceable()
+        elif unsent:
+            chosen = _unsent()
+        elif restorable:
+            chosen = _restorable()
+        else:
+            chosen = col(TranscodeJob.status).in_(list(statuses))
         if match_key is not None:
             chosen &= col(TranscodeJob.match_key) == match_key
         waiting = col(TranscodeJob.status).in_((TranscodeStatus.PENDING, TranscodeStatus.WORKING))
@@ -181,6 +205,11 @@ class TranscodeRepoMixin(RepositoryMixinBase):
     async def transcode_replaceable_count(self) -> int:
         async with self._session() as session:
             stmt = select(func.count()).select_from(TranscodeJob).where(_replaceable())
+            return int((await session.exec(stmt)).one())
+
+    async def transcode_restorable_count(self) -> int:
+        async with self._session() as session:
+            stmt = select(func.count()).select_from(TranscodeJob).where(_restorable())
             return int((await session.exec(stmt)).one())
 
     async def transcode_saved(self) -> tuple[int, int]:

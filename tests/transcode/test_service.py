@@ -24,11 +24,12 @@ from amane.db.transcode_models import (
     TranscodeVerdict,
 )
 from amane.transcode import service as service_module
+from amane.transcode.compare import Outcome
 from amane.transcode.encoder import Tools
 from amane.transcode.gpu import GpuTurn
 from amane.transcode.intake import TAKEN_FOLDER
 from amane.transcode.process import ToolFailed
-from amane.transcode.records import NotWorthIt, TranscodePlan, TranscodeTrouble, TranscodeWaits, plan_of
+from amane.transcode.records import Compared, NotWorthIt, TranscodePlan, TranscodeTrouble, TranscodeWaits, plan_of
 from amane.transcode.runner import Progress, Transcoder
 from amane.transcode.service import WORK_FOLDER, TranscodePhase, TranscodeService, TranscodeStop, in_hours
 
@@ -224,7 +225,7 @@ async def test_waits_for_hours_and_memory(bench: Bench) -> None:
     bench.memory[0] = 2 * _GB
     bench.now[0] = datetime(2026, 1, 2, 3, tzinfo=UTC)
     await bench.until(lambda: bench.service.phase is TranscodePhase.LOW_MEMORY, "等内存")
-    bench.memory[0] = 64 * _GB
+    bench.hot.transcode.min_free_memory_gb = 1
     await bench.settled(job, TranscodeStatus.DONE)
 
 
@@ -398,9 +399,11 @@ async def test_the_copy_goes_after_upload_when_the_library_has_it(
         await bench.repo.change_transcode_job(row.id or 0, uploaded_at=changes["uploaded_at"])
 
     bench.service.start()
+    if dropped:
+        await bench.until(lambda: not output.parent.exists(), "删掉输出文件夹里的那一份")
     await asyncio.sleep(0.1)
 
-    assert output.exists() is not dropped and output.parent.exists() is not dropped
+    assert output.exists() is not dropped
     assert ((await bench.status(row)).output is None) is dropped
 
 
@@ -438,6 +441,47 @@ async def _replaced(
         replaced_at=datetime(2026, 1, 1, tzinfo=UTC) if replaced else None,
     )
     return row, output
+
+
+async def test_never_replaces_by_itself(bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """自动的开关全部打开、结论是更好时, 片库里的文件也不动, 也不排替换的任务."""
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    settings = bench.hot.transcode
+    settings.replaced_folder = str(keep)
+    settings.auto_fetched = settings.take_repacked = settings.upload_replaced = True
+    library = await bench.repo.create_library("lib", str(tmp_path / "lib"))
+    film = tmp_path / "lib" / "AAA-001.mp4"
+    film.parent.mkdir()
+    film.write_bytes(b"old")
+    media = await bench.repo.create_media_file(library.id or 0, path=str(film), size=3)
+
+    async def better(*_: object) -> Outcome:
+        return Outcome(TranscodeVerdict.BETTER, media.id, Compared(path=str(film), size=3))
+
+    monkeypatch.setattr(service_module, "compare", better)
+    bench.work.release.set()
+    [job] = await bench.add("AAA-001")
+    row = await bench.settled(job, TranscodeStatus.DONE)
+    await asyncio.sleep(0.1)
+    row = await bench.status(row)
+    assert (row.verdict, row.replaced_at) == (TranscodeVerdict.BETTER, None)
+    assert await bench.repo.list_tasks() == []
+    assert film.read_bytes() == b"old" and list(keep.iterdir()) == []
+
+
+async def test_only_the_user_facing_route_asks_for_a_replacement() -> None:
+    source = Path(service_module.__file__).parents[1]
+    using = {
+        path.relative_to(source).as_posix()
+        for path in source.rglob("*.py")
+        if "TranscodeReplacePayload(" in (text := path.read_text("utf-8")) or "Replacer(" in text
+    }
+    assert using == {
+        "api/routes/transcode.py",
+        "handlers/models.py",  # 定义
+        "handlers/transcode.py",
+    }
 
 
 async def test_canceling_gives_back_the_repacked_original(bench: Bench, tmp_path: Path) -> None:

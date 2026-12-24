@@ -20,7 +20,7 @@ from amane.db.transcode_models import (
     TranscodeVerdict,
 )
 from amane.transcode.probe import MediaFacts, VideoFacts
-from amane.transcode.records import Compared, TranscodePlan
+from amane.transcode.records import Compared, Swap, TranscodePlan
 from amane.transcode.runner import Progress, Stage
 
 if TYPE_CHECKING:
@@ -229,13 +229,29 @@ async def test_what_can_be_done_with_each(desk: Desk) -> None:
         await desk.job(**done, origin=TranscodeOrigin.REPACK, verdict=TranscodeVerdict.WORSE): {"recompare"},
         await desk.job(**done, verdict=TranscodeVerdict.BETTER, replaced_at=now): {"upload"},
         await desk.job(**done, verdict=TranscodeVerdict.BETTER, replaced_at=now, uploaded_at=now): set(),
+        await desk.job(**done, plan=_plan(kept="/old/a.mp4"), replaced_at=now, uploaded_at=now): {"restore"},
+        await desk.job(**done, plan=_plan(back=False), verdict=TranscodeVerdict.BETTER): {"replace", "half"},
+        await desk.job(**done, plan=_plan(back=False), replaced_at=now, uploaded_at=now): {"replace", "half"},
+        await desk.job(**done, plan=_plan(back=True), verdict=TranscodeVerdict.BETTER): {"restore", "half"},
     }
-    names = ("retry", "restart", "cancel", "top", "recompare", "replace", "upload")
-    found = {item["id"]: {name for name in names if item[f"can_{name}"]} for item in await desk.items()}
+    names = ("retry", "restart", "cancel", "top", "recompare", "replace", "upload", "restore")
+    found = {
+        item["id"]: {name for name in names if item[f"can_{name}"]} | ({"half"} if item["half_done"] else set())
+        for item in await desk.items()
+    }
     assert found == cases
-    assert len(await desk.items(replaceable="true")) == 2
+    status = await desk.status()
+    for name, flag in (("replaceable", "replace"), ("restorable", "restore")):
+        listed = {item["id"] for item in await desk.items(**{name: "true"})}
+        assert listed == {key for key, can in cases.items() if flag in can}, f"{name} 列出的与能点的一致"
+        assert status[name] == len(listed)
     assert [item["status"] for item in await desk.items(status="skipped")] == ["skipped"]
     assert (await desk.client.get(URL, params={"status": "x"})).status_code == 422
+
+
+def _plan(*, kept: str | None = None, back: bool | None = None) -> dict[str, object]:
+    swap = Swap(back=back, old="a", aside="b", fresh="c", final="a", kept="d") if back is not None else None
+    return TranscodePlan(kept=kept, swap=swap).model_dump(mode="json")
 
 
 async def test_the_result_is_described(desk: Desk) -> None:
@@ -290,11 +306,13 @@ async def test_recompare_needs_the_original(desk: Desk) -> None:
     assert (row.status, row.step, row.verdict) == (TranscodeStatus.PENDING, TranscodeStep.FINISHED, None)
 
 
-async def test_replacing_is_a_task(desk: Desk) -> None:
+@pytest.mark.parametrize(("path", "restore"), [("/replace", False), ("/restore", True)])
+async def test_replacing_and_restoring_are_tasks(desk: Desk, path: str, restore: bool) -> None:
     job = await desk.job(status=TranscodeStatus.DONE, verdict=TranscodeVerdict.BETTER)
-    queued = await desk.post("/replace", {"ids": [job]}, 202)
+    queued = await desk.post(path, {"ids": [job]}, 202)
     [task] = await desk.repo.list_tasks(task_types=[TaskType.TRANSCODE_REPLACE])
-    assert task.id == queued["task_id"] and task.payload["job_ids"] == [job]
+    assert task.id == queued["task_id"]
+    assert (task.payload["job_ids"], task.payload["restore"]) == ([job], restore)
 
 
 async def test_replaced_files_are_uploaded_or_dropped(desk: Desk) -> None:

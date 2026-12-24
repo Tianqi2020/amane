@@ -1,4 +1,4 @@
-"""视频转码 (fork): 开关、排队、挑原档、替换片库里的旧文件、换好以后传到 115. 流程见 ``docs/dev/transcode.md``."""
+"""视频转码 (fork): 开关、排队、挑原档、替换片库里的旧文件与换回去、换好以后传到 115. 流程见 ``docs/dev/transcode.md``."""
 
 from __future__ import annotations
 
@@ -88,7 +88,8 @@ def _item(job: TranscodeJob, metadata_id: int | None) -> TranscodeItem:
     assert job.id is not None
     plan = plan_of(job)
     done = job.status == TranscodeStatus.DONE
-    waits = job.replaced_at is None and done
+    half = plan.swap
+    waits = job.replaced_at is None and done and half is None
     return TranscodeItem(
         id=job.id,
         origin=job.origin,
@@ -120,7 +121,9 @@ def _item(job: TranscodeJob, metadata_id: int | None) -> TranscodeItem:
         can_cancel=job.status not in _OVER,
         can_top=job.status == TranscodeStatus.PENDING,
         can_recompare=waits and job.output is not None and job.verdict != TranscodeVerdict.ORIGINAL,
-        can_replace=waits and job.verdict in REPLACEABLE,
+        can_replace=(waits and job.verdict in REPLACEABLE) or (half is not None and not half.back),
+        can_restore=(job.replaced_at is not None and plan.kept is not None) or (half is not None and half.back),
+        half_done=half is not None,
         can_upload=job.replaced_at is not None and job.uploaded_at is None and job.output is not None,
     )
 
@@ -157,6 +160,7 @@ async def transcode_status(repo: RepoDep, config: ConfigDep, service: ServiceDep
         counts=await repo.transcode_counts(),
         replaceable=await repo.transcode_replaceable_count(),
         unsent=len(await repo.transcodes_unsent()),
+        restorable=await repo.transcode_restorable_count(),
         source_size=before,
         output_size=after,
         progress=progress,
@@ -172,6 +176,7 @@ async def transcode_jobs(
     status: Annotated[list[TranscodeStatus] | None, Query(description="只要这些状态; 不传 = 全部")] = None,
     replaceable: Annotated[bool, Query(description="只要可以替换的, 这时不看 ``status``")] = False,
     unsent: Annotated[bool, Query(description="只要换进了片库、还没传到 115 的, 这时不看 ``status``")] = False,
+    restorable: Annotated[bool, Query(description="只要可以换回旧文件的, 这时不看 ``status``")] = False,
     number: Annotated[str | None, Query(description="只要这个番号的")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -180,6 +185,7 @@ async def transcode_jobs(
         status or list(TranscodeStatus),
         replaceable=replaceable,
         unsent=unsent,
+        restorable=restorable,
         match_key=match_key(number) if number else None,
         offset=offset,
         limit=limit,
@@ -297,11 +303,21 @@ async def transcode_top(job_id: int, repo: RepoDep, service: ServiceDep) -> None
 @router.post("/replace", status_code=202)
 async def transcode_replace(req: TranscodeIds, repo: RepoDep, config: ConfigDep) -> TranscodeReplaceQueued:
     """用转好的换掉片库里的旧文件. 旧文件移到设置的文件夹, 不删. 只能由用户点."""
+    return await _queue(TranscodeReplacePayload(job_ids=req.ids), repo, config)
+
+
+@router.post("/restore", status_code=202)
+async def transcode_restore(req: TranscodeIds, repo: RepoDep, config: ConfigDep) -> TranscodeReplaceQueued:
+    """把换下来的旧文件换回片库, 转好的留着. 只能由用户点."""
+    return await _queue(TranscodeReplacePayload(job_ids=req.ids, restore=True), repo, config)
+
+
+async def _queue(payload: TranscodeReplacePayload, repo: Repository, config: ConfigDep) -> TranscodeReplaceQueued:
     if not config.hot.transcode.replaced_folder:
         raise HTTPException(status_code=409, detail="还没设置换下来的旧文件放在哪")
     task = await repo.create_task(
         TaskType.TRANSCODE_REPLACE,
-        TranscodeReplacePayload(job_ids=req.ids),
+        payload,
         priority=interactive_priority(config.hot, TaskType.TRANSCODE_REPLACE),
     )
     assert task.id is not None

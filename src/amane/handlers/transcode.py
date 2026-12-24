@@ -1,4 +1,4 @@
-"""TRANSCODE_REPLACE (fork): 用转好的文件换掉片库里的旧文件. 只经 ``/api/transcode/replace`` 提交, 逻辑在 ``amane.transcode.replace``."""
+"""TRANSCODE_REPLACE (fork): 用转好的文件换掉片库里的旧文件, 或换回去. 只经 ``/api/transcode/replace`` 与 ``/restore`` 提交, 逻辑在 ``amane.transcode.replace``."""
 
 from __future__ import annotations
 
@@ -15,8 +15,11 @@ from .models import TranscodeReplacePayload, TranscodeReplaceResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ..config import HotSettings
     from ..db.repository import Repository
+    from ..db.transcode_models import TranscodeJob
     from .hot_source import HotSource
 
 logger = structlog.get_logger()
@@ -42,20 +45,20 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
 
     async def handle(self, payload: TranscodeReplacePayload) -> TaskResult[TranscodeReplaceResult]:
         job_ids = list(dict.fromkeys(payload.job_ids))
-        self._result = result = TranscodeReplaceResult(total=len(job_ids))
+        self._result = result = TranscodeReplaceResult(total=len(job_ids), restore=payload.restore)
         hot = self._hot_source.hot() if self._hot_source is not None else self._hot
         try:
             keep = await outside_libraries(self._repo, hot.transcode.replaced_folder, "放换下来的旧文件")
             replacer = Replacer(self._repo, self._locks, keep)
             for index, job_id in enumerate(job_ids):
-                await self._one(replacer, job_id, index)
+                await self._one(replacer.restore if payload.restore else replacer.replace, job_id, index)
         except (BadFolder, HoldsUnavailable) as exc:
             return TaskResult(False, result=result, error=str(exc))
         await self.report_progress(result.total, result.total)
         error = "都没换成, 原因见结果" if result.problems and not result.replaced else None
         return TaskResult(error is None, result=result, error=error)
 
-    async def _one(self, replacer: Replacer, job_id: int, index: int) -> None:
+    async def _one(self, change: Callable[[TranscodeJob], Awaitable[TranscodeJob]], job_id: int, index: int) -> None:
         result = self._result
         job = await self._repo.transcode_job(job_id)
         if job is None:
@@ -64,7 +67,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         name = job.number or job.source
         await self.report_progress(index, result.total, name)
         try:
-            await replacer.run(job)
+            await change(job)
         except TranscodeWaits:
             result.held += 1
         except CannotReplace as exc:

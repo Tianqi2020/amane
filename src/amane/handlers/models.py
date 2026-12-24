@@ -2809,10 +2809,13 @@ class TranscodeReplacePayload(BaseModel):
 
     job_ids: list[int] = Field(min_length=1, max_length=1000)
     """``transcode_jobs.id``."""
+    restore: bool = False
+    """反过来: 把换下来的旧文件换回去."""
 
 
 class TranscodeReplaceResult(BaseModel):
     type: Literal[TaskType.TRANSCODE_REPLACE] = TaskType.TRANSCODE_REPLACE
+    restore: bool = False
     held: HeldCount = 0
     total: int = 0
     replaced: int = 0

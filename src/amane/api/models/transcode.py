@@ -29,6 +29,7 @@ class TranscodeStatusResponse(BaseModel):
     counts: dict[TranscodeStatus, int]
     replaceable: int = Field(description="转好了、比片库里现有的好、还没换的件数")
     unsent: int = Field(description="换进了片库、还没传到 115 的件数")
+    restorable: int = Field(description="换进了片库、可以把旧文件换回去的件数")
     source_size: int = Field(description="转好的那些, 原档一共多大")
     output_size: int = Field(description="转好的那些, 转后一共多大")
     progress: TranscodeProgress | None
@@ -91,6 +92,8 @@ class TranscodeItem(BaseModel):
     can_top: bool
     can_recompare: bool
     can_replace: bool
+    can_restore: bool = Field(description="可以把换下来的旧文件换回片库")
+    half_done: bool = Field(description="替换或换回时中断了, 再点一次接着做")
     can_upload: bool = Field(description="换进了片库、本机还留着一份, 可以传到 115 或删掉")
 
 

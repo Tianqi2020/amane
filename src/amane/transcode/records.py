@@ -69,18 +69,20 @@ class Compared(BaseModel, frozen=True):
 
 
 class Swap(BaseModel, frozen=True):
-    """换掉片库里旧文件的几个位置. 动文件之前写库, 中断后按磁盘上还有哪些接着做 (``transcode.replace``)."""
+    """换掉片库里的文件的几个位置. 动文件之前写库, 中断后按磁盘上还有哪些接着做 (``transcode.replace``)."""
 
+    back: bool = False
+    """假: 换进转好的; 真: 把换下来的旧文件换回去."""
     old: str
-    """旧文件."""
+    """片库里现有的, 要换出去的."""
     aside: str
-    """旧文件先在原处改成的名字."""
+    """换出去的先在原处改成的名字."""
     fresh: str
-    """新文件复制过去时用的名字."""
+    """换进来的复制过去时用的名字."""
     final: str
-    """新文件最后的名字."""
+    """换进来的最后的名字."""
     kept: str
-    """旧文件最后移到哪里."""
+    """换出去的最后移到哪里."""
 
 
 class TranscodePlan(BaseModel):
