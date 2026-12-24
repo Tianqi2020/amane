@@ -64,6 +64,7 @@ from ..library.discard_export import sweep_leftovers  # (fork)
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_outputs
 from ..library.rar import rar_warnings  # (fork)
+from ..library.recycle import configure_side_trash  # (fork)
 from ..lineage import runtime as lineage_runtime
 from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
@@ -351,6 +352,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     journal.set_active(hot.test_mode.enabled)
     set_journal(journal)
     op_intents.configure(cold.data_dir / "op_intents")  # (fork)
+    configure_side_trash(cold.data_dir / "side_trash.txt")  # (fork)
     backup_cleanup = register_backup_cleanup(config)  # (fork) 要在建库之前: 迁移前备份做完就按保留规则清理
     # 成果清单 (第三层): 一直在记 (测试模式开或关都记), 独立 SQLite, 只追加, 不经 Alembic; 首次有东西要记才建文件.
     outputs_store = OutputsStore(cold.data_dir / OUTPUTS_DB_NAME)
