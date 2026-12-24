@@ -14,17 +14,23 @@
 """
 
 from .capture import BATCH_SIZE, Recorder, Staged, new_batch, recording, referencing, staged
+from .discard import FILES_KIND, ROWS_KIND, encode_row, files_dir, move_files
 from .restore import HANDLERS, RestoreBlocked, RestoreResult, restore
 from .store import UndoWriteError, read_archive, undo_dir
 
 __all__ = [
     "BATCH_SIZE",
+    "FILES_KIND",
     "HANDLERS",
+    "ROWS_KIND",
     "Recorder",
     "RestoreBlocked",
     "RestoreResult",
     "Staged",
     "UndoWriteError",
+    "encode_row",
+    "files_dir",
+    "move_files",
     "new_batch",
     "read_archive",
     "recording",
