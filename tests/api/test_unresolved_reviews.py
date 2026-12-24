@@ -21,6 +21,7 @@ from amane.db.models import (
 )
 from amane.db.repos import ActorFieldReviewDraft, ImageFinding
 from amane.enums import MetadataField
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,7 +52,8 @@ async def test_unresolved_list_and_summary(client: AsyncClient, repo: Repository
     b = await _film(repo, "AAA-002")
     c = await _film(repo, "AAA-003")
     await _scraped(repo)
-    lib = await repo.create_library(name="l", path="/l")
+    # 只用番号的模板: 缺字段也是整理的一道门 (D-21), 这里只看待审项这一道.
+    lib = await repo.create_library(name="l", path="/l", video_template=NUMBER_ONLY_TEMPLATE)
     assert lib.id is not None
     for number, meta_id in (("AAA-001", a), ("AAA-002", b), ("AAA-003", c)):
         await repo.create_media_file(
