@@ -138,6 +138,7 @@ from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import image_drift, inputs_digest, last_materialized, record_materialized  # (fork)
 from ..lineage.recompute import keep_for_model
+from ..lineage.recompute_settle import settle_adopted  # (fork)
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
 from ..llm import offline
@@ -1684,6 +1685,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 preserve=(locked_here - mine) | out_of_scope_reviews,
             )
         await self._sync_rule_reviews(meta, result, held_by_lock, {*preserved_by_scope, *adopt_kept}, scope)
+        if payload.offline and payload.no_organize and sb is None and meta.id is not None:  # (fork) 采用重算结果
+            await self._settle_recompute(meta.id)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``).
@@ -2675,6 +2678,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and listed(entry["name"])
             ):
                 entry["status"] = str(CostarStatus.ADOPTED)
+
+    async def _settle_recompute(self, metadata_id: int) -> None:
+        """(fork) 这部片的「重算有差异」记成现在的实情; 第二层写不进只记日志."""
+        try:
+            stored = await self._repo.get_metadata(metadata_id)
+            if stored is not None:
+                await settle_adopted(lineage_runtime.get_store(), stored)
+        except Exception:
+            current().exception("recompute result not settled", metadata_id=metadata_id)
 
     async def _sync_rule_reviews(
         self,
