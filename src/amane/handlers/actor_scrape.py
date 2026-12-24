@@ -223,7 +223,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return TaskResult(success=True, result=off)
         try:
             if payload.reparse_sites:  # (fork) 解析改了: 先用存着的原文重新解析
-                await reparse_before_recompute(self._repo, payload.actor_id, payload.reparse_sites, BACKFILL_PRIORITY)
+                await reparse_before_recompute(
+                    self._repo, payload.actor_id, payload.reparse_sites, payload.refetch_sites, BACKFILL_PRIORITY
+                )
             with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
                 result = await self._scrape_settled(payload)
         except asyncio.CancelledError:

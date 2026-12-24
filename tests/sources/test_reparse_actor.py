@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from amane.crawlers.actor.sites.sougouwiki import page_url
-from amane.db.models import Actor
+from amane.crawlers.actor.sites.sougouwiki import SougouWikiActorCrawler, page_url
+from amane.crawlers.http import HttpClient, collect_details
+from amane.db.models import Actor, TaskType
+from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.facet_rule_rerun import FacetRuleRerun
+from amane.handlers.models import ActorScrapePayload
+from amane.handlers.protocol import TaskResult
+from amane.lineage import runtime as lineage_runtime
+from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.lineage.store import LineageStore
-from amane.sources.reparse import StoredPage
+from amane.sources import runtime as sources_runtime
+from amane.sources.reparse import ReplayWebClient, StoredPage
 from amane.sources.reparse_actor import reparse_actor, reparse_payload
 from amane.sources.store import SourcesStore
 
@@ -58,18 +68,95 @@ async def test_fewer_films_or_no_page_keeps_the_old_snapshot() -> None:
     assert (await reparse_payload("sougouwiki", _old(), [])).status == "no_page"
 
 
-@pytest.mark.asyncio
-async def test_only_snapshots_without_a_stored_page_are_asked_again_and_once(repo: Repository, tmp_path: Path) -> None:
+async def _stored_actor(repo: Repository) -> int:
     async with repo._write_session() as session:
         actor = Actor(name=NAME, raw={"sougouwiki": _old()})
         session.add(actor)
         await session.commit()
-        actor_id = actor.id
-    assert actor_id is not None
+        assert actor.id is not None
+        return actor.id
+
+
+@pytest.mark.asyncio
+async def test_missing_pages_are_only_recorded_unless_the_rule_asks_to_refetch(
+    repo: Repository, tmp_path: Path
+) -> None:
+    actor_id = await _stored_actor(repo)
     sources, lineage = SourcesStore(tmp_path / "sources.db"), LineageStore(tmp_path / "lineage.db")
     try:
-        assert await reparse_actor(repo, sources, lineage, actor_id, ["sougouwiki", "avbase"]) == ["sougouwiki"]
         assert await reparse_actor(repo, sources, lineage, actor_id, ["sougouwiki"]) == []
+        conn = await lineage.connection()
+        async with conn.execute("SELECT reason FROM actor_reparse_checks WHERE superseded_by IS NULL") as cursor:
+            assert [row[0] for row in await cursor.fetchall()] == ["没存原文, 等缓存到期"]
     finally:
         await sources.close()
         await lineage.close()
+
+
+@pytest.mark.parametrize(("refetch", "queued"), [((), 0), (("sougouwiki",), 1)])
+@pytest.mark.asyncio
+async def test_offline_recompute_reparses_first_and_queues_only_when_asked(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refetch: tuple[str, ...], queued: int
+) -> None:
+    """接线: 离线演员刮削带 ``reparse_sites`` 时先重解析, 开了补抓才排一条联网刮削."""
+    actor_id = await _stored_actor(repo)
+    sources, lineage = SourcesStore(tmp_path / "sources.db"), LineageStore(tmp_path / "lineage.db")
+    monkeypatch.setattr(sources_runtime, "get_store", lambda: sources)
+    monkeypatch.setattr(lineage_runtime, "get_store", lambda: lineage)
+    handler = ActorScrapeHandler(repo, MagicMock(), MagicMock(), MagicMock())
+    monkeypatch.setattr(handler, "_scrape_settled", AsyncMock(return_value=TaskResult(success=True, result=None)))
+    monkeypatch.setattr(handler, "_finished", AsyncMock())
+    create = AsyncMock()
+    monkeypatch.setattr(repo, "create_task", create)
+    payload = ActorScrapePayload(
+        actor_id=actor_id, offline=True, reparse_sites=["sougouwiki"], refetch_sites=list(refetch)
+    )
+    try:
+        await handler.handle(payload)
+    finally:
+        await sources.close()
+        await lineage.close()
+    assert create.await_count == queued
+    if queued:
+        assert create.await_args is not None
+        assert create.await_args.args[1]["refresh_sites"] == ["sougouwiki"]
+
+
+@pytest.mark.asyncio
+async def test_rule_rerun_passes_the_sites_to_each_actor() -> None:
+    """接线: 规则重跑排演员任务时带上要重解析的站; 登记默认不带补抓."""
+    repo = AsyncMock()
+    rerun = FacetRuleRerun(repo, lambda: None)
+    await rerun._queue_actors(["a3-actor-costars"], [7])
+    ((_, payload),) = repo.create_rerun_group.await_args.args[2]
+    assert payload["reparse_sites"] == ["sougouwiki"] and "refetch_sites" not in payload
+    asking = RuleChange(
+        id="XQ-rule",
+        title="t",
+        effective_at=datetime(2026, 1, 1, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        reparse=("avbase",),
+        refetch=("avbase",),
+        note="旧代码解析错了又没有原文, 约 10 次请求",
+    )
+    await FacetRuleRerun(repo, lambda: None, [asking])._queue_actors(["XQ-rule"], [7])
+    ((_, payload),) = repo.create_rerun_group.await_args.args[2]
+    assert payload["refetch_sites"] == ["avbase"]
+
+
+def test_actor_rules_that_refetch_say_why() -> None:
+    assert all(c.note for c in RULE_CHANGES if c.subject == "actor" and c.refetch)
+
+
+@pytest.mark.asyncio
+async def test_actor_page_is_captured_for_later_reparsing() -> None:
+    """到期刷新走的就是这个抓取: 原文要跟着快照存下来."""
+    web = ReplayWebClient([_page(ENTRY)])
+    try:
+        with collect_details() as collector:
+            assert await SougouWikiActorCrawler(HttpClient(web=web, source="sougouwiki")).fetch(NAME) is not None
+    finally:
+        await web.close()
+    assert [page.url for page in collector.pages] == [URL]

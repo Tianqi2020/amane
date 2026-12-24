@@ -292,12 +292,13 @@ class FacetRuleRerun:
 
     async def _queue_actors(self, rule_ids: Sequence[str], actor_ids: Sequence[int]) -> _ActorStep:
         sites = reparse_sites(rule_ids, self._actor_changes)  # (fork) 解析改了的站
+        refetch = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch]  # (fork) 默认空
         tasks = [
             (
                 TaskType.ACTOR_SCRAPE,
-                ActorScrapePayload(actor_id=i, offline=True, no_organize=True, reparse_sites=sites).model_dump(
-                    mode="json"
-                ),
+                ActorScrapePayload(
+                    actor_id=i, offline=True, no_organize=True, reparse_sites=sites, refetch_sites=refetch
+                ).model_dump(mode="json"),
             )
             for i in actor_ids
         ]

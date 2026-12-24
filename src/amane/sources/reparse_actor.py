@@ -2,7 +2,8 @@
 
 由演员规则登记触发 (``RuleChange.reparse`` 写「哪几个站的解析改了」): 离线重算每位演员之前, 对这几个站的快照跑一遍现行解析,
 结果写回 ``Actor.raw`` 与第一层 (取代旧行). 保留旧快照的情况: 解析出错 / 没有结果; 有值的项变空、作品变少 (记下来不自动采用).
-**只有确实没存原文的**才另排一次联网补抓. 用户定过的值在聚合时另行优先, 这里只动站点快照. 每位每站查过的结果记在第二层
+没存原文的默认不联网 (用户: 缓存有效就不重刮), 只记下来, 等快照满期走到期刷新时
+存下原文、按现行规则解析; 规则条目开了 ``RuleChange.refetch`` 的站 (旧代码解析错了又没有原文) 才排一次联网补抓. 用户定过的值在聚合时另行优先, 这里只动站点快照. 每位每站查过的结果记在第二层
 ``actor_reparse_checks``, 同一代码版本下不重复做 (中断后接着做).
 
 接入一个新站点: 缺省用现行爬虫的 ``fetch(名字)`` 回放存着的网页; 查法不是按名字的站在 ``ENTRIES`` 里给自己的入口.
@@ -151,9 +152,14 @@ async def _pages(
 
 
 async def reparse_actor(
-    repo: Repository, sources: SourcesStore, lineage: LineageStore, actor_id: int, sites: Sequence[str]
+    repo: Repository,
+    sources: SourcesStore,
+    lineage: LineageStore,
+    actor_id: int,
+    sites: Sequence[str],
+    refetch: Sequence[str] = (),
 ) -> list[str]:
-    """这位演员在 ``sites`` 上的快照重新解析并写回. 返回没存原文、要联网补抓的站 (同一代码版本下只返回一次)."""
+    """这位演员在 ``sites`` 上的快照重新解析并写回. 返回没存原文、且 ``refetch`` 里开了联网补抓的站 (同一代码版本下只返回一次)."""
     actor = await repo.get_actor(actor_id)
     if actor is None:
         return []
@@ -178,8 +184,11 @@ async def reparse_actor(
                 continue  # 这期间刚重抓过: 新快照本来就是现行解析
             if row is not None:
                 await _write(sources, row, outcome.payload, task_id=None)
+        reason = outcome.reason
         if outcome.status == "no_page":
-            missing.append(site)
+            reason = "没存原文, 已排补抓" if site in refetch else "没存原文, 等缓存到期"
+            if site in refetch:
+                missing.append(site)
         if outcome.status in ("held", "failed"):
             logger.warning("actor reparse kept the old snapshot", actor_id=actor_id, site=site, reason=outcome.reason)
         await ao.append_row(
@@ -189,7 +198,7 @@ async def reparse_actor(
                 "actor_id": actor_id,
                 "site_key": site,
                 "status": outcome.status,
-                "reason": outcome.reason or None,
+                "reason": reason or None,
                 "changed_fields": list(outcome.changed),
             },
             key={"actor_id": actor_id, "site_key": site},
@@ -198,12 +207,14 @@ async def reparse_actor(
     return missing
 
 
-async def reparse_before_recompute(repo: Repository, actor_id: int, sites: Sequence[str], priority: int) -> None:
-    """演员离线重算的第一步: 重新解析这几个站; 没存原文的另排一次只抓这些站的联网刮削."""
+async def reparse_before_recompute(
+    repo: Repository, actor_id: int, sites: Sequence[str], refetch: Sequence[str], priority: int
+) -> None:
+    """演员离线重算的第一步: 重新解析这几个站; ``refetch`` 里的站没存原文时另排一次只抓它们的联网刮削."""
     sources, lineage = sources_runtime.get_store(), lineage_runtime.get_store()
     if sources is None or lineage is None:
         return
-    missing = await reparse_actor(repo, sources, lineage, actor_id, sites)
+    missing = await reparse_actor(repo, sources, lineage, actor_id, sites, refetch)
     if missing:
         payload = {"actor_id": actor_id, "only_sites": missing, "refresh_sites": missing, "no_organize": True}
         await repo.create_task(TaskType.ACTOR_SCRAPE, payload, priority=priority)
