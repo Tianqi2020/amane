@@ -100,7 +100,7 @@ class NagaeCrawler(Crawler):
         t0 = time.monotonic()
         result = await self._find(query)
         if result is None:
-            self.logger.warning("search miss", number=query.number)
+            self.logger.info("search miss", number=query.number)
             return None
         self.logger.info("search hit", number=query.number, url=result.source_url)
         self.logger.info(

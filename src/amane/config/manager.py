@@ -1024,13 +1024,13 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
     SiteName.FC2PPVDB: {"rate_limit": 0.2},
     # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
-    # 同时只发 1 个请求, 再加按小时 / 按天的请求预算; 并且不是每部片都要抓, 默认按需 (第三段).
+    # 同时只发 1 个请求, 再加按小时的请求预算 (每天不设上限); 并且不是每部片都要抓, 默认按需 (第三段).
     SiteName.JAVDB: {
         "rate_limit": 0.1,
         "jitter_seconds": 20,
         "max_concurrency": 1,
         "hourly_limit": 240,
-        "daily_limit": 2400,
+        "daily_limit": 0,  # 用户 2026-12-17 要求不设每天上限
         "on_demand": True,
         "on_demand_late": True,  # (fork) 第二轮才请求, 先看别的来源补没补上
     },
@@ -1042,8 +1042,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "rate_limit": 0.1,
         "jitter_seconds": 10,
         "max_concurrency": 1,
-        "hourly_limit": 200,
-        "daily_limit": 2000,
+        "hourly_limit": 0,  # 用户 2026-12-18 要求取消每小时与每天上限
+        "daily_limit": 0,
         "on_demand": True,
     },
 }
@@ -4789,6 +4789,15 @@ class HotSettings(SettingsModel):
         return target if target in (Language.ZH_CN, Language.ZH_TW) else None
 
 
+def _stale_tier_keys(data: dict[str, Any]) -> bool:
+    """(fork) 设置文件的生日来源档次表里有已经不认识的站."""
+    section = data.get("actor_scraping")
+    tiers = section.get("birthday_source_tiers") if isinstance(section, dict) else None
+    known = {str(site) for site in ACTOR_PROFILE_SITES} | set(BIRTHDAY_CATEGORY_KEYS)
+    known |= {str(site) for site in STUDIO_OFFICIAL_SITES | OFFICIAL_ARCHIVE_SITES}
+    return isinstance(tiers, dict) and any(str(key) not in known for key in tiers)
+
+
 def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
     """磁盘上已落盘的列表并入此后新增的默认项 (只在从磁盘加载时做, 代码里直接构造设置对象不受影响): 资料来源、影片来源路由、自动合并分类.
     ``*_seen`` 记用户见过的默认项, 用户删过的不加回."""
@@ -5033,7 +5042,10 @@ class ConfigManager:
 
         hot = HotSettings.load_lenient(toml_data)
 
-        return cls(cold=cold, hot=hot)
+        manager = cls(cold=cold, hot=hot)
+        if _stale_tier_keys(toml_data):  # (fork) 旧版留下的档次键: 启动时从文件里清掉, 之后各子任务不再各报一次
+            manager._persist(hot)
+        return manager
 
     def update(self, patch: HotSettings | dict, *, confirm_clear: Collection[str] = ()) -> None:
         """校验通过后持久化并交换引用. 校验失败不改动当前配置. ``confirm_clear`` 见 ``preview``."""

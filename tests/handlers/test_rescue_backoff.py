@@ -11,6 +11,7 @@ from amane.config import HotSettings, ScrapingConfig
 from amane.db.repos import RescueOutcome
 from amane.enums import TaskType
 from amane.handlers.rescue_backoff import (
+    EXTRA_DAILY,
     PRIORITY,
     RescueBackoffScheduler,
     due_at,
@@ -66,7 +67,7 @@ async def test_no_request_failures_are_retried_on_backoff_not_counted_as_health(
         ("fetch_timeout", "javlibrary", True),
         # 真发了请求的失败: 到上限就停
         ("http_error", "wayback_dmm", False),
-        ("fetch_timeout", "wayback_dmm", False),
+        ("fetch_timeout", "wayback_dmm", True),
         (None, "wayback_dmm", False),
     ],
 )
@@ -88,11 +89,9 @@ async def test_retry_cap_skips_rows_whose_last_failure_sent_no_request(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_skips_filled_costar_only_faulty_site_and_switch(repo: Repository) -> None:
+async def test_skips_filled_faulty_site_and_switch(repo: Repository) -> None:
     filled = await repo.upsert_metadata(number="ABP-001", plot="已有简介")
-    costar = await repo.upsert_metadata(number="ABP-002")
-    for movie, only in ((filled, False), (costar, True)):
-        await repo.record_rescue_outcomes(movie.id or 0, None, [_fail(costar_only=only)], fault_threshold=99, now=_T0)
+    await repo.record_rescue_outcomes(filled.id or 0, None, [_fail()], fault_threshold=99, now=_T0)
     later = _T0 + timedelta(hours=2)
     hot = _hot()
     assert await schedule_backoff_retries(repo, hot, now=later) == 0
@@ -164,3 +163,27 @@ async def test_rows_whose_wanted_fields_are_filled_are_closed_and_films_are_read
         closed = (await session.exec(select(RescueFailure).where(RescueFailure.resolved_at.is_not(None)))).all()  # type: ignore[union-attr]
     assert sorted(row.metadata_id for row in closed) == sorted(m.id or 0 for m in filled)
     assert {row.resolved_by for row in closed} == {"nothing_to_fill"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_transient_rows_go_daily_after_the_cap_and_survive_restart(repo: Repository) -> None:
+    """一时原因: 用完 rescue_retry_max 后每天一次, 最多再 EXTRA_DAILY 次; 次数在库里, 换个进程接着算.
+    只因共演缺口的行 (字段都齐) 也补; 其它原因的到上限就停."""
+    movie = await repo.upsert_metadata(number="ABP-010", plot="已有简介")
+    other = await repo.upsert_metadata(number="ABP-011")
+    await repo.record_rescue_outcomes(
+        movie.id or 0, None, [_fail(site="surugaya", reason="network", costar_only=True)], fault_threshold=99, now=_T0
+    )
+    await repo.record_rescue_outcomes(
+        other.id or 0, None, [_fail(site="surugaya", reason="parse_error")], fault_threshold=99, now=_T0
+    )
+    hot = _hot(rescue_retry_max=1)
+    now = _T0 + timedelta(days=1, hours=1)
+    assert await schedule_backoff_retries(repo, hot, now=now) == 2
+    for day in range(1, EXTRA_DAILY + 1):
+        now += timedelta(days=1, hours=1)
+        restarted = type(repo)(repo._engine)  # 进程被强行中断后重新打开同一个库
+        await restarted.recover_interrupted_tasks()
+        assert await schedule_backoff_retries(restarted, hot, now=now) == 1, day
+    assert await schedule_backoff_retries(repo, hot, now=now + timedelta(days=2)) == 0
+    assert len(await repo.unresolved_rescue_failures()) == 2  # 仍不行的留在失败清单里

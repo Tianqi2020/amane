@@ -854,6 +854,7 @@
     "running": "Running",
     "done": "Done",
     "failed": "Failed",
+    "cancelled": "Cancelled",
     "doneFailed": "Done, {{count}} follow-up failed",
     "doneFailed_one": "Done, {{count}} follow-up failed",
     "doneFailed_other": "Done, {{count}} follow-ups failed",
@@ -1467,7 +1468,9 @@
   },
   "worker": {
     "pause": "Pause",
-    "resume": "Resume"
+    "resume": "Resume",
+    "pausedByUser": "You paused the task engine at {{time}} (it stays paused after a restart)",
+    "pausedBySystem": "A script paused the task engine at {{time}} (it stays paused after a restart)"
   },
   "groups": {
     "kind": {

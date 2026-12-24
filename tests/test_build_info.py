@@ -108,3 +108,16 @@ def test_frozen_without_generated_module_uses_package_version(monkeypatch: pytes
     monkeypatch.setitem(sys.modules, build_info.GENERATED_MODULE, None)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert build_info.code_version() == get_version()
+
+
+def test_version_is_read_once_and_falls_back(monkeypatch) -> None:
+    """(fork) 依赖更新中读不到包信息时不抛错; 运行中不再现查."""
+    from amane import version as module
+
+    def gone(_: str) -> str:
+        raise LookupError("gone")
+
+    before = module.get_version()
+    monkeypatch.setattr(module, "version", gone)
+    assert module.get_version() == before
+    assert module._read_version() == "unknown"

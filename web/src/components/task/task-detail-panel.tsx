@@ -30,7 +30,7 @@ import { TaskLogView } from "@/components/log/task-log-view";
 import { TaskResultPanel } from "@/components/task/task-result-panel";
 import { TaskWarnings } from "@/components/task/task-warnings"; // (fork)
 import { formatDuration } from "@/lib/format-duration";
-import { statusColor } from "@/lib/task/display";
+import { shownStatus, shownStatusColor } from "@/lib/task/display";
 import { useProgressStore } from "@/stores/progress";
 
 export interface TaskNodeActions {
@@ -115,8 +115,8 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
           <Text size="xs" c="dimmed">
             {t("detail.status")}
           </Text>
-          <Badge size="sm" variant="light" color={statusColor(task.status)} mt={2}>
-            {t(`status.${task.status}`)}
+          <Badge size="sm" variant="light" color={shownStatusColor(task)} mt={2}>
+            {t(`status.${shownStatus(task)}`)}
           </Badge>
         </div>
       </Group>

@@ -50,6 +50,8 @@ from .base import (
 )
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
+from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
+from .task_transient import transient_due_clause  # (fork)
 
 logger = structlog.get_logger()
 
@@ -173,6 +175,7 @@ def _scope_tasks[T](
         stmt = stmt.where(col(Task.group_id) == group_id)
     if statuses:
         stmt = stmt.where(col(Task.status).in_(list(statuses)))
+        stmt = stmt.where(not_cancelled_clause())  # (fork) 按「失败」取时不含已取消
     if task_types:
         stmt = stmt.where(col(Task.type).in_(list(task_types)))
     if translation_failed:
@@ -1464,6 +1467,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """
         async with self._write_session() as session:
             query = select(col(Task.id)).where(col(Task.status) == TaskStatus.QUEUED)
+            query = query.where(transient_due_clause())  # (fork) 一时资源不够退回来的任务到点才认领
             if exclude_types:
                 query = query.where(col(Task.type).not_in(list(exclude_types)))
             if only_types is not None:
@@ -1487,7 +1491,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             updated = await session.exec(
                 update(Task)
                 .where(col(Task.id) == candidate, col(Task.status) == TaskStatus.QUEUED)
-                .values(status=TaskStatus.RUNNING, started_at=_utcnow())
+                .values(status=TaskStatus.RUNNING, started_at=_utcnow(), error=None)  # (fork) 清掉「稍后再试」的说明
             )
             if not updated.rowcount:
                 await session.rollback()
@@ -1896,6 +1900,24 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 bucket[st] = int(n)
             return out
 
+    async def cancelled_child_counts(self, parent_task_ids: Iterable[int]) -> dict[int, int]:
+        """(fork) 返回 {parent_id: 直接后继里已取消的个数} (``child_status_counts`` 里它们记在 ``FAILED`` 名下)."""
+        out: dict[int, int] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(parent_task_ids)):
+                stmt = (
+                    select(col(TaskLink.parent_task_id), count())
+                    .join(Task, col(Task.id) == col(TaskLink.child_task_id))
+                    .where(
+                        col(TaskLink.parent_task_id).in_(chunk),
+                        col(Task.status) == TaskStatus.FAILED,
+                        cancel_error_clause(),
+                    )
+                    .group_by(col(TaskLink.parent_task_id))
+                )
+                out.update((int(parent), int(n)) for parent, n in (await session.exec(stmt)).all())
+        return out
+
     async def translation_failed_task_ids(self, task_ids: Iterable[int]) -> set[int]:
         """``task_ids`` 里仍算翻译失败的刮削任务 id (与组徽标、筛选同一口径)."""
         out: set[int] = set()
@@ -1989,6 +2011,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     select(Task.id, Task.status).where(
                         col(Task.id).in_(chunk),
                         col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.FAILED)),
+                        not_cancelled_clause(),  # (fork) 下级被取消不算「后续失败」
                     )
                 )
                 for tid, status in rows.all():

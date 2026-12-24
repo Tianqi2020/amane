@@ -89,6 +89,7 @@ from .series_shelf import SeriesShelfRepoMixin, SeriesShelfRow, SeriesShelfSort 
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
+from .task_transient import TaskTransientRepoMixin  # (fork)
 from .tasks import TasksRepoMixin
 from .unmask import UnmaskDecisionInput, UnmaskRecordRow, UnmaskRepoMixin, decisions_by_field
 from .unresolved import ActorFieldAlreadyResolved, UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
@@ -209,6 +210,7 @@ __all__ = [
     "TagReviewCandidates",
     "TagTranslationsRepoMixin",
     "TaskGroupsRepoMixin",
+    "TaskTransientRepoMixin",
     "TasksRepoMixin",
     "TrackingRow",
     "TranslationCandidateRow",

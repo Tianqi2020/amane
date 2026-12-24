@@ -5,7 +5,7 @@
 算恢复. 恢复时 (``scraping.rescue_auto_retry`` 开) 为该站未解决的失败排只补抓这个站的刮削 (``only_sites``, 不整理):
 
 - 只补当时失败时影片仍空着、且该站能补的字段 (``wanted``) 现在仍空的片 (駿河屋没给出演者就不为演员补抓);
-- 只因共演缺口请求的 (``costar_only``) 不自动补抓 (留在站点缺口里手动补);
+- 只因共演缺口请求的 (``costar_only``) 恢复时不补抓, 由 ``rescue_backoff`` 按退避与次数上限补抓;
 - 每部片每站最多 ``rescue_retry_max`` 次, 一次最多 ``rescue_retry_batch`` 部.
 """
 

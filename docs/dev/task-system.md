@@ -269,11 +269,23 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 暂停
 
-进程内 `_paused`, 不写入 HotSettings. 暂停只停 `claim_next_task`, 循环仍在, 已认领的继续运行, 入队不受影响. `_rebuild()` 把 pause 复制到新 worker, 避免 PATCH 配置时意外恢复领队. 与退役不同: 退役不可逆且主循环退出.
+进程内 `_paused`, 不写入 HotSettings; (fork) 经接口按下的暂停另存数据目录 `worker_pause.json` (谁: `user` / `system`, 什么时候), 重启后仍是暂停, `GET /api/tasks/worker` 带 `paused_by` / `paused_at`, 任务页顶部写明; 恢复时删掉. 启动时「等你决定上次没做完的任务」那种暂停不记. 暂停只停 `claim_next_task`, 循环仍在, 已认领的继续运行, 入队不受影响. `_rebuild()` 把 pause 复制到新 worker, 避免 PATCH 配置时意外恢复领队. 与退役不同: 退役不可逆且主循环退出.
+
+### 一时资源不够 (fork, `amane/transient.py`)
+
+连接池等待超时、数据库被锁、磁盘读写出错不算任务失败: 重跑无害的类型 (`REQUEUE_REASONS`) 退回队列, 等 1 / 5 / 15 / 30 / 60 分钟再认领, 第 6 次仍失败才记失败并写中文原因; 次数与时刻存在任务 `result._transient`, 重启不丢. 其它类型直接失败, 错误里写明原因. 启动时把以前因此直接失败的任务放回队列一次. 写任务终态时数据库也忙, 隔 1 / 5 / 15 / 30 秒再写.
+
+主库连接池 (`db/pool.py`): 常驻 10, 峰值再开 `max(40, 2 × (并发 + 让位上限))`; 等连接超过 5 秒记 `waiting for a database connection` (谁占着、几个在等).
+
+### 取消与「完成但有问题」(fork)
+
+取消 (用户或系统改排) 在库里仍是 `failed` + 取消文案, 接口带 `cancelled: true`, 界面显示「已取消」: 不计入失败数, 按「失败」筛不出, 不让上级显示「后续失败」.
+
+任务做完但有步骤出了问题: 处理器填 `TaskResult.warnings` (步骤、对象、原因、条数, `amane/task_warnings.py`), 列表带 `warning_count`, 详情带 `warnings`.
 
 ### 启动时恢复询问
 
-`worker.held_types` (热设置, 默认空, 落盘到 `config.toml`, 重启仍有效): 列在其中的任务类型不被认领. worker 每轮认领前现读 `get_hot().worker.held_types`, 非空时传给 `claim_next_task(exclude_types=)`, 在候选查询里 `type NOT IN (...)` 排除 (其余类型照常按 priority desc、created_at asc 取; 被挡的留 QUEUED, 已 RUNNING 的不受影响). 因为现读, `AppRuntime._hot_key` 排除 `worker.held_types`, 改它不触发 worker 重建. 与暂停独立: `paused` 仍是进程内状态, 不落盘. `GET /tasks/worker` 返回 `held_types`, `POST /tasks/worker/hold|release` `{types}` 经 `ConfigManager.update` 改它 (与 `PATCH /config` 一致); 前端任务页 `HeldBanner` 显示并经确认 (按类型排队数, 整理会提示动文件) 后调 release.
+`worker.held_types` (热设置, 默认空, 落盘到 `config.toml`, 重启仍有效): 列在其中的任务类型不被认领. worker 每轮认领前现读 `get_hot().worker.held_types`, 非空时传给 `claim_next_task(exclude_types=)`, 在候选查询里 `type NOT IN (...)` 排除 (其余类型照常按 priority desc、created_at asc 取; 被挡的留 QUEUED, 已 RUNNING 的不受影响). 因为现读, `AppRuntime._hot_key` 排除 `worker.held_types`, 改它不触发 worker 重建. 与暂停独立: 暂停另存 `worker_pause.json` (见上). `GET /tasks/worker` 返回 `held_types`, `POST /tasks/worker/hold|release` `{types}` 经 `ConfigManager.update` 改它 (与 `PATCH /config` 一致); 前端任务页 `HeldBanner` 显示并经确认 (按类型排队数, 整理会提示动文件) 后调 release.
 
 `worker.resume_on_start` (`ask` 默认 / `continue` / `restart`) 决定启动清扫 (`recover_interrupted_tasks`) 之后, 队列里仍排队的刮削 / 整理 / 演员刮削 / 刷新 (`app/resume.py::RESUME_TYPES`) 怎么办. `ask`: worker 以暂停状态启动, `AppRuntime.resume_pending` 置位, `GET /tasks/resume` 返回各类型数量, `POST /tasks/resume {action}` 决定; 普通的 `POST /tasks/worker/resume` 等同 `continue` 并清状态. `restart`: 只处理启动快照 (`resume_scope`, 启动清扫后排队任务的 id 集合) 内排队的刮削 / 整理 / 刷新; 同一文件多条刮削合一 (载荷取 id 最大者, 优先级取最大), 由刮削派生的整理 (TaskLink 上有 SCRAPE 父任务) 按父刮削的载荷重刮, `use_cache` 只含 `trans`; 没有父刮削的整理与按目录 / 整库的整理原样重提 (后者优先级 -1, 尽量排在重刮之后); 刷新原样重提, 其范围已覆盖的文件不再单独重刮; 演员刮削不取消. restart 重提的刮削载荷带 `reimport_reset: true` (可选字段, 默认关, 旧载荷照常加载), `restart` 本身不删任何审核行: 清行由刮削在**旧 NFO 导入成功之后、`upsert_metadata` 之前**对该片执行 (`NfoReviewsRepoMixin.clear_stale_field_reviews`, 单事务), 解锁另在写库前规划、随 `upsert_metadata(release_locks=...)` 同一事务执行. 旧 NFO 找不到 / 解析失败 (退回普通刮削) 时不清行也不解锁 (普通刮削改用库里的 `local_nfo` 快照比对, 见 [data-model.md](data-model.md)). 规则: 删 `nfo_field_reviews` 里 PENDING / LLM 的行 (MANUAL 保留), 不碰锁: 范围内 (`RECONCILE_FIELDS` 与 `reimport_fields` 的交集) 库里仍锁着的字段, 没有用户证据的锁 (用户记录 / `manual` 来源 / `MANUAL` 行都没有) 才解, 有证据的字段连行一起保留 (`plan_lock_release`, [llm.md](llm.md)). 身份待审 (`identity_reviews` PENDING) 不删, 暂扣保持到重刮经 `record_identity` 重新判定; `raw` 旧 NFO 快照、评分、标签、评论、译文缓存都不动. 清掉的条数记在刮削结果 `cleared_field_reviews` 与日志里, 不在 `POST /tasks/resume` 响应里; `continue` 不带标记. `reimport_fields` (可选, 默认空 = 全部字段, 空时不序列化; 只在 `reimport_reset` 为真时生效) 把清行与解锁限在所列字段. 「范围外保持不变」只指**范围外被锁的字段**: 锁、值、审核行原样保留 (`clear_stale_field_reviews(fields=, skip_fields=)` 不碰它们; 规则定值的解锁 `plan_lock_release` 与 `_release_stale_locks` 都收窄到范围内; `replace_nfo_reviews(preserve=)` 只留旧行、不插新行、不改旧行任何字段, 与 `keep` 不同——`keep` 用于范围内但规划判为保持锁定的字段, 还会给没写原因的待审行补「已锁定」说明). 范围外**没锁**的字段照普通重刮处理: 按这一轮判定写值、换审核行, 与不带 `reimport_reset` 的普通重刮一致. 用户加的锁 (用户记录 / 同字段有 `MANUAL` 行 / 来源是 `manual`) 在范围内也不解; `_release_stale_locks` 同样遵守. `POST /metadata/batch/scrape` 可带 `reimport_reset` / `reimport_fields` (只带后者返回 422), 透传到每个刮削载荷; 旧 NFO 只能经文件找到, 开了 `reimport_reset` 时各条目改带已绑定的文件的 `media_file_id` (选法同按条目重刮的 `pick_bound_file`: 优先能读出副本时长的), 同时设 `legacy_nfo=true` (不依赖 `nfo_import.auto_on_scrape`) 与 `no_organize=true` (不链自动整理, 也不为凑齐的多段副本补排整理, 不按刮削重核对的结果补排: 整理只由用户本人发起); 没绑文件的条目读不到旧 NFO, 该标记不起作用. 副作用: 带文件的刮削会经 `finalize_media_file` 把该文件状态置为 `SCRAPED` 并重新绑定条目; 已整理落盘的文件重刮后按「整理落盘」的判据算未落盘 (新元数据要等用户发起新的整理才写进磁盘), 带 `no_organize` 的刮削也一样, 这是有意的: 排除它们会让「已整理跳过」误以为磁盘上已是新元数据. 另: 「整理落盘」的依据是 DONE 的 ORGANIZE 记录 (`organized_media_file_ids`: 结果里 `organized + misfit` 计数, 单文件范围 ≥ 1, 多文件快照须 ≥ 文件数; 完成时间须晚于文件行创建时间、最近一次 DONE 的测试模式撤回, 以及该文件最近一次 DONE 的刮削; 排队中的刮削一律重提). `discard`: 取消快照内排队的上述四类任务, 其他类型不动. `POST /tasks/resume` 串行执行 (`resume_lock`); 启动时 restart 出错退回 ask.
 
@@ -469,3 +481,53 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 (fork) **翻译失败自动重译** (`scheduler/auto_retranslate.py`): 每 10 分钟查一次, 队列里没有排队 / 进行中的任务、大模型翻译已开且简介在翻译字段里时, 把简介仍含假名的影片 (同 `POST /tasks/retranslate` 的候选口径) 排成 `parts=[translation]` + `no_organize` 的刮削 (分组种类 `RETRANSLATE`, 参数 `auto: true`). 每部片退避 `1800 * 2^(n-1)` 秒、最多 3 次; **次数与上次时间存在库里** (`Repository.auto_retranslate_history`: 自动重译组下的刮削任务与队尾重译 `translation_retry` 合计), 重启不清零; 任务被清空 (任务页清理) 后对应片的计数随之清掉. 手动入口与界面「翻译失败 N」不变.
 
 **演员站点失败定期重排 (`handlers/actor_retry.py::ActorRetryScheduler`, fork)**: 演员某个站最近一次请求失败且冷却 (`aggregate/stale.py::RETRY_COOLDOWN`) 已过时, 排一条只请求这些站的 `ACTOR_SCRAPE` (`only_sites`, 其余站只用库里快照); 查无此人不排 (走每月更新); 受 `actor_scraping.auto_scrape` 开关管. 轮询间隔、忙闲门槛、每站次数上限见模块开头. 失败的依据有两处: 有旧快照的看快照上的失败类 `_stale`; 从没取到过的站没有快照可标, 由 `handlers/actor_first_fetch.py` 记进 `actor_site_retries` (存量在启动时按来源库的尝试记录补记), 「没有快照」不能当作失败, 查无此人同样没有快照. 整站不通 (排过的演员里, 跑完的没有一位取到) 时每轮只探一位演员; 次数在排任务时加 1, 出口全在冷却、本机代理没开着等没发出请求的一次由 `actor_first_fetch.py::refund_unsent` 退回. 同一轮询还负责新资料站的存量补抓 (`handlers/actor_site_backfill.py`): 要密钥的站不算老站, 填好密钥后照新站补一次; 它与成批离线重算的优先级都低于失败重试 (`BACKFILL_PRIORITY`), 也不计入忙闲门槛, 两者同时进行.
+
+## 后台动作失败后怎么办 (fork)
+
+「接告警」一栏写「由 fix/a3-silent 接」的, 目前只写日志, 告警与「完成但有问题」由那一组统一做.
+
+| 动作 | 失败后重试 | 最多几次 / 隔多久 | 次数重启后 | 用完或失败在哪里看到 |
+| --- | --- | --- | --- | --- |
+| 任务队列 | 一时资源不够的退回队列; 其它不自动重试 | 5 次, 1～60 分钟 | 存任务结果 | 任务页失败列表 |
+| 任务队列主循环 | 自动重启循环 | 不限, 1～60 秒翻倍 | 不计 | 只有日志 (由 fix/a3-silent 接) |
+| 被打断的任务 | 启动时放回队列 | 长任务连续 3 次一跑就断记失败 | 存任务行 | 任务页失败列表 |
+| 回收站与来源包清理 | 下一轮再来 | 不限, 6 小时 | 不计 | 只有日志 (由 fix/a3-silent 接) |
+| 定时任务 | 下一分钟再看; 已记下次时间的不补这次 | 不限 | 不计 | 只有日志 (由 fix/a3-silent 接) |
+| 订阅源 | 按下次时间再来 | 不限 | 不计 | 订阅页源的 last_error |
+| 变性类标记同步 | 下一轮再来, 待重算标记写回 | 不限, 1 小时 | 标记存盘 | 只有日志 (由 fix/a3-silent 接) |
+| JavLibrary 同步 | 到下一个定时时刻 | 连续 5 部失败停 | 不补跑 | 告警栏、任务页 |
+| 论坛搜索 | 推迟再试 | 不限, 15 分钟 | 推迟时刻存盘 | 任务页 |
+| 下载列表 | 每部退避 | 1 / 6 / 24 小时 | 存库 | 下载列表; 整轮出错只有日志 (由 fix/a3-silent 接) |
+| 名称中文版 | 记尝试次数, 到点再试 | 按条记 | 存库 | 只有日志 (由 fix/a3-silent 接) |
+| 事件循环看护 | 无 | - | - | 日志 |
+| 片库监视 | 读不到时重查, 恢复后继续 | 不限, 1～15 分钟 | 重建快照 | 告警栏 |
+| 预算恢复补抓 | 站点恢复后补抓 | `scraping.budget_retry_max_attempts` | 存库 | 站点缺口清单 |
+| 兜底失败重试 | 退避补抓; 一时的原因之后每天一次 | `rescue_retry_max` 次 + 5 天 | 存库 | 任务页「兜底站失败」、站点缺口清单 (可手动、成批补抓) |
+| 缺项补查 | 到期再查 | 1 / 3 / 7 天 | 存库 | 影片缺项筛选 |
+| 演员站点重试 | 冷却后重排 | 每人每站 3 次, 1 / 6 / 24 小时 | 存库 | 演员页 |
+| 翻译服务看护 | 一直等条件满足 | 不限, 30 秒 / 10 分钟 | 不计 | 顶部提示、连接状态页 |
+| 登录检查 | 下一轮再查 | 不限, 30 分钟 | 不计 | 连接状态页、告警栏 |
+| 额度冷却后重裁 | 冷却结束后重提 | 同一轮不重复 | 启动查一次 | 审核页 |
+| 简介自动重译 | 翻倍退避 | 每部 3 次, 30 分钟起 | 按任务记录算 | 任务页「翻译失败」 |
+| 查重自动重判 | 翻倍退避 | 每类 3 次, 30 分钟起; 这一类没有失败行了清零 | `retry_counts.json` | 审核页待审行; 告警由 fix/a3-silent 接 |
+| 模型补算 | 翻倍退避 | 3 次, 30 分钟起; 出现新的片重新计 | `retry_counts.json` | 只有日志 (由 fix/a3-silent 接) |
+| 依赖检查 | 试运行不过就跳过该版并退回 | 按检查间隔 | 存盘 | 依赖页 |
+| 115 传输 | 连不上自己等; 风控、登录失效停下 | 不限 | 接着做 | 告警栏、115 页 |
+| 115 换包 | 断网等待 | 最多 6 次, 10 分钟 | 接着做 | 告警栏、115 页 |
+| 规则自动重跑 | 下次启动补排 | 不记次数 | 位置存库 | 任务页 |
+| 批量刮削后查重 | 有标记就补 | - | 标记存库 | 审核页 |
+| NFO 过期检查 | 下次通知或启动时再排 | - | - | 任务页 |
+| 移走核对 | 读不到的重查; 数量异常的留着不删 | 1～15 分钟 | 由下次扫描处理 | 只有日志 (由 fix/a3-silent 接) |
+| 预告片缓存清理 | 下次启动或整理后 | - | - | 只有日志 (由 fix/a3-silent 接) |
+| 评分重算、片长重判 | 下次启动总会重做 | - | - | 只有日志 (由 fix/a3-silent 接) |
+| 同番号提醒重算 | 超时放弃, 启动时重算 | - | - | 只有日志 (由 fix/a3-silent 接) |
+| 网络线路按需连接 | 隔一会再连 | 不限 | 重新连 | 告警栏 |
+| 语义索引重装 | 再试 | 不限, 30 秒 | 重新装 | 只有日志 (由 fix/a3-silent 接) |
+| 升级数据库结构 | 起不来并报错 | - | - | 启动失败 |
+| 启动时的一次性步骤 (暂停处理清单、整理中断对账、弃置归位、派生值重算、清理过时待办、排补做任务) | 下次启动重做 | - | - | 只有日志 (由 fix/a3-silent 接); 暂停清单坏了则自动重跑都不启动 |
+
+## (fork) 日志
+
+- 慢提交 / 慢语句: 同一类每分钟合并成一条 (`count` 条数、`duration_ms` 最慢、`who` 是谁), 单次超过 5 秒的照旧单独写 (`db/slow_summary.py`).
+- 本机翻译服务日志: 经 `llm/log_relay.py` 写入, 单个文件 50 MB、保留 3 份旧的; 状态查询成功的访问记录不写. 打包成单个可执行文件时仍直接重定向.
+- 批量重裁不再选「裁决请求失败：内容审核拦截」的待审行 (内容变了会重新生成记录).

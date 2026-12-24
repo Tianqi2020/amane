@@ -473,7 +473,7 @@ class DmmCrawler(Crawler):
         if not urls:
             urls = await self._mirror_mono_fallback(query.number, options, cache)  # (fork)
         if not urls:
-            self.logger.warning("search miss", number=query.number)
+            self.logger.info("search miss", number=query.number)
             return None
         exact_ids = self._exact_ids(query.number)
         urls = await self._regular_before_reissue(urls, exact_ids, options, cache)

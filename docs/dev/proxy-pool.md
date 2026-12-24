@@ -39,7 +39,7 @@
 
 ## 限速桶
 
-限速在项目层面按 (站点, 账号, 出口) 各算一份, 跨任务共享: 账号站一个账号一个出口, 就是一份 (javdb 默认 10~30 秒一次、每小时 240、每天 2400); 无账号站配了多个出口 (自己的 `proxy_exits` 加 `rate_limit_scope=exit`, 或 `network.default_exits`) 就每个出口一份. 任务层不再为限速占着工作位: 请求全在桶前排队满 3 秒的任务让出工作位 (见 [task-system.md](task-system.md)「工作位软让位」), 桶前按任务优先级放行 (`concurrency/priority.py`).
+限速在项目层面按 (站点, 账号, 出口) 各算一份, 跨任务共享: 账号站一个账号一个出口, 就是一份 (javdb 默认 10~30 秒一次、每小时 240、每天不限); 无账号站配了多个出口 (自己的 `proxy_exits` 加 `rate_limit_scope=exit`, 或 `network.default_exits`) 就每个出口一份. 任务层不再为限速占着工作位: 请求全在桶前排队满 3 秒的任务让出工作位 (见 [task-system.md](task-system.md)「工作位软让位」), 桶前按任务优先级放行 (`concurrency/priority.py`).
 
 `net/bucket_stats.py` 的 `BucketStats` 只做观测: `WebClient._send` 在选好出口后 `enter_wait(主机, 出口标签)`, 拿到许可时 `exit_wait` + `sent`, 中途失败 / 取消时 `exit_wait`. 出口标签: 池内是出口名, 池外是 `direct` / `site` / `global`. 发出数按分钟存最近 24 小时. 它挂在 `ExitHealth.extra("bucket_stats", ...)` 上 (会话级, 跨热重载保留, 重启清零), `build_network_stack` 传给 `WebClient(bucket_stats=)`. 存档门与主机门在 `WebClient` 之外的排队不计入.
 

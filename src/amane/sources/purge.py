@@ -12,6 +12,8 @@
 
 一并清的: 这些快照自己的 ``snapshot_seen`` 与 ``page_fetches``; 之后不再被任何 ``page_fetches`` / ``snapshots.page_shas`` /
 ``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
+(fork) 「搜不到」留下的搜索页: 同一对象同一站之后又有更新的「搜不到」、且那次尝试早于保留期分界时, 它的**搜索页** (``is_search_url``) 页面记录
+一并清, 不再算引用; 同一次尝试里的详情页记录照旧保留.
 ``resource_fetches`` 同理按 (网址, 方法): 每个网址最新的一条 GET、最新的一条 HEAD 和最新的一条 PEEK (读尺寸, 当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
 进回收包一并清 (``purge_log.resource_fetches`` 记条数; 它不引用原文, 第二层也不引用它, 所以没有「在用」判断).
 ``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``restore`` / ``expire``), 都只追加.
@@ -57,6 +59,7 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 import structlog
 from pydantic import BaseModel, Field
@@ -242,6 +245,13 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds")
 
 
+def is_search_url(url: str) -> bool:
+    """(fork) 搜索 / 查询接口的网址 (详情页一律不算)."""
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/").lower()
+    return "search" in path or path.endswith("/wayback/available") or (path.endswith("/works") and "q=" in parts.query)
+
+
 def cutoff_for(now: datetime, retention_days: int) -> datetime:
     """保留期的分界时刻: ``now`` 往前 ``retention_days`` 天."""
     return now - timedelta(days=retention_days)
@@ -388,6 +398,7 @@ class SourcesPurger:
         doomed_snapshots: str,
         doomed_seen: str,
         doomed_page_fetches: str,
+        doomed_attempts: str = "[]",  # (fork) 搜索页已放掉的旧「搜不到」尝试
     ) -> set[str]:
         """``shas`` 里仍被「不在清单里的」行引用的那些 (``page_fetches`` / 快照 / ``snapshot_seen`` / 失败尝试). 全部用 SQL (``json_each``) 在库里算,
         不把整张表读进内存; ``doomed_*`` 是清单里各表行 id 的 JSON 数组."""
@@ -396,6 +407,7 @@ class SourcesPurger:
             "pf": doomed_page_fetches,
             "sn": doomed_snapshots,
             "se": doomed_seen,
+            "at": doomed_attempts,
         }
         queries = (
             (
@@ -415,8 +427,9 @@ class SourcesPurger:
             ),
             (
                 f"SELECT DISTINCT j.value FROM {FETCH_ATTEMPTS} a, json_each(a.page_shas) j WHERE a.page_shas IS NOT NULL "
+                "AND a.id NOT IN (SELECT value FROM json_each(:at)) "
                 "AND j.value IN (SELECT value FROM json_each(:c))",
-                ("c",),
+                ("c", "at"),
             ),
         )
         found: set[str] = set()
@@ -468,9 +481,26 @@ class SourcesPurger:
             [cut, cut],
         ) as cur:
             plan.resource_fetch_ids = [int(r[0]) for r in await cur.fetchall()]
-        if not plan.snapshot_ids:
+        # (fork) 被更新的「搜不到」顶掉的旧搜索页
+        stale_attempts: set[int] = set()
+        search_fetches: list[tuple[int, str]] = []
+        async with conn.execute(
+            f"SELECT p.id, p.attempt_id, p.url, p.page_sha256 FROM {PAGE_FETCHES} p "
+            f"JOIN {FETCH_ATTEMPTS} a ON a.id = p.attempt_id "
+            "WHERE p.snapshot_id IS NULL AND a.outcome = 'miss' AND a.fetched_at < ? AND EXISTS ("
+            f"SELECT 1 FROM {FETCH_ATTEMPTS} b WHERE b.subject_kind = a.subject_kind AND b.subject_key = a.subject_key "
+            "AND b.site_key = a.site_key AND b.outcome = 'miss' AND (b.fetched_at, b.id) > (a.fetched_at, a.id)) "
+            "ORDER BY p.id",
+            [cut],
+        ) as cur:
+            for pf_id, attempt_id, url, sha in await cur.fetchall():
+                if is_search_url(url or ""):
+                    stale_attempts.add(int(attempt_id))
+                    search_fetches.append((int(pf_id), sha or ""))
+        if not plan.snapshot_ids and not search_fetches:
             return plan
-        candidate_shas: set[str] = set()
+        plan.page_fetch_ids.extend(pf_id for pf_id, _ in search_fetches)
+        candidate_shas: set[str] = {sha for _, sha in search_fetches if sha}
         for chunk in _chunks(plan.snapshot_ids):
             async with conn.execute(
                 f"SELECT id, page_shas FROM {SNAPSHOT_SEEN} WHERE snapshot_id IN ({_marks(len(chunk))})", list(chunk)
@@ -496,6 +526,7 @@ class SourcesPurger:
             "doomed_snapshots": json.dumps(plan.snapshot_ids),
             "doomed_seen": json.dumps(plan.seen_ids),
             "doomed_page_fetches": json.dumps(plan.page_fetch_ids),
+            "doomed_attempts": json.dumps(sorted(stale_attempts)),
         }
         # 清单里的行引用的原文: 不再被清单外的任何行引用才一并清
         orphans: set[str] = set()

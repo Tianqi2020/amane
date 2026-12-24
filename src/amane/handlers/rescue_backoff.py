@@ -3,9 +3,10 @@
 只有「站点被判故障后恢复」才补抓会漏掉两类失败: 站点没被判成故障的零星失败, 以及没发出请求的几类 (cooldown / rate_limited /
 archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健康). 这里挂在定时检查上补这个洞:
 
-- 对象: 未解决、不是只为共演缺口、当时想补的字段 (``wanted``) 现在仍为空的失败行, 影片没被弃置;
+- 对象: 未解决、当时想补的字段 (``wanted``) 现在仍为空的失败行 (只因共演缺口请求的缺的是名单, 不看字段), 影片没被弃置;
 - 退避: 距上次失败 / 上次补抓满 ``BACKOFF`` (1 小时、6 小时、24 小时) 才到期, 次数上限沿用 ``scraping.rescue_retry_max``
-  (默认 2 次, 即只用前两档), 与站点恢复补抓共用 ``retries`` 计数; (fork) 最近一次失败是没发出请求 / 被限流的行
+  (默认 2 次, 即只用前两档), 与站点恢复补抓共用 ``retries`` 计数; 原因是一时的 (``TRANSIENT_REASONS``: 被挡、超时、网络等)
+  用完后再每天排一次, 最多 ``EXTRA_DAILY`` 次, 仍不行留在失败清单里手动重试; (fork) 最近一次失败是没发出请求 / 被限流的行
   (``NO_REQUEST_REASONS`` / ``NO_REQUEST_SITE_REASONS``) 不受次数上限, 按最后一档每天重试: 这类失败不说明这个站没有这部片;
 - (fork) 固定失败的行 (``status == permanent``, 见 ``rescue_permanent``) 不排: 重试也不会变好, 界面标「固定失败 (原因)」, 要重试手动点;
 - 想补的字段已经有值的行直接结案 (``resolved_by=nothing_to_fill``), 影片按到期的行批量读取 (B12);
@@ -58,6 +59,25 @@ BATCH = 20
 BUSY_QUEUED = 20
 """队列里排队的刮削任务多于这个数时这一轮不排."""
 PRIORITY = -2
+EXTRA_DAILY = 5
+"""一时原因的失败, ``rescue_retry_max`` 用完后再按天补抓的次数."""
+TRANSIENT_REASONS = frozenset(
+    {
+        "network",
+        "timeout",
+        "fetch_timeout",
+        "queue_timeout",
+        "cooldown",
+        "rate_limited",
+        "server_error",
+        "empty_response",
+        "cloudflare_challenge",
+        "cloudflare_blocked",
+        "ip_banned",
+        # 年龄确认页实为商品下架, 现在能认出来: 再抓一次就按「该站没有」结案; 真的年龄墙是站点故障, 次数照样有上限
+        "age_verification",
+    }
+)
 NOTHING_TO_FILL = "nothing_to_fill"
 """失败行结案原因: 想补的字段已经有值 (B12)."""
 
@@ -75,12 +95,13 @@ def due_at(last_failed_at: datetime, last_retry_at: datetime | None, retries: in
 def capped(row: RescueFailure, retry_max: int) -> bool:
     """次数已用完; 最近一次失败是没发出请求 / 被限流的行不算 (见模块说明)."""
     no_request = row.reason in NO_REQUEST_REASONS or (row.site, row.reason) in NO_REQUEST_SITE_REASONS
-    return row.retries >= retry_max and not no_request
+    limit = retry_max + (EXTRA_DAILY if row.reason in TRANSIENT_REASONS else 0)
+    return row.retries >= limit and not no_request
 
 
 def next_auto_retry_at(row: RescueFailure, *, auto_retry: bool, retry_max: int) -> datetime | None:
-    """(fork) 暂时失败的行下一次自动补抓的时刻 (界面「下次自动重试」); 固定失败 / 已用完次数 / 关了自动补抓 / 只因共演缺口的行没有."""
-    if not auto_retry or retry_max <= 0 or capped(row, retry_max) or row.costar_only or is_permanent_row(row.status):
+    """(fork) 暂时失败的行下一次自动补抓的时刻 (界面「下次自动重试」); 固定失败 / 已用完次数 / 关了自动补抓的行没有."""
+    if not auto_retry or retry_max <= 0 or capped(row, retry_max) or is_permanent_row(row.status):
         return None
     return due_at(row.last_failed_at, row.last_retry_at, row.retries)
 
@@ -98,7 +119,7 @@ async def schedule_backoff_retries(
     picked: list[int] = []
     due_rows: list[RescueFailure] = []
     for row in await repo.unresolved_rescue_failures():
-        if row.id is None or row.costar_only or capped(row, scraping.rescue_retry_max) or row.site in faulty:
+        if row.id is None or capped(row, scraping.rescue_retry_max) or row.site in faulty:
             continue
         if is_permanent_row(row.status):
             continue
@@ -113,7 +134,7 @@ async def schedule_backoff_retries(
         meta = films.get(row.metadata_id)
         if meta is None or meta.discarded_at is not None:
             continue
-        if not empty_wanted_fields(meta, row.wanted):
+        if not row.costar_only and not empty_wanted_fields(meta, row.wanted):
             # (B12) 想补的字段已经有值了: 这行失败记录没有用了, 直接结案 (不然每一轮都要再读一遍影片、再判一遍)
             nothing_to_fill.append(row.id)
             continue

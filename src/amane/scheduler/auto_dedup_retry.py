@@ -6,7 +6,7 @@
 
 - 只看待审 (``pending``) 行: 人判过的 (已合并 / 已驳回 / 已撤销) 不碰, 重判由完整的查重任务做 (它本来就只追加 / 替换待审, 不覆盖人判过的);
 - 条件: 大模型已启用且配好 (没配就还是进待审等人), 同一分类没有排队 / 运行中的查重; 翻译后端的闸 (连不上 / 模型不在列表) 合着时也等 (同一台服务);
-- 退避: 同一分类第 n 次重试后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (次数在进程内, 重启清零), 之后留给人工.
+- 退避: 同一分类第 n 次重试后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (次数与时间存盘, 重启不清零; 这一类没有模型失败的待审行了才清零), 之后留给人工.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from ..handlers.facet_dedup import MODEL_FAILED_REASON
 from ..handlers.models import FacetDedupKind, FacetDedupPayload
 from ..llm.availability import translation_gate
 from ..llm.facet_dedup import NfoLlmProvider
+from .retry_counts import RetryCounts, RetryState
 
 logger = structlog.get_logger()
 
@@ -45,12 +46,17 @@ _PAGE = 500
 
 class AutoDedupRetry:
     def __init__(
-        self, repo: Repository, get_hot: Callable[[], HotSettings], clock: Callable[[], float] = time.monotonic
+        self,
+        repo: Repository,
+        get_hot: Callable[[], HotSettings],
+        clock: Callable[[], float] = time.time,
+        *,
+        counts: RetryCounts | None = None,
     ) -> None:
         self._repo = repo
         self._get_hot = get_hot
         self._clock = clock
-        self._attempts: dict[FacetKind, tuple[int, float]] = {}
+        self._counts = counts or RetryCounts()
 
     def model_configured(self) -> bool:
         cfg = self._get_hot().nfo_import
@@ -66,6 +72,8 @@ class AutoDedupRetry:
             )
             if any(MODEL_FAILED_REASON in (row.reason or "") for row in rows):
                 out.append(kind)
+            else:
+                self._counts.clear(f"dedup:{kind}")  # 这一类没有失败的了: 下次再失败重新计数
         return out
 
     async def tick(self) -> int:
@@ -74,7 +82,8 @@ class AutoDedupRetry:
             return 0
         queued = 0
         for kind in await self._failed_kinds():
-            count, last = self._attempts.get(kind, (0, 0.0))
+            state = self._counts.get(f"dedup:{kind}")
+            count, last = state.count, state.last
             if count >= MAX_ATTEMPTS or (count and last + BACKOFF_BASE_SECONDS * 2 ** (count - 1) > self._clock()):
                 continue
             if await self._repo.find_tasks(
@@ -86,7 +95,7 @@ class AutoDedupRetry:
             )
             if task is None:
                 continue
-            self._attempts[kind] = (count + 1, self._clock())
+            self._counts.set(f"dedup:{kind}", RetryState(count + 1, self._clock()))
             queued += 1
             logger.info("auto dedup retry queued", kind=str(kind), attempt=count + 1, task_id=task.id)
             break  # 一轮一个分类: 同类型查重不并跑

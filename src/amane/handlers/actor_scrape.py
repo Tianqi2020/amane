@@ -1367,7 +1367,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:
-                rec.warning(
+                rec.info(
                     "actor site result dropped",
                     site=site,
                     actor_id=actor_id,

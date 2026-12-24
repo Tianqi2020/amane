@@ -23,6 +23,7 @@ from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, 
 from ..connections.log import connection_log
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
+from ..db.pool import pool_limits  # (fork)
 from ..db.profiling import DbLogPolicy
 from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
@@ -91,6 +92,7 @@ from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
+from ..scheduler import pause_state  # (fork)
 from ..scheduler.auto_dedup_retry import AutoDedupRetry  # (fork)
 from ..scheduler.auto_model_rerun import AutoModelRerun  # (fork)
 from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
@@ -100,6 +102,8 @@ from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任�
 from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
+from ..scheduler.retry_counts import FILE_NAME as RETRY_COUNTS_FILE
+from ..scheduler.retry_counts import RetryCounts  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.watcher import watcher_observer_timeout  # (fork) 轮询间隔
 from ..scheduler.worker import (
@@ -376,7 +380,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     plugin_manager.validate_hot_settings(hot, require_available=False)
 
     db_log_policy = DbLogPolicy()
-    engine = await create_async_engine_from_path(cold.db_path, policy=db_log_policy)
+    engine = await create_async_engine_from_path(
+        cold.db_path,
+        policy=db_log_policy,
+        pool=pool_limits(hot.worker.concurrency, hot.worker.effective_max_parked),  # (fork)
+    )
     # 向量 sidecar, 不纳入 Alembic; 删除该文件即清空索引. 惰性建立连接, 未使用语义检索时不创建文件.
     embeddings = EmbeddingStore(cold.data_dir / "embeddings.db")
     write_lock = asyncio.Lock()
@@ -657,6 +665,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         ),  # (fork) 与重建 worker 时同一个构造
     )
     repo.set_group_notifier(worker.notify_groups)
+    if paused := pause_state.load(cold.data_dir):  # (fork) 重启前按下的暂停还在
+        worker.set_paused(True)
+        logger.warning("worker stays paused across restart", paused_by=paused.by, paused_at=paused.at.isoformat())
     resume_pending = False
     resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start
@@ -676,6 +687,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 worker.set_paused(True)
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
+    try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
+        if revived := await repo.requeue_transient_failed(REQUEUE_ON_SHUTDOWN):
+            logger.info("tasks failed on temporary resource shortage requeued", count=revived)
+    except Exception:
+        logger.warning("requeue of transient failures failed", exc_info=True)
     await align_queued_priorities(repo, hot)  # (fork) 交互任务提档: 排队中的存量按设置校正
     await resolve_filled_elsewhere(
         repo, hot
@@ -846,11 +862,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     retranslate_task = asyncio.create_task(  # (fork) 翻译失败的自动重译
         AutoRetranslate(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
     )
+    retry_counts = RetryCounts(cold.data_dir / RETRY_COUNTS_FILE)  # (fork) 重试次数重启不清零
     dedup_retry_task = asyncio.create_task(
-        AutoDedupRetry(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
+        AutoDedupRetry(repo, lambda: config.hot, counts=retry_counts).run() if holds_ok else asyncio.sleep(0)
     )  # (fork) 查重待审因模型失败的自动重判
     model_rerun_task = asyncio.create_task(
-        AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store).run() if holds_ok else asyncio.sleep(0)
+        AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store, counts=retry_counts).run()
+        if holds_ok
+        else asyncio.sleep(0)
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
     rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
         rejudge_translations(repo, lineage_store, config.hot) if holds_ok else asyncio.sleep(0)

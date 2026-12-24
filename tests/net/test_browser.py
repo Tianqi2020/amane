@@ -2017,3 +2017,22 @@ async def test_solver_age_gate_page_is_refetched_directly_with_cookies():
     fetcher2 = _FakeFetcher([])
     plain = await _clearance_solver(web2, fetcher2).get_page("https://www.minnano-av.com/x", scope="minnano")
     assert plain[0] == age_page and fetcher2.calls == []
+
+
+@pytest.mark.asyncio
+async def test_solver_clearance_expired_by_age_does_not_trip_breaker():
+    """(fork, Q244) 每次拿到后放 30 分钟才用 (定时登录检查): 过期不计熔断; 刚拿到就被拒的照旧计."""
+    now = [1000.0]
+    web = _SolverWeb(_sessionless_clearance_handler)
+    fetcher = _FakeFetcher([(403, "x")] * 8)
+    solver = _clearance_solver(web, fetcher, monotonic=lambda: now[0])
+
+    for name in "abcde":
+        await solver.get_page(f"https://www.javlibrary.com/{name}", scope="jl")
+        now[0] += 30 * 60
+    assert len(fetcher.calls) == 4  # 每次都重新拿、重新试
+    assert "jl" not in solver._clearance_disabled
+
+    for name in "fghi":
+        await solver.get_page(f"https://www.javlibrary.com/{name}", scope="jl")
+    assert "jl" in solver._clearance_disabled
