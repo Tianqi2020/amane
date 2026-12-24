@@ -14,7 +14,7 @@ archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健�
   每轮最多 ``BATCH`` 部; 任务队列暂停时不排;
 - 只补抓这个站 (``only_sites``) 且一律不整理 (``no_organize``).
 
-同一个定时检查每 ``CHECK_SECONDS`` 另跑一次缺必需项影片的联网补查 (``handlers/online_check.py``).
+同一个定时检查每 ``CHECK_SECONDS`` 另跑一次缺项影片与演员的低优先级补问 (``handlers/online_check.py`` / ``actor_site_backfill.py``).
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
+from ..sources import runtime as sources_runtime
+from .actor_site_backfill import queue_actor_gap_backfill
 from .models import ScrapePayload
 from .online_check import queue_online_checks
 from .rescue_failures import empty_wanted_fields
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
     from ..config.manager import HotSettings
     from ..db.repository import Repository
     from ..db.rescue_failure_models import RescueFailure
+    from ..net.site_session import SessionStore
 
 logger = structlog.get_logger(__name__)
 
@@ -145,12 +148,14 @@ class RescueBackoffScheduler:
         *,
         poll_seconds: float = POLL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        get_sessions: Callable[[], SessionStore | None] = lambda: None,
     ) -> None:
         self._repo = repo
         self._get_hot = get_hot
         self._worker_paused = worker_paused
         self._poll = poll_seconds
         self._clock = clock
+        self._get_sessions = get_sessions
         self._next_check = clock()
         self._task: asyncio.Task[None] | None = None
 
@@ -187,5 +192,8 @@ class RescueBackoffScheduler:
             logger.info("rescue backoff retries queued", count=queued)
         if self._clock() >= self._next_check:
             self._next_check = self._clock() + CHECK_SECONDS
-            queued += await queue_online_checks(self._repo, self._get_hot())
+            hot, sessions = self._get_hot(), self._get_sessions()
+            queued += await queue_online_checks(self._repo, hot, sessions=sessions)
+            store = sources_runtime.get_store()
+            queued += await queue_actor_gap_backfill(self._repo, hot, store=store, sessions=sessions)
         return queued

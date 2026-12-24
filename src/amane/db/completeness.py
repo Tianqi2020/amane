@@ -445,6 +445,19 @@ def _source_none(raw: Mapping[str, Any], item: CompletenessItem) -> bool:
     return not any(_value_present(spec.kind, snapshot.get(key)) for snapshot in snapshots for key in spec.raw_keys)
 
 
+def snapshot_items(snapshot: Mapping[str, Any]) -> frozenset[CompletenessItem]:
+    """(fork) 一份站点快照给了哪些检查项 (补问按它算各站命中率)."""
+    return frozenset(
+        item
+        for item, spec in _SPECS.items()
+        if (
+            _source_actor_py(snapshot.get("actors"))
+            if item is CompletenessItem.ACTORS
+            else any(_value_present(spec.kind, snapshot.get(key)) for key in spec.raw_keys)
+        )
+    )
+
+
 def actors_unknown(meta: Metadata) -> ActorsUnknown | None:
     """演员名单为空时的原因; 有名单、或没有任何来源快照 (手工建的条目, 无从判断) 返回 None.
 

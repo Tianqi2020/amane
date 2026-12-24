@@ -18,9 +18,11 @@ from amane.handlers.actor_site_backfill import (
     BACKFILL_PRIORITY,
     BASELINE_SITES,
     KEYED_SITES,
+    queue_actor_gap_backfill,
     queue_site_backfill,
     sync_new_profile_sites,
 )
+from amane.handlers.online_check import PRIORITY as PRIORITY_BACKFILL
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -218,3 +220,16 @@ async def test_avbase_credit_backfill_waits_when_avbase_or_auto_scrape_is_off(re
     off = HotSettings.model_validate({"actor_scraping": {"auto_scrape": False}})
     assert await queue_avbase_credit_backfill(repo, off) == 0
     assert not await repo.list_backfilled_sites()  # 不记: 之后打开再补
+
+
+async def test_actor_gaps_ask_only_unasked_sites_once_and_dmm_last(repo: Repository) -> None:
+    actor = await _actor(repo, "丁", {"minnano": {"name": "丁"}})
+    hot = HotSettings.model_validate({"actor_scraping": {"profile_sites": ["minnano", "av_league", "dmm"]}})
+    assert await queue_actor_gap_backfill(repo, hot) == 1
+    [task] = await _queued(repo)
+    assert task.payload["actor_id"] == actor and task.payload["only_sites"] == ["av_league"]
+    assert task.payload["backfill"] is True and task.priority == PRIORITY_BACKFILL
+    await repo.fail_queued_tasks(error="结束")
+    assert await queue_actor_gap_backfill(repo, hot) == 0  # 每站只问一次; dmm 没有女优编号
+    off = HotSettings.model_validate({"scraping": {"online_backfill": False}})
+    assert await queue_actor_gap_backfill(repo, off) == 0

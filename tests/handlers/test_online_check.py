@@ -20,13 +20,16 @@ from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.online_check import (
     MAX_ATTEMPTS,
     PRIORITY,
+    lacks_daily_limit,
     missing_required,
     note_online_scrape,
     queue_online_checks,
     sites_for,
     unanswered_sites,
 )
+from amane.handlers.rescue_failures import named_site_answers
 from amane.net.errors import FailureReason
+from amane.net.site_session import SessionStore
 from amane.observability import SiteOutcomeKind, SiteOutcomeRecord
 from amane.parsing import ContentType
 
@@ -51,6 +54,7 @@ def _hot(required: Iterable[CompletenessItem] = (_ACTORS,), *, sites: Iterable[s
         "rescue_routes": {ContentType.CENSORED: ["avbase"]},
         "rescue_routes_seen": ScrapingConfig().rescue_routes_seen,
         "site_config": {"javdb": {"on_demand": True}},
+        "online_backfill": False,  # 这些用例只看必需项; 可补项另测
         **kw,
     }
     return HotSettings(
@@ -60,10 +64,19 @@ def _hot(required: Iterable[CompletenessItem] = (_ACTORS,), *, sites: Iterable[s
     )
 
 
-async def _film(repo: Repository, number: str = "ABC-123", **kw: Any) -> Metadata:
+async def _attach_file(repo: Repository, meta: Metadata) -> None:
+    libraries = await repo.list_libraries()
+    library = libraries[0] if libraries else await repo.create_library("lib", "/lib")
+    assert library.id is not None
+    await repo.create_media_file(library.id, path=f"/lib/{meta.number}.mp4", metadata_id=meta.id)
+
+
+async def _film(repo: Repository, number: str = "ABC-123", *, file: bool = True, **kw: Any) -> Metadata:
     """演员被清空的旧片: 库里只有 dmm 的快照, 快照里没有演员."""
     meta = await repo.upsert_metadata(number=number, title="t", raw={"dmm": {"title": "t", "actors": []}}, **kw)
     assert meta.id is not None
+    if file:
+        await _attach_file(repo, meta)
     return meta
 
 
@@ -145,7 +158,7 @@ async def test_film_emptied_offline_is_checked_online_before_it_counts_as_source
     assert await _state(repo, meta) is CompletenessState.MISSING
     (task,) = await _tasks(repo)
     assert task.priority == PRIORITY and task.payload["no_organize"] is True
-    assert "only_sites" not in task.payload and "fresh_sites" not in task.payload  # 问谁由第三段按触发条件定
+    assert task.payload["only_sites"] == ["avbase", "javdb"]  # 只点名没答复过的站
     # 还在排队 / 没到间隔都不重复排
     assert await queue_online_checks(repo, hot, now=_T0 + timedelta(days=9)) == 0
 
@@ -180,12 +193,12 @@ async def test_unanswered_sites_are_retried_by_name_then_given_up(repo: Reposito
         now += timedelta(days=8)
         assert await queue_online_checks(repo, hot, now=now) == 1, attempt
         (task,) = await _tasks(repo)
-        assert task.payload["fresh_sites"] == ["javdb"]  # 上次没轮到问的按需站点名去问
+        assert task.payload["only_sites"] == ["avbase", "javdb"]
         await _finish(repo)
         await note_online_scrape(repo, hot, meta, ScrapePayload.model_validate(task.payload), **failed, now=now)
     assert await _state(repo, meta) is CompletenessState.MISSING
     assert await queue_online_checks(repo, hot, now=now + timedelta(days=8)) == 0
-    assert await _state(repo, meta) is CompletenessState.SOURCE_NONE  # 次数用完
+    assert await _state(repo, meta) is CompletenessState.MISSING  # 次数用完停下, 仍是没问到
     assert await queue_online_checks(repo, hot, now=now + timedelta(days=60)) == 0
 
 
@@ -220,7 +233,6 @@ async def test_filled_locked_discarded_and_switched_off_films_are_left_alone(rep
     await _film(repo, "ABC-004")
     assert await queue_online_checks(repo, _hot(rescue_auto_retry=False), now=_T0) == 0
     assert await queue_online_checks(repo, _hot(required=[]), now=_T0) == 0
-    assert await queue_online_checks(repo, _hot(required=[CompletenessItem.RATING]), now=_T0) == 0
     assert await queue_online_checks(repo, hot, now=_T0) == 1
 
 
@@ -240,6 +252,8 @@ async def test_films_over_the_batch_are_marked_and_queued_next_round(repo: Repos
     hot = _hot()
     assert await queue_online_checks(repo, hot, now=_T0, limit=2) == 2
     assert [await _state(repo, film) for film in films] == [CompletenessState.MISSING] * 3
+    assert await queue_online_checks(repo, hot, now=_T0, limit=2) == 0  # 在途的占着名额
+    await _finish(repo)
     assert await queue_online_checks(repo, hot, now=_T0, limit=2) == 1
 
 
@@ -249,7 +263,7 @@ async def test_items_the_third_stage_never_asks_for_name_the_on_demand_sites(rep
     await _film(repo)
     assert await queue_online_checks(repo, _hot([CompletenessItem.STUDIO]), now=_T0) == 1
     (task,) = await _tasks(repo)
-    assert task.payload["fresh_sites"] == ["javdb"]
+    assert task.payload["only_sites"] == ["javdb"]
 
 
 class _Crawler:
@@ -278,6 +292,7 @@ async def test_queued_check_runs_through_the_scrape_handler(
     meta = await repo.upsert_metadata(
         number="ABC-123", title=base["title"], release="2018-08-19", raw={"dmm": MediaMetadata(**base).model_dump()}
     )
+    await _attach_file(repo, meta)
     hot = _hot()
     javdb = MediaMetadata.model_validate({**base, "actors": ["試験花子"]}) if found else None
     handler = ScrapeHandler(
@@ -292,3 +307,111 @@ async def test_queued_check_runs_through_the_scrape_handler(
     assert result.success is True
     assert await _state(repo, meta) is (CompletenessState.PRESENT if found else CompletenessState.SOURCE_NONE)
     assert len(await repo.online_checks()) == (0 if found else 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_several_missing_optional_items_ask_each_unasked_site_once(repo: Repository) -> None:
+    """导演、系列、评分、预告片同缺: 排一次, 只问没答复过的站; 低优先级."""
+    meta = await _film(repo)
+    hot = _hot(online_backfill=True)
+    assert await queue_online_checks(repo, hot, now=_T0) == 1
+    (task,) = await _tasks(repo)
+    assert task.priority == PRIORITY < -3
+    assert task.payload["only_sites"] == ["avbase", "javdb"] and task.payload["backfill"] is True
+    (check,) = (await repo.online_checks()).values()
+    assert {"directors", "series", "rating", "trailer"} <= set(check.items)
+    assert meta.id in await repo.list_metadata_ids(missing_items=[CompletenessItem.DIRECTORS])
+    assert meta.id not in await repo.list_metadata_ids(source_none_items=[CompletenessItem.DIRECTORS])  # 还没问
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_yields_to_normal_scrapes_and_skips_films_without_files(repo: Repository) -> None:
+    await _film(repo, "ABC-001", file=False)
+    hot = _hot()
+    assert await queue_online_checks(repo, hot, now=_T0) == 0  # 没有文件: 只记「还没问」
+    assert len(await repo.online_checks()) == 1
+    await _film(repo, "ABC-002")
+    await repo.create_task(TaskType.SCRAPE, ScrapePayload(number="XYZ-001"))
+    assert await queue_online_checks(repo, hot, now=_T0) == 0
+    await _finish(repo)
+    assert await queue_online_checks(repo, hot, now=_T0) == 1
+
+
+@pytest.mark.parametrize(("used", "queued"), [(0, 2), (3, 0), (1, 1)])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_uses_at_most_half_of_a_daily_budget(repo: Repository, used: int, queued: int) -> None:
+    """javdb 每天上限 8 次: 补问最多用到 4 次 (一部按 2 次算), 正常刮削已用的也算在内."""
+    for number in ("ABC-001", "ABC-002", "ABC-003"):
+        await _film(repo, number)
+    config = {"javdb": {"on_demand": True, "daily_limit": 8, "hourly_limit": 0}}
+    hot = _hot(sites=["dmm", "javdb"], site_config=config, rescue_routes={ContentType.CENSORED: []})
+    sessions = SessionStore()
+    sessions.sync(hot.scraping.site_config, {"javdb": frozenset({"example.test"})})
+    session = sessions.sessions()["javdb"]
+    for _ in range(used):
+        session.record_hit(sessions.wall_clock())
+    assert await queue_online_checks(repo, hot, now=_T0, sessions=sessions) == queued
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_switching_backfill_off_skips_queued_tasks(repo: Repository, resource_store: ResourceStore) -> None:
+    await _film(repo)
+    assert await queue_online_checks(repo, _hot(online_backfill=True), now=_T0) == 1
+    (task,) = await _tasks(repo)
+    handler = ScrapeHandler(repo=repo, factory=_Factory({}), resource_store=resource_store, pipeline_config=_hot())
+    result = await handler.handle(ScrapePayload.model_validate(task.payload))
+    assert result.result is not None and result.result.skipped == "backfill_off"
+
+
+def test_named_on_demand_site_that_answered_closes_its_failure_row() -> None:
+    """点名的按需站不在第三段报告里: 答复了也要记成有答复, 否则失败行永远重试."""
+    outcomes = [
+        _outcome("javdb", None, SiteOutcomeKind.OK),
+        _outcome("hmv", FailureReason.NOT_FOUND),
+        _outcome("javlibrary", FailureReason.CLOUDFLARE_CHALLENGE),
+        _outcome("dmm", None, SiteOutcomeKind.OK),
+    ]
+    entries = named_site_answers(["javdb", "hmv", "javlibrary"], outcomes, [])
+    assert entries == [{"site": "javdb", "status": "unused"}, {"site": "hmv", "status": "not_found"}]
+    assert named_site_answers(["javdb"], outcomes, [{"site": "javdb", "status": "accepted"}]) == []
+
+
+_NO_RESCUE: dict[ContentType, list[str]] = {ContentType.CENSORED: []}
+
+
+def _javdb_limit(daily: int | None) -> HotSettings:
+    config = {"on_demand": True, "daily_limit": daily, "hourly_limit": 0}
+    return _hot(sites=["dmm", "javdb"], site_config={"javdb": config}, rescue_routes=_NO_RESCUE)
+
+
+@pytest.mark.parametrize("daily", [0, None])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_site_without_a_daily_limit_is_never_asked(repo: Repository, daily: int | None) -> None:
+    """登录站每天上限为 0 / 没设: 不排; 上限设回来后下一轮接着问."""
+    await _film(repo)
+    assert await queue_online_checks(repo, _javdb_limit(daily), now=_T0) == 0
+    assert [c.attempts for c in (await repo.online_checks()).values()] == [0]
+    assert await queue_online_checks(repo, _javdb_limit(2400), now=_T0 + timedelta(hours=1)) == 1
+    (task,) = await _tasks(repo)
+    assert task.payload["only_sites"] == ["javdb"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_queued_backfill_rechecks_the_daily_limit_before_running(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    await _film(repo)
+    assert await queue_online_checks(repo, _javdb_limit(2400), now=_T0) == 1
+    (task,) = await _tasks(repo)
+    crawler = _Crawler(None)
+    handler = ScrapeHandler(
+        repo=repo, factory=_Factory({"javdb": crawler}), resource_store=resource_store, pipeline_config=_javdb_limit(0)
+    )
+    result = await handler.handle(ScrapePayload.model_validate(task.payload))
+    assert result.result is not None and result.result.not_asked == {"javdb": "这一站没有每天上限，先不补问"}
+    assert result.result.skipped == "no_daily_limit"
+
+
+def test_sites_without_login_need_no_daily_limit() -> None:
+    hot = _javdb_limit(0)
+    assert lacks_daily_limit(hot, "javdb") and not lacks_daily_limit(hot, "dmm")
