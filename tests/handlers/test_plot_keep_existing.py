@@ -130,6 +130,8 @@ def test_given_name_token_splits_at_script_boundaries_and_drops_particles() -> N
     assert given_name_tokens(["星野はるか"], "星野はるかは駅で待つ。") == []
     # 不是演员写法结尾的假名词照旧不收
     assert given_name_tokens(["星野はるか"], "みかんは甘い。") == []
+    # 别名里混着称呼: 结尾是普通词, 不是名
+    assert given_name_tokens(["個撮ナンパ#…黒ギャル"], "素敵!ギャルが来た。") == []
 
 
 def test_given_name_token_drops_a_leading_particle() -> None:

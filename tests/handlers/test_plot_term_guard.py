@@ -106,6 +106,26 @@ async def test_plot_altered_names_retry_without_cache_then_ok(repo: Repository, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry", "stored"),
+    [
+        ("⟦T1⟧与⟦T2⟧满身大汗地共演。", "木下ひまり与春陽モカ满身大汗地共演。"),
+        ("⟦T1⟧、⟦T2⟧汗だく共演。", "木下ひまり与春陽モカ汗だく共演。"),  # 重译没有更少: 留首译
+        ("木下阳葵满身大汗地共演。", "木下ひまり与春陽モカ汗だく共演。"),  # 重译改坏了人名
+    ],
+)
+async def test_a_short_untranslated_word_is_asked_once_more_but_is_not_a_failure(
+    repo: Repository, resource_store: ResourceStore, retry: str, stored: str
+) -> None:
+    translator = Replay(["⟦T1⟧与⟦T2⟧汗だく共演。", retry])
+
+    meta, failed, _ = await _run(repo, resource_store, translator)
+
+    assert [use_cache for _, use_cache in translator.calls] == [True, False]
+    assert (meta.plot, failed) == (stored, [])
+
+
+@pytest.mark.asyncio
 async def test_plot_altered_names_twice_keeps_original_and_flags(
     repo: Repository, resource_store: ResourceStore
 ) -> None:

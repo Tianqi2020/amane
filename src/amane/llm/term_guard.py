@@ -7,7 +7,7 @@
 片商 / 系列 / 厂牌名不在这里处理: 简介要求全是中文, 它们应写成官方拉丁字母写法, 由提示词里的参考表约束 (``glossary_note``).
 
 匹配口径: 名字字间允许一个空格 (维基写成「水谷 あおい」); 片假名开头 / 结尾的名字前后不能紧挨片假名或「ー」,
-字母 / 数字开头 / 结尾的名字前后不能紧挨字母数字, 避免「ニック」命中「テクニック」; 2 个字的纯平假名名字前面不能紧挨平假名, 3 字以上的只排除落在普通词里的 (``kana_words``); 多个名字重叠时长名优先.
+字母 / 数字开头 / 结尾的名字前后不能紧挨字母数字, 避免「ニック」命中「テクニック」; 2 个字的纯平假名名字前面不能紧挨平假名、后面要接得上助词, 3 字以上的只排除落在普通词里的 (``kana_words``); 多个名字重叠时长名优先.
 原文本身带 ``⟦`` ``⟧`` 时不做替换 (无法区分), 只做译后核对.
 
 纯函数, 不依赖数据库; 术语表由调用方收集 (``handlers/translate_terms.py``).
@@ -21,7 +21,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .kana_words import FUNCTION_WORDS, ordinary_word_guard
+from .kana_words import FUNCTION_WORDS, NAME_TAIL, ordinary_word_guard
 from .plot_words import maker_names
 
 __all__ = [
@@ -124,6 +124,8 @@ def term_pattern(term: str) -> str:
         short = len(term) <= _SHORT_HIRAGANA or term in FUNCTION_WORDS
         starts = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}])|(?={body}(?:{HONORIFICS})))"
         prefix = (starts if short else "") + ordinary_word_guard(term)
+        if len(term) <= _SHORT_HIRAGANA:
+            return f"{prefix}{body}(?={NAME_TAIL})"  # (fork)
     else:
         prefix = f"(?<![{head}])" if head else ""
     return prefix + body + (f"(?![{tail}])" if tail else "")

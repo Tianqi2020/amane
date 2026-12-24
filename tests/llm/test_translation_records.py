@@ -63,6 +63,30 @@ def test_only_the_value_that_ended_up_in_the_library_is_recorded() -> None:
     assert rows[0]["source_key"] is None and rows[0]["payload_sha256"] is None  # 没有 field_sources 就不编造
 
 
+@pytest.mark.parametrize(
+    ("field", "output", "stored"),
+    [
+        (MetadataField.PLOT, "她&amp;他。", "她&他。"),
+        (MetadataField.PLOT, "第一句。\u3000第二句。", "第一句。 第二句。"),
+        (MetadataField.PLOT, "剧情。\n特集はこちら！", "剧情。"),
+        (MetadataField.PLOT, "特集はこちら！", None),  # 清理后什么也不剩: 库里没有简介, 不记
+        (MetadataField.TITLE, "她&amp;他", "她&他"),
+        (MetadataField.TAGS, "S&amp;M", "S&M"),
+    ],
+)
+def test_translation_is_recorded_when_only_the_cleanup_before_saving_changed_it(
+    field: MetadataField, output: str, stored: str | None
+) -> None:
+    raw = _raw()
+    meta = _meta(raw)
+    setattr(meta, str(field), [stored] if field is MetadataField.TAGS else stored)
+    event = _event(field, output)
+    rows = build_translation_rows([event], meta, {}, raw, task_id=1)
+    assert [r["output"] for r in rows] == ([] if stored is None else [output])
+    if stored is not None:
+        assert (str(field), stored) in translation_marks([event])
+
+
 def test_values_steps_replace_processed_with_the_translation_mark() -> None:
     raw = _raw()
     meta = _meta(raw, title="好标题")

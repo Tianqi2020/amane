@@ -67,7 +67,7 @@ class Rig:
     def __init__(self, repo: Repository, store: ResourceStore, cache: TranslationCache) -> None:
         self.repo = repo
         self.script = Script()
-        cfg: HotSettings = hot(["dmm"])
+        self.cfg = cfg = hot(["dmm"])
         cfg.scraping.field_language = {MetadataField.PLOT: Language.ZH_CN}
         cfg.llm.translate_fields = [MetadataField.PLOT]
         self.scrape = ScrapeHandler(
@@ -169,6 +169,43 @@ async def test_unavailable_service_never_replaces_the_stored_chinese(rig: Rig, e
     assert await rig.run(forced, error, error) == (PlotOutcome.UNAVAILABLE, RESIDUE_STORED)
     (retry,) = rig.retries
     assert await rig.run(retry, GOOD) == (PlotOutcome.OK, GOOD_STORED)
+
+
+GOOD_AGAIN = "错过末班车的夜晚，⟦T1⟧与青梅竹马重逢，两人在月台上一直聊到天亮。"
+GOOD_AGAIN_STORED = GOOD_AGAIN.replace("⟦T1⟧", "松本いちか")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rejected", "outcome"),
+    [
+        ([ALTERED, ALTERED], PlotOutcome.NAMES_ALTERED),
+        ([PLOT, PLOT], PlotOutcome.INVALID_OUTPUT),
+        ([TimeoutError("slow")] * 2, PlotOutcome.UNAVAILABLE),
+    ],
+)
+async def test_retry_of_a_forced_retranslation_asks_the_model_even_if_the_stored_plot_is_fine(
+    rig: Rig, rejected: list[str | Exception], outcome: PlotOutcome
+) -> None:
+    """要求重译而没译好: 库里的旧译文合格也得再问模型, 不能沿用旧译文就算重译过."""
+    assert await rig.run(FIRST, GOOD) == (PlotOutcome.OK, GOOD_STORED)
+    forced = FIRST.model_copy(update={"use_cache": {CacheKind.metadata}, "parts": {ScrapePart.translation}})
+    assert await rig.run(forced, *rejected) == (outcome, GOOD_STORED)
+    (retry,) = rig.retries
+    assert await rig.run(retry, GOOD_AGAIN) == (PlotOutcome.OK, GOOD_AGAIN_STORED)
+
+
+@pytest.mark.asyncio
+async def test_retry_only_asks_for_the_plot(rig: Rig) -> None:
+    rig.cfg.scraping.field_language[MetadataField.TITLE] = Language.ZH_CN
+    rig.cfg.llm.translate_fields = [MetadataField.TITLE, MetadataField.PLOT]
+    await rig.run(FIRST, "旧标题", GOOD)
+    forced = FIRST.model_copy(update={"use_cache": {CacheKind.metadata}, "parts": {ScrapePart.translation}})
+    assert (await rig.run(forced, "新标题", *[TimeoutError("slow")] * 2))[0] is PlotOutcome.UNAVAILABLE
+    (retry,) = rig.retries
+    assert await rig.run(retry, GOOD_AGAIN) == (PlotOutcome.OK, GOOD_AGAIN_STORED)
+    meta = await rig.repo.get_metadata(rig.metadata_id)
+    assert meta is not None and meta.title is not None and "新标题" in meta.title
 
 
 @pytest.mark.asyncio

@@ -38,9 +38,11 @@ __all__ = [
     "MODEL_NOTE_PREFIX",
     "ResidueJudgement",
     "is_common_katakana",
+    "is_genre_word",
     "is_proper_noun",
     "judge_residue",
     "kana_residue",
+    "stray_kana",
 ]
 
 KEPT_NOTE_PREFIX = "kept_original:"
@@ -112,6 +114,22 @@ def kana_residue(text: str, names: Iterable[str]) -> list[str]:
     return [run for run in _RESIDUE.findall(text) if run.strip("ー")]
 
 
+_QUOTED = re.compile("「([^「」]+)」|『([^『』]+)』|“([^“”]+)”|【([^【】]+)】")
+
+
+def stray_kana(text: str, source: str, names: Iterable[str]) -> int:
+    """(fork) 译文里不够 ``MIN_RESIDUE_LEN`` 的假名段共几个假名 (「汗だく」「ちんP」): 去掉人名、注音, 以及原文括号里原样留下的词 (「あや」).
+
+    这么短的多半是专名的一截 (「柏木ハウス」), 分不出是不是漏译, 所以只用来决定要不要再问一次、两份译文取哪份, 不算不合格."""
+    quoted = {next(filter(None, m.groups())) for m in _QUOTED.finditer(source)}
+    for name in sorted({n for n in names if n}, key=len, reverse=True):
+        text = compiled_term(name).sub(" ", text)
+    for word in sorted(quoted, key=len, reverse=True):
+        text = text.replace(word, " ")
+    text = _READING.sub(" ", text)
+    return sum(len(run) for run in _RUN.findall(text) if len(run) < MIN_RESIDUE_LEN and run.strip("ー"))
+
+
 def _quoted_in(run: str, source: str) -> bool:
     """原文里这个假名段恰好被「」或『』括起来."""
     return f"「{run}」" in source or f"『{run}』" in source
@@ -139,6 +157,11 @@ def _common_roots() -> tuple[str, ...]:
 def is_common_katakana(word: str) -> bool:
     """(fork) 整个词就是常见外来语 (「アイドル」)."""
     return word in _common_roots()
+
+
+def is_genre_word(word: str) -> bool:
+    """(fork) 整个词就是类别表里的类别名或常见外来语 (「ギャル」「メイド」)."""
+    return word in _genre_terms() or is_common_katakana(word)
 
 
 def _has_common_root(run: str) -> bool:

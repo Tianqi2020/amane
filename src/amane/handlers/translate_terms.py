@@ -10,7 +10,7 @@ from collections.abc import Iterable, Sequence
 
 from ..llm.plot_words import is_maker_name
 from ..llm.term_guard import HONORIFICS, compiled_term, is_katakana_name, squash, starts_a_word
-from ..llm.term_keep import is_common_katakana
+from ..llm.term_keep import is_common_katakana, is_genre_word
 from ..utils.language import has_han
 
 __all__ = [
@@ -197,6 +197,8 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
         for token in ends:
             if not _MIN_TOKEN <= len(token) <= _MAX_TOKEN or token in found or token in _PARTICLES:
                 continue  # 「はちゃんと」去掉首尾剩「ちゃん」, 恰是别名「〇〇ちゃん」的结尾, 不是名
+            if kind == "k" and is_genre_word(token):
+                continue  # (fork) 别名里混着「個撮…黒ギャル」这样的称呼, 结尾是普通词
             score = _tail_score(pool, token, kind)
             if score > level:
                 best, level = token, score

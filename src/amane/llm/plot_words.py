@@ -45,6 +45,7 @@ _WORDS: tuple[_Word, ...] = (
     _Word(re.compile("ノドイキ"), "喉での絶頂"),
     _Word(re.compile("円女交際"), "援助交際"),
     _Word(re.compile("老害"), "迷惑な老人"),
+    _Word(re.compile("下から目線"), "低姿勢"),
     _Word(re.compile("拘束椅子"), "拘束用の椅子"),
     _Word(re.compile("(?<![ァ-ヺー])レイヤー界"), "コスプレ界"),
     _Word(re.compile("(?<![の々一-鿿])嫁・"), "息子の嫁・", _WITH_HER_IN_LAWS),  # 后接人名时会译成「岳母」
@@ -62,8 +63,10 @@ _MAKER_NAMES = {
     "溜池ゴロー": "Tameike Goro",
     "マドンナ": "MADONNA",
     "エムズ": "M's",
+    "kawaii*": "KAWAII",
+    "kawaii": "KAWAII",
 }
-"""片商名的片假名写法 -> 片库里的展示名: 照原样送会被音译或当成普通词."""
+"""片商名的写法 -> 译文里用的写法 (多是片库里的展示名): 照原样送会被音译或当成普通词 (小写的 kawaii 会译成「可爱」)."""
 
 _MADONNA = re.compile(
     "(?<![ァ-ヺー])マドンナ(?=[のへ]?専属|から|より|史上|が贈る|[へに]?移籍|[）)×])|(?<=[×（(])マドンナ(?![ァ-ヺー])"
@@ -75,6 +78,8 @@ def _maker_pattern(name: str) -> re.Pattern[str]:
     """前后连着别的片假名时是另一个词的一截; 以感叹号结尾的写法自己收了尾, 后面不看 (「ダスッ！ザーメン」)."""
     if name == "マドンナ":
         return _MADONNA
+    if name.isascii():
+        return re.compile(f"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])")
     tail = "" if name.endswith(("！", "!")) else "(?![ァ-ヺー])"
     return re.compile(f"(?<![ァ-ヺー]){re.escape(name)}{tail}")
 

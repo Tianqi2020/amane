@@ -158,7 +158,7 @@ from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, Translati
 from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_glossary
-from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
+from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue, stray_kana
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
 from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translation_reason, prior_translations
 from ..media import MaterializedImages, RatioGate, materialize_images
@@ -299,6 +299,11 @@ def _residue_names(terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) ->
 def _kana_residue(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> list[str]:
     """译文去掉这部片的人名 (必需与别名) 与汉字名后的假名注音后残留的连续假名段 (口径见 ``llm/term_keep.py``)."""
     return kana_residue(text, _residue_names(terms))
+
+
+def _worth_reasking(text: str, plot: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> bool:
+    """(fork) 译文里有没译的假名, 值得跳过缓存再问一次; 不足 4 个字的短残段也算, 但只有重译的残段更少才换 (``_retry_worse``)."""
+    return bool(_kana_residue(text, terms)) or stray_kana(text, plot, _residue_names(terms)) > 0
 
 
 UNAVAILABLE_STREAK_LOG_EVERY = 50
@@ -1122,6 +1127,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     prior_plots=_prior_plots(prior),
                     source_plot=_source_plot(prior),
                     plot_records=_plot_records(prior_records),
+                    retranslate=payload.translation_retry > 0,  # (fork)
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -1131,7 +1137,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     result.metadata,
                     translate_hot,
                     translator,
-                    CacheKind.trans in payload.use_cache,
+                    CacheKind.trans in payload.use_cache or payload.translation_retry > 0,
                     result.raw,
                     tag_chain=field_priority[MetadataField.TAGS],  # (fork)
                 )
@@ -3344,9 +3350,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         prior_plots: Sequence[str] = (),
         source_plot: str | None = None,
         plot_records: Mapping[str, PriorTranslation] | None = None,
+        retranslate: bool = False,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
-        ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
+        ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存. ``retranslate`` 为真 (队尾重译, fork) 时库里合格的旧简介也不沿用, 只在没译好时留着;
+        重译只为简介, 标题照常用缓存.
         返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名. ``kept_terms_out`` 非空时收集简介里合法保留的原文词.
         """
         failed: list[str] = []
@@ -3355,7 +3363,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # (导入记录与落库值逐字比对) 已不存在 (比对只在网上完全没有这个字段时兜底).
         if MetadataField.TITLE in fields and metadata.title:
             translated = await self._translate_field(
-                translator, metadata.title, field_language, MetadataField.TITLE, use_cache
+                translator, metadata.title, field_language, MetadataField.TITLE, use_cache or retranslate
             )
             if translated:
                 metadata.title = translated
@@ -3365,6 +3373,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             terms = await self._plot_terms(metadata)
             kept: list[str] = []
             target = field_language.get(MetadataField.PLOT)
+            reuse_stored = use_cache and not retranslate  # (fork)
             # 基线: 缓存和第二层都没有这部片简介的译文记录 (``plot_has_record`` 为假), 库里的简介已是合格的目标语言译文 ->
             # 把它当作当前原文的译文, 不调模型 (没有证据表明原文变过); 以后原文哈希对不上才重新翻译.
             # 旧 NFO 不是可靠来源: 库里简介来自旧 NFO (或来源不明) 时不立基线, 在线照常翻译, 离线算「需要模型」并保留库里原值.
@@ -3372,7 +3381,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             baseline = (
                 (strip_promo_boilerplate(existing_plot) or existing_plot)  # (fork) 沿用的库内译文同样去掉宣传套话
                 if existing_plot
-                and use_cache
+                and reuse_stored
                 and not plot_has_record
                 and plot_source
                 and plot_source != NFO_SOURCE
@@ -3389,7 +3398,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translator,
                 metadata,
                 field_language,
-                use_cache,
+                reuse_stored,
                 terms,
                 existing_plot=existing_plot,
                 plot_source=plot_source,
@@ -3410,7 +3419,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 cleaned
                 and existing_plot
                 and cleaned != existing_plot
-                and use_cache
+                and reuse_stored
                 and plot_source
                 and plot_source != NFO_SOURCE
                 and target is not None
@@ -3748,7 +3757,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         比两个短词更差). 只看能客观判定的指标, 不因两次译法不同就回退: 重译把词译成了中文就是译好了."""
         names = _residue_names(terms)
         before, after = judge_residue(first, plot, names), judge_residue(retry, plot, names)
-        return sum(map(len, after.failed)) > sum(map(len, before.failed))
+        was, now = sum(map(len, before.failed)), sum(map(len, after.failed))
+        # (fork) 首译只有不足 4 个字的短残段: 多半是专名, 重译没有更少就留首译, 免得每次重刮都换一份译文
+        stray_was, stray_now = stray_kana(first, plot, names), stray_kana(retry, plot, names)
+        if was == now == 0 and stray_was:
+            return stray_now >= stray_was
+        return now > was
 
     @staticmethod
     async def _recache_first(
@@ -3832,7 +3846,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translator, plot, field_language, MetadataField.PLOT, use_cache, glossary=glossary
             )
             both: tuple[str, ...] = ()
-            if raw is not None and _kana_residue(raw, terms) and not offline.blocking():
+            if raw is not None and _worth_reasking(raw, plot, terms) and not offline.blocking():
                 # 有一段没译 (START-253「【成人式マジックはあります】」): 跳过缓存重译一次, 再按口径判定.
                 # (fork) 离线闸门不放行时不重译: 重译要调模型, 拿到的就是上次 (重算调模型那次) 定下写回缓存的那份, 采用与重算得一样
                 current().info("plot translation left Japanese, retrying", number=metadata.number)
@@ -3882,7 +3896,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return fallback, False
             restored = guarded.restore(raw)
             if restored is not None and not guarded.missing(restored):
-                if attempt == 1 and _kana_residue(restored, terms) and not offline.blocking():
+                if attempt == 1 and _worth_reasking(restored, plot, terms) and not offline.blocking():
                     # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的. (fork) 离线闸门不放行时不重译, 同上.
                     current().info("plot translation left Japanese, retrying", number=metadata.number)
                     fallback, fallback_raw = restored, raw

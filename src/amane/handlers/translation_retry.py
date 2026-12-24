@@ -2,8 +2,9 @@
 
 - **何时排**: 问过模型而译文不合格时. 写库的刮削自己排; 放行调模型且自动采用的离线重算 (``RecomputeHandler``) 替它算出的片排.
   离线采用与只读缓存的重算没问过模型, 不排;
-- **怎么排**: 只重译 (``parts=[translation]``) 的刮削, 优先级 ``RETRY_PRIORITY`` 低于其它刮削, 总在同类任务的队尾. 它照常读译文缓存:
-  上次那份不合格, 所以跳过缓存再问一次模型; 期间已经译好的 (同一原文在别处译成了) 直接用, 不再问;
+- **怎么排**: 只重译 (``parts=[translation]``) 的刮削, 优先级 ``RETRY_PRIORITY`` 低于其它刮削, 总在同类任务的队尾. 库里的旧译文即使合格也不沿用,
+  否则要求重译而没译好的片只会留着旧译文. 上次那份不合格的译文在缓存里时照常读缓存: 读到它才再问一次, 与新译文比过取好的,
+  期间同一原文在别处译成了就直接用; 上次没留下译文 (不是译文 / 服务没给出) 时简介跳过缓存, 免得读到更早的译文 (标题与标签照常用缓存);
 - **怎么问**: 由翻译器定; 同样的请求多半得到同样的输出, 所以本机 sakura 模型每次换一种问法 (``llm/ask_style.py``);
 - **几次**: 仍不合格就再排一次队尾, 最多 ``MAX_RETRIES`` 次, 之后留给人工 (影片照旧标「翻译失败」);
 - **不算在内**: 翻译服务不可用 (连不上 / 超时 / 模型不存在) 且简介仍是原文的, 由 ``scheduler/auto_retranslate.py`` 在服务恢复后重译;
@@ -25,7 +26,7 @@ from ..llm.failures import TranslationFailureKind, TranslationRecorder
 from ..llm.term_guard import compiled_term
 from ..parsing import ContentType
 from ..utils.language import has_han
-from .models import PlotOutcome, ScrapePart, ScrapePayload
+from .models import CacheKind, PlotOutcome, ScrapePart, ScrapePayload
 from .protocol import FollowupTask
 
 logger = structlog.get_logger()
@@ -68,12 +69,14 @@ def retry_followups(
     if retried >= MAX_RETRIES:
         logger.warning("plot translation retries exhausted", number=number, outcome=str(outcome), retries=retried)
         return []
+    rejected_cached = outcome in (PlotOutcome.NAMES_ALTERED, PlotOutcome.RESIDUE)
     logger.info("plot translation retry queued", number=number, outcome=str(outcome), retry=retried + 1)
     payload = ScrapePayload(
         number=number,
         content_type=content_type,
         variant=variant,
         media_file_id=media_file_id,
+        use_cache={CacheKind.metadata, CacheKind.trans} if rejected_cached else {CacheKind.metadata},
         parts={ScrapePart.translation},
         no_organize=True,
         translation_retry=retried + 1,
