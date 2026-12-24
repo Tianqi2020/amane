@@ -753,9 +753,14 @@ def _is_section(title: str) -> bool:
     return any(keyword in folded for keyword in _SECTION_KEYWORDS)
 
 
+_VISIBLE_TEXT = (
+    ".//text()[not(ancestor::style) and not(ancestor::script) and not(ancestor::*[contains(@class, 'mw-editsection')])]"
+)
+
+
 def _clean_text(node: Selector) -> str:
     """节点文本: 取真实文本 (不按子节点补空格), 去引用标记并收拢空白."""
-    return _clean_inline("".join(node.xpath(".//text()").getall()))
+    return _clean_inline("".join(node.xpath(_VISIBLE_TEXT).getall()))  # (fork) 不取样式、脚本与编辑链接
 
 
 def _clean_inline(text: str) -> str:
