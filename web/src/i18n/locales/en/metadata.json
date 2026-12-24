@@ -240,7 +240,7 @@
     "commentSortNewest": "Newest first",
     "commentSortOldest": "Oldest first",
     "deleteCommentTitle": "Delete comment",
-    "deleteCommentMessage": "This cannot be undone",
+    "deleteCommentMessage": "You can restore it under Data › Change history",
     "playTrailer": "Play trailer",
     "closeTrailer": "Close trailer",
     "trailerFailed": "This trailer could not be played",
@@ -558,7 +558,7 @@
   },
   "notFound": "Film not found",
   "invalidId": "Invalid film ID",
-  "confirmDelete": "Delete film #{{id}}? This cannot be undone",
+  "confirmDelete": "Delete film #{{id}}? You can restore it under Data › Change history",
   "empty": "No films",
   "editor": {
     "title": {

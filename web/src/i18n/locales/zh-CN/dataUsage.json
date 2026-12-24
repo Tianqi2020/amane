@@ -197,6 +197,10 @@
     "library_undo": {
       "name": "测试模式撤销区",
       "note": "测试模式暂存的原文件, 撤回要用它. 不可在此清除, 请到设置的测试模式一节处理."
+    },
+    "undo_records": {
+      "name": "修改记录的留档",
+      "note": "删除与改动之前留下的内容. 清掉后这些记录恢复不了."
     }
   },
   "sourcesPurge": {
@@ -400,9 +404,8 @@
     "failed": "清除空条目失败",
     "none": "没有可清除的空条目",
     "confirmTitle": "删除空条目",
-    "confirmBody": "将删除 {{total}} 个没有任何影片关联的条目 ({{lines}}). 删除前会备份数据库并留档被删条目, 但界面上不能撤销. 确定?",
+    "confirmBody": "将删除 {{total}} 个没有任何影片关联的条目 ({{lines}}). 删除前会备份数据库, 删掉的条目可在「修改记录」里放回. 确定?",
     "done": "已删除 {{total}} 个空条目.",
-    "archive": "留档: {{path}}.",
     "backup": "备份: {{path}}.",
     "truncated": "共 {{total}} 个",
     "columns": {
@@ -428,11 +431,7 @@
       "manual_id": "手填过编号",
       "restored": "放回过"
     },
-    "archived": "清掉过的条目",
-    "archivedNone": "还没有",
-    "restore": "放回",
-    "restoreFailed": "放回没做成",
-    "restoredMissing": "条目已放回, 但有 {{value}} 行连带记录没能写回"
+    "history": "清掉的条目在「修改记录」里放回"
   },
   "backups": {
     "show": "查看每份备份",

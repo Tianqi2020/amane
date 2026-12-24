@@ -127,7 +127,8 @@
       "recompute": "重算",
       "schedules": "定时 | 计划任务 | cron",
       "manual": "帮助 | 说明书"
-    }
+    },
+    "history": "修改记录"
   },
   "defaults": {
     "set": "设为默认",

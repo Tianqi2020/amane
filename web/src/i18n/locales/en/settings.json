@@ -43,7 +43,8 @@
     "name_zh": "Chinese names",
     "series_catalog": "Series completion images",
     "series_shelf": "Library series rows",
-    "dependencies": "Checks and updates"
+    "dependencies": "Checks and updates",
+    "undo": "Change history"
   },
   "layout": {
     "groups": {
@@ -192,7 +193,8 @@
     "community_cast": "How the actor page's \"FC2 works (community records)\" block behaves. The records come from fan-maintained sites, are for reference only and never go into metadata or NFO",
     "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only",
     "access": "Which devices can open this service. This computer always can; phones, tablets and other computers on the local network must be in one of the networks below, otherwise opening a page or calling the API is refused. From another device, open this computer's LAN IP and port (for example http://192.168.1.20:5173). With the API token off (the default in development mode), any device in these networks can open the app and change settings",
-    "series_shelf": "In the poster view of the library's Series tab, a row that does not fit flips left and right. Hovering the arrow zones on either side flips right away; the options below are for hovering the leftmost or rightmost movie"
+    "series_shelf": "In the poster view of the library's Series tab, a row that does not fit flips left and right. Hovering the arrow zones on either side flips right away; the options below are for hovering the leftmost or rightmost movie",
+    "undo": "A copy is kept before films, libraries, actor profiles, comments, feeds and the like are removed; restore them under Data › Change history. This sets how long copies are kept"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -4403,6 +4405,16 @@
             "claude": "Claude CLI"
           }
         }
+      }
+    },
+    "undo": {
+      "retention_days": {
+        "label": "Retention (days)",
+        "description": "Expired records and their archives are removed and can no longer be restored. 0 keeps them forever"
+      },
+      "max_gb": {
+        "label": "Size limit (GB)",
+        "description": "When archives exceed this, the oldest restored records are removed first. 0 means no limit"
       }
     }
   },

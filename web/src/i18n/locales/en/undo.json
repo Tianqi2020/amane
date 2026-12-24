@@ -1,0 +1,35 @@
+{
+  "title": "Change history",
+  "restore": "Restore",
+  "restoreBatch": "Restore whole batch",
+  "detail": "Changes",
+  "search": "Search by name",
+  "summary": "{{total}} records, archives use {{size}} MB",
+  "empty": "No records",
+  "failed": "Operation failed",
+  "bySystem": "automatic",
+  "archiveMissing": "The archive file is gone",
+  "secretChanged": "Changed (the old value is not kept and cannot be restored)",
+  "truncated": "Only the first 200 rows are listed",
+  "states": {
+    "all": "All",
+    "open": "Not restored",
+    "restored": "Restored"
+  },
+  "ops": {
+    "delete": "Deleted",
+    "update": "Changed",
+    "insert": "Added"
+  },
+  "confirm": {
+    "title": "Restore",
+    "one": "Restore \"{{title}}\"? Anything edited since then keeps its current value.",
+    "batch": "Restore the whole batch containing \"{{title}}\"? Anything edited since then keeps its current value."
+  },
+  "result": {
+    "already": "This record was already restored",
+    "restored": "Restored {{value}} items",
+    "missing": "{{value}} rows could not be restored:",
+    "skipped": "{{value}} values were left as they are:"
+  }
+}

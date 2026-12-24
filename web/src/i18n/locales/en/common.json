@@ -127,7 +127,8 @@
       "recompute": "recalculate",
       "schedules": "cron | timer",
       "manual": "help | guide"
-    }
+    },
+    "history": "Change history"
   },
   "defaults": {
     "set": "Set as default",
