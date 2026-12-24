@@ -90,6 +90,7 @@ class TestSchedules:
             "type": "series_refresh",
             "series_id": None,
             "catalog_id": None,
+            "catalog_ids": [],
             "subscribed_only": False,
             "subscribe": False,
             "reclassify": False,

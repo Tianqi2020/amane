@@ -44,7 +44,7 @@ async def test_records_replace_per_scrape_and_revoked_rows_stay(repo: Repository
     # 重刮: 整组替换, 撤回过的行保留且同名新行不再写.
     await repo.replace_costar_records(meta.id, [_entry("甲", "adopted"), _entry("丙", "adopted")])
     after = {i["name"]: i["status"] for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]}
-    assert after == {"甲": "revoked", "丙": "adopted"}
+    assert after == {"甲": "revoked", "乙": "withdrawn", "丙": "adopted"}  # 不再判出的行留作历史
 
     assert (await client.post(f"metadata/{meta.id}/costars/revoke", json={"name": "无此人"})).status_code == 404
     assert (await client.get("metadata/99999/costars")).status_code == 404

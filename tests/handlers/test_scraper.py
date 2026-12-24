@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
+import pytest_asyncio
 from pydantic import ValidationError
 
 from amane.aggregate import AggregatedMetadata
@@ -1126,6 +1127,11 @@ class TestScrapeTranslation:
 
 
 class TestRefreshHandler:
+    @pytest_asyncio.fixture(autouse=True)
+    async def _scan_library(self, repo: Repository, tmp_path) -> None:
+        """扫描的媒体库要存在 (库刚被删时扫描直接判失败)."""
+        await repo.create_library(name="scan", path=str(tmp_path))
+
     @pytest.mark.asyncio(loop_scope="function")
     async def test_scan_and_add_files(self, repo: Repository, tmp_path):
         """扫描目录, 注册新文件"""

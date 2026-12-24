@@ -1,5 +1,7 @@
 """(fork) 审核记录不物理删除: 重算换掉或撤掉的行留作历史."""
 
+import pytest
+
 from amane.db.models import (
     ActorFieldReviewKind,
     ActorFieldReviewStatus,
@@ -9,6 +11,8 @@ from amane.db.models import (
 )
 from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
 from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio
 
 
 def _draft(value: str, field: MetadataField = MetadataField.STUDIO) -> NfoFieldReview:

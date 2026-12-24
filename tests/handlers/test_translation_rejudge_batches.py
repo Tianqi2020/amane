@@ -91,13 +91,13 @@ async def test_rejudge_resumes_without_queueing_twice(
     monkeypatch.setattr(translation_rejudge, "_mark", stop_after_first_batch)
     seen = _counting(monkeypatch)
     threads: list[int] = []
-    check = translation_rejudge.check_translation
+    compare = translation_rejudge._bad_actors
 
-    def checked(*args):
+    def compared(*args):
         threads.append(threading.get_ident())
-        return check(*args)
+        return compare(*args)
 
-    monkeypatch.setattr(translation_rejudge, "check_translation", checked)
+    monkeypatch.setattr(translation_rejudge, "_bad_actors", compared)
     await rejudge_translations(repo, store, _hot())
     assert REJUDGE_ID not in await rerun_rule_ids(store)
     assert await _queued(repo) == ids[:1]

@@ -56,6 +56,7 @@ async def test_future_semantic_schedule_stays_idle(repo: Repository) -> None:
             {
                 "series_id": None,
                 "catalog_id": None,
+                "catalog_ids": [],
                 "subscribed_only": False,
                 "subscribe": False,
                 "reclassify": False,
@@ -68,6 +69,7 @@ async def test_future_semantic_schedule_stays_idle(repo: Repository) -> None:
             {
                 "series_id": None,
                 "catalog_id": 3,
+                "catalog_ids": [],
                 "subscribed_only": False,
                 "subscribe": False,
                 "reclassify": False,
@@ -80,6 +82,7 @@ async def test_future_semantic_schedule_stays_idle(repo: Repository) -> None:
             {
                 "series_id": None,
                 "catalog_id": None,
+                "catalog_ids": [],
                 "subscribed_only": True,
                 "subscribe": False,
                 "reclassify": False,

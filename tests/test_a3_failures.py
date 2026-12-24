@@ -54,7 +54,7 @@ def test_alert_after_repeated_failures_and_gone_after_success(board: AlertBoard)
 @pytest.mark.asyncio
 async def test_background_actions_report(board: AlertBoard) -> None:  # G1
     repo = SimpleNamespace(recompute_ratings=_boom, duration_facts=_boom)
-    await AppRuntime._recompute_ratings(SimpleNamespace(repo=repo), RatingConfig())  # type: ignore[arg-type]
+    await AppRuntime._recompute_ratings(SimpleNamespace(repo=repo, _recompute_ratings=_boom), RatingConfig())  # type: ignore[arg-type]
     assert _keys(board) == ["rating_recompute"]
 
     async def refresh(_ids: object) -> None:
