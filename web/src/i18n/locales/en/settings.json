@@ -147,7 +147,7 @@
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual.",
     "aliases": {
-      "accounts": "Connections & network | Logins & connections | password | key | login | API key",
+      "accounts": "Connections & network | Logins & connections | password | key | login | API key | official release | update amane",
       "network": "Sites & network | network check | proxy | node",
       "sites": "Sites & network | site config | website",
       "names": "unmask | studio names | label names | duplicate names",

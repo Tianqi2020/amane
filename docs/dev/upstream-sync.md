@@ -22,7 +22,7 @@ comm -12 <(git diff --name-only $BASE origin/main | sort) <(git diff --name-only
 
 ## 节奏
 
-- 每周检查一次 `git log $BASE..upstream/main`; 上游发版 (`release: x.y.z` 提交或 `vX.Y.Z` tag) 时安排一次合并.
+- 上游发版 (`vX.Y.Z` tag) 时安排一次合并. 程序拿 `pyproject.toml` 的版本与上游最新发布比较并提醒 (`connections/collector.py::_upstream_item`, 顶栏 `version-menu.tsx`), 用户把「复制更新请求」(`upstream-update.tsx`) 发到项目聊天即为发起; 因此 fork 的 `version` 只随同步改动, 不自行升版.
 - 按上游的发版点合并, 不逐个提交合并. 发版点之前若急需某个修复, 合并到该修复所在提交 (仍用 merge), 不用 cherry-pick: cherry-pick 产生的副本提交在下次合并时会与原提交重复冲突.
 - 合入 GitHub `main` 不受开发版运行状态限制; 安装到用户本机开发版仍按统一重启流程, 有任务运行时不得更新本机主检出.
 

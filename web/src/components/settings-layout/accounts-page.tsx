@@ -67,6 +67,7 @@ export function AccountsPage({ renderBlock, renderSite, anchor, focus, nonce }: 
   const editorOf = (item: ConnectionItem): ReactNode => {
     const block = ROW_BLOCKS[item.name];
     if (block !== undefined) return renderBlock(block);
+    if (item.group === "local") return null;
     const form = renderSite(item.name);
     if (form === null) return null;
     return (

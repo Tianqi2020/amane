@@ -235,7 +235,8 @@
     "restartConfirm": "Running tasks will be cancelled. Restart?",
     "restartRunning_one": "{{count}} running task will be cancelled. Restart?",
     "restartRunning_other": "{{count}} running tasks will be cancelled. Restart?",
-    "restarting": "Restarting…"
+    "restarting": "Restarting…",
+    "newer": "New: {{version}}"
   },
   "auth": {
     "title": "Sign in required",

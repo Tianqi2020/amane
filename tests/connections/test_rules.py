@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from amane.connections.rules import (
     DAY,
     KeyFacts,
@@ -14,6 +16,7 @@ from amane.connections.rules import (
     judge_login_site,
     judge_media_server,
     judge_r18,
+    judge_upstream,
 )
 
 NOW = 1_800_000_000.0
@@ -139,3 +142,20 @@ def test_r18_and_media_server() -> None:
     assert judge_media_server(enabled=True, outcome="auth").code == "auth_failed"
     assert judge_media_server(enabled=True, outcome="unreachable").code == "unreachable"
     assert judge_media_server(enabled=True, outcome="ok").level == "ok"
+
+
+@pytest.mark.parametrize(
+    ("latest", "expected"),
+    [
+        ("v0.33.3", ("warn", "upstream_newer", "0.33.3")),
+        ("v0.33.2", ("ok", "upstream_latest", "0.33.2")),
+        # 我们先并入了还没发布的版本
+        ("v0.33.1", ("ok", "upstream_latest", "0.33.1")),
+        ("v0.100.0", ("warn", "upstream_newer", "0.100.0")),
+        (None, ("warn", "upstream_unknown", None)),
+    ],
+)
+def test_upstream(latest: str | None, expected: tuple[str, str, str | None]) -> None:
+    v = judge_upstream(current="0.33.2", latest=latest)
+    assert (v.level, v.code, v.params.get("latest")) == expected
+    assert v.params["current"] == "0.33.2" and not v.paused

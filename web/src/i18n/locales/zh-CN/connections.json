@@ -63,7 +63,8 @@
     "dmm_affiliate": "DMM 联盟接口",
     "llm": "本地翻译",
     "r18dev": "r18dev 数据库",
-    "media_server": "Emby / Jellyfin"
+    "media_server": "Emby / Jellyfin",
+    "amane": "amane 官方版本"
   },
   "sub": {
     "accountSet": "账号已设置",
@@ -72,7 +73,8 @@
     "llm": "模型 {{model}}",
     "r18dev": "PostgreSQL 镜像库",
     "media_server": "媒体服务器",
-    "llmNone": "本机翻译服务"
+    "llmNone": "本机翻译服务",
+    "amane": "我们基于 v{{current}}"
   },
   "missing": {
     "api_token": "API Key",
@@ -106,7 +108,10 @@
     "unreachable": "连不上",
     "auth_failed": "密钥被拒",
     "disabled": "未启用",
-    "reserved": "暂不接入"
+    "reserved": "暂不接入",
+    "upstream_newer": "有新版",
+    "upstream_latest": "已是最新",
+    "upstream_unknown": "没查到"
   },
   "reason": {
     "guest_mode": "没配登录 Cookie, 以游客身份访问, 站点会限次。",
@@ -134,7 +139,10 @@
     "unreachable": "连不上, 请检查服务是否在运行、地址与网络是否正常。",
     "no_import_record": "库能连上, 但没有导入记录。",
     "connected": "连接正常。",
-    "auth_failed": "服务器拒绝了 API Key (HTTP 401 / 403), 请检查密钥和权限。"
+    "auth_failed": "服务器拒绝了 API Key (HTTP 401 / 403), 请检查密钥和权限。",
+    "upstream_newer": "官方已发布 v{{latest}}。点「复制更新请求」发到项目聊天, 由大模型合并、测试并开 PR。",
+    "upstream_latest": "官方最新版就是 v{{latest}}。",
+    "upstream_unknown": "没查到官方的最新版 (连不上 GitHub), 稍后自动再查。"
   },
   "action": {
     "login": "登录",
@@ -179,5 +187,12 @@
     "separator": "、",
     "topbar": "有 {{count}} 项需要处理"
   },
-  "daysLeft": "{{count}} 天后"
+  "daysLeft": "{{count}} 天后",
+  "upstream": {
+    "copy": "复制更新请求",
+    "notes": "官方说明",
+    "copied": "已复制, 粘贴到项目聊天发出去就开始合并",
+    "copyFailed": "复制失败",
+    "request": "把官方 amane v{{latest}} 合并进我们的版本 (现在基于 v{{current}}): 按仓库 docs/dev/upstream-sync.md 合并, 跑完测试后开 PR, 合入前先告诉我官方改了什么、和我们自己的改动有没有冲突. 官方说明: {{url}}"
+  }
 }

@@ -1,12 +1,13 @@
 import { Badge, Box, Button, Collapse, Group, Progress, Stack, Table, Text } from "@mantine/core";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ConnectionItem } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { SiteCookiePanel } from "@/components/site-cookie/site-cookie-panel";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { toneColor } from "@/lib/ui-colors";
+import { CopyUpdateButton } from "./upstream-update";
 import { daysLeft, formatDate, formatIsoDate, formatStamp, levelColor } from "./connection-format";
 
 export type ConnectionColumns = "login" | "key" | "local";
@@ -79,7 +80,7 @@ function NameCell({ item }: { item: ConnectionItem }) {
         : t("sub.accountUnset");
   return (
     <Stack gap={0} style={{ minWidth: 0 }}>
-      <Text size="sm" fw={600}>
+      <Text size="sm" fw={600} style={{ whiteSpace: "nowrap" }}>
         {t(`name.${item.name}` as never, { defaultValue: item.name })}
       </Text>
       <Text size="xs" c="dimmed">
@@ -232,6 +233,25 @@ function ActionsCell({
                 {t(`action.${action}`)}
               </Button>
             );
+          case "copy_update": {
+            const { current, latest, url } = item.params ?? {};
+            if (!current || !latest || !url) return null;
+            return (
+              <Fragment key={action}>
+                <CopyUpdateButton update={{ current, latest, url }} />
+                <Button
+                  component="a"
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  size="compact-xs"
+                  variant="default"
+                >
+                  {t("upstream.notes")}
+                </Button>
+              </Fragment>
+            );
+          }
           // 「去填写」「去设置」就是展开这一行的表单, 统一放在最后.
           default:
             return null;

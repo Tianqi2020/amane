@@ -1,11 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import type { ConnectionItem, ConnectionsResponse } from "@/client/types.gen";
 import { ConnectionNavDot, ConnectionTasksHint } from "@/components/connections/connection-alert";
 import { ConnectionsPage } from "@/components/connections/connections-page";
+import { copyText } from "@/lib/clipboard";
 import { renderAt } from "./route-harness";
+
+vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn(async () => true) }));
 
 // jsdom 没有 ResizeObserver, 表格的横向滚动容器要用.
 globalThis.ResizeObserver ??= class {
@@ -112,6 +115,28 @@ describe("登录与连接页: 只渲染后端给的 level 与原因", () => {
     expect(screen.getByTestId("connection-row-service:llm").getAttribute("data-level")).toBe(
       "error",
     );
+  });
+
+  it("官方有新版: 复制的更新请求写明从哪一版到哪一版; 没有新版时不给这个按钮", async () => {
+    const amane = item({
+      id: "service:amane",
+      name: "amane",
+      group: "local",
+      level: "warn",
+      code: "upstream_newer",
+      params: { current: "0.33.2", latest: "0.33.3", url: "https://example.com/r" },
+      actions: ["copy_update", "recheck"],
+    });
+    mockApi({ ...payload, items: [...payload.items, amane] });
+    await renderAt("/page", wrap(<ConnectionsPage />));
+    const row = within(await screen.findByTestId("connection-row-service:amane"));
+    expect(row.getByText("upstream.notes").closest("a")?.getAttribute("href")).toBe(
+      "https://example.com/r",
+    );
+    fireEvent.click(row.getByText("upstream.copy"));
+    expect(copyText).toHaveBeenCalledTimes(1);
+    const other = within(screen.getByTestId("connection-row-service:llm"));
+    expect(other.queryByText("upstream.copy")).toBeNull();
   });
 
   it("有红色项: 侧栏红点亮、任务页提示点名暂停的项; 没有红色项都不显示", async () => {

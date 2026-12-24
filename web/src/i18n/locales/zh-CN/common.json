@@ -224,7 +224,8 @@
     "restart": "重启服务器",
     "restartConfirm": "正在进行的任务将被取消, 确认重启？",
     "restartRunning": "正在进行的 {{count}} 个任务将被取消, 确定重启？",
-    "restarting": "正在重启…"
+    "restarting": "正在重启…",
+    "newer": "有新版 {{version}}"
   },
   "auth": {
     "title": "需要登录",

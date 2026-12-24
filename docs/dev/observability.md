@@ -150,7 +150,7 @@ ORGANIZE / REFRESH 全量回放、浏览器 HAR、回放写生产 DB / 移动用
 
 ## 第十六批 B 组的日志事件: 连接状态
 
-连接状态 (系统 › 连接与网络, `GET /api/connections`) 的判定规则在 `connections/rules.py`, 事实来源与观察记录在 `connections/`; 观察记录落盘到数据目录下的 `connection-status.json` (只有状态码、时间与固定类别, 不含 cookie / 密钥 / 账号).
+连接状态 (设置 › 账号与密钥, `GET /api/connections`) 的判定规则在 `connections/rules.py`, 事实来源与观察记录在 `connections/`; 观察记录落盘到数据目录下的 `connection-status.json` (只有状态码、时间与固定类别, 不含 cookie / 密钥 / 账号).
 
 - `login check` (INFO, 登录检查): 每 30 分钟的定时检查与手动「测试登录」各一行 (`site`, `trigger` = `scheduled` / `manual`, `state` = `logged_in` / `logged_out` / `unknown`, `reason`). 站点被暂停 (账号停用、登录熔断、请求预算用完、匿名登录墙冷却) 或没配 cookie 时不请求也不记.
 - `login check failed` / `connection check tick failed` (WARNING): 一次检查或一轮检查抛了意外异常 (带堆栈), 不影响下一轮.
