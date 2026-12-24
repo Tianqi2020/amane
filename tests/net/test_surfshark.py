@@ -7,6 +7,7 @@ import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -86,9 +87,18 @@ def test_unexpected_list_is_named(content: str, says: str) -> None:
         pytest.param(1, {"prefer": ["xx-vir"]}, ["xx-vir"], id="用户指定的虚拟位置可用"),
         pytest.param(2, {"prefer": ["us-bos"], "skip": {"us-bos"}}, ["us-nyc", "ca-tor"], id="指定的正被占用时不用"),
         pytest.param(0, {}, [], id="一个都不要"),
+        pytest.param(4, {"faults": {"us-nyc": 1}}, ["ca-tor", "us-bos", "de-fra", "us-nyc"], id="不好用过的排到后面"),
+        pytest.param(
+            4,
+            {"faults": {"us-nyc": 1, "ca-tor": 3, "de-fra": 2}},
+            ["us-bos", "us-nyc", "de-fra", "ca-tor"],
+            id="次数少的先选",
+        ),
+        pytest.param(3, {"faults": {"gone": 5}}, ["us-nyc", "ca-tor", "de-fra"], id="已不在列表里的记录不影响"),
+        pytest.param(2, {"faults": {"de-fra": 2}, "prefer": ["de-fra"]}, ["de-fra", "us-nyc"], id="指定的不看次数"),
     ],
 )
-def test_choose_nodes(count: int, options: dict[str, list[str]], expected: list[str]) -> None:
+def test_choose_nodes(count: int, options: dict[str, Any], expected: list[str]) -> None:
     assert [n.code for n in choose_nodes(_nodes(), count, **options)] == expected
 
 

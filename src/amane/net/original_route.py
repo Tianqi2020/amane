@@ -13,7 +13,7 @@ class NodeUse(Protocol):
 
     host: str
 
-    def bar(self, reason: str) -> bool: ...
+    def bar(self, reason: str) -> None: ...
 
 
 _original_only: ContextVar[bool] = ContextVar("amane_original_route", default=False)

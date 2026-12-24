@@ -19,6 +19,7 @@ from amane.crawlers.actor.sites import av_league
 from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler
 from amane.crawlers.archive import find_snapshot, find_snapshots_cdx
 from amane.crawlers.http import HttpClient
+from amane.net import surfshark_line
 from amane.net.errors import RequestError, SourceError
 from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters, SpacedLimiter, WebClient, site_proxy_overrides
@@ -34,7 +35,14 @@ from amane.net.proxy_pool import (
 )
 from amane.net.surfshark import NodeCatalog
 from amane.net.surfshark_exits import NodeExitRouter, build_exit_router, line_settings
-from amane.net.surfshark_line import LOST_AFTER, TRIAL_PASSES, NodeLine, attach_node_line
+from amane.net.surfshark_line import (
+    EMPTY_SWAP_S,
+    LOST_AFTER,
+    SWAP_S,
+    TRIAL_PASSES,
+    NodeLine,
+    attach_node_line,
+)
 from tests.helpers import stub_web_session
 from tests.net.surfshark_fakes import CODES, PRIVATE_KEY, Clock, FakeMihomo, server_list
 from tests.net.test_http import _StubResponse, _StubSession
@@ -44,7 +52,7 @@ URL = f"https://{HOST}/actress/1.html"
 ARCHIVE_URLS = ["https://archive.org/wayback/available", "https://web.archive.org/web"]
 SITE_URLS = {"av_league": [f"https://{HOST}"], "wayback_dmm": ARCHIVE_URLS, "wayback_official": ARCHIVE_URLS}
 GLOBAL = "http://global.exit.test:9"
-AA, BB = FakeMihomo.url("aa-one"), FakeMihomo.url("bb-two")
+AA, BB, CC = (FakeMihomo.url(code) for code in ("aa-one", "bb-two", "cc-tri"))
 CHALLENGE = {"cf-mitigated": "challenge"}
 
 
@@ -150,6 +158,7 @@ class Rig:
 
 @pytest.fixture
 def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Rig:
+    monkeypatch.setattr(surfshark_line, "CHECK_S", 0.001)
     return Rig(tmp_path, monkeypatch)
 
 
@@ -288,14 +297,15 @@ class TestBlocked:
         assert _barred(rig) == {"aa-one": ["av_league"]} and rig.health.paused_hosts() == {}
 
     @pytest.mark.parametrize(
-        ("headers", "cooled"),
+        ("headers", "cooled", "replaced"),
         [
-            pytest.param({}, PAUSE_LADDER[0], id="没有给时间"),
-            pytest.param({"Retry-After": "90"}, 90, id="按站点给的时间"),
+            pytest.param({}, PAUSE_LADDER[0], True, id="没有给时间"),
+            pytest.param({"Retry-After": "1800"}, 1800, True, id="按站点给的时间"),
+            pytest.param({"Retry-After": "90"}, 90, False, id="换节点之前已经恢复"),
         ],
     )
-    async def test_limited_proven_node_rests_while_the_others_keep_working(
-        self, rig: Rig, headers: dict[str, str], cooled: float
+    async def test_limited_proven_node_is_replaced_while_the_others_keep_working(
+        self, rig: Rig, headers: dict[str, str], cooled: float, replaced: bool
     ) -> None:
         session = ByProxy({AA: [_StubResponse(status=429, headers=headers)]})
         client = await rig.client(session)
@@ -306,25 +316,43 @@ class TestBlocked:
             assert (await client.request("GET", URL)).status_code == 200  # 当次请求回到原线路
             rig.clock.now += 0.1
         assert session.proxies.count(AA) == 1 and router.lanes(HOST) == 2 and router.nodes_ready(HOST)
-        assert rig.health.paused_hosts() == {} and _barred(rig) == {}
-        rig.clock.now += cooled
-        for _ in range(3):
-            await client.request("GET", URL)
-            rig.clock.now += 0.1
-        assert session.proxies.count(AA) == 2 and router.lanes(HOST) == 3
+        assert rig.health.paused_hosts() == {} and _barred(rig) == {"aa-one": ["av_league"]}
+        assert rig.line.free_in("av_league") == pytest.approx(cooled, abs=1)
+        rig.clock.now += SWAP_S
+        async with asyncio.timeout(5):
+            while (CC if replaced else AA) not in session.proxies[9:]:
+                await client.request("GET", URL)
+                await asyncio.sleep(0.001)
+        assert router.lanes(HOST) == 3
+        assert rig.mihomo.opened == [["aa-one", "bb-two"], *([["bb-two", "cc-tri"]] if replaced else [])]
 
-    async def test_site_pauses_until_the_first_ip_recovers_when_all_are_limited(self, rig: Rig) -> None:
+    @pytest.mark.parametrize("others", [True, False], ids=["有节点可换", "没有节点可换"])
+    async def test_new_nodes_take_over_when_every_ip_is_limited(self, rig: Rig, others: bool) -> None:
+        """排队的请求等新节点; 没有节点可换时整站暂停, 到最早恢复的一个为止."""
+
         def limited(seconds: int) -> list[_StubResponse | Exception]:
             return [_StubResponse(status=429, headers={"Retry-After": str(seconds)})]
 
         session = ByProxy({GLOBAL: limited(1200), AA: limited(900), BB: limited(300)})
-        client = await rig.client(session)
+        client = await rig.client(session, rig.hot(surfshark={"skip_nodes": [] if others else CODES[2:]}))
         rig.prove("aa-one", "bb-two")
-        for _ in range(3):
+        with pytest.raises(RequestError):
+            await client.request("GET", URL)
+        for _ in range(2):  # 当次请求只能回到原线路, 而它也被限速
             with pytest.raises(RequestError):
                 await client.request("GET", URL)
-        assert sorted(session.proxies, key=str) == sorted([GLOBAL, AA, BB])
-        assert rig.health.paused_hosts() == {HOST: pytest.approx(300, abs=1)}
+        assert sorted(session.proxies, key=str) == sorted([GLOBAL, AA, BB]) and rig.health.paused_hosts() == {}
+        queued = asyncio.create_task(client.request("GET", URL))
+        await asyncio.sleep(0.02)
+        assert not queued.done()
+        rig.clock.now += EMPTY_SWAP_S
+        if others:
+            assert (await asyncio.wait_for(queued, 5)).status_code == 200 and session.proxies[-1] == CC
+            assert rig.health.paused_hosts() == {}
+            return
+        with pytest.raises(ExitsUnavailable):
+            await asyncio.wait_for(queued, 5)
+        assert rig.health.paused_hosts() == {HOST: pytest.approx(300 - EMPTY_SWAP_S, abs=1)}
         assert rig.health.paused_sites() == {"av_league"}
         rig.clock.now += 301
         assert (await client.request("GET", URL)).status_code == 200 and session.proxies[-1] == BB
@@ -527,19 +555,11 @@ async def test_archive_429_on_a_node_drops_the_node(rig: Rig, monkeypatch: pytes
     for _ in range(TRIAL_PASSES if passed else 0):
         rig.line.answered("archive", "aa-one")
     archived = HttpClient(web=client)
-    failed = 0
     while AA not in session.proxies:
-        try:
-            await find_snapshots_cdx(archived, "https://www.example.com/a")
-        except RequestError as exc:
-            assert exc.http_status == 429
-            failed += 1
-    assert _barred(rig) == {"aa-one": ["archive"]}
-    if passed:  # 是我们自己访问得太多: 不换线路, 整站暂停
-        assert failed == 1 and session.proxies[-1] == AA and "web.archive.org" in rig.health.paused_hosts()
-    else:  # 改走原线路, 不换别的节点
-        assert failed == 0 and session.proxies[-2] == AA and session.proxies[-1] in {None, GLOBAL}
-        assert rig.health.paused_hosts() == {}
+        await find_snapshots_cdx(archived, "https://www.example.com/a")
+    assert _barred(rig) == {"aa-one": ["archive"]}  # 这次改走原线路, 不换别的节点
+    assert session.proxies[-2] == AA and session.proxies[-1] in {None, GLOBAL}
+    assert rig.health.paused_hosts() == {}
 
 
 @pytest.mark.parametrize(

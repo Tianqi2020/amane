@@ -3,11 +3,11 @@
 - 会话级对象 (挂在 ``ExitHealth`` 上), 热重载时保留; 设置有变才断开重连;
 - ``exits`` 由路由在每次请求时调用: 没有连接就在后台开始连接并先返回空, 请求照走原线路, 不等待;
 - ``idle_s`` 内没有请求就断开; 连接失败、mihomo 退出或节点全部断线时, ``RETRY_S`` 后有请求才再连;
-- 只连接 ``count`` 个. 有节点断线或被正在访问的网站拦下时, 隔 ``SWAP_S`` 重连一次, 留下能用的, 其余换成没试过的,
-  直到补足或列表里的节点都试过; ``max_barred`` 不为 0 时, 一个网站一天内拦下这么多个后也不再换;
+- 只连接 ``count`` 个. 有节点断线、被正在访问的网站拦下或限速时, 隔 ``SWAP_S`` 重连一次, 留下能用的, 其余换成别的,
+  近几天不好用次数少的先选, 直到补足或列表里的节点都试过; ``max_barred`` 不为 0 时, 一个网站一天内拦下这么多个后也不再换;
 - 别的代理软件正在使用的节点不连接; 使用中的节点被别的软件选中时立刻换掉;
 - 换节点前先停止分配, 等正在进行的请求结束 (最多 ``DRAIN_S``), 能用的节点上的请求不会中断;
-- 哪个节点在哪个网站被拦、上次使用了哪些节点也记在这里, 保存在 ``home`` 旁边, 重启后仍然有效.
+- 哪个节点在哪个网站被拦、各节点不好用的次数、上次能用的节点也记在这里, 保存在 ``home`` 旁边, 重启后仍然有效.
 """
 
 from __future__ import annotations
@@ -42,6 +42,8 @@ RETRY_S = 600.0
 CHECK_S = 5.0
 SWAP_S = 300.0
 """连接后至少过多久才换节点: 每个节点先试几次, 要换的攒在一起换. 重连的几秒内请求走原线路."""
+EMPTY_SWAP_S = 60.0
+"""一个能用的节点都没有时, 连接后至少过多久就换, 不等 ``SWAP_S``."""
 DRAIN_S = 60.0
 """换节点前最多等正在进行的请求多久: 请求在发出之前还要等该节点的访问间隔."""
 SETTLE_S = 120.0
@@ -52,6 +54,8 @@ DEAD_S = 6 * 3600.0
 """停用的节点多久之内不再挑选."""
 BARRED_S = 24 * 3600.0
 """被某个网站拦截的节点多久之内不再用于该网站."""
+FAULT_DAYS = 7
+"""只计算最近几天内不好用的次数 (被拦、被限速、连接不上、断线)."""
 TRIAL_PASSES = 3
 """一个节点在一个网站上成功这么多次才算试用通过."""
 
@@ -107,6 +111,7 @@ class NodeMemory(BaseModel):
 
     last_used: list[str] = []
     barred: list[_Barred] = []
+    faults: dict[str, list[datetime]] = {}
 
 
 def read_memory(path: Path) -> NodeMemory:
@@ -177,7 +182,8 @@ class NodeLine:
         self._wanted: dict[str, float] = {}  # 网站 → 最近一次请求的时刻
         self._retry_at = float("-inf")
         self._problem: str | None = None
-        self._last_used: tuple[str, ...] = ()
+        self._last_used: tuple[str, ...] = ()  # 不含之后不好用的
+        self._faults: dict[str, list[datetime]] = {}  # 节点 → 最近每次不好用的时间
         self._dead: dict[str, float] = {}
         self._barred: dict[tuple[str, str], float] = {}
         self._passes: dict[tuple[str, str], int] = {}
@@ -302,6 +308,9 @@ class NodeLine:
             if left > 0:
                 self._barred.setdefault((item.site, item.code), now + min(left, BARRED_S))
         self._last_used = self._last_used or tuple(self._saved.last_used)
+        self._faults = {code: [*times] for code, times in self._saved.faults.items()}
+        for item in self._saved.barred:  # 旧版的记录里没有次数: 被拦过的算一次
+            self._faults.setdefault(item.code, [item.until - timedelta(seconds=BARRED_S)])
 
     async def _remember(self) -> None:
         """记录有变化时保存. 保存单独作为一个任务: 本协程被取消时线程仍在写文件, 下一次保存与断开都要等它写完."""
@@ -319,7 +328,8 @@ class NodeLine:
             old = kept.get((site, code))
             same = old is not None and abs(old.until - item.until) < timedelta(minutes=1)
             barred.append(old if old is not None and same else item)
-        memory = NodeMemory(last_used=list(self._last_used), barred=barred)
+        faults = {code: [*self._faults[code]] for code in sorted(self._fault_counts())}
+        memory = NodeMemory(last_used=list(self._last_used), barred=barred, faults=faults)
         if memory == self._saved:
             return
         self._saved = memory
@@ -349,11 +359,13 @@ class NodeLine:
         self._barred = {key: until for key, until in self._barred.items() if until > now}
         elsewhere = await self._in_use(settings.in_use_urls, lingering=True)
         skip = settings.skip | elsewhere | self._dead.keys() | {code for _, code in self._barred}
+        faults = self._fault_counts()
         nodes = choose_nodes(
             await self._catalog.nodes(),
             settings.count,
             skip=skip,
-            prefer=(*settings.prefer, *self._last_used),
+            prefer=(*sorted(settings.prefer, key=lambda code: faults.get(code, 0)), *self._last_used),
+            faults=faults,
         )
         if not nodes:
             raise LineError("没有可用的节点: 列表里的节点都被排除了")
@@ -378,6 +390,8 @@ class NodeLine:
             address = self._addresses.get(url) if url is not None else None
             if url is None or address is None or address in taken:
                 self._dead[info.code] = self._clock() + DEAD_S
+                if address is None:
+                    self._note_fault(info.code)
                 continue
             taken.add(address)
             name = f"surf-{info.code}"
@@ -389,7 +403,8 @@ class NodeLine:
 
     async def _hold(self, settings: LineSettings, exits: MihomoExits) -> bool:
         """保持连接到没有请求 (返回假) 或该换节点 (返回真) 为止."""
-        swap_at = self._clock() + SWAP_S
+        connected_at = self._clock()
+        swap_at = connected_at + SWAP_S
         while sites := self._active_sites(settings):
             if not exits.alive:
                 raise LineError("mihomo 意外退出")
@@ -399,12 +414,15 @@ class NodeLine:
                 logger.info("surfshark nodes used elsewhere", nodes=sorted(taken))
                 self._settled.clear()
                 return True
-            if self._clock() >= swap_at:
-                swap_at = self._clock() + SWAP_S
-                if any(self._is_short(site, settings) for site in sites) and await self._has_untried(settings):
+            now = self._clock()
+            empty = any(not self._usable(site) for site in sites)
+            if now >= swap_at or (empty and now >= connected_at + EMPTY_SWAP_S):
+                swap_at = now + SWAP_S
+                if any(self._is_short(site, settings) for site in sites) and await self._has_others(settings):
                     logger.info("surfshark nodes swapping", nodes=list(self._nodes), answers=dict(self._answers))
                     await self._drain()
                     return True
+                self._settled.set()  # 没有别的节点可换, 不再让请求等待
             await self._remember()
             await asyncio.sleep(CHECK_S)
         return False
@@ -427,7 +445,7 @@ class NodeLine:
         barred = sum(until > now for (barred_site, _), until in self._barred.items() if barred_site == site)
         return (settings.max_barred == 0 or barred < settings.max_barred) and len(self._usable(site)) < settings.count
 
-    async def _has_untried(self, settings: LineSettings) -> bool:
+    async def _has_others(self, settings: LineSettings) -> bool:
         try:
             chosen = await self._choose(settings)
         except LineError, ServerListError:  # 没有别的节点可换: 继续用现有的
@@ -444,6 +462,8 @@ class NodeLine:
         node = self._nodes.get(code)
         if node is not None:
             node.failures = 0
+            if code not in self._last_used and not self._is_barred(site, node):
+                self._last_used += (code,)
         self._answers[code] += 1
         self._passes[(site, code)] = self._passes.get((site, code), 0) + 1
 
@@ -455,19 +475,53 @@ class NodeLine:
         node.failures += 1
         if node.failures == LOST_AFTER:
             self._dead[code] = self._clock() + DEAD_S
+            self._note_fault(code)
             logger.warning("surfshark node lost", node=code)
 
     def proven(self, site: str, code: str) -> bool:
         """节点在 ``site`` 上是否已经试用通过."""
         return self._passes.get((site, code), 0) >= TRIAL_PASSES
 
-    def bar(self, site: str, code: str, reason: str) -> bool:
-        """``site`` 拦了这个节点, 一天内不再用于该网站. 返回此前是否已经试用通过."""
+    def bar(self, site: str, code: str, reason: str) -> None:
+        """``site`` 拦了这个节点, 一天内不再用于该网站."""
         passed = self.proven(site, code)
         self._passes.pop((site, code), None)
-        self._barred[(site, code)] = self._clock() + BARRED_S
+        self._stop_using(site, code, BARRED_S)
         logger.warning("surfshark node barred", site=site, node=code, reason=reason, passed_trial=passed)
-        return passed
+
+    def rest(self, site: str, code: str, seconds: float) -> None:
+        """``site`` 限制了这个节点的访问次数: 换用别的, ``seconds`` 秒后可以再选它, 不用重新试用."""
+        self._stop_using(site, code, seconds)
+        logger.info("surfshark node limited", site=site, node=code, rest_s=round(seconds))
+
+    def _stop_using(self, site: str, code: str, seconds: float) -> None:
+        """能用的节点都没有了时, 从现在起就算「正在换节点」: 排队的请求等新节点, 不直接失败."""
+        now = self._clock()
+        until = self._barred.get((site, code), float("-inf"))
+        if until <= now:  # 同时发出的几个请求被拦只算一次
+            self._note_fault(code)
+        self._barred[(site, code)] = max(until, now + seconds)
+        if self._nodes and not self._usable(site):
+            self._settled.clear()
+
+    def _note_fault(self, code: str) -> None:
+        self._faults.setdefault(code, []).append(datetime.now(UTC).replace(microsecond=0))
+        self._last_used = tuple(used for used in self._last_used if used != code)
+
+    def _fault_counts(self) -> dict[str, int]:
+        """各节点最近 ``FAULT_DAYS`` 天不好用的次数, 不含 0 次的; 更早的记录在此清除."""
+        since = datetime.now(UTC) - timedelta(days=FAULT_DAYS)
+        recent = {code: [at for at in times if at > since] for code, times in self._faults.items()}
+        self._faults = {code: times for code, times in recent.items() if times}
+        return {code: len(times) for code, times in self._faults.items()}
+
+    def free_in(self, site: str) -> float:
+        """没有节点可用时, 最早多少秒后会有. 不知道时为无穷大."""
+        now = self._clock()
+        if self._retry_at > now:
+            return self._retry_at - now
+        waits = (until - now for (barred_site, _), until in self._barred.items() if barred_site == site and until > now)
+        return min(waits, default=float("inf"))
 
     def status(self) -> LineStatus:
         """脱敏状态: 没有节点地址、公网 IP 与密钥."""

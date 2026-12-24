@@ -1836,7 +1836,7 @@ class SurfsharkConfig(SettingsModel):
     nodes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},
-        description="优先使用的节点 (日本节点除外); 留空或数量不够时, 按负载从低到高自动挑选, 不选虚拟位置",
+        description="优先使用的节点 (日本节点除外); 留空或数量不够时自动挑选: 最近 7 天不好用次数少的在前, 次数相同时选负载低的; 不选虚拟位置",
     )
     skip_nodes: list[str] = Field(
         default_factory=list,

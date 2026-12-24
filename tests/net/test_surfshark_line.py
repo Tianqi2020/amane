@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,8 @@ from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import (
     BARRED_S,
     DRAIN_S,
+    EMPTY_SWAP_S,
+    FAULT_DAYS,
     LOST_AFTER,
     RETRY_S,
     SWAP_S,
@@ -223,10 +227,13 @@ async def test_barred_node_is_only_barred_on_that_site(make: Make, settings: Lin
     await _settled(line)
     for _ in range(TRIAL_PASSES - 1):
         line.answered(SITE, "aa-one")
-    assert line.bar(SITE, "aa-one", "challenge") is False  # 还没有试用通过
+    assert not line.proven(SITE, "aa-one")  # 还没有试用通过
+    line.bar(SITE, "aa-one", "challenge")
     for _ in range(TRIAL_PASSES):
         line.answered(SITE, "bb-two")
-    assert line.bar(SITE, "bb-two", "http_403") is True
+    assert line.proven(SITE, "bb-two")
+    line.bar(SITE, "bb-two", "http_403")
+    assert not line.proven(SITE, "bb-two")  # 一天后要重新试用
     assert _codes(line) == []
     assert _codes(line, "archive") == ["aa-one", "bb-two"]
     assert line.status().nodes[0].barred_sites == [SITE]
@@ -265,6 +272,59 @@ async def test_unusable_nodes_are_swapped_and_working_ones_stay(
     clock.now += SWAP_S + 1
     await asyncio.sleep(0.01)
     assert len(mihomo.opened) == 2  # 够用了, 不再重连
+
+
+async def test_limited_nodes_are_replaced_and_come_back_after_better_ones(
+    make: Make, settings: LineSettings, clock: Clock
+) -> None:
+    """被限速的节点换掉, 到时间后可以再选, 但排在不好用次数更少的后面; 试用通过的记录保留."""
+    codes = CODES[:4]
+
+    async def download() -> bytes:
+        return server_list(codes)
+
+    mihomo = FakeMihomo()
+    line = make(mihomo, download=download)
+    line.configure(replace(settings, idle_s=10 * SWAP_S))
+    assert await _settled(line) == ["aa-one", "bb-two"]
+    for _ in range(TRIAL_PASSES):
+        line.answered(SITE, "aa-one")
+    line.rest(SITE, "aa-one", SWAP_S + 100)
+    line.rest(SITE, "aa-one", 60)  # 同时发出的另一个请求也被限速: 只算一次
+    assert _codes(line) == ["bb-two"] and not line.changing  # 还有节点可用, 不急着换
+    clock.now += SWAP_S + 1
+    await _wait(line, mihomo, 2)
+    assert mihomo.opened[1] == ["bb-two", "cc-tri"]
+    line.bar(SITE, "cc-tri", "http_403")
+    clock.now += SWAP_S + 1
+    await _wait(line, mihomo, 3)
+    assert mihomo.opened[2] == ["bb-two", "dd-for"]  # aa-one 已经可以再用, 但 dd-for 没有不好用过
+    line.bar(SITE, "dd-for", "http_403")
+    clock.now += SWAP_S + 1
+    await _wait(line, mihomo, 4)
+    assert mihomo.opened[3] == ["bb-two", "aa-one"] and line.proven(SITE, "aa-one")
+
+
+@pytest.mark.parametrize("others", [True, False], ids=["有节点可换", "没有节点可换"])
+async def test_requests_wait_for_new_nodes_when_none_is_left(
+    make: Make, settings: LineSettings, clock: Clock, others: bool
+) -> None:
+    """一个能用的都没有时提前换, 期间请求等新节点; 没有节点可换时不让请求等."""
+    mihomo = FakeMihomo()
+    line = make(mihomo)
+    skip = frozenset() if others else frozenset(CODES[2:])
+    line.configure(replace(settings, idle_s=10 * SWAP_S, skip=skip))
+    await _settled(line)
+    for code, seconds in (("aa-one", 900), ("bb-two", 300)):
+        assert not line.changing
+        line.rest(SITE, code, seconds)
+    assert line.changing and line.exits(SITE) == () and line.free_in(SITE) == 300
+    clock.now += EMPTY_SWAP_S + 1
+    await asyncio.wait_for(line.settled(), 5)
+    assert _codes(line) == (["cc-tri", "dd-for"] if others else [])
+    assert len(mihomo.opened) == (2 if others else 1)
+    clock.now += 300 - EMPTY_SWAP_S
+    assert _codes(line) == (["cc-tri", "dd-for"] if others else ["bb-two"])
 
 
 @pytest.mark.parametrize("reason", ["只在别的网站被拦", "没有别的节点"])
@@ -370,6 +430,30 @@ async def test_node_record_survives_a_restart(
     third = make(FakeMihomo())
     third.configure(settings)
     assert await _settled(third) == ["aa-one", "bb-two"]  # 记录损坏时重新挑选
+
+
+async def test_only_recent_faults_count_after_a_restart(make: Make, settings: LineSettings, tmp_path: Path) -> None:
+    """不好用的次数重启后仍然有效, 超过 ``FAULT_DAYS`` 天的不再计算."""
+    record = tmp_path / "nodes.json"
+    now = datetime.now(UTC)
+    long_ago = now - timedelta(days=FAULT_DAYS, minutes=1)
+    write_memory(record, NodeMemory(faults={"aa-one": [long_ago] * 3, "bb-two": [now] * 2, "cc-tri": [now]}))
+    line = make(FakeMihomo(dead=["dd-for"]))
+    line.configure(replace(settings, skip=frozenset(CODES[4:]), count=3))
+    assert await _settled(line) == ["aa-one", "cc-tri"]
+    await line.aclose()
+    faults = read_memory(record).faults
+    assert {code: len(times) for code, times in faults.items()} == {"bb-two": 2, "cc-tri": 1, "dd-for": 1}
+
+
+async def test_barred_nodes_in_an_old_record_count_once(make: Make, settings: LineSettings, tmp_path: Path) -> None:
+    """旧版保存的文件没有次数: 被拦过的节点恢复之后也排在没有出过问题的后面."""
+    until = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    barred = [{"site": SITE, "code": "aa-one", "until": until}]
+    (tmp_path / "nodes.json").write_text(json.dumps({"last_used": ["cc-tri"], "barred": barred}), encoding="utf-8")
+    line = make(FakeMihomo())
+    line.configure(replace(settings, skip=frozenset(CODES[3:]), count=2))
+    assert await _settled(line) == ["cc-tri", "bb-two"]
 
 
 async def test_nodes_used_by_other_programs_are_left_to_them(make: Make, settings: LineSettings) -> None:
