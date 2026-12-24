@@ -4782,6 +4782,15 @@ class HotSettings(SettingsModel):
         return target if target in (Language.ZH_CN, Language.ZH_TW) else None
 
 
+def _stale_tier_keys(data: dict[str, Any]) -> bool:
+    """(fork) 设置文件的生日来源档次表里有已经不认识的站."""
+    section = data.get("actor_scraping")
+    tiers = section.get("birthday_source_tiers") if isinstance(section, dict) else None
+    known = {str(site) for site in ACTOR_PROFILE_SITES} | set(BIRTHDAY_CATEGORY_KEYS)
+    known |= {str(site) for site in STUDIO_OFFICIAL_SITES | OFFICIAL_ARCHIVE_SITES}
+    return isinstance(tiers, dict) and any(str(key) not in known for key in tiers)
+
+
 def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
     """磁盘上已落盘的列表并入此后新增的默认项 (只在从磁盘加载时做, 代码里直接构造设置对象不受影响): 资料来源、影片来源路由、自动合并分类.
     ``*_seen`` 记用户见过的默认项, 用户删过的不加回."""
@@ -5026,7 +5035,10 @@ class ConfigManager:
 
         hot = HotSettings.load_lenient(toml_data)
 
-        return cls(cold=cold, hot=hot)
+        manager = cls(cold=cold, hot=hot)
+        if _stale_tier_keys(toml_data):  # (fork) 旧版留下的档次键: 启动时从文件里清掉, 之后各子任务不再各报一次
+            manager._persist(hot)
+        return manager
 
     def update(self, patch: HotSettings | dict, *, confirm_clear: Collection[str] = ()) -> None:
         """校验通过后持久化并交换引用. 校验失败不改动当前配置. ``confirm_clear`` 见 ``preview``."""
