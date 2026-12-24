@@ -56,6 +56,7 @@ from ..utils.name_key import has_han_or_kana, match_key
 from ..utils.name_variants import variant_matches
 from .actor import AggregatedActor, merge_actor_metadata
 from .actor_basis import KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
+from .actor_cup_pick import pair_cup_with_bust  # (fork)
 from .actor_identity_rules import (
     DEFAULT_FEMALE_ONLY_SITES,
     IdentityRules,
@@ -1168,6 +1169,8 @@ def _apply_page_claims(
             + (
                 f", 页面主名是 {'、'.join(owner)} 的展示名、不是本演员的 (作品表可能混了两个人): 不用"
                 if evidence[site] is Evidence.CONFIRMED
+                else ", 本演员对这一页没有作品证据, 页面主名就是她的展示名, 但这样的名字 (太短或没有汉字) 多人共用, 不能证明是她: 不用"
+                if meta.name and identity_key(meta.name) in display_keys
                 else ", 本演员对这一页没有作品证据, 页面主名也不是她的展示名: 不用"
             )
         )
@@ -2205,6 +2208,15 @@ def merge_actor_checked(
                     out.field_sources[basis_key(name)] = encode_basis(
                         KIND_MULTI, vote.winner_site, vote.winner, vote.groups
                     )
+    bust = resolution.votes.get("bust")
+    pair_cup_with_bust(  # (fork)
+        out,
+        kept,
+        sites_profile,
+        bust=bust.winner if bust is not None and not bust.conflict else None,
+        tolerance=NUMERIC_TOLERANCE["bust"],
+        group_of=source_group,
+    )
 
     aliases: list[str] = []
     # (fork, 用户 12-21 第 2 轮) 采用的页面的名字照写 (名字规则采用的页面给的读音、旧名多半只有它有, 不要求第二个来源组印证);

@@ -1280,6 +1280,8 @@ class TestPageClaims:
         if not accepted and claims:
             assert detail[CLAIM_HELD] is True and "javdb" in resolution.unvouched_sites
             assert "桜あやめ" in resolution.reasons["javdb"]
+            if "没有作品证据" in resolution.reasons["javdb"]:
+                assert ("主名就是她的展示名" in resolution.reasons["javdb"]) is (page.name == display)
 
 
 class TestMixedPage:
