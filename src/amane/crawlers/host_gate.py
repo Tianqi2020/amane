@@ -62,9 +62,9 @@ def _lanes(client: HttpClient, host: str) -> int:
 
 
 def cool_host(client: HttpClient, host: str, seconds: float) -> None:
-    """(fork) 被限速后冷却主机门. 还有 Surfshark 节点可用时不冷却: 被拒绝的出口已由出口层单独冷却, 其余请求照常发出."""
+    """(fork) 被限速后冷却主机门. 使用 Surfshark 节点的网站不冷却: ``seconds`` 只是某一个出口的休息时间, 其余 IP 照常请求."""
     router = client.web_client.exit_router
-    if not (isinstance(router, ExitRouter) and router.nodes_ready(host)):
+    if not (isinstance(router, ExitRouter) and router.rests_each_ip(host)):
         gate_for(client, host).cool_down(seconds)
 
 
