@@ -54,7 +54,7 @@ from ..media.nfo_backup import NfoBackupOutcome, backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
-from ..media.stills_round import with_whole_sets  # (fork)
+from ..media.still_choice import with_whole_sets  # (fork)
 from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason

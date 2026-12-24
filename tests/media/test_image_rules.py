@@ -22,7 +22,8 @@ from amane.media.cover_watermark import is_watermarked_url
 from amane.media.image_upkeep import image_redo_reasons, run_image_upkeep
 from amane.media.placeholders import is_placeholder_url
 from amane.media.rejections import retry_scope
-from amane.media.stills_round import ExtrafanartReport, with_whole_sets
+from amane.media.still_choice import needs_better, with_whole_sets
+from amane.media.stills_round import ExtrafanartReport
 from amane.net.http import WebClient
 
 
@@ -182,23 +183,56 @@ class TestStillSets:
         assert (len(paths), report.winner) == (3, "two")
 
     @pytest.mark.asyncio
-    async def test_complete_first_site_stops(self, resource_store: ResourceStore) -> None:
-        first, second = urls("one", 3), urls("two", 5)
+    async def test_complete_official_set_stops_when_others_list_no_more(self, resource_store: ResourceStore) -> None:
+        first, second = urls("one", 5), urls("two", 5)
         fake = FakeWeb(dict.fromkeys([*first, *second], image_bytes(800, 450)))
 
-        paths = await resource_store.acquire_extrafanart({"one": first, "two": second}, ["one", "two"], web(fake))
+        paths = await resource_store.acquire_extrafanart(
+            {"prestige": first, "dmm": second}, ["prestige", "dmm"], web(fake)
+        )
 
-        assert len(paths) == 3
+        assert len(paths) == 5
         assert not set(fake.requested) & set(second)
 
     @pytest.mark.asyncio
-    async def test_taken_down_members_do_not_make_a_set_incomplete(self, resource_store: ResourceStore) -> None:
-        first, second = urls("one", 4), urls("two", 9)
-        fake = FakeWeb(dict.fromkeys([first[0], first[2], *second], image_bytes(800, 450)))
+    async def test_official_site_listing_more_is_tried_even_after_a_complete_one(
+        self, resource_store: ResourceStore
+    ) -> None:
+        few, many = urls("one", 5), urls("two", 20)
+        fake = FakeWeb(dict.fromkeys([*few, *many], image_bytes(800, 450)))
 
-        await resource_store.acquire_extrafanart({"one": first, "two": second}, ["one", "two"], web(fake))
+        paths = await resource_store.acquire_extrafanart({"prestige": few, "dmm": many}, ["prestige", "dmm"], web(fake))
 
-        assert not set(fake.requested) & set(second)
+        assert len(paths) == 20
+
+    @pytest.mark.asyncio
+    async def test_official_beats_a_longer_unofficial_set(self, resource_store: ResourceStore) -> None:
+        official, other = urls("one", 5), urls("two", 12)
+        fake = FakeWeb(dict.fromkeys([*official, *other], image_bytes(800, 450)))
+
+        paths = await resource_store.acquire_extrafanart(
+            {"javbus": other, "prestige": official}, ["javbus", "prestige"], web(fake)
+        )
+
+        assert len(paths) == 5
+        assert not set(fake.requested) & set(other)
+
+    @pytest.mark.asyncio
+    async def test_small_samples_do_not_count(self, resource_store: ResourceStore) -> None:
+        small, large = urls("one", 8), urls("two", 6)
+        fake = FakeWeb(dict.fromkeys(small, image_bytes(120, 90)) | dict.fromkeys(large, image_bytes(800, 450)))
+
+        paths = await resource_store.acquire_extrafanart(
+            {"dmm": small, "prestige": large}, ["dmm", "prestige"], web(fake)
+        )
+
+        assert len(paths) == 6
+
+    def test_stored_set_shorter_than_another_official_list_is_not_enough(self) -> None:
+        few, many = urls("one", 5), urls("two", 20)
+
+        assert needs_better({"prestige": few, "dmm": many}, set(few))
+        assert not needs_better({"prestige": few, "javbus": many}, set(few))
 
     @pytest.mark.asyncio
     async def test_one_or_two_stills_do_not_beat_a_whole_set(self, resource_store: ResourceStore) -> None:

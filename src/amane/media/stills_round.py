@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import structlog
 
 from .placeholders import extrafanart_kind
+from .still_choice import pick_still_set
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -120,23 +121,6 @@ def drop_stamped(groups: dict[str, list[str]] | None, stamped: Collection[str]) 
 
 ROUND_CONCURRENCY = 4
 
-FRAGMENT_MAX = 2
-"""一组只列这么多张以内、而别的组是整套时, 它只是片段, 不当作完整一套."""
-WHOLE_SET_MIN = 5
-"""列到这么多张算整套."""
-
-
-def is_fragment(urls: Sequence[str], urls_by_site: dict[str, list[str]]) -> bool:
-    """这一组只有一两张, 而别的组列着整套."""
-    return len(urls) <= FRAGMENT_MAX and max(map(len, urls_by_site.values()), default=0) >= WHOLE_SET_MIN
-
-
-def with_whole_sets(urls_by_site: dict[str, list[str]], priority: list[str]) -> list[str]:
-    """``priority`` 里的组全是片段时, 把整套的组接在后面 (整理时兜底来源的组原本留到最后, 这里让它们参与挑选)."""
-    if not all(is_fragment(urls_by_site.get(key, []), urls_by_site) for key in priority):
-        return priority
-    return [*priority, *(k for k, urls in urls_by_site.items() if k not in priority and len(urls) >= WHOLE_SET_MIN)]
-
 
 async def acquire_probe_first(
     store: ResourceStore,
@@ -195,22 +179,15 @@ async def acquire_still_set(
     report: ExtrafanartReport | None = None,
     concurrency: int,
 ) -> list[Path]:
-    """取一套完整的剧照: 按站点顺序逐站下, 某站一张不缺 (缺的都是已下架 / 不可用) 就停; 没下齐就接着试下一站;
-    全部试完取下到张数最多的站 (张数一样取靠前的). javdb 排最后 (样图带水印). 同一网址在几个站里出现时只请求一次."""
+    """取一套剧照: 挑哪一组见 ``still_choice.pick_still_set``. 同一网址在几个组里出现时只请求一次."""
     seen: dict[str, tuple[Path | None, list[str]]] = {}
     total = ExtrafanartReport()
-    best: list[Path] = []
-    winner: str | None = None
-    for site in sorted(priority, key=lambda key: key.split(":", 1)[0] == "javdb"):
-        urls = urls_by_site.get(site)
-        if not urls:
-            continue
+
+    async def download(site: str, urls: list[str]) -> tuple[list[Path], bool]:
         one = ExtrafanartReport()
         paths = await acquire_site_extrafanart(
             store, urls, client, recheck_hours, size_policy, report=one, concurrency=concurrency, seen=seen
         )
-        if len(paths) > len(best):
-            best, winner = paths, site
         for url, (path, verdicts) in seen.items():
             if url in urls and url not in total.noted:
                 total.note(url, path, verdicts)
@@ -218,10 +195,13 @@ async def acquire_still_set(
             if url not in total.noted:
                 total.noted.add(url)
                 total.gone.append(url)
-        complete = not one.transient and one.obtained + len(one.gone) >= len(urls)
-        if paths and complete and not is_fragment(urls, urls_by_site):
-            best, winner = paths, site
-            break
+        return paths, not one.transient and one.obtained + len(one.gone) >= len(urls)
+
+    async def known_path(url: str) -> Path | None:
+        row = (await store.rows_for([url])).get(url)
+        return None if row is None else store.full_path(row)
+
+    winner, best = await pick_still_set(urls_by_site, priority, download, known_path)
     if report is not None:
         report.gone.extend(total.gone)
         report.transient.extend(total.transient)

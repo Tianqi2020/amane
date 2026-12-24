@@ -3,9 +3,10 @@
 取图规则改了以后, 库里已经下过的文件和已经定下的图不会自己变, 这里补上:
 
 1. 已登记的资源逐批体检: 网页 / 播放列表当文件存下来的、截断的图打上标记 (之后当作没有) 并立即按原网址重取; 头像上误打的水印标记去掉;
-2. 从没下成功的 javdb 头像重取;
-3. 需要重做图片的影片排一次「只重做图片」的刮削 (用缓存快照, 联网只为下载): 剧照没有一组下齐、有预告片网址却从没下到或网址挂错、
+2. 需要重做图片的影片排一次「只重做图片」的刮削 (用缓存快照, 联网只为下载): 剧照还够不上一套 (见 ``still_choice``)、有预告片网址却从没下到或网址挂错、
    官网封面没下过或合格却没在用、海报是从竖版封面上裁的. 每部只排这一次; 下载失败的原因记在资源下载记录里, 不反复重试.
+
+javdb 的图一张都不补抓 (它的每天上限修好前不加请求): 不重取 javdb 头像和坏掉的 javdb 图, 要下 javdb 图的影片不排.
 
 暂停处理的影片整部跳过, 它们的图片不打开. 图片体检只读文件尾部, 缺结束标记的才整张解码.
 """
@@ -32,7 +33,7 @@ from .cover_check import is_front_shape
 from .cover_watermark import is_watermarked_url
 from .images import probe_oriented_size
 from .resource_store import META_BROKEN, META_PLACEHOLDER, META_STAMP, RESOURCE_URL_PREFIX
-from .stills_round import is_fragment
+from .still_choice import needs_better
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -64,7 +65,6 @@ class UpkeepState:
     version: int = UPKEEP_VERSION
     cursor: int = 0
     scanned: bool = False
-    avatars: bool = False
     queued: bool = False
 
     @classmethod
@@ -119,8 +119,7 @@ async def image_redo_reasons(
     wanted = [*trailers, *thumbs[:1], *official, *(u for urls in stills.values() for u in urls)]
     rows = await store.rows_for(wanted)
     reasons: list[str] = []
-    complete = any(all(u in rows for u in urls) and not is_fragment(urls, stills) for urls in stills.values())
-    if DownloadableResource.extrafanart in kinds and stills and not complete:
+    if DownloadableResource.extrafanart in kinds and needs_better(stills, rows):
         reasons.append("stills_incomplete")
     if DownloadableResource.trailer in kinds and trailers:
         known = _known_numbers(meta)
@@ -155,6 +154,23 @@ async def image_redo_reasons(
     ):
         reasons.append("poster_cropped_from_front")
     return reasons
+
+
+def _is_javdb(url: str) -> bool:
+    return (urlsplit(url).hostname or "").endswith("jdbstatic.com")
+
+
+async def _would_fetch_javdb(meta: Metadata, store: ResourceStore) -> bool:
+    """重做这部片的图片会不会向 javdb 发请求: 有没下过的 javdb 图片地址, 或没有封面候选又没有 javdb 快照 (会去请求它)."""
+    stills = [u for urls in (meta.extrafanart_urls or {}).values() for u in urls]
+    urls = [*(meta.thumb_urls or []), *(meta.poster_urls or []), *(meta.trailer_urls or []), *stills]
+    for snap in (meta.raw or {}).values():
+        if isinstance(snap, Mapping):
+            urls.extend(u for k in ("thumb_urls", "poster_urls") for u in snap.get(k) or [] if isinstance(u, str))
+    wanted = [u for u in urls if _is_javdb(u)]
+    if not meta.thumb_urls and "javdb" not in (meta.raw or {}):
+        return True
+    return len(await store.rows_for(wanted)) < len(set(wanted))
 
 
 async def _size(store: ResourceStore, row: Resource) -> tuple[int, int] | None:
@@ -192,7 +208,7 @@ async def _check_row(row: Resource, store: ResourceStore, client: WebClient | No
     await store.patch_meta(
         row.url, set_={META_PLACEHOLDER: {META_BROKEN: defect, "sha256": row.content_hash, "detected_at": now}}
     )
-    if client is not None and urlsplit(row.url).scheme in ("http", "https"):
+    if client is not None and urlsplit(row.url).scheme in ("http", "https") and not _is_javdb(row.url):
         await store.acquire(row.url, client, image_only=True)
     return True
 
@@ -209,15 +225,6 @@ async def _scan(state: UpkeepState, path: Path, store: ResourceStore, client: We
     state.scanned = True
     state.save(path)
     logger.info("stored resources checked", broken=broken)
-
-
-async def _fetch_avatars(repo: Repository, store: ResourceStore, client: WebClient) -> int:
-    fetched = 0
-    for urls in await repo.list_actor_image_urls_like("/avatars/"):
-        missing = [u for u in urls if "/avatars/" in u and u not in await store.rows_for([u])]
-        for url in missing:
-            fetched += await store.acquire(url, client, kind="actor") is not None
-    return fetched
 
 
 async def _queue_redo(
@@ -239,6 +246,9 @@ async def _queue_redo(
             tolerance=scraping.cover_ratio_tolerance,
         )
         if not reasons:
+            continue
+        if await _would_fetch_javdb(meta, store):
+            counts["left_for_javdb_limit"] = counts.get("left_for_javdb_limit", 0) + 1
             continue
         for reason in reasons:
             counts[reason] = counts.get(reason, 0) + 1
@@ -268,7 +278,7 @@ async def run_image_upkeep(
     """做完还没做的几步; 中途被取消下次启动接着做. 没有网络栈时只体检, 不重取也不排任务."""
     path = data_dir / STATE_FILE
     state = UpkeepState.load(path)
-    if state.scanned and state.avatars and state.queued:
+    if state.scanned and state.queued:
         return
     await asyncio.sleep(delay)
     ids, skip = await _held(repo)
@@ -276,11 +286,6 @@ async def run_image_upkeep(
         await _scan(state, path, store, client, skip)
     if client is None:
         return
-    if not state.avatars:
-        fetched = await _fetch_avatars(repo, store, client)
-        state.avatars = True
-        state.save(path)
-        logger.info("missing avatars fetched", count=fetched)
     if not state.queued:
         counts = await _queue_redo(repo, store, config, ids)
         state.queued = True
