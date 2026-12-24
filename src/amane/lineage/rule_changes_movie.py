@@ -161,5 +161,8 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
 MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {"a3-cast2": ("sougouwiki_film",)}
 """影片登记 -> 重算与采用做完后联网补取一次的兜底来源: 只给因「没取到它的名单」进了共演待审的片各排一次 (``handlers/facet_rule_rerun.py``)."""
 
-MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {"PR367-weak-alias": ("PR367-actor",)}
+MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
+    "PR367-weak-alias": ("PR367-actor",),
+    "a3-cast2": ("a3-actor-costars",),  # 出演名单与补取读演员页重解析出的共演、别名
+}
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""

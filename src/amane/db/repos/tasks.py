@@ -561,6 +561,9 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     or (existing.payload.get("offline") is True and not row.payload.get("offline"))
                     # (审查第 3 轮) 在跑的那条可能已读过旧的数据: 另一位的判定 / 影片变了引出的重核要在它之后再跑一次
                     or row.payload.get("recheck")
+                    # (fork) 解析改了要先重解析的站: 在跑的那条没带就另排
+                    or not set(_str_list(row.payload.get("reparse_sites")))
+                    <= set(_str_list(existing.payload.get("reparse_sites")))
                 )
             ):
                 # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务 / 只用快照的离线重算: 用户要的完整重刮 (要联网) 不能被它顶替
@@ -591,6 +594,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                         ]
                     )
                 )
+                # (fork) 要先重解析 / 补抓的站同样两边取并集: 并进联网刮削也不能丢 (它做完盖了时间, 不会再排重解析)
+                reparse_union = {
+                    key: list(dict.fromkeys([*_str_list(existing.payload.get(key)), *_str_list(row.payload.get(key))]))
+                    for key in ("reparse_sites", "refetch_sites")
+                }
                 if incoming_offline:
                     # (审查第 3 轮) 连带重核并进了排着的普通任务: 记上层数, 规则重跑据此等它做完 (``actor_rechecks_active``)
                     if row.payload.get("recheck") and not existing.payload.get("recheck"):
@@ -646,6 +654,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "refresh_sites": refresh_union}
                     session.add(existing)
+                if existing.type == TaskType.ACTOR_SCRAPE and existing.status == TaskStatus.QUEUED:
+                    lost = {k: v for k, v in reparse_union.items() if v != _str_list(existing.payload.get(k))}
+                    if lost:
+                        existing.payload = {**existing.payload, **lost}
+                        session.add(existing)
                 if (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
