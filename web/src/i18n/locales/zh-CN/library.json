@@ -126,6 +126,7 @@
       "move_failed": "挪动失败",
       "link_in_path": "源目录或其上级是目录链接, 不碰",
       "other_version_present": "同一部片的其他版本或分段还在源目录",
+      "other_version_unknown": "源目录读不出, 没法确认有没有别的版本, 整部片没有清",
       "neighbour_unresolved": "同目录有影片的成品路径算不出, 无法排除成品",
       "not_image": "剧照 / 头像目录里不是图片的文件, 不认领"
     },
