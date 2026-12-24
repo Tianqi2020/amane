@@ -74,7 +74,7 @@ def test_shared_page_overrides_separate_pages_elsewhere(
         far=far,
     )
     assert ev.ok is ok and ev.strong is ok and ev.apart_sites == set(apart)
-    assert ("每个艺名各立一页" in ev.id_note and "每个艺名各一页" in ev.summary()) is ok
+    assert ("每个艺名各立一页" in ev.id_note and "每个艺名各立一页" in ev.summary()) is ok
     assert bool(ev.contradictions) is not ok
 
 

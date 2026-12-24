@@ -6,6 +6,7 @@ from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
 from ...parsing.alias_clean import clean_actor_aliases, split_joined_alias, tidy_page_name
 from ...parsing.bio_age import strip_current_age  # (fork)
+from ...parsing.bio_template import drop_empty_bio  # (fork)
 from ...utils.dates import normalize_partial_date
 from .film_numbers import expand_listed_numbers  # (fork)
 
@@ -87,7 +88,8 @@ class ActorMetadata(BaseModel):
     @field_validator("overview")
     @classmethod
     def _drop_current_age(cls, value: str | None) -> str | None:
-        return strip_current_age(value)  # (fork) 写着「现在多少岁」的会过时; 库里存着的旧快照重新校验时同样经过这里
+        # (fork) 空白模板当没有简介, 写着「现在多少岁」的会过时; 库里存着的旧快照重新校验时同样经过这里
+        return strip_current_age(drop_empty_bio(value))
 
     @field_validator("film_numbers")
     @classmethod

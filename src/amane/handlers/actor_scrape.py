@@ -1013,7 +1013,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     # 后续 (翻译、推送) 用撤回之后的简介, 不是撤回之前存下的那份
                     after = await self._repo.get_actor(payload.actor_id)
                     final_overview = after.overview if after is not None else None
-        if await withdraw_emptied_overview(self._repo, saved, by_site.get(SiteName.MINNANO.value)):  # (fork)
+        if await withdraw_emptied_overview(self._repo, saved, by_site):  # (fork)
             final_overview = None
         gone = [*(a.name for a in withdrawn.plan.aliases), *(d.alias for d in cleaned_aliases)]
         if unlinked := await self._repo.withdraw_unlinked_actor_pending(payload.actor_id, gone):
