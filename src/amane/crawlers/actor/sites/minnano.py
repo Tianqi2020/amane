@@ -17,7 +17,7 @@ from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome
 from amane.parsing import split_actor_aliases
 from amane.parsing.actor_name import normalize_actor_name
-from amane.parsing.alias_clean import clean_actor_alias
+from amane.parsing.alias_clean import clean_actor_alias, is_common_word
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
@@ -175,7 +175,10 @@ def _alias_rows(profile: Selector, tags: frozenset[str]) -> list[tuple[str, list
     for row in profile.xpath('.//tr[td/span[normalize-space()="別名"]]'):
         raw_alias = extract_text(row, "string(./td/p)") or ""
         alias_name, alias_readings = _parse_name_line(raw_alias.strip(), tags)
-        out.append((alias_name, alias_readings, bool(alias_name) and _is_work_title(alias_name)))
+        work_title = bool(alias_name) and (
+            _is_work_title(alias_name) or any(_is_phrase_around(alias_name, reading) for reading in alias_readings)
+        )
+        out.append((alias_name, alias_readings, work_title))
     return out
 
 
@@ -201,7 +204,10 @@ def minnano_work_title_aliases(html_text: str) -> frozenset[str]:
         else:
             kept.extend([alias_name, *readings])
     keep = {normalize_actor_name(n) for n in kept if n}
-    return frozenset(key for n in rejected if n and (key := normalize_actor_name(n)) and key not in keep)
+    # 入库时清洗会改写的 (``さなさん 俺の素人-Z-`` 末尾的「-」) 两种写法都给, 否则对不上库里那一行
+    keys = {key for n in rejected if n and (key := normalize_actor_name(n))}
+    keys |= {cleaned for key in keys if (cleaned := clean_actor_alias(key))}
+    return frozenset(keys - keep)
 
 
 def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> ActorMetadata | None:
@@ -316,17 +322,26 @@ def _parse_name_line(raw: str, tags: frozenset[str]) -> tuple[str, list[str]]:
 
 
 def _is_work_title(alias: str) -> bool:
-    """(fork) 别名行的内容是作品名、出演称呼或编辑留言: 中间有空格的日文写法, 或入库清洗会丢掉的 (``clean_actor_alias``).
+    """(fork) 别名行的内容是作品名、出演称呼或编辑留言: 中间有空格的日文写法、空格分开的一段是普通词 (``ゆみか 素人``),
+    或入库清洗会丢掉的 (``clean_actor_alias``).
 
     「/」分开的是同一个人的几种写法 (``BJ レナ / 일본인BJ레나``): 逐段看空格.
     """
     parts = [part.strip() for part in re.split(r"[/／]", alias)]
     spaced = any(
         re.search(r"\s", part) is not None
-        and not any(pattern.match(part) for pattern in (_LATIN_NAME_RE, _SPACED_NAME_RE, _KATAKANA_WORDS_RE))
+        and (
+            not any(pattern.match(part) for pattern in (_LATIN_NAME_RE, _SPACED_NAME_RE, _KATAKANA_WORDS_RE))
+            or any(is_common_word(word) for word in part.split())
+        )
         for part in parts
     )
     return spaced or clean_actor_alias(normalize_actor_name(alias)) is None
+
+
+def _is_phrase_around(alias: str, reading: str) -> bool:
+    """(fork) 别名是一句称呼, 读音只标了夹在里面的名字 (``居酒屋の看板娘ともかちゃん （ともか）``). 差几个字的可能只是姓, 不算."""
+    return reading in alias and len(alias) - len(reading) >= 6
 
 
 def _alias_readings(inner: str, tags: frozenset[str]) -> list[str]:

@@ -166,6 +166,29 @@ def test_alias_rows_that_are_work_titles_are_not_aliases() -> None:
     assert minnano_work_title_aliases("<html></html>") == frozenset()
 
 
+def test_amateur_credits_and_phrases_in_alias_rows_are_not_aliases() -> None:
+    """(fork) 空格分开的一段是普通词、整句称呼里夹着名字的不收; 库里清洗过的写法 (末尾的「-」已去掉) 也对得上."""
+    rows = "".join(
+        _alias_row(text)
+        for text in (
+            "かおり 素人 （ / ）",
+            "かおりさん 試験の素人-Z- （ / ）",
+            "試験酒場の看板娘かおりちゃん（FC2） （かおり / Kaori）",
+            "試験川かおり （かおり / Kaori）",
+        )
+    )
+    page = (
+        '<div class="act-profile"><table><tr><td><h2>試験花子 （しけんはなこ / Shiken Hanako）</h2></td></tr>'
+        f"{rows}</table></div>"
+    )
+    meta = parse_minnano_detail(page, page_url="u", base_url="https://www.minnano-av.com")
+    assert meta is not None
+    assert meta.aliases == ["しけんはなこ", "Shiken Hanako", "試験川かおり", "かおり", "Kaori"]
+    titles = minnano_work_title_aliases(page)
+    assert {"かおり素人", "かおりさん試験の素人-Z", "試験酒場の看板娘かおりちゃん"} <= titles
+    assert not titles & set(meta.aliases)
+
+
 def test_slash_separated_written_forms_are_not_work_titles() -> None:
     """(fork) 「/」两边带空格的是同一个人的几种写法, 不当「中间有空格的作品名」(开发库实例)."""
     page = (
