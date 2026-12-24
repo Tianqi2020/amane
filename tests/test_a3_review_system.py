@@ -1,0 +1,124 @@
+"""(fork) 整批审核: 启动不自己排整理; 告警能灭、按连续算、按文件合并; 有问题的任务筛得出; 后台任务出错不打断关闭."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane import failures
+from amane.app.alerts import AlertBoard
+from amane.db.models import TaskStatus, TaskType
+from amane.media import image_upkeep
+from amane.scheduler.revive import revive_transient_failed
+from amane.sources.store import SourcesStore
+from amane.task_warnings import RESULT_KEY
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+@pytest.fixture
+def board():
+    board = AlertBoard()
+    failures.bind(board)
+    yield board
+    failures.bind(None)
+
+
+@pytest.mark.asyncio
+async def test_startup_does_not_requeue_organize(repo: Repository, board: AlertBoard) -> None:
+    organize = await repo.create_task(TaskType.ORGANIZE, {"library_id": 1, "media_file_ids": [1]})
+    refresh = await repo.create_task(TaskType.REFRESH, {"library_id": 1})
+    for task in (organize, refresh):
+        assert task.id is not None
+        await repo.fail_task(task.id, "database is locked")
+
+    assert await revive_transient_failed(repo, (TaskType.ORGANIZE, TaskType.REFRESH)) == 1
+
+    status = {t.type: t.status for t in await repo.list_tasks()}
+    assert status == {TaskType.ORGANIZE: TaskStatus.FAILED, TaskType.REFRESH: TaskStatus.QUEUED}
+    [alert] = board.items()
+    assert "1 个整理任务" in alert.params["title"]
+
+
+def test_dismiss_clears_one_alert_and_its_count(board: AlertBoard) -> None:
+    failures.note("a", "甲", "x", threshold=1)
+    failures.note("b", "乙", "x", threshold=1)
+
+    assert failures.dismiss("background_failure:a")
+
+    assert [a.params["title"] for a in board.items()] == ["乙"]
+    failures.note("a", "甲", "x", threshold=2)
+    assert len(board.items()) == 1
+    assert not failures.dismiss("corner_window_required")
+
+
+def test_per_file_alerts_are_merged(board: AlertBoard) -> None:
+    for name in ("TEST-001.mp4", "TEST-002.mp4"):
+        failures.item("left", name, "有 {n} 个文件没放回", f"{name}: 原位置被占用", hint="请从回收站还原")
+
+    [alert] = board.items()
+    assert alert.params["title"] == "有 2 个文件没放回"
+    assert "TEST-001.mp4" in alert.params["details"]
+    failures.item_ok("left", "TEST-001.mp4")
+    assert board.items()[0].params["title"] == "有 1 个文件没放回"
+    failures.item_ok("left", "TEST-002.mp4")
+    assert board.items() == []
+
+
+def test_old_failures_do_not_add_up(board: AlertBoard, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
+    monkeypatch.setattr(failures.time, "monotonic", lambda: now[0])
+    for _ in range(3):
+        failures.note("step", "一直没做成", "x", window=600)
+        now[0] += 3600
+    assert board.items() == []
+    for _ in range(3):
+        failures.note("step", "一直没做成", "x", window=600)
+    assert len(board.items()) == 1
+
+
+@pytest.mark.asyncio
+async def test_successful_source_read_resets_the_count(tmp_path: Path, board: AlertBoard) -> None:
+    store = SourcesStore(tmp_path / "sources.db")
+    try:
+        failures.note("sources_read", "来源库一直读不出", "x")
+        failures.note("sources_read", "来源库一直读不出", "x")
+        assert await store.live_since() is None
+        failures.note("sources_read", "来源库一直读不出", "x")
+        assert board.items() == []
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_tasks_with_warnings_can_be_filtered(repo: Repository) -> None:
+    clean = await repo.create_task(TaskType.REFRESH, {"library_id": 1})
+    noisy = await repo.create_task(TaskType.REFRESH, {"library_id": 2})
+    assert clean.id is not None
+    assert noisy.id is not None
+    await repo.complete_task(clean.id, {"a": 1})
+    await repo.complete_task(noisy.id, {RESULT_KEY: [{"step": "s", "reason": "r"}]})
+
+    found = await repo.list_tasks(has_warnings=True, roots_only=True)
+
+    assert [t.id for t in found] == [noisy.id]
+    assert await repo.count_tasks(has_warnings=True, roots_only=True) == 1
+
+
+@pytest.mark.asyncio
+async def test_image_upkeep_error_is_reported_not_raised(
+    tmp_path: Path, board: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_args: object, **_kwargs: object) -> Any:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(image_upkeep, "_held", broken)
+
+    await image_upkeep.run_image_upkeep(None, None, None, None, tmp_path, delay=0)  # type: ignore[arg-type]
+
+    assert len(board.items()) == 1
+    await asyncio.sleep(0)

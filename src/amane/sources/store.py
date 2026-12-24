@@ -573,6 +573,7 @@ class SourcesStore:
             failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources resource fetch lookup failed", url=url, exc_info=True)
             return None
+        failures.ok("sources_read")  # (fork)
         if not rows:
             return None
         row = dict(rows[0])
@@ -592,6 +593,7 @@ class SourcesStore:
                 (subject_kind, subject_key),
             ) as cur:
                 rows = await cur.fetchall()
+            failures.ok("sources_read")  # (fork)
             return {str(site): datetime.fromisoformat(str(at)) for site, at in rows if site and at}
         except DatabaseUnavailable:
             return None
@@ -614,6 +616,7 @@ class SourcesStore:
                 ids = decode_payload(blob).get("provider_ids")
                 if isinstance(ids, dict) and ids:
                     out.append((str(site), {str(k): str(v) for k, v in ids.items() if v}))
+            failures.ok("sources_read")  # (fork)
             return out
         except DatabaseUnavailable:
             return []
@@ -635,6 +638,7 @@ class SourcesStore:
                 "WHERE subject_kind = 'actor' AND actor_id IS NOT NULL GROUP BY actor_id, site_key"
             ) as cur:
                 rows = await cur.fetchall()
+            failures.ok("sources_read")  # (fork)
             return {(int(i), str(site)): (str(kind), datetime.fromisoformat(str(at))) for i, site, kind, at in rows}
         except DatabaseUnavailable:
             return {}
@@ -658,6 +662,7 @@ class SourcesStore:
                     row = await cur.fetchone()
                 if row is not None and row[0]:
                     found.append(datetime.fromisoformat(str(row[0])))
+            failures.ok("sources_read")  # (fork)
             return min(found) if found else None
         except DatabaseUnavailable:
             return None
@@ -848,6 +853,7 @@ class SourcesStore:
                     batch = [self._pending.popleft() for _ in range(min(RESOURCE_FETCH_BATCH, len(self._pending)))]
                     await self._write_resource_batch(conn, batch)
                 await asyncio.sleep(0)  # 放锁后让等着的写入先拿到
+            failures.ok("resource_queue")  # (fork)
         except DatabaseUnavailable as exc:
             lost = len(self._pending)
             self._pending.clear()

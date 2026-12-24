@@ -263,12 +263,12 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                 logger.warning(
                     "test mode undo: clearing organize intent failed", media_file_id=entry.media_file_id, error=str(exc)
                 )
-                failures.note(  # (fork)
-                    f"organize_intent:{entry.media_file_id}",
-                    f"撤回后整理记录没清掉 (文件 {entry.media_file_id}), 下次启动可能又把它整理回去",
-                    exc,
-                    threshold=1,
-                    hint="重启前请确认这个文件所在库的自动整理是关的",
+                failures.item(  # (fork)
+                    "undo_intent",
+                    entry.media_file_id,
+                    "有 {n} 个文件撤回后整理记录没清掉, 下次启动可能又被整理回去",
+                    f"文件 {entry.media_file_id}: {exc}",
+                    hint="重启前请确认这些文件所在库的自动整理是关的",
                 )
             return UndoOutcome(UndoStatus.UNDONE)
         return UndoOutcome(UndoStatus.SKIPPED, f"原路径已被另一条记录占用, 未改回: {entry.path}")

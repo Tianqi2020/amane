@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 import structlog
 
+from .. import failures
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.media_urls import known_ids, trailer_matches
 from ..db.models import TaskType
@@ -275,7 +276,23 @@ async def run_image_upkeep(
     *,
     delay: float = START_DELAY_SECONDS,
 ) -> None:
-    """做完还没做的几步; 中途被取消下次启动接着做. 没有网络栈时只体检, 不重取也不排任务."""
+    """做完还没做的几步; 中途被取消下次启动接着做. 没有网络栈时只体检, 不重取也不排任务. (fork) 出错进告警栏, 不往外抛."""
+    try:
+        with failures.watch("image_upkeep", "图片体检停了", threshold=1, hint=failures.NEXT_START):
+            await _upkeep(repo, store, client, config, data_dir, delay=delay)
+    except Exception:
+        logger.error("image upkeep failed", exc_info=True)
+
+
+async def _upkeep(
+    repo: Repository,
+    store: ResourceStore,
+    client: WebClient | None,
+    config: HotSettings,
+    data_dir: Path,
+    *,
+    delay: float,
+) -> None:
     path = data_dir / STATE_FILE
     state = UpkeepState.load(path)
     if state.scanned and state.queued:

@@ -161,6 +161,9 @@ SCRAPE **没有**「缓存命中即整体跳过爬取」的快速返回 — 完�
 
 - **任务里某一步没做成, 任务照常完成**: `task_issues.warn(步骤, 对象, 原因)`, worker 用 `task_issues.run_collecting` 跑处理器, 并进 `TaskResult.warnings` (形状见 `task_warnings.py`, 任务详情页「做完了, 但有问题」). 不在任务里调用时按下一条进告警栏.
 - **后台循环 / 启动步骤**: `failures.note(键, 标题, 错误)` 连续失败 3 次进告警栏, `failures.ok(键)` 做成一次就撤掉; `failures.watch` / `failures.startup` 是上下文管理器写法 (启动步骤一次就告警). `failures.lost` 用于丢了不会自己补回来的东西, 累计件数, 不撤.
+- **告警能灭**: 后台出错告警有「知道了」(`failures.dismiss`); 同类、每个对象一件的合成一条 (`failures.item` / `item_ok`), 明细点开看; 没有「做成了」信号的按时间窗算连续.
+- **任务列表**: `warning_count > 0` 的已完成任务显示「完成，有 N 处问题」, 可按 `has_warnings` 筛选.
+- **启动补做**: 一时故障失败的任务放回队列, 整理任务除外, 只告警 (`scheduler/revive.py`).
 - **读取类函数**: 读不出要么抛错, 要么给调用方能区分的结果 (`None`、`NfoLookup.UNREADABLE`、`LedgerUnreadable`), 会覆盖旧结果的调用方保留旧值 (演员类别重算、字幕与中字标记、回收批次清理).
 - **写 NFO 失败**记整理失败, 并把挪走的旧 NFO 放回原名; 覆盖原始快照前归档写不进 (`ArchiveWriteError`) 就不覆盖.
 - **撤掉待审后的整理**: 只给开了自动整理的库补排 (没排上的记进 `organize_release_retry.json` 再试, `handlers/release_retry.py`); 关着的只进告警栏. 启动时对存量一律不排整理, 只告警 (个数与番号), 由用户自己发起.

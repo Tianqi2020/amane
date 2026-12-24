@@ -296,6 +296,9 @@
   },
   "systemAlerts": {
     "backgroundFailure": {
+      "dismiss": "Got it",
+      "showDetails": "Show details",
+      "hideDetails": "Hide details",
       "body": "Reason: {{reason}}. {{hint}}"
     },
     "title": "System alerts",
