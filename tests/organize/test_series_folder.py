@@ -106,6 +106,7 @@ def test_folder_matches(folder: str, candidates: list[str | None], expected: boo
         ("「星空の下で」", "星空の下で"),
         ("*朝までずっと", "→朝までずっと"),
         ("制服の町の", "制服の町の○"),
+        ("私、待っていました…", "「私、待っていました…」"),
     ],
 )
 def test_folder_matches_ignores_punctuation_and_symbols(folder: str, series: str) -> None:

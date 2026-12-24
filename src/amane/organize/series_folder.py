@@ -84,8 +84,8 @@ def folder_matches(folder: str, candidates: Sequence[str | None]) -> bool:
             return True
         if _wildcard_matches(key, other, prefix=truncated):
             return True
-        # (fork) 只差标点、符号、空白或打码字: 整理后本来就改用系列名建文件夹, 不丢信息. 截断名不放宽.
-        if not truncated and len(bare := _bare_key(folder)) >= _MIN_BARE_CHARS and bare == _bare_key(candidate):
+        # (fork) 只差标点、符号、空白或打码字: 整理后本来就改用系列名建文件夹, 不丢信息. 要求剩下的字整个相同 (不是前缀), 截断名的前缀比对因此不受影响; 名字本身以「…」结尾的系列只差引号时也认得出.
+        if len(bare := _bare_key(folder)) >= _MIN_BARE_CHARS and bare == _bare_key(candidate):
             return True
     return False
 
