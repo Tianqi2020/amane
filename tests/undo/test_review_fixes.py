@@ -127,7 +127,7 @@ async def test_locks_and_sources_are_reverted_key_by_key(repo: Repository) -> No
 
 async def test_partial_restore_can_be_retried_without_duplicates(repo: Repository) -> None:
     films = [(await repo.upsert_metadata(number)).id or 0 for number in ("TST-001", "TST-002")]
-    ids = [(await repo.create_comment(film, f"评 {film}")).id for film in films]
+    ids = [comment.id for film in films if (comment := await repo.create_comment(film, f"评 {film}"))]
     async with repo._session() as session, recording(session, kind="t", title="t", action="delete") as rec:
         await rec.capture("comments", ids)
         for comment_id in ids:
@@ -202,6 +202,7 @@ async def test_one_broken_archive_does_not_stop_the_batch(repo: Repository) -> N
         directory = undo_dir(session)
         for record in records:
             row = await session.get(UndoRecord, record.id)
+            assert row is not None
             row.batch = "b1"
             session.add(row)
         await session.commit()
@@ -230,7 +231,9 @@ async def test_undoing_a_restore_after_a_new_file_was_bound(repo: Repository) ->
     await repo.delete_metadata(meta.id or 0)
     first = await _restore_oldest(repo, "film_delete")
     async with repo._session() as session:
-        session.add(MediaFile(path="/lib/n.mp4", path_key="/lib/n.mp4", library_id=library.id, metadata_id=meta.id))
+        session.add(
+            MediaFile(path="/lib/n.mp4", path_key="/lib/n.mp4", library_id=library.id or 0, metadata_id=meta.id)
+        )
         await session.commit()
 
     result = await repo.restore_undo(first.record_id or 0)

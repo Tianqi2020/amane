@@ -103,9 +103,14 @@ def plan_revert(items: list[dict[str, Any]], current: dict[str, Any]) -> Revert:
         name = ".".join(path)
         old, new = item.get("before", _MISSING), item.get("after", _MISSING)
         section = wanted.get(path[0], copy.deepcopy(current.get(path[0])))
-        holder, key = ({path[0]: section}, path[0])
+        holder: dict[str, Any] | None = {path[0]: section}
+        key = path[0]
         for part in path[1:]:
-            holder, key = holder[key] if isinstance(holder.get(key), dict) else {}, part
+            inner = holder.get(key) if holder is not None else None
+            holder, key = inner if isinstance(inner, dict) else None, part
+        if holder is None:  # 上一层整段都不在了, 写回去也落不下来
+            skipped.append(f"{name}: 之后又改过, 保持现在的")
+            continue
         now = holder.get(key, _MISSING)
         if _secret(old) or _secret(new) or _secret(now):
             skipped.append(f"{name}: 密钥不留旧值, 保持现在的")
@@ -115,7 +120,13 @@ def plan_revert(items: list[dict[str, Any]], current: dict[str, Any]) -> Revert:
         if now != new:
             skipped.append(f"{name}: 之后又改过, 保持现在的")
             continue
-        if path == ["worker", "held_types"] and isinstance(old, list) and "organize" in now and "organize" not in old:
+        if (
+            path == ["worker", "held_types"]
+            and isinstance(old, list)
+            and isinstance(now, list)
+            and "organize" in now
+            and "organize" not in old
+        ):
             old = [*old, "organize"]
             skipped.append(f"{name}: 整理仍保持暂停, 要放开请在设置里改")
             if old == now:
