@@ -31,6 +31,8 @@ class RetryPlan:
     payload: dict | None = None
     items: int = 0
     """没做成的项数 (站数、条数)."""
+    network: bool = True
+    """原因是网络类暂时失败, 可以自动重做; 否则只给用户手动的「重做失败项」."""
 
 
 @dataclass
@@ -42,6 +44,7 @@ class TaskResult[R: BaseModel | dict]:
     error_kind: TaskErrorKind | None = None  # (fork) 失败原因类别; 对象已不存在等永久性失败填它, 任务页据此不给重试
 
     warnings: list[TaskWarning] = field(default_factory=list)  # (fork) 「完成但有问题」, 见 ``amane/task_warnings.py``
+    llm_unreachable: str | None = None  # (fork) 途中翻译 / 模型服务连不上 (``task_issues.run_collecting`` 填)
     retry: RetryPlan | None = None  # (fork) 要不要过一会重做没做成的部分 (类型须在 ``transient.NETWORK_RETRY_TYPES``)
 
     def as_dict(self) -> dict | None:

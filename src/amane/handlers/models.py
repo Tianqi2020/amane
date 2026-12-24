@@ -1892,6 +1892,7 @@ class SeriesRefreshPayload(BaseModel):
         default=None, description="本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单"
     )
     catalog_id: int | None = Field(default=None, description="只刷新这个清单")
+    catalog_ids: list[int] = Field(default_factory=list, description="(fork) 只刷新这几个清单 (重做没刷新成的)")
     subscribed_only: bool = Field(
         default=False, description="只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用"
     )

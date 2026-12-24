@@ -11,6 +11,7 @@ from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summar
 from ...config.manager import ConfigManager
 from ...db import MediaFile, Repository
 from ...db.models import (  # (fork)
+    RESULT_REDO_KEY,
     TASK_CANCEL_ERROR,
     SortOrder,
     Task,
@@ -180,6 +181,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "rescue_failed": t.id in rescue_failed_ids,  # (fork)
                     "warning_count": sum(w.count for w in warnings_from_result(t.result)),  # (fork)
                     **_retry_fields(t),  # (fork)
+                    "redo_available": t.status is TaskStatus.DONE and RESULT_REDO_KEY in (t.result or {}),  # (fork)
                     "retried_by": task_retried_by(t),  # (fork)
                     "error_kind": task_error_kind(t),  # (fork)
                     "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),
@@ -715,6 +717,19 @@ async def get_task(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskRespon
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     return await _to_resp(repo, task, config)
+
+
+@router.post("/{task_id}/redo-failed", status_code=202)
+async def redo_failed_items(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskResponse:
+    """(fork) 「完成但有问题」的任务: 只把没做成的那部分重新做一遍."""
+    task = await repo.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    payload = (task.result or {}).get(RESULT_REDO_KEY)
+    if task.status is not TaskStatus.DONE or not isinstance(payload, dict) or task_retried_by(task) is not None:
+        raise HTTPException(status_code=409, detail="这个任务没有可重做的失败项, 或已经重做过")
+    created = await repo.retry_tasks([task], payloads={task.id: payload})
+    return await _to_resp(repo, created[0], config)
 
 
 @router.get("/{task_id}/log")

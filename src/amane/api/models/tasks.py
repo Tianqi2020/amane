@@ -9,6 +9,7 @@ from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
 from ...db.models import (  # (fork)
     RESULT_ERROR_KIND_KEY,
+    RESULT_REDO_KEY,
     RESULT_RETRIED_BY_KEY,
     Task,
     TaskErrorKind,
@@ -212,6 +213,8 @@ class TaskListItem(BaseModel):
     """自动再试最早什么时候开始."""
     warning_count: int = 0  # (fork)
     """「完成但有问题」的条数合计 (详情的 ``warnings`` 列出步骤、对象、原因)."""
+    redo_available: bool = False  # (fork)
+    """做完但有几项没做成, 可以「重做失败项」."""
     retried_by: int | None = None  # (fork)
     """失败任务已被哪个新任务重试 (新任务 id); 带它的失败任务不计入请求组的失败数."""
     error_kind: TaskErrorKind | None = None  # (fork)
@@ -260,7 +263,13 @@ class TaskResponse(TaskListItem):
         if value is None or isinstance(value, BaseModel):
             return value
         if isinstance(value, dict):  # (fork) 任务页的内部标记键不属于结果载荷
-            internal = (RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY, RESULT_WARNINGS_KEY, RESULT_TRANSIENT_KEY)
+            internal = (
+                RESULT_ERROR_KIND_KEY,
+                RESULT_RETRIED_BY_KEY,
+                RESULT_WARNINGS_KEY,
+                RESULT_TRANSIENT_KEY,
+                RESULT_REDO_KEY,
+            )
             value = {k: v for k, v in value.items() if k not in internal}
             if not value:
                 return None

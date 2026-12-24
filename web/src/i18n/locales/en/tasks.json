@@ -74,7 +74,8 @@
     "filter": "With problems",
     "badge": "Done, {{times}} problems",
     "title": "Finished with problems",
-    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
+    "redoFailed": "Redo failed items"
   },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",

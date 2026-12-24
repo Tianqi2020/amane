@@ -14,7 +14,6 @@ import httpx
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from .enums import TaskType
-from .net.errors import FailureReason, SourceError
 
 RESULT_KEY = "_transient"
 
@@ -73,9 +72,8 @@ NETWORK_RETRY_TYPES: frozenset[TaskType] = frozenset(
 )
 """网络类失败后自动再试的类型: 重跑只补没做成的部分或结果相同. 整理、删除、弃置、写站点账号、下载附件的不在内."""
 
-NETWORK_SITE_REASONS = frozenset(
-    {FailureReason.TIMEOUT, FailureReason.NETWORK, FailureReason.SERVER_ERROR, FailureReason.RATE_LIMITED}
-)
+NETWORK_SITE_REASONS = frozenset({"timeout", "network", "server_error", "rate_limited"})
+"""``net.errors.FailureReason`` 里属网络类暂时失败的值."""
 
 _NETWORK_TEXT = re.compile(
     r"curl: \((?:5|6|7|18|28|35|52|55|56|92|97)\)"
@@ -92,8 +90,10 @@ _NETWORK_CLASS_NAMES = frozenset({"APIConnectionError", "APITimeoutError", "Inte
 
 def _network_error(error: BaseException) -> str | bool | None:
     """中文原因; ``False`` = 明确不是网络类 (站点给了别的原因), 不再看文字; ``None`` = 认不出."""
+    from .net.errors import SourceError  # 放函数里: 本模块由仓库层引入, 模块级引 ``net`` 会成环
+
     if isinstance(error, SourceError):
-        return "网络请求没成功" if error.reason in NETWORK_SITE_REASONS else False
+        return "网络请求没成功" if str(error.reason) in NETWORK_SITE_REASONS else False
     if isinstance(error, httpx.HTTPStatusError):
         code = error.response.status_code
         return f"对方服务返回 {code}" if code == 429 or code >= 500 else False

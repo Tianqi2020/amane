@@ -8,13 +8,13 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
-from .. import task_issues  # (fork)
+from .. import task_issues, task_outcome  # (fork)
 from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
 from ..config import HotSettings
 from ..db import raw_archive  # (fork)
-from ..db.models import RESULT_ERROR_KIND_KEY, TASK_CANCEL_ERROR, TaskType
+from ..db.models import RESULT_ERROR_KIND_KEY, RESULT_REDO_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import RetryPlan, TaskResult
@@ -646,7 +646,7 @@ class AsyncWorker:
         payload: dict | None = None
         if reason is None:
             allowed = NETWORK_RETRY_TYPES
-            if plan is not None:
+            if plan is not None and plan.network:
                 reason, payload = plan.reason, plan.payload
             else:
                 reason = network_reason(cause)
@@ -684,7 +684,7 @@ class AsyncWorker:
     def _partial_retry(self, task: Task, result: TaskResult[Any]) -> tuple[RetryPlan | None, int]:
         """(fork) 成功结果里要重做的部分: ``(要排的办法, 已试次数)``; 同时在结果里记「完成但有问题」."""
         plan = result.retry
-        if plan is None or plan.payload is None or task.type not in NETWORK_RETRY_TYPES:
+        if plan is None or plan.payload is None or not plan.network or task.type not in NETWORK_RETRY_TYPES:
             return None, 0
         done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)
         exhausted = done >= len(RETRY_DELAYS_S)
@@ -828,6 +828,12 @@ class AsyncWorker:
             try:
                 try:
                     result = await task_issues.run_collecting(handler, typed_payload)  # (fork)
+                    result = task_outcome.apply(  # (fork) 全部没做成记失败, 部分没做成记「完成但有问题」
+                        task.type,
+                        task.payload or {},
+                        result,
+                        network=result.llm_unreachable,
+                    )
                 except asyncio.CancelledError:
                     duration_s = round(time.monotonic() - start_time, 2)
                     if self._shutting_down and task.type in REQUEUE_ON_SHUTDOWN:
@@ -867,9 +873,12 @@ class AsyncWorker:
                     duration_s = round(time.monotonic() - start_time, 2)
                     followups = [(f.key, f.task_type, f.payload, f.priority) for f in (result.followups or [])]
                     again, tried = self._partial_retry(task, result)  # (fork) 须在 as_dict 之前
+                    done_result = result.as_dict()
+                    if result.retry is not None and result.retry.payload is not None:  # (fork) 「重做失败项」用
+                        done_result = {**(done_result or {}), RESULT_REDO_KEY: result.retry.payload}
                     try:
                         await self._settle(  # (fork) 结果已经算出来了: 数据库忙就隔一会再写, 不重跑
-                            lambda: self._repo.complete_task_with_followups(task_id, result.as_dict(), followups)
+                            lambda: self._repo.complete_task_with_followups(task_id, done_result, followups)
                         )
                     except Exception as e:
                         followup_error = scrub_text(str(e))

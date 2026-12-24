@@ -46,6 +46,7 @@ def _utcnow() -> datetime:
 
 # 用户取消的任务以 FAILED + 此错误文案落库; 统计时据此与真正的失败区分 (worker 同用此常量).
 TASK_CANCEL_ERROR = "已由用户取消"
+RESULT_REDO_KEY = "_redo"  # (fork) 部分没做成的任务: 「重做失败项」用的载荷
 # (fork) 系统 / 线程 / 脚本取消 (API ``by=system``、resume、去重等) 写「已由系统取消」或「已由系统取消(原因)」; 与用户取消同样记 FAILED, 统计里都算「已取消」.
 TASK_CANCEL_SYSTEM_ERROR = "已由系统取消"
 
