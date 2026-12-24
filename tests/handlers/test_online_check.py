@@ -15,12 +15,11 @@ from amane.db.discard import DiscardRecord
 from amane.db.models import TaskStatus
 from amane.db.online_check_models import OnlineCheck
 from amane.db.repos.processing_holds import HoldEntry
-from amane.enums import CompletenessItem, MetadataField, TaskType
-from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.enums import CompletenessItem, MetadataField, SiteName, TaskType
+from amane.handlers import ScrapeHandler, ScrapePayload, online_check
 from amane.handlers.online_check import (
     MAX_ATTEMPTS,
     PRIORITY,
-    lacks_daily_limit,
     missing_required,
     note_online_scrape,
     queue_online_checks,
@@ -29,7 +28,7 @@ from amane.handlers.online_check import (
 )
 from amane.handlers.rescue_failures import named_site_answers
 from amane.net.errors import FailureReason
-from amane.net.site_session import SessionStore
+from amane.net.site_session import BUDGET_EXHAUSTED_DETAIL, SessionStore, backfill_share_scope
 from amane.observability import SiteOutcomeKind, SiteOutcomeRecord
 from amane.parsing import ContentType
 
@@ -379,39 +378,42 @@ def test_named_on_demand_site_that_answered_closes_its_failure_row() -> None:
 _NO_RESCUE: dict[ContentType, list[str]] = {ContentType.CENSORED: []}
 
 
-def _javdb_limit(daily: int | None) -> HotSettings:
-    config = {"on_demand": True, "daily_limit": daily, "hourly_limit": 0}
+def _javdb_limit(daily: int | None, hourly: int = 0) -> HotSettings:
+    config = {"on_demand": True, "daily_limit": daily, "hourly_limit": hourly}
     return _hot(sites=["dmm", "javdb"], site_config={"javdb": config}, rescue_routes=_NO_RESCUE)
 
 
 @pytest.mark.parametrize("daily", [0, None])
 @pytest.mark.asyncio(loop_scope="function")
-async def test_login_site_without_a_daily_limit_is_never_asked(repo: Repository, daily: int | None) -> None:
-    """登录站每天上限为 0 / 没设: 不排; 上限设回来后下一轮接着问."""
-    await _film(repo)
-    assert await queue_online_checks(repo, _javdb_limit(daily), now=_T0) == 0
-    assert [c.attempts for c in (await repo.online_checks()).values()] == [0]
-    assert await queue_online_checks(repo, _javdb_limit(2400), now=_T0 + timedelta(hours=1)) == 1
-    (task,) = await _tasks(repo)
-    assert task.payload["only_sites"] == ["javdb"]
+async def test_login_site_without_a_daily_limit_gets_its_own_backfill_share(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, daily: int | None
+) -> None:
+    """没设每天上限的登录站照样补问, 但补问自己每天有份额 (这里调小到两部片); 份额记在任务参数里."""
+    monkeypatch.setattr(online_check, "LOGIN_DAILY_SHARE", 4)
+    for number in ("ABC-001", "ABC-002", "ABC-003"):
+        await _film(repo, number)
+    hot = _javdb_limit(daily)
+    sessions = SessionStore()
+    sessions.sync(hot.scraping.site_config, {"javdb": frozenset({"example.test"})})
+    assert await queue_online_checks(repo, hot, now=_T0, sessions=sessions) == 2
+    assert [t.payload["daily_share"] for t in await _tasks(repo)] == [{"javdb": 4}] * 2
+    await _finish(repo)
+
+    for _ in range(4):
+        sessions.record_request("example.test")  # 正常刮削的请求不占补问的份额
+    assert sessions.backfill_sent("javdb") == 0
+    with backfill_share_scope({"javdb": 4}):
+        for _ in range(4):
+            assert sessions.gate("javdb")[0] is None
+            sessions.record_request("example.test")
+        assert sessions.gate("javdb")[0] == BUDGET_EXHAUSTED_DETAIL  # 份额用完, 这次补问不再发
+    assert sessions.gate("javdb")[0] is None  # 正常刮削不受影响
+    assert await queue_online_checks(repo, hot, now=_T0 + timedelta(hours=1), sessions=sessions) == 0
+    assert hot.scraping.site_config[SiteName.JAVDB].daily_limit == daily  # 不改站点设置
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_queued_backfill_rechecks_the_daily_limit_before_running(
-    repo: Repository, resource_store: ResourceStore
-) -> None:
-    await _film(repo)
-    assert await queue_online_checks(repo, _javdb_limit(2400), now=_T0) == 1
-    (task,) = await _tasks(repo)
-    crawler = _Crawler(None)
-    handler = ScrapeHandler(
-        repo=repo, factory=_Factory({"javdb": crawler}), resource_store=resource_store, pipeline_config=_javdb_limit(0)
-    )
-    result = await handler.handle(ScrapePayload.model_validate(task.payload))
-    assert result.result is not None and result.result.not_asked == {"javdb": "这一站没有每天上限，先不补问"}
-    assert result.result.skipped == "no_daily_limit"
-
-
-def test_sites_without_login_need_no_daily_limit() -> None:
-    hot = _javdb_limit(0)
-    assert lacks_daily_limit(hot, "javdb") and not lacks_daily_limit(hot, "dmm")
+async def test_backfill_keeps_the_hourly_limit_without_a_daily_limit(repo: Repository) -> None:
+    for number in ("ABC-001", "ABC-002", "ABC-003"):
+        await _film(repo, number)
+    assert await queue_online_checks(repo, _javdb_limit(0, hourly=4), now=_T0) == 1

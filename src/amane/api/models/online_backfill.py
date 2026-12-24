@@ -11,7 +11,7 @@ class BackfillSite(BaseModel):
     """还没问过它的片数."""
     asked_today: int
     blocked: str | None = None
-    """现在不点名它的原因: ``paused`` 站点暂停 / 判故障 / 近期撞验证; ``unavailable`` 账号停用或熔断; ``budget`` 今天的额度用到一半了; ``no_daily_limit`` 这个登录站没有每天上限, 先不补问."""
+    """现在不点名它的原因: ``paused`` 站点暂停 / 判故障 / 近期撞验证; ``unavailable`` 账号停用或熔断; ``budget`` 补问的份额用完了."""
 
 
 class BackfillStopped(BaseModel):

@@ -173,11 +173,9 @@ class ScrapePayload(BaseModel):
     recheck_misses: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 用户手动提交的重刮: 不沿用「查无」记忆 (``sources.answered``), 上次说没有的站重新问. 默认关, 不序列化."""
     backfill: bool = Field(default=False, exclude_if=lambda v: not v)
-    """(fork) 低优先补问缺项的任务 (``handlers/online_check.py``): 开跑时再核一次登录站的每天上限."""
-    backfill_optional: bool = Field(default=False, exclude_if=lambda v: not v)
-    """(fork) 这次补问含可补项: 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
-    not_asked: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
-    """(fork) 这次补问本该问、但没问的站 -> 原因, 原样记进任务结果."""
+    """(fork) 低优先补问缺项的任务 (``handlers/online_check.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
+    daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 补问给没设每天上限的登录站定的每天请求份额 (站 -> 真正发出的请求数, 用完当预算用完); 只属于补问, 不改站点设置."""
     translation_retry: int = Field(default=0, ge=0, exclude_if=lambda v: not v)
     """(fork) 这是简介译文不合格后的第几次重译 (``handlers/translation_retry.py`` 排的); 0 = 不是, 不序列化."""
 
@@ -393,8 +391,6 @@ class ScrapeResult(BaseModel):
     """离线采用时保留了库里原值的字段名, 原因是它们要调模型才算得出 (而离线不允许); 其余字段照常写入. 没有时不出现在载荷里."""
     kept_offline: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """离线采用时保留了库里原值的图片字段名, 原因是离线不联网 (不物化图片、不核对封面); 图片的变化由「重挑海报」(parts=images) 单独处理. 没有时不出现在载荷里."""
-    not_asked: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
-    """(fork) 缺项补问里这次没问的站 -> 原因."""
     skipped: str | None = Field(default=None, exclude_if=lambda v: v is None)
     """开跑前就判定不用做、当场完成时的原因 (``fresh_result_exists``: 补抓的站在任务创建之后已有新的成功结果); 正常跑完的任务不出现."""
     translation_ran: bool = Field(default=True, exclude_if=lambda v: v)
@@ -1741,8 +1737,8 @@ class ActorScrapePayload(BaseModel):
     )
     backfill: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 缺项补问 (``handlers/actor_site_backfill.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
-    not_asked: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
-    """(fork) 补问本该问、但没问的站 -> 原因, 原样记进任务结果."""
+    daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 补问给没设每天上限的登录站定的每天请求份额."""
     only_sites: list[str] = Field(
         default_factory=list,
         description="(fork, Q232) 补抓任务只请求这些站 (被推迟的站); 其余站只用库里的快照, 没有快照也不请求、不记失败. 空 = 全部站 (旧任务)",
@@ -1804,8 +1800,6 @@ class ActorScrapeResult(BaseModel):
     image_count: int
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
-    not_asked: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
-    """(fork) 缺项补问里这次没问的站 -> 原因."""
     skipped: str | None = Field(default=None, exclude_if=lambda v: v is None)
     """没刮削的原因 (演员排队期间被合并或删除); 正常刮削时不出现在载荷里."""
     shared_alias_skipped: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)

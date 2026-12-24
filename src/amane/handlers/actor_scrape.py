@@ -101,6 +101,7 @@ from ..media.placeholders import size_policy_from_config
 from ..media.rejections import retry_scope  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import FailureReason, SourceError
+from ..net.site_session import backfill_share_scope  # (fork)
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
@@ -133,7 +134,6 @@ from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .nfo_follow import follow_nfo
-from .online_check import split_backfill_sites  # (fork)
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
@@ -203,24 +203,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
     async def handle(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         """刮削一个演员; 结束时 (成功、失败、抛错都算, 取消不算) 记下刮削时间, 并给被「演员资料未刮削」挡住的影片补排整理."""
-        not_asked: dict[str, str] = {}
-        if payload.backfill:  # (fork) 缺项补问: 开跑时再核开关与登录站的每天上限
-            sites, skipped = split_backfill_sites(self._config, [str(s) for s in payload.only_sites])
-            not_asked = {**payload.not_asked, **skipped}
-            off = not self._config.scraping.online_backfill
-            if off or not sites:
-                none = ActorScrapeResult(
-                    actor_id=payload.actor_id,
-                    field_sources={},
-                    failed_sites=[],
-                    image_count=0,
-                    not_asked=not_asked,
-                    skipped="backfill_off" if off else "no_daily_limit",
-                )
-                return TaskResult(success=True, result=none)
-            payload = payload.model_copy(update={"only_sites": sites})
+        if payload.backfill and not self._config.scraping.online_backfill:  # (fork) 开关关掉后排着的补问不发请求
+            off = ActorScrapeResult(
+                actor_id=payload.actor_id, field_sources={}, failed_sites=[], image_count=0, skipped="backfill_off"
+            )
+            return TaskResult(success=True, result=off)
         try:
-            result = await self._scrape_settled(payload)
+            with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
+                result = await self._scrape_settled(payload)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -235,8 +225,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             done = result.success and not (result.result is not None and result.result.skipped)
             stamp = done and await self._has_profile_snapshot(payload.actor_id)
         await self._finished(payload.actor_id, organize=not (payload.no_organize or payload.offline), stamp=stamp)
-        if result.result is not None and not_asked:  # (fork)
-            result.result.not_asked = not_asked
         return result
 
     async def _clean_aliases(
