@@ -638,6 +638,7 @@ class AsyncWorker:
         cause: BaseException | str,
         result: dict[str, object] | None,
         plan: RetryPlan | None = None,
+        no_retry: bool = False,
     ) -> str | None:
         """(fork) 一时资源不够且重跑无害, 或网络类暂时失败的任务退回队列 (返回 ``None``); 否则记失败, 返回落库的错误文案.
         ``plan`` 是处理器给的重试办法 (只重做没做成的部分)."""
@@ -646,7 +647,7 @@ class AsyncWorker:
         reason = transient_reason(cause)
         allowed: Collection[TaskType] = REQUEUE_ON_SHUTDOWN
         payload: dict | None = None
-        if reason is None:
+        if reason is None and not no_retry:
             allowed = NETWORK_RETRY_TYPES
             if plan is not None and plan.network:
                 reason, payload = plan.reason, plan.payload
@@ -917,7 +918,9 @@ class AsyncWorker:
                         result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
                     if result.error_kind is not None:  # (fork) 永久性失败的类别记进结果, 任务页据此不给重试
                         result_dict = {**(result_dict or {}), RESULT_ERROR_KIND_KEY: result.error_kind.value}
-                    saved = await self._fail_or_defer(task, err, err, result_dict, result.retry)  # (fork)
+                    saved = await self._fail_or_defer(
+                        task, err, err, result_dict, result.retry, result.no_retry
+                    )  # (fork)
                     logger.warning("task failed", error=saved or err, duration_s=duration_s, deferred=saved is None)
                     await _finalize_recorder(success=False, error=saved or err)
                     if self._event_bus and saved is not None:

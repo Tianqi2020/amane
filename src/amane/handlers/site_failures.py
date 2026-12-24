@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
+from ..net.anon_wall import SKIP_DETAILS_ALL
 from ..net.errors import FailureReason
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..transient import NETWORK_SITE_REASONS
@@ -22,24 +23,44 @@ NEXT_STEPS: dict[FailureReason, str] = {
 }
 """要用户做点什么、自动重试没用的原因."""
 
+_UNSENT_TEXT = {
+    "budget_exhausted": "今天或这小时的请求额度用完",
+    "backfill_share": "今天的补问份额用完",
+    "queue_timeout": "排队超时",
+    "cooldown": "站点还在冷却",
+    "exits_cooling": "出口还在冷却",
+    "circuit_open": "登录熔断中",
+    "account_suspended": "账号停用中",
+    "anonymous_login_wall": "匿名访问暂停中",
+}
+UNSENT_DETAILS = SKIP_DETAILS_ALL | {"queue_timeout", "cooldown", "exits_cooling"}
+"""请求根本没发出去: 不算连不上, 不排重试 (各站自己按额度 / 冷却再补)."""
+
+
+def unsent_text(detail: str) -> str:
+    return f"{_UNSENT_TEXT.get(detail, detail)}, 没发请求"
+
 
 @dataclass
 class SiteFailures:
     network: list[str] = field(default_factory=list)
     blocked: dict[str, FailureReason] = field(default_factory=dict)
+    unsent: dict[str, str] = field(default_factory=dict)
+    """没发请求的站 → 原因."""
     other: list[str] = field(default_factory=list)
     """查无、解析失败等: 站点答了话, 或原因与网络无关."""
     ok: list[str] = field(default_factory=list)
 
     @property
     def only_network(self) -> bool:
-        return bool(self.network) and not (self.blocked or self.other or self.ok)
+        return bool(self.network) and not (self.blocked or self.unsent or self.other or self.ok)
 
     def describe(self) -> str:
         parts: list[str] = []
         if self.network:
             parts.append(f"{'、'.join(self.network)} 连不上, 稍后重试")
         parts += [f"{site} {NEXT_STEPS[reason]}" for site, reason in self.blocked.items()]
+        parts += [f"{site} {unsent_text(detail)}" for site, detail in self.unsent.items()]
         return "; ".join(parts)
 
 
@@ -51,6 +72,8 @@ def classify(outcomes: Sequence[SiteOutcomeRecord], skip: Collection[str] = ()) 
             continue
         if row.outcome is not SiteOutcomeKind.FAILED:
             found.ok.append(row.site)
+        elif row.detail in UNSENT_DETAILS and row.reason not in NEXT_STEPS:
+            found.unsent[row.site] = row.detail
         elif row.reason in NETWORK_SITE_REASONS:
             found.network.append(row.site)
         elif row.reason is not None and row.reason in NEXT_STEPS:
@@ -62,7 +85,7 @@ def classify(outcomes: Sequence[SiteOutcomeRecord], skip: Collection[str] = ()) 
 
 def scrape_message(number: str, found: SiteFailures, not_found: str) -> str:
     """整部没刮到时的报错: 一个站都没答话就不能说「未找到」."""
-    if found.other or found.ok or not (found.network or found.blocked):
+    if found.other or found.ok or not (found.network or found.blocked or found.unsent):
         return f"{not_found}; {found.describe()}" if found.describe() else not_found
     return f"{number} 这次没能查: {found.describe()}"
 

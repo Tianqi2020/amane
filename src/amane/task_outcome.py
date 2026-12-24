@@ -14,6 +14,7 @@ from typing import Any
 
 from .enums import TaskType
 from .handlers.protocol import RetryPlan, TaskResult
+from .handlers.site_failures import UNSENT_DETAILS, unsent_text
 from .net.errors import FailureReason
 from .task_warnings import TaskWarning
 from .transient import NETWORK_SITE_REASONS, network_reason
@@ -35,6 +36,8 @@ class Rule:
     """全部没做成时任务记的话."""
     redo: bool = True
     """原样重做有没有意义 (靠清单 / 预览的、只能由用户在原页面发起的为假)."""
+    handler_plans: bool = False
+    """处理器自己给重试办法: 它不给就是不自动重试, 这里不补一份整份重做的."""
 
 
 def _n(result: Result, *names: str) -> int:
@@ -65,8 +68,11 @@ def _actor_scrape(result: Result) -> Counts:
     outcomes = result.get("outcomes") or []
     bad = [o for o in outcomes if o.get("outcome") == "failed" and o.get("reason") in blocked]
     good = [o for o in outcomes if o not in bad]
-    network = [o["site"] for o in bad if o.get("reason") in NETWORK_SITE_REASONS]
-    reason = f"{'、'.join(network)} 连不上" if network else "、".join(f"{o['site']}: {o['reason']}" for o in bad)
+    unsent = {o["site"]: o["detail"] for o in bad if o.get("detail") in UNSENT_DETAILS}
+    network = [o["site"] for o in bad if o.get("reason") in NETWORK_SITE_REASONS and o["site"] not in unsent]
+    parts = [f"{'、'.join(network)} 连不上"] if network else []
+    parts += [f"{site} {unsent_text(detail)}" for site, detail in unsent.items()]
+    reason = "; ".join(parts) or "、".join(f"{o['site']}: {o['reason']}" for o in bad)
     return Counts(len(bad), len(good), reason)
 
 
@@ -116,7 +122,7 @@ def _facet_dedup(result: Result) -> Counts:
 
 
 RULES: dict[TaskType, Rule] = {
-    TaskType.ACTOR_SCRAPE: Rule(_actor_scrape, "各来源都没能查"),
+    TaskType.ACTOR_SCRAPE: Rule(_actor_scrape, "各来源都没能查", handler_plans=True),
     TaskType.ACTOR_PUSH: Rule(
         _simple(("failed",), ("updated", "images"), "媒体服务器没收下", "failures"), "一个演员也没推送成"
     ),
@@ -245,11 +251,12 @@ def apply(
     by_network = network is not None or _is_network(reason)
     plan = result.retry
     if counts.done <= 0:
-        if plan is None and (rule.redo or by_network):
+        if plan is None and not rule.handler_plans and (rule.redo or by_network):
             plan = RetryPlan(f"{rule.total}: {reason}", None, counts.failed, network=by_network)
         result.success = False
         result.error = f"{rule.total} ({counts.failed} 项): {reason}"
         result.retry = plan
+        result.no_retry = plan is None and rule.handler_plans
         return result
     if plan is None and rule.redo:
         plan = RetryPlan(reason, payload, counts.failed, network=by_network)
