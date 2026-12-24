@@ -1,6 +1,7 @@
 // (fork) 修改记录: 删除与改动之前留下的内容, 在这里查、看改了什么、恢复.
 import { Alert, Badge, Button, Group, Paper, Stack, Table, Text, TextInput } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
+import { notifications } from "@mantine/notifications";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -132,13 +133,23 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
   // 设置的改回走保存设置那条路, 不走通用恢复.
   const revertConfig = useMutation({
     ...revertConfigChangeMutation(),
-    onSuccess: () => void queryClient.invalidateQueries(),
+    onSuccess: (data) => {
+      notifications.show({
+        message: [t("config.reverted", { value: data.reverted }), ...data.skipped].join("\n"),
+        color: data.skipped.length > 0 ? "yellow" : "teal",
+        style: { whiteSpace: "pre-line" },
+      });
+      void queryClient.invalidateQueries();
+    },
   });
 
   async function onRestore(item: UndoRecordItem, whole: boolean) {
     const ok = await confirm({
       title: t("confirm.title"),
-      message: t(whole ? "confirm.batch" : "confirm.one", { title: item.title }),
+      message: t(
+        item.kind === "config_change" ? "config.confirm" : whole ? "confirm.batch" : "confirm.one",
+        { title: item.title },
+      ),
       confirmLabel: t("restore"),
       danger: false,
     });
