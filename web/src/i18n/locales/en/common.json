@@ -73,7 +73,6 @@
     "schedules": "Schedules",
     "settings": "Settings",
     "client": "Client",
-    "system": "System",
     "logs": "Logs",
     "networkCheck": "Network Check",
     "dataUsage": "Usage & cleanup",
@@ -93,18 +92,42 @@
       "manage": "Manage",
       "ops": "Run",
       "fetch": "Get",
-      "process": "Process",
-      "system": "System"
+      "files": "Files",
+      "progress": "Progress",
+      "program": "Program"
     },
     "nfoReviews": "To review",
     "seriesGaps": "Series gaps",
     "lineage": "Source trace",
     "rss": "RSS feeds",
     "feedsRead": "Read",
-    "data": "Data",
     "trash": "Recycle bin",
     "recompute": "Offline recompute",
-    "connections": "Connections & network"
+    "logsAndData": "Logs & data",
+    "assistant": "Assistant",
+    "aliases": {
+      "meta": "films | movies | favorites",
+      "actors": "performers | cast",
+      "catalog": "tags | series | studios | labels | directors | mapping",
+      "assistant": "Amane | agent | chat | AI",
+      "forum-links": "forum | links | JavLibrary sync",
+      "feeds": "subscriptions",
+      "libraries": "scan | organize",
+      "cloud115": "sources | plan | transfers | originals | scan | repack",
+      "nfo-reviews": "reviews | conflicts | rulings | unmasking | duration",
+      "tasks": "queue | progress | jobs",
+      "data": "system | storage",
+      "settings": "system | options | config",
+      "series-gaps": "missing films",
+      "saved-queries": "presets",
+      "logs": "system",
+      "usage": "data | cache | cleanup",
+      "trash": "deleted | restore",
+      "lineage": "provenance",
+      "recompute": "recalculate",
+      "schedules": "cron | timer",
+      "manual": "help | guide"
+    }
   },
   "defaults": {
     "set": "Set as default",
@@ -277,7 +300,7 @@
     "retried": "Retrying: scraping for this site resumes",
     "siteLoginLost": {
       "title": "{{site}} login has expired",
-      "body": "Scraping for {{site}} is paused (skipped without sending requests). Re-import the cookie in Settings; changing the cookie resumes it automatically, or press Retry."
+      "body": "Scraping for {{site}} is paused (skipped without sending requests). Re-import the cookie under Settings › Accounts & keys; changing the cookie resumes it automatically, or press Retry."
     },
     "siteAccountSuspended": {
       "title": "{{site}} account is temporarily suspended",
@@ -298,7 +321,7 @@
     },
     "forumLoginRequired": {
       "title": "Forum login has expired",
-      "body": "Forum download has stopped (no more requests). Open Settings › Forum download and click Login to sign in again in the window; the next search resumes by itself."
+      "body": "Forum download has stopped (no more requests). Open Settings › Accounts & keys and click Login for the x999x forum to sign in again in the window; the next search resumes by itself."
     },
     "cornerWindowRequired": {
       "title": "{{site}} needs a human verification",
@@ -314,7 +337,7 @@
     },
     "forumChallengeRequired": {
       "title": "Forum needs the human check again",
-      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings › Forum download and click Login to pass the check once in the window."
+      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings › Accounts & keys and click Login for the x999x forum to pass the check once in the window."
     },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",
@@ -339,7 +362,10 @@
   "dictField": {
     "select": "Select...",
     "noEntries": "No entries",
-    "newKey": "New key..."
+    "newKey": "New key...",
+    "filter": "Find an entry",
+    "clearFilter": "Clear",
+    "noMatch": "No match"
   },
   "emptyState": {
     "filtered": "No results match the current filters",
@@ -364,12 +390,11 @@
     "unmaskReviews": "Review unmasked names",
     "discardMovieNfoAt": "Rewrite movie.nfo for discarded films in Data › Usage & cleanup",
     "dataPage": "Open usage & cleanup",
-    "toConnections": "See login & connection status",
     "toDependencies": "Program locations and updates",
     "toLogs": "Open logs",
     "toTrash": "Open the recycle bin",
     "toDownloads": "Open Downloads",
-    "networkSettings": "Network & proxy settings"
+    "toAccounts": "Accounts & keys"
   },
   "featureHidden": {
     "notice": "This feature is hidden from the navigation in Settings. You can still use it from this address.",
@@ -384,7 +409,6 @@
     "submit": "Start scraping"
   },
   "pages": {
-    "system": "Whether sites, keys and local services work right now, network checks and logs",
-    "data": "What the app stores itself: usage and cleanup, recycle bin, where values came from, recompute with new rules"
+    "data": "Logs, and what the app stores itself: usage and cleanup, recycle bin, where values came from, recompute with new rules"
   }
 }

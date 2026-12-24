@@ -41,14 +41,15 @@ import {
 } from "@tabler/icons-react";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { APP_SHELL_HEADER_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ManualLink } from "@/components/layout/manual-link"; // (fork)
-import { arrangeNav } from "@/components/layout/nav-layout"; // (fork)
+import { arrangeNav, navOwner, visibleNav } from "@/components/layout/nav-layout"; // (fork)
 import { VersionMenu } from "@/components/layout/version-menu";
 import { GlobalSearch } from "@/components/layout/global-search"; // (fork)
+import { searchablePages } from "@/components/layout/page-search"; // (fork)
 import { ConnectionAlertBadge, ConnectionNavDot } from "@/components/connections/connection-alert"; // (fork)
 import { DependencyUpdatesBadge } from "@/components/dependencies/dependency-updates-badge"; // (fork)
 import { SeriesAlertBell } from "@/components/series/series-alert-badge";
@@ -128,24 +129,33 @@ function isNavActive(pathname: string, to: string, end = false): boolean {
 /** (fork) 点侧栏当作重新进入页面: 没有「设为默认」时恢复上次的选择, 见 lib/last-view.ts. */
 const NAV_STATE = { lastView: "arrive" } as const;
 
-function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }) {
+function NavItemLink({
+  item,
+  active,
+  onNavigate,
+}: {
+  item: NavItem;
+  /** (fork) 由 nav-layout.ts 按当前地址算出: 系列补全算「片库」, 查询预设算「助理」. */
+  active: boolean;
+  onNavigate?: () => void;
+}) {
   const { t } = useTranslation("common");
-  const { pathname } = useLocation();
   const navigate = useNavigate();
   const listDefaults = useUIStore((state) => state.listDefaults);
   const Icon = item.icon;
   const shell = {
     label: t(item.labelKey),
     leftSection: <Icon size={18} stroke={1.6} />,
-    active: isNavActive(pathname, item.to, item.end),
+    active,
     variant: "filled" as const,
     style: { borderRadius: "var(--mantine-radius-md)" },
-    // (fork) 「系统」旁的红点: 连接与网络里有现在用不了的项; 「设置」旁的数字: 有新版的依赖项
+    // (fork) 「设置」旁的红点: 账号与密钥里有现在用不了的项; 数字: 有新版的依赖项
     rightSection:
-      item.to === "/system" ? (
-        <ConnectionNavDot />
-      ) : item.to === "/settings" ? (
-        <DependencyUpdatesBadge />
+      item.to === "/settings" ? (
+        <Group gap={6} wrap="nowrap">
+          <ConnectionNavDot />
+          <DependencyUpdatesBadge />
+        </Group>
       ) : undefined,
   };
   // 列表条目携带该页的默认参数: 入口地址不残留搜索词、页码与 agent 深链.
@@ -198,6 +208,23 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
         }
         {...shell}
         activeOptions={{ exact: true, includeSearch: false }}
+      />
+    );
+  }
+  // (fork) 「日志与数据」从侧栏进先看日志; 别处不带页签的旧地址仍是「占用与清理」.
+  if (item.to === "/data") {
+    return (
+      <NavLink
+        component={Link}
+        to="/data"
+        onClick={(event) =>
+          navItemClick(
+            event,
+            onNavigate,
+            () => void navigate({ to: "/data", search: { tab: "logs" } }),
+          )
+        }
+        {...shell}
       />
     );
   }
@@ -330,15 +357,13 @@ function ConnectionIndicator() {
 }
 
 function HeaderSearch() {
-  const location = useLocation();
-
-  // 快捷入口: 已在片库页时隐藏, 避免与页内搜索重复
-  if (location.pathname === "/meta" || location.pathname.startsWith("/meta/")) {
-    return <div style={{ flex: 1, minWidth: 0 }} />;
-  }
-
-  // (fork) 搜索框带分类建议 (演员、系列、标签等), 见 global-search.tsx.
-  return <GlobalSearch />;
+  // (fork) 每一页都有, 带影片、演员、分类、设置与页面的建议, 见 global-search.tsx.
+  const hidden = useHiddenFeatures();
+  const pages = useMemo(
+    () => searchablePages(SIDEBAR_GROUPS, (to) => isPathVisible(hidden, to)),
+    [hidden],
+  );
+  return <GlobalSearch pages={pages} />;
 }
 
 function HeaderBrand() {
@@ -414,6 +439,13 @@ export function AppShellLayout(): ReactNode {
   const toggleDesktop = useUIStore((s) => s.toggleNavbar);
   const shell = shellEnvironment();
   const hiddenFeatures = useHiddenFeatures(); // (fork)
+  // (fork) 设置里隐藏的功能不显示导航项; 整组都隐藏时连组名一起去掉.
+  const { pathname } = useLocation();
+  const navGroups = visibleNav(SIDEBAR_GROUPS, (to) => isPathVisible(hiddenFeatures, to));
+  const navActive = navOwner(
+    pathname,
+    navGroups.flatMap((group) => group.items),
+  );
 
   return (
     <AppShell
@@ -468,30 +500,30 @@ export function AppShellLayout(): ReactNode {
           // 侧栏滚到尽头时不许把滚动传给底下的页面 (触屏上尤其明显).
           viewportProps={{ style: { overscrollBehavior: "contain" } }}
         >
-          {SIDEBAR_GROUPS.map((group) => {
-            // (fork) 设置里隐藏的功能不显示导航项; 整组都隐藏时连组名一起去掉.
-            const items = group.items.filter((item) => isPathVisible(hiddenFeatures, item.to));
-            if (items.length === 0) return null;
-            return (
-              <div key={group.key} style={{ marginBottom: 16 }}>
-                <Text
-                  size="xs"
-                  fw={700}
-                  c="dimmed"
-                  px="xs"
-                  mb={4}
-                  style={{ textTransform: "uppercase", letterSpacing: 0.5 }}
-                >
-                  {t(group.labelKey)}
-                </Text>
-                {items.map((item) => (
-                  <NavItemLink key={item.to} item={item} onNavigate={closeMobile} />
-                ))}
-              </div>
-            );
-          })}
+          {navGroups.map((group) => (
+            <div key={group.key} style={{ marginBottom: 16 }}>
+              <Text
+                size="xs"
+                fw={700}
+                c="dimmed"
+                px="xs"
+                mb={4}
+                style={{ textTransform: "uppercase", letterSpacing: 0.5 }}
+              >
+                {t(group.labelKey)}
+              </Text>
+              {group.items.map((item) => (
+                <NavItemLink
+                  key={item.to}
+                  item={item}
+                  active={item.to === navActive}
+                  onNavigate={closeMobile}
+                />
+              ))}
+            </div>
+          ))}
         </ScrollArea>
-        {/* (fork) 「设置」在「系统」组里, 不再单独放底部. */}
+        {/* (fork) 「设置」在「程序」组里, 不再单独放底部. */}
         {/* 窄屏顶栏放不下版本与外链, 收进侧栏底部. */}
         <Divider hiddenFrom="sm" />
         <Group hiddenFrom="sm" gap="xs" px="xs" pt="sm" wrap="nowrap">

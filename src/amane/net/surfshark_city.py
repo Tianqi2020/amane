@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 async def surfshark_city(code: str, account: SurfsharkConfig, catalog: NodeCatalog) -> WireGuardNode:
     """``code`` 是城市的短名, 如 ``us-bos``. 不能用时抛 ``LineError``."""
     if not account.private_key:
-        raise LineError("还没填 Surfshark 的密钥: 到「设置 › 网站与网络 › Surfshark」填写")
+        raise LineError("还没填 Surfshark 的密钥: 到「设置 › 代理与网络 › Surfshark」填写")
     try:
         city = await catalog.find(code)
     except ServerListError as exc:

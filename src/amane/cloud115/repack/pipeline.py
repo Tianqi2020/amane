@@ -33,7 +33,6 @@ from ...media.packs import PackJob, in_thread, pack_files
 from ...parsing import frame_rate_label
 from ..apply import Applier, StepRefused
 from ..budget import space_needed
-from ..classify import match_key
 from ..holds import film_holds
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
@@ -71,7 +70,7 @@ if TYPE_CHECKING:
     from ..rar_headers import HeaderReader
     from ..scope import Scope
     from ..transfer.courier import Courier
-    from .inspect import DurationRule
+    from .inspect import DurationRule, Nominal
     from .records import PackedFile, SourceFile
 
 logger = structlog.get_logger()
@@ -129,11 +128,12 @@ class Repacker:
         budget: SpaceBudget,
         discard: Callable[[], DiscardConfig],
         film_folders: Callable[[Cloud115Original], Awaitable[tuple[str, ...]]],
+        runtimes: Callable[[str], Awaitable[Nominal]],
         remote: asyncio.Lock | None = None,
         read_headers: HeaderReader = read_rar,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        """``film_folders``: 这一份的新包放进哪个文件夹, 从根目录逐级列出 (含版本文件夹)."""
+        """``film_folders``: 这一份的新包放进哪个文件夹, 从根目录逐级列出 (含版本文件夹). ``runtimes``: 番号的标称片长."""
         self._repo = repo
         self._api = api
         self._courier = courier
@@ -141,6 +141,7 @@ class Repacker:
         self._budget = budget
         self._discard = discard
         self._film_folders = film_folders
+        self._runtimes = runtimes
         self._read_headers = read_headers
         self._sleep = sleep
         self._disk = asyncio.Semaphore(1)
@@ -326,12 +327,11 @@ class Repacker:
 
     async def _check_duration(self, row: Cloud115Original, found: Findings) -> bool:
         assert row.number is not None
-        key = match_key(row.number)
-        runtimes = (await self._repo.cloud115_runtimes([key])).get(key, [])
+        nominal = await self._runtimes(row.number)
         siblings = await self._repo.cloud115_original_siblings(row) if row.cd else []
         compared = False
         with _tolerating(row):
-            compared = check_duration(found, runtimes, [item.duration_s for item in siblings], self._setup.duration)
+            compared = check_duration(found, nominal, [item.duration_s for item in siblings], self._setup.duration)
         if compared:  # 各集是加在一起比的
             for item in siblings:
                 if item.id is not None and not item.duration_checked:

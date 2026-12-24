@@ -190,14 +190,16 @@ function FieldRouterBody({
           </Text>
         )}
         {Object.entries(properties).map(([key, fieldSchema]) => (
-          <FieldRouter
-            key={key}
-            name={`${name}.${key}`}
-            schema={fieldSchema}
-            form={form}
-            i18nPath={`${effectiveI18nPath}.${key}`}
-            i18nPrefix={i18nPrefix}
-          />
+          // (fork) 标出设置路径, 供搜索结果跳过来
+          <Box key={key} data-setting-path={`${name}.${key}`}>
+            <FieldRouter
+              name={`${name}.${key}`}
+              schema={fieldSchema}
+              form={form}
+              i18nPath={`${effectiveI18nPath}.${key}`}
+              i18nPrefix={i18nPrefix}
+            />
+          </Box>
         ))}
       </Box>
     );

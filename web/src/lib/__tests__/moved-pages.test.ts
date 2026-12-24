@@ -5,14 +5,18 @@ type Search = Record<string, unknown>;
 
 describe("movedTo: 旧地址一步到新位置", () => {
   it.each<[string, Search, string, Search]>([
-    ["/logs", {}, "/system", { tab: "logs" }],
-    ["/logs", { level: "error" }, "/system", { tab: "logs", level: "error" }],
-    ["/logs/", {}, "/system", { tab: "logs" }],
-    ["/network", {}, "/system", { tab: "network" }],
+    ["/logs", {}, "/data", { tab: "logs" }],
+    ["/logs", { level: "error" }, "/data", { tab: "logs", level: "error" }],
+    ["/logs/", {}, "/data", { tab: "logs" }],
+    ["/network", {}, "/settings", { section: "network" }],
+    ["/plugins", {}, "/settings", { section: "plugins" }],
     ["/schedules", {}, "/tasks", { tab: "schedules" }],
     ["/lineage", { run: "barred" }, "/data", { tab: "lineage", run: "barred" }],
     // 旧参数里碰巧有同名的 tab: 以新位置的分页为准.
     ["/lineage", { tab: "x" }, "/data", { tab: "lineage" }],
+    ["/system", {}, "/settings", { section: "accounts" }],
+    ["/system", { tab: "network" }, "/settings", { section: "accounts" }],
+    ["/system", { tab: "logs" }, "/data", { tab: "logs" }],
     ["/system", { tab: "data" }, "/data", {}],
     [
       "/system",
@@ -20,7 +24,7 @@ describe("movedTo: 旧地址一步到新位置", () => {
       "/data",
       { tab: "lineage", numbers: "ABC-001" },
     ],
-    ["/settings", { section: "connections" }, "/system", { tab: "network" }],
+    ["/settings", { section: "connections" }, "/settings", { section: "accounts" }],
     ["/settings", { section: "javlibrary_sync" }, "/forum-links", { tab: "javlibrary" }],
     [
       "/feeds/sources",
@@ -34,15 +38,16 @@ describe("movedTo: 旧地址一步到新位置", () => {
 
   it.each<[string, Search]>([
     ["/", {}],
-    ["/system", {}],
-    ["/system", { tab: "logs" }],
-    ["/system", { tab: "network" }],
+    ["/data", {}],
+    ["/data", { tab: "logs" }],
     ["/data", { tab: "lineage" }],
+    ["/settings", { section: "accounts" }],
+    ["/settings", { section: "network" }],
     ["/settings", { section: "sites" }],
     ["/settings", {}],
     ["/feeds/sources", { q: "javlibrary" }],
     ["/logs/today", {}],
-    ["/system", { tab: ["data"] }],
+    ["/settings", { section: ["connections"] }],
   ])("%s %o 不动", (path, search) => {
     expect(movedTo(path, search)).toBeNull();
   });

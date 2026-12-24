@@ -213,7 +213,6 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
 /** 带地址参数而不记的页面: 待办与进度、设置与说明、详情页 (只有来处). */
 export const NOT_REMEMBERED_PAGES: readonly string[] = [
   "/tasks",
-  "/system",
   "/data",
   "/settings",
   "/manual",

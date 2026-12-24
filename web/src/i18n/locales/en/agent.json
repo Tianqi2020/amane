@@ -56,5 +56,9 @@
     "medium": "Medium",
     "high": "High",
     "xhigh": "Max"
+  },
+  "tabs": {
+    "label": "Assistant",
+    "chat": "Chat"
   }
 }

@@ -219,6 +219,20 @@ async def test_identical_keeper_prefers_clear_source_then_archive_then_plain_nam
     assert {s.file.path for s in plan.moves} == {"/d/SSIS-003.mp4", "/好/原版 - R18官方/ABP-004 (1).rar"}
 
 
+async def test_identical_keeper_prefers_the_higher_grade_over_the_list_order(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/好/甲/ABP-004.rar", size=7, sha1=C)
+    fake.add("/好/乙/ABP-004.rar", size=7, sha1=C)
+    sources = [{"name": "甲", "words": ["甲"], "grade": "cleaned"}, {"name": "乙", "words": ["乙"]}]
+    cfg = _cfg(include_paths=["/好"], trusted_paths=["/好"], sources=sources)
+    await _scan(fake, repo, cfg)
+    [step] = (await _plan(repo, cfg)).deletes
+    assert step.keeper is not None and (step.file.path, step.keeper.path) == (
+        "/好/甲/ABP-004.rar",
+        "/好/乙/ABP-004.rar",
+    )
+
+
 async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
     fake = _messy()
     await _scan(fake, repo)

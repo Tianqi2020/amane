@@ -5,16 +5,16 @@
  * 上游新增页面时: 路由表 (`routeTree.gen.ts`) 多出一个地址而这里没登记, `pnpm check` (tsc) 在 `placementCheck`
  * 报出缺的地址. 按它做什么放进 SIDEBAR 的某一组, 或在 PLACED 里写明从哪里进. 步骤见 docs/dev/fork-settings-layout.md.
  *
- * 分组口径: 浏览 = 看库里已有的; 获取 = 找新片、下载、订阅; 处理 = 扫描 → 审核 → 任务; 系统 = 程序自己的状态、数据与设置.
+ * 分组口径: 浏览 = 看库里已有的; 获取 = 下载与订阅; 文件 = 本机与网盘上的文件; 进度 = 等你处理的和正在跑的; 程序 = 日志、数据与设置.
  */
 import {
-  IconBooks,
   IconCloud,
   IconDatabase,
   IconDownload,
   IconGitCompare,
-  IconServerCog,
   IconSettings,
+  IconBookmark,
+  IconBooks,
   type Icon,
 } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
@@ -40,41 +40,41 @@ export const SIDEBAR = [
   {
     key: "browse",
     labelKey: "nav.groups.browse",
+    // 助理放最后: 它的「查询预设」是它自己的页签.
     items: [
-      { to: "/" },
       { to: "/meta" },
       { to: "/actors" },
       { to: "/catalog" },
-      { to: "/saved-queries" },
+      { to: "/", labelKey: "nav.assistant" },
     ],
   },
   {
     key: "fetch",
     labelKey: "nav.groups.fetch",
     items: [
-      { to: "/series-gaps", labelKey: "nav.seriesGaps", icon: IconBooks },
       { to: "/forum-links", labelKey: "nav.forumLinks", icon: IconDownload },
       // 阅读与订阅源是同一页的两个分页, 分页条在 routes/feeds.tsx.
       { to: "/feeds", labelKey: "nav.rss" },
     ],
   },
   {
-    key: "process",
-    labelKey: "nav.groups.process",
+    key: "files",
+    labelKey: "nav.groups.files",
+    items: [{ to: "/libraries" }, { to: "/cloud115", labelKey: "nav.cloud115", icon: IconCloud }],
+  },
+  {
+    key: "progress",
+    labelKey: "nav.groups.progress",
     items: [
-      { to: "/libraries" },
-      { to: "/cloud115", labelKey: "nav.cloud115", icon: IconCloud },
       { to: "/nfo-reviews", labelKey: "nav.nfoReviews", icon: IconGitCompare },
       { to: "/tasks" },
     ],
   },
   {
-    key: "system",
-    labelKey: "nav.groups.system",
+    key: "program",
+    labelKey: "nav.groups.program",
     items: [
-      { to: "/system", labelKey: "nav.system", icon: IconServerCog },
-      { to: "/data", labelKey: "nav.data", icon: IconDatabase },
-      { to: "/plugins" },
+      { to: "/data", labelKey: "nav.logsAndData", icon: IconDatabase },
       { to: "/settings", labelKey: "nav.settings", icon: IconSettings },
     ],
   },
@@ -93,6 +93,8 @@ export const PLACED = {
   "/manual": { header: true },
   "/client": { header: true },
   "/feeds/sources": { tabOf: "/feeds" },
+  "/series-gaps": { tabOf: "/meta" },
+  "/saved-queries": { tabOf: "/" },
   "/meta/$metadataId": { detailOf: "/meta" },
   "/actors/$actorId": { detailOf: "/actors" },
   "/catalog/$kind": { detailOf: "/catalog" },
@@ -101,8 +103,10 @@ export const PLACED = {
   "/libraries/$libraryId": { detailOf: "/libraries" },
   "/series-gaps/$facetId": { detailOf: "/series-gaps" },
   "/series-gaps/catalog/$catalogId": { detailOf: "/series-gaps" },
-  "/logs": { movedTo: "/system" },
-  "/network": { movedTo: "/system" },
+  "/logs": { movedTo: "/data" },
+  "/network": { movedTo: "/settings" },
+  "/system": { movedTo: "/settings" },
+  "/plugins": { movedTo: "/settings" },
   "/schedules": { movedTo: "/tasks" },
 } as const satisfies Partial<Record<Exclude<PagePath, SidebarPath>, Placement>>;
 
@@ -128,4 +132,38 @@ export function arrangeNav(upstream: readonly NavGroup[]): NavGroup[] {
       return { to: item.to, labelKey, icon };
     }),
   }));
+}
+
+/** 是别页的页签、自己有名字的页面: 侧栏高亮、面包屑与搜索用. `of` 与 PLACED 的 tabOf 一致, 由单元测试核对. */
+export const TAB_PAGES: readonly (NavItem & { of: SidebarPath })[] = [
+  { to: "/series-gaps", of: "/meta", labelKey: "nav.seriesGaps", icon: IconBooks },
+  { to: "/saved-queries", of: "/", labelKey: "nav.savedQueries", icon: IconBookmark },
+];
+
+const under = (pathname: string, to: string) => pathname === to || pathname.startsWith(`${to}/`);
+
+/** 去掉设置里隐藏的功能; 所在的页被隐藏了的页签 (助理隐藏时的「查询预设」) 自己占一项, 免得没有入口. */
+export function visibleNav(
+  groups: readonly NavGroup[],
+  isVisible: (to: string) => boolean,
+): NavGroup[] {
+  return groups
+    .map((group) => ({
+      ...group,
+      items: group.items.flatMap((item): NavItem[] => {
+        if (isVisible(item.to)) return [item];
+        return TAB_PAGES.filter((page) => page.of === item.to && isVisible(page.to)).map(
+          ({ of: _parent, ...page }) => page,
+        );
+      }),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
+/** 当前地址该高亮侧栏里的哪一项. */
+export function navOwner(pathname: string, items: readonly NavItem[]): string | null {
+  const direct = items
+    .filter((item) => (item.to === "/" ? pathname === "/" : under(pathname, item.to)))
+    .sort((a, b) => b.to.length - a.to.length)[0];
+  return direct?.to ?? TAB_PAGES.find((page) => under(pathname, page.to))?.of ?? null;
 }

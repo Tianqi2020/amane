@@ -248,7 +248,7 @@ class Cloud115Original(SQLModel, table=True):
     duration_s: int | None = None
     """里面视频的总时长."""
     duration_checked: bool | None = None
-    """时长和片库对过; 假 = 没有可比的."""
+    """时长和标称片长对过 (``repack/runtimes.py``); 假 = 没有可比的."""
     width: int | None = None
     height: int | None = None
     frame_rate: float | None = None

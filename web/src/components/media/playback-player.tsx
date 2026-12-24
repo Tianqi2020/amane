@@ -1251,6 +1251,8 @@ export type PlaybackPlayerProps = {
   seek?: PlaybackSeek;
   /** 挂载后立即开始播放, 用于由点击挂载播放器的场合. */
   autoPlay?: boolean;
+  /** (fork) 开始时静音, 只在挂载时读取; 不动存储的音量, 打开声音时回到那一档. */
+  startMuted?: boolean;
   /** 把播放位置发成一条评论; 没有评论入口的场合 (预告片) 略过, 右键菜单相应少一项. */
   onComment?: (seconds: number) => void;
   onFailed: (failure: HlsFailure | null) => void;
@@ -1279,6 +1281,7 @@ export function PlaybackPlayer({
   tracks = [],
   seek,
   autoPlay = false,
+  startMuted = false,
   onComment,
   onFailed,
 }: PlaybackPlayerProps) {
@@ -1533,12 +1536,13 @@ export function PlaybackPlayer({
   // 音量状态即用户看到的音量: 浏览器内是媒体元素音量 (静音即 0), 壳内是系统媒体音量.
   // 浏览器内值随存储初始化, 装载时滑杆与图标直接落在上次的音量上; 写入存储只由用户操作触发.
   // 壳内从系统读当前值, 存储的偏好留给浏览器路径.
+  const [openMuted] = useState(startMuted); // (fork)
   const [volume, setVolume] = useState(() =>
-    systemLevels == null ? readStoredVolume() : systemLevels.volume(),
+    openMuted ? 0 : systemLevels == null ? readStoredVolume() : systemLevels.volume(),
   );
   // 壳内本应用的静音状态: 静音只压住本应用, 系统媒体音量不变 (把系统音量置 0 会连带静音其它应用).
   // 浏览器内静音就是音量 0, 没有这一层.
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(systemLevels != null && openMuted);
   // 亮度是画面叠加层的透明度 (网页无法读取系统亮度): 0.2 ~ 1 相对原片, 只在本次会话内有效.
   // 壳内亮度写在窗口上, 这里保持 1 —— 叠加层再压暗一次会使手势的作用位置与画面不一致.
   const [brightness, setBrightness] = useState(1);
@@ -1553,7 +1557,9 @@ export function PlaybackPlayer({
     mutedRef.current = muted;
   }, [brightness, muted, volume]);
   // 取消静音要回到的音量. 存储里只有当前音量, 0 之后无从取回, 因此这份记忆只保留在本次会话内.
-  const lastNonZeroVolumeRef = useRef(volume === 0 ? 1 : volume);
+  // (fork) 静音开场时 0 不是用户调出来的, 要回到的是存储里那一档.
+  const [firstAudibleVolume] = useState(() => (openMuted ? readStoredVolume() : volume) || 1);
+  const lastNonZeroVolumeRef = useRef(firstAudibleVolume);
   // 最近一次真正写入系统的音量与亮度: 系统值按档位 / 灰度生效, 同档重复写入只是多一次跨进程调用.
   const landedVolumeRef = useRef<number | null>(null);
   const landedBrightnessRef = useRef<number | null>(null);
@@ -1563,6 +1569,7 @@ export function PlaybackPlayer({
       const video = videoRef.current;
       if (video != null) {
         video.volume = next;
+        video.muted = next === 0; // (fork) iOS 不许网页改音量, 只认静音位
       }
       if (next > 0) {
         lastNonZeroVolumeRef.current = next;
@@ -1617,9 +1624,10 @@ export function PlaybackPlayer({
   useEffect(() => {
     const video = videoRef.current;
     if (video != null) {
-      video.volume = systemLevels == null ? readStoredVolume() : 1;
+      video.volume = openMuted ? 0 : systemLevels == null ? readStoredVolume() : 1;
+      video.muted = systemLevels == null && video.volume === 0; // (fork)
     }
-  }, [systemLevels]);
+  }, [openMuted, systemLevels]);
 
   // 壳内亮度写在窗口上, 离开播放器时交还系统值; 叠加层没有这份状态, 因此只在壳内需要.
   // 整页卸载 (刷新 / 跳走) 不走 React 的清理, 因此另接 `pagehide` —— 否则窗口会一直停在播放期间的亮度.

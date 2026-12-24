@@ -18,13 +18,15 @@ from amane.db.holds import ProcessingHeld
 from amane.db.repos.cloud115_originals import OriginalSeed
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from amane.db.cloud115_models import Cloud115Original
     from amane.db.repository import Repository
 
 type Outcome = Cloud115OriginalStatus | Cloud115OriginalProblem | Exception
 
 
-async def _seed(repo: Repository, count: int) -> None:
+async def _seed(repo: Repository, count: int, versions: Sequence[str] = ()) -> None:
     await repo.cloud115_sync_originals(
         [
             OriginalSeed(
@@ -32,7 +34,7 @@ async def _seed(repo: Repository, count: int) -> None:
                 number=f"ABC-{index:03d}",
                 match_key=f"abc{index:03d}",
                 cd=None,
-                version="DMM",
+                version=versions[index - 1] if versions else "DMM",
                 version_folder="DMM-原版",
                 origin=f"/片/{index}.rar",
                 path=f"/片/{index}.rar",
@@ -77,7 +79,13 @@ class FakeRepacker:
 
 
 def _runner(
-    repo: Repository, repacker: FakeRepacker, *, parallel: int = 3, daily: int = 0, count: int | None = None
+    repo: Repository,
+    repacker: FakeRepacker,
+    *,
+    parallel: int = 3,
+    daily: int = 0,
+    count: int | None = None,
+    levels: Mapping[str, int] | None = None,
 ) -> RepackRunner:
     async def tune() -> None:
         pass
@@ -88,7 +96,7 @@ def _runner(
     async def sleep(_seconds: float) -> None:
         await asyncio.sleep(0)
 
-    limits = RunnerLimits(parallel=parallel, daily_bytes=daily, count=count)
+    limits = RunnerLimits(parallel=parallel, daily_bytes=daily, count=count, levels=levels or {})
     return RepackRunner(repo, repacker, limits, tune=tune, progress=progress, sleep=sleep)  # type: ignore[arg-type]
 
 
@@ -179,6 +187,20 @@ async def test_daily_cap_waits(repo: Repository, monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(repo, "cloud115_uploaded_since", nothing)
     assert (await asyncio.wait_for(task, 5)).done == {Cloud115OriginalStatus.VERIFIED: 4}
+
+
+@pytest.mark.asyncio
+async def test_better_sources_go_first(repo: Repository) -> None:
+    await _seed(repo, 4, versions=["去水印", "登记表里没有的", "官方", "官方"])
+    waiting = await repo.cloud115_next_originals(9)
+    assert [row.version for row in waiting] == ["去水印", "登记表里没有的", "官方", "官方"]  # 没给级别时按番号
+    # 做了一半的不等级别高的
+    await repo.cloud115_change_original(waiting[1].id or 0, status=Cloud115OriginalStatus.WORKING)
+    repacker = FakeRepacker(repo)
+
+    await _runner(repo, repacker, parallel=1, levels={"官方": 0, "去水印": 2}).run()
+
+    assert repacker.calls == [waiting[i].id for i in (1, 2, 3, 0)]
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,22 @@
+/* (fork) 设置搜索的结果行. */
+.row {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.hit {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-md);
+  width: 100%;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+}
+
+.hit:hover,
+.hit:focus-visible {
+  background: var(--mantine-color-default-hover);
+}
+
+.go {
+  flex-shrink: 0;
+  color: var(--mantine-color-anchor);
+}

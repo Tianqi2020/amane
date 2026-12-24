@@ -1,7 +1,8 @@
-// (fork) 「数据」: 程序自己存的东西都在这一页, 四个分页进地址 `/data?tab=usage|trash|lineage|recompute`.
-// 旧地址 /lineage 与 `/system?tab=data|lineage` 由 lib/moved-pages.ts 转到这里.
+// (fork) 「日志与数据」: 运行日志与程序自己存的东西都在这一页, 分页进地址 `/data?tab=logs|usage|trash|lineage|recompute`.
+// 侧栏进来先看日志 (app-shell.tsx); 地址不带 tab 时仍是「占用与清理」, 旧链接照旧.
+// 旧地址 /logs、/lineage 与 `/system?tab=logs|data|lineage` 由 lib/moved-pages.ts 转到这里.
 // 来源追溯的查询条件也在地址里, 参数定义取自 components/lineage/lineage-panel.tsx; 切换分页只保留 tab.
-import { Stack } from "@mantine/core";
+import { Box, Stack } from "@mantine/core";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
@@ -9,10 +10,12 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { PageHeader } from "@/components/common/page-header";
 import { DataUsagePanel } from "@/components/data-usage/data-usage-panel";
 import { TRASH_VIEWS, TrashPanel } from "@/components/data-usage/trash-panel";
+import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { LogsPage } from "@/components/log/logs-page";
 import { LineagePanel, lineageSearchSchema } from "@/components/lineage/lineage-panel";
 import { RecomputePanel } from "@/components/lineage/recompute-panel";
 
-const DATA_TABS = ["usage", "trash", "lineage", "recompute"] as const;
+const DATA_TABS = ["logs", "usage", "trash", "lineage", "recompute"] as const;
 
 const dataSearchSchema = lineageSearchSchema.extend({
   tab: z.enum(DATA_TABS).catch("usage").default("usage"),
@@ -32,21 +35,32 @@ function DataPage() {
   const { tab, library, trash, ...lineageSearch } = Route.useSearch();
   const navigate = Route.useNavigate();
   const labels = {
+    logs: t("nav.logs"),
     usage: t("nav.dataUsage"),
     trash: t("nav.trash"),
     lineage: t("nav.lineage"),
     recompute: t("nav.recompute"),
   } as const;
   return (
-    <Stack gap="md">
-      <PageHeader title={t("nav.data")} description={t("pages.data")} />
-      <EnumToggle
-        options={DATA_TABS}
-        value={tab}
-        getLabel={(v) => labels[v]}
-        onChange={(next) => void navigate({ search: { tab: next }, replace: true })}
-      />
-      {tab === "trash" ? (
+    // 日志分页钉高, 日志表在内部滚动.
+    <Stack
+      gap="md"
+      style={tab === "logs" ? { height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" } : undefined}
+    >
+      <Box style={{ flexShrink: 0 }}>
+        <PageHeader title={t("nav.logsAndData")} description={t("pages.data")} />
+      </Box>
+      <Box style={{ flexShrink: 0 }}>
+        <EnumToggle
+          options={DATA_TABS}
+          value={tab}
+          getLabel={(v) => labels[v]}
+          onChange={(next) => void navigate({ search: { tab: next }, replace: true })}
+        />
+      </Box>
+      {tab === "logs" ? (
+        <LogsPage />
+      ) : tab === "trash" ? (
         <TrashPanel
           libraryId={library}
           view={trash ?? "images"}

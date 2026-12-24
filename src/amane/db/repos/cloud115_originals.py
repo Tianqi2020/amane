@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
-from sqlalchemy import case, delete, func, or_, true, update
+from sqlalchemy import case, delete, func, literal, or_, true, update
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import aliased
 from sqlmodel import col, select
@@ -26,7 +26,7 @@ from ..models import DiscardPack, Metadata
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from sqlalchemy import ColumnElement
 
@@ -196,8 +196,12 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(Cloud115Original, original_id)
 
-    async def cloud115_next_originals(self, limit: int, *, skip: Collection[int] = ()) -> list[Cloud115Original]:
-        """接下来要做的: 做了一半的在前; 没打包的视频在最后, 已经在哪个新包里的到时候才认得出; 其余按番号."""
+    async def cloud115_next_originals(
+        self, limit: int, *, skip: Collection[int] = (), levels: Mapping[str, int] | None = None
+    ) -> list[Cloud115Original]:
+        """接下来要做的: 做了一半的在前; 没打包的视频在最后, 已经在哪个新包里的到时候才认得出; 其余按来源的级别
+        (``levels``: 来源名 → 级别, 小的在前), 再按番号."""
+        level = case(levels, value=col(Cloud115Original.version), else_=len(levels)) if levels else literal(0)
         async with self._session() as session:
             stmt = (
                 select(Cloud115Original)
@@ -208,11 +212,24 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 .order_by(
                     case((col(Cloud115Original.status) == Cloud115OriginalStatus.WORKING, 0), else_=1),
                     case((col(Cloud115Original.packing) == _BARE, 1), else_=0),
+                    level,
                     col(Cloud115Original.match_key),
                     col(Cloud115Original.cd),
                     col(Cloud115Original.id),
                 )
                 .limit(limit)
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def cloud115_uncompared_originals(self) -> list[Cloud115Original]:
+        """已经换好、读得出时长却没有片长可比的. 分集要凑齐才能比, 不在内."""
+        async with self._session() as session:
+            stmt = select(Cloud115Original).where(
+                col(Cloud115Original.status).in_((Cloud115OriginalStatus.VERIFIED, Cloud115OriginalStatus.PACKED)),
+                col(Cloud115Original.duration_checked).is_(False),
+                col(Cloud115Original.duration_s).is_not(None),
+                col(Cloud115Original.number).is_not(None),
+                col(Cloud115Original.cd).is_(None),
             )
             return list((await session.exec(stmt)).all())
 
@@ -399,19 +416,15 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
-    async def cloud115_runtimes(self, keys: Collection[str]) -> dict[str, list[int]]:
-        """番号比对键 → 片库里同番号各部片的标称片长 (分钟)."""
-        found: dict[str, list[int]] = defaultdict(list)
+    async def cloud115_runtimes(self, tail: str) -> list[tuple[str, int]]:
+        """片库里比对键以 ``tail`` 结尾的各部片: 番号与标称片长 (分钟). 没有片长的不列."""
         numbers = func.replace(func.replace(func.lower(col(Metadata.number)), "-", ""), " ", "")
+        # 先只凭番号的索引找到条目: 直接扫表要把每一行体积很大的 ``raw`` 都读一遍.
+        ids = select(Metadata.id).where(numbers.endswith(tail, autoescape=True))
         async with self._session() as session:
-            for chunk in chunks(sorted(keys)):
-                stmt = sa_select(numbers, col(Metadata.runtime)).where(
-                    numbers.in_(chunk), col(Metadata.runtime).is_not(None)
-                )
-                for key, runtime in (await (await session.connection()).execute(stmt)).all():
-                    if runtime:
-                        found[key].append(runtime)
-        return dict(found)
+            stmt = select(Metadata.number, Metadata.runtime).where(col(Metadata.id).in_(ids))
+            found = (await session.exec(stmt)).all()
+        return [(number, runtime) for number, runtime in found if number and runtime]
 
     async def cloud115_claim_pack_name(self, original_id: int, name: str) -> Cloud115Original | None:
         """把新包的名字记给这一份. 已被另一份占着时不改, 返回那一份."""

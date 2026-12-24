@@ -6,6 +6,7 @@ import { createContext, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { SIDEBAR_GROUPS } from "@/components/layout/app-shell";
+import { TAB_PAGES } from "@/components/layout/nav-layout";
 
 /** 只接受站内相对地址: 以 `/` 开头, 不能是 `//` 或 `/\` (协议相对, 会跳到别的站点). */
 export function isSafeOrigin(from: string): boolean {
@@ -29,10 +30,10 @@ const NFO_TAB_KEYS = {
   placeholders: "tabs.placeholders",
 } as const satisfies Record<string, ParseKeys<"nfoReviews">>;
 
-/** 带分页的页面: 面包屑写成「系统 › 日志」「任务 › 定时任务」. 没列的分页只写页名. */
+/** 带分页的页面: 面包屑写成「日志与数据 › 日志」「任务 › 定时任务」. 没列的分页只写页名. */
 const PAGE_TAB_KEYS = {
-  "/system": { logs: "nav.logs", network: "nav.connections" },
   "/data": {
+    logs: "nav.logs",
     usage: "nav.dataUsage",
     trash: "nav.trash",
     lineage: "nav.lineage",
@@ -97,13 +98,11 @@ export function useResolvedOrigin(from: string | undefined): ResolvedOrigin | nu
     }
     const path = url.pathname;
     let best: { to: string; label: string } | null = null;
-    for (const group of SIDEBAR_GROUPS) {
-      for (const item of group.items) {
-        const hit =
-          item.to === "/" ? path === "/" : path === item.to || path.startsWith(`${item.to}/`);
-        if (hit && (best == null || item.to.length > best.to.length)) {
-          best = { to: item.to, label: t(item.labelKey) };
-        }
+    for (const item of [...SIDEBAR_GROUPS.flatMap((group) => group.items), ...TAB_PAGES]) {
+      const hit =
+        item.to === "/" ? path === "/" : path === item.to || path.startsWith(`${item.to}/`);
+      if (hit && (best == null || item.to.length > best.to.length)) {
+        best = { to: item.to, label: t(item.labelKey) };
       }
     }
     let label = best?.label ?? t("common:detailOrigin.back");

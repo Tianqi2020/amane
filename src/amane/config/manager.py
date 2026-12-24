@@ -3794,11 +3794,15 @@ class UiFeature(StrEnum):
 
 
 class UiConfig(SettingsModel):
-    """(fork) 界面显示: 勾掉不用的上游功能后, 导航项与页面内入口隐藏. 默认全部显示."""
+    """(fork) 界面显示: 勾掉不用的上游功能后, 导航项与页面内入口隐藏, 默认全部显示; 预告片点开时要不要出声."""
 
     hidden_features: list[UiFeature] = Field(
         default_factory=list,
         description="隐藏入口的功能: 助理对话、订阅、查询预设、手册、评论、在线播放. 只隐藏入口, 不删功能也不关接口",
+    )
+    trailer_muted: bool = Field(
+        default=True,
+        description="预告片点开时先静音, 播放中可以随时打开声音. 关闭 = 按上次的音量播放",
     )
 
     @field_validator("hidden_features")
@@ -4226,6 +4230,15 @@ def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
     return [fc2, *pair("VR/", formats=[WorkFormat.VR]), *pair("素人/", types=[ContentType.AMATEUR]), *pair("")]
 
 
+class Cloud115Grade(StrEnum):
+    """(fork) 来源的级别, 由高到低. 同一番号有几份时先用级别高的 (``cloud115.versions.Version.level``)."""
+
+    OFFICIAL = "official"
+    SHARED = "shared"
+    CLEANED = "cleaned"
+    CONVERTED = "converted"
+
+
 class Cloud115Source(BaseModel):
     """(fork) 片源的一种来源, 对应番号文件夹里的一个子文件夹 (``cloud115.versions``)."""
 
@@ -4238,9 +4251,21 @@ class Cloud115Source(BaseModel):
     words: list[str] = Field(
         default_factory=list, description="识别词: 文件夹名里有其中一个就算这个来源 (不分大小写); 留空 = 只能手动选"
     )
+    grade: Cloud115Grade = Field(
+        default=Cloud115Grade.OFFICIAL,
+        description="级别: official 官方原版 / shared 网友分享的原版 / cleaned 去掉广告水印的 / converted 转过码的. 同一番号有几份时先打包、先取回级别高的",
+    )
     review: bool = Field(
         default=False, description="先放「待审核」: 这个来源的片先移到归档文件夹里的「待审核」, 你在 115 上看过再归档"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _grade_from_label(cls, data: object) -> object:
+        """没写级别时 (有级别以前存下的登记表) 按后缀: 写着无水印的不是原版."""
+        if isinstance(data, dict) and "grade" not in data and "无水印" in str(data.get("label", "")):
+            return {**data, "grade": Cloud115Grade.CLEANED}
+        return data
 
     @field_validator("name")
     @classmethod
@@ -4305,7 +4330,11 @@ def _default_cloud115_sources() -> list[Cloud115Source]:
         Cloud115Source(name="ISO", words=["ISO"]),
         Cloud115Source(name="1080", words=["1080官方"]),
         Cloud115Source(name="JavBus", label="无水印版", words=["JavBus"]),
-        Cloud115Source(name="馒头论坛", label="无水印版", words=["馒头"]),
+        Cloud115Source(name="馒头论坛", grade=Cloud115Grade.SHARED, words=["馒头"]),
+        Cloud115Source(
+            name="馒头论坛-无水印版", label="", grade=Cloud115Grade.CLEANED, words=["无广告水印版 - 馒头论坛"]
+        ),
+        Cloud115Source(name="ISO转MP4", label="", grade=Cloud115Grade.CONVERTED, words=["ISO转MP4"]),
         Cloud115Source(name="字幕", label="", words=["外挂字幕", "外掛字幕"]),
     ]
 

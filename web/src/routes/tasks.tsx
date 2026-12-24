@@ -58,6 +58,7 @@ import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { PageHeader } from "@/components/common/page-header";
 import { FilterToggleButton } from "@/components/task/filter-toggle-button";
+import { Cloud115TasksSummary } from "@/components/cloud115/tasks-summary"; // (fork)
 import { ConnectionTasksHint } from "@/components/connections/connection-alert"; // (fork)
 import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
@@ -227,6 +228,7 @@ function TasksRoute() {
       <ResumeBanner />
       <HeldBanner />
       <ConnectionTasksHint />
+      <Cloud115TasksSummary /> {/* (fork) */}
       {narrow ? (
         // 窄屏: 标题行只留页面级的图标按钮; 分页自己的筛选与批量操作在分页内容区的工具栏行.
         <Group justify="space-between" wrap="wrap" gap="xs" style={{ flexShrink: 0 }}>
@@ -318,13 +320,10 @@ function TasksRoute() {
           </Box>
         </>
       )}
-
       <div style={{ flexShrink: 0 }}>
         <TaskViewSwitch current={schedules ? "schedules" : view} />
       </div>
-
       {schedules ? <SchedulesPage /> : <TasksPage />}
-
       {narrow ? (
         <Drawer
           opened={batchOpen}
@@ -336,7 +335,6 @@ function TasksRoute() {
           {renderBatchPanel(false)}
         </Drawer>
       ) : null}
-
       <TaskSubmitModal opened={submitOpen} onClose={() => setSubmitOpen(false)} />
     </Stack>
   );

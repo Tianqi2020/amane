@@ -8,11 +8,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import sys
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import replace
-from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -128,13 +126,14 @@ def slots_flag_entry(conn: PipeEnd, job: WorkerJob) -> None:
 
 
 def pace_entry(conn: PipeEnd, job: WorkerJob) -> None:
-    """每部片按共用的发起间隔拿一次发起时刻 (各进程同一个单调时钟), 借 error 列带回."""
+    """每部片按共用的发起间隔拿一次发起时刻 (各进程同一个单调时钟), 连同开始要的时刻借 error 列带回."""
 
     async def one(i: int) -> dict[str, Any]:
         assert job.slots is not None
+        asked = time.monotonic()
         await job.slots.pace("translate", 0.1)
         row = _row(job.run_id, i)
-        row["error"] = f"{os.getpid()} {time.monotonic()}"
+        row["error"] = f"{os.getpid()} {asked} {time.monotonic()}"
         return row
 
     async def compute(batch_no: int, ids: list[int]) -> list[dict[str, Any]]:
@@ -231,7 +230,7 @@ async def test_shared_slots_cap_model_calls_across_worker_processes(tmp_path: Pa
 
 @pytest.mark.asyncio
 async def test_shared_pace_spaces_request_starts_across_worker_processes(tmp_path: Path) -> None:
-    """(fork) 同一客户端的发起间隔各子进程合计: 两个子进程同时抢, 相邻两次发起仍至少隔一个间隔."""
+    """(fork) 同一客户端的发起间隔各子进程合计: 两个子进程同时抢, 第 n 次发起仍不早于开始后 n 个间隔."""
     job = replace(_job(tmp_path), slots=SharedModelSlots.create(llm=4, cli=1))
     pool = RecomputePool(pace_entry, job, 2, piece=3)
     await pool.start()
@@ -240,12 +239,11 @@ async def test_shared_pace_spaces_request_starts_across_worker_processes(tmp_pat
     finally:
         await pool.close()
     assert len({r["error"].split()[0] for r in rows}) == 2
-    starts = sorted(float(r["error"].split()[1]) for r in rows)
-    # 记的是被唤醒的时刻, 唤醒比约好的时刻晚多少不定: 前一次晚、后一次准时, 相邻差就少这么多.
-    # Windows 的单调时钟精度到 0.1 微秒, 事件循环的等待却按系统计时器周期 (默认 1/64 秒) 醒来, 不能拿时钟精度估
-    tick = time.get_clock_info("monotonic").resolution
-    wake_slack = 1 / 64 if sys.platform == "win32" else 0.005
-    assert min(b - a for a, b in pairwise(starts)) >= 0.1 - wake_slack - 2 * tick
+    asked = min(float(r["error"].split()[1]) for r in rows)
+    starts = sorted(float(r["error"].split()[2]) for r in rows)
+    # 唤醒只会比约好的时刻晚, 晚多少看机器忙不忙: 相邻两次的差会因前一次晚、后一次准时而小于间隔, 不能拿来判断
+    for n, start in enumerate(starts):
+        assert start >= asked + n * 0.1 - 1e-6
 
 
 @pytest.mark.asyncio
