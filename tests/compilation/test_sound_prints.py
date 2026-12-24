@@ -3,13 +3,16 @@
 import asyncio
 import shutil
 import subprocess
+import sys
+import threading
+import time
 import wave
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from amane.compilation.sound.extract import take_print
+from amane.compilation.sound.extract import ReadStalled, take_print, video_there
 from amane.compilation.sound.match import MIN_SECONDS, compare
 from amane.compilation.sound.prints import RATE, NoSound, PrintBuilder, SoundPrint, joined
 from amane.transcode.process import ToolFailed
@@ -101,3 +104,35 @@ async def test_ffmpeg_reads_the_sound_of_a_video(tmp_path: Path) -> None:
         await take_print(Path(FFMPEG), tmp_path / "broken.mp4")
     with pytest.raises(ToolFailed, match="无法启动"):
         await take_print(tmp_path / "missing", video)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="用 shell 脚本模拟结束不掉的 ffmpeg")
+@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.asyncio
+async def test_a_program_that_cannot_be_ended_is_left_behind(tmp_path: Path, cancelled: bool) -> None:
+    stubborn = tmp_path / "ffmpeg"
+    stubborn.write_text("#!/bin/sh\nsleep 20 &\nsleep 20\n", encoding="utf-8")  # 后台那个一直占着输出
+    stubborn.chmod(0o755)
+    began = time.monotonic()
+    taking = asyncio.create_task(take_print(stubborn, tmp_path / "a.mp4", patience=1, leave=0.5))
+    if cancelled:
+        await asyncio.sleep(0.3)
+        taking.cancel()
+    with pytest.raises(asyncio.CancelledError if cancelled else ReadStalled):
+        await taking
+    assert time.monotonic() - began < 10
+
+
+@pytest.mark.asyncio
+async def test_a_disk_that_does_not_answer(tmp_path: Path) -> None:
+    release = threading.Event()
+
+    def hangs(_path: Path) -> bool:
+        return release.wait(20)
+
+    assert not await video_there(tmp_path / "a.mp4")
+    try:
+        with pytest.raises(ReadStalled):
+            await video_there(tmp_path / "a.mp4", look=hangs, patience=0.2)
+    finally:
+        release.set()

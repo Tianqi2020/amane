@@ -29,7 +29,7 @@ from ...transcode.service import in_hours
 from ..kinds import SoundPhase, SoundScope
 from ..models import LibraryFilm
 from ..numbers import number_key
-from .extract import UNREADABLE, take_print
+from .extract import UNREADABLE, ReadStalled, take_print, video_there
 from .match import compare
 from .plan import Candidates, candidates_for
 from .prints import NoSound
@@ -52,7 +52,9 @@ _POLL_S = 20.0
 _RETRY = timedelta(days=7)
 """没取到声音的隔这么久再试; 用户要求核对时马上再试."""
 _PAUSE = timedelta(minutes=30)
-"""没有 ffmpeg、网络盘不在、影片暂停处理时隔这么久再看."""
+"""没有 ffmpeg、网络盘不在或没有响应、影片暂停处理时隔这么久再看."""
+_SKIP = timedelta(days=1)
+"""读到一半盘没有响应的影片隔这么久再读: 先读别的, 不让同一部反复挡住后面的."""
 _READ_EVERY_S = 300.0
 """片库一直在变 (例如正在刮削) 时, 隔这么久才重新读一次."""
 _MIN_MEMORY = 4 * 1024**3
@@ -101,6 +103,7 @@ class SoundService:
         *,
         find_ffmpeg: Callable[[], Awaitable[Path]] | None = None,
         take: Callable[[Path, Path], Awaitable[SoundPrint]] = take_print,
+        there: Callable[[Path], Awaitable[bool]] = video_there,
         memory: Callable[[], int] = free_memory,
         clock: Callable[[], datetime] = lambda: datetime.now().astimezone(),
         poll: float = _POLL_S,
@@ -115,6 +118,7 @@ class SoundService:
 
         self._find_ffmpeg = find_ffmpeg or managed
         self._take_print = take
+        self._there = there
         self._memory = memory
         self._clock = clock
         self._poll = poll
@@ -123,6 +127,8 @@ class SoundService:
         self._known = _Known()
         self._later: dict[str, datetime] = {}
         """过一会再看的文件."""
+        self._stalled: dict[str, datetime] = {}
+        """没有响应的盘 (``Path.anchor``) 过多久再读. 别的盘照常读."""
         self._no_ffmpeg_until: datetime | None = None
         self._waiting = 0
         self._number: str | None = None
@@ -165,6 +171,7 @@ class SoundService:
         key = number_key(film.number)
         await self.store.ask(key, self._around(await self._look([key]), key))
         self._later.clear()
+        self._stalled.clear()
         self._no_ffmpeg_until = None
         self.wake()
         return True
@@ -208,7 +215,7 @@ class SoundService:
             films = set(asked) if not cfg.sound_find else None
             if await self._compare_one(known, lengths, films):
                 return True
-        idle = SoundPhase.IDLE
+        idle = SoundPhase.STALLED if self._waits_for_disk() else SoundPhase.IDLE
         if rush or (fill and in_hours(self._clock(), cfg.sound_hours_start, cfg.sound_hours_end)):
             took = await self._take((rush or fill)[0])
             if took is None:
@@ -292,7 +299,7 @@ class SoundService:
             failed = failures.get((film, file.part))
             if failed is not None and _lately(failed.tried_at, now):
                 return False
-            return self._later.get(file.path, now) <= now
+            return max(self._later.get(file.path, now), self._stalled.get(Path(file.path).anchor, now)) <= now
 
         def of(film: str) -> list[_Take]:
             return [_Take(film, file) for file in files.get(film, ()) if missing(film, file)]
@@ -321,8 +328,21 @@ class SoundService:
         file = take.file
         path = Path(file.path)
         held = await self._repo.processing_hold_keys()
-        if touches(file.number, held) or paths_touch_holds([file.path], held) or not await _there(path):
+        if touches(file.number, held) or paths_touch_holds([file.path], held):
             self._later[file.path] = now + _PAUSE
+            return None
+        try:
+            return await self._read(take, path)
+        except ReadStalled:
+            now = datetime.now(UTC)
+            logger.warning("sound print source not responding", number=file.number, disk=path.anchor)
+            self._stalled[path.anchor], self._later[file.path] = now + _PAUSE, now + _SKIP
+            return None
+
+    async def _read(self, take: _Take, path: Path) -> SoundPhase | None:
+        file = take.file
+        if not await self._there(path):
+            self._later[file.path] = datetime.now(UTC) + _PAUSE
             return None
         if path.suffix.lower() in UNREADABLE:
             await self.store.fail(take.film, file.part, "光盘镜像或网址文件, 取不了声音")
@@ -331,7 +351,7 @@ class SoundService:
             ffmpeg = await self._find_ffmpeg()
         except ProgramError as exc:
             logger.warning("sound prints need ffmpeg", error=str(exc))
-            self._no_ffmpeg_until = now + _PAUSE
+            self._no_ffmpeg_until = datetime.now(UTC) + _PAUSE
             return SoundPhase.NO_FFMPEG
         self.phase, self._number = SoundPhase.TAKING, file.number
         try:
@@ -339,8 +359,8 @@ class SoundService:
             if file.seconds and taken.seconds < file.seconds * _WHOLE:
                 raise ToolFailed(f"只读到 {taken.seconds / 60:.0f} 分钟的声音, 片长 {file.seconds / 60:.0f} 分钟")
         except (ToolFailed, NoSound) as exc:
-            if not await _there(path):  # 取到一半网络盘断开, 不算影片的问题
-                self._later[file.path] = now + _PAUSE
+            if not await self._there(path):  # 取到一半网络盘断开, 不算影片的问题
+                self._later[file.path] = datetime.now(UTC) + _PAUSE
                 return None
             logger.info("sound print failed", number=file.number, error=str(exc))
             await self.store.fail(take.film, file.part, str(exc))
@@ -348,6 +368,10 @@ class SoundService:
         await self.store.put_print(take.film, file.part, taken)
         logger.info("sound print taken", number=file.number, minutes=round(taken.seconds / 60))
         return None
+
+    def _waits_for_disk(self) -> bool:
+        now = datetime.now(UTC)
+        return any(until > now for until in self._stalled.values())
 
     async def _compare_one(self, known: _Known, lengths: dict[str, dict[int, float]], only: set[str] | None) -> bool:
         """一部合集与还没比过的片都比一次. 没有要比的返回假."""
@@ -397,7 +421,3 @@ def _lately(tried_at: str, now: datetime) -> bool:
 
 def _changed(seconds: float, now: float | None) -> bool:
     return now is not None and abs(seconds - now) > max(_SLACK_S, now * _SLACK)
-
-
-async def _there(path: Path) -> bool:
-    return await asyncio.to_thread(path.is_file)
