@@ -125,6 +125,8 @@ class TaskErrorKind(StrEnum):  # (fork)
 
     TARGET_MISSING = "target_missing"
     """任务要处理的对象 (演员 / 影片 / 媒体库 / 系列清单等) 已不存在: 重试必然再失败."""
+    PREVIEW_EXPIRED = "preview_expired"
+    """(fork) 任务依赖的清单 / 预览只在内存里, 已过期、重启丢失或执行过: 原样重试必然再失败, 要重新扫描或生成预览."""
 
 
 RESULT_ERROR_KIND_KEY = "_error_kind"  # (fork)

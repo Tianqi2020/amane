@@ -242,7 +242,11 @@ async def _apply_found(
         )
 
     # (fork) 对象已不存在的永久性失败重试必然再失败, 已经重试过的不再重复克隆: 都跳过, 前者单独报数.
-    permanent = [task for task in eligible if task_error_kind(task) == TaskErrorKind.TARGET_MISSING]
+    permanent = [
+        task
+        for task in eligible
+        if task_error_kind(task) in (TaskErrorKind.TARGET_MISSING, TaskErrorKind.PREVIEW_EXPIRED)
+    ]
     already = [task for task in eligible if task_retried_by(task) is not None and task not in permanent]
     skipped_ids = {id(task) for task in (*permanent, *already)}
     eligible = [task for task in eligible if id(task) not in skipped_ids]

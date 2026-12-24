@@ -257,7 +257,11 @@ function isRetryable(task: TaskListItem): boolean {
 
 /** (fork) 失败任务还能不能重试: 已被新任务重试过、或对象已不存在 (重试必然再失败) 的不能. */
 function canRetry(task: TaskListItem): boolean {
-  return task.retried_by == null && task.error_kind !== "target_missing";
+  return (
+    task.retried_by == null &&
+    task.error_kind !== "target_missing" &&
+    task.error_kind !== "preview_expired"
+  );
 }
 
 /** (fork) 不能重试时的说明: 「已重试 → #新编号」或「对象已删除」. */
@@ -267,6 +271,13 @@ function RetryState({ task }: { task: TaskListItem }) {
     return (
       <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
         {t("actions.retriedBy", { id: task.retried_by })}
+      </Text>
+    );
+  }
+  if (task.error_kind === "preview_expired") {
+    return (
+      <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+        {t("actions.previewExpired")}
       </Text>
     );
   }

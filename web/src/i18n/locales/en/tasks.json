@@ -5,7 +5,8 @@
     "targetMissing": "Target deleted",
     "cancelTask": "Cancel Task",
     "record": "Task record",
-    "submit": "Submit Task"
+    "submit": "Submit Task",
+    "previewExpired": "Scan or build the preview again"
   },
   "batch": {
     "retrySkippedPermanent_one": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
