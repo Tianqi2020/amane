@@ -53,7 +53,9 @@ LOST_AFTER = 3
 DEAD_S = 6 * 3600.0
 """停用的节点多久之内不再挑选."""
 BARRED_S = 24 * 3600.0
-"""被某个网站拦截的节点多久之内不再用于该网站."""
+"""试用期内就被某个网站拦截的节点多久之内不再用于该网站."""
+PROVEN_BARRED_S = 2 * 3600.0
+"""试用通过后才被拦截的节点多久之内不再用于该网站. 之后重新试用, 再被拦就按 ``BARRED_S``."""
 FAULT_DAYS = 7
 """只计算最近几天内不好用的次数 (被拦、被限速、连接不上、断线)."""
 TRIAL_PASSES = 3
@@ -483,10 +485,10 @@ class NodeLine:
         return self._passes.get((site, code), 0) >= TRIAL_PASSES
 
     def bar(self, site: str, code: str, reason: str) -> None:
-        """``site`` 拦了这个节点, 一天内不再用于该网站."""
+        """``site`` 拦了这个节点, ``BARRED_S`` 内不再用于该网站; 试用通过的只停 ``PROVEN_BARRED_S``."""
         passed = self.proven(site, code)
         self._passes.pop((site, code), None)
-        self._stop_using(site, code, BARRED_S)
+        self._stop_using(site, code, PROVEN_BARRED_S if passed else BARRED_S)
         logger.warning("surfshark node barred", site=site, node=code, reason=reason, passed_trial=passed)
 
     def rest(self, site: str, code: str, seconds: float) -> None:

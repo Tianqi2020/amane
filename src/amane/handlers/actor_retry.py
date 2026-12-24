@@ -54,7 +54,7 @@ BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6), timede
 def probe_only_sites(
     last_round: Mapping[str, Collection[int]], failing: Collection[tuple[int, str]], busy: Collection[int]
 ) -> set[str]:
-    """还没恢复的站: 上一轮排过的演员里, 跑完的没有一位取到 (都没跑完也算没恢复)."""
+    """还没恢复的站: 上一轮排过的演员 (含更早排过、那时还没跑完的) 里, 跑完的没有一位取到 (都没跑完也算没恢复)."""
     return {
         site
         for site, ids in last_round.items()
@@ -106,7 +106,7 @@ async def schedule_actor_retries(
     - 同一演员有多个站到期时合成一条 ``only_sites=[站, ...]``;
     - 按上次排的时刻退避 (``BACKOFF``), 避免每轮 (10 分钟) 都给次数 +1;
     - 同一演员已有排队中 / 在跑的演员刮削时这一轮不排、不计次数 (并入已有任务的不算新建);
-    - ``last_round`` (站 → 上一轮排过的演员, 调度器持有, 就地更新): 给出时整站不通的站只探一位.
+    - ``last_round`` (站 → 上一轮排过的演员与更早排过还没跑完的, 调度器持有, 就地更新): 给出时整站不通的站只探一位.
     """
     if not hot.actor_scraping.auto_scrape:
         return 0
@@ -158,7 +158,8 @@ async def schedule_actor_retries(
     await repo.mark_actor_sites_retried([(i, site) for i in picked for site in sorted(due[i])], now=stamp)
     if last_round is not None:
         for site in {site for i in picked for site in due[i]}:
-            last_round[site] = {i for i in picked if site in due[i]}
+            unfinished = {i for i in last_round.get(site, ()) if i in busy}
+            last_round[site] = unfinished | {i for i in picked if site in due[i]}
     return len(picked)
 
 

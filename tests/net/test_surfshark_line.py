@@ -23,6 +23,7 @@ from amane.net.surfshark_line import (
     EMPTY_SWAP_S,
     FAULT_DAYS,
     LOST_AFTER,
+    PROVEN_BARRED_S,
     RETRY_S,
     SWAP_S,
     TRIAL_PASSES,
@@ -233,7 +234,7 @@ async def test_barred_node_is_only_barred_on_that_site(make: Make, settings: Lin
         line.answered(SITE, "bb-two")
     assert line.proven(SITE, "bb-two")
     line.bar(SITE, "bb-two", "http_403")
-    assert not line.proven(SITE, "bb-two")  # 一天后要重新试用
+    assert not line.proven(SITE, "bb-two")  # 恢复后要重新试用
     assert _codes(line) == []
     assert _codes(line, "archive") == ["aa-one", "bb-two"]
     assert line.status().nodes[0].barred_sites == [SITE]
@@ -245,6 +246,28 @@ async def test_barred_node_is_only_barred_on_that_site(make: Make, settings: Lin
     line.configure(replace(settings, prefer=("aa-one",)))
     await _until(line, "idle")
     assert await _settled(line) == ["aa-one", "cc-tri"]  # 过了一天可以再用
+
+
+@pytest.mark.parametrize("worked", [False, True], ids=["试用期内被拦", "用过一阵才被拦"])
+async def test_node_that_worked_is_tried_again_sooner(
+    make: Make, settings: LineSettings, clock: Clock, worked: bool
+) -> None:
+    """用过一阵才被拦的停两小时再试一次; 又被拦就和试用期内一样停一天."""
+    line = make(FakeMihomo())
+    line.configure(replace(settings, idle_s=2 * BARRED_S, skip=frozenset(CODES[2:])))
+    await _settled(line)
+    for _ in range(TRIAL_PASSES if worked else 0):
+        line.answered(SITE, "aa-one")
+    line.bar(SITE, "aa-one", "challenge")
+    clock.now += PROVEN_BARRED_S - 1
+    assert _codes(line) == ["bb-two"]
+    clock.now += 2
+    assert _codes(line) == (["aa-one", "bb-two"] if worked else ["bb-two"])
+    line.bar(SITE, "aa-one", "challenge")
+    clock.now += BARRED_S - 1
+    assert _codes(line) == ["bb-two"]
+    clock.now += 2
+    assert _codes(line) == ["aa-one", "bb-two"]
 
 
 async def _wait(line: NodeLine, mihomo: FakeMihomo, opened: int) -> None:
