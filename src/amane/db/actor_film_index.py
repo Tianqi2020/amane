@@ -65,7 +65,7 @@ class ActorFilmIndex:
         stmt = _FILMS
         if actor_ids is not None:
             stmt = text(f"{_FILMS.text} AND actors.id IN :ids").bindparams(bindparam("ids", actor_ids, expanding=True))
-        for actor_id, site, written in (await session.execute(stmt)).all():
+        for actor_id, site, written in (await session.execute(stmt)).all():  # type: ignore[deprecated]  # ty: ignore[deprecated]
             if actor_id is None or not isinstance(written, str):
                 continue
             for number in listed_numbers(written):
