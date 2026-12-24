@@ -13,6 +13,7 @@ from sqlalchemy import case, delete, func
 from sqlmodel import col, select
 
 from ...javlibrary_sync.codes import number_key
+from ...undo import recording  # (fork)
 from ..forum_models import ForumLink, ForumResource, ForumTracking
 from ..javlibrary_sync_models import JavlibraryWantedEntry
 from ..models import MediaFile, MediaFileStatus, Metadata, SortOrder
@@ -316,14 +317,19 @@ class ForumRepoMixin(RepositoryMixinBase):
             await session.commit()
         return True
 
-    async def forum_tracking_delete(self, numbers: Collection[str]) -> int:
+    async def forum_tracking_delete(self, numbers: Collection[str], *, undoable: bool = False) -> int:
+        """``undoable``: 用户在页面上删的, 记一条撤销记录 (程序自己撤掉的不记)."""
         keys = sorted({number_key(number) for number in numbers})
         removed = 0
         async with self._write_session() as session:
-            for chunk in chunks(keys):
-                result = await session.exec(delete(ForumTracking).where(col(ForumTracking.number).in_(chunk)))  # type: ignore[call-overload]
-                removed += result.rowcount or 0
-            await session.commit()
+            title = f"不再追踪 {'、'.join(keys[:3])}"
+            async with recording(session, kind="tracking_delete", title=title, action="delete_tracking") as rec:
+                if undoable:
+                    await rec.capture("forum_tracking", keys, "number")
+                for chunk in chunks(keys):
+                    result = await session.exec(delete(ForumTracking).where(col(ForumTracking.number).in_(chunk)))  # type: ignore[call-overload]
+                    removed += result.rowcount or 0
+                await rec.commit()
         return removed
 
     async def forum_tracking_counts(self) -> dict[str, int]:

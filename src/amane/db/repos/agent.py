@@ -4,6 +4,7 @@ from typing import Unpack
 
 from sqlmodel import col, select
 
+from ...undo import recording  # (fork)
 from ...utils.collections import unique_ids
 from ..models import DEFAULT_SESSION_TITLE, AgentSession, AgentSessionStatus, SavedQuery, SavedQueryEntity
 from ..repo_types import SavedQueryUpdates, _utcnow
@@ -58,17 +59,27 @@ class AgentRepoMixin(RepositoryMixinBase):
             row = await session.get(AgentSession, session_id)
             if row is None:
                 return False
-            sq_stmt = select(SavedQuery).where(col(SavedQuery.session_id) == session_id)
-            for sq in (await session.exec(sq_stmt)).all():
-                if sq.persisted:
-                    sq.session_id = None
-                    sq.updated_at = _utcnow()
-                    session.add(sq)
-                else:
-                    await session.delete(sq)
-            await session.flush()
-            await session.delete(row)
-            await session.commit()
+            async with recording(  # (fork) 会话行与连带删掉的未保留查询
+                session,
+                kind="agent_session_delete",
+                title=f"删除会话 {row.title}",
+                action="delete_agent_session",
+                entity="agent_sessions",
+                entity_id=session_id,
+                payload={"files": "system_trash"},
+            ) as rec:
+                await rec.capture("agent_sessions", [session_id])
+                sq_stmt = select(SavedQuery).where(col(SavedQuery.session_id) == session_id)
+                for sq in (await session.exec(sq_stmt)).all():
+                    if sq.persisted:
+                        sq.session_id = None
+                        sq.updated_at = _utcnow()
+                        session.add(sq)
+                    else:
+                        await session.delete(sq)
+                await session.flush()
+                await session.delete(row)
+                await rec.commit()
             return True
 
     async def create_saved_query(
@@ -138,9 +149,21 @@ class AgentRepoMixin(RepositoryMixinBase):
         unique = unique_ids(ids)
         async with self._write_session() as session:
             rows = (await session.exec(select(SavedQuery).where(col(SavedQuery.id).in_(unique)))).all()
-            for row in rows:
-                await session.delete(row)
-            await session.commit()
+            if rows:
+                async with (
+                    recording(  # (fork)
+                        session,
+                        kind="saved_query_delete",
+                        title=f"删除查询预设 {'、'.join(r.name or f'#{r.id}' for r in rows[:3])} (共 {len(rows)} 个)",
+                        action="delete_saved_queries",
+                        entity="saved_queries",
+                        entity_id=rows[0].id if len(rows) == 1 else None,
+                    ) as rec
+                ):
+                    await rec.capture("saved_queries", [r.id for r in rows])
+                    for row in rows:
+                        await session.delete(row)
+                    await rec.commit()
             deleted = len(rows)
             return deleted, len(unique) - deleted
 
