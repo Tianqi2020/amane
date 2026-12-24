@@ -18,6 +18,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ... import task_issues  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
+from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.language import is_romanized  # (fork)
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..actor_recheck import PARTNER_RECHECK_KEY, PartnerRecheck
@@ -2290,43 +2291,60 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
 
     async def delete_task(self, task_id: int) -> bool:
         """有未纳入本次删除的后裔时拒绝, 否则剩余子任务失去链根后无法在列表中显示."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             task = await session.get(Task, task_id)
             if task is None:
                 return False
             if await _ids_with_external_descendants(session, [task_id]):
                 return False
+            entry = records.new(
+                kind="task_delete", title=f"删除任务 #{task_id}", action="delete", entity="tasks", entity_id=task_id
+            )
+            await entry.capture("tasks", [task_id])
             await session.exec(
                 sqla_delete(TaskLink).where(
                     (col(TaskLink.parent_task_id) == task_id) | (col(TaskLink.child_task_id) == task_id)
                 )
             )
             await session.delete(task)
-            await session.commit()
+            await entry.stage()
+            await records.commit()
             return True
 
-    async def delete_tasks(self, task_ids: Iterable[int | None]) -> int:
+    async def delete_tasks(self, task_ids: Iterable[int | None], *, record: bool = True) -> int:
         """含相关后继边. 存在集合外后裔的行跳过. 边与行都分批删除, 一次提交."""
         ids = [i for i in task_ids if i is not None]
         if not ids:
             return 0
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             protected = await _ids_with_external_descendants(session, ids)
             deletable = [i for i in ids if i not in protected]
             if not deletable:
                 return 0
-            # 整批任务组可达上万行, 单条语句绑定全部 id 会超过 SQLite 变量上限.
-            for chunk in chunks(deletable):
+            batch = new_batch() if len(deletable) > BATCH_SIZE else None
+            deleted = 0
+            # 整批任务组可达上万行, 单条语句绑定全部 id 会超过 SQLite 变量上限: 分批删, 一次提交.
+            for at in range(0, len(deletable), BATCH_SIZE):
+                part = deletable[at : at + BATCH_SIZE]
+                if record:  # (fork)
+                    entry = records.new(
+                        kind="task_delete",
+                        title=f"删除任务 #{part[0]}" if len(part) == 1 else f"删除任务 {len(part)} 条",
+                        action="delete",
+                        entity="tasks",
+                        batch=batch,
+                    )
+                    await entry.capture("tasks", part)
                 await session.exec(
                     sqla_delete(TaskLink).where(
-                        (col(TaskLink.parent_task_id).in_(chunk)) | (col(TaskLink.child_task_id).in_(chunk))
+                        (col(TaskLink.parent_task_id).in_(part)) | (col(TaskLink.child_task_id).in_(part))
                     )
                 )
-            deleted = 0
-            for chunk in chunks(deletable):
-                result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(chunk)))
+                result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(part)))
                 deleted += result.rowcount or 0
-            await session.commit()
+                if record:
+                    await entry.stage()
+            await records.commit()
             return deleted
 
     # 规则变更登记表 (``lineage/rule_changes.py``) 用: 只读.

@@ -17,7 +17,7 @@ __all__ = ["BATCH_SIZE", "Recorder", "new_batch", "recording", "referencing"]
 BATCH_SIZE = 200
 """批量操作每这么多个对象一条记录、一个写事务, 同一个批次号, 可整批放回."""
 
-SWEPT_PARENTS = frozenset({"actors", "directors", "tags"})
+SWEPT_PARENTS = frozenset({"actors", "directors", "tags", "task_groups"})
 """删掉影片后可能被空条目清理顺手删掉的目标表: 连带记一份, 放回时缺了能一起补回."""
 
 type _Key = tuple[str, tuple[Any, ...]]
@@ -122,7 +122,7 @@ class Recorder:
             parents = await select_rows(self._session, target, "id", values)
             children: dict[Any, list[dict[str, Any]]] = {}
             ids = [parent["id"] for parent in parents]
-            for child, child_column in referencing(target):
+            for child, child_column in () if target == "task_groups" else referencing(target):  # 组里的任务不跟着补
                 if len(references(child)) != 1:  # 两头都指向别表的是关联表, 不属于这个条目本身
                     continue
                 for found in await select_rows(self._session, child, child_column, ids):

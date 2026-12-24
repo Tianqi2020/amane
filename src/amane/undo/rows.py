@@ -14,6 +14,7 @@ SOFT_REFERENCES: Mapping[str, str] = {
     "metadata_id": "metadata",
     "actor_id": "actors",
     "media_file_id": "media_files",
+    "group_id": "task_groups",
     "library_id": "libraries",
     "organize_target_id": "libraries",
     "misfit_target_id": "libraries",

@@ -118,7 +118,7 @@ class _Restorer:
         current = await find_row(self.session, table, {"id": old})
         if current is not None and current.get("name") == row.get("name"):
             return
-        same_name = await find_row(self.session, table, {"name": row["name"]})
+        same_name = await find_row(self.session, table, {"name": row["name"]}) if "name" in row else None
         if same_name is not None:
             self.ids[(table, old)] = same_name["id"]
             return
