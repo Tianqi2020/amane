@@ -51,7 +51,7 @@ SETTLE_S = 120.0
 LOST_AFTER = 3
 """连续多少次请求没有拿到回应就停用该节点."""
 DEAD_S = 6 * 3600.0
-"""停用的节点多久之内不再挑选."""
+"""连接不上或断线的节点多久之内不再挑选. 试用通过过的只停 ``RETRY_S``: 多半是一时没有接通."""
 BARRED_S = 24 * 3600.0
 """试用期内就被某个网站拦截的节点多久之内不再用于该网站."""
 PROVEN_BARRED_S = 2 * 3600.0
@@ -398,10 +398,11 @@ class NodeLine:
         for info in chosen:
             url = exits.urls.get(info.code)
             address = self._addresses.get(url) if url is not None else None
-            if url is None or address is None or address in taken:
+            if url is None or address is None:
+                self._drop(info.code)
+                continue
+            if address in taken:
                 self._dead[info.code] = self._clock() + DEAD_S
-                if address is None:
-                    self._note_fault(info.code)
                 continue
             taken.add(address)
             name = f"surf-{info.code}"
@@ -484,9 +485,14 @@ class NodeLine:
             return
         node.failures += 1
         if node.failures == LOST_AFTER:
-            self._dead[code] = self._clock() + DEAD_S
-            self._note_fault(code)
+            self._drop(code)
             logger.warning("surfshark node lost", node=code)
+
+    def _drop(self, code: str) -> None:
+        """连接不上或断线的节点, 一段时间内不再挑选."""
+        works = any(passes >= TRIAL_PASSES for (_, proven), passes in self._passes.items() if proven == code)
+        self._dead[code] = self._clock() + (RETRY_S if works else DEAD_S)
+        self._note_fault(code)
 
     def proven(self, site: str, code: str) -> bool:
         """节点在 ``site`` 上是否已经试用通过."""

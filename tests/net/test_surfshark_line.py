@@ -177,6 +177,28 @@ async def test_failure_is_reported_and_retried_later(make: Make, settings: LineS
     assert problems == ["2 个节点都连接不上", None]
 
 
+@pytest.mark.parametrize("proven", [True, False], ids=["以前能用", "没有用过"])
+async def test_node_that_worked_before_is_tried_again_soon(
+    make: Make, settings: LineSettings, clock: Clock, proven: bool
+) -> None:
+    """重启时一时没有接通的节点, 以前能用的 ``RETRY_S`` 后再试, 不停用 ``DEAD_S``."""
+    first = make(FakeMihomo())
+    first.configure(replace(settings, skip=frozenset(CODES[2:])))
+    assert await _settled(first) == ["aa-one", "bb-two"]
+    for _ in range(TRIAL_PASSES if proven else 0):
+        first.answered(SITE, "aa-one")
+    await first.aclose()
+    mihomo = FakeMihomo(dead=["aa-one"])
+    line = make(mihomo)
+    line.configure(replace(settings, skip=frozenset(CODES[2:])))
+    assert await _settled(line) == ["bb-two"]
+    mihomo.dead.clear()
+    clock.now += RETRY_S + 1
+    line.exits(SITE)
+    await asyncio.sleep(0.05)
+    assert await _settled(line) == (["bb-two", "aa-one"] if proven else ["bb-two"])
+
+
 async def test_program_that_cannot_be_installed_is_reported(make: Make, settings: LineSettings) -> None:
     async def missing() -> Path:
         raise LineError("下载 mihomo 失败: HTTP 503")
