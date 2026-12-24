@@ -38,6 +38,8 @@ _ADOPT = {"libraries": "path", "media_files": "path"}
 _FILE_FACTS = frozenset({"id", "path", "path_key", "library_id", "oshash", "size", "created_at", "updated_at"})
 """认领现成的文件行时不动的列: 身份与磁盘上量出来的."""
 _GONE = object()
+_KEYED = frozenset({"locked_fields", "field_sources", "external_ids"})
+"""按项记账的列表 / 字典列: 只改回这条记录动过的项, 别的项保留现在的值."""
 
 
 @dataclass(slots=True)
@@ -227,7 +229,14 @@ class _Restorer:
         for column in changed:
             if column in pk_of(table) or column in _BOOKKEEPING:
                 continue
-            if is_hidden(before[column]):
+            if column in _KEYED and (merged := _merge_keyed(before[column], after.get(column), current[column])):
+                value, kept = merged
+                if value != current[column]:
+                    values[column] = value
+                if not kept:
+                    continue
+                reason = f"{'、'.join(kept)} 之后又改过, 保留现在的值"
+            elif is_hidden(before[column]):
                 reason = "旧值不保留, 恢复不了"
             elif _same(current[column], mapped_before[column]):
                 continue
@@ -273,6 +282,33 @@ class _Restorer:
             self.recorder.add({"t": table, "before": current, "after": None, "root": entry.get("root")})
         await delete_row(self.session, table, {c: current[c] for c in pk})
         self.result.restored += 1
+
+
+def _merge_keyed(before: Any, after: Any, current: Any) -> tuple[Any, list[str]] | None:
+    """三方合并一个按项记账的列; 返回 ``(写回的值, 没改回的键)``, 不是这种形状返回 None."""
+    try:
+        old, new, now = (json.loads(v) if isinstance(v, str) else v for v in (before, after, current))
+    except ValueError:
+        return None
+    kept: list[str] = []
+    if all(isinstance(v, list) for v in (old, new, now)):
+        merged: Any = [x for x in now if not (x in new and x not in old)]
+        merged += [x for x in old if x not in new and x not in merged]
+    elif all(isinstance(v, dict) for v in (old, new, now)):
+        merged = dict(now)
+        for key in {*old, *new}:
+            if old.get(key) == new.get(key):
+                continue
+            if now.get(key) != new.get(key):
+                if now.get(key) != old.get(key):
+                    kept.append(str(key))
+            elif key in old:
+                merged[key] = old[key]
+            else:
+                merged.pop(key, None)
+    else:
+        return None
+    return (current if merged == now else json.dumps(merged, ensure_ascii=False)), sorted(kept)
 
 
 def _same_row(saved: Mapping[str, Any], current: Mapping[str, Any]) -> bool:

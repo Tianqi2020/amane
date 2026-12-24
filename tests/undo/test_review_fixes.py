@@ -10,7 +10,7 @@ from sqlmodel import SQLModel, select
 from amane.db.models import Actor, FacetKind, Metadata, Studio
 from amane.db.repository import Repository
 from amane.db.shielded import ShieldedSession
-from amane.undo import undo_dir
+from amane.undo import recording, undo_dir
 
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:
@@ -88,3 +88,30 @@ async def test_startup_drops_old_archives_without_a_record(repo: Repository) -> 
     await repo.check_undo_records()
 
     assert not orphan.exists() and fresh.exists() and (directory / record.file).is_file()
+
+
+async def test_locks_and_sources_are_reverted_key_by_key(repo: Repository) -> None:
+    await repo.upsert_metadata("TST-001")
+    [meta] = await _all(repo, Metadata)
+
+    async def put(locked: list[str], sources: dict[str, str]) -> None:
+        async with repo._session() as session:
+            row = await session.get(Metadata, meta.id)
+            assert row is not None
+            row.locked_fields, row.field_sources = locked, sources
+            session.add(row)
+            await session.commit()
+
+    async with repo._session() as session, recording(session, kind="t", title="t", action="update") as rec:
+        await rec.capture("metadata", [meta.id])
+        row = await session.get(Metadata, meta.id)
+        assert row is not None
+        row.locked_fields, row.field_sources = ["title"], {"title": "manual"}
+        session.add(row)
+        await rec.commit()
+    await put(["title", "studio"], {"title": "manual", "studio": "dmm"})  # 之后别的字段又动过
+
+    await _restore_oldest(repo, "t")
+
+    [meta] = await _all(repo, Metadata)
+    assert meta.locked_fields == ["studio"] and meta.field_sources == {"studio": "dmm"}
