@@ -72,5 +72,22 @@
     "before": "改前",
     "after": "改后",
     "source": "来源"
+  },
+  "auto": {
+    "title": "撤销程序自动处理",
+    "placeholders": "占位图自动裁决",
+    "placeholdersConfirm": "把这条规则的自动裁决移回待审清单, 去掉它打的占位标记 (不动文件)?",
+    "placeholdersDone": "移回 {{verdicts}} 条裁决, 去掉 {{rows}} 处标记",
+    "rules": {
+      "calibrated": "按图源校准判的",
+      "same_as_other_site": "和别站封面比出来的",
+      "shared_url": "多个番号共用网址的"
+    },
+    "rescue": "恢复自动结案的失败行",
+    "rescueConfirm": "把因别处补上而自动结案的失败行恢复成未解决?",
+    "rescueDone": "恢复 {{value}} 行",
+    "withdraw": "还原本次撤回的别名与字段",
+    "withdrawConfirm": "把这次刮削撤回的别名与字段还原? 之后又改过的保留现在的值.",
+    "withdrawDone": "还原 {{value}} 项, 跳过 {{skipped}} 项"
   }
 }

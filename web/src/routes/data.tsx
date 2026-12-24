@@ -14,6 +14,7 @@ import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { LogsPage } from "@/components/log/logs-page";
 import { LineagePanel, lineageSearchSchema } from "@/components/lineage/lineage-panel";
 import { RecomputePanel } from "@/components/lineage/recompute-panel";
+import { AutoReverts } from "@/components/undo/auto-reverts";
 import { UndoRecordsPanel } from "@/components/undo/undo-records-panel";
 
 const DATA_TABS = ["logs", "usage", "trash", "history", "lineage", "recompute"] as const;
@@ -78,7 +79,10 @@ function DataPage() {
           }
         />
       ) : tab === "history" ? (
-        <UndoRecordsPanel />
+        <Stack gap="md">
+          <AutoReverts />
+          <UndoRecordsPanel />
+        </Stack>
       ) : tab === "lineage" ? (
         <LineagePanel
           search={lineageSearch}
