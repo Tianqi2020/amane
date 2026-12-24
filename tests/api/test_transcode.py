@@ -117,9 +117,11 @@ async def test_pause_resume_and_status(desk: Desk) -> None:
 
 async def test_shows_progress(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
     service = type(desk.runtime.transcode)
-    monkeypatch.setattr(service, "live", (7, Progress(stage=Stage.ENCODING, done=30, total=90, fps=12.5)))
-    expected = {"job_id": 7, "stage": "encoding", "done": 30, "total": 90, "fps": 12.5}
-    assert (await desk.status())["progress"] == expected
+    named, unknown = await desk.job(source="/in/a.mkv"), await desk.job(source="/in/b.mkv", number=None)
+    for job_id, name in ((named, "ABC-123"), (unknown, "b.mkv"), (999, "")):
+        monkeypatch.setattr(service, "live", (job_id, Progress(stage=Stage.ENCODING, done=30, total=90, fps=12.5)))
+        expected = {"job_id": job_id, "name": name, "stage": "encoding", "done": 30, "total": 90, "fps": 12.5}
+        assert (await desk.status())["progress"] == expected
 
 
 async def test_missing_service_is_reported(app: FastAPI, client: AsyncClient) -> None:
@@ -213,17 +215,22 @@ async def test_what_can_be_done_with_each(desk: Desk) -> None:
     cases: dict[int, set[str]] = {
         await desk.job(source="a"): {"cancel", "top"},
         await desk.job(status=TranscodeStatus.WORKING, source="b"): {"cancel"},
-        await desk.job(status=TranscodeStatus.WAITING, source="c"): {"cancel", "retry"},
-        await desk.job(status=TranscodeStatus.PROBLEM, problem=TranscodeProblem.GONE, source="d"): {"cancel", "retry"},
-        await desk.job(status=TranscodeStatus.SKIPPED): {"retry"},
-        await desk.job(status=TranscodeStatus.CANCELED): {"retry"},
-        await desk.job(**done, verdict=TranscodeVerdict.BETTER): {"recompare", "replace"},
-        await desk.job(**done, verdict=TranscodeVerdict.WORSE): {"recompare"},
-        await desk.job(**done, verdict=TranscodeVerdict.ORIGINAL): {"replace"},
+        await desk.job(status=TranscodeStatus.WAITING, source="c"): {"cancel", "retry", "restart"},
+        await desk.job(status=TranscodeStatus.PROBLEM, problem=TranscodeProblem.GONE, source="d"): {
+            "cancel",
+            "retry",
+            "restart",
+        },
+        await desk.job(status=TranscodeStatus.SKIPPED): {"retry", "restart"},
+        await desk.job(status=TranscodeStatus.CANCELED): {"retry", "restart"},
+        await desk.job(**done, verdict=TranscodeVerdict.BETTER): {"recompare", "replace", "restart"},
+        await desk.job(**done, verdict=TranscodeVerdict.WORSE): {"recompare", "restart"},
+        await desk.job(**done, verdict=TranscodeVerdict.ORIGINAL): {"replace", "restart"},
+        await desk.job(**done, origin=TranscodeOrigin.REPACK, verdict=TranscodeVerdict.WORSE): {"recompare"},
         await desk.job(**done, verdict=TranscodeVerdict.BETTER, replaced_at=now): {"upload"},
         await desk.job(**done, verdict=TranscodeVerdict.BETTER, replaced_at=now, uploaded_at=now): set(),
     }
-    names = ("retry", "cancel", "top", "recompare", "replace", "upload")
+    names = ("retry", "restart", "cancel", "top", "recompare", "replace", "upload")
     found = {item["id"]: {name for name in names if item[f"can_{name}"]} for item in await desk.items()}
     assert found == cases
     assert len(await desk.items(replaceable="true")) == 2

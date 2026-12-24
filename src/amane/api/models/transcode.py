@@ -15,6 +15,7 @@ class TranscodeProgress(BaseModel):
     """正在做的一件做到哪了."""
 
     job_id: int
+    name: str = Field(description="番号; 认不出番号时是文件名")
     stage: Stage
     done: int = Field(description="编码与核对时是帧数, 试片段时是试到第几个数值")
     total: int = Field(description="0 = 不知道一共多少")
@@ -85,6 +86,7 @@ class TranscodeItem(BaseModel):
     created_at: datetime
     finished_at: datetime | None
     can_retry: bool
+    can_restart: bool = Field(description="可以扔掉已经做的, 从选参数开始")
     can_cancel: bool
     can_top: bool
     can_recompare: bool
@@ -103,7 +105,7 @@ class TranscodeIds(BaseModel):
 
 class TranscodeRetryRequest(TranscodeIds):
     anyway: bool = Field(default=False, description="省得少也照样转")
-    restart: bool = Field(default=False, description="扔掉做了一半的, 从选参数开始")
+    restart: bool = Field(default=False, description="扔掉已经做的, 从选参数开始")
 
 
 class TranscodeChanged(BaseModel):

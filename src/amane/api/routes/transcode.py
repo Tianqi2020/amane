@@ -116,6 +116,7 @@ def _item(job: TranscodeJob, metadata_id: int | None) -> TranscodeItem:
         created_at=job.created_at,
         finished_at=job.finished_at,
         can_retry=job.status in _RETRYABLE,
+        can_restart=job.status in _RETRYABLE or (waits and job.origin != TranscodeOrigin.REPACK),
         can_cancel=job.status not in _OVER,
         can_top=job.status == TranscodeStatus.PENDING,
         can_recompare=waits and job.output is not None and job.verdict != TranscodeVerdict.ORIGINAL,
@@ -140,7 +141,15 @@ async def transcode_status(repo: RepoDep, config: ConfigDep, service: ServiceDep
     progress = None
     if live is not None:
         job_id, now = live
-        progress = TranscodeProgress(job_id=job_id, stage=now.stage, done=now.done, total=now.total, fps=now.fps)
+        job = await repo.transcode_job(job_id)
+        progress = TranscodeProgress(
+            job_id=job_id,
+            name=(job.number or Path(job.source).name) if job is not None else "",
+            stage=now.stage,
+            done=now.done,
+            total=now.total,
+            fps=now.fps,
+        )
     return TranscodeStatusResponse(
         phase=service.phase,
         stopped=TranscodeStop(state.stopped) if state.stopped is not None else None,
@@ -258,6 +267,7 @@ async def transcode_add(
 
 @router.post("/retry")
 async def transcode_retry(req: TranscodeRetryRequest, service: ServiceDep) -> TranscodeChanged:
+    """重新做. 转好了还没换的只能 ``restart``, 转好的那一份会删掉."""
     done = [await service.retry(job_id, anyway=req.anyway, restart=req.restart) for job_id in req.ids]
     return TranscodeChanged(changed=sum(done))
 

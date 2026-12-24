@@ -28,7 +28,7 @@ from amane.transcode.encoder import Tools
 from amane.transcode.gpu import GpuTurn
 from amane.transcode.intake import TAKEN_FOLDER
 from amane.transcode.process import ToolFailed
-from amane.transcode.records import NotWorthIt, TranscodeTrouble, TranscodeWaits, plan_of
+from amane.transcode.records import NotWorthIt, TranscodePlan, TranscodeTrouble, TranscodeWaits, plan_of
 from amane.transcode.runner import Progress, Transcoder
 from amane.transcode.service import WORK_FOLDER, TranscodePhase, TranscodeService, TranscodeStop, in_hours
 
@@ -271,6 +271,38 @@ async def test_records_why_one_did_not_work_and_goes_on(bench: Bench) -> None:
     assert await bench.service.retry(small.id or 0, anyway=True)
     small = await bench.settled(small, TranscodeStatus.DONE)
     assert plan_of(small).anyway
+
+
+@pytest.mark.parametrize("case", ["fine", "no_restart", "source_changed", "output_changed", "replaced"])
+async def test_a_finished_one_starts_over(bench: Bench, tmp_path: Path, case: str) -> None:
+    source, output = tmp_path / "AAA-001.mkv", bench.output / "AAA-001" / "AAA-001.mkv"
+    output.parent.mkdir()
+    source.write_bytes(b"original")
+    output.write_bytes(b"small")
+    row = TranscodeJob(
+        origin=TranscodeOrigin.PICKED,
+        status=TranscodeStatus.DONE,
+        step=TranscodeStep.FINISHED,
+        number="AAA-001",
+        source=str(source),
+        source_size=8 if case != "source_changed" else 9,
+        source_mtime_ns=source.stat().st_mtime_ns,
+        output=str(output),
+        output_size=5 if case != "output_changed" else 6,
+        verdict=TranscodeVerdict.WORSE,
+        replaced_at=datetime.now(UTC) if case == "replaced" else None,
+        plan=TranscodePlan(cq=27, scores=[93.0], trials=[]).model_dump(mode="json"),
+    )
+    await bench.service.pause()
+    [job] = await bench.repo.add_transcode_jobs([row])
+    assert await bench.service.retry(job.id or 0, restart=case != "no_restart") is (case == "fine")
+    job = await bench.status(job)
+    assert output.exists() is (case != "fine")
+    if case == "fine":
+        assert (job.status, job.step, job.output, job.verdict) == ("pending", "new", None, None)
+        assert plan_of(job).score is None
+    else:
+        assert (job.status, job.verdict) == ("done", "worse")
 
 
 @pytest.mark.parametrize(
