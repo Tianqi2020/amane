@@ -15,7 +15,7 @@ from .secret_scrub import redact_text, scrub_text
 from .write_errors import disk_reason
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
     from .app.alerts import AlertBoard
 
@@ -83,7 +83,7 @@ def lost(key: str, title: str, error: BaseException | str, *, count: int = 1) ->
 
 
 @contextmanager
-def watch(key: str, title: str, *, threshold: int = THRESHOLD, hint: str = AUTO_RETRY) -> Iterator[None]:
+def watch(key: str, title: str, *, threshold: int = THRESHOLD, hint: str = AUTO_RETRY) -> Generator[None]:
     """包住一件事: 抛了记一次 (异常照常往外抛), 做成了清掉."""
     try:
         yield
