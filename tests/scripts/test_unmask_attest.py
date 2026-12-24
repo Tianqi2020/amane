@@ -10,7 +10,7 @@ SCRIPT = runpy.run_path(str(Path(__file__).parents[2] / "scripts" / "unmask_atte
 def test_reads_text_and_sqlite_exports(tmp_path: Path) -> None:
     titles = ["痴●電車", "普通の題名", "レ＊プ"]
     text = tmp_path / "titles.txt"
-    text.write_text("\r\n".join(titles) + "\r\n", encoding="utf-8")
+    text.write_bytes(("\r\n".join(titles) + "\r\n").encode("utf-8"))
     assert SCRIPT["read_text_titles"](text) == titles
     db = tmp_path / "export.sqlite"
     conn = sqlite3.connect(db)

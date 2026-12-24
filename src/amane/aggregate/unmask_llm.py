@@ -72,7 +72,7 @@ def _refused(record: FieldUnmask, span: UnmaskSpan, choice: str) -> bool:
     text = record.original[: span.start] + choice + record.original[span.end :]
     word = span.words[span.options.index(choice)]
     reason = guards.blocked_reason(text, (), span.start, span.end, word)
-    return reason is not None and not guards.model_may_decide(reason, word)
+    return reason is not None and reason != guards.WEAK_KANA_REASON
 
 
 def _askable_in(record: FieldUnmask, span: UnmaskSpan) -> bool:
