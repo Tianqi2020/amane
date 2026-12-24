@@ -1,5 +1,6 @@
 import {
   Alert,
+  Anchor,
   Badge,
   Button,
   Center,
@@ -113,7 +114,7 @@ export function ForumLinksTab() {
             </HintedActionIcon>
             {data && (
               <Text size="sm" c="dimmed">
-                {t("forum:links.count", { count: data.total })}
+                {t("forum:links.count", { count: data.link_total })}
               </Text>
             )}
           </>
@@ -298,12 +299,15 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+const postHref = (resourceId: string) =>
+  `/api/forum/resources/${encodeURIComponent(resourceId)}/open`;
+
 /** 打开原帖: 新标签页, 只在用户点击时打开. */
 function PostLinkButton({ resourceId, label }: { resourceId: string; label: string }) {
   return (
     <HintedActionIcon
       component="a"
-      href={`/api/forum/resources/${encodeURIComponent(resourceId)}/open`}
+      href={postHref(resourceId)}
       target="_blank"
       rel="noopener noreferrer"
       variant="subtle"
@@ -330,6 +334,11 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
         {link.quality !== "unknown" && (
           <Badge color="grape" variant="light" style={{ flexShrink: 0 }}>
             {t(`links.quality.${link.quality}`)}
+          </Badge>
+        )}
+        {link.volume && (
+          <Badge color="gray" variant="light" style={{ flexShrink: 0 }}>
+            {t("links.volume", { index: link.volume.index, total: link.volume.total })}
           </Badge>
         )}
         {isSubtitle ? (
@@ -378,16 +387,21 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
       </Group>
       {isQr && <QrImage id={link.id} />}
       {alsoIn.length > 0 && (
-        <Group gap={4} wrap="wrap">
+        <Group gap={6} wrap="wrap">
           <Text size="xs" c="dimmed">
-            {t("links.alsoIn", { count: alsoIn.length })}
+            {t("links.alsoIn")}
           </Text>
           {alsoIn.map((post) => (
-            <PostLinkButton
+            <Anchor
               key={post.resource_id}
-              resourceId={post.resource_id}
-              label={t("links.openPostNamed", { title: post.title || post.resource_id })}
-            />
+              size="xs"
+              href={postHref(post.resource_id)}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={t("links.openPostNamed", { title: post.title || post.resource_id })}
+            >
+              {post.board_name || post.title || post.resource_id}
+            </Anchor>
           ))}
         </Group>
       )}

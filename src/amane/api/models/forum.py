@@ -83,7 +83,13 @@ class ForumTrackingAddResponse(BaseModel):
 
 class ForumLinkPost(BaseModel):
     resource_id: str
+    board_name: str | None = None
     title: str | None = None
+
+
+class ForumLinkVolume(BaseModel):
+    index: int = Field(description="第几卷")
+    total: int = Field(description="同一帖里同组分卷看得到的最大序号")
 
 
 class ForumLinkItem(BaseModel):
@@ -110,8 +116,10 @@ class ForumLinkItem(BaseModel):
         description="字幕条目: 下载时建议的文件名 (片库有这个番号的影片时是它的视频文件名 + 字幕后缀, 否则是规范番号 + 后缀)",
     )
     also_in: list[ForumLinkPost] = Field(
-        default_factory=list, description="同一个链接 (来源与内容都相同) 也出现在这些别的帖子里"
+        default_factory=list,
+        description="同一条链接 (来源、内容、提取码、解压密码都相同) 也出现在这些别的帖子里",
     )
+    volume: ForumLinkVolume | None = Field(default=None, description="能从文件名认出是分卷压缩包时: 第几卷 / 共几卷")
 
 
 class ForumLinkGroup(BaseModel):
@@ -123,5 +131,6 @@ class ForumLinkGroup(BaseModel):
 class ForumLinksResponse(BaseModel):
     items: list[ForumLinkGroup]
     total: int = Field(description="符合条件的番号总数")
+    link_total: int = Field(description="符合条件的全部番号实际列出的链接条数 (合并重复之后)")
     priority: list[ForumSource] = Field(description="当前的来源优先级 (设置里的顺序)")
     post_order: ForumPostOrder = Field(description="当前的帖子顺序 (设置 forum.post_order)")

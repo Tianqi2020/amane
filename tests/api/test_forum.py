@@ -764,3 +764,34 @@ async def test_a_corrupt_qr_png_never_breaks_the_link_list(
     links = resp.json()["items"][0]["links"]
     assert {link["source"] for link in links} == {"baidu_qr", "magnet"}  # 同一帖子的磁力还在
     assert sorted(link["decoded_url"] is not None for link in links if link["source"] == "baidu_qr") == [False, True]
+
+
+async def test_links_merge_across_posts_and_mark_volumes(client: AsyncClient, repo: Repository) -> None:
+    now = datetime.now(UTC)
+    for rid, board in (("r1", "高清有碼"), ("r2", "板二"), ("r4", "4K")):
+        await repo.forum_resource_save(ResourceRow(rid, "SSIS-961", "b", board, f"帖 {rid}", downloaded_at=now))
+
+    def ed2k(name: str, file_hash: str, tail: str = "|/") -> str:
+        return f"ed2k://|file|{name}|5|{file_hash * 32}{tail}"
+
+    await repo.forum_links_add(
+        [
+            LinkRow("SSIS-961", "r1", "ed2k_115_archive", ed2k("A.rar", "A"), None, "pw"),
+            LinkRow("SSIS-961", "r2", "ed2k_115_archive", ed2k("a.rar", "a", "|h=XYZ|/"), None, "pw"),
+            LinkRow("SSIS-961", "r4", "ed2k_115_archive", ed2k("x.part2.rar", "B"), None, "pw"),
+            LinkRow("SSIS-961", "r4", "ed2k_115_archive", ed2k("x.part1.rar", "C"), None, "pw"),
+            LinkRow("ABP-001", "r9", "fichier", "https://1fichier.com/?abc", None, None),
+        ]
+    )
+    body = (await client.get("forum/links", params={"limit": 1, "number": "SSIS"})).json()
+    links = body["items"][0]["links"]
+    assert body["total"] == 1 and body["link_total"] == 3 == len(links)
+    merged = next(link for link in links if link["resource_id"] == "r1")
+    assert merged["also_in"] == [{"resource_id": "r2", "board_name": "板二", "title": "帖 r2"}]
+    assert merged["volume"] is None
+    parts = [link["volume"] for link in links if link["resource_id"] == "r4"]
+    assert parts == [{"index": 1, "total": 2}, {"index": 2, "total": 2}]
+    # 总条数不受分页影响
+    assert (await client.get("forum/links", params={"limit": 1})).json()["link_total"] == 4
+    # 库里的记录原样保留
+    assert len(await repo.forum_links_of("SSIS-961")) == 4
