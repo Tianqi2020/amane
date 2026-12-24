@@ -177,7 +177,7 @@ def test_listed_only_by_actor_pages_is_added_unless_official_list_is_complete():
     assert not solo.added
     assert _by_name(solo)["山川三奈"] == ("withdrawn", "official_complete")
     one_site = _rule(["青空一花"], sources, pages=[PagePerson("山川三奈", ("javdb",))])
-    assert not one_site.added and not one_site.entries
+    assert [a.name for a, _ in one_site.added] == ["山川三奈"]
     short = _rule(["青空一花"], sources, pages=[PagePerson("はな", ("javdb", "sougouwiki"))])
     assert not short.added
     assert _by_name(short)["はな"] == ("pending", "short_name")
@@ -227,14 +227,17 @@ def test_full_name_credit_is_replaced_when_two_sites_write_the_same_other_person
     assert [a.name for a, _ in result.added] == ["遠野四季"]
 
 
-def test_two_pages_of_one_source_group_only_wait_for_review():
-    """sougouwiki 与 avwiki_perfect 抄同一家, 只算一组; 加上 avbase 才是两组."""
+def test_one_listing_page_is_enough_when_nothing_speaks_against_it():
+    """只有一个站写的演员可以用 (B-25); 有反证的进待审或结案并写明, 不能没有下文."""
     sources = {"dmm": ["青空一花"]}
-    one_group = _rule(["青空一花"], sources, pages=[PagePerson("山川三奈", ("avwiki_perfect", "sougouwiki"))])
-    assert not one_group.added
-    assert _by_name(one_group)["山川三奈"] == ("pending", "single_source")
-    two_groups = _rule(["青空一花"], sources, pages=[PagePerson("山川三奈", ("avbase", "sougouwiki"))])
-    assert [a.name for a, _ in two_groups.added] == ["山川三奈"]
+    page = [PagePerson("山川三奈", ("avwiki_perfect",))]
+    taken = _rule(["青空一花"], sources, pages=page)
+    assert _by_name(taken)["山川三奈"] == ("adopted", "actor_pages")
+    assert "avwiki_perfect" in taken.entries[0]["basis"]
+    full = _rule(["青空一花"], sources, pages=page, stated=1)
+    assert _by_name(full)["山川三奈"] == ("withdrawn", "official_complete")
+    early = _rule(["青空一花"], sources, pages=[PagePerson("山川三奈", ("avwiki_perfect",), early=True)])
+    assert _by_name(early)["山川三奈"] == ("pending", "before_debut")
 
 
 def test_a_list_confirmed_by_most_of_its_people_is_taken_whole():

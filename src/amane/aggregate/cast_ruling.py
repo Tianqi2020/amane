@@ -13,7 +13,7 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
    写法一致地写成另一位才换; 否则署名保留, 别的写法进待审.
 
 用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审. 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
-采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、两个独立来源组的演员页作品表都有本片的人补进名单 (``actor_pages``; 只写名的、只有一组的先待审; 补完超过片名人数的
+采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、演员页作品表有本片的人, 没有反证就补进名单 (``actor_pages``, 一个页面也算; 只写名的先待审; 补完超过片名人数的
 全部记 ``count_mismatch`` 待审). 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
 """
 
@@ -49,7 +49,6 @@ MIRROR_GROUPS = frozenset({"javbus"})
 """名单抄自 DMM 的站点组: 与 DMM 一致说明不了名单完整."""
 _PARTIAL_FULL_LIST_GROUP = "sougouwiki_film"
 """DMM 只列一部分时按它 (用户 12-20): 它比一致的那批人多时, 那批人不算完整."""
-PAGE_MIN_GROUPS = 2
 
 _HIRAGANA_SHIFT = str.maketrans({chr(c): chr(c - 0x60) for c in range(0x30A1, 0x30F7)})
 _TOTAL_IN = re.compile(r"(?:ほか|他)\s*計\s*([0-9０-９]+)\s*[名人]")
@@ -615,13 +614,12 @@ def rule_cast(
         elif current["status"] in ("pending", "adopted") and current.get("reason") != "reference_only":
             current.update(status="pending", reason="mirror_unchecked")
 
-    # 影片来源都没列、两个以上演员资料页有本片. 独立按来源组算 (``actor_identity.source_group``: 抄同一家的站只算一票)
+    # 影片来源都没列、演员资料页有本片: 只有一个页面写的也能用 (B-25), 有反证才不补 (待审或结案, 都记下原因).
+    # 记录里的来源组按 ``actor_identity.source_group`` 算
     joining: list[PagePerson] = []
     for person in pages:
         groups = list(dict.fromkeys(source_group(s) for s in person.sites))
         names = (person.name, *person.names)
-        if len(person.sites) < PAGE_MIN_GROUPS:
-            continue
         if any(film.has(n, listed) or film.groups(n) or film.has(n, list(suppressed)) for n in names):
             continue
         if any(film.has(n, [p.name for p in joining]) for n in names):
@@ -631,11 +629,8 @@ def rule_cast(
             result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
         elif complete:
             close(person.name, "official_complete")
-        elif len(groups) < PAGE_MIN_GROUPS or is_given_name(
-            person.name
-        ):  # 只有一组, 或只写名 (演员页可能挂错人): 交人工
-            reason = "single_source" if len(groups) < PAGE_MIN_GROUPS else "short_name"
-            entry = _entry(film, person.name, "pending", reason)
+        elif is_given_name(person.name):  # 只写名 (演员页可能挂错人): 交人工
+            entry = _entry(film, person.name, "pending", "short_name")
             result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
         else:
             joining.append(person)
