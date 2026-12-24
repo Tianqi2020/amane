@@ -27,8 +27,11 @@ CONFIG_TABLES = frozenset({"libraries", "feeds", "schedules", "saved_queries", "
 """装用户设置的表: 这些表里的 JSON 与地址要看里面有没有密钥. 库里没有插件表 (插件设置在配置文件里).
 
 抓取来的资料 (``raw`` 等) 不在此列: 里面叫 ``key`` 的字段不是密钥, 遮掉就放不回原样了."""
+_SECRET_QUERY = re.compile(r"([?&](?:passkey|rsskey|pwd|sid|session)=)[^&#]+", re.IGNORECASE)
+_URL_QUERY = re.compile(r"([?&][^=&#]*=)[^&#]+")
 _SECRET_JSON_KEY = re.compile(
-    r"cookie|token|secret|passw|passphrase|credential|authorization|api[-_]?key|access[-_]?key", re.IGNORECASE
+    r"cookie|token|secret|passw|passphrase|passkey|rsskey|credential|authorization|api[-_]?key|access[-_]?key|^(pwd|sid|session)$",
+    re.IGNORECASE,
 )
 _SECRET_COLUMN = re.compile(r"(^|_)(cookie|cookies|token|secret|password|passwd|api_key|apikey)($|_)", re.IGNORECASE)
 
@@ -57,7 +60,7 @@ def _strip(value: Any) -> tuple[Any, bool]:
         pairs = [_strip(item) for item in value]
         return [item for item, _ in pairs], any(hit for _, hit in pairs)
     if isinstance(value, str) and "://" in value:
-        masked = redact_url(value)
+        masked = _SECRET_QUERY.sub(r"\1***", redact_url(value))
         return masked, masked != value
     return value, False
 
@@ -70,6 +73,9 @@ def clean_value(table: str, column: str, value: Any) -> Any:
         return REDACTED
     if table not in CONFIG_TABLES or not isinstance(value, str):
         return value
+    if table == "feeds" and column == "url":  # 订阅地址的凭据参数叫什么的都有: 查询参数一律不留
+        masked = _URL_QUERY.sub(r"\1***", redact_url(value))
+        return {MASKED: masked} if masked != value else value
     if value[:1] in "[{":
         try:
             parsed = json.loads(value)

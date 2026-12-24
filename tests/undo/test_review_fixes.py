@@ -1,6 +1,7 @@
 """(fork) 审核发现的问题各一条回归."""
 
 import asyncio
+import json
 import os
 import time
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from amane.db.repository import Repository
 from amane.db.shielded import ShieldedSession
 from amane.db.undo_models import UndoRecord
 from amane.undo import recording, undo_dir
+from amane.undo.store import clean_value
 
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:
@@ -232,3 +234,22 @@ async def test_undoing_a_restore_after_a_new_file_was_bound(repo: Repository) ->
     assert result is not None
     assert await _all(repo, Metadata) == []
     assert [m.metadata_id for m in await _all(repo, MediaFile)] == [None]
+
+
+def test_passkeys_and_feed_queries_are_not_archived() -> None:
+    url = "https://example.invalid/rss?passkey=AAAA1111&cat=2"
+    assert "AAAA1111" not in str(clean_value("feeds", "url", url))
+    payload = json.dumps(
+        {
+            "passkey": "AAAA1111",
+            "rsskey": "BBBB2222",
+            "pwd": "CCCC3333",
+            "sid": "DDDD4444",
+            "session": "EEEE5555",
+            "number": "TST-001",
+        }
+    )
+    cleaned = str(clean_value("tasks", "payload", payload))
+    assert "TST-001" in cleaned
+    assert not any(secret in cleaned for secret in ("AAAA1111", "BBBB2222", "CCCC3333", "DDDD4444", "EEEE5555"))
+    assert "AAAA1111" not in str(clean_value("tasks", "payload", json.dumps({"u": url})))
