@@ -7,6 +7,7 @@ import time
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import text
 from sqlmodel import SQLModel, select
 
 from amane.db.models import Actor, Comment, FacetKind, MediaFile, Metadata, RoutineType, Schedule, Studio, Tag
@@ -307,8 +308,15 @@ async def test_restore_reports_why_a_row_cannot_be_written(repo: Repository) -> 
 
 
 async def test_dropped_columns_are_listed_and_old_missing_backups_are_flagged(repo: Repository) -> None:
+    async with repo._session() as session:
+        session.add(Actor(name="甲"))
+        await session.commit()
+        conn = await session.connection()
+        row = dict((await conn.execute(text("SELECT * FROM actors"))).mappings().one())
+        await conn.execute(text("DELETE FROM actors"))
+        await session.commit()
     async with repo._session() as session, recording(session, kind=TRANSLATIONS, title="t", action="delete") as rec:
-        rec.add({"t": "actors", "before": {"id": 5, "name": "甲", "gone_column": 1}, "after": None, "root": True})
+        rec.add({"t": "actors", "before": {**row, "gone_column": 1}, "after": None, "root": True})
         await rec.commit()
 
     assert await repo.check_undo_records(limit=0) == 1
