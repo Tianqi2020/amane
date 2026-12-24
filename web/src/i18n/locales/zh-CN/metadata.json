@@ -1192,5 +1192,11 @@
     "files": "文件与 115",
     "records": "来源与记录",
     "more": "更多"
+  },
+  "importImageRejected": {
+    "image_truncated": "图片不完整（文件只有一部分），没有导入",
+    "image_gray_tail": "图片下半部分是一整片灰色，多半没传完整，没有导入",
+    "image_web_page": "这是一个网页，不是图片，没有导入",
+    "image_unrecognized": "不是可识别的图片文件，没有导入"
   }
 }

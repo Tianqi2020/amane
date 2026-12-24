@@ -1267,5 +1267,11 @@
     "files": "Files & 115",
     "records": "Sources & records",
     "more": "More"
+  },
+  "importImageRejected": {
+    "image_truncated": "The image is incomplete (only part of the file). Not imported.",
+    "image_gray_tail": "The lower part of the image is solid gray, so it was probably not fully transferred. Not imported.",
+    "image_web_page": "This is a web page, not an image. Not imported.",
+    "image_unrecognized": "Not a recognizable image file. Not imported."
   }
 }

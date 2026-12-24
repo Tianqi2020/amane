@@ -7,18 +7,45 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import ClassVar
 
 from PIL import Image
 
 from .file_type import sniff_head
 
-__all__ = ["DEFECT_PLAYLIST", "DEFECT_TRUNCATED", "DEFECT_WEB_PAGE", "content_defect", "quick_defect"]
+__all__ = [
+    "DEFECT_PLAYLIST",
+    "DEFECT_TRUNCATED",
+    "DEFECT_WEB_PAGE",
+    "ImageRejected",
+    "content_defect",
+    "gray_tail",
+    "quick_defect",
+]
 
 DEFECT_WEB_PAGE = "web_page"
 DEFECT_PLAYLIST = "playlist"
 DEFECT_TRUNCATED = "truncated"
 
+
+class ImageRejected(ValueError):
+    """用户给的图不能存: ``code`` 给界面挑文案, 消息是中文说明."""
+
+    _MESSAGES: ClassVar[dict[str, str]] = {
+        "image_truncated": "图片不完整 (文件只有一部分), 没有导入",
+        "image_gray_tail": "图片下半部分是一整片灰色, 多半没传完整, 没有导入",
+        "image_web_page": "这是一个网页, 不是图片, 没有导入",
+        "image_unrecognized": "不是可识别的图片文件, 没有导入",
+    }
+
+    def __init__(self, code: str) -> None:
+        super().__init__(self._MESSAGES[code])
+        self.code = code
+
+
 _HEAD = 512
+_GRAY = (128, 128)
+_GRAY_ROWS = 16
 _TAILS = {"image/jpeg": b"\xff\xd9", "image/png": b"IEND\xaeB`\x82", "image/gif": b";"}
 _TAIL_WINDOW = 64
 
@@ -77,3 +104,15 @@ def quick_defect(path: Path) -> str | None:
         if tail in handle.read():
             return None
     return None if _decodes(path) else DEFECT_TRUNCATED
+
+
+def gray_tail(path: Path) -> bool:
+    """JPEG 底部一整条正好是解码器补缺用的中灰 (128): 数据缺了后半截, 但带着结束标记, 解码不报错."""
+    try:
+        with Image.open(path) as image:
+            if image.format != "JPEG" or image.width < _GRAY_ROWS or image.height < _GRAY_ROWS * 4:
+                return False
+            bottom = image.convert("RGB").crop((0, image.height - _GRAY_ROWS, image.width, image.height))
+            return all(band == _GRAY for band in bottom.getextrema())
+    except Exception:  # 解不开的由 content_defect 判
+        return False

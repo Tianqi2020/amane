@@ -39,7 +39,13 @@ from ..db.shielded import new_session
 from ..net.egress import EgressPolicy
 from ..net.http import RemoteInfo, _replace_with_retry
 from ..sources import resource_context as rc
-from .content_check import DEFECT_TRUNCATED, DEFECT_WEB_PAGE, content_defect  # (fork) 坏文件不采用
+from .content_check import (  # (fork) 坏文件不采用
+    DEFECT_TRUNCATED,
+    DEFECT_WEB_PAGE,
+    ImageRejected,
+    content_defect,
+    gray_tail,
+)
 from .cover_watermark import carries_stamp, is_watermarked_url  # (fork) javdb 水印
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
@@ -340,6 +346,18 @@ class UpscaleOutcome(StrEnum):
     FAILED = "failed"
     NO_ORIGINAL = "no_original"
     """记录带 ``sr`` 标记而没有留存原图 (标记早于原图留存): 要重新超分得先 ``restore_original``."""
+
+
+def _import_problem(path: Path) -> str | None:
+    """(fork) 用户给的图有什么问题 (``ImageRejected`` 的 code); 没有返回 ``None``."""
+    defect = content_defect(path)
+    if defect == DEFECT_WEB_PAGE:
+        return "image_web_page"
+    if defect == DEFECT_TRUNCATED:
+        return "image_truncated"
+    if defect is not None or not is_image_mime(detect_media_type(path)) or probe_size(path) is None:
+        return "image_unrecognized"
+    return "image_gray_tail" if gray_tail(path) else None
 
 
 class ResourceStore:
@@ -1531,21 +1549,21 @@ class ResourceStore:
         """存入用户手动导入的图 (本 fork), 返回记录; 内部 URL 用 ``RESOURCE_URL_PREFIX/{url_hash(record.url)}``.
 
         locator 是 ``user-import:{sha256}``: 同一份字节导入多次只存一份, 导入时间与原文件名记首次的.
-        不是图片时抛 ``ValueError`` (消息可直接作 API detail)."""
+        不是完好的图片时抛 ``ImageRejected``, 什么都不存."""
         sha = hashlib.sha256(data).hexdigest()
         locator = f"{USER_IMPORT_PREFIX}{sha}"
         async with self._serialized(locator):
-            existing = await self.get_by_url(locator)
-            if existing is not None and self._matches_record(self.full_path(existing), existing):
-                return existing
             tmp_dir = self._base_dir / "_import"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             tmp = tmp_dir / f"{uuid4().hex}.part"
             try:
                 tmp.write_bytes(data)
+                if (code := await asyncio.to_thread(_import_problem, tmp)) is not None:
+                    raise ImageRejected(code)
+                existing = await self.get_by_url(locator)
+                if existing is not None and self._matches_record(self.full_path(existing), existing):
+                    return existing
                 mime = detect_media_type(tmp)
-                if not is_image_mime(mime) or probe_size(tmp) is None:
-                    raise ValueError("不是可识别的图片文件")
                 ext = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(mime or "", ".jpg")
                 dest = self._compute_path(locator, ext=ext)
                 dest.parent.mkdir(parents=True, exist_ok=True)
