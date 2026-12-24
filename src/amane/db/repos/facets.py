@@ -34,6 +34,7 @@ from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.placeholder import is_placeholder
+from ...undo import Recorder
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
@@ -52,6 +53,7 @@ from ..actor_person import (
     locked_fields_of,
 )
 from ..models import (
+    FAVORITE_FACET_ENTITIES,
     SCRAPE_FACET_KINDS,
     Actor,
     ActorAlias,
@@ -137,6 +139,7 @@ from .facet_helpers import (
     replace_actor_aliases,
     set_facets_favorite,
 )
+from .undoable import capture_links, in_recorded_batches, note_new_links
 
 
 def _snapshot_stale(raw: Mapping[str, object] | None, site: str, stale_before: datetime) -> bool:
@@ -364,14 +367,30 @@ class FacetsRepoMixin(RepositoryMixinBase):
             )
 
     async def set_facets_favorite(
-        self, kind: FacetKind, facet_ids: Sequence[int], is_favorite: bool
+        self, kind: FacetKind, facet_ids: Sequence[int], is_favorite: bool, *, batch: str | None = None
     ) -> FacetBatchResult:
-        """整体赋值一批分类的收藏位, 单个事务; 分类不支持收藏抛 ``ValueError``."""
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            result = await set_facets_favorite(session, kind, facet_ids, is_favorite)
-            await session.commit()
-            return result
+        """整体赋值一批分类的收藏位; 分类不支持收藏抛 ``ValueError``. (fork) 只记改了的行, 可整批放回."""
+        entity = FAVORITE_FACET_ENTITIES.get(kind)
+        ids = unique_ids(facet_ids)
+        if entity is None or not ids:
+            async with self._write_session() as session:
+                return await set_facets_favorite(session, kind, ids, is_favorite)
+
+        async def change(session: AsyncSession, rec: Recorder, part: Sequence[int]) -> FacetBatchResult:
+            await rec.capture(str(entity.__tablename__), part)
+            return await set_facets_favorite(session, kind, part, is_favorite)
+
+        results = await in_recorded_batches(
+            self._write_session,
+            ids,
+            change,
+            kind="facet_favorite",
+            title="批量收藏分类" if is_favorite else "批量取消收藏分类",
+            action="favorite" if is_favorite else "unfavorite",
+            entity=kind.value,
+            batch=batch,
+        )
+        return FacetBatchResult(*(sum(column) for column in zip(*results, strict=True)))
 
     async def get_facet(self, kind: FacetKind, facet_id: int) -> FacetItem | None:
         async with self._session() as session:
@@ -1487,17 +1506,34 @@ class FacetsRepoMixin(RepositoryMixinBase):
             await session.refresh(actor)
             return actor
 
-    async def batch_set_actor_gender(self, actor_ids: Sequence[int], gender: ActorGender) -> tuple[int, int]:
-        """批量写入同一性别, 返回 ``(写入数, 不存在的 id 数)``; 整个批次只提交一次."""
+    async def batch_set_actor_gender(
+        self, actor_ids: Sequence[int], gender: ActorGender, *, batch: str | None = None
+    ) -> tuple[int, int]:
+        """批量写入同一性别, 返回 ``(写入数, 不存在的 id 数)``. (fork) 改前的性别与锁记进修改记录, 可整批放回."""
         ids = unique_ids(actor_ids)
         if not ids:
             return 0, 0
-        async with self._write_session() as session:
-            actors = (await session.exec(select(Actor).where(col(Actor.id).in_(ids)))).all()
+
+        async def change(session: AsyncSession, rec: Recorder, part: Sequence[int]) -> int:
+            await rec.capture("actors", part)
+            actors = (await session.exec(select(Actor).where(col(Actor.id).in_(part)))).all()
             for actor in actors:
                 await _apply_actor_updates(session, actor, {"gender": gender}, mode=WriteMode.MANUAL)
-            await session.commit()
-        return len(actors), len(ids) - len(actors)
+            return len(actors)
+
+        written = sum(
+            await in_recorded_batches(
+                self._write_session,
+                ids,
+                change,
+                kind="actor_gender",
+                title="批量改演员性别",
+                action="gender",
+                entity="actor",
+                batch=batch,
+            )
+        )
+        return written, len(ids) - written
 
     async def batch_clear_actor_person(self, actor_ids: Sequence[int]) -> tuple[int, int]:
         """批量清空人物档案, 返回 ``(清空数, 不存在的 id 数)``; 整个批次只提交一次."""
@@ -1760,13 +1796,58 @@ class FacetsRepoMixin(RepositoryMixinBase):
         user_tag_ids: Sequence[int],
         *,
         action: UserTagLinkAction,
+        batch: str | None = None,
     ) -> UserTagLinkResult:
-        """把一组用户标签应用到一组影片; 标签与条目的判定和写入同处一个写事务."""
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            result = await apply_user_tags_to_metadata(session, ids, user_tag_ids, action)
-            await session.commit()
+        """把一组用户标签应用到一组影片. (fork) 只记这次挂上或摘掉的行, 可整批放回."""
+        return await self._apply_links_recorded(ids, user_tag_ids, action, "metadata", batch)
+
+    async def _apply_links_recorded(
+        self,
+        ids: Sequence[int],
+        user_tags: Sequence[int] | str,
+        action: UserTagLinkAction,
+        scope: UserTagScope,
+        batch: str | None,
+    ) -> UserTagLinkResult:
+        """``user_tags`` 是标签 id, 或功能标签的名称 (挂载时不存在即新建, 卸载只按名查找)."""
+        entity_ids = unique_ids(ids)
+        apply = apply_user_tags_to_metadata if scope == "metadata" else apply_user_tags_to_actors
+        table = "metadata_user_tags" if scope == "metadata" else "actor_user_tags"
+        column = "metadata_id" if scope == "metadata" else "actor_id"
+        favorite = isinstance(user_tags, str)
+        attach = action == "attach"
+
+        async def change(session: AsyncSession, rec: Recorder, part: Sequence[int]) -> UserTagLinkResult:
+            if isinstance(user_tags, str):
+                if not await any_entity_exists(session, part, scope):
+                    return UserTagLinkResult(changed=0, unchanged=0, missing=len(part))
+                if attach:
+                    tags, _created = await _ensure_user_tags_once(session, [user_tags])
+                else:
+                    tags = list((await session.exec(select(UserTag).where(col(UserTag.name) == user_tags))).all())
+                tag_ids = [tag.id for tag in tags if tag.id is not None]
+            else:
+                tag_ids = list(user_tags)
+            had = await capture_links(session, rec, table, column, part)
+            result = await apply(session, part, tag_ids, action)
+            await note_new_links(session, rec, table, column, part, had)
             return result
+
+        if not entity_ids:
+            return UserTagLinkResult(changed=0, unchanged=0, missing=0)
+        noun = "影片" if scope == "metadata" else "演员"
+        verb = ("收藏" if attach else "取消收藏") if favorite else ("加用户标签" if attach else "摘用户标签")
+        results = await in_recorded_batches(
+            self._write_session,
+            entity_ids,
+            change,
+            kind="favorite" if favorite else "user_tags",
+            title=f"批量{verb}{noun}",
+            action=action,
+            entity=scope,
+            batch=batch,
+        )
+        return UserTagLinkResult(*(sum(column_) for column_ in zip(*results, strict=True)))
 
     async def find_user_tag(self, name: str) -> UserTag | None:
         """按名称取用户标签; 收藏等功能标签用它判断标签是否已建立."""
@@ -1792,6 +1873,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         name: str,
         action: UserTagLinkAction,
         scope: UserTagScope = "metadata",
+        batch: str | None = None,
     ) -> UserTagLinkResult:
         """按名称解析功能标签并在同一次写事务内挂载或卸载.
 
@@ -1799,21 +1881,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         卸载只按名查找; 挂载在没有命中任何实体时同样不建标签 — 请求既然什么都没匹配到, 就不该
         在标签表里留下需要人工清理的零计数行.
         """
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            entity_ids = unique_ids(ids)
-            apply = apply_user_tags_to_metadata if scope == "metadata" else apply_user_tags_to_actors
-            if not await any_entity_exists(session, entity_ids, scope):
-                await session.commit()
-                return UserTagLinkResult(changed=0, unchanged=0, missing=len(entity_ids))
-            if action == "attach":
-                tags, _created = await _ensure_user_tags_once(session, [name])
-            else:
-                tags = list((await session.exec(select(UserTag).where(col(UserTag.name) == name))).all())
-            tag_ids = [tag.id for tag in tags if tag.id is not None]
-            result = await apply(session, entity_ids, tag_ids, action)
-            await session.commit()
-            return result
+        return await self._apply_links_recorded(ids, name, action, scope, batch)
 
     async def apply_actor_user_tags(
         self,
@@ -1821,13 +1889,10 @@ class FacetsRepoMixin(RepositoryMixinBase):
         user_tag_ids: Sequence[int],
         *,
         action: UserTagLinkAction,
+        batch: str | None = None,
     ) -> UserTagLinkResult:
-        """把一组用户标签应用到一组演员; 标签与条目的判定和写入同处一个写事务."""
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            result = await apply_user_tags_to_actors(session, ids, user_tag_ids, action)
-            await session.commit()
-            return result
+        """把一组用户标签应用到一组演员."""
+        return await self._apply_links_recorded(ids, user_tag_ids, action, "actor", batch)
 
     async def list_comments(self, metadata_id: int) -> list[Comment]:
         async with self._session() as session:

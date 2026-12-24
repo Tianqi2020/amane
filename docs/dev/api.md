@@ -114,3 +114,5 @@ OpenAPI 列出参数, 不表达组合语义:
 ## WebSocket
 
 `/ws` 只接收不发送, 协议层 PING/PONG. 事件含逐任务的 `task.*` 与合并节流后的 `task_group.updated` (每约 1.5 秒一条, 带变化的 `group_ids`). 前端入站处理集中在 `web/src/lib/connection.ts`, 各 store 的消费见 `web/src/stores/`; EventBus 须最先初始化见 [architecture.md](architecture.md).
+
+(fork) 批量收藏、批量用户标签、批量改性别: 有改动时应答头 `X-Undo-Batch` 给修改记录批次号, `POST /undo/batch/{batch}/restore` 只撤这一步改过的 (`db/repos/undoable.py`).
