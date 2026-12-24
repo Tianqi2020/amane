@@ -183,6 +183,38 @@ def new_batch() -> str:
     return uuid.uuid4().hex
 
 
+class Staged:
+    """同一个事务里的几条记录: 各自 ``stage``, 最后一起提交; 没提交成全部丢掉留档."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._recorders: list[Recorder] = []
+
+    def new(self, **record: Any) -> Recorder:
+        recorder = Recorder(self._session, UndoRecord(**record), None)
+        self._recorders.append(recorder)
+        return recorder
+
+    async def commit(self) -> None:
+        await self._session.commit()
+        for recorder in self._recorders:
+            recorder.committed = True
+
+    def discard(self) -> None:
+        for recorder in self._recorders:
+            if not recorder.committed:
+                recorder.discard()
+
+
+@asynccontextmanager
+async def staged(session: AsyncSession) -> AsyncGenerator[Staged]:
+    group = Staged(session)
+    try:
+        yield group
+    finally:
+        group.discard()
+
+
 @asynccontextmanager
 async def recording(
     session: AsyncSession,
