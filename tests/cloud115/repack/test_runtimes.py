@@ -127,3 +127,16 @@ async def test_finished_packs_are_compared_once_the_library_knows_the_film(
     after = await bench.repo.cloud115_original(row.id)
     assert after is not None and (after.status, after.duration_checked) == (Cloud115OriginalStatus.VERIFIED, checked)
     assert said in (after.detail or "") if said else after.detail is None
+
+
+@pytest.mark.asyncio
+async def test_finished_pack_is_compared_under_the_number_the_user_gave_it(bench: Bench) -> None:
+    bench.courier.put("/片/104ABC-001.rar", archive({"104ABC-001.mp4": VIDEO}))
+    await bench.scan()
+    row = await bench.process(await bench.only())
+    assert row.id is not None and row.remote_id is not None and row.duration_checked is False
+    runtimes = FilmRuntimes(bench.repo, lambda: Mirror({"ABC-001": [1]}))
+    assert await recheck_durations(bench.repo, runtimes, RULE, CONFIG.video_extensions) == 0
+
+    await bench.repo.cloud115_annotate(row.remote_id, manual_number="ABC-001")
+    assert await recheck_durations(bench.repo, runtimes, RULE, CONFIG.video_extensions) == 1
