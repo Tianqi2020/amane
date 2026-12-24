@@ -1547,8 +1547,10 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         task_id: int,
         result: dict[str, object] | None,
         followups: Sequence[tuple[str, TaskType, dict[str, object], int]],
+        *,
+        error: str | None = None,
     ) -> list[Task]:
-        """父完成与子创建须在同一事务. 同父同 key 只留第一条, UNIQUE(parent, key) 拒绝重复.
+        """(fork) ``error`` 给出时父任务记失败、后继照建 (结果改判为全失败的). 父完成与子创建须在同一事务. 同父同 key 只留第一条, UNIQUE(parent, key) 拒绝重复.
 
         先以条件 UPDATE 取得 ``RUNNING → DONE``; 命中 0 行说明父任务不在运行中 (已终态或已删除), 不创建后继.
         """
@@ -1557,7 +1559,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 update(Task)
                 .where(col(Task.id) == task_id, col(Task.status) == TaskStatus.RUNNING)
                 .values(
-                    status=TaskStatus.DONE,
+                    status=TaskStatus.DONE if error is None else TaskStatus.FAILED,
+                    error=error,
+                    retries=col(Task.retries) + (0 if error is None else 1),
                     result=result,
                     finished_at=_utcnow(),
                     # 裸任务成为链根: 指向自己.

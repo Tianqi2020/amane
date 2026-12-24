@@ -9,7 +9,7 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 
 from ...transient import MARKERS, RESULT_KEY
-from ..models import RESULT_RETRIED_BY_KEY, Task, TaskLink, TaskStatus, TaskType
+from ..models import RESULT_REDO_KEY, RESULT_RETRIED_BY_KEY, Task, TaskLink, TaskStatus, TaskType
 from ..task_group_context import user_request
 from .base import RepositoryMixinBase
 
@@ -82,6 +82,8 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             child.error = note
             child.result = {RESULT_KEY: {"count": count, "not_before": not_before}}
             parent.root_task_id = root
+            if parent.result and RESULT_REDO_KEY in parent.result:  # 已排上自动重试, 不再给「重做失败项」
+                parent.result = {k: v for k, v in parent.result.items() if k != RESULT_REDO_KEY}
             session.add(child)
             session.add(parent)
             session.add(TaskLink(parent_task_id=parent_id, child_task_id=child.id, key=f"retry:{count}"))

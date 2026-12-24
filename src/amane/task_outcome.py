@@ -265,6 +265,7 @@ def apply(
         if plan is None and not rule.handler_plans and (rule.redo or by_network):
             plan = RetryPlan(f"{rule.total}: {reason}", None, counts.failed, network=by_network)
         result.success = False
+        result.keep_followups = True
         result.error = f"{rule.total} ({counts.failed} 项): {reason}"
         result.retry = plan
         result.no_retry = plan is None and rule.handler_plans

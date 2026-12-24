@@ -639,6 +639,7 @@ class AsyncWorker:
         result: dict[str, object] | None,
         plan: RetryPlan | None = None,
         no_retry: bool = False,
+        followups: Sequence[tuple[str, TaskType, dict[str, object], int]] = (),
     ) -> str | None:
         """(fork) 一时资源不够且重跑无害, 或网络类暂时失败的任务退回队列 (返回 ``None``); 否则记失败, 返回落库的错误文案.
         ``plan`` 是处理器给的重试办法 (只重做没做成的部分)."""
@@ -671,7 +672,10 @@ class AsyncWorker:
             result = {**(result or {}), TRANSIENT_KEY: {"count": done}}
         elif reason is not None and transient_reason(cause) is not None:
             error = f"{reason} (这类任务不自动重跑, 请稍后手动重试): {error}"
-        await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
+        if followups:
+            await self._settle(lambda: self._repo.complete_task_with_followups(task_id, result, followups, error=error))
+        else:
+            await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
         return error
 
     async def _queue_partial_retry(self, task: Task, plan: RetryPlan, done: int) -> None:
