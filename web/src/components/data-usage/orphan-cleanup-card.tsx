@@ -75,6 +75,11 @@ function ArchivedList() {
           {extractErrorMessage(restore.error, t("orphans.restoreFailed"))}
         </Alert>
       ) : null}
+      {restore.data != null && restore.data.missing > 0 ? (
+        <Alert color={toneColor("warning")} variant="light">
+          {t("orphans.restoredMissing", { value: restore.data.missing })}
+        </Alert>
+      ) : null}
       {open && archived.data?.length === 0 ? (
         <Text size="xs" c="dimmed">
           {t("orphans.archivedNone")}

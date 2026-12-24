@@ -30,6 +30,12 @@ class RescueFilledRevertResponse(BaseModel):
     reopened: int = Field(description="恢复成未解决的兜底失败行数 (resolved_by=filled_elsewhere 的)")
 
 
+class RestoredOrphan(BaseModel):
+    """(fork) 放回一个条目的结果."""
+
+    missing: int = Field(description="没能写回的连带记录行数 (别名、纠正记录等)")
+
+
 class OrphanCleanupResponse(BaseModel):
     dry_run: bool
     kinds: list[OrphanKindReport]

@@ -503,7 +503,7 @@ async def _archive_rows(session: AsyncSession, scan: OrphanKindScan) -> list[dic
 
 
 async def _insert_raw(session: AsyncSession, table: str, row: Mapping[str, Any]) -> int:
-    """(fork) 原样写回一行 (现在的表里没有的列丢掉); 返回 rowid."""
+    """(fork) 原样写回一行 (现在的表里没有的列丢掉); 返回新行的 rowid, 撞唯一键没写进去返回 0."""
     conn = await session.connection()
     present = {r[1] for r in (await conn.execute(text(f'PRAGMA table_info("{table}")'))).all()}
     columns = [c for c in row if c in present]
@@ -513,7 +513,7 @@ async def _insert_raw(session: AsyncSession, table: str, row: Mapping[str, Any])
         text(f'INSERT OR IGNORE INTO "{table}" ({names}) VALUES ({marks})'),
         {f"p{i}": row[c] for i, c in enumerate(columns)},
     )
-    return result.lastrowid or 0
+    return (result.lastrowid or 0) if result.rowcount else 0
 
 
 async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan], *, archive: bool = False) -> None:
@@ -636,10 +636,12 @@ class OrphansRepoMixin(RepositoryMixinBase):
             await session.commit()
         return scans
 
-    async def restore_orphan(self, kind: FacetKind, row: Mapping[str, Any]) -> int:
-        """(fork) 按留档里的一行放回条目与连带行, 并记下「放回过」(之后不再当空条目清). 返回条目 id (原 id 被占用时换新的).
+    async def restore_orphan(self, kind: FacetKind, row: Mapping[str, Any]) -> tuple[int, int]:
+        """(fork) 按留档里的一行放回条目与连带行, 并记下「放回过」(之后不再当空条目清). 返回 ``(条目 id, 没写回的连带行数)``;
+        原 id 被占用时条目换新 id, 连带行一律换新行号 (腾出的行号可能已被别的行用了).
 
-        同名条目已在库里抛 ``OrphanRestoreConflict``. 连带行指向的别的对象已经没了的 (系列清单关联的清单等) 跳过."""
+        同名条目已在库里抛 ``OrphanRestoreConflict``. 连带行指向的别的对象已经没了的 (系列清单关联的清单等) 跳过, 与撞唯一键
+        写不进去的一起计数."""
         model = _ENTITY[kind]
         table = str(model.__tablename__)
         raw = dict(row["raw"])
@@ -651,21 +653,28 @@ class OrphansRepoMixin(RepositoryMixinBase):
                 del raw["id"]
             new_id = raw.get("id") or 0
             inserted = await _insert_raw(session, table, raw)
+            if not inserted:
+                raise OrphanRestoreConflict(raw["name"])
             new_id = new_id or inserted
+            missing = 0
             conn = await session.connection()
             columns = dict(_children(table))
             for child, rows in row.get("children", {}).items():
                 if child not in columns:
+                    missing += len(rows)
                     continue
                 for found in rows:
                     values = {**found, columns[child]: new_id}
+                    values.pop("id", None)
                     if child == "series_catalog_links" and values.get("catalog_id") is not None:
                         alive = await conn.execute(
                             text("SELECT 1 FROM series_catalogs WHERE id = :v"), {"v": values["catalog_id"]}
                         )
                         if alive.first() is None:
+                            missing += 1
                             continue
-                    await _insert_raw(session, child, values)
+                    if not await _insert_raw(session, child, values):
+                        missing += 1
             session.add(FacetRuleChange(kind=kind, source_name=raw["name"], change=RESTORED_MARK, created_at=_utcnow()))
             await session.commit()
-        return new_id
+        return new_id, missing

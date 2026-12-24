@@ -431,7 +431,8 @@
     "archived": "Removed entries",
     "archivedNone": "Nothing yet",
     "restore": "Restore",
-    "restoreFailed": "Restore failed"
+    "restoreFailed": "Restore failed",
+    "restoredMissing": "The entry was restored, but {{value}} linked rows could not be written back"
   },
   "backups": {
     "show": "Show each backup",

@@ -431,7 +431,8 @@
     "archived": "清掉过的条目",
     "archivedNone": "还没有",
     "restore": "放回",
-    "restoreFailed": "放回没做成"
+    "restoreFailed": "放回没做成",
+    "restoredMissing": "条目已放回, 但有 {{value}} 行连带记录没能写回"
   },
   "backups": {
     "show": "查看每份备份",
