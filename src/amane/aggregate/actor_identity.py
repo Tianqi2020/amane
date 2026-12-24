@@ -525,6 +525,8 @@ class FieldVote:
     """胜出取值有几个独立来源组支持 (含算票的库内值); 打平 / 冲突 / 没数时为 0. >= 2 才记「多源核对采用」(``aggregate.actor_basis``)."""
     single_source: bool = False
     """冲突的缘由: 新值只有一个来源、与库里没核对过的已有值差一年以上 (``SINGLE_SOURCE_REVIEW_FIELDS``), 保留库内值转人工审."""
+    settled: str = ""
+    """(fork) 非空: 原本是冲突, 按规则定了 (``aggregate/actor_conflict_settle.py``), 这是依据; 调用方记一条已结案的记录."""
     alt_years: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """生日: 与胜者月日相同、只差年份的其它取值及给出它们的站点 (默认年份取档次高的来源; 另一个年份留在第二层, 标明来源)."""
     tiebreak: str = ""
@@ -1057,6 +1059,8 @@ class Resolution:
     """(fork, 用户 12-21) 她已证实的名字: 展示名、直接作品核对通过的页面主名 / 现名、影片侧佐证的署名. 这些名字的假名 / 罗马字写法不受别名拦截."""
     same_person_claims: tuple[tuple[str, PageClaim], ...] = ()
     """(fork, 用户 12-21) 同一外部页库里另一位也有快照, 页面上的名字同时列着两人的展示名: ``(站, 对方)``, 调用方记「可能同一人」待审."""
+    closures: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    """(fork) 没采用的页面的结案 (``aggregate/actor_unverified.py``): 站 -> ``(resolution, 依据, 依据指纹)``."""
 
     @property
     def unchecked_sites(self) -> list[str]:
@@ -1362,6 +1366,11 @@ def resolve_site_results(
     _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
     _release_by_cross_site_numbers(present, res.assessments)
+    from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
+
+    apply_chain(res, present, refs, display_name)  # (fork) 经她核对通过的页面能证明是她的
+    from .actor_conflict_settle import settle_votes, to_metric  # (fork) 同上
+
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
         if site in res.assessments and ids:
             res.assessments[site] = dataclasses.replace(
@@ -1542,6 +1551,7 @@ def resolve_site_results(
         site: meta.model_copy(update={"birthday": None}) if site in res.far_birthday_sites else meta
         for site, meta in voting.items()
     }
+    voting = {site: to_metric(meta) for site, meta in voting.items()}  # (fork) 英寸三围换成厘米再计票
     res.votes = vote_fields(
         voting,
         evidence,
@@ -1554,9 +1564,14 @@ def resolve_site_results(
         height_gap=height_gap,
     )
     apply_year_only_rule(res.votes)
+    current = {**(library or {}), **(stored or {})}
+    settle_votes(
+        res.votes, voting, evidence=evidence, stored=current, verified=set(library or {}), order=order, tiers=tiers
+    )  # (fork)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
+    settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
 
 
