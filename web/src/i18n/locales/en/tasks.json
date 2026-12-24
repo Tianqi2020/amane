@@ -72,7 +72,7 @@
   },
   "warnings": {
     "title": "Finished with problems",
-    "item": "{{step}} ({{subject}}): {{reason}} × {{count}}"
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
   },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",
