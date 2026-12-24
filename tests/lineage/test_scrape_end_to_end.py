@@ -149,6 +149,12 @@ async def test_excluded_other_film_never_leaks_and_a_deliberate_leak_is_traceabl
     from amane.aggregate import engine
 
     monkeypatch.setattr(engine.ExecutionState, "usable", property(lambda self: dict(self.fetched)))
+    assemble = engine._assemble_url_fields  # 图片另有一道挡 (被排除站的图不进候选), 一起放开
+
+    def leaky(*args: Any, **kwargs: Any) -> None:
+        assemble(*args, **{**kwargs, "barred": ()})
+
+    monkeypatch.setattr(engine, "_assemble_url_fields", leaky)
     await run()  # 再刮一次, 这回引擎把被排除站的值也算进去了
     leaked = await trace(store, TraceQuery(verdicts=["excluded", "held"]))
     assert leaked.rows, "故意泄漏必须能被追溯查出来"
