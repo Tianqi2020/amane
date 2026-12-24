@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..db.holds import touches
+from ..db.models import FacetKind
 from ..library.rules import is_in_reserved_dir
 from ..organize.misfit import is_misfit, is_series_entry
 from ..organize.path_templates import (
@@ -22,11 +22,10 @@ from ..organize.path_templates import (
     missing_template_fields_error,
     single_library_series_template_error,
 )
-from ..organize.series_folder import is_exempt_folder, series_folder_of
 from ..organize.template import METADATA_FALLBACK_KEYS, PathEngine
 from .duplicates import find_duplicates
 from .identity import identity_gate
-from .series_folder import current_mismatched_folder, folder_name_for, mismatched_folder, series_folder_approved
+from .series_folder import folder_name_for, mismatched_folder, series_folder_approved
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -84,27 +83,38 @@ def _placeholders(library: Library) -> frozenset[str]:
     return frozenset(name for name in METADATA_FALLBACK_KEYS if any(e.uses(name) for e in engines))
 
 
+def _compact(text: str) -> str:
+    """只留字母数字并去掉 0: 分隔符和补零写法不同的番号, 压出来是一样的."""
+    return "".join(c for c in text if c.isalnum() and c != "0")
+
+
+def _hold_needles(keys: frozenset[str]) -> list[tuple[str, str, str]] | None:
+    """每个标记键的 (字母串, 数字串, 压紧写法); 认不出形状的返回 None (不预筛)."""
+    needles: set[tuple[str, str, str]] = set()
+    for key in keys:
+        if match := re.fullmatch(r"(?:fc2:|([a-z]+))-?0*([0-9]+)", key):
+            needles.add((match[1] or "", match[2], _compact(key.removeprefix("fc2:"))))
+        else:
+            return None
+    return sorted(needles)
+
+
 async def _may_be_held(repo: Repository, rows: PreflightInputs) -> list[int]:
-    """暂停标记的预筛 (只为快): 逐个解析全库路径要十几秒. 路径里连标记番号的数字串都没有、番号也对不上的文件不可能命中,
-    其余的交给整理用的 ``held_media_ids`` 判."""
+    """暂停标记的预筛 (只为快): 逐个解析全库番号与路径要十几秒. 宁可多认: 字母串与数字串同时出现, 或压紧写法出现
+    (系列名本身带数字的, 如 ``T28-430``), 都交给整理用的 ``held_media_ids`` 判."""
     keys = await repo.processing_hold_keys()
     if not keys:
         return []
-    needles: list[str] = []
-    for key in keys:
-        runs = re.findall(r"\d+", key)
-        needle = max(runs, key=len).lstrip("0") if runs and not key.startswith("date:") else ""
-        if not needle:  # 认不出数字串的标记: 不预筛
-            return [f.id for f in rows.pending if f.id is not None]
-        needles.append(needle)
-    pattern = re.compile("|".join(map(re.escape, sorted(set(needles)))))
+    needles = _hold_needles(keys)
+    if needles is None:
+        return [f.id for f in rows.pending if f.id is not None]
     out: list[int] = []
     for media in rows.pending:
         film = rows.films.get(media.metadata_id or 0)
-        if media.id is not None and (
-            touches(media.number, keys)
-            or touches(film.number if film else None, keys)
-            or pattern.search(unicodedata.normalize("NFKC", media.path))
+        text = unicodedata.normalize("NFKC", f"{media.number} {film.number if film else ''} {media.path}").casefold()
+        packed = _compact(text)
+        if media.id is not None and any(
+            (letters in text and digits in text) or compact in packed for letters, digits, compact in needles
         ):
             out.append(media.id)
     return out
@@ -122,6 +132,7 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         genders = await repo.get_films_actor_genders(list(rows.films.values()))
     hits: list[GateHit] = []
     duplicate_held: set[int] = set()
+    unsettled: list[tuple[MediaFile, Metadata, Path, Path, str]] = []
     for media in rows.pending:
         film = rows.films.get(media.metadata_id or 0)
         library = libraries.get(media.library_id)
@@ -149,8 +160,11 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         if (media.id in rows.identity_files or film.id in rows.duration_films) and await identity_gate(repo, media):
             hit(OrganizeGate.IDENTITY)
         if hot.nfo.duplicate_check and film.id in rows.multi_file_films:
-            full = await repo.get_metadata(film.id)  # 内容比对要站点快照里的片长
-            found = await find_duplicates(repo, media, full or film, disk=False, also_held=duplicate_held)
+            # 内容比对要整行 (文件的实测时长、影片的站点快照)
+            whole_file, whole_film = await repo.get_media_file(media.id), await repo.get_metadata(film.id)
+            if whole_file is None or whole_film is None:
+                continue
+            found = await find_duplicates(repo, whole_file, whole_film, disk=False, also_held=duplicate_held)
             review = await repo.get_duplicate_review_by_media(media.id)
             approved = set(review.approved_other_ids or []) if review and review.resolution == "keep_both" else set()
             if found and not {f.id for f in found} <= approved:
@@ -162,24 +176,38 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         misplaced = misfit_library is not None and is_misfit(library.series_kind, film.series, active=active)
         if not misplaced and hot.nfo.series_folder_check:
             root = Path(library.path)
-            folder = series_folder_of(path, film.number, root)
-            if (
-                folder is not None
-                and not is_exempt_folder(folder)
-                # 先不带分类别名规则比 (纯计算), 不一致的少数才读规则再判一次.
-                and mismatched_folder(path, film, root) is not None
-                and await current_mismatched_folder(repo, path, film, root) is not None
-                and not series_folder_approved(rows.series_reviews.get(media.id), film)
-            ):
-                hit(OrganizeGate.SERIES_FOLDER, folder=folder, series=folder_name_for(film))
+            # 先不带分类别名规则比 (纯计算); 不一致的少数攒起来, 规则一次读齐再判.
+            folder = mismatched_folder(path, film, root)
+            if folder is not None and not series_folder_approved(rows.series_reviews.get(media.id), film):
+                unsettled.append((media, film, path, root, folder))
 
         target = misfit_library if misplaced else libraries.get(library.organize_target_id or 0)
         target = target or library
         assert target.id is not None
         if not is_series_entry(film.series, active=active) and (error := single_errors[target.id]):
             hit(OrganizeGate.MISSING_FIELDS, detail=error)
-        elif used[target.id] & empty_placeholders(film, genders.get(film.id)) and (
-            missing := missing_template_fields(target, film, genders.get(film.id))
+        elif (
+            used[target.id] & empty_placeholders(film, genders.get(film.id))
+            and (whole := await repo.get_metadata(film.id)) is not None
+            and (missing := missing_template_fields(target, whole, genders.get(film.id)))
         ):
             hit(OrganizeGate.MISSING_FIELDS, detail=missing_template_fields_error(target, missing))
-    return hits
+    names = [folder for *_, folder in unsettled]
+    rules = await repo.load_rules_for_names(
+        {FacetKind.SERIES: names, FacetKind.STUDIO: names, FacetKind.PUBLISHER: names}
+    )
+    for media, film, path, root, folder in unsettled:
+        assert media.id is not None and film.id is not None
+        if mismatched_folder(path, film, root, rules) is not None:
+            hits.append(
+                GateHit(
+                    OrganizeGate.SERIES_FOLDER,
+                    film.id,
+                    media.id,
+                    film.number,
+                    media.path,
+                    folder,
+                    folder_name_for(film),
+                )
+            )
+    return sorted(hits, key=lambda h: h.media_file_id)
