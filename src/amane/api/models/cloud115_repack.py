@@ -31,7 +31,9 @@ class Cloud115OriginalItem(BaseModel):
     volumes: int = Field(description="旧文件有几个 (分卷数)")
     old_sha1: str | None = Field(default=None, description="旧文件的 SHA-1; 分卷时是第一卷的")
     duration_s: int | None = None
-    duration_checked: bool | None = Field(default=None, description="和片库对过时长; 假 = 没有可比的时长")
+    duration_checked: bool | None = Field(
+        default=None, description="和标称片长 (片库, 没有时用本机 r18.dev 数据) 对过; 假 = 没有可比的"
+    )
     width: int | None = None
     height: int | None = None
     frame_rate: float | None = None

@@ -30,7 +30,7 @@ from .classify import Cloud115Category, archived_name, has_copy_suffix, is_side_
 from .holds import paused_files
 from .layout import UNKNOWN_FILM
 from .scope import REVIEW
-from .versions import SUBTITLE
+from .versions import SUBTITLE, UNKNOWN_LEVEL
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
@@ -155,10 +155,11 @@ def locate(row: FileRow, mark: FileMark | None, scope: Scope, versions: Versions
     )
 
 
-def _keeper_rank(file: LocatedFile, scope: Scope) -> tuple[int, int, int, int, datetime, str]:
+def _keeper_rank(file: LocatedFile, scope: Scope) -> tuple[int, int, int, int, int, datetime, str]:
     row = file.row
     return (
         0 if file.verified else 1,
+        file.version.level if file.version is not None else UNKNOWN_LEVEL,
         file.version.rank if file.version is not None else sys.maxsize,
         0 if scope.archived(row.path) else 1,
         1 if has_copy_suffix(row.name) or looks_truncated(row.name) else 0,

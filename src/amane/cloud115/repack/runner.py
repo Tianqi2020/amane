@@ -21,7 +21,7 @@ from ...db.holds import ProcessingHeld
 from ..api import Cloud115Error, LoginLost, StopReason, Unreachable, stop_reason
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from ...db.cloud115_models import Cloud115Original
     from ...db.repository import Repository
@@ -62,6 +62,8 @@ class RunnerLimits:
     """24 小时内最多上传多少; 0 = 不限."""
     count: int | None = None
     """做完几份就停 (试运行); 有问题的也算."""
+    levels: Mapping[str, int] = field(default_factory=dict)
+    """来源名 → 级别 (``Versions.levels``), 小的先做."""
 
 
 class RepackRunner:
@@ -131,7 +133,9 @@ class RepackRunner:
                 return True
             if self.offline or await self._over_daily():
                 return False
-            rows = await self._repo.cloud115_next_originals(1, skip=[*running.values(), *self._held])
+            rows = await self._repo.cloud115_next_originals(
+                1, skip=[*running.values(), *self._held], levels=self._limits.levels
+            )
             if not rows or rows[0].id is None:
                 return True
             self._started += 1

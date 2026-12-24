@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections import Counter
 
 import pytest
+from pydantic import ValidationError
 
 from amane.cloud115.plan import locate
 from amane.cloud115.scope import Scope
 from amane.cloud115.source_folders import source_folders
-from amane.cloud115.versions import Versions
+from amane.cloud115.versions import UNKNOWN_LEVEL, Versions
 from amane.config.manager import Cloud115Config
 from amane.db.repos.cloud115 import FileMark
 
@@ -40,6 +41,11 @@ VERSIONS = Versions.from_config(CONFIG)
         ("/片/原版 - 1080官方/ABC-001.rar", "1080-原版"),
         ("/片/无广告水印版 - JavBus磁链/ABC-001.mp4", "JavBus-无水印版"),
         ("/片/外挂字幕 - 简体中文/ABC-001.rar", "字幕"),
+        # 同一个论坛的原版与去水印的分开; 光碟转成的不是光碟原档.
+        ("/片/原版 - 馒头论坛合集/ABC-001.rar", "馒头论坛-原版"),
+        ("/片/无广告水印版 - 馒头论坛/ABC-001.rar", "馒头论坛-无水印版"),
+        ("/片/原版 - ISO/ABC-001.rar", "ISO-原版"),
+        ("/片/原版 - ISO转MP4 (H264)/ABC-001.rar", "ISO转MP4"),
         # 最近的文件夹先说了算; 定不了来源的往上看.
         ("/片/DMM/原版 - R18官方/ABC-001.rar", "R18-原版"),
         ("/片/DMM/某系列/ABC-001.rar", "DMM-原版"),
@@ -158,3 +164,32 @@ def test_source_folders_count_by_the_place_before_archiving() -> None:
     assert shown("/片/甲") == [("/片/甲", 4, {}, 2, False), ("/片/甲/DMM", 1, {"DMM-原版": 1}, 0, False)]
     assert shown("/没有") == []
     assert Counter(shown("/片/甲")[0][2]) == Counter()
+
+
+def _source(name: str, **fields: object) -> dict[str, object]:
+    return {"name": name, "words": [name], **fields}
+
+
+def test_levels_run_from_official_to_cracked() -> None:
+    sources = [
+        _source("去水印", label="无水印版"),
+        _source("分享", grade="shared"),
+        _source("转成的", grade="converted"),
+        _source("官方"),
+        _source("写明的", label="无水印版", grade="official"),
+    ]
+    versions = Versions.from_config(
+        Cloud115Config.model_validate({"sources": sources, "crack_models": [{"name": "L2DX"}]})
+    )
+
+    # 没写级别的按后缀; 写了的以写的为准. 登记次序不影响级别.
+    assert versions.levels == {"官方": 0, "写明的": 0, "分享": 1, "去水印": 2, "转成的": 3, "AI破解-L2DX": 4, "破解": 4}
+    assert max(versions.levels.values()) < UNKNOWN_LEVEL
+    # 由原档转码来的, 不管原来是什么来源.
+    transcoded = versions.named("官方", transcoded=True)
+    assert transcoded is not None and transcoded.level == versions.levels["转成的"]
+
+
+def test_unknown_grade_is_refused() -> None:
+    with pytest.raises(ValidationError, match="official"):
+        Cloud115Config.model_validate({"sources": [_source("甲", grade="best")]})

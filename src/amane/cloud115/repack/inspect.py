@@ -157,16 +157,22 @@ def check_numbers(names: Iterable[str], number: str, video_extensions: Collectio
         raise OriginalTrouble(Cloud115OriginalProblem.NUMBER_MISMATCH, f"里面的视频是 {', '.join(sorted(inside)[:5])}")
 
 
-def check_duration(
-    found: Findings, runtimes: Iterable[int], siblings: Sequence[float | None], rule: DurationRule
-) -> bool:
-    """时长与片库的标称片长核对. 返回假表示没有可比的 (片库没有片长、读不出时长、分集还没齐).
+@dataclass(frozen=True, slots=True)
+class Nominal:
+    """标称片长 (分钟) 与它的出处. 同番号有几部片时各部的都在, 查不到时为空."""
+
+    minutes: tuple[int, ...] = ()
+    source: str = "片库"
+
+
+def check_duration(found: Findings, nominal: Nominal, siblings: Sequence[float | None], rule: DurationRule) -> bool:
+    """时长与标称片长核对. 返回假表示没有可比的 (查不到标称片长、读不出时长、分集还没齐).
 
     ``siblings``: 同一版本其他分集的总时长, 还没做到的是空. 附带的花絮会让总和偏长, 因此总和与最长的一个有一样相符就算相符.
     同番号有几部片时, 与其中一部相符即可.
     """
     total = found.total_seconds
-    expected = [minutes for minutes in runtimes if minutes > 0]
+    expected = [minutes for minutes in nominal.minutes if minutes > 0]
     if total is None or not expected or None in siblings:
         return False
     others = [value for value in siblings if value is not None]
@@ -178,7 +184,7 @@ def check_duration(
     seconds = total + sum(others)
     raise OriginalTrouble(
         Cloud115OriginalProblem.DURATION_MISMATCH,
-        f"视频共 {seconds / 60:.0f} 分钟, 片库是 {'、'.join(str(value) for value in sorted(set(expected)))} 分钟",
+        f"视频共 {seconds / 60:.0f} 分钟, {nominal.source}是 {'、'.join(str(value) for value in sorted(set(expected)))} 分钟",
     )
 
 

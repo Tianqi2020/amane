@@ -325,7 +325,7 @@
       "bad_archive": "Extraction failed",
       "bad_download": "Download failed",
       "no_video": "No video, or it cannot be read",
-      "duration_mismatch": "Duration differs from the library",
+      "duration_mismatch": "Duration differs from the known runtime",
       "same_name": "Another one with the same number, part, source, resolution and frame rate exists",
       "already_packed": "The same video is already inside a new archive. Delete it in To organize, under Identical copies",
       "too_big": "Too big for the temporary folder or for a single file on 115",
@@ -349,7 +349,11 @@
     "content": "Files inside",
     "checksums": "Checksums",
     "notOpened": "Not opened yet, contents unknown",
-    "durationUnknown": "No duration to compare",
+    "durationUnknown": {
+      "unreadable": "Duration unreadable, not checked",
+      "parts": "Parts missing or no known runtime, duration not checked",
+      "noLength": "No runtime in the library or the local r18.dev data, duration not checked"
+    },
     "selectPage": "Select this page",
     "select": "Select {{name}}",
     "more": "More actions",
@@ -536,6 +540,12 @@
       "zip": "zip archive",
       "bare": "not packed",
       "unsupported": "unsupported format"
+    },
+    "grade": {
+      "official": "Official original",
+      "shared": "Shared original",
+      "cleaned": "Ads removed",
+      "converted": "Re-encoded"
     },
     "trust": {
       "checked": "Checked",

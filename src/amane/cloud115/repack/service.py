@@ -32,9 +32,11 @@ from ..transfer.api import TransferApi
 from ..transfer.check import CheckStep, TransferCheck
 from ..transfer.oss import OssClient
 from ..transfer.slots import Lane
+from ..versions import Versions
 from .inspect import DurationRule
 from .pipeline import Repacker, RepackSetup
 from .runner import EXTRA_IN_FLIGHT, RepackReport, RepackRunner, RunnerLimits
+from .runtimes import FilmRuntimes, recheck_durations
 from .table import FilmFolders, refresh_originals
 
 if TYPE_CHECKING:
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
     from ...app.alerts import AlertBoard
     from ...config import HotSettings
     from ...config.manager import Cloud115Config
+    from ...crawlers.r18dev import R18Database
     from ...db.repository import Repository
     from ..api import Cloud115Api, Session
     from ..connection import Lease
@@ -88,6 +91,14 @@ def _fixed(hot: HotSettings) -> tuple[object, ...]:
         video.duration_tolerance_percent,
         video.duration_tolerance_minutes,
     )
+
+
+def _duration_rule(hot: HotSettings) -> DurationRule:
+    return DurationRule(hot.video_info.duration_tolerance_percent, hot.video_info.duration_tolerance_minutes)
+
+
+def _video_extensions(hot: HotSettings) -> frozenset[str]:
+    return frozenset(item.lower() for item in hot.cloud115.video_extensions)
 
 
 class _StartOver(Exception):
@@ -161,8 +172,11 @@ class RepackService:
         self._make_repacker = make_repacker
         self._check = check
         self._check_task: asyncio.Task[None] | None = None
+        self._recheck_task: asyncio.Task[None] | None = None
         self.check: CheckProgress | None = None
         """最近一次试传."""
+        self.mirror: Callable[[], R18Database | None] = lambda: None
+        """本机的 r18.dev 数据库, 启动时接上 (``app/bootstrap.py``)."""
         self._poll = poll
         self._loop_task: asyncio.Task[None] | None = None
         self._run: asyncio.Task[RepackReport] | None = None
@@ -182,14 +196,27 @@ class RepackService:
     def start(self) -> None:
         if self._loop_task is None:
             self._loop_task = asyncio.create_task(self._loop())
+            self._recheck_task = asyncio.create_task(self._recheck())
 
     async def aclose(self) -> None:
-        tasks = {task for task in (self._loop_task, self._check_task) if task is not None}
-        self._loop_task = self._check_task = None
+        tasks = {task for task in (self._loop_task, self._check_task, self._recheck_task) if task is not None}
+        self._loop_task = self._check_task = self._recheck_task = None
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.wait(tasks)
+
+    async def _recheck(self) -> None:
+        """每次启动补核一遍片长: 片库在这期间可能收录了这些片."""
+        hot = self._hot()
+        try:
+            done = await recheck_durations(
+                self._repo, FilmRuntimes(self._repo, self.mirror), _duration_rule(hot), _video_extensions(hot)
+            )
+        except Exception:
+            logger.exception("cloud115 duration recheck failed")
+        else:
+            logger.info("cloud115 durations rechecked", done=done)
 
     async def _loop(self) -> None:
         state = await self._repo.cloud115_repack_state()
@@ -429,10 +456,8 @@ class RepackService:
             RepackSetup(
                 scope=Scope.from_config(cfg),
                 classifier=Classifier.from_config(cfg),
-                video_extensions=frozenset(item.lower() for item in cfg.video_extensions),
-                duration=DurationRule(
-                    hot.video_info.duration_tolerance_percent, hot.video_info.duration_tolerance_minutes
-                ),
+                video_extensions=_video_extensions(hot),
+                duration=_duration_rule(hot),
                 page_size=cfg.page_size,
                 scan_id=scan_id,
                 work=work,
@@ -441,6 +466,7 @@ class RepackService:
             remote=connection.remote,
             discard=lambda: self._hot().discard,
             film_folders=FilmFolders(self._repo, cfg),
+            runtimes=FilmRuntimes(self._repo, self.mirror),
         )
 
         limits = RunnerLimits(parallel=1, count=trial)
@@ -454,6 +480,7 @@ class RepackService:
             cfg = self._hot().cloud115
             limits.parallel = cfg.repack_uploads + EXTRA_IN_FLIGHT
             limits.daily_bytes = cfg.repack_daily_gb * _GB
+            limits.levels = Versions.from_config(cfg).levels
             yielding = await self.hub.adjust_slots(connection, self._repo)
 
         async def progress(report: RepackReport, busy: int) -> None:

@@ -54,7 +54,7 @@ import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { formatTime } from "./format";
-import { OriginalDetails, OriginalNumberModal, videoFacts } from "./original-details";
+import { notCompared, OriginalDetails, OriginalNumberModal, videoFacts } from "./original-details";
 import { QueryError } from "./query-error";
 import { RepackCard } from "./repack-card";
 import { REPACK_POLL_MS, useRepackActions, useRepackStatus } from "./use-repack";
@@ -413,7 +413,7 @@ function OriginalRow({
         <Text size="xs">{videoFacts(item)}</Text>
         {item.duration_checked === false && (
           <Text size="xs" c="dimmed">
-            {t("repack.durationUnknown")}
+            {t(`repack.durationUnknown.${notCompared(item)}`)}
           </Text>
         )}
       </Table.Td>

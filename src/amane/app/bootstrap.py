@@ -770,6 +770,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if holds_ok:  # (fork) 暂停处理清单有问题时, 下面的自动重跑一个都不启动
         runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
         cloud115_jobs.start()  # 与 115 传输: 接着做没做完的
+        cloud115_repack.mirror = lambda: runtime.r18_db  # 片库里没有的片拿它的片长核对
         cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
         runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     dependencies.start()  # (fork) 定期检查外部程序有没有新版

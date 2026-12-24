@@ -19,6 +19,7 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ..config.manager import Cloud115Grade
 from ..parsing import Mosaic
 from ..parsing.file_info import parse_file_info
 
@@ -39,6 +40,10 @@ SUBTITLE = "字幕"
 """单独存放的字幕. 与 ``CRACKED`` / ``LEAKED`` 一样按登记表里的名字对上, 登记表里删掉就不再认."""
 UNKNOWN_SELLER = "未知卖家"
 
+UNKNOWN_LEVEL = len(Cloud115Grade) + 1
+"""来源还没定的一份排在所有级别后面 (见 ``Version.level``)."""
+
+_GRADES = tuple(Cloud115Grade)
 _FC2_FOLDER = re.compile(r"FC2", re.IGNORECASE)
 _FC2_NUMBER = re.compile(r"\d{5,}")
 
@@ -67,6 +72,7 @@ class _Entry:
     rank: int
     patterns: tuple[tuple[int, re.Pattern[str]], ...]
     """(词长, 匹配)."""
+    grade: Cloud115Grade | None = None
     review: bool = False
 
     def hit(self, text: str) -> int:
@@ -81,8 +87,15 @@ class Version:
     transcoded: bool
     rank: int
     """登记表里的次序: 内容完全相同的几份, 留次序靠前的."""
+    grade: Cloud115Grade | None = None
+    """破解的没有级别."""
     review: bool = False
     """登记表里标明先放「待审核」."""
+
+    @property
+    def level(self) -> int:
+        """越小越好: 登记的级别由高到低, 最后是破解的."""
+        return _GRADES.index(self.grade) if self.grade is not None else len(_GRADES)
 
 
 def _patterns(words: Iterable[str]) -> tuple[tuple[int, re.Pattern[str]], ...]:
@@ -92,12 +105,21 @@ def _patterns(words: Iterable[str]) -> tuple[tuple[int, re.Pattern[str]], ...]:
 def _entries(cfg: Cloud115Config) -> list[_Entry]:
     entries: list[_Entry] = []
 
-    def add(name: str, original: str, transcoded: str, words: Iterable[str], *, review: bool = False) -> None:
-        entries.append(_Entry(name, original, transcoded, len(entries), _patterns(words), review))
+    def add(
+        name: str,
+        original: str,
+        transcoded: str,
+        words: Iterable[str],
+        *,
+        grade: Cloud115Grade | None = None,
+        review: bool = False,
+    ) -> None:
+        entries.append(_Entry(name, original, transcoded, len(entries), _patterns(words), grade, review))
 
     for source in cfg.sources:
         original = SEPARATOR.join(part for part in (source.name, source.label) if part)
-        add(source.name, original, f"{source.name}{SEPARATOR}{TRANSCODED_LABEL}", source.words, review=source.review)
+        transcoded = f"{source.name}{SEPARATOR}{TRANSCODED_LABEL}"
+        add(source.name, original, transcoded, source.words, grade=source.grade, review=source.review)
     for model in cfg.crack_models:
         base = f"{AI_CRACKED}{SEPARATOR}{model.name}"
         add(base, f"{base}版", f"{base}{SEPARATOR}{TRANSCODED_LABEL}", (model.name, *model.words))
@@ -124,9 +146,21 @@ class Versions:
         """能手动选的版本, 按登记次序."""
         return list(self._entries)
 
+    @property
+    def levels(self) -> dict[str, int]:
+        """各来源转码前的那份的级别 (``Version.level``)."""
+        return {entry.name: self._version(entry, transcoded=False).level for entry in self._entries.values()}
+
     def _version(self, entry: _Entry, transcoded: bool) -> Version:
         folder = entry.transcoded if transcoded else entry.original
-        return Version(name=entry.name, folder=folder, transcoded=transcoded, rank=entry.rank, review=entry.review)
+        return Version(
+            name=entry.name,
+            folder=folder,
+            transcoded=transcoded,
+            rank=entry.rank,
+            grade=Cloud115Grade.CONVERTED if transcoded else entry.grade,
+            review=entry.review,
+        )
 
     def named(self, name: str, *, transcoded: bool = False) -> Version | None:
         entry = self._entries.get(name)
