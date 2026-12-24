@@ -135,6 +135,16 @@ SCRAPE **没有**「缓存命中即整体跳过爬取」的快速返回 — 完�
 - **打码还原的人工判定** (第二层 `unmask_decisions`, `db/repos/unmask.py`; Q114): 待审的打码 (几个词都能填) 与补回的类别由用户在审核页「打码还原」或影片页的依据卡片上定: 某处填某个字 (`fill`, 须与打码字等长、不含打码字)、保留打码 (`keep_masked`)、某类不补 (`skip_category`, 只用于标签), 或撤销人工判定. 判定按 (影片, 字段, 原文 SHA-256 (`original_sha256`, 64 位), 打码起点, 打码字) 对上才套, 标签按类别代码 (起点记 -1、原文哈希记空): 来源原文变了 (重刮拿到不同写法) 哈希就对不上, 旧判定不再套用, 那处照自动规则重判, 需要时再审. 刮削读这部片的当前判定传给还原 (`unmask_metadata` / `_unmask_legacy` / 换来源重判 / `restore_censored_tags` 的 `decisions`): `fill` 记为已还原、方法 `manual`, `keep_masked` 记为保留打码, `skip_category` 记为不补并标 `manual`; 判定之后旧 NFO 的字不再覆盖人工填的字. 表只追加, 与 `unmask_records` 同口径: 改判时旧行补 `superseded_at` 与 `superseded_by` (指向新行), 与当前行完全相同的不重写, 撤销只标取代、`superseded_by` 记 0 (新值为空, 与只追加底座 `lineage.append_only` 同一约定); 每行带判定时这个字段的来源 (`source`) 与该来源快照的摘要 (`source_payload_sha256`, 去掉 `_` 开头的标记后用 `raw_archive.payload_sha256` 算, 快照没带标记时与归档行的摘要相同)、`decided_by` (目前恒为 `user`)、`note`、`code_version` (`build_info.code_version()`) 与 `created_at`; 部分唯一索引 `uq_unmask_decisions_current` 保证每处至多一条当前判定. 提交判定 (`POST /unmask-records/{id}/resolve`) 只写判定, 库值不由接口直接改: 有改动时给这部排一次复用站点快照与译文缓存的刮削 (`use_cache` 为 metadata 与 trans), 有文件且 `raw` 里有 `local_nfo` 的带着文件重走旧 NFO 导入 (`legacy_nfo`), 否则按番号; 库值由刮削按判定重新生成, 以后重刮也照判定. 这次刮削带 `no_organize`, 库开了自动整理也不带出整理后继 (整理只由用户本人发起, 与身份待审「是旧 NFO 那部」后的重刮、来源追溯的一键重刮同一口径). 已被重刮取代的记录不能再判 (409, 要对当前记录判定). 关闭 `unmask.enabled` 时不还原, 判定留着不用.
 - **全库同一打码** (fork, `aggregate/unmask_word.py`, 表 `unmask_word_decisions`): 几个整词都能填的待审处 (`UnmaskSpan.words` 与 `options` 对齐) 以排序后的候选整词为键, 人可以给一个键定全库判定. 先后: 单部判定 > 全库人工判定 (`handlers/scrape._word_unmask`, 在 `_unmask` 之后、换来源之前; 离线重审同样套) > 大模型逐部问; 大模型不按键作答 (不看上下文会填错). 按键定的处标 `by_word`. `GET /unmask-records/groups` 的整词组列出每部片的状态 (待审 / 大模型 / 全库判定 / 单独定); `POST /groups/resolve` 的 `scope=all` 写全库判定并给没单独定过的片排缓存重刮, `scope=films` 给勾选的几部写单部判定; 按打码字归的组 (没有整词) 仍给每个待审处写单部判定.
 
+## 出错要说出来 (fork)
+
+原则: 没做成的事要让用户看得到; 读不到不当成「没有」; 真实原因不换一种说法.
+
+- **任务里某一步没做成, 任务照常完成**: `task_issues.warn(步骤, 对象, 原因)`, worker 用 `task_issues.run_collecting` 跑处理器, 并进 `TaskResult.warnings` (形状见 `task_warnings.py`, 任务详情页「做完了, 但有问题」). 不在任务里调用时按下一条进告警栏.
+- **后台循环 / 启动步骤**: `failures.note(键, 标题, 错误)` 连续失败 3 次进告警栏, `failures.ok(键)` 做成一次就撤掉; `failures.watch` / `failures.startup` 是上下文管理器写法 (启动步骤一次就告警). `failures.lost` 用于丢了不会自己补回来的东西, 累计件数, 不撤.
+- **读取类函数**: 读不出要么抛错, 要么给调用方能区分的结果 (`None`、`NfoLookup.UNREADABLE`、`LedgerUnreadable`), 会覆盖旧结果的调用方保留旧值 (演员类别重算、字幕与中字标记、回收批次清理).
+- **写 NFO 失败**记整理失败, 并把挪走的旧 NFO 放回原名; 覆盖原始快照前归档写不进 (`ArchiveWriteError`) 就不覆盖.
+- **撤掉待审后补排整理**: 只补用户手动发起过、被身份待审挡下的那次 (`handlers/release_retry.py`, 状态文件 `organize_release_retry.json`); 分不清是谁发起的只告警, 不排.
+
 ## TaskHandler 契约
 
 `src/amane/handlers/protocol.py::TaskHandler[P, R]` 用泛型固定 payload / result 类型. 入队 `model_dump(mode="json")` 序列化为 JSON, 出队 `model_validate(raw)` 还原并校验; payload 字段带默认值时旧 task 出队不会 KeyError, 字段约束 (range / enum) 在反序列化阶段拒绝并直接 `fail_task`.
