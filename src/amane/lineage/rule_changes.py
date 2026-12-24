@@ -252,6 +252,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         reparse=("sougouwiki",),  # 解析改了的站
     ),
+    RuleChange(
+        id="A3-actor-avbase-credit",
+        title="avbase 最新艺名: 被合集收录的原片算原创, 收录旧作的才算合集; 罩杯与胸围出自同一站时一起采用",
+        effective_at=datetime(2026, 12, 24, 20, 45, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        note="没存演员页原文的由 queue_page_backfill 分批补取, 取到后按新规则算",
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
