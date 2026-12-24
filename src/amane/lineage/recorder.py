@@ -25,6 +25,7 @@ from amane.build_info import code_version
 
 from ..db import raw_archive
 from ..enums import MetadataField
+from ..utils.text import decode_entities, normalize_long_text, strip_promo_boilerplate
 from . import fields as lineage_fields
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
@@ -370,8 +371,11 @@ TRANSLATED_FIELDS = (MetadataField.TITLE, MetadataField.PLOT, MetadataField.TAGS
 
 
 def _stored_form(event: Any) -> str:
-    """译文事件的落库形态 (带占位符的输出还原人名后才是落库值)."""
-    return getattr(event, "stored", None) or event.output
+    """译文事件的落库形态: 带占位符的输出还原人名, 再经过落库前的清理 (简介去宣传套话并归一空白与 HTML 实体, 短字段解码实体)."""
+    value: str = getattr(event, "stored", None) or event.output
+    if event.field is MetadataField.PLOT:
+        return normalize_long_text(strip_promo_boilerplate(value)) or value  # (fork)
+    return decode_entities(value)  # (fork)
 
 
 def translation_marks(events: Sequence[Any]) -> dict[tuple[str, str], str]:
@@ -399,7 +403,7 @@ def build_translation_rows(
             continue
         stored = getattr(meta, field, None)
         if event.field is MetadataField.TAGS:
-            index = next((i for i, tag in enumerate(stored or []) if tag == event.output), None)
+            index = next((i for i, tag in enumerate(stored or []) if tag == _stored_form(event)), None)
         else:
             index = 0 if stored == _stored_form(event) else None
         if index is not None:
