@@ -1537,8 +1537,22 @@ class FacetsRepoMixin(RepositoryMixinBase):
                         **{key: value for key, value in sources.items() if key not in locked},
                     }
                 updates = cast("ActorPersonFields", filtered)
-            await _apply_actor_updates(session, actor, updates, mode=mode)
-            await session.commit()
+            if mode is not WriteMode.MANUAL:
+                await _apply_actor_updates(session, actor, updates, mode=mode)
+                await session.commit()
+            else:  # (fork) 手改演员资料 (含整表替换别名) 留改前改后, 可在修改记录里改回
+                async with recording(
+                    session,
+                    kind="actor_edit",
+                    title=f"编辑演员: {actor.name}",
+                    action="edit",
+                    entity="actor",
+                    entity_id=actor_id,
+                ) as rec:
+                    await rec.capture_rows("actors", "id", [actor_id])
+                    await rec.capture_rows("actor_aliases", "actor_id", [actor_id])
+                    await _apply_actor_updates(session, actor, updates, mode=mode)
+                    await rec.commit()
             await session.refresh(actor)
             return actor
 
