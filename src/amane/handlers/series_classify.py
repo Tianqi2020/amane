@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..crawlers.series import SeriesLookupError  # (fork)
 from ..crawlers.series_facts import WorkFact, WorkKey
 from ..crawlers.series_kinds import (
     BEST_CATEGORY_IDS,
@@ -60,6 +61,8 @@ class ClassifyReport:
     """种类或原片有变化的作品数."""
     traits_fetched: int = 0
     """本次从 r18dev 取到片长与分类的作品数."""
+    warnings: list[str] = field(default_factory=list)
+    """(fork) 官方资料库没查成而跳过的清单."""
 
     def add(self, other: ClassifyReport) -> None:
         self.catalogs += other.catalogs
@@ -73,6 +76,7 @@ class ClassifyReport:
         self.unavailable += other.unavailable
         self.changed += other.changed
         self.traits_fetched += other.traits_fetched
+        self.warnings.extend(other.warnings)
 
 
 @dataclass
@@ -131,8 +135,12 @@ class SeriesKindClassifier:
                 continue
             report.catalogs += 1
             rows = await self._repo.list_series_catalog_works(catalog_id)
-            await self._fill_traits(rows, source, report, dry_run=dry_run)
-            await self._fill_facts(rows, source, dry_run=dry_run)
+            try:
+                await self._fill_traits(rows, source, report, dry_run=dry_run)
+                await self._fill_facts(rows, source, dry_run=dry_run)
+            except SeriesLookupError as e:  # (fork) 缺资料下的结论会盖掉原来的, 这个清单这次不判
+                report.warnings.append(f"清单 {catalog.name}: {e}")
+                continue
             held = await self._repo.held_numbers([r.number for r in rows])  # (fork) 暂停的作品一个字也不送大模型
             self._plan(catalog.name, rows, report, updates, pending, held)
         if use_llm:

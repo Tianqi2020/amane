@@ -2104,6 +2104,8 @@ class SeriesCatalogLink(SQLModel, table=True):
     catalog_id: int | None = Field(default=None, foreign_key="series_catalogs.id", index=True, ondelete="CASCADE")
     error: str | None = None
     checked_at: datetime = Field(default_factory=_utcnow)
+    foreign_basis: str | None = None
+    """(fork) 「疑为联动作品」结论依据的规则版本与来源快照指纹; 依据变了就重判."""
 
 
 class SeriesCatalogWork(SQLModel, table=True):

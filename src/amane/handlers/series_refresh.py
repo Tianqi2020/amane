@@ -16,6 +16,7 @@ from ..aggregate.stale import current_sources
 from ..config.manager import SeriesCatalogConfig, SeriesImageDownload, SeriesImageInterval
 from ..crawlers.editions import image_cid, parse_cid
 from ..crawlers.models import SeriesRef as SourceSeries
+from ..crawlers.series import SeriesLookupError  # (fork)
 from ..crawlers.series_dvd_covers import dvd_cover_candidates
 from ..db.models import Metadata, TaskErrorKind
 from ..db.repos import LinkPruneReport, SeriesRef
@@ -69,6 +70,8 @@ class _Run:
     images_not_found: int = 0
     consecutive_failures: int = 0
     held: int = 0  # (fork) 暂停处理而不下图的作品数
+    warnings: list[str] = field(default_factory=list)  # (fork) 没查成 / 没做成的步骤
+    image_errors: int = 0  # (fork) 下图出错的作品数
     image_failures: int = 0
     """连续临时下不到封面 (``failed``) 的作品数; 下到或确定没有就清零."""
     classified: ClassifyReport = field(default_factory=ClassifyReport)
@@ -216,6 +219,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         else:
             # 先清掉无效关联 (没有影片的系列、联动作品错挂等), 它们会回到「没有清单」里按新规则重新解析.
             run.pruned = await self._repo.prune_series_catalog_links()
+            if reopened := await self._repo.reopen_foreign_series_links():  # (fork)
+                logger.info("foreign series verdicts reopened", count=len(reopened), series=reopened[:20])
             pending = await self._repo.list_series_without_catalog()
             catalog_ids = await self._repo.list_series_catalog_ids(in_use_only=True)
 
@@ -274,6 +279,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             kind_asked=report.asked,
             kind_adopted=report.adopted,
             kind_unsure=report.unavailable + report.low_confidence,
+            warnings=list(dict.fromkeys([*run.warnings, *report.warnings]))
+            + ([f"{run.image_errors} 部作品下图出错"] if run.image_errors else []),
             links_removed=dict(run.pruned.removed),
             link_samples=list(run.pruned.samples),
         )
@@ -301,6 +308,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             report = await self._classifier.classify([catalog_id], source)
         except Exception:
             logger.warning("series kind classify failed", catalog_id=catalog_id, exc_info=True)
+            run.warnings.append(f"清单 {catalog_id}: 作品种类没分成, 稍后再试")  # (fork)
             return
         run.classified.add(report)
 
@@ -313,6 +321,11 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             run.unresolved += 1
             await self._repo.mark_series_unresolved(ref.id, f"DMM 请求失败: {e}")
             logger.warning("series id lookup failed", series=ref.name, error=str(e))
+            return None
+        except SeriesLookupError as e:  # (fork) 查失败不当成「解析不出」
+            run.unresolved += 1
+            run.warnings.append(f"系列 {ref.name}: {e}")
+            await self._repo.mark_series_unresolved(ref.id, str(e))
             return None
         run.consecutive_failures = 0
         if found is None:
@@ -377,8 +390,11 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         catalog = await self._repo.get_series_catalog(catalog_id)
         if catalog is None:
             return
+        lookup_failed: SeriesLookupError | None = None
         try:
             works = await source.list_works(catalog.dmm_series_id)
+        except SeriesLookupError as e:  # (fork)
+            works, lookup_failed = e.works, e
         except SourceError as e:
             run.consecutive_failures += 1
             run.failed += 1
@@ -389,9 +405,13 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         if not works:
             # 空结果多半是接口临时异常; 照单合并会把已有作品全标成「来源已无」.
             run.failed += 1
-            await self._repo.record_series_refresh_error(catalog_id, "DMM 没有返回这个系列的任何作品")
+            reason = str(lookup_failed) if lookup_failed else "DMM 没有返回这个系列的任何作品"
+            await self._repo.record_series_refresh_error(catalog_id, reason)
             return
-        run.new_works += await self._repo.apply_series_works(catalog_id, works)
+        run.new_works += await self._repo.apply_series_works(catalog_id, works, partial=lookup_failed is not None)
+        if lookup_failed is not None:  # (fork)
+            run.warnings.append(f"清单 {catalog.name}: {lookup_failed}")
+            await self._repo.record_series_refresh_error(catalog_id, str(lookup_failed))
         run.refreshed += 1
         # (fork) 同一系列在 MGStage 的一览并进来 (只在 MGStage 有的作品也要分类、下图)
         mgstage_only = await sync_mgstage(self._repo, source, catalog, {w.number.upper() for w in works}, run.mgstage)
@@ -456,6 +476,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 cached = await images.fill(work, pause=pause)
             except Exception:
                 logger.warning("series work image cache failed", number=work.number, exc_info=True)
+                run.image_errors += 1  # (fork)
                 continue
             if cached is None:
                 continue

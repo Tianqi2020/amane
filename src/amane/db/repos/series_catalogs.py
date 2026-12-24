@@ -58,9 +58,11 @@ from .series_catalog_links import (
     LinkPruneReport,
     SeriesLinkEvidence,
     catalog_by_films,
+    foreign_basis,
     foreign_reason,
     link_evidence,
     prune_links,
+    reopen_foreign,
 )
 from .series_unlisted import is_unlisted, site_listing, unlisted_works  # (fork)
 from .series_work_numbers import LibrarySpellings, load_library_spellings, rename_work, unique_by_key
@@ -297,6 +299,14 @@ def _one_row_per_work[W: SeriesCatalogWork](rows: Sequence[tuple[W, str]]) -> li
 class SeriesCatalogsRepoMixin(RepositoryMixinBase):
     # --- 解析: 本地系列 ↔ DMM 系列 ID ---
 
+    async def reopen_foreign_series_links(self) -> list[str]:
+        """(fork) 依据变了的联动作品结论撤掉, 返回系列名."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            names = await reopen_foreign(session)
+            await session.commit()
+            return names
+
     async def list_series_without_catalog(self) -> list[SeriesRef]:
         """名下有影片、却还没关联清单的本地系列 (含上次解析失败的)."""
         has_films = exists(select(col(Metadata.id)).where(col(Metadata.series) == col(Series.name)))
@@ -415,6 +425,11 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             link.catalog_id = None
             link.error = error
             link.checked_at = _utcnow()
+            link.foreign_basis = None
+            if error.startswith(FOREIGN_LINK_ERROR):  # (fork) 记下依据, 依据变了重判
+                series = await session.get(Series, series_id)
+                if series is not None:
+                    link.foreign_basis = await foreign_basis(session, series.name)
             session.add(link)
             await session.commit()
 
@@ -446,11 +461,13 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         works: Sequence[SeriesWork],
         name: str | None = None,
         site: WorkSource = WorkSource.DMM,
+        partial: bool = False,
     ) -> int:
         """合并一次刷新的结果, 返回新出现的作品数. 只增不删: 来源不再给出的作品保留并标 ``in_source = False``.
 
         首次刷新带入的作品不算新; 之后新出现的标 ``is_new``, 直到用户标为已看.
         (fork) ``site`` 是这份一览来自哪个网站: 作品的 ``listed_on`` 按网站记是否仍列出, 任一网站列出即 ``in_source``;
+        ``partial``: 这次有来源没查成, 没给出的作品不改在列标记.
         MGStage 的一览只补 DMM 行缺的字段, 首次并入 MGStage 一览 (``mgstage_initialized``) 带入的作品同样不算新.
         """
         async with self._write_session() as session:
@@ -522,7 +539,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 _set_listed(row, site, listed=True)
                 session.add(row)
             for number, row in list(existing.items()):
-                if number not in seen and _listings(row).get(site.value):
+                if not partial and number not in seen and _listings(row).get(site.value):
                     _set_listed(row, site, listed=False)
                     session.add(row)
             # (fork) 这次一览把 cid 写进了另一条同号作品 (旧写法的那条因番号对不上没认出来): 再并一次, 不留同一部的旧条目.
