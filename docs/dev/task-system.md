@@ -144,7 +144,7 @@ SCRAPE **没有**「缓存命中即整体跳过爬取」的快速返回 — 完�
 - **后台循环 / 启动步骤**: `failures.note(键, 标题, 错误)` 连续失败 3 次进告警栏, `failures.ok(键)` 做成一次就撤掉; `failures.watch` / `failures.startup` 是上下文管理器写法 (启动步骤一次就告警). `failures.lost` 用于丢了不会自己补回来的东西, 累计件数, 不撤.
 - **读取类函数**: 读不出要么抛错, 要么给调用方能区分的结果 (`None`、`NfoLookup.UNREADABLE`、`LedgerUnreadable`), 会覆盖旧结果的调用方保留旧值 (演员类别重算、字幕与中字标记、回收批次清理).
 - **写 NFO 失败**记整理失败, 并把挪走的旧 NFO 放回原名; 覆盖原始快照前归档写不进 (`ArchiveWriteError`) 就不覆盖.
-- **撤掉待审后补排整理**: 只补用户手动发起过、被身份待审挡下的那次 (`handlers/release_retry.py`, 状态文件 `organize_release_retry.json`); 分不清是谁发起的只告警, 不排.
+- **撤掉待审后的整理**: 只给开了自动整理的库补排 (没排上的记进 `organize_release_retry.json` 再试, `handlers/release_retry.py`); 关着的只进告警栏. 启动时对存量一律不排整理, 只告警 (个数与番号), 由用户自己发起.
 
 ## TaskHandler 契约
 

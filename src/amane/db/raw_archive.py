@@ -224,7 +224,10 @@ def archive_snapshot(
 
 def archive_rows(rows: Sequence[dict[str, Any]]) -> bool:
     """(fork) 删除前的整批备份追加进 ``raw-snapshots-YYYYMM.jsonl``; 写不成返回假 (调用方据此不删)."""
-    return _append_many("raw-snapshots", rows, now=datetime.now(UTC)) if rows else True
+    try:
+        return _append_many("raw-snapshots", rows, now=datetime.now(UTC)) if rows else True
+    except ArchiveWriteError:
+        return False
 
 
 _STALE_MARK = "_stale"
