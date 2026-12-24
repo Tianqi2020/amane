@@ -19,6 +19,13 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 
+async def _drop_film(repo: Repository, number: str) -> None:
+    """删掉只为建系列用的影片: 留着会作为「一览没列出的影片」出现在清单里."""
+    film = await repo.get_metadata_by_number(number)
+    assert film is not None and film.id is not None
+    await repo.delete_metadata(film.id)
+
+
 async def _seed(repo: Repository) -> tuple[int, int]:
     """系列「甲」有影片并关联了清单 (4 部: 有视频 / 只有资料 / 没有 / 来源已无), 系列「乙」解析失败. 返回 (甲, 乙) 的实体 id."""
     owned = await repo.upsert_metadata("A-1", series="甲", thumb_urls=["/api/resources/a1-thumb.jpg"])
@@ -423,6 +430,7 @@ async def test_actor_hints_endpoint(client: AsyncClient, repo: Repository) -> No
     [seed] = await repo.list_series_without_catalog()
     catalog = await repo.link_series_catalog(seed.id, "149", "清单")
     assert catalog.id is not None
+    await _drop_film(repo, "SEED-001")
     await repo.apply_series_works(catalog.id, [SeriesWork(number=n) for n in ("ABC-001", "ABC-002")])
     url = f"series-catalogs/by-catalog/{catalog.id}"
     assert (await client.get(f"{url}/actor-hints")).json() == {"items": []}
@@ -444,6 +452,7 @@ async def test_overview_counts_limited_by_kind(client: AsyncClient, repo: Reposi
     seed = next(r for r in await repo.list_series_without_catalog() if r.name == "种子")
     catalog = await repo.link_series_catalog(seed.id, "149", "全是重制的清单")
     assert catalog.id is not None
+    await _drop_film(repo, "SEED-001")
     await repo.apply_series_works(
         catalog.id,
         [
@@ -463,6 +472,28 @@ async def test_overview_counts_limited_by_kind(client: AsyncClient, repo: Reposi
     assert (counts["total"], counts["limited"], counts["limited_kinds"]) == (0, 2, {"reissue": 2})
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_films_missing_from_the_list_are_shown(client: AsyncClient, repo: Repository) -> None:
+    """一览没列出、片库里归在这个系列的影片: 标 ``unlisted``, 没有作品 id 与来源网站, 封面取片库的; 总览与详情计数一致."""
+    series_id, _ = await _seed(repo)
+    film = await repo.upsert_metadata("A-9", series="甲", thumb_urls=["/api/resources/a9-thumb.jpg"])
+
+    catalog = (await client.get(f"series-catalogs/by-series/{series_id}")).json()["catalog"]
+    [added] = [w for w in catalog["works"] if w["unlisted"]]
+    assert {k: added[k] for k in ("id", "number", "status", "in_source", "sources", "metadata_id")} == {
+        "id": 0,
+        "number": "A-9",
+        "status": "metadata_only",
+        "in_source": False,
+        "sources": [],
+        "metadata_id": film.id,
+    }
+    assert added["library_cover_url"] == "/api/resources/a9-thumb.jpg"
+    [item] = (await client.get("series-catalogs")).json()["items"]
+    assert item["counts"] == catalog["counts"]
+    assert (item["counts"]["metadata_only"], item["counts"]["total"]) == (2, 6)
+
+
 async def _catalog_with_kinds(
     repo: Repository, local_name: str, dmm_id: str, dmm_name: str, kinds: dict[str, tuple[SeriesWorkKind, int]]
 ) -> int:
@@ -471,6 +502,7 @@ async def _catalog_with_kinds(
     ref = next(r for r in await repo.list_series_without_catalog() if r.name == local_name)
     catalog = await repo.link_series_catalog(ref.id, dmm_id, dmm_name)
     assert catalog.id is not None
+    await _drop_film(repo, f"S-{dmm_id}")
     await repo.apply_series_works(catalog.id, [SeriesWork(number=n, title=f"T-{n}") for n in kinds])
     by_number = {w.number: w.id or 0 for w in await repo.list_series_catalog_works(catalog.id)}
     await repo.apply_series_work_kinds(
@@ -642,6 +674,7 @@ async def test_overview_cover_candidates_prefer_the_newest_works_in_the_library(
     with_library = await repo.link_series_catalog(refs["丙"], "301", "丙")
     without_library = await repo.link_series_catalog(refs["丁"], "302", "丁")
     assert with_library.id is not None and without_library.id is not None and owned.id is not None
+    await _drop_film(repo, "D-0")
     await repo.apply_series_works(
         with_library.id,
         [

@@ -24,6 +24,7 @@ from ...db.repos.series_catalog_query import (
 )
 from ...db.repos.series_catalog_query import matches as matches_summary
 from ...db.repos.series_catalogs import CatalogView, is_kind_unsure
+from ...db.repos.series_unlisted import site_listing  # (fork)
 from ...downloads.briefs import build_briefs
 from ...forum.codes import number_key
 from ...handlers import SeriesRefreshPayload
@@ -200,7 +201,7 @@ def _detail_response(
     catalog = detail.catalog
     assert catalog.id is not None
     # (fork) 计数只算显示的画面形态与来源网站; works 仍全给, 页面按 formats.shown / sources.shown 过滤
-    counted = [row for row in detail.works if detail.view.visible(row.work.title, row.work.listed_on)]
+    counted = [row for row in detail.works if detail.view.visible(row.work.title, site_listing(row.work))]
     regular = [row for row in counted if not row.limited]
     counts: Counter[SeriesWorkStatus] = Counter(
         row.status for row in regular if row.status is not SeriesWorkStatus.MISSING or row.work.in_source
@@ -246,6 +247,7 @@ def _detail_response(
                 status=row.status,
                 is_new=row.work.is_new,
                 in_source=row.work.in_source,
+                unlisted=row.unlisted,
                 limited=row.limited,
                 kind=row.work.kind,
                 kind_source=row.work.kind_source,

@@ -14,17 +14,25 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 
+def _seed_number(name: str) -> str:
+    return f"SEED-{crc32(name.encode()):010d}"
+
+
 async def _series_id(repo: Repository, name: str) -> int:
     """建一部属于该系列的影片, 返回系列实体 id (系列实体随影片写入自动建立)."""
-    await repo.upsert_metadata(f"SEED-{crc32(name.encode()):010d}", series=name)
+    await repo.upsert_metadata(_seed_number(name), series=name)
     refs = await repo.list_series_without_catalog()
     return next(ref.id for ref in refs if ref.name == name)
 
 
 async def _link(repo: Repository, name: str, dmm_id: str = "100") -> tuple[int, int]:
+    """建系列并关联清单; 建系列用的影片随后删掉, 不然它会作为「一览没列出的影片」出现在清单里."""
     series_id = await _series_id(repo, name)
     catalog = await repo.link_series_catalog(series_id, dmm_id, name)
     assert catalog.id is not None
+    seed = await repo.get_metadata_by_number(_seed_number(name))
+    assert seed is not None and seed.id is not None
+    await repo.delete_metadata(seed.id)
     return series_id, catalog.id
 
 
