@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, create_engine
 
 from amane.db.models import MediaFile, MediaFileStatus, Metadata
+from amane.utils.path import path_key
 
 
 @pytest.fixture
@@ -25,9 +26,26 @@ def session(engine):
 
 
 class TestMediaFile:
+    def test_path_key_is_required(self, session: Session) -> None:
+        """path_key 是 path 的投影, 不允许空默认值掩盖漏写 (watcher 会静默查不到)."""
+        missing = MediaFile(path="/media/video/MIDV-123.mp4", library_id=1)  # pyright: ignore[reportCallIssue]
+        session.add(missing)
+        with pytest.raises(IntegrityError, match="path_key"):
+            session.commit()
+
     def test_path_is_unique(self, session: Session):
-        media1 = MediaFile(path="/media/video/MIDV-123.mp4", library_id=1, status=MediaFileStatus.PENDING)
-        media2 = MediaFile(path="/media/video/MIDV-123.mp4", library_id=1, status=MediaFileStatus.PENDING)
+        media1 = MediaFile(
+            path="/media/video/MIDV-123.mp4",
+            path_key=path_key("/media/video/MIDV-123.mp4"),
+            library_id=1,
+            status=MediaFileStatus.PENDING,
+        )
+        media2 = MediaFile(
+            path="/media/video/MIDV-123.mp4",
+            path_key=path_key("/media/video/MIDV-123.mp4"),
+            library_id=1,
+            status=MediaFileStatus.PENDING,
+        )
         session.add(media1)
         session.commit()
         session.add(media2)
@@ -67,5 +85,10 @@ class TestMediaFileHasSubtitle:
 
     @pytest.mark.parametrize(("external", "expected"), [(True, True), (False, False)])
     def test_instance_use_follows_external_subtitle(self, external: bool, expected: bool):
-        media = MediaFile(path="/v/MIDV-001-C.mp4", library_id=1, has_external_subtitle=external)
+        media = MediaFile(
+            path="/v/MIDV-001-C.mp4",
+            path_key=path_key("/v/MIDV-001-C.mp4"),
+            library_id=1,
+            has_external_subtitle=external,
+        )
         assert media.has_subtitle is expected

@@ -16,6 +16,7 @@ from amane.net.http import WebClient
 from amane.organize import MoveMode, PlaceOutcome, resolve_paths
 from amane.organize.legacy_assets import LegacyContext, find_legacy_assets, snapshot_titles, sole_title, title_keys
 from amane.parsing import ContentType, parse_file_info
+from amane.utils.path import path_key
 
 _KEEP = [False]
 
@@ -88,7 +89,7 @@ def _lib(root: Path, **kw) -> Library:
 
 async def _run(store: ResourceStore, src: Path, root: Path, meta: Metadata, client: _Client | None, **kw):
     lib = _lib(root)
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     paths = resolve_paths(lib, meta, ext=src.suffix.lstrip("."), source_path=src)
     result = await execute_file_operations(
         media_file=mf,

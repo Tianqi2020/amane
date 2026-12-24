@@ -40,6 +40,7 @@ from amane.db.models import (
     UnmaskRecord,
 )
 from amane.enums import ForumSource, MetadataField
+from amane.utils.path import path_key
 
 #: 冲突审核页的分页 (地址里的 ``tab``) → 该分页待处理的番号; 系列、重复、身份三类挂在媒体库文件上. 分类重名不挂影片, 见 ``DEDUP_NAMES``.
 REVIEWS: dict[str, str] = {
@@ -97,6 +98,7 @@ async def _place_series_file(session: AsyncSession, film: _Film) -> None:
         raise RuntimeError(f"文件没有所属的媒体库: {file.path}")
     source = Path(file.path)
     file.path = str(Path(library.path) / _SERIES_FOLDER / REVIEWS["series"] / source.name)
+    file.path_key = path_key(file.path)
     session.add(file)
 
 
@@ -108,9 +110,11 @@ async def _place_duplicate(session: AsyncSession, film: _Film, media_dir: Path) 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"e2e")
     file.path = str(paths[0])
+    file.path_key = path_key(file.path)
     other = MediaFile(
         library_id=file.library_id,
         path=str(paths[1]),
+        path_key=path_key(paths[1]),
         metadata_id=film.id,
         status=file.status,
         number=file.number,

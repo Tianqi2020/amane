@@ -1,9 +1,9 @@
+import os
 from collections.abc import Iterable, Sequence
-from pathlib import Path
 from typing import NamedTuple, Unpack
 
+from sqlalchemy import and_, func, or_
 from sqlalchemy import delete as sqla_delete
-from sqlalchemy import func, or_
 from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -20,7 +20,7 @@ from ...parsing import (
     summarize_file_phases,
 )
 from ...utils.collections import unique_ids
-from ...utils.path import nfc_path, path_is_under
+from ...utils.path import nfc_path, path_is_under, path_key
 from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
 from ..repo_types import (
     _MEDIA_SORT_COLUMNS,
@@ -35,9 +35,9 @@ from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
 def _apply_path_phase(media: MediaFile, *, keep_file_marks: bool = False) -> None:
-    """path 是真值, 相位列是投影; 创建与改 path 时必须回填.
+    """path 是真值, 相位列与 path_key 是投影; 创建与改 path 时必须回填.
 
-    只回填 path 能推出的相位 (有效分辨率另由 ``sync_definition`` 回填). 同目录字幕不是 path 的投影,
+    只回填 path 能推出的列 (有效分辨率另由 ``sync_definition`` 回填). 同目录字幕不是 path 的投影,
     由调用方另经 ``handlers._common.refresh_external_subtitle`` 写入.
 
     ``keep_file_marks``: 新 path 里没有版本标记时保留原值. 整理 / 还原改名按模板
@@ -47,6 +47,22 @@ def _apply_path_phase(media: MediaFile, *, keep_file_marks: bool = False) -> Non
     phase = file_phase_from_path(media.path)
     if phase["mosaic"] is not None or not keep_file_marks:
         media.mosaic = phase["mosaic"]
+    media.path_key = path_key(media.path)
+
+
+def _media_files_under_statement(library_id: int, root: str) -> SelectOfScalar[MediaFile]:
+    """构造 path 为 root 自身或其后代的候选查询; root 须为绝对路径, 与 Library.path 同源."""
+    root_key = path_key(root)
+    prefix = root_key if root_key.endswith(os.sep) else root_key + os.sep
+    # 前缀末字是分隔符 (ASCII), 加一即得到开区间上界; 用范围让 path_key 索引可用.
+    upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    return select(MediaFile).where(
+        col(MediaFile.library_id) == library_id,
+        or_(
+            col(MediaFile.path_key) == root_key,
+            and_(col(MediaFile.path_key) >= prefix, col(MediaFile.path_key) < upper),
+        ),
+    )
 
 
 async def sync_definition(session: AsyncSession, media: MediaFile) -> None:
@@ -98,7 +114,7 @@ class MediaRepoMixin(RepositoryMixinBase):
         if path is not None:
             updates["path"] = nfc_path(path)
         async with self._write_session() as session:
-            media = MediaFile(library_id=library_id, **updates)
+            media = MediaFile(library_id=library_id, path_key=path_key(path) if path is not None else "", **updates)
             _apply_path_phase(media)
             await sync_definition(session, media)
             session.add(media)
@@ -141,16 +157,6 @@ class MediaRepoMixin(RepositoryMixinBase):
         if not disk:
             return files
         return [f for f in files if nfc_path(f.path) not in disk]
-
-    async def list_media_files_under(self, directory: Path, library_id: int) -> list[MediaFile]:
-        """路径落在 ``directory`` 之下 (含各级子目录) 的文件行, 限本库; 路径按字面比较."""
-        async with self._session() as session:
-            stmt = select(MediaFile).where(
-                col(MediaFile.library_id) == library_id,
-                col(MediaFile.path).startswith(nfc_path(str(directory)), autoescape=True),
-            )
-            rows = (await session.exec(stmt)).all()
-        return [row for row in rows if path_is_under(row.path, directory)]
 
     async def list_duration_scope(
         self, library_id: int | None = None
@@ -253,6 +259,19 @@ class MediaRepoMixin(RepositoryMixinBase):
             )
             result = await session.exec(stmt)
             return list(result.all())
+
+    async def list_media_files_under(self, library_id: int, root: str) -> list[MediaFile]:
+        """返回 path 为 root 自身或其后代的该库媒体行; root 须为绝对路径, 不必仍在磁盘上.
+
+        用持久化的 path_key 做 SQL 前缀匹配 (按路径段), 不为每次删除把整库读成 ORM 对象.
+        SQL 只做候选筛选; 最终按 path_is_under 复核, 保持它与 ``Path`` 的边界语义一致.
+        """
+        stmt = _media_files_under_statement(library_id, root)
+        async with self._session() as session:
+            result = await session.exec(stmt)
+            candidates = list(result.all())
+        # path_key 字符串前缀是 Path(path_key) 的超集 (POSIX 双斜杠的 Path 语义不同), 复核不可省.
+        return [media for media in candidates if path_is_under(media.path, root)]
 
     async def count_media_files(
         self,

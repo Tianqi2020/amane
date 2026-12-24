@@ -22,7 +22,7 @@ from ..library.presence import Presence, RootState, confirm_missing, probe_path,
 from ..library.rules import POINTER_EXTENSIONS, media_file_size
 from ..library.watch_suspension import get_watch_suspension, grace_for_debounce
 from ..parsing import parse_file_info
-from ..utils.path import is_descendant, path_is_under
+from ..utils.path import is_descendant
 from .clouddrive import CloudDriveChange, CloudDriveRoute, local_for, match_route
 from .removals import RemovalQueue
 from .watcher import FileWatcher
@@ -599,12 +599,9 @@ class WatcherService:
                 await self._on_file_found(hit.path, route.library_id)
 
     async def _delete_under(self, library_id: int, root: Path) -> None:
-        files = await self._repo.list_media_files(library_id=library_id, limit=None)
+        files = await self._repo.list_media_files_under(library_id, str(root))
         for media in files:
-            if media.id is None:
-                continue
-            if path_is_under(media.path, root):
-                await self._delete_row(media)
+            await self._delete_row(media)
 
     def _accept_cloud_file(self, route: CloudDriveRoute, path: Path) -> bool:
         return _file_in_scope(path, route) and route.scan.classify(path) is LibraryFileKind.MEDIA
@@ -618,9 +615,9 @@ class WatcherService:
     ) -> None:
         src_root = local_for(src_route, source_file)
         dest_root = local_for(dest_route, destination_file)
-        files = await self._repo.list_media_files(library_id=src_route.library_id, limit=None)
+        files = await self._repo.list_media_files_under(src_route.library_id, str(src_root))
         for media in files:
-            if media.id is None or not path_is_under(media.path, src_root):
+            if media.id is None:
                 continue
             rel = Path(media.path).relative_to(src_root)
             dest = dest_root / rel
