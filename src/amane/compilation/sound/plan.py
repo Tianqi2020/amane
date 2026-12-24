@@ -13,7 +13,7 @@ from ..models import CompilationFilm, LibraryFilm, Link
 __all__ = ["SUSPECTS", "Candidates", "candidates_for"]
 
 SUSPECTS = 12
-"""没有名单时, 为一部合集去取声纹的影片最多几部. 已经取过声纹的不受此限."""
+"""名单之外, 为一部合集去取声纹的影片最多几部. 已经取过声纹的不受此限."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,11 +25,12 @@ class Candidates:
     """名单、推断与「可能」里的."""
     suspects: tuple[LibraryFilm, ...] = ()
     """有共同演员、或同片商同系列, 且更早发售的, 最像的在前."""
+    likely: int = 0
+    """``suspects`` 的前几部值得为它去取声纹; 其余的只在已经取过声纹时才比."""
 
     @property
     def to_take(self) -> tuple[LibraryFilm, ...]:
-        """值得为它去取声纹的."""
-        return (*self.linked, *self.suspects[:SUSPECTS])
+        return (*self.linked, *self.suspects[: self.likely])
 
 
 def candidates_for(
@@ -54,25 +55,30 @@ def candidates_for(
         sources = sorted(linked.get(metadata_id, []), key=lambda link: (link.candidate, link.position, link.source_key))
         known = tuple(by_id[link.source_id] for link in sources if link.source_id in by_id)
         recut = kinds.get(metadata_id) is CompilationKind.RECUT and known
-        out.append(Candidates(film, known, () if recut else _suspects(film, films, {source.id for source in known})))
+        out.append(Candidates(film, known) if recut else _with_suspects(film, films, known))
     return out
 
 
-def _suspects(film: LibraryFilm, films: Sequence[LibraryFilm], known: Collection[int]) -> tuple[LibraryFilm, ...]:
+def _with_suspects(film: LibraryFilm, films: Sequence[LibraryFilm], known: tuple[LibraryFilm, ...]) -> Candidates:
+    """合集多半只收同一片商的片; 合集自己的片商是另一个牌子时, 看已知的原片是哪家的."""
     if not film.release:
-        return ()
+        return Candidates(film, known)
     cast = {match_key(name) for name in film.actors}
     line = (match_key(film.studio), match_key(film.series))
+    studios = {match_key(item.studio) for item in (film, *known) if item.studio}
+    listed = {item.id for item in (film, *known)}
     ranked: list[tuple[bool, bool, int, str, LibraryFilm]] = []
     for other in films:
-        if other.id == film.id or other.id in known or not other.release or other.release >= film.release:
+        if other.id in listed or not other.release or other.release >= film.release:
             continue
         if (other.runtime or 0) >= max(MIN_RUNTIME, film.runtime or 0):  # 更长的不会整段收录在里面
             continue
-        same_studio = bool(line[0]) and match_key(other.studio) == line[0]
-        same_series = same_studio and bool(line[1]) and match_key(other.series) == line[1]
+        studio = match_key(other.studio)
+        same_studio = studio in studios
+        same_series = all(line) and (studio, match_key(other.series)) == line
         shared = len(cast & {match_key(name) for name in other.actors})
         if shared or same_series:
             ranked.append((same_series, same_studio, shared, other.release, other))
     ranked.sort(key=lambda item: item[:4], reverse=True)
-    return tuple(item[4] for item in ranked)
+    likely = sum(item[1] for item in ranked) or (0 if known else len(ranked))
+    return Candidates(film, known, tuple(item[4] for item in ranked), min(likely, SUSPECTS))

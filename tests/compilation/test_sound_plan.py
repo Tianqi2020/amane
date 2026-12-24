@@ -62,6 +62,21 @@ def test_asked_films_come_first_even_if_not_compilations() -> None:
     assert [entry.film.id for entry in clips] == [1], "用户要求的短片合并也比"
 
 
+def test_the_makers_of_known_sources_count_too() -> None:
+    """合集是另一个牌子出的: 与已知原片同一家的才值得去取, 只有演员相同的不值得."""
+    best = film(1, "ONEX-1", release="2021-01-01", runtime=240, studio="合集牌子")
+    films = [
+        best,
+        film(2, "MDT-2"),
+        film(3, "MDT-3", release="2015-01-01"),
+        *(film(i, f"O-{i}", studio="別社") for i in (4, 5)),
+    ]
+    [found] = candidates_for(films, [compilation(1)], [Link("ONEX-1", "MDT-2", 1, 2)])
+    assert (numbers(found.to_take), len(found.suspects)) == (["MDT-2", "MDT-3"], 3)
+    [unlisted] = candidates_for(films, [compilation(1)], [])
+    assert len(unlisted.to_take) == 4, "一部原片都不知道时按演员来"
+
+
 def test_prints_are_taken_for_only_a_few_suspects() -> None:
     films = [BEST, *(film(i, f"AAA-{i}") for i in range(2, 40)), film(50, "BBB-1", actors=())]
     [found] = candidates_for(films, [compilation(1)], [Link("BEST-1", "BBB-1", 1, 50)])
