@@ -37,6 +37,8 @@ class ActorMetadata(BaseModel):
     为空时不写进快照 (其它来源与旧快照的哈希不变)."""
     film_numbers: list[str] = Field(default_factory=list)
     """来源页面列出的作品番号 (大写), 用于确认页面与库里的演员是同一人."""
+    film_costars: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 页面条目写的共演者 (番号 -> 名字), 只进 raw, 当出演线索 (``cast_ruling``); 为空不写进快照."""
     note: str | None = None
     """来源页面给的备注原文 (如 avbase 的「男優」「男の娘」「ニューハーフ」); 只进 raw, 不参与聚合标量."""
     identity_unchecked: bool = False

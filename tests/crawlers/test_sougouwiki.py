@@ -488,3 +488,16 @@ def test_shop_links_are_ignored_when_the_page_lists_dated_numbers() -> None:
     entry = f'2020/01/02 TESTA-001<br />\n<a href="{_DMM}testa001/">作品甲</a><br />\n<br />\n'
     page = parse_page(_undated_page(entry, _shop_entry(f"{_DMM}testb002/", "関連商品")))
     assert [(w.date, w.number) for w in page.works] == [("2020/01/02", "TESTA-001")]
+
+
+def test_costar_text_is_read_apart_from_the_cast_line() -> None:
+    html = (
+        '<html><body><div class="user-area"><h3>試験花子</h3><div class="wiki-section-body-1">'
+        "2021/02/19 TSTA-123<br />テスト作品の標題<br />共演：山川三奈／海野二葉<br />"
+        "2021/01/01 TSTA-122<br />別の標題<br />出演者：試験花子　共演女優：青空一花<br />"
+        "2020/01/01 TSTA-121<br />夢の2人共演！の標題<br /></div></div></body></html>"
+    )
+    works = {w.number: w for w in parse_page(html).works}
+    assert works["TSTA-123"].costars == ["山川三奈", "海野二葉"] and works["TSTA-123"].cast == []
+    assert works["TSTA-122"].cast == ["試験花子", "青空一花"] and works["TSTA-122"].costars == []
+    assert works["TSTA-121"].costars == []
