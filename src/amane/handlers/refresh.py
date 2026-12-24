@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db import TaskType
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -312,7 +313,8 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             # 时长变了 (补读到 / 内容换了作废) 的影片重新核对片长.
             try:
                 await check_durations(self._repo, self._video_info, sorted(duration_changed))
-            except Exception:
+            except Exception as exc:
+                task_issues.warn("扫描后的片长核对", f"{len(duration_changed)} 部影片", exc)
                 logger.warning("duration check after scan failed", exc_info=True)
 
         media_files = await self._repo.list_media_files(

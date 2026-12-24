@@ -24,7 +24,10 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from .. import failures  # (fork)
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..db.models import TaskErrorKind
 from ..library import TRASH_DIRNAME, TrashBatch, TrashBatchKind
 from ..library.rules import WORK_LOG_FILENAME
@@ -385,6 +388,7 @@ async def backfill_history_from_worklog(repo: Repository, source_library: Librar
                 )
                 added += 1
             except Exception as exc:
+                task_issues.warn("回填整理记录", row[3], exc)
                 logger.warning("legacy cleanup: worklog row skipped", row=row, error=str(exc))
     return added
 

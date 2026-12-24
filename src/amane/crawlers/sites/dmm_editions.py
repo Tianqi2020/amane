@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from ... import task_issues  # (fork)
 from ..editions import (
     SPECIAL_SUFFIXES,
     EditionBasis,
@@ -160,6 +161,7 @@ async def _with_partner(
         try:
             partner_page = await hooks.scrape(partner)
         except Exception as exc:
+            task_issues.warn("取 DMM 通販页 (只用配信页)", partner, exc)
             hooks.logger.warning("mono page failed, digital only", url=partner, error=str(exc))
             return page
         merged = hooks.merge(page, partner_page) if partner_page is not None else None

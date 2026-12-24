@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..aggregate.stale import current_sources
 from ..config.manager import SeriesCatalogConfig, SeriesImageDownload, SeriesImageInterval
 from ..crawlers.editions import image_cid, parse_cid
@@ -299,7 +300,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         """刷新后给这个清单的作品分类; 失败只记日志, 不影响刷新结果 (下次刷新再判)."""
         try:
             report = await self._classifier.classify([catalog_id], source)
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("系列作品分类", f"清单 {catalog_id}", exc)
             logger.warning("series kind classify failed", catalog_id=catalog_id, exc_info=True)
             return
         run.classified.add(report)
@@ -454,7 +456,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 return
             try:
                 cached = await images.fill(work, pause=pause)
-            except Exception:
+            except Exception as exc:
+                task_issues.warn("缓存系列作品图", work.number, exc)
                 logger.warning("series work image cache failed", number=work.number, exc_info=True)
                 continue
             if cached is None:

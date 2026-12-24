@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from ... import task_issues  # (fork)
 from ...net.errors import RequestError
 from ...secret_scrub import scrub_text
 from ...utils.process import kill_and_reap
@@ -237,7 +238,8 @@ class R18Importer:
                     if R18Repository.index_signature(statement) in existing:
                         continue
                     await conn.execute(text(statement))
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("r18 镜像建索引", db_name, exc)
             logger.warning("r18 import ensure indexes failed", db=db_name, exc_info=True)
         finally:
             await engine.dispose()

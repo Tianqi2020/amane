@@ -25,7 +25,10 @@ import numpy as np
 import structlog
 from PIL import Image
 
-from .. import failures  # (fork)
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..db.embeddings import (
     EmbeddingIndex,
     EmbeddingKind,
@@ -274,7 +277,8 @@ def _embed_batch(encoder: ImageEncoder, paths: Sequence[Path]) -> tuple[np.ndarr
             try:
                 with Image.open(path) as image:
                     images.append(image.convert("RGB"))
-            except Exception:
+            except Exception as exc:
+                task_issues.warn("图片向量化", str(path), exc)
                 # 资源目录中存在下载不完整的图片 (后缀为 .jpg 但字节不可识别), 跳过该图而不使整批失败.
                 logger.warning("embedding image decode failed", path=str(path))
                 continue

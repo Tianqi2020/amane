@@ -12,6 +12,7 @@ from typing import BinaryIO
 import structlog
 from pymediainfo import MediaInfo
 
+from .. import task_issues  # (fork)
 from ..library.rules import POINTER_EXTENSIONS
 from ..parsing import VideoSize
 from ..utils.threads import existing_disk_path, in_thread
@@ -129,7 +130,8 @@ def probe_video_size(path: Path) -> VideoSize | None:
             info = MediaInfo.parse(str(disk), parse_speed=_PARSE_SPEED)
         tracks = info.video_tracks
         general = info.general_tracks
-    except Exception:
+    except Exception as exc:
+        task_issues.warn("读视频信息", path.name, exc)
         # 文件缺失 / 打不开 / 没有视频轨都已按 debug 处理; 走到这里多半是 libmediainfo 加载或解析本身出错, 所有视频都会读不出.
         logger.warning("video probe failed", path=str(path), exc_info=True)
         return None
@@ -158,7 +160,8 @@ def media_report(path: Path, shown: str) -> str | None:
         with path.open("rb") as raw:
             source = _HeadReader(raw, _TRANSPORT_STREAM_READ_CAP) if head_only else str(path)
             text = MediaInfo.parse(source, output="", full=False)
-    except OSError, RuntimeError, ValueError:
+    except (OSError, RuntimeError, ValueError) as exc:
+        task_issues.warn("生成 MediaInfo 报告", path.name, exc)
         logger.warning("media report failed", path=str(path), exc_info=True)
         return None
     text = "\n".join(line.rstrip() for line in text.splitlines()).strip()

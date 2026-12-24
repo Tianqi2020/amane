@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 from parsel import Selector
 from pydantic import ValidationError
 
+from ... import task_issues  # (fork)
 from ...enums import ActorGender, SiteName
 from ...net.errors import FailureReason, SourceError, parse_detail
 from ...observability import current
@@ -688,6 +689,7 @@ class DmmCrawler(Crawler):
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
+                task_issues.warn("取 DMM 通販页", url, exc)
                 self.logger.warning("mono page failed", url=url, derived=derived, error=str(exc))
                 continue
             if isinstance(page, MediaMetadata) and file_duration.matches(page.runtime) is True:
@@ -980,6 +982,7 @@ class DmmCrawler(Crawler):
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
+                task_issues.warn("核对再发版 (顺序保持原样)", url, exc)
                 self.logger.warning("reissue probe page failed, order kept", url=url, error=str(exc))
                 return urls
             if page is not None:

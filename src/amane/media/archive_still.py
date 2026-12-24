@@ -36,6 +36,7 @@ from weakref import WeakKeyDictionary
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..concurrency.net_activity import net_waiting
 from ..crawlers import archive as archive_gate
 from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated, recovery_wait
@@ -365,7 +366,8 @@ async def acquire_archived_stills(
             unfinished=len(originals) - index,
             queued=round(budget.clock.waited(), 1),
         )
-    except Exception:  # 兜底只是锦上添花, 不能影响主流程; 但非网络类异常是缺陷, 带堆栈记下来再放弃
+    except Exception as exc:  # 兜底只是锦上添花, 不能影响主流程; 但非网络类异常是缺陷, 带堆栈记下来再放弃
+        task_issues.warn("存档剧照兜底", "", exc)
         logger.exception("extrafanart web archive fallback crashed", kept=len(paths))
     if report is not None and stop is not None and stopped_at is not None:
         report.archive_stop, report.archive_unfinished = stop, len(originals) - stopped_at

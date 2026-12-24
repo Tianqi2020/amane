@@ -22,6 +22,7 @@ from urllib.parse import quote
 import structlog
 from pydantic import BaseModel, Field
 
+from .. import task_issues  # (fork)
 from ..library import fsops, outputs
 from ..library.journal import get_journal
 from ..library.rules import is_skipped_media
@@ -345,7 +346,8 @@ def sync_after_write(nfo: Path, *, library_root: Path | None = None) -> MirrorRe
         if data is None:
             return None
         result = _store(nfo, data, files, library_root, [], create=False)
-    except Exception:
+    except Exception as exc:
+        task_issues.warn("同步 movie.nfo 副本", nfo.name, exc)
         logger.warning("movie nfo sync failed", path=str(nfo), exc_info=True)
         return None
     if result.outcome is MirrorOutcome.FAILED:

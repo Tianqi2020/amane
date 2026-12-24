@@ -15,7 +15,10 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import structlog
 from PIL import Image
 
-from .. import failures  # (fork)
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..aggregate.stills_rescue import round_added_keys  # (fork) 下架片剧照兜底
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
@@ -1404,6 +1407,7 @@ class LibraryImagePlacer:
                 img.convert("RGB").save(out, "JPEG", quality=quality)
                 return out
         except Exception as exc:  # 各图片插件对损坏文件抛的异常类型不一 (OSError / ValueError / SyntaxError / DecompressionBombError ...)
+            task_issues.warn("转换旧图", source.name, exc)
             logger.warning("legacy image unreadable, skipped", source=str(source), error=str(exc))
             return None
 
@@ -1413,6 +1417,7 @@ class LibraryImagePlacer:
             with source.open("rb") as f:
                 f.read(1)
         except OSError as exc:
+            task_issues.warn("读旧文件", source.name, exc)
             logger.warning("legacy file unreadable, skipped", source=str(source), error=str(exc))
             return False
         return True
@@ -1652,6 +1657,7 @@ def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path, *, le
             )
             return False
     except OSError as exc:
+        task_issues.warn("核对库内预告片", source.name, exc)
         logger.warning(
             "cannot verify library trailer, cache kept", source=str(source), target=str(target), error=str(exc)
         )

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db.actor_overview import display_overview
 from ..enums import ActorGender
 from ..localized_names.nfo import nfo_actor_name  # (fork) 名称中文版
@@ -268,6 +269,7 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
             try:
                 data, mime = await _read_portrait(path)
             except OSError as exc:
+                task_issues.warn("读演员头像", actor.name, exc)
                 logger.warning("actor push: 头像文件读取失败", url=url, path=str(path), error=str(exc))
                 continue
             if mime is None or not mime.startswith(IMAGE_MIME_PREFIX):

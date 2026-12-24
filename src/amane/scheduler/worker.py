@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
+from .. import task_issues  # (fork)
 from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
@@ -718,7 +719,7 @@ class AsyncWorker:
             grace_timer = asyncio.create_task(_alive_after_grace(), name=f"interrupt-grace-{task_id}")
             try:
                 try:
-                    result = await handler.handle(typed_payload)
+                    result = await task_issues.run_collecting(handler, typed_payload)  # (fork)
                 except asyncio.CancelledError:
                     duration_s = round(time.monotonic() - start_time, 2)
                     if self._shutting_down and task.type in REQUEUE_ON_SHUTDOWN:
