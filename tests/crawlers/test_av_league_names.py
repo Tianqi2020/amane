@@ -67,6 +67,29 @@ async def test_a_failed_page_is_left_to_the_next_actor_and_the_rest_is_kept(tmp_
     assert [page for _, page in site.asked] == [1, 2, 3, 3, 4]
 
 
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        pytest.param("高橋しょう子", {"1"}, id="被截短的名字"),
+        pytest.param("高橋しょう", {"1"}, id="正好五个字"),
+        pytest.param("高橋しょこ子", set(), id="前五个字不同"),
+        pytest.param("ひなたまりん", set(), id="前五个字对到两位"),
+        pytest.param("葵つかさ子", set(), id="没有被截短"),
+        pytest.param("葵", set(), id="只有名字的开头"),
+        pytest.param("Tiffany Taylor", {"5"}, id="半角名字"),
+        pytest.param("Tiffany", set(), id="半角名字没有被截短"),
+        pytest.param("", set(), id="空白"),
+    ],
+)
+async def test_long_names_are_cut_on_the_list(name: str, found: set[str]) -> None:
+    async def fetch(_: int, page: int) -> ListedPage:
+        cards = [("高橋しょう", "1"), ("ひなたまり", "2"), ("ひなたまり", "3"), ("葵つかさ", "4"), ("Tiffany Ta", "5")]
+        return ListedPage(cards=cards, last=page)
+
+    names = NameList(None)
+    assert await names.ready(fetch, build=True) and names.ids(name) == found
+
+
 async def test_an_expired_list_is_used_until_the_new_one_is_ready(tmp_path: Path) -> None:
     now = datetime(2026, 1, 5, tzinfo=UTC)
     names = NameList(tmp_path / "names.json", now=lambda: now)
@@ -118,7 +141,8 @@ CARD = '<article class="l-box"><div class="l-name"><a href="/actress/{0}.html">{
     [
         pytest.param(CARD.format(309, "葵つかさ") + LINKS, [("葵つかさ", "309")], 2, id="和搜索结果一样的卡片"),
         pytest.param(
-            '<a href="/actress/309.html"><img></a><a href="/actress/309.html"> 葵つかさ </a>'
+            '<a href="/actress/309.html"><img></a><a href="/actress/309.html">17796</a>'
+            '<a href="/actress/309.html"> 葵つかさ </a>'
             f'<a href="/works-list/actress/309_2d_all_1.html">作品</a>{LINKS}',
             [("葵つかさ", "309")],
             2,
@@ -133,8 +157,8 @@ async def test_listed_page(body: str, cards: list[tuple[str, str]], last: int) -
     assert listed_page(text) == ListedPage(cards=cards, last=last)
 
 
-def _list_url(page: int) -> str:
-    return f"{BASE}/actress-list/all-{datetime.now(UTC).year - 1}/all_all_default_{page}.html"
+def _list_url(page: int, years_back: int = 1) -> str:
+    return f"{BASE}/actress-list/all-{datetime.now(UTC).year - years_back}/all_all_default_{page}.html"
 
 
 def _list_page(*cards: tuple[int, str]) -> str:
@@ -144,8 +168,12 @@ def _list_page(*cards: tuple[int, str]) -> str:
 LIST_PAGES = {
     _list_url(1): _list_page((309, "葵つかさ"), (7, "同名")),
     _list_url(2): _list_page((8, "同名")),
+    _list_url(1, 0): _list_page((309, "葵つかさ")),
+    _list_url(2, 0): _list_page((50, "今年新人")),
     PAGE_309: _page("actress_309"),
+    f"{BASE}/actress/50.html": _page("actress_309").replace("葵つかさ", "今年新人"),
 }
+LIST_URLS = [_list_url(page, years_back) for years_back in (1, 0) for page in (1, 2)]
 
 
 def _search_url(name: str) -> str:
@@ -167,8 +195,8 @@ async def _crawler_with_list(
         async with crawler.visit():
             meta = await crawler.fetch("葵つかさ")
     assert meta is not None and meta.name == "葵つかさ"
-    assert requested == [_list_url(1), _list_url(2), PAGE_309]
-    assert (tmp_path / "av_league" / "names.json").is_file()
+    assert requested == [*LIST_URLS, PAGE_309]
+    assert {file.name for file in (tmp_path / "av_league").iterdir()} == {"names.json", "names-this-year.json"}
     requested.clear()
     return crawler, requested
 
@@ -179,6 +207,35 @@ async def test_listed_names_are_not_searched(monkeypatch: pytest.MonkeyPatch, tm
         assert await crawler.fetch("同名") is None and requested == []  # 同名多人不猜
         assert await crawler.fetch("葵つかさ") is not None
     assert requested == [PAGE_309]
+
+
+async def test_actors_who_debuted_this_year_are_found(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    crawler, requested = await _crawler_with_list(monkeypatch, tmp_path)
+    meta = await crawler.fetch("今年新人")
+    assert meta is not None and meta.name == "今年新人"
+    assert requested == [f"{BASE}/actress/50.html"]
+
+
+@pytest.mark.parametrize(
+    ("priority", "both", "searches"),
+    [(-2, True, 0), (-3, True, 0), (-2, False, 1), (-1, True, 1), (0, True, 1)],
+    ids=["成批补抓", "新启用后的补抓", "没有今年的名单", "影片带出的演员", "手动刮削"],
+)
+async def test_batch_retries_do_not_search_for_unlisted_actors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, priority: int, both: bool, searches: int
+) -> None:
+    unlisted = ["名前一", "名前二"]
+    crawler, requested = await _crawler_with_list(
+        monkeypatch, tmp_path, **dict.fromkeys(unlisted, _page("search_no_result"))
+    )
+    if not both:
+        crawler._new_names = NameList(None, years_back=0)
+        monkeypatch.setattr(av_league, "LIST_WORTH_WAITING", 99)
+    async with crawler.visit():
+        with bind_task_priority(priority):
+            for name in unlisted:
+                assert await crawler.fetch(name) is None
+    assert requested == [_search_url(name) for name in unlisted[:searches]]
 
 
 async def test_unlisted_actor_is_searched_with_her_first_names_only(
@@ -223,7 +280,7 @@ async def test_the_list_is_fetched_only_for_a_long_queue(
         with bind_task_priority(priority):
             assert await crawler.fetch("葵つかさ") is not None
     await asyncio.gather(*others)
-    assert requested == ([_list_url(1), _list_url(2)] if listed else [SEARCH_AOI]) + [PAGE_309]
+    assert requested == (LIST_URLS if listed else [SEARCH_AOI]) + [PAGE_309]
 
 
 async def test_search_continues_when_the_list_is_not_recognized(monkeypatch: pytest.MonkeyPatch) -> None:

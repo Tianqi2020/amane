@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import httpx2 as httpx
 import structlog
 
+from ..concurrency.priority import task_priority
 from ..config.proxy_exits import NODE_SITE_SOURCES, NodeSite
 from ..crawlers.queue_clock import queue_wait
 from .http import _make_limiter
@@ -226,13 +227,14 @@ class NodeExitRouter(ExitRouter):
             return await super().begin(host)
 
     async def _wait_for_an_ip(self, host: str | None) -> None:
-        """原线路都不能使用、或刚被拒绝过时, 等正在连接或更换的节点可用, 否则排队的请求会全部失败.
+        """成批补抓的请求 (任务优先级为负), 以及原线路都不能使用、刚被拒绝过时, 等正在连接或更换的节点可用, 否则排队的请求会全部失败.
         等过仍没有 IP 可用就整站暂停."""
         found = self.node_hosts.get(host) if host is not None else None
         if found is None or host is None or original_only() or pinned_exit() is not None:
             return
         original = super()._choose(found.base, host)[0]
-        if self.health.paused_in(host) > 0 or (original is not None and not self.health.rejects(original, host)):
+        usable = original is not None and not self.health.rejects(original, host) and task_priority.get() >= 0
+        if usable or self.health.paused_in(host) > 0:
             return
         if self._line.exits(found.site):  # 没有连接时开始连接
             return
