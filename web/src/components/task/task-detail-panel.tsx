@@ -28,6 +28,7 @@ import type { TaskListItem } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TaskLogView } from "@/components/log/task-log-view";
 import { TaskResultPanel } from "@/components/task/task-result-panel";
+import { TaskWarnings } from "@/components/task/task-warnings"; // (fork)
 import { formatDuration } from "@/lib/format-duration";
 import { statusColor } from "@/lib/task/display";
 import { useProgressStore } from "@/stores/progress";
@@ -155,6 +156,8 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
           rescueFailures={detail.rescue_failures ?? []}
         />
       ) : null}
+
+      {isTerminal && detail != null ? <TaskWarnings detail={detail} /> : null}
 
       {hasPayload && detail != null && (
         <CollapsibleJson title={t("detail.payload")} value={detail.payload} />
