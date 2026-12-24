@@ -64,7 +64,7 @@ ServiceDep = Annotated[JobService, Depends(_service)]
 
 
 def _places(job: Cloud115Job, plan: JobPlan) -> list[str]:
-    if job.kind == Cloud115JobKind.UPLOAD:
+    if job.kind in (Cloud115JobKind.UPLOAD, Cloud115JobKind.TRANSCODED):
         paths = [str(PurePosixPath(item.cloud_path).parent) for item in plan.files if item.cloud_path]
     elif job.kind == Cloud115JobKind.CLOUD:
         paths = [str(PurePosixPath(item.path).parent) for item in plan.cloud_files]
@@ -284,7 +284,7 @@ async def cloud115_jobs_fetch(
             number=req.number,
             match_key=key,
             metadata_id=film.id if film is not None else None,
-            plan=JobPlan(copies=req.ids).model_dump(mode="json"),
+            plan=JobPlan(copies=req.ids, transcode=req.transcode).model_dump(mode="json"),
         )
     )
     return job_item(job, None, Versions.from_config(config.hot.cloud115))

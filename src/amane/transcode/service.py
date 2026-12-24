@@ -216,6 +216,17 @@ class TranscodeService:
         await self.intake.release(await self._repo.change_transcode_job(job_id))
         return True
 
+    async def recompare(self, job_id: int) -> bool:
+        """转好了还没换的, 再与片库里现有的比一次. 原档不在了或变过的比不了, 返回假."""
+        row = await self._repo.transcode_job(job_id)
+        if row is None or row.status != TranscodeStatus.DONE or row.replaced_at is not None:
+            return False
+        if await asyncio.to_thread(_stat, Path(row.source)) != (row.source_size, row.source_mtime_ns):
+            return False
+        await self._repo.change_transcode_job(job_id, status=TranscodeStatus.PENDING, verdict=None, finished_at=None)
+        self.wake()
+        return True
+
     async def drop_output(self, job_id: int) -> bool:
         """换进片库以后不传 115, 删掉输出文件夹里的那一份. 没删的返回假."""
         row = await self._repo.transcode_job(job_id)

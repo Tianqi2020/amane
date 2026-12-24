@@ -115,6 +115,7 @@ class Cloud115Copies(BaseModel):
 class Cloud115FetchRequest(BaseModel):
     number: str = Field(min_length=1, max_length=100)
     ids: list[str] = Field(min_length=1, max_length=50)
+    transcode: bool = Field(default=False, description="取回以后排队转码")
 
 
 class Cloud115CloudRequest(BaseModel):

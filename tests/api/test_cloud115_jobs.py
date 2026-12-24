@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 
 from amane.cloud115.classify import Classifier
-from amane.cloud115.jobs.records import CloudFile, CloudProgress, JobFile, JobPlan
+from amane.cloud115.jobs.records import CloudFile, CloudProgress, JobFile, JobPlan, plan_of
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
@@ -185,8 +185,11 @@ async def test_copies_and_fetch(desk: Desk) -> None:
     assert pair["grade"] == "official"
 
     film = await desk.repo.upsert_metadata(number="ABC-123", title="t")
-    asked = await desk.client.post(f"{URL}/fetch", json={"number": "ABC-123", "ids": [first, second]})
+    body = {"number": "ABC-123", "ids": [first, second], "transcode": True}
+    asked = await desk.client.post(f"{URL}/fetch", json=body)
     assert asked.status_code == 202 and (asked.json()["kind"], asked.json()["metadata_id"]) == ("fetch", film.id)
+    [row], _ = await desk.repo.cloud115_query_jobs(list(Cloud115JobStatus), offset=0, limit=9)
+    assert plan_of(row).transcode is True
     found = (await desk.client.get(f"{URL}/copies", params={"number": "ABC-123"})).json()
     assert found["fetching"]["id"] == asked.json()["id"]
     again = await desk.client.post(f"{URL}/fetch", json={"number": "ABC-123", "ids": [loose]})

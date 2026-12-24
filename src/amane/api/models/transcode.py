@@ -1,0 +1,147 @@
+"""(fork) 视频转码的 API 模型."""
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+from ...db.transcode_models import TranscodeOrigin, TranscodeProblem, TranscodeStatus, TranscodeVerdict
+from ...transcode.runner import Stage
+from ...transcode.service import TranscodePhase, TranscodeStop
+
+MAX_TRANSCODE_IDS = 1000
+
+
+class TranscodeProgress(BaseModel):
+    """正在做的一件做到哪了."""
+
+    job_id: int
+    stage: Stage
+    done: int = Field(description="编码与核对时是帧数, 试片段时是试到第几个数值")
+    total: int = Field(description="0 = 不知道一共多少")
+    fps: float
+
+
+class TranscodeStatusResponse(BaseModel):
+    phase: TranscodePhase
+    stopped: TranscodeStop | None = Field(description="自己停下的原因; 用户停的为空")
+    error: str | None
+    counts: dict[TranscodeStatus, int]
+    replaceable: int = Field(description="转好了、比片库里现有的好、还没换的件数")
+    unsent: int = Field(description="换进了片库、还没传到 115 的件数")
+    source_size: int = Field(description="转好的那些, 原档一共多大")
+    output_size: int = Field(description="转好的那些, 转后一共多大")
+    progress: TranscodeProgress | None
+    output_folder: str
+    replaced_folder: str
+    upload_replaced: bool
+
+
+class TranscodePicture(BaseModel):
+    codec: str
+    width: int
+    height: int
+    fps: float
+    bitrate: float = Field(description="整个文件的平均码率 (bit/s)")
+    duration: float
+
+
+class TranscodeCompare(BaseModel):
+    """片库里现有的那一份."""
+
+    path: str
+    size: int
+    codec: str
+    width: int
+    height: int
+    old_score: float | None = Field(description="现有的那一份的画质分 (VMAF), 以原档为准")
+    new_score: float | None = Field(description="新转的在相同片段上的画质分")
+    note: str = Field(description="比不了的原因")
+
+
+class TranscodeItem(BaseModel):
+    id: int
+    origin: TranscodeOrigin
+    status: TranscodeStatus
+    number: str | None
+    metadata_id: int | None = Field(description="片库里这部片的条目")
+    cd: int | None
+    version: str | None = Field(description="原档的来源")
+    source: str
+    source_size: int
+    picture: TranscodePicture | None = Field(description="原档的画面; 还没开始做时为空")
+    cq: float | None = Field(description="选定的质量数值, 越大文件越小")
+    estimate: int | None = Field(description="按片段估计的大小")
+    problem: TranscodeProblem | None
+    detail: str | None
+    wait_until: datetime | None
+    output: str | None
+    output_size: int | None
+    score: float | None = Field(description="转好的文件的画质分 (VMAF)")
+    verdict: TranscodeVerdict | None
+    compare: TranscodeCompare | None
+    replaced_at: datetime | None
+    kept: str | None = Field(description="换下来的旧文件在哪里")
+    uploaded_at: datetime | None
+    created_at: datetime
+    finished_at: datetime | None
+    can_retry: bool
+    can_cancel: bool
+    can_top: bool
+    can_recompare: bool
+    can_replace: bool
+    can_upload: bool = Field(description="换进了片库、本机还留着一份, 可以传到 115 或删掉")
+
+
+class TranscodePage(BaseModel):
+    items: list[TranscodeItem]
+    total: int
+
+
+class TranscodeIds(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=MAX_TRANSCODE_IDS)
+
+
+class TranscodeRetryRequest(TranscodeIds):
+    anyway: bool = Field(default=False, description="省得少也照样转")
+    restart: bool = Field(default=False, description="扔掉做了一半的, 从选参数开始")
+
+
+class TranscodeChanged(BaseModel):
+    changed: int
+
+
+class TranscodeFindRequest(BaseModel):
+    paths: list[str] | None = Field(
+        default=None, max_length=500, description="文件或文件夹的完整路径; 不传 = 从 115 取回影片的文件夹"
+    )
+
+
+class TranscodeOriginal(BaseModel):
+    """可以转码的一个文件."""
+
+    path: str
+    size: int
+    number: str | None
+    cd: int | None
+    version: str | None = Field(description="取回时记下的来源")
+    transcoded: bool = Field(description="取回时标明是转码过的, 不能再转")
+    library_size: int | None = Field(description="片库里现有的那一份多大; 没有为空")
+    status: TranscodeStatus | None = Field(description="最近一次转码的状态; 没转过为空")
+
+
+class TranscodeOriginals(BaseModel):
+    folders: list[str]
+    items: list[TranscodeOriginal]
+
+
+class TranscodeFile(BaseModel):
+    path: str = Field(min_length=1)
+    number: str | None = Field(default=None, max_length=100, description="不传 = 按取回记录或文件名认")
+
+
+class TranscodeAddRequest(BaseModel):
+    files: list[TranscodeFile] = Field(min_length=1, max_length=MAX_TRANSCODE_IDS)
+
+
+class TranscodeReplaceQueued(BaseModel):
+    task_id: int

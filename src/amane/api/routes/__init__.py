@@ -70,6 +70,7 @@ from .task_groups import router as task_groups_router
 from .tasks import router as tasks_router
 from .test_mode import router as test_mode_router
 from .tools import router as tools_router
+from .transcode import router as transcode_router  # (fork) 视频转码
 from .unmask_records import router as unmask_records_router
 from .unresolved_reviews import router as unresolved_reviews_router
 from .webhooks import router as webhooks_router
@@ -114,6 +115,7 @@ router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)
 router.include_router(cloud115_router)  # (fork) 115 网盘整理
 router.include_router(cloud115_jobs_router)  # (fork) 与 115 传输
+router.include_router(transcode_router)  # (fork) 视频转码
 router.include_router(dependencies_router)  # (fork) 依赖项
 router.include_router(cloud115_repack_router)  # (fork) 115 后台重新打包
 router.include_router(downloads_router)  # (fork)
