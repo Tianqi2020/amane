@@ -11,6 +11,7 @@ from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
 from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
+from ...parsing.file_info import ContentType
 from ...utils.name_key import match_key
 from ...version import get_version
 from ..actor_film_index import actor_film_index
@@ -129,6 +130,9 @@ def _same_day_and_title(snap: object, release: str, title: str | None) -> bool:
         ):
             return True
     return False
+
+
+_WAITING_FOR_LIST = ("mirror_unchecked", "identity_ambiguous")
 
 
 @dataclass(frozen=True)
@@ -270,6 +274,30 @@ class CostarsRepoMixin(RepositoryMixinBase):
             if kind:
                 out[(a, b)] = kind
         return out
+
+    async def films_waiting_for_cast_list(self, site: str) -> list[tuple[str, ContentType, str]]:
+        """(fork) 有共演待审因为没拿到 ``site`` 的名单而定不下 (``mirror_unchecked`` / 官方只写名 ``identity_ambiguous``)、
+        快照里也没有它的名单的影片 ``(番号, 类型, 版本)``; 弃置与暂停处理的不算."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(Metadata)
+                    .join(CostarRecord, col(CostarRecord.metadata_id) == col(Metadata.id))
+                    .where(
+                        col(CostarRecord.status) == CostarStatus.PENDING,
+                        col(CostarRecord.reason).in_(_WAITING_FOR_LIST),
+                        col(Metadata.discarded_at).is_(None),
+                    )
+                    .order_by(col(Metadata.number))
+                    .distinct()
+                )
+            ).all()
+        held = await self.held_metadata_ids([m.id for m in rows if m.id is not None])
+        return [
+            (m.number, m.content_type, m.variant or "")
+            for m in rows
+            if m.id not in held and not (((m.raw or {}).get(site) or {}).get("actors"))
+        ]
 
     async def list_costar_records(self, metadata_id: int) -> list[CostarRecord]:
         """这部的共演处置记录: 先待审、已补入, 再撤回的."""

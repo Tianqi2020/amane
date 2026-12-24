@@ -3625,6 +3625,31 @@ def cache_only_sites(sites: Collection[str]) -> Generator[None]:
         _CACHE_ONLY_SITES.reset(token)
 
 
+_ASKED_RESCUE: ContextVar[frozenset[str]] = ContextVar("asked_rescue_sites", default=frozenset())
+
+
+@contextmanager
+def asked_rescue_sites(sites: Collection[str]) -> Generator[None]:
+    """(fork) ``sites`` 里的兜底站这次不看第三段触发条件也请求 (``ScrapePayload.ask_named``)."""
+    token = _ASKED_RESCUE.set(frozenset(sites))
+    try:
+        yield
+    finally:
+        _ASKED_RESCUE.reset(token)
+
+
+def with_asked_sites(
+    reasons: Sequence[RescueTrigger], names: Sequence[str], eligible: Sequence[str]
+) -> tuple[list[RescueTrigger], list[str]]:
+    """点名要请求的兜底站并进本次名单; 本来没有触发原因时按共演缺口办 (只补演员), 且只请点名的站."""
+    asked = [name for name in eligible if name in _ASKED_RESCUE.get()]
+    if not asked:
+        return list(reasons), list(names)
+    if not reasons:
+        return [RescueTrigger.COSTAR_GAP], list(dict.fromkeys([*names, *asked]))
+    return list(reasons), list(dict.fromkeys([*names, *asked]))
+
+
 _REJUDGE_MARKS: ContextVar[bool] = ContextVar("rejudge_identity_marks", default=False)
 
 
@@ -4314,6 +4339,7 @@ async def _collect_rescue(
         state.costar_triggered = True
         state.costar_approved_missing = approved_missing
     on_demand = state.on_demand_sites
+    eligible = list(names)  # (fork)
     # 旧快照被判为要重新核对的按需站 (带 held / disputed / demoted 标记、或固定原因的 _stale): 它没进聚合, 单独触发一次复查.
     stale_sites = {
         name
@@ -4332,6 +4358,9 @@ async def _collect_rescue(
         names = [name for name in names if name in on_demand]  # 兜底来源本次不触发; 按需站另有触发条件
     elif reasons == [RescueTrigger.RUNTIME_UNMATCHED]:
         names = [name for name in names if name == SiteName.WAYBACK_MGSTAGE or name in on_demand]
+    reasons, names = with_asked_sites(reasons, names, eligible)  # (fork)
+    if RescueTrigger.COSTAR_GAP in reasons:
+        state.costar_triggered = True
     if not names:
         return
     trigger_reasons = [str(r) for r in reasons]
