@@ -271,10 +271,11 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             "discard",
             metadata_id=payload.metadata_id,
             number=metadata.number,
-            # 只记本次新写的包: 位置上已经有的 (以前留下的) 恢复时绝不删.
+            # 只记本次新写的包 (视频包与 .data): 位置上已经有的 (以前留下的) 恢复时绝不删.
             packs=await asyncio.to_thread(
                 lambda: [str(x) for p in plans for x in (p.archive, p.data_path) if not os.path.lexists(x)]
             ),
+            videos=[str(plan.archive) for plan in plans],
             partials=[str(path) for plan in plans for path in (plan.archive, plan.data_path)],
             members=[
                 {"path": str(m), "size": plan.snapshots[m].size, "library_root": str(plan.source.library_root)}
@@ -368,6 +369,8 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             if updated is None:
                 raise files.DiscardError("写入弃置状态失败 (影片已被删除或已是弃置状态), 原文件已放回")
             committed = True
+        except files.StageStuck:
+            raise  # 原文件有的还叫暂存名: 包和意图记录都留着, 下次启动接着放回
         except BaseException:
             if not committed and await self._rollback(staged, plans, packed):
                 op_intents.done(token)
@@ -637,24 +640,24 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             resolved.append((pack, tool, probe))
         temps: list[Path] = []
         total = len(record.archives)
-        # (fork) 动手前记下 (原位置上现在都没有文件才记: 恢复时只会收走这次放回去的)
-        token = None
-        targets = [m for a in record.archives for m in a.members]
-        if not await asyncio.to_thread(lambda: any(os.path.lexists(m.path) for m in targets)):
-            token = op_intents.begin(
-                "restore",
-                metadata_id=payload.metadata_id,
-                number=metadata.number,
-                packs=[str(pack) for pack, _, _ in resolved],
-                members=[
-                    {"path": m.path, "size": m.size, "library_root": libraries[a.library_id].root_for(m.path)}
-                    for a in record.archives
-                    for m in a.members
-                ],
-            )
         # (fork) .internal 先解开 (密码找不到就在动任何文件之前停下)
         prepared, notes, pending = await self._prepare_internal(payload.metadata_id, record)
+        token: str | None = None
         try:
+            # (fork) 动手前记下 (原位置上现在都没有文件才记: 恢复时只会收走这次放回去的)
+            targets = [m for a in record.archives for m in a.members]
+            if not await asyncio.to_thread(lambda: any(os.path.lexists(m.path) for m in targets)):
+                token = op_intents.begin(
+                    "restore",
+                    metadata_id=payload.metadata_id,
+                    number=metadata.number,
+                    packs=[str(pack) for pack, _, _ in resolved],
+                    members=[
+                        {"path": m.path, "size": m.size, "library_root": libraries[a.library_id].root_for(m.path)}
+                        for a in record.archives
+                        for m in a.members
+                    ],
+                )
             moves: list[tuple[Path, Path]] = []
             for index, (archive, (pack, tool, probe)) in enumerate(
                 zip(record.archives, resolved, strict=True), start=1

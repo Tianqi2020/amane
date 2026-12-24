@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 from collections.abc import Sequence
@@ -32,6 +33,7 @@ from ..library.cleanup.footprint import LIKELY_VIDEO_EXTENSIONS
 from ..library.cleanup.inventory import InventoryEntryKind
 from ..library.cleanup.orphan import JunkKind, classify_junk
 from ..library.cleanup.tree_check import file_refusal, tree_refusal
+from ..library.presence import confirm_missing
 from ..library.recycle import RecycleBatch, TrashBatchKind
 from ..utils.path import is_name_surrogate, path_key
 from ..utils.settle import settle_before_cancel
@@ -167,7 +169,14 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 logger.warning("delete reverify rejected", path=str(entry.path), reason=refusal)
                 await self.report_progress(i, total, entry.path.name)
                 continue
-            outcome = await settle_before_cancel(delete_target(entry.path, library_root=library_root, batch=batch))
+            try:
+                outcome = await settle_before_cancel(delete_target(entry.path, library_root=library_root, batch=batch))
+            except asyncio.CancelledError:
+                # (fork) 取消时已经挪走的当场补删库记录 (连在挪的这一项), 不用等下次启动
+                await settle_before_cancel(
+                    self._drop_moved_rows(inventory.library_id, library_root, [*removed_paths, entry.path], token)
+                )
+                raise
             tally.record(outcome)
             if outcome.status != "failed":
                 removed_paths.append(entry.path)
@@ -246,6 +255,14 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             media_extensions=media_extensions,
             protected_dirs=protected_dirs,
         )
+
+    async def _drop_moved_rows(
+        self, library_id: int, library_root: Path, paths: Sequence[Path], token: str | None
+    ) -> None:
+        found = await confirm_missing({path: str(path) for path in paths}, str(library_root))
+        await self._delete_index_rows(library_id, found.absent)
+        if not found.unknown:
+            op_intents.done(token)
 
     async def _delete_index_rows(self, library_id: int, targets: Sequence[Path]) -> int:
         """按路径删除已删目标的索引行; 目录目标按前缀. 不触碰 Metadata."""

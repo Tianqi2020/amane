@@ -58,6 +58,25 @@ def done(token: str | None) -> None:
         logger.warning("op intent not cleared", token=token, error=str(exc))
 
 
+def mark_kept(token: str | None, reason: str) -> None:
+    """恢复时拿不准而保留的记录标上原因."""
+    if _store is None or token is None:
+        return
+    path = _store / f"{token}.json"
+    try:
+        _write(path, {**json.loads(path.read_text(encoding="utf-8")), "kept": reason})
+    except (OSError, ValueError) as exc:
+        logger.warning("op intent not marked", token=token, error=str(exc))
+
+
+def dismiss_kept() -> int:
+    """用户处理完了: 删掉标了保留的记录 (只删记录, 不碰任何文件); 返回条数."""
+    tokens = [record["token"] for record in pending() if record.get("kept")]
+    for token in tokens:
+        done(token)
+    return len(tokens)
+
+
 def pending() -> list[dict[str, Any]]:
     if _store is None or not _store.is_dir():
         return []
