@@ -22,9 +22,11 @@ from ..cloud115.holds import HoldsUnavailable
 from ..db.transcode_models import TranscodeProblem, TranscodeStatus, TranscodeStep
 from ..dependencies.fetch import FetchError, WebFetch
 from ..dependencies.programs import ProgramError
+from ..library.journal import get_journal
 from .compare import compare
 from .folders import BadFolder, outside_libraries
 from .gpu import GpuTurn
+from .intake import Intake
 from .memory import free_memory
 from .process import ToolFailed
 from .program import ensure_ffmpeg
@@ -102,6 +104,20 @@ def _stat(path: Path) -> tuple[int, int] | None:
     return stat.st_size, stat.st_mtime_ns
 
 
+def _drop_copy(copy: Path, kept: Path, size: int | None) -> bool:
+    """(同步) 删掉 ``copy`` 与因此空了的文件夹. ``kept`` 不在或大小不同时不删, 返回假."""
+    if (now := _stat(kept)) is None or now[0] != size or copy == kept:
+        return False
+    try:
+        copy.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("transcoded copy not removed", error=str(exc))
+        return False
+    with suppress(OSError):
+        copy.parent.rmdir()
+    return True
+
+
 class TranscodeService:
     def __init__(
         self,
@@ -135,8 +151,7 @@ class TranscodeService:
         self._job_id: int | None = None
         self._progress = Progress()
         self.phase = TranscodePhase.IDLE
-        self.finished: Callable[[TranscodeJob], Awaitable[None]] | None = None
-        """一件做完之后要做的事, 启动时接上 (``app/bootstrap.py``)."""
+        self.intake = Intake(repo, hot, data_dir)
 
     # --- 生命周期 ---
 
@@ -198,7 +213,13 @@ class TranscodeService:
         if self._job_id == job_id:
             await self._halt()
         await self._drop_files(job_id)
+        await self.intake.release(await self._repo.change_transcode_job(job_id))
         return True
+
+    async def drop_output(self, job_id: int) -> bool:
+        """换进片库以后不传 115, 删掉输出文件夹里的那一份. 没删的返回假."""
+        row = await self._repo.transcode_job(job_id)
+        return row is not None and await self._drop_output(row)
 
     async def retry(self, job_id: int, *, anyway: bool = False, restart: bool = False) -> bool:
         """停着的、跳过的、取消的重新做. ``anyway``: 省得少也转. ``restart``: 扔掉做了一半的, 从选参数开始."""
@@ -240,6 +261,7 @@ class TranscodeService:
         state = await self._repo.transcode_state()
         if state.stopped is not None:  # 重启前自己停下的, 告警栏还要接着提醒
             self._raise_alert(TranscodeStop(state.stopped), state.error)
+        await self.intake.tidy()
         while True:
             again = False
             try:
@@ -259,6 +281,7 @@ class TranscodeService:
 
     async def _step(self) -> bool:
         """做一件. 返回真 = 马上再来一次."""
+        await self._tidy()
         if (await self._repo.transcode_state()).paused:
             self.phase = TranscodePhase.PAUSED
             return False
@@ -289,6 +312,22 @@ class TranscodeService:
             return False
         self.phase = TranscodePhase.WORKING
         return await self._watch(job, tools, output)
+
+    async def _tidy(self) -> None:
+        for job in await self._repo.transcodes_sent():
+            await self._drop_output(job)
+
+    async def _drop_output(self, job: TranscodeJob) -> bool:
+        """换进片库的, 删掉输出文件夹里留着的那一份. 片库里的不在时不删; 测试模式里可能要撤回, 也不删."""
+        if get_journal().active or job.replaced_at is None or job.output is None or job.media_file_id is None:
+            return False
+        media = await self._repo.get_media_file(job.media_file_id)
+        if job.id is None or media is None:
+            return False
+        if not await asyncio.to_thread(_drop_copy, Path(job.output), Path(media.path), job.output_size):
+            return False
+        await self._repo.change_transcode_job(job.id, output=None)
+        return True
 
     async def _obstacle(self, *, starting: bool = False) -> TranscodePhase | None:
         """现在不能转码的原因. 内存在开始时按设定的检查, 做的途中少到一半才停, 免得反复."""
@@ -344,7 +383,7 @@ class TranscodeService:
             )
         except NotWorthIt as exc:
             await self._clear(work)
-            await change(
+            job = await change(
                 job_id,
                 status=TranscodeStatus.SKIPPED,
                 problem=TranscodeProblem.SMALL_SAVING,
@@ -355,7 +394,7 @@ class TranscodeService:
             if exc.problem is TranscodeProblem.ENCODE_FAILED:
                 await self._encoder_works(tools)
             await self._clear(work)
-            await change(job_id, status=TranscodeStatus.PROBLEM, problem=exc.problem, detail=exc.detail)
+            job = await change(job_id, status=TranscodeStatus.PROBLEM, problem=exc.problem, detail=exc.detail)
             logger.info("transcode has a problem", job=job_id, problem=exc.problem.value)
         except HoldsUnavailable as exc:
             raise _Stop(TranscodeStop.HOLDS_UNKNOWN, str(exc)) from None
@@ -372,8 +411,7 @@ class TranscodeService:
                 finished_at=datetime.now(UTC),
             )
             logger.info("transcode done", job=job_id, verdict=outcome.verdict.value)
-        if self.finished is not None:
-            await self.finished(job)
+        await self.intake.release(job)
 
     async def _encoder_works(self, tools: Tools) -> None:
         """编码失败时先看是不是显卡本身不能用: 是的话全部停下, 不把排着的一个个标成有问题."""

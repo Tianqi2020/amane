@@ -4703,7 +4703,7 @@ class TranscodeConfig(SettingsModel):
     )
     upload_replaced: bool = Field(
         default=False,
-        description="替换以后, 把新文件打包加密传到 115, 放进对应来源的「NAS版」文件夹. 关着时在「转码」页里手动传",
+        description="替换以后, 把新文件打包加密传到 115, 放进对应来源的「NAS版」文件夹, 传完删掉本机那一份. 关着时在「转码」页里选传还是删",
     )
 
     @field_validator("output_folder", "replaced_folder")

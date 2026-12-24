@@ -477,8 +477,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
     cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, catalog=surfshark_nodes)  # (fork)
     cloud115_jobs = JobService(repo, lambda: config.hot, cold.data_dir, cloud115_hub, alerts=alerts)  # (fork)
-    cloud115_repack = RepackService(repo, lambda: config.hot, cold.data_dir, alerts=alerts, hub=cloud115_hub)  # (fork)
     transcode = TranscodeService(repo, lambda: config.hot, cold.data_dir, alerts=alerts)  # (fork)
+    cloud115_repack = RepackService(  # (fork)
+        repo, lambda: config.hot, cold.data_dir, alerts=alerts, hub=cloud115_hub, intake=transcode.intake
+    )
     llm_service = LocalServiceManager(config, repo)
     dependencies = build_dependency_service(  # (fork)
         lambda: config.hot,

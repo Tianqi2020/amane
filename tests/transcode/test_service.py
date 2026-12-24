@@ -26,6 +26,7 @@ from amane.db.transcode_models import (
 from amane.transcode import service as service_module
 from amane.transcode.encoder import Tools
 from amane.transcode.gpu import GpuTurn
+from amane.transcode.intake import TAKEN_FOLDER
 from amane.transcode.process import ToolFailed
 from amane.transcode.records import NotWorthIt, TranscodeTrouble, TranscodeWaits, plan_of
 from amane.transcode.runner import Progress, Transcoder
@@ -345,3 +346,75 @@ async def test_fetched_originals_queue_themselves_once(
         await bench.service.cancel(job.id or 0)
         await asyncio.sleep(0.1)
         assert (await bench.repo.query_transcode_jobs(list(TranscodeStatus)))[1] == 1, "取消了的不再排"
+
+
+@pytest.mark.parametrize(
+    ("changes", "kept", "dropped"),
+    [
+        ({"uploaded_at": datetime(2026, 1, 1, tzinfo=UTC)}, b"new", True),
+        ({}, b"new", False),
+        ({"uploaded_at": datetime(2026, 1, 1, tzinfo=UTC)}, b"other film", False),
+        ({"uploaded_at": datetime(2026, 1, 1, tzinfo=UTC)}, None, False),
+    ],
+)
+async def test_the_copy_goes_after_upload_when_the_library_has_it(
+    bench: Bench, tmp_path: Path, changes: dict[str, datetime], kept: bytes | None, dropped: bool
+) -> None:
+    """片库里的不在或大小不同时, 输出文件夹里的留着."""
+    row, output = await _replaced(bench, tmp_path, kept)
+    if changes:
+        await bench.repo.change_transcode_job(row.id or 0, uploaded_at=changes["uploaded_at"])
+
+    bench.service.start()
+    await asyncio.sleep(0.1)
+
+    assert output.exists() is not dropped and output.parent.exists() is not dropped
+    assert ((await bench.status(row)).output is None) is dropped
+
+
+@pytest.mark.parametrize(("replaced", "dropped"), [(True, True), (False, False)])
+async def test_the_copy_can_be_dropped_without_uploading(
+    bench: Bench, tmp_path: Path, replaced: bool, dropped: bool
+) -> None:
+    row, output = await _replaced(bench, tmp_path, b"new", replaced=replaced)
+    assert await bench.service.drop_output(row.id or 0) is dropped
+    assert output.exists() is not dropped
+    assert await bench.service.drop_output(row.id or 0) is False
+    assert await bench.service.drop_output(999) is False
+
+
+async def _replaced(
+    bench: Bench, tmp_path: Path, kept: bytes | None, *, replaced: bool = True
+) -> tuple[TranscodeJob, Path]:
+    """换进片库的一件: 转好的内容是 ``new``, 片库里现在是 ``kept``."""
+    library = await bench.repo.create_library("lib", str(tmp_path / "lib"))
+    path = tmp_path / "lib" / "ABC-1.mp4"
+    path.parent.mkdir()
+    if kept is not None:
+        path.write_bytes(kept)
+    media = await bench.repo.create_media_file(library.id or 0, path=str(path), size=3)
+    output = bench.output / "ABC-1" / "ABC-1.mp4"
+    output.parent.mkdir()
+    output.write_bytes(b"new")
+    [row] = await bench.add("ABC-1")
+    row = await bench.repo.change_transcode_job(
+        row.id or 0,
+        status=TranscodeStatus.DONE,
+        output=str(output),
+        output_size=3,
+        media_file_id=media.id,
+        replaced_at=datetime(2026, 1, 1, tzinfo=UTC) if replaced else None,
+    )
+    return row, output
+
+
+async def test_canceling_gives_back_the_repacked_original(bench: Bench, tmp_path: Path) -> None:
+    source = tmp_path / TAKEN_FOLDER / "5" / "ABC-1.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"x")
+    job = TranscodeJob(
+        origin=TranscodeOrigin.REPACK, source=str(source), source_size=1, source_mtime_ns=1, original_id=5
+    )
+    [row] = await bench.service.add([job])
+    assert await bench.service.cancel(row.id or 0)
+    assert not source.parent.exists()

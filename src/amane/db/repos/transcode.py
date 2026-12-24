@@ -201,14 +201,34 @@ class TranscodeRepoMixin(RepositoryMixinBase):
                 found |= set((await session.exec(stmt)).all())
         return found
 
-    async def transcodes_made(self, sha1s: Collection[str]) -> list[TranscodeJob]:
-        """内容是 ``sha1s`` 里某一个的转码成品, 新的在前."""
-        rows: list[TranscodeJob] = []
+    async def transcodes_made(self, match_key: str) -> list[TranscodeJob]:
+        """这个番号转好的, 新的在前."""
         async with self._session() as session:
-            for chunk in chunks(sorted(sha1s)):
-                stmt = select(TranscodeJob).where(col(TranscodeJob.output_sha1).in_(chunk))
-                rows.extend((await session.exec(stmt)).all())
-        return sorted(rows, key=lambda row: row.id or 0, reverse=True)
+            stmt = select(TranscodeJob).where(
+                col(TranscodeJob.match_key) == match_key, col(TranscodeJob.output_sha1).is_not(None)
+            )
+            return list((await session.exec(stmt.order_by(col(TranscodeJob.id).desc()))).all())
+
+    async def transcodes_unsent(self, match_key: str | None = None) -> list[TranscodeJob]:
+        """换进了片库、还没传到 115、转好的文件还在的. ``match_key``: 只要这个番号的."""
+        stmt = select(TranscodeJob).where(
+            col(TranscodeJob.replaced_at).is_not(None),
+            col(TranscodeJob.uploaded_at).is_(None),
+            col(TranscodeJob.output).is_not(None),
+            col(TranscodeJob.match_key) == match_key if match_key is not None else col(TranscodeJob.match_key) != "",
+        )
+        async with self._session() as session:
+            return list((await session.exec(stmt.order_by(col(TranscodeJob.id)))).all())
+
+    async def transcodes_sent(self) -> list[TranscodeJob]:
+        """换进了片库也传到了 115、输出文件夹里还留着一份的."""
+        async with self._session() as session:
+            stmt = select(TranscodeJob).where(
+                col(TranscodeJob.replaced_at).is_not(None),
+                col(TranscodeJob.uploaded_at).is_not(None),
+                col(TranscodeJob.output).is_not(None),
+            )
+            return list((await session.exec(stmt.order_by(col(TranscodeJob.id)))).all())
 
     async def transcodes_from(self, origin: TranscodeOrigin) -> list[TranscodeJob]:
         """这一来源还没结束的."""

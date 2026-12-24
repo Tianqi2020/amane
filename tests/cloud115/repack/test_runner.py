@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -86,6 +86,7 @@ def _runner(
     daily: int = 0,
     count: int | None = None,
     levels: Mapping[str, int] | None = None,
+    blocked: Callable[[], Awaitable[bool]] | None = None,
 ) -> RepackRunner:
     async def tune() -> None:
         pass
@@ -97,7 +98,15 @@ def _runner(
         await asyncio.sleep(0)
 
     limits = RunnerLimits(parallel=parallel, daily_bytes=daily, count=count, levels=levels or {})
-    return RepackRunner(repo, repacker, limits, tune=tune, progress=progress, sleep=sleep)  # type: ignore[arg-type]
+    return RepackRunner(
+        repo,
+        repacker,  # type: ignore[arg-type]
+        limits,
+        tune=tune,
+        progress=progress,
+        blocked=blocked,
+        sleep=sleep,
+    )
 
 
 async def _statuses(repo: Repository) -> dict[Cloud115OriginalStatus, int]:
@@ -187,6 +196,25 @@ async def test_daily_cap_waits(repo: Repository, monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(repo, "cloud115_uploaded_since", nothing)
     assert (await asyncio.wait_for(task, 5)).done == {Cloud115OriginalStatus.VERIFIED: 4}
+
+
+@pytest.mark.usefixtures("no_waiting")
+@pytest.mark.asyncio
+async def test_waits_while_transcoding_is_behind(repo: Repository) -> None:
+    await _seed(repo, 3)
+    repacker = FakeRepacker(repo)
+
+    async def blocked() -> bool:
+        return len(repacker.calls) == 2
+
+    runner = _runner(repo, repacker, parallel=1, blocked=blocked)
+    task = asyncio.create_task(runner.run())
+    await asyncio.sleep(0.2)
+    assert len(repacker.calls) == 2 and runner.blocked and not task.done()
+
+    repacker.calls.clear()
+    assert (await asyncio.wait_for(task, 5)).done == {Cloud115OriginalStatus.VERIFIED: 3}
+    assert not runner.blocked
 
 
 @pytest.mark.asyncio
