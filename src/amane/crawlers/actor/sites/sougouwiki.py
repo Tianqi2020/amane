@@ -28,6 +28,7 @@ from ....parsing.alias_clean import SECTION_LABELS, clean_actor_alias, has_secti
 from ...base import CrawlerProfile
 from ...cast_names import clean_cast_names  # (fork)
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
+from ...http import capture_detail  # (fork)
 from ...parsing import fc2_number, is_same_name
 from ...seesaawiki import ENCODING, encode_page_name  # (fork) 与 avwiki_perfect 共用页名编码
 from ..base import ActorCrawler
@@ -318,12 +319,13 @@ class SougouWikiActorCrawler(ActorCrawler):
             return None
         try:
             # 与按作品查的 sougouwiki_film 来源同一主机: 经主机门合计限速.
-            text = await paced(
-                self.client,
-                SEESAAWIKI_HOST,
-                SEESAAWIKI_INTERVAL,
-                lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
-            )
+            with capture_detail():  # (fork) 原文存下来: 解析改了能不联网重新解析
+                text = await paced(
+                    self.client,
+                    SEESAAWIKI_HOST,
+                    SEESAAWIKI_INTERVAL,
+                    lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
+                )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None
