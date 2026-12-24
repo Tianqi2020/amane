@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.aggregate.actor_identity import PriorVerdict, Resolution, SiteStatus
+from amane.aggregate.actor_identity import Assessment, Evidence, PriorVerdict, Resolution, SiteStatus
 from amane.aggregate.actor_withdraw import plan_withdrawal
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
@@ -183,6 +183,24 @@ def test_untrusted_sites_of_uses_prior_verdict_for_absent_sites() -> None:
     assert untrusted_sites_of(resolution, prior) == {"minnano": "held", "wikipedia": "held"}
     # 用户认定可信的站不算
     assert untrusted_sites_of(resolution, prior, user_trusted={"minnano"}) == {"wikipedia": "held"}
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ({"two_people": "乙野みく"}, {"javdb": "foreign"}),
+        ({"misfiled_page": "乙野みく"}, {"javdb": "foreign"}),
+        ({"excluded_actor_ids": [2]}, {"javdb": "unused"}),
+    ],
+)
+def test_page_of_someone_else_is_withdrawn_as_foreign(detail: dict[str, object], expected: dict[str, str]) -> None:
+    """页面归错人、混着两个人的: 只有它列过的别名照撤, 不看展示名是不是短名; 别的原因没用上的页面仍按收窄后的口径."""
+    assessments = {
+        "javdb": Assessment(Evidence.NONE, detail=detail),
+        "minnano": Assessment(Evidence.CONFIRMED, detail=detail),
+    }
+    status = {"javdb": SiteStatus.UNUSED, "minnano": SiteStatus.ACCEPTED}
+    assert untrusted_sites_of(Resolution(status=status, assessments=assessments), {}) == expected
 
 
 async def _seed(repo: Repository) -> int:

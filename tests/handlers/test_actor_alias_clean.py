@@ -71,7 +71,7 @@ def test_plan_only_cleans_scraped_aliases() -> None:
         ("小幡舞弓（おばたまゆみ）*2", "小幡舞弓"),
         ("平沢すず【登録重複】", "平沢すず"),
         ("内藤斐奈（ないとうあやな", "内藤斐奈"),
-        ("ERIKA（モカ、MOKA）", "ERIKA（モカ、MOKA）"),  # 括号里是另一个艺名: 不动
+        ("花野香（月ワイフ）", "花野香（月ワイフ）"),  # 括号里分不清是不是名字: 不动
         ("高瀬りな（2020）", "高瀬りな（2020）"),
         ("手動で足した県立3組", "手動で足した県立3組"),  # 要整条删的: 没有站列过就不删
         ("イメージ（春原アイリ", "イメージ（春原アイリ"),
@@ -85,11 +85,12 @@ def test_unlisted_rows_are_only_rewritten(alias: str, kept: str) -> None:
     assert [(d.alias, d.cleaned, d.sites) for d in plan.drops] == ([] if kept == alias else [(alias, (kept,), ())])
 
 
-@pytest.mark.parametrize("raw", [{}, {"minnano": {"name": "花野ひかり、星野ひかり"}}], ids=["没有站列", "有站列"])
-def test_joined_row_becomes_one_row_per_name(raw: dict[str, object]) -> None:
-    plan = plan_alias_cleaning(["花野ひかり、星野ひかり", "月野"], raw=raw)
+@pytest.mark.parametrize("joined", ["花野ひかり、星野ひかり", "花野ひかり（星野ひかり）"])
+@pytest.mark.parametrize("listed", [False, True], ids=["没有站列", "有站列"])
+def test_joined_row_becomes_one_row_per_name(joined: str, listed: bool) -> None:
+    plan = plan_alias_cleaning([joined, "月野"], raw={"minnano": {"name": joined}} if listed else {})
     assert plan.kept == ["花野ひかり", "星野ひかり", "月野"]
-    assert [(d.alias, d.rule) for d in plan.drops] == [("花野ひかり、星野ひかり", RULE_JOINED)]
+    assert [(d.alias, d.rule) for d in plan.drops] == [(joined, RULE_JOINED)]
 
 
 def test_plan_keeps_what_the_user_reverted() -> None:

@@ -15,6 +15,7 @@ from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetGroupDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.actor_stage_name import StageNameUpdater
 from amane.handlers.models import ActorScrapePayload
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 
@@ -250,7 +251,6 @@ async def test_alias_shared_by_several_actors_is_not_evidence(repo: Repository) 
 async def test_short_kana_display_name_is_not_a_weak_link(repo: Repository) -> None:
     """展示名本身就是短假名的演员 (つぼみ): 页面主名与展示名一致, 不是靠别名命中, 有佐证作品时连接可靠;
     短假名只是页面别名里列的 (命中的是别人名下的别名) 时仍算弱连接."""
-    from amane.handlers.actor_stage_name import StageNameUpdater
 
     await _sougou_pair(repo, "初美沙希", "つぼみ", a_films=1, b_films=1)
     [tsubomi] = await repo.get_actors_by_names(["つぼみ"])
@@ -274,7 +274,6 @@ async def test_short_kana_display_name_is_not_a_weak_link(repo: Repository) -> N
 
 async def test_no_films_skip_is_counted(repo: Repository) -> None:
     """一方 0 部作品而没提出待审: 计入 ``no_films_skipped`` (并记日志), 不是悄悄丢掉."""
-    from amane.handlers.actor_stage_name import StageNameUpdater
 
     a, _b = await _sougou_pair(repo, "甲", "乙", a_films=1, b_films=0)
     meta = ActorMetadata(name="甲", aliases=["甲", "乙"], film_numbers=["A-0"])
@@ -300,6 +299,51 @@ async def _give_snapshot(
     ]
     records.append(ActorIdentityDraft(site, "confirmed", status, common, 5, "测试", {}, None))
     await repo.replace_actor_identity_records(actor_id, records)
+
+
+@pytest.mark.parametrize(
+    "source", [FacetDedupSource.SOUGOUWIKI, FacetDedupSource.SITE_ID, FacetDedupSource.CAST_NAME, FacetDedupSource.RULE]
+)
+async def test_pair_that_proves_nothing_is_withdrawn_whatever_proposed_it(
+    repo: Repository, source: FacetDedupSource
+) -> None:
+    """(fork) 只靠单独一个名连上的旧待审, 哪个来源提的都撤回; 换成全名就留给人看."""
+    rows: dict[str, int] = {}
+    for name in ("なつき", "乙川花子"):
+        await repo.upsert_metadata(f"MY-{len(rows)}", actors=[f"甲野{name}"])
+        await repo.upsert_metadata(f"ELSE-{len(rows)}", actors=[name])
+        for actor_id in (await _female(repo, f"甲野{name}"), await _female(repo, name)):
+            await repo.update_actor(actor_id, aliases=[name])
+        row = await repo.add_pending_facet_dedup(
+            FacetGroupDraft(kind=FacetKind.ACTOR, names=[f"甲野{name}", name], reason="旧", source=source)
+        )
+        assert row is not None and row.id is not None
+        rows[name] = row.id
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, rows["なつき"]) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, rows["乙川花子"]) is not RejudgeOutcome.WITHDRAW
+
+
+@pytest.mark.parametrize(("credited", "kept"), [("乙川月子", True), ("丙山星子", False)])
+async def test_official_credit_under_the_other_name_keeps_the_pending_row(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, credited: str, kept: bool
+) -> None:
+    """(fork) 官方出演者栏把一方的影片署成另一方的名字: 站点材料说「不构成证据」也留给人工; 署的是第三个名字就照常撤回."""
+
+    async def settled(self: StageNameUpdater, names: object) -> str:
+        return "站点把两人分开"
+
+    monkeypatch.setattr(StageNameUpdater, "settled_names", settled)
+    for number in ("AA-1", "AA-2"):
+        official = {"number": number, "actors": [{"name": credited, "source_person_id": "77"}]}
+        await repo.upsert_metadata(number, actors=["甲野花子"], raw={"dmm": official})
+    await repo.upsert_metadata("BB-1", actors=["乙川月子"])
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(kind=FacetKind.ACTOR, names=["甲野花子", "乙川月子"], reason="旧", source=FacetDedupSource.RULE)
+    )
+    assert row is not None and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is (RejudgeOutcome.KEEP if kept else RejudgeOutcome.WITHDRAW)
 
 
 async def test_second_site_evidence_turns_pending_into_auto_merge(repo: Repository) -> None:
@@ -351,18 +395,35 @@ async def test_scrape_time_auto_merges_with_second_evidence(repo: Repository) ->
     assert await repo.get_actor(b) is None
 
 
-async def test_page_without_her_own_films_is_never_merged_by_rejudge(repo: Repository) -> None:
-    """(审查第 3 轮) 同名另一人的页面 (列了作品却与她零重合) 提的待审, 重审也不自动合并: 对方的作品再多、有第二条证据也一样."""
-    a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=2)
-    await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
-    meta = ActorMetadata(name="甲野花子", aliases=["乙川花子"], film_numbers=["B-0", "B-1"])
-    handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
-    assert (await handler.handle(ActorScrapePayload(actor_id=a))).success
-    [row] = [r for r in (await repo.list_facet_dedup_reviews())[0] if r.source is FacetDedupSource.SOUGOUWIKI]
-    assert row.status is FacetDedupStatus.PENDING and row.id is not None
+@pytest.mark.parametrize(
+    ("name", "sites", "expected"),
+    [
+        pytest.param("甲野花子", ("minnano",), RejudgeOutcome.KEEP, id="one-other-site"),
+        pytest.param("甲野花子", ("minnano", "javstash"), RejudgeOutcome.AUTO, id="two-other-sites-stand-on-their-own"),
+        pytest.param("なつき", (), RejudgeOutcome.WITHDRAW, id="found-by-a-given-name"),
+    ],
+)
+async def test_page_without_her_own_films_needs_other_sites(
+    repo: Repository, name: str, sites: tuple[str, ...], expected: RejudgeOutcome
+) -> None:
+    """(审查第 3 轮) 同名另一人的页面 (列了作品却与她零重合) 提的待审, 对方的作品再多、只有一个别的站互列也不自动合并;
+    (fork) 不靠这一页也有两个独立站点组互列时合并; 按通用名搜到的撤回, 刮削时也不提."""
+    a, b = await _sougou_pair(repo, name, "乙川花子", a_films=1, b_films=2)
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(kind=FacetKind.ACTOR, names=[name, "乙川花子"], reason="旧", source=FacetDedupSource.SOUGOUWIKI)
+    )
+    assert row is not None and row.id is not None
+    meta = ActorMetadata(name=name, aliases=["乙川花子"], film_numbers=["B-0", "B-1"], source_url="https://wiki/1")
+    await _give_snapshot(repo, a, "sougouwiki", meta, common=0)
+    for site in sites:
+        await _give_snapshot(repo, a, site, ActorMetadata(name=name, aliases=["乙川花子"]))
     p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
-    assert outcome_of(p, row.id) is RejudgeOutcome.KEEP and "作品表对不上" in p.samples["keep"][0].reason
-    assert await repo.get_actor(b) is not None
+    assert outcome_of(p, row.id) is expected
+    if expected is RejudgeOutcome.KEEP:
+        assert "作品表对不上" in p.samples["keep"][0].reason
+    outcome = await StageNameUpdater(repo, _hot()).apply(a, meta)
+    assert outcome.merged == int(expected is RejudgeOutcome.AUTO) and outcome.pending == 0
+    assert (await repo.get_actor(b) is None) is (expected is RejudgeOutcome.AUTO)
 
 
 async def _set_gender(repo: Repository, actor_id: int, gender: ActorGender) -> None:
@@ -412,6 +473,8 @@ async def test_weak_name_site_id_without_film_overlap_is_not_evidence(repo: Repo
     await repo.upsert_metadata("MY-1", actors=["甲野花子"])
     await repo.upsert_metadata("ELSE-1", actors=["YURI"])
     a, b = await _female(repo, "甲野花子"), await _female(repo, "YURI")
+    ids = {"avbase": "4826"}
+    await _give_snapshot(repo, b, "avbase", ActorMetadata(name="甲野花子", provider_ids=ids), common=0)
     handler = ActorScrapeHandler(
         repo,
         _Factory(
@@ -424,11 +487,9 @@ async def test_weak_name_site_id_without_film_overlap_is_not_evidence(repo: Repo
     assert (await handler.handle(ActorScrapePayload(actor_id=a))).success
     row = (await repo.list_facet_dedup_reviews())[0][0]
     assert row.id is not None and row.status is FacetDedupStatus.PENDING
-    ids = {"avbase": "4826"}
     await _give_snapshot(
         repo, a, "avbase", ActorMetadata(name="甲野花子", aliases=["YURI"], provider_ids=ids), common=0
     )
-    await _give_snapshot(repo, b, "avbase", ActorMetadata(name="甲野花子", provider_ids=ids), common=0)
     assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row.id) is RejudgeOutcome.KEEP
     await _give_snapshot(
         repo, a, "avbase", ActorMetadata(name="甲野花子", aliases=["YURI"], provider_ids=ids), common=1

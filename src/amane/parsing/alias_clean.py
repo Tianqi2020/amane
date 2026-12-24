@@ -27,16 +27,20 @@
    假名名字后的假名 (``ゆり（ゆりあ）``)、拉丁字母后的拉丁字母不当读音, 那多半是另一个写法.
 
 8. (fork) 一条里连写了几个名字 (``split_joined_alias``): 括号外的「、」或逗号两边都像名字时拆开 (``滝冬ひかり、巴ひかり``, 维基数据的别名多是「名字、读音」); 「＝」只在两边都有汉字时拆
-   (``若菜あゆみ＝椎名綾``), 片假名外国人名里的「＝」是连字符, 不拆. 先拆后清, 见 ``clean_actor_aliases``.
+   (``若菜あゆみ＝椎名綾``), 片假名外国人名里的「＝」是连字符, 不拆. 末尾括号里是另一个艺名的 (``碧しの（篠めぐみ）``、``ERIKA（モカ、MOKA）``) 拆成几条: 括号里只有一段时要三个字以上、
+   有汉字、没有片假名 (``果奈（舞ワイフ）`` 是厂牌), 不含类别名与职业说明; 几段并列的本来就是一串名字. 年份 (``高瀬りな（2020）``) 是区分同名的人用的, 不拆. 先拆后清, 见 ``clean_actor_aliases``.
 
 9. (fork) 整条就是职业说明 (``アイドル``)、店铺业种 (``ホテヘル``) 或内置影片类别的日文名 (``イメージビデオ``, 两个字以上) 的丢弃: 资料站把称呼、体裁填进了别名栏,
    留着会让简介里的普通词被当成人名. 只比整条, 名字里含这些词的 (``モデル系あやか``) 不动.
 
 10. (fork) 素人片的出演称呼与连写在一起的作品名丢弃 (整条不要, 夹着的名字分不准, 原值记在纠正记录里): 以「素人」结尾 (``ゆみか素人``)、
    「素人」加一个字母 (``素人Y``)、中间带「#」的 (``個撮ナンパ#ヤリマン黒ギャル``)、超过 ``_MAX_NAME_WITH_GENRE`` 字又含内置影片类别名的
-   (``巨尻女子プロレスラー茉実耶``). 「素人」开头接名字的 (``素人みお``) 是别的站照署名列的, 不动.
+   (``巨尻女子プロレスラー茉実耶``). 「素人」开头接名字的 (``素人みお``) 是别的站照署名列的, 不动. 名字后连着 MGS 素人厂牌名的
+   (``羽田莉子ラグジュTV``) 分界明确, 只去掉厂牌名.
 
-保留: 单字艺名、``@LISA`` 这类带符号的名字、``あかね麗（二階堂麗）`` 这类括号里是另一个艺名的写法 (由 ``split_actor_aliases`` 拆)、
+11. (fork) 带下划线的字母数字串 (``shibuya_akari_``) 是社交账号名, 不是艺名, 丢弃: 资料站把账号填进了别名栏. 不带下划线的 (``@LISA``、``remon.``) 不动.
+
+保留: 单字艺名、``@LISA`` 这类带符号的名字、
 ``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
 数字在第 5 条只认紧挨「vol / file / # / TV / 発禁」之类系列词的, 第 6 条再认「三个字以上的名字之后紧跟编号」.
 """
@@ -85,6 +89,7 @@ _DESCRIPTOR = re.compile(
     r"(?:AV|セクシー|グラビア|元|黒|白)?(?:女優|タレント|アイドル|モデル|歌手|声優|ストリッパー|ギャル|グラドル|コスプレイヤー|インフルエンサー|配信者)"
     r"|ホテヘル|デリヘル|ピンサロ|イメクラ|キャバクラ|(?:ソープ|ヘルス|風俗|キャバ)嬢"
 )
+_DESCRIPTOR_WORD = re.compile(r"女優|タレント|アイドル|モデル|歌手|声優|現役|新人|名義|名称|旧名|別名|本名|芸名|表記")
 _HAN = re.compile(r"[\u3005\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _LATIN_ONLY = re.compile(r"[A-Za-z][A-Za-z\s.'\-/／]*")
 _LATIN_NAME = re.compile(r"@?[A-Za-z][A-Za-z0-9\s.'\-@]*")
@@ -97,10 +102,15 @@ _LEADING_EDITOR = re.compile(r"^【[^【】]*】\s*(?P<rest>.+)$")
 _EDITOR_MARK = re.compile(r"【[^【】]*】")
 _LIST_SEPARATOR = re.compile("[、，,]")
 _EQUALS = re.compile("[＝=]")
+_KATAKANA = re.compile(r"[\u30a1-\u30fa\uff66-\uff9d]")
+_MIN_BRACKETED_NAME = 3
 # (fork) 第 10 条
 _AMATEUR_CREDIT = re.compile(r".+素人|素人[A-Za-z]")
 _INNER_HASH = re.compile(r"\S#\S")
 _MAX_NAME_WITH_GENRE = 12
+_AMATEUR_LABEL = re.compile(r"\s*(?:ラグジュ|シロウト|ナンパ|ドキュメン)[TＴ][VＶ]", re.IGNORECASE)
+# (fork) 第 11 条
+_ACCOUNT_NAME = re.compile(r"(?=.*_)@?[A-Za-z0-9_.]+")
 # (fork) 第 9 条: 一个字的类别名 (``妹``) 与艺名撞上的可能大, 不比
 _MIN_COMMON_WORD = 2
 
@@ -145,6 +155,7 @@ RULE_BRACKET_NOTE = "7 读音 / 说明 / 编辑标记"
 RULE_JOINED = "8 几个名字连写"
 RULE_COMMON_WORD = "9 普通词"
 RULE_CREDIT = "10 出演称呼 / 连写的作品名"
+RULE_ACCOUNT = "11 网络账号名"
 #: (fork) 只改写、不丢名字的规则: 哪个站都没列过的别名行也按它们改写 (``handlers/actor_alias_clean.py::plan_alias_cleaning``).
 REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE, RULE_JOINED})
 #: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
@@ -164,13 +175,41 @@ def split_joined_alias(value: str) -> list[str]:
     for part in parts:
         halves = [half.strip() for half in split_outside_brackets(part, _EQUALS)]
         joined = len(halves) > 1 and all(_looks_like_name(half) and _HAN.search(half) for half in halves)
-        out.extend(halves if joined else [part])
+        out.extend(halves if joined else _split_bracketed_names(part))
     return out
+
+
+def _split_bracketed_names(text: str) -> list[str]:
+    """(fork) 第 8 条: ``名字（另一个艺名）`` → 括号外的名字与括号里的各个名字; 括号里不像名字的原样一条."""
+    match = _TAIL_GROUP.match(text)
+    if match is None or not _looks_like_credit_name(match.group("head")):
+        return [text]
+    head, inner = match.group("head").strip(), match.group("inner")
+    names = [name.strip() for name in _LIST_SEPARATOR.split(inner)]
+    if len(names) > 1:
+        fits = all(_looks_like_credit_name(name) for name in names)
+    else:
+        fits = len(inner) >= _MIN_BRACKETED_NAME and _looks_like_name(inner) and _HAN.search(inner) is not None
+        fits = fits and _KATAKANA.search(inner) is None
+    noted = any(_DESCRIPTOR_WORD.search(name) or _has_genre_word(name) or has_section_label(name) for name in names)
+    return [head, *names] if fits and not noted else [text]
+
+
+def _looks_like_credit_name(text: str) -> bool:
+    """两个字以上的汉字 / 假名名字, 或拉丁字母名字."""
+    return _looks_like_name(text) or (len(text) >= 2 and _LATIN_ONLY.fullmatch(text) is not None)
 
 
 def strip_editor_marks(name: str) -> str:
     """(fork) 去掉名字里的【】编辑标记 (``平沢すず【登録重複】``); 整条只有标记时返回空串."""
     return _EDITOR_MARK.sub("", name).strip()
+
+
+def tidy_page_name(name: str) -> str:
+    """(fork) 页面主名去掉【】编辑标记与末尾悬着的标点 (``一条みお-``); 整条只有标记时原样返回."""
+    text = strip_editor_marks(name)
+    match = _DANGLING_PUNCT.match(text)
+    return (match.group("head").strip() if match else text) or name
 
 
 def _looks_like_name(part: str) -> bool:
@@ -181,8 +220,9 @@ def _looks_like_name(part: str) -> bool:
 
 def clean_actor_aliases(value: str) -> list[str]:
     """(fork) 页面给的一个名字 -> 可以写进别名的写法: 连写的先拆, 每段按 ``clean_actor_alias`` 清洗, 判为垃圾的不要."""
-    cleaned = (clean_actor_alias(part) for part in split_joined_alias(value))
-    return list(dict.fromkeys(name for name in cleaned if name))
+    cleaned = [name for part in split_joined_alias(value) if (name := clean_actor_alias(part))]
+    # 去掉末尾的编辑标记或标点之后才看得出括号里是另一个名字 (``花野麗（星野麗）-``): 再拆一次
+    return list(dict.fromkeys(part for name in cleaned for part in split_joined_alias(name)))
 
 
 def explain_actor_alias(value: str) -> tuple[str | None, str | None]:
@@ -227,8 +267,15 @@ def _clean(value: str, rules: list[str]) -> str | None:
     if is_common_word(text):  # (fork) 第 9 条
         rules.append(RULE_COMMON_WORD)
         return None
+    if (label := _AMATEUR_LABEL.search(text)) is not None:  # (fork) 第 10 条: 名字后连着厂牌名
+        rules.append(RULE_CREDIT)
+        head = text[: label.start()]
+        return _clean(head, rules) if label.end() == len(text) and _looks_like_name(head) else None
     if _is_credit(text):  # (fork) 第 10 条
         rules.append(RULE_CREDIT)
+        return None
+    if _ACCOUNT_NAME.fullmatch(unicodedata.normalize("NFKC", text)):  # (fork) 第 11 条
+        rules.append(RULE_ACCOUNT)
         return None
     return text
 
@@ -254,11 +301,13 @@ def _is_credit(text: str) -> bool:
     plain = unicodedata.normalize("NFKC", text)
     if _AMATEUR_CREDIT.fullmatch(plain) or _INNER_HASH.search(plain):
         return True
-    key = match_key(plain)
-    # 两三个假名的类别名 (キス / レズ) 会撞上片假名写的外国人名, 只比含汉字或四个字以上的
-    return len(key) > _MAX_NAME_WITH_GENRE and any(
-        word in key for word in _genre_words() if len(word) >= 4 or _HAN.search(word)
-    )
+    return len(match_key(plain)) > _MAX_NAME_WITH_GENRE and _has_genre_word(plain)
+
+
+def _has_genre_word(text: str) -> bool:
+    """(fork) 含内置影片类别名. 两三个假名的类别名 (キス / レズ) 会撞上片假名写的外国人名, 只比含汉字或四个字以上的."""
+    key = match_key(text)
+    return any(word in key for word in _genre_words() if len(word) >= 4 or _HAN.search(word))
 
 
 def _bracket_note_head(text: str) -> str | None:

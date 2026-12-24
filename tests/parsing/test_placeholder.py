@@ -166,6 +166,16 @@ def test_label_fields() -> None:
         ("ルー", "ルー"),
         ("-", None),
         ("【重複】", "【重複】"),
+        # (fork) 第 10 条: 名字后连着素人厂牌名的只去厂牌名; 第 11 条: 社交账号名
+        ("羽田莉子ラグジュTV", "羽田莉子"),
+        ("南海志保 ラグジュＴＶ", "南海志保"),
+        ("ラグジュTV", None),
+        ("ナンパTVゆい", None),
+        ("shibuya_akari_", None),
+        ("@totsuka_ruu2", None),
+        ("remon.", "remon."),
+        ("ai.", "ai."),
+        ("RUU2", "RUU2"),
     ],
 )
 def test_clean_actor_alias(raw: str, cleaned: str | None) -> None:

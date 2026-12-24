@@ -906,36 +906,37 @@ async def test_latest_name_without_a_sougouwiki_page(repo: Repository) -> None:
 
 
 @pytest.mark.parametrize(
-    ("own_listed", "merged"),
+    ("display", "own_listed", "status"),
     [
-        pytest.param(False, False, id="own-films-not-on-the-page-goes-pending"),
-        pytest.param(True, True, id="own-film-on-the-page-merges-under-the-full-name"),
+        pytest.param("有栖すず", False, FacetDedupStatus.PENDING, id="own-films-not-on-the-page-goes-pending"),
+        pytest.param("Alice", False, None, id="only-a-given-name-links-them-is-not-proposed"),
+        pytest.param("Alice", True, FacetDedupStatus.AUTO_MERGED, id="own-film-on-the-page-merges-under-the-full-name"),
     ],
 )
 @pytest.mark.asyncio
 async def test_merge_needs_the_actors_own_evidence_for_the_page(
-    repo: Repository, own_listed: bool, merged: bool
+    repo: Repository, display: str, own_listed: bool, status: FacetDedupStatus | None
 ) -> None:
     """(fork) 页面带出的合并还要本演员自己对这一页有身份证据 (作品重合, 或页面主名就是她不是通用名的展示名), 否则只提待审;
-    通用名演员并入页面标题里的全名演员时展示名取全名 (3130 Alice 曾并掉 鈴木ありす 并把展示名改成 Alice)."""
-    alice = await _actor(repo, "Alice", ["QBD-011"])
+    只靠单独一个名连上的连待审也不提; 通用名演员并入页面标题里的全名演员时展示名取全名 (3130 Alice 曾并掉 鈴木ありす 并把展示名改成 Alice)."""
+    alice = await _actor(repo, display, ["QBD-011"])
     other = await _actor(repo, "鈴木ありす", ["HUNT-797"])
     films = ["HUNT-797", *(["QBD-011"] if own_listed else [])]
-    meta = _meta(names=["鈴木ありす", "Alice"], current=None, films=films, page_name="鈴木ありす")
+    meta = _meta(names=["鈴木ありす", display], current=None, films=films, page_name="鈴木ありす")
 
     outcome = await StageNameUpdater(repo, _hot()).apply(alice, meta)
 
     rows, _ = await repo.list_facet_dedup_reviews()
-    if merged:
+    if status is FacetDedupStatus.AUTO_MERGED:
         assert outcome.merged == 1
         survivor = outcome.actor_id if outcome.actor_id is not None else alice
         assert await _name(repo, survivor) == "鈴木ありす"
         assert [r.status for r in rows] == [FacetDedupStatus.AUTO_MERGED]
     else:
         assert outcome.merged == 0
-        assert await _name(repo, alice) == "Alice" and await _name(repo, other) == "鈴木ありす"
-        assert [r.status for r in rows] == [FacetDedupStatus.PENDING]
-        assert "对不上" in rows[0].reason
+        assert await _name(repo, alice) == display and await _name(repo, other) == "鈴木ありす"
+        assert [r.status for r in rows] == ([status] if status else [])
+        assert all("对不上" in r.reason for r in rows)
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from amane.utils.name_variants import (
     find_variant_groups,
     kana_fold,
     kana_key,
+    latin_name_fits,
     romaji_keys,
     variant_matches,
 )
@@ -288,3 +289,21 @@ def test_mixed_han_kana_names_group_by_kana_fold(a: str, b: str) -> None:
     groups = find_variant_groups([a, b, "無関係太郎"])
     assert [g.names for g in groups] == [frozenset({a, b})]
     assert groups[0].evidence[0].kind == "KANA"
+
+
+@pytest.mark.parametrize(
+    ("name", "latin", "fits"),
+    [
+        ("叶ライラ", "Raira Kano", True),
+        ("叶ライラ", "Kano Raira", True),
+        ("叶ライラ", "Lyra Kano", False),
+        ("叶ライラ", "Raira", False),  # 只有名
+        ("叶ライラ", "叶 Raira", False),
+        ("さくらまひる", "Mahiru Sakura", False),  # 没有汉字的姓, 走读音对应
+        ("櫻まひる", "Mahiru Sakura", True),
+        ("宮あい", "Ai Miya", False),  # 名太短
+        ("", "", False),
+    ],
+)
+def test_latin_name_fits(name: str, latin: str, fits: bool) -> None:
+    assert latin_name_fits(name, latin) is fits

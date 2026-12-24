@@ -14,6 +14,7 @@
 - (fork) ``cast_name`` (演员刮削: 靠影片侧证据采信的页面名字是另一位演员的名字): 只撤回不合并. 名字已不存在 / 用户判过 / 一方没有作品 -> 撤回;
   任一方靠影片侧证据采信的站点快照仍命中对方时, 连接按 ``StageNameUpdater.link_weakness`` 判: 有一条可靠就保持待审, 命中的全是多人共用别名 /
   短假名 -> 撤回; 找不到命中对方的快照时不离线判, 保持.
+- (fork) 演员的待审按上面判为保持的, 再看库里材料是否已说明不构成同一人的证据 (``aggregate/actor_pair_settle.py``, 与提待审同一口径) -> 撤回.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from ...aggregate.actor_dup import (
 )
 from ...aggregate.actor_identity import SiteStatus, page_entity_names  # (fork)
 from ...aggregate.actor_second_evidence import UNTRUSTED_STATUSES
+from ...aggregate.name_strength import is_generic_name
 from ...aggregate.unmask import MASK_CHARS, UnmaskOptions
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
@@ -42,6 +44,7 @@ from ...db.repo_types import _utcnow
 from ...db.repos.facet_dedup_reviews import pending_evidence
 from ...enums import ActorField, SiteName
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
+from ...handlers.actor_official_name import official_name_of  # (fork)
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, UNBACKED_PAGE, StageNameUpdater
 from ...handlers.facet_dedup import (
     FacetDedupHandler,
@@ -136,6 +139,16 @@ class FacetDedupRejudger(RowRejudger):
                 # (fork, 审查第 3 轮) 这一来源的证据不成立了, 行上还有别的来源的证据: 不撤
                 outcome = RejudgeOutcome.KEEP
                 reason = f"{reason}; 但另有证据 ({'、'.join(sources[1:])}), 仍交人工"
+            if (
+                outcome in (RejudgeOutcome.KEEP, RejudgeOutcome.NEEDS_RESCRAPE) and row.kind is FacetKind.ACTOR
+            ):  # (fork)
+                if len(set(row.names)) < 2:
+                    outcome, reason = RejudgeOutcome.WITHDRAW, "两个名字已是同一位演员 (改过名 / 合并过)"
+                elif (settled := await updater.settled_names(row.names)) is not None:
+                    if official := await self._official_link(row):
+                        reason = f"{reason}; {official}"
+                    else:
+                        outcome, reason = RejudgeOutcome.WITHDRAW, settled
             out.append(
                 RejudgeVerdict(
                     row_id=row.id,
@@ -149,6 +162,17 @@ class FacetDedupRejudger(RowRejudger):
         if dup_index is not None:
             out = await self._cross_check_merges(out, dup_index)
         return out
+
+    async def _official_link(self, row: FacetDedupReview) -> str | None:
+        """(fork) 官方出演者栏现在仍把一方的影片署成另一方的名字 (``unify_official_name`` 因名字被占而记的待审): 材料说明不了, 留给人工."""
+        if FacetDedupSource.RULE not in {source for source, _ in pending_evidence(row)}:
+            return None
+        for actor in await self._repo.get_actors_by_names(row.names):
+            if actor.id is None or (found := await official_name_of(self._repo, actor.id)) is None:
+                continue
+            if found.name != actor.name and found.name in row.names:
+                return f"官方出演者栏把 {actor.name} 的影片署名为「{found.name}」({found.basis}; 影片 {', '.join(found.films[:5])})"
+        return None
 
     async def _cross_check_merges(self, verdicts: list[RejudgeVerdict], index: _DupIndex) -> list[RejudgeVerdict]:
         """同一个演员出现在 >=2 条要自动合并的行里 (甲/乙、甲/丙 各自判强, 合并后乙丙也成了同一人): 行与行之间两两再核硬反证, 有冲突整块转保留."""
@@ -354,7 +378,10 @@ class FacetDedupRejudger(RowRejudger):
                 f"有冲突: {'; '.join(hard)}, 现行规则不自动合并, 仍交人工",
                 {"evidence": evidence, "contradictions": hard},
             )
-        if not page_backed:
+        if not page_backed and not check.second.strong:
+            if is_generic_name(owner.name):  # (fork)
+                why = f"「{owner.name}」是通用名, 按它搜到的页面没有她的片, 多半是同名的另一个人, 页面上的名字不算她的"
+                return RejudgeOutcome.WITHDRAW, why, {"evidence": evidence, "link_lost": True}
             return RejudgeOutcome.KEEP, f"有冲突: {UNBACKED_PAGE}, 现行规则不自动合并, 仍交人工", {"evidence": evidence}
         second_summary = ""
         backed = updater.profile_backs(meta, evidence)  # (fork) 页面有资料 / 头像、不是占位: 不再要求独立作品数 (#9)
@@ -377,7 +404,8 @@ class FacetDedupRejudger(RowRejudger):
             second_summary = second.summary()
         elif note := check.note:
             second_summary = note
-        single_note = updater.single_source_note(evidence, profile=backed)
+        # (fork) 靠第二条证据合并的不写「靠单一信息源放宽」
+        single_note = "" if second_summary and evidence < need else updater.single_source_note(evidence, profile=backed)
         # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
         # (fork) 现名与刮削同一口径 (avbase 原创作品署名 > 资料站主名 > sougouwiki 跳转, ``StageNameUpdater.latest_name``)
         decided = await updater.latest_name(owner, meta)
