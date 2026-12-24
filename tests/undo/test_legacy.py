@@ -40,3 +40,14 @@ async def test_old_jsonl_is_imported_once_and_restores(repo: Repository) -> None
     assert result is not None and result.restored == 1
     async with repo._session() as session:
         assert [a.name for a in (await session.exec(select(Actor))).all()] == ["示例演员甲"]
+
+
+async def test_a_half_written_line_does_not_block_the_rest(repo: Repository) -> None:
+    async with repo._session() as session:
+        archive = undo_dir(session).parent
+    archive.mkdir(parents=True, exist_ok=True)
+    row = {"id": 7, "raw": {"id": 7, "name": "示例演员乙"}, "children": {}}
+    good = json.dumps({"kind": "actor", "row": row}, ensure_ascii=False)
+    (archive / _NAME).write_text(good + "\n" + good[:20], encoding="utf-8")
+
+    assert await repo.import_legacy_orphan_archives() == 1

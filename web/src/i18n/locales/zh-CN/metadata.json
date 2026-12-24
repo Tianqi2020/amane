@@ -613,7 +613,7 @@
     "deleteFacetAddRule": "同时加入剔除名单, 后续刮削时自动剔除",
     "deleteFacetsBody": "将从所有影片中移除 {{count}} 个分类",
     "batchDeleteMissing": "{{count}} 项已不存在",
-    "deleteUserTagBody": "确定永久删除用户标签 「{{name}}」？将从所有影片上移除该标签",
+    "deleteUserTagBody": "确定删除用户标签 「{{name}}」？将从所有影片上移除该标签, 可在「数据 › 修改记录」里恢复",
     "rulesTitle": "分类规则",
     "rulesHint": "刮削时自动按别名重命名并剔除. 移除规则不会影响现有影片",
     "rulesDictionaryHint": "从 r18dev 导入的罗马字与日文对照词典, 刮削时查它换成日文名. 一条条都是译名, 不是规律, 不需要逐条看; 在这里可搜索, 一般无需删除",
