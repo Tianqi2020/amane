@@ -34,7 +34,10 @@
 
 10. (fork) 素人片的出演称呼与连写在一起的作品名丢弃 (整条不要, 夹着的名字分不准, 原值记在纠正记录里): 以「素人」结尾 (``ゆみか素人``)、
    「素人」加一个字母 (``素人Y``)、中间带「#」的 (``個撮ナンパ#ヤリマン黒ギャル``)、超过 ``_MAX_NAME_WITH_GENRE`` 字又含内置影片类别名的
-   (``巨尻女子プロレスラー茉実耶``). 「素人」开头接名字的 (``素人みお``) 是别的站照署名列的, 不动.
+   (``巨尻女子プロレスラー茉実耶``). 「素人」开头接名字的 (``素人みお``) 是别的站照署名列的, 不动. 名字后连着 MGS 素人厂牌名的
+   (``羽田莉子ラグジュTV``) 分界明确, 只去掉厂牌名.
+
+11. (fork) 带下划线的字母数字串 (``shibuya_akari_``) 是社交账号名, 不是艺名, 丢弃: 资料站把账号填进了别名栏. 不带下划线的 (``@LISA``、``remon.``) 不动.
 
 保留: 单字艺名、``@LISA`` 这类带符号的名字、``あかね麗（二階堂麗）`` 这类括号里是另一个艺名的写法 (由 ``split_actor_aliases`` 拆)、
 ``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
@@ -101,6 +104,9 @@ _EQUALS = re.compile("[＝=]")
 _AMATEUR_CREDIT = re.compile(r".+素人|素人[A-Za-z]")
 _INNER_HASH = re.compile(r"\S#\S")
 _MAX_NAME_WITH_GENRE = 12
+_AMATEUR_LABEL = re.compile(r"\s*(?:ラグジュ|シロウト|ナンパ|ドキュメン)[TＴ][VＶ]", re.IGNORECASE)
+# (fork) 第 11 条
+_ACCOUNT_NAME = re.compile(r"(?=.*_)@?[A-Za-z0-9_.]+")
 # (fork) 第 9 条: 一个字的类别名 (``妹``) 与艺名撞上的可能大, 不比
 _MIN_COMMON_WORD = 2
 
@@ -145,6 +151,7 @@ RULE_BRACKET_NOTE = "7 读音 / 说明 / 编辑标记"
 RULE_JOINED = "8 几个名字连写"
 RULE_COMMON_WORD = "9 普通词"
 RULE_CREDIT = "10 出演称呼 / 连写的作品名"
+RULE_ACCOUNT = "11 网络账号名"
 #: (fork) 只改写、不丢名字的规则: 哪个站都没列过的别名行也按它们改写 (``handlers/actor_alias_clean.py::plan_alias_cleaning``).
 REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE, RULE_JOINED})
 #: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
@@ -227,8 +234,15 @@ def _clean(value: str, rules: list[str]) -> str | None:
     if is_common_word(text):  # (fork) 第 9 条
         rules.append(RULE_COMMON_WORD)
         return None
+    if (label := _AMATEUR_LABEL.search(text)) is not None:  # (fork) 第 10 条: 名字后连着厂牌名
+        rules.append(RULE_CREDIT)
+        head = text[: label.start()]
+        return _clean(head, rules) if label.end() == len(text) and _looks_like_name(head) else None
     if _is_credit(text):  # (fork) 第 10 条
         rules.append(RULE_CREDIT)
+        return None
+    if _ACCOUNT_NAME.fullmatch(unicodedata.normalize("NFKC", text)):  # (fork) 第 11 条
+        rules.append(RULE_ACCOUNT)
         return None
     return text
 
