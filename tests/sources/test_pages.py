@@ -85,5 +85,5 @@ async def test_database_backup_is_a_single_file_without_raw_pages(tmp_path: Path
     dest = tmp_path / "backups"
     backup = backup_sqlite_database(db, dest_dir=dest, label="t")
     assert backup is not None
-    assert [p.name for p in dest.iterdir()] == [backup.name]
+    assert sorted(p.name for p in dest.iterdir()) == [backup.name, f"{backup.name}.json"]  # 旁边只多一份登记
     assert b"secret page" not in backup.read_bytes()

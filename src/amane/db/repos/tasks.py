@@ -17,6 +17,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from ... import task_issues  # (fork)
 from ...parsing.placeholder import is_placeholder
+from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
 from ...utils.language import is_romanized  # (fork)
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..actor_recheck import PARTNER_RECHECK_KEY, PartnerRecheck
@@ -167,6 +168,7 @@ def _scope_tasks[T](
     task_types: Iterable[TaskType] | None = None,
     translation_failed: bool = False,
     rescue_failed: bool = False,  # (fork)
+    has_warnings: bool = False,  # (fork)
     group_id: int | None = None,  # (fork) 限定到一个请求分组 (任务页按请求取消)
 ) -> SelectOfScalar[T]:
     if task_ids is not None:
@@ -182,6 +184,8 @@ def _scope_tasks[T](
         stmt = stmt.where(translation_failed_clause())
     if rescue_failed:  # (fork) 兜底站失败 (未解决的失败行记在该任务上)
         stmt = stmt.where(rescue_failed_clause())
+    if has_warnings:  # (fork) 结果里记了「完成但有问题」
+        stmt = stmt.where(func.json_extract(col(Task.result), f"$.{WARNINGS_KEY}").is_not(None))
     return stmt
 
 
@@ -705,6 +709,7 @@ def _matching_root_ids(
     task_types: Iterable[TaskType] | None,
     translation_failed: bool = False,
     rescue_failed: bool = False,  # (fork)
+    has_warnings: bool = False,  # (fork)
 ) -> SelectOfScalar[int]:
     """有 root 用 root, 裸任务用自身 id."""
     stmt = select(coalesce(col(Task.root_task_id), col(Task.id)))
@@ -714,6 +719,7 @@ def _matching_root_ids(
         task_types=task_types,
         translation_failed=translation_failed,
         rescue_failed=rescue_failed,  # (fork)
+        has_warnings=has_warnings,  # (fork)
     ).distinct()
 
 
@@ -1743,15 +1749,18 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         roots_only: bool = False,
         translation_failed: bool = False,
         rescue_failed: bool = False,  # (fork)
+        has_warnings: bool = False,  # (fork)
     ) -> list[Task]:
         """``translation_failed``: 只要结果里记了翻译失败的刮削任务 (``roots_only`` 时返回含它们的链根).
 
         ``rescue_failed`` (fork): 只要记过未解决的兜底站失败的任务 (同样返回链根)."""
         async with self._session() as session:
-            if roots_only and (statuses or task_types or translation_failed or rescue_failed):
+            if roots_only and (statuses or task_types or translation_failed or rescue_failed or has_warnings):
                 # roots_only 只约束列表显示哪一层: 筛选仍匹配全部任务, 再还原链根.
                 stmt = select(Task).where(
-                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed, rescue_failed)),
+                    col(Task.id).in_(
+                        _matching_root_ids(statuses, task_types, translation_failed, rescue_failed, has_warnings)
+                    ),
                     _IS_CHAIN_ROOT,
                 )
             else:
@@ -1761,6 +1770,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     task_types=task_types,
                     translation_failed=translation_failed,
                     rescue_failed=rescue_failed,  # (fork)
+                    has_warnings=has_warnings,  # (fork)
                 )
                 if roots_only:
                     stmt = stmt.where(_IS_CHAIN_ROOT)
@@ -1817,12 +1827,15 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         roots_only: bool = False,
         translation_failed: bool = False,
         rescue_failed: bool = False,  # (fork)
+        has_warnings: bool = False,  # (fork)
         min_priority: int | None = None,  # (fork) 只计算优先级不低于它的; 不与 roots_only 同用
     ) -> int:
         async with self._session() as session:
-            if roots_only and (statuses or task_types or translation_failed or rescue_failed):
+            if roots_only and (statuses or task_types or translation_failed or rescue_failed or has_warnings):
                 stmt = select(count()).where(
-                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed, rescue_failed)),
+                    col(Task.id).in_(
+                        _matching_root_ids(statuses, task_types, translation_failed, rescue_failed, has_warnings)
+                    ),
                     _IS_CHAIN_ROOT,
                 )
             else:
@@ -1832,6 +1845,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     task_types=task_types,
                     translation_failed=translation_failed,
                     rescue_failed=rescue_failed,  # (fork)
+                    has_warnings=has_warnings,  # (fork)
                 )
                 if roots_only:
                     base = base.where(_IS_CHAIN_ROOT)

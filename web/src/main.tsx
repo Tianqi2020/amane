@@ -2,12 +2,7 @@ import "@/i18n";
 import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
 import "@/global.css";
-import {
-  Center,
-  Loader,
-  MantineProvider,
-  v8CssVariablesResolver,
-} from "@mantine/core";
+import { Center, Loader, MantineProvider, v8CssVariablesResolver } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRouter, RouterProvider } from "@tanstack/react-router";

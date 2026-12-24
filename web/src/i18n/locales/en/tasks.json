@@ -71,8 +71,10 @@
     "logs": "Task Logs"
   },
   "warnings": {
+    "filter": "With problems",
+    "badge": "Done, {{times}} problems",
     "title": "Finished with problems",
-    "item": "{{step}} ({{subject}}): {{reason}} × {{count}}"
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
   },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",
@@ -1400,6 +1402,10 @@
           "ja": "Japanese",
           "en": "English"
         }
+      },
+      "retried": {
+        "label": "Retry number",
+        "description": "Which queued retry this is after the translation check found problems; set by the app"
       },
       "confirm_all": {
         "label": "Confirm all",

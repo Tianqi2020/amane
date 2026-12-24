@@ -16,7 +16,7 @@ from amane.aggregate.models import AggregatedMetadata
 from amane.config.manager import HotSettings
 from amane.db.models import TaskType
 from amane.db.repository import Repository
-from amane.media import ResourceStore, rejections
+from amane.media import ResourceStore, image_upkeep, rejections
 from amane.media.content_check import content_defect, quick_defect
 from amane.media.cover_watermark import is_watermarked_url
 from amane.media.image_upkeep import image_redo_reasons, run_image_upkeep
@@ -34,6 +34,9 @@ def image_bytes(width: int, height: int, fmt: str = "JPEG") -> bytes:
 
 
 HTML = b"<!DOCTYPE html>\n<html><body>moved</body></html>"
+
+
+TEXT = b"not a picture"
 
 
 class FakeWeb:
@@ -102,10 +105,10 @@ class TestRejectionMemory:
     @pytest.mark.asyncio
     async def test_rejected_image_is_not_downloaded_again(self, resource_store: ResourceStore) -> None:
         url = "https://img.example.com/a.jpg"
-        fake = FakeWeb({url: HTML})
+        fake = FakeWeb({url: TEXT})
 
         for _ in range(2):
-            assert await resource_store.acquire(url, web(fake), kind="fanart") is None
+            assert await resource_store.acquire(url, web(fake), kind="fanart", image_only=True) is None
 
         assert fake.requested == [url]
 
@@ -114,15 +117,15 @@ class TestRejectionMemory:
         self, resource_store: ResourceStore, resource_engine: AsyncEngine, tmp_path: Path
     ) -> None:
         url = "https://img.example.com/a.jpg"
-        fake = FakeWeb({url: HTML})
-        await resource_store.acquire(url, web(fake), kind="fanart")
+        fake = FakeWeb({url: TEXT})
+        await resource_store.acquire(url, web(fake), kind="fanart", image_only=True)
         resource_store.flush_placeholder_memory()
         again = ResourceStore(engine=resource_engine, base_dir=tmp_path / "resources")
 
-        await again.acquire(url, web(fake), kind="fanart")
+        await again.acquire(url, web(fake), kind="fanart", image_only=True)
         assert len(fake.requested) == 1
         with retry_scope():
-            await again.acquire(url, web(fake), kind="fanart")
+            await again.acquire(url, web(fake), kind="fanart", image_only=True)
         assert len(fake.requested) == 2
 
     @pytest.mark.asyncio
@@ -131,15 +134,15 @@ class TestRejectionMemory:
         self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, change: str
     ) -> None:
         url = "https://img.example.com/a.jpg"
-        fake = FakeWeb({url: HTML})
-        await resource_store.acquire(url, web(fake), kind="fanart")
+        fake = FakeWeb({url: TEXT})
+        await resource_store.acquire(url, web(fake), kind="fanart", image_only=True)
         if change == "version":
             monkeypatch.setattr(rejections, "RULE_VERSION", rejections.RULE_VERSION + 1)
         else:
             later = time.time() + (rejections.RETRY_DAYS + 1) * 86400
             monkeypatch.setattr(rejections.time, "time", lambda: later)
 
-        await resource_store.acquire(url, web(fake), kind="fanart")
+        await resource_store.acquire(url, web(fake), kind="fanart", image_only=True)
 
         assert len(fake.requested) == 2
 
@@ -388,3 +391,94 @@ class TestUpkeep:
         tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
         assert len(tasks) == 1
         assert tasks[0].payload["parts"] == ["images"]
+
+
+class TestReviewFixes:
+    @pytest.mark.asyncio
+    async def test_cover_not_stored_is_redone(self, repo: Repository, resource_store: ResourceStore) -> None:
+        meta = await repo.upsert_metadata(number="ZZAB-013", thumb_urls=["https://img.example.com/lost.jpg"])
+
+        reasons = await image_redo_reasons(meta, resource_store, kinds={"thumb"}, poster_ratio=0.7, tolerance=0.03)
+
+        assert reasons == ["cover_missing"]
+
+    @pytest.mark.asyncio
+    async def test_held_film_candidates_are_not_checked(
+        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        url = "https://img.example.com/candidate.jpg"
+        fake = FakeWeb({url: image_bytes(800, 538)})
+        path = await resource_store.acquire(url, web(fake), kind="cover")
+        assert path is not None
+        path.write_bytes(path.read_bytes()[:-200])
+        meta = await repo.upsert_metadata(number="ZZAB-014", raw={"dmm": {"thumb_urls": [url]}})
+
+        async def held(_ids: object) -> set[int]:
+            return {cast("int", meta.id)}
+
+        monkeypatch.setattr(repo, "held_metadata_ids", held)
+
+        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
+
+        assert fake.requested == [url]
+
+    @pytest.mark.asyncio
+    async def test_web_page_answer_is_retried(self, resource_store: ResourceStore) -> None:
+        url = "https://img.example.com/wall.jpg"
+        fake = FakeWeb({url: HTML})
+
+        for _ in range(2):
+            assert await resource_store.acquire(url, web(fake), kind="cover") is None
+
+        assert fake.requested == [url, url]
+
+    @pytest.mark.parametrize(("release", "kept"), [(None, False), ("2000-01-01", True)])
+    def test_placeholder_retry_depends_on_release(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: str | None, kept: bool
+    ) -> None:
+        ledger = rejections.RejectionLedger(tmp_path)
+        ledger.note("https://img.example.com/np.jpg", "source_gone", "placeholder", placeholder=True)
+        later = time.time() + 4 * 86400
+        monkeypatch.setattr(rejections.time, "time", lambda: later)
+
+        with rejections.release_scope(release):
+            assert (ledger.lookup("https://img.example.com/np.jpg") is not None) is kept
+
+    @pytest.mark.asyncio
+    async def test_redo_is_spread_over_days(
+        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(image_upkeep, "DAILY_FILMS", 2)
+        for i in range(3):
+            await repo.upsert_metadata(number=f"ZZAB-02{i}", thumb_urls=[f"https://img.example.com/l{i}.jpg"])
+        ids = sorted(await repo.live_metadata_ids())
+        state = image_upkeep.UpkeepState()
+
+        async def step(day: str) -> int:
+            path = tmp_path / "state.json"
+            await image_upkeep.queue_batch(repo, resource_store, HotSettings(), ids, state, path, day)
+            return len(await repo.list_tasks(task_types=[TaskType.SCRAPE]))
+
+        assert await step("2026-01-01") == 2
+        assert await step("2026-01-01") == 2
+        assert not state.queued
+        assert await step("2026-01-02") == 3
+        assert state.queued
+
+    @pytest.mark.asyncio
+    async def test_broken_video_is_fetched_again_as_video(
+        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        url = "https://img.example.com/t.mp4"
+        video = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 4000
+        fake = FakeWeb({url: video})
+        path = await resource_store.acquire(url, web(fake), kind="video")
+        assert path is not None
+        path.write_bytes(HTML)
+
+        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
+
+        assert path.read_bytes() == video
+
+    def test_empty_priority_stays_empty(self) -> None:
+        assert with_whole_sets({"javbus": urls("one", 8)}, []) == []

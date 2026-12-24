@@ -1646,6 +1646,11 @@ def _page_name_is_hers(
 _NAME_QUALIFIER = re.compile(r"[（(][^（）()]*[）)]\s*$")
 
 
+def is_namesake_page(page_name: str | None, display_name: str | None) -> bool:
+    """(fork) 页面主名带站点用来区分同名者的括号后缀 (``甲（熟女）``), 而展示名没有."""
+    return bool(_NAME_QUALIFIER.search(page_name or "")) and not _NAME_QUALIFIER.search(display_name or "")
+
+
 def _shares_works(
     site: str,
     res: Resolution,
@@ -1656,8 +1661,7 @@ def _shares_works(
     """(fork) 页面作品表与任一个生日对得上、没被排除的页面 (``sound``) 重合 ``CROSS_SITE_MIN_COMMON`` 部以上 (不限来源组): 不因生日判成别人.
     页面主名带站点用来区分同名者的括号后缀 (``甲（熟女）``)、而库里她的影片一部都不在表里的除外: 那是同名的另一位."""
     page = present[site]
-    suffix = _NAME_QUALIFIER.search(page.name or "")
-    if suffix and not _NAME_QUALIFIER.search(display_name or "") and not res.assessments[site].common:
+    if is_namesake_page(page.name, display_name) and not res.assessments[site].common:
         return False
     mine = {fold_number(n) for n in page.film_numbers if n}
     return any(
@@ -1710,11 +1714,18 @@ def _apply_birthday_contradiction(
     for site, year in pages.items():
         if abs(year - limit) >= BIRTHDAY_CONTRADICTION_YEARS and tier_rank(None, site) > OFFICIAL_RANK_MAX:
             a = res.assessments[site]
-            if strong is None and (
-                a.evidence is Evidence.CONFIRMED or _page_name_is_hers(site, res, present, display_name, aliases=True)
+            # (fork) 带区分后缀又不沾库里影片的是同名另一位: 跨站作品重合放行的也不挡生日反证
+            namesake = is_namesake_page(present[site].name, display_name) and not a.common
+            if (
+                strong is None
+                and not namesake
+                and (
+                    a.evidence is Evidence.CONFIRMED
+                    or _page_name_is_hers(site, res, present, display_name, aliases=True)
+                )
             ):
                 continue
-            if (
+            if not namesake and (
                 a.evidence is Evidence.CONFIRMED
                 or _page_name_is_hers(site, res, present, display_name)
                 or _shares_works(site, res, present, sound, display_name)

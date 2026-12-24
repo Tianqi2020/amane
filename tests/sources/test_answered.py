@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import pytest_asyncio
 
 from amane.aggregate.models import FetchAttempt
 from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
@@ -25,10 +26,10 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
     from amane.media import ResourceStore
 
-_NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+_NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)  # 晚于各站「旧的没有作废」的时间
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def store(tmp_path: Path) -> AsyncIterator[SourcesStore]:
     found = SourcesStore(tmp_path / "sources.db")
     previous = sources_runtime.get_store()

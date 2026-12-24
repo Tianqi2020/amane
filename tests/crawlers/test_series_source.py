@@ -355,7 +355,13 @@ async def test_list_works_r18_failure_or_bad_id_keeps_dmm_result(
 ) -> None:
     _fake_repo(monkeypatch, works=RuntimeError("connection refused"))
     source = _source([SeriesWork(number="A-1")])
-    assert [w.number for w in await source.list_works(series_id)] == ["A-001"]
+    if series_id.isdigit():  # (fork) 查失败要让调用方知道 (据此不改在列标记), DMM 的作品随错误带出
+        with pytest.raises(SeriesLookupError) as failed:
+            await source.list_works(series_id)
+        works = failed.value.works
+    else:
+        works = await source.list_works(series_id)
+    assert [w.number for w in works] == ["A-001"]
 
 
 @pytest.mark.asyncio

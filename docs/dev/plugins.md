@@ -1,7 +1,7 @@
 # 来源插件
 
 > 本文记录影片刮削来源与播放源插件的边界、发现顺序、配置契约与兼容性要求. 通用爬虫实现见 [crawlers.md](crawlers.md), 配置进程内 rebuild 见 [config.md](config.md).
-> 播放钩子与播放目标的逐字段契约 (probe / resolve / subtitle 的返回值, `key` 形状, `cache_ttl` 上限, HLS 定位) 写在 `src/amane/plugin/api.py` 的 docstring 里.
+> 播放钩子与播放目标的逐字段契约 (probe / resolve / subtitle 的返回值, `key` 形状, `cache_ttl` 上限, HLS 定位) 写在 `src/amane/plugins/api.py` 的 docstring 里.
 
 ## 插件边界
 

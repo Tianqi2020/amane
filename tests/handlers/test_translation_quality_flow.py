@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 
 from amane.db.actor_overview import display_overview, display_tagline
 from amane.db.models import OverviewTranslationStatus, TaskType
@@ -28,7 +29,7 @@ FLAWED = "山田花子是日本女演员。后来出道了。"
 GOOD = "山田花子是日本女演员。2018年出道。"
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def store(tmp_path: Path) -> AsyncIterator[LineageStore]:
     lineage = LineageStore(tmp_path / LINEAGE_DB_NAME)
     yield lineage
@@ -42,7 +43,7 @@ async def _run(repo: Repository, translator: FakeTranslator, **payload: object):
 
 @pytest.mark.asyncio
 async def test_flawed_translation_is_used_and_queued_again(repo: Repository) -> None:
-    actor_id = await _actor(repo, "山田花子", JA)
+    actor_id = await _actor(repo, "甲野一子", JA)  # 名字不在简介里: 在里面的话送翻译前会换成占位符
     outcome = await _run(repo, FakeTranslator({JA: FLAWED}), actor_ids=[actor_id])
     row = await _row(repo, actor_id)
     assert row is not None
@@ -58,7 +59,7 @@ async def test_flawed_translation_is_used_and_queued_again(repo: Repository) -> 
 
 @pytest.mark.asyncio
 async def test_worse_retry_keeps_the_better_translation_and_stops_after_three(repo: Repository) -> None:
-    actor_id = await _actor(repo, "山田花子", JA)
+    actor_id = await _actor(repo, "甲野一子", JA)  # 名字不在简介里: 在里面的话送翻译前会换成占位符
     await _run(repo, FakeTranslator({JA: FLAWED}), actor_ids=[actor_id])
     outcome = await _run(repo, FakeTranslator({JA: "后来出道了。"}), actor_ids=[actor_id], force=True, retried=3)
     assert await _shown(repo, actor_id) == FLAWED
@@ -67,7 +68,7 @@ async def test_worse_retry_keeps_the_better_translation_and_stops_after_three(re
 
 @pytest.mark.asyncio
 async def test_exhausted_failures_are_not_picked_again(repo: Repository) -> None:
-    actor_id = await _actor(repo, "山田花子", JA)
+    actor_id = await _actor(repo, "甲野一子", JA)  # 名字不在简介里: 在里面的话送翻译前会换成占位符
     translator = FakeTranslator({JA: "日本の女優。二〇一八年にデビューしたのです。"})
     for _ in range(4):
         await _run(repo, translator, actor_ids=[actor_id])
@@ -122,12 +123,12 @@ async def test_rejudge_queues_only_bad_stored_translations(repo: Repository, sto
     await _film(repo, "AAA-001", "25岁的新人职员。下班顺路去了前辈家。")
     await _film(repo, "AAA-002", "65岁的新人职员。下班顺路去了前辈家。")
     await rejudge_translations(repo, store, _hot())
-    tasks, _ = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+    tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
     assert [t.payload["number"] for t in tasks] == ["AAA-002"]
     assert tasks[0].payload["translation_retry"] == 1
     assert REJUDGE_ID in await rerun_rule_ids(store)
     await rejudge_translations(repo, store, _hot())
-    assert len((await repo.list_tasks(task_types=[TaskType.SCRAPE]))[0]) == 1
+    assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1
 
 
 @pytest.mark.asyncio
@@ -145,7 +146,8 @@ async def test_broken_translation_record_gets_a_successor(repo: Repository, stor
 
     assert await relink_translation_records(repo, store) == 1
     [current] = await store.current_translations("AAA-003", "")
-    assert current["output"] == "两人在温泉旅馆度过了难忘的一夜。"
+    # 特典附赠句按声明清理认, 与现行文字视为原样: 接替记录照抄原输出
+    assert current["output"] == row["output"]
     assert await relink_translation_records(repo, store) == 0
 
 

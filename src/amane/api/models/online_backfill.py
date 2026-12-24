@@ -1,6 +1,6 @@
 """(fork) 缺项补问接口的响应模型."""
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class BackfillSite(BaseModel):
@@ -27,6 +27,11 @@ class BackfillStatusResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     enabled: bool
+    """设置里的自动补问是否开着."""
+    running: bool
+    """人发起的那一次是否在进行."""
+    daily_share: int | None
+    """发起时填的每天份额; 没填为 ``None``."""
     remaining: int
     """还有站没问过的片数 (含停下的)."""
     asked_today: int
@@ -36,3 +41,13 @@ class BackfillStatusResponse(BaseModel):
 
 class BackfillRetryResponse(BaseModel):
     reset: int
+
+
+class BackfillStartRequest(BaseModel):
+    daily_share: int | None = Field(default=None, ge=1)
+    """没设每天上限的登录站, 这次补问每天最多发几次; 不填就不另设份额."""
+
+
+class BackfillRunResponse(BaseModel):
+    running: bool
+    daily_share: int | None

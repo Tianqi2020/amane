@@ -160,7 +160,7 @@ async def test_target_language_is_part_of_the_key(repo: Repository) -> None:
     fake = FakeTranslator()
     out = await TagTranslator(repo, fake).translate(["Drama", "中出し"], Language.EN, use_cache=True)
     # 目标语言是英文: 英文标签不动, 日文标签按英文的键问翻译器.
-    assert out.tags == ["Drama", "译:中出し"]
+    assert out.tags == ["Drama", "译:中出"]  # 假译名不带假名
     assert fake.calls == ["中出し"]
 
 

@@ -365,7 +365,7 @@ async def test_thumbnail_is_skipped_only_when_an_earlier_image_landed(
         asked.append(url)
         return Path("x") if url in landed else None
 
-    store = SimpleNamespace(acquire=acquire)
+    store = SimpleNamespace(acquire=acquire, resolve=AsyncMock(return_value=None))
     handler = ActorScrapeHandler(
         repo,
         _FakeFactory(cast("dict", {"minnano": crawler})),

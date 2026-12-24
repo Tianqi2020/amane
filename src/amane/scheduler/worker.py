@@ -13,6 +13,7 @@ from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请�
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
 from ..config import HotSettings
+from ..db import raw_archive  # (fork)
 from ..db.models import RESULT_ERROR_KIND_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
@@ -423,6 +424,8 @@ class AsyncWorker:
         return blocked
 
     async def _claim(self, exclude: Collection[TaskType], *, fair_slots: int) -> Task | None:
+        if raw_archive.archive_blocked():  # (fork) 写不进归档时刮到了也存不下, 先不认领
+            exclude = {*exclude, TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
         blocked = self._blocked_sites()
         extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
         if self._translation_hold.active():

@@ -29,7 +29,7 @@
 **图片不是站点自己的图床**: 封面与剧照都指向 ``pics.dmm.co.jp`` (个别新片是 ``pics.r18.com``), 站点自己的域名只有预告 (``media.javtrailers.com``). DMM 下架的片
 (RCTD-072) 站点标 ``nowPrinting``, 剧照地址虽然列了 20 张, 取下来是 302 到占位图; 所以本来源**不能**为下架片提供剧照 (见 docs/dev/crawlers.md).
 
-- ``rescue_fields`` 只声明 标题 / 发售日 / 片长 / 导演 / 演员 / 封面 / 缩略图 / 剧照; 片商与系列名不确认与 DMM 的写法一致, 不声明 (原样留在快照里).
+- ``rescue_fields`` 声明 标题 / 发售日 / 片长 / 导演 / 片商 / 系列 / 演员 / 封面 / 缩略图 / 剧照; 片商与系列只取日文名 (英文名是站点的翻译).
 """
 
 from __future__ import annotations

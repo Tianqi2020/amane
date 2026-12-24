@@ -14,9 +14,10 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import cast
 
 from pydantic import ValidationError
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, func, text
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
@@ -243,8 +244,9 @@ class NonBlockingFacets:
 @dataclass(frozen=True)
 class PreflightInputs:
     pending: list[MediaFile]
-    """挂着影片、还没整理过的文件, 按 id 升序 (整理的处理顺序)."""
+    """挂着影片、还没整理过的文件, 按 id 升序 (整理的处理顺序). 只读了 ``PENDING_FILE_COLUMNS`` 这几列, 不是完整对象."""
     films: dict[int, Metadata]
+    """同上, 只有 ``PENDING_FILM_COLUMNS``; 要别的字段的调用方另取整行."""
     multi_file_films: frozenset[int]
     identity_files: frozenset[int]
     duration_films: frozenset[int]
@@ -576,35 +578,51 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
         return NonBlockingFacets(len(rows), dict(by_kind), sorted(numbers))
 
     async def preflight_inputs(self) -> PreflightInputs:
-        """整库推演整理门槛要用的行, 一次读出."""
+        """整库推演整理门槛要用的行, 一次读出. 只取用得到的列: 整行要解析站点快照等大段 JSON, 全库上万部要几十秒."""
+        organized = select(col(OrganizeHistory.media_file_id)).where(
+            col(OrganizeHistory.media_file_id) == col(MediaFile.id)
+        )
+        waiting = [col(MediaFile.metadata_id).is_not(None), ~organized.exists()]
         async with self._session() as session:
-            files = list(
-                (
-                    await session.exec(
-                        select(MediaFile).where(col(MediaFile.metadata_id).is_not(None)).order_by(col(MediaFile.id))
-                    )
-                ).all()
+            file_stmt = (
+                select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]  # 标注只到 4 列
+                    col(MediaFile.id),
+                    col(MediaFile.metadata_id),
+                    col(MediaFile.library_id),
+                    col(MediaFile.path),
+                    col(MediaFile.number),
+                )
+                .where(*waiting)
+                .order_by(col(MediaFile.id))
             )
-            organized = set((await session.exec(select(col(OrganizeHistory.media_file_id)))).all())
-            pending = [f for f in files if f.id not in organized]
-            films: dict[int, Metadata] = {}
-            for part in chunks(sorted({f.metadata_id for f in pending if f.metadata_id is not None})):
-                stmt = select(Metadata).where(col(Metadata.id).in_(part))
-                films.update({m.id: m for m in (await session.exec(stmt)).all() if m.id is not None})
+            pending = cast("list[MediaFile]", list((await session.exec(file_stmt)).all()))
+            film_stmt = select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
+                col(Metadata.id),
+                col(Metadata.number),
+                col(Metadata.series),
+                col(Metadata.studio),
+                col(Metadata.publisher),
+                col(Metadata.release),
+                col(Metadata.actors),
+            ).where(col(Metadata.id).in_(select(col(MediaFile.metadata_id)).where(*waiting)))
+            films = {row.id: cast("Metadata", row) for row in (await session.exec(film_stmt)).all()}
+            count_stmt = (
+                select(col(MediaFile.metadata_id))
+                .where(col(MediaFile.metadata_id).is_not(None))
+                .group_by(col(MediaFile.metadata_id))
+                .having(func.count() > 1)
+            )
+            multi = frozenset(m for m in (await session.exec(count_stmt)).all() if m is not None)
             identity = select(IdentityReview.media_file_id, IdentityReview.metadata_id, IdentityReview.kind).where(
                 col(IdentityReview.status) == IdentityReviewStatus.PENDING
             )
             reviews = (await session.exec(identity)).all()
             series_reviews = {r.media_file_id: r for r in (await session.exec(select(SeriesFolderReview))).all()}
             active = await active_names(session)
-        counts: dict[int, int] = defaultdict(int)
-        for f in files:
-            if f.metadata_id is not None:
-                counts[f.metadata_id] += 1
         return PreflightInputs(
             pending=pending,
             films=films,
-            multi_file_films=frozenset(m for m, n in counts.items() if n > 1),
+            multi_file_films=multi,
             identity_files=frozenset(f for f, _, kind in reviews if kind is IdentityReviewKind.NFO),
             duration_films=frozenset(m for _, m, kind in reviews if kind is IdentityReviewKind.DURATION),
             series_reviews=series_reviews,

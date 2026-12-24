@@ -485,6 +485,9 @@ def test_backup_failure_midway_leaves_no_partial_file(tmp_path: Path, monkeypatc
         def __init__(self, conn: sqlite3.Connection) -> None:
             self._conn = conn
 
+        def __getattr__(self, name: str) -> object:  # 备份前要在原库上开读事务数行数
+            return getattr(self._conn, name)
+
         def backup(self, target: sqlite3.Connection) -> None:
             self._conn.backup(target)  # 目标文件已写出, 之后才失败
             raise OSError("disk full")

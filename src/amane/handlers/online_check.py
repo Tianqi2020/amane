@@ -1,7 +1,7 @@
 """缺项的影片: 记下哪些站答复过, 还有站没答复的自动低优先级补问 (fork 自有; 表见 ``db/online_check_models.py``).
 
 离线重算按新规则算出的项可能变空, 之后新接入的站也从没问过库里的旧片, 而离线重算不联网, 按需站与兜底站的缺口没有别的机制会补. 只看快照会把
-这些片当成「来源没有」. 查哪些项: 必需项, 加上开着 ``scraping.online_backfill`` 时的可补项 (``OPTIONAL_ITEMS``). 每部缺项的片记一行, 能给这一项的站
+这些片当成「来源没有」. 查哪些项: 必需项, 加上开着自动补问或发起了补问时的可补项 (``OPTIONAL_ITEMS``). 每部缺项的片记一行, 能给这一项的站
 都答复过才算核完, 没核完的缺项完整度判「没刮到」(还没问), 核完仍缺的是「来源没有」:
 
 - 答复过: 库里有该站快照、来源库里记着快照或明确的「没有」(``sources.answered``, 与刮削的「查无」记忆同一份), 或这一行记过. 请求出错、限速、熔断不算.
@@ -43,6 +43,7 @@ from ..observability import SiteOutcomeKind
 from ..parsing import ContentType
 from ..sources import runtime as sources_runtime
 from ..sources.answered import Answers, known_miss_keys, load_movie_answers
+from . import backfill_run
 from .models import CacheKind, ScrapePayload
 
 if TYPE_CHECKING:
@@ -67,6 +68,8 @@ PRIORITY = -4
 """低于所有正常任务 (含维护 -1、失败重试 -2、演员存量补抓 -3)."""
 REQUESTS_PER_FILM = 2
 """估算请求预算时一部片算几次请求 (检索页 + 详情页)."""
+SITE_REQUESTS_PER_FILM = {"javlibrary": 6}
+"""一部片要发的请求比默认多的站 (JavLibrary: 搜索、详情加附页)."""
 CHALLENGE_PAUSE = timedelta(hours=6)
 _CHALLENGE_REASONS = frozenset(
     str(r)
@@ -78,8 +81,6 @@ _CHALLENGE_REASONS = frozenset(
     )
 )
 """某站最近一次请求撞上这些 (之后没再成功过), 这段时间不点名它: 要人过验证 / 登录, 或站方在限速."""
-LOGIN_DAILY_SHARE = 1200
-"""没设每天上限的登录站, 缺项补问自己每天最多真正发出这么多次请求 (补问任务自己的参数, 不进站点设置)."""
 OPTIONAL_ITEMS: tuple[CompletenessItem, ...] = (
     CompletenessItem.PLOT,
     CompletenessItem.PUBLISHER,
@@ -90,7 +91,7 @@ OPTIONAL_ITEMS: tuple[CompletenessItem, ...] = (
     CompletenessItem.EXTRAFANART,
     CompletenessItem.TRAILER,
 )
-"""不必需、但来源可能有的项: ``scraping.online_backfill`` 开着时一并补问."""
+"""不必需、但来源可能有的项: 自动补问开着或发起了补问时一并问."""
 
 ITEM_FIELDS: dict[CompletenessItem, MetadataField] = {
     CompletenessItem.TITLE: MetadataField.TITLE,
@@ -136,7 +137,7 @@ def missing_required(meta: Metadata, required: Collection[CompletenessItem]) -> 
 
 def checked_items(hot: HotSettings) -> list[CompletenessItem]:
     """要查的项: 必需项在前, 开着补问时再加可补项."""
-    extra = OPTIONAL_ITEMS if hot.scraping.online_backfill else ()
+    extra = OPTIONAL_ITEMS if backfill_run.active(hot) else ()
     return [item for item in dict.fromkeys((*hot.completeness.required, *extra)) if item in ITEM_FIELDS]
 
 
@@ -167,7 +168,9 @@ def sites_for(
             continue
         third_stage = site not in routed or site in RESCUE_SOURCE_IDS
         usable = fields & _TRIGGERED if third_stage else fields
-        limits = _field_limits().get(site) if third_stage else None
+        config = scraping.site_config.get(SiteName(site))
+        # 按需站 (javdb) 点名问时也只给得出它声明的字段 (没有简介)
+        limits = _field_limits().get(site) if third_stage or (config is not None and config.on_demand) else None
         if any((limits is None or f in limits) and site not in blocked.get(f, ()) for f in usable):
             out.add(site)
     return out
@@ -319,19 +322,22 @@ def _login_site(site: str) -> bool:
 
 
 def daily_shares(hot: HotSettings, sites: Iterable[str]) -> dict[str, int]:
-    """这些站里没设每天上限的登录站 -> 补问任务自带的每天份额."""
+    """发起补问的人填了份额时: 这些站里没设每天上限的登录站 -> 份额. 没填就是空的."""
+    run = backfill_run.load()
+    if run is None or run.daily_share is None:
+        return {}
     out: dict[str, int] = {}
     for site in sites:
         if _login_site(site):
             config = hot.scraping.site_config.get(SiteName(site))
             if config is None or not config.daily_limit:
-                out[site] = LOGIN_DAILY_SHARE
+                out[site] = run.daily_share
     return out
 
 
 class SiteAllowance:
     """这一轮每个站还能点名几次. 停用 / 熔断 / 判故障 / 近期撞验证的不点名. 补问自己的份额: 站点设了每天上限的最多用掉一半 (正常刮削已用的
-    算在内); 没设的登录站每天最多 ``login_share`` 次; 每小时上限同样最多一半. 请求间隔由各站限速管."""
+    算在内); 没设的登录站, 发起人填了份额的按份额; 每小时上限同样最多一半. 请求间隔由各站限速管."""
 
     def __init__(
         self,
@@ -340,12 +346,12 @@ class SiteAllowance:
         *,
         inflight: Mapping[str, int],
         blocked: Collection[str],
-        login_share: int | None = None,
     ) -> None:
         self._hot = hot
         self._sessions = sessions
         self._pending: Counter[str] = Counter(dict(inflight))
-        self._login_share = LOGIN_DAILY_SHARE if login_share is None else login_share
+        run = backfill_run.load()
+        self._login_share = run.daily_share if run is not None else None
         self._blocked = set(blocked) | {state.site for state in anon_walls().status() if state.paused}
 
     def blocked(self, site: str) -> str | None:
@@ -364,15 +370,16 @@ class SiteAllowance:
         config = self._hot.scraping.site_config.get(SiteName(site)) if site in SiteName else None
         hourly, daily = (config.hourly_limit, config.daily_limit) if config is not None else (None, None)
         used = (self._sessions.budget_status(site) if self._sessions is not None else None) or (0, 0)
-        pending = self._pending[site] * REQUESTS_PER_FILM
-        if hourly and used[0] + pending + REQUESTS_PER_FILM > hourly // 2:
+        cost = SITE_REQUESTS_PER_FILM.get(site, REQUESTS_PER_FILM)
+        pending = self._pending[site] * cost
+        if hourly and used[0] + pending + cost > hourly // 2:
             return "budget"
         if daily:
-            if used[1] + pending + REQUESTS_PER_FILM > daily // 2:
+            if used[1] + pending + cost > daily // 2:
                 return "budget"
-        elif _login_site(site):
+        elif self._login_share is not None and _login_site(site):
             sent = self._sessions.backfill_sent(site) if self._sessions is not None else 0
-            if sent + pending + REQUESTS_PER_FILM > self._login_share:
+            if sent + pending + cost > self._login_share:
                 return "budget"
         return None
 
@@ -497,7 +504,7 @@ async def queue_online_checks(
     store: SourcesStore | None = None,
 ) -> int:
     """盘点缺项的片并为还有站没问过的排低优先级补问; 返回排了几部."""
-    if not (hot.scraping.rescue_auto_retry or hot.scraping.online_backfill):
+    if not (hot.scraping.rescue_auto_retry or backfill_run.active(hot)):
         return 0
     stamp = now or datetime.now(UTC)
     plan = await plan_online_checks(repo, hot, store=store or sources_runtime.get_store(), now=stamp)
@@ -534,7 +541,7 @@ async def queue_online_checks(
                 variant=candidate.variant,
                 only_sites=sites,
                 no_organize=True,
-                backfill=hot.scraping.online_backfill,
+                backfill=backfill_run.active(hot),
                 daily_share=daily_shares(hot, sites),
             )
         )
@@ -567,6 +574,8 @@ class StoppedCheck:
 @dataclass
 class BackfillStatus:
     enabled: bool
+    running: bool
+    daily_share: int | None
     remaining: int
     asked_today: int
     sites: list[SiteProgress]
@@ -598,6 +607,7 @@ async def backfill_status(
     faulty = {row.site for row in await repo.rescue_site_health() if row.faulty_since is not None}
     allowance = SiteAllowance(hot, sessions, inflight={}, blocked=faulty | _challenged(plan.answers, stamp))
     stopped: list[StoppedCheck] = []
+    run = backfill_run.load()
     for candidate in plan.candidates:
         if candidate.check.attempts < MAX_ATTEMPTS or len(stopped) >= stopped_limit:
             continue
@@ -607,6 +617,8 @@ async def backfill_status(
         stopped.append(StoppedCheck(candidate.metadata_id, candidate.number, reasons))
     return BackfillStatus(
         enabled=hot.scraping.online_backfill,
+        running=run is not None,
+        daily_share=run.daily_share if run is not None else None,
         remaining=len(plan.candidates),
         asked_today=asked_films,
         sites=[

@@ -6,10 +6,13 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   getSystemAlertsQueryKey,
+  dismissManualOpsAlertMutation,
   openCornerWindowMutation,
   retryLoginCircuitMutation,
+  retryManualOpsMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SystemAlertResponse } from "@/client";
+import { BackgroundFailureActions } from "@/components/layout/background-failure-actions";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useSystemAlerts } from "@/hooks/use-system-alerts";
 import { isRecord } from "@/lib/utils";
@@ -36,6 +39,16 @@ export function SystemAlertsBanner() {
         queryKey: getSystemAlertsQueryKey(),
       });
     },
+  });
+
+  const dismissOps = useAppMutation({
+    mutationOptions: dismissManualOpsAlertMutation(),
+    invalidates: [getSystemAlertsQueryKey()],
+  });
+
+  const retryOps = useAppMutation({
+    mutationOptions: retryManualOpsMutation(),
+    invalidates: [getSystemAlertsQueryKey()],
   });
 
   const openWindow = useAppMutation({
@@ -85,6 +98,9 @@ export function SystemAlertsBanner() {
               onRetry={(site) => retry.mutate({ path: { site } })}
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
+              onDismiss={() => dismissOps.mutate({})}
+              retryingOps={retryOps.isPending}
+              onRetryOps={() => retryOps.mutate({})}
               onSettings={() =>
                 void navigate({
                   to: "/settings",
@@ -258,6 +274,9 @@ function AlertActions({
   onRetry,
   opening,
   onOpenWindow,
+  onDismiss,
+  retryingOps,
+  onRetryOps,
   onSettings,
 }: {
   alert: SystemAlertResponse;
@@ -265,9 +284,38 @@ function AlertActions({
   onRetry: (site: string) => void;
   opening: boolean;
   onOpenWindow: (site: string) => void;
+  onDismiss: () => void;
+  retryingOps: boolean;
+  onRetryOps: () => void;
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
+  if (alert.code === "background_failure") return <BackgroundFailureActions alert={alert} />;
+  if (alert.code === "manual_ops_recovered") {
+    // (fork) 盘读不到留下的只能再试 (记录不能丢); 别的拿不准项用户处理完点掉 (只删记录)
+    const offline = Number(alert.params.offline ?? 0);
+    return (
+      <Group gap="xs">
+        {offline > 0 && (
+          <Button
+            size="xs"
+            color="white"
+            variant="white"
+            c="yellow.9"
+            loading={retryingOps}
+            onClick={onRetryOps}
+          >
+            {t("systemAlerts.manualOpsRecovered.retry")}
+          </Button>
+        )}
+        {Number(alert.params.kept ?? 0) > offline || offline === 0 ? (
+          <Button size="xs" variant="outline" color="white" onClick={onDismiss}>
+            {t("systemAlerts.manualOpsRecovered.dismiss")}
+          </Button>
+        ) : null}
+      </Group>
+    );
+  }
   if (alert.code === "cloud115_repack_stopped" || alert.code === "cloud115_transfer_stopped") {
     const tab = alert.code === "cloud115_repack_stopped" ? "originals" : "transfers";
     return (

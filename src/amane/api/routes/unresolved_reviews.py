@@ -44,6 +44,7 @@ from ..models.unresolved_reviews import (
     ImageReviewListResponse,
     ImageReviewResolveRequest,
     ImageReviewResolveResponse,
+    UnresolvedCountResponse,
     UnresolvedFilm,
     UnresolvedGateHit,
     UnresolvedItemResponse,
@@ -68,6 +69,13 @@ def item_key_of(item: UnresolvedItem) -> tuple[str, str]:
 
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
+
+
+@router.get("/unresolved/count")
+async def count_unresolved(repo: RepoDep, config: ConfigDep) -> UnresolvedCountResponse:
+    """只数被挡的影片: 不跑 ``organize_preflight``."""
+    summary = await repo.unresolved_summary(enabled_kinds(config.hot))
+    return UnresolvedCountResponse(blocked_films=summary.blocked_films)
 
 
 @router.get("/unresolved")
@@ -460,11 +468,11 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
         )
     except Exception as exc:
         logger.warning("crop poster from chosen cover failed", metadata_id=review.metadata_id, exc_info=True)
-        failures.note(  # (fork)
-            f"chosen_cover:{review.metadata_id}",
-            f"按所选封面裁海报没做成 (影片 {review.metadata_id}), 海报还是旧图",
-            exc,
-            threshold=1,
+        failures.item(  # (fork)
+            "chosen_cover",
+            review.metadata_id,
+            "有 {n} 部影片按所选封面裁海报没做成, 海报还是旧图",
+            f"影片 {review.metadata_id}: {exc}",
             hint="请到影片页手动换海报",
         )
     if poster is not None:

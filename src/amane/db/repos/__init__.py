@@ -56,7 +56,14 @@ from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, Ta
 from .online_checks import OnlineChecksRepoMixin  # (fork)
 from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
-from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
+from .orphans import (
+    ORPHAN_KINDS,
+    OrphanCleanupBusy,
+    OrphanEntity,
+    OrphanKindScan,
+    OrphanRestoreConflict,
+    OrphansRepoMixin,
+)
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .pinned_urls import PinnedUrlsRepoMixin  # (fork)
 from .post_batch_dedup import PostBatchDedupRepoMixin  # (fork)
@@ -168,6 +175,7 @@ __all__ = [
     "OrphanCleanupBusy",
     "OrphanEntity",
     "OrphanKindScan",
+    "OrphanRestoreConflict",
     "OrphansRepoMixin",
     "PerformerFlagsRepoMixin",
     "PinnedUrlsRepoMixin",  # (fork)

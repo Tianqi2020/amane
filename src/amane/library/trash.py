@@ -135,7 +135,9 @@ def undo_trash(trashed: Path, original: Path, *, library_root: Path | None = Non
 def _left_in_trash(trashed: Path, original: Path, error: OSError) -> str:
     """(fork) 原位的文件没能放回: 告诉用户它在回收目录的哪里."""
     message = f"{original} 没能放回原位, 现在在回收目录 {trashed} ({failures.reason_of(error)})"
-    failures.note(f"left_in_trash:{original}", "文件留在回收目录没放回", message, threshold=1, hint="请从回收站还原")
+    failures.item(
+        "left_in_trash", original, "有 {n} 个文件留在回收目录没放回", f"{original}: {message}", hint="请从回收站还原"
+    )
     return message
 
 

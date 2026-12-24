@@ -441,3 +441,11 @@ def test_same_content_compares_source_url_in_normalized_form(archive_dir: Path) 
         new={"dmm": new, "javdb": {"title": "j2"}},
     )
     assert {r["site"] for r in _snapshots(archive_dir)} == {"javdb"}  # dmm 只差跟踪参数: 不归档
+
+
+def test_batch_backup_reports_failure_instead_of_raising(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 删除前的整批备份写不进: 返回假, 调用方据此不删并报中文原因 (不是 500)."""
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a dir", encoding="utf-8")
+    monkeypatch.setattr(raw_archive, "_archive_dir", blocker / "archive")
+    assert not raw_archive.archive_rows([{"kind": "discard_delete:metadata", "row": {}}])

@@ -16,7 +16,7 @@ from amane.db.models import TaskStatus
 from amane.db.online_check_models import OnlineCheck
 from amane.db.repos.processing_holds import HoldEntry
 from amane.enums import CompletenessItem, MetadataField, SiteName, TaskType
-from amane.handlers import ScrapeHandler, ScrapePayload, online_check
+from amane.handlers import ScrapeHandler, ScrapePayload, backfill_run
 from amane.handlers.online_check import (
     MAX_ATTEMPTS,
     PRIORITY,
@@ -27,19 +27,36 @@ from amane.handlers.online_check import (
     unanswered_sites,
 )
 from amane.handlers.rescue_failures import named_site_answers
+from amane.lineage.site_gaps import SKIP_BASES
 from amane.net.errors import FailureReason
-from amane.net.site_session import BUDGET_EXHAUSTED_DETAIL, SessionStore, backfill_share_scope
+from amane.net.site_session import (
+    BACKFILL_SHARE_DETAIL,
+    BUDGET_EXHAUSTED_DETAIL,
+    SKIP_DETAILS,
+    SessionStore,
+    backfill_share_scope,
+)
 from amane.observability import SiteOutcomeKind, SiteOutcomeRecord
 from amane.parsing import ContentType
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
+    from pathlib import Path
 
     from amane.db.models import Metadata, Task
     from amane.db.repository import Repository
     from amane.media import ResourceStore
 
 _T0 = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _backfill_state(tmp_path: Path) -> Iterator[None]:
+    backfill_run.configure(tmp_path)
+    yield
+    backfill_run.configure(None)
+
+
 _ACTORS = CompletenessItem.ACTORS
 _SITES = ["dmm", "javdb", "avbase"]
 
@@ -215,6 +232,9 @@ async def test_single_site_refetch_completes_the_check(repo: Repository) -> None
     await note_online_scrape(repo, hot, meta, only, **failed, now=_T0)
     assert await _state(repo, meta) is CompletenessState.MISSING
     await note_online_scrape(repo, hot, meta, only, **nothing, now=_T0)
+    assert await _state(repo, meta) is CompletenessState.MISSING  # 按需站整部刮削时没轮到问, 还差它
+    on_demand = ScrapePayload(number=meta.number, only_sites=["javdb"])
+    await note_online_scrape(repo, hot, meta, on_demand, **nothing, now=_T0)
     assert await _state(repo, meta) is CompletenessState.SOURCE_NONE
 
 
@@ -385,18 +405,17 @@ def _javdb_limit(daily: int | None, hourly: int = 0) -> HotSettings:
 
 @pytest.mark.parametrize("daily", [0, None])
 @pytest.mark.asyncio(loop_scope="function")
-async def test_login_site_without_a_daily_limit_gets_its_own_backfill_share(
-    repo: Repository, monkeypatch: pytest.MonkeyPatch, daily: int | None
-) -> None:
-    """没设每天上限的登录站照样补问, 但补问自己每天有份额 (这里调小到两部片); 份额记在任务参数里."""
-    monkeypatch.setattr(online_check, "LOGIN_DAILY_SHARE", 4)
+async def test_login_site_is_held_to_the_share_the_starter_filled(repo: Repository, daily: int | None) -> None:
+    """发起补问的人填了份额 (这里够两部片): 没设每天上限的登录站按它限, 份额记在任务参数里."""
     for number in ("ABC-001", "ABC-002", "ABC-003"):
         await _film(repo, number)
     hot = _javdb_limit(daily)
+    configured = hot.scraping.site_config[SiteName.JAVDB].daily_limit  # 账号站没填时设置自己归 0
     sessions = SessionStore()
     sessions.sync(hot.scraping.site_config, {"javdb": frozenset({"example.test"})})
+    backfill_run.start(4)
     assert await queue_online_checks(repo, hot, now=_T0, sessions=sessions) == 2
-    assert [t.payload["daily_share"] for t in await _tasks(repo)] == [{"javdb": 4}] * 2
+    assert [task.payload["daily_share"] for task in await _tasks(repo)] == [{"javdb": 4}] * 2
     await _finish(repo)
 
     for _ in range(4):
@@ -406,10 +425,53 @@ async def test_login_site_without_a_daily_limit_gets_its_own_backfill_share(
         for _ in range(4):
             assert sessions.gate("javdb")[0] is None
             sessions.record_request("example.test")
-        assert sessions.gate("javdb")[0] == BUDGET_EXHAUSTED_DETAIL  # 份额用完, 这次补问不再发
+        assert sessions.gate("javdb")[0] == BACKFILL_SHARE_DETAIL  # 份额用完, 这次补问不再发
     assert sessions.gate("javdb")[0] is None  # 正常刮削不受影响
     assert await queue_online_checks(repo, hot, now=_T0 + timedelta(hours=1), sessions=sessions) == 0
-    assert hot.scraping.site_config[SiteName.JAVDB].daily_limit == daily  # 不改站点设置
+    assert hot.scraping.site_config[SiteName.JAVDB].daily_limit == configured  # 不改站点设置
+
+
+def test_share_used_up_is_not_taken_for_a_site_budget() -> None:
+    """单独的标记: 仍算没发请求, 但「预算恢复后补抓」不认它 (否则不带份额再问一遍)."""
+    assert BACKFILL_SHARE_DETAIL != BUDGET_EXHAUSTED_DETAIL
+    assert BACKFILL_SHARE_DETAIL in SKIP_DETAILS
+    assert BACKFILL_SHARE_DETAIL not in SKIP_BASES
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_nothing_is_limited_by_a_share_unless_one_was_filled(repo: Repository) -> None:
+    for number in ("ABC-001", "ABC-002", "ABC-003"):
+        await _film(repo, number)
+    assert ScrapingConfig().online_backfill is False  # 自动补问默认关
+    backfill_run.start(None)
+    assert await queue_online_checks(repo, _javdb_limit(0), now=_T0) == 3
+    assert all("daily_share" not in task.payload for task in await _tasks(repo))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_optional_items_are_asked_only_while_a_run_or_the_switch_is_on(repo: Repository) -> None:
+    await _film(repo)
+    hot = _hot()
+    assert await queue_online_checks(repo, hot, now=_T0) == 1
+    assert [check.items for check in (await repo.online_checks()).values()] == [["actors"]]
+    await _finish(repo)
+    backfill_run.start(1200)
+    assert await queue_online_checks(repo, hot, now=_T0 + timedelta(days=2)) == 1
+    (task,) = await _tasks(repo)
+    assert task.payload["backfill"] is True and task.payload["daily_share"] == {"javdb": 1200}
+    (check,) = (await repo.online_checks()).values()
+    assert "directors" in check.items
+    backfill_run.stop()
+    assert backfill_run.load() is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_javlibrary_films_are_counted_as_six_requests(repo: Repository) -> None:
+    for number in ("ABC-001", "ABC-002", "ABC-003"):
+        await _film(repo, number)
+    config = {"javlibrary": {"on_demand": True, "daily_limit": 26, "hourly_limit": 0}}
+    hot = _hot(sites=["dmm", "javlibrary"], site_config=config, rescue_routes=_NO_RESCUE)
+    assert await queue_online_checks(repo, hot, now=_T0) == 2  # 一半是 13 次, 一部 6 次
 
 
 @pytest.mark.asyncio(loop_scope="function")

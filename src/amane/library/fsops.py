@@ -402,11 +402,11 @@ class OriginalNotRestoredError(OSError):
 
     def __init__(self, cause: BaseException, stored: Path) -> None:
         super().__init__(f"写入失败 ({cause}), 原件没能放回原位, 现在在 {stored}")
-        failures.note(
-            f"original_not_restored:{stored}",
-            "写入失败后原件没能放回原位",
+        failures.item(
+            "original_not_restored",
+            stored,
+            "有 {n} 个文件写入失败后原件没能放回原位",
             str(self),
-            threshold=1,
             hint="请手动把原件移回, 或用测试模式撤回",
         )
 

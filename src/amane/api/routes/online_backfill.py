@@ -2,10 +2,16 @@
 
 from fastapi import APIRouter
 
+from ...handlers import backfill_run
 from ...handlers.online_check import backfill_status, retry_stopped_checks
 from ...sources import runtime as sources_runtime
 from ..deps import ConfigDep, RepoDep, RuntimeDep
-from ..models.online_backfill import BackfillRetryResponse, BackfillStatusResponse
+from ..models.online_backfill import (
+    BackfillRetryResponse,
+    BackfillRunResponse,
+    BackfillStartRequest,
+    BackfillStatusResponse,
+)
 
 router = APIRouter(prefix="/online-backfill", tags=["online-backfill"])
 
@@ -21,3 +27,17 @@ async def get_backfill_status(repo: RepoDep, config: ConfigDep, runtime: Runtime
 async def retry_backfill(repo: RepoDep) -> BackfillRetryResponse:
     """把次数用完停下的片重新放回队里 (下一轮检查时排)."""
     return BackfillRetryResponse(reset=await retry_stopped_checks(repo))
+
+
+@router.post("/start")
+async def start_backfill(body: BackfillStartRequest) -> BackfillRunResponse:
+    """发起一次补问 (再次调用即改份额); 会用登录账号. 定时检查 (每小时) 分批排任务, 直到停止."""
+    backfill_run.start(body.daily_share)
+    return BackfillRunResponse(running=True, daily_share=body.daily_share)
+
+
+@router.post("/stop")
+async def stop_backfill() -> BackfillRunResponse:
+    """停掉发起的这一次; 设置里的自动补问不受影响."""
+    backfill_run.stop()
+    return BackfillRunResponse(running=False, daily_share=None)

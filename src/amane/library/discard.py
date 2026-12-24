@@ -337,6 +337,10 @@ def stage_name(path: Path, token: str | None = None) -> Path:
     return path.with_name(f"{path.name}{STAGE_MARK}{token or uuid.uuid4().hex[:8]}")
 
 
+class StageStuck(DiscardError):
+    """(fork) 改暂存名失败, 且已改名的放不回原名."""
+
+
 def stage_sources(plans: Sequence[PackPlan], token: str | None = None) -> list[tuple[Path, Path]]:
     """把全部源文件在原目录里改成暂存名; 返回 (原路径, 暂存路径). 任何一个失败则全部放回并抛 ``DiscardError``.
 
@@ -351,7 +355,11 @@ def stage_sources(plans: Sequence[PackPlan], token: str | None = None) -> list[t
                 fsops.move(member, target, library_root=library_root, mover=fsops.raw_move)
                 staged.append((member, target))
     except OSError as exc:
-        unstage(staged, plans)
+        if stuck := unstage(staged, plans):  # (fork) 放不回就照实说, 调用方保留压缩包与意图记录
+            raise StageStuck(
+                f"原文件无法移走: {exc}。有 {len(stuck)} 个没能放回原名, 现在叫: "
+                f"{', '.join(str(p) for p in sorted(stuck))} (压缩包保留, 解除占用后重启程序会放回)"
+            ) from exc
         raise DiscardError(f"原文件无法移走 (可能被别的程序占用), 已全部放回: {exc}") from exc
     return staged
 
@@ -517,7 +525,7 @@ def place_back(moves: Sequence[tuple[Path, Path]], library_roots: Sequence[Path]
     placed: list[tuple[Path, Path]] = []
     try:
         for source, target in moves:
-            fsops.move(source, target, library_root=_root_for(target, library_roots), mover=fsops.raw_move)
+            fsops.move(source, target, library_root=_root_for(target, library_roots), mover=fsops.staged_move)
             placed.append((source, target))
     except OSError as exc:
         stuck: list[Path] = []  # (fork) 退不回去的, 如实告诉用户

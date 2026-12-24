@@ -142,7 +142,7 @@ class ReplayWebClient(WebClient):
     def __init__(self, pages: Sequence[StoredPage] = ()) -> None:
         super().__init__(limiters=RateLimiters(default_rate=1000), max_clients=1, max_retries=0)
         self._real_sessions = (self._session, self._h1_session)
-        self._session = self._h1_session = _NoNetwork()  # ty: ignore[invalid-assignment]
+        self._session = self._h1_session = _NoNetwork()
         self.use(pages)
 
     def use(self, pages: Sequence[StoredPage]) -> None:

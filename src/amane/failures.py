@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import re
+import time
 from contextlib import AbstractContextManager, contextmanager
 from typing import TYPE_CHECKING
 
@@ -15,7 +17,7 @@ from .secret_scrub import redact_text, scrub_text
 from .write_errors import disk_reason
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
     from .app.alerts import AlertBoard
 
@@ -30,6 +32,11 @@ _MILESTONES = frozenset({1, 2, 5, 10, 20, 50})
 
 _board: AlertBoard | None = None
 _counts: dict[str, int] = {}
+_last: dict[str, float] = {}
+"""带时间窗的键上次失败的时刻."""
+_items: dict[str, dict[str, str]] = {}
+"""合并告警: 组 -> {对象: 明细行}."""
+_DETAIL_LINES = 100
 
 
 def bind(board: AlertBoard | None) -> None:
@@ -37,6 +44,8 @@ def bind(board: AlertBoard | None) -> None:
     global _board
     _board = board
     _counts.clear()
+    _last.clear()
+    _items.clear()
 
 
 def reason_of(error: BaseException | str) -> str:
@@ -44,7 +53,7 @@ def reason_of(error: BaseException | str) -> str:
     return redact_text(scrub_text(text))[:_REASON_MAX]
 
 
-def _show(key: str, severity: str, title: str, reason: str, hint: str) -> None:
+def _show(key: str, severity: str, title: str, reason: str, hint: str, **extra: str) -> None:
     if _board is not None:
         _board.raise_alert(
             f"{CODE_BACKGROUND_FAILURE}:{key}",
@@ -53,13 +62,25 @@ def _show(key: str, severity: str, title: str, reason: str, hint: str) -> None:
             title=title,
             reason=reason,
             hint=hint,
+            **extra,
         )
 
 
 def note(
-    key: str, title: str, error: BaseException | str, *, threshold: int = THRESHOLD, hint: str = AUTO_RETRY
+    key: str,
+    title: str,
+    error: BaseException | str,
+    *,
+    threshold: int = THRESHOLD,
+    hint: str = AUTO_RETRY,
+    window: float | None = None,
 ) -> None:
-    """``key`` 这件事又失败了一次."""
+    """``key`` 这件事又失败了一次. ``window`` 给没有「做成了」信号的事: 离上次失败超过这么多秒就重新数."""
+    if window is not None:
+        now = time.monotonic()
+        if now - _last.get(key, now) > window:
+            _counts.pop(key, None)
+        _last[key] = now
     count = _counts.get(key, 0) + 1
     _counts[key] = count
     if count >= threshold:
@@ -70,6 +91,51 @@ def ok(key: str) -> None:
     """``key`` 这件事这次做成了: 计数清零, 告警消失."""
     if _counts.pop(key, None) is not None and _board is not None:
         _board.clear(f"{CODE_BACKGROUND_FAILURE}:{key}")
+
+
+def item(group: str, ident: object, title: str, detail: str, *, hint: str) -> None:
+    """同一类、每个对象一件的事合成一条: ``title`` 里的 ``{n}`` 是件数, 明细点开看."""
+    entries = _items.setdefault(group, {})
+    entries[str(ident)] = reason_of(detail)
+    _show_group(group, title, hint)
+
+
+def item_ok(group: str, ident: object) -> None:
+    entries = _items.get(group)
+    if entries is None or entries.pop(str(ident), None) is None:
+        return
+    if not entries:
+        _items.pop(group)
+        if _board is not None:
+            _board.clear(f"{CODE_BACKGROUND_FAILURE}:{group}")
+        return
+    shown = next((a for a in _board.items() if a.key == f"{CODE_BACKGROUND_FAILURE}:{group}"), None) if _board else None
+    if shown is not None:
+        title = re.sub(r"\d+", "{n}", shown.params["title"], count=1)
+        _show_group(group, title, shown.params["hint"])
+
+
+def _show_group(group: str, title: str, hint: str) -> None:
+    lines = list(_items[group].values())
+    _show(
+        group,
+        "warning",
+        title.replace("{n}", str(len(lines))),
+        lines[-1],
+        hint,
+        details="\n".join(lines[-_DETAIL_LINES:]),
+    )
+
+
+def dismiss(alert_key: str) -> bool:
+    """用户点「知道了」: 撤掉这一条并清零. 只认本模块的告警."""
+    prefix = f"{CODE_BACKGROUND_FAILURE}:"
+    if _board is None or not alert_key.startswith(prefix):
+        return False
+    key = alert_key.removeprefix(prefix)
+    _counts.pop(key, None)
+    _items.pop(key, None)
+    return _board.clear(alert_key)
 
 
 def lost(key: str, title: str, error: BaseException | str, *, count: int = 1) -> None:
@@ -83,7 +149,7 @@ def lost(key: str, title: str, error: BaseException | str, *, count: int = 1) ->
 
 
 @contextmanager
-def watch(key: str, title: str, *, threshold: int = THRESHOLD, hint: str = AUTO_RETRY) -> Iterator[None]:
+def watch(key: str, title: str, *, threshold: int = THRESHOLD, hint: str = AUTO_RETRY) -> Generator[None]:
     """包住一件事: 抛了记一次 (异常照常往外抛), 做成了清掉."""
     try:
         yield

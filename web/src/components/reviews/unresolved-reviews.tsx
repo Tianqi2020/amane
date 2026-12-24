@@ -18,6 +18,7 @@ import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
+  countUnresolvedOptions,
   listUnresolvedOptions,
   listUnresolvedQueryKey,
   releaseUnresolvedMutation,
@@ -68,18 +69,16 @@ function jumpTab(tab: string): JumpTab | null {
 
 /** 待处理的影片数 (标签页徽标用). */
 export function useUnresolvedBlockedCount(): number {
-  const { data } = useQuery(listUnresolvedOptions({ query: { offset: 0, limit: 1 } }));
-  return data?.summary.blocked_films ?? 0;
+  const { data } = useQuery(countUnresolvedOptions());
+  return data?.blocked_films ?? 0;
 }
 
 function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const options = {
     onSuccess: () => {
       notifications.show({ message: t("unresolved.actorResolved"), color: "teal" });
-      void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
     },
     onError: (err: unknown) =>
       notifications.show({

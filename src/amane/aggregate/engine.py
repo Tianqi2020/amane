@@ -15,7 +15,7 @@ import hashlib
 import re
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1531,7 +1531,9 @@ def _judge_unfetched_stale(
     old: dict[SourceKey, MediaMetadata] = {}
     for key, snapshot in snapshots.items():
         site = key.split(":", 1)[0]
-        if key in state.fetched or site == SiteName.LOCAL_NFO or not is_stale(snapshot) or IDENTITY_MARK in snapshot:
+        # 没取到数据的节点 (兜底站跳过等) 在 ``fetched`` 里是 ``None``, 同样要核对
+        got = state.fetched.get(key) is not None
+        if got or site == SiteName.LOCAL_NFO or not is_stale(snapshot) or IDENTITY_MARK in snapshot:
             continue
         try:
             old[key] = _normalize_source_text(MediaMetadata(**snapshot), site)
@@ -1544,7 +1546,15 @@ def _judge_unfetched_stale(
             (node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in state.main_sites
         )
         new_views = build_views((key.split(":", 1)[0], data) for key, data in old.items())
-        found = judge_new_sites(new_views, main_views, state.first_site).excluded
+        judged = judge_new_sites(new_views, main_views, state.first_site)
+        found = dict(judged.excluded)
+        # 只记了存疑 / 搁置 (几份旧快照互相印证时会这样), 但和这部片已经排除掉的那部是同一部的, 一样排除
+        doubtful = {**judged.held, **judged.disputed}
+        if doubtful:
+            wrong = build_views(_excluded_snapshots(state, snapshots))
+            for view in new_views:
+                if view.site in doubtful and any(compare_views(view, w).relation is Relation.SAME for w in wrong):
+                    found[view.site] = dataclasses.replace(doubtful[view.site], needs_review=False)
     out: dict[str, dict] = {}
     for key in old:
         exclusion = found.get(key.split(":", 1)[0])
@@ -1559,6 +1569,21 @@ def _judge_unfetched_stale(
             dimensions=exclusion.dimensions,
         )
     return out
+
+
+def _excluded_snapshots(
+    state: ExecutionState, snapshots: Mapping[SourceKey, dict]
+) -> Iterator[tuple[str, MediaMetadata]]:
+    """(fork) 已判为另一部片的快照 (这次排除的, 加库里带排除标记的), (站, 数据)."""
+    for key, snapshot in snapshots.items():
+        mark = snapshot.get(IDENTITY_MARK)
+        stored = isinstance(mark, Mapping) and mark.get("state") == "excluded"
+        if key not in state.excluded and not stored:
+            continue
+        try:
+            yield key.split(":", 1)[0], _normalize_source_text(MediaMetadata(**snapshot), key.split(":", 1)[0])
+        except TypeError, ValueError:
+            continue
 
 
 def _prefix_maker_keys(state: ExecutionState) -> frozenset[str]:
@@ -2424,7 +2449,7 @@ def _stored_titles(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -
     for key, snapshot in snapshots.items():
         mark = snapshot.get(IDENTITY_MARK)
         released = isinstance(mark, Mapping) and mark.get("state") == "released"
-        if key in state.fetched or is_stale(snapshot) or (mark is not None and not released):
+        if state.fetched.get(key) is not None or is_stale(snapshot) or (mark is not None and not released):
             continue
         try:
             out[key] = _normalize_source_text(MediaMetadata(**snapshot), key.split(":", 1)[0])

@@ -1,5 +1,7 @@
 """(fork) 打码还原的防填错规则: 拿不准就保留打码."""
 
+from dataclasses import replace
+
 import pytest
 
 from amane.aggregate import unmask_guards as guards
@@ -33,12 +35,6 @@ def _restore(value: str) -> str:
         "●待ち合わせ\n●待ち合わせ",
         # 段末的评价记号.
         "感度は最高◎",
-        # 只露一个假名, 左边不是词的边界 (「幼…」一类不交大模型).
-        "マドンナのお●なさの残る顔",
-        "欲情して●い、責める",
-        # minor 词没有明文.
-        "絶頂●淫乱尻",
-        "今風ロ●せなちゃん",
         "型番K-●S 5●33を着せる",
         # 地名.
         "杉並の高●寺",
@@ -81,20 +77,20 @@ def test_letter_before_digit_is_a_mask() -> None:
 
 
 def test_competing_word_leaves_it_to_the_model() -> None:
-    """「売●され」: 盖住紧邻汉字的词 (売買、売春) 即使少见, 也不直接填见过的「犯され」."""
+    """「売●され」: 盖住紧邻汉字的词 (売買、売春) 胜过「犯され」, 两个都能填就留给下一步."""
     got, [span] = unmask_text("組織に売●される", {}, DEFAULT)
+    assert got == "組織に売●される"
+    assert (span.status, set(span.options)) == (UnmaskStatus.REVIEW, {"春", "買"})
+
+
+def test_unattested_word_covering_more_kanji_blocks_the_seen_one() -> None:
+    """竞争词的打码样式全库没见过时, 也不直接填见过的那个."""
+    full = load_lexicon()
+    seen = {form: n for form, n in full.attested.items() if form not in ("売●", "●買")}
+    got, [span] = unmask_text("組織に売●される", {}, DEFAULT, replace(full, attested=seen))
     assert got == "組織に売●される"
     assert span.status is UnmaskStatus.REVIEW
     assert {"犯", "買"} <= set(span.options)
-
-
-@pytest.mark.parametrize("value", ["J●制服リフレ", "女子●生", "今風ロ●せなちゃん"])
-def test_minor_words_never_reach_the_model(value: str) -> None:
-    got, spans = unmask_text(value, {}, DEFAULT)
-    assert got == value
-    assert [(span.status, span.reason) for span in spans] == [(UnmaskStatus.KEPT, guards.MINOR_REASON)]
-    record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=got, spans=spans)
-    assert build_questions([record]) == []
 
 
 def test_weak_kana_verb_is_left_to_the_model() -> None:
@@ -124,15 +120,28 @@ def test_source_plain_text_still_wins_for_weak_words() -> None:
     ("other", "restored"),
     [
         # 兜底来源整条与打码原文逐字对齐: 可以对照.
-        ("近親の睡眠姦と完全昏睡の記録", "近親の睡眠姦と完全昏睡の記録"),
+        ("架空の青い空と散歩の記録", "架空の青い空と散歩の記録"),
         # 对不齐的 (别的片、改写过的标题) 不拿来用.
-        ("別の作品の睡眠姦", "近親の睡●姦と完全昏睡の記録"),
+        ("別の作品の青い空", "架空の青●空と散歩の記録"),
     ],
 )
 def test_rescue_source_needs_whole_match(other: str, restored: str) -> None:
-    value = "近親の睡●姦と完全昏睡の記録"
+    value = "架空の青●空と散歩の記録"
     raw = {"sougouwiki_film": {"title": other, "_rescue": True}}
     assert unmask_value(value, raw, MetadataField.TITLE, "dmm", DEFAULT)[0] == restored
+
+
+@pytest.mark.parametrize(
+    ("value", "restored"),
+    [
+        # 涉及未成年的词与「幼…」不受「只露一个假名」那一道管, 照原样判定.
+        ("マドンナのお●なさの残る顔", "マドンナのお幼なさの残る顔"),
+        ("今風ロ●せなちゃん", "今風ロ●せなちゃん"),
+        ("中●生の娘", "中学生の娘"),
+    ],
+)
+def test_youth_words_keep_previous_judgement(value: str, restored: str) -> None:
+    assert _restore(value) == restored
 
 
 def test_new_words_are_in_lexicon() -> None:
@@ -161,3 +170,16 @@ def test_doubled_fill_is_refused() -> None:
     assert "睡" in spans[0].options
     ruling = UnmaskRuling(id=1, choice="睡", confidence=1)
     assert apply_rulings([record], build_questions([record]), {1: ruling}, 0.5) == [record]
+
+
+@pytest.mark.parametrize(
+    ("value", "source", "restored"),
+    [
+        # 段首两处以上像项目符号, 另一站写明了原文: 按来源还原.
+        ("●隷の朝\n●隷の夜", "奴隷の朝\n奴隷の夜", "奴隷の朝\n奴隷の夜"),
+        # 来源在这处写的是别的符号 (不是字): 仍是项目符号, 原样保留.
+        ("■朝の部の記録です", "・朝の部の記録です", "■朝の部の記録です"),
+    ],
+)
+def test_source_plain_text_is_judged_before_bullets(value: str, source: str, restored: str) -> None:
+    assert unmask_text(value, {"dmm": source}, DEFAULT)[0] == restored

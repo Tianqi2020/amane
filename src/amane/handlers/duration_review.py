@@ -6,6 +6,7 @@
 
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -154,7 +155,9 @@ async def check_durations(
 
 async def _enqueue_released(repo: Repository, media_ids: list[int], exclude: Collection[int]) -> list[int]:
     try:
-        return await enqueue_organize_for_files(repo, media_ids, exclude=exclude)
+        task_ids = await enqueue_organize_for_files(repo, media_ids, exclude=exclude)
+        await _tell_switched_off(repo, [i for i in media_ids if i not in set(exclude)])
+        return task_ids
     except Exception as exc:
         # 审核已撤, 之后的核对不会再为它补排: 记下来稍后再排.
         logger.error("organize after duration review withdrawn failed", media_file_ids=media_ids, exc_info=True)
@@ -162,6 +165,16 @@ async def _enqueue_released(repo: Repository, media_ids: list[int], exclude: Col
         release_retry.report(exc)
         release_retry.schedule(lambda: retry_released(repo))
         return []
+
+
+async def _tell_switched_off(repo: Repository, media_ids: list[int]) -> None:
+    """(fork) 补排只排开了自动整理的库; 其余的告诉用户自己整理."""
+    left: list[int] = []
+    for media in await repo.list_media_files(ids=media_ids, limit=None) if media_ids else []:
+        library = await repo.get_library(media.library_id)
+        if media.id is not None and library is not None and not library.auto_organize:
+            left.append(media.id)
+    await _tell_left_to_user(repo, left)
 
 
 async def retry_released(repo: Repository) -> list[int]:
@@ -173,6 +186,7 @@ async def retry_released(repo: Repository) -> list[int]:
         if await _undo_pending(repo):
             return []
         task_ids = await enqueue_organize_for_files(repo, ids)
+        await _tell_switched_off(repo, ids)
     except Exception as exc:
         logger.warning("organize after duration release retry failed", media_file_ids=ids, exc_info=True)
         release_retry.report(exc)
@@ -181,45 +195,47 @@ async def retry_released(repo: Repository) -> list[int]:
     return task_ids
 
 
-async def restore_held_organize(repo: Repository) -> tuple[int, int]:
-    """(fork) 启动时补存量: 撤了待审而整理一直没排上的文件. 返回 (补排的文件数, 只进告警的文件数).
+async def restore_held_organize(repo: Repository) -> int:
+    """(fork) 启动时补存量: 当初整理被待审挡下、现在待审已撤的文件, 只进告警栏, 返回个数.
 
-    整理只由用户发起: 只恢复用户手动排过、当时被待审挡下的那次; 当时是系统自动排的分不清, 不排, 进告警栏.
+    整理只由用户本人发起 (D-01 / R-52): 这里不排任何整理任务.
     """
-    if await _undo_pending(repo):
-        return 0, 0
-    manual: dict[tuple[int, str], list[int]] = {}
-    options: dict[tuple[int, str], dict[str, Any]] = {}
-    unknown = 0
-    for media, payload in await repo.organize_held_by_identity():
+    passed: list[int] = []
+    for media, _payload in await repo.organize_held_by_identity():
         if media.id is None or media.status is not MediaFileStatus.SCRAPED:
             continue
-        if await identity_gate(repo, media) is not None:
-            continue
-        if payload.get("skip_organized") is True:
-            unknown += 1
-            continue
-        kept = {k: payload[k] for k in ("write_nfo", "copy_resources", "prune_empty_dirs") if k in payload}
-        key = (media.library_id, repr(sorted(kept.items())))
-        options[key] = kept
-        manual.setdefault(key, []).append(media.id)
-    restored = 0
-    for key, ids in manual.items():
-        await repo.enqueue_organize(
-            OrganizePayload(library_id=key[0], media_file_ids=sorted(ids), skip_organized=True, **options[key])
-        )
-        restored += len(ids)
-    if unknown:
-        failures.note(
-            "organize_held_unknown",
-            f"有 {unknown} 个文件通过了待审但没有排整理",
-            "当时被待审挡下的是自动整理, 分不清是不是你要做的",
-            threshold=1,
-            hint="要整理请到媒体库里选中后手动整理",
-        )
-    else:
-        failures.ok("organize_held_unknown")
-    return restored, unknown
+        if await identity_gate(repo, media) is None:
+            passed.append(media.id)
+    await _tell_left_to_user(repo, passed)
+    return len(passed)
+
+
+_left_to_user: set[int] = set()
+"""(fork) 本次运行里撤了待审、要用户自己去整理的文件 (告警里的个数与番号按它重算)."""
+_LISTED = 10
+
+
+async def _tell_left_to_user(repo: Repository, media_ids: Collection[int]) -> None:
+    """(fork) 把这些文件记进「等你整理」告警; 已经整理过的不算."""
+    _left_to_user.update(media_ids)
+    if not _left_to_user:
+        return
+    found = await repo.list_media_files(ids=sorted(_left_to_user), limit=None)
+    done = await repo.organized_media_file_ids(found)
+    files = [m for m in found if m.id is not None and m.id not in done and m.status is MediaFileStatus.SCRAPED]
+    _left_to_user.intersection_update(m.id for m in files if m.id is not None)
+    if not files:
+        failures.ok("organize_left_to_user")
+        return
+    numbers = list(dict.fromkeys(m.number or Path(m.path).stem for m in files))
+    more = " 等" if len(numbers) > _LISTED else ""
+    failures.note(
+        "organize_left_to_user",
+        f"有 {len(files)} 个文件通过了待审, 还没整理",
+        f"番号: {', '.join(numbers[:_LISTED])}{more}",
+        threshold=1,
+        hint="软件不会自己整理; 要整理请到「媒体库」页对这些库点「整理落盘」",
+    )
 
 
 def _needs_sync(

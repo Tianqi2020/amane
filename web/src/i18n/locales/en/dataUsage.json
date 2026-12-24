@@ -424,8 +424,14 @@
       "series_catalog": "Series catalog link",
       "performer_flag": "Performer flag",
       "trusted_site": "Trusted site set",
-      "pending_costar": "In pending co-star review"
-    }
+      "pending_costar": "In pending co-star review",
+      "manual_id": "Manual ID",
+      "restored": "Restored"
+    },
+    "archived": "Removed entries",
+    "archivedNone": "Nothing yet",
+    "restore": "Restore",
+    "restoreFailed": "Restore failed"
   },
   "backups": {
     "show": "Show each backup",
@@ -527,6 +533,32 @@
       "reduced": "Content shrank",
       "bad": "Missing tables",
       "good": "Complete"
+    }
+  },
+  "backfill": {
+    "title": "Missing-item lookups",
+    "hint": "Ask only the sources that have never answered, for movies with missing items. Starting a run or the automatic setting uses your signed-in site accounts.",
+    "loadError": "Could not load lookup status",
+    "summary": "{{remaining}} movies left to ask, {{asked}} asked today",
+    "running": "A run is in progress (no daily share)",
+    "runningShare": "A run is in progress ({{share}} requests per day for sign-in sites without a daily limit)",
+    "auto": "Automatic lookups are on (in Settings)",
+    "idle": "No run in progress",
+    "share": "Daily share (optional)",
+    "start": "Start",
+    "stop": "Stop",
+    "stopped": "Stopped after too many attempts",
+    "retry": "Retry",
+    "columns": {
+      "site": "Site",
+      "remaining": "Left",
+      "asked": "Asked today",
+      "state": "Held because"
+    },
+    "blocked": {
+      "paused": "Paused or failing",
+      "unavailable": "Account unavailable",
+      "budget": "Allowance used up"
     }
   }
 }

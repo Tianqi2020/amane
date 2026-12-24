@@ -1235,7 +1235,7 @@
       },
       "online_backfill": {
         "label": "Ask unasked sources for missing items",
-        "description": "For movies and performers still missing directors, series, rating, trailer, publisher, cast, stills or plot while some source has never been asked: queue low-priority lookups of only those sources (no organizing). Sources with a request budget are used up to half, and normal tasks go first. Off stops it at once"
+        "description": "Off by default. Turning it on visits sites with your signed-in accounts (JavDB, JavLibrary and others). For movies and performers still missing directors, series, rating, trailer, publisher, cast, stills or plot while some source has never been asked: queue low-priority lookups of only those sources (no organizing). Sources with a request budget are used up to half, and normal tasks go first. Off stops it at once"
       },
       "avwiki_alt_slug": {
         "label": "AV-wiki alternate URL spelling",

@@ -11,7 +11,7 @@ from amane.db.repo_types import WriteMode
 from amane.db.repos.actor_field_reviews import RestoredValues
 from amane.handlers.actor_profile_fix import fix_profile
 
-pytestmark = pytest.mark.asyncio
+pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
 async def test_shared_provider_id_goes_to_the_one_with_evidence(repo: Repository) -> None:

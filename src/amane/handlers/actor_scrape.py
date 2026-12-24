@@ -111,6 +111,7 @@ from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import needs_llm_translation
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
+from . import backfill_run
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
 from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
 from .actor_avatar import pick_avatars  # (fork)
@@ -203,7 +204,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
     async def handle(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         """刮削一个演员; 结束时 (成功、失败、抛错都算, 取消不算) 记下刮削时间, 并给被「演员资料未刮削」挡住的影片补排整理."""
-        if payload.backfill and not self._config.scraping.online_backfill:  # (fork) 开关关掉后排着的补问不发请求
+        if payload.backfill and not backfill_run.active(self._config):  # (fork) 开关关掉后排着的补问不发请求
             off = ActorScrapeResult(
                 actor_id=payload.actor_id, field_sources={}, failed_sites=[], image_count=0, skipped="backfill_off"
             )
@@ -1183,13 +1184,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         只看库里别名的话, 对方这一遍写进新别名就改变这里的排除, 结果随处理顺序变. 页面主名就是她展示名的不看同片的快照:
         对方快照里存着列了两人的同一页时, 会把她自己的页面当成对方的."""
         own_key = identity_key(display_name)
-        if own_key and own_key in {identity_key(n) for n in (meta.name, meta.current_name) if n}:
-            return set()  # (fork) 页面主名 / 现名就是她: 页面就是她的, 不按别名去找「页面那位」
         mains = {meta.name, meta.current_name}
         names = [
             n for n in page_entity_names(meta, present) if n in mains or not (is_generic_name(n) or is_weak_name(n))
         ]  # (fork) 通用名、短名别名多人共用, 认不出是谁
         found = await self._stage_names.entity_ids_named(names)
+        if own_key and own_key in {identity_key(n) for n in mains if n}:
+            return found  # (fork) 页面主名 / 现名就是她: 不再看同片演员的快照
         keys = {key for name in names if not is_generic_name(name) and (key := identity_key(name))} - {own_key}
         return found | {other for other, own in costars.items() if own & keys}
 
