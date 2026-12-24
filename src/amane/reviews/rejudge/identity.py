@@ -23,7 +23,6 @@ import structlog
 from ...aggregate.identity import (  # (fork)
     FALLBACK_DIMENSION,
     RESCUE_UNVERIFIED_DIMENSION,
-    UNDECIDED_DIMENSION,
     FileWitness,
     SiteView,
     actor_entity_scope,
@@ -36,6 +35,7 @@ from ...aggregate.identity_corroboration import corroborating_sites  # (fork)
 from ...aggregate.rescue import is_rescue_snapshot
 from ...aggregate.stale import IDENTITY_MARK, vote_sources
 from ...crawlers.models import MediaMetadata
+from ...crawlers.same_number import UNDECIDED_DIMENSION
 from ...crawlers.sites.wayback_mgstage import mgs_detail_url
 from ...db.models import (
     IdentityReview,
