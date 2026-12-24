@@ -542,7 +542,7 @@ async def queue_online_checks(
                 only_sites=sites,
                 no_organize=True,
                 backfill=backfill_run.active(hot),
-                daily_share=daily_shares(hot, sites) or None,
+                daily_share=daily_shares(hot, sites),
             )
         )
         busy.add(number.upper())

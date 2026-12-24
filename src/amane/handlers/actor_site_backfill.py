@@ -277,7 +277,7 @@ async def queue_actor_gap_backfill(
                     only_sites=found,
                     no_organize=True,
                     backfill=True,
-                    daily_share=daily_shares(hot, found) or None,
+                    daily_share=daily_shares(hot, found),
                 )
                 for i, found in picked
             ],
