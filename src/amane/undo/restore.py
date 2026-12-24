@@ -94,6 +94,7 @@ class _Restorer:
         self.recorder = recorder
         self.result = result
         self.ids: dict[tuple[str, Any], Any] = {}
+        self.idents: dict[tuple[str, Any], Any] = {}
         self.done: dict[str, Any] = {}
         """写回过的行 -> 它现在的编号: 只放回一部分的记录再点时不重复写."""
 
@@ -109,6 +110,18 @@ class _Restorer:
                 return out, column
             out[column] = mapped
         return out, None
+
+    async def reused(self, table: str, row: Mapping[str, Any]) -> str | None:
+        """``row`` 指向的编号现在是另一条 (原来那条删了、号被新的用上): 返回那一列."""
+        for column, target in references(table):
+            value = row.get(column)
+            created = self.idents.get((target, value))
+            if created is None or (target, value) in self.ids:
+                continue
+            current = await find_row(self.session, target, {"id": value})
+            if current is not None and not _same(current.get("created_at"), created):
+                return column
+        return None
 
     def miss(self, table: str, row: Mapping[str, Any], reason: str) -> None:
         self.result.missing.append({"table": table, "id": _ident(table, row), "reason": reason})
@@ -139,6 +152,9 @@ class _Restorer:
         row, lost = self.remap(table, original)
         if lost is not None:
             self.miss(table, original, f"{lost} 指向的对象没有放回来")
+            return
+        if column := await self.reused(table, original):
+            self.miss(table, original, f"{column} 原来指的那一条已经删了, 这个编号现在是另一条")
             return
         for column, target in references(table):
             declared = column in {fk.parent.name for fk in table_of(table).foreign_keys}
@@ -245,6 +261,8 @@ class _Restorer:
                 continue
             elif not (_same(current[column], after.get(column)) or _same(current[column], mapped_after.get(column))):
                 reason = "之后又改过, 保留现在的值"
+            elif column == await self.reused(table, {column: before[column]}):
+                reason = "原来指的那一条已经删了, 这个编号现在是另一条"
             elif self.ids.get((_target(table, column), before[column])) is _GONE:
                 reason = "指向的对象没有放回来"
             else:
@@ -353,6 +371,7 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
         batch=record.batch and f"restore-{record.batch}",
     ) as recorder:
         restorer = _Restorer(session, recorder, result)
+        restorer.idents = {(t, i): created for t, i, created in body.get("idents", [])}
         restorer.done = json.loads(record.restored_note or "{}").get("done", {})  # 上次只放回了一部分
         entries = _ordered(body["entries"])
         for saved in body.get("parents", []):
@@ -375,10 +394,8 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
             await handler(session, record, body["payload"], result)
         await session.flush()
         await finish_restore(session, record, result)
-        if result.missing:  # 只放回一部分: 不算已恢复, 可以再点, 超容量清理也不当它恢复过
-            complete = False
-        else:
-            complete = bool(result.restored or restorer.done or not result.skipped)
+        # 只放回一部分: 不算已恢复, 可以再点, 超容量清理也不当它恢复过
+        complete = not result.missing and bool(result.restored or restorer.done or not result.skipped)
         if complete or restorer.done:
             record.restored_at = datetime.now(UTC) if complete else None
             note = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}

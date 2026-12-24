@@ -137,3 +137,20 @@ async def test_partial_restore_can_be_retried_without_duplicates(repo: Repositor
     assert len(await _all(repo, Comment)) == 1
     records, _ = await repo.list_undo_records(kind="t")
     assert records[-1].restored_at is None and records[-1].restored_note
+
+
+async def test_reused_film_id_does_not_receive_old_comments(repo: Repository) -> None:
+    old = (await repo.upsert_metadata("TST-001")).id or 0
+    comment = await repo.create_comment(old, "旧片的评论")
+    assert comment is not None
+    await repo.delete_comment(comment.id or 0)
+    async with repo._session() as session:
+        await session.delete(await session.get(Metadata, old))
+        await session.commit()
+    assert (await repo.upsert_metadata("TST-002")).id == old  # 编号被新片用上了
+
+    records, _ = await repo.list_undo_records()
+    result = await repo.restore_undo(records[0].id or 0)
+
+    assert result is not None and result.restored == 0 and result.missing
+    assert await _all(repo, Comment) == []

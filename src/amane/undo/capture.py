@@ -20,6 +20,9 @@ BATCH_SIZE = 200
 SWEPT_PARENTS = frozenset({"actors", "directors", "tags", "task_groups"})
 """删掉影片后可能被空条目清理顺手删掉的目标表: 连带记一份, 放回时缺了能一起补回."""
 
+IDENTIFIED = frozenset({"metadata", "actors", "libraries", "media_files"})
+"""指向这些表的行, 留档里带上所指那一条的入库时间."""
+
 type _Key = tuple[str, tuple[Any, ...]]
 
 
@@ -42,6 +45,7 @@ class Recorder:
         self._roots: dict[_Key, None] = {}
         self._scans: list[tuple[str, str, tuple[Any, ...]]] = []
         self._parents: dict[tuple[str, Any], dict[str, Any]] = {}
+        self._idents: dict[tuple[str, Any], Any] = {}
         self.entries: list[dict[str, Any]] = []
         self.committed = False
         self.side_path = self._dir / f"{self._name}.db"
@@ -114,6 +118,12 @@ class Recorder:
 
     async def _note_parents(self, table: str, rows: list[dict[str, Any]]) -> None:
         for column, target in references(table):
+            if target in IDENTIFIED:  # 编号会被复用: 记下所指那一条的入库时间, 放回时核对
+                wanted = [
+                    r[column] for r in rows if r.get(column) is not None and (target, r[column]) not in self._idents
+                ]
+                for found in await select_rows(self._session, target, "id", wanted):
+                    self._idents[(target, found["id"])] = found.get("created_at")
             if target not in SWEPT_PARENTS:
                 continue
             values = [r[column] for r in rows if r.get(column) is not None and (target, r[column]) not in self._parents]
@@ -137,7 +147,13 @@ class Recorder:
                 }
 
     async def _write(self, entries: list[dict[str, Any]]) -> None:
-        body = {"version": 1, "entries": entries, "parents": list(self._parents.values()), "payload": self.payload}
+        body = {
+            "version": 1,
+            "entries": entries,
+            "parents": list(self._parents.values()),
+            "idents": [[*k, v] for k, v in self._idents.items()],
+            "payload": self.payload,
+        }
         # 压缩和落盘放线程里: 一批几百部时不卡事件循环
         self.record.bytes = await asyncio.to_thread(write_archive, self._dir, self._name, body)
         self.record.file = self._name
