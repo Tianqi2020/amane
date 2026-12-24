@@ -196,17 +196,21 @@ class _Restorer:
         self.result.skipped.append({"table": table, "id": row_id, "column": column, "reason": reason})
 
     async def locate(self, table: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
-        """按唯一键找 (编号可能已换: 文件重新扫描过), 没有唯一键按主键."""
-        for key in unique_keys(table):
-            if all(row.get(c) is not None for c in key):
-                wanted, lost = self.remap(table, row)
-                if lost is None and (found := await find_row(self.session, table, {c: wanted[c] for c in key})):
-                    return found
+        """先按主键找; 找不到 (文件重新扫描过, 编号换了) 再按唯一键. 编号在但入库时间不同的是后来的另一条."""
         wanted, _ = self.remap(table, row)
         key_values = {c: wanted[c] for c in pk_of(table)}
         if "id" in key_values:
             key_values["id"] = self.ids.get((table, row["id"]), row["id"])
-        return await find_row(self.session, table, key_values)
+        found = await find_row(self.session, table, key_values)
+        if found is not None and ((table, row.get("id")) in self.ids or _same_row(row, found)):
+            return found
+        for key in unique_keys(table):
+            if all(row.get(c) is not None for c in key):
+                wanted, lost = self.remap(table, row)
+                found = None if lost else await find_row(self.session, table, {c: wanted[c] for c in key})
+                if found is not None and (table in _ADOPT or _same_row(row, found)):
+                    return found
+        return None
 
     async def revert(self, entry: Mapping[str, Any]) -> None:
         table, before, after = entry["t"], entry["before"], entry["after"]
@@ -269,6 +273,12 @@ class _Restorer:
             self.recorder.add({"t": table, "before": current, "after": None, "root": entry.get("root")})
         await delete_row(self.session, table, {c: current[c] for c in pk})
         self.result.restored += 1
+
+
+def _same_row(saved: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """编号会被复用: 两边都有入库时间时以它认是不是同一条."""
+    created = saved.get("created_at")
+    return created is None or "created_at" not in current or _same(created, current["created_at"])
 
 
 def _target(table: str, column: str) -> str:

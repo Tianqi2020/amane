@@ -65,7 +65,9 @@ def unique_keys(name: str) -> list[tuple[str, ...]]:
     keys += [  # 部分唯一索引 (只约束现行行) 认不出历史行, 不算
         tuple(c.name for c in i.columns)
         for i in table.indexes
-        if i.unique and i.dialect_options["sqlite"].get("where") is None
+        if i.unique
+        and i.dialect_options["sqlite"].get("where") is None
+        and len(i.expressions) == len(i.columns)  # 含表达式的索引 (番号不分大小写) 只剩部分列, 认不出行
     ]
     return sorted(k for k in keys if k)
 

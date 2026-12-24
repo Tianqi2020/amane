@@ -1,0 +1,43 @@
+"""(fork) 审核发现的问题各一条回归."""
+
+from sqlmodel import SQLModel, select
+
+from amane.db.models import Actor, FacetKind, Metadata, Studio
+from amane.db.repository import Repository
+
+
+async def _all(repo: Repository, model: type[SQLModel]) -> list:
+    async with repo._session() as session:
+        return list((await session.exec(select(model))).all())
+
+
+async def _restore_oldest(repo: Repository, kind: str):
+    records, _ = await repo.list_undo_records(kind=kind)
+    result = await repo.restore_undo(records[-1].id or 0)
+    assert result is not None
+    return result
+
+
+async def test_restore_picks_the_edited_film_not_the_first_one(repo: Repository) -> None:
+    await repo.upsert_metadata("TST-000")  # 无关的片, 编号最小
+    await repo.upsert_metadata("TST-001", studio="片商S2")
+    [studio] = await _all(repo, Studio)
+    await repo.batch_delete_facets(FacetKind.STUDIO, [studio.id or 0])
+
+    await _restore_oldest(repo, "facet_delete")
+
+    assert {m.number: m.studio for m in await _all(repo, Metadata)} == {"TST-000": None, "TST-001": "片商S2"}
+
+
+async def test_restore_of_a_rename_leaves_a_later_namesake_alone(repo: Repository) -> None:
+    await repo.upsert_metadata("TST-001", actors=["甲"])
+    [actor] = await _all(repo, Actor)
+    await repo.rename_facet_change(FacetKind.ACTOR, actor.id or 0, "乙")
+    await repo.rename_facet_change(FacetKind.ACTOR, actor.id or 0, "丙")
+    async with repo._session() as session:
+        session.add(Actor(name="乙"))
+        await session.commit()
+
+    await _restore_oldest(repo, "facet_rename")
+
+    assert sorted(a.name for a in await _all(repo, Actor)) == ["丙", "乙"]
