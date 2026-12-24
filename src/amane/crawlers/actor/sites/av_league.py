@@ -63,6 +63,7 @@ _searched_names: ContextVar[list[str] | None] = ContextVar("av_league_searched_n
 _GONE = 410
 _ID = re.compile(r"/actress/(\d+)\.html")
 _LIST_PAGE = re.compile(r"/actress-list/all-\d+/all_all_default_(\d+)\.html")
+_READING = re.compile(r"\s*[（(].*$")
 _NON_LATIN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 _BIRTHDAY = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 _BUST = re.compile(r"B\s*:\s*(\d{2,3})(?:\s*[（(]\s*([A-Za-z]{1,2})\s*[）)])?")
@@ -106,13 +107,14 @@ def search_cards(text: str) -> list[tuple[str, str]]:
 
 
 def listed_page(text: str) -> ListedPage:
-    """(fork) 一览的一页: 演员的名字与编号, 翻页链接里最大的页码. 没有搜索结果那种卡片时取全部演员链接的文字."""
+    """(fork) 一览的一页: 演员的名字与编号, 翻页链接里最大的页码. 没有搜索结果那种卡片时取全部演员链接的文字. 名字后面括号里的读音去掉."""
     cards = search_cards(text)
     if not cards:
         for link in Selector(text=text).xpath('//*[@id="contents"]//a[contains(@href,"/actress/")]'):
             found = _ID.search(link.attrib["href"])
             if found and (name := _squash(" ".join(link.xpath(".//text()").getall()))):
                 cards.append((name, found.group(1)))
+    cards = [(_READING.sub("", name) or name, actress_id) for name, actress_id in cards]
     return ListedPage(cards=cards, last=max((int(n) for n in _LIST_PAGE.findall(text)), default=0))
 
 

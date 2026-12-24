@@ -124,6 +124,7 @@ CARD = '<article class="l-box"><div class="l-name"><a href="/actress/{0}.html">{
             2,
             id="只有链接",
         ),
+        pytest.param(CARD.format(309, "葵つかさ（あおいつかさ）"), [("葵つかさ", "309")], 0, id="名字带读音"),
         pytest.param("", [], 0, id="空白页"),
     ],
 )
