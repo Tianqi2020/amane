@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
@@ -50,7 +51,8 @@ class Clock:
 
 
 class FakeMihomo:
-    """代替 ``mihomo_exits``: 记下每次要连接的节点. ``dead``: 连接不上的; ``addresses``: 公网 IP, 默认各不相同."""
+    """代替 ``mihomo_exits``: 记下每次要连接的节点. ``dead``: 连接不上的; ``addresses``: 公网 IP, 默认各不相同.
+    清除 ``ready`` 后一直处于正在连接的状态."""
 
     def __init__(self, dead: Sequence[str] = (), addresses: dict[str, str] | None = None) -> None:
         self.dead = set(dead)
@@ -60,12 +62,15 @@ class FakeMihomo:
         self.keys: set[tuple[str, str]] = set()
         self.running = 0
         self.alive = True
+        self.ready = asyncio.Event()
+        self.ready.set()
 
     @staticmethod
     def url(code: str) -> str:
         return f"http://{code}.local.test:1"
 
     async def address(self, proxy: str, _url: str, _timeout: float) -> str:
+        await self.ready.wait()
         code = proxy.removeprefix("http://").partition(".")[0]
         if code in self.dead:
             raise RequestException("timeout")
