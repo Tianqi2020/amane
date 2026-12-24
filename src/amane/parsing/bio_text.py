@@ -14,6 +14,7 @@ __all__ = ["drop_conflicting_date", "intro_tagline", "strip_page_markup"]
 _CSS_RULE = re.compile(
     r"(?:\.mw-parser-output|@media\b|(?<![\w.])[.#][A-Za-z][\w-]*(?=[^{}。\n]{0,400}\{\s*[a-z-]+\s*:))[^{}。\n]*\{[^{}]*\}"
 )
+_CUT_RULE = re.compile(r"\.mw-parser-output\b[^{}。\n]*(?:\{[^{}。\n]*)?(?:…|\.\.\.)?$")  # 截断在半条规则上
 _EMPTY_AT_RULE = re.compile(r"@media\b[^{}。\n]*\{\s*\}")
 _EDIT_MARKS = re.compile(r"[\[［]\s*(?:编辑源代码|编辑|編輯|編集|edit)\s*[\]］]")
 
@@ -28,6 +29,7 @@ def strip_page_markup(text: str | None) -> str | None:
         if cleaned == out:
             break
         out = cleaned
+    out = _CUT_RULE.sub("", out)
     return text if out == text else out.strip() or None
 
 
