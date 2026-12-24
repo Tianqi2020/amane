@@ -100,7 +100,8 @@ async def test_tasks_with_warnings_can_be_filtered(repo: Repository) -> None:
     noisy = await repo.create_task(TaskType.REFRESH, {"library_id": 2})
     assert clean.id is not None
     assert noisy.id is not None
-    for task_id, result in ((clean.id, {"a": 1}), (noisy.id, {RESULT_KEY: [{"step": "s", "reason": "r"}]})):
+    results: list[dict[str, object]] = [{"a": 1}, {RESULT_KEY: [{"step": "s", "reason": "r"}]}]
+    for task_id, result in zip((clean.id, noisy.id), results, strict=True):
         assert await repo.claim_next_task() is not None  # 只有运行中的任务记得上结果
         assert await repo.complete_task(task_id, result)
 
