@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import Library, TaskType
 from ..enums import LibraryAutomation, LibraryIngest
 from ..events import EventBus, EventType
@@ -820,13 +821,14 @@ class WatcherService:
         while self._running:
             await asyncio.sleep(self._check_interval)
             try:
-                if self._watcher:
-                    self._watcher.check_debounced()
-                    if time.monotonic() >= next_revive:
-                        next_revive = time.monotonic() + self._revive_seconds
-                        if not self._reviving and self._watcher.has_dead_watches():
-                            self._reviving = True
-                            self._submit_native(self._revive_native(self._cancel))
+                with failures.watch("watcher_check", "库监控检查一直出错, 文件变化可能没被处理"):
+                    if self._watcher:
+                        self._watcher.check_debounced()
+                        if time.monotonic() >= next_revive:
+                            next_revive = time.monotonic() + self._revive_seconds
+                            if not self._reviving and self._watcher.has_dead_watches():
+                                self._reviving = True
+                                self._submit_native(self._revive_native(self._cancel))
             except Exception:
                 # (fork) 循环一旦退出, 之后的文件事件全部没人处理.
                 logger.exception("watcher check failed, will retry")

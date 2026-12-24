@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import structlog
 from pydantic import BaseModel, Field
 
+from .. import failures  # (fork)
 from ..config.manager import SourcesPurgeScope
 from ..lineage import append_only as ao
 from .store import (
@@ -1246,7 +1247,8 @@ class SourcesPurger:
             return None
         self._last_auto = now
         try:
-            return await self.purge(retention_days=retention_days, scope=scope, decided_by=DECIDED_AUTO)
+            with failures.watch("sources_auto_purge", "来源库自动清理一直没做成"):
+                return await self.purge(retention_days=retention_days, scope=scope, decided_by=DECIDED_AUTO)
         except PurgeError as exc:
             logger.warning("sources auto purge skipped", reason=str(exc))
         except Exception:

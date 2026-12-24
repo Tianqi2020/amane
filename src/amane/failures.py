@@ -8,12 +8,15 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, contextmanager
 from typing import TYPE_CHECKING
 
 from .secret_scrub import redact_text, scrub_text
 from .write_errors import disk_reason
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from .app.alerts import AlertBoard
 
 CODE_BACKGROUND_FAILURE = "background_failure"
@@ -77,3 +80,19 @@ def lost(key: str, title: str, error: BaseException | str, *, count: int = 1) ->
     # 条数每变一次就广播会刷屏: 头几次、几个整数关口和每过一百条更新一次.
     if before == 0 or total in _MILESTONES or before // 100 != total // 100:
         _show(key, "error", title, f"累计 {total} 条, 最近一次: {reason_of(error)}", "丢掉的记录补不回来; 请检查数据盘")
+
+
+@contextmanager
+def watch(key: str, title: str, *, threshold: int = THRESHOLD, hint: str = AUTO_RETRY) -> Iterator[None]:
+    """包住一件事: 抛了记一次 (异常照常往外抛), 做成了清掉."""
+    try:
+        yield
+    except Exception as exc:
+        note(key, title, exc, threshold=threshold, hint=hint)
+        raise
+    ok(key)
+
+
+def startup(key: str, title: str) -> AbstractContextManager[None]:
+    """启动时的一次性步骤: 失败一次就进告警栏."""
+    return watch(f"startup:{key}", title, threshold=1, hint=NEXT_START)

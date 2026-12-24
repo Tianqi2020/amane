@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 
+from .. import failures  # (fork)
 from ..config import HotSettings
 from ..db.models import TaskGroupKind, TaskStatus
 from ..db.repository import Repository
@@ -114,7 +115,9 @@ class AutoRetranslate:
             await asyncio.sleep(CHECK_INTERVAL_SECONDS)
             try:
                 await self.tick()
+                failures.ok("auto_retranslate")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("auto_retranslate", "自动补翻一直失败", exc)
                 logger.warning("auto retranslate failed", exc_info=True)

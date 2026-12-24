@@ -10,6 +10,7 @@ import structlog
 from croniter import croniter
 from structlog.contextvars import bound_contextvars
 
+from .. import failures  # (fork)
 from ..db import RoutineType, Schedule, TaskType
 from ..db.models import TaskGroupKind
 from ..db.repo_types import ScheduleUpdates
@@ -94,7 +95,8 @@ class CronScheduler:
 
         while self._running:
             try:
-                await self._tick()
+                with failures.watch("cron", "定时任务调度一直出错, 计划任务可能没跑"):
+                    await self._tick()
             except Exception:
                 logger.exception("cron scheduler tick error")
             # 可被 stop() 立刻唤醒, 不必等满检查间隔.

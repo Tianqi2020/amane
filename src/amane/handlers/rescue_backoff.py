@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import TaskStatus
 from ..db.repos.rescue_failures import NO_REQUEST_REASONS, NO_REQUEST_SITE_REASONS
 from ..db.task_group_context import as_system_origin
@@ -170,9 +171,11 @@ class RescueBackoffScheduler:
         while True:
             try:
                 await self.tick()
+                failures.ok("rescue_backoff")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("rescue_backoff", "兜底失败的退避重试一直失败", exc)
                 logger.warning("rescue backoff retry tick failed", exc_info=True)
             await asyncio.sleep(self._poll)
 

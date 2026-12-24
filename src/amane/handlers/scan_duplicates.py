@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import Library, MediaFile
 from ..library.rules import is_in_reserved_dir
 from ..organize.duplicates import FileVersion, are_duplicates, file_version, web_runtimes_of
@@ -296,7 +297,8 @@ async def rebuild_scan_alerts(repo: Repository, alerts: _AlertSink | None) -> No
     一次重算同时最多占一个线程; 后台重算单飞 (``request_scan_alert_rebuild``), 同一时刻只有一次在跑,
     运行中来的请求合并成一次补跑, 只有新的触发 (启动、删库、改了相关字段) 才会再起一次."""
     try:
-        await asyncio.wait_for(refresh_scan_only_alerts(repo, alerts), SCAN_ALERT_REBUILD_TIMEOUT)
+        with failures.startup("scan_alerts", "启动时重算重复告警超时放弃"):
+            await asyncio.wait_for(refresh_scan_only_alerts(repo, alerts), SCAN_ALERT_REBUILD_TIMEOUT)
     except TimeoutError:
         logger.warning("scan-only duplicate alerts rebuild timed out", timeout=SCAN_ALERT_REBUILD_TIMEOUT)
 

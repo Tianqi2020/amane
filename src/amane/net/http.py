@@ -23,6 +23,7 @@ from curl_cffi import CurlError, CurlHttpVersion
 from curl_cffi.const import CurlECode
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
+from .. import failures  # (fork)
 from ..concurrency.net_activity import current_activity, net_waiting  # (fork) 任务层让位
 from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按任务优先级排队
 from .egress import EgressPolicy, ensure_http_scheme
@@ -1145,9 +1146,10 @@ class WebClient:
         if self._sessions is None:
             return
         try:
-            headers = response_set_cookies(resp)
-            if headers:
-                self._sessions.observe(url, issued, headers)
+            with failures.watch("cookie_update", "会话 cookie 没更新, 之后可能掉登录"):
+                headers = response_set_cookies(resp)
+                if headers:
+                    self._sessions.observe(url, issued, headers)
         except Exception:
             logger.warning("site session cookie update failed", exc_info=True)
 

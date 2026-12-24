@@ -172,8 +172,9 @@ async def label_legacy_translations(repo: Repository, cache: TranslationCache) -
     """译文缓存升到 v2 后, 旧行的模型是空的: 刮削来历里翻译阶段记的模型全库只有一个时, 旧行标成它 (依据 ``inferred_provenance``);
     不唯一就保持 ``unknown``. 只跑一次; 失败只记日志, 不挡启动."""
     try:
-        models = await repo.translate_stage_models()
-        labelled = await cache.label_legacy_models(models)
+        with failures.startup("legacy_translation_label", "启动时给旧译文缓存标模型没做成"):
+            models = await repo.translate_stage_models()
+            labelled = await cache.label_legacy_models(models)
     except Exception:
         logger.error("labelling legacy translations failed", exc_info=True)
         return
@@ -536,7 +537,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
     # (fork) 弃置片在数据目录里的文件对账 (存量迁移进 discarded/, 重复跑无副作用); 失败不拦启动
     try:
-        moved = await migrate_discarded_resources(repo, resource_store)
+        with failures.startup("discard_cache_migrate", "启动时弃置片缓存文件迁移没做成"):
+            moved = await migrate_discarded_resources(repo, resource_store)
     except Exception:
         logger.warning("discarded resources migration failed", exc_info=True)
     else:
@@ -551,17 +553,19 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             )
     # (fork) 导出 / 导入钥匙时被强杀的进程, 会把明文钥匙留在系统临时目录
     try:
-        if leftovers := await asyncio.to_thread(sweep_leftovers, pid_alive):
-            logger.warning("discard key export leftovers removed", count=leftovers)
+        with failures.startup("key_leftovers", "含明文钥匙的临时目录清理没做成"):
+            if leftovers := await asyncio.to_thread(sweep_leftovers, pid_alive):
+                logger.warning("discard key export leftovers removed", count=leftovers)
     except Exception:
         logger.warning("discard key export leftovers cleanup failed", exc_info=True)
     # (fork) 上次删除弃置片数据没清完的部分补做; 旧弃置记录里只有密码指纹的, 补上钥匙编号
     try:
-        await backfill_discard_key_ids(repo, config.hot.discard)
-        await repo.sync_discard_packs()  # (fork) 存量弃置记录补进包登记 (可重复跑), 须在补做删除之前
-        pending = await finish_pending_deletes(repo, resource_store, DeleteStores(lineage_store, sources_store))
-        if pending.lineage_error or pending.sources_error or pending.resource_failures:
-            logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
+        with failures.startup("discard_pending", "启动时弃置数据的待删步骤没做完"):
+            await backfill_discard_key_ids(repo, config.hot.discard)
+            await repo.sync_discard_packs()  # (fork) 存量弃置记录补进包登记 (可重复跑), 须在补做删除之前
+            pending = await finish_pending_deletes(repo, resource_store, DeleteStores(lineage_store, sources_store))
+            if pending.lineage_error or pending.sources_error or pending.resource_failures:
+                logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
     except Exception:
         logger.warning("pending discarded data cleanup failed", exc_info=True)
     for warning in await asyncio.to_thread(rar_warnings, config.hot.discard):  # (fork)
@@ -572,7 +576,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 评分是派生列: 升级迁移只回填旧口径, 这里按当前配置重算一次; 须先于 worker, 避免与抓取写入交错.
     try:
-        rating_changed = await repo.recompute_ratings(hot.rating)
+        with failures.startup("ratings", "启动时评分重算没做成"):
+            rating_changed = await repo.recompute_ratings(hot.rating)
     except Exception:
         logger.warning("rating recompute failed", exc_info=True)
     else:
@@ -582,7 +587,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
     try:
-        duration_summary = await check_durations(repo, hot.video_info)
+        with failures.startup("durations", "启动时片长核对没做成, 该进待审的可能没进"):
+            duration_summary = await check_durations(repo, hot.video_info)
     except Exception:
         logger.warning("duration recheck failed", exc_info=True)
     else:
@@ -650,12 +656,13 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     await cancel_unneeded_followups(repo, hot)  # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
     await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
     try:  # (fork) 规则登记还没重跑过的: 影片 → 演员 → 分类依次排上 (不调模型); 上次做完没来得及记的先补记
-        if holds_ok:
-            await facet_rule_rerun.queue()
+        with failures.startup("rule_rerun", "规则登记的自动重跑没排上, 库里数据停在旧规则"):
+            if holds_ok:
+                await facet_rule_rerun.queue()
     except Exception:
         logger.error("rule rerun queue failed", exc_info=True)
     try:  # (fork) 中字判定规则升版: 存量字幕只读重判一次 (平时只有用户扫描媒体库才重判)
-        with as_system_origin():
+        with failures.startup("subtitle_rejudge", "中字判定的存量重判没排上"), as_system_origin():
             await queue_subtitle_rejudge(repo)
     except Exception:
         logger.warning("subtitle rejudge queue failed", exc_info=True)
@@ -663,16 +670,21 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if holds_ok:
         await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     try:  # (fork) 自动重跑做完、分组通知没到就重启的: 补排那次 NFO 过期检查
-        await skip_while_holds_broken(repo, outputs_stale_auto.on_groups)([])
+        with failures.startup("stale_check", "NFO 过期检查补排没做成"):
+            await skip_while_holds_broken(repo, outputs_stale_auto.on_groups)([])
     except Exception:
         logger.warning("outputs stale check resume failed", exc_info=True)
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
     try:
-        await sweep_unscraped_actors(repo, hot)
+        with failures.startup("unscraped_actors", "未刮削演员的补扫没做成"):
+            await sweep_unscraped_actors(repo, hot)
     except Exception:
         logger.warning("unscraped actor sweep failed", exc_info=True)
     try:  # 新增 / 新启用的资料站对存量演员补抓一次 (之后的变化由演员站点重排调度每轮检查)
-        with as_system_origin():  # 启动补抓是系统自动排的: 归当天「系统任务」组, 不进手动零散组
+        with (
+            failures.startup("actor_backfill", "资料站存量补抓与作品署名回填没排上"),
+            as_system_origin(),
+        ):  # 启动补抓是系统自动排的: 归当天「系统任务」组, 不进手动零散组
             await sync_new_profile_sites(repo, hot, factory)
             await note_past_first_fetch_failures(repo, sources_runtime.get_store(), hot.actor_scraping.profile_sites)
             await queue_avbase_credit_backfill(repo, hot)  # avbase 旧快照补作品署名 (只一次); 补齐后由最新艺名规则定名

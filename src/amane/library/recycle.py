@@ -25,6 +25,7 @@ from typing import Literal
 import structlog
 from pydantic import BaseModel, ValidationError
 
+from .. import failures  # (fork)
 from ..utils.path import is_name_surrogate
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME
 
@@ -105,10 +106,12 @@ def write_ignore_file(trash_dir: Path) -> None:
     marker = trash_dir / IGNORE_FILE_NAME
     try:
         marker.open("x", encoding="utf-8").close()
+        failures.ok("trash_ignore_marker")
     except FileExistsError:
         pass
     except OSError as exc:
         logger.warning("trash ignore marker failed", trash=str(trash_dir), error=str(exc))
+        failures.note("trash_ignore_marker", "回收目录写不进 .ignore, 媒体服务器可能把回收站收进库", exc)
 
 
 class LedgerUnreadable(OSError):
@@ -369,17 +372,20 @@ def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch) -> Pa
             raise
         break
     try:
-        original = relative.as_posix() if library_root is not None and trash_dir.parent == library_root else str(path)
-        item = TrashLedgerItem(
-            original=original,
-            stored=f"{batch_dir.name}/{relative.as_posix()}",
-            kind=kind,
-            size=size,
-            time=datetime.now(UTC),
-            task_id=batch.task_id,
-        )
-        with (batch_dir / BATCH_LEDGER_NAME).open("a", encoding="utf-8") as ledger:
-            ledger.write(item.model_dump_json() + "\n")
+        with failures.watch("trash_ledger", "回收台账写不进"):
+            original = (
+                relative.as_posix() if library_root is not None and trash_dir.parent == library_root else str(path)
+            )
+            item = TrashLedgerItem(
+                original=original,
+                stored=f"{batch_dir.name}/{relative.as_posix()}",
+                kind=kind,
+                size=size,
+                time=datetime.now(UTC),
+                task_id=batch.task_id,
+            )
+            with (batch_dir / BATCH_LEDGER_NAME).open("a", encoding="utf-8") as ledger:
+                ledger.write(item.model_dump_json() + "\n")
     except OSError as exc:
         logger.warning("trash ledger append failed", batch=str(batch_dir), error=str(exc))
     logger.info("moved to recycle", source=str(path), dest=str(dest), size=size)
@@ -479,8 +485,9 @@ def _discard_if_unused(batch_dir: Path) -> None:
 def append_purge_record(trash_dir: Path, record: PurgeRecord) -> None:
     """追加一条清理记录; 写不进去只记警告, 不影响已完成的清理."""
     try:
-        trash_dir.mkdir(parents=True, exist_ok=True)
-        with (trash_dir / PURGE_LOG_NAME).open("a", encoding="utf-8") as log:
-            log.write(record.model_dump_json() + "\n")
+        with failures.watch("purge_log", "永久清理记录写不进"):
+            trash_dir.mkdir(parents=True, exist_ok=True)
+            with (trash_dir / PURGE_LOG_NAME).open("a", encoding="utf-8") as log:
+                log.write(record.model_dump_json() + "\n")
     except OSError as exc:
         logger.warning("purge log append failed", trash=str(trash_dir), error=str(exc))

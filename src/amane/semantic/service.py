@@ -25,6 +25,7 @@ import numpy as np
 import structlog
 from PIL import Image
 
+from .. import failures  # (fork)
 from ..db.embeddings import (
     EmbeddingIndex,
     EmbeddingKind,
@@ -968,10 +969,12 @@ class SemanticService:
                 return
             vectors, kept = await self._embed_images([image.path for image in changed], download=False)
             await self.embeddings.upsert(ref.id, _writes(metadata_id, changed, vectors, kept))
+            failures.ok("semantic_invalidate")
         except SemanticUnavailable as exc:
             logger.info("semantic invalidation skipped", metadata_id=metadata_id, error=str(exc))
-        except Exception:
+        except Exception as exc:
             logger.warning("semantic invalidation failed", metadata_id=metadata_id, exc_info=True)
+            failures.note("semantic_invalidate", "语义索引的失效处理一直失败, 索引会过时", exc)  # (fork)
 
     async def _resolve_images(self, metadata: Metadata) -> list[_Image]:
         """封面优先; 剧照取优先级最高且已有磁盘图片的站点 (同 ``ResourceStore.acquire_extrafanart``).

@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 
+from .. import failures  # (fork)
 from ..config import HotSettings
 from ..db.models import FacetKind, TaskType
 from ..db.repos.post_batch_dedup import BUSY_TYPES
@@ -80,7 +81,8 @@ class PostBatchDedup:
     async def resume(self) -> None:
         """启动时扫一遍带「待查重」标记的分组, 补触发 (等价于不带新分组的一次通知)."""
         try:
-            await self.on_groups([])
+            with failures.startup("dedup_resume", "启动时补触发批后查重没做成"):
+                await self.on_groups([])
         except Exception:
             logger.warning("post-batch dedup resume failed", exc_info=True)
 
@@ -116,7 +118,8 @@ class PostBatchDedup:
         hold = self._rerun_underway is not None and await self._rerun_underway()
         if not hold:
             try:
-                await self.sweep_idle()
+                with failures.watch("idle_dedup_sweep", "空闲时的查重清扫一直失败"):
+                    await self.sweep_idle()
             except Exception:
                 logger.warning("idle facet dedup sweep failed", exc_info=True)
         held = self._get_hot().worker.held_types
@@ -145,7 +148,8 @@ def chain_after(
         if hook is None:
             return
         try:
-            await hook(group_ids)
+            with failures.watch("post_batch_chain", "批次之后的查重与规则重跑接不下去"):
+                await hook(group_ids)
         except Exception:
             logger.warning("post-batch dedup failed", exc_info=True)
 

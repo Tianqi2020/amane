@@ -45,7 +45,6 @@ import json
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from compression import zstd
-from contextlib import suppress
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
@@ -68,6 +67,8 @@ if TYPE_CHECKING:
     from .pages import RawPageStore
 
 logger = structlog.get_logger()
+
+_FETCH_LOST = "来源库写不进, 下载观测丢了"  # (fork)
 
 SOURCES_DB_NAME = "sources.db"
 PENDING_RESOURCE_FETCHES_MAX = 5000
@@ -529,10 +530,12 @@ class SourcesStore:
                 return None
             async with self._lock:
                 return await self._append_resource_fetch(conn, row)
-        except DatabaseUnavailable:
+        except DatabaseUnavailable as exc:
+            failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
             return None
-        except Exception:
+        except Exception as exc:
             logger.error("sources resource fetch record failed", url=url, outcome=outcome, exc_info=True)
+            failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
             return None
 
     async def latest_resource_kind(self, url: str) -> str | None:
@@ -832,8 +835,10 @@ class SourcesStore:
             lost = len(self._pending)
             self._pending.clear()
             logger.error("sources db unavailable: queued resource fetch records dropped", dropped=lost, error=str(exc))
-        except Exception:
+            failures.lost("resource_fetch", _FETCH_LOST, exc, count=max(lost, 1))  # (fork)
+        except Exception as exc:
             logger.error("sources resource fetch queue drain failed", pending=len(self._pending), exc_info=True)
+            failures.note("resource_queue", "下载观测的后台补写一直出错", exc)  # (fork)
         finally:
             if self._dropped:
                 logger.error("sources resource fetch queue overflowed: records dropped", dropped=self._dropped)
@@ -851,13 +856,14 @@ class SourcesStore:
         for row in batch:
             try:
                 await self._append_resource_fetch(conn, row)
-            except Exception:
+            except Exception as exc:
                 logger.error(
                     "sources resource fetch record failed",
                     url=row["values"]["url"],
                     outcome=row["values"]["outcome"],
                     exc_info=True,
                 )
+                failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
 
     async def flush(self) -> None:
         """等排队的下载记录补写完 (关闭前、测试里用)."""
@@ -1220,8 +1226,11 @@ class SourcesStore:
         if self._closed:
             return
         try:
-            with suppress(Exception):
+            try:
                 await self.flush()
+            except Exception as exc:  # (fork) 关闭照常, 但丢了要说
+                logger.error("sources resource fetch flush on close failed", exc_info=True)
+                failures.lost("resource_fetch", _FETCH_LOST, exc, count=max(len(self._pending), 1))
         finally:  # 被取消时也要关掉连接
             self._closed = True
             if self._conn is not None:

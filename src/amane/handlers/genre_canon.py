@@ -18,6 +18,7 @@ from pathlib import Path
 
 import structlog
 
+from .. import failures  # (fork)
 from ..config import DB_FILENAME, HotSettings, NfoConfig
 from ..db.facet_rules import resolve_name
 from ..db.models import FacetKind, GenreMapping, TaskType
@@ -224,12 +225,14 @@ class GenreCanonService:
             )
             if self._record and not is_new:
                 try:
-                    await self._repo.set_learned_genre_mapping(name, code)
+                    with failures.watch("learned_mapping", "学到的类别映射没存"):
+                        await self._repo.set_learned_genre_mapping(name, code)
                 except Exception as e:
                     logger.warning("learned genre mapping not saved", code=code, error=str(e))
         if fresh and self._record:
             try:
-                return await self._repo.add_learned_genres(fresh, number or "")
+                with failures.watch("learned_genres", "学到的类别没存进类别表"):
+                    return await self._repo.add_learned_genres(fresh, number or "")
             except Exception as e:
                 logger.warning("learned genres not saved", codes=[c for c, _, _ in fresh], error=str(e))
         return 0
@@ -378,7 +381,8 @@ class GenreCanonService:
             )
             if self._record:
                 try:
-                    await self._repo.set_learned_genre_mapping(text, decision.code)
+                    with failures.watch("learned_translation", "学到的类别译文映射没存"):
+                        await self._repo.set_learned_genre_mapping(text, decision.code)
                 except Exception as e:
                     logger.warning("learned genre translation mapping not saved", code=decision.code, error=str(e))
 

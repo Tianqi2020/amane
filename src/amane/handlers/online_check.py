@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..aggregate.on_demand_gate import FILLED_BY_EARLIER, TRIGGER_FIELDS
 from ..aggregate.reconcile import base_site
 from ..aggregate.stale import current_sources
@@ -149,33 +150,34 @@ async def note_online_scrape(
         return
     stamp = now or datetime.now(UTC)
     try:
-        need = missing_required(meta, hot.completeness.required)
-        check = (await repo.online_checks([meta.id])).get(meta.id)
-        if not need:
-            if check is not None:
-                await repo.delete_online_checks([meta.id])
-            return
-        limited = bool(payload.only_sites or payload.parts)
-        same = check is not None and set(need) <= set(check.items)
-        if limited and (not same or not payload.only_sites):
-            return  # 没有整部问过的底子, 只补个别站说明不了什么: 留给定时补查
-        known = set(check.sites) if check is not None and same else set[str]()
-        sites = sites_for(hot, ContentType(meta.content_type), need)
-        silent = unanswered_sites(outcomes, report, skip_reasons) - snapshot_sites(meta)
-        asked = {base_site(site) for site in payload.only_sites} if limited else sites
-        known = (known | (asked - silent)) & sites
-        await repo.save_online_checks(
-            [
-                OnlineCheck(
-                    metadata_id=meta.id,
-                    items=[str(item) for item in need],
-                    sites=sorted(known),
-                    attempts=check.attempts if check is not None else 0,
-                    queued_at=stamp if check is None or not limited else check.queued_at,
-                    checked_at=stamp if known >= sites else None,
-                )
-            ]
-        )
+        with failures.watch("online_check_record", "「哪些站答复过」没记下"):
+            need = missing_required(meta, hot.completeness.required)
+            check = (await repo.online_checks([meta.id])).get(meta.id)
+            if not need:
+                if check is not None:
+                    await repo.delete_online_checks([meta.id])
+                return
+            limited = bool(payload.only_sites or payload.parts)
+            same = check is not None and set(need) <= set(check.items)
+            if limited and (not same or not payload.only_sites):
+                return  # 没有整部问过的底子, 只补个别站说明不了什么: 留给定时补查
+            known = set(check.sites) if check is not None and same else set[str]()
+            sites = sites_for(hot, ContentType(meta.content_type), need)
+            silent = unanswered_sites(outcomes, report, skip_reasons) - snapshot_sites(meta)
+            asked = {base_site(site) for site in payload.only_sites} if limited else sites
+            known = (known | (asked - silent)) & sites
+            await repo.save_online_checks(
+                [
+                    OnlineCheck(
+                        metadata_id=meta.id,
+                        items=[str(item) for item in need],
+                        sites=sorted(known),
+                        attempts=check.attempts if check is not None else 0,
+                        queued_at=stamp if check is None or not limited else check.queued_at,
+                        checked_at=stamp if known >= sites else None,
+                    )
+                ]
+            )
     except Exception:
         logger.warning("online check record failed", metadata_id=meta.id, exc_info=True)
 

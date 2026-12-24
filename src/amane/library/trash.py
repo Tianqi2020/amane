@@ -291,9 +291,10 @@ def _prune_after_restore(restored_dir: Path, batch_dir: Path, library_root: Path
         return
     if remaining and set(remaining) <= BATCH_META_NAMES:
         try:
-            for name in remaining:
-                fsops.remove(batch_dir / name, library_root=library_root)
-            fsops.rmdir(batch_dir, library_root=library_root)
+            with failures.watch("trash_prune", "回收站的空批次目录清不掉"):
+                for name in remaining:
+                    fsops.remove(batch_dir / name, library_root=library_root)
+                fsops.rmdir(batch_dir, library_root=library_root)
         except OSError as exc:
             logger.warning("trash batch cleanup failed", batch=str(batch_dir), error=str(exc))
 

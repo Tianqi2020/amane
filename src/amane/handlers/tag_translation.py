@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import structlog
 
+from .. import failures  # (fork)
 from ..config import HotSettings
 from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetRename, TagTranslationSnapshot
@@ -193,17 +194,19 @@ async def follow_tag_translations(
     changed: list[TagTranslationSnapshot] = []
     for rename in change.renames:
         try:
-            changed.extend(
-                await repo.follow_tag_translation_rename(
-                    rename.old, rename.new, mark_manual=mark_manual, skip_manual=skip_manual
+            with failures.watch("translation_follow", "改名后译名表没跟上"):
+                changed.extend(
+                    await repo.follow_tag_translation_rename(
+                        rename.old, rename.new, mark_manual=mark_manual, skip_manual=skip_manual
+                    )
                 )
-            )
         except Exception as e:
             logger.warning("tag translation follow failed", old=rename.old, new=rename.new, error=str(e))
     if review_id is None or not changed:
         return
     try:
-        await repo.record_facet_dedup_translation_rows(review_id, changed)
+        with failures.watch("translation_snapshot", "改名的撤销快照没记下, 撤销时译名回不来"):
+            await repo.record_facet_dedup_translation_rows(review_id, changed)
     except Exception as e:
         logger.warning("tag translation snapshot not recorded", review_id=review_id, error=str(e))
 

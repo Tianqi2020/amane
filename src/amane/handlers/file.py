@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import structlog
 from PIL import Image
 
+from .. import failures  # (fork)
 from ..aggregate.stills_rescue import round_added_keys  # (fork) 下架片剧照兜底
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
@@ -1141,15 +1142,16 @@ async def _record_organize_history(
     if media.id is None:
         return
     try:
-        await repo.add_organize_history(
-            media_file_id=media.id,
-            metadata_id=media.metadata_id,
-            number=media.number,
-            source_library_id=media.library_id,
-            source_path=media.path,
-            dest_path=str(placed),
-            dest_library_id=dest_library.id if dest_library is not None else media.library_id,
-        )
+        with failures.watch("organize_history", "整理来历写不进, 清理旧文件时会找不到"):
+            await repo.add_organize_history(
+                media_file_id=media.id,
+                metadata_id=media.metadata_id,
+                number=media.number,
+                source_library_id=media.library_id,
+                source_path=media.path,
+                dest_path=str(placed),
+                dest_library_id=dest_library.id if dest_library is not None else media.library_id,
+            )
     except Exception as exc:
         logger.error("organize history write failed", media_file_id=media.id, error=str(exc), exc_info=exc)
 

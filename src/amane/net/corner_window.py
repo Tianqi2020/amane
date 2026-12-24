@@ -43,6 +43,7 @@ from urllib.parse import urlsplit
 import structlog
 from curl_cffi import CurlError
 
+from .. import failures  # (fork)
 from ..enums import ForumWindowMode
 from ..forum.errors import StopReason
 from ..forum.offscreen import DEFAULT_CORNER, CornerSpec, WindowGate, launch_blocker
@@ -273,7 +274,8 @@ class CornerWindowBackend:
         if self._on_pending is None:
             return
         try:
-            self._on_pending(scope, pending)
+            with failures.watch("corner_notify", "需要过验证的提示可能没出现"):
+                self._on_pending(scope, pending)
         except Exception as exc:  # 告警栏出错不影响取页
             logger.warning("corner window pending listener failed", error_class=type(exc).__name__)
 

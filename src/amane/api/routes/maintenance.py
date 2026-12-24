@@ -9,6 +9,7 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, Body, HTTPException
 
+from ... import failures  # (fork)
 from ...db.models import FacetKind
 from ...db.raw_archive import ARCHIVE_DIRNAME
 from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan
@@ -52,10 +53,11 @@ def _write_archive(directory: Path, scans: list[OrphanKindScan]) -> Path | None:
         return None
     path = directory / f"orphan-cleanup-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.jsonl"
     try:
-        directory.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as fh:
-            for kind, row in rows:
-                fh.write(json.dumps({"kind": str(kind), "row": row}, ensure_ascii=False) + "\n")
+        with failures.watch("orphan_archive", "孤儿清理的留档写不进", threshold=1, hint="删除前另有整库备份"):
+            directory.mkdir(parents=True, exist_ok=True)
+            with path.open("w", encoding="utf-8") as fh:
+                for kind, row in rows:
+                    fh.write(json.dumps({"kind": str(kind), "row": row}, ensure_ascii=False) + "\n")
     except OSError:
         logger.error("orphan cleanup archive failed", path=str(path), exc_info=True)
         return None
