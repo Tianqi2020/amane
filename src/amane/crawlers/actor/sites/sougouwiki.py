@@ -23,6 +23,7 @@ from amane.enums import ActorGender, SiteName
 from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 
+from ....parsing.actor_name import split_outside_brackets  # (fork)
 from ....parsing.alias_clean import SECTION_LABELS, clean_actor_alias, has_section_label
 from ...base import CrawlerProfile
 from ...cast_names import clean_cast_names  # (fork)
@@ -43,6 +44,7 @@ _FC2_ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+FC2[\s_-]*(?:PPV[\s_-]*
 _CAST_HEAD_RE = re.compile(r"^出演者\s*[：:]")
 # (fork) 「共演：」「共演女優：」: 单独成行时是条目主人之外的出演线索; 接在出演者行后面时是同一行名单的一部分.
 _COSTAR_HEAD_RE = re.compile(r"^共演(?:女優)?\s*[：:]")
+_HEADCOUNT_NOTE_RE = re.compile(r"[\s　]*(?:ほか|他)?\s*(?:計|全)\s*[0-9０-９]+\s*[名人]")
 _COSTAR_INLINE_RE = re.compile(r"[\s　／/]*共演(?:女優)?\s*[：:]\s*")
 # 标题行末尾的站内导航链接: (レーベル一覧) (シリーズ一覧) 等.
 _NAV_LINKS_RE = re.compile(r"(?:\s*\([^()]*一覧\))+\s*$")
@@ -188,7 +190,8 @@ def _cast_of(lines: list[str]) -> list[str]:
 
 
 def _names_in(text: str) -> list[str]:
-    names = [n for n in _NAME_SPLIT_RE.split(text) if n.strip()]
+    text = _HEADCOUNT_NOTE_RE.sub("", text)  # (fork)
+    names = [n for n in split_outside_brackets(text, _NAME_SPLIT_RE) if n.strip()]
     return [clean for name in names for clean in clean_cast_names(name, known=names)]
 
 
@@ -241,13 +244,18 @@ def film_numbers_of(works: list[SougouWork]) -> list[str]:
     return list(dict.fromkeys(work.number for work in sorted(works, key=lambda w: w.date, reverse=True)))[:_MAX_NUMBERS]
 
 
-def film_costars_of(works: list[SougouWork]) -> dict[str, list[str]]:
-    """(fork) 番号 -> 条目里单独「共演：」行写的人 (番号与 ``film_numbers_of`` 同一写法)."""
+def film_costars_of(works: list[SougouWork], owners: list[str]) -> dict[str, list[str]]:
+    """(fork) 番号 -> 条目里写的页面主人以外的人 (「出演者：」与「共演：」行都算; 番号与 ``film_numbers_of`` 同一写法)."""
     out: dict[str, list[str]] = {}
     for work in works:
-        if work.costars:
+        others = [
+            name
+            for name in dict.fromkeys([*work.cast, *work.costars])
+            if not any(is_same_name(name, owner) for owner in owners)
+        ]
+        if others:
             for number in film_numbers_of([work]):
-                out[number] = work.costars
+                out[number] = others
     return out
 
 
@@ -298,7 +306,7 @@ class SougouWikiActorCrawler(ActorCrawler):
             source_url=url,
             current_name=page_name if redirected else None,
             film_numbers=film_numbers_of(page.works),
-            film_costars=film_costars_of(page.works),  # (fork)
+            film_costars=film_costars_of(page.works, page.names),  # (fork)
             films_complete=complete,
             films_oldest=oldest,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
