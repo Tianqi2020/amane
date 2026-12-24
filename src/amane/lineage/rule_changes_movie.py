@@ -122,8 +122,30 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("PR375", "2026-12-23T11:14:00Z", "", "译简介: 本片演员 3 字以上的平假名名一律保护 (前后连着别的假名也认), 不再把一个名从中间切开保护, 署名是旧艺名时按别名找演员, 留着占位符残片的译文不采用, 只作括号注释的演员名可省略"),
     ("PR376-movie", "2026-12-23T14:23:00Z", "", "演员名单: 只有 JavLibrary 列了、两个独立站的完整演员表都没有的人转待审, 不写入名单"),
     ("PR386", "2026-12-23T23:00:00Z", "", "系列: 配信行没挂系列的取通販行的, 数字开头的 DVD 番号也查 r18 镜像, 不同片商的同名系列分开存 (少数的一方带片商名)"),
+    ("a3-parsers", "2026-12-24T12:00:00Z", "", "来源解析: 补上漏掉的字段, 修正抄错的值 (配信日与占位年份、标题截短、唱片当影片等); 存量用存着的原文重新解析"),
 )
 # fmt: on
+
+MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
+    "a3-parsers": (
+        "r18dev",
+        "official",
+        "wayback_official",
+        "prestige",
+        "mgstage",
+        "wayback_mgstage",
+        "javtrailers",
+        "avwiki",
+        "surugaya",
+        "faleno",
+        "dahlia",
+        "hmv",
+        "mousouzoku",
+        "sougouwiki_film",
+        "javstash",
+    )
+}
+"""影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
 
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {"PR367-weak-alias": ("PR367-actor",)}
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""

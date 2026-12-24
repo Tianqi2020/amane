@@ -33,7 +33,7 @@ from ..http import capture_detail
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, fold_number
 
-_ENCODING = "cp932"
+ENCODING = "cp932"
 #: 年龄确认 cookie, 值与 ``/product/certifyset/age/18/`` 的 Set-Cookie 一致 (``VISIT_DATE`` 为空).
 _AGE_COOKIE = {"CERTIFY": "CERTIFY=18&VISIT%5FDATE="}
 _MAX_CANDIDATES = 3
@@ -108,6 +108,18 @@ def _info_rows(html: Selector) -> dict[str, list[str]]:
     return rows
 
 
+def _non_video_formats(rows: dict[str, list[str]]) -> list[str]:
+    """「フォーマット」写了、却没有一个是影碟时返回它们 (页面没写版式的照旧收)."""
+    formats = rows.get("フォーマット") or []
+    return [] if any(map(_VIDEO_FORMAT.match, formats)) else formats
+
+
+def not_a_film(text: str) -> str | None:
+    """商品页明确是别的东西 (CD / 唱片) 时返回理由; 重新解析据此撤掉以前收下的快照."""
+    formats = _non_video_formats(_info_rows(Selector(text=text)))
+    return f"不是影碟: {'、'.join(formats)}" if formats else None
+
+
 def _plot(html: Selector) -> str | None:
     block = html.xpath(
         '//h2[contains(@class,"heading")][normalize-space()="内容詳細"]/parent::div/following-sibling::div[1]'
@@ -157,7 +169,7 @@ class HmvCrawler(Crawler):
         return CrawlerProfile(name=SiteName.HMV, base_url="https://www.hmv.co.jp", cookies=dict(_AGE_COOKIE))
 
     async def _get(self, url: str) -> str:
-        text = await self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING)
+        text = await self.client.get_html(url, cookies=self.cookies, encoding=ENCODING)
         if _SOLD_OUT_TEXT in _page_title(text):
             raise _SoldOutError(url)
         if _is_shell(text):
@@ -216,8 +228,7 @@ class HmvCrawler(Crawler):
             return None
 
         rows = _info_rows(html)
-        # (fork) 同样的カタログNo 也有 CD / 唱片: 只收影碟 (页面没写版式的照旧收).
-        if (formats := rows.get("フォーマット")) and not any(map(_VIDEO_FORMAT.match, formats)):
+        if formats := _non_video_formats(rows):  # (fork) 同样的カタログNo 也有 CD / 唱片
             self.logger.info("product is not a video disc", url=url, format=formats)
             return None
         performers = [name for name in map(_performer, rows.get("キャスト", [])) if name]
