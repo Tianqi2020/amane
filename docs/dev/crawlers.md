@@ -300,7 +300,9 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 **同号配信 / 通販两条**: 同一番号库里有 `service_code` 为 digital 与 mono 的两行时都取 (`repository.py::pick_rows`: 配信行为主, 通販行补实体发售日与封面, 封面通販排前), 不再按日期最新碰巧取一行; 导入器在换名前补建 `upper(dvd_id)` 表达式索引, 没有它 `find_video_rows` 是全表扫描.
 
-**番号 → content_id 匹配**: r18 主键是 DMM `content_id` (`midv00123`), 输入是标准番号 (`MIDV-123`), 当前为基础实现 (dvd_id 精确 + content_id 三种零填充变体). 检索类查询的扩展点在 `R18Repository`, 不影响爬虫接口.
+**番号 → content_id 匹配**: r18 主键是 DMM `content_id` (`midv00123`), 输入是标准番号 (`MIDV-123`), 当前为基础实现 (dvd_id 精确 + content_id 三种零填充变体). (fork) 有些品番在库里编号补到 6 位 (``XYZ-000054``), dvd_id 也按这个写法查. 检索类查询的扩展点在 `R18Repository`, 不影响爬虫接口.
+
+**主记录空项从同一部片的其它记录补 (fork, `sibling_fill.py`)**: 导演 / 系列 / 厂牌为空时, 取同一番号、同一片商、标题一致的其它行 (配信 / 通販 / 租赁); 同号行都没给时再看另起番号的限定版 (同片商、前后 60 天、出演相同、标题以主记录整题开头). 主记录有值不动, 几行写法冲突不选. 存量由 `handlers/mirror_fill.py` 补: 规则登记带 `r18dev_mirror` 时, 离线重算在重新解析之后重查本机镜像, 只填现有快照空着的项 (身份判成另一部的不动), 旧查询看不见的 6 位品番补一份快照.
 
 **图片 URL 补全** (`mapper.py`): dump 中所有图片 URL 均为无域名、无扩展名的相对路径, 映射层负责补全并生成剧照全量列表; 单图标记见该文件, 域名与路径改写见下节.
 

@@ -4,7 +4,8 @@
   "status": {
     "pending": "Pending",
     "llm": "Decided by LLM",
-    "manual": "Decided manually"
+    "manual": "Decided manually",
+    "superseded": "History"
   },
   "columns": {
     "number": "Number",
@@ -397,6 +398,9 @@
       "profile_backed": "Listed by one source; the actor has a profile, photo or credits in the library",
       "duplicate_suspect": "Possibly the same person as an online name",
       "previously_listed": "In the library before, missing from this list",
+      "no_longer_conflict": "No longer conflicting after recompute",
+      "superseded": "Replaced by a newer record",
+      "unrevoked": "Revocation undone",
       "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
       "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
       "ts_signal": "Trans (TS) signal: not added automatically, please confirm",

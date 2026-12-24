@@ -281,7 +281,9 @@ type CheckCostarIdentity = Callable[
     [Mapping[str, Collection[int]]], Coroutine[Any, Any, Mapping[str, tuple[str, frozenset[str]]]]
 ]
 type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
-type LoadCastPages = Callable[[], Coroutine[Any, Any, Sequence[tuple[str, tuple[str, ...], tuple[str, ...]]]]]  # (fork)
+type LoadCastPages = Callable[
+    [], Coroutine[Any, Any, Sequence[tuple[str, tuple[str, ...], tuple[str, ...], bool]]]
+]  # (fork)
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,
@@ -888,6 +890,8 @@ class ExecutionState:
     number: str
 
     fetched: dict[SourceKey, MediaMetadata | None] = _f(default_factory=dict)
+    snapshots: Mapping[SourceKey, dict] = _f(default_factory=dict)
+    """(fork) 传进来的库内快照 (没取到的站取日期、记链接时用)."""
     observations: list[SiteObservation] = _f(default_factory=list)
     """第一层观测: 真请求成功拿到快照的节点 (缓存复用的不收; 被排除 / held 的也收, 判定归第二层)."""
     attempts: list[FetchAttempt] = _f(default_factory=list)
@@ -1110,6 +1114,7 @@ async def execute_graph(
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
     state = ExecutionState(
+        snapshots=snapshots,
         number=query.number,
         costar_supplement=costar_supplement,
         costar_narrow=costar_narrow,  # (fork)
@@ -1223,6 +1228,7 @@ async def execute_graph(
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
     _freeze_unrequested_on_demand(state, snapshots)
+    _keep_stored_refs(state, snapshots)  # (fork)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
         state.result,
@@ -3251,9 +3257,16 @@ def _release_date_sources(graph: FetchGraph, state: ExecutionState) -> list[Date
     edition = state.edition
     if edition is not None:
         keys.sort(key=lambda k: edition.kinds.get(k, edition.target) is not edition.target)
+    # (fork) DMM 存档页也是 DMM 的页面: 这次没取它、库里快照没带身份标记时照样给日期
+    stored: dict[SourceKey, MediaMetadata] = {}
+    for key, data in _stored_titles(state, state.snapshots).items():
+        if key.split(":", 1)[0] == SiteName.WAYBACK_DMM:
+            stored[key] = data
+            if key not in seen:
+                keys.append(key)
     out: list[DateSource] = []
     for key in keys:
-        data = fetched.get(key)
+        data = fetched.get(key) or stored.get(key)
         if data is None:
             continue
         if (source := date_source_of(key, data)) is not None:
@@ -3503,6 +3516,21 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
     state.result.source_urls.update(
         _without_keys(_without_disputed(_without_demoted(source_urls, state, keys=set(state.demoted)), state), remaster)
     )
+
+
+def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """(fork) 这次没取到数据、库里快照还在且没带身份标记的站, 链接和站内编号照样记 (剧照等仍在用它): 走缓存重算时兜底站不会被再次采用."""
+    for key, snapshot in snapshots.items():
+        mark = snapshot.get(IDENTITY_MARK)
+        released = isinstance(mark, Mapping) and mark.get("state") == "released"
+        if state.fetched.get(key) is not None or key in state.excluded or (mark is not None and not released):
+            continue
+        if key.split(":", 1)[0] == SiteName.LOCAL_NFO:
+            continue
+        if url := snapshot.get("source_url"):
+            state.result.source_urls.setdefault(key, url)
+        if external_id := snapshot.get("external_id"):
+            state.result.external_ids.setdefault(key, external_id)
 
 
 _TITLE_NOISE: ContextVar[Sequence[str]] = ContextVar("title_noise", default=DEFAULT_TITLE_NOISE_PATTERNS)

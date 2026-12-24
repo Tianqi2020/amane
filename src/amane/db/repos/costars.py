@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
-from sqlmodel import col, delete, func, select
+from sqlmodel import col, func, select
 
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
@@ -50,6 +50,13 @@ PREVIOUSLY_LISTED = "previously_listed"
 def _protected(row: CostarRecord) -> bool:
     """用户的决定 (撤回 / 采纳, 含采纳后来源已无): 整组替换时保留. (fork) 「原来在名单里、后来被去掉」的待审行不再保留: 库里的旧值不是证据."""
     return row.status is CostarStatus.REVOKED or row.reason == APPROVED
+
+
+NO_LONGER_CONFLICT = "no_longer_conflict"
+SUPERSEDED = "superseded"
+UNREVOKED = "unrevoked"
+"""(fork) 这些 ``reason`` 的 ``WITHDRAWN`` 行是历史: 不删, 也不挡之后重新待审."""
+_HISTORY_REASONS = (NO_LONGER_CONFLICT, SUPERSEDED, UNREVOKED)
 
 
 PROFILED_MIN_FILMS = 2
@@ -159,6 +166,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 r
                 for r in rows
                 if r.status is CostarStatus.WITHDRAWN
+                and r.reason not in _HISTORY_REASONS
                 and any(
                     e["status"] == CostarStatus.PENDING.value
                     and _same_person(r.name, e["name"], entity_ids)
@@ -168,10 +176,8 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 )
             ]
             kept += closed
-            drop = [r.id for r in rows if not _protected(r) and r not in closed and r.id is not None]
-            dropped_names = {r.name for r in rows if not _protected(r) and r.id is not None}
-            if drop:
-                await session.exec(delete(CostarRecord).where(col(CostarRecord.id).in_(drop)))
+            stale = {r.name: r for r in rows if not _protected(r) and r not in closed}
+            dropped_names = set(stale)
             now = _utcnow()
             for entry in entries:
                 held = next((r for r in kept if _same_person(r.name, entry["name"], entity_ids)), None)
@@ -186,20 +192,26 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         held.updated_at = now
                         session.add(held)
                     continue
-                session.add(
-                    CostarRecord(
-                        metadata_id=metadata_id,
-                        name=entry["name"],
-                        status=CostarStatus(entry["status"]),
-                        reason=entry.get("reason"),
-                        sources=list(entry.get("sources", ())),
-                        groups=list(entry.get("groups", ())),
-                        written=dict(entry.get("written", {})),
-                        code_version=version,
-                        created_at=now,
-                        updated_at=now,
-                    )
+                row = stale.pop(entry["name"], None) or CostarRecord(
+                    metadata_id=metadata_id, name=entry["name"], status=CostarStatus.PENDING, created_at=now
                 )
+                row.status = CostarStatus(entry["status"])
+                row.reason = entry.get("reason")
+                row.sources = list(entry.get("sources", ()))
+                row.groups = list(entry.get("groups", ()))
+                row.written = dict(entry.get("written", {}))
+                row.code_version = version
+                row.updated_at = now
+                session.add(row)
+            # (fork) 本次没有的旧行不删: 记撤回并写明原因
+            for row in stale.values():
+                if row.status is CostarStatus.WITHDRAWN:
+                    continue
+                replaced = any(_same_person(row.name, e["name"], entity_ids) for e in entries)
+                row.status = CostarStatus.WITHDRAWN
+                row.reason = SUPERSEDED if replaced else NO_LONGER_CONFLICT
+                row.updated_at = now
+                session.add(row)
             await session.flush()
             if dropped_names:
                 # (fork) 这些待审行挡着的演员 (写入影片时名单换掉的旧名字, 例如被旧规则拆坏的写法) 现在没有人护着了: 按空条目清理, 判定与影片写入后的局部清理一致
@@ -414,13 +426,16 @@ class CostarsRepoMixin(RepositoryMixinBase):
             return True
 
     async def unrevoke_costar(self, record_id: int) -> bool:
-        """撤销撤回: 删掉这条撤回记录, 下次重刮按规则重新判定. 不是撤回状态的记录不动, 返回假."""
+        """撤销撤回: 记录转为 ``WITHDRAWN`` (``unrevoked``, 不删), 下次重刮按规则重新判定. 不是撤回状态的记录不动, 返回假."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(CostarRecord, record_id)
             if row is None or row.status is not CostarStatus.REVOKED:
                 return False
-            await session.delete(row)
+            row.status = CostarStatus.WITHDRAWN  # (fork) 不删: 留记录
+            row.reason = UNREVOKED
+            row.updated_at = _utcnow()
+            session.add(row)
             await session.commit()
             return True
 

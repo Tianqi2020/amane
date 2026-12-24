@@ -158,6 +158,14 @@ class FacetRuleRerun:
             (ACTOR_RERUN_SOURCE, FACET_RERUN_SOURCE)
         )
 
+    async def settled(self) -> bool:
+        """(fork) 登记过的重跑全部记下且没有在跑的. 只读, 不往下排 (给只需等它做完的启动任务问)."""
+        store = self._get_store()
+        if store is None:
+            return True
+        done = await rerun_rule_ids(store)
+        return all(c.id in done for c in self._all) and not await self._busy()
+
     async def underway(self) -> bool:
         """整串重跑 (影片 → 演员 → 分类) 还没走完: 给要等它走完的钩子 (批量刮削后的查重、NFO 过期检查) 问.
 

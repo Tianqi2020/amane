@@ -1360,6 +1360,8 @@ class NfoReviewStatus(StrEnum):
     """大模型未启用、把握不足或调用失败, 等待人工; 期间条目暂用旧 NFO 的值."""
     LLM = "llm"
     MANUAL = "manual"
+    SUPERSEDED = "superseded"
+    """(fork) 历史行: 重算后不再有冲突, 或被新一条替代 (原因与时间见 ``reason``). 不删, 不算待处理, 不参与任何判定."""
 
 
 class NfoReviewChoice(StrEnum):
@@ -1392,7 +1394,16 @@ class NfoFieldReview(SQLModel, table=True):
     """
 
     __tablename__ = "nfo_field_reviews"  # type: ignore[assignment]
-    __table_args__ = (UniqueConstraint("metadata_id", "field", name="uq_nfo_field_reviews_metadata_field"),)
+    # (fork) 每部每字段至多一条当前行; 历史行 (``SUPERSEDED``) 不受限.
+    __table_args__ = (
+        Index(
+            "uq_nfo_field_reviews_current",
+            "metadata_id",
+            "field",
+            unique=True,
+            sqlite_where=text("status != 'SUPERSEDED'"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")

@@ -18,6 +18,7 @@ from amane.aggregate.stale import is_identity_released, released_dims
 from amane.aggregate.title_completion import complete_title
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.enums import MetadataField, SiteName
+from amane.handlers.rule_rerun import lost_refs
 from amane.parsing import ContentType
 from tests.aggregate.test_engine import MockCrawler
 
@@ -158,3 +159,23 @@ def _dmm_page(url: str) -> dict:
 )
 def test_normal_products_with_a_digit_prefix_are_not_amateur(number: str, raw: dict, expected: ContentType) -> None:
     assert retyped(ContentType.AMATEUR, number, raw) is expected
+
+
+@pytest.mark.asyncio
+async def test_links_of_stored_snapshots_are_kept() -> None:
+    routes = defaultdict(lambda: [SiteName.DMM])
+    own = _meta().model_dump()
+    other = _meta(source_url="https://example.invalid/a", external_id="a1").model_dump()
+    cache = {DMM: own, BUS: other}
+    result = await aggregate(SearchQuery("ABC-001"), {DMM: MockCrawler(_meta())}, routes, cache=cache)
+    assert result.metadata.source_urls[BUS] == "https://example.invalid/a"
+    assert result.metadata.external_ids[BUS] == "a1"
+    cache[BUS] = {**other, "_identity": {"state": "excluded"}}
+    result = await aggregate(SearchQuery("ABC-001"), {DMM: MockCrawler(_meta())}, routes, cache=cache)
+    assert BUS not in result.metadata.source_urls
+
+
+@pytest.mark.parametrize(("sites", "held"), [({}, True), ({"javbus": {"identity": {"status": "excluded"}}}, False)])
+def test_adoption_holds_films_that_lose_a_link(sites: dict, held: bool) -> None:
+    detail = {"source_urls": {"stored": {"javbus": "x", "dmm": "y"}, "candidate": {"dmm": "y"}}}
+    assert bool(lost_refs(detail, ["source_urls"], sites)) is held

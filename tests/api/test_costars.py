@@ -88,7 +88,7 @@ async def test_previously_listed_pending_rows_are_no_longer_kept_by_the_next_rep
     )
     await repo.replace_costar_records(meta.id, [])
     items = (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
-    assert items == []
+    assert [(i["status"], i["reason"]) for i in items] == [("withdrawn", "no_longer_conflict")] * 2
 
 
 @pytest.mark.asyncio(loop_scope="function")

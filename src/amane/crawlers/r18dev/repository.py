@@ -28,6 +28,7 @@ from ..same_number import (
 )
 from ..work_number import split_cid_number
 from .models import R18Named, R18Person, R18Product, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
+from .sibling_fill import fill_from_siblings
 
 if TYPE_CHECKING:
     from ..models import FileDuration, SearchHint
@@ -39,6 +40,14 @@ _TITLE_SIMILARITY = 0.5
 
 def _normalize(number: str) -> tuple[str, str] | None:
     return split_cid_number(number)
+
+
+def padded_dvd_id(number: str) -> str:
+    """(fork) 镜像里有些品番的编号补到 6 位 (``XYZ-000054``); 拆不出番号时给原样大写 (不多匹配任何行)."""
+    parsed = _normalize(number)
+    if not parsed:
+        return number.upper()
+    return f"{parsed[0].upper()}-{int(parsed[1]):06d}"
 
 
 def content_id_candidates(number: str) -> list[str]:
@@ -273,7 +282,12 @@ class R18Repository:
             "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 50"
         )
         result = await self.session.execute(stmt, {"number": number, "cids": candidates})
-        return [dict(row) for row in result.mappings().all()]
+        rows = [dict(row) for row in result.mappings().all()]
+        if not rows and (padded := padded_dvd_id(number)) != number.upper():
+            # (fork) 原样一行都没有才按补零写法查: 有原写法的片不因此多带进别的行
+            result = await self.session.execute(stmt, {"number": padded, "cids": []})
+            rows = [dict(row) for row in result.mappings().all()]
+        return rows
 
     async def find_mono_content_ids(self, number: str, limit: int = 3) -> list[str]:
         """番号的通販 (mono) 行 cid, 最早发行的在前. 通販 cid 带厂牌前缀 (``1moon003``、``h_1234abc123`` 一类),
@@ -286,7 +300,11 @@ class R18Repository:
         result = await self.session.execute(
             stmt, {"number": number, "cids": content_id_candidates(number), "limit": limit}
         )
-        return [str(row[0]) for row in result.all() if row[0]]
+        found = [str(row[0]) for row in result.all() if row[0]]
+        if not found and (padded := padded_dvd_id(number)) != number.upper():  # (fork) 同上
+            result = await self.session.execute(stmt, {"number": padded, "cids": [], "limit": limit})
+            found = [str(row[0]) for row in result.all() if row[0]]
+        return found
 
     async def find_edition_rows(
         self, number: str, *, anchor: dict | None = None, anchor_cid: str | None = None
@@ -531,7 +549,8 @@ class R18Repository:
             except SQLAlchemyError, OSError, TimeoutError:
                 logger.warning("edition reselect failed, keeping the first row", number=number, exc_info=True)
 
-        return await self._build_detail(row, mono_row, edition, candidates)
+        detail = await self._build_detail(row, mono_row, edition, candidates)
+        return await fill_from_siblings(self, number, row, detail)  # (fork) 主记录空的导演 / 系列 / 厂牌
 
     async def _build_detail(
         self, row: dict, mono_row: dict | None, edition: EditionRef | None, candidates: list[EditionRef]
