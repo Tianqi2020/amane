@@ -39,9 +39,11 @@ class _Upscaled(BaseModel):
     failed: int = 3
 
 
-async def _run_once(repo: Repository, task_type: TaskType, outcome: object):
-    task = await repo.create_task(task_type, {"actor_id": 1})
-    assert task.id is not None
+async def _run_once(repo: Repository, task_type: TaskType, outcome: object, *, task_id: int | None = None):
+    if task_id is None:
+        created = await repo.create_task(task_type, {"actor_id": 1})
+        task_id = created.id
+    assert task_id is not None
     worker = AsyncWorker(repo, {task_type: _Handler(outcome)}, poll_interval=0.02)
     worker.start()
     try:
@@ -52,7 +54,7 @@ async def _run_once(repo: Repository, task_type: TaskType, outcome: object):
         await worker.wait_stopped()
         with suppress(Exception):
             await worker.drain()
-    saved = await repo.get_task(task.id)
+    saved = await repo.get_task(task_id)
     assert saved is not None
     return saved
 

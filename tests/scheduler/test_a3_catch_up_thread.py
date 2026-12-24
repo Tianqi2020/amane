@@ -39,5 +39,5 @@ async def test_comparison_runs_off_the_event_loop_and_unchanged_is_skipped(
     listing = catch_up.Listing([str(root / f"ABC-{i:03}.mp4") for i in range(5)], [], False)
     for _ in range(3):
         await service.observe(library.id, str(root), listing, LibraryScan())
-    assert threads and threading.get_ident() not in threads
-    assert len(loads) == 1
+    assert threads and threading.get_ident() not in threads, (threads, threading.get_ident())
+    assert len(loads) == 1, loads

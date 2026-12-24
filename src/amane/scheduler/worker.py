@@ -647,7 +647,8 @@ class AsyncWorker:
         reason = transient_reason(cause)
         allowed: Collection[TaskType] = REQUEUE_ON_SHUTDOWN
         payload: dict | None = None
-        own = bool((task.payload or {}).get("own_retry"))  # 调度器自己管退避的
+        # 调度器自己管退避的, 和不联网的离线任务
+        own = bool((task.payload or {}).get("own_retry") or (task.payload or {}).get("offline"))
         if reason is None and not (no_retry or own):
             allowed = NETWORK_RETRY_TYPES
             if plan is not None and plan.network:
@@ -694,6 +695,7 @@ class AsyncWorker:
             or not plan.network
             or task.type not in NETWORK_RETRY_TYPES
             or (task.payload or {}).get("own_retry")
+            or (task.payload or {}).get("offline")
         ):
             return None, 0
         done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)

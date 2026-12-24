@@ -83,8 +83,6 @@ def _performer_sync(result: Result) -> Counts:
 
 
 def _facet_names(result: Result) -> Counts:
-    if result.get("skipped") == "r18_unavailable":
-        return Counts(1, 0, "r18dev 镜像连不上")
     return Counts(_n(result, "refused"), 1, _joined(result, "refused"))
 
 
