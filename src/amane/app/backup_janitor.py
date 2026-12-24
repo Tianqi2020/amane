@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from ..config.manager import BackupConfig
 
 RUN_INTERVAL_SECONDS = 24 * 3600.0
+FIRST_RUN_DELAY_SECONDS = 600.0
+"""启动后先等一会儿再做第一次, 不和启动时的其它事抢硬盘; 手动清理与做完备份触发的不等."""
 
 
 def backup_policy(settings: BackupConfig) -> RetentionPolicy:
@@ -43,7 +45,8 @@ def register_backup_cleanup(config: ConfigManager) -> CleanupRunner:
 
 
 async def run_backup_cleanup_daily(runner: CleanupRunner) -> None:
-    """清理在后台线程里跑, 这里只管定时发起; 启动后立即一次, 不阻塞启动."""
+    """清理在后台线程里跑, 这里只管定时发起."""
+    await asyncio.sleep(FIRST_RUN_DELAY_SECONDS)
     while True:
         runner.request()
         await asyncio.sleep(RUN_INTERVAL_SECONDS)

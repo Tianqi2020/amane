@@ -443,7 +443,10 @@
       "weekly": "Last of its week",
       "recent": "Less than 10 minutes old",
       "failed_check": "Failed the check, never deleted automatically",
-      "no_verified": "No backup of this database passed the check"
+      "no_verified": "No backup of this database passed the check",
+      "before_drop": "Last one before rows suddenly dropped, kept 30 more days",
+      "live_dropped": "Rows suddenly dropped in the database in use, not deleting for now",
+      "live_unreadable": "Database in use cannot be read, not deleting for now"
     },
     "drop": {
       "expired": "Expired, deleted at next cleanup",
@@ -462,15 +465,16 @@
       "empty": "Empty",
       "bad": "Damaged",
       "unknown": "Could not check",
-      "none": "Not checked",
-      "mismatch": "Row counts differ"
+      "none": "Not verified"
     },
     "warnings": {
       "no_verified": "{{target}}: no backup passed verification, nothing is deleted for this database",
       "failed_check": "{{target}}: failed the check, handle it by hand",
       "over_limit": "Still over the size cap {{target}} with only the latest backups left",
       "delete_failed": "{{target}}: could not be deleted",
-      "live_unreadable": "{{target}}: the database in use cannot be read or has no data, so nothing is deleted"
+      "live_unreadable": "{{target}}: the database in use cannot be read, so nothing is deleted for it this time",
+      "dropped": "Rows suddenly dropped: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows; the previous one, {{target}}, is kept 30 more days",
+      "live_dropped": "Rows suddenly dropped: table {{table}} of {{target}} in use now has {{after}} rows, the backup of {{day}} had {{before}}; nothing is deleted for this database this time"
     },
     "disabled": "Automatic cleanup is off.",
     "empty": "No database backups yet",
@@ -480,7 +484,6 @@
     "running": "Checking and cleaning up database backups. Large backups take a while to read; you can leave this page.",
     "done": "Manual cleanup finished: {{value}} files deleted, {{size}} freed",
     "failed": "Manual cleanup did not finish",
-    "missingTables": "Tables not in the backup yet: {{tables}}",
-    "shortTables": "Empty or under half the rows: {{tables}}"
+    "notDeleted": "Not deleted: "
   }
 }

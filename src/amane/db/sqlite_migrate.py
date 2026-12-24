@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import UTC, date, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -93,22 +94,38 @@ def backup_sqlite_database(
     finally:
         src.close()
 
-    # (fork) 新备份立即检查: quick_check 不过就删掉报错; 行数对不上的留着但不算好备份
-    runner = backup_retention.get_cleanup_runner()
-    if runner is not None and not runner.covers(db_path):
-        runner = None
-    live = None if runner is None else backup_retention.live_table_counts(db_path)
-    check = backup_retention.check_backup(part, live)
-    if check.state in (backup_retention.CheckState.BAD, backup_retention.CheckState.UNKNOWN):
+    # (fork) 新备份立即检查
+    check = _check_new_backup(part)
+    if check.state is backup_retention.CheckState.BAD:
         part.unlink(missing_ok=True)
-        raise RuntimeError(f"新做的备份没通过完整性检查, 已删除: {bak_path.name}")
+        raise RuntimeError(
+            f"新做的备份没通过完整性检查, 正在用的数据库很可能已损坏, 已停下. 出问题的库: {db_path}. "
+            f"这次的坏备份已删掉; 以前的备份在 {db_path.parent} 和它下面的 {BACKUP_DIRNAME} 里 "
+            f"(文件名以 {db_path.name}. 开头、.bak 结尾). 下一步: 停掉程序, 把现在的库连同 -wal / -shm 另存一份, "
+            f"再用最近一份好备份换回 {db_path.name}."
+        )
     part.replace(bak_path)
     logger.info("sqlite pre-migrate backup created", backup=str(bak_path), source=str(db_path))
 
-    if runner is not None:
-        runner.note_new_backup(bak_path, check)
+    runner = backup_retention.get_cleanup_runner()
+    if check.state is backup_retention.CheckState.UNKNOWN:
+        logger.warning("new database backup not verified, kept as is", backup=str(bak_path))
+    if runner is not None and runner.covers(db_path):
+        if check.state is not backup_retention.CheckState.UNKNOWN:
+            runner.note_new_backup(bak_path, check)
         runner.request()
     return bak_path
+
+
+def _check_new_backup(part: Path) -> backup_retention.CheckResult:
+    """(fork) 一时检查不了 (被别的程序占着) 隔 1 秒再试, 共 3 次; 不因此拦住升级."""
+    check = backup_retention.check_backup(part)
+    for _ in range(2):
+        if check.state is not backup_retention.CheckState.UNKNOWN:
+            break
+        time.sleep(1)
+        check = backup_retention.check_backup(part)
+    return check
 
 
 def current_revision(db_path: Path) -> str | None:

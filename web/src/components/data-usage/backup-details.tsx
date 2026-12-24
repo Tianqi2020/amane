@@ -10,6 +10,7 @@ import {
   listDatabaseBackupsOptions,
   listDatabaseBackupsQueryKey,
 } from "@/client/@tanstack/react-query.gen";
+import type { BackupWarning } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
@@ -17,6 +18,25 @@ import { formatFileSize } from "@/lib/utils";
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 
 const formatTime = (value: string) => new Date(value).toLocaleString();
+
+function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
+  const { t } = useTranslation("dataUsage");
+  return warnings.map((warning) => (
+    <Text
+      key={`${warning.code}:${warning.target}:${warning.table}`}
+      size="xs"
+      c={toneColor("warning")}
+    >
+      {t(`backups.warnings.${warning.code}`, {
+        target: warning.target,
+        table: warning.table,
+        before: warning.before,
+        after: warning.after,
+        day: warning.at ? formatTime(warning.at) : "",
+      })}
+    </Text>
+  ));
+}
 
 /** 后台清理的状态: 进行中时轮询, 结束后刷新占用与明细; 手动清理的结果留在这里. */
 export function BackupRunStatus() {
@@ -53,11 +73,7 @@ export function BackupRunStatus() {
             ? t("backups.failed")
             : t("backups.done", { value: last.deleted, size: formatFileSize(last.freed_bytes) })}
         </Text>
-        {last.warnings.map((warning) => (
-          <Text key={`${warning.code}:${warning.target}`} size="xs" c={toneColor("warning")}>
-            {t(`backups.warnings.${warning.code}`, { target: warning.target })}
-          </Text>
-        ))}
+        <WarningLines warnings={last.warnings ?? []} />
       </Stack>
     </Alert>
   );
@@ -83,11 +99,7 @@ export function BackupDetails() {
           {t("backups.disabled")}
         </Text>
       )}
-      {data.warnings.map((warning) => (
-        <Text key={`${warning.code}:${warning.target}`} size="xs" c={toneColor("warning")}>
-          {t(`backups.warnings.${warning.code}`, { target: warning.target })}
-        </Text>
-      ))}
+      <WarningLines warnings={data.warnings} />
       {data.entries.length === 0 ? (
         <Text size="sm" c="dimmed">
           {t("backups.empty")}
@@ -126,18 +138,8 @@ export function BackupDetails() {
                         : entry.reasons.map((reason) => t(`backups.reasons.${reason}`)).join(" / ")}
                     </Text>
                   </Table.Td>
-                  <Table.Td maw={260}>
+                  <Table.Td style={NOWRAP}>
                     <Text size="xs">{t(`backups.checked.${entry.checked ?? "none"}`)}</Text>
-                    {entry.short_tables.length > 0 ? (
-                      <Text size="xs" c={toneColor("warning")}>
-                        {t("backups.shortTables", { tables: entry.short_tables.join(", ") })}
-                      </Text>
-                    ) : null}
-                    {entry.missing_tables.length > 0 ? (
-                      <Text size="xs" c="dimmed">
-                        {t("backups.missingTables", { tables: entry.missing_tables.join(", ") })}
-                      </Text>
-                    ) : null}
                   </Table.Td>
                 </Table.Tr>
               ))}
@@ -155,6 +157,7 @@ export function BackupDetails() {
       ) : (
         data.recent.map((record) => (
           <Text key={`${record.time}:${record.file}`} size="xs" c="dimmed">
+            {record.deleted ? "" : t("backups.notDeleted")}
             {formatTime(record.time)} · {record.file} · {formatFileSize(record.size_bytes)} ·{" "}
             {t(`backups.dropped.${record.reason}`)}
           </Text>

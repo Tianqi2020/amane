@@ -11,6 +11,7 @@ from ...db.backup_retention import (
     CheckState,
     DropReason,
     KeepReason,
+    RetentionWarning,
     WarningCode,
     get_cleanup_runner,
     plan_retention,
@@ -32,15 +33,15 @@ class BackupEntry(BaseModel):
     drop_reason: DropReason | None = None
     checked: CheckState | None = None
     """``None`` 表示还没检查过 (下次清理时检查)."""
-    missing_tables: list[str]
-    """正在用的库里有数据、备份里还没有的表."""
-    short_tables: list[str]
-    """备份里是空的或行数不到一半的表."""
 
 
 class BackupWarning(BaseModel):
     code: WarningCode
     target: str
+    table: str = ""
+    before: int = 0
+    after: int = 0
+    at: datetime | None = None
 
 
 class BackupCleanupRecord(BaseModel):
@@ -48,6 +49,8 @@ class BackupCleanupRecord(BaseModel):
     file: str
     size_bytes: int
     reason: DropReason
+    deleted: bool
+    """写下记录后没删成时为假."""
 
 
 class BackupListResponse(BaseModel):
@@ -74,6 +77,17 @@ class BackupCleanupStatus(BaseModel):
     """本次启动以来最近一次手动清理的结果; 进行中时为空."""
 
 
+def _warning(warning: RetentionWarning) -> BackupWarning:
+    return BackupWarning(
+        code=warning.code,
+        target=warning.target,
+        table=warning.table,
+        before=warning.before,
+        after=warning.after,
+        at=warning.at,
+    )
+
+
 @router.get("/status")
 async def database_backup_cleanup_status() -> BackupCleanupStatus:
     runner = get_cleanup_runner()
@@ -88,7 +102,7 @@ async def database_backup_cleanup_status() -> BackupCleanupStatus:
             finished_at=last.finished_at,
             deleted=len(last.result.deleted),
             freed_bytes=last.result.freed_bytes,
-            warnings=[BackupWarning(code=w.code, target=w.target) for w in last.result.warnings],
+            warnings=[_warning(w) for w in last.result.warnings],
             skipped=last.result.skipped,
         ),
     )
@@ -112,14 +126,13 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
                 reasons=e.reasons,
                 drop_reason=e.drop_reason,
                 checked=e.checked,
-                missing_tables=e.missing_tables,
-                short_tables=e.short_tables,
             )
             for e in plan.entries
         ],
-        warnings=[BackupWarning(code=w.code, target=w.target) for w in plan.warnings],
+        warnings=[_warning(w) for w in plan.warnings],
         recent=[
-            BackupCleanupRecord(time=r.time, file=r.file, size_bytes=r.size_bytes, reason=r.reason) for r in records
+            BackupCleanupRecord(time=r.time, file=r.file, size_bytes=r.size_bytes, reason=r.reason, deleted=r.deleted)
+            for r in records
         ],
         auto_enabled=hot.backup.enabled,
     )

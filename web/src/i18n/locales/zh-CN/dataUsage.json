@@ -443,7 +443,10 @@
       "weekly": "当周最后一份",
       "recent": "刚做不到 10 分钟",
       "failed_check": "没通过检查, 不自动删",
-      "no_verified": "这个库没有检查通过的备份"
+      "no_verified": "这个库没有检查通过的备份",
+      "before_drop": "行数突然变少前的最后一份, 多留 30 天",
+      "live_dropped": "在用的库行数突然变少, 暂不删",
+      "live_unreadable": "在用的库读不到, 暂不删"
     },
     "drop": {
       "expired": "已过期, 下次清理时删",
@@ -462,15 +465,16 @@
       "empty": "空库",
       "bad": "损坏",
       "unknown": "没能检查",
-      "none": "未检查",
-      "mismatch": "行数对不上"
+      "none": "没核对"
     },
     "warnings": {
       "no_verified": "{{target}}: 没有一份备份通过核对, 这个库一份都不删",
       "failed_check": "{{target}}: 没通过检查, 请人工处理",
       "over_limit": "只剩各库最近几份仍超过总量上限 {{target}}",
       "delete_failed": "{{target}}: 删除失败",
-      "live_unreadable": "{{target}}: 正在用的库读不到或没有数据, 没法核对, 一份都不删"
+      "live_unreadable": "{{target}}: 在用的库读不到, 没法比, 这个库这次一份都不删",
+      "dropped": "行数突然变少: {{day}} 的备份里 {{table}} 表从 {{before}} 行变成 {{after}} 行, 之前的 {{target}} 多留 30 天",
+      "live_dropped": "行数突然变少: 在用的 {{target}} 里 {{table}} 表现在 {{after}} 行, {{day}} 的备份有 {{before}} 行; 这个库这次一份都不删"
     },
     "disabled": "自动清理已关闭.",
     "empty": "还没有数据库备份",
@@ -480,7 +484,6 @@
     "running": "正在核对并清理数据库备份, 大备份要读很久, 可以离开这一页.",
     "done": "手动清理完成: 删了 {{value}} 个文件, 释放 {{size}}",
     "failed": "手动清理没做完",
-    "missingTables": "备份里还没有的表: {{tables}}",
-    "shortTables": "空或行数不到一半: {{tables}}"
+    "notDeleted": "没删成: "
   }
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -14,10 +15,12 @@ from pathlib import Path
 
 import pytest
 
+from amane.app import backup_janitor
 from amane.app.backup_janitor import auto_settings
 from amane.config import HotSettings
 from amane.config.manager import ColdSettings, ConfigManager
 from amane.db import backup_retention as br
+from amane.db import sqlite_migrate
 from amane.db.backup_retention import (
     BackupItem,
     DropReason,
@@ -28,7 +31,14 @@ from amane.db.backup_retention import (
     read_cleanup_log,
     select_keep,
 )
-from amane.db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
+from amane.db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database, upgrade_sqlite_database
+from amane.library import outputs
+from amane.lineage.store import LineageStore
+from amane.llm.cache import TranslationCache
+from amane.llm.rulings import RulingStore
+from amane.performer_flag.store import ListStore
+from amane.sources.pages import RawPageStore
+from amane.sources.store import SourcesStore
 from tests.helpers import make_junction, requires_symlink
 
 NOW = datetime(2026, 6, 30, 12, 0, tzinfo=UTC)
@@ -213,7 +223,7 @@ def test_apply_deletes_expired_with_sidecars_and_logs(data: Path) -> None:
     assert record.file == old.relative_to(data).as_posix()
     assert record.reason is DropReason.EXPIRED
     assert record.size_bytes == expected_size
-    assert record.kept == [br.KeptBackup(new.relative_to(data).as_posix(), "ok", [])]
+    assert record.kept == [br.KeptBackup(new.relative_to(data).as_posix(), "ok")]
     plan_after = plan_retention(data, ONE, now=NOW, tz=UTC)
     assert [e.checked for e in plan_after.entries] == [br.CheckState.OK]
 
@@ -308,9 +318,9 @@ def test_check_result_is_cached_by_size_and_mtime(data: Path, monkeypatch: pytes
     calls: list[Path] = []
     real = br.check_backup
 
-    def counting(path: Path, live: dict[str, int] | None) -> br.CheckResult:
+    def counting(path: Path) -> br.CheckResult:
         calls.append(path)
-        return real(path, live)
+        return real(path)
 
     monkeypatch.setattr(br, "check_backup", counting)
     apply_retention(data, ONE, now=NOW, tz=UTC)
@@ -396,7 +406,7 @@ def test_without_runner_nothing_is_deleted(data: Path) -> None:
 
 
 def test_new_backup_failing_check_is_removed(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(br, "check_backup", lambda _path, _live: br.CheckResult(br.CheckState.BAD))
+    monkeypatch.setattr(br, "check_backup", lambda _path: br.CheckResult(br.CheckState.BAD))
     with pytest.raises(RuntimeError, match="完整性检查"):
         backup_sqlite_database(data / "amane.db", label="t")
     assert [p.name for p in data.iterdir()] == ["amane.db"]
@@ -445,7 +455,7 @@ def test_auto_settings_skip_reason(tmp_path: Path, hot: dict[str, object], reaso
     assert auto_settings(config).skip_reason == reason
 
 
-# ==================== 行数核对 ====================
+# ==================== 行数突然变少 ====================
 
 
 def _tables(path: Path, **tables: int) -> Path:
@@ -460,81 +470,226 @@ def _tables(path: Path, **tables: int) -> Path:
     return path
 
 
-def _named(data: Path, day: int, **tables: int) -> Path:
-    path = _tables(data / f"amane.db.pre-x-202606{day:02d}T100000Z.bak", **tables)
-    _age(path)
-    return path
+FIRST_DAY = datetime(2026, 6, 1, 10, tzinfo=UTC)
+
+
+def _series(data: Path, rows: list[dict[str, int]]) -> list[Path]:
+    """amane.db 的备份, 从 6 月 1 日起每天一份."""
+    made: list[Path] = []
+    for index, tables in enumerate(rows):
+        when = FIRST_DAY + timedelta(days=index)
+        path = _tables(data / BACKUP_DIRNAME / f"amane.db.pre-x-{when:%Y%m%dT%H%M%SZ}.bak", **tables)
+        _age(path, when)
+        made.append(path)
+    return made
+
+
+def _codes(result: br.RetentionResult | br.RetentionPlan) -> set[br.WarningCode]:
+    return {w.code for w in result.warnings}
+
+
+TWO = RetentionPolicy(keep_last=2, keep_days=0, keep_weeks=0, max_total_gb=0)
+
+
+def test_a_fast_growing_database_is_cleaned_normally(data: Path) -> None:
+    """两周里从 1,000 行长到 9,000 行: 旧备份比今天少是正常的, 全部算好备份, 只按分层留."""
+    sizes = [1000 + 8000 * i // 13 for i in range(14)]
+    _tables(data / "amane.db", metadata=9000)
+    made = _series(data, [{"metadata": n} for n in sizes])
+
+    result = apply_retention(data, TWO, now=FIRST_DAY + timedelta(days=14), tz=UTC)
+    assert sorted(result.deleted) == made[:12]
+    assert result.warnings == []
+
+
+def test_backup_before_rows_dropped_is_held_for_30_days(data: Path) -> None:
+    _tables(data / "amane.db", metadata=9000)
+    before, emptied, recovered, newer, newest = _series(data, [{"metadata": n} for n in (9000, 0, 9000, 9000, 9000)])
+    dropped_at = FIRST_DAY + timedelta(days=1)
+
+    result = apply_retention(data, TWO, now=FIRST_DAY + timedelta(days=5), tz=UTC)
+    # 丢之前的那份多留; 掉到 0 的那份照常参加分层 (过期就删)
+    assert sorted(result.deleted) == [emptied, recovered]
+    assert before.exists()
+    (warning,) = result.warnings
+    assert (warning.code, warning.target) == (br.WarningCode.DROPPED, before.relative_to(data).as_posix())
+    assert (warning.table, warning.before, warning.after, warning.at) == ("metadata", 9000, 0, dropped_at)
+
+    # 掉到 0 的那份已经删了, 记号还在; 总量超限也不删
+    tiny = RetentionPolicy(keep_last=1, keep_days=0, keep_weeks=0, max_total_gb=1e-9)
+    day_30 = dropped_at + timedelta(days=30)
+    assert apply_retention(data, tiny, now=day_30, tz=UTC).deleted == [newer]
+    entry = next(e for e in plan_retention(data, tiny, now=day_30, tz=UTC).entries if e.item.path == before)
+    assert entry.reasons == [KeepReason.BEFORE_DROP]
+    # 第 31 天放开
+    released = apply_retention(data, tiny, now=dropped_at + timedelta(days=31), tz=UTC)
+    assert released.deleted == [before]
+    assert br.WarningCode.DROPPED not in _codes(released)
+    assert newest.exists()
 
 
 @pytest.mark.parametrize(
-    ("tables", "state", "missing", "short"),
+    ("db", "earlier", "later", "tables"),
     [
-        pytest.param({"film": 10, "actor": 4}, "ok", [], [], id="same"),
-        pytest.param({"film": 5, "actor": 2}, "ok", [], [], id="exactly-half"),
-        pytest.param({"film": 4, "actor": 4}, "mismatch", [], ["film"], id="under-half"),
-        pytest.param({"film": 0, "actor": 0}, "mismatch", [], ["actor", "film"], id="main-tables-empty"),
-        pytest.param({"film": 10}, "ok", ["actor"], [], id="table-did-not-exist-yet"),
-        pytest.param({"other": 3}, "mismatch", ["actor", "film"], [], id="no-table-in-common"),
+        pytest.param("amane.db", {"metadata": 9, "tasks": 500}, {"metadata": 9, "tasks": 0}, [], id="queue-emptied"),
+        pytest.param("amane.db", {"actors": 10}, {"actors": 5}, [], id="exactly-half"),
+        pytest.param("amane.db", {"actors": 10}, {"actors": 4}, ["actors"], id="under-half"),
+        pytest.param("amane.db", {"media_files": 10}, {"other": 1}, ["media_files"], id="table-gone"),
+        pytest.param("amane.db", {"metadata": 0}, {"metadata": 0, "actors": 3}, [], id="nothing-before"),
+        pytest.param("custom.db", {"big": 100, "small": 99}, {"big": 49, "small": 0}, ["big"], id="unmapped"),
     ],
 )
-def test_row_counts_against_database_in_use(
-    data: Path, tables: dict[str, int], state: str, missing: list[str], short: list[str]
+def test_which_tables_count_as_dropped(
+    db: str, earlier: dict[str, int], later: dict[str, int], tables: list[str]
 ) -> None:
-    _tables(data / "amane.db", film=10, actor=4, empty_in_use=0)
-    good = _named(data, 1, film=10, actor=4)
-    newer = _named(data, 2, **tables)
-
-    result = apply_retention(data, ONE, now=NOW, tz=UTC)
-    entry = next(e for e in plan_retention(data, ONE, now=NOW, tz=UTC).entries if e.item.path == newer)
-    assert (entry.checked, entry.missing_tables, entry.short_tables) == (br.CheckState(state), missing, short)
-    saved = json.loads((data / BACKUP_DIRNAME / "verified.json").read_text(encoding="utf-8"))
-    assert saved[newer.name]["rows"] == tables
-    if state == "ok":
-        # 好备份占名额: 较早那份过期删掉, 记录里带上留下那份的核对结果
-        assert result.deleted == [good]
-        (record,) = read_cleanup_log(data)
-        assert record.kept == [br.KeptBackup(newer.name, "ok", missing)]
-    else:
-        # 对不上的不占名额、不删、记警告
-        assert result.deleted == []
-        assert good.exists() and newer.exists()
-        assert (br.WarningCode.FAILED_CHECK, newer.name) in [(w.code, w.target) for w in result.warnings]
+    assert list(br.shrunk_tables(db, earlier, later)) == tables
 
 
-def test_nothing_is_deleted_when_every_backup_has_empty_tables(data: Path) -> None:
-    _tables(data / "amane.db", film=10)
-    backups = [_named(data, day, film=0) for day in (1, 2, 3)]
-
-    result = apply_retention(data, ONE, now=NOW, tz=UTC)
-    assert result.deleted == []
-    assert all(p.exists() for p in backups)
-    assert (br.WarningCode.NO_VERIFIED, "amane.db") in [(w.code, w.target) for w in result.warnings]
-
-
-@pytest.mark.parametrize("live", ["empty", "unreadable"])
-def test_nothing_is_deleted_when_database_in_use_cannot_be_compared(data: Path, live: str) -> None:
-    old, new = _bak(data, 1), _bak(data, 2)
-    if live == "empty":
-        _tables(data / "amane.db", t=0)
-    else:
+@pytest.mark.parametrize(
+    ("live", "code"),
+    [
+        pytest.param({"metadata": 40}, br.WarningCode.LIVE_DROPPED, id="under-half"),
+        pytest.param({"metadata": 0}, br.WarningCode.LIVE_DROPPED, id="emptied"),
+        pytest.param({"other": 1}, br.WarningCode.LIVE_DROPPED, id="table-gone"),
+        pytest.param(None, br.WarningCode.LIVE_UNREADABLE, id="unreadable"),
+    ],
+)
+def test_nothing_is_deleted_when_database_in_use_lost_rows(
+    data: Path, live: dict[str, int] | None, code: br.WarningCode
+) -> None:
+    made = _series(data, [{"metadata": 100}] * 4)
+    if live is None:
         (data / "amane.db").write_bytes(b"broken" * 100)
+    else:
+        _tables(data / "amane.db", **live)
 
     result = apply_retention(data, ONE, now=NOW, tz=UTC)
     assert result.deleted == []
-    assert old.exists() and new.exists()
-    assert (br.WarningCode.LIVE_UNREADABLE, "amane.db") in [(w.code, w.target) for w in result.warnings]
+    assert all(p.exists() for p in made)
+    assert code in _codes(result)
+    # 页面上的试算也提醒, 且一份都不标成要删
+    plan = plan_retention(data, ONE, now=NOW, tz=UTC)
+    assert code in _codes(plan)
+    assert all(e.keep for e in plan.entries)
 
 
-def test_nothing_is_deleted_when_kept_backups_no_longer_match(data: Path) -> None:
-    """核对过的结论记下了行数: 库长大到没有一份留下的备份还对得上时, 这个库一份都不删."""
-    _tables(data / "amane.db", film=10)
-    first, second = _named(data, 1, film=10), _named(data, 2, film=10)
-    keep_both = RetentionPolicy(keep_last=2, keep_days=0, keep_weeks=0, max_total_gb=0)
-    apply_retention(data, keep_both, now=NOW, tz=UTC)
+def test_backups_without_tables_are_not_good_backups(data: Path) -> None:
+    made = _series(data, [{}, {}])
+    for path in made:
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA user_version = 1")
+            conn.commit()
+        _age(path)
 
-    _tables(data / "amane.db", film=100)
-    assert apply_retention(data, ONE, now=NOW, tz=UTC).deleted == []
-    assert first.exists() and second.exists()
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+    assert result.deleted == []
+    assert {br.WarningCode.NO_VERIFIED, br.WarningCode.FAILED_CHECK} <= _codes(result)
+
+
+def test_main_tables_exist_in_real_schemas(tmp_path: Path) -> None:
+    """对照里的表改名时这里报错."""
+    upgrade_sqlite_database(tmp_path / "amane.db", backup=False)
+
+    async def build() -> None:
+        pages = RawPageStore(tmp_path / "raw-pages.db")
+        sources = SourcesStore(tmp_path / "sources.db", pages)
+        lineage = LineageStore(tmp_path / "lineage.db")
+        translations = TranslationCache(tmp_path / "translations.db")
+        rulings = RulingStore(tmp_path / "llm_rulings.db")
+        lists = ListStore(tmp_path / "performer-lists.db")
+        await sources.connection()
+        await lineage.connection()
+        await pages._ensure()
+        await translations._ensure()
+        await rulings._ensure()
+        await lists._db()
+        for store in (sources, lineage, pages, translations, rulings, lists):
+            await store.close()
+
+    asyncio.run(build())
+    with closing(sqlite3.connect(tmp_path / "outputs.db")) as conn:
+        conn.executescript(outputs._SCHEMA)
+
+    for db, tables in br.MAIN_TABLES.items():
+        with closing(sqlite3.connect(tmp_path / db)) as conn:
+            present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert set(tables) <= present, db
+
+
+# ==================== 新备份检查不了、先记后删、启动延迟 ====================
+
+
+@pytest.mark.parametrize("failures", [1, 3])
+def test_new_backup_that_cannot_be_checked_does_not_block(
+    data: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    calls: list[Path] = []
+    waits: list[float] = []
+    real = br.check_backup
+
+    def busy(path: Path) -> br.CheckResult:
+        calls.append(path)
+        return br.CheckResult(br.CheckState.UNKNOWN) if len(calls) <= failures else real(path)
+
+    monkeypatch.setattr(br, "check_backup", busy)
+    monkeypatch.setattr(sqlite_migrate.time, "sleep", waits.append)
+
+    made = backup_sqlite_database(data / "amane.db", label="t")
+    assert made is not None and made.is_file()
+    assert len(calls) == min(failures + 1, 3)
+    assert waits == [1] * (len(calls) - 1)
+
+
+def test_new_backup_error_says_what_to_do(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(br, "check_backup", lambda _path: br.CheckResult(br.CheckState.BAD))
+    with pytest.raises(RuntimeError, match=r"很可能已损坏.*amane\.db.*下一步"):
+        backup_sqlite_database(data / "amane.db", label="t")
+
+
+def test_record_is_written_before_deleting(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old, _new = _bak(data, 1), _bak(data, 2)
+    seen: list[list[str]] = []
+
+    def locked(self: Path, missing_ok: bool = False) -> None:
+        seen.append([r.file for r in read_cleanup_log(data)])
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", locked)
+        result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert seen == [[old.relative_to(data).as_posix()]]  # 删之前记录已经落盘
+    assert result.deleted == []
+    assert old.exists()
+    (record,) = read_cleanup_log(data)
+    assert record.deleted is False
+    assert br.WarningCode.DELETE_FAILED in _codes(result)
+    # 之后删成了: 新记录是删成的, 旧的那条仍是没删成
+    apply_retention(data, ONE, now=NOW, tz=UTC)
+    assert [r.deleted for r in read_cleanup_log(data)] == [True, False]
+
+
+def test_first_daily_run_waits_after_startup(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[object] = []
+
+    class _Stop(Exception):
+        pass
+
+    async def sleep(seconds: float) -> None:
+        events.append(seconds)
+        if len(events) > 2:
+            raise _Stop
+
+    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
+    monkeypatch.setattr(runner, "request", lambda: events.append("run"))
+    loop = asyncio.new_event_loop()
+    monkeypatch.setattr(backup_janitor.asyncio, "sleep", sleep)
+    try:
+        with pytest.raises(_Stop):
+            loop.run_until_complete(backup_janitor.run_backup_cleanup_daily(runner))
+    finally:
+        loop.close()
+    assert events == [600, "run", 24 * 3600]
 
 
 # ==================== 指纹、半成品、手动清理、整套跑一遍 ====================
@@ -562,7 +717,7 @@ def test_two_backups_of_an_unchanged_database_have_the_same_fingerprint(data: Pa
     first = backup_sqlite_database(data / "amane.db", label="a")
     second = backup_sqlite_database(data / "amane.db", label="b")
     assert first is not None and second is not None
-    assert br.check_backup(first, None).sha256 == br.check_backup(second, None).sha256
+    assert br.check_backup(first).sha256 == br.check_backup(second).sha256
 
 
 @pytest.mark.parametrize(
