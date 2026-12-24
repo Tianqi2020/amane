@@ -107,7 +107,7 @@ async def test_discard_killed_before_commit_is_rolled_back(
     assert (len(report.reverted), report.kept) == (1, [])
     _originals_intact(case)
     assert not [p for p in case.folder.iterdir() if ".amane-discard-" in p.name]
-    assert not [p for p in case.root.rglob("*") if p.is_file()]
+    assert not [p for p in case.root.rglob("*") if p.is_file()]  # 刚写的包直接删, 不进回收目录
     assert op_intents.pending() == []
     result = await case.discard().handle(case.payload())  # 之后能照常再弃置
     assert result.success is True, result.error

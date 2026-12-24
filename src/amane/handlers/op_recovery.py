@@ -121,7 +121,7 @@ async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryRep
         _remove_partials(pack)
     for pack in packs:
         if Path(pack).is_file():
-            fsops.remove(Path(pack))
+            fsops.remove(Path(pack), own_new_file=True)  # 没做完的弃置刚写的包
     await repo.release_discard_packs(packs)
     report.reverted.append(label)
     return True
