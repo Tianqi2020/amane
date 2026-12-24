@@ -41,7 +41,12 @@ def references(name: str) -> tuple[tuple[str, str], ...]:
     out = {fk.parent.name: fk.column.table.name for fk in table.foreign_keys}
     for column in table.columns:
         target = SOFT_REFERENCES.get(column.name)
-        if target and column.name not in out and target != name and target in SQLModel.metadata.tables:
+        if (
+            target
+            and column.name not in out
+            and (target != name or column.name != "library_id")
+            and target in SQLModel.metadata.tables
+        ):
             out[column.name] = target
     return tuple(sorted(out.items()))
 
@@ -56,7 +61,11 @@ def referencing(name: str) -> list[tuple[str, str]]:
 def unique_keys(name: str) -> list[tuple[str, ...]]:
     table = table_of(name)
     keys = [tuple(c.name for c in u.columns) for u in table.constraints if isinstance(u, UniqueConstraint)]
-    keys += [tuple(c.name for c in i.columns) for i in table.indexes if i.unique]
+    keys += [  # 部分唯一索引 (只约束现行行) 认不出历史行, 不算
+        tuple(c.name for c in i.columns)
+        for i in table.indexes
+        if i.unique and i.dialect_options["sqlite"].get("where") is None
+    ]
     return sorted(k for k in keys if k)
 
 

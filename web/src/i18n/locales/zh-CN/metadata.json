@@ -171,7 +171,7 @@
     "batchScrape": "批量重新刮削",
     "batchDelete": "批量删除",
     "confirmBatchDeleteTitle": "删除选中的影片？",
-    "confirmBatchDeleteDesc": "将永久删除选中的影片, 此操作不可撤销"
+    "confirmBatchDeleteDesc": "将删除选中的影片, 可在「数据 › 修改记录」里恢复"
   },
   "edit": {
     "title": "编辑影片"
@@ -233,7 +233,7 @@
     "commentSortNewest": "新 → 旧",
     "commentSortOldest": "旧 → 新",
     "deleteCommentTitle": "删除评论",
-    "deleteCommentMessage": "删除后无法恢复",
+    "deleteCommentMessage": "删除后可在「数据 › 修改记录」里恢复",
     "playTrailer": "播放预告片",
     "closeTrailer": "关闭预告片",
     "trailerFailed": "无法播放此预告片",
@@ -531,7 +531,7 @@
   },
   "notFound": "未找到影片",
   "invalidId": "无效的影片 ID",
-  "confirmDelete": "确定删除影片 #{{id}}？此操作不可撤销",
+  "confirmDelete": "确定删除影片 #{{id}}？可在「数据 › 修改记录」里恢复",
   "empty": "暂无影片记录",
   "editor": {
     "title": {

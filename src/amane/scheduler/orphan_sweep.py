@@ -14,9 +14,8 @@ from pathlib import Path
 import structlog
 
 from .. import failures
-from ..db.orphan_archive import write_orphan_archive
 from ..db.orphan_requests import request_orphan_sweep, take_orphan_sweep_request
-from ..db.repos.orphans import OrphanCleanupBusy, OrphanKindScan
+from ..db.repos.orphans import OrphanCleanupBusy
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 
@@ -29,7 +28,6 @@ DAILY_SECONDS = 86400.0
 _RETRY_AFTER = (3600.0, DAILY_SECONDS)
 """连续第 1 次、第 2 次起出错后隔多久再试."""
 _BACKUP_KEEP = 3
-_ARCHIVE_DIRNAME = "archive"
 
 
 async def request_on_groups(group_ids: Sequence[int]) -> None:
@@ -91,12 +89,7 @@ class OrphanSweep:
         )
         if backup is None:
             raise OSError("数据库备份失败")
-        written: list[Path | None] = []
-
-        def archive(scans: list[OrphanKindScan]) -> None:
-            written.append(write_orphan_archive(self._data_dir / _ARCHIVE_DIRNAME, scans))
-
-        scans = await self._repo.delete_orphan_facets(before_commit=archive)
+        scans = await self._repo.delete_orphan_facets(origin="system")
         self._last = self._clock()
         deleted = {str(scan.kind): [f"{item.id}:{item.name}" for item in scan.items] for scan in scans if scan.items}
         total = sum(len(names) for names in deleted.values())
@@ -106,7 +99,6 @@ class OrphanSweep:
                 total=total,
                 deleted=deleted,
                 backup=str(backup),
-                archive=str(written[0]) if written and written[0] else None,
             )
         return total
 

@@ -38,6 +38,7 @@ from ...crawlers.series_numbers import (
 from ...crawlers.work_editions import CatalogEntry, Edition, classify_editions, editions_of, other_edition_numbers
 from ...crawlers.work_number import canonical_number, repair_number
 from ...enums import SiteName
+from ...undo import recording  # (fork)
 from ..models import (
     MediaFile,
     Metadata,
@@ -703,12 +704,17 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             stmt = update(SeriesCatalog).where(col(SeriesCatalog.id).in_(ids))
-            if subscribed:
-                stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_(None)).values(subscribed_at=_utcnow())
-            else:
-                stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_not(None)).values(subscribed_at=None)
-            result = await session.exec(stmt)
-            await session.commit()
+            title = f"取消订阅系列清单 {len(ids)} 个"
+            async with recording(
+                session, kind="series_unsubscribe", title=title, action="unsubscribe"
+            ) as rec:  # (fork)
+                if subscribed:
+                    stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_(None)).values(subscribed_at=_utcnow())
+                else:
+                    await rec.capture("series_catalogs", ids)
+                    stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_not(None)).values(subscribed_at=None)
+                result = await session.exec(stmt)
+                await rec.commit()
             return result.rowcount or 0
 
     async def set_series_catalog_sources(self, catalog_id: int, sources: Sequence[WorkSource] | None) -> bool:

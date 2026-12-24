@@ -36,6 +36,7 @@ from ...organize.target_library import (
     rewrite_video_template,
     unique_library_name,
 )
+from ...undo import recording  # (fork)
 from ...utils.path import path_is_under, path_key, resolved_path
 from ..models import Library, MediaFile, OrganizeIntent, default_copy_resources
 from ..repo_types import LibraryUpdates
@@ -428,50 +429,70 @@ class LibrariesRepoMixin(RepositoryMixinBase):
             stmt = select(MediaFile).where(MediaFile.library_id == library_id)
             result = await session.exec(stmt)
             media_files = list(result.all())
-            for mf in media_files:
-                await session.delete(mf)
-            # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
-            deleted_ids = [mf.id for mf in media_files if mf.id is not None]
-            for chunk in chunks(deleted_ids):
-                await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
-            # 未声明 ORM relationship, UoW 不会排序删除顺序; 须先 flush 子表.
-            await session.flush()
-            # 无外键: 其它库指向本库的整理去向在此置空, 它们回到「整理在本库」.
-            pointing = await session.exec(
-                select(Library).where(
-                    or_(
-                        col(Library.organize_target_id) == library_id,
-                        col(Library.misfit_target_id) == library_id,
-                    )
+            async with recording(  # (fork) 库设置、文件记录与指向本库的整理去向都能放回; 只动库, 不碰片库文件
+                session,
+                kind="library_delete",
+                title=f"删除媒体库 {lib.name} ({len(media_files)} 个文件记录)",
+                action="delete_library",
+                entity="libraries",
+                entity_id=library_id,
+            ) as rec:
+                await rec.capture("libraries", [library_id])
+                await self._delete_library_rows(session, lib, media_files, auto_organize_off, series_check_off)
+                await rec.commit()
+            return LibraryDeleteReport(len(media_files), auto_organize_off, series_check_off)
+
+    async def _delete_library_rows(
+        self,
+        session: AsyncSession,
+        lib: Library,
+        media_files: list[MediaFile],
+        auto_organize_off: list[str],
+        series_check_off: list[str],
+    ) -> None:
+        library_id = lib.id
+        for mf in media_files:
+            await session.delete(mf)
+        # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
+        deleted_ids = [mf.id for mf in media_files if mf.id is not None]
+        for chunk in chunks(deleted_ids):
+            await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
+        # 未声明 ORM relationship, UoW 不会排序删除顺序; 须先 flush 子表.
+        await session.flush()
+        # 无外键: 其它库指向本库的整理去向在此置空, 它们回到「整理在本库」.
+        pointing = await session.exec(
+            select(Library).where(
+                or_(
+                    col(Library.organize_target_id) == library_id,
+                    col(Library.misfit_target_id) == library_id,
                 )
             )
-            for other in pointing.all():
-                if other.organize_target_id == library_id:
-                    other.organize_target_id = None
-                    # 去向没了就不能退化成在源库原地整理 (自动整理会按模板改动原库); 关掉自动整理, 手动整理仍可用.
-                    if other.auto_organize:
-                        other.auto_organize = False
-                        auto_organize_off.append(other.name)
-                        logger.warning(
-                            "organize target library deleted, auto organize turned off",
-                            library_id=other.id,
-                            deleted_library_id=library_id,
-                        )
-                if other.misfit_target_id == library_id:
-                    other.misfit_target_id = None
-                    # 单集 / 系列库必须有「纠错到」; 失去去向就回到「不检查」, 不再按系列判定去向.
-                    if other.series_kind is not LibrarySeriesKind.NONE:
-                        other.series_kind = LibrarySeriesKind.NONE
-                        series_check_off.append(other.name)
-                        logger.warning(
-                            "misfit target library deleted, series check turned off",
-                            library_id=other.id,
-                            deleted_library_id=library_id,
-                        )
-                session.add(other)
-            await session.delete(lib)
-            await session.commit()
-            return LibraryDeleteReport(len(media_files), auto_organize_off, series_check_off)
+        )
+        for other in pointing.all():
+            if other.organize_target_id == library_id:
+                other.organize_target_id = None
+                # 去向没了就不能退化成在源库原地整理 (自动整理会按模板改动原库); 关掉自动整理, 手动整理仍可用.
+                if other.auto_organize:
+                    other.auto_organize = False
+                    auto_organize_off.append(other.name)
+                    logger.warning(
+                        "organize target library deleted, auto organize turned off",
+                        library_id=other.id,
+                        deleted_library_id=library_id,
+                    )
+            if other.misfit_target_id == library_id:
+                other.misfit_target_id = None
+                # 单集 / 系列库必须有「纠错到」; 失去去向就回到「不检查」, 不再按系列判定去向.
+                if other.series_kind is not LibrarySeriesKind.NONE:
+                    other.series_kind = LibrarySeriesKind.NONE
+                    series_check_off.append(other.name)
+                    logger.warning(
+                        "misfit target library deleted, series check turned off",
+                        library_id=other.id,
+                        deleted_library_id=library_id,
+                    )
+            session.add(other)
+        await session.delete(lib)
 
     async def update_library(self, library_id: int, **updates: Unpack[LibraryUpdates]) -> Library | None:
         _reject_id_and_path("整理到", updates.get("organize_target_id"), updates.get("organize_target_path"))

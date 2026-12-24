@@ -1,4 +1,4 @@
-// (fork) 「日志与数据」: 运行日志与程序自己存的东西都在这一页, 分页进地址 `/data?tab=logs|usage|trash|lineage|recompute`.
+// (fork) 「日志与数据」: 运行日志与程序自己存的东西都在这一页, 分页进地址 `/data?tab=logs|usage|trash|history|lineage|recompute`.
 // 侧栏进来先看日志 (app-shell.tsx); 地址不带 tab 时仍是「占用与清理」, 旧链接照旧.
 // 旧地址 /logs、/lineage 与 `/system?tab=logs|data|lineage` 由 lib/moved-pages.ts 转到这里.
 // 来源追溯的查询条件也在地址里, 参数定义取自 components/lineage/lineage-panel.tsx; 切换分页只保留 tab.
@@ -14,8 +14,9 @@ import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { LogsPage } from "@/components/log/logs-page";
 import { LineagePanel, lineageSearchSchema } from "@/components/lineage/lineage-panel";
 import { RecomputePanel } from "@/components/lineage/recompute-panel";
+import { UndoRecordsPanel } from "@/components/undo/undo-records-panel";
 
-const DATA_TABS = ["logs", "usage", "trash", "lineage", "recompute"] as const;
+const DATA_TABS = ["logs", "usage", "trash", "history", "lineage", "recompute"] as const;
 
 const dataSearchSchema = lineageSearchSchema.extend({
   tab: z.enum(DATA_TABS).catch("usage").default("usage"),
@@ -38,6 +39,7 @@ function DataPage() {
     logs: t("nav.logs"),
     usage: t("nav.dataUsage"),
     trash: t("nav.trash"),
+    history: t("nav.history"),
     lineage: t("nav.lineage"),
     recompute: t("nav.recompute"),
   } as const;
@@ -75,6 +77,8 @@ function DataPage() {
             })
           }
         />
+      ) : tab === "history" ? (
+        <UndoRecordsPanel />
       ) : tab === "lineage" ? (
         <LineagePanel
           search={lineageSearch}

@@ -43,6 +43,8 @@ class Recorder:
         self._parents: dict[tuple[str, Any], dict[str, Any]] = {}
         self.entries: list[dict[str, Any]] = []
         self.committed = False
+        self.side_path = self._dir / f"{self._name}.db"
+        """这条记录另带的大文件 (译文库备份) 放这里; 记录丢弃、清理时一起删."""
 
     async def capture(self, table: str, values: Iterable[Any], column: str = "id") -> int:
         """``table`` 里 ``column`` 在 ``values`` 中的行, 连同引用它们的子表行 (逐层) 取前像并写进留档. 返回直接命中的行数."""
@@ -82,7 +84,11 @@ class Recorder:
                 continue
             for child, column in referencing(name):
                 if found := await select_rows(self._session, child, column, ids):
-                    queue.append((child, found))
+                    if child == name:
+                        for row in found:
+                            seen.setdefault(_key(name, row), row)
+                    else:
+                        queue.append((child, found))
         return seen
 
     async def _note_parents(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -159,6 +165,8 @@ class Recorder:
         }
         self._parents = {k: v for k, v in self._parents.items() if k in gone}
         await self._write(self.entries)
+        if self.side_path.is_file():
+            self.record.bytes += self.side_path.stat().st_size
         self._session.add(self.record)
         return self.record
 
@@ -170,6 +178,7 @@ class Recorder:
         return record
 
     def discard(self) -> None:
+        self.side_path.unlink(missing_ok=True)
         if self.record.file:
             (self._dir / self.record.file).unlink(missing_ok=True)
             self.record.file = ""
@@ -181,6 +190,38 @@ def _entry_key(entry: Mapping[str, Any]) -> _Key:
 
 def new_batch() -> str:
     return uuid.uuid4().hex
+
+
+class Staged:
+    """同一个事务里的几条记录: 各自 ``stage``, 最后一起提交; 没提交成全部丢掉留档."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._recorders: list[Recorder] = []
+
+    def new(self, **record: Any) -> Recorder:
+        recorder = Recorder(self._session, UndoRecord(**record), None)
+        self._recorders.append(recorder)
+        return recorder
+
+    async def commit(self) -> None:
+        await self._session.commit()
+        for recorder in self._recorders:
+            recorder.committed = True
+
+    def discard(self) -> None:
+        for recorder in self._recorders:
+            if not recorder.committed:
+                recorder.discard()
+
+
+@asynccontextmanager
+async def staged(session: AsyncSession) -> AsyncGenerator[Staged]:
+    group = Staged(session)
+    try:
+        yield group
+    finally:
+        group.discard()
 
 
 @asynccontextmanager

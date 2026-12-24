@@ -341,7 +341,7 @@ def build_feed_ops_capability() -> Capability[AgentDeps]:
     async def delete_feed(ctx: RunContext[AgentDeps], feed_id: int) -> str | dict[str, object]:
         """Delete a feed and its item history.
 
-        Metadata and tasks already created from the items are unaffected. Not undoable.
+        Metadata and tasks already created from the items are unaffected. Undoable under Data > Change history.
         """
         detail = f"删除订阅源 id={feed_id} 及其条目历史"
         require_approval(ctx, sql=detail, tool="delete_feed", extra={"feed_id": feed_id})
@@ -403,7 +403,7 @@ def build_feed_ops_capability() -> Capability[AgentDeps]:
         """Batch ignore, unignore, read, unread, delete, or scrape feed items.
 
         Only rows of this feed are touched; `delete` removes history entries and does not
-        affect metadata or tasks already created. Not undoable for `delete`.
+        affect metadata or tasks already created. `delete` is undoable under Data > Change history.
         """
         feed = await ctx.deps.repo.get_feed(feed_id)
         if feed is None:

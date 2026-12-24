@@ -1,6 +1,7 @@
 """(fork) 撤销记录: 列表、详情、放回、清理."""
 
 import asyncio
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,7 +11,8 @@ from sqlalchemy import func
 from sqlmodel import col, select
 
 from ... import failures
-from ...undo import RestoreBlocked, RestoreResult, read_archive, restore, undo_dir
+from ...undo import RestoreBlocked, RestoreResult, read_archive, recording, restore, undo_dir
+from ...undo.translations import KIND, backup_translations
 from ..undo_models import UndoRecord
 from .base import RepositoryMixinBase, acquire_write_lock
 
@@ -19,6 +21,13 @@ from .base import RepositoryMixinBase, acquire_write_lock
 class UndoCleanup:
     records: int
     bytes: int
+
+
+def _unlink(directory: Path, rows: Iterable[UndoRecord]) -> None:
+    for row in rows:
+        if row.file:
+            (directory / row.file).unlink(missing_ok=True)
+            (directory / f"{row.file}.db").unlink(missing_ok=True)
 
 
 def _readable(directory: Path, name: str) -> bool:
@@ -115,6 +124,33 @@ class UndoRepoMixin(RepositoryMixinBase):
             total.notes += one.notes
         return total
 
+    async def clear_undo(self) -> UndoCleanup:
+        """全部记录与留档删掉 (数据占用页, 用户确认过)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            directory = undo_dir(session)
+            rows = list((await session.exec(select(UndoRecord))).all())
+            for row in rows:
+                await session.delete(row)
+            await session.commit()
+        _unlink(directory, rows)
+        return UndoCleanup(len(rows), sum(row.bytes for row in rows))
+
+    async def record_translation_clear(self, translations_db: Path) -> None:
+        """清空译文缓存之前: 整库备一份并记一条. 备不成抛 ``UndoWriteError``, 调用方不清."""
+        if not translations_db.is_file():
+            return
+        async with (
+            self._write_session() as session,
+            recording(
+                session, kind=KIND, title="清空译文缓存", action="clear_translation_cache", entity="translations"
+            ) as rec,
+        ):
+            await asyncio.to_thread(backup_translations, translations_db, rec.side_path)
+            directory = undo_dir(session)
+            rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
+            await rec.commit()
+
     async def check_undo_records(self, limit: int = 200) -> int:
         """启动时核最近的记录: 留档不在或解不开的标上原因. 返回标了几条."""
         async with self._session() as session:
@@ -174,7 +210,5 @@ class UndoRepoMixin(RepositoryMixinBase):
             for row in doomed.values():
                 await session.delete(row)
             await session.commit()
-        for row in doomed.values():  # 提交之后删文件: 反过来会留下没有留档的记录
-            if row.file:
-                (directory / row.file).unlink(missing_ok=True)
+        _unlink(directory, doomed.values())  # 提交之后删文件: 反过来会留下没有留档的记录
         return UndoCleanup(len(doomed), sum(row.bytes for row in doomed.values()))

@@ -30,26 +30,8 @@ class RescueFilledRevertResponse(BaseModel):
     reopened: int = Field(description="恢复成未解决的兜底失败行数 (resolved_by=filled_elsewhere 的)")
 
 
-class RestoredOrphan(BaseModel):
-    """(fork) 放回一个条目的结果."""
-
-    missing: int = Field(description="没能写回的连带记录行数 (别名、纠正记录等)")
-
-
 class OrphanCleanupResponse(BaseModel):
     dry_run: bool
     kinds: list[OrphanKindReport]
     deleted_total: int = 0
     backup: str | None = Field(default=None, description="删除前生成的数据库备份路径; dry_run 时为空")
-    archive: str | None = Field(
-        default=None, description="被删实体的整行留档 (jsonl, 每行一个实体, 可据此追溯或重建); dry_run 时为空"
-    )
-
-
-class ArchivedOrphan(BaseModel):
-    """(fork) 清理留档里的一个条目; 放回时原样带回."""
-
-    file: str
-    kind: FacetKind
-    id: int
-    name: str
