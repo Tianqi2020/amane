@@ -83,6 +83,7 @@ from ..models import (
     UserTag,
     metadata_not_discarded,
 )
+from ..orphan_requests import request_orphan_sweep  # (fork)
 from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag  # (fork)
 from ..release_version_models import MetadataReleaseVersion  # (fork)
 from ..repo_types import (
@@ -1692,6 +1693,7 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
         sqla_delete(MetadataReleaseVersion).where(col(MetadataReleaseVersion.metadata_id) == metadata_id)
     )  # (fork)
     await session.delete(metadata)
+    request_orphan_sweep()  # (fork) 这部片的演员 / 分类可能没有片了
 
 
 # 展示名不入表. 空名或与展示名相同的项丢弃; 幂等可重复调用.

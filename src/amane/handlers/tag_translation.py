@@ -31,6 +31,14 @@ _SYNC_CHUNK = 1000
 MAX_TRANSLATION_LENGTH = 64
 """标签译名的长度上限; 超出的多半是模型把解释写了进去, 当作失败保留原文."""
 
+_KANA_ATTEMPTS = 3
+"""(fork) 目标是中文时译名里还有假名不算译好: 最多问这么多次 (后几次不用缓存), 仍有假名按失败处理."""
+
+
+def _untranslated(text: str, target: Language) -> bool:
+    """(fork) 中文译名里还有假名."""
+    return is_chinese_target(target) and has_kana(text)
+
 
 @dataclass(frozen=True)
 class TagTranslationOutcome:
@@ -144,7 +152,11 @@ class TagTranslator:
         if not pending:
             return {}
         known = await self._repo.get_tag_translations(list(pending), target)
-        resolved: dict[str, str | None] = {key: row.translated for key, row in known.items()}
+        resolved: dict[str, str | None] = {
+            key: row.translated
+            for key, row in known.items()
+            if row.manual or not _untranslated(row.translated, target)  # (fork) 自动译名还带假名的重译
+        }
         resolved.update({key: tag for key, tag in pending.items() if key not in known and _exact(tag) in defined})
         todo = {key: source for key, source in pending.items() if key not in resolved}
         if self._translator is None:
@@ -156,12 +168,19 @@ class TagTranslator:
 
     async def _ask(self, source: str, target: Language, *, use_cache: bool) -> str | None:
         assert self._translator is not None
-        try:
-            raw = await self._translator.translate(source, target, MetadataField.TAGS, use_cache=use_cache)
-        except Exception as e:
-            logger.warning("tag translation failed, keeping original", error=str(e))
-            return None
-        translated = _clean_translation(raw)
+        translated = None
+        for attempt in range(_KANA_ATTEMPTS):
+            try:
+                raw = await self._translator.translate(
+                    source, target, MetadataField.TAGS, use_cache=use_cache and not attempt
+                )
+            except Exception as e:
+                logger.warning("tag translation failed, keeping original", error=str(e))
+                return None
+            translated = _clean_translation(raw)
+            if translated is None or not _untranslated(translated, target):
+                break
+            translated = None
         if translated is None:
             logger.warning("tag translation failed, keeping original")
             return None

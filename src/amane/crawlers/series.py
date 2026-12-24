@@ -12,6 +12,7 @@ from .models import MediaMetadata, SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork, R18WorkTraits
+from .series_facts import WorkFact, WorkKey, work_facts
 from .series_kinds import RELEVANT_CATEGORY_IDS
 from .series_numbers import fill_gaps as _fill_gaps
 from .series_numbers import listed_number, normalize_works
@@ -117,6 +118,20 @@ class SeriesCatalogSource:
         except Exception:
             logger.warning("r18 work traits failed", exc_info=True)
             return None
+
+    async def work_facts(self, keys: Sequence[WorkKey]) -> list[WorkFact]:
+        """(fork) 按作品编号从 r18 镜像补片长、发售日、演员 (``series_facts.py``); 镜像未配置或查询失败时为空, 不抛错."""
+        if self._r18_db is None or not keys:
+            return []
+        try:
+            async with self._r18_db.session() as session:
+                rows = await R18Repository(session).work_products(
+                    [k.content_id for k in keys if k.content_id], [k.number for k in keys]
+                )
+        except Exception:
+            logger.warning("r18 work facts failed", exc_info=True)
+            return []
+        return work_facts(keys, rows)
 
     async def _r18_works(self, series_id: str) -> list[SeriesWork]:
         if self._r18_db is None or not series_id.isdecimal():

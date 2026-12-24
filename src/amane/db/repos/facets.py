@@ -84,6 +84,7 @@ from ..models import (
     UserTag,
     metadata_not_discarded,
 )
+from ..orphan_requests import request_orphan_sweep  # (fork)
 from ..raw_archive import REASON_ACTOR_CLEARED, archive_raw_changes
 from ..repo_types import (
     ActorBrowseItem,
@@ -1571,6 +1572,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             else:
                 raise ValueError(f"unknown facet kind: {kind}")
             await session.commit()
+            request_orphan_sweep()  # (fork)
             return change
 
     async def batch_delete_facets(
@@ -1603,6 +1605,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             else:
                 raise ValueError(f"unknown facet kind: {kind}")
             await session.commit()
+            request_orphan_sweep()  # (fork) 删分类会改影片, 别的条目可能空了
         deleted = len(removed)
         return deleted, len(ids) - deleted
 

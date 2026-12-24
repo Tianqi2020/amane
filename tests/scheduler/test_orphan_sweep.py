@@ -1,0 +1,124 @@
+"""(fork) 没有影片用的空条目定期清理: 只删整类清理判定为空的, 删前备份并留档."""
+
+import json
+from pathlib import Path
+
+import pytest
+from sqlmodel import col, select
+
+from amane.db.models import (
+    Actor,
+    CostarRecord,
+    CostarStatus,
+    Publisher,
+    Series,
+    SeriesCatalog,
+    SeriesCatalogLink,
+    Studio,
+    TaskType,
+)
+from amane.db.orphan_requests import request_orphan_sweep, take_orphan_sweep_request
+from amane.db.repository import Repository
+from amane.scheduler.orphan_sweep import DAILY_SECONDS, OrphanSweep, request_on_groups
+
+
+@pytest.fixture(autouse=True)
+def _no_pending_request() -> None:
+    take_orphan_sweep_request()
+
+
+class _Clock:
+    now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _sweep(repo: Repository, tmp_path: Path, clock: _Clock) -> OrphanSweep:
+    return OrphanSweep(repo, tmp_path / "amane.db", tmp_path, clock=clock)
+
+
+async def _add(repo: Repository, *rows: object) -> None:
+    async with repo._write_session() as session:
+        session.add_all(rows)
+        await session.commit()
+
+
+async def _names(repo: Repository, model: type[Actor | Studio | Publisher | Series]) -> set[str]:
+    async with repo._session() as session:
+        return set((await session.exec(select(col(model.name)))).all())
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_empty_entries_are_removed_and_archived(repo: Repository, tmp_path: Path) -> None:
+    await _add(repo, Studio(name="空商"), Publisher(name="空牌"), Actor(name="空人"))
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 3
+    assert await _names(repo, Studio) == set()
+    assert await _names(repo, Publisher) == set()
+    assert await _names(repo, Actor) == set()
+    assert list((tmp_path / "backups").glob("*orphan-sweep*.bak"))
+    [archive] = (tmp_path / "archive").glob("orphan-cleanup-*.jsonl")
+    rows = [json.loads(line) for line in archive.read_text(encoding="utf-8").splitlines()]
+    assert sorted(r["row"]["name"] for r in rows) == ["空人", "空商", "空牌"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_touched_and_referenced_entries_survive(repo: Repository, tmp_path: Path) -> None:
+    film = await repo.upsert_metadata("AAA-001", studio="有片商", series="有片系", actors=["有片人"])
+    assert film.id is not None
+    await _add(
+        repo,
+        Studio(name="收藏商", is_favorite=True),
+        Actor(name="锁定人", locked_fields=["image_urls"]),
+        Actor(name="待审人"),
+        CostarRecord(metadata_id=film.id, name="待审人", status=CostarStatus.PENDING),
+        Series(name="清单系"),
+        SeriesCatalog(dmm_series_id="1", name="清单"),
+    )
+    async with repo._write_session() as session:
+        series = (await session.exec(select(Series).where(col(Series.name) == "清单系"))).one()
+        catalog = (await session.exec(select(SeriesCatalog))).one()
+        assert series.id is not None
+        session.add(SeriesCatalogLink(series_id=series.id, catalog_id=catalog.id))
+        await session.commit()
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 0
+    assert await _names(repo, Studio) == {"有片商", "收藏商"}
+    assert await _names(repo, Actor) == {"有片人", "锁定人", "待审人"}
+    assert await _names(repo, Series) == {"有片系", "清单系"}
+    assert not (tmp_path / "backups").exists()  # 没有可删的不备份
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_runs_daily_or_on_request(repo: Repository, tmp_path: Path) -> None:
+    clock = _Clock()
+    sweep = _sweep(repo, tmp_path, clock)
+    assert await sweep.tick() == 0
+    await _add(repo, Studio(name="甲"))
+    assert await sweep.tick() == 0  # 当天查过、没有请求
+    request_orphan_sweep()
+    assert await sweep.tick() == 1
+    await _add(repo, Studio(name="乙"))
+    clock.now = DAILY_SECONDS
+    assert await sweep.tick() == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_waits_while_tasks_are_queued(repo: Repository, tmp_path: Path) -> None:
+    await _add(repo, Studio(name="甲"))
+    await repo.create_task(TaskType.CLEANUP, {})
+    sweep = _sweep(repo, tmp_path, _Clock())
+    assert await sweep.tick() == 0
+    assert await _names(repo, Studio) == {"甲"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_film_delete_and_settled_groups_request_a_sweep(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("AAA-001", studio="商")
+    assert meta.id is not None
+    take_orphan_sweep_request()
+    await request_on_groups([])
+    assert not take_orphan_sweep_request()
+    await request_on_groups([1])
+    assert take_orphan_sweep_request()
+    assert await repo.delete_metadata(meta.id)
+    assert take_orphan_sweep_request()

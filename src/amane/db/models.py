@@ -2118,6 +2118,9 @@ class SeriesCatalogWork(SQLModel, table=True):
     content_id: str | None = None
     title: str | None = None
     release: str | None = None
+    """DMM 一览给的日期 (配信柜台是配信开始日)."""
+    official_release: str | None = None
+    """(fork) 官方资料库的实体发售日 (``crawlers/series_facts.py``)."""
     cover_url: str | None = None
     actors: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     first_seen_at: datetime = Field(default_factory=_utcnow)

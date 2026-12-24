@@ -10,6 +10,7 @@ from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import SeriesWork
 from amane.crawlers.r18dev.models import R18WorkTraits
 from amane.crawlers.series import SeriesCatalogSource
+from amane.crawlers.series_facts import WorkFact
 from amane.crawlers.series_kinds import RULE_VERSION
 from amane.db.holds import HoldReason
 from amane.db.models import SeriesKindSource, SeriesWorkKind
@@ -435,3 +436,20 @@ async def test_held_works_are_never_sent_to_the_model(repo: Repository) -> None:
     question = next(q for q in sent if q.number == target.number)
     assert (question.origin, question.origin_title, question.origin_actors) == (None, None, ())
     assert all(target.origin not in repr(q) for q in sent)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_official_facts_override_runtime_and_fill_blanks(repo: Repository) -> None:
+    """(fork) 片长以官方资料库为准; 发售日、演员只补空的; 实体发售日另存."""
+    catalog_id = await _catalog(
+        repo,
+        [SeriesWork(number="FCT-001", content_id="1fct00001", title="作品名の例です", release="2024-02-20")],
+    )
+    work = await _work(repo, catalog_id, "FCT-001")
+    assert work.id is not None
+    source = _source({"1fct00001": R18WorkTraits(runtime_mins=46)})
+    source.work_facts.return_value = [WorkFact(work.id, "2011-02-19", "2011-03-01", ["甲野花子"], 137)]
+    await SeriesKindClassifier(repo).classify([catalog_id], source, use_llm=False)
+    work = await _work(repo, catalog_id, "FCT-001")
+    assert (work.release, work.official_release) == ("2024-02-20", "2011-03-01")
+    assert (work.runtime_mins, work.actors) == (137, ["甲野花子"])

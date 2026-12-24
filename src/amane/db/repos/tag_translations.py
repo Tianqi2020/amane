@@ -12,6 +12,7 @@ from ...aggregate.stale import current_sources
 from ...enums import Language
 from ...parsing import is_protected_vr_spelling
 from ...utils.glyphs import is_target_glyph
+from ...utils.language import has_kana  # (fork)
 from ...utils.name_key import match_key
 from ..models import (
     FacetKind,
@@ -64,6 +65,24 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             rows = await session.exec(select(TagTranslation.translated).where(TagTranslation.target_lang == target))
             return set(rows)
 
+    async def restore_tag_translation(self, translation_id: int, translated: str, manual: bool) -> None:
+        """(fork) 撤销改译名: 库里标签与同名行一起改回, 手改标记恢复原值."""
+        if await self.set_tag_translation(translation_id, translated) is None:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(TagTranslation, translation_id)
+            if row is not None:
+                row.manual = manual
+                session.add(row)
+                await session.commit()
+
+    async def list_manual_tag_translations(self, target: Language) -> list[TagTranslation]:
+        """(fork) 该语言下用户改过的译名行."""
+        async with self._session() as session:
+            stmt = select(TagTranslation).where(TagTranslation.target_lang == target, col(TagTranslation.manual))
+            return list((await session.exec(stmt)).all())
+
     async def add_tag_translation(self, source: str, translated: str, target: Language) -> TagTranslation:
         """写入一行自动译名; 同键同语言已有行时不改, 读回已有的那一行 (并发刮削同一个新标签只落一行)."""
         key = match_key(source)
@@ -77,6 +96,13 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 )
             ).first()
             if existing is not None:
+                # (fork) 旧的自动译名还带假名 (没译好): 换成这次的
+                chinese = target in (Language.ZH_CN, Language.ZH_TW)
+                if chinese and not existing.manual and has_kana(existing.translated) and not has_kana(translated):
+                    existing.translated, existing.updated_at = translated, _utcnow()
+                    session.add(existing)
+                    await session.commit()
+                    await session.refresh(existing)
                 return existing
             row = TagTranslation(source=source, source_key=key, translated=translated, target_lang=target)
             session.add(row)

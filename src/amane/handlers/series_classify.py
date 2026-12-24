@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..crawlers.series_facts import WorkFact, WorkKey
 from ..crawlers.series_kinds import (
     BEST_CATEGORY_IDS,
     LONG_CATEGORY_IDS,
@@ -131,6 +132,7 @@ class SeriesKindClassifier:
             report.catalogs += 1
             rows = await self._repo.list_series_catalog_works(catalog_id)
             await self._fill_traits(rows, source, report, dry_run=dry_run)
+            await self._fill_facts(rows, source, dry_run=dry_run)
             held = await self._repo.held_numbers([r.number for r in rows])  # (fork) 暂停的作品一个字也不送大模型
             self._plan(catalog.name, rows, report, updates, pending, held)
         if use_llm:
@@ -173,6 +175,32 @@ class SeriesKindClassifier:
                 saved.append(WorkTraitsUpdate(row.id, row.runtime_mins, row.category_ids))
         if not dry_run:
             await self._repo.save_series_work_traits(saved)
+
+    async def _fill_facts(
+        self, rows: list[SeriesCatalogWork], source: SeriesCatalogSource | None, *, dry_run: bool
+    ) -> None:
+        """(fork) 按作品编号从官方资料库更新清单资料 (``crawlers/series_facts.py``): 片长以官方为准, 发售日与演员只补空的,
+        另记实体发售日. ``rows`` 就地更新, 判种类用的就是新值."""
+        if source is None:
+            return
+        by_id = {row.id: row for row in rows if row.id is not None}
+        keys = [WorkKey(i, row.content_id, row.number, row.release) for i, row in by_id.items()]
+        changed: list[WorkFact] = []
+        for fact in await source.work_facts(keys):
+            row = by_id.get(fact.work_id)
+            if row is None:
+                continue
+            new = (
+                row.release or fact.release,
+                fact.official_release or row.official_release,
+                row.actors or fact.actors,
+                fact.runtime_mins or row.runtime_mins,
+            )
+            if new != (row.release, row.official_release, row.actors, row.runtime_mins):
+                row.release, row.official_release, row.actors, row.runtime_mins = new
+                changed.append(fact)
+        if not dry_run:
+            await self._repo.save_series_work_facts(changed)
 
     def _plan(
         self,

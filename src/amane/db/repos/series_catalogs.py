@@ -26,6 +26,7 @@ from ...crawlers.series_facets import (
     work_format,
     work_sources,
 )
+from ...crawlers.series_facts import WorkFact, sort_release  # (fork)
 from ...crawlers.series_numbers import (
     group_same_work,
     merge_columns,
@@ -194,6 +195,8 @@ class LibraryCover:
     cover_url: str | None
     still_urls: list[str] = field(default_factory=list)
     """(fork) 该影片的剧照 (第一个来源的), 封面不是横版时页面拿它顶替."""
+    release: str | None = None
+    """(fork) 该影片自己的发行日."""
 
 
 @dataclass(frozen=True)
@@ -566,6 +569,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             "content_id",
             "title",
             "release",
+            "official_release",
             "cover_url",
             "actors",
             "first_seen_at",
@@ -649,7 +653,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         return only[:limit]
 
     async def save_series_work_details(self, updates: Sequence[WorkDetailUpdate]) -> None:
-        """记下 MGStage 详情页的发售日与片长; 已有的值不覆盖."""
+        """记下 MGStage 详情页的发售日 (已有的不覆盖) 与片长 (覆盖)."""
         if not updates:
             return
         async with self._write_session() as session:
@@ -659,7 +663,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 if row is None:
                     continue
                 row.release = row.release or item.release
-                row.runtime_mins = row.runtime_mins if row.runtime_mins is not None else item.runtime_mins
+                row.runtime_mins = item.runtime_mins or row.runtime_mins  # (fork) 详情页的片长盖过一览页的
                 session.add(row)
             await session.commit()
 
@@ -924,12 +928,13 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 select(SeriesCatalogWork, _status_expr())
                 .outerjoin(Metadata, metadata_number_matches(col(SeriesCatalogWork.number)))
                 .where(col(SeriesCatalogWork.catalog_id) == catalog_id)
-                .order_by(col(SeriesCatalogWork.release).desc(), col(SeriesCatalogWork.number))
+                .order_by(col(SeriesCatalogWork.number))
             )
             found = _one_row_per_work((await session.exec(stmt)).all())
             if unlisted := (await unlisted_works(session, [catalog_id])).get(catalog_id):  # (fork)
                 found = sorted([*found, *unlisted], key=lambda row: row[0].number)
-                found.sort(key=lambda row: row[0].release or "", reverse=True)
+            # (fork) 按发售日新→旧; 清单日期与官方发售日差得远的按官方的排
+            found.sort(key=lambda row: sort_release(row[0].release, row[0].official_release) or "", reverse=True)
             catalog_entries = [CatalogEntry(w.number, w.content_id, w.title) for w, _ in found]
             limited = other_edition_numbers(catalog_entries)
             editions = classify_editions(catalog_entries)
@@ -975,6 +980,23 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 row.runtime_mins = update_.runtime_mins
                 row.category_ids = update_.category_ids
                 row.traits_checked = True
+                session.add(row)
+            await session.commit()
+
+    async def save_series_work_facts(self, facts: Sequence[WorkFact]) -> None:
+        """(fork) 官方资料库的资料: 片长覆盖, 发售日与演员只补空的, 实体发售日另存."""
+        if not facts:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for fact in facts:
+                row = await session.get(SeriesCatalogWork, fact.work_id)
+                if row is None:
+                    continue
+                row.release = row.release or fact.release
+                row.official_release = fact.official_release or row.official_release
+                row.actors = row.actors or fact.actors
+                row.runtime_mins = fact.runtime_mins or row.runtime_mins
                 session.add(row)
             await session.commit()
 
@@ -1044,13 +1066,14 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                         col(Metadata.thumb_urls),
                         col(Metadata.poster_urls),
                         col(Metadata.extrafanart_urls),
+                        col(Metadata.release),
                     )
                     .where(col(Metadata.number).collate("NOCASE").in_(chunk))
                     .order_by(col(Metadata.id))
                 )
                 conn = await session.connection()
                 rows: list[Any] = list((await conn.execute(stmt)).all())
-                for metadata_id, number, thumbs, posters, stills in rows:
+                for metadata_id, number, thumbs, posters, stills, release in rows:
                     if metadata_id is None:
                         continue
                     url = next(iter(thumbs or posters or []), None)
@@ -1058,7 +1081,9 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     kept = out.get(key)
                     if kept is None or (kept.cover_url is None and url is not None):
                         first_source = next(iter((stills or {}).values()), [])
-                        out[key] = LibraryCover(metadata_id=metadata_id, cover_url=url, still_urls=list(first_source))
+                        out[key] = LibraryCover(
+                            metadata_id=metadata_id, cover_url=url, still_urls=list(first_source), release=release
+                        )
         return out
 
     async def get_series_link_error(self, series_id: int) -> str | None:

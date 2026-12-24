@@ -27,7 +27,7 @@ from ..same_number import (
     year_clue,
 )
 from ..work_number import split_cid_number
-from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
+from .models import R18Named, R18Person, R18Product, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
 
 if TYPE_CHECKING:
     from ..models import FileDuration, SearchHint
@@ -386,7 +386,9 @@ class R18Repository:
             )
             for content_id, runtime in rows.all():
                 known = out.get(content_id)
-                out[content_id] = R18WorkTraits(runtime_mins=runtime or (known.runtime_mins if known else None))
+                # (fork) 同一商品编号几行 (配信 / 通販): 取最长的, 分割配信的单段不当整片片长
+                longest = max((runtime or 0), (known.runtime_mins or 0) if known else 0)
+                out[content_id] = R18WorkTraits(runtime_mins=longest or None)
             cats = await self.session.execute(
                 text(
                     "SELECT content_id, category_id FROM derived_video_category "
@@ -400,6 +402,28 @@ class R18Repository:
                     update={"category_ids": sorted({*traits.category_ids, category_id})}
                 )
         return out
+
+    async def work_products(self, content_ids: Sequence[str], numbers: Sequence[str]) -> list[R18Product]:
+        """(fork) 商品编号或番号对得上的全部商品行 (不限系列编号), 带女优; 归到哪部作品由 ``crawlers/series_facts.py`` 定."""
+        cids = list(dict.fromkeys(content_ids))
+        wanted = list(dict.fromkeys(n.upper() for n in numbers))
+        found: dict[tuple[str, str | None], R18Product] = {}
+        for start in range(0, max(len(cids), len(wanted)), 500):
+            rows = await self.session.execute(
+                text(
+                    "SELECT content_id, dvd_id, service_code, release_date, runtime_mins FROM derived_video "
+                    "WHERE content_id = ANY(:cids) OR upper(dvd_id) = ANY(:numbers)"
+                ),
+                {"cids": cids[start : start + 500], "numbers": wanted[start : start + 500]},
+            )
+            for row in rows.mappings().all():
+                product = R18Product.model_validate(dict(row))
+                found[(product.content_id, product.service_code)] = product
+        ids = list(dict.fromkeys(p.content_id for p in found.values()))
+        cast: dict[str, list[str]] = {}
+        for start in range(0, len(ids), 500):
+            cast.update(await self._series_actresses(ids[start : start + 500]))
+        return [p.model_copy(update={"actresses": cast.get(p.content_id, [])}) for p in found.values()]
 
     async def get_detail_by_content_id(
         self, content_id: str, number: str, file_duration: FileDuration | None = None
