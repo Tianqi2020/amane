@@ -43,6 +43,7 @@ import {
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ListDefaultActions } from "@/components/common/list-default-actions";
+import { CoverMarksLink } from "@/components/cover-marks/cover-marks-link"; // (fork)
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { SortMenu } from "@/components/common/sort-menu";
 import { BrowseAppliedFacetGroup } from "@/components/media/browse-applied-facet-group";
@@ -551,7 +552,12 @@ function MetaIndexPage() {
       // 搜索槽内另有语义切换按钮, 放宽到 560, 使输入框宽度接近其他页面的 480
       searchMaxWidth={560}
       title={<Title order={2}>{t("common:nav.meta")}</Title>}
-      actions={<ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />}
+      actions={
+        <Group gap="xs" wrap="nowrap">
+          {search.view !== "list" && <CoverMarksLink /> /* (fork) */}
+          <ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />
+        </Group>
+      }
       viewSwitch={
         // (fork) 视图切换右边是收藏按钮
         <Group gap={narrowViewport ? "xs" : "sm"} wrap={narrowViewport ? "wrap" : "nowrap"}>

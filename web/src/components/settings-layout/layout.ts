@@ -646,6 +646,7 @@ export const SETTINGS_LAYOUT = [
           { section: "test_mode" },
         ],
       },
+      { id: "cover_marks", panel: true, blocks: [] },
       {
         id: "tasks",
         blocks: [

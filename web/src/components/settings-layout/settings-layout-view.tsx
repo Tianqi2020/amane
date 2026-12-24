@@ -9,6 +9,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list"; // (fork)
 import { ConnectionNavDot } from "@/components/connections/connection-alert"; // (fork)
+import { CoverMarksPage } from "@/components/cover-marks/settings/cover-marks-page"; // (fork)
 import { ForumCard } from "@/components/forum/forum-card"; // (fork)
 import { CompilationCard } from "@/components/compilation/compilation-card"; // (fork)
 import { SoundCard } from "@/components/compilation/sound-card"; // (fork)
@@ -100,6 +101,7 @@ const PAGE_SHELLS: Partial<Record<string, (context: ShellContext) => ReactNode>>
       nonce={context.nonce}
     />
   ),
+  cover_marks: () => <CoverMarksPage />,
   dependencies: (context) => <DependencyPage settings={context.settings} />,
   network: (context) => (
     <>

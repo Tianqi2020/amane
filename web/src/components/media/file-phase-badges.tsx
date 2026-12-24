@@ -25,7 +25,7 @@ export type FilePhaseLike = {
   definition?: string | null;
 };
 
-type PhaseChipKey = "sub" | "cen" | "u" | "crack" | "leak" | "def";
+export type PhaseChipKey = "sub" | "cen" | "u" | "crack" | "leak" | "def";
 
 type PhaseChip = { key: PhaseChipKey; label: string };
 
@@ -78,7 +78,7 @@ function hasMosaic(phase: FilePhaseLike, mosaic: Mosaic): boolean {
   return phase.mosaic === mosaic;
 }
 
-function mosaicChips(phase: FilePhaseLike, t: TFunction<"metadata">): PhaseChip[] {
+export function mosaicChips(phase: FilePhaseLike, t: TFunction<"metadata">): PhaseChip[] {
   const chips: PhaseChip[] = [];
   if (showsCensored(phase)) {
     chips.push({ key: "cen", label: t("filePhase.censored") });
@@ -95,7 +95,7 @@ function mosaicChips(phase: FilePhaseLike, t: TFunction<"metadata">): PhaseChip[
   return chips;
 }
 
-function mediaChips(phase: FilePhaseLike, t: TFunction<"metadata">): PhaseChip[] {
+export function mediaChips(phase: FilePhaseLike, t: TFunction<"metadata">): PhaseChip[] {
   const chips: PhaseChip[] = [];
   if (phase.has_subtitle) {
     chips.push({ key: "sub", label: t("filePhase.subtitle") });
@@ -246,7 +246,12 @@ interface FilePhaseOverlayProps {
   topLeftInset?: number;
 }
 
-/** 海报/封面 CSS 水印. 左上马赛克组, 左下中字+分辨率; 样式对齐右角 chip. */
+/**
+ * 海报/封面 CSS 水印. 左上马赛克组, 左下中字+分辨率; 样式对齐右角 chip.
+ *
+ * (fork) 本 fork 的封面改由 `components/cover-marks/` 按用户设置显示, 不再用它; 上游在这里加角标时, 到
+ * `lib/cover-marks/registry.ts` 登记一条.
+ */
 export function FilePhaseOverlay({
   phase,
   bottomExtra,

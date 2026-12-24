@@ -1,7 +1,8 @@
-import { AspectRatio, Badge, Box, Stack, Text, UnstyledButton } from "@mantine/core";
+import { AspectRatio, Box, Stack, Text, UnstyledButton } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SeriesWorkItem } from "@/client/types.gen";
+import { type CoverMarkContents, CoverMarks } from "@/components/cover-marks/cover-marks";
 import { FanartLightbox } from "@/components/media/fanart-lightbox";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { proxyImageUrl } from "@/lib/utils";
@@ -57,12 +58,15 @@ export function SeriesWorkCover({
   work,
   alternates = [],
   readOnly = false,
+  marks,
 }: {
   work: SeriesWorkImages;
   /** (fork) 海报墙的其它代表作候选: 这部作品的封面与剧照都不是横版时依次换用. */
   alternates?: SeriesWorkImages[];
   /** 只读 (悬浮窗里的版本作品卡、海报墙): 只显示封面, 不能点开看图. */
   readOnly?: boolean;
+  /** 封面上除剧照张数以外的标记. */
+  marks?: CoverMarkContents<"work">;
 }) {
   const { t } = useTranslation("seriesGaps");
   // 按地址记加载后的宽高比 (失败记 0), 而不是记一个布尔值: 刷新后地址变了 (例如缓存图替换外链) 会重新判.
@@ -127,31 +131,41 @@ export function SeriesWorkCover({
 
   // 查看器里的图: 封面 (加载失败或没有时不放) + 剧照.
   const viewable = [...(cover && ratios.get(cover) !== 0 ? [cover] : []), ...stills];
-  if (readOnly || viewable.length === 0) {
-    return <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>;
+  const opens = !readOnly && viewable.length > 0;
+  const overlay = (
+    <CoverMarks
+      surface="work"
+      marks={{
+        ...marks,
+        stills: opens && stills.length > 0 && { label: t("stillsBadge", { count: stills.length }) },
+      }}
+    />
+  );
+  const frame = <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>;
+  if (!opens) {
+    return (
+      <Box pos="relative">
+        {frame}
+        {overlay}
+      </Box>
+    );
   }
   return (
     <>
-      <UnstyledButton
-        onClick={() => setOpen(true)}
-        aria-label={
-          stills.length > 0 ? t("showStills", { count: stills.length }) : t("enlargeCover")
-        }
-        w="100%"
-        style={{ display: "block", cursor: "zoom-in", position: "relative" }}
-      >
-        <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>
-        {stills.length > 0 && (
-          <Badge
-            variant="filled"
-            color="dark"
-            size="sm"
-            style={{ position: "absolute", right: 6, bottom: 6, pointerEvents: "none" }}
-          >
-            {t("stillsBadge", { count: stills.length })}
-          </Badge>
-        )}
-      </UnstyledButton>
+      <Box pos="relative">
+        <UnstyledButton
+          onClick={() => setOpen(true)}
+          aria-label={
+            stills.length > 0 ? t("showStills", { count: stills.length }) : t("enlargeCover")
+          }
+          w="100%"
+          style={{ display: "block", cursor: "zoom-in" }}
+        >
+          {frame}
+        </UnstyledButton>
+        {/* 标记放在按钮外面: 能点的标记不嵌在按钮里, 空处与不能点的标记仍点开大图 */}
+        {overlay}
+      </Box>
       {open && <FanartLightbox images={viewable} onClose={() => setOpen(false)} />}
     </>
   );

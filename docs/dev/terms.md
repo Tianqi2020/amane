@@ -81,6 +81,7 @@
 | 收藏 (影片 / 演员) | 写入 `feature_tags.favorite` 名用户标签的挂载, 响应以 `is_favorite` 暴露 | 分类的 `is_favorite` 列 (写「分类收藏」) |
 | 版本 | 影片的发行版本 (`release_versions` 登记表里的一项: DMM 数字版、DVD、MGSTAGE 特典版、DOD 等), 用户层简称 | 商品版次 (`EditionKind`, 写版次)、`Metadata.variant` (同号兄弟条目)、应用版本 |
 | 片源 | 同一番号在网盘上内容不同的视频文件 (不同压制、水印或字幕) | 版本 (发行版本)、完全相同的副本 (SHA-1 与大小一致) |
+| 封面标记 | 界面绘制在封面上的标记 (`cover_marks`), 不修改图片 | 整理时写入库内海报的角标 (写水印) |
 | 合集 | 由别的影片合成的影片 (`MovieCompilation`): 短片合并、精选总集编、重新剪辑的统称 | 媒体服务器按 `<set>` 建立的合集 |
 | 总集编 | 要单独存放的合集 (`compilation.folder_kinds` 选中的几种) | 合集的统称 |
 | 声纹 | 由影片的声音算出、用来比较两部影片有没有同一段声音的数据 (`SoundPrint`) | 文件哈希 |

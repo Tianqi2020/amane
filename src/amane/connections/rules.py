@@ -154,7 +154,7 @@ def judge_r18(*, enabled: bool, reachable: bool, imported: bool) -> Verdict:
     if not reachable:
         return Verdict("error", "unreachable", paused=True)
     if not imported:
-        return Verdict("warn", "no_import_record")
+        return Verdict("ok", "no_import_record")  # 手工导入的数据包没有记录, 照常可用
     return Verdict("ok", "connected")
 
 

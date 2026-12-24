@@ -13,6 +13,7 @@ import enAgent from "./locales/en/agent.json";
 import enCloud115 from "./locales/en/cloud115.json"; // (fork)
 import enCommon from "./locales/en/common.json";
 import enConnections from "./locales/en/connections.json";
+import enCoverMarks from "./locales/en/coverMarks.json"; // (fork)
 import enDataUsage from "./locales/en/dataUsage.json";
 import enDependencies from "./locales/en/dependencies.json"; // (fork)
 import enManual from "./locales/en/manual.json";
@@ -37,6 +38,7 @@ import zhCNAgent from "./locales/zh-CN/agent.json";
 import zhCNCloud115 from "./locales/zh-CN/cloud115.json"; // (fork)
 import zhCNCommon from "./locales/zh-CN/common.json";
 import zhCNConnections from "./locales/zh-CN/connections.json";
+import zhCNCoverMarks from "./locales/zh-CN/coverMarks.json"; // (fork)
 import zhCNDataUsage from "./locales/zh-CN/dataUsage.json";
 import zhCNDependencies from "./locales/zh-CN/dependencies.json"; // (fork)
 import zhCNManual from "./locales/zh-CN/manual.json";
@@ -65,6 +67,7 @@ export const resources = {
     common: zhCNCommon,
     cloud115: zhCNCloud115, // (fork)
     connections: zhCNConnections,
+    coverMarks: zhCNCoverMarks, // (fork)
     dataUsage: zhCNDataUsage,
     manual: zhCNManual,
     networkCheck: zhCNNetworkCheck,
@@ -90,6 +93,7 @@ export const resources = {
     common: enCommon,
     cloud115: enCloud115, // (fork)
     connections: enConnections,
+    coverMarks: enCoverMarks, // (fork)
     dataUsage: enDataUsage,
     manual: enManual,
     networkCheck: enNetworkCheck,

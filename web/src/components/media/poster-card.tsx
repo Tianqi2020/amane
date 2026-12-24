@@ -1,26 +1,13 @@
 import { AspectRatio, Box, Card, Center, Checkbox, Group, Stack, Text } from "@mantine/core";
 import { DeleteDiscardedDataButton } from "@/components/metadata/discarded-data-delete"; // (fork)
-import {
-  IconArchive,
-  IconCalendar,
-  IconPlayerPause,
-  IconStar,
-  IconUser,
-  IconUserStar,
-} from "@tabler/icons-react";
+import { IconUser } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetadataListItem } from "@/client/types.gen";
-import { CompletenessOverlayChip } from "@/components/media/completeness-badge";
-import { CompilationOverlayChip } from "@/components/compilation/compilation-badges"; // (fork)
-import { PerformerFlagOverlayChip } from "@/components/media/performer-flag-hint";
-import { FilePhaseOverlay } from "@/components/media/file-phase-badges";
-import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
+import { CoverMarks } from "@/components/cover-marks/cover-marks"; // (fork)
+import { useMovieMarks } from "@/components/cover-marks/movie-marks"; // (fork)
 import { ProxyImage } from "@/components/media/proxy-image";
-import { VrOverlayChip } from "@/components/media/vr-badge";
-import { ageAtRelease } from "@/lib/format-birthday";
-import { formatReleaseYearMonth } from "@/lib/format-release";
 import { DEFAULT_POSTER_RATIO, posterImageUrl, rememberImageRatio } from "@/lib/media/poster-image";
 import { useShownNames, useShownTitle } from "@/lib/localized-names"; // (fork)
 import { useInheritedFrom } from "@/lib/origin";
@@ -68,8 +55,7 @@ export const PosterCard = memo(function PosterCard({
   const title = useShownTitle(item.title).text;
   const actorsLabel =
     actors.length > 0 ? actors.map((name) => shownNames("actor", name).text).join(" / ") : null;
-  const releaseLabel = formatReleaseYearMonth(item.release);
-  const ageThen = ageAtRelease(actorBirthday, item.release);
+  const marks = useMovieMarks(item, actorBirthday); // (fork)
 
   const media = showImage ? (
     <ProxyImage
@@ -139,75 +125,11 @@ export const PosterCard = memo(function PosterCard({
             </Box>
           )}
           <AspectRatio ratio={imageRatio}>{media}</AspectRatio>
-          <FilePhaseOverlay
-            phase={item.file_phase}
-            topLeftInset={selectable ? 26 : 0}
-            bottomExtra={
-              ageThen != null ? (
-                <OverlayChip>
-                  <IconUser size={12} color="var(--mantine-color-grape-3)" />
-                  <OverlayChipLabel>{t("actors.ageShort", { age: ageThen })}</OverlayChipLabel>
-                </OverlayChip>
-              ) : undefined
-            }
-            topLeftExtra={
-              item.performer_flag != null || item.compilation != null ? (
-                <>
-                  <PerformerFlagOverlayChip flag={item.performer_flag} />
-                  <CompilationOverlayChip info={item.compilation} /> {/* (fork) */}
-                </>
-              ) : undefined
-            }
-            topRight={
-              item.vr ||
-              item.score != null ||
-              item.discarded_at ||
-              item.held ||
-              (item.missing?.length ?? 0) > 0 ? (
-                <>
-                  {item.held && (
-                    <OverlayChip>
-                      <IconPlayerPause size={11} color="var(--mantine-color-yellow-4)" />
-                      <OverlayChipLabel>{t("hold.title")}</OverlayChipLabel>
-                    </OverlayChip>
-                  )}
-                  <CompletenessOverlayChip marks={item} />
-                  {item.discarded_at && (
-                    <OverlayChip>
-                      <IconArchive size={11} color="var(--mantine-color-orange-4)" />
-                      <OverlayChipLabel>{t("discard.badge")}</OverlayChipLabel>
-                    </OverlayChip>
-                  )}
-                  {item.vr && <VrOverlayChip />}
-                  {item.score != null && (
-                    <OverlayChip
-                      title={item.user_rating != null ? t("columns.scorePersonal") : undefined}
-                    >
-                      {item.user_rating != null ? (
-                        <IconUserStar size={12} color="var(--mantine-color-grape-3)" />
-                      ) : (
-                        <IconStar
-                          size={11}
-                          color="var(--mantine-color-yellow-4)"
-                          fill="var(--mantine-color-yellow-4)"
-                        />
-                      )}
-                      <OverlayChipLabel>{item.score.toFixed(2)}</OverlayChipLabel>
-                    </OverlayChip>
-                  )}
-                </>
-              ) : undefined
-            }
-            bottomRight={
-              releaseLabel ? (
-                <OverlayChip>
-                  <IconCalendar size={12} color="var(--mantine-color-cyan-3)" />
-                  <OverlayChipLabel ff="monospace" lts={0.3}>
-                    {releaseLabel}
-                  </OverlayChipLabel>
-                </OverlayChip>
-              ) : undefined
-            }
+          {/* (fork) 封面上的标记, 按「设置 › 封面标记」显示; 左上角有勾选框或删除按钮时让开 */}
+          <CoverMarks
+            surface="movie"
+            marks={marks}
+            topLeftInset={selectable || item.discarded_at ? 26 : 0}
           />
         </Box>
         <Stack gap={4} p="xs">
