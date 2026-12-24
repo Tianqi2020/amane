@@ -624,3 +624,28 @@ async def test_actor_undo_brings_back_user_tags_and_site_ids(repo: Repository) -
         for row in rows:
             row.pop("id", None)
     assert after == before
+
+
+@pytest.mark.parametrize("carried", [False, True])
+@pytest.mark.parametrize("added", [False, True])
+async def test_series_undo_takes_back_only_the_activation_of_the_merge(
+    repo: Repository, added: bool, carried: bool
+) -> None:
+    """合并凑够两部才激活的, 撤销时收回; 合并后目标自己又添了片 (不靠这次合并也够两部) 的留着."""
+    source = ["M-1", "M-4"] if carried else ["M-1"]  # 来源本来就激活着, 或两边各一部靠合并凑够
+    await _films(repo, FacetKind.SERIES, {"S 1": source, "S1": ["M-2"]})
+    [pending] = await repo.replace_pending_facet_dedup(
+        FacetKind.SERIES,
+        [(_draft(FacetKind.SERIES, ["S 1", "S1"], source=FacetDedupSource.LLM), {"S 1": len(source), "S1": 1})],
+    )
+    merged = await repo.merge_facet_group(FacetKind.SERIES, pending.names, "S1", review=pending.id)
+    assert merged is not None
+    if added:
+        await repo.upsert_metadata("M-3", series="S1")
+
+    await repo.undo_facet_group(pending.id)
+
+    async with repo._session() as session:
+        stamps = {row.name: row.activated_at for row in (await session.exec(select(Series))).all()}
+    assert (stamps["S1"] is not None) is added
+    assert (stamps["S 1"] is not None) is carried

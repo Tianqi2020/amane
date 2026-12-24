@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
 
 from sqlalchemy import func
 from sqlmodel import col, select
@@ -98,13 +97,10 @@ async def restore_entity_marks(session: AsyncSession, kind: FacetKind, rows: Fac
             # 目标: 只收回合并带过去的
             if not saved.is_favorite and any(source["is_favorite"] for source in rows.sources):
                 entity.is_favorite = False
-            if isinstance(entity, Series) and isinstance(saved, Series) and saved.activated_at is None:
-                # 带过来的, 或只因为合并凑够了两部才激活的
-                carried = {Series.model_validate(s).activated_at for s in rows.sources} - {None}
-                if _naive(entity.activated_at) in {_naive(stamp) for stamp in carried} or (
-                    await _live_films(session, entity.name) < 2
-                ):
-                    entity.activated_at = None
+            # 只收完全是这次合并带来的: 改回之后它自己仍不够两部. 够两部说明之后又添了片, 不靠这次合并也该激活.
+            merge_only = isinstance(entity, Series) and isinstance(saved, Series) and saved.activated_at is None
+            if merge_only and await _live_films(session, entity.name) < 2:
+                entity.activated_at = None
         else:
             entity.is_favorite = saved.is_favorite
             if isinstance(entity, Series) and isinstance(saved, Series) and saved.activated_at is not None:
@@ -126,10 +122,6 @@ async def restore_entity_marks(session: AsyncSession, kind: FacetKind, rows: Fac
 async def _live_films(session: AsyncSession, series: str) -> int:
     query = select(Metadata.id).where(col(Metadata.series) == series, col(Metadata.discarded_at).is_(None))
     return len((await session.exec(query)).all())
-
-
-def _naive(stamp: Any) -> Any:
-    return stamp.replace(tzinfo=None) if stamp is not None else None
 
 
 async def _restore_links(session: AsyncSession, rows: FacetEntityRows, ids: dict[int, int]) -> None:
