@@ -3,8 +3,7 @@
 站点按 IP 累计请求次数限制访问, 而一位演员的每个名字都要搜索一次 (曾用名多的有三十几个). 一览每页 60 位, 共八十几页,
 取一遍就能在本机按名字找到编号.
 
-- 上一年的年间排行: 票数不再变化, 取的过程中先后不变; 没有票的演员也列在最后;
-- 今年的年间排行 (另一份 ``NameList``): 补上今年新出道的. 取的过程中先后会变, 可能漏掉几位, 其余的上一年那份里都有;
+- 取上一年的年间排行: 票数不再变化, 取的过程中先后不变; 没有票的演员也列在最后. 各年列出的演员相同 (12-24 实测), 只是排序不同;
 - 由正在查询的演员分头取, 直到取完; 取到的页随时保存, 被限速或重启之后只取剩下的;
 - 第一页认不出演员 (页面改版) 时 ``RETRY_S`` 内不再尝试, 照旧按名字搜索.
 """
@@ -77,12 +76,9 @@ def _write(path: Path, text: str) -> None:
 
 
 class NameList:
-    def __init__(
-        self, path: Path | None, *, years_back: int = 1, now: Callable[[], datetime] = lambda: datetime.now(UTC)
-    ) -> None:
-        """``path`` 为空时只保存在内存里. ``years_back``: 取几年前的排行, 0 是今年."""
+    def __init__(self, path: Path | None, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        """``path`` 为空时只保存在内存里."""
         self._path = path
-        self._years_back = years_back
         self._now = now
         self._record: NameRecord | None = None
         self._ids: dict[str, set[str]] | None = None  # 重新取的期间仍是上一份
@@ -123,7 +119,7 @@ class NameList:
             record = self._record
             if record is None or self._now() - record.started_at > timedelta(days=KEEP_DAYS):
                 now = self._now()
-                record = self._record = NameRecord(started_at=now, year=now.year - self._years_back)
+                record = self._record = NameRecord(started_at=now, year=now.year - 1)
             if record.complete:
                 return None
             for page_no in range(1, max(record.last, 1) + 1):
