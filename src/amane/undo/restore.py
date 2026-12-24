@@ -38,6 +38,8 @@ _ADOPT = {"libraries": "path", "media_files": "path"}
 _FILE_FACTS = frozenset({"id", "path", "path_key", "library_id", "oshash", "size", "created_at", "updated_at"})
 """认领现成的文件行时不动的列: 身份与磁盘上量出来的."""
 _GONE = object()
+_USER_OWNED = frozenset({"comments", "metadata_user_tags", "media_files"})
+"""同番号已重新入库时, 只把这些 (和个人评分) 接到现在的片上; 名单、审核等按现在的."""
 _KEYED = frozenset({"locked_fields", "field_sources", "external_ids"})
 """按项记账的列表 / 字典列: 只改回这条记录动过的项, 别的项保留现在的值."""
 
@@ -97,6 +99,7 @@ class _Restorer:
         self.idents: dict[tuple[str, Any], Any] = {}
         self.renamed: dict[str, dict[str, str]] = {}
         """条目表 -> {记录里的名字: 现在的名字}: 写回影片时名单按现名写."""
+        self.adopted_films: set[Any] = set()
         self.done: dict[str, Any] = {}
         """写回过的行 -> 它现在的编号: 只放回一部分的记录再点时不重复写."""
 
@@ -176,6 +179,11 @@ class _Restorer:
             ):
                 self.miss(table, original, f"{column} 指向的对象已经不在库里")
                 return
+        if table == "metadata" and (current := await self.same_number(row)):
+            await self.adopt_film(original, row, current)
+            return
+        if table not in _USER_OWNED and row.get("metadata_id") in self.adopted_films:
+            return
         if (natural := _ADOPT.get(table)) and (found := await find_row(self.session, table, {natural: row[natural]})):
             await self.adopt(table, original, row, found, root)
             return
@@ -201,6 +209,23 @@ class _Restorer:
         self.result.restored += 1
         self.result.inserted.append((table, row, root))
         self.recorder.add({"t": table, "before": None, "after": row, "root": root})
+
+    async def same_number(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        return await find_row(self.session, "metadata", {"number": row["number"], "variant": row["variant"]})
+
+    async def adopt_film(self, original: Mapping[str, Any], saved: Mapping[str, Any], current: dict[str, Any]) -> None:
+        """删掉之后同番号又入了库: 放不回整部, 用户自己加的东西接到现在这部上."""
+        self.ids[("metadata", original["id"])] = current["id"]
+        self.adopted_films.add(current["id"])
+        self.done[_done_key("metadata", original)] = current["id"]
+        if saved.get("user_rating") is not None and current.get("user_rating") is None:
+            values = {"user_rating": saved["user_rating"]}
+            await update_row(self.session, "metadata", {"id": current["id"]}, values)
+            self.recorder.add({"t": "metadata", "before": current, "after": {**current, **values}, "root": True})
+            self.result.restored += 1
+        self.result.notes.append(
+            f"{current['number']} 删掉后又入库了: 评论、用户标签、个人评分、文件绑定接到现在这部上, 其余保留现在的"
+        )
 
     async def adopt(
         self, table: str, original: Mapping[str, Any], saved: Mapping[str, Any], current: dict[str, Any], root: bool

@@ -169,3 +169,17 @@ async def test_restored_film_uses_the_actors_current_name(repo: Repository) -> N
 
     assert [a.name for a in await _all(repo, Actor)] == ["新名"]
     assert [m.actors for m in await _all(repo, Metadata)] == [["新名"]]
+
+
+async def test_film_added_again_gets_the_users_data_back(repo: Repository) -> None:
+    old = (await repo.upsert_metadata("TST-001", actors=["甲"])).id or 0
+    await repo.create_comment(old, "我的评论")
+    await repo.delete_metadata(old)
+    await repo.upsert_metadata("TST-009")  # 占掉旧编号
+    new = (await repo.upsert_metadata("TST-001", actors=["乙"])).id or 0
+
+    result = await _restore_oldest(repo, "film_delete")
+
+    assert not result.missing
+    assert [c.metadata_id for c in await _all(repo, Comment)] == [new]
+    assert {m.number: m.actors for m in await _all(repo, Metadata)} == {"TST-009": [], "TST-001": ["乙"]}
