@@ -122,12 +122,12 @@ async def test_rejudge_queues_only_bad_stored_translations(repo: Repository, sto
     await _film(repo, "AAA-001", "25岁的新人职员。下班顺路去了前辈家。")
     await _film(repo, "AAA-002", "65岁的新人职员。下班顺路去了前辈家。")
     await rejudge_translations(repo, store, _hot())
-    tasks, _ = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+    tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
     assert [t.payload["number"] for t in tasks] == ["AAA-002"]
     assert tasks[0].payload["translation_retry"] == 1
     assert REJUDGE_ID in await rerun_rule_ids(store)
     await rejudge_translations(repo, store, _hot())
-    assert len((await repo.list_tasks(task_types=[TaskType.SCRAPE]))[0]) == 1
+    assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1
 
 
 @pytest.mark.asyncio

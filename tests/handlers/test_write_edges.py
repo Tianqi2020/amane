@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from amane.handlers.task_locks import LibraryTaskLocks
 
 from amane.config import HotSettings
 from amane.db.models import FacetKind
 from amane.db.repo_types import FacetRename, MetadataFacetChange
 from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload, reverse_sync_payloads
+from amane.handlers._common import LibraryTaskLocks
 from amane.organize import worklog
 from amane.utils.settle import settle_before_cancel
 from tests.handlers.test_nfo_field_sync import NEW, NFO, OLD, _film
