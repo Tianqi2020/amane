@@ -1,0 +1,216 @@
+"""(fork) 取前像与后像."""
+
+import asyncio
+import uuid
+from collections.abc import AsyncGenerator, Iterable, Mapping
+from contextlib import asynccontextmanager
+from typing import Any
+
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ..db.undo_models import UndoRecord
+from .rows import find_rows, pk_of, references, referencing, select_rows
+from .store import clean_value, new_name, undo_dir, write_archive
+
+__all__ = ["BATCH_SIZE", "Recorder", "new_batch", "recording", "referencing"]
+
+BATCH_SIZE = 200
+"""批量操作每这么多个对象一条记录、一个写事务, 同一个批次号, 可整批放回."""
+
+SWEPT_PARENTS = frozenset({"actors", "directors", "tags"})
+"""删掉影片后可能被空条目清理顺手删掉的目标表: 连带记一份, 放回时缺了能一起补回."""
+
+type _Key = tuple[str, tuple[Any, ...]]
+
+
+def _key(table: str, row: Mapping[str, Any]) -> _Key:
+    return table, tuple(row[c] for c in pk_of(table))
+
+
+def _clean(table: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    return {c: clean_value(table, c, v) for c, v in row.items()}
+
+
+class Recorder:
+    def __init__(self, session: AsyncSession, record: UndoRecord, payload: dict[str, Any] | None) -> None:
+        self._session = session
+        self.record = record
+        self.payload: dict[str, Any] = dict(payload or {})
+        self._dir = undo_dir(session)
+        self._name = new_name()
+        self._before: dict[_Key, dict[str, Any]] = {}
+        self._roots: dict[_Key, None] = {}
+        self._parents: dict[tuple[str, Any], dict[str, Any]] = {}
+        self.entries: list[dict[str, Any]] = []
+        self.committed = False
+
+    async def capture(self, table: str, values: Iterable[Any], column: str = "id") -> int:
+        """``table`` 里 ``column`` 在 ``values`` 中的行, 连同引用它们的子表行 (逐层) 取前像并写进留档. 返回直接命中的行数."""
+        await self._session.flush()
+        found = await select_rows(self._session, table, column, values)
+        for row in found:
+            self._roots[_key(table, row)] = None
+        fresh: dict[str, list[dict[str, Any]]] = {}
+        for key, row in (await self._walk(table, found)).items():
+            if key not in self._before:
+                self._before[key] = row
+                fresh.setdefault(key[0], []).append(row)
+        for name, batch in fresh.items():
+            await self._note_parents(name, batch)
+        await self._write(
+            [{"t": k[0], "before": _clean(k[0], r), "root": k in self._roots} for k, r in self._before.items()]
+        )
+        return len(found)
+
+    def add(self, entry: dict[str, Any]) -> None:
+        """直接给一条改动 (放回时用): ``{"t", "before", "after", "root"}``."""
+        before = entry.get("before")
+        self.entries.append({**entry, "before": before and _clean(entry["t"], before)})
+
+    async def _walk(self, table: str, rows: list[dict[str, Any]]) -> dict[_Key, dict[str, Any]]:
+        seen: dict[_Key, dict[str, Any]] = {}
+        queue = [(table, rows)]
+        while queue:
+            name, batch = queue.pop(0)
+            fresh: list[dict[str, Any]] = []
+            for row in batch:
+                if (key := _key(name, row)) not in seen:
+                    seen[key] = row
+                    fresh.append(row)
+            ids = [r["id"] for r in fresh if "id" in r]
+            if not ids:
+                continue
+            for child, column in referencing(name):
+                if found := await select_rows(self._session, child, column, ids):
+                    queue.append((child, found))
+        return seen
+
+    async def _note_parents(self, table: str, rows: list[dict[str, Any]]) -> None:
+        for column, target in references(table):
+            if target not in SWEPT_PARENTS:
+                continue
+            values = [r[column] for r in rows if r.get(column) is not None and (target, r[column]) not in self._parents]
+            if not values:
+                continue
+            parents = await select_rows(self._session, target, "id", values)
+            children: dict[Any, list[dict[str, Any]]] = {}
+            ids = [parent["id"] for parent in parents]
+            for child, child_column in referencing(target):
+                if len(references(child)) != 1:  # 两头都指向别表的是关联表, 不属于这个条目本身
+                    continue
+                for found in await select_rows(self._session, child, child_column, ids):
+                    children.setdefault(found[child_column], []).append(
+                        {"t": child, "column": child_column, "row": _clean(child, found)}
+                    )
+            for parent in parents:
+                self._parents[(target, parent["id"])] = {
+                    "t": target,
+                    "row": _clean(target, parent),
+                    "children": children.get(parent["id"], []),
+                }
+
+    async def _write(self, entries: list[dict[str, Any]]) -> None:
+        body = {"version": 1, "entries": entries, "parents": list(self._parents.values()), "payload": self.payload}
+        # 压缩和落盘放线程里: 一批几百部时不卡事件循环
+        self.record.bytes = await asyncio.to_thread(write_archive, self._dir, self._name, body)
+        self.record.file = self._name
+
+    async def finish(self) -> None:
+        """改完取后像: 没变的行不留; 多出来的子表行记为新增."""
+        await self._session.flush()
+        by_table: dict[str, list[tuple[Any, ...]]] = {}
+        for table, values in self._before:
+            by_table.setdefault(table, []).append(values)
+        now = {table: await find_rows(self._session, table, keys) for table, keys in by_table.items()}
+        for key, before in self._before.items():
+            table, values = key
+            after = now[table].get(values)
+            if after != before:
+                self.entries.append(
+                    {
+                        "t": table,
+                        "before": _clean(table, before),
+                        "after": after and _clean(table, after),
+                        "root": key in self._roots,
+                    }
+                )
+        roots: dict[str, list[dict[str, Any]]] = {}
+        for table, values in self._roots:
+            if row := now[table].get(values):
+                roots.setdefault(table, []).append(row)
+        known = {_entry_key(e) for e in self.entries}
+        for table, rows in roots.items():
+            for key, found in (await self._walk(table, rows)).items():
+                if key not in self._before and key not in known:
+                    known.add(key)
+                    self.entries.append({"t": key[0], "before": None, "after": _clean(key[0], found), "root": False})
+
+    async def stage(self) -> UndoRecord | None:
+        """取后像、写留档、把记录加进事务 (不提交). 什么都没变返回 None."""
+        await self.finish()
+        if not self.entries and not self.payload:
+            self.discard()
+            return None
+        gone = {
+            (target, e["before"].get(column))
+            for e in self.entries
+            if e["after"] is None
+            for column, target in references(e["t"])
+        }
+        self._parents = {k: v for k, v in self._parents.items() if k in gone}
+        await self._write(self.entries)
+        self._session.add(self.record)
+        return self.record
+
+    async def commit(self) -> UndoRecord | None:
+        """``stage`` 之后提交事务."""
+        record = await self.stage()
+        await self._session.commit()
+        self.committed = True
+        return record
+
+    def discard(self) -> None:
+        if self.record.file:
+            (self._dir / self.record.file).unlink(missing_ok=True)
+            self.record.file = ""
+
+
+def _entry_key(entry: Mapping[str, Any]) -> _Key:
+    return _key(entry["t"], entry["before"] or entry["after"])
+
+
+def new_batch() -> str:
+    return uuid.uuid4().hex
+
+
+@asynccontextmanager
+async def recording(
+    session: AsyncSession,
+    *,
+    kind: str,
+    title: str,
+    action: str,
+    entity: str = "",
+    entity_id: int | None = None,
+    origin: str = "user",
+    payload: dict[str, Any] | None = None,
+    blocked_reason: str | None = None,
+    batch: str | None = None,
+) -> AsyncGenerator[Recorder]:
+    """一条撤销记录的范围 (用法见包文档). ``payload`` 是改库之外要留的东西 (交给 ``HANDLERS[kind]`` 放回)."""
+    record = UndoRecord(
+        kind=kind,
+        title=title,
+        action=action,
+        entity=entity,
+        entity_id=entity_id,
+        origin=origin,
+        blocked_reason=blocked_reason,
+        batch=batch,
+    )
+    recorder = Recorder(session, record, payload)
+    try:
+        yield recorder
+    finally:
+        if not recorder.committed:
+            recorder.discard()
