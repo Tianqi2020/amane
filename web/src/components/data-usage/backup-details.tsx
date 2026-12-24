@@ -21,6 +21,8 @@ const formatTime = (value: string) => new Date(value).toLocaleString();
 
 function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
   const { t } = useTranslation("dataUsage");
+  const tableName = (table: string) =>
+    table ? t(`backups.tables.${table}`, { defaultValue: table }) : "";
   return warnings.map((warning) => (
     <Text
       key={`${warning.code}:${warning.target}:${warning.table}`}
@@ -29,7 +31,7 @@ function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
     >
       {t(`backups.warnings.${warning.code}`, {
         target: warning.target,
-        table: warning.table,
+        table: tableName(warning.table ?? ""),
         before: warning.before,
         after: warning.after,
         day: warning.at ? formatTime(warning.at) : "",
@@ -38,7 +40,7 @@ function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
   ));
 }
 
-/** 后台清理的状态: 进行中时轮询, 结束后刷新占用与明细; 手动清理的结果留在这里. */
+/** 后台清理的状态: 进行中时轮询, 结束后刷新占用与明细; 最近一次的结果和提醒不用展开就看得到. */
 export function BackupRunStatus() {
   const { t } = useTranslation("dataUsage");
   const queryClient = useQueryClient();
@@ -63,19 +65,56 @@ export function BackupRunStatus() {
       </Alert>
     );
   }
-  const last = data?.last_manual;
-  if (!last) return null;
+  if (!data) return null;
+  const last = data.last_run;
+  const warnings = last?.warnings ?? [];
+  const skipped = last?.skipped;
+  const done = Boolean(last && !skipped && last.manual);
+  if (data.auto_enabled && !skipped && !done && warnings.length === 0) return null;
+  const tone = skipped ? "danger" : warnings.length > 0 || !done ? "warning" : "success";
   return (
-    <Alert color={toneColor(last.skipped ? "danger" : "success")} variant="light">
+    <Alert color={toneColor(tone)} variant="light" data-testid="backup-run-status">
       <Stack gap={4}>
-        <Text size="sm">
-          {last.skipped
-            ? t("backups.failed")
-            : t("backups.done", { value: last.deleted, size: formatFileSize(last.freed_bytes) })}
-        </Text>
-        <WarningLines warnings={last.warnings ?? []} />
+        {data.auto_enabled ? null : <Text size="sm">{t("backups.disabled")}</Text>}
+        {skipped ? (
+          <Text size="sm">
+            {t("backups.failed")}:{" "}
+            {t(`backups.skipped.${skipped as "failed"}`, { detail: last?.detail ?? "" })}
+          </Text>
+        ) : null}
+        {done && last ? (
+          <Text size="sm">
+            {t("backups.done", { value: last.deleted, size: formatFileSize(last.freed_bytes) })}
+          </Text>
+        ) : null}
+        <WarningLines warnings={warnings} />
       </Stack>
     </Alert>
+  );
+}
+
+/** 清除确认框里的备份明细: 按保留规则实际会删几份、留几份. */
+export function BackupClearNote() {
+  const { t } = useTranslation("dataUsage");
+  const { data } = useQuery(listDatabaseBackupsOptions());
+  if (!data) return <Loader size="sm" />;
+  const dropped = data.entries.filter((entry) => !entry.keep);
+  const size = dropped.reduce((total, entry) => total + entry.size_bytes, 0);
+  return (
+    <Stack gap={4}>
+      <Text size="sm">
+        {t("backups.clearPlan", {
+          value: dropped.length,
+          size: formatFileSize(size),
+          keep: data.entries.length - dropped.length,
+        })}
+      </Text>
+      {data.entries.some((entry) => !entry.checked) ? (
+        <Text size="xs" c="dimmed">
+          {t("backups.clearUnchecked")}
+        </Text>
+      ) : null}
+    </Stack>
   );
 }
 

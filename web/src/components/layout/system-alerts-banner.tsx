@@ -105,6 +105,7 @@ type CommonT = ReturnType<typeof useTranslation<"common">>["t"];
 function settingsSection(code: string): string {
   if (code.startsWith("forum_")) return "forum";
   if (code === "corner_window_required" || code === "surfshark_unavailable") return "network";
+  if (code === "database_backup_cleanup") return "data"; // (fork)
   return "scraping";
 }
 
@@ -134,6 +135,9 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   }
   if (alert.code === "surfshark_unavailable") {
     return t("systemAlerts.surfsharkUnavailable.title"); // (fork)
+  }
+  if (alert.code === "database_backup_cleanup") {
+    return t("systemAlerts.backupCleanup.title"); // (fork)
   }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
@@ -188,6 +192,17 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "surfshark_unavailable") {
     // (fork)
     return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
+  }
+  if (alert.code === "database_backup_cleanup") {
+    // (fork)
+    return alert.params.reason
+      ? t("systemAlerts.backupCleanup.stopped", {
+          detail: alert.params.detail || alert.params.reason,
+        })
+      : t("systemAlerts.backupCleanup.body", {
+          value: alert.params.count ?? "",
+          detail: alert.params.detail ?? "",
+        });
   }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.body", {

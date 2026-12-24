@@ -358,6 +358,11 @@
     "transferStopped": {
       "title": "115 transfers stopped",
       "body": "{{detail}}"
+    },
+    "backupCleanup": {
+      "title": "Database backup cleanup needs attention",
+      "body": "Items to look at: {{value}} ({{detail}}). The data usage page says what to do for each.",
+      "stopped": "Cleanup did not run ({{detail}}). The data usage page says why."
     }
   },
   "dictField": {

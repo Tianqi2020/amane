@@ -444,21 +444,26 @@
       "recent": "Less than 10 minutes old",
       "failed_check": "Failed the check, never deleted automatically",
       "no_verified": "No backup of this database passed the check",
-      "before_drop": "Last one before rows suddenly dropped, kept 30 more days",
+      "before_drop": "Around a sudden drop in rows, kept 30 more days",
       "live_dropped": "Rows suddenly dropped in the database in use, not deleting for now",
-      "live_unreadable": "Database in use cannot be read, not deleting for now"
+      "live_unreadable": "Database in use cannot be read, not deleting for now",
+      "uncheckable": "Could not be checked, kept for now",
+      "future": "Dated in the future: kept, not counted",
+      "time_unknown": "Time unknown: kept, not counted"
     },
     "drop": {
       "expired": "Expired, deleted at next cleanup",
       "duplicate": "A newer one within 10 minutes, deleted at next cleanup",
       "over_limit": "Over the size cap, deleted at next cleanup",
-      "stale_part": "Leftover of an interrupted backup"
+      "stale_part": "Leftover of an interrupted backup",
+      "orphan_sidecar": "Side file left over from a removed backup"
     },
     "dropped": {
       "expired": "Expired",
       "duplicate": "A newer one within 10 minutes",
       "over_limit": "Over the size cap",
-      "stale_part": "Leftover of an interrupted backup"
+      "stale_part": "Leftover of an interrupted backup",
+      "orphan_sidecar": "Side file left over from a removed backup"
     },
     "checked": {
       "ok": "Verified",
@@ -469,12 +474,16 @@
     },
     "warnings": {
       "no_verified": "{{target}}: no backup passed verification, nothing is deleted for this database",
-      "failed_check": "{{target}}: failed the check, handle it by hand",
+      "failed_check": "{{target}}: failed the check and is never deleted automatically. Once you have another verified backup you may move this file (with its -wal and -shm) elsewhere",
       "over_limit": "Still over the size cap {{target}} with only the latest backups left",
-      "delete_failed": "{{target}}: could not be deleted",
+      "delete_failed": "{{target}}: could not be deleted. Close whatever holds it and clear again",
       "live_unreadable": "{{target}}: the database in use cannot be read, so nothing is deleted for it this time",
-      "dropped": "Rows suddenly dropped: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows; the previous one, {{target}}, is kept 30 more days",
-      "live_dropped": "Rows suddenly dropped: table {{table}} of {{target}} in use now has {{after}} rows, the backup of {{day}} had {{before}}; nothing is deleted for this database this time"
+      "dropped": "Rows suddenly dropped: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows; {{target}} and the smaller one are both kept 30 more days",
+      "live_dropped": "Rows suddenly dropped: table {{table}} of {{target}} in use now has {{after}} rows, the backup of {{day}} had {{before}}; nothing is deleted for this database this time",
+      "uncheckable": "{{target}}: could not be opened or read this time, kept and checked again later. If it persists, look for a program holding it or a disk problem",
+      "future_time": "{{target}}: dated in the future, kept and not counted. Check the computer clock; if it is right, move the file away if you do not need it",
+      "time_unknown": "{{target}}: file time unreadable, kept and not counted. Move it away if you do not need it",
+      "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder"
     },
     "disabled": "Automatic cleanup is off.",
     "empty": "No database backups yet",
@@ -483,7 +492,30 @@
     "loadError": "Could not load the backups",
     "running": "Checking and cleaning up database backups. Large backups take a while to read; you can leave this page.",
     "done": "Manual cleanup finished: {{value}} files deleted, {{size}} freed",
-    "failed": "Manual cleanup did not finish",
-    "notDeleted": "Not deleted: "
+    "failed": "Database backup cleanup did not finish",
+    "notDeleted": "Not deleted: ",
+    "tables": {
+      "metadata": "movies metadata",
+      "media_files": "video files media_files",
+      "actors": "actors",
+      "snapshots": "source snapshots snapshots",
+      "page_fetches": "page fetches page_fetches",
+      "pages": "raw pages pages",
+      "field_values": "field records field_values",
+      "identity_judgments": "identity judgments identity_judgments",
+      "translations": "translations",
+      "rulings": "rulings",
+      "outputs": "outputs",
+      "list_actors": "list performers list_actors",
+      "list_works": "list works list_works"
+    },
+    "skipped": {
+      "not_writable": "The backups folder is not writable, so no cleanup record can be kept and nothing was deleted. Check disk space and folder permissions",
+      "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder",
+      "failed": "Cleanup error: {{detail}}",
+      "stopped": "Interrupted by shutdown"
+    },
+    "clearPlan": "Backups to delete: {{value}} ({{size}}); kept: {{keep}}.",
+    "clearUnchecked": "Unverified backups are checked first, so the actual result may differ."
   }
 }

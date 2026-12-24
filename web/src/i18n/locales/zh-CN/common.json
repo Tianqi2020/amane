@@ -347,6 +347,11 @@
     "transferStopped": {
       "title": "115 传输停下了",
       "body": "{{detail}}"
+    },
+    "backupCleanup": {
+      "title": "数据库备份清理需要处理",
+      "body": "有 {{value}} 处提醒: {{detail}}. 到数据用量页看每一条怎么处理.",
+      "stopped": "清理没做成 ({{detail}}). 到数据用量页看原因."
     }
   },
   "dictField": {
