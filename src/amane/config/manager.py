@@ -4644,6 +4644,80 @@ class Cloud115Config(SettingsModel):
         return self
 
 
+class TranscodeConfig(SettingsModel):
+    """(fork) 视频转码: 用显卡把原档转成更小的 10 bit H265. 说明见 ``docs/dev/transcode.md``."""
+
+    output_folder: str = Field(
+        default="",
+        description=(
+            "转好的影片放在本机哪个文件夹, 每部片一个番号文件夹. 转码时的临时文件也在里面 (自动建 amane-transcode 子文件夹). "
+            "必须是已存在的文件夹, 不能在媒体库里. 没填时不转码"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    max_loss: float = Field(
+        default=2.0,
+        ge=0.5,
+        le=20.0,
+        description=(
+            "画质目标: 画质分 (VMAF, 满分 100) 平均最多比这部片能达到的最好成绩低几分. 数字越小画质越好、文件越大. "
+            "一般认为差 6 分左右才看得出来"
+        ),
+    )
+    max_loss_worst: float = Field(
+        default=4.0, ge=0.5, le=40.0, description="取的几个片段里, 最差的那一段最多比它能达到的最好成绩低几分"
+    )
+    good_enough: float = Field(
+        default=95.0, ge=60.0, le=100.0, description="画质分到了这个数就算达标, 不再为更高的分数加码率"
+    )
+    min_saving_percent: int = Field(
+        default=20, ge=0, le=90, description="预计省不到原档的百分之几就不转, 只列出来. 0 = 只要变小就转"
+    )
+    hours_start: int = Field(default=0, ge=0, le=23, description="从几点开始允许转码")
+    hours_end: int = Field(default=0, ge=0, le=23, description="到几点为止. 和开始的时间相同 = 全天都可以")
+    hardware_decode: bool = Field(
+        default=True, description="用显卡解码, 转码更快、少占处理器. 显卡解不了的格式自动改用处理器"
+    )
+    score_threads: int = Field(default=6, ge=1, le=64, description="算画质分时用几个处理器线程")
+    min_free_memory_gb: int = Field(
+        default=6, ge=0, le=256, description="电脑剩下的内存少于多少 GB 时先不转码, 等有空了再接着做; 0 = 不检查"
+    )
+    auto_fetched: bool = Field(
+        default=False,
+        description="从 115 取回的原档自动排队转码; 关着时在「转码」页里挑. 取回时标明是转码过的不排",
+    )
+    take_repacked: bool = Field(
+        default=False,
+        description=(
+            "115 后台重新打包时, 把解开的原档留下来转码, 不用另外下载. 只留片库里有的影片, 同一番号只留来源级别最高的一份; "
+            "转完就删掉, 115 上的原档不动"
+        ),
+    )
+    take_max_gb: int = Field(
+        default=300, ge=10, le=100_000, description="为转码留下的原档最多占多少 GB. 占满以后, 后台重新打包先等转码"
+    )
+    replaced_folder: str = Field(
+        default="",
+        description="点「替换」以后, 片库里原来的那一份移到哪个文件夹. 必须是已存在的文件夹, 不能在媒体库里. 没填时不能替换",
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    upload_replaced: bool = Field(
+        default=False,
+        description="替换以后, 把新文件打包加密传到 115, 放进对应来源的「NAS版」文件夹, 传完删掉本机那一份. 关着时在「转码」页里选传还是删",
+    )
+
+    @field_validator("output_folder", "replaced_folder")
+    @classmethod
+    def _strip_folder(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _worst_not_stricter(self) -> Self:
+        if self.max_loss_worst < self.max_loss:
+            raise ValueError("最差的片段允许低的分数不能比平均的少")
+        return self
+
+
 class AutoUpdatable(StrEnum):
     """(fork) 可以自动更新的依赖项; 值是依赖项的 id (``dependencies/registry.py``)."""
 
@@ -4651,6 +4725,7 @@ class AutoUpdatable(StrEnum):
     OLLAMA = "ollama"
     WAIFU2X = "waifu2x"
     CLAUDE = "claude"
+    FFMPEG = "ffmpeg"
 
 
 class DependenciesConfig(SettingsModel):
@@ -4746,6 +4821,7 @@ class HotSettings(SettingsModel):
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)
     cloud115: Cloud115Config = Field(default_factory=Cloud115Config)  # (fork) 115 网盘整理
+    transcode: TranscodeConfig = Field(default_factory=TranscodeConfig)  # (fork) 视频转码
     series_catalog: SeriesCatalogConfig = Field(default_factory=SeriesCatalogConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)

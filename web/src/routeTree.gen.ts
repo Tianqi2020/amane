@@ -30,6 +30,7 @@ import { Route as SeriesGapsRouteImport } from './routes/series-gaps'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SystemRouteImport } from './routes/system'
 import { Route as TasksRouteImport } from './routes/tasks'
+import { Route as TranscodeRouteImport } from './routes/transcode'
 import { Route as ActorsIndexRouteImport } from './routes/actors.index'
 import { Route as ActorsActorIdRouteImport } from './routes/actors.$actorId'
 import { Route as CatalogIndexRouteImport } from './routes/catalog.index'
@@ -151,6 +152,11 @@ const TasksRoute = TasksRouteImport.update({
   path: '/tasks',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TranscodeRoute = TranscodeRouteImport.update({
+  id: '/transcode',
+  path: '/transcode',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ActorsIndexRoute = ActorsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -250,6 +256,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/system': typeof SystemRoute
   '/tasks': typeof TasksRoute
+  '/transcode': typeof TranscodeRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
   '/catalog/$kind': typeof CatalogKindRoute
   '/feeds/sources': typeof FeedsSourcesRoute
@@ -282,6 +289,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRoute
   '/system': typeof SystemRoute
   '/tasks': typeof TasksRoute
+  '/transcode': typeof TranscodeRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
   '/catalog/$kind': typeof CatalogKindRoute
   '/feeds/sources': typeof FeedsSourcesRoute
@@ -321,6 +329,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/system': typeof SystemRoute
   '/tasks': typeof TasksRoute
+  '/transcode': typeof TranscodeRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
   '/catalog/$kind': typeof CatalogKindRoute
   '/feeds/sources': typeof FeedsSourcesRoute
@@ -361,6 +370,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/system'
     | '/tasks'
+    | '/transcode'
     | '/actors/$actorId'
     | '/catalog/$kind'
     | '/feeds/sources'
@@ -393,6 +403,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/system'
     | '/tasks'
+    | '/transcode'
     | '/actors/$actorId'
     | '/catalog/$kind'
     | '/feeds/sources'
@@ -431,6 +442,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/system'
     | '/tasks'
+    | '/transcode'
     | '/actors/$actorId'
     | '/catalog/$kind'
     | '/feeds/sources'
@@ -470,6 +482,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   SystemRoute: typeof SystemRoute
   TasksRoute: typeof TasksRoute
+  TranscodeRoute: typeof TranscodeRoute
   SeriesGapsFacetIdRoute: typeof SeriesGapsFacetIdRoute
   SeriesGapsCatalogCatalogIdRoute: typeof SeriesGapsCatalogCatalogIdRoute
 }
@@ -621,6 +634,13 @@ declare module '@tanstack/react-router' {
       path: '/tasks'
       fullPath: '/tasks'
       preLoaderRoute: typeof TasksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/transcode': {
+      id: '/transcode'
+      path: '/transcode'
+      fullPath: '/transcode'
+      preLoaderRoute: typeof TranscodeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/actors/': {
@@ -833,6 +853,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   SystemRoute: SystemRoute,
   TasksRoute: TasksRoute,
+  TranscodeRoute: TranscodeRoute,
   SeriesGapsFacetIdRoute: SeriesGapsFacetIdRoute,
   SeriesGapsCatalogCatalogIdRoute: SeriesGapsCatalogCatalogIdRoute,
 }

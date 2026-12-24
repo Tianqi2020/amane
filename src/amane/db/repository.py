@@ -71,6 +71,7 @@ class Repository(
     repos.Cloud115RepoMixin,  # (fork) 115 网盘整理
     repos.Cloud115JobsRepoMixin,  # (fork) 115 上传与取回
     repos.Cloud115OriginalsRepoMixin,  # (fork) 115 原档重新打包
+    repos.TranscodeRepoMixin,  # (fork) 视频转码
     repos.SeriesShelfRepoMixin,  # (fork)
     repos.SeriesActorHintsRepoMixin,  # (fork)
     repos.SeriesOfficialNamesRepoMixin,  # (fork)

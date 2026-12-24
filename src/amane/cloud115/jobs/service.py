@@ -39,6 +39,7 @@ from .fetch import fetch_copies
 from .pack_upload import upload_packs
 from .records import CloudProgress, JobContext, JobDropped, JobPlan, JobTrouble, JobWaits, plan_of
 from .relocate import relocate
+from .transcoded_upload import drop_unsent_packs, upload_transcoded
 from .undiscard import fetch_packs
 
 if TYPE_CHECKING:
@@ -60,10 +61,16 @@ _LOOK_EVERY_S = 5.0
 _OFFLINE_WAIT_S = 600.0
 _GB = 1024**3
 _QUICK = (Cloud115JobKind.CLOUD, Cloud115JobKind.CLOUD_MOVE)
-_HEAVY = (Cloud115JobKind.UNDISCARD, Cloud115JobKind.FETCH, Cloud115JobKind.RELOCATE, Cloud115JobKind.UPLOAD)
+_HEAVY = (
+    Cloud115JobKind.UNDISCARD,
+    Cloud115JobKind.FETCH,
+    Cloud115JobKind.RELOCATE,
+    Cloud115JobKind.UPLOAD,
+    Cloud115JobKind.TRANSCODED,
+)
 _GROUPS = ((_QUICK, 2), (_HEAVY, 5))
 """各组靠前的先做, 同时做几件. 真正同时传几个文件由传输名额管."""
-_LANES = {Cloud115JobKind.UPLOAD: Lane.PACKS}
+_LANES = {Cloud115JobKind.UPLOAD: Lane.PACKS, Cloud115JobKind.TRANSCODED: Lane.PACKS}
 """没列出的是用户点的, 最先."""
 _ALERT = "cloud115_transfer_stopped"
 """告警的类别与键, 参数同 ``cloud115_repack_stopped``."""
@@ -73,6 +80,7 @@ WORKERS: Mapping[Cloud115JobKind, JobWorker] = {
     Cloud115JobKind.FETCH: fetch_copies,
     Cloud115JobKind.RELOCATE: relocate,
     Cloud115JobKind.UPLOAD: upload_packs,
+    Cloud115JobKind.TRANSCODED: upload_transcoded,
     Cloud115JobKind.CLOUD: cloud_download,
     Cloud115JobKind.CLOUD_MOVE: cloud_move,
 }
@@ -367,6 +375,17 @@ class JobService:
             if last is None or last < film.discarded_at:
                 await self.add_upload(film)
 
+    async def _queue_transcoded(self) -> None:
+        """设置里开着时, 换进片库的转码成品自动排队, 每换一次只排一次."""
+        if not self._hot().transcode.upload_replaced:
+            return
+        asked = await self._repo.cloud115_jobs_asked(Cloud115JobKind.TRANSCODED)
+        for row in await self._repo.transcodes_unsent():
+            last = asked.get((row.match_key, row.variant))
+            if row.number is not None and row.replaced_at is not None and (last is None or last < row.replaced_at):
+                kind = Cloud115JobKind.TRANSCODED
+                await self.add(Cloud115Job(kind=kind, number=row.number, variant=row.variant, match_key=row.match_key))
+
     async def _next(self, kinds: Sequence[Cloud115JobKind] = (*_QUICK, *_HEAVY)) -> Cloud115Job | None:
         order = [kind for kind in kinds if kind in self._workers]
         return await self._repo.cloud115_next_job(datetime.now(UTC), order=order, skip=self._running)
@@ -384,6 +403,7 @@ class JobService:
         if self._hub.quieted or self.offline or (await self._repo.cloud115_job_state()).paused:
             return
         await self._queue_discards()
+        await self._queue_transcoded()
         latest = await self._repo.cloud115_latest_scan()
         if latest is None or latest.id is None or not latest.completed:
             return
@@ -521,14 +541,18 @@ class JobService:
         try:
             await self._workers[job.kind](job, ctx)
         except JobWaits, JobTrouble, JobDropped, Rejected:
-            await asyncio.to_thread(shutil.rmtree, ctx.work, ignore_errors=True)
+            await self._remove_work(ctx.work)
             raise
-        await asyncio.to_thread(shutil.rmtree, ctx.work, ignore_errors=True)
+        await self._remove_work(ctx.work)
+
+    async def _remove_work(self, folder: Path) -> None:
+        await drop_unsent_packs(self._repo, folder)
+        await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)
 
     async def _drop_files(self, job_id: int) -> None:
         with suppress(NotReady):  # 临时文件夹已经不在
             work = await work_folder(self._repo, self._hot(), self._data_dir, TRANSFER_FOLDER)
-            await asyncio.to_thread(shutil.rmtree, work / str(job_id), ignore_errors=True)
+            await self._remove_work(work / str(job_id))
 
     # --- 停下 ---
 

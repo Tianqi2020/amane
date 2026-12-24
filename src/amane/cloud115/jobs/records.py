@@ -126,6 +126,8 @@ class JobPlan(BaseModel):
     version: str | None = None
     """取回的这一份的来源 (``cloud115.versions.Version.name``)."""
     transcoded: bool = False
+    transcode: bool = False
+    """取回以后自动排队转码 (``transcode.sources``)."""
     verified: bool = True
     """内容核实过; 假的弃置后上传到「未核实」."""
     task_id: int | None = None

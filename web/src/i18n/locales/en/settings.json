@@ -42,7 +42,8 @@
     "name_zh": "Chinese names",
     "series_catalog": "Series completion images",
     "series_shelf": "Library series rows",
-    "dependencies": "Checks and updates"
+    "dependencies": "Checks and updates",
+    "transcode": "Transcode"
   },
   "layout": {
     "groups": {
@@ -76,7 +77,8 @@
       "accounts": "Accounts & keys",
       "network": "Proxy & network",
       "series": "Series",
-      "plugins": "Plugins"
+      "plugins": "Plugins",
+      "transcode": "Transcode"
     },
     "blocks": {
       "sourceOrder": "Source order & values",
@@ -115,7 +117,11 @@
       "cloud115Repack": "Repacking",
       "cloud115Fetch": "Fetch back & cloud download",
       "cloud115Pace": "Request pace",
-      "trailerPlayback": "Trailer playback"
+      "trailerPlayback": "Trailer playback",
+      "transcodeFiles": "Where files go",
+      "transcodeQuality": "Quality and size",
+      "transcodeQueue": "What and when",
+      "transcodeLoad": "Resources"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -142,7 +148,8 @@
       "cloud115Account": "Account, password and proxy for 115. The session is stored only in the local data directory.",
       "r18Account": "How to connect to the local r18.dev database.",
       "discardPasswords": "Passwords used to pack discarded films. One default is enough; the three archive types can each have their own. After a change, the key records below still show which key an existing archive uses.",
-      "actorIdentity": "How to tell apart people with the same name, who is not a real performer, and what height gap needs a check."
+      "actorIdentity": "How to tell apart people with the same name, who is not a real performer, and what height gap needs a check.",
+      "transcodeQuality": "A few clips of each movie are tried first, and the smallest bitrate that reaches the target quality score (VMAF, out of 100) is used. The same bitrate looks very different from movie to movie, so the target is how far a movie may fall below its own best score, not a fixed bitrate."
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual.",
@@ -2201,6 +2208,7 @@
           "forum_search": "Forum search and download",
           "cloud115_scan": "Inventory 115 drive",
           "cloud115_apply": "Organize 115 drive",
+          "transcode_replace": "Put transcodes in library",
           "name_localize": "Generate Chinese names"
         },
         "$": {
@@ -2251,6 +2259,7 @@
             "forum_search": "Forum search and download",
             "cloud115_scan": "Inventory 115 drive",
             "cloud115_apply": "Organize 115 drive",
+            "transcode_replace": "Put transcodes in library",
             "name_localize": "Generate Chinese names"
           }
         }
@@ -2302,7 +2311,8 @@
           "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
           "cloud115_scan": "Inventory 115 drive",
-          "cloud115_apply": "Organize 115 drive"
+          "cloud115_apply": "Organize 115 drive",
+          "transcode_replace": "Put transcodes in library"
         }
       },
       "start_interval_exempt_types": {
@@ -2355,6 +2365,7 @@
           "forum_search": "Forum search and download",
           "cloud115_scan": "Inventory 115 drive",
           "cloud115_apply": "Organize 115 drive",
+          "transcode_replace": "Put transcodes in library",
           "name_localize": "Generate Chinese names"
         },
         "$": {
@@ -2405,6 +2416,7 @@
             "forum_search": "Forum search and download",
             "cloud115_scan": "Inventory 115 drive",
             "cloud115_apply": "Organize 115 drive",
+            "transcode_replace": "Put transcodes in library",
             "name_localize": "Generate Chinese names"
           }
         }
@@ -4372,9 +4384,72 @@
             "mihomo": "mihomo",
             "ollama": "Ollama",
             "waifu2x": "Poster upscaler",
-            "claude": "Claude CLI"
+            "claude": "Claude CLI",
+            "ffmpeg": "Video transcoder (ffmpeg)"
           }
         }
+      }
+    },
+    "transcode": {
+      "output_folder": {
+        "label": "Folder for results",
+        "description": "A local folder with one folder per number; temporary files go there too (in amane-transcode). It cannot be inside a library. Nothing is transcoded while this is empty"
+      },
+      "replaced_folder": {
+        "label": "Folder for replaced files",
+        "description": "After Put in library, the old library file moves here and is not deleted. It cannot be inside a library. Nothing can be replaced while this is empty"
+      },
+      "upload_replaced": {
+        "label": "Upload to 115 after replacing",
+        "description": "The new file is packed, encrypted and uploaded to the NAS folder of its source, then the local copy is deleted. When off, choose under Transcode › Replace in library"
+      },
+      "max_loss": {
+        "label": "Points below the best, at most",
+        "description": "How far the average of the clips may fall below the best score this movie can reach. Smaller means better quality and larger files; about 6 points are needed to see a difference"
+      },
+      "max_loss_worst": {
+        "label": "Points for the worst clip, at most",
+        "description": "How far the worst of the clips may fall. It cannot be smaller than the value above"
+      },
+      "good_enough": {
+        "label": "Good enough at",
+        "description": "A score this high counts as reaching the target, and no bitrate is added for more"
+      },
+      "min_saving_percent": {
+        "label": "Save at least (%)",
+        "description": "If the estimated saving is smaller, the movie is only listed; use Transcode anyway in the queue. 0 = transcode whenever it gets smaller"
+      },
+      "auto_fetched": {
+        "label": "Queue fetched originals",
+        "description": "Originals fetched from 115 are queued automatically. When off, pick them under Transcode › Pick originals. Files fetched as transcodes are never queued"
+      },
+      "take_repacked": {
+        "label": "Keep originals from repacking",
+        "description": "While 115 repacks in the background, keep the unpacked original for transcoding instead of downloading it twice. Only movies in the library, one per number with the best source; deleted once transcoded. Originals on 115 are not touched"
+      },
+      "take_max_gb": {
+        "label": "Kept originals, at most (GB)",
+        "description": "Background repacking waits for transcoding when this is full"
+      },
+      "hours_start": {
+        "label": "From hour",
+        "description": "Hours when transcoding is allowed, 0 to 23"
+      },
+      "hours_end": {
+        "label": "Until hour",
+        "description": "Same as the start = all day. Work stops at this hour and continues from there next time"
+      },
+      "min_free_memory_gb": {
+        "label": "Wait below this much free memory (GB)",
+        "description": "Transcoding waits while less memory is free. 0 = no check"
+      },
+      "hardware_decode": {
+        "label": "Decode on the GPU",
+        "description": "Faster and lighter on the CPU. Formats the GPU cannot decode use the CPU"
+      },
+      "score_threads": {
+        "label": "Threads for quality scores",
+        "description": "CPU threads used at once. More is faster and uses more CPU"
       }
     }
   },

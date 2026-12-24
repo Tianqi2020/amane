@@ -36,6 +36,7 @@ const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
   sites: [toAccount(), TO_DEPENDENCIES],
   media_server: [toAccount("mediaAccount")],
   cloud115: [toAccount("cloud115Account")],
+  transcode: [{ target: { to: "/transcode" }, labelKey: "toTranscode" }, TO_DEPENDENCIES],
   llm: [toAccount("llmAccount"), TO_DEPENDENCIES],
   ruling: [toAccount("rulingAccount"), TO_DEPENDENCIES],
 };

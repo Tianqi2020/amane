@@ -92,6 +92,10 @@
       "name": "Claude 命令行",
       "note": "旧 NFO 冲突与重名查重的裁决"
     },
+    "ffmpeg": {
+      "name": "ffmpeg",
+      "note": "用显卡转码, 并给转好的影片算画质分"
+    },
     "waifu2x": {
       "name": "海报超分程序",
       "note": "把低清海报放大"

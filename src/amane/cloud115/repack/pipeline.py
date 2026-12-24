@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
@@ -106,6 +106,14 @@ class RepackSetup:
     """本机临时文件夹."""
 
 
+class Intake(Protocol):
+    """解开的原档打包以后不删, 留作别用 (``amane.transcode.intake``)."""
+
+    async def full(self, work: Path, spare: int) -> bool: ...
+
+    async def take(self, row: Cloud115Original, files: Path, work: Path) -> bool: ...
+
+
 @contextmanager
 def _tolerating(row: Cloud115Original) -> Generator[None]:
     """用户看过这个问题、让照样做的, 不再拦."""
@@ -129,6 +137,7 @@ class Repacker:
         discard: Callable[[], DiscardConfig],
         film_folders: Callable[[Cloud115Original], Awaitable[tuple[str, ...]]],
         runtimes: Callable[[str], Awaitable[Nominal]],
+        intake: Intake | None = None,
         remote: asyncio.Lock | None = None,
         read_headers: HeaderReader = read_rar,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -142,6 +151,7 @@ class Repacker:
         self._discard = discard
         self._film_folders = film_folders
         self._runtimes = runtimes
+        self._intake = intake
         self._read_headers = read_headers
         self._sleep = sleep
         self._disk = asyncio.Semaphore(1)
@@ -232,7 +242,9 @@ class Repacker:
                 Cloud115OriginalProblem.TOO_BIG, f"要占 {_gb(need)} 临时空间, 最多能用 {_gb(self._budget.limit)}"
             )
         async with self._budget.reserve(need) as share:
-            if not ready:
+            if ready:
+                await self._leave(row)
+            else:
                 row = await self._pack(row, packing, share)
             assert row.pack_name is not None and row.id is not None
             row = await self._upload(row, self._folder(row.id) / "new" / row.pack_name)
@@ -303,9 +315,18 @@ class Repacker:
             compared = await self._check_duration(row, found)
             row = await self._note_findings(row, found, compared=compared)
             row = await self._write_pack(row, files, paths, contents)
-        await asyncio.to_thread(shutil.rmtree, files, ignore_errors=True)
+        await self._leave(row)
         share.shrink(row.pack_size or 0)
         return row
+
+    async def _leave(self, row: Cloud115Original) -> None:
+        """包打好了, 解开的留给转码或删掉."""
+        assert row.id is not None
+        files = self._folder(row.id) / "files"
+        if not await asyncio.to_thread(files.is_dir):
+            return
+        if self._intake is None or not await self._intake.take(row, files, self._setup.work):
+            await asyncio.to_thread(shutil.rmtree, files, ignore_errors=True)
 
     async def _fetch(self, row: Cloud115Original, packing: Cloud115Packing, folder: Path) -> None:
         """旧文件下载到 ``old``, 解开放进 ``files``; 没打包的直接放进 ``files``."""

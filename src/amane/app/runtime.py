@@ -74,6 +74,7 @@ from ..handlers import (
     TagTranslateLeftoverHandler,
     TagTranslationRepairHandler,
     TestModeUndoHandler,
+    TranscodeReplaceHandler,  # (fork)
     UpscaleHandler,
     VideoInfoBackfillHandler,
 )
@@ -146,6 +147,7 @@ if TYPE_CHECKING:
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
     from ..scheduler.service import WatcherService
+    from ..transcode.service import TranscodeService
     from .proxy_failure_cache import ProxyFailureCache
 
 logger = structlog.get_logger()
@@ -547,6 +549,8 @@ class AppRuntime:
     """(fork) 115 后台重新打包 (``cloud115/repack/service.py``); 进程级, 热重载不重建."""
     cloud115_jobs: JobService | None = None
     """(fork) 与 115 传输: 弃置包上传与取回 (``cloud115/jobs/service.py``); 进程级, 热重载不重建."""
+    transcode: TranscodeService | None = None
+    """(fork) 视频转码 (``transcode/service.py``); 进程级, 热重载不重建."""
     dependencies: DependencyService | None = None
     """(fork) 外部程序的检查与更新 (``dependencies/service.py``); 进程级, 热重载不重建."""
     recompute_worker: WorkerEntry | None = None
@@ -1091,6 +1095,8 @@ class AppRuntime:
                 self._closing = True
             if self.dependencies is not None:  # (fork) 先停: 试运行新版时会让 115 的传输停下
                 await self.dependencies.aclose()
+            if self.transcode is not None:  # (fork) 先停: ffmpeg 占着显卡, 编好的各段留着
+                await self.transcode.aclose()
             if self.cloud115_repack is not None:  # (fork) 先停: 它自己连着 115, 做了一半的留着进度
                 await self.cloud115_repack.aclose()
             if self.cloud115_jobs is not None:  # (fork)
@@ -1368,6 +1374,9 @@ def build_handlers(
             data_dir=state_dir if state_dir is not None else Path("./data"),
             hot_source=hot_source,
             quiet=cloud115_repack.hub.quiet if cloud115_repack is not None else nullcontext,
+        ),
+        TaskType.TRANSCODE_REPLACE: TranscodeReplaceHandler(  # (fork) 视频转码
+            repo, hot, library_locks=library_locks, hot_source=hot_source
         ),
         TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
             repo,

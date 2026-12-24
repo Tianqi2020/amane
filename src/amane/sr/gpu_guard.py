@@ -43,6 +43,9 @@ _NON_LLM_TASKS = (
     "performer_flag_recompute",  # (fork)
     "nfo_field_sync",
     "file_marks",  # (fork)
+    "cloud115_scan",  # (fork)
+    "cloud115_apply",  # (fork)
+    "transcode_replace",  # (fork)
     "semantic_benchmark",
 )
 

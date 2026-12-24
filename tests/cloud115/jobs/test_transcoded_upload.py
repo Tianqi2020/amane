@@ -1,0 +1,201 @@
+"""转码成品上传: 什么时候排队, 传到哪, 出错后接着做."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.cloud115.api import Rejected
+from amane.cloud115.classify import match_key
+from amane.cloud115.jobs.records import plan_of
+from amane.config.manager import DiscardConfig
+from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
+from amane.db.repos import HoldEntry
+from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus, TranscodeStep
+from amane.library.pack_io import MEDIA_NAME
+
+from ..repack.bench import KEY, VIDEO
+
+if TYPE_CHECKING:
+    from .bench import JobBench
+
+FOLDER = "/原档/未分类/ABC/ABC-123"
+TAIL = "1080P-30fps.rar"
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+async def _replaced(bench: JobBench, folder: Path, name: str = "ABC-123", **changes: object) -> TranscodeJob:
+    """转好并换进片库的一份, 本机还留着."""
+    output = folder / "转好的" / "ABC-123" / f"{name}.mp4"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    body = VIDEO + name.encode()
+    output.write_bytes(body)
+    values: dict[str, object] = {
+        "origin": TranscodeOrigin.PICKED,
+        "status": TranscodeStatus.DONE,
+        "step": TranscodeStep.FINISHED,
+        "number": "ABC-123",
+        "match_key": match_key("ABC-123"),
+        "source": f"/in/{name}.mkv",
+        "source_size": 9,
+        "source_mtime_ns": 1,
+        "version": "DMM",
+        "output": str(output),
+        "output_size": len(body),
+        "output_sha1": hashlib.sha1(body, usedforsecurity=False).hexdigest().upper(),
+        "replaced_at": datetime.now(UTC),
+    }
+    [job] = await bench.repo.add_transcode_jobs([TranscodeJob.model_validate(values | changes)])
+    return job
+
+
+async def _queue(bench: JobBench) -> Cloud115Job:
+    await bench.scan()
+    kind = Cloud115JobKind.TRANSCODED
+    return await bench.service.add(Cloud115Job(kind=kind, number="ABC-123", match_key=match_key("ABC-123")))
+
+
+async def _now(bench: JobBench, job: TranscodeJob) -> TranscodeJob:
+    row = await bench.repo.transcode_job(job.id or 0)
+    assert row is not None
+    return row
+
+
+def _auto(bench: JobBench) -> None:
+    transcode = bench.hot.transcode.model_copy(update={"upload_replaced": True})
+    bench.hot = bench.hot.model_copy(update={"transcode": transcode})
+
+
+@pytest.mark.parametrize(
+    ("version", "folder", "indexed"), [("DMM", "DMM-NAS版", "DMM"), (None, "NAS版", None), ("没有这个", "NAS版", None)]
+)
+async def test_goes_to_the_transcoded_folder_of_its_source(
+    bench: JobBench, tmp_path: Path, version: str | None, folder: str, indexed: str | None
+) -> None:
+    made = await _replaced(bench, tmp_path, version=version)
+
+    job = await bench.settled(await _queue(bench))
+
+    assert (job.status, job.problem, job.detail) == (Cloud115JobStatus.DONE, None, None)
+    name = f"{FOLDER}/{folder}/ABC-123-{folder}-{TAIL}"
+    assert bench.on_cloud() == {name}
+    [node] = [i for i in bench.cloud.nodes if bench.cloud.path_of(i) == name]
+    packed = json.loads(bench.courier.content[node])
+    assert packed["password"] == KEY.password
+    assert bytes.fromhex(packed["files"]["ABC-123.mp4"]) == VIDEO + b"ABC-123" and MEDIA_NAME in packed["files"]
+    marks = await bench.repo.cloud115_marks([node])
+    assert (marks[node].version if node in marks else None) == indexed
+    [pack] = await bench.repo.list_discard_packs()
+    assert (pack.remote_path, pack.retired_at) == (name, None)
+    assert (await _now(bench, made)).uploaded_at is not None
+    assert not list((tmp_path / "bench").rglob("*.rar"))
+
+
+async def test_queues_itself_once_for_each_replacement(bench: JobBench, tmp_path: Path) -> None:
+    first = await _replaced(bench, tmp_path, "ABC-123-CD1", cd=1)
+    await bench.scan()
+    bench.service.start()
+    await asyncio.sleep(0.1)
+    assert await bench.repo.cloud115_jobs_asked(Cloud115JobKind.TRANSCODED) == {}
+
+    _auto(bench)
+    await _sent(bench, first)
+    second = await _replaced(bench, tmp_path, "ABC-123-CD2", cd=2)
+    await _sent(bench, second)
+
+    names = {f"{FOLDER}/DMM-NAS版/ABC-123-CD{cd}-DMM-NAS版-{TAIL}" for cd in (1, 2)}
+    assert bench.on_cloud() == names and bench.courier.uploads == 2
+
+
+async def _sent(bench: JobBench, job: TranscodeJob) -> None:
+    for _ in range(1000):
+        if (await _now(bench, job)).uploaded_at is not None:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("没有传")
+
+
+async def test_a_canceled_upload_is_not_queued_again(bench: JobBench, tmp_path: Path) -> None:
+    await _replaced(bench, tmp_path)
+    job = await _queue(bench)
+    assert await bench.service.cancel(job.id or 0)
+    _auto(bench)
+    bench.service.start()
+
+    await asyncio.sleep(0.1)
+
+    assert bench.on_cloud() == set() and bench.courier.uploads == 0
+
+
+@pytest.mark.parametrize(
+    ("case", "problem"),
+    [
+        ("gone", Cloud115JobProblem.PACK_MISSING),
+        ("changed", Cloud115JobProblem.PACK_MISSING),
+        ("password", Cloud115JobProblem.NO_PASSWORD),
+        ("space", Cloud115JobProblem.NO_SPACE),
+        ("held", Cloud115JobProblem.HELD),
+    ],
+)
+async def test_stops_before_sending(
+    bench: JobBench, tmp_path: Path, case: str, problem: Cloud115JobProblem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = await _replaced(bench, tmp_path)
+    output = tmp_path / "转好的" / "ABC-123" / "ABC-123.mp4"
+    if case == "gone":
+        output.unlink()
+    elif case == "changed":
+        output.write_bytes(b"other")
+    elif case == "password":
+        discard = DiscardConfig(rar_path=bench.hot.discard.rar_path)
+        bench.hot = bench.hot.model_copy(update={"discard": discard})
+    elif case == "space":
+        monkeypatch.setattr("amane.cloud115.jobs.service.local_limit", lambda *_: 10)
+    else:
+        await bench.repo.add_processing_holds([HoldEntry("ABC-123")])
+
+    job = await bench.settled(await _queue(bench))
+
+    assert job.problem == problem, job.detail
+    assert bench.on_cloud() == set() and (await _now(bench, made)).uploaded_at is None
+    assert [pack for pack in await bench.repo.list_discard_packs() if pack.retired_at is None] == []
+
+
+async def test_a_retry_sends_only_what_is_left(bench: JobBench, tmp_path: Path) -> None:
+    """两张光盘, 第二张的文件一时不在: 重试时第一张不重传."""
+    first = await _replaced(bench, tmp_path, "ABC-123-CD1", cd=1)
+    second = await _replaced(bench, tmp_path, "ABC-123-CD2", cd=2)
+    output = Path(second.output or "")
+    away = output.rename(tmp_path / "away.mp4")
+
+    job = await bench.settled(await _queue(bench))
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.PACK_MISSING)
+    assert (await _now(bench, first)).uploaded_at is not None and (await _now(bench, second)).uploaded_at is None
+    away.rename(output)
+    assert await bench.service.retry(job.id or 0)
+    job = await bench.settled(job)
+    assert job.status == Cloud115JobStatus.DONE, job.detail
+    assert (await _now(bench, second)).uploaded_at is not None
+    assert bench.courier.uploads == 2 and len(bench.on_cloud()) == 2 and len(plan_of(job).files) == 2
+
+
+async def test_a_refused_pack_gives_its_key_back(bench: JobBench, tmp_path: Path) -> None:
+    """没传成的包删掉, 登记也退役, 不然删不掉那把钥匙."""
+    await _replaced(bench, tmp_path)
+    bench.courier.fail["upload"] = [Rejected("不收")]
+
+    job = await bench.settled(await _queue(bench))
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.REJECTED)
+    [pack] = await bench.repo.list_discard_packs()
+    assert pack.retired_at is not None and not list((tmp_path / "bench").rglob("*.rar"))
+    assert await bench.service.retry(job.id or 0)
+    assert (await bench.settled(job)).status == Cloud115JobStatus.DONE

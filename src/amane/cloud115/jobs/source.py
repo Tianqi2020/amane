@@ -2,8 +2,9 @@
 
 本机的多半是由原档转码来的. 按下面的次序定, 定不了就是「来源待定」, 由用户在「来源」页选:
 
-1. 从 115 取回来的: 来源沿用取回的那一份; SHA-1 没变的照取回时那样, 变了的是转码后的.
-2. 115 上这个番号的原档只有一种来源, 且时长不矛盾: 由它转码来的.
+1. 由本程序转码的 (``transcode_jobs``): 来源沿用转码前的原档.
+2. 从 115 取回来的: 来源沿用取回的那一份; SHA-1 没变的照取回时那样, 变了的是转码后的.
+3. 115 上这个番号的原档只有一种来源, 且时长不矛盾: 由它转码来的.
 """
 
 from __future__ import annotations
@@ -49,6 +50,11 @@ async def provenance(
             return Provenance(version.folder, version.name, verified)
         return Provenance(TRANSCODED_LABEL if transcoded else "", None, verified)
 
+    if made := await repo.transcodes_made(match_key):
+        present = {item.upper() for item in await sums()}
+        known = next((job.version for job in made if job.output_sha1 in present and job.version is not None), None)
+        if known is not None:
+            return settled(known, transcoded=True, verified=True)
     fetched = [plan_of(job) for job in await repo.cloud115_done_jobs(match_key, Cloud115JobKind.FETCH)]
     if fetched:
         present = set(await sums())

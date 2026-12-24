@@ -284,6 +284,8 @@ class Cloud115RepackState(SQLModel, table=True):
 class Cloud115JobKind(StrEnum):
     UPLOAD = "upload"
     """一部弃置片的几个包传到 115."""
+    TRANSCODED = "transcoded"
+    """换进片库的转码成品打包传到 115."""
     UNDISCARD = "undiscard"
     """本机没有的弃置包从 115 取回来, 再撤销弃置."""
     FETCH = "fetch"
