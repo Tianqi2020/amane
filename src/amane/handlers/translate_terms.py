@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 from ..llm.plot_words import is_maker_name
 from ..llm.term_guard import HONORIFICS, compiled_term, is_katakana_name, squash, starts_a_word
@@ -14,6 +15,8 @@ from ..llm.term_keep import is_common_katakana, is_genre_word
 from ..utils.language import has_han
 
 __all__ = [
+    "KnownNames",
+    "NameIndex",
     "actor_terms",
     "film_terms",
     "given_name_tokens",
@@ -62,11 +65,56 @@ def _in_text(name: str, text: str, squashed: str | None = None) -> bool:
     return compiled_term(name).search(text) is not None
 
 
-def known_names_in(text: str, names: Iterable[str]) -> list[str]:
+class NameIndex:
+    """(fork) 全库名字表预处理一次、反复查: 几万个名字按去空格写法的前两个字分桶, 查一段文字只看文字里出现得了的那些.
+
+    逐个名字过一遍的写法, 全库重判时每段简介都要几万次筛选与子串查找, 事件循环被占住十几分钟."""
+
+    def __init__(self, names: Iterable[str]) -> None:
+        self._by_key: dict[str, list[tuple[int, str]]] = {}
+        self._sizes: dict[str, set[int]] = {}
+        for order, raw in enumerate(names):
+            if not usable_term(raw):
+                continue
+            name = raw.strip()
+            key = squash(name)
+            self._by_key.setdefault(key, []).append((order, name))
+            self._sizes.setdefault(key[:2], set()).add(len(key))
+
+    def found(self, text: str) -> list[str]:
+        """按词边界出现在 ``text`` 里的名字, 顺序同建表时."""
+        squashed = squash(text)
+        keys: set[str] = set()
+        for at, first in enumerate(squashed):
+            for head in (first, squashed[at : at + 2]):
+                for size in self._sizes.get(head, ()):
+                    key = squashed[at : at + size]
+                    if key in self._by_key:
+                        keys.add(key)
+        hits = sorted(hit for key in keys for hit in self._by_key[key])
+        found = [name for _, name in hits if compiled_term(name).search(text) is not None]
+        return [n for n in found if not _SHORT_HIRAGANA_NAME.fullmatch(n) or starts_a_word(n, text)]
+
+
+@dataclass(frozen=True)
+class KnownNames:
+    """(fork) ``Repository.list_protected_names()`` 的三组建好索引; 批量处理时建一次、整轮共用."""
+
+    people: NameIndex
+    orgs: NameIndex
+    aliases: NameIndex
+
+    @classmethod
+    def of(cls, known: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> KnownNames:
+        people, orgs, aliases = known
+        # 别人的 2 字别名多半是普通词的一截, 不要
+        long_aliases = (n for n in aliases if _usable_alias(n) and len(n.strip()) > 2)
+        return cls(NameIndex(people), NameIndex(orgs), NameIndex(long_aliases))
+
+
+def known_names_in(text: str, names: Iterable[str] | NameIndex) -> list[str]:
     """``names`` 中按词边界出现在 ``text`` 里、且够长可全库匹配的名字."""
-    squashed = squash(text)
-    found = [n.strip() for n in names if usable_term(n) and _in_text(n.strip(), text, squashed)]
-    return [n for n in found if not _SHORT_HIRAGANA_NAME.fullmatch(n) or starts_a_word(n, text)]
+    return (names if isinstance(names, NameIndex) else NameIndex(names)).found(text)
 
 
 def _opens(name: str, text: str) -> bool:
@@ -88,7 +136,7 @@ def actor_terms(
     name: str,
     own_aliases: Iterable[str],
     text: str,
-    known: tuple[Sequence[str], Sequence[str], Sequence[str]],
+    known: KnownNames | tuple[Sequence[str], Sequence[str], Sequence[str]],
 ) -> tuple[list[str], list[str], list[str]]:
     """演员简介的术语表 ``(必需, 可省略, 片商系列参考表)``; ``known`` = ``Repository.list_protected_names()`` 的三组.
 
@@ -96,23 +144,22 @@ def actor_terms(
     可省略 = 本人别名、其他演员 3 字以上的别名、2 个汉字的其他演员名 (太短可能只是普通词; 译文可以省略, 保留则必须原样); 参考表 = 简介里出现的片商 / 系列 / 厂牌名
     (不做占位符, 只在提示词里要求不要音译成汉字).
     """
-    people, orgs, known_aliases = known
+    index = known if isinstance(known, KnownNames) else KnownNames.of(known)
     own_aliases = [n.strip() for n in own_aliases if _usable_alias(n)]
     required = [name.strip()] if usable_term(name, own=True) and _in_text(name.strip(), text) else []
     own_names = [name, *own_aliases]
     required += [*given_name_tokens(own_names, text), *own_given_names(own_names, text)]
     required += [n for n in own_aliases if _opens(n, text)]
     optional: list[str] = []
-    for n in known_names_in(text, people):
+    for n in index.people.found(text):
         (optional if len(n) <= 2 else required).append(n)
     optional += [n for n in own_aliases if _in_text(n, text)]
-    # 别人的 2 字别名多半是普通词的一截, 不要
-    optional += known_names_in(text, (n for n in known_aliases if _usable_alias(n) and len(n.strip()) > 2))
+    optional += index.aliases.found(text)
     required = [*dict.fromkeys(required)]
     return (
         required,
         [*dict.fromkeys(n for n in optional if n not in required)],
-        [*dict.fromkeys(known_names_in(text, orgs))],
+        [*dict.fromkeys(index.orgs.found(text))],
     )
 
 

@@ -875,7 +875,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         else asyncio.sleep(0)
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
     rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
-        rejudge_translations(repo, lineage_store, config.hot) if holds_ok else asyncio.sleep(0)
+        rejudge_translations(repo, lineage_store, config.hot, facet_rule_rerun.settled)
+        if holds_ok
+        else asyncio.sleep(0)
     )
     orphan_sweep_task = asyncio.create_task(  # (fork) 没有影片用的空条目: 有请求时与每天各清一次
         OrphanSweep(repo, cold.db_path, cold.data_dir).run() if holds_ok else asyncio.sleep(0)
