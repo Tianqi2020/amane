@@ -931,9 +931,9 @@ class AsyncWorker:
                         result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
                     if result.error_kind is not None:  # (fork) 永久性失败的类别记进结果, 任务页据此不给重试
                         result_dict = {**(result_dict or {}), RESULT_ERROR_KIND_KEY: result.error_kind.value}
-                    saved = await self._fail_or_defer(
-                        task, err, err, result_dict, result.retry, result.no_retry
-                    )  # (fork)
+                    kept = (result.followups or []) if result.keep_followups else []  # (fork)
+                    after = [(f.key, f.task_type, f.payload, f.priority) for f in kept]
+                    saved = await self._fail_or_defer(task, err, err, result_dict, result.retry, result.no_retry, after)
                     logger.warning("task failed", error=saved or err, duration_s=duration_s, deferred=saved is None)
                     await _finalize_recorder(success=False, error=saved or err)
                     if self._event_bus and saved is not None:
