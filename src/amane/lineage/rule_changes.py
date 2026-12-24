@@ -180,6 +180,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="PR400",
+        title="简介去掉现在年龄; 素人片称呼与连写的作品名不当别名; 只有名没有姓的罗马字不作同一人依据",
+        effective_at=datetime(2026, 12, 24, 3, 43, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

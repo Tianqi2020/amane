@@ -2,7 +2,13 @@
 
 import pytest
 
-from amane.parsing.alias_clean import RULE_COMMON_WORD, clean_actor_alias, clean_actor_aliases, explain_actor_alias
+from amane.parsing.alias_clean import (
+    RULE_COMMON_WORD,
+    RULE_CREDIT,
+    clean_actor_alias,
+    clean_actor_aliases,
+    explain_actor_alias,
+)
 
 
 @pytest.mark.parametrize("alias", ["橋本ありな(2013)", "橋本ありな（2013）", "高瀬りな2020"])
@@ -60,4 +66,36 @@ def test_words_that_are_not_names_are_dropped(value: str) -> None:
 )
 def test_names_containing_common_words_are_kept(value: str) -> None:
     """只比整条; 一个字的类别名可能就是艺名, 不比."""
+    assert explain_actor_alias(value) == (value, None)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "花野かおり素人",
+        "かおり素人",
+        "素人Y",
+        "素人Ｙ",
+        "個撮ナンパ#試験ギャル",
+        "巨尻女子プロレスラー花野香",
+        "花野さん人妻ランジェリーナ",
+    ],
+)
+def test_amateur_credits_and_glued_titles_are_dropped(value: str) -> None:
+    assert explain_actor_alias(value) == (None, RULE_CREDIT)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "素人かおり",  # 别的站照署名列的名字
+        "人妻かおり",
+        "祐天寺ドレミファ千歳可愛衣夏菜子",  # 长艺名
+        "サヤカ・ガブリエル・ウメミヤ",
+        "アレキスサンドラ・ロマノワ",  # 片假名外国人名里夹着「キス」
+        "Kyōko Hashimoto",
+        "かおり#",
+    ],
+)
+def test_names_that_only_resemble_credits_are_kept(value: str) -> None:
     assert explain_actor_alias(value) == (value, None)

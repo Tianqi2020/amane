@@ -32,6 +32,10 @@
 9. (fork) 整条就是职业说明 (``アイドル``)、店铺业种 (``ホテヘル``) 或内置影片类别的日文名 (``イメージビデオ``, 两个字以上) 的丢弃: 资料站把称呼、体裁填进了别名栏,
    留着会让简介里的普通词被当成人名. 只比整条, 名字里含这些词的 (``モデル系あやか``) 不动.
 
+10. (fork) 素人片的出演称呼与连写在一起的作品名丢弃 (整条不要, 夹着的名字分不准, 原值记在纠正记录里): 以「素人」结尾 (``ゆみか素人``)、
+   「素人」加一个字母 (``素人Y``)、中间带「#」的 (``個撮ナンパ#ヤリマン黒ギャル``)、超过 ``_MAX_NAME_WITH_GENRE`` 字又含内置影片类别名的
+   (``巨尻女子プロレスラー茉実耶``). 「素人」开头接名字的 (``素人みお``) 是别的站照署名列的, 不动.
+
 保留: 单字艺名、``@LISA`` 这类带符号的名字、``あかね麗（二階堂麗）`` 这类括号里是另一个艺名的写法 (由 ``split_actor_aliases`` 拆)、
 ``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
 数字在第 5 条只认紧挨「vol / file / # / TV / 発禁」之类系列词的, 第 6 条再认「三个字以上的名字之后紧跟编号」.
@@ -93,6 +97,10 @@ _LEADING_EDITOR = re.compile(r"^【[^【】]*】\s*(?P<rest>.+)$")
 _EDITOR_MARK = re.compile(r"【[^【】]*】")
 _LIST_SEPARATOR = re.compile("[、，,]")
 _EQUALS = re.compile("[＝=]")
+# (fork) 第 10 条
+_AMATEUR_CREDIT = re.compile(r".+素人|素人[A-Za-z]")
+_INNER_HASH = re.compile(r"\S#\S")
+_MAX_NAME_WITH_GENRE = 12
 # (fork) 第 9 条: 一个字的类别名 (``妹``) 与艺名撞上的可能大, 不比
 _MIN_COMMON_WORD = 2
 
@@ -136,6 +144,7 @@ RULE_TITLE_MARKS = "6 作品名 / 伏字 / 留言"
 RULE_BRACKET_NOTE = "7 读音 / 说明 / 编辑标记"
 RULE_JOINED = "8 几个名字连写"
 RULE_COMMON_WORD = "9 普通词"
+RULE_CREDIT = "10 出演称呼 / 连写的作品名"
 #: (fork) 只改写、不丢名字的规则: 哪个站都没列过的别名行也按它们改写 (``handlers/actor_alias_clean.py::plan_alias_cleaning``).
 REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE, RULE_JOINED})
 #: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
@@ -215,8 +224,11 @@ def _clean(value: str, rules: list[str]) -> str | None:
     if _looks_like_title(text):
         rules.append(RULE_TITLE_MARKS)
         return None
-    if _is_common_word(text):  # (fork) 第 9 条
+    if is_common_word(text):  # (fork) 第 9 条
         rules.append(RULE_COMMON_WORD)
+        return None
+    if _is_credit(text):  # (fork) 第 10 条
+        rules.append(RULE_CREDIT)
         return None
     return text
 
@@ -232,8 +244,21 @@ def _genre_words() -> frozenset[str]:
     return frozenset(match_key(n) for n in names if len(n) >= _MIN_COMMON_WORD and _EAST_ASIAN_NAME_CHAR.search(n))
 
 
-def _is_common_word(text: str) -> bool:
+def is_common_word(text: str) -> bool:
+    """(fork) 第 9 条: 整条就是职业说明、店铺业种或影片类别名."""
     return _is_descriptor(text) or match_key(text) in _genre_words()
+
+
+def _is_credit(text: str) -> bool:
+    """(fork) 第 10 条: 素人片的出演称呼、连写在一起的作品名."""
+    plain = unicodedata.normalize("NFKC", text)
+    if _AMATEUR_CREDIT.fullmatch(plain) or _INNER_HASH.search(plain):
+        return True
+    key = match_key(plain)
+    # 两三个假名的类别名 (キス / レズ) 会撞上片假名写的外国人名, 只比含汉字或四个字以上的
+    return len(key) > _MAX_NAME_WITH_GENRE and any(
+        word in key for word in _genre_words() if len(word) >= 4 or _HAN.search(word)
+    )
 
 
 def _bracket_note_head(text: str) -> str | None:

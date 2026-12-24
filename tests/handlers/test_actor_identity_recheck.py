@@ -189,6 +189,12 @@ async def test_page_name_that_is_another_actor_goes_to_merge_review(repo: Reposi
             {"有本紗世"},
             id="全名互列且对方有作品: 照常提",
         ),
+        pytest.param(
+            ActorMetadata(name="伊藤絵里", aliases=["有本紗世", "Kaori"], film_numbers=["ZZZ-001"]),
+            {"KAORI": ("X-5", []), "遥野結愛": ("X-6", ["Kaori"])},
+            set[str](),
+            id="只靠单独一个名的罗马字连到对方: 不提",
+        ),
     ],
 )
 async def test_cast_name_merge_needs_a_sound_link_and_films(

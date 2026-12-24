@@ -485,6 +485,21 @@ async def _active_exclusive_ids(session: AsyncSession, task_type: TaskType, fiel
     return out
 
 
+async def _queued_overview_translate(session: AsyncSession, payload: Mapping[str, object]) -> Task | None:
+    """(fork) 还在排队、载荷完全相同的补译简介任务; 已经在跑的可能读过旧简介, 不算."""
+    stmt = (
+        select(Task)
+        .where(
+            col(Task.type) == TaskType.ACTOR_OVERVIEW_TRANSLATE,
+            col(Task.status) == TaskStatus.QUEUED,
+            func.json_extract(col(Task.payload), "$.actor_ids")
+            == json.dumps(payload.get("actor_ids"), separators=(",", ":")),
+        )
+        .order_by(col(Task.id))
+    )
+    return next((t for t in (await session.exec(stmt)).all() if t.payload == payload), None)
+
+
 async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) -> list[Task]:
     """一批入队, 返回值与 ``pending`` 同序.
 
@@ -1523,7 +1538,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             seen_keys: set[str] = set()
             pending: list[_PendingTask] = []
             keys: list[str] = []
-            # 位置 -> 复用的既有排队整理任务 (Q07: 同一文件已有排队整理时不再新建).
+            # 位置 -> 复用的既有排队任务 (Q07: 同一文件已有排队整理时不再新建; 补译简介同理).
             reused: dict[int, Task] = {}
             claimed_reuse: set[int] = set()
             for key, task_type, payload, priority in followups:
@@ -1538,6 +1553,15 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                         _retarget_organize(existing, payload, priority, root_id, group)
                         session.add(existing)
                         reused[len(keys)] = existing
+                        keys.append(key)
+                        continue
+                elif task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE:
+                    # (fork) 同一演员连着刮两次 (重算与连带重核) 时, 排着的那条开跑才读简介, 够用了
+                    queued = await _queued_overview_translate(session, payload)
+                    if queued is not None:
+                        queued.priority = max(queued.priority, priority)
+                        session.add(queued)
+                        reused[len(keys)] = queued
                         keys.append(key)
                         continue
                 pending.append(_PendingTask(task_type, payload, priority, root_id, group))

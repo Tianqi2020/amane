@@ -67,7 +67,7 @@ class ActorCrawler(ABC):
     """True: 站点只认罗马字名, 演员刮削处理给它的查找名之后追加本地 r18dev 库里查得到的罗马字读音 (其它来源不受影响)."""
 
     fill_only: ClassVar[bool] = False  # (fork) javdatabase / avwiki_perfect
-    """True: 只填空来源. 库里某字段已有值时 (不论来源) 它既不覆盖也不参与覆盖, 库里为空才贡献; 见 ``aggregate/actor_fill_only.py``."""
+    """True: 只填空来源. 库里某字段已有别处来的值时它既不覆盖也不参与覆盖, 库里为空才贡献; 见 ``aggregate/actor_fill_only.py``."""
 
     accepts_known_url: ClassVar[bool] = False  # (fork) minnano
     """True: 库里已记有这位演员在本站的详情页网址时, 演员刮削用 ``fetch_known(url)`` 直接取页, 跳过搜索 (取到的名字与查找名对不上再退回搜索)."""

@@ -262,7 +262,7 @@ class FacetDedupRejudger(RowRejudger):
                     continue
                 if other.id not in await updater.entity_ids_named(page_entity_names(meta, metas.values())):
                     continue
-                why = await updater.link_weakness(other, meta, 0, owner.name)
+                why = await updater.cast_link_weakness(other, meta, owner.name)
                 if why is None:
                     return (
                         RejudgeOutcome.KEEP,

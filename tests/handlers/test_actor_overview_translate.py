@@ -28,6 +28,7 @@ from amane.llm.failures import TranslationFailureKind, record_failure
 from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
 
 if TYPE_CHECKING:
+    from amane.db.models import Task
     from amane.db.repository import Repository
 
 JA = "さつき恵奈は日本のAV女優。千葉県出身。2018年にデビューした。"
@@ -641,6 +642,37 @@ async def test_actor_scrape_queues_translation_only_then_it_pushes(repo: Reposit
     assert await _shown(repo, actor_id) == ZH
     assert [f.task_type for f in run.followups] == [TaskType.ACTOR_PUSH]  # 翻译完成后才入队推送
     assert run.followups[0].payload["actor_ids"] == [actor_id]
+    # 再刮一次原文没变: 已经译过, 不再排翻译, 直接推送
+    again = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+    assert again.success
+    assert [f.task_type for f in again.followups] == [TaskType.ACTOR_PUSH]
+    assert again.followups[0].payload["actor_ids"] == [actor_id]
+
+
+@pytest.mark.asyncio
+async def test_same_queued_translation_is_reused(repo: Repository) -> None:
+    """同一演员连着刮两次: 排着的补译还没跑就复用, 不排第二条; 已经在跑的 (可能读过旧简介) 与载荷不同的另排."""
+    kind = TaskType.ACTOR_OVERVIEW_TRANSLATE
+    payload = ActorOverviewTranslatePayload(actor_ids=[7], push_after=True).model_dump(mode="json")
+    other = ActorOverviewTranslatePayload(actor_ids=[7], force=True).model_dump(mode="json")
+
+    async def scraped(actor_id: int, follow: dict[str, object], priority: int = -2) -> Task:
+        parent = await repo.create_task(
+            task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id), priority=100
+        )
+        claimed = await repo.claim_next_task()
+        assert claimed is not None and claimed.id == parent.id and claimed.id is not None
+        [child] = await repo.complete_task_with_followups(claimed.id, {}, [("t", kind, follow, priority)])
+        return child
+
+    first = await scraped(1, payload)
+    second = await scraped(2, payload, priority=-1)
+    assert second.id == first.id and second.priority == -1
+    assert (await scraped(3, other)).id != first.id
+    running = await repo.claim_next_task()
+    assert running is not None and running.id == first.id
+    assert (await scraped(4, payload)).id != first.id
+    assert await repo.count_tasks(task_types=[kind]) == 3
 
 
 @pytest.mark.asyncio
@@ -665,6 +697,22 @@ async def test_followup_gating() -> None:
     assert overview_translate_followups(1, None, _hot()) == []
     assert overview_translate_followups(1, JA, _hot(llm=False)) == []
     assert len(overview_translate_followups(1, JA, _hot())) == 1
+
+
+@pytest.mark.parametrize(
+    ("overview", "english_model", "priority"),
+    [
+        (JA, "qwen", -2),
+        (EN, "qwen", -3),  # 另用一个模型: 等日文的全部译完
+        (EN, "", -2),  # 没配英译模型: 同一个模型译, 不用排后
+        (EN, "sakura", -2),  # 与主模型相同
+    ],
+)
+def test_romanized_overviews_wait_for_the_japanese_ones(overview: str, english_model: str, priority: int) -> None:
+    hot = _hot()
+    hot.llm = hot.llm.model_copy(update={"model": "sakura", "english_model": english_model})
+    [followup] = overview_translate_followups(1, overview, hot)
+    assert followup.priority == priority
 
 
 def test_default_type_concurrency_limits_overview_translation() -> None:
@@ -794,6 +842,19 @@ async def test_altered_names_retry_once_bypassing_cache_then_succeed(repo: Repos
     assert [use_cache for _, use_cache in translator.calls] == [True, False]
     shown = await _shown(repo, actor_id)
     assert shown is not None and NAME in shown and "蔚" not in shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["⟦T1⟧はマドンナの専属女優。千葉県出身です。", None])
+async def test_untranslated_answer_is_asked_again_without_the_cache(repo: Repository, bad: str | None) -> None:
+    """第一次拿到的 (可能是缓存里的) 还是日文: 跳过缓存再问一次; 没有译文的是服务失败, 不再问."""
+    actor_id = await _names_setup(repo)
+    translator = GuardTranslator([bad, "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"])
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and res.result.translated == (1 if bad else 0)
+    assert [use_cache for _, use_cache in translator.calls] == ([True, False] if bad else [True])
 
 
 @pytest.mark.asyncio

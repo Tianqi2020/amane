@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field, field_validator
 from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
 from ...parsing.alias_clean import clean_actor_aliases, strip_editor_marks
+from ...parsing.bio_age import strip_current_age  # (fork)
 from ...utils.dates import normalize_partial_date
 from .film_numbers import expand_listed_numbers  # (fork)
 
@@ -72,6 +73,11 @@ class ActorMetadata(BaseModel):
         for alias in value:
             out.extend(name for name in clean_actor_aliases(normalize_actor_name(alias)) if name not in out)
         return out
+
+    @field_validator("overview")
+    @classmethod
+    def _drop_current_age(cls, value: str | None) -> str | None:
+        return strip_current_age(value)  # (fork) 写着「现在多少岁」的会过时; 库里存着的旧快照重新校验时同样经过这里
 
     @field_validator("film_numbers")
     @classmethod

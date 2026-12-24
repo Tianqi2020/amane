@@ -31,7 +31,7 @@ from ..llm.protocol import OverviewTranslator
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import protect, unromanized_glossary
 from ..utils import zhconv
-from ..utils.language import has_han, has_kana
+from ..utils.language import has_han, has_kana, is_romanized
 from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import actor_terms
@@ -48,6 +48,9 @@ __all__ = ["OVERVIEW_TRANSLATE_PRIORITY", "ActorOverviewTranslateHandler", "over
 
 OVERVIEW_TRANSLATE_PRIORITY = -2
 """补译与演员刮削后继的优先级: 低于刮削、推送 (-1) 与一般任务, 不挤占它们."""
+
+ROMANIZED_TRANSLATE_PRIORITY = OVERVIEW_TRANSLATE_PRIORITY - 1
+"""(fork) 罗马字原文另用一个模型 (``llm.english_model``) 时再低一档: 日文的全部译完才轮到, 不然两种按入队先后交替, 本机服务来回换载模型."""
 
 _FAILURES_LIMIT = 50
 _ZHCONV_DIGEST = "zhconv"
@@ -70,7 +73,9 @@ def overview_translate_followups(actor_id: int, overview: str | None, hot: HotSe
             key=f"actor-overview-translate:{actor_id}",
             task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
             payload=ActorOverviewTranslatePayload(actor_ids=[actor_id], push_after=True).model_dump(mode="json"),
-            priority=OVERVIEW_TRANSLATE_PRIORITY,
+            priority=ROMANIZED_TRANSLATE_PRIORITY
+            if hot.llm.english_model.strip() not in ("", hot.llm.model) and is_romanized(overview)
+            else OVERVIEW_TRANSLATE_PRIORITY,
         )
     ]
 
@@ -303,7 +308,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         roles = assign_roles(guarded.terms, (*required, *aliases))
         with collect_failures() as recorder:
             for attempt in (1, 2):
-                # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
+                # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存. 原因以最后一次为准.
+                error_kind = None
                 raw: str | None = None
                 try:
                     with playing(roles, attempt - 1):  # (fork) 人名换成替身再送模型, 见 ``llm/stand_in.py``
@@ -315,13 +321,11 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     kind, status_code = classify_exception(exc)
                     error_kind = str(kind)
                 if not raw:
-                    if error_kind == str(TranslationFailureKind.NAMES_ALTERED):
-                        error_kind = None  # 重试时服务没出译文: 原因以服务失败为准
                     break
                 cleaned = chinese_variant(raw.strip(), target) if target in _ZH_LOCALE else raw.strip()
                 if cleaned == guarded.text or still_source_language(cleaned, lang):
                     error_kind = str(TranslationFailureKind.INVALID_OUTPUT)
-                    break
+                    continue
                 restored = guarded.restore(cleaned)
                 if restored is not None and not guarded.missing(restored):
                     translated, error_kind = restored, None

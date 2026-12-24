@@ -13,7 +13,7 @@ import pytest_asyncio
 
 from amane.db.models import Metadata, TaskGroupKind, TaskStatus, TaskType
 from amane.handlers.actor_site_backfill import BACKFILL_PRIORITY
-from amane.handlers.facet_rule_rerun import FacetRuleRerun, plan_tasks
+from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, FacetRuleRerun, plan_tasks
 from amane.handlers.models import RecomputePayload
 from amane.lineage.recompute import needs_model_movie_ids
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
@@ -586,6 +586,28 @@ async def test_underway_pushes_the_chain_on_before_saying_it_is_over(repo: Repos
         await _finish_all(repo, tasks[0].group_id)
     assert await rerun.underway() is False
     assert await rerun_rule_ids(lineage) == {"M1", "A1", "F1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trailing", [TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH])
+async def test_trailing_tasks_of_actors_do_not_hold_up_facets(
+    repo: Repository, lineage: LineageStore, trailing: TaskType
+) -> None:
+    """演员重算带出来的补译与推送沿用同一个分组, 可能排几个小时: 演员做完就接着排分类, 不等它们."""
+    await _movie(repo)
+    actor_id = await _actor(repo)
+    rerun = _rerun(repo, lineage, _actor_change("A1"), _facet("F1", "dedup"))
+    group = await rerun.queue()
+    assert group is not None
+    task = await repo.claim_next_task()
+    assert task is not None and task.id is not None
+    assert await repo.rerun_active([ACTOR_RERUN_SOURCE])
+    await repo.complete_task_with_followups(task.id, {}, [("tail", trailing, {"actor_ids": [actor_id]}, -2)])
+    (tail,) = await repo.find_tasks(task_types=[trailing])
+    assert tail.group_id == group and tail.status is TaskStatus.QUEUED
+    await rerun.on_groups([group])
+    assert await rerun_rule_ids(lineage) == {"A1"}
+    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
 
 
 @pytest.mark.asyncio
