@@ -93,6 +93,13 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 - 新的删除入口应当接 `recording`. 库外内容 (译文库备份) 用 `payload` 加 `HANDLERS`.
 - 保留天数与总量上限见设置 `undo`; 空条目清理也走这一套.
 
+- 分类实体、分类规则、别名、文件记录、任务记录、指定链接、信任来源、手动中文名的删除也记; 程序自己对账 / 整理清的行传 `record=False`.
+- 只改不删的行 (改写影片真值与关联行、剔除规则) 用 `capture_rows`: 只取本表行, 改完按同条件重扫, 多出来的记为新增.
+- 登录 Cookie 换掉时只记站名 (`record_unrestorable`), 旧值不留.
+- 删弃置片数据: 缓存文件挪到记录旁 `<记录名>.files/`, 第一、二层的行与所在库记在记录里 (`undo/discard.py`), 过期时一起删.
+- 上一版空条目清理的 `orphan-cleanup-*.jsonl` 启动时转成记录 (`undo/legacy.py`), 转过的改名 `.imported`.
+
+
 ## Batch Mode
 
 SQLite 不支持删列、改类型等 ALTER TABLE 操作, Alembic 通过 batch mode 重建整表绕过 (创建临时表 → 拷贝数据 → 删旧表 → 重命名). 代价是大表改动会卡 (全量拷贝), 当前规模可接受; 整次 revision 仍包在事务性 DDL 事务里, 失败应整体回滚.
