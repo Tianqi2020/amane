@@ -180,7 +180,7 @@
       "organize_library": "Trusted and in the library: moves to \"{{root}}/group/series or prefix/number/source\". Files keep their name; the number is added in front when the name lacks it",
       "organize_other": "Trusted and not in the library: moves to \"{{root}}/group/series or prefix/number/source\". Files keep their name; the number is added in front when the name lacks it",
       "organize_unverified": "Content not verified: moves to the unverified folder in \"{{root}}\", one folder per number, and keeps the file name",
-      "review": "Trusted films whose source is unknown, and sources marked for review: moves to the \"待审核\" (review) folder in \"{{root}}\", laid out as in the archive; those with an unknown source go under unverified and keep their file names. Nothing is deleted",
+      "review": "Trusted films whose source is unknown, and sources marked for review: moves to the \"待审核\" (review) folder in \"{{root}}\", keeping the original folder structure and file names. Nothing is deleted",
       "approved": "Run after checking the review folder on 115: files everything in it into the archive. Mark films as excluded in Files first if you do not want them filed",
       "blocked": "Another file already has this name at the target, left alone"
     },

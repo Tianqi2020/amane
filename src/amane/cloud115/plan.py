@@ -6,10 +6,10 @@
 - 完全相同的副本: 视频与压缩包里 SHA-1 与大小都相同的文件, 每组留一个 (优先留核实过的、认得出来源的, 见 ``_keeper_rank``), 其余删.
 - 归档: 核实过的 (``Scope.verified``) 移到 ``<番号文件夹>/<版本文件夹>`` (``layout.ArchiveLayout`` 与 ``versions.Versions``). 同一番号的几个来源、几个清晰度都留.
   没核实过的移到「未核实」, 其中压缩包的番号在片库与系列补全清单里都查不到时不动.
-- 待审核: 核实过、但定不了来源的, 与登记表里标明要审核的来源, 先移到归档文件夹里的「待审核」 (``scope.REVIEW``), 里面按归档后的结构分.
-  用户在 115 上看过以后, 再执行「审核通过」移到归档位置. 在「待审核」里的不删, 也不拿来和别的文件比对副本. 定不了来源的归在「未核实」里,
-  番号文件夹下留着原来那一级文件夹的名字.
-- 文件名不改 (分卷不能单独改名, 名字里常带清晰度、分段与修正标记); 只有名字里认不出番号的在前面补上番号, 离开原文件夹后才认得出 (定不了来源的不补).
+- 待审核: 核实过、但定不了来源的, 与登记表里标明要审核的来源, 先移到归档文件夹里的「待审核」 (``scope.REVIEW``), 里面与原来的
+  文件夹结构、文件名一模一样. 用户在 115 上看过以后, 再执行「审核通过」移到归档位置: 定不了来源的归在「未核实」里, 番号文件夹下留着原来那一级
+  文件夹的名字. 在「待审核」里的不删, 也不拿来和别的文件比对副本.
+- 文件名不改 (分卷不能单独改名, 名字里常带清晰度、分段与修正标记); 只有名字里认不出番号的在前面补上番号, 离开原文件夹后才认得出 (定不了来源的与放「待审核」的不补).
 - 跟着走的文件: 与影片同一文件夹、番号相同的字幕、图片、说明等, 影片全部去同一处时一起移. 弃置时打的 data / internal 包跟着番号文件夹走, 不当成原档.
   单独存放的字幕移到番号文件夹的「字幕」里; 几份同名时, 内容相同的留一份, 不同的都留, 后面的加序号.
 
@@ -370,21 +370,24 @@ def build_plan(
             if not file.verified or file.version is None:
                 kind = Cloud115PlanKind.ORGANIZE_UNVERIFIED
                 film_folder = layout.unverified_folders(number, facts, seller)
+            review = not file.reviewing and file.needs_review(scope)
             if file.reviewing:
                 kind = Cloud115PlanKind.APPROVED
-            elif file.needs_review(scope):
-                kind, film_folder = Cloud115PlanKind.REVIEW, (film_folder[0], REVIEW, *film_folder[1:])
+            elif review:
+                kind, film_folder = Cloud115PlanKind.REVIEW, None
             target = None
             if row.hold or (known is None and not file.verified and row.category == Cloud115Category.ARCHIVE.value):
                 pass
             elif file.undecided and not file.reviewing and scope.archived(row.path):
                 plan.in_place += 1  # 审核过的, 或用户直接放进归档的: 不知道来源也不再动
             else:
-                if file.version is not None:
+                if film_folder is None:
+                    folders = (layout.root, REVIEW, *_parent(row.path).strip("/").split("/"))
+                elif file.version is not None:
                     folders = (*film_folder, file.version.folder)
                 else:
                     folders = (*film_folder, *_kept_folder(file, key, scope))
-                name = row.name if file.undecided else archived_name(row, number)
+                name = row.name if review or file.undecided else archived_name(row, number)
                 step = MoveStep(kind, row, number, folders, name)
                 if place(step):
                     target = _Target(kind, number, folders)

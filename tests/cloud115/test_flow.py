@@ -553,18 +553,19 @@ async def test_unverified_films_are_kept_apart(repo: Repository) -> None:
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/ISO-原版/[某站]SSIS-001.mp4"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001 4K.mp4"),
         # 手动填过番号的算核实过, 但看不出来源.
-        (Cloud115PlanKind.REVIEW, "/Amane/待审核/未核实/IPX/IPX-009/认领.mp4"),
+        (Cloud115PlanKind.REVIEW, "/Amane/待审核/网上/认领.mp4"),
     }
     assert plan.blocked == []
 
 
 async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Repository) -> None:
-    """看不出来源的、来源标明要审核的先放「待审核」, 用户说通过才归档; 在那之前不删、不重新打包."""
+    """看不出来源的、来源标明要审核的先放「待审核」, 文件夹结构与文件名不变, 用户说通过才归档; 在那之前不删、不重新打包."""
     fake = FakeCloud115()
     fake.add("/片/某系列/原版 - 分段/SSIS-001_1.mp4", size=9, sha1=A)
     fake.add("/片/某系列/原版 - 分段/SSIS-001_1.srt", size=1)
     fake.add("/片/某系列/原版 - WMV/SSIS-001_1.mp4", size=8, sha1=B)  # 同名, 靠原来的文件夹名分开
     fake.add("/片/某系列/原版 - 某论坛/SSIS-002.mp4", size=7, sha1=C)
+    fake.add("/片/某系列/原版 - 某论坛/IPX-005/正片.mp4", size=4, sha1=F)
     fake.add("/片/某系列/原版 - DMM/SSIS-003.mp4", size=6, sha1=D)
     fake.add("/片/某系列/ABP-009/第一段.mp4", size=5, sha1=E, node_id="held")
     cfg = _cfg(
@@ -578,13 +579,15 @@ async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Re
 
     first = await _apply(fake, repo, {Cloud115PlanKind.REVIEW}, batch=1, cfg=cfg)
     assert first.report.deleted == 0
-    waiting = {
-        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.mp4",
-        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.srt",
-        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - WMV/SSIS-001_1.mp4",
-        "/原档/待审核/未分类/SSIS/SSIS-002/某论坛-原版/SSIS-002.mp4",
-        "/原档/待审核/未核实/ABP/ABP-009/第一段.mp4",
+    approved = {
+        "/片/某系列/原版 - 分段/SSIS-001_1.mp4": "/原档/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.mp4",
+        "/片/某系列/原版 - 分段/SSIS-001_1.srt": "/原档/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.srt",
+        "/片/某系列/原版 - WMV/SSIS-001_1.mp4": "/原档/未核实/SSIS/SSIS-001/原版 - WMV/SSIS-001_1.mp4",
+        "/片/某系列/原版 - 某论坛/SSIS-002.mp4": "/原档/未分类/SSIS/SSIS-002/某论坛-原版/SSIS-002.mp4",
+        "/片/某系列/原版 - 某论坛/IPX-005/正片.mp4": "/原档/未分类/IPX/IPX-005/某论坛-原版/IPX-005 正片.mp4",
+        "/片/某系列/ABP-009/第一段.mp4": "/原档/待审核/片/某系列/ABP-009/第一段.mp4",
     }
+    waiting = {f"/原档/待审核{path}" for path in approved}
     assert set(fake.tree()) == {*waiting, "/片/某系列/原版 - DMM/SSIS-003.mp4"}
     assert folders <= fake.dirs()  # 腾空的文件夹也留着
 
@@ -595,7 +598,7 @@ async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Re
     plan = await _plan(repo, cfg)
     assert plan.deletes == []
     assert {(step.kind, step.target_path) for step in plan.moves if step.file.path in waiting} == {
-        (Cloud115PlanKind.APPROVED, path.replace("/待审核", "")) for path in waiting if "ABP-009" not in path
+        (Cloud115PlanKind.APPROVED, target) for path, target in approved.items() if "ABP-009" not in path
     }
     selection = select_originals(
         await repo.cloud115_files(),
@@ -611,9 +614,7 @@ async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Re
     }
 
     await _apply(fake, repo, {Cloud115PlanKind.APPROVED}, batch=2, cfg=cfg)
-    assert {path for path in fake.tree() if path.startswith("/原档/")} == {
-        path if "ABP-009" in path else path.replace("/待审核", "") for path in waiting
-    }
+    assert {path for path in fake.tree() if path.startswith("/原档/")} == set(approved.values())
     settled = await _plan(repo, cfg)
     assert not [step for step in settled.moves if step.file.path.startswith("/原档/")]
     assert [step.file.name for step in settled.deletes] == ["SSIS-002.mp4"]  # 归档之后照常查副本
