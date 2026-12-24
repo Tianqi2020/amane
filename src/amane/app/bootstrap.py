@@ -394,7 +394,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     broadcast_changes(alerts, event_bus)
     failures.bind(alerts)  # (fork) 出错往告警栏说
     await repo.import_legacy_orphan_archives()  # (fork) 上一版空条目清理的留档转成修改记录
-    await repo.check_undo_records()  # (fork) 撤销留档坏了的先标出来
+    try:  # (fork) 撤销留档坏了的先标出来; 读写数据库出错不挡启动
+        with failures.startup("undo_records", "启动时撤销留档没检查成"):
+            await repo.check_undo_records()
+    except Exception:
+        logger.warning("undo record check failed", exc_info=True)
     release_retry.configure(cold.data_dir)  # (fork) 上次没排上的补排整理
     watch_backup_cleanup(backup_cleanup, alerts)  # (fork)
     sessions = SessionStore(
@@ -571,10 +575,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
         await alert_interrupted_organize(repo)  # (fork) 被打断的整理不自动重排, 只告警
 
-    started: list[AsyncWorker] = []
+    live: list[AppRuntime] = []
 
-    def worker_running() -> bool:
-        return any(w.active_count for w in started)
+    def worker_running() -> bool:  # 改过设置后执行器会换新的, 要看现在的 (含退役中的)
+        return any(r.running_task_count for r in live)
 
     async def _reconcile_organize() -> None:
         committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
@@ -621,7 +625,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.warning("pending discarded data cleanup failed", exc_info=True)
     for warning in await asyncio.to_thread(rar_warnings, config.hot.discard):  # (fork)
         logger.warning("discard tool check", warning=warning)
-    reopened_images = await repo.recover_processing_image_reviews()
+    reopened_images = await steps.run(
+        "image_reviews", "启动时处理到一半的图片审核没退回", repo.recover_processing_image_reviews, 0
+    )
     if reopened_images:
         logger.warning("image reviews left processing reopened", count=reopened_images)
 
@@ -695,7 +701,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             sessions, stack.browser, exit_health
         ),  # (fork) 与重建 worker 时同一个构造
     )
-    started.append(worker)  # (fork)
     repo.set_group_notifier(worker.notify_groups)
     if paused := pause_state.load(cold.data_dir):  # (fork) 重启前按下的暂停还在
         worker.set_paused(True)
@@ -703,10 +708,16 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     resume_pending = False
     resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start
+    unfinished = None
     if policy != "continue":
-        resume_scope = await snapshot_unfinished(repo)
-        unfinished = await summarize_unfinished(repo, resume_scope)
-        if unfinished.total:
+        try:  # (fork) 读不出上次没做完的任务: 照常启动, 自动任务先暂停, 由用户决定
+            with failures.startup("unfinished_tasks", "启动时上次没做完的任务没读出来, 自动任务已暂停"):
+                resume_scope = await snapshot_unfinished(repo)
+                unfinished = await summarize_unfinished(repo, resume_scope)
+        except Exception:
+            logger.warning("unfinished task snapshot failed", exc_info=True)
+            worker.set_paused(True)
+        if unfinished is not None and unfinished.total:
             if policy == "restart":
                 try:
                     await restart_unfinished(repo, resume_scope)
@@ -876,6 +887,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         started_at=facet_rule_rerun.started_at,  # (fork)
         llm_service=llm_service,
     )
+    live.append(runtime)  # (fork)
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
     agent_service.bridge.watcher = watcher_service
     agent_service.bridge.cancel_running_task = runtime.cancel_task
