@@ -1,11 +1,13 @@
 """(fork) 删媒体库、清空演员、评论、订阅源等: 都能放回."""
 
 from datetime import date
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text
 from sqlmodel import SQLModel, select
 
+from amane.agent.trace import delete_session_dir
 from amane.db.models import (
     Actor,
     ActorAlias,
@@ -19,7 +21,8 @@ from amane.db.models import (
     Schedule,
 )
 from amane.db.repository import Repository
-from amane.enums import TaskType
+from amane.enums import Language, MetadataField, TaskType
+from amane.llm.cache import TranslationCache
 from amane.parsing import StereoFormat
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -169,3 +172,26 @@ async def test_schedule_and_saved_query_and_tracking(repo: Repository) -> None:
     async with repo._session() as session:
         conn = await session.connection()
         assert (await conn.execute(text("SELECT name FROM saved_queries"))).scalars().all() == ["查询"]
+
+
+async def test_translation_cache_backup_is_restored_without_overwriting(repo: Repository, tmp_path: Path) -> None:
+    cache = TranslationCache(tmp_path / "translations.db")
+    await cache.put("あ", Language.ZH_CN, MetadataField.TITLE, "提示", "甲", "m")
+    await repo.record_translation_clear(tmp_path / "translations.db")
+    await cache.clear()
+    await cache.put("い", Language.ZH_CN, MetadataField.TITLE, "提示", "乙", "m")
+
+    result = await _restore_last(repo, "translation_cache_clear")
+
+    assert not result.missing
+    assert await cache.has_output("甲", MetadataField.TITLE) and await cache.has_output("乙", MetadataField.TITLE)
+    await cache.close()
+
+
+async def test_removed_session_directory_is_not_deleted_for_good(tmp_path: Path) -> None:
+    folder = tmp_path / "agent" / "sessions" / "1"
+    folder.mkdir(parents=True)
+    (folder / "messages.json").write_text("[]", encoding="utf-8")
+    delete_session_dir(tmp_path, 1)
+    assert not folder.exists()
+    assert [p.name for p in (tmp_path / "trash").rglob("messages.json")] == ["messages.json"]

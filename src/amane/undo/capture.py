@@ -43,6 +43,8 @@ class Recorder:
         self._parents: dict[tuple[str, Any], dict[str, Any]] = {}
         self.entries: list[dict[str, Any]] = []
         self.committed = False
+        self.side_path = self._dir / f"{self._name}.db"
+        """这条记录另带的大文件 (译文库备份) 放这里; 记录丢弃、清理时一起删."""
 
     async def capture(self, table: str, values: Iterable[Any], column: str = "id") -> int:
         """``table`` 里 ``column`` 在 ``values`` 中的行, 连同引用它们的子表行 (逐层) 取前像并写进留档. 返回直接命中的行数."""
@@ -163,6 +165,8 @@ class Recorder:
         }
         self._parents = {k: v for k, v in self._parents.items() if k in gone}
         await self._write(self.entries)
+        if self.side_path.is_file():
+            self.record.bytes += self.side_path.stat().st_size
         self._session.add(self.record)
         return self.record
 
@@ -174,6 +178,7 @@ class Recorder:
         return record
 
     def discard(self) -> None:
+        self.side_path.unlink(missing_ok=True)
         if self.record.file:
             (self._dir / self.record.file).unlink(missing_ok=True)
             self.record.file = ""

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -17,7 +18,8 @@ LOSSY_KEY = "data_dir/translation_cache"
 
 def _runtime(tmp_path: Path, cache: TranslationCache) -> Any:
     config = SimpleNamespace(cold=SimpleNamespace(data_dir=tmp_path, log_dir=tmp_path / "logs"))
-    return cast("Any", SimpleNamespace(running_task_count=0, translation_cache=cache, config=config))
+    repo = SimpleNamespace(record_translation_clear=AsyncMock())  # 备份另在 tests/undo 里测
+    return cast("Any", SimpleNamespace(running_task_count=0, translation_cache=cache, config=config, repo=repo))
 
 
 @pytest.mark.asyncio
