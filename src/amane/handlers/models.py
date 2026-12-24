@@ -336,6 +336,8 @@ class PlotOutcome(StrEnum):  # (fork)
     """模型答的不是译文."""
     RESIDUE = "residue"
     """译文采用了, 但还夹着漏译的日文."""
+    FLAWED = "flawed"
+    """译文采用了, 但译后检查还有毛病 (名字、年份年龄丢失等); 换问法再试."""
     UNAVAILABLE = "unavailable"
     """翻译服务没给出译文 (连不上 / 超时 / 出错), 库里已有的中文简介留着没动."""
 
@@ -2371,6 +2373,7 @@ class ActorOverviewTranslatePayload(BaseModel):
     confirm_all: bool = Field(
         default=False, description="演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)"
     )
+    retried: int = Field(default=0, ge=0, description="(fork) 译后检查有毛病而排队再试的第几次")
     push_after: bool = Field(
         default=False,
         description="处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)",

@@ -22,7 +22,7 @@ from .models import OverviewTranslationStatus
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from .models import Actor, ActorOverviewTranslation
+    from .models import Actor, ActorOverviewTranslation, ActorTaglineTranslation
 
 _WIKI_HOST = re.compile(r"^https?://([a-z][a-z-]*)\.wikipedia\.org/", re.IGNORECASE)
 
@@ -127,6 +127,17 @@ def _overview_snapshot_birthday(actor: Actor) -> str | None:
     snapshot = (actor.raw or {}).get(site) if isinstance(site, str) else None
     value = snapshot.get("birthday") if isinstance(snapshot, dict) else None
     return value if isinstance(value, str) else None
+
+
+def display_tagline(actor: Actor, row: ActorTaglineTranslation | None) -> str | None:
+    """(fork) 一句话介绍的显示值: 有 ok 的译文取译文; 同样去掉和档案矛盾的出生年."""
+    shown = actor.tagline
+    if row is not None and row.status is OverviewTranslationStatus.OK and row.translated_text:
+        shown = row.translated_text
+    site = (actor.field_sources or {}).get(str(ActorField.TAGLINE))
+    snapshot = (actor.raw or {}).get(site) if isinstance(site, str) else None
+    written = snapshot.get("birthday") if isinstance(snapshot, dict) else None
+    return drop_conflicting_date(shown, written if isinstance(written, str) else None, actor.birthday)
 
 
 def display_overview(actor: Actor, row: ActorOverviewTranslation | None) -> str | None:

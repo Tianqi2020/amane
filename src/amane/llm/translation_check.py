@@ -21,7 +21,15 @@ from ..utils.language import is_chinese_target
 from .term_guard import compiled_term, squash
 from .term_keep import is_common_katakana, is_genre_word
 
-__all__ = ["CHECK_PREFIX", "Issue", "blocking_reason", "check_translation", "issue_summary", "severity"]
+__all__ = [
+    "CHECK_PREFIX",
+    "Issue",
+    "blocking_reason",
+    "check_translation",
+    "issue_summary",
+    "japanese_sentences",
+    "severity",
+]
 
 CHECK_PREFIX = "quality:"
 """译文记录 ``error_kind`` 里记毛病时的前缀: ``quality:name_lost,year_lost``."""
@@ -292,6 +300,11 @@ def _untranslated_sentences(translated: str, keep: Iterable[str]) -> list[Issue]
         if hira >= 6 and hira / (hira + han) >= 0.3:
             return [Issue("sentence_untranslated", True, sentence[:30])]
     return []
+
+
+def japanese_sentences(text: str) -> list[str]:
+    """中文文字里整句仍是日文的那些句子 (原样, 可直接在 ``text`` 里替换)."""
+    return [s for s in _sentences(text) if _untranslated_sentences(s, ())]
 
 
 # ---------- 名字与零散假名 ----------

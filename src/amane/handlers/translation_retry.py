@@ -48,6 +48,8 @@ def plot_outcome(recorder: TranslationRecorder, failed: Collection[str]) -> Plot
         if TranslationFailureKind.INVALID_OUTPUT in kinds:
             return PlotOutcome.INVALID_OUTPUT
         return PlotOutcome.UNAVAILABLE if recorder.plot_kept else None
+    if recorder.plot_flawed:
+        return PlotOutcome.FLAWED
     if recorder.plot_residue:
         return PlotOutcome.RESIDUE
     return PlotOutcome.OK if MetadataField.PLOT in recorder.answered else None
