@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from ..enums import MetadataField
 from . import unmask_guards as guards
-from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus, load_lexicon
+from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
 
 _WINDOW = 40
 """题面里打码两侧各取几个字."""
@@ -55,10 +55,10 @@ class UnmaskAnswer(BaseModel):
 
 
 def askable(span: UnmaskSpan) -> bool:
-    """这一处值不值得问大模型: 待审、候选不止一个、没有来源给的写法、不是按设置留给人定的未成年词."""
+    """这一处值不值得问大模型: 待审、候选不止一个 (只露一个假名、词表不自动填的一个候选也问)、没有来源给的写法、不是按设置留给人定的未成年词."""
     return (
         span.status is UnmaskStatus.REVIEW
-        and len(span.options) >= 2
+        and len(span.options) >= (1 if span.reason == guards.ASK_MODEL_REASON else 2)
         and not span.sources
         and len(span.masked) == span.end - span.start
         and all(len(option) == len(span.masked) for option in span.options)
@@ -71,7 +71,8 @@ def _refused(record: FieldUnmask, span: UnmaskSpan, choice: str) -> bool:
         return False
     text = record.original[: span.start] + choice + record.original[span.end :]
     word = span.words[span.options.index(choice)]
-    return guards.blocked_reason(text, (), span.start, span.end, word, load_lexicon().minor) is not None
+    reason = guards.blocked_reason(text, (), span.start, span.end, word)
+    return reason is not None and not guards.model_may_decide(reason, word)
 
 
 def _askable_in(record: FieldUnmask, span: UnmaskSpan) -> bool:

@@ -33,10 +33,10 @@ def _restore(value: str) -> str:
         "●待ち合わせ\n●待ち合わせ",
         # 段末的评价记号.
         "感度は最高◎",
-        # 只露一个假名, 左边不是词的边界.
+        # 只露一个假名, 左边不是词的边界 (「幼…」一类不交大模型).
         "マドンナのお●なさの残る顔",
         "欲情して●い、責める",
-        # minor 词只露一个字.
+        # minor 词没有明文.
         "絶頂●淫乱尻",
         "今風ロ●せなちゃん",
         "型番K-●S 5●33を着せる",
@@ -88,14 +88,31 @@ def test_competing_word_leaves_it_to_the_model() -> None:
     assert {"犯", "買"} <= set(span.options)
 
 
-def test_llm_cannot_fill_weak_minor_word() -> None:
-    value = "J●制服リフレ"
+@pytest.mark.parametrize("value", ["J●制服リフレ", "女子●生", "今風ロ●せなちゃん"])
+def test_minor_words_never_reach_the_model(value: str) -> None:
     got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == value
+    assert [(span.status, span.reason) for span in spans] == [(UnmaskStatus.KEPT, guards.MINOR_REASON)]
+    record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=got, spans=spans)
+    assert build_questions([record]) == []
+
+
+def test_weak_kana_verb_is_left_to_the_model() -> None:
+    """左边不是词界的「●す」: 词表不自动填, 大模型看上下文有把握才填."""
+    value = "強請って●す場面"
+    got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == value
+    assert [(s.status, s.options, s.reason) for s in spans] == [(UnmaskStatus.REVIEW, ["犯"], guards.ASK_MODEL_REASON)]
     record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=got, spans=spans)
     questions = build_questions([record])
-    assert questions
-    ruling = UnmaskRuling(id=1, choice="K", confidence=1)
-    assert apply_rulings([record], questions, {1: ruling}, 0.5) == [record]
+    [done] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, choice="犯", confidence=0.9)}, 0.8)
+    assert done.restored == "強請って犯す場面"
+    assert apply_rulings([record], questions, {1: UnmaskRuling(id=1, confidence=0.9)}, 0.8) == [record]
+
+
+def test_split_mask_maker_word() -> None:
+    """长的片商伏字分在两段打码里 (「オチ●チ●」)."""
+    assert _restore("大きなオチ●チ●を") == "大きなオチンチンを"
 
 
 def test_source_plain_text_still_wins_for_weak_words() -> None:
@@ -120,13 +137,24 @@ def test_rescue_source_needs_whole_match(other: str, restored: str) -> None:
 
 def test_new_words_are_in_lexicon() -> None:
     words = {word for word, _ in load_lexicon().words}
-    assert {"オナニー", "ザーメン", "ペニス", "睡眠薬", "睡眠姦", "人身売買", "売春", "虐げら"} <= words
+    assert {
+        "オナニー",
+        "ザーメン",
+        "ペニス",
+        "睡眠薬",
+        "睡眠姦",
+        "人身売買",
+        "売春",
+        "虐げら",
+        "デカチン",
+        "グループライン",
+    } <= words
 
 
 def test_doubled_fill_is_refused() -> None:
     """填进去的字和紧挨的字相同、词里又没有这个叠法 (「睡睡姦」): 不填."""
-    assert guards.blocked_reason("睡睡姦", (), 1, 2, "睡姦", ()) == guards.DOUBLED_REASON
-    assert guards.blocked_reason("ちんちん", (), 2, 3, "ちんちん", ()) is None
+    assert guards.blocked_reason("睡睡姦", (), 1, 2, "睡姦") == guards.DOUBLED_REASON
+    assert guards.blocked_reason("ちんちん", (), 2, 3, "ちんちん") is None
     value = "近親の睡●姦の記録"
     got, spans = unmask_text(value, {}, DEFAULT)
     record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=got, spans=spans)

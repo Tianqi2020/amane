@@ -28,15 +28,26 @@ _LETTER_MASKS = frozenset("●○〇◯")
 
 BULLET_REASON = "项目符号或强调符号, 不是打码, 原样保留"
 NAME_REASON = "一个片假名词里有几处符号, 多半是专有名称, 保留打码"
-WEAK_MINOR_REASON = "只露出一个字、又没有来源写明原文, 不填「{}」, 保留打码"
+MINOR_REASON = "涉及未成年的词、没有来源写明原文, 保留打码"
 WEAK_KANA_REASON = "只露出一个假名、左边不是词的边界, 保留打码"
+ASK_MODEL_REASON = "只露出一个假名、左边不是词的边界: 词表不自动填, 交大模型看上下文判"
+"""待审 (大模型只有一个候选也问), 不在 ``REASONS`` 里."""
 DOUBLED_REASON = "填上会出现词表里没有的叠字, 保留打码"
 PLACE_REASON = "后面紧跟地名用字, 多半是地名, 保留打码"
 CODE_REASON = "像型号或代号, 保留打码"
 LETTER_DIGIT_REASON = "单个字母加打码再接数字, 分不出是哪个词, 保留打码"
 
 REASONS = frozenset(
-    {BULLET_REASON, NAME_REASON, WEAK_KANA_REASON, DOUBLED_REASON, PLACE_REASON, CODE_REASON, LETTER_DIGIT_REASON}
+    {
+        BULLET_REASON,
+        NAME_REASON,
+        MINOR_REASON,
+        WEAK_KANA_REASON,
+        DOUBLED_REASON,
+        PLACE_REASON,
+        CODE_REASON,
+        LETTER_DIGIT_REASON,
+    }
 )
 
 
@@ -88,19 +99,14 @@ def word_start(restored: str, s: int, e: int, word: str) -> int | None:
     return None
 
 
-def blocked_reason(
-    restored: str, breaks: Collection[int], s: int, e: int, word: str, minor: Collection[str]
-) -> str | None:
-    """按词表 (或大模型) 把 ``[s, e)`` 填成 ``word`` 的一部分时, 不该填的理由; 可以填返回 None."""
+def blocked_reason(restored: str, breaks: Collection[int], s: int, e: int, word: str) -> str | None:
+    """按词表 (或大模型) 把 ``[s, e)`` 填成 ``word`` 的一部分时, 不该填的理由; 可以填返回 None.
+
+    ``WEAK_KANA_REASON`` 排在最后: 返回它说明别的几道都过了, 只差上下文判断 (可以问大模型, 见 ``model_may_decide``)."""
     at = word_start(restored, s, e, word)
     if at is None:
         return None
     end = at + len(word)
-    visible = [i for i in range(at, end) if not s <= i < e]
-    if word in minor and len(visible) == 1:
-        return WEAK_MINOR_REASON.format(word)
-    if len(visible) == 1 and _KANA.match(restored[visible[0]]) and not _word_boundary(restored, breaks, at):
-        return WEAK_KANA_REASON
     for i, j in ((s - 1, s), (e - 1, e)):
         if i >= 0 and j < len(restored) and restored[i] == restored[j] and not (at <= i and j < end):
             return DOUBLED_REASON
@@ -109,7 +115,15 @@ def blocked_reason(
         return PLACE_REASON
     if _LATIN_WORD.fullmatch(word) and (_CODE_LEFT.search(restored[:at]) or _CODE_RIGHT.match(rest)):
         return CODE_REASON
+    visible = [i for i in range(at, end) if not s <= i < e]
+    if len(visible) == 1 and _KANA.match(restored[visible[0]]) and not _word_boundary(restored, breaks, at):
+        return WEAK_KANA_REASON
     return None
+
+
+def model_may_decide(reason: str, word: str) -> bool:
+    """只差上下文的 (露出太少的动词之类) 交大模型判; 「幼…」一类涉及未成年的不交."""
+    return reason == WEAK_KANA_REASON and not word.startswith("幼")
 
 
 def _word_boundary(text: str, breaks: Collection[int], at: int) -> bool:
@@ -121,8 +135,6 @@ def _word_boundary(text: str, breaks: Collection[int], at: int) -> bool:
     return left in _PARTICLES or left in _KATAKANA_PARTICLES
 
 
-def option_reason(
-    text: str, breaks: Collection[int], s: int, e: int, fill: str, word: str, minor: Collection[str]
-) -> str | None:
+def option_reason(text: str, breaks: Collection[int], s: int, e: int, fill: str, word: str) -> str | None:
     """同 ``blocked_reason``, 给还没填的文本和候选写法."""
-    return blocked_reason(text[:s] + fill + text[e:], breaks, s, e, word, minor)
+    return blocked_reason(text[:s] + fill + text[e:], breaks, s, e, word)

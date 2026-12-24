@@ -17,8 +17,8 @@
 6. 再定不了的, 由调用方问大模型 (``aggregate/unmask_llm.py``, ``UnmaskMethod.LLM``): 只接受落在候选里且把握度达到门槛的答案.
    几个整词都能填的处全库同一个判定 (``aggregate/unmask_word.py``): 全库人工判定先套, 再按候选整词问一次大模型.
 
-「中学生」「JK」「ロリ」等词 (词表 ``minor``) 是片商的营销话术: 日本影片的出演者都是成年人 (用户 12-18), 与别的词一样按依据还原,
-不再有任何特殊对待 (设置 ``unmask.minor_words`` 已弃用、恒为开).
+(fork) 「中学生」「JK」「ロリ」等词 (词表 ``minor``) 只按明文还原 (来源明文、同片证据、人工判定); 词表与大模型都不填,
+没有明文就保留打码, 不进待审 (设置 ``unmask.minor_words`` 已弃用、恒为开).
 
 取值来自旧 NFO 时, MDCx 补过的位置 (别的来源在那里打码) 先重新打码再走上面的判定, 定不了的沿用 NFO 的字.
 
@@ -425,6 +425,10 @@ def has_word_mask(text: str) -> bool:
     return any(any(ch not in _SEPARATOR_MASKS for ch in compact[s:e]) for s, e in mask_runs(compact))
 
 
+_MIN_SPLIT_WORD = 4
+"""(fork) 词至少这么长才允许分在几段打码里."""
+
+
 @dataclass(frozen=True)
 class _Candidate:
     start: int
@@ -444,7 +448,8 @@ def _candidates(text: str, s: int, e: int, lexicon: Lexicon) -> list[_Candidate]
             for k in range(n):
                 ch = text[start + k]
                 if ch in MASK_CHARS:
-                    if not s <= start + k < e:
+                    # (fork) 「オチ●チ●」: 长的片商伏字词可以同时盖住几段打码, 别的词不行.
+                    if not s <= start + k < e and not (cls is LexiconClass.MAKER and n >= _MIN_SPLIT_WORD):
                         ok = False
                         break
                 elif ch == word[k]:
@@ -453,7 +458,7 @@ def _candidates(text: str, s: int, e: int, lexicon: Lexicon) -> list[_Candidate]
                     ok = False
                     break
             # 露出的字不少于打码字: 「おっぱい○○の」只露一个「い」, 不拿来填「いじめ」.
-            if ok and visible >= e - s and not _inside_latin_word(text, start, start + n, word):
+            if ok and visible >= n - visible and not _inside_latin_word(text, start, start + n, word):
                 out.append(_Candidate(start, word, cls, visible))
     return out
 
@@ -790,6 +795,11 @@ def _minor_word(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> str |
     return None
 
 
+def _minor_unstated(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> bool:
+    """(fork) 没有明文、只靠词表或大模型时, 这个填法会不会拼出涉及未成年的词 (会就保留打码)."""
+    return _minor_word(text, s, e, fill, lexicon) is not None
+
+
 _MINOR_REASON = "涉及未成年的词「{}」, 按设置留给人定"
 
 
@@ -959,6 +969,9 @@ def _judge(
                 return evidence
         if guards.letter_before_digit(base.text, s, e):
             return where.span(UnmaskStatus.KEPT, reason=guards.LETTER_DIGIT_REASON)
+        # (fork) 有候选会拼出涉及未成年的词: 没有明文就保留, 不进待审、不问大模型.
+        if any(_minor_unstated(base.text, s, e, fill, lexicon) for fill in decision.options):
+            return where.span(UnmaskStatus.KEPT, reason=guards.MINOR_REASON)
         return where.span(
             UnmaskStatus.REVIEW,
             options=list(decision.options),
@@ -973,7 +986,9 @@ def _judge(
     }[decision.verdict]
     assert decision.fill is not None
     assert decision.word is not None
-    reason = guards.option_reason(base.text, base.breaks, s, e, decision.fill, decision.word, lexicon.minor)
+    reason = guards.option_reason(base.text, base.breaks, s, e, decision.fill, decision.word)
+    if _minor_unstated(base.text, s, e, decision.fill, lexicon):
+        reason = guards.MINOR_REASON
     if reason is not None:
         if guards.letter_before_digit(base.text, s, e):
             reason = guards.LETTER_DIGIT_REASON
@@ -982,14 +997,20 @@ def _judge(
         evidence = _evidence_span(where, found, stated, lexicon, options) if found else None
         if evidence is not None and not _minor_blocked(base.text, s, e, evidence, options, lexicon):
             return evidence
-        return where.span(UnmaskStatus.KEPT, reason=reason)
-    minor = None if options.minor_words else _minor_word(base.text, s, e, decision.fill, lexicon)
+        if decision.cls is LexiconClass.MAKER and not options.maker_masks:
+            return where.span(UnmaskStatus.KEPT, reason=reason)
+        if not guards.model_may_decide(reason, decision.word):
+            return where.span(UnmaskStatus.KEPT, reason=reason)
+        return where.span(
+            UnmaskStatus.REVIEW,
+            options=[decision.fill],
+            words=[decision.word],
+            suggestion=decision.fill,
+            reason=guards.ASK_MODEL_REASON,
+        )
     reason = decision.reason
     if decision.cls is LexiconClass.MAKER and not options.maker_masks:
         status = UnmaskStatus.KEPT
-    elif minor is not None:
-        status = UnmaskStatus.REVIEW
-        reason = "; ".join(r for r in (reason, _MINOR_REASON.format(minor)) if r)
     elif options.lexicon_auto:
         status = UnmaskStatus.APPLIED
     else:
