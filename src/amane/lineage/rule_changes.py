@@ -196,6 +196,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="A3-avatar",
+        title="选头像: 占位图与横图不用, 太小的排最后, javdb 头像不做水印判定, 通用名查到的 gfriends 图要有作品依据",
+        effective_at=datetime(2026, 12, 24, 6, 51, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

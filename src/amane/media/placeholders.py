@@ -119,6 +119,11 @@ HOST_RULES: tuple[HostRule, ...] = (
         source="2026-12-16 开发库实测: images/noimage_600x404.jpg (600x404, 10410 B), CLUB-144 的 thumb_urls 里有它",
         sha256={"9429510cf1eb289a0071f54be03f1312c70f29f807d002ae895bce2bd4673eb2": 10410},
     ),
+    HostRule(  # (fork) minnano 的「没有照片」图
+        hosts=("www.minnano-av.com",),
+        source="开发库实测: 演员页没有照片时给 p_actress_125_125/000/np.gif",
+        url_markers=("/np.gif",),
+    ),
     HostRule(
         hosts=("www.javbus.com", "www.minnano-av.com"),
         source=f"{_MEASURED} 实测: 403 text/html, 拦截还是不存在分不清, 一律「无法核对」, 不登记已下架语义",

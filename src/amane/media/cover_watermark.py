@@ -39,10 +39,13 @@ BAND_STRONG_SHARE = 0.015
 
 
 def is_watermarked_url(url: str) -> bool:
-    """占位图 (「没有图」) 不是封面, 不算带水印的封面."""
+    """占位图 (「没有图」) 不是封面, 不算带水印的封面. 演员头像 (``/avatars/``) 没有水印, 小图又比字样小判不了, 也不算."""
     if is_placeholder_url(url):
         return False
-    host = (urlsplit(url).hostname or "").lower()
+    parts = urlsplit(url)
+    if parts.path.lower().startswith("/avatars/"):
+        return False
+    host = (parts.hostname or "").lower()
     return any(host == h or host.endswith(f".{h}") for h in WATERMARKED_HOSTS)
 
 

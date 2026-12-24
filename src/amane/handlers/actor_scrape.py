@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_scrape_result
+from ..aggregate.actor_avatar import bad_avatar, order_avatars  # (fork)
 from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
@@ -94,7 +95,9 @@ from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_f
 from ..db.repos.facet_helpers import gender_source_label
 from ..enums import ActorField, ActorGender, MetadataField, SiteName
 from ..lineage.rule_changes import processed_before_latest_rule  # (fork)
+from ..media.images import probe_oriented_size  # (fork)
 from ..media.placeholders import size_policy_from_config
+from ..media.rejections import retry_scope  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import FailureReason, SourceError
 from ..net.urls import normalize_detail_url
@@ -108,6 +111,7 @@ from ..utils.language import needs_llm_translation
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
 from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
+from .actor_avatar import pick_avatars  # (fork)
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
@@ -886,6 +890,24 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             clean, blocked_aliases = await self._clean_aliases(actor, merged.aliases, rec, resolution)
             merged = merged.model_copy(update={"aliases": clean})
 
+        choose = ActorField.IMAGE_URLS not in locked_fields_of(actor)  # (fork) 选头像: 锁定的不动
+        if choose:
+            merged = merged.model_copy(
+                update={
+                    "image_urls": await pick_avatars(
+                        self._repo,
+                        self._resource_store,
+                        actor,
+                        merged.image_urls,
+                        aliases=existing_aliases,
+                        pages={
+                            SiteName(k): v
+                            for k, v in {**resolution.kept, SiteName.GFRIENDS: by_site.get(SiteName.GFRIENDS)}.items()
+                        },
+                    )
+                }
+            )
+
         if cfg.download_images and merged.image_urls and self._web_client is not None and not payload.offline:
             policy = size_policy_from_config(self._config.scraping)
             image_origin: dict[str, str] = {}
@@ -906,8 +928,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         # 界面要用时经图片代理按需下载
                         rec.info("actor image skipped: slow image host (earlier image landed)", url=url)
                         continue
-                    got = await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
-                    landed = landed or got is not None
+                    with retry_scope(CacheKind.metadata not in payload.use_cache):  # (fork)
+                        got = await self._resource_store.acquire(
+                            url, self._web_client, kind="actor", size_policy=policy
+                        )
+                    # (fork) 下到的是横图 / 太小的不算: 接着下后面的候选
+                    landed = landed or (got is not None and not bad_avatar(probe_oriented_size(got)))
+            if choose:  # (fork) 下完才量得出尺寸: 再排一次
+                merged = merged.model_copy(
+                    update={"image_urls": await order_avatars(merged.image_urls, self._resource_store)}
+                )
         await self.report_progress(progress_total - 1, progress_total, "images")
 
         # 本次没真正取到的站, 库里的旧快照保留 (数据三层: 外部原始数据): 缓存命中的原样不动 (含 _ 开头的内部键,

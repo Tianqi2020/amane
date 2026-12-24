@@ -185,6 +185,7 @@ from .identity import (
 )
 from .label_guard import LABEL_IS_MAKER_NOTE, label_copies_maker  # (fork)
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
+from .media_urls import drop_unusable_media  # (fork)
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
 from .official_cast import SHORT_NAME_HELD_WARNING, HeldName, hold_single_site_short_names, reconcile_official_cast
 from .on_demand_gate import (  # (fork) 按需站请求闸门
@@ -593,6 +594,8 @@ async def aggregate(
     for text in warnings:
         current().warning("actors may be incomplete", number=query.number, detail=text)
     from .stills_rescue import capture_stills_context  # (fork) 下架片剧照兜底 (引擎在它之前加载, 不能放模块顶部)
+
+    drop_unusable_media(state.result, state.usable, query.number)  # (fork) 空地址图片与挂错的预告片
 
     return AggregateResult(
         stills_context=capture_stills_context(graph, state),  # (fork) 下架片剧照兜底

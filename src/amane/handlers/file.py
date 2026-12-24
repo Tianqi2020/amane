@@ -54,6 +54,7 @@ from ..media.nfo_backup import NfoBackupOutcome, backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
+from ..media.still_choice import with_whole_sets  # (fork)
 from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
@@ -1746,6 +1747,7 @@ async def _download_images_via_store(
             if source_video is not None:  # (fork) 有源目录: 先只用非兜底站, 兜底站与存档兜底留到确认没有旧剧照之后
                 deferred_keys = round_added_keys(extrafanart_by_site, metadata.raw)
                 priority = [k for k in priority if k not in deferred_keys]
+                priority = with_whole_sets(extrafanart_by_site, priority)  # (fork) 只有一两张时让整套的组参与
             extrafanart = await store.acquire_extrafanart(
                 extrafanart_by_site,
                 priority,
