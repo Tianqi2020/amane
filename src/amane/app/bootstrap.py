@@ -83,6 +83,7 @@ from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
+from ..scheduler import pause_state  # (fork)
 from ..scheduler.auto_dedup_retry import AutoDedupRetry  # (fork)
 from ..scheduler.auto_model_rerun import AutoModelRerun  # (fork)
 from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
@@ -91,6 +92,8 @@ from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
+from ..scheduler.retry_counts import FILE_NAME as RETRY_COUNTS_FILE
+from ..scheduler.retry_counts import RetryCounts  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.watcher import watcher_observer_timeout  # (fork) 轮询间隔
 from ..scheduler.worker import (
@@ -613,6 +616,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         ),  # (fork) 与重建 worker 时同一个构造
     )
     repo.set_group_notifier(worker.notify_groups)
+    if paused := pause_state.load(cold.data_dir):  # (fork) 重启前按下的暂停还在
+        worker.set_paused(True)
+        logger.warning("worker stays paused across restart", paused_by=paused.by, paused_at=paused.at.isoformat())
     resume_pending = False
     resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start
@@ -798,11 +804,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     retranslate_task = asyncio.create_task(  # (fork) 翻译失败的自动重译
         AutoRetranslate(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
     )
+    retry_counts = RetryCounts(cold.data_dir / RETRY_COUNTS_FILE)  # (fork) 重试次数重启不清零
     dedup_retry_task = asyncio.create_task(
-        AutoDedupRetry(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
+        AutoDedupRetry(repo, lambda: config.hot, counts=retry_counts).run() if holds_ok else asyncio.sleep(0)
     )  # (fork) 查重待审因模型失败的自动重判
     model_rerun_task = asyncio.create_task(
-        AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store).run() if holds_ok else asyncio.sleep(0)
+        AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store, counts=retry_counts).run()
+        if holds_ok
+        else asyncio.sleep(0)
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
 
     logger.info("amane service ready")

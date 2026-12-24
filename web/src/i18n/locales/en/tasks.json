@@ -1464,7 +1464,9 @@
   },
   "worker": {
     "pause": "Pause",
-    "resume": "Resume"
+    "resume": "Resume",
+    "pausedByUser": "You paused the task engine at {{time}} (it stays paused after a restart)",
+    "pausedBySystem": "A script paused the task engine at {{time}} (it stays paused after a restart)"
   },
   "groups": {
     "kind": {

@@ -1383,7 +1383,9 @@
   },
   "worker": {
     "pause": "暂停",
-    "resume": "恢复"
+    "resume": "恢复",
+    "pausedByUser": "你在 {{time}} 暂停了任务引擎（重启后仍是暂停）",
+    "pausedBySystem": "脚本或线程在 {{time}} 暂停了任务引擎（重启后仍是暂停）"
   },
   "groups": {
     "kind": {

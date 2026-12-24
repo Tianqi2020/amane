@@ -90,6 +90,9 @@ from ...handlers import (
 )
 from ...handlers.scrape_parts import clean_site_names
 from ...parsing import ContentType, infer_content_type, parse_file_info
+from ...task_warnings import RESULT_KEY as RESULT_WARNINGS_KEY
+from ...task_warnings import TaskWarning  # (fork)
+from ...transient import RESULT_KEY as RESULT_TRANSIENT_KEY
 
 
 def task_retried_by(task: Task) -> int | None:  # (fork)
@@ -203,6 +206,8 @@ class TaskListItem(BaseModel):
     """刮削任务: 兜底来源请求失败的 (``rescue_failures`` 里还有这个任务记的、未解决的行); 详情的结果里列出站与原因."""
     translation_failed_descendants: int = 0
     """翻译失败的后裔刮削任务数 (含多层); 计算范围同 pending_descendants."""
+    warning_count: int = 0  # (fork)
+    """「完成但有问题」的条数合计 (详情的 ``warnings`` 列出步骤、对象、原因)."""
     retried_by: int | None = None  # (fork)
     """失败任务已被哪个新任务重试 (新任务 id); 带它的失败任务不计入请求组的失败数."""
     error_kind: TaskErrorKind | None = None  # (fork)
@@ -241,6 +246,8 @@ class TaskResponse(TaskListItem):
     result: TaskResultPayload | None = None
     rescue_failures: list[TaskRescueFailure] = Field(default_factory=list)  # (fork)
     """这个任务记下的未解决兜底来源失败行 (只在详情里给); 固定失败与暂时失败分开标, 暂时失败带下次自动重试时间."""
+    warnings: list[TaskWarning] = Field(default_factory=list)  # (fork)
+    """任务做完了但有问题的步骤 (只在详情里给)."""
 
     @field_validator("result", mode="before")
     @classmethod
@@ -249,7 +256,8 @@ class TaskResponse(TaskListItem):
         if value is None or isinstance(value, BaseModel):
             return value
         if isinstance(value, dict):  # (fork) 任务页的内部标记键不属于结果载荷
-            value = {k: v for k, v in value.items() if k not in (RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY)}
+            internal = (RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY, RESULT_WARNINGS_KEY, RESULT_TRANSIENT_KEY)
+            value = {k: v for k, v in value.items() if k not in internal}
             if not value:
                 return None
         try:
@@ -337,6 +345,8 @@ class TaskBatchResponse(BaseModel):
 class TaskWorkerResponse(BaseModel):
     paused: bool
     held_types: list[TaskType] = Field(default_factory=list, description="被挡住 (不认领) 的任务类型")
+    paused_by: str | None = Field(default=None, description="(fork) 按下暂停的是谁: user / system; 重启后保留")
+    paused_at: datetime | None = Field(default=None, description="(fork) 什么时候暂停的")
 
 
 class TaskWorkerHoldRequest(BaseModel):
