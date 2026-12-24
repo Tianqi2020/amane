@@ -152,7 +152,7 @@ async def test_excluded_other_film_never_leaks_and_a_deliberate_leak_is_traceabl
     assemble = engine._assemble_url_fields  # 图片另有一道挡 (被排除站的图不进候选), 一起放开
 
     def leaky(*args: Any, **kwargs: Any) -> None:
-        assemble(*args, **{**kwargs, "barred": ()})
+        assemble(*args, **{**kwargs, "barred": (), "demoted": ()})
 
     monkeypatch.setattr(engine, "_assemble_url_fields", leaky)
     await run()  # 再刮一次, 这回引擎把被排除站的值也算进去了
