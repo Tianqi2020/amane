@@ -160,7 +160,12 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         continue
                     await asyncio.sleep(interval)
                     read_at = datetime.now(UTC)
-                    found = await find_legacy_nfo(Path(media.path), row.number)
+                    try:
+                        found = await find_legacy_nfo(Path(media.path), row.number)
+                    except OSError as exc:  # (fork) 读不出单独计数, 不算「没有旧 NFO」
+                        logger.warning("legacy nfo unreadable", path=media.path, error=str(exc))
+                        result.nfo_unreadable += 1
+                        continue
                     parsed = parse_nfo(found.content, row.number, tag_rules=self._nfo_tag_rules) if found else None
                     if found is None or parsed is None:
                         result.nfo_missing += 1

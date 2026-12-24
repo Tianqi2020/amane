@@ -249,12 +249,20 @@ class LegacyNfoFile:
         return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=self.mtime_ns // 1000)
 
 
-def _read_limited(path: Path) -> tuple[bytes, os.stat_result] | None:
+def _read_strict(path: Path) -> tuple[bytes, os.stat_result] | None:
+    """文件不在或超过上限返回 ``None``; (fork) 读不出抛 ``OSError``: 读不到不等于没有旧 NFO."""
     try:
         stat = path.stat()
         if stat.st_size > _MAX_NFO_BYTES:
             return None
         return path.read_bytes(), stat
+    except FileNotFoundError:
+        return None
+
+
+def _read_limited(path: Path) -> tuple[bytes, os.stat_result] | None:
+    try:
+        return _read_strict(path)
     except OSError:
         return None
 
@@ -309,32 +317,46 @@ def find_legacy_nfo(video_path: Path, number: str) -> LegacyNfoFile | None:
     与番号一致的那一份, 备份优先. 同名文件不校验 ``<num>``: 旧 NFO 的番号本身可能写错.
     带 Amane 标记的 ``movie.nfo`` 副本 (``media/movie_nfo.py``) 是本程序自己的输出, 不当旧 NFO. 普通 NFO 没有作者标记,
     认不出是不是本程序写的 (未解决: 整理后新目录里只剩本程序写的 NFO 时, 之后的带文件导入会把它当旧 NFO).
+
+    (fork) 目录列不出、候选文件读不出且别处也没找到时抛 ``OSError``, 调用方记成出错, 不能记成「没有旧 NFO」.
     """
     directory = video_path.parent
     same_name = directory / f"{video_path.stem}{NFO_SUFFIX}"
+    unreadable: OSError | None = None
     for candidate in (nfo_backup_path(same_name), same_name):
-        if candidate.is_file():
-            read = _read_limited(candidate)
-            if read is not None and mirror_source_name(read[0]) is None:
-                return _legacy_file(candidate, read)
+        try:
+            read = _read_strict(candidate)
+        except IsADirectoryError:
+            continue
+        except OSError as exc:
+            unreadable = exc
+            continue
+        if read is not None and mirror_source_name(read[0]) is None:
+            return _legacy_file(candidate, read)
 
     try:
         entries = sorted(directory.iterdir(), key=lambda p: (not is_nfo_backup(p), p.name))
-    except OSError:
+    except FileNotFoundError, NotADirectoryError:
         return None
     wanted = _normalize_number(number)
     for entry in entries:
         name = entry.name.lower()
         if not name.endswith((NFO_SUFFIX, NFO_SUFFIX + NFO_BACKUP_SUFFIX)):
             continue
-        if not entry.is_file():
+        if entry.is_dir():
             continue
-        read = _read_limited(entry)
+        try:
+            read = _read_strict(entry)
+        except OSError as exc:
+            unreadable = exc
+            continue
         if read is None or mirror_source_name(read[0]) is not None:
             continue
         found = nfo_number(read[0])
         if found is not None and _normalize_number(found) == wanted:
             return _legacy_file(entry, read)
+    if unreadable is not None:
+        raise unreadable
     return None
 
 

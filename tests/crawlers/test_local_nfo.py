@@ -369,3 +369,18 @@ async def test_crawler_fetch_applies_configured_tag_rules(tmp_path: Path, http_c
 
     assert meta is not None
     assert meta.tags == ["巨乳", "OL", "3P・4P"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["listing", "file"])
+async def test_find_legacy_nfo_unreadable_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str) -> None:
+    """(fork) 读不到不能记成「没有旧 NFO」."""
+    name = "ABC-123.nfo" if broken == "file" else "other.nfo"
+    (tmp_path / name).write_text("<movie><num>ABC-123</num></movie>", encoding="utf-8")
+
+    def offline(_self: Path) -> object:
+        raise PermissionError("offline")
+
+    monkeypatch.setattr(Path, "iterdir" if broken == "listing" else "read_bytes", offline)
+    with pytest.raises(OSError, match="offline"):
+        await find_legacy_nfo(tmp_path / "ABC-123.mp4", "ABC-123")

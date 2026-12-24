@@ -896,6 +896,8 @@ class SourcesBackfillResult(BaseModel):
     """其中与 raw 不一致的 (NAS 上的文件变过, 追加了新快照)."""
     nfo_missing: int = 0
     """库根可达但视频旁找不到 / 解析不了旧 NFO 的片数."""
+    nfo_unreadable: int = 0
+    """(fork) 目录或 NFO 读不出的视频数; 重跑会再读."""
     unreachable_roots: int = 0
     """库根不可达而跳过的库数."""
     r18dev_rechecked: int = 0

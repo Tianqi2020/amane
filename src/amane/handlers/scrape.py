@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 import structlog
 from structlog.contextvars import bind_contextvars
 
+from .. import failures
 from ..aggregate import (
     ALL_FIELDS,
     SCALAR_FIELDS,
@@ -2879,7 +2880,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """
         rec = current()
         read_at = datetime.now(UTC)
-        found = await find_legacy_nfo(Path(video_path), number)
+        try:
+            found = await find_legacy_nfo(Path(video_path), number)
+        except OSError as exc:  # (fork) 读不出记成出错, 不记「没找到」
+            rec.warning("legacy nfo unreadable", video=video_path, error=str(exc))
+            if collector is not None:
+                collector.add_attempt(
+                    FetchAttempt(key=NFO_SOURCE, outcome="error", fetched_at=read_at, reason="nfo_unreadable")
+                )
+            failures.note("legacy_nfo_read", "旧 NFO 读不出, 相关影片这次没导入", exc, hint="重刮时会再读")
+            return f"旧 NFO 读不出: {failures.reason_of(exc)}"
+        failures.ok("legacy_nfo_read")
         if found is None:
             rec.info("legacy nfo not found", video=video_path)
             if collector is not None:
