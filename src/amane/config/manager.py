@@ -1827,6 +1827,12 @@ class SurfsharkConfig(SettingsModel):
         le=10.0,
         description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变",
     )
+    max_barred: int = Field(
+        default=0,
+        ge=0,
+        le=500,
+        description="一个网站 24 小时内拦下这么多节点后, 不再为它换新的; 0 表示不限制, 直到列表里的节点都试过",
+    )
     nodes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},

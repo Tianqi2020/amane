@@ -2026,6 +2026,10 @@
           "label": "Site total limit (times)",
           "description": "The highest total request rate for one site, as a multiple of a single IP's rate, with the usual route included; each IP keeps its own rate"
         },
+        "max_barred": {
+          "label": "Blocked nodes to replace per day",
+          "description": "Once a site has blocked this many nodes within 24 hours, no more are replaced for it. 0 = no limit, until every node in the list was tried"
+        },
         "nodes": {
           "label": "Preferred nodes",
           "description": "Selected nodes are used first, except those in Japan. When empty or not enough, the lowest load is picked automatically, leaving out virtual locations"

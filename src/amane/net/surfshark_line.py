@@ -3,8 +3,8 @@
 - 会话级对象 (挂在 ``ExitHealth`` 上), 热重载时保留; 设置有变才断开重连;
 - ``exits`` 由路由在每次请求时调用: 没有连接就在后台开始连接并先返回空, 请求照走原线路, 不等待;
 - ``idle_s`` 内没有请求就断开; 连接失败、mihomo 退出或节点全部断线时, ``RETRY_S`` 后有请求才再连;
-- 只连接 ``count`` 个. 有节点断线或被正在访问的网站拦下时, 隔 ``SWAP_S`` 重连一次, 留下能用的, 其余换成没试过的;
-  一个网站一天内拦下 ``count`` 的 ``BARRED_TIMES`` 倍后不再为它换;
+- 只连接 ``count`` 个. 有节点断线或被正在访问的网站拦下时, 隔 ``SWAP_S`` 重连一次, 留下能用的, 其余换成没试过的,
+  直到补足或列表里的节点都试过; ``max_barred`` 不为 0 时, 一个网站一天内拦下这么多个后也不再换;
 - 别的代理软件正在使用的节点不连接; 使用中的节点被别的软件选中时立刻换掉;
 - 换节点前先停止分配, 等正在进行的请求结束 (最多 ``DRAIN_S``), 能用的节点上的请求不会中断;
 - 哪个节点在哪个网站被拦、上次使用了哪些节点也记在这里, 保存在 ``home`` 旁边, 重启后仍然有效.
@@ -42,8 +42,6 @@ RETRY_S = 600.0
 CHECK_S = 5.0
 SWAP_S = 300.0
 """连接后至少过多久才换节点: 每个节点先试几次, 要换的攒在一起换. 重连的几秒内请求走原线路."""
-BARRED_TIMES = 3
-"""一个网站一天内拦下的节点达到同时使用个数的这么多倍, 说明它在普遍拦 VPN, 再换也没有用."""
 DRAIN_S = 60.0
 """换节点前最多等正在进行的请求多久: 请求在发出之前还要等该节点的访问间隔."""
 SETTLE_S = 120.0
@@ -69,6 +67,7 @@ class LineSettings:
     prefer: tuple[str, ...] = ()
     skip: frozenset[str] = frozenset()
     in_use_urls: tuple[str, ...] = ()
+    max_barred: int = 0
     idle_s: float = 600.0
 
 
@@ -423,10 +422,10 @@ class NodeLine:
         return [site for site, at in self._wanted.items() if now - at < settings.idle_s]
 
     def _is_short(self, site: str, settings: LineSettings) -> bool:
-        """``site`` 可用的节点不足, 并且值得再换."""
+        """``site`` 可用的节点不足, 并且没有达到换节点的上限."""
         now = self._clock()
         barred = sum(until > now for (barred_site, _), until in self._barred.items() if barred_site == site)
-        return barred < BARRED_TIMES * settings.count and len(self._usable(site)) < settings.count
+        return (settings.max_barred == 0 or barred < settings.max_barred) and len(self._usable(site)) < settings.count
 
     async def _has_untried(self, settings: LineSettings) -> bool:
         try:

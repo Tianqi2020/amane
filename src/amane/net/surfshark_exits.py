@@ -272,6 +272,7 @@ def line_settings(hot: HotSettings) -> tuple[LineSettings | None, str | None]:
         prefer=tuple(cfg.nodes),
         skip=frozenset({*cfg.skip_nodes, hot.cloud115.repack_line_city} - {""}),  # 115 专用线路用同一把密钥
         in_use_urls=tuple(cfg.in_use_urls),
+        max_barred=cfg.max_barred,
         idle_s=cfg.idle_minutes * 60.0,
     )
     return settings, None

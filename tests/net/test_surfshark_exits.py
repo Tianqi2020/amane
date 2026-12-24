@@ -558,6 +558,7 @@ def test_settings_reach_the_line(rig: Rig) -> None:
         surfshark={
             "address": "10.9.9.9",
             "node_count": 5,
+            "max_barred": 30,
             "nodes": [" US-NYC ", "us-nyc"],
             "skip_nodes": ["ca-tor"],
             "in_use_urls": [" http://127.0.0.1:9/proxies/a ", ""],
@@ -576,6 +577,7 @@ def test_settings_reach_the_line(rig: Rig) -> None:
         180,
     )
     assert settings.in_use_urls == ("http://127.0.0.1:9/proxies/a",)
+    assert settings.max_barred == 30
     with pytest.raises(ValidationError, match="http://"):
         rig.hot(surfshark={"in_use_urls": ["127.0.0.1:9/proxies/a"]})
 

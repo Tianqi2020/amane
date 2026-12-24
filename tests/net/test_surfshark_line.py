@@ -17,7 +17,6 @@ from amane.net.nodes_in_use import nodes_in_use
 from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import (
     BARRED_S,
-    BARRED_TIMES,
     DRAIN_S,
     LOST_AFTER,
     RETRY_S,
@@ -268,17 +267,13 @@ async def test_unusable_nodes_are_swapped_and_working_ones_stay(
     assert len(mihomo.opened) == 2  # 够用了, 不再重连
 
 
-@pytest.mark.parametrize("reason", ["只在别的网站被拦", "没有别的节点", "网站在普遍拦节点"])
-async def test_nodes_are_not_swapped_in_vain(
-    make: Make, settings: LineSettings, clock: Clock, monkeypatch: pytest.MonkeyPatch, reason: str
-) -> None:
+@pytest.mark.parametrize("reason", ["只在别的网站被拦", "没有别的节点"])
+async def test_nodes_are_not_swapped_in_vain(make: Make, settings: LineSettings, clock: Clock, reason: str) -> None:
     settings = replace(settings, idle_s=10 * SWAP_S)
     mihomo = FakeMihomo()
     line = make(mihomo)
     if reason == "没有别的节点":
         settings = replace(settings, skip=frozenset(CODES[2:]))
-    if reason == "网站在普遍拦节点":
-        monkeypatch.setattr(surfshark_line, "BARRED_TIMES", 0.5)
     line.configure(settings)
     await _settled(line)
     line.bar("archive" if reason == "只在别的网站被拦" else SITE, "aa-one", "challenge")
@@ -287,27 +282,33 @@ async def test_nodes_are_not_swapped_in_vain(
     assert len(mihomo.opened) == 1 and line.status().state == "running"
 
 
-@pytest.mark.parametrize("count", [4, 10])
-async def test_a_site_that_blocks_every_node_stops_the_swapping(
-    make: Make, settings: LineSettings, clock: Clock, count: int
+@pytest.mark.parametrize(
+    ("max_barred", "batches"),
+    [
+        pytest.param(0, [4, 4, 4, 4, 4, 2], id="不限制时换到都试过为止"),
+        pytest.param(12, [4, 4, 4], id="达到上限后不再换"),
+    ],
+)
+async def test_blocked_nodes_are_replaced(
+    make: Make, settings: LineSettings, clock: Clock, max_barred: int, batches: list[int]
 ) -> None:
-    codes = [f"n{i:02}-city" for i in range(2 * BARRED_TIMES * count)]
+    codes = [f"n{i:02}-city" for i in range(22)]
 
     async def download() -> bytes:
         return server_list(codes)
 
     mihomo = FakeMihomo()
     line = make(mihomo, download=download)
-    line.configure(replace(settings, count=count, idle_s=10 * SWAP_S))
+    line.configure(replace(settings, count=4, max_barred=max_barred, idle_s=10 * SWAP_S))
     await _settled(line)
-    for opened in range(1, BARRED_TIMES + 1):
+    for opened in range(1, len(batches) + 1):
         await _wait(line, mihomo, opened)
         for code in _codes(line):
             line.bar(SITE, code, "challenge")
         clock.now += SWAP_S + 1
     await asyncio.sleep(0.05)
-    assert [len(batch) for batch in mihomo.opened] == [count] * BARRED_TIMES
-    assert len({code for batch in mihomo.opened for code in batch}) == BARRED_TIMES * count
+    assert [len(batch) for batch in mihomo.opened] == batches
+    assert len({code for batch in mihomo.opened for code in batch}) == sum(batches)
 
 
 async def test_swapping_waits_for_requests_in_progress(make: Make, settings: LineSettings, clock: Clock) -> None:
