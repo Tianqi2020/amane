@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from sqlalchemy import String, cast, func
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy import delete as sql_delete
 from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -72,7 +72,8 @@ class ActorRetryRepoMixin(RepositoryMixinBase):
             await session.commit()
 
     async def active_actor_scrape_ids(self) -> set[int]:
-        """已有排队中 / 在跑的 ``ACTOR_SCRAPE`` 的演员 id (只认 JSON 整数的 ``actor_id``)."""
+        """已有排队中 / 在跑的 ``ACTOR_SCRAPE`` 的演员 id (只认 JSON 整数的 ``actor_id``). 排队中的离线重算不计: 规则更新后一次有几千条,
+        优先级低于站点重试, 计算在内时重试要等它们全部做完."""
         path = "$.actor_id"
         extracted = func.json_extract(col(Task.payload), path)
         async with self._session() as session:
@@ -81,6 +82,10 @@ class ActorRetryRepoMixin(RepositoryMixinBase):
                     col(Task.type) == TaskType.ACTOR_SCRAPE,
                     col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING)),
                     func.json_type(col(Task.payload), path) == "integer",
+                    or_(
+                        col(Task.status) == TaskStatus.RUNNING,
+                        func.coalesce(func.json_type(col(Task.payload), "$.offline"), "") != "true",
+                    ),
                 )
             )
             return {int(v) for v in rows.all() if v is not None}

@@ -11,7 +11,14 @@ from sqlmodel import col, select
 from amane.config import HotSettings
 from amane.db.models import Task, TaskType
 from amane.handlers import actor_retry
-from amane.handlers.actor_retry import BATCH, MAX_RETRIES, MAX_WAITING, ActorRetryScheduler, schedule_actor_retries
+from amane.handlers.actor_retry import (
+    BATCH,
+    MAX_RETRIES,
+    MAX_WAITING,
+    PRIORITY,
+    ActorRetryScheduler,
+    schedule_actor_retries,
+)
 from amane.handlers.actor_site_backfill import queue_site_backfill
 
 if TYPE_CHECKING:
@@ -121,6 +128,21 @@ async def test_actor_with_active_scrape_is_not_retried_or_counted(repo: Reposito
     assert await repo.actor_site_retry_counts() == {}
     [task] = await _queued(repo)
     assert task.payload == {"actor_id": actor_id}
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["重算在排队", "重算在运行"])
+async def test_queued_offline_recompute_does_not_hold_back_the_retry(repo: Repository, running: bool) -> None:
+    """规则更新后全部演员都排着离线重算: 站点重试照常排, 不改动重算那条; 正在重算的这一轮不排."""
+    actor_id = await _actor(repo, "甲", {"javdb": _stale("timeout", 5)})
+    offline = {"actor_id": actor_id, "offline": True, "no_organize": True}
+    recompute = await repo.create_task(TaskType.ACTOR_SCRAPE, dict(offline), priority=PRIORITY - 1)
+    if running:
+        assert await repo.claim_next_task() is not None
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == (0 if running else 1)
+    tasks = {task.id: task.payload for task in await repo.list_tasks(limit=10)}
+    assert tasks.pop(recompute.id) == offline
+    assert [payload["only_sites"] for payload in tasks.values()] == ([] if running else [["javdb"]])
+    assert len(await repo.actor_site_retry_counts()) == len(tasks)
 
 
 async def test_count_is_cleared_once_the_site_no_longer_fails(repo: Repository) -> None:
