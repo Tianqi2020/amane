@@ -26,6 +26,19 @@ def as_system_origin() -> Generator[None]:
         system_origin.reset(token)
 
 
+user_request: ContextVar[bool] = ContextVar("amane_task_user_request", default=False)
+"""(fork) 为真时正在处理用户发来的写请求: 并进等着自动重试的任务时让它立刻能跑 (``db/repos/task_transient.py::wake``)."""
+
+
+@contextmanager
+def as_user_request() -> Generator[None]:
+    token = user_request.set(True)
+    try:
+        yield
+    finally:
+        user_request.reset(token)
+
+
 class _HasGroup(Protocol):
     group_id: int | None
 

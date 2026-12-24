@@ -53,7 +53,7 @@ from .base import (
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
 from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
-from .task_transient import transient_due_clause  # (fork)
+from .task_transient import transient_due_clause, wake  # (fork)
 
 logger = structlog.get_logger()
 
@@ -654,6 +654,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "sync_nfo": sync_nfo}
                     session.add(existing)
+                wake(existing)  # (fork)
+                session.add(existing)
                 slots[index] = existing
                 continue
             first = first_index.get(key)
@@ -1286,6 +1288,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     fresh.append(index)
                     continue
                 task.payload = _merge_queued_scrape(task.payload or {}, data)  # (fork)
+                wake(task)  # (fork)
                 if group_id is not None or task.group_id is None:
                     task.group_id = group
                 session.add(task)

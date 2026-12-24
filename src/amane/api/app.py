@@ -9,7 +9,7 @@ from ..db.holds import ProcessingHoldUnavailable
 from ..undo import UndoWriteError  # (fork)
 from ..version import get_version
 from .client_access import ClientAccessMiddleware  # (fork) 允许访问的网段
-from .middleware import CORSPolicyMiddleware, LoggingMiddleware, TokenAuthMiddleware
+from .middleware import CORSPolicyMiddleware, LoggingMiddleware, TokenAuthMiddleware, UserRequestMiddleware
 from .routes import router
 from .spa import mount_spa
 
@@ -64,6 +64,7 @@ def create_app() -> FastAPI:
     app.add_exception_handler(ProcessingHoldUnavailable, _hold_unavailable)  # (fork) 读不到暂停处理标记: 停下, 不放行
     app.add_exception_handler(UndoWriteError, _undo_write_failed)  # (fork) 撤销留档写不进: 什么都没改
     mount_spa(app)  # 必须在 API 路由之后, 以免 catch-all 覆盖 API
+    app.add_middleware(UserRequestMiddleware)  # (fork) 须在鉴权之内
     app.add_middleware(TokenAuthMiddleware)
     # token 关闭时不放开跨源, 见 CORSPolicyMiddleware
     app.add_middleware(CORSPolicyMiddleware)
