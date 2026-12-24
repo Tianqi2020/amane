@@ -33,6 +33,7 @@ from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
 from ..sources import runtime as sources_runtime
 from ..sources.reparse import reparse_movies  # (fork)
+from ..sources.reparse_sync import sync_reparsed  # (fork)
 from .models import RecomputePayload, RecomputeResult, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .recompute_pool import PoolUnavailable, RecomputePool, WorkerEntry, WorkerJob, auto_processes
@@ -134,6 +135,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             task_id=get_task_id(),
             progress=progress,
         )
+        await sync_reparsed(self._repo, sources, lineage, ids)
 
     async def handle(self, payload: RecomputePayload) -> TaskResult[RecomputeResult]:
         lineage = lineage_runtime.get_store()
@@ -275,7 +277,9 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         )
         followups: list[FollowupTask] = []
         if payload.adopt_differs:  # (fork) 规则登记的自动重跑: 有差异的排离线采用
-            followups, result.auto_held = await adopt_followups(self._repo, lineage, run_id)
+            followups, result.auto_held = await adopt_followups(
+                self._repo, lineage, run_id, hold_fewer_actors=bool(payload.reparse_sites)
+            )
             result.auto_adopted = len(followups)
             result.translation_retries = len(retries)
             followups += retries  # 简介译文不合格的: 采用之后在队尾重译 (``translation_retry``)

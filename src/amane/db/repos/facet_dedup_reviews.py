@@ -3,7 +3,7 @@
 import json
 import re
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from pydantic_core import to_jsonable_python
@@ -783,6 +783,34 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     session.add(row)
             await session.commit()
         return added
+
+    async def replace_raw_snapshots(
+        self,
+        updates: Mapping[int, Mapping[str, Mapping[str, Any]]],
+        merge: Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any] | None],
+    ) -> dict[int, dict[str, Any]]:
+        """(fork) 重新解析的快照换进 ``Metadata.raw``: 只换 ``raw`` 里已有的站, 返回改了的片 ``{id: 新 raw}``."""
+        out: dict[int, dict[str, Any]] = {}
+        if not updates:
+            return out
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            films = (await session.exec(select(Metadata).where(col(Metadata.id).in_(list(updates))))).all()
+            for film in films:
+                assert film.id is not None
+                raw = dict(film.raw or {})
+                hit = False
+                for site, new in updates[film.id].items():
+                    current = raw.get(site)
+                    if isinstance(current, Mapping) and (merged := merge(current, new)) is not None:
+                        raw[site] = merged
+                        hit = True
+                if hit:
+                    film.raw = raw
+                    session.add(film)
+                    out[film.id] = raw
+            await session.commit()
+        return out
 
     async def list_actor_site_ids(self) -> dict[int, dict[str, set[str]]]:
         """演员 id -> 站 -> 影片署名里出现过的站点人物编号."""
