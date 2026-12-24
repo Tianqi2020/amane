@@ -5,6 +5,7 @@ from sqlmodel import SQLModel, select
 
 from amane.db.models import FacetDedupReview, FacetKind, FacetRule
 from amane.db.repository import Repository
+from amane.enums import Language
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -80,3 +81,24 @@ async def test_rename_back_after_new_film_is_a_normal_rename(repo: Repository) -
     assert row is not None and row.studio == "旧片商"
     rules = [(r.source_name, r.target_name) for r in await _all(repo, FacetRule)]
     assert rules == [("新片商", "旧片商")]  # 不留反向的「旧片商 → 新片商」
+
+
+@pytest.mark.parametrize("merge", [False, True])
+async def test_translation_change_back_leaves_nothing(repo: Repository, merge: bool) -> None:
+    meta = await repo.upsert_metadata("AAA-001", tags=["旧译"])
+    other = await repo.upsert_metadata("AAA-002", tags=["新译" if merge else "别的"])
+    assert meta.id and other.id
+    row = await repo.add_tag_translation("original", "旧译", Language.ZH_CN)
+    assert row.id
+    await repo.set_tag_translation(row.id, "新译")
+    assert await _all(repo, FacetRule)
+
+    change = await repo.set_tag_translation(row.id, "旧译")
+
+    assert await _values(repo, meta.id) == ([], ["旧译"], None)
+    assert await _values(repo, other.id) == ([], ["新译" if merge else "别的"], None)
+    assert await _all(repo, FacetRule) == []
+    again = await repo.get_tag_translation(row.id)
+    assert again is not None and (again.translated, again.manual) == ("旧译", False)
+    assert change is not None and change.facet is not None
+    assert [c.metadata_id for c in change.facet.changes] == [meta.id]

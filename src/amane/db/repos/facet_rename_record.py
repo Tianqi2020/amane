@@ -12,10 +12,10 @@ from sqlalchemy import text
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...undo import Recorder, read_archive, undo_dir
+from ...undo import Recorder, read_archive, restore, undo_dir
 from ...undo.rows import pk_of, select_rows
 from ...utils.name_key import match_key
-from ..models import FacetKind
+from ..models import FacetKind, FacetRule
 from ..undo_models import UndoRecord
 
 RENAME_KIND = "facet_rename"
@@ -46,6 +46,14 @@ class RenameScope:
     old: str
     new: str
     films: tuple[int, ...]
+    entity: str = ""
+    """记录挂在哪类对象上; 空 = 这一类分类, ``translation`` = 译名表的行 (``facet_id`` 是行号)."""
+    ids: tuple[int, ...] = ()
+    """分类实体的编号; 空 = 只有 ``facet_id``. 改译名会并掉同键的几个标签."""
+
+    @property
+    def key(self) -> str:
+        return self.entity or self.kind.value
 
 
 async def entity_name(session: AsyncSession, kind: FacetKind, facet_id: int) -> str | None:
@@ -68,7 +76,7 @@ async def snapshot(session: AsyncSession, scope: RenameScope) -> Rows:
     await session.flush()
     names = [scope.old, scope.new]
     wanted: list[tuple[str, str, list[Any]]] = [
-        (_TABLES[scope.kind], "id", [scope.facet_id]),
+        (_TABLES[scope.kind], "id", list(scope.ids or (scope.facet_id,))),
         ("facet_rules", "source_name", names),
         ("facet_rules", "target_name", names),
         ("metadata", "id", list(scope.films)),
@@ -78,6 +86,8 @@ async def snapshot(session: AsyncSession, scope: RenameScope) -> Rows:
         wanted.append(("facet_dedup_reviews", "decided_canonical", [scope.new]))  # 手改展示名的标记
     if link := _LINKS.get(scope.kind):
         wanted.append((link[0], "metadata_id", list(scope.films)))
+    if scope.entity:
+        wanted.append(("tag_translations", "translated", names))
     out: Rows = {}
     for table, column, values in wanted:
         for row in await select_rows(session, table, column, values):
@@ -111,13 +121,13 @@ async def add_translation_follow(session: AsyncSession, rec: Recorder, scope: Re
             )
 
 
-async def reversible_rename(session: AsyncSession, scope: RenameScope) -> tuple[int, datetime] | None:
+async def _reversible(session: AsyncSession, scope: RenameScope) -> tuple[int, datetime] | None:
     """这次改名正好是把上一次改名改回去, 且之后挂着的影片没变过: 返回那条记录的编号与写完的时刻."""
     stmt = (
         select(UndoRecord)
         .where(
             col(UndoRecord.kind) == RENAME_KIND,
-            col(UndoRecord.entity) == scope.kind.value,
+            col(UndoRecord.entity) == scope.key,
             col(UndoRecord.entity_id) == scope.facet_id,
             col(UndoRecord.restored_at).is_(None),
         )
@@ -133,3 +143,19 @@ async def reversible_rename(session: AsyncSession, scope: RenameScope) -> tuple[
         return None
     same = (payload.get("old"), payload.get("new"), payload.get("films")) == (scope.new, scope.old, list(scope.films))
     return (record.id, datetime.fromisoformat(payload["stamp"])) if same else None
+
+
+async def roll_back(session: AsyncSession, scope: RenameScope) -> bool:
+    """改回上一个名字且之后没有别的变化时, 放回那次改名 (别名规则与手改标记都不留) 并提交; 否则什么都不做.
+
+    之后又定过规则的不放回: 照常改名, 让新规则生效.
+    """
+    found = await _reversible(session, scope)
+    if found is None:
+        return False
+    record_id, stamp = found
+    newer = select(FacetRule.id).where(col(FacetRule.updated_at) > stamp).limit(1)
+    if (await session.exec(newer)).first() is not None:
+        return False
+    await restore(session, record_id)
+    return True

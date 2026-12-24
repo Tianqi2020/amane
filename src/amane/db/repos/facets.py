@@ -34,7 +34,7 @@ from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.placeholder import is_placeholder
-from ...undo import BATCH_SIZE, Recorder, new_batch, recording, restore  # (fork)
+from ...undo import BATCH_SIZE, Recorder, new_batch, recording  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
@@ -149,7 +149,7 @@ from .facet_rename_record import (  # (fork)
     add_translation_follow,
     entity_name,
     films_of,
-    reversible_rename,
+    roll_back,
 )
 from .facet_rename_record import (
     snapshot as rename_snapshot,
@@ -1630,7 +1630,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 kind=RENAME_KIND,
                 title=f"改名: {old} → {new_name}",
                 action="rename",
-                entity=kind.value,
+                entity=scope.key,
                 entity_id=facet_id,
                 payload={"old": old, "new": new_name, "films": list(scope.films)},
             ) as rec:
@@ -1651,15 +1651,9 @@ class FacetsRepoMixin(RepositoryMixinBase):
             if old is None or old == new_name:
                 return None
             films = await films_of(session, kind, facet_id, old)
-            found = await reversible_rename(session, RenameScope(kind, facet_id, old, new_name, films))
-            if found is None:
-                return None
-            record_id, stamp = found
-            newer = select(FacetRule.id).where(col(FacetRule.updated_at) > stamp).limit(1)
-            if (await session.exec(newer)).first() is not None:  # 之后又定过规则: 照常改名, 让新规则生效
-                return None
             names = await _film_names(session, kind, films)
-            await restore(session, record_id)
+            if not await roll_back(session, RenameScope(kind, facet_id, old, new_name, films)):
+                return None
         async with self._session() as session:
             if await entity_name(session, kind, facet_id) != new_name:  # 名字没放回来, 照常改名
                 return None
