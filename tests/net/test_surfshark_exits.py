@@ -34,7 +34,7 @@ from amane.net.proxy_pool import (
     ExitRouter,
 )
 from amane.net.surfshark import NodeCatalog
-from amane.net.surfshark_exits import NodeExitRouter, build_exit_router, line_settings
+from amane.net.surfshark_exits import NODE_REST_LADDER, NodeExitRouter, build_exit_router, line_settings
 from amane.net.surfshark_line import (
     EMPTY_SWAP_S,
     LOST_AFTER,
@@ -178,6 +178,25 @@ class TestRouting:
         await client.request("GET", "https://elsewhere.example.test/x")
         assert session.proxies[-1] == GLOBAL
 
+    async def test_requests_wait_for_the_nodes_once_the_original_route_was_refused(self, rig: Rig) -> None:
+        """原线路刚被拒绝过 (还没到冷却的次数), 节点正在连接: 后来的请求等节点, 不再到原线路上失败."""
+        jp = ["http://jp1.test:1", "http://jp2.test:1"]
+        hot = rig.hot(
+            network={"proxy_exits": {f"jp{i}": {"url": url} for i, url in enumerate(jp, 1)}},
+            site={"proxy_exits": ["@pool"], "sticky_exit": False, "rate_limit_scope": "exit"},
+        )
+        rig.mihomo.ready.clear()
+        session = ByProxy({url: [_StubResponse(status=403)] * 20 for url in jp})
+        client = rig.unconnected(session, hot)
+        with pytest.raises(RequestError):
+            await client.request("GET", URL)
+        refused = len(session.proxies)
+        waiting = asyncio.create_task(client.request("GET", URL))
+        await asyncio.sleep(0.02)
+        assert rig.line.changing and len(session.proxies) == refused
+        rig.mihomo.ready.set()
+        assert (await waiting).status_code == 200 and session.proxies[refused:] in ([AA], [BB])
+
     async def test_original_route_is_used_until_the_nodes_are_connected(self, rig: Rig) -> None:
         rig.mihomo.dead = set(CODES)
         session = ByProxy()
@@ -299,7 +318,7 @@ class TestBlocked:
     @pytest.mark.parametrize(
         ("headers", "cooled", "replaced"),
         [
-            pytest.param({}, PAUSE_LADDER[0], True, id="没有给时间"),
+            pytest.param({}, NODE_REST_LADDER[0], True, id="没有给时间"),
             pytest.param({"Retry-After": "1800"}, 1800, True, id="按站点给的时间"),
             pytest.param({"Retry-After": "90"}, 90, False, id="换节点之前已经恢复"),
         ],
