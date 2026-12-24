@@ -253,3 +253,21 @@ def test_passkeys_and_feed_queries_are_not_archived() -> None:
     assert "TST-001" in cleaned
     assert not any(secret in cleaned for secret in ("AAAA1111", "BBBB2222", "CCCC3333", "DDDD4444", "EEEE5555"))
     assert "AAAA1111" not in str(clean_value("tasks", "payload", json.dumps({"u": url})))
+
+
+async def test_restoring_a_rename_reports_names_for_nfo_sync(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("TST-001", actors=["甲", "丙"], studio="旧片商")
+    [studio] = await _all(repo, Studio)
+    await repo.rename_facet_change(FacetKind.STUDIO, studio.id or 0, "新片商")
+    actor = next(a for a in await _all(repo, Actor) if a.name == "甲")
+    await repo.rename_facet_change(FacetKind.ACTOR, actor.id or 0, "乙")
+
+    records, _ = await repo.list_undo_records(kind="facet_rename")
+    renames, films = [], set()
+    for record in records:
+        result = await repo.restore_undo(record.id or 0)
+        assert result is not None
+        renames += result.renames
+        films |= set(result.films)
+
+    assert renames == [("actor", "乙", "甲"), ("studio", "新片商", "旧片商")] and films == {meta.id}

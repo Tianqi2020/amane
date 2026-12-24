@@ -38,6 +38,8 @@ _ADOPT = {"libraries": "path", "media_files": "path"}
 _FILE_FACTS = frozenset({"id", "path", "path_key", "library_id", "oshash", "size", "created_at", "updated_at"})
 """认领现成的文件行时不动的列: 身份与磁盘上量出来的."""
 _GONE = object()
+_NAMED_COLUMNS = {"actors": "actor", "studio": "studio", "publisher": "publisher", "series": "series"}
+"""NFO 里写着名字文本的影片列."""
 _USER_OWNED = frozenset({"comments", "metadata_user_tags", "media_files"})
 """同番号已重新入库时, 只把这些 (和个人评分) 接到现在的片上; 名单、审核等按现在的."""
 _KEYED = frozenset({"locked_fields", "field_sources", "external_ids"})
@@ -53,6 +55,11 @@ class RestoreResult:
     skipped: list[dict[str, Any]] = field(default_factory=list)
     """没改回的列: ``{"table", "id", "column", "reason"}``."""
     notes: list[str] = field(default_factory=list)
+    renames: list[tuple[str, str, str]] = field(default_factory=list)
+    """影片名单里改回的名字 ``(分类, 现名, 改回的名)`` 与这些影片: 调用方照界面改名那样同步 NFO (不进应答)."""
+    films: list[int] = field(default_factory=list)
+    libraries_restored: list[int] = field(default_factory=list)
+    """写回的媒体库: 调用方让监视器重新接上."""
     record_id: int | None = None
     """这次放回自己的记录号 (用它可以再撤回去)."""
     inserted: list[tuple[str, dict[str, Any], bool]] = field(default_factory=list)
@@ -210,6 +217,8 @@ class _Restorer:
         self.done[_done_key(table, original)] = row.get("id")
         self.result.restored += 1
         self.result.inserted.append((table, row, root))
+        if table == "libraries":
+            self.result.libraries_restored.append(row["id"])
         self.recorder.add({"t": table, "before": None, "after": row, "root": root})
 
     async def same_number(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -317,7 +326,28 @@ class _Restorer:
         key = {c: current[c] for c in pk_of(table)}
         await update_row(self.session, table, key, values)
         self.result.restored += 1
+        if table == "metadata":
+            self.note_renames(current, values)
         self.recorder.add({"t": table, "before": current, "after": {**current, **values}, "root": entry.get("root")})
+
+    def note_renames(self, current: Mapping[str, Any], values: Mapping[str, Any]) -> None:
+        for column, kind in _NAMED_COLUMNS.items():
+            if column not in values:
+                continue
+            old, new = current[column], values[column]
+            if column == "actors":
+                old, new = json.loads(old or "[]"), json.loads(new or "[]")
+                pairs = [(a, b) for a, b in zip(old, new, strict=False) if a != b] if len(old) == len(new) else []
+                paired = len(old) == len(new)
+            else:
+                pairs, paired = ([(old, new)], True) if old and new else ([], not old)
+            if pairs:
+                self.result.films.append(current["id"])
+                self.result.renames += [r for a, b in pairs if (r := (kind, a, b)) not in self.result.renames]
+            if not paired:
+                note = "有影片的名单增减了人或名字, NFO 没有自动改回; 需要的话在影片页重写 NFO"
+                if note not in self.result.notes:
+                    self.result.notes.append(note)
 
     async def remove(self, entry: Mapping[str, Any]) -> None:
         """撤掉当时新增的一行."""

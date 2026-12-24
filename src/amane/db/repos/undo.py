@@ -157,6 +157,9 @@ class UndoRepoMixin(RepositoryMixinBase):
             total.missing += one.missing
             total.skipped += one.skipped
             total.notes += one.notes
+            total.renames += one.renames
+            total.films += one.films
+            total.libraries_restored += one.libraries_restored
         return total
 
     async def clear_undo(self) -> UndoCleanup:
