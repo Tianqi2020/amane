@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as _f
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import structlog
 from structlog.contextvars import bind_contextvars
@@ -271,6 +271,9 @@ from .stale import (
 from .stills_order import order_stills  # (fork)
 from .title_completion import complete_title, is_truncated  # (fork)
 
+if TYPE_CHECKING:
+    from ..db.repos.costars import FilmPageRow  # (fork)
+
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
 type RuleQuery = Mapping[FacetKind, Sequence[str]]
@@ -281,9 +284,7 @@ type CheckCostarIdentity = Callable[
     [Mapping[str, Collection[int]]], Coroutine[Any, Any, Mapping[str, tuple[str, frozenset[str]]]]
 ]
 type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
-type LoadCastPages = Callable[
-    [], Coroutine[Any, Any, Sequence[tuple[str, tuple[str, ...], tuple[str, ...], bool]]]
-]  # (fork)
+type LoadCastPages = Callable[[], Coroutine[Any, Any, Sequence[FilmPageRow]]]  # (fork)
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,
@@ -695,7 +696,9 @@ async def _rule_cast(
     pages: list[PagePerson] = []
     if load_cast_pages is not None:
         try:
-            pages = [PagePerson(*row) for row in await load_cast_pages()]
+            pages = [
+                PagePerson(*row[:4], mentioned_by=row[4] if len(row) == 5 else "") for row in await load_cast_pages()
+            ]
         except Exception as error:
             current().warning("cast pages unavailable", error=str(error))
     males = [a for a in state.result.actors if a.gender is ActorGender.MALE]
