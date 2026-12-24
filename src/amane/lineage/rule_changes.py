@@ -64,9 +64,14 @@ class RuleChange:
     """(fork, 审查第 3 轮) 要等这些登记重跑完才能排的影片登记 (登记在 ``rule_changes_movie.MOVIE_RULES_AFTER``): 自动重跑先影片后演员,
     用到演员重算结果的影片规则要在演员做完之后再重算一遍. 为空 = 不等."""
     reparse: tuple[str, ...] = ()
-    """(fork) 解析代码改了的来源 (``rule_changes_movie.MOVIE_RULES_REPARSE``): 重算前先用存着的原文重新解析."""
+    """(fork) 解析代码改了的来源: 重算前先用存着的原文重新解析. 影片登记写在 ``rule_changes_movie.MOVIE_RULES_REPARSE``,
+    演员登记直接写在本条目上 (``sources/reparse_actor.py``)."""
     refetch: tuple[str, ...] = ()
-    """(fork) 重算做完后要联网补取一次的兜底来源 (``rule_changes_movie.MOVIE_RULES_REFETCH``)."""
+    """(fork) 默认空 = 重解析缺原文也不联网 (用户: 缓存有效就不重刮).
+
+    影片登记: 重算做完后要联网补取一次的兜底来源 (``rule_changes_movie.MOVIE_RULES_REFETCH``).
+    演员登记: ``reparse`` 的站里没存原文时也要联网补抓的那几个 —— 只给「旧代码把内容解析错了、又没有原文」的站开,
+    开的时候 ``note`` 写明理由和估计请求数."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -229,6 +234,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="a3-actor-costars",
+        title="素人百科演员页: 记下条目里的其他出演者当出演线索 (用存着的原文重新解析; 没存原文的等缓存到期, 不联网)",
+        effective_at=datetime(2026, 12, 24, 19, 30, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        reparse=("sougouwiki",),  # 解析改了的站
     ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(

@@ -1737,6 +1737,10 @@ class ActorScrapePayload(BaseModel):
         default=False,
         description="(fork) 补抓被推迟的站 (``handlers/actor_defer.py``): 不设排队上限, 一直等限速许可",
     )
+    reparse_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork) 这几个站的解析代码改了: 重算前先用存着的原文重新解析 (``sources/reparse_actor.py``)."""
+    refetch_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork) ``reparse_sites`` 里没存原文时允许联网补抓的站 (``RuleChange.refetch``); 默认空 = 不联网, 等缓存到期."""
     backfill: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 缺项补问 (``handlers/actor_site_backfill.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
     daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)

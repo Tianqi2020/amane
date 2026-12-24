@@ -200,6 +200,19 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             )
             return [i for i in rows.all() if i is not None]
 
+    async def replace_actor_snapshot(
+        self, actor_id: int, site: str, old: Mapping[str, Any], new: Mapping[str, Any]
+    ) -> bool:
+        """(fork) 重新解析出的站点快照换进 ``Actor.raw``; 库里这份已经不是 ``old`` (刚重抓过) 时不动, 返回 ``False``."""
+        async with self._write_session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None or (actor.raw or {}).get(site) != old:
+                return False
+            actor.raw = {**(actor.raw or {}), site: dict(new)}
+            session.add(actor)
+            await session.commit()
+            return True
+
     async def actors_with_snapshots(self, actor_ids: Sequence[int], *, limit: int | None = None) -> list[int]:
         """``actor_ids`` 里有资料站快照、离线重算处理得了的; ``limit``: 找到这么多位就停 (快照列很大, 只问「有没有」时不逐人读)."""
         out: list[int] = []
