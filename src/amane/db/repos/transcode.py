@@ -62,6 +62,16 @@ def _replaceable() -> ColumnElement[bool]:
     )
 
 
+def _unsent() -> ColumnElement[bool]:
+    """换进了片库、还没传到 115、转好的文件还在的."""
+    return (
+        col(TranscodeJob.replaced_at).is_not(None)
+        & col(TranscodeJob.uploaded_at).is_(None)
+        & col(TranscodeJob.output).is_not(None)
+        & (col(TranscodeJob.match_key) != "")
+    )
+
+
 class TranscodeRepoMixin(RepositoryMixinBase):
     async def add_transcode_jobs(self, jobs: Sequence[TranscodeJob]) -> list[TranscodeJob]:
         """排队. 同一个文件还没结束的不重复排, 返回新排上的."""
@@ -135,12 +145,15 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         statuses: Collection[TranscodeStatus],
         *,
         replaceable: bool = False,
+        unsent: bool = False,
         match_key: str | None = None,
         offset: int = 0,
         limit: int = 50,
     ) -> tuple[list[TranscodeJob], int]:
-        """``replaceable``: 只要可以替换的. 等着做的按次序, 其余新的在前."""
-        chosen = _replaceable() if replaceable else col(TranscodeJob.status).in_(list(statuses))
+        """``replaceable``: 只要可以替换的; ``unsent``: 只要换进了片库还没传的. 等着做的按次序, 其余新的在前."""
+        chosen = (
+            _replaceable() if replaceable else _unsent() if unsent else col(TranscodeJob.status).in_(list(statuses))
+        )
         if match_key is not None:
             chosen &= col(TranscodeJob.match_key) == match_key
         waiting = col(TranscodeJob.status).in_((TranscodeStatus.PENDING, TranscodeStatus.WORKING))
@@ -211,12 +224,9 @@ class TranscodeRepoMixin(RepositoryMixinBase):
 
     async def transcodes_unsent(self, match_key: str | None = None) -> list[TranscodeJob]:
         """换进了片库、还没传到 115、转好的文件还在的. ``match_key``: 只要这个番号的."""
-        stmt = select(TranscodeJob).where(
-            col(TranscodeJob.replaced_at).is_not(None),
-            col(TranscodeJob.uploaded_at).is_(None),
-            col(TranscodeJob.output).is_not(None),
-            col(TranscodeJob.match_key) == match_key if match_key is not None else col(TranscodeJob.match_key) != "",
-        )
+        stmt = select(TranscodeJob).where(_unsent())
+        if match_key is not None:
+            stmt = stmt.where(col(TranscodeJob.match_key) == match_key)
         async with self._session() as session:
             return list((await session.exec(stmt.order_by(col(TranscodeJob.id)))).all())
 

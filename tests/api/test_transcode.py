@@ -308,3 +308,4 @@ async def test_replaced_files_are_uploaded_or_dropped(desk: Desk) -> None:
     assert await desk.post("/drop-output", {"ids": [ids[0], waiting]}) == {"changed": 1}
     assert [path.exists() for path in outputs] == [False, True]
     assert (await desk.status())["unsent"] == 1
+    assert [item["id"] for item in await desk.items(unsent="true")] == [ids[1]]

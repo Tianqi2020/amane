@@ -162,6 +162,7 @@ async def transcode_jobs(
     repo: RepoDep,
     status: Annotated[list[TranscodeStatus] | None, Query(description="只要这些状态; 不传 = 全部")] = None,
     replaceable: Annotated[bool, Query(description="只要可以替换的, 这时不看 ``status``")] = False,
+    unsent: Annotated[bool, Query(description="只要换进了片库、还没传到 115 的, 这时不看 ``status``")] = False,
     number: Annotated[str | None, Query(description="只要这个番号的")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -169,6 +170,7 @@ async def transcode_jobs(
     rows, total = await repo.query_transcode_jobs(
         status or list(TranscodeStatus),
         replaceable=replaceable,
+        unsent=unsent,
         match_key=match_key(number) if number else None,
         offset=offset,
         limit=limit,
