@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import os
 import shutil
 import stat
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import structlog
 
+from .. import failures
 from ..utils.path import nfc_path, path_is_under, resolved_path
 from . import fsops, pack_locate
 from .discard_pack import data_path_for, internal_path_for
@@ -498,24 +500,47 @@ def place_back(moves: Sequence[tuple[Path, Path]], library_roots: Sequence[Path]
     """把解压出的文件放回原位 (绝不覆盖); 中途失败时已放回的退回原处并抛 ``DiscardError``.
 
     ``moves`` 是 (解压出的文件, 原路径); 开始前先确认全部原位都空着、原目录都在.
+    (fork) 原位已经是内容逐字节相同的同一个文件 (上次放回中断、没能退回) 的算已放回, 这次接着做完.
     """
-    for _, target in moves:
+    remaining: list[tuple[Path, Path]] = []
+    for source, target in moves:
         if os.path.lexists(target):
-            raise DiscardError(f"原位置已被占用, 不覆盖: {target}")
+            if not _already_placed(source, target):
+                raise DiscardError(f"原位置已被占用, 不覆盖: {target}")
+            continue
         if not target.parent.is_dir():
             raise DiscardError(f"原目录不存在: {target.parent}")
+        remaining.append((source, target))
+    moves = remaining
     placed: list[tuple[Path, Path]] = []
     try:
         for source, target in moves:
             fsops.move(source, target, library_root=_root_for(target, library_roots), mover=fsops.raw_move)
             placed.append((source, target))
     except OSError as exc:
+        stuck: list[Path] = []  # (fork) 退不回去的, 如实告诉用户
         for source, target in reversed(placed):
             try:
                 fsops.move(target, source, library_root=_root_for(target, library_roots), mover=fsops.raw_move)
             except OSError as undo_exc:
                 logger.error("discard restore rollback failed", path=str(target), error=str(undo_exc))
-        raise DiscardError(f"放回原位置失败, 已退回: {exc}") from exc
+                stuck.append(target)
+        if not stuck:
+            raise DiscardError(f"放回原位置失败, 已退回: {exc}") from exc
+        message = (
+            f"放回原位置失败: {exc}。有 {len(stuck)} 个文件没能退回, 现在在原位置: "
+            f"{', '.join(str(path) for path in sorted(stuck))} (记录仍是已弃置; 处理好原因后再撤销一次会接着做完)"
+        )
+        failures.note("discard_restore", "撤销弃置只做了一半", message, threshold=1, hint="再撤销一次会接着做完")
+        raise DiscardError(message) from exc
+    failures.ok("discard_restore")
+
+
+def _already_placed(source: Path, target: Path) -> bool:
+    try:
+        return target.is_file() and not target.is_symlink() and filecmp.cmp(source, target, shallow=False)
+    except OSError:
+        return False
 
 
 def _root_for(path: Path, library_roots: Sequence[Path]) -> Path | None:
