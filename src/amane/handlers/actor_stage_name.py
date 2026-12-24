@@ -77,6 +77,12 @@ def body_of(actor: Actor) -> dict[str, int]:
     return {key: value for key, value in values.items() if value}
 
 
+def _with_pages(actor: Actor, pages: Mapping[str, ActorMetadata | None] | None) -> tuple[Actor, Collection[str]]:
+    """(fork) ``actor`` 的快照盖上这次取到、还没存库的站点结果, 以及这些站."""
+    fresh = {s: meta.model_dump(exclude_none=False) for s, meta in (pages or {}).items() if meta is not None}
+    return (actor.model_copy(update={"raw": {**(actor.raw or {}), **fresh}}) if fresh else actor), fresh.keys()
+
+
 def is_actor_scraped(raw: Mapping[str, object] | None) -> bool:
     """演员的站点快照里有 sougouwiki 以外的站点才算刮削过: 艺名核对只会留下 sougouwiki 快照 (含没找到的), 不顶替档案刮削."""
     return any(site != SiteName.SOUGOUWIKI for site in raw or {})
@@ -421,9 +427,7 @@ class StageNameUpdater:
         first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
         if first is None or second is None:
             return PairCheck(SecondEvidence(), [])
-        fresh = {s: meta.model_dump(exclude_none=False) for s, meta in (pages or {}).items() if meta is not None}
-        if fresh:
-            first = first.model_copy(update={"raw": {**(first.raw or {}), **fresh}})
+        first, fresh = _with_pages(first, pages)
         ctx = await self.pair_context(first_id, second_id)
         side_a, side_b = await self._side(first, fresh), await self._side(second)
         pair = (first.name, second.name)
@@ -487,6 +491,17 @@ class StageNameUpdater:
                 for key, m in pages.items()
             ),
         )
+
+    async def known_films(
+        self, actor_id: int, *, skip: str, pages: Mapping[str, ActorMetadata | None] | None = None
+    ) -> frozenset[str]:
+        """(fork) 库里影片与各站采信页面 (``skip`` 除外) 的作品表合起来 (折叠后的番号). ``pages`` 同 ``pair_check``."""
+        actor = await self._repo.get_actor(actor_id)
+        if actor is None:
+            return frozenset()
+        actor, fresh = _with_pages(actor, pages)
+        side = await self._pair_side(actor, await self._side(actor, fresh))
+        return side.films.union(*(page.films for page in side.pages if page.site != skip))
 
     async def settled_names(self, names: Sequence[str]) -> str | None:
         """(fork) ``pair_check`` 的 ``settled``, 按两个展示名查; 不是正好两位在库的演员时为 ``None``. 提待审的各处写之前先问这里."""

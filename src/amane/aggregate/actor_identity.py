@@ -1347,7 +1347,7 @@ def resolve_site_results(
     ``library`` 是库里已有的、经多源核对或人工审定的标量值 (``library_values``), 作为「库内」一票参与最终计票 (找错人的判定仍只看来源本身);
     ``stored`` 是库里已有的全部值 (``stored_values``), 用来判「新值只有一个来源又与库里值差一年以上」转人工审.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
-    ``two_people`` (fork) 是主名属于库里另一位、而别的站给两人各立一页的站 -> 那一位的展示名 (``handlers/actor_mixed_pages.py``).
+    ``two_people`` (fork) 是混着她和库里另一位的站 -> 那一位的展示名 (``handlers/actor_mixed_pages.py``).
     ``placeholders`` 是各站的生日占位写法 (``birthday_precision``): 计票时命中占位的生日降精度 (只有年份 / 年月), 只参与年份的表决;
     站点原始结果 (``raw``) 不改, 降精度的站记在 ``Resolution.birthday_demoted``.
     """
@@ -1755,7 +1755,7 @@ def _apply_two_people_pages(
             continue
         res.status[site] = SiteStatus.UNUSED
         res.reasons[site] = (
-            f"页面主名「{present[site].name}」是库里「{other}」的名字, 别的站给两人各立一页: 这一页混着两个人, 不用"
+            f"页面主名「{present[site].name}」是库里「{other}」的名字, 作品表里两人的片都有, 别的站给两人各立一页: 这一页混着两个人, 不用"
         )
         res.assessments[site] = dataclasses.replace(a, evidence=Evidence.NONE, detail={**a.detail, "two_people": other})
 

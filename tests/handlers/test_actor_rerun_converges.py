@@ -328,9 +328,20 @@ async def test_recheck_keeps_the_nfo_sync_of_the_original_task(repo: Repository)
     assert seen == [True, True]
 
 
-@pytest.mark.parametrize("separate", [True, False], ids=["别的站各有一页", "别的站只有一位的页"])
-async def test_page_holding_two_people_is_not_used(repo: Repository, separate: bool) -> None:
-    """一个站把两人并成一页 (主名是另一位的): 别的站给两人各立一页时不用, 只有它列过的名字不留在她的别名里; 没有这种反证时照旧.
+@pytest.mark.parametrize(
+    ("page", "separate", "mixed"),
+    [
+        pytest.param({}, True, True, id="作品表里两人的片都有"),
+        pytest.param({}, False, False, id="别的站没给另一位立页"),
+        pytest.param({"film_numbers": ["A-1", "A-2", "A-3", "B-1"]}, True, False, id="另一位独有的片只有一部"),
+        pytest.param({"film_numbers": ["A-1", "A-2", "A-3"]}, True, False, id="只有她的片"),
+        pytest.param({"name": "甲野華子", "aliases": ["甲野花子", "別名一子"]}, True, False, id="主名不是另一位的"),
+    ],
+)
+async def test_page_holding_two_people_is_not_used(
+    repo: Repository, page: dict[str, object], separate: bool, mixed: bool
+) -> None:
+    """一个站把两人并成一页: 整页不用, 只有它列过的名字不留在她的别名里; 缺一条依据就照旧用.
     第一次刮削 (快照还没存库) 与之后的离线重算结论一样."""
     me = await _actor(repo, "甲野花子", "MP-1", gender=ActorGender.FEMALE)
     other = await _actor(repo, "乙野みく", "MP-2", gender=ActorGender.FEMALE)
@@ -339,7 +350,7 @@ async def test_page_holding_two_people_is_not_used(repo: Repository, separate: b
         aliases=["乙野みく", "甲野花子"],
         film_numbers=["A-1", "A-2", "A-3", "MP-2", "B-1"],
         provider_ids={"javdb": "mm1"},
-    )
+    ).model_copy(update=page)
     pages_me = {
         "avbase": ActorMetadata(
             name="甲野花子", film_numbers=["MP-1", "A-1", "A-2", "A-3"], provider_ids={"avbase": "1"}
@@ -365,7 +376,7 @@ async def test_page_holding_two_people_is_not_used(repo: Repository, separate: b
     records = {r.site: r for r in await repo.list_actor_identity_records(me)}
     aliases = await repo.get_actor_aliases(me)
     assert records["avbase"].status == "accepted"
-    if separate:
+    if mixed:
         assert records["javdb"].status == "unused" and records["javdb"].detail["two_people"] == "乙野みく"
         assert not {"別名一子", "乙野みく"} & set(aliases)
     else:
