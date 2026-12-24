@@ -110,3 +110,15 @@ def test_manager_refuses_unconfirmed_clear_and_logs_confirmed_one(mgr: ConfigMan
     assert mgr.hot.scraping.site_config["javdb"].proxy_exits == ["direct"]
     cleared = [e for e in logs if e["event"] == "saved settings cleared"]
     assert cleared == [{"event": "saved settings cleared", "paths": [f"{JAVDB}.cookie"], "log_level": "warning"}]
+
+
+def test_partial_site_patch_keeps_cookie_proxy_and_limits(mgr: ConfigManager) -> None:
+    """(fork) 只改 javdb 一个字段不动它的 cookie / 代理 / 其它限额."""
+
+    def patch(**fields: Any) -> dict[str, Any]:
+        return {"scraping": {"site_config": {"javdb": fields}}}
+
+    mgr.update(patch(cookie={"_jdb_session": "v"}, proxy="http://127.0.0.1:1"))
+    mgr.update(patch(daily_limit=0))
+    cfg = mgr.hot.scraping.site_config["javdb"]
+    assert cfg.daily_limit == 0 and cfg.hourly_limit == 240 and cfg.proxy and cfg.cookie

@@ -1299,6 +1299,7 @@ def test_table_removed_by_an_upgrade_is_not_missing(data: Path) -> None:
     for index in range(4):
         _day(data, index, FULL)
     upgraded = _day(data, 4, NO_ACTORS, version=2)
+    _tables(data / "amane.db", **NO_ACTORS)  # 现用库也已升级
 
     plan = plan_retention(data, TIGHT, tz=UTC)
     apply_retention(data, TIGHT, now=NOW, tz=UTC)
@@ -1330,6 +1331,7 @@ def test_pin_stays_until_confirmed(data: Path) -> None:
 
 
 def test_fewer_than_three_complete_backups_deletes_nothing(data: Path) -> None:
+    _tables(data / "amane.db", **FULL)  # 现用库缺主要表时一份都不删 (另有用例)
     made = [_day(data, 0, FULL), _day(data, 1, FULL)]
 
     result = apply_retention(data, TIGHT, now=NOW, tz=UTC)
@@ -1370,6 +1372,7 @@ def test_new_backup_is_registered_and_later_compared(data: Path) -> None:
 
 
 def test_manifest_goes_with_its_backup(data: Path) -> None:
+    _tables(data / "amane.db", **FULL)
     made = [_day(data, i, FULL) for i in range(4)]
     br.write_manifest(made[0], br.check_backup(made[0]))
     orphan = data / BACKUP_DIRNAME / "amane.db.pre-y-20260101T100000Z.bak.json"

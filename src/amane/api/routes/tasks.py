@@ -24,7 +24,9 @@ from ...handlers.models import CacheKind, ScrapePart
 from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
 from ...observability import TaskLogPage, build_record_zip, read_task_log
 from ...rescue_permanent import is_permanent_row  # (fork)
+from ...scheduler import pause_state  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
+from ...task_warnings import from_result as warnings_from_result  # (fork)
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
@@ -132,13 +134,14 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
     return out
 
 
-def _child_status(counts: dict[TaskStatus, int] | None) -> TaskChildStatusCounts:
+def _child_status(counts: dict[TaskStatus, int] | None, cancelled: int = 0) -> TaskChildStatusCounts:
     counts = counts or {}
     return TaskChildStatusCounts(
         queued=counts.get(TaskStatus.QUEUED, 0),
         running=counts.get(TaskStatus.RUNNING, 0),
         done=counts.get(TaskStatus.DONE, 0),
-        failed=counts.get(TaskStatus.FAILED, 0),
+        failed=counts.get(TaskStatus.FAILED, 0) - cancelled,  # (fork)
+        cancelled=cancelled,
     )
 
 
@@ -149,6 +152,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     """
     titles = await _task_titles(repo, tasks)
     status_map = await repo.child_status_counts([t.id for t in tasks if t.id is not None])
+    cancelled_map = await repo.cancelled_child_counts([t.id for t in tasks if t.id is not None])  # (fork)
     descendant_map = await repo.descendant_counts(
         [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
     )
@@ -159,17 +163,20 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     rescue_failed_ids = await repo.rescue_failed_task_ids([t.id for t in tasks if t.id is not None])  # (fork)
     items: list[T] = []
     for t in tasks:
-        child_status = _child_status(status_map.get(t.id) if t.id is not None else None)
+        child_status = _child_status(
+            status_map.get(t.id) if t.id is not None else None, cancelled_map.get(t.id or 0, 0)
+        )
         items.append(
             to_resp(model, t).model_copy(
                 update={
                     "title": titles.get(t.id) if t.id is not None else None,
-                    "child_count": child_status.queued + child_status.running + child_status.done + child_status.failed,
+                    "child_count": sum(child_status.model_dump().values()),  # (fork) 含已取消
                     "child_status": child_status,
                     "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
                     "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,
                     "translation_failed": t.id in failed_ids,
                     "rescue_failed": t.id in rescue_failed_ids,  # (fork)
+                    "warning_count": sum(w.count for w in warnings_from_result(t.result)),  # (fork)
                     "retried_by": task_retried_by(t),  # (fork)
                     "error_kind": task_error_kind(t),  # (fork)
                     "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),
@@ -206,7 +213,12 @@ async def _rescue_failures_of(repo: RepoDep, task: Task, config: ConfigManager |
 async def _to_resp(repo: RepoDep, task: Task, config: ConfigManager | None = None) -> TaskResponse:
     """详情: 结果按判别联合校验, 并核对成员类型与任务类型; 读不出来或不一致时置空."""
     resp = (await _decorate_tasks(repo, [task], TaskResponse))[0]
-    resp = resp.model_copy(update={"rescue_failures": await _rescue_failures_of(repo, task, config)})  # (fork)
+    resp = resp.model_copy(
+        update={  # (fork)
+            "rescue_failures": await _rescue_failures_of(repo, task, config),
+            "warnings": warnings_from_result(task.result),
+        }
+    )
     if task.result is None:
         return resp
     # 缺 type 的行属预期状态 (每次展开都会命中), 降到 debug; 真的写坏了要靠记录目录排查.
@@ -392,7 +404,13 @@ async def get_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerR
 
 
 def _worker_state(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
-    return TaskWorkerResponse(paused=runtime.worker.is_paused, held_types=list(config.hot.worker.held_types))
+    state = pause_state.load(config.cold.data_dir) if runtime.worker.is_paused else None  # (fork)
+    return TaskWorkerResponse(
+        paused=runtime.worker.is_paused,
+        held_types=list(config.hot.worker.held_types),
+        paused_by=state.by if state else None,
+        paused_at=state.at if state else None,
+    )
 
 
 async def _set_held_types(config: ConfigDep, types: list[TaskType], *, hold: bool) -> None:
@@ -422,7 +440,12 @@ async def release_task_types(
 
 
 @router.post("/worker/pause")
-async def pause_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
+async def pause_task_worker(
+    runtime: RuntimeDep,
+    config: ConfigDep,
+    by: Annotated[TaskCancelBy, Query(description="(fork) 谁暂停的; 脚本与线程传 system")] = TaskCancelBy.USER,
+) -> TaskWorkerResponse:
+    pause_state.save(config.cold.data_dir, str(by))  # (fork) 重启后仍是暂停
     runtime.worker.set_paused(True)
     return _worker_state(runtime, config)
 
@@ -432,6 +455,7 @@ async def resume_task_worker(runtime: RuntimeDep, config: ConfigDep) -> TaskWork
     # 启动时等待决定的暂停: 直接恢复等同选「继续」, 待决定状态一并清掉.
     async with runtime.resume_lock:
         runtime.resume_pending = False
+        pause_state.clear(config.cold.data_dir)  # (fork)
         runtime.worker.set_paused(False)
     return _worker_state(runtime, config)
 
@@ -447,7 +471,7 @@ async def get_task_resume(runtime: RuntimeDep, repo: RepoDep) -> TaskResumeStatu
 
 @router.post("/resume")
 async def decide_task_resume(
-    req: Annotated[TaskResumeRequest, Body(...)], runtime: RuntimeDep, repo: RepoDep
+    req: Annotated[TaskResumeRequest, Body(...)], runtime: RuntimeDep, repo: RepoDep, config: ConfigDep
 ) -> TaskResumeResponse:
     """对启动时没做完的任务作决定; 没有待决定的事时 409. 处置完才恢复 worker; 并发的决定只有第一个执行."""
     async with runtime.resume_lock:
@@ -460,7 +484,7 @@ async def decide_task_resume(
         else:
             outcome = ResumeOutcome(action="continue")
         runtime.resume_pending = False
-        runtime.worker.set_paused(False)
+        runtime.worker.set_paused(pause_state.load(config.cold.data_dir) is not None)  # (fork) 之前按下的暂停照旧
     return TaskResumeResponse.model_validate(outcome.model_dump())
 
 

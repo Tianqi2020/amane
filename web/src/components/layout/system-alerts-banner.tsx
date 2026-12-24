@@ -117,6 +117,7 @@ function suspendedUntil(alert: SystemAlertResponse): string {
 
 function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
+  if (alert.code === "background_failure") return alert.params.title ?? ""; // (fork)
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.title", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.title", { site });
@@ -142,6 +143,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
   }
+  if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
       library: alert.params.library ?? "",
@@ -170,6 +172,13 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
 
 function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
+  if (alert.code === "background_failure") {
+    // (fork)
+    return t("systemAlerts.backgroundFailure.body", {
+      reason: alert.params.reason ?? "",
+      hint: alert.params.hint ?? "",
+    });
+  }
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.body", {
@@ -192,6 +201,15 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "surfshark_unavailable") {
     // (fork)
     return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
+  }
+  if (alert.code === "manual_ops_recovered") {
+    // (fork)
+    return t("systemAlerts.manualOpsRecovered.body", {
+      finished: alert.params.finished ?? "0",
+      reverted: alert.params.reverted ?? "0",
+      kept: alert.params.kept ?? "0",
+      detail: alert.params.detail ?? "",
+    });
   }
   if (alert.code === "database_backup_cleanup") {
     // (fork)

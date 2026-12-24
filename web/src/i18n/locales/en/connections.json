@@ -1,4 +1,5 @@
 {
+  "unlimited": "Unlimited",
   "description": "All accounts, passwords and keys are here; press Edit to fill in or change them. Whether they work is checked every 30 minutes, and immediately when scraping finds a login expired.",
   "loadError": "Failed to load login and connection status",
   "justNow": "just now",

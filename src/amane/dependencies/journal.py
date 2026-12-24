@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Literal
 import structlog
 from pydantic import BaseModel, ValidationError
 
+from .. import failures  # (fork)
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -38,12 +40,13 @@ class Journal:
         entry = Entry(at=datetime.now(UTC), level=level, text=text)
         path = self.path(name)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.is_file() and path.stat().st_size > _KEEP_BYTES:
-                tail = path.read_bytes()[-_KEEP_BYTES // 2 :]
-                path.write_bytes(tail[tail.find(b"\n") + 1 :])
-            with path.open("a", encoding="utf-8") as out:
-                out.write(entry.model_dump_json() + "\n")
+            with failures.watch("dependency_journal", "依赖安装日志写不进"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.is_file() and path.stat().st_size > _KEEP_BYTES:
+                    tail = path.read_bytes()[-_KEEP_BYTES // 2 :]
+                    path.write_bytes(tail[tail.find(b"\n") + 1 :])
+                with path.open("a", encoding="utf-8") as out:
+                    out.write(entry.model_dump_json() + "\n")
         except OSError as exc:
             logger.warning("dependency journal not written", dependency=name, problem=type(exc).__name__)
 

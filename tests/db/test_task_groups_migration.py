@@ -1,13 +1,12 @@
 """迁移: task_groups 与 tasks.group_id; 存量任务回填到「历史任务」组."""
 
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Connection, create_engine, text
+from sqlalchemy import Connection, Engine, create_engine, event, text
 from sqlmodel import Session, select
 
 from amane.db.models import TaskGroup, TaskGroupKind, TaskGroupStatus
@@ -93,7 +92,7 @@ def test_downgrade_drops_group_schema(alembic_cfg: Config) -> None:
 
 
 def test_backfill_scales_to_large_task_tables(alembic_cfg: Config) -> None:
-    """几万行任务的回填: 全部落到同一组, 且耗时在秒级."""
+    """几万行任务的回填: 全部落到同一组, 语句条数与行数无关 (成批写, 不逐行)."""
     command.upgrade(alembic_cfg, _PREVIOUS)
     url = alembic_cfg.get_main_option("sqlalchemy.url")
     assert url is not None
@@ -108,13 +107,20 @@ def test_backfill_scales_to_large_task_tables(alembic_cfg: Config) -> None:
             ),
             {"total": total},
         )
-    started = time.perf_counter()
-    command.upgrade(alembic_cfg, _TARGET)
-    elapsed = time.perf_counter() - started
+    statements: list[str] = []
+
+    def record(conn: object, cursor: object, statement: str, *args: object) -> None:
+        statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        command.upgrade(alembic_cfg, _TARGET)
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT COUNT(*) FROM tasks WHERE group_id IS NULL")).scalar_one() == 0
         assert conn.execute(text("SELECT COUNT(DISTINCT group_id) FROM tasks")).scalar_one() == 1
-    assert elapsed < 30
+    assert 0 < len(statements) < 100
     engine.dispose()
 
 

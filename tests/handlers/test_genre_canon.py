@@ -108,11 +108,11 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     assert first.success and first.result is not None
     assert await _tags_of(repo, "AAA-001") == ["NTR", "多P", "潮吹"]
     assert await _tags_of(repo, "AAA-002") == ["多P", "潮吹", "强迫口交", "拉拉队", "后宫"]
-    # 待判的 (辱め) 与未知的按原名保留; 羞辱 由用户定为凌辱 (Q131 D5); 手动译名优先: 三种写法都是「臀控」.
-    assert await _tags_of(repo, "AAA-003") == ["凌辱", "辱め", "拉拉队", "NTR", "臀控"]
+    # 待判的 (辱め) 与未知的按原名保留; 羞辱 由用户定为凌辱 (Q131 D5); 类别表优先于手改译名: 三种写法都是「美臀」.
+    assert await _tags_of(repo, "AAA-003") == ["凌辱", "辱め", "拉拉队", "NTR", "美臀"]
     assert await _tags_of(repo, "AAA-004") == ["完全没见过的写法", "VR専用", "巨乳"]
     names = await _entity_names(repo)
-    assert not names & {"高清", "4K", "中文字幕", "帧率:60FPS", "独占配信", "DMM独家", "单体作品", "寝取", "美臀"}
+    assert not names & {"高清", "4K", "中文字幕", "帧率:60FPS", "独占配信", "DMM独家", "单体作品", "寝取", "臀控"}
     result = first.result
     assert result.films_changed == 3
     assert result.attr_dropped == 8
@@ -134,7 +134,7 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     )
     assert second.result.seeded == 0
     assert second.result.tags_before == second.result.tags_after == result.tags_after
-    assert await _tags_of(repo, "AAA-003") == ["凌辱", "辱め", "拉拉队", "NTR", "臀控"]
+    assert await _tags_of(repo, "AAA-003") == ["凌辱", "辱め", "拉拉队", "NTR", "美臀"]
 
 
 async def test_canonicalize_never_creates_nfo_sync_tasks(repo: Repository) -> None:
@@ -235,14 +235,14 @@ async def test_pipeline_for_one_film_translates_only_what_is_left(repo: Reposito
             glossary: Sequence[str] = (),
         ) -> str:
             self.calls.append(text)
-            return f"译:{text}"
+            return "译:秘密写法"
 
     translator = Translator()
     service = GenreCanonService(repo, Language.ZH_CN, [], translator=translator)
 
     outcome = await service.canonicalize(["高清", "寝取", "チアガール", "ひみつの写法"], "AAA-001")
 
-    assert outcome.tags == ["NTR", "拉拉队", "译:ひみつの写法"]
+    assert outcome.tags == ["NTR", "拉拉队", "译:秘密写法"]
     assert translator.calls == ["ひみつの写法"]
     assert not outcome.failed
 

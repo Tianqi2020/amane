@@ -166,7 +166,9 @@
     },
     "looksDifferent": "The two files are clearly different in content (measured durations far apart, only one matches a web runtime, or the two Amane NFOs name different products / source URLs); they may be two different films with the same number",
     "basisWebRuntimes": "Basis (web data): web runtimes {{value}} min",
-    "basisProducts": "Basis (Amane NFOs): differing product ids / source URL: {{value}}"
+    "basisProducts": "Basis (Amane NFOs): differing product ids / source URL: {{value}}",
+    "looksSame": "Both files have exactly the same size and duration and look like the same file.",
+    "keepBothNames": "With “Keep both”: one is named {{original}}, the second {{second}} (same folder; Emby shows them as two versions of one film)"
   },
   "identity": {
     "empty": "No videos awaiting identity confirmation",
@@ -558,7 +560,19 @@
     "requeueConfirm": "Organize will be queued for {{files}} file(s) of {{films}} film(s) that were held earlier and are now released.",
     "requeueConfirmHeld": "Organizing is paused or held: tasks only enter the queue and start after you release them on the Tasks page.",
     "requeueConfirmNow": "Organizing is not held: confirming starts writing to the library right away (moving videos, writing NFO, handling images).",
-    "requeueDo": "Queue organize"
+    "requeueDo": "Queue organize",
+    "totals": "{{pending}} films not organized = {{ready}} ready + {{held}} held back (a film can be in several groups, so group counts may add up to more)",
+    "gate": {
+      "processing_hold": "Processing paused",
+      "identity": "Video identity unconfirmed",
+      "duplicate": "Duplicate number",
+      "series_folder": "Series folder mismatch",
+      "missing_fields": "Missing data for path template"
+    },
+    "folderVsSeries": "Folder “{{folder}}”, series “{{series}}”",
+    "nonblockingHint": "Merging after organizing marks the NFO of {{films}} films as outdated: {{numbers}}",
+    "nonblockingCount_one": "{{count}} spelling / same-person review that does not block organizing",
+    "nonblockingCount_other": "{{count}} spelling / same-person reviews that do not block organizing"
   },
   "images": {
     "hint": "The scrape found a possible cover problem: covers from different sites differ a lot (probably another film's image; only covers of the same orientation are compared), only a low-resolution cover exists, or the existing local image differs. One film's problems are merged into one card listing all issues and all candidates: pick one as the cover (every issue of the film is closed, the cover field is locked, rescrapes keep it) or keep things as they are; with an \"Differs from existing image\" issue pick \"Use new image\" or \"Keep local image\". Existing films need a rescrape (without organizing) to get reviews here.",

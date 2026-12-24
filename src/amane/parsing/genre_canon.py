@@ -215,7 +215,7 @@ def load_seed() -> tuple[SeedMapping, ...]:
 class GenreCanonicalizer:
     """按已知映射判定标签. 优先级: ``mappings`` (库里的行, 手动 > 规则 / 大模型 > 种子) > 内置种子 > 类别表名字.
 
-    显示名优先级: ``manual_names`` (用户在译名表手定的译名) > ``overrides`` (界面改的显示名) > 内置改写 > JavLibrary 原名.
+    显示名优先级: ``overrides`` (界面改的显示名) > 内置改写 > JavLibrary 原名.
     """
 
     def __init__(
@@ -224,12 +224,10 @@ class GenreCanonicalizer:
         *,
         mappings: Mapping[str, MappingRef] | None = None,
         overrides: Mapping[str, tuple[str | None, str | None]] | None = None,
-        manual_names: Mapping[str, str] | None = None,
     ) -> None:
         self._target = target
         self._mappings = mappings if mappings is not None else {}
         self._overrides = overrides or {}
-        self._manual = manual_names or {}
         self._genres = {genre.code: genre for genre in load_genres()}
         self._learned: set[str] = set()
         self._aliased: set[str] = set()
@@ -274,6 +272,13 @@ class GenreCanonicalizer:
             if self._by_name[key] == code:
                 self._aliased.add(key)
 
+    def add_synonym(self, name: str, decision: Decision) -> None:
+        """(fork) ``name`` 按与 ``decision`` (类别或种子规范名) 同样的结论认; 名字已有归属时不动."""
+        if decision.outcome is Outcome.MAPPED and decision.code is not None:
+            self.add_alias(name, decision.code)
+        elif decision.outcome is Outcome.KEPT and decision.name:
+            self._seed.setdefault(genre_key(name), MappingRef(GenreMappingAction.KEEP, keep_name=decision.name))
+
     def is_learned(self, code: str) -> bool:
         return code in self._learned
 
@@ -312,9 +317,6 @@ class GenreCanonicalizer:
     def display_name(self, code: str) -> str:
         """类别在目标语言的显示名."""
         genre = self._genres[code]
-        manual = self._manual.get(code)
-        if manual:
-            return manual
         match self._target:
             case Language.JP:
                 return genre.ja or self._zh_name(genre, Language.ZH_CN)

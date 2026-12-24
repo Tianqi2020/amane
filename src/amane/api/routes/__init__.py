@@ -40,6 +40,7 @@ from .media import router as media_router
 from .metadata import router as metadata_router
 from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
+from .online_backfill import router as online_backfill_router
 from .outputs import router as outputs_router
 from .performer_flag import router as performer_flag_router  # (fork)
 from .pinned_urls import router as pinned_urls_router  # (fork)
@@ -84,6 +85,7 @@ router.include_router(bootstrap_router)
 router.include_router(config_router)
 router.include_router(site_cookies_router)
 router.include_router(site_pauses_router)
+router.include_router(online_backfill_router)  # (fork)
 router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)

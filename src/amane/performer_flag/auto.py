@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import TaskType
 from ..db.task_group_context import as_system_origin
 from ..handlers.models import PerformerFlagSyncPayload
@@ -112,15 +113,17 @@ class PerformerFlagAutoSync:
             if time.monotonic() >= next_sync:
                 next_sync = time.monotonic() + CHECK_INTERVAL
                 try:
-                    task_id = await self.tick()
+                    with failures.watch("performer_flag_sync", "演员类别自动同步一直失败"):
+                        task_id = await self.tick()
                 except Exception:
                     logger.warning("performer flag auto sync check failed", exc_info=True)
                 else:
                     if task_id is not None:
                         logger.info("performer flag auto sync queued", task_id=task_id)
             try:
-                if await self.tick_recompute():
-                    logger.info("performer flag recompute queued")
+                with failures.watch("performer_flag_recompute", "演员类别重算排队一直失败"):
+                    if await self.tick_recompute():
+                        logger.info("performer flag recompute queued")
             except Exception:
                 logger.warning("performer flag recompute check failed", exc_info=True)
             await asyncio.sleep(RECOMPUTE_CHECK_INTERVAL)

@@ -1,0 +1,132 @@
+"""译后检查、分段与重问阶梯. 全部用编的中性句子."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from amane.enums import Language, MetadataField
+from amane.llm.segments import split_segments
+from amane.llm.translation_check import blocking_reason, check_translation, japanese_sentences
+from amane.llm.translator import LLMTranslator, asking_from
+
+ZH = Language.ZH_CN
+SOURCE = "山田花子は1999年5月20日生まれ。25歳の会社員。仕事帰りに先輩の家へ寄った。話は深夜まで続いた。"
+GOOD = "山田花子1999年5月20日出生。25岁的公司职员。下班顺路去了前辈家。话一直聊到深夜。"
+
+
+def _codes(translated: str, source: str = SOURCE, keep: tuple[str, ...] = ()) -> set[str]:
+    return {issue.code for issue in check_translation(translated, source, ZH, keep)}
+
+
+def test_good_translation_passes() -> None:
+    assert _codes(GOOD, keep=("山田花子",)) == set()
+
+
+@pytest.mark.parametrize(
+    ("translated", "code"),
+    [
+        (GOOD.replace("前辈", "⟧前辈"), "placeholder"),
+        (GOOD + "&#9825;", "html_entity"),
+        (GOOD + ".mw-parser-output .hlist ul{margin:0}", "markup"),
+        (GOOD.replace("1999年5月20日", "1-999年5月20日"), "bad_date"),
+        (GOOD.replace("1999年", "1993年"), "year_invented"),
+        (GOOD.replace("5月20日", "6月21日"), "date_invented"),
+        (GOOD.replace("25岁", "65岁"), "age_invented"),
+        (GOOD + "翌朝、彼女はあることをするためにでかけてしまいました。", "sentence_untranslated"),
+    ],
+)
+def test_blocking_problems(translated: str, code: str) -> None:
+    issues = check_translation(translated, SOURCE, ZH)
+    assert code in {i.code for i in issues if i.blocking}
+
+
+def test_missing_sentences_block() -> None:
+    source = "朝に起きた。顔を洗った。服を着た。駅まで歩いた。電車に乗った。会社に着いた。"
+    assert blocking_reason(check_translation("早上起床。", source, ZH)) == "sentences_missing"
+
+
+def test_soft_problems_do_not_block() -> None:
+    issues = check_translation("花子小姐是公司职员。下班顺路去了前辈家。话一直聊到深夜。", SOURCE, ZH, ["山田花子"])
+    assert {"age_lost", "year_lost", "name_lost"} <= {i.code for i in issues}
+    assert blocking_reason(issues) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("何でもない朝、彼女の生活は一変した。", "平淡的早晨，她的生活发生了180度的转变。"),
+        ("二十歳になった日に家を出た。", "20岁那天离开了家。"),
+        ("平成13年生まれの三十路。", "2001年出生，30岁。"),
+        ("2023年8月10週のランキングで3位。", "2023年8月10日当周排行榜第3名。"),
+        ("『はじめてのドキドキ』に出演した。", "出演了《はじめてのドキドキ》。"),
+        ("作品は『あさのうた』など。", "作品有《あさのうた》等，笔名ぽこまる、みなみ。"),
+    ],
+)
+def test_common_rewordings_are_accepted(source: str, translated: str) -> None:
+    assert _codes(translated, source) == set()
+
+
+def test_common_kana_word_left_in_chinese_is_soft() -> None:
+    issues = check_translation("她穿着ギャル风格的衣服出门。", "彼女はギャルの服で出かけた。", ZH)
+    assert [(i.code, i.blocking) for i in issues] == [("kana_left", False)]
+
+
+def test_japanese_sentence_inside_chinese_source() -> None:
+    text = "她是日本的演员。三十路を过ぎても活跃する女优の一人。兴趣是读书。"
+    assert japanese_sentences(text) == ["三十路を过ぎても活跃する女优の一人。"]
+
+
+def test_split_segments_keeps_quotes_and_order() -> None:
+    text = "一。二。三。「四。五。」六。\n七。八。九。"
+    segments = split_segments(text)
+    assert len(segments) == 2
+    assert "".join(body + gap for body, gap in segments) == text
+    assert "「四。五。」" in segments[0][0]
+    assert split_segments("一。二。三。") == []
+
+
+def _model(answer) -> tuple[FunctionModel, list[str]]:
+    users: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        request = messages[-1]
+        assert isinstance(request, ModelRequest)
+        user = "".join(str(p.content) for p in request.parts if isinstance(p, UserPromptPart))
+        users.append(user)
+        return ModelResponse(parts=[TextPart(content=answer(user, len(users)))])
+
+    return FunctionModel(respond, model_name="fake"), users
+
+
+LONG = "".join(f"これは{i}番目の長い説明の文章です。" for i in "一二三四五六七八")
+
+
+@pytest.mark.asyncio
+async def test_third_method_translates_in_segments() -> None:
+    def answer(user: str, count: int) -> str:
+        if count <= 2:
+            return "只有一句。"  # 整段译只给一句: 漏句
+        return "这是很长的说明文字。" * user.count("番目")
+
+    model, users = _model(answer)
+    result = await LLMTranslator(model, rate_limit=1000).translate(LONG, ZH, MetadataField.PLOT)
+    assert result == "这是很长的说明文字。" * 8
+    assert len(users) == 4
+
+
+@pytest.mark.asyncio
+async def test_queued_retry_starts_with_a_later_method() -> None:
+    model, users = _model(lambda user, count: "这是很长的说明文字。" * user.count("番目"))
+    with asking_from(2):
+        result = await LLMTranslator(model, rate_limit=1000).translate(LONG, ZH, MetadataField.PLOT)
+    assert result is not None
+    assert len(users) == 2
+
+
+@pytest.mark.asyncio
+async def test_invented_age_is_never_adopted() -> None:
+    model, users = _model(lambda user, count: GOOD.replace("25岁", "65岁"))
+    assert await LLMTranslator(model, rate_limit=1000).translate(SOURCE, ZH, MetadataField.PLOT) is None
+    assert len(users) == 2

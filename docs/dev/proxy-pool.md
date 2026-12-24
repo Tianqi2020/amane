@@ -28,10 +28,10 @@
 `network.surfshark` 让不登录的网站 (`sites`, 可选范围是 `config/proxy_exits.py::NodeSite`) 在原线路之外再使用几个 Surfshark 节点. 节点由 `net/surfshark_exits.py::NodeExitRouter` 追加在站点原有的出口之后, 不进 `network.proxy_exits`, `@pool` 与出口选择器里都没有它.
 
 - **分工**: `net/surfshark.py` 取服务器列表并挑选节点 (非官方文档的接口, 无需登录; 缓存一天, 取不到时沿用旧缓存), 不依赖代理池, 115 的专用线路用同一份 (`node_catalog`); `net/mihomo_exits.py` 用一个 mihomo 进程给每个节点开一个本机端口, 逐个确认能连接、公网 IP 互不相同; `net/surfshark_line.py::NodeLine` 管连接的起停与节点的好坏; `net/surfshark_exits.py` 把节点接到路由上. 启停 mihomo 的 `net/mihomo_line.py` 与 115 共用.
-- **起停**: `NodeLine` 是会话级的, 挂在 `ExitHealth.extra("surfshark", ...)`, 只由主进程在 `app/bootstrap.py` 登记; 重算子进程没有登记, 因而始终使用原线路. 首个请求只触发后台连接, 本身仍使用原线路 (原线路都在冷却时等节点连接完成); `idle_minutes` 内没有请求就断开. 只连接 `node_count` 个. 连接失败 10 分钟后再试, 期间告警 `surfshark_unavailable`.
+- **起停**: `NodeLine` 是会话级的, 挂在 `ExitHealth.extra("surfshark", ...)`, 只由主进程在 `app/bootstrap.py` 登记; 重算子进程没有登记, 因而始终使用原线路. 首个请求只触发后台连接, 本身仍使用原线路 (原线路都在冷却或刚被拒绝过时等节点连接完成); `idle_minutes` 内没有请求就断开. 只连接 `node_count` 个. 连接失败 10 分钟后再试, 期间告警 `surfshark_unavailable`.
 - **密钥与程序**: 私钥 `private_key` 按机密项存储, 与 115 专用线路共用; mihomo 由 `net/mihomo_program.py` 下载; 设置里只存节点短名, 节点地址与公钥使用时从列表取. 同一把密钥可以同时连接不同节点, 不能同时连接同一个节点: 115 专用线路的节点自动排除, 别的程序用同一把密钥时, 它在用的节点必须填进 `skip_nodes`, 或填写它的查询地址 (`in_use_urls`), 由 `net/nodes_in_use.py` 读出: 挑选节点时与使用期间都会读取, 使用中的节点被别的程序选中时立刻换掉; 读不到时视为没有使用.
 - **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). 每小时、每天的次数上限按整站计算. 来源自己的主机门 (`crawlers/host_gate.py`) 改为按 `ExitRouter.lanes` 个 IP (不含冷却中的) 放行, 否则各个 IP 只能轮流请求; 被限速后主机门不冷却 (`cool_host`), 各个 IP 的休息与整站暂停都由路由安排. 同时查询的演员数等于 IP 数 (`host_gate.py::one_visit`), 一位查完再开始下一位: 请求分散到所有排队的演员时, 中途暂停会使整批作废. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点; 整站暂停期间不排 (`ExitHealth.paused_sites`).
-- **被拦时**: 只停用被拦的那个 IP, 其余照常. 原线路 429 或连续 403 冷却那个出口; 节点 429 就换一个: 已通过试用 (前 3 次) 的到时间后可以再选 (`Retry-After` 优先, 否则 10 / 30 / 60 分钟, 取到内容后从头算); 试用期内的 429 与任何时候的 403、人机验证使该节点停用 `BARRED_S`, 已通过试用的只停 `PROVEN_BARRED_S` 再重新试用, 都不换指纹. 整站暂停 (`ExitHealth.pause_host`) 只有两种情况: 没有 IP 可用也没有节点可换时暂停到最早恢复的一个, 原线路的出口都遇到人机验证时暂停 1 小时. 同一个请求重发时只使用原线路. 钉住出口的存档请求经原线路收到 429 时整站暂停, 收到 403 不处理: 那是网页自己的限制. 质询页要到解析时才认得出的站点 (AV-LEAGUE) 由来源调用 `net/original_route.py::challenged_on_node` 处理; 经节点取到的页面只要认不出就按质询处理, 不得当成「站内没有」.
+- **被拦时**: 只停用被拦的那个 IP, 其余照常. 原线路 429 或连续 403 冷却那个出口; 节点 429 就换一个: 已通过试用 (前 3 次) 的到时间后可以再选 (`Retry-After` 优先, 否则按 `NODE_REST_LADDER`, 取到内容后从头算); 试用期内的 429 与任何时候的 403、人机验证使该节点停用 `BARRED_S`, 已通过试用的只停 `PROVEN_BARRED_S` 再重新试用, 都不换指纹. 整站暂停 (`ExitHealth.pause_host`) 只有两种情况: 没有 IP 可用也没有节点可换时暂停到最早恢复的一个, 原线路的出口都遇到人机验证时暂停 1 小时. 同一个请求重发时只使用原线路. 钉住出口的存档请求经原线路收到 429 时整站暂停, 收到 403 不处理: 那是网页自己的限制. 质询页要到解析时才认得出的站点 (AV-LEAGUE) 由来源调用 `net/original_route.py::challenged_on_node` 处理; 经节点取到的页面只要认不出就按质询处理, 不得当成「站内没有」.
 - **网络错误**: 同一节点连续 3 次即视为断线, 6 小时内不再选它.
 - **换节点**: 正在访问的网站可用的节点不足 `node_count` 时, `NodeLine` 隔 `SWAP_S` 重连一次, 留下能用的, 其余换掉; 一个能用的都没有时提前到 `EMPTY_SWAP_S`, 期间原线路也不能使用的请求等新节点. 重连会断开全部节点, 因此先停止分配并等正在进行的请求结束. 挑选的顺序: 用户指定的、上次能用的、其余节点里最近 `FAULT_DAYS` 天不好用 (被拦、被限速、连接不上、断线) 次数少的. 这些记录保存在 `<data_dir>/surfshark/nodes.json`, 重启后仍然有效. 次数上限 `max_barred` 默认为 0, 即不限制 (用户要求), 直到补足或列表里的节点都试过. 换节点不改变整站合计限速.
 - `net/original_route.py` 独立成模块是为了避免循环导入: 来源代码不能导入 `surfshark_exits` (经 `mihomo_line` 会绕回配置).
@@ -39,7 +39,7 @@
 
 ## 限速桶
 
-限速在项目层面按 (站点, 账号, 出口) 各算一份, 跨任务共享: 账号站一个账号一个出口, 就是一份 (javdb 默认 10~30 秒一次、每小时 240、每天 2400); 无账号站配了多个出口 (自己的 `proxy_exits` 加 `rate_limit_scope=exit`, 或 `network.default_exits`) 就每个出口一份. 任务层不再为限速占着工作位: 请求全在桶前排队满 3 秒的任务让出工作位 (见 [task-system.md](task-system.md)「工作位软让位」), 桶前按任务优先级放行 (`concurrency/priority.py`).
+限速在项目层面按 (站点, 账号, 出口) 各算一份, 跨任务共享: 账号站一个账号一个出口, 就是一份 (javdb 默认 10~30 秒一次、每小时 240、每天不限); 无账号站配了多个出口 (自己的 `proxy_exits` 加 `rate_limit_scope=exit`, 或 `network.default_exits`) 就每个出口一份. 任务层不再为限速占着工作位: 请求全在桶前排队满 3 秒的任务让出工作位 (见 [task-system.md](task-system.md)「工作位软让位」), 桶前按任务优先级放行 (`concurrency/priority.py`).
 
 `net/bucket_stats.py` 的 `BucketStats` 只做观测: `WebClient._send` 在选好出口后 `enter_wait(主机, 出口标签)`, 拿到许可时 `exit_wait` + `sent`, 中途失败 / 取消时 `exit_wait`. 出口标签: 池内是出口名, 池外是 `direct` / `site` / `global`. 发出数按分钟存最近 24 小时. 它挂在 `ExitHealth.extra("bucket_stats", ...)` 上 (会话级, 跨热重载保留, 重启清零), `build_network_stack` 传给 `WebClient(bucket_stats=)`. 存档门与主机门在 `WebClient` 之外的排队不计入.
 

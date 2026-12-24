@@ -177,6 +177,8 @@
     "title": "编辑影片"
   },
   "detail": {
+    "editionLonger": "文件比标称长 {{minutes}} 分钟, 没有别的版次能对上",
+    "editionShorter": "文件比标称短 {{minutes}} 分钟, 没有别的版次能对上",
     "variantHint": "同号的另一部片, 以年份或序号区分",
     "fields": {
       "title": "标题",
@@ -359,6 +361,23 @@
       "batchAllDesc": "忽略已有译文, 跳过缓存重新请求模型, 耗时较长",
       "retranslateRejectedTitle": "最近一次重新翻译没有成功",
       "retranslateRejectedBody": "最近一次重新翻译没有拿到可用的译文, 仍显示旧译文 (原因: {{reason}}).",
+      "flawedTitle": "译文可能有问题",
+      "flaw": {
+        "placeholder": "残留占位符",
+        "html_entity": "残留 HTML 实体",
+        "markup": "混入页面样式代码",
+        "bad_date": "日期格式损坏",
+        "year_invented": "出现原文没有的年份",
+        "date_invented": "出现原文没有的日期",
+        "age_invented": "出现原文没有的年龄",
+        "sentences_missing": "漏译句子",
+        "sentence_untranslated": "有整句没译",
+        "age_lost": "年龄丢失",
+        "year_lost": "年份丢失",
+        "name_lost": "人名丢失",
+        "name_rewritten": "人名被改写",
+        "kana_left": "残留假名词"
+      },
       "failedTitle": "简介翻译失败",
       "failedBody": "没有拿到译文, 当前显示的是原文 (原因: {{reason}}).",
       "failedShort": "翻译失败",

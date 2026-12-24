@@ -16,6 +16,7 @@ import os
 import sqlite3
 import tarfile
 from compression import zstd
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1643,3 +1644,23 @@ async def test_expire_row_copies_retention_days_from_a_new_row(env: Env) -> None
     conn = await env.store.connection()
     expire_row = next(r for r in await ao.history_rows(conn, "purge_log") if r["action"] == "expire")
     assert (expire_row["retention_days"], expire_row["retention_months"]) == (77, None)
+
+
+@pytest.mark.asyncio
+async def test_old_search_page_is_released_once_a_newer_miss_exists(env: Env) -> None:
+    """(fork, Q166) 搜不到的旧搜索页: 同片同站有了更新的「搜不到」且旧的过了保留期才清; 详情页和最新那次的页面不动."""
+    search = replace(_page(b"old-search"), url="https://x.test/search?q=AAA-001")
+    detail = replace(_page(b"old-detail"), url="https://x.test/works/detail/AAA001")
+    newest = replace(_page(b"new-search"), url="https://x.test/search?q=AAA-001")
+    for moment, pages in ((datetime.fromisoformat(OLD), [search, detail]), (NOW, [newest])):
+        await env.store.record_observations(
+            subject_kind="movie",
+            subject_key="AAA-001",
+            observations=[],
+            attempts=[FetchAttempt("heyzo", "miss", moment, pages=pages)],
+        )
+    before = await count(env, "page_fetches")
+    report = await purge(env)
+    assert report.pages == 1 and report.page_fetches == 1
+    assert await count(env, "page_fetches") == before - 1
+    assert await count(env, "fetch_attempts") == 2

@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures  # (fork)
 from ..build_info import code_version
 from ..sources.safeopen import DatabaseUnavailable, OpenBackoff, precheck, sqlite_uri
 from ..utils.path import link_target, path_key, strip_extended_prefix
@@ -1070,8 +1071,9 @@ async def refresh_library_registry(repo: Repository) -> None:
     if not store.enabled:
         return
     try:
-        libraries = await repo.list_libraries()
-        store.register_libraries([(root, lib.id) for lib in libraries if lib.id is not None for root in lib.roots])
+        with failures.watch("library_registry", "成果清单的库登记刷新不了"):
+            libraries = await repo.list_libraries()
+            store.register_libraries([(root, lib.id) for lib in libraries if lib.id is not None for root in lib.roots])
     except Exception as exc:
         logger.warning("outputs library registry refresh failed", error=str(exc))
 

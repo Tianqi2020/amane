@@ -197,6 +197,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.rescue_auto_retry": (
         "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
     ),
+    "scraping.online_backfill": (
+        "tests/handlers/test_online_check.py::test_switching_backfill_off_skips_queued_tasks",
+    ),
     "scraping.avwiki_alt_slug": (
         "tests/handlers/test_avwiki_alt_slug_setting.py::test_avwiki_alt_slug_setting_reaches_scrape",
         "tests/crawlers/test_rescue_wiki_sources.py::TestAvWiki::test_switch_off_tries_only_the_first_spelling",

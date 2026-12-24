@@ -334,6 +334,8 @@ async def test_clear_rejects_invalid_and_protected_without_touching_anything(
 async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: AsyncClient, world: World) -> None:
     patched = await client.patch("config", json={"backup": {"keep_last": 1, "keep_days": 0, "keep_weeks": 0}})
     assert patched.status_code == 200
+    # (fork) 完整的备份不足 3 份时一份都不清: 补一份更新的
+    _backup(world.data_dir / "amane.db.pre-migrate-0.3-20260103T000000Z.bak", SMALL_SIZE)
     resp = await client.post(
         "data-usage/clear",
         json={
@@ -349,7 +351,7 @@ async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: As
     await _wait_cleanup()
     status = (await client.get("data-usage/backups/status")).json()
     assert status["running"] is False
-    assert (status["last_run"]["deleted"], status["last_run"]["freed_bytes"]) == (1, OLD_SIZE)
+    assert (status["last_run"]["deleted"], status["last_run"]["freed_bytes"]) == (2, OLD_SIZE + NEW_SIZE)
     assert results["data_dir/gfriends_index"]["freed_bytes"] == 42
     assert results["log_dir/app_logs"]["freed_bytes"] == 1110
     assert results["log_dir/task_logs"]["freed_bytes"] == 800
@@ -357,7 +359,9 @@ async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: As
     assert resp.json()["freed_bytes"] == 42 + 1110 + 800
 
     # (fork) 备份按保留规则清: 只删过期的那份
-    assert [p.name for p in world.data_dir.glob("amane.db.pre-migrate-*")] == [NEW_BACKUP]
+    assert [p.name for p in world.data_dir.glob("amane.db.pre-migrate-*.bak")] == [
+        "amane.db.pre-migrate-0.3-20260103T000000Z.bak"
+    ]
     assert not (world.data_dir / "gfriends.json").exists()
     # 数据库、配置、其它类别的东西原样保留.
     assert (world.data_dir / "amane.db").is_file()

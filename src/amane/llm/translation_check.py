@@ -1,0 +1,415 @@
+"""(fork) 译后检查: 译文和原文对不对得上. 影片简介、演员简介、一句话介绍同一套, 接在 ``translator.invalid_translation_reason`` 之后.
+
+分两档:
+
+- **必须重译** (``blocking``): 不采用这份译文. 占位符残片、网页代码与实体、拼坏的日期、原文没有的日期 / 年份 / 年龄、漏掉成片句子、整句没译.
+- **可以先用、但要再试**: 原文的年份 / 年龄在译文里没了、要保留的名字丢了或被改写、夹着没译的普通假名词. 先采用, 排队再试, 取毛病最少的一次.
+
+只看文字本身, 不带具体作品的词表. 纯函数, 不依赖数据库. 原文与译文相同 (中文来源不经模型) 时只有残留与整句没译两类能命中.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from ..enums import Language
+from ..utils import zhconv
+from ..utils.language import is_chinese_target
+from .term_guard import compiled_term, squash
+from .term_keep import is_common_katakana, is_genre_word
+
+__all__ = [
+    "CHECK_PREFIX",
+    "Issue",
+    "blocking_reason",
+    "check_translation",
+    "issue_summary",
+    "japanese_sentences",
+    "severity",
+]
+
+CHECK_PREFIX = "quality:"
+"""译文记录 ``error_kind`` 里记毛病时的前缀: ``quality:name_lost,year_lost``."""
+
+
+@dataclass(frozen=True, slots=True)
+class Issue:
+    code: str
+    blocking: bool
+    detail: str = ""
+
+
+def blocking_reason(issues: Iterable[Issue]) -> str | None:
+    return next((i.code for i in issues if i.blocking), None)
+
+
+def severity(issues: Iterable[Issue]) -> tuple[int, int]:
+    """比两份译文用: (必须重译的毛病数, 其余毛病数), 小的好."""
+    found = list(issues)
+    return sum(i.blocking for i in found), sum(not i.blocking for i in found)
+
+
+def issue_summary(issues: Iterable[Issue]) -> str | None:
+    """写进记录的原因; 没有毛病为 ``None``."""
+    codes = dict.fromkeys(i.code for i in issues)
+    return CHECK_PREFIX + ",".join(codes) if codes else None
+
+
+# ---------- 残留 ----------
+
+_HOLDER = re.compile(r"⟦\s*T\d+\s*⟧")
+_ENTITY = re.compile(r"&(?:#\d{2,7}|#x[0-9a-fA-F]{2,6}|amp|lt|gt|quot|apos|nbsp|hearts|middot|hellip|mdash|ndash);")
+_MARKUP = re.compile(
+    r"mw-parser-output|</?(?:br|p|div|span|ref|sup|sub|a|style|script|think)\b[^<>]{0,80}>|"
+    r"[.#@][A-Za-z][\w-]*[^{}\n]{0,120}\{\s*[a-z-]+\s*:[^{}]*\}"
+)
+
+
+def _leftovers(translated: str, source: str) -> list[Issue]:
+    found: list[Issue] = []
+    rest = _HOLDER.sub(lambda m: "" if m[0] in source else m[0], translated)
+    if ("⟦" in rest and "⟦" not in source) or ("⟧" in rest and "⟧" not in source) or _HOLDER.search(rest):
+        found.append(Issue("placeholder", True))
+    if (match := _ENTITY.search(translated)) and match[0] not in source:
+        found.append(Issue("html_entity", True, match[0]))
+    if match := _MARKUP.search(translated):
+        found.append(Issue("markup", True, match[0][:40]))
+    return found
+
+
+# ---------- 数字 ----------
+
+_DIGITS = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"〇": 0, "两": 2, "兩": 2, "元": 1}
+_CN_BEFORE_UNIT = re.compile(r"[零〇一二两兩三四五六七八九十百元]+(?=\s*(?:年|月|日|歳|才|岁|歲|周岁|周年))")
+_ERAS = {"昭和": 1925, "平成": 1988, "令和": 2018, "大正": 1911}
+_ERA = re.compile(rf"({'|'.join(_ERAS)})\s*(\d{{1,2}}|元)\s*年?")
+_MONTH_NAMES = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+]
+_EN_DATE = re.compile(
+    rf"\b({'|'.join(_MONTH_NAMES)}|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?\s+(\d{{1,2}})(?!\d)", re.IGNORECASE
+)
+_EN_DATE_REVERSED = re.compile(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?\s+({'|'.join(_MONTH_NAMES)})\b", re.IGNORECASE)
+_EN_WORDS = dict(
+    zip(
+        [
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+            "twenty",
+            "thirty",
+            "forty",
+            "fifty",
+            "sixty",
+        ],
+        [*range(1, 21), 30, 40, 50, 60],
+        strict=True,
+    )
+)
+_WORD_VALUES = (
+    (re.compile("ハタチ|はたち|成人式"), 20),
+    (re.compile("アラサー|三十路|みそじ"), 30),
+    (re.compile("アラフォー|四十路|よそじ"), 40),
+    (re.compile("アラフィフ|五十路|いそじ"), 50),
+    (re.compile("還暦|六十路"), 60),
+)
+_NUMERIC_DATE = re.compile(r"(?<!\d)((?:19|20)\d\d)\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?!\d)")
+_MONTH_DAY = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]")
+_SLASH_DAY = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])")
+_BARE_DAY = re.compile(r"(?<![\d月])(\d{1,2})\s*日(?![間间本])")
+# 「8月17週」(那一周) 与「5月7・14日」
+_WEEK_DAY = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[週周]")
+_LISTED_DAYS = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[・、,~〜～-]\s*(\d{1,2})\s*日")
+_HALF_DECADE = re.compile(r"(\d0)\s*代(前半|半ば|中頃|後半)")
+_WRITTEN_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)\s*年(?!代)")
+_AGE = re.compile(r"(?<![\d.])(\d{1,2})\s*(?:周岁|周歲|岁|歲|歳|才(?![能华華貌艺藝气氣女子]))")
+_EN_AGE = re.compile(r"(?<!\d)(\d{1,2})[- ]years?[- ]old|\baged?\s+(\d{1,2})(?!\d)", re.IGNORECASE)
+_BAD_DATE = re.compile(
+    r"(?<![\d.\-])\d-\d{3}\s*年|(?<![\d.\-])\d-\d\s*年\s*\d{1,2}\s*月|\d形\d{1,3}\s*年|(?<![\d.\-])\d形(?=⟦)"
+)
+
+
+_MIN_AGE = 10
+"""比这小的「N岁」多是年龄差 (大一岁), 不查."""
+
+
+def _cn_value(text: str) -> int:
+    if not any(c in "十百" for c in text):
+        return int("".join(str(_DIGITS[c]) for c in text))
+    total = digit = 0
+    for char in text:
+        if char in _DIGITS:
+            digit = _DIGITS[char]
+        else:
+            total += (digit or 1) * (10 if char == "十" else 100)
+            digit = 0
+    return total + digit
+
+
+def _normalize(text: str) -> str:
+    """全角归一、汉字数字 (后面跟年月日岁的) 换阿拉伯数字, 去掉占位符与千位分隔."""
+    text = unicodedata.normalize("NFKC", _HOLDER.sub(" ", text))
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+    return _CN_BEFORE_UNIT.sub(lambda m: m[0] if m[0] == "元" else str(_cn_value(m[0])), text)
+
+
+def _numbers(text: str) -> set[int]:
+    """原文 / 译文里出现过的全部整数 (含年号换算、数词与年龄俗称): 判「原文有没有」时从宽."""
+    out = {int(n) for n in re.findall(r"\d+", text)}
+    for era, number in _ERA.findall(text):
+        year = 1 if number == "元" else int(number)
+        out |= {year, _ERAS[era] + year}
+    out |= {_cn_value(run) for run in re.findall("[一二三四五六七八九]?[十百][一二三四五六七八九十]*", text)}
+    if re.search("(?:ひと|一)回り", text):
+        out |= {10, 12}
+    lowered = text.lower()
+    out |= {value for word, value in _EN_WORDS.items() if re.search(rf"\b{word}\b", lowered)}
+    out |= {value for pattern, value in _WORD_VALUES if pattern.search(text)}
+    for decade, part in _HALF_DECADE.findall(text):
+        out.add(int(decade) + {"前半": 2, "半ば": 5, "中頃": 5, "後半": 8}[part])
+    return out
+
+
+def _month_days(text: str) -> set[tuple[int, int]]:
+    out = {(int(m), int(d)) for m, d in _MONTH_DAY.findall(text)}
+    out |= {(int(m), int(d)) for _, m, d in _NUMERIC_DATE.findall(text)}
+    out |= {(int(m), int(d)) for m, d in _SLASH_DAY.findall(text)}
+    out |= {(int(m), int(d)) for m, d in _WEEK_DAY.findall(text)}
+    for month, *days in _LISTED_DAYS.findall(text):
+        out |= {(int(month), int(day)) for day in days}
+    out |= {(_month_number(m), int(d)) for m, d in _EN_DATE.findall(text)}
+    out |= {(_month_number(m), int(d)) for d, m in _EN_DATE_REVERSED.findall(text)}
+    if re.search("元日|元旦", text):
+        out.add((1, 1))
+    if "大晦日" in text:
+        out.add((12, 31))
+    return out
+
+
+def _month_number(name: str) -> int:
+    return next(i for i, full in enumerate(_MONTH_NAMES, 1) if full.startswith(name.lower()[:3]))
+
+
+def _number_issues(translated: str, source: str) -> list[Issue]:
+    src, dst = _normalize(source), _normalize(translated)
+    found: list[Issue] = []
+    if match := _BAD_DATE.search(unicodedata.normalize("NFKC", translated)):
+        found.append(Issue("bad_date", True, match[0]))
+    have, shown = _numbers(src), _numbers(dst)
+    years = {int(y) for y in _WRITTEN_YEAR.findall(dst)} | {int(y) for y, _, _ in _NUMERIC_DATE.findall(dst)}
+    short = {int(y) for y in re.findall(r"(?:'|(?<!\d))(\d\d)(?=年)", src) + re.findall(r"'(\d\d)(?!\d)", src)}
+    if invented := sorted(y for y in years - have if y % 100 not in short):
+        found.append(Issue("year_invented", True, str(invented[0])))
+    pairs, bare = _month_days(src), {int(d) for d in _BARE_DAY.findall(src)}
+    months = {m for m, _ in pairs} | {int(m) for m in re.findall(r"(?<!\d)(\d{1,2})\s*月", src)}
+    for month, day in sorted({(int(m), int(d)) for m, d in _MONTH_DAY.findall(dst)}):
+        if (month, day) not in pairs and not (day in bare and month in months):
+            found.append(Issue("date_invented", True, f"{month}月{day}日"))
+            break
+    ages = {int(a) for a in _AGE.findall(dst) if int(a) >= _MIN_AGE}
+    if invented := sorted(ages - have):
+        found.append(Issue("age_invented", True, str(invented[0])))
+    wanted_ages = {int(a) for a in _AGE.findall(src)} | {int(a or b) for a, b in _EN_AGE.findall(src)}
+    wanted_ages = {a for a in wanted_ages if a >= _MIN_AGE}
+    if lost := sorted(wanted_ages - shown):
+        found.append(Issue("age_lost", False, str(lost[0])))
+    wanted = {int(y) for y in _WRITTEN_YEAR.findall(src)} - {_ERAS[e] for e in _ERAS}
+    if lost := sorted(y for y in wanted - shown if y % 100 not in shown):
+        found.append(Issue("year_lost", False, str(lost[0])))
+    return found
+
+
+# ---------- 漏句与整句没译 ----------
+
+_SENTENCE_END = re.compile(r"(?<=[。！？!?♪…])|(?<=[A-Za-z]{2}\.)(?=\s)|\n+")
+_HIRA = re.compile("[ぁ-ゖ]")
+_KANA = re.compile("[ぁ-ゖァ-ヺｦ-ﾟ]")
+_HAN = re.compile("[㐀-䶿一-鿿々]")
+_QUOTED = re.compile(
+    r"「[^「」]{0,300}」|『[^『』]{0,300}』|《[^《》]{0,300}》|〈[^〈〉]{0,200}〉|“[^“”]{0,300}”|【[^【】\n]{0,200}】|"
+    r"‘[^‘’]{0,200}’|\"[^\"\n]{0,200}\"|(?<![A-Za-z])'[^'\n]{0,200}'"
+)
+_PAREN = re.compile(r"[（(](?:[^（）()]|[（(][^（）()]{0,120}[）)]){0,300}[）)]")
+_CHINESE_WORDS = re.compile(
+    "有(?![ぁ-ゖ名])|的(?![なにだ])|[是她这们为并于曾]|过(?![ぁ-ゖ去])|他(?![のに人])|了(?![ぁ-ゖ解承])"
+)
+_TITLE_END = re.compile("(?:デビュー|解禁)[。．]$")
+_MIN_MISSING_SENTENCES = 6
+_MISSING_RATIO = 0.45
+_MISSING_RATIO_LATIN = 0.25
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in (p.strip() for p in _SENTENCE_END.split(text)) if len(re.sub(r"[\W_]+", "", s)) >= 4]
+
+
+def _missing_sentences(translated: str, source: str) -> list[Issue]:
+    before, after = len(_sentences(source)), len(_sentences(translated))
+    if before < _MIN_MISSING_SENTENCES or after * 2 >= before:
+        return []
+    length = len(re.sub(r"[\W_]+", "", source))
+    limit = _MISSING_RATIO if _KANA.search(source) or _HAN.search(source) else _MISSING_RATIO_LATIN
+    if len(re.sub(r"[\W_]+", "", translated)) >= limit * length:
+        return []
+    return [Issue("sentences_missing", True, f"{before}->{after}")]
+
+
+def _bare(text: str, keep: Iterable[str]) -> str:
+    """去掉引号、书名号、括号里的名称与要保留的名字: 剩下的才看是不是日文."""
+    text = _QUOTED.sub("□", text)
+    text = _PAREN.sub("", text)
+    for name in sorted(keep, key=len, reverse=True):
+        text = compiled_term(name).sub("□", text)
+    return text
+
+
+def _untranslated_sentences(translated: str, keep: Iterable[str]) -> list[Issue]:
+    """整句仍是日文: 以句号收尾、假名占比高、没有中文虚词. 作品名多半不以句号收尾 (以「デビュー。」「解禁。」收尾的按作品名)."""
+    for sentence in _sentences(_bare(translated, keep)):
+        if not sentence.endswith(("。", "．")) or _TITLE_END.search(sentence) or _CHINESE_WORDS.search(sentence):
+            continue
+        hira, han = len(_HIRA.findall(sentence)), len(_HAN.findall(sentence))
+        if hira >= 6 and hira / (hira + han) >= 0.3:
+            return [Issue("sentence_untranslated", True, sentence[:30])]
+    return []
+
+
+def japanese_sentences(text: str) -> list[str]:
+    """中文文字里整句仍是日文的那些句子 (原样, 可直接在 ``text`` 里替换)."""
+    return [s for s in _sentences(text) if _untranslated_sentences(s, ())]
+
+
+# ---------- 名字与零散假名 ----------
+
+_KANA_NAME = re.compile(
+    r"(?:(?<![ぁ-ゖァ-ヺー一-鿿々])|(?<=[一-鿿々][はのと]))([ぁ-ゖ]{2,5}(?<![のをたる])|(?<![ァ-ヺー])[ァ-ヺー]{2,7})(?=ちゃん|さん|くん|様|先生)"
+)
+_NOT_NAMES = frozenset(
+    [
+        "お母",
+        "お父",
+        "お姉",
+        "お兄",
+        "おじ",
+        "おば",
+        "おい",
+        "おく",
+        "たく",
+        "みな",
+        "みんな",
+        "かあ",
+        "とう",
+        "ねえ",
+        "にい",
+        "じい",
+        "ばあ",
+        "おとう",
+        "おかあ",
+        "おねえ",
+        "おにい",
+        "おじい",
+        "おばあ",
+        "むすめ",
+        "むすこ",
+        "おきゃく",
+        "おまわり",
+        "ごしゅじん",
+        "だんな",
+        "よめ",
+        "しゅうと",
+        "あか",
+        "ぼう",
+        "こ",
+        "おまえ",
+        "あなた",
+    ]
+)
+_ZH_NICKNAME = re.compile("([一-鿿]{2})(?:酱|小姐|君(?![主王]))")
+_RUN = re.compile(r"[ぁ-ゖァ-ヺー]{2,}")
+_CLAUSE_END = re.compile(r"[。！？!?，,、；;\n]+")
+_READING = re.compile(r"[（(][ぁ-ゖァ-ヺー・\s]{2,30}[）)]")
+_PREDICATE = re.compile("ます|ました|ません|です|でした|ください|ている|ていた|される|られる")
+
+
+def _name_issues(translated: str, source: str, keep: list[str]) -> list[Issue]:
+    squashed = squash(translated)
+    found: list[Issue] = []
+    lost = [n for n in keep if compiled_term(n).search(source) and squash(n) not in squashed]
+    if lost:
+        found.append(Issue("name_lost", False, lost[0]))
+    known = zhconv.convert(source, "zh-cn") + source
+    if all(match in known for match in _ZH_NICKNAME.findall(translated)):
+        return found  # 没有冒出原文没有的「某某小姐 / 酱」
+    for name in dict.fromkeys(_KANA_NAME.findall(source)):
+        if name in _NOT_NAMES or name in translated or is_genre_word(name) or is_common_katakana(name):
+            continue
+        found.append(Issue("name_rewritten", False, name))
+        break
+    return found
+
+
+def _is_reduplication(run: str) -> bool:
+    stem = run.rstrip("ー")
+    half = len(stem) // 2
+    return half >= 2 and len(stem) % 2 == 0 and stem[:half] == stem[half:]
+
+
+def _stray_words(translated: str, source: str, keep: list[str]) -> list[Issue]:
+    """中文里夹着的假名: 专有名词留着; 类别词、常见外来语、拟声叠词、整截句子算没译. 只查主体是中文的小句."""
+    text = _READING.sub(" ", _QUOTED.sub(lambda m: " " if m[0][1:-1] in source else m[0], translated))
+    for name in sorted(keep, key=len, reverse=True):
+        text = compiled_term(name).sub(" ", text)
+    for clause in _CLAUSE_END.split(text):
+        if len(_HAN.findall(clause)) <= 2 * len(_KANA.findall(clause)):
+            continue
+        for run in _RUN.findall(clause):
+            if _is_reduplication(run) or is_genre_word(run) or is_common_katakana(run) or _PREDICATE.search(run):
+                return [Issue("kana_left", False, run)]
+    return []
+
+
+def check_translation(translated: str, source: str, target: Language, keep: Iterable[str] = ()) -> list[Issue]:
+    """``translated`` 作为 ``source`` 的译文有哪些毛病 (空 = 合格). ``keep`` 是要原样保留的名字 (原文写法).
+
+    ``source`` 可以是带占位符的送翻译写法 (那时占位符是合法的, 由调用方另核对)."""
+    found = _leftovers(translated, source)
+    if not is_chinese_target(target):
+        return found
+    names = [n for n in dict.fromkeys(n.strip() for n in keep) if n]
+    if translated.strip() != source.strip():
+        found += _number_issues(translated, source)
+        found += _missing_sentences(translated, source)
+        found += _name_issues(translated, source, names)
+        found += _stray_words(translated, source, names)
+    found += _untranslated_sentences(translated, names)
+    return found

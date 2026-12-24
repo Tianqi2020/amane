@@ -1,0 +1,88 @@
+"""(fork) 系列清单作品按商品编号从官方资料库 (r18dev 镜像) 补的资料: 片长、缺的发售日与演员、实体发售日.
+
+DMM 系列一览给的日期是配信开始日, 片长与演员不带; 同一部作品在资料库里是几行 (配信、通販、租赁、重制版, 商品编号后缀与补零不同),
+系列编号也可能不同, 按作品编号认, 不按系列编号. 纯函数, 查询在 ``r18dev/repository.py::work_products``.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+
+from .editions import parse_cid
+from .r18dev.models import R18Product
+
+__all__ = ["OFFICIAL_GAP_DAYS", "WorkFact", "WorkKey", "sort_release", "work_facts"]
+
+OFFICIAL_GAP_DAYS = 400
+"""清单日期与官方发售日相差超过这么多天: 清单的日期多半是同号再上架 (重制版等), 按官方发售日排序."""
+
+
+@dataclass(frozen=True)
+class WorkKey:
+    work_id: int
+    content_id: str | None
+    number: str
+    release: str | None
+    """清单现有的日期."""
+
+
+@dataclass(frozen=True)
+class WorkFact:
+    work_id: int
+    release: str | None
+    """配信开始日 (清单没有日期时补这个)."""
+    official_release: str | None
+    """实体发售日; 没有实体行时, 只有与清单日期差得远的最早日期."""
+    actors: list[str]
+    runtime_mins: int | None
+    """同一商品编号几行里最长的一个 (分割配信的单段不当整片片长)."""
+
+
+def _far(first: str | None, second: str | None) -> bool:
+    try:
+        return abs((date.fromisoformat(first or "") - date.fromisoformat(second or "")).days) > OFFICIAL_GAP_DAYS
+    except ValueError:
+        return False
+
+
+def sort_release(release: str | None, official: str | None) -> str | None:
+    """清单排序用的日期: 清单日期与官方发售日差得远时用官方的."""
+    if official and (not release or _far(release, official)):
+        return official
+    return release
+
+
+def _same_work(key: WorkKey, rows: Sequence[R18Product]) -> list[R18Product]:
+    """这部作品的全部行: 商品编号同一个 (店铺前缀、字母段、号码); 没有商品编号的按番号, 且番号只对得上一个商品编号时才认."""
+    cid = (key.content_id or "").lower()
+    if cid:
+        mine = parse_cid(cid)
+        return [
+            r
+            for r in rows
+            if r.content_id.lower() == cid
+            or (mine is not None and (theirs := parse_cid(r.content_id)) is not None and theirs.product == mine.product)
+        ]
+    found = [r for r in rows if (r.dvd_id or "").upper() == key.number.upper()]
+    products = {parts.product if (parts := parse_cid(r.content_id)) else r.content_id for r in found}
+    return found if len(products) == 1 else []
+
+
+def work_facts(keys: Sequence[WorkKey], rows: Sequence[R18Product]) -> list[WorkFact]:
+    out: list[WorkFact] = []
+    for key in keys:
+        found = _same_work(key, rows)
+        if not found:
+            continue
+        exact = [r for r in found if r.content_id.lower() == (key.content_id or "").lower()] or found
+        dates = sorted(r.release_date.isoformat() for r in exact if r.release_date)
+        earliest = sorted(r.release_date.isoformat() for r in found if r.release_date)
+        physical = sorted(r.release_date.isoformat() for r in found if r.release_date and r.service_code == "mono")
+        release = dates[0] if dates else (earliest[0] if earliest else None)
+        official = physical[0] if physical else None
+        if official is None and earliest and _far(key.release, earliest[0]):
+            official = earliest[0]
+        actors = next((r.actresses for r in [*exact, *found] if r.actresses), [])
+        runtimes = [r.runtime_mins for r in exact if r.runtime_mins]
+        out.append(WorkFact(key.work_id, release, official, actors, max(runtimes) if runtimes else None))
+    return out

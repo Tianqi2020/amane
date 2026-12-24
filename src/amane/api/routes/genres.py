@@ -3,10 +3,11 @@
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
-from ...db.models import FacetKind, GenreMapping
+from ...db.models import FacetKind, FacetRuleChange, GenreMapping
 from ...db.repo_types import MetadataFacetChange
+from ...db.repos.genre_changes import LOG_MAPPING, LOG_NAME, LOG_TRANSLATION, mapping_row  # (fork)
 from ...enums import GenreMappingAction, GenreMappingOrigin, Language
 from ...handlers.genre_canon import GenreCanonService, genre_display_name, tag_target
 from ...parsing.genre_canon import Genre, GenreKind, Outcome, genre_key, learned_genre, load_genres, load_seed
@@ -14,6 +15,7 @@ from ...utils.name_key import match_key
 from ..deps import ConfigDep, RepoDep
 from ..models.genres import (
     GenreCatalogResponse,
+    GenreChangeItem,
     GenreItem,
     GenreMappingDeleted,
     GenreMappingDeleteResponse,
@@ -25,6 +27,7 @@ from ..models.genres import (
     LearnedGenreItem,
     LearnedGenreListResponse,
 )
+from ..support.change_log import request_actor  # (fork)
 
 logger = structlog.get_logger()
 
@@ -149,7 +152,7 @@ async def _remember_old_names(repo: RepoDep, code: str, old_pair: tuple[str | No
 
 
 async def _rename(
-    repo: RepoDep, config: ConfigDep, code: str, zh_cn: str | None, zh_tw: str | None
+    repo: RepoDep, config: ConfigDep, code: str, zh_cn: str | None, zh_tw: str | None, actor: str
 ) -> GenreNameResponse:
     genre = await _genre(repo, code)
     if genre.kind is GenreKind.ATTR:
@@ -166,6 +169,14 @@ async def _rename(
     old = await genre_display_name(repo, target, code)
     await _remember_old_names(repo, code, old_overrides.get(code, (None, None)))
     await repo.set_genre_name_override(code, cn, tw)
+    old_pair = old_overrides.get(code)
+    await repo.record_genre_change(  # (fork)
+        LOG_NAME,
+        actor,
+        code,
+        None if old_pair is None else {"zh_cn": old_pair[0], "zh_tw": old_pair[1]},
+        None if cn is None and tw is None else {"zh_cn": cn, "zh_tw": tw},
+    )
     new = await genre_display_name(repo, target, code)
     renamed: str | None = None
     changed = 0
@@ -180,15 +191,17 @@ async def _rename(
 
 
 @router.put("/{code}/name")
-async def set_genre_name(code: str, req: GenreNameRequest, repo: RepoDep, config: ConfigDep) -> GenreNameResponse:
+async def set_genre_name(
+    code: str, req: GenreNameRequest, repo: RepoDep, config: ConfigDep, request: Request
+) -> GenreNameResponse:
     """改类别的中文显示名 (存库, 覆盖内置值); 库里已有的对应标签随之改名."""
-    return await _rename(repo, config, code, req.zh_cn, req.zh_tw)
+    return await _rename(repo, config, code, req.zh_cn, req.zh_tw, request_actor(request))
 
 
 @router.delete("/{code}/name")
-async def reset_genre_name(code: str, repo: RepoDep, config: ConfigDep) -> GenreNameResponse:
+async def reset_genre_name(code: str, repo: RepoDep, config: ConfigDep, request: Request) -> GenreNameResponse:
     """恢复内置显示名."""
-    return await _rename(repo, config, code, None, None)
+    return await _rename(repo, config, code, None, None, request_actor(request))
 
 
 @router.get("/learned")
@@ -281,7 +294,7 @@ async def _keep_group(repo: RepoDep, source_name: str, keep_as: str | None) -> s
 
 @router.delete("/mappings")
 async def delete_genre_mapping(
-    repo: RepoDep, source_name: Annotated[str, Query(min_length=1)]
+    repo: RepoDep, source_name: Annotated[str, Query(min_length=1)], request: Request
 ) -> GenreMappingDeleteResponse:
     """撤销一个标签写法的人工判定: 删掉它 (及 ``PUT`` 时一并写上的原文) 的手动行, 再灌一次内置种子, 让种子 / 规则重新生效.
 
@@ -294,6 +307,12 @@ async def delete_genre_mapping(
     if not removed:
         raise HTTPException(status_code=404, detail="这个写法没有人工判定")
     await repo.seed_genre_mappings(load_seed())
+    after = await repo.get_genre_mappings([row.match_key for row in removed])
+    for row in removed:  # (fork)
+        now = after.get(row.match_key)
+        await repo.record_genre_change(
+            LOG_MAPPING, request_actor(request), row.source_name, mapping_row(row), mapping_row(now) if now else None
+        )
     # 删前的值全记进日志: 测试模式下映射写入不进还原账本, 光看日志也能恢复.
     logger.info(
         "manual genre mapping deleted",
@@ -316,7 +335,7 @@ async def delete_genre_mapping(
 
 
 @router.put("/mappings", status_code=204)
-async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep) -> None:
+async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep, request: Request) -> None:
     """人工判定一个标签写法 (写成手动行, 之后自动写入不再覆盖). 对库里已有影片的生效由 ``genre_canonicalize`` 任务按标签重算.
 
     待审行记的是翻译后的名字: 同一判定也写到它的原文上 (影片上可能还是原文, 没有译名时下次刮削也照办).
@@ -337,6 +356,8 @@ async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep) -> None:
     existing = (await repo.get_genre_mappings([genre_key(source)])).get(genre_key(source))
     if existing is not None:
         names.extend(existing.raw_names)
+    keys = [genre_key(name) for name in names]
+    before = await repo.get_genre_mappings(keys)  # (fork)
     for name in dict.fromkeys(names):
         await repo.set_genre_mapping(
             name,
@@ -346,3 +367,57 @@ async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep) -> None:
             keep_name=keep_name,
             reason="人工判定",
         )
+    after = await repo.get_genre_mappings(keys)  # (fork)
+    for key, row in after.items():
+        old = before.get(key)
+        await repo.record_genre_change(
+            LOG_MAPPING, request_actor(request), row.source_name, mapping_row(old) if old else None, mapping_row(row)
+        )
+
+
+def _change_item(row: FacetRuleChange) -> GenreChangeItem:
+    before, after = row.before_evidence or {}, row.after_evidence or {}
+    assert row.id is not None
+    return GenreChangeItem(
+        id=row.id,
+        log=before["log"],
+        actor=before["actor"],
+        source_name=row.source_name,
+        change=row.change,
+        before=before.get("row"),
+        after=after.get("row"),
+        created_at=row.created_at,
+    )
+
+
+@router.get("/changes")
+async def list_genre_changes(repo: RepoDep, limit: Annotated[int, Query(ge=1, le=1000)] = 200) -> list[GenreChangeItem]:
+    """(fork) 修改记录, 新的在前."""
+    return [_change_item(row) for row in await repo.list_genre_changes(limit)]
+
+
+@router.post("/changes/{change_id}/revert", status_code=204)
+async def revert_genre_change(change_id: int, repo: RepoDep, config: ConfigDep, request: Request) -> None:
+    """(fork) 按记录写回改动前的值 (撤销本身也记一条). 影片标签由重算收敛."""
+    row = await repo.get_genre_change(change_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    item = _change_item(row)
+    actor = request_actor(request)
+    if item.log == LOG_NAME:
+        old = item.before or {}
+        await _rename(repo, config, item.source_name, old.get("zh_cn"), old.get("zh_tw"), actor)
+        return
+    if item.log == LOG_TRANSLATION:
+        assert item.before is not None and item.after is not None
+        await repo.restore_tag_translation(item.before["id"], item.before["translated"], item.before["manual"])
+        await repo.record_genre_change(LOG_TRANSLATION, actor, item.source_name, item.after, item.before)
+        return
+    image = item.before or item.after
+    assert image is not None
+    key = image["match_key"]
+    current = (await repo.get_genre_mappings([key])).get(key)
+    await repo.restore_genre_mapping(key, item.before)
+    await repo.record_genre_change(
+        LOG_MAPPING, actor, item.source_name, mapping_row(current) if current else None, item.before
+    )

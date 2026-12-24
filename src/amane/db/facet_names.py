@@ -768,7 +768,9 @@ def evidence_identity(evidence: Mapping[str, object] | None) -> tuple[object, ..
     contested = evidence.get("contested_with")
     twins = evidence.get("twins")
     fallback = evidence.get("display_fallback")
+    scoped = ("ids_only",) if evidence.get("ids_only") else ()  # (fork)
     return (
+        *scoped,
         evidence.get("table"),
         tuple(ids) if isinstance(ids, list | tuple) else (),
         dict(by_film) if isinstance(by_film, Mapping) else None,

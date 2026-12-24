@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.localized_name_models import LocalizedName
 from ..lineage import runtime as lineage_runtime
 
@@ -33,7 +34,8 @@ async def _write(rows: list[dict[str, object]], *, source: str, decided_by: str 
     if store is None or not rows:
         return
     try:
-        await store.record_localized_names(rows, source=source, decided_by=decided_by)
+        with failures.watch("localized_name_record", "本地化名字的来历没记下"):
+            await store.record_localized_names(rows, source=source, decided_by=decided_by)
     except Exception:
         logger.warning("localized name lineage write failed", rows=len(rows), exc_info=True)
 

@@ -82,9 +82,10 @@ function useEtaText() {
 /** 阶段计数 `已结束/总数`; 空阶段不显示. */
 function PhaseBadge({ label, counts }: { label: string; counts: TaskGroupCounts | undefined }) {
   const c = counts ?? { queued: 0, running: 0, done: 0, failed: 0 };
-  const total = (c.queued ?? 0) + (c.running ?? 0) + (c.done ?? 0) + (c.failed ?? 0);
+  const ended = (c.done ?? 0) + (c.failed ?? 0) + (c.cancelled ?? 0); // (fork) 已取消也算结束
+  const total = (c.queued ?? 0) + (c.running ?? 0) + ended;
   if (total === 0) return null;
-  const finished = (c.done ?? 0) + (c.failed ?? 0);
+  const finished = ended;
   return (
     <Badge size="sm" variant="light" color={(c.failed ?? 0) > 0 ? "orange" : "gray"}>
       {label} {finished}/{total}

@@ -1,5 +1,7 @@
 """本地系列与清单关联的校验与清理 (fork): 联动作品错挂、0 部片的系列、指向已删系列 / 清单的关联, 以及系列合并时关联随目标走."""
 
+import hashlib
+import json
 from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -26,7 +28,40 @@ from .series_namesakes import is_named
 
 _SAMPLES: Final = 30
 FOREIGN_LINK_ERROR: Final = "疑为联动作品"
-"""联动作品错挂的结论记在关联的 ``error`` 开头; 带它的系列全量刷新时不再重复解析."""
+"""联动作品错挂的结论记在关联的 ``error`` 开头; 带它的系列全量刷新时不重复解析, 依据变了除外 (``reopen_foreign``)."""
+FOREIGN_RULE_VERSION: Final = 1
+"""联动作品判定规则 (``crawlers/series_link.py``) 改了就加一, 旧结论随下次全量刷新重判."""
+
+
+async def foreign_basis(session: AsyncSession, series_name: str) -> str:
+    """判定依据: 规则版本 + 本地系列名下影片各来源快照给的 (系列名, 系列编号)."""
+    rows = (await session.exec(select(Metadata.raw).where(col(Metadata.series) == series_name))).all()
+    pairs = {
+        (str(snap.get("series")), str(snap.get("series_id")))
+        for raw in rows
+        for snap in current_sources(raw).values()
+        if snap.get("series_id")
+    }
+    digest = hashlib.sha1(json.dumps(sorted(pairs), ensure_ascii=False).encode()).hexdigest()[:16]
+    return f"{FOREIGN_RULE_VERSION}:{digest}"
+
+
+async def reopen_foreign(session: AsyncSession) -> list[str]:
+    """依据变了 (或没记过依据) 的联动作品结论撤掉, 让全量刷新重新解析; 返回系列名. 调用方持写锁并提交."""
+    stmt = (
+        select(SeriesCatalogLink, Series.name)
+        .join(Series, col(Series.id) == col(SeriesCatalogLink.series_id))
+        .where(
+            col(SeriesCatalogLink.catalog_id).is_(None),
+            col(SeriesCatalogLink.error).like(f"{FOREIGN_LINK_ERROR}%"),
+        )
+    )
+    reopened: list[str] = []
+    for link, name in (await session.exec(stmt)).all():
+        if link.foreign_basis != await foreign_basis(session, name):
+            await session.delete(link)
+            reopened.append(name)
+    return reopened
 
 
 @dataclass
@@ -120,6 +155,7 @@ async def prune_links(session: AsyncSession, *, dry_run: bool) -> LinkPruneRepor
         catalog_name = catalogs[link.catalog_id].name if link.catalog_id in catalogs else ""
         link.catalog_id = None
         link.error = f"{FOREIGN_LINK_ERROR}: 名字与 DMM 系列「{catalog_name}」对不上, 该清单另有名字对得上的本地系列"
+        link.foreign_basis = await foreign_basis(session, series[link.series_id])
         link.checked_at = _utcnow()
         session.add(link)
     await session.flush()

@@ -10,19 +10,36 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import structlog
 
-from ..aggregate.official_cast import OfficialName, decide_official_name
+from ..aggregate.official_cast import FilmOfficialView, OfficialName, decide_official_name
 from ..db.actor_person import locked_fields_of
 from ..db.models import FacetDedupSource, FacetKind
 from ..db.repo_types import FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField
-from ..parsing.actor_name import year_marked_base
+from ..parsing.actor_name import split_actor_aliases, year_marked_base
+from ..utils.name_key import match_key
 
 logger = structlog.get_logger()
 
-__all__ = ["drop_year_marker", "unify_official_name"]
+__all__ = ["drop_year_marker", "official_spelling", "unify_official_name"]
+
+
+def official_spelling(current: str, views: Iterable[FilmOfficialView]) -> OfficialName | None:
+    """展示名和她影片官方署名只差字形 (繁简异体、大小写、全半角) 时用官方写法; 官方各片写法不一则不改. 原写法由改名留作别名."""
+    found: dict[str, list[str]] = {}
+    for view in views:
+        for credit, _pid in view.official:
+            head = split_actor_aliases(credit)[0] or credit
+            if match_key(head) == match_key(current):
+                found.setdefault(head, []).append(view.number)
+    if len(found) != 1 or current in found:
+        return None
+    name, films = next(iter(found.items()))
+    return OfficialName(name, None, tuple(films), "spelling_variant")
 
 
 async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
@@ -33,6 +50,7 @@ async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int
     name, aliases, views = await repo.get_actor_official_views(actor_id)
     known_ids = (await repo.get_actor_site_ids(actor_id)).get("dmm", set())
     decision = decide_official_name(name, aliases, views, min_films=min_films, known_ids=known_ids)
+    decision = decision or official_spelling(name, views)  # (fork) 只差字形的用官方写法
     if decision is None or await repo.facet_name_pinned(FacetKind.ACTOR, name):
         return None
     # 用户驳回过、或合并后又撤销的「旧名 + 新名」: 不再改回去 (与 ``add_pending_facet_dedup`` 同一口径)

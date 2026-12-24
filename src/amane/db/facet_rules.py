@@ -17,6 +17,8 @@ class RuleEntry:
     brand_ids: tuple[int, ...] = ()
     """「同步片商 / 厂牌名」写的名字级自动规则依据里的 r18dev 牌子编号 (maker_id / label_id); 别的规则为空.
     r18dev 说这部片属于别的牌子时不套用这条规则 (见 ``drop_foreign_brand_rules``)."""
+    ids_only: bool = False
+    """(fork) 来源名的写法对应不止一个牌子: 只给 r18dev 认出是 ``brand_ids`` 里的片套用, 认不出牌子的片保留原名."""
 
 
 type RulesBySource = Mapping[str, RuleEntry]
@@ -75,17 +77,19 @@ def drop_foreign_brand_rules(
 ) -> tuple[RulesByKind, list[tuple[FacetKind, str, str | None]]]:
     """刮削写库套用名字级自动规则之前核对牌子: r18dev 已经说了这部片的牌子编号 (``r18_ids``), 而规则依据的牌子编号里没有它时, 这条规则不套用 (保留原名).
 
-    查不到牌子编号 (没有 r18dev 快照、快照里没有这个字段) 或规则没有牌子依据时照常套用. 返回 (过滤后的规则表, 被丢掉的规则 [(类别, 来源名, 目标)]).
+    查不到牌子编号 (没有 r18dev 快照、快照里没有这个字段) 或规则没有牌子依据时照常套用 (``ids_only`` 的规则除外, 查不到也不套). 返回 (过滤后的规则表, 被丢掉的规则 [(类别, 来源名, 目标)]).
     """
     dropped: list[tuple[FacetKind, str, str | None]] = []
     out: dict[FacetKind, RulesBySource] = dict(rules_by_kind)
     for kind, found in r18_ids.items():
-        if found is None:
-            continue
         rules = rules_by_kind.get(kind)
         if not rules:
             continue
-        bad = {name for name, entry in rules.items() if entry.brand_ids and found not in entry.brand_ids}
+        bad = {
+            name
+            for name, entry in rules.items()
+            if entry.brand_ids and (found not in entry.brand_ids if found is not None else entry.ids_only)  # (fork)
+        }
         if not bad:
             continue
         out[kind] = {name: entry for name, entry in rules.items() if name not in bad}

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import task_issues  # (fork)
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115OpReason
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
 from ..apply import Applier, StepRefused
@@ -324,6 +325,7 @@ class _CloudDownload:
         except LoginLost, Throttled, Unreachable:
             raise
         except (StepRefused, Cloud115Error) as exc:  # 清不掉不耽误取回
+            task_issues.warn("清理 115 离线下载里的广告文件", f"任务 {self._job_id}", exc)
             logger.warning("cloud115 cloud download junk stays", job=self._job_id, error=str(exc))
 
     async def _finish(self, rows: Sequence[FileRow]) -> None:
@@ -344,6 +346,7 @@ async def _cancel(cloud: CloudDownloadApi, info_hashes: Sequence[str], board: Cl
     try:
         await cloud.cancel(info_hashes)
     except Rejected as exc:  # 多半是用户已经在 115 上删了
+        task_issues.warn("取消 115 离线任务被拒 (可能还在下)", f"{len(info_hashes)} 个离线任务", exc)
         logger.warning("cloud115 cloud download cancel refused", error=str(exc))
     board.forget()
 

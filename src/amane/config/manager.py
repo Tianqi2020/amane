@@ -1024,13 +1024,13 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
     SiteName.FC2PPVDB: {"rate_limit": 0.2},
     # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
-    # 同时只发 1 个请求, 再加按小时 / 按天的请求预算; 并且不是每部片都要抓, 默认按需 (第三段).
+    # 同时只发 1 个请求, 再加按小时的请求预算 (每天不设上限); 并且不是每部片都要抓, 默认按需 (第三段).
     SiteName.JAVDB: {
         "rate_limit": 0.1,
         "jitter_seconds": 20,
         "max_concurrency": 1,
         "hourly_limit": 240,
-        "daily_limit": 2400,
+        "daily_limit": 0,  # 用户 2026-12-17 要求不设每天上限
         "on_demand": True,
         "on_demand_late": True,  # (fork) 第二轮才请求, 先看别的来源补没补上
     },
@@ -1042,8 +1042,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "rate_limit": 0.1,
         "jitter_seconds": 10,
         "max_concurrency": 1,
-        "hourly_limit": 200,
-        "daily_limit": 2000,
+        "hourly_limit": 0,  # 用户 2026-12-18 要求取消每小时与每天上限
+        "daily_limit": 0,
         "on_demand": True,
     },
 }
@@ -1321,6 +1321,13 @@ class ScrapingConfig(SettingsModel):
             "兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, "
             "自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, "
             "每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 缺必需项而还有来源没答复过的片也按它自动联网补查. 关闭后只能手动补抓或重刮"
+        ),
+    )
+    online_backfill: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "缺项 (含导演、系列、评分、预告片、厂牌、演员、剧照、简介) 而还有来源没问过的影片与演员, 低优先级自动补问: 只问没答复过的来源, "
+            "不整理; 有请求预算的来源最多用掉一半, 正常任务排队时让位. 关闭后立即停止 (排着的也跳过), 缺项只按必需项补查"
         ),
     )
     avwiki_alt_slug: bool = Field(  # (fork)
@@ -4804,6 +4811,15 @@ class HotSettings(SettingsModel):
         return target if target in (Language.ZH_CN, Language.ZH_TW) else None
 
 
+def _stale_tier_keys(data: dict[str, Any]) -> bool:
+    """(fork) 设置文件的生日来源档次表里有已经不认识的站."""
+    section = data.get("actor_scraping")
+    tiers = section.get("birthday_source_tiers") if isinstance(section, dict) else None
+    known = {str(site) for site in ACTOR_PROFILE_SITES} | set(BIRTHDAY_CATEGORY_KEYS)
+    known |= {str(site) for site in STUDIO_OFFICIAL_SITES | OFFICIAL_ARCHIVE_SITES}
+    return isinstance(tiers, dict) and any(str(key) not in known for key in tiers)
+
+
 def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
     """磁盘上已落盘的列表并入此后新增的默认项 (只在从磁盘加载时做, 代码里直接构造设置对象不受影响): 资料来源、影片来源路由、自动合并分类.
     ``*_seen`` 记用户见过的默认项, 用户删过的不加回."""
@@ -5048,7 +5064,10 @@ class ConfigManager:
 
         hot = HotSettings.load_lenient(toml_data)
 
-        return cls(cold=cold, hot=hot)
+        manager = cls(cold=cold, hot=hot)
+        if _stale_tier_keys(toml_data):  # (fork) 旧版留下的档次键: 启动时从文件里清掉, 之后各子任务不再各报一次
+            manager._persist(hot)
+        return manager
 
     def update(self, patch: HotSettings | dict, *, confirm_clear: Collection[str] = ()) -> None:
         """校验通过后持久化并交换引用. 校验失败不改动当前配置. ``confirm_clear`` 见 ``preview``."""

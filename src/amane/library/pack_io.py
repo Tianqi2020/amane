@@ -21,6 +21,7 @@ from unicodedata import category
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db.discard import PackFile
 from ..utils.path import path_is_under, resolved_path
 from . import fsops, outputs
@@ -311,6 +312,7 @@ def _remove_partial(draft: PackDraft) -> None:
     try:
         draft.partial.unlink(missing_ok=True)
     except OSError as exc:
+        task_issues.warn("清掉没写完的包", draft.partial.name, exc)  # (fork)
         logger.warning("partial pack cleanup failed", path=str(draft.partial), error=str(exc))
 
 

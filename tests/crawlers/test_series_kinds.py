@@ -680,3 +680,66 @@ def test_split_label_covers_batches_without_original(
         elif (case := out.cases.get(number)) is not None:
             got[number] = ("case", case.origin)
     assert got == expected
+
+
+# --- (fork) 换番号再发: 系列名占了标题大半 ---
+
+_SERIES = "とても長い系列名のシリーズ"
+
+
+def _same(number: str, release: str, *, actors: tuple[str, ...] = ("甲野花子",), runtime: int = 120, cid=None, tail=""):
+    return KindEntry(number, cid, f"{_SERIES}2 甲野花子{tail}", release, runtime, (), actors)
+
+
+@pytest.mark.parametrize(
+    ("other", "kind"),
+    [
+        pytest.param(_same("BBB-101", "2022-05-18", cid="164bbb101r"), SeriesWorkKind.EDITION, id="rental"),
+        pytest.param(
+            _same("BBB-101", "2022-05-18", tail="（ブルーレイディスク）"), SeriesWorkKind.EDITION, id="bluray"
+        ),
+        pytest.param(_same("BBB-101", "2022-05-18"), SeriesWorkKind.REISSUE, id="renumbered"),
+        pytest.param(_same("BBB-101", "2022-05-18", runtime=200), None, id="different-runtime"),
+        pytest.param(_same("BBB-101", "2022-05-18", actors=("乙野花子",)), None, id="different-actress"),
+        pytest.param(_same("BBB-101", "2022-05-18", actors=()), None, id="unknown-cast"),
+        pytest.param(_same("BBB-101", "2022-05-18", tail="【後編】"), None, id="second-part"),
+        pytest.param(_same("AAA-002", "2022-05-18"), None, id="same-label"),
+    ],
+)
+def test_renumbered_twin(other: KindEntry, kind: SeriesWorkKind | None) -> None:
+    out = classify_kinds([_same("AAA-001", "2022-04-09"), other], _SERIES)
+    verdict = out.verdicts.get(other.number)
+    assert (verdict.kind if verdict else None) == kind
+    assert "AAA-001" not in out.verdicts
+
+
+def test_earlier_rental_still_gives_way_to_the_plain_product() -> None:
+    rows = [_same("BBB-101", "2010-01-01", cid="164bbb101r"), _same("AAA-001", "2010-02-01")]
+    out = classify_kinds(rows, _SERIES)
+    assert out.verdicts["BBB-101"].of == "AAA-001"
+    assert "AAA-001" not in out.verdicts
+
+
+@pytest.mark.parametrize(
+    ("title", "actors", "kind", "asked"),
+    [
+        pytest.param("作品名 BEST8時間", 8, SeriesWorkKind.COMPILATION, False, id="best-hours"),
+        pytest.param("人気10作品フルコンプリート", 0, SeriesWorkKind.COMPILATION, False, id="full-complete"),
+        pytest.param("作品名 All 45 Titles", 0, SeriesWorkKind.COMPILATION, False, id="all-titles"),
+        pytest.param("作品名 BEST8時間", 1, None, True, id="one-actress-asks-llm"),
+        pytest.param("中出しコンプリートミッションに挑戦", 0, None, False, id="complete-mission-is-one-film"),
+    ],
+)
+def test_more_compilation_wordings(title: str, actors: int, kind: SeriesWorkKind | None, asked: bool) -> None:
+    cast = tuple(f"演者{i}" for i in range(actors))
+    out = classify_kinds([KindEntry("AAA-001", None, title, "2020-01-01", 480, (), cast)], "")
+    verdict = out.verdicts.get("AAA-001")
+    assert (verdict.kind if verdict else None) == kind
+    assert ("AAA-001" in out.cases) is asked
+
+
+def test_uncut_compilation_needs_category_length_and_cast() -> None:
+    cast = ("甲", "乙", "丙")
+    title = "作品名 総集編ノーカット版"
+    out = classify_kinds([KindEntry("AAA-001", None, title, "2020-01-01", 600, tuple(BEST), cast)], "")
+    assert out.verdicts["AAA-001"].kind is SeriesWorkKind.COMPILATION

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from .review_retry import AdjudicatorUnavailable
 
 if TYPE_CHECKING:
@@ -91,9 +92,11 @@ class CooldownRetryScheduler:
         while True:
             try:
                 await self.tick()
+                failures.ok("cooldown_retry")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("cooldown_retry", "冷却重试调度一直失败", exc)
                 logger.warning("cooldown retry tick failed", exc_info=True)
             await asyncio.sleep(self._poll)
 

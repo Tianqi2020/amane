@@ -81,9 +81,10 @@ async def test_cancel_after_move_waits_for_commit(
     )
     in_nfo = asyncio.Event()
 
-    async def slow_nfo(*_a: object, **_k: object) -> None:
+    async def slow_nfo(*_a: object, **_k: object) -> bool:
         in_nfo.set()
         await asyncio.sleep(0.3)
+        return True  # (fork) 返回假 = NFO 没写成
 
     monkeypatch.setattr("amane.handlers.file.write_nfo_file", slow_nfo)
     task = asyncio.create_task(
@@ -115,9 +116,10 @@ async def test_cancel_after_last_file_settled_completes(
     lib, media, _src, dest = await _setup(repo, tmp_path)
     in_nfo = asyncio.Event()
 
-    async def slow_nfo(*_a: object, **_k: object) -> None:
+    async def slow_nfo(*_a: object, **_k: object) -> bool:
         in_nfo.set()
         await asyncio.sleep(0.3)
+        return True  # (fork) 返回假 = NFO 没写成
 
     monkeypatch.setattr("amane.handlers.file.write_nfo_file", slow_nfo)
     assert lib.id is not None
@@ -574,9 +576,10 @@ async def test_cancel_after_move_records_worklog(
     await repo.update_library(lib.id, organize_target_id=target.id)
     in_nfo = asyncio.Event()
 
-    async def slow_nfo(*_a: object, **_k: object) -> None:
+    async def slow_nfo(*_a: object, **_k: object) -> bool:
         in_nfo.set()
         await asyncio.sleep(0.3)
+        return True  # (fork) 返回假 = NFO 没写成
 
     monkeypatch.setattr("amane.handlers.file.write_nfo_file", slow_nfo)
     task = asyncio.create_task(

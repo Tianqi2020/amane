@@ -24,6 +24,7 @@ from typing import Any
 import aiosqlite
 import structlog
 
+from .. import task_issues  # (fork)
 from ..build_info import code_version
 from ..db import raw_archive
 from . import append_only as ao
@@ -330,8 +331,9 @@ class LineageStore:
         for item in items:
             try:
                 written.extend(await self._write_translation_items([item], source=source))
-            except Exception:
+            except Exception as exc:
                 logger.exception("translation backfill item failed", number=item[0], field=item[2])
+                task_issues.warn("补记译文来历", item[0], exc)  # (fork)
                 written.append(0)
         return written
 

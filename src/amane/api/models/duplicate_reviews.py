@@ -28,6 +28,13 @@ class DuplicateFileInfo(BaseModel):
     created_at: datetime
 
 
+class KeepBothNames(BaseModel):
+    """选「两个都留」后两份的文件名."""
+
+    original: str
+    second: str
+
+
 class DuplicateReviewItem(BaseModel):
     id: int
     metadata_id: int
@@ -54,6 +61,10 @@ class DuplicateReviewItem(BaseModel):
     """按网上资料推断的「分别录入」年份 (被拦文件吻合、已在库那份不吻合的商品的发行年); 推断不出为空."""
     created_at: datetime
     updated_at: datetime
+    looks_same: bool = False
+    """两份大小一字节不差且时长一致, 看起来是同一个文件."""
+    keep_both_names: KeepBothNames | None = None
+    """两份整理后会撞名时, 「两个都留」各叫什么; 只给待确认项."""
 
 
 class DuplicateReviewListResponse(BaseModel):

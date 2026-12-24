@@ -17,15 +17,15 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "jitter_seconds": 20,
         "max_concurrency": 1,
         "hourly_limit": 240,
-        "daily_limit": 2400,
+        "daily_limit": 0,
         "on_demand": True,
     },
     "javlibrary": {
         "rate_limit": 0.1,
         "jitter_seconds": 10,
         "max_concurrency": 1,
-        "hourly_limit": 200,
-        "daily_limit": 2000,
+        "hourly_limit": 0,
+        "daily_limit": 0,
         "on_demand": True,
     },
 }

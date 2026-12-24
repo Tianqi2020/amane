@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2 as httpx
 import structlog
 
+from .. import failures  # (fork)
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
@@ -111,6 +112,7 @@ from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
+from ..scheduler.orphan_sweep import request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.site_hold import session_unavailable  # (fork)
@@ -674,7 +676,10 @@ class AppRuntime:
             from ..handlers.rescue_backoff import RescueBackoffScheduler
 
             self.rescue_backoff = RescueBackoffScheduler(
-                self.repo, lambda: self.config.hot, lambda: self.worker.is_paused
+                self.repo,
+                lambda: self.config.hot,
+                lambda: self.worker.is_paused,
+                get_sessions=lambda: self.sessions,
             )
         self.rescue_backoff.start()
 
@@ -862,6 +867,7 @@ class AppRuntime:
                         facet_rule_rerun.on_groups,
                         post_batch_dedup.on_groups,
                         OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
+                        request_on_groups,  # 空条目清理
                     )
                 )
             ),
@@ -978,7 +984,10 @@ class AppRuntime:
 
     async def _recompute_ratings(self, rating: RatingConfig) -> None:
         try:
-            changed = await self.repo.recompute_ratings(rating)
+            with failures.watch(
+                "rating_recompute", "改评分设置后的重算没做成", threshold=1, hint="改动设置或重启后会再算"
+            ):
+                changed = await self.repo.recompute_ratings(rating)
         except Exception:
             logger.warning("rating recompute failed", exc_info=True)
         else:
@@ -1000,7 +1009,10 @@ class AppRuntime:
 
     async def _recheck_durations(self, config: VideoInfoConfig) -> None:
         try:
-            summary = await check_durations(self.repo, config)
+            with failures.watch(
+                "duration_recheck", "改容差后的片长重核没做成", threshold=1, hint="改动设置或重启后会再核"
+            ):
+                summary = await check_durations(self.repo, config)
         except Exception:
             logger.warning("duration recheck failed", exc_info=True)
         else:

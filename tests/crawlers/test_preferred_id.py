@@ -331,6 +331,27 @@ async def test_dmm_pinned_page_does_not_merge_another_familys_physical_page() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("title", "merged"), [("バミューダの作品", True), ("バミューダの作品 総集編", False)])
+async def test_dmm_pinned_page_merges_the_same_work_under_another_store_prefix(title: str, merged: bool) -> None:
+    """通販页的店铺前缀与钉选的配信页不同: 标题一字不差且发售日同一天才合并."""
+    digital = _film(131, "ゴールドバグ", "2018-12-21", "バミューダの作品", "ひなた澪")
+    digital.release_physical = None
+    mono = _film(131, "ゴールドバグ", "2018-12-21", title, "ひなた澪")
+    mono.release_physical = mono.release
+    pages = {_BUGSERIES: _PAGES[_BUGSERIES], _GOLDBUG: digital, _BUGSERIES_MONO: mono}
+    crawler = _crawler([_BUGSERIES, _GOLDBUG, _BUGSERIES_MONO])
+
+    async def scrape(url: str, _options: object) -> MediaMetadata | None:
+        return pages.get(url)
+
+    crawler._scrape = scrape  # type: ignore[method-assign]
+    meta = await crawler.fetch(SearchQuery("BUG-023", preferred_ids={"dmm": "h_918bug023"}))
+
+    assert meta is not None
+    assert (meta.release_physical is not None) is merged
+
+
+@pytest.mark.asyncio
 async def test_dmm_pinned_page_still_merges_its_own_familys_physical_page() -> None:
     """钉选奉行 (无前缀家族): 同家族的通販页照常合并, 别的家族 (h_918) 去掉."""
     pages = {**_PAGES, _BUGSERIES_MONO: _film(120, "奉行", "2008-02-15", "奉行の作品", "別人花子")}

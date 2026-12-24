@@ -653,7 +653,12 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 ):
                     # 同一部影片、同样的标称与实际: 待确认的不刷新、确认过的不回到待审; 只有差距说明变了时就地更新说明
                     # (状态、请求分组、更新时间都不动: 说明只用于展示).
-                    context = [*self._duration_gap_context(gap), *mgs_context, *self._kept_probe(review)]
+                    context = [
+                        *self._duration_gap_context(gap),
+                        *self._site_runtime_context(site_map, mismatch),
+                        *mgs_context,
+                        *self._kept_probe(review),
+                    ]
                     if [d for d in review.differences if d.get("context")] != context:
                         review.differences = [*self._duration_differences(mismatch), *context]
                         session.add(review)
@@ -671,6 +676,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 review.differences = [
                     *self._duration_differences(mismatch),
                     *self._duration_gap_context(gap),
+                    *self._site_runtime_context(site_map, mismatch),  # (fork)
                     *mgs_context,
                     *self._kept_probe(review),
                 ]
@@ -681,6 +687,18 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 session.add(review)
             await session.commit()
         return result
+
+    @staticmethod
+    def _site_runtime_context(site_map: dict[str, int | None], mismatch: DurationMismatch) -> list[dict[str, Any]]:
+        """(fork) 片长不符的说明: 文件多少分、各来源多少分、像删减还是加长."""
+        runtimes = {site: value for site, value in site_map.items() if value and site != "local_nfo"}
+        if not runtimes:
+            return []
+        actual = mismatch.actual_minutes
+        side = "像是删减" if actual < min(runtimes.values()) else "像是加长" if actual > max(runtimes.values()) else ""
+        listed = "、".join(f"{site} {value}" for site, value in sorted(runtimes.items()))
+        text = f"文件 {actual} 分; 各来源: {listed} 分" + (f"; {side}" if side else "")
+        return [{"context": "site_runtimes", "text": text}]
 
     @staticmethod
     def _duration_differences(mismatch: DurationMismatch) -> list[dict[str, Any]]:

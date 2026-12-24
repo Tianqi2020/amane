@@ -4,6 +4,7 @@ from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
 from ...parsing.alias_clean import clean_actor_aliases, strip_editor_marks
 from ...parsing.bio_age import strip_current_age  # (fork)
+from ...parsing.bio_text import intro_tagline, strip_page_markup  # (fork)
 from ...utils.dates import normalize_partial_date
 from .film_numbers import expand_listed_numbers  # (fork)
 
@@ -73,6 +74,16 @@ class ActorMetadata(BaseModel):
         for alias in value:
             out.extend(name for name in clean_actor_aliases(normalize_actor_name(alias)) if name not in out)
         return out
+
+    @field_validator("overview")
+    @classmethod
+    def _drop_page_markup(cls, value: str | None) -> str | None:
+        return strip_page_markup(value)  # (fork) 页面样式代码与编辑标记; 库里存着的旧快照重新校验时同样经过这里
+
+    @field_validator("tagline")
+    @classmethod
+    def _only_intro(cls, value: str | None) -> str | None:
+        return intro_tagline(value)  # (fork) 只有年份、罗马字名或另一个名字的不是介绍
 
     @field_validator("overview")
     @classmethod

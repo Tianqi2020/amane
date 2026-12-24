@@ -421,7 +421,9 @@ def _judge_actor(
         bases.extend(entry_bases(entry, index.works_by_entry.get((entry.source, entry.key), ())))
     resolved = resolve(bases)
     prompted = confirmed or any(mk in worth and not is_single_name(n, rules) for mk, n in names.items())
-    return Flag(level, prompted, resolved.categories, resolved.conflict, evidence, resolved.bases)
+    # (fork) 只是同名的谈不上「几个来源说法不一」: 那些说法不一定是在说这个人
+    conflict = resolved.conflict and level is not FlagLevel.NAME_ONLY
+    return Flag(level, prompted, resolved.categories, conflict, evidence, resolved.bases)
 
 
 def _work_categories(works: Iterable[SourceWork]) -> list[PerformerCategory]:

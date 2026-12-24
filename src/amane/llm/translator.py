@@ -58,8 +58,10 @@ from .failures import (
 from .model import build_model
 from .model_switch import ModelSwitch
 from .plot_words import listed_makers, maker_names, plain_words
+from .segments import split_segments
 from .stand_in import current_roles, current_turn, dress
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
+from .translation_check import blocking_reason, check_translation
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
 from .transport import llm_http_client
 
@@ -257,6 +259,32 @@ def _kana_kept(result: str, source: str) -> bool:
     """(fork) 原文的假名在译文里留下了 ``_KANA_KEPT_RATIO`` 以上."""
     source_kana = len(KANA.findall(source))
     return source_kana >= _KANA_KEPT_MIN_SOURCE and len(KANA.findall(result)) >= _KANA_KEPT_RATIO * source_kana
+
+
+def rejection_reason(
+    result: str, source: str, system_prompt: str, target: Language | None, field: MetadataField
+) -> str | None:
+    """(fork) 这份译文不能采用的原因: ``invalid_translation_reason``, 简介 (影片、演员) 另过译后检查里「必须重译」的那一档."""
+    reason = invalid_translation_reason(result, source, system_prompt, target)
+    if reason is None and field is MetadataField.PLOT and target is not None:
+        reason = blocking_reason(check_translation(result, source, target))
+    return reason
+
+
+SEGMENTED_STRATEGY = "segmented"
+"""(fork) 第三种问法的标识: 原文按句子分段, 各段用极简提示词分别译再拼起来."""
+
+_FIRST_METHOD: ContextVar[int] = ContextVar("translation_first_method", default=0)
+
+
+@contextmanager
+def asking_from(method: int) -> Generator[None]:
+    """(fork) 这段时间里的翻译从第几种问法起: 0 现有提示词, 1 极简提示词, 2 分段. 排到队尾的重译据此换做法."""
+    token = _FIRST_METHOD.set(max(0, min(method, 2)))
+    try:
+        yield
+    finally:
+        _FIRST_METHOD.reset(token)
 
 
 def _render_placeholders(template: str, target: Language) -> str:
@@ -479,7 +507,7 @@ class LLMTranslator:
                 if (
                     not is_garbled(cached.translation)
                     and not is_refusal(cached.translation)
-                    and invalid_translation_reason(cached.translation, text, system, target) is None
+                    and rejection_reason(cached.translation, text, system, target, field) is None
                 ):
                     return True
         prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
@@ -487,7 +515,7 @@ class LLMTranslator:
             prior is not None
             and not is_garbled(prior.output)
             and not is_refusal(prior.output)
-            and invalid_translation_reason(prior.output, text, system, target) is None
+            and rejection_reason(prior.output, text, system, target, field) is None
         )
 
     async def known_translation_rank(
@@ -503,7 +531,7 @@ class LLMTranslator:
                 if (
                     not is_garbled(cached.translation)
                     and not is_refusal(cached.translation)
-                    and invalid_translation_reason(cached.translation, text, system, target) is None
+                    and rejection_reason(cached.translation, text, system, target, field) is None
                 ):
                     return KnownTranslation(basis_rank(cached.model_basis), False, cached.translated_at)
         prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
@@ -511,7 +539,7 @@ class LLMTranslator:
             prior is not None
             and not is_garbled(prior.output)
             and not is_refusal(prior.output)
-            and invalid_translation_reason(prior.output, text, system, target) is None
+            and rejection_reason(prior.output, text, system, target, field) is None
         ):
             return KnownTranslation(basis_rank(prior.basis), True, prior.translated_at)
         return None
@@ -654,7 +682,7 @@ class LLMTranslator:
                 if (
                     not is_garbled(cached.translation)
                     and not is_refusal(cached.translation)
-                    and invalid_translation_reason(cached.translation, text, system_prompt, target) is None
+                    and rejection_reason(cached.translation, text, system_prompt, target, field) is None
                 ):
                     at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
                     return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
@@ -664,7 +692,7 @@ class LLMTranslator:
             prior is not None
             and not is_garbled(prior.output)
             and not is_refusal(prior.output)
-            and invalid_translation_reason(prior.output, text, system_prompt, target) is None
+            and rejection_reason(prior.output, text, system_prompt, target, field) is None
         ):
             at = datetime.fromisoformat(prior.translated_at) if prior.translated_at else None
             if self._cache is not None and offline.current_gate() is None and prior.model != BASELINE_MODEL:
@@ -675,65 +703,42 @@ class LLMTranslator:
         model = self._model_for(text)  # (fork) 按原文的文字选模型
         model_name = str(model.model_name)
         request = await self._ask_request(text, target, field, system_prompt, model_name, notes, overview)  # (fork)
-        try:
-            result = await self._ask(model, system_prompt=request.system, user_prompt=request.user, field=field)
-        except offline.ModelCallSkipped:
-            return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
-        if not result:
-            return None
-        result = request.settle(result)  # (fork) 替身换回占位符
-        # (fork) 原文没有实体而译文有 (模型把 ' 写成 &#39; 之类): 先解码; 解码后仍有实体残留就当无效, 走重问.
-        entity_left = False
-        if has_entity(result) and not has_entity(text):
-            result = decode_entities(result)
-            entity_left = has_entity(result)
-        invalid = invalid_translation_reason(result, text, request.echo_source, target)
-        if invalid is None and entity_left:
-            invalid = "html_entity"
-        if invalid is None and is_garbled(result):
-            # (fork) 译文混进解码失败的字符 (U+FFFD): 同样换提示词再问一次, 不一次就放弃.
-            invalid = "replacement_character"
+        # (fork) 三种问法依次试: 现有提示词 -> 极简提示词 -> 分段; 排到队尾的重译从靠后的起 (``asking_from``).
+        segments = split_segments(request.source) if field is MetadataField.PLOT else []
+        last = 2 if segments else 1
         retry_tag: str | None = None  # 走过重问时的策略标识, 之后的失败记录都带上
-        if invalid is not None:
-            retry_tag = RETRY_STRATEGY
-            # (fork) 译文无效 (提示词回显、长度悬殊、说明性前后缀): 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
-            # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
-            # 所以换极简提示词并调高温度. 译文按重问的提示词校验: 回显的是哪份提示词就按哪份判.
-            retry_system, retry_user = build_retry_prompts(
-                target, request.source, _notes_for(text, request.source, notes), sakura=is_sakura(model_name)
-            )
-            logger.warning(
-                "translation looks invalid, retrying once", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
-            )
+        result = ""
+        invalid: str | None = None
+        for method in range(min(_FIRST_METHOD.get(), last), last + 1):
+            if method:
+                retry_tag = SEGMENTED_STRATEGY if method == 2 else RETRY_STRATEGY
+                if invalid is not None:
+                    logger.warning(
+                        "translation looks invalid, retrying", field=str(field), reason=invalid, strategy=retry_tag
+                    )
             try:
-                result = await self._ask(
-                    model,
-                    system_prompt=retry_system,
-                    user_prompt=retry_user,
-                    field=field,
-                    settings=ModelSettings(temperature=RETRY_TEMPERATURE),
-                    retry=RETRY_STRATEGY,
-                )
+                answered = await self._attempt(method, model, request, segments, text, target, field, notes)
             except offline.ModelCallSkipped:
+                return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
+            if answered is None:
                 return None
-            if not result:
-                return None
-            result = request.settle(result)
-            if has_entity(result) and not has_entity(text):
-                result = decode_entities(result)
-            # 回显判定覆盖重问的 system 与 user 指令, 也覆盖首次的提示词.
-            invalid = invalid_translation_reason(
-                result, text, f"{retry_system} {retry_user}", target
-            ) or invalid_translation_reason(result, text, request.echo_source, target)
+            result, echoes = answered
+            invalid = next(
+                (r for source in echoes if (r := rejection_reason(result, text, source, target, field))), None
+            )
             if invalid is None and has_entity(result) and not has_entity(text):
                 invalid = "html_entity"
-            if invalid is not None:
-                logger.warning(
-                    "translation still invalid, dropped", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
-                )
-                record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=RETRY_STRATEGY)
-                return None
-            logger.info("translation recovered by retry", field=str(field), strategy=RETRY_STRATEGY)
+            if invalid is None and is_garbled(result):
+                # (fork) 译文混进解码失败的字符 (U+FFFD): 同样换提示词再问一次
+                invalid = "replacement_character"
+            if invalid is None:
+                if retry_tag:
+                    logger.info("translation recovered by retry", field=str(field), strategy=retry_tag)
+                break
+        if invalid is not None:
+            logger.warning("translation still invalid, dropped", field=str(field), reason=invalid, strategy=retry_tag)
+            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
+            return None
         if is_garbled(result):
             # 模型输出里混进解码失败的字符: 视为没拿到译文, 不写缓存, 调用方保留原文.
             logger.warning("translation contains replacement character, dropped", field=str(field))
@@ -751,6 +756,45 @@ class LLMTranslator:
                 text, target, field, request.system, result, model_name, retry_strategy=retry_tag
             )
         return _Translated(result, False, BASIS_OBSERVED, translated_at, retry_tag, request.system)
+
+    async def _attempt(
+        self,
+        method: int,
+        model: Model,
+        request: AskRequest,
+        segments: Sequence[tuple[str, str]],
+        text: str,
+        target: Language,
+        field: MetadataField,
+        notes: Sequence[str],
+    ) -> tuple[str, tuple[str, ...]] | None:
+        """(fork) 按第 ``method`` 种问法问一次: 返回 (换回占位符的译文, 查提示词回显要对照的文字); 没拿到为 ``None``."""
+        if method == 0:
+            answer = await self._ask(model, system_prompt=request.system, user_prompt=request.user, field=field)
+            return (self._settled(answer, request, text), (request.echo_source,)) if answer else None
+        # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
+        # 所以换极简提示词并调高温度. 回显的是哪份提示词就按哪份判, 也覆盖首次的提示词.
+        sakura = is_sakura(str(model.model_name))
+        settings = ModelSettings(temperature=RETRY_TEMPERATURE)
+        strategy = SEGMENTED_STRATEGY if method == 2 else RETRY_STRATEGY
+        answers: list[str] = []
+        echoes: list[str] = []
+        for piece, gap in segments if method == 2 else [(request.source, "")]:
+            system, user = build_retry_prompts(target, piece, _notes_for(text, request.source, notes), sakura=sakura)
+            answer = await self._ask(
+                model, system_prompt=system, user_prompt=user, field=field, settings=settings, retry=strategy
+            )
+            if not answer:
+                return None
+            answers.append(answer + gap)
+            echoes.append(f"{system} {user}".replace(piece, " "))
+        return self._settled("".join(answers), request, text), (*dict.fromkeys(echoes), request.echo_source)
+
+    @staticmethod
+    def _settled(answer: str, request: AskRequest, text: str) -> str:
+        """(fork) 替身换回占位符; 原文没有实体而译文有 (模型把 ' 写成 &#39; 之类) 的解码."""
+        result = request.settle(answer)
+        return decode_entities(result) if has_entity(result) and not has_entity(text) else result
 
     async def _ask_request(
         self,

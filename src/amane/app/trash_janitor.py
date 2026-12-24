@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.holds import keeps_trash_batch
 from ..db.models import TaskStatus
 from ..library.trash_janitor import PurgeSummary, purge_expired
@@ -58,15 +59,18 @@ class TrashJanitor:
         await asyncio.sleep(FIRST_RUN_DELAY_SECONDS)
         while True:
             try:
-                await self.run_once()
+                with failures.watch("trash_janitor", "回收站到期清理没做成"):
+                    await self.run_once()
             except Exception:
                 logger.warning("trash janitor round failed", exc_info=True)
             try:
-                await self.run_sources_once()
+                with failures.watch("sources_janitor", "来源库维护没做成"):
+                    await self.run_sources_once()
             except Exception:
                 logger.warning("sources janitor round failed", exc_info=True)
             try:
-                await self.run_logs_once()
+                with failures.watch("log_retention", "日志保留清理没做成"):
+                    await self.run_logs_once()
             except Exception:
                 logger.warning("log retention round failed", exc_info=True)
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
@@ -84,11 +88,13 @@ class TrashJanitor:
             return
         hot = self._config.hot
         try:
-            await purger.expire(trash_retention_days=hot.trash.retention_days)
+            with failures.watch("purge_expiry", "清除包到期删除没做成"):
+                await purger.expire(trash_retention_days=hot.trash.retention_days)
         except Exception:
             logger.warning("sources purge package expiry failed", exc_info=True)
         try:
-            await purger.cleanup_stale_parts()
+            with failures.watch("purge_parts", "半成品临时文件清理没做成"):
+                await purger.cleanup_stale_parts()
         except Exception:
             logger.warning("sources purge stale part cleanup failed", exc_info=True)
         await purger.run_auto(

@@ -14,6 +14,8 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ... import failures  # (fork)
+from ...aggregate.content_retype import retyped  # (fork)
 from ...aggregate.maker_composite import MakerLexicon  # (fork)
 from ...aggregate.rating import compute_rating, score_counts_from_raw
 from ...aggregate.series_gate import SeriesCensus  # (fork)
@@ -1029,6 +1031,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 )
                 prior_names = film_facet_names(existing)
                 _write_columns(existing, fields)
+                existing.content_type = retyped(existing.content_type, existing.number, existing.raw)  # (fork)
                 existing.rating = _derive_rating(existing, self._current_rating_config())
                 existing.updated_at = _utcnow()
                 session.add(existing)
@@ -1055,8 +1058,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 changed = _image_signature(existing) != before
                 metadata_id = existing.id
             else:
+                typed = content_type or infer_content_type(number)
                 meta = Metadata(
-                    number=number, variant=variant, content_type=content_type or infer_content_type(number), **fields
+                    number=number,
+                    variant=variant,
+                    content_type=retyped(typed, number, fields.get("raw")),  # (fork)
+                    **fields,
                 )
                 meta.rating = _derive_rating(meta, self._current_rating_config())
                 session.add(meta)
@@ -2129,6 +2136,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if self._embeddings is None or not metadata_ids:
             return
         try:
-            await self._embeddings.delete_metadata(metadata_ids)
+            with failures.watch("embedding_cleanup", "已删影片的向量清不掉"):
+                await self._embeddings.delete_metadata(metadata_ids)
         except Exception:
             logger.warning("embedding cleanup failed", metadata_ids=metadata_ids, exc_info=True)
