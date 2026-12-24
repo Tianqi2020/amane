@@ -59,7 +59,7 @@ SEARCHES_WITH_LIST = 1
 """(fork) 有名单时每位演员最多搜索几个名字. 名单里没有的几乎都搜不到 (12-24 实测 44 位只有 1 位搜到, 她在名单上的名字被截短了),
 查找名平均又有 7 个, 全部搜索会用完一个 IP 的次数."""
 BATCH_PRIORITY = -2
-"""(fork) 优先级不高于它的是成批补抓 (``handlers/actor_retry.py``、``actor_site_backfill.py``): 两份名单都有时不再搜索."""
+"""(fork) 优先级不高于它的是成批补抓 (``handlers/actor_retry.py``、``actor_site_backfill.py``): 有名单时不再搜索."""
 _searched_names: ContextVar[list[str] | None] = ContextVar("av_league_searched_names", default=None)
 """(fork) 正在查询的这位演员搜索过的名字. 不在 ``visit`` 里时为 ``None``."""
 
@@ -205,9 +205,8 @@ def parse_actress_page(text: str, url: str, actress_id: str) -> ActorMetadata | 
 class AvLeagueActorCrawler(ActorCrawler):
     def __init__(self, client: HttpClient, config: SiteConfig | None = None, *, data_dir: Path | None = None) -> None:
         super().__init__(client, config)
-        folder = data_dir / "av_league" if data_dir is not None else None  # (fork)
-        self._names = NameList(folder and folder / "names.json")
-        self._new_names = NameList(folder and folder / "names-this-year.json", years_back=0)
+        path = data_dir / "av_league" / "names.json" if data_dir is not None else None
+        self._names = NameList(path)  # (fork)
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -283,11 +282,10 @@ class AvLeagueActorCrawler(ActorCrawler):
         priority = task_priority.get()
         build = priority < 0 and visits_waiting(self.client, HOST) >= LIST_WORTH_WAITING
         if await self._names.ready(self._listed_page, build=build):
-            both = await self._new_names.ready(self._listed_page, build=build)
-            if ids := self._names.ids(target) | self._new_names.ids(target):
+            if ids := self._names.ids(target):
                 return ids
             searched = _searched_names.get()
-            if (both and priority <= BATCH_PRIORITY) or (searched is not None and len(searched) >= SEARCHES_WITH_LIST):
+            if priority <= BATCH_PRIORITY or (searched is not None and len(searched) >= SEARCHES_WITH_LIST):
                 return set()
             if searched is not None:
                 searched.append(target)
