@@ -159,6 +159,26 @@ def test_short_hiragana_name_after_particle_still_a_name() -> None:
         ("小さいつなちゃん", "つな", True),  # 2 个字的后面跟着称呼就认
         ("小さいつなに", "つな", False),
         ("優しいみなさん", "みな", False),
+        # 2 个字的名后面要接得上助词、称呼或不是平假名的字
+        ("ゆいたちは", "ゆい", True),
+        ("ゆいだけが、", "ゆい", True),
+        ("「はなだよ」", "はな", True),
+        ("昨夜のみおから聞く", "みお", True),
+        ("驚いたことはなく", "はな", False),
+        ("何もかも捨てたにもかかわらず", "もか", False),
+        ("手が離れない", "れな", False),
+        ("ついに。さらに激しく", "さら", False),
+        ("妹のさらは、", "さら", True),
+        ("駄目だと、わかっていて", "わか", False),
+        ("妹のわかが", "わか", True),
+        ("戻れるのかな～？", "かな", False),
+        ("隣にいるかなは", "かな", True),
+        ("豊かな胸", "かな", False),
+        ("幸せな生活", "せな", False),
+        ("至れり尽くせり の奉仕", "せり", False),
+        ("病みつきになる", "みつき", False),
+        ("ふたりの夜", "りの", False),
+        ("訪ねてきたりの。", "りの", True),
     ],
 )
 def test_three_letter_hiragana_name_is_found_after_any_letter(text: str, name: str, found: bool) -> None:

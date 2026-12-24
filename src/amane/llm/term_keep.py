@@ -38,6 +38,7 @@ __all__ = [
     "MODEL_NOTE_PREFIX",
     "ResidueJudgement",
     "is_common_katakana",
+    "is_genre_word",
     "is_proper_noun",
     "judge_residue",
     "kana_residue",
@@ -156,6 +157,11 @@ def _common_roots() -> tuple[str, ...]:
 def is_common_katakana(word: str) -> bool:
     """(fork) 整个词就是常见外来语 (「アイドル」)."""
     return word in _common_roots()
+
+
+def is_genre_word(word: str) -> bool:
+    """(fork) 整个词就是类别表里的类别名或常见外来语 (「ギャル」「メイド」)."""
+    return word in _genre_terms() or is_common_katakana(word)
 
 
 def _has_common_root(run: str) -> bool:
