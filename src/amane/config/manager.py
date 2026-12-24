@@ -1024,13 +1024,13 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
     SiteName.FC2PPVDB: {"rate_limit": 0.2},
     # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
-    # 同时只发 1 个请求, 再加按小时 / 按天的请求预算; 并且不是每部片都要抓, 默认按需 (第三段).
+    # 同时只发 1 个请求, 再加按小时的请求预算 (每天不设上限); 并且不是每部片都要抓, 默认按需 (第三段).
     SiteName.JAVDB: {
         "rate_limit": 0.1,
         "jitter_seconds": 20,
         "max_concurrency": 1,
         "hourly_limit": 240,
-        "daily_limit": 2400,
+        "daily_limit": 0,  # 用户 2026-12-17 要求不设每天上限
         "on_demand": True,
         "on_demand_late": True,  # (fork) 第二轮才请求, 先看别的来源补没补上
     },
@@ -1042,8 +1042,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "rate_limit": 0.1,
         "jitter_seconds": 10,
         "max_concurrency": 1,
-        "hourly_limit": 200,
-        "daily_limit": 2000,
+        "hourly_limit": 0,  # 用户 2026-12-18 要求取消每小时与每天上限
+        "daily_limit": 0,
         "on_demand": True,
     },
 }
