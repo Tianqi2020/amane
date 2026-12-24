@@ -54,9 +54,9 @@ class Settled:
 
 def user_decided(
     current: Mapping[str, object], field_sources: Mapping[str, str], restored: Mapping[str, Sequence[object]]
-) -> frozenset[str]:
-    """现值是用户定的字段: 来源记 ``manual``、依据是人工确认保留、或现值就是用户撤销改动后还原的那个."""
-    out: set[str] = set()
+) -> dict[str, object]:
+    """现值是用户定的字段 -> 现值: 来源记 ``manual``、依据是人工确认保留、或现值就是用户撤销改动后还原的那个."""
+    out: dict[str, object] = {}
     for name, value in current.items():
         if value in (None, ""):
             continue
@@ -66,8 +66,8 @@ def user_decided(
             or (basis is not None and basis[0] == KIND_MANUAL and basis[2] == str(value))
             or str(value) in {str(v) for v in restored.get(name, ())}
         ):
-            out.add(name)
-    return frozenset(out)
+            out[name] = value
+    return out
 
 
 def _same_birthday(value: str, site: str, stored: str) -> bool:
@@ -219,7 +219,8 @@ def settle_votes(
     order: Sequence[str],
     tiers: Mapping[str, str] | None = None,
 ) -> None:
-    """把计票里还是冲突的生日 / 三围按 ``settle_conflict`` 定下 (原地改)."""
+    """把计票里还是冲突的生日 / 三围按 ``settle_conflict`` 定下 (原地改). 用户定过的字段 (``decided``, 传 ``user_decided``
+    的结果时带现值) 胜者与现值不同的, 一律改回冲突: 保留现值、转待审, ``settled`` 写明新证据."""
     for name, vote in list(votes.items()):
         if not vote.conflict or name not in SETTLED_FIELDS:
             continue
@@ -243,3 +244,21 @@ def settle_votes(
                 groups=0,
                 settled=found.reason,
             )
+    values = decided if isinstance(decided, Mapping) else {n: stored[n].value for n in decided if n in stored}
+    for name, value in values.items():
+        vote = votes.get(name)
+        if vote is None or vote.conflict or str(vote.winner) == str(value):
+            continue
+        votes[name] = _keep_decided(vote, value)
+
+
+def _keep_decided(vote: FieldVote, value: object) -> FieldVote:
+    candidates = dict(vote.candidates)
+    kept = str(value)
+    if LIBRARY_SITE not in candidates.get(kept, ()):
+        candidates[kept] = (*candidates.get(kept, ()), LIBRARY_SITE)
+    sites = "、".join(s for s in vote.candidates.get(str(vote.winner), ()) if s != LIBRARY_SITE) or vote.winner_site
+    note = f"库里的 {kept} 是用户定的, 不自动改; 新证据: {sites} 给出 {vote.winner}"
+    if vote.groups >= 2:
+        note += f" ({vote.groups} 组独立来源一致)"
+    return FieldVote(vote.field, None, True, candidates, settled=note)

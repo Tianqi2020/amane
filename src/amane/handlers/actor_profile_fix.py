@@ -6,6 +6,8 @@ import uuid
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from ..aggregate.actor_basis import basis_key
+from ..aggregate.actor_conflict_settle import user_decided
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import Evidence, Resolution, SiteStatus
 from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
@@ -60,7 +62,19 @@ async def fix_profile(
                 )
             )
 
+    # 用户定过的现值 (确认保留 / 撤销后还原 / 手填) 一律照旧, 包括不经计票、按来源顺序填的罩杯与出身地
+    current_values = {f: getattr(actor, f) for f in (*PROFILE_KEYS, "birthplace")}
+    decided = user_decided(current_values, actor.field_sources or {}, restored.fields)
+    for field, value in decided.items():
+        update[field] = value
+        for key in (field, basis_key(field)):
+            if (origin := (actor.field_sources or {}).get(key)) is not None:
+                sources[key] = origin
+            else:
+                sources.pop(key, None)
     for field in (*PROFILE_KEYS, "birthplace"):
+        if field in decided:
+            continue
         value = values.get(field)
         origin = sources.get(field) or ""
         if value in (None, "") or ActorField(field) in locked or origin.split(":", 1)[0] == "manual":
