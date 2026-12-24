@@ -28,10 +28,10 @@ export function useUndoToast() {
         return;
       }
       const id = `undo-${batch}`;
-      async function undo(batch: string) {
+      async function undo(target: string) {
         notifications.hide(id);
         try {
-          const { data } = await restoreUndoBatch({ path: { batch }, throwOnError: true });
+          const { data } = await restoreUndoBatch({ path: { batch: target }, throwOnError: true });
           const complete = data.missing.length === 0 && data.skipped.length === 0;
           notifications.show({
             message: t(complete ? "toast.done" : "toast.partial", { value: data.restored }),
@@ -49,7 +49,7 @@ export function useUndoToast() {
         message: (
           <Group justify="space-between" wrap="nowrap">
             <Text size="sm">{message}</Text>
-            <Button size="compact-sm" variant="light" onClick={() => void undo(batch)}>
+            <Button size="compact-sm" variant="light" onClick={() => void undo(batch as string)}>
               {t("toast.undo")}
             </Button>
           </Group>

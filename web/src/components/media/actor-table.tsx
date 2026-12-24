@@ -40,7 +40,12 @@ import {
   listActorsQueryKey,
   listFacetsOptions,
 } from "@/client/@tanstack/react-query.gen";
-import { batchActorGender, batchActors, batchActorUserTags, batchSubmitTasks } from "@/client/sdk.gen";
+import {
+  batchActorGender,
+  batchActors,
+  batchActorUserTags,
+  batchSubmitTasks,
+} from "@/client/sdk.gen";
 import type {
   ActorGender,
   ActorResponse,

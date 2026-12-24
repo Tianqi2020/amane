@@ -505,7 +505,11 @@ export function MetaTable({
     mutationFn: (options: Parameters<typeof batchMetadataUserTags>[0]) =>
       withUndoBatch(batchMetadataUserTags({ ...options, throwOnError: true })),
     onSuccess: (res) => {
-      showUndo(t("common:toast.userTagBatchUpdated", { count: res.changed }), "blue", res.undoBatch);
+      showUndo(
+        t("common:toast.userTagBatchUpdated", { count: res.changed }),
+        "blue",
+        res.undoBatch,
+      );
       setTagModalOpen(false);
       setTagIds([]);
       invalidate();
