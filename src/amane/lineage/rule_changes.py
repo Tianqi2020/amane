@@ -255,7 +255,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     RuleChange(
         id="A3-actor-avbase-credit",
         title="avbase 最新艺名: 被合集收录的原片算原创, 收录旧作的才算合集; 罩杯与胸围出自同一站时一起采用",
-        effective_at=datetime(2026, 12, 24, 20, 45, 0, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 24, 20, 23, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,

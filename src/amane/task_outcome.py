@@ -191,6 +191,9 @@ RULES: dict[TaskType, Rule] = {
         "文件一个也没整理成",
         redo=False,
     ),
+    TaskType.TRANSCODE_REPLACE: Rule(
+        _simple(("problems",), ("replaced", "held"), "视频没换成", "problems"), "视频一个也没换成", redo=False
+    ),
     TaskType.CLOUD115_APPLY: Rule(
         _simple(("failed",), ("steps",), "115 操作出错", "problems"), "115 整理一步也没做成", redo=False
     ),
