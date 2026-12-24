@@ -1,7 +1,7 @@
 """(fork) series catalog works: official release date
 
-Revision ID: a3f1c7d9e524
-Revises: a3c7e1f9b2d4
+Revision ID: 6af5b1599f9d
+Revises: 9dbec89af0af
 Create Date: 2026-12-24 12:00:00
 """
 
@@ -10,8 +10,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "a3f1c7d9e524"
-down_revision: str | None = "a3c7e1f9b2d4"
+revision: str = "6af5b1599f9d"
+down_revision: str | None = "9dbec89af0af"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

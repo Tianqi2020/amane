@@ -1,7 +1,7 @@
 """(fork) nfo field reviews keep superseded rows
 
-Revision ID: b4d2f6a8c901
-Revises: a3f1c7d9e524
+Revision ID: 9513c4de76a3
+Revises: 6af5b1599f9d
 Create Date: 2026-12-24 18:00:00
 """
 
@@ -10,8 +10,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "b4d2f6a8c901"
-down_revision: str | None = "a3f1c7d9e524"
+revision: str = "9513c4de76a3"
+down_revision: str | None = "6af5b1599f9d"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

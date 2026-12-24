@@ -1,7 +1,7 @@
 """(fork) 撤销记录表.
 
-Revision ID: b7d2e9a4c615
-Revises: b4d2f6a8c901
+Revision ID: 983a39f34da4
+Revises: 9513c4de76a3
 """
 
 from collections.abc import Sequence
@@ -9,8 +9,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "b7d2e9a4c615"
-down_revision: str | None = "b4d2f6a8c901"
+revision: str = "983a39f34da4"
+down_revision: str | None = "9513c4de76a3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
