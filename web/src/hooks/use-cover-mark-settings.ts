@@ -3,7 +3,7 @@ import { useComputedColorScheme } from "@mantine/core";
 import { useDebouncedCallback, useWindowEvent } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getConfigOptions,
@@ -23,8 +23,17 @@ export function useCoverMarkSettings() {
   const queryClient = useQueryClient();
   const scheme = useComputedColorScheme("dark");
   const config = useConfig();
-  /** 改了还没存的; 存着的时候又改, 就留给下一次. */
-  const unsaved = useRef<MarkOverrides | null>(null);
+  /**
+   * 这一页改出来的最新设置, 存好并重新取到之前以它为准: 查询缓存的更新要晚一拍才通知到页面 (连按方向键会丢几下),
+   * 中途取回的旧设置也不会盖掉它. 另放一份在 ref 里, 同一拍里连着改几次时接着上一次的结果改.
+   */
+  const [draft, setDraft] = useState<MarkOverrides | null>(null);
+  const latest = useRef<MarkOverrides | null>(null);
+  /** 有改动还没发出去. */
+  const dirty = useRef(false);
+  /** 发出去还没回来的次数. */
+  const inFlight = useRef(0);
+  const busy = () => dirty.current || inFlight.current > 0;
   const save = useMutation({
     ...updateConfigMutation(),
     // 同一 scope 依次执行: 先发的后到也不会盖掉后改的.
@@ -34,17 +43,21 @@ export function useCoverMarkSettings() {
         color: "red",
         message: extractErrorMessage(error, t("toast.operationFailed")),
       }),
-    onSettled: () => {
-      if (unsaved.current === null) {
-        void queryClient.invalidateQueries({ queryKey: getConfigQueryKey() });
-      }
+    onSettled: async () => {
+      inFlight.current -= 1;
+      if (busy()) return;
+      await queryClient.invalidateQueries({ queryKey: getConfigQueryKey() });
+      if (busy()) return;
+      latest.current = null;
+      setDraft(null);
     },
   });
 
   const flush = () => {
-    if (unsaved.current === null) return;
-    const marks = [...unsaved.current];
-    unsaved.current = null;
+    if (!dirty.current || latest.current === null) return;
+    const marks = [...latest.current];
+    dirty.current = false;
+    inFlight.current += 1;
     // keepalive: 刚改完就关页面或刷新时请求仍送达.
     save.mutate({ body: { ui: { cover_marks: marks } }, keepalive: true });
   };
@@ -58,9 +71,11 @@ export function useCoverMarkSettings() {
     const { queryKey } = getConfigOptions();
     const cached = queryClient.getQueryData(queryKey);
     if (cached === undefined) return;
-    const next = change(unsaved.current ?? cached.ui?.cover_marks ?? NO_OVERRIDES, scheme);
+    const next = change(latest.current ?? cached.ui?.cover_marks ?? NO_OVERRIDES, scheme);
     if (next === null) return;
-    unsaved.current = next;
+    latest.current = next;
+    dirty.current = true;
+    setDraft(next);
     // 正在取的旧设置回来会盖掉这次改动.
     void queryClient.cancelQueries({ queryKey });
     queryClient.setQueryData(queryKey, { ...cached, ui: { ...cached.ui, cover_marks: next } });
@@ -68,7 +83,7 @@ export function useCoverMarkSettings() {
   };
 
   return {
-    overrides: config.data?.ui?.cover_marks ?? NO_OVERRIDES,
+    overrides: draft ?? config.data?.ui?.cover_marks ?? NO_OVERRIDES,
     scheme,
     ready: config.data !== undefined,
     error: config.error,
@@ -76,5 +91,3 @@ export function useCoverMarkSettings() {
     apply,
   };
 }
-
-export type ApplyMarkChange = ReturnType<typeof useCoverMarkSettings>["apply"];

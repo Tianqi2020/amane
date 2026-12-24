@@ -17,7 +17,7 @@
   },
   "wall": {
     "title": "Actual size",
-    "hint": "How a row in the library looks."
+    "hint": "How a row looks on the list pages."
   },
   "list": {
     "title": "All badges",

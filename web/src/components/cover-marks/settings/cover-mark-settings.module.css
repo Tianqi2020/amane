@@ -182,13 +182,15 @@
   background: var(--mantine-color-yellow-filled);
 }
 
-/* 与片库海报墙的卡片一样宽. */
+/* 与片库海报墙的卡片差不多宽, 手机上两列. */
 .wall {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 170px));
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
   gap: var(--mantine-spacing-md);
+  max-width: 740px;
 }
 
 .wall[data-surface="work"] {
-  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 230px));
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
+  max-width: 960px;
 }

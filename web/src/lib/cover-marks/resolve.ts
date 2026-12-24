@@ -71,8 +71,13 @@ function rgba(color: string, opacity: number): string {
 
 /** 相对字号的留白、图标与间距: `chip` 是半透明小条, `badge` 与 Mantine 小号徽标同大. */
 const SHAPE = {
-  chip: { padding: "0.25em 0.583em", gap: "0.333em", icon: "1em" },
-  badge: { padding: "0.4em 0.8em", gap: "0.5em", icon: "1.2em" },
+  chip: { padding: "0.25em 0.583em", gap: "0.333em", icon: { width: "1em", height: "1em" } },
+  // 图标比字大, 负边距抵掉多出的高度: 有没有图标都一样高.
+  badge: {
+    padding: "0.4em 0.8em",
+    gap: "0.5em",
+    icon: { width: "1.2em", height: "1.2em", marginBlock: "-0.1em" },
+  },
 } as const;
 
 function resolveMark(
@@ -104,7 +109,7 @@ function resolveMark(
     style,
     order: override?.order ?? (index + 1) * 10,
     changed: override !== undefined,
-    icon: { color: style.icon_color, width: shape.icon, height: shape.icon },
+    icon: { ...shape.icon, color: style.icon_color },
     chip: {
       fontSize: `${style.size / 16}rem`,
       fontFamily: FONT_STACKS[style.font],
