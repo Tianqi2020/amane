@@ -39,6 +39,7 @@ class _WorksAcf(ResponseModel):
     plot: str | None = Field(default=None, alias="作品紹介文")
     runtime: str | None = Field(default=None, alias="収録時間")
     release: str | None = Field(default=None, alias="発売日（表示用）")
+    digital: str | None = Field(default=None, alias="配信開始日（表示用）")  # (fork)
 
 
 def _only_strings(value: Any) -> Any:
@@ -172,7 +173,9 @@ class WordPressWorksCrawler(Crawler):
             actors=film_actors(actors),
             studio=self.studio or None,
             publisher=self._publisher(post.slug),
-            release=acf.release,
+            release=acf.release or acf.digital,
+            release_physical=acf.release,
+            release_digital=acf.digital,
             runtime=parse_minutes(acf.runtime),
             plot=(acf.plot or "").strip() or None,
             poster_urls=[post.images.sub] if post.images.sub else [],

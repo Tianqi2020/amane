@@ -20,6 +20,7 @@
 """
 
 import asyncio
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -114,7 +115,7 @@ __all__ = ["FacetNamesSyncHandler", "UnmappedItem", "facet_names_followup", "unm
 NAME_KINDS = (FacetKind.STUDIO, FacetKind.PUBLISHER)
 _BACKUP_KEEP = 5
 _BACKUP_SUBDIR = "facet-names"
-"""同步的备份放 ``backups/facet-names/``, 与孤儿清理等放在 ``backups/`` 里的备份分开轮换 (保留最近 5 份各自算)."""
+"""同步的备份放 ``backups/facet-names/``, (fork) 保留规则见 ``db/backup_retention``, 按库计算, 与子目录无关."""
 REFUSE_REMOVED_RATIO = 0.2
 REFUSE_REMOVED_MIN = 50
 """要删的自动规则超过现有的 20% 且超过 50 条时拒绝执行 (r18dev 数据包被换成不完整的表时不会整批清掉规则)."""
@@ -722,6 +723,10 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 kept = existing.get(name)
                 if kept is not None and kept[0] is not None and name not in wanted:
                     wanted[name] = (kept[0], dict(kept[1] or {}))
+            # (fork) Q169: 这个拉丁写法在别的站快照里还写给了别的牌子的片 = 写法对应不止一个牌子, 规则只按牌子编号套用.
+            for item in analysis.side:
+                if item.name in wanted and unicodedata.normalize("NFKC", item.name).isascii():
+                    wanted[item.name][1]["ids_only"] = True
             desired[kind] = wanted
             diffs[kind] = diff_rules(existing, wanted)
             entities0[kind] = await self._repo.scalar_entity_counts(kind)

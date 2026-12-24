@@ -346,7 +346,9 @@ def _cmd_exe() -> str:
     return str(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "cmd.exe")
 
 
-def build_windows_command_line(argv: Sequence[str], env: Mapping[str, str], log_path: Path) -> str:
+def build_windows_command_line(
+    argv: Sequence[str], env: Mapping[str, str], log_path: Path, *, relay: Sequence[str] = ()
+) -> str:
     """``"<系统目录>/System32/cmd.exe" /d /v:off /s /c "set ... & "exe" args >> "log" 2>&1"``: 变量用 ``set`` 带进去 (WMI 起的进程拿到的是用户的登录环境, 不含 Amane 里另设的变量).
 
     ``/v:off`` 关延迟展开 (值里的 ``!`` 不会被展开); 变量名只许字母数字下划线.
@@ -359,8 +361,20 @@ def build_windows_command_line(argv: Sequence[str], env: Mapping[str, str], log_
             raise SpawnError(f"环境变量 {key} 的值含有 Windows 命令行无法安全转义的字符 (双引号、百分号或控制字符)")
         parts.append(f'set "{key}={value}"')
     program = " ".join(_cmd_quote(a, what="命令或参数") for a in argv)
-    parts.append(f"{program} >> {_cmd_quote(str(log_path), what='日志路径')} 2>&1")
+    log = _cmd_quote(str(log_path), what="日志路径")
+    if relay:  # (fork) 经转写进程按大小轮转 (``log_relay.py``): ``>>`` 打开的文件运行中轮转不了
+        writer = " ".join(_cmd_quote(a, what="日志转写命令") for a in relay)
+        parts.append(f"{program} 2>&1 | {writer} {log}")
+    else:
+        parts.append(f"{program} >> {log} 2>&1")
     return f'"{_cmd_exe()}" /d /v:off /s /c "{" & ".join(parts)}"'
+
+
+def _log_relay() -> tuple[str, ...]:
+    """(fork) 日志转写进程的命令; 打包成单个可执行文件时没有解释器可用, 退回直接重定向."""
+    if getattr(sys, "frozen", False):
+        return ()
+    return (sys.executable, "-I", str(Path(__file__).with_name("log_relay.py")))
 
 
 def _b64_utf16(value: str) -> str:
@@ -370,7 +384,7 @@ def _b64_utf16(value: str) -> str:
 
 def build_windows_spawn_script(argv: Sequence[str], env: Mapping[str, str], log_path: Path, cwd: Path | None) -> str:
     """交给 PowerShell 的脚本. 命令行与工作目录只以 base64 形式出现, 不把任何用户文本拼进 PowerShell 的引号里."""
-    command_line = build_windows_command_line(argv, env, log_path)
+    command_line = build_windows_command_line(argv, env, log_path, relay=_log_relay())
     return "\n".join(
         [
             "$ErrorActionPreference = 'Stop'",

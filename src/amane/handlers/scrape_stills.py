@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..aggregate.models import ObservationCollector
 from ..aggregate.stills_rescue import STILLS_GONE_TRIGGER, is_dmm_url, rescue_stills, round_sources, scene_sources
 from ..enums import MetadataField
@@ -86,7 +87,8 @@ async def run_stills_round(
             revalidate_remote=revalidate_remote,
             stored_only=stored_only,
         )
-    except Exception:
+    except Exception as exc:
+        task_issues.warn("补剧照回合", query.number, exc)
         logger.exception("stills rescue round failed", number=query.number)
         return {}
 

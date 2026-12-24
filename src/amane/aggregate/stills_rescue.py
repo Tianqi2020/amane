@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from ..crawlers.queue_clock import QueueClock, bind_queue_clock
 from ..enums import MetadataField, SiteName
@@ -139,7 +140,8 @@ def capture_stills_context(graph: FetchGraph, state: ExecutionState) -> StillsCo
             *(tuple(m.actors) for m in _gender_sources(state).values() if m is not None),
         )
         return StillsContext(refs, groups)
-    except Exception:
+    except Exception as exc:
+        task_issues.warn("剧照兜底", state.number, exc)
         logger.exception("stills rescue context capture failed", number=state.number)
         return None
 

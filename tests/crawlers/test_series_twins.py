@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from amane.crawlers.models import SeriesWork
 from amane.crawlers.r18dev import R18Database, R18Repository
 from amane.crawlers.r18dev.models import R18Named
-from amane.crawlers.series import SeriesCatalogSource
+from amane.crawlers.series import SeriesCatalogSource, SeriesLookupError
 from amane.crawlers.series_twins import named_same, twin_works
 from amane.crawlers.sites.dmm import DmmCrawler
 
@@ -126,7 +126,14 @@ async def test_list_works_includes_the_twin_and_dmm_wins(
     dmm = AsyncMock(spec=DmmCrawler)
     dmm.series_works.return_value = [SeriesWork(number="ABC-003", title="DMM"), SeriesWork(number="ABC-010")]
 
-    works = {work.number: work for work in await SeriesCatalogSource(dmm, database).list_works("1")}
+    source = SeriesCatalogSource(dmm, database)
+    if twin_fails:  # (fork) 同名系列没查成要报给调用方, 已取到的作品随错误带出
+        with pytest.raises(SeriesLookupError) as failed:
+            await source.list_works("1")
+        listed = failed.value.works
+    else:
+        listed = await source.list_works("1")
+    works = {work.number: work for work in listed}
 
     twin = [] if twin_fails else ["ABC-004"]
     assert sorted(works) == ["ABC-001", "ABC-002", "ABC-003", *twin, "ABC-010"]

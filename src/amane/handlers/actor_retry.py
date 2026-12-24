@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..aggregate.stale import DEFAULT_COOLDOWN, is_failure_reason, retry_decision, stale_reason
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
@@ -201,9 +202,11 @@ class ActorRetryScheduler:
         while True:
             try:
                 await self.tick()
+                failures.ok("actor_retry")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("actor_retry", "演员站点重试调度一直失败", exc)
                 logger.warning("actor site retry tick failed", exc_info=True)
             await asyncio.sleep(self._poll)
 
@@ -223,7 +226,10 @@ class ActorRetryScheduler:
         if unfinished > BUSY_QUEUED * scale or room <= 0:
             return 0
         try:
-            with as_system_origin():  # (fork) 新启用资料站的存量补抓是系统自己排的, 不进手动的零散任务组
+            with (
+                failures.watch("actor_site_backfill", "新资料站的存量补抓排不上"),
+                as_system_origin(),
+            ):  # (fork) 新启用资料站的存量补抓是系统自己排的, 不进手动的零散任务组
                 await sync_new_profile_sites(self._repo, self._get_hot(), self._get_crawlers())
         except Exception:
             logger.warning("actor site backfill failed", exc_info=True)

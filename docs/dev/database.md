@@ -55,7 +55,7 @@ r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Ale
 
 1. **当前 revision 已是 head**: 什么都不做 (不备份、不升级).
 2. **库中 revision 不在脚本树内** (程序被回退): 不备份、不升级, 直接报错, 保留现有备份待手工恢复.
-3. **落后 head**: 先用 sqlite3 **online backup API** 写 `{db}.pre-migrate-{oldrev}-{utc}.bak` (含 WAL 一致快照; 同目录保留最近 5 份), 再升级.
+3. **落后 head**: 先用 sqlite3 **online backup API** 写 `{db}.pre-migrate-{oldrev}-{utc}.bak` (含 WAL 一致快照; 保留规则见下文「备份保留」), 再升级.
 4. **迁移连接**单独 `autocommit=False` + Alembic `transactional_ddl=True`: 单次 revision 内 DDL 与 `alembic_version` 同事务, 失败则回滚, 避免「表已创建但版本未升」的半成品. 业务连接不修改事务模式, 仍只开 WAL + FK.
 5. **统计刷新**: 迁移完成后在业务引擎的短连接上执行 `PRAGMA analysis_limit=2000` + `ANALYZE`, 补齐 `sqlite_stat1`; 不用 `PRAGMA optimize`: 它依据 btree 路径的粗糙行数估计判断是否重新分析, 阈值边缘的结论跨平台不一致. 否则规划器对等值谓词一律估 10 行, 多个谓词并存的查询会选错索引. 该连接把 `busy_timeout` 降到 1s, 写锁被占用时放弃刷新并记 warning, 不阻断启动.
 
@@ -66,6 +66,21 @@ CLI (`uv run alembic …`) 使用同一套 `env.py` 事务性 DDL, 但**不会**
 SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须依赖 `sqlite_migrate` 在导入时注册的字符串转换, 否则会触发 Python 3.12 已弃用的默认转换.
 
 用户更新版本后**不需要手动迁移**; 启动失败时可用 `AMANE_DATA_DIR` 指向独立目录隔离, 或用最近的 `*.pre-migrate-*.bak` 恢复 (先停服务, 换回主库文件并删除 `-wal` / `-shm`).
+
+## 备份保留 (fork)
+
+规则与执行在 `src/amane/db/backup_retention.py` (分层、总量上限、认哪些文件见模块说明), 单份备份的检查在 `db/backup_check.py`, 刚做完那一份的处理在 `db/backup_new.py`, 接线在 `app/backup_janitor.py`. 跨模块约定:
+
+- `backup_sqlite_database` 只负责写备份, 检查与改名交 `backup_new`; 删旧备份一律经 `backup_retention`, 按库计算, 与子目录和调用方无关, 调用处的 `keep` 不起作用.
+- 只有结构损坏拦升级; 检查不了、改名不成 (留 `.part`, 满一天后清理时改回)、`quick_check` 报的个别行内容问题都照常继续并记警告.
+- 执行器在 `start_app` 里先于建库登记; 没登记 (CLI、脚本、精简构造) 时做备份不删任何东西.
+- 自动清理启动 10 分钟内不做 (迁移备份触发的也等), 之后在做完备份时与每天各一次; 只在 `backup.enabled` 关着、`backups/` 不可写或它本身是链接时不做, 与测试模式无关 (测试模式管媒体库里的文件). 数据页的手动清理不看开关也不等, 交给同一个执行器, 接口立即返回.
+- 最近一次清理的结果记在内存与 `backups/last-run.json`, 有提醒或没做成时进系统告警栏.
+- 内容变少与缺表在 `db/backup_judge.py` 里判: 参照是时间在前、没缺表的最近一份; 有数据的表变空或少一半以上、影片 / 媒体文件 / 演员 / 来源快照少 5% 以上 (另和此前行数最多的好备份比) 算内容变少, 变少之前的最后一份好备份钉住直到用户确认. 钉住的记在 `pins.json`, 确认记在 `confirmed.json`. 目前只有用户确认这一种解除方式, 不自动对清空、合并记录.
+- 做备份时在同一个读事务里数原库每张表, 对不上就当坏备份拦下; 行数、指纹、库版本登记在 `<备份>.json`, 之后检查先和它对.
+- 一个库判为完整的备份不足 3 份时一份都不删; 另外删除前数在用库的主要表 (`MAIN_TABLES`), 比最新备份少一半以上就整库不删. 表改名或换主要表时改对照.
+- 清理记录先落盘再删; 页面上「删没删成」以文件还在不在为准.
+- 记录都在数据目录 `backups/`: `verified.json` (检查结果, 按大小与修改时间失效, 通过的满 7 天重查) 、`cleanup-log.jsonl` (只追加, 删除、钉住、判坏都记)、`pins.json`、`confirmed.json` 与 `last-run.json`.
 
 ## Batch Mode
 

@@ -67,9 +67,10 @@ def _extension_set(subtitle_extensions: Collection[str]) -> set[str]:
 
 
 def stat_subtitle(path: Path) -> SubtitleFile | None:
+    """文件已不在返回 ``None``; (fork) 别的读取错误抛 ``OSError``: 读不到不等于没有字幕."""
     try:
         info = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return None
     return SubtitleFile(path, info.st_size, info.st_mtime_ns)
 
@@ -78,16 +79,14 @@ def stat_subtitle(path: Path) -> SubtitleFile | None:
 def list_companion_subtitles(video_path: Path, subtitle_extensions: Sequence[str]) -> list[SubtitleFile]:
     """视频同目录 (不递归) 的关联字幕, 按文件名排序; 口径见 `parsing/file_info.py::SubtitleIndex`.
 
-    空扩展名列表关闭发现; 目录读不到 (不存在 / 无权限) 按没有字幕处理. 库扫描已经建好索引,
-    走扫描的调用方直接用命中里的字幕, 不调本函数.
+    空扩展名列表关闭发现. (fork) 目录读不到 (掉线 / 无权限 / 不在了) 抛 ``OSError``, 调用方保留库里原来的结论,
+    不能当成没有字幕. 库扫描已经建好索引, 走扫描的调用方直接用命中里的字幕, 不调本函数.
     """
     extensions = _extension_set(subtitle_extensions)
     if not extensions:
         return []
-    try:
-        names = [entry.name for entry in os.scandir(video_path.parent) if entry.is_file()]
-    except OSError:
-        return []
+    with os.scandir(video_path.parent) as entries:
+        names = [entry.name for entry in entries if entry.is_file()]
     matched = sorted(SubtitleIndex(names, extensions).find(video_path), key=str.casefold)
     found = (stat_subtitle(video_path.parent / name) for name in matched)
     return [item for item in found if item is not None]

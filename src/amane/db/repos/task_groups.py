@@ -19,8 +19,6 @@ from sqlmodel import col, select
 from ..models import (
     RESULT_RETRIED_BY_KEY,
     RETAINED_TASK_TYPES,
-    TASK_CANCEL_ERROR,
-    TASK_CANCEL_SYSTEM_ERROR,  # (fork)
     DuplicateReview,
     DuplicateReviewStatus,
     IdentityReview,
@@ -38,6 +36,7 @@ from ..models import (
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .rescue_failures import rescue_failed_clause  # (fork)
+from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
 from .tasks import (
     _ids_with_external_descendants,
     last_backfill_started_at,
@@ -86,11 +85,6 @@ def phase_types(phase: TaskPhase) -> list[TaskType]:
     if phase is TaskPhase.OTHER:
         return [t for t in TaskType if t not in PHASE_OF_TYPE]
     return [t for t, p in PHASE_OF_TYPE.items() if p is phase]
-
-
-def _cancel_error_clause() -> ColumnElement[bool]:
-    """(fork) 错误文案是用户取消或系统取消 (前缀匹配, 后者可带原因); 与 ``is_cancel_error`` 同语义."""
-    return or_(col(Task.error) == TASK_CANCEL_ERROR, col(Task.error).startswith(TASK_CANCEL_SYSTEM_ERROR))
 
 
 @dataclass
@@ -297,7 +291,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                     select(col(Task.group_id), col(Task.type), count())
                     .where(
                         col(Task.group_id).in_(ids),
-                        _cancel_error_clause(),  # (fork)
+                        cancel_error_clause(),  # (fork)
                         or_(retried_marker.is_(None), col(Task.status) != TaskStatus.FAILED),
                     )
                     .group_by(col(Task.group_id), col(Task.type))
@@ -450,6 +444,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         conditions = [col(Task.group_id) == group_id]
         if statuses:
             conditions.append(col(Task.status).in_(list(statuses)))
+            conditions.append(not_cancelled_clause())  # (fork) 按「失败」筛时不含已取消
         if phase is not None:
             conditions.append(col(Task.type).in_(phase_types(phase)))
         if translation_failed:
@@ -548,7 +543,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 col(clone.id) == func.json_extract(col(Task.result), f"$.{RESULT_RETRIED_BY_KEY}"),
                 col(clone.status) == TaskStatus.DONE,
             )
-            status_where = or_(clearable, and_(failed_clause, or_(_cancel_error_clause(), retried_done)))
+            status_where = or_(clearable, and_(failed_clause, or_(cancel_error_clause(), retried_done)))
         async with self._write_session() as session:
             await acquire_write_lock(session)
             # 来源库启用前、还没补进来源库的刮削类任务记录保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.

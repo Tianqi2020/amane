@@ -1,0 +1,133 @@
+"""(fork) 打码还原的防填错规则: 哪些符号不是打码, 哪些字即使词表能填也不该填. 纯函数.
+
+原则: 拿不准就保留打码. ``text`` 一律是去掉空白、逐字归一后的比对文本 (``unmask._compact``), ``breaks`` 是原值里前面有空白的下标.
+来源写明原文、同片证据与人工判定不经过这里.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection
+
+_ALWAYS_BULLETS = frozenset("■□◎◆")
+_MAYBE_BULLETS = frozenset("●○〇")
+_SEGMENT_ENDS = frozenset("。.!?…‥♪♡♥★☆~」』】〉》〕)]}>")
+_KANA = re.compile(r"[ぁ-ゖァ-ヺー]")
+_WORD_CHAR = re.compile(r"[぀-ヿ一-鿿々A-Za-z]")
+_HAN = re.compile(r"[一-鿿]")
+_LATIN_WORD = re.compile(r"[A-Za-z]+")
+_PARTICLES = frozenset("のになをがはもとへで々")
+_KATAKANA_PARTICLES = frozenset("ノニナガヲハモトヘデ")
+_PLACE_SUFFIXES = ("が丘", "区", "市", "町", "村", "駅", "寺", "丘", "島", "橋", "坂", "谷", "布")
+_NOT_PLACE = ("市場", "布団", "駅弁")
+_CODE_LEFT = re.compile(r"[A-Za-z]-$")
+_CODE_RIGHT = re.compile(r"\d{2}")
+_NAME_RUN = re.compile(r"[ァ-ヺー■□]+")
+_SYMBOL_RUN = re.compile(r"[■□]+")
+_LETTER_MASKS = frozenset("●○〇◯")
+
+BULLET_REASON = "项目符号或强调符号, 不是打码, 原样保留"
+NAME_REASON = "一个片假名词里有几处符号, 多半是专有名称, 保留打码"
+WEAK_KANA_REASON = "只露出一个假名、左边不是词的边界, 保留打码"
+ASK_MODEL_REASON = "只露出一个假名、左边不是词的边界: 词表不自动填, 交大模型看上下文判"
+"""待审 (大模型只有一个候选也问), 不在 ``REASONS`` 里."""
+DOUBLED_REASON = "填上会出现词表里没有的叠字, 保留打码"
+PLACE_REASON = "后面紧跟地名用字, 多半是地名, 保留打码"
+CODE_REASON = "像型号或代号, 保留打码"
+LETTER_DIGIT_REASON = "单个字母加打码再接数字, 分不出是哪个词, 保留打码"
+
+REASONS = frozenset(
+    {
+        BULLET_REASON,
+        NAME_REASON,
+        WEAK_KANA_REASON,
+        DOUBLED_REASON,
+        PLACE_REASON,
+        CODE_REASON,
+        LETTER_DIGIT_REASON,
+    }
+)
+
+
+def _segment_start(text: str, breaks: Collection[int], at: int) -> bool:
+    if at == 0 or at in breaks or text[at - 1] in _SEGMENT_ENDS:
+        return True
+    return text[max(0, at - 2) : at] in ("ww", "WW")  # 「ww■待ち合わせ」
+
+
+def is_bullet(text: str, breaks: Collection[int], s: int, e: int) -> bool:
+    """段首的 ■ □ ◎ 是项目符号; 段首的 ● ○ 〇 在同一份文字里有两处以上也是. 段末的 ◎ 是评价记号 (「最高◎」)."""
+    mask = text[s]
+    if text[s:e] != mask * (e - s):
+        return False
+    if mask == "◎" and (e == len(text) or e in breaks or not _WORD_CHAR.match(text[e])):
+        return True
+    if not _segment_start(text, breaks, s):
+        return False
+    if mask in _ALWAYS_BULLETS:
+        return True
+    if mask not in _MAYBE_BULLETS:
+        return False
+    starts = [i for i, ch in enumerate(text) if ch == mask and (i == 0 or text[i - 1] != mask)]
+    return sum(1 for i in starts if _segment_start(text, breaks, i)) >= 2
+
+
+def in_symbol_name(text: str, s: int) -> bool:
+    """「■ニ■シ■ラホテル」: 同一个片假名词里有两处以上的 ■ □."""
+    return any(m.start() <= s < m.end() and len(_SYMBOL_RUN.findall(m.group())) >= 2 for m in _NAME_RUN.finditer(text))
+
+
+def letter_before_digit(text: str, s: int, e: int) -> bool:
+    """「J○2名」: 单个字母 + 打码 + 数字是被盖住一个字母的缩写, 不是算式."""
+    return (
+        s > 0
+        and e < len(text)
+        and set(text[s:e]) <= _LETTER_MASKS
+        and bool(_LATIN_WORD.fullmatch(text[s - 1]))
+        and not (s > 1 and _LATIN_WORD.fullmatch(text[s - 2]))
+        and text[e].isdigit()
+    )
+
+
+def word_start(restored: str, s: int, e: int, word: str) -> int | None:
+    """填好的文本里, 盖住 ``[s, e)`` 的 ``word`` 从哪里开始."""
+    for at in range(max(0, e - len(word)), s + 1):
+        if restored.startswith(word, at):
+            return at
+    return None
+
+
+def blocked_reason(restored: str, breaks: Collection[int], s: int, e: int, word: str) -> str | None:
+    """按词表 (或大模型) 把 ``[s, e)`` 填成 ``word`` 的一部分时, 不该填的理由; 可以填返回 None.
+
+    ``WEAK_KANA_REASON`` 排在最后: 返回它说明别的几道都过了, 只差上下文判断 (可以问大模型)."""
+    at = word_start(restored, s, e, word)
+    if at is None:
+        return None
+    end = at + len(word)
+    for i, j in ((s - 1, s), (e - 1, e)):
+        if i >= 0 and j < len(restored) and restored[i] == restored[j] and not (at <= i and j < end):
+            return DOUBLED_REASON
+    rest = "" if end in breaks else restored[end:]  # 空白之后是另一个词 (「性奴● 市川」)
+    if _HAN.search(restored[s:e]) and rest.startswith(_PLACE_SUFFIXES) and not rest.startswith(_NOT_PLACE):
+        return PLACE_REASON
+    if _LATIN_WORD.fullmatch(word) and (_CODE_LEFT.search(restored[:at]) or _CODE_RIGHT.match(rest)):
+        return CODE_REASON
+    visible = [i for i in range(at, end) if not s <= i < e]
+    if len(visible) == 1 and _KANA.match(restored[visible[0]]) and not _word_boundary(restored, breaks, at):
+        return WEAK_KANA_REASON
+    return None
+
+
+def _word_boundary(text: str, breaks: Collection[int], at: int) -> bool:
+    if at == 0 or at in breaks:
+        return True
+    left = text[at - 1]
+    if not _WORD_CHAR.match(left) and not left.isdigit():
+        return True
+    return left in _PARTICLES or left in _KATAKANA_PARTICLES
+
+
+def option_reason(text: str, breaks: Collection[int], s: int, e: int, fill: str, word: str) -> str | None:
+    """同 ``blocked_reason``, 给还没填的文本和候选写法."""
+    return blocked_reason(text[:s] + fill + text[e:], breaks, s, e, word)

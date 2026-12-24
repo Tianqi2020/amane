@@ -6,14 +6,18 @@
 
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures
 from ..config import VideoInfoConfig
 from ..db.models import MediaFileStatus, TaskStatus, TaskType
 from ..db.repo_types import DurationFacts, RemovedMediaFiles
 from ..parsing import copy_groups, judge_duration_group
+from . import release_retry  # (fork) 补排没排上的记下来再排
+from .identity import identity_gate
 from .models import OrganizePayload
 
 if TYPE_CHECKING:
@@ -27,6 +31,8 @@ __all__ = [
     "enqueue_organize_for_files",
     "recheck_after_removal",
     "release_completed_copy",
+    "restore_held_organize",
+    "retry_released",
 ]
 
 
@@ -67,9 +73,7 @@ async def enqueue_organize_for_files(
     wanted = [i for i in dict.fromkeys(media_ids) if i not in skip]
     if not wanted:
         return []
-    if await repo.list_tasks(
-        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
-    ):
+    if await _undo_pending(repo):
         logger.info("organize after duration release skipped: test mode undo pending", media_file_ids=wanted)
         return []
     by_library: dict[int, list[int]] = {}
@@ -91,6 +95,14 @@ async def enqueue_organize_for_files(
     return task_ids
 
 
+async def _undo_pending(repo: Repository) -> bool:
+    return bool(
+        await repo.list_tasks(
+            statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
+        )
+    )
+
+
 async def check_durations(
     repo: Repository,
     config: VideoInfoConfig,
@@ -104,9 +116,11 @@ async def check_durations(
     先用只读素材筛一遍 (相符且没有待确认记录、或不符但已人工确认且数字没变的影片不开写事务), 真正的判定在
     ``sync_duration_review`` 的写事务里重做. 每部影片判完就立刻为撤掉了待审的副本里还没整理的文件补排整理 (``organize`` 为真时),
     不等整批跑完; ``exclude_organize`` 里的文件除外 (刮削自己已经为刮到的那个文件排了整理后继).
-    补排整理不在 ``sync_duration_review`` 的事务里, 失败时审核已经撤掉、之后的核对也不会再为它补排: 这批文件停在
-    「已刮削未整理」, 要等这些文件再被刮削 (重刮会派整理后继) 或手动整理. 失败记 error 日志 (带文件 id), 不中断其余影片的核对.
+    补排整理不在 ``sync_duration_review`` 的事务里: 失败时把文件记下来 (``release_retry``, 随数据目录存盘) 并进告警栏,
+    稍后、下次核对和下次启动再排, 不中断其余影片的核对.
     """
+    if organize:
+        await retry_released(repo)
     facts = await repo.duration_facts(metadata_ids)
     pending = await repo.pending_duration_metadata_ids()
     confirmed = await repo.confirmed_duration_snapshots()
@@ -141,11 +155,87 @@ async def check_durations(
 
 async def _enqueue_released(repo: Repository, media_ids: list[int], exclude: Collection[int]) -> list[int]:
     try:
-        return await enqueue_organize_for_files(repo, media_ids, exclude=exclude)
-    except Exception:
-        # 审核已撤, 之后的核对不会再补排: 记 error, 这批文件要重刮或手动整理 (见 check_durations).
+        task_ids = await enqueue_organize_for_files(repo, media_ids, exclude=exclude)
+        await _tell_switched_off(repo, [i for i in media_ids if i not in set(exclude)])
+        return task_ids
+    except Exception as exc:
+        # 审核已撤, 之后的核对不会再为它补排: 记下来稍后再排.
         logger.error("organize after duration review withdrawn failed", media_file_ids=media_ids, exc_info=True)
+        release_retry.remember(i for i in media_ids if i not in set(exclude))
+        release_retry.report(exc)
+        release_retry.schedule(lambda: retry_released(repo))
         return []
+
+
+async def _tell_switched_off(repo: Repository, media_ids: list[int]) -> None:
+    """(fork) 补排只排开了自动整理的库; 其余的告诉用户自己整理."""
+    left: list[int] = []
+    for media in await repo.list_media_files(ids=media_ids, limit=None) if media_ids else []:
+        library = await repo.get_library(media.library_id)
+        if media.id is not None and library is not None and not library.auto_organize:
+            left.append(media.id)
+    await _tell_left_to_user(repo, left)
+
+
+async def retry_released(repo: Repository) -> list[int]:
+    """(fork) 再排一次上回没排上的补排整理; 排上 (或已不需要排) 的从清单里去掉."""
+    ids = release_retry.pending()
+    if not ids:
+        return []
+    try:
+        if await _undo_pending(repo):
+            return []
+        task_ids = await enqueue_organize_for_files(repo, ids)
+        await _tell_switched_off(repo, ids)
+    except Exception as exc:
+        logger.warning("organize after duration release retry failed", media_file_ids=ids, exc_info=True)
+        release_retry.report(exc)
+        return []
+    release_retry.forget(ids)
+    return task_ids
+
+
+async def restore_held_organize(repo: Repository) -> int:
+    """(fork) 启动时补存量: 当初整理被待审挡下、现在待审已撤的文件, 只进告警栏, 返回个数.
+
+    整理只由用户本人发起 (D-01 / R-52): 这里不排任何整理任务.
+    """
+    passed: list[int] = []
+    for media, _payload in await repo.organize_held_by_identity():
+        if media.id is None or media.status is not MediaFileStatus.SCRAPED:
+            continue
+        if await identity_gate(repo, media) is None:
+            passed.append(media.id)
+    await _tell_left_to_user(repo, passed)
+    return len(passed)
+
+
+_left_to_user: set[int] = set()
+"""(fork) 本次运行里撤了待审、要用户自己去整理的文件 (告警里的个数与番号按它重算)."""
+_LISTED = 10
+
+
+async def _tell_left_to_user(repo: Repository, media_ids: Collection[int]) -> None:
+    """(fork) 把这些文件记进「等你整理」告警; 已经整理过的不算."""
+    _left_to_user.update(media_ids)
+    if not _left_to_user:
+        return
+    found = await repo.list_media_files(ids=sorted(_left_to_user), limit=None)
+    done = await repo.organized_media_file_ids(found)
+    files = [m for m in found if m.id is not None and m.id not in done and m.status is MediaFileStatus.SCRAPED]
+    _left_to_user.intersection_update(m.id for m in files if m.id is not None)
+    if not files:
+        failures.ok("organize_left_to_user")
+        return
+    numbers = list(dict.fromkeys(m.number or Path(m.path).stem for m in files))
+    more = " 等" if len(numbers) > _LISTED else ""
+    failures.note(
+        "organize_left_to_user",
+        f"有 {len(files)} 个文件通过了待审, 还没整理",
+        f"番号: {', '.join(numbers[:_LISTED])}{more}",
+        threshold=1,
+        hint="软件不会自己整理; 要整理请到「媒体库」页对这些库点「整理落盘」",
+    )
 
 
 def _needs_sync(

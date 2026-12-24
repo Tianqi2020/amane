@@ -4,7 +4,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..db.facet_rules import RulesByKind, resolve_name
-from ..db.models import FacetKind, Metadata, SeriesFolderResolution, SeriesFolderReviewStatus
+from ..db.models import (
+    FacetKind,
+    Metadata,
+    SeriesFolderResolution,
+    SeriesFolderReview,
+    SeriesFolderReviewStatus,
+)
 from ..organize.series_folder import folder_key, folder_matches, is_exempt_folder, series_folder_of
 from ..organize.template import UNKNOWN_FIELD
 
@@ -70,6 +76,19 @@ async def current_mismatched_folder(
     return mismatched_folder(video, metadata, library_root, rules)
 
 
+def series_folder_approved(review: SeriesFolderReview | None, metadata: Metadata) -> bool:
+    """用户已对当前系列值选过「以新系列为准」."""
+    name = folder_name_for(metadata)
+    return (
+        review is not None
+        and review.status is SeriesFolderReviewStatus.RESOLVED
+        and review.resolution is SeriesFolderResolution.ACCEPT_NEW
+        and review.approved_series is not None
+        and name is not None
+        and folder_key(review.approved_series) == folder_key(name)
+    )
+
+
 async def series_folder_gate(repo: Repository, media_file: MediaFile, metadata: Metadata, library_root: Path) -> bool:
     """True 表示可以整理. 不一致且未获批准时记下待确认项并返回 False.
 
@@ -84,15 +103,7 @@ async def series_folder_gate(repo: Repository, media_file: MediaFile, metadata: 
             assert review.id is not None
             await repo.resolve_series_folder(review.id, SeriesFolderResolution.SOURCE_CHANGED)
         return True
-    name = folder_name_for(metadata)
-    if (
-        review is not None
-        and review.status is SeriesFolderReviewStatus.RESOLVED
-        and review.resolution is SeriesFolderResolution.ACCEPT_NEW
-        and review.approved_series is not None
-        and name is not None
-        and folder_key(review.approved_series) == folder_key(name)
-    ):
+    if series_folder_approved(review, metadata):
         return True
     await repo.hold_series_folder(
         media_file.id, metadata.id, folder, metadata.series, metadata.studio, metadata.publisher

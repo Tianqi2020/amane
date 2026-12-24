@@ -24,6 +24,10 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..db.models import TaskErrorKind
 from ..library import TRASH_DIRNAME, TrashBatch, TrashBatchKind
 from ..library.rules import WORK_LOG_FILENAME
@@ -327,7 +331,10 @@ def _read_worklog(path: Path) -> list[list[str]]:
     try:
         with path.open(encoding="utf-8-sig", errors="replace", newline="") as handle:
             return [row for row in csv.reader(handle) if row]
-    except OSError:
+    except FileNotFoundError:
+        return []
+    except OSError as exc:  # (fork) 读不出不是「没有记录」
+        task_issues.warn("读整理记录表", path.name, exc)
         return []
 
 
@@ -384,6 +391,7 @@ async def backfill_history_from_worklog(repo: Repository, source_library: Librar
                 )
                 added += 1
             except Exception as exc:
+                task_issues.warn("回填整理记录", row[3], exc)
                 logger.warning("legacy cleanup: worklog row skipped", row=row, error=str(exc))
     return added
 
@@ -500,7 +508,8 @@ async def run_plans(
             batches[outcome.batch] = None
         if len(outcome.moved) == len(plan.files) and not outcome.skipped and not outcome.failed and not plan.incomplete:
             try:
-                await repo.mark_organize_history_cleaned([inputs.history_id], batch=outcome.batch)
+                with failures.watch("cleanup_mark", "旧文件已挪走但没能标记为已清理"):
+                    await repo.mark_organize_history_cleaned([inputs.history_id], batch=outcome.batch)
             except Exception as exc:
                 logger.warning("legacy cleanup: marking history failed", history_id=inputs.history_id, error=str(exc))
         if progress is not None:

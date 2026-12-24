@@ -6,6 +6,7 @@ import structlog
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import failures  # (fork)
 from . import repos
 from .shielded import new_session
 
@@ -29,6 +30,7 @@ class MediaChangeHook(Protocol):
 
 class Repository(
     repos.ActorTrustRepoMixin,  # (fork) 须在它继承的 ActorFieldReviewsRepoMixin 之前
+    repos.ActorSplitRepoMixin,  # (fork) 同上
     repos.ActorFieldReviewsRepoMixin,
     repos.ActorOverviewRepoMixin,
     repos.AgentRepoMixin,
@@ -37,6 +39,7 @@ class Repository(
     repos.FacetsRepoMixin,
     repos.FeedsRepoMixin,
     repos.GenresRepoMixin,
+    repos.GenreChangesRepoMixin,  # (fork)
     repos.IdentityReviewsRepoMixin,
     repos.ImageReviewsRepoMixin,
     repos.LibrariesRepoMixin,
@@ -81,6 +84,7 @@ class Repository(
     repos.SourcesBackfillRepoMixin,
     repos.TagTranslationsRepoMixin,
     repos.TaskGroupsRepoMixin,
+    repos.TaskTransientRepoMixin,  # (fork) 一时资源不够的任务退回队列
     repos.TasksRepoMixin,
     repos.ProcessingHoldsRepoMixin,  # (fork) 暂停处理标记; 须在继承它的 TasksRepoMixin 之后
     repos.CostarsRepoMixin,
@@ -136,8 +140,9 @@ class Repository(
         if path is None or path.exists():
             return
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(datetime.now(UTC).isoformat(timespec="seconds"), encoding="utf-8")
+            with failures.watch("performer_flag_mark", "演员类别的待重算标记写不进"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(datetime.now(UTC).isoformat(timespec="seconds"), encoding="utf-8")
         except OSError:
             logger.warning("performer flag pending mark failed", path=str(path), exc_info=True)
 

@@ -14,6 +14,7 @@ from pathlib import Path
 import structlog
 from PIL import Image
 
+from ... import task_issues  # (fork)
 from ...parsing import LEGACY_DEFINITIONS
 
 logger = structlog.get_logger()
@@ -72,6 +73,7 @@ def _load_builtin(name: str) -> Image.Image | None:
         with ref.open("rb") as fh, Image.open(fh) as img:
             return img.convert("RGBA")
     except Exception as e:
+        task_issues.warn("读内置水印", name, e)
         logger.warning("builtin watermark unreadable", name=name, error=str(e))
         return None
 
@@ -81,5 +83,6 @@ def _open_rgba(path: Path) -> Image.Image | None:
         with Image.open(path) as img:
             return img.convert("RGBA")
     except Exception as e:
+        task_issues.warn("读水印图", path.name, e)
         logger.warning("watermark open failed", path=str(path), error=str(e))
         return None

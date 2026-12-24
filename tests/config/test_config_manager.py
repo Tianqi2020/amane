@@ -1168,3 +1168,14 @@ def test_discard_previous_passwords_hidden_in_schema() -> None:
     schema = DiscardConfig.model_json_schema()["properties"]
     assert schema["previous_passwords"]["x-hidden"] is True
     assert "旧密码会自动保留" in schema["password"]["description"]
+
+
+def test_unknown_birthday_tier_keys_are_removed_from_the_file_at_startup(tmp_path) -> None:
+    """(fork) 旧版留下的档次键启动时清一次."""
+    from amane.config import ColdSettings
+
+    cold = ColdSettings(data_dir=tmp_path)
+    cold.config_path.parent.mkdir(parents=True, exist_ok=True)
+    cold.config_path.write_text('[actor_scraping.birthday_source_tiers]\ngone_site = "official"\n', encoding="utf-8")
+    ConfigManager.with_cold(cold)
+    assert "gone_site" not in cold.config_path.read_text(encoding="utf-8")

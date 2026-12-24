@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from ... import task_issues  # (fork)
+from .. import partial
 from ..editions import (
     SPECIAL_SUFFIXES,
     EditionBasis,
@@ -112,6 +114,7 @@ async def _probe(
             page = await hooks.scrape(url)
         except Exception as exc:
             hooks.logger.warning("edition page failed, skipped", url=url, error=str(exc))
+            partial.missed(partial.EDITION, exc)
             continue
         if page is None:
             continue
@@ -160,7 +163,9 @@ async def _with_partner(
         try:
             partner_page = await hooks.scrape(partner)
         except Exception as exc:
+            task_issues.warn("取 DMM 通販页 (只用配信页)", partner, exc)
             hooks.logger.warning("mono page failed, digital only", url=partner, error=str(exc))
+            partial.missed(partial.EDITION, exc)
             return page
         merged = hooks.merge(page, partner_page) if partner_page is not None else None
         return merged if merged is not None else page
@@ -228,8 +233,10 @@ async def _mirror_products(
     try:
         async with asyncio.timeout(_MIRROR_TIMEOUT_S), r18_db.session() as session:
             rows = await R18Repository(session).find_edition_rows(number, anchor_cid=anchor_cid)
-    except SQLAlchemyError, OSError, TimeoutError:
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
+        task_issues.warn("从 r18 查同一部片的各版本", number, exc)  # (fork)
         logger.warning("r18 edition lookup failed", number=number, exc_info=True)
+        partial.missed(partial.EDITION)
         return None
     return [to_product(number, row) for row in rows]
 

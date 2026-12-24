@@ -166,7 +166,9 @@
     },
     "looksDifferent": "两个文件内容明显不同 (实测时长差得很多、只有一份与网上片长吻合, 或两份 Amane 写的 NFO 商品编号 / 来源地址不同), 可能是同番号的两部片",
     "basisWebRuntimes": "依据 (网上资料): 各商品的网上片长 {{value}} 分钟",
-    "basisProducts": "依据 (Amane NFO): 商品编号 / 来源地址不同的项 {{value}}"
+    "basisProducts": "依据 (Amane NFO): 商品编号 / 来源地址不同的项 {{value}}",
+    "looksSame": "两份大小一字节不差、时长一致, 看起来是同一个文件.",
+    "keepBothNames": "选「两个都留」后: 一份叫 {{original}}, 第二份叫 {{second}} (放在同一个文件夹, Emby 认作同一部片的两个版本)"
   },
   "identity": {
     "empty": "没有待确认的视频身份",
@@ -539,7 +541,18 @@
     "requeueConfirm": "将给 {{films}} 部片的 {{files}} 个文件排整理 (上次因待审项被挡下、现在已放行的).",
     "requeueConfirmHeld": "整理目前处于暂停 / 搁置状态: 任务只进队列, 到任务页放行后才会开始落盘.",
     "requeueConfirmNow": "整理目前没有被搁置: 点确定后会直接开始落盘 (移动视频、写 NFO、处理图片).",
-    "requeueDo": "确定排整理"
+    "requeueDo": "确定排整理",
+    "totals": "还没整理 {{pending}} 部 = 可以落盘 {{ready}} 部 + 整理时会被拦 {{held}} 部 (一部可能同时属于几类, 各类数相加会大于总数)",
+    "gate": {
+      "processing_hold": "暂停处理",
+      "identity": "视频身份待确认",
+      "duplicate": "同番号重复",
+      "series_folder": "系列文件夹不一致",
+      "missing_fields": "缺路径模板要用的资料"
+    },
+    "folderVsSeries": "文件夹「{{folder}}」, 系列「{{series}}」",
+    "nonblockingCount": "不挡整理的写法或同一人待审: {{count}} 条",
+    "nonblockingHint": "落盘后再合并, {{films}} 部片的 NFO 会标成过期要重写: {{numbers}}"
   },
   "images": {
     "hint": "刮削时发现封面可能有问题: 各站封面差别太大 (多半是别的片的图, 只拿横竖相同的图比)、只有低清图、或与已有本地图片不同. 同一部片的问题合成一张卡, 列出全部问题与全部候选: 点一张作封面 (这部片所有问题一起结案, 封面字段随之锁定, 重刮不再换, 旧封面裁的海报会清掉、整理时重裁), 或保持现状; 有「与已有图片不同」时要选「用新图」(整理会替换本地图) 或「保留本地图」. 已有的片要重刮 (不带整理) 才会生成这里的待审.",

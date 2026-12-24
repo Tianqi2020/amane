@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 from watchdog.events import FileSystemEventHandler
 
+from .. import failures  # (fork)
 from ..library import MEDIA_EXTENSIONS, LibraryFileKind, LibraryScan
 from ..library.presence import RootState, probe_root
 from ..library.rules import is_in_reserved_dir
@@ -346,8 +347,15 @@ class FileWatcher:
                     path=spec.path,
                     error=str(exc),
                 )
+                failures.note(  # (fork)
+                    f"watch_restore:{spec.handler.library_id}",
+                    f"库监控没能恢复 (库 {spec.handler.library_id}), 期间的文件变动不会被发现",
+                    exc,
+                    threshold=1,
+                )
                 continue
             if restored:
+                failures.ok(f"watch_restore:{spec.handler.library_id}")  # (fork)
                 logger.warning(
                     "library watch restored, changes made meanwhile need a library scan",
                     library_id=spec.handler.library_id,

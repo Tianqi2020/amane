@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import os
 import shutil
 import stat
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import structlog
 
+from .. import failures
 from ..utils.path import nfc_path, path_is_under, resolved_path
 from . import fsops, pack_locate
 from .discard_pack import data_path_for, internal_path_for
@@ -330,11 +332,16 @@ def precheck_sources(
 # ---- 暂存与删除原文件 (经 fsops, 测试模式下可撤回)
 
 
-def stage_name(path: Path) -> Path:
-    return path.with_name(f"{path.name}{STAGE_MARK}{uuid.uuid4().hex[:8]}")
+def stage_name(path: Path, token: str | None = None) -> Path:
+    """``token`` 给定时暂存名可由意图记录推出 (fork)."""
+    return path.with_name(f"{path.name}{STAGE_MARK}{token or uuid.uuid4().hex[:8]}")
 
 
-def stage_sources(plans: Sequence[PackPlan]) -> list[tuple[Path, Path]]:
+class StageStuck(DiscardError):
+    """(fork) 改暂存名失败, 且已改名的放不回原名."""
+
+
+def stage_sources(plans: Sequence[PackPlan], token: str | None = None) -> list[tuple[Path, Path]]:
     """把全部源文件在原目录里改成暂存名; 返回 (原路径, 暂存路径). 任何一个失败则全部放回并抛 ``DiscardError``.
 
     改名要求文件没被别的程序占用 (Windows 上占用中的文件改不了名), 同时让整批失败是可逆的.
@@ -344,11 +351,15 @@ def stage_sources(plans: Sequence[PackPlan]) -> list[tuple[Path, Path]]:
         for plan in plans:
             library_root = plan.source.library_root
             for member in plan.source.members:
-                target = stage_name(member)
+                target = stage_name(member, token)
                 fsops.move(member, target, library_root=library_root, mover=fsops.raw_move)
                 staged.append((member, target))
     except OSError as exc:
-        unstage(staged, plans)
+        if stuck := unstage(staged, plans):  # (fork) 放不回就照实说, 调用方保留压缩包与意图记录
+            raise StageStuck(
+                f"原文件无法移走: {exc}。有 {len(stuck)} 个没能放回原名, 现在叫: "
+                f"{', '.join(str(p) for p in sorted(stuck))} (压缩包保留, 解除占用后重启程序会放回)"
+            ) from exc
         raise DiscardError(f"原文件无法移走 (可能被别的程序占用), 已全部放回: {exc}") from exc
     return staged
 
@@ -425,6 +436,7 @@ def extract_for_restore(
     log: Callable[[str], None],
     probe: Sequence[RarTool] = (),
     require_sums: bool = False,
+    name: str | None = None,
 ) -> Path:
     """校验 (``rar t``) 并解压 ``archive`` 到它所在目录 (等待上传文件夹内) 下新建的临时目录, 核对内容与记录一致后返回该目录.
 
@@ -434,7 +446,7 @@ def extract_for_restore(
     """
     if not archive.is_file():
         raise DiscardError(f"压缩包不存在: {archive}")
-    temp = archive.parent / f"{RESTORE_DIRNAME_PREFIX}{uuid.uuid4().hex[:8]}"
+    temp = archive.parent / f"{RESTORE_DIRNAME_PREFIX}{name or uuid.uuid4().hex[:8]}"  # (fork) name: 见意图记录
     temp.mkdir()
     try:
         timeout = rar_timeout(archive.stat().st_size)
@@ -498,24 +510,47 @@ def place_back(moves: Sequence[tuple[Path, Path]], library_roots: Sequence[Path]
     """把解压出的文件放回原位 (绝不覆盖); 中途失败时已放回的退回原处并抛 ``DiscardError``.
 
     ``moves`` 是 (解压出的文件, 原路径); 开始前先确认全部原位都空着、原目录都在.
+    (fork) 原位已经是内容逐字节相同的同一个文件 (上次放回中断、没能退回) 的算已放回, 这次接着做完.
     """
-    for _, target in moves:
+    remaining: list[tuple[Path, Path]] = []
+    for source, target in moves:
         if os.path.lexists(target):
-            raise DiscardError(f"原位置已被占用, 不覆盖: {target}")
+            if not _already_placed(source, target):
+                raise DiscardError(f"原位置已被占用, 不覆盖: {target}")
+            continue
         if not target.parent.is_dir():
             raise DiscardError(f"原目录不存在: {target.parent}")
+        remaining.append((source, target))
+    moves = remaining
     placed: list[tuple[Path, Path]] = []
     try:
         for source, target in moves:
-            fsops.move(source, target, library_root=_root_for(target, library_roots), mover=fsops.raw_move)
+            fsops.move(source, target, library_root=_root_for(target, library_roots), mover=fsops.staged_move)
             placed.append((source, target))
     except OSError as exc:
+        stuck: list[Path] = []  # (fork) 退不回去的, 如实告诉用户
         for source, target in reversed(placed):
             try:
                 fsops.move(target, source, library_root=_root_for(target, library_roots), mover=fsops.raw_move)
             except OSError as undo_exc:
                 logger.error("discard restore rollback failed", path=str(target), error=str(undo_exc))
-        raise DiscardError(f"放回原位置失败, 已退回: {exc}") from exc
+                stuck.append(target)
+        if not stuck:
+            raise DiscardError(f"放回原位置失败, 已退回: {exc}") from exc
+        message = (
+            f"放回原位置失败: {exc}。有 {len(stuck)} 个文件没能退回, 现在在原位置: "
+            f"{', '.join(str(path) for path in sorted(stuck))} (记录仍是已弃置; 处理好原因后再撤销一次会接着做完)"
+        )
+        failures.note("discard_restore", "撤销弃置只做了一半", message, threshold=1, hint="再撤销一次会接着做完")
+        raise DiscardError(message) from exc
+    failures.ok("discard_restore")
+
+
+def _already_placed(source: Path, target: Path) -> bool:
+    try:
+        return target.is_file() and not target.is_symlink() and filecmp.cmp(source, target, shallow=False)
+    except OSError:
+        return False
 
 
 def _root_for(path: Path, library_roots: Sequence[Path]) -> Path | None:

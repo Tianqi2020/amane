@@ -197,6 +197,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.rescue_auto_retry": (
         "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
     ),
+    "scraping.online_backfill": (
+        "tests/handlers/test_online_check.py::test_switching_backfill_off_skips_queued_tasks",
+    ),
     "scraping.avwiki_alt_slug": (
         "tests/handlers/test_avwiki_alt_slug_setting.py::test_avwiki_alt_slug_setting_reaches_scrape",
         "tests/crawlers/test_rescue_wiki_sources.py::TestAvWiki::test_switch_off_tries_only_the_first_spelling",
@@ -818,6 +821,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
+    "backup.enabled": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.keep_last": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.keep_weeks": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
+    "backup.max_total_gb": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "sources.retention_days": ("tests/sources/test_purge.py::test_retention_days_setting_moves_the_cutoff",),
     "sources.purge_scope": (
         "tests/sources/test_purge.py::test_all_scope_can_purge_current_rows_but_layer_two_still_protects",

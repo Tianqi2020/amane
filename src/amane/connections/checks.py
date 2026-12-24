@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..crawlers.base import Crawler
 from ..crawlers.login_probe import LoginCheck, LoginState, check_login
 from ..net.anon_wall import anon_walls
@@ -107,9 +108,11 @@ class ConnectionChecker:
         while True:
             try:
                 await self.tick()
+                failures.ok("connection_check")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("connection_check", "连接检查一直失败, 显示的状态是旧的", exc)
                 logger.warning("connection check tick failed", exc_info=True)
             await asyncio.sleep(self._interval)
 

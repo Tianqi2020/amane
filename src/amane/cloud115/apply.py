@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ..db.repos.cloud115 import ROOT_ID, child_path
 from ..parsing import parse_file_info
@@ -686,6 +687,7 @@ class Applier:
             try:
                 entries = await list_all(self._api, dir_id, self._page_size)
             except Cloud115Error as exc:
+                task_issues.warn("撤销后更新 115 目录索引", path, exc)
                 logger.info("cloud115 refresh after undo failed", dir_path=path, error=str(exc))
                 continue
             listed = await asyncio.to_thread(listed_entries, entries, path, self._classifier, self._scope)

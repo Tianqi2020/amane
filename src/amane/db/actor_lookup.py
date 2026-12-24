@@ -26,7 +26,7 @@ from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, stand
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
 from .actor_person import locked_fields_of
-from .models import Actor, ActorAlias, ActorIdentityRecord, MetadataActor
+from .models import Actor, ActorAlias, ActorIdentityRecord, ActorSiteId, MetadataActor
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -182,8 +182,12 @@ async def resolve_actor_by_name(
     by_key: bool = False,
     create: bool = True,
     co_names: Collection[str] = (),  # (fork)
+    person_ids: Collection[str] = (),  # (fork)
 ) -> Actor | None:
     """空名返回 None. 歧义或无命中时以该名字新建展示名实体; ``create=False`` 时不建 (返回 ``None``).
+
+    ``person_ids`` (fork): 这个署名带的官方女优编号; 只有一个、且库里恰有一位登记着它而署名写法 (含 ``co_names``) 是她的名字时归她
+    (同名分人按编号认, 拆开后不再并回去).
 
     ``by_key`` 只在刮削 (自动写入) 路径打开; 名字没有汉字或假名时也不按比对键解析 (``AIKA`` 与 ``Aika`` 不自动认成同一人), (fork) 只差全角 / 半角的除外.
     ``co_names`` (fork): 同一个署名里括号给出的别的写法 (``ERIKA（モカ、MOKA）`` 的 ``モカ`` ``MOKA``); 一个署名里的几个写法是同一个人,
@@ -195,6 +199,10 @@ async def resolve_actor_by_name(
     """
     if not name:
         return None
+    if len(set(person_ids)) == 1:  # (fork)
+        known = await _person_id_holder(session, next(iter(person_ids)), {name, *co_names})
+        if known is not None:
+            return known
     holders = await _actor_ids_holding(session, co_names) if co_names else set()  # (fork)
     # 展示名精确命中
     existing = (await session.exec(select(Actor).where(Actor.name == name))).first()
@@ -368,6 +376,21 @@ async def _sole_display_holder(session: AsyncSession, co_names: Collection[str],
         )
     ).all()
     return found[0] if len(found) == 1 else None
+
+
+async def _person_id_holder(session: AsyncSession, person_id: str, names: Collection[str]) -> Actor | None:
+    """(fork) 登记着这个官方女优编号、且名字对得上的唯一一位."""
+    found = (
+        await session.exec(
+            select(ActorSiteId.actor_id).where(
+                col(ActorSiteId.site_person_id) == person_id, col(ActorSiteId.site).in_(["dmm", "r18dev"])
+            )
+        )
+    ).all()
+    ids = {int(i) for i in found}
+    if len(ids) != 1 or not ids <= await _actor_ids_holding(session, names):
+        return None
+    return await session.get(Actor, next(iter(ids)))
 
 
 async def _width_twins(session: AsyncSession, name: str) -> set[int]:

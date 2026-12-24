@@ -25,6 +25,7 @@ from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
 
+from .. import failures  # (fork)
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
 from ..aggregate.review_suggest import (
     SuggestQuestion,
@@ -428,7 +429,8 @@ class _BaseAdjudicator:
             response=text,
         )
         try:
-            new_id = await store.append(record)
+            with failures.watch("ruling_keep", "模型答复没留存"):
+                new_id = await store.append(record)
         except Exception:
             logger.warning("llm ruling keep failed", number=number, exc_info=True)
             return text

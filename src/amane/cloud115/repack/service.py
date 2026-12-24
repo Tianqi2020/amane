@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import failures  # (fork)
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import Cloud115OriginalStatus
 from ...net.mihomo_line import LineError
@@ -210,9 +211,10 @@ class RepackService:
         """每次启动补核一遍片长: 片库在这期间可能收录了这些片."""
         hot = self._hot()
         try:
-            done = await recheck_durations(
-                self._repo, FilmRuntimes(self._repo, self.mirror), _duration_rule(hot), _video_extensions(hot)
-            )
+            with failures.startup("repack_recheck", "启动时打包前的片长补核没做成"):
+                done = await recheck_durations(
+                    self._repo, FilmRuntimes(self._repo, self.mirror), _duration_rule(hot), _video_extensions(hot)
+                )
         except Exception:
             logger.exception("cloud115 duration recheck failed")
         else:

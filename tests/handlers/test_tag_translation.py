@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import unicodedata
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -10,12 +11,17 @@ import pytest
 
 from amane.enums import Language, MetadataField
 from amane.handlers.tag_translation import MAX_TRANSLATION_LENGTH, TagTranslator
-from amane.utils.language import tag_needs_translation
+from amane.utils.language import KANA, tag_needs_translation
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio
+
+
+def _fake(text: str) -> str:
+    """(fork) 假译名不带假名: 带假名的中文译名按没译好处理."""
+    return "译:" + KANA.sub("", unicodedata.normalize("NFKC", text))
 
 
 class FakeTranslator:
@@ -38,7 +44,7 @@ class FakeTranslator:
             await asyncio.sleep(self.delay)
         if self.fail:
             raise RuntimeError("llm down")
-        return self.table.get(text, f"译:{text}")
+        return self.table.get(text, _fake(text))
 
 
 async def _rows(repo: Repository) -> dict[str, str]:
@@ -76,7 +82,7 @@ async def test_same_original_gets_same_translation_and_one_call(repo: Repository
     translator = TagTranslator(repo, fake)
     one = await translator.translate([first], Language.ZH_CN, use_cache=True)
     two = await translator.translate([second], Language.ZH_CN, use_cache=True)
-    assert one.tags == two.tags == [f"译:{first}"]
+    assert one.tags == two.tags == [_fake(first)]
     assert fake.calls == [first]
     assert list(await _rows(repo)) == [first]
 
@@ -86,7 +92,7 @@ async def test_same_batch_with_variant_spellings_asks_once(repo: Repository) -> 
     out = await TagTranslator(repo, fake).translate(
         ["キャバ嬢・風俗嬢", "キャバ嬢･風俗嬢"], Language.ZH_CN, use_cache=True
     )
-    assert fake.calls == ["キャバ嬢・風俗嬢"] and out.tags == ["译:キャバ嬢・風俗嬢"]
+    assert fake.calls == ["キャバ嬢・風俗嬢"] and out.tags == [_fake("キャバ嬢・風俗嬢")]
 
 
 async def test_table_hit_does_not_call_translator_and_manual_edit_wins(repo: Repository) -> None:
@@ -154,7 +160,7 @@ async def test_target_language_is_part_of_the_key(repo: Repository) -> None:
     fake = FakeTranslator()
     out = await TagTranslator(repo, fake).translate(["Drama", "中出し"], Language.EN, use_cache=True)
     # 目标语言是英文: 英文标签不动, 日文标签按英文的键问翻译器.
-    assert out.tags == ["Drama", "译:中出し"]
+    assert out.tags == ["Drama", "译:中出"]  # 假译名不带假名
     assert fake.calls == ["中出し"]
 
 

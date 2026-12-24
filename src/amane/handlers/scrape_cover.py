@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..aggregate.cover_rescue import COVER_GONE_TRIGGER, cover_sources, rescue_cover
 from ..aggregate.models import ObservationCollector
 from ..enums import MetadataField
@@ -110,6 +111,7 @@ async def run_cover_round(
             winner=outcome.winner,
             reports=[(r.key, str(r.status), r.reason) for r in outcome.reports],
         )
-    except Exception:
+    except Exception as exc:
+        task_issues.warn("补封面回合", query.number, exc)
         logger.exception("cover rescue round failed", number=query.number)
     return out

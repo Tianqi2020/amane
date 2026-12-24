@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
+from ...aggregate.edition_decision import EditionFacts, unmatched_minutes  # (fork)
 from ...db.completeness import CompletenessState, actors_unknown, downloaded_items, resource_keys
 from ...db.completeness import evaluate as completeness_states
 from ...db.discard import DiscardedCountMismatch, DiscardRecord, PackFile
@@ -52,6 +53,8 @@ from ...media.resource_store import ResourceStore
 from ...media.user_import import import_upload
 from ...parsing import FilePhaseSummary as ParsedFilePhase
 from ...parsing import summarize_file_phases
+from ...release_version.detect import usable_snapshots  # (fork)
+from ...release_version.service import load_file_facts  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...semantic import SemanticUnavailable
 from ...utils.collections import unique_ids
@@ -483,6 +486,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 parts=set(req.parts),  # (fork)
                 only_sites=list(req.only_sites),
                 fresh_sites=list(req.fresh_sites),
+                recheck_misses=True,  # (fork) 用户手动重刮: 不沿用「查无」记忆
             )
         )
     # (fork) 只补某一站: 该站该号最近已成功取到的不再重复提交.
@@ -588,7 +592,12 @@ async def get_metadata(
     states = obtained.states(metadata)
     missing, missing_source_none = _completeness_marks(metadata, required, obtained)
     unknown = actors_unknown(metadata)  # (fork)
+    facts = await load_file_facts(repo, metadata_id)  # (fork)
     return MetadataDetailResponse(
+        edition_gap_minutes=unmatched_minutes(
+            usable_snapshots(metadata.raw or {}),
+            EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name),
+        ),
         internal_restore_pending=metadata.discarded_at is None and bool(await pending_internal_packs(repo, metadata)),
         completeness=[
             CompletenessEntry(

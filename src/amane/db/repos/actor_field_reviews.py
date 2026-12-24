@@ -10,6 +10,7 @@ from sqlalchemy import or_
 from sqlmodel import col, select
 
 from ...aggregate.actor_dup import normalize_id
+from ...aggregate.actor_unverified import AUTO_UNVERIFIED
 from ...enums import LIBRARY_SITE, ActorField, ActorGender
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
@@ -94,6 +95,8 @@ class ActorFieldReviewDraft:
     reason: str
     resolution: str | None = None
     """非空表示这一条程序已按规则定了 (如 ``auto_priority``), 直接记为已结案 (候选保留, 用户可在审核页看到并改判)."""
+    evidence_digest: str = ""
+    """(fork) 程序结案时依据的指纹 (接在行指纹后面): 依据变了, 结案行按新结论改写."""
 
 
 @dataclass(frozen=True)
@@ -153,6 +156,8 @@ class RestoredValues:
     """(键, 归一后的值)."""
     manual_ids: dict[str, str] = field(default_factory=dict)
     """现行的手填编号: 键 -> 原样的值."""
+    source_urls: set[tuple[str, str]] = field(default_factory=set)
+    """(fork) 用户还原过的来源链接 (站, 网址)."""
 
     def holds_field(self, name: str, value: object) -> bool:
         plain = value.value if isinstance(value, Enum) else value
@@ -192,15 +197,22 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             by_field = {row.field: row for row in rows}
             wanted = {draft.field for draft in drafts}
             for row in rows:
-                if row.status is ActorFieldReviewStatus.PENDING and row.field not in wanted:
+                stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
+                if stale and row.field not in wanted:
                     await session.delete(row)
             for draft in drafts:
                 row = by_field.get(draft.field)
-                fingerprint = draft_fingerprint(draft)
+                base = draft_fingerprint(draft)
+                fingerprint = f"{base}+{draft.evidence_digest}" if draft.evidence_digest else base
                 if (
                     row is not None
                     and row.status is ActorFieldReviewStatus.RESOLVED
-                    and row.fingerprint in ("", fingerprint)
+                    # (fork) 用户结的案只看候选变没变; 程序结的案连依据指纹一起看
+                    and (
+                        row.fingerprint.partition("+")[0] in ("", base)
+                        if is_manual_resolution(row.resolution)
+                        else row.fingerprint in ("", fingerprint)
+                    )
                 ):
                     continue  # 用户已处理且候选没变 (旧行没有指纹: 不重开)
                 if row is None:
@@ -332,6 +344,8 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     out.aliases.add(str(old))
                 elif row.kind == "field":
                     out.fields.setdefault(row.target, []).append(old)
+                elif row.kind == "source_url":
+                    out.source_urls.add((row.target, str(old)))
                 elif row.kind == "provider_id" and (norm := normalize_id(row.target, old)):
                     out.provider_ids.add((row.target, norm))
             out.provider_ids |= {(k, norm) for k, v in out.manual_ids.items() if (norm := normalize_id(k, v))}
@@ -452,6 +466,31 @@ async def apply_corrections_in_session(
                 note_partner_recheck(
                     session, await actor_page_index(session).owners_anywhere(session, draft.target, norm)
                 )
+        elif draft.kind == "source_url":  # (fork) 来源链接
+            urls = dict(actor.source_urls or {})
+            url = urls.pop(draft.target, None)
+            if url is None or url != draft.evidence.get("value"):
+                result.skipped.append(f"{label} 链接已不是当时的值")
+                continue
+            url_fix = ActorCorrection(
+                batch_id=batch_id,
+                actor_id=draft.actor_id,
+                kind="source_url",
+                target=draft.target,
+                old_value={"value": url},
+                new_value=None,
+                reason=draft.reason,
+                evidence=draft.evidence,
+                applied_by=applied_by,
+            )
+            session.add(url_fix)
+            await session.flush()
+            if url_fix.id is not None:
+                result.ids.append(url_fix.id)
+                result.targets.append(draft.target)
+            actor.source_urls = urls
+            actor.updated_at = _utcnow()
+            session.add(actor)
         elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
             if ActorField(draft.target) in locked:
                 result.skipped.append(f"{label} 字段已锁")
@@ -529,7 +568,16 @@ async def revert_corrections_in_session(
         if actor is None:
             result.skipped.append(f"{label} 演员已不存在")
             continue
-        if row.kind == "alias":
+        if row.kind == "split":  # (fork)
+            from .actor_split import revert_split_in_session
+
+            why, kept = await revert_split_in_session(session, row, actor)
+            if why:
+                result.skipped.append(f"{label} {why}")
+                continue
+            if kept:
+                result.skipped.append(f"{label} 拆分后改过或锁定的没有放回: {', '.join(kept)}")
+        elif row.kind == "alias":
             name = str(row.old_value)
             taken = (
                 await session.exec(
@@ -555,6 +603,15 @@ async def revert_corrections_in_session(
                 continue
             ids[row.target] = str(row.old_value.get("value"))
             actor.provider_ids = ids
+            actor.updated_at = _utcnow()
+            session.add(actor)
+        elif row.kind == "source_url" and isinstance(row.old_value, dict):  # (fork)
+            urls = dict(actor.source_urls or {})
+            if urls.get(row.target) not in (None, row.old_value.get("value")):
+                result.skipped.append(f"{label} 链接已被改成别的值")
+                continue
+            urls[row.target] = str(row.old_value.get("value"))
+            actor.source_urls = urls
             actor.updated_at = _utcnow()
             session.add(actor)
         elif row.kind == "field" and row.target in CORRECTION_FIELDS and isinstance(row.old_value, dict):

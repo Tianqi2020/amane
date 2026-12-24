@@ -85,7 +85,8 @@
       "cleared": "已清除",
       "partial": "部分清除",
       "failed": "失败",
-      "nothing": "没有可清除的内容"
+      "nothing": "没有可清除的内容",
+      "started": "正在核对"
     }
   },
   "types": {
@@ -94,8 +95,8 @@
       "note": "元数据、任务与各项设置所在的主数据库. 不可清除."
     },
     "database_backup": {
-      "name": "数据库迁移前备份",
-      "note": "升级时自动留下的数据库副本, 只在升级出问题要回退时才用. 放心清."
+      "name": "数据库备份",
+      "note": "升级和批量改库前留下的数据库副本. 清理只删按保留规则过期的, 最近几份始终保留."
     },
     "config": {
       "name": "配置与访问令牌",
@@ -423,7 +424,115 @@
       "series_catalog": "关联系列清单",
       "performer_flag": "变性 / 伪娘标记",
       "trusted_site": "认定过可信站",
-      "pending_costar": "在待审共演里"
+      "pending_costar": "在待审共演里",
+      "manual_id": "手填过编号",
+      "restored": "放回过"
+    },
+    "archived": "清掉过的条目",
+    "archivedNone": "还没有",
+    "restore": "放回",
+    "restoreFailed": "放回没做成"
+  },
+  "backups": {
+    "show": "查看每份备份",
+    "hide": "收起备份明细",
+    "columns": {
+      "database": "库",
+      "time": "时间",
+      "size": "大小",
+      "why": "去留",
+      "checked": "检查"
+    },
+    "reasons": {
+      "latest": "最近几份",
+      "daily": "当天最后一份",
+      "weekly": "当周最后一份",
+      "recent": "刚做不到 10 分钟",
+      "failed_check": "没通过检查, 不自动删",
+      "no_verified": "这个库没有检查通过的备份",
+      "before_drop": "内容变少之前的最后一份好备份, 钉住不清",
+      "live_dropped": "在用的库行数突然变少, 暂不删",
+      "live_unreadable": "在用的库读不到, 暂不删",
+      "uncheckable": "这次检查不了, 先留着",
+      "future": "时间在未来, 先留着, 没算进保留数",
+      "time_unknown": "时间看不出来, 先留着, 没算进保留数",
+      "too_few_good": "这个库完整的备份不足 3 份, 这次不清"
+    },
+    "drop": {
+      "expired": "已过期, 下次清理时删",
+      "duplicate": "10 分钟内有更新的一份, 下次清理时删",
+      "over_limit": "超出总量上限, 下次清理时删",
+      "stale_part": "崩溃残留的半成品",
+      "orphan_sidecar": "备份已不在, 剩下的旁文件"
+    },
+    "dropped": {
+      "expired": "过期",
+      "duplicate": "10 分钟内有更新的一份",
+      "over_limit": "超出总量上限",
+      "stale_part": "崩溃残留的半成品",
+      "orphan_sidecar": "备份已不在, 剩下的旁文件"
+    },
+    "checked": {
+      "ok": "已核对",
+      "empty": "空库",
+      "bad": "损坏",
+      "unknown": "没能检查",
+      "none": "没核对"
+    },
+    "warnings": {
+      "no_verified": "{{target}}: 没有一份备份通过核对, 这个库一份都不删",
+      "failed_check": "{{target}}: 没通过检查, 不会自动删. 确认另有检查通过的备份后, 可以把这个文件 (连同同名的 -wal、-shm) 移到别处",
+      "over_limit": "只剩各库最近几份仍超过总量上限 {{target}}",
+      "delete_failed": "{{target}}: 删除失败. 关掉占用它的程序后点清理重试",
+      "live_unreadable": "{{target}}: 在用的库读不到, 没法比, 这个库这次一份都不删",
+      "dropped": "内容变少: {{day}} 的备份里 {{table}} 表从 {{before}} 行变成 {{after}} 行. {{target}} 已钉住不清; 如果是正常清理, 在备份明细里点「确认是正常变化」",
+      "live_dropped": "行数突然变少: 在用的 {{target}} 里 {{table}} 表现在 {{after}} 行, {{day}} 的备份有 {{before}} 行; 这个库这次一份都不删",
+      "uncheckable": "{{target}}: 这次打不开或读不了, 先留着, 下次清理再查. 一直这样就看看是不是被别的程序占着, 或硬盘有问题",
+      "future_time": "{{target}}: 时间在未来, 先留着, 没算进保留数. 请核对电脑时间; 时间没错就按需移走这个文件",
+      "time_unknown": "{{target}}: 文件时间看不出来, 先留着, 没算进保留数. 不需要的话手动移走",
+      "backups_is_link": "backups 文件夹是一个指向别处的链接 (目录联接), 清理整个停下. 把它换成普通文件夹后才会继续",
+      "reduced": "内容变少: {{target}} 里 {{table}} 表是 {{after}} 行, 参照是 {{before}} 行, 没有更早的好备份可钉",
+      "missing_tables": "{{target}}: 缺了 {{table}} 表, 算损坏, 不当参照, 也不自动删",
+      "too_few_good": "{{target}}: 完整的备份不足 3 份, 这个库这次一份都不清"
+    },
+    "disabled": "自动清理已关闭.",
+    "empty": "还没有数据库备份",
+    "recent": "最近的清理记录",
+    "noRecent": "还没有清理过",
+    "loadError": "读取备份明细失败",
+    "running": "正在核对并清理数据库备份, 大备份要读很久, 可以离开这一页.",
+    "done": "手动清理完成: 删了 {{value}} 个文件, 释放 {{size}}",
+    "failed": "数据库备份清理没做完",
+    "notDeleted": "没删成: ",
+    "tables": {
+      "metadata": "影片 metadata",
+      "media_files": "视频文件 media_files",
+      "actors": "演员 actors",
+      "snapshots": "来源快照 snapshots",
+      "page_fetches": "网页抓取 page_fetches",
+      "pages": "网页原文 pages",
+      "field_values": "字段记录 field_values",
+      "identity_judgments": "身份判定 identity_judgments",
+      "translations": "翻译 translations",
+      "rulings": "裁决 rulings",
+      "outputs": "输出 outputs",
+      "list_actors": "名单演员 list_actors",
+      "list_works": "名单作品 list_works"
+    },
+    "skipped": {
+      "not_writable": "backups 文件夹写不进去, 没法留下清理记录, 所以没删任何东西. 请检查磁盘空间和文件夹权限",
+      "backups_is_link": "backups 文件夹是一个指向别处的链接 (目录联接), 清理整个停下. 把它换成普通文件夹后才会继续",
+      "failed": "清理出错: {{detail}}",
+      "stopped": "程序关闭时中断了"
+    },
+    "clearPlan": "将清除 {{value}} 份、共 {{size}}; 留下 {{keep}} 份.",
+    "clearUnchecked": "还没核对过的备份会先核对, 实际结果以清理后为准.",
+    "confirm": "确认是正常变化",
+    "confirmFailed": "确认失败",
+    "verdict": {
+      "reduced": "内容变少",
+      "bad": "缺表",
+      "good": "完整"
     }
   }
 }

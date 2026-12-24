@@ -444,6 +444,7 @@ def merge_work(products: list[Product]) -> MediaMetadata:
         title=first(lambda p: p.title),
         studio=first(lambda p: p.maker),
         release=first(lambda p: p.release),
+        release_physical=first(lambda p: p.release),  # (fork) 实体商品页的発売日
         actors=[FilmActor(name=name) for name in (first(lambda p: p.actors) or [])],
         plot=first(lambda p: p.plot),
         poster_urls=cover_urls(cover.product_id) if cover is not None else [],

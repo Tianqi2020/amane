@@ -29,6 +29,10 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..db.models import Resource
 from ..db.repos.base import acquire_write_lock
 from ..db.shielded import new_session
@@ -978,13 +982,15 @@ class ResourceStore:
     ) -> None:
         """记进待审清单. 清单写不进去 (文件被占用 / 坏了又没能保留) 只告警: 不能影响「这次采不采用」的结论."""
         try:
-            self._ledger.add_suspect(url, kind, size, sha256, reason, old_size)
+            with failures.watch("placeholder_note", "疑似占位图记不进待审清单"):
+                self._ledger.add_suspect(url, kind, size, sha256, reason, old_size)
         except OSError as e:
             logger.warning("cannot record suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
 
     def _forget_suspect(self, url: str) -> None:
         try:
-            self._ledger.discard_suspect(url)
+            with failures.watch("placeholder_forget", "占位图待审清单里的过时项删不掉"):
+                self._ledger.discard_suspect(url)
         except OSError as e:
             logger.warning("cannot drop stale suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
 
@@ -2327,8 +2333,10 @@ class ResourceStore:
             except BaseException:
                 await session.rollback()
                 for src, dst in reversed(done):
-                    with suppress(OSError):
+                    try:
                         dst.replace(src)
+                    except OSError as exc:  # (fork)
+                        task_issues.warn("缓存文件挪回原处 (记录指向原处, 文件留在了新处)", dst.name, exc)
                 raise
             for src, _ in moves:
                 with suppress(OSError):

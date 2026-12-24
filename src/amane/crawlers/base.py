@@ -282,7 +282,7 @@ class Crawler(ABC):
         else:
             url = await self._search(query, options)
         if not url:
-            self.logger.warning("search miss", number=number, language=lang)
+            self.logger.info("search miss", number=number, language=lang)
             return None
         self.logger.info("search hit", number=number, url=url, language=lang)
 

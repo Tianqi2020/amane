@@ -1,5 +1,6 @@
 """无前缀名为包内公开 API; 不经 ``amane.db.repos`` 导出面暴露."""
 
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -17,6 +18,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_identity_rules import FEMALE_CAST_EVIDENCE  # (fork)
 from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names
+from ...aggregate.actor_site_ids import person_ids_by_name
 from ...aggregate.given_name import web_credits  # (fork)
 from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language
@@ -24,7 +26,7 @@ from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
-from ...utils.name_key import has_han_or_kana
+from ...utils.name_key import has_han_or_kana, is_placeholder_name
 from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import (
     RELINK_NAMES_KEY,
@@ -83,6 +85,7 @@ from ..models import (
     UserTag,
     metadata_not_discarded,
 )
+from ..orphan_requests import request_orphan_sweep  # (fork)
 from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag  # (fork)
 from ..release_version_models import MetadataReleaseVersion  # (fork)
 from ..repo_types import (
@@ -959,12 +962,12 @@ async def load_all_rules(session: AsyncSession) -> dict[FacetKind, dict[str, Rul
     """
     out = empty_rules_by_kind()
     stored: list[tuple[FacetKind, str, FacetRuleAction, str | None]] = []
-    brand_ids: dict[tuple[FacetKind, str], list[int]] = {}
+    brand_ids: dict[tuple[FacetKind, str], tuple[list[int], bool]] = {}
     for row in (await session.exec(select(FacetRule))).all():
         kind = row.kind if isinstance(row.kind, FacetKind) else FacetKind(row.kind)
         stored.append((kind, row.source_name, row.action, row.target_name))
         if ids := _brand_ids_of(row):
-            brand_ids[kind, row.source_name] = ids
+            brand_ids[kind, row.source_name] = ids, bool((row.evidence or {}).get("ids_only"))
     # 目标行的 action 从同一份结果里取, 与定向读取的外连接一致: 两条路径产出同一份 RuleEntry.
     action_of = {(kind, name): action for kind, name, action, _ in stored}
     rows: list[RuleRow] = [
@@ -973,8 +976,8 @@ async def load_all_rules(session: AsyncSession) -> dict[FacetKind, dict[str, Rul
     ]
     for kind, rules in rules_from_rows(rows).items():
         out[kind].update(rules)
-    for (kind, name), ids in brand_ids.items():
-        _attach_brand_ids(out, kind, name, ids)
+    for (kind, name), (ids, ids_only) in brand_ids.items():
+        _attach_brand_ids(out, kind, name, ids, ids_only)
     return out
 
 
@@ -986,12 +989,14 @@ def _brand_ids_of(rule: FacetRule) -> list[int]:
     return [i for i in ids if isinstance(i, int)] if isinstance(ids, list) else []
 
 
-def _attach_brand_ids(out: dict[FacetKind, dict[str, RuleEntry]], kind: FacetKind, name: str, ids: list[int]) -> None:
+def _attach_brand_ids(
+    out: dict[FacetKind, dict[str, RuleEntry]], kind: FacetKind, name: str, ids: list[int], ids_only: bool
+) -> None:
     """牌子编号挂到规则条目上 (刮削写库套用前核对牌子用)."""
     entry = out.get(kind, {}).get(name)
     if entry is None or entry.action != FacetRuleAction.ALIAS or not ids:
         return
-    out[kind][name] = replace(entry, brand_ids=tuple(ids))
+    out[kind][name] = replace(entry, brand_ids=tuple(ids), ids_only=ids_only)
 
 
 async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, Collection[str]]) -> RulesByKind:
@@ -1022,7 +1027,8 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
             out[row_kind].update(rules)
         for rule, _target_action in hits:
             if ids := _brand_ids_of(rule):
-                _attach_brand_ids(out, rule.kind, rule.source_name, ids)
+                ids_only = bool((rule.evidence or {}).get("ids_only"))
+                _attach_brand_ids(out, rule.kind, rule.source_name, ids, ids_only)
     return await add_manual_key_rules(session, out, names)  # (fork) 手动规则按比对键也认 (db/repos/manual_rules.py)
 
 
@@ -1692,17 +1698,26 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
         sqla_delete(MetadataReleaseVersion).where(col(MetadataReleaseVersion.metadata_id) == metadata_id)
     )  # (fork)
     await session.delete(metadata)
+    request_orphan_sweep()  # (fork) 这部片的演员 / 分类可能没有片了
 
 
 # 展示名不入表. 空名或与展示名相同的项丢弃; 幂等可重复调用.
 
 
+def _alias_spelling(name: str) -> str:
+    """(fork) 只差大小写、全角半角的是同一个写法."""
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
 def _normalize_alias_names(names: Sequence[str], display_name: str) -> list[str]:
     out: list[str] = []
+    seen = {_alias_spelling(display_name)}  # (fork) 同一个写法只留第一个
     for n in names:
         n = (n or "").strip()
-        if not n or n == display_name or n in out or n.isdigit():  # (fork) 纯数字 (年份 / 编号) 不是别名
+        # (fork) 纯数字 (年份 / 编号) 与占位词 (出所不明) 不是别名
+        if not n or _alias_spelling(n) in seen or n.isdigit() or is_placeholder_name(n):
             continue
+        seen.add(_alias_spelling(n))
         out.append(n)
     return out
 
@@ -1756,7 +1771,8 @@ async def add_actor_aliases(session: AsyncSession, actor: Actor, names: Sequence
     if not candidates:
         return
     existing = set((await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor.id))).all())
-    missing = [n for n in candidates if n not in existing]
+    spelled = {_alias_spelling(n) for n in existing}  # (fork)
+    missing = [n for n in candidates if _alias_spelling(n) not in spelled]
     missing = await _drop_opposite_gender_aliases(session, actor, missing)
     if not missing:
         return
@@ -1788,7 +1804,7 @@ async def add_one_actor_alias(session: AsyncSession, actor: Actor, name: str) ->
     if not candidates:
         return False
     existing = set((await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor.id))).all())
-    if candidates[0] in existing:
+    if _alias_spelling(candidates[0]) in {_alias_spelling(n) for n in existing}:  # (fork)
         return False
     await add_actor_aliases(session, actor, [name])
     # 与异性演员同键的别名不写入 (``_drop_opposite_gender_aliases``): 以实际有没有这一行为准.
@@ -1935,6 +1951,7 @@ async def clean_actor_names(
     # (fork) 同片网上来源 (不含旧 NFO) 名单里别的署名: 泛称署名靠它定人 (``generic_witness``)
     heads = {split_actor_aliases(raw)[0] for raw in raw_names}
     credited = web_credits(meta.raw or {})
+    person_ids = person_ids_by_name(meta.raw)  # (fork) 署名带的官方女优编号
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
@@ -1950,7 +1967,12 @@ async def clean_actor_names(
         actor = (
             await resolve_actor_by_name(session, merged[name], create=False) if name in merged else None
         ) or await resolve_actor_by_name(
-            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run, co_names=co_names
+            session,
+            name,
+            by_key=align_keys,
+            create=name not in legacy_only and not dry_run,
+            co_names=co_names,
+            person_ids=set().union(*(person_ids.get(n, set()) for n in (name, *co_names))),
         )
         if (
             actor is not None

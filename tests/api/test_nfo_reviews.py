@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import IdentityResolution, IdentityVerdict, NfoFieldReview, NfoReviewStatus, TaskType
-from amane.enums import MetadataField
+from amane.enums import BLOCKED_FAILURE_REASON, MetadataField
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -152,6 +152,8 @@ async def test_readjudicate_selects_only_unadjudicated(
     other_lib = await make("FAIL-002", other.id, [_review(F.TITLE, P)])  # 选中 (只在不限库时)
     await make("LOWC-001", library.id, [_review(F.TITLE, P, confidence=None, reason="证据不足")])  # 大模型判无法判断
     await make("LOWC-002", library.id, [_review(F.TITLE, P, confidence=0.4)])  # 把握低
+    blocked = _review(F.TITLE, P, confidence=None, reason=BLOCKED_FAILURE_REASON)  # (fork) 被内容审核拦截: 不再反复选
+    await make("BLOCK-001", library.id, [blocked])
     await make("DONE-001", library.id, [_review(F.TITLE, NfoReviewStatus.MANUAL)])  # 人工已处理
     await make("DONE-002", library.id, [_review(F.TITLE, NfoReviewStatus.LLM, confidence=0.9, reason="ok")])
     unavailable = await make("IDEN-001", library.id, [])

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..crawlers.http import HttpClient
 from ..performer_flag.fetch import MIN_INTERVAL, HostFetcher, SyncStopped
 from ..performer_flag.judge import FlagRules
@@ -237,6 +238,7 @@ async def queue_performer_flag_recompute(
     if not hot.performer_flag.enabled or (metadata_id is None and actor_id is None):
         return
     try:
-        repo.mark_performer_flags_pending()
+        with failures.watch("performer_flag_queue", "演员类别的待重算标记没记"):
+            repo.mark_performer_flags_pending()
     except Exception:
         logger.warning("performer flag pending mark failed", exc_info=True)

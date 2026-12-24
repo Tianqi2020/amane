@@ -71,6 +71,10 @@ KEY_USERS: dict[str, str] = {
     "config/manager.py": "排除: 来源顺序校验, 旧 NFO 放哪里都排最后",
     "aggregate/models.py": "排除: 不走网络的站集合",
     "aggregate/identity.py": "排除: 站与站比对不含旧 NFO",
+    "aggregate/identity_corroboration.py": "排除: 多站片长旁证不含旧 NFO",
+    "aggregate/label_guard.py": "排除: 「别的来源另有厂牌」不把旧 NFO 算来源",
+    "handlers/translation_rejudge.py": "排除: 简介取自旧 NFO 的不拿它当原文对照",
+    "sources/answered.py": "排除: 读本机的来源不记「没有」",
     "aggregate/edition_decision.py": "排除: 版次日期证据不含旧 NFO",
     "aggregate/special_edition.py": "排除: 特典版判断不含旧 NFO",
     "aggregate/rescue.py": "排除: 兜底来源参照不含旧 NFO",
@@ -119,6 +123,7 @@ FLAG_PLUMBING: dict[str, str] = {
     "handlers/scrape.py": "导入记录: 带文件刮削时是否读旧 NFO",
     "handlers/sources_backfill.py": "导入记录: 补存量是否读磁盘 NFO",
     "handlers/untouched_context.py": "展示: 引用字段列映射",
+    "handlers/translation_rejudge.py": "展示: 引用来源常量",
     "lineage/recorder.py": "展示: 来历阶段名",
     "observability/provenance.py": "展示: 来历阶段名",
     "reviews/rejudge/costar.py": "展示: 引用来源常量",
@@ -215,6 +220,9 @@ JUDGMENT_ALLOWED: dict[tuple[str, str], str] = {
     ("aggregate/engine.py", "_collect_rescue"): "排除: 兜底来源参照的片长不含旧 NFO",
     ("aggregate/engine.py", "_web_snapshots"): "排除: 共演保护判断只取网上快照, 旧 NFO 的标签 / 标题 / 演员标记不算",
     ("aggregate/engine.py", "_fill_foreign_only_plot"): "排除: 简介只剩罗马字候选时的兜底不取旧 NFO",
+    ("aggregate/engine.py", "_judge_unfetched_stale"): "排除: 旧快照与主群比对时跳过旧 NFO",
+    ("aggregate/engine.py", "_title_candidates"): "排除: 补全片名的候选不含旧 NFO",
+    ("aggregate/identity_corroboration.py", "_views"): "排除: 旧 NFO 的快照不生成旁证视图",
     ("aggregate/engine.py", "<module>"): "排除: 常量 (MGS 片长站或旧 NFO 都不当文件片长的反证)",
 }
 

@@ -284,6 +284,9 @@ class MediaMetadata(BaseModel):
     # 见 ``aggregate/same_number_cache``). 没核对过不写进快照 (旧快照的哈希不变).
     same_number_check: dict[str, float] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
+    # (fork) 这份结果里哪部分因为页面没取到而不完整 (``crawlers/partial.py``): 缓存模式下次重新请求. 完整时不写进快照.
+    partial: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+
     @field_validator("actors", mode="before")
     @classmethod
     def _coerce_actors(cls, value: object) -> object:

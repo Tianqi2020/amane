@@ -22,6 +22,7 @@ from ...forum.auto import next_run_at
 from ...forum.codes import content_disposition, number_key, subtitle_download_name
 from ...forum.extract import SUBTITLE_SUFFIXES
 from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY
+from ...forum.link_merge import MergedLink, adjoin_volumes, count_distinct, merge_links
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
 from ...forum.plan import ORIGIN_DOWNLOAD, ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule
 from ...forum.qr_decode import DECODE_OK
@@ -39,6 +40,7 @@ from ..models.forum import (
     ForumLinkItem,
     ForumLinkPost,
     ForumLinksResponse,
+    ForumLinkVolume,
     ForumLoginInfo,
     ForumRunResponse,
     ForumStatus,
@@ -297,76 +299,94 @@ async def list_forum_links(
 
     priority = forum_cfg.ordered_sources()
     quality_order = {quality: index for index, quality in enumerate(forum_cfg.ordered_qualities())}
-    rows, total = await repo.forum_links_page(
-        number=number, sources=[s.value for s in source] if source else None, limit=limit, offset=offset
-    )
+    wanted_sources = [s.value for s in source] if source else None
+    rows, total = await repo.forum_links_page(number=number, sources=wanted_sources, limit=limit, offset=offset)
     rows = await decode_pending(repo, rows, config.cold.data_dir)  # 存量二维码行补解码 (只读本地图片, 解过的不再解)
-    resources = await repo.forum_resources_by_ids({row.resource_id for row in rows})
-    with_subtitle = await repo.forum_subtitle_resource_ids({row.resource_id for row in rows})
+    # 「只显示第一个有结果的源」要按帖子排序才知道每个番号列几条, 得看全部链接及所属帖子; 否则只看本页的帖子
+    every_row = await repo.forum_links_matching(number=number, sources=wanted_sources) if first_only else []
+    resource_ids = {row.resource_id for row in [*rows, *every_row]}
+    resources = await repo.forum_resources_by_ids(resource_ids)
+    with_subtitle = await repo.forum_subtitle_resource_ids(resource_ids)
     stems = await repo.forum_library_video_stems({row.number for row in rows})
     qualities = {rid: parse_quality(res.title) for rid, res in resources.items()}
     quality_rank = {rid: quality_order[quality] for rid, quality in qualities.items()}
-    by_number: dict[str, list[LinkRow]] = {}
-    for row in rows:  # 先按原顺序分组: 番号的先后顺序不变
-        by_number.setdefault(row.number, []).append(row)
-    groups: list[ForumLinkGroup] = []
-    for key, rows_of_number in by_number.items():
-        # 同一条链接在字幕帖与普通帖里都有时, 字幕帖那条做主条目 (只在番号组内部稳定排序)
-        rows_of_number = sorted(rows_of_number, key=lambda r: r.resource_id not in with_subtitle)
-        # 同番号不同帖子里的同一条链接 (来源与内容都相同) 只留一条, 别的帖子记在 also_in 里
-        merged: dict[tuple[str, str], LinkRow] = {}
-        also: dict[tuple[str, str], list[ForumLinkPost]] = {}
-        for link in rows_of_number:
-            dup_key = (link.source, link.value)
-            if dup_key not in merged:
-                merged[dup_key] = link
-            else:
-                post = resources.get(link.resource_id)
-                also.setdefault(dup_key, []).append(
-                    ForumLinkPost(
-                        resource_id=link.resource_id,
-                        title=post.title if post else None,
-                    )
-                )
+
+    def shown_links(rows_of_number: list[LinkRow]) -> list[MergedLink]:
+        """一个番号实际列出的条目: 合并重复、按帖子与来源排序、分卷排在一起."""
+        # 同一条链接在字幕帖与普通帖里都有时, 帖子信息取字幕帖的 (只在番号组内部)
+        merged = {item.link.id: item for item in merge_links(rows_of_number, with_subtitle)}
         chosen = order_links(
-            list(merged.values()),
+            [item.link for item in merged.values()],
             with_subtitle,
             priority,
             first_only=first_only,
             post_order=forum_cfg.post_order,
             quality_rank=quality_rank,
         )
-        groups.append(
-            ForumLinkGroup(
-                number=key,
-                has_subtitle=any(link.resource_id in with_subtitle for link in rows_of_number),
-                links=[
-                    ForumLinkItem(
-                        id=link.id or 0,
-                        source=ForumSource(link.source),
-                        value=link.value,
-                        extract_code=link.extract_code,
-                        unzip_password=link.unzip_password,
-                        decoded_url=link.decoded_url if link.decode_status == DECODE_OK else None,
-                        decoded_code=link.decoded_code if link.decode_status == DECODE_OK else None,
-                        resource_id=link.resource_id,
-                        title=resources[link.resource_id].title if link.resource_id in resources else None,
-                        board_name=resources[link.resource_id].board_name if link.resource_id in resources else None,
-                        created_at=link.created_at,
-                        has_subtitle=link.resource_id in with_subtitle,
-                        quality=qualities.get(link.resource_id, ForumQuality.UNKNOWN),
-                        suggested_filename=(
-                            subtitle_download_name(key, link.value, stems.get(key))
-                            if link.source == ForumSource.SUBTITLE.value
-                            else None
-                        ),
-                        also_in=also.get((link.source, link.value), []),
-                    )
-                    for link in chosen
-                ],
-            )
+        return adjoin_volumes([merged[link.id] for link in chosen], lambda item: item.volume)
+
+    def item_of(key: str, merged: MergedLink) -> ForumLinkItem:
+        link, volume = merged.link, merged.volume
+        post = resources.get(link.resource_id)
+        return ForumLinkItem(
+            id=link.id or 0,
+            source=ForumSource(link.source),
+            value=link.value,
+            extract_code=link.extract_code,
+            unzip_password=link.unzip_password,
+            decoded_url=link.decoded_url if link.decode_status == DECODE_OK else None,
+            decoded_code=link.decoded_code if link.decode_status == DECODE_OK else None,
+            resource_id=link.resource_id,
+            title=post.title if post else None,
+            board_name=post.board_name if post else None,
+            created_at=link.created_at,
+            has_subtitle=link.resource_id in with_subtitle,
+            quality=qualities.get(link.resource_id, ForumQuality.UNKNOWN),
+            suggested_filename=(
+                subtitle_download_name(key, link.value, stems.get(key))
+                if link.source == ForumSource.SUBTITLE.value
+                else None
+            ),
+            also_in=[
+                ForumLinkPost(
+                    resource_id=rid,
+                    board_name=other.board_name if (other := resources.get(rid)) else None,
+                    title=other.title if other else None,
+                )
+                for rid in merged.other_posts
+            ],
+            volume=(
+                ForumLinkVolume(index=volume.index, total=volume.total, missing=list(volume.missing))
+                if volume
+                else None
+            ),
         )
-    return ForumLinksResponse(items=groups, total=total, priority=priority, post_order=forum_cfg.post_order)
+
+    def by_number(items: list[LinkRow]) -> dict[str, list[LinkRow]]:
+        grouped: dict[str, list[LinkRow]] = {}
+        for row in items:  # 保持原顺序: 番号的先后顺序不变
+            grouped.setdefault(row.number, []).append(row)
+        return grouped
+
+    groups = [
+        ForumLinkGroup(
+            number=key,
+            has_subtitle=any(link.resource_id in with_subtitle for link in rows_of_number),
+            links=[item_of(key, merged) for merged in shown_links(rows_of_number)],
+        )
+        for key, rows_of_number in by_number(rows).items()
+    ]
+    if first_only:
+        link_total = sum(len(shown_links(rows_of_number)) for rows_of_number in by_number(every_row).values())
+    else:  # 全部列出时条数只由合并决定: 本页的已经算好, 其余番号只取合并用得到的列
+        singles, others = await repo.forum_links_to_count(
+            number=number, sources=wanted_sources, exclude=[group.number for group in groups]
+        )
+        link_total = sum(len(group.links) for group in groups) + singles
+        link_total += sum(count_distinct(rows_of_number) for rows_of_number in by_number(others).values())
+    return ForumLinksResponse(
+        items=groups, total=total, link_total=link_total, priority=priority, post_order=forum_cfg.post_order
+    )
 
 
 @router.get("/resources/{resource_id}/open")

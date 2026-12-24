@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import structlog
 
+from .. import failures  # (fork)
 from ..enums import CornerAnchor, ForumWindowMode
 from .errors import StopReason
 
@@ -735,7 +736,14 @@ def launch_blocker(
     try:
         desktop = state()
         idle = idle_seconds() if idle_minutes > 0 else None
+        failures.ok("forum_launch_check")  # (fork)
     except Exception as exc:
+        failures.note(  # (fork) 推迟原因记的是「用户正在使用」, 真实原因在告警栏
+            "forum_launch_check",
+            "读不到电脑的桌面状态, 论坛浏览器一直推迟启动 (不是因为有人在用)",
+            exc,
+            threshold=1,
+        )
         logger.warning("forum launch check failed, postponing", error_class=type(exc).__name__)
         return StopReason.USER_ACTIVE
     if desktop == "locked":
