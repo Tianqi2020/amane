@@ -404,6 +404,26 @@ async def test_undoing_test_mode_also_clears_the_discard(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_test_mode_undo_goes_on_when_clearing_one_film_fails(
+    repo: Repository,
+    tmp_path: Path,
+    fake_rar: str,
+    test_mode_journal: ChangeJournal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+
+    async def busy(metadata_id: int) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(repo, "clear_metadata_discard", busy)
+    undo = TestModeUndoHandler(repo, discard_restore=case.restore())
+
+    assert (await undo.handle(TestModeUndoPayload())).success is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_restore_adopts_an_unbound_row_for_the_same_file(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
     case = await _make(repo, tmp_path, fake_rar)
     assert (await case.discard().handle(case.payload())).success is True
