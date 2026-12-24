@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -37,6 +38,10 @@ CHECKS = "actor_reparse_checks"
 CHECK_COLUMNS = (
     "actor_id INTEGER NOT NULL, site_key TEXT NOT NULL, status TEXT NOT NULL, reason TEXT, changed_fields TEXT"
 )
+
+CHECK_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{CHECKS}_actor ON {CHECKS}(actor_id, site_key)",)
+URL_INDEX = f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_url ON {PAGE_FETCHES}(url) WHERE page_sha256 IS NOT NULL"
+"""没带网页的快照按网址找原文: 没有索引时每位演员扫一遍全表."""
 
 Entry = Callable[[ActorCrawler, str, Mapping[str, Any]], Awaitable[ActorMetadata | None]]
 
@@ -73,9 +78,7 @@ def _lost(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
     return ""
 
 
-async def reparse_payload(
-    site: str, old: Mapping[str, Any], pages: Sequence[StoredPage], web: ReplayWebClient | None = None
-) -> Outcome:
+async def reparse_payload(site: str, old: Mapping[str, Any], pages: Sequence[StoredPage]) -> Outcome:
     """一份演员站点快照 (``Actor.raw[站]``) 用存着的网页重新解析; 不写任何库."""
     if not pages:
         return Outcome("no_page")
@@ -83,20 +86,27 @@ async def reparse_payload(
     crawler_cls = actor_registry.get(site)
     if crawler_cls is None or not stored.name:
         return Outcome("failed", "这个来源不支持重新解析")
-    own = web is None
-    web = web or ReplayWebClient()
-    web.use(pages)
-    try:
-        crawler = crawler_cls(HttpClient(web=web, source=site))
-        result = await ENTRIES.get(site, _fetch_by_name)(crawler, stored.name, old)
-    except Exception as exc:
-        reason = f"缺页: {web.missing[0]}" if web.missing else f"解析出错: {type(exc).__name__}: {exc}"[:300]
-        return Outcome("failed", reason)
-    finally:
-        if own:
+    name = stored.name
+
+    async def replay() -> tuple[ActorMetadata | None, list[str]]:
+        web = ReplayWebClient(pages)
+        try:
+            crawler = crawler_cls(HttpClient(web=web, source=site))
+            return await ENTRIES.get(site, _fetch_by_name)(crawler, name, old), web.missing
+        except Exception:
+            if web.missing:
+                return None, web.missing
+            raise
+        finally:
             await web.close()
-    if web.missing:
-        return Outcome("failed", f"缺页: {web.missing[0]}")
+
+    try:
+        # 解析是纯 CPU, 大演员页要近一秒: 放到线程里跑, 不占事件循环 (回放不联网, 用自己的循环)
+        result, missing = await asyncio.to_thread(asyncio.run, replay())
+    except Exception as exc:
+        return Outcome("failed", f"解析出错: {type(exc).__name__}: {exc}"[:300])
+    if missing:
+        return Outcome("failed", f"缺页: {missing[0]}")
     if result is None:
         return Outcome("failed", "解析不出结果")
     before = stored.model_dump(mode="json")
@@ -119,7 +129,7 @@ async def _pages(
     conn = await sources.connection()
     async with conn.execute(
         f"SELECT id, subject_kind, subject_key, site_key, detail_url FROM {SNAPSHOTS} "
-        "WHERE subject_kind = 'actor' AND subject_key = ? AND site_key = ? AND superseded_by IS NULL "
+        "WHERE subject_kind = 'actor' AND subject_key = ? AND site_key = ? AND +superseded_by IS NULL "
         "ORDER BY id DESC LIMIT 1",
         [str(actor_id), site],
     ) as cursor:
@@ -148,7 +158,11 @@ async def reparse_actor(
     if actor is None:
         return []
     checks = await lineage.connection()
-    await ao.ensure_table(checks, CHECKS, CHECK_COLUMNS)
+    await ao.ensure_table(checks, CHECKS, CHECK_COLUMNS, indexes=CHECK_INDEXES)
+    conn = await sources.connection()
+    async with sources.write_lock:
+        await conn.execute(URL_INDEX)
+        await conn.commit()
     missing: list[str] = []
     for site in sites:
         old = (actor.raw or {}).get(site)
