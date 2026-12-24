@@ -19,6 +19,7 @@ from datetime import date
 
 from ..crawlers.editions import EditionKind, image_cid, is_reissue_cid, late_enough_for_reissue, source_edition
 from ..crawlers.models import MediaMetadata
+from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
 from .actor_merge import site_group
 from .identity import DATE_AGREE_DAYS, parse_date
 
@@ -182,6 +183,36 @@ def _pick_physical(sources: Sequence[DateSource]) -> tuple[str, str] | None:
     return first[0], first[1]
 
 
+_MAKER_PAGES = STUDIO_OFFICIAL_SITES | {"mgstage"}
+_DMM_PAGES = frozenset({"dmm", "wayback_dmm"})
+
+
+def _prefer(sources: Sequence[DateSource], chosen: tuple[str, str]) -> tuple[str, str]:
+    """票数之后的两条优先次序, 只在相近的日期 (同一次发售的不同写法) 之间换.
+
+    选中的是片商官网 / mgstage: 别的来源组没有写同一天、却有两个以上独立组写同一个别的日期时取多数; 否则保持.
+    选中的是别的站: DMM 页面 (含存档页) 写了实体日就用它的.
+    """
+    value, key = chosen
+    site = key.split(":", 1)[0]
+    if site in _MAKER_PAGES:
+        others = [s for s in sources if s.physical and s.group != site_group(key)]
+        if any(s.physical == value for s in others):
+            return chosen
+        votes: dict[str, set[str]] = {}
+        for source in others:
+            if source.physical and _near(source.physical, value):
+                votes.setdefault(source.physical, set()).add(source.group)
+        for day, groups in sorted(votes.items(), key=lambda item: -len(item[1])):
+            if len(groups) >= MIN_INDEPENDENT_SITES:
+                return day, next(s.key for s in others if s.physical == day)
+        return chosen
+    for source in sources:
+        if source.key.split(":", 1)[0] in _DMM_PAGES and source.physical and _near(source.physical, value):
+            return chosen if source.physical == value else (source.physical, source.key)
+    return chosen
+
+
 def pick_dates(sources: Sequence[DateSource]) -> PickedDates:
     """``sources`` 按取值顺序 (降级站在最后); 返回选定的实体日 / 配信日 (各自带来源键)、再版日与待审记录."""
     usable, dropped = _drop_reissue_like(sources)
@@ -192,6 +223,8 @@ def pick_dates(sources: Sequence[DateSource]) -> PickedDates:
             picked.digital = (source.digital, source.key)
         if picked.reissue is None and source.reissue:
             picked.reissue = (source.reissue, source.key)
+    if picked.physical is not None:
+        picked.physical = _prefer(usable, picked.physical)
     chosen = picked.physical or picked.digital
     if chosen is not None:
         picked.review = _single_source_review(usable, chosen)

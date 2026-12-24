@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
+
 from amane.db.models import Metadata
 from amane.lineage import append_only as ao
 from amane.lineage import recompute as store_api
@@ -29,6 +31,7 @@ def test_untouched_value_with_something_new_stays() -> None:
     assert unadopted_fields(["external_ids"], detail, {"external_ids": {"a": "1"}}) == ["external_ids"]
 
 
+@pytest.mark.asyncio
 async def test_settle_adopted_rewrites_the_result_row(tmp_path: Path) -> None:
     """真写一次库: 采用后「有差异」要能结掉, 备注说明原因; 仍没动的字段留着."""
     store = LineageStore(tmp_path / "lineage.db")

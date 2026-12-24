@@ -24,6 +24,7 @@ from ..aggregate import (
     acceptable_text,
     aggregate,
     anchor_priority,
+    asked_rescue_sites,
     cache_only_sites,
     compile_priority,
     field_source_key,
@@ -901,6 +902,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),
                 frozen_snapshots(stored.raw if stored is not None else None),
+                asked_rescue_sites(payload.only_sites if payload.ask_named else ()),  # (fork)
                 rejudge_identity_marks(rejudge),
                 void_witness_marks(void_witness),  # (fork)
                 known_misses_scope(remembered),  # (fork)
@@ -927,6 +929,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     load_actor_identity=partial(
                         self._load_actor_identity, exclude_metadata_id=costar_meta_id, number=payload.number
                     ),
+                    load_cast_pages=partial(self._repo.get_film_page_people, payload.number),  # (fork)
                     costar_supplement=costar_on and costar_request,
                     costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
                     costar_record=costar_on,

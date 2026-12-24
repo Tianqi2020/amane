@@ -49,6 +49,9 @@ def is_manual_resolution(resolution: str | None) -> bool:
     return bool(resolution) and not str(resolution).startswith(("auto_", "rejudge_"))
 
 
+NO_LONGER_CONFLICT = "auto_no_conflict"
+"""(fork) ``resolution``: 重算后不再有冲突, 行留着只结案."""
+
 SPLIT_REVIEW_FIELD = "identity:split"
 """(fork) 「名下可能混了两个人」的待审行: 只由拆分那条路写, 只能由用户结案."""
 
@@ -211,8 +214,32 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await _close_undone(session, review_id, fingerprint)
 
+    async def _close_gone(self, session: AsyncSession, row: ActorFieldReview) -> None:
+        """(fork) 本次结论里没有这一项: 不删行, 结案并记日志 (可撤销; 撤销过的不再自动结)."""
+        assert row.id is not None
+        if await _close_undone(session, row.id, row.fingerprint):
+            return
+        before = capture(row, _CLOSE_COLUMNS)
+        now = _utcnow()
+        row.status = ActorFieldReviewStatus.RESOLVED
+        row.resolution = NO_LONGER_CONFLICT
+        row.reason = f"重算后不再有冲突 ({now:%Y-%m-%d %H:%M} UTC); 原理由: {row.reason}"
+        row.resolved_at = row.updated_at = now
+        session.add(row)
+        session.add(
+            ReviewRejudgeLog(
+                kind="actor_field",
+                row_table="actor_field_reviews",
+                row_id=row.id,
+                outcome="auto",
+                reason=row.reason,
+                before=before,
+                after=capture(row, _CLOSE_COLUMNS),
+            )
+        )
+
     async def replace_actor_field_reviews(self, actor_id: int, drafts: Sequence[ActorFieldReviewDraft]) -> int:
-        """以这次刮削的结论整组替换该演员的待审行: 不在本次结论里的待审行删除 (已处理的行不动), 其余新建或更新. 返回待审行数 (程序已按规则结案的草稿 ``resolution`` 非空, 不计入)."""
+        """以这次刮削的结论整组替换该演员的待审行: 不在本次结论里的待审行结案留记录 (用户结过的行不动), 其余新建或更新. 返回待审行数 (程序已按规则结案的草稿 ``resolution`` 非空, 不计入)."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (
@@ -223,7 +250,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             for row in rows:
                 stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
                 if stale and row.field not in wanted and row.field != SPLIT_REVIEW_FIELD:
-                    await session.delete(row)
+                    await self._close_gone(session, row)
             for draft in drafts:
                 row = by_field.get(draft.field)
                 base = draft_fingerprint(draft)
@@ -231,6 +258,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 if (
                     row is not None
                     and row.status is ActorFieldReviewStatus.RESOLVED
+                    and row.resolution != NO_LONGER_CONFLICT  # (fork) 冲突又出现: 重开
                     # (fork) 用户结的案只看候选变没变; 程序结的案连依据指纹一起看
                     and (
                         row.fingerprint.partition("+")[0] in ("", base)

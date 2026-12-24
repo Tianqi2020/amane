@@ -300,7 +300,9 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 **同号配信 / 通販两条**: 同一番号库里有 `service_code` 为 digital 与 mono 的两行时都取 (`repository.py::pick_rows`: 配信行为主, 通販行补实体发售日与封面, 封面通販排前), 不再按日期最新碰巧取一行; 导入器在换名前补建 `upper(dvd_id)` 表达式索引, 没有它 `find_video_rows` 是全表扫描.
 
-**番号 → content_id 匹配**: r18 主键是 DMM `content_id` (`midv00123`), 输入是标准番号 (`MIDV-123`), 当前为基础实现 (dvd_id 精确 + content_id 三种零填充变体). 检索类查询的扩展点在 `R18Repository`, 不影响爬虫接口.
+**番号 → content_id 匹配**: r18 主键是 DMM `content_id` (`midv00123`), 输入是标准番号 (`MIDV-123`), 当前为基础实现 (dvd_id 精确 + content_id 三种零填充变体). (fork) 有些品番在库里编号补到 6 位 (``XYZ-000054``), dvd_id 也按这个写法查. 检索类查询的扩展点在 `R18Repository`, 不影响爬虫接口.
+
+**主记录空项从同一部片的其它记录补 (fork, `sibling_fill.py`)**: 导演 / 系列 / 厂牌为空时, 取同一番号、同一片商、标题一致的其它行 (配信 / 通販 / 租赁); 同号行都没给时再看另起番号的限定版 (同片商、前后 60 天、出演相同、标题以主记录整题开头). 主记录有值不动, 几行写法冲突不选. 存量由 `handlers/mirror_fill.py` 补: 规则登记带 `r18dev_mirror` 时, 离线重算在重新解析之后重查本机镜像, 只填现有快照空着的项 (身份判成另一部的不动), 旧查询看不见的 6 位品番补一份快照.
 
 **图片 URL 补全** (`mapper.py`): dump 中所有图片 URL 均为无域名、无扩展名的相对路径, 映射层负责补全并生成剧照全量列表; 单图标记见该文件, 域名与路径改写见下节.
 
@@ -332,6 +334,13 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 - **回撤** (`aggregate/actor_withdraw.py` 写口径): **别名**只撤「有证据说不是同一人」的站出的: (1) 站被判 `foreign` / `suspect` (作品零重合等正面证据) 照撤; (2) 站只是 `held` / `unchecked` / `unused` (身份未核实) 时, 要同时满足: ① 该站页面的名字集 (去掉展示名) 与所有可信站的名字集没有交集; ② 展示名是多人共用的短名 (≤3 个假名 / 字母, 或库里已有别的演员挂着同名别名, 复用 `alias_is_shared`), 才撤; 别名要所有列过它的站都够格才撤. **字段** (含 `image_urls`) 的来源站 (`Actor.field_sources`) 本次整条不用 (任何处置) 就撤, 不比库里值与快照 (译文、物化后的头像地址本来对不上); `provider_ids` 里只有整条不用的站给过、被采用的站都没给的编号同样撤 (纠正行 `kind=provider_id`); 字段回退到可信来源或清空 (性别无可信来源时保留原值, 只删来源记录); 锁定不动; 撤回简介时同时清 `actor_overview_translations` 对应译文, 刮削后续 (翻译 / 写 NFO) 用撤回之后的简介. 原值记进 `actor_corrections` (`applied_by="actor_scrape.withdraw"`), 每次撤回一个批次号, 记进刮削任务结果的 `withdraw_batch_id` (及 `withdrawn_aliases` / `withdrawn_fields`), 可用 `POST /actors/withdraw-batches/{batch_id}/revert` 整批还原. **采信**: `POST /actors/{id}/trusted-sites {site}` 认定某站对这位演员可信 (表 `actor_trusted_sites`), 该站此前被撤的内容按站还原, 之后不再被撤; `DELETE /actors/{id}/trusted-sites/{site}` 取消. 设置 `actor_scraping.withdraw_untrusted` (默认开) 控制新刮削是否按此不写入. 存量不用脚本: 合入后对有不可信记录的演员重刮, 由程序按上面的口径自己撤.
 - **共演名单清洗** (`crawlers/cast_names.py`): 备注括号、人数后缀、「(6人目茶髪)」类标注先清洗再比对. 存量用 [review-rejudge.md](review-rejudge.md) 的共演类重审 (可撤销). 「・」连写只有每一段都对得上库内演员 (名字 / 别名) 或该片名单时才拆 (`clean_cast_names(raw, known=)`, 名单来自 `handlers/cast_roster.py`).
 - **补抓收窄** (`aggregate/costar_gate.py`, 设置 `scraping.costar_gap_narrow` 默认开): 共演缺口只问 `COMPLETE_CAST_SITES`, 两站一致即停; 官方名单齐全且人数一致不触发, 只写名的官方名单 (`aggregate/given_name.py`) 不算齐全, 两个独立完整演员表来源一致给出全名时换成全名 (`upgrade_given_cast`, 不随设置关闭); 身份比对里只写名的署名对不上全名也不算演员冲突. 官方名单还要与至少一个非官方独立站点组人数和成员都一致 (`two_lists_agree`) 才算齐全; 第三段站有缓存快照时不受收窄限制.
+- **收尾裁定** (`aggregate/cast_ruling.py::rule_cast`, 主合并与共演补充之后跑一次, 拿全部网上来源, 旧 NFO 不算): 收、不收、待审都从它出.
+  - 别的组没列她、几个非官方组名单完全相同但没有她、资料页作品表没有本片, 都不是反证. 去掉一位只凭: 官方名单完整且人数对上 (片名写明的人数; 单体作品分类不算人数) 而没有她 (`official_complete`); 有官方名单、只有 javbus 列了她, 且素人百科有这部片没列她、avwiki 或 avbase 也有这部片没列她、又不是总集编 (`mirror_only`; 素人百科没取到或是总集编记 `mirror_unchecked` 待审, 名单保持); 查明是另一位; 署名是占位 / 角色名. 记 `withdrawn` (行保留, 可采纳翻案).
+  - 结案: 假名 / 简繁只差写法、各剩一人且别名或 (JavLibrary 简体) 姓对得上的改名 (`same_person`); 官方只写名、名单已换全名 (`replaced_by_full_name`). 全名只有 javbus 写着、她本人资料页也没列本片时不结案, 短名留在待审.
+  - 官方署名查无其人 (化名 / 角色名): 两组以上一致给出的真人顶替; 只有一组写了时, 署名是只写名 / 罗马字 / 素人类才看各人自己的资料页, 过半有本片 (证实的站要与给名单的站不同来源组) 说明名单可信, 整份采用 (没证实的须完整姓名、唯一且身份核对过; 官方罗马字每个要对得上; 总人数不超过写明的人数) (没列本片的几位记 `list_backed`; 同名两位或身份没核对的进待审), 不过半不换 (`unverified_credit`). 来源列了几位就得有几位: 没换上的进待审, 两个署名对到同一人、人数对不齐时整个不换. 署名是完整姓名的, 两组以上写法一致 (不借别名) 才换, 否则别的名字进待审 (`possible_rename`).
+  - 影片来源都没列、演员页有本片的, 没有反证就补进名单 (`actor_pages`; 只有一个页面写的也算, B-25); 官方名单完整时记结案并写明, 只写名的先待审. 页面番号要与本片完全一致; 只差开头数字的要发行日和片名也对得上 (页面没给不算), 或正好是本片已采用的 MGStage 编号; 本片早于她最早作品的进待审 (`before_debut`). 补完超过片名写明的人数时一位都不直接写入, 记 `count_mismatch` 待审. `official_complete` 比人数时, 同一人写了两遍只算一位; 只按确认过的合 (同一写法、官方括号里的别名、唯一命中同一份演员资料), 几位共用的短名不合. 素人百科演员页条目里写的其他出演者 / 共演者是出演线索 (`film_costars`): 只凭它不自动加, 进待审 (官方名单完整时结案).
+  - 同名几位: 本片快照的官方女优编号唯一对应 `actor_site_ids` 里的一位时就是她, 否则看资料页作品表.
+  - 结过案的行来源与写法没变时重刮不重新挂待审.
 
 ## 官网空模板页判「站里没有」(fork, Q216)
 

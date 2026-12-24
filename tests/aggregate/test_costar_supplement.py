@@ -586,8 +586,8 @@ class TestGatingAndSettings:
         for rescue in ([], [AVB]):  # 没有兜底来源 / 兜底来源在路由里却没有这个crawler
             result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=rescue)
             assert _names(result) == [A, B]
-            assert _costars(result) == {C: ("pending", "single_source")}
-            assert result.costars[0]["groups"] == [BUS]
+            assert _costars(result) == {C: ("pending", "mirror_unchecked")}
+            assert result.costars[0]["groups"] == [BUS]  # 只有 javbus 多写、没有百科可对照
 
     @pytest.mark.asyncio
     async def test_archive_sites_are_skipped_when_only_the_costar_gap_triggers(self) -> None:

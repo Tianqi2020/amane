@@ -125,6 +125,10 @@ class ActorEntity:
     不会因为名字仍是几个实体共用的别名而另建一个实体."""
     film_pages: tuple[str, ...] = ()
     """``ids`` 里的实体有哪些演员资料站 (身份核对已采用) 的作品列表列了本片; 只在给了本片番号时查 (``load_actor_identity``)."""
+    known_names: tuple[str, ...] = ()
+    """(fork) 实体的展示名、别名与各资料页的主名和别名 (认改名, ``cast_ruling``); 只在给了本片番号时查."""
+    identity_verified: bool = False
+    """(fork) 唯一命中的实体有身份核对已采用的资料页 (``cast_ruling`` 整份采用名单时要它); 只在给了本片番号时查."""
 
 
 def settle_by_film_pages(

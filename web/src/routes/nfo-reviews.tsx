@@ -114,7 +114,12 @@ export const Route = createFileRoute("/nfo-reviews")({
 
 const PAGE_SIZE = 50;
 const SORT_FIELDS = ["number", "field", "verdict"] as const satisfies readonly NfoReviewSortField[];
-const STATUSES = ["pending", "llm", "manual"] as const satisfies readonly NfoReviewStatus[];
+const STATUSES = [
+  "pending",
+  "llm",
+  "manual",
+  "superseded",
+] as const satisfies readonly NfoReviewStatus[];
 
 type NfoValue = NfoReviewItem["nfo_value"];
 type FieldKind = "text" | "int" | "number" | "list";
@@ -173,6 +178,7 @@ const STATUS_I18N_KEY = exhaustiveRecord<NfoReviewStatus>()({
   pending: "status.pending",
   llm: "status.llm",
   manual: "status.manual",
+  superseded: "status.superseded",
 } as const satisfies Record<NfoReviewStatus, ParseKeys<"nfoReviews">>);
 
 /** 解析自定义输入; 格式不符返回 undefined. 列表按行或逗号 (含全角) 拆分. */

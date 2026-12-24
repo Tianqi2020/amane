@@ -83,6 +83,10 @@ async def resolve_nfo_review(
     review = await repo.get_nfo_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="判定记录不存在")
+    if review.status is NfoReviewStatus.SUPERSEDED:  # (fork) 历史行改判: 同字段没有当前行时才行
+        rows, _ = await repo.list_nfo_reviews(metadata_id=review.metadata_id, limit=1000)
+        if any(row.review.field == review.field for row in rows):
+            raise HTTPException(status_code=409, detail="这个字段已有新的判定记录, 请在新记录上改")
     if req.choice is NfoReviewChoice.CUSTOM:
         assert req.value is not None
         value = req.value

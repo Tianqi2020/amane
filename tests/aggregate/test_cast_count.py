@@ -326,7 +326,7 @@ class TestEngine:
     async def test_official_list_matching_the_headcount_holds_extra_names_for_review(self) -> None:
         result = await _run(_crawlers("花の宴 2名"), [AVB], check_costar_identity=_profiled)
         assert _names(result) == [A, B]
-        assert _costars(result) == {C: ("pending", "official_count_matched")}
+        assert _costars(result) == {C: ("withdrawn", "official_complete")}
 
     @pytest.mark.asyncio
     async def test_official_list_wins_over_an_identity_confirmed_costar_and_does_not_let_others_in(self) -> None:
@@ -341,8 +341,8 @@ class TestEngine:
         result = await _run(crawlers, [AVB, SGW], check_costar_identity=_confirm({C}))
         assert _names(result) == [A, B]
         assert _costars(result) == {
-            C: ("pending", "official_count_matched"),
-            D: ("pending", "official_count_matched"),
+            C: ("withdrawn", "official_complete"),
+            D: ("withdrawn", "official_complete"),
         }
 
     @pytest.mark.asyncio
@@ -364,8 +364,8 @@ class TestEngine:
             result = await _run(crawlers, [AVB], check_costar_identity=check, official_cast_min_groups=2)
         assert _names(result) == [A, B]
         assert _costars(result) == {
-            E: ("pending", "official_count_matched"),
-            C: ("pending", "official_count_matched"),
+            E: ("withdrawn", "official_complete"),
+            C: ("withdrawn", "official_complete"),
         }
         assert f"official_count_held:{E}" in result.warnings
         assert any(entry["event"] == "costar held: official cast is complete by the stated headcount" for entry in logs)
@@ -383,7 +383,7 @@ class TestEngine:
         }
         result = await _run(crawlers, [AVB], check_costar_identity=_profiled, official_cast_min_groups=2)
         assert _names(result) == [A, B]
-        assert _costars(result) == {E: ("pending", "official_count_matched")}
+        assert _costars(result) == {E: ("withdrawn", "official_complete")}
         assert avbase.fetch_calls == []
 
     @pytest.mark.asyncio
@@ -406,6 +406,7 @@ class TestEngine:
         with capture_logs() as logs:
             result = await _run(crawlers, [AVB], check_costar_identity=_profiled, load_actor_identity=lookup)
         assert _costars(result).get(b2) == ("adopted", None)
+        assert not [c for c in result.costars if "没有她" in str(c.get("basis", ""))]  # 她就在官方名单里
         assert AVB in result.rescue_accepted  # 兜底来源记进来源 (不因转待审而丢)
         # 同一实体的两种写法算一人: 名单人数与片名相符, 不记「人数对不上」
         assert not any(entry["event"] == "costar headcount mismatch kept" for entry in logs)

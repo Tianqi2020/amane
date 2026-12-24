@@ -520,8 +520,12 @@ async def revert_split_in_session(
                     films=item["films"],
                 )
             )
-    if (review_id := (row.evidence or {}).get("review_id")) is not None:
-        await session.exec(sqla_delete(FacetDedupReview).where(col(FacetDedupReview.id) == review_id))
+    review_id = (row.evidence or {}).get("review_id")
+    review = None if review_id is None else await session.get(FacetDedupReview, review_id)
+    if review is not None:  # (fork) 不删: 记撤回
+        review.status = FacetDedupStatus.WITHDRAWN
+        review.reason = f"{review.reason}; 拆分已撤销 ({datetime.now(UTC):%Y-%m-%d %H:%M} UTC)"
+        session.add(review)
     await session.delete(new)
     await session.flush()
     return None, kept

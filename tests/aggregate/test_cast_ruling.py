@@ -1,0 +1,326 @@
+"""(fork) 出演名单与共演待审的收尾裁定 (``aggregate/cast_ruling.py``). 名字全是编的."""
+
+from amane.aggregate.actor_merge import ActorEntity
+from amane.aggregate.cast_ruling import PagePerson, declared_total, rule_cast, writing_key
+from amane.aggregate.engine import RescueTrigger, asked_rescue_sites, with_asked_sites
+from amane.crawlers.models import FilmActor
+
+
+def _cast(*names: str) -> list[FilmActor]:
+    return [FilmActor(name=n) for n in names]
+
+
+def _pending(name: str, reason: str = "single_source") -> dict:
+    return {"name": name, "status": "pending", "reason": reason, "sources": [], "groups": [], "written": {}}
+
+
+def _rule(listed: list[str], sources: dict[str, list[str]], entries=(), identity=None, **kwargs):
+    return rule_cast(
+        _cast(*listed),
+        list(entries),
+        [(key, _cast(*names)) for key, names in sources.items()],
+        kwargs.pop("raw", sources),
+        identity or {},
+        **kwargs,
+    )
+
+
+def _by_name(result) -> dict[str, tuple[str, str]]:
+    return {e["name"]: (e["status"], e["reason"]) for e in result.entries}
+
+
+def test_single_official_name_without_stated_count_keeps_supporting_cast():
+    """官方只列一人、片名没写人数 (单体作品): 配角照样会有, 不去人."""
+    result = _rule(
+        ["青空一花", "海野二葉"],
+        {"dmm": ["青空一花"], "avbase": ["青空一花", "海野二葉", "山川三奈"]},
+        [_pending("山川三奈")],
+    )
+    assert not result.removed
+    assert _by_name(result)["山川三奈"] == ("pending", "single_source")
+
+
+def test_official_list_matching_the_title_count_is_complete():
+    sources = {"dmm": ["青空一花", "海野二葉"], "avbase": ["青空一花", "海野二葉", "山川三奈"]}
+    result = _rule(["青空一花", "海野二葉"], sources, [_pending("山川三奈")], stated=2)
+    assert _by_name(result)["山川三奈"] == ("withdrawn", "official_complete")
+    open_slot = _rule(["青空一花", "海野二葉"], sources, [_pending("山川三奈")], stated=3)
+    assert _by_name(open_slot)["山川三奈"] == ("pending", "single_source")
+
+
+def test_agreeing_unofficial_lists_are_not_counter_evidence():
+    sources = {"avwiki": ["青空一花"], "avbase": ["青空一花"], "javdb": ["青空一花", "山川三奈"]}
+    result = _rule(["青空一花", "山川三奈"], sources, [_pending("山川三奈")])
+    assert not result.removed
+    assert _by_name(result)["山川三奈"] == ("pending", "single_source")
+
+
+def test_partial_official_list_keeps_the_wiki_extra():
+    sources = {"dmm": ["青空一花"], "sougouwiki_film": ["青空一花", "山川三奈"]}
+    result = _rule(["青空一花", "山川三奈"], sources)
+    assert not result.removed
+
+
+def test_javbus_only_name_needs_the_wiki_and_another_site_as_counter_evidence():
+    sources = {
+        "dmm": ["青空一花"],
+        "javbus": ["青空一花", "山川三奈"],
+        "sougouwiki_film": ["青空一花"],
+        "avbase": ["青空一花"],
+    }
+    result = _rule(["青空一花", "山川三奈"], sources)
+    assert result.removed == {"山川三奈": "mirror_only"}
+    assert "avbase" in result.entries[0]["basis"]
+    for kept in (
+        _rule(["青空一花", "山川三奈"], {k: v for k, v in sources.items() if k != "sougouwiki_film"}),
+        _rule(["青空一花", "山川三奈"], sources, compilation=True),
+    ):
+        assert not kept.removed
+        assert _by_name(kept)["山川三奈"] == ("pending", "mirror_unchecked")
+
+
+def test_page_listing_before_her_first_work_waits_for_review():
+    result = _rule(["青空一花"], {"dmm": ["青空一花"]}, pages=[PagePerson("山川三奈", ("javdb", "avbase"), early=True)])
+    assert not result.added
+    assert _by_name(result)["山川三奈"] == ("pending", "before_debut")
+
+
+def test_nothing_known_keeps_the_current_verdict():
+    result = _rule(["青空一花"], {"avbase": ["青空一花", "山川三奈"]}, [_pending("山川三奈")])
+    assert _by_name(result)["山川三奈"] == ("pending", "single_source")
+    assert not result.removed and not result.added
+
+
+def test_approved_person_is_never_closed():
+    result = _rule(
+        ["青空一花", "山川三奈"],
+        {"dmm": ["青空一花"], "avbase": ["青空一花", "山川三奈"]},
+        stated=1,
+        approved=["山川三奈"],
+    )
+    assert not result.removed
+
+
+def test_kana_script_difference_is_the_same_writing():
+    assert writing_key("四つ葉みらい") == writing_key("四ツ葉みらい")
+    result = _rule(
+        ["四ツ葉みらい"],
+        {"javbus": ["四ツ葉みらい"], "avbase": ["四つ葉みらい"]},
+        [_pending("四つ葉みらい", "possible_rename")],
+    )
+    assert _by_name(result)["四つ葉みらい"] == ("withdrawn", "same_person")
+
+
+def test_javlibrary_simplified_surname_matches_an_alias():
+    sources = {"dmm": ["森野かな（飯塚かなこ）", "青空一花"], "javlibrary": ["饭塚加奈子", "青空一花"]}
+    result = _rule(["森野かな", "青空一花"], sources, [_pending("饭塚加奈子")])
+    assert _by_name(result)["饭塚加奈子"] == ("withdrawn", "same_person")
+
+
+def test_unrelated_name_in_the_last_slot_is_not_a_rename():
+    sources = {"dmm": ["森野かな", "青空一花"], "javlibrary": ["山川三奈", "青空一花"]}
+    result = _rule(["森野かな", "青空一花"], sources, [_pending("山川三奈")])
+    assert _by_name(result)["山川三奈"] == ("pending", "single_source")
+
+
+def test_official_given_name_replaced_by_full_name():
+    result = _rule(
+        ["水野あかり"],
+        {"prestige": ["あかり"], "javbus": ["水野あかり"], "avbase": ["水野あかり"]},
+        [_pending("あかり", "identity_ambiguous")],
+    )
+    # prestige 是片商官网 (官方), 名单里同一个位置是全名
+    assert _by_name(result)["あかり"] == ("withdrawn", "replaced_by_full_name")
+
+
+def test_given_name_waits_when_only_the_mirror_site_writes_the_full_name():
+    result = _rule(
+        ["水野あかり"],
+        {"prestige": ["あかり"], "javbus": ["水野あかり"]},
+        [_pending("あかり", "identity_ambiguous")],
+    )
+    assert _by_name(result)["あかり"] == ("pending", "identity_ambiguous")
+    assert "水野あかり" in result.entries[0]["basis"]
+
+
+def test_unverifiable_credit_replaced_by_agreed_real_cast():
+    sources = {"dmm": ["ポポ松本"], "avwiki": ["青空一花", "海野二葉"], "avbase": ["海野二葉", "青空一花"]}
+    result = _rule(["ポポ松本"], sources)
+    assert [a.name for a, _ in result.added] == ["青空一花", "海野二葉"]
+    assert result.removed == {"ポポ松本": "unverified_credit"}
+
+
+def test_established_credit_is_not_replaced():
+    identity = {"ポポ松本": ActorEntity(ids=frozenset({1}), established=True)}
+    sources = {"dmm": ["ポポ松本"], "avwiki": ["青空一花"], "avbase": ["青空一花"]}
+    result = _rule(["ポポ松本"], sources, identity=identity)
+    assert not result.added and not result.removed
+
+
+def test_single_real_cast_list_needs_own_pages():
+    pages = [PagePerson("青空一花", ("javdb",)), PagePerson("海野二葉", ("sougouwiki",))]
+    sources = {"dmm": ["はな"], "avbase": ["青空一花", "海野二葉", "山川三奈"]}
+    result = _rule(["はな"], sources, pages=pages)
+    assert [a.name for a, _ in result.added] == ["青空一花", "海野二葉"]
+    assert result.removed == {"はな": "unverified_credit"}
+    weak = _rule(["はな"], sources, pages=pages[:1])
+    assert not weak.added and not weak.removed
+
+
+def test_listed_only_by_actor_pages_is_added_unless_official_list_is_complete():
+    pages = [PagePerson("山川三奈", ("javdb", "sougouwiki"))]
+    sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+    added = _rule(["青空一花"], sources, pages=pages)
+    assert [a.name for a, _ in added.added] == ["山川三奈"]
+    assert _by_name(added)["山川三奈"] == ("adopted", "actor_pages")
+    solo = _rule(["青空一花"], sources, pages=pages, stated=1)
+    assert not solo.added
+    assert _by_name(solo)["山川三奈"] == ("withdrawn", "official_complete")
+    one_site = _rule(["青空一花"], sources, pages=[PagePerson("山川三奈", ("javdb",))])
+    assert [a.name for a, _ in one_site.added] == ["山川三奈"]
+    short = _rule(["青空一花"], sources, pages=[PagePerson("はな", ("javdb", "sougouwiki"))])
+    assert not short.added
+    assert _by_name(short)["はな"] == ("pending", "short_name")
+
+
+def test_actor_pages_never_push_the_list_past_the_title_count():
+    sources = {"avbase": ["青空一花", "海野二葉"]}
+    pages = [PagePerson("山川三奈", ("javdb", "sougouwiki"))]
+    over = _rule(["青空一花", "海野二葉"], sources, pages=pages, stated=2)
+    assert not over.added
+    assert _by_name(over)["山川三奈"] == ("pending", "count_mismatch")
+    assert "2" in over.entries[0]["basis"]
+    room = _rule(["青空一花", "海野二葉"], sources, pages=pages, stated=3)
+    assert [a.name for a, _ in room.added] == ["山川三奈"]
+    two = [*pages, PagePerson("森野四葉", ("javdb", "sougouwiki"))]
+    crowded = _rule(["青空一花", "海野二葉"], sources, pages=two, stated=3)
+    assert not crowded.added
+    assert {reason for _, reason in _by_name(crowded).values()} == {"count_mismatch"}
+
+
+def test_one_person_written_twice_counts_once_in_an_official_list():
+    """官方名单把同一人的新旧艺名各写了一遍: 不能凑满片名人数去掉另一位."""
+    same = ActorEntity(ids=frozenset({1}), known_names=("青空一花", "白雲一花"))
+    identity = {"青空一花": same, "白雲一花": same}
+    sources = {"dmm": ["青空一花", "白雲一花", "海野二葉"], "avbase": ["青空一花", "海野二葉", "山川三奈"]}
+    result = _rule(["青空一花", "海野二葉"], sources, [_pending("山川三奈")], identity, stated=3)
+    assert _by_name(result)["山川三奈"] == ("pending", "single_source")
+
+
+def test_declared_total_reads_the_editor_note():
+    assert declared_total(["青空一花", "海野二葉ほか計3名"]) == (True, 3)
+
+
+def test_full_name_credit_is_kept_when_only_one_site_writes_someone_else():
+    identity = {"遠野四季": ActorEntity(ids=frozenset({7}), established=True)}
+    sources = {"dmm": ["芹沢りく"], "avwiki": ["遠野四季"], "avbase": ["芹沢りこ"]}
+    result = _rule(["芹沢りく"], sources, identity=identity)
+    assert not result.removed and not result.added
+    assert _by_name(result)["遠野四季"] == ("pending", "possible_rename")
+
+
+def test_full_name_credit_is_replaced_when_two_sites_write_the_same_other_person():
+    identity = {"遠野四季": ActorEntity(ids=frozenset({7}), established=True)}
+    sources = {"dmm": ["時止目松本"], "avwiki": ["遠野四季"], "avbase": ["遠野四季"]}
+    result = _rule(["時止目松本"], sources, identity=identity)
+    assert result.removed == {"時止目松本": "unverified_credit"}
+    assert [a.name for a, _ in result.added] == ["遠野四季"]
+
+
+def test_one_listing_page_is_enough_when_nothing_speaks_against_it():
+    """只有一个站写的演员可以用 (B-25); 有反证的进待审或结案并写明, 不能没有下文."""
+    sources = {"dmm": ["青空一花"]}
+    page = [PagePerson("山川三奈", ("avwiki_perfect",))]
+    taken = _rule(["青空一花"], sources, pages=page)
+    assert _by_name(taken)["山川三奈"] == ("adopted", "actor_pages")
+    assert "avwiki_perfect" in taken.entries[0]["basis"]
+    full = _rule(["青空一花"], sources, pages=page, stated=1)
+    assert _by_name(full)["山川三奈"] == ("withdrawn", "official_complete")
+    early = _rule(["青空一花"], sources, pages=[PagePerson("山川三奈", ("avwiki_perfect",), early=True)])
+    assert _by_name(early)["山川三奈"] == ("pending", "before_debut")
+
+
+def test_a_list_confirmed_by_most_of_its_people_is_taken_whole():
+    """过半的人自己的资料页有本片: 整份采用, 剩下那位 (身份核对过) 一起加."""
+    pages = [PagePerson(n, ("javdb",)) for n in ("青空一花", "海野二葉")]
+    sources = {"dmm": ["はな"], "avbase": ["山川三奈", "青空一花", "海野二葉"]}
+    identity = {"山川三奈": ActorEntity(ids=frozenset({3}), identity_verified=True)}
+    result = _rule(["はな"], sources, identity=identity, pages=pages)
+    assert {a.name for a, _ in result.added} == {"山川三奈", "青空一花", "海野二葉"}
+    assert _by_name(result)["山川三奈"] == ("adopted", "list_backed")
+
+
+def test_namesake_or_unchecked_person_of_a_confirmed_list_waits():
+    pages = [PagePerson(n, ("javdb",)) for n in ("青空一花", "海野二葉")]
+    sources = {"dmm": ["はな"], "avbase": ["山川三奈", "青空一花", "海野二葉"]}
+    for identity in ({}, {"山川三奈": ActorEntity(ambiguous=True, candidates=frozenset({3, 4}))}):
+        result = _rule(["はな"], sources, identity=identity, pages=pages)
+        assert [a.name for a, _ in result.added] == ["青空一花", "海野二葉"]
+        assert _by_name(result)["山川三奈"] == ("pending", "single_source")
+
+
+def test_a_list_confirmed_by_half_or_fewer_is_not_taken():
+    pages = [PagePerson("青空一花", ("javdb",))]
+    result = _rule(["はな"], {"dmm": ["はな"], "avbase": ["青空一花", "海野二葉"]}, pages=pages)
+    assert not result.added and not result.removed
+
+
+def test_swap_is_refused_when_two_credits_resolve_to_one_person():
+    """一个署名带括号别名、另一个署名就是那个别名: 对不齐人数, 整个不换, 两个都写进待审."""
+    pages = [PagePerson("青空一花", ("javdb",))]
+    sources = {"dmm": ["はな"], "avbase": ["青空一花（海野二葉）", "海野二葉"]}
+    result = _rule(["はな"], sources, pages=pages)
+    assert not result.removed and not result.added
+    assert {_by_name(result)[n][0] for n in ("青空一花（海野二葉）", "海野二葉")} == {"pending"}
+
+
+def test_romaji_credit_that_matches_nobody_keeps_the_credit():
+    pages = [PagePerson("青空一花", ("javdb",)), PagePerson("海野二葉", ("javdb",))]
+    result = _rule(["MOMO"], {"dmm": ["MOMO"], "avbase": ["青空一花", "海野二葉"]}, pages=pages)
+    assert not result.added and not result.removed
+    assert {_by_name(result)[n][0] for n in ("青空一花", "海野二葉")} == {"pending"}
+
+
+def test_pages_of_the_listing_site_do_not_confirm_the_list():
+    pages = [PagePerson("青空一花", ("avbase",)), PagePerson("海野二葉", ("avbase",))]
+    result = _rule(["はな"], {"dmm": ["はな"], "avbase": ["青空一花", "海野二葉"]}, pages=pages)
+    assert not result.added and not result.removed
+
+
+def test_a_named_site_is_asked_even_without_a_trigger():
+    eligible = ["sougouwiki_film", "avwiki"]
+    assert with_asked_sites([], [], eligible) == ([], [])
+    with asked_rescue_sites(["sougouwiki_film"]):
+        assert with_asked_sites([], [], eligible) == ([RescueTrigger.COSTAR_GAP], ["sougouwiki_film"])
+        reasons = [RescueTrigger.NO_ACTORS]
+        assert with_asked_sites(reasons, ["avwiki"], eligible) == (reasons, ["avwiki", "sougouwiki_film"])
+    with asked_rescue_sites(["javdb"]):
+        assert with_asked_sites([], [], eligible) == ([], [])
+
+
+def test_two_people_sharing_a_short_name_still_count_as_two():
+    """短名是几位演员共用的别名: 不能和其中一位合成一个人, 否则人数碰巧对上或对不上."""
+    identity = {
+        "青空一花": ActorEntity(ids=frozenset({1}), known_names=("青空一花", "はな")),
+        "はな": ActorEntity(ambiguous=True, candidates=frozenset({1, 2})),
+    }
+    sources = {"dmm": ["青空一花", "はな"], "avbase": ["青空一花", "山川三奈"]}
+    result = _rule(["青空一花"], sources, [_pending("山川三奈")], identity, stated=2)
+    assert _by_name(result)["山川三奈"] == ("withdrawn", "official_complete")
+    bracket = {"dmm": ["青空一花（はな）", "はな"], "avbase": ["青空一花", "山川三奈"]}
+    once = _rule(["青空一花"], bracket, [_pending("山川三奈")], stated=2)
+    assert _by_name(once)["山川三奈"] == ("pending", "single_source")
+
+
+def test_a_costar_mention_alone_only_waits_for_review():
+    """别人的页面写她共演: 只是线索, 不自动加人; 官方名单完整时结案并写明."""
+    sources = {"dmm": ["青空一花"]}
+    mention = [PagePerson("山川三奈", (), ("山川三奈",), False, "青空一花")]
+    waiting = _rule(["青空一花"], sources, pages=mention)
+    assert not waiting.added
+    assert _by_name(waiting)["山川三奈"] == ("pending", "single_source")
+    assert "青空一花" in waiting.entries[0]["basis"]
+    full = _rule(["青空一花"], sources, pages=mention, stated=1)
+    assert _by_name(full)["山川三奈"] == ("withdrawn", "official_complete")
+    own = [*mention, PagePerson("山川三奈", ("sougouwiki",))]
+    assert _by_name(_rule(["青空一花"], sources, pages=own))["山川三奈"] == ("adopted", "actor_pages")
