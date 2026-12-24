@@ -1,5 +1,6 @@
 """无前缀名为包内公开 API; 不经 ``amane.db.repos`` 导出面暴露."""
 
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -25,7 +26,7 @@ from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
-from ...utils.name_key import has_han_or_kana
+from ...utils.name_key import has_han_or_kana, is_placeholder_name
 from ...utils.name_key import match_key as compute_match_key
 from ..actor_lookup import (
     RELINK_NAMES_KEY,
@@ -1698,12 +1699,20 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
 # 展示名不入表. 空名或与展示名相同的项丢弃; 幂等可重复调用.
 
 
+def _alias_spelling(name: str) -> str:
+    """(fork) 只差大小写、全角半角的是同一个写法."""
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
 def _normalize_alias_names(names: Sequence[str], display_name: str) -> list[str]:
     out: list[str] = []
+    seen = {_alias_spelling(display_name)}  # (fork) 同一个写法只留第一个
     for n in names:
         n = (n or "").strip()
-        if not n or n == display_name or n in out or n.isdigit():  # (fork) 纯数字 (年份 / 编号) 不是别名
+        # (fork) 纯数字 (年份 / 编号) 与占位词 (出所不明) 不是别名
+        if not n or _alias_spelling(n) in seen or n.isdigit() or is_placeholder_name(n):
             continue
+        seen.add(_alias_spelling(n))
         out.append(n)
     return out
 
@@ -1757,7 +1766,8 @@ async def add_actor_aliases(session: AsyncSession, actor: Actor, names: Sequence
     if not candidates:
         return
     existing = set((await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor.id))).all())
-    missing = [n for n in candidates if n not in existing]
+    spelled = {_alias_spelling(n) for n in existing}  # (fork)
+    missing = [n for n in candidates if _alias_spelling(n) not in spelled]
     missing = await _drop_opposite_gender_aliases(session, actor, missing)
     if not missing:
         return
@@ -1789,7 +1799,7 @@ async def add_one_actor_alias(session: AsyncSession, actor: Actor, name: str) ->
     if not candidates:
         return False
     existing = set((await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor.id))).all())
-    if candidates[0] in existing:
+    if _alias_spelling(candidates[0]) in {_alias_spelling(n) for n in existing}:  # (fork)
         return False
     await add_actor_aliases(session, actor, [name])
     # 与异性演员同键的别名不写入 (``_drop_opposite_gender_aliases``): 以实际有没有这一行为准.
