@@ -128,6 +128,10 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "scraping.site_config.*.extra_number_prefixes[]",
         "scraping.title_noise_patterns[]",
         "watcher.media_extensions[]",
+        "ui.cover_marks[].background",  # (fork) 封面标记的名字与颜色, 不是凭据
+        "ui.cover_marks[].icon_color",  # (fork) 封面标记的名字与颜色, 不是凭据
+        "ui.cover_marks[].id",  # (fork) 封面标记的名字与颜色, 不是凭据
+        "ui.cover_marks[].text_color",  # (fork) 封面标记的名字与颜色, 不是凭据
     }
 )
 
