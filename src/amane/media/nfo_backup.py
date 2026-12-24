@@ -73,13 +73,13 @@ class NfoBackupError(RuntimeError):
 def backup_nfo(
     nfo_path: Path, *, library_root: Path | None = None, is_amane_output: AmaneOutputCheck | None = None
 ) -> NfoBackup:
-    """覆盖 ``nfo_path`` 之前保住旧内容, 返回做了什么与挪到了哪 (见 ``NfoBackup``)."""
+    """覆盖 ``nfo_path`` 之前保住旧内容, 返回做了什么与挪到了哪 (见 ``NfoBackup``).
+
+    现有 NFO 读不出时抛 ``OSError``: 不能当作「没有 NFO」接着覆盖.
+    """
     if not nfo_path.is_file():
         return NfoBackup(NfoBackupOutcome.NONE)
-    try:
-        content = nfo_path.read_bytes()
-    except OSError:
-        return NfoBackup(NfoBackupOutcome.NONE)
+    content = nfo_path.read_bytes()
     sha = hashlib.sha256(content).hexdigest()
     backup = nfo_backup_path(nfo_path)
     if not backup.exists():

@@ -50,7 +50,8 @@ from ..media import (
 )
 from ..media import write_nfo as write_nfo_file
 from ..media.archive_still import archive_refs  # (fork) 下架片剧照存档兜底
-from ..media.nfo_backup import NfoBackupOutcome, backup_existing_nfo
+from ..media.nfo_backup import NfoBackup, NfoBackupOutcome, backup_nfo
+from ..media.nfo_failure import nfo_backup_failed, undo_failed_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
@@ -849,6 +850,7 @@ async def execute_file_operations(
 
     subtitle_conflicts: list[SubtitleConflict] = []
     nfo_extra_backup = False
+    nfo_error: str | None = None  # (fork) NFO 没写成: 这个文件记失败, 视频 / 字幕照常处理
     try:
         # 写链接; 失败仍带 dest, 以便回写 MediaFile.path.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and paths.link is not None:
@@ -875,29 +877,36 @@ async def execute_file_operations(
         # 写入 NFO.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and write_nfo:
             nfo_options = config.nfo if config is not None else NfoConfig()
+            nfo_backup = NfoBackup(NfoBackupOutcome.NONE)
             if nfo_options.backup_existing:
-                nfo_extra_backup = (
-                    await backup_existing_nfo(
+                try:
+                    nfo_backup = await backup_nfo(
                         paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
                     )
-                    is NfoBackupOutcome.EXTRA_BACKUP
-                )
+                except OSError as exc:  # (fork) 旧 NFO 备份不了就不覆盖
+                    nfo_error = nfo_backup_failed(paths.nfo, exc)
+                nfo_extra_backup = nfo_backup.outcome is NfoBackupOutcome.EXTRA_BACKUP
             # 第三层依据: 这份 NFO 依据的值 / 来源 / 设置 (读不到第二层时为空, 不挡写盘).
             view = await nfo_names() if nfo_names is not None else NfoView(metadata, actor_genders)  # (fork)
             basis = await basis_for(view.metadata, nfo_options, view.actor_genders)
-            with output_owner(basis=basis):
-                await write_nfo_file(
-                    view.metadata,
-                    paths.nfo,
-                    nfo_options,
-                    has_subtitle=file_info.has_subtitle,
-                    definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
-                    frame_rate_label=frame_rate_label(media_file.video_frame_rate),
-                    format3d=effective_format3d(media_file, is_vr=metadata.vr),
-                    library_root=library_root,
-                    actor_genders=view.actor_genders,
-                    original_title=view.original_title,
-                )
+            if nfo_error is None:
+                nfo_failures: list[Exception] = []
+                with output_owner(basis=basis):
+                    written = await write_nfo_file(
+                        view.metadata,
+                        paths.nfo,
+                        nfo_options,
+                        has_subtitle=file_info.has_subtitle,
+                        definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
+                        frame_rate_label=frame_rate_label(media_file.video_frame_rate),
+                        format3d=effective_format3d(media_file, is_vr=metadata.vr),
+                        library_root=library_root,
+                        actor_genders=view.actor_genders,
+                        original_title=view.original_title,
+                        on_error=nfo_failures.append,
+                    )
+                if not written:
+                    nfo_error = await undo_failed_nfo(paths.nfo, nfo_backup, nfo_failures, library_root=library_root)
 
         # 字幕按模板落到 video_dest 侧.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and library is not None and subtitles:
@@ -933,6 +942,8 @@ async def execute_file_operations(
             outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=f"{type(exc).__name__}: {exc}"
         )
 
+    if org_result.outcome is PlaceOutcome.PLACED and nfo_error is not None:
+        return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=nfo_error)
     if org_result.outcome is PlaceOutcome.PLACED:
         logger.debug("file operations done", number=metadata.number, dest=str(org_result.dest), mode=str(move_mode))
         return FileOperationsResult(

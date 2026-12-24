@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import shutil
@@ -167,6 +168,18 @@ def staged_copy(source: Path, dest: Path) -> None:
         part.replace(dest)
     except BaseException:
         part.unlink(missing_ok=True)
+        raise
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """(fork) 文本先写到同目录临时名 (``part_path``) 再换名: 写到一半失败 (盘满 / 掉线) 不留半份, 原文件原样."""
+    part = part_path(path)
+    try:
+        part.write_text(text, encoding="UTF-8")
+        part.replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
         raise
 
 

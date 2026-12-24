@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from io import StringIO
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -415,6 +415,7 @@ async def write_nfo(
     library_root: Path | None = None,
     actor_genders: Mapping[str, ActorGender] | None = None,
     original_title: str | None = None,  # (fork) 片名写中文版时的日文原名, 写进 <originaltitle>
+    on_error: Callable[[Exception], None] | None = None,  # (fork) 返回 False 时的原因
 ) -> bool:
     """``options`` 为 None 时按 ``NfoConfig`` 默认值写出.
 
@@ -447,7 +448,7 @@ async def write_nfo(
             await asyncio.to_thread(
                 fsops.create,
                 nfo_path,
-                lambda: nfo_path.write_text(text, encoding="UTF-8"),
+                lambda: fsops.write_text_atomic(nfo_path, text),  # (fork)
                 library_root=library_root,
             )
         else:
@@ -455,7 +456,7 @@ async def write_nfo(
             def write_and_record() -> None:
                 # 判断「原来有没有」、写入、补记成果清单放在同一个线程里: 写完与记录之间被取消也不会漏记.
                 existed = os.path.lexists(nfo_path)
-                nfo_path.write_text(text, encoding="UTF-8")
+                fsops.write_text_atomic(nfo_path, text)  # (fork)
                 outputs.record_write(nfo_path, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
 
             await asyncio.to_thread(write_and_record)
@@ -464,6 +465,8 @@ async def write_nfo(
         await asyncio.to_thread(sync_after_write, nfo_path, library_root=library_root)
         return True
 
-    except Exception:
+    except Exception as exc:
         logger.exception("nfo write failed", path=str(nfo_path))
+        if on_error is not None:  # (fork) 原因交给调用方写进任务结果
+            on_error(exc)
         return False
