@@ -1731,3 +1731,14 @@ def test_the_newest_three_complete_survive_the_size_cap_whatever_else_keeps_them
     apply_retention(data, RetentionPolicy(keep_last=1, max_total_gb=1e-9), now=NOW, tz=UTC)
 
     assert [p.is_file() for p in made] == [False, False, True, True, True]
+
+
+def test_size_cap_selection_never_drops_a_held_backup() -> None:
+    items = [
+        br.BackupItem("amane.db", Path("old"), FIRST_DAY, 10, held=True),
+        br.BackupItem("amane.db", Path("new"), FIRST_DAY + timedelta(days=1), 10),
+    ]
+
+    selection = br.select_keep(items, RetentionPolicy(keep_last=1, max_total_gb=1e-9), UTC)
+
+    assert Path("old") in selection.keep
