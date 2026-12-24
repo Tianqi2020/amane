@@ -257,6 +257,16 @@ def _same_film(digital: MediaMetadata, mono: MediaMetadata) -> bool:
     return ratio >= 0.3 and bool(studio) and studio == _norm_text(mono.studio)
 
 
+def _same_work(digital: MediaMetadata, mono: MediaMetadata) -> bool:
+    """(fork) 比 ``_same_film`` 严: 标题相同, 再加发售日同一天或片长差 2 分钟以内. 给店铺前缀不同、没按片长判过的通販页用."""
+    title = _norm_text(digital.title)
+    if not title or title != _norm_text(mono.title):
+        return False
+    if mono.release and mono.release == digital.release:
+        return True
+    return mono.runtime is not None and digital.runtime is not None and abs(mono.runtime - digital.runtime) <= 2
+
+
 def _is_reissue_page(url: str, page: MediaMetadata) -> bool:
     """这一页是廉价再发版: 标题带再发标记 (「【アウトレット】」「廉価版」…), 或编号本身不带后缀而封面图在带再版后缀的目录下 (``7gvg450`` 的图在 ``7gvg450so``)."""
     if marker_kind(page.title) is EditionKind.REISSUE:
@@ -457,9 +467,11 @@ class DmmCrawler(Crawler):
         urls = await self._regular_before_reissue(urls, exact_ids, options, cache)
         # (fork) 库里已核实的商品编号在候选里: 它就是主来源, 先于 hint / 片长挑页 (版次重选 ``resolve_edition`` 照旧)
         pinned = self._pinned_url(urls, query)
+        dropped: list[str] = []  # (fork) 钉选时去掉的别的家族商品
         if pinned is not None:
             urls = [pinned, *(u for u in urls if u != pinned)]
-            urls = self._only_pinned_family(pinned, urls, query.number, exact_ids)
+            kept = self._only_pinned_family(pinned, urls, query.number, exact_ids)
+            dropped, urls = [u for u in urls if u not in kept], kept
         strong_hint = query.hint if query.hint is not None and pinned is None else None
         picked = await self._pick_by_hint(urls, strong_hint, options, cache) if strong_hint is not None else None
         if picked is not None:
@@ -551,6 +563,8 @@ class DmmCrawler(Crawler):
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
+        if result is not None and dropped and result.release_physical is None:  # (fork)
+            result = await self._other_family_mono(result, primary, dropped, exact_ids, options, cache)
         if result is not None and query.file_duration is not None:
             # 选中的商品片长与文件对不上: 同一部片的特典版 / 分割版另有 cid, 改用片长吻合的那个 (Q157; 流程见 ``dmm_editions``).
             primary, result = await resolve_edition(query, primary, urls, result, self._edition_hooks(options, cache))
@@ -584,6 +598,30 @@ class DmmCrawler(Crawler):
         if dropped:
             self.logger.info("pinned page keeps only its own product family", number=number, dropped=len(dropped))
         return [u for u in urls if u not in dropped]
+
+    async def _other_family_mono(
+        self,
+        result: MediaMetadata,
+        primary: str,
+        dropped: Sequence[str],
+        exact_ids: frozenset[str],
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> MediaMetadata:
+        """(fork) 同一部作品的通販页店铺前缀可能与配信页不同 (``61mdtm00012`` / ``84mdtm012``): 钉选去掉了别的家族后自己家族没有
+        实体版时, 只有标题一字不差、且发售日同一天 (或片长几乎相同) 的同号通販页才合并回来; 其余仍不碰."""
+        if _parse_category(primary) not in _MERGEABLE_PRIMARY:
+            return result
+        for url in self._mono_partners(primary, dropped, exact_ids):
+            try:
+                mono = await self._scrape_cached(url, options, cache)
+            except Exception as error:
+                self._note_partial("mono page failed, digital only", url, error)
+                continue
+            if mono is not None and _same_work(result, mono):
+                self.logger.info("physical page of another store prefix merged", url=url)
+                return merge_digital_mono(result, mono)
+        return result
 
     def _pinned_url(self, urls: Sequence[str], query: SearchQuery) -> str | None:
         """(fork) ``query.preferred_ids`` 里库里已核实的商品 (cid 相同、配信 / 通販相同) 对应的候选地址; 候选里没有 (回落到原选法, 记 debug) 或没有偏好为 ``None``.
