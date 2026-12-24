@@ -19,7 +19,10 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 import structlog
 
-from .. import failures  # (fork)
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..db.models import Library, MediaFile
 from ..library.rules import is_in_reserved_dir
 from ..organize.duplicates import FileVersion, are_duplicates, file_version, web_runtimes_of
@@ -247,7 +250,8 @@ async def _refresh_unlocked(repo: Repository, alerts: _AlertSink | None, library
                 scope |= peers
                 found = await find_scan_only_duplicates(repo, scope)
         names = {lib.id: lib.name for lib in await repo.list_libraries()}
-    except Exception:
+    except Exception as exc:
+        task_issues.warn("扫描库的同番号检查 (原有提醒保持不变)", "", exc)  # (fork)
         logger.warning("scan-only duplicate check failed", exc_info=True)
         return 0
     asked = found.keys() if library_ids is None else library_ids & found.keys()

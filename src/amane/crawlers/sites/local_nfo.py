@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
+from ... import task_issues  # (fork)
 from ...enums import SiteName
 from ...library import outputs
 from ...net.connectivity import ConnectivityOutcome, SkipReason
@@ -400,6 +401,7 @@ class LocalNfoCrawler(Crawler):
         result = parse_nfo(found.content, query.number, tag_rules=self._tag_rules)
         if result is None:
             self.logger.warning("nfo unparsable", path=str(path))
+            task_issues.warn("读旧 NFO", path.name, "文件内容不是合法的 NFO, 这次没用上")  # (fork)
             return None
         self.logger.info("hit", path=str(path), title=result.title, duration_s=elapsed)
         return result

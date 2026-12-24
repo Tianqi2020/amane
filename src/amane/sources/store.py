@@ -557,7 +557,8 @@ class SourcesStore:
             rows = await ao.current_rows(conn, RESOURCE_FETCHES, {"url": url, "method": "GET"}, limit=1)
         except DatabaseUnavailable:
             return None
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources resource fetch lookup failed", url=url, exc_info=True)
             return None
         if not rows:
@@ -581,10 +582,11 @@ class SourcesStore:
                 rows = await cur.fetchall()
             return {str(site): datetime.fromisoformat(str(at)) for site, at in rows if site and at}
         except DatabaseUnavailable:
-            return {}
-        except Exception:
+            return None
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources snapshot times lookup failed", subject_key=subject_key, exc_info=True)
-            return {}
+            return None
 
     async def actor_snapshot_ids(self, actor_id: int) -> list[tuple[str, dict[str, str]]]:
         """(fork, 审查第 3 轮) 这位演员归档过的全部站点快照 (含已被取代的) 给过的外部编号: ``(站点, provider_ids)``; 库不可用 / 出错返回空."""
@@ -603,7 +605,8 @@ class SourcesStore:
             return out
         except DatabaseUnavailable:
             return []
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources actor ids lookup failed", actor_id=actor_id, exc_info=True)
             return []
 
@@ -623,7 +626,8 @@ class SourcesStore:
             return {(int(i), str(site)): (str(kind), datetime.fromisoformat(str(at))) for i, site, kind, at in rows}
         except DatabaseUnavailable:
             return {}
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources actor attempts lookup failed", exc_info=True)
             return {}
 
@@ -645,7 +649,8 @@ class SourcesStore:
             return min(found) if found else None
         except DatabaseUnavailable:
             return None
-        except Exception:
+        except Exception as exc:
+            failures.note("sources_read", "来源库一直读不出", exc)  # (fork)
             logger.error("sources live-since lookup failed", exc_info=True)
             return None
 

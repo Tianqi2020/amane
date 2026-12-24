@@ -520,6 +520,8 @@ def _patch_nfo(
     found = _locate_nfo(video_path, nfo_path, trailer_pattern)
     if found is NfoLookup.NONE:
         return FileMarksNfoResult(outcome=FileMarksNfoOutcome.NO_NFO)
+    if found is NfoLookup.UNREADABLE:  # (fork)
+        return _failed(video_path, "视频所在目录读不出, 不知道有没有 NFO")
     if found is NfoLookup.AMBIGUOUS:
         return FileMarksNfoResult(outcome=FileMarksNfoOutcome.AMBIGUOUS)
     nfo = found
@@ -748,6 +750,8 @@ def patch_nfo_rating(
     found = _locate_nfo(video_path, nfo_path, trailer_pattern)
     if found is NfoLookup.NONE:
         return NfoRatingResult(outcome=NfoRatingOutcome.NO_NFO)
+    if found is NfoLookup.UNREADABLE:  # (fork)
+        return NfoRatingResult(outcome=NfoRatingOutcome.FAILED, reason="视频所在目录读不出, 不知道有没有 NFO")
     if found is NfoLookup.AMBIGUOUS:
         return NfoRatingResult(outcome=NfoRatingOutcome.AMBIGUOUS)
     nfo = found

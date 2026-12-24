@@ -19,6 +19,7 @@ from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
 from .recycle import (
+    BATCH_MANIFEST_NAME,
     LedgerUnreadable,
     TrashBatchKind,
     batch_originals,
@@ -89,12 +90,20 @@ def purge_expired(
         return summary
     try:
         children = [child for child in trash_dir.iterdir() if child.is_dir() and not is_reparse(child)]
-    except OSError:
+    except FileNotFoundError:
         return summary
+    except OSError as exc:  # (fork) 列不出不是「没有批次」
+        summary.failed.append(f"{TRASH_DIRNAME}: 回收目录读不出, {failures.reason_of(exc)}")
+        failures.note(f"trash_list:{library_root}", "回收目录读不出, 到期清理没做", exc)
+        return summary
+    failures.ok(f"trash_list:{library_root}")
     batches: list[tuple[datetime, Path]] = []
     unreadable: LedgerUnreadable | None = None  # (fork)
     for child in children:
         manifest = read_manifest(child)
+        if manifest is None and (child / BATCH_MANIFEST_NAME).exists():  # (fork) 清单在但读不出
+            summary.failed.append(f"{child.name}: 批次清单读不出, 这一批不会自动清理")
+            logger.warning("trash batch manifest unreadable", batch=str(child))
         if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
             if keep is not None and keep(batch_originals(child)):  # (fork) 里面有暂停处理的片: 不自动永久删除
                 summary.kept.append(child.name)

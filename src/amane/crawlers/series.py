@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..net.errors import FailureReason, SourceError
 from .models import MediaMetadata, SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
@@ -68,7 +69,8 @@ class SeriesCatalogSource:
         try:
             async with self._r18_db.session() as session:
                 found = await R18Repository(session).list_maker_series(number)
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("从 r18 查片商系列", number, exc)  # (fork)
             logger.warning("r18 maker series lookup failed", number=number, exc_info=True)
             return []
         return [SeriesRef(id=str(s.id), name=s.name_ja) for s in found if s.id is not None and s.name_ja]
@@ -114,7 +116,8 @@ class SeriesCatalogSource:
         try:
             async with self._r18_db.session() as session:
                 return await R18Repository(session).work_traits(content_ids, sorted(RELEVANT_CATEGORY_IDS))
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("从 r18 查系列作品片长与分类 (这次只按标题判)", "", exc)  # (fork)
             logger.warning("r18 work traits failed", exc_info=True)
             return None
 

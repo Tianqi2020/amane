@@ -723,6 +723,7 @@ class DmmCrawler(Crawler):
             async with self._r18_db.session() as session:
                 return await R18Repository(session).find_mono_content_ids(number)
         except Exception as exc:
+            task_issues.warn("从 r18 查 DMM 通販编号", number, exc)  # (fork)
             self.logger.warning("r18 mono lookup failed", number=number, error=str(exc))
             return []
 

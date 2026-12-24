@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..enums import Language
 from .rules import fold, usable_candidate
 
@@ -88,6 +89,7 @@ async def load_mdcx(
         try:
             downloaded = await client.get_text(url)
         except Exception as exc:
+            task_issues.warn("下载演员名对照表 (沿用旧文件)", "", exc)  # (fork)
             logger.warning("mdcx actor mapping download failed", error=str(exc))
         else:
             if parse_mdcx_actor_xml(downloaded, target):

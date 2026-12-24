@@ -230,7 +230,8 @@ async def _mirror_products(
     try:
         async with asyncio.timeout(_MIRROR_TIMEOUT_S), r18_db.session() as session:
             rows = await R18Repository(session).find_edition_rows(number, anchor_cid=anchor_cid)
-    except SQLAlchemyError, OSError, TimeoutError:
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
+        task_issues.warn("从 r18 查同一部片的各版本", number, exc)  # (fork)
         logger.warning("r18 edition lookup failed", number=number, exc_info=True)
         return None
     return [to_product(number, row) for row in rows]

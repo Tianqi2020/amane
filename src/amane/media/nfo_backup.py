@@ -125,6 +125,8 @@ class NfoLookup(StrEnum):
     NONE = "none"
     AMBIGUOUS = "ambiguous"
     """没有同名文件, 而其它候选不止一个, 无法确定取哪个."""
+    UNREADABLE = "unreadable"
+    """(fork) 视频所在目录读不出: 不知道有没有."""
 
 
 def locate_beside_video(video_path: Path, same_name: Path, matches: Callable[[Path], bool]) -> Path | NfoLookup:
@@ -133,8 +135,10 @@ def locate_beside_video(video_path: Path, same_name: Path, matches: Callable[[Pa
         return same_name
     try:
         others = [p for p in video_path.parent.iterdir() if p.is_file() and matches(p)]
-    except OSError:
+    except FileNotFoundError, NotADirectoryError:
         return NfoLookup.NONE
+    except OSError:
+        return NfoLookup.UNREADABLE
     if len(others) > 1:
         return NfoLookup.AMBIGUOUS
     return others[0] if others else NfoLookup.NONE
@@ -149,6 +153,8 @@ def _find_backup(video_path: Path) -> Path | RestoreOutcome:
     found = locate_beside_video(video_path, nfo_backup_path(video_path.with_suffix(NFO_SUFFIX)), is_nfo_backup)
     if found is NfoLookup.AMBIGUOUS:
         return RestoreOutcome.AMBIGUOUS
+    if found is NfoLookup.UNREADABLE:  # (fork)
+        return RestoreOutcome.FAILED
     if found is NfoLookup.NONE:
         return RestoreOutcome.NO_BACKUP
     return found

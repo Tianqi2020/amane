@@ -331,7 +331,10 @@ def _read_worklog(path: Path) -> list[list[str]]:
     try:
         with path.open(encoding="utf-8-sig", errors="replace", newline="") as handle:
             return [row for row in csv.reader(handle) if row]
-    except OSError:
+    except FileNotFoundError:
+        return []
+    except OSError as exc:  # (fork) 读不出不是「没有记录」
+        task_issues.warn("读整理记录表", path.name, exc)
         return []
 
 
