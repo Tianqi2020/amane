@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.db.models import TaskType
+from amane.db.models import TaskStatus, TaskType
+from amane.db.repos.rule_reruns import RuleRecompute
 from amane.handlers import ScrapePayload
-from amane.handlers.facet_rule_rerun import FacetRuleRerun
+from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun
 from amane.lineage.rule_changes import RULE_CHANGES
+from amane.parsing import ContentType
 from amane.sources.answered import invalid_before
 
 from .test_scrape_parts import _env, _new_task, _recorder, _Site
@@ -57,3 +60,38 @@ async def test_queued_refetch_really_asks_the_site_that_once_said_no(
 def test_old_answers_of_the_site_no_longer_count() -> None:
     change = next(c for c in RULE_CHANGES if c.id == "a3-cast2")
     assert invalid_before("sougouwiki_film") >= change.effective_at
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refetch_is_queued_before_the_rule_is_marked_done(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """排补取时中断: 登记不算做完, 下次接着排."""
+    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"a3-cast2"}), "run", None)
+    monkeypatch.setattr(repo, "rule_recomputes", AsyncMock(return_value=[recompute]))
+    hook = FacetRuleRerun(repo, lambda: None)
+    mark = AsyncMock()
+    monkeypatch.setattr(hook, "_mark", mark)
+    monkeypatch.setattr(hook, "_queue_refetch", AsyncMock(side_effect=RuntimeError("中断")))
+
+    with pytest.raises(RuntimeError):
+        await hook._advance_movies(SimpleNamespace(path="unused"), {c.id for c in RULE_CHANGES if c.id != "a3-cast2"})
+
+    mark.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refetch_is_not_queued_twice(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """排完补取、记完成之前中断: 再走到时不重复排 (前一组做没做完都一样)."""
+    films = [("MIDV-123", ContentType.CENSORED, "")]
+    monkeypatch.setattr(repo, "films_waiting_for_cast_list", AsyncMock(return_value=films))
+    hook = FacetRuleRerun(repo, lambda: None)
+
+    await hook._queue_refetch({"a3-cast2"})
+    for task in await repo.rerun_tasks(REFETCH_SOURCE):
+        assert task.status is TaskStatus.QUEUED
+    monkeypatch.setattr(repo, "rerun_active", AsyncMock(return_value=False))
+    await hook._queue_refetch({"a3-cast2"})
+
+    assert len(await repo.rerun_tasks(REFETCH_SOURCE)) == 1
+    assert len(await repo.rerun_groups(REFETCH_SOURCE, ["a3-cast2"])) == 1

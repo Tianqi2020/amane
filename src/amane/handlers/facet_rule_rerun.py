@@ -208,9 +208,11 @@ class FacetRuleRerun:
             await mark_rerun(store, ids, run_id=run_id, task_id=task_id)
 
     async def _queue_refetch(self, ids: Collection[str]) -> None:
-        """(fork) 刚记完的影片登记里要联网补取的兜底来源: 给等它名单的片各排一次只补这个站的刮削 (只这一次: 登记记完就不再走到)."""
+        """(fork) 刚记完的影片登记里要联网补取的兜底来源: 给等它名单的片各排一次只补这个站的刮削 只排一次: 排过的 (中断后再走到) 不重排."""
         for change in self._all:
             if change.id not in ids:
+                continue
+            if change.refetch and await self._repo.rerun_groups(REFETCH_SOURCE, [change.id]):
                 continue
             for site in change.refetch:
                 films = await self._repo.films_waiting_for_cast_list(site)
@@ -242,10 +244,10 @@ class FacetRuleRerun:
                 continue
             ids = [i for i in pending_movie_rules(done | marked, self._all) if i in recompute.rule_ids]
             if ids:
+                await self._queue_refetch(ids)  # 先排补取再记完成: 两步之间中断, 下次还走得到这里
                 await self._mark(store, ids, run_id=recompute.run_id, task_id=recompute.task_id)
                 marked |= set(ids)
                 logger.info("rule rerun finished", source="rule_rerun", rule_changes=ids, task_id=recompute.task_id)
-        await self._queue_refetch(marked)
         left = set(pending_movie_rules(done | marked, self._all))
         if not left:
             return marked
