@@ -131,13 +131,15 @@ async def test_requeue_old_failures_survives_interrupt(repo: Repository) -> None
 async def test_pool_sized_by_concurrency_and_warns(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert pool_limits(4, 0) == (10, 40)
     assert pool_limits(32, 200) == (10, 464)
-    monkeypatch.setattr(WatchedQueuePool, "warn_after", 0.05)
     engine = await create_async_engine_from_path(tmp_path / "p.db", pool=(1, 0))
     try:
         with structlog.testing.capture_logs() as logs:
             structlog.contextvars.bind_contextvars(task_id=42, task_type="scrape")
             held = await engine.connect()
             structlog.contextvars.clear_contextvars()
+            # 建库时的连接在忙机器上也可能超过告警时间并占掉限频窗口: 占住唯一的连接之后才调短并清零
+            monkeypatch.setattr(WatchedQueuePool, "warn_after", 0.05)
+            engine.pool._last_warn = float("-inf")  # type: ignore[attr-defined]
             waiter = asyncio.create_task(engine.connect().start(), name="waiter")
             async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
                 while not any(e["event"] == "waiting for a database connection" for e in logs):

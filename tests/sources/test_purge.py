@@ -1646,6 +1646,7 @@ async def test_expire_row_copies_retention_days_from_a_new_row(env: Env) -> None
     assert (expire_row["retention_days"], expire_row["retention_months"]) == (77, None)
 
 
+@pytest.mark.asyncio
 async def test_old_search_page_is_released_once_a_newer_miss_exists(env: Env) -> None:
     """(fork, Q166) 搜不到的旧搜索页: 同片同站有了更新的「搜不到」且旧的过了保留期才清; 详情页和最新那次的页面不动."""
     search = replace(_page(b"old-search"), url="https://x.test/search?q=AAA-001")
@@ -1663,3 +1664,8 @@ async def test_old_search_page_is_released_once_a_newer_miss_exists(env: Env) ->
     assert report.pages == 1 and report.page_fetches == 1
     assert await count(env, "page_fetches") == before - 1
     assert await count(env, "fetch_attempts") == 2
+    # 回收包能还原; 还原回来的搜索页在保留期内不再被清
+    restored = await env.purger.restore(report.purge_id or 0)
+    assert restored.page_fetches == 1 and await count(env, "page_fetches") == before
+    again = await purge(env)
+    assert (again.page_fetches, again.pages) == (0, 0) and await count(env, "page_fetches") == before

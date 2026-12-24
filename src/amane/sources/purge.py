@@ -487,11 +487,12 @@ class SourcesPurger:
         async with conn.execute(
             f"SELECT p.id, p.attempt_id, p.url, p.page_sha256 FROM {PAGE_FETCHES} p "
             f"JOIN {FETCH_ATTEMPTS} a ON a.id = p.attempt_id "
-            "WHERE p.snapshot_id IS NULL AND a.outcome = 'miss' AND a.fetched_at < ? AND EXISTS ("
+            "WHERE p.snapshot_id IS NULL AND a.outcome = 'miss' AND a.fetched_at < ? "
+            "AND (p.restored_at IS NULL OR p.restored_at < ?) AND EXISTS ("  # (fork) 还原回来的同样豁免
             f"SELECT 1 FROM {FETCH_ATTEMPTS} b WHERE b.subject_kind = a.subject_kind AND b.subject_key = a.subject_key "
             "AND b.site_key = a.site_key AND b.outcome = 'miss' AND (b.fetched_at, b.id) > (a.fetched_at, a.id)) "
             "ORDER BY p.id",
-            [cut],
+            [cut, cut],
         ) as cur:
             for pf_id, attempt_id, url, sha in await cur.fetchall():
                 if is_search_url(url or ""):
@@ -656,7 +657,7 @@ class SourcesPurger:
             # 清理记录里的保留期记预览时的值 (分界时刻就是按它算的), 不记确认时设置里的当前值
             days = expect.retention_days if expect is not None else retention_days
             report = self._report(plan, dry_run=False, cutoff=cutoff, days=days, scope=scope, blocked=None)
-            if not plan.snapshot_ids and not plan.resource_fetch_ids:
+            if not plan.snapshot_ids and not plan.resource_fetch_ids and not plan.page_fetch_ids:
                 return report
             archive_dir = self._archive()
             try:
@@ -1146,7 +1147,7 @@ class SourcesPurger:
                 continue
             assert item.table is not None
             inserted_rows, skipped_ids = await self._insert_rows(conn, item.table, item.rows)
-            if item.table in (SNAPSHOTS, RESOURCE_FETCHES):
+            if item.table in (SNAPSHOTS, RESOURCE_FETCHES, PAGE_FETCHES):
                 # 还原出来的行记 ``restored_at``: 保留期内不再被清 (见 ``_plan``), 否则刚还原就又被同一规则清走
                 for chunk in _chunks([int(r["id"]) for r in inserted_rows]):
                     await conn.execute(
