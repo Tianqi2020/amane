@@ -5,6 +5,8 @@
   库里值核对过 (多源或人工)、这次又凑不齐两组支持的, 不重投.
 - **三围**: 同一页三项都在英寸范围的先换算成厘米; 按独立来源组多数, 平了按来源顺序. 各站本来就写得不一样, 不请人看.
 
+用户定过的值 (手填、在待审里点过保留、撤销改动后还原的, ``user_decided``) 不由程序换掉.
+
 纯函数, 不读库."""
 
 from __future__ import annotations
@@ -16,14 +18,16 @@ from datetime import date, timedelta
 from fractions import Fraction
 
 from ..crawlers.actor import ActorMetadata
-from .actor_basis import MANUAL_ORIGIN
+from .actor_basis import KIND_MANUAL, MANUAL_ORIGIN, basis_key, parse_basis
 from .actor_identity import (
+    BIRTHDAY_NEAR_DAYS,
     LIBRARY_SITE,
     NUMERIC_TOLERANCE,
     TIEBREAK_FIELDS,
     Evidence,
     FieldVote,
     LibraryValue,
+    _year_gap,
     source_group,
     vote_fields,
 )
@@ -46,6 +50,24 @@ class Settled:
     winner_site: str
     """``LIBRARY_SITE`` = 保留库里现值."""
     reason: str
+
+
+def user_decided(
+    current: Mapping[str, object], field_sources: Mapping[str, str], restored: Mapping[str, Sequence[object]]
+) -> frozenset[str]:
+    """现值是用户定的字段: 来源记 ``manual``、依据是人工确认保留、或现值就是用户撤销改动后还原的那个."""
+    out: set[str] = set()
+    for name, value in current.items():
+        if value in (None, ""):
+            continue
+        basis = parse_basis(field_sources.get(basis_key(name)))
+        if (
+            (field_sources.get(name) or "").partition(":")[0] == MANUAL_ORIGIN
+            or (basis is not None and basis[0] == KIND_MANUAL and basis[2] == str(value))
+            or str(value) in {str(v) for v in restored.get(name, ())}
+        ):
+            out.add(name)
+    return frozenset(out)
 
 
 def _same_birthday(value: str, site: str, stored: str) -> bool:
@@ -109,11 +131,18 @@ def _birthday(
     site = vote.winner_site or ""
     if kept and _same_birthday(str(vote.winner), site, kept):
         return Settled(kept, LIBRARY_SITE, f"按来源档次与独立来源多数重投仍是库里的 {kept}: 保留")
+    backers = {source_group(s) for s, v in given.items() if v == str(vote.winner) and s != origin}
+    if kept and len(backers) < 2 and (gap := _year_gap(vote.winner, kept)) is not None and gap >= BIRTHDAY_NEAR_DAYS:
+        return None  # (用户 12-16) 单一来源给出差一年以上的新生日: 一律转人工
     return Settled(vote.winner, site, f"按来源档次与独立来源多数重投, 采用 {vote.winner} ({site})")
 
 
 def _measurement(
-    field: str, metas: Mapping[str, ActorMetadata], stored: LibraryValue | None, order: Sequence[str]
+    field: str,
+    metas: Mapping[str, ActorMetadata],
+    stored: LibraryValue | None,
+    order: Sequence[str],
+    verified: bool = False,
 ) -> Settled | None:
     rank = {site: i for i, site in enumerate(order)}
     given = sorted(
@@ -122,6 +151,11 @@ def _measurement(
     )
     if not given:
         return None
+    kept = stored.value if stored is not None else None
+    origin = stored.origin.partition(":")[0] if stored is not None else ""
+    # 核对过的库里值算一票 (它记录的来源这次又给了值时不另算)
+    if verified and isinstance(kept, int) and source_group(origin) not in {source_group(s) for s, _ in given}:
+        given.append((LIBRARY_SITE, kept))
     clusters: list[tuple[int, list[str]]] = []
     for site, value in given:
         for rep, sites in clusters:
@@ -138,8 +172,11 @@ def _measurement(
     # 聚类按来源顺序建, 同票取靠前的
     best = max(range(len(clusters)), key=lambda i: (score[i], -i))
     value, sites = clusters[best]
+    if score.count(score[best]) > 1 and any(
+        LIBRARY_SITE in members and score[i] == score[best] for i, (_, members) in enumerate(clusters)
+    ):
+        return None  # 和核对过的库里值打平: 保留原值, 留给人看
     how = "独立来源组多数" if score.count(score[best]) == 1 else "票数相同按来源顺序"
-    kept = stored.value if stored is not None else None
     if isinstance(kept, int) and abs(kept - value) <= NUMERIC_TOLERANCE[field]:
         return Settled(kept, LIBRARY_SITE, f"{how}取 {value}, 与库里的 {kept} 一致: 保留")
     return Settled(value, sites[0], f"{how}, 采用 {value} ({sites[0]})")
@@ -154,19 +191,21 @@ def settle_conflict(
     order: Sequence[str],
     tiers: Mapping[str, str] | None = None,
     verified: bool = False,
+    decided: bool = False,
 ) -> Settled | None:
-    """``metas`` 是本人的各站页面 (没采用的不给), ``stored`` 是库里现值, ``verified`` 表示它经过多源核对或人工审定;
+    """``decided``: 库里现值是用户定的, 不换.
+    ``metas`` 是本人的各站页面 (没采用的不给), ``stored`` 是库里现值, ``verified`` 表示它经过多源核对或人工审定;
     定不了返回 ``None`` (留给人看)."""
     metric = {site: sane_profile(meta) for site, meta in metas.items()}
     found: Settled | None = None
     if field == "birthday":
         found = _birthday(metric, evidence, stored, order, tiers, verified)
     elif field in MEASUREMENTS:
-        found = _measurement(field, metric, stored, order)
+        found = _measurement(field, metric, stored, order, verified)
     if found is None or stored is None or found.winner_site == LIBRARY_SITE:
         return found
-    # 人工写入的值不由程序改
-    return None if stored.origin.partition(":")[0] == MANUAL_ORIGIN else found
+    # 人工写入 / 确认 / 还原过的值不由程序改
+    return None if decided or stored.origin.partition(":")[0] == MANUAL_ORIGIN else found
 
 
 def settle_votes(
@@ -176,6 +215,7 @@ def settle_votes(
     evidence: Mapping[str, Evidence],
     stored: Mapping[str, LibraryValue],
     verified: Collection[str] = (),
+    decided: Collection[str] = (),
     order: Sequence[str],
     tiers: Mapping[str, str] | None = None,
 ) -> None:
@@ -191,6 +231,7 @@ def settle_votes(
             order=order,
             tiers=tiers,
             verified=name in verified,
+            decided=name in decided,
         )
         if found is not None:
             votes[name] = dataclasses.replace(

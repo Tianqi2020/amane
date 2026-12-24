@@ -86,3 +86,22 @@ async def test_values_removed_from_the_actor_are_recorded_and_stay_restored(repo
     assert actor is not None and actor.birthplace == "どこかで育ちました。"
     again = await fix_profile(repo, actor, merged, resolution, pages, await repo.restored_actor_values(mine.id))
     assert again.birthplace == "どこかで育ちました。"
+
+
+async def test_an_id_already_hers_stays_when_both_sides_have_evidence(repo: Repository, monkeypatch) -> None:
+    async with repo._write_session() as session:
+        other = Actor(name="架空庚子", provider_ids={"tmdb": "8"})
+        mine = Actor(name="架空辛子", provider_ids={"tmdb": "8"})
+        session.add_all([other, mine])
+        await session.commit()
+    assert mine.id is not None and other.id is not None
+
+    async def evidence(*_args: object) -> int:
+        return 20
+
+    monkeypatch.setattr(repo, "provider_id_evidence", evidence)
+    page = ActorMetadata(name="架空辛子", film_numbers=["AAA-001"], provider_ids={"tmdb": "8"})
+    fixed = await _scrape_page(repo, mine, page)
+    assert fixed.provider_ids.get("tmdb") == "8"
+    owner = await repo.get_actor(other.id)
+    assert owner is not None and owner.provider_ids == {"tmdb": "8"}

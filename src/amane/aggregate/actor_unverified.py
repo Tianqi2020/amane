@@ -7,6 +7,9 @@
 2. 编号链: 她别的核对通过的页面给出的「这个站的人物编号」就是这一页 -> 是她.
 3. 作品表: 页面作品表和她别的核对通过页面的作品表有相同番号 (或同一天发售、标题相近) -> 是她. 通用短名要 2 部;
    页面上根本没列她的名字时要 ``MIN_UNNAMED`` 部 (与 ``actor_identity`` 的跨站作品号放行同一门槛).
+   合集 (很多演员的资料页都列着的片, ``shared``) 不计数; 计数不足 ``MIN_CORROBORATED`` 部时另要一条旁证 (和她别的已采用页面
+   合计够这么多部, 或生日一致), 没有的留待审, 经这条路认的页面不用来撤别人的外部编号.
+   和两个以上来源组的已采用页面都有 ``MIN_CORROBORATED`` 部相同的直接认 (按罗马字归页的站也认).
    按罗马字归页的站 (``NAME_KEYED_SITES``) 一页可能混几个人, 它的作品表与编号不当这类证据.
    (和库里影片重合的页面在 ``actor_identity.assess_film_overlap`` 就已核对通过.)
 4. 页面作品表盖得住她的出道时间, 和库里及核对通过的页面一部都不同, 能比的片不少于 ``MIN_COMPARABLE`` 部 -> 没有证据是她, 依据写明比了几部.
@@ -20,7 +23,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -39,6 +42,7 @@ from .actor_identity import (
     identity_key,
     is_namesake_page,
     snapshot_fingerprint,
+    source_group,
 )
 from .name_strength import is_generic_name
 from .page_claims import own_page_ids
@@ -48,6 +52,12 @@ MIN_COMPARABLE = 3
 
 MIN_UNNAMED = 3
 """页面上没有一个名字是她的展示名时, 经作品表认人至少要几部相同."""
+
+MIN_CORROBORATED = 3
+"""作品表相同的不到这么多部时, 要另一条旁证才认."""
+
+COMPILATION_ACTORS = 8
+"""一部片被这么多位演员的资料页列着就当合集, 不作身份依据."""
 
 NAME_KEYED_SITES = frozenset({"javdatabase"})
 """页面按名字的罗马字归在一起的站."""
@@ -67,6 +77,14 @@ class Proof:
     kind: ChainKind
     reason: str
     common: int = 0
+    weak: bool = False
+    """作品相同的太少、又没有旁证: 不采用, 留待审."""
+    thin: bool = False
+    """认得下, 但相同的不到 ``MIN_CORROBORATED`` 部: 不用来撤别人的外部编号."""
+
+
+def _films(page: ActorMetadata) -> set[str]:
+    return {fold_number(n) for n in page.film_numbers if n}
 
 
 def chain_evidence(
@@ -75,8 +93,23 @@ def chain_evidence(
     verified: Mapping[str, ActorMetadata],
     refs: FilmRefs,
     display_name: str,
+    *,
+    adopted: Mapping[str, ActorMetadata] | None = None,
+    shared: Collection[str] = (),
 ) -> Proof | None:
-    """经她别的核对通过的页面 (``verified``: 站 -> 快照) 证明 ``meta`` 这一页就是她 (规则 2、3)."""
+    """经她别的核对通过的页面 (``verified``: 站 -> 快照) 证明 ``meta`` 这一页就是她 (规则 2、3).
+    ``adopted`` 是她已采用的页面 (含核对通过的), ``shared`` 是合集番号."""
+    accepted = {s: m for s, m in {**(adopted or {}), **verified}.items() if s != site and s not in NAME_KEYED_SITES}
+    listed = _films(meta) - refs.unproven
+    numbers = listed - set(shared)
+    backing = {s: hit for s, m in accepted.items() if len(hit := numbers & _films(m)) >= MIN_CORROBORATED}
+    if len({source_group(s) for s in backing}) >= 2:
+        hit = set().union(*backing.values())
+        return Proof(
+            ChainKind.FILMS,
+            f"页面作品表和两个以上来源组的已采用页面 ({'、'.join(sorted(backing))}) 各有 {MIN_CORROBORATED} 部以上相同",
+            len(hit),
+        )
     if site in NAME_KEYED_SITES:
         return None
     others = {s: m for s, m in verified.items() if s != site and s not in NAME_KEYED_SITES}
@@ -85,30 +118,35 @@ def chain_evidence(
         for key, value in own.items():
             if normalize_id(key, page.provider_ids.get(key)) == value:
                 return Proof(ChainKind.PAGE_ID, f"核对通过的 {other} 页面给出的人物编号 ({key}) 就是这一页")
-    numbers = {fold_number(n) for n in meta.film_numbers if n} - refs.unproven
     need = 2 if is_generic_name(meta.name or "") or is_generic_name(display_name) else 1
     listed_names = {identity_key(n) for n in (meta.name, meta.current_name, *meta.aliases) if n}
     if identity_key(display_name) not in listed_names:
         need = MIN_UNNAMED
     hits: set[str] = set()
+    all_hits: set[str] = set()
     by_site: list[str] = []
     for other, page in sorted(others.items()):
-        same = numbers & {fold_number(n) for n in page.film_numbers if n}
+        same = numbers & _films(page)
+        all_hits |= listed & _films(page)
         dated = _dated_title_matches(
             meta,
             build_film_refs(("", [title], day) for title, day in page.film_dates.items()),
         )
+        all_hits |= set(dated)
         if same or dated:
             hits |= same or set(dated)
             by_site.append(other)
-    if len(hits) >= need:
-        sample = "、".join(sorted(hits)[:3])
-        return Proof(
-            ChainKind.FILMS,
-            f"页面作品表和她核对通过的页面 ({'、'.join(by_site)}) 有 {len(hits)} 部相同 ({sample})",
-            len(hits),
-        )
-    return None
+    if len(all_hits) < need:
+        return None
+    sample = "、".join(sorted(hits)[:3])
+    reason = f"页面作品表和她核对通过的页面 ({'、'.join(by_site)}) 有 {len(hits)} 部相同 ({sample})"
+    if len(hits) >= MIN_CORROBORATED:
+        return Proof(ChainKind.FILMS, reason, len(hits))
+    total = numbers & set().union(*(_films(m) for m in accepted.values()))
+    same_birthday = bool(meta.birthday) and any(m.birthday == meta.birthday for m in accepted.values())
+    if len(hits) >= need and (len(total) >= MIN_CORROBORATED or same_birthday):
+        return Proof(ChainKind.FILMS, reason, len(hits), thin=True)
+    return Proof(ChainKind.FILMS, reason, len(hits), weak=True)
 
 
 def comparable_films(meta: ActorMetadata, verified: Mapping[str, ActorMetadata], refs: FilmRefs) -> int:
@@ -133,7 +171,9 @@ def not_adopted(
     theirs = set(refs.numbers)
     for page in verified.values():
         theirs |= {fold_number(n) for n in page.film_numbers if n}
-    if compared >= MIN_COMPARABLE and not numbers & theirs:
+    if common := len(numbers & theirs):
+        return NO_EVIDENCE, f"不采用: 页面作品表和库里及核对通过页面有 {common} 部相同, 还不足以认定是她. {why}"
+    if compared >= MIN_COMPARABLE:
         return (
             NO_EVIDENCE,
             f"没有证据是她, 不采用: 页面作品表盖得住她的出道时间, 和库里及核对通过页面的 {compared} 部作品一部都不同. {why}",
@@ -169,12 +209,18 @@ def apply_chain(
     present: Mapping[str, ActorMetadata],
     refs: FilmRefs | Mapping[str, FilmRefs],
     display_name: str,
+    shared: Collection[str] = (),
 ) -> None:
     """页面主名不是展示名、没有作品证据的页面, 经直接核对通过的页面能证明是她的, 记为作品核对通过 (只认直接核对通过的一层, 不层层传递)."""
     verified = verified_pages(res, present)
-    if not verified:
-        return
     own = identity_key(display_name or "")
+    adopted = dict(verified)
+    for site, meta in present.items():  # 主名就是她、没被排除的页面
+        kept = res.assessments[site].evidence is not Evidence.FOREIGN and site not in res.status
+        if kept and meta.name and identity_key(meta.name) == own:
+            adopted[site] = meta
+    if not adopted:
+        return
     for site, meta in present.items():
         a: Assessment = res.assessments[site]
         if a.evidence is not Evidence.NONE or a.counter or site in res.status:
@@ -184,15 +230,17 @@ def apply_chain(
         if not a.common and is_namesake_page(meta.name, display_name):
             continue  # 主名带区分同名者的后缀、又不沾库里影片: 同名的另一位, 不经别的页面认
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
-        proof = chain_evidence(site, meta, verified, site_refs, display_name)
-        if proof is not None:
+        proof = chain_evidence(site, meta, verified, site_refs, display_name, adopted=adopted, shared=shared)
+        if proof is not None and proof.weak:  # 不采用, 记下来: 结案那一步跳过它, 留给人看
+            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, "chain_weak": True})
+        elif proof is not None:
             res.assessments[site] = dataclasses.replace(
                 a,
                 evidence=Evidence.CONFIRMED,
                 common=max(a.common, proof.common),
                 reason=proof.reason,
                 counter=False,
-                detail={**a.detail, "chain": str(proof.kind)},
+                detail={**a.detail, "chain": str(proof.kind), **({"chain_thin": True} if proof.thin else {})},
             )
 
 
@@ -207,8 +255,9 @@ def settle_unadopted(
     sites |= {site for site, status in res.status.items() if status is SiteStatus.SUSPECT}
     for site in sorted(sites):
         meta = present.get(site)
-        if meta is None:
-            continue
+        detail = res.assessments[site].detail if site in res.assessments else {}
+        if meta is None or detail.get("chain_weak") or detail.get(PAGE_MIXED):
+            continue  # 作品有重合但不够认定、或混了别人作品的页面: 留给人看
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         others = {s: m for s, m in verified.items() if s != site}
         resolution, reason = not_adopted(meta, others, site_refs, res.reasons.get(site, ""))

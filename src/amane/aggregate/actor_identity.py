@@ -1325,6 +1325,8 @@ def resolve_site_results(
     external_female: tuple[str, str] | None = None,
     adopted_sites: Collection[str] = (),
     page_claims: Mapping[str, Sequence[PageClaim]] | None = None,
+    compilations: Collection[str] = (),
+    decided: Collection[str] = (),
     page_ids: Mapping[str, Mapping[str, str]] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
@@ -1369,7 +1371,7 @@ def resolve_site_results(
     _release_by_cross_site_numbers(present, res.assessments)
     from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
 
-    apply_chain(res, present, refs, display_name)  # (fork) 经她核对通过的页面能证明是她的
+    apply_chain(res, present, refs, display_name, compilations)  # (fork) 经她核对通过的页面能证明是她的
     from .actor_conflict_settle import settle_votes  # (fork) 同上
 
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
@@ -1567,7 +1569,14 @@ def resolve_site_results(
     apply_year_only_rule(res.votes)
     current = {**(library or {}), **(stored or {})}
     settle_votes(
-        res.votes, voting, evidence=evidence, stored=current, verified=set(library or {}), order=order, tiers=tiers
+        res.votes,
+        voting,
+        evidence=evidence,
+        stored=current,
+        verified=set(library or {}),
+        decided=decided,
+        order=order,
+        tiers=tiers,
     )  # (fork)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
