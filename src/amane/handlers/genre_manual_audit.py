@@ -38,6 +38,9 @@ async def settle_manual_genre_mappings(repo: Repository, target: Language) -> di
     if await repo.genre_manual_audit_done():
         return {}
     rows = await repo.list_genre_mappings()
+    if not any(r.origin is GenreMappingOrigin.MANUAL for r in rows):
+        await repo.mark_genre_manual_audit_done()
+        return {}
     learned = [
         learned_genre(r.code, r.name, GenreKind(r.kind))
         for r in await repo.list_learned_genres()
