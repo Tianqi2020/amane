@@ -11,7 +11,10 @@ from amane.compilation.auto import CompilationAuto
 from amane.compilation.avbase import AvbaseWork, WorkRef
 from amane.compilation.kinds import CompilationKind, LinkLevel, SourcePresence
 from amane.compilation.models import Judgment
+from amane.compilation.numbers import number_key
 from amane.compilation.service import apply_compilation_tag, edit_link, load_library, recompute
+from amane.compilation.sound.match import Heard
+from amane.compilation.sound.store import SOUND_DB_NAME, SoundStore
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.config import HotSettings
 from amane.crawlers.sites.avbase import AvbaseCrawler
@@ -204,6 +207,25 @@ async def test_lookup_settings(
     outcome = await subject.handle(CompilationSyncPayload(online=online))
     assert outcome.result is not None
     assert len(client.asked) == outcome.result.requests == requests
+
+
+async def test_new_sounds_do_not_wait_for_a_long_lookup(repo: Repository, tmp_path: Path) -> None:
+    best = await add(repo, "BEST-001")
+    for number in range(14):
+        await add(repo, f"A{chr(65 + number)}B-001")
+    sounds = SoundStore(tmp_path / SOUND_DB_NAME)
+    await sounds.put_pair(number_key("BEST-001"), number_key("AAB-001"), Heard(((0, 4000, 0),)))
+    seen: list[bool] = []
+
+    class Watching(FakeClient):
+        async def get_html(self, url: str) -> str:
+            seen.append(bool((await repo.compilation_view(best)).sources))
+            return await super().get_html(url)
+
+    assert (await handler(repo, tmp_path, Watching({})).handle(CompilationSyncPayload())).success
+    assert not seen[0] and seen[-1], "补查途中就算进去"
+    assert await sounds.unjudged() is None
+    await sounds.close()
 
 
 async def test_held_films_are_neither_looked_up_nor_tagged(repo: Repository, tmp_path: Path) -> None:

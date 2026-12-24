@@ -126,6 +126,8 @@ class SoundService:
         self._no_ffmpeg_until: datetime | None = None
         self._waiting = 0
         self._number: str | None = None
+        self._sent: str | None = None
+        """已经为哪些新结果排过重算 (``SoundStore.unjudged`` 的记号)."""
         self.phase = SoundPhase.IDLE
 
     def start(self) -> None:
@@ -215,11 +217,11 @@ class SoundService:
         elif fill:
             idle = SoundPhase.OFF_HOURS
         self.phase = idle
-        for film in asked:
-            around = self._around(known, film)
-            if not any(take.film in around for take in rush):
-                await self.store.answered(film)
+        compared = [film for film in asked if not {take.film for take in rush} & set(self._around(known, film))]
         await self._send()
+        if compared and await self.store.unjudged() is None:  # 结果写进合集才算核对完, 否则用户看到的仍是旧名单
+            for film in compared:
+                await self.store.answered(film)
         return False
 
     async def _look(self, asked: Iterable[str]) -> _Known:
@@ -377,15 +379,16 @@ class SoundService:
         return False
 
     async def _send(self) -> None:
-        """有新结果时排一次合集重算; 已有一个在排队或运行时下次再排, 它可能读不到这批结果."""
-        if not await self.store.unsent():
+        """有新结果时排一次合集重算. 已有一个在排队或运行时等它: 它会算进新结果, 没赶上的下次再排."""
+        mark = await self.store.unjudged()
+        if mark is None or mark == self._sent:  # 排过的失败了不重复排, 有新结果或重启后再排
             return
         with as_system_origin():
             task = await self._repo.create_task_if_none_active(
                 TaskType.COMPILATION_SYNC, CompilationSyncPayload(online=False)
             )
         if task is not None:
-            await self.store.sent()
+            self._sent = mark
 
 
 def _lately(tried_at: str, now: datetime) -> bool:

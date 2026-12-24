@@ -12,10 +12,11 @@ import pytest
 import pytest_asyncio
 
 from amane.compilation.avbase import AvbaseWork, WorkRef
-from amane.compilation.kinds import SoundPhase, SoundScope
+from amane.compilation.kinds import LinkLevel, SoundPhase, SoundScope
 from amane.compilation.numbers import number_key
 from amane.compilation.service import load_library, recompute
 from amane.compilation.sound import service as service_module
+from amane.compilation.sound.match import Heard
 from amane.compilation.sound.prints import RATE, NoSound, SoundPrint
 from amane.compilation.sound.service import SoundService
 from amane.config import HotSettings
@@ -23,6 +24,7 @@ from amane.db.models import TaskType
 from amane.db.repos.processing_holds import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus
 from amane.dependencies.programs import ProgramError
+from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
 from amane.transcode.process import ToolFailed
 
 from .voices import print_of, voice
@@ -159,11 +161,17 @@ async def test_results_wait_for_a_running_recompute(desk: Desk) -> None:
     running = await desk.repo.claim_next_task()
     assert running is not None
     await desk.run()
-    assert await desk.service.store.unsent()
+    store = desk.service.store
+    mark = await store.unjudged()
+    assert mark is not None
     await desk.repo.complete_task(running.id or 0, {})
     await desk.run()
-    assert not await desk.service.store.unsent()
-    assert len(await desk.repo.list_tasks(task_types=[TaskType.COMPILATION_SYNC])) == 2
+    await desk.run()
+    assert len(await desk.repo.list_tasks(task_types=[TaskType.COMPILATION_SYNC])) == 2, "同一批结果只排一次"
+
+    await store.put_pair("a", "b", Heard())
+    await store.judged(mark)
+    assert await store.unjudged() is not None, "重算期间又有新结果, 还要再算"
 
 
 async def test_library_waits_for_its_hours_but_the_user_does_not(desk: Desk) -> None:
@@ -175,7 +183,16 @@ async def test_library_waits_for_its_hours_but_the_user_does_not(desk: Desk) -> 
     assert await desk.service.recheck(desk.ids["BEST-100"])
     assert await desk.service.asked("best-100") and (await desk.service.status()).asked == 1
     await desk.run()
-    assert len(desk.taken) == 3 and not await desk.service.asked("BEST-100")
+    assert len(desk.taken) == 3 and await desk.service.asked("BEST-100"), "结果还没写进合集, 不算核对完"
+    handler = CompilationSyncHandler(desk.repo, desk.hot, None, data_dir=desk.folder.parent)  # type: ignore[arg-type]
+    assert (await handler.handle(CompilationSyncPayload(online=False))).success
+    links = (await desk.repo.compilation_view(desk.ids["BEST-100"])).sources
+    assert {link.source_number: link.level for link in links} == {
+        "ABF-001": LinkLevel.CONFIRMED,
+        "ABF-002": LinkLevel.CONFIRMED,
+    }
+    await desk.run()
+    assert not await desk.service.asked("BEST-100")
     assert not await desk.service.recheck(9999)
 
 

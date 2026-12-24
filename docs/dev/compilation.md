@@ -27,7 +27,7 @@
 
 ## 重算
 
-`COMPILATION_SYNC` (`handlers/compilation_sync.py`) 读留存的网页、按设置补查 avbase、重算. 由 `auto.py::CompilationAuto` 在片库有变化或隔一天时提交, 用户也可以手动提交; 有新的声纹结果时由声纹服务提交一次不联网的.
+`COMPILATION_SYNC` (`handlers/compilation_sync.py`) 读留存的网页、按设置补查 avbase、重算. 由 `auto.py::CompilationAuto` 在片库有变化或隔一天时提交, 用户也可以手动提交; 有新的声纹结果时由声纹服务提交一次不联网的. 联网的一次约半小时, 途中有新的声纹结果时先重算一次. 不联网的一次不得更新「上次补查」的记录, 否则后台循环会推迟补查.
 
 ## 声纹
 

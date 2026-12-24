@@ -13,8 +13,7 @@ import structlog
 
 from ..compilation.archive import read_archived_pages
 from ..compilation.lookup import LookupReport, plan_lookups, run_lookups
-from ..compilation.models import SoundResult
-from ..compilation.service import Library, load_library, recompute
+from ..compilation.service import Library, RecomputeStats, load_library, recompute
 from ..compilation.sound.store import SOUND_DB_NAME, SoundStore
 from ..compilation.store import COMPILATION_DB_NAME, CompilationStore, now_iso
 from ..crawlers.base import Crawler
@@ -33,22 +32,13 @@ __all__ = ["CompilationSyncHandler", "CompilationSyncPayload", "CompilationSyncR
 
 logger = structlog.get_logger()
 
+_SOUNDS_EVERY = 10
+"""补查时每隔多少个请求看一次有没有新的声纹结果."""
 LAST_RUN = "last_run"
 LAST_FULL = "last_full"
 """上一次带补查的重算."""
 SIGNATURE = "signature"
 PENDING = "pending"
-
-
-async def _heard(path: Path) -> list[SoundResult]:
-    """声纹比过的结果; 没取过声纹时为空."""
-    if not path.exists():
-        return []
-    store = SoundStore(path)
-    try:
-        return await store.results()
-    finally:
-        await store.close()
 
 
 class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSyncResult]):
@@ -87,9 +77,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             if payload.online and cfg.lookup:
                 report = await self._look_up(store, library, cfg.lookup_requests)
             await self.report_progress(0, 1, "重算合集")
-            stats = await recompute(
-                self._repo, library, await store.load_works(), await _heard(self._data_dir / SOUND_DB_NAME)
-            )
+            stats = await self._recompute(store, library)
             await store.set_state(LAST_RUN, now_iso())
             if payload.online:  # 不联网的一次没有补查, 不能让后台循环以为这些影片已经查过
                 await store.set_state(SIGNATURE, signature)
@@ -122,6 +110,29 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             logger.warning("compilation archive read failed", exc_info=True)
             return 0
 
+    async def _recompute(self, store: CompilationStore, library: Library) -> RecomputeStats:
+        works = await store.load_works()
+        if self._data_dir is None or not (path := self._data_dir / SOUND_DB_NAME).exists():
+            return await recompute(self._repo, library, works)
+        sounds = SoundStore(path)
+        try:
+            mark = await sounds.unjudged()
+            stats = await recompute(self._repo, library, works, await sounds.results())
+            if mark is not None:
+                await sounds.judged(mark)
+        finally:
+            await sounds.close()
+        return stats
+
+    async def _new_sounds(self) -> bool:
+        if self._data_dir is None or not (path := self._data_dir / SOUND_DB_NAME).exists():
+            return False
+        sounds = SoundStore(path)
+        try:
+            return await sounds.unjudged() is not None
+        finally:
+            await sounds.close()
+
     async def _look_up(self, store: CompilationStore, library: Library, limit: int) -> LookupReport:
         crawler = await self._factory.get(str(SiteName.AVBASE))
         if not isinstance(crawler, Crawler):
@@ -137,6 +148,9 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
 
         async def progress(done: int) -> None:
             await self.report_progress(min(done, total), total, "查 avbase 收录关系")
+            # 补查一次约半小时, 其间有新的声纹结果先算进去, 不让用户等到补查结束
+            if done % _SOUNDS_EVERY == 0 and await self._new_sounds():
+                await self._recompute(store, library)
 
         report = await run_lookups(crawler.client, store, queries, limit=limit, on_request=progress)
         if report.stopped is not None:

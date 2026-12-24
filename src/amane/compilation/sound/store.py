@@ -9,6 +9,7 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from time import time_ns
 
 import aiosqlite
 
@@ -34,7 +35,7 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS requests (film TEXT PRIMARY KEY, asked_at TEXT NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
 )
-_UNSENT = "unsent"
+_UNJUDGED = "unjudged"
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +131,7 @@ class SoundStore:
             " VALUES (?,?,?,?,?,?)",
             (compilation, source, VERSION, heard.matched, json.dumps(heard.spans), now_iso()),
         )
-        await db.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?, '1')", (_UNSENT,))
+        await db.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?, ?)", (_UNJUDGED, str(time_ns())))
         await db.commit()
 
     async def results(self) -> list[SoundResult]:
@@ -142,15 +143,17 @@ class SoundStore:
                 async for row in cur
             ]
 
-    async def unsent(self) -> bool:
-        """有新结果还没有让合集重算."""
+    async def unjudged(self) -> str | None:
+        """有新结果还没算进合集时返回它的记号, 每次有新结果都会变."""
         db = await self._db()
-        async with db.execute("SELECT 1 FROM state WHERE key=?", (_UNSENT,)) as cur:
-            return await cur.fetchone() is not None
+        async with db.execute("SELECT value FROM state WHERE key=?", (_UNJUDGED,)) as cur:
+            row = await cur.fetchone()
+        return row[0] if row is not None else None
 
-    async def sent(self) -> None:
+    async def judged(self, mark: str) -> None:
+        """``mark`` 为止的结果都算进合集了; 之后又有新结果时不清除."""
         db = await self._db()
-        await db.execute("DELETE FROM state WHERE key=?", (_UNSENT,))
+        await db.execute("DELETE FROM state WHERE key=? AND value=?", (_UNJUDGED, mark))
         await db.commit()
 
     # --- 用户要求重新核对的合集 ---
