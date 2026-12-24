@@ -56,7 +56,7 @@ MIN_UNNAMED = 3
 MIN_CORROBORATED = 3
 """作品表相同的不到这么多部时, 要另一条旁证才认."""
 
-COMPILATION_ACTORS = 4
+COMPILATION_ACTORS = 8
 """一部片被这么多位演员的资料页列着就当合集, 不作身份依据."""
 
 NAME_KEYED_SITES = frozenset({"javdatabase"})
