@@ -1,4 +1,4 @@
-"""(fork) 撤掉片长待审后整理没排上: 记下来再排; 启动时只恢复用户手动发起过的那次."""
+"""(fork) 撤掉片长待审后整理没排上: 记下来再排; 启动时不自己排整理, 只进告警栏."""
 
 from __future__ import annotations
 
@@ -81,24 +81,47 @@ async def test_failed_release_is_remembered_and_queued_later(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("manual", [True, False], ids=["manual", "auto"])
-async def test_startup_restores_only_what_the_user_started(
-    repo: Repository, tmp_path: Path, board: AlertBoard, manual: bool
-) -> None:
+async def test_startup_never_queues_organize(repo: Repository, tmp_path: Path, board: AlertBoard, manual: bool) -> None:
     media_id = await _held_file(repo, tmp_path)
-    payload = {"library_id": 1, "media_file_ids": [media_id], "skip_organized": not manual, "write_nfo": False}
+    payload = {"library_id": 1, "media_file_ids": [media_id], "skip_organized": not manual}
     task = await repo.create_task(TaskType.ORGANIZE, payload)
     assert task.id is not None
     conflict = {"path": str(tmp_path / "TEST-001.mp4"), "target": "", "reason": "identity_unconfirmed"}
     await repo.complete_task(task.id, {"type": "organize", "conflicts": [conflict]})
 
-    restored = await restore_held_organize(repo)
+    assert await restore_held_organize(repo) == 1
 
-    queued = [t for t in await _organize_tasks(repo) if t.status is TaskStatus.QUEUED]
-    if manual:
-        assert restored == (1, 0)
-        assert [(t.payload["media_file_ids"], t.payload["write_nfo"]) for t in queued] == [([media_id], False)]
-        assert await restore_held_organize(repo) == (0, 0)  # 已经排过, 不再排
-    else:
-        assert restored == (0, 1)
-        assert queued == []
-        assert len(board.items()) == 1
+    assert [t.status for t in await _organize_tasks(repo)] == [TaskStatus.DONE]
+    [alert] = board.items()
+    assert "1 个文件" in alert.params["title"]
+    assert "TEST-001" in alert.params["reason"]
+    assert "整理落盘" in alert.params["hint"]
+
+
+@pytest.mark.asyncio
+async def test_release_with_auto_organize_off_only_tells_the_user(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    media_id = await _held_file(repo, tmp_path, auto_organize=False)
+    await check_durations(repo, DEFAULT)
+    wide = VideoInfoConfig(duration_tolerance_percent=100, duration_tolerance_minutes=600)
+
+    summary = await check_durations(repo, wide)
+
+    assert summary.cleared_files == [media_id]
+    assert await _organize_tasks(repo) == []
+    assert ["TEST-001" in a.params["reason"] for a in board.items()] == [True]
+
+
+@pytest.mark.asyncio
+async def test_retry_respects_the_switch_turned_off_meanwhile(
+    repo: Repository, tmp_path: Path, board: AlertBoard
+) -> None:
+    media_id = await _held_file(repo, tmp_path, auto_organize=False)
+    release_retry.remember([media_id])
+
+    assert await retry_released(repo) == []
+
+    assert await _organize_tasks(repo) == []
+    assert release_retry.pending() == []
+    assert ["TEST-001" in a.params["reason"] for a in board.items()] == [True]
