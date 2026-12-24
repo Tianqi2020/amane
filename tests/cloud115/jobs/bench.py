@@ -120,9 +120,11 @@ class JobBench:
         self.service.start()
         async with asyncio.timeout(30):
             while True:
+                # 先看停没停再读这一件: 反过来时, 两次读取之间刚好做起来又停下, 拿到的还是没开始的样子
+                paused = (await self.repo.cloud115_job_state()).paused
                 row = await self.repo.cloud115_job(job.id)
                 assert row is not None
-                if row.status not in _LIVE or (await self.repo.cloud115_job_state()).paused:
+                if row.status not in _LIVE or paused:
                     return row
                 await asyncio.sleep(0.01)
 
