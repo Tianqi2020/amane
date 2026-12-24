@@ -13,7 +13,7 @@ from amane.app.trash_janitor import TrashJanitor
 from amane.config import ColdSettings, ConfigManager, HotSettings
 from amane.handlers import LibraryTaskLocks
 from amane.library import TRASH_DIRNAME
-from amane.library.recycle import BATCH_MANIFEST_NAME
+from amane.library.recycle import BATCH_LEDGER_NAME, BATCH_MANIFEST_NAME
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -97,3 +97,34 @@ async def test_janitor_skips_library_whose_lock_is_held(repo: Repository, tmp_pa
     async with lock:
         assert await TrashJanitor(repo, _config(retention_days=5), locks).run_once() == {}
     assert _left(root) == ["old"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("broken", ["unreadable", "garbled"])
+async def test_batch_with_unreadable_ledger_is_kept(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """(fork) 台账读不出 ≠ 没有台账: 这一批按时间、按容量都不清; 没有台账的照常清."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    _batch(root, "no-ledger", age_days=10)
+    _batch(root, "bad", age_days=10)
+    ledger = root / TRASH_DIRNAME / "bad" / BATCH_LEDGER_NAME
+    ledger.write_text("not json\n", encoding="utf-8")
+    if broken == "unreadable":
+        real = Path.open
+
+        def open_(self: Path, *args: object, **kwargs: object) -> object:
+            if self == ledger:
+                raise PermissionError("locked")
+            return real(self, *args, **kwargs)  # type: ignore[call-overload]
+
+        monkeypatch.setattr(Path, "open", open_)
+
+    results = await TrashJanitor(repo, _config(retention_days=5, max_gb=0.0000001), LibraryTaskLocks()).run_once()
+
+    assert _left(root) == ["bad"]
+    assert results[lib.id].batches == 1
+    assert len(results[lib.id].failed) == 1

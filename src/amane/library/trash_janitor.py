@@ -14,10 +14,12 @@ from pathlib import Path
 
 import structlog
 
+from .. import failures
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
 from .recycle import (
+    LedgerUnreadable,
     TrashBatchKind,
     batch_originals,
     is_reparse,
@@ -54,7 +56,10 @@ def _expired(batch_dir: Path, started_at: datetime, *, now: datetime, retention_
     keep = timedelta(days=retention_days)
     if started_at > now or now - started_at < keep:
         return False
-    last = last_ledger_time(batch_dir)
+    try:
+        last = last_ledger_time(batch_dir)
+    except LedgerUnreadable:  # (fork) 读不出不算到期
+        return False
     return last is None or (last <= now and now - last >= keep)
 
 
@@ -87,14 +92,29 @@ def purge_expired(
     except OSError:
         return summary
     batches: list[tuple[datetime, Path]] = []
+    unreadable: LedgerUnreadable | None = None  # (fork)
     for child in children:
         manifest = read_manifest(child)
         if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
             if keep is not None and keep(batch_originals(child)):  # (fork) 里面有暂停处理的片: 不自动永久删除
                 summary.kept.append(child.name)
                 continue
+            try:  # (fork) 台账读不出就不知道里面的文件是什么时候放进来的: 按时间、按容量都不清
+                last_ledger_time(child)
+            except LedgerUnreadable as exc:
+                summary.failed.append(f"{child.name}: {exc}, 这一批没有清")
+                logger.warning("trash batch kept, ledger unreadable", batch=str(child), error=str(exc))
+                unreadable = exc
+                continue
             batches.append((manifest.started_at, child))
     batches.sort(key=lambda item: (item[0], item[1].name))
+    key = f"trash_ledger:{library_root}"  # (fork)
+    if unreadable is None:
+        failures.ok(key)
+    else:
+        failures.note(
+            key, "回收台账读不出, 有批次暂不清理", unreadable, threshold=1, hint="确认后可在回收站里手动清理这一批"
+        )
 
     def purge(batch_dir: Path, reason: str) -> bool:
         size = tree_size(batch_dir)

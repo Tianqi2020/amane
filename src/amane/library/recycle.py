@@ -111,20 +111,29 @@ def write_ignore_file(trash_dir: Path) -> None:
         logger.warning("trash ignore marker failed", trash=str(trash_dir), error=str(exc))
 
 
+class LedgerUnreadable(OSError):
+    """(fork) 批次台账在但读不出或解析不了: 不知道里面的文件是什么时候放进来的."""
+
+
 def last_ledger_time(batch_dir: Path) -> datetime | None:
-    """批次台账最后一条的时间; 没有台账、读不出或解析不了时为 ``None``."""
+    """批次台账最后一条的时间; 没有台账或台账是空的为 ``None``.
+
+    (fork) 读不出、最后一条解析不了抛 ``LedgerUnreadable``: 和「没有台账」不是一回事.
+    """
     try:
         with (batch_dir / BATCH_LEDGER_NAME).open("rb") as ledger:
             lines = ledger.read().splitlines()
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise LedgerUnreadable(f"回收台账读不出: {exc}") from exc
     for line in reversed(lines):
         if not line.strip():
             continue
         try:
             return TrashLedgerItem.model_validate_json(line).time
-        except ValidationError:
-            return None
+        except ValidationError as exc:
+            raise LedgerUnreadable("回收台账最后一条解析不了") from exc
     return None
 
 
