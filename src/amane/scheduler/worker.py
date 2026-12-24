@@ -17,11 +17,12 @@ from ..db import raw_archive  # (fork)
 from ..db.models import RESULT_ERROR_KIND_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
-from ..handlers.protocol import TaskResult
+from ..handlers.protocol import RetryPlan, TaskResult
 from ..observability import Recorder
 from ..secret_scrub import scrub_text
+from ..task_warnings import TaskWarning  # (fork)
+from ..transient import NETWORK_RETRY_TYPES, RETRY_DELAYS_S, network_reason, transient_reason  # (fork)
 from ..transient import RESULT_KEY as TRANSIENT_KEY
-from ..transient import RETRY_DELAYS_S, transient_reason  # (fork)
 from .post_batch_dedup import chain_after  # (fork)
 from .site_hold import SiteHolds, holds_from_result, merge_blocked
 from .slot_park import ParkRegistry
@@ -622,31 +623,76 @@ class AsyncWorker:
                 await asyncio.sleep(delay)
         return await write()
 
+    async def _retry_count(self, task_id: int) -> int:
+        """(fork) 这个任务 (链) 已经自动再试过几次."""
+        current = await self._settle(lambda: self._repo.get_task(task_id))
+        state = ((current.result if current is not None else None) or {}).get(TRANSIENT_KEY) or {}
+        return int(state.get("count") or 0)
+
     async def _fail_or_defer(
-        self, task: Task, error: str, cause: BaseException | str, result: dict[str, object] | None
+        self,
+        task: Task,
+        error: str,
+        cause: BaseException | str,
+        result: dict[str, object] | None,
+        plan: RetryPlan | None = None,
     ) -> str | None:
-        """(fork) 一时资源不够且重跑无害的任务退回队列 (返回 ``None``); 否则记失败, 返回落库的错误文案."""
+        """(fork) 一时资源不够且重跑无害, 或网络类暂时失败的任务退回队列 (返回 ``None``); 否则记失败, 返回落库的错误文案.
+        ``plan`` 是处理器给的重试办法 (只重做没做成的部分)."""
         assert task.id is not None
         task_id = task.id
         reason = transient_reason(cause)
-        if reason is not None and task.type in REQUEUE_ON_SHUTDOWN:
-            current = await self._settle(lambda: self._repo.get_task(task_id))
-            state = ((current.result if current is not None else None) or {}).get(TRANSIENT_KEY) or {}
-            done = int(state.get("count") or 0)
+        allowed: Collection[TaskType] = REQUEUE_ON_SHUTDOWN
+        payload: dict | None = None
+        if reason is None:
+            allowed = NETWORK_RETRY_TYPES
+            if plan is not None:
+                reason, payload = plan.reason, plan.payload
+            else:
+                reason = network_reason(cause)
+        if reason is not None and task.type in allowed:
+            done = await self._retry_count(task_id)
             if done < len(RETRY_DELAYS_S):
                 delay = RETRY_DELAYS_S[done]
                 note = f"{reason}, 约 {delay / 60:g} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
                 await self._settle(
-                    lambda: self._repo.defer_task(task_id, count=done + 1, not_before=time.time() + delay, note=note)
+                    lambda: self._repo.defer_task(
+                        task_id, count=done + 1, not_before=time.time() + delay, note=note, payload=payload
+                    )
                 )
-                logger.warning("task deferred, temporary resource shortage", reason=reason, attempt=done + 1)
+                logger.warning("task deferred, temporary failure", reason=reason, attempt=done + 1)
                 return None
             error = f"自动再试 {done} 次后仍因{reason}没做成: {error}"
             result = {**(result or {}), TRANSIENT_KEY: {"count": done}}
-        elif reason is not None:
+        elif reason is not None and transient_reason(cause) is not None:
             error = f"{reason} (这类任务不自动重跑, 请稍后手动重试): {error}"
         await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
         return error
+
+    async def _queue_partial_retry(self, task: Task, plan: RetryPlan, done: int) -> None:
+        """(fork) 任务做完了但有一部分没做成: 排一个只重做那部分的后继."""
+        assert task.id is not None and plan.payload is not None
+        delay = RETRY_DELAYS_S[done]
+        note = f"{plan.reason}, 约 {delay / 60:g} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
+        try:
+            await self._repo.create_retry_task(
+                task.id, plan.payload, count=done + 1, not_before=time.time() + delay, note=note
+            )
+        except Exception:
+            logger.warning("queueing partial retry failed", task_id=task.id, exc_info=True)
+
+    def _partial_retry(self, task: Task, result: TaskResult[Any]) -> tuple[RetryPlan | None, int]:
+        """(fork) 成功结果里要重做的部分: ``(要排的办法, 已试次数)``; 同时在结果里记「完成但有问题」."""
+        plan = result.retry
+        if plan is None or plan.payload is None or task.type not in NETWORK_RETRY_TYPES:
+            return None, 0
+        done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)
+        exhausted = done >= len(RETRY_DELAYS_S)
+        then = f"自动再试 {done} 次后仍没做成" if exhausted else "稍后自动只重做这几项"
+        result.warnings.append(
+            TaskWarning(step="网络请求", subject=f"{plan.items} 项", reason=f"{plan.reason}; {then}", count=1)
+        )
+        return (None if exhausted else plan), done
 
     async def _execute_claimed(self, task: Task) -> None:
         assert task.id is not None
@@ -820,6 +866,7 @@ class AsyncWorker:
                 if result.success:
                     duration_s = round(time.monotonic() - start_time, 2)
                     followups = [(f.key, f.task_type, f.payload, f.priority) for f in (result.followups or [])]
+                    again, tried = self._partial_retry(task, result)  # (fork) 须在 as_dict 之前
                     try:
                         await self._settle(  # (fork) 结果已经算出来了: 数据库忙就隔一会再写, 不重跑
                             lambda: self._repo.complete_task_with_followups(task_id, result.as_dict(), followups)
@@ -839,6 +886,8 @@ class AsyncWorker:
                         self._done_queue.put_nowait(task_id)
                         return
                     logger.info("task completed", duration_s=duration_s, followups=[key for key, _, _, _ in followups])
+                    if again is not None:  # (fork)
+                        await self._queue_partial_retry(task, again, tried)
                     await _finalize_recorder(success=True, error=None)
                     if self._event_bus:
                         await self._event_bus.emit(
@@ -853,7 +902,7 @@ class AsyncWorker:
                         result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
                     if result.error_kind is not None:  # (fork) 永久性失败的类别记进结果, 任务页据此不给重试
                         result_dict = {**(result_dict or {}), RESULT_ERROR_KIND_KEY: result.error_kind.value}
-                    saved = await self._fail_or_defer(task, err, err, result_dict)  # (fork)
+                    saved = await self._fail_or_defer(task, err, err, result_dict, result.retry)  # (fork)
                     logger.warning("task failed", error=saved or err, duration_s=duration_s, deferred=saved is None)
                     await _finalize_recorder(success=False, error=saved or err)
                     if self._event_bus and saved is not None:

@@ -206,6 +206,10 @@ class TaskListItem(BaseModel):
     """刮削任务: 兜底来源请求失败的 (``rescue_failures`` 里还有这个任务记的、未解决的行); 详情的结果里列出站与原因."""
     translation_failed_descendants: int = 0
     """翻译失败的后裔刮削任务数 (含多层); 计算范围同 pending_descendants."""
+    retry_attempt: int = 0  # (fork)
+    """排队中的自动再试是第几次 (0 = 不是自动再试); 原因在 ``error`` 里."""
+    retry_at: datetime | None = None  # (fork)
+    """自动再试最早什么时候开始."""
     warning_count: int = 0  # (fork)
     """「完成但有问题」的条数合计 (详情的 ``warnings`` 列出步骤、对象、原因)."""
     retried_by: int | None = None  # (fork)

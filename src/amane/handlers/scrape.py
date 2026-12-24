@@ -200,7 +200,10 @@ from ..sources.answered import known_misses_scope  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
-from . import backfill_run
+from . import (
+    backfill_run,
+    site_failures,  # (fork)
+)
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .actor_online import online_only_decision
@@ -1029,11 +1032,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 sb.block("mark_raw_stale")
                 sb.online_not_found = True
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
+            found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
             return TaskResult(
                 success=False,
-                error=f"未找到 {payload.number} 的元数据"
+                error=site_failures.scrape_message(payload.number, found, f"未找到 {payload.number} 的元数据")
                 + ("; 同号有多个条目, 无法确定这是哪一部片, 需要指定这部片的年份" if ambiguous else "")
                 + (f"; {legacy_failure}" if legacy_failure is not None else ""),
+                retry=None if sb is not None else site_failures.scrape_retry(payload, found, partial=False),
                 result=ScrapeResult(
                     field_sources=result.field_sources,
                     failed_sites=list(result.failed_sites),
@@ -1866,8 +1871,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 report=result.rescue_report,
                 skip_reasons=result.skip_reasons,
             )
+        found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
         return TaskResult(
             success=True,
+            retry=None if sb is not None else site_failures.scrape_retry(payload, found, partial=True),
             result=ScrapeResult(
                 metadata_id=meta.id,
                 field_sources=result.field_sources,

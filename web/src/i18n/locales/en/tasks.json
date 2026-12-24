@@ -1628,5 +1628,6 @@
     "selectedMessage_one": "Cancel the unfinished work of {{count}} selected item? It is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedMessage_other": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedConfirm": "Cancel these tasks"
-  }
+  },
+  "retryWaiting": "Automatic retry {{attempt}} of 5, starts at {{time}}"
 }

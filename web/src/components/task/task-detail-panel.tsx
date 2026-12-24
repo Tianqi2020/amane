@@ -157,6 +157,16 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
         />
       ) : null}
 
+      {task.status === "queued" && (task.retry_attempt ?? 0) > 0 ? (
+        <Text size="xs" c="dimmed">
+          {t("retryWaiting", {
+            attempt: task.retry_attempt,
+            time: task.retry_at ? new Date(task.retry_at).toLocaleTimeString() : "",
+          })}
+          {task.error ? ` · ${task.error}` : ""}
+        </Text>
+      ) : null}
+
       {isTerminal && detail != null ? <TaskWarnings detail={detail} /> : null}
 
       {hasPayload && detail != null && (

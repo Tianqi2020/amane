@@ -1,4 +1,5 @@
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
 from typing import Annotated
 
 import structlog
@@ -27,6 +28,7 @@ from ...rescue_permanent import is_permanent_row  # (fork)
 from ...scheduler import pause_state  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...task_warnings import from_result as warnings_from_result  # (fork)
+from ...transient import RESULT_KEY as TRANSIENT_RESULT_KEY  # (fork)
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
@@ -177,6 +179,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "translation_failed": t.id in failed_ids,
                     "rescue_failed": t.id in rescue_failed_ids,  # (fork)
                     "warning_count": sum(w.count for w in warnings_from_result(t.result)),  # (fork)
+                    **_retry_fields(t),  # (fork)
                     "retried_by": task_retried_by(t),  # (fork)
                     "error_kind": task_error_kind(t),  # (fork)
                     "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),
@@ -184,6 +187,17 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
             )
         )
     return items
+
+
+def _retry_fields(task: Task) -> dict[str, object]:
+    """(fork) 排队中的自动再试: 第几次、最早什么时候开始."""
+    state = (task.result or {}).get(TRANSIENT_RESULT_KEY) if task.status is TaskStatus.QUEUED else None
+    if not isinstance(state, dict) or not state.get("count"):
+        return {}
+    return {
+        "retry_attempt": int(state["count"]),
+        "retry_at": datetime.fromtimestamp(float(state.get("not_before") or 0), UTC),
+    }
 
 
 async def _rescue_failures_of(repo: RepoDep, task: Task, config: ConfigManager | None) -> list[TaskRescueFailure]:

@@ -1510,5 +1510,6 @@
     "selectedTitle": "取消所选任务",
     "selectedMessage": "取消所选 {{count}} 项还没做完的任务？每项连同它排队中或运行中的后续任务（整理、演员资料等）一起取消, 运行中的会立即中断；已完成的不受影响。",
     "selectedConfirm": "取消这些任务"
-  }
+  },
+  "retryWaiting": "第 {{attempt}}/5 次自动再试, {{time}} 开始"
 }
