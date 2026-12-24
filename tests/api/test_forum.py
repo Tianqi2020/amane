@@ -159,7 +159,9 @@ async def test_run_refused_while_disabled_and_no_duplicate(
 ) -> None:
     assert (await client.post("forum/run")).status_code == 409
     await _configure(client, enabled=True)
-    await app.state.runtime.stop_workers(closing=False)  # 改设置会启动新的 worker, 任务可能在查询之前就做完
+    worker = app.state.runtime.worker  # 改设置会启动新的 worker, 不停下的话任务可能在查询之前就做完
+    worker.retire()
+    await worker.wait_stopped()
     first = await client.post("forum/run")
     assert first.status_code == 202 and first.json()["task_id"] > 0
     assert (await client.post("forum/run")).status_code == 409
