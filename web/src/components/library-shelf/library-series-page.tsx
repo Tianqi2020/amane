@@ -15,6 +15,7 @@ import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ListDefaultActions } from "@/components/common/list-default-actions";
+import { CoverMarksLink } from "@/components/cover-marks/cover-marks-link"; // (fork)
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { SortMenu } from "@/components/common/sort-menu";
 import { FilmSelectionBar, FilmSelectToggle } from "@/components/media/film-selection";
@@ -118,7 +119,12 @@ export function LibrarySeriesPage() {
     <BrowsePageShell
       fill={isList}
       title={<Title order={2}>{t("common:nav.meta")}</Title>}
-      actions={<ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />}
+      actions={
+        <Group gap="xs" wrap="nowrap">
+          {search.view !== "list" && <CoverMarksLink /> /* (fork) */}
+          <ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />
+        </Group>
+      }
       viewSwitch={
         <Group gap="sm" wrap="nowrap">
           <EnumToggle
