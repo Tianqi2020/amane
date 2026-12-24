@@ -355,6 +355,51 @@ def default_batch(library_root: Path | None) -> RecycleBatch:
     return _DEFAULTS.get(str(library_root) if library_root is not None else "")
 
 
+_side_registry: Path | None = None
+_side_known: set[str] = set()
+_side_lock = threading.Lock()
+
+
+def configure_side_trash(registry: Path | None) -> None:
+    """(fork) 库根之外的回收目录 (链接树旁的) 记在哪个文件里, 定时清理照着去找; None 不记."""
+    global _side_registry
+    with _side_lock:
+        _side_registry = registry
+        _side_known.clear()
+        _side_known.update(_read_side_registry())
+
+
+def side_trash_dirs() -> list[Path]:
+    """(fork) 记过的库外回收目录."""
+    with _side_lock:
+        return [Path(line) for line in sorted(_read_side_registry())]
+
+
+def _read_side_registry() -> set[str]:
+    if _side_registry is None:
+        return set()
+    try:
+        return {line for line in _side_registry.read_text(encoding="utf-8").splitlines() if line}
+    except FileNotFoundError:
+        return set()
+    except OSError as exc:
+        logger.warning("side trash registry unreadable", path=str(_side_registry), error=str(exc))
+        return set()
+
+
+def _note_side_trash(trash_dir: Path) -> None:
+    with _side_lock:
+        if _side_registry is None or str(trash_dir) in _side_known:
+            return
+        try:
+            with _side_registry.open("a", encoding="utf-8") as handle:
+                handle.write(f"{trash_dir}\n")
+        except OSError as exc:
+            logger.warning("side trash not registered", trash=str(trash_dir), error=str(exc))
+            return
+        _side_known.add(str(trash_dir))
+
+
 def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch, name_as: Path | None = None) -> Path:
     """把 ``path`` (文件、目录或符号链接) 同卷改名挪进 ``batch``, 返回存放位置并追加台账.
 
@@ -384,6 +429,8 @@ def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch, name_
             _discard_if_unused(batch_dir)
             raise
         break
+    if library_root is None or trash_dir != library_root / TRASH_DIRNAME:
+        _note_side_trash(trash_dir)  # (fork)
     try:
         with failures.watch("trash_ledger", "回收台账写不进"):
             original = (

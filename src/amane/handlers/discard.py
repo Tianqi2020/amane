@@ -757,10 +757,12 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         """
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
         for metadata_id in await self._repo.list_discarded_ids():
-            meta = await self._repo.get_metadata(metadata_id)
-            if meta is None:
-                continue
+            label = str(metadata_id)
             try:
+                meta = await self._repo.get_metadata(metadata_id)
+                if meta is None:
+                    continue
+                label = meta.number
                 record = DiscardRecord.model_validate(meta.discard or {})
                 members = [m for a in record.archives for m in a.members]
                 if not any(path_key(m.path) in restored for m in members):
@@ -770,6 +772,10 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 if not await asyncio.to_thread(lambda ms=members: all(_has_size(m.path, m.size) for m in ms)):
                     continue
                 await self._repo.ensure_not_held([meta.number])
+                rows = [await self._repo.get_media_file_by_path(a.video.path) for a in record.archives]
+                if any(row is not None and row.metadata_id not in (None, metadata_id) for row in rows):
+                    task_issues.warn("撤回后取消弃置状态", label, "原位置的文件记录已归别的影片, 没有接管")
+                    continue
                 try:
                     prepared, _, pending = await self._prepare_internal(metadata_id, record)
                 except (files.DiscardError, RarError) as exc:
@@ -786,8 +792,9 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     if prepared is not None:
                         prepared.close()
                 logger.info("discard state cleared by test mode undo", metadata_id=metadata_id)
-            except (ProcessingHeld, ValueError, OSError) as exc:
-                task_issues.warn("撤回后取消弃置状态", meta.number, exc)
+            except Exception as exc:  # 一部出错 (数据库忙等) 不能断了整个撤回任务和别的片
+                task_issues.warn("撤回后取消弃置状态", label, exc)
+                logger.warning("discard state not cleared by test mode undo", metadata_id=metadata_id, exc_info=True)
 
     async def _prepare_internal(
         self, metadata_id: int, record: DiscardRecord

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,8 +18,10 @@ import structlog
 from .. import failures  # (fork)
 from ..db.holds import keeps_trash_batch
 from ..db.models import TaskStatus
+from ..library.recycle import side_trash_dirs
 from ..library.trash_janitor import PurgeSummary, purge_expired
 from ..observability import log_retention
+from ..utils.path import path_key
 from .alerts import CODE_PROCESSING_HOLD_TRASH_KEPT
 
 if TYPE_CHECKING:
@@ -171,4 +174,27 @@ class TrashJanitor:
                     bytes=summary.bytes,
                     failed=len(summary.failed),
                 )
+        await self._purge_side_trash(settings.retention_days, keep)
         return results
+
+    async def _purge_side_trash(self, retention_days: int, keep: Callable[[list[str]], bool] | None) -> None:
+        """(fork) 库根之外的回收目录 (链接树旁的): 只按保留天数清有台账的批次; 暂停处理的片照样不动."""
+        if retention_days <= 0:
+            return
+        roots = {path_key(root) for library in await self._repo.list_libraries() for root in library.roots}
+        total = PurgeSummary()
+        for trash_dir in await asyncio.to_thread(side_trash_dirs):
+            if path_key(trash_dir.parent) in roots:
+                continue
+            part = await purge_expired(
+                trash_dir.parent, retention_days=retention_days, max_bytes=0, keep=keep, ledger_only=True
+            )
+            total.batches += part.batches
+            total.bytes += part.bytes
+            total.failed.extend(part.failed)
+            total.kept.extend(f"{trash_dir.parent.name}/{name}" for name in part.kept)
+        self._report_kept(0, "库外的链接目录", total.kept)
+        if total.batches or total.failed:
+            logger.info(
+                "side trash purged by retention", batches=total.batches, bytes=total.bytes, failed=len(total.failed)
+            )
