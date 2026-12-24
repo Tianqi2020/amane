@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 
+import sqlalchemy as sa
 from sqlalchemy import case, delete, func
 from sqlmodel import col, select
 
@@ -128,7 +129,7 @@ class LinkFact:
     source: str
     resource_id: str
     title: str
-    value: str = ""
+    value: str
     extract_code: str | None = None
     unzip_password: str | None = None
     decode_status: str | None = None
@@ -480,6 +481,38 @@ class ForumRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             stmt = select(ForumLink).where(*_link_conditions(number, sources)).order_by(col(ForumLink.id))
             return [_link(row) for row in (await session.exec(stmt)).all()]
+
+    async def forum_links_to_count(
+        self, *, number: str | None, sources: Collection[str] | None, exclude: Collection[str]
+    ) -> tuple[int, list[LinkRow]]:
+        """数合并后总条数要的东西 (不含 ``exclude`` 里的番号): 只有一条链接的番号个数, 与其余番号的链接 (按入库次序).
+
+        只取合并用得到的列, 不建 ORM 对象."""
+        conditions = [*_link_conditions(number, sources), col(ForumLink.number).not_in(sorted(exclude))]
+        by_number = select(ForumLink.number).where(*conditions).group_by(col(ForumLink.number))
+        single = by_number.having(func.count() == 1).subquery()
+        columns = (
+            col(ForumLink.id),
+            col(ForumLink.number),
+            col(ForumLink.resource_id),
+            col(ForumLink.source),
+            col(ForumLink.value),
+            col(ForumLink.extract_code),
+            col(ForumLink.unzip_password),
+            col(ForumLink.decode_status),
+            col(ForumLink.decoded_url),
+            col(ForumLink.decoded_code),
+        )
+        async with self._session() as session:
+            singles = (await session.exec(select(func.count()).select_from(single))).one()
+            stmt = (
+                sa.select(*columns)
+                .where(*conditions, col(ForumLink.number).in_(by_number.having(func.count() > 1)))
+                .order_by(col(ForumLink.id))
+            )
+            connection = await session.connection()  # 只要列值: 走连接, 不经 ORM
+            rows = (await connection.execute(stmt)).all()
+        return int(singles), [LinkRow(**row._mapping) for row in rows]
 
     async def forum_links_of(self, number: str) -> list[LinkRow]:
         """这个番号的全部链接, 按入库次序."""

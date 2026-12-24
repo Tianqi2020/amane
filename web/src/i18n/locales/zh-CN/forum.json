@@ -148,7 +148,8 @@
     "loadFailed": "加载失败",
     "retry": "重试",
     "qrMissing": "二维码图片无法显示",
-    "alsoIn": "也见于：",
+    "alsoIn": "也见于:",
+    "volumeMissing": "缺第 {{volumes}} 卷",
     "volume": "分卷 {{index}}/{{total}}"
   },
   "download": {

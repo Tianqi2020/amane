@@ -153,6 +153,7 @@
     "retry": "Retry",
     "qrMissing": "QR image unavailable",
     "alsoIn": "Also in:",
+    "volumeMissing": "Missing volume {{volumes}}",
     "volume": "Volume {{index}}/{{total}}"
   },
   "download": {

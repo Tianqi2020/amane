@@ -341,6 +341,11 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
             {t("links.volume", { index: link.volume.index, total: link.volume.total })}
           </Badge>
         )}
+        {link.volume?.missing?.length ? (
+          <Badge color="yellow" variant="light" style={{ flexShrink: 0 }}>
+            {t("links.volumeMissing", { volumes: link.volume.missing.join(", ") })}
+          </Badge>
+        ) : null}
         {isSubtitle ? (
           <>
             <Text size="sm" style={{ minWidth: 0, flex: 1 }} truncate>

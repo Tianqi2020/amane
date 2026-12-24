@@ -90,6 +90,7 @@ class ForumLinkPost(BaseModel):
 class ForumLinkVolume(BaseModel):
     index: int = Field(description="第几卷")
     total: int = Field(description="同一帖里同组分卷看得到的最大序号")
+    missing: list[int] = Field(default_factory=list, description="1 到 total 之间帖子里没给的卷号 (缺卷, 解压不出来)")
 
 
 class ForumLinkItem(BaseModel):

@@ -1,7 +1,8 @@
 """论坛链接清单的合并与分卷识别 (纯函数, 只决定怎么显示; ``forum_links`` 里的记录不删不改).
 
 - 合并: 同一番号下, 来源相同、内容相同 (见 ``content_id``)、提取码与解压密码也相同的几条算一条.
-- 分卷: 同一帖子、同一来源里, 能从文件名认出的几段压缩包 (见 ``split_volume``).
+  分卷条目另外要求两帖的整组分卷内容完全相同, 否则不合 (免得一组被拆到两个帖子下).
+- 分卷: 同一帖子、同一来源里, 能从文件名认出的几段压缩包 (见 ``split_volumes``).
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ _LAST_PIECE = re.compile(r"(?P<base>.+)\.(?P<ext>zip|rar)", re.IGNORECASE)
 class MergeableLink(Protocol):
     """判断两条链接是否同一条要看的字段."""
 
+    @property
+    def resource_id(self) -> str: ...
     @property
     def source(self) -> str: ...
     @property
@@ -82,12 +85,6 @@ def merge_key(link: MergeableLink) -> Hashable | None:
     return (link.source, content, code or "", link.unzip_password or "")
 
 
-def count_distinct(links: Sequence[MergeableLink]) -> int:
-    """合并后的条数 (``links`` 属于同一个番号)."""
-    keys = [merge_key(link) for link in links]
-    return len({key for key in keys if key is not None}) + keys.count(None)
-
-
 # -- 分卷 ----------------------------------------------------------------------
 
 
@@ -98,6 +95,8 @@ class Volume:
     """同组里看得到的最大序号 (各段齐全时就是段数)."""
     group: tuple[str, str, str, str]
     """(帖子, 来源, 分卷写法, 去掉段号的文件名)."""
+    missing: tuple[int, ...] = ()
+    """1 到 ``total`` 之间帖子里没给的序号 (更靠后的缺段无从得知)."""
 
 
 def _file_name(source: str, value: str) -> str:
@@ -129,10 +128,14 @@ def _explicit_volume(name: str) -> tuple[str, str, int] | None:
     return None
 
 
-def split_volumes(links: Sequence[LinkRow]) -> dict[tuple[str, str, str], Volume]:
-    """认出分卷: (帖子, 来源, 链接) -> 第几段. ``.zip`` / ``.rar`` 只有同帖同来源里有 ``.zNN`` / ``.rNN`` 时才算一段."""
+def split_volumes(links: Sequence[MergeableLink]) -> dict[tuple[str, str, str], Volume]:
+    """认出分卷: (帖子, 来源, 链接) -> 第几段.
+
+    ``.zNN`` / ``.rNN`` 这种老写法要同帖同来源里有对应的 ``.zip`` / ``.rar`` 才认 (单独的 ``x.r18`` 多半只是番号或版本号),
+    反过来 ``.zip`` / ``.rar`` 也只有在有这些段时才算一段.
+    """
     pieces: dict[tuple[str, str, str], tuple[tuple[str, str, str, str], int]] = {}
-    plain: list[tuple[LinkRow, str, str]] = []
+    plain: list[tuple[MergeableLink, str, str]] = []
     for link in links:
         name = _file_name(link.source, link.value)
         if not name:
@@ -146,17 +149,24 @@ def split_volumes(links: Sequence[LinkRow]) -> dict[tuple[str, str, str], Volume
     highest: dict[tuple[str, str, str, str], int] = {}
     for group, index in pieces.values():
         highest[group] = max(index, highest.get(group, 0))
+    completed: set[tuple[str, str, str, str]] = set()
     for link, ext, base in plain:
         group = (link.resource_id, link.source, ext, base)
         if group not in highest:
             continue
-        if ext == "rar":
-            index = 1
-        else:  # zip 的 .zip 是最后一段
-            index = 1 + max(i for g, i in pieces.values() if g == group)
-            highest[group] = max(highest[group], index)
+        completed.add(group)
+        index = 1 if ext == "rar" else 1 + highest[group]  # .rar 是第一段, .zip 是最后一段
         pieces[(link.resource_id, link.source, link.value)] = (group, index)
-    return {key: Volume(index, highest[group], group) for key, (group, index) in pieces.items()}
+    pieces = {
+        key: (group, index)
+        for key, (group, index) in pieces.items()
+        if group[2] not in ("zip", "rar") or group in completed
+    }
+    present: dict[tuple[str, str, str, str], set[int]] = {}
+    for group, index in pieces.values():
+        present.setdefault(group, set()).add(index)
+    missing = {group: tuple(sorted(set(range(1, max(seen))) - seen)) for group, seen in present.items()}
+    return {key: Volume(index, max(present[group]), group, missing[group]) for key, (group, index) in pieces.items()}
 
 
 # -- 合并 ----------------------------------------------------------------------
@@ -171,23 +181,48 @@ class MergedLink:
     volume: Volume | None
 
 
+def _bucket[L: MergeableLink](
+    links: Sequence[L], volumes: dict[tuple[str, str, str], Volume], preferred: Collection[str]
+) -> list[list[L]]:
+    """把同一番号的链接分成一条一组; 组里第一个是显示用的那一条."""
+    groups = [volumes.get((link.resource_id, link.source, link.value)) for link in links]
+    keys = [key if (key := merge_key(link)) is not None else ("single", i) for i, link in enumerate(links)]
+    members: dict[tuple[str, str, str, str], set[Hashable]] = {}
+    first: dict[tuple[str, str, str, str], int] = {}
+    for position, (volume, key) in enumerate(zip(groups, keys, strict=True)):
+        if volume:
+            members.setdefault(volume.group, set()).add(key)
+            first.setdefault(volume.group, position)
+
+    def rank(position: int) -> tuple[bool, int, int]:
+        # 整组分卷按组在帖子里最早出现的位置排, 同组各段因此都取同一个帖子显示
+        volume = groups[position]
+        return links[position].resource_id not in preferred, first[volume.group] if volume else position, position
+
+    buckets: dict[Hashable, list[L]] = {}
+    for position in sorted(range(len(links)), key=rank):
+        volume = groups[position]
+        whole = frozenset(members[volume.group]) if volume else None
+        buckets.setdefault((keys[position], whole), []).append(links[position])
+    return list(buckets.values())
+
+
+def count_distinct(links: Sequence[MergeableLink]) -> int:
+    """合并后的条数 (``links`` 属于同一个番号, 按入库次序)."""
+    return len(_bucket(links, split_volumes(links), ()))
+
+
 def merge_links(links: Sequence[LinkRow], preferred: Collection[str] = ()) -> list[MergedLink]:
     """``links`` 是同一番号的链接; ``preferred`` 里的帖子优先当显示用的那一条."""
-    volumes = split_volumes(links)
-    buckets: dict[Hashable, list[LinkRow]] = {}
-    for position, link in enumerate(sorted(links, key=lambda item: (item.resource_id not in preferred, item.id or 0))):
-        key = merge_key(link)
-        buckets.setdefault(("single", position) if key is None else key, []).append(link)
+    ordered = sorted(links, key=lambda item: item.id or 0)
+    volumes = split_volumes(ordered)
     merged: list[MergedLink] = []
-    for rows in buckets.values():
+    for rows in _bucket(ordered, volumes, preferred):
         shown = rows[0]
         first_id = min((row.id for row in rows if row.id is not None), default=None)
         posts = dict.fromkeys(row.resource_id for row in sorted(rows, key=lambda item: item.id or 0))
         posts.pop(shown.resource_id, None)
-        volume = next(
-            (found for row in rows if (found := volumes.get((row.resource_id, row.source, row.value)))),
-            None,
-        )
+        volume = volumes.get((shown.resource_id, shown.source, shown.value))
         merged.append(MergedLink(replace(shown, id=first_id), tuple(posts), volume))
     return merged
 

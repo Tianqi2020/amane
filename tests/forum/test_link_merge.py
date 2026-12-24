@@ -117,6 +117,9 @@ def test_qr_codes_merge_by_decoded_link_and_code_only_when_decoded() -> None:
         (["x.zip", "x.z01", "x.z02"], [(3, 3), (1, 3), (2, 3)]),
         (["x.rar", "x.r00", "x.r01"], [(1, 3), (2, 3), (3, 3)]),
         (["x.part2.rar"], [(2, 2)]),  # 缺段时按看得到的最大序号
+        (["x.r00"], [None]),  # 老写法没有配套的 .rar / .zip 不认
+        (["SSIS-961.r18"], [None]),
+        (["x.z01", "x.z02"], [None, None]),
         (["x.rar", "y.zip"], [None, None]),
         (["x.part.rar", "movie-part1.mp4"], [None, None]),
     ],
@@ -155,3 +158,59 @@ def test_cloud_download_hands_over_every_volume_once() -> None:
     rows += [_row(i, "r2", url.replace("|/", "|h=ZZZ|/")) for i, url in enumerate(parts, 3)]
     sets = link_sets(rows, {"r1": "t", "r2": "t"}, set(), ForumConfig())
     assert [item.urls for item in sets] == [tuple(parts)]
+
+
+def test_old_style_companion_must_be_in_the_same_post_and_source() -> None:
+    rows = [_row(1, "r1", _ed2k("x.r00")), _row(2, "r2", _ed2k("x.rar")), _row(3, "r1", _ed2k("x.rar"), "fichier")]
+    assert split_volumes(rows) == {}
+
+
+@pytest.mark.parametrize(
+    ("names", "missing"),
+    [
+        (["x.part1.rar", "x.part2.rar"], ()),
+        (["x.part2.rar"], (1,)),
+        (["x.7z.001", "x.7z.004"], (2, 3)),
+        (["x.rar", "x.r01"], (2,)),
+        (["x.zip", "x.z02"], (1,)),
+    ],
+)
+def test_missing_volumes_are_reported(names: list[str], missing: tuple[int, ...]) -> None:
+    rows = [_row(i, "r1", _ed2k(name)) for i, name in enumerate(names, 1)]
+    assert {v.missing for v in split_volumes(rows).values()} == {missing}
+
+
+def test_a_plain_entry_does_not_borrow_the_volume_of_another_post() -> None:
+    """rA 只有 x.rar, rB 是 x.rar + x.r00: 两条 x.rar 不合, rA 的不带分卷标记."""
+    rows = [_row(1, "rA", _ed2k("x.rar")), _row(2, "rB", _ed2k("x.rar")), _row(3, "rB", _ed2k("x.r00"))]
+    merged = merge_links(rows)
+    assert [(m.link.resource_id, m.other_posts, m.volume and m.volume.index) for m in merged] == [
+        ("rA", (), None),
+        ("rB", (), 1),
+        ("rB", (), 2),
+    ]
+    assert [m.link.id for m in adjoin_volumes(merged, lambda m: m.volume)] == [1, 2, 3]
+    assert count_distinct(rows) == 3
+
+
+def test_partly_equal_volume_sets_are_not_merged() -> None:
+    part1, part2 = _ed2k("x.part1.rar"), _ed2k("x.part2.rar", file_hash=HASH_B)
+    rows = [_row(1, "r1", part1), _row(2, "r1", part2), _row(3, "r2", part1)]
+    merged = merge_links(rows, ("r2",))
+    assert sorted((m.link.resource_id, m.link.id, m.volume.total if m.volume else 0) for m in merged) == [
+        ("r1", 1, 2),
+        ("r1", 2, 2),
+        ("r2", 3, 1),
+    ]
+    assert count_distinct(rows) == 3
+
+
+@pytest.mark.parametrize("preferred", [(), ("r2",), ("r1", "r2")])
+def test_equal_volume_sets_merge_as_a_whole_into_one_post(preferred: tuple[str, ...]) -> None:
+    part1, part2 = _ed2k("x.part1.rar"), _ed2k("x.part2.rar", file_hash=HASH_B)
+    rows = [_row(1, "r1", part1), _row(2, "r2", part2), _row(3, "r2", part1), _row(4, "r1", part2)]
+    merged = merge_links(rows, preferred)
+    assert len(merged) == 2 == count_distinct(rows)
+    shown = {m.link.resource_id for m in merged}
+    assert shown == ({"r2"} if preferred == ("r2",) else {"r1"})
+    assert [m.volume.index for m in adjoin_volumes(merged, lambda m: m.volume) if m.volume] == [1, 2]

@@ -15,7 +15,7 @@ const item = {
   resource_id: "r1",
   quality: "unknown",
   also_in: [{ resource_id: "r2", board_name: "板二", title: "帖二" }],
-  volume: { index: 1, total: 2 },
+  volume: { index: 2, total: 2, missing: [1] },
 };
 
 describe("ForumLinksTab: 合并条目与分卷", () => {
@@ -41,6 +41,7 @@ describe("ForumLinksTab: 合并条目与分卷", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByText("links.volume")).toBeTruthy();
+    expect(screen.getByText("links.volumeMissing")).toBeTruthy();
     expect(screen.getByText("links.alsoIn")).toBeTruthy();
     const post = screen.getByText("板二").closest("a");
     expect(post?.getAttribute("href")).toBe("/api/forum/resources/r2/open");
