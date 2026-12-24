@@ -76,7 +76,7 @@ async def _used_elsewhere(
     """除了马上要改回去的影片, 还有没有别的影片在用它."""
     if kind in SCALAR_FACETS:
         column = SCALAR_FACETS[kind].meta_col
-        query = select(SCALAR_FACETS[kind].meta_col.class_.id).where(column == name)
+        query = select(SCALAR_FACETS[kind].meta_col.class_.id).where(column == name)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
     else:
         spec = LINK_FACETS[kind]
         query = select(spec.link.metadata_id).where(col(spec.link_fk) == entity_id)
@@ -110,9 +110,9 @@ async def restore_entity_marks(session: AsyncSession, kind: FacetKind, rows: Fac
         await session.flush()
         # 时间戳由写入事件维护, 放回后直接写列, 免得又被刷成现在.
         await session.exec(
-            model.__table__.update()  # type: ignore[attr-defined]
-            .where(model.__table__.c.id == entity.id)  # type: ignore[attr-defined]
-            .values(updated_at=func.coalesce(saved.updated_at, model.__table__.c.updated_at))  # type: ignore[attr-defined]
+            model.__table__.update()  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+            .where(model.__table__.c.id == entity.id)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+            .values(updated_at=func.coalesce(saved.updated_at, model.__table__.c.updated_at))  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         )
         session.expire(entity)
     if kind == FacetKind.SERIES:

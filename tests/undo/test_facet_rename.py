@@ -59,6 +59,7 @@ async def test_rename_can_be_restored_from_records(repo: Repository) -> None:
     await repo.rename_facet_change(FacetKind.ACTOR, facet, "乙")
 
     records, _ = await repo.list_undo_records(kind="facet_rename")
+    assert records[0].id is not None
     result = await repo.restore_undo(records[0].id)
 
     assert result is not None and not result.missing and not result.skipped

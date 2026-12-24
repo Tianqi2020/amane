@@ -608,6 +608,7 @@ async def test_actor_undo_brings_back_user_tags_and_site_ids(repo: Repository) -
         session.add(mine)
         session.add(theirs)
         await session.flush()
+        assert people["甲"] is not None and people["乙"] is not None and mine.id is not None and theirs.id is not None
         session.add(ActorUserTag(actor_id=people["甲"], user_tag_id=mine.id))
         session.add(ActorUserTag(actor_id=people["乙"], user_tag_id=theirs.id))
         session.add(ActorSiteId(actor_id=people["乙"], site="s", site_person_id="p1", name="乙"))
@@ -638,6 +639,7 @@ async def test_series_undo_takes_back_only_the_activation_of_the_merge(
         FacetKind.SERIES,
         [(_draft(FacetKind.SERIES, ["S 1", "S1"], source=FacetDedupSource.LLM), {"S 1": len(source), "S1": 1})],
     )
+    assert pending.id is not None
     merged = await repo.merge_facet_group(FacetKind.SERIES, pending.names, "S1", review=pending.id)
     assert merged is not None
     if added:
