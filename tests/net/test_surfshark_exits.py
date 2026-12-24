@@ -315,7 +315,7 @@ class TestBlocked:
         for _ in range(9):
             assert (await client.request("GET", URL)).status_code == 200  # 当次请求回到原线路
             rig.clock.now += 0.1
-        assert session.proxies.count(AA) == 1 and router.lanes(HOST) == 2 and router.nodes_ready(HOST)
+        assert session.proxies.count(AA) == 1 and router.lanes(HOST) == 2
         assert rig.health.paused_hosts() == {} and _barred(rig) == {"aa-one": ["av_league"]}
         assert rig.line.free_in("av_league") == pytest.approx(cooled, abs=1)
         rig.clock.now += SWAP_S
@@ -327,8 +327,11 @@ class TestBlocked:
         assert rig.mihomo.opened == [["aa-one", "bb-two"], *([["bb-two", "cc-tri"]] if replaced else [])]
 
     @pytest.mark.parametrize("others", [True, False], ids=["有节点可换", "没有节点可换"])
-    async def test_new_nodes_take_over_when_every_ip_is_limited(self, rig: Rig, others: bool) -> None:
+    async def test_new_nodes_take_over_when_every_ip_is_limited(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch, others: bool
+    ) -> None:
         """排队的请求等新节点; 没有节点可换时整站暂停, 到最早恢复的一个为止."""
+        monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
 
         def limited(seconds: int) -> list[_StubResponse | Exception]:
             return [_StubResponse(status=429, headers={"Retry-After": str(seconds)})]
@@ -352,10 +355,15 @@ class TestBlocked:
             return
         with pytest.raises(ExitsUnavailable):
             await asyncio.wait_for(queued, 5)
-        assert rig.health.paused_hosts() == {HOST: pytest.approx(300 - EMPTY_SWAP_S, abs=1)}
-        assert rig.health.paused_sites() == {"av_league"}
-        rig.clock.now += 301
-        assert (await client.request("GET", URL)).status_code == 200 and session.proxies[-1] == BB
+        left = pytest.approx(300 - EMPTY_SWAP_S, abs=1)
+        assert rig.health.paused_hosts() == {HOST: left} and rig.health.paused_sites() == {"av_league"}
+        crawler = AvLeagueActorCrawler(HttpClient(web=client))
+        with pytest.raises(ExitsUnavailable) as err:
+            await crawler.fetch("葵つかさ")
+        assert err.value.failure is not None and err.value.failure.retry_after == left
+        rig.clock.now += 300
+        session.replies[BB] = [ACTOR_PAGE]
+        assert await crawler.fetch("葵つかさ") is None and session.proxies[-1] == BB  # 主机门不按原线路的时间冷却
 
     @pytest.mark.parametrize("pooled", [False, True], ids=["一个原线路", "两个原线路"])
     @pytest.mark.parametrize(

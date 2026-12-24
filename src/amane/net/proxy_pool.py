@@ -534,8 +534,8 @@ class ExitRouter:
         """来源自己的主机门 (``crawlers/host_gate.py``) 应按几个 IP 放行; 这里不分, 仍是整站一个一个来."""
         return 1
 
-    def nodes_ready(self, host: str) -> bool:
-        """``host`` 现在有没有可以使用的 Surfshark 节点; 这里没有节点."""
+    def rests_each_ip(self, host: str) -> bool:
+        """``host`` 被限速后, 各个 IP 的休息与整站暂停是否都由路由安排 (使用 Surfshark 节点的网站). 是则主机门不再另外冷却."""
         return False
 
     def exit_names(self) -> list[str]:

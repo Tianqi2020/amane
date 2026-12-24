@@ -214,11 +214,8 @@ class NodeExitRouter(ExitRouter):
             return super().lanes(host)
         return sum(spec.node is not None or self.health.available_in(spec, host) <= 0 for spec in plan.exits)
 
-    def nodes_ready(self, host: str) -> bool:
-        found = self.node_hosts.get(host)
-        if found is None or self.health.paused_in(host) > 0:
-            return False
-        return bool(self._line.exits(found.site)) or self._line.changing
+    def rests_each_ip(self, host: str) -> bool:
+        return host in self.node_hosts
 
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
         if after is None:
@@ -250,8 +247,11 @@ class NodeExitRouter(ExitRouter):
         if found is None:
             return super()._choose(plan, host)
         spec, wait, down = super()._choose(found.base, host)
+        paused = self.health.paused_in(host)
+        if paused > 0 and not original_only():  # 暂停结束时节点已经可用, 不必等原线路恢复
+            return None, paused, False
         nodes = [s for s in plan.exits if s.node is not None]
-        if not nodes or self.health.paused_in(host) > 0:
+        if not nodes:
             return spec, wait, down
         return min([*([spec] if spec is not None else []), *nodes], key=self._load), 0.0, False
 
