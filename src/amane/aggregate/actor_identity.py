@@ -2176,8 +2176,11 @@ def merge_actor_checked(
     *,
     profile_sites: Sequence[str],
     image_sites: Sequence[str],
+    stored_bust: int | None = None,
 ) -> AggregatedActor:
     """核对之后的合并: 只合并 ``resolution.kept`` 里的站; 生日与身材按计票结果取 (冲突的字段留空, 由调用方保留库内值).
+
+    ``stored_bust`` (fork) 是胸围冲突时调用方会保留的库内值: 罩杯照它配.
 
     被丢弃的站 (作品零重合、疑似错人) 的原始结果照常写进 ``raw`` (原始数据不因判定而删改), 只是不影响任何字段; 判定另存 (``actor_identity_records``).
     """
@@ -2218,7 +2221,7 @@ def merge_actor_checked(
         out,
         kept,
         sites_profile,
-        bust=bust.winner if bust is not None and not bust.conflict else None,
+        bust=bust.winner if bust is not None and not bust.conflict else stored_bust,
         tolerance=NUMERIC_TOLERANCE["bust"],
         group_of=source_group,
     )

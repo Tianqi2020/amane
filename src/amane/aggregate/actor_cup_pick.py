@@ -25,9 +25,9 @@ def pair_cup_with_bust(
     tolerance: int,
     group_of: Callable[[str], str],
 ) -> None:
-    """``out`` 的罩杯所在的站给的胸围与选出的 ``bust`` 差出 ``tolerance`` 时, 换成胸围对得上的站里最多来源组写的罩杯 (同票按 ``order``).
+    """``out`` 的罩杯所在的站给的胸围与选出的 ``bust`` 差出 ``tolerance`` 时, 换成胸围对得上的站里最多来源组写的罩杯 (同票时留现值, 再按 ``order``).
 
-    那个站没写胸围、胸围对得上的站里有一家写着同样的罩杯、或没有一家胸围对得上时不动."""
+    ``bust`` 是最后写进条目的胸围 (计票选出的, 或冲突时保留的库内值). 那个站没写胸围、或没有一家胸围对得上时不动."""
     picked = kept.get(out.field_sources.get("cup") or "")
     if not isinstance(bust, int) or picked is None or picked.bust is None or abs(picked.bust - bust) <= tolerance:
         return
@@ -39,7 +39,10 @@ def pair_cup_with_bust(
             continue
         groups[meta.cup].add(group_of(site))
         first.setdefault(meta.cup, site)
-    if not groups or out.cup in groups:
+    if not groups:
         return
-    out.cup = max(groups, key=lambda cup: len(groups[cup]))  # 同票时取先出现的, 即资料来源顺序在前的
-    out.field_sources["cup"] = first[out.cup]
+    best = max(groups, key=lambda cup: len(groups[cup]))  # 同票时取先出现的, 即资料来源顺序在前的
+    if len(groups.get(out.cup or "", ())) == len(groups[best]):
+        return
+    out.cup = best
+    out.field_sources["cup"] = first[best]

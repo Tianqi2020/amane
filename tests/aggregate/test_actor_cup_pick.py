@@ -28,7 +28,13 @@ ORDER = [SiteName.JAVDATABASE, SiteName.AV_LEAGUE, SiteName.MINNANO, SiteName.JA
             {"javdatabase": (105, "C"), "av_league": (83, "C"), "minnano": (83, "D")},
             None,
             ("C", "javdatabase"),
-            id="对得上的站也写着同样的罩杯",
+            id="对得上的站里同票, 留现值",
+        ),
+        pytest.param(
+            {"javdatabase": (105, "A"), "av_league": (83, "C"), "minnano": (83, "A"), "javstash": (84, "C")},
+            None,
+            ("C", "av_league"),
+            id="对得上的站里现值是少数",
         ),
         pytest.param(
             {"javdatabase": (None, "J"), "av_league": (83, "C"), "minnano": (83, "C")},
@@ -63,3 +69,24 @@ def test_cup_goes_with_the_chosen_bust(
     )
     merged = merge_actor_checked(results, resolution, profile_sites=ORDER, image_sites=[])
     assert (merged.cup, merged.field_sources.get("cup")) == expected
+
+
+@pytest.mark.parametrize(
+    ("stored_bust", "expected"),
+    [
+        pytest.param(83, "E", id="胸围冲突时照保留的库内值配"),
+        pytest.param(None, "J", id="库里没有胸围"),
+        pytest.param(70, "J", id="没有一家对得上库内值"),
+    ],
+)
+def test_cup_goes_with_the_stored_bust_when_the_vote_is_tied(stored_bust: int | None, expected: str) -> None:
+    results = {
+        site: ActorMetadata(name="山田花子", bust=bust, cup=cup, film_numbers=["AAA-001"])
+        for site, bust, cup in (("av_league", 106, "J"), ("javstash", 83, "E"))
+    }
+    resolution = resolve_site_results(
+        results, FilmRefs(numbers=frozenset({"aaa001"})), display_name="山田花子", order=ORDER
+    )
+    assert resolution.votes["bust"].conflict
+    merged = merge_actor_checked(results, resolution, profile_sites=ORDER, image_sites=[], stored_bust=stored_bust)
+    assert (merged.bust, merged.cup) == (None, expected)

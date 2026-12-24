@@ -829,6 +829,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             resolution,
             profile_sites=profile_sites,
             image_sites=image_sites,
+            stored_bust=actor.bust,  # (fork)
         )
         if (
             resolution.female_evidence is not None
