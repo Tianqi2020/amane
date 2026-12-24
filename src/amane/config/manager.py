@@ -80,6 +80,7 @@ from ..utils.model import kv
 from .access import DEFAULT_ALLOWED_NETWORKS, normalize_networks  # (fork) 允许访问的网段
 from .audit import log_settings_change  # (fork) 设置改动审计
 from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
+from .cover_marks import CoverMarkStyle, merge_duplicate_marks  # (fork) 封面标记
 from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
     PROXY_EXITS_PATH,
@@ -3810,11 +3811,22 @@ class UiConfig(SettingsModel):
         default=True,
         description="预告片点开时先静音, 播放中可以随时打开声音. 关闭 = 按上次的音量播放",
     )
+    cover_marks: list[CoverMarkStyle] = Field(
+        default_factory=list,
+        max_length=500,
+        json_schema_extra={"x-hidden": True},
+        description="封面标记: 每个标记改过的显示、位置、大小、字体与颜色, 没列出的用默认. 在「封面标记」页里改",
+    )
 
     @field_validator("hidden_features")
     @classmethod
     def _dedupe_features(cls, value: list[UiFeature]) -> list[UiFeature]:
         return list(dict.fromkeys(value))
+
+    @field_validator("cover_marks")
+    @classmethod
+    def _merge_cover_marks(cls, value: list[CoverMarkStyle]) -> list[CoverMarkStyle]:
+        return merge_duplicate_marks(value)
 
 
 class AccessConfig(SettingsModel):
@@ -4833,8 +4845,8 @@ class HotSettings(SettingsModel):
     def load_lenient(cls, data: dict[str, Any]) -> HotSettings:
         """加载磁盘上的配置 (config.toml、任务记录的 config.hot.json): 旧版遗留的未知键与不再支持的取值剔除并记 warning.
 
-        校验的严格程度与 PATCH 相同, 只是把「未知键」「不在枚举内的字典键」与 ``_LENIENT_LIST_PATHS`` 里的
-        列表项这三类错误改为剔除后重试, 其余校验错误照常抛出. 旧文件因此不会让应用起不来;
+        校验的严格程度与 PATCH 相同, 只是把「未知键」「不在枚举内的字典键」、``_LENIENT_LIST_PATHS`` 里的
+        列表项与 (fork) 封面标记的非法取值这几类错误改为剔除后重试, 其余校验错误照常抛出. 旧文件因此不会让应用起不来;
         被剔除的键在下次保存时自然从文件消失.
         """
         working = _merge_new_defaults_on_load(deepcopy(data))
@@ -4906,6 +4918,11 @@ def _strip_invalid(data: dict[str, Any], exc: ValidationError) -> bool:
         elif loc and isinstance(loc[-1], int) and tuple(str(p) for p in loc[:-1]) in _LENIENT_LIST_PATHS:
             list_removals.setdefault(loc[:-1], []).append(loc[-1])
             continue
+        elif loc[:2] == ("ui", "cover_marks") and len(loc) == 4 and isinstance(loc[2], int):  # (fork) 封面标记只管样子
+            if loc[3] == "id":
+                list_removals.setdefault(loc[:2], []).append(loc[2])
+                continue
+            target, reason = loc, "unsupported value"
         else:
             continue
         container = _locate(data, target[:-1])
