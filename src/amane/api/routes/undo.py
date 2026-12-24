@@ -68,7 +68,8 @@ async def _follow_restore(repo: Repository, runtime: AppRuntime, result: Restore
             if library := await repo.get_library(library_id):
                 runtime.watcher_service.sync_library(library)
     renames = [FacetRename(kind=FacetKind(kind), old=old, new=new) for kind, old, new in result.renames]
-    if await submit_nfo_sync(repo, runtime.config, [nfo_sync_payload(renames, result.films)]):
+    payload = nfo_sync_payload(renames, result.films)
+    if payload is not None and await submit_nfo_sync(repo, runtime.config, [payload]):
         result.notes.append("已提交任务把改回的名字同步进 NFO")
 
 
