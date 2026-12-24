@@ -56,7 +56,10 @@ test("名单可以改: 去掉、恢复、确认可能的、手动添加, 刷新�
   await expect(row(page, "NEW-001")).toContainText("不在库");
 });
 
-test("用声纹重新核对: 马上开始, 做完按钮恢复; 取声纹的设置在「转码」页", async ({ page, manifest }) => {
+test("用声纹重新核对: 马上开始, 做完按钮恢复; 取声纹的设置在「转码」页", async ({
+  page,
+  manifest,
+}) => {
   await page.goto(`/meta/${movie(manifest, SELECTION).id}`);
   await page.getByRole("button", { name: "用声纹重新核对" }).click();
   await expect(page.getByText(/^开始用声纹核对/)).toBeVisible();
