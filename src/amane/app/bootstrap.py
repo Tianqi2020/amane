@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..agent import AgentService, ResultCache
 from ..build_info import code_version
 from ..cloud115.connection import ConnectionHub  # (fork)
@@ -31,7 +32,11 @@ from ..downloads.auto import DownloadsAuto  # (fork)
 from ..events import EventBus
 from ..forum.auto import ForumAuto  # (fork)
 from ..forum.hub import ForumHub  # (fork)
-from ..handlers import LegacyCleanupStore, LibraryTaskLocks
+from ..handlers import (
+    LegacyCleanupStore,
+    LibraryTaskLocks,
+    release_retry,  # (fork)
+)
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_first_fetch import note_past_first_fetch_failures  # (fork)
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
@@ -41,7 +46,7 @@ from ..handlers.actor_site_backfill import (
     sync_new_profile_sites,
 )
 from ..handlers.discard_keys import backfill_discard_key_ids
-from ..handlers.duration_review import check_durations
+from ..handlers.duration_review import check_durations, restore_held_organize
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
@@ -364,6 +369,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 网络层: 限速器 → HTTP 客户端 → 爬虫工厂
     alerts = AlertBoard()
     broadcast_changes(alerts, event_bus)
+    failures.bind(alerts)  # (fork) 出错往告警栏说
+    release_retry.configure(cold.data_dir)  # (fork) 上次没排上的补排整理
     sessions = SessionStore(
         persist=make_cookie_persister(config),
         on_login_state=login_state_listener(alerts),
@@ -580,6 +587,15 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.warning("duration recheck failed", exc_info=True)
     else:
         logger.info("durations rechecked", changed=duration_summary.changed)
+    if holds_ok:  # (fork) 撤了待审而整理一直没排上的存量
+        try:
+            restored, unknown = await restore_held_organize(repo)
+        except Exception as exc:
+            logger.warning("held organize restore failed", exc_info=True)
+            failures.note("restore_held_organize", "启动时补排整理没做成", exc, threshold=1, hint=failures.NEXT_START)
+        else:
+            if restored or unknown:
+                logger.warning("held organize restored", restored=restored, not_queued=unknown)
 
     facet_rule_rerun = FacetRuleRerun(repo, lambda: lineage_store)  # (fork) 规则登记的自动重跑
     post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)

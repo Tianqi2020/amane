@@ -116,6 +116,7 @@ function suspendedUntil(alert: SystemAlertResponse): string {
 
 function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
+  if (alert.code === "background_failure") return alert.params.title ?? ""; // (fork)
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.title", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.title", { site });
@@ -166,6 +167,13 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
 
 function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
+  if (alert.code === "background_failure") {
+    // (fork)
+    return t("systemAlerts.backgroundFailure.body", {
+      reason: alert.params.reason ?? "",
+      hint: alert.params.hint ?? "",
+    });
+  }
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.body", {

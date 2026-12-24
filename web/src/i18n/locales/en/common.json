@@ -295,6 +295,9 @@
     "kept": ""
   },
   "systemAlerts": {
+    "backgroundFailure": {
+      "body": "Reason: {{reason}}. {{hint}}"
+    },
     "title": "System alerts",
     "retry": "Retry",
     "openSettings": "Open settings",
