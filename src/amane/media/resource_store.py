@@ -29,7 +29,10 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import failures  # (fork)
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..db.models import Resource
 from ..db.repos.base import acquire_write_lock
 from ..db.shielded import new_session
@@ -2249,8 +2252,10 @@ class ResourceStore:
             except BaseException:
                 await session.rollback()
                 for src, dst in reversed(done):
-                    with suppress(OSError):
+                    try:
                         dst.replace(src)
+                    except OSError as exc:  # (fork)
+                        task_issues.warn("缓存文件挪回原处 (记录指向原处, 文件留在了新处)", dst.name, exc)
                 raise
             for src, _ in moves:
                 with suppress(OSError):

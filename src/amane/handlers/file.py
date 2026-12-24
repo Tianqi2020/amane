@@ -409,6 +409,7 @@ async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
             return True
         await repo.enqueue_organize(OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]))
     except Exception as exc:
+        task_issues.warn("排附属文件的整理 (下次启动对账再排)", f"文件 {media.id}", exc)  # (fork)
         logger.error("organize follow-up enqueue failed, intent kept", media_file_id=media.id, error=str(exc))
         return False
     return True
@@ -629,6 +630,13 @@ async def reconcile_organize_intent(
             try:
                 await asyncio.to_thread(source.unlink)
             except OSError as exc:
+                failures.note(
+                    f"organize_intent:{media_id}",
+                    f"整理中断后删原文件没删掉, 现在源和目标各有一份 (文件 {media_id})",
+                    exc,
+                    threshold=1,
+                    hint=failures.NEXT_START,
+                )  # (fork)
                 logger.error(
                     "organize intent: removing the copied source failed", media_file_id=media_id, error=str(exc)
                 )
@@ -655,6 +663,13 @@ async def reconcile_organize_intent(
     try:
         found = await commit_organized_media_file(repo, media, dest, Path(intent.library_root), dest_library)
     except Exception as exc:
+        failures.note(
+            f"organize_intent:{media_id}",
+            f"整理中断后库记录没能补提交 (文件 {media_id})",
+            exc,
+            threshold=1,
+            hint=failures.NEXT_START,
+        )  # (fork)
         logger.error(
             "organize intent reconcile commit failed, kept", media_file_id=media_id, error=str(exc), exc_info=exc
         )
@@ -2873,6 +2888,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 move_mode=intent.move_mode,
             )
         except Exception as exc:
+            task_issues.warn("恢复整理记录", intent.dest_path.rsplit("/", 1)[-1], exc)  # (fork)
             logger.error(
                 "organize intent restore failed", media_file_id=intent.media_file_id, error=str(exc), exc_info=exc
             )
@@ -2887,6 +2903,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             try:
                 await self._drop_one_unfinished_pending(media_file_id)
             except Exception as exc:
+                task_issues.warn("收尾未整理成的文件 (下次启动再处理)", f"文件 {media_file_id}", exc)  # (fork)
                 # 一条出错不影响其它条, 也不让任务失败; 标记留着, 下次启动对账再处理.
                 logger.error(
                     "dropping unfinished pending intent failed",
@@ -2924,6 +2941,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         try:
             await self._repo.clear_organize_intent(media_file_id)
         except Exception as exc:
+            task_issues.warn("清整理记录 (监控和刷新会暂时绕过这个文件)", f"文件 {media_file_id}", exc)  # (fork)
             # 记录残留不会丢数据 (对账按磁盘实况处置), 但会让监控 / 刷新绕过这一行, 必须留下痕迹.
             logger.error("organize intent clear failed", media_file_id=media_file_id, error=str(exc), exc_info=exc)
 

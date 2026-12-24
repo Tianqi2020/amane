@@ -35,7 +35,10 @@ from pathlib import Path
 
 import structlog
 
-from .. import failures
+from .. import (
+    failures,
+    task_issues,  # (fork)
+)
 from ..utils.path import link_target
 from . import outputs
 from .journal import JournalOp, fingerprint_of, get_journal
@@ -427,8 +430,8 @@ def _discard_partial(path: Path) -> None:
         if path.is_dir() and not path.is_symlink():
             return
         path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    except OSError as exc:
+        task_issues.warn("清掉写了一半的文件", path.name, exc)  # (fork)
 
 
 def remove(

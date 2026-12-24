@@ -679,8 +679,10 @@ class WatcherService:
         try:
             loop = asyncio.get_running_loop()
             loop.call_soon_threadsafe(asyncio.ensure_future, coro)
-        except RuntimeError:
+        except RuntimeError as exc:
+            coro.close()  # (fork)
             logger.warning("no event loop available")
+            failures.lost("watch_event", "有文件变动没处理, 请扫描一次对应的库", exc, count=1)
 
     async def _on_file_found(self, path: Path, library_id: int) -> None:
         path_str = str(path)
