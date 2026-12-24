@@ -326,3 +326,50 @@ async def test_recheck_keeps_the_nfo_sync_of_the_original_task(repo: Repository)
     repo.get_actor_film_numbers = AsyncMock(side_effect=lambda _id: sorted(films))  # type: ignore[method-assign]
     await handler._scrape_settled(ActorScrapePayload(actor_id=me, sync_nfo=True))
     assert seen == [True, True]
+
+
+@pytest.mark.parametrize("separate", [True, False], ids=["别的站各有一页", "别的站只有一位的页"])
+async def test_page_holding_two_people_is_not_used(repo: Repository, separate: bool) -> None:
+    """一个站把两人并成一页 (主名是另一位的): 别的站给两人各立一页时不用, 只有它列过的名字不留在她的别名里; 没有这种反证时照旧.
+    第一次刮削 (快照还没存库) 与之后的离线重算结论一样."""
+    me = await _actor(repo, "甲野花子", "MP-1", gender=ActorGender.FEMALE)
+    other = await _actor(repo, "乙野みく", "MP-2", gender=ActorGender.FEMALE)
+    merged = ActorMetadata(
+        name="別名一子",
+        aliases=["乙野みく", "甲野花子"],
+        film_numbers=["A-1", "A-2", "A-3", "MP-2", "B-1"],
+        provider_ids={"javdb": "mm1"},
+    )
+    pages_me = {
+        "avbase": ActorMetadata(
+            name="甲野花子", film_numbers=["MP-1", "A-1", "A-2", "A-3"], provider_ids={"avbase": "1"}
+        ),
+        "minnano": ActorMetadata(name="甲野花子", provider_ids={"minnano": "11"}),
+        "javstash": ActorMetadata(name="甲野花子", provider_ids={"javstash": "a1"}),
+        "javdb": merged,
+    }
+    old = ["別名一子"]
+    pages_other = {
+        "avbase": ActorMetadata(
+            name="乙野みく", aliases=old, film_numbers=["MP-2", "B-1", "B-2"], provider_ids={"avbase": "2"}
+        ),
+        "minnano": ActorMetadata(name="乙野みく", aliases=old, provider_ids={"minnano": "22"}),
+        "javstash": ActorMetadata(name="乙野みく", aliases=old, provider_ids={"javstash": "b2"}),
+    }
+    await repo.add_actor_alias(me, "別名一子")  # 旧规则下写进来的
+    hot = _hot(SiteName.AVBASE, SiteName.MINNANO, SiteName.JAVSTASH, SiteName.JAVDB)
+    for actor_id, pages in ((other, pages_other if separate else {}), (me, pages_me)):
+        factory = _Factory({site: _Crawler(meta) for site, meta in pages.items()})
+        await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    once = await _state(repo, [me, other])
+    records = {r.site: r for r in await repo.list_actor_identity_records(me)}
+    aliases = await repo.get_actor_aliases(me)
+    assert records["avbase"].status == "accepted"
+    if separate:
+        assert records["javdb"].status == "unused" and records["javdb"].detail["two_people"] == "乙野みく"
+        assert not {"別名一子", "乙野みく"} & set(aliases)
+    else:
+        assert records["javdb"].status == "accepted" and "別名一子" in aliases
+    for actor_id in (me, other):
+        await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert await _state(repo, [me, other]) == once

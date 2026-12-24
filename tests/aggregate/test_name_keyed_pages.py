@@ -1,4 +1,4 @@
-"""按罗马字归页的资料站 (javdatabase): 日文主名没有依据说是她的整页不用."""
+"""页面不是她一个人的整页不用: 按罗马字归页的资料站 (javdatabase) 日文主名没有依据说是她的; 一页混着两个人的."""
 
 from __future__ import annotations
 
@@ -85,3 +85,42 @@ def test_mixed_page_does_not_vouch_for_the_other_person() -> None:
     )
     assert resolution.assessments["javdb"].evidence is not Evidence.CONFIRMED
     assert set(resolution.kept) == {"minnano"}
+
+
+@pytest.mark.parametrize(
+    ("listed", "adopted", "status"),
+    [
+        pytest.param([], False, SiteStatus.UNUSED, id="mixed-page"),
+        pytest.param(["乙野みく"], False, SiteStatus.ACCEPTED, id="her-other-name-on-a-confirmed-page"),
+        pytest.param([], True, SiteStatus.ACCEPTED, id="adopted-by-the-user"),
+    ],
+)
+def test_page_of_two_people(listed: list[str], adopted: bool, status: SiteStatus) -> None:
+    """一页混着两个人 (主名是库里另一位的): 作品对得上也不用, 除非别的核对通过的页面把那个名字列作她的, 或人工确认过这一页."""
+    pages = {
+        "minnano": HERS.model_copy(update={"aliases": listed}),
+        "javdb": ActorMetadata(name="乙野みく", aliases=["花野みく"], film_numbers=["AAA-001", "BBB-001"]),
+    }
+    resolution = resolve_site_results(
+        pages,
+        LIBRARY,
+        display_name="花野みく",
+        order=["minnano", "javdb"],
+        adopted_sites=["javdb"] if adopted else [],
+        two_people={"javdb": "乙野みく", "avbase": "乙野みく"},  # 没有结果的站忽略
+    )
+    assert resolution.status["javdb"] is status
+    assert ("two_people" in resolution.assessments["javdb"].detail) is (status is SiteStatus.UNUSED)
+    assert resolution.status["minnano"] is SiteStatus.ACCEPTED
+
+
+def test_adopted_page_keeps_another_main_name() -> None:
+    """人工确认过「页面就是她」的: 主名对不上也照用."""
+    resolution = resolve_site_results(
+        {"javdatabase": PAGE, "minnano": HERS},
+        LIBRARY,
+        display_name="花野みく",
+        order=["minnano"],
+        adopted_sites=["javdatabase"],
+    )
+    assert resolution.status["javdatabase"] is SiteStatus.ACCEPTED

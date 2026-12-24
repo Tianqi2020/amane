@@ -115,6 +115,7 @@ from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
 from .actor_kept_birthday import kept_birthday_of, with_kept_birthday  # (fork)
 from .actor_known_person import known_person_of  # (fork)
 from .actor_minnano_overview import add_stored_minnano_overview, withdraw_emptied_overview  # (fork)
+from .actor_mixed_pages import pages_of_two_people  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
@@ -1246,6 +1247,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 )
                 refs[site] = replace(refs[site], official_checkable=checkable, official_conflicts=conflicts)
         await self._mark_costar_overlaps(actor_id, display_name, results, refs)
+        two_people = await pages_of_two_people(  # (fork)
+            self._repo, self._stage_names, actor_id, display_name, results, refs
+        )
         # (fork) 同一外部页库里另一位也采用着时互斥 (``actor_identity._apply_page_claims``); 用户认定可信的站不查
         page_ids = {
             site: ids for site, meta in results.items() if meta is not None and (ids := own_page_ids(site, meta))
@@ -1276,6 +1280,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             adopted_sites=adopted_sites,
             page_claims=claims,
             page_ids=page_ids,
+            two_people=two_people,
         )
         for site, (raw_value, reduced) in resolution.birthday_demoted.items():
             rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)

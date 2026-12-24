@@ -400,11 +400,11 @@ class StageNameUpdater:
         solo = await self._repo.get_actor_solo_film_numbers(actor_id, [*page_ids])
         return common_film_count(solo, listed)
 
-    async def _side(self, actor: Actor) -> Side:
-        """第二条证据用的一方材料: 可信的其它站快照、库里影片、有作品重合的站."""
+    async def _side(self, actor: Actor, fresh: Collection[str] = ()) -> Side:
+        """第二条证据用的一方材料: 可信的其它站快照、库里影片、有作品重合的站. ``fresh``: 这次刚取到的站, 还没有判定记录的先算可信."""
         assert actor.id is not None
         records = await self._repo.list_actor_identity_records(actor.id)
-        statuses = {r.site: r.status for r in records}
+        statuses = dict.fromkeys(fresh, SiteStatus.ACCEPTED.value) | {r.site: r.status for r in records}
         confirmed = frozenset(r.site for r in records if r.common_films >= 1)
         films = fold_all(await self._repo.get_actor_film_numbers(actor.id))
         return Side(actor.name, trusted_snapshots(actor.raw, statuses), films, confirmed, str(actor.gender.value))
@@ -413,13 +413,19 @@ class StageNameUpdater:
         """出演名单把两人分开列的番号 / 库里挂多名演员的番号 / 多个来源都分开列的番号; 一次取好, 反证与第二条证据共用."""
         return await self._repo.get_pair_cast_context(first_id, second_id)
 
-    async def pair_check(self, first_id: int, second_id: int) -> PairCheck:
-        """一对演员的第二条证据与硬反证 (性别 / 名单分列), 只取一次出演名单、只算一次第二条证据, 调用方按需取用."""
+    async def pair_check(
+        self, first_id: int, second_id: int, *, pages: Mapping[str, ActorMetadata | None] | None = None
+    ) -> PairCheck:
+        """一对演员的第二条证据与硬反证 (性别 / 名单分列), 只取一次出演名单、只算一次第二条证据, 调用方按需取用.
+        ``pages``: 前一位正在刮削时, 这次取到、还没存库的站点结果 (盖在库里的快照上)."""
         first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
         if first is None or second is None:
             return PairCheck(SecondEvidence(), [])
+        fresh = {s: meta.model_dump(exclude_none=False) for s, meta in (pages or {}).items() if meta is not None}
+        if fresh:
+            first = first.model_copy(update={"raw": {**(first.raw or {}), **fresh}})
         ctx = await self.pair_context(first_id, second_id)
-        side_a, side_b = await self._side(first), await self._side(second)
+        side_a, side_b = await self._side(first, fresh), await self._side(second)
         pair = (first.name, second.name)
         weak = [
             n for n in pair if is_weak_name(n) or is_short_kana(n) or await alias_is_shared(self._repo, n, ignore=pair)

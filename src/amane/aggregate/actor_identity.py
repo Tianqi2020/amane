@@ -1325,6 +1325,7 @@ def resolve_site_results(
     adopted_sites: Collection[str] = (),
     page_claims: Mapping[str, Sequence[PageClaim]] | None = None,
     page_ids: Mapping[str, Mapping[str, str]] | None = None,
+    two_people: Mapping[str, str] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -1343,6 +1344,7 @@ def resolve_site_results(
     ``library`` 是库里已有的、经多源核对或人工审定的标量值 (``library_values``), 作为「库内」一票参与最终计票 (找错人的判定仍只看来源本身);
     ``stored`` 是库里已有的全部值 (``stored_values``), 用来判「新值只有一个来源又与库里值差一年以上」转人工审.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
+    ``two_people`` (fork) 是主名属于库里另一位、而别的站给两人各立一页的站 -> 那一位的展示名 (``handlers/actor_mixed_pages.py``).
     ``placeholders`` 是各站的生日占位写法 (``birthday_precision``): 计票时命中占位的生日降精度 (只有年份 / 年月), 只参与年份的表决;
     站点原始结果 (``raw``) 不改, 降精度的站记在 ``Resolution.birthday_demoted``.
     """
@@ -1421,7 +1423,8 @@ def resolve_site_results(
             res.female_evidence = site
             res.gender_basis = f"female_only_site:{site}" if site in female_only else f"作品番号核对通过:{site}"
     _apply_birthday_contradiction(res, present, evidence, display_name)
-    _apply_misfiled_pages(res, present, display_name, refs, placeholders)
+    _apply_misfiled_pages(res, present, display_name, refs, placeholders, adopted_sites)
+    _apply_two_people_pages(res, present, display_name, two_people or {}, adopted_sites)
     _apply_occupation(res, present, display_name)
     _apply_alias_only_contradiction(res, present)
     _apply_namesake_page(res, present, display_name, refs)
@@ -1695,8 +1698,9 @@ def _apply_misfiled_pages(
     display_name: str | None,
     refs: FilmRefs | Mapping[str, FilmRefs],
     placeholders: PlaceholderTable | None,
+    adopted: Collection[str],
 ) -> None:
-    """(fork) 按罗马字归页的站, 日文主名没有依据说是她的整页不用 (``name_keyed_pages.misfiled_page``)."""
+    """(fork) 按罗马字归页的站, 日文主名没有依据说是她的整页不用 (``name_keyed_pages.misfiled_page``). 人工确认过的页面不动."""
     display_key = identity_key(display_name) if display_name else ""
     checked = {
         site: meta.birthday
@@ -1709,7 +1713,7 @@ def _apply_misfiled_pages(
         )
     }
     for site, meta in present.items():
-        if site in res.status:
+        if site in res.status or site in adopted:
             continue
         own = {key: is_generic_name(n) for n in (meta.name, meta.current_name) if n and (key := identity_key(n))}
         credited = {key for key, _ in (refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())).cast_hits}
@@ -1730,6 +1734,27 @@ def _apply_misfiled_pages(
             res.assessments[site] = dataclasses.replace(
                 a, evidence=Evidence.NONE, detail={**a.detail, "misfiled_page": meta.name}
             )
+
+
+def _apply_two_people_pages(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    display_name: str | None,
+    two_people: Mapping[str, str],
+    adopted: Collection[str],
+) -> None:
+    """(fork) 一页混着两个人、主名又不是她 (别的核对通过的页面没列着它) 的不用: 名字与资料分不清是谁的. 人工确认过的页面不动."""
+    for site, other in two_people.items():
+        a = res.assessments.get(site)
+        if a is None or site in res.status or site in adopted:
+            continue
+        if _page_name_is_hers(site, res, present, display_name):
+            continue
+        res.status[site] = SiteStatus.UNUSED
+        res.reasons[site] = (
+            f"页面主名「{present[site].name}」是库里「{other}」的名字, 别的站给两人各立一页: 这一页混着两个人, 不用"
+        )
+        res.assessments[site] = dataclasses.replace(a, evidence=Evidence.NONE, detail={**a.detail, "two_people": other})
 
 
 def _mark_foreign(res: Resolution, site: str, reason: str, **detail: object) -> None:
