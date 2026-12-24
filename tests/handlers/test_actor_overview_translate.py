@@ -28,6 +28,7 @@ from amane.llm.failures import TranslationFailureKind, record_failure
 from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
 
 if TYPE_CHECKING:
+    from amane.db.models import Task
     from amane.db.repository import Repository
 
 JA = "さつき恵奈は日本のAV女優。千葉県出身。2018年にデビューした。"
@@ -641,6 +642,37 @@ async def test_actor_scrape_queues_translation_only_then_it_pushes(repo: Reposit
     assert await _shown(repo, actor_id) == ZH
     assert [f.task_type for f in run.followups] == [TaskType.ACTOR_PUSH]  # 翻译完成后才入队推送
     assert run.followups[0].payload["actor_ids"] == [actor_id]
+    # 再刮一次原文没变: 已经译过, 不再排翻译, 直接推送
+    again = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+    assert again.success
+    assert [f.task_type for f in again.followups] == [TaskType.ACTOR_PUSH]
+    assert again.followups[0].payload["actor_ids"] == [actor_id]
+
+
+@pytest.mark.asyncio
+async def test_same_queued_translation_is_reused(repo: Repository) -> None:
+    """同一演员连着刮两次: 排着的补译还没跑就复用, 不排第二条; 已经在跑的 (可能读过旧简介) 与载荷不同的另排."""
+    kind = TaskType.ACTOR_OVERVIEW_TRANSLATE
+    payload = ActorOverviewTranslatePayload(actor_ids=[7], push_after=True).model_dump(mode="json")
+    other = ActorOverviewTranslatePayload(actor_ids=[7], force=True).model_dump(mode="json")
+
+    async def scraped(actor_id: int, follow: dict[str, object], priority: int = -2) -> Task:
+        parent = await repo.create_task(
+            task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id), priority=100
+        )
+        claimed = await repo.claim_next_task()
+        assert claimed is not None and claimed.id == parent.id and claimed.id is not None
+        [child] = await repo.complete_task_with_followups(claimed.id, {}, [("t", kind, follow, priority)])
+        return child
+
+    first = await scraped(1, payload)
+    second = await scraped(2, payload, priority=-1)
+    assert second.id == first.id and second.priority == -1
+    assert (await scraped(3, other)).id != first.id
+    running = await repo.claim_next_task()
+    assert running is not None and running.id == first.id
+    assert (await scraped(4, payload)).id != first.id
+    assert await repo.count_tasks(task_types=[kind]) == 3
 
 
 @pytest.mark.asyncio

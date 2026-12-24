@@ -1053,7 +1053,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 cleaned_aliases=len(cleaned_aliases),
             ),
             followups=[
-                *self._followups(pushed_actor_id, final_overview),
+                *await self._followups(pushed_actor_id, final_overview),
                 # (fork) 排队太久先放一边的站 (库里旧快照照常退回): 补抓一次, 补抓任务对它不看失败冷却, 真的去刷新
                 *deferred_followups(pushed_actor_id, sorted(deferred_by_queue), found_urls),
             ],
@@ -1590,9 +1590,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await drop_year_marker(self._repo, outcome.actor_id or actor_id)
         return outcome.actor_id or actor_id, outcome.shared_alias_skipped
 
-    def _followups(self, actor_id: int, overview: str | None) -> list[FollowupTask]:
-        """有简介要翻译时推送由翻译任务在处理完后入队 (先翻后推, 服务器上不会先出现原文); 否则直接推送."""
+    async def _followups(self, actor_id: int, overview: str | None) -> list[FollowupTask]:
+        """有简介要翻译时推送由翻译任务在处理完后入队 (先翻后推, 服务器上不会先出现原文); 否则直接推送.
+
+        (fork) 现有原文已经译过 (或不用译) 时不排翻译: 任务虽然什么都不做, 全库重算时几千条挨个占「任务启动间隔」也要几个小时."""
         translate = overview_translate_followups(actor_id, overview, self._config)
+        if translate and not await self._repo.list_overview_translate_candidates(
+            actor_ids=[actor_id], include_manual=True
+        ):
+            translate = []
         return translate or self._media_server_followups(actor_id)
 
     def _media_server_followups(self, actor_id: int) -> list[FollowupTask]:
