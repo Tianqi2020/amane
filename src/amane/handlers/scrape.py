@@ -1122,6 +1122,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     prior_plots=_prior_plots(prior),
                     source_plot=_source_plot(prior),
                     plot_records=_plot_records(prior_records),
+                    retranslate=payload.translation_retry > 0,  # (fork)
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -1131,7 +1132,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     result.metadata,
                     translate_hot,
                     translator,
-                    CacheKind.trans in payload.use_cache,
+                    CacheKind.trans in payload.use_cache or payload.translation_retry > 0,
                     result.raw,
                     tag_chain=field_priority[MetadataField.TAGS],  # (fork)
                 )
@@ -3344,9 +3345,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         prior_plots: Sequence[str] = (),
         source_plot: str | None = None,
         plot_records: Mapping[str, PriorTranslation] | None = None,
+        retranslate: bool = False,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
-        ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
+        ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存. ``retranslate`` 为真 (队尾重译, fork) 时库里合格的旧简介也不沿用, 只在没译好时留着;
+        重译只为简介, 标题照常用缓存.
         返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名. ``kept_terms_out`` 非空时收集简介里合法保留的原文词.
         """
         failed: list[str] = []
@@ -3355,7 +3358,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # (导入记录与落库值逐字比对) 已不存在 (比对只在网上完全没有这个字段时兜底).
         if MetadataField.TITLE in fields and metadata.title:
             translated = await self._translate_field(
-                translator, metadata.title, field_language, MetadataField.TITLE, use_cache
+                translator, metadata.title, field_language, MetadataField.TITLE, use_cache or retranslate
             )
             if translated:
                 metadata.title = translated
@@ -3365,6 +3368,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             terms = await self._plot_terms(metadata)
             kept: list[str] = []
             target = field_language.get(MetadataField.PLOT)
+            reuse_stored = use_cache and not retranslate  # (fork)
             # 基线: 缓存和第二层都没有这部片简介的译文记录 (``plot_has_record`` 为假), 库里的简介已是合格的目标语言译文 ->
             # 把它当作当前原文的译文, 不调模型 (没有证据表明原文变过); 以后原文哈希对不上才重新翻译.
             # 旧 NFO 不是可靠来源: 库里简介来自旧 NFO (或来源不明) 时不立基线, 在线照常翻译, 离线算「需要模型」并保留库里原值.
@@ -3372,7 +3376,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             baseline = (
                 (strip_promo_boilerplate(existing_plot) or existing_plot)  # (fork) 沿用的库内译文同样去掉宣传套话
                 if existing_plot
-                and use_cache
+                and reuse_stored
                 and not plot_has_record
                 and plot_source
                 and plot_source != NFO_SOURCE
@@ -3389,7 +3393,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translator,
                 metadata,
                 field_language,
-                use_cache,
+                reuse_stored,
                 terms,
                 existing_plot=existing_plot,
                 plot_source=plot_source,
@@ -3410,7 +3414,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 cleaned
                 and existing_plot
                 and cleaned != existing_plot
-                and use_cache
+                and reuse_stored
                 and plot_source
                 and plot_source != NFO_SOURCE
                 and target is not None
