@@ -422,7 +422,10 @@ async def test_offline_recompute_reads_the_avbase_credit_from_the_stored_page(
                 "title": "単体作品",
                 "min_date": f"Wed Jan 01 {year} 09:00:00 GMT+0900 (Japan Standard Time)",
                 "actors": [{"name": "新しい名", "talent": {"id": 7}}],
-                "relworks": {"children": [], "parents": [{"work_id": "BEST-1"}]},
+                "relworks": {
+                    "children": [],
+                    "parents": [{"work_id": "BEST-1", "min_date": "Fri Mar 05 2027 09:00:00"}],
+                },
             }
             for number, year in page_works
         ] or [{"work_id": "X-1", "actors": []}]
