@@ -2,7 +2,7 @@
 
 本机的多半是由原档转码来的. 按下面的次序定, 定不了就是「来源待定」, 由用户在「来源」页选:
 
-1. 由本程序转码的 (``transcode_jobs``): 来源沿用转码前的原档.
+1. 由本程序转码的 (``transcode_jobs``): 来源沿用转码前的原档; 原档是取回来的, 核实过没有也照取回时那样.
 2. 从 115 取回来的: 来源沿用取回的那一份; SHA-1 没变的照取回时那样, 变了的是转码后的.
 3. 115 上这个番号的原档只有一种来源, 且时长不矛盾: 由它转码来的.
 """
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from ...db.repository import Repository
     from ..repack.inspect import DurationRule
     from ..versions import Versions
+    from .records import JobPlan
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,12 +51,13 @@ async def provenance(
             return Provenance(version.folder, version.name, verified)
         return Provenance(TRANSCODED_LABEL if transcoded else "", None, verified)
 
+    fetched = [plan_of(job) for job in await repo.cloud115_done_jobs(match_key, Cloud115JobKind.FETCH)]
     if made := await repo.transcodes_made(match_key):
         present = {item.upper() for item in await sums()}
-        known = next((job.version for job in made if job.output_sha1 in present and job.version is not None), None)
+        known = next((job for job in made if job.output_sha1 in present and job.version is not None), None)
         if known is not None:
-            return settled(known, transcoded=True, verified=True)
-    fetched = [plan_of(job) for job in await repo.cloud115_done_jobs(match_key, Cloud115JobKind.FETCH)]
+            original = next((plan for plan in fetched if _holds(plan, known.source_sha1)), None)
+            return settled(known.version, transcoded=True, verified=original is None or original.verified)
     if fetched:
         present = set(await sums())
         same = next((plan for plan in fetched if present & {item.sha1 for item in plan.files if item.sha1}), None)
@@ -69,6 +71,10 @@ async def provenance(
     if seconds is not None and lengths and not any(_matches(length, seconds, rule) for length in lengths):
         return settled(None, transcoded=True, verified=True)
     return settled(names.pop(), transcoded=True, verified=True)
+
+
+def _holds(plan: JobPlan, sha1: str | None) -> bool:
+    return sha1 is not None and any(item.sha1 is not None and item.sha1.upper() == sha1 for item in plan.files)
 
 
 def _matches(expected_s: int, seconds: float, rule: DurationRule) -> bool:
