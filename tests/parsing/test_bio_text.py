@@ -80,3 +80,7 @@ def test_cleaned_text_is_carried_by_its_translation_record() -> None:
     assert successor["output"] == stored
     assert successor["input_sha256"] == "abc"
     assert "id" not in successor
+
+
+def test_a_short_chinese_line_with_a_kana_name_stays_chinese() -> None:
+    assert text_language("紗霧ひなた，日本女优。这个人很红。") == "zh"

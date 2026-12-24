@@ -65,6 +65,7 @@ def wiki_language(url: str | None) -> str | None:
 
 
 _KANA_SHARE_JA = 0.3
+_MIXED_MIN_KANA = 5  # 只有一两个假名人名的短句不算混杂
 _ANNOTATION = re.compile(
     r"[（(][^（）()]{0,120}[）)]|「[^「」]{0,200}」|『[^『』]{0,200}』|《[^《》]{0,200}》|“[^“”]{0,200}”"
 )
@@ -80,7 +81,7 @@ def text_language(text: str) -> str | None:
     ``_KANA_SHARE_JA`` 的按日文 (要译)."""
     body = _ANNOTATION.sub("", text)
     kana = sum(1 for ch in body if has_kana(ch))
-    mixed = kana >= _KANA_SHARE_JA * (kana + sum(1 for ch in body if has_han(ch))) > 0
+    mixed = kana >= max(_MIXED_MIN_KANA, _KANA_SHARE_JA * (kana + sum(1 for ch in body if has_han(ch))))
     if not mixed and sum(1 for ch in text if has_han(ch) and not is_cp932_encodable(ch)) >= _ZH_ONLY_MIN:
         return "zh"
     if has_kana(text):
