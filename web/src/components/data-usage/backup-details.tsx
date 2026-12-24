@@ -22,6 +22,9 @@ import { formatFileSize } from "@/lib/utils";
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 
+/** 变少的常见原因查清过的表. */
+const CAUSES = ["nfo_field_reviews", "actor_field_reviews", "actors~lost"] as const;
+
 const formatTime = (value: string) => new Date(value).toLocaleString();
 
 function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
@@ -210,13 +213,11 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
               })}
             </Text>
           ))}
-          {pin.tables.map((row) =>
-            ["nfo_field_reviews", "actor_field_reviews", "actors~lost"].includes(row.table) ? (
-              <Text key={`cause-${row.table}`} size="xs" c="dimmed">
-                {t(`backups.cause.${row.table}`)}
-              </Text>
-            ) : null,
-          )}
+          {CAUSES.filter((cause) => pin.tables.some((row) => row.table === cause)).map((cause) => (
+            <Text key={`cause-${cause}`} size="xs" c="dimmed">
+              {t(`backups.cause.${cause}`)}
+            </Text>
+          ))}
           {pin.items?.length ? (
             <Text size="xs">{t("backups.lostItems", { value: pin.items.join(", ") })}</Text>
           ) : null}

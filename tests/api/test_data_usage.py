@@ -21,7 +21,7 @@ from PIL import Image
 from amane.app.data_usage import scan_data_usage
 from amane.app.data_usage.fs import remove_entry, walk_usage
 from amane.app.runtime import AppRuntime
-from amane.db import backup_retention
+from amane.db import backup_retention, backup_trash
 from amane.db.backup_retention import get_cleanup_runner
 from amane.db.embeddings import EmbeddingKind, EmbeddingWrite
 from amane.db.models import TaskType
@@ -81,6 +81,7 @@ SMALL_SIZE = 7 << 20
 def _no_birth_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """测试里造的旧备份文件都是刚建的, 按创建时间会全被当成刚做的."""
     monkeypatch.setattr(backup_retention, "_birth_seconds", lambda _st: None)
+    monkeypatch.setattr(backup_trash, "free_bytes", lambda _folder: None)  # 不看跑测试的机器还剩多少空间
 
 
 def _backup(path: Path, size: int) -> None:
@@ -788,6 +789,9 @@ async def test_backup_details_and_clear_never_empties_backups(client: AsyncClien
         broken: ("bad", ["failed_check"]),
     }
     assert len(after["recent"]) == 1
+    (trashed,) = after["trash"]
+    assert trashed["file"] == other and trashed["path"].startswith("backups/trash/")
+    assert (world.data_dir / trashed["path"]).is_file()
     assert [w["code"] for w in after["warnings"]] == ["failed_check"]
 
 

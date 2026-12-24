@@ -152,7 +152,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 选路径弹窗: `GET /files/roots` 列盘符 (含映射网络盘的目标)、放行文件夹; 前端「此电脑」、后退 / 前进 / 向上、未放行的盘灰显 (`api/routes/files.py`, `web/src/components/path-picker/`) | 只能在安全目录里浏览 | [api.md](api.md) |
 | 破解影片的「AI破解」与模型名两个标签 (`handlers/crack_tags.py`, 模型表 `cloud115.crack_models`; 接入点在 `handlers/scrape.py` 类别收敛之后, `data/genre_seed.json` 一条) | 破解来源标识并入识别关键词, 不写标签 (#583) | [cloud115.md](cloud115.md) |
 | 外部程序统一登记、检查新版与更新 (`src/amane/dependencies/`, `api/routes/dependencies.py`, `web/src/components/dependencies/`, 设置 section `dependencies`; 接入点 `sr/binary.py::_install_dir`、`llm/local_service.py::_program`、`app/bootstrap.py`) | 超分程序版本固定, 其余由用户自己更新; 本机服务、CLI、浏览器、psql 的设置分散在各页 | [dependencies.md](dependencies.md) |
-| 数据库备份按库分层保留并在后台清理, 新备份先写 `.part` 并做完整性检查 (`db/backup_retention.py`, `db/backup_check.py`, `db/backup_new.py`, `db/backup_judge.py`, `db/backup_state.py`, `app/backup_janitor.py`, `api/routes/backups.py`; 接入点 `db/sqlite_migrate.py::backup_sqlite_database` 末尾一处、`app/bootstrap.py`、`app/data_usage/clear.py`) | 做完备份按修改时间只留最新 5 份 (`prune_migrate_backups`, 函数与测试保留, 不再调用) | [database.md](database.md) |
+| 数据库备份按库分层保留并在后台清理, 新备份先写 `.part` 并做完整性检查 (`db/backup_retention.py`, `db/backup_check.py`, `db/backup_new.py`, `db/backup_judge.py`, `db/backup_state.py`, `db/backup_trash.py`, `db/backup_files.py`, `app/backup_janitor.py`, `api/routes/backups.py`; 接入点 `db/sqlite_migrate.py::backup_sqlite_database` 末尾一处、`app/bootstrap.py`、`app/data_usage/clear.py`) | 做完备份按修改时间只留最新 5 份 (`prune_migrate_backups`, 函数与测试保留, 不再调用) | [database.md](database.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

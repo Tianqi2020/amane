@@ -50,7 +50,7 @@ class Library:
         self.data = data
         self.day = 0
         self.made: list[Path] = []
-        self.after_build = None
+        self.after_build: Callable[[Path], None] | None = None
 
     def build(self, path: Path, films: range | list[int], actors: int = 100, **extra: int) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -452,6 +452,24 @@ def test_film_table_gone_altogether_is_pinned(library: Library) -> None:
     assert any("metadata" in pin.tables for pin in library.plan().pins.values())
 
 
+def test_backup_without_a_list_falls_back_to_row_counts(library: Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    """有一份的清单写不出来: 按条目比不到它, 就照行数比 (少 5% 以上)."""
+
+    def refuse(_path: Path) -> None:
+        raise OSError(28, "No space left on device")
+
+    library.add(range(100))
+    sidecar(library.made[0]).unlink()
+    monkeypatch.setattr(br, "save_entries", refuse)
+
+    result = library.add(range(10, 100))
+
+    assert "metadata" in _warned(result)
+    assert [name for name, pin in library.plan().pins.items() if "metadata" in pin.tables] == [
+        library.made[0].relative_to(library.data).as_posix()
+    ]
+
+
 def _record_at(library: Library, day: float, table: str, *identities: str) -> None:
     """那一天记下的删除."""
     archive = library.data / "archive"
@@ -585,7 +603,7 @@ def test_lost_actor_files_do_not_make_manual_data_look_changed(tmp_path: Path) -
     assert backup_manual.export_manual(tmp_path / "amane.db", dest, now=FIRST) is not None
     lost = dest / "manual-lost-0123456789ab.json.gz"
     lost.write_bytes(gzip.compress(b"{}"))
-    os.utime(lost, (FIRST.timestamp(),) * 2)
+    os.utime(lost, (FIRST.timestamp(), FIRST.timestamp()))
 
     assert backup_manual.export_manual(tmp_path / "amane.db", dest, now=FIRST + timedelta(days=1)) is None
     assert lost.is_file()
