@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -99,6 +100,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
+from ..scheduler.interrupted import alert_interrupted_organize  # (fork)
 from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
@@ -135,7 +137,7 @@ from .backup_janitor import (  # (fork)
     stop_backup_cleanup,
     watch_backup_cleanup,
 )
-from .holds_import import import_holds_file, skip_while_holds_broken  # (fork)
+from .holds_import import HoldFileError, import_holds_file, skip_while_holds_broken  # (fork)
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -149,6 +151,7 @@ from .runtime import (
     unavailable_sites_of,
 )
 from .series_backfill import backfill_series_state  # (fork)
+from .startup_steps import StartupSteps  # (fork)
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
@@ -542,19 +545,41 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 先放回被中断的整理任务, 再对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径并补排整理):
     # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
     # 仍会另建, 同一部片可能被先后整理两次 (重复写一次 NFO, 无害).
+    steps = StartupSteps(alerts)  # (fork) 启动步骤出错不挡启动: 暂停自动任务并告警
+
     # (fork) 暂停处理清单文件: 须先于任何后台任务与自动重跑; 文件坏了时下面的自动重跑都不启动
-    holds_ok = await import_holds_file(repo, cold.data_dir)
-    requeued, failed = await repo.recover_interrupted_tasks(
-        REQUEUE_ON_SHUTDOWN,
-        count_types=RESTART_COUNTED,
-        max_interrupts=MAX_INTERRUPTS,
-        grace_seconds=INTERRUPT_GRACE_SECONDS,
-    )
-    if requeued or failed:
-        logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
-    committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
-    if committed or cleared or kept:
-        logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+    async def _import_holds() -> bool:
+        if not await import_holds_file(repo, cold.data_dir):  # 清单坏了也算这一步没做成: 暂停并告警
+            raise HoldFileError((await repo.processing_hold_status()).import_error or "清单有问题")
+        return True
+
+    holds_ok = await steps.run("holds", "暂停处理清单读不出, 会动影片的自动任务都没启动", _import_holds, False)
+
+    async def _recover_tasks() -> None:
+        if worker_running():  # 「再试一次」: 有任务在跑时不能把它们当残留清掉
+            raise RuntimeError("有任务正在跑, 请重启程序")
+        requeued, failed = await repo.recover_interrupted_tasks(
+            REQUEUE_ON_SHUTDOWN,
+            count_types=RESTART_COUNTED,
+            max_interrupts=MAX_INTERRUPTS,
+            grace_seconds=INTERRUPT_GRACE_SECONDS,
+        )
+        if requeued or failed:
+            logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
+        await alert_interrupted_organize(repo)  # (fork) 被打断的整理不自动重排, 只告警
+
+    started: list[AsyncWorker] = []
+
+    def worker_running() -> bool:
+        return any(w.active_count for w in started)
+
+    async def _reconcile_organize() -> None:
+        committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
+        if committed or cleared or kept:
+            logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+
+    await steps.run("interrupted_tasks", "启动时上次被中断的任务没收拾成", _recover_tasks, None)
+    await steps.run("organize_intents", "启动时整理中断对账没做成", _reconcile_organize, None)
     # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
     recovered = await recover_interrupted_ops(repo)
     raise_recovery_alert(alerts, recovered, offline=offline_count())
@@ -613,7 +638,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     except Exception:
         logger.warning("manual genre mapping audit failed", exc_info=True)
 
-    await backfill_series_state(repo)  # (fork, 12-21 系列门槛) 补算存量系列的激活状态; 须先于 worker
+    # (fork, 12-21 系列门槛) 补算存量系列的激活状态; 须先于 worker
+    await steps.run("series_activation", "启动时系列激活状态没补算成", partial(backfill_series_state, repo), None)
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
     try:
@@ -666,6 +692,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             sessions, stack.browser, exit_health
         ),  # (fork) 与重建 worker 时同一个构造
     )
+    started.append(worker)  # (fork)
     repo.set_group_notifier(worker.notify_groups)
     if paused := pause_state.load(cold.data_dir):  # (fork) 重启前按下的暂停还在
         worker.set_paused(True)
@@ -694,11 +721,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)
-    await align_queued_priorities(repo, hot)  # (fork) 交互任务提档: 排队中的存量按设置校正
-    await resolve_filled_elsewhere(
-        repo, hot
-    )  # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
-    await cancel_unneeded_followups(repo, hot)  # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
+    # (fork) 交互任务提档: 排队中的存量按设置校正
+    await steps.run("priorities", "启动时任务优先级没对齐", partial(align_queued_priorities, repo, hot), None)
+    # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
+    await steps.run(
+        "filled_elsewhere", "启动时已补到的失败记录没清掉", partial(resolve_filled_elsewhere, repo, hot), None
+    )
+    # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
+    await steps.run("followups", "启动时过时的补抓任务没撤掉", partial(cancel_unneeded_followups, repo, hot), None)
     await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
     try:  # (fork) 规则登记还没重跑过的: 影片 → 演员 → 分类依次排上 (不调模型); 上次做完没来得及记的先补记
         with failures.startup("rule_rerun", "规则登记的自动重跑没排上, 库里数据停在旧规则"):
@@ -711,6 +741,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             await queue_subtitle_rejudge(repo)
     except Exception:
         logger.warning("subtitle rejudge queue failed", exc_info=True)
+    if steps.failed:  # (fork) 有步骤没做成: 库里状态可能不对, 自动任务先不跑, 由用户恢复
+        worker.set_paused(True)
     worker.start()
     if holds_ok:
         await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
@@ -777,6 +809,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             debounce_seconds=hot.watcher.debounce_seconds,
             observer_timeout=watcher_observer_timeout(hot.watcher),
             video_info=lambda: config.hot.video_info,
+            catch_up=holds_ok,  # (fork) 启动后补扫监控库
         )
         await watcher_service.start()
     except Exception:

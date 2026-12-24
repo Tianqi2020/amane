@@ -1,7 +1,11 @@
 import { Button, Group, Stack, Text } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { dismissBackgroundAlertMutation } from "@/client/@tanstack/react-query.gen";
+import {
+  dismissBackgroundAlertMutation,
+  getSystemAlertsQueryKey,
+  retryStartupStepMutation,
+} from "@/client/@tanstack/react-query.gen";
 import type { SystemAlertResponse } from "@/client";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 
@@ -10,10 +14,27 @@ export function BackgroundFailureActions({ alert }: { alert: SystemAlertResponse
   const { t } = useTranslation("common");
   const [open, setOpen] = useState(false);
   const dismiss = useAppMutation({ mutationOptions: dismissBackgroundAlertMutation() });
+  const retryStep = useAppMutation({
+    mutationOptions: retryStartupStepMutation(),
+    invalidates: [getSystemAlertsQueryKey()],
+  });
+  const step = alert.params.retry;
   const details = alert.params.details;
   return (
     <Stack gap={4}>
       <Group gap="xs">
+        {step ? (
+          <Button
+            size="xs"
+            variant="white"
+            color="white"
+            c="red"
+            loading={retryStep.isPending}
+            onClick={() => retryStep.mutate({ path: { key: step } })}
+          >
+            {t("systemAlerts.backgroundFailure.retry")}
+          </Button>
+        ) : null}
         {details ? (
           <Button size="xs" variant="outline" color="white" onClick={() => setOpen(!open)}>
             {t(

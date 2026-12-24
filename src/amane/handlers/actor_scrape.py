@@ -115,7 +115,10 @@ from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import needs_llm_translation
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
-from . import backfill_run
+from . import (
+    backfill_run,
+    site_failures,  # (fork)
+)
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
 from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
 from .actor_avatar import pick_avatars  # (fork)
@@ -1119,6 +1122,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await queue_performer_flag_recompute(self._repo, self._config, actor_id=payload.actor_id)  # (fork)
         return TaskResult(
             success=True,
+            retry=site_failures.actor_retry(payload, current().site_outcomes()),  # (fork)
             result=ActorScrapeResult(
                 actor_id=payload.actor_id,
                 field_sources=dict(merged.field_sources),

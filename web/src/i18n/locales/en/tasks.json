@@ -5,7 +5,8 @@
     "targetMissing": "Target deleted",
     "cancelTask": "Cancel Task",
     "record": "Task record",
-    "submit": "Submit Task"
+    "submit": "Submit Task",
+    "previewExpired": "Scan or build the preview again"
   },
   "batch": {
     "retrySkippedPermanent_one": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
@@ -68,13 +69,15 @@
     "result": "Result",
     "liveLogs": "Live Logs",
     "progress": "Progress",
-    "logs": "Task Logs"
+    "logs": "Task Logs",
+    "errorDetail": "Original error"
   },
   "warnings": {
     "filter": "With problems",
     "badge": "Done, {{times}} problems",
     "title": "Finished with problems",
-    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
+    "redoFailed": "Redo failed items"
   },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",
@@ -704,7 +707,8 @@
         "write_unverified": "Stopped: the detail page showed no change after the first write",
         "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
         "disabled": "Stopped: the master switch was turned off",
-        "cancelled": "Cancelled"
+        "cancelled": "Cancelled",
+        "unreachable": "Stopped: cannot reach the site, try again later"
       },
       "listed": "Account: {{owned}} owned, {{watched}} watched, {{wanted}} wanted",
       "planned": "Planned: {{add}} to add, {{remove}} to remove",
@@ -832,7 +836,8 @@
         "write_unverified": "Stopped: the detail page showed no change after the first write",
         "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
         "disabled": "Stopped: the master switch was turned off",
-        "cancelled": "Cancelled"
+        "cancelled": "Cancelled",
+        "unreachable": "Stopped: cannot reach the site, try again later"
       },
       "due_one": "{{count}} due",
       "due_other": "{{count}} due",
@@ -1628,5 +1633,6 @@
     "selectedMessage_one": "Cancel the unfinished work of {{count}} selected item? It is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedMessage_other": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedConfirm": "Cancel these tasks"
-  }
+  },
+  "retryWaiting": "Automatic retry {{attempt}} of 5, starts at {{time}}"
 }

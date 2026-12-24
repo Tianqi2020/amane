@@ -8,6 +8,7 @@ import structlog
 
 from .. import task_issues  # (fork)
 from ..db import TaskType
+from ..db.models import TaskErrorKind  # (fork)
 from ..library import (
     MEDIA_EXTENSIONS,
     InventoryStore,
@@ -167,6 +168,12 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             return TaskResult(success=False, error=f"不是目录: {payload.path}")
 
         library = await self._repo.get_library(payload.library_id)
+        if library is None:  # (fork) 库刚被删: 别往下写到外键出错
+            return TaskResult(
+                success=False,
+                error=f"媒体库 {payload.library_id} 不存在",
+                error_kind=TaskErrorKind.TARGET_MISSING,
+            )
         scan = LibraryScan(
             patterns=payload.patterns,
             trailer_pattern=library.trailer_pattern if library is not None else None,

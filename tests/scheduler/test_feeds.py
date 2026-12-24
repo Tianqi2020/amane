@@ -82,6 +82,7 @@ class FakeWeb:
         timeout: float | None = None,
         allow_redirects: bool = True,
         ok_statuses: frozenset[int] | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> FakeResp:
         self.calls.append({"method": method, "url": url, "headers": headers, "ok_statuses": ok_statuses})
         if self.failure is not None or self.resp is None:
@@ -404,7 +405,7 @@ async def test_poll_http_failure_sets_error(repo: Repository):
     await service.poll_one(feed.id)
     refreshed = await repo.get_feed(feed.id)
     assert refreshed is not None
-    assert refreshed.last_error == "boom"
+    assert "boom" in (refreshed.last_error or "")
     assert [t for t in await repo.list_tasks() if t.type == TaskType.SCRAPE] == []
 
 

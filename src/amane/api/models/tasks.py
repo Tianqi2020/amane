@@ -9,11 +9,13 @@ from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
 from ...db.models import (  # (fork)
     RESULT_ERROR_KIND_KEY,
+    RESULT_REDO_KEY,
     RESULT_RETRIED_BY_KEY,
     Task,
     TaskErrorKind,
     is_cancel_error,
 )
+from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import (
     ActorDupMergePayload,
     ActorDupMergeResult,
@@ -206,8 +208,14 @@ class TaskListItem(BaseModel):
     """刮削任务: 兜底来源请求失败的 (``rescue_failures`` 里还有这个任务记的、未解决的行); 详情的结果里列出站与原因."""
     translation_failed_descendants: int = 0
     """翻译失败的后裔刮削任务数 (含多层); 计算范围同 pending_descendants."""
+    retry_attempt: int = 0  # (fork)
+    """排队中的自动再试是第几次 (0 = 不是自动再试); 原因在 ``error`` 里."""
+    retry_at: datetime | None = None  # (fork)
+    """自动再试最早什么时候开始."""
     warning_count: int = 0  # (fork)
     """「完成但有问题」的条数合计 (详情的 ``warnings`` 列出步骤、对象、原因)."""
+    redo_available: bool = False  # (fork)
+    """做完但有几项没做成, 可以「重做失败项」."""
     retried_by: int | None = None  # (fork)
     """失败任务已被哪个新任务重试 (新任务 id); 带它的失败任务不计入请求组的失败数."""
     error_kind: TaskErrorKind | None = None  # (fork)
@@ -246,6 +254,8 @@ class TaskResponse(TaskListItem):
     result: TaskResultPayload | None = None
     rescue_failures: list[TaskRescueFailure] = Field(default_factory=list)  # (fork)
     """这个任务记下的未解决兜底来源失败行 (只在详情里给); 固定失败与暂时失败分开标, 暂时失败带下次自动重试时间."""
+    error_detail: str | None = None  # (fork)
+    """报错的程序原文 (``error`` 是给人看的一句话时才有)."""
     warnings: list[TaskWarning] = Field(default_factory=list)  # (fork)
     """任务做完了但有问题的步骤 (只在详情里给)."""
 
@@ -256,7 +266,14 @@ class TaskResponse(TaskListItem):
         if value is None or isinstance(value, BaseModel):
             return value
         if isinstance(value, dict):  # (fork) 任务页的内部标记键不属于结果载荷
-            internal = (RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY, RESULT_WARNINGS_KEY, RESULT_TRANSIENT_KEY)
+            internal = (
+                RESULT_ERROR_KIND_KEY,
+                RESULT_RETRIED_BY_KEY,
+                RESULT_WARNINGS_KEY,
+                RESULT_TRANSIENT_KEY,
+                RESULT_REDO_KEY,
+                ERROR_DETAIL_KEY,
+            )
             value = {k: v for k, v in value.items() if k not in internal}
             if not value:
                 return None

@@ -33,6 +33,9 @@ if TYPE_CHECKING:
     from ..db.models import MediaFile
     from ..db.repository import Repository
 
+from ..db.task_group_context import as_system_origin  # (fork)
+from . import root_watch  # (fork)
+
 logger = structlog.get_logger()
 
 _CHECK_INTERVAL = 1.0
@@ -114,9 +117,13 @@ class WatcherService:
         revive_seconds: float = _REVIVE_SECONDS,
         observer_timeout: float = 1.0,
         video_info: Callable[[], VideoInfoConfig | None] | None = None,
+        catch_up: bool = False,
     ):
         self._repo = repo
         self._event_bus = event_bus
+        # (fork) 启动后补扫一遍监控库 (停机期间放进来的文件监视不会补报); 定时看库目录还打不打得开.
+        self._catch_up = catch_up
+        self._side_tasks: set[asyncio.Task[None]] = set()
         # 删行后重判片长用的当前容差 (热配置, 每次取); 未注入时不重判.
         self._video_info = video_info
         self._use_polling = use_polling
@@ -292,6 +299,9 @@ class WatcherService:
         if self._running:
             return
 
+        if not self._side_tasks:  # (fork)
+            self._spawn(root_watch.run(self._repo))
+
         libraries = await self._repo.list_libraries(watch_only=True)
         if not libraries:
             logger.info("no watch-enabled libraries configured, watcher not started")
@@ -306,6 +316,8 @@ class WatcherService:
         self._running = True
         if native:
             self._submit_native(self._init_native(native, self._cancel))
+        if self._catch_up and native:  # (fork)
+            self._spawn(self.catch_up(native))
         logger.info(
             "watcher service started",
             native_count=len(native),
@@ -313,8 +325,39 @@ class WatcherService:
             native_pending=bool(native),
         )
 
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:  # (fork)
+        task = asyncio.create_task(coro)
+        self._side_tasks.add(task)
+
+    async def catch_up(self, libraries: Sequence[Library]) -> None:
+        """(fork) 把停机期间放进来、库里还没有的文件按监视发现的口径登记一遍. 打不开的目录跳过 (另有告警)."""
+        for lib in libraries:
+            assert lib.id is not None
+            for root in lib.roots:
+                try:
+                    if await asyncio.to_thread(probe_root, root) is RootState.UNREACHABLE:
+                        continue
+                    with as_system_origin():
+                        for hit in await scan_library(Path(root), recursive=lib.recursive, scan=self._scan_for(lib)):
+                            if hit.kind is LibraryFileKind.MEDIA:
+                                await self._on_file_found(hit.path, lib.id)
+                except Exception as exc:
+                    logger.warning("startup catch-up scan failed", library_id=lib.id, path=root, exc_info=True)
+                    failures.note(
+                        f"catch_up:{lib.id}",
+                        f"启动后补扫媒体库「{lib.name}」没做成",
+                        exc,
+                        threshold=1,
+                        hint="到媒体库页手动扫描一次",
+                    )
+
     async def stop(self) -> None:
         self._running = False
+        for task in self._side_tasks:  # (fork)
+            task.cancel()
+        if self._side_tasks:
+            await asyncio.gather(*self._side_tasks, return_exceptions=True)
+        self._side_tasks.clear()
         self._cloud_routes.clear()
         # 让还在后台线程里的 watch 尽早收手, 再取消排队 / 进行中的任务 (线程本身无法打断, 是 daemon).
         self._cancel.set()
