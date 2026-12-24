@@ -127,18 +127,23 @@ class _Film:
         return any(self.same(name, other) for other in among)
 
     def people(self, names: Sequence[str]) -> list[str]:
-        """同一个人写了两遍 (写法不同、新旧艺名) 只算一位."""
+        """同一个人写了两遍只算一位. 只按确认过的合: 同一个写法、官方自己写在括号里的别名、唯一命中同一份演员资料.
+
+        几位共用的短名、演员库别名相近都不合: 合错了人数会碰巧对上, 把没列的人去掉."""
+
+        def written(name: str) -> tuple[str, set[str]]:
+            head, aliases = split_actor_aliases(name)
+            return writing_key(head or name), {writing_key(n) for n in aliases}
+
+        def one_id(name: str) -> frozenset[int]:
+            entity = self.entity(name)
+            return entity.ids if entity and not entity.ambiguous and len(entity.ids) == 1 else frozenset()
 
         def alike(a: str, b: str) -> bool:
-            if self.same(a, b):
+            (head_a, also_a), (head_b, also_b) = written(a), written(b)
+            if head_a == head_b or head_a in also_b or head_b in also_a:
                 return True
-            left, right = self.entity(a), self.entity(b)
-            if left and right and set(left.ids) & set(right.ids):
-                return True
-            return any(
-                entity is not None and writing_key(other) in {writing_key(n) for n in entity.known_names}
-                for entity, other in ((left, b), (right, a))
-            )
+            return bool(one_id(a)) and one_id(a) == one_id(b)
 
         out: list[str] = []
         for name in names:
