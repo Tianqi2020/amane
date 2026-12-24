@@ -43,7 +43,7 @@ async def _run(repo: Repository, translator: FakeTranslator, **payload: object):
 
 @pytest.mark.asyncio
 async def test_flawed_translation_is_used_and_queued_again(repo: Repository) -> None:
-    actor_id = await _actor(repo, "山田花子", JA)
+    actor_id = await _actor(repo, "甲野一子", JA)  # 名字不在简介里: 在里面的话送翻译前会换成占位符
     outcome = await _run(repo, FakeTranslator({JA: FLAWED}), actor_ids=[actor_id])
     row = await _row(repo, actor_id)
     assert row is not None
@@ -59,7 +59,7 @@ async def test_flawed_translation_is_used_and_queued_again(repo: Repository) -> 
 
 @pytest.mark.asyncio
 async def test_worse_retry_keeps_the_better_translation_and_stops_after_three(repo: Repository) -> None:
-    actor_id = await _actor(repo, "山田花子", JA)
+    actor_id = await _actor(repo, "甲野一子", JA)  # 名字不在简介里: 在里面的话送翻译前会换成占位符
     await _run(repo, FakeTranslator({JA: FLAWED}), actor_ids=[actor_id])
     outcome = await _run(repo, FakeTranslator({JA: "后来出道了。"}), actor_ids=[actor_id], force=True, retried=3)
     assert await _shown(repo, actor_id) == FLAWED
@@ -68,7 +68,7 @@ async def test_worse_retry_keeps_the_better_translation_and_stops_after_three(re
 
 @pytest.mark.asyncio
 async def test_exhausted_failures_are_not_picked_again(repo: Repository) -> None:
-    actor_id = await _actor(repo, "山田花子", JA)
+    actor_id = await _actor(repo, "甲野一子", JA)  # 名字不在简介里: 在里面的话送翻译前会换成占位符
     translator = FakeTranslator({JA: "日本の女優。二〇一八年にデビューしたのです。"})
     for _ in range(4):
         await _run(repo, translator, actor_ids=[actor_id])
