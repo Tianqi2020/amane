@@ -96,7 +96,8 @@ def retry_decision(snapshot: object, now: datetime | None = None) -> str:
         return "refetch"
     reason = stale_reason(snapshot)
     if reason is None:
-        return "reuse"
+        # (fork) 上次有页面没取到 (``MediaMetadata.partial``): 不当定论, 再请求一次, 请求不到仍用这份
+        return "retry" if isinstance(snapshot, Mapping) and snapshot.get("partial") else "reuse"
     if reason in PINNED_REASONS:
         return "refetch"
     if not is_failure_reason(reason):

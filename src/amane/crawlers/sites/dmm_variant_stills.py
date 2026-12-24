@@ -13,6 +13,7 @@ import structlog
 from pydantic import ValidationError
 
 from ...net.errors import SourceError
+from .. import partial
 from ..editions import cid_format_kind
 from ..models import MediaMetadata
 
@@ -52,6 +53,7 @@ async def merge_variant_stills(
             page = await scrape(url)
         except (SourceError, ValidationError) as e:
             logger.debug("variant stills failed", url=url, error=str(e))
+            partial.missed(partial.STILLS, e)
             continue
         if page is None:
             continue

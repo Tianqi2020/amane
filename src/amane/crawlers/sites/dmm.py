@@ -20,6 +20,7 @@ from ...net.errors import FailureReason, SourceError, parse_detail
 from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
+from .. import partial
 from ..base import Crawler, CrawlerProfile
 from ..editions import (
     SPECIAL_SUFFIXES,
@@ -450,6 +451,16 @@ class DmmCrawler(Crawler):
         ]
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        with partial.collecting() as gaps:  # (fork) 没取到的页面记在结果上, 不当定论
+            result = await self._fetch_pages(query, options)
+        if result is not None:
+            # 别的页已经给了演员时, 某一页的名单不全不影响结果
+            marks = sorted(gaps - ({partial.CAST} if result.actors else set()))
+            if marks:
+                result = result.model_copy(update={"partial": marks})
+        return result
+
+    async def _fetch_pages(self, query: SearchQuery, options: FetchOptions | None) -> MediaMetadata | None:
         """配信页优先作主来源; 同号通販页存在时一并抓取合并, 实体发售日与实体封面优先.
 
         通販页只补充, 抓取失败不影响配信页结果. 邻号不合并: 通販页的 cid 去掉厂商前缀后必须与检索番号精确相等.
@@ -727,6 +738,7 @@ class DmmCrawler(Crawler):
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.warning("mono page failed", url=url, derived=derived, error=str(exc))
+                partial.missed(partial.EDITION, exc)
                 continue
             if isinstance(page, MediaMetadata) and file_duration.matches(page.runtime) is True:
                 return url, page, derived
@@ -760,6 +772,7 @@ class DmmCrawler(Crawler):
                 return await R18Repository(session).find_mono_content_ids(number)
         except Exception as exc:
             self.logger.warning("r18 mono lookup failed", number=number, error=str(exc))
+            partial.missed(partial.EDITION)
             return []
 
     @staticmethod
@@ -833,6 +846,7 @@ class DmmCrawler(Crawler):
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.warning("duration probe page failed, skipped", url=url, error=str(exc))
+                partial.missed(partial.EDITION, exc)
                 continue
             if page is None:
                 continue
@@ -946,6 +960,7 @@ class DmmCrawler(Crawler):
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.warning("hint probe page failed, skipped", url=url, error=str(exc))
+                partial.missed(partial.EDITION, exc)
                 continue
             if page is None:
                 continue
@@ -987,6 +1002,8 @@ class DmmCrawler(Crawler):
         return merge_digital_mono(primary, partner_usable)
 
     def _note_partial(self, message: str, url: str, error: BaseException | None) -> None:
+        if error is not None:
+            partial.missed(partial.EDITION, error)
         detail = str(error) if error is not None else ""
         self.logger.warning(message, url=url, error=detail)
         current().warning(f"dmm: {message}", url=url, error=detail)
@@ -1019,6 +1036,7 @@ class DmmCrawler(Crawler):
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.warning("reissue probe page failed, order kept", url=url, error=str(exc))
+                partial.missed(partial.EDITION, exc)
                 return urls
             if page is not None:
                 pages[url] = page
@@ -1353,12 +1371,17 @@ class DmmCrawler(Crawler):
             "//td[contains(text(),'出演者')]/following-sibling::td/a/text()",
         )
         actors = drop_ui_labels(actors)
+        cast_missing = False  # (fork)
         performer_url = _performer_fragment_url(html, url, number_raw)
         if performer_url is not None:
             try:
                 full = _performer_fragment_names(await self.client.get_html(performer_url, cookies=cookies))
-            except (RequestError, SourceError) as error:  # 补抓失败不影响详情页其余字段, 退回页面直接列出的演员
+            except (RequestError, SourceError) as error:
+                # (fork) 页面直接列出的只是一部分, 不当完整名单写: 本次不给演员, 库里已有的完整名单由引擎保留, 之后补抓.
                 self.logger.warning("performer list fetch failed", url=performer_url, error=str(error))
+                if not partial.is_absent(error):
+                    partial.missed(partial.CAST, error)
+                    actors, cast_missing = [], True
             else:
                 if len(full) > len(actors):
                     actors = full
@@ -1423,6 +1446,7 @@ class DmmCrawler(Crawler):
             number=number,
             title=title or None,
             actors=film_actors(actors),
+            partial=[partial.CAST] if cast_missing else [],
             studio=studio or None,
             publisher=publisher or None,
             release=release,

@@ -22,6 +22,7 @@ from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
+from .. import partial
 from ..archive import Snapshot, attach_snapshot, fetch_snapshot_html, find_snapshot
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
@@ -274,6 +275,8 @@ class WaybackDmmCrawler(Crawler):
     async def _image_alive(self, url: str) -> bool:
         try:
             resp = await self.client.request("HEAD", url, allow_redirects=False, max_attempts=1)
-        except Exception:
-            return False
+        except Exception as error:
+            if partial.is_absent(error):
+                return False
+            raise  # (fork) 没问到不等于图不在: 交调用方, 这次不记探测结果
         return resp.status_code == 200
