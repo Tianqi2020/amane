@@ -78,7 +78,7 @@ class RestoreBlocked(Exception):
 
 
 def _ordered(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rank = {t.name: i for i, t in enumerate(SQLModel.metadata.sorted_tables)}
+    rank = {t.name: i for i, t in enumerate(SQLModel.metadata.sorted_tables)}  # 没有的表排最后
     return sorted(entries, key=lambda e: rank.get(e["t"], len(rank)))
 
 
@@ -168,6 +168,18 @@ class _Restorer:
     async def insert(self, entry: Mapping[str, Any], keep_id: bool | None = None) -> None:
         table = entry["t"]
         original = entry["before"]
+        if table not in SQLModel.metadata.tables:
+            self.result.missing.append({"table": table, "id": original.get("id"), "reason": "现在的库里没有这张表了"})
+            return
+        if lacking := [
+            c.name
+            for c in table_of(table).columns
+            if not c.nullable and c.server_default is None and not c.primary_key and original.get(c.name) is None
+        ]:
+            self.result.missing.append(
+                {"table": table, "id": original.get("id"), "reason": f"留档里缺现在必填的列: {'、'.join(lacking)}"}
+            )
+            return
         root = bool(entry.get("root"))
         row, lost = self.remap(table, original)
         if table == "metadata":

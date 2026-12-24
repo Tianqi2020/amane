@@ -291,3 +291,15 @@ async def test_bulk_edits_archive_only_the_film_columns_they_change(repo: Reposi
         assert result is not None and not result.missing
     [meta] = await _all(repo, Metadata)
     assert (meta.tags, meta.studio, meta.plot) == (["大标签"], "片商甲", "很长的简介")
+
+
+async def test_restore_reports_why_a_row_cannot_be_written(repo: Repository) -> None:
+    async with repo._session() as session, recording(session, kind="t", title="t", action="delete") as rec:
+        rec.add({"t": "actors", "before": {"id": 5}, "after": None, "root": True})  # 缺必填列
+        rec.add({"t": "gone_table", "before": {"id": 1}, "after": None, "root": True})
+        await rec.commit()
+
+    result = await _restore_oldest(repo, "t")
+
+    reasons = {m["table"]: m["reason"] for m in result.missing}
+    assert "缺" in reasons["actors"] and "没有这张表" in reasons["gone_table"]

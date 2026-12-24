@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy import func
 from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures
 from ...undo import (
@@ -63,6 +64,12 @@ def _drop_orphans(directory: Path, known: set[str], cutoff: float) -> int:
             path.unlink(missing_ok=True)
         dropped += 1
     return dropped
+
+
+async def _flush_to_disk(session: AsyncSession) -> None:
+    """主库是 WAL + ``synchronous=NORMAL``, 提交不强制落盘; 做一次检查点把刚提交的记录写实."""
+    await (await session.connection()).exec_driver_sql("PRAGMA wal_checkpoint(FULL)")
+    await session.commit()
 
 
 def _readable(directory: Path, name: str) -> bool:
@@ -188,6 +195,7 @@ class UndoRepoMixin(RepositoryMixinBase):
             directory = undo_dir(session)
             rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
             await rec.commit()
+            await _flush_to_disk(session)  # 之后就清缓存了: 记录要先落盘
 
     async def import_legacy_orphan_archives(self) -> int:
         """启动时把上一版空条目清理的 jsonl 留档转成撤销记录 (见 ``undo.legacy``)."""
@@ -250,6 +258,7 @@ class UndoRepoMixin(RepositoryMixinBase):
             rec.committed = True
             await session.commit()
             directory = undo_dir(session)
+            await _flush_to_disk(session)  # 之后就挪文件了: 记录要先落盘
         if record is not None:
             await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
 
@@ -312,6 +321,14 @@ class UndoRepoMixin(RepositoryMixinBase):
                     if row.id not in doomed:
                         doomed[row.id] = row
                         total -= row.bytes
+            if max_bytes > 0 and total > max_bytes:
+                failures.note(
+                    "undo_over_capacity",
+                    f"修改记录的留档超过上限 {max_bytes >> 20} MB, 剩下的都是没恢复过的, 不会自动删",
+                    "undo archives over capacity",
+                    threshold=1,
+                    hint="在「数据占用」里清空, 或在设置里调大上限",
+                )
             for row in doomed.values():
                 await session.delete(row)
             await session.commit()

@@ -27,6 +27,8 @@ def table_of(name: str) -> Table:
 
 
 def pk_of(name: str) -> tuple[str, ...]:
+    if name not in SQLModel.metadata.tables:  # 旧留档里的表现在没有了: 放回时另行说明
+        return ("id",)
     return tuple(c.name for c in table_of(name).primary_key.columns)
 
 
@@ -38,6 +40,8 @@ def has_rowid_id(name: str) -> bool:
 @cache
 def references(name: str) -> tuple[tuple[str, str], ...]:
     """这张表每个指向别表的列: ``(列, 目标表)``. 外键来自表定义, 另加按列名的软引用."""
+    if name not in SQLModel.metadata.tables:
+        return ()
     table = table_of(name)
     out = {fk.parent.name: fk.column.table.name for fk in table.foreign_keys}
     for column in table.columns:
