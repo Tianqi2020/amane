@@ -95,6 +95,8 @@ class _Restorer:
         self.result = result
         self.ids: dict[tuple[str, Any], Any] = {}
         self.idents: dict[tuple[str, Any], Any] = {}
+        self.renamed: dict[str, dict[str, str]] = {}
+        """条目表 -> {记录里的名字: 现在的名字}: 写回影片时名单按现名写."""
         self.done: dict[str, Any] = {}
         """写回过的行 -> 它现在的编号: 只放回一部分的记录再点时不重复写."""
 
@@ -133,7 +135,12 @@ class _Restorer:
         table, row = saved["t"], dict(saved["row"])
         old = row["id"]
         current = await find_row(self.session, table, {"id": old})
-        if current is not None and current.get("name") == row.get("name"):
+        if current is not None and (
+            current.get("name") == row.get("name")
+            or (row.get("created_at") is not None and _same(current.get("created_at"), row["created_at"]))
+        ):
+            if current.get("name") != row.get("name"):  # 同一个条目改过名
+                self.renamed.setdefault(table, {})[row["name"]] = current["name"]
             return
         same_name = await find_row(self.session, table, {"name": row["name"]}) if "name" in row else None
         if same_name is not None:
@@ -150,6 +157,10 @@ class _Restorer:
         original = entry["before"]
         root = bool(entry.get("root"))
         row, lost = self.remap(table, original)
+        if table == "metadata":
+            for column, names in self.renamed.items():
+                if isinstance(row.get(column), str) and (listed := json.loads(row[column])):
+                    row[column] = json.dumps([names.get(n, n) for n in listed], ensure_ascii=False)
         if lost is not None:
             self.miss(table, original, f"{lost} 指向的对象没有放回来")
             return

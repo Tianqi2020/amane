@@ -154,3 +154,18 @@ async def test_reused_film_id_does_not_receive_old_comments(repo: Repository) ->
 
     assert result is not None and result.restored == 0 and result.missing
     assert await _all(repo, Comment) == []
+
+
+async def test_restored_film_uses_the_actors_current_name(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("TST-001", actors=["旧名"])
+    await repo.delete_metadata(meta.id or 0)
+    async with repo._session() as session:
+        [actor] = (await session.exec(select(Actor))).all()
+        actor.name = "新名"
+        session.add(actor)
+        await session.commit()
+
+    await _restore_oldest(repo, "film_delete")
+
+    assert [a.name for a in await _all(repo, Actor)] == ["新名"]
+    assert [m.actors for m in await _all(repo, Metadata)] == [["新名"]]
