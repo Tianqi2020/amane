@@ -29,6 +29,7 @@ from urllib.parse import urlsplit, urlunsplit
 import aiosqlite
 import structlog
 
+from .. import failures  # (fork)
 from ..observability import get_task_id
 from ..utils.claude_models import model_line
 
@@ -142,7 +143,8 @@ async def attach_scope_metadata(metadata_id: int) -> None:
     if scope is None or scope.store is None or not scope.recorded:
         return
     try:
-        await scope.store.set_metadata(scope.recorded, metadata_id)
+        with failures.watch("ruling_attach", "留存的模型答复没挂上影片"):
+            await scope.store.set_metadata(scope.recorded, metadata_id)
     except Exception:
         logger.warning("llm ruling metadata attach failed", metadata_id=metadata_id, exc_info=True)
 

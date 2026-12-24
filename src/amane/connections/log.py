@@ -20,6 +20,8 @@ from typing import Any
 
 import structlog
 
+from .. import failures  # (fork)
+
 logger = structlog.get_logger()
 
 HISTORY_LEN = 5
@@ -141,8 +143,15 @@ class ConnectionLog:
             had = {str(x) for x in raw.get("had_cookie", [])}
         except FileNotFoundError:
             return
-        except OSError, ValueError, TypeError, AttributeError, KeyError:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             logger.warning("connection status file unreadable, ignored", path=path.name)
+            failures.note(  # (fork)
+                "connection_state",
+                "连接状态文件读不出, 「曾登录过」的记录丢了, 掉登录可能不再提醒",
+                exc,
+                threshold=1,
+                hint="请到连接页确认各站登录状态",
+            )
             return
         with self._lock:
             for site, obs in latest.items():

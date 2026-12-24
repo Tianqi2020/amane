@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import structlog
 from pydantic import BaseModel
 
+from .. import failures  # (fork)
 from .base import DependencyAction, DependencyError, DependencyKind, DependencyState, Probe, TrialError
 from .fetch import FetchError
 from .programs import is_newer
@@ -282,7 +283,8 @@ class DependencyService:
         await asyncio.sleep(_FIRST_TICK_S)
         while True:
             try:
-                await self.tick()
+                with failures.watch("dependency_check", "依赖检查一直失败"):
+                    await self.tick()
             except Exception:
                 logger.exception("dependency check failed")
             await asyncio.sleep(_TICK_S)

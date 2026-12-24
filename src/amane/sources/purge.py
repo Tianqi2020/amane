@@ -61,6 +61,10 @@ from typing import TYPE_CHECKING, Any, Literal
 import structlog
 from pydantic import BaseModel, Field
 
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..config.manager import SourcesPurgeScope
 from ..lineage import append_only as ao
 from .store import (
@@ -1000,7 +1004,8 @@ class SourcesPurger:
                     if now - path.stat().st_mtime < older_than.total_seconds():
                         continue
                     path.unlink(missing_ok=True)
-                except OSError:
+                except OSError as exc:
+                    task_issues.warn("清过期的半截下载", path.name, exc)  # (fork)
                     logger.warning("sources purge: stale part not removed", part=path.name, exc_info=True)
                     continue
                 removed.append(path.name)
@@ -1246,7 +1251,8 @@ class SourcesPurger:
             return None
         self._last_auto = now
         try:
-            return await self.purge(retention_days=retention_days, scope=scope, decided_by=DECIDED_AUTO)
+            with failures.watch("sources_auto_purge", "来源库自动清理一直没做成"):
+                return await self.purge(retention_days=retention_days, scope=scope, decided_by=DECIDED_AUTO)
         except PurgeError as exc:
             logger.warning("sources auto purge skipped", reason=str(exc))
         except Exception:

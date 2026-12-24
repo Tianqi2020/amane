@@ -70,6 +70,10 @@
     "progress": "Progress",
     "logs": "Task Logs"
   },
+  "warnings": {
+    "title": "Finished with problems",
+    "item": "{{step}} ({{subject}}): {{reason}} × {{count}}"
+  },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",
   "benchmark": {

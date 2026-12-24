@@ -8,6 +8,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
+from ... import failures  # (fork)
 from ...app.runtime import AppRuntime
 from ...db.models import (
     ImageReview,
@@ -431,8 +432,15 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
         poster = await crop_poster_from_cover(
             url, runtime.resource_store, runtime.web_client, runtime.config.hot, metadata.content_type
         )
-    except Exception:
+    except Exception as exc:
         logger.warning("crop poster from chosen cover failed", metadata_id=review.metadata_id, exc_info=True)
+        failures.note(  # (fork)
+            f"chosen_cover:{review.metadata_id}",
+            f"按所选封面裁海报没做成 (影片 {review.metadata_id}), 海报还是旧图",
+            exc,
+            threshold=1,
+            hint="请到影片页手动换海报",
+        )
     if poster is not None:
         await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, poster_urls=[poster])
         return

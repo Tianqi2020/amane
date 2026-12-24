@@ -14,6 +14,7 @@ from pathlib import Path
 import structlog
 from pydantic import BaseModel
 
+from .. import failures  # (fork)
 from ..library.rules import WORK_LOG_FILENAME, WORK_PROGRESS_FILENAME
 from ..utils.path import is_any_descendant
 from ..utils.threads import in_thread
@@ -138,21 +139,23 @@ class OrganizeWorklog:
             note,
         )
         try:
-            await _append_row(self._directory, self._safe_dirs, row)
+            with failures.watch("worklog", "库根的整理记录写不进"):
+                await _append_row(self._directory, self._safe_dirs, row)
         except OSError as exc:
             logger.warning("organize worklog write failed", path=str(self._directory), error=str(exc))
 
     async def finish(self, remaining: Sequence[RemainingFile]) -> None:
         """整份重写进度文件; 写失败只记警告."""
         try:
-            await _write_progress(
-                self._directory,
-                self._safe_dirs,
-                source_name=self._source_name,
-                source_path=self._source_path,
-                counts=self.counts,
-                remaining=remaining,
-            )
+            with failures.watch("worklog_progress", "整理进度文件写不进"):
+                await _write_progress(
+                    self._directory,
+                    self._safe_dirs,
+                    source_name=self._source_name,
+                    source_path=self._source_path,
+                    counts=self.counts,
+                    remaining=remaining,
+                )
         except OSError as exc:
             logger.warning("organize progress write failed", path=str(self._directory), error=str(exc))
 

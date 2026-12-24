@@ -15,6 +15,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ... import task_issues  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...utils.language import is_romanized  # (fork)
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
@@ -817,7 +818,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 logger.info("unlinked actor names relinked", names=wanted, films=len(relinked))
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("按名字补挂影片", "、".join(wanted[:5]), exc)
             logger.warning("unlinked actor names relink failed", names=wanted, exc_info=True)
 
     async def _enqueue_created_actors(self, session: AsyncSession) -> None:

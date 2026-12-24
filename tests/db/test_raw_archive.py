@@ -65,11 +65,13 @@ def test_no_dir_is_noop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     assert not archive_snapshot(kind="metadata", subject_id=1, subject="x", site="s", reason="r", payload={})
 
 
-def test_write_failure_is_logged_not_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_write_failure_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 归档是覆盖前最后一份旧值: 文件写不进就抛, 调用方中止覆盖."""
     blocker = tmp_path / "blocked"
     blocker.write_text("not a dir", encoding="utf-8")
     monkeypatch.setattr(raw_archive, "_archive_dir", blocker / "archive")
-    assert not archive_snapshot(kind="metadata", subject_id=1, subject="x", site="s", reason="r", payload={})
+    with pytest.raises(raw_archive.ArchiveWriteError, match=raw_archive.ARCHIVE_ERROR_MARKER):
+        archive_snapshot(kind="metadata", subject_id=1, subject="x", site="s", reason="r", payload={})
 
 
 def test_archive_raw_changes_never_raises_on_bad_raw(archive_dir: Path) -> None:

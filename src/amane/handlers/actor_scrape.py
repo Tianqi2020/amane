@@ -1571,6 +1571,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if store is not None and actor.id is not None
             else {}
         )
+        if recorded is None:  # (fork) 来源库读不出: 不知道快照多旧, 这次不按过期处理
+            return set()
         limit = datetime.now(UTC) - timedelta(days=max_age_days)
         expired: set[str] = set()
         for site, snapshot in actor.raw.items():

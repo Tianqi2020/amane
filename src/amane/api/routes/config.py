@@ -8,6 +8,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
+from ... import failures  # (fork)
 from ...app.runtime import AppRuntime
 from ...cloud115.classify import Classifier  # (fork)
 from ...config import ConfigManager, HotSettings
@@ -218,11 +219,14 @@ async def save_config_patch(
             "runtime rebuild failed, config rolled back", error=scrub(str(e)), sections=changed_sections, exc_info=True
         )
         config.restore(snapshot)
+        restored = "已恢复为原有设置"
         try:
             await runtime.apply_rebuild()
-        except Exception:
+        except Exception as rebuild_error:
             logger.error("runtime rebuild after rollback failed", exc_info=True)
-        raise HTTPException(status_code=422, detail=scrub(f"新设置无法应用, 已恢复为原有设置: {e}")) from e
+            restored = "原有设置已写回, 但也没能重新应用, 请重启软件"  # (fork)
+            failures.note("config_rollback", "改设置失败后原设置也没能重新应用, 请重启软件", rebuild_error, threshold=1)
+        raise HTTPException(status_code=422, detail=scrub(f"新设置无法应用, {restored}: {e}")) from e
     logger.info(
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )

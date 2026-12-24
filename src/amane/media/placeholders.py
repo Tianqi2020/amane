@@ -41,6 +41,7 @@ from urllib.parse import urlsplit
 
 import structlog
 
+from .. import failures  # (fork)
 from ..utils.dmm_images import host_matches, is_dmm_sample
 
 if TYPE_CHECKING:
@@ -401,7 +402,8 @@ class PlaceholderLedger:
             return data
         kept = {**data, "suspects": {u: e for u, e in data["suspects"].items() if u not in drop}}
         try:
-            self._save(kept)
+            with failures.watch("placeholder_purge", "占位图待审清单写不进"):
+                self._save(kept)
         except OSError as e:
             logger.warning(
                 "cannot purge expected-small suspects from placeholder review", error=str(e), count=len(drop)

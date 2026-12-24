@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..enums import TaskType
 
 if TYPE_CHECKING:
@@ -64,7 +65,8 @@ async def align_queued_priorities(repo: Repository, hot: HotSettings) -> int:
     if hot.worker.interactive_priority > 0:
         return 0
     try:
-        changed = await repo.align_interactive_priority(hot.worker.interactive_priority)
+        with failures.startup("priority_align", "启动时任务优先级校正没做成"):
+            changed = await repo.align_interactive_priority(hot.worker.interactive_priority)
     except Exception:
         logger.warning("interactive priority align failed", exc_info=True)
         return 0

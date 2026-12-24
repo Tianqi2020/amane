@@ -6,6 +6,7 @@ from pathlib import Path
 
 import structlog
 
+from .. import failures  # (fork)
 from .repos.orphans import OrphanKindScan
 
 logger = structlog.get_logger()
@@ -18,10 +19,11 @@ def write_orphan_archive(directory: Path, scans: list[OrphanKindScan]) -> Path |
         return None
     path = directory / f"orphan-cleanup-{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}.jsonl"
     try:
-        directory.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as fh:
-            for kind, row in rows:
-                fh.write(json.dumps({"kind": str(kind), "row": row}, ensure_ascii=False) + "\n")
+        with failures.watch("orphan_archive", "孤儿清理的留档写不进", threshold=1, hint="删除前另有整库备份"):
+            directory.mkdir(parents=True, exist_ok=True)
+            with path.open("w", encoding="utf-8") as fh:
+                for kind, row in rows:
+                    fh.write(json.dumps({"kind": str(kind), "row": row}, ensure_ascii=False) + "\n")
     except OSError:
         logger.error("orphan cleanup archive failed", path=str(path), exc_info=True)
         return None

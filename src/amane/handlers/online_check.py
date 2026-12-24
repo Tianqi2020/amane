@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..aggregate.on_demand_gate import FILLED_BY_EARLIER, TRIGGER_FIELDS
 from ..aggregate.reconcile import base_site
 from ..aggregate.stale import current_sources
@@ -210,43 +211,44 @@ async def note_online_scrape(
         return
     stamp = now or datetime.now(UTC)
     try:
-        need = missing_required(meta, checked_items(hot))
-        check = (await repo.online_checks([meta.id])).get(meta.id)
-        if not need:
-            if check is not None:
-                await repo.delete_online_checks([meta.id])
-            return
-        limited = bool(payload.only_sites or payload.parts)
-        same = check is not None and set(need) <= set(check.items)
-        if limited and (not same or not payload.only_sites):
-            return  # 没有整部问过的底子, 只补个别站说明不了什么: 留给定时补查
-        known = set(check.sites) if check is not None and same else set[str]()
-        sites = sites_for(hot, ContentType(meta.content_type), need, meta.number)
-        silent = unanswered_sites(outcomes, report, skip_reasons) - snapshot_sites(meta)
-        asked = {base_site(site) for site in payload.only_sites} if limited else sites
-        if not limited:  # 按需站与兜底站整部刮削时不一定轮到: 要有结果或快照才算问过
-            heard = {base_site(o.site) for o in outcomes} | snapshot_sites(meta)
-            heard |= {base_site(str(e["site"])) for e in report}
-            gated = {str(s) for s, cfg in hot.scraping.site_config.items() if cfg.on_demand}
-            routed = {str(s) for s in hot.scraping.content_routes.get(ContentType(meta.content_type), ())}
-            gated |= sites - (routed - RESCUE_SOURCE_IDS)
-            asked = asked - (gated - heard)
-        known = (known | (asked - silent)) & sites
-        attempts = check.attempts if check is not None else 0
-        if payload.backfill and silent and silent <= {base_site(site) for site in skip_reasons}:
-            attempts = max(attempts - 1, 0)  # 一个请求也没发出去 (预算 / 熔断): 不计次数
-        await repo.save_online_checks(
-            [
-                OnlineCheck(
-                    metadata_id=meta.id,
-                    items=[str(item) for item in need],
-                    sites=sorted(known),
-                    attempts=attempts,
-                    queued_at=stamp if check is None or not limited else check.queued_at,
-                    checked_at=stamp if known >= sites else None,
-                )
-            ]
-        )
+        with failures.watch("online_check_record", "「哪些站答复过」没记下"):
+            need = missing_required(meta, checked_items(hot))
+            check = (await repo.online_checks([meta.id])).get(meta.id)
+            if not need:
+                if check is not None:
+                    await repo.delete_online_checks([meta.id])
+                return
+            limited = bool(payload.only_sites or payload.parts)
+            same = check is not None and set(need) <= set(check.items)
+            if limited and (not same or not payload.only_sites):
+                return  # 没有整部问过的底子, 只补个别站说明不了什么: 留给定时补查
+            known = set(check.sites) if check is not None and same else set[str]()
+            sites = sites_for(hot, ContentType(meta.content_type), need, meta.number)
+            silent = unanswered_sites(outcomes, report, skip_reasons) - snapshot_sites(meta)
+            asked = {base_site(site) for site in payload.only_sites} if limited else sites
+            if not limited:  # 按需站与兜底站整部刮削时不一定轮到: 要有结果或快照才算问过
+                heard = {base_site(o.site) for o in outcomes} | snapshot_sites(meta)
+                heard |= {base_site(str(e["site"])) for e in report}
+                gated = {str(s) for s, cfg in hot.scraping.site_config.items() if cfg.on_demand}
+                routed = {str(s) for s in hot.scraping.content_routes.get(ContentType(meta.content_type), ())}
+                gated |= sites - (routed - RESCUE_SOURCE_IDS)
+                asked = asked - (gated - heard)
+            known = (known | (asked - silent)) & sites
+            attempts = check.attempts if check is not None else 0
+            if payload.backfill and silent and silent <= {base_site(site) for site in skip_reasons}:
+                attempts = max(attempts - 1, 0)  # 一个请求也没发出去 (预算 / 熔断): 不计次数
+            await repo.save_online_checks(
+                [
+                    OnlineCheck(
+                        metadata_id=meta.id,
+                        items=[str(item) for item in need],
+                        sites=sorted(known),
+                        attempts=attempts,
+                        queued_at=stamp if check is None or not limited else check.queued_at,
+                        checked_at=stamp if known >= sites else None,
+                    )
+                ]
+            )
     except Exception:
         logger.warning("online check record failed", metadata_id=meta.id, exc_info=True)
 

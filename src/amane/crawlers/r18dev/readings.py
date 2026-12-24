@@ -6,6 +6,7 @@ from typing import cast
 import structlog
 from sqlalchemy import text
 
+from ... import task_issues  # (fork)
 from ...utils.name_variants import Reading
 from .database import R18Database
 
@@ -55,7 +56,8 @@ class R18ReadingSource:
                             reading = Reading(kanji, SOURCE, kana=kana or None, romaji=romaji or None)
                             if reading not in found.setdefault(kanji, []):
                                 found[kanji].append(reading)
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("从 r18 查读音", "", exc)  # (fork)
             logger.warning("r18 reading lookup failed", exc_info=True)
             return {}
         return found

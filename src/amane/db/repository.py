@@ -6,6 +6,7 @@ import structlog
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import failures  # (fork)
 from . import repos
 from .shielded import new_session
 
@@ -138,8 +139,9 @@ class Repository(
         if path is None or path.exists():
             return
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(datetime.now(UTC).isoformat(timespec="seconds"), encoding="utf-8")
+            with failures.watch("performer_flag_mark", "演员类别的待重算标记写不进"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(datetime.now(UTC).isoformat(timespec="seconds"), encoding="utf-8")
         except OSError:
             logger.warning("performer flag pending mark failed", path=str(path), exc_info=True)
 

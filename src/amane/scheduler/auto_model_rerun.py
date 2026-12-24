@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..config import HotSettings
 from ..db.models import TaskGroupKind, TaskStatus, TaskType
 from ..handlers.models import RecomputePayload
@@ -118,8 +119,10 @@ class AutoModelRerun:
         while True:
             try:
                 await self.tick()
+                failures.ok("auto_model_rerun")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("auto_model_rerun", "模型自动重跑一直失败", exc)
                 logger.warning("auto model rerun failed", exc_info=True)
             await asyncio.sleep(CHECK_INTERVAL_SECONDS)

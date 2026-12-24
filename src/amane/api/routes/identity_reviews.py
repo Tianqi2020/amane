@@ -6,6 +6,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import ValidationError
 
+from ... import failures  # (fork)
 from ...db.models import (
     IdentityResolution,
     IdentityReview,
@@ -145,16 +146,17 @@ async def _record_decision(
     store = lineage_runtime.get_store()
     if store is not None:
         try:
-            await store.record_user_decision(
-                metadata.number,
-                metadata.variant or "",
-                metadata_id=metadata.id,
-                decision=decision,
-                released_sites=released,
-                review_id=review.id,
-                note=note,
-                decided_by=decided_by,
-            )
+            with failures.watch("lineage_decision", "人工裁决没记进第二层历史"):
+                await store.record_user_decision(
+                    metadata.number,
+                    metadata.variant or "",
+                    metadata_id=metadata.id,
+                    decision=decision,
+                    released_sites=released,
+                    review_id=review.id,
+                    note=note,
+                    decided_by=decided_by,
+                )
         except Exception:
             logger.error("lineage user decision record failed", review_id=review.id, exc_info=True)
 

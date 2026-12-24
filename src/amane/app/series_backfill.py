@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import TaskType
 from ..handlers.models import OutputsStaleCheckPayload
 
@@ -25,9 +26,12 @@ __all__ = ["backfill_series_state"]
 async def backfill_series_state(repo: Repository) -> BackfillResult | None:
     """补算并记日志; 出错只记日志 (不拦启动). 返回补算结果."""
     try:
-        result = await repo.backfill_series_activation()
-        if result.newly_activated:
-            await repo.create_task_if_none_active(TaskType.OUTPUTS_STALE_CHECK, OutputsStaleCheckPayload(), priority=-1)
+        with failures.startup("series_state", "启动时系列激活补算没做成"):
+            result = await repo.backfill_series_activation()
+            if result.newly_activated:
+                await repo.create_task_if_none_active(
+                    TaskType.OUTPUTS_STALE_CHECK, OutputsStaleCheckPayload(), priority=-1
+                )
     except Exception:
         logger.warning("series activation backfill failed", exc_info=True)
         return None

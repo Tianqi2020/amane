@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2 as httpx
 import structlog
 
+from .. import failures  # (fork)
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
@@ -983,7 +984,10 @@ class AppRuntime:
 
     async def _recompute_ratings(self, rating: RatingConfig) -> None:
         try:
-            changed = await self.repo.recompute_ratings(rating)
+            with failures.watch(
+                "rating_recompute", "改评分设置后的重算没做成", threshold=1, hint="改动设置或重启后会再算"
+            ):
+                changed = await self.repo.recompute_ratings(rating)
         except Exception:
             logger.warning("rating recompute failed", exc_info=True)
         else:
@@ -1005,7 +1009,10 @@ class AppRuntime:
 
     async def _recheck_durations(self, config: VideoInfoConfig) -> None:
         try:
-            summary = await check_durations(self.repo, config)
+            with failures.watch(
+                "duration_recheck", "改容差后的片长重核没做成", threshold=1, hint="改动设置或重启后会再核"
+            ):
+                summary = await check_durations(self.repo, config)
         except Exception:
             logger.warning("duration recheck failed", exc_info=True)
         else:

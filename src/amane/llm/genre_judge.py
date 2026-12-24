@@ -18,6 +18,7 @@ from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
 
+from .. import task_issues  # (fork)
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..enums import GenreMappingAction
 from ..parsing.genre_canon import Genre, GenreKind, load_genres
@@ -169,6 +170,7 @@ class LLMGenreJudge:
             try:
                 response = await model_request(self._model, messages)
             except Exception as e:
+                task_issues.warn("请模型判断类别", f"{len(items)} 个类别", e)
                 logger.warning("genre judge request failed", error=str(e))
                 return None
         return parse_verdicts(response.text, [item.name for item in items])

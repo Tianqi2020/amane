@@ -53,6 +53,10 @@
     "progress": "进度",
     "logs": "任务日志"
   },
+  "warnings": {
+    "title": "做完了, 但有问题",
+    "item": "{{step}} ({{subject}}): {{reason}} × {{count}}"
+  },
   "empty": "暂无任务",
   "listLoadFailed": "任务列表加载失败",
   "benchmark": {

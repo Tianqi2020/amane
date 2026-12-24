@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from .. import failures  # (fork)
 from .placeholders import (
     REASON_UNCALIBRATED,
     SizePolicy,
@@ -215,7 +216,10 @@ async def scan_stored_resources(
                     # 未校准主机上的小图只请用户裁决 (照常采用), 与取图时一致.
                     why = REASON_UNCALIBRATED if hit.why == "min_bytes" and not size_calibrated(hit.url) else hit.why
                     ledger.add_suspect(hit.url, hit.kind, hit.size, hit.sha256, why)
-                except OSError:
+                except OSError as exc:
+                    failures.note(
+                        "placeholder_ledger", "占位图待审清单写不进, 这次停止标记", exc, threshold=1
+                    )  # (fork)
                     break  # 清单写不进去 (见 ``LedgerUnwritable``): 不标记, 其余照常出清单
                 hit.marked = True
     return report

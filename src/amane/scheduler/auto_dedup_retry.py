@@ -17,6 +17,7 @@ from collections.abc import Callable
 
 import structlog
 
+from .. import failures  # (fork)
 from ..config import HotSettings
 from ..db.models import FacetDedupStatus, FacetKind, TaskStatus, TaskType
 from ..db.repository import Repository
@@ -96,7 +97,9 @@ class AutoDedupRetry:
             await asyncio.sleep(CHECK_INTERVAL_SECONDS)
             try:
                 await self.tick()
+                failures.ok("auto_dedup_retry")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("auto_dedup_retry", "分类查重自动重试一直失败", exc)
                 logger.warning("auto dedup retry failed", exc_info=True)

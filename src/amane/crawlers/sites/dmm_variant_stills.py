@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Sequence
 import structlog
 from pydantic import ValidationError
 
+from ... import task_issues  # (fork)
 from ...net.errors import SourceError
 from ..editions import cid_format_kind
 from ..models import MediaMetadata
@@ -51,6 +52,7 @@ async def merge_variant_stills(
         try:
             page = await scrape(url)
         except (SourceError, ValidationError) as e:
+            task_issues.warn("取分卷剧照", url, e)
             logger.debug("variant stills failed", url=url, error=str(e))
             continue
         if page is None:

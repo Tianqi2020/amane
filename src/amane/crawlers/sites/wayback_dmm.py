@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, override
 
 from parsel import Selector
 
+from ... import task_issues  # (fork)
 from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError
 from ...parsing.file_info import ContentType
@@ -274,6 +275,7 @@ class WaybackDmmCrawler(Crawler):
     async def _image_alive(self, url: str) -> bool:
         try:
             resp = await self.client.request("HEAD", url, allow_redirects=False, max_attempts=1)
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("核对存档图片", url, exc)
             return False
         return resp.status_code == 200

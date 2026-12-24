@@ -49,6 +49,7 @@ from ..models import (
     OrganizeGateOverride,
     OrganizeHistory,
     Tag,
+    TaskStatus,
     TaskType,
     UnmaskRecord,
     UnresolvedKind,
@@ -802,6 +803,57 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 stmt = select(MediaFile).where(col(MediaFile.path).in_(part), col(MediaFile.metadata_id).is_not(None))
                 files.extend((await session.exec(stmt)).all())
             return await self._held_unorganized(session, files)
+
+    async def organize_held_by_identity(self) -> list[tuple[MediaFile, dict[str, object]]]:
+        """(fork) 还没整理过、且最后一次整理因身份 / 片长待审被挡下的文件, 带那次整理的载荷.
+
+        之后又有整理任务点名过这个文件 (排队、在跑、取消、失败), 或做过测试模式撤回的不算: 用户的意思可能已经变了.
+        """
+        async with self._session() as session:
+            conn = await session.connection()
+            held: dict[str, tuple[int, str, str]] = {}
+            rows = await conn.execute(
+                text(
+                    "SELECT t.id, t.status, t.payload, json_extract(je.value, '$.path') "
+                    "FROM tasks t, json_each(t.result, '$.conflicts') je "
+                    "WHERE t.type = :type AND json_extract(je.value, '$.reason') = 'identity_unconfirmed' ORDER BY t.id"
+                ),
+                {"type": TaskType.ORGANIZE.name},
+            )
+            for task_id, status, payload, path in rows.all():
+                if path:
+                    held[path] = (int(task_id), str(status), payload or "{}")
+            files: list[MediaFile] = []
+            for part in chunks(sorted(held)):
+                stmt = select(MediaFile).where(col(MediaFile.path).in_(part), col(MediaFile.metadata_id).is_not(None))
+                files.extend((await session.exec(stmt)).all())
+            organized: set[int] = set()
+            later: dict[int, int] = {}
+            named = text(
+                "SELECT je.value, max(t.id) FROM tasks t, json_each(t.payload, '$.media_file_ids') je "
+                "WHERE t.type = :type AND je.value IN :ids GROUP BY je.value"
+            ).bindparams(bindparam("ids", expanding=True))
+            for part in chunks([f.id for f in files if f.id is not None]):
+                stmt = select(col(OrganizeHistory.media_file_id)).where(col(OrganizeHistory.media_file_id).in_(part))
+                organized.update((await session.exec(stmt)).all())
+                for file_id, task_id in (
+                    await conn.execute(named, {"type": TaskType.ORGANIZE.name, "ids": part})
+                ).all():
+                    later[int(file_id)] = int(task_id)
+            undo = (
+                await conn.execute(
+                    text("SELECT max(id) FROM tasks WHERE type = :type"), {"type": TaskType.TEST_MODE_UNDO.name}
+                )
+            ).scalar()
+        out: list[tuple[MediaFile, dict[str, object]]] = []
+        for file in files:
+            task_id, status, payload = held[file.path]
+            if file.id is None or file.id in organized or status != TaskStatus.DONE.name:
+                continue
+            if later.get(file.id, 0) > task_id or (undo or 0) > task_id:
+                continue
+            out.append((file, json.loads(payload)))
+        return out
 
     @staticmethod
     async def _held_unorganized(session: AsyncSession, files: list[MediaFile]) -> list[MediaFile]:

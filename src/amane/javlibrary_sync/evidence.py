@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db.raw_archive import REASON_FILM_DELETED, get_archive_dir
 from .codes import number_key
 
@@ -39,6 +40,7 @@ def deleted_numbers(archive_dir: Path | None = None) -> set[str]:
                     subject = row.get("subject") if isinstance(row, dict) else None
                     if isinstance(row, dict) and row.get("reason") == REASON_FILM_DELETED and isinstance(subject, str):
                         found.add(number_key(subject))
-        except OSError:
+        except OSError as exc:
+            task_issues.warn("读删除归档 (按没删过处理, 不撤账号标记)", path.name, exc)  # (fork)
             logger.warning("javlibrary sync: archive unreadable", file=path.name, exc_info=True)
     return found
