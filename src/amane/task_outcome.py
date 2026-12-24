@@ -230,6 +230,7 @@ NO_COUNTS: dict[TaskType, str] = {
     TaskType.R18_IMPORT: _BY_EXCEPTION + " (下载或导入没成即失败; 没配下载地址按设置跳过)",
     TaskType.SEMANTIC_BENCHMARK: _BY_EXCEPTION,
     TaskType.PERFORMER_FLAG_RECOMPUTE: _BY_EXCEPTION,
+    TaskType.COMPILATION_SYNC: _BY_EXCEPTION + " (补查提前结束的原因写在 stopped, 没查完的下次接着查)",
     TaskType.LINEAGE_BACKFILL: _BY_EXCEPTION,
     TaskType.SOURCES_PAGES_CHECK: _BY_EXCEPTION + " (只读核对, 结果里的分类是发现不是失败)",
     TaskType.OUTPUTS_STALE_CHECK: _BY_EXCEPTION + " (只读核对)",
