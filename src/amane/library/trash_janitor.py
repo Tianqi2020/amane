@@ -15,11 +15,13 @@ from pathlib import Path
 import structlog
 
 from .. import failures
+from ..db.holds import keeps_trash_batch, paths_touch_holds
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
 from .recycle import (
     BATCH_MANIFEST_NAME,
+    BATCH_META_NAMES,
     LedgerUnreadable,
     TrashBatchKind,
     batch_originals,
@@ -155,8 +157,39 @@ def purge_expired(
     return summary
 
 
+def batch_kept(batch_dir: Path, keys: frozenset[str]) -> bool:
+    """(fork) 这一批里有没有暂停处理的片. 删除批次与定时清理同一套判断 (``keeps_trash_batch``); 其它批次
+    (换图、还原等) 没有台账, 按批次里的相对路径认."""
+    if not keys:
+        return False
+    manifest = read_manifest(batch_dir)
+    originals = batch_originals(batch_dir)
+    if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
+        return keeps_trash_batch(originals, keys)
+    if not originals:
+        originals = [
+            p.relative_to(batch_dir).as_posix()
+            for p in batch_dir.rglob("*")
+            if p.name not in BATCH_META_NAMES and not p.is_dir()
+        ]
+    return paths_touch_holds(originals, keys)
+
+
+def held_in_trash(target: Path, library_root: Path, keys: frozenset[str]) -> bool:
+    """(fork) ``target`` 在回收目录里, 且它 (或它所在的批次) 有暂停处理的片."""
+    trash_dir = library_root / TRASH_DIRNAME
+    if not keys or not target.is_relative_to(trash_dir) or target == trash_dir:
+        return False
+    top = trash_dir / target.relative_to(trash_dir).parts[0]
+    if top.is_dir() and not is_reparse(top) and read_manifest(top) is not None:
+        return batch_kept(top, keys)
+    return paths_touch_holds([target.relative_to(trash_dir).as_posix()], keys)
+
+
 @in_thread
-def purge_batches(library_root: Path, names: list[str], *, reason: str) -> PurgeSummary:
+def purge_batches(
+    library_root: Path, names: list[str], *, reason: str, keys: frozenset[str] = frozenset()
+) -> PurgeSummary:
     """手动永久清理指定的批次 (任意类型, 但必须带清单); 名字不合法或没有清单的记入失败, 不动磁盘."""
     summary = PurgeSummary()
     trash_dir = library_root / TRASH_DIRNAME
@@ -171,6 +204,9 @@ def purge_batches(library_root: Path, names: list[str], *, reason: str) -> Purge
             continue
         if is_reparse(batch_dir):
             summary.failed.append(f"{name}: 批次目录是链接")
+            continue
+        if batch_kept(batch_dir, keys):  # (fork) 暂停处理的片, 手动清理也不动
+            summary.kept.append(name)
             continue
         size = tree_size(batch_dir)
         try:

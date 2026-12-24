@@ -3000,6 +3000,9 @@ def _add_resource_ref(url: str, live_urls: set[str], live_hashes: set[str]) -> N
         live_urls.add(url)
 
 
+add_resource_ref = _add_resource_ref  # (fork) 数据管理页清缓存时认暂停片引用的资源
+
+
 async def collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[str]]:
     """Metadata 与 Actor 仍引用的资源: (外部 URL 集合, 内部 ``/api/resources/{hash}`` 的 hash 集合)."""
     live_urls: set[str] = set()
