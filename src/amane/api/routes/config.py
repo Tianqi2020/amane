@@ -141,6 +141,33 @@ def request_origin(request: Request) -> dict[str, str]:  # (fork)
     return {"client": client, "user_agent": request.headers.get("user-agent", "")[:_USER_AGENT_LOG_MAX]}
 
 
+def _lost_cookie_sites(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """(fork) 原来存着的 cookie 有值被换掉或清掉的站."""
+    old = before.get("scraping", {}).get("site_config", {})
+    new = after.get("scraping", {}).get("site_config", {})
+    return sorted(
+        site
+        for site, cfg in old.items()
+        if any(
+            new.get(site, {}).get("cookie", {}).get(name) != value for name, value in (cfg.get("cookie") or {}).items()
+        )
+    )
+
+
+async def _record_replaced_cookies(before: Mapping[str, Any] | None, config: ConfigManager, repo: Repository) -> None:
+    """(fork) 登录 cookie 被换掉: 旧值不留档, 修改记录里只写是哪些站."""
+    if before is None:
+        return
+    if sites := _lost_cookie_sites(before, config.hot.model_dump(mode="json")):
+        await repo.record_unrestorable(
+            kind="cookie_replace",
+            title=f"替换登录 Cookie: {'、'.join(sites)}",
+            action="update",
+            entity="site_cookies",
+            reason="旧的 Cookie 值不保留, 恢复不了; 需要的话重新导入或重新登录",
+        )
+
+
 async def save_config_patch(
     req: dict[str, Any],
     config: ConfigManager,
@@ -230,6 +257,7 @@ async def save_config_patch(
     logger.info(
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )
+    await _record_replaced_cookies(before, config, repo)  # (fork)
 
     # 片长核对容差变了: 后台按新值重判已有数据 (只用已存的时长与标称片长; 与评分重算同一做法, 保存时自动触发).
     if runtime.schedule_duration_recheck():

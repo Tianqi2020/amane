@@ -4483,6 +4483,7 @@
       "replace": "替换原有 Cookie",
       "merge": "合并到原有 Cookie"
     },
+    "replaceNote": "替换掉的旧 Cookie 值不保留, 恢复不了; 「修改记录」里只记哪个站换过.",
     "imported": "已导入 {{total}} 项",
     "skipped": "已跳过 (域名不符、格式不对或被同名 Cookie 覆盖): {{items}}",
     "suspendedNote": "账号停用到 {{until}}, 届时自动恢复。期间重新导入 Cookie 无效。",

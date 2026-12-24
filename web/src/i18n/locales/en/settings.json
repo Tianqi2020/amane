@@ -4491,6 +4491,7 @@
       "replace": "Replace existing cookies",
       "merge": "Merge into existing cookies"
     },
+    "replaceNote": "Replaced cookie values are not kept and cannot be restored; change history only notes which site was replaced.",
     "imported": "Imported {{total}}",
     "skipped": "Skipped (domain mismatch, malformed, or overridden by a same-name cookie): {{items}}",
     "suspendedNote": "Account suspended until {{until}}; it resumes automatically then. Re-importing cookies does not lift the suspension.",

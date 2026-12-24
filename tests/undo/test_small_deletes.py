@@ -1,11 +1,14 @@
 """(fork) 删分类规则、中文名、指定链接、取消信任来源: 记进修改记录, 能放回."""
 
+import pytest
 from sqlmodel import SQLModel, select
 
+from amane.api.routes.config import _lost_cookie_sites
 from amane.db.actor_trust_models import ActorTrustedSite
 from amane.db.models import FacetKind, FacetRule, FacetRuleAction
 from amane.db.pinned_url_models import PinnedSourceUrl
 from amane.db.repository import Repository
+from amane.undo import RestoreBlocked
 
 
 async def _all(repo: Repository, model: type[SQLModel]) -> list:
@@ -35,3 +38,22 @@ async def test_small_deletes_come_back(repo: Repository) -> None:
     assert [r.source_name for r in await _all(repo, FacetRule)] == ["旧名"]
     assert [p.url for p in await _all(repo, PinnedSourceUrl)] == ["https://example.invalid/1"]
     assert [t.site for t in await _all(repo, ActorTrustedSite)] == ["example"]
+
+
+def test_only_sites_that_lost_a_cookie_value_are_listed() -> None:
+    def hot(**sites: dict[str, str]) -> dict:
+        return {"scraping": {"site_config": {name: {"cookie": cookie} for name, cookie in sites.items()}}}
+
+    before = hot(a={"s": "1"}, b={"s": "1"}, c={"s": "1"}, d={})
+    after = hot(a={"s": "1", "t": "2"}, b={"s": "2"}, d={"s": "1"})
+    assert _lost_cookie_sites(before, after) == ["b", "c"]
+
+
+async def test_replaced_cookies_are_listed_but_cannot_be_restored(repo: Repository) -> None:
+    await repo.record_unrestorable(
+        kind="cookie_replace", title="替换", action="update", entity="x", reason="旧值不保留"
+    )
+    [record], _ = await repo.list_undo_records()
+    assert record.blocked_reason and not record.file
+    with pytest.raises(RestoreBlocked):
+        await repo.restore_undo(record.id or 0)
