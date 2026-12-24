@@ -521,7 +521,7 @@ async def _translation_scope(session: AsyncSession, translation_id: int, old: st
         assert tag.id is not None
         films.update(await films_of(session, FacetKind.TAG, tag.id, tag.name))
     ids = tuple(tag.id for tag in tags if tag.id is not None)
-    return RenameScope(FacetKind.TAG, translation_id, old, new, tuple(sorted(films)), "translation", ids)
+    return RenameScope(FacetKind.TAG, translation_id, old, new, tuple(sorted(films)), "tag_translations", ids)
 
 
 async def _film_tags(session: AsyncSession, films: Sequence[int]) -> dict[int, list[str]]:

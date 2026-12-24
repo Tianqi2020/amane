@@ -143,6 +143,7 @@ from .facet_helpers import (
     set_facets_favorite,
 )
 from .facet_rename_record import (  # (fork)
+    FACET_TABLES,
     RENAME_KIND,
     RenameScope,
     add_changes,
@@ -437,7 +438,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             kind="facet_favorite",
             title="批量收藏分类" if is_favorite else "批量取消收藏分类",
             action="favorite" if is_favorite else "unfavorite",
-            entity=kind.value,
+            entity=FACET_TABLES[kind],
             batch=batch,
         )
         return FacetBatchResult(*(sum(column) for column in zip(*results, strict=True)))
@@ -1546,7 +1547,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     kind="actor_edit",
                     title=f"编辑演员: {actor.name}",
                     action="edit",
-                    entity="actor",
+                    entity="actors",
                     entity_id=actor_id,
                 ) as rec:
                     await rec.capture_rows("actors", "id", [actor_id])
@@ -1607,7 +1608,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 kind="actor_gender",
                 title="批量改演员性别",
                 action="gender",
-                entity="actor",
+                entity="actors",
                 batch=batch,
             )
         )
@@ -2037,7 +2038,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             kind="favorite" if favorite else "user_tags",
             title=f"批量{verb}{noun}",
             action=action,
-            entity=scope,
+            entity="actors" if scope == "actor" else scope,
             batch=batch,
         )
         return UserTagLinkResult(*(sum(column_) for column_ in zip(*results, strict=True)))

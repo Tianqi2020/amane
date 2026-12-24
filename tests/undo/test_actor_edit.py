@@ -25,7 +25,7 @@ async def test_manual_edit_with_aliases_can_be_restored(repo: Repository) -> Non
 
     await repo.update_actor(actor_id, mode=WriteMode.MANUAL, aliases=["旧二", "新三"], birthday="1991-02-02")
     assert await _state(repo, actor_id) != before
-    records, _ = await repo.list_undo_records(entity="actor", entity_id=actor_id)
+    records, _ = await repo.list_undo_records(entity="actors", entity_id=actor_id)
     assert [r.kind for r in records] == ["actor_edit", "actor_edit"]
     result = await repo.restore_undo(records[0].id)
 

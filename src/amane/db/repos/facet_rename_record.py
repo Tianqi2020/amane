@@ -20,7 +20,7 @@ from ..undo_models import UndoRecord
 
 RENAME_KIND = "facet_rename"
 
-_TABLES = {
+FACET_TABLES = {
     FacetKind.ACTOR: "actors",
     FacetKind.DIRECTOR: "directors",
     FacetKind.TAG: "tags",
@@ -47,17 +47,17 @@ class RenameScope:
     new: str
     films: tuple[int, ...]
     entity: str = ""
-    """记录挂在哪类对象上; 空 = 这一类分类, ``translation`` = 译名表的行 (``facet_id`` 是行号)."""
+    """记录挂在哪类对象上; 空 = 这一类分类, ``tag_translations`` = 译名表的行 (``facet_id`` 是行号)."""
     ids: tuple[int, ...] = ()
     """分类实体的编号; 空 = 只有 ``facet_id``. 改译名会并掉同键的几个标签."""
 
     @property
     def key(self) -> str:
-        return self.entity or self.kind.value
+        return self.entity or FACET_TABLES[self.kind]
 
 
 async def entity_name(session: AsyncSession, kind: FacetKind, facet_id: int) -> str | None:
-    found = await select_rows(session, _TABLES[kind], "id", [facet_id])
+    found = await select_rows(session, FACET_TABLES[kind], "id", [facet_id])
     return found[0]["name"] if found else None
 
 
@@ -76,7 +76,7 @@ async def snapshot(session: AsyncSession, scope: RenameScope) -> Rows:
     await session.flush()
     names = [scope.old, scope.new]
     wanted: list[tuple[str, str, list[Any]]] = [
-        (_TABLES[scope.kind], "id", list(scope.ids or (scope.facet_id,))),
+        (FACET_TABLES[scope.kind], "id", list(scope.ids or (scope.facet_id,))),
         ("facet_rules", "source_name", names),
         ("facet_rules", "target_name", names),
         ("metadata", "id", list(scope.films)),
