@@ -45,7 +45,8 @@ async def test_worklog_row_queued_while_locked_and_written_later(
     await log.record(worklog.WorkResult.ORGANIZED, number="AIAV-003", source="AIAV-003.mp4")
 
     text = (out / worklog.WORK_LOG_FILENAME).read_text(encoding="utf-8-sig")
-    assert [n for n in ("AIAV-001", "AIAV-002", "AIAV-003") if text.count(f"lib,{n},") == 1]  # 原路径列里也带番号, 按番号列数 == [
+    # 原路径列里也带番号, 按番号列数
+    assert [n for n in ("AIAV-001", "AIAV-002", "AIAV-003") if text.count(f"lib,{n},") == 1] == [
         "AIAV-001",
         "AIAV-002",
         "AIAV-003",
