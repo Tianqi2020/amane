@@ -134,4 +134,4 @@ async def test_split_undo_lists_the_steps_that_failed(board: AlertBoard) -> None
     split = _Split(cast("object", Repo()), 7, _utcnow(), 1, 2, 3, rebind_started=True)  # type: ignore[arg-type]
 
     assert await split.undo() == ["把文件绑回原来的影片"]
-    assert "把文件绑回原来的影片" in board.items()[0].params["title"]
+    assert "把文件绑回原来的影片" in board.items()[0].params["details"]  # 同类合成一条, 明细里写步骤

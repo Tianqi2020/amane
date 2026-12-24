@@ -410,6 +410,7 @@ async def test_login_site_is_held_to_the_share_the_starter_filled(repo: Reposito
     for number in ("ABC-001", "ABC-002", "ABC-003"):
         await _film(repo, number)
     hot = _javdb_limit(daily)
+    configured = hot.scraping.site_config[SiteName.JAVDB].daily_limit  # 账号站没填时设置自己归 0
     sessions = SessionStore()
     sessions.sync(hot.scraping.site_config, {"javdb": frozenset({"example.test"})})
     backfill_run.start(4)
@@ -427,7 +428,7 @@ async def test_login_site_is_held_to_the_share_the_starter_filled(repo: Reposito
         assert sessions.gate("javdb")[0] == BACKFILL_SHARE_DETAIL  # 份额用完, 这次补问不再发
     assert sessions.gate("javdb")[0] is None  # 正常刮削不受影响
     assert await queue_online_checks(repo, hot, now=_T0 + timedelta(hours=1), sessions=sessions) == 0
-    assert hot.scraping.site_config[SiteName.JAVDB].daily_limit == daily  # 不改站点设置
+    assert hot.scraping.site_config[SiteName.JAVDB].daily_limit == configured  # 不改站点设置
 
 
 def test_share_used_up_is_not_taken_for_a_site_budget() -> None:
