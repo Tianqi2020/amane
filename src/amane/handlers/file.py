@@ -58,6 +58,7 @@ from ..media.nfo_backup import NfoBackup, NfoBackupOutcome, backup_nfo
 from ..media.nfo_failure import nfo_backup_failed, undo_failed_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
+from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
 from ..media.still_choice import with_whole_sets  # (fork)
 from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
@@ -632,11 +633,11 @@ async def reconcile_organize_intent(
             try:
                 await asyncio.to_thread(source.unlink)
             except OSError as exc:
-                failures.note(
-                    f"organize_intent:{media_id}",
-                    f"整理中断后删原文件没删掉, 现在源和目标各有一份 (文件 {media_id})",
-                    exc,
-                    threshold=1,
+                failures.item(
+                    "organize_intent",
+                    media_id,
+                    "有 {n} 个文件整理中断后没收好",
+                    f"文件 {media_id} 删原文件没删掉, 源和目标各有一份: {exc}",
                     hint=failures.NEXT_START,
                 )  # (fork)
                 logger.error(
@@ -665,11 +666,11 @@ async def reconcile_organize_intent(
     try:
         found = await commit_organized_media_file(repo, media, dest, Path(intent.library_root), dest_library)
     except Exception as exc:
-        failures.note(
-            f"organize_intent:{media_id}",
-            f"整理中断后库记录没能补提交 (文件 {media_id})",
-            exc,
-            threshold=1,
+        failures.item(
+            "organize_intent",
+            media_id,
+            "有 {n} 个文件整理中断后没收好",
+            f"文件 {media_id} 库记录没能补提交: {exc}",
             hint=failures.NEXT_START,
         )  # (fork)
         logger.error(
@@ -820,13 +821,16 @@ async def execute_file_operations(
         logger.debug("downloading images via store", number=metadata.number)
         kinds = set(copy_resources) if copy_resources is not None else set(DownloadableResource)
         # 第一层: 整理时补下载的图包同样要记下载记录, 带上这部片与各网址出自的站 (从库里的各站快照得出)
-        with resource_context(
-            subject_kind="movie",
-            subject_key=metadata.number,
-            metadata_id=metadata.id,
-            task_id=get_task_id(),
-            sites=sites_from_raw(metadata.raw),
-        ):
+        with (
+            resource_context(
+                subject_kind="movie",
+                subject_key=metadata.number,
+                metadata_id=metadata.id,
+                task_id=get_task_id(),
+                sites=sites_from_raw(metadata.raw),
+            ),
+            release_scope(metadata.release),
+        ):  # (fork)
             legacy_used = await _download_images_via_store(
                 metadata,
                 resource_store,

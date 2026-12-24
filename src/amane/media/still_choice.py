@@ -64,7 +64,7 @@ def is_fragment(urls: Sequence[str], urls_by_site: Mapping[str, Sequence[str]]) 
 
 def with_whole_sets(urls_by_site: dict[str, list[str]], priority: list[str]) -> list[str]:
     """``priority`` 里的组全是片段时, 把整套的组接在后面 (整理时兜底来源的组原本留到最后, 这里让它们参与挑选)."""
-    if not all(is_fragment(urls_by_site.get(key, []), urls_by_site) for key in priority):
+    if not priority or not all(is_fragment(urls_by_site.get(key, []), urls_by_site) for key in priority):
         return priority
     return [*priority, *(k for k, v in urls_by_site.items() if k not in priority and len(listed(v)) >= WHOLE_SET_MIN)]
 

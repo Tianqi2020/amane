@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..crawlers.cast_names import clean_cast_names
 from ..db.models import TaskGroupKind, TaskType
 from ..lineage import append_only as ao
 from ..lineage import recompute as store_api
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
 from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids, resumable_run_id
+from ..utils.name_key import match_key
 from .models import RecomputePayload, ScrapePayload
 from .protocol import FollowupTask
 
@@ -126,7 +128,23 @@ async def queue_rule_rerun(
     return task.id
 
 
-async def adopt_followups(repo: Repository, store: LineageStore, run_id: str) -> tuple[list[FollowupTask], list[int]]:
+def fewer_actors(detail: Mapping[str, Any], changed: Collection[str]) -> bool:
+    """(fork) 演员会变少 (同一名字的不同写法合并、占位值去掉不算)."""
+    diff = detail.get("actors")
+    if "actors" not in changed or not isinstance(diff, Mapping):
+        return False
+
+    def people(value: object) -> set[str]:
+        items = value if isinstance(value, list) else []
+        names = (str(item.get("name", "")) if isinstance(item, Mapping) else str(item) for item in items)
+        return {match_key(cleaned) for name in names for cleaned in clean_cast_names(name)}
+
+    return len(people(diff.get("candidate"))) < len(people(diff.get("stored")))
+
+
+async def adopt_followups(
+    repo: Repository, store: LineageStore, run_id: str, *, hold_fewer_actors: bool = False
+) -> tuple[list[FollowupTask], list[int]]:
     """这次运行里当前结果为「有差异」的片: 可自动采用的排离线采用, 有字段变空的不采用. 返回 (后继任务, 不采用的影片 id)."""
     conn = await store.connection()
     rows = await ao.current_rows(conn, store_api.RESULTS, {"run_id": run_id, "status": "differs"})
@@ -138,7 +156,8 @@ async def adopt_followups(repo: Repository, store: LineageStore, run_id: str) ->
         if metadata_id in on_hold:
             continue
         detail = store_api.unpack_detail(row.get("detail")).get("fields", {})
-        if lost_fields(detail, json.loads(row.get("changed_fields") or "[]")):
+        changed = json.loads(row.get("changed_fields") or "[]")
+        if lost_fields(detail, changed) or (hold_fewer_actors and fewer_actors(detail, changed)):
             held.append(metadata_id)
             continue
         meta = await repo.get_metadata(metadata_id)

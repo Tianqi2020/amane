@@ -170,3 +170,16 @@ def test_doubled_fill_is_refused() -> None:
     assert "睡" in spans[0].options
     ruling = UnmaskRuling(id=1, choice="睡", confidence=1)
     assert apply_rulings([record], build_questions([record]), {1: ruling}, 0.5) == [record]
+
+
+@pytest.mark.parametrize(
+    ("value", "source", "restored"),
+    [
+        # 段首两处以上像项目符号, 另一站写明了原文: 按来源还原.
+        ("●隷の朝\n●隷の夜", "奴隷の朝\n奴隷の夜", "奴隷の朝\n奴隷の夜"),
+        # 来源在这处写的是别的符号 (不是字): 仍是项目符号, 原样保留.
+        ("■朝の部の記録です", "・朝の部の記録です", "■朝の部の記録です"),
+    ],
+)
+def test_source_plain_text_is_judged_before_bullets(value: str, source: str, restored: str) -> None:
+    assert unmask_text(value, {"dmm": source}, DEFAULT)[0] == restored

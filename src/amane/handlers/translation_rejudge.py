@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures
 from ..db.actor_overview import overview_source, source_hash
 from ..db.models import OverviewTranslationStatus, TaskType
 from ..enums import Language, MetadataField
@@ -162,5 +163,6 @@ async def rejudge_translations(repo: Repository, store: LineageStore, hot: HotSe
         actors = await _queue_actors(repo, target) if MetadataField.PLOT in hot.llm.translate_fields else 0
         await mark_rerun(store, [REJUDGE_ID], run_id="", task_id=None)
         logger.info("translations rejudged", films_queued=films, actors_queued=actors, records_linked=linked)
-    except Exception:
+    except Exception as exc:
         logger.warning("translation rejudge failed", exc_info=True)
+        failures.note("translation_rejudge", "译文重判没做成", exc, threshold=1, hint=failures.NEXT_START)

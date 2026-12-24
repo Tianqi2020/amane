@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 MAX_ITEMS = 200
 """一个任务最多记这么多条不同的问题, 超出的只计条数."""
 
+CONSECUTIVE_WINDOW_S = 600.0
+"""任务外的问题没有「做成了」的信号: 两次失败隔得比这久就不算连续."""
+
 _sink: ContextVar[dict[tuple[str, str, str], TaskWarning] | None] = ContextVar("task_issues", default=None)
 
 
@@ -28,7 +31,7 @@ def warn(step: str, subject: str, reason: BaseException | str) -> None:
     text = failures.reason_of(reason)
     items = _sink.get()
     if items is None:
-        failures.note(f"task_issue:{step}", f"{step}一直没做成", text)
+        failures.note(f"task_issue:{step}", f"{step}一直没做成", text, window=CONSECUTIVE_WINDOW_S)
         return
     key = (step, subject, text)
     if key not in items and len(items) >= MAX_ITEMS:

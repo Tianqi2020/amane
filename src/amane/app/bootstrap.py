@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -52,7 +51,7 @@ from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.genre_canon import tag_target  # (fork)
 from ..handlers.genre_manual_audit import settle_manual_genre_mappings  # (fork)
-from ..handlers.op_recovery import recover_interrupted_ops
+from ..handlers.op_recovery import offline_count, recover_interrupted_ops
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
@@ -105,6 +104,7 @@ from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.retry_counts import FILE_NAME as RETRY_COUNTS_FILE
 from ..scheduler.retry_counts import RetryCounts  # (fork)
+from ..scheduler.revive import revive_transient_failed  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.watcher import watcher_observer_timeout  # (fork) 轮询间隔
 from ..scheduler.worker import (
@@ -199,6 +199,17 @@ async def label_legacy_translations(repo: Repository, cache: TranslationCache) -
         logger.info("legacy translations labelled", rows=labelled, models=sorted(models))
 
 
+async def _finish(task: asyncio.Task[Any]) -> None:
+    """(fork) 取消并等一个后台任务结束; 它抛过的错只记日志."""
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        logger.error("background task had failed", exc_info=True)
+
+
 @dataclass
 class AppSession:
     runtime: AppRuntime
@@ -229,80 +240,44 @@ class AppSession:
         begin_sweep_shutdown()  # 此后结束的整理不再安排清理; 已在跑的等 stop_workers 之后再取消
         await self.runtime.event_bus.close_all()
         if self._emitter_task is not None:
-            self._emitter_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._emitter_task
+            await _finish(self._emitter_task)
         if self._performer_flag_task is not None:  # (fork)
-            self._performer_flag_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._performer_flag_task
+            await _finish(self._performer_flag_task)
         if self._javlibrary_sync_task is not None:  # (fork)
-            self._javlibrary_sync_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._javlibrary_sync_task
+            await _finish(self._javlibrary_sync_task)
         if self._forum_task is not None:  # (fork)
-            self._forum_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._forum_task
+            await _finish(self._forum_task)
         if self._downloads_task is not None:  # (fork)
-            self._downloads_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._downloads_task
+            await _finish(self._downloads_task)
         if self._retranslate_task is not None:  # (fork)
-            self._retranslate_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._retranslate_task
+            await _finish(self._retranslate_task)
         if self._dedup_retry_task is not None:  # (fork)
-            self._dedup_retry_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._dedup_retry_task
+            await _finish(self._dedup_retry_task)
         if self._rejudge_task is not None:  # (fork)
-            self._rejudge_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._rejudge_task
+            await _finish(self._rejudge_task)
         if self._model_rerun_task is not None:  # (fork)
-            self._model_rerun_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._model_rerun_task
+            await _finish(self._model_rerun_task)
         if self._orphan_sweep_task is not None:  # (fork)
-            self._orphan_sweep_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._orphan_sweep_task
+            await _finish(self._orphan_sweep_task)
         if self._name_localize_task is not None:  # (fork)
-            self._name_localize_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._name_localize_task
+            await _finish(self._name_localize_task)
         if self._loop_watch_task is not None:  # (fork)
-            self._loop_watch_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._loop_watch_task
+            await _finish(self._loop_watch_task)
         if self._image_upkeep_task is not None:  # (fork)
-            self._image_upkeep_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._image_upkeep_task
+            await _finish(self._image_upkeep_task)
         if self._backup_cleanup_task is not None:  # (fork)
-            self._backup_cleanup_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._backup_cleanup_task
+            await _finish(self._backup_cleanup_task)
             await stop_backup_cleanup()
         if self._janitor_task is not None:
-            self._janitor_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._janitor_task
+            await _finish(self._janitor_task)
         if self._scan_alert_task is not None:
-            self._scan_alert_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._scan_alert_task
+            await _finish(self._scan_alert_task)
         if self.runtime.watcher_service is not None:
             await self.runtime.watcher_service.stop()
         await self._feed_service.stop()
-        self._feed_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await self._feed_task
+        await _finish(self._feed_task)
         await self._cron_scheduler.stop()
-        self._cron_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await self._cron_task
+        await _finish(self._cron_task)
         await self.runtime.stop_workers()
         if self.runtime.sessions is not None:
             self.runtime.sessions.flush()  # 去抖期内尚未写出的会话 cookie: 紧跟在 stop_workers 之后, 不被后面的关闭步骤出错拖累
@@ -581,7 +556,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if committed or cleared or kept:
         logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
     # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
-    raise_recovery_alert(alerts, await recover_interrupted_ops(repo))
+    recovered = await recover_interrupted_ops(repo)
+    raise_recovery_alert(alerts, recovered, offline=offline_count())
     # (fork) 弃置片在数据目录里的文件对账 (存量迁移进 discarded/, 重复跑无副作用); 失败不拦启动
     try:
         with failures.startup("discard_cache_migrate", "启动时弃置片缓存文件迁移没做成"):
@@ -714,7 +690,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
-        if revived := await repo.requeue_transient_failed(REQUEUE_ON_SHUTDOWN):
+        if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN):
             logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)

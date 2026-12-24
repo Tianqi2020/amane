@@ -67,25 +67,30 @@ def _move_back(source: Path, dest: Path, library_root: Path | None) -> None:
     fsops.move(dest, source, library_root=library_root, mover=fsops.raw_move)
 
 
-async def _unreadable(roots: Sequence[str]) -> str | None:
-    """片库盘不在线时什么都不能判: 返回第一个列不出目录的库根."""
+async def _unreadable(roots: Sequence[str], others: Sequence[str | Path] = ()) -> str | None:
+    """盘不在线时什么都不能判: 返回第一个读不到的目录. ``roots`` 是片库根, 能列出但是空的也算 (挂载点没挂上的样子,
+    与 ``handlers/missing_files.py`` 同样当可疑); ``others`` 是包所在的目录, 只看列不列得出."""
     for root in dict.fromkeys(roots):
-        if await asyncio.to_thread(probe_root, root) is RootState.UNREACHABLE:
+        if await asyncio.to_thread(probe_root, root) is not RootState.READABLE:
             return root
+    for other in dict.fromkeys(map(str, others)):
+        if await asyncio.to_thread(probe_root, other) is RootState.UNREACHABLE:
+            return other
     return None
 
 
-def _keep(record: dict[str, Any], report: RecoveryReport, line: str) -> bool:
-    """拿不准: 记录保留并标上原因, 界面可以点「已处理」消掉."""
+def _keep(record: dict[str, Any], report: RecoveryReport, line: str, *, offline: bool = False) -> bool:
+    """拿不准: 记录保留并标上原因. 界面上可以点「已处理」消掉; 盘读不到的 (``offline``) 只能「再试一次」."""
     report.kept.append(line)
-    op_intents.mark_kept(record.get("token"), line)
+    op_intents.mark_kept(record.get("token"), line, offline=offline)
     return False
 
 
 async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryReport) -> bool:
     label = f"弃置 {record['number']}"
-    if root := await _unreadable([m["library_root"] for m in record["members"]]):
-        return _keep(record, report, f"{label}: 片库读不到 ({root}), 下次启动再处理")
+    dirs = [record["archive_root"]] if record.get("archive_root") else []
+    if root := await _unreadable([m["library_root"] for m in record["members"]], dirs):
+        return _keep(record, report, f"{label}: 读不到 ({root}), 接上后再试", offline=True)
     members: list[dict[str, Any]] = record["members"]
     packs: list[str] = record["packs"]
     staged = {m["path"]: f"{m['path']}{STAGE_MARK}{record['token']}" for m in members}
@@ -120,8 +125,15 @@ async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryRep
 
 async def _restore(repo: Repository, record: dict[str, Any], report: RecoveryReport) -> bool:
     label = f"撤销弃置 {record['number']}"
-    if root := await _unreadable([m["library_root"] for m in record["members"]]):
-        return _keep(record, report, f"{label}: 片库读不到 ({root}), 下次启动再处理")
+    dirs = [
+        *([record["archive_root"]] if record.get("archive_root") else []),
+        *(Path(p).parent for p in record["packs"]),
+    ]
+    if root := await _unreadable([m["library_root"] for m in record["members"]], dirs):
+        return _keep(record, report, f"{label}: 读不到 ({root}), 接上后再试", offline=True)
+    # 跨盘放回复制到一半时断电, 留下的是目标旁的临时名 (见 fsops.staged_copy), 不清掉以后每次撤销都失败.
+    for member in record["members"]:
+        fsops.part_path(Path(member["path"])).unlink(missing_ok=True)
     film = await repo.get_metadata(record["metadata_id"])
     committed = film is None or film.discarded_at is None
     archives_present = all(Path(p).is_file() for p in record["packs"])
@@ -159,12 +171,15 @@ async def _delete(repo: Repository, record: dict[str, Any], report: RecoveryRepo
     """删除是用户确认过的: 确实已经不在的, 把库里的行补删掉; 还在的和读不出的不动."""
     root = record["root"]
     label = f"删除 ({Path(root).name})"
+    if await _unreadable([root]):
+        return _keep(record, report, f"{label}: 片库读不到 ({root}), 接上后再试", offline=True)
     targets: list[str] = record["targets"]
     found = await confirm_missing({path: path for path in targets}, root)
     gone = [Path(p) for p in found.absent]
     await DeleteHandler(repo, None)._delete_index_rows(record["library_id"], gone)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     if found.unknown:
-        return _keep(record, report, f"{label}: {len(found.unknown)}/{len(targets)} 项读不出是否已删, 库记录保留")
+        line = f"{label}: {len(found.unknown)}/{len(targets)} 项读不出是否已删, 库记录保留"
+        return _keep(record, report, line, offline=True)
     report.finished.append(f"{label}: {len(gone)}/{len(targets)} 项已删")
     return True
 
@@ -173,7 +188,7 @@ async def _recycle(repo: Repository, record: dict[str, Any], report: RecoveryRep
     """查重回收: 库里那一行还在 (指着原路径) 就把挪走的放回去; 行已删掉就是做完了."""
     label = f"查重回收 {Path(record['path']).name}"
     if root := await _unreadable([record["library_root"]]):
-        return _keep(record, report, f"{label}: 片库读不到 ({root}), 下次启动再处理")
+        return _keep(record, report, f"{label}: 片库读不到 ({root}), 接上后再试", offline=True)
     media = await repo.get_media_file(record["media_id"])
     if media is None or media.path != record["path"]:
         return True
@@ -194,6 +209,18 @@ async def _recycle(repo: Repository, record: dict[str, Any], report: RecoveryRep
 
 
 _HANDLERS = {"discard": _discard, "restore": _restore, "delete": _delete, "recycle": _recycle}
+
+
+async def retry_offline_ops(repo: Repository) -> RecoveryReport:
+    """「再试一次」: 只处理上次因为盘读不到而留下的记录 (别的记录可能属于正在跑的操作, 不碰). 调用方先持有库锁.
+    返回的 ``kept`` 是现在仍保留的全部说明."""
+    report = await recover_interrupted_ops(repo, [r for r in op_intents.pending() if r.get("offline")])
+    report.kept = [r["kept"] for r in op_intents.pending() if r.get("kept")]
+    return report
+
+
+def offline_count() -> int:
+    return sum(bool(r.get("offline")) for r in op_intents.pending())
 
 
 async def recover_interrupted_ops(repo: Repository, records: Sequence[dict[str, Any]] | None = None) -> RecoveryReport:

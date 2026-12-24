@@ -66,6 +66,10 @@ class UnresolvedNonBlocking(BaseModel):
     """按番号排序, 最多前 200 个."""
 
 
+class UnresolvedCountResponse(BaseModel):
+    blocked_films: int = Field(description="有未决项且没被放行的影片数 (标签徽标用, 不跑落盘前推演)")
+
+
 class UnresolvedSummaryResponse(BaseModel):
     blocked_films: int
     """有未决项、整理时会被搁置的影片数 (已人工放行的不算)."""

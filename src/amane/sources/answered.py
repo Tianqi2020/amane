@@ -32,7 +32,11 @@ REMEMBERED_MISS = "remembered_miss"
 """``SourceError.detail``: 沿用上次的「没有」, 这次没发请求."""
 
 ANY_SITE = "*"
-ANSWERS_INVALID_BEFORE: dict[str, datetime] = {}
+ANSWERS_INVALID_BEFORE: dict[str, datetime] = {
+    "hmv": datetime(2026, 12, 21, tzinfo=UTC),  # 下架页认成没有、年龄空壳页按故障
+    "jptt": datetime(2026, 12, 21, tzinfo=UTC),  # 加了检索
+    "dmm": datetime(2026, 12, 20, tzinfo=UTC),  # 搜不到时按镜像的通販页兜底
+}
 """站名 (或 ``*`` = 番号规则这类影响所有站的改动) → 改动生效时间 (UTC): 早于它的「没有」作废.
 改了某站的解析 / 检索代码, 或番号规则, 在这里加一条."""
 

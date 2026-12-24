@@ -15,11 +15,13 @@ from curl_cffi.requests import AsyncSession
 from amane.aggregate.models import SiteObservation
 from amane.crawlers.http import CapturedPage
 from amane.crawlers.r18dev.models import R18Person, R18Video, R18VideoDetail
-from amane.handlers.rule_rerun import reparse_sites
+from amane.db.repository import Repository
+from amane.handlers.rule_rerun import fewer_actors, reparse_sites
 from amane.lineage.rule_changes import RULE_CHANGES
 from amane.lineage.store import LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from amane.sources.reparse import SUPPORTED_SITES, reparse_movies
+from amane.sources.reparse_sync import sync_reparsed
 from amane.sources.store import decode_payload
 
 STAMP = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -187,3 +189,46 @@ def test_rule_rerun_reparses_the_sites_of_pending_rules() -> None:
     assert sites[0] == "r18dev"
     assert set(sites) <= set(SUPPORTED_SITES)
     assert reparse_sites([], RULE_CHANGES) == []
+
+
+@pytest.mark.asyncio
+async def test_reparsed_person_ids_reach_the_library(
+    sources: SourcesStore, lineage: LineageStore, repo: Repository
+) -> None:
+    """从重新解析一直到 ``actor_site_ids``: 只多了编号的片重算判相同, 要靠这一步写进主库."""
+    old = {"number": "ZZZ-001", "title": "テスト作品", "actors": [{"name": "架空花子", "gender": "female"}]}
+    film = await repo.upsert_metadata("ZZZ-001", actors=["架空花子"], raw={"r18dev:jp": old})
+    assert film.id is not None
+    detail = R18VideoDetail(
+        video=R18Video(content_id="zzz00001", dvd_id="ZZZ-001", title_ja="テスト作品"),
+        actresses=[R18Person(id=4242, name_kanji="架空花子")],
+    )
+    row = _page(
+        "r18dev://zzz00001?lang=jp",
+        json.dumps(detail.model_dump(mode="json"), ensure_ascii=False),
+        origin_kind="db",
+    )
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key="ZZZ-001",
+        observations=[SiteObservation(key="r18dev:jp", payload=old, detail_url="", fetched_at=STAMP, pages=[row])],
+        metadata_id=film.id,
+    )
+    await reparse_movies(sources, lineage, sites=["r18dev"], metadata_ids={film.id}, numbers=set())
+
+    changed = await sync_reparsed(repo, sources, lineage, [film.id])
+
+    assert changed == 1
+    [ids] = (await repo.list_actor_site_ids()).values()
+    assert ids == {"r18dev": {"4242"}}
+    assert await sync_reparsed(repo, sources, lineage, [film.id]) == 0
+
+
+@pytest.mark.parametrize(
+    ("candidate", "held"),
+    [(["架空花子"], True), (["架空花子", "架空月子"], False), (["架空花子", "架空 月子"], False)],
+)
+def test_fewer_actors_are_left_for_a_person(candidate: list[str], held: bool) -> None:
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空　花子"], "candidate": candidate}}
+
+    assert fewer_actors(detail, ["actors"]) is held
