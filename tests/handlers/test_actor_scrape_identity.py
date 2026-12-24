@@ -278,7 +278,10 @@ async def test_unvouched_source_is_recorded_and_not_used(repo: Repository) -> No
     assert await repo.get_actor_aliases(actor_id) == []
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.UNVERIFIED
-    assert review.reason.startswith("页面主名不是这个演员, 页面名字里没有展示名")
+    assert "页面主名不是这个演员, 页面名字里没有展示名" in review.reason
+    assert (
+        review.status is ActorFieldReviewStatus.RESOLVED and review.resolution == "auto_no_evidence"
+    )  # (fork) 没证据不请人看
     assert actor.raw is not None and actor.raw["minnano"]["name"] == "桃谷りり"
 
 
@@ -420,7 +423,7 @@ async def test_body_tie_keeps_stored_value_when_it_is_one_side(repo: Repository)
     assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == []
 
 
-async def test_body_tie_with_stored_value_on_neither_side_stays_pending(repo: Repository) -> None:
+async def test_body_tie_with_stored_value_on_neither_side_follows_source_order(repo: Repository) -> None:
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _set_actor(repo, actor_id, waist=65)
     sites: dict[SiteName, ActorMetadata | None] = {
@@ -429,9 +432,9 @@ async def test_body_tie_with_stored_value_on_neither_side_stays_pending(repo: Re
     }
     await _scrape(repo, actor_id, sites)
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.waist == 65
+    assert actor is not None and actor.waist == 56  # (fork) 三围各站本来就写得不一样: 按来源顺序, 不请人看
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert review.field == "waist" and review.status is ActorFieldReviewStatus.PENDING
+    assert review.field == "waist" and review.status is ActorFieldReviewStatus.RESOLVED
 
 
 async def test_body_tie_does_not_override_a_user_resolved_row(repo: Repository) -> None:
@@ -485,16 +488,15 @@ async def test_agreeing_sources_record_a_basis_and_the_value_then_counts_as_a_vo
     assert review.field == "birthday" and review.status is ActorFieldReviewStatus.PENDING
 
 
-async def test_single_source_value_is_not_a_vote_and_far_new_value_goes_to_review(repo: Repository) -> None:
-    """库内生日只有单一来源 (javdb) 支持: 不算一票. 另一个站单独给出差一年以上的值 -> 保留库内值, 记待审 (理由写明缘由)."""
+async def test_single_source_value_is_revoted_by_source_tier(repo: Repository) -> None:
+    """(fork) 库内生日只有单一来源 (javdb, 低可信) 支持, 可信度更高的站单独给出差一年以上的值: 按档次重投, 采用后者, 记结案行."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="javdb")
     await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1987-12-25" and "birthday#basis" not in actor.field_sources
+    assert actor is not None and actor.birthday == "1993-11-11" and "birthday#basis" not in actor.field_sources
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert review.field == "birthday" and review.kind is ActorFieldReviewKind.CONFLICT
-    assert review.status is ActorFieldReviewStatus.PENDING and "相差一年以上" in review.reason
-    assert review.candidates["1987-12-25"] == ["库内"] and review.candidates["1993-11-11"] == ["minnano"]
+    assert review.field == "birthday" and review.status is ActorFieldReviewStatus.RESOLVED
+    assert "重投" in review.reason
 
 
 async def test_single_source_value_is_replaced_by_a_near_new_value_or_by_two_agreeing_sources(

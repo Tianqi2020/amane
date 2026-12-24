@@ -109,8 +109,11 @@ function CookieExpiryCell({ item }: { item: ConnectionItem }) {
 }
 
 function RequestsCell({ item }: { item: ConnectionItem }) {
+  const { t } = useTranslation("connections");
   if (item.requests_day == null) return <Text size="sm">—</Text>;
   const limit = item.requests_day_limit ?? null;
+  // (fork) 账号站本该有每天上限, 没有时写明「不限」
+  const unlimited = limit == null && (item.name === "javdb" || item.name === "javlibrary");
   const ratio = limit ? Math.min(100, (item.requests_day / limit) * 100) : 0;
   return (
     <Group gap={8} wrap="nowrap">
@@ -123,7 +126,11 @@ function RequestsCell({ item }: { item: ConnectionItem }) {
         />
       )}
       <Text size="sm" style={{ whiteSpace: "nowrap" }}>
-        {limit != null ? `${item.requests_day} / ${limit}` : item.requests_day}
+        {limit != null
+          ? `${item.requests_day} / ${limit}`
+          : unlimited
+            ? `${item.requests_day} / ${t("unlimited")}`
+            : item.requests_day}
       </Text>
     </Group>
   );

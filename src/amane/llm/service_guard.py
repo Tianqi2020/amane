@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
+from .. import failures  # (fork)
 from .availability import Pause, TranslationGate, translation_gate
 
 if TYPE_CHECKING:
@@ -106,9 +107,11 @@ class TranslationServiceGuard:
                 await self._wake.wait()  # 没有失败就不轮询
             try:
                 await self.check()
+                failures.ok("translation_guard")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("translation_guard", "翻译服务守护检查一直失败, 翻译任务可能停在原状态", exc)
                 logger.warning("translation service guard check failed", exc_info=True)
             if self._gate.reason is not None:
                 await asyncio.sleep(self._poll)

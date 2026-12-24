@@ -130,10 +130,21 @@ SCRAPE **没有**「缓存命中即整体跳过爬取」的快速返回 — 完�
 **演员维度的口径**: 身份核对里演员只比非男优 (`rescue._non_male_view`; 性别先跨站借, `known_male_keys`). 参照里只有男优或没有演员时, 演员维度既不算冲突也不算一致 (靠日期 / 时长 / 标题至少两维); 双方都有非男优名单且完全不相交才算演员冲突. 后请求的站的参照 = 主群 + 存疑权威站 + 前面已通过的兜底结果 (前面兜底结果的演员不参与比较, 兜底站之间的演员矛盾由下面的互证处理). **互证与采用** (`engine._collect_rescue` 请求并核对、`_adopt_rescue` 采用; 纯函数 `rescue.choose_scalar` / `consensus_actors`): 通过核对的结果收进候选, 请求全部结束后再逐字段采用. 演员: 有 >= 2 个来源给出非男优名单时只取至少两源都有的人 (按 `actor_merge.person_keys`: 写法、括号别名, 或演员库里唯一命中的同一实体 (fork); 顺序按首次出现), 没有交集就都不采用并记 `actors_contradict`; 只有 1 个来源则采用并记 `single_source`. 标量 (日期 / 时长 / 标题 / 简介 / 系列 / 片商 / 发行商 / 导演等): 有两个以上来源一致就采用靠前的一个 (一致的来源都记进 `rescue_fields`), 全不一致取 `rescue_routes` 里最靠前的并记 `field_disagreement`; 另有一个多数簇时采多数簇 (扩展: 多数优先于顺序); 只有一个来源记 `single_source`; 标签不做一致判断. 竖版封面 / 缩略图 / 剧照 照旧整项为空才补, 取第一个有的, 不表决. 任务结果带 `rescue_report` (每站 `status`: accepted / unused / discarded / not_found / failed / skipped / timeout, 以及 `reason`、`fields`、`queue_seconds`)、`rescue_fields` (字段 → 贡献来源) 与 `rescue_notes` (上面三种提示, 带各站原值), 前端在任务结果面板里显示. **证据规则**: 兜底站没被采用的字段不当「各站互相印证」的证据: `aggregate/rescue.py::evidence_raw` 把兜底站快照裁成只剩被采用的字段; `unmask.field_sources_text` / `unmask_tags.source_tags` 跳过兜底键, `split_sites_by_nfo` 的调用方 (`handlers/scrape.py`、`handlers/review_retry.py`) 不让兜底站计票, `_judge_against_nfo` 与审核重试用 `evidence_raw`. `AggregateResult.rescue_sources` / `rescue_accepted` 写进任务结果; `field_priority` 里的兜底站被忽略.
 - **字段级比对 (只记录)**: 聚合末尾对发行日 (实体优先口径, 容差同上 60 天)、时长 (容差 `RUNTIME_TOLERANCE_MINUTES`, 2 分钟, 比站级核对的容差严, 否则 138 对 135 分这类差异记不出来)、导演、系列、片商、发行商、演员, 若链首取值站之外未被排除的站里有 >=2 站彼此一致却与取值不一致, 记入 `field_disagreements` (`aggregate/disagreement.py`): 取值站与值、多数的值与站、各站原值. 不改任何取值, 不进审核; 时长一项留给实际片长核对对接. (fork) 发行日 / 时长 / 片商 / 发行商只与取值站同版次 (`edition_decision` 分组, 包装版算普通版)、未降级的站比, 时长与文件实测贴合时不记; 详情页读已记下的分歧时按现行快照与文件重新套这条范围 (`api/routes/lineage.py::_disagreement_scope`), 不必重刮.
 - **打码还原** (`aggregate/unmask.py`, 纯函数; 设置段 `unmask`): 来源站把敏感字词打码 (●○〇◯×* 等, 2020 年起 DMM 尤甚). 刮削在旧 NFO 导入之后、翻译之前就地改写标题、系列、简介的日文原文 (已是中文的值不动), 译文因此按还原后的原文出. 旧 NFO 的中文简介带打码时, 导入按网上日文简介能否还原决定改用网上重译还是留待人工 (见 [llm.md](llm.md) 带打码的旧 NFO 简介). 每处打码依次判定: ① `raw` 里其他来源在同一位置的明文, 须通配一致 (两侧最近的相同片段之间等长、未打码的字逐字相同), 片商改写过的不算; 整体相似度够, 或较短一方 (官网常只给主标题) 大半对得上才对齐; 原值有假名时只认有假名的来源 (javdb 的中文标题不算); 本值自己的来源与 `local_nfo` 不当来源 (MDCx 的完整写法是它按字典补的); 来源之间写法不一进审核. ② 词表 (`data/unmask_lexicon.json`, 按 r18dev 全库标题统计: 明文几乎绝迹、大量以打码出现的词; 分站点打码与片商伏字两类) 里只有一个词能填. 词表补字只认 r18dev 全库标题里出现够 `MIN_ATTESTED` (3) 部的打码样式 (词表的 `attested`: 词里打码的字写成 ● 的样式 → 部数, 增删词或改了 `count_attested` 的判定后都要用 `scripts/unmask_attest.py` 从 r18dev 库重算: 12-10 发现第一期之后规则改过而没重算, 40 个样式的部数对不上): 「妖●」全库没出现过, 「妖●な人妻」不拿妖精来填; 只露出与打码同样多的字、又盖不住打码紧挨的任何汉字的词也不填 (「妖●な」不是幼な), 都进审核. ③ 几个词能填时按 (盖住打码两侧紧邻汉字的个数, 露出字数) 取最高. ④ 「強●」按右侧上下文分強姦 / 強制 (右侧只是标点或句末时按強姦, 但左边是「アクメ」这类常接強制的词时两头不一, 进审核). 其余进审核, 原文不动. 涉及未成年的词 (词表 `minor`: 中学生、JK、ロリ 等) 默认和别的词一样按依据还原, 只有多个词能填 (J● 可以是 JK / JC / JS) 时才进审核 (用户 12-10: 只有可能有多种意思、定不下时才人工审); 关闭 `unmask.minor_words` 时不论依据 (来源明文也算) 都不自动填, 进审核并预选那个字: 它们会进整理后的文件夹名和 Emby. 不还原的: 词表里没有的伏字 (人名、品牌、片商留的 ○○ 空位)、紧挨数字的、两侧都不是字的、词跨空白的; × 与 * 多半是分隔符或品牌名, 只认落在词中间的; 两侧都是片假名时不补汉字 (左邻是假名助词的除外); 英文缩写紧挨别的字母时不填 (「F●CK」不是 JC). 词表要收全同形的词才不会填错 (「●っ払う」是酔っ払, 不是犯っ; 「ハ○撮り」是ハメ撮り, 不是盗撮), 增删词后用 r18dev 全库标题核对. 取值来自旧 NFO 时, 先按别的来源找出 MDCx 补过字的位置 (别的来源在那里打码) 重新打码再判定: 能定的换成判定的字 (「強制魔」实为強姦魔), 定不了的沿用 NFO 的字, 有候选的进审核并预选它, 没有候选的记为 `legacy`. 每部每字段的判定、依据 (来源与分级、词、候选、建议、词表补字的样式在 r18dev 出现的部数) 与待审处数存 `unmask_records`, 连同判定时的词表版本 (`lexicon_version`, 词表文件摘要: 词表改了据此找出按旧词表算的记录重算; 来源快照 `raw` 从不改写, 重算只需快照与记录里的原文) (只追加: 重刮再判时这部原有的当前行标 `superseded_at`、新结果另起一行, 与当前行完全相同的不重复写; 每行带 `created_at`、原文哈希 `original_hash` 与代码版本 `code_version`, 代码版本只经 `db/repos/unmask.py::record_code_version` 取; 部分唯一索引 `uq_unmask_records_current` 保证每部每字段至多一条当前行; 只看当前判定的查询 (列表、待审计数、审核页) 都从 `current_unmask_records()` 起, `list_unmask_history` 给全部; `code_version` 也算进「相同」, 所以每次发版后重刮会给每部各追加一份; 锁定字段不留), 形状见 `FieldUnmask`. 关闭 `unmask.enabled` 时不还原, 重刮把当前记录标为已取代.
+- **打码还原的防填错** (fork, `aggregate/unmask_guards.py`): 拿不准就保留打码. 这些规则管词表与大模型填的字, 来源明文与同片证据不受限 (项目符号除外, 它根本不是打码): 段首的 ■ □ ◎ 与段末的 ◎ 是项目符号 / 评价记号, 段首的 ● ○ 〇 在同一份文字里两处以上也是; 涉及未成年的词 (词表 `minor`) 没有明文就保留, 不进待审、不问大模型 (多个候选里有一个是这类词也一样); 只露出一个假名、左边又不是词界 (段首、空白、标点或助词) 的, 词表不自动填, 进待审交大模型看上下文 (只有一个候选也问; 「幼…」一类直接保留); 填上出现词里没有的叠字、含汉字的填法后面紧跟地名用字、拉丁缩写像型号的、同一个片假名词里有几处 ■ □ 的都保留 (大模型答案同样挡); 「J○2名」(单个字母+打码+数字) 认成打码并记保留. 另: 长度至少 4 的片商伏字词可以分在几段打码里 (「オチ●チ●」); 没在全库见过的打码样式若能盖住比见过的词更多的紧邻汉字, 进待审而不填见过的那个; 兜底来源只有整条同字段文本与打码原文逐字对齐时才当对照; 半角片假名的浊点、半浊点归一后并进前一个字.
 - **打码还原不了时换来源** (`aggregate/unmask.py::swap_masked_sources`, 在 `_unmask` 之后): 标题或简介仍有待审的打码位、或值里仍有打码时, 沿该字段站点链 (`field_source_key` 对齐多语言快照键, 剔除被站级身份核对排除的站) 取第一个快照字段非空、无打码、与原值逐字对齐 (只在打码位置不同, 官网整段删掉或 mgstage 删字的残缺值对不上; 中文译文候选不比对, `aligns_with_masked`) 且通过 `aggregate.acceptable_text` (乱码与日文目标语言判据) 的来源, 改写取值与 `field_sources`, 并从还原判定里去掉该字段 (`record_unmask` 随之作废旧记录, 不留指向旧文本的待审项), 任务结果 `warnings` 记原来源与新来源. 找不到干净来源则原样保留; 值取自 `local_nfo` 的字段与系列 (经治理规则收敛) 不换; 不做多数投票换值.
 - **补回被删的敏感类别** (`aggregate/unmask_tags.py`, 纯函数; 设置 `unmask.tags`): 2020 年起 DMM 日文分类整词不给 レイプ、輪姦、痴漢、調教、催眠、泥酔 (r18dev `derived_category` 里这几类没有日文名, 只剩英文 Reluctant、G*******g、Groping、Training、H*******m、D***k Girl, 种子把它们映射到 JavLibrary 类别). 哪几类由词表 `censored_genres` 定 (每组是同一回事的几个类别代码, 如 レイプ / 強姦). 刮削在打码还原之后、类别收敛之前: 标签缺某组类别时看 `raw` 里别的来源 (标签自己的来源与 `local_nfo` 不算; 同一站的变体只算一票) 给没给, 类别判定走 `GenreCanonService.codes` (只查映射, 不翻译). 片商官网、DMM 系 (DMM、r18dev、MGS) 自己的类别或收录站给了就补上证据最强那个来源的原写法, 之后照常收敛成类别名; 只有一个收录站给的也补 (证据少不算多种意思, 用户 12-10), 分级记 `archive_single`; 某个来源不可靠时按来源撤回: 设置 `unmask.tag_exclude_sources` 里的来源不当证据 (只有它们给了的类别不再补, 重刮后生效), 审核页「打码还原」上方按来源列出单站补上的部数与类别数 (`GET /unmask-records/tag-sources`, 人工定过的不算). 判定与依据存 `unmask_records` 里 `field=tags` 的一行 (原文 / 结果是换行分隔的标签, `spans` 每项是 `TagRestoreItem`: 类别、补没补、写法、分级、各来源写法), 锁定字段不留. tags 被锁 (旧 NFO 导入的片都锁了) 时刮削补不进库, 已刮影片由离线补救处理.
 - **打码还原的人工判定** (第二层 `unmask_decisions`, `db/repos/unmask.py`; Q114): 待审的打码 (几个词都能填) 与补回的类别由用户在审核页「打码还原」或影片页的依据卡片上定: 某处填某个字 (`fill`, 须与打码字等长、不含打码字)、保留打码 (`keep_masked`)、某类不补 (`skip_category`, 只用于标签), 或撤销人工判定. 判定按 (影片, 字段, 原文 SHA-256 (`original_sha256`, 64 位), 打码起点, 打码字) 对上才套, 标签按类别代码 (起点记 -1、原文哈希记空): 来源原文变了 (重刮拿到不同写法) 哈希就对不上, 旧判定不再套用, 那处照自动规则重判, 需要时再审. 刮削读这部片的当前判定传给还原 (`unmask_metadata` / `_unmask_legacy` / 换来源重判 / `restore_censored_tags` 的 `decisions`): `fill` 记为已还原、方法 `manual`, `keep_masked` 记为保留打码, `skip_category` 记为不补并标 `manual`; 判定之后旧 NFO 的字不再覆盖人工填的字. 表只追加, 与 `unmask_records` 同口径: 改判时旧行补 `superseded_at` 与 `superseded_by` (指向新行), 与当前行完全相同的不重写, 撤销只标取代、`superseded_by` 记 0 (新值为空, 与只追加底座 `lineage.append_only` 同一约定); 每行带判定时这个字段的来源 (`source`) 与该来源快照的摘要 (`source_payload_sha256`, 去掉 `_` 开头的标记后用 `raw_archive.payload_sha256` 算, 快照没带标记时与归档行的摘要相同)、`decided_by` (目前恒为 `user`)、`note`、`code_version` (`build_info.code_version()`) 与 `created_at`; 部分唯一索引 `uq_unmask_decisions_current` 保证每处至多一条当前判定. 提交判定 (`POST /unmask-records/{id}/resolve`) 只写判定, 库值不由接口直接改: 有改动时给这部排一次复用站点快照与译文缓存的刮削 (`use_cache` 为 metadata 与 trans), 有文件且 `raw` 里有 `local_nfo` 的带着文件重走旧 NFO 导入 (`legacy_nfo`), 否则按番号; 库值由刮削按判定重新生成, 以后重刮也照判定. 这次刮削带 `no_organize`, 库开了自动整理也不带出整理后继 (整理只由用户本人发起, 与身份待审「是旧 NFO 那部」后的重刮、来源追溯的一键重刮同一口径). 已被重刮取代的记录不能再判 (409, 要对当前记录判定). 关闭 `unmask.enabled` 时不还原, 判定留着不用.
 - **全库同一打码** (fork, `aggregate/unmask_word.py`, 表 `unmask_word_decisions`): 几个整词都能填的待审处 (`UnmaskSpan.words` 与 `options` 对齐) 以排序后的候选整词为键, 人可以给一个键定全库判定. 先后: 单部判定 > 全库人工判定 (`handlers/scrape._word_unmask`, 在 `_unmask` 之后、换来源之前; 离线重审同样套) > 大模型逐部问; 大模型不按键作答 (不看上下文会填错). 按键定的处标 `by_word`. `GET /unmask-records/groups` 的整词组列出每部片的状态 (待审 / 大模型 / 全库判定 / 单独定); `POST /groups/resolve` 的 `scope=all` 写全库判定并给没单独定过的片排缓存重刮, `scope=films` 给勾选的几部写单部判定; 按打码字归的组 (没有整词) 仍给每个待审处写单部判定.
+
+## 出错要说出来 (fork)
+
+原则: 没做成的事要让用户看得到; 读不到不当成「没有」; 真实原因不换一种说法.
+
+- **任务里某一步没做成, 任务照常完成**: `task_issues.warn(步骤, 对象, 原因)`, worker 用 `task_issues.run_collecting` 跑处理器, 并进 `TaskResult.warnings` (形状见 `task_warnings.py`, 任务详情页「做完了, 但有问题」). 不在任务里调用时按下一条进告警栏.
+- **后台循环 / 启动步骤**: `failures.note(键, 标题, 错误)` 连续失败 3 次进告警栏, `failures.ok(键)` 做成一次就撤掉; `failures.watch` / `failures.startup` 是上下文管理器写法 (启动步骤一次就告警). `failures.lost` 用于丢了不会自己补回来的东西, 累计件数, 不撤.
+- **读取类函数**: 读不出要么抛错, 要么给调用方能区分的结果 (`None`、`NfoLookup.UNREADABLE`、`LedgerUnreadable`), 会覆盖旧结果的调用方保留旧值 (演员类别重算、字幕与中字标记、回收批次清理).
+- **写 NFO 失败**记整理失败, 并把挪走的旧 NFO 放回原名; 覆盖原始快照前归档写不进 (`ArchiveWriteError`) 就不覆盖.
+- **撤掉待审后补排整理**: 只补用户手动发起过、被身份待审挡下的那次 (`handlers/release_retry.py`, 状态文件 `organize_release_retry.json`); 分不清是谁发起的只告警, 不排.
 
 ## TaskHandler 契约
 
@@ -258,11 +269,23 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 暂停
 
-进程内 `_paused`, 不写入 HotSettings. 暂停只停 `claim_next_task`, 循环仍在, 已认领的继续运行, 入队不受影响. `_rebuild()` 把 pause 复制到新 worker, 避免 PATCH 配置时意外恢复领队. 与退役不同: 退役不可逆且主循环退出.
+进程内 `_paused`, 不写入 HotSettings; (fork) 经接口按下的暂停另存数据目录 `worker_pause.json` (谁: `user` / `system`, 什么时候), 重启后仍是暂停, `GET /api/tasks/worker` 带 `paused_by` / `paused_at`, 任务页顶部写明; 恢复时删掉. 启动时「等你决定上次没做完的任务」那种暂停不记. 暂停只停 `claim_next_task`, 循环仍在, 已认领的继续运行, 入队不受影响. `_rebuild()` 把 pause 复制到新 worker, 避免 PATCH 配置时意外恢复领队. 与退役不同: 退役不可逆且主循环退出.
+
+### 一时资源不够 (fork, `amane/transient.py`)
+
+连接池等待超时、数据库被锁、磁盘读写出错不算任务失败: 重跑无害的类型 (`REQUEUE_REASONS`) 退回队列, 等 1 / 5 / 15 / 30 / 60 分钟再认领, 第 6 次仍失败才记失败并写中文原因; 次数与时刻存在任务 `result._transient`, 重启不丢. 其它类型直接失败, 错误里写明原因. 启动时把以前因此直接失败的任务放回队列一次. 写任务终态时数据库也忙, 隔 1 / 5 / 15 / 30 秒再写.
+
+主库连接池 (`db/pool.py`): 常驻 10, 峰值再开 `max(40, 2 × (并发 + 让位上限))`; 等连接超过 5 秒记 `waiting for a database connection` (谁占着、几个在等).
+
+### 取消与「完成但有问题」(fork)
+
+取消 (用户或系统改排) 在库里仍是 `failed` + 取消文案, 接口带 `cancelled: true`, 界面显示「已取消」: 不计入失败数, 按「失败」筛不出, 不让上级显示「后续失败」.
+
+任务做完但有步骤出了问题: 处理器填 `TaskResult.warnings` (步骤、对象、原因、条数, `amane/task_warnings.py`), 列表带 `warning_count`, 详情带 `warnings`.
 
 ### 启动时恢复询问
 
-`worker.held_types` (热设置, 默认空, 落盘到 `config.toml`, 重启仍有效): 列在其中的任务类型不被认领. worker 每轮认领前现读 `get_hot().worker.held_types`, 非空时传给 `claim_next_task(exclude_types=)`, 在候选查询里 `type NOT IN (...)` 排除 (其余类型照常按 priority desc、created_at asc 取; 被挡的留 QUEUED, 已 RUNNING 的不受影响). 因为现读, `AppRuntime._hot_key` 排除 `worker.held_types`, 改它不触发 worker 重建. 与暂停独立: `paused` 仍是进程内状态, 不落盘. `GET /tasks/worker` 返回 `held_types`, `POST /tasks/worker/hold|release` `{types}` 经 `ConfigManager.update` 改它 (与 `PATCH /config` 一致); 前端任务页 `HeldBanner` 显示并经确认 (按类型排队数, 整理会提示动文件) 后调 release.
+`worker.held_types` (热设置, 默认空, 落盘到 `config.toml`, 重启仍有效): 列在其中的任务类型不被认领. worker 每轮认领前现读 `get_hot().worker.held_types`, 非空时传给 `claim_next_task(exclude_types=)`, 在候选查询里 `type NOT IN (...)` 排除 (其余类型照常按 priority desc、created_at asc 取; 被挡的留 QUEUED, 已 RUNNING 的不受影响). 因为现读, `AppRuntime._hot_key` 排除 `worker.held_types`, 改它不触发 worker 重建. 与暂停独立: 暂停另存 `worker_pause.json` (见上). `GET /tasks/worker` 返回 `held_types`, `POST /tasks/worker/hold|release` `{types}` 经 `ConfigManager.update` 改它 (与 `PATCH /config` 一致); 前端任务页 `HeldBanner` 显示并经确认 (按类型排队数, 整理会提示动文件) 后调 release.
 
 `worker.resume_on_start` (`ask` 默认 / `continue` / `restart`) 决定启动清扫 (`recover_interrupted_tasks`) 之后, 队列里仍排队的刮削 / 整理 / 演员刮削 / 刷新 (`app/resume.py::RESUME_TYPES`) 怎么办. `ask`: worker 以暂停状态启动, `AppRuntime.resume_pending` 置位, `GET /tasks/resume` 返回各类型数量, `POST /tasks/resume {action}` 决定; 普通的 `POST /tasks/worker/resume` 等同 `continue` 并清状态. `restart`: 只处理启动快照 (`resume_scope`, 启动清扫后排队任务的 id 集合) 内排队的刮削 / 整理 / 刷新; 同一文件多条刮削合一 (载荷取 id 最大者, 优先级取最大), 由刮削派生的整理 (TaskLink 上有 SCRAPE 父任务) 按父刮削的载荷重刮, `use_cache` 只含 `trans`; 没有父刮削的整理与按目录 / 整库的整理原样重提 (后者优先级 -1, 尽量排在重刮之后); 刷新原样重提, 其范围已覆盖的文件不再单独重刮; 演员刮削不取消. restart 重提的刮削载荷带 `reimport_reset: true` (可选字段, 默认关, 旧载荷照常加载), `restart` 本身不删任何审核行: 清行由刮削在**旧 NFO 导入成功之后、`upsert_metadata` 之前**对该片执行 (`NfoReviewsRepoMixin.clear_stale_field_reviews`, 单事务), 解锁另在写库前规划、随 `upsert_metadata(release_locks=...)` 同一事务执行. 旧 NFO 找不到 / 解析失败 (退回普通刮削) 时不清行也不解锁 (普通刮削改用库里的 `local_nfo` 快照比对, 见 [data-model.md](data-model.md)). 规则: 删 `nfo_field_reviews` 里 PENDING / LLM 的行 (MANUAL 保留), 不碰锁: 范围内 (`RECONCILE_FIELDS` 与 `reimport_fields` 的交集) 库里仍锁着的字段, 没有用户证据的锁 (用户记录 / `manual` 来源 / `MANUAL` 行都没有) 才解, 有证据的字段连行一起保留 (`plan_lock_release`, [llm.md](llm.md)). 身份待审 (`identity_reviews` PENDING) 不删, 暂扣保持到重刮经 `record_identity` 重新判定; `raw` 旧 NFO 快照、评分、标签、评论、译文缓存都不动. 清掉的条数记在刮削结果 `cleared_field_reviews` 与日志里, 不在 `POST /tasks/resume` 响应里; `continue` 不带标记. `reimport_fields` (可选, 默认空 = 全部字段, 空时不序列化; 只在 `reimport_reset` 为真时生效) 把清行与解锁限在所列字段. 「范围外保持不变」只指**范围外被锁的字段**: 锁、值、审核行原样保留 (`clear_stale_field_reviews(fields=, skip_fields=)` 不碰它们; 规则定值的解锁 `plan_lock_release` 与 `_release_stale_locks` 都收窄到范围内; `replace_nfo_reviews(preserve=)` 只留旧行、不插新行、不改旧行任何字段, 与 `keep` 不同——`keep` 用于范围内但规划判为保持锁定的字段, 还会给没写原因的待审行补「已锁定」说明). 范围外**没锁**的字段照普通重刮处理: 按这一轮判定写值、换审核行, 与不带 `reimport_reset` 的普通重刮一致. 用户加的锁 (用户记录 / 同字段有 `MANUAL` 行 / 来源是 `manual`) 在范围内也不解; `_release_stale_locks` 同样遵守. `POST /metadata/batch/scrape` 可带 `reimport_reset` / `reimport_fields` (只带后者返回 422), 透传到每个刮削载荷; 旧 NFO 只能经文件找到, 开了 `reimport_reset` 时各条目改带已绑定的文件的 `media_file_id` (选法同按条目重刮的 `pick_bound_file`: 优先能读出副本时长的), 同时设 `legacy_nfo=true` (不依赖 `nfo_import.auto_on_scrape`) 与 `no_organize=true` (不链自动整理, 也不为凑齐的多段副本补排整理, 不按刮削重核对的结果补排: 整理只由用户本人发起); 没绑文件的条目读不到旧 NFO, 该标记不起作用. 副作用: 带文件的刮削会经 `finalize_media_file` 把该文件状态置为 `SCRAPED` 并重新绑定条目; 已整理落盘的文件重刮后按「整理落盘」的判据算未落盘 (新元数据要等用户发起新的整理才写进磁盘), 带 `no_organize` 的刮削也一样, 这是有意的: 排除它们会让「已整理跳过」误以为磁盘上已是新元数据. 另: 「整理落盘」的依据是 DONE 的 ORGANIZE 记录 (`organized_media_file_ids`: 结果里 `organized + misfit` 计数, 单文件范围 ≥ 1, 多文件快照须 ≥ 文件数; 完成时间须晚于文件行创建时间、最近一次 DONE 的测试模式撤回, 以及该文件最近一次 DONE 的刮削; 排队中的刮削一律重提). `discard`: 取消快照内排队的上述四类任务, 其他类型不动. `POST /tasks/resume` 串行执行 (`resume_lock`); 启动时 restart 出错退回 ask.
 
@@ -326,7 +349,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **即时** (`POST /tasks`): 接收 `TaskSubmission` (含全部即时 type), 经 `resolve_submission` 得到 `(TaskType, Payload)` 后建 Task. REFRESH / ORGANIZE / SCAN_INVALID 只接受 `library_id`, resolve 时由 library 派生 `path` (submission 可显式覆盖) 与 `recursive` / `patterns`; ORGANIZE 还可带 `media_file_ids`, 与显式 `path` 互斥且不含扫描字段. SCRAPE 采用 number / media_id, 二者可同时提交; **`content_type` 可空**, 为空时仅 media_id 按文件路径解析, 有 number 时按番号推断. 覆盖只作用于这一次 `POST /tasks`. ACTOR_SCRAPE 采用 `actor_id`.
 
-**提交校验 (Q170)**: 全部 `*Submission` 继承 `api/models/tasks.py::StrictSubmission`, 未知字段 422 (错包一层 `payload` 不得落成默认值去执行). 只限提交入口: handler 读回库里载荷用的 `*Payload` 不拒绝未知字段 (旧行可能带已废弃的键); `ScheduleResponse` 读旧计划载荷时按提交模型的字段表丢掉未知键. 范围为空等于全库、又会真改库的任务 (`GENRE_CANONICALIZE` 不带 `tags`、`FACET_NAMES_SYNC`、`TAG_TRANSLATE_LEFTOVER`、`TAG_TRANSLATION_REPAIR`、`NFO_TAG_REPAIR`) 继承 `ConfirmAllSubmission`: 真跑须带 `confirm_all: true`, 否则 422; `dry_run` 与带 `tags` 的收敛不需要. `confirm_all` 只在提交入口校验, 不进任务载荷; 前端只在用户点「执行」的路径上带. `dry_run` 默认值仍为假. `GENRE_CANONICALIZE` 真跑前先在线备份数据库 (`backups/genre-canonicalize/`, 保留最近 5 份, 备份失败即不改库; `dry_run` 不备份).
+**提交校验 (Q170)**: 全部 `*Submission` 继承 `api/models/tasks.py::StrictSubmission`, 未知字段 422 (错包一层 `payload` 不得落成默认值去执行). 只限提交入口: handler 读回库里载荷用的 `*Payload` 不拒绝未知字段 (旧行可能带已废弃的键); `ScheduleResponse` 读旧计划载荷时按提交模型的字段表丢掉未知键. 范围为空等于全库、又会真改库的任务 (`GENRE_CANONICALIZE` 不带 `tags`、`FACET_NAMES_SYNC`、`TAG_TRANSLATE_LEFTOVER`、`TAG_TRANSLATION_REPAIR`、`NFO_TAG_REPAIR`) 继承 `ConfirmAllSubmission`: 真跑须带 `confirm_all: true`, 否则 422; `dry_run` 与带 `tags` 的收敛不需要. `confirm_all` 只在提交入口校验, 不进任务载荷; 前端只在用户点「执行」的路径上带. `dry_run` 默认值仍为假. `GENRE_CANONICALIZE` 真跑前先在线备份数据库 (`backups/genre-canonicalize/`, 备份失败即不改库; `dry_run` 不备份).
 
 **定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `poster_upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh` / `actor_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队 (`actor_refresh` 无独立任务类型: 直接为选中的演员排 `ACTOR_SCRAPE`, 载荷 `only_changed=true`, 见 `handlers/actor_refresh.py`; 核对模式下各站内容没变就不写演员也不排后继 (演员上次处理 `last_scraped_at` 早于 `lineage/rule_changes.py` 里最新的演员规则时照常重算), 请求不到的站退回库里旧快照, 比对口径见 `snapshot_unchanged`; 创建时请求不带 `enabled` 则后端默认 `false` (其它类型默认 `true`), 前端新建也显式传 false, 没有默认种子条目); `PATCH` 可修改 name / cron / enabled 与 `submission` (其 `type` 必须等于该计划的 `task_type`, 否则 422); 修改任务类型须删除后重建 (见 [api.md](api.md)).
 
@@ -335,6 +358,8 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 ## ACTOR_SCRAPE
 
 `ActorScrapeHandler` 按 `HotSettings.actor_scraping` 的资料来源 / 头像来源顺序获取 (见 [config.md](config.md)). **站点之间并发, 站内按查找名串行**: 只有「名字未命中」(`not_found` / `no_usable_metadata`) 才换下一个名, 其余 `SourceError` 立即中止本站并记该原因. 裁站按 `Actor.gender` 与各站 `profile().genders`: 性别为 `unknown` 时只先查同时覆盖两性的站, 其余站**暂缓**, 第一段结束后按学到的性别对暂缓站再判一次, 可用则补一段, 未取得性别则不补; 未查站不发 HTTP、不消费其 raw 缓存. 聚合是标量填空 (含 `gender`, `unknown` 当空) + 头像优先, 无影片字段 DAG. `use_cache` 与影片同型: 含 `metadata` 时按**已查**站复用 `Actor.raw` 跳过爬虫 (非法快照降级为重爬), 且只决定是否重新爬取, 不改变写回规则. 写回以本次聚合结果为准, 空位取库内值, 锁定字段保留库内值; **fill-only 来源** (爬虫 `fill_only`, 目前 javdatabase / avwiki_perfect) 在写回前先剔除对库内已有值字段的贡献 (只填空, 见 crawlers.md); 参与且有结果的站点整段覆盖 `Actor.raw`, 未参与站点的快照保留; 别名并入别名行.
+
+**来源页面结案与取值冲突 (fork)**: 页面主名不是她、又没有作品证据的页面 (`aggregate/actor_unverified.py`), 先看她别的核对通过页面能不能证明: 那些页面给出的本站人物编号就是这一页, 或作品表有相同番号 (通用名 2 部; 页面上根本没列她名字的 3 部; 按罗马字归页的 javdatabase 不当这类证据) 就按核对通过采用; 否则不采用, 来源待审直接记 `auto_no_evidence` 结案 (理由写明; 页面快照、作品表、核对通过页面或库里影片变了, 重算时改写). 零重合本身不算冲突, 不因此判「不是同一人」. 生日与三围的冲突按 `aggregate/actor_conflict_settle.py` 定 (同页三项都在英寸范围的三围先换算成厘米), 定了的记已结案行, 仍定不了的 (多半是同档平票或人工写入的值) 才待审.
 
 **采信与最新艺名** (`handlers/actor_stage_name.py`): 页面带出的自动合并与只凭 sougouwiki 的改名, 都要本演员自己对这一页有身份证据 (`StageNameUpdater._page_backs`), 否则合并只提待审、改名不做; 通用名演员并入页面标题里的全名演员时展示名取全名. **独立作品**: 页面列出的作品里, 该演员出演、且页面那位 (本演员, 或展示名 / 别名命中页面标题艺名的其它实体) 没有出演的影片; 多人共演的作品不算证据. 站点结果的身份核对与取值见 `aggregate/actor_identity.py` (规则与常量依据写在该文件). **作品重合是主证据**: 页面作品 (番号 `film_numbers`; minnano 只给标题 `film_titles`) 与库里该演员的影片有重合即为有佐证; 零重合本身不算冲突, 也不按零重合的影片部数判 (用户 12-21 改口径): 取页面作品表里库里有**完整**官方出演者名单 (名单非男人数与片名人数对上, 或单体作品只列 1 人; 官方没列全不算反证) 的影片为「可核对片」, 官方名单没有这位演员 / 页面那位、列的是库里另一位确认不是同一人 (名字互不重合、不在「可能同一人」待审里) 的演员的片是「冲突片」; 冲突片数 / 可核对片数 超过 `identity_foreign_conflict_ratio` (默认 25%) 且冲突不少于 2 部才判无效 (整条不用: 资料、别名、头像都不采), 没有可核对片或冲突不够多只是无证据, 按名字规则处置, 不再转 `held` 待核对 (旧的 `THIN_ZERO_OVERLAP` 不再产生, 旧设置 `identity_min_foreign_films` 已停用只留兼容); 作品有重合但冲突也超过比例的页面是混了别人作品的页面 (`PAGE_MIXED`), 页面主名不是展示名 / 可信别名时转 `held`, 是的话照常采用; 判法见 `aggregate/official_conflict.py`; 页面没列全又没有最早日期时没有窗口; 与本演员别的站已核对通过的页面作品号重合的不判无效 (见 `_release_by_cross_site_numbers`). 只靠标题比对的站零重合一律是无证据. 没有作品列表的结果是无证据, 冲突时不能单独胜出. 比对时, 影片的**同一个来源快照的同一份出演名单** (`Metadata.raw[站点].actors`, 旧 NFO 不算) 里同时有该演员和「页面那位」的名字, 这部片才排除 (两人必是不同人); 只在合并名单、旧 NFO 或不同来源里并列的只是可能同一人. 「页面那位」的名字取页面主名、最新艺名与含汉字假名的别名 (别名至少 3 个字符, 或至少两个站都提到), 刮削与存量脚本共用 `page_entity_names`. 生日与身材按独立来源组计票 (avbase 与 wikipedia 同组算一票), 平票保留库内原值并写 `actor_field_reviews` 待审行. 无证据又冲突、且页面上**没有一个名字** (主名与全部别名) 是展示名、可信的已有别名 (只有同一个站 (同组) 记录过的不算; 记录它的站里要有锚: 本次在场、作品核对通过或主名就是展示名、且本次页面仍列着这个别名, 上次错配这次换成正确页面的站不算; 本次不在场的记录站, 要有这份快照的判定记录 (取得时间对得上) 判为采用、且作品核对通过或主名就是展示名才算 (`prior_anchor_sites`; 同名异人 `foreign` 不算; 没取到的站的判定记录在 `actor_identity_records` 里原样留着); 记录者按 `raw` 里全部快照认, 带 `_stale` 的也算 (少认会把错别名当成手工别名); 防止上次错配并进来的别名替错配页作证) 或被别的独立来源提到 (拉丁字母名不分先后顺序) 的站点结果判疑似错人, 同样不用并记一行. 其余没有作品重合的站点结果只认页面主名: 主名得是展示名、可信的已有别名, 或别的独立来源里锚定页面 (作品重合, 或主名本身是展示名 / 可信别名) 列着的名字; 没锚定的页面互相报同一个主名、展示名只出现在页面别名里, 都不算佐证, 锚定页与被核对的站同组也不算 (Q181); 通用名 (`aggregate/name_strength.py::is_generic_name`: 罗马字、短假名、单字) 只让叫这个名字的页面自己被采用, 不当锚, 不当可信别名, 当主名出现在别的页面别名里也不算佐证; 同一外部页 (站点自己的人物编号, `aggregate/page_claims.py`) 库里另一位有影片的演员也采用着 (`db/repos/actor_page_claims.py`) 时, 本演员对它没有身份证据 (作品核对通过, 或页面主名就是她不是通用名的展示名) 就不用并进待审, 两边都没有证据时两边都不用 (`actor_identity._apply_page_claims`); 没有主名的结果 (现有爬虫都给主名) 不受这条约束. 不满足就整条不用 (资料、出身地、罩杯、头像、别名都不取, 原始结果仍留在 `raw`), 记一行待审 (`unverified`), 面板显示并计入待审数; 任务摘要 `identity_unchecked_sites` 含这类整条不用的站. 字段计票打平时, 页面主名就是展示名的一边优先. 站点原始结果照常整份写进 `Actor.raw`, 不因判定删改 (第一层); 判定与依据 (证据、作品重合数、原因、页面是否列全、最早日期、窗口内影片数、排除的实体、命中的番号前 20 个、被判定快照的取得时间) 另存 `actor_identity_records` (第二层, 每次刮削按当时的 raw 与影片重算; 这次没核对、快照仍在 raw 里的站沿用上次的判定, 不重算). 待审行与判定通过 `GET /actors/{id}/identity` 只读提供, 演员详情页列出; 待审行的处理 (选定取值、确认疑似错人) 的操作入口后续再做. 存量核对见 `scripts/audit_actor_identity.py` (默认只读, 不联网; `--apply` 经仓库层写库: 错误别名移进 `actor_corrections` 并写明原因, 字段回退记下原值与依据, 同一次执行共用批次号; `--revert --batch <批次号>` 还原, 字段当前值已不是当时写入的值、别名名字已存在的项视为已还原, 别名已锁定的项跳过并报告; 目标库没有升级到最新版本时报错退出, 不替用户迁移; 回退后的字段需重新推送到媒体服务器才会生效, 受影响的演员建议重刮).
 
@@ -460,3 +485,53 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 (fork) **翻译失败自动重译** (`scheduler/auto_retranslate.py`): 每 10 分钟查一次, 队列里没有排队 / 进行中的任务、大模型翻译已开且简介在翻译字段里时, 把简介仍含假名的影片 (同 `POST /tasks/retranslate` 的候选口径) 排成 `parts=[translation]` + `no_organize` 的刮削 (分组种类 `RETRANSLATE`, 参数 `auto: true`). 每部片退避 `1800 * 2^(n-1)` 秒、最多 3 次; **次数与上次时间存在库里** (`Repository.auto_retranslate_history`: 自动重译组下的刮削任务与队尾重译 `translation_retry` 合计), 重启不清零; 任务被清空 (任务页清理) 后对应片的计数随之清掉. 手动入口与界面「翻译失败 N」不变.
 
 **演员站点失败定期重排 (`handlers/actor_retry.py::ActorRetryScheduler`, fork)**: 演员某个站最近一次请求失败且冷却 (`aggregate/stale.py::RETRY_COOLDOWN`) 已过时, 排一条只请求这些站的 `ACTOR_SCRAPE` (`only_sites`, 其余站只用库里快照); 查无此人不排 (走每月更新); 受 `actor_scraping.auto_scrape` 开关管. 轮询间隔、忙闲门槛、每站次数上限见模块开头. 失败的依据有两处: 有旧快照的看快照上的失败类 `_stale`; 从没取到过的站没有快照可标, 由 `handlers/actor_first_fetch.py` 记进 `actor_site_retries` (存量在启动时按来源库的尝试记录补记), 「没有快照」不能当作失败, 查无此人同样没有快照. 整站不通 (排过的演员里, 跑完的没有一位取到) 时每轮只探一位演员; 次数在排任务时加 1, 出口全在冷却、本机代理没开着等没发出请求的一次由 `actor_first_fetch.py::refund_unsent` 退回. 同一轮询还负责新资料站的存量补抓 (`handlers/actor_site_backfill.py`): 要密钥的站不算老站, 填好密钥后照新站补一次; 它与成批离线重算的优先级都低于失败重试 (`BACKFILL_PRIORITY`), 也不计入忙闲门槛, 两者同时进行.
+
+## 后台动作失败后怎么办 (fork)
+
+「接告警」一栏写「由 fix/a3-silent 接」的, 目前只写日志, 告警与「完成但有问题」由那一组统一做.
+
+| 动作 | 失败后重试 | 最多几次 / 隔多久 | 次数重启后 | 用完或失败在哪里看到 |
+| --- | --- | --- | --- | --- |
+| 任务队列 | 一时资源不够的退回队列; 其它不自动重试 | 5 次, 1～60 分钟 | 存任务结果 | 任务页失败列表 |
+| 任务队列主循环 | 自动重启循环 | 不限, 1～60 秒翻倍 | 不计 | 只有日志 (由 fix/a3-silent 接) |
+| 被打断的任务 | 启动时放回队列 | 长任务连续 3 次一跑就断记失败 | 存任务行 | 任务页失败列表 |
+| 回收站与来源包清理 | 下一轮再来 | 不限, 6 小时 | 不计 | 只有日志 (由 fix/a3-silent 接) |
+| 定时任务 | 下一分钟再看; 已记下次时间的不补这次 | 不限 | 不计 | 只有日志 (由 fix/a3-silent 接) |
+| 订阅源 | 按下次时间再来 | 不限 | 不计 | 订阅页源的 last_error |
+| 变性类标记同步 | 下一轮再来, 待重算标记写回 | 不限, 1 小时 | 标记存盘 | 只有日志 (由 fix/a3-silent 接) |
+| JavLibrary 同步 | 到下一个定时时刻 | 连续 5 部失败停 | 不补跑 | 告警栏、任务页 |
+| 论坛搜索 | 推迟再试 | 不限, 15 分钟 | 推迟时刻存盘 | 任务页 |
+| 下载列表 | 每部退避 | 1 / 6 / 24 小时 | 存库 | 下载列表; 整轮出错只有日志 (由 fix/a3-silent 接) |
+| 名称中文版 | 记尝试次数, 到点再试 | 按条记 | 存库 | 只有日志 (由 fix/a3-silent 接) |
+| 事件循环看护 | 无 | - | - | 日志 |
+| 片库监视 | 读不到时重查, 恢复后继续 | 不限, 1～15 分钟 | 重建快照 | 告警栏 |
+| 预算恢复补抓 | 站点恢复后补抓 | `scraping.budget_retry_max_attempts` | 存库 | 站点缺口清单 |
+| 兜底失败重试 | 退避补抓; 一时的原因之后每天一次 | `rescue_retry_max` 次 + 5 天 | 存库 | 任务页「兜底站失败」、站点缺口清单 (可手动、成批补抓) |
+| 缺项补查 | 到期再查 | 1 / 3 / 7 天 | 存库 | 影片缺项筛选 |
+| 演员站点重试 | 冷却后重排 | 每人每站 3 次, 1 / 6 / 24 小时 | 存库 | 演员页 |
+| 翻译服务看护 | 一直等条件满足 | 不限, 30 秒 / 10 分钟 | 不计 | 顶部提示、连接状态页 |
+| 登录检查 | 下一轮再查 | 不限, 30 分钟 | 不计 | 连接状态页、告警栏 |
+| 额度冷却后重裁 | 冷却结束后重提 | 同一轮不重复 | 启动查一次 | 审核页 |
+| 简介自动重译 | 翻倍退避 | 每部 3 次, 30 分钟起 | 按任务记录算 | 任务页「翻译失败」 |
+| 查重自动重判 | 翻倍退避 | 每类 3 次, 30 分钟起; 这一类没有失败行了清零 | `retry_counts.json` | 审核页待审行; 告警由 fix/a3-silent 接 |
+| 模型补算 | 翻倍退避 | 3 次, 30 分钟起; 出现新的片重新计 | `retry_counts.json` | 只有日志 (由 fix/a3-silent 接) |
+| 依赖检查 | 试运行不过就跳过该版并退回 | 按检查间隔 | 存盘 | 依赖页 |
+| 115 传输 | 连不上自己等; 风控、登录失效停下 | 不限 | 接着做 | 告警栏、115 页 |
+| 115 换包 | 断网等待 | 最多 6 次, 10 分钟 | 接着做 | 告警栏、115 页 |
+| 规则自动重跑 | 下次启动补排 | 不记次数 | 位置存库 | 任务页 |
+| 批量刮削后查重 | 有标记就补 | - | 标记存库 | 审核页 |
+| NFO 过期检查 | 下次通知或启动时再排 | - | - | 任务页 |
+| 移走核对 | 读不到的重查; 数量异常的留着不删 | 1～15 分钟 | 由下次扫描处理 | 只有日志 (由 fix/a3-silent 接) |
+| 预告片缓存清理 | 下次启动或整理后 | - | - | 只有日志 (由 fix/a3-silent 接) |
+| 评分重算、片长重判 | 下次启动总会重做 | - | - | 只有日志 (由 fix/a3-silent 接) |
+| 同番号提醒重算 | 超时放弃, 启动时重算 | - | - | 只有日志 (由 fix/a3-silent 接) |
+| 网络线路按需连接 | 隔一会再连 | 不限 | 重新连 | 告警栏 |
+| 语义索引重装 | 再试 | 不限, 30 秒 | 重新装 | 只有日志 (由 fix/a3-silent 接) |
+| 升级数据库结构 | 起不来并报错 | - | - | 启动失败 |
+| 启动时的一次性步骤 (暂停处理清单、整理中断对账、弃置归位、派生值重算、清理过时待办、排补做任务) | 下次启动重做 | - | - | 只有日志 (由 fix/a3-silent 接); 暂停清单坏了则自动重跑都不启动 |
+
+## (fork) 日志
+
+- 慢提交 / 慢语句: 同一类每分钟合并成一条 (`count` 条数、`duration_ms` 最慢、`who` 是谁), 单次超过 5 秒的照旧单独写 (`db/slow_summary.py`).
+- 本机翻译服务日志: 经 `llm/log_relay.py` 写入, 单个文件 50 MB、保留 3 份旧的; 状态查询成功的访问记录不写. 打包成单个可执行文件时仍直接重定向.
+- 批量重裁不再选「裁决请求失败：内容审核拦截」的待审行 (内容变了会重新生成记录).

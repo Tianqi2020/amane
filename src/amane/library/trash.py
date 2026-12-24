@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 import structlog
 from pydantic import BaseModel
 
+from .. import failures
 from ..utils.path import is_descendant, path_key
 from ..utils.threads import in_thread
 from . import fsops, op_intents
@@ -117,13 +118,25 @@ def move_to_trash(target: Path, batch: TrashBatch, library_root: Path | None) ->
     return dest
 
 
-def undo_trash(trashed: Path, original: Path, *, library_root: Path | None = None) -> None:
-    """把 ``move_to_trash`` 挪走的文件放回原位; 原位残留的半成品先删除. 放回失败只记日志, 文件仍在回收目录."""
+def undo_trash(trashed: Path, original: Path, *, library_root: Path | None = None) -> str | None:
+    """把 ``move_to_trash`` 挪走的文件放回原位; 原位残留的半成品先删除.
+
+    (fork) 放回失败时返回说明 (文件现在在哪) 并进告警栏; 放回了返回 ``None``.
+    """
     try:
         fsops.remove(original, library_root=library_root, missing_ok=True)
         fsops.move(trashed, original, library_root=library_root, mover=_move)
     except OSError as exc:
         logger.error("undo trash failed", trashed=str(trashed), original=str(original), error=str(exc))
+        return _left_in_trash(trashed, original, exc)
+    return None
+
+
+def _left_in_trash(trashed: Path, original: Path, error: OSError) -> str:
+    """(fork) 原位的文件没能放回: 告诉用户它在回收目录的哪里."""
+    message = f"{original} 没能放回原位, 现在在回收目录 {trashed} ({failures.reason_of(error)})"
+    failures.note(f"left_in_trash:{original}", "文件留在回收目录没放回", message, threshold=1, hint="请从回收站还原")
+    return message
 
 
 class TrashEntry(BaseModel):
@@ -279,9 +292,10 @@ def _prune_after_restore(restored_dir: Path, batch_dir: Path, library_root: Path
         return
     if remaining and set(remaining) <= BATCH_META_NAMES:
         try:
-            for name in remaining:
-                fsops.remove(batch_dir / name, library_root=library_root)
-            fsops.rmdir(batch_dir, library_root=library_root)
+            with failures.watch("trash_prune", "回收站的空批次目录清不掉"):
+                for name in remaining:
+                    fsops.remove(batch_dir / name, library_root=library_root)
+                fsops.rmdir(batch_dir, library_root=library_root)
         except OSError as exc:
             logger.warning("trash batch cleanup failed", batch=str(batch_dir), error=str(exc))
 
@@ -319,6 +333,7 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
         return result(RestoreOutcome.FAILED, "原位置是目录")
 
     displaced: Path | None = None
+    stuck = ""  # (fork)
     try:
         if os.path.lexists(dest):
             displaced = move_to_trash(dest, batch, library_root)
@@ -330,7 +345,8 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
                 fsops.move(displaced, dest, library_root=library_root, mover=_move)
             except OSError as undo_exc:
                 logger.error("restore rollback failed", dest=str(dest), displaced=str(displaced), error=str(undo_exc))
-        return result(RestoreOutcome.FAILED, str(exc))
+                stuck = f"; 原来在原位置的文件: {_left_in_trash(displaced, dest, undo_exc)}"
+        return result(RestoreOutcome.FAILED, f"{exc}{stuck}")
     return RestoreResult(batch=item.batch, path=item.path, outcome=RestoreOutcome.RESTORED), source
 
 

@@ -1,15 +1,13 @@
 """维护接口: 清理孤儿分类实体等一次性整理."""
 
 import asyncio
-import json
-from datetime import UTC, datetime
-from pathlib import Path
 from typing import Annotated
 
 import structlog
 from fastapi import APIRouter, Body, HTTPException
 
 from ...db.models import FacetKind
+from ...db.orphan_archive import write_orphan_archive  # (fork)
 from ...db.raw_archive import ARCHIVE_DIRNAME
 from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan
 from ...db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
@@ -44,24 +42,6 @@ def _report(scan: OrphanKindScan, *, deleted: bool) -> OrphanKindReport:
     )
 
 
-def _write_archive(directory: Path, scans: list[OrphanKindScan]) -> Path | None:
-    """被删实体的整行留档: ``archive/orphan-cleanup-<时间戳>.jsonl``, 每行 ``{"kind", "row"}``; 没有可写的行返回 None.
-    留档失败只记 error (数据库备份已在删除前生成, 仍可追溯)."""
-    rows = [(scan.kind, row) for scan in scans for row in scan.archived]
-    if not rows:
-        return None
-    path = directory / f"orphan-cleanup-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.jsonl"
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as fh:
-            for kind, row in rows:
-                fh.write(json.dumps({"kind": str(kind), "row": row}, ensure_ascii=False) + "\n")
-    except OSError:
-        logger.error("orphan cleanup archive failed", path=str(path), exc_info=True)
-        return None
-    return path
-
-
 @router.post("/orphans")
 async def cleanup_orphans(
     repo: RepoDep, config: ConfigDep, req: Annotated[OrphanCleanupRequest | None, Body()] = None
@@ -69,7 +49,7 @@ async def cleanup_orphans(
     """找出没有任何影片引用、且用户没动过的分类实体; ``dry_run=false`` 才删除.
 
     判定依据见 ``db/repos/orphans.py::scan_orphans``. 删除不可撤回: 删除前先用 SQLite 在线备份把数据库复制到数据目录下的
-    ``backups/`` (文件名 ``amane.db.pre-migrate-orphans-<时间戳>.bak``, 保留最近 5 份), 备份失败就不删.
+    ``backups/`` (文件名 ``amane.db.pre-migrate-orphans-<时间戳>.bak``, 保留规则见 ``db/backup_retention``), 备份失败就不删.
     队列里有任何排队或运行中的任务时 409, 等队列空了再执行 (dry_run 不受限).
     """
     req = req or OrphanCleanupRequest()
@@ -100,7 +80,7 @@ async def cleanup_orphans(
     except OrphanCleanupBusy as exc:
         raise HTTPException(status_code=409, detail=BUSY_DETAIL) from exc
     deleted: dict[FacetKind, int] = {scan.kind: len(scan.items) for scan in scans}
-    archive = await asyncio.to_thread(_write_archive, config.cold.data_dir / ARCHIVE_DIRNAME, scans)
+    archive = await asyncio.to_thread(write_orphan_archive, config.cold.data_dir / ARCHIVE_DIRNAME, scans)
     logger.info(
         "orphan facets deleted",
         backup=str(backup),

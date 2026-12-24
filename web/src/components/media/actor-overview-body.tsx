@@ -59,6 +59,10 @@ export function ActorOverviewBody({
   const text = translated && showOriginal && source ? source.text : actor.overview;
   const fetched = formatTime(source?.fetched_at);
   const translatedAt = formatTime(record?.translated_at);
+  // (fork) 译后检查的毛病记成 `quality:…`, 译文照用, 和「重新翻译没成功」分开提示.
+  const flaws = record?.error_kind?.startsWith("quality:")
+    ? record.error_kind.slice("quality:".length).split(",")
+    : null;
   const kind = FAILURE_KINDS.find((k) => k === record?.error_kind) ?? "other";
   const retranslateLink = !locked && (
     <Anchor
@@ -79,7 +83,26 @@ export function ActorOverviewBody({
 
   return (
     <Stack gap={6}>
-      {record?.status === "ok" && record.error_kind && (
+      {record?.status === "ok" && flaws && (
+        <Alert
+          color="yellow"
+          variant="light"
+          icon={<IconAlertTriangle size={16} />}
+          title={t("browse.overviewTranslation.flawedTitle")}
+        >
+          <Group gap="xs" align="center">
+            <Text size="sm">
+              {flaws
+                .map((code) =>
+                  t(`browse.overviewTranslation.flaw.${code}`, { defaultValue: code }),
+                )
+                .join(" · ")}
+            </Text>
+            {retranslateLink}
+          </Group>
+        </Alert>
+      )}
+      {record?.status === "ok" && record.error_kind && !flaws && (
         <Alert
           color="yellow"
           variant="light"

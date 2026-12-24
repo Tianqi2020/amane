@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import structlog
 from PIL import Image
 
+from .. import task_issues  # (fork)
 from ..crawlers.sites.dmm_cdn import HIGH_RES_CDN, is_pics_preview_thumb
 from .cover_check import is_front_shape
 from .cover_ratio import short_hash
@@ -247,6 +248,7 @@ def crop_padded_front(thumb_path: Path, poster_path: Path, *, poster_ratio: floa
             _save_jpeg(img.crop(box), poster_path, jpeg_quality)
         return True
     except Exception as e:
+        task_issues.warn("裁补边海报", thumb_path.name, e)
         logger.warning("padded poster crop failed", path=str(thumb_path), error=str(e))
         return False
 

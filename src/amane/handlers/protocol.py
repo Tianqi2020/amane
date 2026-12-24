@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from ..db.models import TaskErrorKind, TaskType
+from ..task_warnings import TaskWarning, merge_into  # (fork)
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 
@@ -30,16 +31,19 @@ class TaskResult[R: BaseModel | dict]:
     followups: list[FollowupTask] = field(default_factory=list)
     error_kind: TaskErrorKind | None = None  # (fork) 失败原因类别; 对象已不存在等永久性失败填它, 任务页据此不给重试
 
+    warnings: list[TaskWarning] = field(default_factory=list)  # (fork) 「完成但有问题」, 见 ``amane/task_warnings.py``
+
     def as_dict(self) -> dict | None:
         """结果载荷的唯一落库形状: 以 JSON 模式 dump, 由 `tasks.result` 列的 `json.dumps` 直接写出.
 
         传 dict 时不做校验, 载荷须自带 JSON 原生值 (与 payload 侧的 `_payload_dict` 对称).
         """
+        dumped = None
         if isinstance(self.result, dict):
-            return self.result
-        if isinstance(self.result, BaseModel):
-            return self.result.model_dump(mode="json")
-        return None
+            dumped = self.result
+        elif isinstance(self.result, BaseModel):
+            dumped = self.result.model_dump(mode="json")
+        return merge_into(dumped, self.warnings)  # (fork)
 
 
 class TaskHandler[P: BaseModel | dict = dict, R: BaseModel | dict = dict](ABC):

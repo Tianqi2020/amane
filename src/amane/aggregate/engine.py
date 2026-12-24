@@ -12,6 +12,7 @@ import asyncio
 import copy
 import dataclasses
 import hashlib
+import re
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
@@ -26,6 +27,7 @@ import structlog
 from structlog.contextvars import bind_contextvars
 
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
+from ..crawlers import partial as page_gaps
 from ..crawlers.cast_names import clean_cast_names  # (fork)
 from ..crawlers.editions import (  # (fork)
     FORMAT_KINDS,
@@ -52,7 +54,7 @@ from ..crawlers.queue_clock import (
     current_queue_clock,  # (fork, Q229)
 )
 from ..crawlers.same_number import node_undecided_scope
-from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS
+from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
     ResolvedField,
@@ -83,7 +85,8 @@ from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..parsing.genre_canon import only_attribute_tags  # (fork)
-from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
+from ..sources.answered import REMEMBERED_MISS, known_misses  # (fork)
+from ..utils.language import has_kana, is_garbled, is_romanized, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name, match_key, strip_custom_marker  # (fork)
 from ..utils.text import (
     decode_entities,
@@ -175,6 +178,7 @@ from .identity import (
     judge_new_sites,
     judge_sites,
     parse_date,
+    prefix_maker_scope,
     protected_first_site,
     released_status,
     unverified_authorities,
@@ -183,6 +187,7 @@ from .identity import (
 )
 from .label_guard import LABEL_IS_MAKER_NOTE, label_copies_maker  # (fork)
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
+from .media_urls import drop_unusable_media  # (fork)
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
 from .official_cast import SHORT_NAME_HELD_WARNING, HeldName, hold_single_site_short_names, reconcile_official_cast
 from .on_demand_gate import (  # (fork) 按需站请求闸门
@@ -242,6 +247,7 @@ from .series_gate import (
     SeriesGate,
     build_series_gate,
     name_keys,
+    number_prefix,
     parse_day,
     series_candidates,
 )
@@ -261,6 +267,7 @@ from .stale import (
     retry_decision,
 )
 from .stills_order import order_stills  # (fork)
+from .title_completion import complete_title, is_truncated  # (fork)
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -561,6 +568,7 @@ async def aggregate(
         for k, v in state.fetched.items()
         if v is not None and k in state.excluded
     }
+    identity_raw.update(_judge_unfetched_stale(graph, state, snapshots, stamp))  # (fork)
     for key, note in state.consensus_notes.items():
         if key in raw:
             raw[key][CONSENSUS_MARK] = dict(note)
@@ -588,6 +596,8 @@ async def aggregate(
     for text in warnings:
         current().warning("actors may be incomplete", number=query.number, detail=text)
     from .stills_rescue import capture_stills_context  # (fork) 下架片剧照兜底 (引擎在它之前加载, 不能放模块顶部)
+
+    drop_unusable_media(state.result, state.usable, query.number)  # (fork) 空地址图片与挂错的预告片
 
     return AggregateResult(
         stills_context=capture_stills_context(graph, state),  # (fork) 下架片剧照兜底
@@ -1129,6 +1139,8 @@ async def execute_graph(
         check_costar_identity=check_costar_identity,
     )
     _fill_foreign_only_plot(graph, state)  # (fork)
+    title_chain = graph.field_chains.get(MetadataField.TITLE, [])
+    _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
     _freeze_unrequested_on_demand(state, snapshots)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
@@ -1506,10 +1518,68 @@ async def _load_identity_names(
     await _load_names_identity(load, state, lists)
 
 
+PREFIX_MAKER_MIN_FILMS = 3
+
+
+def _judge_unfetched_stale(
+    graph: FetchGraph, state: ExecutionState, snapshots: Mapping[SourceKey, dict], stamp: str
+) -> dict[str, dict]:
+    """(fork) 这次没取、只在库里留着的旧快照 (``_stale``, 多是兜底站) 也和定下的主群比一次: 判为另一部片的打排除标记,
+    免得另一部同号片的旧快照一直当本片的挂着. 返回 快照键 -> 带标记的原快照."""
+    if not state.main_sites:
+        return {}
+    old: dict[SourceKey, MediaMetadata] = {}
+    for key, snapshot in snapshots.items():
+        site = key.split(":", 1)[0]
+        if key in state.fetched or site == SiteName.LOCAL_NFO or not is_stale(snapshot) or IDENTITY_MARK in snapshot:
+            continue
+        try:
+            old[key] = _normalize_source_text(MediaMetadata(**snapshot), site)
+        except TypeError, ValueError:
+            continue
+    if not old:
+        return {}
+    with actor_entity_scope(state.actor_identity), prefix_maker_scope(_prefix_maker_keys(state)):
+        main_views = build_views(
+            (node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in state.main_sites
+        )
+        new_views = build_views((key.split(":", 1)[0], data) for key, data in old.items())
+        found = judge_new_sites(new_views, main_views, state.first_site).excluded
+    out: dict[str, dict] = {}
+    for key in old:
+        exclusion = found.get(key.split(":", 1)[0])
+        if exclusion is None:
+            continue
+        exclusion.cache_keys.append(key)
+        out[key] = {**snapshots[key], IDENTITY_MARK: identity_mark("excluded", stamp, _mark_details(exclusion))}
+        current().warning(
+            "stale snapshot excluded by identity check",
+            site=exclusion.site,
+            number=state.number,
+            dimensions=exclusion.dimensions,
+        )
+    return out
+
+
+def _prefix_maker_keys(state: ExecutionState) -> frozenset[str]:
+    """(fork) 库里同一番号前缀的别的片 (至少 ``PREFIX_MAKER_MIN_FILMS`` 部) 全都带着的片商 / 厂牌名键; 不一致或不够为空."""
+    census = state.series_census
+    prefix = number_prefix(state.number)
+    if census is None or not prefix:
+        return frozenset()
+    mine = state.number.upper()
+    others = [
+        facts.studios | facts.publishers
+        for number, facts in census.facts.items()
+        if number != mine and number_prefix(number) == prefix
+    ]
+    return frozenset.intersection(*others) if len(others) >= PREFIX_MAKER_MIN_FILMS else frozenset()
+
+
 def _check_identity(
     graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode], crawlers: Mapping[str, CrawlerLike]
 ) -> bool:
-    with actor_entity_scope(state.actor_identity):
+    with actor_entity_scope(state.actor_identity), prefix_maker_scope(_prefix_maker_keys(state)):  # (fork)
         return _check_identity_scoped(graph, state, phase_nodes, crawlers)
 
 
@@ -2341,6 +2411,86 @@ def _complete_truncated_series(state: ExecutionState) -> None:
     current().info("series truncation completed from library", number=state.number, value=series, full=full)
 
 
+TITLE_CUT_SITES = frozenset({"javbus", "sougouwiki_film"})
+"""(fork) 会在固定字数处截断片名而不带省略号的站."""
+TITLE_CUT_LENGTHS = range(99, 101)
+_WIKI_TITLE_TAIL = re.compile(r"\s*（[^（）]*）\s*$")
+"""(fork) 百科站在片名后接的「（片商／厂牌）」."""
+
+
+def _stored_titles(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> dict[SourceKey, MediaMetadata]:
+    """(fork) 这次没取、只在库里留着的快照 (没带身份标记、不是旧快照): 片名开头对得上时同样能补全."""
+    out: dict[SourceKey, MediaMetadata] = {}
+    for key, snapshot in snapshots.items():
+        mark = snapshot.get(IDENTITY_MARK)
+        released = isinstance(mark, Mapping) and mark.get("state") == "released"
+        if key in state.fetched or is_stale(snapshot) or (mark is not None and not released):
+            continue
+        try:
+            out[key] = _normalize_source_text(MediaMetadata(**snapshot), key.split(":", 1)[0])
+        except TypeError, ValueError:
+            continue
+    return out
+
+
+def _title_candidates(
+    chain: Sequence[FetchNode], state: ExecutionState, snapshots: Mapping[SourceKey, dict]
+) -> list[tuple[str, str]]:
+    """(fork) 可用来补全片名的 (来源键, 标题): 身份通过、不是降级商品、不是旧 NFO、日文; 片商官网在前, mgstage 次之, 其余照字段链."""
+    fetched = {**_stored_titles(state, snapshots), **state.usable}
+    barred = _disputed_site_names(state)
+    demoted = set(state.demoted)
+    out: list[tuple[int, str, str]] = []
+    in_chain = [node.cache_key for node in chain]
+    for key in [*in_chain, *(k for k in fetched if k not in in_chain)]:  # 字段链之外的 (兜底站) 排在后面
+        data = fetched.get(key)
+        site = key.split(":", 1)[0]
+        if data is None or not data.title or site == SiteName.LOCAL_NFO:
+            continue
+        if site in barred or key in demoted:
+            continue
+        title = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number)
+        if title and site.startswith("sougouwiki"):
+            title = _WIKI_TITLE_TAIL.sub("", title)
+        title = strip_edition_markers(title)
+        if not title or not has_kana(title):
+            continue
+        rank = 0 if site in STUDIO_OFFICIAL_SITES else (1 if site == SiteName.MGSTAGE else 2)
+        out.append((rank, key, title))
+    return [(key, title) for _, key, title in sorted(out, key=lambda item: item[0])]
+
+
+def _complete_truncated_title(
+    chain: Sequence[FetchNode], state: ExecutionState, snapshots: Mapping[SourceKey, dict]
+) -> None:
+    """(fork) 取到的片名是站点截短的写法, 别的可用来源给了完整写法时换成完整的 (``title_completion``); 来源记实际取值的站."""
+    title = state.result.title
+    source = str(state.result.field_sources.get(MetadataField.TITLE) or "").split(":", 1)[0]
+    if not title or not has_kana(title):
+        return
+    cut = source in TITLE_CUT_SITES and len(title) in TITLE_CUT_LENGTHS
+    if not (cut or is_truncated(title)):
+        return
+    names = {
+        piece
+        for data in state.usable.values()
+        if data is not None
+        for actor in data.actors
+        if actor.name
+        for piece in (actor.name, *split_actor_aliases(actor.name)[1])
+    }
+    found = complete_title(title, _title_candidates(chain, state, snapshots), names, cut=cut)
+    if found is None:
+        return
+    key, full = found
+    state.result.title = full
+    state.result.field_sources[MetadataField.TITLE] = key
+    notes = state.field_notes.setdefault(str(MetadataField.TITLE), [])
+    if "truncated_completed" not in notes:
+        notes.append("truncated_completed")
+    current().info("title truncation completed", number=state.number, source=key)
+
+
 def _apply_reissue_pages(edition: EditionDecision, reissue: Mapping[SourceKey, SiteExclusion]) -> None:
     """身份核对认出的再贩页 (``Judgement.reissue``) 记成再版: 发售日等商品级字段让位 (除非文件本身就是再版), 链接 / 评分 / 演员照用."""
     for key in reissue:
@@ -3126,7 +3276,8 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             }
         )
     edition = state.edition
-    if edition is not None and edition.undecided:
+    # (fork) 片长与各版本都对不上的没有可选的东西 (两个候选标题一样), 不进待审, 影片页给一条说明 (``unmatched_minutes``)
+    if edition is not None and edition.undecided and edition.undecided_reason != UNDECIDED_NO_MATCH:
         title_by_key = {
             key: (data.title or "") for key, data in state.usable.items() if data is not None and key in edition.kinds
         }
@@ -3136,24 +3287,10 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             for key, kind in edition.kinds.items()
         }
         kinds_text = ", ".join(f"{k}={v.value}" for k, v in edition.kinds.items())
-        if edition.undecided_reason == UNDECIDED_NO_MATCH:
-            runtimes = {
-                key: data.runtime
-                for key, data in state.usable.items()
-                if data is not None and key in edition.kinds and data.runtime
-            }
-            seconds = state.edition_facts.seconds
-            file_text = f"{seconds / 60:.1f} 分" if seconds else "未知"
-            cause = (
-                f"文件片长 ({file_text}) 比普通版长出一截, 又与特典版等其它版本的片长都对不上 "
-                f"(各来源片长: {', '.join(f'{k}={v}' for k, v in runtimes.items())}), 判不出文件是哪个版本; "
-                "片长 / 版本标签 / 配信日暂按普通版取, 不加版本标签"
-            )
-        else:
-            cause = (
-                "文件是普通版还是重制版 (AI リマスター) 判不准 (依据: 文件名 / 片长 / 分辨率都没有定论), "
-                "商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取"
-            )
+        cause = (
+            "文件是普通版还是重制版 (AI リマスター) 判不准 (依据: 文件名 / 片长 / 分辨率都没有定论), "
+            "商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取"
+        )
         out.append(
             {
                 "field": str(MetadataField.TITLE),
@@ -3329,6 +3466,17 @@ def _decode_short_fields(meta: MediaMetadata) -> None:
     meta.tags = [decode_entities(item) for item in meta.tags]
     for actor in meta.actors:
         actor.name = decode_entities(actor.name)
+
+
+def _keep_full_cast(meta: MediaMetadata, previous: Any) -> None:
+    """(fork) 这次演员名单没取全 (``partial`` 带 cast) 时, 沿用库里同一页上次的完整名单; 标记保留, 下次仍补抓."""
+    if page_gaps.CAST not in meta.partial or meta.actors or not isinstance(previous, Mapping):
+        return
+    if page_gaps.CAST in (previous.get("partial") or ()) or not previous.get("actors"):
+        return
+    url = str(previous.get("source_url") or "")
+    if meta.source_url and normalize_detail_url(url) == normalize_detail_url(meta.source_url):
+        meta.actors = MediaMetadata.model_validate({"number": meta.number, "actors": previous["actors"]}).actors
 
 
 def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery, *, fetched: bool = False) -> bool:
@@ -3752,6 +3900,16 @@ async def _fetch_one(
             )
 
     async def _fetch() -> MediaMetadata | None:
+        # (fork) 上次明确答复「没有」且还在有效期内: 直接沿用, 不发请求也不记尝试 (``sources.answered``)
+        if (
+            pin is None
+            and node.cache_key in known_misses()
+            and site not in _FRESH_SITES.get()
+            and not (q.preferred_ids and site in q.preferred_ids)
+        ):
+            if failures is not None:
+                failures[node.cache_key] = FailureReason.NOT_FOUND
+            raise SourceError(FailureReason.NOT_FOUND, detail=REMEMBERED_MISS)
         try:
             with collect_details() as collector:
                 try:
@@ -3824,6 +3982,7 @@ async def _fetch_one(
             return reused
         return node, None
     normalized = _normalize_source_text(fetched, site)
+    _keep_full_cast(normalized, raw_cached or _find_snapshot(_FROZEN_RAW.get(), site, lang))  # (fork)
     if (
         query.file_duration is not None
         and getattr(crawler, "picks_by_file_evidence", False)
@@ -5383,7 +5542,11 @@ async def _cdn_probe_result(
             return list(saved.thumbs), list(saved.posters)
     if cand.node.site in _CACHE_ONLY_SITES.get() or cand.node.site in state.frozen_sites:
         return (list(saved.thumbs), list(saved.posters)) if saved is not None else ([], [])
-    thumbs, posters = await probe(cand.data)
+    try:
+        thumbs, posters = await probe(cand.data)
+    except Exception:  # (fork) 图床没问到: 不记探测时间 (下次再探), 先用快照里已有的结果
+        current().warning("cdn probe failed", site=cand.node.site, exc_info=True)
+        return (list(saved.thumbs), list(saved.posters)) if saved is not None else ([], [])
     stamp = CdnProbe(thumbs=thumbs, posters=posters, probed_at=datetime.now(UTC).isoformat())
     cand.data.cdn_probe = stamp
     stored = state.fetched.get(cand.key)

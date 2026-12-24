@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..agent import AgentService, ResultCache
 from ..build_info import code_version
 from ..cloud115.connection import ConnectionHub  # (fork)
@@ -22,6 +23,7 @@ from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, 
 from ..connections.log import connection_log
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
+from ..db.pool import pool_limits  # (fork)
 from ..db.profiling import DbLogPolicy
 from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
@@ -31,7 +33,11 @@ from ..downloads.auto import DownloadsAuto  # (fork)
 from ..events import EventBus
 from ..forum.auto import ForumAuto  # (fork)
 from ..forum.hub import ForumHub  # (fork)
-from ..handlers import LegacyCleanupStore, LibraryTaskLocks
+from ..handlers import (
+    LegacyCleanupStore,
+    LibraryTaskLocks,
+    release_retry,  # (fork)
+)
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_first_fetch import note_past_first_fetch_failures  # (fork)
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
@@ -41,13 +47,16 @@ from ..handlers.actor_site_backfill import (
     sync_new_profile_sites,
 )
 from ..handlers.discard_keys import backfill_discard_key_ids
-from ..handlers.duration_review import check_durations
+from ..handlers.duration_review import check_durations, restore_held_organize
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.genre_canon import tag_target  # (fork)
+from ..handlers.genre_manual_audit import settle_manual_genre_mappings  # (fork)
 from ..handlers.op_recovery import raise_recovery_alert, recover_interrupted_ops
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
+from ..handlers.translation_rejudge import rejudge_translations  # (fork)
 from ..handlers.video_info_backfill import queue_subtitle_rejudge  # (fork)
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore, op_intents
@@ -65,6 +74,7 @@ from ..llm.service_process import pid_alive
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
 from ..media.discard_data import DeleteStores, finish_pending_deletes, migrate_discarded_resources
+from ..media.image_upkeep import run_image_upkeep  # (fork)
 from ..media.trailer_retention import (
     begin_sweep_shutdown,
     cancel_background_sweeps,
@@ -83,14 +93,18 @@ from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
+from ..scheduler import pause_state  # (fork)
 from ..scheduler.auto_dedup_retry import AutoDedupRetry  # (fork)
 from ..scheduler.auto_model_rerun import AutoModelRerun  # (fork)
 from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
+from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
+from ..scheduler.retry_counts import FILE_NAME as RETRY_COUNTS_FILE
+from ..scheduler.retry_counts import RetryCounts  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.watcher import watcher_observer_timeout  # (fork) 轮询间隔
 from ..scheduler.worker import (
@@ -113,6 +127,12 @@ from .alerts import (
     node_problem_listener,  # (fork)
     refresh_dependency_alerts,
     suspension_listener,
+)
+from .backup_janitor import (  # (fork)
+    register_backup_cleanup,
+    run_backup_cleanup_daily,
+    stop_backup_cleanup,
+    watch_backup_cleanup,
 )
 from .holds_import import import_holds_file, skip_while_holds_broken  # (fork)
 from .proxy_failure_cache import ProxyFailureCache
@@ -168,8 +188,9 @@ async def label_legacy_translations(repo: Repository, cache: TranslationCache) -
     """译文缓存升到 v2 后, 旧行的模型是空的: 刮削来历里翻译阶段记的模型全库只有一个时, 旧行标成它 (依据 ``inferred_provenance``);
     不唯一就保持 ``unknown``. 只跑一次; 失败只记日志, 不挡启动."""
     try:
-        models = await repo.translate_stage_models()
-        labelled = await cache.label_legacy_models(models)
+        with failures.startup("legacy_translation_label", "启动时给旧译文缓存标模型没做成"):
+            models = await repo.translate_stage_models()
+            labelled = await cache.label_legacy_models(models)
     except Exception:
         logger.error("labelling legacy translations failed", exc_info=True)
         return
@@ -195,8 +216,12 @@ class AppSession:
     _retranslate_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _dedup_retry_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _model_rerun_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _rejudge_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _orphan_sweep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _image_upkeep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _backup_cleanup_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -230,10 +255,18 @@ class AppSession:
             self._dedup_retry_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._dedup_retry_task
+        if self._rejudge_task is not None:  # (fork)
+            self._rejudge_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._rejudge_task
         if self._model_rerun_task is not None:  # (fork)
             self._model_rerun_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._model_rerun_task
+        if self._orphan_sweep_task is not None:  # (fork)
+            self._orphan_sweep_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._orphan_sweep_task
         if self._name_localize_task is not None:  # (fork)
             self._name_localize_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -242,6 +275,15 @@ class AppSession:
             self._loop_watch_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._loop_watch_task
+        if self._image_upkeep_task is not None:  # (fork)
+            self._image_upkeep_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._image_upkeep_task
+        if self._backup_cleanup_task is not None:  # (fork)
+            self._backup_cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._backup_cleanup_task
+            await stop_backup_cleanup()
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -330,6 +372,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     journal.set_active(hot.test_mode.enabled)
     set_journal(journal)
     op_intents.configure(cold.data_dir / "op_intents")  # (fork)
+    backup_cleanup = register_backup_cleanup(config)  # (fork) 要在建库之前: 迁移前备份做完就按保留规则清理
     # 成果清单 (第三层): 一直在记 (测试模式开或关都记), 独立 SQLite, 只追加, 不经 Alembic; 首次有东西要记才建文件.
     outputs_store = OutputsStore(cold.data_dir / OUTPUTS_DB_NAME)
     outputs_store.task_id_source = get_task_id
@@ -352,7 +395,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     plugin_manager.validate_hot_settings(hot, require_available=False)
 
     db_log_policy = DbLogPolicy()
-    engine = await create_async_engine_from_path(cold.db_path, policy=db_log_policy)
+    engine = await create_async_engine_from_path(
+        cold.db_path,
+        policy=db_log_policy,
+        pool=pool_limits(hot.worker.concurrency, hot.worker.effective_max_parked),  # (fork)
+    )
     # 向量 sidecar, 不纳入 Alembic; 删除该文件即清空索引. 惰性建立连接, 未使用语义检索时不创建文件.
     embeddings = EmbeddingStore(cold.data_dir / "embeddings.db")
     write_lock = asyncio.Lock()
@@ -366,6 +413,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 网络层: 限速器 → HTTP 客户端 → 爬虫工厂
     alerts = AlertBoard()
     broadcast_changes(alerts, event_bus)
+    failures.bind(alerts)  # (fork) 出错往告警栏说
+    release_retry.configure(cold.data_dir)  # (fork) 上次没排上的补排整理
+    watch_backup_cleanup(backup_cleanup, alerts)  # (fork)
     sessions = SessionStore(
         persist=make_cookie_persister(config),
         on_login_state=login_state_listener(alerts),
@@ -533,7 +583,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     raise_recovery_alert(alerts, await recover_interrupted_ops(repo))
     # (fork) 弃置片在数据目录里的文件对账 (存量迁移进 discarded/, 重复跑无副作用); 失败不拦启动
     try:
-        moved = await migrate_discarded_resources(repo, resource_store)
+        with failures.startup("discard_cache_migrate", "启动时弃置片缓存文件迁移没做成"):
+            moved = await migrate_discarded_resources(repo, resource_store)
     except Exception:
         logger.warning("discarded resources migration failed", exc_info=True)
     else:
@@ -548,17 +599,19 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             )
     # (fork) 导出 / 导入钥匙时被强杀的进程, 会把明文钥匙留在系统临时目录
     try:
-        if leftovers := await asyncio.to_thread(sweep_leftovers, pid_alive):
-            logger.warning("discard key export leftovers removed", count=leftovers)
+        with failures.startup("key_leftovers", "含明文钥匙的临时目录清理没做成"):
+            if leftovers := await asyncio.to_thread(sweep_leftovers, pid_alive):
+                logger.warning("discard key export leftovers removed", count=leftovers)
     except Exception:
         logger.warning("discard key export leftovers cleanup failed", exc_info=True)
     # (fork) 上次删除弃置片数据没清完的部分补做; 旧弃置记录里只有密码指纹的, 补上钥匙编号
     try:
-        await backfill_discard_key_ids(repo, config.hot.discard)
-        await repo.sync_discard_packs()  # (fork) 存量弃置记录补进包登记 (可重复跑), 须在补做删除之前
-        pending = await finish_pending_deletes(repo, resource_store, DeleteStores(lineage_store, sources_store))
-        if pending.lineage_error or pending.sources_error or pending.resource_failures:
-            logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
+        with failures.startup("discard_pending", "启动时弃置数据的待删步骤没做完"):
+            await backfill_discard_key_ids(repo, config.hot.discard)
+            await repo.sync_discard_packs()  # (fork) 存量弃置记录补进包登记 (可重复跑), 须在补做删除之前
+            pending = await finish_pending_deletes(repo, resource_store, DeleteStores(lineage_store, sources_store))
+            if pending.lineage_error or pending.sources_error or pending.resource_failures:
+                logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
     except Exception:
         logger.warning("pending discarded data cleanup failed", exc_info=True)
     for warning in await asyncio.to_thread(rar_warnings, config.hot.discard):  # (fork)
@@ -569,21 +622,34 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 评分是派生列: 升级迁移只回填旧口径, 这里按当前配置重算一次; 须先于 worker, 避免与抓取写入交错.
     try:
-        rating_changed = await repo.recompute_ratings(hot.rating)
+        with failures.startup("ratings", "启动时评分重算没做成"):
+            rating_changed = await repo.recompute_ratings(hot.rating)
     except Exception:
         logger.warning("rating recompute failed", exc_info=True)
     else:
         logger.info("ratings recomputed", changed=rating_changed)
 
+    await settle_manual_genre_mappings(repo, tag_target(hot))  # (fork) 脚本写进的手工映射一次性核对; 须先于自动重跑
+
     await backfill_series_state(repo)  # (fork, 12-21 系列门槛) 补算存量系列的激活状态; 须先于 worker
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
     try:
-        duration_summary = await check_durations(repo, hot.video_info)
+        with failures.startup("durations", "启动时片长核对没做成, 该进待审的可能没进"):
+            duration_summary = await check_durations(repo, hot.video_info)
     except Exception:
         logger.warning("duration recheck failed", exc_info=True)
     else:
         logger.info("durations rechecked", changed=duration_summary.changed)
+    if holds_ok:  # (fork) 撤了待审而整理一直没排上的存量
+        try:
+            restored, unknown = await restore_held_organize(repo)
+        except Exception as exc:
+            logger.warning("held organize restore failed", exc_info=True)
+            failures.note("restore_held_organize", "启动时补排整理没做成", exc, threshold=1, hint=failures.NEXT_START)
+        else:
+            if restored or unknown:
+                logger.warning("held organize restored", restored=restored, not_queued=unknown)
 
     facet_rule_rerun = FacetRuleRerun(repo, lambda: lineage_store)  # (fork) 规则登记的自动重跑
     post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)
@@ -602,7 +668,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         on_groups_settled=settled_hooks(
             *(
                 skip_while_holds_broken(repo, hook)  # (fork) 暂停处理清单坏着时不排自动重跑
-                for hook in (facet_rule_rerun.on_groups, post_batch_dedup.on_groups, outputs_stale_auto.on_groups)
+                for hook in (
+                    facet_rule_rerun.on_groups,
+                    post_batch_dedup.on_groups,
+                    outputs_stale_auto.on_groups,
+                    request_on_groups,  # 空条目清理
+                )
             )
         ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
         on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
@@ -612,6 +683,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         ),  # (fork) 与重建 worker 时同一个构造
     )
     repo.set_group_notifier(worker.notify_groups)
+    if paused := pause_state.load(cold.data_dir):  # (fork) 重启前按下的暂停还在
+        worker.set_paused(True)
+        logger.warning("worker stays paused across restart", paused_by=paused.by, paused_at=paused.at.isoformat())
     resume_pending = False
     resume_scope: frozenset[int] = frozenset()
     policy = hot.worker.resume_on_start
@@ -631,6 +705,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 worker.set_paused(True)
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
+    try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
+        if revived := await repo.requeue_transient_failed(REQUEUE_ON_SHUTDOWN):
+            logger.info("tasks failed on temporary resource shortage requeued", count=revived)
+    except Exception:
+        logger.warning("requeue of transient failures failed", exc_info=True)
     await align_queued_priorities(repo, hot)  # (fork) 交互任务提档: 排队中的存量按设置校正
     await resolve_filled_elsewhere(
         repo, hot
@@ -638,12 +717,13 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     await cancel_unneeded_followups(repo, hot)  # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
     await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
     try:  # (fork) 规则登记还没重跑过的: 影片 → 演员 → 分类依次排上 (不调模型); 上次做完没来得及记的先补记
-        if holds_ok:
-            await facet_rule_rerun.queue()
+        with failures.startup("rule_rerun", "规则登记的自动重跑没排上, 库里数据停在旧规则"):
+            if holds_ok:
+                await facet_rule_rerun.queue()
     except Exception:
         logger.error("rule rerun queue failed", exc_info=True)
     try:  # (fork) 中字判定规则升版: 存量字幕只读重判一次 (平时只有用户扫描媒体库才重判)
-        with as_system_origin():
+        with failures.startup("subtitle_rejudge", "中字判定的存量重判没排上"), as_system_origin():
             await queue_subtitle_rejudge(repo)
     except Exception:
         logger.warning("subtitle rejudge queue failed", exc_info=True)
@@ -651,16 +731,21 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if holds_ok:
         await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     try:  # (fork) 自动重跑做完、分组通知没到就重启的: 补排那次 NFO 过期检查
-        await skip_while_holds_broken(repo, outputs_stale_auto.on_groups)([])
+        with failures.startup("stale_check", "NFO 过期检查补排没做成"):
+            await skip_while_holds_broken(repo, outputs_stale_auto.on_groups)([])
     except Exception:
         logger.warning("outputs stale check resume failed", exc_info=True)
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
     try:
-        await sweep_unscraped_actors(repo, hot)
+        with failures.startup("unscraped_actors", "未刮削演员的补扫没做成"):
+            await sweep_unscraped_actors(repo, hot)
     except Exception:
         logger.warning("unscraped actor sweep failed", exc_info=True)
     try:  # 新增 / 新启用的资料站对存量演员补抓一次 (之后的变化由演员站点重排调度每轮检查)
-        with as_system_origin():  # 启动补抓是系统自动排的: 归当天「系统任务」组, 不进手动零散组
+        with (
+            failures.startup("actor_backfill", "资料站存量补抓与作品署名回填没排上"),
+            as_system_origin(),
+        ):  # 启动补抓是系统自动排的: 归当天「系统任务」组, 不进手动零散组
             await sync_new_profile_sites(repo, hot, factory)
             await note_past_first_fetch_failures(repo, sources_runtime.get_store(), hot.actor_scraping.profile_sites)
             await queue_avbase_credit_backfill(repo, hot)  # avbase 旧快照补作品署名 (只一次); 补齐后由最新艺名规则定名
@@ -693,6 +778,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
     loop_watch_task = asyncio.create_task(watch_event_loop())  # (fork) 事件循环停住时记下停在哪
+    image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批, 暂停名单读不出时不做)
+        run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir) if holds_ok else asyncio.sleep(0)
+    )
+    backup_cleanup_task = asyncio.create_task(run_backup_cleanup_daily(backup_cleanup))  # (fork)
 
     watcher_service = None
     try:
@@ -792,12 +881,21 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     retranslate_task = asyncio.create_task(  # (fork) 翻译失败的自动重译
         AutoRetranslate(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
     )
+    retry_counts = RetryCounts(cold.data_dir / RETRY_COUNTS_FILE)  # (fork) 重试次数重启不清零
     dedup_retry_task = asyncio.create_task(
-        AutoDedupRetry(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
+        AutoDedupRetry(repo, lambda: config.hot, counts=retry_counts).run() if holds_ok else asyncio.sleep(0)
     )  # (fork) 查重待审因模型失败的自动重判
     model_rerun_task = asyncio.create_task(
-        AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store).run() if holds_ok else asyncio.sleep(0)
+        AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store, counts=retry_counts).run()
+        if holds_ok
+        else asyncio.sleep(0)
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
+    rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
+        rejudge_translations(repo, lineage_store, config.hot) if holds_ok else asyncio.sleep(0)
+    )
+    orphan_sweep_task = asyncio.create_task(  # (fork) 没有影片用的空条目: 有请求时与每天各清一次
+        OrphanSweep(repo, cold.db_path, cold.data_dir).run() if holds_ok else asyncio.sleep(0)
+    )
 
     logger.info("amane service ready")
     return AppSession(
@@ -817,6 +915,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _retranslate_task=retranslate_task,  # (fork)
         _dedup_retry_task=dedup_retry_task,  # (fork)
         _model_rerun_task=model_rerun_task,  # (fork)
+        _rejudge_task=rejudge_task,  # (fork)
+        _orphan_sweep_task=orphan_sweep_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
+        _backup_cleanup_task=backup_cleanup_task,  # (fork)
         _loop_watch_task=loop_watch_task,  # (fork)
+        _image_upkeep_task=image_upkeep_task,  # (fork)
     )

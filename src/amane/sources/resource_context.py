@@ -20,6 +20,7 @@ from typing import Any
 
 import structlog
 
+from .. import failures  # (fork)
 from ..observability.recorder import get_task_id
 from . import runtime
 
@@ -162,17 +163,18 @@ async def note_resource_fetch(url: str, outcome: str, **fields: Any) -> None:
     if store is None or not url or url.startswith("derived:"):
         return
     try:
-        ctx = _ctx.get()
-        values: dict[str, Any] = dict(fields)
-        if ctx is not None:
-            values.setdefault("subject_kind", ctx.subject_kind)
-            values.setdefault("subject_key", ctx.subject_key)
-            values.setdefault("metadata_id", ctx.metadata_id)
-            values.setdefault("actor_id", ctx.actor_id)
-            values.setdefault("site_key", ctx.sites.site_of(url))
-        if values.get("task_id") is None:
-            values["task_id"] = ctx.task_id if ctx is not None and ctx.task_id is not None else get_task_id()
-        await store.record_resource_fetch(url=url, outcome=outcome, **values)
+        with failures.watch("resource_note", "下载观测没记进来源库"):
+            ctx = _ctx.get()
+            values: dict[str, Any] = dict(fields)
+            if ctx is not None:
+                values.setdefault("subject_kind", ctx.subject_kind)
+                values.setdefault("subject_key", ctx.subject_key)
+                values.setdefault("metadata_id", ctx.metadata_id)
+                values.setdefault("actor_id", ctx.actor_id)
+                values.setdefault("site_key", ctx.sites.site_of(url))
+            if values.get("task_id") is None:
+                values["task_id"] = ctx.task_id if ctx is not None and ctx.task_id is not None else get_task_id()
+            await store.record_resource_fetch(url=url, outcome=outcome, **values)
     except Exception:
         logger.error("resource fetch note failed", url=url, outcome=outcome, exc_info=True)
 

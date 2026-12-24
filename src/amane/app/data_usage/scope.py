@@ -23,7 +23,7 @@ from .models import DataUsageType
 RESOURCES_DIRNAME = "resources"
 
 _DB_NAMES = frozenset({"amane.db", "amane.db-wal", "amane.db-shm", "amane.db-journal"})
-_BACKUP_PREFIX = "amane.db.pre-migrate-"
+_BACKUP_NAME = re.compile(r".+\.db\..+\.bak(\.part)?(-wal|-shm|\.json)?")  # (fork) 全部库的备份; 能不能删由保留规则决定
 _CONFIG_NAMES = frozenset({"config.toml", API_TOKEN_FILE, IMAGE_TOKEN_FILE})
 _TRANSLATION_NAMES = frozenset(
     {"translations.db", "translations.db-wal", "translations.db-shm", "translations.db-journal"}
@@ -46,7 +46,7 @@ _DIR_TYPES: dict[str, DataUsageType] = {
 
 DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.DATABASE: "amane.db",
-    DataUsageType.DATABASE_BACKUP: f"amane.db.pre-migrate-*.bak, {BACKUP_DIRNAME}",
+    DataUsageType.DATABASE_BACKUP: f"*.db.*.bak, {BACKUP_DIRNAME}",
     DataUsageType.CONFIG: "config.toml, token, image_token",
     DataUsageType.IMAGE_CACHE: RESOURCES_DIRNAME,
     DataUsageType.TRAILER_CACHE: RESOURCES_DIRNAME,
@@ -81,7 +81,7 @@ def classify_data_name(name: str) -> DataUsageType | None:
         return None
     if name in _DB_NAMES:
         return DataUsageType.DATABASE
-    if name.startswith(_BACKUP_PREFIX) and name.endswith(".bak"):
+    if _BACKUP_NAME.fullmatch(name):
         return DataUsageType.DATABASE_BACKUP
     if name in _CONFIG_NAMES:
         return DataUsageType.CONFIG

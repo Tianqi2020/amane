@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import TaskType
 from ..db.task_group_context import as_system_origin
 from ..handlers.models import NameLocalizePayload
@@ -89,7 +90,8 @@ class NameLocalizeAuto:
         await asyncio.sleep(FIRST_DELAY)
         while True:
             try:
-                task_id = await self.tick()
+                with failures.watch("name_localize_auto", "名字本地化自动检查一直失败"):
+                    task_id = await self.tick()
             except Exception:
                 logger.warning("name localize auto check failed", exc_info=True)
             else:

@@ -105,6 +105,7 @@ type CommonT = ReturnType<typeof useTranslation<"common">>["t"];
 function settingsSection(code: string): string {
   if (code.startsWith("forum_")) return "forum";
   if (code === "corner_window_required" || code === "surfshark_unavailable") return "network";
+  if (code === "database_backup_cleanup") return "data"; // (fork)
   return "scraping";
 }
 
@@ -116,6 +117,7 @@ function suspendedUntil(alert: SystemAlertResponse): string {
 
 function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
+  if (alert.code === "background_failure") return alert.params.title ?? ""; // (fork)
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.title", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.title", { site });
@@ -134,6 +136,9 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   }
   if (alert.code === "surfshark_unavailable") {
     return t("systemAlerts.surfsharkUnavailable.title"); // (fork)
+  }
+  if (alert.code === "database_backup_cleanup") {
+    return t("systemAlerts.backupCleanup.title"); // (fork)
   }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
@@ -167,6 +172,13 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
 
 function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
+  if (alert.code === "background_failure") {
+    // (fork)
+    return t("systemAlerts.backgroundFailure.body", {
+      reason: alert.params.reason ?? "",
+      hint: alert.params.hint ?? "",
+    });
+  }
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.body", {
@@ -198,6 +210,17 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
       kept: alert.params.kept ?? "0",
       detail: alert.params.detail ?? "",
     });
+  }
+  if (alert.code === "database_backup_cleanup") {
+    // (fork)
+    return alert.params.reason
+      ? t("systemAlerts.backupCleanup.stopped", {
+          detail: alert.params.detail || alert.params.reason,
+        })
+      : t("systemAlerts.backupCleanup.body", {
+          value: alert.params.count ?? "",
+          detail: alert.params.detail ?? "",
+        });
   }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.body", {

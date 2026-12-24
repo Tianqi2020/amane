@@ -70,6 +70,10 @@
     "progress": "Progress",
     "logs": "Task Logs"
   },
+  "warnings": {
+    "title": "Finished with problems",
+    "item": "{{step}} ({{subject}}): {{reason}} × {{count}}"
+  },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",
   "benchmark": {
@@ -850,6 +854,7 @@
     "running": "Running",
     "done": "Done",
     "failed": "Failed",
+    "cancelled": "Cancelled",
     "doneFailed": "Done, {{count}} follow-up failed",
     "doneFailed_one": "Done, {{count}} follow-up failed",
     "doneFailed_other": "Done, {{count}} follow-ups failed",
@@ -1463,7 +1468,9 @@
   },
   "worker": {
     "pause": "Pause",
-    "resume": "Resume"
+    "resume": "Resume",
+    "pausedByUser": "You paused the task engine at {{time}} (it stays paused after a restart)",
+    "pausedBySystem": "A script paused the task engine at {{time}} (it stays paused after a restart)"
   },
   "groups": {
     "kind": {

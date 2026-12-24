@@ -132,7 +132,7 @@ async def _delete(repo: Repository, record: dict[str, Any], report: RecoveryRepo
         report.kept.append(f"{label}: 片库文件夹读不到")
         return False
     gone = [Path(p) for p in record["targets"] if not _exists(p)]
-    await DeleteHandler(repo, None)._delete_index_rows(record["library_id"], gone)  # type: ignore[arg-type]
+    await DeleteHandler(repo, None)._delete_index_rows(record["library_id"], gone)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     report.finished.append(f"{label}: {len(gone)}/{len(record['targets'])} 项已删")
     return True
 

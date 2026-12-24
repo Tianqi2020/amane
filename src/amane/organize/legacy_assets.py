@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..enums import ActorGender
 from ..media.file_type import detect_media_type, is_image_mime
 from ..utils.path import path_key
@@ -258,7 +259,10 @@ def _images_in(directory: Path, exclude_dir: Path | None) -> list[Path]:
         if not directory.is_dir():
             return []
         files = [p for p in directory.iterdir() if p.suffix.lower() in IMAGE_EXTENSIONS and _is_image_file(p)]
-    except OSError:
+    except FileNotFoundError:
+        return []
+    except OSError as exc:  # (fork) 读不出不是「没有旧图」
+        task_issues.warn("找旧图 (目录读不出, 这次没用上)", directory.name, exc)
         return []
     return sorted(files, key=_natural_key)
 

@@ -53,6 +53,10 @@
     "progress": "进度",
     "logs": "任务日志"
   },
+  "warnings": {
+    "title": "做完了, 但有问题",
+    "item": "{{step}} ({{subject}}): {{reason}} × {{count}}"
+  },
   "empty": "暂无任务",
   "listLoadFailed": "任务列表加载失败",
   "benchmark": {
@@ -775,6 +779,7 @@
     "running": "运行中",
     "done": "已完成",
     "failed": "失败",
+    "cancelled": "已取消",
     "doneFailed": "已完成, 后续失败 {{count}}",
     "donePending": "已完成, 后续排队 {{count}}"
   },
@@ -1382,7 +1387,9 @@
   },
   "worker": {
     "pause": "暂停",
-    "resume": "恢复"
+    "resume": "恢复",
+    "pausedByUser": "你在 {{time}} 暂停了任务引擎（重启后仍是暂停）",
+    "pausedBySystem": "脚本或线程在 {{time}} 暂停了任务引擎（重启后仍是暂停）"
   },
   "groups": {
     "kind": {

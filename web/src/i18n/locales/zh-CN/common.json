@@ -284,6 +284,9 @@
     "kept": "origin.kept"
   },
   "systemAlerts": {
+    "backgroundFailure": {
+      "body": "原因: {{reason}}。{{hint}}"
+    },
     "title": "系统告警",
     "retry": "重试",
     "openSettings": "打开设置",
@@ -351,6 +354,11 @@
     "manualOpsRecovered": {
       "title": "上次中断的写盘操作已处理",
       "body": "程序被中途关闭时正在进行的弃置、删除或回收: 做完 {{finished}} 项, 退回 {{reverted}} 项, 拿不准没动 {{kept}} 项 (没有删掉任何原文件)。{{detail}}"
+    },
+    "backupCleanup": {
+      "title": "数据库备份清理需要处理",
+      "body": "有 {{value}} 处提醒: {{detail}}. 到数据用量页看每一条怎么处理.",
+      "stopped": "清理没做成 ({{detail}}). 到数据用量页看原因."
     }
   },
   "dictField": {
@@ -374,6 +382,7 @@
     "retentionSettings": "保留期设置",
     "logSettings": "日志保留设置",
     "trashSettings": "回收站保留设置",
+    "backupSettings": "备份保留设置",
     "browserSettings": "浏览器后端设置",
     "dedupAt": "到{{place}}查找重复",
     "studioPage": "片商分类页",

@@ -37,12 +37,12 @@ async def test_worklog_row_queued_while_locked_and_written_later(
 
     with monkeypatch.context() as m:
         m.setattr(worklog, "_write_rows", locked)
-        await log.record(worklog.WorkResult.SUCCESS, number="AIAV-001")
-        await log.record(worklog.WorkResult.SUCCESS, number="AIAV-002")
+        await log.record(worklog.WorkResult.SUCCESS, number="AIAV-001", source="AIAV-001.mp4")
+        await log.record(worklog.WorkResult.SUCCESS, number="AIAV-002", source="AIAV-002.mp4")
     assert not (out / worklog.WORK_LOG_FILENAME).exists()
     monkeypatch.setattr(worklog, "_write_rows", real)
 
-    await log.record(worklog.WorkResult.SUCCESS, number="AIAV-003")
+    await log.record(worklog.WorkResult.SUCCESS, number="AIAV-003", source="AIAV-003.mp4")
 
     text = (out / worklog.WORK_LOG_FILENAME).read_text(encoding="utf-8-sig")
     assert [n for n in ("AIAV-001", "AIAV-002", "AIAV-003") if text.count(n) == 1] == [
@@ -51,7 +51,7 @@ async def test_worklog_row_queued_while_locked_and_written_later(
         "AIAV-003",
     ]
     assert text.index("AIAV-001") < text.index("AIAV-003")
-    await log.record(worklog.WorkResult.SUCCESS, number="AIAV-004")  # 队列已清, 不重复补
+    await log.record(worklog.WorkResult.SUCCESS, number="AIAV-004", source="AIAV-004.mp4")  # 队列已清, 不重复补
     assert (out / worklog.WORK_LOG_FILENAME).read_text(encoding="utf-8-sig").count("AIAV-001") == 1
 
 

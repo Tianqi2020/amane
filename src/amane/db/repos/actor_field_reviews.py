@@ -10,6 +10,7 @@ from sqlalchemy import or_
 from sqlmodel import col, select
 
 from ...aggregate.actor_dup import normalize_id
+from ...aggregate.actor_unverified import AUTO_UNVERIFIED
 from ...enums import LIBRARY_SITE, ActorField, ActorGender
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
@@ -94,6 +95,8 @@ class ActorFieldReviewDraft:
     reason: str
     resolution: str | None = None
     """非空表示这一条程序已按规则定了 (如 ``auto_priority``), 直接记为已结案 (候选保留, 用户可在审核页看到并改判)."""
+    evidence_digest: str = ""
+    """(fork) 程序结案时依据的指纹 (接在行指纹后面): 依据变了, 结案行按新结论改写."""
 
 
 @dataclass(frozen=True)
@@ -192,15 +195,22 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             by_field = {row.field: row for row in rows}
             wanted = {draft.field for draft in drafts}
             for row in rows:
-                if row.status is ActorFieldReviewStatus.PENDING and row.field not in wanted:
+                stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
+                if stale and row.field not in wanted:
                     await session.delete(row)
             for draft in drafts:
                 row = by_field.get(draft.field)
-                fingerprint = draft_fingerprint(draft)
+                base = draft_fingerprint(draft)
+                fingerprint = f"{base}+{draft.evidence_digest}" if draft.evidence_digest else base
                 if (
                     row is not None
                     and row.status is ActorFieldReviewStatus.RESOLVED
-                    and row.fingerprint in ("", fingerprint)
+                    # (fork) 用户结的案只看候选变没变; 程序结的案连依据指纹一起看
+                    and (
+                        row.fingerprint.partition("+")[0] in ("", base)
+                        if is_manual_resolution(row.resolution)
+                        else row.fingerprint in ("", fingerprint)
+                    )
                 ):
                     continue  # 用户已处理且候选没变 (旧行没有指纹: 不重开)
                 if row is None:
@@ -529,7 +539,13 @@ async def revert_corrections_in_session(
         if actor is None:
             result.skipped.append(f"{label} 演员已不存在")
             continue
-        if row.kind == "alias":
+        if row.kind == "split":  # (fork)
+            from .actor_split import revert_split_in_session
+
+            if why := await revert_split_in_session(session, row, actor):
+                result.skipped.append(f"{label} {why}")
+                continue
+        elif row.kind == "alias":
             name = str(row.old_value)
             taken = (
                 await session.exec(

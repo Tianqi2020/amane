@@ -20,7 +20,9 @@ from typing import Any
 
 import structlog
 
-from ...aggregate.identity import (
+from ...aggregate.identity import (  # (fork)
+    FALLBACK_DIMENSION,
+    RESCUE_UNVERIFIED_DIMENSION,
     FileWitness,
     SiteView,
     actor_entity_scope,
@@ -29,9 +31,11 @@ from ...aggregate.identity import (
     judge_sites,
     protected_first_site,
 )
+from ...aggregate.identity_corroboration import corroborating_sites  # (fork)
 from ...aggregate.rescue import is_rescue_snapshot
 from ...aggregate.stale import IDENTITY_MARK, vote_sources
 from ...crawlers.models import MediaMetadata
+from ...crawlers.same_number import UNDECIDED_DIMENSION
 from ...crawlers.sites.wayback_mgstage import mgs_detail_url
 from ...db.models import (
     IdentityReview,
@@ -175,7 +179,9 @@ class IdentityRejudger(RowRejudger):
             )
         plain = [d for d in row.differences if not d.get("context")]
         expected = IdentityReviewsRepoMixin._duration_differences(mismatch)
-        if row.reason == mismatch.reason and plain == expected:
+        runtime_note = IdentityReviewsRepoMixin._site_runtime_context(site_map, mismatch)  # (fork)
+        noted = not runtime_note or runtime_note[0] in row.differences
+        if row.reason == mismatch.reason and plain == expected and noted:
             return RejudgeOutcome.KEEP, mismatch.reason, {}
         gap = explain_duration_gap(
             await self._site_runtimes(row.metadata_id),
@@ -192,6 +198,7 @@ class IdentityRejudger(RowRejudger):
                 "differences": [
                     *expected,
                     *IdentityReviewsRepoMixin._duration_gap_context(gap),
+                    *runtime_note,
                 ],
             },
         )
@@ -224,6 +231,18 @@ class IdentityRejudger(RowRejudger):
         doubted = sorted({str(d["site"]) for d in row.differences if d.get("site")})
         if meta is None or not doubted:
             return RejudgeOutcome.NEEDS_RESCRAPE, "含站级存疑 (哪个站对), 要重刮核对才能判", {}
+        only_sources = set(row.difference_reasons) <= {"source_conflict", "witness_conflict"}
+        if only_sources and not any(
+            d.get("field") in (FALLBACK_DIMENSION, RESCUE_UNVERIFIED_DIMENSION, UNDECIDED_DIMENSION)
+            for d in row.differences
+        ):  # (fork) 文件片长与标题已经证明了哪一边
+            proof = corroborating_sites(meta.raw or {}, doubted, await self._repo.copy_duration(row.media_file_id))
+            if proof:
+                return (
+                    RejudgeOutcome.AUTO,
+                    f"文件片长与标题已经印证: {'、'.join(proof)} 与文件吻合, {'、'.join(doubted)} 按别的版次 / 别的片处理",
+                    {"rule": "file_corroborated", "main": proof},
+                )
         raw = vote_sources(meta.raw)  # 保留带 _identity 的快照: 被点名的站恰好带着这个标记
         items: list[tuple[str, MediaMetadata]] = []
         seen: set[str] = set()

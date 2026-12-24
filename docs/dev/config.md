@@ -153,7 +153,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `unmask` (Hot)
 
-`enabled` (默认开, 刮削时还原打码字词)、`lexicon_auto` (默认开; 关闭后没有来源明文的打码一律进审核)、`maker_masks` (默认开, 也还原片商自己的伏字)、`tags` (默认开, 补回来源站整词删掉的敏感类别; 只有一个收录站给的也补, 依据记下可撤回)、`minor_words` (默认开; 涉及未成年的词 中学生、JK、ロリ 等照常按依据还原, 只有多种写法时进审核; 关闭后不论依据一律进审核、标题里保持打码)、`tag_exclude_sources` (默认空; 补回被删的类别时不采信这些来源, 只有它们给了的类别不再补, 用来按来源撤回). 都只影响之后刮削的影片, 属来历的 `aggregate` 步骤. 判定见 [task-system.md](task-system.md) 字段级多源聚合.
+`enabled` (默认开, 刮削时还原打码字词)、`lexicon_auto` (默认开; 关闭后没有来源明文的打码一律进审核)、`maker_masks` (默认开, 也还原片商自己的伏字)、`tags` (默认开, 补回来源站整词删掉的敏感类别; 只有一个收录站给的也补, 依据记下可撤回)、`minor_words` (默认开, 已恒为开; 涉及未成年的词 中学生、JK、ロリ 等只按明文还原: 来源写明、同片别处写出或人工判定, 否则保留打码、不进审核、不问大模型)、`tag_exclude_sources` (默认空; 补回被删的类别时不采信这些来源, 只有它们给了的类别不再补, 用来按来源撤回). 都只影响之后刮削的影片, 属来历的 `aggregate` 步骤. 判定见 [task-system.md](task-system.md) 字段级多源聚合.
 
 ## `video_info` (Hot)
 
@@ -163,13 +163,15 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). 三项设置 (设置页「来源库」一节, 用户 2026-12-12 定): `retention_days` (默认 183 (旧默认 6 个月的换算), 范围 1 ~ 3650 天; 旧键 `retention_months` 加载时由 `SourcesConfig` 的 before 校验器换算成天, 一个月按 30.4375 天四舍五入, 新旧键同时在时以新键为准); `purge_scope` (单选, 默认 `superseded_only` 只清被新版本取代、取代时间超过保留期的旧快照; `all` 连超期没再出现 (最后一次观测早于保留期) 的当前快照也清, 预览与确认框有明显警告; 两种范围下 `superseded_by = 0` 的行 (回填来的、该站该片仅有的最新一份) 与第二层还在引用的快照都永不清; 当前快照只在 `all` 范围下才可能被清, `resource_fetches` 同理按网址: 每个网址最新一条永不清, 其余被取代且过了保留期的旧行进回收包); `auto_purge` (默认关; 与范围 `all` 同时开着时每天会自动清掉超期的当前版本, 不经预览和确认, 设置说明里写明了, 设置页没有按字段的警告机制所以没加警告) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环), 关着只在「数据」页手动清, 自动与手动用同一份范围和天数. 预览返回 `retention_days`, 真清必须带回它, `purge_log` 新行记 `retention_days` (表结构 v7 补列; 旧行的 `retention_months` 原样保留, 还原 / 到期写的 `restore` / `expire` 行把两列都从原行抄过去; 回收包的 manifest 不记保留期, 所以旧包不受影响). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
 
+(fork) 「搜不到」的旧搜索页: 同一对象同一站之后又有更新的「搜不到」、且旧的那次早于保留期分界时, 它的搜索页 (网址是搜索 / 查询接口) 页面记录随清理任务一并清; 详情页和最新那次的页面不动, `fetch_attempts` 行保留.
+
 ## `test_mode` (Hot)
 
 `enabled` 的默认值读环境变量 `AMANE_DEV` (`default_factory`), 显式配置优先. runtime 启动与每次 rebuild 都按它设置账本的 active; 语义见 [task-system.md](task-system.md) 测试模式.
 
 ## `completeness` (Hot)
 
-`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」「来源没有」筛选、卡片标记与自动联网补查 ([lineage.md](lineage.md)) 按它算; 它是列表字段, PATCH 整条替换不会丢别的设置.
+`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」「来源没有」筛选、卡片标记与自动联网补查 (可补项另受 `scraping.online_backfill` 控制) ([lineage.md](lineage.md)) 按它算; 它是列表字段, PATCH 整条替换不会丢别的设置.
 
 ## `feature_tags` (Hot)
 
@@ -182,6 +184,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 ## `watermark` (Hot)
 
 只在 ORGANIZE 落盘封面时绘制 (「更新文件标记」同口径), 不修改 Resource; `targets` (`poster` / `thumb` 的列表, 默认只含 `poster`, 旧配置缺此项取默认) 决定打在哪些图上, 判据是「总开关开着且图在 `targets` 里」(整理放图器 `_stamps_target` 与「更新文件标记」各自判断, 配置类不提供方法): 不在其中的图写干净的源图, 「更新文件标记」会把库里旧的带角标图重做成干净图; fanart 从不打角标, 无旧 fanart 时仅当水印总开关关着才用库里的 thumb 补 fanart (库里的 thumb 可能是旧版本打过角标的, 不看 targets); 片库 CSS overlay 不读 `enabled`. 角标高度 = 图高 × `scale` (不按宽、不按 PNG 原图像素); `corners` 是 `x-frozen-keys` 五类到四角的映射 (取值 `none` 表示该类不加角标, 其余类不受影响), 同角按中字 / 无码 / 破解 / 流出 / 分辨率向内叠. PNG 覆盖仍是 `{data_dir}/watermarks/{stem}.png`; `480p` / `720p` 在同一目录层内回退别名 `sd` / `hd`.
+
+## `backup` (Hot, fork)
+
+数据库备份的保留规则: `enabled` (自动清理开关, 默认开; 不管手动清理)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限). 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
 
 ## 本批新增设置 (fork)
 

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures  # (fork)
 from ..library.outputs import OutputBasis, fields_digest
 from ..media.nfo import basis_field_hashes, render_settings_fingerprint
 from . import runtime as lineage_runtime
@@ -63,15 +64,16 @@ async def basis_for(
     if store is None:
         return None
     try:
-        sources = await sources_digest(store, metadata.lineage_judgment_id)
-        fields = basis_field_hashes(metadata, actor_genders=actor_genders, options=options)
-        return OutputBasis(
-            judgment_id=metadata.lineage_judgment_id,
-            values_digest=fields_digest(fields),
-            fields=fields,
-            sources_digest=sources,
-            settings=render_settings_fingerprint(options),
-        )
+        with failures.watch("nfo_basis", "NFO 依据没记下, 这些 NFO 的过期检查失效"):
+            sources = await sources_digest(store, metadata.lineage_judgment_id)
+            fields = basis_field_hashes(metadata, actor_genders=actor_genders, options=options)
+            return OutputBasis(
+                judgment_id=metadata.lineage_judgment_id,
+                values_digest=fields_digest(fields),
+                fields=fields,
+                sources_digest=sources,
+                settings=render_settings_fingerprint(options),
+            )
     except Exception:
         logger.warning("nfo basis unavailable, writing without basis", number=metadata.number, exc_info=True)
         return None

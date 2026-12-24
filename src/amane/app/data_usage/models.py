@@ -182,6 +182,8 @@ class DataClearStatus(StrEnum):
     FAILED = "failed"
     NOTHING = "nothing"
     """范围内已经没有东西可清."""
+    STARTED = "started"
+    """(fork) 已交给后台执行 (数据库备份), 结果见备份清理状态接口."""
 
 
 class DataClearResult(BaseModel):

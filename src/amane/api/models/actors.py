@@ -94,6 +94,9 @@ class ActorResponse(BaseModel):
         default=None, description="简介译文记录 (第二层), 仅详情"
     )
     tagline: str | None = None
+    """(fork) 显示值: 有译文时是译文."""
+    tagline_original: str | None = None
+    """(fork) 来源给的原文."""
     image_urls: list[str] = Field(default_factory=list)
     provider_ids: dict[str, str] = Field(default_factory=dict)
     source_urls: dict[str, str] = Field(default_factory=dict)

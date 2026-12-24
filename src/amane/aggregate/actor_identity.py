@@ -66,6 +66,7 @@ from .actor_identity_rules import (
     profile_field_count,
 )
 from .actor_overview_pick import prefer_wiki_overview  # (fork)
+from .actor_profile_fix import PROFILE_KEYS, sane_profile
 from .birthday_precision import PlaceholderTable
 from .birthday_slip import agreeing_sites, better_day, slipped_placeholders, widest_backed  # (fork)
 from .name_strength import is_generic_name, is_weak_name
@@ -525,6 +526,8 @@ class FieldVote:
     """胜出取值有几个独立来源组支持 (含算票的库内值); 打平 / 冲突 / 没数时为 0. >= 2 才记「多源核对采用」(``aggregate.actor_basis``)."""
     single_source: bool = False
     """冲突的缘由: 新值只有一个来源、与库里没核对过的已有值差一年以上 (``SINGLE_SOURCE_REVIEW_FIELDS``), 保留库内值转人工审."""
+    settled: str = ""
+    """(fork) 非空: 原本是冲突, 按规则定了 (``aggregate/actor_conflict_settle.py``), 这是依据; 调用方记一条已结案的记录."""
     alt_years: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """生日: 与胜者月日相同、只差年份的其它取值及给出它们的站点 (默认年份取档次高的来源; 另一个年份留在第二层, 标明来源)."""
     tiebreak: str = ""
@@ -1057,6 +1060,8 @@ class Resolution:
     """(fork, 用户 12-21) 她已证实的名字: 展示名、直接作品核对通过的页面主名 / 现名、影片侧佐证的署名. 这些名字的假名 / 罗马字写法不受别名拦截."""
     same_person_claims: tuple[tuple[str, PageClaim], ...] = ()
     """(fork, 用户 12-21) 同一外部页库里另一位也有快照, 页面上的名字同时列着两人的展示名: ``(站, 对方)``, 调用方记「可能同一人」待审."""
+    closures: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    """(fork) 没采用的页面的结案 (``aggregate/actor_unverified.py``): 站 -> ``(resolution, 依据, 依据指纹)``."""
 
     @property
     def unchecked_sites(self) -> list[str]:
@@ -1362,6 +1367,11 @@ def resolve_site_results(
     _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
     _release_by_cross_site_numbers(present, res.assessments)
+    from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
+
+    apply_chain(res, present, refs, display_name)  # (fork) 经她核对通过的页面能证明是她的
+    from .actor_conflict_settle import settle_votes  # (fork) 同上
+
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
         if site in res.assessments and ids:
             res.assessments[site] = dataclasses.replace(
@@ -1542,6 +1552,7 @@ def resolve_site_results(
         site: meta.model_copy(update={"birthday": None}) if site in res.far_birthday_sites else meta
         for site, meta in voting.items()
     }
+    voting = {site: sane_profile(meta) for site, meta in voting.items()}  # (fork) 英寸三围、不是地名的出身地
     res.votes = vote_fields(
         voting,
         evidence,
@@ -1554,9 +1565,14 @@ def resolve_site_results(
         height_gap=height_gap,
     )
     apply_year_only_rule(res.votes)
+    current = {**(library or {}), **(stored or {})}
+    settle_votes(
+        res.votes, voting, evidence=evidence, stored=current, verified=set(library or {}), order=order, tiers=tiers
+    )  # (fork)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
+    settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
 
 
@@ -1627,6 +1643,30 @@ def _page_name_is_hers(
     return bool((own & hers) - {""})
 
 
+_NAME_QUALIFIER = re.compile(r"[（(][^（）()]*[）)]\s*$")
+
+
+def _shares_works(
+    site: str,
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    display_name: str | None,
+) -> bool:
+    """(fork) 页面作品表与任一个作品核对通过的页面重合 ``CROSS_SITE_MIN_COMMON`` 部以上 (不限来源组): 不因生日判成别人.
+    页面主名带站点用来区分同名者的括号后缀 (``甲（熟女）``)、而库里她的影片一部都不在表里的除外: 那是同名的另一位."""
+    page = present[site]
+    suffix = _NAME_QUALIFIER.search(page.name or "")
+    if suffix and not _NAME_QUALIFIER.search(display_name or "") and not res.assessments[site].common:
+        return False
+    mine = {fold_number(n) for n in page.film_numbers if n}
+    return any(
+        len(mine & {fold_number(n) for n in other.film_numbers if n}) >= CROSS_SITE_MIN_COMMON
+        for name, other in present.items()
+        if name != site and name not in res.status and evidence.get(name) is Evidence.CONFIRMED
+    )
+
+
 def _apply_birthday_contradiction(
     res: Resolution,
     present: Mapping[str, ActorMetadata],
@@ -1668,7 +1708,11 @@ def _apply_birthday_contradiction(
                 a.evidence is Evidence.CONFIRMED or _page_name_is_hers(site, res, present, display_name, aliases=True)
             ):
                 continue
-            if a.evidence is Evidence.CONFIRMED or _page_name_is_hers(site, res, present, display_name):
+            if (
+                a.evidence is Evidence.CONFIRMED
+                or _page_name_is_hers(site, res, present, display_name)
+                or _shares_works(site, res, present, evidence, display_name)
+            ):
                 kept_far.add(site)
                 continue
             # (fork, 用户 12-21 第 2 轮) 这个页面的主名 / 现名是另一个人的名字: 别的页面把它列成别名也不写
@@ -2081,9 +2125,11 @@ def merge_actor_checked(
     """
     kept = dict(resolution.kept)
     weak = weak_sites(resolution, kept)
-    originals = {site: kept[site] for site in weak}
+    profiles = dict(kept)
     for site in weak:  # (fork, 用户 12-21 第 8 项) 只凭名字规则采用的页面只补展示: 不写生日 / 外部编号 (别名照写, 见下)
         kept[site] = kept[site].model_copy(update={"birthday": None, "provider_ids": {}})
+    for site, meta in kept.items():  # (fork)
+        kept[site] = sane_profile(meta)
     sites_profile = [s for s in profile_sites if s in kept]
     sites_image = [s for s in image_sites if s in kept]
     out = merge_actor_metadata(
@@ -2093,9 +2139,10 @@ def merge_actor_checked(
     )
     prefer_wiki_overview(out, {site: kept[site] for site in sites_profile})  # (fork)
 
-    for site, meta in originals.items():  # 原始数据不因判定而删改: 快照里照旧记着弱页面给过的生日 / 外部编号
-        if site in out.raw:
-            out.raw[site] = {**out.raw[site], "birthday": meta.birthday, "provider_ids": dict(meta.provider_ids)}
+    for site, meta in profiles.items():  # (fork) 原始数据不因判定 / 换算而删改: 快照照旧记页面原值
+        if site in out.raw and kept[site] != meta:
+            changed = {"birthplace", "provider_ids", *PROFILE_KEYS}
+            out.raw[site] = {**out.raw[site], **meta.model_dump(include=changed)}
 
     for name in VOTE_FIELDS:
         setattr(out, name, None)

@@ -3,10 +3,13 @@
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from ...db.models import FacetKind, SortOrder, TagTranslation
+from ...db.repos.genre_changes import LOG_TRANSLATION  # (fork)
 from ...db.review_sort import TagTranslationSortField
+from ...handlers.genre_canon import GenreCanonService  # (fork)
+from ...parsing.genre_canon import Outcome  # (fork)
 from ..deps import ConfigDep, RepoDep
 from ..models.tag_translations import (
     TagTranslationItem,
@@ -14,6 +17,7 @@ from ..models.tag_translations import (
     TagTranslationUpdateRequest,
     TagTranslationUpdateResponse,
 )
+from ..support.change_log import request_actor  # (fork)
 from ..support.facet_sync import submit_change_sync
 
 logger = structlog.get_logger()
@@ -49,15 +53,28 @@ async def list_tag_translations(
 
 @router.patch("/{translation_id}")
 async def update_tag_translation(
-    translation_id: int, req: TagTranslationUpdateRequest, repo: RepoDep, config: ConfigDep
+    translation_id: int, req: TagTranslationUpdateRequest, repo: RepoDep, config: ConfigDep, request: Request
 ) -> TagTranslationUpdateResponse:
     """改译名并置为手动. 库里用旧译名的标签换成新译名 (新译名已存在则合并), 并同步受影响影片的 NFO."""
+    old = await repo.get_tag_translation(translation_id)
+    if old is not None:  # (fork) 类别表有结论的标签以类别表为准, 改译名不生效
+        service = GenreCanonService(repo, old.target_lang, [], record_unknown=False)
+        if (await service.canonicalizer()).decide(old.source).outcome in (Outcome.MAPPED, Outcome.KEPT, Outcome.ATTR):
+            raise HTTPException(status_code=409, detail="这个原文在类别表里已有结论, 要改叫法请改类别显示名")
     try:
         change = await repo.set_tag_translation(translation_id, req.translated)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     if change is None:
         raise HTTPException(status_code=404, detail="译名不存在")
+    assert old is not None
+    await repo.record_genre_change(  # (fork)
+        LOG_TRANSLATION,
+        request_actor(request),
+        old.source,
+        {"id": translation_id, "translated": old.translated, "manual": old.manual},
+        {"id": translation_id, "translated": change.item.translated, "manual": change.item.manual},
+    )
     sync: list[int] = []
     changed = 0
     if change.facet is not None:

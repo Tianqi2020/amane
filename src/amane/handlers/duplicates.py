@@ -152,9 +152,10 @@ def _trash_sync(video: Path, subtitles: Sequence[Path], batch: TrashBatch, libra
     moved: list[tuple[Path, Path]] = []
     try:
         moved.extend((move_to_trash(source, batch, library_root), source) for source in (video, *subtitles))
-    except OSError:
-        for trashed, original in reversed(moved):
-            undo_trash(trashed, original, library_root=library_root)
+    except OSError as exc:
+        stuck = [undo_trash(trashed, original, library_root=library_root) for trashed, original in reversed(moved)]
+        if left := [message for message in stuck if message]:  # (fork) 放不回的写进错误
+            raise OSError(f"{exc}; {'; '.join(left)}") from exc
         raise
     return moved[0][0]
 

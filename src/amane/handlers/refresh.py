@@ -1,3 +1,4 @@
+import contextlib
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -5,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db import TaskType
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -311,7 +313,8 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             # 时长变了 (补读到 / 内容换了作废) 的影片重新核对片长.
             try:
                 await check_durations(self._repo, self._video_info, sorted(duration_changed))
-            except Exception:
+            except Exception as exc:
+                task_issues.warn("扫描后的片长核对", f"{len(duration_changed)} 部影片", exc)
                 logger.warning("duration check after scan failed", exc_info=True)
 
         media_files = await self._repo.list_media_files(
@@ -483,10 +486,13 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
         mark: FileMarksPayload | None = None
         # 字幕随遍历已建好索引 (hit.subtitles); 没有 (None) 时 judge_external_subtitle 自行列同目录.
         # 字幕文件与规则都没变时沿用库里的判定记录, 不重读.
+        state = None
         if library is not None:
-            state = await judge_external_subtitle(
-                hit.path, library.subtitle_extensions, previous=media.subtitle_judgement, files=hit.subtitles
-            )
+            with contextlib.suppress(OSError):  # (fork) 字幕目录读不出: 这次不动中字结论
+                state = await judge_external_subtitle(
+                    hit.path, library.subtitle_extensions, previous=media.subtitle_judgement, files=hit.subtitles
+                )
+        if library is not None and state is not None:
             changes = state.changes_for(media)
             mark, defer = await self._auto_file_marks(media, state, library) if changes else (None, False)
             if defer:

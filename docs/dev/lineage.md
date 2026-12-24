@@ -79,6 +79,8 @@
 
 **自检** (`lineage.trace.selfcheck`): 列出没有判定记录 / 指针不是当前判定 / 某字段库里有值却没有来源记录 / 记录里的值与库里对不上 / 值来自被排除、定不下、存疑的站 / 找不到来源的值.
 
+解析代码改了之后, 第一层快照可以用存着的原文重新解析出新快照 (旧的按取代链保留), 见 [recompute.md](recompute.md)「用存着的原文重新解析」.
+
 ## 缓存与可疑站
 
 快照带 `_identity` 标记 (`excluded` / `held` / `disputed` / `demoted` 的缓存模式都重新请求; 只有 `released` 的复用). 被排除、定不下、存疑的站提供的任何东西 (图片、预告片、评分、外部 ID、链接、剧照) 都不能进库值; 降级的站只在没有别的站有值时才作最后的来源.
@@ -94,8 +96,38 @@
 - 站点缺口列表 (`lineage/site_gaps.py`) 含 `source="rescue"` 的行, 可一键补抓 (`only_sites` + `fresh_sites` + `no_organize`, 点名的兜底站照常请求).
 - 站点连续失败达 `scraping.rescue_fault_threshold` (3) 后首次有答复即视为恢复, 自动为未解决的行排补抓 (`scraping.rescue_auto_retry` 默认开, 每行最多 `rescue_retry_max`=2 次, 每次最多 `rescue_retry_batch`=200 部). 补抓无新 worker 参数, 不涉及 bootstrap / runtime 两处传参.
 - 按退避自动重试 (`handlers/rescue_backoff.py`, 启动时挂上定时检查, 每 10 分钟一轮): 补「站点没被判故障」的零星失败, 以及没发出请求的几类 (`cooldown` / `rate_limited` / `archive_budget` / `queue_timeout` / `archive_failed`, 外加 javlibrary 的 `fetch_timeout`; `db/repos/rescue_failures.NO_REQUEST_REASONS` / `NO_REQUEST_SITE_REASONS`, 这些本来就不计入站点健康). 对象: 未解决、非 `costar_only`、`wanted` 现在仍有空字段、站点此刻没判故障的行; 退避 1 / 6 / 24 小时 (距上次补抓, 没补抓过距上次失败), 次数上限沿用 `rescue_retry_max`, 与恢复补抓共用 `retries` (最近一次失败是上面这几类没发请求 / 被限流的行不受上限, 按 24 小时一档继续; `rescue_backoff.capped`); 任务优先级 -2 (低于普通维护任务的 -1), 排队的刮削多于 20 个或队列暂停时这一轮不排, 每轮最多 20 个; 只补抓这一个站 (`only_sites` + `fresh_sites`), 一律 `no_organize`. 开关沿用 `scraping.rescue_auto_retry`.
-- 缺必需项的联网补查 (`handlers/online_check.py`, 表 `online_checks`, 同一个定时检查每小时一次, 开关同上): 离线重算会把必需项算空、新接入的站没问过旧片, 而离线重算不联网. 每部缺必需项的片记下答复过的站; 路由与兜底路由里能给这几项的站还有没答复过的, 就排复用快照、`no_organize` 的联网刮削, 期间完整度判「没刮到」而非「来源没有」. 联网刮削写库后更新记录 (`note_online_scrape`), 补齐即删; 没答复的按 1 / 3 / 7 天再排并点名按需站, 满 4 次算查完.
+- 缺项的低优先级补问 (`handlers/online_check.py`, 表 `online_checks`, 同一个定时检查每小时一次): 离线重算会把项算空、新接入的站没问过旧片, 而离线重算不联网. 查必需项, 开着 `scraping.online_backfill` 时加导演、系列、评分、预告片、厂牌、演员、剧照、简介. 每部缺项的片记下答复过的站; 能给这几项的站 (主路由全部; 兜底站只在第三段会因该项为空去问它时算; 片商专属站只收自家前缀) 还有没答复过的, 就排只点名这些站 (`only_sites`)、复用快照、`no_organize` 的刮削, 期间完整度判「没刮到」(还没问), 都答复过仍缺的判「来源没有」. 没答复的按 1 / 3 / 7 天再排, 排满 4 次停下 (仍算没问到; `POST /api/online-backfill/retry` 重新放回). 量: 优先级 -4; 队列里有正常刮削时不排; 在途最多 40 部; 有请求预算的站最多用掉每小时 / 每天上限的一半; 停用、熔断、判故障、6 小时内撞过验证或限速的站不点名、不计次数; 没设每天上限的登录账号站 (爬虫声明了登录), 补问自己每天最多 1,200 次 (按补问最近 24 小时真正发出的请求数; 记在任务参数 `daily_share`, 发请求前的总闸执行, 用完当预算用完), 不改站点设置、不弹提醒; 请求间隔与每小时上限照旧. 缺必需项的、命中率高的站先问. 库里没有文件、暂停处理的片只记不问, 弃置的不记. 进度 `GET /api/online-backfill`. 演员资料缺项同一通道 (`actor_site_backfill.queue_actor_gap_backfill`): 每位演员每站只排一次, DMM 排最后.
+- 「答复过」与「查无」记忆 (`sources/answered.py`, 读来源库): 取到快照或明确答复没有算答复过, 请求出错不算. 同一站同一番号上次答复「没有」, 发行 90 天内 (或不详) 3 天、其它 60 天内的刮削直接沿用、不发请求也不记尝试; 用户手动提交的重刮 (`recheck_misses`)、`use_cache` 不含 `metadata`、点名重刮 (`fresh_sites`)、指定详情页与首选内容编号时照常请求. 改了番号规则或某站解析代码, 在 `ANSWERS_INVALID_BEFORE` 登记生效时间, 此前的「没有」作废.
+- 点名补抓的按需站走主路由, 第三段报告里没有它: 它答复了也记进兜底结果 (`named_site_answers`), 否则失败行一直未解决、同一页反复抓.
 - 固定失败 (`rescue_permanent.py`): 重试也不会变好的失败不再自动重试 — `hmv` 的 `age_verification` (年龄确认拿到空壳页)、存档站 (`wayback_dmm` / `wayback_official` / `wayback_mgstage`) 对之前失败过的片答复「存档页不是该作品 / 没有这部片」(`not_found`). 失败行 `status = permanent` (保持未解决, 原因留在 `reason`), 不计入站点健康, 退避补抓与站点恢复补抓都跳过; 站点缺口清单 (`GET /lineage/site-gaps`) 单列 `state=permanent`, 默认补抓 (`failed` / `circuit_skipped`) 不含它, 手动补抓传 `states=["permanent"]`; 任务详情 `rescue_failures` 分开标固定失败与暂时失败, 暂时失败带下次自动重试时间 (`next_retry_at`; 清单项也有). 之后该站对这部片取到结果就照常解决. 日志 `rescue failure marked permanent`. 存档剧照兜底 (`wayback_stills`) 有旧缺口、这次存档兜底没跑而剧照也没到手 = 本来没有可补的, 记 `not_found` 关闭缺口 (日志 `archive stills gap closed: nothing to fill`). 翻译服务返回 404 (模型不存在) 是翻译的固定失败 `model_not_found`: 不重试, 翻译器冷却 10 分钟不再发请求 (日志 `LLM model not found, not retrying`), 任务结果标「固定失败 (模型不存在)」.
 - 自动结案 (`handlers/rescue_failures.py::resolve_filled_elsewhere`, 设置 `scraping.rescue_resolve_filled`): 想补的字段现在都已有值的未解决行标 `resolved_by='filled_elsewhere'` (`costar_only` 行与 `wanted` 为空的行不动). 启动顺序在 `app/bootstrap.py`: 迁移 → 恢复未完成任务 → `align_queued_priorities` → `resolve_filled_elsewhere` (全库一次) → `cancel_unneeded_followups` → worker 启动; 之后每次刮削写库后 `record_rescue_report` 对这部片再跑一遍. 撤销: `POST /api/maintenance/rescue-filled/revert` (按 `resolved_by` 恢复成未解决).
 - 存量回填是迁移 `7c3e91d2a5b8_rescue_failures_backfill` 里的数据步骤 (升级时从历史刮削任务结果里补失败行; 降级删除 `source='backfill'` 的行, 可还原). 口径与实时一致: 没有失败原因的 failed / timeout 当「查无此片」(不记失败), `cooldown` / `queue_timeout` 不计站点健康, `skipped` + `nothing_to_fill` 算已解决; 只写未解决且影片仍在库的行.
 - 任务列表的「兜底站失败」徽标 (任务列表项 `rescue_failed`: 该任务记的兜底失败行里还有未解决的) 与任务结果面板的失败提示已做; 按它筛选的列表过滤暂未做. `outcomes_from_report` 把「没有失败原因的 failed / timeout」(站点 200 但无数据) 当 `not_found`, 不记失败; 站点补缺口列表只列「当时想补的字段现在仍为空」的失败行.
+
+## 图片与头像的取用规则 (fork)
+
+下载到的文件要先过完好性判定 (`media/content_check.py`): 网页、播放列表当图片或视频收到的, 以及认得出是图片却不能整张解码的 (下载被截断), 一律不登记, 按原有的失败重试走.
+
+剧照 (`media/stills_round.py::acquire_still_set`): 逐站下载, 某站一张不缺 (缺的都是已下架或不可用) 就停; 不齐接着试下一站, 全部试完取下到张数最多的一站; javdb 排最后.
+
+封面本身是竖版正面图时不从它上面裁海报: 来源海报够高就用来源海报, 否则封面够高就直接当海报.
+
+取值时丢掉 (`aggregate/media_urls.py`): 只有图床根地址的网址; DMM 样式预告片网址里的商品编号与本片任何已知编号都对不上的.
+
+头像 (`aggregate/actor_avatar.py`): 占位图与横图 (宽超过高 1.2 倍) 不用, 短边不到 120 的排最后; `/avatars/` 下的头像不做水印判定.
+gfriends 只凭名字找图: 名字是通用名 (只有名没有姓、罗马字、库里另有别人叫这个名字) 时而资料页列得出作品时, 要有写了这个名字且作品对得上的一页; 同一张图另一位演员是凭全名查到的, 通用名一方不用.
+
+### 存量一次性体检与补齐
+
+`media/image_upkeep.py` 在启动约一分钟后于后台分批执行一次 (进度记在数据目录 `image_upkeep.json`):
+
+1. 已登记资源逐批体检 (只读文件尾部, 缺结束标记的才整张解码), 坏文件打标记并按原网址重取; 头像上误打的水印标记去掉.
+2. 从没下成功的 javdb 头像重取.
+3. 剧照没有一组下齐、预告片从没下到或网址挂错、官网封面没下过或合格却没用、海报从竖版封面裁出的影片, 各排一次「只重做图片」的刮削.
+
+暂停处理的影片整部跳过. 版本号 (`UPKEEP_VERSION`) 提高时重做一遍.
+
+
+下到了但不采用的网址 (占位图、水印图、网页当图片) 记在数据目录 `image_rejections.json` (`media/rejections.py`), 下次直接沿用结论,
+不下载. 重新下一次: `RULE_VERSION` 变了、拒收满 30 天又有调用方来要、不用缓存重新取图、或把这份内容判成正常图. 下载失败与只按大小怀疑的不记.
+剧照怎么从各来源组里挑见 `media/still_choice.py` 开头的说明 (刮削与整理同一套); 存量补下不向 javdb 发请求.

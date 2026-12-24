@@ -28,7 +28,7 @@
 
 同号可以是两部不同的片, 此时各建一个条目 (**兄弟条目**), 显示的番号都不变; 兄弟条目只在用户于重复审核里选「是两部不同的片」后建立, 刮削与整理不会自行拆分: `variant` 区分它们, 空串是主条目 (所有存量条目), 拆出的条目取年份 (`"2009"`) 或序号 (`"2"`, 年份未知或已被占用时), 规则在 `db/siblings.py`. `variant` 只在内部用: 不进对外 PATCH, 不写入 NFO 与文件名, 详情接口只读返回, 详情页在番号旁小字显示. 按番号查条目一律带 variant (`get_metadata_by_number(number, variant="")` / `upsert_metadata(..., variant="")`), `list_metadata_by_number` 取全部兄弟条目. 刮削从文件绑定推出 variant (无文件的按条目重刮用 `ScrapePayload.variant`); 没有兄弟条目的番号, 刮削 / 整理 / 查重与以前逐字一致. 同号有兄弟条目时刮削带 `SearchQuery.hint` (年份 / 片商 / 演员 / 标题, 取自文件旁的旧 NFO, 无法读取时取条目已有的值): DMM 在候选页里选取与 hint 吻合的一页, r18dev 在同号多行里选取发行年份相符 (没有就差一年) 的一行, 聚合层 (`aggregate/engine.py::_contradicts_hint`) 排除年份差一年以上、差一年而片商与演员都对不上、或汉字 / 假名演员名无交集的站点结果 (`crawlers/hint.py`; 跨年发售常差一年) (按没找到处理), 全部排除时以旧 NFO 单站聚合, 不报失败. 整理目标被兄弟条目的文件占用时, 目标路径里由 `{number}` 渲染出的目录那一段替换为「番号 (variant)」重算 (`resolve_paths(number_dir=)`), 仍被占用才记冲突.
 
-类型 (`content_type`) 是**番号的属性**, 落在 `Metadata`: 只在条目创建时落定 (有发现路径时随其路径关键词, 否则只依据番号), 番号不可改, 因此不随文件增删或后续刮削漂移; 它决定刮削路由, 也供「类型」筛选与有码 / 无码角标使用, 不进对外 PATCH. `ContentType.chinese` 是国产, 不是中字.
+类型 (`content_type`) 是**番号的属性**, 落在 `Metadata`: 只在条目创建时落定 (有发现路径时随其路径关键词, 否则只依据番号), 番号不可改, 因此不随文件增删或后续刮削漂移 ((fork) 唯一例外: 番号形似素人、而身份通过的 DMM / r18dev 快照是普通商品的, 写库时改为有码, 见 `aggregate/content_retype.py`); 它决定刮削路由, 也供「类型」筛选与有码 / 无码角标使用, 不进对外 PATCH. `ContentType.chinese` 是国产, 不是中字.
 
 `MediaFile.duration` 是容器头读到的实际时长 (秒; 空表示没读过或读不出), 登记 / 库扫描 / 更新文件标记写入, 存量由 `VIDEO_INFO_BACKFILL` 补读, 用于对照 `Metadata.runtime` 的片长核对 (见 [task-system.md](task-system.md) 片长核对). `IdentityReview.kind` 区分来源 (`nfo` 旧 NFO 身份核对 / `duration` 一份副本的片长不符), 唯一键 `(media_file_id, kind)`, 同一个文件可以同时有两条; `verdict = DURATION` 对应 `kind = duration`.
 
@@ -176,6 +176,12 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 **关联口径**: 本地系列与清单的关联只在名字对得上时成立 (`crawlers/series_link.py`: 规范化后相同、包含或足够相似); 名字对不上、且清单上另有名字对得上的本地系列时是联动作品 (系列名取自别的站, DMM 登记在另一个系列下), 不关联、记为未解析. 无效关联 (系列没有影片、指向已删的系列或清单、联动作品错挂) 由全部刷新开头与 `prune_links` 任务清掉; 系列合并时关联随目标走, 不留重复. 刷新开头按影片快照里同名系列的 DMM 系列 ID 核对已有关联 (`handlers/series_link_check.py`): 不符且只指向一个 ID 的改关联, 定不下的保留并在 `error` 记原因, 与解析不出的一起列出. 同一片商的同名系列有两个 DMM 系列 ID 时, 清单把另一个的作品也并进来 (`crawlers/series_twins.py`), 关联仍只有一个. 清单不依赖本地系列关联存在, 总览与订阅 / 新片页按清单 id 也进得了详情 (`by-catalog`); 影片都没挂系列的, 依次在同一片商的 r18 镜像系列里按名字认 (`handlers/series_official_names.py::named_like`)、用本地影片反查清单 (名字对不上要求更严, 仍过联动作品判定, 见 `db/repos/series_catalog_links.py::catalog_by_films`); 只有片商官网叫法的系列由系列查重并进 DMM 叫法的那个 (依据是库里别的片两边都有, 不够的进待审), 不在刷新里处理. AI 重制 (cid 以 `ai` 结尾或标题带 AIリマスター) 判为重发, 不要求原片在清单里; 只剩非正片的清单总览默认不列, 开关显示. 总览每个清单带至多 3 部代表作候选 (`SeriesCatalogSummary.covers`: 正片里片库有的在前、新的在前, 取图口径同作品清单), 供海报模式用. 卡片是横框, 封面是竖图 (没出过 DVD 的作品) 时页面改用剧照, 再换下一部候选 (`web/src/components/series/series-work-cover.tsx`); 片库已有的作品带那部影片的剧照 (`library_still_urls`).
 
+**清单资料与查询失败** (fork): 片长以官方资料库为准 (`crawlers/series_facts.py`, 按作品编号认同一部), 发售日与演员只补空的; 实体发售日另存 `official_release`, 与清单日期相差超过 400 天时按它排序. 官方资料库**查不到**和**查失败**分开 (`crawlers/series.py::SeriesLookupError`): 查失败时刷新不改「来源已无」标记、种类不重判, 清单的刷新错误栏与任务结果的 `warnings` 写明哪一步.
+
+**换番号再发** (fork): 标题、出演者、片长都相同而番号字母段不同的两条只留一条正片; 出演者 1~2 位且只有标题像合集、没有合集分类的交大模型.
+
+**联动作品结论** (fork): 记依据 (`series_catalog_links.foreign_basis`: 判定规则版本 + 影片快照给的系列名与编号), 依据变了下次全量刷新重判.
+
 ## 刮削来历
 
 `scrape_provenance` 每部影片一行 (主键即 `metadata_id`, 外键 `ON DELETE CASCADE`), 记录各刮削步骤最近一次执行时所用设置的指纹与代码版本, 用于在改设置或升级代码后回答「哪些影片是按旧设置、旧代码得到的」. 步骤表是契约: `observability/provenance.py::STAGE_RULES` 列出每个步骤的设置路径 (路径取自 `HotSettings.model_dump(mode="json")`), 设置归属的增减必须同步修改该表; 不影响结果的设置 (网络、并发、日志、凭据) 不进任何步骤, 理由写在该模块注释中.
@@ -230,6 +236,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 `tags` 存译文 (见 [llm.md](llm.md) 标签译名表), 原文只在 `raw` 的站点快照里; 译名表 `tag_translations` 是译名的唯一来源, 与 `Tag` 实体分开: 改译名经标签改名 / 合并路径落到影片.
 
 演员简介分层 (用户 2026-12-10 定的数据三层): **第一层**是 `Actor.overview`, 只存站点原文或用户手写并加锁的文字, 翻译从不改它; 来源站、网址 (`source_url`, 维基的主机名即语言版本) 与抓取时间 (`fetched_at`) 在 `Actor.raw[站点]` 快照里, 只有 `raw[field_sources.overview]` 里的简介规整后等于当前简介才算它的来源 (`db/actor_overview.py::overview_source`), 手写或合并带来的记为手写 / 来源不明, 站点留空; 快照没有 `fetched_at` 就是没有, 界面不显示. **第二层**是 `actor_overview_translations`, 主键 `(actor_id, source_hash)` (`source_hash` 是规整后原文的 SHA-256), 记 `status` (`ok` / `failed` / `skipped`)、`source_lang`、`translated_text`、`model` (翻译时实际在用的模型)、`prompt_digest`、`translated_at`、`error_kind`、`attempts`; 原文变了哈希就变, 旧译文自然对不上, 原文改回来又对上; 合并演员时记录按哈希并到目标演员, 清空档案时一并删除. **显示值**由 `display_overview(actor, row)` 计算 (译文对应当前原文且 `ok` 时取译文, 否则取原文); API 的 `overview` (另附 `overview_source` 与 `overview_translation`)、列表状态与筛选 (同一套「记录是否对应当前原文」口径, 被锁定的简介不算待翻译)、`actor_push` 推送都走它. `actors.overview_hash` 是原文哈希列 (ORM 写入事件维护, 迁移回填), 列表按翻译状态筛选在 SQL 里与译文表 join. `actor_push_marks` 记「上次写到服务器上的简介文本」的摘要 (规整换行与空白后): 推送前先看服务器现在的文本, 与记录一致才在我们的文本变化 (如译文生效) 时覆盖; 不一致说明有人手改过, 不动 (除非 `force`). 没有记录时, 服务器文本规整后以原文开头、其余只是资料块 (任何版本) 才认作旧版推送并换成译文. 锁定只防重刮覆盖原文, 不挡翻译; 只有用户手写并加锁的文字 (`kind=manual`) 记为 `skipped`. 来源语言以来源为准: 维基网址 `zh` 版不翻译 (其中夹的假名是人名与作品名, 不当日文), 只按目标变体做简繁转换; `ja` / `en` 翻译; 网址没有语言时看字符证据 (纯汉字判不出, 不送翻译); `force_lang` 可手动按日文 / 英文翻译. 译文与原文相同或仍像来源语言记 `failed` (`invalid_output`). 迁移降级只删这两张表, 原文不受影响. 翻译前对人名做占位符保护与译后校验 (见 `llm.md` 的「人名保护」): 必需人名被改且重试仍不合格记 `failed` / `error_kind=names_altered`; 重译失败时保留原有 `ok` 译文, 仅原记录上 `attempts` 加一并写 `error_kind` (状态仍是 `ok`).
+(fork) 一句话介绍 (`actors.tagline`) 同样分两层: 原文不改, 译文按原文哈希存 `actor_tagline_translations` (全库只有几百种写法, 同一写法只译一次), 由演员简介翻译任务顺带处理; 接口 `tagline` 给显示值, `tagline_original` 给原文. 显示值会去掉和档案采用生日矛盾的、来源快照自带的出生日期 (简介同样处理, `parsing/bio_text.py`), 原文与译文记录不动. 只有年份、罗马字名或另一个名字的值不当作介绍.
 
 规则对六个分类真值字段执行 (不修改 `raw`), 两处生效: **取值期**在聚合沿字段链选值时收敛 (被剔除的取值不算命中, 继续回退) 于系列 / 制作商 / 发行商 / 标签 / 导演五个字段; **写库期**在投影重建之前再执行一次, 兜住演员、PATCH / merge 这类不经聚合的写入. 演员不走取值期: 规则登记实体展示名而源站只给原始名, 解析要查别名表, 因此演员被剔除后仍只会落库为空, 不回退. 目录 API 的 rename / merge 对非演员写 alias 并修改已有 Metadata, delete 写 block 后从真值剔除再删实体. 三条治理路径均按最终真值维护投影, 仅批量写回变化的真值列; 实体改名后须独立判断投影是否仍有效, 真值未变不代表关联可保留. `user_tag` 与刮削隔离, 硬删且不写入规则表. 名称大小写敏感, 与源站原样一致; 写法差异只经「比对键」判定 (见下), 不改写已存的名字. `Actor` / `Director` 为一等实体, 用户显式删除时删除实体并写 block. 标签 / 制作商 / 发行商 / 系列 / 导演 / 演员 ((fork) 导演台账 Q210, 演员 12-19: 有资料 / 别名 / 用户动过的照旧保留) 在影片写入 (刮削、重刮、手动编辑) 时, 这部片刚换掉的旧名字若已没有影片在用、用户也没动过, 在同一个写事务里删掉 (`db/repos/orphans.py::prune_dropped_facets`, 判定同下; 例: 重刮把系列名从「レ●プ」还原成「レイプ」后旧写法不再留成影片数 0 的空壳). 按整类清理孤儿实体只走 `POST /maintenance/orphans` (默认 dry_run, 删除前自动备份, 队列有排队 / 运行中任务时拒绝): 只删既没有影片引用 (演员的别名出现在影片名单里也算引用, 别名是另一位演员的展示名时不算)、也没有用户动过的 (收藏、分类规则 / 判过的查重记录引用 (查重自动生成的待审与撤回不算, 删条目时把名字在里面的待审一并撤回)、演员的用户标签 / 锁定字段 / 推送记录 / 可信站认定 / 名字或别名在待审共演里 / 有硬证据的变性标记、系列已关联 DMM 清单; 拿不准算动过). 演员的别名行与人物资料是刮削写入的, 整类清理不算保护 (用户 12-21 定; 带变性标记的男演员除外); 影片写入时的局部清理不先备份, 仍按它们保护 (`keep_scraped_actors`; 男优、展示名只是短假名的演员除外). 判定见 `db/repos/orphans.py::scan_orphans`. 删 `Metadata` 时清理关联 / 评论 / 用户 tag 挂载, 人物与目录实体保留.
 
@@ -264,6 +271,15 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 档案刮削**不修改** `Actor.name` (例外: 最新艺名, 见 [task-system.md](task-system.md) ACTOR_SCRAPE, (fork) 依次看 avbase 原创作品的署名 (要另一来源组的资料站也记着这个名字)、资料站主名、库里影片的署名, 最后才看 sougouwiki 跳转; avbase 说几个名字并用时只在那几个里定 (`aggregate/latest_stage_name.py`, 刮削、艺名存量核对与待审重判同一口径); (fork) 官方现名与去掉年份括号, 见 `handlers/actor_official_name.py`: 带年份的旧写法进别名, 查找名里排最前 (`build_actor_lookup_names`), sougouwiki 跳转回带年份的页面时不改回去): 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
 
+### 混人拆分、外部编号归属与资料项改正 (fork)
+
+- **拆分** (`aggregate/actor_split.py`, `db/repos/actor_split.py`): 演员刮削开头看影片署名带的女优编号 (`actor_site_ids`, DMM 与 r18dev 同一编号空间). 一个条目对两个编号时, 只有四条全满足才自动拆: 两个编号; 主名相同或都是通用名, 或没有已采用页面同时列两个名字; 没有页面作品表同时盖住两边; 两个资料站条目各写一个编号, 或两边页面生日差 5 年以上. 缺一条但有迹象的记待审 (`identity:split`), 锁了演员名单的片一律不动. 拆分写 `ActorCorrection` (`kind=split`, 含原状态) 可撤销, 撤销过的不再拆; 之后按编号认人 (`actor_lookup.resolve_actor_by_name(person_ids=)`).
+- **外部编号** (`handlers/actor_profile_fix.py`): 同一站的人物编号只属一位. 别人名下已有时比作品证据, 有证据的留下, 两边都有进「可能是同一人」待审, 都没有不写; 判为别人的页面带来的链接与编号一起去掉.
+- **资料项** (`aggregate/actor_profile_fix.py`): 三围全部偏小按英寸换算, 个别偏小的去掉; 出身地只收地名. 快照保留页面原值.
+- **别名**: 只差大小写、全角半角的只留第一个.
+- **生日差与作品重合**: 页面作品表和任一核对通过的页面重合够多时不因生日判别人 (主名带区分后缀且不沾库内影片的除外).
+- **差一字查重**: 展示名只差一个字且有旁证 (生日与身材相同、同一 DMM 编号、作品重合) 的进查重.
+
 ## 用户注解 (与爬取隔离)
 
 `UserTag` 经 `MetadataUserTag` / `ActorUserTag` 分别挂载到影片与演员, 两张关联表结构相同、均不保序; 收藏只是其中一条按名称锚定的标签, 没有独立列. `Comment` 绑定于 Metadata. 挂载与卸载都只经批量端点, 语义见 [api.md](api.md). `FacetKind.USER_TAG` 的 count 恒为**关联 Metadata 数**, 演员挂载不参与 (与其它分类的 count 口径一致). 刮削路径**绝不触碰**这些表.
@@ -272,3 +288,9 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 **演员「各站已查、来源没有资料」(`actors.data_exhausted_at`)**: 演员刮削 (含 `offline` 离线重算, 同条件、不联网) 结束时, 该查的站都查过 (没有失败、没有退回旧快照), 有站点身份核对通过 (`accepted`), 而头像、生日、简介仍都为空 (单片演员、新人), 就记下判定时间; 之后不再满足则清掉. 期内 (`actor_scraping.cache_max_age_days`, 默认 30 天) 缓存复用不再因快照过期 / 没有取得时间重抓 (`ActorScrapeHandler._expired_snapshot_sites`), 满期照常重查. 演员列表 / 详情接口返回该字段; 演员详情在「暂无头像」处提示「各站已查, 来源没有」.
 
 **演员站点失败重排次数 (`actor_site_retries`)**: `(actor_id, site)` 主键, `retries` / `last_retry_at`; 见 task-system.md「演员站点失败定期重排」. 0 次的行 = 第一次请求就失败、没有快照可标. 站点后来取到数据或确定查无此人时清掉对应行.
+
+## 分类页的空条目与改动记录 (fork)
+
+- 影片删除、分类合并与批量删除、任务分组做完后置清理请求, `scheduler/orphan_sweep.py` 在队列空闲时按整类清理的同一判定 (`delete_orphan_facets`) 删掉, 另有每天一次补漏; 删前备份数据库并把整行写进 `archive/orphan-cleanup-*.jsonl`.
+- 类别表 / 种子有结论的标签以它为准: 手改译名只对表外标签生效, 手改过的写法当别名认. 经接口改映射、译名、类别显示名记进 `facet_rule_changes` (`GET /genres/changes`, `POST /genres/changes/{id}/revert`).
+- 拉丁写法的名字级牌子规则, 若别的站快照把它写给了别的牌子的片, 依据记 `ids_only`: 只给 r18dev 认出是该牌子的片套用.

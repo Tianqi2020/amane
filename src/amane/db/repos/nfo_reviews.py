@@ -5,7 +5,7 @@ from typing import NamedTuple
 from sqlalchemy import and_, or_
 from sqlmodel import col, delete, func, select, update
 
-from ...enums import FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
+from ...enums import BLOCKED_FAILURE_REASON, FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
 from ...parsing import ContentType
 from ..models import (
     LOCKED_FIELD_NOTE,
@@ -73,6 +73,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                             col(NfoFieldReview.reason) == "",
                             col(NfoFieldReview.reason).startswith(FAILURE_REASON_PREFIX),
                         ),
+                        col(NfoFieldReview.reason) != BLOCKED_FAILURE_REASON,  # (fork)
                     )
                 )
             )
@@ -84,6 +85,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 col(MediaFile.id).in_(
                     select(col(IdentityReview.media_file_id)).where(
                         col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+                        col(IdentityReview.reason) != BLOCKED_FAILURE_REASON,  # (fork)
                         or_(
                             col(IdentityReview.verdict) == IdentityVerdict.UNAVAILABLE,
                             and_(

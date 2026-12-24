@@ -11,7 +11,7 @@ from amane.crawlers import series as series_module
 from amane.crawlers.models import SeriesRef, SeriesWork
 from amane.crawlers.r18dev import R18Database, R18Repository
 from amane.crawlers.r18dev.models import R18Named, R18SeriesWork, R18WorkTraits
-from amane.crawlers.series import SeriesCatalogSource
+from amane.crawlers.series import SeriesCatalogSource, SeriesLookupError
 from amane.crawlers.series_kinds import RELEVANT_CATEGORY_IDS
 from amane.crawlers.sites.dmm import DmmCrawler
 from amane.crawlers.sites.dmm_cdn import PICS_CDN
@@ -486,7 +486,8 @@ async def test_work_traits_asks_only_the_relevant_categories_and_degrades(monkey
 
     assert await _source([], with_r18=False).work_traits(["abc00001"]) is None  # 没配镜像: 调用方只按标题规则
     _fake_repo(monkeypatch, works=RuntimeError("db down"))
-    assert await _source([]).work_traits(["abc00001"]) is None  # 查询失败不抛错
+    with pytest.raises(SeriesLookupError):  # (fork) 查失败与查不到分开
+        await _source([]).work_traits(["abc00001"])
 
 
 @pytest.mark.asyncio
@@ -560,7 +561,6 @@ async def test_list_works_standard_product_wins_and_padded_cids_and_english_titl
             [SeriesRef(id="7", name="甲")],
         ),
         ([], True, []),
-        (RuntimeError("down"), True, []),
         ([R18Named(id=7, name_ja="甲")], False, []),
     ],
 )
@@ -569,3 +569,20 @@ async def test_r18_maker_series(
 ) -> None:
     _fake_repo(monkeypatch, maker_series=found)
     assert await _source([], with_r18=with_r18).r18_maker_series("YMDD-454") == expected
+
+
+@pytest.mark.asyncio
+async def test_failed_maker_series_lookup_is_not_an_empty_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 查失败抛出, 不当成「没有同名系列」."""
+    _fake_repo(monkeypatch, maker_series=RuntimeError("down"))
+    with pytest.raises(SeriesLookupError):
+        await _source([]).r18_maker_series("YMDD-454")
+
+
+@pytest.mark.asyncio
+async def test_failed_mirror_query_hands_back_the_dmm_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 官方资料库查失败: 带着 DMM 的作品抛出, 调用方据此不改在列标记."""
+    _fake_repo(monkeypatch, works=RuntimeError("down"))
+    with pytest.raises(SeriesLookupError) as caught:
+        await _source([SeriesWork(number="SSIS-195", content_id="ssis00195")]).list_works("1")
+    assert [w.number for w in caught.value.works] == ["SSIS-195"]

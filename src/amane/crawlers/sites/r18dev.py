@@ -8,6 +8,7 @@ import json
 import time
 from typing import TYPE_CHECKING, override
 
+from ... import failures
 from ...enums import Language, SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
 from ...plugins.models import SourceTrait
@@ -99,6 +100,7 @@ class R18DevCrawler(Crawler):
             await self._record_row(detail, language)
         except Exception as exc:  # 第一层记录失败不能影响刮削
             self.logger.error("record source row failed", error=str(exc))
+            failures.lost("r18_row", "r18 镜像原始行没记进来源库", exc)  # (fork)
         result = to_metadata(detail, query.number, language)
         self.logger.debug(
             "detail aggregated",

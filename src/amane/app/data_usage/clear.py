@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ...db.backup_retention import get_cleanup_runner  # (fork)
 from ...handlers.file import collect_live_resource_refs
 from ...library.delete import DeleteTally, delete_target
 from ...library.journal import get_journal
@@ -82,12 +83,16 @@ class _Outcome:
     removed: int = 0
     errors: list[str] = field(default_factory=list)
     moved_to_undo: bool = False
+    started: bool = False
+    """(fork) 交给后台做了, 结果另查."""
 
     def result(self, key: str) -> DataClearResult:
         error = "; ".join(self.errors[:_ERROR_SAMPLE]) or None
         if error is not None and len(self.errors) > _ERROR_SAMPLE:
             error += f" (另有 {len(self.errors) - _ERROR_SAMPLE} 项失败)"
-        if self.errors:
+        if self.started:
+            status = DataClearStatus.STARTED
+        elif self.errors:
             status = DataClearStatus.PARTIAL if self.removed or self.freed else DataClearStatus.FAILED
         elif self.removed or self.freed or self.moved_to_undo:
             status = DataClearStatus.CLEARED
@@ -156,6 +161,15 @@ async def _clear_file_group(runtime: AppRuntime, kind: DataUsageType) -> _Outcom
     data_dir = runtime.config.cold.data_dir
     paths = data_dir_groups(data_dir).get(kind, [])
     return await _remove_paths_sync(paths, data_dir)
+
+
+async def _clear_backups() -> _Outcome:
+    """(fork) 手动清理与自动清理同一套保留规则, 交给后台执行器: 核对大备份很慢, 请求不等它. 关了自动清理也可以手动清."""
+    runner = get_cleanup_runner()
+    if runner is None:
+        return _Outcome(errors=["备份清理执行器未启动"])
+    runner.request(manual=True)
+    return _Outcome(started=True)
 
 
 async def _clear_translation_cache(runtime: AppRuntime) -> _Outcome:
@@ -276,9 +290,10 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
     if POLICIES[kind].needs_idle_worker and runtime.running_task_count > 0:
         return _Outcome(errors=["有任务开始执行, 已跳过"])
     match kind:
+        case DataUsageType.DATABASE_BACKUP:  # (fork)
+            return await _clear_backups()
         case (
-            DataUsageType.DATABASE_BACKUP
-            | DataUsageType.GFRIENDS_INDEX
+            DataUsageType.GFRIENDS_INDEX
             | DataUsageType.SR_TOOLS
             | DataUsageType.SR_POSTERS
             | DataUsageType.SERIES_CATALOG_CACHE

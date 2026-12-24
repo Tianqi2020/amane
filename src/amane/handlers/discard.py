@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import structlog
 from pydantic import ValidationError
 
+from .. import task_issues  # (fork)
 from ..config import DiscardConfig, HotSettings
 from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
@@ -414,7 +415,8 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             meta = await self._repo.get_metadata(metadata_id)
             if meta is not None:
                 await discard_film_resources(self._repo, self._store, meta)
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("挪走弃置影片的缓存 (下次启动会补挪)", f"影片 {metadata_id}", exc)  # (fork)
             logger.warning("discarded film resources move failed", metadata_id=metadata_id, exc_info=True)
 
     async def _pack_cached_files(self, metadata_id: int, record: DiscardRecord) -> list[str]:
@@ -778,7 +780,8 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             meta = await self._repo.get_metadata(metadata_id)
             if meta is not None:
                 await restore_film_resources(self._repo, self._store, meta)
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("挪回影片的缓存 (下次启动会补)", f"影片 {metadata_id}", exc)  # (fork)
             logger.warning("discarded film resources restore failed", metadata_id=metadata_id, exc_info=True)
 
     async def _register(self, archive: DiscardedArchive, library: Library, metadata_id: int) -> None:
@@ -788,5 +791,6 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             media = await register_media_file(self._repo, archive.library_id, video, library=library)
             assert media.id is not None
             await finalize_media_file(self._repo, media.id, metadata_id)
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("视频已放回但没能重新登记 (刷新该库会补上)", video.name, exc)  # (fork)
             logger.exception("discard restore register failed", video=str(video))

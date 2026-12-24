@@ -40,8 +40,14 @@ if TYPE_CHECKING:
 #: 竖版海报与横版放大图同目录同名, 只差文件名前缀; 详情页只引用后者, 海报地址由封面推导.
 _COVER_PREFIX = "pb_e_"
 _POSTER_PREFIX = "pf_e_"
-#: 素人条目的出演栏写的是站点的代名 (名字后跟年龄与职业), 不是可对齐的演员身份.
+#: 素人条目的出演栏多半写的是站点的代名 (「〇〇さん 25歳 受付」「〇〇(仮名)」或只有名), 不是可对齐的演员身份; 也有写实名艺名的.
 _AMATEUR_TAG = "素人"
+#: (fork) 素人条目里代名的特征: 带空白、数字、年龄、问号、称呼或「仮名」.
+_ALIAS_MARKS = re.compile(r"[\s0-9０-９?？歳]|仮名|さん|ちゃん|くん")
+_KANJI = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+#: 「評価」栏 ``3.7 (12 件)``; 页面的星级是五分制.
+_REVIEW = re.compile(r"(\d+(?:\.\d+)?)\s*[（(]\s*(\d+)\s*件")
+_SCORE_MAX = 5.0
 #: 番号尾部的数字段, 供站点多写了一段前导数字时反查.
 _TAIL_DIGITS = re.compile(r"(\d+)\s*$")
 #: 详情页地址里的番号段, 检索结果与直达地址共用同一形态.
@@ -287,12 +293,14 @@ def parse_detail_page(text: str, url: str) -> MediaMetadata | None:
 
     tags = extract_all_texts(html, '//th[contains(text(),"ジャンル")]/following-sibling::td/a/text()')
 
-    # 素人条目的出演值是站点代名; 演员字段按首个非空来源锁定, 写入即顶掉 javdb 记的本人, 故不取.
-    actors = (
-        []
-        if any(_AMATEUR_TAG in tag for tag in tags)
-        else extract_all_texts(html, '//th[contains(text(),"出演")]/following-sibling::td/a/text()')
+    actors = extract_all_texts(html, '//th[contains(text(),"出演")]/following-sibling::td/a/text()')
+    # 素人条目的出演值多半是站点代名; 演员字段按首个非空来源锁定, 写入即顶掉 javdb 记的本人, 故只取像实名艺名的 (fork).
+    if any(_AMATEUR_TAG in tag for tag in tags):
+        actors = [name for name in actors if _real_name(name)]
+    review = _REVIEW.search(
+        " ".join(extract_all_texts(html, '//th[contains(text(),"評価")]/following-sibling::td[1]/text()'))
     )
+    score_count = int(review.group(2)) if review else 0
     studio = extract_text(html, '//th[contains(text(),"メーカー")]/following-sibling::td/a/text()')
     publisher = extract_text(html, '//th[contains(text(),"レーベル")]/following-sibling::td/a/text()')
     series = extract_text(html, '//th[contains(text(),"シリーズ")]/following-sibling::td/a/text()')
@@ -330,12 +338,21 @@ def parse_detail_page(text: str, url: str) -> MediaMetadata | None:
         tags=tags,
         series=series or None,
         plot=plot or None,
+        score=float(review.group(1)) if review and score_count else None,
+        score_max=_SCORE_MAX if score_count else None,
+        score_count=score_count or None,
         poster_urls=[poster_url] if poster_url else [],
         thumb_urls=[thumb_url] if thumb_url else [],
         extrafanart=extrafanart,
         source_url=url,
         external_id=url,
     )
+
+
+def _real_name(name: str) -> bool:
+    """(fork) 素人条目的出演值像不像实名艺名: 至少 3 个字、含汉字、没有代名特征. 只有名、假名代号的宁可不取."""
+    text = name.strip()
+    return len(text) >= 3 and _KANJI.search(text) is not None and _ALIAS_MARKS.search(text) is None
 
 
 def _parse_runtime(text: str) -> int | None:

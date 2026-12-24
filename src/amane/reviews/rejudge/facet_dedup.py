@@ -50,6 +50,7 @@ from ...handlers.facet_dedup import (
     mask_auto_verdict,
     mask_candidates,
 )
+from ...handlers.facet_official_ids import OFFICIAL_ID_KINDS, judge_official  # (fork)
 from ...handlers.nfo_field_sync import nfo_sync_payload
 from ...utils.jp_variants import to_standard
 from ...utils.name_key import match_key
@@ -126,6 +127,8 @@ class FacetDedupRejudger(RowRejudger):
                 if series_ctx is None:
                     series_ctx = await self._series_context()
                 outcome, reason, detail = await self._judge_unmask_group(row, series_ctx)
+            elif row.kind in OFFICIAL_ID_KINDS:  # (fork)
+                outcome, reason, detail = await judge_official(row, self._hot)
             else:
                 outcome, reason, detail = (
                     RejudgeOutcome.KEEP,

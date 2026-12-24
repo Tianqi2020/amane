@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import Library, TaskType
 from ..enums import LibraryAutomation, LibraryIngest
 from ..events import EventBus, EventType
@@ -678,8 +679,10 @@ class WatcherService:
         try:
             loop = asyncio.get_running_loop()
             loop.call_soon_threadsafe(asyncio.ensure_future, coro)
-        except RuntimeError:
+        except RuntimeError as exc:
+            coro.close()  # (fork)
             logger.warning("no event loop available")
+            failures.lost("watch_event", "有文件变动没处理, 请扫描一次对应的库", exc, count=1)
 
     async def _on_file_found(self, path: Path, library_id: int) -> None:
         path_str = str(path)
@@ -820,13 +823,14 @@ class WatcherService:
         while self._running:
             await asyncio.sleep(self._check_interval)
             try:
-                if self._watcher:
-                    self._watcher.check_debounced()
-                    if time.monotonic() >= next_revive:
-                        next_revive = time.monotonic() + self._revive_seconds
-                        if not self._reviving and self._watcher.has_dead_watches():
-                            self._reviving = True
-                            self._submit_native(self._revive_native(self._cancel))
+                with failures.watch("watcher_check", "库监控检查一直出错, 文件变化可能没被处理"):
+                    if self._watcher:
+                        self._watcher.check_debounced()
+                        if time.monotonic() >= next_revive:
+                            next_revive = time.monotonic() + self._revive_seconds
+                            if not self._reviving and self._watcher.has_dead_watches():
+                                self._reviving = True
+                                self._submit_native(self._revive_native(self._cancel))
             except Exception:
                 # (fork) 循环一旦退出, 之后的文件事件全部没人处理.
                 logger.exception("watcher check failed, will retry")

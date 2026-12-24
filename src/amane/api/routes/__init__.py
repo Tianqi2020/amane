@@ -4,6 +4,7 @@ from .actor_trust import router as actor_trust_router  # (fork)
 from .actors import router as actors_router
 from .agent import router as agent_router
 from .agent_agui import router as agent_agui_router
+from .backups import router as backups_router  # (fork) 数据库备份明细
 from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
 from .cloud115 import router as cloud115_router  # (fork) 115 网盘整理
@@ -39,6 +40,7 @@ from .media import router as media_router
 from .metadata import router as metadata_router
 from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
+from .online_backfill import router as online_backfill_router
 from .outputs import router as outputs_router
 from .performer_flag import router as performer_flag_router  # (fork)
 from .pinned_urls import router as pinned_urls_router  # (fork)
@@ -83,10 +85,12 @@ router.include_router(bootstrap_router)
 router.include_router(config_router)
 router.include_router(site_cookies_router)
 router.include_router(site_pauses_router)
+router.include_router(online_backfill_router)  # (fork)
 router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
+router.include_router(backups_router)  # (fork)
 router.include_router(discard_keys_router)
 router.include_router(files_router)
 router.include_router(holds_router)  # (fork) 暂停处理

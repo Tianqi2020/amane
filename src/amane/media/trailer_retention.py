@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import MediaFileStatus, MediaSortField, Resource, SortOrder
 from ..utils.path import existing_disk_path
 from .resource_store import LOCAL_OFFLOADED, META_LOCAL, META_PLACED, ResourceStore, internal_url_hash
@@ -258,18 +259,19 @@ async def sweep_placed_trailers_for(
         return await count_existing_films(repo, stop_after=hot.scraping.trailer_offload_video_threshold)
 
     try:
-        ledger_open = False
-        if test_mode is None:
-            test_mode, ledger_open = await sweep_test_mode_state(hot)
-        return await sweep_placed_trailers(
-            store,
-            keep_days=hot.scraping.trailer_keep_days,
-            video_threshold=hot.scraping.trailer_offload_video_threshold,
-            count_videos=count_videos,
-            test_mode=test_mode,
-            ledger_open=ledger_open,
-            held_urls=await _held_trailer_urls(repo, store),
-        )
+        with failures.watch("trailer_sweep", "预告片缓存清理一直失败"):
+            ledger_open = False
+            if test_mode is None:
+                test_mode, ledger_open = await sweep_test_mode_state(hot)
+            return await sweep_placed_trailers(
+                store,
+                keep_days=hot.scraping.trailer_keep_days,
+                video_threshold=hot.scraping.trailer_offload_video_threshold,
+                count_videos=count_videos,
+                test_mode=test_mode,
+                ledger_open=ledger_open,
+                held_urls=await _held_trailer_urls(repo, store),
+            )
     except Exception:
         logger.warning("trailer sweep failed", exc_info=True)
         return None

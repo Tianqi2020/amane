@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -114,3 +115,16 @@ class GenreMappingRequest(BaseModel):
     keep_as: str | None = Field(
         default=None, description="action 为 keep 时并入哪个已有的保留组 (组的规范名); 空表示自成一组"
     )
+
+
+class GenreChangeItem(BaseModel):
+    """(fork) 分类映射 / 标签译名 / 类别显示名的一条修改记录."""
+
+    id: int
+    log: str
+    actor: str
+    source_name: str
+    change: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    created_at: datetime

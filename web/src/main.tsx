@@ -3,7 +3,6 @@ import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
 import "@/global.css";
 import {
-  ColorSchemeScript,
   Center,
   Loader,
   MantineProvider,
@@ -156,7 +155,6 @@ function Root() {
 
 createRoot(rootEl).render(
   <StrictMode>
-    <ColorSchemeScript defaultColorScheme="dark" />
     <Root />
   </StrictMode>,
 );

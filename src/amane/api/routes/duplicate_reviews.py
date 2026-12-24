@@ -11,6 +11,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
+from ... import failures
 from ...db.models import (
     DuplicateResolution,
     DuplicateReview,
@@ -239,25 +240,36 @@ class _Split:
     def task_ids(self) -> list[int]:
         return [task.id for task, _overwritten in self.submitted or () if task.id is not None]
 
-    async def undo(self) -> None:
+    async def undo(self) -> list[str]:
         """回到分别录入之前. 每一步各自兜底、记日志, 前一步失败不跳过后面的; 原始异常由调用方抛出.
+        (fork) 返回没撤成的步骤 (给用户看的说法), 并进告警栏.
 
         顺序: 先撤任务 (这次新建且仍 QUEUED 的删掉, 被覆盖的恢复原载荷), 再把文件绑回原条目、删掉这次新建且没绑文件的
         兄弟条目, 最后才把审核项改回待处理 — 与做的时候相反, 撤回途中同样不会出现「审核未结却有任务」.
         """
         steps = (
-            ("revoke scrape tasks", self._revoke_tasks),
-            ("rebind file", self._rebind),
-            ("drop created sibling", self._drop_target),
-            ("reopen review", self._reopen),
+            ("revoke scrape tasks", "撤掉新排的刮削任务", self._revoke_tasks),
+            ("rebind file", "把文件绑回原来的影片", self._rebind),
+            ("drop created sibling", "删掉新建的影片条目", self._drop_target),
+            ("reopen review", "把审核项改回待处理", self._reopen),
         )
-        for step, action in steps:
+        failed: list[str] = []
+        for step, label, action in steps:
             try:
                 await action()
-            except Exception:
+            except Exception as exc:
                 logger.exception(
                     "different films undo step failed", step=step, review_id=self.review_id, media_file_id=self.media_id
                 )
+                failed.append(label)
+                failures.note(
+                    f"split_undo:{self.review_id}",
+                    f"查重项 {self.review_id} 分别录入撤回不完整: 没做成{'、'.join(failed)}",
+                    exc,
+                    threshold=1,
+                    hint=f"文件 {self.media_id} 需要到任务页和影片页核对",
+                )
+        return failed
 
     async def _revoke_tasks(self) -> None:
         if not self.submit_started:
@@ -342,8 +354,12 @@ async def _split_into_siblings(
                 for file_id in (media.id, other.id)
             ]
         )
-    except Exception:
-        await split.undo()
+    except Exception as exc:
+        if failed := await split.undo():  # (fork) 撤回不完整要告诉用户
+            raise HTTPException(
+                status_code=500,
+                detail=f"分别录入失败 ({failures.reason_of(exc)}), 而且撤回时这几步没做成: {'、'.join(failed)}。请核对后再操作",
+            ) from exc
         raise
     return split
 

@@ -21,6 +21,8 @@ from amane.aggregate.unmask_llm import (
 )
 from amane.enums import MetadataField
 
+pytestmark = pytest.mark.usefixtures("no_minor_rule")
+
 
 def _record(value: str) -> FieldUnmask:
     restored, spans = unmask_text(value, {}, UnmaskOptions())
