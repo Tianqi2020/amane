@@ -210,7 +210,7 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
             </Text>
           ))}
           {pin.tables.map((row) =>
-            row.table === "nfo_field_reviews" || row.table === "actor_field_reviews" ? (
+            ["nfo_field_reviews", "actor_field_reviews", "actors~lost"].includes(row.table) ? (
               <Text key={`cause-${row.table}`} size="xs" c="dimmed">
                 {t(`backups.cause.${row.table}`)}
               </Text>

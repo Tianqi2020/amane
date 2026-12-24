@@ -36,6 +36,7 @@ from ..actor_lookup import (
     weak_alias_unbacked,
 )
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
+from ..backup_entries import entry_key
 from ..facet_rules import (
     BRAND_ID_KEYS,
     PRIMARY_NAME_SITES,
@@ -2565,7 +2566,7 @@ async def merge_link_facets(
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     for source in sources:
         if spec.kind == "actor":  # (fork) 备份按条目比时, 合并掉的不算无故不见
-            record_removal("actors", source.id)
+            record_removal("actors", entry_key(source.id, source.created_at))
         await session.delete(source)
     change.item = await get_facet(session, spec.kind, target_id)
     return change

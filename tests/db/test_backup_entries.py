@@ -15,7 +15,7 @@ from sqlmodel import SQLModel
 from amane.db import backup_manual, repository  # noqa: F401
 from amane.db import backup_retention as br
 from amane.db.backup_daily import daily_backup
-from amane.db.backup_entries import load_entries, save_entries
+from amane.db.backup_entries import entry_key, export_lost, load_entries, lost_pins, save_entries
 from amane.db.backup_judge import NOISE_TABLES
 from amane.db.backup_retention import RetentionPolicy, apply_retention, plan_retention
 from amane.db.raw_archive import set_archive_dir
@@ -37,6 +37,7 @@ class Library:
         self.data = data
         self.day = 0
         self.made: list[Path] = []
+        self.after_build = None
 
     def build(self, path: Path, films: range | list[int], actors: int = 100, **extra: int) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -56,6 +57,8 @@ class Library:
         when = FIRST + timedelta(days=self.day)
         path = self.data / "backups" / f"amane.db.pre-x-{when:%Y%m%dT%H%M%SZ}.bak"
         self.build(path, films, actors, **extra)
+        if self.after_build:
+            self.after_build(path)
         save_entries(path)
         import os
 
@@ -123,7 +126,7 @@ def test_deleting_and_merging_on_purpose_is_not_reported(library: Library) -> No
     for film in range(30):
         record_removal("metadata", f"N-{film}")
     for actor in range(95, 100):
-        record_removal("actors", actor)
+        record_removal("actors", entry_key(actor, ""))
     result = library.add(range(30, 200), actors=95)
 
     assert not {t for t in _warned(result) if "~" in t}
@@ -196,17 +199,72 @@ def test_daily_backup(tmp_path: Path) -> None:
     assert len(list((tmp_path / "backups").glob("*.bak"))) == 2
 
 
-def test_actor_whose_name_became_an_alias_was_merged(library: Library) -> None:
+def test_same_name_as_another_persons_alias_is_still_lost(library: Library) -> None:
     library.add(range(100))
-    path = library.data / "amane.db"
-    library.add(range(100), actors=99)
-    assert any("actors~lost" in pin.tables for pin in library.plan().pins.values())
-    (library.data / "backups" / "pins.json").unlink()
-    (library.data / "backups" / "cleanup-log.jsonl").unlink()
-    (library.data / "backups" / "last-run.json").unlink(missing_ok=True)
-    with closing(sqlite3.connect(path)) as conn:
-        conn.execute("CREATE TABLE actor_aliases (name TEXT)")
-        conn.execute("INSERT INTO actor_aliases VALUES ('a99')")
-        conn.commit()
+    result = _add_with_merge(library, alias_of=None)
+    assert any("actors~lost" in pin.tables for pin in library.plan().pins.values()), result
 
+
+def test_merge_record_explains_a_missing_actor(library: Library) -> None:
+    library.add(range(100))
+    _add_with_merge(library, alias_of="record")
     assert library.plan().pins == {}
+
+
+def _add_with_merge(library: Library, alias_of: str | None) -> br.RetentionResult:
+    """第二天: 演员 99 不见了; 别人多了同名别名, ``alias_of`` 给 ``record`` 时另有合并记录."""
+
+    def extra(path: Path) -> None:
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE actor_aliases (actor_id INTEGER, name TEXT)")
+            conn.execute("INSERT INTO actor_aliases VALUES (1, 'a99')")
+            if alias_of == "record":
+                conn.execute("CREATE TABLE facet_dedup_reviews (kind, status, names, decided_canonical)")
+                conn.execute(
+                    "INSERT INTO facet_dedup_reviews VALUES ('ACTOR', 'MERGED', ?, 'a1')", (json.dumps(["a1", "a99"]),)
+                )
+            conn.commit()
+
+    library.after_build = extra
+    return library.add(range(100), actors=99)
+
+
+def test_reissued_id_is_not_the_same_actor(tmp_path: Path) -> None:
+    def build(name: str, created: str, actor: str) -> Path:
+        path = tmp_path / name
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE actors (id INTEGER, name TEXT, created_at TEXT)")
+            conn.executemany(
+                "INSERT INTO actors VALUES (?, ?, ?)", [(1, "a", "2026-01-01 00:00:00"), (2, actor, created)]
+            )
+            conn.commit()
+        save_entries(path)
+        return path
+
+    old = build("old.bak", "2026-01-01 00:00:00", "gone")
+    new = build("new.bak", "2026-02-02 00:00:00", "newcomer")
+    backups = [
+        ("old", FIRST, load_entries(old) or {}),
+        ("new", FIRST + timedelta(days=1), load_entries(new) or {}),
+    ]
+
+    pins = lost_pins(backups, {}, {})
+
+    assert pins["old"].items == ("gone",)
+    target = export_lost(old, ["2@2026-01-01 00:00:00"], tmp_path / "keep")
+    assert target is not None
+    assert json.loads(gzip.decompress(target.read_bytes()))["actors"][0]["name"] == "gone"
+
+
+def test_other_databases_are_trimmed_before_the_main_one() -> None:
+    items = [
+        br.BackupItem(db, Path(f"{db}-{day}"), FIRST + timedelta(days=day), 10)
+        for db in ("amane.db", "sources.db")
+        for day in range(8)
+    ]
+    policy = RetentionPolicy(keep_days=8, keep_weeks=0, max_total_gb=110 / 1024**3)
+
+    kept = br.select_keep(items, policy, UTC, trim_main=False).keep
+
+    assert sum(str(p).startswith("amane.db") for p in kept) == 8
+    assert sum(str(p).startswith("sources.db") for p in kept) == 3

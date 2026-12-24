@@ -449,10 +449,17 @@ def test_settings_change_what_is_deleted(
         backup[field] = value
         hot = HotSettings.model_validate({"backup": backup, "test_mode": {"enabled": False}})
         config = ConfigManager(cold=ColdSettings(data_dir=root), hot=hot)
+        _already_warned(root)
         runner = br.CleanupRunner(root, partial(_without_floor, config))
         runner.request()
         assert runner.wait(30)
         assert len(list(root.glob("*.bak"))) == expected, value
+
+
+def _already_warned(data: Path) -> None:
+    """超总量提醒过一次之后才动主库的备份."""
+    (data / BACKUP_DIRNAME).mkdir(parents=True, exist_ok=True)
+    (data / BACKUP_DIRNAME / br.OVER_FILE).write_text("{}", encoding="utf-8")
 
 
 def _without_floor(config: ConfigManager) -> br.AutoSettings:
@@ -779,6 +786,7 @@ def test_sixty_days_of_backups(data: Path) -> None:
     # NOW 是周二: 最近 4 个有备份的日子 + 最近 3 个有备份的星期 (6-29 周、6-22 周、6-15 周各最后一份)
     assert left("amane.db") == left("sources.db") == {1, 2, 3, 4, 9}
 
+    _already_warned(data)
     apply_retention(data, RetentionPolicy(max_total_gb=1e-9), now=NOW, tz=UTC)
     assert left("amane.db") == left("sources.db") == {1, 2, 3}
 
@@ -1730,6 +1738,7 @@ def test_the_newest_three_complete_survive_the_size_cap_whatever_else_keeps_them
     made = [_day(data, i, FULL) for i in range(5)]
     _tables(data / "amane.db", **FULL)
 
+    _already_warned(data)
     apply_retention(data, RetentionPolicy(keep_last=1, max_total_gb=1e-9), now=NOW, tz=UTC)
 
     assert [p.is_file() for p in made] == [False, False, True, True, True]

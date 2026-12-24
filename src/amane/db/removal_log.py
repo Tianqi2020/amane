@@ -8,6 +8,7 @@ from pathlib import Path
 
 import structlog
 
+from .backup_entries import entry_key
 from .raw_archive import ARCHIVE_DIRNAME, get_archive_dir
 
 logger = structlog.get_logger(__name__)
@@ -58,5 +59,5 @@ def recorded_removals(data_dir: Path, discarded: set[str]) -> dict[str, set[str]
     for raw in _lines(archive, "orphan-cleanup-*.jsonl"):
         row = raw.get("row")
         if raw.get("kind") == "actor" and isinstance(row, dict):
-            found["actors"].add(str(row.get("id")))
+            found["actors"].add(entry_key(row.get("id"), row.get("created_at")))
     return found

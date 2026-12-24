@@ -22,6 +22,7 @@ from ...parsing import (
 from ...parsing.file_info import SUBTITLE_MATCH_VERSION
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under, path_key
+from ..backup_entries import entry_key
 from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
 from ..removal_log import record_removal
 from ..repo_types import (
@@ -414,7 +415,7 @@ class MediaRepoMixin(RepositoryMixinBase):
             if media is None:
                 return RemovedMediaFiles()
             metadata_id = media.metadata_id
-            record_removal("media_files", media_id)  # (fork)
+            record_removal("media_files", entry_key(media.id, media.created_at))  # (fork)
             await session.delete(media)
             await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))
             await session.commit()
@@ -429,6 +430,12 @@ class MediaRepoMixin(RepositoryMixinBase):
         metadata_ids: set[int] = set()
         async with self._write_session() as session:
             for chunk in chunks(ids):
+                # (fork) 删之前记下是哪几条
+                doomed = await session.exec(
+                    select(col(MediaFile.id), col(MediaFile.created_at)).where(col(MediaFile.id).in_(chunk))
+                )
+                for row_id, created in doomed.all():
+                    record_removal("media_files", entry_key(row_id, created))
                 result = await session.exec(
                     sqla_delete(MediaFile).where(col(MediaFile.id).in_(chunk)).returning(col(MediaFile.metadata_id))
                 )
@@ -437,8 +444,6 @@ class MediaRepoMixin(RepositoryMixinBase):
                 metadata_ids.update(row[0] for row in rows if row[0] is not None)
                 await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id).in_(chunk)))
             await session.commit()
-        for media_id in ids:  # (fork)
-            record_removal("media_files", media_id)
         return RemovedMediaFiles(deleted, frozenset(metadata_ids)), len(ids) - deleted
 
     async def count_media_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, int]:

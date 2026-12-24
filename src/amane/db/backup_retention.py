@@ -44,7 +44,7 @@ import structlog
 from ..utils.path import is_name_surrogate_dir
 from .backup_check import CheckResult, CheckState, check_backup, digest_of, live_table_counts
 from .backup_entries import SUFFIX as ENTRIES_SUFFIX
-from .backup_entries import Entries, load_entries, lost_pins, save_entries
+from .backup_entries import Entries, export_lost, load_entries, lost_pins, save_entries
 from .backup_judge import NOISE_TABLES, Candidate, Judgement, Pin, Verdict, judge, merge_pin
 from .backup_state import State, declared_removals, ignores_data, load_ignores, load_state, pin_data, state_data
 from .removal_log import recorded_removals
@@ -54,6 +54,8 @@ logger = structlog.get_logger()
 BACKUP_DIRNAME = "backups"
 VERIFIED_FILE = "verified.json"
 LOG_FILE = "cleanup-log.jsonl"
+OVER_FILE = "over-limit.json"
+"""超总量提醒过的标记: 下一次清理才动主库的每天 / 每周那几份."""
 LAST_RUN_FILE = "last-run.json"
 PINS_FILE = "pins.json"
 CONFIRMED_FILE = "confirmed.json"
@@ -180,10 +182,15 @@ class RetentionWarning:
     """发现少了的那份备份的时间 (``live_dropped`` 时是最新备份的时间)."""
 
 
+_MAIN_DB = "amane.db"
+
+
 @dataclass
 class Selection:
     keep: dict[Path, list[KeepReason]] = field(default_factory=dict)
     drop: dict[Path, DropReason] = field(default_factory=dict)
+    main_over: bool = False
+    """超总量, 这次还没动主库 (先提醒)."""
     over_limit: bool = False
     """减到只剩各库最近几份仍超过总量上限."""
 
@@ -196,6 +203,7 @@ def select_keep(
     complete: Collection[Path] = (),
     full: Collection[Path] = (),
     other_bytes: int = 0,
+    trim_main: bool = True,
 ) -> Selection:
     """纯计算: 哪些留、为什么, 哪些删、为什么. ``tz`` 为 ``None`` 时用系统本地时区.
 
@@ -258,8 +266,12 @@ def select_keep(
         limit = policy.max_total_gb * _GIB
         kept = [i for i in items if i.path in selection.keep]
         total = sum(i.size for i in kept)
-        for item in sorted(kept, key=lambda i: (i.when, str(i.path))):
+        # 先减其它库的, 还超才动主库的每天 / 每周那几份
+        for item in sorted(kept, key=lambda i: (i.db == _MAIN_DB, i.when, str(i.path))):
             if total <= limit:
+                break
+            if item.db == _MAIN_DB and not trim_main:
+                selection.main_over = True
                 break
             if item.held or KeepReason.LATEST in selection.keep[item.path]:
                 continue
@@ -559,9 +571,6 @@ def _removed_tables(db: str) -> frozenset[str]:
     return declared_removals(Path(__file__).parent / "migrations" / "versions") if db == "amane.db" else frozenset()
 
 
-_MAIN_DB = "amane.db"
-
-
 def _keep_entries(path: Path) -> None:
     try:
         save_entries(path)
@@ -587,7 +596,7 @@ def _live_column(data_dir: Path, query: str) -> set[str]:
 
 
 def _lost(
-    data_dir: Path, found: list[_Found], candidates: list[Candidate], ignore: dict[str, set[str]]
+    data_dir: Path, found: list[_Found], candidates: list[Candidate], ignore: dict[str, set[str]], export: bool
 ) -> dict[str, Pin]:
     paths = {f.rel: f.item.path for f in found}
     backups: list[tuple[str, datetime, Entries]] = []
@@ -598,8 +607,14 @@ def _lost(
     if len(backups) < 2:
         return {}
     recorded = recorded_removals(data_dir, _live_column(data_dir, "SELECT number FROM discard_packs"))
-    recorded["actor_aliases"] = _live_column(data_dir, "SELECT name FROM actor_aliases")
-    return lost_pins(backups, recorded, ignore)
+
+    def keep_rows(rel: str, keys: list[str]) -> None:
+        try:
+            export_lost(paths[rel], keys, data_dir / BACKUP_DIRNAME)
+        except OSError, ValueError, sqlite3.Error:
+            logger.warning("lost actor rows not exported", backup=rel, exc_info=True)
+
+    return lost_pins(backups, recorded, ignore, keep_rows if export else None)
 
 
 @dataclass
@@ -615,6 +630,8 @@ def _judge(
     checks: dict[Path, CheckResult | None],
     state: State,
     ignores: dict[str, dict[str, set[str]]],
+    *,
+    export: bool = False,
 ) -> _Judged:
     """全部库一起判; 名字是相对数据目录的路径. 记下过的钉子并进来 (变少的那份之后被删掉也还认)."""
     by_db: dict[str, list[Candidate]] = {}
@@ -647,7 +664,7 @@ def _judge(
         result.noise.update(one.noise)
         highs[db] = one.highs
         if db == _MAIN_DB:
-            for rel, pin in _lost(data_dir, found, candidates, ignores.get(db, {})).items():
+            for rel, pin in _lost(data_dir, found, candidates, ignores.get(db, {}), export).items():
                 result.pins[rel] = merge_pin(result.pins.get(rel), pin)
     pins = dict(state.pins)  # 这次看不见的也留着: 列不出来、临时移走又放回都不能丢钉子
     for rel, pin in result.pins.items():
@@ -736,6 +753,7 @@ def _plan(
     judged: Judgement,
     lost: bool,
     live: dict[str, dict[str, int] | None],
+    trim_main: bool = True,
 ) -> RetentionPlan:
     good: list[BackupItem] = []
     complete: dict[str, set[Path]] = {}
@@ -756,6 +774,7 @@ def _plan(
         good,
         policy,
         tz,
+        trim_main=trim_main,
         complete=set().union(*complete.values()),
         full=_full(found, checks, judged.pins, set().union(*complete.values())),
         other_bytes=sum(f.item.size for f in found if f.item.path not in counted),
@@ -881,7 +900,8 @@ def _planned(
     view: _Preview, data_dir: Path, policy: RetentionPolicy, now: datetime, tz: tzinfo | None
 ) -> tuple[RetentionPlan, State]:
     judged = _judge(data_dir, view.found, view.checks, view.state, view.ignores)
-    plan = _plan(view.found, view.checks, policy, now, tz, judged.judgement, view.state.lost, view.live)
+    trim = (data_dir / BACKUP_DIRNAME / OVER_FILE).exists()
+    plan = _plan(view.found, view.checks, policy, now, tz, judged.judgement, view.state.lost, view.live, trim)
     return plan, judged.state
 
 
@@ -962,6 +982,17 @@ def confirm_pin(data_dir: Path, seen: SeenPin, policy: RetentionPolicy, *, now: 
         _write_json(root / CONFIRMED_FILE, ignores_data(ignores))
     finally:
         _APPLY_LOCK.release()
+
+
+def _remember_over_limit(marker: Path, plan: RetentionPlan) -> None:
+    trimmed = any(e.drop_reason is DropReason.OVER_LIMIT and e.item.db == _MAIN_DB for e in plan.entries)
+    try:
+        if plan.over_limit:
+            _write_json(marker, {})
+        elif not trimmed and marker.exists():
+            marker.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("backup size marker not saved", marker=str(marker), exc_info=True)
 
 
 def _unlistable(directory: Path) -> bool:
@@ -1124,9 +1155,11 @@ def apply_retention(
 
         saved, ignores = _load(data_dir)
         live = _live_counts(data_dir, found, _latest(found, checks))
-        judged = _judge(data_dir, found, checks, saved, ignores)
+        judged = _judge(data_dir, found, checks, saved, ignores, export=True)
         lost = saved.lost or _unlistable(data_dir / BACKUP_DIRNAME)
-        plan = _plan(found, checks, policy, now, tz, judged.judgement, lost, live)
+        marker = data_dir / BACKUP_DIRNAME / OVER_FILE
+        plan = _plan(found, checks, policy, now, tz, judged.judgement, lost, live, marker.exists())
+        _remember_over_limit(marker, plan)
         if not _record_state(data_dir, plan, judged.state, judged.judgement.noise):  # 先记下再删
             result.warnings.append(RetentionWarning(WarningCode.PINS_LOST, PINS_FILE))
             plan.entries = [replace(e, keep=True, drop_reason=None) for e in plan.entries]

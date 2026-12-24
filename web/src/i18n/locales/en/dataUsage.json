@@ -484,7 +484,7 @@
     "warnings": {
       "no_verified": "{{target}}: no backup passed verification, nothing is deleted for this database",
       "failed_check": "{{target}}: failed the check and is never deleted automatically. Once you have another verified backup you may move this file (with its -wal and -shm) elsewhere",
-      "over_limit": "Still over the size cap {{target}} with only the latest backups left",
+      "over_limit": "Still over the size cap {{target}} with only the latest backups left Other databases are trimmed first; if still over, the next cleanup trims daily and weekly copies of the main database.",
       "delete_failed": "{{target}}: could not be deleted. Close whatever holds it and clear again",
       "live_unreadable": "{{target}}: the database in use cannot be read, so nothing is deleted for it this time",
       "dropped": "Content shrank: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows. {{target}} is pinned; if this was a normal cleanup, choose \"Confirm as normal\" in the backup list",
@@ -548,7 +548,8 @@
     "resume": "Resume cleanup",
     "cause": {
       "nfo_field_reviews": "Common cause: older versions deleted machine verdict rows on re-import or recompute once a field no longer conflicted. Rows you chose yourself are kept.",
-      "actor_field_reviews": "Common cause: pending rows are removed when a recompute resolves the conflict. Handled rows do not decrease."
+      "actor_field_reviews": "Common cause: pending rows are removed when a recompute resolves the conflict. Handled rows do not decrease.",
+      "actors~lost": "Common cause: an entry with no films is removed by the orphan rule (not for being male), or a film crediting it is still pending review and will recreate it. Names are listed above; their original rows are kept in a small file in the backups folder."
     }
   },
   "backfill": {
