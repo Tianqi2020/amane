@@ -39,7 +39,8 @@ from ..models import (
     Metadata,
     MetadataActor,
 )
-from .base import RepositoryMixinBase, acquire_write_lock
+from .actor_field_reviews import ActorCorrectionDraft, ActorFieldReviewsRepoMixin
+from .base import acquire_write_lock
 
 __all__ = ["SPLIT_KIND", "SPLIT_REVIEW_FIELD", "ActorSplitRepoMixin", "revert_split_in_session"]
 
@@ -103,7 +104,7 @@ async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
     return out
 
 
-class ActorSplitRepoMixin(RepositoryMixinBase):
+class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
     async def get_film_cast_names(self, metadata_id: int) -> dict[str, set[str]]:
         """一部片挂着的演员: 展示名 -> 别名."""
         async with self._session() as session:
@@ -118,6 +119,52 @@ class ActorSplitRepoMixin(RepositoryMixinBase):
         for actor_id, name in rows:
             aliases.setdefault(int(actor_id), set()).add(name)
         return {name: aliases.get(int(actor_id or 0), set()) for actor_id, name in people}
+
+    async def provider_id_evidence(self, actor_id: int, key: str, norm: str) -> int:
+        """给出这个外部编号的页面, 对这位演员的作品证据有多少 (重合部数; 核对通过但没有番号的算 1)."""
+        async with self._session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return 0
+            rows = (
+                await session.exec(
+                    select(ActorIdentityRecord).where(
+                        col(ActorIdentityRecord.actor_id) == actor_id, col(ActorIdentityRecord.status) == "accepted"
+                    )
+                )
+            ).all()
+            total = 0
+            for row in rows:
+                page = (actor.raw or {}).get(row.site)
+                ids = page.get("provider_ids") if isinstance(page, dict) else None
+                if isinstance(ids, dict) and normalize_id(key, ids.get(key)) == norm:
+                    total += row.common_films or int(row.evidence == "confirmed")
+            return total
+
+    async def drop_provider_id(self, actor_id: int, key: str, norm: str, *, taken_by: int) -> None:
+        """这个编号归别人了 (或两边都没证据): 从这位演员身上撤掉, 记纠正行可还原."""
+        actor = await self.get_actor_row(actor_id)
+        value = (actor.provider_ids or {}).get(key) if actor is not None else None
+        if value is None or normalize_id(key, value) != norm:
+            return
+        await self.apply_actor_corrections(
+            f"shared-id-{actor_id}-{uuid.uuid4().hex[:8]}",
+            [
+                ActorCorrectionDraft(
+                    kind="provider_id",
+                    actor_id=actor_id,
+                    target=key,
+                    new_value=None,
+                    reason="同一个外部编号只能属于一位",
+                    evidence={"value": value, "taken_by": taken_by},
+                )
+            ],
+            applied_by="actor_scrape.shared_id",
+        )
+
+    async def get_actor_row(self, actor_id: int) -> Actor | None:
+        async with self._session() as session:
+            return await session.get(Actor, actor_id)
 
     async def plan_actor_split(self, actor_id: int) -> SplitPlan:
         """只读; 撤销过拆分的条目不再拆."""

@@ -60,7 +60,7 @@ from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.alias_hygiene import clean_site_aliases
 from ..aggregate.birthday_precision import PlaceholderTable  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
-from ..aggregate.name_strength import is_generic_name
+from ..aggregate.name_strength import is_generic_name, is_weak_name
 from ..aggregate.page_claims import own_page_ids  # (fork)
 from ..aggregate.stale import (
     StalePlan,
@@ -119,6 +119,7 @@ from .actor_minnano_overview import add_stored_minnano_overview, withdraw_emptie
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
+from .actor_profile_fix import fix_profile  # (fork)
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_site_backfill import avbase_credit_mark, avbase_renamed_mark  # (fork)
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
@@ -968,6 +969,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         stale_now = stale_sites(merged.raw, stamp.isoformat())
         # 第一层 (来源库): 本次真请求的快照 / 页面 / 失败尝试, 在写演员之前写; 失败只记 error, 不挡刮削.
         await self._record_sources(actor, observations, attempts)
+        merged = await fix_profile(self._repo, actor, merged, resolution, by_site, restored)  # (fork)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
         # (fork) 库里已有的、来源抓来的别名行重新过一遍格式校验: 存量脏别名靠这次 (走缓存的) 重跑清掉; 删掉 / 改写的在同一个写事务里
@@ -1149,11 +1151,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         """库里「页面那位」的实体 (``entity_ids_named``). (fork, 用户 12-21 第 2 轮) 她的同片演员还按各自快照里的名字认 (通用名不算):
         只看库里别名的话, 对方这一遍写进新别名就改变这里的排除, 结果随处理顺序变. 页面主名就是她展示名的不看同片的快照:
         对方快照里存着列了两人的同一页时, 会把她自己的页面当成对方的."""
-        names = page_entity_names(meta, present)
-        found = await self._stage_names.entity_ids_named(names)
         own_key = identity_key(display_name)
-        if own_key and identity_key(meta.name or "") == own_key:
-            return found
+        if own_key and own_key in {identity_key(n) for n in (meta.name, meta.current_name) if n}:
+            return set()  # (fork) 页面主名 / 现名就是她: 页面就是她的, 不按别名去找「页面那位」
+        mains = {meta.name, meta.current_name}
+        names = [
+            n for n in page_entity_names(meta, present) if n in mains or not (is_generic_name(n) or is_weak_name(n))
+        ]  # (fork) 通用名、短名别名多人共用, 认不出是谁
+        found = await self._stage_names.entity_ids_named(names)
         keys = {key for name in names if not is_generic_name(name) and (key := identity_key(name))} - {own_key}
         return found | {other for other, own in costars.items() if own & keys}
 

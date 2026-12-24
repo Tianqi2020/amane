@@ -483,7 +483,9 @@ def _one_char_apart(a: str, b: str) -> bool:
 def one_char_candidates(actors: Sequence[ActorDupInput]) -> dict[tuple[int, int], str]:
     """展示名只差一个字、且有旁证的对 -> 旁证. 旁证: 生日相同且身材相同, 或 DMM 女优编号相同, 或有作品重合 (站内编号相同的本来就是候选).
     没有旁证的不收: 差一个字的不同人太多."""
-    named = [(a, k) for a in actors if (k := match_key(a.name)) and len(k) >= ONE_CHAR_MIN_KEY and has_han_or_kana(a.name)]
+    named = [
+        (a, k) for a in actors if (k := match_key(a.name)) and len(k) >= ONE_CHAR_MIN_KEY and has_han_or_kana(a.name)
+    ]
     by_length: dict[int, list[tuple[ActorDupInput, str]]] = defaultdict(list)
     for item in named:
         by_length[len(item[1])].append(item)

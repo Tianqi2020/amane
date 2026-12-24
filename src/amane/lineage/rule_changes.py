@@ -188,6 +188,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="A3-actors",
+        title="按官方女优编号拆开混了两人的条目; 同一外部编号只归一位; 英寸三围与整句出身地改正; 别名只差大小写的留一个; 生日差与作品重合",
+        effective_at=datetime(2026, 12, 24, 11, 45, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        note="走缓存重算即可; 影片快照缺女优编号的要先重新解析影片来源",
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
