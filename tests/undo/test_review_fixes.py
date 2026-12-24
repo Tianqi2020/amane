@@ -3,11 +3,12 @@
 import asyncio
 import os
 import time
+from datetime import UTC, datetime
 
 import pytest
 from sqlmodel import SQLModel, select
 
-from amane.db.models import Actor, Comment, FacetKind, Metadata, Studio
+from amane.db.models import Actor, Comment, FacetKind, Metadata, RoutineType, Schedule, Studio
 from amane.db.repository import Repository
 from amane.db.shielded import ShieldedSession
 from amane.db.undo_models import UndoRecord
@@ -204,3 +205,14 @@ async def test_one_broken_archive_does_not_stop_the_batch(repo: Repository) -> N
 
     assert result is not None and result.notes
     assert sorted(m.number for m in await _all(repo, Metadata)) == ["TST-001", "TST-003"]
+
+
+async def test_restored_schedule_does_not_fire_at_once(repo: Repository) -> None:
+    schedule = await repo.create_schedule(cron="0 3 * * *", task_type=next(iter(RoutineType)), payload={})
+    await repo.update_schedule(schedule.id or 0, next_run=datetime(2000, 1, 1, tzinfo=UTC))
+    await repo.delete_schedule(schedule.id or 0)
+
+    await _restore_oldest(repo, (await repo.list_undo_records())[0][0].kind)
+
+    [back] = await _all(repo, Schedule)
+    assert back.enabled and back.next_run is None

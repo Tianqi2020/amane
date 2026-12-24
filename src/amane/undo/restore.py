@@ -187,6 +187,8 @@ class _Restorer:
         if (natural := _ADOPT.get(table)) and (found := await find_row(self.session, table, {natural: row[natural]})):
             await self.adopt(table, original, row, found, root)
             return
+        if table == "schedules":
+            row["next_run"] = None  # 由调度器重新排下一次: 过期的时间会让它一放回就补跑
         for column in [c for c, v in row.items() if is_hidden(v)]:
             row[column] = row[column].get(MASKED)  # 整列是密钥的置空; 地址 / JSON 里只少了密钥那部分
             if table == "feeds":
@@ -307,6 +309,8 @@ class _Restorer:
             self.result.skipped.append({"table": table, "id": current.get("id"), "column": column, "reason": reason})
         if not values:
             return
+        if table == "schedules":
+            values["next_run"] = None
         column_type = table_of(table).columns.get("updated_at")
         if column_type is not None and isinstance(column_type.type, DateTime):
             values["updated_at"] = datetime.now(UTC).replace(tzinfo=None).isoformat(" ")
