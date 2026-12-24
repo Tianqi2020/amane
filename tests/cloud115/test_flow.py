@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.cloud115.api import LoginLost, Rejected, StopReason, Throttled, Unreachable
-from amane.cloud115.apply import MAX_CONSECUTIVE_REJECTED, Applier
+from amane.cloud115.apply import MAX_CONSECUTIVE_REJECTED, WRITE_WAITS, Applier
 from amane.cloud115.classify import Classifier, match_key
 from amane.cloud115.plan import Cloud115PlanKind, Plan
 from amane.cloud115.repack.originals import select_originals
@@ -15,6 +15,7 @@ from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
+from amane.db.cloud115_models import Cloud115OpKind
 from amane.handlers.cloud115 import current_plan, ensure_rules
 from amane.parsing import ContentType
 
@@ -79,7 +80,12 @@ async def _apply(
     batch: int = 7,
     limit: int | None = None,
     cfg: Cloud115Config | None = None,
+    waited: list[float] | None = None,
 ) -> Applier:
+    async def sleep(seconds: float) -> None:
+        if waited is not None:
+            waited.append(seconds)
+
     cfg = cfg or _cfg()
     classifier = Classifier.from_config(cfg)
     latest = await repo.cloud115_latest_scan(finished=True)
@@ -94,6 +100,7 @@ async def _apply(
         scope=Scope.from_config(cfg),
         step_limit=limit,
         page_size=2,
+        sleep=sleep,
     )
     deletes, moves = plan.selected(kinds)
     await applier.run(deletes, moves)
@@ -305,6 +312,40 @@ async def test_apply_never_overwrites_and_skips_files_changed_since_scan(repo: R
     assert "/杂/abp-123/1.mp4" in fake.tree()
 
 
+@pytest.mark.parametrize("done", [True, False], ids=["done", "not_done"])
+@pytest.mark.parametrize("method", ["mkdir", "rename", "move", "delete"])
+async def test_unanswered_change_is_checked_before_sending_again(repo: Repository, method: str, done: bool) -> None:
+    fake = _messy()
+    await _scan(fake, repo)
+    before = fake.tree()
+    (fake.unanswered if done else fake.fail)[method] = Unreachable("Timeout")
+    waited: list[float] = []
+
+    report = (await _apply(fake, repo, ALL_KINDS, waited=waited)).report
+
+    assert (report.stopped, report.skipped, report.failed, report.remaining) == (None, 0, 0, 0)
+    assert waited == [WRITE_WAITS[0]] and fake.overwritten == []
+    assert (report.deleted, report.dirs_removed) == (2, 3)
+    recorded = [op.kind for op in await repo.cloud115_ops(7)]
+    # 已经做成的不再发; 每一步只记一次, 撤销才能照着做回去.
+    assert fake.calls.count(method) == recorded.count(Cloud115OpKind(method)) + (0 if done else 1)
+    await _undo(fake, repo, 7)
+    assert fake.tree() == before
+
+
+async def test_changes_stop_when_115_never_answers(repo: Repository) -> None:
+    fake = _messy()
+    await _scan(fake, repo)
+    before = fake.tree()
+    fake.fail_always["mkdir"] = Unreachable("Timeout")
+    waited: list[float] = []
+
+    report = (await _apply(fake, repo, {Cloud115PlanKind.ORGANIZE_OTHER}, waited=waited)).report
+
+    assert (report.stopped, report.steps, fake.tree()) == (StopReason.UNREACHABLE, 0, before)
+    assert waited == list(WRITE_WAITS)
+
+
 async def test_identical_copy_kept_when_keeper_disappeared(repo: Repository) -> None:
     fake = _messy()
     await _scan(fake, repo)
@@ -512,18 +553,19 @@ async def test_unverified_films_are_kept_apart(repo: Repository) -> None:
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/ISO-原版/[某站]SSIS-001.mp4"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001 4K.mp4"),
         # 手动填过番号的算核实过, 但看不出来源.
-        (Cloud115PlanKind.REVIEW, "/Amane/待审核/未核实/IPX/IPX-009/认领.mp4"),
+        (Cloud115PlanKind.REVIEW, "/Amane/待审核/网上/认领.mp4"),
     }
     assert plan.blocked == []
 
 
 async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Repository) -> None:
-    """看不出来源的、来源标明要审核的先放「待审核」, 用户说通过才归档; 在那之前不删、不重新打包."""
+    """看不出来源的、来源标明要审核的先放「待审核」, 文件夹结构与文件名不变, 用户说通过才归档; 在那之前不删、不重新打包."""
     fake = FakeCloud115()
     fake.add("/片/某系列/原版 - 分段/SSIS-001_1.mp4", size=9, sha1=A)
     fake.add("/片/某系列/原版 - 分段/SSIS-001_1.srt", size=1)
     fake.add("/片/某系列/原版 - WMV/SSIS-001_1.mp4", size=8, sha1=B)  # 同名, 靠原来的文件夹名分开
     fake.add("/片/某系列/原版 - 某论坛/SSIS-002.mp4", size=7, sha1=C)
+    fake.add("/片/某系列/原版 - 某论坛/IPX-005/正片.mp4", size=4, sha1=F)
     fake.add("/片/某系列/原版 - DMM/SSIS-003.mp4", size=6, sha1=D)
     fake.add("/片/某系列/ABP-009/第一段.mp4", size=5, sha1=E, node_id="held")
     cfg = _cfg(
@@ -537,13 +579,15 @@ async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Re
 
     first = await _apply(fake, repo, {Cloud115PlanKind.REVIEW}, batch=1, cfg=cfg)
     assert first.report.deleted == 0
-    waiting = {
-        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.mp4",
-        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.srt",
-        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - WMV/SSIS-001_1.mp4",
-        "/原档/待审核/未分类/SSIS/SSIS-002/某论坛-原版/SSIS-002.mp4",
-        "/原档/待审核/未核实/ABP/ABP-009/第一段.mp4",
+    approved = {
+        "/片/某系列/原版 - 分段/SSIS-001_1.mp4": "/原档/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.mp4",
+        "/片/某系列/原版 - 分段/SSIS-001_1.srt": "/原档/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.srt",
+        "/片/某系列/原版 - WMV/SSIS-001_1.mp4": "/原档/未核实/SSIS/SSIS-001/原版 - WMV/SSIS-001_1.mp4",
+        "/片/某系列/原版 - 某论坛/SSIS-002.mp4": "/原档/未分类/SSIS/SSIS-002/某论坛-原版/SSIS-002.mp4",
+        "/片/某系列/原版 - 某论坛/IPX-005/正片.mp4": "/原档/未分类/IPX/IPX-005/某论坛-原版/IPX-005 正片.mp4",
+        "/片/某系列/ABP-009/第一段.mp4": "/原档/待审核/片/某系列/ABP-009/第一段.mp4",
     }
+    waiting = {f"/原档/待审核{path}" for path in approved}
     assert set(fake.tree()) == {*waiting, "/片/某系列/原版 - DMM/SSIS-003.mp4"}
     assert folders <= fake.dirs()  # 腾空的文件夹也留着
 
@@ -554,7 +598,7 @@ async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Re
     plan = await _plan(repo, cfg)
     assert plan.deletes == []
     assert {(step.kind, step.target_path) for step in plan.moves if step.file.path in waiting} == {
-        (Cloud115PlanKind.APPROVED, path.replace("/待审核", "")) for path in waiting if "ABP-009" not in path
+        (Cloud115PlanKind.APPROVED, target) for path, target in approved.items() if "ABP-009" not in path
     }
     selection = select_originals(
         await repo.cloud115_files(),
@@ -570,9 +614,7 @@ async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Re
     }
 
     await _apply(fake, repo, {Cloud115PlanKind.APPROVED}, batch=2, cfg=cfg)
-    assert {path for path in fake.tree() if path.startswith("/原档/")} == {
-        path if "ABP-009" in path else path.replace("/待审核", "") for path in waiting
-    }
+    assert {path for path in fake.tree() if path.startswith("/原档/")} == set(approved.values())
     settled = await _plan(repo, cfg)
     assert not [step for step in settled.moves if step.file.path.startswith("/原档/")]
     assert [step.file.name for step in settled.deletes] == ["SSIS-002.mp4"]  # 归档之后照常查副本

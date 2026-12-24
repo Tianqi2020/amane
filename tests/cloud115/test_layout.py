@@ -183,7 +183,7 @@ async def test_packed_originals_go_into_their_source_folder_unrenamed(repo: Repo
         (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/IKOA-原版/ABP-001.part2.rar"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001.zip"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001.srt"),
-        (Cloud115PlanKind.REVIEW, "/Amane/待审核/未核实/ABP/ABP-002/没写来源/ABP-002.rar"),
+        (Cloud115PlanKind.REVIEW, "/Amane/待审核/好/没写来源/ABP-002.rar"),
     }
     assert plan.blocked == []
 

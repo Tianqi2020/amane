@@ -341,7 +341,7 @@ async def test_sources_are_reviewed_by_folder_and_picked_per_file(client: AsyncC
     review = (await client.get("cloud115/plan", params={"view": "review"})).json()
     assert (review["counts"]["review"], review["counts"]["approved"]) == (2, 0)
     assert {item["target_path"] for item in review["items"]} == {
-        f"/Amane/待审核/未核实/SSIS/{number}/某系列/{number}.mp4" for number in ("SSIS-002", "SSIS-003")
+        f"/Amane/待审核/片/某系列/{number}.mp4" for number in ("SSIS-002", "SSIS-003")
     }
     assert (await client.get("cloud115/plan", params={"view": "undecided"})).status_code == 422
 

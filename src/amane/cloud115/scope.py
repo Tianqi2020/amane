@@ -20,7 +20,7 @@ def _within(path: str, folder: str) -> bool:
 STAGING = "打包暂存"
 """归档文件夹里放传到一半的新包的文件夹: 不盘点、不整理."""
 REVIEW = "待审核"
-"""归档文件夹里放等用户在 115 上看过的片的文件夹, 里面按归档后的结构分."""
+"""归档文件夹里放等用户在 115 上看过的片的文件夹, 里面与原来的文件夹结构一样."""
 
 
 @dataclass(frozen=True, slots=True)

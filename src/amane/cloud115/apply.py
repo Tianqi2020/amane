@@ -5,7 +5,8 @@
 - 移进归档文件夹之前先记下文件原来的位置 (``Cloud115Mark.origin``): 来源与卖家只写在原来的文件夹名里.
 - 删除只删到 115 回收站. 每一步成功后立即记进 ``cloud115_ops`` (批次 = 任务 id), 撤销按记录倒序做回去.
 - 整理腾空的来源文件夹一并删到回收站 (删前现列, 确认是空的).
-- 登录失效 / 风控 / 连不上就停, 连续 5 项被 115 拒绝也停; 已做的都已记账, 下次接着做.
+- 改动没等到 115 应答时先现列目录看做成了没有, 没做成的才重发 (``Applier._sent``).
+- 登录失效 / 风控 / 一直连不上就停, 连续 5 项被 115 拒绝也停; 已做的都已记账, 下次接着做.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import structlog
 from ..db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ..db.repos.cloud115 import ROOT_ID, child_path
 from ..parsing import parse_file_info
-from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
+from .api import Cloud115Error, Entry, Rejected, StopReason, Unreachable, stop_reason
 from .plan import Cloud115PlanKind, DeleteStep
 from .scan import list_all, listed_entries
 
@@ -38,6 +39,8 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 MAX_CONSECUTIVE_REJECTED = 5
+WRITE_WAITS = (10.0, 60.0, 180.0)
+"""改动没等到应答时, 每次去看做成了没有之前等待的秒数; 用完仍没有应答就停."""
 _MAX_PROBLEMS = 30
 _RECYCLE_PAGE = 100
 _RECYCLE_PAGES = 20
@@ -132,8 +135,10 @@ class Applier:
         step_limit: int | None,
         page_size: int,
         progress: Callable[[int, int, str], Awaitable[None]] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._api = api
+        self._sleep = sleep
         self._repo = repo
         self._classifier = classifier
         self._scan_id = scan_id
@@ -156,6 +161,60 @@ class Applier:
         if fresh or dir_id not in self._listings:
             self._listings[dir_id] = _Listing(await list_all(self._api, dir_id, self._page_size))
         return self._listings[dir_id]
+
+    async def _now(self, dir_id: str) -> _Listing:
+        """现列一次, 不换掉 ``_listings`` 里的: 正在做的这一步还拿着那一份."""
+        return _Listing(await list_all(self._api, dir_id, self._page_size))
+
+    async def _sent[T](self, write: Callable[[], Awaitable[T]], landed: Callable[[], Awaitable[T | None]]) -> T:
+        """发一次改动. 没等到应答时不知道 115 做了没有: 等一会儿, 用 ``landed`` 去看, 做成了返回结果, 没做成 (空) 再发."""
+        for wait in WRITE_WAITS:
+            try:
+                return await write()
+            except Unreachable as exc:
+                logger.warning("cloud115 change unanswered, checking", error=str(exc), wait_s=wait)
+            await self._sleep(wait)
+            if (result := await landed()) is not None:
+                return result
+        return await write()
+
+    async def _send_delete(self, file_id: str, parent_id: str) -> None:
+        async def write() -> bool:
+            await self._api.delete(file_id)
+            return True
+
+        async def landed() -> bool | None:
+            return True if file_id not in (await self._now(parent_id)).by_id else None
+
+        await self._sent(write, landed)
+
+    async def _send_mkdir(self, parent_id: str, name: str) -> str:
+        async def landed() -> str | None:
+            found = (await self._now(parent_id)).named(name)
+            return found.id if found is not None and found.is_dir else None
+
+        return await self._sent(lambda: self._api.mkdir(parent_id, name), landed)
+
+    async def _send_rename(self, file_id: str, parent_id: str, name: str) -> None:
+        async def write() -> bool:
+            await self._api.rename(file_id, name)
+            return True
+
+        async def landed() -> bool | None:
+            entry = (await self._now(parent_id)).by_id.get(file_id)
+            return True if entry is not None and entry.name == name else None
+
+        await self._sent(write, landed)
+
+    async def _send_move(self, file_id: str, target_id: str) -> None:
+        async def write() -> bool:
+            await self._api.move(file_id, target_id)
+            return True
+
+        async def landed() -> bool | None:
+            return True if file_id in (await self._now(target_id)).by_id else None
+
+        await self._sent(write, landed)
 
     async def _record(self, op: Cloud115Op) -> None:
         self.report.steps += 1
@@ -320,7 +379,7 @@ class Applier:
             kept = (await self._listing(keeper.parent_id)).by_id.get(keeper.id)
             if kept is None or not kept.sha1 or (kept.size, kept.sha1) != (keeper.size, keeper.sha1):
                 raise _Skip(f"要留下的那一份 ({keeper.path}) 不在了或内容变了, 这份不删")
-        await self._api.delete(row.id)
+        await self._send_delete(row.id, row.parent_id)
         listing.pop(row.id)
         self.report.deleted += 1
         await self._record(
@@ -350,7 +409,7 @@ class Applier:
         if found is not None:
             dir_id = found.id
         else:
-            dir_id = await self._api.mkdir(parent_id, name)
+            dir_id = await self._send_mkdir(parent_id, name)
             listing.add(Entry(id=dir_id, parent_id=parent_id, name=name, is_dir=True))
             self._listings[dir_id] = _Listing([])
             self.report.dirs_created += 1
@@ -385,7 +444,7 @@ class Applier:
         if live.name != step.name:
             if source.taken(step.name, by_other_than=row.id):
                 raise _Skip(f"原文件夹里已有叫 {step.name} 的文件, 没改名")
-            await self._api.rename(row.id, step.name)
+            await self._send_rename(row.id, row.parent_id, step.name)
             live = replace(live, name=step.name)
             source.add(live)
             renamed_path = child_path(source_path, step.name)
@@ -407,7 +466,7 @@ class Applier:
             await self._repo.cloud115_index_moved(row.id, parent_id=row.parent_id, name=step.name, path=renamed_path)
             current_path = renamed_path
         if row.parent_id != target_id:
-            await self._api.move(row.id, target_id)
+            await self._send_move(row.id, target_id)
             source.pop(row.id)
             target.add(replace(live, parent_id=target_id))
             self.report.moved += 1
@@ -454,7 +513,7 @@ class Applier:
         if (await self._listing(dir_id, fresh=True)).by_id:
             return
         removed[0] = True
-        await self._api.delete(dir_id)
+        await self._send_delete(dir_id, parent_id)
         self._listings.pop(dir_id, None)
         if parent_id in self._listings:
             self._listings[parent_id].pop(dir_id)
@@ -569,7 +628,7 @@ class Applier:
             raise _Skip("原来的文件夹已不在") from exc
         if back.taken(live.name, by_other_than=op.file_id):
             raise _Skip(f"原来的文件夹里已有叫 {live.name} 的文件")
-        await self._api.move(op.file_id, op.parent_before)
+        await self._send_move(op.file_id, op.parent_before)
         here.pop(op.file_id)
         back.add(replace(live, parent_id=op.parent_before))
         self.report.moved += 1
@@ -596,7 +655,7 @@ class Applier:
             raise _Skip("名字之后又被改过, 不动")
         if listing.taken(op.name_before, by_other_than=op.file_id):
             raise _Skip(f"同一文件夹里已有叫 {op.name_before} 的文件")
-        await self._api.rename(op.file_id, op.name_before)
+        await self._send_rename(op.file_id, parent_id, op.name_before)
         listing.add(replace(live, name=op.name_before))
         self.report.renamed += 1
         self.report.steps += 1
@@ -615,7 +674,7 @@ class Applier:
             return
         if listing.by_id:
             raise _Skip("文件夹里还有东西, 没删")
-        await self._api.delete(op.file_id)
+        await self._send_delete(op.file_id, op.parent_after or ROOT_ID)
         self._listings.pop(op.file_id, None)
         self.report.dirs_removed += 1
         self.report.steps += 1
