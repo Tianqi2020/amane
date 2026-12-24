@@ -93,9 +93,7 @@ export function ActorOverviewBody({
           <Group gap="xs" align="center">
             <Text size="sm">
               {flaws
-                .map((code) =>
-                  t(`browse.overviewTranslation.flaw.${code}`, { defaultValue: code }),
-                )
+                .map((code) => t(`browse.overviewTranslation.flaw.${code}`, { defaultValue: code }))
                 .join(" · ")}
             </Text>
             {retranslateLink}

@@ -54,7 +54,7 @@ async def test_offline_skip_leaves_an_existing_stamp_alone(repo: Repository) -> 
 
 
 async def test_provider_id_already_adopted_by_another_actor_is_not_written(repo: Repository) -> None:
-    """(审计 P4) 外部编号全库唯一: 已被另一位演员写着的编号不写进这位的 ``provider_ids``."""
+    """(审计 P4) 外部编号全库唯一: 别人写着的编号先比作品证据, 再决定归谁 (占着的一方没有证据, 归有证据的)."""
     first = await _actor(repo, "甲乙", "ST-7", gender=ActorGender.FEMALE)
     other = await _actor(repo, "丙丁", "ST-8", gender=ActorGender.FEMALE)
     holder = await repo.get_actor(other)
@@ -67,4 +67,6 @@ async def test_provider_id_already_adopted_by_another_actor_is_not_written(repo:
     )
     await _run(repo, _Factory({"minnano": _Crawler(page)}), _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=first))
     saved = await repo.get_actor(first)
-    assert saved is not None and "imdb" not in (saved.provider_ids or {}) and saved.provider_ids.get("tmdb") == "9"
+    assert saved is not None and saved.provider_ids.get("imdb") == "nm1234567" and saved.provider_ids.get("tmdb") == "9"
+    holder = await repo.get_actor(other)
+    assert holder is not None and "imdb" not in holder.provider_ids

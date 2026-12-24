@@ -23,7 +23,13 @@ import {
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { formatDuration } from "@/lib/format-duration";
 import { nextOffsetPageParam } from "@/lib/infinite-list";
-import { childCountOf, childStatusOf, shownStatus, shownStatusColor, TASK_ICONS } from "@/lib/task/display";
+import {
+  childCountOf,
+  childStatusOf,
+  shownStatus,
+  shownStatusColor,
+  TASK_ICONS,
+} from "@/lib/task/display";
 import { bindExpandedPane } from "@/lib/task/focus-pane";
 import type { TaskProgress } from "@/stores/progress";
 import classes from "./task-tree.module.css";

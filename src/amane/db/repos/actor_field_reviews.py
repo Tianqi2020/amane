@@ -156,6 +156,8 @@ class RestoredValues:
     """(键, 归一后的值)."""
     manual_ids: dict[str, str] = field(default_factory=dict)
     """现行的手填编号: 键 -> 原样的值."""
+    source_urls: set[tuple[str, str]] = field(default_factory=set)
+    """(fork) 用户还原过的来源链接 (站, 网址)."""
 
     def holds_field(self, name: str, value: object) -> bool:
         plain = value.value if isinstance(value, Enum) else value
@@ -342,6 +344,8 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     out.aliases.add(str(old))
                 elif row.kind == "field":
                     out.fields.setdefault(row.target, []).append(old)
+                elif row.kind == "source_url":
+                    out.source_urls.add((row.target, str(old)))
                 elif row.kind == "provider_id" and (norm := normalize_id(row.target, old)):
                     out.provider_ids.add((row.target, norm))
             out.provider_ids |= {(k, norm) for k, v in out.manual_ids.items() if (norm := normalize_id(k, v))}
@@ -462,6 +466,31 @@ async def apply_corrections_in_session(
                 note_partner_recheck(
                     session, await actor_page_index(session).owners_anywhere(session, draft.target, norm)
                 )
+        elif draft.kind == "source_url":  # (fork) 来源链接
+            urls = dict(actor.source_urls or {})
+            url = urls.pop(draft.target, None)
+            if url is None or url != draft.evidence.get("value"):
+                result.skipped.append(f"{label} 链接已不是当时的值")
+                continue
+            url_fix = ActorCorrection(
+                batch_id=batch_id,
+                actor_id=draft.actor_id,
+                kind="source_url",
+                target=draft.target,
+                old_value={"value": url},
+                new_value=None,
+                reason=draft.reason,
+                evidence=draft.evidence,
+                applied_by=applied_by,
+            )
+            session.add(url_fix)
+            await session.flush()
+            if url_fix.id is not None:
+                result.ids.append(url_fix.id)
+                result.targets.append(draft.target)
+            actor.source_urls = urls
+            actor.updated_at = _utcnow()
+            session.add(actor)
         elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
             if ActorField(draft.target) in locked:
                 result.skipped.append(f"{label} 字段已锁")
@@ -542,9 +571,12 @@ async def revert_corrections_in_session(
         if row.kind == "split":  # (fork)
             from .actor_split import revert_split_in_session
 
-            if why := await revert_split_in_session(session, row, actor):
+            why, kept = await revert_split_in_session(session, row, actor)
+            if why:
                 result.skipped.append(f"{label} {why}")
                 continue
+            if kept:
+                result.skipped.append(f"{label} 拆分后改过或锁定的没有放回: {', '.join(kept)}")
         elif row.kind == "alias":
             name = str(row.old_value)
             taken = (
@@ -571,6 +603,15 @@ async def revert_corrections_in_session(
                 continue
             ids[row.target] = str(row.old_value.get("value"))
             actor.provider_ids = ids
+            actor.updated_at = _utcnow()
+            session.add(actor)
+        elif row.kind == "source_url" and isinstance(row.old_value, dict):  # (fork)
+            urls = dict(actor.source_urls or {})
+            if urls.get(row.target) not in (None, row.old_value.get("value")):
+                result.skipped.append(f"{label} 链接已被改成别的值")
+                continue
+            urls[row.target] = str(row.old_value.get("value"))
+            actor.source_urls = urls
             actor.updated_at = _utcnow()
             session.add(actor)
         elif row.kind == "field" and row.target in CORRECTION_FIELDS and isinstance(row.old_value, dict):

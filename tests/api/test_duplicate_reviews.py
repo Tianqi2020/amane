@@ -703,7 +703,7 @@ async def test_different_films_undo_keeps_going_past_a_failed_step(
     monkeypatch: pytest.MonkeyPatch,
     broken_step: str,
 ) -> None:
-    """撤回的某一步自己也失败: 记日志, 后面的步骤照做, 抛出的仍是原始异常."""
+    """撤回的某一步自己也失败: 记日志, 后面的步骤照做; 返回 500, 写明原始原因与没撤成的步骤."""
     seed = await _seed(repo, tmp_path)
     real_submit = repo.submit_scrape_tasks
 
@@ -727,8 +727,9 @@ async def test_different_films_undo_keeps_going_past_a_failed_step(
     else:
         monkeypatch.setattr(repo, broken_step, undo_failure)
 
-    with pytest.raises(RuntimeError, match="boom"):
-        await client.post(seed.url, json={"action": "different_films", "year": 2009})
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 2009})
+    assert resp.status_code == 500, resp.text
+    assert "boom" in resp.json()["detail"] and "没做成" in resp.json()["detail"]
 
     tasks = await repo.find_tasks(task_types=[TaskType.SCRAPE])
     assert (tasks != []) is (broken_step == "undo_scrape_submission")

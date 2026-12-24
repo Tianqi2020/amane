@@ -37,6 +37,7 @@ from .actor_identity import (
     build_film_refs,
     fold_number,
     identity_key,
+    is_namesake_page,
     snapshot_fingerprint,
 )
 from .name_strength import is_generic_name
@@ -180,6 +181,8 @@ def apply_chain(
             continue
         if meta.name and identity_key(meta.name) == own and not is_generic_name(meta.name):
             continue
+        if not a.common and is_namesake_page(meta.name, display_name):
+            continue  # 主名带区分同名者的后缀、又不沾库里影片: 同名的另一位, 不经别的页面认
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         proof = chain_evidence(site, meta, verified, site_refs, display_name)
         if proof is not None:

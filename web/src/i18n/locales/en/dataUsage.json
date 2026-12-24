@@ -424,8 +424,14 @@
       "series_catalog": "Series catalog link",
       "performer_flag": "Performer flag",
       "trusted_site": "Trusted site set",
-      "pending_costar": "In pending co-star review"
-    }
+      "pending_costar": "In pending co-star review",
+      "manual_id": "Manual ID",
+      "restored": "Restored"
+    },
+    "archived": "Removed entries",
+    "archivedNone": "Nothing yet",
+    "restore": "Restore",
+    "restoreFailed": "Restore failed"
   },
   "backups": {
     "show": "Show each backup",

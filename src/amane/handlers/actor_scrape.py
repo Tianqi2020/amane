@@ -333,7 +333,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     async def _split_mixed(self, payload: ActorScrapePayload) -> tuple[int | None, SplitPlan | None]:
         """(fork) 名下混了两个人 (两个官方女优编号) 的先拆开再刮; 返回 ``(新条目 id, 要记待审的计划)``. 失败不挡刮削."""
         try:
-            plan = await self._repo.plan_actor_split(payload.actor_id)
+            plan = await unheld_split(self._repo, await self._repo.plan_actor_split(payload.actor_id))
             if plan.action == "review":
                 return None, plan
             if plan.action != "split":
@@ -905,7 +905,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         restored = await self._repo.restored_actor_values(payload.actor_id)
         if restored.manual_ids:  # (fork, 审查第 5 轮) 用户手填的编号优先于各站给的
             merged = merged.model_copy(update={"provider_ids": {**merged.provider_ids, **restored.manual_ids}})
-        if merged.provider_ids:  # (fork, 审计 P4) 外部编号全库唯一: 已被另一位演员采用着的不写 (同一外部页两人共用编号)
+        if merged.provider_ids:  # (fork) 外部编号全库唯一由写库前的 ``fix_profile`` 比作品证据定
             # (fork, 用户 12-21 第 2 轮) 同一外部页两人都照用着 (``SHARED_PAGE``): 这一页自己的人物编号谁都不新写 (交查重)
             shared_keys = {
                 key
@@ -922,13 +922,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                             if k not in shared_keys or (actor.provider_ids or {}).get(k) == v
                         }
                     }
-                )
-            fresh_ids = {k: v for k, v in merged.provider_ids.items() if (actor.provider_ids or {}).get(k) != v and v}
-            taken = await self._repo.taken_provider_ids(actor.id or payload.actor_id, fresh_ids) if fresh_ids else {}
-            if taken:
-                rec.info("provider ids already taken by other actors, not written", keys=sorted(taken))
-                merged = merged.model_copy(
-                    update={"provider_ids": {k: v for k, v in merged.provider_ids.items() if k not in taken}}
                 )
         blocked_aliases: list[str] = []
         if merged.aliases:  # (fork, 审计 P6) 别名写入前过滤: 与展示名同键 / 重复 / 另一位演员的展示名 / 含系列词的不写
@@ -1190,13 +1183,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         只看库里别名的话, 对方这一遍写进新别名就改变这里的排除, 结果随处理顺序变. 页面主名就是她展示名的不看同片的快照:
         对方快照里存着列了两人的同一页时, 会把她自己的页面当成对方的."""
         own_key = identity_key(display_name)
-        if own_key and own_key in {identity_key(n) for n in (meta.name, meta.current_name) if n}:
-            return set()  # (fork) 页面主名 / 现名就是她: 页面就是她的, 不按别名去找「页面那位」
         mains = {meta.name, meta.current_name}
         names = [
             n for n in page_entity_names(meta, present) if n in mains or not (is_generic_name(n) or is_weak_name(n))
         ]  # (fork) 通用名、短名别名多人共用, 认不出是谁
         found = await self._stage_names.entity_ids_named(names)
+        if own_key and own_key in {identity_key(n) for n in mains if n}:
+            return found  # (fork) 页面主名 / 现名就是她: 不再看同片演员的快照
         keys = {key for name in names if not is_generic_name(name) and (key := identity_key(name))} - {own_key}
         return found | {other for other, own in costars.items() if own & keys}
 
@@ -2016,6 +2009,18 @@ async def _fetch_site(
         rec.info("actor site unchanged", site=site)
         return cached, True
     return fetched, False
+
+
+async def unheld_split(repo: Repository, plan: SplitPlan) -> SplitPlan:
+    """(fork) 自动拆分会改影片的演员名单: 有暂停处理的影片、或暂停名单读不出来时不拆."""
+    if plan.action != "split":
+        return plan
+    try:
+        held = await repo.held_metadata_ids(plan.move_films)
+    except Exception:
+        current().info("actor split skipped, processing holds unreadable")
+        return replace(plan, action="none", reason="暂停处理名单读不出来, 不拆")
+    return replace(plan, action="review", reason="要移走的影片里有暂停处理的, 不拆") if held else plan
 
 
 def avbase_credit_settled(

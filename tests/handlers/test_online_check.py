@@ -215,6 +215,9 @@ async def test_single_site_refetch_completes_the_check(repo: Repository) -> None
     await note_online_scrape(repo, hot, meta, only, **failed, now=_T0)
     assert await _state(repo, meta) is CompletenessState.MISSING
     await note_online_scrape(repo, hot, meta, only, **nothing, now=_T0)
+    assert await _state(repo, meta) is CompletenessState.MISSING  # 按需站整部刮削时没轮到问, 还差它
+    on_demand = ScrapePayload(number=meta.number, only_sites=["javdb"])
+    await note_online_scrape(repo, hot, meta, on_demand, **nothing, now=_T0)
     assert await _state(repo, meta) is CompletenessState.SOURCE_NONE
 
 
@@ -393,6 +396,7 @@ async def test_login_site_without_a_daily_limit_gets_its_own_backfill_share(
     for number in ("ABC-001", "ABC-002", "ABC-003"):
         await _film(repo, number)
     hot = _javdb_limit(daily)
+    before = hot.scraping.site_config[SiteName.JAVDB].daily_limit  # 留空时是 javdb 的默认 (0 = 不限)
     sessions = SessionStore()
     sessions.sync(hot.scraping.site_config, {"javdb": frozenset({"example.test"})})
     assert await queue_online_checks(repo, hot, now=_T0, sessions=sessions) == 2
@@ -409,7 +413,7 @@ async def test_login_site_without_a_daily_limit_gets_its_own_backfill_share(
         assert sessions.gate("javdb")[0] == BUDGET_EXHAUSTED_DETAIL  # 份额用完, 这次补问不再发
     assert sessions.gate("javdb")[0] is None  # 正常刮削不受影响
     assert await queue_online_checks(repo, hot, now=_T0 + timedelta(hours=1), sessions=sessions) == 0
-    assert hot.scraping.site_config[SiteName.JAVDB].daily_limit == daily  # 不改站点设置
+    assert hot.scraping.site_config[SiteName.JAVDB].daily_limit == before  # 不改站点设置
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -50,7 +50,9 @@ async def test_pending_publisher_pair_is_declined_by_the_rejudge(repo: Repositor
         return {"甲社（月）": {1: 3}, "甲社（霧）": {2: 5}}
 
     monkeypatch.setattr(facet_official_ids, "official_works", works)
-    await repo.add_pending_facet_dedup(
+    await repo.upsert_metadata("AAA-001", publisher="甲社（月）")
+    await repo.upsert_metadata("AAA-002", publisher="甲社（霧）")
+    row = await repo.add_pending_facet_dedup(
         FacetGroupDraft(
             kind=FacetKind.PUBLISHER,
             names=["甲社（月）", "甲社（霧）"],
@@ -59,5 +61,6 @@ async def test_pending_publisher_pair_is_declined_by_the_rejudge(repo: Repositor
             source=FacetDedupSource.RULE,
         )
     )
+    assert row is not None
     await facet_official_ids.settle_pending(repo, HotSettings(), FacetKind.PUBLISHER)
     assert await repo.list_facet_dedup_declined(FacetKind.PUBLISHER) == [frozenset({"甲社（月）", "甲社（霧）"})]

@@ -114,7 +114,9 @@ export function statusColor(status: TaskStatus): string {
 }
 
 /** (fork) 界面上显示的状态: 取消的任务 (库里是 failed) 显示「已取消」, 不当失败. */
-export function shownStatus(task: Pick<TaskListItem, "status" | "cancelled">): TaskStatus | "cancelled" {
+export function shownStatus(
+  task: Pick<TaskListItem, "status" | "cancelled">,
+): TaskStatus | "cancelled" {
   return task.cancelled ? "cancelled" : task.status;
 }
 

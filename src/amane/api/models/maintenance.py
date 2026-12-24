@@ -38,3 +38,12 @@ class OrphanCleanupResponse(BaseModel):
     archive: str | None = Field(
         default=None, description="被删实体的整行留档 (jsonl, 每行一个实体, 可据此追溯或重建); dry_run 时为空"
     )
+
+
+class ArchivedOrphan(BaseModel):
+    """(fork) 清理留档里的一个条目; 放回时原样带回."""
+
+    file: str
+    kind: FacetKind
+    id: int
+    name: str

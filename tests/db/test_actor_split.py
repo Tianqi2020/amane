@@ -20,6 +20,8 @@ from amane.db.models import (
     MetadataActor,
 )
 from amane.db.repo_types import MergeRecord, MetadataFacetChange
+from amane.handlers.actor_scrape import unheld_split
+from amane.lineage.guard import lineage_write
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -114,3 +116,42 @@ async def test_split_and_revert(repo: Repository) -> None:
     assert old is not None and old.birthday == "1975-03-04" and "minnano" in old.raw
     assert await repo.get_actor_aliases(actor_id) == ["甲野みみ", "こうのみみ"]
     assert (await repo.plan_actor_split(actor_id)).action == "none"  # 撤销过的不再拆
+
+
+@pytest.mark.asyncio
+async def test_revert_keeps_what_changed_after_the_split(repo: Repository) -> None:
+    actor_id, films = await _seed(repo)
+    new_id = await repo.split_actor(actor_id, await repo.plan_actor_split(actor_id))
+    assert new_id is not None
+    async with lineage_write("manual"), repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        film = await session.get(Metadata, films[2])
+        assert actor is not None and film is not None
+        actor.birthday = "1991-01-01"
+        session.add(ActorAlias(actor_id=actor_id, name="后加的别名", position=9))
+        film.actors = [*film.actors, "人工补的共演"]
+        session.add_all([actor, film])
+        await session.commit()
+        batch = (await session.exec(select(ActorCorrection.batch_id))).one()
+
+    result = await repo.revert_actor_corrections(batch)
+    assert result.done == 1
+    old = await repo.get_actor(actor_id)
+    assert old is not None and old.birthday == "1991-01-01"
+    assert "后加的别名" in await repo.get_actor_aliases(actor_id)
+    assert (await _links(repo, films[2]))[1] == ["MIMI", "人工补的共演"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readable", [True, False])
+async def test_held_films_are_never_split(repo: Repository, monkeypatch: pytest.MonkeyPatch, readable: bool) -> None:
+    actor_id, films = await _seed(repo)
+
+    async def held(_ids: object) -> set[int]:
+        if not readable:
+            raise OSError("boom")
+        return {films[2]}
+
+    monkeypatch.setattr(repo, "held_metadata_ids", held)
+    plan = await unheld_split(repo, await repo.plan_actor_split(actor_id))
+    assert plan.action == ("review" if readable else "none")

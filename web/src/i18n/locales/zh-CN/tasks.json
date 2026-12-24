@@ -55,7 +55,7 @@
   },
   "warnings": {
     "title": "做完了, 但有问题",
-    "item": "{{step}} ({{subject}}): {{reason}} × {{count}}"
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
   },
   "empty": "暂无任务",
   "listLoadFailed": "任务列表加载失败",
@@ -1321,6 +1321,10 @@
           "ja": "日文",
           "en": "英文"
         }
+      },
+      "retried": {
+        "label": "排队再试次数",
+        "description": "译后检查有毛病而排队再试的第几次, 由程序填写"
       },
       "confirm_all": {
         "label": "确认全部重新翻译",

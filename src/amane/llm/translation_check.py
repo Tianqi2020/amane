@@ -243,7 +243,9 @@ def _number_issues(translated: str, source: str) -> list[Issue]:
     wanted_ages = {a for a in wanted_ages if a >= _MIN_AGE}
     if lost := sorted(wanted_ages - shown):
         found.append(Issue("age_lost", False, str(lost[0])))
-    wanted = {int(y) for y in _WRITTEN_YEAR.findall(src)} - {_ERAS[e] for e in _ERAS}
+    wanted = {int(y) for y in _WRITTEN_YEAR.findall(src)} - {
+        _ERAS[e] for e in _ERAS if e in src
+    }  # 提到年号时它的起算年可能只是说明
     if lost := sorted(y for y in wanted - shown if y % 100 not in shown):
         found.append(Issue("year_lost", False, str(lost[0])))
     return found

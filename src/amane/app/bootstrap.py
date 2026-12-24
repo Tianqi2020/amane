@@ -630,7 +630,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     else:
         logger.info("ratings recomputed", changed=rating_changed)
 
-    await settle_manual_genre_mappings(repo, tag_target(hot))  # (fork) 脚本写进的手工映射一次性核对; 须先于自动重跑
+    # (fork) 脚本写进的手工映射一次性核对; 须先于自动重跑. 出错不拦启动, 下次启动再试
+    try:
+        with failures.startup("genre_manual_audit", "启动时手工分类映射核对没做成"):
+            await settle_manual_genre_mappings(repo, tag_target(hot))
+    except Exception:
+        logger.warning("manual genre mapping audit failed", exc_info=True)
 
     await backfill_series_state(repo)  # (fork, 12-21 系列门槛) 补算存量系列的激活状态; 须先于 worker
 
@@ -642,15 +647,17 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.warning("duration recheck failed", exc_info=True)
     else:
         logger.info("durations rechecked", changed=duration_summary.changed)
-    if holds_ok:  # (fork) 撤了待审而整理一直没排上的存量
+    if holds_ok:  # (fork) 撤了待审而还没整理的存量: 只提示
         try:
-            restored, unknown = await restore_held_organize(repo)
+            waiting = await restore_held_organize(repo)
         except Exception as exc:
             logger.warning("held organize restore failed", exc_info=True)
-            failures.note("restore_held_organize", "启动时补排整理没做成", exc, threshold=1, hint=failures.NEXT_START)
+            failures.note(
+                "restore_held_organize", "启动时查待整理文件没做成", exc, threshold=1, hint=failures.NEXT_START
+            )
         else:
-            if restored or unknown:
-                logger.warning("held organize restored", restored=restored, not_queued=unknown)
+            if waiting:
+                logger.info("files passed review, organize left to user", files=waiting)
 
     facet_rule_rerun = FacetRuleRerun(repo, lambda: lineage_store)  # (fork) 规则登记的自动重跑
     post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)

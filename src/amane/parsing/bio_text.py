@@ -21,7 +21,7 @@ _EDIT_MARKS = re.compile(r"[\[［]\s*(?:编辑源代码|编辑|編輯|編集|edi
 
 def strip_page_markup(text: str | None) -> str | None:
     """去掉样式规则与编辑链接; 没有时原样返回, 删完什么都不剩为 ``None``. 幂等."""
-    if not text or ("{" not in text and not _EDIT_MARKS.search(text)):
+    if not text or ("{" not in text and ".mw-parser-output" not in text and not _EDIT_MARKS.search(text)):
         return text
     out = _EDIT_MARKS.sub("", text)
     while True:

@@ -212,11 +212,12 @@ def _own_files(video: Path, subtitles: Sequence[Path], extensions: Sequence[str]
     exts = {e.lower() for e in extensions}
     wanted = set(exclusive_subtitles([s.name for s in subtitles], video.name, videos, exts))
     stems = [Path(n).stem for n in videos]
+    shared = {video.parent.name.casefold(), (extract_number(video.name) or "").casefold()}
     companions = [
         n
         for n in names
         if Path(n).suffix.lower() in (".nfo", ".jpg", ".png", ".bif") or Path(n).stem.lower().endswith("-trailer")
-        if owner_stem(n, stems) == video.stem
+        if owner_stem(n, stems) == video.stem and video.stem.casefold() not in shared  # 按番号 / 文件夹命名的留下
     ]
     return [video.parent / n for n in sorted(wanted | set(companions))]
 

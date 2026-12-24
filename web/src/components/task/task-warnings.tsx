@@ -28,7 +28,7 @@ export function TaskWarnings({ detail }: { detail: object }) {
               step: item.step,
               subject: item.subject || "-",
               reason: item.reason,
-              count: item.count ?? 1,
+              times: item.count ?? 1, // 不叫 count: i18next 会当成复数键
             })}
           </Text>
         ))}

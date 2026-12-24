@@ -258,7 +258,7 @@ async def _check(runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict
         for t in tasks
         if t.group_id in {g.id for g in facet_groups} and t.status is TaskStatus.DONE
     ]
-    assert len(planned) == len(set(planned)) == 6
+    assert len(planned) == len(set(planned)) == 9  # 查重 6 类 + 名字级规则同步、类别归一、系列清单重判
     dedups = [t for t in tasks if t.type in (TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE)]
     assert Counter(t.type for t in dedups if t.status is TaskStatus.DONE) == {
         TaskType.FACET_DEDUP: 6,  # 采用出来的一批刮削不再另查一遍同样几类

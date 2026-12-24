@@ -147,9 +147,9 @@ async def test_failure_and_kana_translations_are_left_alone(repo: Repository, ba
 
     assert done.success and done.result is not None
     result = done.result
-    assert result.failed == 2 and result.skipped == 1 and result.translated == 0 and result.tags_changed == 0
+    assert result.failed == 3 and result.skipped == 0 and result.translated == 0 and result.tags_changed == 0
     by_source = {i.source: i for i in result.items}
-    assert by_source["ロリ"].status is Status.SKIPPED and by_source["ロリ"].reason == "译名仍含假名"
+    assert by_source["ロリ"].status is Status.FAILED  # 重问后译名仍含假名: 按没译好算失败
     assert by_source["ツンツン"].status is Status.FAILED and by_source["ガルル"].status is Status.FAILED
     assert set(await _names(repo)) == {"ツンツン", "ロリ", "ガルル"}
     assert await _rows(repo) == {}  # 没有可用译名就不写表

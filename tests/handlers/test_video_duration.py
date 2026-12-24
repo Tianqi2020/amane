@@ -1000,6 +1000,11 @@ async def _film_with_raw(
     return meta_id, media_id
 
 
+def _gap(review) -> dict | None:
+    """审核行里的差距说明 (各来源分钟数那一条另算)."""
+    return next((d for d in review.differences if d.get("context") == "duration_gap"), None)
+
+
 @pytest.mark.asyncio
 async def test_duration_review_carries_gap_note_when_every_site_is_near_and_same_direction(
     repo: Repository, tmp_path: Path
@@ -1012,6 +1017,7 @@ async def test_duration_review_carries_gap_note_when_every_site_is_near_and_same
     assert review.differences == [
         {"field": "runtime", "nfo": 120, "online": 135},
         {"context": "duration_gap", "kind": "likely_extra", "minutes": 15},
+        {"context": "site_runtimes", "text": "文件 135 分; 各来源: a 120、b 118 分; 像是加长"},  # (fork) 各来源分钟数
     ]
     rows, _ = await repo.list_identity_reviews()
     assert rows[0].review.id == review.id
@@ -1027,7 +1033,7 @@ async def test_duration_review_has_no_gap_note_when_a_site_is_far_or_directions_
     for media_id in (far_id, mixed_id):
         review = await _dur(repo, media_id)
         assert review is not None and review.status is IdentityReviewStatus.PENDING  # 判定不受说明影响
-        assert [d for d in review.differences if d.get("context")] == []
+        assert _gap(review) is None
 
 
 @pytest.mark.asyncio
@@ -1035,7 +1041,7 @@ async def test_gap_note_ignores_barred_sites_and_refreshes_pending_review(repo: 
     _, media_id = await _film_with_raw(repo, tmp_path, "GAP-004", 120, 135 * 60.0, {"a": 120})
     await check_durations(repo, DEFAULT)
     first = await _dur(repo, media_id)
-    assert first is not None and first.differences[-1]["minutes"] == 15
+    assert first is not None and _gap(first) == {"context": "duration_gap", "kind": "likely_extra", "minutes": 15}
     # 另一个站被身份核对排除 (带 _identity 标记) 且片长差很远: 它不算数, 说明不变.
     await repo.upsert_metadata(
         number="GAP-004",
@@ -1054,7 +1060,7 @@ async def test_gap_note_ignores_barred_sites_and_refreshes_pending_review(repo: 
     # 标称与实际都没变, 只是说明变了: 就地更新说明, 不算刷新, 更新时间与分组都不动.
     assert (summary.refreshed, summary.created) == (0, 0)
     second = await _dur(repo, media_id)
-    assert second is not None and second.differences[-1] == {
+    assert second is not None and _gap(second) == {
         "context": "duration_gap",
         "kind": "likely_extra",
         "minutes": 25,
@@ -1087,7 +1093,7 @@ async def test_confirmed_review_stays_confirmed_when_only_gap_note_changes(repo:
     )
     # 状态与更新时间不动, 展示用的说明跟着更新.
     assert after.updated_at == confirmed.updated_at
-    assert after.differences[-1] == {"context": "duration_gap", "kind": "likely_extra", "minutes": 25}
+    assert _gap(after) == {"context": "duration_gap", "kind": "likely_extra", "minutes": 25}
 
 
 @pytest.mark.asyncio
@@ -1111,4 +1117,4 @@ async def test_gap_note_ignores_legacy_nfo_and_demoted_or_disputed_sites(repo: R
     for media_id in (nfo_id, demoted_id):
         review = await _dur(repo, media_id)
         assert review is not None
-        assert review.differences[-1] == {"context": "duration_gap", "kind": "likely_extra", "minutes": 15}
+        assert _gap(review) == {"context": "duration_gap", "kind": "likely_extra", "minutes": 15}

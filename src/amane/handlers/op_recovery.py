@@ -22,6 +22,7 @@ from ..library.presence import RootState, confirm_missing, probe_root
 from ..library.recycle import TrashBatchKind
 from ..library.trash import TrashBatch, move_to_trash
 from .delete import DeleteHandler
+from .duration_review import recheck_after_removal
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -129,19 +130,21 @@ async def _restore(repo: Repository, record: dict[str, Any], report: RecoveryRep
         if placed and not archives_present:
             return _keep(record, report, f"{label}: 放回了一部分, 但压缩包不在, 已放回的文件保留")
         odd: list[str] = []
+        removed = []
         batch = TrashBatch.start(TrashBatchKind.DELETE)
         for member in placed:
             path, root_dir = Path(member["path"]), Path(member["library_root"])
             row = await repo.get_media_file_by_path(member["path"])
             if _size_is(member["path"], member["size"]):
                 if row is not None and row.id is not None:
-                    await repo.delete_media_file(row.id)
+                    removed.append(await repo.delete_media_file(row.id))
                 fsops.remove(path, library_root=root_dir)
             elif row is None and path.stat().st_size < member["size"]:
                 # 动手前原位是空的, 库里也没登记, 又比原件小: 复制到一半的副本, 收进回收目录.
                 move_to_trash(path, batch, root_dir)
             else:  # 大小对不上: 行和文件都不动
                 odd.append(member["path"])
+        await recheck_after_removal(repo, None, removed)  # 此处没有设置: 与删除的收尾一致, 由启动后的重判补上
         if odd:
             return _keep(record, report, f"{label}: 原位置的文件大小和弃置记录不符, 没有动: {', '.join(odd)}")
     if archives_present:  # 临时目录里是解出来的副本, 包在才清

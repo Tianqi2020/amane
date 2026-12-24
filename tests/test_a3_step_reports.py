@@ -17,7 +17,7 @@ from amane.library import discard_export, fsops
 from amane.media import nfo_backup
 from amane.organize import legacy_assets
 from amane.performer_flag import service as performer_service
-from amane.scheduler.service import SchedulerService
+from amane.scheduler.service import WatcherService
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ def test_lost_file_event_goes_to_board(board: AlertBoard) -> None:
     async def noop() -> None:
         return None
 
-    SchedulerService._schedule_async(object(), noop())  # type: ignore[arg-type]
+    WatcherService._schedule_async(object(), noop())  # type: ignore[arg-type]
     assert [a.severity for a in board.items()] == ["error"]
 
 
