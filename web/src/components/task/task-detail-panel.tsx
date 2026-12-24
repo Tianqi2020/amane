@@ -174,7 +174,9 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
 
       {isTerminal && detail != null ? <TaskWarnings detail={detail} /> : null}
 
-      {typeof detail?.result?.withdraw_batch_id === "string" ? (
+      {detail?.result &&
+      "withdraw_batch_id" in detail.result &&
+      typeof detail.result.withdraw_batch_id === "string" ? (
         <RevertWithdrawButton batchId={detail.result.withdraw_batch_id} />
       ) : null}
 

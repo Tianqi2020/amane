@@ -99,7 +99,7 @@ export function RevertWithdrawButton({ batchId }: { batchId: string }) {
     ...revertWithdrawBatchMutation(),
     onSuccess: (data) =>
       toast.onSuccess(
-        t("auto.withdrawDone", { value: data.reverted, skipped: data.skipped.length }),
+        t("auto.withdrawDone", { value: data.reverted, skipped: data.skipped?.length ?? 0 }),
       ),
     onError: toast.onError,
   });
