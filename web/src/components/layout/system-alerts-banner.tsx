@@ -11,6 +11,7 @@ import {
   retryLoginCircuitMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SystemAlertResponse } from "@/client";
+import { BackgroundFailureActions } from "@/components/layout/background-failure-actions";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useSystemAlerts } from "@/hooks/use-system-alerts";
 import { isRecord } from "@/lib/utils";
@@ -277,6 +278,7 @@ function AlertActions({
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
+  if (alert.code === "background_failure") return <BackgroundFailureActions alert={alert} />;
   if (alert.code === "manual_ops_recovered") {
     // (fork) 拿不准保留的记录: 用户处理完点掉 (只删记录)
     return (

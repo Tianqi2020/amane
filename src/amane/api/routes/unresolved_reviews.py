@@ -460,11 +460,11 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
         )
     except Exception as exc:
         logger.warning("crop poster from chosen cover failed", metadata_id=review.metadata_id, exc_info=True)
-        failures.note(  # (fork)
-            f"chosen_cover:{review.metadata_id}",
-            f"按所选封面裁海报没做成 (影片 {review.metadata_id}), 海报还是旧图",
-            exc,
-            threshold=1,
+        failures.item(  # (fork)
+            "chosen_cover",
+            review.metadata_id,
+            "有 {n} 部影片按所选封面裁海报没做成, 海报还是旧图",
+            f"影片 {review.metadata_id}: {exc}",
             hint="请到影片页手动换海报",
         )
     if poster is not None:

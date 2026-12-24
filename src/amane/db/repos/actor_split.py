@@ -401,7 +401,8 @@ def _restore_values(actor: Actor, old: dict[str, Any], sites: set[str], new: Act
         elif ids.get(key) != value:
             kept.append(f"编号 {key}")
     actor.provider_ids = ids
-    urls, raw = dict(actor.source_urls or {}), dict(actor.raw or {})
+    urls: dict[str, Any] = dict(actor.source_urls or {})
+    raw: dict[str, Any] = dict(actor.raw or {})
     for site in sites:
         for target, previous, current in (
             (urls, saved.get("source_urls"), new.source_urls),
