@@ -1,7 +1,7 @@
 """(fork) avbase 作品表里的署名: 原创单体作品最新一部用的是哪个名字 (演员最新艺名的第一依据, 见 ``aggregate/latest_stage_name.py``).
 
-合集 / 再版不算: 它们的署名跟着原片或当时的现名走, 日期却是新的. 原创 = 没有收录旧作 (``relworks.children`` 是它收录的作品,
-``relworks.parents`` 是收录了它的合集, 后者不影响它自己)、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 只署在一部原创作品上的名字 (素人企划的一次性化名) 不算艺名,
+合集 / 再版不算: 它们的署名跟着原片或当时的现名走, 日期却是新的. 原创 = 没有收录旧作 (``relworks.children`` 是它收录的作品)、
+不是从更早的作品里切出来的 (``relworks.parents`` 是收录了它的作品: 都比它晚发售才是原片后来被收进合集)、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 只署在一部原创作品上的名字 (素人企划的一次性化名) 不算艺名,
 既不当现名也不当并用的对手 (``MIN_NAME_CREDITS``, 按不同的作品号计). 这里只看 avbase 一站; 署名要别的资料站也记着才采用,
 由 ``aggregate/latest_stage_name.py`` 把关. 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品时
 (两个名字并用) 不下结论. 只看演员页第 1 页 (站点按发售日从新到旧排, 每页 30 部), 不为此多翻页.
@@ -68,8 +68,8 @@ class LatestCredit:
 
 
 def is_original_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:
-    """原创单体作品: 没有收录旧作、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. ``released`` 见 ``release_dates``."""
-    if _collects_old_works(work, released or {}):
+    """原创单体作品: 没有收录旧作、不是切出来的、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. ``released`` 见 ``release_dates``."""
+    if _collects_old_works(work, released or {}) or _cut_from_another(work, released or {}):
         return False
     actors = work.get("actors")
     if not isinstance(actors, list) or not 0 < len(actors) <= MAX_ORIGINAL_CAST:
@@ -88,16 +88,32 @@ def release_dates(works: Sequence[object]) -> dict[str, date]:
 
 
 def _collects_old_works(work: Mapping[str, object], released: Mapping[str, date]) -> bool:
-    """收录的作品 (它自己拆开的分段除外) 里有早于它 ``REISSUE_DAYS`` 天以上的.
+    """收录的作品里有早于它 ``REISSUE_DAYS`` 天以上的.
 
-    收录了作品却看不出早多少的也算: 收录进去的作品自己也列在作品表里, 署名不会因此看漏."""
-    number = _number(work)
-    children = [c for c in _related(work, "children") if not _is_part(_number(c), number)]
+    收录了作品却看不出早多少的也算 (它自己拆开的分段除外): 收录进去的作品自己也列在作品表里, 署名不会因此看漏."""
+    children = _related(work, "children")
     if not children:
         return False
-    when = _date(work.get("min_date"))
-    dates = [_date(c.get("min_date")) or released.get(_number(c)) for c in children]
+    number, when = _number(work), _date(work.get("min_date"))
+    dates = [
+        _released_on(c, released) for c in children if _released_on(c, released) or not _is_part(_number(c), number)
+    ]
     return when is None or any(d is None or (when - d).days > REISSUE_DAYS for d in dates)
+
+
+def _cut_from_another(work: Mapping[str, object], released: Mapping[str, date]) -> bool:
+    """收录了它的作品里有不比它晚发售的: 是从那部里切出来重新发行的, 署名是那部当时的.
+
+    作品表从新到旧排, 比它晚的作品一定和它列在同一页, 所以查不到日期的就是更早的."""
+    when = _date(work.get("min_date"))
+    return any(
+        when is None or (parent := _released_on(p, released)) is None or parent <= when
+        for p in _related(work, "parents")
+    )
+
+
+def _released_on(work: Mapping[str, object], released: Mapping[str, date]) -> date | None:
+    return _date(work.get("min_date")) or released.get(_number(work))
 
 
 def _related(work: Mapping[str, object], side: str) -> list[Mapping[str, object]]:
