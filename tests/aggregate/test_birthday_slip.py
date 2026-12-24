@@ -16,6 +16,7 @@ from amane.aggregate.birthday_slip import (
     agreeing_sites,
     better_day,
     days_apart,
+    outnumbering_sites,
     pooled_days,
     slipped_placeholders,
     widest_backed,
@@ -343,3 +344,67 @@ def test_a_day_apart_counts_as_a_second_source_against_the_stored_value(
         tiers=DEFAULT_BIRTHDAY_TIERS,
     ).votes["birthday"]
     assert (vote.winner, vote.single_source) == (expected, expected is None)
+
+
+_THREE = {"minnano": "1999-10-06", "javstash": "1997-10-05", "wikipedia": "1998-10-06"}
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "relayed", "expected"),
+    [
+        pytest.param({**_THREE, "avbase": "2001-09-30"}, {"avbase"}, set(_THREE), id="三个来源组同月日"),
+        pytest.param({**_THREE, "avbase": "2001-09-30"}, set(), set(), id="核对通过的页面直接对上她的片"),
+        pytest.param(
+            {**_THREE, "avbase": "2001-09-30", "javdb": "2001-09-30"}, {"avbase"}, set(), id="有一家是直接对上的"
+        ),
+        pytest.param(
+            {**_THREE, "avbase": "2001-09-30", "javdb": None}, {"avbase"}, set(_THREE), id="直接对上的没写生日"
+        ),
+        pytest.param(
+            {"minnano": "1999-10-06", "wikipedia": "1998-10-06", "wikidata": "1998-10-06", "avbase": "2001-09-30"},
+            {"avbase"},
+            set(),
+            id="同一来源组的只算一家",
+        ),
+        pytest.param({**_THREE, "wikipedia": "1998-10-08", "avbase": "2001-09-30"}, {"avbase"}, set(), id="月日不同"),
+        pytest.param(
+            {"minnano": "1999-11-30", "javstash": "1997-11-30", "wikipedia": "1998-11-30", "avbase": "2001-09-30"},
+            {"avbase"},
+            set(),
+            id="占位的不算",
+        ),
+        pytest.param({**_THREE, "avbase": None}, {"avbase"}, set(_THREE), id="转一手的没写生日"),
+    ],
+)
+def test_outnumbering_sites(birthdays: dict[str, str | None], relayed: set[str], expected: set[str]) -> None:
+    weak = birthdays.keys() - {"avbase", "javdb"}
+    placeholder = lambda _site, day: day.endswith("11-30")  # noqa: E731
+    assert outnumbering_sites(weak, birthdays, relayed, placeholder, source_group) == expected
+
+
+@pytest.mark.parametrize(
+    ("own_film", "name", "expected"),
+    [
+        pytest.param(False, "山田花子", "1999-10-06", id="avbase 只与别的页面作品重合"),
+        pytest.param(True, "山田花子", "2001-09-30", id="avbase 直接对上她的片"),
+        pytest.param(False, "山田華子", "2001-09-30", id="弱页面的主名不是展示名"),
+    ],
+)
+def test_relayed_page_does_not_settle_the_birthday_alone(own_film: bool, name: str, expected: str) -> None:
+    """avbase 的作品表和她库里的片一部都不重合, 只和 sougouwiki 重合: 它的生日压不过三家以她为主名的页面."""
+    films = ["AAA-001", "BBB-001", "BBB-002", "BBB-003"]
+    results = {
+        "sougouwiki": ActorMetadata(name="山田花子", film_numbers=films),
+        "avbase": ActorMetadata(
+            name="山田花子", birthday="2001-09-30", film_numbers=films if own_film else [*films[1:], "CCC-001"]
+        ),
+        **{site: ActorMetadata(name=name, aliases=["山田花子"], birthday=day) for site, day in _THREE.items()},
+    }
+    vote = resolve_site_results(
+        results,
+        FilmRefs(numbers=frozenset({"aaa001"})),
+        display_name="山田花子",
+        order=[*ORDER, "wikipedia"],
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    ).votes["birthday"]
+    assert vote.winner == expected

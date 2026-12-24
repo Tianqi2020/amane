@@ -9,7 +9,9 @@ javdatabase、javstash、stashdb 的生日常比原站早一天 (日本时间的
    先不看年份, 只比月日 (同样容许错开一天), 一样多再只看同一年的 (取哪一年).
 3. **早一天的让给后一天** (``better_day``): 计票选出的日期, 后一天有更多来源组写时取后一天. 档次高的站也会早一天, 这里不比档次.
 4. **占位日期的前一天仍是占位** (``slipped_placeholders``): 别的站写着占位日期 (11-30), 这个站写它的前一天 (11-29), 按第 3 条该取占位那天的, 同样不能当确切日期.
-5. **计票时错开一天的算同一个日期** (``pooled_days``): 同一个生日拆成相邻两天各得一票, 会输给只有一家写的另一个日期. 并票只用来定是哪一个生日, 取哪一天仍按上面几条.
+5. **核对通过的都只是转一手时, 多家一致的弱页面也计票** (``outnumbering_sites``): 核对通过的页面若和她库里的片一部都不重合, 只是作品表与别的页面重合,
+   它的生日并不比以她的名字为主名的页面可靠.
+6. **计票时错开一天的算同一个日期** (``pooled_days``): 同一个生日拆成相邻两天各得一票, 会输给只有一家写的另一个日期. 并票只用来定是哪一个生日, 取哪一天仍按上面几条.
 
 ``given`` 都是 取值 -> 给出它的站点 (``FieldVote.candidates`` 的格式). 一个来源组一票, 写了几种就平分.
 """
@@ -26,6 +28,7 @@ __all__ = [
     "agreeing_sites",
     "better_day",
     "days_apart",
+    "outnumbering_sites",
     "pooled_days",
     "slipped_placeholders",
     "widest_backed",
@@ -33,6 +36,9 @@ __all__ = [
 
 SLIP_DAYS = 1
 """两个生日相差不超过这么多天, 按同一个日期错开处理."""
+
+OUTNUMBERING_GROUPS = 3
+"""弱页面里至少几个来源组写同一个月日, 才和转一手核对通过的页面一起计票."""
 
 
 def days_apart(a: object, b: object) -> int | None:
@@ -84,6 +90,27 @@ def agreeing_sites(
             ):
                 out.add(site)
                 break
+    return out
+
+
+def outnumbering_sites(
+    weak: Collection[str],
+    birthdays: Mapping[str, str | None],
+    relayed: Collection[str],
+    is_placeholder: Callable[[str, str], bool],
+    group_of: Callable[[str], str],
+) -> set[str]:
+    """``weak`` (主名就是她的弱页面) 里够 ``OUTNUMBERING_GROUPS`` 个来源组写着同一个月日 (容许错开一天、年份不同) 的站.
+
+    不在 ``weak`` 里而写了生日的站有一个不是转一手 (``relayed``) 的就返回空: 直接对上她的片的页面更可靠. 占位的月日不算."""
+    if any(value and site not in weak and site not in relayed for site, value in birthdays.items()):
+        return set()
+    exact = {site: value for site in weak if (value := birthdays.get(site)) and not is_placeholder(site, value)}
+    out: set[str] = set()
+    for value in exact.values():
+        same = {site for site, other in exact.items() if _near_month_day(value, other)}
+        if len({group_of(site) for site in same}) >= OUTNUMBERING_GROUPS:
+            out |= same
     return out
 
 

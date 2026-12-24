@@ -72,6 +72,7 @@ from .birthday_slip import (  # (fork)
     agreeing_sites,
     better_day,
     days_apart,
+    outnumbering_sites,
     pooled_days,
     slipped_placeholders,
     widest_backed,
@@ -1477,15 +1478,17 @@ def resolve_site_results(
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     weak = weak_sites(res, usable)
-    weak -= agreeing_sites(  # (fork) 只管生日计票; 别名与外部编号仍按弱页面处理
-        weak,
-        {site: meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES},
-        lambda site, day: placeholders is not None and placeholders.demote(site, day) != day,
-        source_group,
-    )
-    if "birthday" in {**(library or {}), **(stored or {})} or any(
-        meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES
-    ):
+    # (fork) 以下只管生日计票; 别名与外部编号仍按弱页面处理
+    birthdays = {site: meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES}
+
+    def is_placeholder(site: str, day: str) -> bool:
+        return placeholders is not None and placeholders.demote(site, day) != day
+
+    weak -= agreeing_sites(weak, birthdays, is_placeholder, source_group)
+    if display_name and not is_generic_name(display_name):
+        relayed = {s for s in usable if (a := res.assessments[s]).detail.get("cross_site_with") and not a.common}
+        weak -= outnumbering_sites(weak & prefer, birthdays, relayed, is_placeholder, source_group)
+    if "birthday" in {**(library or {}), **(stored or {})} or any(birthdays.values()):
         weak |= PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
     voting, library = _demote_birthdays(voting_input, library, res, placeholders)
