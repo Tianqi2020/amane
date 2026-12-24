@@ -52,6 +52,8 @@ CrawlerFactory (缓存实例)
 
 ## 片商与发行商
 
+(fork) 片名: 取到的片名以省略号结尾 (或出自 javbus / sougouwiki_film 且停在 100 字左右) 时, 换成别的可用来源里同一标题的完整写法 (`aggregate/title_completion.py`; 片商官网在前, mgstage 次之; 只多出演员名 / 年龄 / 括号附注的不算), 字段来源记实际取值的站, 字段笔记 `truncated_completed`. (fork) 厂牌与片商同名的站, 在 DMM / r18dev 明确没有厂牌、或别的来源另给了不同名厂牌时不采用 (`aggregate/label_guard.py`). (fork) ながえ官网的「レンタル開始日」是出租日, 不当发行日.
+
 `studio` 是片商 (メーカー), `publisher` 是发行商 (レーベル); DMM 侧即 メーカー 与 レーベル 两栏. 集团旗下的多个厂牌站必须按作品写出真实发行商 (faleno.jp 兼发 maryGOLD / JimmyScandal), 不允许用站点名或集团名顶替.
 
 ## Crawler 基类
@@ -127,6 +129,9 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 - 非权威聚合站不整体降级 (它们比不出很常见, 降级会让缓存模式反复重抓); 但与主群有硬冲突 (日期 / 片长 / 演员 / 标题任一维明确冲突) 又没有与任何主群站判为同一片的 (`image_barred_sites`), 它的图片 / 剧照 / 预告不进候选表 (`ExecutionState.image_barred`), 文字字段照旧按取值顺序取.
 - 第二段新增的站 (`_judge_phase` 的 `judge_new_sites` 分支) 同口径: 权威站没有与主群的权威锚互相印证 (含前缀不同) 的降级并记存疑 (`unverified_authorities`), 不撤销已有排除.
 - 「同源」收紧 (`same_family`): dmm 家族只有商品编号 (cid, `lineage.product.product_key_of_url`) 与锚相同 (或有一边取不出) 才免于核对; r18dev 返回另一年旧 cid (ABF-076) 时像别的站一样走核对.
+- **只有片长一致的同号另一部 (fork)**: 一对站里只有片长一致、片商冲突、日期差 60 天以上, 且两边带假名的标题对不上时判「不同片」(`only_runtime_agrees`; 汉字为主的片名常规比对比不出). 站点组数打平时, 库里同一番号前缀的别的片 (至少 3 部) 一致属于其中一方片商 / 厂牌的那方胜出 (`prefix_maker_scope`, `basis=prefix_maker`); 定不下按原口径记存疑.
+- **只在库里留着的旧快照 (fork)**: 这次没取、带 `_stale` 的快照 (多是兜底站) 在主群定下后也与主群比一次, 判为另一部片的打 `_identity: excluded` (`engine._judge_unfetched_stale`).
+- **旧 NFO 的放行记录作废 (fork)**: `released` 标记的理由是「旧 NFO 导入的身份判定」的不当放行 (`stale.NFO_RELEASE_REASON_PREFIX`).
 - 同号多部未定: dmm / r18dev 挑不出哪一部时 `report_undecided` 登记一条存疑 (`same_number.undecided_scope`), 刮削处理器并进站级身份核对的结论, 写成身份待审 (维度 `same_number`; 差异行 `nfo` 是文件时长, `online` 是各候选的 cid / 片商 / 日期 / 片长 / 标题), 界面按既有的站级身份待审显示, 没有新界面.
 - 值来自被排除 / 定不下的站时, `lineage/recorder.py` 当场记 warning (`lineage: value taken from a barred source`), 自检 `barred_source` 同样列出, 不再只留 `barred:` 步骤.
 

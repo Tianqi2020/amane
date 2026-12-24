@@ -28,7 +28,7 @@
 
 同号可以是两部不同的片, 此时各建一个条目 (**兄弟条目**), 显示的番号都不变; 兄弟条目只在用户于重复审核里选「是两部不同的片」后建立, 刮削与整理不会自行拆分: `variant` 区分它们, 空串是主条目 (所有存量条目), 拆出的条目取年份 (`"2009"`) 或序号 (`"2"`, 年份未知或已被占用时), 规则在 `db/siblings.py`. `variant` 只在内部用: 不进对外 PATCH, 不写入 NFO 与文件名, 详情接口只读返回, 详情页在番号旁小字显示. 按番号查条目一律带 variant (`get_metadata_by_number(number, variant="")` / `upsert_metadata(..., variant="")`), `list_metadata_by_number` 取全部兄弟条目. 刮削从文件绑定推出 variant (无文件的按条目重刮用 `ScrapePayload.variant`); 没有兄弟条目的番号, 刮削 / 整理 / 查重与以前逐字一致. 同号有兄弟条目时刮削带 `SearchQuery.hint` (年份 / 片商 / 演员 / 标题, 取自文件旁的旧 NFO, 无法读取时取条目已有的值): DMM 在候选页里选取与 hint 吻合的一页, r18dev 在同号多行里选取发行年份相符 (没有就差一年) 的一行, 聚合层 (`aggregate/engine.py::_contradicts_hint`) 排除年份差一年以上、差一年而片商与演员都对不上、或汉字 / 假名演员名无交集的站点结果 (`crawlers/hint.py`; 跨年发售常差一年) (按没找到处理), 全部排除时以旧 NFO 单站聚合, 不报失败. 整理目标被兄弟条目的文件占用时, 目标路径里由 `{number}` 渲染出的目录那一段替换为「番号 (variant)」重算 (`resolve_paths(number_dir=)`), 仍被占用才记冲突.
 
-类型 (`content_type`) 是**番号的属性**, 落在 `Metadata`: 只在条目创建时落定 (有发现路径时随其路径关键词, 否则只依据番号), 番号不可改, 因此不随文件增删或后续刮削漂移; 它决定刮削路由, 也供「类型」筛选与有码 / 无码角标使用, 不进对外 PATCH. `ContentType.chinese` 是国产, 不是中字.
+类型 (`content_type`) 是**番号的属性**, 落在 `Metadata`: 只在条目创建时落定 (有发现路径时随其路径关键词, 否则只依据番号), 番号不可改, 因此不随文件增删或后续刮削漂移 ((fork) 唯一例外: 番号形似素人、而身份通过的 DMM / r18dev 快照是普通商品的, 写库时改为有码, 见 `aggregate/content_retype.py`); 它决定刮削路由, 也供「类型」筛选与有码 / 无码角标使用, 不进对外 PATCH. `ContentType.chinese` 是国产, 不是中字.
 
 `MediaFile.duration` 是容器头读到的实际时长 (秒; 空表示没读过或读不出), 登记 / 库扫描 / 更新文件标记写入, 存量由 `VIDEO_INFO_BACKFILL` 补读, 用于对照 `Metadata.runtime` 的片长核对 (见 [task-system.md](task-system.md) 片长核对). `IdentityReview.kind` 区分来源 (`nfo` 旧 NFO 身份核对 / `duration` 一份副本的片长不符), 唯一键 `(media_file_id, kind)`, 同一个文件可以同时有两条; `verdict = DURATION` 对应 `kind = duration`.
 

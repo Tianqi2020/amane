@@ -24,9 +24,13 @@ def _m(studio: str | None = None, publisher: str | None = None) -> MediaMetadata
         ("waap", _m("ＶＩＶＩＤ", "vivid"), {"r18dev:jp": _m("VIVID")}, True),
         # r18dev 多个语言快照都空
         ("avbase", _m("A社", "A社"), {"r18dev:jp": _m("A社"), "r18dev:zh_cn": _m("A社")}, True),
-        # DMM / r18dev 有厂牌: 不适用
-        ("mgstage", _m("A社", "A社"), {"dmm": _m("A社", "Aレーベル")}, False),
-        ("mgstage", _m("A社", "A社"), {"dmm": _m("A社"), "r18dev:jp": _m("A社", "Aレーベル")}, False),
+        # (fork) 别的来源给了和片商不同名的厂牌: 不采用抄片商名的这个
+        ("mgstage", _m("A社", "A社"), {"dmm": _m("A社", "Aレーベル")}, True),
+        ("mgstage", _m("A社", "A社"), {"dmm": _m("A社"), "r18dev:jp": _m("A社", "Aレーベル")}, True),
+        ("mgstage", _m("A社", "A社"), {"javbus": _m("A社", "Aレーベル")}, True),
+        # 别的来源也只是抄它自己的片商 (另一种写法), 或只有旧 NFO 给了别的厂牌: 没有依据
+        ("mgstage", _m("A社", "A社"), {"javbus": _m("Ashe", "Ashe")}, False),
+        ("mgstage", _m("A社", "A社"), {"local_nfo": _m("A社", "Aレーベル")}, False),
         # DMM / r18dev 没有快照 (没收录 / 被排除记成空结果): 没有「明确没有厂牌」的依据
         ("mgstage", _m("A社", "A社"), {}, False),
         ("mgstage", _m("A社", "A社"), {"dmm": None}, False),
@@ -53,8 +57,8 @@ def test_label_copies_maker(
     [
         # DMM 明确没有厂牌: mgstage 抄的片商名不采用, 也不进证据补位, 留笔记
         (_m("ナチュラルハイ"), None, []),
-        # DMM 有厂牌: 照常取 DMM 的
-        (_m("ナチュラルハイ", "NHDTB"), "NHDTB", ["dmm", "mgstage"]),
+        # DMM 有厂牌: 照常取 DMM 的; mgstage 抄的片商名也不进证据补位
+        (_m("ナチュラルハイ", "NHDTB"), "NHDTB", ["dmm"]),
         # DMM 没有这部片: mgstage 的值照常采用
         (None, "ナチュラルハイ", ["mgstage"]),
     ],

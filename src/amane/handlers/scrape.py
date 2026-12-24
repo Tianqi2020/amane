@@ -37,6 +37,7 @@ from ..aggregate.actor_merge import (
     name_keys,
 )
 from ..aggregate.actor_site_ids import actor_site_id_entries
+from ..aggregate.content_retype import retyped  # (fork)
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
@@ -181,6 +182,7 @@ from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
 from ..observability.recorder import get_task_id
 from ..organize.legacy_assets import find_legacy_assets
+from ..parsing import ContentType
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..plugins.models import SourceDescriptor, SourceTrait
@@ -604,6 +606,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 启用 metadata 缓存时读取 raw 快照.
         use_metadata_cache = CacheKind.metadata in payload.use_cache or scope.active
         db_data = await self._repo.get_metadata_by_number(payload.number, variant) if use_metadata_cache else None
+        if content_type is ContentType.AMATEUR:  # (fork) 库里快照说明是普通商品的, 这次按有码路由与裁图
+            known = db_data or await self._repo.get_metadata_by_number(payload.number, variant)
+            if known is not None and retyped(content_type, payload.number, known.raw) is not content_type:
+                content_type = ContentType.CENSORED
+                payload = payload.model_copy(update={"content_type": content_type})
         if payload.offline and sb is None and db_data is not None:
             db_data = await self._offline_snapshots(
                 db_data
