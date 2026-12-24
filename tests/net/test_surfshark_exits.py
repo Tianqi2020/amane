@@ -28,7 +28,6 @@ from amane.net.proxy_pool import (
     COOL_LADDER,
     PAUSE_FORGET_S,
     PAUSE_LADDER,
-    REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
     ExitRouter,
@@ -390,7 +389,7 @@ class TestBlocked:
         [
             pytest.param(_StubResponse(status=429), 1, COOL_LADDER[0], id="429"),
             pytest.param(_StubResponse(status=429, headers={"Retry-After": "900"}), 1, 900, id="按站点给的时间"),
-            pytest.param(_StubResponse(status=403), REJECT_THRESHOLD, REJECT_LADDER[0], id="连续403"),
+            pytest.param(_StubResponse(status=403), REJECT_THRESHOLD, BLOCK_LADDER[0], id="连续403"),
         ],
     )
     async def test_refused_original_route_rests_while_nodes_keep_working(

@@ -109,11 +109,12 @@ class _Barred(BaseModel):
 
 
 class NodeMemory(BaseModel):
-    """重启后仍然需要的记录: 不重新试用已经被拦的节点, 沿用能用的节点."""
+    """重启后仍然需要的记录: 不重新试用已经被拦的节点, 沿用能用的节点. ``proven`` 是各网站上试用通过的节点."""
 
     last_used: list[str] = []
     barred: list[_Barred] = []
     faults: dict[str, list[datetime]] = {}
+    proven: dict[str, list[str]] = {}
 
 
 def read_memory(path: Path) -> NodeMemory:
@@ -309,6 +310,9 @@ class NodeLine:
             left = (item.until - wall).total_seconds()
             if left > 0:
                 self._barred.setdefault((item.site, item.code), now + min(left, BARRED_S))
+        for site, codes in self._saved.proven.items():
+            for code in codes:
+                self._passes[(site, code)] = max(TRIAL_PASSES, self._passes.get((site, code), 0))
         self._last_used = self._last_used or tuple(self._saved.last_used)
         self._faults = {code: [*times] for code, times in self._saved.faults.items()}
         for item in self._saved.barred:  # 旧版的记录里没有次数: 被拦过的算一次
@@ -331,7 +335,11 @@ class NodeLine:
             same = old is not None and abs(old.until - item.until) < timedelta(minutes=1)
             barred.append(old if old is not None and same else item)
         faults = {code: [*self._faults[code]] for code in sorted(self._fault_counts())}
-        memory = NodeMemory(last_used=list(self._last_used), barred=barred, faults=faults)
+        proven: dict[str, list[str]] = {}
+        for site, code in sorted(self._passes):
+            if self.proven(site, code):
+                proven.setdefault(site, []).append(code)
+        memory = NodeMemory(last_used=list(self._last_used), barred=barred, faults=faults, proven=proven)
         if memory == self._saved:
             return
         self._saved = memory

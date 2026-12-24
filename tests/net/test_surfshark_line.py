@@ -455,6 +455,23 @@ async def test_node_record_survives_a_restart(
     assert await _settled(third) == ["aa-one", "bb-two"]  # 记录损坏时重新挑选
 
 
+async def test_proven_nodes_need_no_new_trial_after_a_restart(make: Make, settings: LineSettings) -> None:
+    """重启之后, 试用通过的节点再被拦只停 ``PROVEN_BARRED_S``; 没有试用完的和通过之后又被拦的仍要试用."""
+    first = make(FakeMihomo())
+    first.configure(replace(settings, count=3))
+    aa, bb, cc = await _settled(first)
+    for code, passes in ((aa, TRIAL_PASSES), (bb, TRIAL_PASSES - 1), (cc, TRIAL_PASSES)):
+        for _ in range(passes):
+            first.answered(SITE, code)
+    first.bar(SITE, cc, "challenge")
+    await first.aclose()
+    second = make(FakeMihomo())
+    second.configure(replace(settings, count=3))
+    await _settled(second)
+    assert [second.proven(SITE, code) for code in (aa, bb, cc)] == [True, False, False]
+    assert not second.proven("wayback", aa)  # 各网站分别试用
+
+
 async def test_only_recent_faults_count_after_a_restart(make: Make, settings: LineSettings, tmp_path: Path) -> None:
     """不好用的次数重启后仍然有效, 超过 ``FAULT_DAYS`` 天的不再计算."""
     record = tmp_path / "nodes.json"

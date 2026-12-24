@@ -28,7 +28,6 @@ from .proxy_pool import (
     BLOCK_LADDER,
     EXIT_DIRECT,
     EXIT_GLOBAL,
-    REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
     ExitLease,
@@ -114,13 +113,14 @@ class NodeLease(ExitLease):
             self._line.bar(self._node_host.site, self.spec.node, reason)
 
     def _refused(self) -> None:
-        """原线路收到 403 且没有别的原线路可换: 连续 ``REJECT_THRESHOLD`` 次说明站点在拦这个出口, 只冷却它."""
+        """原线路收到 403 且没有别的原线路可换: 连续 ``REJECT_THRESHOLD`` 次说明站点在拦这个出口, 只冷却它.
+        每次恢复都会使分到它的那位演员查询失败, 而节点照常可用, 所以按 ``BLOCK_LADDER`` 停得久一些."""
         health = self.router.health
         if len(self.plan.exits) == 1 or self.plan.sticky:  # 其余情况 ``ExitLease.failed`` 已经记过
             health.reject(self.spec, self.host, ())
         if health.rejects(self.spec, self.host) >= REJECT_THRESHOLD and self._ready(self.spec):
             seconds = health.cool(
-                self.spec, self.host, None, ladder=REJECT_LADDER, cap=REJECT_LADDER[-1], note="rejected"
+                self.spec, self.host, None, ladder=BLOCK_LADDER, cap=BLOCK_LADDER[-1], note="rejected"
             )
             logger.info("proxy exit rejected", exit=self.name, host=self.host, pause_s=seconds)
 
