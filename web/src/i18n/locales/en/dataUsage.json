@@ -495,7 +495,8 @@
       "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder",
       "reduced": "Content shrank: table {{table}} of {{target}} has {{after}} rows against {{before}}, and there is no earlier good backup to pin",
       "too_few_good": "{{target}}: fewer than 3 complete backups, nothing is deleted for this database this time",
-      "pins_lost": "The pin record was lost and could not be rebuilt from the cleanup log; nothing is deleted this round. Check the backup list for backups you want to keep"
+      "pins_lost": "The pin record is lost, damaged or cannot be written; cleanup is paused. Check the backup list, then resume",
+      "pin_missing": "A pinned backup is not visible: {{target}}. The record is kept; put the file back"
     },
     "disabled": "Automatic cleanup is off.",
     "empty": "No database backups yet",
@@ -539,7 +540,16 @@
     "confirmTable": "{{table}}: {{before}} rows down to {{after}}",
     "confirmWouldDelete": "Backups that will be deleted later after confirming: {{value}}",
     "confirmLater": "Nothing is deleted now; the next automatic cleanup handles them.",
-    "confirmAutoOff": "Automatic cleanup is off: the confirmation is only recorded."
+    "confirmAutoOff": "Automatic cleanup is off: the confirmation is only recorded.",
+    "lostItems": "Missing: {{value}}",
+    "lostTable": "{{value}} (entries missing without a record)",
+    "filledTable": "{{table}} with {{column}} filled",
+    "lossOnly": "Backups can reveal lost data, not data changed to wrong values.",
+    "resume": "Resume cleanup",
+    "cause": {
+      "nfo_field_reviews": "Common cause: older versions deleted machine verdict rows on re-import or recompute once a field no longer conflicted. Rows you chose yourself are kept.",
+      "actor_field_reviews": "Common cause: pending rows are removed when a recompute resolves the conflict. Handled rows do not decrease."
+    }
   },
   "backfill": {
     "title": "Missing-item lookups",

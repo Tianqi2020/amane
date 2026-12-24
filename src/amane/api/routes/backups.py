@@ -16,6 +16,7 @@ from ...db.backup_retention import (
     RetentionWarning,
     SeenPin,
     WarningCode,
+    confirm_lost,
     confirm_pin,
     confirm_preview,
     get_cleanup_runner,
@@ -37,6 +38,8 @@ class BackupPin(BaseModel):
     at: datetime
     """最早发现变少的那份备份的时间."""
     tables: list[BackupPinTable]
+    items: list[str] = []
+    """按条目比出的无故不见 (最多 20 个)."""
 
 
 class BackupPinSeen(BackupPin):
@@ -131,7 +134,11 @@ def _warning(warning: RetentionWarning) -> BackupWarning:
 def _pin(pin: Pin | None) -> BackupPin | None:
     if pin is None:
         return None
-    return BackupPin(at=pin.at, tables=[BackupPinTable(table=t, before=b, after=a) for t, (b, a) in pin.tables.items()])
+    return BackupPin(
+        at=pin.at,
+        tables=[BackupPinTable(table=t, before=b, after=a) for t, (b, a) in pin.tables.items()],
+        items=list(pin.items),
+    )
 
 
 @router.get("/status")
@@ -212,5 +219,14 @@ async def confirm_database_backup_change(body: BackupPinSeen, runtime: RuntimeDe
     policy = backup_policy(runtime.config.hot.backup)
     try:
         await asyncio.to_thread(confirm_pin, data_dir, _seen(body), policy)
+    except ConfirmError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
+
+
+@router.post("/confirm-lost", status_code=204)
+async def confirm_database_backup_records_lost(runtime: RuntimeDep) -> None:
+    """钉住记录丢了: 用户看过备份明细后让清理继续. 409: ``changed`` 没有这回事, ``busy`` 正在清理."""
+    try:
+        await asyncio.to_thread(confirm_lost, runtime.config.cold.data_dir)
     except ConfirmError as exc:
         raise HTTPException(status_code=409, detail=exc.code) from exc

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -30,7 +31,9 @@ class State:
     reported: list[str] = field(default_factory=list)
     """已经记过「损坏」事件的备份."""
     lost: bool = False
-    """状态丢了且推不回来."""
+    """状态丢了且推不回来; 用户确认前不清."""
+    unreadable: bool = False
+    """``pins.json`` 这一刻读不了: 不覆盖它."""
 
 
 def _time(value: Any) -> datetime:
@@ -38,7 +41,12 @@ def _time(value: Any) -> datetime:
 
 
 def pin_data(pin: Pin) -> dict[str, Any]:
-    return {"at": pin.at.isoformat(), "tables": {k: list(v) for k, v in pin.tables.items()}}
+    data: dict[str, Any] = {"at": pin.at.isoformat(), "tables": {k: list(v) for k, v in pin.tables.items()}}
+    if pin.items:
+        data["items"] = list(pin.items)
+    if pin.quiet:
+        data["quiet"] = True
+    return data
 
 
 def state_data(state: State) -> dict[str, Any]:
@@ -49,11 +57,12 @@ def state_data(state: State) -> dict[str, Any]:
             for db, tables in state.highs.items()
         },
         "reported": state.reported,
-    }
+    } | ({"lost": True} if state.lost else {})
 
 
 def _parse_pin(raw: Any) -> Pin:
-    return Pin(_time(raw["at"]), {str(k): (int(v[0]), int(v[1])) for k, v in raw["tables"].items()})
+    tables = {str(k): (int(v[0]), int(v[1])) for k, v in raw["tables"].items()}
+    return Pin(_time(raw["at"]), tables, tuple(map(str, raw.get("items", ()))), bool(raw.get("quiet", False)))
 
 
 def _parse(data: Any) -> State:
@@ -65,6 +74,7 @@ def _parse(data: Any) -> State:
             for db, tables in data["highs"].items()
         },
         reported=[str(name) for name in data["reported"]],
+        lost=bool(data.get("lost", False)),
     )
 
 
@@ -84,30 +94,41 @@ def _from_log(lines: list[str]) -> tuple[dict[str, Pin], bool]:
                 name = str(raw["file"])
                 if name in pins:
                     tables = {t: v for t, v in pins[name].tables.items() if t not in raw["tables"]}
-                    pins[name] = Pin(pins[name].at, tables)
+                    pins[name] = replace(pins[name], tables=tables)
         except ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError:
             continue
     return {name: pin for name, pin in pins.items() if pin.tables}, any_pin
 
 
-def load_state(path: Path, log: Path) -> State:
-    exists = path.exists()
+def load_state(path: Path, log: Path, witness: Path) -> State:
+    """``pins.json`` 与清理记录里的钉住 / 确认事件取并集; 推不回来记 ``lost``, 一直到用户确认.
+
+    ``witness``: 清理过一次才有的文件; 它在而 ``pins.json`` 和记录都没了, 也算丢了.
+    """
+    saved: State | None = None
+    exists = os.path.lexists(path)
+    unreadable = False
     if exists:
         try:
-            return _parse(json.loads(path.read_text(encoding="utf-8")))
-        except OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, RecursionError:
+            saved = _parse(json.loads(path.read_text(encoding="utf-8")))
+        except OSError:
+            unreadable = True
+        except ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, RecursionError:
             pass
+    pins: dict[str, Pin] = {}
+    any_pin = log_bad = log_missing = False
     try:
-        lines = log.read_text(encoding="utf-8").splitlines()
+        pins, any_pin = _from_log(log.read_text(encoding="utf-8", errors="replace").splitlines())
     except FileNotFoundError:
-        return State(lost=exists)
-    except OSError, ValueError:
-        return State(lost=True)
-    pins, any_pin = _from_log(lines)
-    if not exists and not any_pin:
-        return State()
-    # 文件在但读不懂, 记录里又没有任何钉住: 可能是记录缺了, 不敢当作没有
-    return State(pins=pins, lost=not any_pin)
+        log_missing = True
+    except OSError:
+        log_bad = True
+    if saved is not None:
+        for rel, pin in pins.items():
+            saved.pins[rel] = merge_pin(pin, saved.pins[rel]) if rel in saved.pins else pin
+        return saved
+    lost = log_bad or not any_pin if exists else log_bad or (log_missing and os.path.lexists(witness))
+    return State(pins=pins, lost=lost, unreadable=unreadable)
 
 
 def load_ignores(path: Path) -> dict[str, dict[str, set[str]]]:

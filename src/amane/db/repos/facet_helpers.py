@@ -88,6 +88,7 @@ from ..models import (
 from ..orphan_requests import request_orphan_sweep  # (fork)
 from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag  # (fork)
 from ..release_version_models import MetadataReleaseVersion  # (fork)
+from ..removal_log import record_removal
 from ..repo_types import (
     FacetBatchResult,
     FacetChange,
@@ -1675,6 +1676,7 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
     """
     assert metadata.id is not None
     metadata_id = metadata.id
+    record_removal("metadata", metadata.number)  # (fork)
     stmt = select(MediaFile).where(MediaFile.metadata_id == metadata_id)
     result = await session.exec(stmt)
     for mf in result.all():
@@ -2562,6 +2564,8 @@ async def merge_link_facets(
         await session.flush()
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     for source in sources:
+        if spec.kind == "actor":  # (fork) 备份按条目比时, 合并掉的不算无故不见
+            record_removal("actors", source.id)
         await session.delete(source)
     change.item = await get_facet(session, spec.kind, target_id)
     return change

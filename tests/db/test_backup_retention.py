@@ -670,7 +670,7 @@ def test_first_daily_run_waits_after_startup(data: Path, monkeypatch: pytest.Mon
 
     async def sleep(seconds: float) -> None:
         events.append(seconds)
-        if len(events) > 3:
+        if len(events) > 4:
             raise _Stop
 
     runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
@@ -683,7 +683,7 @@ def test_first_daily_run_waits_after_startup(data: Path, monkeypatch: pytest.Mon
             loop.run_until_complete(backup_janitor.run_backup_cleanup_daily(runner))
     finally:
         loop.close()
-    assert events == [600, "release", "run", 24 * 3600]
+    assert events == [600, "release", "run", backup_janitor.DAILY_CHECK_SECONDS, backup_janitor.DAILY_CHECK_SECONDS]
 
 
 # ==================== 指纹、半成品、手动清理、整套跑一遍 ====================
@@ -1576,6 +1576,8 @@ def test_nothing_is_deleted_when_the_pins_cannot_be_rebuilt(data: Path) -> None:
     assert result.deleted == []
     assert br.WarningCode.PINS_LOST in _codes(result)
     assert all(p.is_file() for p in made)
+    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == [], "用户确认前一直停着"
+    br.confirm_lost(data)
     assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == [made[1], made[0]]
 
 
@@ -1742,3 +1744,69 @@ def test_size_cap_selection_never_drops_a_held_backup() -> None:
     selection = br.select_keep(items, RetentionPolicy(keep_last=1, max_total_gb=1e-9), UTC)
 
     assert Path("old") in selection.keep
+
+
+def test_each_table_picks_its_own_holder(data: Path) -> None:
+    reviews_gone = {**FULL, "metadata": 90, "reviews": 0}
+    made = _daily(data, [FULL] * 5 + [{**FULL, "metadata": 90}] * 3 + [reviews_gone])
+    _confirm(data, made[4], 8)
+
+    _daily(data, [{**reviews_gone, "metadata": 0}], start=9)
+
+    pins = _plan_at(data, 10).pins
+    assert any("metadata" in pin.tables and pin.tables["metadata"][0] == 90 for pin in pins.values())
+
+
+def test_pin_of_a_backup_moved_away_and_back_is_kept(data: Path) -> None:
+    made = _daily(data, [FULL] * 4 + [{**FULL, "metadata": 60}])
+    holder = made[3]
+    rel = holder.relative_to(data).as_posix()
+    aside = data / "aside"
+    holder.rename(aside)
+    plan = _plan_at(data, 5)
+    apply_retention(data, TIGHT, now=NOW, tz=UTC)
+    assert br.WarningCode.PIN_MISSING in {w.code for w in plan.warnings}
+    aside.rename(holder)
+
+    apply_retention(data, TIGHT, now=NOW, tz=UTC)
+
+    assert holder.is_file() and rel in _plan_at(data, 60).pins
+
+
+def test_both_records_gone_after_a_cleanup_stops_cleaning(data: Path) -> None:
+    made = [_day(data, i, FULL) for i in range(5)]
+    _tables(data / "amane.db", **FULL)
+    (data / BACKUP_DIRNAME / "last-run.json").write_text("{}", encoding="utf-8")
+
+    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == []
+    assert all(p.is_file() for p in made)
+
+
+def test_nothing_is_deleted_when_pins_cannot_be_written(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    made = [_day(data, i, FULL) for i in range(5)]
+    _tables(data / "amane.db", **FULL)
+    real = br._write_json
+
+    def failing(path: Path, value: object) -> None:
+        if path.name == br.PINS_FILE:
+            raise PermissionError("in use")
+        real(path, value)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(br, "_write_json", failing)
+
+    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == []
+    assert all(p.is_file() for p in made)
+
+
+@pytest.mark.parametrize(
+    "body",
+    ['{"pins": 5}', '{"pins": {}, "highs": 5, "reported": []}', "{}", "[]", '{"pins": {}, "highs": {}, "reported": 1}'],
+)
+def test_wrong_types_in_the_pin_file_keep_the_pin(data: Path, body: str) -> None:
+    made = _daily(data, [FULL] * 4 + [{**FULL, "reviews": 0}])
+    made[4].unlink(missing_ok=True)
+    (data / BACKUP_DIRNAME / "pins.json").write_text(body, encoding="utf-8")
+
+    _daily(data, [{**FULL, "reviews": 0}] * 3, start=5)
+
+    assert made[3].is_file()

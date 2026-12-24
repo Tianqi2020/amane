@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   confirmDatabaseBackupChangeMutation,
+  confirmDatabaseBackupRecordsLostMutation,
   databaseBackupCleanupStatusOptions,
   databaseBackupCleanupStatusQueryKey,
   getDataUsageQueryKey,
@@ -122,6 +123,31 @@ export function BackupClearNote() {
   );
 }
 
+/** 钉住记录丢了时, 用户看过明细后让清理继续. */
+function ResumeButton() {
+  const { t } = useTranslation("dataUsage");
+  const queryClient = useQueryClient();
+  const resume = useMutation({
+    ...confirmDatabaseBackupRecordsLostMutation(),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() });
+    },
+  });
+  return (
+    <Button size="compact-xs" variant="light" loading={resume.isPending} onClick={() => resume.mutate({})}>
+      {t("backups.resume")}
+    </Button>
+  );
+}
+
+/** 表名; `表#列` 是有值的行数, `表~lost` 是按条目比出的无故不见. */
+function tableName(t: ReturnType<typeof useTranslation<"dataUsage">>["t"], key: string) {
+  const [table, part] = key.split(/[#~]/);
+  const name = t(`backups.tables.${table}`, { defaultValue: table });
+  if (key.includes("~")) return t("backups.lostTable", { value: name });
+  return part ? t("backups.filledTable", { table: name, column: part }) : name;
+}
+
 /** 钉住的那份上的「确认是正常变化」: 先列出变少的表和确认后会清掉哪几份, 再确认一次. */
 function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
   const { t } = useTranslation("dataUsage");
@@ -174,12 +200,22 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
           {pin.tables.map((row) => (
             <Text key={row.table} size="sm">
               {t("backups.confirmTable", {
-                table: t(`backups.tables.${row.table}`, { defaultValue: row.table }),
+                table: tableName(t, row.table),
                 before: row.before,
                 after: row.after,
               })}
             </Text>
           ))}
+          {pin.tables.map((row) =>
+            row.table === "nfo_field_reviews" || row.table === "actor_field_reviews" ? (
+              <Text key={`cause-${row.table}`} size="xs" c="dimmed">
+                {t(`backups.cause.${row.table}`)}
+              </Text>
+            ) : null,
+          )}
+          {pin.items?.length ? (
+            <Text size="xs">{t("backups.lostItems", { value: pin.items.join(", ") })}</Text>
+          ) : null}
           {preview.isPending ? <Loader size="sm" /> : null}
           {data ? (
             <>
@@ -222,6 +258,10 @@ export function BackupDetails() {
 
   return (
     <Stack gap="xs" data-testid="backup-details">
+      <Text size="xs" c="dimmed">
+        {t("backups.lossOnly")}
+      </Text>
+      {data.warnings.some((warning) => warning.code === "pins_lost") ? <ResumeButton /> : null}
       {data.auto_enabled ? null : (
         <Text size="xs" c={toneColor("warning")}>
           {t("backups.disabled")}

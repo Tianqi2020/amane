@@ -23,7 +23,9 @@ from .models import DataUsageType
 RESOURCES_DIRNAME = "resources"
 
 _DB_NAMES = frozenset({"amane.db", "amane.db-wal", "amane.db-shm", "amane.db-journal"})
-_BACKUP_NAME = re.compile(r".+\.db\..+\.bak(\.part)?(-wal|-shm|\.json)?")  # (fork) 全部库的备份; 能不能删由保留规则决定
+_BACKUP_NAME = re.compile(
+    r".+\.db\..+\.bak(\.part)?(-wal|-shm|\.json|\.ids\.gz)?"
+)  # (fork) 全部库的备份; 能不能删由保留规则决定
 _CONFIG_NAMES = frozenset({"config.toml", API_TOKEN_FILE, IMAGE_TOKEN_FILE})
 _TRANSLATION_NAMES = frozenset(
     {"translations.db", "translations.db-wal", "translations.db-shm", "translations.db-journal"}

@@ -134,6 +134,7 @@ from .alerts import (
 from .backup_janitor import (  # (fork)
     register_backup_cleanup,
     run_backup_cleanup_daily,
+    run_daily_backup,
     stop_backup_cleanup,
     watch_backup_cleanup,
 )
@@ -797,7 +798,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批, 暂停名单读不出时不做)
         run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir) if holds_ok else asyncio.sleep(0)
     )
-    backup_cleanup_task = asyncio.create_task(run_backup_cleanup_daily(backup_cleanup))  # (fork)
+    backup_cleanup_task = asyncio.create_task(
+        run_backup_cleanup_daily(backup_cleanup, partial(run_daily_backup, cold.data_dir, repo, alerts))
+    )  # (fork)
 
     watcher_service = None
     try:

@@ -12,9 +12,11 @@ import structlog
 
 from . import backup_retention
 from .backup_check import digest_of, row_counts
+from .backup_entries import save_entries
+from .backup_manual import export_manual
 
 logger = structlog.get_logger()
-
+BACKUP_DIRNAME = "backups"
 _ATTEMPTS = 3
 
 
@@ -51,6 +53,12 @@ def finish_backup(part: Path, bak_path: Path, db_path: Path, source_rows: dict[s
     if check.state is not backup_retention.CheckState.UNKNOWN:
         check = replace(check, sha256=digest_of(target))
         backup_retention.write_manifest(bak_path, check)
+    if db_path.name == "amane.db" and target is bak_path:
+        try:
+            save_entries(bak_path)
+            export_manual(bak_path, db_path.parent / BACKUP_DIRNAME)
+        except OSError, sqlite3.Error:
+            logger.warning("backup side files not written", backup=str(bak_path), exc_info=True)
 
     runner = backup_retention.get_cleanup_runner()
     if runner is not None and runner.covers(db_path):

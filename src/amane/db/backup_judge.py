@@ -24,29 +24,23 @@ MIN_LOST_ROWS = 20
 
 NOISE_TABLES: dict[str, dict[str, str]] = {
     "amane.db": {
-        "tasks": "任务队列与记录, 清理任务会删旧的",
-        "task_groups": "任务分组, 随任务删",
-        "task_links": "任务与影片的关联, 随任务删",
-        "budget_retry_attempts": "额度重试的计数",
-        "actor_site_retries": "演员站点补抓队列",
-        "actor_site_backfills": "演员站点补抓排队记录, 可由程序重排",
-        "rescue_failures": "待补抓的失败队列, 补到就结案删行",
-        "rescue_site_health": "站点连续失败计数",
-        "review_rejudge_previews": "重审预估的缓存, 24 小时过期",
-        "online_checks": "联网补查问过没有的缓存",
-        "organize_intents": "整理进行中的意图, 做完即删",
-        "cloud115_jobs": "115 后台任务队列",
-        "cloud115_job_state": "115 后台任务的运行状态",
+        "tasks": "清理任务按期删旧任务",
+        "task_groups": "随任务删",
+        "task_links": "随任务删",
+        "actor_site_retries": "抓到或放弃就删行",
+        "review_rejudge_previews": "24 小时过期就删",
+        "online_checks": "缺项补齐就删行",
+        "organize_intents": "整理做完即删",
+        "cloud115_files": "115 盘点出来的索引, 重新盘点能补全 (手动标的另存 cloud115_marks)",
     },
-    "sources.db": {
-        "fetch_attempts": "请求尝试日志",
-        "resource_fetches": "资源下载记录日志",
-        "purge_log": "清理日志",
-    },
-    "lineage.db": {"recompute_runs": "重算任务的运行日志"},
-    "performer-lists.db": {"list_runs": "名单抓取的运行日志"},
 }
-"""清空属于正常的表: ``{库名: {表名: 理由}}``. 不在这里的都按主表对待."""
+"""程序自己会删行、清空属于正常的表: ``{库名: {表名: 理由}}``. 只追加、从不删行的表不能进."""
+
+FILLED_COLUMNS = {
+    "metadata": ("title", "plot", "release", "studio", "series"),
+    "actors": ("birthday", "height", "overview", "image_urls"),
+}
+"""另数这些字段有值的行数 (记作 ``<表>#<列>``), 和行数一样比: 整批清空时行数不变."""
 
 
 class Verdict(StrEnum):
@@ -73,7 +67,11 @@ class Pin:
     at: datetime
     """最早发现变少的那份备份的时间."""
     tables: dict[str, tuple[int, int]]
-    """``{表: (变少前行数, 变少后行数)}``."""
+    """``{表: (变少前行数, 变少后行数)}``; ``<表>~lost`` 是按条目比出的无故不见."""
+    items: tuple[str, ...] = ()
+    """无故不见的条目 (最多列 20 个)."""
+    quiet: bool = False
+    """只钉住、不提醒."""
 
 
 @dataclass(frozen=True)
@@ -92,7 +90,8 @@ def merge_pin(old: Pin | None, new: Pin) -> Pin:
     tables = dict(old.tables)
     for table, (before, after) in new.tables.items():
         tables[table] = (tables[table][0] if table in tables else before, after)
-    return Pin(min(old.at, new.at), tables)
+    items = tuple(dict.fromkeys((*old.items, *new.items)))[:20]
+    return Pin(min(old.at, new.at), tables, items, old.quiet and new.quiet)
 
 
 @dataclass
@@ -113,6 +112,14 @@ def _halved(before: int, after: int) -> bool:
     return before > 0 and (after == 0 or after * 2 < before)
 
 
+def _without_deleted_rows(key: str, after: int, source: Mapping[str, int], now: Mapping[str, int]) -> int:
+    """``表#列`` 比的是字段被清空: 整行删掉带走的值不算 (删行另有规则)."""
+    table, separator, _ = key.partition("#")
+    if not separator:
+        return after
+    return after + max(0, source.get(table, 0) - now.get(table, 0))
+
+
 def judge(
     candidates: Sequence[Candidate],
     *,
@@ -120,6 +127,7 @@ def judge(
     ignore: Mapping[str, Collection[str]] | None = None,
     highs: Mapping[str, High] | None = None,
     removed: Collection[str] = (),
+    by_entry: Collection[str] = (),
 ) -> Judgement:
     """``candidates`` 是同一个库的.
 
@@ -132,7 +140,8 @@ def judge(
     result = Judgement(highs=dict(highs or {}))
     computed: dict[str, High] = {}
     reference: dict[str, tuple[int, Candidate]] = {}
-    goods: list[Candidate] = []
+    goods: dict[str, list[Candidate]] = {}
+    """``{表: 这张表没变少的备份}``; 按表挑, 一张表变少不连累别的表."""
 
     def pin(name: str, at: datetime, table: str, before: int, after: int) -> None:
         if name not in ignore.get(table, ()):
@@ -150,6 +159,9 @@ def judge(
                 if table in removed and source.version and item.version and source.version != item.version:
                     del reference[table]
                     continue
+            after = _without_deleted_rows(table, after, source.rows, item.rows)
+            if table in by_entry:  # 影片等按条目比 (有记录的删除不算), 不看总行数
+                continue
             if table in noise:
                 if _halved(before, after):
                     quiet[table] = (before, after)
@@ -165,28 +177,35 @@ def judge(
             later = ordered[1]
             if later.version == item.version:
                 for table, count in later.rows.items():
-                    if table not in noise and count > 0 and (table not in item.rows or item.rows[table] == 0):
+                    if (
+                        table not in noise
+                        and table not in by_entry
+                        and count > 0
+                        and (table not in item.rows or item.rows[table] == 0)
+                    ):
                         lost[table] = (count, 0)
         # 历史最大: 只钉住和提醒, 不改这份的判定 (否则确认之前后面每一份都算变少, 清理就停了)
         for table in sorted(set(result.highs) | set(computed)):
-            if table in noise or item.name in ignore.get(table, ()):
+            if table in noise or table in by_entry or item.name in ignore.get(table, ()):
                 continue
             seen = [h for h in (result.highs.get(table), computed.get(table)) if h is not None and h.when < item.when]
             if not seen:
                 continue
             high = max(seen, key=lambda h: h.count)
             after = item.rows.get(table, 0)
+            holder_rows = next((c.rows for c in ordered if c.name == high.name), {})
+            after = _without_deleted_rows(table, after, holder_rows, item.rows)
             if table not in item.rows and table in removed:
                 continue
             if _lost_fraction(high.count, after) and high.count - after >= MIN_LOST_ROWS:
                 holder = high.name
                 if holder not in names:
-                    near = [c for c in goods if c.name not in ignore.get(table, ())]
+                    near = [c for c in goods.get(table, []) if c.name not in ignore.get(table, ())]
                     holder = min(near, key=lambda c: abs(c.when - high.when)).name if near else ""
                 if holder:
                     pin(holder, item.when, table, high.count, after)
         for table, (before, after) in lost.items():
-            last = next((c for c in reversed(goods) if c.name not in ignore.get(table, ())), None)
+            last = next((c for c in reversed(goods.get(table, [])) if c.name not in ignore.get(table, ())), None)
             if last is not None:
                 pin(last.name, item.when, table, before, after)
         for table in lost:
@@ -195,6 +214,12 @@ def judge(
         for table, count in item.rows.items():
             if item.name not in ignore.get(table, ()):
                 reference[table] = (count, item)
+        for table, count in item.rows.items():
+            if table in noise or table in lost:
+                continue
+            goods.setdefault(table, []).append(item)
+            if item.name not in ignore.get(table, ()) and (table not in computed or count >= computed[table].count):
+                computed[table] = High(count, item.name, item.when)
         if quiet:
             result.noise[item.name] = quiet
         if lost:
@@ -202,12 +227,6 @@ def judge(
             result.reduced[item.name] = lost
             continue
         result.verdicts[item.name] = Verdict.GOOD
-        goods.append(item)
-        for table, count in item.rows.items():
-            if table in noise or item.name in ignore.get(table, ()):
-                continue
-            if table not in computed or count >= computed[table].count:
-                computed[table] = High(count, item.name, item.when)
     for table, high in computed.items():
         if table not in result.highs or high.count >= result.highs[table].count:
             result.highs[table] = high

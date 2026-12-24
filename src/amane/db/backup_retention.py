@@ -26,11 +26,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import stat
 import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Sequence
+from contextlib import closing
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from enum import StrEnum
@@ -41,8 +43,11 @@ import structlog
 
 from ..utils.path import is_name_surrogate_dir
 from .backup_check import CheckResult, CheckState, check_backup, digest_of, live_table_counts
+from .backup_entries import SUFFIX as ENTRIES_SUFFIX
+from .backup_entries import Entries, load_entries, lost_pins, save_entries
 from .backup_judge import NOISE_TABLES, Candidate, Judgement, Pin, Verdict, judge, merge_pin
 from .backup_state import State, declared_removals, ignores_data, load_ignores, load_state, pin_data, state_data
+from .removal_log import recorded_removals
 
 logger = structlog.get_logger()
 
@@ -148,7 +153,9 @@ class WarningCode(StrEnum):
     REDUCED = "reduced"
     """内容变少了, 但前面没有可钉的好备份; ``target`` 是变少的那份."""
     PINS_LOST = "pins_lost"
-    """钉住记录丢了且推不回来, 这一轮不删."""
+    """钉住记录丢了且推不回来 (或写不进), 不删; 丢了的要用户确认才继续."""
+    PIN_MISSING = "pin_missing"
+    """钉住的那份这次看不见."""
     TOO_FEW_GOOD = "too_few_good"
     """``target`` 是库名."""
     LIVE_DROPPED = "live_dropped"
@@ -193,7 +200,7 @@ def select_keep(
     """纯计算: 哪些留、为什么, 哪些删、为什么. ``tz`` 为 ``None`` 时用系统本地时区.
 
     ``complete``: 判为完整的备份; ``full``: 其中没有比未确认的变少之前少的. 每个库两组各自最新的 ``min_good`` 份总是留. ``other_bytes``: 不参与分层但占着地方的
-    (损坏的、时间异常的、半成品), 只算进总量提醒.
+    (损坏的、时间异常的), 只算进总量提醒.
     """
     selection = Selection()
     by_db: dict[str, list[BackupItem]] = {}
@@ -552,6 +559,47 @@ def _removed_tables(db: str) -> frozenset[str]:
     return declared_removals(Path(__file__).parent / "migrations" / "versions") if db == "amane.db" else frozenset()
 
 
+_MAIN_DB = "amane.db"
+
+
+def _keep_entries(path: Path) -> None:
+    try:
+        save_entries(path)
+    except OSError, sqlite3.Error:
+        logger.warning("backup entry list not saved", backup=str(path), exc_info=True)
+
+
+def _by_entry(found: list[_Found], candidates: list[Candidate]) -> set[str]:
+    """每一份都有清单的那几张表."""
+    paths = {f.rel: f.item.path for f in found}
+    listed = [load_entries(paths[c.name]) or {} for c in candidates]
+    return set.intersection(*(set(e) for e in listed)) if listed else set()
+
+
+def _discarded(data_dir: Path) -> set[str]:
+    """在用库里弃置包记的番号; 读不到当没有 (结果是多钉)."""
+    try:
+        uri = f"{(data_dir / _MAIN_DB).resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            return {str(r[0]) for r in conn.execute("SELECT number FROM discard_packs")}
+    except OSError, sqlite3.Error:
+        return set()
+
+
+def _lost(
+    data_dir: Path, found: list[_Found], candidates: list[Candidate], ignore: dict[str, set[str]]
+) -> dict[str, Pin]:
+    paths = {f.rel: f.item.path for f in found}
+    backups: list[tuple[str, datetime, Entries]] = []
+    for candidate in candidates:
+        entries = load_entries(paths[candidate.name])
+        if entries is not None:
+            backups.append((candidate.name, candidate.when, entries))
+    if len(backups) < 2:
+        return {}
+    return lost_pins(backups, recorded_removals(data_dir, _discarded(data_dir)), ignore)
+
+
 @dataclass
 class _Judged:
     judgement: Judgement
@@ -585,6 +633,7 @@ def _judge(
     for db, candidates in by_db.items():
         one = judge(
             candidates,
+            by_entry=_by_entry(found, candidates) if db == _MAIN_DB else (),
             noise=NOISE_TABLES.get(db, {}),
             ignore=ignores.get(db),
             highs=state.highs.get(db),
@@ -595,12 +644,16 @@ def _judge(
         result.reduced.update(one.reduced)
         result.noise.update(one.noise)
         highs[db] = one.highs
-    existing = {backup.rel for backup in found}
-    pins = {rel: pin for rel, pin in state.pins.items() if rel in existing}
+        if db == _MAIN_DB:
+            for rel, pin in _lost(data_dir, found, candidates, ignores.get(db, {})).items():
+                result.pins[rel] = merge_pin(result.pins.get(rel), pin)
+    pins = dict(state.pins)  # 这次看不见的也留着: 列不出来、临时移走又放回都不能丢钉子
     for rel, pin in result.pins.items():
         pins[rel] = merge_pin(pins.get(rel), pin)
     result.pins = pins
-    return _Judged(result, State(pins=pins, highs=highs, reported=state.reported, lost=state.lost))
+    return _Judged(
+        result, State(pins=pins, highs=highs, reported=state.reported, lost=state.lost, unreadable=state.unreadable)
+    )
 
 
 def _latest(found: list[_Found], checks: dict[Path, CheckResult | None]) -> dict[str, tuple[_Found, CheckResult]]:
@@ -655,6 +708,8 @@ def _full(
     lows: dict[str, list[tuple[datetime, str, int]]] = {}
     for rel, pin in pins.items():
         for table, (before, _) in pin.tables.items():
+            if "~" in table:  # 按条目钉的, 没有行数可比
+                continue
             lows.setdefault(db_of.get(rel, ""), []).append((pin.at, table, before))
     full: set[Path] = set()
     for backup in found:
@@ -753,6 +808,7 @@ def _plan(
             warnings.extend(
                 RetentionWarning(WarningCode.DROPPED, backup.rel, table, before, after, pin.at)
                 for table, (before, after) in pin.tables.items()
+                if not pin.quiet
             )
         keep = bool(reasons)
         entries.append(
@@ -784,6 +840,9 @@ def _plan(
             )
     if lost:
         warnings.append(RetentionWarning(WarningCode.PINS_LOST, PINS_FILE))
+    warnings.extend(
+        RetentionWarning(WarningCode.PIN_MISSING, rel) for rel in sorted(judged.pins) if rel not in names_db
+    )
     blocked_dbs = {e.item.db for e in entries if KeepReason.TOO_FEW_GOOD in e.reasons}
     warnings.extend(RetentionWarning(WarningCode.TOO_FEW_GOOD, db) for db in sorted(blocked_dbs))
     if selection.over_limit:
@@ -793,7 +852,7 @@ def _plan(
 
 def _load(data_dir: Path) -> tuple[State, dict[str, dict[str, set[str]]]]:
     root = data_dir / BACKUP_DIRNAME
-    return load_state(root / PINS_FILE, root / LOG_FILE), load_ignores(root / CONFIRMED_FILE)
+    return load_state(root / PINS_FILE, root / LOG_FILE, root / LAST_RUN_FILE), load_ignores(root / CONFIRMED_FILE)
 
 
 @dataclass
@@ -861,7 +920,7 @@ def _confirmation(
     pin = before.pins.get(seen.name)
     if pin is None or pin.at != seen.at or pin.tables != seen.tables:
         raise ConfirmError("changed")
-    db = next(f.item.db for f in view.found if f.rel == seen.name)
+    db = next((f.item.db for f in view.found if f.rel == seen.name), "")
     newest = _latest(view.found, view.checks).get(db)
     older = {f.rel for f in view.found if f.item.db == db and (newest is None or f.rel != newest[0].rel)}
     ignores = view.ignores
@@ -903,7 +962,33 @@ def confirm_pin(data_dir: Path, seen: SeenPin, policy: RetentionPolicy, *, now: 
         _APPLY_LOCK.release()
 
 
-def _record_state(data_dir: Path, plan: RetentionPlan, state: State, noise: dict[str, Any]) -> None:
+def _unlistable(directory: Path) -> bool:
+    try:
+        with os.scandir(directory) as entries:
+            next(entries, None)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def confirm_lost(data_dir: Path) -> None:
+    """用户看过备份明细后放行「钉住记录丢了」."""
+    if not _APPLY_LOCK.acquire(blocking=False):
+        raise ConfirmError("busy")
+    try:
+        state, _ = _load(data_dir)
+        if not state.lost or state.unreadable:
+            raise ConfirmError("changed")
+        state.lost = False
+        _append_log(data_dir, {"event": "lost_confirmed", "time": datetime.now(UTC).isoformat(timespec="seconds")})
+        _write_json(data_dir / BACKUP_DIRNAME / PINS_FILE, state_data(state))
+    finally:
+        _APPLY_LOCK.release()
+
+
+def _record_state(data_dir: Path, plan: RetentionPlan, state: State, noise: dict[str, Any]) -> bool:
     """钉子与历史最大写进 ``pins.json``; 新钉的、新判损坏的、队列类表清空的各记一条清理记录."""
     saved, _ = _load(data_dir)
     bad = sorted(e.name for e in plan.entries if e.checked is CheckState.BAD)
@@ -921,10 +1006,12 @@ def _record_state(data_dir: Path, plan: RetentionPlan, state: State, noise: dict
         state.reported = sorted({*bad, *noise})
         path = data_dir / BACKUP_DIRNAME / PINS_FILE
         data = state_data(state)
-        if not path.exists() or _read_dict(path) != data:
+        if not state.unreadable and (not path.exists() or _read_dict(path) != data):
             _write_json(path, data)
     except OSError:
         logger.warning("backup pins not saved", data_dir=str(data_dir), exc_info=True)
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -1025,6 +1112,8 @@ def apply_retention(
                     registered = manifest_path(path).is_file()
                     check = check_backup(path, with_digest=registered or path in near)
                     check = _against_manifest(path, check)
+                    if check.state is CheckState.OK and backup.item.db == _MAIN_DB and load_entries(path) is None:
+                        _keep_entries(path)  # 没有清单的旧备份补一份
                     _remember(data_dir, backup.rel, backup.signature, check, now)
                 elif check is not None and check.state is CheckState.OK and check.sha256 is None and path in near:
                     check = replace(check, sha256=digest_of(path))
@@ -1034,8 +1123,11 @@ def apply_retention(
         saved, ignores = _load(data_dir)
         live = _live_counts(data_dir, found, _latest(found, checks))
         judged = _judge(data_dir, found, checks, saved, ignores)
-        plan = _plan(found, checks, policy, now, tz, judged.judgement, saved.lost, live)
-        _record_state(data_dir, plan, judged.state, judged.judgement.noise)  # 先记下再删
+        lost = saved.lost or _unlistable(data_dir / BACKUP_DIRNAME)
+        plan = _plan(found, checks, policy, now, tz, judged.judgement, lost, live)
+        if not _record_state(data_dir, plan, judged.state, judged.judgement.noise):  # 先记下再删
+            result.warnings.append(RetentionWarning(WarningCode.PINS_LOST, PINS_FILE))
+            plan.entries = [replace(e, keep=True, drop_reason=None) for e in plan.entries]
         result.warnings.extend(plan.warnings)
         by_path = {f.item.path: f for f in found}
         for entry in plan.entries:
@@ -1080,7 +1172,7 @@ def _orphan_sidecars(data_dir: Path, now: datetime) -> list[_Found]:
     databases, files = _files(data_dir)
     orphans: list[_Found] = []
     for entry in files:
-        for suffix in (*_SIDECARS, MANIFEST_SUFFIX):
+        for suffix in (*_SIDECARS, MANIFEST_SUFFIX, ENTRIES_SUFFIX):
             main = entry.name.removesuffix(suffix)
             if main == entry.name:
                 continue
@@ -1163,7 +1255,7 @@ def _delete(
         except OSError:
             logger.warning("backup cleanup log not updated", file=backup.rel, exc_info=True)
         return
-    for suffix in _PART_SIDECARS if reason is DropReason.STALE_PART else (*_SIDECARS, MANIFEST_SUFFIX):
+    for suffix in _PART_SIDECARS if reason is DropReason.STALE_PART else (*_SIDECARS, MANIFEST_SUFFIX, ENTRIES_SUFFIX):
         side = path.with_name(path.name + suffix)
         if _regular(side) is None:
             continue
