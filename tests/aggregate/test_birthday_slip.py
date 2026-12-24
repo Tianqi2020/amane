@@ -382,6 +382,18 @@ _THREE = {"minnano": "1999-10-06", "javstash": "1997-10-05", "wikipedia": "1998-
             id="占位的不算",
         ),
         pytest.param({**_THREE, "avbase": None}, {"avbase"}, set(_THREE), id="转一手的没写生日"),
+        pytest.param(
+            {"minnano": "1998-10-06", "wikipedia": "1998-10-06", "javdb": "1998-11-30"},
+            set(),
+            {"minnano", "wikipedia"},
+            id="直接对上的只知道年份, 年份相同",
+        ),
+        pytest.param(
+            {"minnano": "1998-10-06", "wikipedia": "1998-10-06", "javdb": "1996-11-30"},
+            set(),
+            set(),
+            id="直接对上的只知道年份, 年份不同",
+        ),
     ],
 )
 def test_outnumbering_sites(birthdays: dict[str, str | None], relayed: set[str], expected: set[str]) -> None:

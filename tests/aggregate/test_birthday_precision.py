@@ -59,6 +59,18 @@ def test_detect_placeholders_is_data_driven_per_site() -> None:
     assert ("siteB", "month_day", "11-30") not in found
 
 
+@pytest.mark.parametrize(("filled", "found"), [(103, True), (80, False)])
+def test_day_expectation_leaves_out_the_piled_up_date(filled: int, found: bool) -> None:
+    """11-30 自己扎堆的站: 其余月份的 30 号只和其余的人比, 刚过 2.5 倍也认得出 (AV-LEAGUE 的实际比例)."""
+    months = [m for m in range(1, 13) if m not in (2, 11)]
+    samples = [f"1990-{(i * 7) % 12 + 1:02d}-{i % 28 + 1:02d}" for i in range(1347 - filled)]
+    samples += ["1990-11-30"] * 37 + [f"1990-{months[i % len(months)]:02d}-30" for i in range(filled)]
+    sites = {"s": samples, "copied": _synthetic(1000, md="11-30", day=None)}
+    entries = {(e.kind, e.value) for e in detect_placeholders(sites) if e.site == "s"}
+    assert ("month_day", "11-30") in entries
+    assert (("day", "30") in entries) is found
+
+
 def test_detection_thresholds_are_configurable() -> None:
     samples = {"s": _synthetic(1000, md="11-30", day=None)}
     assert detect_placeholders(samples, PlaceholderConfig(md_factor=1000.0)) == []

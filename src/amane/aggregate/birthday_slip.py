@@ -102,10 +102,16 @@ def outnumbering_sites(
 ) -> set[str]:
     """``weak`` (主名就是她的弱页面) 里够 ``OUTNUMBERING_GROUPS`` 个来源组写着同一个月日 (容许错开一天、年份不同) 的站.
 
-    不在 ``weak`` 里而写了生日的站有一个不是转一手 (``relayed``) 的就返回空: 直接对上她的片的页面更可靠. 占位的月日不算."""
-    if any(value and site not in weak and site not in relayed for site, value in birthdays.items()):
+    占位的月日不算. 不在 ``weak`` 里、又不是转一手 (``relayed``) 的站直接对上她的片, 更可靠: 有一个写了确切生日就返回空, 写的是占位时只认同一年的."""
+    direct = {site: value for site, value in birthdays.items() if value and site not in weak and site not in relayed}
+    if not all(is_placeholder(site, value) for site, value in direct.items()):
         return set()
-    exact = {site: value for site in weak if (value := birthdays.get(site)) and not is_placeholder(site, value)}
+    years = {value[:4] for value in direct.values()}
+    exact = {
+        site: value
+        for site in weak
+        if (value := birthdays.get(site)) and not is_placeholder(site, value) and (not years or value[:4] in years)
+    }
     out: set[str] = set()
     for value in exact.values():
         same = {site for site, other in exact.items() if _near_month_day(value, other)}

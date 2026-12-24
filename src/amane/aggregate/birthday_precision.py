@@ -126,13 +126,22 @@ def _expected_day_share(day: int) -> float:
     return months / _YEAR_DAYS
 
 
+def _other_months_expected(total: int, day: str, by_md: Mapping[str, int]) -> tuple[int, float]:
+    """日号 ``day`` 去掉其中最多的那个月-日之后的 (出现次数, 均匀期望); 期望只在其余的人里算, 不然那个月-日扎堆的站 (11-30) 期望偏高, 别的月份的 30 号判不出来."""
+    counts = {md: count for md, count in by_md.items() if md[3:] == day}
+    top = max(counts, key=lambda md: counts[md])
+    left_out = _expected_md_share(top)
+    share = (_expected_day_share(int(day)) - left_out) / (1 - left_out)
+    return sum(counts.values()) - counts[top], (total - counts[top]) * share
+
+
 def detect_placeholders(
     samples: Mapping[str, Iterable[str]], config: PlaceholderConfig | None = None
 ) -> list[PlaceholderEntry]:
     """``samples``: 站点 -> 该站全部快照里的生日 (只看完整的 ``YYYY-MM-DD``, 别的精度忽略). 返回各站判出的占位写法.
 
     1. 「日」: 某个日号 (如 30) 的出现次数, 去掉其中最多的那一个月-日之后, 仍 >= 均匀分布期望的 ``day_factor`` 倍且不少于 ``min_count`` 次
-       -> 只知道年月的占位 (各月都写同一个日号, 不是某一天扎堆).
+       -> 只知道年月的占位 (各月都写同一个日号, 不是某一天扎堆). 期望同样去掉那个月-日再算 (``_other_months_expected``).
     2. 「月-日」: 出现次数 >= 期望的 ``md_factor`` 倍且不少于 ``min_count`` 次 -> 只知道年份的占位.
        期望是均匀分布; 所在日号已判为占位时, 期望取「同日号其它月-日的平均」(那一天的高是日号占位带出来的, 不再另判).
     站点完整生日少于 ``min_sample`` 的不单独判, 见 ``_inherited_entries``.
@@ -146,16 +155,15 @@ def detect_placeholders(
             continue
         by_md = Counter(v[5:10] for v in full)
         by_day: Counter[str] = Counter()
-        top_md: dict[str, int] = defaultdict(int)
         months_of: dict[str, int] = defaultdict(int)
         for md, count in by_md.items():
             by_day[md[3:]] += count
-            top_md[md[3:]] = max(top_md[md[3:]], count)
             months_of[md[3:]] += 1
         flagged_days: dict[str, float] = {}
         for day, count in by_day.items():
             expected = total * _expected_day_share(int(day))
-            if count - top_md[day] >= cfg.min_count and count - top_md[day] >= cfg.day_factor * expected:
+            others, others_expected = _other_months_expected(total, day, by_md)
+            if others >= cfg.min_count and others >= cfg.day_factor * others_expected:
                 flagged_days[day] = expected
                 out.append(PlaceholderEntry(site, KIND_DAY, day, count, total, expected))
         for md, count in by_md.items():
@@ -188,17 +196,15 @@ def _inherited_entries(
             continue
         by_md = Counter(v[5:10] for v in full)
         by_day: Counter[str] = Counter()
-        top_md: dict[str, int] = defaultdict(int)
         for md, count in by_md.items():
             by_day[md[3:]] += count
-            top_md[md[3:]] = max(top_md[md[3:]], count)
-        for day in sorted(flagged_day):
-            count = by_day[day] - top_md[day]
+        for day in sorted(flagged_day & by_day.keys()):
             expected = total * _expected_day_share(int(day))
+            others, others_expected = _other_months_expected(total, day, by_md)
             if (
                 (site, KIND_DAY, day) not in done
-                and count >= cfg.inherit_min_count
-                and count >= cfg.day_factor * expected
+                and others >= cfg.inherit_min_count
+                and others >= cfg.day_factor * others_expected
             ):
                 out.append(PlaceholderEntry(site, KIND_DAY, day, by_day[day], total, expected))
         for md in sorted(flagged_md):
