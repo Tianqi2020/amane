@@ -46,6 +46,7 @@ from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldRevie
 from ...db.repos.actor_field_reviews import (
     AUTO_MAJORITY,
     AUTO_PRIORITY,
+    SPLIT_REVIEW_FIELD,
     ActorCorrectionDraft,
     ActorFieldReviewDraft,
     apply_corrections_in_session,
@@ -297,6 +298,8 @@ class ActorFieldRejudger(RowRejudger):
         self, row: ActorFieldReview, actor: Any, records: Sequence[Any]
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         """(fork) 来源页面待审 (``UNVERIFIED`` / ``SUSPECT``), 规则见 ``aggregate/actor_unverified.py``."""
+        if row.field == SPLIT_REVIEW_FIELD:
+            return RejudgeOutcome.KEEP, "是不是混了两个人要人定: 拆开, 或确认就是一个人", {}
         site = row.field.partition(":")[2]
         snapshot = (actor.raw or {}).get(site)
         if not site or not isinstance(snapshot, dict):
@@ -331,11 +334,11 @@ class ActorFieldRejudger(RowRejudger):
             )
         resolution, reason = not_adopted(meta, verified, refs, record.reason if record else row.reason)
         base = draft_fingerprint(ActorFieldReviewDraft(row.field, row.kind, row.candidates, None, ""))
-        return (
-            RejudgeOutcome.AUTO,
-            reason,
-            {"resolution": resolution, "fingerprint": f"{base}+{evidence_digest(meta, verified, refs)}"},
-        )
+        fingerprint = f"{base}+{evidence_digest(meta, verified, refs)}"
+        assert row.id is not None
+        if await self._repo.actor_field_close_undone(row.id, fingerprint):
+            return RejudgeOutcome.KEEP, "撤销过这次结案, 依据没变, 留给人定", {}
+        return RejudgeOutcome.AUTO, reason, {"resolution": resolution, "fingerprint": fingerprint}
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[ActorFieldReview], None]:
         from ...db.repo_types import _utcnow

@@ -24,6 +24,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_basis import KIND_MANUAL, VOTE_FIELDS, basis_key, encode_basis
 from ...aggregate.actor_identity import snapshot_fingerprint
+from ...aggregate.actor_unverified import AUTO_UNVERIFIED  # (fork)
 from ...crawlers.actor import ActorMetadata
 from ..models import (
     Actor,
@@ -61,7 +62,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from ..series_state import active_names
-from .actor_field_reviews import ActorFieldReviewDraft, draft_fingerprint
+from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorFieldReviewDraft, draft_fingerprint
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 ALL_KINDS: frozenset[UnresolvedKind] = frozenset(UnresolvedKind)
@@ -141,6 +142,8 @@ class UnresolvedItem:
     """对应审核行 id (``nfo_field_reviews.id`` 等); 跳转时定位到这一条."""
     subject: str | None = None
     """挂在实体上的待审: 演员 / 片商等的名字."""
+    split: bool = False
+    """(fork) 「可能混了两个人」: 操作是拆开 / 就是一个人."""
     key: str = ""
     """按内容定的身份 (放行快照用): 不依赖审核行 id, 重刮 / 重新扫描换了行也认得出是同一个问题; 内容变了 (候选、取值变了) 就是新问题."""
 
@@ -815,6 +818,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                                     ref_id=row.id,
                                     subject=name,
                                     key=f"{row.actor_id}|{row.field}|{row.kind.value}|{fingerprint}",
+                                    split=row.field == SPLIT_REVIEW_FIELD,  # (fork)
                                 )
                             )
             if UnresolvedKind.ACTOR_UNSCRAPED in wanted:
@@ -998,7 +1002,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             blocked.update(r[0] for r in rows.all())
         return [f for f in files if f.path in blocked]
 
-    async def resolve_actor_field_review(self, review_id: int) -> ActorFieldReview | None:
+    async def resolve_actor_field_review(self, review_id: int, resolution: str = "kept") -> ActorFieldReview | None:
         """人工确认「保留库里现值」: 待审行结案并记下结论与时间 (之后的演员刮削候选没变就不重开).
 
         不存在返回 ``None``; 已经不是待审抛 ``ActorFieldAlreadyResolved`` (并发重复点击在写事务里判, 不重复写)."""
@@ -1015,7 +1019,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                     ActorFieldReviewDraft(row.field, row.kind, row.candidates, row.kept_value, row.reason)
                 )
             row.status = ActorFieldReviewStatus.RESOLVED
-            row.resolution = "kept"
+            row.resolution = resolution
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
@@ -1043,7 +1047,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             row = await session.get(ActorFieldReview, review_id)
             if row is None:
                 return None
-            if row.status is not ActorFieldReviewStatus.PENDING:
+            # (fork) 程序按规则结掉的, 用户认得出是她时照样能采用
+            if row.status is not ActorFieldReviewStatus.PENDING and row.resolution not in AUTO_UNVERIFIED:
                 raise ActorFieldAlreadyResolved(review_id)
             if not row.field.startswith("source:"):
                 raise ValueError("只有演员资料来源待审可以确认是同一人")

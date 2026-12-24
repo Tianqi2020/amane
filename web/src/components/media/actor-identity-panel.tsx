@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  adoptActorFieldReviewMutation,
   getActorIdentityOptions,
   getActorQueryKey,
   getActorIdentityQueryKey,
@@ -12,6 +13,7 @@ import {
   untrustSiteMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { SourcePageBadge } from "@/components/media/source-page-badge";
+import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { extractErrorMessage } from "@/lib/api-error";
 
 /** 整个站点待核对 (不是某个字段) 的待审行, ``field`` 的前缀, 后面是站名. */
@@ -69,7 +71,27 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
     },
   });
 
+  // (fork) 没采用的站认得出是她: 采用 (待审的与程序按规则结掉的都可以)
+  const adopt = useMutation({
+    ...adoptActorFieldReviewMutation(),
+    onSuccess: () => {
+      notifications.show({ color: "teal", message: t("actors.identity.adopted") });
+      refresh();
+    },
+    onError: (err) => {
+      notifications.show({
+        color: "red",
+        message: extractErrorMessage(err, t("actors.identity.trustFailed")),
+      });
+    },
+  });
+
   if (!data) return null;
+  const sourceReviews = new Map(
+    data.reviews
+      .filter((r) => r.status === "pending" || r.resolution?.startsWith("auto_"))
+      .map((r) => [r.field, r]),
+  );
   const flagged = data.records.filter((record) => record.status !== "accepted");
   const pending = data.reviews.filter((review) => review.status === "pending");
   if (flagged.length === 0 && pending.length === 0 && trusted.length === 0) return null;
@@ -108,27 +130,43 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
           ))}
         </Group>
       ))}
-      {flagged.map((record) => (
-        <Group key={record.site} gap="xs" wrap="wrap">
-          <SourcePageBadge site={record.site} url={record.source_url} color="red" />
-          <Text size="sm" c="dimmed">
-            {t(`actors.identity.status.${record.status}`, { defaultValue: record.status })}
-            {record.reason ? ` · ${record.reason}` : ""}
-          </Text>
-          {trusted.includes(record.site) ? null : (
-            <Button
-              size="compact-xs"
-              variant="light"
-              loading={trust.isPending && trust.variables?.body?.site === record.site}
-              onClick={() => {
-                trust.mutate({ path: { actor_id: actorId }, body: { site: record.site } });
-              }}
-            >
-              {t("actors.identity.trust")}
-            </Button>
-          )}
-        </Group>
-      ))}
+      {flagged.map((record) => {
+        const review = sourceReviews.get(`${SOURCE_FIELD}${record.site}`);
+        return (
+          <Group key={record.site} gap="xs" wrap="wrap">
+            <SourcePageBadge site={record.site} url={record.source_url} color="red" />
+            <Text size="sm" c="dimmed">
+              {t(`actors.identity.status.${record.status}`, { defaultValue: record.status })}
+              {record.reason ? ` · ${record.reason}` : ""}
+            </Text>
+            {review == null || record.status === "foreign" ? null : (
+              <Button
+                size="compact-xs"
+                variant="light"
+                loading={adopt.isPending && adopt.variables?.path.review_id === review.id}
+                onClick={() => {
+                  adopt.mutate({ path: { review_id: review.id } });
+                }}
+              >
+                {t("actors.identity.isHer")}
+              </Button>
+            )}
+            {review?.status === "resolved" && <RejudgeNote kind="actor_field" rowId={review.id} />}
+            {trusted.includes(record.site) ? null : (
+              <Button
+                size="compact-xs"
+                variant="light"
+                loading={trust.isPending && trust.variables?.body?.site === record.site}
+                onClick={() => {
+                  trust.mutate({ path: { actor_id: actorId }, body: { site: record.site } });
+                }}
+              >
+                {t("actors.identity.trust")}
+              </Button>
+            )}
+          </Group>
+        );
+      })}
       {trusted.map((site) => (
         <Group key={`trusted-${site}`} gap="xs" wrap="wrap">
           <SourcePageBadge site={site} url={pageUrls.get(site)} color="teal" />

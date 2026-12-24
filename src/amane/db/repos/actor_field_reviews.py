@@ -12,6 +12,7 @@ from sqlmodel import col, select
 from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_unverified import AUTO_UNVERIFIED
 from ...enums import LIBRARY_SITE, ActorField, ActorGender
+from ...reviews.rejudge.rows import capture  # (fork)
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
 from ..actor_page_index import TITLES, actor_page_index
@@ -30,6 +31,7 @@ from ..models import (
     MetadataActor,
 )
 from ..repo_types import _utcnow
+from ..review_rejudge_models import ReviewRejudgeLog  # (fork)
 from .actor_protections import MANUAL_ID_KIND, manual_ids_of
 from .base import RepositoryMixinBase, acquire_write_lock
 
@@ -45,6 +47,24 @@ AUTO_PRIORITY = "auto_priority"
 def is_manual_resolution(resolution: str | None) -> bool:
     """用户人工结案 (如 ``kept``): 不是程序按规则自动定的 (``auto_*``) 也不是重审撤回的 (``rejudge_*``)."""
     return bool(resolution) and not str(resolution).startswith(("auto_", "rejudge_"))
+
+
+SPLIT_REVIEW_FIELD = "identity:split"
+"""(fork) 「名下可能混了两个人」的待审行: 只由拆分那条路写, 只能由用户结案."""
+
+_CLOSE_COLUMNS = ("status", "resolution", "fingerprint", "reason", "resolved_at", "updated_at")
+
+
+async def _close_undone(session: AsyncSession, review_id: int, fingerprint: str) -> bool:
+    """(fork) 用户撤销过同样依据的自动结案."""
+    logs = await session.exec(
+        select(ReviewRejudgeLog).where(
+            col(ReviewRejudgeLog.row_table) == "actor_field_reviews",
+            col(ReviewRejudgeLog.row_id) == review_id,
+            col(ReviewRejudgeLog.undone_at).is_not(None),
+        )
+    )
+    return any(entry.after.get("fingerprint") == fingerprint for entry in logs.all())
 
 
 IDENTITY_INPUTS_KEY = "_inputs_fp"
@@ -187,6 +207,10 @@ def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
 
 
 class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
+    async def actor_field_close_undone(self, review_id: int, fingerprint: str) -> bool:
+        async with self._session() as session:
+            return await _close_undone(session, review_id, fingerprint)
+
     async def replace_actor_field_reviews(self, actor_id: int, drafts: Sequence[ActorFieldReviewDraft]) -> int:
         """以这次刮削的结论整组替换该演员的待审行: 不在本次结论里的待审行删除 (已处理的行不动), 其余新建或更新. 返回待审行数 (程序已按规则结案的草稿 ``resolution`` 非空, 不计入)."""
         async with self._write_session() as session:
@@ -198,7 +222,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             wanted = {draft.field for draft in drafts}
             for row in rows:
                 stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
-                if stale and row.field not in wanted:
+                if stale and row.field not in wanted and row.field != SPLIT_REVIEW_FIELD:
                     await session.delete(row)
             for draft in drafts:
                 row = by_field.get(draft.field)
@@ -220,14 +244,9 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                         actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
                     )
                     by_field[draft.field] = row  # 同一字段本次有多条草稿时, 后一条改同一行, 不再新建 (唯一约束)
-                if draft.resolution:  # 程序已按规则定了: 结案并记下结论 (候选保留)
-                    row.status = ActorFieldReviewStatus.RESOLVED
-                    row.resolution = draft.resolution
-                    row.resolved_at = _utcnow()
-                else:
-                    row.status = ActorFieldReviewStatus.PENDING  # 候选变了: 重开
-                    row.resolution = None
-                    row.resolved_at = None
+                row.status = ActorFieldReviewStatus.PENDING  # 候选变了: 重开
+                row.resolution = None
+                row.resolved_at = None
                 row.fingerprint = fingerprint
                 row.kind = draft.kind
                 row.candidates = draft.candidates
@@ -235,6 +254,33 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 row.reason = draft.reason
                 row.updated_at = _utcnow()
                 session.add(row)
+                if not draft.resolution:
+                    continue
+                # (fork) 程序已按规则定了: 结案并记下结论 (候选保留). 来源页面的结案写重审日志 (可撤销); 撤销过的同样依据不再结
+                logged = draft.resolution in AUTO_UNVERIFIED
+                if logged:
+                    await session.flush()
+                    assert row.id is not None
+                    if await _close_undone(session, row.id, fingerprint):
+                        continue
+                before = capture(row, _CLOSE_COLUMNS)
+                row.status = ActorFieldReviewStatus.RESOLVED
+                row.resolution = draft.resolution
+                row.resolved_at = _utcnow()
+                session.add(row)
+                if logged:
+                    assert row.id is not None
+                    session.add(
+                        ReviewRejudgeLog(
+                            kind="actor_field",
+                            row_table="actor_field_reviews",
+                            row_id=row.id,
+                            outcome="auto",
+                            reason=draft.reason,
+                            before=before,
+                            after=capture(row, _CLOSE_COLUMNS),
+                        )
+                    )
             await session.commit()
             return sum(1 for draft in drafts if not draft.resolution)
 

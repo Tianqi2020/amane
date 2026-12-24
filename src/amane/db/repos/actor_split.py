@@ -40,13 +40,12 @@ from ..models import (
     MetadataActor,
 )
 from ..raw_archive import archive_raw_changes
-from .actor_field_reviews import ActorCorrectionDraft, ActorFieldReviewsRepoMixin
+from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorCorrectionDraft, ActorFieldReviewsRepoMixin
 from .base import acquire_write_lock
 
 __all__ = ["SPLIT_KIND", "SPLIT_REVIEW_FIELD", "ActorSplitRepoMixin", "revert_split_in_session"]
 
 SPLIT_KIND = "split"
-SPLIT_REVIEW_FIELD = "identity:split"
 _SCALARS = ("birthday", "birthplace", "height", "bust", "waist", "hip", "cup", "overview", "tagline")
 _SAVED = (*_SCALARS, "image_urls", "raw", "source_urls", "provider_ids", "field_sources")
 
@@ -169,8 +168,8 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         async with self._session() as session:
             return await session.get(Actor, actor_id)
 
-    async def plan_actor_split(self, actor_id: int) -> SplitPlan:
-        """只读; 撤销过拆分的条目不再拆."""
+    async def plan_actor_split(self, actor_id: int, *, forced: bool = False) -> SplitPlan:
+        """只读; 撤销过拆分、或用户说过就是一个人的条目不再拆. ``forced``: 用户点了「拆开」, 不要求独立证据."""
         async with self._session() as session:
             actor = await session.get(Actor, actor_id)
             if actor is None or ActorField.ALIASES in locked_fields_of(actor):
@@ -184,14 +183,25 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                     )
                 )
             ).first()
-            if undone is not None:
+            if undone is not None and not forced:
                 return SplitPlan("none", "用户撤销过拆分")
+            kept = (
+                await session.exec(
+                    select(ActorFieldReview.id).where(
+                        col(ActorFieldReview.actor_id) == actor_id,
+                        col(ActorFieldReview.field) == SPLIT_REVIEW_FIELD,
+                        col(ActorFieldReview.resolution) == "kept",
+                    )
+                )
+            ).first()
+            if kept is not None and not forced:
+                return SplitPlan("none", "用户确认就是一个人")
             films = await _split_films(session, actor)
             if len({pid for f in films for pid, _ in f.credits}) < 2:
                 return SplitPlan("none", "名下署名只有一个官方编号")
             pages = [p for site, raw in (actor.raw or {}).items() if (p := _page(site, raw)) is not None]
             taken = (await session.exec(select(Actor.name).where(col(Actor.id) != actor_id))).all()
-            return plan_split(actor.name, films, pages, taken_names=taken)
+            return plan_split(actor.name, films, pages, taken_names=taken, forced=forced)
 
     @lineage_entry("actor_split")
     async def split_actor(self, actor_id: int, plan: SplitPlan, *, applied_by: str = "actor_split") -> int | None:

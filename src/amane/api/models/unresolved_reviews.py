@@ -15,6 +15,8 @@ class UnresolvedItemResponse(BaseModel):
     ref_id: int | None = None
     """对应审核行的 id, 跳转后定位到这一条."""
     subject: str | None = None
+    split: bool = False
+    """(fork) 演员「可能混了两个人」的待审: 操作是拆开 / 就是一个人."""
     after_release: bool = False
     """放行之后才出现的未决项 (不在放行快照里), 有它整理就照样被搁置."""
 

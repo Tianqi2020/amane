@@ -155,3 +155,15 @@ async def test_held_films_are_never_split(repo: Repository, monkeypatch: pytest.
     monkeypatch.setattr(repo, "held_metadata_ids", held)
     plan = await unheld_split(repo, await repo.plan_actor_split(actor_id))
     assert plan.action == ("review" if readable else "none")
+
+
+@pytest.mark.asyncio
+async def test_user_can_force_a_split_that_was_undone(repo: Repository) -> None:
+    """(fork) 用户点「拆开」不受「撤销过」与独立证据的限制; 自动拆分仍不再拆."""
+    actor_id, _ = await _seed(repo)
+    assert await repo.split_actor(actor_id, await repo.plan_actor_split(actor_id)) is not None
+    async with repo._session() as session:
+        batch = (await session.exec(select(ActorCorrection.batch_id))).one()
+    await repo.revert_actor_corrections(batch)
+    assert (await repo.plan_actor_split(actor_id)).action == "none"
+    assert (await repo.plan_actor_split(actor_id, forced=True)).action == "split"

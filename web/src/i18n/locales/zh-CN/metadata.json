@@ -493,6 +493,8 @@
       "suspect": "疑似错人",
       "unverified": "页面主名无佐证,未采用,待核实",
       "conflict": "取值冲突待审",
+      "isHer": "是她",
+      "adopted": "已确认, 按缓存重算演员资料",
       "trustFailed": "操作失败",
       "trust": "采信该站",
       "untrusted": "已取消采信",

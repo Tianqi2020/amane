@@ -25,6 +25,7 @@ import {
   requeueOrganizeMutation,
   adoptActorFieldReviewMutation,
   resolveActorFieldReviewMutation,
+  splitActorFieldReviewMutation,
   unreleaseUnresolvedMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
@@ -88,6 +89,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
   };
   const resolveActor = useMutation({ ...resolveActorFieldReviewMutation(), ...options });
   const adoptActor = useMutation({ ...adoptActorFieldReviewMutation(), ...options });
+  const splitActor = useMutation({ ...splitActorFieldReviewMutation(), ...options }); // (fork)
   const target = jumpTab(item.tab);
   return (
     <Group gap="sm" wrap="nowrap" align="flex-start">
@@ -120,7 +122,17 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
         </Button>
       ) : item.ref_id != null && item.kind !== "actor_unscraped" ? (
         <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
-          {item.kind === "actor_unverified" && (
+          {item.split && ( // (fork) 可能混了两个人
+            <Button
+              size="compact-xs"
+              variant="light"
+              loading={splitActor.isPending}
+              onClick={() => splitActor.mutate({ path: { review_id: item.ref_id as number } })}
+            >
+              {t("unresolved.splitActor")}
+            </Button>
+          )}
+          {item.kind === "actor_unverified" && !item.split && (
             <Button
               size="compact-xs"
               variant="light"
@@ -136,7 +148,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
             loading={resolveActor.isPending}
             onClick={() => resolveActor.mutate({ path: { review_id: item.ref_id as number } })}
           >
-            {t("unresolved.confirmKeep")}
+            {t(item.split ? "unresolved.samePerson" : "unresolved.confirmKeep")}
           </Button>
         </Group>
       ) : null}
