@@ -51,6 +51,14 @@ def _linked(
     return {**_work(number, day, credit), "relworks": relworks}
 
 
+def _related_on(number: str, side: str, *days: str, part: bool = False) -> dict[str, object]:
+    """2025-01-01 发售的 ``number``, ``side`` 一侧各项写着日期; ``part``: 各项是它自己的分段."""
+    related = [
+        {"work_id": f"{number}0{i}" if part else f"REL-{i}", "min_date": _js_date(d)} for i, d in enumerate(days)
+    ]
+    return {**_work(number, "2025 Jan 01", "X"), "relworks": {side: related}}
+
+
 def _js_date(day: str) -> str:
     year, month, dd = day.split()
     return f"Sat {month} {dd} {year} 09:00:00 GMT+0900 (Japan Standard Time)"
@@ -183,6 +191,15 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
             id="拆成几段发行的只算一部",
         ),
         pytest.param(
+            [
+                _linked("CUT-011", "2026 May 29", "最上ゆら", parents=("OLD-900",)),
+                _linked("CUT-012", "2026 Apr 29", "最上ゆら", parents=("OLD-901",)),
+                *_twice("A-008", "2024 Mar 01", "皆川ゆうな"),
+            ],
+            LatestCredit("皆川ゆうな", "avbase 最新原创作品 A-008 (2024-03-01) 的署名"),
+            id="收录它的作品不在同一页: 更早, 是切出来重新发行的",
+        ),
+        pytest.param(
             [_work("KWBD-1", "2026 May 29", "皆川ゆうな", others=8)],
             LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品"),
             id="只有合集",
@@ -222,7 +239,12 @@ def test_latest_original_credit_needs_the_talent_id() -> None:
     [
         pytest.param(_work("A-1", "2025 Jan 01", "X"), True, id="单人"),
         pytest.param(_work("A-1", "2025 Jan 01", "X", others=3), False, id="四人"),
-        pytest.param(_work("A-1", "2025 Jan 01", "X", collected_in="A-0"), True, id="被合集收录"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", collected_in="A-0"), True, id="后来被合集收录"),
+        pytest.param(_linked("A-1", "2025 Jan 01", "X", parents=("A-0",)), False, id="收录它的作品没有日期"),
+        pytest.param(_related_on("A-1", "parents", "2025 Jan 01"), False, id="和收录它的作品同一天"),
+        pytest.param(_related_on("A-1", "parents", "2025 Jan 02"), True, id="收录它的作品晚一天"),
+        pytest.param(_related_on("A-1", "parents", "2025 Jan 02", "2020 Jan 01"), False, id="收录它的有早有晚"),
+        pytest.param(_related_on("A-1", "children", "2020 Jan 01", part=True), False, id="分段是旧作"),
         pytest.param(_work("A-1", "2025 Jan 01", "X", collects=("2024 Oct 02",)), False, id="收录早 91 天的旧作"),
         pytest.param(_work("A-1", "2025 Jan 01", "X", collects=("2024 Oct 03",)), True, id="收录的只早 90 天"),
         pytest.param(_work("A-1", "2025 Jan 01", "X", collects=("2025 Feb 01",)), True, id="收录的更晚发售"),
