@@ -638,6 +638,8 @@ class AsyncWorker:
         cause: BaseException | str,
         result: dict[str, object] | None,
         plan: RetryPlan | None = None,
+        no_retry: bool = False,
+        followups: Sequence[tuple[str, TaskType, dict[str, object], int]] = (),
     ) -> str | None:
         """(fork) 一时资源不够且重跑无害, 或网络类暂时失败的任务退回队列 (返回 ``None``); 否则记失败, 返回落库的错误文案.
         ``plan`` 是处理器给的重试办法 (只重做没做成的部分)."""
@@ -646,7 +648,9 @@ class AsyncWorker:
         reason = transient_reason(cause)
         allowed: Collection[TaskType] = REQUEUE_ON_SHUTDOWN
         payload: dict | None = None
-        if reason is None:
+        # 调度器自己管退避的, 和不联网的离线任务
+        own = bool((task.payload or {}).get("own_retry") or (task.payload or {}).get("offline"))
+        if reason is None and not (no_retry or own):
             allowed = NETWORK_RETRY_TYPES
             if plan is not None and plan.network:
                 reason, payload = plan.reason, plan.payload
@@ -668,7 +672,10 @@ class AsyncWorker:
             result = {**(result or {}), TRANSIENT_KEY: {"count": done}}
         elif reason is not None and transient_reason(cause) is not None:
             error = f"{reason} (这类任务不自动重跑, 请稍后手动重试): {error}"
-        await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
+        if followups:
+            await self._settle(lambda: self._repo.complete_task_with_followups(task_id, result, followups, error=error))
+        else:
+            await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
         return error
 
     async def _queue_partial_retry(self, task: Task, plan: RetryPlan, done: int) -> None:
@@ -686,7 +693,14 @@ class AsyncWorker:
     def _partial_retry(self, task: Task, result: TaskResult[Any]) -> tuple[RetryPlan | None, int]:
         """(fork) 成功结果里要重做的部分: ``(要排的办法, 已试次数)``; 同时在结果里记「完成但有问题」."""
         plan = result.retry
-        if plan is None or plan.payload is None or not plan.network or task.type not in NETWORK_RETRY_TYPES:
+        if (
+            plan is None
+            or plan.payload is None
+            or not plan.network
+            or task.type not in NETWORK_RETRY_TYPES
+            or (task.payload or {}).get("own_retry")
+            or (task.payload or {}).get("offline")
+        ):
             return None, 0
         done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)
         exhausted = done >= len(RETRY_DELAYS_S)
@@ -917,7 +931,9 @@ class AsyncWorker:
                         result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
                     if result.error_kind is not None:  # (fork) 永久性失败的类别记进结果, 任务页据此不给重试
                         result_dict = {**(result_dict or {}), RESULT_ERROR_KIND_KEY: result.error_kind.value}
-                    saved = await self._fail_or_defer(task, err, err, result_dict, result.retry)  # (fork)
+                    kept = (result.followups or []) if result.keep_followups else []  # (fork)
+                    after = [(f.key, f.task_type, f.payload, f.priority) for f in kept]
+                    saved = await self._fail_or_defer(task, err, err, result_dict, result.retry, result.no_retry, after)
                     logger.warning("task failed", error=saved or err, duration_s=duration_s, deferred=saved is None)
                     await _finalize_recorder(success=False, error=saved or err)
                     if self._event_bus and saved is not None:

@@ -53,7 +53,7 @@ from .base import (
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
 from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
-from .task_transient import transient_due_clause  # (fork)
+from .task_transient import transient_due_clause, wake  # (fork)
 
 logger = structlog.get_logger()
 
@@ -667,6 +667,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "sync_nfo": sync_nfo}
                     session.add(existing)
+                wake(existing)  # (fork)
+                session.add(existing)
                 slots[index] = existing
                 continue
             first = first_index.get(key)
@@ -1299,6 +1301,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     fresh.append(index)
                     continue
                 task.payload = _merge_queued_scrape(task.payload or {}, data)  # (fork)
+                wake(task)  # (fork)
                 if group_id is not None or task.group_id is None:
                     task.group_id = group
                 session.add(task)
@@ -1557,8 +1560,10 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         task_id: int,
         result: dict[str, object] | None,
         followups: Sequence[tuple[str, TaskType, dict[str, object], int]],
+        *,
+        error: str | None = None,
     ) -> list[Task]:
-        """父完成与子创建须在同一事务. 同父同 key 只留第一条, UNIQUE(parent, key) 拒绝重复.
+        """(fork) ``error`` 给出时父任务记失败、后继照建 (结果改判为全失败的). 父完成与子创建须在同一事务. 同父同 key 只留第一条, UNIQUE(parent, key) 拒绝重复.
 
         先以条件 UPDATE 取得 ``RUNNING → DONE``; 命中 0 行说明父任务不在运行中 (已终态或已删除), 不创建后继.
         """
@@ -1567,7 +1572,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 update(Task)
                 .where(col(Task.id) == task_id, col(Task.status) == TaskStatus.RUNNING)
                 .values(
-                    status=TaskStatus.DONE,
+                    status=TaskStatus.DONE if error is None else TaskStatus.FAILED,
+                    error=error,
+                    retries=col(Task.retries) + (0 if error is None else 1),
                     result=result,
                     finished_at=_utcnow(),
                     # 裸任务成为链根: 指向自己.

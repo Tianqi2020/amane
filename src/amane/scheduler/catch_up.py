@@ -65,21 +65,26 @@ class CatchUp:
         self._compared: set[tuple[int, str]] = set()
         """本次运行里已经和上次清单比过的 (库, 目录); 之后的遍历只更新清单, 新文件由监视事件登记."""
         self._lock = asyncio.Lock()
+        self._last: dict[tuple[int, str], tuple[list[str], list[str]]] = {}
 
     async def observe(self, library_id: int, root: str, listing: Listing, scan: LibraryScan) -> None:
+        """与上次清单比一趟. 比对整段放线程 (几十万个文件要几秒); 这一趟和上一趟一样就直接返回."""
+        same = (listing.files, listing.kept)
+        if self._last.get((library_id, root)) == same:
+            return
         async with self._lock:
             state = await asyncio.to_thread(self._load, library_id)
             old = state.get(root)
             if old is not None and old["files"] and listing.empty:
                 return  # 挂载掉了露出空目录: 清单原样留着, 下次再比
+            if old is None and listing.empty:
+                return  # 第一次就是空的 (可能盘没挂上): 不记, 免得下次把没登记的全当新文件
             old_files = old["files"] if old else []
-            known = {_key(path) for path in old_files}
-            unknown = [path for path in listing.files if _key(path) not in known]
-            media = await asyncio.to_thread(
-                lambda: [path for path in unknown if scan.classify(Path(path)) is LibraryFileKind.MEDIA]
+            rows = await self._repo.list_media_files_under(library_id, root)
+            compare = old is not None and (library_id, root) not in self._compared
+            known, media, new = await asyncio.to_thread(
+                self._diff, listing, old_files, [row.path for row in rows], scan
             )
-            registered = {_key(row.path) for row in await self._repo.list_media_files_under(library_id, root)}
-            new = [path for path in media if _key(path) not in registered]
             skipped: set[str] = set()
             if old is None:
                 logger.info(
@@ -89,20 +94,43 @@ class CatchUp:
                     files=len(listing.files),
                     not_in_library=len(new),
                 )
-            elif (library_id, root) not in self._compared:
+            elif compare:
                 blind = old["blind"]
                 skipped = await self._add(library_id, [path for path in new if not _under_any(path, blind)])
             self._compared.add((library_id, root))
-
-            current = {_key(path) for path in listing.files}
-            kept = [p for p in old_files if _key(p) not in current and _under_any(p, listing.kept)]
-            files = [p for p in listing.files if _key(p) in known]
-            files += [p for p in media if p not in skipped]
-            still_blind = [d for d in (old["blind"] if old else []) if _under_any(d, listing.kept)]
-            blind = [d for d in listing.kept if not any(path_is_under(p, d) for p in old_files)]
-            state[root] = {"files": sorted({*files, *kept}), "blind": sorted({*still_blind, *blind})}
+            state[root] = await asyncio.to_thread(self._entry, listing, old, known, media, skipped)
             if state[root] != old:
                 await asyncio.to_thread(self._save, library_id, state)
+            if not skipped:  # 有没登记成的就留着下一趟再比清单
+                self._last[(library_id, root)] = same
+
+    @staticmethod
+    def _diff(
+        listing: Listing, old_files: list[str], registered: list[str], scan: LibraryScan
+    ) -> tuple[set[str], list[str], list[str]]:
+        """(清单里已有的键, 清单外的媒体文件, 其中库里也没有的)."""
+        known = {_key(path) for path in old_files}
+        unknown = [path for path in listing.files if _key(path) not in known]
+        media = [path for path in unknown if scan.classify(Path(path)) is LibraryFileKind.MEDIA]
+        have = {_key(path) for path in registered}
+        return known, media, [path for path in media if _key(path) not in have]
+
+    @staticmethod
+    def _entry(
+        listing: Listing,
+        old: dict[str, list[str]] | None,
+        known: set[str],
+        media: list[str],
+        skipped: set[str],
+    ) -> dict[str, list[str]]:
+        old_files = old["files"] if old else []
+        current = {_key(path) for path in listing.files}
+        kept = [p for p in old_files if _key(p) not in current and _under_any(p, listing.kept)]
+        files = [p for p in listing.files if _key(p) in known]
+        files += [p for p in media if p not in skipped]
+        still_blind = [d for d in (old["blind"] if old else []) if _under_any(d, listing.kept)]
+        blind = [d for d in listing.kept if not any(path_is_under(p, d) for p in old_files)]
+        return {"files": sorted({*files, *kept}), "blind": sorted({*still_blind, *blind})}
 
     async def remember(self, library_id: int) -> None:
         """库里现有记录的路径并进清单: 之后删了记录、文件留着, 下次启动不会当成新文件."""
@@ -110,14 +138,18 @@ class CatchUp:
             state = await asyncio.to_thread(self._load, library_id)
             changed = False
             for root, entry in state.items():
-                known = {_key(path) for path in entry["files"]}
                 rows = await self._repo.list_media_files_under(library_id, root)
-                added = [row.path for row in rows if _key(row.path) not in known]
-                if added:
-                    entry["files"] = sorted([*entry["files"], *added])
-                    changed = True
+                changed |= await asyncio.to_thread(self._merge, entry, [row.path for row in rows])
             if changed:
                 await asyncio.to_thread(self._save, library_id, state)
+
+    @staticmethod
+    def _merge(entry: dict[str, list[str]], paths: list[str]) -> bool:
+        known = {_key(path) for path in entry["files"]}
+        added = [path for path in paths if _key(path) not in known]
+        if added:
+            entry["files"] = sorted([*entry["files"], *added])
+        return bool(added)
 
     async def _add(self, library_id: int, paths: list[str]) -> set[str]:
         """登记新文件, 返回没登记的 (弃置占位目录、暂停处理、出错): 它们不进清单, 下次启动再看."""

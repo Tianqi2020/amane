@@ -149,6 +149,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         # 复验的探测按目录记忆: 同一目录下的条目走的是同一趟路, 网络盘上这是删除的主要开销.
         probe = _MediaProbe(orphan_scan=orphan_scan) if orphan_scan is not None else None
         tally = DeleteTally()
+        held_failed = 0  # (fork) 因影片暂停处理留下的
         removed_paths: list[Path] = []
         reverify_rejected = 0
         total = len(targets)
@@ -169,6 +170,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         for i, entry in enumerate(targets, start=1):
             if str(entry.path) in held or held_in_trash(entry.path, library_root, hold_keys):
                 tally.record(DeleteOutcome(status="failed", error=f"{HELD_LABEL}, 留下没删: {entry.path}"))
+                held_failed += 1
                 await self.report_progress(i, total, entry.path.name)
                 continue
             refusal = await _reverify(
@@ -217,6 +219,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             deleted=tally.deleted,
             changed=tally.changed,
             failed=tally.failed,
+            held_failed=held_failed,
             freed_bytes=tally.freed_bytes,
             trashed_bytes=tally.trashed_bytes,
             trash_batches=batch.names,
@@ -232,6 +235,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 deleted=tally.deleted,
                 changed=tally.changed,
                 failed=tally.failed,
+                held_failed=held_failed,
                 freed_bytes=tally.freed_bytes,
                 trashed_bytes=tally.trashed_bytes,
                 trash_batches=batch.names,

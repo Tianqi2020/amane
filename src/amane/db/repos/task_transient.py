@@ -9,7 +9,8 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 
 from ...transient import MARKERS, RESULT_KEY
-from ..models import RESULT_RETRIED_BY_KEY, Task, TaskLink, TaskStatus, TaskType
+from ..models import RESULT_REDO_KEY, RESULT_RETRIED_BY_KEY, Task, TaskLink, TaskStatus, TaskType
+from ..task_group_context import user_request
 from .base import RepositoryMixinBase
 
 if TYPE_CHECKING:
@@ -22,6 +23,17 @@ def transient_due_clause() -> ColumnElement[bool]:
     """排队任务可以认领了: 没有「稍后再试」的记号, 或时刻已到."""
     not_before = func.json_extract(col(Task.result), f"$.{RESULT_KEY}.not_before")
     return or_(not_before.is_(None), not_before <= time.time())
+
+
+def wake(task: Task) -> None:
+    """用户提交的请求并进了这条排队任务: 不再等下一次自动重试的时刻, 次数从头算."""
+    if not user_request.get() or task.status is not TaskStatus.QUEUED:
+        return
+    if (task.payload or {}).get("own_retry"):
+        task.payload = {key: value for key, value in task.payload.items() if key != "own_retry"}
+    if RESULT_KEY in (task.result or {}):
+        task.result = {key: value for key, value in (task.result or {}).items() if key != RESULT_KEY} or None
+        task.error = None
 
 
 class TaskTransientRepoMixin(RepositoryMixinBase):
@@ -70,6 +82,8 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             child.error = note
             child.result = {RESULT_KEY: {"count": count, "not_before": not_before}}
             parent.root_task_id = root
+            if parent.result and RESULT_REDO_KEY in parent.result:  # 已排上自动重试, 不再给「重做失败项」
+                parent.result = {k: v for k, v in parent.result.items() if k != RESULT_REDO_KEY}
             session.add(child)
             session.add(parent)
             session.add(TaskLink(parent_task_id=parent_id, child_task_id=child.id, key=f"retry:{count}"))

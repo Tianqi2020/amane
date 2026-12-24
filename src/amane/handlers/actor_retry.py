@@ -153,7 +153,10 @@ async def schedule_actor_retries(
     with as_system_origin():
         await repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
-            [ActorScrapePayload(actor_id=i, only_sites=sorted(due[i]), no_organize=True) for i in picked],
+            [
+                ActorScrapePayload(actor_id=i, only_sites=sorted(due[i]), no_organize=True, own_retry=True)
+                for i in picked
+            ],
             priority=PRIORITY,
         )
     await repo.mark_actor_sites_retried([(i, site) for i in picked for site in sorted(due[i])], now=stamp)
