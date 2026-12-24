@@ -17,6 +17,8 @@ from enum import StrEnum
 
 from pydantic import ValidationError
 from sqlalchemy import bindparam, text
+from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
@@ -588,8 +590,17 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             pending = [f for f in files if f.id not in organized]
             films: dict[int, Metadata] = {}
             for part in chunks(sorted({f.metadata_id for f in pending if f.metadata_id is not None})):
-                stmt = select(Metadata).where(col(Metadata.id).in_(part))
-                films.update({m.id: m for m in (await session.exec(stmt)).all() if m.id is not None})
+                # 站点快照与剧照地址占整张表的大头, 推演用不到: 不读 (查重要快照时调用方另取整行).
+                stmt = (
+                    select(Metadata)
+                    .where(col(Metadata.id).in_(part))
+                    .options(defer(col(Metadata.raw)), defer(col(Metadata.extrafanart_urls)))
+                )
+                for film in (await session.exec(stmt)).all():
+                    set_committed_value(film, "raw", {})
+                    set_committed_value(film, "extrafanart_urls", {})
+                    if film.id is not None:
+                        films[film.id] = film
             identity = select(IdentityReview.media_file_id, IdentityReview.metadata_id, IdentityReview.kind).where(
                 col(IdentityReview.status) == IdentityReviewStatus.PENDING
             )

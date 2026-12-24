@@ -141,7 +141,8 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         if (media.id in rows.identity_files or film.id in rows.duration_films) and await identity_gate(repo, media):
             hit(OrganizeGate.IDENTITY)
         if hot.nfo.duplicate_check and film.id in rows.multi_file_films:
-            found = await find_duplicates(repo, media, film, disk=False, also_held=duplicate_held)
+            full = await repo.get_metadata(film.id)  # 内容比对要站点快照里的片长
+            found = await find_duplicates(repo, media, full or film, disk=False, also_held=duplicate_held)
             review = await repo.get_duplicate_review_by_media(media.id)
             approved = set(review.approved_other_ids or []) if review and review.resolution == "keep_both" else set()
             if found and not {f.id for f in found} <= approved:
