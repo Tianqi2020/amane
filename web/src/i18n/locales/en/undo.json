@@ -31,5 +31,6 @@
     "restored": "Restored {{value}} items",
     "missing": "{{value}} rows could not be restored:",
     "skipped": "{{value}} values were left as they are:"
-  }
+  },
+  "close": "Close"
 }

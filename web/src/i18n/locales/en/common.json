@@ -123,6 +123,7 @@
       "logs": "system",
       "usage": "data | cache | cleanup",
       "trash": "deleted | restore",
+      "history": "undo | restore | history",
       "lineage": "provenance",
       "recompute": "recalculate",
       "schedules": "cron | timer",

@@ -31,5 +31,6 @@
     "restored": "已放回 {{value}} 项",
     "missing": "{{value}} 行没能放回:",
     "skipped": "{{value}} 处没有改回:"
-  }
+  },
+  "close": "关闭"
 }

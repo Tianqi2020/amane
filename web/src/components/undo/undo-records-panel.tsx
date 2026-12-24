@@ -1,17 +1,5 @@
 // (fork) 修改记录: 删除与改动之前留下的内容, 在这里查、看改了什么、恢复.
-import {
-  Alert,
-  Badge,
-  Button,
-  Group,
-  Modal,
-  Pagination,
-  Paper,
-  Stack,
-  Table,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Alert, Badge, Button, Group, Paper, Stack, Table, Text, TextInput } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -25,6 +13,8 @@ import {
 import type { UndoRecordItem, UndoRestoreResponse } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { FormModal } from "@/components/common/form-modal";
+import { ListPagination } from "@/components/common/list-pagination";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -231,7 +221,9 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
                           size="compact-xs"
                           variant="light"
                           disabled={item.blocked_reason != null}
-                          loading={restore.isPending && restore.variables?.path.record_id === item.id}
+                          loading={
+                            restore.isPending && restore.variables?.path.record_id === item.id
+                          }
                           onClick={() => void onRestore(item, false)}
                         >
                           {t("restore")}
@@ -255,9 +247,7 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
           </Table>
         </Paper>
       ) : null}
-      {total > PAGE_SIZE ? (
-        <Pagination total={Math.ceil(total / PAGE_SIZE)} value={page} onChange={setPage} />
-      ) : null}
+      <ListPagination totalPages={Math.ceil(total / PAGE_SIZE)} page={page} onChange={setPage} />
     </Stack>
   );
 }
@@ -271,9 +261,14 @@ export function UndoRecordsButton({ scope }: { scope: UndoScope }) {
       <Button size="sm" variant="default" onClick={() => setOpened(true)}>
         {t("title")}
       </Button>
-      <Modal opened={opened} onClose={() => setOpened(false)} title={t("title")} size="xl">
+      <FormModal
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t("title")}
+        cancelLabel={t("close")}
+      >
         {opened ? <UndoRecordsPanel scope={scope} /> : null}
-      </Modal>
+      </FormModal>
     </>
   );
 }
