@@ -24,12 +24,13 @@ from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
 from ..cloud115.versions import Versions
 from ..cloud115.web_api import RETRY_WAITS, WebApi
+from ..compilation.kinds import CompilationKind
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
@@ -136,7 +137,10 @@ class _Context:
         self.api_factory = api_factory
 
     def cfg(self) -> Cloud115Config:
-        return (self._hot_source.hot() if self._hot_source is not None else self._hot).cloud115
+        return self.hot().cloud115
+
+    def hot(self) -> HotSettings:
+        return self._hot_source.hot() if self._hot_source is not None else self._hot
 
     def forget_login(self, stopped: StopReason | None) -> None:
         if stopped is StopReason.LOGIN_LOST:
@@ -260,7 +264,12 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 report = await applier.undo(payload.undo_batch)
             else:
                 await ensure_rules(self._ctx.repo, classifier, latest.rules_fp)
-                plan = await current_plan(self._ctx.repo, cfg, await self._ctx.repo.cloud115_library_films())
+                plan = await current_plan(
+                    self._ctx.repo,
+                    cfg,
+                    await self._ctx.repo.cloud115_library_films(),
+                    self._ctx.hot().compilation.folder_kinds,
+                )
                 deletes, moves = plan.selected(set(payload.kinds))
                 report = await applier.run(deletes, moves, paused=plan.paused)
         except HoldsUnavailable as exc:
@@ -276,7 +285,12 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         return _apply_result(self._report, self._undo_batch) if self._report is not None else None
 
 
-async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str, Sequence[LibraryFilm]]) -> Plan:
+async def current_plan(
+    repo: Repository,
+    cfg: Cloud115Config,
+    films: Mapping[str, Sequence[LibraryFilm]],
+    compilation_kinds: Collection[CompilationKind] = (CompilationKind.SELECTION,),
+) -> Plan:
     """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
     return await asyncio.to_thread(
         build_plan,
@@ -288,7 +302,12 @@ async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str
         marks=await repo.cloud115_marks(),
         holds=await film_holds(repo),
         packed=await repo.cloud115_packed_copies(),
-        films=film_facts(films, await repo.cloud115_vr_films(), await repo.cloud115_listed_works()),
+        films=film_facts(
+            films,
+            await repo.cloud115_vr_films(),
+            await repo.cloud115_listed_works(compilation_kinds),
+            await repo.compilations_apart(compilation_kinds),
+        ),
     )
 
 

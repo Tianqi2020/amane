@@ -1,0 +1,294 @@
+"""合集结果落库、标签、用户修改与任务 (真实 SQLite)."""
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from amane.aggregate.models import AggregatedMetadata
+from amane.compilation.auto import CompilationAuto
+from amane.compilation.avbase import AvbaseWork, WorkRef
+from amane.compilation.kinds import CompilationKind, LinkLevel, SourcePresence
+from amane.compilation.models import Judgment
+from amane.compilation.service import apply_compilation_tag, edit_link, load_library, recompute
+from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
+from amane.config import HotSettings
+from amane.crawlers.sites.avbase import AvbaseCrawler
+from amane.db.repo_types import WriteMode
+from amane.db.repos import HoldEntry
+from amane.db.repository import Repository
+from amane.enums import SiteName, TaskType
+from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
+
+from .fakes import FakeClient, page
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+def merged(number: str, *children: str) -> AvbaseWork:
+    return AvbaseWork(number, "", children=tuple(WorkRef(child) for child in children), fetched_at="2026-01-01")
+
+
+async def add(repo: Repository, number: str, **values: Any) -> int:
+    await repo.upsert_metadata(number, **values)
+    meta = await repo.get_metadata_by_number(number)
+    assert meta is not None and meta.id is not None
+    return meta.id
+
+
+async def tags_of(repo: Repository, metadata_id: int) -> list[str]:
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+    return meta.tags
+
+
+async def run(repo: Repository, *works: AvbaseWork) -> None:
+    await recompute(repo, await load_library(repo), works)
+
+
+async def test_library_reads_original_text_and_ignores_legacy_nfo(repo: Repository) -> None:
+    await add(
+        repo,
+        "AAA-001",
+        title="译名",
+        raw={"dmm": {"title": "原題", "plot": "紹介"}, "local_nfo": {"plot": "旧"}, "javbus": {"plot": 3}},
+        field_sources={"title": "dmm"},
+    )
+    await add(repo, "AAA-002", title="译名")
+    first, second = (await load_library(repo)).films
+    assert (first.title, first.plots) == ("原題", ("紹介",))
+    assert (second.title, second.plots) == ("译名", ())
+
+
+async def test_tags_follow_the_result_without_touching_others(repo: Repository) -> None:
+    clips = await add(repo, "BAZX-268", tags=["人妻"])
+    locked = await add(repo, "BAZX-269")
+    await repo.update_metadata(locked, mode=WriteMode.MANUAL, tags=["人妻"])
+    await run(repo, merged("BAZX-268", "ETQR-1", "ETQR-2"), merged("BAZX-269", "ETQR-3", "ETQR-4"))
+    assert await tags_of(repo, clips) == ["人妻", "短片合并"]
+    assert await tags_of(repo, locked) == ["人妻"]
+    await run(repo)
+    assert await tags_of(repo, clips) == ["人妻"], "结论没了, 只去掉自己加的"
+
+
+async def test_inferred_result_writes_no_tag(repo: Repository) -> None:
+    shared: dict[str, Any] = {"studio": "片商", "series": "系列"}
+    await add(repo, "GVH-1", actors=["甲"], release="2020-01-01", runtime=120, **shared)
+    await add(repo, "GVH-2", actors=["乙"], release="2020-02-01", runtime=120, **shared)
+    selection = await add(repo, "RVG-1", actors=["甲", "乙"], release="2021-01-01", runtime=240, **shared)
+    await run(repo)
+    view = await repo.compilation_view(selection)
+    assert view.film is not None
+    assert (view.film.level, view.film.presence) == (LinkLevel.INFERRED, SourcePresence.ALL)
+    assert await tags_of(repo, selection) == []
+
+
+async def test_edits_apply_at_once_and_survive_recompute(repo: Repository) -> None:
+    clips = await add(repo, "BAZX-268")
+    source = await add(repo, "SSIS-001")
+    works = merged("BAZX-268", "ETQR-1", "ETQR-2")
+    await run(repo, works)
+    assert await repo.edit_compilation(clips, "ETQR-1", False)
+    assert await repo.edit_compilation(clips, "ssis1", True)
+    for _ in range(2):
+        view = await repo.compilation_view(clips)
+        assert view.film is not None
+        assert (view.film.total, view.film.in_library, view.film.level) == (2, 1, LinkLevel.CONFIRMED)
+        assert [(link.source_number, link.removed) for link in view.sources] == [
+            ("ETQR-1", True),
+            ("ETQR-2", False),
+            ("SSIS-001", False),
+        ]
+        assert [link.compilation_number for link in (await repo.compilation_view(source)).containers] == ["BAZX-268"]
+        await run(repo, works)
+    await repo.edit_compilation(clips, "ETQR-1", None)
+    await repo.edit_compilation(clips, "SSIS-001", False)
+    view = await repo.compilation_view(clips)
+    assert [(link.source_number, link.removed) for link in view.sources] == [("ETQR-1", False), ("ETQR-2", False)]
+    assert await repo.compilation_edits() == []
+
+
+async def test_refusing_everything_drops_the_film_and_can_be_undone(repo: Repository) -> None:
+    clips = await add(repo, "BAZX-268")
+    await run(repo, merged("BAZX-268", "ETQR-1", "ETQR-2"))
+    for number in ("ETQR-1", "ETQR-2"):
+        await repo.edit_compilation(clips, number, False)
+    assert (await repo.compilation_view(clips)).film is None
+    await repo.edit_compilation(clips, "ETQR-1", None)
+    film = (await repo.compilation_view(clips)).film
+    assert film is not None and (film.kind, film.total) == (CompilationKind.CLIPS, 1)
+
+
+@pytest.mark.parametrize("source", ["", "  ", "BAZX-268", "bazx268"])
+async def test_invalid_additions(repo: Repository, source: str) -> None:
+    clips = await add(repo, "BAZX-268")
+    with pytest.raises(ValueError, match=r"番号不能为空|影片不能收录自己"):
+        await repo.edit_compilation(clips, source, True)
+    assert await repo.compilation_edits() == []
+
+
+async def test_edit_of_a_missing_film(repo: Repository) -> None:
+    assert await repo.edit_compilation(999, "AAA-1", True) is False
+
+
+async def test_deleting_a_film_keeps_the_other_side(repo: Repository) -> None:
+    selection = await add(repo, "ONEX-077")
+    source = await add(repo, "MDTM-729")
+    await run(repo, merged("ONEX-077", "MDTM-729", "MDTM-734"))
+    await repo.delete_metadata(source)
+    view = await repo.compilation_view(selection)
+    assert [(link.source_number, link.source_id) for link in view.sources] == [("MDTM-729", None), ("MDTM-734", None)]
+    await repo.delete_metadata(selection)
+    await run(repo, merged("ONEX-077", "MDTM-729", "MDTM-734"))
+    assert await repo.all_movie_compilations() == []
+
+
+class Factory:
+    """只有 avbase 可用; 没给页面时该来源不可用."""
+
+    def __init__(self, client: FakeClient | None = None) -> None:
+        self.client = client
+
+    async def get(self, name: str) -> AvbaseCrawler | None:
+        assert name == SiteName.AVBASE
+        return AvbaseCrawler(self.client) if self.client is not None else None  # type: ignore[arg-type]
+
+
+def handler(
+    repo: Repository, data_dir: Path | None, client: FakeClient | None = None, **config: Any
+) -> CompilationSyncHandler:
+    hot = HotSettings.model_validate({"compilation": config})
+    return CompilationSyncHandler(repo, hot, Factory(client), data_dir=data_dir)  # type: ignore[arg-type]
+
+
+async def test_handler_recomputes_even_when_the_site_is_unavailable(repo: Repository, tmp_path: Path) -> None:
+    clips = await add(repo, "BAZX-268")
+    store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
+    await store.put_works([merged("BAZX-268", "ETQR-1", "ETQR-2")])
+    await store.close()
+    outcome = await handler(repo, tmp_path).handle(CompilationSyncPayload())
+    assert outcome.success and outcome.result is not None
+    assert (outcome.result.kinds, outcome.result.links, outcome.result.tags_changed) == ({"clips": 1}, 2, 1)
+    assert outcome.result.stopped == "avbase 来源不可用"
+    assert await tags_of(repo, clips) == ["短片合并"]
+
+
+async def test_handler_when_disabled_or_without_data_dir(repo: Repository, tmp_path: Path) -> None:
+    disabled = await handler(repo, tmp_path, enabled=False).handle(CompilationSyncPayload())
+    assert disabled.success and disabled.result is not None and disabled.result.skipped
+    assert not (tmp_path / COMPILATION_DB_NAME).exists()
+    assert not (await handler(repo, None).handle(CompilationSyncPayload())).success
+
+
+async def test_handler_looks_up_the_library_then_its_containers(repo: Repository, tmp_path: Path) -> None:
+    await add(repo, "SSIS-001")
+    client = FakeClient({"SSIS-001": page("SSIS-1", parents=["OFJE-300"]), "OFJE-300": page("OFJE-300")})
+    for expected in (["SSIS-001"], ["SSIS-001", "OFJE-300"], ["SSIS-001", "OFJE-300"]):
+        outcome = await handler(repo, tmp_path, client).handle(CompilationSyncPayload())
+        assert outcome.success
+        assert client.asked == expected
+
+
+@pytest.mark.parametrize(
+    ("lookup", "online", "limit", "requests"),
+    [(True, True, 300, 2), (True, True, 1, 1), (False, True, 300, 0), (True, False, 300, 0)],
+)
+async def test_lookup_settings(
+    repo: Repository, tmp_path: Path, lookup: bool, online: bool, limit: int, requests: int
+) -> None:
+    await add(repo, "SSIS-001")
+    await add(repo, "SSIS-002")
+    client = FakeClient({})
+    subject = handler(repo, tmp_path, client, lookup=lookup, lookup_requests=limit)
+    outcome = await subject.handle(CompilationSyncPayload(online=online))
+    assert outcome.result is not None
+    assert len(client.asked) == outcome.result.requests == requests
+
+
+async def test_held_films_are_neither_looked_up_nor_tagged(repo: Repository, tmp_path: Path) -> None:
+    held = await add(repo, "BAZX-268")
+    await add(repo, "SSIS-001")
+    await repo.add_processing_holds([HoldEntry("BAZX-268")])
+    store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
+    await store.put_works([merged("BAZX-269", "ETQR-1")])
+    await store.close()
+    client = FakeClient({"SSIS-001": page("SSIS-1"), "BAZX-268": page("BAZX-268", children=["ETQR-1", "ETQR-2"])})
+    await handler(repo, tmp_path, client).handle(CompilationSyncPayload())
+    assert client.asked == ["SSIS-001"]
+    await run(repo, merged("BAZX-268", "ETQR-1", "ETQR-2"))
+    assert (await repo.compilation_view(held)).film is not None
+    assert await tags_of(repo, held) == []
+
+
+async def test_edit_updates_the_tag(repo: Repository) -> None:
+    film = await add(repo, "SSIS-001")
+    assert await edit_link(repo, film, "SSIS-002", True)
+    assert await tags_of(repo, film) == ["合集"]
+    assert await edit_link(repo, film, "SSIS-002", False)
+    assert await tags_of(repo, film) == []
+    assert await edit_link(repo, 999, "SSIS-002", True) is False
+
+
+async def test_an_edit_made_during_the_recompute_is_kept(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    clips = await add(repo, "BAZX-268")
+    works = merged("BAZX-268", "ETQR-1", "ETQR-2")
+    await run(repo, works)
+    replace = repo.replace_compilations
+    calls = 0
+
+    async def edited_meanwhile(judgment: Judgment) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await repo.edit_compilation(clips, "ETQR-1", False)
+        await replace(judgment)
+
+    monkeypatch.setattr(repo, "replace_compilations", edited_meanwhile)
+    await run(repo, works)
+    assert calls == 2
+    assert [link.removed for link in (await repo.compilation_view(clips)).sources] == [True, False]
+
+
+async def test_scrape_result_keeps_the_tag(repo: Repository) -> None:
+    clips = await add(repo, "BAZX-268")
+    await add(repo, "SSIS-001")
+    await run(repo, merged("BAZX-268", "ETQR-1", "ETQR-2"))
+    for number, before, after in (
+        ("BAZX-268", ["人妻"], ["人妻", "短片合并"]),
+        ("BAZX-268", ["短片合并"], ["短片合并"]),
+        ("SSIS-001", ["人妻"], ["人妻"]),
+    ):
+        scraped = AggregatedMetadata(number=number, tags=before)
+        await apply_compilation_tag(repo, scraped, await repo.get_metadata_by_number(number))
+        assert scraped.tags == after
+    fresh = AggregatedMetadata(number="NEW-1", tags=[])
+    await apply_compilation_tag(repo, fresh, None)
+    assert fresh.tags == []
+    assert clips
+
+
+async def test_offline_recompute_does_not_put_off_the_lookup(repo: Repository, tmp_path: Path) -> None:
+    """声纹有结果就重算一次, 但它没有补查 avbase, 后台循环该补查时仍要补查."""
+    await add(repo, "BAZX-268")
+    auto = CompilationAuto(repo, SimpleNamespace(hot=HotSettings()), tmp_path)  # type: ignore[arg-type]
+    assert (await handler(repo, tmp_path).handle(CompilationSyncPayload(online=False))).success
+    assert await auto.tick() is not None
+    task = await repo.claim_next_task()
+    assert task is not None
+    await repo.complete_task(task.id or 0, {})
+    assert (await handler(repo, tmp_path, FakeClient({})).handle(CompilationSyncPayload())).success
+    assert await auto.tick() is None
+
+
+async def test_auto_queues_once_and_only_when_enabled(repo: Repository, tmp_path: Path) -> None:
+    config = SimpleNamespace(hot=HotSettings())
+    auto = CompilationAuto(repo, config, tmp_path)  # type: ignore[arg-type]
+    config.hot.compilation.enabled = False
+    assert await auto.tick() is None
+    config.hot.compilation.enabled = True
+    task_id = await auto.tick()
+    assert task_id is not None
+    assert await auto.tick() is None, "已有同类任务在排队"
+    task = await repo.get_task(task_id)
+    assert task is not None and task.type == TaskType.COMPILATION_SYNC

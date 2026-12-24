@@ -37,23 +37,32 @@ class FilmFacts:
     """2D 还是 VR; ``None`` = 不知道 (番号看不出来, 见 ``parsing.is_vr``)."""
     seller: str | None = None
     """FC2 卖家."""
+    compilation: bool | None = False
+    """要单独放的总集编; ``None`` = 不知道."""
 
 
 UNKNOWN_FILM = FilmFacts()
 
 
 def film_facts(
-    films: Mapping[str, Sequence[LibraryFilm]], vr_films: Collection[int], listed: Mapping[str, ListedWork]
+    films: Mapping[str, Sequence[LibraryFilm]],
+    vr_films: Collection[int],
+    listed: Mapping[str, ListedWork],
+    compilations: Collection[int] = (),
 ) -> dict[str, FilmFacts]:
-    """番号比对键 → 归档依据. 片库条目优先; ``vr_films`` 是其中 VR 片的条目 id. 片库里没有的看系列补全的作品清单 ``listed``.
+    """番号比对键 → 归档依据. 片库条目优先; ``vr_films`` 与 ``compilations`` 是其中 VR 片与总集编的条目 id.
+    片库里没有的看系列补全的作品清单 ``listed``.
 
     同号的几个条目在某一项上不一致时, 分不清文件是哪一部, 对应的那一项按不知道处理.
     """
-    facts = {key: FilmFacts(series=work.series, form=work.form) for key, work in listed.items()}
+    facts = {
+        key: FilmFacts(series=work.series, form=work.form, compilation=work.compilation) for key, work in listed.items()
+    }
     for key, members in films.items():
         types = {film.content_type for film in members}
         series = {film.series for film in members}
         forms = {WorkFormat.VR if film.metadata_id in vr_films else WorkFormat.FLAT for film in members}
+        apart = {film.metadata_id in compilations for film in members}
         sellers = {film.studio for film in members if film.content_type is ContentType.FC2 and film.studio}
         facts[key] = FilmFacts(
             in_library=True,
@@ -61,6 +70,7 @@ def film_facts(
             series=series.pop() if len(series) == 1 else None,
             form=forms.pop() if len(forms) == 1 else None,
             seller=sellers.pop() if len(sellers) == 1 else None,
+            compilation=apart.pop() if len(apart) == 1 else None,
         )
     return facts
 
@@ -76,6 +86,7 @@ class _Group:
     types: frozenset[ContentType]
     formats: frozenset[WorkFormat]
     series: Cloud115SeriesRule
+    compilation: bool
     split_by: Cloud115GroupSplit
 
 
@@ -93,7 +104,14 @@ class ArchiveLayout:
             unsorted=cfg.unsorted_folder,
             unverified=cfg.unverified_folder,
             groups=tuple(
-                _Group(tuple(g.folder.split("/")), frozenset(g.types), frozenset(g.formats), g.series, g.split_by)
+                _Group(
+                    folders=tuple(g.folder.split("/")),
+                    types=frozenset(g.types),
+                    formats=frozenset(g.formats),
+                    series=g.series,
+                    compilation=g.compilation,
+                    split_by=g.split_by,
+                )
                 for g in cfg.archive_groups
             ),
         )
@@ -105,6 +123,10 @@ class ArchiveLayout:
         film = number.upper()
         content_type = facts.content_type or _content_type(number)
         for group in self.groups:
+            if group.compilation and facts.compilation is None:
+                break
+            if group.compilation and not facts.compilation:
+                continue
             if group.types and content_type not in group.types:
                 continue
             if group.formats and facts.form not in group.formats:

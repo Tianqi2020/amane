@@ -13,6 +13,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ..compilation.contents import contents_line
 from ..db.localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from ..db.models import FacetKind, Metadata
 from ..db.repo_types import FacetRename
@@ -50,9 +51,11 @@ async def nfo_view(
     actor_genders: Mapping[str, ActorGender] | None,
     download_kinds: Collection[DownloadableResource] = (),
     local_kinds: Collection[DownloadableResource] = (),
+    *,
+    list_sources: bool = False,
 ) -> NfoView:
     """``local_kinds`` 是复制进库路径的种类: 网址不进副本; ``download_kinds`` 是设置里下载的种类: 没拿到的网址不进副本
-    (见 ``media/nfo_obtained.py``)."""
+    (见 ``media/nfo_obtained.py``). ``list_sources``: 合集的简介末尾写上收录的番号 (``compilation.list_in_plot``)."""
     keys = obtained_url_keys(metadata, download_kinds, local_kinds)
     obtained = await repo.usable_resource_keys(keys) if keys else set()
     updates: dict[str, object] = dict(obtained_url_updates(metadata, download_kinds, local_kinds, obtained))
@@ -61,6 +64,8 @@ async def nfo_view(
     if metadata.series and not await repo.series_active(metadata.series):
         # (fork, 12-21 系列门槛) 系列没激活 (本库只有 1 部): NFO 不写系列 (<series> 与 <set>); 项目里照常记着, 激活后下次写 NFO 才写.
         updates["series"] = None
+    if list_sources and (line := await contents_line(repo, metadata)) is not None:
+        updates["plot"] = f"{metadata.plot}\n\n{line}" if metadata.plot else line
     if not updates:
         return NfoView(metadata, actor_genders)
     # 只供写盘的临时副本, 不进任何会话 (不用 model_copy: 它与原对象共用 ORM 状态, 改副本会被当成改库里那一行).

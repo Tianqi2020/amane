@@ -26,6 +26,7 @@
 | 论坛下载 (x1080x / x999x 按番号搜帖、下载附件抽链接、登录窗口、排期与配额) | [forum-download.md](forum-download.md) |
 | 115 网盘整理 (登录、盘点、按番号与版本归档、清理垃圾与相同副本、撤销、后台加密重新打包) | [cloud115.md](cloud115.md) |
 | 视频转码 (选参数与画质目标、与翻译共用显卡、替换片库里的文件、与 115 的衔接) (fork) | [transcode.md](transcode.md) |
+| 合集识别 (总集编、短片合并与重新剪辑各收录了哪些片, 声纹比对, 总集编文件夹) (fork) | [compilation.md](compilation.md) |
 | 外部程序的状态、更新、设置与日志 (mihomo、Ollama、超分、WinRAR、ffmpeg 等) (fork) | [dependencies.md](dependencies.md) |
 | 来源插件 (影片刮削 / 播放) | [plugins.md](plugins.md) · [crawlers.md](crawlers.md) |
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |

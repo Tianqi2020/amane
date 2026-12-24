@@ -36,7 +36,7 @@ def _flags() -> int:
 
 
 @dataclass(slots=True)
-class _Watched:
+class Watched:
     """看着一个进程: 该停下时结束它."""
 
     stop: threading.Event
@@ -46,7 +46,7 @@ class _Watched:
     steps: int = 0
     """有过几次进展."""
 
-    def watch(self, proc: subprocess.Popen[str]) -> None:
+    def watch(self, proc: subprocess.Popen[str] | subprocess.Popen[bytes]) -> None:
         seen, quiet = self.steps, 0.0
         while not self.ended.is_set():
             if self.stop.wait(_LOOK_S):
@@ -61,7 +61,7 @@ class _Watched:
 
 
 def _run(
-    cmd: Sequence[str | Path], cwd: Path | None, on_line: Callable[[str], bool] | None, watched: _Watched
+    cmd: Sequence[str | Path], cwd: Path | None, on_line: Callable[[str], bool] | None, watched: Watched
 ) -> tuple[str, str]:
     with tempfile.TemporaryFile() as errors:
         try:
@@ -120,4 +120,4 @@ async def run_tool(
     if patience is None:
         patience = _SILENT_PATIENCE_S if on_line is None else _PATIENCE_S
     stop = threading.Event()
-    return await in_thread(stop, _run, cmd, cwd, on_line, _Watched(stop, patience))
+    return await in_thread(stop, _run, cmd, cwd, on_line, Watched(stop, patience))

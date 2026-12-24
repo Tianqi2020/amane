@@ -29,6 +29,7 @@ from ..cloud115.api import (  # (fork) 115 网盘整理
     Cloud115LoginApp,
     Cloud115SeriesRule,
 )
+from ..compilation.kinds import CompilationKind, SoundScope  # (fork) 总集编
 from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
 from ..crawlers.editions import EditionKind  # (fork) 版本登记表
@@ -77,6 +78,7 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from ..utils.path import path_is_under  # (fork) 总集编文件夹
 from .access import DEFAULT_ALLOWED_NETWORKS, normalize_networks  # (fork) 允许访问的网段
 from .audit import log_settings_change  # (fork) 设置改动审计
 from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
@@ -3911,6 +3913,76 @@ class PerformerFlagConfig(SettingsModel):
     )
 
 
+class CompilationConfig(SettingsModel):
+    """(fork) 合集识别: 找出短片合并、精选总集编与重新剪辑, 以及它们各收录了哪些片."""
+
+    enabled: bool = Field(default=True, description="启用合集识别: 片库有新片或每隔一天重算一次; 关闭后已有结果保留")
+    lookup: bool = Field(
+        default=True, description="到 avbase 补查片库里还不知道收录关系的影片; 关闭后只用刮削时已取到的数据"
+    )
+    lookup_requests: int = Field(
+        default=300, ge=1, le=5000, description="每次补查约发多少个请求 (每个间隔约 6 秒), 满了就停; 没查完的下次接着查"
+    )
+    folder: str = Field(
+        default="",
+        description=(
+            "整理时, 没有系列的总集编放进哪个文件夹, 不分 2D、VR、FC2、素人. 还不是媒体库时, 第一次整理会按来源库的模板建一个. "
+            "没填时照常按单集或系列放. 只对整理方式是「移动」的媒体库有效"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    series_folder: str = Field(
+        default="",
+        description="整理时, 属于某个系列的总集编放进哪个文件夹, 里面先按系列名分. 没填时放进上面那个文件夹",
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    folder_kinds: list[CompilationKind] = Field(
+        default_factory=lambda: [CompilationKind.SELECTION],
+        description="哪几种算总集编, 要单独放: clips 短片合并 / selection 精选总集编 / recut 重新剪辑. 115 归档的「只收总集编」也按它",
+    )
+
+    sound_take: bool = Field(
+        default=True,
+        description=(
+            "转码时取声纹: 影片转好以后, 读一遍本机的成品取出声纹 (一部约 1 分钟, 不用显卡, 不用 AI), 失败了也不影响转码. "
+            "两部片的声纹能比出一部是不是收录了另一部"
+        ),
+    )
+    sound_find: bool = Field(
+        default=True, description="取完声纹自动和可能有收录关系的片比一次. 关着时只在详情页点「用声纹重新核对」才比"
+    )
+    sound_fill: SoundScope = Field(
+        default=SoundScope.RELATED,
+        description=(
+            "给片库里现有的影片补取声纹: off 不补 / related 只补总集编和可能收录在里面的片, 约几十部 / all 全部. "
+            "每部要把视频文件从头到尾读一遍, 1080p 一部约 1–2 分钟; 全部影片要连续读几天, 声纹约占 30 GB"
+        ),
+    )
+    sound_hours_start: int = Field(default=2, ge=0, le=23, description="补取声纹从几点开始")
+    sound_hours_end: int = Field(
+        default=8, ge=0, le=23, description="补取声纹到几点为止. 和开始的时间相同 = 全天都可以"
+    )
+    list_in_plot: bool = Field(
+        default=False,
+        description="NFO 的简介末尾写上收录了哪些番号, Emby 里就能看到. 只写网站写明的和已证实的, 不写推断的",
+    )
+
+    @field_validator("folder", "series_folder")
+    @classmethod
+    def _strip_folder(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _two_folders(self) -> Self:
+        if (
+            self.folder
+            and self.series_folder
+            and (path_is_under(self.folder, self.series_folder) or path_is_under(self.series_folder, self.folder))
+        ):
+            raise ValueError("总集编与总集编系列的文件夹不能相同, 也不能一个在另一个里面")
+        return self
+
+
 class SeriesImageInterval(StrEnum):
     """(fork) 系列补全下图的等待方式."""
 
@@ -4195,6 +4267,9 @@ class Cloud115ArchiveGroup(BaseModel):
     series: Cloud115SeriesRule = Field(
         default=Cloud115SeriesRule.ANY, description="any = 不限; series = 只收有系列的; single = 只收单集片"
     )
+    compilation: bool = Field(
+        default=False, description="只收总集编 (哪几种算, 见 compilation.folder_kinds). 关 = 不看是不是总集编"
+    )
     split_by: Cloud115GroupSplit = Field(
         default=Cloud115GroupSplit.PREFIX,
         description=(
@@ -4212,6 +4287,19 @@ class Cloud115ArchiveGroup(BaseModel):
         if self.split_by is Cloud115GroupSplit.SERIES and self.series is not Cloud115SeriesRule.SERIES:
             raise ValueError(f"「{self.folder}」按系列名分文件夹时, 只能收有系列的片")
         return self
+
+
+def _compilation_groups() -> list[Cloud115ArchiveGroup]:
+    """总集编的两组, 排在其他分组前面: VR、FC2、素人的总集编也归它们."""
+    return [
+        Cloud115ArchiveGroup(
+            folder="总集编/系列",
+            series=Cloud115SeriesRule.SERIES,
+            compilation=True,
+            split_by=Cloud115GroupSplit.SERIES,
+        ),
+        Cloud115ArchiveGroup(folder="总集编/单集", compilation=True),
+    ]
 
 
 def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
@@ -4233,7 +4321,13 @@ def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
         ]
 
     fc2 = Cloud115ArchiveGroup(folder="FC2", types=[ContentType.FC2], split_by=Cloud115GroupSplit.SELLER)
-    return [fc2, *pair("VR/", formats=[WorkFormat.VR]), *pair("素人/", types=[ContentType.AMATEUR]), *pair("")]
+    return [
+        *_compilation_groups(),
+        fc2,
+        *pair("VR/", formats=[WorkFormat.VR]),
+        *pair("素人/", types=[ContentType.AMATEUR]),
+        *pair(""),
+    ]
 
 
 class Cloud115Grade(StrEnum):
@@ -4603,6 +4697,18 @@ class Cloud115Config(SettingsModel):
     def _tidy_line_city(cls, value: str) -> str:
         return value.strip().lower()
 
+    @field_validator("archive_groups", mode="before")
+    @classmethod
+    def _add_compilation_groups(cls, value: object) -> object:
+        """有总集编分组以前存下的分组表: 在最前面加上它们, 其余不动. 存过一次之后每组都带 ``compilation``, 用户删掉的不再加回."""
+        if not isinstance(value, list) or not value:
+            return value
+        if not all(isinstance(group, dict) and "compilation" not in group for group in value):
+            return value
+        taken = {str(group.get("folder", "")).strip().casefold() for group in value}
+        added = [group.model_dump() for group in _compilation_groups() if group.folder.casefold() not in taken]
+        return [*added, *value]
+
     @model_validator(mode="after")
     def _distinct_groups(self) -> Self:
         names = [group.folder for group in self.archive_groups] + [self.unsorted_folder, self.unverified_folder]
@@ -4814,6 +4920,7 @@ class HotSettings(SettingsModel):
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
+    compilation: CompilationConfig = Field(default_factory=CompilationConfig)  # (fork)
     community_cast: CommunityCastConfig = Field(default_factory=CommunityCastConfig)  # (fork)
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
     access: AccessConfig = Field(default_factory=AccessConfig)  # (fork) 允许访问的网段
@@ -5190,6 +5297,11 @@ class ConfigManager:
             part = data.get(section)
             if isinstance(part, dict) and key in part:
                 part[seen_key] = full[section][seen_key]
+        cloud115 = data.get("cloud115")
+        if isinstance(cloud115, dict) and "archive_groups" in cloud115:
+            # (fork) 每组都写明: 没有这个键的分组表是有总集编分组以前存下的, 读回时会补上 (见 Cloud115Config)
+            for saved, group in zip(cloud115["archive_groups"], hot.cloud115.archive_groups, strict=True):
+                saved["compilation"] = group.compilation
         apply_site_field_omission(hot.scraping.site_config, _SITE_CONFIG_DEFAULTS, data)  # (fork) 代理池
         self._write_toml(config_path, data)
 

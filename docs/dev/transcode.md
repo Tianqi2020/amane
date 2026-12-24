@@ -53,7 +53,7 @@
 
 ## ffmpeg
 
-由 [依赖项](dependencies.md) 管理 (`dependencies/items/ffmpeg.py`), 程序内置的版本与校验值在 `program.py`. 只有 Windows 版由本程序下载. 必须含显卡编码与新版 VMAF 模型, `trial.py` 同时用于依赖项的试运行.
+与[声纹](compilation.md)共用, 由 [依赖项](dependencies.md) 管理 (`dependencies/items/ffmpeg.py`), 程序内置的版本与校验值在 `program.py`. 只有 Windows 版由本程序下载. 必须含显卡编码与新版 VMAF 模型, `trial.py` 同时用于依赖项的试运行.
 
 ## 测试
 

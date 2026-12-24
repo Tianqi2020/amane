@@ -153,6 +153,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 破解影片的「AI破解」与模型名两个标签 (`handlers/crack_tags.py`, 模型表 `cloud115.crack_models`; 接入点在 `handlers/scrape.py` 类别收敛之后, `data/genre_seed.json` 一条) | 破解来源标识并入识别关键词, 不写标签 (#583) | [cloud115.md](cloud115.md) |
 | 外部程序统一登记、检查新版与更新 (`src/amane/dependencies/`, `api/routes/dependencies.py`, `web/src/components/dependencies/`, 设置 section `dependencies`; 接入点 `sr/binary.py::_install_dir`、`llm/local_service.py::_program`、`app/bootstrap.py`) | 超分程序版本固定, 其余由用户自己更新; 本机服务、CLI、浏览器、psql 的设置分散在各页 | [dependencies.md](dependencies.md) |
 | 视频转码 (`src/amane/transcode/`, `api/routes/transcode.py`, `web/src/components/transcode/`, 设置 section `transcode`, `TaskType.TRANSCODE_REPLACE`; 接入点 `app/bootstrap.py`、`app/runtime.py`、`sr/gpu_guard.py::_NON_LLM_TASKS`) | 无对应设计; 上游改 `media_files` 的字段、任务互斥表或显存判断时受影响 | [transcode.md](transcode.md) |
+| 合集识别 (`src/amane/compilation/`, `api/routes/compilations.py`, `web/src/components/compilation/`, 设置 section `compilation`, `TaskType.COMPILATION_SYNC`; 接入点 `app/bootstrap.py`、`app/runtime.py`、`handlers/scrape.py` 的种类标签、`handlers/file.py::OrganizeHandler` 的整理去向、`localized_names/nfo.py::nfo_view`、影片列表的筛选与角标) | 无对应设计; 上游改整理去向或影片列表接口时受影响 | [compilation.md](compilation.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

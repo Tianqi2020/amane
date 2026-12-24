@@ -22,6 +22,7 @@ from ...handlers import (
     CleanupResult,
     Cloud115ApplyResult,  # (fork)
     Cloud115ScanResult,  # (fork)
+    CompilationSyncResult,  # (fork)
     DeletePayload,
     DeleteResult,
     DiscardDataPackResult,
@@ -145,6 +146,7 @@ TaskResultPayload = Annotated[
     | FacetNamesSyncResult
     | ActorDupMergeResult
     | PerformerFlagSyncResult  # (fork)
+    | CompilationSyncResult  # (fork)
     | PerformerFlagRecomputeResult  # (fork)
     | ReviewRejudgeResult  # (fork)
     | JavlibrarySyncResult  # (fork)

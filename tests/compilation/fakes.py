@@ -1,0 +1,37 @@
+"""avbase 的假页面与假客户端."""
+
+import json
+from collections.abc import Sequence
+
+
+def page(*numbers: str, children: Sequence[str] = (), parents: Sequence[str] = ()) -> str:
+    works = [
+        {
+            "work_id": number,
+            "prefix": "",
+            "title": "題名",
+            "relworks": {
+                "children": [{"work_id": item} for item in children],
+                "parents": [{"work_id": item} for item in parents],
+            },
+        }
+        for number in numbers
+    ]
+    data = json.dumps({"props": {"pageProps": {"works": works}}}, ensure_ascii=False)
+    return f'<script id="__NEXT_DATA__" type="application/json">{data}</script>'
+
+
+class FakeClient:
+    def __init__(self, pages: dict[str, str | Exception]) -> None:
+        self.web_client = self
+        self.exit_router = None
+        self.pages = pages
+        self.asked: list[str] = []
+
+    async def get_html(self, url: str) -> str:
+        term = url.split("?q=", 1)[1]
+        self.asked.append(term)
+        answer = self.pages.get(term, page())
+        if isinstance(answer, Exception):
+            raise answer
+        return answer

@@ -11,6 +11,7 @@ from .cloud115_jobs import router as cloud115_jobs_router  # (fork) 与 115 传�
 from .cloud115_repack import router as cloud115_repack_router  # (fork) 115 后台重新打包
 from .comments import router as comments_router
 from .community_cast import router as community_cast_router  # (fork) FC2 社区记载出演者
+from .compilations import router as compilations_router  # (fork)
 from .config import router as config_router
 from .connections import router as connections_router
 from .costars import router as costars_router
@@ -110,6 +111,7 @@ router.include_router(sources_router)
 router.include_router(outputs_router)
 router.include_router(recompute_router)
 router.include_router(performer_flag_router)  # (fork)
+router.include_router(compilations_router)  # (fork)
 router.include_router(community_cast_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)

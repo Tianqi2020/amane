@@ -2864,6 +2864,22 @@
   "reason": "版次标签: 合集 / 总集编 (标题有合集关键词且 4 小时以上, 程序自己写入, 不是来源站的分类)"
  },
  {
+  "alias": "短片合并",
+  "action": "keep",
+  "code": null,
+  "keep_name": "短片合并",
+  "confidence": 1.0,
+  "reason": "版次标签: 几条单独卖的短片合并成的 DVD (合集识别写入, 不是来源站的分类)"
+ },
+ {
+  "alias": "重新剪辑",
+  "action": "keep",
+  "code": null,
+  "keep_name": "重新剪辑",
+  "confidence": 1.0,
+  "reason": "版次标签: 一部原片剪短后换番号再卖 (合集识别写入, 不是来源站的分类)"
+ },
+ {
   "alias": "AI破解",
   "action": "keep",
   "code": null,

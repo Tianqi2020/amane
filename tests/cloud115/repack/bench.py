@@ -166,7 +166,7 @@ class Bench:
             setup,
             budget=SpaceBudget(self.limit),
             discard=lambda: self.discard,
-            film_folders=FilmFolders(self.repo, CONFIG),
+            film_folders=FilmFolders(self.repo, CONFIG, tuple),
             runtimes=FilmRuntimes(self.repo, lambda: self.mirror),
             intake=self.intake,
             read_headers=self.read_headers or read_rar,

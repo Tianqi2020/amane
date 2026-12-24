@@ -33,6 +33,7 @@ from ..handlers import (
     CleanupHandler,
     Cloud115ApplyHandler,  # (fork)
     Cloud115ScanHandler,  # (fork)
+    CompilationSyncHandler,  # (fork)
     DeleteHandler,
     DiscardDataPackHandler,
     DiscardHandler,
@@ -126,6 +127,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from ..agent import AgentService
+    from ..compilation.sound.service import SoundService
     from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
     from ..connections.checks import ConnectionChecker
     from ..db.embeddings import EmbeddingStore
@@ -551,6 +553,8 @@ class AppRuntime:
     """(fork) 与 115 传输: 弃置包上传与取回 (``cloud115/jobs/service.py``); 进程级, 热重载不重建."""
     transcode: TranscodeService | None = None
     """(fork) 视频转码 (``transcode/service.py``); 进程级, 热重载不重建."""
+    sound: SoundService | None = None
+    """(fork) 合集识别的声纹 (``compilation/sound/service.py``); 进程级, 热重载不重建."""
     dependencies: DependencyService | None = None
     """(fork) 外部程序的检查与更新 (``dependencies/service.py``); 进程级, 热重载不重建."""
     recompute_worker: WorkerEntry | None = None
@@ -1095,6 +1099,8 @@ class AppRuntime:
                 self._closing = True
             if self.dependencies is not None:  # (fork) 先停: 试运行新版时会让 115 的传输停下
                 await self.dependencies.aclose()
+            if self.sound is not None:  # (fork) 先停: 正在读视频
+                await self.sound.aclose()
             if self.transcode is not None:  # (fork) 先停: ffmpeg 占着显卡, 编好的各段留着
                 await self.transcode.aclose()
             if self.cloud115_repack is not None:  # (fork) 先停: 它自己连着 115, 做了一半的留着进度
@@ -1299,6 +1305,7 @@ def build_handlers(
             lambda: (hot_source.hot() if hot_source is not None else hot).nfo,
             lambda: (hot_source.hot() if hot_source is not None else hot).name_zh,
             lambda: (hot_source.hot() if hot_source is not None else hot).scraping.download_resources,
+            lambda: (hot_source.hot() if hot_source is not None else hot).compilation.list_in_plot,
         ),  # (fork)
         TaskType.NAME_LOCALIZE: NameLocalizeHandler(  # (fork) 名称中文版
             repo, hot, translator, web_client, data_dir=state_dir, hot_source=hot_source
@@ -1353,6 +1360,15 @@ def build_handlers(
         ),
         TaskType.PERFORMER_FLAG_RECOMPUTE: PerformerFlagRecomputeHandler(  # (fork)
             repo, hot, data_dir=state_dir, hot_source=hot_source, r18_db=factory.r18_db
+        ),
+        TaskType.COMPILATION_SYNC: CompilationSyncHandler(  # (fork)
+            repo,
+            hot,
+            factory,
+            data_dir=state_dir,
+            sources_store=sources_store,
+            raw_page_store=raw_page_store,
+            hot_source=hot_source,
         ),
         TaskType.REVIEW_REJUDGE: ReviewRejudgeHandler(  # (fork)
             repo, hot, hot_source=hot_source, resource_store=resource_store
