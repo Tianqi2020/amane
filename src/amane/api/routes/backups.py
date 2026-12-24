@@ -63,18 +63,21 @@ class BackupListResponse(BaseModel):
 
 class BackupRunResult(BaseModel):
     finished_at: datetime
+    manual: bool
     deleted: int
     freed_bytes: int
     warnings: list[BackupWarning]
     skipped: str | None = None
-    """整轮没做完的原因: ``not_writable`` / ``stopped`` / ``failed``."""
+    """整轮没做完的原因: ``not_writable`` / ``backups_is_link`` / ``failed``."""
+    detail: str = ""
 
 
 class BackupCleanupStatus(BaseModel):
     running: bool
     """正在核对 / 清理 (自动的或手动的)."""
-    last_manual: BackupRunResult | None = None
-    """本次启动以来最近一次手动清理的结果; 进行中时为空."""
+    auto_enabled: bool
+    last_run: BackupRunResult | None = None
+    """最近一次清理 (自动或手动) 的结果; 手动清理进行中时为空."""
 
 
 def _warning(warning: RetentionWarning) -> BackupWarning:
@@ -89,21 +92,25 @@ def _warning(warning: RetentionWarning) -> BackupWarning:
 
 
 @router.get("/status")
-async def database_backup_cleanup_status() -> BackupCleanupStatus:
+async def database_backup_cleanup_status(runtime: RuntimeDep) -> BackupCleanupStatus:
+    enabled = runtime.config.hot.backup.enabled
     runner = get_cleanup_runner()
     if runner is None:
-        return BackupCleanupStatus(running=False)
-    last = runner.last_manual
+        return BackupCleanupStatus(running=False, auto_enabled=enabled)
+    last = runner.last_run
     return BackupCleanupStatus(
         running=runner.running,
-        last_manual=None
+        auto_enabled=enabled,
+        last_run=None
         if last is None
         else BackupRunResult(
             finished_at=last.finished_at,
-            deleted=len(last.result.deleted),
-            freed_bytes=last.result.freed_bytes,
-            warnings=[_warning(w) for w in last.result.warnings],
-            skipped=last.result.skipped,
+            manual=last.manual,
+            deleted=last.deleted,
+            freed_bytes=last.freed_bytes,
+            warnings=[_warning(w) for w in last.warnings],
+            skipped=last.skipped,
+            detail=last.detail,
         ),
     )
 

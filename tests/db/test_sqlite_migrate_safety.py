@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, text
 from amane.db.sqlite_migrate import (
     backup_sqlite_database,
     needs_upgrade,
+    prune_migrate_backups,
     upgrade_sqlite_database,
 )
 from tests.helpers import alembic_config
@@ -242,6 +243,29 @@ class TestBackupSqlite:
         # 对照: 仅 cp 主文件在 WAL 场景下可能不完整; 至少 backup API 必须完整
         naive = tmp_path / "naive.copy"
         shutil.copy2(db, naive)
+
+    def test_prune_keeps_newest(self, tmp_path: Path) -> None:
+        db = tmp_path / "app.db"
+        sqlite3.connect(db).close()
+        db.write_bytes(b"x")  # non-empty
+        # 造 4 个假备份
+        paths: list[Path] = []
+        for i in range(4):
+            p = tmp_path / f"app.db.pre-migrate-v0-2020010{i}T000000Z.bak"
+            p.write_bytes(b"bak")
+            paths.append(p)
+            # 保证 mtime 递增
+            import os
+            import time
+
+            os.utime(p, (time.time() + i, time.time() + i))
+
+        removed = prune_migrate_backups(db, dest_dir=tmp_path, keep=2)
+        assert removed == 2
+        remaining = sorted(tmp_path.glob("app.db.pre-migrate-*.bak"))
+        assert len(remaining) == 2
+        assert paths[2] in remaining
+        assert paths[3] in remaining
 
     def test_backup_skips_missing_db(self, tmp_path: Path) -> None:
         assert backup_sqlite_database(tmp_path / "nope.db") is None

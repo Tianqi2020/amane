@@ -1,7 +1,8 @@
 """(fork) 数据库备份分层保留.
 
 认得的备份: 数据目录顶层与 ``backups/`` 下任意深度的 ``<库名>.db.<说明>.bak``, 库名是数据目录里现有的库文件;
-``-wal`` / ``-shm`` 跟主文件一起计大小、一起删. 其它文件一律不碰, 符号链接与目录联接不跟随.
+``-wal`` / ``-shm`` 跟主文件一起计大小、一起删; 主文件已经不在的备份旁文件满一天也删. 其它文件一律不碰,
+符号链接与目录联接不跟随; ``backups`` 本身是链接时整轮不做.
 
 每个库各算各的, 满足任一层就留: 最近 ``keep_last`` 份; 最近 ``keep_days`` 个有备份的日子每天最后一份;
 最近 ``keep_weeks`` 个有备份的星期 (周一起算) 每周最后一份; 日子与星期按本地时区.
@@ -9,49 +10,52 @@
 相隔不到 10 分钟且内容完全相同 (SHA-256) 的几份算同一份.
 
 删除前的保险: 只有核对通过 (能打开、``PRAGMA quick_check`` 通过、里面有表) 的备份参与分层; 一个库没有任何一份通过时,
-这个库一份都不删; 没通过的与做完不到 10 分钟的不删; 删之前先把记录写进 ``backups/cleanup-log.jsonl`` 并落盘.
+这个库一份都不删; 没通过的、检查不了的、做完不到 10 分钟的不删; 删之前先把记录写进 ``backups/cleanup-log.jsonl``
+并落盘. 时间在未来或看不出来的留着, 不占名额, 不参与任何比较.
 
 丢数据的迹象 (只看各库的主要表, 见 ``MAIN_TABLES``):
 
-- 同一个库里, 某份备份的主要表比时间上紧挨着的前一份少了一半以上: 前一份 (丢之前的最后一份) 额外保留 30 天,
-  总量超限也不删.
+- 同一个库里, 某份备份的主要表比时间上紧挨着的前一份少了一半以上: 这两份都额外保留 30 天 (从后一份的时间起算),
+  总量超限也不删. 每次都从现有文件重新算, 不另记.
 - 正在用的库比最新一份备份少了一半以上, 或读不到: 这个库这次一份都不删.
 
-自己崩溃残留、满一天的 ``.part`` 也在这里删.
+自己留下、满一天的 ``.part``: 检查通过的改回正式名, 损坏的删掉.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
-import sqlite3
 import stat
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 import structlog
 
 from ..utils.path import is_name_surrogate_dir
+from .backup_check import CheckResult, CheckState, check_backup, digest_of, live_table_counts
 
 logger = structlog.get_logger()
 
 BACKUP_DIRNAME = "backups"
 VERIFIED_FILE = "verified.json"
 LOG_FILE = "cleanup-log.jsonl"
+LAST_RUN_FILE = "last-run.json"
 
 RECENT_WINDOW = timedelta(minutes=10)
 """相隔不到这么久且内容相同的几份算同一份; 做完不到这么久的不删."""
 STALE_PART_AGE = timedelta(days=1)
-"""``.part`` 放这么久还在, 就是写它的进程已经没了."""
+"""``.part`` 与没了主文件的旁文件放这么久还在, 就是写它 / 删它的那次已经结束了."""
+RECHECK_AGE = timedelta(days=7)
+"""检查通过的结果用这么久, 之后重查一次 (硬盘上的文件会坏)."""
 
 HOLD_AGE = timedelta(days=30)
 """丢数据之前的最后一份, 从发现少了的那份备份算起额外保留这么久."""
@@ -71,14 +75,16 @@ UNMAPPED_MIN_ROWS = 100
 
 _GIB = 1024**3
 _SIDECARS = ("-wal", "-shm")
-_NAME = re.compile(r"(?P<db>[^\\/]+?\.db)\..+\.bak")
+_PART_SIDECARS = (*_SIDECARS, "-journal")
+_EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
+"""比这还早的文件时间是坏的."""
 _OWN_PART = re.compile(r"(?P<db>[^\\/]+?\.db)\.pre-migrate-.+-\d{8}T\d{12}Z\.bak\.part")
 """只认 ``backup_sqlite_database`` 自己起名的半成品."""
 _STAMP = re.compile(r"(\d{8})T(\d{4}(?:\d{2})?)\d*Z")
-_SQLITE_MAGIC = b"SQLite format 3\x00"
 
 _APPLY_LOCK = threading.Lock()
-_CACHE_LOCK = threading.Lock()
+_CACHE_LOCK = threading.RLock()
+"""``verified.json`` 的读和写 (页面读、后台写)."""
 
 
 @dataclass(frozen=True)
@@ -113,6 +119,9 @@ class KeepReason(StrEnum):
     BEFORE_DROP = "before_drop"
     LIVE_DROPPED = "live_dropped"
     LIVE_UNREADABLE = "live_unreadable"
+    UNCHECKABLE = "uncheckable"
+    FUTURE = "future"
+    TIME_UNKNOWN = "time_unknown"
 
 
 class DropReason(StrEnum):
@@ -120,15 +129,7 @@ class DropReason(StrEnum):
     DUPLICATE = "duplicate"
     OVER_LIMIT = "over_limit"
     STALE_PART = "stale_part"
-
-
-class CheckState(StrEnum):
-    OK = "ok"
-    EMPTY = "empty"
-    """能打开, 但里面没有任何表."""
-    BAD = "bad"
-    UNKNOWN = "unknown"
-    """这次没能检查 (被占用、读不开); 不记缓存."""
+    ORPHAN_SIDECAR = "orphan_sidecar"
 
 
 class WarningCode(StrEnum):
@@ -142,6 +143,11 @@ class WarningCode(StrEnum):
     """正在用的库比最新备份少了一半以上; ``target`` 是库名."""
     LIVE_UNREADABLE = "live_unreadable"
     """正在用的库读不到, 没法比."""
+    UNCHECKABLE = "uncheckable"
+    """这份备份打不开 / 读不了, 没检查成."""
+    FUTURE_TIME = "future_time"
+    TIME_UNKNOWN = "time_unknown"
+    BACKUPS_IS_LINK = "backups_is_link"
 
 
 @dataclass(frozen=True)
@@ -245,6 +251,10 @@ class _Found:
     mtime: datetime
     signature: list[int]
     """主文件与 ``-wal`` 的 (大小, 修改时间): 变了就要重新检查."""
+    odd: KeepReason | None = None
+    """时间在未来或看不出来: 留着, 不参与任何计算."""
+    recent: bool = False
+    """做完 (改过、建出来) 不到 10 分钟."""
 
 
 def _regular(path: Path) -> os.stat_result | None:
@@ -264,7 +274,21 @@ def _signature(path: Path) -> list[int] | None:
     return [st.st_size, st.st_mtime_ns, *([wal.st_size, wal.st_mtime_ns] if wal is not None else [])]
 
 
-def _found(data_dir: Path, path: Path, db: str) -> _Found | None:
+def _file_time(seconds: float) -> datetime | None:
+    """文件时间; 超出能表示的范围或明显不对返回 ``None``."""
+    try:
+        value = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=seconds)
+    except OverflowError, ValueError:
+        return None
+    return value if value >= _EARLIEST else None
+
+
+def _birth_seconds(st: os.stat_result) -> float | None:
+    """创建时间; 这个系统拿不到返回 ``None``."""
+    return getattr(st, "st_birthtime", None)
+
+
+def _found(data_dir: Path, path: Path, db: str, now: datetime) -> _Found | None:
     st = _regular(path)
     signature = _signature(path)
     if st is None or signature is None:
@@ -273,9 +297,27 @@ def _found(data_dir: Path, path: Path, db: str) -> _Found | None:
     for suffix in _SIDECARS:
         side = _regular(path.with_name(path.name + suffix))
         size += side.st_size if side is not None else 0
-    mtime = datetime.fromtimestamp(st.st_mtime, UTC)
-    item = BackupItem(db=db, path=path, when=backup_stamp(path.name) or mtime, size=size)
-    return _Found(item=item, rel=path.relative_to(data_dir).as_posix(), mtime=mtime, signature=signature)
+    mtime = _file_time(st.st_mtime)
+    stamp = backup_stamp(path.name)
+    when = stamp or mtime
+    birth_seconds = _birth_seconds(st)
+    birth = _file_time(birth_seconds) if birth_seconds is not None else None
+    latest_possible = now + RECENT_WINDOW
+    odd: KeepReason | None = None
+    if mtime is None or when is None or when < _EARLIEST:
+        odd = KeepReason.TIME_UNKNOWN
+    elif max(when, mtime) > latest_possible:
+        odd = KeepReason.FUTURE
+    touched = [t for t in (when, mtime, birth) if t is not None and t <= latest_possible]
+    item = BackupItem(db=db, path=path, when=when if when and when >= _EARLIEST else _EARLIEST, size=size)
+    return _Found(
+        item=item,
+        rel=path.relative_to(data_dir).as_posix(),
+        mtime=mtime or _EARLIEST,
+        signature=signature,
+        odd=odd,
+        recent=bool(touched) and now - max(touched) < RECENT_WINDOW,
+    )
 
 
 def _entries(directory: Path) -> list[os.DirEntry[str]]:
@@ -286,13 +328,17 @@ def _entries(directory: Path) -> list[os.DirEntry[str]]:
         return []
 
 
+def _is_link_dir(path: Path) -> bool:
+    return path.is_symlink() or (path.is_dir() and is_name_surrogate_dir(path))
+
+
 def _files(data_dir: Path) -> tuple[set[str], list[os.DirEntry[str]]]:
     """``(现有库名, 数据目录顶层与 backups/ 下的文件)``; 不进链接目录."""
     top = _entries(data_dir)
     databases = {e.name for e in top if e.name.endswith(".db") and e.is_file()}
     files = list(top)
     root = data_dir / BACKUP_DIRNAME
-    stack = [root] if root.is_dir() and not (root.is_symlink() or is_name_surrogate_dir(root)) else []
+    stack = [root] if root.is_dir() and not _is_link_dir(root) else []
     while stack:
         for entry in _entries(stack.pop()):
             if entry.is_dir(follow_symlinks=False):
@@ -303,59 +349,25 @@ def _files(data_dir: Path) -> tuple[set[str], list[os.DirEntry[str]]]:
     return databases, files
 
 
-def _scan(data_dir: Path) -> list[_Found]:
+def _database_of(name: str, databases: set[str]) -> str | None:
+    """``<库名>.<说明>.bak`` 属于哪个库: 取现有库名里最长的那个."""
+    if not name.endswith(".bak"):
+        return None
+    owners = [db for db in databases if name.startswith(f"{db}.") and len(name) > len(db) + len(".bak") + 1]
+    return max(owners, key=len, default=None)
+
+
+def _scan(data_dir: Path, now: datetime) -> list[_Found]:
     databases, files = _files(data_dir)
     found: list[_Found] = []
     for entry in files:
-        match = _NAME.fullmatch(entry.name)
-        if match is None or match["db"] not in databases:
+        db = _database_of(entry.name, databases)
+        if db is None:
             continue
-        backup = _found(data_dir, Path(entry.path), match["db"])
+        backup = _found(data_dir, Path(entry.path), db, now)
         if backup is not None:
             found.append(backup)
     return found
-
-
-def _sqlite_uri(path: Path) -> str:
-    posix = path.absolute().as_posix()
-    if not posix.startswith("/"):
-        posix = "/" + posix
-    return f"file://{quote(posix, safe='/:')}?mode=ro"
-
-
-def _count(conn: sqlite3.Connection, table: str) -> int:
-    quoted = table.replace('"', '""')
-    return conn.execute(f'SELECT count(*) FROM "{quoted}"').fetchone()[0]
-
-
-def _row_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """每张普通表的行数; 虚拟表与它的影子表不算 (行数随内部合并变动, 有的模块这里也打不开)."""
-    names = [
-        row[0]
-        for row in conn.execute("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table'")
-        if not row[0].startswith("sqlite_")
-    ]
-    return {name: _count(conn, name) for name in names}
-
-
-def live_table_counts(db_path: Path, tables: Sequence[str]) -> dict[str, int] | None:
-    """正在用的库里这些表的行数 (表不存在记 0); 库读不到返回 ``None``."""
-    try:
-        conn = sqlite3.connect(_sqlite_uri(db_path), uri=True)
-        try:
-            present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            return {name: _count(conn, name) if name in present else 0 for name in tables}
-        finally:
-            conn.close()
-    except OSError, sqlite3.Error:
-        return None
-
-
-@dataclass(frozen=True)
-class CheckResult:
-    state: CheckState
-    sha256: str | None = None
-    rows: dict[str, int] = field(default_factory=dict)
 
 
 def shrunk_tables(db: str, before: dict[str, int], after: dict[str, int]) -> dict[str, tuple[int, int]]:
@@ -368,81 +380,95 @@ def shrunk_tables(db: str, before: dict[str, int], after: dict[str, int]) -> dic
     return {name: (before[name], after.get(name, 0)) for name in watched if after.get(name, 0) * 2 < before[name]}
 
 
-def _digest(paths: list[Path]) -> str:
-    digest = hashlib.sha256()
-    for path in paths:
-        with path.open("rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                digest.update(chunk)
-    return digest.hexdigest()
-
-
-def check_backup(path: Path) -> CheckResult:
-    """只读打开, 跑 ``PRAGMA quick_check``、数各表行数, 顺手算指纹.
-
-    没有 ``-wal`` 时按不可变文件打开, 不在旁边生成任何文件.
-    """
-    try:
-        with path.open("rb") as handle:
-            if handle.read(len(_SQLITE_MAGIC)) != _SQLITE_MAGIC:
-                return CheckResult(CheckState.BAD)
-        wal = path.with_name(path.name + "-wal")
-        stat_result = _regular(wal)
-        has_wal = stat_result is not None and stat_result.st_size > 0
-        conn = sqlite3.connect(_sqlite_uri(path) + ("" if has_wal else "&immutable=1"), uri=True)
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Windows 上目标被别的程序短暂占用会抛 ``PermissionError``, 重试几次 (同 ``net/http.py``)."""
+    for attempt in range(3):
         try:
-            if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                return CheckResult(CheckState.BAD)
-            rows = _row_counts(conn)
-        finally:
-            conn.close()
-        sha256 = _digest([path, wal] if has_wal else [path])
-    except OSError, sqlite3.OperationalError:
-        return CheckResult(CheckState.UNKNOWN)
-    except sqlite3.DatabaseError:
-        return CheckResult(CheckState.BAD)
-    return CheckResult(CheckState.OK if rows else CheckState.EMPTY, sha256=sha256, rows=rows)
+            src.replace(dst)
+            return
+        except PermissionError:
+            if attempt == 2:
+                raise
+            time.sleep(0.2)
+
+
+def _write_json(path: Path, data: object) -> None:
+    """先写临时文件并落盘再改名: 断电也不会留下半个文件."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(data, ensure_ascii=False, indent=1))
+        handle.flush()
+        os.fsync(handle.fileno())
+    _replace_with_retry(tmp, path)
 
 
 def _read_cache(data_dir: Path) -> dict[str, Any]:
-    try:
-        data = json.loads((data_dir / BACKUP_DIRNAME / VERIFIED_FILE).read_text(encoding="utf-8"))
-    except OSError, ValueError:
-        return {}
+    with _CACHE_LOCK:
+        try:
+            data = json.loads((data_dir / BACKUP_DIRNAME / VERIFIED_FILE).read_text(encoding="utf-8"))
+        except OSError, ValueError, RecursionError:
+            return {}
     return data if isinstance(data, dict) else {}
 
 
 def _write_cache(data_dir: Path, cache: dict[str, Any]) -> None:
-    folder = data_dir / BACKUP_DIRNAME
-    folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / f"{VERIFIED_FILE}.tmp"
-    tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(folder / VERIFIED_FILE)
+    """写不进去只记警告: 下次重查就是, 不能让整轮停掉."""
+    try:
+        _write_json(data_dir / BACKUP_DIRNAME / VERIFIED_FILE, cache)
+    except OSError:
+        logger.warning("backup check results not saved", data_dir=str(data_dir), exc_info=True)
 
 
-def _cached(cache: dict[str, Any], found: _Found) -> CheckResult | None:
+@dataclass(frozen=True)
+class _Cached:
+    result: CheckResult
+    checked_at: datetime | None
+
+
+def _cached(cache: dict[str, Any], found: _Found) -> _Cached | None:
+    """记下的检查结果; 文件变过或记录读不懂返回 ``None`` (重新检查)."""
     entry = cache.get(found.rel)
     if not isinstance(entry, dict) or entry.get("signature") != found.signature:
         return None
     try:
-        return CheckResult(
+        sha256 = entry["sha256"]
+        result = CheckResult(
             state=CheckState(entry["state"]),
-            sha256=entry["sha256"],
-            rows=dict(entry["rows"]),
+            sha256=None if sha256 is None else str(sha256),
+            rows={str(k): int(v) for k, v in entry["rows"].items()},
+            detail=str(entry.get("detail", "")),
         )
-    except KeyError, TypeError, ValueError:
+    except KeyError, TypeError, ValueError, AttributeError, OverflowError:
         return None
+    try:
+        checked_at = datetime.fromisoformat(entry["checked_at"]).astimezone(UTC)
+    except KeyError, TypeError, ValueError, OverflowError:
+        checked_at = None
+    return _Cached(result, checked_at)
 
 
-def _remember(data_dir: Path, rel: str, signature: list[int], result: CheckResult) -> None:
+def _remember(data_dir: Path, rel: str, signature: list[int], result: CheckResult, checked_at: datetime | None) -> None:
     with _CACHE_LOCK:
         cache = _read_cache(data_dir)
-        entry: dict[str, Any] = {"signature": signature, **asdict(result)}
-        old = cache.get(rel)
-        if isinstance(old, dict) and "drop" in old:
-            entry["drop"] = old["drop"]  # 保留期记号不因重新检查而丢
-        cache[rel] = entry
+        cache[rel] = {
+            "signature": signature,
+            **asdict(result),
+            "checked_at": None if checked_at is None else checked_at.isoformat(),
+        }
         _write_cache(data_dir, cache)
+
+
+def _neighbours(found: list[_Found]) -> set[Path]:
+    """10 分钟内同一个库还有别的备份的: 只有这些要算指纹."""
+    near: set[Path] = set()
+    previous: dict[str, _Found] = {}
+    for backup in sorted(found, key=lambda f: (f.item.when, f.rel)):
+        before = previous.get(backup.item.db)
+        if before is not None and backup.item.when - before.item.when < RECENT_WINDOW:
+            near.update((before.item.path, backup.item.path))
+        previous[backup.item.db] = backup
+    return near
 
 
 @dataclass(frozen=True)
@@ -452,33 +478,23 @@ class _Drop:
     at: datetime
     """发现少了的那份备份的时间."""
     tables: dict[str, tuple[int, int]]
+    after: Path
+    """少了的那份."""
 
 
-def _saved_drop(cache: dict[str, Any], rel: str) -> _Drop | None:
-    try:
-        raw = cache[rel]["drop"]
-        tables = {str(k): (int(v[0]), int(v[1])) for k, v in raw["tables"].items()}
-        return _Drop(datetime.fromisoformat(raw["at"]), tables)
-    except KeyError, IndexError, TypeError, ValueError, AttributeError:
-        return None
-
-
-def _drops(found: list[_Found], checks: dict[Path, CheckResult | None], cache: dict[str, Any]) -> dict[Path, _Drop]:
-    """``{丢之前的最后一份: 记号}``. 记过的以记下的为准 (少了的那份之后被删掉也还认, 保留期不顺延)."""
+def _drops(found: list[_Found], checks: dict[Path, CheckResult | None]) -> dict[Path, _Drop]:
+    """``{丢之前的最后一份: 记号}``, 全部由现有备份算出."""
     drops: dict[Path, _Drop] = {}
     previous: dict[str, tuple[_Found, CheckResult]] = {}
     for backup in sorted(found, key=lambda f: (f.item.when, f.rel)):
-        saved = _saved_drop(cache, backup.rel)
-        if saved is not None:
-            drops[backup.item.path] = saved
         check = checks[backup.item.path]
-        if check is None or check.state is not CheckState.OK:
+        if backup.odd is not None or check is None or check.state is not CheckState.OK:
             continue
         before = previous.get(backup.item.db)
         if before is not None:
             tables = shrunk_tables(backup.item.db, before[1].rows, check.rows)
             if tables:
-                drops.setdefault(before[0].item.path, _Drop(backup.item.when, tables))
+                drops[before[0].item.path] = _Drop(backup.item.when, tables, backup.item.path)
         previous[backup.item.db] = (backup, check)
     return drops
 
@@ -487,7 +503,7 @@ def _latest(found: list[_Found], checks: dict[Path, CheckResult | None]) -> dict
     latest: dict[str, tuple[_Found, CheckResult]] = {}
     for backup in sorted(found, key=lambda f: (f.item.when, f.rel)):
         check = checks[backup.item.path]
-        if check is not None and check.state is CheckState.OK:
+        if backup.odd is None and check is not None and check.state is CheckState.OK:
             latest[backup.item.db] = (backup, check)
     return latest
 
@@ -531,15 +547,17 @@ def _plan(
     drops: dict[Path, _Drop],
     live: dict[str, dict[str, int] | None],
 ) -> RetentionPlan:
-    young = {f.item.path for f in found if now - max(f.item.when, f.mtime) < RECENT_WINDOW}
-    held = {path: drop for path, drop in drops.items() if now - drop.at <= HOLD_AGE}
+    recent_drops = {path: drop for path, drop in drops.items() if now - drop.at <= HOLD_AGE}
+    held = set(recent_drops) | {drop.after for drop in recent_drops.values()}
     good: list[BackupItem] = []
     for backup in found:
         check = checks[backup.item.path]
+        if backup.odd is not None:
+            continue
         if check is not None and check.state is CheckState.OK:
             good.append(replace(backup.item, digest=check.sha256, held=backup.item.path in held))
         # 还没检查过的: 试算时先当作可用; 刚做的可能还没写完, 不占名额
-        elif check is None and backup.item.path not in young:
+        elif check is None and not backup.recent:
             good.append(backup.item)
     selection = select_keep(good, policy, tz)
     verified_dbs = {item.db for item in good}
@@ -563,19 +581,27 @@ def _plan(
         state = None if check is None else check.state
         reasons = list(selection.keep.get(path, []))
         drop = selection.drop.get(path)
-        if state not in (None, CheckState.OK):
+        if state in (CheckState.BAD, CheckState.EMPTY):
             reasons.append(KeepReason.FAILED_CHECK)
             warnings.append(RetentionWarning(WarningCode.FAILED_CHECK, backup.rel))
-        if path in young:
+        elif state is CheckState.UNKNOWN:
+            reasons.append(KeepReason.UNCHECKABLE)
+            warnings.append(RetentionWarning(WarningCode.UNCHECKABLE, backup.rel))
+        if backup.odd is not None:
+            reasons.append(backup.odd)
+            code = WarningCode.FUTURE_TIME if backup.odd is KeepReason.FUTURE else WarningCode.TIME_UNKNOWN
+            warnings.append(RetentionWarning(code, backup.rel))
+        if backup.recent:
             reasons.append(KeepReason.RECENT)
         if backup.item.db not in verified_dbs:
             reasons.append(KeepReason.NO_VERIFIED)
         if backup.item.db in blocked:
             reasons.append(blocked[backup.item.db])
-        if path in held:
+        if path in recent_drops:
+            drop_mark = recent_drops[path]
             warnings.extend(
-                RetentionWarning(WarningCode.DROPPED, backup.rel, table, before, after, held[path].at)
-                for table, (before, after) in held[path].tables.items()
+                RetentionWarning(WarningCode.DROPPED, backup.rel, table, before, after, drop_mark.at)
+                for table, (before, after) in drop_mark.tables.items()
             )
         keep = bool(reasons)
         entries.append(
@@ -600,11 +626,16 @@ def plan_retention(
     data_dir: Path, policy: RetentionPolicy, *, now: datetime | None = None, tz: tzinfo | None = None
 ) -> RetentionPlan:
     """只算不删、不读备份内容; 检查结果取自缓存, 另数一下正在用的库的主要表."""
-    found = _scan(data_dir)
+    now = now or datetime.now(UTC)
+    found = _scan(data_dir, now)
     cache = _read_cache(data_dir)
-    checks = {f.item.path: _cached(cache, f) for f in found}
+    cached = {f.item.path: _cached(cache, f) for f in found}
+    checks = {path: None if entry is None else entry.result for path, entry in cached.items()}
     live = _live_counts(data_dir, found, _latest(found, checks))
-    return _plan(found, checks, policy, now or datetime.now(UTC), tz, _drops(found, checks, cache), live)
+    plan = _plan(found, checks, policy, now, tz, _drops(found, checks), live)
+    if _is_link_dir(data_dir / BACKUP_DIRNAME):
+        plan.warnings.append(RetentionWarning(WarningCode.BACKUPS_IS_LINK, BACKUP_DIRNAME))
+    return plan
 
 
 @dataclass(frozen=True)
@@ -623,7 +654,7 @@ class CleanupRecord:
     reason: DropReason
     kept: list[KeptBackup]
     deleted: bool = True
-    """写下记录后没删成时为假."""
+    """文件还在 (没删成, 或写完记录就被强行结束) 时为假."""
 
 
 @dataclass
@@ -653,36 +684,63 @@ def apply_retention(
     tz: tzinfo | None = None,
     stop: threading.Event | None = None,
 ) -> RetentionResult:
-    """核对没查过的备份, 按规则删除过期的, 清掉崩溃残留的半成品. 同一进程内串行."""
+    """核对备份, 按规则删除过期的, 处理残留的半成品和旁文件. 同一进程内串行."""
     with _APPLY_LOCK:
-        found = _scan(data_dir)
         now = now or datetime.now(UTC)
+        found = _scan(data_dir, now)
         parts = _stale_parts(data_dir, now)
-        if not found and not parts:
+        orphans = _orphan_sidecars(data_dir, now)
+        root = data_dir / BACKUP_DIRNAME
+        if _is_link_dir(root):
+            logger.warning("backup cleanup skipped", reason="backups_is_link", data_dir=str(data_dir))
+            return RetentionResult(skipped="backups_is_link")
+        if not found and not parts and not orphans:
             return RetentionResult()
-        if not _writable(data_dir / BACKUP_DIRNAME):
+        if not _writable(root):
             logger.warning("backup cleanup skipped", reason="not_writable", data_dir=str(data_dir))
             return RetentionResult(skipped="not_writable")
         result = RetentionResult()
+        for orphan in orphans:
+            if _unchanged(orphan):
+                _delete(data_dir, orphan, DropReason.ORPHAN_SIDECAR, [], result)
         for part in parts:
-            if _unchanged(part):
-                _delete(data_dir, part, DropReason.STALE_PART, [], result)
+            if stop is not None and stop.is_set():
+                result.skipped = "stopped"
+                return result
+            _settle_part(data_dir, part, result)
+        if parts:
+            found = _scan(data_dir, now)
 
         cache = _read_cache(data_dir)
+        near = _neighbours(found)
         checks: dict[Path, CheckResult | None] = {}
         for backup in found:
-            check = _cached(cache, backup)
-            if check is None and now - max(backup.item.when, backup.mtime) >= RECENT_WINDOW:
-                if stop is not None and stop.is_set():
+            path = backup.item.path
+            cached = _cached(cache, backup)
+            check = None if cached is None else cached.result
+            due = (
+                cached is None
+                or cached.result.state is CheckState.UNKNOWN
+                or (
+                    cached.result.state is CheckState.OK
+                    and (cached.checked_at is None or now - cached.checked_at >= RECHECK_AGE)
+                )
+            )
+            if not backup.recent:
+                if (due or (check is not None and check.sha256 is None and path in near)) and (
+                    stop is not None and stop.is_set()
+                ):
                     result.skipped = "stopped"
                     return result
-                check = check_backup(backup.item.path)
-                if check.state is not CheckState.UNKNOWN:
-                    _remember(data_dir, backup.rel, backup.signature, check)
-            checks[backup.item.path] = check
+                if due:
+                    check = check_backup(path, with_digest=path in near)
+                    _remember(data_dir, backup.rel, backup.signature, check, now)
+                elif check is not None and check.state is CheckState.OK and check.sha256 is None and path in near:
+                    check = replace(check, sha256=digest_of(path))
+                    _remember(data_dir, backup.rel, backup.signature, check, cached.checked_at if cached else None)
+            checks[path] = check
 
-        drops = _drops(found, checks, _read_cache(data_dir))
-        _save_drops(data_dir, found, drops)  # 先记下再删: 少了的那份之后被删掉, 记号还在
+        drops = _drops(found, checks)
         live = _live_counts(data_dir, found, _latest(found, checks))
         plan = _plan(found, checks, policy, now, tz, drops, live)
         result.warnings.extend(plan.warnings)
@@ -692,6 +750,7 @@ def apply_retention(
             if entry.keep or entry.drop_reason is None or entry.checked is not CheckState.OK:
                 continue
             if stop is not None and stop.is_set():
+                result.skipped = "stopped"
                 break
             same_db = [e for e in plan.entries if e.keep and e.item.db == entry.item.db]
             survivors = [by_path[e.item.path] for e in same_db if e.checked is CheckState.OK]
@@ -705,19 +764,8 @@ def apply_retention(
         return result
 
 
-def _save_drops(data_dir: Path, found: list[_Found], drops: dict[Path, _Drop]) -> None:
-    with _CACHE_LOCK:
-        cache = _read_cache(data_dir)
-        changed = False
-        for backup in found:
-            drop = drops.get(backup.item.path)
-            entry = cache.get(backup.rel)
-            if drop is None or not isinstance(entry, dict) or "drop" in entry:
-                continue
-            entry["drop"] = {"at": drop.at.isoformat(), "tables": drop.tables}
-            changed = True
-        if changed:
-            _write_cache(data_dir, cache)
+def _stale(found: _Found, now: datetime) -> bool:
+    return found.odd is None and not found.recent and now - max(found.item.when, found.mtime) >= STALE_PART_AGE
 
 
 def _stale_parts(data_dir: Path, now: datetime) -> list[_Found]:
@@ -728,10 +776,57 @@ def _stale_parts(data_dir: Path, now: datetime) -> list[_Found]:
         match = _OWN_PART.fullmatch(entry.name)
         if match is None or match["db"] not in databases:
             continue
-        part = _found(data_dir, Path(entry.path), match["db"])
-        if part is not None and now - max(part.item.when, part.mtime) >= STALE_PART_AGE:
+        part = _found(data_dir, Path(entry.path), match["db"], now)
+        if part is not None and _stale(part, now):
             stale.append(part)
     return stale
+
+
+def _orphan_sidecars(data_dir: Path, now: datetime) -> list[_Found]:
+    """主文件已经不在的 ``<备份>.bak-wal`` / ``-shm``, 满一天. 正在用的库的 ``-wal`` / ``-shm`` 名字里没有 ``.bak``."""
+    databases, files = _files(data_dir)
+    orphans: list[_Found] = []
+    for entry in files:
+        for suffix in _SIDECARS:
+            main = entry.name.removesuffix(suffix)
+            if main == entry.name:
+                continue
+            db = _database_of(main, databases)
+            path = Path(entry.path)
+            if db is None or os.path.lexists(path.with_name(main)):
+                continue
+            side = _found(data_dir, path, db, now)
+            if side is not None and _stale(side, now):
+                orphans.append(side)
+    return orphans
+
+
+def _settle_part(data_dir: Path, part: _Found, result: RetentionResult) -> None:
+    """完好的半成品 (多半是改名时被别的程序占着) 改回正式名参加保留; 损坏的、写到一半的才删."""
+    path = part.item.path
+    if not _unchanged(part):
+        return
+    if os.path.lexists(path.with_name(path.name + "-journal")):
+        _delete(data_dir, part, DropReason.STALE_PART, [], result)  # 事务没提交: 没写完
+        return
+    check = check_backup(path, with_digest=False)
+    if check.state is CheckState.BAD:
+        _delete(data_dir, part, DropReason.STALE_PART, [], result)
+        return
+    if check.state is not CheckState.OK:
+        code = WarningCode.UNCHECKABLE if check.state is CheckState.UNKNOWN else WarningCode.FAILED_CHECK
+        result.warnings.append(RetentionWarning(code, part.rel))
+        return
+    target = path.with_name(path.name.removesuffix(".part"))
+    if os.path.lexists(target):
+        return
+    try:
+        _replace_with_retry(path, target)
+    except OSError as exc:
+        logger.warning("backup part not renamed", file=part.rel, error=str(exc))
+        result.warnings.append(RetentionWarning(WarningCode.UNCHECKABLE, part.rel))
+        return
+    logger.info("backup part restored", file=part.rel)
 
 
 def _unchanged(backup: _Found) -> bool:
@@ -775,7 +870,7 @@ def _delete(
         except OSError:
             logger.warning("backup cleanup log not updated", file=backup.rel, exc_info=True)
         return
-    for suffix in _SIDECARS:
+    for suffix in _PART_SIDECARS if reason is DropReason.STALE_PART else _SIDECARS:
         side = path.with_name(path.name + suffix)
         if _regular(side) is None:
             continue
@@ -798,26 +893,25 @@ def _append_log(data_dir: Path, record: dict[str, Any]) -> None:
 def _forget_missing(data_dir: Path) -> None:
     with _CACHE_LOCK:
         cache = _read_cache(data_dir)
-        alive = {rel: entry for rel, entry in cache.items() if (data_dir / rel).is_file()}
+        alive = {rel: entry for rel, entry in cache.items() if _regular(data_dir / rel) is not None}
         if len(alive) != len(cache):
             _write_cache(data_dir, alive)
 
 
 def read_cleanup_log(data_dir: Path, *, limit: int = 20) -> list[CleanupRecord]:
-    """最近的清理记录, 新的在前; 读不懂的行跳过."""
+    """最近的清理记录, 新的在前, 每个文件只列最后一条; 读不懂的行跳过. 删没删成以文件还在不在为准."""
     try:
         lines = (data_dir / BACKUP_DIRNAME / LOG_FILE).read_text(encoding="utf-8").splitlines()
     except OSError, ValueError:
         return []
     records: list[CleanupRecord] = []
-    failed: set[str] = set()  # 倒着读: 先见到「没删成」, 再见到它说的那条记录
+    seen: set[str] = set()
     for line in reversed(lines):
         if len(records) >= limit:
             break
         try:
             raw = json.loads(line)
-            if raw.get("failed"):
-                failed.add(str(raw["file"]))
+            if raw.get("failed") or str(raw["file"]) in seen:
                 continue
             records.append(
                 CleanupRecord(
@@ -826,10 +920,10 @@ def read_cleanup_log(data_dir: Path, *, limit: int = 20) -> list[CleanupRecord]:
                     size_bytes=int(raw["size_bytes"]),
                     reason=DropReason(raw["reason"]),
                     kept=[KeptBackup(k["file"], k["check"]) for k in raw["kept"]],
-                    deleted=str(raw["file"]) not in failed,
+                    deleted=not os.path.lexists(data_dir / str(raw["file"])),
                 )
             )
-            failed.discard(str(raw["file"]))
+            seen.add(str(raw["file"]))
         except ValueError, KeyError, TypeError, AttributeError:
             continue
     return records
@@ -846,23 +940,77 @@ class AutoSettings:
 
 
 @dataclass(frozen=True)
-class ManualRun:
-    """最近一次手动清理的结果."""
+class LastRun:
+    """最近一次清理 (自动或手动) 的结果."""
 
     finished_at: datetime
-    result: RetentionResult
+    manual: bool
+    deleted: int
+    freed_bytes: int
+    warnings: list[RetentionWarning]
+    skipped: str | None = None
+    """整轮没做完的原因: ``not_writable`` / ``backups_is_link`` / ``failed``."""
+    detail: str = ""
+    """``failed`` 时的原始报错."""
+
+
+def _save_last_run(data_dir: Path, run: LastRun) -> None:
+    """``backups/`` 写不了时只留内存里那份."""
+    root = data_dir / BACKUP_DIRNAME
+    if not root.is_dir() or _is_link_dir(root):
+        return
+    data = asdict(run)
+    data["finished_at"] = run.finished_at.isoformat()
+    for warning, raw in zip(run.warnings, data["warnings"], strict=True):
+        raw["at"] = None if warning.at is None else warning.at.isoformat()
+    try:
+        _write_json(root / LAST_RUN_FILE, data)
+    except OSError:
+        logger.warning("backup cleanup result not saved", exc_info=True)
+
+
+def _load_last_run(data_dir: Path) -> LastRun | None:
+    try:
+        raw = json.loads((data_dir / BACKUP_DIRNAME / LAST_RUN_FILE).read_text(encoding="utf-8"))
+        warnings = [
+            RetentionWarning(
+                WarningCode(w["code"]),
+                str(w["target"]),
+                str(w["table"]),
+                int(w["before"]),
+                int(w["after"]),
+                None if w["at"] is None else datetime.fromisoformat(w["at"]),
+            )
+            for w in raw["warnings"]
+        ]
+        return LastRun(
+            finished_at=datetime.fromisoformat(raw["finished_at"]),
+            manual=bool(raw["manual"]),
+            deleted=int(raw["deleted"]),
+            freed_bytes=int(raw["freed_bytes"]),
+            warnings=warnings,
+            skipped=None if raw["skipped"] is None else str(raw["skipped"]),
+            detail=str(raw["detail"]),
+        )
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
+        return None
 
 
 class CleanupRunner:
-    """在后台线程里跑清理 (自动的与手动的); 跑着的时候再请求, 结束后补跑一次."""
+    """在后台线程里跑清理 (自动的与手动的); 跑着的时候再请求, 结束后补跑一次.
 
-    def __init__(self, data_dir: Path, settings: Callable[[], AutoSettings]) -> None:
+    ``hold_auto`` 时自动清理的请求先不理, 直到 ``release``; 手动的照做.
+    """
+
+    def __init__(self, data_dir: Path, settings: Callable[[], AutoSettings], *, hold_auto: bool = False) -> None:
         self.data_dir = data_dir
         self._settings = settings
         self._lock = threading.Lock()
         self._pending = False
         self._manual = False
-        self._last_manual: ManualRun | None = None
+        self._held = hold_auto
+        self._last_run = _load_last_run(data_dir)
+        self._listener: Callable[[LastRun], None] | None = None
         self._running = False
         self._idle = threading.Event()
         self._idle.set()
@@ -876,8 +1024,18 @@ class CleanupRunner:
         return not self._idle.is_set()
 
     @property
-    def last_manual(self) -> ManualRun | None:
-        return self._last_manual
+    def last_run(self) -> LastRun | None:
+        """跑着手动清理时为 ``None``."""
+        return self._last_run
+
+    def listen(self, listener: Callable[[LastRun], None]) -> None:
+        """每次清理完调一次 (在清理线程里); 已有上次结果的立即调一次."""
+        self._listener = listener
+        if self._last_run is not None:
+            listener(self._last_run)
+
+    def release(self) -> None:
+        self._held = False
 
     def note_new_backup(self, backup: Path, check: CheckResult) -> None:
         """记下刚做完时的检查结果; 备份不在数据目录里的忽略."""
@@ -886,18 +1044,18 @@ class CleanupRunner:
             return
         try:
             rel = backup.absolute().relative_to(self.data_dir.absolute()).as_posix()
-            _remember(self.data_dir, rel, signature, check)
-        except ValueError, OSError:
-            logger.warning("backup check result not saved", backup=str(backup), exc_info=True)
+        except ValueError:
+            return
+        _remember(self.data_dir, rel, signature, check, datetime.now(UTC))
 
     def request(self, *, manual: bool = False) -> None:
         with self._lock:
-            if self._stop.is_set():
+            if self._stop.is_set() or (self._held and not manual):
                 return
             self._pending = True
             if manual:
                 self._manual = True
-                self._last_manual = None
+                self._last_run = None
             if self._running:
                 return
             self._running = True
@@ -913,17 +1071,37 @@ class CleanupRunner:
                     return
                 self._pending = False
                 manual, self._manual = self._manual, False
-            result = RetentionResult(skipped="failed")
+            detail = ""
             try:
                 settings = self._settings()
                 if settings.skip_reason is not None and not manual:
                     logger.info("backup cleanup skipped", reason=settings.skip_reason)
                     continue
                 result = apply_retention(self.data_dir, settings.policy, stop=self._stop)
-            except Exception:
+            except Exception as exc:
                 logger.warning("backup cleanup failed", exc_info=True)
-            if manual:
-                self._last_manual = ManualRun(datetime.now(UTC), result)
+                result = RetentionResult(skipped="failed")
+                detail = f"{type(exc).__name__}: {exc}"
+            if result.skipped != "stopped":
+                self._record(result, manual, detail)
+
+    def _record(self, result: RetentionResult, manual: bool, detail: str) -> None:
+        run = LastRun(
+            finished_at=datetime.now(UTC),
+            manual=manual,
+            deleted=len(result.deleted),
+            freed_bytes=result.freed_bytes,
+            warnings=result.warnings,
+            skipped=result.skipped,
+            detail=detail,
+        )
+        self._last_run = run
+        _save_last_run(self.data_dir, run)
+        if self._listener is not None:
+            try:
+                self._listener(run)
+            except Exception:
+                logger.warning("backup cleanup report failed", exc_info=True)
 
     def wait(self, timeout: float) -> bool:
         return self._idle.wait(timeout)

@@ -7,20 +7,23 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import partial
 from pathlib import Path
+from typing import IO
 
 import pytest
 
 from amane.app import backup_janitor
+from amane.app.alerts import AlertBoard
 from amane.app.backup_janitor import auto_settings
 from amane.config import HotSettings
 from amane.config.manager import ColdSettings, ConfigManager
+from amane.db import backup_new
 from amane.db import backup_retention as br
-from amane.db import sqlite_migrate
 from amane.db.backup_retention import (
     BackupItem,
     DropReason,
@@ -192,6 +195,12 @@ def _bak(folder: Path, day: int, *, db: str = "amane.db", why: str = "pre-x", ba
     return path
 
 
+@pytest.fixture(autouse=True)
+def _no_birth_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """测试里的文件都是刚建的, 而用例用固定的「现在」: 创建时间只在专门的用例里给."""
+    monkeypatch.setattr(br, "_birth_seconds", lambda _st: None)
+
+
 @pytest.fixture
 def data(tmp_path: Path) -> Path:
     root = tmp_path / "data"
@@ -240,7 +249,7 @@ def test_unrecognized_files_are_never_touched(data: Path, tmp_path: Path) -> Non
         backups / "purge.jsonl",
     ]
     strangers[-1].write_text("{}", encoding="utf-8")
-    orphan_wal = backups / "amane.db.pre-y-20260101T100000Z.bak-wal"
+    orphan_wal = backups / "gone.db.pre-y-20260101T100000Z.bak-wal"
     orphan_wal.write_bytes(b"w")
     strangers.append(orphan_wal)
     for path in strangers:
@@ -250,6 +259,7 @@ def test_unrecognized_files_are_never_touched(data: Path, tmp_path: Path) -> Non
     assert all(p.exists() for p in strangers)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 是 Windows 专有")
 def test_links_are_not_followed(data: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     older = _bak(outside, 1)
@@ -301,6 +311,7 @@ def test_nothing_is_deleted_without_a_verified_backup(data: Path) -> None:
 def test_recent_backups_are_never_deleted(data: Path, by: str) -> None:
     newest = data / "amane.db.pre-b-20260630T115900Z.bak"
     _db(newest)
+    _age(newest)  # 只有名字是新的; 不调的话它的修改时间在 NOW 之后, 会按「时间在未来」另算
     if by == "name":
         young = data / "amane.db.pre-a-20260630T115500Z.bak"
         _db(young)
@@ -318,9 +329,9 @@ def test_check_result_is_cached_by_size_and_mtime(data: Path, monkeypatch: pytes
     calls: list[Path] = []
     real = br.check_backup
 
-    def counting(path: Path) -> br.CheckResult:
+    def counting(path: Path, **kwargs: bool) -> br.CheckResult:
         calls.append(path)
-        return real(path)
+        return real(path, **kwargs)
 
     monkeypatch.setattr(br, "check_backup", counting)
     apply_retention(data, ONE, now=NOW, tz=UTC)
@@ -406,7 +417,7 @@ def test_without_runner_nothing_is_deleted(data: Path) -> None:
 
 
 def test_new_backup_failing_check_is_removed(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(br, "check_backup", lambda _path: br.CheckResult(br.CheckState.BAD))
+    monkeypatch.setattr(br, "check_backup", lambda _path, **_kw: br.CheckResult(br.CheckState.BAD))
     with pytest.raises(RuntimeError, match="完整性检查"):
         backup_sqlite_database(data / "amane.db", label="t")
     assert [p.name for p in data.iterdir()] == ["amane.db"]
@@ -508,24 +519,46 @@ def test_backup_before_rows_dropped_is_held_for_30_days(data: Path) -> None:
     dropped_at = FIRST_DAY + timedelta(days=1)
 
     result = apply_retention(data, TWO, now=FIRST_DAY + timedelta(days=5), tz=UTC)
-    # 丢之前的那份多留; 掉到 0 的那份照常参加分层 (过期就删)
-    assert sorted(result.deleted) == [emptied, recovered]
-    assert before.exists()
+    # 丢之前的那份和少了的那份都多留
+    assert result.deleted == [recovered]
+    assert before.exists() and emptied.exists()
     (warning,) = result.warnings
     assert (warning.code, warning.target) == (br.WarningCode.DROPPED, before.relative_to(data).as_posix())
     assert (warning.table, warning.before, warning.after, warning.at) == ("metadata", 9000, 0, dropped_at)
 
-    # 掉到 0 的那份已经删了, 记号还在; 总量超限也不删
+    # 记下的东西没了也能从文件重新算出来; 总量超限也不删
+    (data / BACKUP_DIRNAME / "verified.json").unlink()
     tiny = RetentionPolicy(keep_last=1, keep_days=0, keep_weeks=0, max_total_gb=1e-9)
     day_30 = dropped_at + timedelta(days=30)
     assert apply_retention(data, tiny, now=day_30, tz=UTC).deleted == [newer]
-    entry = next(e for e in plan_retention(data, tiny, now=day_30, tz=UTC).entries if e.item.path == before)
-    assert entry.reasons == [KeepReason.BEFORE_DROP]
+    entries = plan_retention(data, tiny, now=day_30, tz=UTC).entries
+    assert {e.item.path: e.reasons for e in entries if e.item.path != newest} == {
+        before: [KeepReason.BEFORE_DROP],
+        emptied: [KeepReason.BEFORE_DROP],
+    }
     # 第 31 天放开
     released = apply_retention(data, tiny, now=dropped_at + timedelta(days=31), tz=UTC)
-    assert released.deleted == [before]
+    assert sorted(released.deleted) == [before, emptied]
     assert br.WarningCode.DROPPED not in _codes(released)
     assert newest.exists()
+
+
+def test_a_backup_that_loses_data_twice_is_held_again(data: Path) -> None:
+    _tables(data / "amane.db", metadata=100)
+    first, low = _series(data, [{"metadata": 100}, {"metadata": 10}])
+    apply_retention(data, ONE, now=FIRST_DAY + timedelta(days=2), tz=UTC)
+    low.unlink()
+    again_at = FIRST_DAY + timedelta(days=40)
+    again = _tables(data / BACKUP_DIRNAME / f"amane.db.pre-y-{again_at:%Y%m%dT%H%M%SZ}.bak", metadata=10)
+    _age(again, again_at)
+    _tables(data / "amane.db", metadata=10)
+
+    result = apply_retention(data, ONE, now=again_at + timedelta(days=1), tz=UTC)
+
+    assert result.deleted == []
+    assert first.exists()
+    (warning,) = result.warnings
+    assert (warning.code, warning.at) == (br.WarningCode.DROPPED, again_at)
 
 
 @pytest.mark.parametrize(
@@ -627,12 +660,12 @@ def test_new_backup_that_cannot_be_checked_does_not_block(
     waits: list[float] = []
     real = br.check_backup
 
-    def busy(path: Path) -> br.CheckResult:
+    def busy(path: Path, **kwargs: bool) -> br.CheckResult:
         calls.append(path)
-        return br.CheckResult(br.CheckState.UNKNOWN) if len(calls) <= failures else real(path)
+        return br.CheckResult(br.CheckState.UNKNOWN) if len(calls) <= failures else real(path, **kwargs)
 
     monkeypatch.setattr(br, "check_backup", busy)
-    monkeypatch.setattr(sqlite_migrate.time, "sleep", waits.append)
+    monkeypatch.setattr(backup_new.time, "sleep", waits.append)
 
     made = backup_sqlite_database(data / "amane.db", label="t")
     assert made is not None and made.is_file()
@@ -641,7 +674,7 @@ def test_new_backup_that_cannot_be_checked_does_not_block(
 
 
 def test_new_backup_error_says_what_to_do(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(br, "check_backup", lambda _path: br.CheckResult(br.CheckState.BAD))
+    monkeypatch.setattr(br, "check_backup", lambda _path, **_kw: br.CheckResult(br.CheckState.BAD))
     with pytest.raises(RuntimeError, match=r"很可能已损坏.*amane\.db.*下一步"):
         backup_sqlite_database(data / "amane.db", label="t")
 
@@ -664,9 +697,9 @@ def test_record_is_written_before_deleting(data: Path, monkeypatch: pytest.Monke
     (record,) = read_cleanup_log(data)
     assert record.deleted is False
     assert br.WarningCode.DELETE_FAILED in _codes(result)
-    # 之后删成了: 新记录是删成的, 旧的那条仍是没删成
+    # 之后删成了: 同一个文件只列一条
     apply_retention(data, ONE, now=NOW, tz=UTC)
-    assert [r.deleted for r in read_cleanup_log(data)] == [True, False]
+    assert [r.deleted for r in read_cleanup_log(data)] == [True]
 
 
 def test_first_daily_run_waits_after_startup(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -677,11 +710,12 @@ def test_first_daily_run_waits_after_startup(data: Path, monkeypatch: pytest.Mon
 
     async def sleep(seconds: float) -> None:
         events.append(seconds)
-        if len(events) > 2:
+        if len(events) > 3:
             raise _Stop
 
     runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
     monkeypatch.setattr(runner, "request", lambda: events.append("run"))
+    monkeypatch.setattr(runner, "release", lambda: events.append("release"))
     loop = asyncio.new_event_loop()
     monkeypatch.setattr(backup_janitor.asyncio, "sleep", sleep)
     try:
@@ -689,7 +723,7 @@ def test_first_daily_run_waits_after_startup(data: Path, monkeypatch: pytest.Mon
             loop.run_until_complete(backup_janitor.run_backup_cleanup_daily(runner))
     finally:
         loop.close()
-    assert events == [600, "run", 24 * 3600]
+    assert events == [600, "release", "run", 24 * 3600]
 
 
 # ==================== 指纹、半成品、手动清理、整套跑一遍 ====================
@@ -759,11 +793,11 @@ def test_manual_request_runs_in_background_even_when_disabled(data: Path) -> Non
 
     runner = br.CleanupRunner(data, settings)
     runner.request(manual=True)  # 立即返回
-    assert runner.running and runner.last_manual is None
+    assert runner.running and runner.last_run is None
     gate.set()
     assert runner.wait(30)
     assert not old.exists()
-    assert runner.last_manual is not None and runner.last_manual.result.deleted == [old]
+    assert runner.last_run is not None and (runner.last_run.manual, runner.last_run.deleted) == (True, 1)
 
 
 def test_sixty_days_of_backups(data: Path) -> None:
@@ -804,3 +838,424 @@ def test_stamp_parsing() -> None:
     )
     assert br.backup_stamp("amane.db.pre-x-99999999T999999Z.bak") is None
     assert br.backup_stamp("amane.db.manual.bak") is None
+
+
+# ==================== 坏页、时间异常、检查不了 ====================
+
+
+def _corrupt_leaf_page(path: Path) -> None:
+    """建一个多页的库, 再弄坏中间一个叶子页的单元指针: 打得开、数得出行数, 只有 quick_check 看得出."""
+    _tables(path, big=3000)
+    raw = bytearray(path.read_bytes())
+    size = int.from_bytes(raw[16:18], "big")
+    offset = next(o for o in range(size, len(raw), size) if raw[o] == 0x0D)
+    raw[offset + 8 : offset + 10] = b"\xff\xff"
+    path.write_bytes(bytes(raw))
+
+
+def test_damaged_middle_page_is_found(data: Path) -> None:
+    good = _bak(data, 1)
+    damaged = data / "amane.db.pre-x-20260602T100000Z.bak"
+    _corrupt_leaf_page(damaged)
+    _age(damaged)
+    with closing(sqlite3.connect(damaged)) as conn:
+        assert conn.execute("SELECT count(*) FROM big").fetchone() == (3000,)
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert result.deleted == []
+    assert good.exists() and damaged.exists()
+    assert (br.WarningCode.FAILED_CHECK, damaged.name) in [(w.code, w.target) for w in result.warnings]
+
+
+def test_content_problems_are_not_damage(tmp_path: Path) -> None:
+    path = tmp_path / "x.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE t (x)")
+        conn.execute("INSERT INTO t VALUES (NULL)")
+        conn.execute("PRAGMA writable_schema = ON")
+        conn.execute("UPDATE sqlite_master SET sql = 'CREATE TABLE t (x NOT NULL)'")
+        conn.commit()
+
+    check = br.check_backup(path)
+
+    assert check.state is br.CheckState.OK
+    assert "NULL value in t.x" in check.detail
+
+
+def test_file_that_cannot_be_read_is_unknown_not_damaged(tmp_path: Path) -> None:
+    assert br.check_backup(tmp_path / "gone.db").state is br.CheckState.UNKNOWN
+
+
+def test_nothing_is_deleted_when_the_record_cannot_be_written(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old, _new = _bak(data, 1), _bak(data, 2)
+
+    def full(_data_dir: Path, _record: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(br, "_append_log", full)
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert result.deleted == []
+    assert old.exists()
+    assert br.WarningCode.DELETE_FAILED in _codes(result)
+
+
+def test_database_in_use_is_compared_with_the_latest_backup(data: Path) -> None:
+    made = _series(data, [{"metadata": n} for n in (100, 400, 400)])
+    _tables(data / "amane.db", metadata=150)
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert result.deleted == []
+    assert all(p.exists() for p in made)
+    assert br.WarningCode.LIVE_DROPPED in _codes(result)
+
+
+def test_backup_that_cannot_be_checked_is_not_called_damaged(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old, busy, new = _bak(data, 1), _bak(data, 2), _bak(data, 3)
+    real = br.check_backup
+
+    def sometimes(path: Path, **kwargs: bool) -> br.CheckResult:
+        return br.CheckResult(br.CheckState.UNKNOWN) if path == busy else real(path, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(br, "check_backup", sometimes)
+        result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert result.deleted == [old]
+    assert br.WarningCode.UNCHECKABLE in _codes(result)
+    assert br.WarningCode.FAILED_CHECK not in _codes(result)
+    # 页面试算: 记着「检查不了」, 不说下次会删它
+    entry = next(e for e in plan_retention(data, ONE, now=NOW, tz=UTC).entries if e.item.path == busy)
+    assert (entry.checked, entry.keep, entry.reasons, entry.drop_reason) == (
+        br.CheckState.UNKNOWN,
+        True,
+        [KeepReason.UNCHECKABLE],
+        None,
+    )
+    # 下次查得了就照常处理
+    assert apply_retention(data, ONE, now=NOW, tz=UTC).deleted == [busy]
+    assert new.exists()
+
+
+def test_backups_dated_in_the_future_take_no_slot(data: Path) -> None:
+    old, new = _bak(data, 1), _bak(data, 2)
+    future = _db(data / "amane.db.pre-x-20270101T100000Z.bak")
+    _age(future)
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert result.deleted == [old]
+    assert new.exists() and future.exists()
+    assert [(w.code, w.target) for w in result.warnings] == [(br.WarningCode.FUTURE_TIME, future.name)]
+    entry = next(e for e in plan_retention(data, ONE, now=NOW, tz=UTC).entries if e.item.path == future)
+    assert entry.reasons == [KeepReason.FUTURE]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "reason"),
+    [
+        pytest.param(915_148_800, KeepReason.TIME_UNKNOWN, id="year-1999"),
+        pytest.param(95_617_584_000, KeepReason.FUTURE, id="year-5000"),
+    ],
+)
+def test_strange_file_times_do_not_stop_the_run(data: Path, seconds: int, reason: KeepReason) -> None:
+    old, new = _bak(data, 1), _bak(data, 2)
+    strange = _db(data / "amane.db.manual.bak")
+    try:
+        os.utime(strange, (seconds, seconds))
+    except OSError, OverflowError:
+        pytest.skip("这个文件系统存不了这个时间")
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert result.deleted == [old]
+    assert new.exists() and strange.exists()
+    entry = next(e for e in plan_retention(data, ONE, now=NOW, tz=UTC).entries if e.item.path == strange)
+    assert reason in entry.reasons
+
+
+@pytest.mark.parametrize("seconds", [-11_644_473_600.0, 1e20])
+def test_file_times_out_of_range_are_unknown(seconds: float) -> None:
+    assert br._file_time(seconds) is None
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"rows": {"t": "many"}},
+        {"rows": [1]},
+        {"rows": {"t": float("inf")}},
+        {"state": "?"},
+        {"sha256": 1, "rows": None},
+    ],
+)
+def test_wrong_types_in_saved_results_mean_check_again(data: Path, broken: dict[str, object]) -> None:
+    old, _new = _bak(data, 1), _bak(data, 2)
+    apply_retention(data, RetentionPolicy(keep_last=2, max_total_gb=0), now=NOW, tz=UTC)
+    saved = data / BACKUP_DIRNAME / "verified.json"
+    cache = json.loads(saved.read_text(encoding="utf-8"))
+    for entry in cache.values():
+        entry.update(broken)
+    saved.write_text(json.dumps(cache), encoding="utf-8")
+
+    plan_retention(data, ONE, now=NOW, tz=UTC)
+    assert apply_retention(data, ONE, now=NOW, tz=UTC).deleted == [old]
+
+
+def test_passed_backups_are_checked_again_after_a_week(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bak(data, 2)
+    calls: list[Path] = []
+    real = br.check_backup
+
+    def counting(path: Path, **kwargs: bool) -> br.CheckResult:
+        calls.append(path)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(br, "check_backup", counting)
+    for days, expected in ((0, 1), (6, 1), (8, 2)):
+        apply_retention(data, ONE, now=NOW + timedelta(days=days), tz=UTC)
+        assert len(calls) == expected, days
+
+
+def test_fingerprint_only_for_backups_with_a_close_neighbour(data: Path) -> None:
+    alone = _bak(data, 1)
+    close = [_db(data / f"amane.db.pre-{n}-20260605T100{n}00Z.bak") for n in (1, 2)]
+    for path in close:
+        _age(path)
+
+    apply_retention(data, RetentionPolicy(max_total_gb=0), now=NOW, tz=UTC)
+
+    saved = json.loads((data / BACKUP_DIRNAME / "verified.json").read_text(encoding="utf-8"))
+    assert saved[alone.name]["sha256"] is None
+    assert all(saved[p.name]["sha256"] for p in close if p.exists())
+
+
+def test_recently_created_file_is_not_deleted(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """刚拷进来的旧备份: 名字和修改时间都旧, 创建时间是新的."""
+    old, _new = _bak(data, 1), _bak(data, 2)
+    created = (NOW - timedelta(minutes=5)).timestamp()
+    monkeypatch.setattr(br, "_birth_seconds", lambda _st: created)
+
+    assert apply_retention(data, ONE, now=NOW, tz=UTC).deleted == []
+    assert old.exists()
+
+
+def test_backup_belongs_to_the_longest_database_name(data: Path) -> None:
+    _db(data / "amane.db.old.db")
+    other = _db(data / "amane.db.old.db.pre-x-20260601T100000Z.bak")
+    _age(other)
+
+    (entry,) = plan_retention(data, ONE, now=NOW, tz=UTC).entries
+
+    assert entry.item.db == "amane.db.old.db"
+
+
+# ==================== 半成品、旁文件、链接 ====================
+
+
+def test_complete_part_gets_its_name_back(data: Path) -> None:
+    part = _db(data / "amane.db.pre-migrate-x-20260601T100000123456Z.bak.part")
+    _age(part)
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    final = part.with_name(part.name.removesuffix(".part"))
+    assert result.deleted == []
+    assert final.is_file() and not part.exists()
+    assert [e.item.path for e in plan_retention(data, ONE, now=NOW, tz=UTC).entries] == [final]
+
+
+def test_part_with_an_open_transaction_is_removed(data: Path) -> None:
+    part = _db(data / "amane.db.pre-migrate-x-20260601T100000123456Z.bak.part")
+    _age(part)
+    journal = part.with_name(part.name + "-journal")
+    journal.write_bytes(b"j")
+
+    apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert not part.exists() and not journal.exists()
+
+
+def test_orphan_sidecars_of_backups_are_removed(data: Path) -> None:
+    kept_main = _bak(data, 2)
+    orphan = [data / f"amane.db.pre-x-20260101T100000Z.bak{s}" for s in ("-wal", "-shm")]
+    young = data / "amane.db.pre-y-20260101T100000Z.bak-wal"
+    others = [
+        data / "amane.db-wal",
+        data / "amane.db-shm",
+        kept_main.with_name(kept_main.name + "-shm"),
+        data / "gone.db.pre-x-20260101T100000Z.bak-wal",
+    ]
+    for path in [*orphan, young, *others]:
+        path.write_bytes(b"w")
+        _age(path)
+    _age(young, NOW - timedelta(hours=1))
+
+    apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert not any(p.exists() for p in orphan)
+    assert young.exists() and all(p.exists() for p in others)
+    records = read_cleanup_log(data)
+    assert sorted((r.file, r.reason) for r in records) == sorted((p.name, DropReason.ORPHAN_SIDECAR) for p in orphan)
+
+
+def test_record_without_delete_is_not_shown_as_deleted(data: Path) -> None:
+    """写完记录还没删就被强行结束: 文件还在就不算删了, 下一轮补删后才算."""
+    old, _new = _bak(data, 1), _bak(data, 2)
+    (data / BACKUP_DIRNAME).mkdir()
+    record = {"time": NOW.isoformat(), "file": old.name, "size_bytes": 1, "reason": "expired", "kept": []}
+    (data / BACKUP_DIRNAME / "cleanup-log.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert [r.deleted for r in read_cleanup_log(data)] == [False]
+
+    apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert [(r.file, r.deleted) for r in read_cleanup_log(data)] == [(old.name, True)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 是 Windows 专有")
+def test_backups_folder_that_is_a_link_is_left_alone(data: Path, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    target = _bak(elsewhere, 1)
+    make_junction(data / BACKUP_DIRNAME, elsewhere)
+    old, _new = _bak(data, 2), _bak(data, 3)
+
+    result = apply_retention(data, ONE, now=NOW, tz=UTC)
+
+    assert result.skipped == "backups_is_link"
+    assert old.exists() and target.exists()
+    assert [p.name for p in elsewhere.iterdir()] == [target.name]
+    assert br.WarningCode.BACKUPS_IS_LINK in _codes(plan_retention(data, ONE, now=NOW, tz=UTC))
+
+
+# ==================== 启动、被占用、结果与告警 ====================
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 上打开着的文件不能改名 / 删除")
+@pytest.mark.parametrize("bad", [False, True], ids=["good", "bad"])
+def test_occupied_new_backup(data: Path, monkeypatch: pytest.MonkeyPatch, bad: bool) -> None:
+    held: list[IO[bytes]] = []
+    real = br.check_backup
+
+    def occupy(path: Path, **kwargs: bool) -> br.CheckResult:
+        check = real(path, **kwargs)
+        if path.name.endswith(".part"):
+            held.append(path.open("rb"))  # 别的程序打开着它
+            if bad:
+                return br.CheckResult(br.CheckState.BAD)
+        return check
+
+    monkeypatch.setattr(br, "check_backup", occupy)
+    try:
+        if bad:
+            # 删不掉也要报出那段说明; 原库是好的就说原库是好的
+            with pytest.raises(RuntimeError, match=r"原库.*检查是好的"):
+                backup_sqlite_database(data / "amane.db", label="t")
+            return
+        made = backup_sqlite_database(data / "amane.db", label="t")
+    finally:
+        for handle in held:
+            handle.close()
+    assert made is not None and made.is_file() and made.name.endswith(".bak.part")
+    # 满一天后清理把名字改回来
+    monkeypatch.setattr(br, "check_backup", real)
+    apply_retention(data, ONE, now=datetime.now(UTC) + timedelta(days=2))
+    assert made.with_name(made.name.removesuffix(".part")).is_file()
+
+
+def test_bad_source_database_says_to_move_it_away(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(br, "check_backup", lambda _path, **_kw: br.CheckResult(br.CheckState.BAD))
+    with pytest.raises(RuntimeError, match=r"amane\.db-wal、amane\.db-shm 一起移走"):
+        backup_sqlite_database(data / "amane.db", label="t")
+
+
+def test_startup_runner_waits_for_release(data: Path) -> None:
+    old, _new = _bak(data, 1), _bak(data, 2)
+    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE), hold_auto=True)
+    runner.request()
+    assert runner.wait(30)
+    assert old.exists()
+
+    runner.release()
+    runner.request()
+    assert runner.wait(30)
+    assert not old.exists()
+
+
+def test_registered_runner_holds_automatic_cleanup(tmp_path: Path) -> None:
+    config = ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=HotSettings())
+    runner = backup_janitor.register_backup_cleanup(config)
+    try:
+        runner.request()
+        assert not runner.running and runner.last_run is None
+    finally:
+        br.set_cleanup_runner(None)
+
+
+@pytest.mark.parametrize("writable", [True, False])
+def test_last_run_is_kept_and_reported(data: Path, monkeypatch: pytest.MonkeyPatch, writable: bool) -> None:
+    (data / BACKUP_DIRNAME).mkdir()
+    _bak(data, 1, bad=True)
+    if not writable:
+        monkeypatch.setattr(br, "_writable", lambda _folder: False)
+        monkeypatch.setattr(br, "_write_json", _refuse)
+    seen: list[br.LastRun] = []
+    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
+    runner.listen(seen.append)
+    runner.request()
+    assert runner.wait(30)
+
+    last = runner.last_run
+    assert last is not None and seen == [last]
+    assert last.skipped == (None if writable else "not_writable")
+    assert bool(last.warnings) is writable
+    reloaded = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
+    assert reloaded.last_run == (last if writable else None)
+
+
+def _refuse(_path: Path, _data: object) -> None:
+    raise PermissionError("read only")
+
+
+def test_failed_run_keeps_the_reason(data: Path) -> None:
+    def broken() -> br.AutoSettings:
+        raise ValueError("boom")
+
+    runner = br.CleanupRunner(data, broken)
+    runner.request()
+    assert runner.wait(30)
+
+    assert runner.last_run is not None
+    assert (runner.last_run.skipped, runner.last_run.detail) == ("failed", "ValueError: boom")
+
+
+def test_cleanup_problems_raise_an_alert_until_fixed() -> None:
+    board = AlertBoard()
+    warning = br.RetentionWarning(br.WarningCode.NO_VERIFIED, "amane.db")
+    run = br.LastRun(NOW, False, 0, 0, [warning])
+
+    backup_janitor.report_cleanup(board, run)
+    (alert,) = board.items()
+    assert alert.params == {"reason": "", "count": "1", "detail": "amane.db"}
+
+    backup_janitor.report_cleanup(board, br.LastRun(NOW, False, 0, 0, [], skipped="not_writable"))
+    assert board.items()[0].params["reason"] == "not_writable"
+
+    backup_janitor.report_cleanup(board, br.LastRun(NOW, False, 1, 1, []))
+    assert board.items() == []
+
+
+def test_alert_is_registered_from_the_cleanup_thread(data: Path) -> None:
+    _bak(data, 1, bad=True)
+    board = AlertBoard()
+
+    async def run() -> None:
+        runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
+        backup_janitor.watch_backup_cleanup(runner, board)
+        runner.request()
+        assert await asyncio.to_thread(runner.wait, 30)
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert [a.code for a in board.items()] == ["database_backup_cleanup"]

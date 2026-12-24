@@ -113,7 +113,12 @@ from .alerts import (
     refresh_dependency_alerts,
     suspension_listener,
 )
-from .backup_janitor import register_backup_cleanup, run_backup_cleanup_daily, stop_backup_cleanup  # (fork)
+from .backup_janitor import (  # (fork)
+    register_backup_cleanup,
+    run_backup_cleanup_daily,
+    stop_backup_cleanup,
+    watch_backup_cleanup,
+)
 from .holds_import import import_holds_file, skip_while_holds_broken  # (fork)
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
@@ -372,6 +377,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 网络层: 限速器 → HTTP 客户端 → 爬虫工厂
     alerts = AlertBoard()
     broadcast_changes(alerts, event_bus)
+    watch_backup_cleanup(backup_cleanup, alerts)  # (fork)
     sessions = SessionStore(
         persist=make_cookie_persister(config),
         on_login_state=login_state_listener(alerts),

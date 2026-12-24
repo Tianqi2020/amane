@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-import time
 from datetime import UTC, date, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -18,7 +17,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
 
 from ..config.source_guard import ensure_outside_source_checkout
-from . import backup_retention  # (fork) 备份分层保留
+from . import backup_new  # (fork) 备份分层保留
 
 logger = structlog.get_logger()
 
@@ -66,8 +65,8 @@ def backup_sqlite_database(
 ) -> Path | None:
     """online backup API 生成含 WAL 的一致快照. 库文件不存在或大小为 0 时返回 None.
 
-    (fork) 先写 ``.part``, 通过完整性检查才改成正式名, 不通过则删掉并抛 ``RuntimeError``; 之后按
-    ``backup_retention`` 的分层规则在后台清理. ``keep`` 只为兼容签名, 不再起作用.
+    (fork) 先写 ``.part`` 再交 ``backup_new.finish_backup``; 清理按 ``backup_retention`` 的分层规则在后台做,
+    不再调 ``prune_migrate_backups``, ``keep`` 不起作用.
     """
     if not db_path.is_file() or db_path.stat().st_size == 0:
         return None
@@ -94,38 +93,24 @@ def backup_sqlite_database(
     finally:
         src.close()
 
-    # (fork) 新备份立即检查
-    check = _check_new_backup(part)
-    if check.state is backup_retention.CheckState.BAD:
-        part.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"新做的备份没通过完整性检查, 正在用的数据库很可能已损坏, 已停下. 出问题的库: {db_path}. "
-            f"这次的坏备份已删掉; 以前的备份在 {db_path.parent} 和它下面的 {BACKUP_DIRNAME} 里 "
-            f"(文件名以 {db_path.name}. 开头、.bak 结尾). 下一步: 停掉程序, 把现在的库连同 -wal / -shm 另存一份, "
-            f"再用最近一份好备份换回 {db_path.name}."
-        )
-    part.replace(bak_path)
-    logger.info("sqlite pre-migrate backup created", backup=str(bak_path), source=str(db_path))
-
-    runner = backup_retention.get_cleanup_runner()
-    if check.state is backup_retention.CheckState.UNKNOWN:
-        logger.warning("new database backup not verified, kept as is", backup=str(bak_path))
-    if runner is not None and runner.covers(db_path):
-        if check.state is not backup_retention.CheckState.UNKNOWN:
-            runner.note_new_backup(bak_path, check)
-        runner.request()
-    return bak_path
+    return backup_new.finish_backup(part, bak_path, db_path)  # (fork) 检查、改正式名、按保留规则清理
 
 
-def _check_new_backup(part: Path) -> backup_retention.CheckResult:
-    """(fork) 一时检查不了 (被别的程序占着) 隔 1 秒再试, 共 3 次; 不因此拦住升级."""
-    check = backup_retention.check_backup(part)
-    for _ in range(2):
-        if check.state is not backup_retention.CheckState.UNKNOWN:
-            break
-        time.sleep(1)
-        check = backup_retention.check_backup(part)
-    return check
+def prune_migrate_backups(db_path: Path, *, dest_dir: Path, keep: int) -> int:
+    """按修改时间只保留最新 keep 份 ``{db}.pre-migrate-*.bak``."""
+    if keep < 1:
+        raise ValueError("keep must be >= 1")
+    prefix = f"{db_path.name}.pre-migrate-"
+    backups = sorted(
+        (p for p in dest_dir.iterdir() if p.is_file() and p.name.startswith(prefix) and p.suffix == ".bak"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    removed = 0
+    for old in backups[keep:]:
+        old.unlink(missing_ok=True)
+        removed += 1
+    return removed
 
 
 def current_revision(db_path: Path) -> str | None:

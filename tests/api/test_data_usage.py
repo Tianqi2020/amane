@@ -21,6 +21,7 @@ from PIL import Image
 from amane.app.data_usage import scan_data_usage
 from amane.app.data_usage.fs import remove_entry, walk_usage
 from amane.app.runtime import AppRuntime
+from amane.db import backup_retention
 from amane.db.backup_retention import get_cleanup_runner
 from amane.db.embeddings import EmbeddingKind, EmbeddingWrite
 from amane.db.models import TaskType
@@ -74,6 +75,12 @@ NEW_BACKUP = "amane.db.pre-migrate-0.2-20260102T000000Z.bak"
 
 OLD_SIZE, NEW_SIZE = 8 << 20, 9 << 20
 SMALL_SIZE = 7 << 20
+
+
+@pytest.fixture(autouse=True)
+def _no_birth_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """测试里造的旧备份文件都是刚建的, 按创建时间会全被当成刚做的."""
+    monkeypatch.setattr(backup_retention, "_birth_seconds", lambda _st: None)
 
 
 def _backup(path: Path, size: int) -> None:
@@ -342,7 +349,7 @@ async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: As
     await _wait_cleanup()
     status = (await client.get("data-usage/backups/status")).json()
     assert status["running"] is False
-    assert (status["last_manual"]["deleted"], status["last_manual"]["freed_bytes"]) == (1, OLD_SIZE)
+    assert (status["last_run"]["deleted"], status["last_run"]["freed_bytes"]) == (1, OLD_SIZE)
     assert results["data_dir/gfriends_index"]["freed_bytes"] == 42
     assert results["log_dir/app_logs"]["freed_bytes"] == 1110
     assert results["log_dir/task_logs"]["freed_bytes"] == 800
@@ -760,7 +767,7 @@ async def test_backup_details_and_clear_never_empties_backups(client: AsyncClien
     (result,) = resp.json()["results"]
     assert result["status"] == "started"
     await _wait_cleanup()
-    last = (await client.get("data-usage/backups/status")).json()["last_manual"]
+    last = (await client.get("data-usage/backups/status")).json()["last_run"]
     assert last["deleted"] == 3
     assert [(w["code"], w["target"]) for w in last["warnings"]] == [("failed_check", broken)]
     assert (world.data_dir / NEW_BACKUP).is_file()
