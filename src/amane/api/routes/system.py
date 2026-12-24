@@ -6,6 +6,8 @@ import asyncio
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request, Response
 
+from ...app.alerts import CODE_MANUAL_OPS_RECOVERED
+from ...library import op_intents
 from ...release import is_newer
 from ...version import get_version
 from ..deps import ConfigDep, RuntimeDep
@@ -56,6 +58,13 @@ async def get_release(runtime: RuntimeDep) -> ReleaseResponse:
         html_url=snapshot.html_url,
         newer=is_newer(latest, current) if latest is not None else False,
     )
+
+
+@router.post("/alerts/manual-ops/dismiss", status_code=204)
+async def dismiss_manual_ops_alert(runtime: RuntimeDep) -> None:
+    """(fork) 中断的写盘操作里拿不准、保留的记录, 用户处理完后消掉: 只删记录, 不碰任何文件."""
+    op_intents.dismiss_kept()
+    runtime.alerts.clear(CODE_MANUAL_OPS_RECOVERED)
 
 
 @router.get("/alerts", response_model=SystemAlertsResponse)

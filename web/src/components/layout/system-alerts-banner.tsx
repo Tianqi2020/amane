@@ -6,6 +6,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   getSystemAlertsQueryKey,
+  dismissManualOpsAlertMutation,
   openCornerWindowMutation,
   retryLoginCircuitMutation,
 } from "@/client/@tanstack/react-query.gen";
@@ -36,6 +37,11 @@ export function SystemAlertsBanner() {
         queryKey: getSystemAlertsQueryKey(),
       });
     },
+  });
+
+  const dismissOps = useAppMutation({
+    mutationOptions: dismissManualOpsAlertMutation(),
+    invalidates: [getSystemAlertsQueryKey()],
   });
 
   const openWindow = useAppMutation({
@@ -85,6 +91,7 @@ export function SystemAlertsBanner() {
               onRetry={(site) => retry.mutate({ path: { site } })}
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
+              onDismiss={() => dismissOps.mutate({})}
               onSettings={() =>
                 void navigate({
                   to: "/settings",
@@ -258,6 +265,7 @@ function AlertActions({
   onRetry,
   opening,
   onOpenWindow,
+  onDismiss,
   onSettings,
 }: {
   alert: SystemAlertResponse;
@@ -265,9 +273,18 @@ function AlertActions({
   onRetry: (site: string) => void;
   opening: boolean;
   onOpenWindow: (site: string) => void;
+  onDismiss: () => void;
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
+  if (alert.code === "manual_ops_recovered") {
+    // (fork) 拿不准保留的记录: 用户处理完点掉 (只删记录)
+    return (
+      <Button size="xs" variant="outline" color="white" onClick={onDismiss}>
+        {t("systemAlerts.manualOpsRecovered.dismiss")}
+      </Button>
+    );
+  }
   if (alert.code === "cloud115_repack_stopped" || alert.code === "cloud115_transfer_stopped") {
     const tab = alert.code === "cloud115_repack_stopped" ? "originals" : "transfers";
     return (

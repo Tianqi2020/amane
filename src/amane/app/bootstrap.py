@@ -52,7 +52,7 @@ from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.genre_canon import tag_target  # (fork)
 from ..handlers.genre_manual_audit import settle_manual_genre_mappings  # (fork)
-from ..handlers.op_recovery import raise_recovery_alert, recover_interrupted_ops
+from ..handlers.op_recovery import recover_interrupted_ops
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
@@ -125,6 +125,7 @@ from .alerts import (
     corner_pending_listener,
     login_state_listener,
     node_problem_listener,  # (fork)
+    raise_recovery_alert,
     refresh_dependency_alerts,
     suspension_listener,
 )

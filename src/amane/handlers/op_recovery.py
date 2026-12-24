@@ -16,13 +16,14 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..app.alerts import CODE_MANUAL_OPS_RECOVERED
 from ..library import fsops, op_intents
 from ..library.discard import RESTORE_DIRNAME_PREFIX, STAGE_MARK
+from ..library.presence import RootState, confirm_missing, probe_root
+from ..library.recycle import TrashBatchKind
+from ..library.trash import TrashBatch, move_to_trash
 from .delete import DeleteHandler
 
 if TYPE_CHECKING:
-    from ..app.alerts import AlertBoard
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
@@ -65,8 +66,25 @@ def _move_back(source: Path, dest: Path, library_root: Path | None) -> None:
     fsops.move(dest, source, library_root=library_root, mover=fsops.raw_move)
 
 
+async def _unreadable(roots: Sequence[str]) -> str | None:
+    """片库盘不在线时什么都不能判: 返回第一个列不出目录的库根."""
+    for root in dict.fromkeys(roots):
+        if await asyncio.to_thread(probe_root, root) is RootState.UNREACHABLE:
+            return root
+    return None
+
+
+def _keep(record: dict[str, Any], report: RecoveryReport, line: str) -> bool:
+    """拿不准: 记录保留并标上原因, 界面可以点「已处理」消掉."""
+    report.kept.append(line)
+    op_intents.mark_kept(record.get("token"), line)
+    return False
+
+
 async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryReport) -> bool:
     label = f"弃置 {record['number']}"
+    if root := await _unreadable([m["library_root"] for m in record["members"]]):
+        return _keep(record, report, f"{label}: 片库读不到 ({root}), 下次启动再处理")
     members: list[dict[str, Any]] = record["members"]
     packs: list[str] = record["packs"]
     staged = {m["path"]: f"{m['path']}{STAGE_MARK}{record['token']}" for m in members}
@@ -75,9 +93,8 @@ async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryRep
     committed = film is not None and film.discarded_at is not None and any(p in archives for p in packs)
     if committed:
         left = [m for m in members if _exists(staged[m["path"]])]
-        if left and not all(Path(p).is_file() for p in packs):
-            report.kept.append(f"{label}: 库里已记弃置, 但压缩包不全, 暂存的原文件保留")
-            return False
+        if left and not all(Path(p).is_file() for p in record["videos"]):
+            return _keep(record, report, f"{label}: 库里已记弃置, 但压缩包不全, 暂存的原文件保留")
         for member in left:
             fsops.remove(Path(staged[member["path"]]), library_root=Path(member["library_root"]))
         for pack in record["partials"]:
@@ -89,8 +106,7 @@ async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryRep
         if _exists(temp) and not _exists(original):
             _move_back(Path(original), Path(temp), Path(member["library_root"]))
     if not all(_size_is(m["path"], m["size"]) and not _exists(staged[m["path"]]) for m in members):
-        report.kept.append(f"{label}: 原文件没能全部回到原名, 压缩包与暂存文件保留")
-        return False
+        return _keep(record, report, f"{label}: 原文件没能全部回到原名, 压缩包与暂存文件保留")
     for pack in record["partials"]:
         _remove_partials(pack)
     for pack in packs:
@@ -103,19 +119,31 @@ async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryRep
 
 async def _restore(repo: Repository, record: dict[str, Any], report: RecoveryReport) -> bool:
     label = f"撤销弃置 {record['number']}"
+    if root := await _unreadable([m["library_root"] for m in record["members"]]):
+        return _keep(record, report, f"{label}: 片库读不到 ({root}), 下次启动再处理")
     film = await repo.get_metadata(record["metadata_id"])
     committed = film is None or film.discarded_at is None
     archives_present = all(Path(p).is_file() for p in record["packs"])
     if not committed:
         placed = [m for m in record["members"] if _exists(m["path"])]
         if placed and not archives_present:
-            report.kept.append(f"{label}: 放回了一部分, 但压缩包不在, 已放回的文件保留")
-            return False
+            return _keep(record, report, f"{label}: 放回了一部分, 但压缩包不在, 已放回的文件保留")
+        odd: list[str] = []
+        batch = TrashBatch.start(TrashBatchKind.DELETE)
         for member in placed:
-            if (row := await repo.get_media_file_by_path(member["path"])) is not None and row.id is not None:
-                await repo.delete_media_file(row.id)
+            path, root_dir = Path(member["path"]), Path(member["library_root"])
+            row = await repo.get_media_file_by_path(member["path"])
             if _size_is(member["path"], member["size"]):
-                fsops.remove(Path(member["path"]), library_root=Path(member["library_root"]))
+                if row is not None and row.id is not None:
+                    await repo.delete_media_file(row.id)
+                fsops.remove(path, library_root=root_dir)
+            elif row is None and path.stat().st_size < member["size"]:
+                # 动手前原位是空的, 库里也没登记, 又比原件小: 复制到一半的副本, 收进回收目录.
+                move_to_trash(path, batch, root_dir)
+            else:  # 大小对不上: 行和文件都不动
+                odd.append(member["path"])
+        if odd:
+            return _keep(record, report, f"{label}: 原位置的文件大小和弃置记录不符, 没有动: {', '.join(odd)}")
     if archives_present:  # 临时目录里是解出来的副本, 包在才清
         for index, pack in enumerate(record["packs"]):
             temp = Path(pack).parent / f"{RESTORE_DIRNAME_PREFIX}{record['token']}-{index}"
@@ -125,22 +153,25 @@ async def _restore(repo: Repository, record: dict[str, Any], report: RecoveryRep
 
 
 async def _delete(repo: Repository, record: dict[str, Any], report: RecoveryReport) -> bool:
-    """删除是用户确认过的: 已经挪进回收目录的, 把库里的行补删掉; 还没挪的原样留着."""
-    root = Path(record["root"])
-    label = f"删除 ({root.name})"
-    if not await asyncio.to_thread(root.is_dir):
-        report.kept.append(f"{label}: 片库文件夹读不到")
-        return False
-    gone = [Path(p) for p in record["targets"] if not _exists(p)]
+    """删除是用户确认过的: 确实已经不在的, 把库里的行补删掉; 还在的和读不出的不动."""
+    root = record["root"]
+    label = f"删除 ({Path(root).name})"
+    targets: list[str] = record["targets"]
+    found = await confirm_missing({path: path for path in targets}, root)
+    gone = [Path(p) for p in found.absent]
     await DeleteHandler(repo, None)._delete_index_rows(record["library_id"], gone)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-    report.finished.append(f"{label}: {len(gone)}/{len(record['targets'])} 项已删")
+    if found.unknown:
+        return _keep(record, report, f"{label}: {len(found.unknown)}/{len(targets)} 项读不出是否已删, 库记录保留")
+    report.finished.append(f"{label}: {len(gone)}/{len(targets)} 项已删")
     return True
 
 
 async def _recycle(repo: Repository, record: dict[str, Any], report: RecoveryReport) -> bool:
     """查重回收: 库里那一行还在 (指着原路径) 就把挪走的放回去; 行已删掉就是做完了."""
-    media = await repo.get_media_file(record["media_id"])
     label = f"查重回收 {Path(record['path']).name}"
+    if root := await _unreadable([record["library_root"]]):
+        return _keep(record, report, f"{label}: 片库读不到 ({root}), 下次启动再处理")
+    media = await repo.get_media_file(record["media_id"])
     if media is None or media.path != record["path"]:
         return True
     stuck = moved = False
@@ -153,28 +184,13 @@ async def _recycle(repo: Repository, record: dict[str, Any], report: RecoveryRep
         _move_back(Path(source), Path(dest), Path(record["library_root"]))
         moved = True
     if stuck:
-        report.kept.append(f"{label}: 原位置又有了同名文件, 回收目录里的保留")
-        return False
+        return _keep(record, report, f"{label}: 原位置又有了同名文件, 回收目录里的保留")
     if moved:
         report.reverted.append(label)
     return True
 
 
 _HANDLERS = {"discard": _discard, "restore": _restore, "delete": _delete, "recycle": _recycle}
-
-
-def raise_recovery_alert(board: AlertBoard, report: RecoveryReport) -> None:
-    lines = [*report.reverted, *report.finished, *report.kept]
-    if lines:
-        board.raise_alert(
-            CODE_MANUAL_OPS_RECOVERED,
-            CODE_MANUAL_OPS_RECOVERED,
-            "warning",
-            finished=str(len(report.finished)),
-            reverted=str(len(report.reverted)),
-            kept=str(len(report.kept)),
-            detail="; ".join(lines[:10]),
-        )
 
 
 async def recover_interrupted_ops(repo: Repository, records: Sequence[dict[str, Any]] | None = None) -> RecoveryReport:
@@ -186,7 +202,7 @@ async def recover_interrupted_ops(repo: Repository, records: Sequence[dict[str, 
                 op_intents.done(record["token"])
         except Exception:
             logger.exception("interrupted operation recovery failed", op=record.get("op"), token=record.get("token"))
-            report.kept.append(f"{record.get('op')}: 处理出错, 见日志")
+            _keep(record, report, f"{record.get('op')}: 处理出错, 见日志")
     if report.finished or report.reverted or report.kept:
         logger.warning(
             "interrupted manual operations",

@@ -5,19 +5,24 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from amane.app.alerts import AlertBoard
+from amane.app.alerts import AlertBoard, raise_recovery_alert
 from amane.db.models import MediaFileStatus
 from amane.handlers import DiscardRestorePayload
 from amane.handlers.duplicates import finish_trash, trash_media_file
-from amane.handlers.op_recovery import RecoveryReport, raise_recovery_alert, recover_interrupted_ops
-from amane.library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind, op_intents
+from amane.handlers.op_recovery import RecoveryReport, recover_interrupted_ops
+from amane.library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind, fsops, op_intents
 from amane.library import discard as discard_files
+from amane.library.op_intents import dismiss_kept
+from amane.library.presence import Presence
+from amane.utils.settle import settle_before_cancel
 from tests.handlers.test_discard import SUB, VIDEO, _Case, _make
 
 if TYPE_CHECKING:
@@ -112,8 +117,6 @@ async def test_discard_killed_halfway_through_staging(
     repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = await _make(repo, tmp_path, fake_rar)
-    from amane.library import fsops
-
     real = fsops.move
     calls: list[object] = []
 
@@ -292,3 +295,168 @@ async def test_recovery_result_is_shown_on_the_alert_board() -> None:
     [alert] = board.items()
     assert (alert.code, alert.params["reverted"], alert.params["kept"]) == ("manual_ops_recovered", "1", "1")
     assert "AIAV-001" in alert.params["detail"]
+
+
+async def _recycled(repo: Repository, tmp_path: Path) -> tuple[Path, Path, int]:
+    root = tmp_path / "lib"
+    folder = root / "AIAV-001"
+    folder.mkdir(parents=True)
+    video = folder / "AIAV-001.mp4"
+    video.write_bytes(VIDEO)
+    library = await repo.create_library(name="r", path=str(root))
+    assert library.id is not None
+    media = await repo.create_media_file(library.id, path=str(video), number="AIAV-001", status=MediaFileStatus.SCRAPED)
+    batch = TrashBatch.start(TrashBatchKind.DUPLICATE)
+    await trash_media_file(repo, media, library, batch, media_extensions=MEDIA_EXTENSIONS, number="AIAV-001")
+    op_intents.record_moves(None)
+    assert media.id is not None
+    return root, video, media.id
+
+
+async def test_recycle_record_survives_an_offline_library(repo: Repository, tmp_path: Path) -> None:
+    root, video, _ = await _recycled(repo, tmp_path)
+    root.rename(tmp_path / "gone")  # 启动时盘不在线
+
+    report = await recover_interrupted_ops(repo)
+
+    assert report.kept and op_intents.pending()
+    (tmp_path / "gone").rename(root)
+    await recover_interrupted_ops(repo)  # 原因消失后下次启动自动结掉
+    assert video.read_bytes() == VIDEO and op_intents.pending() == []
+
+
+async def test_kept_record_can_be_dismissed_without_touching_files(repo: Repository, tmp_path: Path) -> None:
+    root, video, _ = await _recycled(repo, tmp_path)
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"newer")  # 原位置又有了同名文件
+    before = sorted(str(p) for p in root.rglob("*"))
+    report = await recover_interrupted_ops(repo)
+    assert report.kept
+
+    assert dismiss_kept() == 1
+
+    assert op_intents.pending() == [] and sorted(str(p) for p in root.rglob("*")) == before
+
+
+async def test_committed_discard_with_offline_library_keeps_the_record(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    with monkeypatch.context() as m:
+        _dead(m)
+        m.setattr("amane.library.discard.delete_staged", _kill)
+        with pytest.raises(_Killed):
+            await case.discard().handle(case.payload())
+    case.library_root.rename(tmp_path / "gone")
+
+    await recover_interrupted_ops(repo)
+
+    assert op_intents.pending()
+    (tmp_path / "gone").rename(case.library_root)
+    await recover_interrupted_ops(repo)
+    assert not [p for p in case.folder.iterdir() if ".amane-discard-" in p.name] and op_intents.pending() == []
+
+
+async def test_restore_killed_while_copying_can_be_redone(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success
+    assert case.metadata.id is not None
+    payload = DiscardRestorePayload(metadata_id=case.metadata.id)
+
+    def half(moves: list[tuple[Path, Path]], roots: object) -> None:
+        moves[0][1].write_bytes(VIDEO[:300])
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        _dead(m)
+        m.setattr(discard_files, "place_back", half)
+        with pytest.raises(_Killed):
+            await case.restore().handle(payload)
+
+    await recover_interrupted_ops(repo)
+
+    again = await case.restore().handle(payload)
+    assert again.success, again.error
+    _originals_intact(case)
+
+
+async def test_failed_restore_leaves_no_record_behind(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success
+    assert case.metadata.id is not None
+
+    async def bad(*_: object) -> None:
+        raise discard_files.DiscardError("读 .internal 包失败")
+
+    with monkeypatch.context() as m:
+        m.setattr("amane.handlers.discard.DiscardRestoreHandler._prepare_internal", bad)
+        failed = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+
+    assert not failed.success and op_intents.pending() == []
+
+
+async def test_unstage_failure_keeps_archives_and_record(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    real = fsops.move
+    staged: list[object] = []
+
+    def flaky(source: Path, dest: Path, **kwargs: Any) -> None:
+        if ".amane-discard-" in str(dest):
+            staged.append(dest)
+            if len(staged) == 2:
+                raise PermissionError("in use")
+        elif ".amane-discard-" in str(source):
+            raise PermissionError("in use")
+        real(source, dest, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(fsops, "move", flaky)
+        result = await case.discard().handle(case.payload())
+
+    assert not result.success and result.error is not None and ".amane-discard-" in result.error
+    assert case.archives() and op_intents.pending()
+    await recover_interrupted_ops(repo)  # 占用解除后下次启动放回
+    _originals_intact(case)
+    assert op_intents.pending() == []
+
+
+async def test_delete_recovery_keeps_rows_it_cannot_verify(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    (root / "other.txt").write_bytes(b"x")
+    library = await repo.create_library(name="d", path=str(root))
+    assert library.id is not None
+    media = await repo.create_media_file(library.id, path=str(root / "sub" / "AIAV-001.mp4"))
+    assert media.id is not None
+    op_intents.begin("delete", library_id=library.id, root=str(root), targets=[media.path])
+    monkeypatch.setattr("amane.library.presence.probe_path", lambda _p: Presence.UNKNOWN)
+
+    report = await recover_interrupted_ops(repo)
+
+    assert report.kept and await repo.get_media_file(media.id) is not None and op_intents.pending()
+
+
+async def test_cancel_waits_however_often_it_is_repeated() -> None:
+    release, finished = threading.Event(), threading.Event()
+
+    def write() -> None:
+        release.wait(5)
+        finished.set()
+
+    task = asyncio.create_task(settle_before_cancel(asyncio.to_thread(write)))
+    for _ in range(3):
+        await asyncio.sleep(0.05)
+        task.cancel()
+        assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set()
