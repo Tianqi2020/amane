@@ -3,7 +3,7 @@
   "searchPlaceholder": "搜索路径或番号...",
   "deleteLibrary": {
     "confirmTitle": "删除媒体库",
-    "confirmDescEmpty": "此操作将永久删除媒体库「{{name}}」, 可在「数据 › 修改记录」里恢复",
+    "confirmDescEmpty": "此操作将删除媒体库「{{name}}」, 可在「数据 › 修改记录」里恢复",
     "tooltip": "删除此媒体库",
     "autoOrganizeDisabled": "已关闭这些库的自动整理 (它们的整理去向被删了): {{names}}",
     "seriesCheckDisabled": "这些库的系列检查已改为「不检查」 (它们的纠错去向被删了): {{names}}"
@@ -190,7 +190,7 @@
   },
   "batch": {
     "confirmDeleteTitle": "删除媒体文件",
-    "confirmDeleteDesc": "确定要删除 {{count}} 个已选媒体文件吗？此操作不可撤销",
+    "confirmDeleteDesc": "确定要删除 {{count}} 个已选媒体文件吗？删掉的记录可在「数据 › 修改记录」里恢复",
     "more": "更多",
     "selectedPage": "已选本页 {{num}} 条",
     "selectAllMatching": "选全部 {{total}} 条（当前筛选）",
@@ -204,7 +204,7 @@
   },
   "detail": {
     "confirmDeleteTitle": "删除媒体文件",
-    "confirmDeleteDesc": "确定要删除此媒体文件吗？此操作不可撤销"
+    "confirmDeleteDesc": "确定要删除此媒体文件吗？删掉的记录可在「数据 › 修改记录」里恢复"
   },
   "filters": {
     "title": "筛选",

@@ -36,7 +36,11 @@ _KINDS = {
 def _read(path: Path) -> dict[str, list[dict[str, Any]]]:
     found: dict[str, list[dict[str, Any]]] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
-        entry = json.loads(line)
+        try:
+            entry = json.loads(line)
+        except ValueError:  # 写到一半断掉的行: 跳过, 别的照转 (原文件改名留着)
+            logger.warning("legacy orphan archive line unreadable", path=str(path))
+            continue
         if entry["kind"] in _KINDS and "raw" in entry["row"]:
             found.setdefault(entry["kind"], []).append(entry["row"])
     return found

@@ -2,6 +2,7 @@
 
 import asyncio
 import shutil
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -10,11 +11,11 @@ from typing import Any
 
 from sqlalchemy import func
 from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures
 from ...undo import (
     FILES_KIND,
-    RestoreBlocked,
     RestoreResult,
     files_dir,
     move_files,
@@ -42,6 +43,33 @@ def _unlink(directory: Path, rows: Iterable[UndoRecord]) -> None:
             (directory / row.file).unlink(missing_ok=True)
             (directory / f"{row.file}.db").unlink(missing_ok=True)
             shutil.rmtree(files_dir(directory, row.file), ignore_errors=True)  # 过期的弃置片缓存, 到这里才真删
+
+
+_ORPHAN_AGE = 7 * 86400
+"""没有记录指向的留档放这么久才删: 主库刚从备份换回来时还有机会找回."""
+
+
+def _drop_orphans(directory: Path, known: set[str], cutoff: float) -> int:
+    """提交没做成 (断电、取消) 或记录已没了而留下的文件."""
+    dropped = 0
+    for path in [*directory.glob("*/*.json.zst*"), *directory.glob("*/*.files")]:
+        name = path.relative_to(directory).as_posix()
+        for suffix in (".part", ".db", ".files"):
+            name = name.removesuffix(suffix)
+        if name in known or path.stat().st_mtime > cutoff:
+            continue
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        dropped += 1
+    return dropped
+
+
+async def _flush_to_disk(session: AsyncSession) -> None:
+    """主库是 WAL + ``synchronous=NORMAL``, 提交不强制落盘; 做一次检查点把刚提交的记录写实."""
+    await (await session.connection()).exec_driver_sql("PRAGMA wal_checkpoint(FULL)")
+    await session.commit()
 
 
 def _readable(directory: Path, name: str) -> bool:
@@ -101,7 +129,7 @@ class UndoRepoMixin(RepositoryMixinBase):
                 return record, None
             try:
                 return record, await asyncio.to_thread(read_archive, undo_dir(session), record.file)
-            except FileNotFoundError:
+            except OSError:
                 return record, None
 
     async def restore_undo(self, record_id: int) -> RestoreResult | None:
@@ -125,9 +153,9 @@ class UndoRepoMixin(RepositoryMixinBase):
         for record_id in ids:
             try:
                 one = await self.restore_undo(record_id)
-            except RestoreBlocked as exc:
+            except Exception as exc:  # 一条出错记下来, 别的照放
                 total.already = False
-                total.notes.append(str(exc))
+                total.notes.append(f"第 {record_id} 条没能放回: {exc}")
                 continue
             if one is None:
                 continue
@@ -136,6 +164,9 @@ class UndoRepoMixin(RepositoryMixinBase):
             total.missing += one.missing
             total.skipped += one.skipped
             total.notes += one.notes
+            total.renames += one.renames
+            total.films += one.films
+            total.libraries_restored += one.libraries_restored
         return total
 
     async def clear_undo(self) -> UndoCleanup:
@@ -164,6 +195,7 @@ class UndoRepoMixin(RepositoryMixinBase):
             directory = undo_dir(session)
             rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
             await rec.commit()
+            await _flush_to_disk(session)  # 之后就清缓存了: 记录要先落盘
 
     async def import_legacy_orphan_archives(self) -> int:
         """启动时把上一版空条目清理的 jsonl 留档转成撤销记录 (见 ``undo.legacy``)."""
@@ -223,24 +255,37 @@ class UndoRepoMixin(RepositoryMixinBase):
             record = await rec.stage()
             if record is not None:
                 record.bytes += sum((data_dir / m["from"]).stat().st_size for m in moves)
-            await session.commit()
             rec.committed = True
+            await session.commit()
             directory = undo_dir(session)
+            await _flush_to_disk(session)  # 之后就挪文件了: 记录要先落盘
         if record is not None:
             await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
 
     async def check_undo_records(self, limit: int = 200) -> int:
-        """启动时核最近的记录: 留档不在或解不开的标上原因. 返回标了几条."""
+        """启动时核没恢复过的记录: 留档 (及另带的备份库) 不在、最近 ``limit`` 条里解不开的标上原因 (返回标了几条); 顺带清掉没有记录指向的旧留档."""
+        async with self._session() as session:
+            known = set((await session.exec(select(UndoRecord.file))).all())
+            await asyncio.to_thread(_drop_orphans, undo_dir(session), known, time.time() - _ORPHAN_AGE)
         async with self._session() as session:
             stmt = (
                 select(UndoRecord)
                 .where(col(UndoRecord.restored_at).is_(None), col(UndoRecord.blocked_reason).is_(None))
                 .order_by(col(UndoRecord.id).desc())
-                .limit(limit)
             )
             rows = [r for r in (await session.exec(stmt)).all() if r.file]
             directory = undo_dir(session)
-        bad = await asyncio.to_thread(lambda: [r.id for r in rows if not _readable(directory, r.file)])
+
+        def broken() -> list[int | None]:
+            return [
+                r.id
+                for index, r in enumerate(rows)
+                if not (directory / r.file).is_file()
+                or (r.kind == KIND and not (directory / f"{r.file}.db").is_file())
+                or (index < limit and not _readable(directory, r.file))
+            ]
+
+        bad = await asyncio.to_thread(broken)
         if not bad:
             return 0
         async with self._write_session() as session:
@@ -285,6 +330,14 @@ class UndoRepoMixin(RepositoryMixinBase):
                     if row.id not in doomed:
                         doomed[row.id] = row
                         total -= row.bytes
+            if max_bytes > 0 and total > max_bytes:
+                failures.note(
+                    "undo_over_capacity",
+                    f"修改记录的留档超过上限 {max_bytes >> 20} MB, 剩下的都是没恢复过的, 不会自动删",
+                    "undo archives over capacity",
+                    threshold=1,
+                    hint="在「数据占用」里清空, 或在设置里调大上限",
+                )
             for row in doomed.values():
                 await session.delete(row)
             await session.commit()

@@ -27,6 +27,8 @@ def table_of(name: str) -> Table:
 
 
 def pk_of(name: str) -> tuple[str, ...]:
+    if name not in SQLModel.metadata.tables:  # 旧留档里的表现在没有了: 放回时另行说明
+        return ("id",)
     return tuple(c.name for c in table_of(name).primary_key.columns)
 
 
@@ -38,6 +40,8 @@ def has_rowid_id(name: str) -> bool:
 @cache
 def references(name: str) -> tuple[tuple[str, str], ...]:
     """这张表每个指向别表的列: ``(列, 目标表)``. 外键来自表定义, 另加按列名的软引用."""
+    if name not in SQLModel.metadata.tables:
+        return ()
     table = table_of(name)
     out = {fk.parent.name: fk.column.table.name for fk in table.foreign_keys}
     for column in table.columns:
@@ -65,33 +69,59 @@ def unique_keys(name: str) -> list[tuple[str, ...]]:
     keys += [  # 部分唯一索引 (只约束现行行) 认不出历史行, 不算
         tuple(c.name for c in i.columns)
         for i in table.indexes
-        if i.unique and i.dialect_options["sqlite"].get("where") is None
+        if i.unique
+        and i.dialect_options["sqlite"].get("where") is None
+        and len(i.expressions) == len(i.columns)  # 含表达式的索引 (番号不分大小写) 只剩部分列, 认不出行
     ]
     return sorted(k for k in keys if k)
 
 
-async def select_rows(session: AsyncSession, table: str, column: str, values: Iterable[Any]) -> list[dict[str, Any]]:
+SLIM_COLUMNS: Mapping[str, tuple[str, ...]] = {
+    "metadata": (
+        "id",
+        "number",
+        "variant",
+        "created_at",
+        "updated_at",
+        "actors",
+        "directors",
+        "tags",
+        "studio",
+        "publisher",
+        "series",
+        "field_sources",
+        "locked_fields",
+        "user_locked_fields",
+    )
+}
+"""批量改名 / 删分类只改这几列: 取前后像、放回时只取它们, 不带整行抓取原文."""
+
+
+async def select_rows(
+    session: AsyncSession, table: str, column: str, values: Iterable[Any], columns: Iterable[str] | None = None
+) -> list[dict[str, Any]]:
     conn = await session.connection()
     wanted = [v for v in dict.fromkeys(values) if v is not None]
     out: list[dict[str, Any]] = []
+    picked = "*" if columns is None else ", ".join(f'"{c}"' for c in columns)
     for start in range(0, len(wanted), _IN_CHUNK):
         chunk = wanted[start : start + _IN_CHUNK]
         marks = ", ".join(f":v{i}" for i in range(len(chunk)))
-        sql = f'SELECT * FROM "{table_of(table).name}" WHERE "{column}" IN ({marks})'
+        sql = f'SELECT {picked} FROM "{table_of(table).name}" WHERE "{column}" IN ({marks})'
         result = await conn.execute(text(sql), {f"v{i}": v for i, v in enumerate(chunk)})
         out += [dict(row) for row in result.mappings().all()]
     return out
 
 
 async def find_rows(
-    session: AsyncSession, table: str, keys: Iterable[tuple[Any, ...]]
+    session: AsyncSession, table: str, keys: Iterable[tuple[Any, ...]], columns: Iterable[str] | None = None
 ) -> dict[tuple[Any, ...], dict[str, Any]]:
     """按主键一次取一批 (先按第一列查, 再按整个主键挑)."""
     wanted = set(keys)
     if not wanted:
         return {}
     pk = pk_of(table)
-    found = await select_rows(session, table, pk[0], [key[0] for key in wanted])
+    found = await select_rows(session, table, pk[0], [key[0] for key in wanted], columns)
     out = {tuple(row[c] for c in pk): row for row in found}
     return {key: row for key, row in out.items() if key in wanted}
 

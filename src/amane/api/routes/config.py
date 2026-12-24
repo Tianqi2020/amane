@@ -34,7 +34,7 @@ from ...llm.service_detect import detect_local_service
 from ...secret_scrub import collect_secret_values
 from ..config_errors import validation_error_items
 from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
-from ..support.config_history import keep_secrets, previous_sections, record_config_change  # (fork)
+from ..support.config_history import plan_revert, record_config_change, recorded_changes  # (fork)
 
 logger = structlog.get_logger()
 
@@ -258,7 +258,10 @@ async def save_config_patch(
     logger.info(
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )
-    await _record_replaced_cookies(before, config, repo)  # (fork)
+    try:  # (fork) 设置已经生效: 记录写不进只告警, 后面的重判、规则重写、通知照跑
+        await _record_replaced_cookies(before, config, repo)
+    except Exception as e:
+        logger.warning("cookie replacement not recorded", error=scrub(str(e)))
     if before is not None:  # (fork) 前后值记进修改记录, 可改回
         await record_config_change(repo, dict(before), config.hot.model_dump(mode="json"))
 
@@ -282,6 +285,13 @@ async def update_config(
     return public_config(config)
 
 
+class ConfigRevertResponse(BaseModel):
+    """(fork) 改回设置的结果."""
+
+    reverted: int
+    skipped: list[str]
+
+
 class RestartPendingResponse(BaseModel):
     """(fork) 改了但要重启才生效的设置."""
 
@@ -291,19 +301,20 @@ class RestartPendingResponse(BaseModel):
     """有监督者在场, 可以从界面直接重启 (``POST /system/restart``)."""
 
 
-@router.post("/history/{record_id}/revert", response_model=None, responses={200: {"model": HotSettings}})
+@router.post("/history/{record_id}/revert")
 async def revert_config_change(
     record_id: int, request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
-) -> dict[str, Any]:
-    """(fork) 把这次改过的设置段改回改之前的值 (密钥沿用现在的); 走与保存设置一样的校验, 改回本身也记一条."""
-    old = await previous_sections(repo, record_id)
-    if old is None:
+) -> ConfigRevertResponse:
+    """(fork) 只把这次变了的那几项改回改之前的值; 走与保存设置一样的校验, 改回本身也记一条."""
+    items = await recorded_changes(repo, record_id)
+    if items is None:
         raise HTTPException(status_code=409, detail="这条记录改不回: 不是设置改动、已经改回过, 或留档不在了")
-    current = public_config(config)
-    patch = {key: keep_secrets(value, current.get(key)) for key, value in old.items()}
-    await save_config_patch(patch, config, runtime, repo, origin=request_origin(request))
-    await repo.mark_undo_restored(record_id)
-    return public_config(config)
+    plan = plan_revert(items, public_config(config))
+    if plan.reverted:
+        await save_config_patch(plan.patch, config, runtime, repo, origin=request_origin(request))
+    if not plan.skipped:
+        await repo.mark_undo_restored(record_id)
+    return ConfigRevertResponse(reverted=plan.reverted, skipped=plan.skipped)
 
 
 @router.get("/restart-pending", response_model=RestartPendingResponse)

@@ -6,10 +6,15 @@ from typing import Annotated, Any
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ...app.runtime import AppRuntime
+from ...db.models import FacetKind
+from ...db.repo_types import FacetRename
+from ...db.repository import Repository
+from ...handlers.nfo_field_sync import nfo_sync_payload
 from ...undo import RestoreBlocked, RestoreResult
 from ...undo.store import is_hidden, is_secret_column
 from ...utils.model import to_resp
-from ..deps import RepoDep
+from ..deps import RepoDep, RuntimeDep
 from ..models.undo import (
     UndoColumnChange,
     UndoMissing,
@@ -20,6 +25,7 @@ from ..models.undo import (
     UndoRowChange,
     UndoSkipped,
 )
+from ..support.facet_sync import submit_nfo_sync
 
 logger = structlog.get_logger()
 
@@ -53,6 +59,18 @@ def _row_change(entry: dict[str, Any]) -> UndoRowChange:
             columns.append(UndoColumnChange(column=column, before=_text(old), after=_text(new)))
     label = next((str(row[c]) for c in _LABEL_COLUMNS if row.get(c)), "")
     return UndoRowChange(table=entry["t"], op=op, id=str(row.get("id", "")), label=_text(label) or "", columns=columns)
+
+
+async def _follow_restore(repo: Repository, runtime: AppRuntime, result: RestoreResult) -> None:
+    """放回之后界面直接操作时会跟着做的事: 媒体库接上监视, 改回的名字同步进 NFO."""
+    if runtime.watcher_service:
+        for library_id in result.libraries_restored:
+            if library := await repo.get_library(library_id):
+                runtime.watcher_service.sync_library(library)
+    renames = [FacetRename(kind=FacetKind(kind), old=old, new=new) for kind, old, new in result.renames]
+    payload = nfo_sync_payload(renames, result.films)
+    if payload is not None and await submit_nfo_sync(repo, runtime.config, [payload]):
+        result.notes.append("已提交任务把改回的名字同步进 NFO")
 
 
 def _restore_response(result: RestoreResult) -> UndoRestoreResponse:
@@ -115,13 +133,14 @@ async def get_undo_record(record_id: int, repo: RepoDep) -> UndoRecordDetail:
 
 
 @router.post("/{record_id}/restore")
-async def restore_undo_record(record_id: int, repo: RepoDep) -> UndoRestoreResponse:
+async def restore_undo_record(record_id: int, repo: RepoDep, runtime: RuntimeDep) -> UndoRestoreResponse:
     try:
         result = await repo.restore_undo(record_id)
     except RestoreBlocked as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result is None:
         raise HTTPException(status_code=404, detail="没有这条记录")
+    await _follow_restore(repo, runtime, result)
     logger.info(
         "undo record restored",
         record_id=record_id,
@@ -134,9 +153,10 @@ async def restore_undo_record(record_id: int, repo: RepoDep) -> UndoRestoreRespo
 
 
 @router.post("/batch/{batch}/restore")
-async def restore_undo_batch(batch: str, repo: RepoDep) -> UndoRestoreResponse:
+async def restore_undo_batch(batch: str, repo: RepoDep, runtime: RuntimeDep) -> UndoRestoreResponse:
     result = await repo.restore_undo_batch(batch)
     if result is None:
         raise HTTPException(status_code=404, detail="没有这个批次")
+    await _follow_restore(repo, runtime, result)
     logger.info("undo batch restored", batch=batch, restored=result.restored, missing=len(result.missing))
     return _restore_response(result)

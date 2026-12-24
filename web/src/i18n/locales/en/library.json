@@ -200,9 +200,9 @@
   },
   "batch": {
     "confirmDeleteTitle": "Delete Media Files",
-    "confirmDeleteDesc": "Are you sure you want to delete {{count}} selected media files? This action cannot be undone",
-    "confirmDeleteDesc_one": "Are you sure you want to delete {{count}} selected media file? This action cannot be undone",
-    "confirmDeleteDesc_other": "Are you sure you want to delete {{count}} selected media files? This action cannot be undone",
+    "confirmDeleteDesc": "Are you sure you want to delete {{count}} selected media files? Removed records can be restored from change history.",
+    "confirmDeleteDesc_one": "Are you sure you want to delete {{count}} selected media file? Removed records can be restored from change history.",
+    "confirmDeleteDesc_other": "Are you sure you want to delete {{count}} selected media files? Removed records can be restored from change history.",
     "more": "More",
     "selectedPage": "{{num}} on this page selected",
     "selectAllMatching": "Select all {{total}} (current filter)",
@@ -216,7 +216,7 @@
   },
   "detail": {
     "confirmDeleteTitle": "Delete Media File",
-    "confirmDeleteDesc": "Are you sure you want to delete this media file? This action cannot be undone"
+    "confirmDeleteDesc": "Are you sure you want to delete this media file? Removed records can be restored from change history."
   },
   "filters": {
     "title": "Filters",

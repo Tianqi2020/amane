@@ -13,7 +13,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...undo import Recorder, read_archive, restore, undo_dir
-from ...undo.rows import pk_of, select_rows
+from ...undo.rows import SLIM_COLUMNS, pk_of, select_rows
 from ...utils.name_key import match_key
 from ..models import FacetKind, FacetRule
 from ..undo_models import UndoRecord
@@ -90,7 +90,7 @@ async def snapshot(session: AsyncSession, scope: RenameScope) -> Rows:
         wanted.append(("tag_translations", "translated", names))
     out: Rows = {}
     for table, column, values in wanted:
-        for row in await select_rows(session, table, column, values):
+        for row in await select_rows(session, table, column, values, SLIM_COLUMNS.get(table)):
             if table == "facet_rules" and row["kind"].lower() != scope.kind.value:
                 continue
             out[table, tuple(row[c] for c in pk_of(table))] = row
@@ -139,7 +139,7 @@ async def _reversible(session: AsyncSession, scope: RenameScope) -> tuple[int, d
         return None
     try:
         payload = read_archive(undo_dir(session), record.file).get("payload") or {}
-    except FileNotFoundError:
+    except OSError:
         return None
     same = (payload.get("old"), payload.get("new"), payload.get("films")) == (scope.new, scope.old, list(scope.films))
     return (record.id, datetime.fromisoformat(payload["stamp"])) if same else None

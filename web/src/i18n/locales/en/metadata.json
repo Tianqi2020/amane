@@ -648,7 +648,7 @@
     "deleteFacetsBody_other": "Remove {{count}} categories from all titles",
     "batchDeleteMissing_one": "{{count}} item no longer exists",
     "batchDeleteMissing_other": "{{count}} items no longer exist",
-    "deleteUserTagBody": "Permanently delete user tag \"{{name}}\"? It will be removed from all titles",
+    "deleteUserTagBody": "Delete user tag \"{{name}}\"? It will be removed from all titles; it can be restored from change history",
     "rulesTitle": "Facet rules",
     "rulesHint": "Scrapes rename by alias and drop excluded names. Removing a rule does not change existing titles",
     "rulesDictionaryHint": "Romaji to Japanese name dictionary imported from r18dev, used by scrapes to look names up. Each row is a translation, not a pattern, so there is no need to review them one by one; search here, and you rarely need to delete any",

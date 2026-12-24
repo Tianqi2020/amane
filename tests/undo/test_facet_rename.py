@@ -103,3 +103,13 @@ async def test_translation_change_back_leaves_nothing(repo: Repository, merge: b
     assert again is not None and (again.translated, again.manual) == ("旧译", False)
     assert change is not None and change.facet is not None
     assert [c.metadata_id for c in change.facet.changes] == [meta.id]
+
+
+async def test_program_rename_is_marked_as_such(repo: Repository) -> None:
+    await _film(repo)
+    facet = await _facet_id(repo, FacetKind.STUDIO, "旧片商")
+
+    await repo.rename_facet_change(FacetKind.STUDIO, facet, "新片商", origin="auto")
+
+    records, _ = await repo.list_undo_records(kind="facet_rename")
+    assert [r.origin for r in records] == ["auto"]

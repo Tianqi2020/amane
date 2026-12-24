@@ -9,7 +9,7 @@ from typing import Any
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db.undo_models import UndoRecord
-from .rows import find_rows, pk_of, references, referencing, select_rows
+from .rows import SLIM_COLUMNS, find_rows, pk_of, references, referencing, select_rows
 from .store import clean_value, new_name, undo_dir, write_archive
 
 __all__ = ["BATCH_SIZE", "Recorder", "new_batch", "recording", "referencing"]
@@ -19,6 +19,9 @@ BATCH_SIZE = 200
 
 SWEPT_PARENTS = frozenset({"actors", "directors", "tags", "task_groups"})
 """删掉影片后可能被空条目清理顺手删掉的目标表: 连带记一份, 放回时缺了能一起补回."""
+
+IDENTIFIED = frozenset({"metadata", "actors", "libraries", "media_files"})
+"""指向这些表的行, 留档里带上所指那一条的入库时间."""
 
 type _Key = tuple[str, tuple[Any, ...]]
 
@@ -42,6 +45,7 @@ class Recorder:
         self._roots: dict[_Key, None] = {}
         self._scans: list[tuple[str, str, tuple[Any, ...]]] = []
         self._parents: dict[tuple[str, Any], dict[str, Any]] = {}
+        self._idents: dict[tuple[str, Any], Any] = {}
         self.entries: list[dict[str, Any]] = []
         self.committed = False
         self.side_path = self._dir / f"{self._name}.db"
@@ -72,7 +76,7 @@ class Recorder:
         wanted = tuple(values)
         self._scans.append((table, column, wanted))
         fresh: list[dict[str, Any]] = []
-        for row in await select_rows(self._session, table, column, wanted):
+        for row in await select_rows(self._session, table, column, wanted, SLIM_COLUMNS.get(table)):
             key = _key(table, row)
             if key not in self._before:
                 self._before[key] = row
@@ -114,6 +118,12 @@ class Recorder:
 
     async def _note_parents(self, table: str, rows: list[dict[str, Any]]) -> None:
         for column, target in references(table):
+            if target in IDENTIFIED:  # 编号会被复用: 记下所指那一条的入库时间, 放回时核对
+                wanted = [
+                    r[column] for r in rows if r.get(column) is not None and (target, r[column]) not in self._idents
+                ]
+                for found in await select_rows(self._session, target, "id", wanted):
+                    self._idents[(target, found["id"])] = found.get("created_at")
             if target not in SWEPT_PARENTS:
                 continue
             values = [r[column] for r in rows if r.get(column) is not None and (target, r[column]) not in self._parents]
@@ -137,7 +147,13 @@ class Recorder:
                 }
 
     async def _write(self, entries: list[dict[str, Any]]) -> None:
-        body = {"version": 1, "entries": entries, "parents": list(self._parents.values()), "payload": self.payload}
+        body = {
+            "version": 1,
+            "entries": entries,
+            "parents": list(self._parents.values()),
+            "idents": [[*k, v] for k, v in self._idents.items()],
+            "payload": self.payload,
+        }
         # 压缩和落盘放线程里: 一批几百部时不卡事件循环
         self.record.bytes = await asyncio.to_thread(write_archive, self._dir, self._name, body)
         self.record.file = self._name
@@ -145,10 +161,12 @@ class Recorder:
     async def finish(self) -> None:
         """改完取后像: 没变的行不留; 多出来的子表行记为新增."""
         await self._session.flush()
-        by_table: dict[str, list[tuple[Any, ...]]] = {}
-        for table, values in self._before:
-            by_table.setdefault(table, []).append(values)
-        now = {table: await find_rows(self._session, table, keys) for table, keys in by_table.items()}
+        groups: dict[tuple[str, tuple[str, ...]], list[tuple[Any, ...]]] = {}
+        for (table, values), row in self._before.items():
+            groups.setdefault((table, tuple(row)), []).append(values)
+        now: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
+        for (table, columns), keys in groups.items():  # 后像只取前像有的那几列
+            now.setdefault(table, {}).update(await find_rows(self._session, table, keys, columns))
         for key, before in self._before.items():
             table, values = key
             after = now[table].get(values)
@@ -172,7 +190,7 @@ class Recorder:
                     known.add(key)
                     self.entries.append({"t": key[0], "before": None, "after": _clean(key[0], found), "root": False})
         for table, column, values in self._scans:
-            for row in await select_rows(self._session, table, column, values):
+            for row in await select_rows(self._session, table, column, values, SLIM_COLUMNS.get(table)):
                 key = _key(table, row)
                 if key not in self._before and key not in known:
                     known.add(key)
@@ -201,8 +219,8 @@ class Recorder:
     async def commit(self) -> UndoRecord | None:
         """``stage`` 之后提交事务."""
         record = await self.stage()
+        self.committed = True  # 可能已提交: 取消会在提交做完后才抛出来, 从这里起出什么错都不删留档
         await self._session.commit()
-        self.committed = True
         return record
 
     def discard(self) -> None:
@@ -235,9 +253,9 @@ class Staged:
         return recorder
 
     async def commit(self) -> None:
-        await self._session.commit()
         for recorder in self._recorders:
-            recorder.committed = True
+            recorder.committed = True  # 同 ``Recorder.commit``; 真没提交成的留档由启动核对清掉
+        await self._session.commit()
 
     def discard(self) -> None:
         for recorder in self._recorders:

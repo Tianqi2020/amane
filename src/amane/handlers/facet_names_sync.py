@@ -1164,7 +1164,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
 
     async def _rename(self, kind: FacetKind, entity_id: int, target: str) -> None:
         async with lineage_write("facet_names", decided_by="system", note=f"{kind} → {target}"):
-            change = await self._repo.rename_facet_change(kind, entity_id, target)
+            change = await self._repo.rename_facet_change(kind, entity_id, target, origin="auto")
         if change.item is None:
             raise ValueError("实体已不存在")
 
