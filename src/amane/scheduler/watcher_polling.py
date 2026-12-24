@@ -330,4 +330,4 @@ class GuardedPollingObserver(PollingObserver):
         on_snapshot: Callable[[str, TreeSnapshot], None] | None = None,
     ) -> None:
         emitter = partial(GuardedPollingEmitter, on_snapshot=on_snapshot)
-        BaseObserver.__init__(self, emitter, timeout=timeout)  # pyright: ignore[reportArgumentType]
+        BaseObserver.__init__(self, emitter, timeout=timeout)  # pyright: ignore[reportArgumentType]  # ty: ignore[invalid-argument-type]

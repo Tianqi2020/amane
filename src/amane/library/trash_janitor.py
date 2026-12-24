@@ -15,7 +15,6 @@ from pathlib import Path
 import structlog
 
 from .. import failures
-from ..db.holds import keeps_trash_batch, paths_touch_holds
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
@@ -162,6 +161,8 @@ def batch_kept(batch_dir: Path, keys: frozenset[str]) -> bool:
     (换图、还原等) 没有台账, 按批次里的相对路径认."""
     if not keys:
         return False
+    from ..db.holds import keeps_trash_batch, paths_touch_holds  # 顶层导入会与 crawlers -> library -> db 成环
+
     manifest = read_manifest(batch_dir)
     originals = batch_originals(batch_dir)
     if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
@@ -183,6 +184,8 @@ def held_in_trash(target: Path, library_root: Path, keys: frozenset[str]) -> boo
     top = trash_dir / target.relative_to(trash_dir).parts[0]
     if top.is_dir() and not is_reparse(top) and read_manifest(top) is not None:
         return batch_kept(top, keys)
+    from ..db.holds import paths_touch_holds
+
     return paths_touch_holds([target.relative_to(trash_dir).as_posix()], keys)
 
 

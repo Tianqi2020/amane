@@ -18,7 +18,7 @@ from ...library.recycle import IGNORE_FILE_NAME
 from ...library.rules import TRASH_DIRNAME
 from ...library.trash_janitor import held_in_trash
 from ...media.archive_still import archive_refs
-from ...media.resource_store import META_PLACED
+from ...media.resource_store import META_PLACED, ResourceStore
 from ...media.trailer_retention import sweep_test_mode_state
 from ...utils.threads import in_thread
 from .fs import files_usage, remove_entry
@@ -232,7 +232,7 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
         for row in rows
         if classify_resource(row, live_urls, live_hashes) is kind
         and row.url not in held_urls
-        and row.url_hash not in held_hashes
+        and ResourceStore.url_hash(row.url) not in held_hashes
         and not (protect and (row.meta or {}).get(META_PLACED))
     ]
     # 带落盘记录 / 重下历史的行只删本机文件、记录保留 (和整理清理同一套判断); 其余整行删.
