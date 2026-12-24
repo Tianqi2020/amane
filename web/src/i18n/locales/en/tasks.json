@@ -70,6 +70,10 @@
     "progress": "Progress",
     "logs": "Task Logs"
   },
+  "warnings": {
+    "title": "Finished with problems",
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
+  },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",
   "benchmark": {
@@ -850,6 +854,7 @@
     "running": "Running",
     "done": "Done",
     "failed": "Failed",
+    "cancelled": "Cancelled",
     "doneFailed": "Done, {{count}} follow-up failed",
     "doneFailed_one": "Done, {{count}} follow-up failed",
     "doneFailed_other": "Done, {{count}} follow-ups failed",
@@ -1396,6 +1401,10 @@
           "en": "English"
         }
       },
+      "retried": {
+        "label": "Retry number",
+        "description": "Which queued retry this is after the translation check found problems; set by the app"
+      },
       "confirm_all": {
         "label": "Confirm all",
         "description": "Required when actor IDs are empty and re-translate is on: confirms redoing every actor with an overview (slow)"
@@ -1463,7 +1472,9 @@
   },
   "worker": {
     "pause": "Pause",
-    "resume": "Resume"
+    "resume": "Resume",
+    "pausedByUser": "You paused the task engine at {{time}} (it stays paused after a restart)",
+    "pausedBySystem": "A script paused the task engine at {{time}} (it stays paused after a restart)"
   },
   "groups": {
     "kind": {

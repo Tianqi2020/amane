@@ -111,6 +111,14 @@ def pick_western(scenes: list[Scene], number: WesternNumber, file_path: str | No
     return candidates[int(narrowed.id)] if narrowed is not None else None
 
 
+#: (fork) 多名导演写在一个字符串里, 逗号或顿号隔开; 人名后缀前的逗号 (``, Jr.``) 不是分隔.
+_DIRECTOR_SEP = re.compile(r"[,，、](?!\s*(?:Jr|Sr|II|III|IV)\b)", re.IGNORECASE)
+
+
+def split_directors(text: str) -> list[str]:
+    return [name for part in _DIRECTOR_SEP.split(text) if (name := part.strip())]
+
+
 def to_metadata(scene: Scene, number: str, host: str) -> MediaMetadata:
     """场景 → 元数据. 不填简介与任何图片 / 预告 (这两站不作简介与图片来源); ``number`` 用检索时的番号."""
     actors = [actor for appearance in scene.performers if (actor := actor_of(appearance)) is not None]
@@ -122,7 +130,7 @@ def to_metadata(scene: Scene, number: str, host: str) -> MediaMetadata:
         release=scene.release_date or scene.date or None,
         runtime=runtime_minutes(scene.duration),
         tags=[tag.name for tag in scene.tags if tag.name and not tag.name.startswith(_EDITORIAL_TAG_MARK)],
-        directors=[scene.director] if scene.director.strip() else [],
+        directors=split_directors(scene.director),
         external_id=scene.id or None,
         source_url=f"https://{host}/scenes/{scene.id}" if scene.id and host else None,
     )

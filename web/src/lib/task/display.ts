@@ -95,6 +95,7 @@ const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {
   running: 0,
   done: 0,
   failed: 0,
+  cancelled: 0, // (fork)
 };
 
 export function statusColor(status: TaskStatus): string {
@@ -112,6 +113,17 @@ export function statusColor(status: TaskStatus): string {
   }
 }
 
+/** (fork) 界面上显示的状态: 取消的任务 (库里是 failed) 显示「已取消」, 不当失败. */
+export function shownStatus(
+  task: Pick<TaskListItem, "status" | "cancelled">,
+): TaskStatus | "cancelled" {
+  return task.cancelled ? "cancelled" : task.status;
+}
+
+export function shownStatusColor(task: Pick<TaskListItem, "status" | "cancelled">): string {
+  return task.cancelled ? "gray" : statusColor(task.status);
+}
+
 export function childCountOf(task: TaskListItem): number {
   return task.child_count ?? 0;
 }
@@ -124,5 +136,6 @@ export function childStatusOf(task: TaskListItem): Required<TaskChildStatusCount
     running: s.running ?? 0,
     done: s.done ?? 0,
     failed: s.failed ?? 0,
+    cancelled: s.cancelled ?? 0, // (fork)
   };
 }

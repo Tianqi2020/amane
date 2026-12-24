@@ -291,7 +291,7 @@ MAPPING_CASES: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         _perf(height=0, band_size=0, waist_size=None, cup_size=""),
         {"height": None, "bust": None, "waist": None, "hip": None, "cup": None},
     ),
-    ("消歧义作 tagline", _perf(disambiguation="(1990)"), {"tagline": "(1990)"}),
+    ("只有年份的消歧义不是一句话介绍", _perf(disambiguation="(1990)"), {"tagline": None}),
     (
         "别名去重并去掉与名字相同的",
         _perf(aliases=["Alice", "Ally", "Ally", "ＡＬＬＹ2"]),

@@ -26,6 +26,7 @@
     "missing": "Missing"
   },
   "new": "New",
+  "deliveryStart": "Streaming since {{date}}",
   "notInSource": "Gone from source",
   "unlisted": "Not on the DMM list",
   "actorHints": {

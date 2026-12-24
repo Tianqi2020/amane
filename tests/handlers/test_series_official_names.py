@@ -178,12 +178,12 @@ async def test_unusable_snapshots_are_not_evidence(repo: Repository, marks: dict
     [
         pytest.param(
             [{"official": {"series": MAKER}, "dmm": {"series": None}}],
-            "系列名只有 片商官网 给; DMM 或 r18 收录了 X-0, 但没有挂系列",
+            "没有官方编号: 系列名只有 片商官网 给; DMM 或 r18 收录了 X-0, 但没有挂系列",
             id="listed-without-series",
         ),
         pytest.param(
             [{"wayback_official": {"series": MAKER}, "local_nfo": {"series": MAKER}, "wayback_dmm": {"title": "t"}}],
-            "系列名只有 片商官网 给; DMM 与 r18 没有 X-0 (没上架或已下架)",
+            "没有官方编号: 系列名只有 片商官网 给; DMM 与 r18 没有 X-0 (没上架或已下架)",
             id="not-listed",
         ),
         pytest.param(
@@ -197,7 +197,7 @@ async def test_unusable_snapshots_are_not_evidence(repo: Repository, marks: dict
         # 旧快照、别的系列名、旧 NFO 都不算来源
         pytest.param(
             [{"official": {"series": MAKER, "_stale": {}}, "dmm": {"series": OTHER}, "local_nfo": {"series": MAKER}}],
-            "现在没有网站给这个系列名; DMM 或 r18 收录了 X-0, 但没有挂系列",
+            "没有官方编号: 现在没有网站给这个系列名; DMM 或 r18 收录了 X-0, 但没有挂系列",
             id="no-source",
         ),
         pytest.param([], "现在没有网站给这个系列名", id="no-films"),

@@ -762,15 +762,24 @@ async def test_mono_button_fetches_full_performer_list() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
-    [RequestError(_PERFORMER_URL, "boom"), "<html></html>", "<a href='/x/'>他社</a>"],
-    ids=["error", "empty", "no_actress_links"],
+    ["<html></html>", "<a href='/x/'>他社</a>"],
+    ids=["empty", "no_actress_links"],
 )
-async def test_mono_performer_fetch_failure_or_shorter_keeps_page_list(failure: object) -> None:
+async def test_mono_shorter_performer_fragment_keeps_page_list(failure: object) -> None:
     client = AsyncMock(spec=HttpClient)
     client.get_html.side_effect = [_mono_with_button(["甲", "乙"]), failure]
     meta = await DmmCrawler(client)._scrape_mono(_MONO_CID_URL, {})
     assert meta is not None
     assert [a.name for a in meta.actors] == ["甲", "乙"]
+
+
+@pytest.mark.asyncio
+async def test_mono_performer_fetch_failure_is_not_a_complete_list() -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.side_effect = [_mono_with_button(["甲", "乙"]), RequestError(_PERFORMER_URL, "boom")]
+    meta = await DmmCrawler(client)._scrape_mono(_MONO_CID_URL, {})
+    assert meta is not None
+    assert (meta.actors, meta.partial) == ([], ["cast"])
 
 
 _MOON_DIGITAL_URL = "https://video.dmm.co.jp/av/content/?id=moon00003&i3_ref=search"

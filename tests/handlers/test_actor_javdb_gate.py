@@ -189,14 +189,23 @@ async def test_startup_cleanup_cancels_followups_that_no_longer_qualify(repo: Re
 
 @pytest.mark.parametrize(
     ("field", "sides"),
-    [("hip", (92, 86)), ("waist", (92, 58)), ("hip", (108, 85)), ("height", (150, 165))],
+    [("height", (150, 165))],
 )
 def test_body_tie_with_a_big_gap_is_a_conflict(field: str, sides: tuple[int, int]) -> None:
-    """吉沢明歩 hip 92/86、春菜はな waist 92/58 与 hip 108/85 型: 同票差得太多不按顺序取, 记待审 (即使库内为空)."""
+    """身高同票差得太多不按顺序取, 记待审 (即使库内为空)."""
     res = _resolve(
         {"minnano": _meta(**{field: sides[0]}), "av_league": _meta(**{field: sides[1]})}, ["minnano", "av_league"]
     )
     assert [v.field for v in res.conflicts] == [field] and not res.tiebreaks
+
+
+@pytest.mark.parametrize(("field", "sides"), [("hip", (92, 86)), ("waist", (92, 58)), ("hip", (108, 85))])
+def test_measurement_tie_with_a_big_gap_is_settled_by_order(field: str, sides: tuple[int, int]) -> None:
+    """(审计第三轮) 三围各站本来就写得不一样: 同票差得再多也按来源顺序定, 不请人看 (定法记在 ``settled``)."""
+    res = _resolve(
+        {"minnano": _meta(**{field: sides[0]}), "av_league": _meta(**{field: sides[1]})}, ["minnano", "av_league"]
+    )
+    assert not res.conflicts and res.votes[field].winner == sides[0] and res.votes[field].settled
 
 
 def test_body_tie_within_the_gap_still_goes_by_order() -> None:

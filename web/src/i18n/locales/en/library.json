@@ -126,6 +126,7 @@
       "move_failed": "Move failed",
       "link_in_path": "The source folder or a parent is a directory link; left alone",
       "other_version_present": "Another version or part of the same film is still in the source folder",
+      "other_version_unknown": "Could not read the source folder to rule out other versions; nothing was removed",
       "neighbour_unresolved": "A film in the same folder has unresolvable product paths, so products cannot be excluded",
       "not_image": "Not an image, inside a stills or actors folder; not claimed"
     },

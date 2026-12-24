@@ -118,6 +118,8 @@ class TranslationRecorder:
     """(fork) 上面那些请求各是哪个字段的."""
     plot_residue: bool = False
     """(fork) 定稿的简介译文里还夹着漏译的日文 (``llm/term_keep.py`` 的口径)."""
+    plot_flawed: bool = False
+    """(fork) 定稿的简介译文采用了, 但译后检查还有毛病 (``llm/translation_check.py`` 可以先用的那一档)."""
     plot_kept: bool = False
     """(fork) 这次没拿到可用的简介译文, 库里已有的中文简介留着没动."""
 
@@ -156,6 +158,13 @@ def record_plot_residue() -> None:
     recorder = _collector.get()
     if recorder is not None:
         recorder.plot_residue = True
+
+
+def record_plot_flawed() -> None:
+    """(fork) 定稿的简介译文还有译后检查查出的毛病."""
+    recorder = _collector.get()
+    if recorder is not None:
+        recorder.plot_flawed = True
 
 
 def record_plot_kept() -> None:

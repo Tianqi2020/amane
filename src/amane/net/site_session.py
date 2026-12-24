@@ -44,6 +44,7 @@ from urllib.parse import urlparse
 
 import structlog
 
+from .. import failures  # (fork)
 from .cookie_import import registered_domain
 
 if TYPE_CHECKING:
@@ -613,7 +614,8 @@ class SessionStore:
     def _notify_suspension(self, site: str, until: float | None) -> None:
         if self.on_suspension is not None:
             try:
-                self.on_suspension(site, until)
+                with failures.watch("suspension_notify", "账号停用的提示没发出来"):
+                    self.on_suspension(site, until)
             except Exception:
                 logger.warning("suspension listener failed", site=site, exc_info=True)
 
@@ -641,12 +643,15 @@ class SessionStore:
         if path is None:
             return
         target = path.with_name(f"{path.name}.bad-{int(self.wall_clock())}")
+        title = "站点状态文件坏了, 账号停用与额度记录已从空开始"  # (fork)
         try:
             path.replace(target)
-        except OSError:
+        except OSError as exc:
             logger.warning("site state file unreadable and could not be set aside, starting empty", path=str(path))
+            failures.note("site_state_broken", title, exc, threshold=1, hint="如有账号被停用过, 请先别大量刮削")
             return
         logger.warning("site state file unreadable, set aside and starting empty", path=str(path), kept=str(target))
+        failures.note("site_state_broken", title, f"原文件已改名为 {target.name}", threshold=1, hint="请人工核对")
 
     def _apply_state(self, session: SiteSession) -> None:
         entry = self._state.get(session.site)
@@ -689,16 +694,18 @@ class SessionStore:
         self._state = merged
         tmp = self._state_path.with_name(self._state_path.name + ".tmp")
         try:
-            self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps({"sites": merged}, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self._state_path)
+            with failures.watch("site_state_save", "站点状态存不下, 重启后额度与停用记录会丢"):
+                self._state_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(json.dumps({"sites": merged}, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(self._state_path)
         except OSError as exc:
             logger.warning("persisting site state failed", error=type(exc).__name__)
 
     def _notify(self, site: str, *, lost: bool) -> None:
         if self.on_login_state is not None:
             try:
-                self.on_login_state(site, lost)
+                with failures.watch("login_notify", "掉登录的提示没发出来"):
+                    self.on_login_state(site, lost)
             except Exception:
                 logger.warning("login state listener failed", site=site, exc_info=True)
 

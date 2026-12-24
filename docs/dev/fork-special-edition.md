@@ -98,3 +98,7 @@
 - **「特典版」标签 (不论哪个站)**: 标题 / 片长的取值来源快照被 `decide_edition` 判为特典版 (标题标记、商品编号后缀、片长) 就加标签 (`special_edition.has_special_edition(kinds=...)`), 不再只认 DMM / r18dev 自己标的版次.
 - **重制版归入原系列**: 系列名含「リマスター」(`editions.is_remaster_series`, 如「AIリマスター（片商）」) 的快照给的系列不采用, 取链上原版给的系列; 只有重制版给了系列时留空. `field_notes["series"]` 记 `remaster_series_skipped:<快照键>`.
 - **规则转人工的待审行 (没有旧 NFO 也建)**: `AggregateResult.rule_reviews` -> `ScrapeHandler._sync_rule_reviews` -> `Repository.sync_rule_reviews`. 两种: 发售日单一来源且与别处相差一年以上 (字段 release, 理由写取值站与每个对照站、差多少天), 版次待定 (字段 title, 理由与证据列出各来源的版次). 行是 `NfoFieldReview` `PENDING`, `nfo_value` 存另一来源的值 (供「选这个」), `online_value` 存当前取值, 理由以「规则: 发售日单一来源」/「规则: 版次待定」开头; 重刮只替换这类行, 不碰人工处理过的行 / 旧 NFO 判定行 / 被锁或范围外的字段; 这次不再成立的旧行撤掉.
+
+## 版次待定 (fork)
+
+文件片长与任一来源片长相差不超过 2 分钟或 2% 时, 版次就是那个来源的版次 (有普通版对得上取普通版; 与重制版片长相同仍按原判法). 与各版本都对不上的按普通版取值, 不进「NFO 字段」待审 (没有可选的东西), 影片详情接口给 `edition_gap_minutes`, 页面显示一条说明; 以前留下的这类待审行由重算采用时撤掉. 只有「分不出原版与重制版」仍进待审.

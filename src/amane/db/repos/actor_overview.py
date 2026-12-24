@@ -8,11 +8,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal
 
-from sqlmodel import col, delete, select
+from sqlmodel import and_, col, delete, or_, select
 
 from ...utils.collections import unique_ids
 from ..actor_overview import normalize_source, overview_source, overview_status, source_hash
-from ..models import Actor, ActorOverviewTranslation, ActorPushMark, OverviewTranslationStatus
+from ..models import (
+    Actor,
+    ActorOverviewTranslation,
+    ActorPushMark,
+    ActorTaglineTranslation,
+    OverviewTranslationStatus,
+)
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, chunks
 
@@ -52,6 +58,11 @@ async def move_overview_records(session: AsyncSession, source_ids: Sequence[int]
             session.add(ActorOverviewTranslation.model_validate(moved.model_dump()))
     await session.flush()
     await delete_overview_records(session, source_ids)
+
+
+MAX_OVERVIEW_ATTEMPTS = 4
+"""(fork) 同一段原文因译文不合格累计失败这么多次 (首次加 3 次重试) 后不再自动重试; 手动重译不受限."""
+_QUALITY_FAILURES = ("invalid_output", "names_altered")
 
 
 class ActorOverviewRepoMixin(RepositoryMixinBase):
@@ -116,7 +127,13 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 .where(
                     col(ActorOverviewTranslation.actor_id) == col(Actor.id),
                     col(ActorOverviewTranslation.source_hash) == col(Actor.overview_hash),
-                    col(ActorOverviewTranslation.status) != OverviewTranslationStatus.FAILED,
+                    or_(
+                        col(ActorOverviewTranslation.status) != OverviewTranslationStatus.FAILED,
+                        and_(  # (fork) 试满次数就停
+                            col(ActorOverviewTranslation.attempts) >= MAX_OVERVIEW_ATTEMPTS,
+                            col(ActorOverviewTranslation.error_kind).in_(_QUALITY_FAILURES),
+                        ),
+                    ),
                 )
                 .exists()
             )
@@ -192,6 +209,43 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
             session.add(existing)
             await session.commit()
             return True
+
+    async def list_actor_taglines(self, actor_ids: Sequence[int] | None = None) -> list[str]:
+        """(fork) 有一句话介绍的演员的全部写法 (去重, 排序); ``actor_ids`` 为 None = 全部演员."""
+        async with self._session() as session:
+            stmt = select(Actor.tagline).where(col(Actor.tagline).is_not(None), col(Actor.tagline) != "")
+            if actor_ids is None:
+                return sorted({str(t) for t in (await session.exec(stmt)).all() if t})
+            found: set[str] = set()
+            for part in chunks(unique_ids(actor_ids)):
+                found.update(str(t) for t in (await session.exec(stmt.where(col(Actor.id).in_(part)))).all() if t)
+            return sorted(found)
+
+    async def tagline_translations(self, texts: Sequence[str | None]) -> dict[str, ActorTaglineTranslation]:
+        """(fork) 原文 -> 译文记录; 没有记录的不出现."""
+        by_hash = {source_hash(t): t for t in texts if t}
+        out: dict[str, ActorTaglineTranslation] = {}
+        async with self._session() as session:
+            for part in chunks(list(by_hash)):
+                rows = await session.exec(
+                    select(ActorTaglineTranslation).where(col(ActorTaglineTranslation.source_hash).in_(part))
+                )
+                out.update({by_hash[r.source_hash]: r for r in rows})
+        return out
+
+    async def save_tagline_translation(self, record: ActorTaglineTranslation) -> None:
+        """(fork) 写 (覆盖同一原文的) 一句话介绍译文; ``attempts`` 累加."""
+        async with self._write_session() as session:
+            existing = await session.get(ActorTaglineTranslation, record.source_hash)
+            if existing is None:
+                session.add(record)
+            else:
+                for name in ("status", "translated_text", "target_lang", "model", "error_kind"):
+                    setattr(existing, name, getattr(record, name))
+                existing.attempts += record.attempts
+                existing.updated_at = _utcnow()
+                session.add(existing)
+            await session.commit()
 
     async def get_overview_push_digests(self, actor_ids: Sequence[int]) -> dict[int, str]:
         ids = unique_ids(actor_ids)

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import TaskType
 from ..db.task_group_context import as_system_origin
 from ..handlers.models import JavlibrarySyncPayload
@@ -55,7 +56,8 @@ class JavlibrarySyncAuto:
         await asyncio.sleep(FIRST_DELAY)
         while True:
             try:
-                task_id = await self.tick()
+                with failures.watch("javlibrary_auto", "JavLibrary 自动同步检查一直失败"):
+                    task_id = await self.tick()
             except Exception:
                 logger.warning("javlibrary sync auto check failed", exc_info=True)
             else:

@@ -4,6 +4,7 @@ from .actor_trust import router as actor_trust_router  # (fork)
 from .actors import router as actors_router
 from .agent import router as agent_router
 from .agent_agui import router as agent_agui_router
+from .backups import router as backups_router  # (fork) 数据库备份明细
 from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
 from .cloud115 import router as cloud115_router  # (fork) 115 网盘整理
@@ -89,6 +90,7 @@ router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
+router.include_router(backups_router)  # (fork)
 router.include_router(discard_keys_router)
 router.include_router(files_router)
 router.include_router(holds_router)  # (fork) 暂停处理

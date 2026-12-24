@@ -494,7 +494,7 @@ async def test_source_view_counts_default_and_choice(repo: Repository) -> None:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_mgstage_hints_and_details(repo: Repository) -> None:
-    """检索键线索取关联系列名下影片的 MGStage 快照系列名 (多的在前); 详情只补只在 MGStage 有、没有发售日的作品, 不覆盖已有值."""
+    """检索键线索取关联系列名下影片的 MGStage 快照系列名 (多的在前); 详情只补只在 MGStage 有、没有发售日的作品, 发售日不覆盖已有值, 片长以详情页为准."""
     _, catalog_id = await _link(repo, "系列甲")
     await repo.upsert_metadata("224AB-001", series="系列甲", raw={"mgstage": {"series": "系列甲 MGS"}})
     await repo.upsert_metadata("AB-002", series="系列甲", raw={"mgstage": {"series": "系列甲 MGS"}})
@@ -518,9 +518,11 @@ async def test_mgstage_hints_and_details(repo: Repository) -> None:
     await repo.save_series_work_details(
         [WorkDetailUpdate(todo[0].id, "2022-02-02", 120), WorkDetailUpdate(9999, "x", 1)]
     )
-    await repo.save_series_work_details([WorkDetailUpdate(todo[0].id, "2030-01-01", 60)])  # 已有值不覆盖
+    await repo.save_series_work_details(
+        [WorkDetailUpdate(todo[0].id, "2030-01-01", 60)]
+    )  # 发售日不覆盖; 片长以详情页为准
     rows = {w.number: w for w in await repo.list_series_catalog_works(catalog_id)}
-    assert (rows["CD-001"].release, rows["CD-001"].runtime_mins) == ("2022-02-02", 120)
+    assert (rows["CD-001"].release, rows["CD-001"].runtime_mins) == ("2022-02-02", 60)
     assert await repo.list_mgstage_only_without_release(catalog_id, 10) == []
 
     await repo.set_series_catalog_mgstage(catalog_id, "系列甲 MGS_0")

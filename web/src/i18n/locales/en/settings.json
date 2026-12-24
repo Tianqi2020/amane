@@ -30,6 +30,7 @@
     "legacy_cleanup": "Legacy file cleanup",
     "trash": "Trash",
     "sources": "Sources",
+    "backup": "Database backups",
     "r18": "r18.dev database",
     "javlibrary_sync": "JavLibrary sync",
     "forum": "Forum download",
@@ -181,6 +182,7 @@
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" and \"not in source\" filters and the marks on cards use the items selected here. Entries missing any of them while some source has not answered are checked online automatically (not when \"Retry fallback sites after recovery\" is off)",
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
+    "backup": "Tiered retention for database backups, counted per database: the latest few, the last one of each recent day that has a backup, and the last one of each recent week that has a backup; a backup is kept if any rule matches, and identical backups less than 10 minutes apart count as the last one only. Only <database>.db.<note>.bak files are recognized; only backups that pass the integrity check are deleted, and nothing is deleted for a database without one. When a main table suddenly loses more than half of its rows, the last backup before that is kept for 30 more days; when the database in use has less than half of the newest backup, nothing is deleted for it. Every deletion is logged",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check",
@@ -3649,6 +3651,28 @@
       "auto_purge": {
         "label": "Automatic cleanup",
         "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand under Data › Usage & cleanup. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
+      }
+    },
+    "backup": {
+      "enabled": {
+        "label": "Automatic cleanup",
+        "description": "Delete expired backups after each backup, after startup and once a day. When off, clean up by hand under Data › Usage & cleanup"
+      },
+      "keep_last": {
+        "label": "Latest backups to keep",
+        "description": "This many latest backups of each database are always kept, even over the size cap"
+      },
+      "keep_days": {
+        "label": "Daily backups",
+        "description": "Keep the last backup of each of this many recent days that have one"
+      },
+      "keep_weeks": {
+        "label": "Weekly backups",
+        "description": "Keep the last backup of each of this many recent weeks that have one (weeks start on Monday)"
+      },
+      "max_total_gb": {
+        "label": "Size cap (GB)",
+        "description": "Cap for all database backups together; above it the oldest are deleted, the latest ones of each database stay. 0 means no cap"
       }
     },
     "javlibrary_sync": {

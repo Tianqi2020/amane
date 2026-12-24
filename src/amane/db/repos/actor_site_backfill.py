@@ -14,6 +14,19 @@ from .base import RepositoryMixinBase, acquire_write_lock
 
 
 class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
+    async def list_actors_with_image(self, url: str) -> list[tuple[int, str, dict]]:
+        """(fork) 头像候选里有 ``url`` 的演员: ``(id, 展示名, raw)``. 判两人是否在用同一张图."""
+        async with self._session() as session:
+            images = func.json_each(Actor.image_urls).table_valued("value")
+            stmt = select(Actor.id, Actor.name, Actor.raw).where(
+                select(images.c.value).where(images.c.value == url).exists()
+            )
+            return [
+                (int(i), str(name), dict(raw or {}))
+                for i, name, raw in (await session.exec(stmt)).all()
+                if i is not None
+            ]
+
     async def list_backfilled_sites(self) -> set[str]:
         """已记录的站 (老站基线与排过补抓的新站)."""
         async with self._session() as session:
@@ -77,7 +90,7 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 if without_image:
                     missing.add("image_urls")
                 missing -= set(locked or ())
-                if missing:
+                if missing and actor_id is not None:
                     out.append((int(actor_id), missing, set(str(sites or "").split(",")) - {""}, set(locked or ())))
             return out
 

@@ -53,6 +53,10 @@
     "progress": "进度",
     "logs": "任务日志"
   },
+  "warnings": {
+    "title": "做完了, 但有问题",
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
+  },
   "empty": "暂无任务",
   "listLoadFailed": "任务列表加载失败",
   "benchmark": {
@@ -775,6 +779,7 @@
     "running": "运行中",
     "done": "已完成",
     "failed": "失败",
+    "cancelled": "已取消",
     "doneFailed": "已完成, 后续失败 {{count}}",
     "donePending": "已完成, 后续排队 {{count}}"
   },
@@ -1317,6 +1322,10 @@
           "en": "英文"
         }
       },
+      "retried": {
+        "label": "排队再试次数",
+        "description": "译后检查有毛病而排队再试的第几次, 由程序填写"
+      },
       "confirm_all": {
         "label": "确认全部重新翻译",
         "description": "演员 ID 为空且重新翻译时必须开启, 确认对全部有简介的演员重做 (耗时长)"
@@ -1382,7 +1391,9 @@
   },
   "worker": {
     "pause": "暂停",
-    "resume": "恢复"
+    "resume": "恢复",
+    "pausedByUser": "你在 {{time}} 暂停了任务引擎（重启后仍是暂停）",
+    "pausedBySystem": "脚本或线程在 {{time}} 暂停了任务引擎（重启后仍是暂停）"
   },
   "groups": {
     "kind": {

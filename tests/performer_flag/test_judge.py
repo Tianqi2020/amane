@@ -630,3 +630,18 @@ def test_name_only_prompt_needs_the_primary_name_or_a_credit(
     )
     assert result.actors[1].level is FlagLevel.NAME_ONLY
     assert result.actors[1].prompted is prompted
+
+
+def test_name_only_match_is_not_a_category_conflict() -> None:
+    """(fork) 两个来源说法不一、但只是同名: 不算冲突."""
+    result = judge(
+        [
+            entry("a", "星野あめり", cats=(C.NEWHALF,)),
+            entry("b", "星野あめり", source=ListSource.AV_SOMURIE, cats=(C.CROSSDRESSER,)),
+        ],
+        [],
+        [actor(1, "星野あめり")],
+        [film(10, "ZZZ-009", web=("星野あめり",))],
+    )
+    assert result.actors[1].level is FlagLevel.NAME_ONLY
+    assert not result.actors[1].category_conflict

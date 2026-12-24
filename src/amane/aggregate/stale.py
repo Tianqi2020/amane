@@ -96,7 +96,8 @@ def retry_decision(snapshot: object, now: datetime | None = None) -> str:
         return "refetch"
     reason = stale_reason(snapshot)
     if reason is None:
-        return "reuse"
+        # (fork) 上次有页面没取到 (``MediaMetadata.partial``): 不当定论, 再请求一次, 请求不到仍用这份
+        return "retry" if isinstance(snapshot, Mapping) and snapshot.get("partial") else "reuse"
     if reason in PINNED_REASONS:
         return "refetch"
     if not is_failure_reason(reason):
@@ -181,15 +182,26 @@ def is_rescue_rejudgeable(snapshot: object) -> bool:
     )
 
 
+NFO_RELEASE_REASON_PREFIX = "旧 NFO 导入的身份判定"
+"""(fork) 旧版本把旧 NFO 导入时的判定记成放行 (``released``). 旧 NFO 不是依据 (用户定), 这样的记录作废: 不当放行, 重算时按现在的证据重判."""
+
+
+def _is_release_mark(mark: object) -> bool:
+    return (
+        isinstance(mark, Mapping)
+        and mark.get("state") == IDENTITY_RELEASED
+        and not str(mark.get("reason") or "").startswith(NFO_RELEASE_REASON_PREFIX)
+    )
+
+
 def is_identity_released(snapshot: object) -> bool:
-    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
-    return isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED
+    return isinstance(snapshot, Mapping) and _is_release_mark(snapshot.get(IDENTITY_MARK))
 
 
 def released_dims(snapshot: object) -> dict[str, Any] | None:
     """``released`` 标记里记的比对维度 (放行时这个站的日期、片长、演员、标题); 没有或不是 released 为 None."""
     mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
-    if isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED and isinstance(mark.get("dims"), Mapping):
+    if isinstance(mark, Mapping) and _is_release_mark(mark) and isinstance(mark.get("dims"), Mapping):
         return dict(mark["dims"])
     return None
 

@@ -29,12 +29,17 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..db.models import Resource
 from ..db.repos.base import acquire_write_lock
 from ..db.shielded import new_session
 from ..net.egress import EgressPolicy
 from ..net.http import RemoteInfo, _replace_with_retry
 from ..sources import resource_context as rc
+from .content_check import DEFECT_TRUNCATED, content_defect  # (fork) 坏文件不采用
 from .cover_watermark import carries_stamp, is_watermarked_url  # (fork) javdb 水印
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
@@ -51,11 +56,12 @@ from .placeholders import (
     size_calibrated,
 )
 from .placeholders import is_placeholder_url as _is_placeholder_url
+from .rejections import RETRY_DAYS, Rejection, RejectionLedger, retry_requested  # (fork) 拒收记录
 from .stills_round import (  # (fork) 下架片剧照兜底
     VERDICT_STAMPED,
     VERDICT_TRANSIENT,
     ExtrafanartReport,
-    acquire_site_extrafanart,
+    acquire_still_set,
     is_archive_key,
 )
 
@@ -75,6 +81,9 @@ _PLACEHOLDER_FLUSH_SECONDS = 5.0
 """(fork) 占位记录变动后最多延迟这么久合并写盘一次."""
 
 RESOURCE_URL_PREFIX = "/api/resources"
+
+_REMEMBERED_REJECTIONS = frozenset({rc.OUTCOME_PLACEHOLDER_REJECTED, rc.OUTCOME_NOT_IMAGE})
+"""(fork) 这几类「不采用」记下来 (``media/rejections``); 下载失败、404 之类不记."""
 
 DISCARDED_DIRNAME = "discarded"
 """(fork) 数据目录下放弃置片文件的文件夹: ``discarded/resources/<分片>/<文件>`` 与 ``discarded/resources-sr/...``, 相对结构同原处.
@@ -134,6 +143,8 @@ META_PLACEHOLDER = "placeholder"
 但 ``resolve`` / ``acquire`` 当它不存在 (候选链继续往下找); ``checked_at`` 是上次重试下载的时间, 按重刮核对间隔节流.
 下载到正常图换掉它时这一项随旧值进 history 并移除."""
 PLACEHOLDER_RETRY_HOURS = 24
+META_BROKEN = "broken"
+"""(fork) ``meta["placeholder"]["broken"]``: 存量体检认出的缺陷名 (``content_check``); 只对当时那份内容 (``sha256``) 有效, 重下到好文件即失效."""
 META_STAMP = "stamp"
 """(fork) javdb 水印: 带水印来源 (``cover_watermark.is_watermarked_url``) 的行核对过没有水印时记 ``meta["stamp"] = {"score"}``, 不再重算;
 核出带水印 (或判断不了) 时改记进 ``meta["placeholder"]`` (``{"stamp": 得分, "detected_at"}``), 与占位图一样当作没有这张图
@@ -222,6 +233,12 @@ def _stamp_flagged(record: Resource) -> bool:
     """(fork) javdb 水印: 这行核出过带水印 (``META_STAMP``)."""
     placeholder = (record.meta or {}).get(META_PLACEHOLDER)
     return isinstance(placeholder, dict) and META_STAMP in placeholder
+
+
+def _broken_flagged(record: Resource) -> bool:
+    """(fork) 存量体检 (``media/image_upkeep``) 标过的坏文件: 网页当图片存下来的、截断的图."""
+    mark = (record.meta or {}).get(META_PLACEHOLDER)
+    return isinstance(mark, dict) and META_BROKEN in mark and mark.get("sha256") == record.content_hash
 
 
 def _has_provenance(record: Resource) -> bool:
@@ -328,6 +345,7 @@ class ResourceStore:
         # 重启后的第一次打开详情页又去上游取一遍 (Q201 复发).
         self._upstream_placeholders: OrderedDict[str, float] = OrderedDict()
         self._placeholder_memory_path = base_dir.parent / _PLACEHOLDER_MEMORY_FILE
+        self._rejections = RejectionLedger(base_dir.parent)  # (fork) 下到了但不采用的网址
         self._placeholder_dirty = False  # (fork) 占位记录有未落盘的变动
         self._placeholder_flush_handle: asyncio.TimerHandle | None = None
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
@@ -459,7 +477,8 @@ class ResourceStore:
             or is_no_image_name(
                 record.url
             )  # (fork) 网址文件名是「无图」(img_no / noimage ...) 的也当占位图, 缓存命中不再提供
-            or _stamp_flagged(record)  # (fork) javdb 水印
+            or (_stamp_flagged(record) and is_watermarked_url(record.url))  # (fork) javdb 水印
+            or _broken_flagged(record)  # (fork) 体检认出的坏文件
         )
 
     async def _mark_placeholder_locked(self, record: Resource) -> None:
@@ -582,6 +601,10 @@ class ResourceStore:
         record = await self.get_by_url(url)
         cached: Path | None = None
         placeholder_row = False
+        # (fork) 按旧规则打过水印标记、现在不算带水印来源的行 (演员头像): 摘掉标记照缓存用, 不再重下
+        if record is not None and _stamp_flagged(record) and not is_watermarked_url(record.url):
+            await self._patch_meta_locked(url, {}, (META_PLACEHOLDER,))
+            record = await self.get_by_url(url)
         if record is not None:
             if self._row_is_placeholder(record):
                 await self._mark_placeholder_locked(record)
@@ -633,6 +656,19 @@ class ResourceStore:
                     CHECK_SOURCE_GONE
                 )  # (fork) 与已有占位行的分支同义: 剧照兜底按「已下架」判, 不当瞬时失败
             return cached if reason == REASON_REMOTE_CHANGED else None
+        # (fork) 上次下到了但判定不采用 (占位图、水印图等): 沿用结论, 不再下载. 远端变了的 (内容可能换了) 照常下.
+        if (
+            cached is None
+            and reason != REASON_REMOTE_CHANGED
+            and recheck_hours != 0  # 0: 调用方要求现在就核对
+            and (known := self._known_rejection(url)) is not None
+        ):
+            logger.debug("resource rejected before, not downloading again", url=url, reason=known.reason)
+            if verdict_out is not None:
+                verdict_out.append(known.check)
+                if known.stamped:
+                    verdict_out.append(VERDICT_STAMPED)
+            return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
 
@@ -655,6 +691,16 @@ class ResourceStore:
                     verdict_out.append(VERDICT_TRANSIENT)
             if outcome == rc.OUTCOME_PLACEHOLDER_REJECTED:
                 self._note_upstream_placeholder(url)
+            # (fork) 只按大小怀疑的 (min_bytes / ratio) 随设置与下一份内容而变, 不记; 水印疑似记
+            remembered = outcome in _REMEMBERED_REJECTIONS or info.get("suspect") == META_STAMP
+            if remembered and not info.get("download"):
+                self._rejections.note(
+                    url,
+                    check,
+                    str(info.get("suspect") or info.get("defect") or outcome),
+                    stamped=info.get("suspect") == META_STAMP,
+                    sha256=sha256,
+                )
             await rc.note_resource_fetch(
                 url,
                 outcome,
@@ -725,6 +771,17 @@ class ResourceStore:
                     status=statuses[-1] if statuses else None,
                 )
             mime = detect_media_type(tmp)
+            # (fork) 调用方说明了要图片 / 视频时, 网页、播放列表、截断的图不采用
+            defect = await asyncio.to_thread(content_defect, tmp) if kind is not None or image_only else None
+            if defect is not None:
+                logger.warning("downloaded file is broken, not adopted", url=url, defect=defect)
+                failed_download = {"download": "failed"} if defect == DEFECT_TRUNCATED else {}
+                return await rejected(
+                    CHECK_CHANGED_UNFETCHED,
+                    {"defect": defect, **failed_download},
+                    rc.OUTCOME_NOT_IMAGE,
+                    content_type=mime,
+                )
             if image_only and not is_image_mime(mime):
                 logger.warning("resource is not an image", url=url, mime=mime)
                 return await rejected(CHECK_CHANGED_UNFETCHED, {"mime": mime}, rc.OUTCOME_NOT_IMAGE, content_type=mime)
@@ -865,6 +922,7 @@ class ResourceStore:
                 await session.commit()
             if self._upstream_placeholders.pop(url, None) is not None:  # 拿到了正常内容, 以前记下的占位作废
                 self._mark_placeholder_dirty()
+            self._rejections.forget(url)  # (fork)
             # 第一层观测 (旁路, 失败只记 error): 首次采用 ok; 已有记录的重下按内容有没有变分开记.
             await rc.note_resource_fetch(
                 url,
@@ -888,7 +946,7 @@ class ResourceStore:
                 self._note_suspect(url, kind, new_size, new_hash, REASON_UNCALIBRATED, None)
             else:
                 self._forget_suspect(url)  # 同一网址后来被正常采用: 清单里的旧疑似项作废
-            if reason == REASON_REMOTE_CHANGED and not unchanged:
+            if (reason == REASON_REMOTE_CHANGED or placeholder_row) and not unchanged:
                 await self._mark_dependents_stale(url)
             return dest
         finally:
@@ -924,13 +982,15 @@ class ResourceStore:
     ) -> None:
         """记进待审清单. 清单写不进去 (文件被占用 / 坏了又没能保留) 只告警: 不能影响「这次采不采用」的结论."""
         try:
-            self._ledger.add_suspect(url, kind, size, sha256, reason, old_size)
+            with failures.watch("placeholder_note", "疑似占位图记不进待审清单"):
+                self._ledger.add_suspect(url, kind, size, sha256, reason, old_size)
         except OSError as e:
             logger.warning("cannot record suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
 
     def _forget_suspect(self, url: str) -> None:
         try:
-            self._ledger.discard_suspect(url)
+            with failures.watch("placeholder_forget", "占位图待审清单里的过时项删不掉"):
+                self._ledger.discard_suspect(url)
         except OSError as e:
             logger.warning("cannot drop stale suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
 
@@ -954,12 +1014,17 @@ class ResourceStore:
     @staticmethod
     def _placeholder_retry_due(record: Resource, recheck_hours: float | None) -> bool:
         ph = (record.meta or {}).get(META_PLACEHOLDER)
-        checked = ph.get("checked_at") if isinstance(ph, dict) else None
+        # (fork) 打过标记还没重试过的水印图, 从标记时刻算起 (盘上就是那份内容, 重下只会得到同样的结论)
+        checked = (
+            (ph.get("checked_at") or (ph.get("detected_at") if META_STAMP in ph else None))
+            if isinstance(ph, dict)
+            else None
+        )
         if not checked:
             return True
-        return ResourceStore._recheck_due(
-            {"checked_at": checked}, PLACEHOLDER_RETRY_HOURS if recheck_hours is None else recheck_hours
-        )
+        if recheck_hours is None:  # (fork) 用缓存时: 拒收结论沿用 30 天
+            recheck_hours = 0 if retry_requested() else RETRY_DAYS * 24
+        return ResourceStore._recheck_due({"checked_at": checked}, recheck_hours)
 
     def _load_placeholder_memory(self) -> None:
         """(fork) 读回上次运行记下的占位网址 (过期的丢掉). 文件缺失 / 损坏都当空表: 只是少一层节流, 不影响正确性."""
@@ -996,6 +1061,7 @@ class ResourceStore:
 
     def flush_placeholder_memory(self) -> None:
         """(fork) 把未落盘的占位记录写盘 (进程关闭时也调一次, 不丢去抖期内的变动)."""
+        self._rejections.flush()
         if self._placeholder_flush_handle is not None:
             self._placeholder_flush_handle.cancel()
             self._placeholder_flush_handle = None
@@ -1014,6 +1080,15 @@ class ResourceStore:
             logger.warning("cannot save upstream placeholder memory", error=f"{type(e).__name__}: {e}")
             with suppress(OSError):
                 tmp.unlink(missing_ok=True)
+
+    def _known_rejection(self, url: str) -> Rejection | None:
+        """(fork) 这个网址仍然有效的拒收记录; 用户要求重新取图、或已把这份内容判成正常图时当作没有."""
+        if retry_requested():
+            return None
+        item = self._rejections.lookup(url)
+        if item is not None and item.sha256 is not None and item.sha256 in self._ledger.confirmed_normal():
+            return None
+        return item
 
     def _note_upstream_placeholder(self, url: str) -> None:
         self._upstream_placeholders[url] = time.time()
@@ -1373,6 +1448,22 @@ class ResourceStore:
         async with self._session() as session:
             result = await session.exec(select(Resource))
             return list(result.all())
+
+    async def rows_for(self, urls: Iterable[str]) -> dict[str, Resource]:
+        """(fork) 这些网址里已经登记、且不是占位 / 坏文件的资源行."""
+        wanted = list(dict.fromkeys(urls))
+        out: dict[str, Resource] = {}
+        async with self._session() as session:
+            for start in range(0, len(wanted), 500):
+                stmt = select(Resource).where(col(Resource.url).in_(wanted[start : start + 500]))
+                out.update((row.url, row) for row in (await session.exec(stmt)).all())
+        return {url: row for url, row in out.items() if not self._row_is_placeholder(row)}
+
+    async def rows_after(self, row_id: int, limit: int) -> list[Resource]:
+        """(fork) 按 id 分批取资源行 (存量体检)."""
+        async with self._session() as session:
+            stmt = select(Resource).where(col(Resource.id) > row_id).order_by(col(Resource.id)).limit(limit)
+            return list((await session.exec(stmt)).all())
 
     async def get_by_url_hash(self, url_hash: str) -> tuple[Resource, Path] | None:
         """按 hash 定位资源; 文件名即 ``_url_hash(url)``, 无需在 DB 存 hash 列.
@@ -2026,29 +2117,25 @@ class ResourceStore:
         archive_fallback: bool = False,
         report: ExtrafanartReport | None = None,
     ) -> list[Path]:
-        """按站点顺序逐站下载, 第一个至少下到一张的站胜出.
+        """按站点顺序逐站下载, 第一个下齐的站胜出; 都不齐时取下到张数最多的站 ((fork), 见 ``stills_round.acquire_still_set``).
 
         (fork) 整站提前停: 一个站最前面 ``EXTRAFANART_GONE_PROBE`` 张都按「已下架」(重定向到占位图 / 命中占位图哈希 / 404、410)
         拒收时, 该站里与它们同类别的其余地址不再请求, 直接换下一站; 超时、5xx 等瞬时失败不算已下架, 不提前停.
         (fork) 下架片剧照存档兜底: 所有站都没下到时, ``archive_fallback`` 为真则取 DMM 剧照在 Wayback 的存档副本 (见 ``archive_still``).
         (fork) 下架片剧照兜底: 给了 ``report`` 时逐张记下结果 (``stills_round.ExtrafanartReport``), 刮削据此决定要不要请求只补剧照的兜底来源.
         """
-        for site in priority:
-            if site not in urls_by_site:
-                continue
-            paths = await acquire_site_extrafanart(  # (fork) 整站提前停 + 下架片剧照兜底统计, 实现在 stills_round
-                self,
-                urls_by_site[site],
-                client,
-                recheck_hours,
-                size_policy,
-                report=report,
-                concurrency=EXTRAFANART_CONCURRENCY,
-            )
-            if paths:
-                if report is not None:
-                    report.winner = site
-                return paths
+        paths = await acquire_still_set(  # (fork) 取整套剧照, 实现在 stills_round
+            self,
+            urls_by_site,
+            priority,
+            client,
+            recheck_hours,
+            size_policy,
+            report=report,
+            concurrency=EXTRAFANART_CONCURRENCY,
+        )
+        if paths:
+            return paths
         if archive_fallback:  # (fork) 下架片剧照存档兜底
             from .archive_still import acquire_archived_stills
 
@@ -2246,8 +2333,10 @@ class ResourceStore:
             except BaseException:
                 await session.rollback()
                 for src, dst in reversed(done):
-                    with suppress(OSError):
+                    try:
                         dst.replace(src)
+                    except OSError as exc:  # (fork)
+                        task_issues.warn("缓存文件挪回原处 (记录指向原处, 文件留在了新处)", dst.name, exc)
                 raise
             for src, _ in moves:
                 with suppress(OSError):

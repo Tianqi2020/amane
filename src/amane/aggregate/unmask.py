@@ -22,6 +22,9 @@
 
 取值来自旧 NFO 时, MDCx 补过的位置 (别的来源在那里打码) 先重新打码再走上面的判定, 定不了的沿用 NFO 的字.
 
+(fork) 防填错 (``unmask_guards``): 项目符号、地名、型号、叠字、只露一个假名的, 词表不自动填 (只露一个假名的交大模型判);
+来源写明原文与同片证据不受限. 兜底来源只有整条与打码原文逐字对齐时才拿来对照 (``_whole_witnesses``).
+
 人工判定 (第二层 ``unmask_decisions``) 按 (字段, 原文 sha256, 起点, 打码字) 对上这一处时优先于以上各步:
 填人工选的字 (``UnmaskMethod.MANUAL``) 或保留打码 (``UnmaskStatus.KEPT``). 原文变了 (哈希对不上) 的判定不套用.
 
@@ -46,6 +49,7 @@ from pydantic import BaseModel, Field
 from ..enums import MetadataField, SiteName, UnmaskDecisionAction
 from ..utils.language import has_kana, looks_chinese_not_japanese
 from ..utils.text import strip_promo_boilerplate
+from . import unmask_guards as guards
 from .models import AggregatedMetadata
 from .reconcile import base_site
 from .rescue import is_rescue_snapshot
@@ -328,6 +332,10 @@ class _Compact:
     """原值在这些字之前有空白: 词不能跨过 (「女学園 ○年」不是「園児」)."""
 
 
+_SOUND_MARKS = frozenset("\u3099\u309a")
+"""半角片假名的浊点、半浊点归一后是组合符号, 要并进前一个字."""
+
+
 def _compact(value: str) -> _Compact:
     chars: list[str] = []
     index: list[int] = []
@@ -340,6 +348,11 @@ def _compact(value: str) -> _Compact:
             if chars:
                 breaks.add(len(chars))
             continue
+        if norm in _SOUND_MARKS and chars and index[-1] == i - 1:
+            composed = unicodedata.normalize("NFC", chars[-1] + norm)
+            if len(composed) == 1:
+                chars[-1] = composed
+                continue
         if norm in "〜～":
             norm = "~"
         chars.append(norm)
@@ -377,7 +390,9 @@ def mask_runs(text: str) -> list[tuple[int, int]]:
             j += 1
         left = text[i - 1] if i > 0 else ""
         right = text[j] if j < len(text) else ""
-        if (_is_word_char(left) or _is_word_char(right)) and not _is_arithmetic(left, right, text[i:j]):
+        if guards.letter_before_digit(text, i, j) or (
+            (_is_word_char(left) or _is_word_char(right)) and not _is_arithmetic(left, right, text[i:j])
+        ):
             runs.append((i, j))
         i = j
     return runs
@@ -410,6 +425,10 @@ def has_word_mask(text: str) -> bool:
     return any(any(ch not in _SEPARATOR_MASKS for ch in compact[s:e]) for s, e in mask_runs(compact))
 
 
+_MIN_SPLIT_WORD = 4
+"""(fork) 词至少这么长才允许分在几段打码里."""
+
+
 @dataclass(frozen=True)
 class _Candidate:
     start: int
@@ -429,7 +448,8 @@ def _candidates(text: str, s: int, e: int, lexicon: Lexicon) -> list[_Candidate]
             for k in range(n):
                 ch = text[start + k]
                 if ch in MASK_CHARS:
-                    if not s <= start + k < e:
+                    # (fork) 「オチ●チ●」: 长的片商伏字词可以同时盖住几段打码, 别的词不行.
+                    if not s <= start + k < e and not (cls is LexiconClass.MAKER and n >= _MIN_SPLIT_WORD):
                         ok = False
                         break
                 elif ch == word[k]:
@@ -438,7 +458,7 @@ def _candidates(text: str, s: int, e: int, lexicon: Lexicon) -> list[_Candidate]
                     ok = False
                     break
             # 露出的字不少于打码字: 「おっぱい○○の」只露一个「い」, 不拿来填「いじめ」.
-            if ok and visible >= e - s and not _inside_latin_word(text, start, start + n, word):
+            if ok and visible >= n - visible and not _inside_latin_word(text, start, start + n, word):
                 out.append(_Candidate(start, word, cls, visible))
     return out
 
@@ -522,6 +542,22 @@ def _decide(text: str, s: int, e: int, lexicon: Lexicon, breaks: frozenset[int] 
     if not cands:
         return _Decision(_Verdict.NONE)
     attested = [c for c in cands if _seen(lexicon, c, s, e) >= MIN_ATTESTED]
+    # (fork) 没在全库见过的词盖住的紧邻汉字比见过的都多 (「売●され」里的売買): 见过的那个多半不对, 一并留给下一步定.
+    if attested and not all(_orphaned(text, s, e, c) for c in attested):  # 盖不住紧邻汉字的另有下面的提示
+        covered = max(_neighbor_cover(text, s, e, c) for c in attested)
+        rivals = [c for c in cands if _neighbor_cover(text, s, e, c) > covered]
+        fills_seen = {c.word[s - c.start : e - c.start] for c in attested}
+        if any(c.word[s - c.start : e - c.start] not in fills_seen for c in rivals):
+            options: dict[str, str] = {}
+            for c in sorted([*rivals, *attested], key=lambda c: _score(text, s, e, c), reverse=True):
+                options.setdefault(c.word[s - c.start : e - c.start], c.word)
+            fills = tuple(sorted(options))
+            return _Decision(
+                _Verdict.AMBIGUOUS,
+                options=fills,
+                words=tuple(options[f] for f in fills),
+                reason="另有盖住紧邻汉字更多的词, 只是全库标题里少见这样打码",
+            )
     if not attested:
         unseen: dict[str, str] = {}
         for c in cands:
@@ -848,8 +884,11 @@ UNRECOGNIZED_LATIN = "英文品牌或缩写里的打码, 不是词表里的敏�
 UNRECOGNIZED_UNKNOWN = "无源可还原, 保留: 站点打码 (●), 词表里没有能填的词、也没有来源给明文"
 
 
-_UNRECOGNIZED_REASONS = frozenset(
-    {UNRECOGNIZED_SEPARATOR, UNRECOGNIZED_PLACEHOLDER, UNRECOGNIZED_MARK, UNRECOGNIZED_LATIN, UNRECOGNIZED_UNKNOWN}
+_UNRECOGNIZED_REASONS = (
+    frozenset(
+        {UNRECOGNIZED_SEPARATOR, UNRECOGNIZED_PLACEHOLDER, UNRECOGNIZED_MARK, UNRECOGNIZED_LATIN, UNRECOGNIZED_UNKNOWN}
+    )
+    | guards.REASONS
 )
 
 
@@ -884,6 +923,9 @@ def _judge(
     lexicon: Lexicon,
     pool: Mapping[str, str] | None = None,
 ) -> UnmaskSpan | None:
+    if guards.is_bullet(base.text, base.breaks, s, e):
+        symbol = where.masked[0] in "■□◎"
+        return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_MARK if symbol else guards.BULLET_REASON)
     if fills:
         distinct = sorted(set(fills.values()))
         minor = (
@@ -909,6 +951,8 @@ def _judge(
                 sources=dict(fills),
             )
         return where.span(UnmaskStatus.REVIEW, sources=dict(fills), options=distinct, reason="来源之间写法不一")
+    if guards.in_symbol_name(base.text, s):
+        return where.span(UnmaskStatus.KEPT, reason=guards.NAME_REASON)
     decision = _decide(base.text, s, e, lexicon, base.breaks)
     if decision.verdict is _Verdict.NONE:
         return _unrecognized(where, base.text, s, e)
@@ -918,6 +962,8 @@ def _judge(
             evidence = _evidence_span(where, found, decision, lexicon, options) if found else None
             if evidence is not None and not _minor_blocked(base.text, s, e, evidence, options, lexicon):
                 return evidence
+        if guards.letter_before_digit(base.text, s, e):
+            return where.span(UnmaskStatus.KEPT, reason=guards.LETTER_DIGIT_REASON)
         return where.span(
             UnmaskStatus.REVIEW,
             options=list(decision.options),
@@ -931,6 +977,32 @@ def _judge(
         _Verdict.RULE: UnmaskMethod.RULE,
     }[decision.verdict]
     assert decision.fill is not None
+    assert decision.word is not None
+    reason = guards.option_reason(base.text, base.breaks, s, e, decision.fill, decision.word)
+    # (fork) 「只露一个假名」这一道不管未成年相关的词 (「幼…」与 ``minor``): 它们的判定保持原样.
+    if reason == guards.WEAK_KANA_REASON and (
+        decision.word.startswith("幼") or _minor_word(base.text, s, e, decision.fill, lexicon) is not None
+    ):
+        reason = None
+    if reason is not None:
+        if guards.letter_before_digit(base.text, s, e):
+            reason = guards.LETTER_DIGIT_REASON
+        found = _evidence_fills(base.text, s, e, pool, [decision.fill]) if pool else {}
+        stated = _Decision(_Verdict.AMBIGUOUS, options=(decision.fill,), words=(decision.word,))
+        evidence = _evidence_span(where, found, stated, lexicon, options) if found else None
+        if evidence is not None and not _minor_blocked(base.text, s, e, evidence, options, lexicon):
+            return evidence
+        if decision.cls is LexiconClass.MAKER and not options.maker_masks:
+            return where.span(UnmaskStatus.KEPT, reason=reason)
+        if reason != guards.WEAK_KANA_REASON:
+            return where.span(UnmaskStatus.KEPT, reason=reason)
+        return where.span(
+            UnmaskStatus.REVIEW,
+            options=[decision.fill],
+            words=[decision.word],
+            suggestion=decision.fill,
+            reason=guards.ASK_MODEL_REASON,
+        )
     minor = None if options.minor_words else _minor_word(base.text, s, e, decision.fill, lexicon)
     reason = decision.reason
     if decision.cls is LexiconClass.MAKER and not options.maker_masks:
@@ -1014,6 +1086,27 @@ def field_pool(raw: Mapping[str, Mapping[str, object]], field: MetadataField, ow
                 for i, item in enumerate(value):
                     if isinstance(item, str) and item:
                         out[f"{key}.{name}[{i}]"] = item
+    return out
+
+
+def _whole_witnesses(
+    value: str, raw: Mapping[str, Mapping[str, object]], field: MetadataField, own: str | None
+) -> dict[str, str]:
+    """(fork) 兜底来源整条与打码原文逐字对齐 (只在打码位不同) 的同字段文本: 同一段文字写明了原文, 可以对照.
+
+    兜底来源没被采用的字段平时不当证据 (可能是另一部片); 整条对得上就不存在这个问题.
+    """
+    if not has_mask(value) or len([ch for ch in _compact(value).text if ch not in MASK_CHARS]) < _MIN_PART_CHARS:
+        return {}
+    out: dict[str, str] = {}
+    for key, snapshot in raw.items():
+        if key == own or base_site(key) in _NOT_A_SOURCE or is_identity_marked(snapshot):
+            continue
+        text = snapshot.get(str(field))
+        if not is_rescue_snapshot(key, snapshot) or not isinstance(text, str) or has_mask(text):
+            continue
+        if aligns_with_masked(value, text):
+            out[key] = text
     return out
 
 
@@ -1110,7 +1203,8 @@ def unresolved_masks(
     if not value or looks_chinese_not_japanese(value):
         return None
     own = meta.field_sources.get(field)
-    _, spans = unmask_text(value, field_sources_text(raw, field, own), options, pool=field_pool(raw, field, own))
+    others = field_sources_text(raw, field, own) | _whole_witnesses(value, raw, field, own)
+    _, spans = unmask_text(value, others, options, pool=field_pool(raw, field, own))
     return sum(1 for span in spans if span.status is UnmaskStatus.REVIEW)
 
 
@@ -1130,6 +1224,7 @@ def unmask_value(
     pool = field_pool(raw, field, own)
     if own is not None and base_site(own) in _NOT_A_SOURCE:
         return _unmask_legacy(value, others, options, lex, decisions, pool)
+    others |= _whole_witnesses(value, raw, field, own)
     return unmask_text(value, others, options, lex, decisions, pool)
 
 

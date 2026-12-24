@@ -84,6 +84,11 @@ def pending_movie_rules(done: set[str], changes: Sequence[RuleChange] = RULE_CHA
     ]
 
 
+def reparse_sites(pending: Collection[str], changes: Sequence[RuleChange] = RULE_CHANGES) -> list[str]:
+    """这批登记里解析代码改过的来源, 合并去重."""
+    return list(dict.fromkeys(site for c in changes if c.id in pending for site in c.reparse))
+
+
 async def queue_rule_rerun(
     repo: Repository, store: LineageStore | None, changes: Sequence[RuleChange] = RULE_CHANGES
 ) -> int | None:
@@ -107,6 +112,7 @@ async def queue_rule_rerun(
             scope="all",
             adopt_differs=True,
             rule_change_ids=pending,
+            reparse_sites=reparse_sites(pending, changes),
             run_id=await resumable_run_id(store, pending),
         ),
         group_id=group.id,

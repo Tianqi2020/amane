@@ -19,6 +19,7 @@ from typing import Protocol, runtime_checkable
 from pydantic import BaseModel, Field
 
 from ..enums import MetadataField
+from . import unmask_guards as guards
 from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
 
 _WINDOW = 40
@@ -54,14 +55,28 @@ class UnmaskAnswer(BaseModel):
 
 
 def askable(span: UnmaskSpan) -> bool:
-    """这一处值不值得问大模型: 待审、候选不止一个、没有来源给的写法、不是按设置留给人定的未成年词."""
+    """这一处值不值得问大模型: 待审、候选不止一个 (只露一个假名、词表不自动填的一个候选也问)、没有来源给的写法、不是按设置留给人定的未成年词."""
     return (
         span.status is UnmaskStatus.REVIEW
-        and len(span.options) >= 2
+        and len(span.options) >= (1 if span.reason == guards.ASK_MODEL_REASON else 2)
         and not span.sources
         and len(span.masked) == span.end - span.start
         and all(len(option) == len(span.masked) for option in span.options)
     )
+
+
+def _refused(record: FieldUnmask, span: UnmaskSpan, choice: str) -> bool:
+    """(fork) 这个候选按防填错规则不能填 (``unmask_guards``): 不问、问到了也不套."""
+    if choice not in span.options or len(span.words) != len(span.options):
+        return False
+    text = record.original[: span.start] + choice + record.original[span.end :]
+    word = span.words[span.options.index(choice)]
+    reason = guards.blocked_reason(text, (), span.start, span.end, word)
+    return reason is not None and reason != guards.WEAK_KANA_REASON
+
+
+def _askable_in(record: FieldUnmask, span: UnmaskSpan) -> bool:
+    return askable(span) and not all(_refused(record, span, option) for option in span.options)
 
 
 def _window(record: FieldUnmask, span: UnmaskSpan) -> str:
@@ -80,7 +95,7 @@ def build_questions(records: Sequence[FieldUnmask]) -> list[UnmaskQuestion]:
     out: list[UnmaskQuestion] = []
     for record in records:
         for span in record.spans:
-            if askable(span):
+            if _askable_in(record, span):
                 out.append(
                     UnmaskQuestion(
                         id=len(out) + 1,
@@ -95,7 +110,7 @@ def build_questions(records: Sequence[FieldUnmask]) -> list[UnmaskQuestion]:
 
 
 def count_askable(records: Sequence[FieldUnmask]) -> int:
-    return sum(1 for record in records for span in record.spans if askable(span))
+    return sum(1 for record in records for span in record.spans if _askable_in(record, span))
 
 
 SYSTEM_PROMPT = """你在还原日本成人影片标题、简介里被站点审查打码 (和谐) 的字. 每题给出一段原文, 其中有用 ●○×* 等盖住的字,
@@ -160,7 +175,12 @@ def apply_rulings(
         for span in record.spans:
             question = by_key.get((record.field, span.start, span.masked))
             ruling = rulings.get(question.id) if question is not None else None
-            if ruling is None or ruling.choice is None or ruling.confidence < min_confidence:
+            if (
+                ruling is None
+                or ruling.choice is None
+                or ruling.confidence < min_confidence
+                or _refused(record, span, ruling.choice)
+            ):
                 spans.append(span)
                 continue
             fill = ruling.choice

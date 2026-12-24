@@ -342,6 +342,8 @@ class PlotOutcome(StrEnum):  # (fork)
     """模型答的不是译文."""
     RESIDUE = "residue"
     """译文采用了, 但还夹着漏译的日文."""
+    FLAWED = "flawed"
+    """译文采用了, 但译后检查还有毛病 (名字、年份年龄丢失等); 换问法再试."""
     UNAVAILABLE = "unavailable"
     """翻译服务没给出译文 (连不上 / 超时 / 出错), 库里已有的中文简介留着没动."""
 
@@ -886,6 +888,8 @@ class SourcesBackfillResult(BaseModel):
     archive_files: int = 0
     archive_rows: int = 0
     """读到的归档行数."""
+    failed_writes: int = 0
+    """(fork) 没写进来源库的观测次数; 大于 0 时任务记失败, 重跑即可补."""
     archive_skipped: int = 0
     """缺对象 / 站键 / 载荷 / 归档时间而跳过的归档行数."""
     scrape_tasks: int = 0
@@ -900,6 +904,8 @@ class SourcesBackfillResult(BaseModel):
     """其中与 raw 不一致的 (NAS 上的文件变过, 追加了新快照)."""
     nfo_missing: int = 0
     """库根可达但视频旁找不到 / 解析不了旧 NFO 的片数."""
+    nfo_unreadable: int = 0
+    """(fork) 目录或 NFO 读不出的视频数; 重跑会再读."""
     unreachable_roots: int = 0
     """库根不可达而跳过的库数."""
     r18dev_rechecked: int = 0
@@ -962,6 +968,10 @@ class RecomputePayload(BaseModel):
     sites: list[str] = Field(
         default_factory=list,
         description="只重算 raw 里有这些来源站快照的影片 (站键, 多选取并集; 站的快照变了 / 站的规则改了时用); 空 = 不按来源站缩小. 与 scope 取交集",
+    )
+    reparse_sites: list[str] = Field(
+        default_factory=list,
+        description="(fork) 重算之前先用存着的原文把范围内影片在这些来源上的快照重新解析一遍 (不联网; 站键不带语言后缀, 见 sources/reparse.py); 解析代码改了时用",
     )
     reuse_cache: bool = Field(
         default=True,
@@ -1944,6 +1954,8 @@ class SeriesRefreshResult(BaseModel):
     """(fork) 并入了 MGStage 系列一览的清单数."""
     mgstage_failed: int = 0
     """(fork) 请求 MGStage 失败的清单数 (不影响 DMM 部分)."""
+    warnings: list[str] = Field(default_factory=list)
+    """(fork) 没查成 / 没做成、稍后要再试的步骤."""
     images_cached: int = 0
     """本次下到封面 (连同剧照) 并缓存到本地的作品数."""
     images_not_found: int = 0
@@ -2381,6 +2393,7 @@ class ActorOverviewTranslatePayload(BaseModel):
     confirm_all: bool = Field(
         default=False, description="演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)"
     )
+    retried: int = Field(default=0, ge=0, description="(fork) 译后检查有毛病而排队再试的第几次")
     push_after: bool = Field(
         default=False,
         description="处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)",

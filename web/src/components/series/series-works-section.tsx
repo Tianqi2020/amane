@@ -60,7 +60,7 @@ import { SortMenu } from "@/components/common/sort-menu";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
-import { formatReleaseYearMonth } from "@/lib/format-release";
+import { seriesWorkRelease } from "@/lib/format-release";
 import { useUIStore } from "@/stores/ui";
 import { SeriesCounts } from "./series-counts";
 import { invalidateSeriesQueries } from "./series-queries";
@@ -237,8 +237,11 @@ function sortWorks(
   const sign = order === "asc" ? 1 : -1;
   return works.toSorted((a, b) => {
     if (sortBy === "release") {
-      if (!a.release || !b.release) return Number(!a.release) - Number(!b.release);
-      const byRelease = a.release.localeCompare(b.release);
+      // (fork) 清单日期与官方发售日差得远的作品, 后端给的排序日期是官方的
+      const first = a.sort_date ?? a.release;
+      const second = b.sort_date ?? b.release;
+      if (!first || !second) return Number(!first) - Number(!second);
+      const byRelease = first.localeCompare(second);
       if (byRelease !== 0) return sign * byRelease;
     }
     return sign * compareNumbers(a, b);
@@ -419,7 +422,7 @@ function WorkCardView({
   downloadBadge?: ReactNode;
 }) {
   const { t } = useTranslation("seriesGaps");
-  const release = formatReleaseYearMonth(work.release);
+  const release = seriesWorkRelease(work);
   const hint = actorHints.get(work.number);
   return (
     <Card padding={0} radius="md" withBorder h="100%" style={{ overflow: "hidden" }}>
@@ -483,7 +486,7 @@ function WorkCardView({
           <Group gap="xs" wrap="nowrap">
             {release && (
               <Text size="xs" c="dimmed">
-                {release}
+                {release.delivery ? t("deliveryStart", { date: release.date }) : release.date}
               </Text>
             )}
             {kindMenu}

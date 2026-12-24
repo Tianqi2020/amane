@@ -9,7 +9,7 @@
 | 表 | 一行是 | 主要列 |
 |---|---|---|
 | `identity_judgments` | 一部片的一次判定 (刮削 / 窄化 / 用户点选) | 文件时长与容差、文件证据结论 (`witness_*`)、主群 `main_sites`、`settled`、`review_id` |
-| `identity_site_verdicts` | 一次判定里一个站的结论 (用户的「是旧 NFO / 网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key`、`edition` (特典版等版次记录, 见 [fork-special-edition.md](fork-special-edition.md)) |
+| `identity_site_verdicts` | 一次判定里一个站的结论 (用户点的「是网上那部」也记在这里, 不另加列) | `site_key`、`payload_sha256`、`verdict` (accepted / excluded / held / disputed / demoted / released / stale / failed)、`duration_relation`、`dimensions`、`basis`、`product_key`、`edition` (特典版等版次记录, 见 [fork-special-edition.md](fork-special-edition.md)) |
 | `field_values` | 一次写库里一部片一个字段的一个值 (列表字段逐项一行, 按站的字典每站 / 每个地址一行) | `field`、`item_index`、`item_group`、`value`、`value_hash`、`origin` (site / manual / legacy_nfo / derived / unsourced / file)、`source_key`、`payload_sha256`、`steps`、`locked` |
 | `field_disagreements` | 字段分歧清单 (只记录, 不改值) | `field`、`chosen_source`、`majority`、`values_by_site` |
 
@@ -30,8 +30,8 @@
 - lineage 写入量只增不减: 需要归档或压缩策略 (例如被取代超过 N 个月的行转存压缩文件、逐站结论只留变化行), 本期不做.
 - 切换到正式版的脚本提示 (脚本在 amane 仓库之外).
 - 用户文档 (使用说明里的「来源追溯」「字段来源」「换源」).
-- 文件出处证据 (用户 12-11 预告: 以后接入视频下载来源 (论坛), 那里一般有视频名称等信息): 作为与旧 NFO 并列的「用户文件这边的证据」接入 `FileWitness` (新视图种类, 如 `download_source`), 参与 `duration_screen` / `compare_views` 的吻合组; 第二层里记成独立的来源类别 (`origin='file_provenance'`, `source_key` 为出处站键), 帖子快照同样按 `payload_sha256` 归第一层. 接口不用改表结构.
-- 文件时长对不上任何站时的细分 (用户 12-11): **已做 (本 PR)**. `parsing.explain_duration_gap`: `sync_duration_review` 写「片长不符」待审时, 取库里当前有效的站快照 (`current_sources`, 再去掉旧 NFO、降级与存疑的站: 旧 NFO 是用户文件这边的证据, 不是站; 降级站是另一个商品, 存疑站片长不可靠) 的标称片长; 每个给了片长的站都「差一点」(超出片长核对容差、没到 `is_far_duration`, 即 `FileDuration.far_from` 的口径) 且方向一致时, 在待审的 `differences` 里追加一项 `context` 条目 `{context: duration_gap, kind: likely_extra | likely_trimmed, minutes}` (`minutes` 取各站差距最小值 (取整后为 0 就不出说明, 界面写「至少 N 分钟」): 是「不论以哪个站为准至少差这么多」的下限, 不被离群站拉扯); 有站已吻合 / 已 FAR / 方向不一致 / 没有站给片长就不加. `context` 条目不进接口的差异列表, 接口另给 `duration_gap`, 前端待审卡片显示「文件比各站标称长 (短) 至少 N 分钟, 可能含预告或特典 (被剪短)」. 阈值全部复用片长核对容差, 没有新配置、没有迁移. 只用于展示: 不改任何判定; 待确认的待审在说明变了时刷新, 人工确认过的不因说明变化退回待审; 只有说明变了时就地更新 `differences`, 不动状态、请求分组与更新时间.
+- 文件出处证据 (用户 12-11 预告: 以后接入视频下载来源 (论坛), 那里一般有视频名称等信息): 作为「用户文件这边的证据」接入 `FileWitness` (新视图种类, 如 `download_source`), 参与 `duration_screen` / `compare_views` 的吻合组; 第二层里记成独立的来源类别 (`origin='file_provenance'`, `source_key` 为出处站键), 帖子快照同样按 `payload_sha256` 归第一层. 接口不用改表结构.
+- 文件时长对不上任何站时的细分 (用户 12-11): **已做 (本 PR)**. `parsing.explain_duration_gap`: `sync_duration_review` 写「片长不符」待审时, 取库里当前有效的站快照 (`current_sources`, 再去掉旧 NFO、降级与存疑的站: 旧 NFO 不是站; 降级站是另一个商品, 存疑站片长不可靠) 的标称片长; 每个给了片长的站都「差一点」(超出片长核对容差、没到 `is_far_duration`, 即 `FileDuration.far_from` 的口径) 且方向一致时, 在待审的 `differences` 里追加一项 `context` 条目 `{context: duration_gap, kind: likely_extra | likely_trimmed, minutes}` (`minutes` 取各站差距最小值 (取整后为 0 就不出说明, 界面写「至少 N 分钟」): 是「不论以哪个站为准至少差这么多」的下限, 不被离群站拉扯); 有站已吻合 / 已 FAR / 方向不一致 / 没有站给片长就不加. `context` 条目不进接口的差异列表, 接口另给 `duration_gap`, 前端待审卡片显示「文件比各站标称长 (短) 至少 N 分钟, 可能含预告或特典 (被剪短)」. 阈值全部复用片长核对容差, 没有新配置、没有迁移. 只用于展示: 不改任何判定; 待确认的待审在说明变了时刷新, 人工确认过的不因说明变化退回待审; 只有说明变了时就地更新 `differences`, 不动状态、请求分组与更新时间.
 - 降级站海报兜底: **已做 (本 PR)**. 非降级站有封面时 `poster_urls` 仍留空靠物化裁切, 引擎把降级站的海报记进 `AggregatedMetadata.poster_fallback` (地址 -> 来源站键, 不进 `item_sources`); `materialize_images(fallback_poster_urls=…)` 在海报下载开着、裁切成功就不用, 海报仍为空 (裁切失败 / 关了 `crop_poster` / 类型不裁切) 时把它们当最后候选 (下载失败也保留地址); 整个物化没做成时 `ScrapeHandler` 同样退到它. 没开海报下载时原样给地址、不下载. 真用上的地址由 `_note_fallback_posters` 补记进 `item_sources["poster_urls"]`, 第二层照常记来源站 (不会落成 unsourced), `steps` 记 `demoted_fallback`.
 
 ## 写库守卫与契约测试
@@ -40,7 +40,7 @@
 
 ## 用户的选择与换源
 
-- 身份待审上点「是网上那部」「是旧 NFO 那部」「撤销」: 同一刻写 `identity_reviews.resolution` (刮削读它) 和第二层一条 `decided_by=user` 的判定 (`LineageStore.record_user_decision`, 逐站结论沿用 (判定记录里 `cached` 如实记缓存复用, `snapshot_task_id` 沿用上一条判定里同一份内容记的任务, `main_sites` 记引擎认定的主群)、点击放行的站记 `released`, 撤销还原成 `excluded`), 然后自动排一次缓存重刮 (只刮削, 不落盘、不整理; 带 `legacy_nfo` 和 `no_organize`: 库开了自动整理也不链整理, 来源追溯的一键重刮同样带它; 复用库里快照与翻译缓存). 刮削读的是 `identity_reviews.resolution`, 第二层这条是它的留痕; 两边在同一个入口里写, 之后的刮削会写出新的判定取代它. 第二层的 `decided_by` 取请求的 `decided_by` (`ui` / `api` / `thread:<名字>`, 默认 `api`). `rejudge` (只放行整理过的旧 NFO 审核转回待确认) 记 `user_rejudge`, 同样排一次缓存重刮.
+- 身份待审上点「是网上那部」「撤销」(接口还接受 `nfo`「是旧 NFO 那部」, 界面不提供, 只记录这次选择): 同一刻写 `identity_reviews.resolution` (刮削读它) 和第二层一条 `decided_by=user` 的判定 (`LineageStore.record_user_decision`, 逐站结论沿用 (判定记录里 `cached` 如实记缓存复用, `snapshot_task_id` 沿用上一条判定里同一份内容记的任务, `main_sites` 记引擎认定的主群)、点击放行的站记 `released`, 撤销还原成 `excluded`), 然后自动排一次缓存重刮 (只刮削, 不落盘、不整理; 带 `no_organize`: 库开了自动整理也不链整理, 来源追溯的一键重刮同样带它; 复用库里快照与翻译缓存). 刮削读的是快照上的放行记录, 第二层这条是点击的留痕; 两边在同一个入口里写, 之后的刮削会写出新的判定取代它. 第二层的 `decided_by` 取请求的 `decided_by` (`ui` / `api` / `thread:<名字>`, 默认 `api`). `rejudge` (只放行整理过的旧 NFO 审核转回待确认) 记 `user_rejudge`, 同样排一次缓存重刮.
 - 刮削写库前重读库里这部片 (`prior`), 其间用户的放行点击不会被开头读到的旧值冲掉.
 - 详情页「字段来源」: 锁定值的来源站被判成另一部时给红色提示和「改用 X 站」按钮 (也可直接解锁); 字段分歧 (多个独立站点组与取值站不一致) 给黄色卡片和一键换源 (`POST /api/lineage/movie/{id}/choose-source`: 取该站快照里的值写入, `field_sources` 记这个站, 第二层记 `decided_by=user`、`steps=["user_chose_source"]`). 被排除 / 定不下 / 存疑 / 旧数据的站不能当来源.
 - 其它入口的轻量记录: 手改 (`update_metadata`, MANUAL) 与分类批量改名 / 去掉 (`facet_rename` / `facet_delete`) 记 `decided_by=user`、`origin`、改前值 (`field_values.before_value`) 和新值; 规则批量应用 (`facet_rewrite`) 记 `decided_by=system` 加改前值. `settings_fingerprint` 取判定时刮削设置的指纹 (`recorder.settings_fingerprint`). `ruling_id` 见上一节后续项.
@@ -73,11 +73,13 @@
 
 **DMM 图床直取** (`media/dmm_dvd_cover.py`, 接在 `handlers/scrape` 物化图片之前): DMM 搜不到 (已不上架) 的片图床上常还留着商品图, 候选里没有这部片这个版次的 DMM 图床封面时按图床规则拼 DVD 封面地址探测 (`pics.dmm.co.jp/mono/movie/adult/<cid>/<cid>pl.jpg` 与高清副本). DVD cid = 店铺前缀 + 字母前缀 + 数字补零到 3 位 + 版次后缀 (`1sdde733` 普通版, `1sdde733v` 特典版). cid 必须有依据, 不凭番号猜, 依据只取没被身份排除 / 搁置 / 降级、没带 `_stale` / `_identity` 的来源 (`current_sources`), DMM 自己被排除或搁置时不探测: ① 别的站给的这部片的商品编号 (r18dev 的 `1sdde00733v`、第一层快照里版次的商品编号与候选、这些来源的外部 ID、别站引用的 DMM 图床地址), 取店铺前缀与字母前缀, 基础 `product_cid`; ② 库里同厂牌其他片已用的 DMM 图床 cid (`list_dmm_cover_urls_by_maker`) 的店铺前缀与补零宽度, 基础 `maker_prefix`, 同一个字母前缀出现多个店铺前缀 (SKSK、NSPS、BUG 都混着) 时只在某个店铺前缀占 80% 以上且样本不少于 2 个才用, 否则不猜. 两者都没有就不拼. 探测用 HEAD (跟随跳转): 状态 200、终址不是占位图 (`now_printing`)、长度不小于 2 万字节才算在; 应答没带长度时用 Range 取开头几个字节, 要是 JPEG 才算在; 只有明确的 404 / 410、占位图、长度太小才算「图不在了」, 网络问题 / 5xx / 限速不算. 版次: 取各来源自己标的版次的商品编号后缀 (特典版 `v`), 各来源标的不一致就不探测; 都没标版次的可以按普通版拼, 但只放候选末尾兜底, 且不能自证; 标了版次的拼同版次的, 放到封面候选最前. 采用时来源标签 `dmm_probed` (不带冒号: `site_group` 把 `dmm:xxx` 归进 dmm / r18dev 组, 这个标签自成一组, 多数表决不算 DMM 一票; `cover_ratio.is_dmm` 按网址认 DMM 图, 照常算 DMM 的图), 第二层留痕 `dmm_dvd_cover:probed:<cid>:<依据>:<依据 cid>:<verified|unverified>`; 封面字段锁着时不动. 结果记在数据目录的 `dmm_dvd_cover.json` (按番号与版次; 找到的 30 天内直接复用, 没找到的 7 天), 过期后重探: 明确不在才丢掉, 网络问题沿用上次的结果、不写缓存 (403 也当网络问题: 限速 / 封禁不能说明图不在); 缓存键含依据 cid 的摘要, 依据变了就重探; 缓存文件读不出 (ValueError) 时记 warning, 把坏文件改名 `.bad` 留底. 封面核对 (`handlers/cover_review`): 主选是影片这个版次的 DMM 商品图 (`names_edition_product`: `1sdde733v` 对特典版 SDDE-733) 也自证身份, 不出「各站封面差别太大」/「与已有本地图片不同」; 但依据是同厂牌规律 (`maker_prefix`) 或版次没标的探测封面 (留痕 `unverified`, 刮削处理器把它的 cid 传给 `check_covers` 的 `unverified_cids`) 不能自证, 照常与别站的图比对, 拼错了会出待审; 待审候选里这张主选带 `unverified` 标记, 封面重审 (`reviews/rejudge/image`: 主选自证与提前横图) 见到标记也不自证. 版次未知时带后缀的商品图仍不算自证. 普通版与特典版封面是两张不同的图 (SDDE-733 与 SDDE-733-V 距离 8, 版式相同、内容不同), 所以不能拿普通版的图当特典版的封面.
 
-**点选不排整理**: 身份待审上的「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理 (整理只由用户本人发起, 而且整理可能先于自动重刮执行、写出旧值), 返回 `organize_ready` 让界面提示「已确认, 可以去整理」; 只有「只放行整理」(含片长不符) 是用户明确点的整理, 仍按库的自动整理设置排.
+**点选不排整理**: 身份待审上的「是网上那部」只回答「这是哪部片」, 不排整理 (整理只由用户本人发起, 而且整理可能先于自动重刮执行、写出旧值), 返回 `organize_ready` 让界面提示「已确认, 可以去整理」; 只有「只放行整理」(含片长不符) 是用户明确点的整理, 仍按库的自动整理设置排.
 
 **禁用与存疑**: `BARRED_STATES` / `BARRED_VERDICTS` 只有 `excluded`、`held`; 存疑 (`disputed`) 站照常供值, 只记录并给一键换源 (choose-source 可选存疑站), 追溯里「存疑」是单独的预设条件. 一键重刮只取被禁用与存疑的站 (`SUSPECT_VERDICTS`), 不关正常站的缓存.
 
 **自检** (`lineage.trace.selfcheck`): 列出没有判定记录 / 指针不是当前判定 / 某字段库里有值却没有来源记录 / 记录里的值与库里对不上 / 值来自被排除、定不下、存疑的站 / 找不到来源的值.
+
+解析代码改了之后, 第一层快照可以用存着的原文重新解析出新快照 (旧的按取代链保留), 见 [recompute.md](recompute.md)「用存着的原文重新解析」.
 
 ## 缓存与可疑站
 
@@ -101,3 +103,31 @@
 - 自动结案 (`handlers/rescue_failures.py::resolve_filled_elsewhere`, 设置 `scraping.rescue_resolve_filled`): 想补的字段现在都已有值的未解决行标 `resolved_by='filled_elsewhere'` (`costar_only` 行与 `wanted` 为空的行不动). 启动顺序在 `app/bootstrap.py`: 迁移 → 恢复未完成任务 → `align_queued_priorities` → `resolve_filled_elsewhere` (全库一次) → `cancel_unneeded_followups` → worker 启动; 之后每次刮削写库后 `record_rescue_report` 对这部片再跑一遍. 撤销: `POST /api/maintenance/rescue-filled/revert` (按 `resolved_by` 恢复成未解决).
 - 存量回填是迁移 `7c3e91d2a5b8_rescue_failures_backfill` 里的数据步骤 (升级时从历史刮削任务结果里补失败行; 降级删除 `source='backfill'` 的行, 可还原). 口径与实时一致: 没有失败原因的 failed / timeout 当「查无此片」(不记失败), `cooldown` / `queue_timeout` 不计站点健康, `skipped` + `nothing_to_fill` 算已解决; 只写未解决且影片仍在库的行.
 - 任务列表的「兜底站失败」徽标 (任务列表项 `rescue_failed`: 该任务记的兜底失败行里还有未解决的) 与任务结果面板的失败提示已做; 按它筛选的列表过滤暂未做. `outcomes_from_report` 把「没有失败原因的 failed / timeout」(站点 200 但无数据) 当 `not_found`, 不记失败; 站点补缺口列表只列「当时想补的字段现在仍为空」的失败行.
+
+## 图片与头像的取用规则 (fork)
+
+下载到的文件要先过完好性判定 (`media/content_check.py`): 网页、播放列表当图片或视频收到的, 以及认得出是图片却不能整张解码的 (下载被截断), 一律不登记, 按原有的失败重试走.
+
+剧照 (`media/stills_round.py::acquire_still_set`): 逐站下载, 某站一张不缺 (缺的都是已下架或不可用) 就停; 不齐接着试下一站, 全部试完取下到张数最多的一站; javdb 排最后.
+
+封面本身是竖版正面图时不从它上面裁海报: 来源海报够高就用来源海报, 否则封面够高就直接当海报.
+
+取值时丢掉 (`aggregate/media_urls.py`): 只有图床根地址的网址; DMM 样式预告片网址里的商品编号与本片任何已知编号都对不上的.
+
+头像 (`aggregate/actor_avatar.py`): 占位图与横图 (宽超过高 1.2 倍) 不用, 短边不到 120 的排最后; `/avatars/` 下的头像不做水印判定.
+gfriends 只凭名字找图: 名字是通用名 (只有名没有姓、罗马字、库里另有别人叫这个名字) 时而资料页列得出作品时, 要有写了这个名字且作品对得上的一页; 同一张图另一位演员是凭全名查到的, 通用名一方不用.
+
+### 存量一次性体检与补齐
+
+`media/image_upkeep.py` 在启动约一分钟后于后台分批执行一次 (进度记在数据目录 `image_upkeep.json`):
+
+1. 已登记资源逐批体检 (只读文件尾部, 缺结束标记的才整张解码), 坏文件打标记并按原网址重取; 头像上误打的水印标记去掉.
+2. 从没下成功的 javdb 头像重取.
+3. 剧照没有一组下齐、预告片从没下到或网址挂错、官网封面没下过或合格却没用、海报从竖版封面裁出的影片, 各排一次「只重做图片」的刮削.
+
+暂停处理的影片整部跳过. 版本号 (`UPKEEP_VERSION`) 提高时重做一遍.
+
+
+下到了但不采用的网址 (占位图、水印图、网页当图片) 记在数据目录 `image_rejections.json` (`media/rejections.py`), 下次直接沿用结论,
+不下载. 重新下一次: `RULE_VERSION` 变了、拒收满 30 天又有调用方来要、不用缓存重新取图、或把这份内容判成正常图. 下载失败与只按大小怀疑的不记.
+剧照怎么从各来源组里挑见 `media/still_choice.py` 开头的说明 (刮削与整理同一套); 存量补下不向 javdb 发请求.

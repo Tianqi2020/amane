@@ -243,7 +243,7 @@ async def test_stamped_stills_do_not_end_the_site_and_are_reported(resource_stor
         {"javdb": urls}, ["javdb"], cast("WebClient", FakeWeb(plan)), size_policy=SizePolicy(), report=report
     )
     assert len(paths) == 1
-    assert report.stamped == urls[:2]
+    assert sorted(report.stamped) == urls[:2]  # 记录顺序随下载完成先后
     assert report.winner == "javdb"
 
 

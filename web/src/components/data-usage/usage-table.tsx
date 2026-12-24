@@ -1,6 +1,8 @@
 import { Badge, Button, Checkbox, Group, Table, Text, Tooltip } from "@mantine/core";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DataUsageItem } from "@/client/types.gen";
+import { BackupDetails } from "@/components/data-usage/backup-details"; // (fork)
 import { SettingsLink } from "@/components/common/settings-link";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useUsageLabels } from "@/hooks/use-usage-labels";
@@ -19,6 +21,7 @@ import { toneColor } from "@/lib/ui-colors";
 const ITEM_SETTINGS: Partial<Record<DataUsageItem["type"], { section: string; labelKey: string }>> =
   {
     sources: { section: "data", labelKey: "retentionSettings" },
+    database_backup: { section: "data", labelKey: "backupSettings" },
     app_logs: { section: "data", labelKey: "logSettings" },
     task_logs: { section: "data", labelKey: "logSettings" },
     library_trash: { section: "cleanup", labelKey: "trashSettings" },
@@ -60,6 +63,7 @@ export function UsageTable({
   const { t } = useTranslation("dataUsage");
   const { t: tc } = useTranslation("common");
   const labels = useUsageLabels();
+  const [showBackups, setShowBackups] = useState(false); // (fork)
   // 分组树里按列排序只排组内的条目 (组本身保持原顺序, 组标题行不动); 状态不进地址
   const sort = useLocalSort("data.usage", USAGE_SORT_KEYS);
   const accessors: SortAccessors<DataUsageItem, UsageSortKey> = {
@@ -174,7 +178,7 @@ export function UsageTable({
                     onChange={() => onToggleItem(item.key)}
                   />
                 );
-                return (
+                const row = (
                   <Table.Tr key={item.key} data-key={item.key}>
                     <Table.Td>
                       {reason != null ? (
@@ -212,6 +216,16 @@ export function UsageTable({
                             {t("sourcesPurge.open")}
                           </Button>
                         ) : null}
+                        {item.type === "database_backup" ? (
+                          <Button
+                            size="compact-xs"
+                            variant="light"
+                            aria-expanded={showBackups}
+                            onClick={() => setShowBackups((value) => !value)}
+                          >
+                            {showBackups ? t("backups.hide") : t("backups.show")}
+                          </Button>
+                        ) : null}
                         {settingsFor(item.type)}
                       </Group>
                     </Table.Td>
@@ -235,6 +249,17 @@ export function UsageTable({
                     </Table.Td>
                   </Table.Tr>
                 );
+                // (fork) 数据库备份可展开看每一份
+                if (item.type !== "database_backup" || !showBackups) return row;
+                return [
+                  row,
+                  <Table.Tr key={`${item.key}:details`}>
+                    <Table.Td />
+                    <Table.Td colSpan={5}>
+                      <BackupDetails />
+                    </Table.Td>
+                  </Table.Tr>,
+                ];
               }),
             ];
           })}

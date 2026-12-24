@@ -77,6 +77,7 @@ _PLACEHOLDER_WORDS = frozenset(
         "unknown",
         "tbd",
         "不明",
+        "出所不明",
         "不詳",
         "なし",
         "無し",

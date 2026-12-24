@@ -16,7 +16,7 @@ import structlog
 from ..config import HotSettings, NfoConfig
 from ..db.models import FacetKind, Library, MediaFile, Metadata, TaskType
 from ..db.repo_types import FacetRename, MetadataFacetChange
-from ..enums import ActorGender
+from ..enums import ActorGender, NfoTagCategory
 from ..library.outputs import media_arg, output_owner, owned_by
 from ..localized_names.nfo import nfo_renames, nfo_view  # (fork)
 from ..media.nfo import basis_field_values, hash_value
@@ -24,6 +24,7 @@ from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
 from ..parsing import parse_file_info
+from ..utils.settle import settle_before_cancel
 from ._common import LibraryTaskLocks
 from .models import NfoFieldSyncPayload, NfoFieldSyncResult, OrganizePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
@@ -121,16 +122,17 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         renames = [r for r in payload.renames if r.kind in NFO_SYNC_KINDS and r.old != r.new]
         result = NfoFieldSyncResult()
         metadata = {m.id: m for m in await self._repo.get_metadata_by_ids(payload.metadata_ids) if m.id is not None}
-        files = await self._repo.list_media_files(metadata_ids=sorted(metadata), limit=None)
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
-        by_library: dict[int, list[MediaFile]] = {}
-        for media in files:
-            by_library.setdefault(media.library_id, []).append(media)
 
         done = 0
         async with AsyncExitStack() as stack:
-            for library_id in sorted(by_library):
+            # (fork) 先上锁再读文件清单: 读完之后整理把文件挪走, 会改到旧路径. 全部库按 id 升序取 (与整理同序).
+            for library_id in sorted(libraries):
                 await stack.enter_async_context(await self._locks.get(library_id))
+            files = await self._repo.list_media_files(metadata_ids=sorted(metadata), limit=None)
+            by_library: dict[int, list[MediaFile]] = {}
+            for media in files:
+                by_library.setdefault(media.library_id, []).append(media)
             for library_id, group in sorted(by_library.items()):
                 library = libraries.get(library_id)
                 for media in group:
@@ -189,20 +191,25 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         renames = await nfo_renames(
             self._repo, self._hot.name_zh, list(renames)
         )  # (fork) NFO 里写的是中文版时按中文版补丁
+        keep: dict[FacetKind, set[str]] = {}
         if metadata is not None:
             view = await nfo_view(  # (fork)
                 self._repo, self._hot.name_zh, metadata, await self._repo.get_film_actor_genders(metadata)
             )
             patch = _basis_patch(view.metadata, renames, dict(view.actor_genders or {}), self._hot.nfo)
+            keep = _held_names(view.metadata, media, self._hot.nfo)
         try:
             with output_owner(basis_patch=patch):
-                found: FileMarksNfoResult = await patch_nfo_facet_renames(
-                    Path(media.path),
-                    renames=renames,
-                    options=self._hot.nfo,
-                    nfo_path=nfo_path,
-                    trailer_pattern=library.trailer_pattern,
-                    library_root=Path(library.root_for(media.path)),
+                found: FileMarksNfoResult = await settle_before_cancel(
+                    patch_nfo_facet_renames(
+                        Path(media.path),
+                        renames=renames,
+                        options=self._hot.nfo,
+                        nfo_path=nfo_path,
+                        trailer_pattern=library.trailer_pattern,
+                        library_root=Path(library.root_for(media.path)),
+                        keep=keep,
+                    )
                 )
         except Exception:  # 一个文件出错不能中断整批
             logger.exception("nfo field sync failed", media_id=media.id, path=media.path)
@@ -240,22 +247,39 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         return followups
 
 
+def _held_names(metadata: Metadata, media: MediaFile, options: NfoConfig) -> dict[FacetKind, set[str]]:
+    """(fork) 这部片现在就叫这些名字: NFO 里字面相同的元素属于它们, 不能因为比对键相同 (另一个实体、繁简写法) 被改掉;
+    有字幕时「中文字幕」那个标签是字幕标记, 改同名标签也不动它."""
+    held = {
+        FacetKind.ACTOR: set(metadata.actors or []),
+        FacetKind.TAG: set(metadata.tags or []),
+        FacetKind.STUDIO: {metadata.studio or ""},
+        FacetKind.PUBLISHER: {metadata.publisher or ""},
+        FacetKind.SERIES: {metadata.series or ""},
+    }
+    rule = options.tags.get(NfoTagCategory.SUBTITLE)
+    if media.has_subtitle and rule is not None and rule.template and "{" not in rule.template:
+        held[FacetKind.TAG].add(rule.template)
+    return held
+
+
 def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange]) -> list[NfoFieldSyncPayload]:
     """撤销合并后的反向同步: 影片真值从含新名改回含旧名的, 按「新名到旧名」分组, 每组一份同步载荷.
 
-    只处理恰好换掉一个名字的影片 (标量必然如此, 演员列表里原本就同时含新旧名的无从还原).
+    只处理合并后换掉恰好一个名字的影片 (演员列表里原本就同时含新旧名的无从还原); 标签可以拆回几个 (fork).
     """
     if kind not in NFO_SYNC_KINDS:
         return []
-    groups: dict[tuple[str, str], list[int]] = {}
+    groups: dict[tuple[str, tuple[str, ...]], list[int]] = {}
     for change in changes:
         gone = [name for name in change.after if name not in change.before]
         back = [name for name in change.before if name not in change.after]
-        if len(gone) == 1 and len(back) == 1:
-            groups.setdefault((gone[0], back[0]), []).append(change.metadata_id)
+        # (fork) 别的分类多名无从按改名还原
+        if len(gone) == 1 and back and (len(back) == 1 or kind is FacetKind.TAG):
+            groups.setdefault((gone[0], tuple(back)), []).append(change.metadata_id)
     payloads: list[NfoFieldSyncPayload] = []
-    for (new, old), ids in sorted(groups.items()):
-        payload = nfo_sync_payload([FacetRename(kind=kind, old=new, new=old)], ids)
+    for (new, (old, *more)), ids in sorted(groups.items()):
+        payload = nfo_sync_payload([FacetRename(kind=kind, old=new, new=old, extra=more)], ids)
         if payload is not None:
             payloads.append(payload)
     return payloads

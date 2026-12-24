@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import shutil
@@ -34,6 +35,10 @@ from pathlib import Path
 
 import structlog
 
+from .. import (
+    failures,
+    task_issues,  # (fork)
+)
 from ..utils.path import link_target
 from . import outputs
 from .journal import JournalOp, fingerprint_of, get_journal
@@ -167,6 +172,18 @@ def staged_copy(source: Path, dest: Path) -> None:
         part.replace(dest)
     except BaseException:
         part.unlink(missing_ok=True)
+        raise
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """(fork) 文本先写到同目录临时名 (``part_path``) 再换名: 写到一半失败 (盘满 / 掉线) 不留半份, 原文件原样."""
+    part = part_path(path)
+    try:
+        part.write_text(text, encoding="UTF-8")
+        part.replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
         raise
 
 
@@ -355,11 +372,11 @@ def create(
     except FileExistsError:
         journal.done(seq, ok=False)
         raise
-    except Exception:
+    except Exception as exc:
         _discard_partial(path)
         journal.done(seq, ok=False)
-        if stored is not None:
-            _put_back(stored, path)
+        if stored is not None and not _put_back(stored, path):
+            raise OriginalNotRestoredError(exc, stored) from exc  # (fork)
         raise
     outputs.record_write(path, kind=kind, library_root=library_root, existed=stored is not None, journal_seq=seq)
     journal.done(seq, fingerprint=fingerprint_of(path))
@@ -380,7 +397,21 @@ def prune_undo_dirs(start: Path, undo_root: Path | None) -> None:
         current = current.parent
 
 
-def _put_back(stored: Path, path: Path) -> None:
+class OriginalNotRestoredError(OSError):
+    """(fork) 写入失败后原件没能放回原位: 文字里带上原件现在的位置."""
+
+    def __init__(self, cause: BaseException, stored: Path) -> None:
+        super().__init__(f"写入失败 ({cause}), 原件没能放回原位, 现在在 {stored}")
+        failures.note(
+            f"original_not_restored:{stored}",
+            "写入失败后原件没能放回原位",
+            str(self),
+            threshold=1,
+            hint="请手动把原件移回, 或用测试模式撤回",
+        )
+
+
+def _put_back(stored: Path, path: Path) -> bool:
     """``create`` 失败后把保全的原件放回 (用存放处记下的真实名字, 不用调用方给的大小写); 放不回 (原位又被占了等)
     也不掩盖原始错误, 原件仍在存放处."""
     try:
@@ -388,8 +419,10 @@ def _put_back(stored: Path, path: Path) -> None:
         if not os.path.lexists(path):
             raw_move(stored, path)
             prune_undo_dirs(stored.parent, next((p for p in stored.parents if p.name == UNDO_DIRNAME), None))
+            return True
     except OSError:
         logger.warning("original left in undo store", stored=str(stored), path=str(path), exc_info=True)
+    return False
 
 
 def _discard_partial(path: Path) -> None:
@@ -397,8 +430,8 @@ def _discard_partial(path: Path) -> None:
         if path.is_dir() and not path.is_symlink():
             return
         path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    except OSError as exc:
+        task_issues.warn("清掉写了一半的文件", path.name, exc)  # (fork)
 
 
 def remove(

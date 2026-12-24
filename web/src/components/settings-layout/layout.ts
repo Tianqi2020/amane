@@ -626,6 +626,7 @@ export const SETTINGS_LAYOUT = [
         id: "data",
         blocks: [
           { section: "sources" },
+          { section: "backup" },
           {
             section: "logging",
             advanced: ["debug_modules", "debug_capture_images", "debug_capture_videos"],

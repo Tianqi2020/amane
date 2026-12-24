@@ -20,7 +20,9 @@ import { useTranslation } from "react-i18next";
 import {
   checkSourcePagesMutation,
   clearDataUsageItemsMutation,
+  databaseBackupCleanupStatusQueryKey,
   getDataUsageQueryKey,
+  listDatabaseBackupsQueryKey,
   lineageBackfillMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { DataClearResult } from "@/client/types.gen";
@@ -28,6 +30,7 @@ import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TabToolbar } from "@/components/common/tab-toolbar";
+import { BackupRunStatus } from "@/components/data-usage/backup-details"; // (fork)
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { OrphanCleanupCard } from "@/components/data-usage/orphan-cleanup-card";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
@@ -57,6 +60,7 @@ const RESULT_COLOR = {
   partial: toneColor("warning"),
   failed: toneColor("danger"),
   nothing: toneColor("neutral"),
+  started: toneColor("progress"), // (fork)
 } as const satisfies Record<DataClearResult["status"], string>;
 
 /** 数据管理: 总览 + 按位置 / 按类型的分组表 + 勾选清除. 媒体库在 NAS 上, 默认不扫, 点按钮才统计. */
@@ -97,9 +101,16 @@ export function DataUsagePanel() {
 
   const clearMutation = useAppMutation({
     mutationOptions: clearDataUsageItemsMutation(),
-    invalidates: [getDataUsageQueryKey()],
+    // (fork) 备份明细与后台清理状态
+    invalidates: [
+      getDataUsageQueryKey(),
+      listDatabaseBackupsQueryKey(),
+      databaseBackupCleanupStatusQueryKey(),
+    ],
     successToast: (response) =>
-      t("result.freedToast", { size: formatFileSize(response.freed_bytes) }),
+      response.results.every((r) => r.status === "started")
+        ? t("result.status.started")
+        : t("result.freedToast", { size: formatFileSize(response.freed_bytes) }),
     onSuccess: (response) => {
       setResults(response.results);
       setSelected(new Set());
@@ -143,6 +154,7 @@ export function DataUsagePanel() {
 
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: getDataUsageQueryKey() });
+    void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() }); // (fork)
   }
 
   function resultName(result: DataClearResult): string {
@@ -269,7 +281,7 @@ export function DataUsagePanel() {
                 <Stack gap={0}>
                   <Text size="sm">
                     {resultName(result)}
-                    {result.status === "nothing"
+                    {result.status === "nothing" || result.status === "started"
                       ? ""
                       : ` · ${t("result.entry", { size: formatFileSize(result.freed_bytes ?? 0) })}`}
                   </Text>
@@ -289,6 +301,8 @@ export function DataUsagePanel() {
           </Stack>
         </Alert>
       ) : null}
+
+      <BackupRunStatus />
 
       {data == null ? (
         error ? null : (

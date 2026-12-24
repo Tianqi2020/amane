@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db.holds import HoldListState
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
 from .backfill import MARKER_NAME, backfill_local
@@ -212,6 +213,7 @@ class ForumExecutor:
                         number, found=True, next_search_at=None, last_result=RESULT_FOUND
                     )
         except Exception as exc:
+            task_issues.warn("论坛存量补处理", "", exc)
             logger.warning("forum backfill crashed", error_class=type(exc).__name__)
 
     async def _reconcile_stops(self) -> None:
@@ -221,6 +223,7 @@ class ForumExecutor:
         try:
             await self._reconcile()
         except Exception as exc:
+            task_issues.warn("按停止条件对账", "", exc)
             logger.warning("forum reconcile crashed", error_class=type(exc).__name__)
 
     # --- 追踪项 ---

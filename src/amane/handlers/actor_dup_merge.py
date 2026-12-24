@@ -30,7 +30,7 @@ from ..aggregate.actor_dup import (
 )
 from ..aggregate.actor_merge import is_capped_javlibrary
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
-from ..db.raw_archive import REASON_MERGE_DISCARDED, archive_snapshot
+from ..db.raw_archive import REASON_MERGE_DISCARDED, ArchiveWriteError, archive_snapshot
 from ..db.repo_types import FacetGroupDraft, MergeRecord
 from ..enums import ActorGender
 from ..observability.recorder import get_task_id
@@ -306,16 +306,19 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         # 合并成功后才存档被并掉的一方 (取自审核行里的存档, 名字对不上作废时不留「已并掉」的记录).
         record = MergeRecord.model_validate(merged.review.affected)
         for entry in record.actor_archive.sources if record.actor_archive else []:
-            archive_snapshot(
-                kind="actor",
-                subject_id=entry.row.get("id"),
-                subject=str(entry.row.get("name")),
-                site="actor_row",
-                reason=REASON_MERGE_DISCARDED,
-                payload={**entry.row, "aliases": entry.aliases},
-                task_id=get_task_id(),
-                extra={"target_id": primary.id, "target_name": primary.name, "by": "actor_dup_merge"},
-            )
+            try:
+                archive_snapshot(
+                    kind="actor",
+                    subject_id=entry.row.get("id"),
+                    subject=str(entry.row.get("name")),
+                    site="actor_row",
+                    reason=REASON_MERGE_DISCARDED,
+                    payload={**entry.row, "aliases": entry.aliases},
+                    task_id=get_task_id(),
+                    extra={"target_id": primary.id, "target_name": primary.name, "by": "actor_dup_merge"},
+                )
+            except ArchiveWriteError as exc:  # (fork) 合并已提交, 被并掉的一方在审核行里还有存档
+                logger.error("merged actor not archived", actor_id=entry.row.get("id"), error=str(exc))
         item.outcome = "merged"
         result.merged_groups += 1
         result.merged_actors += len(group.sources)

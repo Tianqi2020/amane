@@ -156,6 +156,7 @@ async def test_slow_commit_log_splits_sql_time_from_time_outside_statements(
     from structlog.testing import capture_logs
 
     monkeypatch.setattr("amane.db.profiling.SLOW_COMMIT_MS", 50.0)
+    monkeypatch.setattr("amane.db.slow_summary.ALONE_MS", 50.0)  # (fork) 够慢的单独写, 不进每分钟汇总
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 's.db'}")
     install_profiling(engine, DbLogPolicy())
     async with engine.begin() as conn:
@@ -171,3 +172,24 @@ async def test_slow_commit_log_splits_sql_time_from_time_outside_statements(
     assert entry["sql_ms"] < entry["duration_ms"]
     assert entry["slowest_statement"].startswith("INSERT INTO t")
     assert entry["slowest_statement_ms"] <= entry["sql_ms"]
+
+
+def test_slow_events_are_merged_per_kind_and_minute() -> None:
+    """(fork) 同一类一分钟一条 (条数、最慢、是谁); 特别慢的单独写."""
+    from structlog.testing import capture_logs
+
+    from amane.db.slow_summary import ALONE_MS, WINDOW_S, SlowSummary, statement_kind
+
+    assert statement_kind("SELECT tasks.id \nFROM tasks WHERE x") == "SELECT tasks"
+    assert statement_kind("UPDATE actors SET a=?") == "UPDATE actors"
+    clock = _FakeClock()
+    summary = SlowSummary(clock)
+    with capture_logs() as logs:
+        for duration, who in ((300, "a"), (900, "b"), (400, "c")):
+            summary.add("slow db commit", "UPDATE tasks", duration, who=who)
+        summary.add("slow db commit", "SELECT actors", ALONE_MS, who="d")
+        assert [e["who"] for e in logs] == ["d"]
+        clock.advance(WINDOW_S)
+        summary.add("slow db commit", "UPDATE tasks", 250, who="e")
+    merged = [e for e in logs if e.get("who") == "b"]
+    assert len(logs) == 2 and merged[0]["count"] == 3 and merged[0]["duration_ms"] == 900

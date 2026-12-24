@@ -95,3 +95,33 @@ def test_folder_key(value: str, expected: str) -> None:
 )
 def test_folder_matches(folder: str, candidates: list[str | None], expected: bool) -> None:
     assert folder_matches(folder, candidates) is expected
+
+
+@pytest.mark.parametrize(
+    ("folder", "series"),
+    [
+        ("放課後の約束", "放課後の約束！！"),
+        ("夏の思い出", "夏の思い出。"),
+        ("海―山の旅", "海─山の旅"),
+        ("「星空の下で」", "星空の下で"),
+        ("*朝までずっと", "→朝までずっと"),
+        ("制服の町の", "制服の町の○"),
+        ("私、待っていました…", "「私、待っていました…」"),
+    ],
+)
+def test_folder_matches_ignores_punctuation_and_symbols(folder: str, series: str) -> None:
+    assert folder_matches(folder, [series])
+
+
+@pytest.mark.parametrize(
+    ("folder", "series"),
+    [
+        ("放課後の汗だく練習", "放課後の汗だく練習4本番！"),  # 多出字
+        ("放課後の汗だく", "放課後の汗だく練習"),  # 名字被截短 (没带省略号)
+        ("夏の海へ行こう", "冬の山へ行こう"),
+        ("A-B!", "AB"),  # 剩下不到 4 个字
+        ("放課後の約束！…", "放課後の約束の続き"),  # 截断名的前缀比对不放宽
+    ],
+)
+def test_folder_matches_still_blocks_real_differences(folder: str, series: str) -> None:
+    assert not folder_matches(folder, [series])

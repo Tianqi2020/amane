@@ -8,7 +8,13 @@ import pytest
 
 from amane.aggregate import aggregate
 from amane.aggregate import identity as identity_mod
-from amane.aggregate.edition_decision import UNDECIDED_NO_MATCH, UNDECIDED_REMASTER, EditionFacts, decide
+from amane.aggregate.edition_decision import (
+    UNDECIDED_NO_MATCH,
+    UNDECIDED_REMASTER,
+    EditionFacts,
+    decide,
+    unmatched_minutes,
+)
 from amane.aggregate.engine import build_graph, execute_graph
 from amane.aggregate.identity import (
     NO_POSITIVE_DIMENSION,
@@ -361,6 +367,18 @@ def test_no_match_reason_when_file_fits_no_special_snapshot() -> None:
     assert decision.undecided and decision.undecided_reason == UNDECIDED_NO_MATCH
 
 
+def test_file_matching_a_standard_snapshot_is_not_undecided() -> None:
+    snapshots = {
+        "dmm": _snap("タイトル", 114),
+        "r18dev": _snap("タイトル", 114),
+        "waap": _snap("タイトル【特典映像付き】", 240),
+    }
+    decision = decide(snapshots, EditionFacts(seconds=114.8 * 60))
+    assert not decision.undecided and decision.target == decide(snapshots).target
+    assert unmatched_minutes(snapshots, EditionFacts(seconds=114.8 * 60)) is None
+    assert unmatched_minutes(snapshots, EditionFacts(seconds=165 * 60)) == 51
+
+
 def test_longer_file_without_any_special_snapshot_is_special() -> None:
     """只有普通版快照 (各站片长写法不同: 204 / 200) 时, 文件比普通版长出一截就是特典版 (只是没收到那一版的快照), 不算「对不上任何商品」."""
     snapshots = {
@@ -416,11 +434,8 @@ def test_edition_review_reason_follows_cause() -> None:
             edition_facts=EditionFacts(seconds=236.5 * 60),
         )
 
-    (mismatch,) = _rule_reviews(
-        state(UNDECIDED_NO_MATCH, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.SPECIAL})
-    )
-    assert "236.5" in mismatch["reason"] and "mgstage=270" in mismatch["reason"]
-    assert "重制" not in mismatch["reason"]
+    # 对不上任何版本: 没有可选的东西, 不进待审 (影片页给说明)
+    assert not _rule_reviews(state(UNDECIDED_NO_MATCH, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.SPECIAL}))
     (remaster,) = _rule_reviews(
         state(UNDECIDED_REMASTER, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.REMASTER})
     )

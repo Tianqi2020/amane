@@ -698,3 +698,37 @@ def test_other_version_with_an_extension_missing_from_the_settings_still_blocks(
     plan = plan_film(_inputs(root, d, stem="ABC-123-C", number="ABC-123", video_extensions=frozenset({".mp4"})))
     assert plan.film_skip is LegacySkipReason.OTHER_VERSION_PRESENT
     assert plan.files == []
+
+
+# --- (fork) 读不到不等于没有别的版本 ---
+
+
+@pytest.mark.parametrize("broken", ["scandir", "lstat"])
+def test_unreadable_source_blocks_the_whole_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str) -> None:
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    plan = plan_film(_inputs(root, d, stem="AARM-165-C"))
+    assert plan.files
+    _write(d / "AARM-165.mp4", b"other version")
+    if broken == "scandir":
+
+        def scandir(*_args: object) -> object:
+            raise PermissionError("offline")
+
+        monkeypatch.setattr("amane.organize.legacy_cleanup._scan", scandir)
+    else:
+        real = Path.lstat
+
+        def lstat(self: Path) -> object:
+            if self.name == "AARM-165.mp4":
+                raise PermissionError("offline")
+            return real(self)
+
+        monkeypatch.setattr(Path, "lstat", lstat)
+
+    outcome = _run(plan, tmp_path)
+    assert outcome.moved == []
+    assert {item.reason for item in outcome.skipped} == {LegacySkipReason.OTHER_VERSION_UNKNOWN}
+    again = plan_film(_inputs(root, d, stem="AARM-165-C"))
+    assert again.film_skip is LegacySkipReason.OTHER_VERSION_UNKNOWN
+    assert again.files == []
