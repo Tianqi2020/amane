@@ -3,16 +3,18 @@
 import asyncio
 from datetime import datetime
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ...app.backup_janitor import backup_policy
+from ...db.backup_judge import Verdict
 from ...db.backup_retention import (
     CheckState,
     DropReason,
     KeepReason,
     RetentionWarning,
     WarningCode,
+    confirm_pin,
     get_cleanup_runner,
     plan_retention,
     read_cleanup_log,
@@ -33,6 +35,10 @@ class BackupEntry(BaseModel):
     drop_reason: DropReason | None = None
     checked: CheckState | None = None
     """``None`` 表示还没检查过 (下次清理时检查)."""
+    verdict: Verdict | None = None
+    """完整 / 内容变少 / 缺表."""
+    pinned: bool = False
+    """内容变少之前的最后一份好备份, 不清; 用户可以确认那次变少是正常的."""
 
 
 class BackupWarning(BaseModel):
@@ -133,6 +139,8 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
                 reasons=e.reasons,
                 drop_reason=e.drop_reason,
                 checked=e.checked,
+                verdict=e.verdict,
+                pinned=e.pinned,
             )
             for e in plan.entries
         ],
@@ -143,3 +151,20 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
         ],
         auto_enabled=hot.backup.enabled,
     )
+
+
+class BackupConfirmRequest(BaseModel):
+    name: str
+    """钉住的那份备份 (相对数据目录的路径)."""
+
+
+@router.post("/confirm", status_code=204)
+async def confirm_database_backup_change(body: BackupConfirmRequest, runtime: RuntimeDep) -> None:
+    """确认这份备份之后行数变少是正常变化: 解除钉住, 之后从变少后的那份起比."""
+    data_dir = runtime.config.cold.data_dir
+    policy = backup_policy(runtime.config.hot.backup)
+    if not await asyncio.to_thread(confirm_pin, data_dir, body.name, policy):
+        raise HTTPException(status_code=404, detail="backup is not pinned")
+    runner = get_cleanup_runner()
+    if runner is not None:
+        runner.request(manual=True)

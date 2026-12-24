@@ -33,6 +33,8 @@ class CheckResult:
     rows: dict[str, int] = field(default_factory=dict)
     detail: str = ""
     """``quick_check`` 报的问题 (损坏的, 或 ``state`` 仍是 ``OK`` 的小毛病)."""
+    version: str = ""
+    """库结构版本: alembic 版本号, 没有就是 ``user_version``."""
 
 
 def _sqlite_uri(path: Path) -> str:
@@ -47,7 +49,7 @@ def _count(conn: sqlite3.Connection, table: str) -> int:
     return conn.execute(f'SELECT count(*) FROM "{quoted}"').fetchone()[0]
 
 
-def _row_counts(conn: sqlite3.Connection) -> dict[str, int]:
+def row_counts(conn: sqlite3.Connection) -> dict[str, int]:
     """每张普通表的行数; 虚拟表与它的影子表不算 (行数随内部合并变动, 有的模块这里也打不开)."""
     names = [
         row[0]
@@ -55,6 +57,12 @@ def _row_counts(conn: sqlite3.Connection) -> dict[str, int]:
         if not row[0].startswith("sqlite_")
     ]
     return {name: _count(conn, name) for name in names}
+
+
+def _version(conn: sqlite3.Connection, rows: dict[str, int]) -> str:
+    if "alembic_version" in rows:
+        return ",".join(sorted(str(row[0]) for row in conn.execute("SELECT version_num FROM alembic_version")))
+    return str(conn.execute("PRAGMA user_version").fetchone()[0])
 
 
 def live_table_counts(db_path: Path, tables: Sequence[str]) -> dict[str, int] | None:
@@ -112,7 +120,8 @@ def check_backup(path: Path, *, with_digest: bool = True) -> CheckResult:
             detail = "; ".join(problems[:5])
             if not all(_MINOR.match(problem) for problem in problems):
                 return CheckResult(CheckState.BAD, detail=detail)
-            rows = _row_counts(conn)
+            rows = row_counts(conn)
+            version = _version(conn, rows)
         finally:
             conn.close()
     except (OSError, sqlite3.OperationalError) as exc:
@@ -120,4 +129,6 @@ def check_backup(path: Path, *, with_digest: bool = True) -> CheckResult:
     except sqlite3.DatabaseError as exc:
         return CheckResult(CheckState.BAD, detail=str(exc))
     sha256 = digest_of(path) if with_digest else None
-    return CheckResult(CheckState.OK if rows else CheckState.EMPTY, sha256=sha256, rows=rows, detail=detail)
+    return CheckResult(
+        CheckState.OK if rows else CheckState.EMPTY, sha256=sha256, rows=rows, detail=detail, version=version
+    )

@@ -83,7 +83,7 @@ def backup_sqlite_database(
     try:
         dst = sqlite3.connect(part)
         try:
-            src.backup(dst)
+            source_rows = backup_new.copy_counted(src, dst)  # (fork) 同一时刻的行数, 供核对
         except BaseException:
             dst.close()
             part.unlink(missing_ok=True)  # 中途失败不留残缺的备份
@@ -93,7 +93,7 @@ def backup_sqlite_database(
     finally:
         src.close()
 
-    return backup_new.finish_backup(part, bak_path, db_path)  # (fork) 检查、改正式名、按保留规则清理
+    return backup_new.finish_backup(part, bak_path, db_path, source_rows)  # (fork) 检查、改正式名、按保留规则清理
 
 
 def prune_migrate_backups(db_path: Path, *, dest_dir: Path, keep: int) -> int:

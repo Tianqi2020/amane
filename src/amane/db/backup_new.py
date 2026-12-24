@@ -3,27 +3,44 @@
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import structlog
 
 from . import backup_retention
+from .backup_check import digest_of, row_counts
 
 logger = structlog.get_logger()
 
 _ATTEMPTS = 3
 
 
-def finish_backup(part: Path, bak_path: Path, db_path: Path) -> Path:
-    """检查写好的 ``part`` 并改名为 ``bak_path``, 返回备份实际所在的路径.
+def copy_counted(src: sqlite3.Connection, dst: sqlite3.Connection) -> dict[str, int]:
+    """在线备份, 返回原库在同一时刻 (同一个读事务里) 每张表的行数."""
+    src.execute("BEGIN")
+    try:
+        rows = row_counts(src)
+        src.backup(dst)
+    finally:
+        src.rollback()
+    return rows
 
-    结构损坏时删掉它并抛 ``RuntimeError`` (拦住升级); 检查不了或改名不成都不拦: 改名不成就留着 ``.part``,
+
+def finish_backup(part: Path, bak_path: Path, db_path: Path, source_rows: dict[str, int]) -> Path:
+    """检查写好的 ``part`` 并改名为 ``bak_path``, 登记它的行数、指纹和版本, 返回备份实际所在的路径.
+
+    结构损坏或行数和原库对不上时删掉它并抛 ``RuntimeError`` (拦住升级); 检查不了或改名不成都不拦: 改名不成就留着 ``.part``,
     满一天后由清理任务检查并改回正式名.
     """
     check = _check(part)
     if check.state is backup_retention.CheckState.BAD:
         _reject(part, db_path, check.detail)
+    if check.state is not backup_retention.CheckState.UNKNOWN and check.rows != source_rows:
+        differ = {t: (n, check.rows.get(t)) for t, n in source_rows.items() if check.rows.get(t) != n}
+        _reject(part, db_path, f"rows differ from source: {differ}")
     if check.detail:
         logger.warning("new database backup has problems", backup=str(bak_path), detail=check.detail)
 
@@ -32,6 +49,9 @@ def finish_backup(part: Path, bak_path: Path, db_path: Path) -> Path:
         target = part
         logger.warning("new database backup kept under temporary name", backup=str(part))
     logger.info("sqlite pre-migrate backup created", backup=str(target), source=str(db_path))
+    if check.state is not backup_retention.CheckState.UNKNOWN:
+        check = replace(check, sha256=digest_of(target))
+        backup_retention.write_manifest(bak_path, check)
 
     runner = backup_retention.get_cleanup_runner()
     if runner is not None and runner.covers(db_path):
