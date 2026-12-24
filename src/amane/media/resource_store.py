@@ -1755,7 +1755,7 @@ class ResourceStore:
         path = path.resolve()
         return path if path.is_relative_to(root) else None
 
-    def _registered_products(self, record: Resource) -> list[Path]:
+    def registered_products(self, record: Resource) -> list[Path]:
         """记录登记的全部 ``sr_dir`` 文件: 超分成品与另存的旧就地超分结果."""
         return [p for p in (self._sr_any_path(record), self._sr_legacy_path(record)) if p is not None]
 
@@ -2242,7 +2242,7 @@ class ResourceStore:
         await session.delete(record)
         await session.flush()
         # 先删成品再删原图: 成品只要落在 sr_dir 内就删 (哪怕已失效); 原图删不掉时抛错, 记录保留.
-        for product in self._registered_products(record):
+        for product in self.registered_products(record):
             with suppress(OSError):
                 freed += product.stat().st_size
                 product.unlink(missing_ok=True)
@@ -2405,7 +2405,7 @@ class ResourceStore:
         if not root_dir.is_dir():
             return 0, 0
         root = root_dir.resolve()
-        known = {p for r in await self.list_all() for p in self._registered_products(r)}
+        known = {p for r in await self.list_all() for p in self.registered_products(r)}
         now = datetime.now(UTC).timestamp()
         candidates: list[tuple[Path, int]] = []
         for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):

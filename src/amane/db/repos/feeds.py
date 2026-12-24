@@ -11,6 +11,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...parsing import ContentType
+from ...undo import recording  # (fork)
 from ...utils.collections import unique_ids
 from ..feed_keywords import item_matches_ignore_keywords
 from ..models import Feed, FeedItem, FeedItemReadState, FeedItemState, Metadata
@@ -155,11 +156,20 @@ class FeedsRepoMixin(RepositoryMixinBase):
             if feed is None:
                 return False
             items = list((await session.exec(select(FeedItem).where(FeedItem.feed_id == feed_id))).all())
-            for item in items:
-                await session.delete(item)
-            await session.flush()
-            await session.delete(feed)
-            await session.commit()
+            async with recording(  # (fork) 连拉取历史一起放得回来
+                session,
+                kind="feed_delete",
+                title=f"删除订阅源 {feed.name} ({len(items)} 条历史)",
+                action="delete_feed",
+                entity="feeds",
+                entity_id=feed_id,
+            ) as rec:
+                await rec.capture("feeds", [feed_id])
+                for item in items:
+                    await session.delete(item)
+                await session.flush()
+                await session.delete(feed)
+                await rec.commit()
             return True
 
     async def list_feed_item_keys(self, feed_id: int) -> set[str]:
@@ -410,8 +420,19 @@ class FeedsRepoMixin(RepositoryMixinBase):
             )
             existing_ids = [item_id for item_id in result.all() if item_id is not None]
             if existing_ids:
-                await session.exec(
-                    sqla_delete(FeedItem).where(col(FeedItem.feed_id) == feed_id, col(FeedItem.id).in_(existing_ids))
-                )
-            await session.commit()
+                async with recording(  # (fork)
+                    session,
+                    kind="feed_items_delete",
+                    title=f"删除订阅历史 {len(existing_ids)} 条",
+                    action="delete_feed_items",
+                    entity="feeds",
+                    entity_id=feed_id,
+                ) as rec:
+                    await rec.capture("feed_items", existing_ids)
+                    await session.exec(
+                        sqla_delete(FeedItem).where(
+                            col(FeedItem.feed_id) == feed_id, col(FeedItem.id).in_(existing_ids)
+                        )
+                    )
+                    await rec.commit()
             return len(existing_ids), len(ids) - len(existing_ids)

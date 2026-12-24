@@ -1,0 +1,63 @@
+{
+  "title": "Change history",
+  "restore": "Restore",
+  "restoreBatch": "Restore whole batch",
+  "detail": "Changes",
+  "search": "Search by name",
+  "summary": "{{total}} records, archives use {{size}} MB",
+  "empty": "No records",
+  "failed": "Operation failed",
+  "bySystem": "automatic",
+  "archiveMissing": "The archive file is gone",
+  "secretChanged": "Changed (the old value is not kept and cannot be restored)",
+  "truncated": "Only the first 200 rows are listed",
+  "states": {
+    "all": "All",
+    "open": "Not restored",
+    "restored": "Restored"
+  },
+  "ops": {
+    "delete": "Deleted",
+    "update": "Changed",
+    "insert": "Added"
+  },
+  "confirm": {
+    "title": "Restore",
+    "one": "Restore \"{{title}}\"? Anything edited since then keeps its current value.",
+    "batch": "Restore the whole batch containing \"{{title}}\"? Anything edited since then keeps its current value."
+  },
+  "result": {
+    "already": "This record was already restored",
+    "restored": "Restored {{value}} items",
+    "missing": "{{value}} rows could not be restored:",
+    "skipped": "{{value}} values were left as they are:"
+  },
+  "close": "Close",
+  "tables": {
+    "metadata": "movie",
+    "actors": "performer",
+    "directors": "director",
+    "tags": "tag",
+    "studios": "studio",
+    "publishers": "publisher",
+    "series": "series",
+    "user_tags": "user tag",
+    "metadata_actors": "movie cast",
+    "metadata_directors": "movie director",
+    "metadata_tags": "movie tag",
+    "metadata_user_tags": "movie user tag",
+    "actor_user_tags": "performer user tag",
+    "actor_aliases": "performer alias",
+    "comments": "comment",
+    "media_files": "file record",
+    "libraries": "library",
+    "tasks": "task",
+    "task_links": "task link",
+    "facet_rules": "facet rule",
+    "resources": "cache record",
+    "feeds": "feed",
+    "feed_items": "feed item",
+    "schedules": "schedule",
+    "localized_names": "localized name"
+  }
+}

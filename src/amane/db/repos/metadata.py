@@ -32,6 +32,7 @@ from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...lineage.guard import lineage_entry, note_source, set_decided_by
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
+from ...undo import BATCH_SIZE, new_batch, recording, staged  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
 from ..actor_lookup import CREATED_ACTORS_KEY
@@ -185,6 +186,22 @@ async def _delete_cascading_children(session: AsyncSession, metadata_ids: list[i
                 continue
             for chunk in chunks(metadata_ids):
                 await session.exec(sqla_delete(table).where(fk.parent.in_(chunk)))  # type: ignore[call-overload]
+
+
+def _film_record(films: Sequence[Metadata], action: str, batch: str | None) -> dict[str, Any]:
+    """(fork) 删片的撤销记录抬头."""
+    numbers = [f"{f.number}|{f.variant}" if f.variant else f.number for f in films]
+    title = (
+        f"删除影片 {numbers[0]}" if len(films) == 1 else f"批量删除影片 {len(films)} 部 ({'、'.join(numbers[:3])} 等)"
+    )
+    return {
+        "kind": "film_delete",
+        "title": title,
+        "action": action,
+        "entity": "metadata",
+        "entity_id": films[0].id if len(films) == 1 else None,
+        "batch": batch,
+    }
 
 
 def _archive_deleted_film(metadata: Metadata) -> None:
@@ -1559,66 +1576,19 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if target.discarded_at is not None or any(source.discarded_at is not None for source in sources):
                 raise ValueError("已弃置的影片不能合并, 请先撤销弃置")
 
-            # 目标已有同站而内容不同的来源快照会被丢弃 (先到先得): 先归档.
-            seen: dict[str, Any] = dict(target.raw or {})
-            for source in sources:
-                for site, snapshot in (source.raw or {}).items():
-                    if site not in seen:
-                        seen[site] = snapshot
-                    elif seen[site] != snapshot:
-                        archive_snapshot(
-                            kind="metadata",
-                            subject_id=target.id,
-                            subject=target.number,
-                            site=site,
-                            reason=REASON_MERGE_DISCARDED,
-                            payload=snapshot,
-                            extra={"source_id": source.id, "source_number": source.number},
-                        )
-            target.raw = _merge_raw_snapshots(target.raw or {}, [source.raw or {} for source in sources])
-            if target.user_rating is None:
-                target.user_rating = next((s.user_rating for s in sources if s.user_rating is not None), None)
-            target.updated_at = _utcnow()
-            session.add(target)
-
-            target_tag_ids = set(
-                (
-                    await session.exec(
-                        select(MetadataUserTag.user_tag_id).where(col(MetadataUserTag.metadata_id) == target_id)
-                    )
-                ).all()
-            )
-            now = _utcnow()
-            for source in sources:
-                assert source.id is not None
-                source_id = source.id
-                await session.exec(
-                    update(Comment).where(col(Comment.metadata_id) == source_id).values(metadata_id=target_id)
-                )
-                await session.exec(
-                    update(MediaFile)
-                    .where(col(MediaFile.metadata_id) == source_id)
-                    .values(metadata_id=target_id, updated_at=now)
-                )
-                source_tag_ids = set(
-                    (
-                        await session.exec(
-                            select(MetadataUserTag.user_tag_id).where(col(MetadataUserTag.metadata_id) == source_id)
-                        )
-                    ).all()
-                )
-                for tag_id in source_tag_ids - target_tag_ids:
-                    session.add(MetadataUserTag(metadata_id=target_id, user_tag_id=tag_id))
-                    target_tag_ids.add(tag_id)
-                await session.exec(sqla_delete(MetadataUserTag).where(col(MetadataUserTag.metadata_id) == source_id))
-                await cascade_delete_metadata(session, source)
-
-            # 目标与来源的 VR 状态可能不同: 迁来的文件按目标重算有效分辨率.
-            moved = await session.exec(select(MediaFile).where(col(MediaFile.metadata_id) == target_id))
-            for media in moved.all():
-                await sync_definition(session, media)
-                session.add(media)
-            await session.commit()
+            async with (
+                recording(  # (fork) 来源条目整行与改挂走的评论、文件、标签都能放回
+                    session,
+                    kind="film_merge",
+                    title=f"合并影片 {'、'.join(s.number for s in sources[:3])} 到 {target.number}",
+                    action="merge_metadata",
+                    entity="metadata",
+                    entity_id=target_id,
+                ) as rec
+            ):
+                await rec.capture("metadata", [target_id, *source_id_list])
+                await self._merge_into(session, target, sources)
+                await rec.commit()
             await session.refresh(target)
         await self._drop_embeddings(source_id_list)
         return target
@@ -1628,6 +1598,69 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (await session.exec(select(Metadata.id).where(col(Metadata.discarded_at).is_not(None)))).all()
         return [i for i in rows if i is not None]
+
+    async def _merge_into(self, session: AsyncSession, target: Metadata, sources: list[Metadata]) -> None:
+        target_id = target.id
+        assert target_id is not None
+        # 目标已有同站而内容不同的来源快照会被丢弃 (先到先得): 先归档.
+        seen: dict[str, Any] = dict(target.raw or {})
+        for source in sources:
+            for site, snapshot in (source.raw or {}).items():
+                if site not in seen:
+                    seen[site] = snapshot
+                elif seen[site] != snapshot:
+                    archive_snapshot(
+                        kind="metadata",
+                        subject_id=target.id,
+                        subject=target.number,
+                        site=site,
+                        reason=REASON_MERGE_DISCARDED,
+                        payload=snapshot,
+                        extra={"source_id": source.id, "source_number": source.number},
+                    )
+        target.raw = _merge_raw_snapshots(target.raw or {}, [source.raw or {} for source in sources])
+        if target.user_rating is None:
+            target.user_rating = next((s.user_rating for s in sources if s.user_rating is not None), None)
+        target.updated_at = _utcnow()
+        session.add(target)
+
+        target_tag_ids = set(
+            (
+                await session.exec(
+                    select(MetadataUserTag.user_tag_id).where(col(MetadataUserTag.metadata_id) == target_id)
+                )
+            ).all()
+        )
+        now = _utcnow()
+        for source in sources:
+            assert source.id is not None
+            source_id = source.id
+            await session.exec(
+                update(Comment).where(col(Comment.metadata_id) == source_id).values(metadata_id=target_id)
+            )
+            await session.exec(
+                update(MediaFile)
+                .where(col(MediaFile.metadata_id) == source_id)
+                .values(metadata_id=target_id, updated_at=now)
+            )
+            source_tag_ids = set(
+                (
+                    await session.exec(
+                        select(MetadataUserTag.user_tag_id).where(col(MetadataUserTag.metadata_id) == source_id)
+                    )
+                ).all()
+            )
+            for tag_id in source_tag_ids - target_tag_ids:
+                session.add(MetadataUserTag(metadata_id=target_id, user_tag_id=tag_id))
+                target_tag_ids.add(tag_id)
+            await session.exec(sqla_delete(MetadataUserTag).where(col(MetadataUserTag.metadata_id) == source_id))
+            await cascade_delete_metadata(session, source)
+
+        # 目标与来源的 VR 状态可能不同: 迁来的文件按目标重算有效分辨率.
+        moved = await session.exec(select(MediaFile).where(col(MediaFile.metadata_id) == target_id))
+        for media in moved.all():
+            await sync_definition(session, media)
+            session.add(media)
 
     async def list_discarded_video_dirs(self) -> list[str]:
         """全部已弃置条目记录的原视频所在目录 (去重); 弃置记录损坏的条目跳过.
@@ -2043,12 +2076,15 @@ class MetadataRepoMixin(RepositoryMixinBase):
     async def delete_metadata(self, metadata_id: int) -> bool:
         """级联见 ``cascade_delete_metadata``. 不存在返回 False."""
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
                 return False
-            _archive_deleted_film(metadata)
-            await cascade_delete_metadata(session, metadata)
-            await session.commit()
+            async with recording(session, **_film_record([metadata], "delete_metadata", None)) as rec:  # (fork)
+                await rec.capture("metadata", [metadata_id])
+                _archive_deleted_film(metadata)
+                await cascade_delete_metadata(session, metadata)
+                await rec.commit()
         await self._drop_embeddings([metadata_id])
         return True
 
@@ -2058,6 +2094,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         *,
         expect_count: int | None = None,
         only_ids: Collection[int] | None = None,
+        batch: str | None = None,
     ) -> list[DeletedFilm]:
         """(fork) 删除弃置片的数据库数据 (影片行、关联、挂在它名下的审核等记录), 只对已弃置的片生效.
 
@@ -2111,30 +2148,48 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 numbers=[f"{f.number}|{f.variant}" if f.variant else f.number for f in snapshots],
             )
             ids = [f.id for f in snapshots]
-            for m in rows:
-                _archive_deleted_film(m)
-                await cascade_delete_metadata(session, m)
-            await _delete_cascading_children(session, ids)
-            await session.commit()
+            batch = batch or (new_batch() if len(rows) > 1 else None)  # (fork)
+            async with staged(session) as records:  # (fork) 一个事务, 记录每 200 部一条
+                for start in range(0, len(rows), BATCH_SIZE):
+                    part = rows[start : start + BATCH_SIZE]
+                    part_ids = [int(m.id) for m in part if m.id is not None]
+                    rec = records.new(**_film_record(part, "delete_discarded", batch))
+                    await rec.capture("metadata", part_ids)
+                    for m in part:
+                        _archive_deleted_film(m)
+                        await cascade_delete_metadata(session, m)
+                    await _delete_cascading_children(session, part_ids)
+                    await rec.stage()
+                await records.commit()
         await self._drop_embeddings(ids)
         return snapshots
 
     async def batch_delete_metadata(self, ids: list[int]) -> tuple[int, int]:
-        """级联与 :meth:`delete_metadata` 一致, 单个事务. 不存在的 id 计入 missing."""
-        removed: list[int] = []
-        async with self._write_session() as session:
-            missing = 0
-            for metadata_id in unique_ids(ids):
-                metadata = await session.get(Metadata, metadata_id)
-                if metadata is None:
-                    missing += 1
+        """级联与 :meth:`delete_metadata` 一致. 不存在的 id 计入 missing.
+
+        (fork) 每 200 部一个写事务、一条撤销记录 (同一批次号): 几千部时写锁不长占, 中途出错时已删的那几批都能整批恢复.
+        """
+        wanted = unique_ids(ids)
+        batch = new_batch() if len(wanted) > 1 else None
+        total = missing = 0
+        for start in range(0, len(wanted), BATCH_SIZE):
+            part = wanted[start : start + BATCH_SIZE]
+            async with self._write_session() as session:
+                await acquire_write_lock(session)
+                films = [f for i in part if (f := await session.get(Metadata, i)) is not None]
+                missing += len(part) - len(films)
+                if not films:
                     continue
-                _archive_deleted_film(metadata)
-                await cascade_delete_metadata(session, metadata)
-                removed.append(metadata_id)
-            await session.commit()
-        await self._drop_embeddings(removed)
-        return len(removed), missing
+                removed = [int(f.id) for f in films if f.id is not None]
+                async with recording(session, **_film_record(films, "batch_delete_metadata", batch)) as rec:
+                    await rec.capture("metadata", removed)
+                    for film in films:
+                        _archive_deleted_film(film)
+                        await cascade_delete_metadata(session, film)
+                    await rec.commit()
+            await self._drop_embeddings(removed)
+            total += len(removed)
+        return total, missing
 
     async def _drop_embeddings(self, metadata_ids: list[int]) -> None:
         """主库提交之后清除 sidecar: 跨库没有事务, 先删除向量会在主库回滚时丢弃仍有效的数据.

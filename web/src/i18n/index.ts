@@ -31,6 +31,7 @@ import enSchedules from "./locales/en/schedules.json";
 import enSeriesGaps from "./locales/en/seriesGaps.json";
 import enSettings from "./locales/en/settings.json";
 import enTasks from "./locales/en/tasks.json";
+import enUndo from "./locales/en/undo.json"; // (fork)
 // Chinese (Simplified) namespaces - source language
 import zhCNAgent from "./locales/zh-CN/agent.json";
 import zhCNCloud115 from "./locales/zh-CN/cloud115.json"; // (fork)
@@ -54,6 +55,7 @@ import zhCNSchedules from "./locales/zh-CN/schedules.json";
 import zhCNSeriesGaps from "./locales/zh-CN/seriesGaps.json";
 import zhCNSettings from "./locales/zh-CN/settings.json";
 import zhCNTasks from "./locales/zh-CN/tasks.json";
+import zhCNUndo from "./locales/zh-CN/undo.json"; // (fork)
 
 export const defaultNS = "common";
 export const supportedLanguages = ["zh-CN", "en"] as const;
@@ -74,6 +76,7 @@ export const resources = {
     metadata: zhCNMetadata,
     plugins: zhCNPlugins,
     tasks: zhCNTasks,
+    undo: zhCNUndo,
     settings: zhCNSettings,
     schedules: zhCNSchedules,
     savedQueries: zhCNSavedQueries,
@@ -98,6 +101,7 @@ export const resources = {
     metadata: enMetadata,
     plugins: enPlugins,
     tasks: enTasks,
+    undo: enUndo,
     settings: enSettings,
     schedules: enSchedules,
     savedQueries: enSavedQueries,

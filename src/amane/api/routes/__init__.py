@@ -73,6 +73,7 @@ from .task_groups import router as task_groups_router
 from .tasks import router as tasks_router
 from .test_mode import router as test_mode_router
 from .tools import router as tools_router
+from .undo import router as undo_router  # (fork)
 from .unmask_records import router as unmask_records_router
 from .unresolved_reviews import router as unresolved_reviews_router
 from .webhooks import router as webhooks_router
@@ -138,6 +139,7 @@ router.include_router(facets_router)
 router.include_router(feeds_router)
 router.include_router(genres_router)
 router.include_router(comments_router)
+router.include_router(undo_router)  # (fork) 撤销记录
 router.include_router(resources_router)
 router.include_router(schedules_router)
 router.include_router(llm_service_router)

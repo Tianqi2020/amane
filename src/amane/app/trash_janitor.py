@@ -73,7 +73,19 @@ class TrashJanitor:
                     await self.run_logs_once()
             except Exception:
                 logger.warning("log retention round failed", exc_info=True)
+            try:  # (fork)
+                with failures.watch("undo_retention", "修改记录到期清理没做成"):
+                    await self.run_undo_once()
+            except Exception:
+                logger.warning("undo retention round failed", exc_info=True)
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
+
+    async def run_undo_once(self) -> None:  # (fork)
+        """过期的修改记录与超容量的已恢复记录连留档一起清."""
+        settings = self._config.hot.undo
+        done = await self._repo.cleanup_undo(settings.retention_days, int(settings.max_gb * _BYTES_PER_GB))
+        if done.records:
+            logger.info("undo records purged", records=done.records, bytes=done.bytes)
 
     async def run_logs_once(self) -> log_retention.RetentionOutcome:
         """按日志保留设置清理一轮; 排队中与执行中任务的日志目录不动."""

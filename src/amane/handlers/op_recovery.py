@@ -153,7 +153,7 @@ async def _restore(repo: Repository, record: dict[str, Any], report: RecoveryRep
             row = await repo.get_media_file_by_path(member["path"])
             if _size_is(member["path"], member["size"]):
                 if row is not None and row.id is not None:
-                    removed.append(await repo.delete_media_file(row.id))
+                    removed.append(await repo.delete_media_file(row.id, record=False))
                 fsops.remove(path, library_root=root_dir)
             elif row is None and path.stat().st_size < member["size"]:
                 # 动手前原位是空的, 库里也没登记, 又比原件小: 复制到一半的副本, 收进回收目录.

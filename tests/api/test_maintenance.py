@@ -1,6 +1,5 @@
 """POST /maintenance/orphans: dry_run 默认只读, 删除时队列忙则 409."""
 
-import json
 import sqlite3
 from pathlib import Path
 
@@ -79,11 +78,11 @@ async def test_delete_backs_up_first_and_reports_scan(
         conn.close()
     after = await client.post("maintenance/orphans", json={"kinds": ["tag"]})
     assert after.json()["kinds"][0]["total"] == 0
-    # 被删实体整行留档, 可追溯
-    archive = Path(body["archive"])
-    assert archive.is_file() and archive.parent.name == "archive"
-    lines = [json.loads(line) for line in archive.read_text(encoding="utf-8").splitlines()]
-    assert [(r["kind"], r["row"]["name"]) for r in lines] == [("tag", "孤一")]
+    # 进了修改记录, 可放回
+    [record] = (await client.get("undo", params={"kind": "orphan_cleanup"})).json()["items"]
+    assert record["title"] == "清掉空条目: 标签 孤一"
+    restored = await client.post(f"undo/{record['id']}/restore")
+    assert restored.status_code == 200 and restored.json()["restored"] == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")

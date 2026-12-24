@@ -1,0 +1,63 @@
+{
+  "title": "修改记录",
+  "restore": "恢复",
+  "restoreBatch": "整批恢复",
+  "detail": "改了什么",
+  "search": "按名称查找",
+  "summary": "共 {{total}} 条, 留档占 {{size}} MB",
+  "empty": "没有记录",
+  "failed": "操作失败",
+  "bySystem": "程序自动",
+  "archiveMissing": "留档文件已经不在",
+  "secretChanged": "已改 (旧值不保留, 恢复不了)",
+  "truncated": "只列出前 200 行",
+  "states": {
+    "all": "全部",
+    "open": "未恢复",
+    "restored": "已恢复"
+  },
+  "ops": {
+    "delete": "删除",
+    "update": "修改",
+    "insert": "新增"
+  },
+  "confirm": {
+    "title": "恢复",
+    "one": "恢复「{{title}}」? 之后又改过的内容保留现在的值.",
+    "batch": "恢复「{{title}}」所在的整批操作? 之后又改过的内容保留现在的值."
+  },
+  "result": {
+    "already": "这条已经恢复过了",
+    "restored": "已放回 {{value}} 项",
+    "missing": "{{value}} 行没能放回:",
+    "skipped": "{{value}} 处没有改回:"
+  },
+  "close": "关闭",
+  "tables": {
+    "metadata": "影片",
+    "actors": "演员",
+    "directors": "导演",
+    "tags": "标签",
+    "studios": "片商",
+    "publishers": "发行商",
+    "series": "系列",
+    "user_tags": "用户标签",
+    "metadata_actors": "影片的演员",
+    "metadata_directors": "影片的导演",
+    "metadata_tags": "影片的标签",
+    "metadata_user_tags": "影片的用户标签",
+    "actor_user_tags": "演员的用户标签",
+    "actor_aliases": "演员别名",
+    "comments": "评论",
+    "media_files": "文件记录",
+    "libraries": "媒体库",
+    "tasks": "任务",
+    "task_links": "任务关系",
+    "facet_rules": "分类规则",
+    "resources": "缓存记录",
+    "feeds": "订阅源",
+    "feed_items": "订阅条目",
+    "schedules": "计划任务",
+    "localized_names": "中文名"
+  }
+}

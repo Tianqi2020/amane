@@ -20,6 +20,7 @@ from ...library.trash_janitor import held_in_trash
 from ...media.archive_still import archive_refs
 from ...media.resource_store import META_PLACED, ResourceStore
 from ...media.trailer_retention import sweep_test_mode_state
+from ...undo import UndoWriteError  # (fork)
 from ...utils.threads import in_thread
 from .fs import files_usage, remove_entry
 from .models import (
@@ -182,6 +183,10 @@ async def _clear_translation_cache(runtime: AppRuntime) -> _Outcome:
         return _Outcome(errors=["译文缓存未启用"])
     paths = data_dir_groups(runtime.config.cold.data_dir).get(DataUsageType.TRANSLATION_CACHE, [])
     before = await _usage_bytes(paths)
+    try:  # (fork) 先整库备一份进修改记录, 备不成就不清
+        await runtime.repo.record_translation_clear(runtime.config.cold.data_dir / "translations.db")
+    except UndoWriteError as exc:
+        return _Outcome(errors=[str(exc)])
     removed = await cache.clear()
     after = await _usage_bytes(paths)
     return _Outcome(freed=max(0, before - after), removed=removed)
@@ -334,6 +339,9 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
             return await _clear_semantic_index(runtime)
         case DataUsageType.AGENT_SESSIONS:
             return await _clear_agent_sessions(runtime)
+        case DataUsageType.UNDO_RECORDS:  # (fork)
+            done = await runtime.repo.clear_undo()
+            return _Outcome(freed=done.bytes, removed=done.records)
         case DataUsageType.IMAGE_CACHE | DataUsageType.TRAILER_CACHE | DataUsageType.UNREFERENCED_RESOURCES:
             return await _clear_resources(runtime, kind)
         case DataUsageType.APP_LOGS:

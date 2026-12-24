@@ -28,6 +28,7 @@ class DataUsageType(StrEnum):
     UNREFERENCED_RESOURCES = "unreferenced_resources"
     UNTRACKED_RESOURCES = "untracked_resources"
     ARCHIVE = "archive"
+    UNDO_RECORDS = "undo_records"  # (fork)
     DISCARDED_DATA = "discarded_data"
     RAW_PAGES = "raw_pages"
     SOURCES = "sources"
@@ -86,6 +87,7 @@ POLICIES: dict[DataUsageType, TypePolicy] = {
     DataUsageType.SERIES_CATALOG_CACHE: TypePolicy(DataUsageLevel.LOSSY, needs_idle_worker=True),
     DataUsageType.TRANSLATION_CACHE: TypePolicy(DataUsageLevel.LOSSY),
     DataUsageType.AGENT_SESSIONS: TypePolicy(DataUsageLevel.LOSSY),
+    DataUsageType.UNDO_RECORDS: TypePolicy(DataUsageLevel.LOSSY),  # (fork) 清了就恢复不了
     DataUsageType.LIBRARY_TRASH: TypePolicy(DataUsageLevel.LOSSY),
 }
 
@@ -103,6 +105,7 @@ DATA_TYPES = frozenset(
         DataUsageType.UNREFERENCED_RESOURCES,
         DataUsageType.UNTRACKED_RESOURCES,
         DataUsageType.ARCHIVE,
+        DataUsageType.UNDO_RECORDS,
         DataUsageType.DISCARDED_DATA,
         DataUsageType.RAW_PAGES,
         DataUsageType.SOURCES,

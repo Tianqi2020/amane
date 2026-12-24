@@ -53,7 +53,7 @@ def build_saved_query_ops_capability() -> Capability[AgentDeps]:
 
     @cap.tool
     async def delete_saved_queries(ctx: RunContext[AgentDeps], ids: list[int]) -> dict[str, Any]:
-        """Delete presets by id. Not undoable."""
+        """Delete presets by id. Undoable under Data > Change history."""
         if not ids:
             return {"error": "ids 为空"}
         if len(ids) > SAVED_QUERY_IDS_MAX:

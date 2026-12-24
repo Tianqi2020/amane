@@ -393,6 +393,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     alerts = AlertBoard()
     broadcast_changes(alerts, event_bus)
     failures.bind(alerts)  # (fork) 出错往告警栏说
+    await repo.import_legacy_orphan_archives()  # (fork) 上一版空条目清理的留档转成修改记录
+    await repo.check_undo_records()  # (fork) 撤销留档坏了的先标出来
     release_retry.configure(cold.data_dir)  # (fork) 上次没排上的补排整理
     watch_backup_cleanup(backup_cleanup, alerts)  # (fork)
     sessions = SessionStore(

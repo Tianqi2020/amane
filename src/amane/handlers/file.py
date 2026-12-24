@@ -1224,7 +1224,7 @@ async def commit_organized_media_file(
         source_root = source_library.root_for(media.path) if source_library is not None else str(library_root)
         # (fork) 读不到不等于不在: 网络盘此刻断开时保留这一行.
         if (await confirm_missing({media.id: media.path}, source_root)).absent:
-            await repo.delete_media_file(media.id)
+            await repo.delete_media_file(media.id, record=False)
         return True
 
     # 先记后做: 数据库路径只回退这一处, 撤回时把路径 (与所属库) 改回; 其余元数据不退回.
@@ -1253,7 +1253,7 @@ async def commit_organized_media_file(
     if occupant is None or occupant.id is None:
         return False
     await inherit_scrape(repo, occupant, media)
-    await repo.delete_media_file(media.id)
+    await repo.delete_media_file(media.id, record=False)
     if library is not None:
         await refresh_external_subtitle(repo, occupant, library)
     return True

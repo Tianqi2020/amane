@@ -404,6 +404,7 @@ export const SETTINGS_LAYOUT = [
           },
           { section: "legacy_cleanup" },
           { section: "trash" },
+          { section: "undo" },
         ],
       },
       {

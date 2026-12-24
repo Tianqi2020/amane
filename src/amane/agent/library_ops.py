@@ -169,7 +169,7 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
         """Delete a library and its MediaFile index rows.
 
         Only the index is removed: files on disk stay untouched, and metadata rows survive.
-        Not undoable.
+        Undoable under Data > Change history.
         """
         detail = f"删除媒体库 id={library_id} (仅索引, 不动磁盘文件)"
         require_approval(

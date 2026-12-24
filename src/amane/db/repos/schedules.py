@@ -3,6 +3,7 @@ from typing import Unpack
 
 from sqlmodel import select
 
+from ...undo import recording  # (fork)
 from ..models import RoutineType, Schedule
 from ..repo_types import ScheduleUpdates
 from .base import RepositoryMixinBase
@@ -76,6 +77,15 @@ class SchedulesRepoMixin(RepositoryMixinBase):
             schedule = await session.get(Schedule, schedule_id)
             if schedule is None:
                 return False
-            await session.delete(schedule)
-            await session.commit()
+            async with recording(  # (fork)
+                session,
+                kind="schedule_delete",
+                title=f"删除定时任务 {schedule.name or schedule.task_type} ({schedule.cron})",
+                action="delete_schedule",
+                entity="schedules",
+                entity_id=schedule_id,
+            ) as rec:
+                await rec.capture("schedules", [schedule_id])
+                await session.delete(schedule)
+                await rec.commit()
             return True

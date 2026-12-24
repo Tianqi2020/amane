@@ -82,6 +82,24 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 - 清理记录先落盘再删; 页面上「删没删成」以文件还在不在为准.
 - 记录都在数据目录 `backups/`: `verified.json` (检查结果, 按大小与修改时间失效, 通过的满 7 天重查) 、`cleanup-log.jsonl` (只追加, 删除、钉住、判坏都记)、`pins.json`、`confirmed.json` 与 `last-run.json`.
 
+## 撤销记录 (fork)
+
+删除与改动之前留前像, 能放回 (`src/amane/undo/`, 表 `undo_records`, 留档 `数据目录/archive/undo/<年月>/*.json.zst`).
+
+- 写法: 写事务里 `recording(session, ...)`, 先 `capture(表名, 编号)` (连同引用它们的子表行, 按外键与列名自动找; 此时留档已落盘), 照常改库, 最后 `commit()`. 留档写不进抛 `UndoWriteError`, 整步不做.
+- 批量操作每 200 个对象一条记录、一个事务, 同一批次号, 可整批放回.
+- 放回: 删掉的行写回 (原编号被占就换号, 子行的指向跟着改); 改过的列只在现值仍等于改后值时改回, 否则列出; 放回本身也记一条.
+- 密钥类列不留旧值; 装用户设置的表里, JSON 与地址中的密钥同样去掉.
+- 新的删除入口应当接 `recording`. 库外内容 (译文库备份) 用 `payload` 加 `HANDLERS`.
+- 保留天数与总量上限见设置 `undo`; 空条目清理也走这一套.
+
+- 分类实体、分类规则、别名、文件记录、任务记录、指定链接、信任来源、手动中文名的删除也记; 程序自己对账 / 整理清的行传 `record=False`.
+- 只改不删的行 (改写影片真值与关联行、剔除规则) 用 `capture_rows`: 只取本表行, 改完按同条件重扫, 多出来的记为新增.
+- 登录 Cookie 换掉时只记站名 (`record_unrestorable`), 旧值不留.
+- 删弃置片数据: 缓存文件挪到记录旁 `<记录名>.files/`, 第一、二层的行与所在库记在记录里 (`undo/discard.py`), 过期时一起删.
+- 上一版空条目清理的 `orphan-cleanup-*.jsonl` 启动时转成记录 (`undo/legacy.py`), 转过的改名 `.imported`.
+
+
 ## Batch Mode
 
 SQLite 不支持删列、改类型等 ALTER TABLE 操作, Alembic 通过 batch mode 重建整表绕过 (创建临时表 → 拷贝数据 → 删旧表 → 重命名). 代价是大表改动会卡 (全量拷贝), 当前规模可接受; 整次 revision 仍包在事务性 DDL 事务里, 失败应整体回滚.

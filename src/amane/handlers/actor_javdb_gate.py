@@ -64,7 +64,7 @@ async def cancel_unneeded_followups(repo: Repository, config: HotSettings) -> Fo
         actor = await repo.get_actor(actor_id)
         if actor is None or javdb_reason(_raw_results(actor.raw), ask=False, no_defer=False) is None:
             drop.append(task_id)
-    removed = await repo.delete_tasks(drop) if drop else 0
+    removed = await repo.delete_tasks(drop, record=False) if drop else 0
     return FollowupCleanup(kept=len(queued) - removed, cancelled=removed)
 
 
