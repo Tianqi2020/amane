@@ -43,6 +43,10 @@ class RerunTask(NamedTuple):
     finished_at: datetime | None
 
 
+_TRAILING_TYPES = (TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH)
+"""演员重算带出来的收尾任务 (补译简介、推送到媒体服务器): 沿用重算的分组, 但不改名字与归属, 后面的步骤不等它们 (补译只有一条线, 可能排几个小时)."""
+
+
 def _source_in(sources: Collection[str]) -> ColumnElement[bool]:
     return func.json_extract(col(TaskGroup.params), "$.source").in_(sorted(sources))
 
@@ -57,7 +61,7 @@ async def _source_active(session: AsyncSession, sources: Collection[str]) -> boo
     row = await session.exec(
         select(col(Task.id))
         .join(TaskGroup, col(Task.group_id) == col(TaskGroup.id))
-        .where(col(Task.status).in_(_ACTIVE_STATUSES), _source_in(sources))
+        .where(col(Task.status).in_(_ACTIVE_STATUSES), col(Task.type).not_in(_TRAILING_TYPES), _source_in(sources))
         .limit(1)
     )
     return row.first() is not None
@@ -72,13 +76,14 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ).first() is not None
 
     async def recompute_busy(self) -> bool:
-        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组)."""
+        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组; 收尾的补译与推送不算)."""
         async with self._session() as session:
             row = await session.exec(
                 select(col(Task.id))
                 .join(TaskGroup, col(Task.group_id) == col(TaskGroup.id), isouter=True)
                 .where(
                     col(Task.status).in_(_ACTIVE_STATUSES),
+                    col(Task.type).not_in(_TRAILING_TYPES),
                     or_(col(Task.type) == TaskType.RECOMPUTE, col(TaskGroup.kind) == TaskGroupKind.RECOMPUTE),
                 )
                 .limit(1)
@@ -86,7 +91,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             return row.first() is not None
 
     async def rerun_active(self, sources: Collection[str]) -> bool:
-        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务."""
+        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务 (收尾的补译与推送不算)."""
         async with self._session() as session:
             return await _source_active(session, sources)
 
@@ -159,10 +164,16 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ]
 
     async def group_finished_since(self, group_id: int, since: datetime) -> bool:
-        """这一组有没有任务在 ``since`` 之后才做完 / 失败."""
+        """这一组有没有任务在 ``since`` 之后才做完 / 失败 (收尾的补译与推送不算)."""
         async with self._session() as session:
             row = await session.exec(
-                select(col(Task.id)).where(col(Task.group_id) == group_id, col(Task.finished_at) > since).limit(1)
+                select(col(Task.id))
+                .where(
+                    col(Task.group_id) == group_id,
+                    col(Task.type).not_in(_TRAILING_TYPES),
+                    col(Task.finished_at) > since,
+                )
+                .limit(1)
             )
             return row.first() is not None
 
