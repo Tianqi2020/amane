@@ -25,6 +25,7 @@
     "facet_dedup": "重名查重",
     "facet_names": "片商 / 厂牌名",
     "performer_flag": "变性/伪娘类演员标记",
+    "compilation": "合集识别",
     "file_marks": "更新文件标记",
     "video_info": "片长核对",
     "legacy_cleanup": "清除旧文件",
@@ -60,6 +61,7 @@
       "sites": "站点",
       "images": "图片与水印",
       "actor_scraping": "演员",
+      "compilation": "合集识别",
       "names": "名称",
       "nfo": "整理规则",
       "media_server": "媒体服务器",
@@ -112,6 +114,8 @@
       "actorBirthday": "生日",
       "actorIdentity": "认人与高度核对",
       "cloud115Scope": "整理范围",
+      "compilationFind": "识别与补查",
+      "compilationFolders": "总集编文件夹",
       "cloud115Archive": "归档位置与命名",
       "cloud115Cleanup": "垃圾文件与扩展名",
       "cloud115Repack": "重新打包",
@@ -121,7 +125,8 @@
       "transcodeFiles": "文件放在哪",
       "transcodeQuality": "画质与大小",
       "transcodeQueue": "转什么、什么时候转",
-      "transcodeLoad": "占用的资源"
+      "transcodeLoad": "占用的资源",
+      "compilationSound": "声纹 (识别总集编用)"
     },
     "blockNotes": {
       "sourceOrder": "每类影片查哪些站、各字段先用哪个站的值.",
@@ -160,6 +165,7 @@
       "names": "打码还原 | 和谐词 | 片商名 | 厂牌名 | 重名查重 | 译名",
       "images": "水印与超分 | 图片 | 角标",
       "actor_scraping": "演员刮削 | 女优",
+      "compilation": "合集 | 总集编 | 短片合并 | 精选 | 重新剪辑",
       "nfo": "整理前检查 | 默认模板 | 写出",
       "cleanup": "弃置 | 清除旧文件 | 回收站",
       "series": "系列补全 | 系列行 | 左右翻",
@@ -174,7 +180,8 @@
       "surfshark": "节点 | WireGuard | 私钥 | VPN",
       "forumAccount": "论坛 登录 x1080x",
       "discardPasswords": "钥匙 | 加密 | 弃置密码",
-      "trailerPlayback": "静音 | 声音 | 音量 | 喇叭 | 视频"
+      "trailerPlayback": "静音 | 声音 | 音量 | 喇叭 | 视频",
+      "transcode": "声纹 | 总集编"
     },
     "unsaved": "有没保存的改动"
   },
@@ -190,6 +197,7 @@
     "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 默认只在「数据 › 占用与清理」手动清, 打开自动清理后每天最多自动清一次; 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围 (只删被替换的旧版本) 下当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
     "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理",
     "performer_flag": "标记可能含变性人、伪娘或女装男性演员的影片与演员, 在片库里提示依据并可筛选. 只标记、不删片、不弃置. 依据来自 av-somurie 与 NHpedia 的演员名单、DMM 原始类目; 同步时按每个主机间隔不小于 10 秒的速度取页, 遇到 403 / 429 / 验证页立即停止. 单名 (纯假名不超过 3 字或纯罗马字) 只是同名时不提示",
+    "compilation": "找出片库里的短片合并、精选总集编与重新剪辑, 并列出各收录了哪些片. 名单来自 avbase 与商品简介; 两边都没写的按系列、演员与发售日推断, 界面上会标明是推断. 网站写明或已证实的影片会带上「短片合并」「合集」「重新剪辑」标签",
     "javlibrary_sync": "把片库里有的片在 JavLibrary 账号上标成「已拥有」「看过了」(弃置的片只留「已拥有」), 并把「我想要」清单存下来. 写入经过滤服务一部一部做, 每部间隔 15~30 秒, 与刮削共用站点的请求预算. 默认关闭: 写接口的参数还需要实测核对",
     "forum": "到论坛 (x1080x / x999x) 按番号搜帖, 下载帖子的第一个附件 (几 KB 的压缩包), 抽出里面的下载链接放进「下载」页. 只用你自己的账号, 请求节奏慢 (两次请求之间随机等 15~30 秒), 每个板块每天最多自动下载 55 次 (站方的次数, 北京时间 0 点重置). 默认关闭. 不下载影片本身, 也不自动打开或提交任何链接",
     "cloud115": "整理 115 网盘里的文件. 盘点和执行都在「115 网盘」页; 账号、密码与代理在「账号与密钥」页",
@@ -2193,6 +2201,7 @@
           "actor_dup_merge": "从站点 id 合并重复演员",
           "performer_flag_sync": "同步变性/伪娘类演员名单",
           "performer_flag_recompute": "重算变性/伪娘类演员标记",
+          "compilation_sync": "识别合集",
           "nfo_field_sync": "NFO 字段同步",
           "file_marks": "更新文件标记",
           "poster_upscale": "补做海报超分",
@@ -2244,6 +2253,7 @@
             "actor_dup_merge": "从站点 id 合并重复演员",
             "performer_flag_sync": "同步变性/伪娘类演员名单",
             "performer_flag_recompute": "重算变性/伪娘类演员标记",
+            "compilation_sync": "识别合集",
             "nfo_field_sync": "NFO 字段同步",
             "file_marks": "更新文件标记",
             "poster_upscale": "补做海报超分",
@@ -2299,6 +2309,7 @@
           "actor_dup_merge": "从站点 id 合并重复演员",
           "performer_flag_sync": "同步变性/伪娘类演员名单",
           "performer_flag_recompute": "重算变性/伪娘类演员标记",
+          "compilation_sync": "识别合集",
           "nfo_field_sync": "NFO 字段同步",
           "file_marks": "更新文件标记",
           "poster_upscale": "补做海报超分",
@@ -2350,6 +2361,7 @@
           "actor_dup_merge": "从站点 id 合并重复演员",
           "performer_flag_sync": "同步变性/伪娘类演员名单",
           "performer_flag_recompute": "重算变性/伪娘类演员标记",
+          "compilation_sync": "识别合集",
           "nfo_field_sync": "NFO 字段同步",
           "file_marks": "更新文件标记",
           "poster_upscale": "补做海报超分",
@@ -2401,6 +2413,7 @@
             "actor_dup_merge": "从站点 id 合并重复演员",
             "performer_flag_sync": "同步变性/伪娘类演员名单",
             "performer_flag_recompute": "重算变性/伪娘类演员标记",
+            "compilation_sync": "识别合集",
             "nfo_field_sync": "NFO 字段同步",
             "file_marks": "更新文件标记",
             "poster_upscale": "补做海报超分",
@@ -3439,6 +3452,68 @@
         "description": "只同名、没有作品证据时, 名字 (去空格后) 不超过这么多字的视为短名 / 常见名, 不提示"
       }
     },
+    "compilation": {
+      "enabled": {
+        "label": "启用合集识别",
+        "description": "片库有新片或隔一天自动重算一次. 关闭后不再重算, 已有的结果保留"
+      },
+      "lookup": {
+        "label": "到 avbase 补查",
+        "description": "补查片库里还不知道收录关系的影片. 关闭后只用刮削时已经取到的数据"
+      },
+      "lookup_requests": {
+        "label": "每次补查的请求数",
+        "description": "发满这么多个请求就停, 没查完的下次接着查. 每个请求间隔约 6 秒"
+      },
+      "folder_kinds": {
+        "label": "哪几种要单独放",
+        "description": "片名或网站写明的、已证实的才算, 只靠推断的不算. 115 归档分组里的「只收总集编」也按这里选的算",
+        "$": {
+          "options": {
+            "selection": "精选总集编",
+            "recut": "重新剪辑",
+            "clips": "短片合并"
+          }
+        }
+      },
+      "folder": {
+        "label": "总集编放到",
+        "description": "整理时, 总集编移到这个文件夹, 不分 2D、VR、FC2、素人. 还不是媒体库的话, 第一次整理会按来源媒体库的模板建一个. 不填就照常放. 整理方式是「移动」的媒体库才会这样分"
+      },
+      "series_folder": {
+        "label": "总集编系列放到",
+        "description": "属于某个系列的总集编移到这个文件夹, 里面先按系列名分. 不填就放进上面那个文件夹"
+      },
+      "list_in_plot": {
+        "label": "简介里写收录了哪些",
+        "description": "NFO 的简介末尾写上收录的番号, Emby 里就能看到. 只写网站写明的和已证实的. 改了以后, 片库里已有的 NFO 重新整理或刮削时才换"
+      },
+      "sound_take": {
+        "label": "转码时取声纹",
+        "description": "影片转好以后, 读一遍成品取出声纹, 用来比出一部片是不是收录在另一部里. 一部约 1 分钟, 不用 AI, 不占显卡, 失败了也不影响转码"
+      },
+      "sound_find": {
+        "label": "自动比对",
+        "description": "取完声纹自动和可能有收录关系的片比. 关着时, 只在影片详情点「用声纹重新核对」才比"
+      },
+      "sound_fill": {
+        "label": "给现有影片补取声纹",
+        "description": "每部要把视频从头到尾读一遍, 1080p 约 1–2 分钟. 全部影片要连续读几天, 声纹约占 30 GB",
+        "options": {
+          "off": "不补",
+          "related": "只补总集编和可能收录在里面的片",
+          "all": "全部影片"
+        }
+      },
+      "sound_hours_start": {
+        "label": "补取从几点开始",
+        "description": "0 到 23 点. 转码时取和手动核对不受时段限制"
+      },
+      "sound_hours_end": {
+        "label": "补取到几点为止",
+        "description": "和开始的时间相同就是全天"
+      }
+    },
     "facet_names": {
       "enabled": {
         "label": "同步片商 / 厂牌名",
@@ -3890,6 +3965,10 @@
               "series": "只收有系列的",
               "single": "只收单集"
             }
+          },
+          "compilation": {
+            "label": "只收总集编",
+            "description": "哪几种算总集编, 在「合集识别」里选. 要放在前面的行, 否则会先归到别的分组"
           },
           "split_by": {
             "label": "里面再分一层",

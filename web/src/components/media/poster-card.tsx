@@ -13,6 +13,7 @@ import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MetadataListItem } from "@/client/types.gen";
 import { CompletenessOverlayChip } from "@/components/media/completeness-badge";
+import { CompilationOverlayChip } from "@/components/compilation/compilation-badges"; // (fork)
 import { PerformerFlagOverlayChip } from "@/components/media/performer-flag-hint";
 import { FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
@@ -150,8 +151,11 @@ export const PosterCard = memo(function PosterCard({
               ) : undefined
             }
             topLeftExtra={
-              item.performer_flag != null ? (
-                <PerformerFlagOverlayChip flag={item.performer_flag} />
+              item.performer_flag != null || item.compilation != null ? (
+                <>
+                  <PerformerFlagOverlayChip flag={item.performer_flag} />
+                  <CompilationOverlayChip info={item.compilation} /> {/* (fork) */}
+                </>
               ) : undefined
             }
             topRight={

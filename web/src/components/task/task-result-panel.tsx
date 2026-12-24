@@ -246,6 +246,8 @@ function resultBranch(
       return <ActorDupMergeCounts result={result} />;
     case "performer_flag_sync":
       return <PerformerFlagSyncCounts result={result} />;
+    case "compilation_sync":
+      return <CompilationSyncCounts result={result} />;
     case "performer_flag_recompute":
       return <PerformerFlagRecomputeCounts result={result} />;
     case "javlibrary_sync":
@@ -1012,6 +1014,44 @@ function FacetDedupCounts({ result }: { result: Extract<TaskResult, { type: "fac
           {t("result.facetDedup.llmFailed")}
         </Text>
       )}
+    </Stack>
+  );
+}
+
+function CompilationSyncCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "compilation_sync" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  if (result.skipped) {
+    return (
+      <Text size="sm" c="dimmed">
+        {t("result.compilationSync.skipped", { value: result.skipped })}
+      </Text>
+    );
+  }
+  return (
+    <Stack gap={4}>
+      {result.stopped && (
+        <Text size="sm" c="yellow">
+          {t("result.compilationSync.stopped", { value: result.stopped })}
+        </Text>
+      )}
+      <Text size="sm">
+        {t("result.compilationSync.judged", {
+          films: result.films_judged ?? 0,
+          links: result.links ?? 0,
+          tags: result.tags_changed ?? 0,
+        })}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {t("result.compilationSync.lookup", {
+          requests: result.requests ?? 0,
+          works: result.works ?? 0,
+          pending: result.pending ?? 0,
+        })}
+      </Text>
     </Stack>
   );
 }

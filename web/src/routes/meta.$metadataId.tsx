@@ -66,6 +66,12 @@ import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { MetaDownloadControl } from "@/components/downloads/meta-download";
 import { DiscardedPanel, RestoreInternalCard, useDiscardFilm } from "@/components/metadata/discard";
+import { AddSourceModal } from "@/components/compilation/add-source-modal"; // (fork)
+import { CompilationHeadline } from "@/components/compilation/compilation-badges"; // (fork)
+import {
+  CompilationContainers,
+  CompilationSources,
+} from "@/components/compilation/compilation-tab"; // (fork)
 import { FILM_TABS, FilmDetailTabs } from "@/components/metadata/detail-tabs"; // (fork)
 import { FilmMoreMenu } from "@/components/metadata/film-more-menu"; // (fork)
 import { LineagePanel } from "@/components/metadata/lineage-panel";
@@ -175,6 +181,7 @@ function TitleDetailPage() {
   const here = useCurrentOrigin();
   const [editOpen, setEditOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
+  const [addSourceOpen, setAddSourceOpen] = useState(false); // (fork)
   const [cropOpen, setCropOpen] = useState(false);
   const [coverLightboxOpen, coverLightbox] = useDisclosure(false);
   const [shownStills, setShownStills] = useState(0); // (fork) 剧照里能加载的张数
@@ -206,7 +213,8 @@ function TitleDetailPage() {
   }, [urlSeekSeconds]);
 
   const requestSeek = useCallback(
-    (seconds: number) => {
+    // (fork) 从别的页签跳到某一段时, 连同播放所在的页签一起切过去
+    (seconds: number, tab?: "watch") => {
       seekFromUrlRef.current = seconds;
       seekNonceRef.current += 1;
       setSeekRequest({ seconds, nonce: seekNonceRef.current });
@@ -216,13 +224,15 @@ function TitleDetailPage() {
         from: Route.fullPath, // (fork) `tab` 与别页的同名参数取值不同, 要指明是本页的地址参数
         to: "/meta/$metadataId",
         params: { metadataId },
-        search: (prev) => ({ ...prev, t: seconds }),
+        search: (prev) => ({ ...prev, t: seconds, ...(tab && { tab }) }),
         replace: true,
         resetScroll: false,
       });
     },
     [metadataId, navigate],
   );
+
+  const playFrom = (seconds: number) => requestSeek(seconds, "watch"); // (fork)
 
   const id = Number(metadataId);
   const validId = Number.isInteger(id) && id > 0;
@@ -672,6 +682,7 @@ function TitleDetailPage() {
                 applyLocks(locked ? LOCKABLE_FIELDS : [], null, locked ? LOCKABLE_FIELDS : [])
               }
               onMerge={() => setMergeOpen(true)}
+              onAddSource={() => setAddSourceOpen(true)}
               onDiscard={item.discarded_at ? null : discard.open}
               canDiscard={data.files.length > 0}
               onDelete={() => void handleDelete()}
@@ -857,6 +868,7 @@ function TitleDetailPage() {
           </div>
           <ProcessingHoldNotice number={item.number} held={item.held === true} />
           <PerformerFlagNotice flag={item.performer_flag} />
+          <CompilationHeadline info={item.compilation} containedIn={data.contained_in ?? 0} />
           <Group gap="lg" wrap="wrap">
             {item.studio && (
               <FieldBlock label={t("detail.fields.studio")} lock={lockProps("studio")}>
@@ -1035,6 +1047,18 @@ function TitleDetailPage() {
       {/* (fork) 下半部分成三个页签 */}
       <FilmDetailTabs
         metadataId={id}
+        sources={
+          item.compilation != null ? (
+            <CompilationSources
+              metadataId={id}
+              runtime={item.runtime}
+              onPlayFrom={canSeek ? playFrom : null}
+            />
+          ) : null
+        }
+        sourceCount={item.compilation?.total ?? 0}
+        containers={(data.contained_in ?? 0) > 0 ? <CompilationContainers metadataId={id} /> : null}
+        containerCount={data.contained_in ?? 0}
         playback={
           showPlayback && !item.discarded_at ? (
             <PlaybackPanel
@@ -1166,6 +1190,12 @@ function TitleDetailPage() {
         opened={mergeOpen}
         onClose={() => setMergeOpen(false)}
         onMerged={invalidateDetail}
+      />
+      {/* (fork) 合集识别 */}
+      <AddSourceModal
+        metadataId={id}
+        opened={addSourceOpen}
+        onClose={() => setAddSourceOpen(false)}
       />
 
       {thumbSrc && (
