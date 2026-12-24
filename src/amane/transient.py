@@ -17,6 +17,7 @@ MARKERS: tuple[tuple[str, str], ...] = (
     ("database is locked", "数据库被别的写入锁住"),
     ("database table is locked", "数据库被别的写入锁住"),
     ("disk I/O error", "磁盘读写出错 (磁盘忙)"),
+    ("旧值归档写不进", "旧值归档写不进"),  # ``db/raw_archive.py`` 的 ``ARCHIVE_ERROR_MARKER``
 )
 """(错误文字里的标记, 中文原因)."""
 
