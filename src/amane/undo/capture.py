@@ -9,7 +9,7 @@ from typing import Any
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db.undo_models import UndoRecord
-from .rows import find_rows, pk_of, references, referencing, select_rows
+from .rows import SLIM_COLUMNS, find_rows, pk_of, references, referencing, select_rows
 from .store import clean_value, new_name, undo_dir, write_archive
 
 __all__ = ["BATCH_SIZE", "Recorder", "new_batch", "recording", "referencing"]
@@ -76,7 +76,7 @@ class Recorder:
         wanted = tuple(values)
         self._scans.append((table, column, wanted))
         fresh: list[dict[str, Any]] = []
-        for row in await select_rows(self._session, table, column, wanted):
+        for row in await select_rows(self._session, table, column, wanted, SLIM_COLUMNS.get(table)):
             key = _key(table, row)
             if key not in self._before:
                 self._before[key] = row
@@ -161,10 +161,12 @@ class Recorder:
     async def finish(self) -> None:
         """改完取后像: 没变的行不留; 多出来的子表行记为新增."""
         await self._session.flush()
-        by_table: dict[str, list[tuple[Any, ...]]] = {}
-        for table, values in self._before:
-            by_table.setdefault(table, []).append(values)
-        now = {table: await find_rows(self._session, table, keys) for table, keys in by_table.items()}
+        groups: dict[tuple[str, tuple[str, ...]], list[tuple[Any, ...]]] = {}
+        for (table, values), row in self._before.items():
+            groups.setdefault((table, tuple(row)), []).append(values)
+        now: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
+        for (table, columns), keys in groups.items():  # 后像只取前像有的那几列
+            now.setdefault(table, {}).update(await find_rows(self._session, table, keys, columns))
         for key, before in self._before.items():
             table, values = key
             after = now[table].get(values)
@@ -188,7 +190,7 @@ class Recorder:
                     known.add(key)
                     self.entries.append({"t": key[0], "before": None, "after": _clean(key[0], found), "root": False})
         for table, column, values in self._scans:
-            for row in await select_rows(self._session, table, column, values):
+            for row in await select_rows(self._session, table, column, values, SLIM_COLUMNS.get(table)):
                 key = _key(table, row)
                 if key not in self._before and key not in known:
                     known.add(key)

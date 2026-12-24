@@ -22,6 +22,7 @@ from .finish import finish_restore
 from .rows import (
     delete_row,
     find_row,
+    find_rows,
     has_rowid_id,
     insert_row,
     pk_of,
@@ -106,6 +107,8 @@ class _Restorer:
         self.idents: dict[tuple[str, Any], Any] = {}
         self.renamed: dict[str, dict[str, str]] = {}
         """条目表 -> {记录里的名字: 现在的名字}: 写回影片时名单按现名写."""
+        self.current: dict[tuple[str, Any], dict[str, Any]] = {}
+        """改过的行现在的样子, 按表一批取好 (只取要比的列), 用一次丢一次."""
         self.adopted_films: set[Any] = set()
         self.done: dict[str, Any] = {}
         """写回过的行 -> 它现在的编号: 只放回一部分的记录再点时不重复写."""
@@ -263,13 +266,25 @@ class _Restorer:
     def skip(self, table: str, row_id: Any, column: str, reason: str) -> None:
         self.result.skipped.append({"table": table, "id": row_id, "column": column, "reason": reason})
 
+    async def prefetch(self, entries: list[dict[str, Any]]) -> None:
+        wanted: dict[tuple[str, tuple[str, ...]], list[tuple[Any, ...]]] = {}
+        for entry in entries:
+            table, after = entry["t"], entry["after"]
+            if after is not None and entry["before"] is not None and pk_of(table) == ("id",):
+                wanted.setdefault((table, tuple(after)), []).append((self.ids.get((table, after["id"]), after["id"]),))
+        for (table, columns), keys in wanted.items():
+            for (row_id,), row in (await find_rows(self.session, table, keys, columns)).items():
+                self.current[table, row_id] = row
+
     async def locate(self, table: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
         """先按主键找; 找不到 (文件重新扫描过, 编号换了) 再按唯一键. 编号在但入库时间不同的是后来的另一条."""
         wanted, _ = self.remap(table, row)
         key_values = {c: wanted[c] for c in pk_of(table)}
         if "id" in key_values:
             key_values["id"] = self.ids.get((table, row["id"]), row["id"])
-        found = await find_row(self.session, table, key_values)
+        found = self.current.pop((table, key_values["id"]), None) if "id" in key_values else None
+        if found is None:
+            found = await find_row(self.session, table, key_values)
         if found is not None and ((table, row.get("id")) in self.ids or _same_row(row, found)):
             return found
         for key in unique_keys(table):
@@ -328,7 +343,8 @@ class _Restorer:
         self.result.restored += 1
         if table == "metadata":
             self.note_renames(current, values)
-        self.recorder.add({"t": table, "before": current, "after": {**current, **values}, "root": entry.get("root")})
+        kept = {c: current[c] for c in before if c in current}
+        self.recorder.add({"t": table, "before": kept, "after": {**kept, **values}, "root": entry.get("root")})
 
     def note_renames(self, current: Mapping[str, Any], values: Mapping[str, Any]) -> None:
         for column, kind in _NAMED_COLUMNS.items():
@@ -464,6 +480,7 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
                         restorer.ids[(table, before["id"])] = restorer.done[key]
                     continue
                 await restorer.insert(entry)
+        await restorer.prefetch(entries)
         for entry in entries:
             if entry["after"] is not None and entry["before"] is not None:
                 await restorer.revert(entry)

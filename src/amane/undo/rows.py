@@ -72,28 +72,52 @@ def unique_keys(name: str) -> list[tuple[str, ...]]:
     return sorted(k for k in keys if k)
 
 
-async def select_rows(session: AsyncSession, table: str, column: str, values: Iterable[Any]) -> list[dict[str, Any]]:
+SLIM_COLUMNS: Mapping[str, tuple[str, ...]] = {
+    "metadata": (
+        "id",
+        "number",
+        "variant",
+        "created_at",
+        "updated_at",
+        "actors",
+        "directors",
+        "tags",
+        "studio",
+        "publisher",
+        "series",
+        "field_sources",
+        "locked_fields",
+        "user_locked_fields",
+    )
+}
+"""批量改名 / 删分类只改这几列: 取前后像、放回时只取它们, 不带整行抓取原文."""
+
+
+async def select_rows(
+    session: AsyncSession, table: str, column: str, values: Iterable[Any], columns: Iterable[str] | None = None
+) -> list[dict[str, Any]]:
     conn = await session.connection()
     wanted = [v for v in dict.fromkeys(values) if v is not None]
     out: list[dict[str, Any]] = []
+    picked = "*" if columns is None else ", ".join(f'"{c}"' for c in columns)
     for start in range(0, len(wanted), _IN_CHUNK):
         chunk = wanted[start : start + _IN_CHUNK]
         marks = ", ".join(f":v{i}" for i in range(len(chunk)))
-        sql = f'SELECT * FROM "{table_of(table).name}" WHERE "{column}" IN ({marks})'
+        sql = f'SELECT {picked} FROM "{table_of(table).name}" WHERE "{column}" IN ({marks})'
         result = await conn.execute(text(sql), {f"v{i}": v for i, v in enumerate(chunk)})
         out += [dict(row) for row in result.mappings().all()]
     return out
 
 
 async def find_rows(
-    session: AsyncSession, table: str, keys: Iterable[tuple[Any, ...]]
+    session: AsyncSession, table: str, keys: Iterable[tuple[Any, ...]], columns: Iterable[str] | None = None
 ) -> dict[tuple[Any, ...], dict[str, Any]]:
     """按主键一次取一批 (先按第一列查, 再按整个主键挑)."""
     wanted = set(keys)
     if not wanted:
         return {}
     pk = pk_of(table)
-    found = await select_rows(session, table, pk[0], [key[0] for key in wanted])
+    found = await select_rows(session, table, pk[0], [key[0] for key in wanted], columns)
     out = {tuple(row[c] for c in pk): row for row in found}
     return {key: row for key, row in out.items() if key in wanted}
 

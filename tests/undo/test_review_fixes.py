@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlmodel import SQLModel, select
 
-from amane.db.models import Actor, Comment, FacetKind, MediaFile, Metadata, RoutineType, Schedule, Studio
+from amane.db.models import Actor, Comment, FacetKind, MediaFile, Metadata, RoutineType, Schedule, Studio, Tag
 from amane.db.repository import Repository
 from amane.db.shielded import ShieldedSession
 from amane.db.undo_models import UndoRecord
@@ -271,3 +271,23 @@ async def test_restoring_a_rename_reports_names_for_nfo_sync(repo: Repository) -
         films |= set(result.films)
 
     assert renames == [("actor", "乙", "甲"), ("studio", "新片商", "旧片商")] and films == {meta.id}
+
+
+async def test_bulk_edits_archive_only_the_film_columns_they_change(repo: Repository) -> None:
+    await repo.upsert_metadata("TST-001", tags=["大标签"], studio="片商甲", plot="很长的简介")
+    [studio] = await _all(repo, Studio)
+    await repo.batch_delete_facets(FacetKind.STUDIO, [studio.id or 0])
+    [tag] = await _all(repo, Tag)
+    await repo.rename_facet_change(FacetKind.TAG, tag.id or 0, "改名标签")
+
+    records, _ = await repo.list_undo_records()
+    for record in records:
+        found = await repo.get_undo_record(record.id or 0)
+        assert found is not None and found[1] is not None
+        films = [e["before"] for e in found[1]["entries"] if e["t"] == "metadata" and e["before"]]
+        assert films and all("plot" not in row and "raw" not in row for row in films)
+    for record in records:
+        result = await repo.restore_undo(record.id or 0)
+        assert result is not None and not result.missing
+    [meta] = await _all(repo, Metadata)
+    assert (meta.tags, meta.studio, meta.plot) == (["大标签"], "片商甲", "很长的简介")
