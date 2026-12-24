@@ -54,6 +54,7 @@ from ..crawlers.queue_clock import (
     current_queue_clock,  # (fork, Q229)
 )
 from ..crawlers.same_number import node_undecided_scope
+from ..crawlers.series_kinds import _has_keyword as _has_compilation_word  # (fork)
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
@@ -137,6 +138,7 @@ from .cast_count import (  # (fork) 片名人数核对
     official_list_is_complete,
     stated_cast_size,
 )
+from .cast_ruling import PagePerson, rule_cast  # (fork) 出演名单收尾裁定
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     COMPLETE_CAST_SITES,
     COSTAR_AGREED,
@@ -279,6 +281,7 @@ type CheckCostarIdentity = Callable[
     [Mapping[str, Collection[int]]], Coroutine[Any, Any, Mapping[str, tuple[str, frozenset[str]]]]
 ]
 type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
+type LoadCastPages = Callable[[], Coroutine[Any, Any, Sequence[tuple[str, tuple[str, ...], tuple[str, ...]]]]]  # (fork)
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,
@@ -453,6 +456,7 @@ async def aggregate(
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
     maker_lexicon: MakerLexicon | None = None,  # (fork) 片商 / 发行商复合写法拆分的库内佐证 (``maker_composite``)
     series_census: SeriesCensus | None = None,  # (fork) 系列闸的库内佐证 (``series_gate``)
+    load_cast_pages: LoadCastPages | None = None,  # (fork) 资料页列了本片的演员 (``cast_ruling``)
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -488,6 +492,7 @@ async def aggregate(
         costar_narrow=costar_narrow,  # (fork)
         maker_lexicon=maker_lexicon,
         series_census=series_census,
+        load_cast_pages=load_cast_pages,  # (fork)
     )
 
     if not state.fetched:
@@ -662,8 +667,80 @@ def _replaced_costar_entry(replaced: ReplacedName) -> dict[str, Any]:
     return costar_entry(extra, CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
 
 
+async def _rule_cast(
+    state: ExecutionState, load_actor_identity: LoadActorIdentity | None, load_cast_pages: LoadCastPages | None
+) -> None:
+    """(fork) 主合并与共演补充之后, 拿全部网上来源裁定一次名单与共演记录 (``aggregate/cast_ruling.py``)."""
+    if not state.costar_record or not state.result.actors or MetadataField.ACTORS not in state.result.field_sources:
+        return
+    snapshots: dict[str, MediaMetadata] = {
+        key: data
+        for key, data in state.usable.items()
+        if data is not None and key.split(":", 1)[0] != str(SiteName.LOCAL_NFO)
+    }
+    for cand in state.rescue_candidates:
+        if MetadataField.ACTORS in cand.wanted:
+            snapshots.setdefault(cand.key, cand.data)
+    sources = [
+        (key, [a for a in data.actors if a.gender is not ActorGender.MALE])
+        for key, data in snapshots.items()
+        if data.actors
+    ]
+    raw_names: dict[str, list[str]] = {}
+    for key, data in snapshots.items():
+        original = state.fetched.get(key) or data
+        raw_names[key] = [str(a["name"]) for a in original.source_dump()["actors"]]
+    pages: list[PagePerson] = []
+    if load_cast_pages is not None:
+        try:
+            pages = [PagePerson(*row) for row in await load_cast_pages()]
+        except Exception as error:
+            current().warning("cast pages unavailable", error=str(error))
+    males = [a for a in state.result.actors if a.gender is ActorGender.MALE]
+    listed = [a for a in state.result.actors if a.gender is not ActorGender.MALE]
+    await _load_names_identity(
+        load_actor_identity,
+        state,
+        [listed, *(actors for _, actors in sources), [FilmActor(name=p.name) for p in pages]],
+    )
+    ruling = rule_cast(
+        listed,
+        _all_costars(state),
+        sources,
+        raw_names,
+        state.actor_identity,
+        stated=_stated_headcount(state),
+        compilation=any(
+            (data.title and _has_compilation_word(data.title)) or any("総集" in t or "总集" in t for t in data.tags)
+            for data in snapshots.values()
+        ),
+        approved=state.approved_costars,
+        suppressed=state.suppressed_costars,
+        pages=pages,
+        protected=lambda name: _costar_protected(state, ExtraCostar(FilmActor(name=name), {}, ()), film=False),
+    )
+    state.ruled_costars = ruling.entries
+    if ruling.removed:
+        _drop_listed(state, set(ruling.removed))
+    for item, keys in ruling.added:
+        state.result.actors = [*state.result.actors, item]
+        state.actor_sources[item.name] = list(keys)
+        if keys:
+            state.result.item_sources.setdefault("actors", {})[item.name] = keys[0]
+    if ruling.removed or ruling.added:
+        current().info(
+            "cast ruled",
+            number=state.number,
+            removed=ruling.removed,
+            added=[item.name for item, _ in ruling.added],
+            males=len(males),
+        )
+
+
 def _all_costars(state: ExecutionState) -> list[dict[str, Any]]:
     """第二层的共演记录: 补入判定 (``state.costars``) 加上主合并拿掉的单站名字 (``state.held_costars``, 只在记待审开着时, 同名的以补入判定为准)."""
+    if state.ruled_costars is not None:  # (fork) 收尾裁定过的
+        return list(state.ruled_costars)
     out = list(state.costars)
     if not state.costar_record:
         return out
@@ -953,6 +1030,8 @@ class ExecutionState:
     official_held: list[str] = _f(default_factory=list)
     """(fork) 主合并后按片名人数与完整官方名单转待审的名字 (``_hold_merged_by_official_count``): 待审行在 ``held_costars``;
     找共演缺口与补入候选时不再列他们 (结果不会变, 不为他们请求第三段). ``_resolve_actors`` 每次重算."""
+    ruled_costars: list[dict[str, Any]] | None = None
+    """(fork) 收尾裁定 (``_rule_cast``) 之后的共演记录; 没裁定过为 ``None``."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -1026,6 +1105,7 @@ async def execute_graph(
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
     maker_lexicon: MakerLexicon | None = None,  # (fork)
     series_census: SeriesCensus | None = None,  # (fork)
+    load_cast_pages: LoadCastPages | None = None,  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -1138,6 +1218,7 @@ async def execute_graph(
         load_actor_identity=load_actor_identity,
         check_costar_identity=check_costar_identity,
     )
+    await _rule_cast(state, load_actor_identity, load_cast_pages)  # (fork) 出演名单与共演待审的收尾裁定
     _fill_foreign_only_plot(graph, state)  # (fork)
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比

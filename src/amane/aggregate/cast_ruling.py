@@ -1,0 +1,663 @@
+"""(fork) 出演名单与共演待审的收尾裁定 (纯函数, 不读库): 收、不收、待审都从 ``rule_cast`` 出, 结论带依据.
+
+在主合并、共演补充之后跑一次, 拿全部网上来源 (旧 NFO 不算) 重新核对名单与共演记录.
+
+**别的组没列她、几个非官方组名单完全相同但没有她、她的资料页作品表里没有这部片, 都不是反证** (用户 B-25 / B-26 / B-32: 人是真的、没有硬依据就收,
+DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉一位只凭下面之一**, 依据记在 ``reason``:
+
+1. ``official_complete``: 官方名单完整且人数对上 (片名写明的人数; 「单体作品」分类只说明主演一位, 配角照样有, 不算人数), 里面没有她;
+2. ``mirror_only``: 有官方名单, 只有 javbus 列了她, 素人百科有这部片而没列她, avwiki 或 avbase 也有这部片而没列她, 且不是总集编
+   (素人百科没取到这部片、或是总集编: 不去掉, 记 ``mirror_unchecked`` 待审);
+3. ``same_person`` / ``replaced_by_full_name``: 查明这个署名是另一位 (写法不同、旧名、官方只写名而名单已换全名);
+4. ``unverified_credit``: 官方署名是占位 / 角色名 (纯罗马字、只写名、「素人」「○○さん」) 查无其人而别的站给出真人. 署名是完整姓名的, 要两组以上
+   写法一致地写成另一位才换; 否则署名保留, 别的写法进待审.
+
+用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审. 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
+采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、两个独立来源组的演员页作品表都有本片的人补进名单 (``actor_pages``; 只写名的、只有一组的先待审; 补完超过片名人数的
+全部记 ``count_mismatch`` 待审). 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..crawlers.models import FilmActor
+from ..parsing.actor_name import split_actor_aliases
+from ..utils.name_key import match_key
+from ..utils.name_variants import romaji_keys
+from .actor_identity import source_group
+from .actor_merge import (
+    NON_INDEPENDENT_SITES,
+    OFFICIAL_ACTOR_SITES,
+    ActorEntity,
+    _has_simplified_only_char,
+    costar_matcher,
+    site_group,
+)
+from .given_name import is_given_name
+
+_WIKI_GROUP = "sougouwiki_film"
+_CORROBORATORS = ("avwiki", "avbase")
+
+__all__ = ["CastRuling", "PagePerson", "declared_total", "rule_cast", "writing_key"]
+
+MIRROR_GROUPS = frozenset({"javbus"})
+"""名单抄自 DMM 的站点组: 与 DMM 一致说明不了名单完整."""
+_PARTIAL_FULL_LIST_GROUP = "sougouwiki_film"
+"""DMM 只列一部分时按它 (用户 12-20): 它比一致的那批人多时, 那批人不算完整."""
+PAGE_MIN_GROUPS = 2
+
+_HIRAGANA_SHIFT = str.maketrans({chr(c): chr(c - 0x60) for c in range(0x30A1, 0x30F7)})
+_TOTAL_IN = re.compile(r"(?:ほか|他)\s*計\s*([0-9０-９]+)\s*[名人]")
+_MORE_IN = re.compile(r"(?:ほか|他)\s*([0-9０-９]+)\s*[名人]")
+_PARTIAL_IN = re.compile(r"ほか\s*$|他多数\s*$")
+
+
+def writing_key(name: str) -> str:
+    """只差平假名 / 片假名、全半角、新旧字、简繁、空格标点的是同一个写法."""
+    return match_key(unicodedata.normalize("NFKC", name)).translate(_HIRAGANA_SHIFT)
+
+
+def declared_total(names: Sequence[str]) -> tuple[bool, int | None]:
+    """一份来源原名单的编辑备注: (名单是否只写了一部分, 写明的总人数)."""
+    partial, total = False, None
+    for name in names:
+        text = unicodedata.normalize("NFKC", name)
+        if match := _TOTAL_IN.search(text):
+            partial, total = True, int(match[1])
+        elif match := _MORE_IN.search(text):
+            partial, total = True, len(names) + int(match[1])
+        elif _PARTIAL_IN.search(text):
+            partial = True
+    return partial, total
+
+
+@dataclass(frozen=True)
+class PagePerson:
+    """演员资料页 (身份核对已采用) 的作品表里有本片的人."""
+
+    name: str
+    sites: tuple[str, ...]
+    names: tuple[str, ...] = ()
+    """她的展示名与别名."""
+    early: bool = False
+    """本片发行日早于她各站最早的作品: 页面列了也不算数, 不自动加."""
+
+
+@dataclass
+class CastRuling:
+    removed: dict[str, str] = field(default_factory=dict)
+    """从名单上拿掉的名字 -> 依据."""
+    added: list[tuple[FilmActor, tuple[str, ...]]] = field(default_factory=list)
+    """补进名单的人与给出他的来源键 (只凭演员页的是站名)."""
+    entries: list[dict[str, Any]] = field(default_factory=list)
+    """裁定后的全部共演记录."""
+
+
+class _Film:
+    def __init__(
+        self,
+        actors: Sequence[FilmActor],
+        sources: Sequence[tuple[str, Sequence[FilmActor]]],
+        entries: Sequence[Mapping[str, Any]],
+        identity: Mapping[str, ActorEntity],
+        approved: Collection[str],
+        pages: Sequence[PagePerson],
+    ) -> None:
+        self.identity = identity
+        self.pages = pages
+        self.approved = approved
+        self.sources = [
+            (key, list(found)) for key, found in sources if found and key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+        ]
+        extra = [FilmActor(name=str(e["name"])) for e in entries]
+        self._matcher = costar_matcher(identity, [list(actors), *(found for _, found in self.sources), extra])
+
+    def same(self, a: str, b: str) -> bool:
+        if self._matcher.same(a, b):
+            return True
+        left = {writing_key(p) for p in self._matcher.pieces(a)}
+        return bool(left & {writing_key(p) for p in self._matcher.pieces(b)})
+
+    def has(self, name: str, among: Sequence[str]) -> bool:
+        return any(self.same(name, other) for other in among)
+
+    def people(self, names: Sequence[str]) -> list[str]:
+        """同一个人写了两遍 (写法不同、新旧艺名) 只算一位."""
+
+        def alike(a: str, b: str) -> bool:
+            if self.same(a, b):
+                return True
+            left, right = self.entity(a), self.entity(b)
+            if left and right and set(left.ids) & set(right.ids):
+                return True
+            return any(
+                entity is not None and writing_key(other) in {writing_key(n) for n in entity.known_names}
+                for entity, other in ((left, b), (right, a))
+            )
+
+        out: list[str] = []
+        for name in names:
+            if not any(alike(name, other) for other in out):
+                out.append(name)
+        return out
+
+    def groups(self, name: str) -> set[str]:
+        return {site_group(key) for key, found in self.sources if any(self.same(name, item.name) for item in found)}
+
+    def official(self, name: str) -> bool:
+        return any(
+            key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and any(self.same(name, item.name) for item in found)
+            for key, found in self.sources
+        )
+
+    def entity(self, name: str) -> ActorEntity | None:
+        return next((e for p in self._matcher.pieces(name) if (e := self.identity.get(p)) is not None), None)
+
+    def page_sites(self, name: str) -> set[str]:
+        """她自己的哪些资料页作品表有本片; 本片早于她最早的作品时一个都不算."""
+        entity = self.entity(name)
+        found = set(entity.film_pages if entity else ())
+        for person in self.pages:
+            if any(self.same(name, other) for other in (person.name, *person.names)):
+                if person.early:
+                    return set()
+                found |= set(person.sites)
+        return found
+
+    def page_groups(self, name: str) -> set[str]:
+        return {site_group(s) for s in self.page_sites(name)}
+
+    def independent_pages(self, name: str, list_group: str) -> list[str]:
+        """与给名单的站不同一个来源组的资料页 (证实整份名单用)."""
+        given = source_group(list_group.removesuffix("_film"))
+        return sorted(s for s in self.page_sites(name) if source_group(s) != given)
+
+    def corroborated(self, name: str) -> bool:
+        return bool(self.page_groups(name) - self.groups(name))
+
+
+def _group_lists(film: _Film) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for key, found in film.sources:
+        names = out.setdefault(site_group(key), [])
+        names.extend(item.name for item in found if not film.has(item.name, names))
+    return out
+
+
+def _agreed(
+    film: _Film, lists: Mapping[str, list[str]], raw: Mapping[str, Sequence[str]], skip: Collection[str] = ()
+) -> tuple[str, ...]:
+    """两个以上独立站点组完全相同、且没有反证的那一批人; 有几批不同的就当没有."""
+    notes = {key: declared_total(names) for key, names in raw.items()}
+    partial = {site_group(key) for key, (flag, _) in notes.items() if flag}
+    declared = max((total for _, total in notes.values() if total), default=0)
+    voters = [g for g in lists if g not in MIRROR_GROUPS and g not in partial and g not in skip and lists[g]]
+
+    def equal(a: list[str], b: list[str]) -> bool:
+        return len(a) == len(b) and all(film.has(n, b) for n in a)
+
+    found: list[list[str]] = []
+    for i, first in enumerate(voters):
+        for second in voters[i + 1 :]:
+            if equal(lists[first], lists[second]) and not any(equal(lists[first], other) for other in found):
+                found.append(lists[first])
+    if len(found) != 1:
+        return ()
+    members = found[0]
+    wiki = lists.get(_PARTIAL_FULL_LIST_GROUP, [])
+    if declared > len(members) or (len(wiki) > len(members) and all(film.has(n, wiki) for n in members)):
+        return ()
+    for names in lists.values():
+        if any(not film.has(n, members) and len(film.groups(n)) >= 2 for n in names):
+            return ()
+    return tuple(members)
+
+
+def _official_complete(film: _Film, listed: Sequence[str], stated: int | None) -> bool:
+    """官方名单完整且人数对上: 某份官方名单按人 (同一人写两遍只算一位) 数出来等于片名写明的人数. 与现名单零交集的官方名单当误配."""
+    official = [
+        [item.name for item in found] for key, found in film.sources if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
+    ]
+    official = [names for names in official if any(film.has(n, listed) for n in names)]
+    return stated is not None and any(len(film.people(names)) == stated for names in official)
+
+
+def _leftover(film: _Film, a: Sequence[str], b: Sequence[str]) -> tuple[str, str] | None:
+    """两份人数相同的名单, 去掉认得出的以后恰好各剩一人."""
+    if len(a) != len(b):
+        return None
+    left = [n for n in a if not film.has(n, b)]
+    right = [n for n in b if not film.has(n, a)]
+    return (left[0], right[0]) if len(left) == 1 and len(right) == 1 else None
+
+
+def _spellings(film: _Film, name: str) -> list[str]:
+    """这个人的全部已知写法: 各来源括号里的别名、演员库与资料页的主名和别名."""
+    out = [name]
+    for _, found in film.sources:
+        for item in found:
+            head, aliases = split_actor_aliases(item.name)
+            if film.same(head or item.name, name):
+                out.extend([head, *aliases])
+    entity = film.entity(name)
+    if entity is not None:
+        out.extend(entity.known_names)
+    return [n for n in out if n]
+
+
+def _renamed_to(film: _Film, entry: Mapping[str, Any], listed: Sequence[str]) -> str | None:
+    """这条待审的名字是名单里某人的另一种写法时返回名单里的那个名字."""
+    name = str(entry["name"])
+    key = writing_key(name)
+    for other in listed:
+        if writing_key(other) == key:
+            return other
+    for source, found in film.sources:
+        pair = _leftover(film, [item.name for item in found], listed)
+        if pair is None or not film.same(pair[0], name):
+            continue
+        spellings = [writing_key(n) for n in _spellings(film, pair[1])]
+        if key in spellings:
+            return pair[1]
+        # JavLibrary 有时给简体中文名: 姓 (前两个汉字) 对得上某个别名
+        simplified = source.split(":", 1)[0] == "javlibrary" and _has_simplified_only_char(name) and len(key) >= 3
+        if simplified and any(s[:2] == key[:2] for s in spellings):
+            return pair[1]
+    return None
+
+
+def _full_name_for(film: _Film, name: str, listed: Sequence[str]) -> str | None:
+    """官方只写名、名单已换成全名: 返回那个全名."""
+    if not is_given_name(name) or film.has(name, listed):
+        return None
+    holders = [(key, [i.name for i in found]) for key, found in film.sources if any(i.name == name for i in found)]
+    if not holders or not all(key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES for key, _ in holders):
+        return None
+    for _, names in holders:
+        if not all(is_given_name(n) for n in names):
+            continue  # 同一份名单里别人写的是全名: 这个短名不是「官方只写名」
+        pair = _leftover(film, names, listed)
+        if pair is not None and pair[0] == name and not is_given_name(pair[1]):
+            return pair[1]
+    return None
+
+
+def _unverifiable(film: _Film, name: str) -> bool:
+    """这个署名查无其人: 演员库里没有、或没有像样的资料与别的作品, 也没有资料页列本片."""
+    entity = film.entity(name)
+    return not film.page_groups(name) and (entity is None or not entity.established)
+
+
+def _is_stand_in(credit: str) -> bool:
+    """署名像占位 / 化名: 纯罗马字 (可带读音括号)、只写名、写着素人或「○○さん」. 完整姓名不算."""
+    plain = re.sub(r"[（(].*?[）)]", "", credit).strip()
+    return plain.isascii() or is_given_name(plain) or "素人" in credit or plain.endswith("さん")
+
+
+def _written_alike(film: _Film, others: Mapping[str, list[str]], members: Sequence[str]) -> bool:
+    """两个以上独立站点组把这批人写得一样 (只认写法, 不借演员库别名: 别名能把相近的署名接到别人名下)."""
+    wanted = {writing_key(n) for n in members}
+    alike = [g for g, names in others.items() if {writing_key(n) for n in names} == wanted]
+    return len(alike) >= 2
+
+
+def _one_known_person(film: _Film, name: str) -> bool:
+    """整份名单里没被资料页证实的那一位能不能跟着采用: 完整姓名、演员库里只对应一个人、身份核对过、没有反证."""
+    entity = film.entity(name)
+    if entity is None or entity.ambiguous or len(entity.ids) != 1 or not entity.identity_verified:
+        return False
+    if any(p.early and film.same(name, p.name) for p in film.pages):
+        return False
+    return not _is_stand_in(name)
+
+
+def _romaji_matches(film: _Film, credit: str, name: str) -> bool:
+    """罗马字署名对得上这个人 (她的假名写法或任一拉丁字母别名里的一段)."""
+    wanted = romaji_keys(re.sub(r"[（(].*?[）)]", "", credit))
+    if not wanted:
+        return False
+    found: set[str] = set()
+    for spelled in _spellings(film, name):
+        for piece in (spelled, *spelled.split()):
+            found |= romaji_keys(piece)
+    return any(key in other for key in wanted for other in found)
+
+
+def _everyone_accounted(film: _Film, groups: Collection[str], kept: Sequence[str]) -> bool:
+    """自查: 这些站点组的每一份名单, 列了几位就能在 ``kept`` 里对上几位 (一人只顶一位; 两个署名被认成同一人时对不上)."""
+    for key, found in film.sources:
+        if site_group(key) not in groups:
+            continue
+        free = list(kept)
+        for written in {writing_key(item.name): item.name for item in found}.values():
+            match = next((n for n in free if writing_key(n) == writing_key(written)), None)
+            match = match or next((n for n in free if film.same(n, written)), None)
+            if match is None:
+                return False
+            free.remove(match)
+    return True
+
+
+def _all_written(film: _Film, groups: Collection[str]) -> tuple[str, ...]:
+    """这些站点组写过的每一个写法 (不换人时全部进待审, 一个都不能丢)."""
+    written = [i.name for key, found in film.sources if site_group(key) in groups for i in found]
+    return tuple({writing_key(n): n for n in written}.values())
+
+
+def _real_cast_for_credits(
+    film: _Film,
+    lists: Mapping[str, list[str]],
+    raw: Mapping[str, Sequence[str]],
+    listed: Sequence[str],
+    stated: int | None,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """官方署名全部查无其人时的真人名单: 两组以上一致的用它; 只有一组写了的, 过半的人自己的资料页有本片说明这份名单可信, 整份采用 (她自己的作品表没列本片不算反证)
+    ; 其中同名两位或身份没核对的进待审. 不过半整个不换.
+    完整姓名的署名还要两组以上写法一致, 单组的不换.
+
+    返回 ``(换上的人, 定不下的人, 换上的人里只靠同一份名单过半证实的)``: 别的站列了、这次没换上的人一个都不能丢, 进待审; 对不齐人数时整个不换, 全部待审.
+    """
+    official = [
+        item.name for key, found in film.sources if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES for item in found
+    ]
+    if not official or not listed or not all(film.has(n, official) for n in listed):
+        return (), (), ()
+    if not all(_unverifiable(film, n) for n in official):
+        return (), (), ()
+    official_groups = {
+        site_group(key) for key, _ in film.sources if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
+    } | MIRROR_GROUPS
+    others = {
+        g: names
+        for g, names in lists.items()
+        if g not in official_groups and names and not any(film.has(n, official) for n in names)
+    }
+    stand_in = all(_is_stand_in(n) for n in official)
+    agreed = _agreed(film, others, raw, skip=official_groups)
+    real: tuple[str, ...] = ()
+    backed: tuple[str, ...] = ()
+    if agreed and (stand_in or _written_alike(film, others, agreed)):
+        real = agreed
+    # 只有一组写了真人: 只对 DMM 只写名 / 化名的署名这样做 (普通全名署名可能就是资料不全的新人)
+    elif stand_in and len(others) == 1:
+        group, names = next(iter(others.items()))
+        passed = tuple(n for n in names if film.independent_pages(n, group))
+        if len(passed) * 2 > len(names):
+            real = tuple(n for n in names if n in passed or _one_known_person(film, n))
+            backed = tuple(n for n in real if n not in passed)
+            # 官方写了罗马字的, 每个都要对得上名单里的一位
+            romaji = [n for n in official if re.sub(r"[（(].*?[）)]", "", n).strip().isascii()]
+            if not all(any(_romaji_matches(film, credit, n) for n in real) for credit in romaji):
+                return (), _all_written(film, others), ()
+            # 总人数不超过写明的人数: 超出的从没证实的人里往后退到待审
+            while stated is not None and len(real) > stated and backed:
+                real = tuple(n for n in real if n != backed[-1])
+                backed = backed[:-1]
+            if stated is not None and len(real) > stated:
+                return (), _all_written(film, others), ()
+    if not real:
+        return (), (), ()
+    waiting: list[str] = []
+    for names in others.values():
+        waiting.extend(n for n in names if not film.has(n, [*real, *waiting]))
+    if not _everyone_accounted(film, set(others), [*real, *waiting]):
+        return (), _all_written(film, others), ()
+    return real, tuple(waiting), backed
+
+
+def _disputed_credit(film: _Film, lists: Mapping[str, list[str]], listed: Sequence[str]) -> list[str]:
+    """完整姓名的官方署名查无其人、别的站写的是别的名字 (人数相同) 又没换: 那些名字进待审, 由人认是改名还是另一个人."""
+    official = [
+        item.name for key, found in film.sources if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES for item in found
+    ]
+    if not official or not all(_unverifiable(film, n) and not _is_stand_in(n) for n in official):
+        return []
+    out: list[str] = []
+    for names in lists.values():
+        if len(names) == len(listed) and not any(film.has(n, official) for n in names):
+            out.extend(n for n in names if not film.has(n, listed) and n not in out)
+    return out
+
+
+def _written_exact(film: _Film, name: str) -> dict[str, str]:
+    """各来源里这个写法 (按写法认, 不按演员库: 两个署名被认成同一人时也各记各的)."""
+    wanted = writing_key(name)
+    return {key: item.name for key, found in film.sources for item in found if writing_key(item.name) == wanted}
+
+
+def _entry(film: _Film, name: str, status: str, reason: str) -> dict[str, Any]:
+    written = {
+        key: next(i.name for i in found if film.same(i.name, name))
+        for key, found in film.sources
+        if any(film.same(i.name, name) for i in found)
+    }
+    return {
+        "name": name,
+        "status": status,
+        "reason": reason,
+        "sources": list(written),
+        "groups": list(dict.fromkeys(site_group(k) for k in written)),
+        "written": written,
+    }
+
+
+def rule_cast(
+    actors: Sequence[FilmActor],
+    entries: Sequence[Mapping[str, Any]],
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    raw_names: Mapping[str, Sequence[str]],
+    identity: Mapping[str, ActorEntity],
+    *,
+    stated: int | None = None,
+    compilation: bool = False,
+    approved: Collection[str] = (),
+    suppressed: Collection[str] = (),
+    pages: Sequence[PagePerson] = (),
+    protected: Callable[[str], bool] = lambda _: False,
+) -> CastRuling:
+    """规则见模块说明. ``actors`` / ``sources`` 只含非男演员; ``raw_names`` 是各来源没清洗过的署名 (读「ほか」备注)."""
+    film = _Film(actors, sources, entries, identity, approved, pages)
+    result = CastRuling(entries=[dict(e) for e in entries])
+    if not film.sources or not actors:
+        return result
+    listed = [a.name for a in actors]
+    lists = _group_lists(film)
+
+    def add(name: str, keys: tuple[str, ...], reason: str) -> None:
+        found = next((i for _, items in film.sources for i in items if film.same(i.name, name)), None)
+        item = found.model_copy(update={"name": name}) if found else FilmActor(name=name)
+        result.added.append((item, keys))
+        listed.append(name)
+        result.entries = [e for e in result.entries if not film.same(str(e["name"]), name)]
+        result.entries.append({**_entry(film, name, "adopted", reason), **({} if found else {"sources": list(keys)})})
+
+    def remove(name: str, reason: str) -> None:
+        result.removed[name] = reason
+        listed.remove(name)
+
+    def basis(name: str, reason: str) -> str:
+        """结案与换人、补人凭什么, 写到能让人核对."""
+        listed_by = "、".join(sorted(film.groups(name))) or "无影片来源"
+        if reason == "mirror_only":
+            others = "、".join(g for g in _CORROBORATORS if lists.get(g) and not film.has(name, lists[g]))
+            return f"素人百科有这部片、出演者里没有她 ({'、'.join(lists[_WIKI_GROUP])}); {others} 也有这部片、没有她; 不是总集编; 列她的只有 {listed_by}"
+        if reason == "mirror_unchecked":
+            why = (
+                "是总集编"
+                if compilation
+                else "素人百科没取到这部片"
+                if not lists.get(_WIKI_GROUP)
+                else "avwiki / avbase 没有可对照的名单"
+            )
+            return f"只有 javbus 在官方之外写了她; {why}, 不算反证"
+        if reason == "official_complete":
+            return f"片名写明 {stated} 名, 官方名单正好 {stated} 名, 没有她"
+        if reason in ("unverified_credit", "list_backed"):
+            pages = "、".join(sorted(film.page_sites(name))) or "无"
+            credit = "、".join(
+                item.name
+                for key, found in film.sources
+                if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
+                for item in found
+            )
+            return f"官方署名 {credit} 查无其人; 列她的: {listed_by}; 本人资料页列了本片的站: {pages}"
+        if reason == "actor_pages":
+            return f"影片来源没列; 本人资料页列了本片原番号: {'、'.join(sorted(film.page_sites(name)))}"
+        return ""
+
+    def close(name: str, reason: str) -> None:
+        current = next((e for e in result.entries if film.same(str(e["name"]), name)), None)
+        if current is None:
+            result.entries.append(_entry(film, name, "withdrawn", reason))
+        else:
+            current.update(status="withdrawn", reason=reason)
+
+    # 官方署名查无其人
+    real, waiting, backed = _real_cast_for_credits(film, lists, raw_names, listed, stated)
+    if real:
+        replaced = [n for n in listed if not film.has(n, real)]
+        for name in real:
+            if not film.has(name, listed) and not film.has(name, list(suppressed)):
+                add(
+                    name,
+                    tuple(k for k, f in film.sources if any(film.same(i.name, name) for i in f)),
+                    "list_backed" if name in backed else "unverified_credit",
+                )
+        for name in replaced:
+            if len(listed) > 1:
+                remove(name, "unverified_credit")
+                close(name, "unverified_credit")
+
+    else:
+        for name in _disputed_credit(film, lists, listed):
+            if not any(e["name"] == name for e in result.entries):
+                result.entries.append(_entry(film, name, "pending", "possible_rename"))
+
+    # 写法不同 / 改名 / 只写名换成了全名
+    for entry in result.entries:
+        name = str(entry["name"])
+        if entry["status"] != "pending" or name in listed:
+            continue
+        if full := _full_name_for(film, name, listed):
+            # 全名只有抄 DMM 的站写着、她本人资料页也没列本片: 单一来源定不了是不是她, 短名留在待审
+            if film.groups(full) - MIRROR_GROUPS or film.page_sites(full) or film.has(full, list(approved)):
+                entry.update(status="withdrawn", reason="replaced_by_full_name")
+            else:
+                entry["basis"] = (
+                    f"名单里的全名 {full} 只有 {'、'.join(sorted(film.groups(full))) or '库里原名单'} 写着, "
+                    "她本人资料页没列本片: 单一来源定不了"
+                )
+        elif _renamed_to(film, entry, listed):
+            entry.update(status="withdrawn", reason="same_person")
+
+    # 换人时没换上的人一个都不能丢 (写明是谁列的, 由人认)
+    for name in waiting:
+        skip = film.has(name, listed) or film.has(name, list(suppressed))
+        if not skip and not any(e["name"] == name for e in result.entries):
+            result.entries.append(
+                {**_entry(film, name, "pending", "single_source"), "written": _written_exact(film, name)}
+            )
+
+    # 去掉一位只凭硬依据 (模块说明). 官方署名查无其人时官方名单本身不可信, 不据它去人.
+    complete = not real and _official_complete(film, listed, stated)
+    official_present = not real and any(film.official(n) for n in listed)
+
+    def rejection(name: str) -> str | None:
+        if film.has(name, list(approved)) or protected(name) or film.official(name):
+            return None
+        if complete:
+            return "official_complete"
+        if mirror_case(name) and mirror_counter(name):
+            return "mirror_only"
+        return None
+
+    def mirror_case(name: str) -> bool:
+        if film.has(name, list(approved)) or protected(name) or film.official(name):
+            return False
+        return official_present and film.groups(name) == MIRROR_GROUPS and not film.corroborated(name)
+
+    def mirror_counter(name: str) -> bool:
+        """三件事分开: 素人百科没取到 / 没有这部片 / 有这部片但没列她; 只有第三种算反证."""
+        wiki = lists.get(_WIKI_GROUP)
+        if not wiki or film.has(name, wiki) or "sougouwiki" in film.page_sites(name) or compilation:
+            return False
+        return any(lists.get(g) and not film.has(name, lists[g]) for g in _CORROBORATORS)
+
+    for name in [n for n in listed if film.groups(n)]:
+        reason = rejection(name)
+        if reason and len(listed) > 1:
+            remove(name, reason)
+            close(name, reason)
+    for entry in result.entries:
+        name = str(entry["name"])
+        if entry["status"] not in ("pending", "adopted") or name in listed or film.has(name, listed):
+            continue
+        # 只有 JavLibrary 列的留待审不结案 (R-04)
+        if entry.get("reason") != "reference_only" and (reason := rejection(name)):
+            entry.update(status="withdrawn", reason=reason)
+
+    # 只有 javbus 多写、又定不了的: 名单保持原样, 记待审写明缺什么
+    javbus = [n for n in lists.get("javbus", []) if mirror_case(n) and not mirror_counter(n)]
+    for name in javbus:
+        current = next((e for e in result.entries if film.same(str(e["name"]), name)), None)
+        if current is None:
+            result.entries.append(_entry(film, name, "pending", "mirror_unchecked"))
+        elif current["status"] in ("pending", "adopted") and current.get("reason") != "reference_only":
+            current.update(status="pending", reason="mirror_unchecked")
+
+    # 影片来源都没列、两个以上演员资料页有本片. 独立按来源组算 (``actor_identity.source_group``: 抄同一家的站只算一票)
+    joining: list[PagePerson] = []
+    for person in pages:
+        groups = list(dict.fromkeys(source_group(s) for s in person.sites))
+        names = (person.name, *person.names)
+        if len(person.sites) < PAGE_MIN_GROUPS:
+            continue
+        if any(film.has(n, listed) or film.groups(n) or film.has(n, list(suppressed)) for n in names):
+            continue
+        if any(film.has(n, [p.name for p in joining]) for n in names):
+            continue
+        if person.early:
+            entry = _entry(film, person.name, "pending", "before_debut")
+            result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
+        elif complete:
+            close(person.name, "official_complete")
+        elif len(groups) < PAGE_MIN_GROUPS or is_given_name(
+            person.name
+        ):  # 只有一组, 或只写名 (演员页可能挂错人): 交人工
+            reason = "single_source" if len(groups) < PAGE_MIN_GROUPS else "short_name"
+            entry = _entry(film, person.name, "pending", reason)
+            result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
+        else:
+            joining.append(person)
+    # 补完超过片名写明的人数: 分不出哪一位是多的, 全部转人工, 一位都不直接写进名单
+    total = len(film.people(listed)) + len(joining)
+    for person in joining:
+        if stated is None or total <= stated:
+            add(person.name, person.sites, "actor_pages")
+            continue
+        entry = _entry(film, person.name, "pending", "count_mismatch")
+        entry["basis"] = (
+            f"片名写明 {stated} 名, 名单已有 {len(film.people(listed))} 名; "
+            f"本人资料页列了本片的站: {'、'.join(sorted(film.page_sites(person.name)))}"
+        )
+        result.entries = [e for e in result.entries if not film.same(str(e["name"]), person.name)]
+        result.entries.append(
+            {**entry, "sources": list(person.sites), "groups": list(dict.fromkeys(map(source_group, person.sites)))}
+        )
+    for entry in result.entries:
+        if text := basis(str(entry["name"]), str(entry["reason"])):
+            entry["basis"] = text
+        elif entry["reason"] == "same_person" and (other := _renamed_to(film, entry, listed)):
+            entry["basis"] = (
+                f"与名单里的 {other} 是同一人 (写法相同 / 别名 / 简体名姓对得上); 写这个名字的: {'、'.join(entry['sources'])}"
+            )
+        elif entry["reason"] == "replaced_by_full_name" and (full := _full_name_for(film, str(entry["name"]), listed)):
+            entry["basis"] = (
+                f"官方只写名 {entry['name']}, 名单里已是全名 {full}; 写全名的: {'、'.join(sorted(film.groups(full)))}"
+            )
+    return result
