@@ -3,13 +3,14 @@
 from pathlib import Path
 
 import pytest
-from amane.aggregate.types import MediaMetadata
 
+from amane.crawlers.models import MediaMetadata
 from amane.db import raw_archive
 from amane.db.repository import Repository
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.media import ResourceStore
 from amane.observability.recorder import _task_id_ctx
+from amane.parsing import ContentType
 from tests.handlers.test_online_check import _attach_file, _Crawler, _Factory, _hot
 
 
@@ -36,7 +37,7 @@ async def test_retry_after_archive_failure_does_not_refetch(
         resource_store=resource_store,
         pipeline_config=_hot(),
     )
-    payload = ScrapePayload(number="ABC-123", content_type="censored")
+    payload = ScrapePayload(number="ABC-123", content_type=ContentType.CENSORED)
     token = _task_id_ctx.set(987)
     blocker = tmp_path / "file"
     blocker.write_bytes(b"")
