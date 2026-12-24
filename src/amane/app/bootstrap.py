@@ -38,6 +38,7 @@ from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
 from ..handlers.actor_site_backfill import (
     queue_avbase_credit_backfill,
     queue_avbase_renamed_backfill,
+    queue_minnano_page_backfill,
     sync_new_profile_sites,
 )
 from ..handlers.discard_keys import backfill_discard_key_ids
@@ -661,6 +662,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             await note_past_first_fetch_failures(repo, sources_runtime.get_store(), hot.actor_scraping.profile_sites)
             await queue_avbase_credit_backfill(repo, hot)  # avbase 旧快照补作品署名 (只一次); 补齐后由最新艺名规则定名
             await queue_avbase_renamed_backfill(repo, hot)  # 改过名、快照还是旧名那一页的重取
+            await queue_minnano_page_backfill(repo, hot)  # 早先没留演员页原文的补存
     except Exception:
         logger.warning("actor site backfill failed", exc_info=True)
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.

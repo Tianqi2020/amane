@@ -20,6 +20,7 @@ import structlog
 from ..aggregate.actor_identity import identity_key
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
 from ..enums import SiteName, TaskType
+from ..sources import runtime as sources_runtime
 from .models import ActorScrapePayload
 
 if TYPE_CHECKING:
@@ -37,8 +38,10 @@ __all__ = [
     "KEYED_SITES",
     "avbase_credit_mark",
     "avbase_renamed_mark",
+    "minnano_page_mark",
     "queue_avbase_credit_backfill",
     "queue_avbase_renamed_backfill",
+    "queue_minnano_page_backfill",
     "queue_site_backfill",
     "sync_new_profile_sites",
 ]
@@ -151,6 +154,40 @@ async def queue_avbase_renamed_backfill(repo: Repository, hot: HotSettings, *, g
             group_id=group_id,
         )
     logger.info("avbase renamed backfill queued", actors=len(ids))
+    return len(ids)
+
+
+def minnano_page_mark(actor_id: int) -> str:
+    """「为了留存原页请求过这位演员的 minnano 页」的标记, 与 ``avbase_credit_mark`` 同一张表."""
+    return f"minnano_page:{actor_id}"
+
+
+async def queue_minnano_page_backfill(repo: Repository, hot: HotSettings, *, group_id: int | None = None) -> int:
+    """有 minnano 快照、第一层却没存演员页原文 (早先的代码不留原文) 的演员各排一条只刮 minnano 的任务: 别名栏里连写的作品名与简介的取舍
+    要对着原页判 (``actor_alias_clean.py::stored_minnano_work_titles``、``actor_minnano_overview.py``). 每位只请求一次. 返回排了几位演员."""
+    cfg, store = hot.actor_scraping, sources_runtime.get_store()
+    if not cfg.auto_scrape or "minnano" not in {str(s) for s in cfg.profile_sites} or store is None:
+        return 0
+    stored = await store.subjects_with_stored_page(subject_kind="actor", site_key="minnano")
+    if stored is None:
+        return 0
+    done = await repo.list_backfilled_sites()
+    ids = [
+        i
+        for i in await repo.list_actor_ids_with_site("minnano")
+        if str(i) not in stored and minnano_page_mark(i) not in done
+    ]
+    if ids:
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [
+                ActorScrapePayload(actor_id=i, only_sites=["minnano"], refresh_sites=["minnano"], no_organize=True)
+                for i in ids
+            ],
+            priority=BACKFILL_PRIORITY,
+            group_id=group_id,
+        )
+    logger.info("minnano page backfill queued", actors=len(ids))
     return len(ids)
 
 

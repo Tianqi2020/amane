@@ -119,7 +119,7 @@ from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
-from .actor_site_backfill import avbase_credit_mark, avbase_renamed_mark  # (fork)
+from .actor_site_backfill import avbase_credit_mark, avbase_renamed_mark, minnano_page_mark  # (fork)
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
@@ -743,7 +743,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
             # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
             await self._record_sources(actor, observations, attempts)
-            await self._mark_avbase_credit(
+            await self._mark_refreshed(
                 payload, actor.name, observations, attempts
             )  # (fork) 取到的 avbase 页与库里相同也算补过
             await note_first_fetches(self._repo, payload.actor_id, actor.raw, current().site_outcomes())  # (fork)
@@ -968,7 +968,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 ),
             )
         # (fork) avbase 署名补齐: 这次真请求了 avbase 并得到确定的结果才记该演员已补; 请求不到的下次启动再排
-        await self._mark_avbase_credit(payload, actor.name, observations, attempts)
+        await self._mark_refreshed(payload, actor.name, observations, attempts)
         await note_first_fetches(self._repo, payload.actor_id, saved.raw, current().site_outcomes())  # (fork)
         await refund_unsent(self._repo, payload.actor_id, payload.only_sites, current().site_outcomes())  # (fork)
         # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
@@ -1073,18 +1073,22 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         records = await self._repo.list_actor_identity_records(actor.id)
         return any(row.status in unsettled for row in records)
 
-    async def _mark_avbase_credit(
+    async def _mark_refreshed(
         self,
         payload: ActorScrapePayload,
         name: str,
         observations: Sequence[SiteObservation],
         attempts: Sequence[FetchAttempt],
     ) -> None:
-        """(fork) avbase 署名补齐与改名后重取 (``refresh_sites`` 点了 avbase) 的完成标记: 这次真请求了 avbase 并得到确定的结果 (``avbase_credit_settled``)
-        才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记. ``name``: 请求时的展示名."""
-        if avbase_credit_settled(payload.refresh_sites, observations, attempts):
-            for mark in (avbase_credit_mark(payload.actor_id), avbase_renamed_mark(payload.actor_id, name)):
-                await self._repo.record_site_backfill(mark, origin="backfill", actors=1, now=datetime.now(UTC))
+        """(fork) avbase 署名补齐、改名后重取与 minnano 原页补存 (``refresh_sites`` 点了该站) 的完成标记: 这次真请求了该站并得到确定的结果
+        (``refresh_settled``) 才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记. ``name``: 请求时的展示名."""
+        marks: list[str] = []
+        if refresh_settled(SiteName.AVBASE, payload.refresh_sites, observations, attempts):
+            marks += [avbase_credit_mark(payload.actor_id), avbase_renamed_mark(payload.actor_id, name)]
+        if refresh_settled(SiteName.MINNANO, payload.refresh_sites, observations, attempts):
+            marks.append(minnano_page_mark(payload.actor_id))
+        for mark in marks:
+            await self._repo.record_site_backfill(mark, origin="backfill", actors=1, now=datetime.now(UTC))
 
     @staticmethod
     async def _record_sources(actor: Actor, observations: list[SiteObservation], attempts: list[FetchAttempt]) -> None:
@@ -1909,12 +1913,14 @@ async def _fetch_site(
     return fetched, False
 
 
-def avbase_credit_settled(
-    refresh_sites: Collection[str], observations: Sequence[SiteObservation], attempts: Sequence[FetchAttempt]
+def refresh_settled(
+    site: SiteName,
+    refresh_sites: Collection[str],
+    observations: Sequence[SiteObservation],
+    attempts: Sequence[FetchAttempt],
 ) -> bool:
-    """(fork) 这次真请求了 avbase 并得到确定的结果: 取到了演员页 (署名依据补上了, 或页面上本来就没有原创作品; 内容与库里相同也算),
-    或各查找名都确定查无此人 (``miss``: 演员页已经 404, 再请求也一样, 审核第 3 轮 S2). 出错、限速、被放一边、只用了缓存的都不算."""
-    site = SiteName.AVBASE.value
+    """(fork) 这次真请求了 ``site`` 并得到确定的结果: 取到了演员页 (内容与库里相同也算), 或各查找名都确定查无此人
+    (``miss``: 演员页已经 404, 再请求也一样, 审核第 3 轮 S2). 出错、限速、被放一边、只用了缓存的都不算."""
     if site not in refresh_sites:
         return False
     if any(item.key == site for item in observations):

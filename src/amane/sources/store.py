@@ -679,6 +679,22 @@ class SourcesStore:
             logger.error("sources stored page lookup failed", subject_key=subject_key, site=site_key, exc_info=True)
         return None
 
+    async def subjects_with_stored_page(self, *, subject_kind: str, site_key: str) -> set[str] | None:
+        """(fork) 某站当前快照里存着详情页正文的对象键 (只记了哈希的不算); 来源库或原文库不可用时 ``None`` (分不清有没有存)."""
+        if self._pages is None:
+            return None
+        try:
+            conn = await self.connection()
+            async with conn.execute(
+                "SELECT DISTINCT s.subject_key FROM snapshots s JOIN page_fetches pf ON pf.snapshot_id = s.id "
+                "WHERE s.subject_kind = ? AND s.site_key = ? AND s.superseded_by IS NULL AND pf.superseded_by IS NULL "
+                "AND pf.truncated = 0 AND pf.page_sha256 IS NOT NULL AND pf.body_stored IS NOT 0",
+                (subject_kind, site_key),
+            ) as cur:
+                return {str(row[0]) for row in await cur.fetchall()}
+        except DatabaseUnavailable:
+            return None
+
     async def _movie_rows(
         self, column: str, values: Sequence[Any]
     ) -> list[tuple[Any, Any, str, tuple[str, int], bytes, str]]:

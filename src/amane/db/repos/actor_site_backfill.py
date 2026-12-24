@@ -58,6 +58,17 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 )
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
 
+    async def list_actor_ids_with_site(self, site: str) -> list[int]:
+        """``Actor.raw`` 里有这个站的快照、库里有作品的演员 id (升序)."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(Actor.id)
+                .where(func.json_type(col(Actor.raw), f'$."{site}"') == "object")
+                .where(col(Actor.id).in_(select(col(MetadataActor.actor_id))))
+                .order_by(col(Actor.id))
+            )
+            return [int(i) for i in rows.all() if i is not None]
+
     async def list_avbase_pages_under_other_names(self) -> list[tuple[int, str, list[str]]]:
         """avbase 快照的主名不是展示名的演员 (只取库里有作品的): ``(id, 展示名, 页面列着的全部名字)``, 按 id 升序."""
         avbase = func.json_extract(col(Actor.raw), '$."avbase"')
