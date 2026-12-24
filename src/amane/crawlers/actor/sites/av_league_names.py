@@ -27,6 +27,8 @@ logger = structlog.get_logger()
 KEEP_DAYS = 60
 """名单用这么多天后重新取一遍. 名单里没有的演员由来源另外搜索 (``av_league.py::AvLeagueActorCrawler._ids``)."""
 RETRY_S = 24 * 3600.0
+SHOWN_CHARS = 5
+"""一览只显示名字的前几个字, 更长的被截短."""
 
 
 class ListedPage(BaseModel):
@@ -80,8 +82,12 @@ class NameList:
         self._retry_at = float("-inf")
 
     def ids(self, name: str) -> set[str]:
-        """名单里叫 ``name`` 的演员编号."""
-        return (self._ids or {}).get(fold_name(name), set())
+        """名单里叫 ``name`` 的演员编号. 长名字在一览上被截短, 按前几个字只对到一位时也给出, 是不是她由演员页上的全名核对."""
+        listed = self._ids or {}
+        if (found := listed.get(fold_name(name))) or len(name) <= SHOWN_CHARS:
+            return found or set()
+        shortened = listed.get(fold_name(name[:SHOWN_CHARS]), set())
+        return shortened if len(shortened) == 1 else set()
 
     async def ready(self, fetch: Callable[[int, int], Awaitable[ListedPage]], *, build: bool) -> bool:
         """名单是否可用. ``build``: 没有取完或已过期时参与取回, 直到取完.

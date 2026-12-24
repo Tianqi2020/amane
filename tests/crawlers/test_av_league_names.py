@@ -67,6 +67,27 @@ async def test_a_failed_page_is_left_to_the_next_actor_and_the_rest_is_kept(tmp_
     assert [page for _, page in site.asked] == [1, 2, 3, 3, 4]
 
 
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        pytest.param("高橋しょう子", {"1"}, id="被截短的名字"),
+        pytest.param("高橋しょう", {"1"}, id="正好五个字"),
+        pytest.param("高橋しょこ子", set(), id="前五个字不同"),
+        pytest.param("ひなたまりん", set(), id="前五个字对到两位"),
+        pytest.param("葵つかさ子", set(), id="没有被截短"),
+        pytest.param("葵", set(), id="只有名字的开头"),
+        pytest.param("", set(), id="空白"),
+    ],
+)
+async def test_long_names_are_cut_on_the_list(name: str, found: set[str]) -> None:
+    async def fetch(_: int, page: int) -> ListedPage:
+        cards = [("高橋しょう", "1"), ("ひなたまり", "2"), ("ひなたまり", "3"), ("葵つかさ", "4")]
+        return ListedPage(cards=cards, last=page)
+
+    names = NameList(None)
+    assert await names.ready(fetch, build=True) and names.ids(name) == found
+
+
 async def test_an_expired_list_is_used_until_the_new_one_is_ready(tmp_path: Path) -> None:
     now = datetime(2026, 1, 5, tzinfo=UTC)
     names = NameList(tmp_path / "names.json", now=lambda: now)
