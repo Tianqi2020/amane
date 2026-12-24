@@ -112,6 +112,7 @@ from ..observability.models import SiteOutcomeKind
 from ..parsing.actor_name import normalize_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
+from ..sources.reparse_actor import reparse_before_recompute  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import needs_llm_translation
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
@@ -132,7 +133,11 @@ from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_profile_fix import fix_profile  # (fork)
 from .actor_refresh import snapshot_unchanged  # (fork)
-from .actor_site_backfill import avbase_credit_mark, avbase_renamed_mark  # (fork)
+from .actor_site_backfill import (  # (fork)
+    BACKFILL_PRIORITY,  # (fork)
+    avbase_credit_mark,
+    avbase_renamed_mark,
+)
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
@@ -214,6 +219,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             return TaskResult(success=True, result=off)
         try:
+            if payload.reparse_sites:  # (fork) 解析改了: 先用存着的原文重新解析
+                await reparse_before_recompute(self._repo, payload.actor_id, payload.reparse_sites, BACKFILL_PRIORITY)
             with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
                 result = await self._scrape_settled(payload)
         except asyncio.CancelledError:

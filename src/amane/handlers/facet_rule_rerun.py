@@ -44,7 +44,7 @@ from .models import (
     ScrapePayload,
     SeriesRefreshPayload,
 )
-from .rule_rerun import pending_movie_rules, queue_rule_rerun
+from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -291,10 +291,13 @@ class FacetRuleRerun:
         return _ActorStep(blocks=False)
 
     async def _queue_actors(self, rule_ids: Sequence[str], actor_ids: Sequence[int]) -> _ActorStep:
+        sites = reparse_sites(rule_ids, self._actor_changes)  # (fork) 解析改了的站
         tasks = [
             (
                 TaskType.ACTOR_SCRAPE,
-                ActorScrapePayload(actor_id=i, offline=True, no_organize=True).model_dump(mode="json"),
+                ActorScrapePayload(actor_id=i, offline=True, no_organize=True, reparse_sites=sites).model_dump(
+                    mode="json"
+                ),
             )
             for i in actor_ids
         ]
