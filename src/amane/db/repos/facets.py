@@ -1643,7 +1643,9 @@ class FacetsRepoMixin(RepositoryMixinBase):
         """见 ``rename_facet_change``; 只取实体项."""
         return (await self.rename_facet_change(kind, facet_id, new_name)).item
 
-    async def rename_facet_change(self, kind: FacetKind, facet_id: int, new_name: str) -> FacetChange:
+    async def rename_facet_change(
+        self, kind: FacetKind, facet_id: int, new_name: str, *, origin: str = "user"
+    ) -> FacetChange:
         """先改 Metadata 真值再重投影. 爬取侧同时写单跳 alias, 否则重刮会回到旧名.
         新名称与另一实体冲突时抛 ``ValueError``; 不存在时 ``item`` 为 None.
         返回里带受影响的影片与名字变化, 供同步 NFO.
@@ -1652,7 +1654,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         """
         if kind not in LINK_FACETS and kind not in SCALAR_FACETS:
             raise ValueError(f"unknown facet kind: {kind}")
-        if (back := await self._rename_back(kind, facet_id, new_name)) is not None:  # (fork)
+        if origin == "user" and (back := await self._rename_back(kind, facet_id, new_name)) is not None:  # (fork)
             return back
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -1667,6 +1669,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 kind=RENAME_KIND,
                 title=f"改名: {old} → {new_name}",
                 action="rename",
+                origin=origin,  # 程序做的改名不混进用户自己的记录
                 entity=scope.key,
                 entity_id=facet_id,
                 payload={"old": old, "new": new_name, "films": list(scope.films)},
