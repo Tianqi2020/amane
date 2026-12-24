@@ -12,6 +12,7 @@ from amane.db.models import TaskStatus, TaskType
 from amane.db.repos.rule_reruns import RuleRecompute
 from amane.handlers import ScrapePayload
 from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun
+from amane.handlers.rule_rerun import pending_movie_rules
 from amane.lineage.rule_changes import RULE_CHANGES
 from amane.parsing import ContentType
 from amane.sources.answered import invalid_before
@@ -95,3 +96,9 @@ async def test_refetch_is_not_queued_twice(repo: Repository, monkeypatch: pytest
 
     assert len(await repo.rerun_tasks(REFETCH_SOURCE)) == 1
     assert len(await repo.rerun_groups(REFETCH_SOURCE, ["a3-cast2"])) == 1
+
+
+def test_cast_rules_wait_for_the_actor_page_reparse() -> None:
+    """出演名单的重算与补取读演员页重解析出的结果: 排在它之后."""
+    assert "a3-cast2" not in pending_movie_rules(set())
+    assert "a3-cast2" in pending_movie_rules({"a3-actor-costars"})

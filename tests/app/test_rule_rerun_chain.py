@@ -289,6 +289,10 @@ async def _restart_changes_nothing(tmp_path: Path, before: list[Task]) -> None:
     assert [(t.type, t.payload) for t in after if t.id not in known] == []
 
 
+WAITING = ["PR367-weak-alias", "a3-cast2"]
+"""等演员做完才重算的影片登记 (``RuleChange.after``), 按登记顺序."""
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_chain_runs_each_step_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ids = await _seed(tmp_path, monkeypatch)
@@ -301,7 +305,7 @@ async def test_chain_runs_each_step_once(tmp_path: Path, monkeypatch: pytest.Mon
     facets = min(t.id or 0 for t in tasks if t.payload.get("deterministic_only"))
     first, second = [t for t in tasks if t.type is TaskType.RECOMPUTE]
     waiting = [c.id for c in RULE_CHANGES if c.after]
-    assert waiting == ["PR367-weak-alias"]
+    assert waiting == WAITING
     assert not set(waiting) & set(first.payload["rule_change_ids"])
     assert second.payload["rule_change_ids"] == waiting
     # (审查第 3 轮) 用到演员结果的影片登记在每位演员都做完之后才重算, 分类又在它之后
@@ -352,7 +356,7 @@ async def test_restart_during_the_recompute_that_waits_for_actors(
         await _check(runtime, tasks, probe, ids)
     recomputes = [t for t in tasks if t.type is TaskType.RECOMPUTE]
     assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.DONE]
-    assert recomputes[2].payload["rule_change_ids"] == ["PR367-weak-alias"]
+    assert recomputes[2].payload["rule_change_ids"] == WAITING
     assert len(probe.recomputed) == 16  # 两遍各 8 部, 重启前做过的不再算
     await _restart_changes_nothing(tmp_path, tasks)
 
@@ -410,7 +414,7 @@ async def test_movies_after_actors_wait_for_partner_rechecks(
         rechecks = [t for t in actors if t.payload.get("recheck")]
         assert rechecks and all(t.status in (TaskStatus.DONE, TaskStatus.FAILED) for t in rechecks)
         _first, second = [t for t in tasks if t.type is TaskType.RECOMPUTE]
-        assert second.payload["rule_change_ids"] == ["PR367-weak-alias"]
+        assert second.payload["rule_change_ids"] == WAITING
         assert all(t.finished_at and second.started_at and t.finished_at <= second.started_at for t in actors)
         ours = {ids[n] for n in ACTORS}
         assert {i: n for i, n in probe.runs.items() if i in ours} == dict.fromkeys(ours, 1)
