@@ -49,7 +49,7 @@ logger = structlog.get_logger()
 
 _BLOCKED_STATUSES = frozenset({403, 406})
 NODE_REST_LADDER: tuple[float, ...] = (2700.0, 5400.0, 10800.0)
-"""通过试用的节点收到 429 且没有 ``Retry-After`` 时休息的秒数, 连续再收到升档. AV-LEAGUE 实测: 休息 10 分钟的节点 1 分钟内又收到 429,
+"""节点收到 429 且没有 ``Retry-After`` 时休息的秒数, 连续再收到升档. AV-LEAGUE 实测: 休息 10 分钟的节点 1 分钟内又收到 429,
 休息 38 至 72 分钟的都能再答 20 次左右."""
 
 
@@ -128,15 +128,12 @@ class NodeLease(ExitLease):
         return self.router.health.ready_in(spec.group, self.host) <= 0
 
     def _limited(self, node: str, retry_after: float | None) -> None:
-        """节点收到 429. 试用期内多半是共用这个 IP 的别人用完了次数, 停用; 试用通过的是自己用完的, 休息后还能用."""
-        site = self._node_host.site
-        if not self._line.proven(site, node):
-            self.bar("http_429")
-        elif self._ready(self.spec):
+        """节点收到 429: 这个 IP 的次数用完了 (可能是共用它的别人用的), 休息后还能用."""
+        if self._ready(self.spec):
             seconds = self.router.health.cool(
                 self.spec, self.host, retry_after, ladder=NODE_REST_LADDER, cap=NODE_REST_LADDER[-1]
             )
-            self._line.rest(site, node, seconds)
+            self._line.rest(self._node_host.site, node, seconds)
 
     def failed(
         self,

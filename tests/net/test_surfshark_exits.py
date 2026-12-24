@@ -314,6 +314,7 @@ class TestBlocked:
             rig.clock.now += 1
         assert _barred(rig) == {"aa-one": ["av_league"]} and rig.health.paused_hosts() == {}
 
+    @pytest.mark.parametrize("proven", [True, False], ids=["试用通过", "试用期内"])
     @pytest.mark.parametrize(
         ("headers", "cooled", "replaced"),
         [
@@ -322,14 +323,15 @@ class TestBlocked:
             pytest.param({"Retry-After": "90"}, 90, False, id="换节点之前已经恢复"),
         ],
     )
-    async def test_limited_proven_node_is_replaced_while_the_others_keep_working(
-        self, rig: Rig, headers: dict[str, str], cooled: float, replaced: bool
+    async def test_limited_node_is_replaced_while_the_others_keep_working(
+        self, rig: Rig, headers: dict[str, str], cooled: float, replaced: bool, proven: bool
     ) -> None:
         session = ByProxy({AA: [_StubResponse(status=429, headers=headers)]})
         client = await rig.client(session)
         router = client.exit_router
         assert router is not None
-        rig.prove("aa-one")
+        if proven:
+            rig.prove("aa-one")
         for _ in range(9):
             assert (await client.request("GET", URL)).status_code == 200  # 当次请求回到原线路
             rig.clock.now += 0.1
