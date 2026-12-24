@@ -444,13 +444,14 @@
       "recent": "Less than 10 minutes old",
       "failed_check": "Failed the check, never deleted automatically",
       "no_verified": "No backup of this database passed the check",
-      "before_drop": "Last good one before content shrank: pinned",
+      "before_drop": "Good backup from before content shrank: pinned",
       "live_dropped": "Rows suddenly dropped in the database in use, not deleting for now",
       "live_unreadable": "Database in use cannot be read, not deleting for now",
       "uncheckable": "Could not be checked, kept for now",
       "future": "Dated in the future: kept, not counted",
       "time_unknown": "Time unknown: kept, not counted",
-      "too_few_good": "Fewer than 3 complete backups of this database, nothing deleted"
+      "too_few_good": "Fewer than 3 complete backups of this database, nothing deleted",
+      "pins_lost": "The pin record was lost, nothing deleted this round"
     },
     "drop": {
       "expired": "Expired, deleted at next cleanup",
@@ -486,8 +487,8 @@
       "time_unknown": "{{target}}: file time unreadable, kept and not counted. Move it away if you do not need it",
       "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder",
       "reduced": "Content shrank: table {{table}} of {{target}} has {{after}} rows against {{before}}, and there is no earlier good backup to pin",
-      "missing_tables": "{{target}}: table {{table}} is missing; treated as damaged, never a reference, never deleted automatically",
-      "too_few_good": "{{target}}: fewer than 3 complete backups, nothing is deleted for this database this time"
+      "too_few_good": "{{target}}: fewer than 3 complete backups, nothing is deleted for this database this time",
+      "pins_lost": "The pin record was lost and could not be rebuilt from the cleanup log; nothing is deleted this round. Check the backup list for backups you want to keep"
     },
     "disabled": "Automatic cleanup is off.",
     "empty": "No database backups yet",
@@ -522,11 +523,15 @@
     "clearPlan": "Backups to delete: {{value}} ({{size}}); kept: {{keep}}.",
     "clearUnchecked": "Unverified backups are checked first, so the actual result may differ.",
     "confirm": "Confirm as normal",
-    "confirmFailed": "Could not confirm",
+    "confirmFailed": "Not confirmed; review the refreshed list and try again",
     "verdict": {
       "reduced": "Content shrank",
-      "bad": "Missing tables",
       "good": "Complete"
-    }
+    },
+    "confirmTitle": "Confirm this drop is normal",
+    "confirmTable": "{{table}}: {{before}} rows down to {{after}}",
+    "confirmWouldDelete": "Backups that will be deleted later after confirming: {{value}}",
+    "confirmLater": "Nothing is deleted now; the next automatic cleanup handles them.",
+    "confirmAutoOff": "Automatic cleanup is off: the confirmation is only recorded."
   }
 }

@@ -2,7 +2,7 @@
 
 import { Alert, Button, Loader, Stack, Table, Text } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   confirmDatabaseBackupChangeMutation,
@@ -11,8 +11,10 @@ import {
   getDataUsageQueryKey,
   listDatabaseBackupsOptions,
   listDatabaseBackupsQueryKey,
+  previewDatabaseBackupConfirmMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { BackupWarning } from "@/client/types.gen";
+import type { BackupPin, BackupWarning } from "@/client/types.gen";
+import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
@@ -120,32 +122,87 @@ export function BackupClearNote() {
   );
 }
 
-/** 钉住的那份上的「确认是正常变化」. */
-function ConfirmButton({ name }: { name: string }) {
+/** 钉住的那份上的「确认是正常变化」: 先列出变少的表和确认后会清掉哪几份, 再确认一次. */
+function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
   const { t } = useTranslation("dataUsage");
   const queryClient = useQueryClient();
+  const [opened, setOpened] = useState(false);
+  const seen = { name, at: pin.at, tables: pin.tables };
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() });
+    void queryClient.invalidateQueries({ queryKey: databaseBackupCleanupStatusQueryKey() });
+  };
+  // 页面上的信息过时 (409) 时刷新列表, 让用户重新看过再确认.
+  const preview = useMutation({ ...previewDatabaseBackupConfirmMutation(), onError: refresh });
   const confirm = useMutation({
     ...confirmDatabaseBackupChangeMutation(),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() });
-      void queryClient.invalidateQueries({ queryKey: databaseBackupCleanupStatusQueryKey() });
+      setOpened(false);
+      refresh();
     },
+    onError: refresh,
   });
+  const error = preview.error ?? confirm.error;
+  const data = preview.data;
   return (
     <>
       <Button
         size="compact-xs"
         variant="light"
-        loading={confirm.isPending}
-        onClick={() => confirm.mutate({ body: { name } })}
+        onClick={() => {
+          confirm.reset();
+          setOpened(true);
+          preview.mutate({ body: seen });
+        }}
       >
         {t("backups.confirm")}
       </Button>
-      {confirm.error ? (
-        <Text size="xs" c={toneColor("danger")}>
-          {extractErrorMessage(confirm.error, t("backups.confirmFailed"))}
-        </Text>
-      ) : null}
+      <FormModal
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t("backups.confirmTitle")}
+        size="simple"
+        stickyFooter={false}
+        submitting={confirm.isPending}
+        submitDisabled={!data}
+        submitColor={toneColor("danger")}
+        submitLabel={t("backups.confirm")}
+        cancelLabel={t("confirm.cancel")}
+        onSubmit={() => confirm.mutate({ body: seen })}
+      >
+        <Stack gap="xs">
+          {pin.tables.map((row) => (
+            <Text key={row.table} size="sm">
+              {t("backups.confirmTable", {
+                table: t(`backups.tables.${row.table}`, { defaultValue: row.table }),
+                before: row.before,
+                after: row.after,
+              })}
+            </Text>
+          ))}
+          {preview.isPending ? <Loader size="sm" /> : null}
+          {data ? (
+            <>
+              <Text size="sm" fw={600}>
+                {t("backups.confirmWouldDelete", { value: data.would_delete.length })}
+              </Text>
+              {data.would_delete.map((item) => (
+                <Text key={item} size="xs" ff="monospace">
+                  {item}
+                </Text>
+              ))}
+              <Text size="xs" c="dimmed">
+                {t(data.auto_enabled ? "backups.confirmLater" : "backups.confirmAutoOff")}
+              </Text>
+            </>
+          ) : null}
+          {error ? (
+            <Text size="sm" c={toneColor("danger")}>
+              {extractErrorMessage(error, t("backups.confirmFailed"))}
+            </Text>
+          ) : null}
+        </Stack>
+      </FormModal>
     </>
   );
 }
@@ -216,7 +273,7 @@ export function BackupDetails() {
                         {t(`backups.verdict.${entry.verdict}`)}
                       </Text>
                     ) : null}
-                    {entry.pinned ? <ConfirmButton name={entry.name} /> : null}
+                    {entry.pin ? <ConfirmButton name={entry.name} pin={entry.pin} /> : null}
                   </Table.Td>
                 </Table.Tr>
               ))}
