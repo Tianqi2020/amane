@@ -43,6 +43,7 @@ from ...db.repo_types import _utcnow
 from ...db.repos.facet_dedup_reviews import pending_evidence
 from ...enums import ActorField, SiteName
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
+from ...handlers.actor_official_name import official_name_of  # (fork)
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, UNBACKED_PAGE, StageNameUpdater
 from ...handlers.facet_dedup import (
     FacetDedupHandler,
@@ -143,7 +144,10 @@ class FacetDedupRejudger(RowRejudger):
                 if len(set(row.names)) < 2:
                     outcome, reason = RejudgeOutcome.WITHDRAW, "两个名字已是同一位演员 (改过名 / 合并过)"
                 elif (settled := await updater.settled_names(row.names)) is not None:
-                    outcome, reason = RejudgeOutcome.WITHDRAW, settled
+                    if official := await self._official_link(row):
+                        reason = f"{reason}; {official}"
+                    else:
+                        outcome, reason = RejudgeOutcome.WITHDRAW, settled
             out.append(
                 RejudgeVerdict(
                     row_id=row.id,
@@ -157,6 +161,17 @@ class FacetDedupRejudger(RowRejudger):
         if dup_index is not None:
             out = await self._cross_check_merges(out, dup_index)
         return out
+
+    async def _official_link(self, row: FacetDedupReview) -> str | None:
+        """(fork) 官方出演者栏现在仍把一方的影片署成另一方的名字 (``unify_official_name`` 因名字被占而记的待审): 材料说明不了, 留给人工."""
+        if FacetDedupSource.RULE not in {source for source, _ in pending_evidence(row)}:
+            return None
+        for actor in await self._repo.get_actors_by_names(row.names):
+            if actor.id is None or (found := await official_name_of(self._repo, actor.id)) is None:
+                continue
+            if found.name != actor.name and found.name in row.names:
+                return f"官方出演者栏把 {actor.name} 的影片署名为「{found.name}」({found.basis}; 影片 {', '.join(found.films[:5])})"
+        return None
 
     async def _cross_check_merges(self, verdicts: list[RejudgeVerdict], index: _DupIndex) -> list[RejudgeVerdict]:
         """同一个演员出现在 >=2 条要自动合并的行里 (甲/乙、甲/丙 各自判强, 合并后乙丙也成了同一人): 行与行之间两两再核硬反证, 有冲突整块转保留."""

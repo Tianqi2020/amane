@@ -15,6 +15,7 @@ from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetGroupDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.actor_stage_name import StageNameUpdater
 from amane.handlers.models import ActorScrapePayload
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 
@@ -250,7 +251,6 @@ async def test_alias_shared_by_several_actors_is_not_evidence(repo: Repository) 
 async def test_short_kana_display_name_is_not_a_weak_link(repo: Repository) -> None:
     """展示名本身就是短假名的演员 (つぼみ): 页面主名与展示名一致, 不是靠别名命中, 有佐证作品时连接可靠;
     短假名只是页面别名里列的 (命中的是别人名下的别名) 时仍算弱连接."""
-    from amane.handlers.actor_stage_name import StageNameUpdater
 
     await _sougou_pair(repo, "初美沙希", "つぼみ", a_films=1, b_films=1)
     [tsubomi] = await repo.get_actors_by_names(["つぼみ"])
@@ -274,7 +274,6 @@ async def test_short_kana_display_name_is_not_a_weak_link(repo: Repository) -> N
 
 async def test_no_films_skip_is_counted(repo: Repository) -> None:
     """一方 0 部作品而没提出待审: 计入 ``no_films_skipped`` (并记日志), 不是悄悄丢掉."""
-    from amane.handlers.actor_stage_name import StageNameUpdater
 
     a, _b = await _sougou_pair(repo, "甲", "乙", a_films=1, b_films=0)
     meta = ActorMetadata(name="甲", aliases=["甲", "乙"], film_numbers=["A-0"])
@@ -323,6 +322,28 @@ async def test_pair_that_proves_nothing_is_withdrawn_whatever_proposed_it(
     p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
     assert outcome_of(p, rows["なつき"]) is RejudgeOutcome.WITHDRAW
     assert outcome_of(p, rows["乙川花子"]) is not RejudgeOutcome.WITHDRAW
+
+
+@pytest.mark.parametrize(("credited", "kept"), [("乙川月子", True), ("丙山星子", False)])
+async def test_official_credit_under_the_other_name_keeps_the_pending_row(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, credited: str, kept: bool
+) -> None:
+    """(fork) 官方出演者栏把一方的影片署成另一方的名字: 站点材料说「不构成证据」也留给人工; 署的是第三个名字就照常撤回."""
+
+    async def settled(self: StageNameUpdater, names: object) -> str:
+        return "站点把两人分开"
+
+    monkeypatch.setattr(StageNameUpdater, "settled_names", settled)
+    for number in ("AA-1", "AA-2"):
+        official = {"number": number, "actors": [{"name": credited, "source_person_id": "77"}]}
+        await repo.upsert_metadata(number, actors=["甲野花子"], raw={"dmm": official})
+    await repo.upsert_metadata("BB-1", actors=["乙川月子"])
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(kind=FacetKind.ACTOR, names=["甲野花子", "乙川月子"], reason="旧", source=FacetDedupSource.RULE)
+    )
+    assert row is not None and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is (RejudgeOutcome.KEEP if kept else RejudgeOutcome.WITHDRAW)
 
 
 async def test_second_site_evidence_turns_pending_into_auto_merge(repo: Repository) -> None:

@@ -22,7 +22,14 @@ from ..parsing.actor_name import year_marked_base
 
 logger = structlog.get_logger()
 
-__all__ = ["drop_year_marker", "unify_official_name"]
+__all__ = ["drop_year_marker", "official_name_of", "unify_official_name"]
+
+
+async def official_name_of(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
+    """官方出演者栏给这位演员的现名 (规则见 ``decide_official_name``); 没有或与展示名写法相同时为 ``None``."""
+    name, aliases, views = await repo.get_actor_official_views(actor_id)
+    known_ids = (await repo.get_actor_site_ids(actor_id)).get("dmm", set())
+    return decide_official_name(name, aliases, views, min_films=min_films, known_ids=known_ids)
 
 
 async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
@@ -30,9 +37,8 @@ async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int
     actor = await repo.get_actor(actor_id)
     if actor is None or ActorField.ALIASES in locked_fields_of(actor):
         return None
-    name, aliases, views = await repo.get_actor_official_views(actor_id)
-    known_ids = (await repo.get_actor_site_ids(actor_id)).get("dmm", set())
-    decision = decide_official_name(name, aliases, views, min_films=min_films, known_ids=known_ids)
+    name = actor.name
+    decision = await official_name_of(repo, actor_id, min_films=min_films)
     if decision is None or await repo.facet_name_pinned(FacetKind.ACTOR, name):
         return None
     # 用户驳回过、或合并后又撤销的「旧名 + 新名」: 不再改回去 (与 ``add_pending_facet_dedup`` 同一口径)

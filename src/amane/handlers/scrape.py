@@ -191,6 +191,7 @@ from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .actor_online import online_only_decision
+from .actor_stage_name import StageNameUpdater  # (fork)
 from .archive_gap import ARCHIVE_SITE, INCOMPLETE, archive_gap_entry  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .conflict_rules import (
@@ -3125,7 +3126,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """来源给的同名区分年份 (``高瀬りな2020``, 入口已去年份, 原写法在 ``field_notes["actor_years"]``) 的落点:
 
         - 去年份后的名字只命中一位演员: 有佐证 (这个年份写法已是他的别名, 或他在别的影片的来源快照里也写成同一个写法) 才并进他,
-          带年份的原写法统一成全角括号 (``名字（2013）``, ``alias_clean`` 放行) 存成别名; 没有佐证记「演员重名」待审, 不自动加;
+          带年份的原写法统一成全角括号 (``名字（2013）``, ``alias_clean`` 放行) 存成别名; 没有佐证只记日志 (只有一位演员, 待审里没有可选的);
         - 命中多位同名异人: 不并进任何一位, 记一条「演员重名」待审 (列出各同名演员, 原写法写在理由里); 聚合已把带年份的写法留在结果里;
         - 没命中: 什么都不做 (新建的演员用去年份的名字).
         失败只记日志, 不挡刮削."""
@@ -3141,19 +3142,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     if await self._repo.actor_year_form_evidence(hits[0][0], {original, alias}, number):
                         await self._repo.add_actor_alias_row(hits[0][0], alias)
                     else:
-                        await self._repo.add_pending_facet_dedup(
-                            FacetGroupDraft(
-                                kind=FacetKind.ACTOR,
-                                names=[hits[0][1]],
-                                reason=(
-                                    f"{number} 的来源写作「{original}」(同名区分年份); 去掉年份后「{names[0]}」只命中一位演员 "
-                                    f"(id {hits[0][0]}), 但没有作品重合等佐证, 没有自动并入"
-                                ),
-                                source=FacetDedupSource.RULE,
-                            )
-                        )
+                        current().info("year namesake kept off", number=number, original=original, actor_id=hits[0][0])
                 elif len(hits) > 1:
                     display = list(dict.fromkeys(name for _, name in hits))
+                    if len(display) > 1 and await StageNameUpdater(self._repo, self._hot).settled_names(display):
+                        continue  # (fork) 库里的材料已说明不构成同一人的证据
                     if len(display) > 1:
                         await self._repo.add_pending_facet_dedup(
                             FacetGroupDraft(
