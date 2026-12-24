@@ -177,6 +177,8 @@
     "title": "编辑影片"
   },
   "detail": {
+    "editionLonger": "文件比标称长 {{minutes}} 分钟, 没有别的版次能对上",
+    "editionShorter": "文件比标称短 {{minutes}} 分钟, 没有别的版次能对上",
     "variantHint": "同号的另一部片, 以年份或序号区分",
     "fields": {
       "title": "标题",

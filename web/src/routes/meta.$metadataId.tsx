@@ -981,6 +981,13 @@ function TitleDetailPage() {
               />
             </Group>
           </FieldBlock>
+          {data.edition_gap_minutes != null && ( // (fork)
+            <Text size="sm" c="dimmed">
+              {t(data.edition_gap_minutes > 0 ? "detail.editionLonger" : "detail.editionShorter", {
+                minutes: Math.abs(data.edition_gap_minutes),
+              })}
+            </Text>
+          )}
           {data.completeness != null && data.completeness.length > 0 && (
             <FieldBlock label={t("completeness.detailTitle")}>
               <CompletenessDetail entries={data.completeness} />

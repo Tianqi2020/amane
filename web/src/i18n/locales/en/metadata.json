@@ -182,6 +182,8 @@
     "title": "Edit film"
   },
   "detail": {
+    "editionLonger": "The file is {{minutes}} min longer than listed; no other edition matches",
+    "editionShorter": "The file is {{minutes}} min shorter than listed; no other edition matches",
     "variantHint": "Another film with the same number, told apart by year or ordinal",
     "fields": {
       "title": "Title",

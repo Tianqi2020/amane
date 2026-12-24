@@ -3126,7 +3126,8 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             }
         )
     edition = state.edition
-    if edition is not None and edition.undecided:
+    # (fork) 片长与各版本都对不上的没有可选的东西 (两个候选标题一样), 不进待审, 影片页给一条说明 (``unmatched_minutes``)
+    if edition is not None and edition.undecided and edition.undecided_reason != UNDECIDED_NO_MATCH:
         title_by_key = {
             key: (data.title or "") for key, data in state.usable.items() if data is not None and key in edition.kinds
         }
@@ -3136,24 +3137,10 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             for key, kind in edition.kinds.items()
         }
         kinds_text = ", ".join(f"{k}={v.value}" for k, v in edition.kinds.items())
-        if edition.undecided_reason == UNDECIDED_NO_MATCH:
-            runtimes = {
-                key: data.runtime
-                for key, data in state.usable.items()
-                if data is not None and key in edition.kinds and data.runtime
-            }
-            seconds = state.edition_facts.seconds
-            file_text = f"{seconds / 60:.1f} 分" if seconds else "未知"
-            cause = (
-                f"文件片长 ({file_text}) 比普通版长出一截, 又与特典版等其它版本的片长都对不上 "
-                f"(各来源片长: {', '.join(f'{k}={v}' for k, v in runtimes.items())}), 判不出文件是哪个版本; "
-                "片长 / 版本标签 / 配信日暂按普通版取, 不加版本标签"
-            )
-        else:
-            cause = (
-                "文件是普通版还是重制版 (AI リマスター) 判不准 (依据: 文件名 / 片长 / 分辨率都没有定论), "
-                "商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取"
-            )
+        cause = (
+            "文件是普通版还是重制版 (AI リマスター) 判不准 (依据: 文件名 / 片长 / 分辨率都没有定论), "
+            "商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取"
+        )
         out.append(
             {
                 "field": str(MetadataField.TITLE),
