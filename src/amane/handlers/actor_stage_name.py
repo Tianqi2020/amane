@@ -314,7 +314,7 @@ class StageNameUpdater:
 
     async def latest_name(self, actor: Actor, meta: ActorMetadata | None) -> CurrentName | None:
         """(fork) 这位演员的最新艺名与依据: 库里身份可信的站点快照 (与第二条独立证据同一口径, ``trusted_snapshots``) 加这次的 sougouwiki 结果,
-        按 ``aggregate/latest_stage_name.py`` 的顺序定 (含官方出演者栏署名的护栏)."""
+        按 ``aggregate/latest_stage_name.py`` 的顺序定 (含官方出演者栏署名的护栏与库里影片的署名)."""
         assert actor.id is not None
         records = await self._repo.list_actor_identity_records(actor.id)
         _, _, views = await self._repo.get_actor_official_views(actor.id)
@@ -325,7 +325,11 @@ class StageNameUpdater:
             for name in (official, *split_actor_aliases(official)[1])
         ]
         return decide_current_name(
-            trusted_snapshots(actor.raw, {r.site: r.status for r in records}), meta, actor.name, credited
+            trusted_snapshots(actor.raw, {r.site: r.status for r in records}),
+            meta,
+            actor.name,
+            credited,
+            await self._repo.get_actor_name_credits(actor.id),
         )
 
     async def page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:

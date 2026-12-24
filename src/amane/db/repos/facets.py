@@ -28,7 +28,7 @@ from ...aggregate.actor_merge import (
     site_group,
 )
 from ...aggregate.actor_second_evidence import PairCast
-from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
+from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, REFERENCE_ONLY_GROUPS, CostarReason
 from ...aggregate.stale import current_sources
 from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
@@ -60,6 +60,8 @@ from ..models import (
     ActorSortField,
     ActorUserTag,
     Comment,
+    CostarRecord,
+    CostarStatus,
     Director,
     FacetDedupReview,
     FacetDedupSource,
@@ -807,6 +809,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
     ) -> tuple[tuple[str, tuple[str, ...]], ...]:
         """影片侧证据 (``FilmRefs.cast_hits``): 库里这位演员的影片, 某个网上来源快照的出演名单里, 去掉这位演员自己的名字 / 别名与这部片挂着的
         别的演员的名字之后, **只剩一个**名字: 名单写的是这位演员的另一个写法. 返回 ``(身份比对键, 影片番号)``.
+        (fork) 只有参考站列了、因此不在名单上的人 (``_reference_only_keys``) 不是没认出来的名字: 名单里已写着这位演员的展示名, 或去掉她们后
+        还剩别的名字时, 按已知的别人去掉. 剩下的只有她们时不去掉: 那可能就是这位演员的另一个写法.
 
         只读最近 ``_CAST_HIT_FILMS`` 部 (按发行日倒序; 影片多的演员作品重合本来就够用); 旧 NFO 与过期 / 身份未放行的快照不算."""
         if not films:
@@ -831,6 +835,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             linked.setdefault(int(film_id), set()).add(int(other))
         every_other = sorted(set().union(*linked.values())) if linked else []
         other_keys = await self._costar_name_keys(session, every_other)
+        reference_only = await self._reference_only_keys(session, film_ids)  # (fork)
         hits: dict[str, set[str]] = {}
         for film_id, raw in (
             await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(film_ids)))
@@ -838,6 +843,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             if film_id is None:
                 continue
             known = own.union(*(other_keys.get(other, set()) for other in linked.get(int(film_id), ())))
+            set_aside = reference_only.get(int(film_id), frozenset())  # (fork)
             for snapshot in current_sources(raw).values():
                 entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
                 if not isinstance(entries, list):
@@ -849,9 +855,29 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     if (key := identity_key(entry["name"]))
                 }
                 left = listed - known
+                if set_aside and (listed & own or left - set_aside):  # (fork)
+                    left -= set_aside
                 if len(left) == 1:
                     hits.setdefault(next(iter(left)), set()).add(by_id[int(film_id)])
         return tuple((key, tuple(sorted(numbers))) for key, numbers in sorted(hits.items()))
+
+    @staticmethod
+    async def _reference_only_keys(session: AsyncSession, film_ids: list[int]) -> dict[int, frozenset[str]]:
+        """(fork) 影片 -> 只有参考站 (``REFERENCE_ONLY_GROUPS``) 列了、没进名单的人的名字比对键: 待审的 ``reference_only``, 与用户撤回的."""
+        out: dict[int, set[str]] = {}
+        stmt = select(CostarRecord).where(
+            col(CostarRecord.metadata_id).in_(film_ids),
+            or_(
+                (col(CostarRecord.status) == CostarStatus.PENDING)
+                & (col(CostarRecord.reason) == CostarReason.REFERENCE_ONLY),
+                col(CostarRecord.status) == CostarStatus.REVOKED,
+            ),
+        )
+        for row in (await session.exec(stmt)).all():
+            if row.groups and set(row.groups) <= REFERENCE_ONLY_GROUPS:
+                keys = {key for text in (row.name, *row.written.values()) if (key := identity_key(text))}
+                out.setdefault(row.metadata_id, set()).update(keys)
+        return {film_id: frozenset(keys) for film_id, keys in out.items()}
 
     async def get_costar_name_keys(self, actor_id: int) -> dict[int, set[str]]:
         """(fork, 用户 12-21 第 2 轮) 与她同片的别的演员 -> 名字的身份比对键 (``_costar_name_keys``)."""

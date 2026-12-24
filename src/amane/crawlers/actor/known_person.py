@@ -1,6 +1,6 @@
 """(fork) 按名字查人的来源 (``wikipedia``、``tmdb``) 用库里已知的生日排除同名的别人.
 
-只有名没有姓的短别名 (``なな``)、罗马字别名 (``Momoka``) 同名的人多, 检索又不分字种 (罗马字能命中汉字名的别人), 只凭名字相同会取到
+只有名没有姓的短别名 (``なな``、``可憐``)、罗马字别名 (``Momoka``) 同名的人多, 检索又不分字种 (罗马字能命中汉字名的别人), 只凭名字相同会取到
 别人的档案. 演员刮削在请求之前设好 ``known_person`` (``handlers/actor_known_person.py``); 没设时一律放行.
 """
 
@@ -21,7 +21,7 @@ class KnownPerson:
     birthday: str | None = None
     """完整的 ``YYYY-MM-DD``, 且不是来自维基一系的来源 (那是查人结果自己给的, 不能证明自己); 没有为 ``None``."""
     generic_names: frozenset[str] = frozenset()
-    """查找名里同名的人多的那些 (``aggregate/name_strength.py::is_generic_name``)."""
+    """查找名里同名的人多的那些 (``handlers/actor_known_person.py`` 定)."""
 
     def _is_generic_alias(self, name: str) -> bool:
         return name in self.generic_names and not is_same_name(name, self.display_name)
