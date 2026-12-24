@@ -47,8 +47,8 @@ def as_time(value: object) -> datetime | None:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
-_CLOCK_SLACK = timedelta(minutes=1)
-"""备份的时刻取自文件名, 比真正读库早一点."""
+_CLOCK_SLACK = timedelta(hours=1)
+"""备份的时刻取自文件名, 记录的时刻是动手前; 合并、删除大批做时两边能差出一阵."""
 
 
 @dataclass

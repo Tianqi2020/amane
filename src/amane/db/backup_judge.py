@@ -84,6 +84,8 @@ class High:
     count: int
     name: str
     when: datetime
+    rows: int = 0
+    """``表#列`` 的: 那时这张表一共多少行 (那份备份清走之后也要能算)."""
 
 
 def merge_pin(old: Pin | None, new: Pin) -> Pin:
@@ -115,12 +117,13 @@ def _halved(before: int, after: int) -> bool:
     return before > 0 and (after == 0 or after * 2 < before)
 
 
-def _without_deleted_rows(key: str, after: int, source: Mapping[str, int], now: Mapping[str, int]) -> int:
+def _table_rows(key: str, rows: Mapping[str, int]) -> int:
+    return rows.get(key.partition("#")[0], 0)
+
+
+def _without_deleted_rows(key: str, after: int, rows_before: int, now: Mapping[str, int]) -> int:
     """``表#列`` 比的是字段被清空: 整行删掉带走的值不算 (删行另有规则)."""
-    table, separator, _ = key.partition("#")
-    if not separator:
-        return after
-    return after + max(0, source.get(table, 0) - now.get(table, 0))
+    return after + max(0, rows_before - _table_rows(key, now)) if "#" in key else after
 
 
 def judge(
@@ -164,7 +167,7 @@ def judge(
                 if table in removed and source.version and item.version and source.version != item.version:
                     del reference[table]
                     continue
-            after = _without_deleted_rows(table, after, source.rows, item.rows)
+            after = _without_deleted_rows(table, after, _table_rows(table, source.rows), item.rows)
             if table in by_entry and not _halved(before, after):  # 影片等按条目比, 行数只看一次大批不见
                 continue
             if table in noise:
@@ -198,8 +201,7 @@ def judge(
                 continue
             high = max(seen, key=lambda h: h.count)
             after = item.rows.get(table, 0)
-            holder_rows = next((c.rows for c in ordered if c.name == high.name), {})
-            after = _without_deleted_rows(table, after, holder_rows, item.rows)
+            after = _without_deleted_rows(table, after, high.rows, item.rows)
             if table not in item.rows and table in removed:
                 continue
             fewer = high.count - after
@@ -225,7 +227,7 @@ def judge(
                 continue
             goods.setdefault(table, []).append(item)
             if item.name not in ignore.get(table, ()) and (table not in computed or count >= computed[table].count):
-                computed[table] = High(count, item.name, item.when)
+                computed[table] = High(count, item.name, item.when, _table_rows(table, item.rows))
         if quiet:
             result.noise[item.name] = quiet
         if lost:

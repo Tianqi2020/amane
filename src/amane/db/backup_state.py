@@ -69,7 +69,10 @@ def _state_data(state: State) -> dict[str, Any]:
     return {
         "pins": {rel: pin_data(pin) for rel, pin in state.pins.items()},
         "highs": {
-            db: {t: {"count": h.count, "name": h.name, "when": h.when.isoformat()} for t, h in tables.items()}
+            db: {
+                t: {"count": h.count, "name": h.name, "when": h.when.isoformat(), "rows": h.rows}
+                for t, h in tables.items()
+            }
             for db, tables in state.highs.items()
         },
         "reported": state.reported,
@@ -89,7 +92,10 @@ def _parse(data: Any, serial: int) -> State:
     return State(
         pins={str(rel): _parse_pin(raw) for rel, raw in data["pins"].items()},
         highs={
-            str(db): {str(t): High(int(h["count"]), str(h["name"]), _time(h["when"])) for t, h in tables.items()}
+            str(db): {
+                str(t): High(int(h["count"]), str(h["name"]), _time(h["when"]), int(h["rows"]))
+                for t, h in tables.items()
+            }
             for db, tables in data["highs"].items()
         },
         reported=[str(name) for name in data["reported"]],
@@ -189,7 +195,7 @@ def load_state(root: Path, *, started: bool) -> State:
             damaged.append(LOG_FILE)
     else:
         state = State(pins=_pins_from_log(log), lost=True)
-        if log is None or not _log_events(log)[1]:
+        if not log or not _log_events(log)[1]:
             damaged.append(LOG_FILE)
     state.damaged = tuple(damaged)
     state.busy = busy
