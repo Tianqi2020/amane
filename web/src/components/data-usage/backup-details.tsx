@@ -26,7 +26,7 @@ const formatTime = (value: string) => new Date(value).toLocaleString();
 
 function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
   const { t } = useTranslation("dataUsage");
-  const tableName = (table: string) =>
+  const pinTableName = (table: string) =>
     table ? t(`backups.tables.${table}`, { defaultValue: table }) : "";
   return warnings.map((warning) => (
     <Text
@@ -36,7 +36,7 @@ function WarningLines({ warnings }: { warnings: BackupWarning[] }) {
     >
       {t(`backups.warnings.${warning.code}`, {
         target: warning.target,
-        table: tableName(warning.table ?? ""),
+        table: pinTableName(warning.table ?? ""),
         before: warning.before,
         after: warning.after,
         day: warning.at ? formatTime(warning.at) : "",
@@ -146,7 +146,7 @@ function ResumeButton() {
 }
 
 /** 表名; `表#列` 是有值的行数, `表~lost` 是按条目比出的无故不见. */
-function tableName(t: ReturnType<typeof useTranslation<"dataUsage">>["t"], key: string) {
+function pinTableName(t: ReturnType<typeof useTranslation<"dataUsage">>["t"], key: string) {
   const [table, part] = key.split(/[#~]/);
   const name = t(`backups.tables.${table}`, { defaultValue: table });
   if (key.includes("~")) return t("backups.lostTable", { value: name });
@@ -205,7 +205,7 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
           {pin.tables.map((row) => (
             <Text key={row.table} size="sm">
               {t("backups.confirmTable", {
-                table: tableName(t, row.table),
+                table: pinTableName(t, row.table),
                 before: row.before,
                 after: row.after,
               })}
