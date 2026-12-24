@@ -18,6 +18,8 @@ from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
 from ..secret_scrub import scrub_text
+from ..transient import RESULT_KEY as TRANSIENT_KEY
+from ..transient import RETRY_DELAYS_S, transient_reason  # (fork)
 from .post_batch_dedup import chain_after  # (fork)
 from .site_hold import SiteHolds, holds_from_result, merge_blocked
 from .slot_park import ParkRegistry
@@ -145,6 +147,8 @@ INTERRUPT_GRACE_SECONDS = 120.0
 _DEFAULT_SHUTDOWN_TIMEOUT = 3  # 与热配置 worker.shutdown_timeout 的默认值一致; 桌面壳 5 秒后强杀, 取更大的值没有意义
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
 MAIN_LOOP_STOP_TIMEOUT = 5.0
+SETTLE_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 5.0, 15.0, 30.0)
+"""(fork) 写任务终态时数据库也忙: 依次等这么久再写, 免得任务一直停在 RUNNING."""
 # 主循环崩溃后的退避重启: 首次等待与单次上限, 每次崩溃翻倍直到上限.
 LOOP_RESTART_DELAY = 1.0
 LOOP_RESTART_MAX_DELAY = 60.0
@@ -589,6 +593,44 @@ class AsyncWorker:
             if self._group_updates is not None:
                 self._group_updates.mark(task.group_id)
 
+    async def _settle[T](self, write: Callable[[], Awaitable[T]]) -> T:
+        """(fork) 写任务状态; 一时资源不够时隔一会再写."""
+        for delay in SETTLE_RETRY_DELAYS_S:
+            try:
+                return await write()
+            except Exception as e:
+                if transient_reason(e) is None:
+                    raise
+                logger.warning("database busy while saving task state, retrying", delay=delay, error=type(e).__name__)
+                await asyncio.sleep(delay)
+        return await write()
+
+    async def _fail_or_defer(
+        self, task: Task, error: str, cause: BaseException | str, result: dict[str, object] | None
+    ) -> str | None:
+        """(fork) 一时资源不够且重跑无害的任务退回队列 (返回 ``None``); 否则记失败, 返回落库的错误文案."""
+        assert task.id is not None
+        task_id = task.id
+        reason = transient_reason(cause)
+        if reason is not None and task.type in REQUEUE_ON_SHUTDOWN:
+            current = await self._settle(lambda: self._repo.get_task(task_id))
+            state = ((current.result if current is not None else None) or {}).get(TRANSIENT_KEY) or {}
+            done = int(state.get("count") or 0)
+            if done < len(RETRY_DELAYS_S):
+                delay = RETRY_DELAYS_S[done]
+                note = f"{reason}, 约 {delay / 60:g} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
+                await self._settle(
+                    lambda: self._repo.defer_task(task_id, count=done + 1, not_before=time.time() + delay, note=note)
+                )
+                logger.warning("task deferred, temporary resource shortage", reason=reason, attempt=done + 1)
+                return None
+            error = f"自动再试 {done} 次后仍因{reason}没做成: {error}"
+            result = {**(result or {}), TRANSIENT_KEY: {"count": done}}
+        elif reason is not None:
+            error = f"{reason} (这类任务不自动重跑, 请稍后手动重试): {error}"
+        await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
+        return error
+
     async def _execute_claimed(self, task: Task) -> None:
         assert task.id is not None
         task_id = task.id
@@ -616,7 +658,7 @@ class AsyncWorker:
                 logger.warning("task preflight failed, running normally", task_id=task_id, exc_info=True)
                 early = None
             if early is not None and early.success:
-                await self._repo.complete_task(task_id, early.as_dict())
+                await self._settle(lambda: self._repo.complete_task(task_id, early.as_dict()))
                 logger.info("task skipped before running", task_type=task_type_str)
                 if self._event_bus:
                     await self._event_bus.emit(EventType.TASK_COMPLETED, {"task_id": task_id, "type": task_type_str})
@@ -741,12 +783,12 @@ class AsyncWorker:
                     duration_s = round(time.monotonic() - start_time, 2)
                     crash_error = scrub_text(str(e))  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
                     logger.exception("task crashed", error=crash_error, duration_s=duration_s)
-                    await self._repo.fail_task(task_id, error=crash_error, result=_failure_payload())
-                    await _finalize_recorder(success=False, error=crash_error)
-                    if self._event_bus:
+                    saved = await self._fail_or_defer(task, crash_error, e, _failure_payload())  # (fork)
+                    await _finalize_recorder(success=False, error=saved or crash_error)
+                    if self._event_bus and saved is not None:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": crash_error},
+                            {"task_id": task_id, "type": task_type_str, "error": saved},
                         )
                     self._done_queue.put_nowait(task_id)
                     return
@@ -758,18 +800,20 @@ class AsyncWorker:
                     duration_s = round(time.monotonic() - start_time, 2)
                     followups = [(f.key, f.task_type, f.payload, f.priority) for f in (result.followups or [])]
                     try:
-                        await self._repo.complete_task_with_followups(task_id, result.as_dict(), followups)
+                        await self._settle(  # (fork) 结果已经算出来了: 数据库忙就隔一会再写, 不重跑
+                            lambda: self._repo.complete_task_with_followups(task_id, result.as_dict(), followups)
+                        )
                     except Exception as e:
                         followup_error = scrub_text(str(e))
                         logger.exception(
                             "task complete with followups failed", error=followup_error, duration_s=duration_s
                         )
-                        await self._repo.fail_task(task_id, error=followup_error)
-                        await _finalize_recorder(success=False, error=followup_error)
-                        if self._event_bus:
+                        saved = await self._fail_or_defer(task, followup_error, e, None)  # (fork)
+                        await _finalize_recorder(success=False, error=saved or followup_error)
+                        if self._event_bus and saved is not None:
                             await self._event_bus.emit(
                                 EventType.TASK_FAILED,
-                                {"task_id": task_id, "type": task_type_str, "error": followup_error},
+                                {"task_id": task_id, "type": task_type_str, "error": saved},
                             )
                         self._done_queue.put_nowait(task_id)
                         return
@@ -788,13 +832,13 @@ class AsyncWorker:
                         result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
                     if result.error_kind is not None:  # (fork) 永久性失败的类别记进结果, 任务页据此不给重试
                         result_dict = {**(result_dict or {}), RESULT_ERROR_KIND_KEY: result.error_kind.value}
-                    await self._repo.fail_task(task_id, error=err, result=result_dict)
-                    logger.warning("task failed", error=err, duration_s=duration_s)
-                    await _finalize_recorder(success=False, error=err)
-                    if self._event_bus:
+                    saved = await self._fail_or_defer(task, err, err, result_dict)  # (fork)
+                    logger.warning("task failed", error=saved or err, duration_s=duration_s, deferred=saved is None)
+                    await _finalize_recorder(success=False, error=saved or err)
+                    if self._event_bus and saved is not None:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": err},
+                            {"task_id": task_id, "type": task_type_str, "error": saved},
                         )
 
                 self._done_queue.put_nowait(task_id)

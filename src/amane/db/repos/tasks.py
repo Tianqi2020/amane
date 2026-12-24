@@ -49,6 +49,7 @@ from .base import (
 )
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
+from .task_transient import transient_due_clause  # (fork)
 
 logger = structlog.get_logger()
 
@@ -1462,6 +1463,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """
         async with self._write_session() as session:
             query = select(col(Task.id)).where(col(Task.status) == TaskStatus.QUEUED)
+            query = query.where(transient_due_clause())  # (fork) 一时资源不够退回来的任务到点才认领
             if exclude_types:
                 query = query.where(col(Task.type).not_in(list(exclude_types)))
             if only_types is not None:
@@ -1485,7 +1487,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             updated = await session.exec(
                 update(Task)
                 .where(col(Task.id) == candidate, col(Task.status) == TaskStatus.QUEUED)
-                .values(status=TaskStatus.RUNNING, started_at=_utcnow())
+                .values(status=TaskStatus.RUNNING, started_at=_utcnow(), error=None)  # (fork) 清掉「稍后再试」的说明
             )
             if not updated.rowcount:
                 await session.rollback()

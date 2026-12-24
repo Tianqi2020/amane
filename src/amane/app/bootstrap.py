@@ -22,6 +22,7 @@ from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, 
 from ..connections.log import connection_log
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
+from ..db.pool import pool_limits  # (fork)
 from ..db.profiling import DbLogPolicy
 from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
@@ -350,7 +351,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     plugin_manager.validate_hot_settings(hot, require_available=False)
 
     db_log_policy = DbLogPolicy()
-    engine = await create_async_engine_from_path(cold.db_path, policy=db_log_policy)
+    engine = await create_async_engine_from_path(
+        cold.db_path,
+        policy=db_log_policy,
+        pool=pool_limits(hot.worker.concurrency, hot.worker.effective_max_parked),  # (fork)
+    )
     # 向量 sidecar, 不纳入 Alembic; 删除该文件即清空索引. 惰性建立连接, 未使用语义检索时不创建文件.
     embeddings = EmbeddingStore(cold.data_dir / "embeddings.db")
     write_lock = asyncio.Lock()
@@ -627,6 +632,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 worker.set_paused(True)
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
+    try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
+        if revived := await repo.requeue_transient_failed(REQUEUE_ON_SHUTDOWN):
+            logger.info("tasks failed on temporary resource shortage requeued", count=revived)
+    except Exception:
+        logger.warning("requeue of transient failures failed", exc_info=True)
     await align_queued_priorities(repo, hot)  # (fork) 交互任务提档: 排队中的存量按设置校正
     await resolve_filled_elsewhere(
         repo, hot
