@@ -90,14 +90,19 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
             return out
 
     async def list_actor_ids_avbase_without_credit_basis(self, *, only_with_works: bool = True) -> list[int]:
-        """有 avbase 快照、但快照里没有 ``current_name_basis`` (旧代码没看过作品署名) 的演员 id (升序); 默认只取库里有作品的.
+        """``list_actor_ids_avbase_renamable`` 里快照没有 ``current_name_basis`` (旧代码没看过作品署名) 的."""
+        return await self.list_actor_ids_avbase_renamable(only_with_works=only_with_works, without_credit_basis=True)
 
-        只取展示名可能会改的: avbase 快照有别名 (多个名義), 或展示名与 avbase 主名不同. 只有一个名義、展示名就是主名的, 最新署名只能是主名本身, 补了也不会改名."""
+    async def list_actor_ids_avbase_renamable(
+        self, *, only_with_works: bool = True, without_credit_basis: bool = False
+    ) -> list[int]:
+        """有 avbase 快照、展示名可能会改的演员 id (升序); 默认只取库里有作品的.
+
+        展示名可能会改: avbase 快照有别名 (多个名義), 或展示名与 avbase 主名不同. 只有一个名義、展示名就是主名的, 最新署名只能是主名本身, 补了也不会改名."""
         async with self._session() as session:
             stmt = (
                 select(Actor.id)
                 .where(func.json_type(col(Actor.raw), '$."avbase"') == "object")
-                .where(func.json_extract(col(Actor.raw), '$."avbase"."current_name_basis"').is_(None))
                 .where(
                     or_(
                         func.coalesce(
@@ -109,6 +114,8 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 )
                 .order_by(col(Actor.id))
             )
+            if without_credit_basis:
+                stmt = stmt.where(func.json_extract(col(Actor.raw), '$."avbase"."current_name_basis"').is_(None))
             if only_with_works:
                 stmt = stmt.where(col(Actor.id).in_(select(col(MetadataActor.actor_id))))
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]

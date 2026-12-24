@@ -120,8 +120,9 @@ from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
-from .actor_site_backfill import avbase_credit_mark, avbase_renamed_mark, minnano_page_mark  # (fork)
+from .actor_site_backfill import avbase_credit_mark, avbase_renamed_mark, page_mark  # (fork)
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
+from .actor_stored_credit import refresh_stored_credit  # (fork)
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
@@ -767,6 +768,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         if SiteName.MINNANO.value in cache_hits | stale_fallback:  # (fork) 旧快照没取过的经历从留存的演员页补
             await add_stored_minnano_overview(results, payload.actor_id, actor.raw)
+        if SiteName.AVBASE.value in cache_hits | stale_fallback:  # (fork) 最新署名按留存的作品表用现行规则重算
+            await refresh_stored_credit(results, payload.actor_id)
         # (fork) minnano 「別名」行里的作品名入库时空格已收掉: 用第一层留存的演员页原文重新认, 走缓存 / 退回旧快照的结果也剔掉
         minnano_titles = await stored_minnano_work_titles(payload.actor_id, actor.raw)
         if minnano_titles and (minnano_meta := results.get(SiteName.MINNANO)) is not None:
@@ -1082,13 +1085,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         observations: Sequence[SiteObservation],
         attempts: Sequence[FetchAttempt],
     ) -> None:
-        """(fork) avbase 署名补齐、改名后重取与 minnano 原页补存 (``refresh_sites`` 点了该站) 的完成标记: 这次真请求了该站并得到确定的结果
+        """(fork) avbase 署名补齐、改名后重取与原页补存 (``refresh_sites`` 点了该站) 的完成标记: 这次真请求了该站并得到确定的结果
         (``refresh_settled``) 才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记. ``name``: 请求时的展示名."""
         marks: list[str] = []
         if refresh_settled(SiteName.AVBASE, payload.refresh_sites, observations, attempts):
             marks += [avbase_credit_mark(payload.actor_id), avbase_renamed_mark(payload.actor_id, name)]
+            marks.append(page_mark(SiteName.AVBASE, payload.actor_id))
         if refresh_settled(SiteName.MINNANO, payload.refresh_sites, observations, attempts):
-            marks.append(minnano_page_mark(payload.actor_id))
+            marks.append(page_mark(SiteName.MINNANO, payload.actor_id))
         for mark in marks:
             await self._repo.record_site_backfill(mark, origin="backfill", actors=1, now=datetime.now(UTC))
 
@@ -1749,7 +1753,7 @@ async def _fetch_site(
 
     ``observations`` / ``attempts`` 给出时收第一层观测 (与影片同口径): 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 出错记进后者.
     **原文页只存声明了详情阶段截取的来源** (D1 = a 放宽到 minnano): 其它演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 不截;
-    minnano 的演员页 (``capture_detail``) 随快照存进第一层, 给作品兜底来源 ``minnano_film`` 复用; 失败尝试 (``attempts``) 仍不带页面.
+    minnano、avbase 的演员页 (``capture_detail``) 随快照存进第一层, 前者给作品兜底来源 ``minnano_film`` 复用; 失败尝试 (``attempts``) 仍不带页面.
     ``known_url`` 给出时先直接取该页 (跳过搜索), 名字对不上或取不到就退回按名字搜索.
     """
     rec = current()
@@ -1897,7 +1901,7 @@ async def _fetch_site(
             raise last_error
         return None
 
-    with collect_details() as collector:  # (fork) 演员页原文 (minnano) 随快照存进第一层, 兜底来源之后复用
+    with collect_details() as collector:  # (fork) 演员页原文 (minnano、avbase) 随快照存进第一层
         fetched = await invoke_source(site, _by_lookup_name)
     if fetched is None:
         if not attempted and not skipped:
@@ -1915,7 +1919,7 @@ async def _fetch_site(
                 payload=fetched.model_dump(exclude_none=False),
                 detail_url=fetched.source_url,
                 fetched_at=datetime.now(UTC),
-                pages=list(collector.pages),  # (fork) 只有声明了详情阶段截取的来源 (minnano) 才有页面
+                pages=list(collector.pages),  # (fork) 只有声明了详情阶段截取的来源 (minnano、avbase) 才有页面
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
         )

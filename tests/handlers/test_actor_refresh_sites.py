@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -23,11 +25,12 @@ from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_site_backfill import (
     avbase_credit_mark,
     avbase_renamed_mark,
-    minnano_page_mark,
+    page_mark,
     queue_avbase_credit_backfill,
     queue_avbase_renamed_backfill,
-    queue_minnano_page_backfill,
+    queue_page_backfill,
 )
+from amane.handlers.actor_stored_credit import refresh_stored_credit
 from amane.handlers.models import ActorScrapePayload
 from amane.net.errors import SourceError
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
@@ -311,33 +314,33 @@ async def test_minnano_page_backfill_queues_only_actors_without_a_stored_page(
             observations=[_minnano_page(actor_id, with_body=with_body)],
             actor_id=actor_id,
         )
-    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=set()) == 2
+    assert await queue_page_backfill(repo, _minnano_hot(), "minnano", tried=set()) == 2
     tasks = await _queued(repo)
     assert {t.payload["actor_id"] for t in tasks} == {hash_only, no_row}
     assert other_site not in {t.payload["actor_id"] for t in tasks}
     for task in tasks:
         assert task.payload["only_sites"] == ["minnano"] and task.payload["refresh_sites"] == ["minnano"]
         assert task.payload["no_organize"] is True
-    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=set()) == 0  # 已有排队的不并进去
+    assert await queue_page_backfill(repo, _minnano_hot(), "minnano", tried=set()) == 0  # 已有排队的不并进去
 
 
 async def test_minnano_page_backfill_goes_in_batches_and_tries_each_actor_once(
     repo: Repository, sources: SourcesStore
 ) -> None:
     first, second, fetched = [await _minnano_actor(repo, n) for n in ("甲", "乙", "丙")]
-    await repo.record_site_backfill(minnano_page_mark(fetched), origin="backfill", actors=1, now=datetime.now(UTC))
+    await repo.record_site_backfill(page_mark("minnano", fetched), origin="backfill", actors=1, now=datetime.now(UTC))
     tried: set[int] = set()
     for expected in (first, second):
-        assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=tried, limit=1) == 1
+        assert await queue_page_backfill(repo, _minnano_hot(), "minnano", tried=tried, limit=1) == 1
         [task] = [t for t in await _queued(repo) if t.status is TaskStatus.QUEUED]
         assert task.payload["actor_id"] == expected
-        assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=tried, limit=1) == 0  # 上一批没做完
+        assert await queue_page_backfill(repo, _minnano_hot(), "minnano", tried=tried, limit=1) == 0  # 上一批没做完
         async with repo._session() as session:
             task.status = TaskStatus.FAILED
             session.add(task)
             await session.commit()
     assert tried == {first, second}
-    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=tried) == 0
+    assert await queue_page_backfill(repo, _minnano_hot(), "minnano", tried=tried) == 0
 
 
 async def test_refetching_an_unchanged_page_stores_the_missing_body(repo: Repository, sources: SourcesStore) -> None:
@@ -351,7 +354,7 @@ async def test_refetching_an_unchanged_page_stores_the_missing_body(repo: Reposi
             actor_id=actor_id,
         )
     assert await sources.subjects_with_stored_page(subject_kind="actor", site_key="minnano") == {str(actor_id)}
-    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=set()) == 0
+    assert await queue_page_backfill(repo, _minnano_hot(), "minnano", tried=set()) == 0
 
 
 @pytest.mark.parametrize(("fail", "marked"), [(False, True), (True, False)])
@@ -364,7 +367,7 @@ async def test_minnano_page_mark_is_recorded_only_after_a_settled_request(
     payload = ActorScrapePayload(actor_id=actor_id, only_sites=["minnano"], refresh_sites=["minnano"])
     await handler.handle(payload)
     assert crawler.calls
-    assert (minnano_page_mark(actor_id) in await repo.list_backfilled_sites()) is marked
+    assert (page_mark("minnano", actor_id) in await repo.list_backfilled_sites()) is marked
 
 
 @pytest.mark.parametrize("changes", [{"auto_scrape": False}, {"profile_sites": [SiteName.AVBASE]}])
@@ -372,12 +375,79 @@ async def test_minnano_page_backfill_is_off_when_the_site_is_not_used(
     repo: Repository, sources: SourcesStore, changes: dict[str, object]
 ) -> None:
     await _minnano_actor(repo, "甲")
-    assert await queue_minnano_page_backfill(repo, _minnano_hot(**changes), tried=set()) == 0
+    assert await queue_page_backfill(repo, _minnano_hot(**changes), "minnano", tried=set()) == 0
 
 
 async def test_minnano_page_backfill_waits_when_the_sources_store_is_missing(repo: Repository) -> None:
     await _minnano_actor(repo, "甲")
-    assert await queue_minnano_page_backfill(repo, _minnano_hot(), tried=set()) == 0
+    assert await queue_page_backfill(repo, _minnano_hot(), "minnano", tried=set()) == 0
+
+
+async def test_avbase_page_backfill_skips_actors_whose_name_cannot_change(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    """只有一个名義、展示名就是主名的不排; 有别名的、主名与展示名不同的才排."""
+    for name, page in (
+        ("甲", {"name": "甲", "aliases": []}),
+        ("乙", {"name": "乙", "aliases": ["丙"]}),
+        ("丁", {"name": "戊", "aliases": []}),
+    ):
+        actor = await repo.get_actor(await _actor(repo, name))
+        assert actor is not None
+        actor.raw = {"avbase": page}
+        await repo.save_actor(actor)
+    hot = _minnano_hot(profile_sites=[SiteName.AVBASE])
+    assert await queue_page_backfill(repo, hot, "avbase", tried=set()) == 2
+    assert {t.payload["only_sites"][0] for t in await _queued(repo)} == {"avbase"}
+
+
+@pytest.mark.parametrize(
+    ("page_works", "expected"),
+    [
+        pytest.param([("NEW-1", "2025"), ("NEW-2", "2024")], "新しい名", id="按留存页重算"),
+        pytest.param(None, "古い名", id="没有留存页: 维持快照"),
+        pytest.param([], None, id="作品表里没有她的作品"),
+    ],
+)
+async def test_offline_recompute_reads_the_avbase_credit_from_the_stored_page(
+    repo: Repository, sources: SourcesStore, page_works: list[tuple[str, str]] | None, expected: str | None
+) -> None:
+    actor_id = await _actor(repo, "甲")
+    url = "https://www.avbase.net/talents/甲"
+    snapshot = ActorMetadata(name="甲", source_url=url, current_name="古い名", current_name_basis="旧规则的依据")
+    if page_works is not None:
+        works = [
+            {
+                "work_id": number,
+                "title": "単体作品",
+                "min_date": f"Wed Jan 01 {year} 09:00:00 GMT+0900 (Japan Standard Time)",
+                "actors": [{"name": "新しい名", "talent": {"id": 7}}],
+                "relworks": {"children": [], "parents": [{"work_id": "BEST-1"}]},
+            }
+            for number, year in page_works
+        ] or [{"work_id": "X-1", "actors": []}]
+        props = {"props": {"pageProps": {"talent": {"id": 7, "primary": {"name": "甲"}}, "works": works}}}
+        body = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(props)}</script>'.encode()
+        page = replace(_minnano_page(actor_id, with_body=True).pages[0], url=url, body=body)
+        await sources.record_observations(
+            subject_kind="actor",
+            subject_key=str(actor_id),
+            observations=[
+                SiteObservation(
+                    key="avbase",
+                    payload=snapshot.model_dump(),
+                    detail_url=url,
+                    fetched_at=datetime.now(UTC),
+                    pages=[page],
+                )
+            ],
+            actor_id=actor_id,
+        )
+    results: dict[SiteName, ActorMetadata | None] = {SiteName.AVBASE: snapshot}
+    await refresh_stored_credit(results, actor_id)
+    found = results[SiteName.AVBASE]
+    assert found is not None and found.current_name == expected
+    assert found.current_name_basis
 
 
 async def _single(repo: Repository, name: str) -> int:

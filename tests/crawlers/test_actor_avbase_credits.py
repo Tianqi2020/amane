@@ -24,20 +24,28 @@ def _work(
     *,
     others: int = 0,
     title: str = "単体作品",
-    parent: str | None = None,
+    collects: tuple[str, ...] = (),
+    collected_in: str | None = None,
     talent: object = ME,
 ) -> dict[str, object]:
-    """``day``: ``YYYY Mon DD``."""
-    year, month, dd = day.split()
+    """``day``: ``YYYY Mon DD``; ``collects``: 它收录的作品各自的发售日; ``collected_in``: 收录了它的合集."""
     cast = [{"id": 1, "name": credit, "talent": {"id": talent, "deleted_at": None}}]
     cast += [{"id": 100 + i, "name": f"共演{i}", "talent": {"id": 5000 + i}} for i in range(others)]
     return {
         "work_id": number,
         "title": title,
-        "min_date": f"Sat {month} {dd} {year} 09:00:00 GMT+0900 (Japan Standard Time)",
+        "min_date": _js_date(day),
         "actors": cast,
-        "relworks": {"children": [], "parents": [{"work_id": parent}] if parent else []},
+        "relworks": {
+            "children": [{"work_id": f"{number}-{i}", "min_date": _js_date(d)} for i, d in enumerate(collects)],
+            "parents": [{"work_id": collected_in, "min_date": _js_date("2099 Jan 01")}] if collected_in else [],
+        },
     }
+
+
+def _js_date(day: str) -> str:
+    year, month, dd = day.split()
+    return f"Sat {month} {dd} {year} 09:00:00 GMT+0900 (Japan Standard Time)"
 
 
 def _twice(number: str, day: str, credit: str, *, others: int = 0, title: str = "単体作品") -> list[dict[str, object]]:
@@ -65,12 +73,21 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
         pytest.param(
             [
                 _work("KWBD-426", "2026 May 29", "皆川ゆうな", others=6),
-                _work("JKSR-48102", "2026 Feb 01", "皆川ゆうな", parent="JKSR-481"),
+                _work("JKSR-481", "2026 Feb 01", "皆川ゆうな", collects=("2020 Feb 01", "2026 Jan 01")),
                 _work("BEST-001", "2026 Jan 10", "皆川ゆうな", title="ベスト 4時間"),
                 *_twice("NEW-002", "2024 Mar 01", "最上ゆら"),
             ],
             LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-002 (2024-03-01) 的署名"),
-            id="合集 (多人)、再版、合集字样都不算",
+            id="合集 (多人)、收录旧作的、合集字样都不算",
+        ),
+        pytest.param(
+            [
+                _work("NEW-004", "2025 Jan 01", "最上ゆら", collected_in="BEST-004"),
+                _work("NEW-004B", "2024 Dec 01", "最上ゆら", collected_in="BEST-004"),
+                *_twice("OLD-004", "2020 Jul 25", "皆川ゆうな"),
+            ],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-004 (2025-01-01) 的署名"),
+            id="后来被合集收录的仍是原创",
         ),
         pytest.param(
             _twice("NEW-003", "2025 Jan 01", "最上ゆら", title="時間停止の物語"),
@@ -161,7 +178,19 @@ def test_latest_original_credit_needs_the_talent_id() -> None:
     [
         pytest.param(_work("A-1", "2025 Jan 01", "X"), True, id="单人"),
         pytest.param(_work("A-1", "2025 Jan 01", "X", others=3), False, id="四人"),
-        pytest.param(_work("A-1", "2025 Jan 01", "X", parent="A-0"), False, id="有派生来源"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", collected_in="A-0"), True, id="被合集收录"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", collects=("2024 Oct 02",)), False, id="收录早 91 天的旧作"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", collects=("2024 Oct 03",)), True, id="收录的只早 90 天"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", collects=("2025 Feb 01",)), True, id="收录的更晚发售"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", collects=("2025 Jan 01", "2020 Jan 01")), False, id="新旧都收录"),
+        pytest.param(
+            {**_work("A-1", "2025 Jan 01", "X"), "relworks": {"children": [{"work_id": "A-0"}], "parents": []}},
+            False,
+            id="收录的作品没有日期",
+        ),
+        pytest.param(
+            {**_work("A-1", "2025 Jan 01", "X"), "relworks": {"children": "bad"}}, True, id="收录栏格式认不出"
+        ),
         pytest.param(_work("A-1", "2025 Jan 01", "X", title="総集編"), False, id="总集编"),
         pytest.param(_work("A-1", "2025 Jan 01", "X", title="2枚組"), False, id="多枚组"),
         pytest.param({**_work("A-1", "2025 Jan 01", "X"), "actors": []}, False, id="没有出演者"),

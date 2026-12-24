@@ -1,7 +1,7 @@
 """(fork) avbase 作品表里的署名: 原创单体作品最新一部用的是哪个名字 (演员最新艺名的第一依据, 见 ``aggregate/latest_stage_name.py``).
 
-合集 / 再版不算: 它们的署名跟着原片或当时的现名走, 日期却是新的. 原创 = 没有派生来源 (``relworks.parents`` 为空)、
-出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 只署在一部原创作品上的名字 (素人企划的一次性化名) 不算艺名,
+合集 / 再版不算: 它们的署名跟着原片或当时的现名走, 日期却是新的. 原创 = 没有收录旧作 (``relworks.children`` 是它收录的作品,
+``relworks.parents`` 是收录了它的合集, 后者不影响它自己)、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 只署在一部原创作品上的名字 (素人企划的一次性化名) 不算艺名,
 既不当现名也不当并用的对手 (``MIN_NAME_CREDITS``, 按不同的作品号计). 这里只看 avbase 一站; 署名要别的资料站也记着才采用,
 由 ``aggregate/latest_stage_name.py`` 把关. 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品时
 (两个名字并用) 不下结论. 只看演员页第 1 页 (站点按发售日从新到旧排, 每页 30 部), 不为此多翻页.
@@ -21,6 +21,7 @@ __all__ = [
     "AMBIGUOUS_DAYS",
     "MAX_ORIGINAL_CAST",
     "MIN_NAME_CREDITS",
+    "REISSUE_DAYS",
     "LatestCredit",
     "is_compilation_title",
     "is_original_work",
@@ -34,6 +35,9 @@ MAX_ORIGINAL_CAST = 3
 MIN_NAME_CREDITS = 2
 """一个名字至少署在这么多部原创作品上才算艺名: 素人企划常给出演者起一次性的化名, avbase 照样归到本人名下.
 刚改名、新名字只有一部的, 这里定不下, 交给下一条依据 (资料站主名)."""
+
+REISSUE_DAYS = 90
+"""收录的作品里最早的一部比它早这么多天以内的仍算原创: 同一作品拆开配信、素人系列凑成一张发行, 署名就是当时的."""
 
 AMBIGUOUS_DAYS = 365
 """最新原创作品之前这么多天内另一个名字也有原创作品: 两个名字并用, 分不出哪个新."""
@@ -62,16 +66,25 @@ class LatestCredit:
 
 
 def is_original_work(work: Mapping[str, object]) -> bool:
-    """原创单体作品: 没有派生来源、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样."""
-    relworks = work.get("relworks")
-    parents = relworks.get("parents") if isinstance(relworks, Mapping) else None
-    if parents:
+    """原创单体作品: 没有收录旧作、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样."""
+    if _collects_old_works(work):
         return False
     actors = work.get("actors")
     if not isinstance(actors, list) or not 0 < len(actors) <= MAX_ORIGINAL_CAST:
         return False
     title = work.get("title")
     return not is_compilation_title(title if isinstance(title, str) else None)
+
+
+def _collects_old_works(work: Mapping[str, object]) -> bool:
+    """收录的作品里有早于它 ``REISSUE_DAYS`` 天以上的; 收录了作品却看不出早多少 (两边有一方没有日期) 的也算."""
+    relworks = work.get("relworks")
+    children = relworks.get("children") if isinstance(relworks, Mapping) else None
+    if not isinstance(children, list) or not children:
+        return False
+    released = _date(work.get("min_date"))
+    dates = [d for child in children if isinstance(child, Mapping) and (d := _date(child.get("min_date"))) is not None]
+    return released is None or not dates or (released - min(dates)).days > REISSUE_DAYS
 
 
 def is_compilation_title(title: str | None) -> bool:
