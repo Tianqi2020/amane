@@ -549,3 +549,78 @@ async def test_tag_undo_keeps_a_new_name_other_films_now_use(repo: Repository) -
     assert await _tag_names(repo) == ["A 1", "A1", "Brand New"]
     meta = await repo.get_metadata(ids["M-4"])
     assert meta is not None and meta.tags == ["Brand New"]
+
+
+async def _rows(repo: Repository, model: type) -> list[dict[str, object]]:
+    """整表逐列, 按 id 排 (撤销后要和合并前一样)."""
+    async with repo._session() as session:
+        found = (await session.exec(select(model))).all()
+        return sorted((row.model_dump() for row in found), key=repr)
+
+
+async def _favorite(repo: Repository, model: type, name: str) -> None:
+    async with repo._write_session() as session:
+        row = (await session.exec(select(model).where(col(model.name) == name))).one()
+        row.is_favorite = True
+        session.add(row)
+        await session.commit()
+
+
+@pytest.mark.parametrize("kind", SCALAR)
+@pytest.mark.parametrize("canonical", ["Foo Bar", "Brand New"])
+async def test_undo_brings_back_ids_and_favorites(repo: Repository, kind: FacetKind, canonical: str) -> None:
+    """撤销后实体和合并前逐列一样: 编号、收藏都在, 目标上因合并带来的收藏收回."""
+    await _films(repo, kind, {"Foo Bar": ["M-1"], "FooBar": ["M-3"]})
+    await _favorite(repo, _MODELS[kind], "FooBar")
+    before = await _rows(repo, _MODELS[kind])
+    draft = _draft(kind, ["Foo Bar", "FooBar"])
+    merged = await repo.merge_facet_group(kind, draft.names, canonical, review=(draft, FacetDedupStatus.AUTO_MERGED))
+    assert merged is not None and merged.review.id is not None
+
+    await repo.undo_facet_group(merged.review.id)
+
+    assert await _rows(repo, _MODELS[kind]) == before
+
+
+async def test_tag_undo_brings_back_favorite(repo: Repository) -> None:
+    from amane.db.models import Tag
+
+    await _tag_films(repo, {"3P・4P": ["M-1", "M-2"], "3P、4P": ["M-3"]})
+    await _favorite(repo, Tag, "3P、4P")
+    before = await _rows(repo, Tag)
+    draft = _draft(FacetKind.TAG, ["3P・4P", "3P、4P"])
+    merged = await repo.merge_facet_group(FacetKind.TAG, draft.names, "3P・4P", review=(draft, FacetDedupStatus.MERGED))
+    assert merged is not None and merged.review.id is not None
+
+    await repo.undo_facet_group(merged.review.id)
+
+    assert await _rows(repo, Tag) == before
+
+
+async def test_actor_undo_brings_back_user_tags_and_site_ids(repo: Repository) -> None:
+    from amane.db.models import ActorSiteId, ActorUserTag, UserTag
+
+    await repo.upsert_metadata("ACT-1", actors=["甲"])
+    await repo.upsert_metadata("ACT-2", actors=["乙"])
+    async with repo._write_session() as session:
+        people = {a.name: a.id for a in (await session.exec(select(Actor))).all()}
+        mine, theirs = UserTag(name="留下的"), UserTag(name="并掉的")
+        session.add(mine)
+        session.add(theirs)
+        await session.flush()
+        session.add(ActorUserTag(actor_id=people["甲"], user_tag_id=mine.id))
+        session.add(ActorUserTag(actor_id=people["乙"], user_tag_id=theirs.id))
+        session.add(ActorSiteId(actor_id=people["乙"], site="s", site_person_id="p1", name="乙"))
+        await session.commit()
+    before = [await _rows(repo, model) for model in (ActorUserTag, ActorSiteId)]
+    draft = _draft(FacetKind.ACTOR, ["甲", "乙"])
+    merged = await repo.merge_facet_group(FacetKind.ACTOR, draft.names, "甲", review=(draft, FacetDedupStatus.MERGED))
+    assert merged is not None and merged.review.id is not None
+
+    await repo.undo_facet_group(merged.review.id)
+
+    after = [await _rows(repo, model) for model in (ActorUserTag, ActorSiteId)]
+    for rows in (*before, *after):
+        for row in rows:
+            row.pop("id", None)
+    assert after == before

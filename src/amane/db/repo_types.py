@@ -435,6 +435,10 @@ class ActorSourceArchive(BaseModel):
     corrections: list[dict[str, Any]] = Field(default_factory=list)
     performer_flags: list[dict[str, Any]] = Field(default_factory=list)
     overview_translations: list[dict[str, Any]] = Field(default_factory=list)  # (fork) 简介译文也随级联删除, 一并存档
+    user_tags: list[dict[str, Any]] = Field(default_factory=list)  # (fork)
+    site_ids: list[dict[str, Any]] = Field(default_factory=list)  # (fork)
+    push_marks: list[dict[str, Any]] = Field(default_factory=list)  # (fork)
+    site_retries: list[dict[str, Any]] = Field(default_factory=list)  # (fork)
 
 
 class ActorFieldChange(BaseModel):
@@ -452,6 +456,17 @@ class ActorMergeArchive(BaseModel):
     target_changes: dict[str, ActorFieldChange] = Field(default_factory=dict)
     """合并改动了的主实体字段; 撤销时只还原现值仍等于合并后值的字段 (之后又被改过的不动)."""
     sources: list[ActorSourceArchive] = Field(default_factory=list)
+    target_added_tags: list[int] = Field(default_factory=list)
+    """(fork) 合并带给主实体的用户标签; 撤销时收回."""
+
+
+class FacetEntityRows(BaseModel):
+    """(fork) 影片分类合并前各实体的整行与系列清单关联 (JSON 形式), 见 ``repos/facet_merge_rows.py``."""
+
+    target: dict[str, Any]
+    sources: list[dict[str, Any]] = Field(default_factory=list)
+    links: list[dict[str, Any]] = Field(default_factory=list)
+    target_link_after: dict[str, Any] | None = None
 
 
 class MergeRecord(BaseModel):
@@ -474,6 +489,8 @@ class MergeRecord(BaseModel):
     """(fork) 演员: 被并掉的名字 → 合并时改挂走的用户决定 (还原过的值、手填编号、可信站); 撤销时还回去."""
     series_activated: dict[str, datetime] = Field(default_factory=dict)
     """(fork) 系列: 被并掉的名字合并前的激活时间 (没激活的不记); 撤销时建回的实体带上它 (激活只升不降)."""
+    entity_rows: FacetEntityRows | None = None
+    """(fork) 影片分类: 合并前的实体整行; 撤销时照它放回编号、收藏."""
 
 
 class UndoConflictError(ValueError):
