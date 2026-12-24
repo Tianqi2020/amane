@@ -172,7 +172,9 @@ def _bad_actors(texts: Sequence[_ActorText], known: KnownNames, target: Language
 async def _queue_actors(repo: Repository, store: LineageStore, target: Language, done: set[str]) -> int:
     after = _cursor(done, "actors")
     ids = sorted(i for i in await repo.list_overview_translate_candidates(include_done=True) if i > after)
-    known = await asyncio.to_thread(KnownNames.of, await repo.list_protected_names()) if ids else None
+    # 重判只看必需名字, 只来自演员展示名那一组; 片商与别名两组不建
+    people = (await repo.list_protected_names())[0] if ids else []
+    known = await asyncio.to_thread(KnownNames.of, (people, [], []))
     queued = 0
     for batch in _batches(ids):
         bad: list[int] = []
@@ -193,8 +195,7 @@ async def _queue_actors(repo: Repository, store: LineageStore, target: Language,
                 bad.append(actor_id)  # 以前没译成的: 换了做法, 再试
                 continue
             texts.append((actor_id, actor.name, await repo.get_actor_aliases(actor_id), source.text, shown))
-        if known is not None:
-            bad += await asyncio.to_thread(_bad_actors, texts, known, target)
+        bad += await asyncio.to_thread(_bad_actors, texts, known, target)
         if bad:
             payload = ActorOverviewTranslatePayload(actor_ids=sorted(bad), force=True, retried=1)
             await repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload, priority=RETRY_PRIORITY)
