@@ -222,6 +222,7 @@ class FacetRuleRerun:
                             content_type=content_type,
                             variant=variant,
                             only_sites=[site],
+                            fresh_sites=[site],  # 以前答过「没有」的、库里有没写出演者的旧快照的, 都要真的再问
                             ask_named=True,
                             no_organize=True,
                         ).model_dump(mode="json"),
