@@ -224,7 +224,12 @@ async def test_avbase_credit_backfill_waits_when_avbase_or_auto_scrape_is_off(re
 
 async def test_actor_gaps_ask_only_unasked_sites_once_and_dmm_last(repo: Repository) -> None:
     actor = await _actor(repo, "丁", {"minnano": {"name": "丁"}})
-    hot = HotSettings.model_validate({"actor_scraping": {"profile_sites": ["minnano", "av_league", "dmm"]}})
+    hot = HotSettings.model_validate(
+        {
+            "actor_scraping": {"profile_sites": ["minnano", "av_league", "dmm"]},
+            "scraping": {"online_backfill": True},
+        }
+    )
     assert await queue_actor_gap_backfill(repo, hot) == 1
     [task] = await _queued(repo)
     assert task.payload["actor_id"] == actor

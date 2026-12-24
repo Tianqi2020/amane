@@ -171,7 +171,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `completeness` (Hot)
 
-`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」「来源没有」筛选、卡片标记与自动联网补查 (可补项另受 `scraping.online_backfill` 控制) ([lineage.md](lineage.md)) 按它算; 它是列表字段, PATCH 整条替换不会丢别的设置.
+`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」「来源没有」筛选、卡片标记与自动联网补查 (可补项只在 `scraping.online_backfill` 开着 (默认关) 或发起了补问时查) ([lineage.md](lineage.md)) 按它算; 它是列表字段, PATCH 整条替换不会丢别的设置.
 
 ## `feature_tags` (Hot)
 
