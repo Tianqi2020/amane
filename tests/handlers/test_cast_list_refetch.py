@@ -27,8 +27,9 @@ async def test_queued_refetch_really_asks_the_site_that_once_said_no(
     repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wiki = _Site("wiki title")
-    env = _env(repo, resource_store, monkeypatch, javdb=_Site("javdb title"), sougouwiki_film=wiki)
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("javdb title"))
     await env.run()
+    env.factory.sites["sougouwiki_film"] = wiki  # 第一次刮削时没问到它, 库里没有它的快照
     meta = await repo.get_metadata_by_number("MIDV-123")
     assert meta is not None and meta.id is not None
     entry = {"name": "山川三奈", "status": "pending", "reason": "mirror_unchecked"}
