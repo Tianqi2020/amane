@@ -25,6 +25,7 @@ from ..config.manager import LEGACY_SEEN_PROFILE_SITES
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import SiteName, TaskType
+from . import backfill_run
 from .models import ActorScrapePayload
 from .online_check import PRIORITY, SiteAllowance, daily_shares
 
@@ -216,7 +217,7 @@ async def queue_actor_gap_backfill(
 ) -> int:
     """资料有缺项、还有站没问过的演员各排一条只问这些站的低优先级刮削; 返回排了几位."""
     cfg = hot.actor_scraping
-    if not (cfg.auto_scrape and hot.scraping.online_backfill):
+    if not (cfg.auto_scrape and backfill_run.active(hot)):
         return 0
     running = await repo.find_tasks(
         statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.ACTOR_SCRAPE]
@@ -276,7 +277,7 @@ async def queue_actor_gap_backfill(
                     only_sites=found,
                     no_organize=True,
                     backfill=True,
-                    daily_share=daily_shares(hot, found),
+                    daily_share=daily_shares(hot, found) or None,
                 )
                 for i, found in picked
             ],

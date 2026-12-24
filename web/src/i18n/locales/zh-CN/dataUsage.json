@@ -534,5 +534,31 @@
       "bad": "缺表",
       "good": "完整"
     }
+  },
+  "backfill": {
+    "title": "缺项补问",
+    "hint": "缺项的影片只问还没答复过的来源. 发起一次或开启自动补问都会用登录账号访问站点.",
+    "loadError": "读取补问状态失败",
+    "summary": "还有 {{remaining}} 部没问完, 今天问了 {{asked}} 部",
+    "running": "补问进行中 (未设每天份额)",
+    "runningShare": "补问进行中 (没设每天上限的登录站每天最多 {{share}} 次)",
+    "auto": "设置里的自动补问开着",
+    "idle": "没有进行中的补问",
+    "share": "每天份额 (可不填)",
+    "start": "发起补问",
+    "stop": "停止",
+    "stopped": "次数用完停下的片",
+    "retry": "重试",
+    "columns": {
+      "site": "站点",
+      "remaining": "剩余",
+      "asked": "今天已问",
+      "state": "卡在"
+    },
+    "blocked": {
+      "paused": "暂停或故障",
+      "unavailable": "账号不可用",
+      "budget": "份额用完"
+    }
   }
 }

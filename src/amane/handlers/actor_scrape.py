@@ -111,6 +111,7 @@ from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import needs_llm_translation
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
+from . import backfill_run
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
 from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
 from .actor_avatar import pick_avatars  # (fork)
@@ -203,7 +204,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
     async def handle(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         """刮削一个演员; 结束时 (成功、失败、抛错都算, 取消不算) 记下刮削时间, 并给被「演员资料未刮削」挡住的影片补排整理."""
-        if payload.backfill and not self._config.scraping.online_backfill:  # (fork) 开关关掉后排着的补问不发请求
+        if payload.backfill and not backfill_run.active(self._config):  # (fork) 开关关掉后排着的补问不发请求
             off = ActorScrapeResult(
                 actor_id=payload.actor_id, field_sources={}, failed_sites=[], image_count=0, skipped="backfill_off"
             )

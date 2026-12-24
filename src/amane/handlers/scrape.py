@@ -200,6 +200,7 @@ from ..sources.answered import known_misses_scope  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
+from . import backfill_run
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .actor_online import online_only_decision
@@ -572,7 +573,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         if (skipped := await self._held_skip(payload)) is not None:  # (fork)
             return skipped
-        if payload.backfill and not self._hot().scraping.online_backfill:  # (fork) 开关关掉后排着的补问不再发请求
+        if payload.backfill and not backfill_run.active(self._hot()):  # (fork) 开关关掉后排着的补问不再发请求
             off = ScrapeResult(field_sources={}, failed_sites=[], skipped="backfill_off")
             return TaskResult(success=True, result=off)
         task_id = get_task_id() or 0

@@ -32,6 +32,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { BackupRunStatus } from "@/components/data-usage/backup-details"; // (fork)
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
+import { OnlineBackfillCard } from "@/components/data-usage/online-backfill-card"; // (fork)
 import { OrphanCleanupCard } from "@/components/data-usage/orphan-cleanup-card";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
 import { UsageTable } from "@/components/data-usage/usage-table";
@@ -251,6 +252,7 @@ export function DataUsagePanel() {
       {discardNfo.dialog}
 
       <OrphanCleanupCard busy={runningTasks > 0} />
+      <OnlineBackfillCard />
 
       {error ? (
         <Alert icon={<IconAlertCircle size={18} />} color={toneColor("danger")} variant="light">
