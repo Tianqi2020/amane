@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
 from amane.db.actor_overview import display_overview, display_tagline
 from amane.db.models import OverviewTranslationStatus, TaskType
 from amane.enums import MetadataField
-from amane.handlers import ActorOverviewTranslateHandler, ActorOverviewTranslatePayload
+from amane.handlers import ActorOverviewTranslateHandler, ActorOverviewTranslatePayload, ActorScrapeHandler
 from amane.handlers.translation_rejudge import REJUDGE_ID, rejudge_translations, relink_translation_records
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LINEAGE_DB_NAME, TRANSLATIONS, LineageStore
@@ -132,7 +133,11 @@ async def test_rejudge_queues_only_bad_stored_translations(repo: Repository, sto
 @pytest.mark.asyncio
 async def test_broken_translation_record_gets_a_successor(repo: Repository, store: LineageStore) -> None:
     metadata_id = await _film(repo, "AAA-003", "两人在温泉旅馆度过了难忘的一夜。")
-    row = {"metadata_id": metadata_id, "output": "两人在温泉旅馆度过了难忘的一夜。【特典】附赠纪念品。", "input_sha256": "x"}
+    row = {
+        "metadata_id": metadata_id,
+        "output": "两人在温泉旅馆度过了难忘的一夜。【特典】附赠纪念品。",
+        "input_sha256": "x",
+    }
     await store.record_translations("AAA-003", "", "plot", [row], source="backfill")
     conn = await store.connection()
     await conn.execute(f"UPDATE {TRANSLATIONS} SET superseded_at = created_at, superseded_by = 0")
@@ -142,3 +147,15 @@ async def test_broken_translation_record_gets_a_successor(repo: Repository, stor
     [current] = await store.current_translations("AAA-003", "")
     assert current["output"] == "两人在温泉旅馆度过了难忘的一夜。"
     assert await relink_translation_records(repo, store) == 0
+
+
+@pytest.mark.asyncio
+async def test_scrape_queues_translation_for_a_tagline_only_actor(repo: Repository) -> None:
+    actor_id = await _actor(repo, "山田花子", None)
+    handler = ActorScrapeHandler(repo, AsyncMock(), AsyncMock(), _hot(), web_client=None)
+    assert await handler._followups(actor_id, None) == []
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.tagline = "日本の女優"
+    await repo.save_actor(actor)
+    assert [f.task_type for f in await handler._followups(actor_id, None)] == [TaskType.ACTOR_OVERVIEW_TRANSLATE]
