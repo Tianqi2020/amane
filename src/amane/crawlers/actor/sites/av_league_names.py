@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from itertools import accumulate
 from pathlib import Path
 
 import structlog
@@ -27,8 +29,8 @@ logger = structlog.get_logger()
 KEEP_DAYS = 60
 """名单用这么多天后重新取一遍. 名单里没有的演员由来源另外搜索 (``av_league.py::AvLeagueActorCrawler._ids``)."""
 RETRY_S = 24 * 3600.0
-SHOWN_CHARS = 5
-"""一览只显示名字的前几个字, 更长的被截短."""
+SHOWN_WIDTH = 10
+"""一览上的名字最多这么宽 (全角字算 2, 半角字算 1), 更长的被截短."""
 
 
 class ListedPage(BaseModel):
@@ -49,6 +51,12 @@ class NameRecord(BaseModel):
     @property
     def complete(self) -> bool:
         return self.last > 0 and len(self.pages) >= self.last
+
+
+def _shown(name: str) -> str:
+    """``name`` 在一览上显示的部分."""
+    widths = accumulate(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in name)
+    return name[: sum(width <= SHOWN_WIDTH for width in widths)]
 
 
 def _read(path: Path) -> NameRecord | None:
@@ -84,9 +92,9 @@ class NameList:
     def ids(self, name: str) -> set[str]:
         """名单里叫 ``name`` 的演员编号. 长名字在一览上被截短, 按前几个字只对到一位时也给出, 是不是她由演员页上的全名核对."""
         listed = self._ids or {}
-        if (found := listed.get(fold_name(name))) or len(name) <= SHOWN_CHARS:
+        if (found := listed.get(fold_name(name))) or (shown := _shown(name)) == name:
             return found or set()
-        shortened = listed.get(fold_name(name[:SHOWN_CHARS]), set())
+        shortened = listed.get(fold_name(shown), set())
         return shortened if len(shortened) == 1 else set()
 
     async def ready(self, fetch: Callable[[int, int], Awaitable[ListedPage]], *, build: bool) -> bool:

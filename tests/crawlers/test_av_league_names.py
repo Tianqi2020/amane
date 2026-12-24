@@ -76,12 +76,14 @@ async def test_a_failed_page_is_left_to_the_next_actor_and_the_rest_is_kept(tmp_
         pytest.param("ひなたまりん", set(), id="前五个字对到两位"),
         pytest.param("葵つかさ子", set(), id="没有被截短"),
         pytest.param("葵", set(), id="只有名字的开头"),
+        pytest.param("Tiffany Taylor", {"5"}, id="半角名字"),
+        pytest.param("Tiffany", set(), id="半角名字没有被截短"),
         pytest.param("", set(), id="空白"),
     ],
 )
 async def test_long_names_are_cut_on_the_list(name: str, found: set[str]) -> None:
     async def fetch(_: int, page: int) -> ListedPage:
-        cards = [("高橋しょう", "1"), ("ひなたまり", "2"), ("ひなたまり", "3"), ("葵つかさ", "4")]
+        cards = [("高橋しょう", "1"), ("ひなたまり", "2"), ("ひなたまり", "3"), ("葵つかさ", "4"), ("Tiffany Ta", "5")]
         return ListedPage(cards=cards, last=page)
 
     names = NameList(None)
