@@ -1382,10 +1382,10 @@ class LibraryImagePlacer:
         try:
             fsops.mkdir(target.parent, library_root=self._library_root)
             _write_into_library(final, target, self._library_root, kind)
-        except OSError:
+        except OSError as exc:
             # 写入失败: 旧文件放回原位, 异常继续向上抛, 任务按失败上报.
-            if trashed is not None:
-                undo_trash(trashed, target, library_root=self._library_root)
+            if trashed is not None and (left := undo_trash(trashed, target, library_root=self._library_root)):
+                raise OSError(f"{exc}; {left}") from exc  # (fork)
             raise
         return PlaceResult.WRITTEN
 
