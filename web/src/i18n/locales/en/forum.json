@@ -152,8 +152,9 @@
     "loadFailed": "Failed to load",
     "retry": "Retry",
     "qrMissing": "QR image unavailable",
-    "alsoIn_one": "Also in {{count}} other post (hover the icon for the title, click to open)",
-    "alsoIn_other": "Also in {{count}} other posts (hover the icons for titles, click to open)"
+    "alsoIn": "Also in:",
+    "volumeMissing": "Missing volume {{volumes}}",
+    "volume": "Volume {{index}}/{{total}}"
   },
   "download": {
     "badge": {

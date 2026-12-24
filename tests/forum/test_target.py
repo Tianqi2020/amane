@@ -11,7 +11,7 @@ DEFAULT = ForumConfig()
 
 
 def fact(source: str, title: str, rid: str = "r1") -> LinkFact:
-    return LinkFact("ABC-001", source, rid, title)
+    return LinkFact("ABC-001", source, rid, title, f"{source}:{rid}:{title}")
 
 
 def test_subtitle_file_plus_1080p_video_link_meets_the_default_target() -> None:

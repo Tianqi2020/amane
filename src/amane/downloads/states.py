@@ -11,6 +11,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from ..enums import ForumQuality, ForumSource
+from ..forum.link_merge import count_distinct
 from ..forum.plan import RESULT_EXPIRED
 from ..forum.quality import parse_quality
 from ..forum.target import links_meet_target, quality_rank
@@ -51,7 +52,7 @@ class DownloadView:
     state: DownloadState
     phase: SearchPhase
     link_count: int
-    """视频来源的链接条数 (不含外挂字幕文件)."""
+    """视频来源的链接条数 (不含外挂字幕文件; 几个帖子里的同一条只算一条, 同链接清单)."""
     has_subtitle_file: bool
     best_quality: ForumQuality | None
     """视频链接所在帖子标题里最高的清晰度; 没有链接或都没标记为 ``None``."""
@@ -110,7 +111,7 @@ def describe(
         kind=request.kind,
         state=state,
         phase=phase,
-        link_count=len(video),
+        link_count=count_distinct(video),
         has_subtitle_file=subtitle,
         best_quality=_best_quality(facts),
         target_met=links_meet_target(facts, cfg),
