@@ -75,7 +75,7 @@ def test_lexicon_restores(value: str, restored: str, status: UnmaskStatus, metho
     ("value", "options", "suggestion"),
     [
         # 几个整词都能填: 只列候选不自动填.
-        ("睡●姦", ["姦", "屍", "強", "獣", "眠", "睡", "輪"], None),
+        ("夜の●姦", ["屍", "強", "獣", "睡", "輪"], None),
     ],
 )
 def test_ambiguous_goes_to_review(value: str, options: list[str], suggestion: str | None) -> None:
@@ -522,6 +522,7 @@ def test_swap_limits_fields() -> None:
     assert swaps == [] and meta.title == "女子●生とJ●"
 
 
+@pytest.mark.usefixtures("no_minor_rule")
 def test_swap_keeps_original_when_no_clean_source() -> None:
     meta = _masked_meta()
     raw = {"official": {"title": "女子●生とJ●"}, "javbus": {"title": "女子●生とJ●"}}

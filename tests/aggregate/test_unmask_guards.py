@@ -1,5 +1,7 @@
 """(fork) 打码还原的防填错规则: 拿不准就保留打码."""
 
+from dataclasses import replace
+
 import pytest
 
 from amane.aggregate import unmask_guards as guards
@@ -81,8 +83,17 @@ def test_letter_before_digit_is_a_mask() -> None:
 
 
 def test_competing_word_leaves_it_to_the_model() -> None:
-    """「売●され」: 盖住紧邻汉字的词 (売買、売春) 即使少见, 也不直接填见过的「犯され」."""
+    """「売●され」: 盖住紧邻汉字的词 (売買、売春) 胜过「犯され」, 两个都能填就留给下一步."""
     got, [span] = unmask_text("組織に売●される", {}, DEFAULT)
+    assert got == "組織に売●される"
+    assert (span.status, set(span.options)) == (UnmaskStatus.REVIEW, {"春", "買"})
+
+
+def test_unattested_word_covering_more_kanji_blocks_the_seen_one() -> None:
+    """竞争词的打码样式全库没见过时, 也不直接填见过的那个."""
+    full = load_lexicon()
+    seen = {form: n for form, n in full.attested.items() if form not in ("売●", "●買")}
+    got, [span] = unmask_text("組織に売●される", {}, DEFAULT, replace(full, attested=seen))
     assert got == "組織に売●される"
     assert span.status is UnmaskStatus.REVIEW
     assert {"犯", "買"} <= set(span.options)
@@ -124,13 +135,13 @@ def test_source_plain_text_still_wins_for_weak_words() -> None:
     ("other", "restored"),
     [
         # 兜底来源整条与打码原文逐字对齐: 可以对照.
-        ("近親の睡眠姦と完全昏睡の記録", "近親の睡眠姦と完全昏睡の記録"),
+        ("架空の青い空と散歩の記録", "架空の青い空と散歩の記録"),
         # 对不齐的 (别的片、改写过的标题) 不拿来用.
-        ("別の作品の睡眠姦", "近親の睡●姦と完全昏睡の記録"),
+        ("別の作品の青い空", "架空の青●空と散歩の記録"),
     ],
 )
 def test_rescue_source_needs_whole_match(other: str, restored: str) -> None:
-    value = "近親の睡●姦と完全昏睡の記録"
+    value = "架空の青●空と散歩の記録"
     raw = {"sougouwiki_film": {"title": other, "_rescue": True}}
     assert unmask_value(value, raw, MetadataField.TITLE, "dmm", DEFAULT)[0] == restored
 
