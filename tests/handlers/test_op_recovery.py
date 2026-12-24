@@ -65,10 +65,10 @@ def _precheck_ignoring_existing() -> Callable[..., Any]:
     """模拟「检查之后、打包之前」位置上才有了文件."""
     real = discard_files.precheck_sources
 
-    def check(sources: Any, archive_root: Path, percent: int, names: Any) -> Any:
+    def check(sources: Any, archive_root: Path, percent: int, names: Any, *rest: Any) -> Any:
         hidden = [p.rename(p.with_suffix(".hidden")) for p in archive_root.rglob("*.rar")]
         try:
-            return real(sources, archive_root, percent, names)
+            return real(sources, archive_root, percent, names, *rest)
         finally:
             for path in hidden:
                 path.rename(path.with_suffix(".rar"))

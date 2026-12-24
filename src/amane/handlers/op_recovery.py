@@ -96,7 +96,8 @@ async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryRep
     staged = {m["path"]: f"{m['path']}{STAGE_MARK}{record['token']}" for m in members}
     film = await repo.get_metadata(record["metadata_id"])
     archives = [a.get("archive_path") for a in (film.discard or {}).get("archives", [])] if film else []
-    committed = film is not None and film.discarded_at is not None and any(p in archives for p in packs)
+    # (fork) 按视频包认: 沿用旧包时 ``packs`` 里只有新写的 .data
+    committed = film is not None and film.discarded_at is not None and any(p in archives for p in record["videos"])
     if committed:
         left = [m for m in members if _exists(staged[m["path"]])]
         if left and not all(Path(p).is_file() for p in record["videos"]):

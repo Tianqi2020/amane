@@ -17,7 +17,7 @@ import shutil
 import stat
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -289,7 +289,11 @@ def required_free_bytes(total: int, recovery_percent: int) -> int:
 
 
 def precheck_sources(
-    sources: Sequence[SourceFile], archive_root: Path, recovery_percent: int, names: Sequence[str]
+    sources: Sequence[SourceFile],
+    archive_root: Path,
+    recovery_percent: int,
+    names: Sequence[str],
+    replaceable: Collection[Path] = (),
 ) -> list[PackPlan]:
     """全部视频的预检与计划 (``names`` 是各视频的包名); 任何一项不满足抛 ``DiscardError``, 此时没有写过任何东西."""
     plans: list[PackPlan] = []
@@ -314,9 +318,9 @@ def precheck_sources(
             raise DiscardError(f"两个视频会打成同一个压缩包 ({archive}), 请先处理同名文件: {source.video}")
         seen[key] = source.video
         for companion in (data_path_for(archive), internal_path_for(archive)):
-            if os.path.lexists(companion):
+            if companion not in replaceable and os.path.lexists(companion):
                 raise DiscardError(f"包已存在, 不覆盖: {companion}. 请先把它移走或删除, 再重新弃置")
-        if os.path.lexists(archive):
+        if archive not in replaceable and os.path.lexists(archive):
             raise DiscardError(
                 f"压缩包已存在, 不覆盖: {archive}. 可能是上次弃置后撤销留下的, 请先把它移走或删除, 再重新弃置"
             )
