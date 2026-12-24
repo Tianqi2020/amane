@@ -52,6 +52,8 @@ CrawlerFactory (缓存实例)
 
 ## 片商与发行商
 
+(fork) 片名: 取到的片名以省略号结尾 (或出自 javbus / sougouwiki_film 且停在 100 字左右) 时, 换成别的可用来源里同一标题的完整写法 (`aggregate/title_completion.py`; 片商官网在前, mgstage 次之; 只多出演员名 / 年龄 / 括号附注的不算), 字段来源记实际取值的站, 字段笔记 `truncated_completed`. (fork) 厂牌与片商同名的站, 在 DMM / r18dev 明确没有厂牌、或别的来源另给了不同名厂牌时不采用 (`aggregate/label_guard.py`). (fork) ながえ官网的「レンタル開始日」是出租日, 不当发行日.
+
 `studio` 是片商 (メーカー), `publisher` 是发行商 (レーベル); DMM 侧即 メーカー 与 レーベル 两栏. 集团旗下的多个厂牌站必须按作品写出真实发行商 (faleno.jp 兼发 maryGOLD / JimmyScandal), 不允许用站点名或集团名顶替.
 
 ## Crawler 基类
@@ -127,6 +129,9 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 - 非权威聚合站不整体降级 (它们比不出很常见, 降级会让缓存模式反复重抓); 但与主群有硬冲突 (日期 / 片长 / 演员 / 标题任一维明确冲突) 又没有与任何主群站判为同一片的 (`image_barred_sites`), 它的图片 / 剧照 / 预告不进候选表 (`ExecutionState.image_barred`), 文字字段照旧按取值顺序取.
 - 第二段新增的站 (`_judge_phase` 的 `judge_new_sites` 分支) 同口径: 权威站没有与主群的权威锚互相印证 (含前缀不同) 的降级并记存疑 (`unverified_authorities`), 不撤销已有排除.
 - 「同源」收紧 (`same_family`): dmm 家族只有商品编号 (cid, `lineage.product.product_key_of_url`) 与锚相同 (或有一边取不出) 才免于核对; r18dev 返回另一年旧 cid (ABF-076) 时像别的站一样走核对.
+- **只有片长一致的同号另一部 (fork)**: 一对站里只有片长一致、片商冲突、日期差 60 天以上, 且两边带假名的标题对不上时判「不同片」(`only_runtime_agrees`; 汉字为主的片名常规比对比不出). 站点组数打平时, 库里同一番号前缀的别的片 (至少 3 部) 一致属于其中一方片商 / 厂牌的那方胜出 (`prefix_maker_scope`, `basis=prefix_maker`); 定不下按原口径记存疑.
+- **只在库里留着的旧快照 (fork)**: 这次没取、带 `_stale` 的快照 (多是兜底站) 在主群定下后也与主群比一次, 判为另一部片的打 `_identity: excluded` (`engine._judge_unfetched_stale`).
+- **旧 NFO 的放行记录作废 (fork)**: `released` 标记的理由是「旧 NFO 导入的身份判定」的不当放行 (`stale.NFO_RELEASE_REASON_PREFIX`).
 - 同号多部未定: dmm / r18dev 挑不出哪一部时 `report_undecided` 登记一条存疑 (`same_number.undecided_scope`), 刮削处理器并进站级身份核对的结论, 写成身份待审 (维度 `same_number`; 差异行 `nfo` 是文件时长, `online` 是各候选的 cid / 片商 / 日期 / 片长 / 标题), 界面按既有的站级身份待审显示, 没有新界面.
 - 值来自被排除 / 定不下的站时, `lineage/recorder.py` 当场记 warning (`lineage: value taken from a barred source`), 自检 `barred_source` 同样列出, 不再只留 `barred:` 步骤.
 
@@ -301,7 +306,7 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 `MediaMetadata.release_physical` / `release_digital` 由来源按各自日期含义声明, 无从区分的来源只填 `release`; 聚合沿 RELEASE 链各自取第一个非空值, `release` 实体优先, `field_sources["release"]` 指向给出该日期的站 (`aggregate/engine.py::_resolve_release_dates`). DMM 同号的配信页与通販页两页都抓并合并 (`sites/dmm.py::merge_digital_mono`): 通販页只补充, 失败回退配信页, 通販 cid 去掉厂商前缀后须与检索番号精确相等才合并. 旧 NFO 比对里发行日期不进大模型, 规则见 `aggregate/reconcile.py::compare_release`: 旧 NFO 不是可靠来源, 网上有日期就只取网上的 (实体日, 否则配信日), 不再沿用旧 NFO 的日期; 与旧 NFO 相差一年以上时值照取网上的、另留一条待人工审的判定行 (`FieldComparison.needs_review`); 但有文件片长且网上有片长时按它们判 (`reconcile.release_gap_note`, 容差同片长核对): 片长一致说明网上是同一部片、旧 NFO 的日期是再发 / 配信日, 不留待审 (规则说明里写明); 片长不符是身份问题, 由「片长不符」待审兜着, 日期也不另留; 没有文件片长或网上没有片长才留待人工. 刮削 (`ScrapeHandler`) 把文件片长传给 `reconcile(file=)`; 重审 / 重试 (`review_retry.plan_rule_pass`, `release_gap_comparison`) 按 `reason` 里的「旧 NFO 与网上相差一年以上」标记认出这类行, 取文件时长按同一规则离线结掉.
 
-(fork) 发售日取值 (`aggregate/release_dates.py`, 引擎 `_resolve_release_dates`): 从**所有身份通过的快照**里收集, 含兜底站与按需站 (sougouwiki_film / wayback_dmm / javlibrary / javdb 等, 要求该站被允许供 release), 兜底采用之后再算一遍. 只有声明了 `release_physical` 的站给实体日; javbus 这类只填 `release` 的站实测是配信口径, 不当实体日, 只作对照. **再版日不当实体日**: DMM 通販商品的图片 cid 带 `so` / `dod` / `bod` / `re` / `rejo` 后缀, 或快照版次 (`edition.kind`) 是再版 / 包装版时, 爬虫把日期另存 `MediaMetadata.release_reissue` (`dmm.py::_scrape_mono` / `merge_digital_mono`; 旧快照由 `release_dates.is_reissue_snapshot` 按图片 cid 识别); 某站的实体日比它自己的配信日晚 365 天以上、而别的独立站给出接近该配信日的实体日时也当再版日丢掉. 各站实体日不一致时取有 2 个以上独立站点组 (`site_group`: dmm 与 r18dev 算一个) 支持的最早日期, 没有时按取值顺序第一个; 规则 22 不变 (配信先发的片仍取实体日). 选定的值只有一个独立来源、与别的来源相差一年以上时记一条 `field_disagreements` (`review: true`, 值照取). 只剩再版日时才拿它当 `release` 兜底.
+(fork) 发售日取值 (`aggregate/release_dates.py`, 引擎 `_resolve_release_dates`): 从**所有身份通过的快照**里收集, 含兜底站与按需站 (sougouwiki_film / wayback_dmm / javlibrary / javdb 等, 要求该站被允许供 release), 兜底采用之后再算一遍. 只有声明了 `release_physical` 的站给实体日; javbus 这类只填 `release` 的站实测是配信口径, 不当实体日, 只作对照. **再版日不当实体日**: DMM 通販商品的图片 cid 带 `so` / `dod` / `bod` / `re` / `rejo` 后缀, 或快照版次 (`edition.kind`) 是再版 / 包装版时, 爬虫把日期另存 `MediaMetadata.release_reissue` (`dmm.py::_scrape_mono` / `merge_digital_mono`; 旧快照由 `release_dates.is_reissue_snapshot` 按图片 cid 识别); 某站的实体日比它自己的配信日晚 365 天以上、而另一份快照 (含同一站点组的镜像, 如 r18dev 对 dmm) 给出接近该配信日的实体日时也当再版日丢掉. 各站实体日不一致时取有 2 个以上独立站点组 (`site_group`: dmm 与 r18dev 算一个) 支持的最早日期, 没有时按取值顺序第一个; 规则 22 不变 (配信先发的片仍取实体日). 选定的值只有一个独立来源、与别的来源相差一年以上时记一条 `field_disagreements` (`review: true`, 值照取). 只剩再版日时才拿它当 `release` 兜底.
 
 ## DMM 图片 CDN
 

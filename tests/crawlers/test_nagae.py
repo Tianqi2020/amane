@@ -226,8 +226,8 @@ async def test_unverified_first_candidate_is_never_returned() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unparsable_sale_date_falls_back_to_rental_then_digital_date() -> None:
-    """日期先各自规范化再回退: 「未定」不能压住有效日期; 缺セル発売日时实体版日期取レンタル開始日."""
+async def test_rental_start_date_is_not_the_release_date() -> None:
+    """(fork) 缺「セル発売日」时不拿「レンタル開始日」当实体日; 日期先规范化再回退, 有配信日时用配信日."""
     # 夹具里セル発売日 2021年06月13日, レンタル開始日 2021年07月12日; 把前者改成「未定」.
     work = _page("work_17639.html").replace("<td>2021年06月13日</td>", "<td>未定</td>")
     assert "未定" in work
@@ -236,8 +236,9 @@ async def test_unparsable_sale_date_falls_back_to_rental_then_digital_date() -> 
     result = await crawler.fetch(SearchQuery(number="NSFS-001"))
 
     assert result is not None
-    assert result.release_physical == "2021-07-12"
-    assert result.release == "2021-07-12"
+    assert result.release_physical is None
+    assert result.release == result.release_digital
+    assert result.release != "2021-07-12"
 
 
 @pytest.mark.asyncio

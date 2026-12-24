@@ -8,7 +8,7 @@
 - 声明了 ``release_physical`` 的站才给实体日; 只给 ``release`` 的站 (javbus 实测是配信口径) 不当实体日, 只作对照.
 - 再版日不当实体日: 快照的版次判为包装版 / 再版时, 它的「实体日」记为再版日; DMM 通販商品的图片 cid 带 ``so`` / ``dod`` 等后缀时只是线索,
   还要它的日期比别的独立站的日期晚 ``REISSUE_GAP_DAYS`` 天以上才当再版日 (``nsps675so`` 与各站同日, 不是再版);
-  某站的实体日比它自己的配信日晚 ``REISSUE_GAP_DAYS`` 天以上、而别的独立站给出接近该配信日的实体日时, 也丢掉当再版日.
+  某站的实体日比它自己的配信日晚 ``REISSUE_GAP_DAYS`` 天以上、而另一份快照 (含同一站点组的镜像) 给出接近该配信日的实体日时, 也丢掉当再版日.
 - 各站实体日不一致时, 取有 ``MIN_INDEPENDENT_SITES`` 个以上独立站点组支持的最早日期; 没有这样的日期时按取值顺序取第一个.
 - 选定的值只有一个独立来源、而且与别的来源的日期相差 ``REVIEW_GAP_DAYS`` 天以上时, 记成待人工审 (值仍照取).
 """
@@ -124,7 +124,7 @@ def _near(a: str, b: str) -> bool:
 
 def _drop_reissue_like(sources: Sequence[DateSource]) -> tuple[list[DateSource], list[tuple[str, str]]]:
     """丢掉再版日: (1) 带再版后缀线索的站, 实体日比别的站的日期 (实体 / 配信 / 没声明种类, 含 DMM 镜像) 晚一年以上; (2) 实体日比它自己的配信日晚
-    一年以上、而别的独立站有接近该配信日的实体日."""
+    一年以上、而另一份快照有接近该配信日的实体日 (只给配信口径日期的站不算: 先配信几年后出盘的片照取实体日)."""
     kept: list[DateSource] = []
     dropped: list[tuple[str, str]] = []
     for source in sources:
@@ -145,7 +145,8 @@ def _drop_reissue_like(sources: Sequence[DateSource]) -> tuple[list[DateSource],
             gap = _days(source.physical, source.digital)
             if gap is not None and gap > REISSUE_GAP_DAYS:
                 supported = any(
-                    other.group != source.group
+                    # (fork) 同组的另一份快照 (同一商品的镜像) 留着原来的实体日也算: DMM 重出盘时把页面上的实体日换成新的.
+                    other.key != source.key
                     and other.physical
                     and (diff := _days(other.physical, source.digital)) is not None
                     and abs(diff) <= REISSUE_GAP_DAYS
