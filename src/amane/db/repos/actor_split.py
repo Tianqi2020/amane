@@ -39,6 +39,7 @@ from ..models import (
     Metadata,
     MetadataActor,
 )
+from ..raw_archive import archive_raw_changes
 from .actor_field_reviews import ActorCorrectionDraft, ActorFieldReviewsRepoMixin
 from .base import acquire_write_lock
 
@@ -146,6 +147,8 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         actor = await self.get_actor_row(actor_id)
         value = (actor.provider_ids or {}).get(key) if actor is not None else None
         if value is None or normalize_id(key, value) != norm:
+            return
+        if (key, norm) in (await self.restored_actor_values(actor_id)).provider_ids:  # 手填 / 用户还原过的
             return
         await self.apply_actor_corrections(
             f"shared-id-{actor_id}-{uuid.uuid4().hex[:8]}",
@@ -275,6 +278,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             if normalize_id("fanza", ids.get("fanza")) == plan.move_id:
                 ids.pop("fanza")
             new_ids["fanza"] = plan.move_id
+            removed_ids = list(new_ids.keys() & set(saved["provider_ids"] or {}))
             actor.raw = kept_raw
             actor.source_urls = {s: v for s, v in (actor.source_urls or {}).items() if s not in plan.move_sites}
             actor.provider_ids = ids
@@ -326,7 +330,13 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                     actor_id=actor_id,
                     kind=SPLIT_KIND,
                     target=new.name,
-                    old_value={"actor": saved, "aliases": saved_aliases, "films": films, "ids": moved_ids},
+                    old_value={
+                        "actor": saved,
+                        "aliases": saved_aliases,
+                        "films": films,
+                        "ids": moved_ids,
+                        "removed_ids": removed_ids,
+                    },
                     new_value={"actor_id": new.id, "person_id": plan.move_id},
                     reason=plan.reason,
                     evidence={**plan.evidence, "review_id": review.id, "sites": list(plan.move_sites)},
@@ -364,54 +374,123 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             await session.commit()
 
 
+def _restore_values(actor: Actor, old: dict[str, Any], sites: set[str], new: Actor) -> list[str]:
+    """撤销拆分时原条目的资料: 只放回拆分自己撤掉的; 拆分之后改过、锁住的不动. 返回没放回的项."""
+    saved = old.get("actor") or {}
+    locked = locked_fields_of(actor)
+    kept: list[str] = []
+    old_sources = saved.get("field_sources") or {}
+    sources = dict(actor.field_sources or {})
+    for key in (*_SCALARS, "image_urls"):
+        if old_sources.get(key) not in sites or saved.get(key) in (None, "", []):
+            continue
+        if ActorField(key) in locked or getattr(actor, key) not in (None, "", []):
+            if getattr(actor, key) != saved.get(key):
+                kept.append(key)
+            continue
+        setattr(actor, key, saved[key])
+        for name in (key, basis_key(key)):
+            if name in old_sources:
+                sources[name] = old_sources[name]
+    actor.field_sources = sources
+    ids = dict(actor.provider_ids or {})
+    for key in old.get("removed_ids", []):
+        value = (saved.get("provider_ids") or {}).get(key)
+        if key not in ids and value is not None:
+            ids[key] = value
+        elif ids.get(key) != value:
+            kept.append(f"编号 {key}")
+    actor.provider_ids = ids
+    urls, raw = dict(actor.source_urls or {}), dict(actor.raw or {})
+    for site in sites:
+        for target, previous, current in (
+            (urls, saved.get("source_urls"), new.source_urls),
+            (raw, saved.get("raw"), new.raw),
+        ):
+            value = (current or {}).get(site, (previous or {}).get(site))
+            if site not in target and value is not None:
+                target[site] = value
+    actor.source_urls, actor.raw = urls, raw
+    actor.updated_at = datetime.now(UTC)
+    return kept
+
+
 @lineage_entry("actor_split_revert", decided_by="user")
-async def revert_split_in_session(session: AsyncSession, row: ActorCorrection, actor: Actor) -> str | None:
-    """撤销一次拆分; 返回撤不了的原因."""
+async def revert_split_in_session(
+    session: AsyncSession, row: ActorCorrection, actor: Actor
+) -> tuple[str | None, list[str]]:
+    """撤销一次拆分; 返回 ``(撤不了的原因, 没放回的项)``."""
     old, new_value = row.old_value, row.new_value
     if not isinstance(old, dict) or not isinstance(new_value, dict) or actor.id is None:
-        return "记录不完整"
+        return "记录不完整", []
     new = await session.get(Actor, new_value.get("actor_id"))
     if new is None or new.id is None:
-        return "分出去的条目已不在"
+        return "分出去的条目已不在", []
+    new_aliases = (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == new.id))).all()
+    # 覆盖与删除之前先留档 (写不进就抛错, 整个事务回滚)
+    archive_raw_changes(kind="actor", subject_id=new.id, subject=new.name, old=new.raw, new={}, reason="split_revert")
+    row.evidence = {
+        **(row.evidence or {}),
+        "removed_entry": {
+            "name": new.name,
+            "aliases": list(new_aliases),
+            **{key: getattr(new, key) for key in _SAVED if key != "raw"},
+            "locked_fields": list(new.locked_fields or []),
+        },
+    }
     links = (await session.exec(select(MetadataActor).where(col(MetadataActor.actor_id) == new.id))).all()
-    before = {int(f["id"]): f for f in old.get("films", [])}
     for link in links:
         metadata_id = int(link.metadata_id)
         film = await session.get(Metadata, metadata_id)
         await session.delete(link)
         await session.flush()
-        kept = (
+        there = (
             await session.exec(
                 select(MetadataActor.metadata_id).where(
                     col(MetadataActor.metadata_id) == metadata_id, col(MetadataActor.actor_id) == actor.id
                 )
             )
         ).first()
-        if kept is None:
+        if there is None:
             session.add(MetadataActor(metadata_id=metadata_id, actor_id=actor.id, position=link.position))
-        if film is not None:
-            film.actors = (
-                before[metadata_id]["actors"]
-                if metadata_id in before
-                else list(dict.fromkeys(actor.name if n == new.name else n for n in film.actors or []))
-            )
+        if film is not None:  # 只把新名字换回原名: 之后补进来的共演、人工改过的名单都留着
+            before = list(film.actors or [])
+            after = list(dict.fromkeys(actor.name if n == new.name else n for n in before))
+            film.actors = after
             session.add(film)
-    for key, value in (old.get("actor") or {}).items():
-        setattr(actor, key, value)
-    session.add(actor)
-    await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == actor.id))
-    await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == new.id))
-    await session.flush()
-    for name, position in old.get("aliases", []):
-        session.add(ActorAlias(actor_id=actor.id, name=name, position=position))
-    for item in old.get("ids", []):
-        session.add(
-            ActorSiteId(
-                actor_id=actor.id, site=item["site"], site_person_id=item["pid"], name=item["name"], films=item["films"]
+            await note_changes(
+                session, {metadata_id: None}, {metadata_id: {"actors": after}}, {metadata_id: {"actors": before}}
             )
+    kept = _restore_values(actor, old, set((row.evidence or {}).get("sites") or []), new)
+    session.add(actor)
+
+    have = (
+        await session.exec(
+            select(ActorAlias).where(col(ActorAlias.actor_id) == actor.id).order_by(col(ActorAlias.position))
         )
+    ).all()
+    names = {a.name for a in have}
+    position = max((a.position for a in have), default=-1)
+    await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == new.id))
+    for name, _ in old.get("aliases", []):
+        if name not in names and name != actor.name:
+            position += 1
+            session.add(ActorAlias(actor_id=actor.id, name=name, position=position))
+    known = (await session.exec(select(ActorSiteId).where(col(ActorSiteId.actor_id) == actor.id))).all()
+    pairs = {(r.site, r.site_person_id) for r in known}
+    for item in old.get("ids", []):
+        if (item["site"], item["pid"]) not in pairs:
+            session.add(
+                ActorSiteId(
+                    actor_id=actor.id,
+                    site=item["site"],
+                    site_person_id=item["pid"],
+                    name=item["name"],
+                    films=item["films"],
+                )
+            )
     if (review_id := (row.evidence or {}).get("review_id")) is not None:
         await session.exec(sqla_delete(FacetDedupReview).where(col(FacetDedupReview.id) == review_id))
     await session.delete(new)
     await session.flush()
-    return None
+    return None, kept
