@@ -2802,3 +2802,19 @@ class Cloud115ApplyResult(BaseModel):
     """没轮到的项 (步数用完或中途停下); 再执行一次接着做."""
     stopped: str | None = None
     problems: list[str] = Field(default_factory=list)
+
+
+class TranscodeReplacePayload(BaseModel):
+    """用转好的文件换掉片库里的旧文件. 每一件都由用户点过."""
+
+    job_ids: list[int] = Field(min_length=1, max_length=1000)
+    """``transcode_jobs.id``."""
+
+
+class TranscodeReplaceResult(BaseModel):
+    type: Literal[TaskType.TRANSCODE_REPLACE] = TaskType.TRANSCODE_REPLACE
+    held: HeldCount = 0
+    total: int = 0
+    replaced: int = 0
+    problems: list[str] = Field(default_factory=list)
+    """没换成的与为什么."""

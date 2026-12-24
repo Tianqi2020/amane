@@ -44,6 +44,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.FORUM_SEARCH: 1,  # (fork) 一个浏览器配置目录只能一个任务用
     TaskType.CLOUD115_SCAN: 1,  # (fork) 115 网盘一个账号一次一个请求序列
     TaskType.CLOUD115_APPLY: 1,  # (fork)
+    TaskType.TRANSCODE_REPLACE: 1,  # (fork) 大文件读写, 不并发压 NAS
     TaskType.REVIEW_REJUDGE: 1,  # (fork) 冲突审核重审一次一个 (会合并演员、改审核行)
     TaskType.LINEAGE_BACKFILL: 1,  # (fork) 第二层补记一次一个
     TaskType.SOURCES_PAGES_CHECK: 1,  # (fork) 页面原文核对一次一个 (只读)
@@ -87,6 +88,7 @@ MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.SCAN_INVALID}),
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.REFRESH}),
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.FILE_MARKS}),  # (fork) 就地改 NFO 与 poster / thumb
+    frozenset({TaskType.OUTPUTS_CHECK, TaskType.TRANSCODE_REPLACE}),  # (fork) 换掉片库里的视频
     frozenset(
         {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}
     ),  # (fork) 回填的「读旧 NFO 文件」步骤读媒体库, 与成果核对互斥
@@ -127,6 +129,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SOURCES_BACKFILL: "只读主库写 sources.db, 幂等 (重跑不多出行), 回填前另存新备份",
     TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",
     TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
+    TaskType.TRANSCODE_REPLACE: "(fork) 每个文件动手前先把几个位置写库, 重跑按磁盘上还有哪些文件接着做 (transcode/replace.py)",
     TaskType.CLOUD115_SCAN: "(fork) 只读 115, 每列完一个目录写一次索引, 重跑接着列没列完的目录",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)

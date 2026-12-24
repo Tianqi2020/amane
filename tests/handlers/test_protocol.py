@@ -64,6 +64,7 @@ from amane.handlers.models import (
     TagTranslateLeftoverResult,
     TagTranslationRepairResult,
     TestModeUndoResult,
+    TranscodeReplaceResult,
     UndoReportItem,
     UpscaleResult,
     VideoInfoBackfillResult,
@@ -234,6 +235,7 @@ RESULT_CASES = [
         Cloud115ApplyResult(batch=7, deleted=2, moved=1, renamed=1, dirs_created=3, problems=["/a.url: 不在了"]),
         id="cloud115_apply",
     ),
+    pytest.param(TranscodeReplaceResult(total=2, replaced=1, problems=["ABC-123: 已经换过了"]), id="transcode_replace"),
     pytest.param(
         NameLocalizeResult(
             kinds={NameKind.ACTOR: NameLocalizeKindCounts(names=3, changed=2, machine_ok=1)},

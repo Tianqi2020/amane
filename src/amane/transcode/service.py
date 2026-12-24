@@ -22,8 +22,8 @@ from ..cloud115.holds import HoldsUnavailable
 from ..db.transcode_models import TranscodeProblem, TranscodeStatus, TranscodeStep
 from ..dependencies.fetch import FetchError, WebFetch
 from ..dependencies.programs import ProgramError
-from ..utils.path import path_is_under, resolved_path
 from .compare import compare
+from .folders import BadFolder, outside_libraries
 from .gpu import GpuTurn
 from .memory import free_memory
 from .process import ToolFailed
@@ -91,22 +91,6 @@ def in_hours(now: datetime, start: int, end: int) -> bool:
     if start == end:
         return True
     return start <= now.hour < end if start < end else now.hour >= start or now.hour < end
-
-
-async def output_folder(repo: Repository, chosen: str) -> Path:
-    """输出文件夹. 不在或在媒体库里时抛 ``_Stop``: 库的扫描会把没核对的文件当成影片."""
-    root = Path(chosen)
-    if not root.is_absolute() or not await asyncio.to_thread(root.is_dir):
-        raise _Stop(TranscodeStop.BAD_FOLDER, f"转码的输出文件夹不存在: {chosen}")
-    roots = [Path(item) for library in await repo.list_libraries() for item in library.roots]
-
-    def inside() -> Path | None:
-        real = resolved_path(root)
-        return next((item for item in roots if path_is_under(real, resolved_path(item))), None)
-
-    if (found := await asyncio.to_thread(inside)) is not None:
-        raise _Stop(TranscodeStop.BAD_FOLDER, f"转码的输出文件夹不能在媒体库里: {found}")
-    return root
 
 
 def _stat(path: Path) -> tuple[int, int] | None:
@@ -287,7 +271,10 @@ class TranscodeService:
         if job is None:
             self.phase = TranscodePhase.IDLE
             return False
-        output = await output_folder(self._repo, config.output_folder)
+        try:
+            output = await outside_libraries(self._repo, config.output_folder, "放转好的文件")
+        except BadFolder as exc:
+            raise _Stop(TranscodeStop.BAD_FOLDER, str(exc)) from None
         reason = await self._obstacle(starting=True)
         if reason is not None:
             self.phase = reason

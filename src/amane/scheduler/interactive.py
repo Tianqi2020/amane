@@ -35,6 +35,7 @@ INTERACTIVE_TYPES: frozenset[TaskType] = frozenset(
         TaskType.FORUM_SEARCH,
         TaskType.CLOUD115_SCAN,  # (fork)
         TaskType.CLOUD115_APPLY,  # (fork)
+        TaskType.TRANSCODE_REPLACE,  # (fork)
         TaskType.DISCARD,
         TaskType.DISCARD_RESTORE,
         TaskType.DISCARD_MOVIE_NFO,

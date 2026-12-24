@@ -132,6 +132,8 @@ class TranscodeJob(SQLModel, table=True):
     """与片库里哪个文件比的; 不建外键."""
     replaced_at: datetime | None = None
     """换进片库的时间."""
+    uploaded_at: datetime | None = None
+    """换进片库以后传到 115 的时间."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
     finished_at: datetime | None = None

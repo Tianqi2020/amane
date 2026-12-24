@@ -68,6 +68,21 @@ class Compared(BaseModel, frozen=True):
     """比不了的原因."""
 
 
+class Swap(BaseModel, frozen=True):
+    """换掉片库里旧文件的几个位置. 动文件之前写库, 中断后按磁盘上还有哪些接着做 (``transcode.replace``)."""
+
+    old: str
+    """旧文件."""
+    aside: str
+    """旧文件先在原处改成的名字."""
+    fresh: str
+    """新文件复制过去时用的名字."""
+    final: str
+    """新文件最后的名字."""
+    kept: str
+    """旧文件最后移到哪里."""
+
+
 class TranscodePlan(BaseModel):
     facts: MediaFacts | None = None
     """原档的概况."""
@@ -94,6 +109,10 @@ class TranscodePlan(BaseModel):
     extras: list[str] = Field(default_factory=list)
     """跟着放过去的外挂字幕的位置."""
     compare: Compared | None = None
+    swap: Swap | None = None
+    """换到一半."""
+    kept: str | None = None
+    """换下来的旧文件在哪里."""
 
     @property
     def score(self) -> float | None:

@@ -49,6 +49,7 @@ class TranscodeChanges(TypedDict, total=False):
     verdict: TranscodeVerdict | None
     media_file_id: int | None
     replaced_at: datetime | None
+    uploaded_at: datetime | None
     finished_at: datetime | None
 
 

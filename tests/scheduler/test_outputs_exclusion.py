@@ -19,6 +19,7 @@ RENAMING = (
     TaskType.SCAN_INVALID,
     TaskType.REFRESH,
     TaskType.FILE_MARKS,
+    TaskType.TRANSCODE_REPLACE,
 )
 
 
