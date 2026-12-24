@@ -18,12 +18,14 @@ import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
+  countUnresolvedOptions,
   listUnresolvedOptions,
   listUnresolvedQueryKey,
   releaseUnresolvedMutation,
   requeueOrganizeMutation,
   adoptActorFieldReviewMutation,
   resolveActorFieldReviewMutation,
+  splitActorFieldReviewMutation,
   unreleaseUnresolvedMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
@@ -68,18 +70,16 @@ function jumpTab(tab: string): JumpTab | null {
 
 /** 待处理的影片数 (标签页徽标用). */
 export function useUnresolvedBlockedCount(): number {
-  const { data } = useQuery(listUnresolvedOptions({ query: { offset: 0, limit: 1 } }));
-  return data?.summary.blocked_films ?? 0;
+  const { data } = useQuery(countUnresolvedOptions());
+  return data?.blocked_films ?? 0;
 }
 
 function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const options = {
     onSuccess: () => {
       notifications.show({ message: t("unresolved.actorResolved"), color: "teal" });
-      void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
     },
     onError: (err: unknown) =>
       notifications.show({
@@ -89,6 +89,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
   };
   const resolveActor = useMutation({ ...resolveActorFieldReviewMutation(), ...options });
   const adoptActor = useMutation({ ...adoptActorFieldReviewMutation(), ...options });
+  const splitActor = useMutation({ ...splitActorFieldReviewMutation(), ...options }); // (fork)
   const target = jumpTab(item.tab);
   return (
     <Group gap="sm" wrap="nowrap" align="flex-start">
@@ -121,7 +122,17 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
         </Button>
       ) : item.ref_id != null && item.kind !== "actor_unscraped" ? (
         <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
-          {item.kind === "actor_unverified" && (
+          {item.split && ( // (fork) 可能混了两个人
+            <Button
+              size="compact-xs"
+              variant="light"
+              loading={splitActor.isPending}
+              onClick={() => splitActor.mutate({ path: { review_id: item.ref_id as number } })}
+            >
+              {t("unresolved.splitActor")}
+            </Button>
+          )}
+          {item.kind === "actor_unverified" && !item.split && (
             <Button
               size="compact-xs"
               variant="light"
@@ -137,7 +148,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
             loading={resolveActor.isPending}
             onClick={() => resolveActor.mutate({ path: { review_id: item.ref_id as number } })}
           >
-            {t("unresolved.confirmKeep")}
+            {t(item.split ? "unresolved.samePerson" : "unresolved.confirmKeep")}
           </Button>
         </Group>
       ) : null}

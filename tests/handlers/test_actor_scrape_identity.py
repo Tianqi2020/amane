@@ -156,13 +156,15 @@ async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_
     assert review.status is ActorFieldReviewStatus.PENDING and review.kept_value == "1987-12-25"
     assert review.candidates == {"1993-11-11": ["minnano"], "1990-02-02": ["av_league"], "1987-12-25": ["库内"]}
 
-    # 下一次刮削没有冲突了: 待审行随之清掉.
+    # (用户定过的值任何时候都不自动改) 下一次两个来源一致了: 库里值仍不动, 待审行留着并写明新证据.
     await _scrape(
         repo, actor_id, {SiteName.MINNANO: a, SiteName.AV_LEAGUE: ActorMetadata(name="Alice", birthday="1993-11-11")}
     )
-    assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.status is ActorFieldReviewStatus.PENDING and review.kept_value == "1987-12-25"
+    assert "用户定的" in review.reason and review.candidates["1993-11-11"] == ["minnano", "av_league"]
     saved = await repo.get_actor(actor_id)
-    assert saved is not None and saved.birthday == "1993-11-11"
+    assert saved is not None and saved.birthday == "1987-12-25"
 
 
 async def test_copying_sites_do_not_outvote_an_independent_source(repo: Repository) -> None:
@@ -488,15 +490,14 @@ async def test_agreeing_sources_record_a_basis_and_the_value_then_counts_as_a_vo
     assert review.field == "birthday" and review.status is ActorFieldReviewStatus.PENDING
 
 
-async def test_single_source_value_is_revoted_by_source_tier(repo: Repository) -> None:
-    """(fork) 库内生日只有单一来源 (javdb, 低可信) 支持, 可信度更高的站单独给出差一年以上的值: 按档次重投, 采用后者, 记结案行."""
+async def test_single_source_value_far_from_the_library_one_goes_to_review(repo: Repository) -> None:
+    """(fork) 库内生日只有单一来源 (javdb, 低可信) 支持, 可信度更高的站单独给出差一年以上的值: 不自动换, 转人工 (用户 12-16 单源差一年转审)."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="javdb")
     await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1993-11-11" and "birthday#basis" not in actor.field_sources
+    assert actor is not None and actor.birthday == "1987-12-25"
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert review.field == "birthday" and review.status is ActorFieldReviewStatus.RESOLVED
-    assert "重投" in review.reason
+    assert review.field == "birthday" and review.status is ActorFieldReviewStatus.PENDING
 
 
 async def test_single_source_value_is_replaced_by_a_near_new_value_or_by_two_agreeing_sources(

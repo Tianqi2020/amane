@@ -595,7 +595,11 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             return TaskResult(success=False, error=DISABLED_MESSAGE)
         preview = self._store.get(payload.preview_id)
         if preview is None:
-            return TaskResult(success=False, error="预览不存在或已过期, 请重新生成预览后再确认")
+            return TaskResult(
+                success=False,
+                error="预览不存在或已过期, 请重新生成预览后再确认",
+                error_kind=TaskErrorKind.PREVIEW_EXPIRED,
+            )
         if preview.library_id != payload.library_id:
             return TaskResult(success=False, error="预览与目标库不一致")
         library = await self._repo.get_library(payload.library_id)
@@ -613,7 +617,11 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
         async with lock:
             # 复验在锁内: 同一份预览被提交两次时只有先拿到锁的那次能执行; 从这里开始动盘, 预览随即作废.
             if preview.executed:
-                return TaskResult(success=False, error="该预览已经执行过, 请重新生成预览后再确认")
+                return TaskResult(
+                    success=False,
+                    error="该预览已经执行过, 请重新生成预览后再确认",
+                    error_kind=TaskErrorKind.PREVIEW_EXPIRED,
+                )
             preview.executed = True
             included_ids = set(payload.include)
             chosen = [plan for plan in preview.plans if plan.inputs.media_file_id in included_ids]

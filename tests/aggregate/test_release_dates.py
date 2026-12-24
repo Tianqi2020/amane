@@ -82,6 +82,24 @@ class TestPick:
         picked = pick_dates([_src("dmm", physical="2019-05-10", digital="2017-03-03")])
         assert picked.physical == ("2019-05-10", "dmm")
 
+    def test_two_groups_outvote_a_lone_maker_page(self) -> None:
+        maker = _src("nagae", physical="2017-01-25")
+        others = [_src("dmm", physical="2017-02-13"), _src("javlibrary", physical="2017-02-13")]
+        assert pick_dates([maker, *others]).physical == ("2017-02-13", "dmm")
+        # 只有一个独立组写别的日期: 保持官网
+        assert pick_dates([maker, others[0], _src("r18dev:ja", physical="2017-02-13")]).physical == (
+            "2017-01-25",
+            "nagae",
+        )
+
+    def test_dmm_archive_page_beats_aggregator_sites(self) -> None:
+        sources = [
+            _src("javlibrary", physical="2017-06-13"),
+            _src("javdb", physical="2017-06-13"),
+            _src("wayback_dmm", physical="2017-06-19"),
+        ]
+        assert pick_dates(sources).physical == ("2017-06-19", "wayback_dmm")
+
     def test_javbus_undeclared_date_is_not_an_entity_date(self) -> None:
         picked = pick_dates([_src("javbus", undeclared="2019-01-01"), _src("dmm", digital="2019-01-01")])
         assert picked.physical is None

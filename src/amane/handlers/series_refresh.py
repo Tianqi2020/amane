@@ -25,7 +25,7 @@ from ..db.repos.series_namesakes import is_named, same_series_name
 from ..enums import SiteName
 from ..net.errors import SourceError
 from .models import SeriesRefreshPayload, SeriesRefreshResult
-from .protocol import TaskHandler, TaskResult
+from .protocol import RetryPlan, TaskHandler, TaskResult
 from .series_classify import ClassifyReport, SeriesKindClassifier
 from .series_link_check import recheck_links
 from .series_mgstage import MgstageRun, sync_mgstage
@@ -66,6 +66,7 @@ class _Run:
     unresolved: int = 0
     refreshed: int = 0
     failed: int = 0
+    failed_catalogs: list[int] = field(default_factory=list)  # (fork)
     new_works: int = 0
     images_cached: int = 0
     images_not_found: int = 0
@@ -196,7 +197,12 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             return TaskResult(success=True, result=self._result(run))
         pending: list[SeriesRef] = []
         catalog_ids: list[int] = []
-        refresh_all = payload.series_id is None and payload.catalog_id is None and not payload.subscribed_only
+        refresh_all = (
+            payload.series_id is None
+            and payload.catalog_id is None
+            and not payload.subscribed_only
+            and not payload.catalog_ids
+        )
 
         if payload.catalog_id is not None:
             if await self._repo.get_series_catalog(payload.catalog_id) is None:
@@ -215,6 +221,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 pending = [ref]
             else:
                 catalog_ids = [existing]
+        elif payload.catalog_ids:  # (fork)
+            catalog_ids = list(payload.catalog_ids)
         elif payload.subscribed_only:
             catalog_ids = await self._repo.list_series_catalog_ids(subscribed_only=True)
         else:
@@ -253,12 +261,31 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 break
             await self.report_progress(done, total, str(catalog_id))
             done += 1
+            failed_before = run.failed
             await self._refresh(source, catalog_id, run)
+            if run.failed > failed_before:  # (fork)
+                run.failed_catalogs.append(catalog_id)
 
         result = self._result(run)
+        again = None
+        if ids := run.failed_catalogs:  # (fork) 只重刷没刷新成的清单
+            update = {
+                "series_id": None,
+                "catalog_id": None,
+                "catalog_ids": ids,
+                "subscribed_only": False,
+                "subscribe": False,
+            }
+            reason = "来源请求没成功"
+            again = RetryPlan(
+                reason,
+                payload.model_copy(update=update).model_dump(mode="json"),
+                len(ids),
+                network=run.consecutive_failures > 0 or any("连不上" in w for w in run.warnings),
+            )
         if run.aborted:
             return TaskResult(success=False, result=result, error="DMM 连续请求失败, 已中止; 剩余系列留待下次刷新")
-        return TaskResult(success=True, result=result)
+        return TaskResult(success=True, result=result, retry=again)
 
     @staticmethod
     def _result(run: _Run) -> SeriesRefreshResult:

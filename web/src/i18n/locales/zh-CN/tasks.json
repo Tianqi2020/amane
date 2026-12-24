@@ -5,7 +5,8 @@
     "targetMissing": "对象已删除",
     "cancelTask": "取消任务",
     "record": "任务记录",
-    "submit": "提交任务"
+    "submit": "提交任务",
+    "previewExpired": "请重新扫描或生成预览"
   },
   "batch": {
     "retrySkippedPermanent": "已重试 {{count}} 个, 跳过 {{skipped}} 个（对象已删除, 重试必然再失败）",
@@ -51,11 +52,15 @@
     "result": "结果",
     "liveLogs": "实时日志",
     "progress": "进度",
-    "logs": "任务日志"
+    "logs": "任务日志",
+    "errorDetail": "报错原文"
   },
   "warnings": {
+    "filter": "有问题",
+    "badge": "完成, 有 {{times}} 处问题",
     "title": "做完了, 但有问题",
-    "item": "{{step}} ({{subject}}): {{reason}} × {{count}}"
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
+    "redoFailed": "重做失败项"
   },
   "empty": "暂无任务",
   "listLoadFailed": "任务列表加载失败",
@@ -632,7 +637,8 @@
         "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
         "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
         "disabled": "已停止: 总开关被关掉",
-        "cancelled": "已取消"
+        "cancelled": "已取消",
+        "unreachable": "已停止: 连不上站点, 稍后重试"
       },
       "listed": "账号现状: 已拥有 {{owned}}, 看过了 {{watched}}, 想要 {{wanted}}",
       "planned": "计划: 要加 {{add}}, 要撤 {{remove}}",
@@ -756,7 +762,8 @@
         "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
         "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
         "disabled": "已停止: 总开关被关掉",
-        "cancelled": "已取消"
+        "cancelled": "已取消",
+        "unreachable": "已停止: 连不上站点, 稍后重试"
       },
       "due": "到期 {{count}} 部",
       "done": "写入想要 {{added}}, 页面本来就想要 {{preexisting}}, 撤想要 {{removed}}, JavLibrary 上没有 {{notOnSite}}, 失败 {{failed}}",
@@ -1322,6 +1329,10 @@
           "en": "英文"
         }
       },
+      "retried": {
+        "label": "排队再试次数",
+        "description": "译后检查有毛病而排队再试的第几次, 由程序填写"
+      },
       "confirm_all": {
         "label": "确认全部重新翻译",
         "description": "演员 ID 为空且重新翻译时必须开启, 确认对全部有简介的演员重做 (耗时长)"
@@ -1504,5 +1515,6 @@
     "selectedTitle": "取消所选任务",
     "selectedMessage": "取消所选 {{count}} 项还没做完的任务？每项连同它排队中或运行中的后续任务（整理、演员资料等）一起取消, 运行中的会立即中断；已完成的不受影响。",
     "selectedConfirm": "取消这些任务"
-  }
+  },
+  "retryWaiting": "第 {{attempt}}/5 次自动再试, {{time}} 开始"
 }

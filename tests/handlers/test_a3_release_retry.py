@@ -87,7 +87,8 @@ async def test_startup_never_queues_organize(repo: Repository, tmp_path: Path, b
     task = await repo.create_task(TaskType.ORGANIZE, payload)
     assert task.id is not None
     conflict = {"path": str(tmp_path / "TEST-001.mp4"), "target": "", "reason": "identity_unconfirmed"}
-    await repo.complete_task(task.id, {"type": "organize", "conflicts": [conflict]})
+    assert await repo.claim_next_task() is not None  # 只有运行中的任务记得上结果
+    assert await repo.complete_task(task.id, {"type": "organize", "conflicts": [conflict]})
 
     assert await restore_held_organize(repo) == 1
 

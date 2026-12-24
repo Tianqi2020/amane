@@ -262,12 +262,12 @@ class _Split:
                     "different films undo step failed", step=step, review_id=self.review_id, media_file_id=self.media_id
                 )
                 failed.append(label)
-                failures.note(
-                    f"split_undo:{self.review_id}",
-                    f"查重项 {self.review_id} 分别录入撤回不完整: 没做成{'、'.join(failed)}",
-                    exc,
-                    threshold=1,
-                    hint=f"文件 {self.media_id} 需要到任务页和影片页核对",
+                failures.item(
+                    "split_undo",
+                    self.review_id,
+                    "有 {n} 个查重项分别录入撤回不完整",
+                    f"查重项 {self.review_id} (文件 {self.media_id}) 没做成{'、'.join(failed)}: {exc}",
+                    hint="请到任务页和影片页核对",
                 )
         return failed
 

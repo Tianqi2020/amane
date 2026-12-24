@@ -73,7 +73,7 @@ async def test_v7_database_upgrades_to_v8_and_reopens(tmp_path: Path) -> None:
         store = SourcesStore(path)
         conn = await store.connection()
         async with conn.execute("PRAGMA user_version") as cur:
-            assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 8
+            assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION == 9
         async with conn.execute("PRAGMA table_info(page_fetches)") as cur:
             assert set(V8_COLUMNS) <= {r[1] for r in await cur.fetchall()}
         (row,) = await _fetches(store)

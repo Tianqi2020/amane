@@ -36,7 +36,7 @@ from ..utils import zhconv
 from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
 from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
-from .translate_terms import actor_terms
+from .translate_terms import KnownNames, actor_terms
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -152,7 +152,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         result = ActorOverviewTranslateResult(requested=len(ids))
         changed: list[int] = []
         flawed: list[int] = []  # (fork) 先用着、但译后检查还有毛病的
-        known = await self._repo.list_protected_names() if ids else ([], [], [])
+        # (fork) 名字表建一次整轮共用; 几万个名字, 放到线程里建
+        names = await self._repo.list_protected_names() if ids else ([], [], [])
+        known = await asyncio.to_thread(KnownNames.of, names)
         # (fork) 同时处理几个演员: 一个一个来时翻译器的并发名额只用到 1 个; 上限取任务开始时的 llm.max_concurrency.
         slots = asyncio.Semaphore(max(1, hot.llm.max_concurrency))
         done = 0
@@ -274,7 +276,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         *,
         force: bool,
         force_lang: str | None,
-        known: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        known: KnownNames,
         retried: int,
         flawed: list[int],
     ) -> bool:
@@ -323,7 +325,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         *,
         force: bool,
         force_lang: str | None,
-        known: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        known: KnownNames,
         retried: int,
         flawed: list[int],
     ) -> bool:
@@ -511,7 +513,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         self._note(result, actor_name, error_kind)
 
     async def _terms(
-        self, actor_id: int, name: str, text: str, known: tuple[Sequence[str], Sequence[str], Sequence[str]]
+        self, actor_id: int, name: str, text: str, known: KnownNames
     ) -> tuple[list[str], list[str], list[str]]:
         """原样保留的名字 ``(必需, 可省略, 片商系列参考表)``, 口径见 ``translate_terms.actor_terms``."""
         return actor_terms(name, await self._repo.get_actor_aliases(actor_id), text, known)

@@ -14,6 +14,8 @@ class StopReason(StrEnum):
     BUDGET_EXHAUSTED = "budget_exhausted"
     """全站请求预算 (每小时 / 每天, 刮削与同步共用) 用完."""
     ACCOUNT_SUSPENDED = "account_suspended"
+    UNREACHABLE = "unreachable"
+    """连不上站点 (超时、连不上、5xx): 不是账号或封禁问题, 稍后再试."""
     SITE_BLOCKED = "site_blocked"
     """被 Cloudflare / IP / 地区拦住, 或站点限流 (429)."""
     WRITE_REJECTED = "write_rejected"

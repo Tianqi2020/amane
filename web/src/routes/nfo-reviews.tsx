@@ -21,6 +21,7 @@ import {
   getPlaceholderReviewOptions,
   listNfoReviewsOptions,
   listNfoReviewsQueryKey,
+  countUnresolvedQueryKey,
   listUnresolvedQueryKey,
   resolveNfoReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
@@ -113,7 +114,12 @@ export const Route = createFileRoute("/nfo-reviews")({
 
 const PAGE_SIZE = 50;
 const SORT_FIELDS = ["number", "field", "verdict"] as const satisfies readonly NfoReviewSortField[];
-const STATUSES = ["pending", "llm", "manual"] as const satisfies readonly NfoReviewStatus[];
+const STATUSES = [
+  "pending",
+  "llm",
+  "manual",
+  "superseded",
+] as const satisfies readonly NfoReviewStatus[];
 
 type NfoValue = NfoReviewItem["nfo_value"];
 type FieldKind = "text" | "int" | "number" | "list";
@@ -172,6 +178,7 @@ const STATUS_I18N_KEY = exhaustiveRecord<NfoReviewStatus>()({
   pending: "status.pending",
   llm: "status.llm",
   manual: "status.manual",
+  superseded: "status.superseded",
 } as const satisfies Record<NfoReviewStatus, ParseKeys<"nfoReviews">>);
 
 /** 解析自定义输入; 格式不符返回 undefined. 列表按行或逗号 (含全角) 拆分. */
@@ -321,15 +328,23 @@ function NfoReviewsPage() {
   const queryClient = useQueryClient();
   useFocusRow(tab, focus);
   // 别的标签页里处理完一条, 「落盘前确认」的汇总、列表与徽标要跟着刷新.
-  useEffect(
-    () =>
-      queryClient.getMutationCache().subscribe((event) => {
-        if (event.type === "updated" && event.action.type === "success") {
+  // 连续处理几条只重算一次 (停手 1.5 秒后).
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === "updated" && event.action.type === "success") {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          void queryClient.invalidateQueries({ queryKey: countUnresolvedQueryKey() });
           void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
-        }
-      }),
-    [queryClient],
-  );
+        }, 1500);
+      }
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [queryClient]);
   const dedupPending = useFacetDedupPendingCount();
   const costarPending = useCostarPendingCount();
   const unmaskPending = useUnmaskPendingCount();

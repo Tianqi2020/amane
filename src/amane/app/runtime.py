@@ -5,6 +5,7 @@ import logging
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -77,6 +78,7 @@ from ..handlers import (
     TestModeUndoHandler,
     UpscaleHandler,
     VideoInfoBackfillHandler,
+    backfill_run,  # (fork)
 )
 from ..handlers.duration_review import check_durations
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
@@ -625,6 +627,7 @@ class AppRuntime:
         self.repo.set_actor_scrape_gate(lambda: self.config.hot.actor_scraping.auto_scrape)
         self.repo.set_performer_flag_gate(lambda: self.config.hot.performer_flag.enabled)  # (fork)
         self.repo.set_performer_flag_pending(self.config.cold.data_dir / PENDING_FILENAME)  # (fork)
+        backfill_run.configure(self.config.cold.data_dir)  # (fork) 读回上次没停的缺项补问
         self._bind_semantic_bridge()
 
     def _bind_semantic_bridge(self) -> None:
@@ -985,7 +988,11 @@ class AppRuntime:
     async def _recompute_ratings(self, rating: RatingConfig) -> None:
         try:
             with failures.watch(
-                "rating_recompute", "改评分设置后的重算没做成", threshold=1, hint="改动设置或重启后会再算"
+                "rating_recompute",
+                "改评分设置后的重算没做成",
+                threshold=1,
+                hint="点「再试一次」; 改动设置或重启后也会再算",
+                retry=partial(self._recompute_ratings, rating),
             ):
                 changed = await self.repo.recompute_ratings(rating)
         except Exception:
@@ -1010,7 +1017,11 @@ class AppRuntime:
     async def _recheck_durations(self, config: VideoInfoConfig) -> None:
         try:
             with failures.watch(
-                "duration_recheck", "改容差后的片长重核没做成", threshold=1, hint="改动设置或重启后会再核"
+                "duration_recheck",
+                "改容差后的片长重核没做成",
+                threshold=1,
+                hint="点「再试一次」; 改动设置或重启后也会再核",
+                retry=partial(self._recheck_durations, config),
             ):
                 summary = await check_durations(self.repo, config)
         except Exception:
@@ -1430,6 +1441,7 @@ def build_handlers(
         cli_concurrency=lambda: (
             (hot_source.hot() if hot_source is not None else hot).nfo_import.cli_max_concurrency
         ),  # (fork)
+        r18_db=factory.r18_db,  # (fork)
     )
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
         config=hot.r18,

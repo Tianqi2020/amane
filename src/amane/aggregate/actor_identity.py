@@ -1325,6 +1325,8 @@ def resolve_site_results(
     external_female: tuple[str, str] | None = None,
     adopted_sites: Collection[str] = (),
     page_claims: Mapping[str, Sequence[PageClaim]] | None = None,
+    compilations: Collection[str] = (),
+    decided: Collection[str] = (),
     page_ids: Mapping[str, Mapping[str, str]] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
@@ -1369,7 +1371,7 @@ def resolve_site_results(
     _release_by_cross_site_numbers(present, res.assessments)
     from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
 
-    apply_chain(res, present, refs, display_name)  # (fork) 经她核对通过的页面能证明是她的
+    apply_chain(res, present, refs, display_name, compilations)  # (fork) 经她核对通过的页面能证明是她的
     from .actor_conflict_settle import settle_votes  # (fork) 同上
 
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
@@ -1567,7 +1569,14 @@ def resolve_site_results(
     apply_year_only_rule(res.votes)
     current = {**(library or {}), **(stored or {})}
     settle_votes(
-        res.votes, voting, evidence=evidence, stored=current, verified=set(library or {}), order=order, tiers=tiers
+        res.votes,
+        voting,
+        evidence=evidence,
+        stored=current,
+        verified=set(library or {}),
+        decided=decided,
+        order=order,
+        tiers=tiers,
     )  # (fork)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
@@ -1655,10 +1664,10 @@ def _shares_works(
     site: str,
     res: Resolution,
     present: Mapping[str, ActorMetadata],
-    evidence: Mapping[str, Evidence],
+    sound: Collection[str],
     display_name: str | None,
 ) -> bool:
-    """(fork) 页面作品表与任一个作品核对通过的页面重合 ``CROSS_SITE_MIN_COMMON`` 部以上 (不限来源组): 不因生日判成别人.
+    """(fork) 页面作品表与任一个生日对得上、没被排除的页面 (``sound``) 重合 ``CROSS_SITE_MIN_COMMON`` 部以上 (不限来源组): 不因生日判成别人.
     页面主名带站点用来区分同名者的括号后缀 (``甲（熟女）``)、而库里她的影片一部都不在表里的除外: 那是同名的另一位."""
     page = present[site]
     if is_namesake_page(page.name, display_name) and not res.assessments[site].common:
@@ -1667,7 +1676,7 @@ def _shares_works(
     return any(
         len(mine & {fold_number(n) for n in other.film_numbers if n}) >= CROSS_SITE_MIN_COMMON
         for name, other in present.items()
-        if name != site and name not in res.status and evidence.get(name) is Evidence.CONFIRMED
+        if name != site and name in sound and name not in res.status
     )
 
 
@@ -1705,17 +1714,30 @@ def _apply_birthday_contradiction(
         return
     far: set[str] = set()
     kept_far: set[str] = set()
+    sound = {  # (fork) 年份对得上 (或没给生日) 且作品没有反证的页面
+        site
+        for site in present
+        if evidence.get(site) is not Evidence.FOREIGN
+        and ((year := pages.get(site)) is None or abs(year - limit) < BIRTHDAY_CONTRADICTION_YEARS)
+    }
     for site, year in pages.items():
         if abs(year - limit) >= BIRTHDAY_CONTRADICTION_YEARS and tier_rank(None, site) > OFFICIAL_RANK_MAX:
             a = res.assessments[site]
-            if strong is None and (
-                a.evidence is Evidence.CONFIRMED or _page_name_is_hers(site, res, present, display_name, aliases=True)
+            # (fork) 带区分后缀又不沾库里影片的是同名另一位: 跨站作品重合放行的也不挡生日反证
+            namesake = is_namesake_page(present[site].name, display_name) and not a.common
+            if (
+                strong is None
+                and not namesake
+                and (
+                    a.evidence is Evidence.CONFIRMED
+                    or _page_name_is_hers(site, res, present, display_name, aliases=True)
+                )
             ):
                 continue
-            if (
+            if not namesake and (
                 a.evidence is Evidence.CONFIRMED
                 or _page_name_is_hers(site, res, present, display_name)
-                or _shares_works(site, res, present, evidence, display_name)
+                or _shares_works(site, res, present, sound, display_name)
             ):
                 kept_far.add(site)
                 continue

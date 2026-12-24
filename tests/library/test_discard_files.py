@@ -367,7 +367,7 @@ def test_place_back_rolls_back_when_a_move_fails(tmp_path: Path, monkeypatch: py
     temp.mkdir()
     (temp / "a.mp4").write_bytes(b"a")
     (temp / "a.srt").write_bytes(b"s")
-    real = fsops.raw_move
+    real = fsops.staged_move  # 放回用分段挪动: 目标上不留半截文件
     calls = 0
 
     def flaky(source: Path, dest: Path) -> None:
@@ -377,7 +377,7 @@ def test_place_back_rolls_back_when_a_move_fails(tmp_path: Path, monkeypatch: py
             raise OSError("disk error")
         real(source, dest)
 
-    monkeypatch.setattr(fsops, "raw_move", flaky)
+    monkeypatch.setattr(fsops, "staged_move", flaky)
 
     with pytest.raises(DiscardError, match="已退回"):
         files.place_back([(temp / "a.mp4", lib / "a.mp4"), (temp / "a.srt", lib / "a.srt")], [lib])

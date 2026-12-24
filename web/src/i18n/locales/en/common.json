@@ -296,7 +296,11 @@
   },
   "systemAlerts": {
     "backgroundFailure": {
-      "body": "Reason: {{reason}}. {{hint}}"
+      "dismiss": "Got it",
+      "showDetails": "Show details",
+      "hideDetails": "Hide details",
+      "body": "Reason: {{reason}}. {{hint}}",
+      "retry": "Try again"
     },
     "title": "System alerts",
     "retry": "Retry",
@@ -364,7 +368,9 @@
     },
     "manualOpsRecovered": {
       "title": "Interrupted file operations were handled",
-      "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}}"
+      "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}}",
+      "dismiss": "Mark as handled",
+      "retry": "Try again"
     },
     "backupCleanup": {
       "title": "Database backup cleanup needs attention",

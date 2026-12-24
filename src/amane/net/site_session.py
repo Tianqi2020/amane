@@ -74,9 +74,13 @@ ACCOUNT_SUSPENDED_DETAIL = "account_suspended"
 """账号停用期间被跳过的刮削 (outcome ``account_suspended``); 到期后探测请求又撞到停用页时 detail 是 ``suspended`` (真的请求了, 算失败)."""
 
 BUDGET_EXHAUSTED_DETAIL = "budget_exhausted"
+BACKFILL_SHARE_DETAIL = "backfill_share"
+"""缺项补问自己的份额用完: 同样没发请求, 但不是站点预算用完, 「预算恢复后补抓」不认它."""
 """请求预算 (每小时 / 每天上限) 用完而被跳过的刮削 (outcome ``rate_limited``)."""
 
-SKIP_DETAILS = frozenset({CIRCUIT_OPEN_DETAIL, ACCOUNT_SUSPENDED_DETAIL, BUDGET_EXHAUSTED_DETAIL})
+SKIP_DETAILS = frozenset(
+    {CIRCUIT_OPEN_DETAIL, ACCOUNT_SUSPENDED_DETAIL, BUDGET_EXHAUSTED_DETAIL, BACKFILL_SHARE_DETAIL}
+)
 """outcome 的 detail 是这些之一 = 这次没发请求: 不算失败, 库里的快照原样保留, 聚合按「冻结」处理 (见 ``aggregate.engine``)."""
 
 DEFAULT_SUSPEND_SECONDS = 24 * 3600
@@ -379,8 +383,10 @@ class SiteSession:
             probe = True
         if self.circuit_open():
             return CIRCUIT_OPEN_DETAIL, False
-        if self.budget_exhausted(now) or self.share_used_up(now):
+        if self.budget_exhausted(now):
             return BUDGET_EXHAUSTED_DETAIL, False
+        if self.share_used_up(now):
+            return BACKFILL_SHARE_DETAIL, False
         if probe:
             self.probing_since = now
         return None, probe
@@ -395,8 +401,10 @@ class SiteSession:
         """
         if self.suspended_until is not None and not (probe and now >= self.suspended_until):
             return ACCOUNT_SUSPENDED_DETAIL
-        if self.budget_exhausted(now) or self.share_used_up(now):
+        if self.budget_exhausted(now):
             return BUDGET_EXHAUSTED_DETAIL
+        if self.share_used_up(now):
+            return BACKFILL_SHARE_DETAIL
         return None
 
     def confirm_probe(self, now: float, *, probe: bool) -> bool:

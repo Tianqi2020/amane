@@ -19,7 +19,7 @@ import contextlib
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict
+from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict, user_decided
 from ...aggregate.actor_identity import (
     CLAIM_HELD,
     LIBRARY_SITE,
@@ -30,13 +30,14 @@ from ...aggregate.actor_identity import (
     LibraryValue,
     apply_year_only_rule,
     assess_film_overlap,
+    fold_number,
     identity_key,
     library_values,
     source_group,
     stored_values,
     vote_fields,
 )
-from ...aggregate.actor_unverified import chain_evidence, evidence_digest, not_adopted
+from ...aggregate.actor_unverified import COMPILATION_ACTORS, chain_evidence, evidence_digest, not_adopted
 from ...aggregate.actor_vote import STORED_SITE
 from ...aggregate.birthday_precision import PlaceholderTable
 from ...aggregate.birthday_slip import slipped_placeholders
@@ -46,6 +47,7 @@ from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldRevie
 from ...db.repos.actor_field_reviews import (
     AUTO_MAJORITY,
     AUTO_PRIORITY,
+    SPLIT_REVIEW_FIELD,
     ActorCorrectionDraft,
     ActorFieldReviewDraft,
     apply_corrections_in_session,
@@ -157,8 +159,12 @@ class ActorFieldRejudger(RowRejudger):
                 reason = "演员已不存在"
             else:
                 if row.kind is ActorFieldReviewKind.CONFLICT:
+                    restored = await self._repo.restored_actor_values(row.actor_id)
+                    decided = user_decided(
+                        {row.field: getattr(actor, row.field, None)}, actor.field_sources or {}, restored.fields
+                    )
                     outcome, reason, detail = self._judge_conflict(
-                        row, actor, records[row.actor_id], order, placeholders
+                        row, actor, records[row.actor_id], order, placeholders, row.field in decided
                     )
                 else:
                     outcome, reason, detail = await self._judge_source(row, actor, records[row.actor_id])
@@ -181,6 +187,7 @@ class ActorFieldRejudger(RowRejudger):
         records: Sequence[Any],
         order: Sequence[str],
         placeholders: PlaceholderTable | None = None,
+        decided: bool = False,
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         raw = actor.raw or {}
         sites = {s for given in row.candidates.values() for s in given}
@@ -211,7 +218,9 @@ class ActorFieldRejudger(RowRejudger):
         if row.field in SETTLED_FIELDS and (
             vote is None or vote.conflict or row.field in MEASUREMENTS  # (fork) 按规则定, 见 actor_conflict_settle
         ):
-            settled = self._settle(row, actor, records, order, stored or library, library is not None, placeholders)
+            settled = self._settle(
+                row, actor, records, order, stored or library, library is not None, placeholders, decided
+            )
             if settled is not None:
                 kept = settled.winner_site == LIBRARY_SITE
                 return (
@@ -225,6 +234,13 @@ class ActorFieldRejudger(RowRejudger):
                         "actor_id": row.actor_id,
                     },
                 )
+        if (
+            decided
+            and vote is not None
+            and not vote.conflict
+            and str(vote.winner) != str(getattr(actor, row.field, None))
+        ):
+            return RejudgeOutcome.KEEP, "库里现值是用户定的, 不由程序换掉", {}
         if vote is None:
             return RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
         if vote.conflict:
@@ -270,6 +286,7 @@ class ActorFieldRejudger(RowRejudger):
         stored: LibraryValue | None,
         verified: bool,
         placeholders: PlaceholderTable | None,
+        decided: bool = False,
     ) -> Settled | None:
         """(fork) 用本人各站快照 (身份核对没通过的不算) 定生日 / 三围的冲突."""
         unused = {r.site for r in records if r.status and r.status != "accepted"}
@@ -291,12 +308,15 @@ class ActorFieldRejudger(RowRejudger):
             order=order,
             tiers=self._hot.actor_scraping.birthday_source_tiers,
             verified=verified,
+            decided=decided,
         )
 
     async def _judge_source(
         self, row: ActorFieldReview, actor: Any, records: Sequence[Any]
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         """(fork) 来源页面待审 (``UNVERIFIED`` / ``SUSPECT``), 规则见 ``aggregate/actor_unverified.py``."""
+        if row.field == SPLIT_REVIEW_FIELD:
+            return RejudgeOutcome.KEEP, "是不是混了两个人要人定: 拆开, 或确认就是一个人", {}
         site = row.field.partition(":")[2]
         snapshot = (actor.raw or {}).get(site)
         if not site or not isinstance(snapshot, dict):
@@ -316,9 +336,20 @@ class ActorFieldRejudger(RowRejudger):
                 with contextlib.suppress(ValueError):
                     verified[other.site] = ActorMetadata.model_validate(page)
         refs = await self._repo.get_actor_film_refs(actor.id)
+        adopted: dict[str, ActorMetadata] = {}
+        for other in records:
+            page = (actor.raw or {}).get(other.site)
+            if other.status == "accepted" and isinstance(page, dict):
+                with contextlib.suppress(ValueError):
+                    adopted[other.site] = ActorMetadata.model_validate(page)
+        shared = await self._repo.films_listed_by_many(
+            {fold_number(n) for n in meta.film_numbers if n}, actors=COMPILATION_ACTORS
+        )
         assessment = assess_film_overlap(meta, refs)
         claimed = record is not None and bool((record.detail or {}).get(CLAIM_HELD))  # 别人也采用着的页面不只看重合
-        proof = chain_evidence(site, meta, verified, refs, actor.name)
+        proof = chain_evidence(site, meta, verified, refs, actor.name, adopted=adopted, shared=shared)
+        if proof is not None and proof.weak and assessment.evidence is not Evidence.CONFIRMED:
+            return RejudgeOutcome.KEEP, f"{proof.reason}, 不够认定又没有旁证: 留给人工", {}
         if not claimed and (
             assessment.evidence is Evidence.CONFIRMED
             or (assessment.evidence is Evidence.NONE and proof is not None and identity_key(meta.name or "") != "")
@@ -331,11 +362,11 @@ class ActorFieldRejudger(RowRejudger):
             )
         resolution, reason = not_adopted(meta, verified, refs, record.reason if record else row.reason)
         base = draft_fingerprint(ActorFieldReviewDraft(row.field, row.kind, row.candidates, None, ""))
-        return (
-            RejudgeOutcome.AUTO,
-            reason,
-            {"resolution": resolution, "fingerprint": f"{base}+{evidence_digest(meta, verified, refs)}"},
-        )
+        fingerprint = f"{base}+{evidence_digest(meta, verified, refs)}"
+        assert row.id is not None
+        if await self._repo.actor_field_close_undone(row.id, fingerprint):
+            return RejudgeOutcome.KEEP, "撤销过这次结案, 依据没变, 留给人定", {}
+        return RejudgeOutcome.AUTO, reason, {"resolution": resolution, "fingerprint": fingerprint}
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[ActorFieldReview], None]:
         from ...db.repo_types import _utcnow

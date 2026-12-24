@@ -43,8 +43,13 @@ def test_page_id_given_by_verified_page_adopts() -> None:
 
 
 def test_films_shared_with_verified_page_adopt() -> None:
-    res = _resolve(_other(film_numbers=["OUT-100", "ZZZ-001"]))
+    res = _resolve(_other(film_numbers=["OUT-100", "ZZZ-001"]), _verified(birthday="1990-05-05"))
     assert res.status["javdb"] is SiteStatus.ACCEPTED
+
+
+def test_one_shared_film_without_corroboration_stays_pending() -> None:
+    res = _resolve(_other(film_numbers=["OUT-100", "ZZZ-001"]))
+    assert res.status["javdb"] is not SiteStatus.ACCEPTED and "javdb" not in res.closures
 
 
 def test_generic_name_needs_two_shared_films() -> None:

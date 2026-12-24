@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
     from amane.media import ResourceStore
 
-_NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+_NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)  # 晚于各站「旧的没有作废」的时间
 
 
 @pytest_asyncio.fixture

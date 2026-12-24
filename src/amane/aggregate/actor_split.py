@@ -78,8 +78,9 @@ def plan_split(
     pages: Sequence[SplitPage],
     *,
     taken_names: Collection[str] = (),
+    forced: bool = False,
 ) -> SplitPlan:
-    """``taken_names``: 库里别的演员的展示名."""
+    """``taken_names``: 库里别的演员的展示名. ``forced``: 用户认定是两个人, 不要求独立证据 (其余限制照旧)."""
     by_id: dict[str, list[SplitFilm]] = {}
     for film in films:
         for pid in {pid for pid, _ in film.credits}:
@@ -140,7 +141,7 @@ def plan_split(
         "covering_pages": covering,
         "pages_listing_both": listed_both,
     }
-    if not (names_apart and not covering and (two_entries or far)):
+    if not forced and not (names_apart and not covering and (two_entries or far)):
         missing = []
         if not names_apart:
             missing.append(f"页面 {'、'.join(listed_both)} 同时写着两个名字")

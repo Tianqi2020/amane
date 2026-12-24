@@ -1,4 +1,5 @@
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
 from typing import Annotated
 
 import structlog
@@ -10,6 +11,7 @@ from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summar
 from ...config.manager import ConfigManager
 from ...db import MediaFile, Repository
 from ...db.models import (  # (fork)
+    RESULT_REDO_KEY,
     TASK_CANCEL_ERROR,
     SortOrder,
     Task,
@@ -19,6 +21,7 @@ from ...db.models import (  # (fork)
     TaskType,
     system_cancel_error,
 )
+from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind, ScrapePart
 from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
@@ -27,6 +30,7 @@ from ...rescue_permanent import is_permanent_row  # (fork)
 from ...scheduler import pause_state  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...task_warnings import from_result as warnings_from_result  # (fork)
+from ...transient import RESULT_KEY as TRANSIENT_RESULT_KEY  # (fork)
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
@@ -177,6 +181,8 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "translation_failed": t.id in failed_ids,
                     "rescue_failed": t.id in rescue_failed_ids,  # (fork)
                     "warning_count": sum(w.count for w in warnings_from_result(t.result)),  # (fork)
+                    **_retry_fields(t),  # (fork)
+                    "redo_available": t.status is TaskStatus.DONE and RESULT_REDO_KEY in (t.result or {}),  # (fork)
                     "retried_by": task_retried_by(t),  # (fork)
                     "error_kind": task_error_kind(t),  # (fork)
                     "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),
@@ -184,6 +190,17 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
             )
         )
     return items
+
+
+def _retry_fields(task: Task) -> dict[str, object]:
+    """(fork) 排队中的自动再试: 第几次、最早什么时候开始."""
+    state = (task.result or {}).get(TRANSIENT_RESULT_KEY) if task.status is TaskStatus.QUEUED else None
+    if not isinstance(state, dict) or not state.get("count"):
+        return {}
+    return {
+        "retry_attempt": int(state["count"]),
+        "retry_at": datetime.fromtimestamp(float(state.get("not_before") or 0), UTC),
+    }
 
 
 async def _rescue_failures_of(repo: RepoDep, task: Task, config: ConfigManager | None) -> list[TaskRescueFailure]:
@@ -217,6 +234,7 @@ async def _to_resp(repo: RepoDep, task: Task, config: ConfigManager | None = Non
         update={  # (fork)
             "rescue_failures": await _rescue_failures_of(repo, task, config),
             "warnings": warnings_from_result(task.result),
+            "error_detail": (task.result or {}).get(ERROR_DETAIL_KEY),
         }
     )
     if task.result is None:
@@ -250,6 +268,7 @@ async def list_tasks(
     rescue_failed: Annotated[
         bool, Query(description="(fork) Only chains containing a task with an unresolved fallback-site failure")
     ] = False,
+    has_warnings: Annotated[bool, Query(description="(fork) Only chains containing a task with step problems")] = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     sort_by: Annotated[TaskSortField, Query(description="Sort field")] = TaskSortField.CREATED_AT,
@@ -270,6 +289,7 @@ async def list_tasks(
             roots_only=True,
             translation_failed=translation_failed,
             rescue_failed=rescue_failed,  # (fork)
+            has_warnings=has_warnings,  # (fork)
         )
     )
     total = (
@@ -281,6 +301,7 @@ async def list_tasks(
             roots_only=True,
             translation_failed=translation_failed,
             rescue_failed=rescue_failed,  # (fork)
+            has_warnings=has_warnings,  # (fork)
         )
     )
     return TaskListResponse(items=await _decorate_tasks(repo, items, TaskListItem), total=total)
@@ -698,6 +719,19 @@ async def get_task(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskRespon
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     return await _to_resp(repo, task, config)
+
+
+@router.post("/{task_id}/redo-failed", status_code=202)
+async def redo_failed_items(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskResponse:
+    """(fork) 「完成但有问题」的任务: 只把没做成的那部分重新做一遍."""
+    task = await repo.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    payload = (task.result or {}).get(RESULT_REDO_KEY)
+    if task.status is not TaskStatus.DONE or not isinstance(payload, dict) or task_retried_by(task) is not None:
+        raise HTTPException(status_code=409, detail="这个任务没有可重做的失败项, 或已经重做过")
+    created = await repo.retry_tasks([task], payloads={task.id: payload})
+    return await _to_resp(repo, created[0], config)
 
 
 @router.get("/{task_id}/log")

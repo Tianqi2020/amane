@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from ... import failures  # (fork)
 from ...app.runtime import AppRuntime
 from ...db.models import (
+    ActorFieldReviewStatus,
     ImageReview,
     ImageReviewKind,
     ImageReviewResolution,
@@ -21,9 +22,11 @@ from ...db.models import (
 )
 from ...db.repo_types import WriteMode
 from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewGroupRows, ImageReviewRow
+from ...db.repos.actor_field_reviews import SPLIT_REVIEW_FIELD  # (fork)
 from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
+from ...handlers.actor_scrape import unheld_split  # (fork)
 from ...handlers.models import ActorScrapePayload, CacheKind
 from ...handlers.organize_preflight import OrganizeGate, organize_preflight
 from ...handlers.unresolved import enabled_kinds
@@ -44,6 +47,7 @@ from ..models.unresolved_reviews import (
     ImageReviewListResponse,
     ImageReviewResolveRequest,
     ImageReviewResolveResponse,
+    UnresolvedCountResponse,
     UnresolvedFilm,
     UnresolvedGateHit,
     UnresolvedItemResponse,
@@ -68,6 +72,13 @@ def item_key_of(item: UnresolvedItem) -> tuple[str, str]:
 
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
+
+
+@router.get("/unresolved/count")
+async def count_unresolved(repo: RepoDep, config: ConfigDep) -> UnresolvedCountResponse:
+    """只数被挡的影片: 不跑 ``organize_preflight``."""
+    summary = await repo.unresolved_summary(enabled_kinds(config.hot))
+    return UnresolvedCountResponse(blocked_films=summary.blocked_films)
 
 
 @router.get("/unresolved")
@@ -108,6 +119,7 @@ async def list_unresolved(
                         tab=item.tab,
                         ref_id=item.ref_id,
                         subject=item.subject,
+                        split=item.split,  # (fork)
                         after_release=item_key_of(item) in new,
                     )
                     for item in items
@@ -223,6 +235,27 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
         ),
     )
     return ActorFieldResolveResponse(id=review_id, status=row.status.value)
+
+
+@router.post("/actor-field/{review_id}/split")
+async def split_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldResolveResponse:
+    """(fork) 「可能混了两个人」的待审选「拆开」: 走现成的拆分 (可在演员的修改记录里撤销), 两个条目各按缓存重算一次."""
+    rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
+    review = next((r for r in rows if r.id == review_id and r.field == SPLIT_REVIEW_FIELD), None)
+    if review is None:
+        raise HTTPException(status_code=404, detail="没有这条待定的拆分")
+    plan = await unheld_split(repo, await repo.plan_actor_split(review.actor_id, forced=True))
+    if plan.action != "split":
+        raise HTTPException(status_code=409, detail=f"不能自动拆开: {plan.reason}")
+    new_id = await repo.split_actor(review.actor_id, plan, applied_by="user")
+    if new_id is None:
+        raise HTTPException(status_code=409, detail="拆分计划已过时, 请刷新后再试")
+    row = await repo.resolve_actor_field_review(review_id, "split")
+    for actor_id in (review.actor_id, new_id):
+        await repo.create_task(
+            task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id, offline=True)
+        )
+    return ActorFieldResolveResponse(id=review_id, status=row.status.value if row else "resolved")
 
 
 def _image_item(row: ImageReviewRow) -> ImageReviewItem:
@@ -460,11 +493,11 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
         )
     except Exception as exc:
         logger.warning("crop poster from chosen cover failed", metadata_id=review.metadata_id, exc_info=True)
-        failures.note(  # (fork)
-            f"chosen_cover:{review.metadata_id}",
-            f"按所选封面裁海报没做成 (影片 {review.metadata_id}), 海报还是旧图",
-            exc,
-            threshold=1,
+        failures.item(  # (fork)
+            "chosen_cover",
+            review.metadata_id,
+            "有 {n} 部影片按所选封面裁海报没做成, 海报还是旧图",
+            f"影片 {review.metadata_id}: {exc}",
             hint="请到影片页手动换海报",
         )
     if poster is not None:

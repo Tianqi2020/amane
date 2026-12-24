@@ -27,7 +27,7 @@ from ..parsing import parse_file_info
 from ..utils.settle import settle_before_cancel
 from ._common import LibraryTaskLocks
 from .models import NfoFieldSyncPayload, NfoFieldSyncResult, OrganizePayload
-from .protocol import FollowupTask, TaskHandler, TaskResult
+from .protocol import FollowupTask, RetryPlan, TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -119,6 +119,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
 
     async def handle(self, payload: NfoFieldSyncPayload) -> TaskResult[NfoFieldSyncResult]:
+        failed_ids: list[int] = []  # (fork) 「重做失败项」只改这几部
         renames = [r for r in payload.renames if r.kind in NFO_SYNC_KINDS and r.old != r.new]
         result = NfoFieldSyncResult()
         metadata = {m.id: m for m in await self._repo.get_metadata_by_ids(payload.metadata_ids) if m.id is not None}
@@ -143,6 +144,8 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                     else:
                         outcome = await self._patch_one(media, metadata.get(media.metadata_id or 0), library, renames)
                         self._count(result, outcome)
+                        if outcome not in (FileMarksNfoOutcome.CHANGED, FileMarksNfoOutcome.UNCHANGED):  # (fork)
+                            failed_ids.append(media.metadata_id or 0)
                     done += 1
                     await self.report_progress(done, len(files), f"{done}/{len(files)}")
 
@@ -150,7 +153,11 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         by_library = {lib: [m for m in group if m.id not in held] for lib, group in by_library.items()}
         followups = self._organize_followups(payload, renames, by_library, libraries)
         result.reorganize_tasks = len(followups)
-        return TaskResult(success=True, result=result, followups=followups)
+        again = None
+        if ids := sorted({i for i in failed_ids if i}):  # (fork)
+            retry_payload = payload.model_copy(update={"metadata_ids": ids}).model_dump(mode="json")
+            again = RetryPlan("NFO 找不到或写不进", retry_payload, len(ids), network=False)
+        return TaskResult(success=True, result=result, followups=followups, retry=again)
 
     @staticmethod
     def _count(result: NfoFieldSyncResult, outcome: FileMarksNfoOutcome) -> None:

@@ -1324,8 +1324,9 @@ class ScrapingConfig(SettingsModel):
         ),
     )
     online_backfill: bool = Field(  # (fork)
-        default=True,
+        default=False,
         description=(
+            "开了会用登录账号 (JavDB、JavLibrary 等) 自动访问这些站. "
             "缺项 (含导演、系列、评分、预告片、厂牌、演员、剧照、简介) 而还有来源没问过的影片与演员, 低优先级自动补问: 只问没答复过的来源, "
             "不整理; 有请求预算的来源最多用掉一半, 正常任务排队时让位. 关闭后立即停止 (排着的也跳过), 缺项只按必需项补查"
         ),

@@ -12,9 +12,11 @@
 目录由启动时 ``set_archive_dir`` 指定 (数据目录下的 ``archive``); 没指定 (例如单元测试) 时什么也不写.
 """
 
+import contextlib
 import hashlib
 import json
 import threading
+import time
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,12 +61,40 @@ def _unarchivable(error: Exception) -> None:
 
 _lock = threading.Lock()
 _archive_dir: Path | None = None
+_blocked = False  # (fork) 上次写归档遇到磁盘错误, 还没证实能写了
+_probed = 0.0
+PROBE_INTERVAL_S = 60.0
+_PROBE_BYTES = 4 * 1024 * 1024
+
+
+def archive_blocked() -> bool:
+    """(fork) 归档现在写不进 (任务系统据此暂停认领联网刮削). 每分钟试写一次, 写得进就放行并撤掉告警."""
+    global _blocked, _probed
+    if not _blocked or _archive_dir is None:
+        return False
+    if time.monotonic() - _probed < PROBE_INTERVAL_S:
+        return True
+    _probed = time.monotonic()
+    probe = _archive_dir / ".write-probe"
+    try:
+        _archive_dir.mkdir(parents=True, exist_ok=True)
+        with probe.open("wb") as handle:
+            handle.write(bytes(_PROBE_BYTES))
+    except OSError:
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            probe.unlink(missing_ok=True)
+    _blocked = False
+    failures.ok("raw_archive")
+    return False
 
 
 def set_archive_dir(path: Path | None) -> None:
     """指定归档目录 (启动时设为数据目录下的 ``archive``); ``None`` 关闭归档."""
-    global _archive_dir
+    global _archive_dir, _blocked
     _archive_dir = path
+    _blocked = False
 
 
 def get_archive_dir() -> Path | None:
@@ -145,10 +175,19 @@ def _append_many(prefix: str, rows: Sequence[dict[str, Any]], *, now: datetime) 
             error=str(exc),
         )
         if isinstance(exc, OSError):
-            failures.note("raw_archive", "旧值归档写不进, 相关资料暂不覆盖", exc, threshold=1, hint=failures.AUTO_RETRY)
+            global _blocked, _probed
+            _blocked, _probed = True, time.monotonic()
+            failures.note(
+                "raw_archive",
+                "旧值归档写不进: 相关资料暂不覆盖, 新的刮削暂停, 能写了自动继续",
+                exc,
+                threshold=1,
+                hint=failures.AUTO_RETRY,
+            )
             raise ArchiveWriteError(exc) from exc
         _unarchivable(exc)
         return False
+    _blocked = False
     failures.ok("raw_archive")
     return True
 

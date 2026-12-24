@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from ..db.models import Metadata
     from .store import LineageStore
 
-_ROW_META = frozenset({"id", "created_at", "superseded_at", "superseded_by", "source", "decided_by", "code_version"})
+_ROW_META = frozenset({"id", *ao.COMMON_COLUMNS})
 
 
 def _plain(value: Any) -> Any:
@@ -48,7 +48,7 @@ async def settle_adopted(store: LineageStore, metadata: Metadata) -> None:
         return
     left = unadopted_fields(changed, unpack_detail(row.get("detail")).get("fields", {}), stored_values(metadata))
     new = {k: v for k, v in row.items() if k not in _ROW_META}
-    new["note"] = f"采用后仍是原值: {'、'.join(left)}" if left else "已采用 (或保留原值: 候选没有多出内容)"
+    note = f"采用后仍是原值: {'、'.join(left)}" if left else "已采用 (或保留原值: 候选没有多出内容)"
     new["status"] = "differs" if left else "same"
     new["changed_fields"] = json.dumps(left)
-    await save_results(store, [new])
+    await save_results(store, [new], note=note)

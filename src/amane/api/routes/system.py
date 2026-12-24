@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request, Response
+from pydantic import BaseModel
 
+from ... import failures
+from ...app.alerts import CODE_MANUAL_OPS_RECOVERED, raise_recovery_alert
+from ...handlers.op_recovery import RecoveryReport, offline_count, retry_offline_ops
+from ...library import op_intents
 from ...release import is_newer
 from ...version import get_version
-from ..deps import ConfigDep, RuntimeDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import DesktopResponse, ReleaseResponse, SystemAlertResponse, SystemAlertsResponse
+
+
+class AlertDismissRequest(BaseModel):
+    key: str
+
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -56,6 +67,33 @@ async def get_release(runtime: RuntimeDep) -> ReleaseResponse:
         html_url=snapshot.html_url,
         newer=is_newer(latest, current) if latest is not None else False,
     )
+
+
+@router.post("/alerts/manual-ops/dismiss", status_code=204)
+async def dismiss_manual_ops_alert(runtime: RuntimeDep) -> None:
+    """(fork) 中断的写盘操作里拿不准、保留的记录, 用户处理完后消掉: 只删记录, 不碰任何文件. 盘读不到的记录不删."""
+    op_intents.dismiss_kept()
+    runtime.alerts.clear(CODE_MANUAL_OPS_RECOVERED)
+    left = [r["kept"] for r in op_intents.pending() if r.get("offline")]
+    raise_recovery_alert(runtime.alerts, RecoveryReport(kept=left), offline=len(left))
+
+
+@router.post("/alerts/manual-ops/retry", status_code=204)
+async def retry_manual_ops(runtime: RuntimeDep, repo: RepoDep) -> None:
+    """(fork) 盘接上后再处理一次读不到而留下的记录. 按库 id 升序持有全部库锁, 与整理、删除、弃置互斥."""
+    libraries = await repo.list_libraries()
+    async with AsyncExitStack() as stack:
+        for library_id in sorted(lib.id for lib in libraries if lib.id is not None):
+            await stack.enter_async_context(await runtime.library_locks.get(library_id))
+        report = await retry_offline_ops(repo)
+    runtime.alerts.clear(CODE_MANUAL_OPS_RECOVERED)
+    raise_recovery_alert(runtime.alerts, report, offline=offline_count())
+
+
+@router.post("/alerts/background/dismiss", status_code=204)
+async def dismiss_background_alert(body: AlertDismissRequest) -> None:
+    """(fork) 后台出错告警点「知道了」: 撤掉这一条, 计数清零; 再出错会重新报."""
+    failures.dismiss(body.key)
 
 
 @router.get("/alerts", response_model=SystemAlertsResponse)

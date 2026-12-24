@@ -4,7 +4,8 @@
   "status": {
     "pending": "Pending",
     "llm": "Decided by LLM",
-    "manual": "Decided manually"
+    "manual": "Decided manually",
+    "superseded": "History"
   },
   "columns": {
     "number": "Number",
@@ -373,7 +374,7 @@
     "nothingHandled": "Nothing to retry: already handled or no longer pending"
   },
   "costars": {
-    "hint": "When the cast list is not empty but other sources list co-stars missing from it: those listed by at least two independent sources are added automatically; this tab holds the ones listed by a single source or whose name matches several people. Adopted ones are added on the next re-scrape; rejected ones are not added again.",
+    "hint": "When the cast list is not empty but other sources list co-stars missing from it: those listed by at least two independent sources are added automatically; this tab holds the ones listed by a single source or whose name matches several people. Adopting recomputes the movie and adds them to the cast; rejected ones are not added again.",
     "empty": "No co-star records",
     "done": "Done",
     "status": {
@@ -397,13 +398,25 @@
       "profile_backed": "Listed by one source; the actor has a profile, photo or credits in the library",
       "duplicate_suspect": "Possibly the same person as an online name",
       "previously_listed": "In the library before, missing from this list",
+      "no_longer_conflict": "No longer conflicting after recompute",
+      "superseded": "Replaced by a newer record",
+      "unrevoked": "Revocation undone",
       "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
       "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
       "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
       "possible_rename": "Listed by a fallback site, but the head count matches the list: possibly another name of someone already listed, please confirm",
       "count_mismatch": "Listed by one source only, and adding her would not match the headcount in the title; please confirm",
       "official_count_matched": "Not in the official cast, whose size equals the headcount in the title, so she was not added; please confirm",
-      "short_name": "Very short name (common among amateurs), one source only: please confirm"
+      "short_name": "Very short name (common among amateurs), one source only: please confirm",
+      "official_complete": "The official cast is complete (headcount in the title) and does not list her: not added; adopt to override",
+      "mirror_only": "Besides the official cast only javbus lists her, while the wiki and avwiki / avbase have this film without her: not added; adopt to override",
+      "mirror_unchecked": "Only javbus lists her besides the official cast, and the wiki entry was not fetched or this is a compilation: please confirm",
+      "before_debut": "An actor page lists this film, but it was released before her earliest work: please confirm",
+      "same_person": "Another spelling or former name of someone already listed",
+      "replaced_by_full_name": "The official source gives a first name only; the list already has the full name",
+      "unverified_credit": "The official credit matches nobody (alias or character name); the real cast agreed by other sites is used",
+      "actor_pages": "No film source lists her, but two or more actor profile pages list this film",
+      "list_backed": "More than half of the same list is confirmed by their own profile pages"
     },
     "actions": {
       "adopt": "Adopt",
@@ -515,6 +528,8 @@
     "collapse": "Collapse",
     "go": "Handle",
     "confirmKeep": "Keep current value",
+    "splitActor": "Split",
+    "samePerson": "One person",
     "confirmSame": "Same person",
     "actorResolved": "Confirmed",
     "kind": {

@@ -4,7 +4,8 @@
   "status": {
     "pending": "待审核",
     "llm": "LLM 已判定",
-    "manual": "已人工选定"
+    "manual": "已人工选定",
+    "superseded": "历史记录"
   },
   "columns": {
     "number": "番号",
@@ -369,7 +370,7 @@
     "nothingHandled": "没有可重试的条目: 已被处理或不再待审"
   },
   "costars": {
-    "hint": "名单已有人、别的来源又列了不在名单里的共演时: 至少两个独立来源都列了的已自动补入; 这里是只有一个来源列了、或名字对应多个人 (身份定不下) 的. 采纳后下次重刮补进名单, 驳回后重刮不再补.",
+    "hint": "名单已有人、别的来源又列了不在名单里的共演时: 至少两个独立来源都列了的已自动补入; 这里是只有一个来源列了、或名字对应多个人 (身份定不下) 的. 采纳后自动重算这部片, 补进名单, 驳回后重刮不再补.",
     "empty": "没有共演记录",
     "done": "已处理",
     "status": {
@@ -393,13 +394,25 @@
       "profile_backed": "只有一个来源列了, 演员库里这个人有资料 / 头像 / 作品",
       "duplicate_suspect": "疑似与网上写法是同一人",
       "previously_listed": "库里原有、这次名单没有",
+      "no_longer_conflict": "重算后不再有冲突",
+      "superseded": "被新一条替代",
+      "unrevoked": "已撤销撤回",
       "male_protected": "别的片标男, 但带变性者标记或本片是变性题材, 请确认",
       "reference_only": "只有 JavLibrary 列了, 它的演员栏只作参考, 另一个站也列出才补",
       "ts_signal": "带变性者 (TS) 迹象, 不自动补, 请确认",
       "possible_rename": "兜底站列了她, 但人数与名单相等, 可能是名单里某人的改名, 请确认是不是另一个人",
       "count_mismatch": "只有一个来源列了, 补进来后人数与片名写的对不上, 请确认",
       "official_count_matched": "官方名单没列她, 而官方名单的人数正好等于片名写的人数, 按官方名单没有写入; 请确认",
-      "short_name": "名字很短 (素人常见), 只有一个来源列了, 请确认"
+      "short_name": "名字很短 (素人常见), 只有一个来源列了, 请确认",
+      "official_complete": "官方名单完整且人数对上 (片名写明的人数), 里面没有她, 不收; 认为该收可点采纳",
+      "mirror_only": "官方之外只有 javbus 写了她, 素人百科和 avwiki / avbase 都有这部片而没列她, 不收; 认为该收可点采纳",
+      "mirror_unchecked": "只有 javbus 在官方之外写了她, 素人百科没取到这部片或这是总集编, 定不了, 请确认",
+      "before_debut": "演员页列了本片, 但本片发行早于她最早的作品, 请确认",
+      "same_person": "是名单里某人的另一种写法或旧名",
+      "replaced_by_full_name": "官方只写名, 名单里已换成全名",
+      "unverified_credit": "官方署名查无其人 (化名 / 角色名), 按别的站一致给出的真人",
+      "actor_pages": "影片来源都没列, 两个以上演员资料页的作品表有本片",
+      "list_backed": "同一份名单过半已由本人资料页证实"
     },
     "actions": {
       "adopt": "采纳",
@@ -503,6 +516,8 @@
     "collapse": "收起",
     "go": "去处理",
     "confirmKeep": "确认保留现值",
+    "splitActor": "拆开",
+    "samePerson": "就是一个人",
     "confirmSame": "确认是同一人",
     "actorResolved": "已确认",
     "kind": {

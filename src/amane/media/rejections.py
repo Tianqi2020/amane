@@ -15,6 +15,7 @@ from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
 import structlog
@@ -22,13 +23,26 @@ import structlog
 if TYPE_CHECKING:
     from pathlib import Path
 
-__all__ = ["RETRY_DAYS", "RULE_VERSION", "Rejection", "RejectionLedger", "retry_requested", "retry_scope"]
+__all__ = [
+    "NEW_PLACEHOLDER_DAYS",
+    "RETRY_DAYS",
+    "RULE_VERSION",
+    "Rejection",
+    "RejectionLedger",
+    "placeholder_retry_days",
+    "release_scope",
+    "retry_requested",
+    "retry_scope",
+]
 
 logger = structlog.get_logger()
 
 RULE_VERSION = 1
 """占位图 / 水印 / 尺寸判定规则的版本."""
 RETRY_DAYS = 30
+NEW_PLACEHOLDER_DAYS = 3
+"""新片 (发行 ``NEW_RELEASE_DAYS`` 天内, 或发行日不详) 的占位图隔这么久就再试: 正式封面随时会换上."""
+NEW_RELEASE_DAYS = 90
 _FILE = "image_rejections.json"
 _FLUSH_SECONDS = 5.0
 
@@ -45,6 +59,27 @@ def retry_scope(active: bool = True) -> Generator[None]:
         _retry.reset(token)
 
 
+_release: ContextVar[str | None] = ContextVar("amane_image_release", default=None)
+
+
+@contextmanager
+def release_scope(release: str | None) -> Generator[None]:
+    """这段里取的是发行日为 ``release`` 的那部片的图."""
+    token = _release.set(release)
+    try:
+        yield
+    finally:
+        _release.reset(token)
+
+
+def placeholder_retry_days() -> int:
+    try:
+        released = date.fromisoformat((_release.get() or "")[:10])
+    except ValueError:
+        return NEW_PLACEHOLDER_DAYS
+    return NEW_PLACEHOLDER_DAYS if (datetime.now(UTC).date() - released).days <= NEW_RELEASE_DAYS else RETRY_DAYS
+
+
 def retry_requested() -> bool:
     return _retry.get()
 
@@ -58,6 +93,8 @@ class Rejection:
     sha256: str | None = None
     version: int = RULE_VERSION
     at: float = 0.0
+    placeholder: bool = False
+    """占位图: 重试间隔看发行日."""
 
 
 class RejectionLedger:
@@ -80,12 +117,24 @@ class RejectionLedger:
     def lookup(self, url: str) -> Rejection | None:
         """仍然有效的拒收记录; 过期或规则版本不同返回 ``None``."""
         item = self._items.get(url)
-        if item is None or item.version != RULE_VERSION or time.time() - item.at >= RETRY_DAYS * 86400:
+        if item is None or item.version != RULE_VERSION:
+            return None
+        days = placeholder_retry_days() if item.placeholder else RETRY_DAYS
+        if time.time() - item.at >= days * 86400:
             return None
         return item
 
-    def note(self, url: str, check: str, reason: str, *, stamped: bool = False, sha256: str | None = None) -> None:
-        self._items[url] = Rejection(check, reason, stamped, sha256, RULE_VERSION, time.time())
+    def note(
+        self,
+        url: str,
+        check: str,
+        reason: str,
+        *,
+        stamped: bool = False,
+        sha256: str | None = None,
+        placeholder: bool = False,
+    ) -> None:
+        self._items[url] = Rejection(check, reason, stamped, sha256, RULE_VERSION, time.time(), placeholder)
         self._changed()
 
     def forget(self, url: str) -> None:

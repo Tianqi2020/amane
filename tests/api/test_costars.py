@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.db.models import TaskType
+
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
 
@@ -86,7 +88,7 @@ async def test_previously_listed_pending_rows_are_no_longer_kept_by_the_next_rep
     )
     await repo.replace_costar_records(meta.id, [])
     items = (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
-    assert items == []
+    assert [(i["status"], i["reason"]) for i in items] == [("withdrawn", "no_longer_conflict")] * 2
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -128,3 +130,17 @@ async def test_pending_group_by_actor_and_decide_the_whole_group(repo: Repositor
     assert (await client.get("costars/groups")).json()["total"] == 1
     missing = await client.post("costars/groups/decide", json={"name": "甲", "action": "revoke"})
     assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_adopt_queues_an_offline_recompute_of_that_film(repo: Repository, client: AsyncClient) -> None:
+    """(fork) 采纳后名单马上更新: 排一次这部片的缓存重算 (不联网、不整理)."""
+    meta = await repo.upsert_metadata(number="ZZZ-009", actors=["甲"])
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("乙", "pending", "single_source")])
+    record = (await client.get("costars", params={"status": "pending"})).json()["items"][0]
+    assert (await client.post(f"costars/{record['id']}/adopt")).status_code == 200
+    tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE], limit=10)
+    assert [(t.payload["number"], t.payload["offline"], t.payload["no_organize"]) for t in tasks] == [
+        ("ZZZ-009", True, True)
+    ]

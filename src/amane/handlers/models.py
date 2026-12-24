@@ -152,6 +152,8 @@ class ScrapePayload(BaseModel):
     only_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
     没点名的兜底来源也不请求 (点名的兜底站照常按第三段触发条件请求). 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""
+    ask_named: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) ``only_sites`` 点名的兜底站不看第三段触发条件也请求 (规则登记后的一次性补取用)."""
     no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
     """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关.
     开启后既不链自动整理, 也不补排: 片长待审被这次刮削撤掉、或多段副本凑齐时都不为其余文件 / 分段排整理, 这些文件停在「已刮削未整理」, 等用户手动整理."""
@@ -1892,6 +1894,7 @@ class SeriesRefreshPayload(BaseModel):
         default=None, description="本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单"
     )
     catalog_id: int | None = Field(default=None, description="只刷新这个清单")
+    catalog_ids: list[int] = Field(default_factory=list, description="(fork) 只刷新这几个清单 (重做没刷新成的)")
     subscribed_only: bool = Field(
         default=False, description="只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用"
     )

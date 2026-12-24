@@ -424,8 +424,15 @@
       "series_catalog": "关联系列清单",
       "performer_flag": "变性 / 伪娘标记",
       "trusted_site": "认定过可信站",
-      "pending_costar": "在待审共演里"
-    }
+      "pending_costar": "在待审共演里",
+      "manual_id": "手填过编号",
+      "restored": "放回过"
+    },
+    "archived": "清掉过的条目",
+    "archivedNone": "还没有",
+    "restore": "放回",
+    "restoreFailed": "放回没做成",
+    "restoredMissing": "条目已放回, 但有 {{value}} 行连带记录没能写回"
   },
   "backups": {
     "show": "查看每份备份",
@@ -533,5 +540,31 @@
     "confirmWouldDelete": "确认后, 这 {{value}} 份以后会被清掉:",
     "confirmLater": "现在不删, 到下次自动清理时处理.",
     "confirmAutoOff": "自动清理关着, 只记下确认, 不会自动删."
+  },
+  "backfill": {
+    "title": "缺项补问",
+    "hint": "缺项的影片只问还没答复过的来源. 发起一次或开启自动补问都会用登录账号访问站点.",
+    "loadError": "读取补问状态失败",
+    "summary": "还有 {{remaining}} 部没问完, 今天问了 {{asked}} 部",
+    "running": "补问进行中 (未设每天份额)",
+    "runningShare": "补问进行中 (没设每天上限的登录站每天最多 {{share}} 次)",
+    "auto": "设置里的自动补问开着",
+    "idle": "没有进行中的补问",
+    "share": "每天份额 (可不填)",
+    "start": "发起补问",
+    "stop": "停止",
+    "stopped": "次数用完停下的片",
+    "retry": "重试",
+    "columns": {
+      "site": "站点",
+      "remaining": "剩余",
+      "asked": "今天已问",
+      "state": "卡在"
+    },
+    "blocked": {
+      "paused": "暂停或故障",
+      "unavailable": "账号不可用",
+      "budget": "份额用完"
+    }
   }
 }

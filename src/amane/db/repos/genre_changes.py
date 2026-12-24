@@ -66,7 +66,11 @@ class GenreChangesRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             stmt = (
                 select(FacetRuleChange)
-                .where(col(FacetRuleChange.kind) == FacetKind.TAG, col(FacetRuleChange.task_id).is_(None))
+                .where(
+                    col(FacetRuleChange.kind) == FacetKind.TAG,
+                    col(FacetRuleChange.task_id).is_(None),
+                    col(FacetRuleChange.change).in_(("added", "changed", "removed")),
+                )
                 .order_by(col(FacetRuleChange.id).desc())
                 .limit(limit)
             )

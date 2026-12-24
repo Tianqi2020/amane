@@ -37,22 +37,23 @@ async def test_worklog_row_queued_while_locked_and_written_later(
 
     with monkeypatch.context() as m:
         m.setattr(worklog, "_write_rows", locked)
-        await log.record(worklog.WorkResult.SUCCESS, number="AIAV-001", source="AIAV-001.mp4")
-        await log.record(worklog.WorkResult.SUCCESS, number="AIAV-002", source="AIAV-002.mp4")
+        await log.record(worklog.WorkResult.ORGANIZED, number="AIAV-001", source="AIAV-001.mp4")
+        await log.record(worklog.WorkResult.ORGANIZED, number="AIAV-002", source="AIAV-002.mp4")
     assert not (out / worklog.WORK_LOG_FILENAME).exists()
     monkeypatch.setattr(worklog, "_write_rows", real)
 
-    await log.record(worklog.WorkResult.SUCCESS, number="AIAV-003", source="AIAV-003.mp4")
+    await log.record(worklog.WorkResult.ORGANIZED, number="AIAV-003", source="AIAV-003.mp4")
 
     text = (out / worklog.WORK_LOG_FILENAME).read_text(encoding="utf-8-sig")
-    assert [n for n in ("AIAV-001", "AIAV-002", "AIAV-003") if text.count(n) == 1] == [
+    # 原路径列里也带番号, 按番号列数
+    assert [n for n in ("AIAV-001", "AIAV-002", "AIAV-003") if text.count(f"lib,{n},") == 1] == [
         "AIAV-001",
         "AIAV-002",
         "AIAV-003",
     ]
     assert text.index("AIAV-001") < text.index("AIAV-003")
-    await log.record(worklog.WorkResult.SUCCESS, number="AIAV-004", source="AIAV-004.mp4")  # 队列已清, 不重复补
-    assert (out / worklog.WORK_LOG_FILENAME).read_text(encoding="utf-8-sig").count("AIAV-001") == 1
+    await log.record(worklog.WorkResult.ORGANIZED, number="AIAV-004", source="AIAV-004.mp4")  # 队列已清, 不重复补
+    assert (out / worklog.WORK_LOG_FILENAME).read_text(encoding="utf-8-sig").count("lib,AIAV-001,") == 1
 
 
 async def test_sync_reads_file_list_after_taking_the_lock(repo: Repository, tmp_path: Path) -> None:

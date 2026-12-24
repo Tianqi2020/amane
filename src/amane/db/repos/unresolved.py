@@ -14,15 +14,17 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import cast
 
 from pydantic import ValidationError
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, func, text
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_basis import KIND_MANUAL, VOTE_FIELDS, basis_key, encode_basis
 from ...aggregate.actor_identity import snapshot_fingerprint
+from ...aggregate.actor_unverified import AUTO_UNVERIFIED  # (fork)
 from ...crawlers.actor import ActorMetadata
 from ..models import (
     Actor,
@@ -60,7 +62,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from ..series_state import active_names
-from .actor_field_reviews import ActorFieldReviewDraft, draft_fingerprint
+from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorFieldReviewDraft, draft_fingerprint
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 ALL_KINDS: frozenset[UnresolvedKind] = frozenset(UnresolvedKind)
@@ -140,6 +142,8 @@ class UnresolvedItem:
     """对应审核行 id (``nfo_field_reviews.id`` 等); 跳转时定位到这一条."""
     subject: str | None = None
     """挂在实体上的待审: 演员 / 片商等的名字."""
+    split: bool = False
+    """(fork) 「可能混了两个人」: 操作是拆开 / 就是一个人."""
     key: str = ""
     """按内容定的身份 (放行快照用): 不依赖审核行 id, 重刮 / 重新扫描换了行也认得出是同一个问题; 内容变了 (候选、取值变了) 就是新问题."""
 
@@ -243,8 +247,9 @@ class NonBlockingFacets:
 @dataclass(frozen=True)
 class PreflightInputs:
     pending: list[MediaFile]
-    """挂着影片、还没整理过的文件, 按 id 升序 (整理的处理顺序)."""
+    """挂着影片、还没整理过的文件, 按 id 升序 (整理的处理顺序). 只读了 ``PENDING_FILE_COLUMNS`` 这几列, 不是完整对象."""
     films: dict[int, Metadata]
+    """同上, 只有 ``PENDING_FILM_COLUMNS``; 要别的字段的调用方另取整行."""
     multi_file_films: frozenset[int]
     identity_files: frozenset[int]
     duration_films: frozenset[int]
@@ -576,35 +581,51 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
         return NonBlockingFacets(len(rows), dict(by_kind), sorted(numbers))
 
     async def preflight_inputs(self) -> PreflightInputs:
-        """整库推演整理门槛要用的行, 一次读出."""
+        """整库推演整理门槛要用的行, 一次读出. 只取用得到的列: 整行要解析站点快照等大段 JSON, 全库上万部要几十秒."""
+        organized = select(col(OrganizeHistory.media_file_id)).where(
+            col(OrganizeHistory.media_file_id) == col(MediaFile.id)
+        )
+        waiting = [col(MediaFile.metadata_id).is_not(None), ~organized.exists()]
         async with self._session() as session:
-            files = list(
-                (
-                    await session.exec(
-                        select(MediaFile).where(col(MediaFile.metadata_id).is_not(None)).order_by(col(MediaFile.id))
-                    )
-                ).all()
+            file_stmt = (
+                select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]  # 标注只到 4 列
+                    col(MediaFile.id),
+                    col(MediaFile.metadata_id),
+                    col(MediaFile.library_id),
+                    col(MediaFile.path),
+                    col(MediaFile.number),
+                )
+                .where(*waiting)
+                .order_by(col(MediaFile.id))
             )
-            organized = set((await session.exec(select(col(OrganizeHistory.media_file_id)))).all())
-            pending = [f for f in files if f.id not in organized]
-            films: dict[int, Metadata] = {}
-            for part in chunks(sorted({f.metadata_id for f in pending if f.metadata_id is not None})):
-                stmt = select(Metadata).where(col(Metadata.id).in_(part))
-                films.update({m.id: m for m in (await session.exec(stmt)).all() if m.id is not None})
+            pending = cast("list[MediaFile]", list((await session.exec(file_stmt)).all()))
+            film_stmt = select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
+                col(Metadata.id),
+                col(Metadata.number),
+                col(Metadata.series),
+                col(Metadata.studio),
+                col(Metadata.publisher),
+                col(Metadata.release),
+                col(Metadata.actors),
+            ).where(col(Metadata.id).in_(select(col(MediaFile.metadata_id)).where(*waiting)))
+            films = {row.id: cast("Metadata", row) for row in (await session.exec(film_stmt)).all()}
+            count_stmt = (
+                select(col(MediaFile.metadata_id))
+                .where(col(MediaFile.metadata_id).is_not(None))
+                .group_by(col(MediaFile.metadata_id))
+                .having(func.count() > 1)
+            )
+            multi = frozenset(m for m in (await session.exec(count_stmt)).all() if m is not None)
             identity = select(IdentityReview.media_file_id, IdentityReview.metadata_id, IdentityReview.kind).where(
                 col(IdentityReview.status) == IdentityReviewStatus.PENDING
             )
             reviews = (await session.exec(identity)).all()
             series_reviews = {r.media_file_id: r for r in (await session.exec(select(SeriesFolderReview))).all()}
             active = await active_names(session)
-        counts: dict[int, int] = defaultdict(int)
-        for f in files:
-            if f.metadata_id is not None:
-                counts[f.metadata_id] += 1
         return PreflightInputs(
             pending=pending,
             films=films,
-            multi_file_films=frozenset(m for m, n in counts.items() if n > 1),
+            multi_file_films=multi,
             identity_files=frozenset(f for f, _, kind in reviews if kind is IdentityReviewKind.NFO),
             duration_films=frozenset(m for _, m, kind in reviews if kind is IdentityReviewKind.DURATION),
             series_reviews=series_reviews,
@@ -797,6 +818,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                                     ref_id=row.id,
                                     subject=name,
                                     key=f"{row.actor_id}|{row.field}|{row.kind.value}|{fingerprint}",
+                                    split=row.field == SPLIT_REVIEW_FIELD,  # (fork)
                                 )
                             )
             if UnresolvedKind.ACTOR_UNSCRAPED in wanted:
@@ -980,7 +1002,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             blocked.update(r[0] for r in rows.all())
         return [f for f in files if f.path in blocked]
 
-    async def resolve_actor_field_review(self, review_id: int) -> ActorFieldReview | None:
+    async def resolve_actor_field_review(self, review_id: int, resolution: str = "kept") -> ActorFieldReview | None:
         """人工确认「保留库里现值」: 待审行结案并记下结论与时间 (之后的演员刮削候选没变就不重开).
 
         不存在返回 ``None``; 已经不是待审抛 ``ActorFieldAlreadyResolved`` (并发重复点击在写事务里判, 不重复写)."""
@@ -997,7 +1019,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                     ActorFieldReviewDraft(row.field, row.kind, row.candidates, row.kept_value, row.reason)
                 )
             row.status = ActorFieldReviewStatus.RESOLVED
-            row.resolution = "kept"
+            row.resolution = resolution
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
@@ -1025,7 +1047,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             row = await session.get(ActorFieldReview, review_id)
             if row is None:
                 return None
-            if row.status is not ActorFieldReviewStatus.PENDING:
+            # (fork) 程序按规则结掉的, 用户认得出是她时照样能采用
+            if row.status is not ActorFieldReviewStatus.PENDING and row.resolution not in AUTO_UNVERIFIED:
                 raise ActorFieldAlreadyResolved(review_id)
             if not row.field.startswith("source:"):
                 raise ValueError("只有演员资料来源待审可以确认是同一人")

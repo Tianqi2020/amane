@@ -15,13 +15,13 @@ import hashlib
 import re
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as _f
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import structlog
 from structlog.contextvars import bind_contextvars
@@ -54,6 +54,7 @@ from ..crawlers.queue_clock import (
     current_queue_clock,  # (fork, Q229)
 )
 from ..crawlers.same_number import node_undecided_scope
+from ..crawlers.series_kinds import _has_keyword as _has_compilation_word  # (fork)
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
@@ -137,6 +138,7 @@ from .cast_count import (  # (fork) 片名人数核对
     official_list_is_complete,
     stated_cast_size,
 )
+from .cast_ruling import PagePerson, rule_cast  # (fork) 出演名单收尾裁定
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     COMPLETE_CAST_SITES,
     COSTAR_AGREED,
@@ -269,6 +271,9 @@ from .stale import (
 from .stills_order import order_stills  # (fork)
 from .title_completion import complete_title, is_truncated  # (fork)
 
+if TYPE_CHECKING:
+    from ..db.repos.costars import FilmPageRow  # (fork)
+
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
 type RuleQuery = Mapping[FacetKind, Sequence[str]]
@@ -279,6 +284,7 @@ type CheckCostarIdentity = Callable[
     [Mapping[str, Collection[int]]], Coroutine[Any, Any, Mapping[str, tuple[str, frozenset[str]]]]
 ]
 type LoadActorIdentity = Callable[[Collection[str]], Coroutine[Any, Any, Mapping[str, ActorEntity]]]
+type LoadCastPages = Callable[[], Coroutine[Any, Any, Sequence[FilmPageRow]]]  # (fork)
 
 SCALAR_FIELDS: list[MetadataField] = [
     MetadataField.TITLE,
@@ -453,6 +459,7 @@ async def aggregate(
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
     maker_lexicon: MakerLexicon | None = None,  # (fork) 片商 / 发行商复合写法拆分的库内佐证 (``maker_composite``)
     series_census: SeriesCensus | None = None,  # (fork) 系列闸的库内佐证 (``series_gate``)
+    load_cast_pages: LoadCastPages | None = None,  # (fork) 资料页列了本片的演员 (``cast_ruling``)
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -488,6 +495,7 @@ async def aggregate(
         costar_narrow=costar_narrow,  # (fork)
         maker_lexicon=maker_lexicon,
         series_census=series_census,
+        load_cast_pages=load_cast_pages,  # (fork)
     )
 
     if not state.fetched:
@@ -662,8 +670,82 @@ def _replaced_costar_entry(replaced: ReplacedName) -> dict[str, Any]:
     return costar_entry(extra, CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
 
 
+async def _rule_cast(
+    state: ExecutionState, load_actor_identity: LoadActorIdentity | None, load_cast_pages: LoadCastPages | None
+) -> None:
+    """(fork) 主合并与共演补充之后, 拿全部网上来源裁定一次名单与共演记录 (``aggregate/cast_ruling.py``)."""
+    if not state.costar_record or not state.result.actors or MetadataField.ACTORS not in state.result.field_sources:
+        return
+    snapshots: dict[str, MediaMetadata] = {
+        key: data
+        for key, data in state.usable.items()
+        if data is not None and key.split(":", 1)[0] != str(SiteName.LOCAL_NFO)
+    }
+    for cand in state.rescue_candidates:
+        if MetadataField.ACTORS in cand.wanted:
+            snapshots.setdefault(cand.key, cand.data)
+    sources = [
+        (key, [a for a in data.actors if a.gender is not ActorGender.MALE])
+        for key, data in snapshots.items()
+        if data.actors
+    ]
+    raw_names: dict[str, list[str]] = {}
+    for key, data in snapshots.items():
+        original = state.fetched.get(key) or data
+        raw_names[key] = [str(a["name"]) for a in original.source_dump()["actors"]]
+    pages: list[PagePerson] = []
+    if load_cast_pages is not None:
+        try:
+            pages = [
+                PagePerson(*row[:4], mentioned_by=row[4] if len(row) == 5 else "") for row in await load_cast_pages()
+            ]
+        except Exception as error:
+            current().warning("cast pages unavailable", error=str(error))
+    males = [a for a in state.result.actors if a.gender is ActorGender.MALE]
+    listed = [a for a in state.result.actors if a.gender is not ActorGender.MALE]
+    await _load_names_identity(
+        load_actor_identity,
+        state,
+        [listed, *(actors for _, actors in sources), [FilmActor(name=p.name) for p in pages]],
+    )
+    ruling = rule_cast(
+        listed,
+        _all_costars(state),
+        sources,
+        raw_names,
+        state.actor_identity,
+        stated=_stated_headcount(state),
+        compilation=any(
+            (data.title and _has_compilation_word(data.title)) or any("総集" in t or "总集" in t for t in data.tags)
+            for data in snapshots.values()
+        ),
+        approved=state.approved_costars,
+        suppressed=state.suppressed_costars,
+        pages=pages,
+        protected=lambda name: _costar_protected(state, ExtraCostar(FilmActor(name=name), {}, ()), film=False),
+    )
+    state.ruled_costars = ruling.entries
+    if ruling.removed:
+        _drop_listed(state, set(ruling.removed))
+    for item, keys in ruling.added:
+        state.result.actors = [*state.result.actors, item]
+        state.actor_sources[item.name] = list(keys)
+        if keys:
+            state.result.item_sources.setdefault("actors", {})[item.name] = keys[0]
+    if ruling.removed or ruling.added:
+        current().info(
+            "cast ruled",
+            number=state.number,
+            removed=ruling.removed,
+            added=[item.name for item, _ in ruling.added],
+            males=len(males),
+        )
+
+
 def _all_costars(state: ExecutionState) -> list[dict[str, Any]]:
     """第二层的共演记录: 补入判定 (``state.costars``) 加上主合并拿掉的单站名字 (``state.held_costars``, 只在记待审开着时, 同名的以补入判定为准)."""
+    if state.ruled_costars is not None:  # (fork) 收尾裁定过的
+        return list(state.ruled_costars)
     out = list(state.costars)
     if not state.costar_record:
         return out
@@ -811,6 +893,8 @@ class ExecutionState:
     number: str
 
     fetched: dict[SourceKey, MediaMetadata | None] = _f(default_factory=dict)
+    snapshots: Mapping[SourceKey, dict] = _f(default_factory=dict)
+    """(fork) 传进来的库内快照 (没取到的站取日期、记链接时用)."""
     observations: list[SiteObservation] = _f(default_factory=list)
     """第一层观测: 真请求成功拿到快照的节点 (缓存复用的不收; 被排除 / held 的也收, 判定归第二层)."""
     attempts: list[FetchAttempt] = _f(default_factory=list)
@@ -953,6 +1037,8 @@ class ExecutionState:
     official_held: list[str] = _f(default_factory=list)
     """(fork) 主合并后按片名人数与完整官方名单转待审的名字 (``_hold_merged_by_official_count``): 待审行在 ``held_costars``;
     找共演缺口与补入候选时不再列他们 (结果不会变, 不为他们请求第三段). ``_resolve_actors`` 每次重算."""
+    ruled_costars: list[dict[str, Any]] | None = None
+    """(fork) 收尾裁定 (``_rule_cast``) 之后的共演记录; 没裁定过为 ``None``."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -1026,10 +1112,12 @@ async def execute_graph(
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
     maker_lexicon: MakerLexicon | None = None,  # (fork)
     series_census: SeriesCensus | None = None,  # (fork)
+    load_cast_pages: LoadCastPages | None = None,  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
     state = ExecutionState(
+        snapshots=snapshots,
         number=query.number,
         costar_supplement=costar_supplement,
         costar_narrow=costar_narrow,  # (fork)
@@ -1138,10 +1226,12 @@ async def execute_graph(
         load_actor_identity=load_actor_identity,
         check_costar_identity=check_costar_identity,
     )
+    await _rule_cast(state, load_actor_identity, load_cast_pages)  # (fork) 出演名单与共演待审的收尾裁定
     _fill_foreign_only_plot(graph, state)  # (fork)
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
     _freeze_unrequested_on_demand(state, snapshots)
+    _keep_stored_refs(state, snapshots)  # (fork)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
         state.result,
@@ -1531,7 +1621,9 @@ def _judge_unfetched_stale(
     old: dict[SourceKey, MediaMetadata] = {}
     for key, snapshot in snapshots.items():
         site = key.split(":", 1)[0]
-        if key in state.fetched or site == SiteName.LOCAL_NFO or not is_stale(snapshot) or IDENTITY_MARK in snapshot:
+        # 没取到数据的节点 (兜底站跳过等) 在 ``fetched`` 里是 ``None``, 同样要核对
+        got = state.fetched.get(key) is not None
+        if got or site == SiteName.LOCAL_NFO or not is_stale(snapshot) or IDENTITY_MARK in snapshot:
             continue
         try:
             old[key] = _normalize_source_text(MediaMetadata(**snapshot), site)
@@ -1544,7 +1636,15 @@ def _judge_unfetched_stale(
             (node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in state.main_sites
         )
         new_views = build_views((key.split(":", 1)[0], data) for key, data in old.items())
-        found = judge_new_sites(new_views, main_views, state.first_site).excluded
+        judged = judge_new_sites(new_views, main_views, state.first_site)
+        found = dict(judged.excluded)
+        # 只记了存疑 / 搁置 (几份旧快照互相印证时会这样), 但和这部片已经排除掉的那部是同一部的, 一样排除
+        doubtful = {**judged.held, **judged.disputed}
+        if doubtful:
+            wrong = build_views(_excluded_snapshots(state, snapshots))
+            for view in new_views:
+                if view.site in doubtful and any(compare_views(view, w).relation is Relation.SAME for w in wrong):
+                    found[view.site] = dataclasses.replace(doubtful[view.site], needs_review=False)
     out: dict[str, dict] = {}
     for key in old:
         exclusion = found.get(key.split(":", 1)[0])
@@ -1559,6 +1659,21 @@ def _judge_unfetched_stale(
             dimensions=exclusion.dimensions,
         )
     return out
+
+
+def _excluded_snapshots(
+    state: ExecutionState, snapshots: Mapping[SourceKey, dict]
+) -> Iterator[tuple[str, MediaMetadata]]:
+    """(fork) 已判为另一部片的快照 (这次排除的, 加库里带排除标记的), (站, 数据)."""
+    for key, snapshot in snapshots.items():
+        mark = snapshot.get(IDENTITY_MARK)
+        stored = isinstance(mark, Mapping) and mark.get("state") == "excluded"
+        if key not in state.excluded and not stored:
+            continue
+        try:
+            yield key.split(":", 1)[0], _normalize_source_text(MediaMetadata(**snapshot), key.split(":", 1)[0])
+        except TypeError, ValueError:
+            continue
 
 
 def _prefix_maker_keys(state: ExecutionState) -> frozenset[str]:
@@ -2424,7 +2539,7 @@ def _stored_titles(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -
     for key, snapshot in snapshots.items():
         mark = snapshot.get(IDENTITY_MARK)
         released = isinstance(mark, Mapping) and mark.get("state") == "released"
-        if key in state.fetched or is_stale(snapshot) or (mark is not None and not released):
+        if state.fetched.get(key) is not None or is_stale(snapshot) or (mark is not None and not released):
             continue
         try:
             out[key] = _normalize_source_text(MediaMetadata(**snapshot), key.split(":", 1)[0])
@@ -3145,9 +3260,16 @@ def _release_date_sources(graph: FetchGraph, state: ExecutionState) -> list[Date
     edition = state.edition
     if edition is not None:
         keys.sort(key=lambda k: edition.kinds.get(k, edition.target) is not edition.target)
+    # (fork) DMM 存档页也是 DMM 的页面: 这次没取它、库里快照没带身份标记时照样给日期
+    stored: dict[SourceKey, MediaMetadata] = {}
+    for key, data in _stored_titles(state, state.snapshots).items():
+        if key.split(":", 1)[0] == SiteName.WAYBACK_DMM:
+            stored[key] = data
+            if key not in seen:
+                keys.append(key)
     out: list[DateSource] = []
     for key in keys:
-        data = fetched.get(key)
+        data = fetched.get(key) or stored.get(key)
         if data is None:
             continue
         if (source := date_source_of(key, data)) is not None:
@@ -3399,6 +3521,21 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
     )
 
 
+def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
+    """(fork) 这次没取到数据、库里快照还在且没带身份标记的站, 链接和站内编号照样记 (剧照等仍在用它): 走缓存重算时兜底站不会被再次采用."""
+    for key, snapshot in snapshots.items():
+        mark = snapshot.get(IDENTITY_MARK)
+        released = isinstance(mark, Mapping) and mark.get("state") == "released"
+        if state.fetched.get(key) is not None or key in state.excluded or (mark is not None and not released):
+            continue
+        if key.split(":", 1)[0] == SiteName.LOCAL_NFO:
+            continue
+        if url := snapshot.get("source_url"):
+            state.result.source_urls.setdefault(key, url)
+        if external_id := snapshot.get("external_id"):
+            state.result.external_ids.setdefault(key, external_id)
+
+
 _TITLE_NOISE: ContextVar[Sequence[str]] = ContextVar("title_noise", default=DEFAULT_TITLE_NOISE_PATTERNS)
 
 
@@ -3517,6 +3654,31 @@ def cache_only_sites(sites: Collection[str]) -> Generator[None]:
         yield
     finally:
         _CACHE_ONLY_SITES.reset(token)
+
+
+_ASKED_RESCUE: ContextVar[frozenset[str]] = ContextVar("asked_rescue_sites", default=frozenset())
+
+
+@contextmanager
+def asked_rescue_sites(sites: Collection[str]) -> Generator[None]:
+    """(fork) ``sites`` 里的兜底站这次不看第三段触发条件也请求 (``ScrapePayload.ask_named``)."""
+    token = _ASKED_RESCUE.set(frozenset(sites))
+    try:
+        yield
+    finally:
+        _ASKED_RESCUE.reset(token)
+
+
+def with_asked_sites(
+    reasons: Sequence[RescueTrigger], names: Sequence[str], eligible: Sequence[str]
+) -> tuple[list[RescueTrigger], list[str]]:
+    """点名要请求的兜底站并进本次名单; 本来没有触发原因时按共演缺口办 (只补演员), 且只请点名的站."""
+    asked = [name for name in eligible if name in _ASKED_RESCUE.get()]
+    if not asked:
+        return list(reasons), list(names)
+    if not reasons:
+        return [RescueTrigger.COSTAR_GAP], list(dict.fromkeys([*names, *asked]))
+    return list(reasons), list(dict.fromkeys([*names, *asked]))
 
 
 _REJUDGE_MARKS: ContextVar[bool] = ContextVar("rejudge_identity_marks", default=False)
@@ -4208,6 +4370,7 @@ async def _collect_rescue(
         state.costar_triggered = True
         state.costar_approved_missing = approved_missing
     on_demand = state.on_demand_sites
+    eligible = list(names)  # (fork)
     # 旧快照被判为要重新核对的按需站 (带 held / disputed / demoted 标记、或固定原因的 _stale): 它没进聚合, 单独触发一次复查.
     stale_sites = {
         name
@@ -4226,6 +4389,9 @@ async def _collect_rescue(
         names = [name for name in names if name in on_demand]  # 兜底来源本次不触发; 按需站另有触发条件
     elif reasons == [RescueTrigger.RUNTIME_UNMATCHED]:
         names = [name for name in names if name == SiteName.WAYBACK_MGSTAGE or name in on_demand]
+    reasons, names = with_asked_sites(reasons, names, eligible)  # (fork)
+    if RescueTrigger.COSTAR_GAP in reasons:
+        state.costar_triggered = True
     if not names:
         return
     trigger_reasons = [str(r) for r in reasons]

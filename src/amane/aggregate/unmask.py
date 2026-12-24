@@ -923,7 +923,9 @@ def _judge(
     lexicon: Lexicon,
     pool: Mapping[str, str] | None = None,
 ) -> UnmaskSpan | None:
-    if guards.is_bullet(base.text, base.breaks, s, e):
+    # (fork) 项目符号: 先看来源明文 (段首打码两处以上也像项目符号). 来源在这处写的是别的符号而不是字的, 仍按项目符号.
+    bullet = guards.is_bullet(base.text, base.breaks, s, e)
+    if bullet and not (fills and all(fill.isalpha() for fill in fills.values())):
         symbol = where.masked[0] in "■□◎"
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_MARK if symbol else guards.BULLET_REASON)
     if fills:

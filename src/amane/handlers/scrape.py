@@ -24,6 +24,7 @@ from ..aggregate import (
     acceptable_text,
     aggregate,
     anchor_priority,
+    asked_rescue_sites,
     cache_only_sites,
     compile_priority,
     field_source_key,
@@ -130,7 +131,10 @@ from ..db.models import (
     TaskType,
     UnresolvedKind,
 )
-from ..db.raw_archive import payload_sha256
+from ..db.raw_archive import (
+    ArchiveWriteError,  # (fork)
+    payload_sha256,
+)
 from ..db.repo_types import MANUAL_FIELD_SOURCE, FacetGroupDraft, parse_genre_codes
 from ..db.repos.metadata import KEEPABLE_FIELDS
 from ..db.repos.unmask import decisions_by_field
@@ -179,6 +183,7 @@ from ..media.dmm_dvd_cover import (
     unverified_cids,
 )
 from ..media.placeholders import size_policy_from_config
+from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
 from ..net.errors import FailureReason
 from ..net.site_session import backfill_share_scope  # (fork)
@@ -196,6 +201,10 @@ from ..sources.answered import known_misses_scope  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
+from . import (
+    backfill_run,
+    site_failures,  # (fork)
+)
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .actor_online import online_only_decision
@@ -441,6 +450,10 @@ _RULE_REVIEW_FIELDS = frozenset(
 )
 
 
+_FETCHED: dict[int, dict[str, dict[str, Any]]] = {}
+"""(fork) 任务 id → 这次真请求到的快照; 只在因旧值归档写不进而失败时留到重来 (处理器会随设置重建, 故放模块级; 重启丢失即重新请求)."""
+
+
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     """不移动库内文件; 库目录落盘由 ORGANIZE 负责."""
 
@@ -564,11 +577,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         if (skipped := await self._held_skip(payload)) is not None:  # (fork)
             return skipped
-        if payload.backfill and not self._hot().scraping.online_backfill:  # (fork) 开关关掉后排着的补问不再发请求
+        if payload.backfill and not backfill_run.active(self._hot()):  # (fork) 开关关掉后排着的补问不再发请求
             off = ScrapeResult(field_sources={}, failed_sites=[], skipped="backfill_off")
             return TaskResult(success=True, result=off)
-        with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
-            return await self._handle_scoped(payload)
+        task_id = get_task_id() or 0
+        try:
+            with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
+                result = await self._handle_scoped(payload)
+        except ArchiveWriteError:
+            raise  # 快照留着, 重来时用
+        except BaseException:
+            _FETCHED.pop(task_id, None)
+            raise
+        _FETCHED.pop(task_id, None)
+        return result
 
     async def _handle_scoped(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
@@ -617,7 +639,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         scope = PartsScope.of(payload)  # (fork) 按部分重刮: 一律用库里的快照, 不看 use_cache 的 metadata
         # 启用 metadata 缓存时读取 raw 快照.
-        use_metadata_cache = CacheKind.metadata in payload.use_cache or scope.active
+        fetched = _FETCHED.get(get_task_id() or 0, {})  # (fork) 上一次没存进库时刚取到的快照
+        use_metadata_cache = CacheKind.metadata in payload.use_cache or scope.active or bool(fetched)
         db_data = await self._repo.get_metadata_by_number(payload.number, variant) if use_metadata_cache else None
         if content_type is ContentType.AMATEUR:  # (fork) 库里快照说明是普通商品的, 这次按有码路由与裁图
             known = db_data or await self._repo.get_metadata_by_number(payload.number, variant)
@@ -637,6 +660,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if db_data is not None and payload.fresh_sites
             else (db_data.raw if db_data is not None else None)
         )
+        if fetched and db_data is not None:  # (fork) 只有刚取到的可复用, 除非本来就要用缓存
+            kept = cache_raw if CacheKind.metadata in payload.use_cache or scope.active else {}
+            cache_raw = {**(kept or {}), **fetched}
         if sb is not None and db_data is None:
             return TaskResult(success=False, error=f"番号 {payload.number} 还没有条目, 无从离线重算")
         if db_data is not None and db_data.raw and sb is None:
@@ -879,6 +905,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),
                 frozen_snapshots(stored.raw if stored is not None else None),
+                asked_rescue_sites(payload.only_sites if payload.ask_named else ()),  # (fork)
                 rejudge_identity_marks(rejudge),
                 void_witness_marks(void_witness),  # (fork)
                 known_misses_scope(remembered),  # (fork)
@@ -905,6 +932,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     load_actor_identity=partial(
                         self._load_actor_identity, exclude_metadata_id=costar_meta_id, number=payload.number
                     ),
+                    load_cast_pages=partial(self._repo.get_film_page_people, payload.number),  # (fork)
                     costar_supplement=costar_on and costar_request,
                     costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
                     costar_record=costar_on,
@@ -1006,11 +1034,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 sb.block("mark_raw_stale")
                 sb.online_not_found = True
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
+            found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
             return TaskResult(
                 success=False,
-                error=f"未找到 {payload.number} 的元数据"
+                error=site_failures.scrape_message(payload.number, found, f"未找到 {payload.number} 的元数据")
                 + ("; 同号有多个条目, 无法确定这是哪一部片, 需要指定这部片的年份" if ambiguous else "")
                 + (f"; {legacy_failure}" if legacy_failure is not None else ""),
+                retry=None if sb is not None else site_failures.scrape_retry(payload, found, partial=False),
                 result=ScrapeResult(
                     field_sources=result.field_sources,
                     failed_sites=list(result.failed_sites),
@@ -1363,18 +1393,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     # 第一层: 下载记录要带上这部片与各网址出自的站 (``item_sources``), 由 ResourceStore 在下载处写 ``resource_fetches``.
                     # (fork) 封面兜底回合再物化时 ``thumb_sources`` 是新封面候选出自的站
                     item_sources = with_thumb_sources(result.metadata.item_sources, thumb_sources)
-                    with resource_context(
-                        subject_kind="movie",
-                        subject_key=payload.number,
-                        metadata_id=prior.id if prior is not None else None,
-                        task_id=get_task_id(),
-                        sites=ResourceSites.build(
-                            item_sources,
-                            result.metadata.item_origins,
-                            result.metadata.extrafanart_urls,
-                            extra=result.metadata.poster_fallback,
+                    with (
+                        resource_context(
+                            subject_kind="movie",
+                            subject_key=payload.number,
+                            metadata_id=prior.id if prior is not None else None,
+                            task_id=get_task_id(),
+                            sites=ResourceSites.build(
+                                item_sources,
+                                result.metadata.item_origins,
+                                result.metadata.extrafanart_urls,
+                                extra=result.metadata.poster_fallback,
+                            ),
                         ),
-                    ):
+                        release_scope(result.metadata.release),
+                    ):  # (fork) 占位图重试间隔看发行日
                         return await materialize_images(
                             list(prior.poster_urls)
                             if pin_poster and prior is not None
@@ -1840,8 +1873,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 report=result.rescue_report,
                 skip_reasons=result.skip_reasons,
             )
+        found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
         return TaskResult(
             success=True,
+            retry=None if sb is not None else site_failures.scrape_retry(payload, found, partial=True),
             result=ScrapeResult(
                 metadata_id=meta.id,
                 field_sources=result.field_sources,
@@ -1960,6 +1995,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         演员刮削的接入见 ``handlers/actor_scrape.py::_record_sources`` (subject_kind=actor).
         返回 ``{站键: 快照哈希}`` (写失败 / 没启用时为空), 随后核对第二层看到的是同一份快照 (``_check_layer_hashes``).
         """
+        if (
+            task_id := get_task_id()
+        ) is not None and collector.observations:  # (fork) 内存里也留一份: 磁盘满时来源库可能同样写不进
+            _FETCHED.setdefault(task_id, {}).update({o.key: o.payload for o in collector.observations})
         store = sources_runtime.get_store()
         if store is None or not (collector.observations or collector.attempts):
             return {}

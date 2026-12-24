@@ -497,12 +497,14 @@ async def save_run(
     )
 
 
-async def save_results(store: LineageStore, rows: Sequence[Mapping[str, Any]]) -> None:
+async def save_results(store: LineageStore, rows: Sequence[Mapping[str, Any]], *, note: str | None = None) -> None:
     """一批结果一起写: 每部片原先当前的结果行被这次的取代 (按 ``metadata_id``)."""
     if not rows:
         return
     conn = await store.connection()
-    await ao.append_rows(conn, RESULTS, rows, key_columns=("metadata_id",), source="recompute", decided_by="system")
+    await ao.append_rows(
+        conn, RESULTS, rows, key_columns=("metadata_id",), source="recompute", decided_by="system", note=note
+    )
 
 
 def candidate_digest(cmp: Comparison) -> str:

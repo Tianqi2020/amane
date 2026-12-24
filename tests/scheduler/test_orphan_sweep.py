@@ -8,8 +8,11 @@ from sqlmodel import col, select
 
 from amane.db.models import (
     Actor,
+    ActorAlias,
+    ActorCorrection,
     CostarRecord,
     CostarStatus,
+    FacetKind,
     Publisher,
     Series,
     SeriesCatalog,
@@ -17,7 +20,9 @@ from amane.db.models import (
     Studio,
     TaskType,
 )
+from amane.db.orphan_archive import find_archived, read_orphan_archive
 from amane.db.orphan_requests import request_orphan_sweep, take_orphan_sweep_request
+from amane.db.repos import OrphanRestoreConflict
 from amane.db.repository import Repository
 from amane.scheduler.orphan_sweep import DAILY_SECONDS, OrphanSweep, request_on_groups
 
@@ -35,7 +40,8 @@ class _Clock:
 
 
 def _sweep(repo: Repository, tmp_path: Path, clock: _Clock) -> OrphanSweep:
-    return OrphanSweep(repo, tmp_path / "amane.db", tmp_path, clock=clock)
+    fk = tmp_path / "amane-fk.db"  # fk_repo 的库文件
+    return OrphanSweep(repo, fk if fk.exists() else tmp_path / "amane.db", tmp_path, clock=clock)
 
 
 async def _add(repo: Repository, *rows: object) -> None:
@@ -122,3 +128,91 @@ async def test_film_delete_and_settled_groups_request_a_sweep(repo: Repository) 
     assert take_orphan_sweep_request()
     assert await repo.delete_metadata(meta.id)
     assert take_orphan_sweep_request()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_hand_typed_ids_count_as_touched(repo: Repository, tmp_path: Path) -> None:
+    await _add(repo, Actor(id=7, name="手填人"))
+    await _add(repo, ActorCorrection(batch_id="b", actor_id=7, kind="manual_id", target="javdb"))
+
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 0
+    assert await _names(repo, Actor) == {"手填人"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archive_keeps_cascaded_rows_and_restore_stays(fk_repo: Repository, tmp_path: Path) -> None:
+    repo = fk_repo  # 连带删除要开外键 (与生产一致)
+    await _add(repo, Actor(id=8, name="空人"))
+    await _add(repo, ActorCorrection(batch_id="b", actor_id=8, kind="alias", target="旧名"))
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 1
+
+    [(file, kind, row)] = read_orphan_archive(tmp_path / "archive", 10)
+    assert [c["target"] for c in row["children"]["actor_corrections"]] == ["旧名"]
+    assert find_archived(tmp_path / "archive", file, kind, 8) == row
+    assert find_archived(tmp_path / "archive", "../amane.db", kind, 8) is None
+    assert await repo.restore_orphan(FacetKind.ACTOR, row) == (8, 0)
+
+    async with repo._session() as session:
+        assert [c.target for c in (await session.exec(select(ActorCorrection))).all()] == ["旧名"]
+    with pytest.raises(OrphanRestoreConflict):
+        await repo.restore_orphan(FacetKind.ACTOR, row)
+    request_orphan_sweep()
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 0
+    assert await _names(repo, Actor) == {"空人"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_writes_linked_rows_whose_ids_were_reused(fk_repo: Repository, tmp_path: Path) -> None:
+    repo = fk_repo  # 连带删除要开外键 (与生产一致)
+    await _add(repo, Actor(id=8, name="空人"))
+    await _add(
+        repo,
+        ActorAlias(actor_id=8, name="旧名"),
+        ActorCorrection(batch_id="b", actor_id=8, kind="alias", target="旧名"),
+    )
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 1
+    [(_, _, row)] = read_orphan_archive(tmp_path / "archive", 10)
+    # 新演员的别名与纠正行占用了刚腾出的行号
+    await _add(repo, Actor(id=9, name="新人"))
+    await _add(
+        repo,
+        ActorAlias(actor_id=9, name="新名"),
+        ActorCorrection(batch_id="c", actor_id=9, kind="alias", target="新名"),
+    )
+
+    assert await repo.restore_orphan(FacetKind.ACTOR, row) == (8, 0)
+    async with repo._session() as session:
+        aliases = (await session.exec(select(ActorAlias))).all()
+        notes = (await session.exec(select(ActorCorrection))).all()
+    assert sorted((a.actor_id, a.name) for a in aliases) == [(8, "旧名"), (9, "新名")]
+    assert sorted((n.actor_id, n.target) for n in notes) == [(8, "旧名"), (9, "新名")]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_counts_rows_that_could_not_be_written(fk_repo: Repository, tmp_path: Path) -> None:
+    repo = fk_repo  # 连带删除要开外键 (与生产一致)
+    await _add(repo, Actor(id=8, name="空人"))
+    await _add(repo, ActorAlias(actor_id=8, name="旧名"))
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 1
+    [(_, _, row)] = read_orphan_archive(tmp_path / "archive", 10)
+    row["children"]["actor_aliases"] *= 2  # 第二行撞唯一键, 写不进去
+
+    assert await repo.restore_orphan(FacetKind.ACTOR, row) == (8, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unwritable_archive_rolls_back_and_backs_off(repo: Repository, tmp_path: Path) -> None:
+    await _add(repo, Studio(name="空商"))
+    (tmp_path / "archive").write_text("占住目录名", encoding="utf-8")
+    clock = _Clock()
+    sweep = _sweep(repo, tmp_path, clock)
+
+    assert await sweep.tick() == 0
+    assert await _names(repo, Studio) == {"空商"}
+
+    (tmp_path / "archive").unlink()
+    clock.now = 600.0  # 还没到 1 小时: 不备份也不删
+    assert await sweep.tick() == 0
+    assert len(list((tmp_path / "backups").glob("*orphan-sweep*.bak"))) == 1
+    clock.now = 3600.0
+    assert await sweep.tick() == 1

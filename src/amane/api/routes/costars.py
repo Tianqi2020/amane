@@ -4,8 +4,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import CostarStatus, SortOrder
+from ...db.models import CostarStatus, SortOrder, TaskType
+from ...db.repository import Repository  # (fork)
 from ...db.review_sort import CostarSortField
+from ...handlers.rule_rerun import adopt_payload  # (fork)
 from ..deps import RepoDep
 from ..models.costars import (
     CostarDecisionResponse,
@@ -75,27 +77,41 @@ async def list_costar_groups(repo: RepoDep) -> CostarGroupListResponse:
     return CostarGroupListResponse(items=items, total=len(items))
 
 
+async def _recompute_films(repo: Repository, metadata_ids: set[int]) -> None:
+    """(fork) 采纳后按缓存把这些片重算一遍 (不联网、不整理), 名单马上更新; 暂停处理的不排."""
+    held = await repo.held_metadata_ids(metadata_ids)
+    for metadata_id in sorted(metadata_ids - held):
+        meta = await repo.get_metadata(metadata_id)
+        if meta is not None:
+            await repo.create_task(task_type=TaskType.SCRAPE, payload=adopt_payload(meta))
+
+
 @router.post("/groups/decide")
 async def decide_costar_group(req: CostarGroupDecisionRequest, repo: RepoDep) -> CostarGroupDecisionResponse:
-    """整组采纳 / 驳回: 这个名字的所有待审记录一起处理 (与逐条 adopt / revoke 同一路径, 同样不改名单, 重刮才生效)."""
+    """整组采纳 / 驳回: 这个名字的所有待审记录一起处理 (与逐条 adopt / revoke 同一路径; 采纳的片各排一次缓存重算)."""
     rows = (await _pending_by_name(repo)).get(req.name)
     if not rows:
         raise HTTPException(status_code=404, detail="这个名字已经没有待审的共演记录了, 请刷新")
     status = CostarStatus.ADOPTED if req.action == "adopt" else CostarStatus.REVOKED
     done = 0
+    adopted: set[int] = set()
     for row in rows:
         assert row.record.id is not None
         if await repo.set_costar_decision(row.record.id, status) is not None:
             done += 1
+            if status is CostarStatus.ADOPTED:
+                adopted.add(row.record.metadata_id)
+    await _recompute_films(repo, adopted)  # (fork)
     return CostarGroupDecisionResponse(action=req.action, records=done)
 
 
 @router.post("/{record_id}/adopt")
 async def adopt_costar_record(record_id: int, repo: RepoDep) -> CostarDecisionResponse:
-    """采纳: 记为已补入, 下次重刮这部时只要有来源列了他就补进名单 (不再要求两个独立来源); 本接口不改名单, 要立即生效请重刮."""
+    """采纳: 记为已补入, 之后只要有来源列了他就补进名单 (不再要求两个独立来源); 随即排一次这部片的缓存重算, 名单马上更新."""
     row = await repo.set_costar_decision(record_id, CostarStatus.ADOPTED)
     if row is None:
         raise HTTPException(status_code=404, detail="没有这条共演记录")
+    await _recompute_films(repo, {row.metadata_id})  # (fork)
     return CostarDecisionResponse(id=record_id, status="adopted")
 
 

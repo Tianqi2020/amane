@@ -13,7 +13,9 @@ export function PausedBanner() {
   return (
     <Alert color="yellow" icon={<IconPlayerPause size={16} />} mb="sm">
       <Text size="sm">
-        {t(worker.paused_by === "system" ? "worker.pausedBySystem" : "worker.pausedByUser", { time })}
+        {t(worker.paused_by === "system" ? "worker.pausedBySystem" : "worker.pausedByUser", {
+          time,
+        })}
       </Text>
     </Alert>
   );

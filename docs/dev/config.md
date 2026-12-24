@@ -163,7 +163,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). 三项设置 (设置页「来源库」一节, 用户 2026-12-12 定): `retention_days` (默认 183 (旧默认 6 个月的换算), 范围 1 ~ 3650 天; 旧键 `retention_months` 加载时由 `SourcesConfig` 的 before 校验器换算成天, 一个月按 30.4375 天四舍五入, 新旧键同时在时以新键为准); `purge_scope` (单选, 默认 `superseded_only` 只清被新版本取代、取代时间超过保留期的旧快照; `all` 连超期没再出现 (最后一次观测早于保留期) 的当前快照也清, 预览与确认框有明显警告; 两种范围下 `superseded_by = 0` 的行 (回填来的、该站该片仅有的最新一份) 与第二层还在引用的快照都永不清; 当前快照只在 `all` 范围下才可能被清, `resource_fetches` 同理按网址: 每个网址最新一条永不清, 其余被取代且过了保留期的旧行进回收包); `auto_purge` (默认关; 与范围 `all` 同时开着时每天会自动清掉超期的当前版本, 不经预览和确认, 设置说明里写明了, 设置页没有按字段的警告机制所以没加警告) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环), 关着只在「数据」页手动清, 自动与手动用同一份范围和天数. 预览返回 `retention_days`, 真清必须带回它, `purge_log` 新行记 `retention_days` (表结构 v7 补列; 旧行的 `retention_months` 原样保留, 还原 / 到期写的 `restore` / `expire` 行把两列都从原行抄过去; 回收包的 manifest 不记保留期, 所以旧包不受影响). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
 
-(fork) 「搜不到」的旧搜索页: 同一对象同一站之后又有更新的「搜不到」、且旧的那次早于保留期分界时, 它的搜索页 (网址是搜索 / 查询接口) 页面记录随清理任务一并清; 详情页和最新那次的页面不动, `fetch_attempts` 行保留.
+(fork) 「搜不到」的旧搜索页: 同一对象同一站之后又有更新的「搜不到」、且旧的那次早于保留期分界时, 它的搜索页 (网址是搜索 / 查询接口) 页面记录随清理任务一并清; 详情页和最新那次的页面不动, `fetch_attempts` 行保留; 从回收包还原回来的在保留期内不再清.
 
 ## `test_mode` (Hot)
 
@@ -171,7 +171,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `completeness` (Hot)
 
-`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」「来源没有」筛选、卡片标记与自动联网补查 (可补项另受 `scraping.online_backfill` 控制) ([lineage.md](lineage.md)) 按它算; 它是列表字段, PATCH 整条替换不会丢别的设置.
+`required` 是「必需」的信息项列表 (`CompletenessItem`, 去重保序), 默认标题、简介、发售日、片长、制作商、演员、分类标签、封面、海报. 片库的「缺必需项」「来源没有」筛选、卡片标记与自动联网补查 (可补项只在 `scraping.online_backfill` 开着 (默认关) 或发起了补问时查) ([lineage.md](lineage.md)) 按它算; 它是列表字段, PATCH 整条替换不会丢别的设置.
 
 ## `feature_tags` (Hot)
 

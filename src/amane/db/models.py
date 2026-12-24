@@ -46,6 +46,7 @@ def _utcnow() -> datetime:
 
 # 用户取消的任务以 FAILED + 此错误文案落库; 统计时据此与真正的失败区分 (worker 同用此常量).
 TASK_CANCEL_ERROR = "已由用户取消"
+RESULT_REDO_KEY = "_redo"  # (fork) 部分没做成的任务: 「重做失败项」用的载荷
 # (fork) 系统 / 线程 / 脚本取消 (API ``by=system``、resume、去重等) 写「已由系统取消」或「已由系统取消(原因)」; 与用户取消同样记 FAILED, 统计里都算「已取消」.
 TASK_CANCEL_SYSTEM_ERROR = "已由系统取消"
 
@@ -124,6 +125,8 @@ class TaskErrorKind(StrEnum):  # (fork)
 
     TARGET_MISSING = "target_missing"
     """任务要处理的对象 (演员 / 影片 / 媒体库 / 系列清单等) 已不存在: 重试必然再失败."""
+    PREVIEW_EXPIRED = "preview_expired"
+    """(fork) 任务依赖的清单 / 预览只在内存里, 已过期、重启丢失或执行过: 原样重试必然再失败, 要重新扫描或生成预览."""
 
 
 RESULT_ERROR_KIND_KEY = "_error_kind"  # (fork)
@@ -1360,6 +1363,8 @@ class NfoReviewStatus(StrEnum):
     """大模型未启用、把握不足或调用失败, 等待人工; 期间条目暂用旧 NFO 的值."""
     LLM = "llm"
     MANUAL = "manual"
+    SUPERSEDED = "superseded"
+    """(fork) 历史行: 重算后不再有冲突, 或被新一条替代 (原因与时间见 ``reason``). 不删, 不算待处理, 不参与任何判定."""
 
 
 class NfoReviewChoice(StrEnum):
@@ -1392,7 +1397,16 @@ class NfoFieldReview(SQLModel, table=True):
     """
 
     __tablename__ = "nfo_field_reviews"  # type: ignore[assignment]
-    __table_args__ = (UniqueConstraint("metadata_id", "field", name="uq_nfo_field_reviews_metadata_field"),)
+    # (fork) 每部每字段至多一条当前行; 历史行 (``SUPERSEDED``) 不受限.
+    __table_args__ = (
+        Index(
+            "uq_nfo_field_reviews_current",
+            "metadata_id",
+            "field",
+            unique=True,
+            sqlite_where=text("status != 'SUPERSEDED'"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
