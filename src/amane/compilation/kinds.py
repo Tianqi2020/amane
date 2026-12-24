@@ -54,6 +54,8 @@ class SoundPhase(StrEnum):
     """还有片库里的影片要取, 不在设定的时段里."""
     LOW_MEMORY = "low_memory"
     NO_FFMPEG = "no_ffmpeg"
+    STALLED = "stalled"
+    """影片所在的盘没有响应, 过一会再读."""
 
 
 class SourcePresence(StrEnum):

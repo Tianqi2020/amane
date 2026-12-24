@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +16,7 @@ from amane.compilation.kinds import LinkLevel, SoundPhase, SoundScope
 from amane.compilation.numbers import number_key
 from amane.compilation.service import load_library, recompute
 from amane.compilation.sound import service as service_module
+from amane.compilation.sound.extract import ReadStalled
 from amane.compilation.sound.match import Heard
 from amane.compilation.sound.prints import RATE, NoSound, SoundPrint
 from amane.compilation.sound.service import SoundService
@@ -294,6 +295,25 @@ async def test_waits_without_recording_a_failure(desk: Desk, trouble: str) -> No
     await desk.run()
     assert desk.taken == [] and await desk.service.store.failures() == {}
     assert (await desk.service.status()).phase is phase
+
+
+async def test_a_stalled_disk_waits_and_the_film_goes_last(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _selection(desk)
+    desk.fails["BEST-100"] = ReadStalled()
+    await desk.run()
+    assert desk.taken == ["BEST-100"], "同一个盘上的先不读"
+    assert await desk.service.store.failures() == {}
+    assert (await desk.service.status()).phase is SoundPhase.STALLED
+
+    monkeypatch.setattr(service_module, "_PAUSE", timedelta())
+    monkeypatch.setattr(desk.service, "_stalled", {})
+    await desk.run()
+    assert desk.taken == ["BEST-100", "ABF-001", "ABF-002"], "卡住的那部不挡住后面的"
+
+    desk.fails.clear()
+    await desk.service.recheck(desk.ids["BEST-100"])
+    await desk.run()
+    assert desk.taken[3:] == ["BEST-100"], "用户要求核对时马上再读"
 
 
 async def test_runs_in_the_background_and_stops_cleanly(desk: Desk) -> None:

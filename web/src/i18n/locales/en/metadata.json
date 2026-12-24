@@ -201,7 +201,8 @@
         "taking": "Taking a fingerprint: {{number}}",
         "comparing": "Comparing: {{number}}",
         "no_ffmpeg": "No usable ffmpeg",
-        "low_memory": "Less than 4 GB of memory free, waiting"
+        "low_memory": "Less than 4 GB of memory free, waiting",
+        "stalled": "The drive with the videos is not responding, trying again within half an hour"
       }
     }
   },
