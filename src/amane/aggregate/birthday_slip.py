@@ -9,6 +9,7 @@ javdatabase、javstash、stashdb 的生日常比原站早一天 (日本时间的
    先不看年份, 只比月日 (同样容许错开一天), 一样多再只看同一年的 (取哪一年).
 3. **早一天的让给后一天** (``better_day``): 计票选出的日期, 后一天有更多来源组写时取后一天. 档次高的站也会早一天, 这里不比档次.
 4. **占位日期的前一天仍是占位** (``slipped_placeholders``): 别的站写着占位日期 (11-30), 这个站写它的前一天 (11-29), 按第 3 条该取占位那天的, 同样不能当确切日期.
+5. **计票时错开一天的算同一个日期** (``pooled_days``): 同一个生日拆成相邻两天各得一票, 会输给只有一家写的另一个日期. 并票只用来定是哪一个生日, 取哪一天仍按上面几条.
 
 ``given`` 都是 取值 -> 给出它的站点 (``FieldVote.candidates`` 的格式). 一个来源组一票, 写了几种就平分.
 """
@@ -16,11 +17,19 @@ javdatabase、javstash、stashdb 的生日常比原站早一天 (日本时间的
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, timedelta
 from fractions import Fraction
 
-__all__ = ["SLIP_DAYS", "agreeing_sites", "better_day", "days_apart", "slipped_placeholders", "widest_backed"]
+__all__ = [
+    "SLIP_DAYS",
+    "agreeing_sites",
+    "better_day",
+    "days_apart",
+    "pooled_days",
+    "slipped_placeholders",
+    "widest_backed",
+]
 
 SLIP_DAYS = 1
 """两个生日相差不超过这么多天, 按同一个日期错开处理."""
@@ -104,6 +113,18 @@ def widest_backed(
     }
     best = max(ranked.values())
     return {value for value in values if ranked[value] == best}
+
+
+def pooled_days(days: Sequence[str], votes: Sequence[tuple[Fraction, ...]]) -> list[int]:
+    """各取值 (``days``) 连同错开一天的那个 (前后都有时取票多的一边) 一起计票, 返回得票最多的几个取值的下标. ``votes``: 各取值的票数, 依次比较."""
+
+    def pooled(i: int) -> tuple[Fraction, ...]:
+        near = [votes[j] for j, day in enumerate(days) if j != i and _slips(days[i], day)]
+        return max((tuple(a + b for a, b in zip(votes[i], other, strict=True)) for other in near), default=votes[i])
+
+    ranked = [pooled(i) for i in range(len(days))]
+    best = max(ranked)
+    return [i for i, votes_of in enumerate(ranked) if votes_of == best]
 
 
 def better_day(

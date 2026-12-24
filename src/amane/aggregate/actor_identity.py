@@ -67,7 +67,7 @@ from .actor_identity_rules import (
 )
 from .actor_overview_pick import prefer_wiki_overview  # (fork)
 from .birthday_precision import PlaceholderTable
-from .birthday_slip import agreeing_sites, better_day, slipped_placeholders, widest_backed  # (fork)
+from .birthday_slip import agreeing_sites, better_day, pooled_days, slipped_placeholders, widest_backed  # (fork)
 from .name_keyed_pages import misfiled_page, vouches_for_others  # (fork)
 from .name_strength import is_generic_name, is_weak_name
 
@@ -816,6 +816,9 @@ def vote_fields(
                 if any(s in preferred for s in sites):
                     named[idx] += share
         candidates = {str(reps[i]): tuple(sites_of[i]) for i in range(len(reps))}
+        if name == "birthday":  # (fork)
+            pool = pooled_days([str(rep) for rep in reps], [(score[i], confirmed[i]) for i in range(len(reps))])
+            score = {i: score[i] for i in pool}
         top = _top_clusters(score, confirmed, named)
         level = _top_clusters(score, confirmed, None)
         backed = _backed_clusters(level, confirmed, reps, sites_of, evidence) if name == "birthday" else level

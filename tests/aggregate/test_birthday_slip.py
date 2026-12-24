@@ -1,5 +1,7 @@
 """各站生日只错开一天: 弱页面计票、占位日期的前后一天、按来源组数定是哪一天."""
 
+from fractions import Fraction
+
 import pytest
 
 from amane.aggregate.actor_identity import (
@@ -14,6 +16,7 @@ from amane.aggregate.birthday_slip import (
     agreeing_sites,
     better_day,
     days_apart,
+    pooled_days,
     slipped_placeholders,
     widest_backed,
 )
@@ -244,3 +247,69 @@ def test_tie_between_weak_pages_follows_the_confirmed_pages(
     ).votes["birthday"]
     assert (vote.winner, vote.tiebreak) == expected
     assert "作品核对通过的来源支持更多" in vote.tie_reason
+
+
+@pytest.mark.parametrize(
+    ("days", "expected"),
+    [
+        pytest.param({"2001-04-25": 1, "2000-08-25": 1, "2000-08-24": 1}, {"2000-08-25", "2000-08-24"}, id="错开一天"),
+        pytest.param(
+            {"2001-04-25": 1, "2000-08-25": 1, "2000-08-23": 1},
+            {"2001-04-25", "2000-08-25", "2000-08-23"},
+            id="差两天是两个日期",
+        ),
+        pytest.param(
+            {"2001-04-25": 1, "2000-08-25": 1, "2000-08-24": 0},
+            {"2001-04-25", "2000-08-25", "2000-08-24"},
+            id="没计票的一天不加票",
+        ),
+        pytest.param({"2001-04-25": 3, "2000-08-25": 1, "2000-08-24": 1}, {"2001-04-25"}, id="多数写同一天"),
+        pytest.param({"1992-00-00": 1, "1992-12-20": 1}, {"1992-00-00", "1992-12-20"}, id="只有年份看不出是哪一天"),
+        pytest.param({"1992-12-20": 1}, {"1992-12-20"}, id="只有一个日期"),
+    ],
+)
+def test_pooled_days(days: dict[str, int], expected: set[str]) -> None:
+    values = list(days)
+    assert {values[i] for i in pooled_days(values, [(Fraction(n),) for n in days.values()])} == expected
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "expected"),
+    [
+        pytest.param(
+            {"av_league": "2001-04-25", "avbase": "2000-08-25", "minnano": "2000-08-25", "javstash": "2000-08-24"},
+            "2000-08-25",
+            id="同档两家错开一天: 二比一",
+        ),
+        pytest.param(
+            {"av_league": "2001-04-25", "avbase": "2000-08-25", "minnano": "2000-08-25"},
+            "2001-04-25",
+            id="同档一比一: 作品核对通过的一方",
+        ),
+        pytest.param(
+            {
+                "av_league": "2001-04-25",
+                "avbase": "2000-08-25",
+                "javdb": "2000-08-25",
+                "stashdb": "2000-08-25",
+            },
+            "2001-04-25",
+            id="低档再多也不压高档",
+        ),
+    ],
+)
+def test_same_birthday_a_day_apart_is_one_ballot_box(birthdays: dict[str, str], expected: str) -> None:
+    """minnano 与 javstash 只凭名字采用, 生日和核对通过的 avbase 相同 (或早一天): 两票合起来压过另一家同档的."""
+    films = ["AAA-001", "AAA-002"]
+    results = {
+        site: ActorMetadata(name="つぼみ", birthday=day, film_numbers=[] if site in {"minnano", "javstash"} else films)
+        for site, day in birthdays.items()
+    }
+    vote = resolve_site_results(
+        results,
+        FilmRefs(numbers=frozenset({"aaa001", "aaa002"})),
+        display_name="つぼみ",
+        order=[*ORDER, "av_league", "javdb"],
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    ).votes["birthday"]
+    assert vote.winner == expected
