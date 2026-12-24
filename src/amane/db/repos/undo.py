@@ -15,7 +15,6 @@ from sqlmodel import col, select
 from ... import failures
 from ...undo import (
     FILES_KIND,
-    RestoreBlocked,
     RestoreResult,
     files_dir,
     move_files,
