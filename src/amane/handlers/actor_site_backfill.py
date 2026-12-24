@@ -7,6 +7,9 @@
 - ``sync_new_profile_sites``: 对「已启用 (``actor_scraping.profile_sites``)、已配置好、又没记录过」的站自动触发一次并记录 (``actor_site_backfills``),
   之后不再自动重排. 本机制之前就有的老站 (``BASELINE_SITES``) 只记基线、不补 (存量早刮过); 以后新增的资料站什么都不用做, 第一次启用就会补一遍.
 
+缺项还有站没问过的演员 (``queue_actor_gap_backfill``): 与影片补问同一条低优先通道、同一个开关与请求预算, 只点名没答复过的站
+(取到过快照或明确查无都算答复过); 每位演员每站只排一次 (请求失败的由 ``actor_retry`` 重排). DMM 官方演员档案很少补得到, 别的站都问过了才问它, 排最后.
+
 任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级低于失败重试.
 """
 
@@ -19,14 +22,19 @@ import structlog
 
 from ..aggregate.actor_identity import identity_key
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
+from ..db.models import TaskStatus
+from ..db.task_group_context import as_system_origin
 from ..enums import SiteName, TaskType
 from .models import ActorScrapePayload
+from .online_check import PRIORITY, SiteAllowance, split_backfill_sites
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from ..config import HotSettings
     from ..db.repository import Repository
+    from ..net.site_session import SessionStore
+    from ..sources.store import SourcesStore
 
 logger = structlog.get_logger()
 
@@ -37,6 +45,7 @@ __all__ = [
     "KEYED_SITES",
     "avbase_credit_mark",
     "avbase_renamed_mark",
+    "queue_actor_gap_backfill",
     "queue_avbase_credit_backfill",
     "queue_avbase_renamed_backfill",
     "queue_site_backfill",
@@ -188,3 +197,92 @@ async def sync_new_profile_sites(
     for site, count in queued.items():
         await repo.record_site_backfill(site, origin="backfill", actors=count, now=now)
     return queued
+
+
+GAP_MARK = "actor_gap"
+"""``actor_site_backfills`` 里「这位演员缺项时已问过这个站」的标记前缀."""
+GAP_BATCH = 20
+"""在途的演员补问任务最多多少条."""
+LAST_RESORT_SITE = "dmm"
+
+
+async def queue_actor_gap_backfill(
+    repo: Repository,
+    hot: HotSettings,
+    *,
+    store: SourcesStore | None = None,
+    sessions: SessionStore | None = None,
+    limit: int = GAP_BATCH,
+) -> int:
+    """资料有缺项、还有站没问过的演员各排一条只问这些站的低优先级刮削; 返回排了几位."""
+    cfg = hot.actor_scraping
+    if not (cfg.auto_scrape and hot.scraping.online_backfill):
+        return 0
+    running = await repo.find_tasks(
+        statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.ACTOR_SCRAPE]
+    )
+    if any(t.status is TaskStatus.QUEUED and t.priority > PRIORITY for t in running):
+        return 0  # 有正常任务排队时让位
+    mine = [t for t in running if t.priority == PRIORITY]
+    room = max(limit - len(mine), 0)
+    gaps = await repo.list_actor_gaps() if room else []
+    if not gaps:
+        return 0
+    origins = await repo.site_backfill_origins()
+    profile = [str(s) for s in cfg.profile_sites]
+    images = [str(s) for s in cfg.image_sites]
+    # 要密钥的站: 配好并整批补抓过才算可问
+    off = {site for site in KEYED_SITES if origins.get(str(site)) != "backfill"}
+    with_id = {
+        site: set(await repo.list_actor_ids_missing_site(site, only_with_site_id=name))
+        for site, name in SITE_ID_ONLY.items()
+    }
+    attempts = await store.last_actor_attempts() if store is not None else {}
+    inflight: dict[str, int] = {}
+    for task in mine:
+        for site in (task.payload or {}).get("only_sites", ()):
+            inflight[str(site)] = inflight.get(str(site), 0) + 1
+    faulty = {row.site for row in await repo.rescue_site_health() if row.faulty_since is not None}
+    allowance = SiteAllowance(hot, sessions, inflight=inflight, blocked=faulty)
+    todo: list[tuple[bool, int, list[str]]] = []
+    for actor_id, missing, have, _locked in gaps:
+        sites = [*profile, *images] if "image_urls" in missing else profile
+        unasked = [
+            site
+            for site in dict.fromkeys(sites)
+            if site not in have
+            and site not in off
+            and f"{GAP_MARK}:{actor_id}:{site}" not in origins
+            and attempts.get((actor_id, site), ("", None))[0] != "miss"
+            and (site not in with_id or actor_id in with_id[site])
+        ]
+        rest = [site for site in unasked if site != LAST_RESORT_SITE]
+        if unasked:
+            todo.append((not rest, actor_id, rest or unasked))
+    picked: list[tuple[int, list[str]]] = []
+    held_back: dict[int, dict[str, str]] = {}
+    for _last, actor_id, unasked in sorted(todo):
+        if len(picked) >= room:
+            break
+        if sites := [site for site in unasked if allowance.take(site)]:
+            picked.append((actor_id, sites))
+            held_back[actor_id] = split_backfill_sites(hot, unasked)[1]
+    if not picked:
+        return 0
+    with as_system_origin():
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [
+                ActorScrapePayload(
+                    actor_id=i, only_sites=found, no_organize=True, backfill=True, not_asked=held_back.get(i, {})
+                )
+                for i, found in picked
+            ],
+            priority=PRIORITY,
+        )
+    now = datetime.now(UTC)
+    for actor_id, sites in picked:
+        for site in sites:
+            await repo.record_site_backfill(f"{GAP_MARK}:{actor_id}:{site}", origin="gap", actors=1, now=now)
+    logger.info("actor gap backfill queued", actors=len(picked))
+    return len(picked)

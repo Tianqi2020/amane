@@ -20,8 +20,8 @@ from ..db.repos import RescueOutcome, RescueRecordResult
 from ..db.repos.rescue_failures import FAILED_STATUSES
 from ..db.task_group_context import as_system_origin
 from ..enums import MetadataField, TaskType
-from ..net.errors import BROWSER_PAUSED_DETAIL
-from ..observability import current
+from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason
+from ..observability import SiteOutcomeKind, current
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
 from .models import ScrapePayload
@@ -29,11 +29,12 @@ from .models import ScrapePayload
 logger = structlog.get_logger()
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
 
     from ..config.manager import HotSettings
     from ..db.models import Metadata
     from ..db.repository import Repository
+    from ..observability import SiteOutcomeRecord
 
 COSTAR_TRIGGER = "costar_gap"
 
@@ -107,6 +108,24 @@ def outcomes_from_report(
                 costar_only=triggers == [COSTAR_TRIGGER],
             )
         )
+    return out
+
+
+def named_site_answers(
+    only_sites: Collection[str], outcomes: Iterable[SiteOutcomeRecord], report: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """点名补抓的按需站走主路由, 第三段报告里没有它: 它答复了 (取到 / 查无此片) 就补一条, 失败行据此结案.
+    不补的话失败行永远未解决, 每到退避时间就把同一页再抓一次."""
+    reported = {str(entry["site"]).split(":", 1)[0] for entry in report}
+    out: list[dict[str, Any]] = []
+    for outcome in outcomes:
+        site = outcome.site.split(":", 1)[0]
+        if site not in only_sites or site in reported:
+            continue
+        if outcome.outcome is SiteOutcomeKind.OK:
+            out.append({"site": outcome.site, "status": "unused"})
+        elif outcome.reason is FailureReason.NOT_FOUND:
+            out.append({"site": outcome.site, "status": "not_found"})
     return out
 
 

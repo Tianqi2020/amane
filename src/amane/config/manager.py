@@ -1323,6 +1323,13 @@ class ScrapingConfig(SettingsModel):
             "每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 缺必需项而还有来源没答复过的片也按它自动联网补查. 关闭后只能手动补抓或重刮"
         ),
     )
+    online_backfill: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "缺项 (含导演、系列、评分、预告片、厂牌、演员、剧照、简介) 而还有来源没问过的影片与演员, 低优先级自动补问: 只问没答复过的来源, "
+            "不整理; 有请求预算的来源最多用掉一半, 正常任务排队时让位. 关闭后立即停止 (排着的也跳过), 缺项只按必需项补查"
+        ),
+    )
     avwiki_alt_slug: bool = Field(  # (fork)
         default=True,
         description=(

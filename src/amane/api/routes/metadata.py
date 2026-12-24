@@ -483,6 +483,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 parts=set(req.parts),  # (fork)
                 only_sites=list(req.only_sites),
                 fresh_sites=list(req.fresh_sites),
+                recheck_misses=True,  # (fork) 用户手动重刮: 不沿用「查无」记忆
             )
         )
     # (fork) 只补某一站: 该站该号最近已成功取到的不再重复提交.

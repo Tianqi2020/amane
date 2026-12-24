@@ -83,6 +83,7 @@ from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..parsing.genre_canon import only_attribute_tags  # (fork)
+from ..sources.answered import REMEMBERED_MISS, known_misses  # (fork)
 from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name, match_key, strip_custom_marker  # (fork)
 from ..utils.text import (
@@ -3752,6 +3753,16 @@ async def _fetch_one(
             )
 
     async def _fetch() -> MediaMetadata | None:
+        # (fork) 上次明确答复「没有」且还在有效期内: 直接沿用, 不发请求也不记尝试 (``sources.answered``)
+        if (
+            pin is None
+            and node.cache_key in known_misses()
+            and site not in _FRESH_SITES.get()
+            and not (q.preferred_ids and site in q.preferred_ids)
+        ):
+            if failures is not None:
+                failures[node.cache_key] = FailureReason.NOT_FOUND
+            raise SourceError(FailureReason.NOT_FOUND, detail=REMEMBERED_MISS)
         try:
             with collect_details() as collector:
                 try:

@@ -185,6 +185,7 @@ from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
+from ..sources.answered import known_misses_scope  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
@@ -237,12 +238,12 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
-from .online_check import note_online_scrape  # (fork)
+from .online_check import note_online_scrape, remembered_misses, split_backfill_sites  # (fork)
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .pinned_urls import pinned_for_scrape  # (fork)
 from .preferred_content_id import library_preferred_ids  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
-from .rescue_failures import record_rescue_report  # (fork)
+from .rescue_failures import named_site_answers, record_rescue_report  # (fork)
 from .scrape_cover import run_cover_round, with_thumb_sources  # (fork) 封面兜底
 from .scrape_parts import (  # (fork) 按部分重刮
     IMAGE_FIELDS,
@@ -556,6 +557,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         if (skipped := await self._held_skip(payload)) is not None:  # (fork)
             return skipped
+        if payload.backfill:  # (fork) 缺项补问: 开跑时再核开关与登录站的每天上限
+            return await self._handle_backfill(payload)
+        return await self._handle_scoped(payload)
+
+    async def _handle_backfill(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
+        hot = self._hot()
+        if payload.backfill_optional and not hot.scraping.online_backfill:  # 开关关掉后排着的补问不再发请求
+            off = ScrapeResult(field_sources={}, failed_sites=[], skipped="backfill_off")
+            return TaskResult(success=True, result=off)
+        sites, skipped = split_backfill_sites(hot, payload.only_sites)
+        not_asked = {**payload.not_asked, **skipped}
+        for site, reason in not_asked.items():
+            current().warning("backfill site not asked", site=site, reason=reason)
+        if not sites:  # 一个能问的站都没有: 不能带着空名单往下走 (空 = 整部刮削)
+            none = ScrapeResult(field_sources={}, failed_sites=[], not_asked=not_asked, skipped="no_daily_limit")
+            return TaskResult(success=True, result=none)
+        done = await self._handle_scoped(payload.model_copy(update={"only_sites": sites}))
+        if done.result is not None:
+            done.result.not_asked = not_asked
+        return done
+
+    async def _handle_scoped(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
         roster = await self._cast_roster.keys()  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
         with (
@@ -850,6 +873,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
 
         aggregate_rescue_fields = rescue_fields  # 闭包里取这一刻的类型 (后面会改写 rescue_fields)
+        released = stored.release if stored is not None else None
+        remembered = await remembered_misses(payload, released)  # (fork) 「查无」记忆
 
         async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
             with (
@@ -859,6 +884,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 frozen_snapshots(stored.raw if stored is not None else None),
                 rejudge_identity_marks(rejudge),
                 void_witness_marks(void_witness),  # (fork)
+                known_misses_scope(remembered),  # (fork)
                 fresh_sites([str(name) for name in payload.fresh_sites], hint_from_dict(payload.fresh_hint)),
                 pinned_urls(pins),  # (fork)
                 title_noise_patterns(start_hot.scraping.title_noise_patterns),
@@ -1799,7 +1825,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             meta,
             get_task_id(),
             # (fork) 只读快照的兜底站 (按部分重刮 / 点名补抓里没点名的) 没有答复过, 不算站点的答复: 免得清零连续失败数、误判「恢复」
-            [r for r in result.rescue_report if _scope_answered(r["site"], result.frozen_sites, payload)],
+            [
+                *(r for r in result.rescue_report if _scope_answered(r["site"], result.frozen_sites, payload)),
+                *named_site_answers(payload.only_sites, current().site_outcomes(), result.rescue_report),
+            ],
             rescue_fields,
         )
         if not payload.offline:  # (fork) 缺必需项的片: 记下哪些站答复过

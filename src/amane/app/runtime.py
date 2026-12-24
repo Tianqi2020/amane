@@ -674,7 +674,10 @@ class AppRuntime:
             from ..handlers.rescue_backoff import RescueBackoffScheduler
 
             self.rescue_backoff = RescueBackoffScheduler(
-                self.repo, lambda: self.config.hot, lambda: self.worker.is_paused
+                self.repo,
+                lambda: self.config.hot,
+                lambda: self.worker.is_paused,
+                get_sessions=lambda: self.sessions,
             )
         self.rescue_backoff.start()
 
