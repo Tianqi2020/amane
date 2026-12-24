@@ -259,17 +259,18 @@ async def read_frames(ffprobe: Path, path: Path, facts: MediaFacts) -> Frames:
     times: array[int] = array("q")
     unknown = size = 0
 
-    def note(line: str) -> None:
+    def note(line: str) -> bool:
         nonlocal unknown, size
         time, length, flags, *_ = f"{line},,".split(",")
         if length.isdigit():
             size += int(length)
         if "D" in flags:  # 剪辑表里去掉的, 不播放
-            return
+            return True
         if time in ("N/A", ""):
             unknown += 1
         else:
             times.append(int(time))
+        return True
 
     video = facts.video
     cmd = [ffprobe, "-v", "error", "-select_streams", str(video.index)]

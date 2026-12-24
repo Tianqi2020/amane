@@ -295,11 +295,13 @@ class Transcoder:
         """编一段, 返回编出的帧数."""
         seen = 0
 
-        def note(line: str) -> None:
+        def note(line: str) -> bool:
             nonlocal seen
-            if (frame := encoder.frame_in(line)) is not None:
-                seen = frame
-                on_frame(frame)
+            if (frame := encoder.frame_in(line)) is None or frame == seen:
+                return False
+            seen = frame
+            on_frame(frame)
+            return True
 
         cmd = encoder.encode(
             self.tools,
@@ -406,9 +408,11 @@ class Transcoder:
             raise TranscodeTrouble(TranscodeProblem.MISMATCH, "转好的文件与原档对不上: " + "; ".join(differences))
         cmd = encoder.decode(self.tools, joined, hardware_decode=self.config.hardware_decode)
 
-        def note(line: str) -> None:
-            if (frame := encoder.frame_in(line)) is not None:
-                self.progress.reach(frame)
+        def note(line: str) -> bool:
+            if (frame := encoder.frame_in(line)) is None or frame == self.progress.done:
+                return False
+            self.progress.reach(frame)
+            return True
 
         try:
             _, said = await run_tool(cmd, on_line=note)

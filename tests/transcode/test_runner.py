@@ -32,7 +32,8 @@ def _transcoder(repo: Repository, tools: Tools, tmp_path: Path, kind: type[Trans
     return kind(
         repo=repo,
         tools=tools,
-        config=TranscodeConfig(hardware_decode=False, score_threads=2),
+        # 画质目标写明, 不随默认值变: 这里的片段只有 0.4 秒, 开头的关键帧占得多, 试转的分数比整部偏高.
+        config=TranscodeConfig(hardware_decode=False, score_threads=2, max_loss=3, max_loss_worst=6),
         output=output,
         work=output / "amane-transcode" / "1",
         encoder=x265,

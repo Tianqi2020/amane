@@ -4656,7 +4656,7 @@ class TranscodeConfig(SettingsModel):
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
     )
     max_loss: float = Field(
-        default=3.0,
+        default=2.0,
         ge=0.5,
         le=20.0,
         description=(
@@ -4665,7 +4665,7 @@ class TranscodeConfig(SettingsModel):
         ),
     )
     max_loss_worst: float = Field(
-        default=6.0, ge=0.5, le=40.0, description="取的几个片段里, 最差的那一段最多比它能达到的最好成绩低几分"
+        default=4.0, ge=0.5, le=40.0, description="取的几个片段里, 最差的那一段最多比它能达到的最好成绩低几分"
     )
     good_enough: float = Field(
         default=95.0, ge=60.0, le=100.0, description="画质分到了这个数就算达标, 不再为更高的分数加码率"
