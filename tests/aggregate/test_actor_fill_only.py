@@ -64,6 +64,29 @@ def test_empty_library_contributes(site: SiteName) -> None:
     assert out.field_sources["birthday"] == site
 
 
+@pytest.mark.parametrize(
+    ("stored_by", "expected"),
+    [
+        (FILL, ("现在的简介", "大阪", 160)),  # 同一来源更新自己填的; 身高计票, 不在此列
+        (FILL2, ("旧简介", "東京", 160)),  # 另一个只填空来源填的
+        (NORMAL, ("旧简介", "東京", 160)),
+        ("manual", ("旧简介", "東京", 160)),
+        (None, ("旧简介", "東京", 160)),  # 不知道谁填的
+    ],
+)
+def test_source_refreshes_only_what_it_filled(stored_by: str | None, expected: tuple[str, str, int]) -> None:
+    fields = ("overview", "birthplace", "height")
+    current = AggregatedActor(
+        overview="旧简介",
+        birthplace="東京",
+        height=160,
+        field_sources={f: str(stored_by) for f in fields} if stored_by else {},
+    )
+    meta = ActorMetadata(overview="现在的简介", birthplace="大阪", height=170)
+    out = _run({FILL: meta}, current, fill={FILL})
+    assert (out.overview, out.birthplace, out.height) == expected
+
+
 def test_gender_known_in_library_kept() -> None:
     current = AggregatedActor(gender=ActorGender.MALE)
     out = _run({FILL: ActorMetadata(gender=ActorGender.FEMALE)}, current, fill={FILL})
