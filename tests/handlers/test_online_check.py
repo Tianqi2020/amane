@@ -215,6 +215,9 @@ async def test_single_site_refetch_completes_the_check(repo: Repository) -> None
     await note_online_scrape(repo, hot, meta, only, **failed, now=_T0)
     assert await _state(repo, meta) is CompletenessState.MISSING
     await note_online_scrape(repo, hot, meta, only, **nothing, now=_T0)
+    assert await _state(repo, meta) is CompletenessState.MISSING  # 按需站整部刮削时没轮到问, 还差它
+    on_demand = ScrapePayload(number=meta.number, only_sites=["javdb"])
+    await note_online_scrape(repo, hot, meta, on_demand, **nothing, now=_T0)
     assert await _state(repo, meta) is CompletenessState.SOURCE_NONE
 
 

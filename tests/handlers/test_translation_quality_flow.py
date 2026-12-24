@@ -146,7 +146,8 @@ async def test_broken_translation_record_gets_a_successor(repo: Repository, stor
 
     assert await relink_translation_records(repo, store) == 1
     [current] = await store.current_translations("AAA-003", "")
-    assert current["output"] == "两人在温泉旅馆度过了难忘的一夜。"
+    # 特典附赠句按声明清理认, 与现行文字视为原样: 接替记录照抄原输出
+    assert current["output"] == row["output"]
     assert await relink_translation_records(repo, store) == 0
 
 

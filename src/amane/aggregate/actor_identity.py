@@ -1708,11 +1708,18 @@ def _apply_birthday_contradiction(
     for site, year in pages.items():
         if abs(year - limit) >= BIRTHDAY_CONTRADICTION_YEARS and tier_rank(None, site) > OFFICIAL_RANK_MAX:
             a = res.assessments[site]
-            if strong is None and (
-                a.evidence is Evidence.CONFIRMED or _page_name_is_hers(site, res, present, display_name, aliases=True)
+            # (fork) 带区分后缀又不沾库里影片的是同名另一位: 跨站作品重合放行的也不挡生日反证
+            namesake = is_namesake_page(present[site].name, display_name) and not a.common
+            if (
+                strong is None
+                and not namesake
+                and (
+                    a.evidence is Evidence.CONFIRMED
+                    or _page_name_is_hers(site, res, present, display_name, aliases=True)
+                )
             ):
                 continue
-            if (
+            if not namesake and (
                 a.evidence is Evidence.CONFIRMED
                 or _page_name_is_hers(site, res, present, display_name)
                 or _shares_works(site, res, present, evidence, display_name)

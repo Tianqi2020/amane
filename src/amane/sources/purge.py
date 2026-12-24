@@ -656,7 +656,7 @@ class SourcesPurger:
             # 清理记录里的保留期记预览时的值 (分界时刻就是按它算的), 不记确认时设置里的当前值
             days = expect.retention_days if expect is not None else retention_days
             report = self._report(plan, dry_run=False, cutoff=cutoff, days=days, scope=scope, blocked=None)
-            if not plan.snapshot_ids and not plan.resource_fetch_ids:
+            if not (plan.snapshot_ids or plan.resource_fetch_ids or plan.page_fetch_ids):  # (fork) 可能只清旧搜索页
                 return report
             archive_dir = self._archive()
             try:
