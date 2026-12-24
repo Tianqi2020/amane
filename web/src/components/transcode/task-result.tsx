@@ -13,7 +13,10 @@ export function TranscodeReplaceCounts({ result }: { result: TranscodeReplaceRes
   return (
     <Stack gap={4}>
       <Text size="xs" c="dimmed">
-        {t("result.replaced", { count: result.replaced ?? 0, total: result.total ?? 0 })}
+        {t(result.restore === true ? "result.restored" : "result.replaced", {
+          count: result.replaced ?? 0,
+          total: result.total ?? 0,
+        })}
       </Text>
       {problems.slice(0, MAX_PROBLEMS).map((problem) => (
         <Text key={problem} size="xs" c={toneColor("warning")} style={{ overflowWrap: "anywhere" }}>

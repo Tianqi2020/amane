@@ -9,6 +9,7 @@ import {
   IconPlayerTrackNext,
   IconRefresh,
   IconReplace,
+  IconRestore,
   IconTrash,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
@@ -58,7 +59,7 @@ function askFirst(title: string, message: string, go: () => void) {
 /** 带确认框的几项操作; 单件与成批共用. */
 export function useAskFirst(status: TranscodeStatusResponse) {
   const { t } = useTranslation("transcode");
-  const { cancel, retry, replace, drop } = useTranscodeActions();
+  const { cancel, retry, replace, restore, drop } = useTranscodeActions();
   return {
     cancel: (jobs: readonly TranscodeItem[]) => {
       const go = () => cancel.mutate({ body: { ids: idsOf(jobs) } });
@@ -82,6 +83,10 @@ export function useAskFirst(status: TranscodeStatusResponse) {
           .filter((part) => part !== "")
           .join(" "),
         () => replace.mutate({ body: { ids: idsOf(jobs) } }),
+      ),
+    restore: (jobs: readonly TranscodeItem[]) =>
+      askFirst(t("actions.restore"), t("confirm.restore", { count: jobs.length }), () =>
+        restore.mutate({ body: { ids: idsOf(jobs) } }),
       ),
     drop: (jobs: readonly TranscodeItem[]) =>
       askFirst(t("actions.drop"), t("confirm.drop", { count: jobs.length }), () =>
@@ -195,6 +200,11 @@ function JobState({ job, progress }: { job: TranscodeItem; progress: TranscodePr
           {job.detail}
         </Text>
       )}
+      {job.half_done && (
+        <Text size="xs" c={toneColor("warning")}>
+          {t(job.can_restore ? "table.halfRestored" : "table.halfReplaced")}
+        </Text>
+      )}
       {job.replaced_at != null && (
         <Text size="xs">{t("table.replacedAt", { time: formatTime(job.replaced_at) })}</Text>
       )}
@@ -287,6 +297,12 @@ function RowActions({ job, status }: { job: TranscodeItem; status: TranscodeStat
       show: job.can_replace && status.replaced_folder !== "",
       Icon: IconReplace,
       go: () => ask.replace([job]),
+    },
+    {
+      key: "restore",
+      show: job.can_restore && status.replaced_folder !== "",
+      Icon: IconRestore,
+      go: () => ask.restore([job]),
     },
     {
       key: "upload",

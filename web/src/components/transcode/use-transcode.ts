@@ -11,6 +11,7 @@ import {
   transcodePauseMutation,
   transcodeRecompareMutation,
   transcodeReplaceMutation,
+  transcodeRestoreMutation,
   transcodeResumeMutation,
   transcodeRetryMutation,
   transcodeStatusOptions,
@@ -82,6 +83,12 @@ export function useTranscodeActions() {
     }),
     replace: useAppMutation({
       mutationOptions: transcodeReplaceMutation(),
+      invalidates: [listTasksQueryKey()],
+      successToast: () => t("done.replacing"),
+      onSuccess,
+    }),
+    restore: useAppMutation({
+      mutationOptions: transcodeRestoreMutation(),
       invalidates: [listTasksQueryKey()],
       successToast: () => t("done.replacing"),
       onSuccess,

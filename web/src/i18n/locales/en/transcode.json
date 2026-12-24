@@ -100,6 +100,8 @@
     "replacedAt": "in the library since {{time}}",
     "uploadedAt": "on 115 since {{time}}",
     "kept": "old file in {{path}}",
+    "halfReplaced": "Interrupted halfway. Choose “Put in library” again to finish",
+    "halfRestored": "Interrupted halfway. Choose “Put old file back” again to finish",
     "score": "quality {{score}}",
     "newScore": "new one scores {{score}} on the same clips",
     "estimate": "about {{size}}",
@@ -114,6 +116,7 @@
     "top": "Do next",
     "recompare": "Compare again",
     "replace": "Put in library",
+    "restore": "Put old file back",
     "upload": "Upload to 115",
     "drop": "Delete the local copy"
   },
@@ -125,6 +128,8 @@
     "replace_one": "Put {{count}} result in place of the library file. The old file moves to {{folder}} and is not deleted. It is checked once more first; a mismatch is left alone.",
     "replace_other": "Put {{count}} results in place of the library files. The old files move to {{folder}} and are not deleted. They are checked once more first; mismatches are left alone.",
     "thenUpload": "Afterwards they are packed, encrypted and uploaded to 115.",
+    "restore_one": "Put {{count}} old file back where it was in the library. The transcoded file is kept and can be used again later. Files are checked first; a library file that has changed since is left alone",
+    "restore_other": "Put {{count}} old files back where they were in the library. The transcoded files are kept and can be used again later. Files are checked first; a library file that has changed since is left alone",
     "drop_one": "Do not upload; delete {{count}} copy left in the output folder. The library file is not touched, and a copy missing from the library is kept",
     "drop_other": "Do not upload; delete {{count}} copies left in the output folder. Library files are not touched, and copies missing from the library are kept"
   },
@@ -187,20 +192,25 @@
     "viewLabel": "Which items",
     "view": {
       "ready": "Ready",
-      "unsent": "Replaced, not on 115"
+      "unsent": "Replaced, not on 115",
+      "replaced": "In the library"
     },
     "hint": {
       "ready": "Results were compared with the library file on the same clips; only better or smaller ones are listed. Quality is out of 100, and about 6 points are needed to see a difference",
-      "unsent": "A local copy is still here. Upload it to 115 or just delete it; the library file is not touched"
+      "unsent": "A local copy is still here. Upload it to 115 or just delete it; the library file is not touched",
+      "replaced": "Everything replaced whose old file is still kept. If you don't like the result, put the old file back"
     },
     "empty": {
       "ready": "Nothing to replace",
-      "unsent": "Nothing waiting to be uploaded"
+      "unsent": "Nothing waiting to be uploaded",
+      "replaced": "Nothing has been replaced"
     }
   },
   "result": {
     "replaced_one": "{{count}} of {{total}} replaced",
     "replaced_other": "{{count}} of {{total}} replaced",
+    "restored_one": "{{count}} of {{total}} put back",
+    "restored_other": "{{count}} of {{total}} put back",
     "moreProblems_one": "{{count}} more not replaced",
     "moreProblems_other": "{{count}} more not replaced"
   }

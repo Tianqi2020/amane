@@ -77,4 +77,11 @@ test("换进片库: 确认框写明旧文件去哪, 取消就什么都不做", a
   await page.getByText(/^换好了, 还没传到 115 \d+$/).click();
   await expect(row(page, unsent)).toHaveCount(1);
   await expect(row(page, ready)).toHaveCount(0);
+
+  await page.getByText(/^已换进片库 \d+$/).click();
+  await row(page, unsent).getByRole("button", { name: "换回旧文件" }).click();
+  await expect(dialog).toContainText("转好的不会丢");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(row(page, unsent)).toHaveCount(1);
 });

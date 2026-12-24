@@ -25,6 +25,7 @@ const IDLE: TranscodeStatusResponse = {
   counts: {},
   replaceable: 0,
   unsent: 0,
+  restorable: 0,
   source_size: 0,
   output_size: 0,
   progress: null,
@@ -65,6 +66,8 @@ const job = (id: number, changes: Partial<TranscodeItem>): TranscodeItem => ({
   can_top: false,
   can_recompare: false,
   can_replace: false,
+  can_restore: false,
+  half_done: false,
   can_upload: false,
   ...changes,
 });
@@ -107,6 +110,7 @@ beforeEach(() => {
         "/status": status,
         "/originals": originals,
         "/replace": { task_id: 3 },
+        "/restore": { task_id: 4 },
       };
       const listed = request.method === "GET" && path === "";
       return new Response(
@@ -312,6 +316,26 @@ describe("替换片库", () => {
     const dialog = within(await screen.findByRole("dialog"));
     await click(dialog.getByRole("button", { name: /actions\.drop/ }));
     expect(posts().map((call) => call.path)).toEqual(["/upload", "/drop-output"]);
+  });
+
+  it("换过的可以换回旧文件: 单件与成批都先确认", async () => {
+    status = { ...IDLE, restorable: 2 };
+    const replaced = {
+      can_restore: true,
+      replaced_at: "2026-12-24T00:00:00Z",
+      kept: "/换下来的/a",
+    };
+    jobs = [job(1, replaced), job(2, { ...replaced, half_done: true })];
+    open(<TranscodeReplaceTab />, "/page?view=replaced");
+    const row = await rowOf("ABC-002");
+    expect(sent.some((call) => call.path.includes("restorable=true"))).toBe(true);
+    expect(row.getByText(/table\.halfRestored/)).toBeTruthy();
+    expect((await rowOf("ABC-001")).queryByText(/table\.half/)).toBeNull();
+    await click(row.getByRole("button", { name: /actions\.restore/ }));
+    expect(posts()).toEqual([]);
+    const dialog = within(await screen.findByRole("dialog"));
+    await click(dialog.getByRole("button", { name: /actions\.restore/ }));
+    expect(posts()).toEqual([{ method: "POST", path: "/restore", body: { ids: [2] } }]);
   });
 });
 
