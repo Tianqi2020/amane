@@ -10,7 +10,7 @@ from amane.db.task_group_context import as_user_request, user_request
 from amane.handlers.models import ActorScrapePayload, ScrapePayload
 
 
-async def _waiting(repo: Repository, task_type: TaskType, payload: object) -> int:
+async def _waiting(repo: Repository, task_type: TaskType, payload: ScrapePayload | ActorScrapePayload) -> int:
     task = await repo.create_task(task_type, payload)
     assert task.id is not None
     claimed = await repo.claim_next_task()
