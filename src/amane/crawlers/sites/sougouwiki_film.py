@@ -5,7 +5,8 @@ robots 禁 ``/*search?`` ``/*/e/`` ``/*/diff/`` ``/wiki/``, 所以**只取 ``/d/
 (含演员资料来源) 经主机门合计不快于每 ``MIN_INTERVAL`` 秒一次.
 
 - 路径 A (参照里有非男优的演员名时优先): 取演员页 ``/d/<演员名>`` (改名的跳转页跟一次). **演员页的作品条目里列出了本次番号才算命中**
-  (同名不同人的页面不会列出它), 页面标题里的艺名之一也必须与演员名相同. 作品条目是「日期 番号」一行、下一行标题, 可能有「出演者：A ／ B」.
+  (同名不同人的页面不会列出它), 页面标题里的艺名之一也必须与演员名相同. 作品条目是「日期 番号」一行、下一行标题, 可能有「出演者：A ／ B」; 没有这一行时
+  出演者留空 (页面主人不算整份名单).
 - 路径 B (没有演员名时): 厂牌页 ``/d/<厂牌名>`` (取参照的 レーベル, 其次片商) 列出号段子页 (「S1 NO.1 STYLE 21」= SSIS 001〜200);
   选覆盖本番号的子页取一次, 表格行是「品番 / 标题 / 出演者 / 发售日」. 厂牌页本身若就是作品表则直接找; 解析不出号段子页时放弃, 不猜页名.
   出演栏写「?」= 没有演员信息 (不当作名字); 品番格里带「出演順」时演员顺序即出演顺序.
@@ -290,14 +291,9 @@ def _metadata(number: str, url: str, *, title: str, release: str | None, cast: t
     )
 
 
-def _actor_page_metadata(number: str, url: str, work: SougouWork, actor: str) -> MediaMetadata:
-    return _metadata(
-        number,
-        url,
-        title=work.title,
-        release=_normalize_date(work.date),
-        cast=tuple(work.cast) or (actor,),
-    )
+def _actor_page_metadata(number: str, url: str, work: SougouWork) -> MediaMetadata:
+    """(fork) 演员页条目: 出演者只认条目里明写的「出演者」. 没写的只说明这位演员的页面列了本片, 名单留空 (当没取到), 不拿页面主人顶上."""
+    return _metadata(number, url, title=work.title, release=_normalize_date(work.date), cast=tuple(work.cast))
 
 
 @dataclass
@@ -403,7 +399,7 @@ class SougouWikiFilmCrawler(Crawler):
                 continue
             work = next((w for w in page.works if canonical_number(w.number) == wanted), None)
             if work is not None:
-                return _actor_page_metadata(number, url, work, name)
+                return _actor_page_metadata(number, url, work)
         return None
 
     async def _by_label(self, number: str, labels: list[str], budget: _Budget) -> MediaMetadata | None:
