@@ -58,6 +58,7 @@ class Repository(
     repos.ActorIdentityEvidenceRepoMixin,  # (fork)
     repos.FacetDedupReviewsRepoMixin,  # 须在继承它的 ActorIdentityEvidenceRepoMixin 之后
     repos.ActorPageClaimsRepoMixin,  # (fork)
+    repos.ActorSplitRepoMixin,  # (fork)
     repos.PinnedUrlsRepoMixin,  # (fork)
     repos.PostBatchDedupRepoMixin,  # (fork)
     repos.CastRosterRepoMixin,  # (fork)

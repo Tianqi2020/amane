@@ -17,6 +17,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_identity_rules import FEMALE_CAST_EVIDENCE  # (fork)
 from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names
+from ...aggregate.actor_site_ids import person_ids_by_name
 from ...aggregate.given_name import web_credits  # (fork)
 from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language
@@ -1935,6 +1936,7 @@ async def clean_actor_names(
     # (fork) 同片网上来源 (不含旧 NFO) 名单里别的署名: 泛称署名靠它定人 (``generic_witness``)
     heads = {split_actor_aliases(raw)[0] for raw in raw_names}
     credited = web_credits(meta.raw or {})
+    person_ids = person_ids_by_name(meta.raw)  # (fork) 署名带的官方女优编号
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
@@ -1950,7 +1952,12 @@ async def clean_actor_names(
         actor = (
             await resolve_actor_by_name(session, merged[name], create=False) if name in merged else None
         ) or await resolve_actor_by_name(
-            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run, co_names=co_names
+            session,
+            name,
+            by_key=align_keys,
+            create=name not in legacy_only and not dry_run,
+            co_names=co_names,
+            person_ids=set().union(*(person_ids.get(n, set()) for n in (name, *co_names))),
         )
         if (
             actor is not None

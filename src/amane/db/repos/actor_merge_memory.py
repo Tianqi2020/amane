@@ -11,7 +11,7 @@ from sqlalchemy import exists
 from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import FacetDedupReview, FacetDedupStatus, FacetKind
+from ..models import Actor, ActorCorrection, FacetDedupReview, FacetDedupStatus, FacetKind
 from ..repo_types import MergeRecord
 
 _MERGED = (FacetDedupStatus.MERGED, FacetDedupStatus.AUTO_MERGED)
@@ -46,4 +46,21 @@ async def merged_actor_names(session: AsyncSession, metadata_id: int | None) -> 
     out: dict[str, str] = {}
     for affected in (await session.exec(stmt)).all():
         out.update(merged_names_of(MergeRecord.model_validate(affected), metadata_id))
+    if out and (split := await _split_from(session, metadata_id)):  # 这部片后来从那一位名下拆走了: 当时的合并结论作废
+        out = {name: canonical for name, canonical in out.items() if canonical not in split}
     return out
+
+
+async def _split_from(session: AsyncSession, metadata_id: int) -> set[str]:
+    """这部片被拆分 (``repos/actor_split.py``, 未撤销) 移出过的演员展示名."""
+    films = func.json_each(col(ActorCorrection.old_value), "$.films").table_valued("value")
+    stmt = (
+        select(Actor.name)
+        .join(ActorCorrection, col(ActorCorrection.actor_id) == col(Actor.id))
+        .where(
+            col(ActorCorrection.kind) == "split",
+            col(ActorCorrection.reverted_at).is_(None),
+            exists().where(func.json_extract(films.c.value, "$.id") == metadata_id).correlate(ActorCorrection),
+        )
+    )
+    return set((await session.exec(stmt)).all())

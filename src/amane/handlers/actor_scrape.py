@@ -52,6 +52,7 @@ from ..aggregate.actor_identity_rules import (  # (fork)
     infer_gender,
     is_anonymous_name,
 )
+from ..aggregate.actor_split import SplitPlan
 from ..aggregate.actor_vote import (
     minority_conflicts,
 )  # (fork)
@@ -88,7 +89,7 @@ from ..db.actor_person import (
 )
 from ..db.actor_recheck import actor_recheck_scope
 from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, FacetDedupSource, FacetKind, TaskType
-from ..db.repo_types import FacetGroupDraft
+from ..db.repo_types import FacetChange, FacetGroupDraft, FacetRename, MetadataFacetChange
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..db.repos.facet_helpers import gender_source_label
@@ -125,6 +126,7 @@ from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrus
 from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
+from .nfo_follow import follow_nfo
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
@@ -297,7 +299,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         with actor_recheck_scope(payload.actor_id, depth=payload.recheck, sync_nfo=payload.sync_nfo):
             before = await self._repo.get_actor(payload.actor_id)
             films = set(await self._repo.get_actor_film_numbers(payload.actor_id))
+            split_id, split_review = await self._split_mixed(payload)  # (fork)
             result = await self._scrape(payload)
+            if split_review is not None:
+                await self._repo.save_actor_split_review(payload.actor_id, split_review)
+            if split_id is not None:
+                await self._recheck_offline(split_id, "split from another actor", sync_nfo=payload.sync_nfo)
             if before is None or not result.success:
                 return result
             after = await self._repo.get_actor(payload.actor_id)
@@ -309,6 +316,36 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 reason = "renamed" if after.name != before.name else "fields withdrawn" if withdrawn else "films merged"
                 await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo)
             return result
+
+    async def _split_mixed(self, payload: ActorScrapePayload) -> tuple[int | None, SplitPlan | None]:
+        """(fork) 名下混了两个人 (两个官方女优编号) 的先拆开再刮; 返回 ``(新条目 id, 要记待审的计划)``. 失败不挡刮削."""
+        try:
+            plan = await self._repo.plan_actor_split(payload.actor_id)
+            if plan.action == "review":
+                return None, plan
+            if plan.action != "split":
+                return None, None
+            actor = await self._repo.get_actor(payload.actor_id)
+            new_id = await self._repo.split_actor(payload.actor_id, plan)
+            if new_id is None or actor is None:
+                return None, None
+            current().warning("actor split in two", new_actor_id=new_id, films=len(plan.move_films), why=plan.reason)
+            await follow_nfo(
+                self._repo,
+                FacetChange(
+                    renames=[FacetRename(kind=FacetKind.ACTOR, old=actor.name, new=plan.new_name)],
+                    changes=[
+                        MetadataFacetChange(metadata_id=i, before=[actor.name], after=[plan.new_name])
+                        for i in plan.move_films
+                    ],
+                ),
+                sync_nfo=payload.sync_nfo,
+                enabled=self._config.facet_dedup.sync_nfo,
+            )
+            return new_id, None
+        except Exception:
+            current().warning("actor split failed", actor_id=payload.actor_id, exc_info=True)
+            return None, None
 
     async def _recheck_offline(
         self, actor_id: int, reason: str, *, sync_nfo: bool = False
