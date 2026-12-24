@@ -639,11 +639,16 @@ def test_site_base_url_is_bound_to_cookie_and_api_token() -> None:
     fresh = {"base_url": "https://new.example.test", "cookie": {"sid": "FAKE-NEW-COOKIE"}}
     out = restore_secrets(HotSettings, {"scraping": {"site_config": {"javdb": fresh}}}, current)
     assert out["scraping"]["site_config"]["javdb"]["cookie"] == {"sid": "FAKE-NEW-COOKIE"}
-    # 条目整体替换: 没带 cookie 的条目 cookie 本来就被重置, 不会把旧 cookie 带去新地址
-    dropped = restore_secrets(
-        HotSettings, {"scraping": {"site_config": {"javdb": {"base_url": "https://new.example.test"}}}}, current
-    )
-    assert "cookie" not in dropped["scraping"]["site_config"]["javdb"]
+    # 已有的条目按字段合并 (manager.py::_deep_merge): 补丁只带新地址时旧 cookie 会被沿用, 所以同样要求重填
+    only_address = {"scraping": {"site_config": {"javdb": {"base_url": "https://new.example.test"}}}}
+    with pytest.raises(SecretConfigError, match="cookie"):
+        restore_secrets(HotSettings, only_address, current)
+    # 只改别的字段、或站点原来没有凭据时照常保存
+    same_address = current["scraping"]["site_config"]["javdb"]["base_url"]
+    limits = {"scraping": {"site_config": {"javdb": {"base_url": same_address, "use_proxy": False}}}}
+    assert restore_secrets(HotSettings, limits, current) == limits
+    fresh_site = {"scraping": {"site_config": {"javbus": {"base_url": "https://new.example.test"}}}}
+    assert restore_secrets(HotSettings, fresh_site, current) == fresh_site
 
 
 def test_r18_dsn_host_is_bound_to_read_password() -> None:

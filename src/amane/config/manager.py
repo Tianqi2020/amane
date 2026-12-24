@@ -3800,11 +3800,15 @@ class UiFeature(StrEnum):
 
 
 class UiConfig(SettingsModel):
-    """(fork) 界面显示: 勾掉不用的上游功能后, 导航项与页面内入口隐藏. 默认全部显示."""
+    """(fork) 界面显示: 勾掉不用的上游功能后, 导航项与页面内入口隐藏, 默认全部显示; 预告片点开时要不要出声."""
 
     hidden_features: list[UiFeature] = Field(
         default_factory=list,
         description="隐藏入口的功能: 助理对话、订阅、查询预设、手册、评论、在线播放. 只隐藏入口, 不删功能也不关接口",
+    )
+    trailer_muted: bool = Field(
+        default=True,
+        description="预告片点开时先静音, 播放中可以随时打开声音. 关闭 = 按上次的音量播放",
     )
 
     @field_validator("hidden_features")

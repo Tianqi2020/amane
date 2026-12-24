@@ -1,0 +1,18 @@
+/* (fork) 从搜索结果或链接跳到某一项设置时闪一下. */
+.flash {
+  border-radius: var(--mantine-radius-sm);
+  animation: settings-flash 2.6s ease-out;
+}
+
+@keyframes settings-flash {
+  0%,
+  60% {
+    background: var(--mantine-color-yellow-light);
+    box-shadow: 0 0 0 6px var(--mantine-color-yellow-light);
+  }
+
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}

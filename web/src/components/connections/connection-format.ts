@@ -35,21 +35,3 @@ export function formatIsoDate(value: string | undefined): string {
 export function daysLeft(seconds: number, now = Date.now()): number {
   return Math.max(0, Math.floor((seconds * 1000 - now) / 86_400_000));
 }
-
-/** 「去设置」按钮的落点: 设置页的 section 与块锚点. */
-export function settingsTarget(item: ConnectionItem): { section: string; block?: string } {
-  switch (item.name) {
-    case "llm":
-      return { section: "llm" };
-    case "r18dev":
-      return { section: "sites", block: "r18" };
-    case "media_server":
-      return { section: "media_server" };
-    case "x999x":
-      return { section: "forum" };
-    case "dmm_affiliate":
-      return { section: "actor_scraping" };
-    default:
-      return { section: "sites" };
-  }
-}

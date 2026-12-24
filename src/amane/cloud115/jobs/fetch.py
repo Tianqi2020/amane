@@ -59,7 +59,8 @@ async def fetch_root(ctx: JobContext) -> Path:
     chosen = ctx.hot.cloud115.fetch_folder
     if not chosen:
         raise JobTrouble(
-            Cloud115JobProblem.NO_FOLDER, "还没设置取回的影片放在哪: 先在「设置 → 115 网盘」里选一个文件夹"
+            Cloud115JobProblem.NO_FOLDER,
+            "还没设置取回的影片放在哪: 先在「设置 › 115 网盘 › 取回与云下载」里选一个文件夹",
         )
     root = Path(chosen)
     if not root.is_absolute() or not await asyncio.to_thread(root.is_dir):

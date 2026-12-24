@@ -8,11 +8,15 @@ interface Destination {
   search: unknown;
 }
 
-/** 换设置分页 (`section`) 或页内分页 (`tab`) 会卸载表单, 和换页一样算离开. */
+/**
+ * 换设置分页 (`section`) 或页内分页 (`tab`) 会卸载表单, 和换页一样算离开.
+ * 设置页里只有依赖项用 `tab`, 它的设置表单一直留着 (dependency-page.tsx), 所以不算.
+ */
 function pageKey({ pathname, search }: Destination): string {
   const params: { section?: unknown; tab?: unknown } =
     typeof search === "object" && search !== null ? search : {};
-  return [pathname, params.section, params.tab].map(String).join("#");
+  const tab = pathname === "/settings" ? undefined : params.tab;
+  return [pathname, params.section, tab].map(String).join("#");
 }
 
 /** 同一次跳转只问一次: 一页里有几张没保存的表单时, 各自的守卫共用这一个回答. */

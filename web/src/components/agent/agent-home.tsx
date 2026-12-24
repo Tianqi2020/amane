@@ -76,6 +76,7 @@ import { MarkdownContent } from "@/components/markdown/markdown-content";
 import { SavedQueryActions } from "@/components/agent/saved-query-actions";
 import { SavedQueryManager } from "@/components/agent/saved-query-manager";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { AssistantTabs } from "./assistant-tabs"; // (fork)
 import i18n from "@/i18n";
 import { extractErrorMessage } from "@/lib/api-error";
 import { apiFetch } from "@/lib/api-token";
@@ -1361,6 +1362,7 @@ export function AgentHome() {
 
   return (
     <Stack gap="sm" style={{ height: APP_SHELL_MAIN_HEIGHT, minHeight: 0 }}>
+      <AssistantTabs active="/" /> {/* (fork) */}
       {hasSessions && (
         <Group hiddenFrom="md" style={{ flexShrink: 0 }}>
           <Button
@@ -1373,7 +1375,6 @@ export function AgentHome() {
           </Button>
         </Group>
       )}
-
       <Group
         align="stretch"
         gap="md"
@@ -1430,7 +1431,6 @@ export function AgentHome() {
           </Center>
         )}
       </Group>
-
       {hasSessions && (
         <Drawer
           opened={drawerOpened}

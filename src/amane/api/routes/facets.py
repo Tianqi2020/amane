@@ -53,7 +53,12 @@ router = APIRouter(prefix="/facets", tags=["facets"])
 
 def _facet_response(item: FacetItem) -> FacetResponse:
     return FacetResponse(
-        id=item.id, name=item.name, count=item.count, is_favorite=item.is_favorite, inactive=item.inactive
+        id=item.id,
+        name=item.name,
+        count=item.count,
+        is_favorite=item.is_favorite,
+        inactive=item.inactive,
+        matched_name=item.matched_name,
     )
 
 

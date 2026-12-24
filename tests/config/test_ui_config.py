@@ -14,6 +14,13 @@ def test_default_is_empty_and_old_files_without_ui_load() -> None:
     assert HotSettings.load_lenient({"sources": {"auto_purge": True}}).ui.hidden_features == []
 
 
+def test_trailers_start_muted_unless_turned_off() -> None:
+    assert UiConfig().trailer_muted is True
+    # 升级前的配置文件没有这一项, 也按默认静音
+    assert HotSettings.load_lenient({"ui": {"hidden_features": ["manual"]}}).ui.trailer_muted is True
+    assert HotSettings.load_lenient({"ui": {"trailer_muted": False}}).ui.trailer_muted is False
+
+
 def test_features_are_the_documented_set() -> None:
     assert {f.value for f in UiFeature} == {"agent", "feeds", "saved_queries", "manual", "comments", "playback"}
 

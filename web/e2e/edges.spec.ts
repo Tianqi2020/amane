@@ -32,7 +32,7 @@ for (const [name, term] of [
   test(`片库搜索 ${name}`, async ({ page, manifest }) => {
     await page.goto("/meta?view=list");
     await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
-    await page.locator("main").getByPlaceholder("搜索番号、标题…").fill(term);
+    await page.locator("main").getByPlaceholder("搜索番号、标题、演员…").fill(term);
     await expect(page.getByText(NO_MATCH)).toBeVisible();
     expect(await shownNumbers(page)).toEqual([]);
   });
@@ -41,7 +41,7 @@ for (const [name, term] of [
 test("片库搜索 只有空格等于没搜", async ({ page, manifest }) => {
   await page.goto("/meta?view=list");
   await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
-  await page.locator("main").getByPlaceholder("搜索番号、标题…").fill("   ");
+  await page.locator("main").getByPlaceholder("搜索番号、标题、演员…").fill("   ");
   await settle(page);
   await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
 });

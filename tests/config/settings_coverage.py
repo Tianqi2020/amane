@@ -992,6 +992,7 @@ EXEMPT: dict[str, str] = {
     "name_zh.display_names": "(fork) 只由前端读取, 决定片库与演员页名字显示中文 / 原名 / 两者; 后端没有按它分支的行为.",
     "name_zh.display_title": "(fork) 只由前端读取, 决定片名显示中文 / 原名 / 两者; 后端没有按它分支的行为.",
     "ui.hidden_features": "(fork) 只由前端读取, 决定导航项与页面内入口是否显示; 后端没有按它分支的行为, 接口与页面不受影响.",
+    "ui.trailer_muted": "(fork) 只由前端读取, 决定详情页的预告片点开时是否静音; 后端没有按它分支的行为.",
     "series_shelf.edge_hover_flip": "(fork) 只由前端读取, 决定片库「系列」页签停在一行两端那部影片上是否自动翻; 后端没有按它分支的行为.",
     "series_shelf.edge_hover_seconds": "(fork) 只由前端读取, 是上一项开启后停多久才开始自动翻; 后端没有按它分支的行为.",
     "library.name": "库名称只用于显示与自动建去向库时取名, 不参与任何处理分支.",

@@ -12,8 +12,8 @@ const param = (page: Page, name: string) => new URL(page.url()).searchParams.get
 
 /** 点侧栏去别的页, 再点回来. */
 async function leaveAndReturn(page: Page, name: string): Promise<void> {
-  await sidebar(page, "插件").click();
-  await expect(main(page).getByRole("heading", { name: "插件" }).first()).toBeVisible();
+  await sidebar(page, "日志与数据").click();
+  await expect(main(page).getByRole("heading", { name: "日志与数据" }).first()).toBeVisible();
   await sidebar(page, name).click();
   await settle(page);
 }
@@ -77,8 +77,8 @@ test("后退回到的是当时的列表, 不会换成后来的选择", async ({ 
   await settle(page);
   await page.goto("/catalog/tag?view=cloud");
   await settle(page);
-  await sidebar(page, "插件").click();
-  await expect(main(page).getByRole("heading", { name: "插件" }).first()).toBeVisible();
+  await sidebar(page, "日志与数据").click();
+  await expect(main(page).getByRole("heading", { name: "日志与数据" }).first()).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/catalog\/tag\?view=cloud$/);
 });
@@ -89,7 +89,9 @@ test("系列补全: 回到上次的页签, 各页签的筛选各记各的", asyn
   await settle(page);
   const tab = param(page, "tab");
   expect(tab).not.toBeNull();
-  await leaveAndReturn(page, "系列补全");
+  await leaveAndReturn(page, "片库");
+  await main(page).getByRole("tab", { name: "系列补全", exact: true }).click();
+  await settle(page);
   await expect(page.getByRole("tab", { name: "订阅" })).toHaveAttribute("aria-selected", "true");
   expect(param(page, "tab")).toBe(tab);
 });
@@ -107,7 +109,7 @@ test("标签链接进片库只按这个标签筛选, 不带上次的筛选, 也�
   await page.goto(`/meta?tag_id=[${tagId}]`);
   await settle(page);
   expect(param(page, "favorite")).toBeNull();
-  await sidebar(page, "插件").click();
+  await sidebar(page, "日志与数据").click();
   await sidebar(page, "片库").click();
   await expect.poll(() => param(page, "favorite")).toBe("true");
   expect(param(page, "tag_id")).toBeNull();

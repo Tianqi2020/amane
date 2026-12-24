@@ -559,5 +559,11 @@
     "upload": "传到 115",
     "fetch": "从 115 取回并撤销弃置",
     "fetchConfirm": "先把压缩包从 115 下载回来, 再自动解压放回原位置. 115 上的那份留着"
+  },
+  "sections": {
+    "overview": "概况",
+    "organize": "整理",
+    "transfer": "传输与打包",
+    "files": "文件"
   }
 }

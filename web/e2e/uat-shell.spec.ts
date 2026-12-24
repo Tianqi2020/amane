@@ -11,12 +11,12 @@ test("侧栏每一项都打开得了, 打开后高亮的就是它, 标题与它�
   const sidebar = page.locator("nav").first();
   await expect(sidebar.getByRole("link", { name: "片库", exact: true })).toBeVisible();
   const labels = (await sidebar.getByRole("link").allInnerTexts()).map((text) => text.trim());
-  expect(labels.length).toBeGreaterThan(12);
+  expect(labels.length).toBeGreaterThanOrEqual(12);
   for (const label of labels) {
     await sidebar.getByRole("link", { name: label, exact: true }).click();
     await expect(sidebar.locator('a[data-active="true"]')).toHaveText(label);
-    // 首页是对话页, 没有标题.
-    if (label === "Amane") continue;
+    // 助理是对话页, 没有标题.
+    if (label === "助理") continue;
     await expect(page.locator("main").getByRole("heading", { name: label }).first()).toBeVisible();
   }
 });
@@ -27,7 +27,14 @@ for (const moved of MOVED_PAGES) {
     await page.goto("/actors");
     await settle(page);
     await page.goto(`${moved.from}?${when}`);
-    await expect.poll(() => new URL(page.url()).pathname).toBe(moved.to);
+    // 有的只换参数不换路径, 等到地址不再是旧的.
+    await expect
+      .poll(() => {
+        const { pathname, searchParams } = new URL(page.url());
+        const kept = Object.entries(moved.when ?? {}).every(([k, v]) => searchParams.get(k) === v);
+        return pathname === moved.from && kept ? "还在旧地址" : pathname;
+      })
+      .toBe(moved.to);
     const search = new URL(page.url()).searchParams;
     for (const [key, value] of Object.entries(moved.search ?? {})) {
       // 默认分页不写进地址.
@@ -47,11 +54,31 @@ test("不存在的页面说明原因, 并能回片库", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "片库", level: 2 })).toBeVisible();
 });
 
-test("设置 › 网站与网络 里能去看连接状态", async ({ page }) => {
+test("设置 › 站点 里能去账号与密钥", async ({ page }) => {
   await page.goto("/settings?section=sites");
-  await page.locator("main").getByRole("button", { name: "看连接状态" }).click();
-  await expect(page).toHaveURL(/\/system$/);
-  await expect(page.getByRole("radio", { name: "连接与网络" })).toBeChecked();
+  await page
+    .locator("main")
+    .getByRole("button", { name: /账号与密钥/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/section=accounts/);
+  await expect(page.locator("main").getByText("TMDB").first()).toBeVisible();
+});
+
+test("并成页签的页面之间能来回: 片库与系列补全、助理与查询预设", async ({ page }) => {
+  const tab = (name: string) => page.locator("main").getByRole("tab", { name, exact: true });
+  const path = () => new URL(page.url()).pathname;
+  await page.goto("/meta");
+  await tab("系列补全").click();
+  await expect.poll(path).toBe("/series-gaps");
+  await expect(tab("系列补全")).toHaveAttribute("aria-selected", "true");
+  await tab("影片").click();
+  await expect.poll(path).toBe("/meta");
+  await page.goto("/");
+  await tab("查询预设").click();
+  await expect.poll(path).toBe("/saved-queries");
+  await tab("对话").click();
+  await expect.poll(path).toBe("/");
 });
 
 test("媒体库的「清理」里能直接去这个库的回收站", async ({ page, manifest }) => {
@@ -144,7 +171,7 @@ test("查询预设: 新建后能打开看数据, 写错的 SQL 说明原因, 删
 test("片库筛选写进地址: 刷新与后退都还原", async ({ page, manifest }) => {
   await page.goto("/meta?view=list");
   await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
-  await page.locator("main").getByPlaceholder("搜索番号、标题…").fill("XYZ");
+  await page.locator("main").getByPlaceholder("搜索番号、标题、演员…").fill("XYZ");
   const expected = manifest.movies.filter((m) => m.number.startsWith("XYZ")).map((m) => m.number);
   const sorted = async () => (await shownNumbers(page)).toSorted();
   await expect.poll(sorted).toEqual(expected.toSorted());

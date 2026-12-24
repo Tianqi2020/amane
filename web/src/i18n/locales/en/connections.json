@@ -1,5 +1,5 @@
 {
-  "description": "Connection state of sites that need an account or key, and of local services. Checked every 30 minutes; scraping also updates it the moment a login turns out to be lost.",
+  "description": "All accounts, passwords and keys are here; press Edit to fill in or change them. Whether they work is checked every 30 minutes, and immediately when scraping finds a login expired.",
   "loadError": "Failed to load login and connection status",
   "justNow": "just now",
   "expand": "Show recent checks",
@@ -144,7 +144,7 @@
     "test": "Test login",
     "recheck": "Check again",
     "fill_key": "Fill in",
-    "settings": "Settings"
+    "edit": "Edit"
   },
   "checks": {
     "title_one": "Last {{count}} check",

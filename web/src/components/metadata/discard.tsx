@@ -80,18 +80,8 @@ function useRefreshDetail(metadataId: number) {
   };
 }
 
-export function DiscardButton({
-  metadataId,
-  disabled,
-  size = "xs",
-  variant = "light",
-}: {
-  metadataId: number;
-  disabled: boolean;
-  /** (fork) 详情页头用 sm + default, 与同排按钮一致; 不传保持原样. */
-  size?: "xs" | "sm";
-  variant?: "light" | "default";
-}) {
+/** 弃置一部影片: 入口由页面自己放 (详情页在「更多」里), 这里给弹窗、打开它的函数与是否在做. */
+export function useDiscardFilm(metadataId: number) {
   const { t } = useTranslation(["metadata", "common"]);
   const [open, setOpen] = useState(false);
   const refresh = useRefreshDetail(metadataId);
@@ -137,70 +127,58 @@ export function DiscardButton({
 
   const reasons = [...new Set([...chosen, ...custom.map((item) => item.trim())])].filter(Boolean);
 
-  return (
-    <>
-      <Button
-        size={size}
-        variant={variant}
-        color="yellow"
-        leftSection={<IconArchive size={size === "xs" ? 14 : 16} />}
-        loading={task.watching || mutation.isPending}
-        disabled={disabled}
-        onClick={() => setOpen(true)}
-      >
-        {t("discard.action")}
-      </Button>
-      <FormModal
-        opened={open}
-        onClose={() => setOpen(false)}
-        title={t("discard.title")}
-        size="simple"
-        submitting={mutation.isPending}
-        submitColor="yellow"
-        submitLabel={t("discard.confirm")}
-        onSubmit={() =>
-          mutation.mutate({
-            path: { metadata_id: metadataId },
-            body: { reasons, comment: comment.trim() },
-          })
-        }
-      >
-        <Stack gap="md">
-          <Alert color="yellow" variant="light">
-            {t("discard.notice")}
-          </Alert>
-          <div>
-            <Text size="sm" fw={500} mb={6}>
-              {t("discard.reasons")}
-            </Text>
-            <Chip.Group multiple value={chosen} onChange={setChosen}>
-              <Group gap={6}>
-                {presets.map((reason) => (
-                  <Chip key={reason} value={reason} size="xs">
-                    {reason}
-                  </Chip>
-                ))}
-              </Group>
-            </Chip.Group>
-          </div>
-          <TagsInput
-            label={t("discard.customReasons")}
-            description={t("discard.customReasonsHint")}
-            value={custom}
-            onChange={setCustom}
-          />
-          <Textarea
-            label={t("discard.comment")}
-            value={comment}
-            onChange={(event) => setComment(event.currentTarget.value)}
-            autosize
-            minRows={2}
-            maxRows={6}
-          />
-        </Stack>
-      </FormModal>
-    </>
+  const modal = (
+    <FormModal
+      opened={open}
+      onClose={() => setOpen(false)}
+      title={t("discard.title")}
+      size="simple"
+      submitting={mutation.isPending}
+      submitColor="yellow"
+      submitLabel={t("discard.confirm")}
+      onSubmit={() =>
+        mutation.mutate({
+          path: { metadata_id: metadataId },
+          body: { reasons, comment: comment.trim() },
+        })
+      }
+    >
+      <Stack gap="md">
+        <Alert color="yellow" variant="light">
+          {t("discard.notice")}
+        </Alert>
+        <div>
+          <Text size="sm" fw={500} mb={6}>
+            {t("discard.reasons")}
+          </Text>
+          <Chip.Group multiple value={chosen} onChange={setChosen}>
+            <Group gap={6}>
+              {presets.map((reason) => (
+                <Chip key={reason} value={reason} size="xs">
+                  {reason}
+                </Chip>
+              ))}
+            </Group>
+          </Chip.Group>
+        </div>
+        <TagsInput
+          label={t("discard.customReasons")}
+          description={t("discard.customReasonsHint")}
+          value={custom}
+          onChange={setCustom}
+        />
+        <Textarea
+          label={t("discard.comment")}
+          value={comment}
+          onChange={(event) => setComment(event.currentTarget.value)}
+          autosize
+          minRows={2}
+          maxRows={6}
+        />
+      </Stack>
+    </FormModal>
   );
+  return { modal, open: () => setOpen(true), busy: task.watching || mutation.isPending };
 }
 
 /** 一个包: 文件名、是否加密 (钥匙编号)、在 / 缺失 / 连不上. */

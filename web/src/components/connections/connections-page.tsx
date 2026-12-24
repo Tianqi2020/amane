@@ -15,7 +15,7 @@ import { useConnections } from "@/hooks/use-connections";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
 import { levelColor, type ConnectionLevel } from "./connection-format";
-import { ConnectionRow, type ConnectionColumns } from "./connection-row";
+import { type ConnectionActions, ConnectionRow, type ConnectionColumns } from "./connection-row";
 
 const LEVELS: readonly ConnectionLevel[] = ["ok", "warn", "error", "off"];
 
@@ -88,7 +88,7 @@ function Section({
   note?: string;
   columns: ConnectionColumns;
   items: ConnectionItem[];
-  actions: Parameters<typeof ConnectionRow>[0]["actions"];
+  actions: ConnectionActions;
 }) {
   const { t } = useTranslation("connections");
   if (items.length === 0) return null;
@@ -135,8 +135,15 @@ function Section({
   );
 }
 
-/** 系统 › 连接与网络 的上半部分 (登录与连接): 需要登录的站、需要密钥的来源、本机服务现在是否可用, 以及原因与处理入口. 判定全在后端, 这里只渲染. */
-export function ConnectionsPage() {
+/**
+ * 设置 › 账号与密钥 的状态表: 需要登录的站、需要密钥的来源、本机服务现在是否可用, 以及原因与处理入口. 判定全在后端, 这里只渲染.
+ * 各行的账号 / 密钥表单由外面给 (`renderEditor`).
+ */
+export function ConnectionsPage({
+  renderEditor,
+  isTarget,
+  nonce,
+}: Pick<ConnectionActions, "renderEditor" | "isTarget" | "nonce">) {
   const { t } = useTranslation("connections");
   const queryClient = useQueryClient();
   const { data, isLoading, error } = useConnections();
@@ -187,8 +194,11 @@ export function ConnectionsPage() {
     onSettled: () => setBusyId(null),
   });
 
-  const actions = {
+  const actions: ConnectionActions = {
     busyId,
+    renderEditor,
+    isTarget,
+    nonce,
     onRecheck: (item: ConnectionItem) => {
       setBusyId(item.id);
       recheck.mutate({ path: { item_id: item.id } });

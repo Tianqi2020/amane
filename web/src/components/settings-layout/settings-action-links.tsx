@@ -20,19 +20,24 @@ const TO_DEPENDENCIES: ActionEntry = {
   labelKey: "toDependencies",
 };
 
+/** 登录、密钥与密码集中在「账号与密钥」页 (`block` 为那里的块锚点). */
+const toAccount = (block?: string): ActionEntry => ({
+  target: { to: "/settings", section: "accounts", block },
+  labelKey: "toAccounts",
+});
+
 /** 整页的入口 (页 id). */
 const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
   data: [
     { target: { to: "/data", tab: "usage" }, labelKey: "dataPage" },
-    { target: { to: "/system", tab: "logs" }, labelKey: "toLogs" },
+    { target: { to: "/data", tab: "logs" }, labelKey: "toLogs" },
   ],
   cleanup: [{ target: { to: "/data", tab: "trash" }, labelKey: "toTrash" }, TO_DEPENDENCIES],
-  sites: [
-    { target: { to: "/system", tab: "network" }, labelKey: "toConnections" },
-    TO_DEPENDENCIES,
-  ],
-  llm: [TO_DEPENDENCIES],
-  ruling: [TO_DEPENDENCIES],
+  sites: [toAccount(), TO_DEPENDENCIES],
+  media_server: [toAccount("mediaAccount")],
+  cloud115: [toAccount("cloud115Account")],
+  llm: [toAccount("llmAccount"), TO_DEPENDENCIES],
+  ruling: [toAccount("rulingAccount"), TO_DEPENDENCIES],
 };
 
 /** 挂在某个块上的入口 (块锚点, 即该块的 title 或 section 名; 合并页里各块各自带自己的入口). */
@@ -63,8 +68,14 @@ const BLOCK_ACTIONS: Record<string, readonly ActionEntry[]> = {
     },
   ],
   unmask: [{ target: { to: "/nfo-reviews", tab: "unmask" }, labelKey: "unmaskReviews" }],
-  discard: [{ target: { to: "/data", tab: "usage" }, labelKey: "discardMovieNfoAt" }],
-  forum: [{ target: { to: "/forum-links" }, labelKey: "toDownloads" }],
+  discard: [
+    toAccount("discardPasswords"),
+    { target: { to: "/data", tab: "usage" }, labelKey: "discardMovieNfoAt" },
+  ],
+  forum: [toAccount("forumAccount"), { target: { to: "/forum-links" }, labelKey: "toDownloads" }],
+  actorProfile: [toAccount("dmmAccount")],
+  agent: [toAccount("agentAccount")],
+  r18: [toAccount("r18Account")],
 };
 
 export function SettingsActionLinks({
