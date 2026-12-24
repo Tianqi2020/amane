@@ -44,7 +44,8 @@
     "series_catalog": "系列补全下图",
     "series_shelf": "片库系列行",
     "dependencies": "检查与更新",
-    "undo": "修改记录"
+    "undo": "修改记录",
+    "transcode": "转码"
   },
   "layout": {
     "groups": {
@@ -78,7 +79,8 @@
       "accounts": "账号与密钥",
       "network": "代理与网络",
       "series": "系列",
-      "plugins": "插件"
+      "plugins": "插件",
+      "transcode": "转码"
     },
     "blocks": {
       "sourceOrder": "来源顺序与取值",
@@ -117,7 +119,11 @@
       "cloud115Repack": "重新打包",
       "cloud115Fetch": "取回与云下载",
       "cloud115Pace": "请求节奏",
-      "trailerPlayback": "预告片播放"
+      "trailerPlayback": "预告片播放",
+      "transcodeFiles": "文件放在哪",
+      "transcodeQuality": "画质与大小",
+      "transcodeQueue": "转什么、什么时候转",
+      "transcodeLoad": "占用的资源"
     },
     "blockNotes": {
       "sourceOrder": "每类影片查哪些站、各字段先用哪个站的值.",
@@ -144,7 +150,8 @@
       "cloud115Account": "115 的账号、密码与代理. 登录状态只存在本机数据目录.",
       "r18Account": "r18.dev 本地数据库的连接方式.",
       "discardPasswords": "弃置时打包用的密码. 填一个默认的就够; 三种包可以各用各的. 换了密码后, 已有的包仍能按下面的钥匙记录找到当时那一把.",
-      "actorIdentity": "同名的人怎么区分, 哪些不算真人演员, 身高差多少要核对."
+      "actorIdentity": "同名的人怎么区分, 哪些不算真人演员, 身高差多少要核对.",
+      "transcodeQuality": "每部片先试转几个片段, 按画质分 (VMAF, 满分 100) 选能达到目标的最小码率. 同样的码率在不同的片上画质差很多, 所以目标定的是「比这部片能达到的最好成绩低几分」, 不是固定的码率."
     },
     "advanced": "高级",
     "otherNote": "这些设置还没有分到具体页面 (通常是新版本新加的), 先放在这里, 照常可以修改和保存.",
@@ -2209,6 +2216,7 @@
           "forum_search": "论坛搜索与下载",
           "cloud115_scan": "盘点 115 网盘",
           "cloud115_apply": "整理 115 网盘",
+          "transcode_replace": "把转好的换进片库",
           "name_localize": "生成名称中文版"
         },
         "$": {
@@ -2259,6 +2267,7 @@
             "forum_search": "论坛搜索与下载",
             "cloud115_scan": "盘点 115 网盘",
             "cloud115_apply": "整理 115 网盘",
+            "transcode_replace": "把转好的换进片库",
             "name_localize": "生成名称中文版"
           }
         }
@@ -2310,7 +2319,8 @@
           "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
           "forum_search": "论坛搜索与下载",
           "cloud115_scan": "盘点 115 网盘",
-          "cloud115_apply": "整理 115 网盘"
+          "cloud115_apply": "整理 115 网盘",
+          "transcode_replace": "把转好的换进片库"
         }
       },
       "start_interval_exempt_types": {
@@ -2363,6 +2373,7 @@
           "forum_search": "论坛搜索与下载",
           "cloud115_scan": "盘点 115 网盘",
           "cloud115_apply": "整理 115 网盘",
+          "transcode_replace": "把转好的换进片库",
           "name_localize": "生成名称中文版"
         },
         "$": {
@@ -2413,6 +2424,7 @@
             "forum_search": "论坛搜索与下载",
             "cloud115_scan": "盘点 115 网盘",
             "cloud115_apply": "整理 115 网盘",
+            "transcode_replace": "把转好的换进片库",
             "name_localize": "生成名称中文版"
           }
         }
@@ -4402,7 +4414,8 @@
             "mihomo": "mihomo",
             "ollama": "Ollama",
             "waifu2x": "海报超分程序",
-            "claude": "Claude 命令行"
+            "claude": "Claude 命令行",
+            "ffmpeg": "视频转码程序 (ffmpeg)"
           }
         }
       }
@@ -4415,6 +4428,68 @@
       "max_gb": {
         "label": "容量上限 (GB)",
         "description": "留档总量超过时, 从最旧的已恢复记录开始清. 0 表示不限"
+      }
+    },
+    "transcode": {
+      "output_folder": {
+        "label": "转好的影片放在哪",
+        "description": "本机文件夹, 每部片一个番号文件夹; 临时文件也在里面 (自动建 amane-transcode 子文件夹). 不能在媒体库里. 没填时不转码"
+      },
+      "replaced_folder": {
+        "label": "换下来的旧文件放在哪",
+        "description": "点「换进片库」以后, 片库里原来的那份移到这里, 不删除. 不能在媒体库里. 没填时不能替换"
+      },
+      "upload_replaced": {
+        "label": "换好以后传到 115",
+        "description": "新文件打包加密传到 115, 放进对应来源的「NAS版」文件夹, 传完删掉本机那一份. 关着时在「转码 › 替换片库」里选传还是删"
+      },
+      "max_loss": {
+        "label": "画质最多低几分",
+        "description": "各片段平均最多比这部片能达到的最好成绩低几分. 数字越小画质越好、文件越大; 一般差 6 分左右才看得出来"
+      },
+      "max_loss_worst": {
+        "label": "最差的片段最多低几分",
+        "description": "试转的几个片段里, 最差的一段允许低多少. 不能比上一项小"
+      },
+      "good_enough": {
+        "label": "到这个分数就够",
+        "description": "画质分到了这个数就算达标, 不再为更高的分数加码率"
+      },
+      "min_saving_percent": {
+        "label": "至少省百分之几",
+        "description": "预计比原档小不了这么多就不转, 只列出来, 可以在队列里点「照样转」. 0 = 只要变小就转"
+      },
+      "auto_fetched": {
+        "label": "取回的原档自动排队",
+        "description": "从 115 取回的原档自动排队转码; 关着时在「转码 › 挑原档」里挑. 取回时标明是转码过的不排"
+      },
+      "take_repacked": {
+        "label": "重新打包时留下原档转码",
+        "description": "115 后台重新打包时, 把解开的原档留下来转码, 不用另外下载. 只留片库里有的影片, 同一番号只留来源级别最高的一份; 转完就删掉, 115 上的原档不动"
+      },
+      "take_max_gb": {
+        "label": "留下的原档最多占多少 GB",
+        "description": "占满以后, 后台重新打包先等转码"
+      },
+      "hours_start": {
+        "label": "从几点开始",
+        "description": "允许转码的时段, 0 到 23 点"
+      },
+      "hours_end": {
+        "label": "到几点为止",
+        "description": "和开始的时间相同 = 全天都可以. 到点停下, 编好的部分留着, 下次接着转"
+      },
+      "min_free_memory_gb": {
+        "label": "内存少于多少 GB 时先等",
+        "description": "电脑剩下的内存不到这个数时先不转, 等有空了再接着做. 0 = 不检查"
+      },
+      "hardware_decode": {
+        "label": "用显卡解码",
+        "description": "转码更快、少占处理器. 显卡解不了的格式自动改用处理器"
+      },
+      "score_threads": {
+        "label": "算画质分的线程数",
+        "description": "同时用几个处理器线程, 越多越快, 也越占处理器"
       }
     }
   },

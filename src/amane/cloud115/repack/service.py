@@ -36,7 +36,7 @@ from ..transfer.oss import OssClient
 from ..transfer.slots import Lane
 from ..versions import Versions
 from .inspect import DurationRule
-from .pipeline import Repacker, RepackSetup
+from .pipeline import Intake, Repacker, RepackSetup
 from .runner import EXTRA_IN_FLIGHT, RepackReport, RepackRunner, RunnerLimits
 from .runtimes import FilmRuntimes, recheck_durations
 from .table import FilmFolders, refresh_originals
@@ -79,6 +79,8 @@ class Cloud115RepackPhase(StrEnum):
     """开着, 24 小时的上传额度用完了."""
     OFFLINE = "offline"
     """开着, 连不上 115, 过一会再试."""
+    TRANSCODING = "transcoding"
+    """开着, 留给转码的原档占满了, 等转码."""
 
 
 _TUNABLE = {"repack_downloads", "repack_uploads", "repack_daily_gb"}
@@ -161,6 +163,7 @@ class RepackService:
         *,
         alerts: AlertBoard | None = None,
         hub: ConnectionHub | None = None,
+        intake: Intake | None = None,
         make_repacker: Callable[..., Repacker] = Repacker,
         check: Callable[..., Awaitable[None]] = check_web,
         poll: float = _POLL_S,
@@ -171,6 +174,7 @@ class RepackService:
         self._alerts = alerts
         self.hub = hub or ConnectionHub(hot, data_dir)
         self.hub.join(self._halt, self.touch)
+        self._intake = intake
         self._make_repacker = make_repacker
         self._check = check
         self._check_task: asyncio.Task[None] | None = None
@@ -477,6 +481,7 @@ class RepackService:
             discard=lambda: self._hot().discard,
             film_folders=FilmFolders(self._repo, cfg),
             runtimes=FilmRuntimes(self._repo, self.mirror),
+            intake=self._intake,
         )
 
         limits = RunnerLimits(parallel=1, count=trial)
@@ -493,11 +498,15 @@ class RepackService:
             limits.levels = Versions.from_config(cfg).levels
             yielding = await self.hub.adjust_slots(connection, self._repo)
 
+        async def blocked() -> bool:
+            space = connection.space
+            return self._intake is not None and await self._intake.full(work, max(space.limit - space.used, 0))
+
         async def progress(report: RepackReport, busy: int) -> None:
             await self._count(report)
             self.live = Live(_phase(runner, busy, yielding=yielding), *courier.rates)
 
-        runner = RepackRunner(self._repo, repacker, limits, tune=tune, progress=progress)
+        runner = RepackRunner(self._repo, repacker, limits, tune=tune, progress=progress, blocked=blocked)
         try:
             return await runner.run()
         except _StartOver:
@@ -526,4 +535,6 @@ def _phase(runner: RepackRunner, busy: int, *, yielding: bool) -> Cloud115Repack
         return Cloud115RepackPhase.OFFLINE
     if not busy and runner.capped:
         return Cloud115RepackPhase.CAPPED
+    if not busy and runner.blocked:
+        return Cloud115RepackPhase.TRANSCODING
     return Cloud115RepackPhase.YIELDING if yielding else Cloud115RepackPhase.WORKING

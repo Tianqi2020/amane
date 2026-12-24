@@ -121,6 +121,7 @@ from ..semantic import SemanticService
 from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from ..sources import runtime as sources_runtime
 from ..sources.purge import SourcesPurger
+from ..transcode.service import TranscodeService  # (fork)
 from ..utils.random_logging import run_random_logging
 from .alerts import (
     AlertBoard,
@@ -516,7 +517,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
     cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, catalog=surfshark_nodes)  # (fork)
     cloud115_jobs = JobService(repo, lambda: config.hot, cold.data_dir, cloud115_hub, alerts=alerts)  # (fork)
-    cloud115_repack = RepackService(repo, lambda: config.hot, cold.data_dir, alerts=alerts, hub=cloud115_hub)  # (fork)
+    transcode = TranscodeService(repo, lambda: config.hot, cold.data_dir, alerts=alerts)  # (fork)
+    cloud115_repack = RepackService(  # (fork)
+        repo, lambda: config.hot, cold.data_dir, alerts=alerts, hub=cloud115_hub, intake=transcode.intake
+    )
     llm_service = LocalServiceManager(config, repo)
     dependencies = build_dependency_service(  # (fork)
         lambda: config.hot,
@@ -525,6 +529,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         llm_service=llm_service,
         hub=cloud115_hub,
         catalog=surfshark_nodes,
+        transcoding=lambda: transcode.busy,
     )
     handlers = build_handlers(
         repo,
@@ -885,6 +890,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
         cloud115_repack=cloud115_repack,  # (fork)
         cloud115_jobs=cloud115_jobs,  # (fork)
+        transcode=transcode,  # (fork)
         dependencies=dependencies,  # (fork)
         started_at=facet_rule_rerun.started_at,  # (fork)
         llm_service=llm_service,
@@ -905,6 +911,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         cloud115_jobs.start()  # 与 115 传输: 接着做没做完的
         cloud115_repack.mirror = lambda: runtime.r18_db  # 片库里没有的片拿它的片长核对
         cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
+        transcode.gpu.worker_paused = lambda: runtime.worker.is_paused
+        transcode.start()  # 视频转码: 接着做没做完的
         runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     dependencies.start()  # (fork) 定期检查外部程序有没有新版
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削

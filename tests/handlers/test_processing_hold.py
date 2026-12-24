@@ -128,6 +128,7 @@ COVERAGE: dict[TaskType, str] = {
     TaskType.FORUM_SEARCH: _HERE + "test_forum_search_skips_held",
     TaskType.REVIEW_REJUDGE: _API + "test_review_rejudge_skips_held",
     TaskType.CLOUD115_APPLY: _115 + "test_cloud115_apply_leaves_held_files",
+    TaskType.TRANSCODE_REPLACE: "tests.transcode.test_replace::test_held_films_are_not_replaced",
     TaskType.TEST_MODE_UNDO: _HERE + "test_test_mode_undo_leaves_held",
     TaskType.LEGACY_CLEANUP: _HERE + "test_legacy_cleanup_skips_held",
     TaskType.DISCARD: _HERE + "test_discard_skips_held",

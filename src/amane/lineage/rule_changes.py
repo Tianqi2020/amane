@@ -203,6 +203,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
     RuleChange(
+        id="PR409",
+        title="生日错开一天算同一个, 罩杯跟着胸围取; 混着两个人的页面不用; 重名待审由程序定",
+        effective_at=datetime(2026, 12, 24, 19, 10, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
         id="PR-a3-text-actor",
         title="演员简介去页面样式代码; 只有年份或名字的一句话介绍不当介绍",
         effective_at=datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC),
@@ -243,6 +251,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
         reparse=("sougouwiki",),  # 解析改了的站
+    ),
+    RuleChange(
+        id="A3-actor-avbase-credit",
+        title="avbase 最新艺名: 被合集收录的原片算原创, 收录旧作的才算合集; 罩杯与胸围出自同一站时一起采用",
+        effective_at=datetime(2026, 12, 24, 20, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        note="没存演员页原文的由 queue_page_backfill 分批补取, 取到后按新规则算",
     ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(

@@ -9,6 +9,9 @@ javdatabase、javstash、stashdb 的生日常比原站早一天 (日本时间的
    先不看年份, 只比月日 (同样容许错开一天), 一样多再只看同一年的 (取哪一年).
 3. **早一天的让给后一天** (``better_day``): 计票选出的日期, 后一天有更多来源组写时取后一天. 档次高的站也会早一天, 这里不比档次.
 4. **占位日期的前一天仍是占位** (``slipped_placeholders``): 别的站写着占位日期 (11-30), 这个站写它的前一天 (11-29), 按第 3 条该取占位那天的, 同样不能当确切日期.
+5. **核对通过的都只是转一手时, 多家一致的弱页面也计票** (``outnumbering_sites``): 核对通过的页面若和她库里的片一部都不重合, 只是作品表与别的页面重合,
+   它的生日并不比以她的名字为主名的页面可靠.
+6. **计票时错开一天的算同一个日期** (``pooled_days``): 同一个生日拆成相邻两天各得一票, 会输给只有一家写的另一个日期. 并票只用来定是哪一个生日, 取哪一天仍按上面几条.
 
 ``given`` 都是 取值 -> 给出它的站点 (``FieldVote.candidates`` 的格式). 一个来源组一票, 写了几种就平分.
 """
@@ -16,14 +19,26 @@ javdatabase、javstash、stashdb 的生日常比原站早一天 (日本时间的
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, timedelta
 from fractions import Fraction
 
-__all__ = ["SLIP_DAYS", "agreeing_sites", "better_day", "days_apart", "slipped_placeholders", "widest_backed"]
+__all__ = [
+    "SLIP_DAYS",
+    "agreeing_sites",
+    "better_day",
+    "days_apart",
+    "outnumbering_sites",
+    "pooled_days",
+    "slipped_placeholders",
+    "widest_backed",
+]
 
 SLIP_DAYS = 1
 """两个生日相差不超过这么多天, 按同一个日期错开处理."""
+
+OUTNUMBERING_GROUPS = 2
+"""弱页面里至少几个来源组写同一个月日, 才和转一手核对通过的页面一起计票: 只有一个来源的不采用."""
 
 
 def days_apart(a: object, b: object) -> int | None:
@@ -55,13 +70,14 @@ def agreeing_sites(
 ) -> set[str]:
     """``weak`` 里生日与某个不在 ``weak`` 里的站是同一个日期的站. ``birthdays``: 站点 -> 页面上的生日; ``is_placeholder(站点, 生日)``: 月日是不是占位.
 
-    占位的月日谁都一样, 对得上只说明年份相同: 只差年份时不算; 核对通过的页面有两个来源组写同一个确切日期时, 同一天也不算."""
+    占位的月日谁都一样, 对得上只说明年份相同: 只差年份时不算; 核对通过的页面有两个来源组写同一个确切日期时, 同一天也不算,
+    除非它就是那个日期的前后一天."""
     checked = [(site, value) for site, value in birthdays.items() if site not in weak and value]
     exact: dict[str, set[str]] = defaultdict(set)
     for site, value in checked:
         if days_apart(value, value) is not None and not is_placeholder(site, value):
             exact[value].add(group_of(site))
-    settled = any(len(groups) > 1 for groups in exact.values())
+    settled = {value for value, groups in exact.items() if len(groups) > 1}
     out: set[str] = set()
     for site in weak:
         value = birthdays.get(site)
@@ -69,11 +85,38 @@ def agreeing_sites(
             continue
         for other_site, other in checked:
             placeholder = is_placeholder(site, value) or is_placeholder(other_site, other)
-            if (_slips(value, other) and not (placeholder and settled)) or (
+            if (_slips(value, other) and not (placeholder and settled and other not in settled)) or (
                 _same_month_day(value, other) and not placeholder
             ):
                 out.add(site)
                 break
+    return out
+
+
+def outnumbering_sites(
+    weak: Collection[str],
+    birthdays: Mapping[str, str | None],
+    direct: Collection[str],
+    is_placeholder: Callable[[str, str], bool],
+    group_of: Callable[[str], str],
+) -> set[str]:
+    """``weak`` (主名就是她的弱页面) 里够 ``OUTNUMBERING_GROUPS`` 个来源组写着同一个月日 (容许错开一天、年份不同) 的站. 占位的月日不算.
+
+    ``direct`` 是直接对上她的片的页面, 更可靠: 有一个写了确切生日就返回空, 写的是占位时只认同一年的."""
+    checked = {site: value for site in direct if (value := birthdays.get(site))}
+    if not all(is_placeholder(site, value) for site, value in checked.items()):
+        return set()
+    years = {value[:4] for value in checked.values()}
+    exact = {
+        site: value
+        for site in weak
+        if (value := birthdays.get(site)) and not is_placeholder(site, value) and (not years or value[:4] in years)
+    }
+    out: set[str] = set()
+    for value in exact.values():
+        same = {site for site, other in exact.items() if _near_month_day(value, other)}
+        if len({group_of(site) for site in same}) >= OUTNUMBERING_GROUPS:
+            out |= same
     return out
 
 
@@ -104,6 +147,18 @@ def widest_backed(
     }
     best = max(ranked.values())
     return {value for value in values if ranked[value] == best}
+
+
+def pooled_days(days: Sequence[str], votes: Sequence[tuple[Fraction, ...]]) -> list[int]:
+    """各取值 (``days``) 连同错开一天的那个 (前后都有时取票多的一边) 一起计票, 返回得票最多的几个取值的下标. ``votes``: 各取值的票数, 依次比较."""
+
+    def pooled(i: int) -> tuple[Fraction, ...]:
+        near = [votes[j] for j, day in enumerate(days) if j != i and _slips(days[i], day)]
+        return max((tuple(a + b for a, b in zip(votes[i], other, strict=True)) for other in near), default=votes[i])
+
+    ranked = [pooled(i) for i in range(len(days))]
+    best = max(ranked)
+    return [i for i, votes_of in enumerate(ranked) if votes_of == best]
 
 
 def better_day(

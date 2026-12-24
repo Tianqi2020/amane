@@ -471,27 +471,22 @@ async def _active_exclusive_ids(session: AsyncSession, task_type: TaskType, fiel
     """
     path = f"$.{field}"
     extracted = func.json_extract(col(Task.payload), path)
-    stmt = select(extracted, col(Task.id), col(Task.status)).where(
+    offline = func.json_type(col(Task.payload), "$.offline")
+    stmt = select(extracted, col(Task.id), col(Task.status), offline).where(
         col(Task.type) == task_type,
         col(Task.status).in_(_ACTIVE_STATUSES),
         func.json_type(col(Task.payload), path) == "integer",
     )
-    out: dict[int, int] = {}
-    queued: set[int] = set()
-    for value, task_id, status in (await session.exec(stmt)).all():
+    best: dict[int, tuple[int, int]] = {}
+    for value, task_id, status, is_offline in (await session.exec(stmt)).all():
         assert task_id is not None
-        key = int(value)
         # (fork, 问题 13) 同一键同时有 RUNNING 与 QUEUED 两条时 (运行中又为完整刮削另排了一条) 确定地取 QUEUED 那条来复用:
-        # 它还没开始读载荷, 合并才有效; 取到 RUNNING 那条会让新请求被已读走载荷的任务吞掉.
-        if status == TaskStatus.QUEUED:
-            if key in queued:
-                out[key] = min(out[key], task_id)
-            else:
-                queued.add(key)
-                out[key] = task_id
-        elif key not in queued:
-            out[key] = task_id
-    return out
+        # 它还没开始读载荷, 合并才有效; 取到 RUNNING 那条会让新请求被已读走载荷的任务吞掉. 离线重算与点名站的补抓可以同时在排
+        # (见 ``_insert_tasks``), 取补抓那条, 否则每次补抓都会再排一条.
+        rank = 2 if status != TaskStatus.QUEUED else 1 if is_offline == "true" else 0
+        found = (rank, task_id)
+        best[int(value)] = min(best.get(int(value), found), found)
+    return {key: task_id for key, (_, task_id) in best.items()}
 
 
 async def _queued_overview_translate(session: AsyncSession, payload: Mapping[str, object]) -> Task | None:
@@ -568,6 +563,15 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             ):
                 # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务 / 只用快照的离线重算: 用户要的完整重刮 (要联网) 不能被它顶替
                 # (载荷在运行中已读走, 改了也不生效), 另排一条; 串行键 (``_SERIAL_FIELDS``) 保证两条不同时刮同一个演员.
+                existing = None
+            if (
+                existing is not None
+                and existing.type == TaskType.ACTOR_SCRAPE
+                and existing.status == TaskStatus.QUEUED
+                and existing.payload.get("offline") is True
+                and row.payload.get("only_sites")
+            ):
+                # (fork) 点名站的补抓与排着的离线重算各排一条: 重算连带失败标记的快照也使用, 又被规则重跑按分组等待, 补抓不能顶替它.
                 existing = None
             if existing is not None:
                 # 被多个请求共享的互斥任务 (如演员刮削) 只留首个组: 计数按 group_id 记, 后来的请求不改归属.

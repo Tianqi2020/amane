@@ -1,9 +1,12 @@
-from pydantic import BaseModel, Field, field_validator
+from typing import Self
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
-from ...parsing.alias_clean import clean_actor_aliases, strip_editor_marks
+from ...parsing.alias_clean import clean_actor_aliases, split_joined_alias, tidy_page_name
 from ...parsing.bio_age import strip_current_age  # (fork)
+from ...parsing.bio_template import drop_empty_bio  # (fork)
 from ...parsing.bio_text import intro_tagline, strip_page_markup  # (fork)
 from ...utils.dates import normalize_partial_date
 from .film_numbers import expand_listed_numbers  # (fork)
@@ -64,8 +67,7 @@ class ActorMetadata(BaseModel):
     def _clean_name(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        name = normalize_actor_name(value)
-        return strip_editor_marks(name) or name  # (fork) 带【登録重複】的页面主名也要认得出是展示名
+        return tidy_page_name(normalize_actor_name(value))  # (fork) 带【登録重複】的页面主名也要认得出是展示名
 
     @field_validator("aliases")
     @classmethod
@@ -76,6 +78,15 @@ class ActorMetadata(BaseModel):
         for alias in value:
             out.extend(name for name in clean_actor_aliases(normalize_actor_name(alias)) if name not in out)
         return out
+
+    @model_validator(mode="after")
+    def _split_joined_name(self) -> Self:
+        """(fork) 主名里连写着几个名字 (``碧しの（篠めぐみ）``、``若菜あゆみ＝椎名綾``) 时主名取第一个, 其余进别名: 整串认不出是展示名."""
+        names = split_joined_alias(self.name) if self.name else []
+        if len(names) > 1:
+            self.name = names[0]
+            self.aliases = list(dict.fromkeys([*names[1:], *self.aliases]))
+        return self
 
     @field_validator("overview")
     @classmethod
@@ -90,7 +101,8 @@ class ActorMetadata(BaseModel):
     @field_validator("overview")
     @classmethod
     def _drop_current_age(cls, value: str | None) -> str | None:
-        return strip_current_age(value)  # (fork) 写着「现在多少岁」的会过时; 库里存着的旧快照重新校验时同样经过这里
+        # (fork) 空白模板当没有简介, 写着「现在多少岁」的会过时; 库里存着的旧快照重新校验时同样经过这里
+        return strip_current_age(drop_empty_bio(value))
 
     @field_validator("film_numbers")
     @classmethod

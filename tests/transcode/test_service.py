@@ -1,0 +1,516 @@
+"""常驻服务: 排队的先后, 什么时候让出显卡, 出了问题怎么停. 转码本身由假的代替."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+import pytest_asyncio
+
+from amane.app.alerts import AlertBoard
+from amane.config import HotSettings
+from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
+from amane.db.models import TaskStatus, TaskType
+from amane.db.transcode_models import (
+    TranscodeJob,
+    TranscodeOrigin,
+    TranscodeProblem,
+    TranscodeStatus,
+    TranscodeStep,
+    TranscodeVerdict,
+)
+from amane.transcode import service as service_module
+from amane.transcode.compare import Outcome
+from amane.transcode.encoder import Tools
+from amane.transcode.gpu import GpuTurn
+from amane.transcode.intake import TAKEN_FOLDER
+from amane.transcode.process import ToolFailed
+from amane.transcode.records import Compared, NotWorthIt, TranscodePlan, TranscodeTrouble, TranscodeWaits, plan_of
+from amane.transcode.runner import Progress, Transcoder
+from amane.transcode.service import WORK_FOLDER, TranscodePhase, TranscodeService, TranscodeStop, in_hours
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+_GB = 1024**3
+
+
+class FakeOllama:
+    def __init__(self) -> None:
+        self.models: list[str] | None = []
+        self.unloaded: list[str] = []
+
+    async def loaded_models(self) -> list[str] | None:
+        return self.models
+
+    async def unload(self, model: str) -> None:
+        self.unloaded.append(model)
+        self.models = []
+
+
+@dataclass
+class Work:
+    """假的转码: 记下做了哪些, 可以停在途中或失败."""
+
+    done: list[str] = field(default_factory=list)
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+    fails: dict[str, Exception] = field(default_factory=dict)
+
+    def make(self, *, repo: Repository, work: Path, progress: Progress, tools: Tools, **rest: object) -> Transcoder:
+        outer = self
+
+        class Fake(Transcoder):
+            async def run(self, job: TranscodeJob) -> TranscodeJob:
+                work.mkdir(parents=True, exist_ok=True)
+                (work / "000000000.chunk").write_bytes(b"x")
+                outer.started.set()
+                await outer.release.wait()
+                if (error := outer.fails.pop(Path(job.source).stem, None)) is not None:
+                    raise error
+                outer.done.append(Path(job.source).stem)
+                return await repo.change_transcode_job(job.id or 0, step=TranscodeStep.PLACED, output_size=1)
+
+        config, output = HotSettings().transcode, work.parents[1]
+        return Fake(repo=repo, tools=tools, config=config, output=output, work=work, progress=progress)
+
+
+class Counted(TranscodeService):
+    """记着检查过几遍, 测试据此等它, 不靠固定的时间."""
+
+    rounds = 0
+
+    async def _step(self) -> bool:
+        try:
+            return await super()._step()
+        finally:
+            self.rounds += 1
+
+
+@dataclass
+class Bench:
+    repo: Repository
+    hot: HotSettings
+    service: Counted
+    work: Work
+    ollama: FakeOllama
+    alerts: AlertBoard
+    output: Path
+    memory: list[int]
+    now: list[datetime]
+
+    async def add(self, *names: str) -> list[TranscodeJob]:
+        jobs = [
+            TranscodeJob(
+                origin=TranscodeOrigin.PICKED, number=name, source=f"/in/{name}.mp4", source_size=1, source_mtime_ns=1
+            )
+            for name in names
+        ]
+        return await self.service.add(jobs)
+
+    async def status(self, job: TranscodeJob) -> TranscodeJob:
+        row = await self.repo.transcode_job(job.id or 0)
+        assert row is not None
+        return row
+
+    async def until(self, check: Callable[[], object], what: str) -> None:
+        for _ in range(2000):
+            if check():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"没有等到: {what}")
+
+    async def looked(self) -> None:
+        """等它再从头到尾检查一遍. 正在转码时等不到."""
+        wanted = self.service.rounds + 2  # 正在检查的那一遍可能已经过了要看的地方
+        self.service.wake()
+        await self.until(lambda: self.service.rounds >= wanted, "再检查一遍")
+
+    async def settled(self, job: TranscodeJob, status: TranscodeStatus) -> TranscodeJob:
+        for _ in range(2000):
+            row = await self.status(job)
+            if row.status == status:
+                return row
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"状态是 {row.status} ({row.detail}), 不是 {status}")
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def bench(repo: Repository, tmp_path: Path):
+    output = tmp_path / "out"
+    output.mkdir()
+    hot = HotSettings.model_validate(
+        {"transcode": {"output_folder": str(output)}, "llm": {"enabled": True, "base_url": "http://127.0.0.1:1/v1"}}
+    )
+    ollama, work, alerts = FakeOllama(), Work(), AlertBoard()
+    memory, now = [64 * _GB], [datetime(2026, 1, 1, 12, tzinfo=UTC)]
+
+    async def tools() -> Tools:
+        return Tools(Path("ffmpeg"), Path("ffprobe"))
+
+    service = Counted(
+        repo,
+        lambda: hot,
+        tmp_path,
+        alerts=alerts,
+        gpu=GpuTurn(repo, lambda: hot, ollama_factory=lambda _url: ollama),
+        find_tools=tools,
+        make_transcoder=work.make,
+        memory=lambda: memory[0],
+        clock=lambda: now[0],
+        poll=0.02,
+        look_every=0.02,
+    )
+    service.start()
+    yield Bench(repo, hot, service, work, ollama, alerts, output, memory, now)
+    await service.aclose()
+
+
+async def test_does_them_one_by_one_the_urgent_first(bench: Bench) -> None:
+    first, second, third = await bench.add("AAA-001", "BBB-002", "CCC-003")
+    await bench.work.started.wait()
+    await bench.repo.top_transcode_job(third.id or 0)
+    bench.work.release.set()
+    for job in (first, second, third):
+        row = await bench.settled(job, TranscodeStatus.DONE)
+        assert (row.step, row.verdict) == (TranscodeStep.FINISHED, TranscodeVerdict.ABSENT)
+    assert bench.work.done == ["AAA-001", "CCC-003", "BBB-002"]
+    assert not list((bench.output / WORK_FOLDER).iterdir())
+    await bench.until(lambda: bench.service.phase is TranscodePhase.IDLE, "空闲")
+
+
+async def test_yields_to_translation_and_continues(bench: Bench) -> None:
+    [job] = await bench.add("AAA-001")
+    await bench.work.started.wait()
+    await bench.repo.create_task(TaskType.SCRAPE, {})
+    task = await bench.repo.claim_next_task()
+    assert task is not None
+    await bench.until(lambda: bench.service.phase is TranscodePhase.GPU_BUSY, "让出显卡")
+    assert not bench.service.busy
+    assert (await bench.status(job)).status == TranscodeStatus.WORKING
+    assert (bench.output / WORK_FOLDER / str(job.id) / "000000000.chunk").exists(), "做了一半的要留着"
+
+    bench.ollama.models = ["big"]
+    bench.work.release.set()
+    await bench.looked()
+    assert bench.work.done == []
+    await bench.repo.complete_task(task.id or 0, {})
+    await bench.settled(job, TranscodeStatus.DONE)
+    assert bench.ollama.unloaded == ["big"], "轮到转码时先卸载翻译模型"
+
+
+@pytest.mark.parametrize("excuse", ["paused", "held", "not_ollama"])
+async def test_does_not_wait_for_tasks_that_cannot_run(bench: Bench, excuse: str) -> None:
+    await bench.repo.create_task(TaskType.SCRAPE, {})
+    if excuse == "paused":
+        bench.service.gpu.worker_paused = lambda: True
+    elif excuse == "held":
+        bench.hot.worker.held_types = [TaskType.SCRAPE]
+    else:
+        bench.ollama.models = None
+    bench.work.release.set()
+    [job] = await bench.add("AAA-001")
+    await bench.settled(job, TranscodeStatus.DONE)
+
+
+@pytest.mark.parametrize("status", [TaskStatus.QUEUED, TaskStatus.RUNNING])
+async def test_running_upscales_take_the_gpu(bench: Bench, status: TaskStatus) -> None:
+    await bench.repo.create_task(TaskType.UPSCALE, {})
+    if status is TaskStatus.RUNNING:
+        assert await bench.repo.claim_next_task() is not None
+    bench.work.release.set()
+    [job] = await bench.add("AAA-001")
+    if status is TaskStatus.QUEUED:
+        await bench.settled(job, TranscodeStatus.DONE)
+    else:
+        await bench.until(lambda: bench.service.phase is TranscodePhase.GPU_BUSY, "等超分")
+        assert (await bench.status(job)).status == TranscodeStatus.PENDING
+
+
+async def test_waits_for_hours_and_memory(bench: Bench) -> None:
+    bench.hot.transcode.hours_start, bench.hot.transcode.hours_end = 1, 8
+    bench.work.release.set()
+    [job] = await bench.add("AAA-001")
+    await bench.until(lambda: bench.service.phase is TranscodePhase.OFF_HOURS, "等到时段")
+    bench.memory[0] = 2 * _GB
+    bench.now[0] = datetime(2026, 1, 2, 3, tzinfo=UTC)
+    await bench.until(lambda: bench.service.phase is TranscodePhase.LOW_MEMORY, "等内存")
+    bench.hot.transcode.min_free_memory_gb = 1
+    await bench.settled(job, TranscodeStatus.DONE)
+
+
+@pytest.mark.parametrize(
+    ("hour", "start", "end", "expected"),
+    [(0, 0, 0, True), (5, 5, 5, True), (1, 1, 8, True), (8, 1, 8, False), (23, 22, 6, True), (6, 22, 6, False)],
+)
+async def test_hours(hour: int, start: int, end: int, expected: bool) -> None:
+    assert in_hours(datetime(2026, 1, 1, hour, tzinfo=UTC), start, end) is expected
+
+
+async def test_pause_survives_a_restart_and_cancel_removes_the_files(bench: Bench) -> None:
+    [job] = await bench.add("AAA-001")
+    await bench.work.started.wait()
+    await bench.service.pause()
+    assert not bench.service.busy and (await bench.repo.transcode_state()).paused
+    assert await bench.service.cancel(job.id or 0)
+    assert (await bench.status(job)).status == TranscodeStatus.CANCELED
+    assert not (bench.output / WORK_FOLDER / str(job.id)).exists()
+    assert not await bench.service.cancel(job.id or 0)
+    await bench.service.resume()
+    bench.work.release.set()
+    await bench.until(lambda: bench.service.phase is TranscodePhase.IDLE, "空闲")
+    assert bench.work.done == []
+    assert await bench.service.retry(job.id or 0)
+    await bench.settled(job, TranscodeStatus.DONE)
+
+
+async def test_records_why_one_did_not_work_and_goes_on(bench: Bench) -> None:
+    later = TranscodeWaits()
+    bench.work.fails = {
+        "AAA-001": NotWorthIt("只能省下约 5%"),
+        "BBB-002": TranscodeTrouble(TranscodeProblem.MISMATCH, "少了 3 帧"),
+        "CCC-003": later,
+    }
+    small, broken, held, fine = await bench.add("AAA-001", "BBB-002", "CCC-003", "DDD-004")
+    bench.work.release.set()
+    await bench.settled(fine, TranscodeStatus.DONE)
+    small, broken, held = [await bench.status(job) for job in (small, broken, held)]
+    assert (small.status, small.problem) == (TranscodeStatus.SKIPPED, TranscodeProblem.SMALL_SAVING)
+    assert (broken.status, broken.detail) == (TranscodeStatus.PROBLEM, "少了 3 帧")
+    assert (held.status, held.problem) == (TranscodeStatus.WAITING, TranscodeProblem.HELD)
+
+    assert await bench.service.retry(small.id or 0, anyway=True)
+    small = await bench.settled(small, TranscodeStatus.DONE)
+    assert plan_of(small).anyway
+
+
+@pytest.mark.parametrize("case", ["fine", "no_restart", "source_changed", "output_changed", "replaced"])
+async def test_a_finished_one_starts_over(bench: Bench, tmp_path: Path, case: str) -> None:
+    source, output = tmp_path / "AAA-001.mkv", bench.output / "AAA-001" / "AAA-001.mkv"
+    output.parent.mkdir()
+    source.write_bytes(b"original")
+    output.write_bytes(b"small")
+    row = TranscodeJob(
+        origin=TranscodeOrigin.PICKED,
+        status=TranscodeStatus.DONE,
+        step=TranscodeStep.FINISHED,
+        number="AAA-001",
+        source=str(source),
+        source_size=8 if case != "source_changed" else 9,
+        source_mtime_ns=source.stat().st_mtime_ns,
+        output=str(output),
+        output_size=5 if case != "output_changed" else 6,
+        verdict=TranscodeVerdict.WORSE,
+        replaced_at=datetime.now(UTC) if case == "replaced" else None,
+        plan=TranscodePlan(cq=27, scores=[93.0], trials=[]).model_dump(mode="json"),
+    )
+    await bench.service.pause()
+    [job] = await bench.repo.add_transcode_jobs([row])
+    assert await bench.service.retry(job.id or 0, restart=case != "no_restart") is (case == "fine")
+    job = await bench.status(job)
+    assert output.exists() is (case != "fine")
+    if case == "fine":
+        assert (job.status, job.step, job.output, job.verdict) == ("pending", "new", None, None)
+        assert plan_of(job).score is None
+    else:
+        assert (job.status, job.verdict) == ("done", "worse")
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (OSError(28, "硬盘满了"), TranscodeStop.DISK_FULL),
+        (RuntimeError("bug"), TranscodeStop.FAILED),
+        (TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, "no gpu"), TranscodeStop.NO_ENCODER),
+    ],
+)
+async def test_a_shared_problem_stops_everything(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, error: Exception, reason: TranscodeStop
+) -> None:
+    async def broken(_ffmpeg: Path) -> None:
+        raise ToolFailed("No capable devices found")
+
+    monkeypatch.setattr(service_module, "try_out", broken)
+    bench.work.fails["AAA-001"] = error
+    bench.work.release.set()
+    [first, second] = await bench.add("AAA-001", "BBB-002")
+    await bench.until(lambda: bench.alerts.items(), "告警")
+    state = await bench.repo.transcode_state()
+    assert state.paused and state.stopped == reason.value and state.error
+    assert (await bench.status(first)).status == TranscodeStatus.WORKING, "问题解决后接着做"
+    assert (await bench.status(second)).status == TranscodeStatus.PENDING
+
+    await bench.service.resume()
+    await bench.settled(second, TranscodeStatus.DONE)
+    assert not bench.alerts.items()
+
+
+async def test_the_output_folder_must_be_outside_libraries(bench: Bench) -> None:
+    library = bench.output.parent
+    await bench.repo.create_library("lib", str(library))
+    await bench.add("AAA-001")
+    await bench.until(lambda: bench.alerts.items(), "告警")
+    state = await bench.repo.transcode_state()
+    assert state.stopped == TranscodeStop.BAD_FOLDER.value and "媒体库" in (state.error or "")
+
+
+async def test_nothing_happens_without_a_folder(bench: Bench) -> None:
+    bench.hot.transcode.output_folder = ""
+    [job] = await bench.add("AAA-001")
+    await bench.until(lambda: bench.service.phase is TranscodePhase.NO_FOLDER, "没有文件夹")
+    assert (await bench.status(job)).status == TranscodeStatus.PENDING
+    assert not (await bench.repo.transcode_state()).paused
+
+
+@pytest.mark.parametrize(
+    ("auto", "asked", "transcoded", "queued"),
+    [(False, False, False, 0), (False, True, False, 1), (True, False, False, 1), (True, True, True, 0)],
+)
+async def test_fetched_originals_queue_themselves_once(
+    bench: Bench, tmp_path: Path, auto: bool, asked: bool, transcoded: bool, queued: int
+) -> None:
+    video, subtitle = tmp_path / "AAA-001.mp4", tmp_path / "AAA-001.srt"
+    for path in (video, subtitle):
+        path.write_bytes(b"12345")
+    files = [{"name": path.name, "size": 5, "sha1": "AB" * 20, "local_path": str(path)} for path in (video, subtitle)]
+    plan: dict[str, object] = {"files": files, "version": "DMM", "transcoded": transcoded, "transcode": asked}
+    row = await bench.repo.cloud115_add_job(
+        Cloud115Job(kind=Cloud115JobKind.FETCH, number="AAA-001", match_key="aaa1", plan=plan)
+    )
+    await bench.repo.cloud115_change_job(row.id or 0, status=Cloud115JobStatus.DONE)
+    bench.hot.transcode.auto_fetched = auto
+    if queued:
+        await bench.until(bench.work.started.is_set, "排队并开始转")
+    else:
+        await bench.looked()
+    jobs, total = await bench.repo.query_transcode_jobs(list(TranscodeStatus))
+    assert total == queued
+    if jobs:
+        [job] = jobs
+        assert (job.source, job.number, job.version, job.source_sha1) == (str(video), "AAA-001", "DMM", "AB" * 20)
+        await bench.service.cancel(job.id or 0)
+        await bench.looked()
+        assert (await bench.repo.query_transcode_jobs(list(TranscodeStatus)))[1] == 1, "取消了的不再排"
+
+
+@pytest.mark.parametrize(
+    ("changes", "kept", "dropped"),
+    [
+        ({"uploaded_at": datetime(2026, 1, 1, tzinfo=UTC)}, b"new", True),
+        ({}, b"new", False),
+        ({"uploaded_at": datetime(2026, 1, 1, tzinfo=UTC)}, b"other film", False),
+        ({"uploaded_at": datetime(2026, 1, 1, tzinfo=UTC)}, None, False),
+    ],
+)
+async def test_the_copy_goes_after_upload_when_the_library_has_it(
+    bench: Bench, tmp_path: Path, changes: dict[str, datetime], kept: bytes | None, dropped: bool
+) -> None:
+    """片库里的不在或大小不同时, 输出文件夹里的留着."""
+    row, output = await _replaced(bench, tmp_path, kept)
+    if changes:
+        await bench.repo.change_transcode_job(row.id or 0, uploaded_at=changes["uploaded_at"])
+
+    bench.service.start()
+    if dropped:
+        await bench.until(lambda: not output.parent.exists(), "删掉输出文件夹里的那一份")
+    await bench.looked()
+
+    assert output.exists() is not dropped
+    assert ((await bench.status(row)).output is None) is dropped
+
+
+@pytest.mark.parametrize(("replaced", "dropped"), [(True, True), (False, False)])
+async def test_the_copy_can_be_dropped_without_uploading(
+    bench: Bench, tmp_path: Path, replaced: bool, dropped: bool
+) -> None:
+    row, output = await _replaced(bench, tmp_path, b"new", replaced=replaced)
+    assert await bench.service.drop_output(row.id or 0) is dropped
+    assert output.exists() is not dropped
+    assert await bench.service.drop_output(row.id or 0) is False
+    assert await bench.service.drop_output(999) is False
+
+
+async def _replaced(
+    bench: Bench, tmp_path: Path, kept: bytes | None, *, replaced: bool = True
+) -> tuple[TranscodeJob, Path]:
+    """换进片库的一件: 转好的内容是 ``new``, 片库里现在是 ``kept``."""
+    library = await bench.repo.create_library("lib", str(tmp_path / "lib"))
+    path = tmp_path / "lib" / "ABC-1.mp4"
+    path.parent.mkdir()
+    if kept is not None:
+        path.write_bytes(kept)
+    media = await bench.repo.create_media_file(library.id or 0, path=str(path), size=3)
+    output = bench.output / "ABC-1" / "ABC-1.mp4"
+    output.parent.mkdir()
+    output.write_bytes(b"new")
+    [row] = await bench.add("ABC-1")
+    row = await bench.repo.change_transcode_job(
+        row.id or 0,
+        status=TranscodeStatus.DONE,
+        output=str(output),
+        output_size=3,
+        media_file_id=media.id,
+        replaced_at=datetime(2026, 1, 1, tzinfo=UTC) if replaced else None,
+    )
+    return row, output
+
+
+async def test_never_replaces_by_itself(bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """自动的开关全部打开、结论是更好时, 片库里的文件也不动, 也不排替换的任务."""
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    settings = bench.hot.transcode
+    settings.replaced_folder = str(keep)
+    settings.auto_fetched = settings.take_repacked = settings.upload_replaced = True
+    library = await bench.repo.create_library("lib", str(tmp_path / "lib"))
+    film = tmp_path / "lib" / "AAA-001.mp4"
+    film.parent.mkdir()
+    film.write_bytes(b"old")
+    media = await bench.repo.create_media_file(library.id or 0, path=str(film), size=3)
+
+    async def better(*_: object) -> Outcome:
+        return Outcome(TranscodeVerdict.BETTER, media.id, Compared(path=str(film), size=3))
+
+    monkeypatch.setattr(service_module, "compare", better)
+    bench.work.release.set()
+    [job] = await bench.add("AAA-001")
+    row = await bench.settled(job, TranscodeStatus.DONE)
+    await bench.looked()
+    row = await bench.status(row)
+    assert (row.verdict, row.replaced_at) == (TranscodeVerdict.BETTER, None)
+    assert await bench.repo.list_tasks() == []
+    assert film.read_bytes() == b"old" and list(keep.iterdir()) == []
+
+
+async def test_only_the_user_facing_route_asks_for_a_replacement() -> None:
+    source = Path(service_module.__file__).parents[1]
+    using = {
+        path.relative_to(source).as_posix()
+        for path in source.rglob("*.py")
+        if "TranscodeReplacePayload(" in (text := path.read_text("utf-8")) or "Replacer(" in text
+    }
+    assert using == {
+        "api/routes/transcode.py",
+        "handlers/models.py",  # 定义
+        "handlers/transcode.py",
+    }
+
+
+async def test_canceling_gives_back_the_repacked_original(bench: Bench, tmp_path: Path) -> None:
+    source = tmp_path / TAKEN_FOLDER / "5" / "ABC-1.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"x")
+    job = TranscodeJob(
+        origin=TranscodeOrigin.REPACK, source=str(source), source_size=1, source_mtime_ns=1, original_id=5
+    )
+    [row] = await bench.service.add([job])
+    assert await bench.service.cancel(row.id or 0)
+    assert not source.parent.exists()

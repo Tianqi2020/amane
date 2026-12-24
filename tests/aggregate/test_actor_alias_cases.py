@@ -245,18 +245,18 @@ class TestUnprovenFilms:
 class TestSymmetricPageClaims:
     """(第 2 轮) 同一外部页两位都认领: 各自按同一条规则判, 结果与谁先处理无关."""
 
-    PAGE = ActorMetadata(name="長谷川みく", film_numbers=["ZZZ-001"], provider_ids={"javdatabase": "hasegawa-miku"})
+    PAGE = ActorMetadata(name="長谷川みく", film_numbers=["ZZZ-001"], provider_ids={"javdb": "Hm01"})
 
     def _status(self, display: str, refs: FilmRefs, claims: list[PageClaim]):
         resolution = resolve_site_results(
-            {"javdatabase": self.PAGE},
+            {"javdb": self.PAGE},
             refs,
             display_name=display,
-            order=["javdatabase"],
-            page_claims={"javdatabase": claims},
-            page_ids={"javdatabase": {"javdatabase": "hasegawa-miku"}},
+            order=["javdb"],
+            page_claims={"javdb": claims},
+            page_ids={"javdb": {"javdb": "Hm01"}},
         )
-        return resolution.status["javdatabase"], resolution.assessments["javdatabase"].detail
+        return resolution.status["javdb"], resolution.assessments["javdb"].detail
 
     def test_neither_has_evidence_both_held(self) -> None:
         a, _ = self._status("甲野みく", _refs(["AAA-001"]), [PageClaim(2, "乙野みく", False)])

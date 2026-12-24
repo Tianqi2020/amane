@@ -439,6 +439,30 @@ async def test_online_scrape_replaces_queued_offline_task(repo: Repository) -> N
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_site_followup_is_queued_beside_an_offline_recompute(repo: Repository) -> None:
+    """点名站的补抓不顶替排队中的离线重算, 也不重复排; 两条先后运行, 完整刮削只换掉补抓那条."""
+    offline = {"actor_id": 54, "offline": True, "recheck": 1}
+    recompute = await repo.create_task(TaskType.ACTOR_SCRAPE, dict(offline), priority=-3)
+    followups = [
+        await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 54, "only_sites": [site]}, priority=-2)
+        for site in ("javdb", "av_league")
+    ]
+    assert followups[0].id == followups[1].id != recompute.id
+    kept = await repo.get_task(recompute.id or 0)
+    assert kept is not None and (kept.payload, kept.priority) == (offline, -3)
+    merged = await repo.get_task(followups[0].id or 0)
+    assert merged is not None and merged.payload["only_sites"] == ["javdb", "av_league"]
+    [full] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 54}], priority=0)
+    assert full.id == merged.id
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == full.id
+    assert await repo.claim_next_task() is None  # 同一演员的两条不同时运行
+    assert await repo.complete_task(full.id or 0, result={}) is True
+    last = await repo.claim_next_task()
+    assert last is not None and last.id == recompute.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_online_scrape_is_not_absorbed_by_a_running_offline_task(repo: Repository) -> None:
     """B2: 在跑的是离线重算时, 要联网的完整刮削另排一条; 新来的离线请求则复用在跑的那条."""
     running = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 53, "offline": True}, priority=-2)

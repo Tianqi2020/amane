@@ -70,6 +70,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "cloud115.fetch_folder",
         "cloud115.cloud_folder",  # (fork) 115 上的文件夹路径, 不是凭据
         "cloud115.repack_line_city",  # (fork) 城市短名, 不是凭据
+        "transcode.output_folder",  # (fork) 本机文件夹路径, 不是凭据
+        "transcode.replaced_folder",  # (fork) 同上
         "network.surfshark.address",  # (fork) 隧道内地址, 各账号相同, 不是凭据
         "cloud115.sources[].name",  # (fork) 来源名, 不是凭据
         "cloud115.sources[].label",  # (fork) 同上

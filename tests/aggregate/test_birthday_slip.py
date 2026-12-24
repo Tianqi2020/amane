@@ -1,5 +1,7 @@
 """各站生日只错开一天: 弱页面计票、占位日期的前后一天、按来源组数定是哪一天."""
 
+from fractions import Fraction
+
 import pytest
 
 from amane.aggregate.actor_identity import (
@@ -14,6 +16,8 @@ from amane.aggregate.birthday_slip import (
     agreeing_sites,
     better_day,
     days_apart,
+    outnumbering_sites,
+    pooled_days,
     slipped_placeholders,
     widest_backed,
 )
@@ -50,6 +54,11 @@ def test_days_apart(a: str | None, b: str | None, expected: int | None) -> None:
             {"a": "1992-11-30", "d": "1991-02-07", "e": "1991-02-07", "c": "1992-11-30", "b": "1991-02-07"},
             {"b"},
             id="两个来源组写同一个确切日期时占位的不算",
+        ),
+        pytest.param(
+            {"d": "1991-12-01", "e": "1991-12-01", "b": "1991-11-30", "c": "1992-11-30"},
+            {"b"},
+            id="占位恰是那个确切日期的前一天",
         ),
         pytest.param({"a": None, "b": "1992-12-22", "c": "1992-12-22"}, set(), id="弱页面之间一致不算"),
         pytest.param({"a": "1992-00-00", "b": "1992-00-00", "c": "1995-00-00"}, set(), id="只有年份看不出是哪一天"),
@@ -244,3 +253,202 @@ def test_tie_between_weak_pages_follows_the_confirmed_pages(
     ).votes["birthday"]
     assert (vote.winner, vote.tiebreak) == expected
     assert "作品核对通过的来源支持更多" in vote.tie_reason
+
+
+@pytest.mark.parametrize(
+    ("days", "expected"),
+    [
+        pytest.param({"2001-04-25": 1, "2000-08-25": 1, "2000-08-24": 1}, {"2000-08-25", "2000-08-24"}, id="错开一天"),
+        pytest.param(
+            {"2001-04-25": 1, "2000-08-25": 1, "2000-08-23": 1},
+            {"2001-04-25", "2000-08-25", "2000-08-23"},
+            id="差两天是两个日期",
+        ),
+        pytest.param(
+            {"2001-04-25": 1, "2000-08-25": 1, "2000-08-24": 0},
+            {"2001-04-25", "2000-08-25", "2000-08-24"},
+            id="没计票的一天不加票",
+        ),
+        pytest.param({"2001-04-25": 3, "2000-08-25": 1, "2000-08-24": 1}, {"2001-04-25"}, id="多数写同一天"),
+        pytest.param({"1992-00-00": 1, "1992-12-20": 1}, {"1992-00-00", "1992-12-20"}, id="只有年份看不出是哪一天"),
+        pytest.param({"1992-12-20": 1}, {"1992-12-20"}, id="只有一个日期"),
+    ],
+)
+def test_pooled_days(days: dict[str, int], expected: set[str]) -> None:
+    values = list(days)
+    assert {values[i] for i in pooled_days(values, [(Fraction(n),) for n in days.values()])} == expected
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "expected"),
+    [
+        pytest.param(
+            {"av_league": "2001-04-25", "avbase": "2000-08-25", "minnano": "2000-08-25", "javstash": "2000-08-24"},
+            "2000-08-25",
+            id="同档两家错开一天: 二比一",
+        ),
+        pytest.param(
+            {"av_league": "2001-04-25", "avbase": "2000-08-25", "minnano": "2000-08-25"},
+            "2001-04-25",
+            id="同档一比一: 作品核对通过的一方",
+        ),
+        pytest.param(
+            {
+                "av_league": "2001-04-25",
+                "avbase": "2000-08-25",
+                "javdb": "2000-08-25",
+                "stashdb": "2000-08-25",
+            },
+            "2001-04-25",
+            id="低档再多也不压高档",
+        ),
+    ],
+)
+def test_same_birthday_a_day_apart_is_one_ballot_box(birthdays: dict[str, str], expected: str) -> None:
+    """minnano 与 javstash 只凭名字采用, 生日和核对通过的 avbase 相同 (或早一天): 两票合起来压过另一家同档的."""
+    films = ["AAA-001", "AAA-002"]
+    results = {
+        site: ActorMetadata(name="つぼみ", birthday=day, film_numbers=[] if site in {"minnano", "javstash"} else films)
+        for site, day in birthdays.items()
+    }
+    vote = resolve_site_results(
+        results,
+        FilmRefs(numbers=frozenset({"aaa001", "aaa002"})),
+        display_name="つぼみ",
+        order=[*ORDER, "av_league", "javdb"],
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    ).votes["birthday"]
+    assert vote.winner == expected
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "expected"),
+    [
+        pytest.param({"minnano": "1997-07-07", "javstash": "1997-07-06"}, "1997-07-07", id="两家错开一天: 两个来源"),
+        pytest.param({"minnano": "1997-07-07"}, None, id="只有一家: 转人工审"),
+        pytest.param({"minnano": "1997-07-07", "javstash": "1997-07-05"}, None, id="差两天是两个日期"),
+    ],
+)
+def test_a_day_apart_counts_as_a_second_source_against_the_stored_value(
+    birthdays: dict[str, str], expected: str | None
+) -> None:
+    """新值与库里没核对过的旧值差一年以上时要两个来源: 写早一天的那家也算."""
+    films = ["AAA-001", "AAA-002"]
+    results = {site: ActorMetadata(name="つぼみ", birthday=day, film_numbers=films) for site, day in birthdays.items()}
+    vote = resolve_site_results(
+        results,
+        FilmRefs(numbers=frozenset({"aaa001", "aaa002"})),
+        display_name="つぼみ",
+        order=ORDER,
+        stored={"birthday": LibraryValue("1996-07-07", "av_league")},
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    ).votes["birthday"]
+    assert (vote.winner, vote.single_source) == (expected, expected is None)
+
+
+_THREE = {"minnano": "1999-10-06", "javstash": "1997-10-05", "wikipedia": "1998-10-06"}
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "direct", "expected"),
+    [
+        pytest.param({**_THREE, "avbase": "2001-09-30"}, set(), set(_THREE), id="几个来源组同月日"),
+        pytest.param({**_THREE, "avbase": "2001-09-30"}, {"avbase"}, set(), id="核对通过的页面直接对上她的片"),
+        pytest.param(
+            {**_THREE, "avbase": "2001-09-30", "javdb": "2001-09-30"}, {"javdb"}, set(), id="有一家是直接对上的"
+        ),
+        pytest.param(
+            {**_THREE, "avbase": "2001-09-30", "javdb": None}, {"javdb"}, set(_THREE), id="直接对上的没写生日"
+        ),
+        pytest.param(
+            {"wikipedia": "1998-10-06", "wikidata": "1998-10-06", "avbase": "2001-09-30"},
+            set(),
+            set(),
+            id="同一来源组的只算一家",
+        ),
+        pytest.param(
+            {**_THREE, "wikipedia": "1998-10-08", "avbase": "2001-09-30"},
+            set(),
+            {"minnano", "javstash"},
+            id="月日不同的那家不算",
+        ),
+        pytest.param(
+            {"minnano": "1999-10-06", "javstash": "1999-10-04", "avbase": "2001-09-30"}, set(), set(), id="差两天"
+        ),
+        pytest.param(
+            {"minnano": "1999-11-30", "javstash": "1997-11-30", "wikipedia": "1998-11-30", "avbase": "2001-09-30"},
+            set(),
+            set(),
+            id="占位的不算",
+        ),
+        pytest.param({**_THREE, "avbase": None}, set(), set(_THREE), id="转一手的没写生日"),
+        pytest.param(
+            {"minnano": "1998-10-06", "wikipedia": "1998-10-06", "javdb": "1998-11-30"},
+            {"javdb"},
+            {"minnano", "wikipedia"},
+            id="直接对上的只知道年份, 年份相同",
+        ),
+        pytest.param(
+            {"minnano": "1998-10-06", "wikipedia": "1998-10-06", "javdb": "1996-11-30"},
+            {"javdb"},
+            set(),
+            id="直接对上的只知道年份, 年份不同",
+        ),
+    ],
+)
+def test_outnumbering_sites(birthdays: dict[str, str | None], direct: set[str], expected: set[str]) -> None:
+    weak = birthdays.keys() - {"avbase", "javdb"}
+    placeholder = lambda _site, day: day.endswith("11-30")  # noqa: E731
+    assert outnumbering_sites(weak, birthdays, direct, placeholder, source_group) == expected
+
+
+@pytest.mark.parametrize(
+    ("own_film", "name", "others", "expected"),
+    [
+        pytest.param(False, "山田花子", {}, "1999-10-06", id="avbase 只与别的页面作品重合"),
+        pytest.param(True, "山田花子", {}, "2001-09-30", id="avbase 直接对上她的片"),
+        pytest.param(False, "山田華子", {}, "2001-09-30", id="弱页面的主名不是展示名"),
+        pytest.param(
+            False,
+            "山田花子",
+            {"stashdb": ActorMetadata(name="Hanako Yamada", aliases=["山田花子"], birthday="1997-10-05")},
+            "1999-10-06",
+            id="另有一页主名是罗马字",
+        ),
+        pytest.param(
+            False,
+            "山田花子",
+            {"javdb": ActorMetadata(name="山田花子", birthday="2001-09-30")},
+            "1999-10-06",
+            id="另有一页只凭名字、日期同 avbase",
+        ),
+        pytest.param(
+            False,
+            "山田花子",
+            {"av_league": ActorMetadata(name="山田花子", birthday="2001-09-30")},
+            "2001-09-30",
+            id="同档打平, 看核对通过的页面",
+        ),
+    ],
+)
+def test_relayed_page_does_not_settle_the_birthday_alone(
+    own_film: bool, name: str, others: dict[str, ActorMetadata], expected: str
+) -> None:
+    """avbase 的作品表和她库里的片一部都不重合, 只和 sougouwiki 重合: 它的生日压不过三家以她为主名的页面."""
+    films = ["AAA-001", "BBB-001", "BBB-002", "BBB-003"]
+    results = {
+        "sougouwiki": ActorMetadata(name="山田花子", film_numbers=films),
+        "avbase": ActorMetadata(
+            name="山田花子", birthday="2001-09-30", film_numbers=films if own_film else [*films[1:], "CCC-001"]
+        ),
+        **{site: ActorMetadata(name=name, aliases=["山田花子"], birthday=day) for site, day in _THREE.items()},
+        **others,
+    }
+    vote = resolve_site_results(
+        results,
+        FilmRefs(numbers=frozenset({"aaa001"})),
+        display_name="山田花子",
+        order=[*ORDER, "wikipedia", "av_league", "javdb"],
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    ).votes["birthday"]
+    assert vote.winner == expected

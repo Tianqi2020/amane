@@ -97,6 +97,7 @@ from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
 from .task_transient import TaskTransientRepoMixin  # (fork)
 from .tasks import TasksRepoMixin
+from .transcode import TranscodeRepoMixin  # (fork) 视频转码
 from .undo import UndoRepoMixin  # (fork)
 from .unmask import UnmaskDecisionInput, UnmaskRecordRow, UnmaskRepoMixin, decisions_by_field
 from .unresolved import ActorFieldAlreadyResolved, UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
@@ -220,6 +221,7 @@ __all__ = [
     "TaskTransientRepoMixin",
     "TasksRepoMixin",
     "TrackingRow",
+    "TranscodeRepoMixin",  # (fork)
     "TranslationCandidateRow",
     "UndoRepoMixin",
     "UnmaskDecisionInput",

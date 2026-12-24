@@ -1,5 +1,16 @@
 // (fork) 「取回本机」: 列出这部片在 115 上的几份, 挑一份下载回来.
-import { Alert, Badge, Button, Center, Group, Loader, Radio, Stack, Text } from "@mantine/core";
+import {
+  Alert,
+  Badge,
+  Button,
+  Center,
+  Checkbox,
+  Group,
+  Loader,
+  Radio,
+  Stack,
+  Text,
+} from "@mantine/core";
 import { IconCloudDownload } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -7,6 +18,7 @@ import { useTranslation } from "react-i18next";
 import { cloud115JobsCopiesOptions } from "@/client/@tanstack/react-query.gen";
 import type { Cloud115Copy } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
+import { useTranscodeStatus } from "@/components/transcode/use-transcode";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 import { FetchFolderModal } from "./fetch-folder-modal";
@@ -56,13 +68,18 @@ function FetchModal({
   const { t } = useTranslation("cloud115");
   const copies = useQuery(cloud115JobsCopiesOptions({ query: { number } }));
   const status = useTransferStatus();
+  const transcoding = useTranscodeStatus();
   const { fetch } = useTransferActions();
   const [picked, setPicked] = useState<string | null>(null);
   const [choosingFolder, setChoosingFolder] = useState(false);
+  const [transcode, setTranscode] = useState(false);
   const options = copies.data?.options ?? [];
   const usable = options.filter((copy) => !copy.missing);
   const chosen = usable.find((copy) => keyOf(copy) === picked) ?? usable[0];
   const folder = status.data?.fetch_folder ?? "";
+  const noOutput = transcoding.data?.output_folder === "";
+  // 转码过的那一份不能当原档
+  const canTranscode = chosen?.transcoded === false && transcoding.data !== undefined && !noOutput;
   const busy = copies.data?.held === true || copies.data?.fetching != null;
   return (
     <FormModal
@@ -75,7 +92,10 @@ function FetchModal({
       submitDisabled={chosen === undefined || folder === "" || busy}
       onSubmit={() => {
         if (chosen === undefined) return;
-        fetch.mutate({ body: { number, ids: chosen.ids } }, { onSuccess: onClose });
+        fetch.mutate(
+          { body: { number, ids: chosen.ids, transcode: transcode && canTranscode } },
+          { onSuccess: onClose },
+        );
       }}
     >
       <Stack gap="md">
@@ -126,6 +146,13 @@ function FetchModal({
             </Button>
           </Group>
         )}
+        <Checkbox
+          label={t("fetch.transcode")}
+          description={t(noOutput ? "fetch.transcodeOff" : "fetch.transcodeHint")}
+          disabled={!canTranscode}
+          checked={transcode && canTranscode}
+          onChange={(event) => setTranscode(event.currentTarget.checked)}
+        />
       </Stack>
       {choosingFolder && (
         <FetchFolderModal

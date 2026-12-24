@@ -131,17 +131,20 @@ from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
 from .actor_kept_birthday import kept_birthday_of, with_kept_birthday  # (fork)
 from .actor_known_person import known_person_of  # (fork)
 from .actor_minnano_overview import add_stored_minnano_overview, withdraw_emptied_overview  # (fork)
+from .actor_mixed_pages import pages_of_two_people  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_profile_fix import fix_profile  # (fork)
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_site_backfill import (  # (fork)
-    BACKFILL_PRIORITY,  # (fork)
+    BACKFILL_PRIORITY,
     avbase_credit_mark,
     avbase_renamed_mark,
+    page_mark,
 )
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
+from .actor_stored_credit import refresh_stored_credit  # (fork)
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
@@ -810,7 +813,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
             # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
             await self._record_sources(actor, observations, attempts)
-            await self._mark_avbase_credit(
+            await self._mark_refreshed(
                 payload, actor.name, observations, attempts
             )  # (fork) 取到的 avbase 页与库里相同也算补过
             await note_first_fetches(self._repo, payload.actor_id, actor.raw, current().site_outcomes())  # (fork)
@@ -833,6 +836,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         if SiteName.MINNANO.value in cache_hits | stale_fallback:  # (fork) 旧快照没取过的经历从留存的演员页补
             await add_stored_minnano_overview(results, payload.actor_id, actor.raw)
+        if SiteName.AVBASE.value in cache_hits | stale_fallback:  # (fork) 最新署名按留存的作品表用现行规则重算
+            await refresh_stored_credit(results, payload.actor_id)
         # (fork) minnano 「別名」行里的作品名入库时空格已收掉: 用第一层留存的演员页原文重新认, 走缓存 / 退回旧快照的结果也剔掉
         minnano_titles = await stored_minnano_work_titles(payload.actor_id, actor.raw)
         if minnano_titles and (minnano_meta := results.get(SiteName.MINNANO)) is not None:
@@ -901,6 +906,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             resolution,
             profile_sites=profile_sites,
             image_sites=image_sites,
+            stored_bust=actor.bust,  # (fork)
         )
         if (
             resolution.female_evidence is not None
@@ -1061,7 +1067,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 ),
             )
         # (fork) avbase 署名补齐: 这次真请求了 avbase 并得到确定的结果才记该演员已补; 请求不到的下次启动再排
-        await self._mark_avbase_credit(payload, actor.name, observations, attempts)
+        await self._mark_refreshed(payload, actor.name, observations, attempts)
         await note_first_fetches(self._repo, payload.actor_id, saved.raw, current().site_outcomes())  # (fork)
         await refund_unsent(self._repo, payload.actor_id, payload.only_sites, current().site_outcomes())  # (fork)
         # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
@@ -1105,7 +1111,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     # 后续 (翻译、推送) 用撤回之后的简介, 不是撤回之前存下的那份
                     after = await self._repo.get_actor(payload.actor_id)
                     final_overview = after.overview if after is not None else None
-        if await withdraw_emptied_overview(self._repo, saved, by_site.get(SiteName.MINNANO.value)):  # (fork)
+        if await withdraw_emptied_overview(self._repo, saved, by_site):  # (fork)
             final_overview = None
         gone = [*(a.name for a in withdrawn.plan.aliases), *(d.alias for d in cleaned_aliases)]
         if unlinked := await self._repo.withdraw_unlinked_actor_pending(payload.actor_id, gone):
@@ -1167,18 +1173,23 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         records = await self._repo.list_actor_identity_records(actor.id)
         return any(row.status in unsettled for row in records)
 
-    async def _mark_avbase_credit(
+    async def _mark_refreshed(
         self,
         payload: ActorScrapePayload,
         name: str,
         observations: Sequence[SiteObservation],
         attempts: Sequence[FetchAttempt],
     ) -> None:
-        """(fork) avbase 署名补齐与改名后重取 (``refresh_sites`` 点了 avbase) 的完成标记: 这次真请求了 avbase 并得到确定的结果 (``avbase_credit_settled``)
-        才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记. ``name``: 请求时的展示名."""
-        if avbase_credit_settled(payload.refresh_sites, observations, attempts):
-            for mark in (avbase_credit_mark(payload.actor_id), avbase_renamed_mark(payload.actor_id, name)):
-                await self._repo.record_site_backfill(mark, origin="backfill", actors=1, now=datetime.now(UTC))
+        """(fork) avbase 署名补齐、改名后重取与原页补存 (``refresh_sites`` 点了该站) 的完成标记: 这次真请求了该站并得到确定的结果
+        (``refresh_settled``) 才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记. ``name``: 请求时的展示名."""
+        marks: list[str] = []
+        if refresh_settled(SiteName.AVBASE, payload.refresh_sites, observations, attempts):
+            marks += [avbase_credit_mark(payload.actor_id), avbase_renamed_mark(payload.actor_id, name)]
+            marks.append(page_mark(SiteName.AVBASE, payload.actor_id))
+        if refresh_settled(SiteName.MINNANO, payload.refresh_sites, observations, attempts):
+            marks.append(page_mark(SiteName.MINNANO, payload.actor_id))
+        for mark in marks:
+            await self._repo.record_site_backfill(mark, origin="backfill", actors=1, now=datetime.now(UTC))
 
     @staticmethod
     async def _record_sources(actor: Actor, observations: list[SiteObservation], attempts: list[FetchAttempt]) -> None:
@@ -1277,6 +1288,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 reason=f"{site} 的同一个人物页同时列着「{actor.name}」与「{claim.name}」两人的展示名, 两人都有这一页的快照: 疑似同一人, 需要人工确认",
                 source=FacetDedupSource.SITE_ID,
             )
+            if await self._stage_names.settled_names(draft.names) is not None:
+                continue
             if await self._repo.add_pending_facet_dedup(draft) is not None:
                 current().info(
                     "actor shared-page merge proposed", actor_id=actor.id, other_id=claim.actor_id, site=site
@@ -1338,6 +1351,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 )
                 refs[site] = replace(refs[site], official_checkable=checkable, official_conflicts=conflicts)
         await self._mark_costar_overlaps(actor_id, display_name, results, refs)
+        two_people = await pages_of_two_people(  # (fork)
+            self._repo, self._stage_names, actor_id, display_name, results, refs
+        )
         # (fork) 同一外部页库里另一位也采用着时互斥 (``actor_identity._apply_page_claims``); 用户认定可信的站不查
         page_ids = {
             site: ids for site, meta in results.items() if meta is not None and (ids := own_page_ids(site, meta))
@@ -1370,6 +1386,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             page_claims=claims,
             decided=decided,
             page_ids=page_ids,
+            two_people=two_people,
         )
         resolution = resolve()
         chained = [site for site, a in resolution.assessments.items() if a.detail.get("chain") == "films"]
@@ -1660,6 +1677,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 reason=f"{' / '.join(sites)} 的页面作品与这位核对通过, 又把另一位的展示名列为她的别名: 疑似同一人, 需要人工确认",
                 source=FacetDedupSource.CAST_NAME,
             )
+            if await self._stage_names.settled_names(draft.names) is not None:
+                continue
             if await self._repo.add_pending_facet_dedup(draft) is not None:
                 current().info("actor alias pair proposed", actor_id=actor_id, other_id=other_id, sites=list(sites))
 
@@ -1702,6 +1721,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     ),
                     source=FacetDedupSource.CAST_NAME,
                 )
+                if await self._stage_names.settled_names(draft.names) is not None:  # (fork)
+                    continue
                 if await self._repo.add_pending_facet_dedup(draft) is not None:
                     current().info("actor cast-name merge proposed", actor_id=actor.id, other_id=other_id, site=site)
 
@@ -1869,7 +1890,7 @@ async def _fetch_site(
 
     ``observations`` / ``attempts`` 给出时收第一层观测 (与影片同口径): 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 出错记进后者.
     **原文页只存声明了详情阶段截取的来源** (D1 = a 放宽到 minnano): 其它演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 不截;
-    minnano 的演员页 (``capture_detail``) 随快照存进第一层, 给作品兜底来源 ``minnano_film`` 复用; 失败尝试 (``attempts``) 仍不带页面.
+    minnano、avbase 的演员页 (``capture_detail``) 随快照存进第一层, 前者给作品兜底来源 ``minnano_film`` 复用; 失败尝试 (``attempts``) 仍不带页面.
     ``known_url`` 给出时先直接取该页 (跳过搜索), 名字对不上或取不到就退回按名字搜索.
     """
     rec = current()
@@ -2017,7 +2038,7 @@ async def _fetch_site(
             raise last_error
         return None
 
-    with collect_details() as collector:  # (fork) 演员页原文 (minnano) 随快照存进第一层, 兜底来源之后复用
+    with collect_details() as collector:  # (fork) 演员页原文 (minnano、avbase) 随快照存进第一层
         fetched = await invoke_source(site, _by_lookup_name)
     if fetched is None:
         if not attempted and not skipped:
@@ -2035,7 +2056,7 @@ async def _fetch_site(
                 payload=fetched.model_dump(exclude_none=False),
                 detail_url=fetched.source_url,
                 fetched_at=datetime.now(UTC),
-                pages=list(collector.pages),  # (fork) 只有声明了详情阶段截取的来源 (minnano) 才有页面
+                pages=list(collector.pages),  # (fork) 只有声明了详情阶段截取的来源 (minnano、avbase) 才有页面
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
         )
@@ -2057,12 +2078,14 @@ async def unheld_split(repo: Repository, plan: SplitPlan) -> SplitPlan:
     return replace(plan, action="review", reason="要移走的影片里有暂停处理的, 不拆") if held else plan
 
 
-def avbase_credit_settled(
-    refresh_sites: Collection[str], observations: Sequence[SiteObservation], attempts: Sequence[FetchAttempt]
+def refresh_settled(
+    site: SiteName,
+    refresh_sites: Collection[str],
+    observations: Sequence[SiteObservation],
+    attempts: Sequence[FetchAttempt],
 ) -> bool:
-    """(fork) 这次真请求了 avbase 并得到确定的结果: 取到了演员页 (署名依据补上了, 或页面上本来就没有原创作品; 内容与库里相同也算),
-    或各查找名都确定查无此人 (``miss``: 演员页已经 404, 再请求也一样, 审核第 3 轮 S2). 出错、限速、被放一边、只用了缓存的都不算."""
-    site = SiteName.AVBASE.value
+    """(fork) 这次真请求了 ``site`` 并得到确定的结果: 取到了演员页 (内容与库里相同也算), 或各查找名都确定查无此人
+    (``miss``: 演员页已经 404, 再请求也一样, 审核第 3 轮 S2). 出错、限速、被放一边、只用了缓存的都不算."""
     if site not in refresh_sites:
         return False
     if any(item.key == site for item in observations):

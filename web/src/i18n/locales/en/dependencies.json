@@ -93,6 +93,10 @@
       "name": "Claude CLI",
       "note": "Decides old NFO conflicts and duplicate names"
     },
+    "ffmpeg": {
+      "name": "ffmpeg",
+      "note": "Transcodes on the graphics card and scores the result"
+    },
     "waifu2x": {
       "name": "Poster upscaler",
       "note": "Enlarges low-resolution posters"

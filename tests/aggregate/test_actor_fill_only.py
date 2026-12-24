@@ -87,6 +87,23 @@ def test_source_refreshes_only_what_it_filled(stored_by: str | None, expected: t
     assert (out.overview, out.birthplace, out.height) == expected
 
 
+@pytest.mark.parametrize(
+    ("stored_bust", "bust_site", "found_bust", "expected"),
+    [
+        pytest.param(83, FILL, None, "E", id="库里的胸围就是这个站给的"),
+        pytest.param(106, NORMAL, None, "J", id="库里的胸围是别的站给的"),
+        pytest.param(106, NORMAL, 83, "J", id="这个站给的胸围没采用"),
+        pytest.param(None, None, 83, "E", id="胸围这次由这个站填上"),
+    ],
+)
+def test_cup_follows_the_bust_of_the_same_page(
+    stored_bust: int | None, bust_site: SiteName | None, found_bust: int | None, expected: str
+) -> None:
+    sources = {"cup": str(NORMAL), **({"bust": str(bust_site)} if bust_site else {})}
+    current = AggregatedActor(cup="J", bust=stored_bust, field_sources=sources)
+    assert _run({FILL: ActorMetadata(cup="E", bust=found_bust)}, current, fill={FILL}).cup == expected
+
+
 def test_gender_known_in_library_kept() -> None:
     current = AggregatedActor(gender=ActorGender.MALE)
     out = _run({FILL: ActorMetadata(gender=ActorGender.FEMALE)}, current, fill={FILL})

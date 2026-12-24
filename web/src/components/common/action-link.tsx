@@ -7,6 +7,7 @@ export type ActionTarget =
   | { to: "/data"; tab: "logs" | "usage" | "trash" }
   | { to: "/settings"; section: string; block?: string }
   | { to: "/forum-links" }
+  | { to: "/transcode" }
   | { to: "/actors" }
   | { to: "/catalog/$kind"; kind: "studio" | "publisher" | "tag" | "series" | "director" }
   | { to: "/nfo-reviews"; tab: "unmask" | "facetDedup" };

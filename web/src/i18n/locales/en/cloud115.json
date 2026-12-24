@@ -270,7 +270,8 @@
       "waiting": "Waiting for the scan, organizing or transfer test to finish",
       "idle": "Nothing left to do; new originals are picked up automatically",
       "capped": "The 24-hour upload limit is used up; continues once there is room",
-      "offline": "Cannot reach 115, trying again in a few minutes"
+      "offline": "Cannot reach 115, trying again in a few minutes",
+      "transcoding": "Waiting for transcoding to free space"
     },
     "stopped": {
       "trial_done": "The trial is done. If it looks right, press Resume",
@@ -495,7 +496,8 @@
       "fetch": "Fetch back",
       "relocate": "Move to the new folder",
       "cloud": "115 cloud download",
-      "cloud_move": "Move to the new folder on 115"
+      "cloud_move": "Move to the new folder on 115",
+      "transcoded": "Upload the transcoded file"
     },
     "problem": {
       "held": "The movie is on hold",
@@ -554,7 +556,10 @@
     },
     "held": "This movie is on hold and cannot be fetched now",
     "already": "This movie is already being fetched, see the Transfers tab",
-    "onCloud": "On 115"
+    "onCloud": "On 115",
+    "transcode": "Transcode afterwards",
+    "transcodeHint": "The original stays where it was fetched; the result goes to the transcoding folder",
+    "transcodeOff": "Choose where results go on the Transcode page first"
   },
   "fetchFolder": {
     "title": "Where fetched movies go",

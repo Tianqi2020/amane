@@ -1,4 +1,4 @@
-"""(fork) minnano 的经历当简介: 旧快照按留存的演员页补, 维基词条优先."""
+"""(fork) minnano 的经历当简介: 旧快照按留存的演员页补, 维基词条优先; 页面不再给得出简介时撤回."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import pytest
 from sqlmodel import select
 
 from amane.config import ActorScrapingConfig, HotSettings
+from amane.crawlers.actor import ActorMetadata
 from amane.db.actor_overview import overview_source
 from amane.db.models import ActorCorrection, FacetKind
 from amane.enums import ActorField, ActorGender, SiteName
@@ -19,7 +20,7 @@ from amane.handlers.models import ActorScrapePayload, CacheKind
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from amane.crawlers.actor import ActorFetcher, ActorMetadata
+    from amane.crawlers.actor import ActorFetcher
     from amane.db.repository import Repository
 
 _NAME = "山田花子"
@@ -142,3 +143,26 @@ async def test_stored_overview_the_page_no_longer_gives(
         rows = (await session.exec(select(ActorCorrection))).all()
     old = {"value": _COMMENT, "source": "minnano"}
     assert [(row.target, row.old_value) for row in rows] == ([("overview", old)] if cleared else [])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("page", "cleared"),
+    [
+        ("Profile: Born: n/a Biography: No biography is available yet for Hanako Yamada", True),
+        ("Hanako Yamada is an actress from Tokyo.", False),
+    ],
+    ids=["空白模板", "有正文"],
+)
+async def test_blank_tmdb_template_is_not_an_overview(repo: Repository, page: str, cleared: bool) -> None:
+    """tmdb 的空白模板以前当简介存过 (库里是译文): 重算后清空."""
+    await repo.upsert_metadata(number="MO-3", actors=[_NAME])
+    [actor] = await repo.get_actors_by_names([_NAME])
+    assert actor.id is not None
+    snapshot = {"name": _NAME, "overview": page, "source_url": "https://www.themoviedb.org/person/1"}
+    actor.overview, actor.field_sources = "译文", {"overview": "tmdb"}
+    await repo.save_actor(actor, aliases=[])
+    pages = {"minnano": ActorMetadata(**_MINNANO), "tmdb": ActorMetadata.model_validate(snapshot)}
+    assert await actor_minnano_overview.withdraw_emptied_overview(repo, actor, pages) is cleared
+    saved = await repo.get_actor(actor.id)
+    assert saved is not None and (saved.overview is None) is cleared

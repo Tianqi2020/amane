@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from amane.concurrency.priority import bind_task_priority
+from amane.crawlers.actor.known_person import KnownPerson, known_person
 from amane.crawlers.actor.sites import av_league
 from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler, listed_page
 from amane.crawlers.actor.sites.av_league_names import KEEP_DAYS, ListedPage, NameList
@@ -67,6 +68,29 @@ async def test_a_failed_page_is_left_to_the_next_actor_and_the_rest_is_kept(tmp_
     assert [page for _, page in site.asked] == [1, 2, 3, 3, 4]
 
 
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        pytest.param("高橋しょう子", {"1"}, id="被截短的名字"),
+        pytest.param("高橋しょう", {"1"}, id="正好五个字"),
+        pytest.param("高橋しょこ子", set(), id="前五个字不同"),
+        pytest.param("ひなたまりん", set(), id="前五个字对到两位"),
+        pytest.param("葵つかさ子", set(), id="没有被截短"),
+        pytest.param("葵", set(), id="只有名字的开头"),
+        pytest.param("Tiffany Taylor", {"5"}, id="半角名字"),
+        pytest.param("Tiffany", set(), id="半角名字没有被截短"),
+        pytest.param("", set(), id="空白"),
+    ],
+)
+async def test_long_names_are_cut_on_the_list(name: str, found: set[str]) -> None:
+    async def fetch(_: int, page: int) -> ListedPage:
+        cards = [("高橋しょう", "1"), ("ひなたまり", "2"), ("ひなたまり", "3"), ("葵つかさ", "4"), ("Tiffany Ta", "5")]
+        return ListedPage(cards=cards, last=page)
+
+    names = NameList(None)
+    assert await names.ready(fetch, build=True) and names.ids(name) == found
+
+
 async def test_an_expired_list_is_used_until_the_new_one_is_ready(tmp_path: Path) -> None:
     now = datetime(2026, 1, 5, tzinfo=UTC)
     names = NameList(tmp_path / "names.json", now=lambda: now)
@@ -118,7 +142,8 @@ CARD = '<article class="l-box"><div class="l-name"><a href="/actress/{0}.html">{
     [
         pytest.param(CARD.format(309, "葵つかさ") + LINKS, [("葵つかさ", "309")], 2, id="和搜索结果一样的卡片"),
         pytest.param(
-            '<a href="/actress/309.html"><img></a><a href="/actress/309.html"> 葵つかさ </a>'
+            '<a href="/actress/309.html"><img></a><a href="/actress/309.html">17796</a>'
+            '<a href="/actress/309.html"> 葵つかさ </a>'
             f'<a href="/works-list/actress/309_2d_all_1.html">作品</a>{LINKS}',
             [("葵つかさ", "309")],
             2,
@@ -158,9 +183,9 @@ def _no_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _crawler_with_list(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **pages: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pages: dict[str, str] | None = None
 ) -> tuple[AvLeagueActorCrawler, list[str]]:
-    web, requested = _web(LIST_PAGES | {_search_url(name): text for name, text in pages.items()})
+    web, requested = _web(LIST_PAGES | (pages or {}))
     crawler = AvLeagueActorCrawler(HttpClient(web=web), data_dir=tmp_path)
     monkeypatch.setattr(av_league, "LIST_WORTH_WAITING", 0)
     with bind_task_priority(-2):
@@ -181,12 +206,56 @@ async def test_listed_names_are_not_searched(monkeypatch: pytest.MonkeyPatch, tm
     assert requested == [PAGE_309]
 
 
+@pytest.mark.parametrize(
+    ("priority", "searches"),
+    [(-2, 0), (-3, 0), (-1, 1), (0, 1)],
+    ids=["成批补抓", "新启用后的补抓", "影片带出的演员", "手动刮削"],
+)
+async def test_batch_retries_do_not_search_for_unlisted_actors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, priority: int, searches: int
+) -> None:
+    unlisted = ["名前一", "名前二"]
+    crawler, requested = await _crawler_with_list(
+        monkeypatch, tmp_path, dict.fromkeys(map(_search_url, unlisted), _page("search_no_result"))
+    )
+    async with crawler.visit():
+        with bind_task_priority(priority):
+            for name in unlisted:
+                assert await crawler.fetch(name) is None
+    assert requested == [_search_url(name) for name in unlisted[:searches]]
+
+
+@pytest.mark.parametrize(
+    ("known", "births", "found"),
+    [
+        pytest.param("1990-08-14", {7: "1990年8月14日", 8: "1985年1月2日"}, "7", id="一位的生日相同"),
+        pytest.param("1990-08-14", {7: "不明", 8: "1990年8月14日"}, "8", id="另一位没有生日"),
+        pytest.param("1990-08-15", {7: "1990年8月14日", 8: "1985年1月2日"}, None, id="都不相同"),
+        pytest.param("1990-08-14", {7: "1990年8月14日", 8: "1990年8月14日"}, None, id="两位都相同"),
+        pytest.param(None, {}, None, id="库里没有生日"),
+    ],
+)
+async def test_same_name_is_settled_by_the_known_birthday(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, known: str | None, births: dict[int, str], found: str | None
+) -> None:
+    page = _page("actress_309").replace("葵つかさ", "同名")
+    assert "1990年8月14日" in page
+    pages = {f"{BASE}/actress/{i}.html": page.replace("1990年8月14日", born) for i, born in births.items()}
+    crawler, requested = await _crawler_with_list(monkeypatch, tmp_path, pages)
+    token = known_person.set(KnownPerson(display_name="同名", birthday=known))
+    try:
+        meta = await crawler.fetch("同名")
+    finally:
+        known_person.reset(token)
+    assert (meta.provider_ids["av_league"] if meta is not None else None) == found and requested == list(pages)
+
+
 async def test_unlisted_actor_is_searched_with_her_first_names_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     unlisted = ["名前一", "名前二", "名前三", "名前四", "名前五"]
     crawler, requested = await _crawler_with_list(
-        monkeypatch, tmp_path, **dict.fromkeys(unlisted, _page("search_no_result"))
+        monkeypatch, tmp_path, dict.fromkeys(map(_search_url, unlisted), _page("search_no_result"))
     )
     for _ in range(2):  # 每位演员分别计算
         async with crawler.visit():

@@ -19,6 +19,7 @@
 | **Files** | `/libraries` | `routes/libraries.tsx` + `libraries.index.tsx` | `components/library/library-form.tsx` |
 | **Files** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
 | **Files** | `/cloud115` | `routes/cloud115.tsx` | (fork) `components/cloud115/` (见 [cloud115.md](cloud115.md)) |
+| **Files** | `/transcode` | `routes/transcode.tsx` | (fork) `components/transcode/` (见 [transcode.md](transcode.md)) |
 | **Fetch** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
 | **Fetch** | `/feeds` | `routes/feeds.tsx` (页头与「阅读 / 订阅源」切换) + `feeds.index.tsx` | `components/feeds/feed-reader.tsx` / `feed-sidebar.tsx`, `lib/feeds/` |
 | **Fetch** | `/forum-links` | `routes/forum-links.tsx` | 分页 (`?tab=`): 链接、追踪列表、下载列表 (`components/forum/`, 见 [forum-download.md](forum-download.md)), JavLibrary 同步 (`components/javlibrary-sync/`) |

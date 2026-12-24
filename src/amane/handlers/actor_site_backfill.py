@@ -25,6 +25,7 @@ from ..config.manager import LEGACY_SEEN_PROFILE_SITES
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import SiteName, TaskType
+from ..sources import runtime as sources_runtime
 from . import backfill_run
 from .models import ActorScrapePayload
 from .online_check import PRIORITY, SiteAllowance, daily_shares
@@ -46,9 +47,11 @@ __all__ = [
     "KEYED_SITES",
     "avbase_credit_mark",
     "avbase_renamed_mark",
+    "page_mark",
     "queue_actor_gap_backfill",
     "queue_avbase_credit_backfill",
     "queue_avbase_renamed_backfill",
+    "queue_page_backfill",
     "queue_site_backfill",
     "sync_new_profile_sites",
 ]
@@ -161,6 +164,55 @@ async def queue_avbase_renamed_backfill(repo: Repository, hot: HotSettings, *, g
             group_id=group_id,
         )
     logger.info("avbase renamed backfill queued", actors=len(ids))
+    return len(ids)
+
+
+def page_mark(site: str, actor_id: int) -> str:
+    """「为了留存原页请求过这位演员在 ``site`` 的页」的标记, 与 ``avbase_credit_mark`` 同一张表."""
+    return f"{site}_page:{actor_id}"
+
+
+PAGE_SITES: tuple[str, ...] = (SiteName.MINNANO.value, SiteName.AVBASE.value)
+"""规则要对着演员页原文判的站: minnano 看别名栏里连写的作品名与简介 (``actor_alias_clean.py``、``actor_minnano_overview.py``),
+avbase 看作品表里的署名 (``actor_stored_credit.py``)."""
+PAGE_BATCH = 60
+"""原页补存每站每轮最多排几位 (调度器 10 分钟一轮, minnano 约 6 秒一次请求)."""
+
+
+async def queue_page_backfill(
+    repo: Repository, hot: HotSettings, site: str, *, tried: set[int], limit: int = PAGE_BATCH
+) -> int:
+    """有 ``site`` 快照、第一层却没存演员页原文 (早先的代码不留原文) 的演员各排一条只刮这个站的任务; 返回排了几位演员.
+    avbase 只取展示名可能会改的: 只有一个名義的, 看不看作品表都是那个名字.
+
+    由 ``actor_retry.py::ActorRetryScheduler`` 每轮排一批, 上一批没做完不排. 已有演员刮削在排队的跳过 (并进成批离线重算的任务会让那一批去等本站的限速).
+    取到过的不再排; ``tried`` (调度器持有) 是本次运行里排过的, 没取到的重启后再试."""
+    cfg, store = hot.actor_scraping, sources_runtime.get_store()
+    if not cfg.auto_scrape or site not in {str(s) for s in cfg.profile_sites} or store is None:
+        return 0
+    stored = await store.subjects_with_stored_page(subject_kind="actor", site_key=site)
+    if stored is None:
+        return 0
+    done = await repo.list_backfilled_sites()
+    busy = await repo.active_actor_scrape_ids()
+    if tried & busy:
+        return 0
+    known = (
+        await repo.list_actor_ids_avbase_renamable()
+        if site == SiteName.AVBASE
+        else await repo.list_actor_ids_with_site(site)
+    )
+    ids = [
+        i for i in known if str(i) not in stored and page_mark(site, i) not in done and i not in tried and i not in busy
+    ][:limit]
+    if ids:
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i, only_sites=[site], refresh_sites=[site], no_organize=True) for i in ids],
+            priority=BACKFILL_PRIORITY,
+        )
+        tried.update(ids)
+        logger.info("actor page backfill queued", site=site, actors=len(ids))
     return len(ids)
 
 

@@ -98,8 +98,10 @@ export async function startBackend(
   } else cpSync(templateDir, dataDir, { recursive: true });
   const mediaDir = path.join(dataDir, "media");
   mkdirSync(mediaDir, { recursive: true });
-  // 弃置的等待上传文件夹写的是模板目录下的绝对路径, 换成本后端自己的.
-  mkdirSync(path.join(dataDir, "archive"), { recursive: true });
+  // 弃置的等待上传文件夹与转码用的几个文件夹写的是模板目录下的绝对路径, 换成本后端自己的.
+  for (const folder of ["archive", "transcode/fetched", "transcode/done", "transcode/replaced"]) {
+    mkdirSync(path.join(dataDir, folder), { recursive: true });
+  }
   const configPath = path.join(dataDir, "config.toml");
   const config = readFileSync(configPath, "utf8");
   writeFileSync(configPath, config.replaceAll(path.resolve(templateDir), path.resolve(dataDir)));

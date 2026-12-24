@@ -85,6 +85,7 @@ from ...handlers import (
     TagTranslationRepairPayload,
     TagTranslationRepairResult,
     TestModeUndoResult,
+    TranscodeReplaceResult,  # (fork)
     UpscalePayload,
     UpscaleResult,
     VideoInfoBackfillPayload,
@@ -164,6 +165,7 @@ TaskResultPayload = Annotated[
     | ForumSearchResult  # (fork)
     | Cloud115ScanResult  # (fork)
     | Cloud115ApplyResult  # (fork)
+    | TranscodeReplaceResult  # (fork)
     | NfoFieldSyncResult
     | FileMarksTaskResult  # (fork)
     | NfoTagRepairResult

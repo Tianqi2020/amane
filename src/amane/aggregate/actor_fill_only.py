@@ -3,7 +3,8 @@
 通用合并 (``merge_actor_scrape_result``: 本次结果优先, 库内值兜底空位) 一字不改. 做法是在它之前, 把本次聚合结果里
 **只由 fill-only 来源提供**、而库里该字段已有值的内容剔除, 于是库内值自然保留; 库里为空的字段照常由它们贡献.
 别的来源的取值 (含与 fill-only 来源取值一致的) 一律不动. 库里的值本来就是同一个来源填的, 则换成它现在给的值 (来源改了内容、
-清洗规则变了, 存量才跟得上); 计票字段与性别另有改值的规则, 不在此列 (``_REFRESHABLE``).
+清洗规则变了, 存量才跟得上); 计票字段与性别另有改值的规则, 不在此列 (``_REFRESHABLE``). 罩杯与最后的胸围出自同一站时也换:
+两项是同一次测量 (``actor_cup_pick.py``).
 
 范围: 标量字段 (``_SCALAR_FIELDS``) 逐字段判; 列表字段 ``aliases`` / ``image_urls`` 库里非空时, 只由 fill-only 来源提供的条目不加入.
 ``provider_ids`` / ``source_urls`` / ``raw`` 是来源自己的标识与快照, 不是「值」, 不受影响.
@@ -49,6 +50,8 @@ def apply_fill_only(
             continue
         if field in _REFRESHABLE and out.field_sources[field] == current.field_sources.get(field):
             continue
+        if field == "cup" and out.field_sources[field] == (out if out.bust else current).field_sources.get("bust"):
+            continue  # 胸围排在罩杯前面, 此时 ``out.bust`` 已剔过
         value = getattr(out, field)
         if any(getattr(meta, field, None) == value for meta in others.values()):
             continue  # 别的来源给了同值: 这是普通来源的取值, 不动

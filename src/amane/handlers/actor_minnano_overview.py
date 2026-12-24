@@ -1,6 +1,7 @@
 """(fork) 旧的 minnano 快照没有简介 (那时还不取演员页的经历区块): 按第一层留存的演员页原文补上, 不发请求.
 
-没有留存页的演员要等下一次真取到演员页才有. 聚合时没有站给值的字段保留库里现值, 所以页面不再算有经历时, 库里取自它的简介在这里撤回.
+没有留存页的演员要等下一次真取到演员页才有. 聚合时没有站给值的字段保留库里现值, 所以页面不再算有经历 (tmdb 是空白模板, 见
+``parsing/bio_template.py``) 时, 库里取自它的简介在这里撤回.
 """
 
 from __future__ import annotations
@@ -24,6 +25,9 @@ if TYPE_CHECKING:
     from ..db.models import Actor
     from ..db.repository import Repository
 
+_CLEANED_SITES = frozenset({SiteName.MINNANO.value, SiteName.TMDB.value})
+"""简介按本地规则挑拣过的站: 页面取到了而简介为空, 是规则不认, 不是没取到."""
+
 
 async def add_stored_minnano_overview(
     results: MutableMapping[SiteName, ActorMetadata | None], actor_id: int, raw: Mapping[str, object] | None
@@ -35,16 +39,19 @@ async def add_stored_minnano_overview(
     results[SiteName.MINNANO] = meta.model_copy(update={"overview": parse_minnano_overview(Selector(text=page))})
 
 
-async def withdraw_emptied_overview(repo: Repository, actor: Actor, meta: ActorMetadata | None) -> bool:
-    """库里的简介取自 minnano 而它的页面 (``meta``) 现在给不出简介: 清空, 原值记在 ``actor_corrections``; 返回是否清空.
+async def withdraw_emptied_overview(
+    repo: Repository, actor: Actor, by_site: Mapping[str, ActorMetadata | None]
+) -> bool:
+    """库里的简介取自 ``_CLEANED_SITES`` 而那一页 (``by_site``) 现在给不出简介: 清空, 原值记在 ``actor_corrections``; 返回是否清空.
 
     锁定的、用户还原过的不动. 别的站有简介时聚合已换成那个站的, 轮不到这里."""
+    site = (actor.field_sources or {}).get("overview")
+    meta = by_site.get(site) if site in _CLEANED_SITES else None
     if (
         actor.id is None
         or meta is None
         or meta.overview
         or not actor.overview
-        or (actor.field_sources or {}).get("overview") != SiteName.MINNANO.value
         or ActorField.OVERVIEW in locked_fields_of(actor)
         or (await repo.restored_actor_values(actor.id)).holds_field("overview", actor.overview)
     ):
@@ -54,8 +61,8 @@ async def withdraw_emptied_overview(repo: Repository, actor: Actor, meta: ActorM
         actor_id=actor.id,
         target="overview",
         new_value=None,
-        reason="minnano 页面上没有经历, 简介撤回",
-        evidence={"source": SiteName.MINNANO.value, "fallback": None},
+        reason=f"{site} 页面上没有经历, 简介撤回",
+        evidence={"source": site, "fallback": None},
         new_source=None,
         sync_source=True,
     )

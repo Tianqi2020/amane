@@ -47,6 +47,7 @@ __all__ = [
     "has_kana",
     "kana_fold",
     "kana_key",
+    "latin_name_fits",
     "romaji_keys",
     "variant_matches",
 ]
@@ -312,6 +313,21 @@ def romaji_keys(name: str) -> set[str]:
     """
     keys = _keys(name)
     return set() if keys is None else set(keys.all)
+
+
+_KANJI_THEN_KANA = re.compile(r"([^ぁ-ゖァ-ヺーｦ-ﾟ\s]+)([ぁ-ゖァ-ヺーｦ-ﾟ]{2,})")
+_MIN_GIVEN_ROMAJI = 4
+
+
+def latin_name_fits(name: str, latin: str) -> bool:
+    """(fork) ``latin`` (两个词) 像不像 ``name`` (汉字的姓接假名的名) 的罗马字写法: 只核名 (至少 ``_MIN_GIVEN_ROMAJI`` 个字母), 姓的读音查不出来.
+    只核了一半, 不能单独当依据."""
+    found = _KANJI_THEN_KANA.fullmatch(name.strip())
+    words = _segments(latin)
+    if found is None or len(words) != 2 or not has_han(found.group(1)) or not latin.isascii():
+        return False
+    given = {key for key in romaji_keys(found.group(2)) if len(key) >= _MIN_GIVEN_ROMAJI}
+    return any(given & romaji_keys(word) for word in words)
 
 
 def _strict_kana(name: str) -> str | None:

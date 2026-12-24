@@ -51,7 +51,7 @@ SETTLE_S = 120.0
 LOST_AFTER = 3
 """连续多少次请求没有拿到回应就停用该节点."""
 DEAD_S = 6 * 3600.0
-"""停用的节点多久之内不再挑选."""
+"""连接不上或断线的节点多久之内不再挑选. 试用通过过的只停 ``RETRY_S``: 多半是一时没有接通."""
 BARRED_S = 24 * 3600.0
 """试用期内就被某个网站拦截的节点多久之内不再用于该网站."""
 PROVEN_BARRED_S = 2 * 3600.0
@@ -109,11 +109,12 @@ class _Barred(BaseModel):
 
 
 class NodeMemory(BaseModel):
-    """重启后仍然需要的记录: 不重新试用已经被拦的节点, 沿用能用的节点."""
+    """重启后仍然需要的记录: 不重新试用已经被拦的节点, 沿用能用的节点. ``proven`` 是各网站上试用通过的节点."""
 
     last_used: list[str] = []
     barred: list[_Barred] = []
     faults: dict[str, list[datetime]] = {}
+    proven: dict[str, list[str]] = {}
 
 
 def read_memory(path: Path) -> NodeMemory:
@@ -309,6 +310,9 @@ class NodeLine:
             left = (item.until - wall).total_seconds()
             if left > 0:
                 self._barred.setdefault((item.site, item.code), now + min(left, BARRED_S))
+        for site, codes in self._saved.proven.items():
+            for code in codes:
+                self._passes[(site, code)] = max(TRIAL_PASSES, self._passes.get((site, code), 0))
         self._last_used = self._last_used or tuple(self._saved.last_used)
         self._faults = {code: [*times] for code, times in self._saved.faults.items()}
         for item in self._saved.barred:  # 旧版的记录里没有次数: 被拦过的算一次
@@ -331,7 +335,11 @@ class NodeLine:
             same = old is not None and abs(old.until - item.until) < timedelta(minutes=1)
             barred.append(old if old is not None and same else item)
         faults = {code: [*self._faults[code]] for code in sorted(self._fault_counts())}
-        memory = NodeMemory(last_used=list(self._last_used), barred=barred, faults=faults)
+        proven: dict[str, list[str]] = {}
+        for site, code in sorted(self._passes):
+            if self.proven(site, code):
+                proven.setdefault(site, []).append(code)
+        memory = NodeMemory(last_used=list(self._last_used), barred=barred, faults=faults, proven=proven)
         if memory == self._saved:
             return
         self._saved = memory
@@ -346,8 +354,12 @@ class NodeLine:
             logger.warning("surfshark node record not saved", problem=type(exc).__name__)
 
     def _give_up(self, problem: str) -> None:
-        self._retry_at = self._clock() + RETRY_S
-        logger.warning("surfshark nodes unavailable", problem=problem, retry_s=RETRY_S)
+        """``RETRY_S`` 后再连接; 停用的节点在那之前到期的, 到期就连."""
+        now = self._clock()
+        waits = (until - now for until in (*self._barred.values(), *self._dead.values()) if until > now)
+        wait = min([RETRY_S, *waits])
+        self._retry_at = now + wait
+        logger.warning("surfshark nodes unavailable", problem=problem, retry_s=round(wait))
         self._report(problem)
 
     def _report(self, problem: str | None) -> None:
@@ -390,10 +402,11 @@ class NodeLine:
         for info in chosen:
             url = exits.urls.get(info.code)
             address = self._addresses.get(url) if url is not None else None
-            if url is None or address is None or address in taken:
+            if url is None or address is None:
+                self._drop(info.code)
+                continue
+            if address in taken:
                 self._dead[info.code] = self._clock() + DEAD_S
-                if address is None:
-                    self._note_fault(info.code)
                 continue
             taken.add(address)
             name = f"surf-{info.code}"
@@ -476,9 +489,14 @@ class NodeLine:
             return
         node.failures += 1
         if node.failures == LOST_AFTER:
-            self._dead[code] = self._clock() + DEAD_S
-            self._note_fault(code)
+            self._drop(code)
             logger.warning("surfshark node lost", node=code)
+
+    def _drop(self, code: str) -> None:
+        """连接不上或断线的节点, 一段时间内不再挑选."""
+        works = any(passes >= TRIAL_PASSES for (_, proven), passes in self._passes.items() if proven == code)
+        self._dead[code] = self._clock() + (RETRY_S if works else DEAD_S)
+        self._note_fault(code)
 
     def proven(self, site: str, code: str) -> bool:
         """节点在 ``site`` 上是否已经试用通过."""

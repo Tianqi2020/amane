@@ -13,6 +13,7 @@ from curl_cffi import CurlError
 from pydantic import ValidationError
 
 from amane.app.runtime import unavailable_sites_of
+from amane.concurrency.priority import bind_task_priority
 from amane.config import HotSettings
 from amane.crawlers import archive, host_gate
 from amane.crawlers.actor.sites import av_league
@@ -28,7 +29,6 @@ from amane.net.proxy_pool import (
     COOL_LADDER,
     PAUSE_FORGET_S,
     PAUSE_LADDER,
-    REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
     ExitRouter,
@@ -197,6 +197,19 @@ class TestRouting:
         rig.mihomo.ready.set()
         assert (await waiting).status_code == 200 and session.proxies[refused:] in ([AA], [BB])
 
+    async def test_batch_requests_wait_for_the_first_connection(self, rig: Rig) -> None:
+        """重启后的第一批补抓等节点接通, 不先到原线路上请求; 用户手动点的不等."""
+        rig.mihomo.ready.clear()
+        session = ByProxy({})
+        client = rig.unconnected(session, rig.hot())
+        with bind_task_priority(-2):
+            waiting = asyncio.create_task(client.request("GET", URL))
+        await asyncio.sleep(0.02)
+        assert rig.line.changing and session.proxies == []
+        assert (await client.request("GET", URL)).status_code == 200 and session.proxies == [GLOBAL]
+        rig.mihomo.ready.set()
+        assert (await waiting).status_code == 200 and session.proxies[1:] in ([AA], [BB])
+
     async def test_original_route_is_used_until_the_nodes_are_connected(self, rig: Rig) -> None:
         rig.mihomo.dead = set(CODES)
         session = ByProxy()
@@ -315,6 +328,7 @@ class TestBlocked:
             rig.clock.now += 1
         assert _barred(rig) == {"aa-one": ["av_league"]} and rig.health.paused_hosts() == {}
 
+    @pytest.mark.parametrize("proven", [True, False], ids=["试用通过", "试用期内"])
     @pytest.mark.parametrize(
         ("headers", "cooled", "replaced"),
         [
@@ -323,14 +337,15 @@ class TestBlocked:
             pytest.param({"Retry-After": "90"}, 90, False, id="换节点之前已经恢复"),
         ],
     )
-    async def test_limited_proven_node_is_replaced_while_the_others_keep_working(
-        self, rig: Rig, headers: dict[str, str], cooled: float, replaced: bool
+    async def test_limited_node_is_replaced_while_the_others_keep_working(
+        self, rig: Rig, headers: dict[str, str], cooled: float, replaced: bool, proven: bool
     ) -> None:
         session = ByProxy({AA: [_StubResponse(status=429, headers=headers)]})
         client = await rig.client(session)
         router = client.exit_router
         assert router is not None
-        rig.prove("aa-one")
+        if proven:
+            rig.prove("aa-one")
         for _ in range(9):
             assert (await client.request("GET", URL)).status_code == 200  # 当次请求回到原线路
             rig.clock.now += 0.1
@@ -390,7 +405,7 @@ class TestBlocked:
         [
             pytest.param(_StubResponse(status=429), 1, COOL_LADDER[0], id="429"),
             pytest.param(_StubResponse(status=429, headers={"Retry-After": "900"}), 1, 900, id="按站点给的时间"),
-            pytest.param(_StubResponse(status=403), REJECT_THRESHOLD, REJECT_LADDER[0], id="连续403"),
+            pytest.param(_StubResponse(status=403), REJECT_THRESHOLD, BLOCK_LADDER[0], id="连续403"),
         ],
     )
     async def test_refused_original_route_rests_while_nodes_keep_working(
