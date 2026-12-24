@@ -218,6 +218,7 @@ def _copy(option: list[CloudCopy]) -> Cloud115Copy:
         folder_url=folder_url(first.files[0].parent_id),
         version=first.version.folder if first.version is not None else None,
         transcoded=first.transcoded,
+        grade=first.version.grade if first.version is not None else None,
         verified=all(copy.verified for copy in option),
         checked=all(
             copy.original is not None and copy.original.status == Cloud115OriginalStatus.VERIFIED for copy in option

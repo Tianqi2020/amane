@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from ...cloud115.jobs.service import Cloud115JobsPhase
 from ...cloud115.repack.originals import Cloud115Packing
 from ...cloud115.stops import Cloud115PauseReason
+from ...config.manager import Cloud115Grade
 from ...db.cloud115_models import Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 
 MAX_JOB_IDS = 500
@@ -89,6 +90,7 @@ class Cloud115Copy(BaseModel):
     folder_url: str
     version: str | None = Field(default=None, description="版本文件夹名, 如「DMM-原版」; 空 = 来源还没定")
     transcoded: bool = Field(description="转码后的, 不是原版")
+    grade: Cloud115Grade | None = Field(default=None, description="来源的级别; 空 = 来源还没定, 或破解的")
     verified: bool = Field(description="在内容核实过的文件夹里, 或番号是用户填的")
     checked: bool = Field(description="重新打包时核对过内容")
     packing: Cloud115Packing

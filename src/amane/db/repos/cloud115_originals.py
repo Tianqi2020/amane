@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
-from sqlalchemy import case, delete, func, or_, true, update
+from sqlalchemy import case, delete, func, literal, or_, true, update
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import aliased
 from sqlmodel import col, select
@@ -26,7 +26,7 @@ from ..models import DiscardPack, Metadata
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from sqlalchemy import ColumnElement
 
@@ -196,8 +196,12 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(Cloud115Original, original_id)
 
-    async def cloud115_next_originals(self, limit: int, *, skip: Collection[int] = ()) -> list[Cloud115Original]:
-        """接下来要做的: 做了一半的在前; 没打包的视频在最后, 已经在哪个新包里的到时候才认得出; 其余按番号."""
+    async def cloud115_next_originals(
+        self, limit: int, *, skip: Collection[int] = (), levels: Mapping[str, int] | None = None
+    ) -> list[Cloud115Original]:
+        """接下来要做的: 做了一半的在前; 没打包的视频在最后, 已经在哪个新包里的到时候才认得出; 其余按来源的级别
+        (``levels``: 来源名 → 级别, 小的在前), 再按番号."""
+        level = case(levels, value=col(Cloud115Original.version), else_=len(levels)) if levels else literal(0)
         async with self._session() as session:
             stmt = (
                 select(Cloud115Original)
@@ -208,6 +212,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 .order_by(
                     case((col(Cloud115Original.status) == Cloud115OriginalStatus.WORKING, 0), else_=1),
                     case((col(Cloud115Original.packing) == _BARE, 1), else_=0),
+                    level,
                     col(Cloud115Original.match_key),
                     col(Cloud115Original.cd),
                     col(Cloud115Original.id),

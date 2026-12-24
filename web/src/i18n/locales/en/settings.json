@@ -3836,7 +3836,7 @@
       },
       "sources": {
         "label": "Sources",
-        "description": "Each source gets a subfolder in the number folder, such as \"DMM-原版\", transcoded files go to \"DMM-NAS版\". Read from the original folder names by keyword; set the rest in Sources on the 115 page. Among identical files the one from the source listed first is kept. After a change, filed movies move on the next run",
+        "description": "Each source gets a subfolder in the number folder, such as \"DMM-原版\", transcoded files go to \"DMM-NAS版\". Read from the original folder names by keyword; set the rest in Sources on the 115 page. Among identical files the higher grade is kept, then the source listed first. After a change, filed movies move on the next run",
         "$": {
           "name": {
             "label": "Name",
@@ -3849,6 +3849,15 @@
           "words": {
             "label": "Keywords",
             "description": "A folder name with one of them counts as this source, case ignored. Empty = only set by hand"
+          },
+          "grade": {
+            "label": "Grade",
+            "description": "When a film has several copies, the higher grade is packed and fetched first, and kept among identical files. A lower grade is not deleted for that reason",
+            "options": {
+              "official": "Official original",
+              "shared": "Original shared by users",
+              "cleaned": "Ads and watermarks removed"
+            }
           },
           "review": {
             "label": "Review first",

@@ -14,7 +14,7 @@ from amane.cloud115.jobs import local
 from amane.cloud115.jobs.copies import copies_of, together
 from amane.cloud115.jobs.records import plan_of
 from amane.cloud115.repack.table import refresh_originals
-from amane.config.manager import DiscardConfig
+from amane.config.manager import Cloud115Grade, Cloud115Source, DiscardConfig
 from amane.db.cloud115_models import Cloud115JobProblem, Cloud115JobStatus, Cloud115OriginalStatus
 from amane.db.repos.processing_holds import HoldEntry
 
@@ -84,6 +84,19 @@ async def test_discs_of_one_source_are_one_choice_and_arrive_together(bench: Job
     assert [[copy.id for copy in option] for option in options] == [ids, [other]]
     assert (await bench.fetch("ABC-123", *reversed(ids))).status == Cloud115JobStatus.DONE
     assert set(_placed(bench)) == {"ABC-123/ABC-123-CD1.mp4", "ABC-123/ABC-123-CD2.mp4"}
+
+
+async def test_choices_list_better_sources_first(bench: JobBench) -> None:
+    words = {"official": "丙官方", "shared": "乙分享", "cleaned": "甲去水印"}
+    sources = [Cloud115Source(name=name, words=[name], grade=Cloud115Grade(grade)) for grade, name in words.items()]
+    bench.change(sources=[*reversed(sources)], folder_rules=[])
+    for name in ("甲去水印", "乙分享", "丙官方", "看不出来源"):
+        bench.courier.put(f"/片/{name}/ABC-123.mp4", VIDEO + name.encode())
+    await bench.scan()
+
+    found = await copies_of(bench.repo, bench.hot.cloud115, match_key("ABC-123"))
+
+    assert [copy.version.name if copy.version else None for copy in found] == [*words.values(), None]
 
 
 async def test_split_archives_need_every_part(bench: JobBench) -> None:

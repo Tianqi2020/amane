@@ -182,6 +182,7 @@ async def test_copies_and_fetch(desk: Desk) -> None:
     pair = options[first, second]
     assert (pair["version"], pair["cds"], pair["size"], pair["packing"]) == ("DMM-原版", [1, 2], 20, "rar")
     assert (pair["folder"], pair["verified"], pair["checked"], pair["missing"]) == ("/片/DMM", True, False, False)
+    assert pair["grade"] == "official"
 
     film = await desk.repo.upsert_metadata(number="ABC-123", title="t")
     asked = await desk.client.post(f"{URL}/fetch", json={"number": "ABC-123", "ids": [first, second]})

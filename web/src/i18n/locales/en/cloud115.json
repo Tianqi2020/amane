@@ -541,6 +541,11 @@
       "bare": "not packed",
       "unsupported": "unsupported format"
     },
+    "grade": {
+      "official": "Official original",
+      "shared": "Shared original",
+      "cleaned": "Ads removed"
+    },
     "trust": {
       "checked": "Checked",
       "trusted": "Trusted source",

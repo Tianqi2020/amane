@@ -512,6 +512,11 @@
       "bare": "没打包",
       "unsupported": "解不开的格式"
     },
+    "grade": {
+      "official": "官方原版",
+      "shared": "网友分享",
+      "cleaned": "去广告水印"
+    },
     "trust": {
       "checked": "已核实",
       "trusted": "来源可信",

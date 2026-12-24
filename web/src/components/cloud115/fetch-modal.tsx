@@ -167,6 +167,11 @@ function CopyLabel({ copy }: { copy: Cloud115Copy }) {
       >
         {t(`fetch.trust.${trust}`)}
       </Badge>
+      {copy.grade != null && !copy.transcoded && (
+        <Badge size="sm" variant="light" color={toneColor("neutral")}>
+          {t(`fetch.grade.${copy.grade}`)}
+        </Badge>
+      )}
       {copy.transcoded && (
         <Badge size="sm" variant="light" color={toneColor("neutral")}>
           {t("sources.transcoded")}

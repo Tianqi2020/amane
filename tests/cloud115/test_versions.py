@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections import Counter
 
 import pytest
+from pydantic import ValidationError
 
 from amane.cloud115.plan import locate
 from amane.cloud115.scope import Scope
 from amane.cloud115.source_folders import source_folders
-from amane.cloud115.versions import Versions
+from amane.cloud115.versions import UNKNOWN_LEVEL, Versions
 from amane.config.manager import Cloud115Config
 from amane.db.repos.cloud115 import FileMark
 
@@ -158,3 +159,29 @@ def test_source_folders_count_by_the_place_before_archiving() -> None:
     assert shown("/片/甲") == [("/片/甲", 4, {}, 2, False), ("/片/甲/DMM", 1, {"DMM-原版": 1}, 0, False)]
     assert shown("/没有") == []
     assert Counter(shown("/片/甲")[0][2]) == Counter()
+
+
+def _source(name: str, **fields: object) -> dict[str, object]:
+    return {"name": name, "words": [name], **fields}
+
+
+def test_levels_run_from_official_to_transcoded() -> None:
+    sources = [
+        _source("去水印", label="无水印版"),
+        _source("分享", grade="shared"),
+        _source("官方"),
+        _source("写明的", label="无水印版", grade="official"),
+    ]
+    versions = Versions.from_config(
+        Cloud115Config.model_validate({"sources": sources, "crack_models": [{"name": "L2DX"}]})
+    )
+
+    # 没写级别的按后缀; 写了的以写的为准. 登记次序不影响级别.
+    assert versions.levels == {"官方": 0, "写明的": 0, "分享": 1, "去水印": 2, "AI破解-L2DX": 3, "破解": 3}
+    transcoded = versions.named("官方", transcoded=True)
+    assert transcoded is not None and max(versions.levels.values()) < transcoded.level < UNKNOWN_LEVEL
+
+
+def test_unknown_grade_is_refused() -> None:
+    with pytest.raises(ValidationError, match="official"):
+        Cloud115Config.model_validate({"sources": [_source("甲", grade="best")]})

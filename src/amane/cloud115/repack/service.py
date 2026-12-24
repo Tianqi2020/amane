@@ -32,6 +32,7 @@ from ..transfer.api import TransferApi
 from ..transfer.check import CheckStep, TransferCheck
 from ..transfer.oss import OssClient
 from ..transfer.slots import Lane
+from ..versions import Versions
 from .inspect import DurationRule
 from .pipeline import Repacker, RepackSetup
 from .runner import EXTRA_IN_FLIGHT, RepackReport, RepackRunner, RunnerLimits
@@ -479,6 +480,7 @@ class RepackService:
             cfg = self._hot().cloud115
             limits.parallel = cfg.repack_uploads + EXTRA_IN_FLIGHT
             limits.daily_bytes = cfg.repack_daily_gb * _GB
+            limits.levels = Versions.from_config(cfg).levels
             yielding = await self.hub.adjust_slots(connection, self._repo)
 
         async def progress(report: RepackReport, busy: int) -> None:

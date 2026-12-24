@@ -4210,6 +4210,14 @@ def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
     return [fc2, *pair("VR/", formats=[WorkFormat.VR]), *pair("素人/", types=[ContentType.AMATEUR]), *pair("")]
 
 
+class Cloud115Grade(StrEnum):
+    """(fork) 来源的级别, 由高到低. 同一番号有几份时先用级别高的 (``cloud115.versions.Version.level``)."""
+
+    OFFICIAL = "official"
+    SHARED = "shared"
+    CLEANED = "cleaned"
+
+
 class Cloud115Source(BaseModel):
     """(fork) 片源的一种来源, 对应番号文件夹里的一个子文件夹 (``cloud115.versions``)."""
 
@@ -4222,9 +4230,21 @@ class Cloud115Source(BaseModel):
     words: list[str] = Field(
         default_factory=list, description="识别词: 文件夹名里有其中一个就算这个来源 (不分大小写); 留空 = 只能手动选"
     )
+    grade: Cloud115Grade = Field(
+        default=Cloud115Grade.OFFICIAL,
+        description="级别: official 官方原版 / shared 网友分享的原版 / cleaned 去掉广告水印的. 同一番号有几份时先打包、先取回级别高的",
+    )
     review: bool = Field(
         default=False, description="先放「待审核」: 这个来源的片先移到归档文件夹里的「待审核」, 你在 115 上看过再归档"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _grade_from_label(cls, data: object) -> object:
+        """有级别以前存下的登记表没有这一项: 后缀写着无水印的不是原版."""
+        if isinstance(data, dict) and "grade" not in data and "无水印" in str(data.get("label", "")):
+            return {**data, "grade": Cloud115Grade.CLEANED}
+        return data
 
     @field_validator("name")
     @classmethod
