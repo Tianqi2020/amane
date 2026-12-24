@@ -55,8 +55,11 @@ MIN_INTERVAL = 3.0
 
 LIST_WORTH_WAITING = 20
 """(fork) 至少有这么多位演员在排队时才取整份名单 (八十几次请求), 少于它时逐个名字搜索更快."""
-SEARCHES_WITH_LIST = 3
-"""(fork) 有名单时每位演员最多搜索几个名字. 查找名平均 7 个, 多的有几十个, 全部搜索会用完一个 IP 的次数."""
+SEARCHES_WITH_LIST = 1
+"""(fork) 有名单时每位演员最多搜索几个名字. 名单里没有的几乎都搜不到 (12-24 实测 44 位只有 1 位搜到, 她在名单上的名字被截短了),
+查找名平均又有 7 个, 全部搜索会用完一个 IP 的次数."""
+BATCH_PRIORITY = -2
+"""(fork) 优先级不高于它的是成批补抓 (``handlers/actor_retry.py``、``actor_site_backfill.py``): 两份名单都有时不再搜索."""
 _searched_names: ContextVar[list[str] | None] = ContextVar("av_league_searched_names", default=None)
 """(fork) 正在查询的这位演员搜索过的名字. 不在 ``visit`` 里时为 ``None``."""
 
@@ -107,14 +110,15 @@ def search_cards(text: str) -> list[tuple[str, str]]:
 
 
 def listed_page(text: str) -> ListedPage:
-    """(fork) 一览的一页: 演员的名字与编号, 翻页链接里最大的页码. 没有搜索结果那种卡片时取全部演员链接的文字. 名字后面括号里的读音去掉."""
+    """(fork) 一览的一页: 演员的名字与编号, 翻页链接里最大的页码. 没有搜索结果那种卡片时取全部演员链接的文字. 名字后面括号里的读音去掉.
+    同一位演员的票数也是链接, 不要."""
     cards = search_cards(text)
     if not cards:
         for link in Selector(text=text).xpath('//*[@id="contents"]//a[contains(@href,"/actress/")]'):
             found = _ID.search(link.attrib["href"])
             if found and (name := _squash(" ".join(link.xpath(".//text()").getall()))):
                 cards.append((name, found.group(1)))
-    cards = [(_READING.sub("", name) or name, actress_id) for name, actress_id in cards]
+    cards = [(_READING.sub("", name) or name, actress_id) for name, actress_id in cards if not name.isdecimal()]
     return ListedPage(cards=cards, last=max((int(n) for n in _LIST_PAGE.findall(text)), default=0))
 
 
@@ -201,8 +205,9 @@ def parse_actress_page(text: str, url: str, actress_id: str) -> ActorMetadata | 
 class AvLeagueActorCrawler(ActorCrawler):
     def __init__(self, client: HttpClient, config: SiteConfig | None = None, *, data_dir: Path | None = None) -> None:
         super().__init__(client, config)
-        path = data_dir / "av_league" / "names.json" if data_dir is not None else None
-        self._names = NameList(path)  # (fork)
+        folder = data_dir / "av_league" if data_dir is not None else None  # (fork)
+        self._names = NameList(folder and folder / "names.json")
+        self._new_names = NameList(folder and folder / "names-this-year.json", years_back=0)
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -273,13 +278,17 @@ class AvLeagueActorCrawler(ActorCrawler):
         return meta if any(is_same_name(n, target) for n in names) else None
 
     async def _ids(self, target: str) -> set[str]:
-        """叫 ``target`` 的演员编号. (fork) 有名单时在名单里找; 名单里没有的才搜索 (名单不含站内全部演员), 每位演员最多搜索
-        ``SEARCHES_WITH_LIST`` 个名字, 其余名字不再请求."""
-        waiting = visits_waiting(self.client, HOST)
-        if await self._names.ready(self._listed_page, build=task_priority.get() < 0 and waiting >= LIST_WORTH_WAITING):
-            searched = _searched_names.get()
-            if (ids := self._names.ids(target)) or (searched is not None and len(searched) >= SEARCHES_WITH_LIST):
+        """叫 ``target`` 的演员编号. (fork) 有名单时在名单里找; 名单里没有的才搜索 (名单漏掉极少几位), 每位演员最多搜索
+        ``SEARCHES_WITH_LIST`` 个名字, 其余名字不再请求. 成批补抓的不搜索."""
+        priority = task_priority.get()
+        build = priority < 0 and visits_waiting(self.client, HOST) >= LIST_WORTH_WAITING
+        if await self._names.ready(self._listed_page, build=build):
+            both = await self._new_names.ready(self._listed_page, build=build)
+            if ids := self._names.ids(target) | self._new_names.ids(target):
                 return ids
+            searched = _searched_names.get()
+            if (both and priority <= BATCH_PRIORITY) or (searched is not None and len(searched) >= SEARCHES_WITH_LIST):
+                return set()
             if searched is not None:
                 searched.append(target)
         text = await self._get(f"{self.base_url}/search/search.php?k={quote(target)}")
