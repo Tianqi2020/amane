@@ -6,7 +6,7 @@
 2. 需要重做图片的影片排一次「只重做图片」的刮削 (用缓存快照, 联网只为下载): 剧照还够不上一套 (见 ``still_choice``)、有预告片网址却从没下到或网址挂错、
    官网封面没下过或合格却没在用、海报是从竖版封面上裁的. 每部只排这一次; 下载失败的原因记在资源下载记录里, 不反复重试.
 
-javdb 的图一张都不补抓 (它的每天上限修好前不加请求): 不重取 javdb 头像和坏掉的 javdb 图, 要下 javdb 图的影片不排.
+javdb 不是官方站, 存量补下先不碰它: 不重取 javdb 头像和坏掉的 javdb 图, 要下 javdb 图的影片不排.
 
 暂停处理的影片整部跳过, 它们的图片不打开. 图片体检只读文件尾部, 缺结束标记的才整张解码.
 """
@@ -248,7 +248,7 @@ async def _queue_redo(
         if not reasons:
             continue
         if await _would_fetch_javdb(meta, store):
-            counts["left_for_javdb_limit"] = counts.get("left_for_javdb_limit", 0) + 1
+            counts["left_for_javdb"] = counts.get("left_for_javdb", 0) + 1
             continue
         for reason in reasons:
             counts[reason] = counts.get(reason, 0) + 1
