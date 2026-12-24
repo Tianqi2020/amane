@@ -13,6 +13,7 @@ from curl_cffi import CurlError
 from pydantic import ValidationError
 
 from amane.app.runtime import unavailable_sites_of
+from amane.concurrency.priority import bind_task_priority
 from amane.config import HotSettings
 from amane.crawlers import archive, host_gate
 from amane.crawlers.actor.sites import av_league
@@ -195,6 +196,19 @@ class TestRouting:
         assert rig.line.changing and len(session.proxies) == refused
         rig.mihomo.ready.set()
         assert (await waiting).status_code == 200 and session.proxies[refused:] in ([AA], [BB])
+
+    async def test_batch_requests_wait_for_the_first_connection(self, rig: Rig) -> None:
+        """重启后的第一批补抓等节点接通, 不先到原线路上请求; 用户手动点的不等."""
+        rig.mihomo.ready.clear()
+        session = ByProxy({})
+        client = rig.unconnected(session, rig.hot())
+        with bind_task_priority(-2):
+            waiting = asyncio.create_task(client.request("GET", URL))
+        await asyncio.sleep(0.02)
+        assert rig.line.changing and session.proxies == []
+        assert (await client.request("GET", URL)).status_code == 200 and session.proxies == [GLOBAL]
+        rig.mihomo.ready.set()
+        assert (await waiting).status_code == 200 and session.proxies[1:] in ([AA], [BB])
 
     async def test_original_route_is_used_until_the_nodes_are_connected(self, rig: Rig) -> None:
         rig.mihomo.dead = set(CODES)

@@ -118,7 +118,8 @@ CARD = '<article class="l-box"><div class="l-name"><a href="/actress/{0}.html">{
     [
         pytest.param(CARD.format(309, "葵つかさ") + LINKS, [("葵つかさ", "309")], 2, id="和搜索结果一样的卡片"),
         pytest.param(
-            '<a href="/actress/309.html"><img></a><a href="/actress/309.html"> 葵つかさ </a>'
+            '<a href="/actress/309.html"><img></a><a href="/actress/309.html">17796</a>'
+            '<a href="/actress/309.html"> 葵つかさ </a>'
             f'<a href="/works-list/actress/309_2d_all_1.html">作品</a>{LINKS}',
             [("葵つかさ", "309")],
             2,
