@@ -865,6 +865,23 @@ def test_trash_over_its_cap_erases_the_oldest_first(library: Library, monkeypatc
     assert [i.folder for i in _trash(library.data)] == [second]
 
 
+def test_backups_moved_together_are_erased_oldest_first(library: Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    for day in range(16):
+        when = FIRST + timedelta(days=day)
+        path = library.data / "backups" / f"amane.db.pre-x-{when:%Y%m%dT%H%M%SZ}.bak"
+        library.build(path, range(100))
+        os.utime(path, (when.timestamp(), when.timestamp()))
+        library.made.append(path)
+    library.build(library.data / "amane.db", range(100))
+    assert len(_clean_on(library.data, 16).deleted) == 13
+    sizes = [item.size for item in _trash(library.data)]
+    monkeypatch.setattr(backup_trash, "MAX_BYTES", sum(sizes) - 2 * min(sizes) + 1)
+
+    result = _clean_on(library.data, 17)
+
+    assert result.purged == [p.relative_to(library.data).as_posix() for p in library.made[:2]]
+
+
 def test_low_disk_space_only_warns(library: Library, monkeypatch: pytest.MonkeyPatch) -> None:
     folder = _purge_ready(library)
     monkeypatch.setattr(backup_trash, "free_bytes", lambda _folder: 1024**3)

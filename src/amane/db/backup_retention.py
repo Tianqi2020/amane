@@ -1319,7 +1319,10 @@ def _purge_trash(
 ) -> None:
     """真删回收文件夹里满 14 天的, 超上限时从最旧的删; 删之前核对它有的条目在留下的份里都有."""
     root = data_dir / BACKUP_DIRNAME
-    items = backup_trash.listing(root)
+    # 同一次移走的几份, 先删备份时间最旧的
+    items = sorted(
+        backup_trash.listing(root), key=lambda i: (i.moved_at, backup_stamp(i.path.name) or i.moved_at, i.folder.name)
+    )
     total = sum(item.size for item in items)
     if not any(now >= item.purge_at for item in items) and total <= backup_trash.MAX_BYTES:
         return
