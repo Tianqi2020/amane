@@ -8,6 +8,7 @@ import {
   mosaicChips,
   type PhaseChipKey,
 } from "@/components/media/file-phase-badges";
+import { compilationMark } from "@/components/compilation/compilation-badges";
 import { completenessMark } from "@/components/media/completeness-badge";
 import { performerFlagMark } from "@/components/media/performer-flag-hint";
 import type { CoverMarkId } from "@/lib/cover-marks/registry";
@@ -53,6 +54,7 @@ export function useMovieMarks(
   return {
     ...phaseMarks(item.file_phase, t),
     performer_flag: performerFlagMark(item.performer_flag, "movie", t),
+    compilation: compilationMark(item.compilation, t),
     held: item.held && { label: t("hold.title") },
     ...(missing && { [missing.id]: missing.content }),
     discarded: item.discarded_at ? { label: t("discard.badge") } : null,

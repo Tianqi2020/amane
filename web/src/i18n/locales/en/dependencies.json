@@ -95,7 +95,7 @@
     },
     "ffmpeg": {
       "name": "ffmpeg",
-      "note": "Transcodes on the graphics card and scores the result"
+      "note": "Transcodes on the graphics card, scores the result, and reads audio for compilation detection"
     },
     "waifu2x": {
       "name": "Poster upscaler",

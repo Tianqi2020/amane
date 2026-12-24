@@ -268,6 +268,20 @@ async def _make_target_dirs(paths: list[Path]) -> None:
 
 
 class LibrariesRepoMixin(RepositoryMixinBase):
+    async def library_at(self, base: Library, *, name: str, path: str, layout: LibrarySeriesKind) -> Library:
+        """(fork) 根目录是 ``path`` 的媒体库; 没有就按 ``base`` 的配置建一个去向库并创建文件夹, 建不了抛 ``ValueError``."""
+        async with self._write_session() as session:
+            existing = await _find_library_by_root(session, path)
+            if existing is not None:
+                return existing
+            taken = {row.name for row in (await session.exec(select(Library))).all()}
+            created = _target_library_for(base, name=unique_library_name(name, taken), path=path, layout=layout)
+            await _make_target_dirs([Path(path)])
+            session.add(created)
+            await session.commit()
+            await session.refresh(created)
+            return created
+
     async def create_library(
         self,
         name: str,

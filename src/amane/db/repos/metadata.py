@@ -27,6 +27,7 @@ from ...aggregate.stale import (
     release_identity_marks,
     stale_sites,
 )
+from ...compilation.filters import CompilationFilter  # (fork)
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...lineage.guard import lineage_entry, note_source, set_decided_by
@@ -506,6 +507,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_required: Collection[CompletenessItem] = (),  # (fork) 缺其中任一项, 且不是来源没有
         source_none_items: Collection[CompletenessItem] = (),  # (fork) 其中任一项是来源没有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
+        compilation: CompilationFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> list[ColumnElement[bool]] | None:
         """列表与候选集共用的 WHERE 条件; ``None`` 表示条件互斥, 结果必为空."""
@@ -588,6 +590,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         conditions.extend(clause for clause in (missing, required, source_none) if clause is not None)
         if performer_flag is not None and performer_flag.active:  # (fork)
             conditions.append(performer_flag.condition())
+        if compilation is not None:  # (fork)
+            conditions.append(compilation.condition())
         if plot_translation is not None:  # (fork)
             conditions.append(plot_translation_clause(plot_translation))
         return conditions
@@ -626,6 +630,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_required: Collection[CompletenessItem] = (),  # (fork) 缺其中任一项, 且不是来源没有
         source_none_items: Collection[CompletenessItem] = (),  # (fork) 其中任一项是来源没有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
+        compilation: CompilationFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> tuple[list[Metadata], int]:
         """关联类 facet 同 kind 默认 AND, match_any 指定 OR; 标量类同 kind 始终为 OR.
@@ -662,6 +667,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 missing_required=missing_required,  # (fork)
                 source_none_items=source_none_items,  # (fork)
                 performer_flag=performer_flag,
+                compilation=compilation,  # (fork)
                 plot_translation=plot_translation,  # (fork)
             )
             if conditions is None:
@@ -713,6 +719,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_required: Collection[CompletenessItem] = (),  # (fork) 缺其中任一项, 且不是来源没有
         source_none_items: Collection[CompletenessItem] = (),  # (fork) 其中任一项是来源没有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
+        compilation: CompilationFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> list[int]:
         """与 :meth:`list_metadata` 同一套筛选, 只取 id; 供语义检索先收窄候选集."""
@@ -746,6 +753,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 missing_required=missing_required,  # (fork)
                 source_none_items=source_none_items,  # (fork)
                 performer_flag=performer_flag,
+                compilation=compilation,  # (fork)
                 plot_translation=plot_translation,  # (fork)
             )
             if conditions is None:

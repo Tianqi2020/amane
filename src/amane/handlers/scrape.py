@@ -105,6 +105,7 @@ from ..aggregate.unmask import (
 from ..aggregate.unmask_llm import UnmaskAsker, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..aggregate.unmask_word import apply_word_decisions
+from ..compilation.service import apply_compilation_tag  # (fork)
 from ..config import NfoConfig
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
@@ -1226,6 +1227,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             crack_tags = await apply_crack_tags(self._repo, result.metadata, prior, file, start_hot.cloud115)
             if sb is None and not payload.offline:
                 await save_crack_tags(self._repo, crack_tags)
+            await apply_compilation_tag(self._repo, result.metadata, prior)  # (fork)
 
         # 简介里合法保留的原文词 (译不好就保留) 记进取值留痕, 核对工具据此不把它们当漏译; 简介锁着时库里原值不换, 不记.
         plot_name = str(MetadataField.PLOT)

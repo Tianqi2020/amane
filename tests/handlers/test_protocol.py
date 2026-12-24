@@ -23,6 +23,7 @@ from amane.handlers.models import (
     CleanupResult,
     Cloud115ApplyResult,
     Cloud115ScanResult,
+    CompilationSyncResult,
     DeleteResult,
     DiscardDataPackResult,
     DiscardMovieNfoResult,
@@ -210,6 +211,7 @@ RESULT_CASES = [
         PerformerFlagSyncResult(av_somurie_posts=4, recompute_queued=True),
         id="performer_flag_sync",
     ),
+    pytest.param(CompilationSyncResult(requests=3, works=40, kinds={"clips": 2}, links=7), id="compilation_sync"),
     pytest.param(
         PerformerFlagRecomputeResult(films={"suspected": 1}, films_judged=5, actors_judged=3),
         id="performer_flag_recompute",

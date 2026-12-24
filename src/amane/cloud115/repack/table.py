@@ -16,8 +16,9 @@ from .originals import Cloud115Packing, select_originals
 from .records import SourceFile
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Collection, Mapping
 
+    from ...compilation.kinds import CompilationKind
     from ...config.manager import Cloud115Config
     from ...db.cloud115_models import Cloud115Original
     from ...db.repository import Repository
@@ -79,10 +80,11 @@ async def refresh_originals(repo: Repository, cfg: Cloud115Config) -> Selection:
 
 
 class FilmFolders:
-    """影片的归档位置, 与整理清单用同一套规则 (``ArchiveLayout``)."""
+    """影片的归档位置, 与整理清单用同一套规则 (``ArchiveLayout``). ``apart``: 哪几种合集算总集编."""
 
-    def __init__(self, repo: Repository, cfg: Cloud115Config) -> None:
+    def __init__(self, repo: Repository, cfg: Cloud115Config, apart: Callable[[], Collection[CompilationKind]]) -> None:
         self._repo = repo
+        self._apart = apart
         self._layout = ArchiveLayout.from_config(cfg)
         self._versions = Versions.from_config(cfg)
         self._facts: Mapping[str, FilmFacts] = {}
@@ -97,8 +99,12 @@ class FilmFolders:
         """番号文件夹, 从归档文件夹逐级列出."""
         if time.monotonic() >= self._until:
             repo = self._repo
+            kinds = self._apart()
             self._facts = film_facts(
-                await repo.cloud115_library_films(), await repo.cloud115_vr_films(), await repo.cloud115_listed_works()
+                await repo.cloud115_library_films(),
+                await repo.cloud115_vr_films(),
+                await repo.cloud115_listed_works(kinds),
+                await repo.compilations_apart(kinds),
             )
             self._until = time.monotonic() + _FACTS_LIFE
         facts = self._facts.get(key, UNKNOWN_FILM)

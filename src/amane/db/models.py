@@ -2215,6 +2215,7 @@ from . import actor_trust_models as _actor_trust_models  # noqa: E402, F401
 from . import birthday_placeholder_models as _birthday_placeholder_models  # noqa: E402, F401  (fork)
 from . import budget_retry_models as _budget_retry_models  # noqa: E402, F401  (fork)
 from . import cloud115_models as _cloud115_models  # noqa: E402, F401  (fork) 115 网盘整理
+from . import compilation_models as _compilation_models  # noqa: E402, F401  (fork) 合集识别
 from . import download_models as _download_models  # noqa: E402, F401  (fork)
 from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401

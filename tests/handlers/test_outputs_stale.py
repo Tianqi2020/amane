@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
+from amane.compilation.avbase import AvbaseWork, WorkRef
+from amane.compilation.service import load_library, recompute
 from amane.config import HotSettings, NfoConfig
 from amane.db.models import Metadata
 from amane.handlers import OrganizeHandler, OrganizePayload, OutputsStaleCheckHandler, OutputsStaleCheckPayload
@@ -198,6 +200,16 @@ async def test_stale_check_task_reports_values_settings_and_current(
     assert set(third.result.counts) <= {"stale_settings", "stale_values"}
     summary = store.summary()
     assert summary["stale_counts"] and sum(summary["stale_counts"].values()) == 1
+
+    # 合集的简介写不写收录的番号: 按写 NFO 时的同一份副本比对.
+    await repo.upsert_metadata(number="NSFS-039", title=None, tags=[])
+    work = AvbaseWork("NSFS-039", "", children=(WorkRef("NSFS-1"), WorkRef("NSFS-2")))
+    await recompute(repo, await load_library(repo), [work])
+    listing = OutputsStaleCheckHandler(
+        repo, lambda: HotSettings().nfo, lambda: HotSettings().name_zh, list_sources=lambda: True
+    )
+    fourth = await listing.handle(OutputsStaleCheckPayload())
+    assert fourth.result is not None and "plot" in fourth.result.by_field
 
     # 范围: 别的片 / 别的库没有 NFO 可查.
     none = await handler.handle(OutputsStaleCheckPayload(metadata_id=999))

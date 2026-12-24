@@ -1,7 +1,7 @@
 /**
  * (fork) 封面标记登记表: 每种封面上有哪些标记、默认放在哪、什么样子.
  *
- * 加一个标记: 在下面对应的封面里加一条, 在 `settings.json` 的 `coverMarks.marks.<封面>.<id>` 写名称 / 示例 / 说明 (两种语言),
+ * 加一个标记: 在下面对应的封面里加一条, 在 `coverMarks.json` 的 `marks.<封面>.<id>` 写名称 / 示例 / 说明 (两种语言),
  * 再由卡片把内容交给 `components/cover-marks/cover-marks.tsx`. 位置、样子与用户的设置都不用管.
  * 同一位置里默认按登记的先后排. id 存进用户设置 (`ui.cover_marks`), 定了就不要改名.
  */
@@ -25,6 +25,7 @@ import {
   IconPlayerPause,
   IconRefresh,
   IconSearchOff,
+  IconStack2,
   IconStar,
   IconSubtitles,
   IconUser,
@@ -115,6 +116,7 @@ export const COVER_MARKS = {
     chip("cracked", "top_left", IconLockOpen, "grape.3"),
     chip("leaked", "top_left", IconDroplet, "teal.3"),
     chip("performer_flag", "top_left_2", IconAlertTriangle, "yellow.4"),
+    chip("compilation", "top_left_2", IconStack2, "violet.3"),
     chip("held", "top_right", IconPlayerPause, "yellow.4"),
     chip("missing", "top_right", IconAlertTriangle, "yellow.4"),
     chip("source_none", "top_right", IconMinus, "gray.4"),

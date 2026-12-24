@@ -73,6 +73,138 @@
       "common_other": "performerFlag.evidence.common"
     }
   },
+  "compilation": {
+    "kinds": {
+      "clips": "Clip collection",
+      "selection": "Best-of",
+      "recut": "Re-edit"
+    },
+    "shortKinds": {
+      "clips": "Clips",
+      "selection": "Best-of",
+      "recut": "Re-edit"
+    },
+    "counts": {
+      "clips_one": "{{count}} clip",
+      "clips_other": "{{count}} clips",
+      "selection_one": "{{count}} film",
+      "selection_other": "{{count}} films",
+      "recut_one": "{{count}} film",
+      "recut_other": "{{count}} films"
+    },
+    "headline": {
+      "clips_one": "Made of {{count}} clip",
+      "clips_other": "Made of {{count}} clips",
+      "selection_one": "Contains {{count}} film",
+      "selection_other": "Contains {{count}} films",
+      "recut_one": "Re-edited from {{count}} film",
+      "recut_other": "Re-edited from {{count}} films"
+    },
+    "containers_one": "Contained in {{count}} compilation",
+    "containers_other": "Contained in {{count}} compilations",
+    "containedIn_one": "In {{count}} compilation",
+    "containedIn_other": "In {{count}} compilations",
+    "owned": "{{owned}} of {{total}} in the library",
+    "unknownSources": "A compilation, contents not found yet",
+    "unknownHint": "No site lists its contents and they could not be inferred. Add them by hand if you know them",
+    "levelCounts": {
+      "confirmed_one": "{{count}} confirmed",
+      "confirmed_other": "{{count}} confirmed",
+      "stated_one": "{{count}} stated by a site",
+      "stated_other": "{{count}} stated by a site",
+      "inferred_one": "{{count}} inferred",
+      "inferred_other": "{{count}} inferred"
+    },
+    "candidates_one": "May also contain {{count}} film (unconfirmed, not counted)",
+    "candidates_other": "May also contain {{count}} films (unconfirmed, not counted)",
+    "removed_one": "{{count}} removed",
+    "removed_other": "{{count}} removed",
+    "timeline": "Where each film appears",
+    "from": "from {{time}}",
+    "playFrom": "Play from {{time}}",
+    "unknownPosition": "Unknown",
+    "moreSpans_one": "{{count}} more part",
+    "moreSpans_other": "{{count}} more parts",
+    "inLibrary": "In library",
+    "notInLibrary": "Not in library",
+    "columns": {
+      "film": "Film",
+      "kind": "Kind",
+      "position": "Position here",
+      "sourcePosition": "Position in source",
+      "library": "Library",
+      "basis": "Basis"
+    },
+    "bases": {
+      "user": "Confirmed by you",
+      "sound": "Audio match",
+      "avbase": "avbase list",
+      "plot": "Description",
+      "inferred": "Inferred"
+    },
+    "levels": {
+      "confirmed": "Confirmed",
+      "stated": "Stated by a site",
+      "inferred": "Inferred only",
+      "candidate": "Possible"
+    },
+    "presence": {
+      "all": "All sources in library",
+      "some": "Some in library",
+      "none": "None in library"
+    },
+    "actions": {
+      "menu": "Actions for {{number}}",
+      "keep": "Confirm",
+      "remove": "Remove",
+      "restore": "Restore",
+      "clear": "Undo confirmation"
+    },
+    "add": {
+      "action": "Add",
+      "menu": "Add a contained film",
+      "title": "Add a contained film",
+      "submit": "Add",
+      "number": "Number",
+      "hint": "The number of a film this one contains; it does not have to be in the library. Films you add count as confirmed and survive recomputing"
+    },
+    "filter": {
+      "title": "Compilations",
+      "presence": "Source films",
+      "kinds": {
+        "clips": "Clip collection",
+        "selection": "Best-of",
+        "recut": "Re-edit",
+        "none": "Not a compilation"
+      }
+    },
+    "card": {
+      "now": "Recompute now",
+      "running": "Recomputing…",
+      "submitted": "Compilation detection submitted",
+      "never": "never",
+      "status": "Last run: {{last}}. {{works}} avbase works known, {{pending}} lookups left"
+    },
+    "sound": {
+      "recheck": "Check by audio",
+      "listening": "Checking by audio…",
+      "submitted": "Checking by audio. Films without a fingerprint are read first, 1–2 minutes each",
+      "unheard": "Audio did not match",
+      "taken_one": "{{count}} film, {{size}}",
+      "taken_other": "{{count}} films, {{size}}",
+      "waiting_one": "{{count}} file left to read",
+      "waiting_other": "{{count}} files left to read",
+      "phase": {
+        "off": "Compilation detection is off",
+        "idle": "Nothing to do",
+        "off_hours": "Waiting for the set hours",
+        "taking": "Taking a fingerprint: {{number}}",
+        "comparing": "Comparing: {{number}}",
+        "no_ffmpeg": "No usable ffmpeg",
+        "low_memory": "Less than 4 GB of memory free, waiting"
+      }
+    }
+  },
   "search": {
     "plotSection": "Synopsis",
     "plotTranslation": "Synopsis translation",
@@ -1261,6 +1393,8 @@
     }
   },
   "detailTabs": {
+    "sources": "Contains",
+    "containers": "Contained in",
     "watch": "Playback & comments",
     "watchPlayback": "Playback",
     "watchComments": "Comments",

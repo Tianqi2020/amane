@@ -5,6 +5,7 @@ from .actor_push import *
 from .actor_refresh import *  # (fork)
 from .actor_scrape import *
 from .cloud115 import *  # (fork)
+from .compilation_sync import *  # (fork)
 from .delete import *
 from .discard import *
 from .discard_data_pack import *

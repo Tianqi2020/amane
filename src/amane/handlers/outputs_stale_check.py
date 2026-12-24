@@ -44,12 +44,14 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
         nfo_config: Callable[[], NfoConfig],
         name_zh: Callable[[], NameZhConfig] | None = None,  # (fork) 名称中文版: 按写进 NFO 的那份副本比对
         download_kinds: Callable[[], Collection[DownloadableResource]] | None = None,  # (fork) 没拿到的网址不进副本
+        list_sources: Callable[[], bool] = lambda: False,  # (fork) 合集的简介写不写收录的番号
     ) -> None:
         super().__init__(payload_t=OutputsStaleCheckPayload, result_t=OutputsStaleCheckResult)
         self._repo = repo
         self._nfo_config = nfo_config
         self._name_zh = name_zh
         self._download_kinds = download_kinds
+        self._list_sources = list_sources
         self._copy_kinds: dict[int, frozenset[DownloadableResource]] = {}  # (fork) 各库复制进库路径的种类
 
     async def _query(self, store: OutputsStore, payload: OutputsStaleCheckPayload) -> OutputQuery:
@@ -91,7 +93,9 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
                 if metadata is not None and self._name_zh is not None:  # (fork)
                     kinds = self._download_kinds() if self._download_kinds is not None else ()
                     local = self._copy_kinds.get(row["library_id"], frozenset()) if row.get("library_id") else ()
-                    view = await nfo_view(self._repo, self._name_zh(), metadata, genders, kinds, local)
+                    view = await nfo_view(
+                        self._repo, self._name_zh(), metadata, genders, kinds, local, list_sources=self._list_sources()
+                    )
                     metadata, genders = view.metadata, view.actor_genders
                 verdict = await classify(row, metadata, options, genders)
                 result.checked += 1

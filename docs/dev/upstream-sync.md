@@ -154,6 +154,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 外部程序统一登记、检查新版与更新 (`src/amane/dependencies/`, `api/routes/dependencies.py`, `web/src/components/dependencies/`, 设置 section `dependencies`; 接入点 `sr/binary.py::_install_dir`、`llm/local_service.py::_program`、`app/bootstrap.py`) | 超分程序版本固定, 其余由用户自己更新; 本机服务、CLI、浏览器、psql 的设置分散在各页 | [dependencies.md](dependencies.md) |
 | 数据库备份按库分层保留并在后台清理, 新备份先写 `.part` 并做完整性检查 (`db/backup_retention.py`, `db/backup_check.py`, `db/backup_new.py`, `app/backup_janitor.py`, `api/routes/backups.py`; 接入点 `db/sqlite_migrate.py::backup_sqlite_database` 末尾一处、`app/bootstrap.py`、`app/data_usage/clear.py`) | 做完备份按修改时间只留最新 5 份 (`prune_migrate_backups`, 函数与测试保留, 不再调用) | [database.md](database.md) |
 | 视频转码 (`src/amane/transcode/`, `api/routes/transcode.py`, `web/src/components/transcode/`, 设置 section `transcode`, `TaskType.TRANSCODE_REPLACE`; 接入点 `app/bootstrap.py`、`app/runtime.py`、`sr/gpu_guard.py::_NON_LLM_TASKS`) | 无对应设计; 上游改 `media_files` 的字段、任务互斥表或显存判断时受影响 | [transcode.md](transcode.md) |
+| 合集识别 (`src/amane/compilation/`, `api/routes/compilations.py`, `web/src/components/compilation/`, 设置 section `compilation`, `TaskType.COMPILATION_SYNC`; 接入点 `app/bootstrap.py`、`app/runtime.py`、`handlers/scrape.py` 的种类标签、`handlers/file.py::OrganizeHandler` 的整理去向、`localized_names/nfo.py::nfo_view`、影片列表的筛选与角标) | 无对应设计; 上游改整理去向或影片列表接口时受影响 | [compilation.md](compilation.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

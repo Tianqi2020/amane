@@ -202,6 +202,7 @@ class TestSubmitTask:
                 TaskType.NFO_FIELD_SYNC,
                 TaskType.PERFORMER_FLAG_SYNC,
                 TaskType.PERFORMER_FLAG_RECOMPUTE,
+                TaskType.COMPILATION_SYNC,  # 只经 /compilations/sync 提交
                 TaskType.JAVLIBRARY_SYNC,
                 TaskType.JAVLIBRARY_WANT,  # 只经 /downloads 提交 (系统自动排)
                 TaskType.FORUM_SEARCH,

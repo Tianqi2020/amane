@@ -1,7 +1,7 @@
 """演员一句话介绍的译文表 (fork)
 
 Revision ID: 9dbec89af0af
-Revises: 639ea17309dd
+Revises: 4563d6d5f0be
 Create Date: 2026-12-24 00:00:00
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "9dbec89af0af"
-down_revision: str | None = "639ea17309dd"
+down_revision: str | None = "4563d6d5f0be"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

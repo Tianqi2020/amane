@@ -107,6 +107,7 @@ from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
 from .actor_protections import move_actor_protections  # (fork)
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
+from .compilations import detach_compilation  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
 from .localized_names import FACET_NAME_KINDS  # (fork)
@@ -1727,6 +1728,7 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
     await session.exec(
         sqla_delete(MetadataReleaseVersion).where(col(MetadataReleaseVersion.metadata_id) == metadata_id)
     )  # (fork)
+    await detach_compilation(session, metadata_id)  # (fork)
     await session.delete(metadata)
     request_orphan_sweep()  # (fork) 这部片的演员 / 分类可能没有片了
 

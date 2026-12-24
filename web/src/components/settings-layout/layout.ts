@@ -339,6 +339,22 @@ export const SETTINGS_LAYOUT = [
         ],
       },
       {
+        id: "compilation",
+        blocks: [
+          {
+            section: "compilation",
+            title: "compilationFind",
+            fields: ["enabled", "lookup", "lookup_requests", "list_in_plot"],
+            advanced: ["lookup_requests"],
+          },
+          {
+            section: "compilation",
+            title: "compilationFolders",
+            fields: ["folder_kinds", "folder", "series_folder"],
+          },
+        ],
+      },
+      {
         id: "names",
         sectioned: true,
         blocks: [
@@ -498,6 +514,17 @@ export const SETTINGS_LAYOUT = [
             title: "transcodeLoad",
             fields: ["min_free_memory_gb", "hardware_decode", "score_threads"],
             advanced: ["hardware_decode", "score_threads"],
+          },
+          {
+            section: "compilation",
+            title: "compilationSound",
+            fields: [
+              "sound_take",
+              "sound_find",
+              "sound_fill",
+              "sound_hours_start",
+              "sound_hours_end",
+            ],
           },
         ],
       },

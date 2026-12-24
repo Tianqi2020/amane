@@ -32,6 +32,7 @@ INTERACTIVE_TYPES: frozenset[TaskType] = frozenset(
         TaskType.RECOMPUTE,  # (fork)
         TaskType.OUTPUTS_STALE_CHECK,  # (fork)
         TaskType.PERFORMER_FLAG_SYNC,
+        TaskType.COMPILATION_SYNC,
         TaskType.JAVLIBRARY_SYNC,
         TaskType.FORUM_SEARCH,
         TaskType.CLOUD115_SCAN,  # (fork)

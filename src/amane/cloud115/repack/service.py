@@ -479,7 +479,7 @@ class RepackService:
             budget=connection.space,
             remote=connection.remote,
             discard=lambda: self._hot().discard,
-            film_folders=FilmFolders(self._repo, cfg),
+            film_folders=FilmFolders(self._repo, cfg, lambda: self._hot().compilation.folder_kinds),
             runtimes=FilmRuntimes(self._repo, self.mirror),
             intake=self._intake,
         )

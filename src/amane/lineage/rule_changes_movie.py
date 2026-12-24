@@ -43,7 +43,7 @@ MOVIE_RULE_DIRS: tuple[str, ...] = (
 _HANDLERS_OTHER = (
     r"__init__|_common|models|protocol|actor_\w+|facet_\w+|series_folder|"
     r"discard\w*|delete|duplicates|scan_duplicates|scan_invalid|duration_review|file|file_marks\w*|forum_search|javlibrary_\w+|legacy_cleanup|"
-    r"name_localize|nfo_field_sync|nfo_follow|series_classify|series_mask_naming|series_official_names|series_overlap|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|poster_upscale|upscale|semantic|test_mode|"
+    r"name_localize|nfo_field_sync|nfo_follow|series_classify|series_mask_naming|series_official_names|series_overlap|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|compilation_sync|poster_upscale|upscale|semantic|test_mode|"
     r"unresolved|untouched_context|video_info_backfill|sources_backfill|sources_pages_check|rule_rerun|recompute_pool|review_\w+|"
     r"cooldown_retry|budget_retry|rescue_\w+|lineage_backfill|archive_gap|birthday_placeholders|organize_\w+|multi_version|op_recovery"
 )

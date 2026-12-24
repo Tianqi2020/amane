@@ -125,6 +125,7 @@
     "actor_dup_merge": "Merge duplicate actors by site ids",
     "performer_flag_sync": "Sync performer flag lists",
     "performer_flag_recompute": "Recompute performer flags",
+    "compilation_sync": "Detect compilations",
     "javlibrary_sync": "Sync JavLibrary account",
     "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
     "forum_search": "Forum search and download",
@@ -693,6 +694,12 @@
       "lists": "av-somurie posts {{posts}}, NHpedia pages fetched {{fetched}} ({{pending}} still to fetch), requests {{requests}}",
       "judged": "Recalculated {{films}} films, {{actors}} actors"
     },
+    "compilationSync": {
+      "skipped": "Skipped: {{value}}",
+      "stopped": "Lookup stopped early, recomputed with existing data: {{value}}",
+      "judged": "{{films}} films checked, {{links}} links, tags changed on {{tags}} films",
+      "lookup": "{{requests}} lookup requests, {{works}} works fetched, {{pending}} still to look up"
+    },
     "javlibrarySync": {
       "skipped": "Skipped: {{value}}",
       "stopped": {
@@ -905,6 +912,7 @@
       "actor_dup_merge": "Merge duplicate actors by site ids",
       "performer_flag_sync": "Sync performer flag lists",
       "performer_flag_recompute": "Recompute performer flags",
+      "compilation_sync": "Detect compilations",
       "javlibrary_sync": "Sync JavLibrary account",
       "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
       "forum_search": "Forum search and download",

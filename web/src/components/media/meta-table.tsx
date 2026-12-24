@@ -68,6 +68,7 @@ import {
   useScrapeSitesPicker,
   type ScrapeChoice,
 } from "./scrape-parts";
+import { CompilationInlineBadge } from "@/components/compilation/compilation-badges"; // (fork)
 import { PerformerFlagBadge } from "./performer-flag-hint";
 import { VrBadge } from "./vr-badge";
 import classes from "./meta-table.module.css";
@@ -190,6 +191,13 @@ const MetaTableRow = memo(function MetaTableRow({
                 {item.vr && <VrBadge />}
                 <PerformerFlagBadge flag={item.performer_flag} />
                 <CompletenessBadge marks={item} />
+              </Group>
+            ) : field === "title" && item.compilation != null ? ( // (fork) 番号列放不下合集标记
+              <Group gap={6} wrap="nowrap">
+                <Text size="sm" truncate title={value || undefined}>
+                  {value}
+                </Text>
+                <CompilationInlineBadge info={item.compilation} />
               </Group>
             ) : (
               <Text size="sm" truncate title={value || undefined}>

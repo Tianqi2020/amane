@@ -64,6 +64,16 @@ def test_removal_survives_save_and_reload(tmp_path: Path) -> None:
     assert ConfigManager.with_cold(cold).hot.facet_dedup.llm_auto_merge_kinds == kinds
 
 
+def test_removed_compilation_groups_stay_removed_after_reload(tmp_path: Path) -> None:
+    cold = ColdSettings(data_dir=tmp_path)
+    manager = ConfigManager.with_cold(cold)
+    groups = [g.model_dump(mode="json") for g in manager.hot.cloud115.archive_groups]
+    assert [g["folder"] for g in groups[:2]] == ["总集编/系列", "总集编/单集"]
+    manager.update({"cloud115": {"archive_groups": groups[2:]}})
+    assert ConfigManager.with_cold(cold).hot.cloud115.archive_groups == manager.hot.cloud115.archive_groups
+    assert len(manager.hot.cloud115.archive_groups) == len(groups) - 2
+
+
 def test_birthday_tiers_merge_with_defaults_and_ignore_unknown_keys() -> None:
     hot = HotSettings.load_lenient(
         {"actor_scraping": {"birthday_source_tiers": {"minnano": "official", "nope": "low"}}}

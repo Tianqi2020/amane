@@ -71,6 +71,8 @@ class Repository(
     repos.ReleaseVersionsRepoMixin,  # (fork)
     repos.LocalizedNamesRepoMixin,  # (fork)
     repos.FacetCoversRepoMixin,  # (fork)
+    repos.CompilationsRepoMixin,  # (fork) 合集识别
+    repos.SoundRepoMixin,  # (fork) 合集识别的声纹
     repos.Cloud115RepoMixin,  # (fork) 115 网盘整理
     repos.Cloud115JobsRepoMixin,  # (fork) 115 上传与取回
     repos.Cloud115OriginalsRepoMixin,  # (fork) 115 原档重新打包

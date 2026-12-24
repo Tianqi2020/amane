@@ -25,6 +25,7 @@ READ_NAMES = {
     "revoked_costar_names",
     "costar_identity_check",
     "copy_duration",
+    "movie_compilations",
     "unresolved_rescue_failures",
     "live_metadata_ids",
     "tag_translated_names",

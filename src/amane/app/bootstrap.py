@@ -17,6 +17,8 @@ from ..build_info import code_version
 from ..cloud115.connection import ConnectionHub  # (fork)
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
+from ..compilation.auto import CompilationAuto  # (fork)
+from ..compilation.sound.service import SoundService  # (fork)
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
@@ -227,6 +229,7 @@ class AppSession:
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _compilation_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _forum_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _downloads_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
@@ -248,6 +251,8 @@ class AppSession:
             await _finish(self._emitter_task)
         if self._performer_flag_task is not None:  # (fork)
             await _finish(self._performer_flag_task)
+        if self._compilation_task is not None:  # (fork)
+            await _finish(self._compilation_task)
         if self._javlibrary_sync_task is not None:  # (fork)
             await _finish(self._javlibrary_sync_task)
         if self._forum_task is not None:  # (fork)
@@ -518,6 +523,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, catalog=surfshark_nodes)  # (fork)
     cloud115_jobs = JobService(repo, lambda: config.hot, cold.data_dir, cloud115_hub, alerts=alerts)  # (fork)
     transcode = TranscodeService(repo, lambda: config.hot, cold.data_dir, alerts=alerts)  # (fork)
+    sound = SoundService(repo, lambda: config.hot, cold.data_dir)  # (fork) 合集识别的声纹
     cloud115_repack = RepackService(  # (fork)
         repo, lambda: config.hot, cold.data_dir, alerts=alerts, hub=cloud115_hub, intake=transcode.intake
     )
@@ -529,7 +535,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         llm_service=llm_service,
         hub=cloud115_hub,
         catalog=surfshark_nodes,
-        transcoding=lambda: transcode.busy,
+        transcoding=lambda: transcode.busy or sound.busy,
     )
     handlers = build_handlers(
         repo,
@@ -810,6 +816,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         PerformerFlagAutoSync(repo, config, cold.data_dir).run_forever()
     )
 
+    compilation_task = asyncio.create_task(CompilationAuto(repo, config, cold.data_dir).run_forever())  # (fork)
     javlibrary_sync_task = asyncio.create_task(JavlibrarySyncAuto(repo, config).run_forever())  # (fork)
     forum_task = asyncio.create_task(ForumAuto(repo, config, forum_hub).run_forever())  # (fork)
     downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
@@ -891,6 +898,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         cloud115_repack=cloud115_repack,  # (fork)
         cloud115_jobs=cloud115_jobs,  # (fork)
         transcode=transcode,  # (fork)
+        sound=sound,  # (fork)
         dependencies=dependencies,  # (fork)
         started_at=facet_rule_rerun.started_at,  # (fork)
         llm_service=llm_service,
@@ -913,6 +921,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
         transcode.gpu.worker_paused = lambda: runtime.worker.is_paused
         transcode.start()  # 视频转码: 接着做没做完的
+        sound.start()  # 声纹: 转好的影片随转随取, 片库现有的在设定的时段补取
         runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     dependencies.start()  # (fork) 定期检查外部程序有没有新版
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
@@ -954,6 +963,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
         _performer_flag_task=performer_flag_task,  # (fork)
+        _compilation_task=compilation_task,  # (fork)
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
         _forum_task=forum_task,  # (fork)
         _downloads_task=downloads_task,  # (fork)

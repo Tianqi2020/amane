@@ -1,0 +1,114 @@
+"""avbase 网页里的作品关系: ``relworks.children`` 是这部作品收录了哪些, ``parents`` 是它被哪些作品收录.
+
+网页卡片把两者混在一起显示, 只有页面内嵌的 JSON 分得开. 搜索页 (``works``) 与详情页 (``work``) 的条目形状相同.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from ..crawlers.parsing import next_data_props
+from ..crawlers.sites.avbase import parse_js_date
+from .numbers import number_key
+
+__all__ = ["AvbaseWork", "WorkRef", "parse_works"]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkRef:
+    number: str
+    prefix: str = ""
+    title: str = ""
+
+    @property
+    def key(self) -> str:
+        return number_key(self.number)
+
+
+@dataclass(frozen=True, slots=True)
+class AvbaseWork:
+    number: str
+    """站点的 ``work_id`` 原样."""
+    prefix: str
+    """名寄せ前缀 (片商标识); 不同作品撞了番号时靠它分开, 多数作品为空."""
+    title: str = ""
+    release: str | None = None
+    actors: tuple[str, ...] = ()
+    children: tuple[WorkRef, ...] = ()
+    parents: tuple[WorkRef, ...] = ()
+    fetched_at: str = ""
+
+    @property
+    def key(self) -> str:
+        return number_key(self.number)
+
+
+def parse_works(html: str, *, fetched_at: str | None = None) -> list[AvbaseWork] | None:
+    """搜索页或详情页里的作品; 页面没有内嵌数据 (错误页、验证页) 返回 ``None``, 搜不到是空列表."""
+    props = next_data_props(html)
+    if props is None:
+        return None
+    works = props.get("works")
+    if not isinstance(works, list):
+        work = props.get("work")
+        if not isinstance(work, Mapping):
+            return None
+        works = [work]
+    stamp = fetched_at or datetime.now(UTC).isoformat(timespec="seconds")
+    return [parsed for item in works if (parsed := _work(item, stamp)) is not None]
+
+
+def _work(item: object, stamp: str) -> AvbaseWork | None:
+    if not isinstance(item, Mapping):
+        return None
+    number = _text(item.get("work_id"))
+    if not number_key(number):
+        return None
+    relworks = item.get("relworks")
+    relations: Mapping[object, object] = relworks if isinstance(relworks, Mapping) else {}
+    return AvbaseWork(
+        number=number,
+        prefix=_text(item.get("prefix")),
+        title=" ".join(_text(item.get("title")).split()),
+        release=parse_js_date(_text(item.get("min_date"))),
+        actors=_actors(item),
+        children=_refs(relations.get("children")),
+        parents=_refs(relations.get("parents")),
+        fetched_at=stamp,
+    )
+
+
+def _refs(value: object) -> tuple[WorkRef, ...]:
+    if not isinstance(value, list):
+        return ()
+    refs: dict[tuple[str, str], WorkRef] = {}
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        ref = WorkRef(_text(item.get("work_id")), _text(item.get("prefix")), " ".join(_text(item.get("title")).split()))
+        if ref.key:
+            refs.setdefault((ref.prefix, ref.key), ref)
+    return tuple(refs.values())
+
+
+def _actors(item: Mapping[object, object]) -> tuple[str, ...]:
+    """搜索页用 ``actors``, 详情页用 ``casts[].actor``."""
+    names: list[str] = []
+    for field in ("actors", "casts"):
+        entries = item.get(field)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            actor = entry.get("actor")
+            name = _text((actor if isinstance(actor, Mapping) else entry).get("name"))
+            if name and name not in names:
+                names.append(name)
+    return tuple(names)
+
+
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""

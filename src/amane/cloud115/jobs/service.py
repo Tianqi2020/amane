@@ -455,7 +455,7 @@ class JobService:
         """一直做到没有可做的. 设置变了、线路断了就先还掉连接, 马上重新开始."""
         hot = self._hot()
         fixed = (hot.cloud115, connection_settings(hot))
-        folders = FilmFolders(self._repo, hot.cloud115)
+        folders = FilmFolders(self._repo, hot.cloud115, lambda: self._hot().compilation.folder_kinds)
         space, disk = lease.connection.space, asyncio.Lock()
         space.limit = await asyncio.to_thread(local_limit, work, hot.cloud115.repack_max_gb * _GB)
 

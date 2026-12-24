@@ -111,6 +111,7 @@ from ..models import (
     to_media_file_response,
 )
 from ..models.performer_flag import PerformerFlagInfo  # (fork)
+from ..support.compilations import compilation_badges  # (fork)
 from ..support.costars import costar_item
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.holds import require_not_held
@@ -137,6 +138,7 @@ async def build_metadata_responses(
     summaries = await repo.summarize_media_by_metadata(items)
     favorites = await favorited_ids(repo, config.hot, [m.id for m in items if m.id is not None])
     flags = await repo.movie_performer_flags([m.id for m in items if m.id is not None])  # (fork)
+    badges = await compilation_badges(repo, items)  # (fork)
     obtained = await _ObtainedImages.load(repo, config, items)  # (fork)
     on_hold = await repo.marked_numbers([m.number for m in items])  # (fork)
     responses: list[MetadataListItem] = []
@@ -153,6 +155,7 @@ async def build_metadata_responses(
                 "performer_flag": flag_info(flags[m.id], include_silent=include_silent_flags)
                 if m.id in flags
                 else None,  # (fork)
+                "compilation": badges.get(m.id or 0),  # (fork)
             }
         )
         if summary is not None:
@@ -314,6 +317,7 @@ async def list_metadata(
         missing_required=required if filters.missing_required else (),  # (fork)
         source_none_items=required if filters.required_source_none else (),  # (fork)
         performer_flag=filters.performer_flag,  # (fork)
+        compilation=filters.compilation,  # (fork)
         plot_translation=filters.plot_translation,  # (fork)
     )
     return MetadataListResponse(
@@ -376,6 +380,7 @@ async def _semantic_list(
             missing_required=required if filters.missing_required else (),  # (fork)
             source_none_items=required if filters.required_source_none else (),  # (fork)
             performer_flag=filters.performer_flag,  # (fork)
+            compilation=filters.compilation,  # (fork)
             plot_translation=filters.plot_translation,  # (fork)
         )
     kind = None if semantic_kind == "all" else EmbeddingKind(semantic_kind)
@@ -636,6 +641,7 @@ async def get_metadata(
                 ),
                 "is_favorite": metadata_id in favorites,
                 "performer_flag": await _performer_flag_of(repo, metadata_id),  # (fork)
+                "compilation": (await compilation_badges(repo, [metadata])).get(metadata_id),  # (fork)
                 "held": bool(await repo.marked_numbers([metadata.number])),  # (fork)
             }
         ),
@@ -649,6 +655,7 @@ async def get_metadata(
         studio_id=studio_id,
         publisher_id=publisher_id,
         series_id=series_id,
+        contained_in=await repo.compilation_container_count(metadata_id),  # (fork)
     )
 
 

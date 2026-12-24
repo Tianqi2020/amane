@@ -16,6 +16,7 @@ from ...library.discard import ArchiveState, UnreachableCause
 from ...parsing import ContentType, Mosaic
 from ...utils.model import anyof_extras, create_partial_model, kv
 from .comments import CommentResponse
+from .compilations import CompilationBadge  # (fork)
 from .costars import CostarItem
 from .crop import CropBoxRequest
 from .media import MediaFileResponse
@@ -102,6 +103,8 @@ class MetadataListItem(BaseModel):
     """演员名单为空时的原因 (网上没有名单 / 只有男演员); 有名单为空. 只列表与详情查询会填; 列表用「缺指定项: 演员」筛出这些片."""
     performer_flag: PerformerFlagInfo | None = None  # (fork)
     """可能含变性/伪娘类演员 (变性人 / 伪娘 / 女装男性) 的提示与依据; 没有标记或不提示为空. 只列表与详情查询会填."""
+    compilation: CompilationBadge | None = None  # (fork)
+    """这部片是合集时的种类与收录情况; 不是合集为空. 只列表与详情查询会填."""
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -226,6 +229,8 @@ class MetadataDetailResponse(BaseModel):
     studio_id: int | None = None
     publisher_id: int | None = None
     series_id: int | None = None
+    contained_in: int = 0
+    """(fork) 收录了这部片的合集数; 名单见 ``GET /compilations/movie/{id}``."""
 
 
 class MergeRequest(BaseModel):

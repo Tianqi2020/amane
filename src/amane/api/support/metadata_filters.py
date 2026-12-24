@@ -8,6 +8,8 @@ from typing import Annotated
 
 from fastapi import HTTPException, Query
 
+from ...compilation.filters import CompilationFilter, CompilationFilterKind  # (fork)
+from ...compilation.kinds import LinkLevel, SourcePresence  # (fork)
 from ...db.plot_translation import PlotTranslationFilter  # (fork)
 from ...db.repo_types import MetadataMatchGroup
 from ...enums import CompletenessItem
@@ -46,6 +48,7 @@ class MetadataFilters:
     #: ``missing`` 只看「没刮到」: 排除来源本来就没有的缺项.
     missing_unscraped: bool = False
     performer_flag: PerformerFlagFilter | None = None  # (fork)
+    compilation: CompilationFilter | None = None  # (fork)
     plot_translation: PlotTranslationFilter | None = None  # (fork)
     #: (fork) 只看收藏; 路由把它换成 id 子查询, 不进 repository 的筛选参数.
     favorite: bool = False
@@ -82,6 +85,7 @@ class MetadataFilters:
                 self.missing_required,
                 self.required_source_none,  # (fork)
                 self.performer_flag is not None,
+                self.compilation is not None,  # (fork)
                 self.plot_translation is not None,  # (fork)
                 self.favorite,  # (fork)
             )
@@ -171,6 +175,19 @@ async def parse_metadata_filters(
             description="Filter by performer flag category (newhalf / otokonoko / crossdresser / crossdress_any / unknown); OR"
         ),
     ] = None,
+    compilation_kind: Annotated[
+        list[CompilationFilterKind] | None,
+        Query(
+            description="(fork) Filter by compilation kind (clips / selection / recut / none: not a compilation); OR"
+        ),
+    ] = None,
+    compilation_presence: Annotated[
+        SourcePresence | None,
+        Query(description="(fork) Filter compilations by whether their source films are in the library"),
+    ] = None,
+    compilation_level: Annotated[
+        LinkLevel | None, Query(description="(fork) Filter compilations by their most reliable source link")
+    ] = None,
     plot_translation: Annotated[
         PlotTranslationFilter | None,
         Query(
@@ -207,6 +224,7 @@ async def parse_metadata_filters(
         performer_flag=PerformerFlagFilter(performer_flag, tuple(performer_category or ()))
         if performer_flag is not None or performer_category
         else None,
+        compilation=CompilationFilter.of(compilation_kind, compilation_presence, compilation_level),  # (fork)
         plot_translation=plot_translation,  # (fork)
         favorite=favorite,  # (fork)
     )

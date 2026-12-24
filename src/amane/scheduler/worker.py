@@ -47,6 +47,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.PERFORMER_FLAG_SYNC: 1,  # (fork)
     TaskType.PERFORMER_FLAG_RECOMPUTE: 1,  # (fork)
     TaskType.JAVLIBRARY_SYNC: 1,  # (fork)
+    TaskType.COMPILATION_SYNC: 1,  # (fork)
     TaskType.JAVLIBRARY_WANT: 1,  # (fork) 同账号一次一部
     TaskType.FORUM_SEARCH: 1,  # (fork) 一个浏览器配置目录只能一个任务用
     TaskType.CLOUD115_SCAN: 1,  # (fork) 115 网盘一个账号一次一个请求序列
@@ -129,6 +130,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SERIES_REFRESH: "只写系列清单表与数据目录里的图片缓存, 不动媒体库文件, 清单按系列 ID 合并, 重跑结果相同",
     TaskType.PERFORMER_FLAG_SYNC: "把名单来源整份同步进 performer-lists.db 再排重算, 不动文件, 重跑覆盖同一份",
     TaskType.PERFORMER_FLAG_RECOMPUTE: "只用已存名单全量重算标记表, 全进程内有锁, 重跑结果相同",
+    TaskType.COMPILATION_SYNC: "收录关系按作品覆盖写入 compilations.db, 查过的不再查; 结果表整批替换, 重跑结果相同",  # (fork)
     TaskType.SCAN_INVALID: "只读遍历, 只产出清单",
     TaskType.OUTPUTS_CHECK: "只读核对, 只写核对结果行 (按行覆盖), 不改 NAS",
     TaskType.OUTPUTS_STALE_CHECK: "(fork) 只读清单 / 第二层 / 主库, 只写过期状态行 (按行覆盖), 不读 NAS、不改文件; 自动合并后排的那条丢了就没人再标「需要重写」",
