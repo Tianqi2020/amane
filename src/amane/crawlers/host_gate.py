@@ -96,6 +96,12 @@ async def one_visit(client: HttpClient, host: str) -> AsyncGenerator[None]:
         seats.fit(_lanes(client, host))
 
 
+def visits_waiting(client: HttpClient, host: str) -> int:
+    """(fork) 有几位演员在排队等着查询 (``one_visit``)."""
+    seats = _SEATS.get(client.web_client, {}).get(host)
+    return seats.turns.waiting if seats is not None else 0
+
+
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
     """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒."""
     slot_interval = SLOT_PACED_HOSTS.get(host)
