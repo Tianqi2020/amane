@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from amane.concurrency.priority import bind_task_priority
+from amane.crawlers.actor.known_person import KnownPerson, known_person
 from amane.crawlers.actor.sites import av_league
 from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler, listed_page
 from amane.crawlers.actor.sites.av_league_names import KEEP_DAYS, ListedPage, NameList
@@ -157,8 +158,8 @@ async def test_listed_page(body: str, cards: list[tuple[str, str]], last: int) -
     assert listed_page(text) == ListedPage(cards=cards, last=last)
 
 
-def _list_url(page: int, years_back: int = 1) -> str:
-    return f"{BASE}/actress-list/all-{datetime.now(UTC).year - years_back}/all_all_default_{page}.html"
+def _list_url(page: int) -> str:
+    return f"{BASE}/actress-list/all-{datetime.now(UTC).year - 1}/all_all_default_{page}.html"
 
 
 def _list_page(*cards: tuple[int, str]) -> str:
@@ -168,12 +169,8 @@ def _list_page(*cards: tuple[int, str]) -> str:
 LIST_PAGES = {
     _list_url(1): _list_page((309, "葵つかさ"), (7, "同名")),
     _list_url(2): _list_page((8, "同名")),
-    _list_url(1, 0): _list_page((309, "葵つかさ")),
-    _list_url(2, 0): _list_page((50, "今年新人")),
     PAGE_309: _page("actress_309"),
-    f"{BASE}/actress/50.html": _page("actress_309").replace("葵つかさ", "今年新人"),
 }
-LIST_URLS = [_list_url(page, years_back) for years_back in (1, 0) for page in (1, 2)]
 
 
 def _search_url(name: str) -> str:
@@ -186,17 +183,17 @@ def _no_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _crawler_with_list(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **pages: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pages: dict[str, str] | None = None
 ) -> tuple[AvLeagueActorCrawler, list[str]]:
-    web, requested = _web(LIST_PAGES | {_search_url(name): text for name, text in pages.items()})
+    web, requested = _web(LIST_PAGES | (pages or {}))
     crawler = AvLeagueActorCrawler(HttpClient(web=web), data_dir=tmp_path)
     monkeypatch.setattr(av_league, "LIST_WORTH_WAITING", 0)
     with bind_task_priority(-2):
         async with crawler.visit():
             meta = await crawler.fetch("葵つかさ")
     assert meta is not None and meta.name == "葵つかさ"
-    assert requested == [*LIST_URLS, PAGE_309]
-    assert {file.name for file in (tmp_path / "av_league").iterdir()} == {"names.json", "names-this-year.json"}
+    assert requested == [_list_url(1), _list_url(2), PAGE_309]
+    assert (tmp_path / "av_league" / "names.json").is_file()
     requested.clear()
     return crawler, requested
 
@@ -209,28 +206,18 @@ async def test_listed_names_are_not_searched(monkeypatch: pytest.MonkeyPatch, tm
     assert requested == [PAGE_309]
 
 
-async def test_actors_who_debuted_this_year_are_found(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    crawler, requested = await _crawler_with_list(monkeypatch, tmp_path)
-    meta = await crawler.fetch("今年新人")
-    assert meta is not None and meta.name == "今年新人"
-    assert requested == [f"{BASE}/actress/50.html"]
-
-
 @pytest.mark.parametrize(
-    ("priority", "both", "searches"),
-    [(-2, True, 0), (-3, True, 0), (-2, False, 1), (-1, True, 1), (0, True, 1)],
-    ids=["成批补抓", "新启用后的补抓", "没有今年的名单", "影片带出的演员", "手动刮削"],
+    ("priority", "searches"),
+    [(-2, 0), (-3, 0), (-1, 1), (0, 1)],
+    ids=["成批补抓", "新启用后的补抓", "影片带出的演员", "手动刮削"],
 )
 async def test_batch_retries_do_not_search_for_unlisted_actors(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, priority: int, both: bool, searches: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, priority: int, searches: int
 ) -> None:
     unlisted = ["名前一", "名前二"]
     crawler, requested = await _crawler_with_list(
-        monkeypatch, tmp_path, **dict.fromkeys(unlisted, _page("search_no_result"))
+        monkeypatch, tmp_path, dict.fromkeys(map(_search_url, unlisted), _page("search_no_result"))
     )
-    if not both:
-        crawler._new_names = NameList(None, years_back=0)
-        monkeypatch.setattr(av_league, "LIST_WORTH_WAITING", 99)
     async with crawler.visit():
         with bind_task_priority(priority):
             for name in unlisted:
@@ -238,12 +225,37 @@ async def test_batch_retries_do_not_search_for_unlisted_actors(
     assert requested == [_search_url(name) for name in unlisted[:searches]]
 
 
+@pytest.mark.parametrize(
+    ("known", "births", "found"),
+    [
+        pytest.param("1990-08-14", {7: "1990年8月14日", 8: "1985年1月2日"}, "7", id="一位的生日相同"),
+        pytest.param("1990-08-14", {7: "不明", 8: "1990年8月14日"}, "8", id="另一位没有生日"),
+        pytest.param("1990-08-15", {7: "1990年8月14日", 8: "1985年1月2日"}, None, id="都不相同"),
+        pytest.param("1990-08-14", {7: "1990年8月14日", 8: "1990年8月14日"}, None, id="两位都相同"),
+        pytest.param(None, {}, None, id="库里没有生日"),
+    ],
+)
+async def test_same_name_is_settled_by_the_known_birthday(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, known: str | None, births: dict[int, str], found: str | None
+) -> None:
+    page = _page("actress_309").replace("葵つかさ", "同名")
+    assert "1990年8月14日" in page
+    pages = {f"{BASE}/actress/{i}.html": page.replace("1990年8月14日", born) for i, born in births.items()}
+    crawler, requested = await _crawler_with_list(monkeypatch, tmp_path, pages)
+    token = known_person.set(KnownPerson(display_name="同名", birthday=known))
+    try:
+        meta = await crawler.fetch("同名")
+    finally:
+        known_person.reset(token)
+    assert (meta.provider_ids["av_league"] if meta is not None else None) == found and requested == list(pages)
+
+
 async def test_unlisted_actor_is_searched_with_her_first_names_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     unlisted = ["名前一", "名前二", "名前三", "名前四", "名前五"]
     crawler, requested = await _crawler_with_list(
-        monkeypatch, tmp_path, **dict.fromkeys(unlisted, _page("search_no_result"))
+        monkeypatch, tmp_path, dict.fromkeys(map(_search_url, unlisted), _page("search_no_result"))
     )
     for _ in range(2):  # 每位演员分别计算
         async with crawler.visit():
@@ -280,7 +292,7 @@ async def test_the_list_is_fetched_only_for_a_long_queue(
         with bind_task_priority(priority):
             assert await crawler.fetch("葵つかさ") is not None
     await asyncio.gather(*others)
-    assert requested == (LIST_URLS if listed else [SEARCH_AOI]) + [PAGE_309]
+    assert requested == ([_list_url(1), _list_url(2)] if listed else [SEARCH_AOI]) + [PAGE_309]
 
 
 async def test_search_continues_when_the_list_is_not_recognized(monkeypatch: pytest.MonkeyPatch) -> None:
