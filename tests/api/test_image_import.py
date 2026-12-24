@@ -91,3 +91,57 @@ async def test_import_actor_image(client: AsyncClient, repo: Repository) -> None
     assert data["image_urls"][0].startswith("/api/resources/")
     assert data["image_urls"][1:] == ["https://img/orig.jpg"]
     assert "image_urls" in data["locked_fields"]
+
+
+def _noise(fmt: str) -> bytes:
+    buf = io.BytesIO()
+    Image.effect_noise((400, 300), 80).convert("RGB").save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def _gray_tail() -> bytes:
+    """只传了上半截又补上结束标记: 解得开, 下面是一整片灰."""
+    data = _noise("JPEG")
+    return data[: len(data) // 2] + b"\xff\xd9"
+
+
+BROKEN = {
+    "half_jpeg": (lambda: _noise("JPEG")[:4000], "image_truncated"),
+    "half_png": (lambda: _noise("PNG")[:4000], "image_truncated"),
+    "gray_tail": (_gray_tail, "image_gray_tail"),
+    "web_page": (lambda: b"<!DOCTYPE html>\n<html></html>", "image_web_page"),
+    "text": (lambda: b"hello", "image_unrecognized"),
+}
+
+
+@pytest.mark.parametrize("name", list(BROKEN))
+@pytest.mark.asyncio(loop_scope="function")
+async def test_import_rejects_broken_file(client: AsyncClient, repo: Repository, app: FastAPI, name: str) -> None:
+    make, code = BROKEN[name]
+    meta = await repo.upsert_metadata(number="IMP-010", thumb_urls=["https://e/t.jpg"])
+    assert meta.id is not None
+
+    resp = await client.post(f"metadata/{meta.id}/images/thumb", files=_upload(make()))
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["code"] == code
+    after = await repo.get_metadata(meta.id)
+    assert after is not None
+    assert after.thumb_urls == ["https://e/t.jpg"]
+    assert not after.locked_fields
+    store = app.state.runtime.resource_store
+    assert not [p for p in store.data_dir.rglob("*") if p.is_file() and p.suffix in (".jpg", ".png", ".part")]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_import_rejects_broken_avatar(client: AsyncClient, repo: Repository) -> None:
+    await repo.upsert_metadata(number="IMP-ACT-2", actors=["BrokenImport"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = next(a.id for a in actors if a.name == "BrokenImport")
+
+    resp = await client.post(f"actors/{actor_id}/image", files=_upload(_noise("JPEG")[:4000]))
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["code"] == "image_truncated"
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and not actor.image_urls

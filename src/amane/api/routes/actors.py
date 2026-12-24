@@ -26,6 +26,7 @@ from ...handlers import ActorOverviewTranslatePayload, ActorScrapePayload
 from ...handlers.actor_refresh import ActorRefreshPayload, queue_actor_refresh  # (fork)
 from ...handlers.actor_site_backfill import queue_site_backfill
 from ...media import manual_crop_image
+from ...media.content_check import ImageRejected
 from ...media.user_import import import_upload
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...undo import new_batch
@@ -457,6 +458,8 @@ async def import_actor_image(
         raise HTTPException(status_code=404, detail="演员不存在")
     try:
         url = await import_upload(runtime.resource_store, file, kind="actor")
+    except ImageRejected as e:
+        raise HTTPException(status_code=400, detail={"code": e.code, "message": str(e)}) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     updated = await repo.update_actor(

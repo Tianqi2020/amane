@@ -39,6 +39,7 @@ from ...javlibrary_sync.codes import number_key
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
+from ...media.content_check import ImageRejected
 from ...media.cover_orient import crop_source
 from ...media.discard_data import (
     DeleteStores,
@@ -810,6 +811,8 @@ async def import_metadata_image(
     await require_not_held(repo, metadata_id)  # (fork) 暂停处理
     try:
         url = await import_upload(runtime.resource_store, file, kind=kind)
+    except ImageRejected as e:
+        raise HTTPException(status_code=400, detail={"code": e.code, "message": str(e)}) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 

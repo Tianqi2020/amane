@@ -14,6 +14,19 @@ type MetadataImageKind = "thumb" | "poster" | "extrafanart";
 
 const ACCEPT = "image/jpeg,image/png,image/webp";
 
+const REJECT_CODES = [
+  "image_truncated",
+  "image_gray_tail",
+  "image_web_page",
+  "image_unrecognized",
+] as const;
+
+/** 后端拒收图片时的错误码 (``detail.code``); 不是这类错误返回 undefined. */
+function rejectCode(err: unknown) {
+  const code = (err as { detail?: { code?: unknown } } | null)?.detail?.code;
+  return REJECT_CODES.find((known) => known === code);
+}
+
 /** (fork) 影片详情: 手动导入封面 / 海报 / 剧照. 导入的图会加锁, 原有的图保留, 可在锁定处解锁. */
 export function MetadataImageImportMenu({
   metadataId,
@@ -36,11 +49,15 @@ export function MetadataImageImportMenu({
       if (data.note) notifications.show({ message: data.note, color: "yellow", autoClose: 8000 });
       onSuccess();
     },
-    onError: (err) =>
+    onError: (err) => {
+      const code = rejectCode(err);
       notifications.show({
-        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        message: code
+          ? t(`importImageRejected.${code}`)
+          : extractErrorMessage(err, t("common:toast.operationFailed")),
         color: "red",
-      }),
+      });
+    },
     onSettled: () => resetRef.current?.(),
   });
 
@@ -103,11 +120,15 @@ export function ActorImageImportButton({
       notifications.show({ message: t("actors.importImage.success"), color: "teal" });
       onSuccess();
     },
-    onError: (err) =>
+    onError: (err) => {
+      const code = rejectCode(err);
       notifications.show({
-        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        message: code
+          ? t(`importImageRejected.${code}`)
+          : extractErrorMessage(err, t("common:toast.operationFailed")),
         color: "red",
-      }),
+      });
+    },
     onSettled: () => resetRef.current?.(),
   });
   return (
