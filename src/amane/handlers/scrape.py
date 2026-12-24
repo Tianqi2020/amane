@@ -176,6 +176,7 @@ from ..media.dmm_dvd_cover import (
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
 from ..net.errors import FailureReason
+from ..net.site_session import backfill_share_scope  # (fork)
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
@@ -238,7 +239,7 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
-from .online_check import note_online_scrape, remembered_misses, split_backfill_sites  # (fork)
+from .online_check import note_online_scrape, remembered_misses  # (fork)
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .pinned_urls import pinned_for_scrape  # (fork)
 from .preferred_content_id import library_preferred_ids  # (fork)
@@ -557,26 +558,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         if (skipped := await self._held_skip(payload)) is not None:  # (fork)
             return skipped
-        if payload.backfill:  # (fork) 缺项补问: 开跑时再核开关与登录站的每天上限
-            return await self._handle_backfill(payload)
-        return await self._handle_scoped(payload)
-
-    async def _handle_backfill(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
-        hot = self._hot()
-        if payload.backfill_optional and not hot.scraping.online_backfill:  # 开关关掉后排着的补问不再发请求
+        if payload.backfill and not self._hot().scraping.online_backfill:  # (fork) 开关关掉后排着的补问不再发请求
             off = ScrapeResult(field_sources={}, failed_sites=[], skipped="backfill_off")
             return TaskResult(success=True, result=off)
-        sites, skipped = split_backfill_sites(hot, payload.only_sites)
-        not_asked = {**payload.not_asked, **skipped}
-        for site, reason in not_asked.items():
-            current().warning("backfill site not asked", site=site, reason=reason)
-        if not sites:  # 一个能问的站都没有: 不能带着空名单往下走 (空 = 整部刮削)
-            none = ScrapeResult(field_sources={}, failed_sites=[], not_asked=not_asked, skipped="no_daily_limit")
-            return TaskResult(success=True, result=none)
-        done = await self._handle_scoped(payload.model_copy(update={"only_sites": sites}))
-        if done.result is not None:
-            done.result.not_asked = not_asked
-        return done
+        with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
+            return await self._handle_scoped(payload)
 
     async def _handle_scoped(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.

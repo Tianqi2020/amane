@@ -77,8 +77,8 @@ _CHALLENGE_REASONS = frozenset(
     )
 )
 """某站最近一次请求撞上这些 (之后没再成功过), 这段时间不点名它: 要人过验证 / 登录, 或站方在限速."""
-NO_DAILY_LIMIT_NOTE = "这一站没有每天上限，先不补问"
-"""登录站每天上限读到 0 或没设 (= 不限) 时一律不补问: 账号站没有上限就可能被停用. 上限设回来后下一轮自动接着问."""
+LOGIN_DAILY_SHARE = 1200
+"""没设每天上限的登录站, 缺项补问自己每天最多真正发出这么多次请求 (补问任务自己的参数, 不进站点设置)."""
 OPTIONAL_ITEMS: tuple[CompletenessItem, ...] = (
     CompletenessItem.PLOT,
     CompletenessItem.PUBLISHER,
@@ -316,31 +316,20 @@ def _login_site(site: str) -> bool:
     return False
 
 
-def lacks_daily_limit(hot: HotSettings, site: str, sessions: SessionStore | None = None) -> bool:
-    """登录站而读不到每天上限 (没有站点设置、设成 0 或没设): 不补问."""
-    if not _login_site(site):
-        return False
-    config = hot.scraping.site_config.get(SiteName(site))
-    if config is None or not config.daily_limit:
-        return True
-    session = sessions.sessions().get(site) if sessions is not None else None
-    return session is not None and not session.daily_limit
-
-
-def split_backfill_sites(hot: HotSettings, sites: Iterable[str]) -> tuple[list[str], dict[str, str]]:
-    """补问要点名的站里, 现在可以问的与不问的 (站 -> 原因, 记进任务结果)."""
-    ask: list[str] = []
-    skipped: dict[str, str] = {}
+def daily_shares(hot: HotSettings, sites: Iterable[str]) -> dict[str, int]:
+    """这些站里没设每天上限的登录站 -> 补问任务自带的每天份额."""
+    out: dict[str, int] = {}
     for site in sites:
-        if lacks_daily_limit(hot, site):
-            skipped[site] = NO_DAILY_LIMIT_NOTE
-        else:
-            ask.append(site)
-    return ask, skipped
+        if _login_site(site):
+            config = hot.scraping.site_config.get(SiteName(site))
+            if config is None or not config.daily_limit:
+                out[site] = LOGIN_DAILY_SHARE
+    return out
 
 
 class SiteAllowance:
-    """这一轮每个站还能点名几部片: 停用 / 熔断 / 判故障 / 近期撞验证的不点名; 有请求预算的, 补问最多用掉一半 (含在途的估算)."""
+    """这一轮每个站还能点名几次. 停用 / 熔断 / 判故障 / 近期撞验证的不点名. 补问自己的份额: 站点设了每天上限的最多用掉一半 (正常刮削已用的
+    算在内); 没设的登录站每天最多 ``login_share`` 次; 每小时上限同样最多一半. 请求间隔由各站限速管."""
 
     def __init__(
         self,
@@ -349,18 +338,18 @@ class SiteAllowance:
         *,
         inflight: Mapping[str, int],
         blocked: Collection[str],
+        login_share: int | None = None,
     ) -> None:
         self._hot = hot
         self._sessions = sessions
-        self._taken: Counter[str] = Counter(dict(inflight))
+        self._pending: Counter[str] = Counter(dict(inflight))
+        self._login_share = LOGIN_DAILY_SHARE if login_share is None else login_share
         self._blocked = set(blocked) | {state.site for state in anon_walls().status() if state.paused}
 
     def blocked(self, site: str) -> str | None:
         """这个站现在为什么不点名; ``None`` = 可以."""
         from ..scheduler.site_hold import session_unavailable  # 延迟导入: scheduler 包反过来依赖 handlers
 
-        if lacks_daily_limit(self._hot, site, self._sessions):
-            return "no_daily_limit"
         if site in self._blocked:
             return "paused"
         session = self._sessions.sessions().get(site) if self._sessions is not None else None
@@ -371,18 +360,24 @@ class SiteAllowance:
         ):
             return "unavailable"
         config = self._hot.scraping.site_config.get(SiteName(site)) if site in SiteName else None
-        limits = (config.hourly_limit, config.daily_limit) if config is not None else (None, None)
+        hourly, daily = (config.hourly_limit, config.daily_limit) if config is not None else (None, None)
         used = (self._sessions.budget_status(site) if self._sessions is not None else None) or (0, 0)
-        pending = self._taken[site] * REQUESTS_PER_FILM
-        for count, limit in zip(used, limits, strict=True):
-            if limit and count + pending + REQUESTS_PER_FILM > limit // 2:
+        pending = self._pending[site] * REQUESTS_PER_FILM
+        if hourly and used[0] + pending + REQUESTS_PER_FILM > hourly // 2:
+            return "budget"
+        if daily:
+            if used[1] + pending + REQUESTS_PER_FILM > daily // 2:
+                return "budget"
+        elif _login_site(site):
+            sent = self._sessions.backfill_sent(site) if self._sessions is not None else 0
+            if sent + pending + REQUESTS_PER_FILM > self._login_share:
                 return "budget"
         return None
 
     def take(self, site: str) -> bool:
         if self.blocked(site) is not None:
             return False
-        self._taken[site] += 1
+        self._pending[site] += 1
         return True
 
 
@@ -537,11 +532,8 @@ async def queue_online_checks(
                 variant=candidate.variant,
                 only_sites=sites,
                 no_organize=True,
-                backfill=True,
-                backfill_optional=hot.scraping.online_backfill,
-                not_asked={
-                    s: NO_DAILY_LIMIT_NOTE for s in sorted(candidate.todo) if lacks_daily_limit(hot, s, sessions)
-                },
+                backfill=hot.scraping.online_backfill,
+                daily_share=daily_shares(hot, sites),
             )
         )
         busy.add(number.upper())

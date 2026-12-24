@@ -26,7 +26,7 @@ from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import SiteName, TaskType
 from .models import ActorScrapePayload
-from .online_check import PRIORITY, SiteAllowance, split_backfill_sites
+from .online_check import PRIORITY, SiteAllowance, daily_shares
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -260,13 +260,11 @@ async def queue_actor_gap_backfill(
         if unasked:
             todo.append((not rest, actor_id, rest or unasked))
     picked: list[tuple[int, list[str]]] = []
-    held_back: dict[int, dict[str, str]] = {}
     for _last, actor_id, unasked in sorted(todo):
         if len(picked) >= room:
             break
         if sites := [site for site in unasked if allowance.take(site)]:
             picked.append((actor_id, sites))
-            held_back[actor_id] = split_backfill_sites(hot, unasked)[1]
     if not picked:
         return 0
     with as_system_origin():
@@ -274,7 +272,11 @@ async def queue_actor_gap_backfill(
             TaskType.ACTOR_SCRAPE,
             [
                 ActorScrapePayload(
-                    actor_id=i, only_sites=found, no_organize=True, backfill=True, not_asked=held_back.get(i, {})
+                    actor_id=i,
+                    only_sites=found,
+                    no_organize=True,
+                    backfill=True,
+                    daily_share=daily_shares(hot, found),
                 )
                 for i, found in picked
             ],

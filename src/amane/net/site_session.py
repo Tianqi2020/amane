@@ -34,6 +34,7 @@ import contextlib
 import itertools
 import json
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -94,6 +95,19 @@ probe_active: ContextVar[bool] = ContextVar("site_probe_active", default=False)
 
 STATE_FILE = "site_state.json"
 """数据目录下保存各站停用时间与请求时间的文件; 不放进 config.toml (不是用户设置, 也不该被设置接口读写)."""
+
+
+_BACKFILL_SHARE: ContextVar[dict[str, int] | None] = ContextVar("backfill_share", default=None)
+"""(fork) 当前任务是缺项补问时它自己的每天份额 (站 -> 请求数): 期间发出的请求另记一笔, 用完这个站就当预算用完."""
+
+
+@contextmanager
+def backfill_share_scope(shares: dict[str, int]):
+    token = _BACKFILL_SHARE.set(dict(shares) or None)
+    try:
+        yield
+    finally:
+        _BACKFILL_SHARE.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +223,16 @@ class SiteSession:
         """最近 24 小时内真正发出的请求的时间 (unix 秒, 升序), 用来数请求预算."""
         self.hourly_limit: int | None = None
         self.daily_limit: int | None = None
+        self.backfill_hits: list[float] = []
+        """(fork) 最近 24 小时内缺项补问真正发出的请求时间."""
+
+    def backfill_sent(self, now: float) -> int:
+        self.backfill_hits = [t for t in self.backfill_hits if t > now - DAY]
+        return len(self.backfill_hits)
+
+    def share_used_up(self, now: float) -> bool:
+        share = (_BACKFILL_SHARE.get() or {}).get(self.site)
+        return share is not None and self.backfill_sent(now) >= share
 
     def covers(self, host: str) -> bool:
         host = host.lower()
@@ -354,7 +378,7 @@ class SiteSession:
             probe = True
         if self.circuit_open():
             return CIRCUIT_OPEN_DETAIL, False
-        if self.budget_exhausted(now):
+        if self.budget_exhausted(now) or self.share_used_up(now):
             return BUDGET_EXHAUSTED_DETAIL, False
         if probe:
             self.probing_since = now
@@ -370,7 +394,7 @@ class SiteSession:
         """
         if self.suspended_until is not None and not (probe and now >= self.suspended_until):
             return ACCOUNT_SUSPENDED_DETAIL
-        if self.budget_exhausted(now):
+        if self.budget_exhausted(now) or self.share_used_up(now):
             return BUDGET_EXHAUSTED_DETAIL
         return None
 
@@ -566,9 +590,13 @@ class SessionStore:
         """``WebClient`` 每真正发出一个请求 (含重试、换指纹重发、浏览器渲染) 就记一笔, 数请求预算."""
         now = self.wall_clock()
         hit = False
+        shares = _BACKFILL_SHARE.get() or {}  # (fork)
         for session in self._sessions.values():
             if (session.hourly_limit or session.daily_limit) and session.covers(host):
                 session.record_hit(now)
+                hit = True
+            if session.site in shares and session.covers(host):
+                session.backfill_hits.append(now)
                 hit = True
         if hit:
             self._save_state()
@@ -576,6 +604,11 @@ class SessionStore:
     def budget_status(self, site: str) -> tuple[int, int] | None:
         session = self._sessions.get(site)
         return session.budget_used(self.wall_clock()) if session is not None else None
+
+    def backfill_sent(self, site: str) -> int:
+        """(fork) 缺项补问最近 24 小时对这个站真正发出的请求数."""
+        session = self._sessions.get(site)
+        return session.backfill_sent(self.wall_clock()) if session is not None else 0
 
     def _notify_suspension(self, site: str, until: float | None) -> None:
         if self.on_suspension is not None:
@@ -628,6 +661,9 @@ class SessionStore:
         if isinstance(hits, list):
             session.hits = sorted(float(t) for t in hits if isinstance(t, int | float))
             session._prune(self.wall_clock())
+        sent = entry.get("backfill_hits")
+        if isinstance(sent, list):
+            session.backfill_hits = sorted(float(t) for t in sent if isinstance(t, int | float))
 
     def _save_state(self) -> None:
         """整份原子写 (临时文件 + 替换). 失败只记警告: 状态丢了最坏是重启后少记一段预算, 不能挡住刮削."""
@@ -644,6 +680,8 @@ class SessionStore:
                     entry["suspended_at"] = session.suspended_at
             if session.hits:
                 entry["hits"] = [round(t, 1) for t in session.hits]
+            if session.backfill_sent(now):
+                entry["backfill_hits"] = [round(t, 1) for t in session.backfill_hits]
             if entry:
                 merged[site] = entry
             else:
