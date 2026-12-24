@@ -1646,6 +1646,7 @@ async def test_expire_row_copies_retention_days_from_a_new_row(env: Env) -> None
     assert (expire_row["retention_days"], expire_row["retention_months"]) == (77, None)
 
 
+@pytest.mark.asyncio
 async def test_old_search_page_is_released_once_a_newer_miss_exists(env: Env) -> None:
     """(fork, Q166) 搜不到的旧搜索页: 同片同站有了更新的「搜不到」且旧的过了保留期才清; 详情页和最新那次的页面不动."""
     search = replace(_page(b"old-search"), url="https://x.test/search?q=AAA-001")

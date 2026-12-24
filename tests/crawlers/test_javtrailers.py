@@ -102,6 +102,8 @@ class TestProfile:
             MetadataField.RELEASE,
             MetadataField.RUNTIME,
             MetadataField.DIRECTORS,
+            MetadataField.STUDIO,
+            MetadataField.SERIES,
             MetadataField.ACTORS,
             MetadataField.POSTER_URLS,
             MetadataField.THUMB_URLS,

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 
 from amane.db.actor_overview import display_overview, display_tagline
 from amane.db.models import OverviewTranslationStatus, TaskType
@@ -28,7 +29,7 @@ FLAWED = "山田花子是日本女演员。后来出道了。"
 GOOD = "山田花子是日本女演员。2018年出道。"
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def store(tmp_path: Path) -> AsyncIterator[LineageStore]:
     lineage = LineageStore(tmp_path / LINEAGE_DB_NAME)
     yield lineage

@@ -423,7 +423,7 @@ async def test_body_tie_keeps_stored_value_when_it_is_one_side(repo: Repository)
     assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == []
 
 
-async def test_body_tie_with_stored_value_on_neither_side_follows_source_order(repo: Repository) -> None:
+async def test_body_tie_with_stored_value_on_neither_side_stays_pending(repo: Repository) -> None:
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _set_actor(repo, actor_id, waist=65)
     sites: dict[SiteName, ActorMetadata | None] = {
@@ -432,9 +432,9 @@ async def test_body_tie_with_stored_value_on_neither_side_follows_source_order(r
     }
     await _scrape(repo, actor_id, sites)
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.waist == 56  # (fork) 三围各站本来就写得不一样: 按来源顺序, 不请人看
+    assert actor is not None and actor.waist == 65  # (fork) 库内是手填值: 按来源顺序定的结论也不改它
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert review.field == "waist" and review.status is ActorFieldReviewStatus.RESOLVED
+    assert review.field == "waist" and review.status is ActorFieldReviewStatus.PENDING
 
 
 async def test_body_tie_does_not_override_a_user_resolved_row(repo: Repository) -> None:
@@ -518,17 +518,19 @@ async def test_single_source_value_is_replaced_by_a_near_new_value_or_by_two_agr
 
 
 async def test_user_keeping_the_library_value_makes_it_count_as_a_vote(repo: Repository) -> None:
-    """待审里点「保留库里现值」= 人工审定: 记依据, 之后这个值算一票 (单一新来源与它平票, 差得多就不覆盖)."""
-    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="javdb")
+    """待审里点「保留库里现值」= 人工审定: 记依据, 之后这个值算一票 (单一新来源与它平票, 差得多就不覆盖).
+
+    两边取同一档的来源: 档次不同时 (审计第三轮) 直接按档次自动定, 不再进待审."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="av_league")
     await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert review.id is not None
     await repo.resolve_actor_field_review(review.id)
     actor = await repo.get_actor(actor_id)
     assert actor is not None
-    assert parse_basis(actor.field_sources["birthday#basis"]) == ("manual", "javdb", "1987-12-25")
+    assert parse_basis(actor.field_sources["birthday#basis"]) == ("manual", "av_league", "1987-12-25")
     assert library_values({"birthday": actor.birthday}, actor.field_sources) == {
-        "birthday": LibraryValue("1987-12-25", "javdb")
+        "birthday": LibraryValue("1987-12-25", "av_league")
     }
 
 

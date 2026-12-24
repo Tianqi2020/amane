@@ -1,11 +1,15 @@
 """(fork) 一个外部编号只归一位; 别名只差大小写 / 全半角只留一个."""
 
+import pytest
+
 from amane.aggregate.actor_identity import build_film_refs, merge_actor_checked, resolve_site_results
 from amane.crawlers.actor import ActorMetadata
 from amane.db import Repository
 from amane.db.models import Actor
 from amane.db.repos.actor_field_reviews import RestoredValues
 from amane.handlers.actor_profile_fix import fix_profile
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
 async def test_shared_provider_id_goes_to_the_one_with_evidence(repo: Repository) -> None:
