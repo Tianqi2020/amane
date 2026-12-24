@@ -38,7 +38,7 @@ class DownloadBrief(BaseModel):
         default=None,
         description="论坛搜索阶段: listed 只在列表里 / scheduled 已交给论坛 (等定时或马上开始排队) / searching 搜索中 / finished 搜索结束",
     )
-    link_count: int = Field(default=0, description="视频来源的链接条数 (不含外挂字幕文件)")
+    link_count: int = Field(default=0, description="视频来源的链接条数 (不含外挂字幕文件; 重复的只算一条)")
     has_subtitle_file: bool = False
     best_quality: ForumQuality | None = Field(default=None, description="视频链接所在帖子标题里最高的清晰度")
     target_met: bool = Field(default=False, description="已抽出的链接是否达到停止条件 (设置 → 论坛下载)")

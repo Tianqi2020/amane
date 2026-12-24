@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 
+import sqlalchemy as sa
 from sqlalchemy import case, delete, func
 from sqlmodel import col, select
 
@@ -108,6 +109,18 @@ def _link(row: ForumLink) -> LinkRow:
     )
 
 
+def _link_conditions(number: str | None, sources: Collection[str] | None) -> list:
+    """链接清单的筛选条件."""
+    conditions = []
+    if number:
+        conditions.append(
+            func.upper(col(ForumLink.number)).like(contains_pattern(number_key(number)), escape=LIKE_ESCAPE)
+        )
+    if sources:
+        conditions.append(col(ForumLink.source).in_(sorted(sources)))
+    return conditions
+
+
 @dataclass(frozen=True, slots=True)
 class LinkFact:
     """一条链接与它所在帖子的标题 (判停止条件用: 来源种类 + 标题里的清晰度 / 字幕标记)."""
@@ -116,6 +129,12 @@ class LinkFact:
     source: str
     resource_id: str
     title: str
+    value: str
+    extract_code: str | None = None
+    unzip_password: str | None = None
+    decode_status: str | None = None
+    decoded_url: str | None = None
+    decoded_code: str | None = None
 
 
 _PART_SUFFIX = re.compile(r"[\s._-]*(?<![A-Za-z])(?:cd|part|pt|disc|disk)[\s._-]*\d{1,2}$", re.IGNORECASE)
@@ -427,13 +446,7 @@ class ForumRepoMixin(RepositoryMixinBase):
         self, *, number: str | None, sources: Collection[str] | None, limit: int, offset: int
     ) -> tuple[list[LinkRow], int]:
         """按番号分页的链接 (一页 ``limit`` 个番号, 新抽出的番号在前); 返回该页全部链接与符合条件的番号总数."""
-        conditions = []
-        if number:
-            conditions.append(
-                func.upper(col(ForumLink.number)).like(contains_pattern(number_key(number)), escape=LIKE_ESCAPE)
-            )
-        if sources:
-            conditions.append(col(ForumLink.source).in_(sorted(sources)))
+        conditions = _link_conditions(number, sources)
         async with self._session() as session:
             total = (
                 await session.exec(select(func.count(func.distinct(col(ForumLink.number)))).where(*conditions))
@@ -463,6 +476,44 @@ class ForumRepoMixin(RepositoryMixinBase):
         ordered = sorted(rows, key=lambda r: (order[r.number], r.id or 0))
         return [_link(row) for row in ordered], int(total)
 
+    async def forum_links_matching(self, *, number: str | None, sources: Collection[str] | None) -> list[LinkRow]:
+        """符合筛选条件的全部链接 (不分页), 按入库次序."""
+        async with self._session() as session:
+            stmt = select(ForumLink).where(*_link_conditions(number, sources)).order_by(col(ForumLink.id))
+            return [_link(row) for row in (await session.exec(stmt)).all()]
+
+    async def forum_links_to_count(
+        self, *, number: str | None, sources: Collection[str] | None, exclude: Collection[str]
+    ) -> tuple[int, list[LinkRow]]:
+        """数合并后总条数要的东西 (不含 ``exclude`` 里的番号): 只有一条链接的番号个数, 与其余番号的链接 (按入库次序).
+
+        只取合并用得到的列, 不建 ORM 对象."""
+        conditions = [*_link_conditions(number, sources), col(ForumLink.number).not_in(sorted(exclude))]
+        by_number = select(ForumLink.number).where(*conditions).group_by(col(ForumLink.number))
+        single = by_number.having(func.count() == 1).subquery()
+        columns = (
+            col(ForumLink.id),
+            col(ForumLink.number),
+            col(ForumLink.resource_id),
+            col(ForumLink.source),
+            col(ForumLink.value),
+            col(ForumLink.extract_code),
+            col(ForumLink.unzip_password),
+            col(ForumLink.decode_status),
+            col(ForumLink.decoded_url),
+            col(ForumLink.decoded_code),
+        )
+        async with self._session() as session:
+            singles = (await session.exec(select(func.count()).select_from(single))).one()
+            stmt = (
+                sa.select(*columns)
+                .where(*conditions, col(ForumLink.number).in_(by_number.having(func.count() > 1)))
+                .order_by(col(ForumLink.id))
+            )
+            connection = await session.connection()  # 只要列值: 走连接, 不经 ORM
+            rows = (await connection.execute(stmt)).all()
+        return int(singles), [LinkRow(**row._mapping) for row in rows]
+
     async def forum_links_of(self, number: str) -> list[LinkRow]:
         """这个番号的全部链接, 按入库次序."""
         async with self._session() as session:
@@ -477,13 +528,26 @@ class ForumRepoMixin(RepositoryMixinBase):
             async with self._session() as session:
                 rows = (
                     await session.exec(
-                        select(ForumLink.number, ForumLink.source, ForumLink.resource_id, ForumResource.title)
+                        select(ForumLink, ForumResource.title)
                         .join(ForumResource, col(ForumResource.resource_id) == col(ForumLink.resource_id), isouter=True)
                         .where(col(ForumLink.number).in_(chunk))
                     )
                 ).all()
-            for number, source, resource_id, title in rows:
-                out.setdefault(number, []).append(LinkFact(number, source, resource_id, title or ""))
+            for link, title in rows:
+                out.setdefault(link.number, []).append(
+                    LinkFact(
+                        link.number,
+                        link.source,
+                        link.resource_id,
+                        title or "",
+                        value=link.value,
+                        extract_code=link.extract_code,
+                        unzip_password=link.unzip_password,
+                        decode_status=link.decode_status,
+                        decoded_url=link.decoded_url,
+                        decoded_code=link.decoded_code,
+                    )
+                )
         return out
 
     async def forum_number_has_links(self, number: str) -> bool:
