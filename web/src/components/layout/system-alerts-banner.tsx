@@ -9,6 +9,7 @@ import {
   dismissManualOpsAlertMutation,
   openCornerWindowMutation,
   retryLoginCircuitMutation,
+  retryManualOpsMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SystemAlertResponse } from "@/client";
 import { useAppMutation } from "@/hooks/use-app-mutation";
@@ -41,6 +42,11 @@ export function SystemAlertsBanner() {
 
   const dismissOps = useAppMutation({
     mutationOptions: dismissManualOpsAlertMutation(),
+    invalidates: [getSystemAlertsQueryKey()],
+  });
+
+  const retryOps = useAppMutation({
+    mutationOptions: retryManualOpsMutation(),
     invalidates: [getSystemAlertsQueryKey()],
   });
 
@@ -92,6 +98,8 @@ export function SystemAlertsBanner() {
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
               onDismiss={() => dismissOps.mutate({})}
+              retryingOps={retryOps.isPending}
+              onRetryOps={() => retryOps.mutate({})}
               onSettings={() =>
                 void navigate({
                   to: "/settings",
@@ -266,6 +274,8 @@ function AlertActions({
   opening,
   onOpenWindow,
   onDismiss,
+  retryingOps,
+  onRetryOps,
   onSettings,
 }: {
   alert: SystemAlertResponse;
@@ -274,15 +284,34 @@ function AlertActions({
   opening: boolean;
   onOpenWindow: (site: string) => void;
   onDismiss: () => void;
+  retryingOps: boolean;
+  onRetryOps: () => void;
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
   if (alert.code === "manual_ops_recovered") {
-    // (fork) 拿不准保留的记录: 用户处理完点掉 (只删记录)
+    // (fork) 盘读不到留下的只能再试 (记录不能丢); 别的拿不准项用户处理完点掉 (只删记录)
+    const offline = Number(alert.params.offline ?? 0);
     return (
-      <Button size="xs" variant="outline" color="white" onClick={onDismiss}>
-        {t("systemAlerts.manualOpsRecovered.dismiss")}
-      </Button>
+      <Group gap="xs">
+        {offline > 0 && (
+          <Button
+            size="xs"
+            color="white"
+            variant="white"
+            c="yellow.9"
+            loading={retryingOps}
+            onClick={onRetryOps}
+          >
+            {t("systemAlerts.manualOpsRecovered.retry")}
+          </Button>
+        )}
+        {Number(alert.params.kept ?? 0) > offline || offline === 0 ? (
+          <Button size="xs" variant="outline" color="white" onClick={onDismiss}>
+            {t("systemAlerts.manualOpsRecovered.dismiss")}
+          </Button>
+        ) : null}
+      </Group>
     );
   }
   if (alert.code === "cloud115_repack_stopped" || alert.code === "cloud115_transfer_stopped") {

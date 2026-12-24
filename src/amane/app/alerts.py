@@ -184,7 +184,7 @@ def suspension_listener(board: AlertBoard) -> Callable[[str, float | None], None
     return listen
 
 
-def raise_recovery_alert(board: AlertBoard, report: RecoveryReport) -> None:
+def raise_recovery_alert(board: AlertBoard, report: RecoveryReport, *, offline: int = 0) -> None:
     """(fork) 启动时处理了上次中断的写盘操作 (``handlers/op_recovery.py``): 把结果挂到界面."""
     lines = [*report.reverted, *report.finished, *report.kept]
     if lines:
@@ -195,5 +195,6 @@ def raise_recovery_alert(board: AlertBoard, report: RecoveryReport) -> None:
             finished=str(len(report.finished)),
             reverted=str(len(report.reverted)),
             kept=str(len(report.kept)),
+            offline=str(offline),
             detail="; ".join(lines[:10]),
         )

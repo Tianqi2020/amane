@@ -365,7 +365,8 @@
     "manualOpsRecovered": {
       "title": "Interrupted file operations were handled",
       "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}}",
-      "dismiss": "Mark as handled"
+      "dismiss": "Mark as handled",
+      "retry": "Try again"
     },
     "backupCleanup": {
       "title": "Database backup cleanup needs attention",

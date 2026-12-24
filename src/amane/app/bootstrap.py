@@ -52,7 +52,7 @@ from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.genre_canon import tag_target  # (fork)
 from ..handlers.genre_manual_audit import settle_manual_genre_mappings  # (fork)
-from ..handlers.op_recovery import recover_interrupted_ops
+from ..handlers.op_recovery import offline_count, recover_interrupted_ops
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
@@ -581,7 +581,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if committed or cleared or kept:
         logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
     # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
-    raise_recovery_alert(alerts, await recover_interrupted_ops(repo))
+    recovered = await recover_interrupted_ops(repo)
+    raise_recovery_alert(alerts, recovered, offline=offline_count())
     # (fork) 弃置片在数据目录里的文件对账 (存量迁移进 discarded/, 重复跑无副作用); 失败不拦启动
     try:
         with failures.startup("discard_cache_migrate", "启动时弃置片缓存文件迁移没做成"):

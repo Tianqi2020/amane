@@ -276,6 +276,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
                 lambda: [str(x) for p in plans for x in (p.archive, p.data_path) if not os.path.lexists(x)]
             ),
             videos=[str(plan.archive) for plan in plans],
+            archive_root=str(archive_root),
             partials=[str(path) for plan in plans for path in (plan.archive, plan.data_path)],
             members=[
                 {"path": str(m), "size": plan.snapshots[m].size, "library_root": str(plan.source.library_root)}
@@ -652,6 +653,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     metadata_id=payload.metadata_id,
                     number=metadata.number,
                     packs=[str(pack) for pack, _, _ in resolved],
+                    archive_root=config.archive_root,
                     members=[
                         {"path": m.path, "size": m.size, "library_root": libraries[a.library_id].root_for(m.path)}
                         for a in record.archives
