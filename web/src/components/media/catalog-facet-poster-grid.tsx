@@ -6,8 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { FacetCoverResponse, FacetKind, FacetResponse } from "@/client/types.gen";
-import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
-import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
+import { CoverMarks } from "@/components/cover-marks/cover-marks";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { ShownName } from "@/components/localized-names/shown-name";
 import { DEFAULT_POSTER_RATIO } from "@/lib/media/poster-image";
@@ -52,23 +51,17 @@ const FacetPosterCard = memo(function FacetPosterCard({
               </Center>
             )}
           </AspectRatio>
-          {facet.is_favorite && (
-            <Box pos="absolute" top={8} left={8}>
-              <OverlayChip>
-                <Text span c="yellow" lh={1} style={{ display: "inline-flex" }}>
-                  <FacetFavoriteMark />
-                </Text>
-              </OverlayChip>
-            </Box>
-          )}
-          <Box pos="absolute" bottom={8} right={8}>
-            <OverlayChip>
-              <OverlayChipLabel>
-                {t("browse.count", { count: facet.count })}
-                {facet.inactive ? ` · ${t("browse.inactiveSeries")}` : ""}
-              </OverlayChipLabel>
-            </OverlayChip>
-          </Box>
+          <CoverMarks
+            surface="facet"
+            marks={{
+              favorite: facet.is_favorite && { label: t("favorite.filterYes") },
+              films: {
+                label: `${t("browse.count", { count: facet.count })}${
+                  facet.inactive ? ` · ${t("browse.inactiveSeries")}` : ""
+                }`,
+              },
+            }}
+          />
         </Box>
         <Stack gap={0} p="xs">
           {/* 名字固定占两行: 同一行卡片等高. */}

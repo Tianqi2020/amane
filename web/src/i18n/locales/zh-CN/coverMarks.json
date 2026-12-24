@@ -1,0 +1,224 @@
+{
+  "intro": "改动马上生效并保存, 电脑和手机一起变. 片库、演员页、系列、分类等有这种封面的地方都照这里显示; 写到媒体库海报里的水印不在这里改.",
+  "open": "设置封面上的标记",
+  "surfaces": {
+    "movie": "影片封面",
+    "actor": "演员封面",
+    "work": "系列补全的作品",
+    "facet": "分类封面"
+  },
+  "preview": {
+    "title": "预览",
+    "hint": "按住标记可以拖到别的角; 点一下在旁边改样子.",
+    "mode": "预览里显示哪些",
+    "all": "全部标记",
+    "usual": "平常一部",
+    "loadError": "没能读取现在的设置"
+  },
+  "wall": {
+    "title": "实际大小",
+    "hint": "片库里一排的样子."
+  },
+  "list": {
+    "title": "全部标记",
+    "count": "共 {{total}} 个, 显示 {{shown}} 个",
+    "hidden": "不显示",
+    "changed": "改过",
+    "show": "显示「{{name}}」",
+    "hide": "不显示「{{name}}」",
+    "reset": "还原「{{name}}」"
+  },
+  "editor": {
+    "show": "在封面上显示",
+    "earlier": "往前",
+    "later": "往后",
+    "orderHint": "同一处有几个标记时的先后",
+    "same": "把大小和字体用到这一类的全部标记",
+    "reset": "还原这个标记"
+  },
+  "resetAll": {
+    "action": "全部还原默认",
+    "title": "全部还原默认",
+    "message": "还原改过的 {{count}} 个标记 (影片、演员、作品和分类封面), 位置和样子都回到默认.",
+    "confirm": "还原"
+  },
+  "said": {
+    "moved": "「{{name}}」移到{{position}}",
+    "reset": "「{{name}}」已还原默认",
+    "resetAll": "全部标记都已还原默认",
+    "same": "这一类标记的大小和字体都一样了"
+  },
+  "samples": {
+    "number": "ABC-{{n}}",
+    "title": "示例影片标题, 占两行, 看封面上的标记清不清楚",
+    "actor": "演员{{n}}",
+    "actorNote": "1998-04-12 · 165cm",
+    "facet": "示例系列"
+  },
+  "marks": {
+    "movie": {
+      "censored": {
+        "name": "有码",
+        "sample": "有码"
+      },
+      "uncensored": {
+        "name": "无码",
+        "sample": "无码"
+      },
+      "cracked": {
+        "name": "破解",
+        "sample": "破解"
+      },
+      "leaked": {
+        "name": "流出",
+        "sample": "流出"
+      },
+      "performer_flag": {
+        "name": "变性 / 伪娘类演员",
+        "sample": "变性人"
+      },
+      "held": {
+        "name": "暂停处理",
+        "sample": "暂停处理"
+      },
+      "missing": {
+        "name": "缺必需项",
+        "sample": "缺 2 项"
+      },
+      "source_none": {
+        "name": "来源没有",
+        "sample": "来源没有",
+        "note": "缺的项各站都没有"
+      },
+      "discarded": {
+        "name": "弃置",
+        "sample": "弃置"
+      },
+      "vr": {
+        "name": "VR",
+        "sample": "VR"
+      },
+      "score": {
+        "name": "评分",
+        "sample": "8.12"
+      },
+      "my_score": {
+        "name": "个人评分",
+        "sample": "9.00",
+        "note": "自己打过分的代替评分"
+      },
+      "subtitle": {
+        "name": "中字",
+        "sample": "中字"
+      },
+      "age": {
+        "name": "出演时年龄",
+        "sample": "24岁",
+        "note": "只在演员页的作品里"
+      },
+      "definition": {
+        "name": "分辨率",
+        "sample": "4K"
+      },
+      "release": {
+        "name": "发行年月",
+        "sample": "2026-08"
+      }
+    },
+    "actor": {
+      "female": {
+        "name": "女",
+        "sample": "女"
+      },
+      "male": {
+        "name": "男",
+        "sample": "男"
+      },
+      "films": {
+        "name": "作品数",
+        "sample": "36",
+        "note": "片库里有几部"
+      },
+      "overview_failed": {
+        "name": "简介翻译失败",
+        "sample": "翻译失败"
+      },
+      "age": {
+        "name": "年龄",
+        "sample": "28岁",
+        "note": "现在的年龄"
+      }
+    },
+    "work": {
+      "discarded": {
+        "name": "已弃置",
+        "sample": "已弃置"
+      },
+      "owned": {
+        "name": "有视频",
+        "sample": "有视频"
+      },
+      "metadata_only": {
+        "name": "只有资料",
+        "sample": "只有资料"
+      },
+      "missing": {
+        "name": "没有",
+        "sample": "没有",
+        "note": "片库里没有"
+      },
+      "held": {
+        "name": "暂停处理",
+        "sample": "暂停处理"
+      },
+      "edition": {
+        "name": "版本与种类",
+        "sample": "蓝光版"
+      },
+      "download_pending": {
+        "name": "待下载",
+        "sample": "待下载"
+      },
+      "download_links": {
+        "name": "有链接",
+        "sample": "有链接"
+      },
+      "download_not_found": {
+        "name": "没找到",
+        "sample": "没找到",
+        "note": "没找到下载链接"
+      },
+      "download_discarded": {
+        "name": "下载弃置",
+        "sample": "弃置"
+      },
+      "download_again": {
+        "name": "重下",
+        "sample": "重下"
+      },
+      "new": {
+        "name": "新",
+        "sample": "新"
+      },
+      "mgstage": {
+        "name": "MGSTAGE",
+        "sample": "MGSTAGE",
+        "note": "只有 MGSTAGE 列出"
+      },
+      "stills": {
+        "name": "剧照张数",
+        "sample": "12 张剧照"
+      }
+    },
+    "facet": {
+      "favorite": {
+        "name": "已收藏",
+        "sample": "已收藏"
+      },
+      "films": {
+        "name": "影片数",
+        "sample": "36 部"
+      }
+    }
+  }
+}

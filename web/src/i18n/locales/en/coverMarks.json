@@ -1,0 +1,225 @@
+{
+  "intro": "Changes apply and save right away, on every device. Library, actor, series and category covers all follow these settings; watermarks written into media library posters are not changed here.",
+  "open": "Cover badge settings",
+  "surfaces": {
+    "movie": "Movie covers",
+    "actor": "Actor covers",
+    "work": "Series works",
+    "facet": "Category covers"
+  },
+  "preview": {
+    "title": "Preview",
+    "hint": "Drag a badge to another corner, or click it to change its look.",
+    "mode": "Badges in the preview",
+    "all": "All badges",
+    "usual": "Typical cover",
+    "loadError": "Could not read the current settings"
+  },
+  "wall": {
+    "title": "Actual size",
+    "hint": "How a row in the library looks."
+  },
+  "list": {
+    "title": "All badges",
+    "count": "{{total}} badges, {{shown}} shown",
+    "hidden": "Hidden",
+    "changed": "Changed",
+    "show": "Show \"{{name}}\"",
+    "hide": "Hide \"{{name}}\"",
+    "reset": "Reset \"{{name}}\""
+  },
+  "editor": {
+    "show": "Show on covers",
+    "earlier": "Earlier",
+    "later": "Later",
+    "orderHint": "Order among badges in the same place",
+    "same": "Use this size and font for every badge here",
+    "reset": "Reset this badge"
+  },
+  "resetAll": {
+    "action": "Reset all",
+    "title": "Reset all badges",
+    "confirm": "Reset",
+    "message_one": "Reset the changed badge to its default place and look.",
+    "message_other": "Reset the {{count}} changed badges on movie, actor, work and category covers to their default place and look."
+  },
+  "said": {
+    "moved": "\"{{name}}\" moved to: {{position}}",
+    "reset": "\"{{name}}\" reset",
+    "resetAll": "All badges reset",
+    "same": "These badges now share one size and font"
+  },
+  "samples": {
+    "number": "ABC-{{n}}",
+    "title": "A sample title that fills two lines so you can judge the badges",
+    "actor": "Actor {{n}}",
+    "actorNote": "1998-04-12 · 165cm",
+    "facet": "Sample series"
+  },
+  "marks": {
+    "movie": {
+      "censored": {
+        "name": "Censored",
+        "sample": "CEN"
+      },
+      "uncensored": {
+        "name": "Uncensored",
+        "sample": "U"
+      },
+      "cracked": {
+        "name": "Cracked",
+        "sample": "CRACK"
+      },
+      "leaked": {
+        "name": "Leaked",
+        "sample": "LEAK"
+      },
+      "performer_flag": {
+        "name": "Newhalf / otokonoko performer",
+        "sample": "Newhalf"
+      },
+      "held": {
+        "name": "On hold",
+        "sample": "On hold"
+      },
+      "missing": {
+        "name": "Missing items",
+        "sample": "Missing 2 items"
+      },
+      "source_none": {
+        "name": "Not in source",
+        "sample": "not in source",
+        "note": "No site has the missing items"
+      },
+      "discarded": {
+        "name": "Discarded",
+        "sample": "Discarded"
+      },
+      "vr": {
+        "name": "VR",
+        "sample": "VR"
+      },
+      "score": {
+        "name": "Score",
+        "sample": "8.12"
+      },
+      "my_score": {
+        "name": "Personal rating",
+        "sample": "9.00",
+        "note": "Replaces the score once you rated it"
+      },
+      "subtitle": {
+        "name": "Subtitles",
+        "sample": "SUB"
+      },
+      "age": {
+        "name": "Age at release",
+        "sample": "24",
+        "note": "Only on an actor's own page"
+      },
+      "definition": {
+        "name": "Resolution",
+        "sample": "4K"
+      },
+      "release": {
+        "name": "Release month",
+        "sample": "2026-08"
+      }
+    },
+    "actor": {
+      "female": {
+        "name": "Female",
+        "sample": "Female"
+      },
+      "male": {
+        "name": "Male",
+        "sample": "Male"
+      },
+      "films": {
+        "name": "Movie count",
+        "sample": "36",
+        "note": "Movies in the library"
+      },
+      "overview_failed": {
+        "name": "Bio translation failed",
+        "sample": "Failed"
+      },
+      "age": {
+        "name": "Age",
+        "sample": "28",
+        "note": "Current age"
+      }
+    },
+    "work": {
+      "discarded": {
+        "name": "Discarded",
+        "sample": "Discarded"
+      },
+      "owned": {
+        "name": "Have video",
+        "sample": "Have video"
+      },
+      "metadata_only": {
+        "name": "Metadata only",
+        "sample": "Metadata only"
+      },
+      "missing": {
+        "name": "Missing",
+        "sample": "Missing",
+        "note": "Not in the library"
+      },
+      "held": {
+        "name": "On hold",
+        "sample": "On hold"
+      },
+      "edition": {
+        "name": "Edition or kind",
+        "sample": "Blu-ray"
+      },
+      "download_pending": {
+        "name": "Queued",
+        "sample": "Queued"
+      },
+      "download_links": {
+        "name": "Has links",
+        "sample": "Has links"
+      },
+      "download_not_found": {
+        "name": "Not found",
+        "sample": "Not found",
+        "note": "No download link found"
+      },
+      "download_discarded": {
+        "name": "Download discarded",
+        "sample": "Discarded"
+      },
+      "download_again": {
+        "name": "Redownload",
+        "sample": "Redownload"
+      },
+      "new": {
+        "name": "New",
+        "sample": "New"
+      },
+      "mgstage": {
+        "name": "MGSTAGE",
+        "sample": "MGSTAGE",
+        "note": "Listed by MGSTAGE only"
+      },
+      "stills": {
+        "name": "Still count",
+        "sample": "12 stills"
+      }
+    },
+    "facet": {
+      "favorite": {
+        "name": "Favorited",
+        "sample": "Favorited"
+      },
+      "films": {
+        "name": "Movie count",
+        "sample": "36 movies"
+      }
+    }
+  }
+}

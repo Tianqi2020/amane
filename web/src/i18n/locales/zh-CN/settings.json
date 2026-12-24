@@ -78,7 +78,8 @@
       "network": "代理与网络",
       "series": "系列",
       "plugins": "插件",
-      "transcode": "转码"
+      "transcode": "转码",
+      "cover_marks": "封面标记"
     },
     "blocks": {
       "sourceOrder": "来源顺序与取值",
@@ -174,7 +175,8 @@
       "surfshark": "节点 | WireGuard | 私钥 | VPN",
       "forumAccount": "论坛 登录 x1080x",
       "discardPasswords": "钥匙 | 加密 | 弃置密码",
-      "trailerPlayback": "静音 | 声音 | 音量 | 喇叭 | 视频"
+      "trailerPlayback": "静音 | 声音 | 音量 | 喇叭 | 视频",
+      "cover_marks": "角标 | 徽标 | 标记 | 封面 | 海报 | 演员封面 | 有码 | 无码 | 年龄 | 评分 | 中字 | 分辨率 | 字体 | 颜色 | 大小 | 位置 | 还原默认"
     },
     "unsaved": "有没保存的改动"
   },
@@ -4092,6 +4094,71 @@
       "trailer_muted": {
         "label": "预告片默认静音",
         "description": "点开预告片时先不出声, 播放中点播放器上的喇叭随时可以打开声音. 关闭后按上次的音量播放"
+      },
+      "cover_marks": {
+        "label": "封面标记",
+        "description": "每个标记显示与否、位置和样子; 在「封面标记」页里改",
+        "$": {
+          "id": {
+            "label": "标记"
+          },
+          "visible": {
+            "label": "显示"
+          },
+          "position": {
+            "label": "位置",
+            "options": {
+              "top_left": "左上",
+              "top_left_2": "左上第二行",
+              "top_right": "右上",
+              "top_right_2": "右上第二行",
+              "bottom_left": "左下",
+              "bottom_left_2": "左下第二行",
+              "bottom_right": "右下",
+              "bottom_right_2": "右下第二行"
+            }
+          },
+          "order": {
+            "label": "先后"
+          },
+          "content": {
+            "label": "内容",
+            "options": {
+              "both": "图标和文字",
+              "icon": "只图标",
+              "text": "只文字"
+            }
+          },
+          "size": {
+            "label": "大小"
+          },
+          "font": {
+            "label": "字体",
+            "options": {
+              "interface": "界面字体",
+              "mono": "等宽",
+              "hei": "黑体",
+              "song": "宋体",
+              "kai": "楷体",
+              "round": "圆体"
+            }
+          },
+          "bold": {
+            "label": "加粗"
+          },
+          "text_color": {
+            "label": "文字颜色"
+          },
+          "icon_color": {
+            "label": "图标颜色"
+          },
+          "background": {
+            "label": "底色"
+          },
+          "opacity": {
+            "label": "底色深浅"
+          }
+        }
       }
     },
     "reviews": {
