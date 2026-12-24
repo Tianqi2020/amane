@@ -12,9 +12,11 @@ import structlog
 
 from . import backup_retention
 from .backup_check import digest_of, row_counts
+from .backup_entries import save_entries
+from .backup_manual import export_manual
 
 logger = structlog.get_logger()
-
+BACKUP_DIRNAME = "backups"
 _ATTEMPTS = 3
 
 
@@ -39,8 +41,7 @@ def finish_backup(part: Path, bak_path: Path, db_path: Path, source_rows: dict[s
     if check.state is backup_retention.CheckState.BAD:
         _reject(part, db_path, check.detail)
     if check.state is not backup_retention.CheckState.UNKNOWN and check.rows != source_rows:
-        differ = {t: (n, check.rows.get(t)) for t, n in source_rows.items() if check.rows.get(t) != n}
-        _reject(part, db_path, f"rows differ from source: {differ}")
+        _reject_counts(part, db_path, source_rows, check.rows)
     if check.detail:
         logger.warning("new database backup has problems", backup=str(bak_path), detail=check.detail)
 
@@ -49,9 +50,23 @@ def finish_backup(part: Path, bak_path: Path, db_path: Path, source_rows: dict[s
         target = part
         logger.warning("new database backup kept under temporary name", backup=str(part))
     logger.info("sqlite pre-migrate backup created", backup=str(target), source=str(db_path))
+    backups = db_path.parent / BACKUP_DIRNAME
+    main = db_path.name == "amane.db" and target is bak_path
+    if main or backups in bak_path.parents:
+        backup_retention.ensure_records(db_path.parent)  # 要在留下登记、清单之前: 有痕迹没记录算丢了
     if check.state is not backup_retention.CheckState.UNKNOWN:
         check = replace(check, sha256=digest_of(target))
         backup_retention.write_manifest(bak_path, check)
+    if main:
+        # 备份本身已经好了: 旁边的小文件出什么错都不能拦升级
+        for what, write in (
+            ("entry list", lambda: save_entries(bak_path)),
+            ("manual data", lambda: export_manual(bak_path, backups)),
+        ):
+            try:
+                write()
+            except Exception:
+                logger.warning("backup side file not written", backup=str(bak_path), what=what, exc_info=True)
 
     runner = backup_retention.get_cleanup_runner()
     if runner is not None and runner.covers(db_path):
@@ -59,6 +74,18 @@ def finish_backup(part: Path, bak_path: Path, db_path: Path, source_rows: dict[s
             runner.note_new_backup(bak_path, check)
         runner.request()
     return target
+
+
+def _reject_counts(part: Path, db_path: Path, source: dict[str, int], backup: dict[str, int]) -> None:
+    differ = [t for t in sorted({*source, *backup}) if source.get(t) != backup.get(t)]
+    detail = ", ".join(f"{t} 原库 {source.get(t, '无')} 行、备份 {backup.get(t, '无')} 行" for t in differ[:5])
+    logger.error("database backup row counts differ", database=str(db_path), detail=detail)
+    with contextlib.suppress(OSError):
+        part.unlink(missing_ok=True)
+    raise RuntimeError(
+        f"新做的备份和原库行数对不上 ({detail}), 已停下, 原库 {db_path} 没有改动. "
+        "请确认没有别的程序在写这个库、硬盘有剩余空间, 然后重新启动."
+    )
 
 
 def _check(part: Path) -> backup_retention.CheckResult:

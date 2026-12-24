@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import TYPE_CHECKING
 
+import structlog
+
+from ..db.backup_daily import daily_backup
 from ..db.backup_retention import (
     AutoSettings,
     CleanupRunner,
@@ -14,14 +18,20 @@ from ..db.backup_retention import (
     get_cleanup_runner,
     set_cleanup_runner,
 )
+from ..db.models import TaskStatus
 from .alerts import CODE_BACKUP_CLEANUP
+
+logger = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:
     from ..config import ConfigManager
     from ..config.manager import BackupConfig
+    from ..db.repository import Repository
     from .alerts import AlertBoard
 
 RUN_INTERVAL_SECONDS = 24 * 3600.0
+DAILY_CHECK_SECONDS = 1800.0
+"""每日备份多久看一次: 顺延和失败重试都按它."""
 FIRST_RUN_DELAY_SECONDS = 600.0
 """启动后先等一会儿再做第一次, 不和启动时的其它事抢硬盘 (迁移时做备份触发的也等); 手动清理不等."""
 
@@ -47,13 +57,39 @@ def register_backup_cleanup(config: ConfigManager) -> CleanupRunner:
     return runner
 
 
-async def run_backup_cleanup_daily(runner: CleanupRunner) -> None:
+async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: AlertBoard) -> None:
+    """做一次当天的备份 (不到时间、没变化、任务在跑都跳过); 失败告警, 下一轮再试. 和自动清理同一个开关: 没人清就不做."""
+    if not config.hot.backup.enabled:
+        alerts.clear("daily_backup")
+        return
+    try:
+        running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
+        await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
+    except Exception as exc:
+        logger.error("daily database backup failed", exc_info=True)
+        alerts.raise_alert(
+            CODE_BACKUP_CLEANUP, "daily_backup", "error", reason="daily_failed", count="1", detail=str(exc)
+        )
+        return
+    alerts.clear("daily_backup")
+
+
+async def run_backup_cleanup_daily(runner: CleanupRunner, daily: Callable[[], Awaitable[None]] | None = None) -> None:
     """清理在后台线程里跑, 这里只管定时发起."""
     await asyncio.sleep(FIRST_RUN_DELAY_SECONDS)
     runner.release()
+    waited = RUN_INTERVAL_SECONDS
     while True:
-        runner.request()
-        await asyncio.sleep(RUN_INTERVAL_SECONDS)
+        if daily is not None:
+            try:
+                await daily()
+            except Exception:  # 循环停了就再也不备份、不清理, 到重启为止
+                logger.error("daily database backup check failed", exc_info=True)
+        if waited >= RUN_INTERVAL_SECONDS:
+            runner.request()
+            waited = 0.0
+        await asyncio.sleep(DAILY_CHECK_SECONDS)
+        waited += DAILY_CHECK_SECONDS
 
 
 def report_cleanup(alerts: AlertBoard, run: LastRun) -> None:

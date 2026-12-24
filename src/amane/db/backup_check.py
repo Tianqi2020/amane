@@ -6,11 +6,13 @@ import hashlib
 import re
 import sqlite3
 import stat
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import quote
+
+from .backup_judge import FILLED_COLUMNS
 
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 _MINOR = re.compile(r"(NULL|NUMERIC|TEXT|non-\w+) value in |CHECK constraint failed in ")
@@ -56,7 +58,22 @@ def row_counts(conn: sqlite3.Connection) -> dict[str, int]:
         for row in conn.execute("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table'")
         if not row[0].startswith("sqlite_")
     ]
-    return {name: _count(conn, name) for name in names}
+    return {name: _count(conn, name) for name in names} | filled_counts(conn, names)
+
+
+def filled_counts(conn: sqlite3.Connection, tables: Collection[str]) -> dict[str, int]:
+    """``FILLED_COLUMNS`` 里各列有值的行数; 没有的列不算."""
+    found: dict[str, int] = {}
+    for table, columns in FILLED_COLUMNS.items():
+        if table not in tables:
+            continue
+        present = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')}
+        for column in columns:
+            if column not in present:
+                continue
+            query = f'SELECT count(*) FROM "{table}" WHERE "{column}" IS NOT NULL AND "{column}" NOT IN (\'\', \'[]\')'
+            found[f"{table}#{column}"] = conn.execute(query).fetchone()[0]
+    return found
 
 
 def _version(conn: sqlite3.Connection, rows: dict[str, int]) -> str:

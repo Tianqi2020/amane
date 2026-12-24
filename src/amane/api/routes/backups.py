@@ -7,14 +7,20 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ...app.backup_janitor import backup_policy
-from ...db.backup_judge import Verdict
+from ...db import backup_trash
+from ...db.backup_judge import Pin, Verdict
 from ...db.backup_retention import (
+    BACKUP_DIRNAME,
     CheckState,
+    ConfirmError,
     DropReason,
     KeepReason,
     RetentionWarning,
+    SeenPin,
     WarningCode,
+    confirm_lost,
     confirm_pin,
+    confirm_preview,
     get_cleanup_runner,
     plan_retention,
     read_cleanup_log,
@@ -22,6 +28,36 @@ from ...db.backup_retention import (
 from ..deps import RuntimeDep
 
 router = APIRouter(prefix="/data-usage/backups", tags=["data-usage"])
+
+
+class BackupPinTable(BaseModel):
+    table: str
+    before: int
+    after: int
+
+
+class BackupPin(BaseModel):
+    at: datetime
+    """最早发现变少的那份备份的时间."""
+    tables: list[BackupPinTable]
+    items: list[str] = []
+    """按条目比出的无故不见 (最多 20 个)."""
+
+
+class BackupPinSeen(BackupPin):
+    """页面上显示的那次变少: 和现状不一致时拒绝."""
+
+    name: str
+    """钉住的那份备份 (相对数据目录的路径)."""
+
+
+class BackupConfirmPreview(BaseModel):
+    would_delete: list[str]
+    auto_enabled: bool
+
+
+def _seen(body: BackupPinSeen) -> SeenPin:
+    return SeenPin(body.name, body.at, {t.table: (t.before, t.after) for t in body.tables})
 
 
 class BackupEntry(BaseModel):
@@ -37,8 +73,8 @@ class BackupEntry(BaseModel):
     """``None`` 表示还没检查过 (下次清理时检查)."""
     verdict: Verdict | None = None
     """完整 / 内容变少 / 缺表."""
-    pinned: bool = False
-    """内容变少之前的最后一份好备份, 不清; 用户可以确认那次变少是正常的."""
+    pin: BackupPin | None = None
+    """钉住不清的原因; 用户可以确认这些表的变少是正常的."""
 
 
 class BackupWarning(BaseModel):
@@ -48,6 +84,8 @@ class BackupWarning(BaseModel):
     before: int = 0
     after: int = 0
     at: datetime | None = None
+    recorded: int = 0
+    """少掉的里面有删除记录的条数."""
 
 
 class BackupCleanupRecord(BaseModel):
@@ -59,11 +97,26 @@ class BackupCleanupRecord(BaseModel):
     """写下记录后没删成时为假."""
 
 
+class BackupTrashItem(BaseModel):
+    """清掉后放在回收文件夹里的一份; 要用就把它移回 ``<数据目录>/<file>``."""
+
+    file: str
+    """原来的位置 (相对数据目录)."""
+    path: str
+    """现在的位置 (相对数据目录)."""
+    size_bytes: int
+    moved_at: datetime
+    purge_at: datetime
+    """到这时才真删 (超过回收文件夹上限时最旧的会提前)."""
+
+
 class BackupListResponse(BaseModel):
     entries: list[BackupEntry]
     warnings: list[BackupWarning]
     recent: list[BackupCleanupRecord]
     """最近的清理记录, 新的在前."""
+    trash: list[BackupTrashItem]
+    """回收文件夹里的, 最早移走的在前; 不算进总量上限."""
     auto_enabled: bool
 
 
@@ -94,6 +147,17 @@ def _warning(warning: RetentionWarning) -> BackupWarning:
         before=warning.before,
         after=warning.after,
         at=warning.at,
+        recorded=warning.recorded,
+    )
+
+
+def _pin(pin: Pin | None) -> BackupPin | None:
+    if pin is None:
+        return None
+    return BackupPin(
+        at=pin.at,
+        tables=[BackupPinTable(table=t, before=b, after=a) for t, (b, a) in pin.tables.items()],
+        items=list(pin.items),
     )
 
 
@@ -128,6 +192,7 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
     data_dir = runtime.config.cold.data_dir
     plan = await asyncio.to_thread(plan_retention, data_dir, backup_policy(hot.backup))
     records = await asyncio.to_thread(read_cleanup_log, data_dir)
+    trash = await asyncio.to_thread(backup_trash.listing, data_dir / BACKUP_DIRNAME)
     return BackupListResponse(
         entries=[
             BackupEntry(
@@ -140,7 +205,7 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
                 drop_reason=e.drop_reason,
                 checked=e.checked,
                 verdict=e.verdict,
-                pinned=e.pinned,
+                pin=_pin(plan.pins.get(e.name)),
             )
             for e in plan.entries
         ],
@@ -149,22 +214,50 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
             BackupCleanupRecord(time=r.time, file=r.file, size_bytes=r.size_bytes, reason=r.reason, deleted=r.deleted)
             for r in records
         ],
+        trash=[
+            BackupTrashItem(
+                file=item.file,
+                path=item.path.relative_to(data_dir).as_posix(),
+                size_bytes=item.size,
+                moved_at=item.moved_at,
+                purge_at=item.purge_at,
+            )
+            for item in trash
+        ],
         auto_enabled=hot.backup.enabled,
     )
 
 
-class BackupConfirmRequest(BaseModel):
-    name: str
-    """钉住的那份备份 (相对数据目录的路径)."""
+@router.post("/confirm-preview")
+async def preview_database_backup_confirm(body: BackupPinSeen, runtime: RuntimeDep) -> BackupConfirmPreview:
+    """确认之后哪几份以后会被清掉 (只算)."""
+    data_dir = runtime.config.cold.data_dir
+    policy = backup_policy(runtime.config.hot.backup)
+    try:
+        names = await asyncio.to_thread(confirm_preview, data_dir, _seen(body), policy)
+    except ConfirmError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
+    return BackupConfirmPreview(would_delete=names, auto_enabled=runtime.config.hot.backup.enabled)
 
 
 @router.post("/confirm", status_code=204)
-async def confirm_database_backup_change(body: BackupConfirmRequest, runtime: RuntimeDep) -> None:
-    """确认这份备份之后行数变少是正常变化: 解除钉住, 之后从变少后的那份起比."""
+async def confirm_database_backup_change(body: BackupPinSeen, runtime: RuntimeDep) -> None:
+    """确认这几张表的变少是正常的: 只记下来, 清理照原来的时间做 (自动清理关着就不删).
+
+    409: ``changed`` 页面上看到的已经过时, ``busy`` 正在清理.
+    """
     data_dir = runtime.config.cold.data_dir
     policy = backup_policy(runtime.config.hot.backup)
-    if not await asyncio.to_thread(confirm_pin, data_dir, body.name, policy):
-        raise HTTPException(status_code=404, detail="backup is not pinned")
-    runner = get_cleanup_runner()
-    if runner is not None:
-        runner.request(manual=True)
+    try:
+        await asyncio.to_thread(confirm_pin, data_dir, _seen(body), policy)
+    except ConfirmError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
+
+
+@router.post("/confirm-lost", status_code=204)
+async def confirm_database_backup_records_lost(runtime: RuntimeDep) -> None:
+    """钉住记录丢了: 用户看过备份明细后让清理继续. 409: ``changed`` 没有这回事, ``busy`` 正在清理."""
+    try:
+        await asyncio.to_thread(confirm_lost, runtime.config.cold.data_dir)
+    except ConfirmError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
