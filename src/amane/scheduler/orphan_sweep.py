@@ -2,7 +2,8 @@
 另外启动后与每天各查一次补漏.
 
 判定与维护页的整类清理完全相同 (``scan_orphans``: 收藏、锁定、清单、标记、真值列里还有名字的照旧保留), 做法也相同: 只在没有排队 / 运行中的
-任务时删 (有就下一轮再来), 删前备份数据库并把删掉的整行写进 ``archive/``; 没有可删的不备份.
+任务时删 (有就下一轮再来), 删前备份数据库并把删掉的整行写进 ``archive/`` (提交前写, 写不进就回滚); 没有可删的不备份.
+连续出错时隔 1 小时、之后每天再试 (不每 10 分钟备份一次整库), 并进告警栏.
 """
 
 import asyncio
@@ -12,9 +13,10 @@ from pathlib import Path
 
 import structlog
 
+from .. import failures
 from ..db.orphan_archive import write_orphan_archive
 from ..db.orphan_requests import request_orphan_sweep, take_orphan_sweep_request
-from ..db.repos.orphans import OrphanCleanupBusy
+from ..db.repos.orphans import OrphanCleanupBusy, OrphanKindScan
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 
@@ -24,6 +26,8 @@ __all__ = ["CHECK_INTERVAL_SECONDS", "DAILY_SECONDS", "OrphanSweep", "request_on
 
 CHECK_INTERVAL_SECONDS = 600.0
 DAILY_SECONDS = 86400.0
+_RETRY_AFTER = (3600.0, DAILY_SECONDS)
+"""连续第 1 次、第 2 次起出错后隔多久再试."""
 _BACKUP_KEEP = 3
 _ARCHIVE_DIRNAME = "archive"
 
@@ -43,41 +47,57 @@ class OrphanSweep:
         self._data_dir = data_dir
         self._clock = clock
         self._last: float | None = None
+        self._failed = 0
+        self._retry_at = 0.0
 
     async def tick(self) -> int:
-        """到了每天一次的时间或有请求时清一次; 返回删掉的条数. 有任务在排队 / 运行时什么都不做, 请求留着."""
+        """到了每天一次的时间或有请求时清一次; 返回删掉的条数. 有任务在排队 / 运行、或上次出错还没到重试时间时什么都不做, 请求留着."""
+        if self._clock() < self._retry_at:
+            return 0
         due = self._last is None or self._clock() - self._last >= DAILY_SECONDS
         requested = take_orphan_sweep_request()
         if not (due or requested):
             return 0
-        if await self._repo.has_active_tasks():
-            if requested:
-                request_orphan_sweep()
-            return 0
-        if not any(scan.items for scan in await self._repo.find_orphan_facets()):
-            self._last = self._clock()
-            return 0
         try:
-            backup = await asyncio.to_thread(
-                backup_sqlite_database,
-                self._db_path,
-                dest_dir=self._data_dir / BACKUP_DIRNAME,
-                keep=_BACKUP_KEEP,
-                label="orphan-sweep",
-            )
-        except Exception:
-            logger.error("orphan sweep backup failed, nothing deleted", exc_info=True)
-            backup = None
-        if backup is None:
-            request_orphan_sweep()
-            return 0
-        try:
-            scans = await self._repo.delete_orphan_facets()
+            total = await self._sweep()
         except OrphanCleanupBusy:
             request_orphan_sweep()
             return 0
+        except Exception as exc:
+            request_orphan_sweep()
+            self._retry_at = self._clock() + _RETRY_AFTER[min(self._failed, len(_RETRY_AFTER) - 1)]
+            self._failed += 1
+            logger.error("orphan sweep failed, nothing deleted", attempts=self._failed, exc_info=True)
+            failures.note(
+                "orphan_sweep", "空条目清理没做成, 什么都没删", exc, threshold=1, hint="1 小时后、之后每天再试"
+            )
+            return 0
+        self._failed, self._retry_at = 0, 0.0
+        failures.ok("orphan_sweep")
+        return total
+
+    async def _sweep(self) -> int:
+        if await self._repo.has_active_tasks():
+            raise OrphanCleanupBusy
+        if not any(scan.items for scan in await self._repo.find_orphan_facets()):
+            self._last = self._clock()
+            return 0
+        backup = await asyncio.to_thread(
+            backup_sqlite_database,
+            self._db_path,
+            dest_dir=self._data_dir / BACKUP_DIRNAME,
+            keep=_BACKUP_KEEP,
+            label="orphan-sweep",
+        )
+        if backup is None:
+            raise OSError("数据库备份失败")
+        written: list[Path | None] = []
+
+        def archive(scans: list[OrphanKindScan]) -> None:
+            written.append(write_orphan_archive(self._data_dir / _ARCHIVE_DIRNAME, scans))
+
+        scans = await self._repo.delete_orphan_facets(before_commit=archive)
         self._last = self._clock()
-        archive = await asyncio.to_thread(write_orphan_archive, self._data_dir / _ARCHIVE_DIRNAME, scans)
         deleted = {str(scan.kind): [f"{item.id}:{item.name}" for item in scan.items] for scan in scans if scan.items}
         total = sum(len(names) for names in deleted.values())
         if total:
@@ -86,7 +106,7 @@ class OrphanSweep:
                 total=total,
                 deleted=deleted,
                 backup=str(backup),
-                archive=str(archive) if archive else None,
+                archive=str(written[0]) if written and written[0] else None,
             )
         return total
 
