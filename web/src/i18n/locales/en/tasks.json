@@ -850,6 +850,7 @@
     "running": "Running",
     "done": "Done",
     "failed": "Failed",
+    "cancelled": "Cancelled",
     "doneFailed": "Done, {{count}} follow-up failed",
     "doneFailed_one": "Done, {{count}} follow-up failed",
     "doneFailed_other": "Done, {{count}} follow-ups failed",

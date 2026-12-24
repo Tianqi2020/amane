@@ -7,7 +7,13 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 
 from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
-from ...db.models import RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY, Task, TaskErrorKind  # (fork)
+from ...db.models import (  # (fork)
+    RESULT_ERROR_KIND_KEY,
+    RESULT_RETRIED_BY_KEY,
+    Task,
+    TaskErrorKind,
+    is_cancel_error,
+)
 from ...handlers import (
     ActorDupMergePayload,
     ActorDupMergeResult,
@@ -102,12 +108,14 @@ def task_error_kind(task: Task) -> TaskErrorKind | None:  # (fork)
 
 
 class TaskChildStatusCounts(BaseModel):
-    """直接后继按状态计数. 四字段之和等于 child_count."""
+    """直接后继按状态计数. 各字段之和等于 child_count."""
 
     queued: int = 0
     running: int = 0
     done: int = 0
     failed: int = 0
+    cancelled: int = 0  # (fork)
+    """已取消的 (库里是 failed + 取消文案), 不计入 failed."""
 
 
 TaskResultPayload = Annotated[
@@ -171,6 +179,8 @@ class TaskListItem(BaseModel):
     id: int
     type: TaskType
     status: TaskStatus
+    cancelled: bool = False  # (fork)
+    """取消的任务 (用户或系统, 库里是 failed + 取消文案): 界面显示「已取消」, 不当失败."""
     title: str | None = None
     """scrape / discard→番号, actor_scrape→演员名, refresh/organize/trash→库名."""
     error: str | None = None
@@ -200,6 +210,11 @@ class TaskListItem(BaseModel):
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _mark_cancelled(self) -> Self:  # (fork)
+        self.cancelled = self.status is TaskStatus.FAILED and is_cancel_error(self.error)
+        return self
 
 
 class TaskChildItem(TaskListItem):

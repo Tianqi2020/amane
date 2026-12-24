@@ -132,13 +132,14 @@ async def _task_titles(repo: RepoDep, tasks: Sequence[Task]) -> dict[int, str | 
     return out
 
 
-def _child_status(counts: dict[TaskStatus, int] | None) -> TaskChildStatusCounts:
+def _child_status(counts: dict[TaskStatus, int] | None, cancelled: int = 0) -> TaskChildStatusCounts:
     counts = counts or {}
     return TaskChildStatusCounts(
         queued=counts.get(TaskStatus.QUEUED, 0),
         running=counts.get(TaskStatus.RUNNING, 0),
         done=counts.get(TaskStatus.DONE, 0),
-        failed=counts.get(TaskStatus.FAILED, 0),
+        failed=counts.get(TaskStatus.FAILED, 0) - cancelled,  # (fork)
+        cancelled=cancelled,
     )
 
 
@@ -149,6 +150,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     """
     titles = await _task_titles(repo, tasks)
     status_map = await repo.child_status_counts([t.id for t in tasks if t.id is not None])
+    cancelled_map = await repo.cancelled_child_counts([t.id for t in tasks if t.id is not None])  # (fork)
     descendant_map = await repo.descendant_counts(
         [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
     )
@@ -159,12 +161,14 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     rescue_failed_ids = await repo.rescue_failed_task_ids([t.id for t in tasks if t.id is not None])  # (fork)
     items: list[T] = []
     for t in tasks:
-        child_status = _child_status(status_map.get(t.id) if t.id is not None else None)
+        child_status = _child_status(
+            status_map.get(t.id) if t.id is not None else None, cancelled_map.get(t.id or 0, 0)
+        )
         items.append(
             to_resp(model, t).model_copy(
                 update={
                     "title": titles.get(t.id) if t.id is not None else None,
-                    "child_count": child_status.queued + child_status.running + child_status.done + child_status.failed,
+                    "child_count": sum(child_status.model_dump().values()),  # (fork) 含已取消
                     "child_status": child_status,
                     "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
                     "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,

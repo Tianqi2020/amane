@@ -775,6 +775,7 @@
     "running": "运行中",
     "done": "已完成",
     "failed": "失败",
+    "cancelled": "已取消",
     "doneFailed": "已完成, 后续失败 {{count}}",
     "donePending": "已完成, 后续排队 {{count}}"
   },
