@@ -28,7 +28,12 @@ from typing import TYPE_CHECKING, Literal
 from ..db.models import TaskType
 from .recompute import RESULTS as RECOMPUTE_RESULTS
 from .rule_changes_facet import FACET_RULES  # (fork) 分类规则登记数据
-from .rule_changes_movie import MOVIE_RULES, MOVIE_RULES_AFTER, MOVIE_RULES_REPARSE  # (fork) 影片规则登记数据
+from .rule_changes_movie import (
+    MOVIE_RULES,
+    MOVIE_RULES_AFTER,
+    MOVIE_RULES_REFETCH,
+    MOVIE_RULES_REPARSE,
+)  # (fork) 影片规则登记数据
 from .rule_reruns import first_seen_times, rerun_rule_ids
 from .store import JUDGMENTS
 
@@ -60,6 +65,8 @@ class RuleChange:
     用到演员重算结果的影片规则要在演员做完之后再重算一遍. 为空 = 不等."""
     reparse: tuple[str, ...] = ()
     """(fork) 解析代码改了的来源 (``rule_changes_movie.MOVIE_RULES_REPARSE``): 重算前先用存着的原文重新解析."""
+    refetch: tuple[str, ...] = ()
+    """(fork) 重算做完后要联网补取一次的兜底来源 (``rule_changes_movie.MOVIE_RULES_REFETCH``)."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -233,6 +240,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             rerun_task=TaskType.SCRAPE,
             after=MOVIE_RULES_AFTER.get(rule_id, ()),
             reparse=MOVIE_RULES_REPARSE.get(rule_id, ()),
+            refetch=MOVIE_RULES_REFETCH.get(rule_id, ()),
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),

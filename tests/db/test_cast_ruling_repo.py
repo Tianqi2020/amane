@@ -69,3 +69,20 @@ async def test_closed_row_stays_closed_until_its_sources_change(repo: Repository
     assert [r.status for r in await repo.list_costar_records(meta.id)] == [CostarStatus.WITHDRAWN]
     await repo.replace_costar_records(meta.id, [{**entry, "status": "pending", "sources": ["javdb", "avbase"]}])
     assert [r.status for r in await repo.list_costar_records(meta.id)] == [CostarStatus.PENDING]
+
+
+@pytest.mark.asyncio
+async def test_films_waiting_for_a_cast_list(repo: Repository) -> None:
+    """只挑因为没拿到名单而定不下、快照里也没有该站名单的片."""
+    for number, reason, raw in (
+        ("XQ-101", "mirror_unchecked", {}),
+        ("XQ-102", "identity_ambiguous", {"sougouwiki_film": {"actors": [{"name": "山川三奈"}]}}),
+        ("XQ-103", "identity_ambiguous", {"sougouwiki_film": {"actors": []}}),
+        ("XQ-104", "single_source", {}),
+    ):
+        meta = await repo.upsert_metadata(number=number, raw=raw)
+        assert meta.id is not None
+        entry = {"name": "海野二葉", "status": "pending", "reason": reason, "sources": [], "groups": [], "written": {}}
+        await repo.replace_costar_records(meta.id, [entry])
+    found = await repo.films_waiting_for_cast_list("sougouwiki_film")
+    assert [number for number, *_ in found] == ["XQ-101", "XQ-103"]

@@ -2,6 +2,7 @@
 
 from amane.aggregate.actor_merge import ActorEntity
 from amane.aggregate.cast_ruling import PagePerson, declared_total, rule_cast, writing_key
+from amane.aggregate.engine import RescueTrigger, asked_rescue_sites, with_asked_sites
 from amane.crawlers.models import FilmActor
 
 
@@ -281,3 +282,14 @@ def test_pages_of_the_listing_site_do_not_confirm_the_list():
     pages = [PagePerson("青空一花", ("avbase",)), PagePerson("海野二葉", ("avbase",))]
     result = _rule(["はな"], {"dmm": ["はな"], "avbase": ["青空一花", "海野二葉"]}, pages=pages)
     assert not result.added and not result.removed
+
+
+def test_a_named_site_is_asked_even_without_a_trigger():
+    eligible = ["sougouwiki_film", "avwiki"]
+    assert with_asked_sites([], [], eligible) == ([], [])
+    with asked_rescue_sites(["sougouwiki_film"]):
+        assert with_asked_sites([], [], eligible) == ([RescueTrigger.COSTAR_GAP], ["sougouwiki_film"])
+        reasons = [RescueTrigger.NO_ACTORS]
+        assert with_asked_sites(reasons, ["avwiki"], eligible) == (reasons, ["avwiki", "sougouwiki_film"])
+    with asked_rescue_sites(["javdb"]):
+        assert with_asked_sites([], [], eligible) == ([], [])

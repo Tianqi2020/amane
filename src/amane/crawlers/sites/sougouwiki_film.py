@@ -1,13 +1,15 @@
 """素人系総合 wiki (seesaawiki.jp 上的 sougouwiki) 按作品查: 兜底来源 (第三段), 补出演者 / 标题 / 发售日.
 
 和演员资料来源 (``crawlers/actor/sites/sougouwiki``, ``SiteName.SOUGOUWIKI``) 是两个来源, 只复用它的 EUC-JP 页名编码与演员页 / 跳转页解析.
-robots 禁 ``/*search?`` ``/*/e/`` ``/*/diff/`` ``/wiki/``, 所以**只取 ``/d/`` 页**; 每部最多 ``MAX_REQUESTS`` 次请求, 同主机的请求
+robots 禁 ``/*search?`` ``/*/e/`` ``/*/diff/`` ``/wiki/``, 所以**只取 ``/d/`` 页**; 演员页 / 厂牌页 / 系列页每段有自己的请求上限, 同主机的请求
 (含演员资料来源) 经主机门合计不快于每 ``MIN_INTERVAL`` 秒一次.
+
+演员页没有本片、或条目没写出演者时, 接着走路径 B, 再查系列页 (页名 = 参照的系列名).
 
 - 路径 A (参照里有非男优的演员名时优先): 取演员页 ``/d/<演员名>`` (改名的跳转页跟一次). **演员页的作品条目里列出了本次番号才算命中**
   (同名不同人的页面不会列出它), 页面标题里的艺名之一也必须与演员名相同. 作品条目是「日期 番号」一行、下一行标题, 可能有「出演者：A ／ B」; 没有这一行时
   出演者留空 (页面主人不算整份名单).
-- 路径 B (没有演员名时): 厂牌页 ``/d/<厂牌名>`` (取参照的 レーベル, 其次片商) 列出号段子页 (「S1 NO.1 STYLE 21」= SSIS 001〜200);
+- 路径 B: 厂牌页 ``/d/<厂牌名>`` (取参照的 レーベル, 其次片商) 列出号段子页 (「S1 NO.1 STYLE 21」= SSIS 001〜200);
   选覆盖本番号的子页取一次, 表格行是「品番 / 标题 / 出演者 / 发售日」. 厂牌页本身若就是作品表则直接找; 解析不出号段子页时放弃, 不猜页名.
   出演栏写「?」= 没有演员信息 (不当作名字); 品番格里带「出演順」时演员顺序即出演顺序.
   wiki 上还没有页面的演员: 名字是普通文字 (常是灰字黄底), 后面跟一个「?」新建链接 (``/e/add?pagename=<名字>``);
@@ -46,7 +48,9 @@ if TYPE_CHECKING:
 HOST = SEESAAWIKI_HOST
 MIN_INTERVAL = SEESAAWIKI_INTERVAL
 MAX_REQUESTS = 3
-"""每部最多请求次数."""
+"""演员页一段、厂牌页一段各自最多请求次数."""
+SERIES_REQUESTS = 2
+"""系列页一段最多请求次数."""
 CACHE_TTL = 3600.0
 
 _DATE = re.compile(r"(\d{4})[/.\-](\d{1,2})[/.\-](\d{1,2})")
@@ -310,6 +314,10 @@ class _Budget:
     def spend(self) -> None:
         self.used += 1
 
+    def fresh(self, total: int) -> _Budget:
+        """下一段的额度 (演员页 / 厂牌页 / 系列页各算各的), 截到的页面仍记在一起."""
+        return _Budget(total, pages_by_url=self.pages_by_url)
+
 
 class SougouWikiFilmCrawler(Crawler):
     """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对才补空字段."""
@@ -339,11 +347,16 @@ class SougouWikiFilmCrawler(Crawler):
         budget = _Budget(MAX_REQUESTS)
         reference = query.partial_result
         names = [a.name for a in (reference.actors if reference else ()) if a.name and a.gender != ActorGender.MALE]
-        if names:
-            found = await self._by_actor(query.number, names, budget)
-        else:
+        found = await self._by_actor(query.number, names, budget) if names else None
+        # (fork) 演员页没有这部片、或条目没写出演者: 接着查厂牌页 (号段子页), 再查系列页; 都没有时保留演员页的命中
+        if found is None or not found.actors:
             labels = [x for x in ((reference.publisher, reference.studio) if reference else ()) if x]
-            found = await self._by_label(query.number, list(dict.fromkeys(labels)), budget)
+            table = await self._by_label(query.number, list(dict.fromkeys(labels)), budget.fresh(MAX_REQUESTS))
+            if (table is None or not table.actors) and reference and reference.series:
+                series = await self._by_label(query.number, [reference.series], budget.fresh(SERIES_REQUESTS))
+                table = series or table
+            if table is not None and (table.actors or found is None):
+                found = table
         # 只留最后命中的那一页 (演员页 / 号段子页): 走过的跳转页、对不上的演员页、厂牌总览页不算这部片的原文, 没命中则一页都不留
         keep = budget.pages_by_url.get(found.source_url or "", []) if found is not None else []
         kept = {id(page) for page in keep}
