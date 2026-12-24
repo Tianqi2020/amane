@@ -33,6 +33,10 @@ from .rows import (
 from .store import MASKED, is_hidden, read_archive, undo_dir
 
 _BOOKKEEPING = frozenset({"updated_at"})
+_ADOPT = {"libraries": "path", "media_files": "path"}
+"""写回前按这一列找现成的行: 删库后按原路径重建、文件重新扫描过, 绑定要对到现在的行上."""
+_FILE_FACTS = frozenset({"id", "path", "path_key", "library_id", "oshash", "size", "created_at", "updated_at"})
+"""认领现成的文件行时不动的列: 身份与磁盘上量出来的."""
 _GONE = object()
 
 
@@ -141,6 +145,9 @@ class _Restorer:
             ):
                 self.miss(table, original, f"{column} 指向的对象已经不在库里")
                 return
+        if (natural := _ADOPT.get(table)) and (found := await find_row(self.session, table, {natural: row[natural]})):
+            await self.adopt(table, original, row, found, root)
+            return
         for column in [c for c, v in row.items() if is_hidden(v)]:
             row[column] = row[column].get(MASKED)  # 整列是密钥的置空; 地址 / JSON 里只少了密钥那部分
             if table == "feeds":
@@ -162,6 +169,31 @@ class _Restorer:
         self.result.restored += 1
         self.result.inserted.append((table, row, root))
         self.recorder.add({"t": table, "before": None, "after": row, "root": root})
+
+    async def adopt(
+        self, table: str, original: Mapping[str, Any], saved: Mapping[str, Any], current: dict[str, Any], root: bool
+    ) -> None:
+        """同路径的行已经在: 文件行没绑影片时把绑定与判定放回去; 库的设置保留现在的, 不同的列出来."""
+        self.ids[(table, original["id"])] = current["id"]
+        if table == "libraries":
+            for column, value in saved.items():
+                kept = column not in _FILE_FACTS and column in current and not is_hidden(value)
+                if kept and not _same(current[column], value):
+                    self.skip(table, current["id"], column, "同一路径的库已经重建, 保留现在的设置")
+            return
+        if current["metadata_id"] is not None:
+            if saved["metadata_id"] not in (None, current["metadata_id"]):
+                self.skip(table, current["id"], "metadata_id", "之后又绑到别的影片上, 保留现在的值")
+            return
+        values = {c: v for c, v in saved.items() if c not in _FILE_FACTS and c in current and not _same(current[c], v)}
+        if not values:
+            return
+        await update_row(self.session, table, {"id": current["id"]}, values)
+        self.result.restored += 1
+        self.recorder.add({"t": table, "before": current, "after": {**current, **values}, "root": root})
+
+    def skip(self, table: str, row_id: Any, column: str, reason: str) -> None:
+        self.result.skipped.append({"table": table, "id": row_id, "column": column, "reason": reason})
 
     async def locate(self, table: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
         """按唯一键找 (编号可能已换: 文件重新扫描过), 没有唯一键按主键."""

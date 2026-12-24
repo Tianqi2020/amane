@@ -41,7 +41,12 @@ def references(name: str) -> tuple[tuple[str, str], ...]:
     out = {fk.parent.name: fk.column.table.name for fk in table.foreign_keys}
     for column in table.columns:
         target = SOFT_REFERENCES.get(column.name)
-        if target and column.name not in out and target != name and target in SQLModel.metadata.tables:
+        if (
+            target
+            and column.name not in out
+            and (target != name or column.name != "library_id")
+            and target in SQLModel.metadata.tables
+        ):
             out[column.name] = target
     return tuple(sorted(out.items()))
 

@@ -82,7 +82,11 @@ class Recorder:
                 continue
             for child, column in referencing(name):
                 if found := await select_rows(self._session, child, column, ids):
-                    queue.append((child, found))
+                    if child == name:
+                        for row in found:
+                            seen.setdefault(_key(name, row), row)
+                    else:
+                        queue.append((child, found))
         return seen
 
     async def _note_parents(self, table: str, rows: list[dict[str, Any]]) -> None:
