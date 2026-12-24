@@ -12,6 +12,7 @@ from .models import MediaMetadata, SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork, R18WorkTraits
+from .series_facts import WorkFact, WorkKey, work_facts
 from .series_kinds import RELEVANT_CATEGORY_IDS
 from .series_numbers import fill_gaps as _fill_gaps
 from .series_numbers import listed_number, normalize_works
@@ -24,6 +25,15 @@ from .sites.mgstage_series import fetch_series_works, fetch_work_detail
 from .work_number import canonical_number
 
 logger = structlog.get_logger()
+
+
+class SeriesLookupError(Exception):
+    """(fork) 官方资料库这一步查失败 (和「查不到」分开). ``works`` 是其它来源已经取到的作品."""
+
+    def __init__(self, step: str, works: Sequence[SeriesWork] = ()) -> None:
+        super().__init__(f"官方资料库{step}没查成, 稍后再试")
+        self.step = step
+        self.works = list(works)
 
 
 class SeriesCatalogSource:
@@ -62,15 +72,15 @@ class SeriesCatalogSource:
         return SeriesRef(id=str(named.id), name=named.name_ja or named.name_en or "")
 
     async def r18_maker_series(self, number: str) -> list[SeriesRef]:
-        """(fork) 番号所属片商在 r18 镜像里的全部系列 (日文名); 镜像未配置或查询失败时为空, 不抛错."""
+        """(fork) 番号所属片商在 r18 镜像里的全部系列 (日文名); 镜像未配置时为空, 查询失败抛 ``SeriesLookupError``."""
         if self._r18_db is None:
             return []
         try:
             async with self._r18_db.session() as session:
                 found = await R18Repository(session).list_maker_series(number)
-        except Exception:
+        except Exception as e:
             logger.warning("r18 maker series lookup failed", number=number, exc_info=True)
-            return []
+            raise SeriesLookupError("片商系列列表查询") from e
         return [SeriesRef(id=str(s.id), name=s.name_ja) for s in found if s.id is not None and s.name_ja]
 
     async def dmm_series(self, content_id: str) -> SeriesRef | None:
@@ -84,6 +94,7 @@ class SeriesCatalogSource:
     async def list_works(self, series_id: str) -> list[SeriesWork]:
         """系列全部作品. DMM 失败抛 ``SourceError``; r18 只补充, 失败不影响结果. 同番号以 DMM 的行为准.
 
+        (fork) 官方资料库查失败抛 ``SeriesLookupError`` (带上 DMM 的作品), 调用方据此不改在列标记.
         (fork) 配信柜台一部都没有时改取通販柜台的系列一览 (只在通販挂了系列的作品). 通販系列页已被 DMM 删除 (404) 时以 r18 镜像的作品为准,
         镜像也没有才抛错; 403、超时、空白页是没取到, 不等于系列已删除, 照常抛错. DMM 给同一系列开了两个 ID 的, 另一个的作品也并进来 (``series_twins``).
         """
@@ -97,7 +108,7 @@ class SeriesCatalogSource:
                     raise
                 removed = e
         works = _merge(rows)
-        extras = await self._r18_works(series_id)
+        extras, failed = await self._r18_works(series_id)
         if removed is not None:
             if not extras:
                 raise removed
@@ -105,34 +116,55 @@ class SeriesCatalogSource:
         for extra in extras:
             known = works.get(extra.number)
             works[extra.number] = extra if known is None else _fill_gaps(known, extra)
-        return [_landscape_cover(work) for work in _one_per_work(works).values()]
+        found = [_landscape_cover(work) for work in _one_per_work(works).values()]
+        if failed is not None:
+            raise SeriesLookupError(failed, found)
+        return found
 
     async def work_traits(self, content_ids: Sequence[str]) -> dict[str, R18WorkTraits] | None:
-        """按 content_id 取 r18 镜像里的片长与种类判定用的分类; 镜像未配置或查询失败返回 None (调用方按只有标题规则处理), 不抛错."""
+        """按 content_id 取 r18 镜像里的片长与种类判定用的分类; 镜像未配置返回 None (调用方按只有标题规则处理), 查询失败抛
+        ``SeriesLookupError``."""
         if self._r18_db is None:
             return None
         try:
             async with self._r18_db.session() as session:
                 return await R18Repository(session).work_traits(content_ids, sorted(RELEVANT_CATEGORY_IDS))
-        except Exception:
+        except Exception as e:
             logger.warning("r18 work traits failed", exc_info=True)
-            return None
+            raise SeriesLookupError("片长与分类查询") from e
 
-    async def _r18_works(self, series_id: str) -> list[SeriesWork]:
-        if self._r18_db is None or not series_id.isdecimal():
+    async def work_facts(self, keys: Sequence[WorkKey]) -> list[WorkFact]:
+        """(fork) 按作品编号从 r18 镜像补片长、发售日、演员 (``series_facts.py``); 镜像未配置时为空, 查询失败抛 ``SeriesLookupError``."""
+        if self._r18_db is None or not keys:
             return []
+        try:
+            async with self._r18_db.session() as session:
+                rows = await R18Repository(session).work_products(
+                    [k.content_id for k in keys if k.content_id], [k.number for k in keys]
+                )
+        except Exception as e:
+            logger.warning("r18 work facts failed", exc_info=True)
+            raise SeriesLookupError("作品资料查询") from e
+        return work_facts(keys, rows)
+
+    async def _r18_works(self, series_id: str) -> tuple[list[SeriesWork], str | None]:
+        """(作品, 没查成的那一步)."""
+        if self._r18_db is None or not series_id.isdecimal():
+            return [], None
         try:
             async with self._r18_db.session() as session:
                 rows = await R18Repository(session).list_series_works(int(series_id))
         except Exception:
             logger.warning("r18 series works failed", series_id=series_id, exc_info=True)
-            return []
+            return [], "作品查询"
+        failed = None
         try:  # (fork) 分开查: 同名系列查不到时不连累本系列的作品
             async with self._r18_db.session() as session:
                 rows = [*rows, *await twin_works(R18Repository(session), int(series_id))]
         except Exception:
             logger.warning("r18 twin series lookup failed", series_id=series_id, exc_info=True)
-        return list(_merge([_r18_work(row) for row in rows]).values())
+            failed = "同名系列查询"
+        return list(_merge([_r18_work(row) for row in rows]).values()), failed
 
 
 def _merge(works: list[SeriesWork]) -> dict[str, SeriesWork]:

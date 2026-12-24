@@ -39,7 +39,6 @@ from ..parsing.genre_canon import (
     genre_key,
     learned_genre,
     learned_kind,
-    load_genres,
     load_seed,
 )
 from ..utils.name_key import match_key
@@ -77,7 +76,7 @@ def tag_target(hot: HotSettings) -> Language:
 
 
 async def genre_display_name(repo: Repository, target: Language, code: str) -> str:
-    """类别 ``code`` 在目标语言的当前显示名 (手动译名 > 界面改名 > 内置改写 > 原名)."""
+    """类别 ``code`` 在目标语言的当前显示名 (界面改名 > 内置改写 > 原名)."""
     service = GenreCanonService(repo, target, [], record_unknown=False)
     return (await service.canonicalizer()).display_name(code)
 
@@ -181,11 +180,8 @@ class GenreCanonService:
 
     async def canonicalizer(self) -> GenreCanonicalizer:
         if self._canon is None:
-            manual = await self._manual_names()
             overrides = self._overrides if self._overrides is not None else await self._repo.list_genre_name_overrides()
-            self._canon = GenreCanonicalizer(
-                self._target, mappings=self._ctx.mappings, overrides=overrides, manual_names=manual
-            )
+            self._canon = GenreCanonicalizer(self._target, mappings=self._ctx.mappings, overrides=overrides)
             for row in await self._repo.list_learned_genres():
                 try:
                     kind = GenreKind(row.kind)
@@ -193,6 +189,7 @@ class GenreCanonService:
                     logger.warning("learned genre has invalid kind, skipped", code=row.code, kind=row.kind)
                     continue
                 self._canon.add_learned(learned_genre(row.code, row.name, kind))
+            await self._add_manual_aliases(self._canon)
         return self._canon
 
     async def learn(self, pairs: Iterable[tuple[str, str]], number: str | None = None) -> int:
@@ -252,11 +249,13 @@ class GenreCanonService:
                 counts["plain"] += 1
         return counts
 
-    async def _manual_names(self) -> dict[str, str]:
-        """用户在译名表手定的类别译名 (按类别日文名查, 只取手动行): 类别代码 → 译名."""
-        genres = load_genres()
-        rows = await self._repo.get_tag_translations([match_key(g.ja) for g in genres], self._target)
-        return {g.code: row.translated for g in genres if (row := rows.get(match_key(g.ja))) is not None and row.manual}
+    async def _add_manual_aliases(self, canon: GenreCanonicalizer) -> None:
+        """(fork) 类别表 / 种子对原文有结论的标签, 归类与译名以类别表为准, 译名表里手改的译名不再盖过它.
+        手改的写法只当该类别的别名认: 库里已经改成手改译名的标签, 再收敛时换回类别名."""
+        rule = GenreCanonicalizer(self._target)
+        for row in await self._repo.list_manual_tag_translations(self._target):
+            decision = rule.decide(row.source)
+            canon.add_synonym(row.translated, decision)
 
     def forget(self, names: Iterable[str]) -> None:
         """名字的映射被改写后丢掉缓存, 下次 ``resolve`` 重新判定."""

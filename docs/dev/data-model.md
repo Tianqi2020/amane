@@ -170,6 +170,12 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 **关联口径**: 本地系列与清单的关联只在名字对得上时成立 (`crawlers/series_link.py`: 规范化后相同、包含或足够相似); 名字对不上、且清单上另有名字对得上的本地系列时是联动作品 (系列名取自别的站, DMM 登记在另一个系列下), 不关联、记为未解析. 无效关联 (系列没有影片、指向已删的系列或清单、联动作品错挂) 由全部刷新开头与 `prune_links` 任务清掉; 系列合并时关联随目标走, 不留重复. 刷新开头按影片快照里同名系列的 DMM 系列 ID 核对已有关联 (`handlers/series_link_check.py`): 不符且只指向一个 ID 的改关联, 定不下的保留并在 `error` 记原因, 与解析不出的一起列出. 同一片商的同名系列有两个 DMM 系列 ID 时, 清单把另一个的作品也并进来 (`crawlers/series_twins.py`), 关联仍只有一个. 清单不依赖本地系列关联存在, 总览与订阅 / 新片页按清单 id 也进得了详情 (`by-catalog`); 影片都没挂系列的, 依次在同一片商的 r18 镜像系列里按名字认 (`handlers/series_official_names.py::named_like`)、用本地影片反查清单 (名字对不上要求更严, 仍过联动作品判定, 见 `db/repos/series_catalog_links.py::catalog_by_films`); 只有片商官网叫法的系列由系列查重并进 DMM 叫法的那个 (依据是库里别的片两边都有, 不够的进待审), 不在刷新里处理. AI 重制 (cid 以 `ai` 结尾或标题带 AIリマスター) 判为重发, 不要求原片在清单里; 只剩非正片的清单总览默认不列, 开关显示. 总览每个清单带至多 3 部代表作候选 (`SeriesCatalogSummary.covers`: 正片里片库有的在前、新的在前, 取图口径同作品清单), 供海报模式用. 卡片是横框, 封面是竖图 (没出过 DVD 的作品) 时页面改用剧照, 再换下一部候选 (`web/src/components/series/series-work-cover.tsx`); 片库已有的作品带那部影片的剧照 (`library_still_urls`).
 
+**清单资料与查询失败** (fork): 片长以官方资料库为准 (`crawlers/series_facts.py`, 按作品编号认同一部), 发售日与演员只补空的; 实体发售日另存 `official_release`, 与清单日期相差超过 400 天时按它排序. 官方资料库**查不到**和**查失败**分开 (`crawlers/series.py::SeriesLookupError`): 查失败时刷新不改「来源已无」标记、种类不重判, 清单的刷新错误栏与任务结果的 `warnings` 写明哪一步.
+
+**换番号再发** (fork): 标题、出演者、片长都相同而番号字母段不同的两条只留一条正片; 出演者 1~2 位且只有标题像合集、没有合集分类的交大模型.
+
+**联动作品结论** (fork): 记依据 (`series_catalog_links.foreign_basis`: 判定规则版本 + 影片快照给的系列名与编号), 依据变了下次全量刷新重判.
+
 ## 刮削来历
 
 `scrape_provenance` 每部影片一行 (主键即 `metadata_id`, 外键 `ON DELETE CASCADE`), 记录各刮削步骤最近一次执行时所用设置的指纹与代码版本, 用于在改设置或升级代码后回答「哪些影片是按旧设置、旧代码得到的」. 步骤表是契约: `observability/provenance.py::STAGE_RULES` 列出每个步骤的设置路径 (路径取自 `HotSettings.model_dump(mode="json")`), 设置归属的增减必须同步修改该表; 不影响结果的设置 (网络、并发、日志、凭据) 不进任何步骤, 理由写在该模块注释中.
@@ -276,3 +282,9 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 **演员「各站已查、来源没有资料」(`actors.data_exhausted_at`)**: 演员刮削 (含 `offline` 离线重算, 同条件、不联网) 结束时, 该查的站都查过 (没有失败、没有退回旧快照), 有站点身份核对通过 (`accepted`), 而头像、生日、简介仍都为空 (单片演员、新人), 就记下判定时间; 之后不再满足则清掉. 期内 (`actor_scraping.cache_max_age_days`, 默认 30 天) 缓存复用不再因快照过期 / 没有取得时间重抓 (`ActorScrapeHandler._expired_snapshot_sites`), 满期照常重查. 演员列表 / 详情接口返回该字段; 演员详情在「暂无头像」处提示「各站已查, 来源没有」.
 
 **演员站点失败重排次数 (`actor_site_retries`)**: `(actor_id, site)` 主键, `retries` / `last_retry_at`; 见 task-system.md「演员站点失败定期重排」. 0 次的行 = 第一次请求就失败、没有快照可标. 站点后来取到数据或确定查无此人时清掉对应行.
+
+## 分类页的空条目与改动记录 (fork)
+
+- 影片删除、分类合并与批量删除、任务分组做完后置清理请求, `scheduler/orphan_sweep.py` 在队列空闲时按整类清理的同一判定 (`delete_orphan_facets`) 删掉, 另有每天一次补漏; 删前备份数据库并把整行写进 `archive/orphan-cleanup-*.jsonl`.
+- 类别表 / 种子有结论的标签以它为准: 手改译名只对表外标签生效, 手改过的写法当别名认. 经接口改映射、译名、类别显示名记进 `facet_rule_changes` (`GET /genres/changes`, `POST /genres/changes/{id}/revert`).
+- 拉丁写法的名字级牌子规则, 若别的站快照把它写给了别的牌子的片, 依据记 `ids_only`: 只给 r18dev 认出是该牌子的片套用.

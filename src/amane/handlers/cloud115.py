@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import structlog
@@ -24,6 +25,7 @@ from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
 from ..cloud115.versions import Versions
 from ..cloud115.web_api import RETRY_WAITS, WebApi
+from ..db.repos.cloud115 import library_key  # (fork)
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
@@ -278,10 +280,15 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
 
 async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str, Sequence[LibraryFilm]]) -> Plan:
     """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
+    classifier = Classifier.from_config(cfg)
+    rows = await repo.cloud115_files()
+    latest = await repo.cloud115_latest_scan()
+    if latest is not None and latest.rules_fp != classifier.fingerprint:
+        rows = _reclassified(rows, classifier)  # (fork) 预览不写库: 规则改过、索引还没写回时只在内存里按新规则算
     return await asyncio.to_thread(
         build_plan,
-        await repo.cloud115_files(),
-        Classifier.from_config(cfg),
+        rows,
+        classifier,
         scope=Scope.from_config(cfg),
         layout=ArchiveLayout.from_config(cfg),
         versions=Versions.from_config(cfg),
@@ -290,6 +297,26 @@ async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str
         packed=await repo.cloud115_packed_copies(),
         films=film_facts(films, await repo.cloud115_vr_films(), await repo.cloud115_listed_works()),
     )
+
+
+def _reclassified(rows: Sequence[FileRow], classifier: Classifier) -> list[FileRow]:
+    """(fork) 按新规则重算分类与番号, 返回副本 (口径同 ``cloud115_reclassify``)."""
+    out: list[FileRow] = []
+    for row in rows:
+        folders = [part for part in row.path.split("/")[1:-1] if part]
+        found = derive(classifier, row.name, row.size, is_dir=row.is_dir, folders=folders)
+        number = row.manual_number if row.manual_number is not None else found.number
+        out.append(
+            replace(
+                row,
+                category=found.category,
+                number=found.number,
+                number_from=found.number_from,
+                cd=found.cd,
+                match_key=library_key(number) if number else None,
+            )
+        )
+    return out
 
 
 async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFile]:

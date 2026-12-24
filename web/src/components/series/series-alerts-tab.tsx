@@ -17,7 +17,7 @@ import { downloadUi } from "@/components/downloads/download-state";
 import { useDownloadActions } from "@/components/downloads/use-download-actions";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
-import { formatReleaseYearMonth } from "@/lib/format-release";
+import { seriesWorkRelease } from "@/lib/format-release";
 import { invalidateSeriesQueries } from "./series-queries";
 import { SeriesWorkCover } from "./series-work-cover";
 
@@ -41,7 +41,7 @@ function AlertCard({
     discarded: false,
     download: item.download,
   });
-  const release = formatReleaseYearMonth(item.release);
+  const release = seriesWorkRelease(item);
   return (
     <Card padding={0} radius="md" withBorder h="100%" style={{ overflow: "hidden" }}>
       <SeriesWorkCover work={item} />
@@ -61,7 +61,7 @@ function AlertCard({
           </Text>
           {release && (
             <Text size="xs" c="dimmed">
-              {release}
+              {release.delivery ? t("deliveryStart", { date: release.date }) : release.date}
             </Text>
           )}
         </Group>

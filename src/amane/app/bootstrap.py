@@ -44,6 +44,8 @@ from ..handlers.discard_keys import backfill_discard_key_ids
 from ..handlers.duration_review import check_durations
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.genre_canon import tag_target  # (fork)
+from ..handlers.genre_manual_audit import settle_manual_genre_mappings  # (fork)
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
@@ -90,6 +92,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
+from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.service import WatcherService
@@ -197,6 +200,7 @@ class AppSession:
     _dedup_retry_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _model_rerun_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _rejudge_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _orphan_sweep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _image_upkeep_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
@@ -241,6 +245,10 @@ class AppSession:
             self._model_rerun_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._model_rerun_task
+        if self._orphan_sweep_task is not None:  # (fork)
+            self._orphan_sweep_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._orphan_sweep_task
         if self._name_localize_task is not None:  # (fork)
             self._name_localize_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -583,6 +591,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     else:
         logger.info("ratings recomputed", changed=rating_changed)
 
+    await settle_manual_genre_mappings(repo, tag_target(hot))  # (fork) 脚本写进的手工映射一次性核对; 须先于自动重跑
+
     await backfill_series_state(repo)  # (fork, 12-21 系列门槛) 补算存量系列的激活状态; 须先于 worker
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
@@ -610,7 +620,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         on_groups_settled=settled_hooks(
             *(
                 skip_while_holds_broken(repo, hook)  # (fork) 暂停处理清单坏着时不排自动重跑
-                for hook in (facet_rule_rerun.on_groups, post_batch_dedup.on_groups, outputs_stale_auto.on_groups)
+                for hook in (
+                    facet_rule_rerun.on_groups,
+                    post_batch_dedup.on_groups,
+                    outputs_stale_auto.on_groups,
+                    request_on_groups,  # 空条目清理
+                )
             )
         ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
         on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
@@ -812,6 +827,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
         rejudge_translations(repo, lineage_store, config.hot) if holds_ok else asyncio.sleep(0)
     )
+    orphan_sweep_task = asyncio.create_task(  # (fork) 没有影片用的空条目: 有请求时与每天各清一次
+        OrphanSweep(repo, cold.db_path, cold.data_dir).run() if holds_ok else asyncio.sleep(0)
+    )
 
     logger.info("amane service ready")
     return AppSession(
@@ -832,6 +850,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _dedup_retry_task=dedup_retry_task,  # (fork)
         _model_rerun_task=model_rerun_task,  # (fork)
         _rejudge_task=rejudge_task,  # (fork)
+        _orphan_sweep_task=orphan_sweep_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
         _loop_watch_task=loop_watch_task,  # (fork)
         _image_upkeep_task=image_upkeep_task,  # (fork)

@@ -111,6 +111,7 @@ from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
+from ..scheduler.orphan_sweep import request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.site_hold import session_unavailable  # (fork)
@@ -862,6 +863,7 @@ class AppRuntime:
                         facet_rule_rerun.on_groups,
                         post_batch_dedup.on_groups,
                         OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
+                        request_on_groups,  # 空条目清理
                     )
                 )
             ),

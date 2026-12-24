@@ -2122,6 +2122,8 @@ class SeriesCatalogLink(SQLModel, table=True):
     catalog_id: int | None = Field(default=None, foreign_key="series_catalogs.id", index=True, ondelete="CASCADE")
     error: str | None = None
     checked_at: datetime = Field(default_factory=_utcnow)
+    foreign_basis: str | None = None
+    """(fork) 「疑为联动作品」结论依据的规则版本与来源快照指纹; 依据变了就重判."""
 
 
 class SeriesCatalogWork(SQLModel, table=True):
@@ -2136,6 +2138,9 @@ class SeriesCatalogWork(SQLModel, table=True):
     content_id: str | None = None
     title: str | None = None
     release: str | None = None
+    """DMM 一览给的日期 (配信柜台是配信开始日)."""
+    official_release: str | None = None
+    """(fork) 官方资料库的实体发售日 (``crawlers/series_facts.py``)."""
     cover_url: str | None = None
     actors: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     first_seen_at: datetime = Field(default_factory=_utcnow)

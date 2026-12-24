@@ -32,6 +32,7 @@ from .facet_names import FacetNamesRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
 from .forum import ForumRepoMixin, LinkFact, LinkRow, ResourceRow, TrackingRow  # (fork)
+from .genre_changes import GenreChangesRepoMixin  # (fork)
 from .genres import GenresRepoMixin
 from .identity_reviews import (
     IdentityAlreadyResolved,
@@ -133,6 +134,7 @@ __all__ = [
     "FilmCatalogMatch",
     "FilmSeriesNames",  # (fork)
     "ForumRepoMixin",
+    "GenreChangesRepoMixin",
     "GenresRepoMixin",
     "HoldEntry",
     "HoldStatus",

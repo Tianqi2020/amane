@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from ...crawlers.series_facets import WorkFormat, WorkSource
+from ...crawlers.series_facts import sort_release  # (fork)
 from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskStatus, TaskType
 from ...db.repos import LibraryCover, LibraryInfo, SeriesCatalogDetail, SeriesCatalogSummary
 from ...db.repos.series_catalog_query import (
@@ -238,6 +239,9 @@ def _detail_response(
                 content_id=row.work.content_id,
                 title=row.work.title,
                 release=row.work.release,
+                official_release=row.work.official_release,
+                library_release=owned.release if (owned := library.get(row.work.number.upper())) else None,
+                sort_date=sort_release(row.work.release, row.work.official_release),
                 cover_url=row.work.cover_url,
                 metadata_id=owned.metadata_id if (owned := library.get(row.work.number.upper())) else None,
                 library_cover_url=owned.cover_url if owned else None,
@@ -517,6 +521,7 @@ async def list_series_alerts(
                 number=a.work.number,
                 title=a.work.title,
                 release=a.work.release,
+                official_release=a.work.official_release,
                 cover_url=a.work.cover_url,
                 **fields[a.work.number],
                 first_seen_at=a.work.first_seen_at,

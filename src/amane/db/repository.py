@@ -38,6 +38,7 @@ class Repository(
     repos.FacetsRepoMixin,
     repos.FeedsRepoMixin,
     repos.GenresRepoMixin,
+    repos.GenreChangesRepoMixin,  # (fork)
     repos.IdentityReviewsRepoMixin,
     repos.ImageReviewsRepoMixin,
     repos.LibrariesRepoMixin,

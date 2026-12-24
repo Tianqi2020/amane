@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
 from ...app.runtime import AppRuntime
+from ...cloud115.classify import Classifier  # (fork)
 from ...config import ConfigManager, HotSettings
 from ...config.clear_guard import CLEAR_CONFIRM_KEY, ClearConfirmRequired  # (fork)
 from ...config.restart_pending import pending_restart
@@ -25,6 +26,7 @@ from ...config.secrets import (
 )
 from ...db import Repository
 from ...events import Event, EventType
+from ...handlers.cloud115 import ensure_rules  # (fork)
 from ...library.discard import DiscardError, ensure_outside_libraries
 from ...llm.local_service import local_endpoint
 from ...llm.service_detect import detect_local_service
@@ -228,6 +230,11 @@ async def save_config_patch(
     # 片长核对容差变了: 后台按新值重判已有数据 (只用已存的时长与标称片长; 与评分重算同一做法, 保存时自动触发).
     if runtime.schedule_duration_recheck():
         logger.info("duration recheck scheduled after config update")
+
+    # (fork) 115 分类规则改了: 保存时把索引按新规则写回 (预览接口只读)
+    scan = await repo.cloud115_latest_scan()
+    if scan is not None:
+        await ensure_rules(repo, Classifier.from_config(config.hot.cloud115), scan.rules_fp)
 
     await runtime.event_bus.broadcast(Event(type=EventType.LOG, data={"type": "config.updated"}))
 
