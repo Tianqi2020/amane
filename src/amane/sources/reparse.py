@@ -249,10 +249,7 @@ async def _sougouwiki_entry(crawler: Crawler, snapshot: _Snapshot) -> MediaMetad
         wanted = sougouwiki_film.canonical_number(old.number)
         work = next((w for w in page.works if sougouwiki_film.canonical_number(w.number) == wanted), None)
         if work is not None and page.names:
-            # 条目没有「出演者」行时演员就是这一页的主人: 取页面艺名里旧快照记着的那个.
-            known = {actor.name for actor in old.actors}
-            owner = next((name for name in page.names if name in known), page.names[0])
-            return sougouwiki_film._actor_page_metadata(old.number, url, work, owner)
+            return sougouwiki_film._actor_page_metadata(old.number, url, work)
     return None
 
 

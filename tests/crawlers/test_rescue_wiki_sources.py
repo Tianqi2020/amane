@@ -473,6 +473,15 @@ class TestSougouWikiFilmByActor:
         assert len(requested) == 1
 
     @pytest.mark.asyncio
+    async def test_entry_without_a_cast_line_is_not_a_cast_list(self) -> None:
+        """条目没写「出演者」: 只说明她的页面列了这部片, 页面主人不能当整份名单."""
+        url = _label_url("試験花子")
+        crawler, _ = _sougou({url: _actor_page(entries="2021/02/19 TSTA-123<br />テスト作品の標題<br />")})
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert meta is not None and meta.title == "テスト作品の標題"
+        assert meta.actors == []
+
+    @pytest.mark.asyncio
     async def test_redirect_page_is_followed_once(self) -> None:
         old, new = _label_url("旧名"), _label_url("試験花子")
         crawler, requested = _sougou({old: _redirect_page("試験花子"), new: _actor_page(names="試験花子／旧名")})
