@@ -18,17 +18,22 @@ interface MovedPage {
 }
 
 export const MOVED_PAGES: readonly MovedPage[] = [
-  { from: "/logs", to: "/system", search: { tab: "logs" } },
-  { from: "/network", to: "/system", search: { tab: "network" } },
+  { from: "/logs", to: "/data", search: { tab: "logs" } },
+  { from: "/network", to: "/settings", search: { section: "network" } },
+  { from: "/plugins", to: "/settings", search: { section: "plugins" } },
   { from: "/schedules", to: "/tasks", search: { tab: "schedules" } },
   { from: "/lineage", to: "/data", search: { tab: "lineage" } },
+  { from: "/system", when: { tab: "logs" }, to: "/data", search: { tab: "logs" } },
   { from: "/system", when: { tab: "data" }, to: "/data" },
   { from: "/system", when: { tab: "lineage" }, to: "/data", search: { tab: "lineage" } },
+  // 「连接与网络」的上半部分是登录与连接.
+  { from: "/system", when: { tab: "network" }, to: "/settings", search: { section: "accounts" } },
+  { from: "/system", to: "/settings", search: { section: "accounts" } },
   {
     from: "/settings",
     when: { section: "connections" },
-    to: "/system",
-    search: { tab: "network" },
+    to: "/settings",
+    search: { section: "accounts" },
   },
   {
     from: "/settings",

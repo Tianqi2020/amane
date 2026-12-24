@@ -9,17 +9,19 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 interface SettingsLinkProps {
   /** 设置分页 id (layout.ts 里的 `id`, 即网址参数 `?section=`). */
   section: string;
+  /** 页内的块锚点. */
+  block?: string;
   /** 悬浮说明 / 按钮文字; 缺省「设置」. 说明具体去哪一页时传入 (如「重名查重设置」). */
   label?: string;
   /** icon: 齿轮图标按钮 (36px 工具栏档); text: compact-xs 文字按钮. */
   variant?: "icon" | "text";
 }
 
-export function SettingsLink({ section, label, variant = "icon" }: SettingsLinkProps) {
+export function SettingsLink({ section, block, label, variant = "icon" }: SettingsLinkProps) {
   const { t } = useTranslation("common");
   const navigate = useNavigate();
   const text = label ?? t("settingsLink.open");
-  const go = () => void navigate({ to: "/settings", search: { section } });
+  const go = () => void navigate({ to: "/settings", search: { section, block } });
   if (variant === "text") {
     return (
       <Button

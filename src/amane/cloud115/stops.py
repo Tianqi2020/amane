@@ -66,7 +66,8 @@ def check_key(hot: HotSettings, kind: DiscardPackKind) -> None:
     """这种包设了密码."""
     if hot.discard.key_id_for(hot.discard.password_for(kind)) is None:
         raise NotReady(
-            Cloud115PauseReason.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置与回收站」里填好默认密码"
+            Cloud115PauseReason.NO_PASSWORD,
+            "还没设置压缩包的密码: 先在「设置 › 账号与密钥 › 压缩包密码」里填好默认密码",
         )
 
 

@@ -10,8 +10,10 @@ import type { JSONSchemaObject } from "@/components/schema-form/schema";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractClearConfirm, extractFieldErrors } from "@/lib/api-error";
 
-export function useConfigSchema() {
+/** @param enabled (fork) 顶栏搜索打开后才取. */
+export function useConfigSchema({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
+    enabled,
     queryKey: ["config-schema"],
     queryFn: async () => {
       const { data } = await getConfigSchema();

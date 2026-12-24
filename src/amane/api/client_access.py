@@ -24,7 +24,7 @@ logger = structlog.get_logger("amane.access")
 def denied_detail(host: str | None) -> str:
     """拒绝时给对方看的说明. 带上判定所用的地址: 经 Docker 或反向代理时它未必是设备自己的地址, 不写出来无从排查."""
     return (
-        f"来源地址 {host} 不在允许访问的网段里, 已拒绝. 要放行: 在运行本服务的电脑上用 localhost 打开设置「系统 → 常规 → 访问」加上它所在的网段"
+        f"来源地址 {host} 不在允许访问的网段里, 已拒绝. 要放行: 在运行本服务的电脑上用 localhost 打开「设置 › 常规与显示 › 访问」加上它所在的网段"
         "; 没有本机浏览器可用时 (如 Docker), 改数据目录里 config.toml 的 [access] allowed_networks 后重启."
     )
 

@@ -80,10 +80,12 @@ export async function sweepViewControls(page: Page, issues: PageIssues): Promise
   await page.addLocatorHandler(leave, async () => {
     await leave.click();
   });
+  const home = new URL(page.url()).pathname;
   const seenTabs = new Set<string>();
   for (let round = 0; round < 60; round += 1) {
     const tabs = page.getByRole("tab", { selected: false });
     let next: Locator | undefined;
+    let name = "";
     const total = await tabs.count();
     for (let index = 0; index < total && next === undefined; index += 1) {
       const tab = tabs.nth(index);
@@ -91,12 +93,22 @@ export async function sweepViewControls(page: Page, issues: PageIssues): Promise
       if (seenTabs.has(label) || !(await usable(tab))) continue;
       seenTabs.add(label);
       next = tab;
+      name = label;
       issues.during(`点页签「${label}」`);
     }
     if (next === undefined) break;
     await next.click({ timeout: ACTION_TIMEOUT_MS });
     await settle(page);
     count.tabs += 1;
+    if (new URL(page.url()).pathname !== home) {
+      // 有的页签是另一个地址 (如助理的「查询预设」), 那一页有它自己的测试: 看到打开了就退回来.
+      // 换页时旧页面还会留一小会儿, 要等页签的选中状态变了才算换完.
+      const tab = (selected: boolean) => page.getByRole("tab", { name, selected }).first();
+      await tab(true).waitFor({ timeout: ACTION_TIMEOUT_MS });
+      await page.goBack();
+      await tab(false).waitFor({ timeout: ACTION_TIMEOUT_MS });
+      await settle(page);
+    }
   }
 
   count.segments = await eachControl(

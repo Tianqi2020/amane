@@ -222,7 +222,7 @@
       "scheduleAll_one": "Add {{count}} to schedule",
       "scheduleAll_other": "Add all {{count}} to schedule",
       "forumOff": "The forum schedule is off: Start now and Add to schedule will ask whether to turn it on.",
-      "needsVerify": "The forum needs a human verification: open Settings › Forum download and click Log in once, or searches will fail.",
+      "needsVerify": "The forum needs a human verification: open Settings › Accounts & keys and click Login for the x999x forum once, or searches will fail.",
       "empty": "The download list is empty. Use Add to downloads on a series page, new releases or a film page"
     },
     "enable": {

@@ -129,17 +129,20 @@ export function BrowsePageShell({
             </Group>
           </Box>
 
-          <Group hiddenFrom="md" gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
-            <Box style={{ flex: 1, minWidth: 0 }}>{title}</Box>
-            {viewSwitch != null && <Box style={{ minWidth: 0 }}>{viewSwitch}</Box>}
-            <HintedActionIcon
-              label={t("actions.filters")}
-              variant="light"
-              size="lg"
-              onClick={openFilters}
-            >
-              <IconAdjustmentsHorizontal size={18} />
-            </HintedActionIcon>
+          {/* (fork) 放不下时视图切换与筛选入口换到标题下一行, 不挤压标题. */}
+          <Group hiddenFrom="md" gap="xs" wrap="wrap" style={{ minWidth: 0 }}>
+            <Box style={{ flex: "1 0 auto", maxWidth: "100%" }}>{title}</Box>
+            <Group gap="xs" wrap="nowrap" style={{ minWidth: 0, maxWidth: "100%" }}>
+              {viewSwitch != null && <Box style={{ minWidth: 0 }}>{viewSwitch}</Box>}
+              <HintedActionIcon
+                label={t("actions.filters")}
+                variant="light"
+                size="lg"
+                onClick={openFilters}
+              >
+                <IconAdjustmentsHorizontal size={18} />
+              </HintedActionIcon>
+            </Group>
           </Group>
 
           {tabs != null && <Box style={{ minWidth: 0 }}>{tabs}</Box>}

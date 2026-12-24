@@ -88,11 +88,10 @@
       "suspected": "疑似",
       "name_only": "只同名"
     },
-    "placeholder": "搜索番号、标题…",
-    "globalLabel": "搜索影片与分类",
-    "globalFilms": "在片库搜索番号、标题「{{term}}」",
+    "placeholder": "搜索番号、标题、演员…",
+    "globalLabel": "搜索影片、演员、分类、设置与页面",
+    "globalFilms": "在片库里找「{{term}}」",
     "globalCount": "{{count}} 部",
-    "globalNoFacet": "没有名字对得上的演员、系列、标签等",
     "advanced": "筛选",
     "appliedFilters": "已选条件",
     "clearFilters": "清空筛选",
@@ -137,7 +136,15 @@
       "uncensored": "无码",
       "cracked": "破解",
       "leaked": "流出"
-    }
+    },
+    "globalPlaceholder": "搜影片、演员、设置…",
+    "globalNothing": "没有对得上的影片、演员、分类、设置或页面",
+    "globalGroups": {
+      "films": "影片",
+      "pages": "页面"
+    },
+    "globalAlias": "又名 {{name}}",
+    "globalAllSettings": "在设置里看全部 {{count}} 项"
   },
   "filePhase": {
     "subtitle": "中字",
@@ -1010,8 +1017,8 @@
       "noCastField": "FC2CMADB 页面上没有演员栏 (站点可能改版了)",
       "empty": "FC2CMADB 没有记载演员",
       "none": "还没有查过",
-      "needLogin": "在站点设置里登录 FC2CMADB (fc2ppvdb) 后才能查",
-      "loginExpired": "FC2CMADB 登录已过期, 请在站点设置里重新登录",
+      "needLogin": "在「设置 › 账号与密钥」里登录 FC2CMADB (fc2ppvdb) 后才能查",
+      "loginExpired": "FC2CMADB 登录已过期, 请到「设置 › 账号与密钥」重新登录",
       "failed": "这次没查成 ({{reason}}), 原有记录没变",
       "refresh": "到 FC2CMADB 重新查一次"
     },
@@ -1031,7 +1038,7 @@
       "unknown": "不明",
       "discover": "用 wiki 记载的作品到 FC2CMADB 找她 (最多查 {{n}} 部)",
       "discoverNone": "查了 {{n}} 部, 都没对上她",
-      "needLogin": "在站点设置里登录 FC2CMADB (fc2ppvdb) 后才能查她在站内的作品",
+      "needLogin": "在「设置 › 账号与密钥」里登录 FC2CMADB (fc2ppvdb) 后才能查她在站内的作品",
       "worksFailed": "这次没取到 ({{reason}}), 原有记录没变",
       "worksNotFound": "FC2CMADB 上没有这位站内演员的页面",
       "worksNoField": "FC2CMADB 页面上没有作品列表 (站点可能改版了)"
@@ -1148,5 +1155,13 @@
       "age_unverified": "年龄待核实",
       "other": "其它"
     }
+  },
+  "detailTabs": {
+    "watch": "播放与评论",
+    "watchPlayback": "播放",
+    "watchComments": "评论",
+    "files": "文件与 115",
+    "records": "来源与记录",
+    "more": "更多"
   }
 }

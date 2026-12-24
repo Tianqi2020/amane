@@ -41,7 +41,8 @@ export function DependencyPage({ settings }: { settings: ReactNode }) {
       <Tabs.Panel value="status">
         <DependencyStatus onOpenLog={(name) => open("log", name)} />
       </Tabs.Panel>
-      <Tabs.Panel value="settings">
+      {/* 切到别的页签时不卸载, 没保存的内容还在. */}
+      <Tabs.Panel value="settings" keepMounted>
         <Stack gap="md">{settings}</Stack>
       </Tabs.Panel>
       <Tabs.Panel value="log">

@@ -222,6 +222,11 @@ function listDefaults(pathname: string): SearchBag | undefined {
   return useUIStore.getState().listDefaults[DEFAULTS_KEY[page.pattern]];
 }
 
+/** 从别处进入 `pathname` 时会补上的全部参数; 页签之类要另外指定的, 由调用方覆盖并把 `lastView` 标成 `filled`. */
+export function enterView(pathname: string): SearchBag {
+  return filledSearch(pathname, {}, listDefaults(pathname)) ?? {};
+}
+
 interface Entry {
   pathname: string;
   searchStr: string;

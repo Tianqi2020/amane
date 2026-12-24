@@ -73,7 +73,6 @@
     "schedules": "定时任务",
     "settings": "设置",
     "client": "客户端设置",
-    "system": "系统",
     "logs": "日志",
     "networkCheck": "网络检测",
     "dataUsage": "占用与清理",
@@ -93,18 +92,42 @@
       "manage": "管理",
       "ops": "运行",
       "fetch": "获取",
-      "process": "处理",
-      "system": "系统"
+      "files": "文件",
+      "progress": "进度",
+      "program": "程序"
     },
     "nfoReviews": "待处理",
     "seriesGaps": "系列补全",
     "lineage": "来源追溯",
     "rss": "RSS 订阅",
     "feedsRead": "阅读",
-    "data": "数据",
     "trash": "回收站",
     "recompute": "离线重算",
-    "connections": "连接与网络"
+    "logsAndData": "日志与数据",
+    "assistant": "助理",
+    "aliases": {
+      "meta": "影片 | 收藏",
+      "actors": "女优 | 男优",
+      "catalog": "标签 | 系列 | 片商 | 厂牌 | 导演 | 映射 | 归并",
+      "assistant": "Amane | 智能体 | 对话 | AI",
+      "forum-links": "论坛 | 链接 | JavLibrary 同步",
+      "feeds": "订阅 | 订阅源",
+      "libraries": "扫描 | 整理 | 落盘",
+      "cloud115": "来源 | 整理清单 | 操作记录 | 传输 | 原版核实 | 盘点 | 归档 | 重新打包",
+      "nfo-reviews": "处理 | 审核 | 冲突 | 裁决 | 打码还原 | 视频身份 | 片长 | 封面 | 演员重复",
+      "tasks": "运行 | 进度 | 队列",
+      "data": "系统 | 占用 | 存储",
+      "settings": "系统 | 选项 | 配置",
+      "series-gaps": "缺片 | 全集",
+      "saved-queries": "预设",
+      "logs": "系统 | 运行日志",
+      "usage": "数据 | 缓存 | 清理",
+      "trash": "删除 | 还原",
+      "lineage": "溯源 | 来源对比 | 三层数据",
+      "recompute": "重算",
+      "schedules": "定时 | 计划任务 | cron",
+      "manual": "帮助 | 说明书"
+    }
   },
   "defaults": {
     "set": "设为默认",
@@ -266,7 +289,7 @@
     "retried": "已重试：该站点的刮削恢复发请求",
     "siteLoginLost": {
       "title": "{{site}} 登录已失效",
-      "body": "{{site}} 的刮削已暂停（直接跳过, 不发请求）。请在设置里重新导入 Cookie, 更新该站 Cookie 后自动恢复, 也可以点「重试」。"
+      "body": "{{site}} 的刮削已暂停（直接跳过, 不发请求）。请到「设置 › 账号与密钥」重新导入 Cookie, 更新该站 Cookie 后自动恢复, 也可以点「重试」。"
     },
     "siteAccountSuspended": {
       "title": "{{site}} 账号被临时停用",
@@ -287,7 +310,7 @@
     },
     "forumLoginRequired": {
       "title": "论坛登录已失效",
-      "body": "论坛下载已停止 (不再发请求)。请到设置 › 论坛下载点「登录」, 在弹出的窗口里重新登录; 登录成功后下次搜索自动恢复。"
+      "body": "论坛下载已停止 (不再发请求)。请到「设置 › 账号与密钥」点 x999x 论坛的「登录」, 在弹出的窗口里重新登录; 登录成功后下次搜索自动恢复。"
     },
     "cornerWindowRequired": {
       "title": "{{site}} 要过一次人机验证",
@@ -303,7 +326,7 @@
     },
     "forumChallengeRequired": {
       "title": "论坛需要重新做人机验证",
-      "body": "论坛下载被人机验证挡住, 已停止 (不重试)。请到设置 › 论坛下载点「登录」, 在弹出的窗口里过一次验证。"
+      "body": "论坛下载被人机验证挡住, 已停止 (不重试)。请到「设置 › 账号与密钥」点 x999x 论坛的「登录」, 在弹出的窗口里过一次验证。"
     },
     "missingDependency": {
       "title": "缺少可选依赖：{{package}}",
@@ -328,7 +351,10 @@
   "dictField": {
     "select": "选择...",
     "noEntries": "暂无条目",
-    "newKey": "新键..."
+    "newKey": "新键...",
+    "filter": "按名字找",
+    "clearFilter": "清空",
+    "noMatch": "没有对得上的"
   },
   "emptyState": {
     "filtered": "没有符合筛选条件的结果",
@@ -353,12 +379,11 @@
     "unmaskReviews": "去审核打码还原",
     "discardMovieNfoAt": "去 数据 › 占用与清理 补写已弃置影片的 movie.nfo",
     "dataPage": "去看占用与清理",
-    "toConnections": "看连接状态",
     "toDependencies": "外部程序的位置与更新",
     "toLogs": "去看日志",
     "toTrash": "去回收站",
     "toDownloads": "去下载页",
-    "networkSettings": "网络与代理设置"
+    "toAccounts": "账号与密钥"
   },
   "featureHidden": {
     "notice": "此功能已在设置中隐藏入口, 仍可通过当前地址使用.",
@@ -373,7 +398,6 @@
     "submit": "开始刮削"
   },
   "pages": {
-    "system": "各站点、密钥与本机服务现在能不能用, 网络检测, 运行日志",
-    "data": "程序自己存的东西: 占用与清理、回收站、每个值的来源、按新规则重算"
+    "data": "运行日志, 以及程序自己存的东西: 占用与清理、回收站、每个值的来源、按新规则重算"
   }
 }

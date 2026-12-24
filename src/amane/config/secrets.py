@@ -601,8 +601,8 @@ class _Walker:
     def value(self, annotation: Any, extra: dict[str, Any], value: Any, old: Any, *, merged: bool = False) -> Any:
         extra = {**_annotated_extra(annotation), **extra}
         kind = extra.get(SECRET_KEY)
-        if kind == "by-key":
-            return self.by_key(value, old, merged=merged) if isinstance(value, dict) else value
+        if kind == "by-key":  # 自由格式字典整体替换, 省略的键即被删除, 不会沿用旧密钥
+            return self.by_key(value, old) if isinstance(value, dict) else value
         if kind == "env":
             return self.by_key(value, old, env=True) if isinstance(value, dict) else value
         if kind == "args":
@@ -619,8 +619,8 @@ class _Walker:
             out: dict[Any, Any] = {}
             for k, v in value.items():
                 old_v = old.get(k) if isinstance(old, dict) else None
-                # 字典里的模型条目整体替换 (不是合并), 条目内省略的字段即被重置
-                new = self.value(inner, inherited, v, old_v, merged=False)
+                # 字典里已有的模型条目按字段合并 (``manager.py::_deep_merge``), 条目内省略的密钥会沿用旧值
+                new = self.value(inner, inherited, v, old_v, merged=merged)
                 if new is not _DROP:
                     out[k] = new
             return out

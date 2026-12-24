@@ -79,8 +79,12 @@ export function BrowserBackendPanel() {
           </Text>
         </Stack>
         <Group gap="xs" wrap="nowrap">
-          {/* (fork) 后端排序与地址在设置的「网络与浏览器」页 */}
-          <SettingsLink section="network" label={t("backend.openSettings")} />
+          {/* (fork) 后端排序与地址在设置的「依赖项」页 */}
+          <SettingsLink
+            section="dependencies"
+            block="browserPrograms"
+            label={t("backend.openSettings")}
+          />
           <HintedActionIcon
             label={t("backend.refresh")}
             size={36}

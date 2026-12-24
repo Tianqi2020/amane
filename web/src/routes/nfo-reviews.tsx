@@ -1,4 +1,15 @@
-import { Badge, Button, Checkbox, Group, Stack, Table, Tabs, Text, Textarea } from "@mantine/core";
+import {
+  Badge,
+  Box,
+  Button,
+  Checkbox,
+  Group,
+  Stack,
+  Table,
+  Tabs,
+  Text,
+  Textarea,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
@@ -47,6 +58,7 @@ import {
   UnresolvedReviews,
   useUnresolvedBlockedCount,
 } from "@/components/reviews/unresolved-reviews";
+import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
@@ -303,6 +315,7 @@ function useFocusRow(tab: string, focus: number | undefined) {
 
 function NfoReviewsPage() {
   const { t } = useTranslation("nfoReviews");
+  const narrow = useNarrowViewport("md");
   const { tab, focus, film } = Route.useSearch();
   const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
@@ -332,10 +345,42 @@ function NfoReviewsPage() {
     unresolved: unresolvedBlocked,
     placeholders: placeholderPending,
   };
+  const groups = TAB_GROUPS.map((group) => (
+    <div key={group.key} role="presentation" className={classes.group}>
+      <Text size="xs" c="dimmed" px="xs" className={classes.groupLabel}>
+        {t(`tabGroups.${group.key}`)}
+      </Text>
+      <div role="presentation" className={classes.groupTabs}>
+        {group.tabs.map((item) => {
+          const count = counts[item] ?? 0;
+          return (
+            <Tabs.Tab
+              key={item}
+              value={item}
+              px="xs"
+              rightSection={
+                count > 0 ? (
+                  <CountBadge
+                    count={count}
+                    color={BLOCKING_TABS.has(item) ? toneColor("warning") : undefined}
+                  />
+                ) : undefined
+              }
+            >
+              {t(`tabs.${item}`)}
+            </Tabs.Tab>
+          );
+        })}
+      </div>
+    </div>
+  ));
   return (
     <Stack gap="md">
       <PageHeader title={t("title")} description={t("description")} />
+      {/* (fork) 宽屏时分页按组竖排在左侧, 11 个一眼看全; 放不下时收成一行横向滚动. */}
       <Tabs
+        orientation={narrow ? "horizontal" : "vertical"}
+        variant={narrow ? "default" : "pills"}
         value={tab}
         onChange={(v) => {
           const next = TABS.find((x) => x === v);
@@ -346,85 +391,61 @@ function NfoReviewsPage() {
         }}
         keepMounted={false}
       >
-        <ScrollTabsList className={classes.groups}>
-          {TAB_GROUPS.map((group) => (
-            <div key={group.key} role="presentation" className={classes.group}>
-              <Text size="xs" c="dimmed" px="xs" className={classes.groupLabel}>
-                {t(`tabGroups.${group.key}`)}
-              </Text>
-              <div role="presentation" className={classes.groupTabs}>
-                {group.tabs.map((item) => {
-                  const count = counts[item] ?? 0;
-                  return (
-                    <Tabs.Tab
-                      key={item}
-                      value={item}
-                      px="xs"
-                      rightSection={
-                        count > 0 ? (
-                          <CountBadge
-                            count={count}
-                            color={BLOCKING_TABS.has(item) ? toneColor("warning") : undefined}
-                          />
-                        ) : undefined
-                      }
-                    >
-                      {t(`tabs.${item}`)}
-                    </Tabs.Tab>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </ScrollTabsList>
-        {film != null && tab !== "unresolved" && (
-          <Group gap="xs" pt="md">
-            <Badge variant="light" color={toneColor("progress")}>
-              {t("filmFilter", { id: film })}
-            </Badge>
-            <Button
-              size="compact-xs"
-              variant="subtle"
-              onClick={() => void navigate({ search: { ...tabView("/nfo-reviews", tab), tab } })}
-            >
-              {t("filmFilterClear")}
-            </Button>
-          </Group>
+        {narrow ? (
+          <ScrollTabsList className={classes.groups}>{groups}</ScrollTabsList>
+        ) : (
+          <Tabs.List className={classes.side}>{groups}</Tabs.List>
         )}
-        <Tabs.Panel value="nfo" pt="md">
-          <NfoConflicts film={film} />
-        </Tabs.Panel>
-        <Tabs.Panel value="series" pt="md">
-          <SeriesFolderReviews />
-        </Tabs.Panel>
-        <Tabs.Panel value="duplicates" pt="md">
-          <DuplicateReviews />
-        </Tabs.Panel>
-        <Tabs.Panel value="identity" pt="md">
-          <IdentityReviews />
-        </Tabs.Panel>
-        <Tabs.Panel value="facetDedup" pt="md">
-          <FacetDedupReviews />
-        </Tabs.Panel>
-        <Tabs.Panel value="costars" pt="md">
-          <CostarReviews film={film} />
-        </Tabs.Panel>
-        <Tabs.Panel value="unmask" pt="md">
-          <UnmaskReviews metadataId={film} />
-        </Tabs.Panel>
-        <Tabs.Panel value="unresolved" pt="md">
-          <UnresolvedReviews />
-        </Tabs.Panel>
-        <Tabs.Panel value="images" pt="md">
-          <ImageReviews film={film} />
-        </Tabs.Panel>
-        {/* (fork) 成果清单核对、占位图审核. */}
-        <Tabs.Panel value="outputs" pt="md">
-          <OutputsCard />
-        </Tabs.Panel>
-        <Tabs.Panel value="placeholders" pt="md">
-          <PlaceholderReviewCard />
-        </Tabs.Panel>
+        <Box className={classes.content}>
+          {film != null && tab !== "unresolved" && (
+            <Group gap="xs" pt={narrow ? "md" : undefined} pb={narrow ? undefined : "md"}>
+              <Badge variant="light" color={toneColor("progress")}>
+                {t("filmFilter", { id: film })}
+              </Badge>
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                onClick={() => void navigate({ search: { ...tabView("/nfo-reviews", tab), tab } })}
+              >
+                {t("filmFilterClear")}
+              </Button>
+            </Group>
+          )}
+          <Tabs.Panel value="nfo" pt={narrow ? "md" : undefined}>
+            <NfoConflicts film={film} />
+          </Tabs.Panel>
+          <Tabs.Panel value="series" pt={narrow ? "md" : undefined}>
+            <SeriesFolderReviews />
+          </Tabs.Panel>
+          <Tabs.Panel value="duplicates" pt={narrow ? "md" : undefined}>
+            <DuplicateReviews />
+          </Tabs.Panel>
+          <Tabs.Panel value="identity" pt={narrow ? "md" : undefined}>
+            <IdentityReviews />
+          </Tabs.Panel>
+          <Tabs.Panel value="facetDedup" pt={narrow ? "md" : undefined}>
+            <FacetDedupReviews />
+          </Tabs.Panel>
+          <Tabs.Panel value="costars" pt={narrow ? "md" : undefined}>
+            <CostarReviews film={film} />
+          </Tabs.Panel>
+          <Tabs.Panel value="unmask" pt={narrow ? "md" : undefined}>
+            <UnmaskReviews metadataId={film} />
+          </Tabs.Panel>
+          <Tabs.Panel value="unresolved" pt={narrow ? "md" : undefined}>
+            <UnresolvedReviews />
+          </Tabs.Panel>
+          <Tabs.Panel value="images" pt={narrow ? "md" : undefined}>
+            <ImageReviews film={film} />
+          </Tabs.Panel>
+          {/* (fork) 成果清单核对、占位图审核. */}
+          <Tabs.Panel value="outputs" pt={narrow ? "md" : undefined}>
+            <OutputsCard />
+          </Tabs.Panel>
+          <Tabs.Panel value="placeholders" pt={narrow ? "md" : undefined}>
+            <PlaceholderReviewCard />
+          </Tabs.Panel>
+        </Box>
       </Tabs>
     </Stack>
   );

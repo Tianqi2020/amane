@@ -174,7 +174,7 @@
     "differentHint": "The file stays on hold. Change its number by hand and scrape again; the entry clears itself once a re-scrape judges it the same film.",
     "fileDuration": "File duration: {{minutes}} min",
     "durationMismatch": "Expected {{expected}} min / actual {{actual}} min",
-    "durationHint": "The files' actual duration (parts added up) differs from the film's listed runtime by more than the tolerance (Settings, Duration check). Click \"Same film\" to release it if the video really is this film; otherwise fix the number and rescrape.",
+    "durationHint": "The files' actual duration (parts added up) differs from the film's listed runtime by more than the tolerance (Settings › Tasks & file monitoring › Duration check). Click \"Same film\" to release it if the video really is this film; otherwise fix the number and rescrape.",
     "mgsEdition": {
       "badge": "MGS streaming edition",
       "matched": "File length matches the MGS streaming page ({{runtime}} min): the streaming edition includes bonus footage and runs longer than the DVD, so this is not a mismatch",
@@ -463,7 +463,7 @@
     },
     "tagSources": {
       "title": "Restored genres given by a single archive site",
-      "hint": "Counted by source. If a source's genres prove unreliable, add it under Settings → Names → Unmasking → Sources not trusted for restored genres; after a rescrape, genres only it gave are no longer added.",
+      "hint": "Counted by source. If a source's genres prove unreliable, add it under Settings › Names › Unmasking › Sources not trusted for restored genres; after a rescrape, genres only it gave are no longer added.",
       "item": "{{source}}: {{titles}} titles / {{categories}} genres",
       "excluded": "Not trusted"
     },
@@ -505,7 +505,7 @@
     }
   },
   "unresolved": {
-    "hint": "Before organizing, these films still have unresolved reviews (field conflicts, actor / studio spellings, unmasking, co-stars, cover images). Organize leaves them in place: the video is not moved and no NFO or images are written. Handle the items and the next organize lets them through; to stop one category from blocking, remove it in Settings → Organize rules → Pre-organize checks.",
+    "hint": "Before organizing, these films still have unresolved reviews (field conflicts, actor / studio spellings, unmasking, co-stars, cover images). Organize leaves them in place: the video is not moved and no NFO or images are written. Handle the items and the next organize lets them through; to stop one category from blocking, remove it in Settings › Organize rules › Pre-organize checks.",
     "empty": "No films need confirmation",
     "itemCount_one": "{{count}} item",
     "itemCount_other": "{{count}} items",

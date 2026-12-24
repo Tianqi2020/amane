@@ -11,16 +11,15 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import asc, desc, func, or_
+from sqlalchemy import asc, desc, func
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...enums import NameKind
 from ..models import Metadata, Series, SortOrder, metadata_not_discarded
-from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .base import RepositoryMixinBase
-from .localized_names import localized_match
+from .name_search import name_match
 
 
 class SeriesShelfSort(StrEnum):
@@ -84,13 +83,7 @@ class SeriesShelfRepoMixin(RepositoryMixinBase):
         else:
             base = base.join(films, films.c.name == col(Series.name))
         if search:
-            pattern = contains_pattern(search)
-            base = base.where(
-                or_(
-                    col(Series.name).ilike(pattern, escape=LIKE_ESCAPE),
-                    localized_match(NameKind.SERIES, Series.name, pattern),
-                )
-            )
+            base = base.where(name_match(Series.name, Series.match_key, NameKind.SERIES, search))
         direction = asc if order is SortOrder.ASC else desc
         keys: list[Any]
         if sort_by is SeriesShelfSort.LATEST:
