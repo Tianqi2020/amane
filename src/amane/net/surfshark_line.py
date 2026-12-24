@@ -309,6 +309,8 @@ class NodeLine:
                 self._barred.setdefault((item.site, item.code), now + min(left, BARRED_S))
         self._last_used = self._last_used or tuple(self._saved.last_used)
         self._faults = {code: [*times] for code, times in self._saved.faults.items()}
+        for item in self._saved.barred:  # 旧版的记录里没有次数: 被拦过的算一次
+            self._faults.setdefault(item.code, [item.until - timedelta(seconds=BARRED_S)])
 
     async def _remember(self) -> None:
         """记录有变化时保存. 保存单独作为一个任务: 本协程被取消时线程仍在写文件, 下一次保存与断开都要等它写完."""

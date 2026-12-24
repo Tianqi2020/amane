@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import replace
@@ -443,6 +444,16 @@ async def test_only_recent_faults_count_after_a_restart(make: Make, settings: Li
     await line.aclose()
     faults = read_memory(record).faults
     assert {code: len(times) for code, times in faults.items()} == {"bb-two": 2, "cc-tri": 1, "dd-for": 1}
+
+
+async def test_barred_nodes_in_an_old_record_count_once(make: Make, settings: LineSettings, tmp_path: Path) -> None:
+    """旧版保存的文件没有次数: 被拦过的节点恢复之后也排在没有出过问题的后面."""
+    until = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    barred = [{"site": SITE, "code": "aa-one", "until": until}]
+    (tmp_path / "nodes.json").write_text(json.dumps({"last_used": ["cc-tri"], "barred": barred}), encoding="utf-8")
+    line = make(FakeMihomo())
+    line.configure(replace(settings, skip=frozenset(CODES[3:]), count=2))
+    assert await _settled(line) == ["cc-tri", "bb-two"]
 
 
 async def test_nodes_used_by_other_programs_are_left_to_them(make: Make, settings: LineSettings) -> None:
