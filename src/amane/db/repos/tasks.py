@@ -988,6 +988,27 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id, skip_held=False)
         return tasks[0]
 
+    async def create_task_in_new_group(
+        self,
+        kind: TaskGroupKind,
+        title: str,
+        params: dict[str, object],
+        task_type: TaskType,
+        payload: dict[str, object] | BaseModel,
+    ) -> Task:
+        """(fork) 建请求组和它的任务在同一事务里: 任务建不出来时不留空组."""
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            group = TaskGroup(kind=kind, title=title, params=params)
+            session.add(group)
+            await session.flush()
+            pending = _PendingTask(task_type, _payload_dict(payload), 0, None, group.id)
+            task = (await _insert_tasks(session, [pending]))[0]
+            await session.commit()
+        self._notify_groups([group.id])
+        return task
+
     async def queue_performer_flag_recompute(self) -> int | None:  # (fork)
         """排一条标记重算 (已有排队中的就不再排); 返回新建任务所在分组, 没新建返回 ``None``. 刮削 / 改别名不走这里, 只记「待重算」."""
         async with self._write_session() as session:
