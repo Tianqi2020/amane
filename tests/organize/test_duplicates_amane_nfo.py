@@ -20,6 +20,7 @@ from amane.organize.duplicates import (
     own_nfo_summary,
 )
 from amane.parsing import ContentType
+from amane.utils.path import path_key
 
 _BODY = "<movie><title>t</title><premiered>2021-03-04</premiered><tag>流出</tag></movie>"
 
@@ -47,8 +48,10 @@ def test_old_nfo_and_backup_are_not_read(tmp_path: Path, store: OutputsStore) ->
     assert not is_amane_nfo(video.with_suffix(".nfo"))
     assert not is_amane_nfo(tmp_path / "ABC-123.nfo.bak")
     assert nfo_version(video) is None
-    assert own_nfo_summary(MediaFile(id=1, path=str(video), library_id=1, metadata_id=1)) is None
-    media = MediaFile(id=1, path=str(video), library_id=1, metadata_id=1)
+    assert (
+        own_nfo_summary(MediaFile(id=1, path=str(video), path_key=path_key(video), library_id=1, metadata_id=1)) is None
+    )
+    media = MediaFile(id=1, path=str(video), path_key=path_key(video), library_id=1, metadata_id=1)
     assert file_version(media, ContentType.CENSORED) == FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE)
 
 
@@ -63,8 +66,8 @@ def test_mirror_marked_movie_nfo_counts_as_amane_written(tmp_path: Path, store: 
 def test_old_nfo_does_not_hold_back_a_same_version_pair(tmp_path: Path, store: OutputsStore) -> None:
     left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
     left.with_suffix(".nfo").write_text(_BODY, encoding="utf-8")  # 旧 NFO 标「流出」也不算版本
-    a = MediaFile(id=1, path=str(left), library_id=1, metadata_id=1)
-    b = MediaFile(id=2, path=str(right), library_id=1, metadata_id=1)
+    a = MediaFile(id=1, path=str(left), path_key=path_key(left), library_id=1, metadata_id=1)
+    b = MediaFile(id=2, path=str(right), path_key=path_key(right), library_id=1, metadata_id=1)
     assert are_duplicates(a, b, ContentType.CENSORED)  # 两边都按普通版: 同版本 = 重复
 
 
@@ -77,7 +80,7 @@ def test_nfo_recorded_in_the_output_list_counts_and_a_changed_file_does_not(
     record_write(nfo, kind="nfo", library_root=tmp_path)  # Amane 写出来的
     assert is_amane_nfo(nfo)
     assert nfo_version(video) is DuplicateVersion.LEAKED
-    media = MediaFile(id=1, path=str(video), library_id=1, metadata_id=1)
+    media = MediaFile(id=1, path=str(video), path_key=path_key(video), library_id=1, metadata_id=1)
     assert file_version(media, ContentType.CENSORED) == FileVersion(DuplicateVersion.LEAKED, VersionSource.NFO)
     summary = own_nfo_summary(media)
     assert summary is not None and summary.year == 2021

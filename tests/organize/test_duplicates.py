@@ -24,6 +24,7 @@ from amane.organize.duplicates import (
 )
 from amane.parsing import ContentType, Mosaic
 from amane.parsing.nfo_files import is_nfo_backup
+from amane.utils.path import path_key
 
 pytestmark = pytest.mark.usefixtures("amane_nfo")
 
@@ -47,6 +48,7 @@ def _mf(
     return MediaFile(
         id=ident,
         path=f"/lib/{name}",
+        path_key=path_key(f"/lib/{name}"),
         library_id=library_id,
         metadata_id=metadata_id,
         mosaic=mosaic,
@@ -110,7 +112,7 @@ def test_same_physical_file_is_not_duplicate(tmp_path: Path) -> None:
     os.link(original, link)
     other = tmp_path / "ABC-123 other.mp4"
     other.write_bytes(b"v")
-    mf = lambda ident, path: MediaFile(id=ident, path=str(path), library_id=1, metadata_id=1)  # noqa: E731
+    mf = lambda ident, path: MediaFile(id=ident, path=str(path), path_key=path_key(path), library_id=1, metadata_id=1)  # noqa: E731
     assert not are_duplicates(mf(1, original), mf(2, link), ContentType.CENSORED)
     assert are_duplicates(mf(1, original), mf(3, other), ContentType.CENSORED)
 
@@ -221,8 +223,22 @@ def test_unbound_by_number(
     by_number: bool,
     expected: bool,
 ) -> None:
-    left = MediaFile(id=1, path="/lib/a/ABC-123.mp4", library_id=1, metadata_id=left_meta, number=left_number)
-    right = MediaFile(id=2, path="/lib/b/ABC-123.mkv", library_id=1, metadata_id=right_meta, number=right_number)
+    left = MediaFile(
+        id=1,
+        path="/lib/a/ABC-123.mp4",
+        path_key=path_key("/lib/a/ABC-123.mp4"),
+        library_id=1,
+        metadata_id=left_meta,
+        number=left_number,
+    )
+    right = MediaFile(
+        id=2,
+        path="/lib/b/ABC-123.mkv",
+        path_key=path_key("/lib/b/ABC-123.mkv"),
+        library_id=1,
+        metadata_id=right_meta,
+        number=right_number,
+    )
     assert are_duplicates(left, right, ContentType.CENSORED, unbound_by_number=by_number) is expected
     if not by_number:
         assert are_duplicates(left, right, ContentType.CENSORED) is expected
@@ -230,7 +246,7 @@ def test_unbound_by_number(
 
 def test_are_duplicates_reads_nfo(tmp_path: Path) -> None:
     left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
-    mf = lambda ident, path: MediaFile(id=ident, path=str(path), library_id=1, metadata_id=1)  # noqa: E731
+    mf = lambda ident, path: MediaFile(id=ident, path=str(path), path_key=path_key(path), library_id=1, metadata_id=1)  # noqa: E731
     a, b = mf(1, left), mf(2, right)
     assert are_duplicates(a, b, ContentType.CENSORED)  # 都无标记
     _write_nfo(left.with_suffix(".nfo"), "<tag>流出</tag>")
@@ -258,7 +274,7 @@ def _full_nfo(
 
 
 def _mf_at(path: Path) -> MediaFile:
-    return MediaFile(id=1, path=str(path), library_id=1, metadata_id=1)
+    return MediaFile(id=1, path=str(path), path_key=path_key(path), library_id=1, metadata_id=1)
 
 
 D = ContentDifference.DURATION
@@ -374,10 +390,20 @@ def test_special_edition_is_its_own_version_for_duplicates(
         if body:
             _write_nfo(video.with_suffix(".nfo"), body)
     a = MediaFile(
-        id=1, path=str(left), library_id=1, metadata_id=1, duration=None if left_min is None else left_min * 60
+        id=1,
+        path=str(left),
+        path_key=path_key(left),
+        library_id=1,
+        metadata_id=1,
+        duration=None if left_min is None else left_min * 60,
     )
     b = MediaFile(
-        id=2, path=str(right), library_id=1, metadata_id=1, duration=None if right_min is None else right_min * 60
+        id=2,
+        path=str(right),
+        path_key=path_key(right),
+        library_id=1,
+        metadata_id=1,
+        duration=None if right_min is None else right_min * 60,
     )
     assert are_duplicates(a, b, ContentType.CENSORED) is expected
     assert are_duplicates(b, a, ContentType.CENSORED) is expected
@@ -385,7 +411,7 @@ def test_special_edition_is_its_own_version_for_duplicates(
 
 def test_special_edition_does_not_change_version_or_priority(tmp_path: Path) -> None:
     video = _video(tmp_path)
-    media = MediaFile(id=1, path=str(video), library_id=1, metadata_id=1)
+    media = MediaFile(id=1, path=str(video), path_key=path_key(video), library_id=1, metadata_id=1)
     _write_nfo(video.with_suffix(".nfo"), "<tag>特典版</tag>")
     assert file_version(media, ContentType.CENSORED) == FileVersion(
         DuplicateVersion.NORMAL, VersionSource.NONE, special_edition=True
@@ -411,8 +437,8 @@ def test_special_edition_duration_gap_ignores_split_parts(
     left, right = _video(tmp_path, left_name), _video(tmp_path, right_name)
     _write_nfo(left.with_suffix(".nfo"), "<tag>特典版</tag>")
     _write_nfo(right.with_suffix(".nfo"), "<tag>x</tag>")
-    a = MediaFile(id=1, path=str(left), library_id=1, metadata_id=1, duration=164 * 60)
-    b = MediaFile(id=2, path=str(right), library_id=1, metadata_id=1, duration=60 * 60)
+    a = MediaFile(id=1, path=str(left), path_key=path_key(left), library_id=1, metadata_id=1, duration=164 * 60)
+    b = MediaFile(id=2, path=str(right), path_key=path_key(right), library_id=1, metadata_id=1, duration=60 * 60)
     assert are_duplicates(a, b, ContentType.CENSORED) is expected
     assert are_duplicates(b, a, ContentType.CENSORED) is expected
 

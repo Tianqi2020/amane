@@ -21,6 +21,7 @@ from amane.library import LibraryFileKind, LibraryHit, LibraryScan, subtitle_jud
 from amane.library.subtitle_judgement import stat_subtitle
 from amane.parsing import StereoFormat
 from amane.parsing.subtitle_language import SUBTITLE_RULE_VERSION
+from amane.utils.path import path_key
 
 if TYPE_CHECKING:
     from amane.db import Library
@@ -478,6 +479,7 @@ def test_effective_format3d(
     media = MediaFile(
         library_id=1,
         path="/v/A-1.mp4",
+        path_key=path_key("/v/A-1.mp4"),
         stereo_format=manual,
         video_width=size[0] if size else None,
         video_height=size[1] if size else None,

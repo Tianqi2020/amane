@@ -205,7 +205,7 @@ async def trash_media_file(
     )
     folder = await asyncio.to_thread(_number_folder, video, library_root, number or media.number, scan)
     if folder is not None:
-        others = await repo.list_media_files_under(folder, library.id) if library.id is not None else []
+        others = await repo.list_media_files_under(library.id, str(folder)) if library.id is not None else []
         if all(other.id == media.id for other in others):
             trashed = await asyncio.to_thread(_trash_folder_sync, video, folder, batch, library_root)
             if trashed is not None:

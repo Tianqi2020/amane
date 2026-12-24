@@ -331,6 +331,7 @@ _DISCIPLINE = [
             "mosaic",
             "has_external_subtitle",
             "definition",
+            "path_key",
         },
     ),
     (LibraryUpdateRequest, LibraryUpdates, Library, {"id"}),

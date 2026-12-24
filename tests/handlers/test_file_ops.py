@@ -15,6 +15,7 @@ from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME, TrashBatch, TrashB
 from amane.media import ResourceStore
 from amane.organize import MoveMode, PlaceOutcome, ResolvedPaths, resolve_paths
 from amane.parsing import ContentType, StereoFormat, parse_file_info
+from amane.utils.path import path_key
 
 if TYPE_CHECKING:
     from amane.net.http import WebClient
@@ -75,7 +76,7 @@ async def test_internal_poster_and_trailer(resource_store: ResourceStore, tmp_pa
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(
         number="MIDV-123",
         thumb_urls=["https://s/t.jpg"],
@@ -115,7 +116,7 @@ async def test_target_occupied_returns_before_side_effects(resource_store: Resou
     paths.video.parent.mkdir(parents=True)
     paths.video.write_text("existing content")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
 
     result = await execute_file_operations(
@@ -151,7 +152,7 @@ async def test_stale_pointer_target_is_rebuilt(resource_store: ResourceStore, tm
     dest = paths.video.with_suffix(".strm")
     dest.write_text("https://s/old\n", encoding="utf-8")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
 
     result = await execute_file_operations(
@@ -192,7 +193,7 @@ async def test_unknown_target_state_returns_before_side_effects(
 
     monkeypatch.setattr(Path, "samefile", denied)
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
 
     result = await execute_file_operations(
@@ -224,7 +225,7 @@ async def test_copy_resources_skips_trailer(resource_store: ResourceStore, tmp_p
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"], trailer_urls=["https://s/trailer.mp4"])
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
@@ -250,7 +251,7 @@ async def test_write_nfo_false_skips_nfo(resource_store: ResourceStore, tmp_path
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", title="T", thumb_urls=["https://s/t.jpg"])
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
@@ -275,7 +276,7 @@ async def test_nfo_follows_config(resource_store: ResourceStore, tmp_path: Path)
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", title="T", series="S", tags=["A"])
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
@@ -313,7 +314,7 @@ async def test_nfo_has_subtitle_tag(
 
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
-        media_file=MediaFile(path=str(src), library_id=1),
+        media_file=MediaFile(path=str(src), path_key=path_key(src), library_id=1),
         metadata=Metadata(number="MIDV-123", title="T", tags=["A"]),
         paths=paths,
         move_mode=MoveMode.COPY,
@@ -355,7 +356,7 @@ async def test_missing_internal_resource_crop_fallback(
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(
         number="MIDV-123",
         content_type=content_type,
@@ -390,7 +391,7 @@ async def test_watermark_respects_enabled(resource_store: ResourceStore, tmp_pat
     user_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
 
-    mf = MediaFile(path=str(src), library_id=1, has_external_subtitle=True)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1, has_external_subtitle=True)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
@@ -487,7 +488,7 @@ async def test_organize_targets_stamp_selected_only(
     user_dir = tmp_path / "watermarks"
     user_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"], poster_urls=["https://s/p.jpg"])
     paths = _paths(tmp_path / "out")
     watermark = WatermarkConfig(enabled=True, scale=0.2)
@@ -527,7 +528,7 @@ async def test_watermark_from_external_subtitle(resource_store: ResourceStore, t
     user_dir.mkdir()
     Image.new("RGBA", (40, 20), (255, 0, 0, 255)).save(user_dir / "subtitle.png")
 
-    mf = MediaFile(path=str(src), library_id=1, has_external_subtitle=True)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1, has_external_subtitle=True)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
@@ -569,7 +570,7 @@ async def test_in_place_existing_artifacts(resource_store: ResourceStore, tmp_pa
     paths.trailer.write_bytes(b"old trailer")
     await _seed_trailer(resource_store)
 
-    mf = MediaFile(path=str(paths.video), library_id=1)
+    mf = MediaFile(path=str(paths.video), path_key=path_key(paths.video), library_id=1)
     meta = Metadata(
         number="MIDV-123",
         title="新标题",
@@ -613,7 +614,7 @@ async def test_fanart_follows_thumb_selection(
         Image.new("RGB", (800, 538), "red").save(paths.fanart)
     before = _pixel(paths.fanart) if pre_existing else None
 
-    mf = MediaFile(path=str(paths.video), library_id=1)
+    mf = MediaFile(path=str(paths.video), path_key=path_key(paths.video), library_id=1)
     meta = Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"], poster_urls=["https://s/p.jpg"])
 
     result = await execute_file_operations(
@@ -705,7 +706,7 @@ async def test_extrafanart_names_follow_library_template(resource_store: Resourc
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(
         number="MIDV-123",
         extrafanart_urls={"dmm": [f"https://s/e{i}.jpg" for i in range(1, 11)]},
@@ -750,7 +751,7 @@ async def test_existing_stills_in_dir_are_left_alone(
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", extrafanart_urls={"dmm": ["https://s/e1.jpg", "https://s/e2.jpg"]})
     lib = Library(name="t", path=str(root), video_template="{number}/{number}.{ext}")
     paths = resolve_paths(lib, meta, ext="mp4", source_path=src)
@@ -785,7 +786,7 @@ async def test_extrafanart_names_fall_back_without_library(resource_store: Resou
     src.parent.mkdir(parents=True)
     src.write_bytes(b"movie")
 
-    mf = MediaFile(path=str(src), library_id=1)
+    mf = MediaFile(path=str(src), path_key=path_key(src), library_id=1)
     meta = Metadata(number="MIDV-123", extrafanart_urls={"dmm": ["https://s/e1.jpg", "https://s/e2.jpg"]})
     lib = Library(name="t", path=str(root), video_template="{number}/{number}.{ext}")
     paths = resolve_paths(lib, meta, ext="mp4", source_path=src)
@@ -836,7 +837,7 @@ async def test_nfo_backup_before_overwrite(
         backup.write_text(old_backup, encoding="utf-8")
 
     result = await execute_file_operations(
-        media_file=MediaFile(path=str(paths.video), library_id=1),
+        media_file=MediaFile(path=str(paths.video), path_key=path_key(paths.video), library_id=1),
         metadata=Metadata(number="MIDV-123", title="新标题"),
         paths=paths,
         move_mode=MoveMode.MOVE,
@@ -873,7 +874,9 @@ async def _organize_images(
         trailer_urls=["https://s/trailer.mp4"],
     )
     scraping = scraping or ScrapingConfig()
-    media = MediaFile(path=str(src), library_id=1, has_external_subtitle=watermark_dir is not None)
+    media = MediaFile(
+        path=str(src), path_key=path_key(src), library_id=1, has_external_subtitle=watermark_dir is not None
+    )
     result = await execute_file_operations(
         media_file=media,
         metadata=meta,
@@ -1105,7 +1108,7 @@ async def test_nfo_has_definition_tag(resource_store: ResourceStore, tmp_path: P
 
     paths = _paths(tmp_path / "out")
     result = await execute_file_operations(
-        media_file=MediaFile(path=str(src), library_id=1),
+        media_file=MediaFile(path=str(src), path_key=path_key(src), library_id=1),
         metadata=Metadata(number="MIDV-123", title="T"),
         paths=paths,
         move_mode=MoveMode.COPY,
@@ -1150,6 +1153,7 @@ async def test_nfo_has_frame_rate_and_format3d(
     paths = _paths(tmp_path / "out")
     media = MediaFile(
         path=str(src),
+        path_key=path_key(src),
         library_id=1,
         video_frame_rate=fps,
         video_width=size[0] if size else None,
@@ -1270,7 +1274,7 @@ async def _organize_trailer(
         paths.trailer.parent.mkdir(parents=True)
         paths.trailer.write_bytes(existing)
     result = await execute_file_operations(
-        media_file=MediaFile(path=str(src), library_id=1),
+        media_file=MediaFile(path=str(src), path_key=path_key(src), library_id=1),
         metadata=Metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"], trailer_urls=[TRAILER_URL]),
         paths=paths,
         move_mode=MoveMode.COPY,
@@ -1422,7 +1426,7 @@ async def test_organize_image_downloads_carry_subject_and_site(resource_store: R
             raw={"dmm": {"thumb_urls": ["https://s/t.jpg"]}},
         )
         result = await execute_file_operations(
-            media_file=MediaFile(path=str(src), library_id=1),
+            media_file=MediaFile(path=str(src), path_key=path_key(src), library_id=1),
             metadata=meta,
             paths=_paths(tmp_path / "out"),
             move_mode=MoveMode.COPY,
@@ -1494,7 +1498,7 @@ async def test_bif_follows_video(
         (paths.video.parent / "MIDV-123-320-10.bif").write_bytes(b"emby made it again")
 
     result = await execute_file_operations(
-        media_file=MediaFile(path=str(src), library_id=1),
+        media_file=MediaFile(path=str(src), path_key=path_key(src), library_id=1),
         metadata=Metadata(number="MIDV-123", title="T"),
         paths=paths,
         move_mode=mode,

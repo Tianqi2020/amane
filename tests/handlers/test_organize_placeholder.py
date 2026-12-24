@@ -15,6 +15,7 @@ from amane.media.placeholders import size_policy_from_config
 from amane.net.http import WebClient
 from amane.organize import MoveMode, PlaceOutcome, resolve_paths
 from amane.parsing import ContentType, parse_file_info
+from amane.utils.path import path_key
 
 pytestmark = pytest.mark.placeholder_size
 
@@ -53,7 +54,7 @@ async def _organize(store: ResourceStore, client: _Client, tmp_path: Path, meta:
     lib = Library(name="t", path=str(root), video_template="{number}/{number}.{ext}")
     paths = resolve_paths(lib, meta, ext="mp4", source_path=src)
     result = await execute_file_operations(
-        media_file=MediaFile(path=str(src), library_id=1),
+        media_file=MediaFile(path=str(src), path_key=path_key(src), library_id=1),
         metadata=meta,
         paths=paths,
         move_mode=MoveMode.COPY,

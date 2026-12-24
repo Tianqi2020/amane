@@ -177,7 +177,7 @@ async def _neighbour_products(
     here = path_key(directory)
     seen: set[int] = set()
     for library_id in dict.fromkeys(library_ids):
-        for media in await lookup.repo.list_media_files_under(directory, library_id):
+        for media in await lookup.repo.list_media_files_under(library_id, str(directory)):
             if media.id is None or media.id in seen or path_key(Path(media.path).parent) != here:
                 continue
             seen.add(media.id)
