@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from sqlmodel import col, select
 
+from ...undo import recording  # (fork)
 from ..actor_trust_models import ActorTrustedSite
 from ..models import ActorCorrection
 from .actor_field_reviews import ActorCorrectionResult, ActorFieldReviewsRepoMixin
@@ -30,13 +31,24 @@ class ActorTrustRepoMixin(ActorFieldReviewsRepoMixin):
             return True
 
     async def untrust_actor_site(self, actor_id: int, site: str) -> bool:
-        async with self._write_session() as session:
+        async with (
+            self._write_session() as session,
+            recording(
+                session,
+                kind="trusted_site_delete",
+                title=f"取消信任来源: {site}",
+                action="delete",
+                entity="actors",
+                entity_id=actor_id,
+            ) as entry,
+        ):
             await acquire_write_lock(session)
             row = await session.get(ActorTrustedSite, (actor_id, site))
             if row is None:
                 return False
+            await entry.capture(str(ActorTrustedSite.__tablename__), [actor_id], column="actor_id")
             await session.delete(row)
-            await session.commit()
+            await entry.commit()
             return True
 
     async def revert_site_withdrawals(self, actor_id: int, site: str) -> ActorCorrectionResult:

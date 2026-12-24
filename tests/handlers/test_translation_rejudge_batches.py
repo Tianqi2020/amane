@@ -6,6 +6,7 @@ import threading
 from typing import TYPE_CHECKING
 
 import pytest
+import pytest_asyncio
 
 from amane.db.models import TaskType
 from amane.enums import MetadataField
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
 BIO = "{}は佐藤春子と共演した女優。"
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def store(tmp_path: Path) -> AsyncIterator[LineageStore]:
     lineage = LineageStore(tmp_path / LINEAGE_DB_NAME)
     yield lineage

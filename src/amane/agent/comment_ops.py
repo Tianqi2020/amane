@@ -55,7 +55,7 @@ def build_comment_ops_capability() -> Capability[AgentDeps]:
 
     @cap.tool
     async def delete_comment(ctx: RunContext[AgentDeps], comment_id: int) -> str | dict[str, Any]:
-        """Delete one comment. Not undoable."""
+        """Delete one comment. Undoable under Data > Change history."""
         require_approval(
             ctx,
             sql=f"删除评论 id={comment_id}",

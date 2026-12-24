@@ -127,10 +127,8 @@ class _Film:
     def has(self, name: str, among: Sequence[str]) -> bool:
         return any(self.same(name, other) for other in among)
 
-    def people(self, names: Sequence[str]) -> list[str]:
-        """同一个人写了两遍只算一位. 只按确认过的合: 同一个写法、官方自己写在括号里的别名、唯一命中同一份演员资料.
-
-        几位共用的短名、演员库别名相近都不合: 合错了人数会碰巧对上, 把没列的人去掉."""
+    def _one_person(self, a: str, b: str) -> bool:
+        """确认是同一人: 同一个写法、官方自己写在括号里的别名、唯一命中同一份演员资料."""
 
         def written(name: str) -> tuple[str, set[str]]:
             head, aliases = split_actor_aliases(name)
@@ -140,15 +138,19 @@ class _Film:
             entity = self.entity(name)
             return entity.ids if entity and not entity.ambiguous and len(entity.ids) == 1 else frozenset()
 
-        def alike(a: str, b: str) -> bool:
-            (head_a, also_a), (head_b, also_b) = written(a), written(b)
-            if head_a == head_b or head_a in also_b or head_b in also_a:
-                return True
-            return bool(one_id(a)) and one_id(a) == one_id(b)
+        (head_a, also_a), (head_b, also_b) = written(a), written(b)
+        if head_a == head_b or head_a in also_b or head_b in also_a:
+            return True
+        return bool(one_id(a)) and one_id(a) == one_id(b)
+
+    def people(self, names: Sequence[str]) -> list[str]:
+        """同一个人写了两遍只算一位. 只按确认过的合: 同一个写法、官方自己写在括号里的别名、唯一命中同一份演员资料.
+
+        几位共用的短名、演员库别名相近都不合: 合错了人数会碰巧对上, 把没列的人去掉."""
 
         out: list[str] = []
         for name in names:
-            if not any(alike(name, other) for other in out):
+            if not any(self._one_person(name, other) for other in out):
                 out.append(name)
         return out
 
@@ -156,9 +158,12 @@ class _Film:
         return {site_group(key) for key, found in self.sources if any(self.same(name, item.name) for item in found)}
 
     def official(self, name: str) -> bool:
+        """官方名单里有没有她: 按人认, 不按字面认 (同一名单里她的两种写法, 比对时不连成一人)."""
         return any(
-            key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and any(self.same(name, item.name) for item in found)
+            self.same(name, item.name) or self._one_person(name, item.name)
             for key, found in self.sources
+            if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
+            for item in found
         )
 
     def entity(self, name: str) -> ActorEntity | None:

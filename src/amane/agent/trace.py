@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import shutil
 import threading
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -15,6 +14,7 @@ import structlog
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 
+from ..undo.recycle import discard_tree  # (fork)
 from .rows import TRACE_ROW, AguiEventRow, TraceRow, UiRow
 
 logger = structlog.get_logger()
@@ -27,7 +27,7 @@ def session_dir(data_dir: Path, session_id: int) -> Path:
 def delete_session_dir(data_dir: Path, session_id: int) -> None:
     path = session_dir(data_dir, session_id)
     if path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
+        discard_tree(path, Path(data_dir))  # (fork) 进回收站, 不直接删
 
 
 class SessionStore:

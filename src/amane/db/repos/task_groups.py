@@ -16,6 +16,7 @@ from sqlalchemy.sql.functions import count
 from sqlalchemy.sql.selectable import Exists
 from sqlmodel import col, select
 
+from ...undo import new_batch, staged  # (fork)
 from ..models import (
     RESULT_RETRIED_BY_KEY,
     RETAINED_TASK_TYPES,
@@ -596,14 +597,23 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             deletable = [i for i in cand_ids if i not in protected]
             await session.rollback()  # 只读: 释放写锁, 删除交给下面逐批的事务
         outcome.protected_ids = sorted(protected)
+        undo_batch = new_batch() if len(deletable) > CLEAR_BATCH else None  # (fork)
         for start in range(0, len(deletable), CLEAR_BATCH):
             batch = deletable[start : start + CLEAR_BATCH]
-            async with self._write_session() as session:
+            async with self._write_session() as session, staged(session) as records:
                 await acquire_write_lock(session)
                 still: list[int] = []
                 for chunk in chunks(batch):
                     rows = await session.exec(select(col(Task.id)).where(col(Task.id).in_(chunk), candidates_where))
                     still.extend(int(i) for i in rows.all() if i is not None)
+                entry = records.new(
+                    kind="task_delete",
+                    title=f"清除任务组 #{group_id} 的任务 {len(still)} 条",
+                    action="delete",
+                    entity="tasks",
+                    batch=undo_batch,
+                )
+                await entry.capture("tasks", still)
                 for chunk in chunks(still):
                     await session.exec(
                         sqla_delete(TaskLink).where(
@@ -613,7 +623,8 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 for chunk in chunks(still):
                     result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(chunk), candidates_where))
                     outcome.deleted += result.rowcount or 0
-                await session.commit()
+                await entry.stage()
+                await records.commit()
             outcome.deleted_ids.extend(still)
         outcome.remaining = int(total or 0) - outcome.deleted
         return outcome

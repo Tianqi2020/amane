@@ -12,7 +12,9 @@ from amane.db.repository import Repository
 
 
 def _draft(value: str, field: MetadataField = MetadataField.STUDIO) -> NfoFieldReview:
-    return NfoFieldReview(field=field, status=NfoReviewStatus.LLM, nfo_value=value, online_value="B", reason="理由")
+    return NfoFieldReview(
+        metadata_id=0, field=field, status=NfoReviewStatus.LLM, nfo_value=value, online_value="B", reason="理由"
+    )
 
 
 async def _history(repo: Repository) -> list[NfoFieldReview]:

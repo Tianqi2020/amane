@@ -69,6 +69,7 @@ from .. import (
     task_issues,  # (fork)
 )
 from ..config.manager import SourcesPurgeScope
+from ..db.holds import touches
 from ..lineage import append_only as ao
 from .store import (
     FETCH_ATTEMPTS,
@@ -369,7 +370,9 @@ class SourcesPurger:
         archive_dir: Path | Callable[[], Path],
         test_mode_active: Callable[[], Awaitable[bool]],
         clock: Callable[[], datetime] | None = None,
+        hold_keys: Callable[[], Awaitable[frozenset[str]]] | None = None,
     ) -> None:
+        self._hold_keys = hold_keys  # (fork) 暂停处理的片, 它们的历史不清
         self._store = store
         self._pages = pages
         self._lineage_path = lineage_path
@@ -458,10 +461,13 @@ class SourcesPurger:
         sql += ") AND (restored_at IS NULL OR restored_at < ?) ORDER BY id"
         params.append(cut)
         plan = _Plan()
+        held = await self._hold_keys() if self._hold_keys is not None else frozenset()  # (fork)
         kept_hashes: set[str] = set()
         async with conn.execute(sql, params) as cur:
             candidates = await cur.fetchall()
         for sid, sha, site_key, kind, subject, superseded_at, size in candidates:
+            if touches(subject, held):  # (fork)
+                continue
             if sha in referenced:
                 plan.kept_in_use += 1
                 kept_hashes.add(sha)
@@ -485,7 +491,7 @@ class SourcesPurger:
         stale_attempts: set[int] = set()
         search_fetches: list[tuple[int, str]] = []
         async with conn.execute(
-            f"SELECT p.id, p.attempt_id, p.url, p.page_sha256 FROM {PAGE_FETCHES} p "
+            f"SELECT p.id, p.attempt_id, p.url, p.page_sha256, a.subject_key FROM {PAGE_FETCHES} p "
             f"JOIN {FETCH_ATTEMPTS} a ON a.id = p.attempt_id "
             "WHERE p.snapshot_id IS NULL AND a.outcome = 'miss' AND a.fetched_at < ? "
             "AND (p.restored_at IS NULL OR p.restored_at < ?) AND EXISTS ("  # (fork) 还原回来的同样豁免
@@ -494,8 +500,8 @@ class SourcesPurger:
             "ORDER BY p.id",
             [cut, cut],
         ) as cur:
-            for pf_id, attempt_id, url, sha in await cur.fetchall():
-                if is_search_url(url or ""):
+            for pf_id, attempt_id, url, sha, subject in await cur.fetchall():
+                if is_search_url(url or "") and not touches(subject, held):
                     stale_attempts.add(int(attempt_id))
                     search_fetches.append((int(pf_id), sha or ""))
         if not plan.snapshot_ids and not search_fetches:

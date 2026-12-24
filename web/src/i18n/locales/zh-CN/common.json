@@ -123,11 +123,13 @@
       "logs": "系统 | 运行日志",
       "usage": "数据 | 缓存 | 清理",
       "trash": "删除 | 还原",
+      "history": "撤销 | 恢复 | 放回 | 历史",
       "lineage": "溯源 | 来源对比 | 三层数据",
       "recompute": "重算",
       "schedules": "定时 | 计划任务 | cron",
       "manual": "帮助 | 说明书"
-    }
+    },
+    "history": "修改记录"
   },
   "defaults": {
     "set": "设为默认",
@@ -288,7 +290,8 @@
       "dismiss": "知道了",
       "showDetails": "查看明细",
       "hideDetails": "收起明细",
-      "body": "原因: {{reason}}。{{hint}}"
+      "body": "原因: {{reason}}。{{hint}}",
+      "retry": "再试一次"
     },
     "title": "系统告警",
     "retry": "重试",

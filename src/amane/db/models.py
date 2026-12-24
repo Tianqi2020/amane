@@ -46,6 +46,7 @@ def _utcnow() -> datetime:
 
 # 用户取消的任务以 FAILED + 此错误文案落库; 统计时据此与真正的失败区分 (worker 同用此常量).
 TASK_CANCEL_ERROR = "已由用户取消"
+RESULT_REDO_KEY = "_redo"  # (fork) 部分没做成的任务: 「重做失败项」用的载荷
 # (fork) 系统 / 线程 / 脚本取消 (API ``by=system``、resume、去重等) 写「已由系统取消」或「已由系统取消(原因)」; 与用户取消同样记 FAILED, 统计里都算「已取消」.
 TASK_CANCEL_SYSTEM_ERROR = "已由系统取消"
 
@@ -124,6 +125,8 @@ class TaskErrorKind(StrEnum):  # (fork)
 
     TARGET_MISSING = "target_missing"
     """任务要处理的对象 (演员 / 影片 / 媒体库 / 系列清单等) 已不存在: 重试必然再失败."""
+    PREVIEW_EXPIRED = "preview_expired"
+    """(fork) 任务依赖的清单 / 预览只在内存里, 已过期、重启丢失或执行过: 原样重试必然再失败, 要重新扫描或生成预览."""
 
 
 RESULT_ERROR_KIND_KEY = "_error_kind"  # (fork)
@@ -2223,4 +2226,5 @@ from . import processing_hold_models as _processing_hold_models  # noqa: E402, F
 from . import release_version_models as _release_version_models  # noqa: E402, F401  (fork)
 from . import rescue_failure_models as _rescue_failure_models  # noqa: E402, F401
 from . import review_rejudge_models as _review_rejudge_models  # noqa: E402, F401
+from . import undo_models as _undo_models  # noqa: E402, F401  (fork) 撤销记录
 from . import unmask_word_models as _unmask_word_models  # noqa: E402, F401  (fork)

@@ -307,6 +307,11 @@ export function SiteCookiePanel({ site }: { site: string }) {
             onChange={setMode}
             getLabel={(value) => t(`siteCookie.mode.${value}`)}
           />
+          {mode === "replace" && (
+            <Text size="xs" c="dimmed">
+              {t("siteCookie.replaceNote")}
+            </Text>
+          )}
           {result != null && result.suspended_until != null && (
             <Text size="sm" c="red">
               {t("siteCookie.suspendedNote", { until: formatUntil(result.suspended_until) })}

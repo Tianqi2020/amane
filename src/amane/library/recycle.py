@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 import threading
 import time
@@ -36,6 +37,17 @@ BATCH_MANIFEST_NAME = ".amane-batch.json"
 
 BATCH_LEDGER_NAME = ".amane-items.jsonl"
 """删除批次的逐条台账 (追加写, 一行一条)."""
+
+STAGE_MARK = ".amane-discard-"
+"""弃置时原文件改成的暂存名: ``原名.amane-discard-<随机串>``."""
+
+_STAGE_SUFFIX = re.compile(re.escape(STAGE_MARK) + r"[0-9A-Za-z]+$")
+
+
+def unstaged_name(name: str) -> str:
+    """去掉暂存后缀的文件名; 没有后缀原样返回."""
+    return _STAGE_SUFFIX.sub("", name) or name
+
 
 PURGE_LOG_NAME = ".amane-purge.jsonl"
 """回收目录根下的清理记录 (追加写): 永久删除了什么、什么时候、为什么."""
@@ -343,13 +355,14 @@ def default_batch(library_root: Path | None) -> RecycleBatch:
     return _DEFAULTS.get(str(library_root) if library_root is not None else "")
 
 
-def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch) -> Path:
+def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch, name_as: Path | None = None) -> Path:
     """把 ``path`` (文件、目录或符号链接) 同卷改名挪进 ``batch``, 返回存放位置并追加台账.
 
     批次里已有同名项 (同一批次内重复删除同一路径) 时换到下一个溢出批次, 不覆盖、不改名; 跨卷、权限、路径过长等
     抛 ``OSError``, ``path`` 保持原样. 台账写不进去只记警告: 文件已挪走, 目录布局本身记着原位置, 仍可还原.
+    ``name_as`` 给定时回收目录与台账都按这个原路径登记 (``path`` 现在是暂存名).
     """
-    trash_dir, relative = trash_location(path, library_root)
+    trash_dir, relative = trash_location(name_as or path, library_root)
     st = path.lstat()
     size = tree_size(path)
     kind: Literal["file", "dir", "symlink"] = "symlink" if _is_link(st) else "dir" if _is_real_dir(st) else "file"
@@ -374,7 +387,9 @@ def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch) -> Pa
     try:
         with failures.watch("trash_ledger", "回收台账写不进"):
             original = (
-                relative.as_posix() if library_root is not None and trash_dir.parent == library_root else str(path)
+                relative.as_posix()
+                if library_root is not None and trash_dir.parent == library_root
+                else str(name_as or path)
             )
             item = TrashLedgerItem(
                 original=original,

@@ -18,6 +18,7 @@ from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME
 from ...media.watermarks import USER_DIRNAME
 from ...sources.pages import RAW_PAGES_DB_NAME, is_raw_pages_file
 from ...sources.store import SOURCES_DB_NAME, is_sources_file
+from ...undo.store import UNDO_DIRNAME  # (fork)
 from .models import DataUsageType
 
 RESOURCES_DIRNAME = "resources"
@@ -64,6 +65,7 @@ DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.TEST_MODE: TEST_MODE_DIRNAME,
     DataUsageType.WATERMARKS: USER_DIRNAME,
     DataUsageType.ARCHIVE: ARCHIVE_DIRNAME,
+    DataUsageType.UNDO_RECORDS: f"{ARCHIVE_DIRNAME}/{UNDO_DIRNAME}",
     DataUsageType.DISCARDED_DATA: DISCARDED_DIRNAME,
     DataUsageType.RAW_PAGES: RAW_PAGES_DB_NAME,
     DataUsageType.SOURCES: SOURCES_DB_NAME,
@@ -108,7 +110,11 @@ def data_dir_groups(data_dir: Path) -> dict[DataUsageType, list[Path]]:
         return groups
     for name in names:
         kind = classify_data_name(name)
-        if kind is not None:
+        if kind is DataUsageType.ARCHIVE:  # (fork) 撤销留档单独一项, 可清; 其余归档不可清
+            for child in sorted((data_dir / name).iterdir()) if (data_dir / name).is_dir() else []:
+                part = DataUsageType.UNDO_RECORDS if child.name == UNDO_DIRNAME else kind
+                groups.setdefault(part, []).append(child)
+        elif kind is not None:
             groups.setdefault(kind, []).append(data_dir / name)
     return groups
 

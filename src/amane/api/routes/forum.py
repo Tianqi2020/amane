@@ -275,7 +275,7 @@ async def delete_forum_tracking(number: str, repo: RepoDep) -> dict[str, int]:
         )
     if row is not None and row.origin == ORIGIN_DOWNLOAD:
         raise HTTPException(status_code=409, detail="这个番号在下载列表里, 请在下载列表里取消下载")
-    removed = await repo.forum_tracking_delete([number_key(number)])
+    removed = await repo.forum_tracking_delete([number_key(number)], undoable=True)
     if not removed:
         raise HTTPException(status_code=404, detail="没有这个追踪项")
     return {"removed": removed}

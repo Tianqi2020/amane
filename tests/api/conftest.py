@@ -100,6 +100,7 @@ class _SilentFeedHttp:
         timeout: float | None = None,
         allow_redirects: bool = True,
         ok_statuses: frozenset[int] | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,
     ) -> None:
         raise RequestError(url, RequestFailure(kind=FailureKind.CURL, message="test stub"))
 

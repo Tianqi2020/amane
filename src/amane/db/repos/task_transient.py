@@ -9,7 +9,7 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 
 from ...transient import MARKERS, RESULT_KEY
-from ..models import RESULT_RETRIED_BY_KEY, Task, TaskStatus, TaskType
+from ..models import RESULT_RETRIED_BY_KEY, Task, TaskLink, TaskStatus, TaskType
 from .base import RepositoryMixinBase
 
 if TYPE_CHECKING:
@@ -25,7 +25,13 @@ def transient_due_clause() -> ColumnElement[bool]:
 
 
 class TaskTransientRepoMixin(RepositoryMixinBase):
-    async def defer_task(self, task_id: int, *, count: int, not_before: float, note: str) -> bool:
+    if TYPE_CHECKING:
+
+        def _notify_groups(self, group_ids: Iterable[int | None]) -> None: ...
+
+    async def defer_task(
+        self, task_id: int, *, count: int, not_before: float, note: str, payload: dict | None = None
+    ) -> bool:
         """``RUNNING → QUEUED``, 记下第几次与最早再认领时刻; 返回是否命中."""
         async with self._write_session() as session:
             task = await session.get(Task, task_id)
@@ -34,10 +40,43 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             task.status = TaskStatus.QUEUED
             task.started_at = None
             task.error = note
+            if payload is not None:  # 只重做没做成的部分
+                task.payload = payload
             task.result = {**(task.result or {}), RESULT_KEY: {"count": count, "not_before": not_before}}
             session.add(task)
             await session.commit()
         return True
+
+    async def create_retry_task(
+        self, parent_id: int, payload: dict, *, count: int, not_before: float, note: str
+    ) -> int | None:
+        """父任务做完但有一部分没做成: 排一个只做那部分的后继, 到 ``not_before`` 才认领. 返回任务 id;
+        同一对象已有活动任务时并进它 (返回 ``None``), 不另记重试状态."""
+        from .tasks import _insert_tasks, _PendingTask  # tasks 反过来引本模块
+
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            parent = await session.get(Task, parent_id)
+            if parent is None:
+                return None
+            newest = (await session.exec(select(func.max(col(Task.id))))).one() or 0
+            root = parent.root_task_id or parent_id
+            pending = _PendingTask(parent.type, payload, parent.priority - 1, root, parent.group_id)
+            child = (await _insert_tasks(session, [pending]))[0]
+            if child.id is None or child.id <= newest:
+                await session.commit()
+                return None
+            child.error = note
+            child.result = {RESULT_KEY: {"count": count, "not_before": not_before}}
+            parent.root_task_id = root
+            session.add(child)
+            session.add(parent)
+            session.add(TaskLink(parent_task_id=parent_id, child_task_id=child.id, key=f"retry:{count}"))
+            await session.commit()
+            group = child.group_id
+        self._notify_groups([group])
+        return child.id
 
     async def requeue_transient_failed(self, task_types: Iterable[TaskType]) -> int:
         """启动时补做: 以前因一时资源不够直接记了失败的任务, 原地放回队列, 每个只放一次.

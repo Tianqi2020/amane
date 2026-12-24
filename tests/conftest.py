@@ -49,6 +49,12 @@ def _no_real_corner_window(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, B
 
 
 @pytest.fixture(autouse=True)
+def _no_real_recycle_bin(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
+    """测试里删掉的文件夹挪进测试的数据目录, 不进这台机器的回收站."""
+    monkeypatch.setattr("amane.undo.recycle._system_trash", lambda path: False)
+
+
+@pytest.fixture(autouse=True)
 def _structlog_without_logger_cache(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
     """测试里 structlog 一律不缓存 logger.
 

@@ -165,7 +165,7 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
     async def delete_schedule(ctx: RunContext[AgentDeps], schedule_id: int) -> str | dict[str, object]:
         """Delete a routine schedule.
 
-        Tasks it already created keep running; only future triggers stop. Not undoable.
+        Tasks it already created keep running; only future triggers stop. Undoable under Data > Change history.
         """
         detail = f"删除定时任务 id={schedule_id}"
         require_approval(ctx, sql=detail, tool="delete_schedule", extra={"schedule_id": schedule_id})

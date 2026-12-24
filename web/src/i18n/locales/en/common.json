@@ -123,11 +123,13 @@
       "logs": "system",
       "usage": "data | cache | cleanup",
       "trash": "deleted | restore",
+      "history": "undo | restore | history",
       "lineage": "provenance",
       "recompute": "recalculate",
       "schedules": "cron | timer",
       "manual": "help | guide"
-    }
+    },
+    "history": "Change history"
   },
   "defaults": {
     "set": "Set as default",
@@ -299,7 +301,8 @@
       "dismiss": "Got it",
       "showDetails": "Show details",
       "hideDetails": "Hide details",
-      "body": "Reason: {{reason}}. {{hint}}"
+      "body": "Reason: {{reason}}. {{hint}}",
+      "retry": "Try again"
     },
     "title": "System alerts",
     "retry": "Retry",

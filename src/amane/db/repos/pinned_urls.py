@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from sqlmodel import col, select
 
+from ...undo import recording  # (fork)
 from ..pinned_url_models import PinnedSourceUrl
 from .base import RepositoryMixinBase
 
@@ -42,7 +43,17 @@ class PinnedUrlsRepoMixin(RepositoryMixinBase):
 
     async def delete_pinned_url(self, metadata_id: int, site: str) -> bool:
         """取消一个站的指定; 没有这条时返回 ``False``."""
-        async with self._write_session() as session:
+        async with (
+            self._write_session() as session,
+            recording(
+                session,
+                kind="pinned_url_delete",
+                title=f"删除指定链接: {site}",
+                action="delete",
+                entity="metadata",
+                entity_id=metadata_id,
+            ) as entry,
+        ):
             row = (
                 await session.exec(
                     select(PinnedSourceUrl).where(
@@ -52,6 +63,7 @@ class PinnedUrlsRepoMixin(RepositoryMixinBase):
             ).first()
             if row is None:
                 return False
+            await entry.capture(str(PinnedSourceUrl.__tablename__), [row.id])
             await session.delete(row)
-            await session.commit()
+            await entry.commit()
             return True

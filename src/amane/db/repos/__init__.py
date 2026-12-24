@@ -61,7 +61,6 @@ from .orphans import (
     OrphanCleanupBusy,
     OrphanEntity,
     OrphanKindScan,
-    OrphanRestoreConflict,
     OrphansRepoMixin,
 )
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
@@ -98,6 +97,7 @@ from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
 from .task_transient import TaskTransientRepoMixin  # (fork)
 from .tasks import TasksRepoMixin
+from .undo import UndoRepoMixin  # (fork)
 from .unmask import UnmaskDecisionInput, UnmaskRecordRow, UnmaskRepoMixin, decisions_by_field
 from .unresolved import ActorFieldAlreadyResolved, UnresolvedItem, UnresolvedRepoMixin, UnresolvedSummary
 
@@ -175,7 +175,6 @@ __all__ = [
     "OrphanCleanupBusy",
     "OrphanEntity",
     "OrphanKindScan",
-    "OrphanRestoreConflict",
     "OrphansRepoMixin",
     "PerformerFlagsRepoMixin",
     "PinnedUrlsRepoMixin",  # (fork)
@@ -222,6 +221,7 @@ __all__ = [
     "TasksRepoMixin",
     "TrackingRow",
     "TranslationCandidateRow",
+    "UndoRepoMixin",
     "UnmaskDecisionInput",
     "UnmaskRecordRow",
     "UnmaskRepoMixin",
