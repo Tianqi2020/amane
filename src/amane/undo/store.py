@@ -87,7 +87,7 @@ def is_hidden(value: Any) -> bool:
 
 
 def undo_dir(session: AsyncSession) -> Path:
-    database = session.get_bind().url.database  # type: ignore[union-attr]
+    database = session.get_bind().url.database  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
     if not database or database == ":memory:":
         raise UndoWriteError("主库不是文件, 没有地方留档")
     return Path(database).parent / ARCHIVE_DIRNAME / UNDO_DIRNAME
