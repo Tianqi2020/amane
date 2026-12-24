@@ -3,7 +3,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Unpack, cast
+from typing import Any, Unpack, cast
 
 from sqlalchemy import String, asc, func, or_
 from sqlalchemy import cast as sa_cast
@@ -34,6 +34,7 @@ from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.placeholder import is_placeholder
+from ...undo import BATCH_SIZE, new_batch, recording  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
@@ -280,6 +281,24 @@ async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:
     actor.locked_fields = []
     actor.updated_at = _utcnow()
     session.add(actor)
+
+
+def _clear_record(actors: Sequence[Actor], batch: str | None) -> dict[str, Any]:
+    """(fork) 清空人物资料的撤销记录抬头."""
+    names = [a.name for a in actors]
+    title = (
+        f"清空演员资料: {names[0]}"
+        if len(names) == 1
+        else f"批量清空演员资料 {len(names)} 人 ({'、'.join(names[:3])} 等)"
+    )
+    return {
+        "kind": "actor_clear",
+        "title": title,
+        "action": "clear_actor_person",
+        "entity": "actors",
+        "entity_id": actors[0].id if len(actors) == 1 else None,
+        "batch": batch,
+    }
 
 
 async def _write_actor_person(session: AsyncSession, actor: Actor) -> Actor | None:
@@ -1478,12 +1497,15 @@ class FacetsRepoMixin(RepositoryMixinBase):
     async def clear_actor_person(self, actor_id: int) -> Actor | None:
         """清空人物档案并解除全部锁 (保留 ``name`` / ``gender``). 不存在返回 None."""
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             actor = await session.get(Actor, actor_id)
             if actor is None:
                 return None
-            await _clear_person_fields(session, actor)
-            await _delete_identity_records(session, [actor_id])
-            await session.commit()
+            async with recording(session, **_clear_record([actor], None)) as rec:  # (fork)
+                await rec.capture("actors", [actor_id])
+                await _clear_person_fields(session, actor)
+                await _delete_identity_records(session, [actor_id])
+                await rec.commit()
             await session.refresh(actor)
             return actor
 
@@ -1500,17 +1522,29 @@ class FacetsRepoMixin(RepositoryMixinBase):
         return len(actors), len(ids) - len(actors)
 
     async def batch_clear_actor_person(self, actor_ids: Sequence[int]) -> tuple[int, int]:
-        """批量清空人物档案, 返回 ``(清空数, 不存在的 id 数)``; 整个批次只提交一次."""
+        """批量清空人物档案, 返回 ``(清空数, 不存在的 id 数)``.
+
+        (fork) 每 200 人一个写事务、一条撤销记录 (同一批次号).
+        """
         ids = unique_ids(actor_ids)
-        if not ids:
-            return 0, 0
-        async with self._write_session() as session:
-            actors = (await session.exec(select(Actor).where(col(Actor.id).in_(ids)))).all()
-            for actor in actors:
-                await _clear_person_fields(session, actor)
-            await _delete_identity_records(session, [actor.id for actor in actors if actor.id is not None])
-            await session.commit()
-        return len(actors), len(ids) - len(actors)
+        batch = new_batch() if len(ids) > 1 else None
+        cleared = 0
+        for start in range(0, len(ids), BATCH_SIZE):
+            part = ids[start : start + BATCH_SIZE]
+            async with self._write_session() as session:
+                await acquire_write_lock(session)
+                actors = list((await session.exec(select(Actor).where(col(Actor.id).in_(part)))).all())
+                if not actors:
+                    continue
+                found = [actor.id for actor in actors if actor.id is not None]
+                async with recording(session, **_clear_record(actors, batch)) as rec:
+                    await rec.capture("actors", found)
+                    for actor in actors:
+                        await _clear_person_fields(session, actor)
+                    await _delete_identity_records(session, found)
+                    await rec.commit()
+            cleared += len(actors)
+        return cleared, len(ids) - cleared
 
     async def rename_facet(self, kind: FacetKind, facet_id: int, new_name: str) -> FacetItem | None:
         """见 ``rename_facet_change``; 只取实体项."""
@@ -1858,10 +1892,12 @@ class FacetsRepoMixin(RepositoryMixinBase):
             if comment is None:
                 return None
             if "body" in updates and updates["body"] != comment.body:
-                comment.body = updates["body"]
-                comment.updated_at = _utcnow()
-                session.add(comment)
-                await session.commit()
+                async with recording(session, **_comment_record(comment, "comment_edit", "修改评论")) as rec:  # (fork)
+                    await rec.capture("comments", [comment_id])
+                    comment.body = updates["body"]
+                    comment.updated_at = _utcnow()
+                    session.add(comment)
+                    await rec.commit()
                 await session.refresh(comment)
             return comment
 
@@ -1870,9 +1906,23 @@ class FacetsRepoMixin(RepositoryMixinBase):
             comment = await session.get(Comment, comment_id)
             if comment is None:
                 return False
-            await session.delete(comment)
-            await session.commit()
+            async with recording(session, **_comment_record(comment, "comment_delete", "删除评论")) as rec:  # (fork)
+                await rec.capture("comments", [comment_id])
+                await session.delete(comment)
+                await rec.commit()
             return True
+
+
+def _comment_record(comment: Comment, kind: str, verb: str) -> dict[str, Any]:
+    """(fork) 评论改删的撤销记录抬头."""
+    body = comment.body if len(comment.body) <= 30 else comment.body[:30] + "…"
+    return {
+        "kind": kind,
+        "title": f"{verb}: {body}",
+        "action": kind,
+        "entity": "metadata",
+        "entity_id": comment.metadata_id,
+    }
 
 
 def _json_strings(value: object) -> list[object]:
