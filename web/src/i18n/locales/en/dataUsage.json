@@ -96,7 +96,7 @@
     },
     "database_backup": {
       "name": "Database backups",
-      "note": "Database copies taken daily and before upgrades and bulk changes. Clearing only moves out the ones expired under the retention rules; the latest ones stay, and moved ones wait 14 days in the trash folder."
+      "note": "Database copies taken daily and before upgrades and bulk changes. Clearing only moves out the ones expired under the retention rules; the latest ones stay, and moved ones wait 7 days in the trash folder."
     },
     "config": {
       "name": "Config and access tokens",
@@ -532,7 +532,7 @@
       "failed": "Cleanup error: {{detail}}",
       "stopped": "Interrupted by shutdown"
     },
-    "clearPlan": "Backups to move to the trash folder: {{value}} ({{size}}), deleted after 14 days; kept: {{keep}}.",
+    "clearPlan": "Backups to move to the trash folder: {{value}} ({{size}}), deleted after 7 days; kept: {{keep}}.",
     "clearUnchecked": "Unverified backups are checked first, so the actual result may differ.",
     "confirm": "Confirm as normal",
     "confirmFailed": "Not confirmed; review the refreshed list and try again",
@@ -557,7 +557,7 @@
     },
     "recorded": "{{value}} of them have a deletion record.",
     "trash": "Trash folder: {{value}} backups, {{size}}",
-    "trashNote": "Not counted in the size cap. Deleted for good when due, the oldest earlier above 20 GB. To use one within 14 days, move the file back to where it was.",
+    "trashNote": "Not counted in the size cap. Deleted for good when due, the oldest earlier above 30 GB. To use one within 7 days, move the file back to where it was.",
     "trashItem": "{{path}} (was {{file}}) · {{size}} · deleted {{time}}"
   },
   "backfill": {

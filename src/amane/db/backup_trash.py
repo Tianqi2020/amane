@@ -1,4 +1,4 @@
-"""(fork) 备份的回收文件夹: 清理时先改名移进 ``backups/trash/<时刻>/<原来的相对路径>``, 满 14 天才真删.
+"""(fork) 备份的回收文件夹: 清理时先改名移进 ``backups/trash/<时刻>/<原来的相对路径>``, 满 7 天才真删.
 
 同一个盘上改名, 不复制; 占用另算, 不进备份的总量上限. 要用就把文件移回 ``<数据目录>/<原来的相对路径>``.
 一次移走的一份备份 (连同旁文件) 占一个时刻文件夹; 不是这样起名的文件夹不碰.
@@ -19,8 +19,8 @@ from ..utils.path import is_name_surrogate_dir
 from .backup_files import replace_with_retry
 
 TRASH_DIRNAME = "trash"
-KEEP = timedelta(days=14)
-MAX_BYTES = 20 * 1024**3
+KEEP = timedelta(days=7)
+MAX_BYTES = 30 * 1024**3
 """回收文件夹的上限: 超过就提前真删最旧的."""
 LOW_DISK_BYTES = 20 * 1024**3
 """剩余空间低于它只提醒, 不提前真删."""

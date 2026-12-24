@@ -778,7 +778,7 @@ def _trash(data: Path) -> list[backup_trash.Trashed]:
     return backup_trash.listing(data / "backups")
 
 
-def test_cleared_backups_wait_fourteen_days_and_can_be_put_back(tmp_path: Path) -> None:
+def test_cleared_backups_wait_a_week_and_can_be_put_back(tmp_path: Path) -> None:
     data = tmp_path / "data"
     br.ensure_records(data)
     old = _dated(data, 0, metadata=10)
@@ -791,18 +791,18 @@ def test_cleared_backups_wait_fourteen_days_and_can_be_put_back(tmp_path: Path) 
     (item,) = _trash(data)
     assert not old.exists() and item.file == old.relative_to(data).as_posix()
     assert item.path.is_file() and br.manifest_path(item.path).is_file()
-    assert item.purge_at == FIRST + timedelta(days=18, hours=1)
+    assert item.purge_at == FIRST + timedelta(days=11, hours=1)
     assert plan_retention(data, ONLY, now=FIRST + timedelta(days=5), tz=UTC).entries[-1].item.path != old
-    assert _clean_on(data, 17).purged == []
+    assert _clean_on(data, 10).purged == []
     item.path.rename(old)
     with closing(sqlite3.connect(old)) as conn:
         assert conn.execute("SELECT count(*) FROM metadata").fetchone() == (10,)
-    kept = plan_retention(data, replace(ONLY, keep_last=9), now=FIRST + timedelta(days=17), tz=UTC)
+    kept = plan_retention(data, replace(ONLY, keep_last=9), now=FIRST + timedelta(days=10), tz=UTC)
     assert old in [e.item.path for e in kept.entries]
 
-    assert _clean_on(data, 17).deleted == [old]  # 放回来又过期的, 重新放 14 天
-    assert len(_clean_on(data, 30).purged) == 1  # 第一次剩下的旁文件
-    assert _clean_on(data, 31).purged == [old.relative_to(data).as_posix()]
+    assert _clean_on(data, 10).deleted == [old]  # 放回来又过期的, 重新放 7 天
+    assert len(_clean_on(data, 16).purged) == 1  # 第一次剩下的旁文件
+    assert _clean_on(data, 17).purged == [old.relative_to(data).as_posix()]
     assert _trash(data) == []
 
 
@@ -908,5 +908,5 @@ def test_nothing_leaves_the_trash_while_records_are_damaged(library: Library) ->
     folder = _purge_ready(library)
     (library.data / "backups" / br.PINS_FILE).unlink()
 
-    assert _clean_on(library.data, 19).purged == [] and folder.exists()
-    assert _clean_on(library.data, 20).purged != []
+    assert _clean_on(library.data, 12).purged == [] and folder.exists()
+    assert _clean_on(library.data, 13).purged != []
