@@ -20,6 +20,7 @@ from amane.handlers.scrape import _kana_residue
 from amane.handlers.translate_terms import film_terms, split_parenthetical
 from amane.llm import offline
 from amane.llm.failures import TranslationFailureKind, collect_failures, record_failure
+from amane.llm.term_guard import protect
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -276,6 +277,48 @@ async def test_plot_terms_find_the_actor_by_a_former_name(
     meta = AggregatedMetadata(number="X-3", plot="「ここな」は駅で待つ。", actors=[signed])
     required, _, _ = await _handler(repo, resource_store)._plot_terms(meta)
     assert required == expected
+
+
+ARISU = ("鈴木ありす", ["Alice", "ありす", "すずきありす"])
+RUNA = ("月乃ルナ", ["Alice", "ありす", "美幸ありす"])
+MIKA = ("水野美香", ["Alice", "みか"])
+MOKA = ("モカ", ["Alice", "もか"])
+
+
+@pytest.mark.parametrize(
+    ("people", "plot", "expected"),
+    [
+        ((ARISU, RUNA), "美少女・鈴木ありすチャンが来た。", {"鈴木ありす"}),  # 另一位的名「ありす」嵌在里面
+        ((MIKA, MOKA), "友人の桃花（モカ）は駅にいる。", {"モカ"}),  # 展示名只有 2 个字
+        ((MIKA, RUNA), "「ルナ」は駅で待つ。", {"ルナ"}),  # 只写名
+        ((ARISU, RUNA), "鈴木ありすと月乃ルナの共演。", set()),  # 两位都写了
+        ((ARISU, RUNA), "「ありす」は駅で待つ。", set()),  # 两位都有的别名, 定不下
+        ((MIKA, MOKA), "Aliceは駅で待つ。", set()),  # 只有共用的署名
+        ((MIKA, MOKA), "", set()),
+    ],
+)
+@pytest.mark.asyncio
+async def test_plot_terms_tell_a_shared_signature_by_the_plot(
+    repo: Repository,
+    resource_store: ResourceStore,
+    people: tuple[tuple[str, list[str]], ...],
+    plot: str,
+    expected: set[str],
+) -> None:
+    """几位演员共用一个罗马字署名: 简介里写着谁独有的名字就是谁, 定不下的一位也不取."""
+    for name, aliases in people:
+        async with repo._write_session() as session:
+            actor = Actor(name=name)
+            session.add(actor)
+            await session.commit()
+            await session.refresh(actor)
+        assert actor.id is not None
+        for alias in aliases:
+            await repo.add_actor_alias(actor.id, alias)
+    signed = FilmActor(name="Alice", gender=ActorGender.FEMALE)
+    meta = AggregatedMetadata(number="X-4", plot=plot, actors=[signed])
+    required, optional, _ = await _handler(repo, resource_store)._plot_terms(meta)
+    assert set(protect(plot, required, optional).terms) == expected | ({"Alice"} if "Alice" in plot else set())
 
 
 @pytest.mark.asyncio
