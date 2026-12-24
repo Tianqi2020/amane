@@ -18,6 +18,7 @@ __all__ = [
     "film_terms",
     "given_name_tokens",
     "known_names_in",
+    "named_in_text",
     "own_given_names",
     "split_parenthetical",
     "usable_term",
@@ -266,14 +267,34 @@ def _called_name(pool: Sequence[str], text: str, end: int) -> str:
     return best
 
 
+def named_in_text(candidates: Sequence[Sequence[str]], text: str) -> int | None:
+    """(fork) 几位演员共用一个署名 (「Alice」) 时, 简介写的是哪一位: 返回唯一对得上的那位在 ``candidates`` 里的下标, 没有或不止一位为 ``None``.
+
+    每位给出 ``[展示名, *别名]``. 只看她自己独有的写法, 共用的说明不了是谁. 整名优先: 一位的整名「鈴木ありす」里可能嵌着另一位的名「ありす」,
+    谁的整名都没写时才看单独写出的名."""
+    whole: list[int] = []
+    given: list[int] = []
+    for i, names in enumerate(candidates):
+        shared = {n for j, others in enumerate(candidates) if j != i for n in others}
+        own = [n for n in names if n not in shared]
+        if any(_in_text(n, text) for n in own if (usable_term(n, own=True) if n == names[0] else _usable_alias(n))):
+            whole.append(i)
+        elif given_name_tokens(own, text) or own_given_names(own, text):
+            given.append(i)
+    found = whole or given
+    return found[0] if len(found) == 1 else None
+
+
 def film_terms(
     actors: Iterable[str],
     directors: Iterable[str],
     aliases: Iterable[str],
     orgs: Iterable[str],
     text: str,
+    renamed: Iterable[str] = (),
 ) -> tuple[list[str], list[str], list[str]]:
-    """影片简介的术语表 ``(必需, 可省略, 参考表)``: 必需 = 该片演员与导演 (带括号的拆开, 括号里的写法算别名);
+    """影片简介的术语表 ``(必需, 可省略, 参考表)``: 必需 = 该片演员与导演 (带括号的拆开, 括号里的写法算别名), 加 ``renamed``
+    (署名是旧艺名的演员现在的展示名) 里简介写着的;
     可省略 = 这些演员在库里的别名 (全库口径, 过短的不要); 参考表 = 简介里出现的片商 / 发行商 / 系列名."""
     actors = list(actors)
     aliases = list(aliases)
@@ -288,6 +309,7 @@ def film_terms(
             required.append(base)
         if inner and usable_term(inner):
             optional.append(inner)
+    required += [n for n in renamed if usable_term(n, own=True) and _in_text(n, text)]
     optional += [a.strip() for a in aliases if _usable_alias(a)]
     required = [*dict.fromkeys(required)]
     glossary = [o.strip() for o in dict.fromkeys(orgs) if o and o.strip() and _in_text(o.strip(), text)]
