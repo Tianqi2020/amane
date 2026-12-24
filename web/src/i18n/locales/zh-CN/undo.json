@@ -89,5 +89,9 @@
     "withdraw": "还原本次撤回的别名与字段",
     "withdrawConfirm": "把这次刮削撤回的别名与字段还原? 之后又改过的保留现在的值.",
     "withdrawDone": "还原 {{value}} 项, 跳过 {{skipped}} 项"
+  },
+  "config": {
+    "confirm": "恢复「{{title}}」? 只把这次改过的几项改回去; 之后又改过的、密钥保持现在的值; 已暂停的整理不会因此放开.",
+    "reverted": "改回了 {{value}} 项"
   }
 }

@@ -89,5 +89,9 @@
     "withdraw": "Restore withdrawn aliases and fields",
     "withdrawConfirm": "Restore the aliases and fields withdrawn by this scrape? Values edited since then are kept.",
     "withdrawDone": "Restored {{value}}, skipped {{skipped}}"
+  },
+  "config": {
+    "confirm": "Restore \"{{title}}\"? Only the items changed that time are put back. Items edited since and secrets keep their current values; a paused organize stays paused.",
+    "reverted": "Put back {{value}} items"
   }
 }
