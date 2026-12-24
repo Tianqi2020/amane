@@ -55,7 +55,7 @@
   },
   "warnings": {
     "filter": "有问题",
-    "badge": "完成，有 {{count}} 处问题",
+    "badge": "完成, 有 {{times}} 处问题",
     "title": "做完了, 但有问题",
     "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
   },

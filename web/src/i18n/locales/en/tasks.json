@@ -72,7 +72,7 @@
   },
   "warnings": {
     "filter": "With problems",
-    "badge": "Done, {{count}} problems",
+    "badge": "Done, {{times}} problems",
     "title": "Finished with problems",
     "item": "{{step}} ({{subject}}): {{reason}} × {{times}}"
   },

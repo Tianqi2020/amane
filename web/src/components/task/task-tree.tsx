@@ -336,7 +336,10 @@ function TaskTreeNode({
           {task.error ?? ""}
         </Text>
         <div className={classes.cell}>
-          <Badge size="sm" variant="light" color={
+          <Badge
+            size="sm"
+            variant="light"
+            color={
               task.status === "done" && (task.warning_count ?? 0) > 0
                 ? toneColor("warning")
                 : shownStatusColor(task)
@@ -347,7 +350,7 @@ function TaskTreeNode({
               : task.status === "done" && failedDescendants > 0
                 ? t("status.doneFailed", { count: failedDescendants })
                 : task.status === "done" && (task.warning_count ?? 0) > 0
-                  ? t("warnings.badge", { count: task.warning_count })
+                  ? t("warnings.badge", { times: task.warning_count })
                   : t(`status.${shownStatus(task)}`)}
           </Badge>
         </div>
