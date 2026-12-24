@@ -130,10 +130,13 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("a3-parsers", "2026-12-24T12:00:00Z", "", "来源解析: 补上漏掉的字段, 修正抄错的值 (配信日与占位年份、标题截短、唱片当影片等); 存量用存着的原文重新解析"),
     ("A3-identity-file", "2026-12-24T12:01:00Z", "", "身份: 文件片长与标题相同的来源已经证明是哪部片的不进待审; 片长不符的写清文件与各来源分钟数"),
     ("A3-cast", "2026-12-24T14:38:00Z", "", "出演名单与共演待审收尾裁定: 官方名单完整与仅镜像站列出的结案、改名与只写名结案、官方署名查无其人换真人、演员页补人、同名按官方女优编号"),
+    ("a3-cast2", "2026-12-24T19:00:00Z", "", "素人百科: 演员页条目没写「出演者」的不再当整份名单; 演员页取不到时接着查片商页与系列页"),
+    ("A3-r18rec", "2026-12-24T16:00:00Z", "", "r18 镜像: 主记录空的导演 / 系列 / 厂牌从同一部片的其它商品记录补; 品番编号补到 6 位的也认得"),
 )
 # fmt: on
 
 MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
+    "a3-cast2": ("sougouwiki_film",),
     "a3-parsers": (
         "r18dev",
         "official",
@@ -150,9 +153,13 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
         "mousouzoku",
         "sougouwiki_film",
         "javstash",
-    )
+    ),
+    "A3-r18rec": ("r18dev_mirror",),
 }
 """影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
+
+MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {"a3-cast2": ("sougouwiki_film",)}
+"""影片登记 -> 重算与采用做完后联网补取一次的兜底来源: 只给因「没取到它的名单」进了共演待审的片各排一次 (``handlers/facet_rule_rerun.py``)."""
 
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {"PR367-weak-alias": ("PR367-actor",)}
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
