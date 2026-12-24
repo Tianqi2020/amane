@@ -85,6 +85,8 @@ class PagePerson:
     """她的展示名与别名."""
     early: bool = False
     """本片发行日早于她各站最早的作品: 页面列了也不算数, 不自动加."""
+    mentioned_by: str = ""
+    """非空 = 她自己的页面没说什么, 是这位演员的素人百科页写她共演: 只当线索."""
 
 
 @dataclass
@@ -125,10 +127,8 @@ class _Film:
     def has(self, name: str, among: Sequence[str]) -> bool:
         return any(self.same(name, other) for other in among)
 
-    def people(self, names: Sequence[str]) -> list[str]:
-        """同一个人写了两遍只算一位. 只按确认过的合: 同一个写法、官方自己写在括号里的别名、唯一命中同一份演员资料.
-
-        几位共用的短名、演员库别名相近都不合: 合错了人数会碰巧对上, 把没列的人去掉."""
+    def _one_person(self, a: str, b: str) -> bool:
+        """确认是同一人: 同一个写法、官方自己写在括号里的别名、唯一命中同一份演员资料."""
 
         def written(name: str) -> tuple[str, set[str]]:
             head, aliases = split_actor_aliases(name)
@@ -138,15 +138,19 @@ class _Film:
             entity = self.entity(name)
             return entity.ids if entity and not entity.ambiguous and len(entity.ids) == 1 else frozenset()
 
-        def alike(a: str, b: str) -> bool:
-            (head_a, also_a), (head_b, also_b) = written(a), written(b)
-            if head_a == head_b or head_a in also_b or head_b in also_a:
-                return True
-            return bool(one_id(a)) and one_id(a) == one_id(b)
+        (head_a, also_a), (head_b, also_b) = written(a), written(b)
+        if head_a == head_b or head_a in also_b or head_b in also_a:
+            return True
+        return bool(one_id(a)) and one_id(a) == one_id(b)
+
+    def people(self, names: Sequence[str]) -> list[str]:
+        """同一个人写了两遍只算一位. 只按确认过的合: 同一个写法、官方自己写在括号里的别名、唯一命中同一份演员资料.
+
+        几位共用的短名、演员库别名相近都不合: 合错了人数会碰巧对上, 把没列的人去掉."""
 
         out: list[str] = []
         for name in names:
-            if not any(alike(name, other) for other in out):
+            if not any(self._one_person(name, other) for other in out):
                 out.append(name)
         return out
 
@@ -154,9 +158,12 @@ class _Film:
         return {site_group(key) for key, found in self.sources if any(self.same(name, item.name) for item in found)}
 
     def official(self, name: str) -> bool:
+        """官方名单里有没有她: 按人认, 不按字面认 (同一名单里她的两种写法, 比对时不连成一人)."""
         return any(
-            key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and any(self.same(name, item.name) for item in found)
+            self.same(name, item.name) or self._one_person(name, item.name)
             for key, found in self.sources
+            if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
+            for item in found
         )
 
     def entity(self, name: str) -> ActorEntity | None:
@@ -617,7 +624,7 @@ def rule_cast(
     # 影片来源都没列、演员资料页有本片: 只有一个页面写的也能用 (B-25), 有反证才不补 (待审或结案, 都记下原因).
     # 记录里的来源组按 ``actor_identity.source_group`` 算
     joining: list[PagePerson] = []
-    for person in pages:
+    for person in (p for p in pages if not p.mentioned_by):
         groups = list(dict.fromkeys(source_group(s) for s in person.sites))
         names = (person.name, *person.names)
         if any(film.has(n, listed) or film.groups(n) or film.has(n, list(suppressed)) for n in names):
@@ -649,6 +656,20 @@ def rule_cast(
         result.entries.append(
             {**entry, "sources": list(person.sites), "groups": list(dict.fromkeys(map(source_group, person.sites)))}
         )
+    # 别人页面写的共演: 没有别的依据时只进待审
+    for person in (p for p in pages if p.mentioned_by):
+        names = (person.name, *person.names)
+        known = [*listed, *(str(e["name"]) for e in result.entries), *suppressed]
+        if any(film.has(n, known) or film.groups(n) for n in names):
+            continue
+        if complete:
+            close(person.name, "official_complete")
+            continue
+        entity = film.entity(person.name)
+        who = "演员库里身份核对过" if entity and entity.identity_verified else "演员库里没核对过她"
+        entry = _entry(film, person.name, "pending", "single_source")
+        entry["basis"] = f"{person.mentioned_by} 的素人百科页条目里写了她也在本片 ({who}); 只凭这一句不自动加"
+        result.entries.append({**entry, "sources": ["sougouwiki"], "groups": [source_group("sougouwiki")]})
     for entry in result.entries:
         if text := basis(str(entry["name"]), str(entry["reason"])):
             entry["basis"] = text

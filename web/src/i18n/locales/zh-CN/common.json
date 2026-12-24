@@ -290,7 +290,8 @@
       "dismiss": "知道了",
       "showDetails": "查看明细",
       "hideDetails": "收起明细",
-      "body": "原因: {{reason}}。{{hint}}"
+      "body": "原因: {{reason}}。{{hint}}",
+      "retry": "再试一次"
     },
     "title": "系统告警",
     "retry": "重试",

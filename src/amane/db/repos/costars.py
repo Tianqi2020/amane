@@ -1,7 +1,7 @@
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlmodel import col, func, select
 
@@ -149,7 +149,16 @@ class CostarRow:
     title: str | None
 
 
+type FilmPageRow = (  # (fork) 第五项是「谁的页面写她共演」, 只有线索行有
+    tuple[str, tuple[str, ...], tuple[str, ...], bool] | tuple[str, tuple[str, ...], tuple[str, ...], bool, str]
+)
+
+
 class CostarsRepoMixin(RepositoryMixinBase):
+    if TYPE_CHECKING:  # (fork) 实现在 ``ProcessingHoldsRepoMixin``
+
+        async def held_metadata_ids(self, metadata_ids: Iterable[int | None]) -> set[int]: ...
+
     async def replace_costar_records(
         self, metadata_id: int, entries: Sequence[Mapping[str, Any]], entity_ids: Mapping[str, int] | None = None
     ) -> None:
@@ -528,7 +537,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
 
     async def get_film_page_people(
         self, number: str, official_has: Callable[[str], Awaitable[bool]] | None = None
-    ) -> list[tuple[str, tuple[str, ...], tuple[str, ...], bool]]:
+    ) -> list[FilmPageRow]:
         """(fork) 资料页 (身份核对已采用) 作品表里有本片的非男演员: ``(展示名, 站, 展示名与别名, 本片早于她最早的作品)``.
 
         页面写的番号要与本片完全一致. 只差开头数字的 (``XYZ-061`` 与 ``24XYZ-061`` 是两部片) 要发行日和片名也对得上才算, 页面没给
@@ -568,7 +577,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 )
                 for actor_id, site in (await session.exec(stmt)).all():
                     accepted.setdefault(actor_id, set()).add(site)
-            out: list[tuple[str, tuple[str, ...], tuple[str, ...], bool]] = []
+            out: list[FilmPageRow] = []
             for actor_id in sorted(found):
                 actor = actors[actor_id]
                 sites = found[actor_id] & accepted.get(actor_id, set())
@@ -582,6 +591,19 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 early = bool(release and oldest and release < min(oldest))
                 aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
                 out.append((actor.name, tuple(sorted(sites)), (actor.name, *aliases.all()), early))
+            # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
+            for actor_id, site, written in sorted(listings):
+                if (
+                    site != "sougouwiki"
+                    or site not in accepted.get(actor_id, set())
+                    or site not in found.get(actor_id, set())
+                ):
+                    continue
+                owner = actors[actor_id]
+                mentioned = ((owner.raw or {}).get(site) or {}).get("film_costars") or {}
+                if number_match(written, number) is NumberMatch.NONE:
+                    continue
+                out.extend((name, (), (name,), False, owner.name) for name in mentioned.get(written, []))
             return out
 
     async def costar_identity_check(

@@ -10,11 +10,14 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ...db.backup_retention import get_cleanup_runner  # (fork)
-from ...handlers.file import collect_live_resource_refs
+from ...db.holds import HELD_LABEL
+from ...handlers.file import add_resource_ref, collect_live_resource_refs
 from ...library.delete import DeleteTally, delete_target
 from ...library.journal import get_journal
 from ...library.recycle import IGNORE_FILE_NAME
 from ...library.rules import TRASH_DIRNAME
+from ...library.trash_janitor import held_in_trash
+from ...media.archive_still import archive_refs
 from ...media.resource_store import META_PLACED
 from ...media.trailer_retention import sweep_test_mode_state
 from ...undo import UndoWriteError  # (fork)
@@ -40,6 +43,7 @@ from .scan import active_task_ids
 from .scope import classify_resource, data_dir_groups, log_files, task_log_dirs
 
 if TYPE_CHECKING:
+    from ...db.repository import Repository
     from ..runtime import AppRuntime
 
 logger = structlog.get_logger()
@@ -224,6 +228,7 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
     """资源记录与文件一起经 ``ResourceStore`` 删; 范围按此刻的引用情况重新判定, 不信任之前的扫描."""
     live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
     rows = await runtime.resource_store.list_all()
+    held_urls, held_hashes = await _held_resource_refs(runtime.repo)  # (fork)
     # 测试模式开着或账本里还有可撤回记录时, 带落盘记录的行不动 (撤回后库里那份会消失, 本机文件是唯一的一份)
     skip, ledger_open = await sweep_test_mode_state(runtime.config.hot)
     protect = skip or ledger_open
@@ -231,6 +236,8 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
         row.url
         for row in rows
         if classify_resource(row, live_urls, live_hashes) is kind
+        and row.url not in held_urls
+        and row.url_hash not in held_hashes
         and not (protect and (row.meta or {}).get(META_PLACED))
     ]
     # 带落盘记录 / 重下历史的行只删本机文件、记录保留 (和整理清理同一套判断); 其余整行删.
@@ -242,6 +249,23 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
         removed=purged.removed,
         errors=[f"{url}: {reason}" for url, reason in purged.failed],
     )
+
+
+async def _held_resource_refs(repo: Repository) -> tuple[set[str], set[str]]:
+    """(fork) 暂停处理的片引用的资源 (URL 与内部 hash): 清缓存不动它们."""
+    urls: set[str] = set()
+    hashes: set[str] = set()
+    hidden = await repo.hidden_films()
+    for metadata_id in hidden.metadata_ids if hidden is not None else ():
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None:
+            continue
+        sites = meta.extrafanart_urls.values()
+        for url in (*meta.poster_urls, *meta.thumb_urls, *meta.trailer_urls, *(u for s in sites for u in s)):
+            add_resource_ref(url, urls, hashes)
+        for site_urls in meta.extrafanart_urls.values():
+            urls.update(archive_refs(site_urls))
+    return urls, hashes
 
 
 async def _clear_task_logs(runtime: AppRuntime) -> _Outcome:
@@ -276,9 +300,13 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int) -> _Outcome
             return _Outcome(errors=[f"{type(exc).__name__}: {exc}"])
         tally = DeleteTally()
         outcome = _Outcome()
+        hold_keys = await runtime.repo.processing_hold_keys()  # (fork) 读不出时抛异常, 什么都不清
         for child in children:
             if child.name == IGNORE_FILE_NAME:
                 continue  # 让媒体服务器跳过回收目录的标记, 清空后仍要保留
+            if held_in_trash(child, root, hold_keys):
+                outcome.errors.append(f"{child.name}: {HELD_LABEL}, 这一批留下没删")
+                continue
             # 经库内删除执行单元: 边界复核、测试模式记账 (挪进 .amane_undo) 都由它负责.
             result = await delete_target(child, library_root=root)
             tally.record(result)

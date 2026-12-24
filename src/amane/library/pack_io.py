@@ -318,7 +318,7 @@ def _remove_partial(draft: PackDraft) -> None:
 
 def remove_pack(path: Path) -> None:
     """撤掉本次写的包 (后续步骤失败时回退); 经 ``fsops`` (记账时挪进存放处), 不存在算成功."""
-    fsops.remove(path, missing_ok=True, kind=outputs.OutputKind.OTHER)
+    fsops.remove(path, missing_ok=True, kind=outputs.OutputKind.OTHER, own_new_file=True)
 
 
 def sha1_of(path: Path, cancel: threading.Event) -> str:

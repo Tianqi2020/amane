@@ -1,0 +1,94 @@
+"""(fork) 按站点结果分清「连不上」「被拦」「查无」, 并给出只重做失败站的办法."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field
+
+from ..net.errors import FailureReason
+from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
+from ..transient import NETWORK_SITE_REASONS
+from .models import ActorScrapePayload, CacheKind, ScrapePayload
+from .protocol import RetryPlan
+
+NEXT_STEPS: dict[FailureReason, str] = {
+    FailureReason.LOGIN_REQUIRED: "需要重新登录 (网络页)",
+    FailureReason.ACCOUNT_SUSPENDED: "账号被站点停用, 等恢复时间",
+    FailureReason.CLOUDFLARE_CHALLENGE: "需要过一次人机验证 (网络页)",
+    FailureReason.CLOUDFLARE_BLOCKED: "被站点拦截, 换一个出口",
+    FailureReason.IP_BANNED: "出口 IP 被封, 换一个出口",
+    FailureReason.GEO_RESTRICTED: "出口地区被限制, 换一个出口地区",
+    FailureReason.AGE_VERIFICATION: "要过年龄确认页",
+}
+"""要用户做点什么、自动重试没用的原因."""
+
+
+@dataclass
+class SiteFailures:
+    network: list[str] = field(default_factory=list)
+    blocked: dict[str, FailureReason] = field(default_factory=dict)
+    other: list[str] = field(default_factory=list)
+    """查无、解析失败等: 站点答了话, 或原因与网络无关."""
+    ok: list[str] = field(default_factory=list)
+
+    @property
+    def only_network(self) -> bool:
+        return bool(self.network) and not (self.blocked or self.other or self.ok)
+
+    def describe(self) -> str:
+        parts: list[str] = []
+        if self.network:
+            parts.append(f"{'、'.join(self.network)} 连不上, 稍后重试")
+        parts += [f"{site} {NEXT_STEPS[reason]}" for site, reason in self.blocked.items()]
+        return "; ".join(parts)
+
+
+def classify(outcomes: Sequence[SiteOutcomeRecord], skip: Collection[str] = ()) -> SiteFailures:
+    """``skip`` 里的站 (兜底站另有自己的退避) 不算."""
+    found = SiteFailures()
+    for row in outcomes:
+        if row.site in skip:
+            continue
+        if row.outcome is not SiteOutcomeKind.FAILED:
+            found.ok.append(row.site)
+        elif row.reason in NETWORK_SITE_REASONS:
+            found.network.append(row.site)
+        elif row.reason is not None and row.reason in NEXT_STEPS:
+            found.blocked[row.site] = row.reason
+        else:
+            found.other.append(row.site)
+    return found
+
+
+def scrape_message(number: str, found: SiteFailures, not_found: str) -> str:
+    """整部没刮到时的报错: 一个站都没答话就不能说「未找到」."""
+    if found.other or found.ok or not (found.network or found.blocked):
+        return f"{not_found}; {found.describe()}" if found.describe() else not_found
+    return f"{number} 这次没能查: {found.describe()}"
+
+
+def scrape_retry(payload: ScrapePayload, found: SiteFailures, *, partial: bool) -> RetryPlan | None:
+    """只重做连不上的站. 离线重算和缺项补问不排 (后者有自己的份额和节奏)."""
+    if not found.network or payload.offline or payload.backfill:
+        return None
+    if not partial and found.only_network:
+        return RetryPlan("来源连不上", items=len(found.network))
+    update: dict[str, object] = {
+        "only_sites": sorted(found.network),
+        "fresh_sites": sorted(found.network),
+        "use_cache": {*payload.use_cache, CacheKind.metadata},
+    }
+    if partial:  # 条目已经有了: 不挂文件、不整理
+        update |= {"media_file_id": None, "legacy_nfo": False, "no_organize": True}
+    again = payload.model_copy(update=update)
+    return RetryPlan(f"{'、'.join(sorted(found.network))} 连不上", again.model_dump(mode="json"), len(found.network))
+
+
+def actor_retry(payload: ActorScrapePayload, outcomes: Sequence[SiteOutcomeRecord]) -> RetryPlan | None:
+    """演员部分站连不上: 只重做这些站. 全部连不上时由总判定 (``task_outcome``) 记失败后原样重做."""
+    found = classify(outcomes)
+    if not found.network or not found.ok or payload.offline or payload.backfill:
+        return None
+    sites = sorted(found.network)
+    again = payload.model_copy(update={"only_sites": sites, "refresh_sites": sites, "no_organize": True})
+    return RetryPlan(f"{'、'.join(sites)} 连不上", again.model_dump(mode="json"), len(sites))

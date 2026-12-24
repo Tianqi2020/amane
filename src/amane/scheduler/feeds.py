@@ -14,7 +14,7 @@ from .. import failures  # (fork)
 from ..db.feed_keywords import item_matches_ignore_keywords
 from ..db.models import TaskGroupKind, TaskType
 from ..handlers.models import build_feed_scrape_payload
-from ..net.errors import RequestError
+from ..net.errors import FailureReason, RequestError
 from ..net.http import WebClient
 from ..parsing import extract_number
 from .rss import ParsedFeedEntry, parse_feed_bytes
@@ -28,6 +28,7 @@ logger = structlog.get_logger()
 _CHECK_INTERVAL = 60.0
 _OK_NOT_MODIFIED = frozenset({304})
 _SCRAPE_PRIORITY = -1
+_FAIL_FAST = frozenset({429})
 
 
 def apply_number_pattern(pattern: str, *texts: str | None) -> str | None:
@@ -55,6 +56,20 @@ def resolve_entry_number(feed: Feed, entry: ParsedFeedEntry) -> str | None:
     if feed.number_pattern:
         return apply_number_pattern(feed.number_pattern, entry.title, entry.description, entry.link)
     return extract_number(entry.title) or (extract_number(entry.description) if entry.description else None)
+
+
+def feed_error_text(exc: RequestError) -> str:
+    """(fork) 订阅源上记的话: 一句中文说明加下一步, 原文放括号里."""
+    match exc.reason:
+        case FailureReason.TIMEOUT | FailureReason.NETWORK:
+            line = "连不上订阅源 (超时或网络不通), 下次到期再试"
+        case FailureReason.RATE_LIMITED:
+            line = "订阅源限流 (429), 过一会再试"
+        case FailureReason.SERVER_ERROR:
+            line = "订阅源自己出错了, 下次到期再试"
+        case _:
+            line = "订阅源拒绝了请求, 请检查订阅地址和访问权限"
+    return f"{line} (原文: {exc.message})"
 
 
 class FeedService:
@@ -131,17 +146,24 @@ class FeedService:
                 feed.url,
                 headers=headers or None,
                 ok_statuses=_OK_NOT_MODIFIED,
+                fail_fast_statuses=_FAIL_FAST,  # (fork) 限流立刻记下来, 不在请求里干等
             )
         except RequestError as exc:
             logger.warning("feed fetch failed", feed_id=feed_id, url=feed.url, error=exc.message)
+            line = feed_error_text(exc)  # (fork)
+            waited = exc.failure.retry_after if exc.failure is not None else None
+            if waited is not None:  # (fork) 源说了多久后再来
+                next_fetch = max(next_fetch, now + timedelta(seconds=waited))
+            failures.note(f"feed:{feed_id}", f"订阅源「{feed.name or feed_id}」一直拉不下来", line)
             await self._repo.update_feed(
                 feed_id,
-                last_error=exc.message,
+                last_error=line,
                 last_fetched_at=now,
                 next_fetch_at=next_fetch,
             )
             return
 
+        failures.ok(f"feed:{feed_id}")  # (fork)
         if resp.status_code == 304:
             await self._repo.update_feed(
                 feed_id,

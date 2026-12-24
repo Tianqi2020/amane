@@ -580,8 +580,8 @@ async def test_worker_crash_with_broken_failure_result(repo: Repository) -> None
     fetched = await repo.get_task(t.id)
     assert fetched is not None
     assert fetched.status == TaskStatus.FAILED
-    assert fetched.error == "boom"
-    assert fetched.result is None
+    assert (fetched.error or "").startswith("内部出错")
+    assert fetched.result == {"_error_detail": "RuntimeError: boom"}  # 失败载荷钩子出错: 只留报错原文
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -755,11 +755,11 @@ async def test_worker_start_interval_not_counted_while_paused(repo: Repository) 
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_worker_shutdown_keeps_organize_running_for_requeue(repo: Repository) -> None:
-    """关停取消整理任务时不标失败: 保持 RUNNING, 由关停清扫放回队列 (含等库锁、还没挪动的任务)."""
+async def test_worker_shutdown_keeps_requeueable_task_running(repo: Repository) -> None:
+    """关停取消可安全重跑的任务时不标失败: 保持 RUNNING, 由关停清扫放回队列."""
     handler = BlockingHandler()
-    worker = AsyncWorker(repo=repo, handlers={TaskType.ORGANIZE: handler}, poll_interval=0.05, shutdown_timeout=0)
-    t = await repo.create_task(TaskType.ORGANIZE, payload={"library_id": 1})
+    worker = AsyncWorker(repo=repo, handlers={TaskType.REFRESH: handler}, poll_interval=0.05, shutdown_timeout=0)
+    t = await repo.create_task(TaskType.REFRESH, payload={"library_id": 1})
     assert t.id is not None
     worker.start()
     await asyncio.wait_for(handler.started.wait(), timeout=5)
@@ -771,8 +771,26 @@ async def test_worker_shutdown_keeps_organize_running_for_requeue(repo: Reposito
     fetched = await repo.get_task(t.id)
     assert fetched is not None and fetched.status == TaskStatus.RUNNING and fetched.error is None
     assert await repo.recover_interrupted_tasks(worker_module.REQUEUE_ON_SHUTDOWN) == (1, 0)
-    requeued = await repo.get_task(t.id)
-    assert requeued is not None and requeued.status == TaskStatus.QUEUED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("task_type", [TaskType.ORGANIZE, TaskType.DELETE])
+async def test_worker_shutdown_reports_interruption_not_user_cancel(repo: Repository, task_type: TaskType) -> None:
+    """(fork) 停机打断不能重跑的任务: 写「应用关闭」和做到哪一步, 不冒充用户取消; 整理不放回队列."""
+    handler = ProgressThenBlockHandler()
+    worker = AsyncWorker(repo=repo, handlers={task_type: handler}, poll_interval=0.05, shutdown_timeout=0)
+    t = await repo.create_task(task_type, payload={"library_id": 1})
+    assert t.id is not None
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+
+    worker.retire()
+    await worker.wait_stopped()
+    await worker.shutdown_active()
+
+    fetched = await repo.get_task(t.id)
+    assert fetched is not None and fetched.status == TaskStatus.FAILED
+    assert fetched.error == f"{worker_module.SHUTDOWN_ERROR} (停在第 1/10 项, 开始)"
 
 
 @pytest.mark.asyncio(loop_scope="function")

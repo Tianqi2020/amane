@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.holds import HELD_LABEL
 from ..db.models import TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
 from ..library import (
@@ -35,6 +36,7 @@ from ..library.cleanup.orphan import JunkKind, classify_junk
 from ..library.cleanup.tree_check import file_refusal, tree_refusal
 from ..library.presence import confirm_missing
 from ..library.recycle import RecycleBatch, TrashBatchKind
+from ..library.trash_janitor import held_in_trash
 from ..utils.path import is_name_surrogate, path_key
 from ..utils.settle import settle_before_cancel
 from ..utils.threads import in_thread, path_is_dir
@@ -86,7 +88,9 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
     async def handle(self, payload: DeletePayload) -> TaskResult[DeleteResult]:
         inventory = self._inventory_store.get(payload.inventory_id)
         if inventory is None:
-            return TaskResult(success=False, error="清单不存在或已过期, 请重新扫描后再确认")
+            return TaskResult(
+                success=False, error="清单不存在或已过期, 请重新扫描后再确认", error_kind=TaskErrorKind.PREVIEW_EXPIRED
+            )
         if inventory.library_id != payload.library_id:
             return TaskResult(success=False, error="清单与目标库不一致")
 
@@ -106,7 +110,11 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         async with lock:
             # 复验在锁内: 同一份清单被两次提交时, 只有先拿到锁的那次能执行.
             if inventory.executed:
-                return TaskResult(success=False, error="该清单已经执行过, 请重新扫描后再确认")
+                return TaskResult(
+                    success=False,
+                    error="该清单已经执行过, 请重新扫描后再确认",
+                    error_kind=TaskErrorKind.PREVIEW_EXPIRED,
+                )
             # 预检已全部通过, 从这里开始动盘: 清单随即作废, 取消 / 崩溃 / 中途失败都算.
             # 半执行的快照留在面板上只会显示一批磁盘上已经没有的条目, 而重跑它没有意义 —
             # 重跑既不会恢复已删的文件, 也不会补上没删的. 预检失败不置位: 一次都没动盘, 重试是合理的.
@@ -147,6 +155,9 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         film_extensions = _film_extensions(self._config)
         task_id = structlog.contextvars.get_contextvars().get("task_id")
         batch = RecycleBatch.start(TrashBatchKind.DELETE, task_id=task_id if isinstance(task_id, int) else None)
+        # (fork) 暂停处理的片什么清理都不动; 读不出标记时抛异常, 一个都不删.
+        hold_keys = await self._repo.processing_hold_keys()
+        held = await self._repo.held_paths([str(entry.path) for entry in targets]) if hold_keys else set()
         await self.report_progress(0, total, "delete")
         # (fork) 动手前记下: 中途被杀时启动后把已挪走的补删索引行
         token = op_intents.begin(
@@ -156,6 +167,10 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             targets=[str(entry.path) for entry in targets],
         )
         for i, entry in enumerate(targets, start=1):
+            if str(entry.path) in held or held_in_trash(entry.path, library_root, hold_keys):
+                tally.record(DeleteOutcome(status="failed", error=f"{HELD_LABEL}, 留下没删: {entry.path}"))
+                await self.report_progress(i, total, entry.path.name)
+                continue
             refusal = await _reverify(
                 entry,
                 probe=probe,

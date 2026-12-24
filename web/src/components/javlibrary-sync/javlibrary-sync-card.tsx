@@ -16,6 +16,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 
 /** 最近一次运行的停止原因里要醒目显示的几种 (告警态). */
 const ALERT_STOPS = new Set([
+  "unreachable",
   "site_blocked",
   "too_many_failures",
   "write_unverified",

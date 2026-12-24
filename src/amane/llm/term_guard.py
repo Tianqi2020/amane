@@ -117,7 +117,7 @@ def _guard(char: str) -> str | None:
 @lru_cache(maxsize=8192)
 def term_pattern(term: str) -> str:
     """名字的匹配式 (不带命名组): 字间允许一个空格, 两端按文字种类加词边界."""
-    body = "[ 　]?".join(re.escape(ch) for ch in term)
+    body = "[ 　]?".join(re.escape(ch) for ch in squash(term))  # (fork) 名字表里带空格的, 正文连写也认
     head, tail = _guard(term[0]), _guard(term[-1])
     if head is None and re.fullmatch(f"[{_HIRA}ー]+", term):
         # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字、或后面就是称呼的除外 (「小さい|つな|ちゃん」); 长的只排除落在普通词里的.

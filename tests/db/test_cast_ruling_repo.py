@@ -42,7 +42,7 @@ async def test_dropped_digits_count_with_same_day_and_title_and_early_films_are_
     await repo.upsert_metadata(number="24XQ-019", release="2016-11-25", title="青い空の下で二人きり")
     await _actor(repo, "山川三奈", {"javdb": ["XQ-019"]}, film_dates={"青い空の下で二人きり": "2016-11-25"})
     await _actor(repo, "海野二葉", {"javdb": ["24XQ-019"]}, films_oldest="2025-05-22")
-    found = {n: early for n, _, _, early in await repo.get_film_page_people("24XQ-019")}
+    found = {row[0]: row[3] for row in await repo.get_film_page_people("24XQ-019")}
     assert found == {"山川三奈": False, "海野二葉": True}
 
 
@@ -74,15 +74,25 @@ async def test_closed_row_stays_closed_until_its_sources_change(repo: Repository
 @pytest.mark.asyncio
 async def test_films_waiting_for_a_cast_list(repo: Repository) -> None:
     """只挑因为没拿到名单而定不下、快照里也没有该站名单的片."""
-    for number, reason, raw in (
+    cases: list[tuple[str, str, dict[str, dict[str, object]]]] = [
         ("XQ-101", "mirror_unchecked", {}),
         ("XQ-102", "identity_ambiguous", {"sougouwiki_film": {"actors": [{"name": "山川三奈"}]}}),
         ("XQ-103", "identity_ambiguous", {"sougouwiki_film": {"actors": []}}),
         ("XQ-104", "single_source", {}),
-    ):
+    ]
+    for number, reason, raw in cases:
         meta = await repo.upsert_metadata(number=number, raw=raw)
         assert meta.id is not None
         entry = {"name": "海野二葉", "status": "pending", "reason": reason, "sources": [], "groups": [], "written": {}}
         await repo.replace_costar_records(meta.id, [entry])
     found = await repo.films_waiting_for_cast_list("sougouwiki_film")
     assert [number for number, *_ in found] == ["XQ-101", "XQ-103"]
+
+
+@pytest.mark.asyncio
+async def test_costar_mentions_on_a_page_that_lists_the_film(repo: Repository) -> None:
+    await _actor(repo, "青空一花", {"sougouwiki": ["XQ-201"]}, film_costars={"XQ-201": ["山川三奈"]})
+    found = await repo.get_film_page_people("XQ-201")
+    assert [row[0] for row in found] == ["青空一花", "山川三奈"]
+    mention = found[1]
+    assert len(mention) == 5 and mention[1] == () and mention[4] == "青空一花"

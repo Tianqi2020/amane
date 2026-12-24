@@ -17,7 +17,7 @@ from .secret_scrub import redact_text, scrub_text
 from .write_errors import disk_reason
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Awaitable, Callable, Generator
 
     from .app.alerts import AlertBoard
 
@@ -36,6 +36,8 @@ _last: dict[str, float] = {}
 """带时间窗的键上次失败的时刻."""
 _items: dict[str, dict[str, str]] = {}
 """合并告警: 组 -> {对象: 明细行}."""
+_retries: dict[str, Callable[[], Awaitable[None]]] = {}
+"""带「再试一次」按钮的告警: 键 -> 重做的动作."""
 _DETAIL_LINES = 100
 
 
@@ -46,6 +48,11 @@ def bind(board: AlertBoard | None) -> None:
     _counts.clear()
     _last.clear()
     _items.clear()
+    _retries.clear()
+
+
+def retry_action(key: str) -> Callable[[], Awaitable[None]] | None:
+    return _retries.get(key)
 
 
 def reason_of(error: BaseException | str) -> str:
@@ -74,6 +81,7 @@ def note(
     threshold: int = THRESHOLD,
     hint: str = AUTO_RETRY,
     window: float | None = None,
+    retry: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """``key`` 这件事又失败了一次. ``window`` 给没有「做成了」信号的事: 离上次失败超过这么多秒就重新数."""
     if window is not None:
@@ -84,11 +92,16 @@ def note(
     count = _counts.get(key, 0) + 1
     _counts[key] = count
     if count >= threshold:
-        _show(key, "warning", title, reason_of(error), hint)
+        extra: dict[str, str] = {}
+        if retry is not None:
+            _retries[key] = retry
+            extra["retry"] = key
+        _show(key, "warning", title, reason_of(error), hint, **extra)
 
 
 def ok(key: str) -> None:
     """``key`` 这件事这次做成了: 计数清零, 告警消失."""
+    _retries.pop(key, None)
     if _counts.pop(key, None) is not None and _board is not None:
         _board.clear(f"{CODE_BACKGROUND_FAILURE}:{key}")
 
@@ -149,12 +162,19 @@ def lost(key: str, title: str, error: BaseException | str, *, count: int = 1) ->
 
 
 @contextmanager
-def watch(key: str, title: str, *, threshold: int = THRESHOLD, hint: str = AUTO_RETRY) -> Generator[None]:
+def watch(
+    key: str,
+    title: str,
+    *,
+    threshold: int = THRESHOLD,
+    hint: str = AUTO_RETRY,
+    retry: Callable[[], Awaitable[None]] | None = None,
+) -> Generator[None]:
     """包住一件事: 抛了记一次 (异常照常往外抛), 做成了清掉."""
     try:
         yield
     except Exception as exc:
-        note(key, title, exc, threshold=threshold, hint=hint)
+        note(key, title, exc, threshold=threshold, hint=hint, retry=retry)
         raise
     ok(key)
 

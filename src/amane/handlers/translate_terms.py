@@ -120,6 +120,8 @@ def known_names_in(text: str, names: Iterable[str] | NameIndex) -> list[str]:
 def _opens(name: str, text: str) -> bool:
     """简介是不是以这个名字开头 (「伊藤菜桜（いとう なお）は…」)."""
     text = text.lstrip()
+    if squash(name) not in squash(text):  # (fork) 不在文字里的名字不编译正则: 全库重判时编译占大头
+        return False
     match = compiled_term(name).match(text)
     return match is not None and text[match.end() :].lstrip().startswith(("（", "(", "は", "、"))
 
@@ -290,7 +292,8 @@ def own_given_names(names: Iterable[str], text: str) -> list[str]:
     called = [_called_name(pool, text, m.start()) for m in _HONORIFIC.finditer(text)]
     given = [m[1] for n in pool if (m := _KANA_GIVEN_NAME.search(n)) and m[1] not in _PARTICLES]
     for full in sorted({n for n in pool if not _ALL_HIRAGANA.fullmatch(n)}, key=len, reverse=True):
-        text = compiled_term(full).sub("\n", text)
+        if squash(full) in squash(text):
+            text = compiled_term(full).sub("\n", text)
     return [*dict.fromkeys(n for n in (*(n for n in given if _in_text(n, text)), *called) if n)]
 
 

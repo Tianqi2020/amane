@@ -102,7 +102,11 @@ async def _discard(repo: Repository, record: dict[str, Any], report: RecoveryRep
         if left and not all(Path(p).is_file() for p in record["videos"]):
             return _keep(record, report, f"{label}: 库里已记弃置, 但压缩包不全, 暂存的原文件保留")
         for member in left:
-            fsops.remove(Path(staged[member["path"]]), library_root=Path(member["library_root"]))
+            fsops.remove(
+                Path(staged[member["path"]]),
+                library_root=Path(member["library_root"]),
+                name_as=Path(member["path"]),
+            )
         for pack in record["partials"]:
             _remove_partials(pack)
         report.finished.append(label)

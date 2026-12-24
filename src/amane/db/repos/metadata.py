@@ -1593,6 +1593,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         await self._drop_embeddings(source_id_list)
         return target
 
+    async def list_discarded_ids(self) -> list[int]:
+        """(fork) 全部已弃置影片的 id."""
+        async with self._session() as session:
+            rows = (await session.exec(select(Metadata.id).where(col(Metadata.discarded_at).is_not(None)))).all()
+        return [i for i in rows if i is not None]
+
     async def _merge_into(self, session: AsyncSession, target: Metadata, sources: list[Metadata]) -> None:
         target_id = target.id
         assert target_id is not None

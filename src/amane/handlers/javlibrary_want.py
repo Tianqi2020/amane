@@ -28,7 +28,15 @@ logger = structlog.get_logger()
 __all__ = ["JavlibraryWantHandler", "JavlibraryWantPayload", "JavlibraryWantResult"]
 
 _FAILING_STOPS = frozenset(
-    {"login_lost", "account_suspended", "write_rejected", "solver_unavailable", "site_blocked", "write_unverified"}
+    {
+        "login_lost",
+        "account_suspended",
+        "write_rejected",
+        "solver_unavailable",
+        "unreachable",
+        "site_blocked",
+        "write_unverified",
+    }
 )
 
 _STOP_TEXT = {
@@ -36,6 +44,7 @@ _STOP_TEXT = {
     "account_suspended": "JavLibrary 账号被站点临时停用, 恢复前不会再请求",
     "write_rejected": "JavLibrary 写接口拒绝了请求 (401/403), 请核对登录与参数",
     "solver_unavailable": "没有可用的过盾服务 (network.browser.solver_url), 写入 JavLibrary 需要它",
+    "unreachable": "连不上 JavLibrary (超时或网络不通), 请检查网络或代理, 稍后自动重试",
     "site_blocked": "JavLibrary 拒绝或限流了请求 (Cloudflare / 429 / 封禁), 已停止, 稍后自动重试",
     "write_unverified": "写入后重开详情页核对, 想要按钮没有变化, 已停止: 请核对写接口参数与应答判定",
 }

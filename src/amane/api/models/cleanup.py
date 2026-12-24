@@ -136,6 +136,8 @@ class TrashPurgeResponse(BaseModel):
     """清理掉的批次数."""
     bytes: int
     failed: list[str]
+    kept: list[str] = Field(default_factory=list)
+    """(fork) 因为里面有暂停处理的片而留下的批次名."""
 
 
 class ImageTrashRestoreResponse(BaseModel):

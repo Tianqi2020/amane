@@ -895,7 +895,9 @@ async def execute_file_operations(
                     )
                 except ValueError as e:
                     return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=str(e))
-            link_result = await create_video_link(org_result.dest, paths.link, mode, content=strm_content)
+            link_result = await create_video_link(
+                org_result.dest, paths.link, mode, content=strm_content, library_root=library_root
+            )
             if link_result.outcome is not PlaceOutcome.PLACED:
                 return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=link_result.error)
 
@@ -2996,6 +2998,9 @@ def _add_resource_ref(url: str, live_urls: set[str], live_hashes: set[str]) -> N
         live_hashes.add(url_hash)
     else:
         live_urls.add(url)
+
+
+add_resource_ref = _add_resource_ref  # (fork) 数据管理页清缓存时认暂停片引用的资源
 
 
 async def collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[str]]:

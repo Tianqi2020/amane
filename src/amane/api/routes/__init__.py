@@ -65,6 +65,7 @@ from .site_cookies import router as site_cookies_router
 from .site_pauses import router as site_pauses_router
 from .sources import router as sources_router
 from .sr import router as sr_router
+from .startup import router as startup_router  # (fork)
 from .surfshark import router as surfshark_router  # (fork)
 from .system import router as system_router
 from .tag_translations import router as tag_translations_router
@@ -144,6 +145,7 @@ router.include_router(schedules_router)
 router.include_router(llm_service_router)
 router.include_router(sr_router)
 router.include_router(system_router)
+router.include_router(startup_router)  # (fork)
 router.include_router(tag_translations_router)
 router.include_router(task_groups_router)
 router.include_router(tasks_router)
