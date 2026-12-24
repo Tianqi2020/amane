@@ -48,6 +48,7 @@ WHOLE = [
     "download_requests",
     "forum_tracking",
     "actor_corrections",
+    "compilation_edits",
 ]
 """整张表导出."""
 
@@ -119,13 +120,16 @@ OTHER = [
     "unmask_records",
     "transcode_jobs",  # 随转码功能并进来的两张表, 按主表
     "transcode_state",
+    "compilation_links",
+    "movie_compilations",
+    "undo_records",  # 原行在 ``archive/undo/`` 的留档里
 ]
 """能重新生成、能重新抓取, 或另有整库备份兜底的表."""
 
 _COLUMNS = {"metadata": ("id", "number", "user_rating", "user_locked_fields")}
 
 _SECRET = re.compile(r"pass|cookie|token|secret|api_?key|auth|sign|(^|_)key$", re.IGNORECASE)
-PLAIN_KEYS = frozenset({"source_key", "match_key", "word_key", "key"})
+PLAIN_KEYS = frozenset({"source_key", "match_key", "word_key", "compilation_key", "key"})
 """名字像密钥、其实是归一后的名字或番号的列, 照常导出."""
 STRICT_TABLES = frozenset({"feeds"})
 """订阅地址多半自带个人令牌: 查询的值全清掉, 路径里的长串打码."""
