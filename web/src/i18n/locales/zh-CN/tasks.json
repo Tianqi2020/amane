@@ -636,7 +636,8 @@
         "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
         "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
         "disabled": "已停止: 总开关被关掉",
-        "cancelled": "已取消"
+        "cancelled": "已取消",
+        "unreachable": "已停止: 连不上站点, 稍后重试"
       },
       "listed": "账号现状: 已拥有 {{owned}}, 看过了 {{watched}}, 想要 {{wanted}}",
       "planned": "计划: 要加 {{add}}, 要撤 {{remove}}",
@@ -760,7 +761,8 @@
         "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
         "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
         "disabled": "已停止: 总开关被关掉",
-        "cancelled": "已取消"
+        "cancelled": "已取消",
+        "unreachable": "已停止: 连不上站点, 稍后重试"
       },
       "due": "到期 {{count}} 部",
       "done": "写入想要 {{added}}, 页面本来就想要 {{preexisting}}, 撤想要 {{removed}}, JavLibrary 上没有 {{notOnSite}}, 失败 {{failed}}",

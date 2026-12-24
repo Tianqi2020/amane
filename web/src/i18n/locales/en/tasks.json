@@ -706,7 +706,8 @@
         "write_unverified": "Stopped: the detail page showed no change after the first write",
         "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
         "disabled": "Stopped: the master switch was turned off",
-        "cancelled": "Cancelled"
+        "cancelled": "Cancelled",
+        "unreachable": "Stopped: cannot reach the site, try again later"
       },
       "listed": "Account: {{owned}} owned, {{watched}} watched, {{wanted}} wanted",
       "planned": "Planned: {{add}} to add, {{remove}} to remove",
@@ -834,7 +835,8 @@
         "write_unverified": "Stopped: the detail page showed no change after the first write",
         "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
         "disabled": "Stopped: the master switch was turned off",
-        "cancelled": "Cancelled"
+        "cancelled": "Cancelled",
+        "unreachable": "Stopped: cannot reach the site, try again later"
       },
       "due_one": "{{count}} due",
       "due_other": "{{count}} due",
