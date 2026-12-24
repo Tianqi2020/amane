@@ -43,4 +43,4 @@ def test_retry_of_interrupted_step_sees_tasks_on_the_current_worker(
         before = len(calls)
         response = client.post("/api/system/startup-steps/interrupted_tasks/retry")
         assert response.status_code == 409 and "有任务正在跑" in response.text, response.text
-    assert len(calls) == before
+        assert len(calls) == before  # 关停时还会再收拾一次, 要在里面查
