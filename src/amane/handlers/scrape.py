@@ -1612,7 +1612,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if images_materialized and image_inputs is not None:  # (fork)
             await self._record_materialized(meta, image_inputs)
         self._check_layer_hashes(source_hashes, meta, payload.number)
-        await self._record_actor_site_ids(written_raw, [item.name for item in cast])
+        await self._record_actor_site_ids(written_raw, meta.id)
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
         if MetadataField.ACTORS not in adopt_kept:
             held_names = [r.name for r in await self._repo.list_costar_records(meta.id)]
@@ -3273,10 +3273,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().exception("failed to build auto organize followup", media_file_id=file.id)
             return []
 
-    async def _record_actor_site_ids(self, raw: Mapping[str, object], names: Sequence[str]) -> None:
+    async def _record_actor_site_ids(self, raw: Mapping[str, object], metadata_id: int) -> None:
         """DMM / r18dev 快照里署名带的女优编号记到演员实体上 (``actor_site_ids``); 失败不阻断主流程."""
         try:
-            entries = actor_site_id_entries(raw, names)
+            entries = actor_site_id_entries(raw, await self._repo.get_film_cast_names(metadata_id))
             if entries:
                 await self._repo.record_actor_site_ids(entries)
         except Exception:

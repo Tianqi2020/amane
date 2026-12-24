@@ -13,6 +13,7 @@ from .actor_page_claims import ActorPageClaimsRepoMixin  # (fork)
 from .actor_refresh import ActorRefreshRepoMixin  # (fork)
 from .actor_retry import ActorRetryRepoMixin  # (fork)
 from .actor_site_backfill import ActorSiteBackfillRepoMixin  # (fork)
+from .actor_split import ActorSplitRepoMixin
 from .actor_trust import ActorTrustRepoMixin  # (fork)
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
@@ -107,6 +108,7 @@ __all__ = [
     "ActorRefreshRepoMixin",  # (fork)
     "ActorRetryRepoMixin",  # (fork)
     "ActorSiteBackfillRepoMixin",  # (fork)
+    "ActorSplitRepoMixin",  # (fork)
     "ActorTrustRepoMixin",  # (fork)
     "AgentRepoMixin",
     "BackfillMetadataRow",

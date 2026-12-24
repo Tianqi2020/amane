@@ -259,6 +259,15 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 档案刮削**不修改** `Actor.name` (例外: 最新艺名, 见 [task-system.md](task-system.md) ACTOR_SCRAPE, (fork) 依次看 avbase 原创作品的署名 (要另一来源组的资料站也记着这个名字)、资料站主名、库里影片的署名, 最后才看 sougouwiki 跳转; avbase 说几个名字并用时只在那几个里定 (`aggregate/latest_stage_name.py`, 刮削、艺名存量核对与待审重判同一口径); (fork) 官方现名与去掉年份括号, 见 `handlers/actor_official_name.py`: 带年份的旧写法进别名, 查找名里排最前 (`build_actor_lookup_names`), sougouwiki 跳转回带年份的页面时不改回去): 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
 
+### 混人拆分、外部编号归属与资料项改正 (fork)
+
+- **拆分** (`aggregate/actor_split.py`, `db/repos/actor_split.py`): 演员刮削开头看影片署名带的女优编号 (`actor_site_ids`, DMM 与 r18dev 同一编号空间). 一个条目对两个编号时, 只有四条全满足才自动拆: 两个编号; 主名相同或都是通用名, 或没有已采用页面同时列两个名字; 没有页面作品表同时盖住两边; 两个资料站条目各写一个编号, 或两边页面生日差 5 年以上. 缺一条但有迹象的记待审 (`identity:split`), 锁了演员名单的片一律不动. 拆分写 `ActorCorrection` (`kind=split`, 含原状态) 可撤销, 撤销过的不再拆; 之后按编号认人 (`actor_lookup.resolve_actor_by_name(person_ids=)`).
+- **外部编号** (`handlers/actor_profile_fix.py`): 同一站的人物编号只属一位. 别人名下已有时比作品证据, 有证据的留下, 两边都有进「可能是同一人」待审, 都没有不写; 判为别人的页面带来的链接与编号一起去掉.
+- **资料项** (`aggregate/actor_profile_fix.py`): 三围全部偏小按英寸换算, 个别偏小的去掉; 出身地只收地名. 快照保留页面原值.
+- **别名**: 只差大小写、全角半角的只留第一个.
+- **生日差与作品重合**: 页面作品表和任一核对通过的页面重合够多时不因生日判别人 (主名带区分后缀且不沾库内影片的除外).
+- **差一字查重**: 展示名只差一个字且有旁证 (生日与身材相同、同一 DMM 编号、作品重合) 的进查重.
+
 ## 用户注解 (与爬取隔离)
 
 `UserTag` 经 `MetadataUserTag` / `ActorUserTag` 分别挂载到影片与演员, 两张关联表结构相同、均不保序; 收藏只是其中一条按名称锚定的标签, 没有独立列. `Comment` 绑定于 Metadata. 挂载与卸载都只经批量端点, 语义见 [api.md](api.md). `FacetKind.USER_TAG` 的 count 恒为**关联 Metadata 数**, 演员挂载不参与 (与其它分类的 count 口径一致). 刮削路径**绝不触碰**这些表.

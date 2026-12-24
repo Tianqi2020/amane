@@ -529,7 +529,13 @@ async def revert_corrections_in_session(
         if actor is None:
             result.skipped.append(f"{label} 演员已不存在")
             continue
-        if row.kind == "alias":
+        if row.kind == "split":  # (fork)
+            from .actor_split import revert_split_in_session
+
+            if why := await revert_split_in_session(session, row, actor):
+                result.skipped.append(f"{label} {why}")
+                continue
+        elif row.kind == "alias":
             name = str(row.old_value)
             taken = (
                 await session.exec(
