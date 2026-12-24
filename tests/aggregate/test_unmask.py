@@ -382,10 +382,11 @@ def test_legacy_nfo_guess_uses_plain_source() -> None:
         (DEFAULT, "中●生の娘", {}, "中学生の娘", S.APPLIED, None),
         (DEFAULT, "J●制服", {"javbus": "JK制服"}, "JK制服", S.APPLIED, None),
         # 首字母打码的 JC / JS (r18dev 里「●C」「●S」) 与男子中生 / 男子高生: 关闭时同样留给人定.
-        (MINOR_OFF, "元●Cの娘", {}, "元●Cの娘", S.REVIEW, "J"),
-        (MINOR_OFF, "現役●Sの娘", {}, "現役●Sの娘", S.REVIEW, "J"),
+        # (fork) minor 词只露一个字、又没有来源写明原文: 一律保留打码, 与开关无关.
+        (MINOR_OFF, "元●Cの娘", {}, "元●Cの娘", S.KEPT, None),
+        (MINOR_OFF, "現役●Sの娘", {}, "現役●Sの娘", S.KEPT, None),
         (MINOR_OFF, "男子中●と", {}, "男子中●と", S.REVIEW, "生"),
-        (DEFAULT, "元●Cの娘", {}, "元JCの娘", S.APPLIED, None),
+        (DEFAULT, "元●Cの娘", {}, "元●Cの娘", S.KEPT, None),
         # 不涉及的词照常; 「●S」前是汉字时是别的词 (陵辱SEX), 不当 JS.
         (MINOR_OFF, "痴●電車", {}, "痴漢電車", S.APPLIED, None),
         (MINOR_OFF, "恫喝陵●SEX", {}, "恫喝陵辱SEX", S.APPLIED, None),
@@ -800,9 +801,7 @@ def test_swap_cleans_candidate_title_before_comparing() -> None:
     ("value", "restored"),
     [
         # 填的是片假名: 与相邻汉字是文字种类的边界, 不算「紧挨的汉字不在词里」.
-        ("ロ●娘", "ロリ娘"),
-        ("ロ●専科", "ロリ専科"),
-        ("ロ●名器娘", "ロリ名器娘"),
+        ("オ●●コ娘", "オマンコ娘"),
         # 々 (叠字符号) 不算紧挨的汉字.
         ("次々●す", "次々犯す"),
     ],

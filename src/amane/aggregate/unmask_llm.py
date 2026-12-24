@@ -19,7 +19,8 @@ from typing import Protocol, runtime_checkable
 from pydantic import BaseModel, Field
 
 from ..enums import MetadataField
-from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
+from . import unmask_guards as guards
+from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus, load_lexicon
 
 _WINDOW = 40
 """题面里打码两侧各取几个字."""
@@ -64,6 +65,19 @@ def askable(span: UnmaskSpan) -> bool:
     )
 
 
+def _refused(record: FieldUnmask, span: UnmaskSpan, choice: str) -> bool:
+    """(fork) 这个候选按防填错规则不能填 (``unmask_guards``): 不问、问到了也不套."""
+    if choice not in span.options or len(span.words) != len(span.options):
+        return False
+    text = record.original[: span.start] + choice + record.original[span.end :]
+    word = span.words[span.options.index(choice)]
+    return guards.blocked_reason(text, (), span.start, span.end, word, load_lexicon().minor) is not None
+
+
+def _askable_in(record: FieldUnmask, span: UnmaskSpan) -> bool:
+    return askable(span) and not all(_refused(record, span, option) for option in span.options)
+
+
 def _window(record: FieldUnmask, span: UnmaskSpan) -> str:
     """打码处前后的原文; 同一段里所有打码位一律还原成打码字本身 (旧 NFO 补过的字不给大模型当提示, 不论是这一处还是旁边的)."""
     text = record.original
@@ -80,7 +94,7 @@ def build_questions(records: Sequence[FieldUnmask]) -> list[UnmaskQuestion]:
     out: list[UnmaskQuestion] = []
     for record in records:
         for span in record.spans:
-            if askable(span):
+            if _askable_in(record, span):
                 out.append(
                     UnmaskQuestion(
                         id=len(out) + 1,
@@ -95,7 +109,7 @@ def build_questions(records: Sequence[FieldUnmask]) -> list[UnmaskQuestion]:
 
 
 def count_askable(records: Sequence[FieldUnmask]) -> int:
-    return sum(1 for record in records for span in record.spans if askable(span))
+    return sum(1 for record in records for span in record.spans if _askable_in(record, span))
 
 
 SYSTEM_PROMPT = """你在还原日本成人影片标题、简介里被站点审查打码 (和谐) 的字. 每题给出一段原文, 其中有用 ●○×* 等盖住的字,
@@ -160,7 +174,12 @@ def apply_rulings(
         for span in record.spans:
             question = by_key.get((record.field, span.start, span.masked))
             ruling = rulings.get(question.id) if question is not None else None
-            if ruling is None or ruling.choice is None or ruling.confidence < min_confidence:
+            if (
+                ruling is None
+                or ruling.choice is None
+                or ruling.confidence < min_confidence
+                or _refused(record, span, ruling.choice)
+            ):
                 spans.append(span)
                 continue
             fill = ruling.choice
