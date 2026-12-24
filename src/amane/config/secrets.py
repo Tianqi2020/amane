@@ -55,6 +55,9 @@ SECRET_PLACEHOLDER = "__REDACTED__"
 _MASK = "***"
 """dsn / 地址里密码与 userinfo 的遮蔽标记 (``redact_dsn`` / ``redact_url`` 产生)."""
 
+_UNCHANGED = (SECRET_PLACEHOLDER, _MASK)
+"""(fork) 密钥字段收到这些值表示「没改」: 页面带回的占位, 或别处看到遮蔽后照抄的 ``***``."""
+
 SECRET_KEY = "x-secret"
 BOUND_KEY = "x-secret-bound-to"
 MANAGED_KEY = "x-server-managed"
@@ -452,7 +455,7 @@ class _Walker:
                 return redact_url(value)
             return value
         if kind is True:
-            if value != SECRET_PLACEHOLDER:
+            if value not in _UNCHANGED:  # (fork) 字面 *** 也是「没改」, 不能把真密钥盖掉
                 return value
             return old if isinstance(old, str) and old else _DROP
         if kind == "dsn":
@@ -516,7 +519,7 @@ class _Walker:
             if "://" in value and not (env and secret):
                 return redact_url(value)
             return self.placeholder if secret else value
-        if value == SECRET_PLACEHOLDER:
+        if value == SECRET_PLACEHOLDER or (secret and value == _MASK):  # (fork)
             return old if isinstance(old, str) and old else _DROP
         if "://" in value:
             if _URL_START.match(value.strip(" ")):  # 整个值就是一个地址才查 (插件配置里可能是含地址的多行文本)
@@ -588,7 +591,7 @@ class _Walker:
             return item
         if self.mode == "redact":
             return prefix + self.placeholder if val else item
-        if val != SECRET_PLACEHOLDER:
+        if val not in _UNCHANGED:  # (fork)
             return item
         if not isinstance(old_item, str) or (prev is not None and prev != old_prev):
             raise SecretConfigError("命令行参数的位置变了, 占位找不到对应的原值, 请重新填写")

@@ -150,7 +150,12 @@
     "legacyImportStarted": "已提交 {{num}} 个旧 NFO 导入任务",
     "restoreNfo": "还原旧 NFO",
     "restoreNfoTitle": "还原旧 NFO",
-    "restoreNfoDesc": "将用 .nfo.bak 备份替换所选 {{num}} 个视频旁的当前 NFO, 数据库不变. 确定继续吗？",
+    "restoreNfoDesc": "用备份替换所选 {{num}} 个视频旁的当前 NFO, 数据库不变.",
+    "restoreNfoPrevious": "上一版",
+    "restoreNfoOriginal": "最早那份",
+    "restoreNfoNone": "没有可还原的备份",
+    "restoreNfoDay": "{{num}} 个有备份, 写于 {{day}}",
+    "restoreNfoDays": "{{num}} 个有备份, 写于 {{first}} 至 {{last}}",
     "restoreResult": {
       "restored": "已还原 {{num}} 个",
       "noBackup": "{{num}} 个无备份",

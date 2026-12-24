@@ -18,7 +18,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `libraries` | `/libraries` | 库 CRUD; create 可携首刷; 路径模板 schema |
 | `webhooks` | `/webhooks` | CloudDrive 回调; 见 [watcher.md](watcher.md) |
 | `feeds` | `/feeds` | 源 CRUD + 立即拉取 + 条目历史检索 / 批量操作 / 重刮削; 见 [feeds.md](feeds.md) |
-| `media` | `/media` | MediaFile + 记录批量删除 + 按视频路径批量还原 `.nfo.bak` (不改数据库) |
+| `media` | `/media` | MediaFile + 记录批量删除 + 按视频路径批量还原 NFO 备份 (不改数据库; (fork) 默认上一版, `version: original` 回最早那份, `batch/nfo-backups` 先查各是哪天的) |
 | `nfo-reviews` | `/nfo-reviews` | 旧 NFO 导入的冲突判定记录; 人工选定取值与记录状态同一个写事务 (`resolve_nfo_review`, 手动写入加锁), 库开启自动整理时顺带入队 ORGANIZE. `POST /retry` 不重刮、把待审的字段冲突与身份审核重新交给大模型 (裁决器未启用或不可用返回 409), `GET /retry/status` 查进度, `POST /retry/cancel` 取消; 入口 `handlers/review_retry.py` |
 | `series-folder-reviews` | `/series-folder-reviews` | 整理时因系列文件夹与系列不一致被拦下的文件; resolve 三种决定 (`keep_folder` / `accept_new` / `recheck`), 放行即入队 ORGANIZE, 处理前核对现状, 不符或仍不一致返回 409 |
 | `duplicate-reviews` | `/duplicate-reviews` | 整理时因库里已有同番号同版本 (或内容明显不同) 文件被拦下的文件, 带 Amane 写的 NFO 摘要 (旧 NFO 不读) 与按实测时长的内容比对结果; resolve 四种决定 (`replace` / `keep_old` / `keep_both` / `different_films`), 前两者移入回收目录, 放行即入队 ORGANIZE, `different_films` 把被拦下的文件重新绑定同号的另一个条目并为两个文件入队 SCRAPE (`scrape_task_ids`); 与涉及库的整理 / 删除任务互斥, 处理前核对现状, 不符返回 409 |
@@ -114,3 +114,5 @@ OpenAPI 列出参数, 不表达组合语义:
 ## WebSocket
 
 `/ws` 只接收不发送, 协议层 PING/PONG. 事件含逐任务的 `task.*` 与合并节流后的 `task_group.updated` (每约 1.5 秒一条, 带变化的 `group_ids`). 前端入站处理集中在 `web/src/lib/connection.ts`, 各 store 的消费见 `web/src/stores/`; EventBus 须最先初始化见 [architecture.md](architecture.md).
+
+(fork) 批量收藏、批量用户标签、批量改性别: 有改动时应答头 `X-Undo-Batch` 给修改记录批次号, `POST /undo/batch/{batch}/restore` 只撤这一步改过的 (`db/repos/undoable.py`).

@@ -160,7 +160,12 @@
     "legacyImportStarted": "Submitted {{num}} legacy NFO import tasks",
     "restoreNfo": "Restore legacy NFO",
     "restoreNfoTitle": "Restore legacy NFO",
-    "restoreNfoDesc": "This replaces the current NFO next to each of the {{num}} selected videos with its .nfo.bak backup. The database is unchanged. Continue?",
+    "restoreNfoDesc": "This replaces the current NFO next to each of the {{num}} selected videos with a backup. The database is unchanged.",
+    "restoreNfoPrevious": "Previous version",
+    "restoreNfoOriginal": "Earliest copy",
+    "restoreNfoNone": "No backup to restore",
+    "restoreNfoDay": "{{num}} with a backup, written on {{day}}",
+    "restoreNfoDays": "{{num}} with a backup, written between {{first}} and {{last}}",
     "restoreResult": {
       "restored": "{{num}} restored",
       "noBackup": "{{num}} without backup",

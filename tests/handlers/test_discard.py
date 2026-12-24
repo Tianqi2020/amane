@@ -30,6 +30,7 @@ from amane.handlers import (
 from amane.library import InventoryStore
 from amane.library.journal import ChangeJournal
 from amane.library.rar import password_matches_fingerprint
+from amane.library.rules import TRASH_DIRNAME
 from amane.library.undo import plan_undo, undo_fs_entry
 
 if TYPE_CHECKING:
@@ -954,3 +955,49 @@ async def test_discard_in_flat_library_root_writes_no_movie_nfo(
     assert result.success is True, result.error
     assert result.result is not None and result.result.movie_nfo == "skipped_multi"
     assert not (lib / "movie.nfo").exists()
+
+
+async def _discard_and_undo(case: _Case) -> Path:
+    assert case.metadata.id is not None
+    assert (await case.discard().handle(case.payload())).success is True
+    restored = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+    assert restored.success is True, restored.error
+    [archive] = case.archives()
+    return archive
+
+
+def _trashed(case: _Case, name: str) -> list[Path]:
+    return [p for p in case.root.parent.rglob(name) if TRASH_DIRNAME in p.parts]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_again_after_undo_reuses_the_same_pack(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    """撤销弃置后视频没变: 直接沿用留下的视频包, 不用用户自己去删; 旁边的数据包重写, 旧的进回收目录."""
+    case = await _make(repo, tmp_path, fake_rar)
+    archive = await _discard_and_undo(case)
+    before = archive.read_bytes()
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert archive.read_bytes() == before
+    assert not _trashed(case, archive.name)
+    assert not case.videos[0].exists()
+    fresh = await case.refreshed()
+    assert DiscardRecord.model_validate(fresh.discard).archives[0].archive_path == str(archive)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_again_after_the_video_changed_repacks(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    """视频换过了: 旧包移进回收目录 (不删), 打新包."""
+    case = await _make(repo, tmp_path, fake_rar)
+    archive = await _discard_and_undo(case)
+    before = archive.read_bytes()
+    case.videos[0].write_bytes(VIDEO[::-1])
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    [old] = _trashed(case, archive.name)
+    assert old.read_bytes() == before
+    assert archive.read_bytes() != before

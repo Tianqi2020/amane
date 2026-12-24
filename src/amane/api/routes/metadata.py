@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
 import structlog
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
@@ -57,6 +57,7 @@ from ...release_version.detect import usable_snapshots  # (fork)
 from ...release_version.service import load_file_facts  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...semantic import SemanticUnavailable
+from ...undo import new_batch
 from ...utils.collections import unique_ids
 from ...utils.dates import normalize_calendar_date
 from ...utils.model import to_resp
@@ -115,6 +116,7 @@ from ..support.holds import require_not_held
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
+from ..support.undo_header import offer_undo
 from .saved_queries import resolve_saved_query_id_subquery
 
 if TYPE_CHECKING:
@@ -413,7 +415,9 @@ async def _semantic_list(
 
 
 @router.post("/batch")
-async def batch_metadata(req: MetadataBatchRequest, repo: RepoDep, config: ConfigDep) -> MetadataBatchResponse:
+async def batch_metadata(
+    req: MetadataBatchRequest, repo: RepoDep, config: ConfigDep, response: Response
+) -> MetadataBatchResponse:
     """对一批影片执行同一动作; 单个事务; 不存在的 id 计入 missing 而不报 404.
 
     收藏写入配置 ``feature_tags.favorite`` 名的用户标签, 由服务端现解析名称, 调用方不读配置.
@@ -421,12 +425,14 @@ async def batch_metadata(req: MetadataBatchRequest, repo: RepoDep, config: Confi
     """
     ids = unique_ids(req.ids)
     skipped = len(req.ids) - len(ids)
+    batch = new_batch()  # (fork)
     match req.action:
         case MetadataBatchAction.FAVORITE | MetadataBatchAction.UNFAVORITE:
             result = await repo.apply_feature_user_tag(
                 ids,
                 name=config.hot.feature_tags.favorite,
                 action="attach" if req.action == MetadataBatchAction.FAVORITE else "detach",
+                batch=batch,
             )
             logger.info(
                 "metadata batch favorite",
@@ -436,6 +442,7 @@ async def batch_metadata(req: MetadataBatchRequest, repo: RepoDep, config: Confi
                 missing=result.missing,
                 skipped=skipped,
             )
+            offer_undo(response, batch, result.changed)
             return MetadataBatchResponse(
                 changed=result.changed,
                 unchanged=result.unchanged,
@@ -508,11 +515,14 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
 
 
 @router.post("/batch/user-tags")
-async def batch_metadata_user_tags(req: MetadataUserTagsRequest, repo: RepoDep) -> MetadataUserTagsResponse:
+async def batch_metadata_user_tags(
+    req: MetadataUserTagsRequest, repo: RepoDep, response: Response
+) -> MetadataUserTagsResponse:
     """把一组用户标签应用到一组影片; 未知标签 id 返回 404, 不存在的影片 id 计入 missing."""
     ids = unique_ids(req.ids)
+    batch = new_batch()  # (fork)
     try:
-        result = await repo.apply_metadata_user_tags(ids, req.user_tag_ids, action=req.action)
+        result = await repo.apply_metadata_user_tags(ids, req.user_tag_ids, action=req.action, batch=batch)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     skipped = len(req.ids) - len(ids)
@@ -524,8 +534,12 @@ async def batch_metadata_user_tags(req: MetadataUserTagsRequest, repo: RepoDep) 
         missing=result.missing,
         skipped=skipped,
     )
+    offer_undo(response, batch, result.changed)
     return MetadataUserTagsResponse(
-        changed=result.changed, unchanged=result.unchanged, missing=result.missing, skipped=skipped
+        changed=result.changed,
+        unchanged=result.unchanged,
+        missing=result.missing,
+        skipped=skipped,
     )
 
 

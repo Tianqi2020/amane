@@ -28,6 +28,7 @@ import type { TaskListItem } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TaskLogView } from "@/components/log/task-log-view";
 import { TaskResultPanel } from "@/components/task/task-result-panel";
+import { RevertWithdrawButton } from "@/components/undo/auto-reverts";
 import { TaskWarnings } from "@/components/task/task-warnings"; // (fork)
 import { formatDuration } from "@/lib/format-duration";
 import { shownStatus, shownStatusColor } from "@/lib/task/display";
@@ -172,6 +173,10 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
       ) : null}
 
       {isTerminal && detail != null ? <TaskWarnings detail={detail} /> : null}
+
+      {typeof detail?.result?.withdraw_batch_id === "string" ? (
+        <RevertWithdrawButton batchId={detail.result.withdraw_batch_id} />
+      ) : null}
 
       {hasPayload && detail != null && (
         <CollapsibleJson title={t("detail.payload")} value={detail.payload} />

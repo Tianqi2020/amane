@@ -431,3 +431,28 @@ def record_field_changes(
         logger.error("archive field change failed", kind=kind, field=field, source=source, error=str(exc))
         return 0
     return len(rows) if _append_many("field-changes", rows, now=now) else 0
+
+
+def read_field_changes(kind: str, subject_id: int, limit: int) -> list[dict[str, Any]]:
+    """(fork) 某个对象的改前改后记录, 新的在前, 最多 ``limit`` 条. 读按月的文件, 从最新的月份往回; 读不了的行跳过."""
+    directory = _archive_dir
+    if directory is None:
+        return []
+    needle = f'"subject_id":{subject_id},'.encode()
+    found: list[dict[str, Any]] = []
+    for path in sorted(directory.glob("field-changes-*.jsonl"), reverse=True):
+        rows: list[dict[str, Any]] = []
+        with path.open("rb") as handle:
+            for line in handle:
+                if needle not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("kind") == kind and row.get("subject_id") == subject_id:
+                    rows.append(row)
+        found.extend(reversed(rows))
+        if len(found) >= limit:
+            break
+    return found[:limit]

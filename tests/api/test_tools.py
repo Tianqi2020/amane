@@ -4,6 +4,8 @@
 """
 
 import os
+import re
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,6 +13,7 @@ import pytest_asyncio
 import tomli_w
 from httpx2 import ASGITransport, AsyncClient
 
+from amane.agent import external_guard
 from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
 from amane.db.models import SavedQueryEntity
@@ -21,7 +24,6 @@ from tests.schema_template import copy_schema
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
-    from pathlib import Path
 
     from fastapi import FastAPI
 
@@ -214,11 +216,55 @@ async def test_read_tool_returns_rows(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_destructive_tool_runs_without_approval(client: AsyncClient) -> None:
-    """外部通道没有可等用户点击的界面, 因此不设审批闸门."""
-    resp = await client.post("tools/delete_metadata", json={"args": {"metadata_id": 999}})
+async def test_destructive_tool_needs_confirm(client: AsyncClient, app: FastAPI) -> None:
+    """外部通道没有审批弹窗: 删除类调用不带 confirm 就拒绝, 什么也不动."""
+    repo = app.state.runtime.repo
+    film = await repo.upsert_metadata(number="TOOL-101")
+    assert film.id is not None
+
+    for args in ({"metadata_id": film.id}, {"metadata_id": film.id, "confirm": "yes"}):
+        refused = await client.post("tools/delete_metadata", json={"args": args})
+        assert refused.status_code == 409
+        assert "confirm" in refused.json()["detail"]
+        assert await repo.get_metadata(film.id) is not None
+
+    done = await client.post("tools/delete_metadata", json={"args": {"metadata_id": film.id, "confirm": True}})
+    assert done.status_code == 200
+    assert await repo.get_metadata(film.id) is None
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("submit_task", {"submission": {"type": "cleanup"}}),
+        ("submit_task", {"submission": {"type": "refresh", "library_id": 1, "scan": ["remove"]}}),
+        ("enqueue_library_refresh", {"library_id": 1, "scan_remove": True}),
+        ("batch_feed_items", {"feed_id": 1, "request": {"action": "delete", "ids": [1]}}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_file_changing_calls_need_confirm(client: AsyncClient, tool: str, args: dict[str, object]) -> None:
+    resp = await client.post(f"tools/{tool}", json={"args": args})
+    assert resp.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_ordinary_calls_need_no_confirm(client: AsyncClient) -> None:
+    """只读与普通写入照旧; 多带一个 confirm 也不算入参错误."""
+    resp = await client.post("tools/sql_explore", json={"args": {"sql": "SELECT 1", "confirm": True}})
     assert resp.status_code == 200
-    assert resp.json() == {"error": "metadata 999 不存在"}
+    assert "error" not in resp.json()
+
+
+def test_every_gated_tool_needs_confirm() -> None:
+    """内置助理要审批的写操作, 外部通道都要列进确认名单; 新增一个而漏登记时这里会红."""
+    gated: set[str] = set()
+    for source in Path(external_guard.__file__).parent.glob("*.py"):
+        gated.update(re.findall(r'tool="(\w+)",', source.read_text(encoding="utf-8")))
+    gated -= {"sql_explore", "sql_deliver", "semantic_search"}  # 慢查询闸门, 只读
+    gated -= {"batch_feed_items"}  # 只有 delete 动作要确认, 上面单独测
+    assert gated, "匹配写法变了"
+    assert gated <= external_guard.ALWAYS_CONFIRM
 
 
 @pytest.mark.asyncio
