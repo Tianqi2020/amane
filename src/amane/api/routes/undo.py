@@ -1,0 +1,127 @@
+"""(fork) 修改记录: 查、看改了什么、放回."""
+
+from datetime import datetime
+from typing import Annotated, Any
+
+import structlog
+from fastapi import APIRouter, HTTPException, Query
+
+from ...undo import RestoreBlocked
+from ...undo.store import REDACTED, is_secret_column
+from ...utils.model import to_resp
+from ..deps import RepoDep
+from ..models.undo import (
+    UndoColumnChange,
+    UndoMissing,
+    UndoRecordDetail,
+    UndoRecordItem,
+    UndoRecordList,
+    UndoRestoreResponse,
+    UndoRowChange,
+    UndoSkipped,
+)
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/undo", tags=["undo"])
+
+_MAX_ROWS = 200
+_MAX_VALUE = 500
+_LABEL_COLUMNS = ("number", "name", "title", "path", "body", "url")
+
+
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    shown = str(value)
+    return shown if len(shown) <= _MAX_VALUE else shown[:_MAX_VALUE] + "…"
+
+
+def _row_change(entry: dict[str, Any]) -> UndoRowChange:
+    before, after = entry.get("before"), entry.get("after")
+    row = before or after
+    op = "insert" if before is None else "delete" if after is None else "update"
+    columns: list[UndoColumnChange] = []
+    for column in row:
+        old = None if before is None else before.get(column)
+        new = None if after is None else after.get(column)
+        if old == new or (old in ("", "[]", "{}") and new is None):
+            continue
+        if is_secret_column(column) or REDACTED in (old, new):
+            columns.append(UndoColumnChange(column=column, before=None, after=None, secret=True))
+        else:
+            columns.append(UndoColumnChange(column=column, before=_text(old), after=_text(new)))
+    label = next((str(row[c]) for c in _LABEL_COLUMNS if row.get(c)), "")
+    return UndoRowChange(table=entry["t"], op=op, id=str(row.get("id", "")), label=_text(label) or "", columns=columns)
+
+
+@router.get("")
+async def list_undo_records(
+    repo: RepoDep,
+    kind: str | None = None,
+    q: str | None = None,
+    entity: str | None = None,
+    entity_id: int | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    restored: bool | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> UndoRecordList:
+    rows, total = await repo.list_undo_records(
+        kind=kind,
+        query=q,
+        entity=entity,
+        entity_id=entity_id,
+        since=since,
+        until=until,
+        restored=restored,
+        offset=offset,
+        limit=limit,
+    )
+    _, size = await repo.undo_usage()
+    return UndoRecordList(items=[to_resp(UndoRecordItem, row) for row in rows], total=total, total_bytes=size)
+
+
+@router.get("/{record_id}")
+async def get_undo_record(record_id: int, repo: RepoDep) -> UndoRecordDetail:
+    found = await repo.get_undo_record(record_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="没有这条记录")
+    record, body = found
+    entries = (body or {}).get("entries", [])
+    return UndoRecordDetail(
+        **to_resp(UndoRecordItem, record).model_dump(),
+        changes=[_row_change(entry) for entry in entries[:_MAX_ROWS]],
+        truncated=len(entries) > _MAX_ROWS,
+        archive_missing=body is None,
+    )
+
+
+@router.post("/{record_id}/restore")
+async def restore_undo_record(record_id: int, repo: RepoDep) -> UndoRestoreResponse:
+    try:
+        result = await repo.restore_undo(record_id)
+    except RestoreBlocked as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="没有这条记录")
+    logger.info(
+        "undo record restored",
+        record_id=record_id,
+        restored=result.restored,
+        missing=len(result.missing),
+        skipped=len(result.skipped),
+        already=result.already,
+    )
+    return UndoRestoreResponse(
+        already=result.already,
+        restored=result.restored,
+        missing=[UndoMissing(table=m["table"], id=str(m["id"]), reason=m["reason"]) for m in result.missing],
+        skipped=[
+            UndoSkipped(table=s["table"], id=str(s["id"]), column=s["column"], reason=s["reason"])
+            for s in result.skipped
+        ],
+        notes=result.notes,
+        record_id=result.record_id,
+    )

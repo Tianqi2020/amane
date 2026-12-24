@@ -1,0 +1,291 @@
+"""(fork) 按一条撤销记录放回. 放回本身也记一条, 可以再撤回去.
+
+- 删掉的行写回: 原编号空着就用原编号, 被占就换新号, 指向它的列跟着改; 连带行的 ``id`` 一律换新.
+- 改过的行: 现在的值还等于改后的值才改回; 之后又被改过的列跳过并逐列列出.
+- 新增的行删掉 (之后又改过的不删).
+"""
+
+import json
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import DateTime
+from sqlmodel import SQLModel
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ..db.undo_models import UndoRecord
+from .capture import Recorder, recording
+from .finish import finish_restore
+from .rows import (
+    delete_row,
+    find_row,
+    has_rowid_id,
+    insert_row,
+    pk_of,
+    references,
+    table_of,
+    unique_keys,
+    update_row,
+)
+from .store import REDACTED, read_archive, undo_dir
+
+_BOOKKEEPING = frozenset({"updated_at"})
+_GONE = object()
+
+
+@dataclass(slots=True)
+class RestoreResult:
+    already: bool = False
+    restored: int = 0
+    missing: list[dict[str, Any]] = field(default_factory=list)
+    """没放回的行: ``{"table", "id", "reason"}``."""
+    skipped: list[dict[str, Any]] = field(default_factory=list)
+    """没改回的列: ``{"table", "id", "column", "reason"}``."""
+    notes: list[str] = field(default_factory=list)
+    record_id: int | None = None
+    """这次放回自己的记录号 (用它可以再撤回去)."""
+    inserted: list[tuple[str, dict[str, Any], bool]] = field(default_factory=list)
+    """写回的行 ``(表, 行, 是否根行)``, 供调用方做收尾 (不进应答)."""
+
+
+type Handler = Callable[[AsyncSession, UndoRecord, dict[str, Any], RestoreResult], Awaitable[None]]
+
+HANDLERS: dict[str, Handler] = {}
+"""库外内容 (``payload``) 的放回办法, 按记录 ``kind`` 登记."""
+
+
+class RestoreBlocked(Exception):
+    """这条记录不能在程序里恢复."""
+
+
+def _ordered(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rank = {t.name: i for i, t in enumerate(SQLModel.metadata.sorted_tables)}
+    return sorted(entries, key=lambda e: rank.get(e["t"], len(rank)))
+
+
+def _ident(table: str, row: Mapping[str, Any]) -> Any:
+    values = [row.get(c) for c in pk_of(table)]
+    return values[0] if len(values) == 1 else values
+
+
+def _same(a: Any, b: Any) -> bool:
+    if a == b:
+        return True
+    if isinstance(a, str) and isinstance(b, str) and a[:1] in "[{":
+        try:
+            return json.loads(a) == json.loads(b)
+        except ValueError:
+            return False
+    return False
+
+
+class _Restorer:
+    def __init__(self, session: AsyncSession, recorder: Recorder, result: RestoreResult) -> None:
+        self.session = session
+        self.recorder = recorder
+        self.result = result
+        self.ids: dict[tuple[str, Any], Any] = {}
+
+    def remap(self, table: str, row: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
+        """把指向别表的列换成现在的编号; 第二项是指向的对象没放回来的列."""
+        out = dict(row)
+        for column, target in references(table):
+            value = out.get(column)
+            if value is None:
+                continue
+            mapped = self.ids.get((target, value), value)
+            if mapped is _GONE:
+                return out, column
+            out[column] = mapped
+        return out, None
+
+    def miss(self, table: str, row: Mapping[str, Any], reason: str) -> None:
+        self.result.missing.append({"table": table, "id": _ident(table, row), "reason": reason})
+        if "id" in row:
+            self.ids[(table, row["id"])] = _GONE
+
+    async def parent(self, saved: dict[str, Any]) -> None:
+        """连带记下的演员 / 导演 / 标签: 同名的在就指过去, 没有就补回."""
+        table, row = saved["t"], dict(saved["row"])
+        old = row["id"]
+        current = await find_row(self.session, table, {"id": old})
+        if current is not None and current.get("name") == row.get("name"):
+            return
+        same_name = await find_row(self.session, table, {"name": row["name"]})
+        if same_name is not None:
+            self.ids[(table, old)] = same_name["id"]
+            return
+        await self.insert({"t": table, "before": row, "root": True}, keep_id=current is None)
+        if self.ids.get((table, old)) is _GONE:
+            return
+        for child in saved["children"]:
+            await self.insert({"t": child["t"], "before": child["row"], "root": False})
+
+    async def insert(self, entry: Mapping[str, Any], keep_id: bool | None = None) -> None:
+        table = entry["t"]
+        original = entry["before"]
+        root = bool(entry.get("root"))
+        row, lost = self.remap(table, original)
+        if lost is not None:
+            self.miss(table, original, f"{lost} 指向的对象没有放回来")
+            return
+        for column, target in references(table):
+            declared = column in {fk.parent.name for fk in table_of(table).foreign_keys}
+            if (
+                declared
+                and row.get(column) is not None
+                and not await find_row(self.session, target, {"id": row[column]})
+            ):
+                self.miss(table, original, f"{column} 指向的对象已经不在库里")
+                return
+        secret = [c for c, v in row.items() if v == REDACTED]
+        for column in secret:
+            row[column] = None
+            self.result.skipped.append(
+                {"table": table, "id": _ident(table, original), "column": column, "reason": "旧值不保留, 恢复不了"}
+            )
+        if has_rowid_id(table):
+            use_old = root if keep_id is None else keep_id
+            if not use_old or await find_row(self.session, table, {"id": row["id"]}) is not None:
+                del row["id"]
+        rowid = await insert_row(self.session, table, row)
+        if rowid is None:
+            self.miss(table, original, "库里已经有同样的一条")
+            return
+        if has_rowid_id(table):
+            row.setdefault("id", rowid)
+            self.ids[(table, original["id"])] = row["id"]
+        self.result.restored += 1
+        self.result.inserted.append((table, row, root))
+        self.recorder.add({"t": table, "before": None, "after": row, "root": root})
+
+    async def locate(self, table: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        """按唯一键找 (编号可能已换: 文件重新扫描过), 没有唯一键按主键."""
+        for key in unique_keys(table):
+            if all(row.get(c) is not None for c in key):
+                wanted, lost = self.remap(table, row)
+                if lost is None and (found := await find_row(self.session, table, {c: wanted[c] for c in key})):
+                    return found
+        wanted, _ = self.remap(table, row)
+        key_values = {c: wanted[c] for c in pk_of(table)}
+        if "id" in key_values:
+            key_values["id"] = self.ids.get((table, row["id"]), row["id"])
+        return await find_row(self.session, table, key_values)
+
+    async def revert(self, entry: Mapping[str, Any]) -> None:
+        table, before, after = entry["t"], entry["before"], entry["after"]
+        current = await self.locate(table, after)
+        if current is None:
+            self.miss(table, before, "这一行已经不在库里")
+            return
+        if "id" in before:
+            self.ids[(table, before["id"])] = current["id"]
+        changed = [c for c in before if c in current and not _same(before[c], after.get(c))]
+        mapped_before, _ = self.remap(table, before)
+        mapped_after, _ = self.remap(table, after)
+        values: dict[str, Any] = {}
+        for column in changed:
+            if column in pk_of(table) or column in _BOOKKEEPING:
+                continue
+            if before[column] == REDACTED:
+                reason = "旧值不保留, 恢复不了"
+            elif _same(current[column], mapped_before[column]):
+                continue
+            elif not (_same(current[column], after.get(column)) or _same(current[column], mapped_after.get(column))):
+                reason = "之后又改过, 保留现在的值"
+            elif self.ids.get((_target(table, column), before[column])) is _GONE:
+                reason = "指向的对象没有放回来"
+            else:
+                values[column] = mapped_before[column]
+                continue
+            self.result.skipped.append({"table": table, "id": current.get("id"), "column": column, "reason": reason})
+        if not values:
+            return
+        column_type = table_of(table).columns.get("updated_at")
+        if column_type is not None and isinstance(column_type.type, DateTime):
+            values["updated_at"] = datetime.now(UTC).replace(tzinfo=None).isoformat(" ")
+        key = {c: current[c] for c in pk_of(table)}
+        await update_row(self.session, table, key, values)
+        self.result.restored += 1
+        self.recorder.add({"t": table, "before": current, "after": {**current, **values}, "root": entry.get("root")})
+
+    async def remove(self, entry: Mapping[str, Any]) -> None:
+        """撤掉当时新增的一行."""
+        table, after = entry["t"], entry["after"]
+        current = await self.locate(table, after)
+        if current is None:
+            return
+        edited = [
+            c
+            for c, v in after.items()
+            if c in current and c not in _BOOKKEEPING and c != "id" and v != REDACTED and not _same(current[c], v)
+        ]
+        if edited:
+            for column in edited:
+                self.result.skipped.append(
+                    {"table": table, "id": current.get("id"), "column": column, "reason": "之后又改过, 这一行不删"}
+                )
+            return
+        pk = pk_of(table)
+        if has_rowid_id(table):  # 连同之后挂上来的子表行一起留前像
+            await self.recorder.capture(table, [current["id"]])
+        else:
+            self.recorder.add({"t": table, "before": current, "after": None, "root": entry.get("root")})
+        await delete_row(self.session, table, {c: current[c] for c in pk})
+        self.result.restored += 1
+
+
+def _target(table: str, column: str) -> str:
+    return dict(references(table)).get(column, "")
+
+
+async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None:
+    """在调用方的写事务里放回并提交; 记录不存在返回 None, 不能恢复抛 ``RestoreBlocked``. 放回过的不重复做."""
+    record = await session.get(UndoRecord, record_id)
+    if record is None:
+        return None
+    if record.restored_at is not None:
+        return RestoreResult(already=True)
+    if record.blocked_reason:
+        raise RestoreBlocked(record.blocked_reason)
+    directory = undo_dir(session)
+    try:
+        body = read_archive(directory, record.file)
+    except FileNotFoundError as exc:
+        raise RestoreBlocked("留档文件已经不在 (可能已按保留期限清掉)") from exc
+    result = RestoreResult()
+    async with recording(
+        session,
+        kind=record.kind,
+        title=f"恢复: {record.title}",
+        action="restore",
+        entity=record.entity,
+        entity_id=record.entity_id,
+    ) as recorder:
+        restorer = _Restorer(session, recorder, result)
+        entries = _ordered(body["entries"])
+        for saved in body.get("parents", []):
+            await restorer.parent(saved)
+        for entry in entries:
+            if entry["after"] is None:
+                await restorer.insert(entry)
+        for entry in entries:
+            if entry["after"] is not None and entry["before"] is not None:
+                await restorer.revert(entry)
+        for entry in reversed(entries):
+            if entry["before"] is None:
+                await restorer.remove(entry)
+        if body.get("payload") and (handler := HANDLERS.get(record.kind)):
+            await handler(session, record, body["payload"], result)
+        await session.flush()
+        await finish_restore(session, record, result)
+        if result.restored or not (result.missing or result.skipped):
+            record.restored_at = datetime.now(UTC)
+            note = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}
+            record.restored_note = json.dumps(note, ensure_ascii=False, default=str)
+            session.add(record)
+        new = await recorder.commit()
+        result.record_id = new.id if new is not None else None
+    return result

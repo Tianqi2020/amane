@@ -1,0 +1,114 @@
+"""(fork) 撤销记录: 列表、详情、放回、清理."""
+
+import asyncio
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func
+from sqlmodel import col, select
+
+from ...undo import RestoreResult, read_archive, restore, undo_dir
+from ..undo_models import UndoRecord
+from .base import RepositoryMixinBase, acquire_write_lock
+
+
+@dataclass(frozen=True, slots=True)
+class UndoCleanup:
+    records: int
+    bytes: int
+
+
+class UndoRepoMixin(RepositoryMixinBase):
+    async def list_undo_records(
+        self,
+        *,
+        kind: str | None = None,
+        query: str | None = None,
+        entity: str | None = None,
+        entity_id: int | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        restored: bool | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[UndoRecord], int]:
+        """新的在前; 返回 ``(本页, 总数)``."""
+        where: list[Any] = []
+        if kind:
+            where.append(col(UndoRecord.kind) == kind)
+        if query:
+            where.append(col(UndoRecord.title).contains(query, autoescape=True))
+        if entity:
+            where.append(col(UndoRecord.entity) == entity)
+        if entity_id is not None:
+            where.append(col(UndoRecord.entity_id) == entity_id)
+        if since is not None:
+            where.append(col(UndoRecord.created_at) >= since)
+        if until is not None:
+            where.append(col(UndoRecord.created_at) <= until)
+        if restored is not None:
+            column = col(UndoRecord.restored_at)
+            where.append(column.is_not(None) if restored else column.is_(None))
+        async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(UndoRecord).where(*where))).one()
+            stmt = select(UndoRecord).where(*where).order_by(col(UndoRecord.id).desc()).offset(offset).limit(limit)
+            return list((await session.exec(stmt)).all()), total
+
+    async def get_undo_record(self, record_id: int) -> tuple[UndoRecord, dict[str, Any] | None] | None:
+        """记录与留档内容 (留档不在时第二项 None)."""
+        async with self._session() as session:
+            record = await session.get(UndoRecord, record_id)
+            if record is None:
+                return None
+            if not record.file:
+                return record, None
+            try:
+                return record, await asyncio.to_thread(read_archive, undo_dir(session), record.file)
+            except FileNotFoundError:
+                return record, None
+
+    async def restore_undo(self, record_id: int) -> RestoreResult | None:
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            result = await restore(session, record_id)
+        if result is not None:
+            for table, row, _ in result.inserted:
+                if table == "metadata":
+                    await self.notify_media_changed(row["id"])
+        return result
+
+    async def undo_usage(self) -> tuple[int, int]:
+        """``(记录数, 留档总字节)``."""
+        async with self._session() as session:
+            stmt = select(func.count(), func.coalesce(func.sum(col(UndoRecord.bytes)), 0))
+            count, size = (await session.exec(stmt.select_from(UndoRecord))).one()
+            return count, size
+
+    async def cleanup_undo(self, retention_days: int, max_bytes: int) -> UndoCleanup:
+        """过了保留天数的删掉 (0 = 一直留); 总量超过 ``max_bytes`` 时从最旧的已恢复的开始删."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            directory = undo_dir(session)
+            doomed: dict[int | None, UndoRecord] = {}
+            if retention_days > 0:
+                cutoff = datetime.now(UTC) - timedelta(days=retention_days)
+                for row in (await session.exec(select(UndoRecord).where(col(UndoRecord.created_at) < cutoff))).all():
+                    doomed[row.id] = row
+            total = (await session.exec(select(func.coalesce(func.sum(col(UndoRecord.bytes)), 0)))).one()
+            total -= sum(row.bytes for row in doomed.values())
+            if max_bytes > 0 and total > max_bytes:
+                stmt = select(UndoRecord).where(col(UndoRecord.restored_at).is_not(None)).order_by(col(UndoRecord.id))
+                for row in (await session.exec(stmt)).all():
+                    if total <= max_bytes:
+                        break
+                    if row.id not in doomed:
+                        doomed[row.id] = row
+                        total -= row.bytes
+            for row in doomed.values():
+                await session.delete(row)
+            await session.commit()
+        for row in doomed.values():  # 提交之后删文件: 反过来会留下没有留档的记录
+            if row.file:
+                (directory / row.file).unlink(missing_ok=True)
+        return UndoCleanup(len(doomed), sum(row.bytes for row in doomed.values()))
