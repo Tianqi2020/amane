@@ -442,6 +442,7 @@ def remove(
     batch: RecycleBatch | None = None,
     kind: outputs.OutputKind | str | None = None,
     own_new_file: bool = False,
+    name_as: Path | None = None,
 ) -> None:
     """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进回收目录 (``batch`` 缺省取零散删除共用的批次)."""
     _remove(
@@ -452,6 +453,7 @@ def remove(
         batch=batch,
         kind=kind,
         own_new_file=own_new_file,
+        name_as=name_as,
     )
 
 
@@ -470,6 +472,7 @@ def _remove(
     record: bool = True,
     kind: outputs.OutputKind | str | None = None,
     own_new_file: bool = False,
+    name_as: Path | None = None,
 ) -> Path | None:
     """返回开启记账时原件被挪到的存放位置 (其余情形 None). ``record`` 为假时不记成果清单 (``create`` 内部保全原件, 由它自己记 ``replace``)."""
     if library_root is not None:
@@ -487,6 +490,7 @@ def _remove(
             record=record,
             kind=kind,
             own_new_file=own_new_file,
+            name_as=name_as,
         )
         return None
     if not os.path.lexists(path):
@@ -535,6 +539,7 @@ def _remove_untracked(
     record: bool = True,
     kind: outputs.OutputKind | str | None = None,
     own_new_file: bool = False,
+    name_as: Path | None = None,
 ) -> Path | None:
     """测试模式关闭时的删除: 回收目录与存放处之内的是清理 (永久, 记录); 其余一律挪进回收目录 (无库根时用它所在
     目录旁的回收目录). ``own_new_file`` 只给「本次任务刚写出、要撤掉」的文件: 无库根时直接删.
@@ -558,7 +563,10 @@ def _remove_untracked(
         _purge_untracked(path, reason="direct", remover=None, record=False)
         return None
     gone_to = recycle(
-        path, library_root=library_root, batch=batch if batch is not None else default_batch(library_root)
+        path,
+        library_root=library_root,
+        batch=batch if batch is not None else default_batch(library_root),
+        name_as=name_as,
     )
     if record:
         outputs.record_remove(path, kind=kind, library_root=library_root, to_path=gone_to, was_dir=was_dir)
