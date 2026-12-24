@@ -6,6 +6,7 @@ from collections.abc import Collection, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace  # (fork)
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
@@ -14,6 +15,7 @@ from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_scrape_result
 from ..aggregate.actor_avatar import bad_avatar, order_avatars  # (fork)
+from ..aggregate.actor_conflict_settle import SETTLED_FIELDS, user_decided  # (fork)
 from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
@@ -32,6 +34,7 @@ from ..aggregate.actor_identity import (
     SiteStatus,
     assess_film_overlap,
     far_birthday_name,
+    fold_number,
     identity_key,
     is_verified_spelling,
     known_name_origins,
@@ -54,6 +57,7 @@ from ..aggregate.actor_identity_rules import (  # (fork)
     is_anonymous_name,
 )
 from ..aggregate.actor_split import SplitPlan
+from ..aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ..aggregate.actor_vote import (
     minority_conflicts,
 )  # (fork)
@@ -828,6 +832,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         by_site: dict[str, ActorMetadata | None] = {str(site): meta for site, meta in results.items()}
         stored = _recorded_snapshots(actor.raw)
         records = await self._repo.list_actor_identity_records(payload.actor_id)
+        decided = user_decided(
+            {name: getattr(actor, name, None) for name in SETTLED_FIELDS},
+            actor.field_sources or {},
+            (await self._repo.restored_actor_values(payload.actor_id)).fields,
+        )
         verdicts = {row.site: PriorVerdict(row.status, row.evidence, row.snapshot_fetched_at) for row in records}
         adopted_sites = {
             row.site
@@ -869,6 +878,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rules=rules,
             external_female=external_female,
             adopted_sites=adopted_sites,
+            decided=decided,
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
         # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
@@ -1289,6 +1299,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         rules: IdentityRules | None = None,
         external_female: tuple[str, str] | None = None,
         adopted_sites: Collection[str] = (),
+        decided: Collection[str] = (),
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
@@ -1326,7 +1337,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             site: [live for claim in found if (live := await self._live_claim(site, claim)) is not None]
             for site, found in claims.items()
         }
-        resolution = resolve_site_results(
+        resolve = partial(
+            resolve_site_results,
             results,
             refs,
             display_name=display_name,
@@ -1343,8 +1355,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             external_female=external_female,
             adopted_sites=adopted_sites,
             page_claims=claims,
+            decided=decided,
             page_ids=page_ids,
         )
+        resolution = resolve()
+        chained = [site for site, a in resolution.assessments.items() if a.detail.get("chain") == "films"]
+        if chained:  # (fork) 经作品表认人时合集不计数: 只在用到时查一次
+            numbers = {fold_number(n) for site in chained if (m := results.get(site)) for n in m.film_numbers if n}
+            if compilations := await self._repo.films_listed_by_many(numbers, actors=COMPILATION_ACTORS):
+                resolution = resolve(compilations=compilations)
         for site, (raw_value, reduced) in resolution.birthday_demoted.items():
             rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)
         for site, status in resolution.status.items():
