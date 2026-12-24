@@ -960,12 +960,12 @@ async def load_all_rules(session: AsyncSession) -> dict[FacetKind, dict[str, Rul
     """
     out = empty_rules_by_kind()
     stored: list[tuple[FacetKind, str, FacetRuleAction, str | None]] = []
-    brand_ids: dict[tuple[FacetKind, str], list[int]] = {}
+    brand_ids: dict[tuple[FacetKind, str], tuple[list[int], bool]] = {}
     for row in (await session.exec(select(FacetRule))).all():
         kind = row.kind if isinstance(row.kind, FacetKind) else FacetKind(row.kind)
         stored.append((kind, row.source_name, row.action, row.target_name))
         if ids := _brand_ids_of(row):
-            brand_ids[kind, row.source_name] = ids
+            brand_ids[kind, row.source_name] = ids, bool((row.evidence or {}).get("ids_only"))
     # 目标行的 action 从同一份结果里取, 与定向读取的外连接一致: 两条路径产出同一份 RuleEntry.
     action_of = {(kind, name): action for kind, name, action, _ in stored}
     rows: list[RuleRow] = [
@@ -974,8 +974,8 @@ async def load_all_rules(session: AsyncSession) -> dict[FacetKind, dict[str, Rul
     ]
     for kind, rules in rules_from_rows(rows).items():
         out[kind].update(rules)
-    for (kind, name), ids in brand_ids.items():
-        _attach_brand_ids(out, kind, name, ids)
+    for (kind, name), (ids, ids_only) in brand_ids.items():
+        _attach_brand_ids(out, kind, name, ids, ids_only)
     return out
 
 
@@ -987,12 +987,14 @@ def _brand_ids_of(rule: FacetRule) -> list[int]:
     return [i for i in ids if isinstance(i, int)] if isinstance(ids, list) else []
 
 
-def _attach_brand_ids(out: dict[FacetKind, dict[str, RuleEntry]], kind: FacetKind, name: str, ids: list[int]) -> None:
+def _attach_brand_ids(
+    out: dict[FacetKind, dict[str, RuleEntry]], kind: FacetKind, name: str, ids: list[int], ids_only: bool
+) -> None:
     """牌子编号挂到规则条目上 (刮削写库套用前核对牌子用)."""
     entry = out.get(kind, {}).get(name)
     if entry is None or entry.action != FacetRuleAction.ALIAS or not ids:
         return
-    out[kind][name] = replace(entry, brand_ids=tuple(ids))
+    out[kind][name] = replace(entry, brand_ids=tuple(ids), ids_only=ids_only)
 
 
 async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, Collection[str]]) -> RulesByKind:
@@ -1023,7 +1025,8 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
             out[row_kind].update(rules)
         for rule, _target_action in hits:
             if ids := _brand_ids_of(rule):
-                _attach_brand_ids(out, rule.kind, rule.source_name, ids)
+                ids_only = bool((rule.evidence or {}).get("ids_only"))
+                _attach_brand_ids(out, rule.kind, rule.source_name, ids, ids_only)
     return await add_manual_key_rules(session, out, names)  # (fork) 手动规则按比对键也认 (db/repos/manual_rules.py)
 
 
