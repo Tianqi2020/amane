@@ -9,7 +9,9 @@ import shutil
 import sqlite3
 import sys
 import threading
+from collections.abc import Sequence
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import partial
 from pathlib import Path
@@ -22,7 +24,7 @@ from amane.app.alerts import AlertBoard
 from amane.app.backup_janitor import auto_settings
 from amane.config import HotSettings
 from amane.config.manager import ColdSettings, ConfigManager
-from amane.db import backup_new
+from amane.db import backup_new, backup_state
 from amane.db import backup_retention as br
 from amane.db.backup_retention import (
     BackupItem,
@@ -447,10 +449,16 @@ def test_settings_change_what_is_deleted(
         backup[field] = value
         hot = HotSettings.model_validate({"backup": backup, "test_mode": {"enabled": False}})
         config = ConfigManager(cold=ColdSettings(data_dir=root), hot=hot)
-        runner = br.CleanupRunner(root, partial(auto_settings, config))
+        runner = br.CleanupRunner(root, partial(_without_floor, config))
         runner.request()
         assert runner.wait(30)
         assert len(list(root.glob("*.bak"))) == expected, value
+
+
+def _without_floor(config: ConfigManager) -> br.AutoSettings:
+    """设置项本身的效果: 去掉「完整的最新 3 份总是留」."""
+    settings = auto_settings(config)
+    return replace(settings, policy=replace(settings.policy, min_good=0))
 
 
 @pytest.mark.parametrize(
@@ -1213,16 +1221,16 @@ def test_alert_is_registered_from_the_cleanup_thread(data: Path) -> None:
     assert [a.code for a in board.items()] == ["database_backup_cleanup"]
 
 
-# ==================== 内容变少、缺表、钉住、登记 ====================
+# ==================== 内容变少、钉住、确认、登记 ====================
 
 TIGHT = RetentionPolicy(keep_last=1, keep_days=0, keep_weeks=0, max_total_gb=0)
-"""只留最新一份 (「判为完整的不足 3 份不清」照默认)."""
+"""分层只留最新一份; 「完整的最新 3 份总是留、不足 3 份不清」照默认."""
 
 FULL = {"metadata": 100, "media_files": 100, "actors": 100, "reviews": 10}
 NO_ACTORS = {"metadata": 100, "media_files": 100, "reviews": 10}
 
 
-def _day(data: Path, index: int, tables: dict[str, int] | None, *, version: int = 0) -> Path:
+def _day(data: Path, index: int, tables: dict[str, int] | None, *, version: int = 0, register: bool = False) -> Path:
     """第 ``index`` 天的备份; ``tables`` 为 ``None`` 时是截断的文件."""
     when = FIRST_DAY + timedelta(days=index)
     path = data / BACKUP_DIRNAME / f"amane.db.pre-x-{when:%Y%m%dT%H%M%SZ}.bak"
@@ -1234,18 +1242,42 @@ def _day(data: Path, index: int, tables: dict[str, int] | None, *, version: int 
             conn.execute(f"PRAGMA user_version = {version}")
             conn.commit()
     _age(path, when)
+    if register:
+        br.write_manifest(path, br.check_backup(path))
     return path
 
 
-def _daily(data: Path, series: list[dict[str, int] | None]) -> list[Path]:
-    """一天做一份、清一次."""
+def _daily(data: Path, series: Sequence[dict[str, int] | None], start: int = 0) -> list[Path]:
+    """一天做一份、清一次; 在用的库和当天那份一样."""
     made: list[Path] = []
-    for index, tables in enumerate(series):
+    for index, tables in enumerate(series, start):
         made.append(_day(data, index, tables))
-        live = tables if tables is not None else FULL
-        _tables(data / "amane.db", **live)
+        _tables(data / "amane.db", **(FULL if tables is None else tables))
         apply_retention(data, TIGHT, now=FIRST_DAY + timedelta(days=index, hours=1), tz=UTC)
     return made
+
+
+def _plan_at(data: Path, day: int) -> br.RetentionPlan:
+    return plan_retention(data, TIGHT, now=FIRST_DAY + timedelta(days=day, hours=1), tz=UTC)
+
+
+def _entry(data: Path, path: Path, day: int = 60) -> br.PlanEntry:
+    return next(e for e in _plan_at(data, day).entries if e.item.path == path)
+
+
+def _seen(data: Path, path: Path, day: int = 60) -> br.SeenPin:
+    rel = path.relative_to(data).as_posix()
+    pin = _plan_at(data, day).pins[rel]
+    return br.SeenPin(rel, pin.at, dict(pin.tables))
+
+
+def _confirm(data: Path, path: Path, day: int = 60) -> None:
+    br.confirm_pin(data, _seen(data, path, day), TIGHT, now=FIRST_DAY + timedelta(days=day, hours=1))
+
+
+def _events(data: Path, event: str) -> list[dict[str, object]]:
+    lines = (data / BACKUP_DIRNAME / "cleanup-log.jsonl").read_text(encoding="utf-8").splitlines()
+    return [record for record in map(json.loads, lines) if record.get("event") == event]
 
 
 @pytest.mark.parametrize(
@@ -1258,9 +1290,11 @@ def _daily(data: Path, series: list[dict[str, int] | None]) -> list[Path]:
     ],
 )
 def test_last_complete_backup_survives_bad_ones(data: Path, broken: dict[str, int] | None) -> None:
-    made = _daily(data, [FULL, FULL, FULL, FULL, broken, broken, broken])
+    made = _daily(data, [FULL] * 4 + [broken] * 5)
 
     assert made[3].is_file()
+    if broken is not None:
+        assert made[3].relative_to(data).as_posix() in _plan_at(data, 9).pins
 
 
 @pytest.mark.parametrize("first", [None, {**FULL, "metadata": 0}], ids=["truncated", "main-table-empty"])
@@ -1268,102 +1302,347 @@ def test_first_backup_bad(data: Path, first: dict[str, int] | None) -> None:
     made = _daily(data, [first, FULL, FULL, FULL, FULL])
 
     assert made[-1].is_file()
-    entry = next(e for e in plan_retention(data, TIGHT, tz=UTC).entries if e.item.path == made[-1])
-    assert entry.verdict is br.Verdict.GOOD
+    assert _entry(data, made[-1]).verdict is br.Verdict.GOOD
 
 
-def test_emptied_review_table_does_not_condemn_later_backups(data: Path) -> None:
+@pytest.mark.parametrize(
+    ("first", "register", "version", "verdict"),
+    [
+        pytest.param(NO_ACTORS, False, 0, br.Verdict.REDUCED, id="unregistered-first-is-compared"),
+        pytest.param(NO_ACTORS, True, 0, br.Verdict.GOOD, id="registered-first-is-trusted"),
+        pytest.param(NO_ACTORS, False, 1, br.Verdict.GOOD, id="other-version-is-not-compared"),
+    ],
+)
+def test_first_backup_without_reference(
+    data: Path, first: dict[str, int], register: bool, version: int, verdict: br.Verdict
+) -> None:
+    made = [_day(data, 0, first, register=register, version=version)]
+    made += [_day(data, i, FULL) for i in (1, 2, 3)]
+    _tables(data / "amane.db", **FULL)
+    apply_retention(data, RetentionPolicy(max_total_gb=0), now=NOW, tz=UTC)
+
+    assert _entry(data, made[0]).verdict is verdict
+
+
+def test_unreadable_manifest_counts_as_unregistered(data: Path) -> None:
+    made = [_day(data, 0, {**FULL, "metadata": 0})]
+    br.manifest_path(made[0]).write_text("{broken", encoding="utf-8")
+    made += [_day(data, i, FULL) for i in (1, 2, 3)]
+    _tables(data / "amane.db", **FULL)
+    apply_retention(data, RetentionPolicy(max_total_gb=0), now=NOW, tz=UTC)
+
+    assert _entry(data, made[0]).verdict is br.Verdict.REDUCED
+
+
+def test_halved_ordinary_table_is_reduced(data: Path) -> None:
+    made = _daily(data, [FULL] * 4 + [{**FULL, "reviews": 4}])
+
+    assert _entry(data, made[-1]).verdict is br.Verdict.REDUCED
+    assert _plan_at(data, 5).pins[made[3].relative_to(data).as_posix()].tables == {"reviews": (10, 4)}
+
+
+def _check_all(data: Path, day: int) -> None:
+    """什么都不删地检查一遍 (计划只认检查过的行数)."""
+    keep_all = RetentionPolicy(keep_last=99, keep_days=0, keep_weeks=0, max_total_gb=0)
+    apply_retention(data, keep_all, now=FIRST_DAY + timedelta(days=day, hours=1), tz=UTC)
+
+
+def test_emptied_table_does_not_condemn_later_backups_and_pin_outlives_them(data: Path) -> None:
     cleared = {**FULL, "reviews": 0}
-    made = _daily(data, [FULL, FULL, FULL, FULL, cleared, cleared, cleared, cleared, cleared])
-    now = FIRST_DAY + timedelta(days=9)
+    made = [_day(data, i, FULL if i < 4 else cleared) for i in range(9)]
+    _tables(data / "amane.db", **cleared)
+    _check_all(data, 8)
 
-    plan = plan_retention(data, TIGHT, now=now, tz=UTC)
+    assert _entry(data, made[-1]).verdict is br.Verdict.GOOD
+    # 变少的那几份都没了, 记下的钉子还在
+    for path in made[4:]:
+        path.unlink()
+    assert made[3].relative_to(data).as_posix() in _plan_at(data, 9).pins
+    _daily(data, [cleared] * 4, start=9)
+    assert made[3].is_file()
 
-    by_path = {e.item.path: e for e in plan.entries}
-    assert by_path[made[3]].pinned
-    assert by_path[made[-1]].verdict is br.Verdict.GOOD
-    (warning,) = [w for w in plan.warnings if w.code is br.WarningCode.DROPPED]
-    assert (warning.table, warning.before, warning.after) == ("reviews", 10, 0)
+
+def test_queue_tables_are_only_recorded(data: Path) -> None:
+    busy = {**FULL, "tasks": 500}
+    made = _daily(data, [busy] * 4 + [{**FULL, "tasks": 0}] * 4)
+
+    plan = _plan_at(data, 8)
+    assert plan.pins == {}
+    assert _entry(data, made[-1]).verdict is br.Verdict.GOOD
+    (event,) = _events(data, "emptied")
+    assert event["tables"] == {"tasks": [500, 0]}
+
+
+def test_slow_loss_is_caught_against_the_highest_ever(data: Path) -> None:
+    rows = [{**FULL, "metadata": 1000 - 10 * i} for i in range(12)]
+    made = _daily(data, rows)
+
+    pins = _plan_at(data, 12).pins
+    assert any(pin.tables.get("metadata", (0, 0))[0] == 1000 for pin in pins.values())
+    assert all((data / rel).is_file() for rel in pins)
+    assert _entry(data, made[-1]).verdict is br.Verdict.GOOD, "只钉住和提醒"
+
+
+def test_small_tables_need_twenty_lost_rows_against_the_highest(data: Path) -> None:
+    _daily(data, [{**FULL, "series": n} for n in (100, 100, 100, 96, 92, 88, 84, 81)])
+
+    assert _plan_at(data, 8).pins == {}
+    _daily(data, [{**FULL, "series": 80}], start=8)
+    assert {"series": (100, 80)} in [pin.tables for pin in _plan_at(data, 9).pins.values()]
 
 
 def test_losing_four_percent_each_time_is_caught(data: Path) -> None:
-    made = _daily(data, [{**FULL, "metadata": 100 - 4 * i} for i in range(11)])
+    made = _daily(data, [{**FULL, "metadata": 1000 - 40 * i} for i in range(11)])
 
     assert made[0].is_file(), "行数最多的那份"
-    assert made[1].is_file(), "变少之前最后一份好的"
-    plan = plan_retention(data, TIGHT, tz=UTC)
-    assert next(e for e in plan.entries if e.item.path == made[-1]).verdict is br.Verdict.REDUCED
+    assert _plan_at(data, 11).pins[made[0].relative_to(data).as_posix()].tables["metadata"] == (1000, 600)
 
 
-def test_table_removed_by_an_upgrade_is_not_missing(data: Path) -> None:
+@pytest.mark.parametrize("declared", [True, False])
+def test_missing_main_table_is_reduced_unless_a_migration_removes_it(
+    data: Path, monkeypatch: pytest.MonkeyPatch, declared: bool
+) -> None:
+    monkeypatch.setattr(br, "_removed_tables", lambda _db: frozenset({"actors"} if declared else ()))
     for index in range(4):
-        _day(data, index, FULL)
+        _day(data, index, FULL, version=1)
     upgraded = _day(data, 4, NO_ACTORS, version=2)
-    _tables(data / "amane.db", **NO_ACTORS)  # 现用库也已升级
+    _tables(data / "amane.db", **NO_ACTORS)
 
-    plan = plan_retention(data, TIGHT, tz=UTC)
     apply_retention(data, TIGHT, now=NOW, tz=UTC)
-    plan = plan_retention(data, TIGHT, now=NOW, tz=UTC)
 
-    (entry,) = plan.entries
-    assert (entry.item.path, entry.verdict) == (upgraded, br.Verdict.GOOD)
-    assert plan.warnings == []
+    expected = br.Verdict.GOOD if declared else br.Verdict.REDUCED
+    assert _entry(data, upgraded).verdict is expected
+    assert bool(_plan_at(data, 60).pins) is not declared
 
 
-def test_pin_stays_until_confirmed(data: Path) -> None:
+def test_declared_removals_read_only_the_upgrade_function(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text(
+        "def upgrade():\n    op.drop_table('gone')\n    op.rename_table('old', 'new')\n"
+        "    op.execute('DROP TABLE IF EXISTS raw_gone')\n    op.execute('ALTER TABLE kept ADD COLUMN x')\n"
+        "def downgrade():\n    op.drop_table('kept_too')\n",
+        encoding="utf-8",
+    )
+
+    assert backup_state.declared_removals(tmp_path) == {"gone", "old", "raw_gone"}
+
+
+def _two_reductions(data: Path) -> tuple[list[Path], Path, Path]:
+    """reviews 清空, 之后 metadata 少 40%: 返回 (备份, reviews 钉的那份, metadata 钉的那份)."""
+    no_reviews = {**FULL, "reviews": 0}
+    less = {**no_reviews, "metadata": 60}
+    made = _daily(data, [FULL] * 4 + [no_reviews] * 4 + [less] * 2)
+    return made, made[3], made[7]
+
+
+def test_confirming_one_table_leaves_the_other_pin(data: Path) -> None:
+    _made, reviews_pin, metadata_pin = _two_reductions(data)
+    assert _seen(data, metadata_pin).tables.keys() == {"metadata"}
+
+    _confirm(data, metadata_pin)
+
+    pins = _plan_at(data, 60).pins
+    assert reviews_pin.relative_to(data).as_posix() in pins
+    assert metadata_pin.relative_to(data).as_posix() not in pins
+    apply_retention(data, TIGHT, now=NOW, tz=UTC)
+    assert reviews_pin.is_file()
+
+
+def test_confirmation_deletes_nothing_and_previews_what_will_go(data: Path) -> None:
     less = {**FULL, "metadata": 60}
-    made = _daily(data, [FULL, FULL, FULL, FULL, less, less, less, less])
-    name = made[3].relative_to(data).as_posix()
-    assert made[3].is_file()
-    # 变少的那份没了, 钉子还在
-    made[4].unlink()
-    apply_retention(data, TIGHT, now=NOW, tz=UTC)
-    assert made[3].is_file()
+    made = [_day(data, i, FULL if i < 4 else less) for i in range(8)]
+    _tables(data / "amane.db", **less)
+    _check_all(data, 7)
+    before = [p for p in made if p.is_file()]
 
-    assert not br.confirm_pin(data, made[-1].relative_to(data).as_posix(), TIGHT)
-    assert br.confirm_pin(data, name, TIGHT)
-    for index in (8, 9, 10):
-        _day(data, index, less)
+    names = br.confirm_preview(data, _seen(data, made[3]), TIGHT, now=NOW)
+    _confirm(data, made[3])
+
+    assert made[3].relative_to(data).as_posix() in names
+    assert [p for p in made if p.is_file()] == before
+    assert _entry(data, made[4]).verdict is br.Verdict.GOOD, "确认过的表不再和之前的比"
     result = apply_retention(data, TIGHT, now=NOW, tz=UTC)
-
     assert made[3] in result.deleted
     assert br.WarningCode.DROPPED not in _codes(result)
 
 
+def test_confirming_an_outdated_view_is_refused(data: Path) -> None:
+    made = _daily(data, [FULL] * 4 + [{**FULL, "metadata": 90}])
+    seen = _seen(data, made[3], 5)
+    _daily(data, [{**FULL, "metadata": 2}], start=5)
+
+    with pytest.raises(br.ConfirmError) as error:
+        br.confirm_pin(data, seen, TIGHT, now=NOW)
+
+    assert error.value.code == "changed"
+    now_seen = _seen(data, made[3])
+    assert (now_seen.at, now_seen.tables["metadata"]) == (seen.at, (100, 2))
+
+
+def test_tables_of_one_pin_accumulate(data: Path) -> None:
+    low = {"metadata": 60, "media_files": 100, "actors": 100, "reviews": 0}
+    made = _daily(data, [FULL] * 4 + [low] * 4)
+
+    assert _seen(data, made[3]).tables.keys() == {"metadata", "reviews"}
+
+
+def test_confirm_is_busy_while_cleaning(data: Path) -> None:
+    made = _daily(data, [FULL] * 4 + [{**FULL, "metadata": 60}])
+    seen = _seen(data, made[3])
+    errors: list[str] = []
+
+    def attempt() -> None:
+        try:
+            br.confirm_pin(data, seen, TIGHT, now=NOW)
+        except br.ConfirmError as exc:
+            errors.append(exc.code)
+
+    with br._APPLY_LOCK:
+        thread = threading.Thread(target=attempt)
+        thread.start()
+        thread.join(10)
+
+    assert errors == ["busy"]
+
+
+def _recovered_then_dropped(data: Path) -> tuple[list[Path], Path, Path]:
+    """reviews 清空一次又恢复, 之后 metadata 少 40%: (备份, reviews 钉的那份, metadata 钉的那份)."""
+    series = [FULL] * 4 + [{**FULL, "reviews": 0}] + [FULL] * 5 + [{**FULL, "metadata": 60}]
+    made = _daily(data, series)
+    return made, made[3], made[9]
+
+
+def test_older_pin_survives_the_size_cap(data: Path) -> None:
+    made, older, _newer = _recovered_then_dropped(data)
+    tiny = RetentionPolicy(keep_last=1, keep_days=0, keep_weeks=0, max_total_gb=1e-9)
+
+    apply_retention(data, tiny, now=FIRST_DAY + timedelta(days=len(made), hours=1), tz=UTC)
+
+    assert older.is_file()
+
+
+def test_confirming_keeps_a_pin_that_only_the_record_remembers(data: Path) -> None:
+    made, older, newer = _recovered_then_dropped(data)
+    made[4].unlink(missing_ok=True)  # 证明 reviews 清空过的那份没了
+
+    _confirm(data, newer)
+
+    assert older.relative_to(data).as_posix() in _plan_at(data, 60).pins
+
+
+def test_log_without_pin_records_does_not_excuse_a_broken_pin_file(data: Path) -> None:
+    made = [_day(data, i, FULL) for i in range(5)]
+    _tables(data / "amane.db", **FULL)
+    (data / BACKUP_DIRNAME / "cleanup-log.jsonl").write_text('{"file": "x", "reason": "expired"}\n', encoding="utf-8")
+    (data / BACKUP_DIRNAME / "pins.json").write_text("{", encoding="utf-8")
+
+    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == []
+    assert all(p.is_file() for p in made)
+
+
+def test_old_name_with_a_fresh_modification_time_is_not_deleted(data: Path) -> None:
+    made = [_day(data, i, FULL) for i in range(5)]
+    _tables(data / "amane.db", **FULL)
+    _age(made[0], NOW - timedelta(minutes=1))
+
+    apply_retention(data, TIGHT, now=NOW, tz=UTC)
+
+    assert [p.is_file() for p in made] == [True, False, True, True, True]
+
+
+@pytest.mark.parametrize("damage", ["gone", "garbled", "wrong-type"])
+def test_lost_pin_file_is_rebuilt_from_the_log(data: Path, damage: str) -> None:
+    cleared = {**FULL, "reviews": 0}
+    made = _daily(data, [FULL] * 4 + [cleared])
+    for path in made[4:]:
+        path.unlink()
+    state = data / BACKUP_DIRNAME / "pins.json"
+    if damage == "gone":
+        state.unlink()
+    else:
+        state.write_text("{" if damage == "garbled" else '{"": 5}', encoding="utf-8")
+
+    _daily(data, [cleared] * 4, start=5)
+
+    assert made[3].is_file()
+
+
+def test_nothing_is_deleted_when_the_pins_cannot_be_rebuilt(data: Path) -> None:
+    made = [_day(data, i, FULL) for i in range(5)]
+    _tables(data / "amane.db", **FULL)
+    (data / BACKUP_DIRNAME / "pins.json").write_text("{", encoding="utf-8")
+
+    result = apply_retention(data, TIGHT, now=NOW, tz=UTC)
+
+    assert result.deleted == []
+    assert br.WarningCode.PINS_LOST in _codes(result)
+    assert all(p.is_file() for p in made)
+    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == [made[1], made[0]]
+
+
+def test_cleaning_stops_at_three_complete_backups(data: Path) -> None:
+    less = {**FULL, "metadata": 60}
+    made = [_day(data, i, FULL if i < 4 else less) for i in range(7)]
+    _tables(data / "amane.db", **less)
+
+    apply_retention(data, TIGHT, now=NOW, tz=UTC)
+
+    assert [p.is_file() for p in made[:4]] == [False, True, True, True]
+
+
 def test_fewer_than_three_complete_backups_deletes_nothing(data: Path) -> None:
-    _tables(data / "amane.db", **FULL)  # 现用库缺主要表时一份都不删 (另有用例)
     made = [_day(data, 0, FULL), _day(data, 1, FULL)]
+    _tables(data / "amane.db", **FULL)
 
     result = apply_retention(data, TIGHT, now=NOW, tz=UTC)
 
     assert result.deleted == []
     assert all(p.is_file() for p in made)
-    assert br.WarningCode.TOO_FEW_GOOD in _codes(result)
-    made.append(_day(data, 2, FULL))
-    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == [made[1], made[0]]
+    made += [_day(data, 2, FULL), _day(data, 3, FULL)]
+    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == [made[0]]
 
 
-def test_pinned_backups_over_the_size_cap_are_kept_and_reported(data: Path) -> None:
-    less = {**FULL, "metadata": 60}
-    made = [_day(data, i, FULL if i < 3 else less) for i in range(6)]
+def test_pinned_backup_survives_the_size_cap_and_takes_no_slot(data: Path) -> None:
+    less = {**FULL, "reviews": 0}
+    made = [_day(data, i, less if i == 4 else FULL) for i in range(8)]
+    _tables(data / "amane.db", **FULL)
+    five = RetentionPolicy(keep_last=5, keep_days=0, keep_weeks=0, max_total_gb=0)
+
+    apply_retention(data, five, now=NOW, tz=UTC)
+    assert [p.is_file() for p in made] == [False, False, True, True, True, True, True, True]
+
     tiny = RetentionPolicy(keep_last=1, keep_days=0, keep_weeks=0, max_total_gb=1e-9)
-
     result = apply_retention(data, tiny, now=NOW, tz=UTC)
-
-    assert made[2].is_file()
+    assert made[3].is_file()
     assert br.WarningCode.OVER_LIMIT in _codes(result)
 
 
-def test_new_backup_is_registered_and_later_compared(data: Path) -> None:
+def test_files_that_are_not_cleaned_still_count_towards_the_cap(data: Path) -> None:
+    good = _day(data, 0, FULL)
+    bad = _day(data, 1, FULL)
+    bad.write_bytes(b"broken" * 200_000)
+    _age(bad)
+    _tables(data / "amane.db", **FULL)
+    policy = RetentionPolicy(max_total_gb=(good.stat().st_size + 1000) / 1024**3)
+
+    result = apply_retention(data, policy, now=NOW, tz=UTC)
+
+    assert br.WarningCode.OVER_LIMIT in _codes(result)
+
+
+@pytest.mark.parametrize("change", ["content", "registered-rows"])
+def test_new_backup_is_registered_and_later_compared(data: Path, change: str) -> None:
     made = backup_sqlite_database(data / "amane.db", label="t")
     assert made is not None
     manifest = br.manifest_path(made)
     saved = json.loads(manifest.read_text(encoding="utf-8"))
     assert saved["rows"] == {"t": 1}
     assert saved["sha256"] == br.check_backup(made).sha256
-    with closing(sqlite3.connect(made)) as conn:
-        conn.execute("INSERT INTO t VALUES (2)")
-        conn.commit()
+    if change == "content":
+        with closing(sqlite3.connect(made)) as conn:
+            conn.execute("UPDATE t SET x = 2")
+            conn.commit()
+    else:
+        manifest.write_text(json.dumps({**saved, "rows": {"t": 9}}), encoding="utf-8")
 
     apply_retention(data, TIGHT, now=datetime.now(UTC) + timedelta(hours=1))
 
@@ -1371,10 +1650,39 @@ def test_new_backup_is_registered_and_later_compared(data: Path) -> None:
     assert entry.checked is br.CheckState.BAD
 
 
+def test_digest_that_cannot_be_read_is_not_damage(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    made = _day(data, 0, FULL, register=True)
+    _tables(data / "amane.db", **FULL)
+    real = br.check_backup
+
+    with monkeypatch.context() as patched:
+        patched.setattr(br, "check_backup", lambda path, **kw: replace(real(path, **kw), sha256=None))
+        apply_retention(data, TIGHT, now=NOW, tz=UTC)
+    assert _entry(data, made).checked is br.CheckState.UNKNOWN
+
+    apply_retention(data, TIGHT, now=NOW, tz=UTC)
+    assert _entry(data, made).checked is br.CheckState.OK
+
+
+def test_rename_is_retried(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = Path.replace
+    failures = [1]
+
+    def once(self: Path, target: Path) -> Path:
+        if self.name.endswith(".bak.part") and failures:
+            failures.pop()
+            raise PermissionError("in use")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", once)
+    made = backup_sqlite_database(data / "amane.db", label="t")
+
+    assert made is not None and made.name.endswith(".bak")
+
+
 def test_manifest_goes_with_its_backup(data: Path) -> None:
     _tables(data / "amane.db", **FULL)
-    made = [_day(data, i, FULL) for i in range(4)]
-    br.write_manifest(made[0], br.check_backup(made[0]))
+    made = [_day(data, i, FULL, register=i == 0) for i in range(4)]
     orphan = data / BACKUP_DIRNAME / "amane.db.pre-y-20260101T100000Z.bak.json"
     orphan.write_text("{}", encoding="utf-8")
     _age(orphan)
@@ -1387,7 +1695,7 @@ def test_manifest_goes_with_its_backup(data: Path) -> None:
 
 def test_backup_with_other_row_counts_than_the_source_is_rejected(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(backup_new, "row_counts", lambda _conn: {"t": 2})
-    with pytest.raises(RuntimeError, match="完整性检查"):
+    with pytest.raises(RuntimeError, match="t 原库 2 行、备份 1 行"):
         backup_sqlite_database(data / "amane.db", label="t")
     assert not list(data.glob("*.bak*"))
 
@@ -1407,3 +1715,19 @@ def test_source_counts_and_backup_are_the_same_instant(tmp_path: Path) -> None:
     with closing(sqlite3.connect(source, factory=Racing)) as src, closing(sqlite3.connect(tmp_path / "b")) as dst:
         rows = backup_new.copy_counted(src, dst)
         assert dst.execute("SELECT count(*) FROM t").fetchone() == (rows["t"],) == (1,)
+
+
+@pytest.mark.parametrize(("left", "verdict"), [(96, br.Verdict.GOOD), (94, br.Verdict.REDUCED)])
+def test_key_table_is_reduced_at_five_percent(data: Path, left: int, verdict: br.Verdict) -> None:
+    made = _daily(data, [FULL] * 4 + [{**FULL, "metadata": left}])
+
+    assert _entry(data, made[-1]).verdict is verdict
+
+
+def test_the_newest_three_complete_survive_the_size_cap_whatever_else_keeps_them(data: Path) -> None:
+    made = [_day(data, i, FULL) for i in range(5)]
+    _tables(data / "amane.db", **FULL)
+
+    apply_retention(data, RetentionPolicy(keep_last=1, max_total_gb=1e-9), now=NOW, tz=UTC)
+
+    assert [p.is_file() for p in made] == [False, False, True, True, True]
