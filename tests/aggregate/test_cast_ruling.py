@@ -324,3 +324,14 @@ def test_a_costar_mention_alone_only_waits_for_review():
     assert _by_name(full)["山川三奈"] == ("withdrawn", "official_complete")
     own = [*mention, PagePerson("山川三奈", ("sougouwiki",))]
     assert _by_name(_rule(["青空一花"], sources, pages=own))["山川三奈"] == ("adopted", "actor_pages")
+
+
+def test_credit_swap_never_drops_an_approved_or_protected_person():
+    """官方只写名、别的站给了全名: 名单里那位是用户采纳过的或受保护的, 不自动换, 新名字进待审."""
+    sources = {"dmm": ["はな"], "avbase": ["山川三奈"], "avwiki": ["山川三奈"]}
+    assert _rule(["はな"], sources).removed == {"はな": "unverified_credit"}
+    for kwargs in ({"approved": ["はな"]}, {"protected": lambda name: name == "はな"}):
+        kept = _rule(["はな"], sources, **kwargs)
+        assert not kept.removed and not kept.added
+        assert _by_name(kept)["山川三奈"] == ("pending", "single_source")
+        assert "はな" in kept.entries[0]["basis"]
