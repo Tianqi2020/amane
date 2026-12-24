@@ -1,19 +1,21 @@
 """维护接口: 清理孤儿分类实体等一次性整理."""
 
 import asyncio
+from pathlib import Path
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Query
 
 from ...db.models import FacetKind
-from ...db.orphan_archive import write_orphan_archive  # (fork)
+from ...db.orphan_archive import find_archived, read_orphan_archive, write_orphan_archive  # (fork)
 from ...db.raw_archive import ARCHIVE_DIRNAME
-from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan
+from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan, OrphanRestoreConflict
 from ...db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ...handlers.rescue_failures import revert_filled_elsewhere  # (fork)
 from ..deps import ConfigDep, RepoDep
 from ..models.maintenance import (
+    ArchivedOrphan,
     OrphanCleanupRequest,
     OrphanCleanupResponse,
     OrphanItem,
@@ -75,12 +77,18 @@ async def cleanup_orphans(
         raise HTTPException(status_code=500, detail=f"数据库备份失败, 未删除任何东西: {exc}") from exc
     if backup is None:
         raise HTTPException(status_code=500, detail="数据库备份失败 (库文件不存在或为空), 未删除任何东西")
+    written: list[Path | None] = []  # (fork) 留档在提交前写, 写不进就回滚
     try:
-        scans = await repo.delete_orphan_facets(kinds)
+        scans = await repo.delete_orphan_facets(
+            kinds, lambda scans: written.append(write_orphan_archive(config.cold.data_dir / ARCHIVE_DIRNAME, scans))
+        )
     except OrphanCleanupBusy as exc:
         raise HTTPException(status_code=409, detail=BUSY_DETAIL) from exc
+    except OSError as exc:
+        logger.error("orphan cleanup archive failed", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"留档写不进, 未删除任何东西: {exc}") from exc
     deleted: dict[FacetKind, int] = {scan.kind: len(scan.items) for scan in scans}
-    archive = await asyncio.to_thread(write_orphan_archive, config.cold.data_dir / ARCHIVE_DIRNAME, scans)
+    archive = written[0] if written else None
     logger.info(
         "orphan facets deleted",
         backup=str(backup),
@@ -94,6 +102,33 @@ async def cleanup_orphans(
         backup=str(backup),
         archive=str(archive) if archive else None,
     )
+
+
+@router.get("/orphans/archive")
+async def list_orphan_archive(
+    config: ConfigDep, limit: Annotated[int, Query(ge=1, le=500)] = 100
+) -> list[ArchivedOrphan]:
+    """(fork) 最近清掉的空条目 (新的在前), 可按条放回."""
+    found = await asyncio.to_thread(read_orphan_archive, config.cold.data_dir / ARCHIVE_DIRNAME, limit)
+    return [
+        ArchivedOrphan(file=file, kind=FacetKind(kind), id=row["id"], name=row["raw"]["name"])
+        for file, kind, row in found
+    ]
+
+
+@router.post("/orphans/restore", status_code=204)
+async def restore_orphan(req: ArchivedOrphan, repo: RepoDep, config: ConfigDep) -> None:
+    """(fork) 按留档放回一个条目与连带记录; 放回过的不再当空条目清."""
+    row = await asyncio.to_thread(
+        find_archived, config.cold.data_dir / ARCHIVE_DIRNAME, req.file, str(req.kind), req.id
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="留档里没有这一条")
+    try:
+        await repo.restore_orphan(req.kind, row)
+    except OrphanRestoreConflict as exc:
+        raise HTTPException(status_code=409, detail="同名条目已经在库里") from exc
+    logger.info("orphan entry restored", kind=str(req.kind), name=row["raw"]["name"])
 
 
 @router.post("/rescue-filled/revert")

@@ -8,8 +8,10 @@ from sqlmodel import col, select
 
 from amane.db.models import (
     Actor,
+    ActorCorrection,
     CostarRecord,
     CostarStatus,
+    FacetKind,
     Publisher,
     Series,
     SeriesCatalog,
@@ -17,7 +19,9 @@ from amane.db.models import (
     Studio,
     TaskType,
 )
+from amane.db.orphan_archive import find_archived, read_orphan_archive
 from amane.db.orphan_requests import request_orphan_sweep, take_orphan_sweep_request
+from amane.db.repos import OrphanRestoreConflict
 from amane.db.repository import Repository
 from amane.scheduler.orphan_sweep import DAILY_SECONDS, OrphanSweep, request_on_groups
 
@@ -122,3 +126,51 @@ async def test_film_delete_and_settled_groups_request_a_sweep(repo: Repository) 
     assert take_orphan_sweep_request()
     assert await repo.delete_metadata(meta.id)
     assert take_orphan_sweep_request()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_hand_typed_ids_count_as_touched(repo: Repository, tmp_path: Path) -> None:
+    await _add(repo, Actor(id=7, name="手填人"))
+    await _add(repo, ActorCorrection(batch_id="b", actor_id=7, kind="manual_id", target="javdb"))
+
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 0
+    assert await _names(repo, Actor) == {"手填人"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archive_keeps_cascaded_rows_and_restore_stays(repo: Repository, tmp_path: Path) -> None:
+    await _add(repo, Actor(id=8, name="空人"))
+    await _add(repo, ActorCorrection(batch_id="b", actor_id=8, kind="alias", target="旧名"))
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 1
+
+    [(file, kind, row)] = read_orphan_archive(tmp_path / "archive", 10)
+    assert [c["target"] for c in row["children"]["actor_corrections"]] == ["旧名"]
+    assert find_archived(tmp_path / "archive", file, kind, 8) == row
+    assert find_archived(tmp_path / "archive", "../amane.db", kind, 8) is None
+    assert await repo.restore_orphan(FacetKind.ACTOR, row) == 8
+
+    async with repo._session() as session:
+        assert [c.target for c in (await session.exec(select(ActorCorrection))).all()] == ["旧名"]
+    with pytest.raises(OrphanRestoreConflict):
+        await repo.restore_orphan(FacetKind.ACTOR, row)
+    request_orphan_sweep()
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 0
+    assert await _names(repo, Actor) == {"空人"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unwritable_archive_rolls_back_and_backs_off(repo: Repository, tmp_path: Path) -> None:
+    await _add(repo, Studio(name="空商"))
+    (tmp_path / "archive").write_text("占住目录名", encoding="utf-8")
+    clock = _Clock()
+    sweep = _sweep(repo, tmp_path, clock)
+
+    assert await sweep.tick() == 0
+    assert await _names(repo, Studio) == {"空商"}
+
+    (tmp_path / "archive").unlink()
+    clock.now = 600.0  # 还没到 1 小时: 不备份也不删
+    assert await sweep.tick() == 0
+    assert len(list((tmp_path / "backups").glob("*orphan-sweep*.bak"))) == 1
+    clock.now = 3600.0
+    assert await sweep.tick() == 1

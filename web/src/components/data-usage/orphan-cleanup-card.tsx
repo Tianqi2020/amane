@@ -11,10 +11,15 @@ import {
   Text,
   Title,
 } from "@mantine/core";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { cleanupOrphansMutation } from "@/client/@tanstack/react-query.gen";
+import {
+  cleanupOrphansMutation,
+  listOrphanArchiveOptions,
+  listOrphanArchiveQueryKey,
+  restoreOrphanMutation,
+} from "@/client/@tanstack/react-query.gen";
 import type { FacetKind, OrphanCleanupResponse } from "@/client/types.gen";
 import { confirm } from "@/lib/confirm";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -44,7 +49,57 @@ const PROTECT_REASONS = [
   "performer_flag",
   "trusted_site",
   "pending_costar",
+  "manual_id",
+  "restored",
 ] as const;
+
+/** 最近清掉的条目 (含程序自动清的), 可按条放回. */
+function ArchivedList() {
+  const { t } = useTranslation("dataUsage");
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const archived = useQuery({ ...listOrphanArchiveOptions(), enabled: open });
+  const restore = useMutation({
+    ...restoreOrphanMutation(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: listOrphanArchiveQueryKey() }),
+  });
+  return (
+    <Stack gap="xs">
+      <Group>
+        <Button size="xs" variant="subtle" onClick={() => setOpen(!open)}>
+          {t("orphans.archived")}
+        </Button>
+      </Group>
+      {restore.error != null ? (
+        <Alert color={toneColor("danger")} variant="light">
+          {extractErrorMessage(restore.error, t("orphans.restoreFailed"))}
+        </Alert>
+      ) : null}
+      {open && archived.data?.length === 0 ? (
+        <Text size="xs" c="dimmed">
+          {t("orphans.archivedNone")}
+        </Text>
+      ) : null}
+      {open
+        ? archived.data?.map((item) => (
+            <Group key={`${item.file}:${item.kind}:${item.id}`} gap="xs">
+              <Text size="xs">
+                {t(`orphans.kinds.${item.kind as OrphanKind}`)} {item.name}
+              </Text>
+              <Button
+                size="compact-xs"
+                variant="default"
+                loading={restore.isPending}
+                onClick={() => restore.mutate({ body: item })}
+              >
+                {t("orphans.restore")}
+              </Button>
+            </Group>
+          ))
+        : null}
+    </Stack>
+  );
+}
 
 export function OrphanCleanupCard({ busy }: { busy: boolean }) {
   const { t } = useTranslation("dataUsage");
@@ -183,6 +238,7 @@ export function OrphanCleanupCard({ busy }: { busy: boolean }) {
             ) : null}
           </Stack>
         ) : null}
+        <ArchivedList />
       </Stack>
     </Paper>
   );

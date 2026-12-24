@@ -629,7 +629,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     else:
         logger.info("ratings recomputed", changed=rating_changed)
 
-    await settle_manual_genre_mappings(repo, tag_target(hot))  # (fork) 脚本写进的手工映射一次性核对; 须先于自动重跑
+    # (fork) 脚本写进的手工映射一次性核对; 须先于自动重跑. 出错不拦启动, 下次启动再试
+    try:
+        with failures.startup("genre_manual_audit", "启动时手工分类映射核对没做成"):
+            await settle_manual_genre_mappings(repo, tag_target(hot))
+    except Exception:
+        logger.warning("manual genre mapping audit failed", exc_info=True)
 
     await backfill_series_state(repo)  # (fork, 12-21 系列门槛) 补算存量系列的激活状态; 须先于 worker
 

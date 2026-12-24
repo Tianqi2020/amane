@@ -5,13 +5,13 @@
 用户标签 (``UserTag``) 是用户自建的, 不在范围内.
 """
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, text
 from sqlalchemy import delete as sqla_delete
-from sqlmodel import col
+from sqlmodel import SQLModel, col
 from sqlmodel import select as sm_select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -23,6 +23,7 @@ from ..actor_trust_models import ActorTrustedSite  # (fork)
 from ..models import (
     Actor,
     ActorAlias,
+    ActorCorrection,
     ActorUserTag,
     CostarRecord,
     CostarStatus,
@@ -31,6 +32,7 @@ from ..models import (
     FacetDedupStatus,
     FacetKind,
     FacetRule,
+    FacetRuleChange,
     FacetRuleOrigin,
     Metadata,
     MetadataActor,
@@ -47,6 +49,7 @@ from ..models import (
 )
 from ..performer_flag_models import ActorPerformerFlag  # (fork)
 from ..repo_types import _utcnow  # (fork)
+from .actor_protections import MANUAL_ID_KIND  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 ORPHAN_KINDS: Final[tuple[FacetKind, ...]] = (
@@ -99,12 +102,20 @@ PROTECT_CATALOG: Final = "series_catalog"
 PROTECT_PERFORMER_FLAG: Final = "performer_flag"  # (fork) 变性 / 伪娘类标记的演员: 影片标记用, 不当空条目清掉
 PROTECT_TRUSTED_SITE: Final = "trusted_site"  # (fork) 用户在演员页认定过某站可信 (``ActorTrustedSite``)
 PROTECT_PENDING_COSTAR: Final = "pending_costar"  # (fork) 名字 (或别名) 在待审共演里: 采纳了就会回到影片上
+PROTECT_MANUAL_ID: Final = "manual_id"  # (fork) 用户手填过外部编号
+PROTECT_RESTORED: Final = "restored"  # (fork) 用户从清理留档里放回的条目, 不再当空条目清
+RESTORED_MARK: Final = "orphan_restored"
+"""(fork) ``FacetRuleChange.change``: 放回过的名字记在分类修改记录里 (``source_name`` 是名字)."""
 UNJUDGED_REVIEW_STATUSES: Final = (FacetDedupStatus.PENDING, FacetDedupStatus.WITHDRAWN)
 """(fork) 查重自动生成、还没人判过的待审与撤回的记录: 不算用户动过, 不挡空条目清理 (清理时把指向它的待审一起撤回, ``_withdraw_pending_reviews``)."""
 
 
 class OrphanCleanupBusy(Exception):
     """删除时队列里有排队或运行中的任务."""
+
+
+class OrphanRestoreConflict(Exception):
+    """(fork) 同名条目已经在库里."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +295,11 @@ def _candidate_query(kind: FacetKind) -> Any:
             ).label("person"),
             exists(select(literal(1)).where(col(ActorUserTag.actor_id) == col(Actor.id))).label("user_tagged"),
             exists(select(literal(1)).where(col(ActorAlias.actor_id) == col(Actor.id))).label("has_alias"),
+            exists(  # (fork)
+                select(literal(1)).where(
+                    col(ActorCorrection.actor_id) == col(Actor.id), col(ActorCorrection.kind) == MANUAL_ID_KIND
+                )
+            ).label("manual_id"),
             exists(select(literal(1)).where(col(ActorPerformerFlag.actor_id) == col(Actor.id))).label("flagged"),
             exists(  # (fork) 不只是撞名 (``name_only``) 的标记
                 select(literal(1)).where(
@@ -341,6 +357,7 @@ async def scan_orphans(
     pushed = await _pushed_actor_ids(session) if FacetKind.ACTOR in wanted_set else set()
     costar_keys = await _pending_costar_keys(session) if FacetKind.ACTOR in wanted_set else set()  # (fork)
     conn = await session.connection()
+    restored = await _restored_names(session)  # (fork)
     results: list[OrphanKindScan] = []
     for kind in wanted:
         scan = OrphanKindScan(kind=kind)
@@ -409,6 +426,8 @@ async def scan_orphans(
                     reasons.append(PROTECT_PENDING_COSTAR)
                 if row.has_alias and not scraped_only:
                     reasons.append(PROTECT_ALIASES)
+                if row.manual_id:  # (fork)
+                    reasons.append(PROTECT_MANUAL_ID)
                 if row.id in pushed:
                     reasons.append(PROTECT_PUSHED)
                 if row.person and not scraped_only:
@@ -417,6 +436,8 @@ async def scan_orphans(
                     reasons.append(PROTECT_PERFORMER_FLAG)
                 if row.trusted:  # (fork)
                     reasons.append(PROTECT_TRUSTED_SITE)
+            if row.name in restored.get(kind, ()):  # (fork)
+                reasons.append(PROTECT_RESTORED)
             if kind is FacetKind.SERIES and row.cataloged:
                 reasons.append(PROTECT_CATALOG)
             if reasons:
@@ -427,20 +448,72 @@ async def scan_orphans(
     return results
 
 
+async def _restored_names(session: AsyncSession) -> dict[FacetKind, set[str]]:
+    """(fork) 用户放回过的名字, 按种类."""
+    names: dict[FacetKind, set[str]] = {}
+    conn = await session.connection()
+    stmt = select(col(FacetRuleChange.kind), col(FacetRuleChange.source_name)).where(
+        col(FacetRuleChange.change) == RESTORED_MARK
+    )
+    for kind, name in (await conn.execute(stmt)).all():
+        names.setdefault(kind, set()).add(name)
+    return names
+
+
+def _children(entity: str) -> list[tuple[str, str]]:
+    """(fork) 外键指向 ``entity`` 表的 (表, 列): 删条目时会连带删掉的行."""
+    return sorted(
+        (table.name, fk.parent.name)
+        for table in SQLModel.metadata.tables.values()
+        for fk in table.foreign_keys
+        if fk.column.table.name == entity
+    )
+
+
+async def _raw_rows(session: AsyncSession, table: str, column: str, value: int) -> list[dict[str, Any]]:
+    """(fork) 库里原样的行 (不经类型转换, 放回时原样写回). 表名与列名取自模型定义."""
+    conn = await session.connection()
+    result = await conn.execute(text(f'SELECT * FROM "{table}" WHERE "{column}" = :v'), {"v": value})
+    return [dict(row) for row in result.mappings().all()]
+
+
 async def _archive_rows(session: AsyncSession, scan: OrphanKindScan) -> list[dict[str, Any]]:
-    """被删实体的整行 (连同演员的别名 / 用户标签行), 删之前取, 供留档."""
+    """被删实体的整行, 删之前取, 供留档与放回. ``raw`` / ``children`` 是库里原样的行 (实体与外键连带的全部行);
+    其余键是实体字段的 JSON 写法 (演员另带 ``aliases`` / ``user_tags``), 便于人看."""
     model = _ENTITY[scan.kind]
+    table = str(model.__tablename__)
     rows: list[dict[str, Any]] = []
     for chunk in chunks([item.id for item in scan.items]):
         for entity in await session.exec(sm_select(model).where(col(model.id).in_(chunk))):
+            assert entity.id is not None
             row: dict[str, Any] = entity.model_dump(mode="json")
             if scan.kind is FacetKind.ACTOR:
                 aliases = await session.exec(sm_select(ActorAlias).where(col(ActorAlias.actor_id) == entity.id))
                 row["aliases"] = [a.model_dump(mode="json") for a in aliases]
                 tags = await session.exec(sm_select(ActorUserTag).where(col(ActorUserTag.actor_id) == entity.id))
                 row["user_tags"] = [t.model_dump(mode="json") for t in tags]
+            row["raw"] = (await _raw_rows(session, table, "id", entity.id))[0]
+            row["children"] = {
+                child: found
+                for child, column in _children(table)
+                if (found := await _raw_rows(session, child, column, entity.id))
+            }
             rows.append(row)
     return rows
+
+
+async def _insert_raw(session: AsyncSession, table: str, row: Mapping[str, Any]) -> int:
+    """(fork) 原样写回一行 (现在的表里没有的列丢掉); 返回 rowid."""
+    conn = await session.connection()
+    present = {r[1] for r in (await conn.execute(text(f'PRAGMA table_info("{table}")'))).all()}
+    columns = [c for c in row if c in present]
+    names = ", ".join(f'"{c}"' for c in columns)
+    marks = ", ".join(f":p{i}" for i in range(len(columns)))
+    result = await conn.execute(
+        text(f'INSERT OR IGNORE INTO "{table}" ({names}) VALUES ({marks})'),
+        {f"p{i}": row[c] for i, c in enumerate(columns)},
+    )
+    return result.lastrowid or 0
 
 
 async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan], *, archive: bool = False) -> None:
@@ -542,7 +615,11 @@ class OrphansRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await _active_task_exists(session)
 
-    async def delete_orphan_facets(self, kinds: Iterable[FacetKind] = ORPHAN_KINDS) -> list[OrphanKindScan]:
+    async def delete_orphan_facets(
+        self,
+        kinds: Iterable[FacetKind] = ORPHAN_KINDS,
+        before_commit: Callable[[list[OrphanKindScan]], None] | None = None,
+    ) -> list[OrphanKindScan]:
         """单个写事务内: 先确认没有任何排队 / 运行中的任务 (有则 ``OrphanCleanupBusy``), 再重新扫描并删除孤儿
         (含别名行 / 系列清单关联等附属行); 返回这次事务内扫描到并已删除的结果 (``items`` 即被删的).
 
@@ -554,5 +631,41 @@ class OrphansRepoMixin(RepositoryMixinBase):
                 raise OrphanCleanupBusy
             scans = await scan_orphans(session, kinds)
             await _delete_scanned(session, scans, archive=True)
+            if before_commit is not None:  # (fork) 留档在提交前写: 抛了就整个事务回滚
+                before_commit(scans)
             await session.commit()
         return scans
+
+    async def restore_orphan(self, kind: FacetKind, row: Mapping[str, Any]) -> int:
+        """(fork) 按留档里的一行放回条目与连带行, 并记下「放回过」(之后不再当空条目清). 返回条目 id (原 id 被占用时换新的).
+
+        同名条目已在库里抛 ``OrphanRestoreConflict``. 连带行指向的别的对象已经没了的 (系列清单关联的清单等) 跳过."""
+        model = _ENTITY[kind]
+        table = str(model.__tablename__)
+        raw = dict(row["raw"])
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            if (await session.exec(sm_select(model).where(col(model.name) == raw["name"]))).first() is not None:
+                raise OrphanRestoreConflict(raw["name"])
+            if await session.get(model, raw["id"]) is not None:
+                del raw["id"]
+            new_id = raw.get("id") or 0
+            inserted = await _insert_raw(session, table, raw)
+            new_id = new_id or inserted
+            conn = await session.connection()
+            columns = dict(_children(table))
+            for child, rows in row.get("children", {}).items():
+                if child not in columns:
+                    continue
+                for found in rows:
+                    values = {**found, columns[child]: new_id}
+                    if child == "series_catalog_links" and values.get("catalog_id") is not None:
+                        alive = await conn.execute(
+                            text("SELECT 1 FROM series_catalogs WHERE id = :v"), {"v": values["catalog_id"]}
+                        )
+                        if alive.first() is None:
+                            continue
+                    await _insert_raw(session, child, values)
+            session.add(FacetRuleChange(kind=kind, source_name=raw["name"], change=RESTORED_MARK, created_at=_utcnow()))
+            await session.commit()
+        return new_id

@@ -424,8 +424,14 @@
       "series_catalog": "关联系列清单",
       "performer_flag": "变性 / 伪娘标记",
       "trusted_site": "认定过可信站",
-      "pending_costar": "在待审共演里"
-    }
+      "pending_costar": "在待审共演里",
+      "manual_id": "手填过编号",
+      "restored": "放回过"
+    },
+    "archived": "清掉过的条目",
+    "archivedNone": "还没有",
+    "restore": "放回",
+    "restoreFailed": "放回没做成"
   },
   "backups": {
     "show": "查看每份备份",
