@@ -19,6 +19,7 @@ from amane.app.runtime import build_network_stack
 from amane.config import HotSettings, SiteConfig
 from amane.net.egress import EgressPolicy
 from amane.net.errors import EgressRejected, FailureKind, FailureReason, RequestError, RequestFailure
+from amane.net.exit_errors import proxy_was_down
 from amane.net.http import (
     _IMPERSONATE_OPTIONS,
     _MAX_IMPERSONATE_ROTATIONS,
@@ -1950,6 +1951,30 @@ class TestTlsVerify:
             await client.request("GET", "https://slow.example/x")
 
         assert len(session.calls) == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("code", "use_proxy", "down"),
+        [
+            (CurlECode.COULDNT_CONNECT, True, True),
+            (CurlECode.COULDNT_RESOLVE_PROXY, True, True),
+            (CurlECode.COULDNT_CONNECT, False, False),  # 直连: 站点自己连不上
+            (CurlECode.PROXY, True, False),  # 代理握手失败: SOCKS5 连不上目标站也报这个
+            (CurlECode.OPERATION_TIMEDOUT, True, False),
+        ],
+    )
+    async def test_refused_proxy_is_told_apart(
+        self, monkeypatch: pytest.MonkeyPatch, code: CurlECode, use_proxy: bool, down: bool
+    ) -> None:
+        """(fork) 代理程序没开着: 请求没发到站点, 失败消息要能认出来 (重试次数据此不计)."""
+        from curl_cffi import CurlError
+
+        client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100), proxy="http://127.0.0.1:9")
+        stub_web_session(monkeypatch, client, _CurlRaisingSession(CurlError("Failed to connect", code)))
+        with pytest.raises(RequestError) as caught:
+            await client.request("GET", "https://site.example/x", use_proxy=use_proxy)
+        assert proxy_was_down(caught.value.detail) is down
+        assert caught.value.reason is FailureReason.NETWORK
 
     def test_config_normalizes_hosts(self):
         hot = HotSettings.model_validate(

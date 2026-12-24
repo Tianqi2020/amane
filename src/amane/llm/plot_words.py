@@ -61,6 +61,7 @@ _MAKER_NAMES = {
     "ダスッ!": "Das",
     "溜池ゴロー": "Tameike Goro",
     "マドンナ": "MADONNA",
+    "エムズ": "M's",
 }
 """片商名的片假名写法 -> 片库里的展示名: 照原样送会被音译或当成普通词."""
 
@@ -68,10 +69,17 @@ _MADONNA = re.compile(
     "(?<![ァ-ヺー])マドンナ(?=[のへ]?専属|から|より|史上|が贈る|[へに]?移籍|[）)×])|(?<=[×（(])マドンナ(?![ァ-ヺー])"
 )
 """也是普通词 (「会社のマドンナ」): 只认当公司名用的写法."""
-_MAKERS = tuple(
-    _Word(_MADONNA if name == "マドンナ" else re.compile(f"(?<![ァ-ヺー]){re.escape(name)}(?![ァ-ヺー])"), shown)
-    for name, shown in _MAKER_NAMES.items()
-)
+
+
+def _maker_pattern(name: str) -> re.Pattern[str]:
+    """前后连着别的片假名时是另一个词的一截; 以感叹号结尾的写法自己收了尾, 后面不看 (「ダスッ！ザーメン」)."""
+    if name == "マドンナ":
+        return _MADONNA
+    tail = "" if name.endswith(("！", "!")) else "(?![ァ-ヺー])"
+    return re.compile(f"(?<![ァ-ヺー]){re.escape(name)}{tail}")
+
+
+_MAKERS = tuple(_Word(_maker_pattern(name), shown) for name, shown in _MAKER_NAMES.items())
 _LISTED_MAKER = re.compile(f"(?<=[ 、])(?:{'|'.join(map(re.escape, _MAKER_NAMES))})(?=、|\\. )")
 
 

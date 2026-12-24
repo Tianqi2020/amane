@@ -934,6 +934,7 @@
     "modes": {
       "any": "不限",
       "required": "缺必需项",
+      "sourceNone": "来源没有",
       "items": "缺指定项"
     },
     "items": {
@@ -953,7 +954,12 @@
       "extrafanart": "剧照",
       "trailer": "预告片"
     },
-    "requiredHint": "必需项缺失的部数: {{items}}. 必需项可在设置里调整",
+    "hints": {
+      "required": "还可能补上的部数: {{items}}. 不含来源没有的; 必需项可在设置里调整",
+      "sourceNone": "所有来源都没给必需项的部数: {{items}}",
+      "any": "completeness.hints.any",
+      "items": "completeness.hints.items"
+    },
     "unscrapedOnly": "只看没刮到的",
     "unscrapedOnlyHint": "排除来源本来就没有的缺项 (如素人片没有导演)",
     "statsScope": "数字为全库 {{total}} 部 (不含已弃置) 中缺该项的部数, 不随上方筛选变化",
@@ -967,6 +973,7 @@
     },
     "detailTitle": "信息完整度",
     "detailSummary": "必需项缺 {{count}} 项",
+    "detailSourceNone": "来源没有 {{count}} 项",
     "detailComplete": "必需项齐全",
     "state": {
       "present": "有",
@@ -974,7 +981,7 @@
       "source_none": "来源没有"
     },
     "required": "必需",
-    "detailHint": "「没刮到」指各来源里有这项数据或没有可查的来源记录, 重新刮削可能补上; 「来源没有」指所有来源都没给这项."
+    "detailHint": "「没刮到」指有来源给过这项, 或还有来源没答复; 程序会自动联网补查, 也可以手动重刮. 「来源没有」指所有来源都没给这项."
   },
   "pinnedUrls": {
     "title": "指定详情页网址",

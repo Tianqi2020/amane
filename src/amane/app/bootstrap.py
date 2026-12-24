@@ -599,7 +599,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
         on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
-        unavailable_sites=lambda: unavailable_sites_of(sessions, stack.browser),  # (fork) 与重建 worker 时同一个构造
+        unavailable_sites=lambda: unavailable_sites_of(
+            sessions, stack.browser, exit_health
+        ),  # (fork) 与重建 worker 时同一个构造
     )
     repo.set_group_notifier(worker.notify_groups)
     resume_pending = False

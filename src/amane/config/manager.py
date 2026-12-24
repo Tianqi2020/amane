@@ -1320,7 +1320,7 @@ class ScrapingConfig(SettingsModel):
         description=(
             "兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, "
             "自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, "
-            "每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 关闭后只能在来源追溯的站点缺口里手动补抓"
+            "每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 缺必需项而还有来源没答复过的片也按它自动联网补查. 关闭后只能手动补抓或重刮"
         ),
     )
     avwiki_alt_slug: bool = Field(  # (fork)
@@ -1837,6 +1837,13 @@ class SurfsharkConfig(SettingsModel):
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},
         description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
     )
+    in_use_urls: list[str] = Field(
+        default_factory=list,
+        description=(
+            "代理软件 (Clash / mihomo 内核) 的查询地址, 如 http://127.0.0.1:9090/proxies/名称. "
+            "这里读到的正在使用的节点自动避开; 软件没有运行时不影响使用"
+        ),
+    )
     idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
 
     @field_validator("private_key", "address")
@@ -1848,6 +1855,15 @@ class SurfsharkConfig(SettingsModel):
     @classmethod
     def _tidy_nodes(cls, value: list[str]) -> list[str]:
         return [code for code in dict.fromkeys(item.strip().lower() for item in value) if code]
+
+    @field_validator("in_use_urls")
+    @classmethod
+    def _check_urls(cls, value: list[str]) -> list[str]:
+        urls = [url for url in dict.fromkeys(item.strip() for item in value) if url]
+        for url in urls:
+            if not url.startswith(("http://", "https://")):
+                raise ValueError(f"查询地址要以 http:// 或 https:// 开头: {url}")
+        return urls
 
 
 class NetworkConfig(SettingsModel):
@@ -3717,7 +3733,7 @@ class FeatureTagsConfig(SettingsModel):
 
 
 class CompletenessConfig(SettingsModel):
-    """影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」筛选与卡片上的缺项标记按它算."""
+    """影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」「来源没有」筛选、卡片标记与自动联网补查按它算."""
 
     required: list[CompletenessItem] = Field(
         default_factory=lambda: [

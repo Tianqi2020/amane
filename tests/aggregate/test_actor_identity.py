@@ -1340,6 +1340,35 @@ class TestAliasMixing:
         assert _resolve(near, LIBRARY).status.get("minnano") is not SiteStatus.FOREIGN
 
     @pytest.mark.parametrize(
+        ("page", "foreign"),
+        [
+            pytest.param(
+                ActorMetadata(name="可憐", aliases=["Karen"], birthday="1981-06-21"), True, id="页面没有她的全名"
+            ),
+            pytest.param(
+                ActorMetadata(name="可憐", aliases=["西條カレン"], birthday="1981-06-21"), False, id="别名里有全名"
+            ),
+            pytest.param(ActorMetadata(name="西條カレン", birthday="1981-06-21"), False, id="主名就是全名"),
+            pytest.param(ActorMetadata(name="可憐", birthday="1983-06-21"), False, id="只差几年"),
+            pytest.param(ActorMetadata(name="可憐"), False, id="页面没有生日"),
+        ],
+    )
+    def test_page_found_by_a_short_alias_yields_to_a_single_confirmed_source(
+        self, page: ActorMetadata, foreign: bool
+    ) -> None:
+        """作品核对通过的只有一个来源组: 年份差得多时, 只反证「只靠太短的别名连到她」的页面."""
+        results = {
+            "avbase": ActorMetadata(
+                name="西條カレン", aliases=["可憐"], birthday="1986", film_numbers=["AAA-001", "AAA-002"]
+            ),
+            "minnano": ActorMetadata(name="西條カレン", aliases=["可憐"]),
+            "wikipedia": page,
+        }
+        resolution = _resolve(results, LIBRARY, name="西條カレン")
+        assert (resolution.status["wikipedia"] is SiteStatus.FOREIGN) is foreign
+        assert resolution.status["avbase"] is SiteStatus.ACCEPTED
+
+    @pytest.mark.parametrize(
         ("weak_birthday", "expected", "site"),
         [
             pytest.param("1992-12-21", "1992-12-21", "minnano", id="差一天: 同一个人, 弱页面计票, 按档次取原站的"),

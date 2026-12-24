@@ -237,6 +237,7 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
+from .online_check import note_online_scrape  # (fork)
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .pinned_urls import pinned_for_scrape  # (fork)
 from .preferred_content_id import library_preferred_ids  # (fork)
@@ -1795,6 +1796,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             [r for r in result.rescue_report if _scope_answered(r["site"], result.frozen_sites, payload)],
             rescue_fields,
         )
+        if not payload.offline:  # (fork) 缺必需项的片: 记下哪些站答复过
+            await note_online_scrape(
+                self._repo,
+                self._hot(),
+                meta,
+                payload,
+                outcomes=current().site_outcomes(),
+                report=result.rescue_report,
+                skip_reasons=result.skip_reasons,
+            )
         return TaskResult(
             success=True,
             result=ScrapeResult(
