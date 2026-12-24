@@ -72,11 +72,14 @@ class VideoInfoBackfillHandler(TaskHandler[VideoInfoBackfillPayload, VideoInfoBa
                 logger.warning("subtitle rejudge failed", media_file_id=media.id, error=str(exc))
                 result.unreadable += 1
                 continue
-            if not state.has_external_subtitle or any(is_read_error(f) for f in state.judgement.get("files", [])):
+            # 原来就记没有字幕的: 这次仍没找到也写下来 (记上关联规则版本), 下次不再查.
+            if (media.has_external_subtitle and not state.has_external_subtitle) or any(
+                is_read_error(f) for f in state.judgement.get("files", [])
+            ):
                 result.unreadable += 1  # 网络盘没连上 / 字幕已不在: 不改库里的结论, 真删了的由扫描媒体库更新
                 continue
             await self._repo.update_media_file(media.id, **state.changes_for(media))
-            result.subtitles_judged += 1
+            result.subtitles_judged += state.has_external_subtitle
             result.subtitles_changed += media.has_subtitle != state.has_subtitle
         logger.info(
             "subtitle rejudge completed",

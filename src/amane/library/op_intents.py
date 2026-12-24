@@ -58,20 +58,20 @@ def done(token: str | None) -> None:
         logger.warning("op intent not cleared", token=token, error=str(exc))
 
 
-def mark_kept(token: str | None, reason: str) -> None:
-    """恢复时拿不准而保留的记录标上原因."""
+def mark_kept(token: str | None, reason: str, *, offline: bool = False) -> None:
+    """恢复时拿不准而保留的记录标上原因; ``offline``: 只是盘现在读不到, 盘回来还要接着做, 不能被点掉."""
     if _store is None or token is None:
         return
     path = _store / f"{token}.json"
     try:
-        _write(path, {**json.loads(path.read_text(encoding="utf-8")), "kept": reason})
+        _write(path, {**json.loads(path.read_text(encoding="utf-8")), "kept": reason, "offline": offline})
     except (OSError, ValueError) as exc:
         logger.warning("op intent not marked", token=token, error=str(exc))
 
 
 def dismiss_kept() -> int:
-    """用户处理完了: 删掉标了保留的记录 (只删记录, 不碰任何文件); 返回条数."""
-    tokens = [record["token"] for record in pending() if record.get("kept")]
+    """用户处理完了: 删掉标了保留的记录 (只删记录, 不碰任何文件); 盘读不到的那些不删. 返回条数."""
+    tokens = [record["token"] for record in pending() if record.get("kept") and not record.get("offline")]
     for token in tokens:
         done(token)
     return len(tokens)

@@ -16,8 +16,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .. import failures
 from ..build_info import code_version
-from ..parsing.file_info import SubtitleIndex
+from ..parsing.file_info import SUBTITLE_MATCH_VERSION, SubtitleIndex
 from ..parsing.subtitle_language import (
     SUBTITLE_READ_LIMIT_BYTES,
     SUBTITLE_RULE_VERSION,
@@ -87,7 +88,16 @@ def list_companion_subtitles(video_path: Path, subtitle_extensions: Sequence[str
         return []
     with os.scandir(video_path.parent) as entries:
         names = [entry.name for entry in entries if entry.is_file()]
-    matched = sorted(SubtitleIndex(names, extensions).find(video_path), key=str.casefold)
+    index = SubtitleIndex(names, extensions)
+    matched = sorted(index.find(video_path), key=str.casefold)
+    if skipped := index.unclaimed_prefixed(video_path):  # (fork)
+        failures.note(
+            f"prefixed_subtitle:{video_path}",
+            "字幕名带厂商数字前缀, 同一文件夹里有几部片, 没有认给哪一部",
+            f"{video_path.parent}: {', '.join(skipped)}",
+            threshold=1,
+            hint="确认是哪部的, 把字幕改成和视频同名",
+        )
     found = (stat_subtitle(video_path.parent / name) for name in matched)
     return [item for item in found if item is not None]
 
@@ -131,6 +141,9 @@ def can_reuse(
     旧记录没有这个键时重读一次补上.
     """
     if previous is None or previous.get("rule_version") != SUBTITLE_RULE_VERSION:
+        return False
+    # (fork) 旧关联规则下记成没有字幕的: 重写一次记录, 记上现在的关联规则版本.
+    if not previous.get("files") and previous.get("match_version", 1) != SUBTITLE_MATCH_VERSION:
         return False
     if (previous.get("outcome") == SubtitleOutcome.DISABLED) is enabled:
         return False
@@ -179,6 +192,7 @@ def _record(outcome: str, files: list[dict[str, Any]], extensions: Collection[st
         "judged_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "code_version": code_version(),
         "rule_version": SUBTITLE_RULE_VERSION,
+        "match_version": SUBTITLE_MATCH_VERSION,
         "outcome": outcome,
         "chinese": outcome == SubtitleOutcome.CHINESE,
         "extensions": sorted(_extension_set(extensions)),

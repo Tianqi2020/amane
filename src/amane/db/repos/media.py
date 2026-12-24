@@ -19,6 +19,7 @@ from ...parsing import (
     file_phase_from_path,
     summarize_file_phases,
 )
+from ...parsing.file_info import SUBTITLE_MATCH_VERSION
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under, path_key
 from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
@@ -174,15 +175,26 @@ class MediaRepoMixin(RepositoryMixinBase):
     async def media_with_outdated_subtitles(
         self, rule_version: int, *, library_id: int | None = None, limit: int | None = None
     ) -> list[MediaFile]:
-        """(fork) 有外挂字幕、中字结论不是 ``rule_version`` 这一版规则判的视频文件 (还没判定过的也算), 按 id 升序; 关了字幕发现的库不算."""
+        """(fork) 有外挂字幕、中字结论不是 ``rule_version`` 这一版规则判的视频文件 (还没判定过的也算); 以及按旧的关联规则
+        记成「没有外挂字幕」的 (``SUBTITLE_MATCH_VERSION``). 按 id 升序; 关了字幕发现的库不算."""
         stmt = (
             select(MediaFile)
             .join(Library, col(MediaFile.library_id) == col(Library.id))
             .where(
-                col(MediaFile.has_external_subtitle).is_(True),
                 func.json_array_length(col(Library.subtitle_extensions)) > 0,
-                func.coalesce(func.json_extract(col(MediaFile.subtitle_judgement), "$.rule_version"), 0)
-                != rule_version,
+                or_(
+                    and_(
+                        col(MediaFile.has_external_subtitle).is_(True),
+                        func.coalesce(func.json_extract(col(MediaFile.subtitle_judgement), "$.rule_version"), 0)
+                        != rule_version,
+                    ),
+                    and_(
+                        col(MediaFile.has_external_subtitle).is_(False),
+                        func.json_extract(col(MediaFile.subtitle_judgement), "$.rule_version").is_not(None),
+                        func.coalesce(func.json_extract(col(MediaFile.subtitle_judgement), "$.match_version"), 1)
+                        != SUBTITLE_MATCH_VERSION,
+                    ),
+                ),
             )
             .order_by(col(MediaFile.id))
         )
