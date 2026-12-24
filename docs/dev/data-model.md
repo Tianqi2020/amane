@@ -162,6 +162,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 (fork, 用户 2026-12-21) 系列的门槛是 2 部. 影片有合规的系列名就在项目里记成系列 (片库、分类页照常显示, 分类页标「1 部, 未成系列」, 接口 `FacetResponse.inactive`); 系列实体 `series.activated_at` 记「激活」: 本库没弃置的影片 (同一部的多个文件算 1 部, 各库合计; 部数用查询算, 不存死数) >= 2 部时写一次, 之后不清空 (只升不降, 弃置 / 删除到只剩 1 部仍算已激活). 未激活时: NFO 不写系列 (`<series>` 与 `<set>`; 写 NFO、算依据、过期检查共用的副本 `localized_names/nfo.py::nfo_view` 把系列去掉), 整理按单集处理 (`organize/misfit.py`: 单集库里的不算放错库, 系列库里的算放错库, 去单集库 `番号\`). 激活后已在单集库的那部下次整理预演自然判成放错库, 并给这个系列下每部片排一次 `OUTPUTS_STALE_CHECK` 让 NFO 标「需要重写」; 程序不自己落盘, 整理只由用户本人发起. 写入时机: 影片写库 (`sync_metadata_facets`)、弃置与取消弃置落库时记下涉及的系列名, 提交前钩子 (`repos/tasks.py::_activate_touched_series`) 与写入同一事务判断; 启动时 `app/series_backfill.py` 补算存量 (`activated_at` 空的按现状补, 补出新激活的排一次全量过期检查). 状态与判定见 `db/series_state.py`.
 
+**审核记录不物理删除**: 重算换掉或撤掉的行留作历史, 不算待处理. NFO 字段审核转 `superseded` (`reason` 写原因、时间、原状态; 内容没变的原行更新, 不产生历史; 每部每字段只限一条当前行; `GET` 不带 `status` 时不返回历史; 历史行在同字段没有当前行时仍可改判); 共演记录转 `withdrawn` (`no_longer_conflict` / `superseded` / `unrevoked`); 演员字段待审结案为 `auto_no_conflict` (写重审日志, 可撤销, 冲突再出现时重开); 撤销拆分时它建的分类查重行转 `withdrawn`.
+
 **补认第一部** (`aggregate/series_gate.py`): 官方有时忘了给系列的第一部打系列标签, 第三方来源给了系列名、且官方给过同名系列 (库里别的番号上官方来源给过, 或官方系列清单 `series_catalogs` 里有) 时, 拿本片与官方同名系列里相似点最多的一部比四项: 同片商、同厂牌 (发行商)、番号前缀相同 (含满 999 后换的新前缀: 同厂牌下旧前缀最大号 >= 900、新前缀最早发行日落在旧前缀最后发行日之后 1 年内)、同导演 (双方都有导演名). 相似点 >= 2 直接取, 1 个转人工审 (旧 NFO 字段待审表里 `规则: 补认第一部待审` 行, 选「网上」补认, 选「NFO」不补认), 0 个不取 (字段笔记 `gate_rejected`, 离线重算自动采用). 官方系列清单按 DMM 商品编号 (不是番号) 列有本片且系列名同名的不比相似点, 直接取; 编号取自身份已定的网上来源的 DMM 地址. 没有官方同名系列的一律不取.
 
 ## 系列补全
@@ -260,7 +262,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 | `Actor.id` | 人物宿主 (任务、关联、人物字段); `name` UNIQUE **展示名** |
 | `ActorAlias` | ID→名称一对多映射 (查找 / 搜索 / 展示); `(actor_id, name)` 唯一, `name` 列**不全局唯一** |
 | `ActorFieldReview` | 演员刮削多来源取值无法定论 (`conflict`) 或站点结果被判疑似错人 (`suspect`) 的待审行; `(actor_id, field)` 唯一, 每次刮削整组替换待审行, 暂无审核入口 |
-| `CostarRecord` | 第二层: 名单不空时, 主名单之外的非男共演 (别的来源列了) 的处置与依据: `status` (`adopted` 至少两个独立来源列了已补入 (或用户采纳, `reason=approved`) / `source_gone` 用户采纳了、但最近一次刮削各来源都找不到他, 没补进名单 (来源再列他时回到 `adopted`) / `pending` 单源或身份定不下 / `revoked` 用户撤回; 撤回与采纳的行整组替换时保留)、`reason`、来源键 `sources`、站点组 `groups`、各来源写法 `written`; 每次刮削按当时的 raw 整组替换, `(metadata_id, name)` 唯一; 各来源的原始名单仍在 `Metadata.raw` (第一层). 判定见 `aggregate/rescue.py::judge_costar`, 任务系统文档「共演补充」 |
+| `CostarRecord` | 第二层: 名单不空时, 主名单之外的非男共演 (别的来源列了) 的处置与依据: `status` (`adopted` 至少两个独立来源列了已补入 (或用户采纳, `reason=approved`) / `source_gone` 用户采纳了、但最近一次刮削各来源都找不到他, 没补进名单 (来源再列他时回到 `adopted`) / `pending` 单源或身份定不下 / `withdrawn` 不收并结案 (`reason` 是依据, 见 [crawlers.md](crawlers.md) 收尾裁定) / `revoked` 用户撤回; 撤回与采纳的行整组替换时保留)、`reason`、来源键 `sources`、站点组 `groups`、各来源写法 `written`; 每次刮削按当时的 raw 整组替换, `(metadata_id, name)` 唯一; 各来源的原始名单仍在 `Metadata.raw` (第一层). 判定见 `aggregate/rescue.py::judge_costar`, 任务系统文档「共演补充」 |
 | `ActorIdentityRecord` | 第二层: 演员刮削时每个站点结果的身份判定 (`evidence` 作品证据、`status` 处置、作品重合数 / 页面作品数、原因、被判定快照的 `fetched_at`); `(actor_id, site)` 唯一, 每次刮削整组重算替换, 原始结果仍在 `Actor.raw` |
 | `ActorCorrection` | 第二层: 对演员别名与字段的纠正记录 (别名行移出时的名字与位置, 字段回退前的值与来源, 原因与依据); 由存量核对脚本经仓库层写入, 每次执行一个 `batch_id`, 可按批次还原 (字段当前值已变则跳过) |
 | `FacetRule(actor, block)` | 名字永久剔除 (演员仅此一种规则) |

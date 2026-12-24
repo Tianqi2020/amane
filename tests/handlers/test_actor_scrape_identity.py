@@ -156,13 +156,15 @@ async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_
     assert review.status is ActorFieldReviewStatus.PENDING and review.kept_value == "1987-12-25"
     assert review.candidates == {"1993-11-11": ["minnano"], "1990-02-02": ["av_league"], "1987-12-25": ["库内"]}
 
-    # 下一次刮削没有冲突了: 待审行随之清掉.
+    # (用户定过的值任何时候都不自动改) 下一次两个来源一致了: 库里值仍不动, 待审行留着并写明新证据.
     await _scrape(
         repo, actor_id, {SiteName.MINNANO: a, SiteName.AV_LEAGUE: ActorMetadata(name="Alice", birthday="1993-11-11")}
     )
-    assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.status is ActorFieldReviewStatus.PENDING and review.kept_value == "1987-12-25"
+    assert "用户定的" in review.reason and review.candidates["1993-11-11"] == ["minnano", "av_league"]
     saved = await repo.get_actor(actor_id)
-    assert saved is not None and saved.birthday == "1993-11-11"
+    assert saved is not None and saved.birthday == "1987-12-25"
 
 
 async def test_copying_sites_do_not_outvote_an_independent_source(repo: Repository) -> None:

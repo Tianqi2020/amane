@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
@@ -156,10 +156,23 @@ def _touched(_mapper: object, _connection: object, target: Actor) -> None:
         session.info.setdefault(_TOUCHED_KEY, set()).add(target.id)
 
 
+_COMMIT_HOOKS: list[Callable[[Engine, Iterable[int]], None]] = []
+
+
+def on_actor_commit(hook: Callable[[Engine, Iterable[int]], None]) -> None:
+    """(fork) 演员行提交后也通知别的内存索引 (``actor_film_index``)."""
+    _COMMIT_HOOKS.append(hook)
+
+
 def _committed(session: Session) -> None:
     touched = session.info.pop(_TOUCHED_KEY, None)
-    if touched and (index := _INDEXES.get(_engine_of(session.get_bind()))) is not None:
+    if not touched:
+        return
+    engine = _engine_of(session.get_bind())
+    if (index := _INDEXES.get(engine)) is not None:
         index.mark(touched)
+    for hook in _COMMIT_HOOKS:
+        hook(engine, touched)
 
 
 def _rolled_back(session: Session) -> None:
