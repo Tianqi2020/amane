@@ -1930,8 +1930,9 @@ def _mark_predebut_pages(res: Resolution, present: Mapping[str, ActorMetadata], 
 
 
 def _apply_alias_only_contradiction(res: Resolution, present: Mapping[str, ActorMetadata]) -> None:
-    """(fork, 用户 12-22) 页面只靠它列的某个别名对上影片署名 (作品表没重合), 主名没有别的页面提到, 而主名就是那个署名的核对通过页面
+    """(fork, 用户 12-22) 页面只靠它列的某个别名对上影片署名 (作品表没重合), 主名没有别的独立来源的页面当主名 / 现名, 而主名就是那个署名的核对通过页面
     生日都与它差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年: 是把这个名字列成别名的另一个人."""
+    judged: list[ActorMetadata] = []
     for site, meta in present.items():
         a = res.assessments[site]
         cast_key = identity_key(str(a.detail.get("cast_name") or ""))
@@ -1940,7 +1941,17 @@ def _apply_alias_only_contradiction(res: Resolution, present: Mapping[str, Actor
         if site in res.status or not cast_key or not own or cast_key in own or year is None:
             continue
         others = {s: m for s, m in present.items() if s != site and s not in res.status}
-        if any(identity_key(n) in own for m in others.values() for n in (m.name, m.current_name, *m.aliases) if n):
+        group = source_group(site)
+        # (fork) 汉字 / 假名主名要别的独立来源当主名 / 现名才算支持: 混了两个人的页面会把两个名字互相列成别名.
+        # 罗马字主名只是读音, 别的页面列成别名就算
+        romanized = not has_han_or_kana(meta.name or "")
+        if any(
+            identity_key(n) in own
+            for s, m in others.items()
+            if romanized or source_group(s) != group
+            for n in (m.name, m.current_name, *(m.aliases if romanized else ()))
+            if n
+        ):
             continue
         years = {
             y
@@ -1956,6 +1967,25 @@ def _apply_alias_only_contradiction(res: Resolution, present: Mapping[str, Actor
                 f"页面主名「{meta.name}」没有别的来源提到, 只有页面别名对上影片署名, 生日年份 {year} 又与主名就是这个署名的页面"
                 f" ({', '.join(map(str, sorted(years)))}) 相差太多: 不是同一人",
                 alias_only_contradiction=sorted(years),
+            )
+            judged.append(meta)
+    # (fork) 同一个错人常还有一页罗马字主名的: 生日和刚判掉的那页同一天、又列着它的主名, 本页也只靠别名对上署名 -> 同一个人
+    for site, meta in present.items():
+        a = res.assessments[site]
+        cast_key = identity_key(str(a.detail.get("cast_name") or ""))
+        if site in res.status or not cast_key or not meta.birthday or has_han_or_kana(meta.name or ""):
+            continue
+        if cast_key == identity_key(meta.name or ""):
+            continue
+        listed = _identity_keys(meta)
+        if twin := next(
+            (p for p in judged if p.birthday == meta.birthday and identity_key(p.name or "") in listed), None
+        ):
+            _mark_foreign(
+                res,
+                site,
+                f"页面只靠别名对上影片署名, 生日与已判为另一个人的页面「{twin.name}」同一天、别名也列着它: 是同一个错人",
+                alias_only_twin=twin.name,
             )
 
 

@@ -271,6 +271,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="re-actor-alias-only",
+        title="页面只靠别名对上影片署名: 主名只被别的页面列成别名不算有来源支持, 生日对不上的按另一个人处置",
+        effective_at=datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
