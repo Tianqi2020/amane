@@ -103,7 +103,7 @@ async def test_poster_falls_back_to_demoted_site_only_when_no_cover_anywhere_els
 
 @pytest.mark.asyncio
 async def test_trailers_are_ordered_by_quality_across_sites() -> None:
-    """(fork) 字段链靠前的站给的是低档时, 后面站的高档排到前面; 看不出档位的排在后面."""
+    """(fork) 字段链靠前的站给的是低档时, 后面站的高档排到前面; 看不出档位的排在低档小样前面."""
 
     def with_trailer(url: str, site: str) -> MediaMetadata:
         return _film(117, site).model_copy(update={"trailer_urls": [url]})
@@ -112,5 +112,5 @@ async def test_trailers_are_ordered_by_quality_across_sites() -> None:
     result = await _run(
         {DMM: with_trailer(low, DMM), BUS: with_trailer(plain, BUS), R18: with_trailer(high, R18)}, [DMM, BUS, R18]
     )
-    assert result.metadata.trailer_urls == [high, low, plain]
+    assert result.metadata.trailer_urls == [high, plain, low]
     assert result.metadata.item_sources["trailer_urls"][high] == R18
