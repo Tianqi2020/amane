@@ -4,20 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
-
-def replace_with_retry(src: Path, dst: Path) -> None:
-    """Windows 上目标被别的程序短暂占用会抛 ``PermissionError``, 重试几次 (同 ``net/http.py``)."""
-    for attempt in range(3):
-        try:
-            src.replace(dst)
-            return
-        except PermissionError:
-            if attempt == 2:
-                raise
-            time.sleep(0.2)
+from ..utils.replace import replace_with_retry
 
 
 def write_atomic(path: Path, data: bytes) -> None:

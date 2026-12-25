@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 import structlog
 from pydantic import BaseModel, Field, ValidationError
 
-from ..db.backup_files import replace_with_retry  # (fork)
+from ..utils.replace import replace_with_retry  # (fork)
 from .base import DependencyError
 
 if TYPE_CHECKING:

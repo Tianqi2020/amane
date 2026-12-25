@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..utils.path import is_name_surrogate_dir
-from .backup_files import replace_with_retry
+from ..utils.replace import replace_with_retry
 
 TRASH_DIRNAME = "trash"
 KEEP = timedelta(days=7)

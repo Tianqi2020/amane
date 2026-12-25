@@ -45,6 +45,7 @@ from typing import Any
 import structlog
 
 from ..utils.path import is_name_surrogate_dir
+from ..utils.replace import replace_with_retry
 from . import backup_trash
 from .backup_check import CheckResult, CheckState, check_backup, digest_of, live_table_counts
 from .backup_entries import SUFFIX as ENTRIES_SUFFIX
@@ -63,7 +64,7 @@ from .backup_entries import (
     recorded_count,
     save_entries,
 )
-from .backup_files import append_line, replace_with_retry, write_atomic, write_json
+from .backup_files import append_line, write_atomic, write_json
 from .backup_judge import NOISE_TABLES, Candidate, Judgement, Pin, Verdict, dropped_column, judge, merge_pin
 from .backup_seal import (
     SEAL_SUFFIX,
