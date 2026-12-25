@@ -15,7 +15,7 @@ export function useFieldPathLabel(schema: JSONSchemaObject, prefix: string, i18n
         names.push(key);
         node = node.additionalProperties as JSONSchemaObject;
       } else {
-        const child = node?.properties?.[key];
+        const child: JSONSchemaObject | boolean | undefined = node?.properties?.[key];
         node = typeof child === "object" ? child : undefined;
         i18nPath = `${i18nPath}.${key}`;
         const label = `${i18nPath}.label`;

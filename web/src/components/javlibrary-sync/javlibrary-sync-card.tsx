@@ -60,7 +60,8 @@ export function JavlibrarySyncCard() {
     },
     onError,
   });
-  const undecided = data !== undefined && data.include_deleted === null;
+  // (fork) 一部都没删时没有要决定的事
+  const undecided = data !== undefined && data.include_deleted === null && data.deleted_pending > 0;
   const last = data?.last_run;
   const stopped = last?.result?.stopped ?? undefined;
   return (

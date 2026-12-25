@@ -354,7 +354,7 @@ class TaskBatchResponse(BaseModel):
     skipped_translation_failed: int = 0  # (fork)
     """仅 delete (按筛选批量): 翻译失败 (影片仍是原文) 的刮削任务留下, 已含在 skipped 里; 补译成功后它不再算失败, 才可清."""
     note: str | None = None
-    """有刮削类任务被保留时的一句说明."""
+    """有刮削类任务被保留, 或 (fork) 记录还有没做完的跟进任务时的说明."""
     skipped_permanent: int = 0  # (fork)
     """仅 retry: 对象已不存在 (``error_kind=target_missing``) 的失败任务, 重试必然再失败, 已跳过; 已含在 skipped 里."""
     missing: int = 0
