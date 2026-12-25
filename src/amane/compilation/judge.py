@@ -5,12 +5,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from ..aggregate.special_edition import is_compilation
 from ..utils.name_key import match_key
-from .avbase import AvbaseWork, WorkRef
+from .avbase import AvbaseWork, WorkRef, pick_work
 from .infer import SeriesIndex
 from .kinds import CompilationKind, LinkBasis
 from .models import USER_ONLY, Judgment, LibraryFilm, Link, SoundResult, UserEdit, is_tentative, summarize
@@ -29,6 +29,8 @@ class _Library:
     films: Sequence[LibraryFilm]
     works: Mapping[int, AvbaseWork]
     verdicts: Mapping[int, ChildrenVerdict]
+    by_number: Mapping[str, Sequence[AvbaseWork]]
+    unchecked: Collection[str] | None = None
     by_key: dict[str, LibraryFilm] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -43,6 +45,43 @@ class _Library:
 
     def find(self, number: str) -> LibraryFilm | None:
         return self.by_key.get(number_key(number))
+
+    def work_of(self, ref: WorkRef) -> AvbaseWork | None:
+        return pick_work(ref, self.by_number.get(ref.key, ()))
+
+    def released(self, film: LibraryFilm) -> str | None:
+        """发售日先取站点的: 两部比先后要用同一个口径, 片库里的可能是配信日也可能是 DVD 日期."""
+        work = self.works.get(film.id)
+        return (work.release if work is not None else None) or film.release
+
+    def listed(self, verdict: ChildrenVerdict | None, release: str | None) -> list[WorkRef]:
+        """``release`` 发售的一部作品收录了名单里的哪些 (两部以上才算).
+
+        站点把后来从它剪出来的短片也写在里面, 晚于它发售的不算. 有一条还没到站点查过发售日时先不下结论, 不贴上可能是
+        错的标签.
+        """
+        for group in verdict.groups if verdict is not None else ():
+            if self.unchecked is not None and any(ref.key in self.unchecked for ref in group):
+                return []
+            if len(kept := self._not_later(group, release)) > 1:
+                return kept
+        return []
+
+    def _not_later(self, group: Sequence[WorkRef], own: str | None) -> list[WorkRef]:
+        """站内没有日期的: 同组有晚于它的就不算, 没有时跟着确知不晚的算; 一条日期也没有时, 只在关掉补查后照名单算."""
+        dates = [self._date_of(ref) for ref in group]
+        earlier = [ref for ref, date in zip(group, dates, strict=True) if date and own and date <= own]
+        if any(_is_later(date, own) for date in dates):
+            return earlier
+        return list(group) if earlier or self.unchecked is None else []
+
+    def _date_of(self, ref: WorkRef) -> str | None:
+        """这个番号自己的发售日. 它是片库某部片的别名时不取那部片的: 站点把后来剪的短片也写成别名."""
+        work = self.work_of(ref)
+        if work is not None and work.release:
+            return work.release
+        film = self.by_key.get(ref.key)
+        return film.release if film is not None and number_key(film.number) == ref.key else None
 
     def titled(self, title: str, like: LibraryFilm) -> LibraryFilm | None:
         """片名相同且与合集有共同演员的影片; 对得上几部时不取."""
@@ -63,7 +102,9 @@ def judge(
     works: Iterable[AvbaseWork],
     edits: Sequence[UserEdit] = (),
     sounds: Iterable[SoundResult] = (),
+    unchecked: Collection[str] | None = None,
 ) -> Judgment:
+    """``unchecked``: 名单里还没到 avbase 查过的番号 (``lookup.unchecked_members``); ``None`` 是关掉了补查."""
     by_number: dict[str, list[AvbaseWork]] = {}
     for work in works:
         by_number.setdefault(work.key, []).append(work)
@@ -73,7 +114,7 @@ def judge(
     verdicts = {
         film.id: classify_children(film.number, picked[film.id].children) for film in films if film.id in picked
     }
-    library = _Library(films, picked, verdicts)
+    library = _Library(films, picked, verdicts, by_number, unchecked)
     index = SeriesIndex.build(films)
     links: dict[tuple[str, str], Link] = {}
     kinds: dict[int, CompilationKind] = {}
@@ -152,8 +193,8 @@ def _sources(film: LibraryFilm, library: _Library) -> tuple[list[Link], Compilat
     links: dict[tuple[str, str], Link] = {}
     verdict = library.verdicts.get(film.id)
     kind: CompilationKind | None = None
-    if verdict is not None and verdict.kind is ChildrenKind.MERGED:
-        for position, ref in enumerate(verdict.members):
+    if members := library.listed(verdict, library.released(film)):
+        for position, ref in enumerate(members):
             _merge(links, _member(film, library, ref, position, LinkBasis.AVBASE))
         # 名单里有片库的完整影片, 说明是从原片里剪的; 单独卖的短片不会以自己的番号进片库
         kind = (
@@ -172,7 +213,9 @@ def _sources(film: LibraryFilm, library: _Library) -> tuple[list[Link], Compilat
     if verdict is not None and verdict.kind is ChildrenKind.ALIAS and not links:
         for ref in verdict.aliases:
             source = library.find(ref.number)
-            if source is not None and source.id != film.id and _is_recut(film, source):
+            if source is None or source.id == film.id or _is_later(library.released(source), library.released(film)):
+                continue
+            if _is_recut(film, source):
                 return [_member(film, library, ref, 0, LinkBasis.AVBASE)], CompilationKind.RECUT
     return list(links.values()), kind
 
@@ -181,20 +224,21 @@ def _is_recut(film: LibraryFilm, source: LibraryFilm) -> bool:
     return bool(film.runtime and source.runtime and film.runtime <= source.runtime * RECUT_RATIO)
 
 
-def _is_later(film: LibraryFilm, other: LibraryFilm) -> bool:
-    return bool(film.release and other.release and film.release > other.release)
+def _is_later(release: str | None, other: str | None) -> bool:
+    return bool(release and other and release > other)
 
 
 def _member(film: LibraryFilm, library: _Library, ref: WorkRef, position: int, basis: LinkBasis) -> Link:
     source = library.find(ref.number)
     if source is not None and source.id == film.id:
         source = None
+    work = library.work_of(ref)
     return Link(
         compilation_number=film.number,
         compilation_id=film.id,
         source_number=source.number if source is not None else ref.number,
         source_id=source.id if source is not None else None,
-        title=ref.title,
+        title=ref.title or (work.title if work is not None else ""),
         position=position,
         bases=frozenset({basis}),
     )
@@ -237,6 +281,8 @@ def _containers(film: LibraryFilm, library: _Library, by_number: Mapping[str, Se
 
     站点也把「DVD 与从它剪出来的配信短版」记成前者收录后者. 收录方反而更早发售时方向是反的: 这部明显更短就是对方的
     重新剪辑, 长度相近则是同一部片换番号再卖, 不算. 对方只收录这一部时同样是换番号再卖.
+    对方不在片库时没有片长可比, 方向反了就不算. 对方在片库时这里会决定它的标签, 与从它的名单判断同一个标准
+    (``_Library.listed``), 它自己还没到站点查过时先不下结论.
     """
     work = library.works.get(film.id)
     if work is None:
@@ -246,25 +292,31 @@ def _containers(film: LibraryFilm, library: _Library, by_number: Mapping[str, Se
         owner = library.by_key.get(parent.key)
         if owner is not None and owner.id == film.id:
             continue
-        if owner is not None and _is_later(film, owner):
-            if _is_recut(film, owner):
+        page = pick_work(parent, by_number.get(parent.key, ()))
+        if owner is not None and page is None and library.unchecked is not None:
+            continue
+        released = (page.release if page is not None else None) or (
+            library.released(owner) if owner is not None else None
+        )
+        if _is_later(library.released(film), released):
+            if owner is not None and _is_recut(film, owner):
                 links.append(_member(film, library, parent, 0, LinkBasis.AVBASE))
             continue
-        kind: CompilationKind | None = None
-        known = [w for w in by_number.get(parent.key, []) if w.prefix == parent.prefix]
-        if known:
-            verdict = classify_children(parent.number, known[0].children)
-            if verdict.kind is ChildrenKind.ALIAS and not (owner is not None and _is_recut(owner, film)):
-                continue
-            kind = CompilationKind.SELECTION if verdict.kind is ChildrenKind.MERGED else None
+        verdict = classify_children(parent.number, page.children if page is not None else ())
+        if verdict.kind is ChildrenKind.PARTS:
+            continue
+        if verdict.kind is ChildrenKind.ALIAS and not (owner is not None and _is_recut(owner, film)):
+            continue
+        if verdict.kind is ChildrenKind.MERGED and owner is not None and not library.listed(verdict, released):
+            continue
         links.append(
             Link(
                 compilation_number=owner.number if owner is not None else parent.number,
                 compilation_id=owner.id if owner is not None else None,
-                compilation_kind=kind,
+                compilation_kind=CompilationKind.SELECTION if verdict.kind is ChildrenKind.MERGED else None,
                 source_number=film.number,
                 source_id=film.id,
-                title=parent.title or (known[0].title if known else ""),
+                title=parent.title or (page.title if page is not None else ""),
                 position=_AFTER_LIST,
                 bases=frozenset({LinkBasis.AVBASE}),
             )
