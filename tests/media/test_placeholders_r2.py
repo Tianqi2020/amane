@@ -64,6 +64,15 @@ class TestNowPrintingPoster:
         assert {h.why for h in report.shared} == {"shared_hash"}
         assert report.placeholders == report.suspects == []
 
+    def test_actor_portrait_reused_as_still_is_not_a_lead(self) -> None:
+        shared = "7" * 64
+        rows = [RowInfo("https://s/face.jpg", 9000, shared), RowInfo("https://s/still.jpg", 9000, shared)]
+        usages = {
+            "https://s/face.jpg": [Usage("actor", "image_urls", actor="甲")],
+            "https://s/still.jpg": [Usage("fanart", "extrafanart_urls", number="ABC-001")],
+        }
+        assert evaluate_rows(rows, usages, policy=POLICY).shared == []
+
     def test_same_number_or_confirmed_normal_or_known_placeholder_not_listed(self) -> None:
         shared = "7" * 64
         rows = [RowInfo("https://s/a.jpg", 9000, shared), RowInfo("https://s/b.jpg", 9000, shared)]

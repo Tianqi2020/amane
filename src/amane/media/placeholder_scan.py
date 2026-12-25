@@ -2,7 +2,7 @@
 
 - 内容哈希命中占位表 (内置已知占位图, 或用户确认过的哈希) 的行: 打 ``meta["placeholder"]`` (只追加: 不删行、不删文件).
   运行时的 ``resolve`` / ``acquire`` 不依赖这次扫描, 扫描是为了出清单、提前打标记.
-- 同一内容哈希出现在不同影片 / 演员名下的行 (``shared_hash``): 占位图的典型特征 (不同番号不会有同一张图), 作为待审线索列出.
+- 同一内容哈希出现在不同番号名下的行 (``shared_hash``): 占位图的典型特征 (不同番号不会有同一张图), 作为待审线索列出. (fork) 演员头像不算一个使用者.
 - 小于所属类别大小下限的图 (类别取自引用它的字段: 封面 / 海报 / 剧照 / 演员头像): 记进待审清单, 不当占位图处理.
   没有任何影片 / 演员引用的行类别未知, 不按大小判.
 """
@@ -110,7 +110,8 @@ def evaluate_rows(
 
 
 def _owners(used: list[Usage]) -> set[str]:
-    return {u.number or u.actor or "" for u in used} - {""}
+    """(fork) 有影片用到时只数番号 (同一张图既是某个演员的头像又是本片剧照是正常的); 纯头像才按演员名数."""
+    return {u.number for u in used if u.number} or {u.actor for u in used if u.actor}
 
 
 def _shared_hash_hits(
@@ -120,7 +121,7 @@ def _shared_hash_hits(
     flagged: set[str],
     confirmed_normal: frozenset[str],
 ) -> list[ScanHit]:
-    """同一内容哈希落在 >= 2 个资源行、且这些行的使用者 (番号 / 演员名) 有 >= 2 个不同的: 占位图的典型特征, 列为线索.
+    """同一内容哈希落在 >= 2 个资源行、且用到这些行的番号有 >= 2 个不同的 (纯演员头像则演员有 >= 2 个): 占位图的典型特征, 列为线索.
     已命中占位表 / 已按大小疑似的行不重复列; 用户判过正常图的哈希不列."""
     by_hash: dict[str, list[RowInfo]] = {}
     for row in rows:
@@ -130,9 +131,7 @@ def _shared_hash_hits(
     for sha, group in by_hash.items():
         if len(group) < 2:
             continue
-        owners: set[str] = set()
-        for row in group:
-            owners |= _owners(usages.get(row.url, []))
+        owners = _owners([u for row in group for u in usages.get(row.url, [])])
         if len(owners) < 2:
             continue
         for row in group:
