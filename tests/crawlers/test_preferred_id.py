@@ -171,6 +171,19 @@ def test_pick_preferred_row_pairs_the_digital_row_with_its_mono_partner() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_physical_row_is_not_pinned_when_the_same_film_has_a_digital_row() -> None:
+    """MOGI-096: 偏好是通販行 (裸 cid, 认不出是通販), 同一部片有配信行: 不钉, 照常选."""
+    digital = _row("1mogi00096", "digital", 2015)
+    mono = _row("1mogi096", "mono", 2015)
+    repo = _Repo([digital, mono])
+    await repo.get_detail("ABC-123", None, None, None, preferred_cid="1mogi096")
+    assert repo.finished == [("1mogi00096", "1mogi096")]
+    only_mono = _Repo([mono, _NEW])  # 只有通販行的片照钉
+    await only_mono.get_detail("ABC-123", 2015, None, None, preferred_cid="1mogi096")
+    assert only_mono.finished == [("1mogi096", None)]
+
+
+@pytest.mark.asyncio
 async def test_verified_id_beats_the_year_hint() -> None:
     """年份线索落在 2015: 启发式选 1abc00123; 库里已核实的是 abc00123 (2009), 选它, 并记一条 info (带启发式本来的选择).
 
