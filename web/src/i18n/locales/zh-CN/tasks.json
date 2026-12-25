@@ -1410,7 +1410,8 @@
         "label": "确认全库真跑",
         "description": "这个任务没有预览, 范围恒为全库: 真跑须开启"
       }
-    }
+    },
+    "needNumberOrMediaId": "「番号」和「媒体文件 ID」至少填一个"
   },
   "title": "任务",
   "toolbar": {

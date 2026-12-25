@@ -26,6 +26,7 @@ from ...aggregate.actor_basis import KIND_MANUAL, VOTE_FIELDS, basis_key, encode
 from ...aggregate.actor_identity import snapshot_fingerprint
 from ...aggregate.actor_unverified import AUTO_UNVERIFIED  # (fork)
 from ...crawlers.actor import ActorMetadata
+from ...enum_text import enum_text, field_text  # (fork)
 from ..models import (
     Actor,
     ActorFieldReview,
@@ -223,7 +224,7 @@ def _actor_field_detail(name: str, row: ActorFieldReview) -> str:
     candidates = "；".join(f"{value} ({'、'.join(sites)})" for value, sites in row.candidates.items())
     kept = "" if row.kept_value in (None, "") else f"; 库里现值: {row.kept_value}"
     reason = f" ({row.reason})" if row.reason else ""
-    return f"演员「{name}」的「{row.field}」{reason}: 候选 {candidates or '-'}{kept}"
+    return f"演员「{name}」的「{field_text(row.field)}」{reason}: 候选 {candidates or '-'}{kept}"
 
 
 _OPEN_IMAGE = (ImageReviewStatus.PENDING, ImageReviewStatus.PROCESSING)
@@ -738,7 +739,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                         found[row.metadata_id].append(
                             UnresolvedItem(
                                 UnresolvedKind.NFO_FIELD,
-                                f"旧 NFO 与网上的「{row.field.value}」不一致, 待人工选择",
+                                f"旧 NFO 与网上的「{enum_text(row.field)}」不一致, 待人工选择",
                                 ref_id=row.id,
                                 subject=row.field.value,
                                 key=f"{row.field.value}|{_digest(row.nfo_value)}|{_digest(row.online_value)}",
@@ -751,7 +752,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                         found[row.metadata_id].append(
                             UnresolvedItem(
                                 UnresolvedKind.UNMASK,
-                                f"「{row.field.value}」有 {row.pending} 处打码字词待审",
+                                f"「{enum_text(row.field)}」有 {row.pending} 处打码字词待审",
                                 ref_id=row.id,
                                 subject=row.field.value,
                                 key=f"{row.field.value}|{row.original_hash or _digest(row.original)}|"
@@ -1036,7 +1037,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 actor.field_sources = sources
                 session.add(actor)
             name = actor.name if actor is not None else row.actor_id
-            await keep.commit(f"演员待审保留现值: {name} {row.field}", "actors", row.actor_id)  # (fork)
+            await keep.commit(f"演员待审保留现值: {name} {field_text(row.field)}", "actors", row.actor_id)  # (fork)
             await session.refresh(row)
             return row
 

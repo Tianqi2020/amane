@@ -1493,7 +1493,8 @@
         "label": "Confirm whole-library run",
         "description": "This task has no preview and always covers the whole library: required to run"
       }
-    }
+    },
+    "needNumberOrMediaId": "Fill in either the number or the media file ID"
   },
   "title": "Tasks",
   "toolbar": {

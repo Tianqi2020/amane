@@ -77,6 +77,7 @@ from ..db.maker_lexicon import composite_roundtrip  # (fork)
 from ..db.models import FacetKind, TaskType
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
+from ..enum_text import enum_text  # (fork)
 from ..enums import MetadataField
 from ..lineage.guard import lineage_write
 from ..observability import get_task_id
@@ -599,10 +600,10 @@ def refusal(kind: FacetKind, rows_read: int, existing: int, removed: int) -> str
     if removed == 0:
         return None
     if rows_read == 0:
-        return f"{kind}: r18dev 读到 0 行, 却要删 {removed} 条自动规则, 拒绝执行 (数据包为空或表被清空?)"
+        return f"{enum_text(kind)}: r18dev 读到 0 行, 却要删 {removed} 条自动规则, 拒绝执行 (数据包为空或表被清空?)"
     if removed > REFUSE_REMOVED_MIN and removed > existing * REFUSE_REMOVED_RATIO:
         return (
-            f"{kind}: 要删 {removed} 条自动规则 (现有 {existing} 条), 超过 {int(REFUSE_REMOVED_RATIO * 100)}% 且超过"
+            f"{enum_text(kind)}: 要删 {removed} 条自动规则 (现有 {existing} 条), 超过 {int(REFUSE_REMOVED_RATIO * 100)}% 且超过"
             f" {REFUSE_REMOVED_MIN} 条, 拒绝执行 (r18dev 数据包不完整?); 确认无误后请先在 r18dev 里补全数据"
         )
     return None

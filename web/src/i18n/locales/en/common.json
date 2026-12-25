@@ -177,7 +177,8 @@
     "uniqueItems": "Items must be unique",
     "type": "Wrong type",
     "enum": "Must be one of the allowed values",
-    "format": "Invalid format"
+    "format": "Invalid format",
+    "required": "Required"
   },
   "toast": {
     "scrapeStarted": "Scrape task queued",

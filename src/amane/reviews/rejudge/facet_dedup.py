@@ -42,6 +42,7 @@ from ...db.actor_person import locked_fields_of
 from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ...db.repo_types import _utcnow
 from ...db.repos.facet_dedup_reviews import pending_evidence
+from ...enum_text import enum_text  # (fork)
 from ...enums import ActorField, SiteName
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
 from ...handlers.actor_official_name import official_name_of  # (fork)
@@ -136,7 +137,7 @@ class FacetDedupRejudger(RowRejudger):
             else:
                 outcome, reason, detail = (
                     RejudgeOutcome.KEEP,
-                    f"来源 {row.source.value} 的待审由分类查重任务整体重算, 重审不处理",
+                    f"来源为「{enum_text(row.source)}」的待审由分类查重任务整体重算, 重审不处理",
                     {},
                 )
             if detail.pop("link_lost", False) and len(sources := [s.value for s, _ in pending_evidence(row)]) > 1:

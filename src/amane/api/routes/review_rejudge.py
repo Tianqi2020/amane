@@ -10,6 +10,7 @@ from ...db.models import TaskType
 from ...db.repo_types import UndoConflictError
 from ...db.repos import RejudgeLogNotFound, RejudgeUndoConflict
 from ...db.review_rejudge_models import ReviewRejudgeLog
+from ...enum_text import enum_text  # (fork)
 from ...handlers.models import ReviewRejudgePayload
 from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...reviews.rejudge import service
@@ -198,7 +199,7 @@ async def rejudge_reviews(
     离线判不了的行不动, 计入「需重刮」「需大模型」.
     """
     if kind not in implemented_kinds():
-        raise HTTPException(501, detail=f"类别 {kind.value} 的重审尚未实现")
+        raise HTTPException(501, detail=f"「{enum_text(kind)}」这一类还不能重审")
     rejudger = build_rejudger(kind, repo, config.hot, runtime.resource_store)
     assert rejudger is not None
     scope = RejudgeScope(ids=req.ids, metadata_ids=req.metadata_ids)

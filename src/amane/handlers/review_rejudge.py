@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..enum_text import enum_text  # (fork)
 from ..observability.recorder import get_task_id
 from ..reviews.rejudge.frozen import run_frozen  # (fork) 冻结预估范围
 from ..reviews.rejudge.protocol import RejudgeContext, RejudgeScope
@@ -55,7 +56,7 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
         hot = self._hot_source.hot() if self._hot_source is not None else self._hot
         rejudger = build_rejudger(payload.kind, self._repo, hot, self._resource_store)
         if rejudger is None:
-            return TaskResult(False, error=f"类别 {payload.kind.value} 暂不支持重审")
+            return TaskResult(False, error=f"「{enum_text(payload.kind)}」这一类还不能重审")
         scope = RejudgeScope(ids=payload.ids, metadata_ids=payload.metadata_ids)
         if payload.dry_run:  # (fork) 待审行很多时预估也放在任务里做 (只读)
             await self.report_progress(0, 1, "estimating")

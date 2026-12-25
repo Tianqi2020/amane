@@ -25,6 +25,7 @@ from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
 from ..db.siblings import folder_label
+from ..enum_text import enum_text  # (fork)
 from ..enums import ActorGender, DownloadableResource, LinkMode, WatermarkTarget
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -2311,7 +2312,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 WorkResult.IDENTITY,
                                 number=metadata.number,
                                 source=path_str,
-                                note=f"视频是否为这部片待确认 ({held.verdict.value if held.verdict else '-'})"
+                                note=f"视频是否为这部片待确认 ({enum_text(held.verdict) if held.verdict else '-'})"
                                 + (f": {held.reason}" if held.reason else ""),
                             )
                         await self.report_progress(i, total, file_path.name)

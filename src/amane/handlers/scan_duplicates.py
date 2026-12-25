@@ -24,8 +24,16 @@ from .. import (
     task_issues,  # (fork)
 )
 from ..db.models import Library, MediaFile
+from ..enum_text import enum_text  # (fork)
 from ..library.rules import is_in_reserved_dir
-from ..organize.duplicates import FileVersion, are_duplicates, file_version, web_runtimes_of
+from ..organize.duplicates import (
+    DuplicateVersion,
+    FileVersion,
+    VersionSource,
+    are_duplicates,
+    file_version,
+    web_runtimes_of,
+)
 from ..parsing import ContentType, parse_file_info
 from ..utils.threads import existing_disk_path
 
@@ -36,7 +44,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 SCAN_ONLY_DUPLICATES_ALERT = "scan_only_duplicates"
-"""系统告警 code: 只扫描的库里有同番号的重复文件, ``params = {"library", "count", "detail"}``; 告警 key 按库区分."""
+"""系统告警 code: 只扫描的库里有同番号的重复文件, ``params = {"library", "count", "detail", "detail_en"}``; 告警 key 按库区分."""
 _DETAIL_GROUPS = 3
 """告警正文里最多列出的组数, 完整清单写日志."""
 
@@ -174,10 +182,24 @@ async def find_scan_only_duplicates(
     return result
 
 
-def _describe(group: DuplicateGroup) -> str:
-    items = " | ".join(
-        f"[{m.library_name}] {m.path} ({m.version.version.value}/{m.version.source.value})" for m in group.members
-    )
+_EN_VERSION = {"uncensored": "uncensored", "cracked": "cracked", "leaked": "leaked"}
+_EN_SOURCE = {"nfo": "from NFO", "filename": "from file name", "content_type": "from content type"}
+
+
+def _version_note(version: FileVersion, *, english: bool) -> str:
+    """(fork) 版本与判定依据; 默认值 (普通版) 不写."""
+    parts: list[str] = []
+    if version.version is not DuplicateVersion.NORMAL:
+        parts.append(_EN_VERSION[version.version.value] if english else enum_text(version.version))
+        if version.source is not VersionSource.NONE:
+            parts.append(_EN_SOURCE[version.source.value] if english else enum_text(version.source))
+    if version.special_edition:
+        parts.append("special edition" if english else "特典版")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
+def _describe(group: DuplicateGroup, *, english: bool = False) -> str:
+    items = " | ".join(f"[{m.library_name}] {m.path}{_version_note(m.version, english=english)}" for m in group.members)
     return f"{group.number}: {items}"
 
 
@@ -264,9 +286,10 @@ async def _refresh_unlocked(repo: Repository, alerts: _AlertSink | None, library
         if not groups:
             alerts.clear(_alert_key(lid))
             continue
-        detail = "; ".join(_describe(g) for g in groups[:_DETAIL_GROUPS])
-        if len(groups) > _DETAIL_GROUPS:
-            detail += f"; ... (+{len(groups) - _DETAIL_GROUPS})"
+        shown = groups[:_DETAIL_GROUPS]
+        more = f"; ... (+{len(groups) - _DETAIL_GROUPS})" if len(groups) > _DETAIL_GROUPS else ""
+        detail = "; ".join(_describe(g) for g in shown) + more
+        detail_en = "; ".join(_describe(g, english=True) for g in shown) + more  # (fork) 界面为英文时用
         if alerts.raise_alert(
             _alert_key(lid),
             SCAN_ONLY_DUPLICATES_ALERT,
@@ -274,6 +297,7 @@ async def _refresh_unlocked(repo: Repository, alerts: _AlertSink | None, library
             library=names.get(lid, ""),
             count=str(len(groups)),
             detail=detail,
+            detail_en=detail_en,
         ):
             logger.warning(
                 "scan-only library has duplicate numbers",

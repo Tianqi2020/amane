@@ -175,7 +175,8 @@
     "uniqueItems": "各项不能重复",
     "type": "类型错误",
     "enum": "必须是允许的取值之一",
-    "format": "格式不正确"
+    "format": "格式不正确",
+    "required": "必填"
   },
   "toast": {
     "scrapeStarted": "刮削任务已加入队列",

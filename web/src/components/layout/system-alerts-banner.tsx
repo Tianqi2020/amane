@@ -23,7 +23,7 @@ import { isRecord } from "@/lib/utils";
  * (fork) 角落小窗等确认 (`corner_window_required`): 「打开验证窗口」在屏幕角落开小窗, 过了或超时才返回; 过了后端清掉这条告警.
  */
 export function SystemAlertsBanner() {
-  const { t } = useTranslation("common");
+  const { t, i18n } = useTranslation("common");
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { data } = useSystemAlerts();
@@ -91,7 +91,7 @@ export function SystemAlertsBanner() {
           title={alertTitle(t, alert)}
         >
           <Group gap="sm" justify="space-between" wrap="wrap">
-            <Text size="sm">{alertBody(t, alert)}</Text>
+            <Text size="sm">{alertBody(t, alert, i18n.language)}</Text>
             <AlertActions
               alert={alert}
               retrying={retry.isPending}
@@ -196,7 +196,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   });
 }
 
-function alertBody(t: CommonT, alert: SystemAlertResponse): string {
+function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): string {
   const site = siteLabel(alert);
   if (alert.code === "background_failure") {
     // (fork)
@@ -264,8 +264,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
     });
   }
   if (alert.code === "scan_only_duplicates") {
+    // (fork) 清单里的版本说明由后端拼好, 中英各一份.
+    const english = language?.startsWith("en") ? alert.params.detail_en : undefined;
     return t("systemAlerts.scanOnlyDuplicates.body", {
-      detail: alert.params.detail ?? "",
+      detail: english ?? alert.params.detail ?? "",
     });
   }
   if (alert.code === "missing_files_held") {

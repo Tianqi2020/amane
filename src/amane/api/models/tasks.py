@@ -329,11 +329,11 @@ class TaskBatchRequest(BaseModel):
     @model_validator(mode="after")
     def _exclusive_scope(self) -> Self:
         if self.task_ids is not None and (self.status is not None or self.type is not None):
-            raise ValueError("task_ids 与 status/type 不能同时指定")
+            raise ValueError("指定了任务就不能再按状态或类型筛选")
         if self.task_ids is not None and self.group_id is not None:  # (fork)
-            raise ValueError("task_ids 与 group_id 不能同时指定")
+            raise ValueError("指定了任务就不能再指定任务组")
         if self.include_descendants and (self.action != TaskBatchAction.CANCEL or self.task_ids is None):  # (fork)
-            raise ValueError("include_descendants 只能用于按 task_ids 取消")
+            raise ValueError("连子任务一起取消, 只能用于逐个指定任务时")
         return self
 
 
@@ -448,9 +448,9 @@ class ScrapeRequest(BaseModel):
     @model_validator(mode="after")
     def _check_source(self) -> Self:
         if self.number is None and self.media_id is None:
-            raise ValueError("Either 'number' or 'media_id' must be provided")
+            raise ValueError("「番号」和「媒体文件 ID」至少填一个")
         if self.legacy_nfo and self.media_id is None:
-            raise ValueError("'legacy_nfo' requires 'media_id'")
+            raise ValueError("要读旧 NFO, 需要填「媒体文件 ID」")
         if self.parts and "no_organize" not in self.model_fields_set:
             self.no_organize = True  # (fork) 按部分重刮是修补, 不顺带排整理 (整理只由用户本人发起)
         return self
@@ -536,7 +536,7 @@ class ConfirmAllSubmission(StrictSubmission):
     def _require_confirm(self) -> Self:
         if self.confirm_all or getattr(self, "dry_run", False) or not self._whole_library():
             return self
-        hint = "请带 confirm_all 或先 dry_run" if hasattr(self, "dry_run") else "请带 confirm_all"
+        hint = "请勾选「确认全库」或先预演" if hasattr(self, "dry_run") else "请勾选「确认全库」"
         raise ValueError(f"范围为空会改全库, {hint}")
 
 
@@ -742,7 +742,7 @@ class RetranslateRequest(BaseModel):
     @model_validator(mode="after")
     def _require_confirm(self) -> Self:
         if self.library_id is None and self.metadata_ids is None and not self.dry_run and not self.confirm_all:
-            raise ValueError("范围为空会改全库, 请带 confirm_all 或先 dry_run")
+            raise ValueError("范围为空会改全库, 请勾选「确认全库」或先预演")
         return self
 
 
