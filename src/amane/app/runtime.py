@@ -18,6 +18,7 @@ from ..account_keys import split_account_key  # (fork) 多账号
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
+from ..concurrency.single_run import SingleRun  # (fork)
 from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
@@ -134,6 +135,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from ..agent import AgentService
+    from ..api.models.cloud115 import Cloud115Status  # (fork)
     from ..compilation.sound.service import SoundService
     from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
     from ..config.manager import SiteAccount  # (fork)
@@ -567,6 +569,8 @@ class AppRuntime:
     """(fork) 115 后台重新打包 (``cloud115/repack/service.py``); 进程级, 热重载不重建."""
     cloud115_jobs: JobService | None = None
     """(fork) 与 115 传输: 弃置包上传与取回 (``cloud115/jobs/service.py``); 进程级, 热重载不重建."""
+    cloud115_status: SingleRun[Cloud115Status] = field(default_factory=lambda: SingleRun("cloud115 status"))
+    """(fork) 115 页的状态汇总要读好几遍索引: 同时来的请求合成一份算."""
     transcode: TranscodeService | None = None
     """(fork) 视频转码 (``transcode/service.py``); 进程级, 热重载不重建."""
     sound: SoundService | None = None

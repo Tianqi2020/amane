@@ -82,6 +82,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from ...cloud115.api import Cloud115Api
+    from ...config import ConfigManager
+    from ...db import Repository
 
 logger = structlog.get_logger()
 
@@ -171,7 +173,11 @@ def _trust(item: Cloud115FileItem) -> int:
 
 
 @router.get("/status")
-async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
+async def cloud115_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Cloud115Status:
+    return await runtime.cloud115_status.run(lambda: _status(repo, config))
+
+
+async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
     cfg = config.hot.cloud115
     latest = await repo.cloud115_latest_scan()
     finished = await repo.cloud115_latest_scan(finished=True)
