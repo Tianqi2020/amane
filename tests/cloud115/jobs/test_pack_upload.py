@@ -228,7 +228,6 @@ async def test_a_pack_moved_but_not_indexed_is_not_sent_again(film: Film, monkey
     await until(lambda: film.bench.service.offline)
     assert broke
     sent = film.bench.courier.uploads
-    there = film.bench.on_cloud()
 
     await film.bench.service.resume()
     again = await film.bench.settled(job)
