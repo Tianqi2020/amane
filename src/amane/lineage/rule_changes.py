@@ -279,6 +279,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="re-actor-alias-junk",
+        title="别名清洗: 说明、年龄、番号、混着别的文字的丢掉, 带年份的出处注记与黑话括号去掉",
+        effective_at=datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
