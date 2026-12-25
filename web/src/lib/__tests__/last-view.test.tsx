@@ -246,7 +246,7 @@ describe("有页签的页面: 各页签记各的", () => {
   });
 });
 
-describe("转码与订阅的筛选 (R-58: 浏览类要记)", () => {
+describe("转码与订阅的筛选 (浏览类要记)", () => {
   it.each([
     ["/transcode", { status: "queued" }],
     ["/transcode", { tab: "originals", show: "all" }],

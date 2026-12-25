@@ -142,7 +142,7 @@ function EnableForumModal({
 export function ForumDownloadsTab() {
   const { t } = useTranslation(["forum", "common", "tasks"]);
   const queryClient = useQueryClient();
-  // (fork) R-58: 浏览类页面记页签与筛选
+  // (fork) 浏览类页面记页签与筛选
   const [view, setView] = useLocalEnumPref<View>("forum.downloads.view", VIEWS, "active");
   const query = useQuery({
     ...listDownloadsOptions(

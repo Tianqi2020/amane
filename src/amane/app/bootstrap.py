@@ -685,7 +685,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     except Exception:
         logger.warning("manual genre mapping audit failed", exc_info=True)
 
-    # (fork, 12-21 系列门槛) 补算存量系列的激活状态; 须先于 worker
+    # (fork) 系列门槛: 补算存量系列的激活状态; 须先于 worker
     await steps.run("series_activation", "启动时系列激活状态没补算成", partial(backfill_series_state, repo), None)
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.

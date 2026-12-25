@@ -6,7 +6,7 @@ from amane import task_outcome
 from amane.db import Repository
 from amane.db.models import TaskStatus, TaskType
 from amane.handlers.protocol import TaskResult
-from tests.test_a3_wiring import _run_once
+from tests.test_failure_handling_wired import _run_once
 
 
 @pytest.mark.asyncio(loop_scope="function")

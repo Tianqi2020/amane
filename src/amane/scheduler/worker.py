@@ -122,7 +122,7 @@ SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 # 被中断 (优雅关停或强杀重启) 后放回队列自动重跑的类型白名单: 只收「重跑无害」的, 每个类型写明理由 (逐个核对过处理器的副作用).
 # 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回; 不在表里的类型标 FAILED, 交人工处理.
 # (fork) 整理不收: 落盘只由用户本人发起, 被中断的整理记失败并进告警栏, 不自动重排.
-# 不收的类型逐个写在下面的 ``NO_REQUEUE_REASONS`` (两张表合起来须覆盖全部任务类型, ``tests/scheduler/test_a3_requeue_coverage.py`` 核对).
+# 不收的类型逐个写在下面的 ``NO_REQUEUE_REASONS`` (两张表合起来须覆盖全部任务类型, ``tests/scheduler/test_requeue_coverage.py`` 核对).
 REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",

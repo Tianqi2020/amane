@@ -131,7 +131,7 @@ class TestQueue:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_manual_retranslate_waits_while_the_model_service_is_down(repo: Repository) -> None:
-    """(fork) 横幅说任务停在队列里: 手动重译 (只重做翻译) 在服务没起时不认领, 恢复后接着做 (审计翻译组 7)."""
+    """(fork) 横幅说任务停在队列里: 手动重译 (只重做翻译) 在服务没起时不认领, 恢复后接着做."""
 
     class _Ok(TaskHandler):
         payload_type = dict

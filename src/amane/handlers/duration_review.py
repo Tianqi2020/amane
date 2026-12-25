@@ -198,7 +198,7 @@ async def retry_released(repo: Repository) -> list[int]:
 async def restore_held_organize(repo: Repository) -> int:
     """(fork) 启动时补存量: 当初整理被待审挡下、现在待审已撤的文件, 只进告警栏, 返回个数.
 
-    整理只由用户本人发起 (D-01 / R-52): 这里不排任何整理任务.
+    整理只由用户本人发起: 这里不排任何整理任务.
     """
     passed: list[int] = []
     for media, _payload in await repo.organize_held_by_identity():

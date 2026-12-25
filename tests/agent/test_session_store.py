@@ -124,7 +124,7 @@ async def test_session_store_row_roundtrip(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("running", [True, False])
 def test_turn_killed_midway_is_marked_interrupted_on_reopen(tmp_path: Path, running: bool) -> None:
-    """(fork) 回合中途进程被杀: 重开后落一条「中断」, 只落一次; 正常结束的不落 (审计翻译组 6)."""
+    """(fork) 回合中途进程被杀: 重开后落一条「中断」, 只落一次; 正常结束的不落."""
     store = SessionStore(tmp_path / "s")
     store.set_turn_running(True)
     asyncio.run(store.append_row(UserMessageRow(type="user_message", text="在吗", message_id="u1")))

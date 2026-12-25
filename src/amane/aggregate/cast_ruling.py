@@ -2,7 +2,7 @@
 
 在主合并、共演补充之后跑一次, 拿全部网上来源 (旧 NFO 不算) 重新核对名单与共演记录.
 
-**别的组没列她、几个非官方组名单完全相同但没有她、她的资料页作品表里没有这部片, 都不是反证** (用户 B-25 / B-26 / B-32: 人是真的、没有硬依据就收,
+**别的组没列她、几个非官方组名单完全相同但没有她、她的资料页作品表里没有这部片, 都不是反证** (取舍原则: 人是真的、没有硬依据就收,
 DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉一位只凭下面之一**, 依据记在 ``reason``:
 
 1. ``official_complete``: 官方名单完整且人数对上 (片名写明的人数; 「单体作品」分类只说明主演一位, 配角照样有, 不算人数), 里面没有她;
@@ -622,7 +622,7 @@ def rule_cast(
         name = str(entry["name"])
         if entry["status"] not in ("pending", "adopted") or name in listed or film.has(name, listed):
             continue
-        # 只有 JavLibrary 列的留待审不结案 (R-04)
+        # 只有 JavLibrary 列的留待审不结案
         if entry.get("reason") != "reference_only" and (reason := rejection(name)):
             entry.update(status="withdrawn", reason=reason)
 
@@ -635,7 +635,7 @@ def rule_cast(
         elif current["status"] in ("pending", "adopted") and current.get("reason") != "reference_only":
             current.update(status="pending", reason="mirror_unchecked")
 
-    # 影片来源都没列、演员资料页有本片: 只有一个页面写的也能用 (B-25), 有反证才不补 (待审或结案, 都记下原因).
+    # 影片来源都没列、演员资料页有本片: 只有一个页面写的也能用, 有反证才不补 (待审或结案, 都记下原因).
     # 记录里的来源组按 ``actor_identity.source_group`` 算
     joining: list[PagePerson] = []
     for person in (p for p in pages if not p.mentioned_by):
