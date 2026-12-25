@@ -109,6 +109,11 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [focusId, setFocusId] = useState<number | null>(null);
   const films = useFilmSelection(); // (fork) 逐部勾选取消
+  /** (fork) 换筛选或视图: 回第一页并清空勾选, 否则看不见的行也会被「取消所选」取消. */
+  const resetList = () => {
+    setPage(1);
+    films.setSelected(new Set());
+  };
   const { data, isLoading } = useQuery(
     listTaskGroupTasksOptions({
       path: { group_id: group.id },
@@ -228,7 +233,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
           getLabel={(v) => (v === "all" ? t("groups.view.all") : t("groups.view.films"))}
           onChange={(v) => {
             setView(v);
-            setPage(1);
+            resetList();
           }}
         />
         {((group.translation_failed ?? 0) > 0 || translationFailedOnly) && (
@@ -237,7 +242,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             icon={<IconLanguageOff size={14} />}
             onToggle={() => {
               setTranslationFailedOnly(!translationFailedOnly);
-              setPage(1);
+              resetList();
             }}
           >
             {t("translationFailed.filter")}
@@ -249,7 +254,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             icon={<IconPlugConnectedX size={14} />}
             onToggle={() => {
               setRescueFailedOnly(!rescueFailedOnly);
-              setPage(1);
+              resetList();
             }}
           >
             {t("rescueFailed.filter")}
@@ -261,7 +266,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
           icon={<IconAlertTriangle size={14} />}
           onToggle={() => {
             setWarningsOnly(!warningsOnly);
-            setPage(1);
+            resetList();
           }}
         >
           {t("warnings.filter")}

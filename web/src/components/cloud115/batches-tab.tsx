@@ -37,15 +37,20 @@ export function Cloud115BatchesTab() {
   });
   const { undo } = useCloud115Tasks();
   const [opened, setOpened] = useState<Cloud115BatchItem | null>(null);
-  if (query.error) return <QueryError error={query.error} onRetry={() => void query.refetch()} />;
+  // 刷新失败时手头的旧数据照常列出, 错误摆在上面.
+  const failure = query.error != null && (
+    <QueryError error={query.error} onRetry={() => void query.refetch()} />
+  );
   if (!query.data)
     return (
-      <Center>
-        <Loader size="sm" />
-      </Center>
+      failure || (
+        <Center>
+          <Loader size="sm" />
+        </Center>
+      )
     );
   const { items, total } = query.data;
-  if (total === 0) return <EmptyState message={t("batches.empty")} />;
+  if (total === 0) return failure || <EmptyState message={t("batches.empty")} />;
   const blocked =
     status.data?.login == null || status.data.scanning || status.data.applying || undo.isPending;
   const askUndo = (batch: number) => {
@@ -60,6 +65,7 @@ export function Cloud115BatchesTab() {
   };
   return (
     <>
+      {failure}
       <Table.ScrollContainer minWidth={640}>
         <Table verticalSpacing="xs">
           <Table.Thead>

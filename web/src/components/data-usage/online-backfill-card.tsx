@@ -34,7 +34,8 @@ export function OnlineBackfillCard() {
   const [share, setShare] = useState<number | string>("");
   const { data, error, refetch } = useQuery({
     ...getBackfillStatusOptions(),
-    refetchInterval: (query) => (query.state.data?.running ? 5000 : false),
+    // 后端的全库盘点缓存 60 秒, 轮询更密只会让盘点不停重做.
+    refetchInterval: (query) => (query.state.data?.running ? 60_000 : false),
   });
   const invalidates = [getBackfillStatusQueryKey()];
   const start = useAppMutation({ mutationOptions: startBackfillMutation(), invalidates });

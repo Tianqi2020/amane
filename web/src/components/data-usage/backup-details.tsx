@@ -441,15 +441,15 @@ export function BackupDetails() {
   const { t } = useTranslation("dataUsage");
   const { data, error, refetch } = useQuery(listDatabaseBackupsOptions());
 
-  if (error) {
-    return (
-      <QueryError error={error} title={t("backups.loadError")} onRetry={() => void refetch()} />
-    );
-  }
-  if (!data) return <Loader size="sm" />;
+  // (fork) 刷新失败时手头的旧数据照常列出, 错误摆在上面.
+  const failure = error != null && (
+    <QueryError error={error} title={t("backups.loadError")} onRetry={() => void refetch()} />
+  );
+  if (!data) return failure || <Loader size="sm" />;
 
   return (
     <Stack gap="xs" data-testid="backup-details">
+      {failure}
       <Text size="xs" c="dimmed">
         {t(data.cleanup_enabled ? "backups.lossOnly" : "backups.paused")}
       </Text>

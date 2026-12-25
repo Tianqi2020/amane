@@ -126,4 +126,36 @@ describe("类别改动", () => {
     await screen.findByText("映射到: 类别甲 (ジャンル)");
     expect(screen.getByText("保留为独立分类")).toBeTruthy();
   });
+
+  it("刷新失败时旧记录照常列出, 错误摆在上面", async () => {
+    const routes: Record<string, unknown> = {
+      "/api/genres/changes": [
+        {
+          id: 1,
+          log: "tag_translation",
+          actor: "ui",
+          source_name: "某标签",
+          change: "changed",
+          before: null,
+          after: { translated: "译名甲" },
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+      "/api/genres": { items: [] },
+    };
+    serve(routes);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await renderAt(
+      "/page",
+      <QueryClientProvider client={client}>
+        <GenreCanonBody />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "类别改动" }));
+    await screen.findByText("某标签");
+    delete routes["/api/genres/changes"];
+    await client.refetchQueries();
+    expect(await screen.findByRole("button", { name: "重试" })).toBeTruthy();
+    expect(screen.getByText("某标签")).toBeTruthy();
+  });
 });

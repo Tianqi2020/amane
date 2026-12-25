@@ -91,9 +91,11 @@ export function DependencyStatus({ onOpenLog }: { onOpenLog: (name: string) => v
       </Center>
     );
   }
-  if (error || !data) {
-    return <QueryError title={t("loadError")} error={error} onRetry={() => void refetch()} />;
-  }
+  // 刷新失败时手头的旧数据照常列出, 错误摆在上面.
+  const failure = (
+    <QueryError title={t("loadError")} error={error} onRetry={() => void refetch()} />
+  );
+  if (!data) return failure;
 
   const time = (value: string) =>
     new Date(value).toLocaleString(i18n.language, { dateStyle: "medium", timeStyle: "short" });
@@ -112,6 +114,7 @@ export function DependencyStatus({ onOpenLog }: { onOpenLog: (name: string) => v
 
   return (
     <Stack gap="md">
+      {error && failure}
       <TabToolbar
         start={
           <Text size="sm" c="dimmed">

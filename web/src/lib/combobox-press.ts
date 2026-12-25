@@ -14,14 +14,16 @@ export function submitOptionOnPressBlur(event: PointerEvent<HTMLElement>) {
   // 捕获阶段在 React 处理失焦 (关下拉) 之前, 这时选项还在, 点击能走到它的 onClick.
   const onBlur = () => {
     if (submitted) return;
+    // 先置真再点: 自己发的这一下也走下面的 onClick.
     submitted = true;
     option.click();
   };
   // 松开时若选项还没卸载, 浏览器会再给一次真的点击: 已经选过, 不能再切换回去.
+  // 先到的是点击时也记为已选: onChange 里移走焦点不能再点一次.
   const onClick = (click: MouseEvent) => {
-    if (submitted && click.isTrusted && option.contains(click.target as Node)) {
-      click.stopPropagation();
-    }
+    if (!option.contains(click.target as Node)) return;
+    if (submitted && click.isTrusted) click.stopPropagation();
+    submitted = true;
   };
   const stop = () => {
     window.removeEventListener("blur", onBlur, true);
