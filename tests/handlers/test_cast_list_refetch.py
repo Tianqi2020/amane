@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.db.models import TaskStatus, TaskType
-from amane.db.repos.rule_reruns import RuleRecompute
+from amane.db.repos.rule_reruns import RERUN_ALREADY_QUEUED, RuleRecompute
 from amane.handlers import ScrapePayload
 from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun
 from amane.handlers.rule_rerun import pending_movie_rules
@@ -167,3 +167,16 @@ async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(
 
     monkeypatch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))  # 上一组做完了
     assert await hook._advance_movies(store, set(done)) == {"a3-nagae-rental"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rerun_group_tells_already_queued_from_previous_still_running(repo: Repository) -> None:
+    """任务全部复用了别处已排的: 返回 ``RERUN_ALREADY_QUEUED``, 当已排上; 上一组没做完: 仍返回 ``None``."""
+    payload = {"actor_id": 7, "offline": True}
+    await repo.create_task(TaskType.ACTOR_SCRAPE, payload)
+    again = [(TaskType.ACTOR_SCRAPE, dict(payload))]
+
+    assert await repo.create_rerun_group("actor_rule_rerun", ["r1"], again) == RERUN_ALREADY_QUEUED
+    assert await repo.rerun_groups("actor_rule_rerun", ["r1"]) == []  # 不留空组
+    assert await repo.create_rerun_group("x", ["r1"], [(TaskType.ACTOR_SCRAPE, {"actor_id": 8})]) is not None
+    assert await repo.create_rerun_group("x", ["r2"], again) is None
