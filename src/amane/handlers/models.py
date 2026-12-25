@@ -845,8 +845,20 @@ class SourcesBackfillPayload(BaseModel):
     )
 
 
+class PagesCheckRescrapeSpec(BaseModel):  # (fork)
+    """核对完按站补抓 (字段同 ``POST /sources/pages-check/rescrape`` 的请求)."""
+
+    category: str
+    site: str
+    limit: int = Field(ge=1, le=500)
+
+
 class SourcesPagesCheckPayload(BaseModel):
-    """页面原文对账 (只读, 只写任务结果): ``page_fetches`` 里记着的页面哈希在原文库里有没有正文, 当前快照有没有页面. 只经 `POST /sources/pages-check` 提交."""
+    """页面原文对账 (只写任务结果): ``page_fetches`` 里记着的页面哈希在原文库里有没有正文, 当前快照有没有页面. 经 `POST /sources/pages-check` 提交; 带 ``rescrape`` 的经 `POST /sources/pages-check/rescrape` 提交."""
+
+    rescrape: PagesCheckRescrapeSpec | None = Field(
+        default=None, exclude_if=lambda v: v is None, description="核对完对缺口影片排单站刮削 (不整理)"
+    )  # (fork)
 
 
 class PagesCheckItemRow(BaseModel):
@@ -868,6 +880,9 @@ class SourcesPagesCheckResult(BaseModel):
         default_factory=list, description="明细 (每类最多 500 条, 完整列表走接口分页)"
     )
     pages_without_store: bool = Field(default=False, description="没接原文库, 无法核对")
+    rescrape_submitted: int | None = Field(
+        default=None, exclude_if=lambda v: v is None, description="按站补抓排了几部; 只核对的任务没有"
+    )  # (fork)
 
 
 class LineageBackfillPayload(BaseModel):
@@ -2719,7 +2734,7 @@ class ReviewRejudgePayload(BaseModel):
     dry_run: bool = Field(
         default=False,
         exclude_if=lambda v: not v,
-        description="只预估: 待审行很多 (超过 1000) 时预估改在任务里做, 不写任何东西, 结果里带 ``preview``",
+        description="只预估 (预估接口超时未算完时的任务, 或它的重试), 不写任何东西, 结果里带 ``preview``",
     )  # (fork)
     all_samples: bool = Field(
         default=False, exclude_if=lambda v: not v, description="预估时每种结果列出全部样例"

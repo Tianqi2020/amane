@@ -235,10 +235,15 @@ async def load_series_census(session: AsyncSession, *, fresh: bool = False) -> S
         records = (
             await connection.execute(_ROWS_SQL, {"nfo": str(SiteName.LOCAL_NFO), "nfo_lang": f"{SiteName.LOCAL_NFO}:%"})
         ).all()
-        film_rows = [(n, st, pb, _json_list(d), r) for n, st, pb, d, r in (await connection.execute(_FACTS_SQL)).all()]
+        fact_records = (await connection.execute(_FACTS_SQL)).all()
         catalog_rows = (await connection.execute(_CATALOG_SQL)).all()
-        census = census_from_rows(
-            _rows_from_sql(records), canon_key_function(canon), film_rows=film_rows, catalog_rows=catalog_rows
-        )
+
+        def build() -> SeriesCensus:  # (fork) 只读上面取出的纯数据行, 放线程: 首次要算两秒以上
+            film_rows = [(n, st, pb, _json_list(d), r) for n, st, pb, d, r in fact_records]
+            return census_from_rows(
+                _rows_from_sql(records), canon_key_function(canon), film_rows=film_rows, catalog_rows=catalog_rows
+            )
+
+        census = await asyncio.to_thread(build)
         _CACHE[engine] = (time.monotonic(), census)
         return census

@@ -5,10 +5,9 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import TaskStatus, TaskType
-from ...handlers import ScrapePayload, SourcesBackfillPayload, SourcesPagesCheckPayload
-from ...handlers.models import PagesCheckItemRow
-from ...parsing import ContentType
+from ...db.models import TaskType
+from ...handlers import SourcesBackfillPayload, SourcesPagesCheckPayload
+from ...handlers.models import PagesCheckItemRow, PagesCheckRescrapeSpec
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...sources import runtime as sources_runtime
 from ...sources.pages_check import (
@@ -276,9 +275,9 @@ async def source_pages_check_items(
 
 @router.post("/pages-check/rescrape", status_code=202)
 async def rescrape_pages_check_items(
-    req: PagesCheckRescrapeRequest, repo: RepoDep, runtime: RuntimeDep
+    req: PagesCheckRescrapeRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> PagesCheckRescrapeResponse:
-    """按站补抓核对出的缺口 (会联网, 由用户在界面点): 对影片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
+    """按站补抓核对出的缺口 (会联网, 由用户在界面点): 提交一个页面核对任务, 核对完对影片排刮削 (排了几部见任务结果), 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
     只补影片 (演员快照不在此列); 同一部片只排一次, 已有排队中或运行中的刮削的番号跳过. 每次最多 ``limit`` 部 (默认 50, 上限 500).
     账号被站点临时停用或登录熔断时直接拒绝 (409), 同补抓站点缺口."""
     if req.category not in RESCRAPABLE:
@@ -296,35 +295,12 @@ async def rescrape_pages_check_items(
     store = sources_runtime.get_store()
     if store is None:
         raise HTTPException(status_code=503, detail="来源库未启用")
-    report = await check_pages(store, category=req.category, site=req.site, limit=None)
-    ids: list[int] = []
-    for item in report.items:
-        if item.subject_kind == "movie" and item.metadata_id is not None and item.metadata_id not in ids:
-            ids.append(item.metadata_id)
-    active = {
-        (str(t.payload.get("number")), str(t.payload.get("variant") or ""))
-        for t in await repo.find_tasks(task_types=[TaskType.SCRAPE], statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING])
-    }
-    payloads: list[ScrapePayload] = []
-    for metadata_id in ids:
-        if len(payloads) >= req.limit:
-            break
-        meta = await repo.get_metadata(metadata_id)
-        if meta is None or (meta.number, meta.variant or "") in active:
-            continue
-        payloads.append(
-            ScrapePayload(
-                number=meta.number,
-                content_type=ContentType(meta.content_type),
-                variant=meta.variant or "",
-                fresh_sites=[base],
-                only_sites=[base],
-                no_organize=True,
-            )
-        )
-    if req.dry_run:  # (fork)
-        return PagesCheckRescrapeResponse(submitted=len(payloads), task_ids=[])
-    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads) if payloads else []
-    task_ids = [t.id for t in tasks if t.id is not None]
-    logger.info("pages check rescrape submitted", site=req.site, category=req.category, submitted=len(task_ids))
-    return PagesCheckRescrapeResponse(submitted=len(task_ids), task_ids=task_ids)
+    task = await repo.create_task(  # (fork) 全量核对要几十秒: 核对与排刮削都在任务里做
+        TaskType.SOURCES_PAGES_CHECK,
+        SourcesPagesCheckPayload(
+            rescrape=PagesCheckRescrapeSpec(category=req.category, site=req.site, limit=req.limit)
+        ),
+        priority=interactive_priority(config.hot, TaskType.SOURCES_PAGES_CHECK),
+    )
+    assert task.id is not None
+    return PagesCheckRescrapeResponse(task_id=task.id)

@@ -97,6 +97,7 @@ from .sound import SoundFile, SoundRepoMixin  # (fork) 合集识别的声纹
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
+from .task_inline import InlineTasksRepoMixin  # (fork)
 from .task_transient import TaskTransientRepoMixin  # (fork)
 from .tasks import TasksRepoMixin
 from .transcode import TranscodeRepoMixin  # (fork) 视频转码
@@ -158,6 +159,7 @@ __all__ = [
     "ImageReviewGroupRows",
     "ImageReviewRow",
     "ImageReviewsRepoMixin",
+    "InlineTasksRepoMixin",  # (fork)
     "JavlibrarySyncRepoMixin",
     "LedgerEntry",
     "LibrariesRepoMixin",

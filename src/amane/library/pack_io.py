@@ -125,7 +125,9 @@ def draft_pack(
     )
 
 
-def _digest(source: Path, cancel: threading.Event, copy_to: Path | None = None) -> RarSum:
+def _digest(
+    source: Path, cancel: threading.Event, copy_to: Path | None = None, on_chunk: Callable[[], None] | None = None
+) -> RarSum:
     """读一遍 ``source`` 得出 SHA-1 与字节数, 要换名字的顺手写一份到 ``copy_to``."""
     digest = hashlib.sha1(usedforsecurity=False)
     size = 0
@@ -137,6 +139,8 @@ def _digest(source: Path, cancel: threading.Event, copy_to: Path | None = None) 
             size += len(chunk)
             if out is not None:
                 out.write(chunk)
+            if on_chunk is not None:
+                on_chunk()
     return RarSum(digest.hexdigest().upper(), size)
 
 
@@ -321,8 +325,9 @@ def remove_pack(path: Path) -> None:
     fsops.remove(path, missing_ok=True, kind=outputs.OutputKind.OTHER, own_new_file=True)
 
 
-def sha1_of(path: Path, cancel: threading.Event) -> str:
-    return _digest(path, cancel).sha1
+def sha1_of(path: Path, cancel: threading.Event, on_chunk: Callable[[], None] | None = None) -> str:
+    """``on_chunk``: 每读完一块调一次 (fork)."""
+    return _digest(path, cancel, on_chunk=on_chunk).sha1
 
 
 def measure_pack(path: Path, cancel: threading.Event | None = None) -> PackFile:

@@ -105,6 +105,12 @@ class _SilentFeedHttp:
         raise RequestError(url, RequestFailure(kind=FailureKind.CURL, message="test stub"))
 
 
+@pytest.fixture(autouse=True)
+def _inline_preview_stays_synchronous(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 重审预估默认不转后台 (机器忙时 2 秒会超); 测超时的用例自己改小."""
+    monkeypatch.setattr("amane.api.routes.review_rejudge.ASYNC_PREVIEW_SECONDS", 60)
+
+
 @pytest.fixture
 def app(tmp_path: Path):
     data_dir = tmp_path / "data"

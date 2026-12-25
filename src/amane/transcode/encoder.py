@@ -163,8 +163,9 @@ def score(
     threads: int,
     *,
     shape: tuple[int, int] | None = None,
+    report: str = SCORES_NAME,
 ) -> list[str | Path]:
-    """两边各取 ``count`` 帧逐帧比, 结果写进当前文件夹的 ``SCORES_NAME`` (路径里的冒号在滤镜参数里要转义, 因此只写文件名).
+    """两边各取 ``count`` 帧逐帧比, 结果写进当前文件夹的 ``report`` (路径里的冒号在滤镜参数里要转义, 因此只写文件名).
 
     ``shape``: 被比的那一份画面大小与原档 (``video``) 不同时给出.
     """
@@ -180,7 +181,7 @@ def score(
         (
             side(f"0:{tested.stream}", shape or own, "tested"),
             side(f"1:{original.stream}", own, "original"),
-            f"[tested][original]libvmaf={options}:log_fmt=json:log_path={SCORES_NAME}:shortest=1",
+            f"[tested][original]libvmaf={options}:log_fmt=json:log_path={report}:shortest=1",
         )
     )
     return [
@@ -190,12 +191,15 @@ def score(
     ]
 
 
-def decode(tools: Tools, path: Path, *, hardware_decode: bool) -> list[str | Path]:
+def decode(tools: Tools, path: Path, *, hardware_decode: bool, mp4: bool) -> list[str | Path]:
     """把画面从头解到尾."""
+    # ffmpeg 9.1 对同时有章节和 mov_text 字幕的 MP4 报章节的告警, 章节另外核对. 这个选项只有 MP4 的读取器认.
+    chapters = ("-ignore_chapters", "1") if mp4 else ()
     fast = ("-hwaccel", "cuda") if hardware_decode else ()
     # 时间全部重排: 输出端对时间的抱怨会和解码错误混在一起.
     timing = ("-vf", "settb=1/1000,setpts=N", "-enc_time_base", "1:1000", "-fps_mode", "passthrough")
-    return [*(tools.ffmpeg, *_QUIET, *_PROGRESS, *fast, "-i", path, "-map", "0:v:0", *timing), "-f", "null", "-"]
+    read = (*fast, *chapters, "-i", path)
+    return [*(tools.ffmpeg, *_QUIET, *_PROGRESS, *read, "-map", "0:v:0", *timing), "-f", "null", "-"]
 
 
 def frame_in(line: str) -> int | None:

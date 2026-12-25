@@ -19,7 +19,7 @@ FACTS = MediaFacts(size=100, duration=10.0, video=VIDEO)
 def test_hardware_decoding_is_optional(hardware: bool) -> None:
     frames = Frames(range(300), Fraction(1, 30), Fraction(0), Fraction(30))
     made = encode(TOOLS, Path("a.mp4"), Path("b"), FACTS, frames, (0, 30), nvenc(VIDEO, 27), hardware_decode=hardware)
-    assert ("-hwaccel" in made, "-hwaccel" in decode(TOOLS, Path("a.mp4"), hardware_decode=hardware)) == (
+    assert ("-hwaccel" in made, "-hwaccel" in decode(TOOLS, Path("a.mp4"), hardware_decode=hardware, mp4=True)) == (
         hardware,
         hardware,
     )
@@ -30,3 +30,8 @@ def test_scoring_uses_the_set_number_of_threads(threads: int) -> None:
     scene = Scene(Path("a.mp4"), 0, Fraction(0))
     made = score(TOOLS, scene, scene, VIDEO, 30, threads)
     assert any(f"n_threads={threads}:" in str(part) for part in made)
+
+
+def test_only_mp4_is_told_to_ignore_chapters() -> None:
+    assert "-ignore_chapters" in decode(TOOLS, Path("a.part"), hardware_decode=False, mp4=True)
+    assert "-ignore_chapters" not in decode(TOOLS, Path("a.part"), hardware_decode=False, mp4=False)

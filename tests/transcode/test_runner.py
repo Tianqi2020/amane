@@ -3,27 +3,47 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
+import sys
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.concurrency import detached
+from amane.concurrency.detached import Stalled
 from amane.config.manager import TranscodeConfig
 from amane.db.repos import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStep
-from amane.transcode.probe import read_facts
-from amane.transcode.records import MARK, NotWorthIt, TranscodeTrouble, TranscodeWaits, plan_of
-from amane.transcode.runner import Source, Transcoder
+from amane.library.presence import RootState
+from amane.transcode import runner
+from amane.transcode.encoder import Scene, Tools, decode
+from amane.transcode.probe import Frames, MediaFacts, VideoFacts, read_facts
+from amane.transcode.process import ToolStalled, run_tool
+from amane.transcode.records import (
+    MARK,
+    Chunk,
+    NotWorthIt,
+    TranscodePlan,
+    TranscodeTrouble,
+    TranscodeWaits,
+    plan_of,
+)
+from amane.transcode.runner import Hung, Source, Transcoder
 
-from .conftest import x265
+from .conftest import stuck_stat, x265
 
 if TYPE_CHECKING:
+    import threading
+
     from amane.db.repository import Repository
-    from amane.transcode.encoder import Tools
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+_VIDEO = VideoFacts(index=0, codec="h264", width=320, height=180, frame_rate="30", time_base="1/30")
 
 
 def _transcoder(repo: Repository, tools: Tools, tmp_path: Path, kind: type[Transcoder] = Transcoder) -> Transcoder:
@@ -210,3 +230,147 @@ async def test_held_films_wait(repo: Repository, tools: Tools, film: Path, tmp_p
     await repo.add_processing_holds([HoldEntry("ABC-123")])
     with pytest.raises(TranscodeWaits):
         await _transcoder(repo, tools, tmp_path).run(await _job(repo, film))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="别的系统可以覆盖打开着的文件")
+async def test_a_held_chunk_gets_another_name(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    """放下的进程还开着原来那一段时, 重编的换一个名字."""
+    transcoder = _transcoder(repo, tools, tmp_path)
+    transcoder.work.mkdir(parents=True)
+    held = transcoder.work / f"{0:09d}.chunk"
+    held.write_bytes(b"left behind")
+    with held.open("rb"):
+        job = await transcoder.run(await _job(repo, film))
+    assert job.step == TranscodeStep.PLACED
+    assert [bool(chunk.name) for chunk in plan_of(job).chunks] == [True, False, False]
+
+
+_LOST = TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, "编码失败")
+
+
+async def test_a_disconnected_drive_is_not_a_missing_source(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """断线时读取立刻报错 (不是卡住), 不能记成原档没了."""
+    transcoder = _transcoder(repo, Tools(Path("ffmpeg"), Path("ffprobe")), tmp_path)
+    job = TranscodeJob(origin=TranscodeOrigin.PICKED, source=str(tmp_path / "no.mp4"), source_size=1, source_mtime_ns=1)
+    with pytest.raises(TranscodeTrouble) as gone:
+        await transcoder.open(job)
+    assert gone.value.problem is TranscodeProblem.GONE
+
+    monkeypatch.setattr(runner, "probe_root", lambda _root: RootState.UNREACHABLE)
+    with pytest.raises(Stalled):
+        await transcoder.open(job)
+
+
+async def test_a_source_that_cannot_be_looked_at_is_not_missing(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "a.mp4"
+    path.write_bytes(b"x")
+    real = Path.stat
+
+    def stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self == path:
+            raise OSError(59, "网络错误")
+        return real(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    job = TranscodeJob(origin=TranscodeOrigin.PICKED, source=str(path), source_size=1, source_mtime_ns=1)
+    with pytest.raises(Stalled):
+        await _transcoder(repo, Tools(Path("ffmpeg"), Path("ffprobe")), tmp_path).open(job)
+
+
+@pytest.mark.parametrize("error", [_LOST, OSError(59, "网络错误")])
+async def test_failing_on_a_lost_drive_is_not_the_files_fault(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    async def fails(_self: Transcoder, _job: TranscodeJob) -> TranscodeJob:
+        raise error
+
+    monkeypatch.setattr(Transcoder, "_run", fails)
+    transcoder = _transcoder(repo, Tools(Path("ffmpeg"), Path("ffprobe")), tmp_path)
+    job = TranscodeJob(origin=TranscodeOrigin.PICKED, source=str(tmp_path / "a.mp4"), source_size=1, source_mtime_ns=1)
+    with pytest.raises(TranscodeTrouble):
+        await transcoder.run(job)
+    monkeypatch.setattr(runner, "probe_root", lambda _root: RootState.UNREACHABLE)
+    with pytest.raises(Stalled):
+        await transcoder.run(job)
+
+
+async def test_yielding_again_and_again_leaves_no_pile_of_files(repo: Repository, tmp_path: Path) -> None:
+    """每次让出显卡、暂停、重启都换一套临时文件名, 上一次的要清掉, 编好的各段留着."""
+
+    class Interrupted(Transcoder):
+        async def open(self, job: TranscodeJob) -> Source:
+            return Source(Path(job.source), None, None)  # type: ignore[arg-type]
+
+        def _target(self, job: TranscodeJob, facts: MediaFacts) -> Path:
+            return self.output / "a.mp4"
+
+        async def _encode(self, job: TranscodeJob, source: Source) -> TranscodeJob:
+            for name in (f"000009000.{self._token}.part", f"sample.{self._token}.chunk", "scores.1.json"):
+                (self.work / name).write_bytes(b"left")
+            raise RuntimeError("让出显卡")
+
+    plan = TranscodePlan(
+        chunks=[Chunk(first=0, count=9000, size=1), Chunk(first=9000, count=1, size=1, name="b.chunk")]
+    )
+    row = TranscodeJob(
+        origin=TranscodeOrigin.PICKED,
+        step=TranscodeStep.CHOSEN,
+        source=str(tmp_path / "a.mp4"),
+        source_size=1,
+        source_mtime_ns=1,
+        plan=plan.model_dump(mode="json"),
+    )
+    [job] = await repo.add_transcode_jobs([row])
+    work = tmp_path / "out" / "amane-transcode" / "1"
+    work.mkdir(parents=True)
+    for name in ("000000000.chunk", "b.chunk"):
+        (work / name).write_bytes(b"x")
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            await _transcoder(repo, Tools(Path("ffmpeg"), Path("ffprobe")), tmp_path, Interrupted).run(job)
+        assert len(list(work.iterdir())) == 5
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+async def test_a_hung_program_is_not_blamed_on_a_drive_that_answers(
+    repo: Repository, tmp_path: Path, abandoned: bool
+) -> None:
+    path = tmp_path / "a.mp4"
+    path.write_bytes(b"x")
+    transcoder = _transcoder(repo, Tools(Path("ffmpeg"), Path("ffprobe")), tmp_path)
+    if not abandoned:
+        await transcoder._still_there(ToolStalled(1), path)
+        return
+    with pytest.raises(Hung):
+        await transcoder._still_there(ToolStalled(1, abandoned=True), path)
+
+
+async def test_a_hung_program_on_a_silent_drive_is_the_drive(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    """两个盘都要看: 比较时卡住的可能是片库那一份所在的盘."""
+    source, tested = tmp_path / "a.mp4", tmp_path / "lib.mp4"
+    source.write_bytes(b"x")
+    monkeypatch.setattr(detached, "_THERE_S", 0.3)
+    stuck_stat(monkeypatch, tested, hang)
+    transcoder = _transcoder(repo, Tools(Path("ffmpeg"), Path("ffprobe")), tmp_path)
+
+    async def stuck(*_: object, **__: object) -> None:
+        raise ToolStalled(1)
+
+    monkeypatch.setattr(runner, "run_tool", stuck)
+    facts = MediaFacts(size=1, duration=1.0, video=_VIDEO)
+    frames = Frames(range(30), Fraction(1, 30), Fraction(0), Fraction(30))
+    with pytest.raises(Stalled) as caught:
+        await transcoder.score(Scene(tested, 0, Fraction(0)), Source(source, facts, frames), (0, 30))
+    assert not isinstance(caught.value, Hung)
+
+
+async def test_a_decode_of_an_mp4_with_chapters_and_subtitles_is_quiet(tools: Tools, film: Path) -> None:
+    """``film`` 同时有章节和 mov_text 字幕: ffmpeg 9.1 不带 ``-ignore_chapters`` 时报章节的告警."""
+    _, said = await run_tool(decode(tools, film, hardware_decode=False, mp4=True))
+    assert said == ""

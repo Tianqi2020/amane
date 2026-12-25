@@ -791,16 +791,12 @@
       "rescrape": {
         "button": "Re-fetch {{site}}",
         "title": "Re-fetch pages",
-        "message": "{{count}} films will be re-fetched from {{site}} (goes online; nothing is filed or organized).",
-        "capped": "At most {{limit}} at a time; click again after this run.",
+        "message": "Re-fetch the films behind these {{num}} missing pages from {{site}} (goes online; nothing is filed or organized). Films already queued are skipped.",
+        "capped": "At most {{limit}} films at a time; click again after this run.",
         "confirm": "Start",
-        "submitted": "Submitted {{count}}",
-        "nothing": "No films to re-fetch",
-        "submitted_one": "Submitted {{count}}",
-        "submitted_other": "Submitted {{count}}",
-        "message_one": "{{count}} film will be re-fetched from {{site}} (goes online; nothing is filed or organized).",
-        "message_other": "{{count}} films will be re-fetched from {{site}} (goes online; nothing is filed or organized)."
+        "submitted": "Submitted. The task result shows how many films were queued."
       },
+      "rescrapeSubmitted": "Queued {{num}} film(s) for re-scrape",
       "totals": "{{category}} {{value}}",
       "category": {
         "hash_only_unchanged": "Hash only (content unchanged, normal)",

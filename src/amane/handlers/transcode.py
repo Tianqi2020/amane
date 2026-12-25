@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..cloud115.holds import HoldsUnavailable
+from ..concurrency.detached import Stalled
 from ..transcode.folders import BadFolder, outside_libraries
 from ..transcode.records import TranscodeWaits
 from ..transcode.replace import CannotReplace, Replacer
@@ -52,7 +53,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
             replacer = Replacer(self._repo, self._locks, keep)
             for index, job_id in enumerate(job_ids):
                 await self._one(replacer.restore if payload.restore else replacer.replace, job_id, index)
-        except (BadFolder, HoldsUnavailable) as exc:
+        except (BadFolder, HoldsUnavailable, Stalled) as exc:
             return TaskResult(False, result=result, error=str(exc))
         await self.report_progress(result.total, result.total)
         error = "都没换成, 原因见结果" if result.problems and not result.replaced else None

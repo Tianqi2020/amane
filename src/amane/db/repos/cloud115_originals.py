@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,7 +29,7 @@ from .base import RepositoryMixinBase, chunks
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
 
-    from sqlalchemy import ColumnElement
+    from sqlalchemy import ColumnElement, Row
 
 _REPLACEABLE = (Cloud115OriginalStatus.PENDING, Cloud115OriginalStatus.PROBLEM)
 """还没动过 115 的行: 盘点后跟着索引更新, 旧文件不在了就删掉."""
@@ -143,8 +144,55 @@ def _values(seed: OriginalSeed) -> dict[str, object]:
 
 def _flag(row: Cloud115Original, seed: OriginalSeed) -> None:
     """待处理的一份一看就有问题时直接标出来; 用户说过照样做的不标."""
-    if row.status == Cloud115OriginalStatus.PENDING and seed.problem is not None and seed.problem not in row.accepted:
+    if _flaggable(row.status, row.accepted, seed):
         row.status, row.problem, row.detail = Cloud115OriginalStatus.PROBLEM, seed.problem, seed.detail
+
+
+def _flaggable(status: str, accepted: Sequence[str], seed: OriginalSeed) -> bool:
+    return status == Cloud115OriginalStatus.PENDING and seed.problem is not None and seed.problem not in accepted
+
+
+_SYNC_COLUMNS = (
+    "id",
+    "source_id",
+    "status",
+    "step",
+    "accepted",
+    "number",
+    "number_picked",
+    "match_key",
+    "cd",
+    "version",
+    "version_folder",
+    "origin",
+    "path",
+    "size",
+    "packing",
+    "sources",
+)
+"""``_would_change`` 要看的列: 要比对的 (``_values``) 加上决定走哪个分支的."""
+
+
+def _would_change(row: Row, seed: OriginalSeed | None) -> bool:
+    """这一行同步时会不会被改或删; 分支与 ``cloud115_sync_originals`` 里写入的一一对应 (宁可多判, 不漏判)."""
+    if seed is not None and row.status in _FINISHED:
+        return True
+    if row.status not in _REPLACEABLE or row.step == Cloud115OriginalStep.PLACED:
+        return False
+    if seed is None or row.match_key != seed.match_key or _contents(row.sources) != _contents(seed.sources):
+        return True
+    values = _values(seed)
+    return {name: getattr(row, name) for name in values} != values or _flaggable(row.status, row.accepted, seed)
+
+
+def _changing(rows: Sequence[Row], by_id: dict[str, OriginalSeed]) -> list[tuple[int, OriginalSeed | None]]:
+    """挑出要改的行; 已有行对应的挑选结果从 ``by_id`` 里拿掉, 剩下的是新增."""
+    changing: list[tuple[int, OriginalSeed | None]] = []
+    for row in rows:
+        seed = by_id.pop(row.source_id, None)
+        if _would_change(row, seed):
+            changing.append((row.id, seed))
+    return changing
 
 
 class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
@@ -161,10 +209,17 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         """按索引更新: 新挑出的加进来, 没动过的跟着索引改 (番号改了就重新来), 不再挑中的删掉. 做了一半与做完的不动."""
         by_id = {seed.source_id: seed for seed in seeds}
         now = datetime.now(UTC)
+        columns = [col(getattr(Cloud115Original, name)) for name in _SYNC_COLUMNS]
         async with self._write_session() as session:
-            rows = (await session.exec(select(Cloud115Original))).all()
-            for row in rows:
-                seed = by_id.pop(row.source_id, None)
+            light = (await (await session.connection()).execute(sa_select(*columns))).all()
+            # 上万行里通常只有个别要改: 比对放线程, 只给要改的取 ORM 对象.
+            changing = await asyncio.to_thread(_changing, light, by_id)
+            loaded: dict[int | None, Cloud115Original] = {}
+            for chunk in chunks([row_id for row_id, _ in changing]):
+                stmt = select(Cloud115Original).where(col(Cloud115Original.id).in_(chunk))
+                loaded.update({row.id: row for row in (await session.exec(stmt)).all()})
+            for row_id, seed in changing:
+                row = loaded[row_id]
                 if seed is not None and row.status in _FINISHED:  # 换包撤销过, 旧文件又回来了: 不自己再换一遍
                     row.status, row.step, row.detail = (
                         Cloud115OriginalStatus.IGNORED,

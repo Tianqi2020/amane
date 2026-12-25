@@ -52,6 +52,8 @@ class Chunk(BaseModel, frozen=True):
     """第一帧."""
     count: int
     size: int
+    name: str = ""
+    """文件名; 空 = 按 ``first`` 起的默认名. 默认名被放下的进程占着时换一个."""
 
 
 class Compared(BaseModel, frozen=True):
@@ -102,6 +104,8 @@ class TranscodePlan(BaseModel):
     whole: bool = False
     """不分段, 一次编完."""
     chunks: list[Chunk] = Field(default_factory=list)
+    hangs: int = 0
+    """程序连续几次卡死 (盘有回应). 编好一段或重试时归零."""
     anyway: bool = False
     """省得少也照样转."""
     result: MediaFacts | None = None

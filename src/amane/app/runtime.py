@@ -1337,7 +1337,7 @@ def build_handlers(
             factory=factory,
             hot_source=hot_source,
         ),
-        TaskType.SOURCES_PAGES_CHECK: SourcesPagesCheckHandler(),  # (fork)
+        TaskType.SOURCES_PAGES_CHECK: SourcesPagesCheckHandler(repo),  # (fork)
         TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(repo, translation_cache),  # (fork)
         TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
         TaskType.OUTPUTS_STALE_CHECK: OutputsStaleCheckHandler(

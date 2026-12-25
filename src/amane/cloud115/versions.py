@@ -136,6 +136,8 @@ class Versions:
             e.transcoded.casefold(): (e, True) for e in self._entries.values()
         }
         self._rules = rules
+        self._word_hits: dict[tuple[str, tuple[str, ...]], tuple[_Entry | None, bool]] = {}
+        """``_by_words`` 的结果, 按 (文字, 登记项名字): 上万个文件只有上千个不同的文件夹名. 随实例一起丢弃."""
 
     @classmethod
     def from_config(cls, cfg: Cloud115Config) -> Versions:
@@ -169,6 +171,14 @@ class Versions:
     def _by_words(self, text: str, entries: Iterable[_Entry]) -> tuple[_Entry | None, bool]:
         """命中识别词的登记项, 词长的优先, 单说「破解」的让位给别的; 第二项为真 = 几个不同的项一样长, 定不了."""
         folded = text.casefold()
+        entries = tuple(entries)
+        key = (folded, tuple(entry.name for entry in entries))
+        if (found := self._word_hits.get(key)) is None:
+            found = self._word_hits[key] = self._match_words(folded, entries)
+        return found
+
+    @staticmethod
+    def _match_words(folded: str, entries: tuple[_Entry, ...]) -> tuple[_Entry | None, bool]:
         hits = [(length, entry) for entry in entries if (length := entry.hit(folded))]
         hits = [hit for hit in hits if hit[1].name != CRACKED] or hits
         if not hits:

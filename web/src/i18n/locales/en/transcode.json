@@ -33,7 +33,8 @@
     "low_memory": "Not enough memory, continues when some is free",
     "gpu_busy": "Translation or upscaling is using the GPU, continues afterwards",
     "preparing": "Getting ffmpeg ready",
-    "working": "Transcoding"
+    "working": "Transcoding",
+    "no_response": "Waiting: a drive is not responding"
   },
   "stopped": {
     "bad_folder": "The output folder is not usable",
@@ -73,7 +74,8 @@
     "low_quality": "The quality target was not met",
     "small_saving": "Saves too little",
     "target_taken": "The output folder already has a file with this name",
-    "no_folder": "The output folder is not usable"
+    "no_folder": "The output folder is not usable",
+    "no_response": "Drive not responding"
   },
   "verdict": {
     "absent": "Not in the library",

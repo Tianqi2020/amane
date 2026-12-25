@@ -19,6 +19,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 
 from .editions import SPECIAL_SUFFIXES, special_title
 from .work_number import canonical_number, limited_edition_numbers
@@ -272,7 +273,11 @@ def editions_of(found: Mapping[str, Edition]) -> dict[str, list[tuple[str, Editi
     return grouped
 
 
-def other_edition_numbers(entries: Iterable[CatalogEntry]) -> set[str]:
+def other_edition_numbers(entries: Iterable[CatalogEntry]) -> frozenset[str]:
     """清单里不算独立作品的番号 (规范写法): 其它发行形态, 加上沿用的 DK / TK 限定版判定."""
-    rows = list(entries)
-    return set(classify_editions(rows)) | limited_edition_numbers(row.number for row in rows)
+    return _other_edition_numbers(tuple(entries))
+
+
+@lru_cache(maxsize=4096)  # (fork) 系列总览每次对每个清单都要算, 作品没变结果就不变; 键就是全部输入.
+def _other_edition_numbers(rows: tuple[CatalogEntry, ...]) -> frozenset[str]:
+    return frozenset(classify_editions(rows)) | limited_edition_numbers(row.number for row in rows)

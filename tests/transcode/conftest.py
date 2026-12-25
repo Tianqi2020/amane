@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 import pytest
 import pytest_asyncio
 
+from amane.concurrency import detached
+from amane.transcode import replace
 from amane.transcode.encoder import Tools
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from amane.db.repository import Repository
     from amane.transcode.probe import VideoFacts
 
@@ -68,3 +74,62 @@ def film(tools: Tools, tmp_path_factory: pytest.TempPathFactory) -> Path:
     cmd += ["-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text", target]
     subprocess.run(cmd, check=True)
     return target
+
+
+@pytest.fixture
+def hang() -> Iterator[threading.Event]:
+    """没有响应的盘: 用它 ``wait()`` 的调用不返回, 直到测试结束. 兜底 15 秒放开, 修复失效时测试失败而不是挂住."""
+    release = threading.Event()
+    timer = threading.Timer(15, release.set)
+    timer.daemon = True
+    timer.start()
+    yield release
+    release.set()
+    timer.cancel()
+    detached._ABANDONED.clear()
+    replace._RUNNING.clear()
+
+
+def stuck_stat(monkeypatch: pytest.MonkeyPatch, target: Path, release: threading.Event) -> None:
+    """``target`` 的 ``stat`` 不返回."""
+    real = Path.stat
+
+    def stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self == target:
+            release.wait()
+        return real(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+
+class _Silent:
+    def __init__(self, release: threading.Event) -> None:
+        self.release = release
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    def __iter__(self) -> Iterator[str]:
+        self.release.wait()
+        return iter(())
+
+
+class Unkillable:
+    """顶替 ``subprocess.Popen``: 不理会结束, 不输出, 直到 ``release``."""
+
+    def __init__(self, release: threading.Event) -> None:
+        self.release, self.stdout = release, _Silent(release)
+        self.killed = threading.Event()
+
+    def __call__(self, *_: object, **__: object) -> Self:
+        return self
+
+    def kill(self) -> None:
+        self.killed.set()
+
+    def wait(self) -> int:
+        self.release.wait()
+        return 1

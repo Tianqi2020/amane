@@ -9,13 +9,16 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .process import ToolFailed, run_tool
+from ..concurrency.detached import Stalled
+from .process import ToolFailed, ToolStalled, run_tool
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
 _MICRO = 1_000_000
+_HEADER_PATIENCE_S = 600.0
+"""读文件头最多多久."""
 HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
 
 
@@ -176,7 +179,9 @@ def parse_report(text: str) -> MediaFacts:
 async def read_facts(ffprobe: Path, path: Path) -> MediaFacts:
     cmd = [ffprobe, "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", path]
     try:
-        text, _ = await run_tool(cmd)
+        text, _ = await run_tool(cmd, patience=_HEADER_PATIENCE_S)
+    except ToolStalled as exc:
+        raise Stalled(path) from exc
     except ToolFailed as exc:
         raise Unreadable(str(exc)) from exc
     return parse_report(text)
@@ -277,6 +282,8 @@ async def read_frames(ffprobe: Path, path: Path, facts: MediaFacts) -> Frames:
     cmd += ["-show_entries", "packet=pts,size,flags", "-of", "csv=p=0", path]
     try:
         await run_tool(cmd, on_line=note)
+    except ToolStalled as exc:
+        raise Stalled(path) from exc
     except ToolFailed as exc:
         raise Unreadable(str(exc)) from exc
     total = len(times) + unknown
