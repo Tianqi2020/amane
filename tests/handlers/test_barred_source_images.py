@@ -100,13 +100,13 @@ async def test_offline_adopt_withdraws_images_of_the_excluded_site(
     first = await repo.get_metadata_by_number(NUMBER, "")
     assert first is not None and conflict_barred(first.raw[BUS])
     # 以前 (这个站还没被排除时) 写进库的图片
-    await repo.upsert_metadata(
-        number=NUMBER,
-        thumb_urls=["http://dmm/t.jpg", "http://javbus/t.jpg"],
-        poster_urls=["http://dmm/p.jpg", "http://javbus/p.jpg"],
-        extrafanart_urls={"dmm": ["http://dmm/e1.jpg"], "javbus": ["http://javbus/e1.jpg"]},
-        locked_fields=["thumb_urls", "poster_urls", "extrafanart"] if locked else [],
-    )
+    before: dict[str, Any] = {
+        "thumb_urls": ["http://dmm/t.jpg", "http://javbus/t.jpg"],
+        "poster_urls": ["http://dmm/p.jpg", "http://javbus/p.jpg"],
+        "extrafanart_urls": {"dmm": ["http://dmm/e1.jpg"], "javbus": ["http://javbus/e1.jpg"]},
+        "locked_fields": ["thumb_urls", "poster_urls", "extrafanart"] if locked else [],
+    }
+    await repo.upsert_metadata(number=NUMBER, **before)
     adopt = ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
     result = await _handler(repo, resource_store).handle(adopt)
     assert result.success
