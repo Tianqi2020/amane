@@ -184,7 +184,7 @@ async def test_mirror_row_adds_person_ids_without_a_database(sources: SourcesSto
 
 
 def test_rule_rerun_reparses_the_sites_of_pending_rules() -> None:
-    sites = reparse_sites(["a3-parsers"], RULE_CHANGES)
+    sites = reparse_sites(["PR425-parsers"], RULE_CHANGES)
 
     assert sites[0] == "r18dev"
     assert set(sites) <= set(SUPPORTED_SITES)
@@ -278,4 +278,11 @@ def test_withdrawing_people_added_from_actor_pages_is_not_held() -> None:
     detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": ["架空花子"]}}
 
     assert fewer_actors(detail, ["actors"], ["架空月子", "架空星子"]) is False
+    assert fewer_actors(detail, ["actors"], ["架空月子"]) is True
+
+
+def test_a_real_loss_is_held_while_a_page_added_person_stays() -> None:
+    """(fork) 补进来的人重算后还在, 别人丢了: 补进来的人两边都不算, 照样扣下."""
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": ["架空花子", "架空月子"]}}
+
     assert fewer_actors(detail, ["actors"], ["架空月子"]) is True

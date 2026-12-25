@@ -84,22 +84,20 @@ def film_has_problems(meta: Metadata, unmasked: Sequence[tuple[str, str]], targe
 
 
 async def repair_plot_entities(repo: Repository) -> int:
-    """现行简介里没解码的字符实体直接解码写回. 返回改了几部."""
-    ids = sorted(await repo.live_metadata_ids())
-    held = await repo.held_metadata_ids(ids)
+    """现行简介里没解码的字符实体直接解码写回. 返回改了几部.
+
+    不等规则重跑: 库里先筛出候选, 写的时候在同一事务里核对简介没变 (被别处改过的不覆盖)."""
+    rows = await repo.plot_entity_candidates()
+    held = await repo.held_metadata_ids([meta_id for meta_id, _ in rows])
     fixed = 0
-    for meta_id in ids:
-        meta = None if meta_id in held else await repo.get_metadata(meta_id)
-        if meta is None or not meta.plot or not has_entity(meta.plot):
+    for meta_id, old in rows:
+        if meta_id in held or not has_entity(old):
             continue
-        if str(MetadataField.PLOT) in (meta.locked_fields or []):
-            continue
-        plot = normalize_long_text(meta.plot)
-        if plot == meta.plot:
+        plot = normalize_long_text(old)
+        if plot == old:
             continue
         async with lineage_write("entity_repair", note="简介里的字符实体解码"):
-            await repo.update_metadata(meta_id, plot=plot)
-        fixed += 1
+            fixed += await repo.replace_plot_if_unchanged(meta_id, old, plot)
     return fixed
 
 

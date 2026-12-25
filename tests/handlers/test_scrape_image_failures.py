@@ -10,7 +10,7 @@ from amane import task_issues
 from amane.aggregate.models import AggregatedMetadata
 from amane.enums import MetadataField
 from amane.handlers import ScrapePayload
-from amane.handlers.models import CacheKind, ScrapePart
+from amane.handlers.models import ScrapePart
 from amane.handlers.scrape import _image_fields_failed
 from amane.parsing import ContentType
 from tests.handlers.test_scrape_parts import _DIRS, _env, _meta, _new_task, _recorder, _Site  # noqa: F401
@@ -116,29 +116,3 @@ async def test_a_failed_still_does_not_hold_back_the_new_cover(
     await env.run(use_cache=set())
 
     assert (await _meta(repo)).thumb_urls == ["local:http://a/2.jpg"]
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_cached_rescrape_does_not_add_refs_the_library_never_recorded(
-    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """快照里有、库里没记链接的站 (当初请求过没采用的兜底站): 走缓存重刮不添上; 库里记着的留着."""
-    env = _env(repo, resource_store, monkeypatch, javdb=_Site("title"))
-    await env.run()
-    first = await _meta(repo)
-    page = "https://site.example.test/x"
-    snapshot = {"number": "MIDV-123", "source_url": page, "external_id": "x-1"}
-    raw = {**first.raw, "javbus": snapshot}
-    cache = {CacheKind.metadata, CacheKind.trans}
-    await repo.upsert_metadata(number="MIDV-123", content_type=ContentType.CENSORED, raw=raw)
-
-    await env.run(parts={ScrapePart.metadata}, use_cache=cache)
-
-    after = await _meta(repo)
-    assert "javbus" in after.raw and "javbus" not in after.source_urls and "javbus" not in after.external_ids
-
-    await repo.upsert_metadata(
-        number="MIDV-123", content_type=ContentType.CENSORED, source_urls={**after.source_urls, "javbus": page}
-    )
-    await env.run(parts={ScrapePart.metadata}, use_cache=cache)
-    assert (await _meta(repo)).source_urls.get("javbus") == page

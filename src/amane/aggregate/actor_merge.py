@@ -129,6 +129,8 @@ class ActorEntity:
     """(fork) 实体的展示名、别名与各资料页的主名和别名 (认改名, ``cast_ruling``); 只在给了本片番号时查."""
     identity_verified: bool = False
     """(fork) 唯一命中的实体有身份核对已采用的资料页 (``cast_ruling`` 整份采用名单时要它); 只在给了本片番号时查."""
+    birthday: str = ""
+    """(fork) 唯一命中的实体的生日 (``cast_ruling`` 分两个名相同的人用); 只在给了本片番号时查."""
 
 
 def settle_by_film_pages(

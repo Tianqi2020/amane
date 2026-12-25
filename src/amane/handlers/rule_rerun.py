@@ -159,7 +159,8 @@ def fewer_actors(detail: Mapping[str, Any], changed: Collection[str], expected: 
         names = (str(item.get("name", "")) if isinstance(item, Mapping) else str(item) for item in items)
         return {match_key(cleaned) for name in names for cleaned in clean_cast_names(name)}
 
-    return len(people(diff.get("candidate"))) < len(people(diff.get("stored")) - people(list(expected)))
+    ignored = people(list(expected))
+    return len(people(diff.get("candidate")) - ignored) < len(people(diff.get("stored")) - ignored)
 
 
 async def adopt_followups(

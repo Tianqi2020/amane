@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import threading
-from typing import TYPE_CHECKING
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import pytest_asyncio
@@ -154,3 +155,27 @@ async def test_plot_entities_are_decoded_in_place_without_a_model(repo: Reposito
         assert ENTITY_REPAIR_ID in await rerun_rule_ids(store)
     finally:
         await store.close()
+
+
+@pytest.mark.asyncio
+async def test_entity_repair_keeps_a_plot_written_meanwhile(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """读到旧简介之后、写回之前别处换了新简介: 不用旧的盖掉; 没被改的照常解码."""
+    # 写入时会解一层实体, 库里还留一层
+    ids = [(await repo.upsert_metadata(number, plot="旧的&amp;amp;简介")).id for number in ("ABC-001", "ABC-002")]
+    assert all(i is not None for i in ids)
+    real = translation_rejudge.lineage_write
+    raced: list[int] = []
+
+    @asynccontextmanager
+    async def racing(*args: str, **kwargs: str) -> AsyncIterator[None]:
+        if not raced:
+            raced.append(1)
+            async with real("manual", note="t"):
+                await repo.update_metadata(cast("int", ids[0]), plot="别处刚写的新简介")
+        async with real(*args, **kwargs):
+            yield
+
+    monkeypatch.setattr(translation_rejudge, "lineage_write", racing)
+    assert await translation_rejudge.repair_plot_entities(repo) == 1
+    metas = [await repo.get_metadata(cast("int", i)) for i in ids]
+    assert [m.plot for m in metas if m is not None] == ["别处刚写的新简介", "旧的&简介"]

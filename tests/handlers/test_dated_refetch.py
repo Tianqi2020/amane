@@ -33,7 +33,7 @@ async def test_nagae_rule_refetches_only_films_dated_by_nagae(repo: Repository) 
         await repo.upsert_metadata(number=number, **extra)
     await repo.add_processing_holds([HoldEntry("ZZT-004")], initialize=True)
 
-    await FacetRuleRerun(repo, lambda: None)._queue_refetch({"a3-nagae-rental"})
+    await FacetRuleRerun(repo, lambda: None)._queue_refetch({"PR425-nagae-rental"})
 
     tasks = await repo.rerun_tasks(REFETCH_SOURCE)
     assert [t.payload["number"] for t in tasks] == ["ZZT-001"]
@@ -42,5 +42,5 @@ async def test_nagae_rule_refetches_only_films_dated_by_nagae(repo: Repository) 
 
 
 def test_nagae_rule_is_registered() -> None:
-    change = next(c for c in RULE_CHANGES if c.id == "a3-nagae-rental")
+    change = next(c for c in RULE_CHANGES if c.id == "PR425-nagae-rental")
     assert change.subject == "movie" and change.refetch == ("nagae",)

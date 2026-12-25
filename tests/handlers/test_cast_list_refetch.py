@@ -15,9 +15,9 @@ from amane.crawlers.http import CapturedPage
 from amane.crawlers.models import MediaMetadata
 from amane.db.models import TaskStatus, TaskType
 from amane.db.repos.rescue_failures import NAMED_ASK, RescueOutcome
-from amane.db.repos.rule_reruns import RuleRecompute
+from amane.db.repos.rule_reruns import RERUN_ALREADY_QUEUED, RuleRecompute
 from amane.handlers import ScrapePayload
-from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun
+from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun, _ActorStep
 from amane.handlers.rescue_backoff import schedule_backoff_retries
 from amane.handlers.rescue_failures import schedule_recovered_retries
 from amane.handlers.rule_rerun import pending_movie_rules
@@ -59,7 +59,7 @@ async def test_queued_refetch_really_asks_the_site_that_once_said_no(
     create = AsyncMock(return_value=1)
     monkeypatch.setattr(repo, "create_rerun_group", create)
     monkeypatch.setattr(repo, "rerun_groups", AsyncMock(return_value=[]))
-    await FacetRuleRerun(repo, lambda: None)._queue_refetch({"a3-cast2"})
+    await FacetRuleRerun(repo, lambda: None)._queue_refetch({"PR425-cast2"})
     assert create.await_args is not None
     ((task_type, data),) = create.await_args.args[2]
     assert task_type is TaskType.SCRAPE
@@ -72,7 +72,7 @@ async def test_queued_refetch_really_asks_the_site_that_once_said_no(
 
 
 def test_old_answers_of_the_site_no_longer_count() -> None:
-    change = next(c for c in RULE_CHANGES if c.id == "a3-cast2")
+    change = next(c for c in RULE_CHANGES if c.id == "PR425-cast2")
     assert invalid_before("sougouwiki_film") >= change.effective_at
 
 
@@ -81,7 +81,7 @@ async def test_refetch_is_queued_before_the_rule_is_marked_done(
     repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """排补取时中断: 登记不算做完, 下次接着排."""
-    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"a3-cast2"}), "run", None)
+    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"PR425-cast2"}), "run", None)
     monkeypatch.setattr(repo, "rule_recomputes", AsyncMock(return_value=[recompute]))
     hook = FacetRuleRerun(repo, lambda: None)
     mark = AsyncMock()
@@ -90,7 +90,7 @@ async def test_refetch_is_queued_before_the_rule_is_marked_done(
 
     with pytest.raises(RuntimeError):
         store: Any = SimpleNamespace(path="unused")
-        await hook._advance_movies(store, {c.id for c in RULE_CHANGES if c.id != "a3-cast2"})
+        await hook._advance_movies(store, {c.id for c in RULE_CHANGES if c.id != "PR425-cast2"})
 
     mark.assert_not_awaited()
 
@@ -102,20 +102,20 @@ async def test_refetch_is_not_queued_twice(repo: Repository, monkeypatch: pytest
     monkeypatch.setattr(repo, "films_waiting_for_cast_list", AsyncMock(return_value=films))
     hook = FacetRuleRerun(repo, lambda: None)
 
-    await hook._queue_refetch({"a3-cast2"})
+    await hook._queue_refetch({"PR425-cast2"})
     for task in await repo.rerun_tasks(REFETCH_SOURCE):
         assert task.status is TaskStatus.QUEUED
     monkeypatch.setattr(repo, "rerun_active", AsyncMock(return_value=False))
-    await hook._queue_refetch({"a3-cast2"})
+    await hook._queue_refetch({"PR425-cast2"})
 
     assert len(await repo.rerun_tasks(REFETCH_SOURCE)) == 1
-    assert len(await repo.rerun_groups(REFETCH_SOURCE, ["a3-cast2"])) == 1
+    assert len(await repo.rerun_groups(REFETCH_SOURCE, ["PR425-cast2"])) == 1
 
 
 def test_cast_rules_wait_for_the_actor_page_reparse() -> None:
     """出演名单的重算与补取读演员页重解析出的结果: 排在它之后."""
-    assert "a3-cast2" not in pending_movie_rules(set())
-    assert "a3-cast2" in pending_movie_rules({"a3-actor-costars"})
+    assert "PR425-cast2" not in pending_movie_rules(set())
+    assert "PR425-cast2" in pending_movie_rules({"PR425-actor-costars"})
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -168,7 +168,7 @@ async def _queued_sites(repo: Repository) -> dict[str, set[str]]:
     return {t.payload["number"]: set(t.payload["only_sites"]) for t in await repo.rerun_tasks(REFETCH_SOURCE)}
 
 
-_BOTH = {"a3-cast2", "wayback-snapshots"}
+_BOTH = {"PR425-cast2", "wayback-snapshots"}
 _EXPECTED = {"MIDV-001": {"sougouwiki_film", "wayback_dmm"}, "MIDV-002": {"wayback_official"}}
 
 
@@ -206,7 +206,7 @@ async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(repo: Reposit
     try:
         await _waiting_films(repo, sources)
         hook = FacetRuleRerun(repo, lambda: None, get_sources=lambda: sources)
-        assert await hook._queue_refetch({"a3-cast2"})
+        assert await hook._queue_refetch({"PR425-cast2"})
         recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"wayback-snapshots"}), "run", None)
         done = {c.id for c in RULE_CHANGES} - {"wayback-snapshots"}
         store: Any = SimpleNamespace(path="unused")
@@ -225,7 +225,7 @@ async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(repo: Reposit
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_still_underway_while_a_rule_refetch_is_active(repo: Repository, tmp_path: Path) -> None:
-    """登记还没走完、补取还在做: 等整串走完的钩子要继续等; 登记都记完了就不再等."""
+    """补取还在做: 等整串走完的钩子要继续等, 登记都记完了也一样; 补取做完才不再等."""
     sources = SourcesStore(tmp_path / "sources.db", RawPageStore(tmp_path / "raw-pages.db"))
     try:
         await _waiting_films(repo, sources)
@@ -234,9 +234,11 @@ async def test_still_underway_while_a_rule_refetch_is_active(repo: Repository, t
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(hook, "_advance", AsyncMock())  # 这一步排不出别的东西
             assert not await hook.underway()
-            assert await hook._queue_refetch({"a3-cast2"})
+            assert await hook._queue_refetch({"PR425-cast2"})
             assert await hook.underway()
             hook._finished = True
+            assert await hook.underway()  # 登记都记完、补取还在做, 也算没走完
+            patch.setattr(repo, "rerun_active", AsyncMock(return_value=False))  # 补取做完了
             assert not await hook.underway()
     finally:
         await sources.close()
@@ -357,7 +359,7 @@ async def test_named_mark_stays_until_the_site_answers(repo: Repository) -> None
     assert row.wanted == ["plot"]
 
 
-_LIST_AND_DATE = {"a3-cast2", "a3-nagae-rental"}
+_LIST_AND_DATE = {"PR425-cast2", "PR425-nagae-rental"}
 
 
 def _list_and_date_films(monkeypatch: pytest.MonkeyPatch, repo: Repository) -> None:
@@ -376,8 +378,8 @@ async def test_list_and_date_rules_are_queued_together_once(repo: Repository, mo
     """两条登记、几个站一次建成一组; 记完成之前中断重启, 不重排也不漏站."""
     _list_and_date_films(monkeypatch, repo)
     expected = {
-        "MIDV-001": {*_change("a3-cast2").refetch, *_change("a3-nagae-rental").refetch},
-        "MIDV-002": set(_change("a3-nagae-rental").refetch),
+        "MIDV-001": {*_change("PR425-cast2").refetch, *_change("PR425-nagae-rental").refetch},
+        "MIDV-002": set(_change("PR425-nagae-rental").refetch),
     }
     recompute = RuleRecompute(1, TaskStatus.DONE, frozenset(_LIST_AND_DATE), "run", None)
     done = {c.id for c in RULE_CHANGES} - _LIST_AND_DATE
@@ -404,9 +406,9 @@ async def test_date_rule_is_not_done_while_the_list_refetch_is_active(
     """上一组补取还没做完: 这次排不上, 登记不算做完; 做完后再走到就排上."""
     _list_and_date_films(monkeypatch, repo)
     hook = FacetRuleRerun(repo, lambda: None)
-    assert await hook._queue_refetch({"a3-cast2"})
-    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"a3-nagae-rental"}), "run", None)
-    done = {c.id for c in RULE_CHANGES} - {"a3-nagae-rental"}
+    assert await hook._queue_refetch({"PR425-cast2"})
+    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"PR425-nagae-rental"}), "run", None)
+    done = {c.id for c in RULE_CHANGES} - {"PR425-nagae-rental"}
     store: Any = SimpleNamespace(path="unused")
     monkeypatch.setattr(repo, "rule_recomputes", AsyncMock(return_value=[recompute]))
     mark = AsyncMock()
@@ -416,4 +418,47 @@ async def test_date_rule_is_not_done_while_the_list_refetch_is_active(
     mark.assert_not_awaited()
 
     monkeypatch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))  # 上一组做完了
-    assert await hook._advance_movies(store, set(done)) == {"a3-nagae-rental"}
+    assert await hook._advance_movies(store, set(done)) == {"PR425-nagae-rental"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rerun_group_tells_already_queued_from_previous_still_running(repo: Repository) -> None:
+    """任务全部复用了别处已排的: 返回 ``RERUN_ALREADY_QUEUED``, 当已排上; 上一组没做完: 仍返回 ``None``."""
+    payload = {"actor_id": 7, "offline": True}
+    await repo.create_task(TaskType.ACTOR_SCRAPE, payload)
+    again = [(TaskType.ACTOR_SCRAPE, dict(payload))]
+
+    assert await repo.create_rerun_group("actor_rule_rerun", ["r1"], again) == RERUN_ALREADY_QUEUED
+    assert await repo.rerun_groups("actor_rule_rerun", ["r1"]) == []  # 不留空组
+    assert await repo.create_rerun_group("x", ["r1"], [(TaskType.ACTOR_SCRAPE, {"actor_id": 8})]) is not None
+    assert await repo.create_rerun_group("x", ["r2"], again) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rerun_is_not_over_while_the_refetch_is_running(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """联网补取没做完: ``settled`` 假、``underway`` 真 (登记全记下之后也一样); 往下排演员登记不等它; 补取失败了也走得下去."""
+    changes = (_change("PR425-actor-costars"),)
+    done: set[str] = set()
+    monkeypatch.setattr("amane.handlers.facet_rule_rerun.rerun_rule_ids", AsyncMock(side_effect=lambda _: set(done)))
+    store: Any = SimpleNamespace(path="unused")
+    hook = FacetRuleRerun(repo, lambda: store, changes)
+    scrape = ScrapePayload(number="MIDV-001", content_type=ContentType.CENSORED, no_organize=True)
+    await repo.create_rerun_group(REFETCH_SOURCE, ["r1"], [(TaskType.SCRAPE, scrape.model_dump(mode="json"))])
+    actors = AsyncMock(return_value=_ActorStep(blocks=True))
+    monkeypatch.setattr(hook, "_advance_actors", actors)
+    await hook.on_groups([1])
+    actors.assert_awaited()  # 补取在跑也照常往下排
+
+    done.add("PR425-actor-costars")
+    assert not await hook.settled()
+    assert await hook.underway()
+    await hook.on_groups([1])  # 全部记下: 之后不再往下排
+    assert await hook.underway()
+
+    task = await repo.claim_next_task()
+    assert task is not None and task.id is not None
+    await repo.fail_task(task.id, "x")
+    assert await hook.settled()
+    assert not await hook.underway()

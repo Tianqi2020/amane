@@ -8,7 +8,7 @@ from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, func, text, update
+from sqlalchemy import ColumnElement, func, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import select as sa_select  # (fork)
 from sqlalchemy.orm.attributes import flag_modified
@@ -1441,6 +1441,34 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if changed:
             await self.notify_media_changed(metadata_id)
         return metadata
+
+    async def plot_entity_candidates(self) -> list[tuple[int, str]]:
+        """(fork) 未弃置、简介里可能有字符实体 (含全角写错的) 的 ``(id, 简介)``: 只做 SQL 粗筛, 是不是实体由调用方判."""
+        plot = col(Metadata.plot)
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Metadata.id), plot).where(
+                    metadata_not_discarded(),
+                    or_(plot.like("%&%"), plot.like("%＆%")),
+                    or_(plot.like("%;%"), plot.like("%；%")),
+                )
+            )
+            return [(i, text) for i, text in rows.all() if i is not None and text]
+
+    async def replace_plot_if_unchanged(self, metadata_id: int, expected: str, plot: str | None) -> bool:
+        """(fork) 简介还是 ``expected`` 且没锁定才写成 ``plot``; 核对与写入在同一个写事务里. 返回写了没有."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            metadata = await session.get(Metadata, metadata_id)
+            if (
+                metadata is None
+                or metadata.plot != expected
+                or str(MetadataField.PLOT) in (metadata.locked_fields or [])
+            ):
+                return False
+            await self._write_metadata_fields(session, metadata, {"plot": plot}, mode=WriteMode.AUTO)
+            await session.commit()
+            return True
 
     async def settle_nfo_review(
         self,

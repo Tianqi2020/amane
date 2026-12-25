@@ -195,8 +195,6 @@ class AggregateResult:
     stale_fallback_sites: list[str] = field(default_factory=list)
     """重新请求失败、退回使用库里带 ``_stale`` 的旧快照的节点键: 它们进了聚合, 库里保留旧快照并更新 ``_stale``."""
     stale_fallback_keys: list[str] = field(default_factory=list)
-    kept_ref_keys: list[str] = field(default_factory=list)
-    """(fork) 链接 / 站内编号是照库内快照补记的站: 库里原来没记着的应去掉 (当初联网刮削没采用它)."""
     """同 ``stale_fallback_sites`` 但是快照键 (带语言后缀): 第二层按键记哪些快照是复用的旧数据."""
     frozen_sites: list[str] = field(default_factory=list)
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与标记原样保留, 也不记失败."""
