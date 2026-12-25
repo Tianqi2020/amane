@@ -440,5 +440,22 @@
   "settingsForm": {
     "changedElsewhere": "别处刚改过: {{names}}。保存会以页面上的值为准。",
     "nameSeparator": "、"
+  },
+  "form": {
+    "addEntry": "添加条目",
+    "removeNamed": "删除 {{name}}",
+    "notSet": "(未设置)",
+    "clear": "清除",
+    "commaSeparated": "用逗号分隔",
+    "onePerLine": "每行一个值",
+    "addItemHint": "添加一项…",
+    "addItem": "添加一项",
+    "unsupportedField": "不支持的字段",
+    "noItems": "还没有条目",
+    "item": "第 {{n}} 项",
+    "removeItem": "删除第 {{n}} 项",
+    "toggleNavbar": "展开或收起导航栏",
+    "language": "语言",
+    "cropSource": "裁切原图"
   }
 }

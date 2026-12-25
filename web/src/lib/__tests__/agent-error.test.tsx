@@ -11,7 +11,9 @@ vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 describe("agentErrorMessage", () => {
   it("没配置: 说明加去设置的链接", () => {
     render(
-      <MantineProvider>{agentErrorMessage('HTTP 503: {"detail":"助理 Agent 未配置"}')}</MantineProvider>,
+      <MantineProvider>
+        {agentErrorMessage('HTTP 503: {"detail":"助理 Agent 未配置"}')}
+      </MantineProvider>,
     );
     expect(screen.getByText(i18n.t("agent:notConfigured"))).toBeTruthy();
     screen.getByRole("button", { name: i18n.t("agent:toSettings") }).click();

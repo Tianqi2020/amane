@@ -175,14 +175,10 @@ function NavItemLink({
         component={Link}
         to="/meta"
         onClick={(event) =>
-          navItemClick(
-            event,
-            onNavigate,
-            () => {
-              if (listDefaults.meta === undefined && resume("/meta")) return;
-              void navigate({ to: "/meta", search: listDefaults.meta ?? {}, state: NAV_STATE });
-            },
-          )
+          navItemClick(event, onNavigate, () => {
+            if (listDefaults.meta === undefined && resume("/meta")) return;
+            void navigate({ to: "/meta", search: listDefaults.meta ?? {}, state: NAV_STATE });
+          })
         }
         {...shell}
       />
@@ -211,14 +207,10 @@ function NavItemLink({
         component={Link}
         to="/feeds"
         onClick={(event) =>
-          navItemClick(
-            event,
-            onNavigate,
-            () => {
-              if (listDefaults.feeds === undefined && resume("/feeds")) return;
-              void navigate({ to: "/feeds", search: listDefaults.feeds ?? {}, state: NAV_STATE });
-            },
-          )
+          navItemClick(event, onNavigate, () => {
+            if (listDefaults.feeds === undefined && resume("/feeds")) return;
+            void navigate({ to: "/feeds", search: listDefaults.feeds ?? {}, state: NAV_STATE });
+          })
         }
         {...shell}
         activeOptions={{ exact: true, includeSearch: false }}
@@ -298,7 +290,7 @@ function LanguageMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
     <Menu position="bottom-end" shadow="md">
       <Menu.Target>
         <HintedActionIcon
-          label="language"
+          label={t("form.language")}
           variant="subtle"
           color="gray"
           size="lg"
@@ -483,7 +475,7 @@ export function AppShellLayout(): ReactNode {
         <Group h="100%" px="md" gap="sm" wrap="nowrap">
           <Burger opened={mobileOpened} onClick={toggleMobile} hiddenFrom="sm" size="sm" />
           <HintedActionIcon
-            label="toggle navbar"
+            label={t("form.toggleNavbar")}
             variant="subtle"
             color="gray"
             size="lg"

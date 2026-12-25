@@ -1,4 +1,5 @@
 import { Group, ScrollArea, Textarea, TextInput } from "@mantine/core";
+import { useTranslation } from "react-i18next";
 import { IconPlus } from "@tabler/icons-react";
 import type { AnyFieldApi } from "@tanstack/react-form";
 import { useState } from "react";
@@ -133,6 +134,7 @@ function useArrayTextDraft(
 }
 
 function CommaArrayInput({ id, value, onChange }: ArrayInputProps) {
+  const { t } = useTranslation("common"); // (fork)
   const { text, edit, commit } = useArrayTextDraft(value, onChange, parseCommas, joinCommas);
 
   return (
@@ -141,13 +143,14 @@ function CommaArrayInput({ id, value, onChange }: ArrayInputProps) {
       value={text}
       onChange={(e) => edit(e.target.value)}
       onBlur={commit}
-      placeholder="Comma-separated values"
+      placeholder={t("form.commaSeparated")}
     />
   );
 }
 
 /** x-long 的多行列表输入. */
 function MultilineArrayInput({ id, value, onChange }: ArrayInputProps) {
+  const { t } = useTranslation("common"); // (fork)
   const { text, edit, commit } = useArrayTextDraft(value, onChange, parseLines, joinLines);
 
   return (
@@ -156,7 +159,7 @@ function MultilineArrayInput({ id, value, onChange }: ArrayInputProps) {
       value={text}
       onChange={(e) => edit(e.target.value)}
       onBlur={commit}
-      placeholder="One value per line"
+      placeholder={t("form.onePerLine")}
       rows={8}
     />
   );
@@ -171,6 +174,7 @@ interface OrderedArrayBodyProps {
 
 /** x-ordered mode body: draggable chips + add input. Chrome handled by parent. */
 function OrderedArrayBody({ value, onChange, long }: OrderedArrayBodyProps) {
+  const { t } = useTranslation("common"); // (fork)
   const [newItem, setNewItem] = useState("");
   // 触屏设备无法执行 HTML5 拖拽, 窄屏改由上移 / 下移按钮调整顺序.
   const narrow = useNarrowViewport();
@@ -215,11 +219,11 @@ function OrderedArrayBody({ value, onChange, long }: OrderedArrayBodyProps) {
             }
           }}
           onBlur={handleAdd}
-          placeholder="Add item..."
+          placeholder={t("form.addItemHint")}
           style={{ flex: 1 }}
         />
         <HintedActionIcon
-          label="Add item"
+          label={t("form.addItem")}
           variant="default"
           size="sm"
           onClick={handleAdd}

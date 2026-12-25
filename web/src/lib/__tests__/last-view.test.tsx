@@ -271,7 +271,18 @@ describe("页签各有自己地址的页面: 记得上次在哪个页签", () =>
     const at = (path: string) => createRoute({ getParentRoute: () => root, path });
     const router = createRouter({
       routeTree: root.addChildren(
-        ["/meta", "/series-gaps", "/series-gaps/$facetId", "/feeds", "/feeds/sources", "/", "/saved-queries", "/catalog", "/catalog/$kind", "/actors"].map(at),
+        [
+          "/meta",
+          "/series-gaps",
+          "/series-gaps/$facetId",
+          "/feeds",
+          "/feeds/sources",
+          "/",
+          "/saved-queries",
+          "/catalog",
+          "/catalog/$kind",
+          "/actors",
+        ].map(at),
       ),
       history: createMemoryHistory({ initialEntries: ["/actors"] }),
     });
