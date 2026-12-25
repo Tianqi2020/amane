@@ -1053,6 +1053,11 @@ function CompilationSyncCounts({
           pending: result.pending ?? 0,
         })}
       </Text>
+      {(result.covers ?? 0) > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.compilationSync.covers", { films: result.covers })}
+        </Text>
+      )}
     </Stack>
   );
 }

@@ -1,21 +1,24 @@
 """补查计划、取页与 avbase 关系存放."""
 
+import sqlite3
 from collections.abc import Sequence
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
-from amane.compilation.archive import read_archived_pages
+from amane.compilation.archive import _PARSER_VERSION, read_archived_pages
 from amane.compilation.auto import is_due
 from amane.compilation.avbase import AvbaseWork, WorkRef
-from amane.compilation.lookup import Query, plan_lookups, run_lookups, unchecked_members
+from amane.compilation.covers import defer_offer, stored_covers
+from amane.compilation.lookup import Query, plan_cover_lookups, plan_lookups, run_lookups, unchecked_members
 from amane.compilation.models import LibraryFilm
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.net.errors import FailureReason, SourceError
 
-from .fakes import FakeClient, page
+from .fakes import FakeClient, detail, page
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -60,6 +63,13 @@ def test_plan_looks_up_listed_members_first() -> None:
     library = films("BAZX-001", "ETQR-003", "AAA-001", "AAA-002", "AAA-003")
     assert terms(plan_lookups(library, works, {}, now=NOW)) == [("ETQR-1", False), ("ETQR-003", False), ("AAA", True)]
     assert unchecked_members(library, works, {"ETQR-1"}) == {"etqr3": "ETQR-003"}
+
+
+def test_member_listed_with_its_date_is_not_looked_up() -> None:
+    children = (WorkRef("ETQR-1", release="2020-12-18"), WorkRef("ETQR-2"))
+    assert unchecked_members(films("BAZX-001"), [AvbaseWork("BAZX-1", "", children=children)], ()) == {
+        "etqr2": "ETQR-2"
+    }
 
 
 def test_member_known_only_from_another_studio_is_still_looked_up() -> None:
@@ -147,6 +157,77 @@ async def test_store_keeps_the_newest_copy(store: CompilationStore) -> None:
     assert await store.load_works() == [new]
 
 
+DUGA = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+
+
+def test_covers_are_looked_up_again_only_where_not_recorded() -> None:
+    works = [
+        *(AvbaseWork(f"AAA-{n}", "") for n in (1, 2, 3)),
+        AvbaseWork("BBB-1", "", covers=()),
+        AvbaseWork("CCC-1", ""),
+    ]
+    wanted = ["AAA-001", "AAA-002", "AAA-003", "BBB-001", "CCC-001", "DDD-001"]
+    stamp = NOW.isoformat()
+    queries = plan_cover_lookups(wanted, works, {"AAA": stamp}, now=NOW)
+    assert terms(queries) == [("AAA", True), ("CCC-001", False)], "为收录关系翻过的品番, 为封面还要再翻"
+    assert [query.mark for query in queries] == ["covers:AAA", "covers:CCC-001"]
+    looked = {"covers:AAA": stamp, "covers:AAA-001": stamp}
+    assert terms(plan_cover_lookups(wanted, works, looked, now=NOW, held={"CCC-001"})) == [
+        ("AAA-002", False),
+        ("AAA-003", False),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_store_adds_covers_to_an_old_file_and_keeps_known_ones(tmp_path: Path) -> None:
+    path = tmp_path / COMPILATION_DB_NAME
+    with closing(sqlite3.connect(path)) as old:
+        old.execute(
+            "CREATE TABLE avbase_works (key TEXT NOT NULL, prefix TEXT NOT NULL, number TEXT NOT NULL,"
+            " title TEXT NOT NULL, release TEXT, actors TEXT NOT NULL, children TEXT NOT NULL, parents TEXT NOT NULL,"
+            " fetched_at TEXT NOT NULL, PRIMARY KEY (key, prefix)) WITHOUT ROWID"
+        )
+        old.execute("INSERT INTO avbase_works VALUES ('aaa1', '', 'AAA-1', '', NULL, '[]', '[]', '[]', '2026-01-01')")
+        old.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+        old.execute("INSERT INTO state VALUES ('archive_cursor', '9')")
+        old.commit()
+    assert await stored_covers(tmp_path, "AAA-001") == []
+    subject = CompilationStore(path)
+    assert [work.covers for work in await subject.load_works()] == [None]
+    assert await subject.get_state("archive_cursor") is None, "留存的网页从头再读"
+    await subject.put_works([AvbaseWork("AAA-1", "", "旧标题", fetched_at="2025-01-01", covers=("early",))])
+    assert [(work.title, work.covers) for work in await subject.load_works()] == [("", ("early",))], "只补封面"
+    await subject.mark_offered({1: ("early",), 2: ("x",)})
+    await defer_offer(tmp_path, 1)
+    assert await subject.cover_offers() == {1: None, 2: ("x",)}, "一时没下到的先等着"
+    with closing(sqlite3.connect(path)) as raw:
+        raw.execute("UPDATE cover_offers SET offered_at='2025-01-01T00:00:00+00:00'")
+        raw.commit()
+    assert await subject.cover_offers() == {2: ("x",)}, "隔一天再排"
+    other = "https://img.example.com/a.jpg"
+    await run_lookups(
+        FakeClient({"AAA-001": page("AAA-1", covers=[DUGA, other, DUGA])}),  # type: ignore[arg-type]
+        subject,
+        [Query("AAA-001", frozenset({"aaa1"}), mark="covers:AAA-001")],
+        limit=5,
+    )
+    assert [work.covers for work in await subject.load_works()] == [(DUGA,)]
+    assert list(await subject.lookups()) == ["covers:AAA-001"]
+    await subject.put_works([AvbaseWork("AAA-1", "", fetched_at="2099-01-01")])
+    await subject.close()
+    assert await stored_covers(tmp_path, "AAA-001") == [DUGA]
+    assert await stored_covers(tmp_path, "AAA-002") == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_store_reads_references_saved_without_a_date(store: CompilationStore) -> None:
+    dated = WorkRef("B-2", "p", "題", "2020-12-18")
+    await store.put_works([AvbaseWork("AAA-1", "", children=(dated,)), AvbaseWork("AAA-2", "")])
+    db = await store._db()
+    await db.execute("""UPDATE avbase_works SET children='[["B-1", "p", "題"]]' WHERE number='AAA-2'""")
+    assert [work.children for work in await store.load_works()] == [(dated,), (WorkRef("B-1", "p", "題"),)]
+
+
 class FakeCursor:
     def __init__(self, rows: list[tuple[int, str, str]]) -> None:
         self.rows = rows
@@ -189,6 +270,75 @@ async def test_archive_resumes_after_the_last_page(store: CompilationStore) -> N
     archive.bodies["b"] = page("BBB-1", "BBB-2").encode()
     assert await read_archived_pages(store, archive, archive) == 2  # type: ignore[arg-type]
     assert {work.number for work in await store.load_works()} == {"AAA-1", "BBB-1", "BBB-2"}
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["先详情页", "先搜索页"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_search_page_keeps_the_dates_read_from_the_detail_page(
+    store: CompilationStore, order: tuple[int, int]
+) -> None:
+    """搜索页的名单只有番号, 晚取得也不能把详情页给的发售日冲掉, 否则认出的合集又不算了."""
+    dated = AvbaseWork(
+        "BAZX-1",
+        "",
+        children=(WorkRef("ETQR-1", "", "題1", "2020-12-18"), WorkRef("ETQR-2", "", "題2", "2020-12-18")),
+        parents=(WorkRef("OFJE-1", "", "題", "2023-01-01"),),
+        fetched_at="2026-01-01T00:00:00+00:00",
+        covers=("cover",),
+    )
+    bare = AvbaseWork(
+        "BAZX-1",
+        "",
+        "新題",
+        children=(WorkRef("ETQR-2"), WorkRef("ETQR-3")),
+        parents=(WorkRef("OFJE-1"),),
+        fetched_at="2026-02-01T00:00:00+00:00",
+    )
+    for index in order:
+        await store.put_works([(dated, bare)[index]])
+    [work] = await store.load_works()
+    assert (work.title, work.fetched_at, work.covers) == ("新題", bare.fetched_at, ("cover",))
+    assert work.children == (WorkRef("ETQR-2", "", "題2", "2020-12-18"), WorkRef("ETQR-3")), "名单以晚取得的为准"
+    assert work.parents == dated.parents
+    assert unchecked_members(films("BAZX-001"), [work], ()) == {"etqr3": "ETQR-3"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_write_leaves_the_store_usable(store: CompilationStore) -> None:
+    good = AvbaseWork("AAA-1", "", fetched_at="2026-01-01")
+    with pytest.raises(TypeError):
+        await store.put_works([good, AvbaseWork("AAA-2", "", actors=(b"x",))])  # type: ignore[arg-type]
+    assert await store.load_works() == []
+    await store.put_works([good])
+    assert await store.load_works() == [good]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archive_reads_on_after_an_interruption(store: CompilationStore) -> None:
+    """重读到一半停下的, 下次接着读, 不再从头."""
+    stamp = "2026-01-01T00:00:00+00:00"
+    rows = [(n, str(n), stamp) for n in range(1, 4)]
+    archive = FakeArchive(rows, {str(n): page(f"AAA-{n}").encode() for n in range(1, 4)})
+    await store.set_state("archive_parser", _PARSER_VERSION)
+    await store.set_state("archive_cursor", "2")
+    assert await read_archived_pages(store, archive, archive) == 1  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archive_is_read_again_when_the_parser_changes(store: CompilationStore) -> None:
+    """早先把详情页当成没有收录关系存了下来, 换了解析方法后由留存的网页改正, 之后查到的不动."""
+    stamp, later = "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00"
+    listed = ["ETQR-1", "ETQR-2"]
+    bodies = {"a": detail("BAZX-1", children=listed).encode(), "b": detail("BAZX-2", children=listed).encode()}
+    archive = FakeArchive([(1, "a", stamp), (2, "b", stamp)], bodies)
+    newer = AvbaseWork("BAZX-2", "", children=(WorkRef("ETQR-9"),), fetched_at=later)
+    await store.put_works([AvbaseWork("BAZX-1", "", fetched_at=stamp), newer])
+    await store.set_state("archive_cursor", "2")
+    assert await read_archived_pages(store, archive, archive) == 2  # type: ignore[arg-type]
+    first, second = await store.load_works()
+    assert [ref.number for ref in first.children] == listed
+    assert (second.children, second.fetched_at) == (newer.children, later)
+    assert await read_archived_pages(store, archive, archive) == 0  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

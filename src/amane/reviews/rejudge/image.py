@@ -38,6 +38,7 @@ from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lif
 from ...media.cover_ratio import short_hash
 from ...media.cover_watermark import is_watermarked_url
 from ...media.dmm_dvd_cover import film_edition_suffix, names_edition_product
+from ...media.duga_cover import cover_identity
 from ...media.placeholders import is_placeholder_url
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -145,12 +146,12 @@ def judge_image(
         return RejudgeOutcome.KEEP, f"主选封面短边 {side} 像素, 仍低于阈值 {LOW_RESOLUTION_SHORT_SIDE}"
     # 探测来的封面身份没有依据 (刮削时标了 ``unverified``): 不自证, 照常按距离重判
     # (与刮削时的自证同口径, 见 ``handlers/cover_review``: 封面网址带番号, 或是这部片这个版次的 DMM 商品图 ``names_edition_product``)
-    primary_url = str(primary.get("url"))
+    identity_url = cover_identity(thumb_urls)  # 主选换成 DUGA 大图的按原封面认; 主选就是 ``thumb_urls`` 第一张 (见上)
     self_identified = (
         bool(number)
         and (
-            url_names_number(primary_url, number or "")
-            or names_edition_product(primary_url, number or "", edition_suffix)
+            url_names_number(identity_url, number or "")
+            or names_edition_product(identity_url, number or "", edition_suffix)
         )
         and not primary.get(UNVERIFIED_KEY)
     )

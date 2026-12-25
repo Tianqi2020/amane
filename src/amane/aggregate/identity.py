@@ -502,6 +502,16 @@ def titles_identical(a: SiteView, b: SiteView) -> bool:
     return False
 
 
+def title_leads(a: SiteView, b: SiteView) -> bool:
+    """(fork) 两边的标题完全相同, 或较短的一个 (不短于 ``TITLE_CONTAINMENT_MIN_CHARS``) 是较长的开头 (「人間家畜牧場」对「人間家畜牧場 日本唯一の…」),
+    截断处两边不都是数字. 给纯汉字标题用 (``_compare_title`` 要求够多假名, 不比它们); 证据比 ``titles_identical`` 弱, 只在别的维度已经一致时作旁证."""
+    short, long_ = sorted((_plain_title_key(a), _plain_title_key(b)), key=len)
+    if len(short) < TITLE_CONTAINMENT_MIN_CHARS or not long_.startswith(short):
+        return False
+    rest = long_[len(short) :]
+    return not (rest[:1].isdigit() and short[-1].isdigit())
+
+
 def same_film_strict(a: SiteView, b: SiteView) -> bool:
     """判为同一片 (``Relation.SAME``); 两站登记的番号开头数字段不同 (459TEN-019 对 TEN-019, 前缀不同) 时, 两项一致之外
     还要有片商 / 演员 / 标题之一: 只有日期与片长一致不够 (尾号相同的另一部片也常撞上)."""

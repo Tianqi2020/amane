@@ -6,28 +6,36 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
-from datetime import UTC, datetime
+import sqlite3
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import aiosqlite
 
 from .avbase import AvbaseWork, WorkRef
 
-__all__ = ["COMPILATION_DB_NAME", "CompilationStore", "now_iso"]
+__all__ = ["ARCHIVE_CURSOR", "COMPILATION_DB_NAME", "CompilationStore", "now_iso"]
 
 COMPILATION_DB_NAME = "compilations.db"
+ARCHIVE_CURSOR = "archive_cursor"
+"""留存网页读到哪一行 (``state`` 的键)."""
+OFFER_RETRY = timedelta(days=1)
+"""DUGA 封面一时没下到的隔这么久再试."""
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS avbase_works (
         key TEXT NOT NULL, prefix TEXT NOT NULL, number TEXT NOT NULL, title TEXT NOT NULL, release TEXT,
-        actors TEXT NOT NULL, children TEXT NOT NULL, parents TEXT NOT NULL, fetched_at TEXT NOT NULL,
+        actors TEXT NOT NULL, children TEXT NOT NULL, parents TEXT NOT NULL, fetched_at TEXT NOT NULL, covers TEXT,
         PRIMARY KEY (key, prefix)) WITHOUT ROWID""",
     """CREATE TABLE IF NOT EXISTS lookups (
         term TEXT PRIMARY KEY, looked_at TEXT NOT NULL) WITHOUT ROWID""",
+    """CREATE TABLE IF NOT EXISTS cover_offers (
+        metadata_id INTEGER PRIMARY KEY, covers TEXT NOT NULL, offered_at TEXT NOT NULL)""",
     "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
 )
-_COLUMNS = "number, prefix, title, release, actors, children, parents, fetched_at"
+_COLUMNS = "number, prefix, title, release, actors, children, parents, fetched_at, covers"
 
 
 def now_iso() -> str:
@@ -48,6 +56,15 @@ class CompilationStore:
             await conn.execute("PRAGMA journal_mode=WAL")
             for statement in _SCHEMA:
                 await conn.execute(statement)
+            async with conn.execute("SELECT 1 FROM pragma_table_info('avbase_works') WHERE name='covers'") as cur:
+                old = await cur.fetchone() is None
+            if old:  # 早先建的库没有这一列; 加上后从头再读一遍留存的网页, 里面有当时没记的封面
+                try:
+                    await conn.execute("ALTER TABLE avbase_works ADD COLUMN covers TEXT")
+                    await conn.execute("DELETE FROM state WHERE key=?", (ARCHIVE_CURSOR,))
+                except sqlite3.OperationalError as error:  # 另一个连接刚加上
+                    if "duplicate column name" not in str(error).lower():
+                        raise
             await conn.commit()
             self._conn = conn
         return self._conn
@@ -57,47 +74,31 @@ class CompilationStore:
             await self._conn.close()
             self._conn = None
 
-    async def put_works(self, works: Iterable[AvbaseWork]) -> None:
-        """写入作品; 已有更新的一份时不动 (离线读存档不能盖掉之后查到的)."""
+    async def put_works(self, works: Sequence[AvbaseWork]) -> None:
+        """写入作品, 与已有的一份合并 (``_merge``)."""
         db = await self._db()
-        await db.executemany(
-            f"INSERT INTO avbase_works (key, {_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?)"
-            " ON CONFLICT (key, prefix) DO UPDATE SET number=excluded.number, title=excluded.title,"
-            " release=excluded.release, actors=excluded.actors, children=excluded.children, parents=excluded.parents,"
-            " fetched_at=excluded.fetched_at WHERE excluded.fetched_at >= avbase_works.fetched_at",
-            [
-                (
-                    work.key,
-                    work.number,
-                    work.prefix,
-                    work.title,
-                    work.release,
-                    json.dumps(work.actors, ensure_ascii=False),
-                    _dump_refs(work.children),
-                    _dump_refs(work.parents),
-                    work.fetched_at,
-                )
-                for work in works
-            ],
-        )
+        await db.execute("BEGIN IMMEDIATE")  # 先读后写, 期间不让另一个连接改
+        try:
+            stored: dict[tuple[str, str], AvbaseWork] = {}
+            for key in {work.key for work in works}:
+                async with db.execute(f"SELECT {_COLUMNS} FROM avbase_works WHERE key=?", (key,)) as cur:
+                    stored.update({(key, row[1]): _load_work(row) async for row in cur})
+            for work in works:
+                old = stored.get((work.key, work.prefix))
+                stored[work.key, work.prefix] = work if old is None else _merge(old, work)
+            await db.executemany(
+                f"INSERT OR REPLACE INTO avbase_works (key, {_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                [_dump_work(stored[at]) for at in {(work.key, work.prefix) for work in works}],
+            )
+        except BaseException:
+            await db.rollback()
+            raise
         await db.commit()
 
     async def load_works(self) -> list[AvbaseWork]:
         db = await self._db()
         async with db.execute(f"SELECT {_COLUMNS} FROM avbase_works ORDER BY key, prefix") as cur:
-            return [
-                AvbaseWork(
-                    number=row[0],
-                    prefix=row[1],
-                    title=row[2],
-                    release=row[3],
-                    actors=tuple(json.loads(row[4])),
-                    children=_load_refs(row[5]),
-                    parents=_load_refs(row[6]),
-                    fetched_at=row[7],
-                )
-                async for row in cur
-            ]
+            return [_load_work(row) async for row in cur]
 
     async def work_count(self) -> int:
         db = await self._db()
@@ -119,6 +120,24 @@ class CompilationStore:
         async with db.execute("SELECT term, looked_at FROM lookups") as cur:
             return {row[0]: row[1] async for row in cur}
 
+    async def cover_offers(self) -> dict[int, tuple[str, ...] | None]:
+        """已经为它排过「只重做图片」的影片 -> 当时的 DUGA 封面; 一时没下到、还没到再试时间的为 ``None``."""
+        db = await self._db()
+        cutoff = (datetime.now(UTC) - OFFER_RETRY).isoformat(timespec="seconds")
+        async with db.execute("SELECT metadata_id, covers, offered_at FROM cover_offers") as cur:
+            return {
+                row[0]: covers or None async for row in cur if (covers := tuple(json.loads(row[1]))) or row[2] > cutoff
+            }
+
+    async def mark_offered(self, offers: Mapping[int, Sequence[str]]) -> None:
+        db = await self._db()
+        stamp = now_iso()
+        await db.executemany(
+            "INSERT OR REPLACE INTO cover_offers (metadata_id, covers, offered_at) VALUES (?, ?, ?)",
+            [(metadata_id, json.dumps(list(covers)), stamp) for metadata_id, covers in offers.items()],
+        )
+        await db.commit()
+
     async def get_state(self, key: str) -> str | None:
         db = await self._db()
         async with db.execute("SELECT value FROM state WHERE key=?", (key,)) as cur:
@@ -131,9 +150,62 @@ class CompilationStore:
         await db.commit()
 
 
+def _merge(old: AvbaseWork, new: AvbaseWork) -> AvbaseWork:
+    """以晚取得的一份为准 (离线读存档不能盖掉之后查到的), 它没写的由另一份补.
+
+    搜索页的名单只有番号, 详情页的带片名与发售日; 早先存的没记封面.
+    """
+    latest, other = (new, old) if new.fetched_at >= old.fetched_at else (old, new)
+    return replace(
+        latest,
+        children=_fill(latest.children, other.children),
+        parents=_fill(latest.parents, other.parents),
+        covers=other.covers if latest.covers is None else latest.covers,
+    )
+
+
+def _fill(refs: Sequence[WorkRef], others: Sequence[WorkRef]) -> tuple[WorkRef, ...]:
+    known = {(ref.prefix, ref.key): ref for ref in others}
+    return tuple(
+        ref
+        if (other := known.get((ref.prefix, ref.key))) is None
+        else replace(ref, title=ref.title or other.title, release=ref.release or other.release)
+        for ref in refs
+    )
+
+
+def _dump_work(work: AvbaseWork) -> tuple[str | None, ...]:
+    return (
+        work.key,
+        work.number,
+        work.prefix,
+        work.title,
+        work.release,
+        json.dumps(work.actors, ensure_ascii=False),
+        _dump_refs(work.children),
+        _dump_refs(work.parents),
+        work.fetched_at,
+        None if work.covers is None else json.dumps(work.covers),
+    )
+
+
+def _load_work(row: Sequence[str] | sqlite3.Row) -> AvbaseWork:
+    return AvbaseWork(
+        number=row[0],
+        prefix=row[1],
+        title=row[2],
+        release=row[3],
+        actors=tuple(json.loads(row[4])),
+        children=_load_refs(row[5]),
+        parents=_load_refs(row[6]),
+        fetched_at=row[7],
+        covers=None if row[8] is None else tuple(json.loads(row[8])),
+    )
+
+
 def _dump_refs(refs: Sequence[WorkRef]) -> str:
-    return json.dumps([[ref.number, ref.prefix, ref.title] for ref in refs], ensure_ascii=False)
+    return json.dumps([[ref.number, ref.prefix, ref.title, ref.release] for ref in refs], ensure_ascii=False)
 
 
 def _load_refs(text: str) -> tuple[WorkRef, ...]:
-    return tuple(WorkRef(number, prefix, title) for number, prefix, title in json.loads(text))
+    return tuple(WorkRef(*fields) for fields in json.loads(text))  # 早先存的没有发售日

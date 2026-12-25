@@ -246,6 +246,33 @@ class TestJudge:
         assert verdict.reason is RescueReason.UNSURE
         assert verdict.agree == (Dimension.DATE,)
 
+    @pytest.mark.parametrize(
+        ("reference", "candidate", "accepted"),
+        [
+            ("人間家畜牧場", "人間家畜牧場", True),
+            ("人間家畜牧場", "人間家畜牧場 日本唯一の施設", True),  # 系列页的标题后面跟着副标题
+            ("美人女将 凌辱接待11 某人", "美人女将 凌辱接待 11", True),
+            ("美人女将 凌辱接待1", "美人女将 凌辱接待 11", False),  # 卷号不同
+            ("人間家畜牧場", "番外編 人間家畜牧場", False),
+            ("牧場記", "牧場記 続編", False),  # 太短
+        ],
+    )
+    def test_same_day_and_same_kanji_title_is_the_same_film(
+        self, reference: str, candidate: str, accepted: bool
+    ) -> None:
+        # 纯汉字标题不参与 compare_views 的标题比对 (假名不够), 只剩日期一致: 与同日参照的标题相同时算标题也一致 (SDMS-608).
+        refs = build_views([(DMM, _film(title=reference, release="2018-08-19"))])
+        verdict = judge_rescue(WB, MediaMetadata(number=NUMBER, title=candidate, release="2018-08-19"), refs)
+        assert verdict.accepted is accepted
+        assert verdict.agree == ((Dimension.DATE, Dimension.TITLE) if accepted else (Dimension.DATE,))
+        assert verdict.comparisons[DMM]["agree"] == [str(d) for d in verdict.agree]
+
+    def test_same_kanji_title_without_the_same_day_is_still_unsure(self) -> None:
+        refs = build_views([(DMM, _film(title="人間家畜牧場", release=None))])
+        assert not judge_rescue(
+            WB, MediaMetadata(number=NUMBER, title="人間家畜牧場", release="2018-08-19"), refs
+        ).accepted
+
     def test_nothing_comparable_has_no_reference(self) -> None:
         verdict = judge_rescue(WB, MediaMetadata(number=NUMBER, plot="x"), self._refs())
         assert not verdict.accepted and verdict.reason is RescueReason.NO_REFERENCE

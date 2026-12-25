@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.compilation.auto import CompilationAuto
@@ -18,15 +19,20 @@ from amane.compilation.sound.store import SOUND_DB_NAME, SoundStore
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.config import HotSettings
 from amane.crawlers.sites.avbase import AvbaseCrawler
+from amane.db.models import Resource
 from amane.db.repo_types import WriteMode
 from amane.db.repos import HoldEntry
 from amane.db.repository import Repository
 from amane.enums import SiteName, TaskType
 from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
+from amane.media.resource_store import ResourceStore
 
 from .fakes import FakeClient, page
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+DUGA = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
 
 
 def merged(number: str, *children: str) -> AvbaseWork:
@@ -159,10 +165,10 @@ class Factory:
 
 
 def handler(
-    repo: Repository, data_dir: Path | None, client: FakeClient | None = None, **config: Any
+    repo: Repository, data_dir: Path | None, client: FakeClient | None = None, resources: Any = None, **config: Any
 ) -> CompilationSyncHandler:
     hot = HotSettings.model_validate({"compilation": config})
-    return CompilationSyncHandler(repo, hot, Factory(client), data_dir=data_dir)  # type: ignore[arg-type]
+    return CompilationSyncHandler(repo, hot, Factory(client), data_dir=data_dir, resource_store=resources)  # type: ignore[arg-type]
 
 
 async def test_handler_recomputes_even_when_the_site_is_unavailable(repo: Repository, tmp_path: Path) -> None:
@@ -251,6 +257,32 @@ async def test_new_sounds_do_not_wait_for_a_long_lookup(repo: Repository, tmp_pa
     assert not seen[0] and seen[-1], "补查途中就算进去"
     assert await sounds.unjudged() is None
     await sounds.close()
+
+
+async def test_small_covers_get_one_image_redo_once_a_duga_cover_is_known(repo: Repository, tmp_path: Path) -> None:
+    resources = ResourceStore(engine=repo._engine, base_dir=tmp_path / "resources")
+    widths = {"AAA-001": 800, "BBB-001": 1500, "CCC-001": 800, "DDD-001": 800}
+    for number, width in widths.items():
+        url = f"https://example.com/{number}.jpg"
+        values = {"user_locked_fields": ["thumb_urls"]} if number == "CCC-001" else {}
+        await add(repo, number, thumb_urls=[url], **values)
+        row = Resource(url=url, file_path=f"aa/{number}.jpg")
+        resources.full_path(row).parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (width, width * 2 // 3)).save(resources.full_path(row))
+        async with repo._session() as session:
+            session.add(row)
+            await session.commit()
+    await repo.add_processing_holds([HoldEntry("DDD-001")])
+    store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
+    await store.put_works([AvbaseWork(number, "", fetched_at="2026-01-01") for number in widths])
+    await store.close()
+    client = FakeClient({number: page(number, covers=[DUGA]) for number in widths})
+    first = await handler(repo, tmp_path, client, resources).handle(CompilationSyncPayload())
+    assert client.asked == ["AAA-001"], "封面够大、锁定、暂停的都不查"
+    assert [(task.payload["number"], task.payload["parts"]) for task in first.followups] == [("AAA-001", ["images"])]
+    assert first.result is not None and first.result.covers == 1
+    again = await handler(repo, tmp_path, client, resources).handle(CompilationSyncPayload())
+    assert (again.followups, client.asked) == ([], ["AAA-001"])
 
 
 async def test_held_films_are_neither_looked_up_nor_tagged(repo: Repository, tmp_path: Path) -> None:

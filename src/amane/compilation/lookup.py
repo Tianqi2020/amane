@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from ..crawlers.http import HttpClient
     from .store import CompilationStore
 
-__all__ = ["LookupReport", "Query", "plan_lookups", "run_lookups", "unchecked_members"]
+__all__ = ["LookupReport", "Query", "plan_cover_lookups", "plan_lookups", "run_lookups", "unchecked_members"]
 
 HOST = "www.avbase.net"
 INTERVAL = 6.0
@@ -43,6 +43,8 @@ class Query:
     wanted: frozenset[str]
     """要找的番号 (比对键); 都见到就不再翻页."""
     paged: bool = False
+    mark: str = ""
+    """查过后记在 ``lookups`` 里的词, 空就用 ``term``."""
 
 
 @dataclass(slots=True)
@@ -59,7 +61,7 @@ def unchecked_members(
 ) -> dict[str, str]:
     """片库影片的收录名单里, 还没到站点查过的番号 (比对键 -> 番号). 要知道它们的发售日, 才分得清谁收录谁.
 
-    ``skip``: 查过的与暂停处理的番号. 片库里有的也要查: 片库的日期与站点的常差几天, 不能拿来比先后.
+    名单里已经写着发售日的 (详情页) 不用查. ``skip``: 查过的与暂停处理的番号. 片库里有的也要查: 片库的日期与站点的常差几天, 不能拿来比先后.
     """
     library = {number_key(film.number): film.number for film in films}
     known: dict[str, list[AvbaseWork]] = {}
@@ -71,7 +73,9 @@ def unchecked_members(
         for work in known[key]
         for group in classify_children(library[key], work.children).groups
         for ref in group
-        if (number := library.get(ref.key, ref.number)) not in skip and pick_work(ref, known.get(ref.key, ())) is None
+        if ref.release is None
+        and (number := library.get(ref.key, ref.number)) not in skip
+        and pick_work(ref, known.get(ref.key, ())) is None
     }
 
 
@@ -137,6 +141,31 @@ def plan_lookups(
     return queries
 
 
+_COVER_MARK = "covers:"
+"""为 DUGA 封面查过的词另记一份: 同一个品番为收录关系翻过页, 当时可能还没有记封面."""
+
+
+def plan_cover_lookups(
+    wanted: Iterable[str],
+    works: Sequence[AvbaseWork],
+    looked_up: Mapping[str, str],
+    *,
+    now: datetime,
+    held: Collection[str] = (),
+) -> list[Query]:
+    """``wanted`` (封面偏小的番号) 里, 站点有这部作品而存着的那份没记封面的, 再查一次. 站点上还没见过的由 ``plan_lookups`` 查."""
+    cutoff = now - RETRY_AFTER
+    recent = {
+        term.removeprefix(_COVER_MARK)
+        for term, stamp in looked_up.items()
+        if term.startswith(_COVER_MARK) and datetime.fromisoformat(stamp) > cutoff
+    } | set(held)
+    unrecorded = {work.key for work in works} - {work.key for work in works if work.covers is not None}
+    missing = [(key, number) for number in wanted if number not in recent and (key := number_key(number)) in unrecorded]
+    pages = _page_counts([*(number for _, number in missing), *(work.number for work in works)])
+    return [replace(query, mark=f"{_COVER_MARK}{query.term}") for query in _by_label(missing, recent, pages)]
+
+
 async def run_lookups(
     client: HttpClient,
     store: CompilationStore,
@@ -175,6 +204,6 @@ async def run_lookups(
             wanted -= {work.key for work in found}
             if not found or not wanted:
                 break
-        await store.mark_looked_up([query.term])
+        await store.mark_looked_up([query.mark or query.term])
         report.pending -= 1
     return report

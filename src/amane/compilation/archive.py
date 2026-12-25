@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from .avbase import AvbaseWork, parse_works
 from .lookup import HOST
+from .store import ARCHIVE_CURSOR
 
 if TYPE_CHECKING:
     from ..sources import RawPageStore, SourcesStore
@@ -17,7 +18,9 @@ if TYPE_CHECKING:
 
 __all__ = ["read_archived_pages"]
 
-CURSOR = "archive_cursor"
+PARSER = "archive_parser"
+_PARSER_VERSION = "2"
+"""解析网页的方法变了就加一, 留存的网页从头再读一遍."""
 _BATCH = 50
 _SQL = (
     "SELECT id, page_sha256, fetched_at FROM page_fetches"
@@ -27,9 +30,11 @@ _SQL = (
 
 async def read_archived_pages(store: CompilationStore, sources: SourcesStore, pages: RawPageStore) -> int:
     """把上次之后新留存的页面读进 ``store``, 返回读到的作品数."""
-    cursor = int(await store.get_state(CURSOR) or 0)
+    if await store.get_state(PARSER) != _PARSER_VERSION:
+        await store.set_state(ARCHIVE_CURSOR, "0")
+        await store.set_state(PARSER, _PARSER_VERSION)
+    cursor = int(await store.get_state(ARCHIVE_CURSOR) or 0)
     connection = await sources.connection()
-    seen: set[str] = set()
     count = 0
     while True:
         async with connection.execute(_SQL, (cursor,)) as cur:
@@ -37,9 +42,6 @@ async def read_archived_pages(store: CompilationStore, sources: SourcesStore, pa
         if not rows:
             return count
         for _, sha, fetched_at in rows:
-            if sha in seen:
-                continue
-            seen.add(sha)
             body = await pages.get(sha)
             if body is None:
                 continue
@@ -47,7 +49,7 @@ async def read_archived_pages(store: CompilationStore, sources: SourcesStore, pa
             await store.put_works(works)
             count += len(works)
         cursor = rows[-1][0]
-        await store.set_state(CURSOR, str(cursor))
+        await store.set_state(ARCHIVE_CURSOR, str(cursor))
 
 
 def _parse(body: bytes, fetched_at: str) -> list[AvbaseWork]:

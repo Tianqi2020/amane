@@ -54,6 +54,7 @@ from .identity import (
     duration_relation,
     norm_person_name,
     parse_date,
+    title_leads,
 )
 from .models import AggregatedMetadata
 from .reconcile import norm_text
@@ -553,6 +554,8 @@ def judge_rescue(
     各参照分别与它比对 (``identity.compare_views``): 一致维度取并集, 冲突维度取并集. 并集里没有冲突且至少
     ``MIN_AGREE_DIMENSIONS`` 个一致维度才算同一片 (``ACTOR_MATCH_SOURCES`` 的站: 演员一致即可); 一致维度不足是「比不出」, 丢弃.
 
+    (fork) 只有日期一致时, 与同日参照的标题相同 (``identity.title_leads``, 纯汉字标题也比) 补算一项标题一致.
+
     有冲突时不再是「任一参照冲突就丢弃」: 冲突方的独立站点组要多于一致方, 或一样多而冲突方里有权威锚 (``_majority_excludes``) 才丢弃;
     冲突方是少数时按一致方的一致维度判, 被压过的冲突站记 ``outvoted``. 再贩日期 / 名单不完整等不算数的冲突记 ``softened`` 留痕.
     """
@@ -663,6 +666,13 @@ def judge_rescue(
             discounted=discounted,
             softened=softened,
         )
+    if not conflict and agree == (Dimension.DATE,):
+        # (fork) 只有日期一致、没有冲突: 纯汉字标题不参与 ``compare_views`` 的标题比对, 与同日的参照标题相同时补算标题一致 (SDMS-608「人間家畜牧場」)
+        same_title = [ref.site for ref, pair in pairs if Dimension.DATE in pair.agree and title_leads(ref, view)]
+        if same_title:
+            agree = (*agree, Dimension.TITLE)
+            for name in same_title:
+                comparisons[name]["agree"].append(str(Dimension.TITLE))
     if len(agree) < (1 if site in ACTOR_MATCH_SOURCES and Dimension.ACTORS in agree else MIN_AGREE_DIMENSIONS):
         reason = RescueReason.UNSURE if comparisons else RescueReason.NO_REFERENCE
         return RescueVerdict(

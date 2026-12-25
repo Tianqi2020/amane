@@ -28,6 +28,7 @@ from .cover_ratio import (  # (fork) 来源取舍
     short_hash,
 )
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
+from .duga_cover import larger_duga_cover  # (fork)
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -421,6 +422,7 @@ async def materialize_images(
     pin_thumb: bool = False,
     pin_poster: bool = False,
     revalidate_remote: bool = True,
+    duga_covers: Sequence[str] = (),
 ) -> MaterializedImages:
     """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
     之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
@@ -473,6 +475,7 @@ async def materialize_images(
                 trailer_task=trailer_task,
                 fanart_task=fanart_task,
                 extrafanart_report=extrafanart_report,
+                duga_covers=duga_covers,  # (fork)
             )
     except BaseException:
         background = [task for task in (trailer_task, fanart_task) if task is not None]
@@ -502,6 +505,7 @@ async def _materialize_images(
     trailer_task: asyncio.Task[str | None] | None = None,
     fanart_task: asyncio.Task[None] | None = None,
     extrafanart_report: ExtrafanartReport | None = None,
+    duga_covers: Sequence[str] = (),
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
@@ -606,6 +610,22 @@ async def _materialize_images(
         crop_enabled = False
         logger.warning("no jacket scan among covers, poster not cropped", cover=thumb_src, kind=thumb_kind)
     thumb_size = await _sizes_unscaled(store, thumb_src, thumb_local)
+    # (fork) 同一张封面有更大的 DUGA 图: 换成它, 海报要裁时也从它裁. ``thumb_size`` 仍是原来那张的: 海报用来源的还是裁的, 取舍不因此改变.
+    ratio_thumb = thumb_winner
+    duga_notes: list[str] = []
+    if duga_covers and pinned_thumbs is None and thumb_winner and thumb_local and thumb_size:
+        duga, duga_notes = await larger_duga_cover(
+            duga_covers,
+            (thumb_winner, thumb_local, thumb_size),
+            store,
+            client,
+            recheck_hours=recheck,
+            size_policy=policy,
+        )
+        if duga is not None:
+            thumb_urls = _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)  # 原封面紧跟在它后面
+            thumb_src = thumb_winner = duga.url
+            thumb_local = duga.local
     # (fork) 锁定的封面是用户手动导入的而海报没锁: 海报一律从这张封面裁, 不用来源海报 (能裁时).
     # 选定的来源封面不强制: 来源海报可能比裁出的清晰, 照常按高度取舍.
     crop_from_pinned = bool(
@@ -847,8 +867,10 @@ async def _materialize_images(
 
     # (fork) 取舍留痕: 只写最终用上的那张
     ratio_notes: dict[str, list[str]] = {}
-    if thumb_judge is not None and (notes := thumb_trace.notes(thumb_winner)):
+    if thumb_judge is not None and (notes := thumb_trace.notes(ratio_thumb)):
         ratio_notes["thumb_urls"] = notes
+    if duga_notes:  # (fork)
+        ratio_notes["thumb_urls"] = [*ratio_notes.get("thumb_urls", []), *duga_notes]
     if poster_judge is not None and (
         notes := poster_trace.notes(result_poster_urls[0] if result_poster_urls else None)
     ):

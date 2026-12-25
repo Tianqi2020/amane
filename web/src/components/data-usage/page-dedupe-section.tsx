@@ -83,17 +83,6 @@ export function PageDedupeSection({
       </Group>
       {preview ? (
         <Stack gap="xs" data-testid="page-dedupe-preview">
-          {preview.blocked ? (
-            <Alert
-              color={toneColor("warning")}
-              variant="light"
-              icon={<IconAlertCircle size={18} />}
-            >
-              {t(`sourcesPurge.blocked.${preview.blocked}`, {
-                defaultValue: t("sourcesPurge.blocked.other"),
-              })}
-            </Alert>
-          ) : null}
           <Text size="sm">
             {preview.page_fetches
               ? t("sourcesPurge.duplicates.found", {
@@ -126,7 +115,7 @@ export function PageDedupeSection({
               <Group justify="flex-end">
                 <Button
                   color={toneColor("danger")}
-                  disabled={disabled || preview.blocked != null}
+                  disabled={disabled}
                   loading={removeMutation.isPending}
                   onClick={() => {
                     onBusyChange(true);

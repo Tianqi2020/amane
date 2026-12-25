@@ -1,6 +1,7 @@
 """COMPILATION_SYNC (fork): 补查 avbase 的收录关系, 重算哪些影片是合集、各收录了什么. 见 ``docs/dev/compilation.md``.
 
-先读已留存的网页, 再按设置联网补查, 被站点挡住时照常用已有的数据重算. 只写 ``compilations.db``、主库的结果表与影片标签, 不动文件.
+先读已留存的网页, 再按设置联网补查, 被站点挡住时照常用已有的数据重算. 只写 ``compilations.db``、主库的结果表与影片标签, 不动文件;
+找到 DUGA 大封面的影片另排「只重做图片」.
 """
 
 from __future__ import annotations
@@ -14,21 +15,25 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..compilation.archive import read_archived_pages
-from ..compilation.lookup import LookupReport, plan_lookups, run_lookups, unchecked_members
+from ..compilation.covers import new_covers, small_covers
+from ..compilation.lookup import LookupReport, plan_cover_lookups, plan_lookups, run_lookups, unchecked_members
 from ..compilation.service import Library, RecomputeStats, load_library, recompute
 from ..compilation.sound.store import SOUND_DB_NAME, SoundStore
 from ..compilation.store import COMPILATION_DB_NAME, CompilationStore, now_iso
 from ..crawlers.base import Crawler
-from ..enums import SiteName
+from ..enums import SiteName, TaskType
+from ..parsing import ContentType
 from .hot_source import HotSource
-from .models import CompilationSyncPayload, CompilationSyncResult
-from .protocol import TaskHandler, TaskResult
+from .models import CompilationSyncPayload, CompilationSyncResult, ScrapePart, ScrapePayload
+from .protocol import FollowupTask, TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..compilation.avbase import AvbaseWork
     from ..config import HotSettings
     from ..crawlers.factory import CrawlerFactory
+    from ..db.repos.compilations import CoverRow
     from ..db.repository import Repository
+    from ..media.resource_store import ResourceStore
     from ..sources import RawPageStore, SourcesStore
 
 __all__ = ["CompilationSyncHandler", "CompilationSyncPayload", "CompilationSyncResult"]
@@ -44,6 +49,23 @@ SIGNATURE = "signature"
 PENDING = "pending"
 
 
+def _image_redo(film: CoverRow) -> FollowupTask:
+    """按库里的快照重挑图片并下载, 不为它请求来源站, 不整理."""
+    payload = ScrapePayload(
+        number=film.number,
+        content_type=ContentType(film.content_type),
+        variant=film.variant,
+        parts={ScrapePart.images},
+        no_organize=True,
+    )
+    return FollowupTask(
+        key=f"image-redo:{film.metadata_id}",
+        task_type=TaskType.SCRAPE,
+        payload=payload.model_dump(mode="json"),
+        priority=-1,
+    )
+
+
 class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSyncResult]):
     def __init__(
         self,
@@ -55,6 +77,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         sources_store: SourcesStore | None = None,
         raw_page_store: RawPageStore | None = None,
         hot_source: HotSource | None = None,
+        resource_store: ResourceStore | None = None,
     ) -> None:
         super().__init__(payload_t=CompilationSyncPayload, result_t=CompilationSyncResult)
         self._repo = repo
@@ -64,6 +87,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         self._sources_store = sources_store
         self._raw_page_store = raw_page_store
         self._hot_source = hot_source
+        self._resource_store = resource_store
 
     async def handle(self, payload: CompilationSyncPayload) -> TaskResult[CompilationSyncResult]:
         cfg = (self._hot_source.hot() if self._hot_source is not None else self._hot).compilation
@@ -76,9 +100,12 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             signature = await self._repo.compilation_signature()
             archived = await self._read_archive(store)
             library = await load_library(self._repo)
+            films: list[CoverRow] = []
+            if payload.online and self._resource_store is not None:
+                films = await small_covers(self._repo, self._resource_store)
             report = LookupReport()
             if payload.online and cfg.lookup:
-                report = await self._look_up(store, library, cfg.lookup_requests)
+                report = await self._look_up(store, library, cfg.lookup_requests, films)
             await self.report_progress(0, 1, "重算合集")
             stats = await self._recompute(store, library, lookup=cfg.lookup)
             await store.set_state(LAST_RUN, now_iso())
@@ -86,6 +113,8 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
                 await store.set_state(SIGNATURE, signature)
                 await store.set_state(PENDING, str(report.pending))
                 await store.set_state(LAST_FULL, now_iso())
+            offers = new_covers(films, await store.load_works(), await store.cover_offers())
+            await store.mark_offered({film.metadata_id: urls for film, urls in offers})  # 最后写: 前面中断的下次重排
         finally:
             await store.close()
         return TaskResult(
@@ -100,7 +129,9 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
                 kinds=stats.kinds,
                 links=stats.links,
                 tags_changed=stats.tags_changed,
+                covers=len(offers),
             ),
+            followups=[_image_redo(film) for film, _ in offers],
         )
 
     async def _read_archive(self, store: CompilationStore) -> int:
@@ -145,7 +176,9 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         finally:
             await sounds.close()
 
-    async def _look_up(self, store: CompilationStore, library: Library, limit: int) -> LookupReport:
+    async def _look_up(
+        self, store: CompilationStore, library: Library, limit: int, films: Sequence[CoverRow]
+    ) -> LookupReport:
         crawler = await self._factory.get(str(SiteName.AVBASE))
         if not isinstance(crawler, Crawler):
             return LookupReport(stopped="avbase 来源不可用")
@@ -161,13 +194,10 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         # 查到的作品会带出新的名单, 名单里的片也要查: 一直查到没有可查的或请求用完. 查过的词都有记录, 不会重复
         while True:
             works = await store.load_works()
-            queries = await asyncio.to_thread(
-                plan_lookups,
-                library.films,
-                works,
-                await store.lookups(),
-                now=datetime.now(UTC),
-                held=await self._held(library, works),
+            looked_up, now, held = await store.lookups(), datetime.now(UTC), await self._held(library, works)
+            queries = await asyncio.to_thread(plan_lookups, library.films, works, looked_up, now=now, held=held)
+            queries += await asyncio.to_thread(
+                plan_cover_lookups, [film.number for film in films], works, looked_up, now=now, held=held
             )
             report.pending = len(queries)
             if not queries or report.stopped is not None or report.requests >= limit:
