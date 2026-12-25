@@ -113,6 +113,7 @@ FLAG_PLUMBING: dict[str, str] = {
     "api/routes/nfo_reviews.py": "展示: 重审接口 (引用 handlers.legacy_nfo 的取值函数, 审核页用)",
     "api/routes/sources.py": "导入记录: 补存量请求的标志",
     "api/routes/tasks.py": "导入记录: 重试沿用排队任务的标志",
+    "handlers/image_missing.py": "导入记录: 只重做图片时清掉带旧 NFO 的标志",
     "handlers/site_failures.py": "导入记录: 只重做连不上的站时清掉带旧 NFO 的标志",
     "api/support/provenance_redo.py": "导入记录: 来历重做按阶段带标志",
     "db/repos/facet_dedup_reviews.py": "排除: SQL 里排除 legacy_nfo 来源",
