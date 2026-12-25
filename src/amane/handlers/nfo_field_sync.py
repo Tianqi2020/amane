@@ -208,8 +208,12 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
             rendered = render_nfo_text(
                 view.metadata, self._hot.nfo, has_subtitle=media.has_subtitle, actor_genders=view.actor_genders
             )
-            patch = _basis_patch(view.metadata, renames, dict(view.actor_genders or {}), self._hot.nfo)
             keep = _held_names(view.metadata, media, self._hot.nfo)
+            # 这部片新旧两个名字现在都有 (或删掉的是字幕标记那个字面), 这一条改名不归它.
+            renames = [
+                r for r in renames if not r.old or r.old not in keep[r.kind] or (r.new and r.new not in keep[r.kind])
+            ]
+            patch = _basis_patch(view.metadata, renames, dict(view.actor_genders or {}), self._hot.nfo)
         try:
             with output_owner(basis_patch=patch):
                 found: FileMarksNfoResult = await settle_before_cancel(
@@ -280,7 +284,8 @@ def _held_names(metadata: Metadata, media: MediaFile, options: NfoConfig) -> dic
 def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange]) -> list[NfoFieldSyncPayload]:
     """撤销合并后的反向同步: 影片真值从含新名改回含旧名的, 按「新名到旧名」分组, 每组一份同步载荷.
 
-    只处理合并后换掉恰好一个名字的影片 (演员列表里原本就同时含新旧名的无从还原); 标签可以拆回几个 (fork).
+    只少了名字的影片 (合并时本来就几个名字都有) 把它们加回去 (fork). 换掉恰好一个名字的影片按改名还原; 要拆回
+    几个名字时标签一次改齐, 别的分类第一个按改名还原、其余加回 (fork).
     """
     if kind not in NFO_SYNC_KINDS:
         return []
@@ -292,8 +297,11 @@ def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange
         if not gone:  # (fork) 合并时本来就两个名字都有的片, 撤销要把那个名字加回去
             for name in back:
                 folded.setdefault(name, []).append(change.metadata_id)
-        # (fork) 别的分类多名无从按改名还原
-        if len(gone) == 1 and back and (len(back) == 1 or kind is FacetKind.TAG):
+        if len(gone) == 1 and back:
+            if kind is not FacetKind.TAG:  # (fork) 一个元素只能改成一个名字
+                for name in back[1:]:
+                    folded.setdefault(name, []).append(change.metadata_id)
+                back = back[:1]
             groups.setdefault((gone[0], tuple(back)), []).append(change.metadata_id)
     payloads: list[NfoFieldSyncPayload] = []
     for (new, (old, *more)), ids in sorted(groups.items()):
