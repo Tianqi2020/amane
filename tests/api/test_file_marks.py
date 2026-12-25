@@ -447,7 +447,7 @@ async def test_japanese_subtitle_gives_no_mark(
 async def test_nfo_gets_measured_marks(
     client: AsyncClient, make_case: Callable[..., Any], probe: dict[str, VideoSize]
 ) -> None:
-    """NFO 写入中字、实测分辨率标签、帧率标签与 VR 条目的 3D 格式; 响应带有效值."""
+    """NFO 写入中字、实测分辨率标签与帧率标签; 程序推断的 3D 格式只在响应里给, 不写进 NFO."""
     case = await make_case("ABC-123-C.mp4", tags=["VR"])
     probe["ABC-123-C.mp4"] = VideoSize(width=7680, height=3840, frame_rate=59.94)
 
@@ -458,9 +458,9 @@ async def test_nfo_gets_measured_marks(
         "<tag>中文字幕</tag>",
         "<tag>分辨率:8K</tag>",
         "<tag>帧率:60fps</tag>",
-        "<format3d>FSBS</format3d>",
     ):
         assert expected in text
+    assert "format3d" not in text
     assert (item["has_subtitle"], item["definition"], item["frame_rate"], item["stereo_format"]) == (
         True,
         "8K",
@@ -468,7 +468,7 @@ async def test_nfo_gets_measured_marks(
         "FSBS",
     )
     assert item["nfo"] == "changed"
-    assert set(item["nfo_added"]) == {"中文字幕", "分辨率:8K", "帧率:60fps", "format3d:FSBS"}
+    assert set(item["nfo_added"]) == {"中文字幕", "分辨率:8K", "帧率:60fps"}
     assert item["nfo_removed"] == []
 
 

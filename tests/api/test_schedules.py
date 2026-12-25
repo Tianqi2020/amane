@@ -129,8 +129,8 @@ class TestSchedules:
             "library_id": 2,
             "media_file_ids": None,
             "limit": 30,
-            "window_start": None,
-            "window_end": None,
+            "window_start": "02:00",
+            "window_end": "08:00",
             "deadline": None,
             "force": False,
         }
