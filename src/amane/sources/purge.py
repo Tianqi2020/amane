@@ -8,7 +8,7 @@
 2. 第二层 (``lineage.db``) 没在用: 当前行 (``superseded_by IS NULL``) 的 ``field_values.payload_sha256`` 与
    ``identity_site_verdicts.payload_sha256`` 引用到的哈希对应的快照不清. 用 ``file:...?mode=ro`` 普通只读连接读 (不加 immutable);
    **读不到或查询失败整次中止 (``PurgeAborted``), 不降级成只看时间**.
-3. 测试模式开着 (含关了但账本里还有可撤回记录) 时不清 (``PurgeRefused``; 预览 ``blocked="test_mode"``).
+3. 测试模式开着 (含关了但账本里还有可撤回记录) 时不清 (``PurgeRefused``; 预览 ``blocked="test_mode"``). 清重复页面记录不受此限: 删的是内容完全相同的行, 与库里的文件和撤回无关.
 
 一并清的: 这些快照自己的 ``snapshot_seen`` 与 ``page_fetches``; 之后不再被任何 ``page_fetches`` / ``snapshots.page_shas`` /
 ``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
@@ -920,14 +920,12 @@ class SourcesPurger:
 
     async def preview_page_duplicates(self) -> PageDedupeReport:
         """只读预览: 有多少重复页面记录、涉及几份快照、样例几条. 来源库文件还不存在时给 0, 不建库."""
-        blocked = BLOCKED_TEST_MODE if await self._test_mode_active() else None
         if not (await asyncio.to_thread(self._files_exist))[0]:
-            return PageDedupeReport(dry_run=True, blocked=blocked, ids_digest=purge_dedupe.ids_digest([]))
+            return PageDedupeReport(dry_run=True, ids_digest=purge_dedupe.ids_digest([]))
         conn = await self._store.connection()
         ids, snapshots = await purge_dedupe.find_duplicates(conn)
         return PageDedupeReport(
             dry_run=True,
-            blocked=blocked,
             page_fetches=len(ids),
             snapshots=snapshots,
             ids_digest=purge_dedupe.ids_digest(ids),
@@ -936,13 +934,9 @@ class SourcesPurger:
 
     async def dedupe_pages(self, *, expect: PageDedupeExpectation, decided_by: str = DECIDED_USER) -> PageDedupeReport:
         """清掉重复页面记录 (整行进回收包, 可还原). 写入锁里重算清单, 与预览对不上抛 ``PurgeMismatch``; 要删的行过不了
-        ``purge_dedupe.blocker`` 抛 ``PurgeAborted``. 两种情况都什么也不删. 原文库与快照不动."""
-        if await self._test_mode_active():
-            raise PurgeRefused("测试模式开着, 不清理来源库历史")
+        ``purge_dedupe.blocker`` 抛 ``PurgeAborted``. 两种情况都什么也不删. 原文库与快照不动. 测试模式开着也能清 (用户 2026-12-25 定)."""
         conn = await self._store.connection()
         async with self._store.write_lock:
-            if await self._test_mode_active():
-                raise PurgeRefused("测试模式开着, 不清理来源库历史")
             ids, snapshots = await purge_dedupe.find_duplicates(conn)
             id_digest = purge_dedupe.ids_digest(ids)
             if len(ids) != expect.page_fetches or id_digest != expect.ids_digest:

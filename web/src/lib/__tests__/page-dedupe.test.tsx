@@ -7,7 +7,6 @@ import { renderAt } from "./route-harness";
 
 const preview = {
   dry_run: true,
-  blocked: null,
   page_fetches: 2,
   snapshots: 1,
   ids_digest: "d",

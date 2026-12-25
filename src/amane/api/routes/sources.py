@@ -134,7 +134,7 @@ async def preview_duplicate_pages(runtime: RuntimeDep) -> PageDedupeReport:
 async def remove_duplicate_pages(body: PageDedupeExpectation, runtime: RuntimeDep) -> PageDedupeReport:
     """清掉重复页面记录: 先打回收包校验无误才删, 之后可在回收包列表里还原.
 
-    要带预览的 ``page_fetches`` / ``ids_digest``; 对不上或测试模式开着 409; 要删的行不满足删除前核对 503. 失败什么都不删.
+    要带预览的 ``page_fetches`` / ``ids_digest``; 对不上 409; 要删的行不满足删除前核对 503. 失败什么都不删.
     """
     try:
         return await _purger(runtime).dedupe_pages(expect=body)
