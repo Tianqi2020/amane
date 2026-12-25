@@ -290,13 +290,18 @@
     "unsourced": "origin.unsourced",
     "kept": "origin.kept"
   },
+  "actorIdentity": {
+    "isHer": "是这位演员",
+    "isHerHint": "确认这个页面就是这位演员本人, 采用它的资料",
+    "trustHint": "以后不再撤回这个站给这位演员的内容, 之前撤掉的会还原"
+  },
   "systemAlerts": {
     "backgroundFailure": {
       "dismiss": "知道了",
       "showDetails": "查看明细",
       "hideDetails": "收起明细",
       "body": "原因: {{reason}}。{{hint}}",
-      "retry": "再试一次"
+      "retry": "重试"
     },
     "title": "系统告警",
     "retry": "重试",
@@ -365,13 +370,13 @@
     "manualOpsRecovered": {
       "title": "上次中断的写盘操作已处理",
       "body": "程序被中途关闭时正在进行的弃置、删除或回收: 做完 {{finished}} 项, 退回 {{reverted}} 项, 拿不准没动 {{kept}} 项 (没有删掉任何原文件)。{{detail}}",
-      "dismiss": "已处理",
-      "retry": "再试一次"
+      "dismiss": "知道了",
+      "retry": "重试"
     },
     "backupCleanup": {
       "title": "数据库备份清理需要处理",
-      "body": "有 {{value}} 处提醒: {{detail}}. 到数据用量页看每一条怎么处理.",
-      "stopped": "清理没做成 ({{detail}}). 到数据用量页看原因."
+      "body": "有 {{value}} 处提醒: {{detail}}. 到「日志与数据 › 占用与清理」看每一条怎么处理.",
+      "stopped": "清理没做成 ({{detail}}). 到「日志与数据 › 占用与清理」看原因."
     },
     "transcodeStopped": {
       "title": "转码停下了",
@@ -380,7 +385,7 @@
     },
     "backupDisk": {
       "title": "磁盘快满了",
-      "body": "备份共 {{value}} 份 {{size}}, 占整个磁盘 {{percent}}%, 只剩 {{free}}. 暂不自动清理, 需要时请自己挪走旧备份."
+      "body": "备份共 {{value}} 份 {{size}}, 占整个磁盘 {{percent}}%, 只剩 {{free}}. 暂不自动清理, 需要时请自己挪走旧备份. 备份在数据文件夹和它下面的 backups 子文件夹里."
     }
   },
   "dictField": {
@@ -413,7 +418,7 @@
     "tagPage": "标签分类页",
     "actorsPage": "演员页",
     "unmaskReviews": "去审核打码还原",
-    "discardMovieNfoAt": "去 数据 › 占用与清理 补写已弃置影片的 movie.nfo",
+    "discardMovieNfoAt": "去 日志与数据 › 占用与清理 补写已弃置影片的 movie.nfo",
     "dataPage": "去看占用与清理",
     "toDependencies": "外部程序的位置与更新",
     "toLogs": "去看日志",
@@ -435,7 +440,7 @@
     "submit": "开始刮削"
   },
   "pages": {
-    "data": "运行日志, 以及程序自己存的东西: 占用与清理、回收站、每个值的来源、按新规则重算"
+    "data": "运行日志, 以及程序自己存的东西: 占用与清理、回收站、修改记录、每个值的来源、按新规则重算"
   },
   "settingsForm": {
     "changedElsewhere": "别处刚改过: {{names}}。保存会以页面上的值为准。",

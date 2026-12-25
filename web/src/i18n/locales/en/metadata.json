@@ -170,6 +170,7 @@
     },
     "filter": {
       "title": "Compilations",
+      "level": "Reliability",
       "presence": "Source films",
       "kinds": {
         "clips": "Clip collection",
@@ -373,7 +374,7 @@
     "commentSortNewest": "Newest first",
     "commentSortOldest": "Oldest first",
     "deleteCommentTitle": "Delete comment",
-    "deleteCommentMessage": "You can restore it under Data › Change history",
+    "deleteCommentMessage": "You can restore it under Logs & data › Change history",
     "playTrailer": "Play trailer",
     "closeTrailer": "Close trailer",
     "trailerFailed": "This trailer could not be played",
@@ -652,7 +653,6 @@
       "suspect": "Possible wrong person",
       "unverified": "Page name not corroborated, not used, needs review",
       "conflict": "Conflicting values (pending review)",
-      "isHer": "This is her",
       "adopted": "Confirmed; recomputing the profile from cache",
       "trustFailed": "Request failed",
       "trust": "Trust this site",
@@ -691,7 +691,7 @@
   },
   "notFound": "Film not found",
   "invalidId": "Invalid film ID",
-  "confirmDelete": "Delete film #{{id}}? You can restore it under Data › Change history",
+  "confirmDelete": "Delete film #{{id}}? You can restore it under Logs & data › Change history",
   "empty": "No films",
   "editor": {
     "title": {
@@ -870,7 +870,7 @@
     "deleteData": {
       "action": "Delete data",
       "title": "Delete discarded film data",
-      "confirmOne": "Deletes all data of {{number}} in the app (movie record, links, cached and manually imported images and trailers, processing records, scraped pages that belong only to it). What is removed goes to change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?",
+      "confirmOne": "Deletes all data of {{number}} in the app (movie record, links, cached and manually imported images and trailers, processing records, scraped pages that belong only to it). What is removed goes to Logs & data › Change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?",
       "confirm": "Delete data",
       "done": "Film data deleted",
       "failed": "Delete failed",
@@ -883,7 +883,7 @@
       "doneAll_one": "Data of 1 discarded film deleted",
       "doneAll_other": "Data of {{count}} discarded films deleted",
       "incomplete": "Some data could not be removed yet; it will be retried at next start (see logs)",
-      "confirmAll": "Deletes the data of all {{count}} discarded movies in the app (records, links, cached and imported images and trailers, processing records, their own scraped pages). What is removed goes to change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?"
+      "confirmAll": "Deletes the data of all {{count}} discarded movies in the app (records, links, cached and imported images and trailers, processing records, their own scraped pages). What is removed goes to Logs & data › Change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?"
     },
     "pack": {
       "video": "Video pack",
@@ -1117,7 +1117,7 @@
       "converge": "Converge",
       "review": "Review",
       "catalog": "Genres",
-      "changes": "Changes"
+      "changes": "Category changes"
     },
     "converge": {
       "intro": "Preview first, then run. Tags missing from the table are judged by the LLM (needs the NFO import LLM enabled); uncertain ones go to Review and are kept as they are until decided.",
@@ -1165,7 +1165,14 @@
       "tag": "Tag",
       "before": "Before",
       "after": "After",
-      "revert": "Undo"
+      "revert": "Undo",
+      "time": "Time",
+      "review": "Needs review",
+      "none": "None",
+      "builtin": "Default name",
+      "reverted": "Undone",
+      "loadError": "Failed to load category changes",
+      "limit": "Only the latest 200 are listed."
     }
   },
   "completeness": {

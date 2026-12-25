@@ -56,6 +56,7 @@ export const PAGE_URLS: Record<string, string[]> = {
     "/data?tab=lineage",
     "/data?tab=recompute",
     "/data?tab=logs",
+    "/data?tab=history",
   ],
   "/feeds": ["/feeds"],
   "/feeds/sources": ["/feeds/sources"],

@@ -1,7 +1,8 @@
 /** (fork) 程序自动处理的整批撤销: 自动占位图裁决、兜底失败行自动结案、一次刮削撤回的演员别名与字段. */
 
-import { Button, Group, Menu, Text } from "@mantine/core";
+import { Button, Group, Menu } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { IconChevronDown } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 
@@ -50,45 +51,45 @@ export function AutoReverts() {
   });
 
   return (
-    <Group gap="sm" wrap="wrap">
-      <Text size="sm" c="dimmed">
-        {t("auto.title")}
-      </Text>
-      <Menu>
-        <Menu.Target>
-          <Button size="sm" variant="default" loading={placeholders.isPending}>
-            {t("auto.placeholders")}
-          </Button>
-        </Menu.Target>
-        <Menu.Dropdown>
-          {RULES.map((rule) => (
-            <Menu.Item
-              key={rule}
-              onClick={async () => {
-                const label = t(`auto.rules.${rule}`);
-                if (await ask(label, t("auto.placeholdersConfirm"), t("toast.undo"))) {
-                  placeholders.mutate({ body: { rule } });
-                }
-              }}
-            >
-              {t(`auto.rules.${rule}`)}
-            </Menu.Item>
-          ))}
-        </Menu.Dropdown>
-      </Menu>
-      <Button
-        size="sm"
-        variant="default"
-        loading={rescue.isPending}
-        onClick={async () => {
-          if (await ask(t("auto.rescue"), t("auto.rescueConfirm"), t("toast.undo"))) {
-            rescue.mutate({});
-          }
-        }}
-      >
-        {t("auto.rescue")}
-      </Button>
-    </Group>
+    <Menu position="bottom-end">
+      <Menu.Target>
+        <Button
+          size="sm"
+          variant="default"
+          rightSection={<IconChevronDown size={14} />}
+          loading={placeholders.isPending || rescue.isPending}
+        >
+          {t("auto.title")}
+        </Button>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Label>{t("auto.placeholders")}</Menu.Label>
+        {RULES.map((rule) => (
+          <Menu.Item
+            key={rule}
+            onClick={async () => {
+              const title = t("auto.placeholdersTitle", { rule: t(`auto.rules.${rule}`) });
+              const label = t("auto.placeholdersAction");
+              if (await ask(title, t("auto.placeholdersConfirm"), label)) {
+                placeholders.mutate({ body: { rule } });
+              }
+            }}
+          >
+            {t(`auto.rules.${rule}`)}
+          </Menu.Item>
+        ))}
+        <Menu.Divider />
+        <Menu.Item
+          onClick={async () => {
+            if (await ask(t("auto.rescue"), t("auto.rescueConfirm"), t("restore"))) {
+              rescue.mutate({});
+            }
+          }}
+        >
+          {t("auto.rescue")}
+        </Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
   );
 }
 
@@ -110,7 +111,7 @@ export function RevertWithdrawButton({ batchId }: { batchId: string }) {
         variant="light"
         loading={revert.isPending}
         onClick={async () => {
-          if (await ask(t("auto.withdraw"), t("auto.withdrawConfirm"), t("toast.undo"))) {
+          if (await ask(t("auto.withdraw"), t("auto.withdrawConfirm"), t("restore"))) {
             revert.mutate({ path: { batch_id: batchId } });
           }
         }}

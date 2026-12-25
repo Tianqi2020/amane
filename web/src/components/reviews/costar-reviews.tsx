@@ -1,6 +1,7 @@
 import { Badge, Button, Card, Group, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
@@ -15,6 +16,8 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { CostarItem, CostarSortField } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { ListPagination } from "@/components/common/list-pagination";
+import { QueryError } from "@/components/common/query-error";
 import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
@@ -24,6 +27,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
+const GROUP_PAGE_SIZE = 20;
 const STATUSES = ["pending", "adopted", "sourceGone", "revoked", "withdrawn"] as const;
 const STATUS_VALUE = {
   pending: "pending",
@@ -37,7 +41,8 @@ const STATUS_VALUE = {
 function CostarGroups() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const { data } = useQuery(listCostarGroupsOptions());
+  const { data, error, refetch } = useQuery(listCostarGroupsOptions());
+  const [page, setPage] = useState(1);
   const decide = useMutation({
     ...decideCostarGroupMutation(),
     onSuccess: (res) =>
@@ -56,7 +61,13 @@ function CostarGroups() {
     },
   });
   const groups = (data?.items ?? []).filter((g) => g.count > 1);
+  if (error != null && groups.length === 0) {
+    return <QueryError error={error} onRetry={() => void refetch()} />;
+  }
   if (groups.length === 0) return null;
+  const totalPages = Math.ceil(groups.length / GROUP_PAGE_SIZE);
+  // 只让被点的那一组转圈.
+  const pendingName = decide.isPending ? decide.variables?.body.name : undefined;
   return (
     <Card withBorder padding="sm">
       <Stack gap={6}>
@@ -66,7 +77,7 @@ function CostarGroups() {
         <Text size="xs" c="dimmed">
           {t("costars.groups.hint")}
         </Text>
-        {groups.slice(0, 20).map((group) => (
+        {groups.slice((page - 1) * GROUP_PAGE_SIZE, page * GROUP_PAGE_SIZE).map((group) => (
           <Group
             key={group.name}
             gap={6}
@@ -77,13 +88,14 @@ function CostarGroups() {
             <Text size="sm" fw={600}>
               {group.name}
             </Text>
-            <Badge variant="light" color="gray">
+            <Badge size="sm" variant="light" color="gray">
               {t("costars.groups.count", { num: group.count })}
             </Badge>
             <Button
               size="compact-xs"
               variant="default"
-              loading={decide.isPending}
+              loading={pendingName === group.name}
+              disabled={decide.isPending}
               onClick={() => decide.mutate({ body: { name: group.name, action: "adopt" } })}
             >
               {t("costars.groups.adoptAll")}
@@ -92,7 +104,8 @@ function CostarGroups() {
               size="compact-xs"
               variant="subtle"
               color="gray"
-              loading={decide.isPending}
+              loading={pendingName === group.name}
+              disabled={decide.isPending}
               onClick={() => decide.mutate({ body: { name: group.name, action: "revoke" } })}
             >
               {t("costars.groups.revokeAll")}
@@ -119,6 +132,7 @@ function CostarGroups() {
             </Group>
           </Group>
         ))}
+        <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
       </Stack>
     </Card>
   );
@@ -147,7 +161,7 @@ export function CostarReviews({ film }: { film?: number }) {
   const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
 
-  const { data, isLoading } = useQuery(
+  const { data, isPending, error, refetch } = useQuery(
     listCostarRecordsOptions({
       query: {
         status: STATUS_VALUE[status],
@@ -264,7 +278,10 @@ export function CostarReviews({ film }: { film?: number }) {
           </Group>
         ) : undefined
       }
-      empty={items.length === 0 && !isLoading}
+      loading={isPending}
+      error={error}
+      onRetry={() => void refetch()}
+      empty={items.length === 0}
       emptyMessage={t("costars.empty")}
       page={page}
       totalPages={totalPages}

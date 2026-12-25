@@ -123,7 +123,6 @@ type CommonT = ReturnType<typeof useTranslation<"common">>["t"];
 function settingsSection(code: string): string {
   if (code.startsWith("forum_")) return "forum";
   if (code === "corner_window_required" || code === "surfshark_unavailable") return "network";
-  if (code === "database_backup_cleanup" || code === "database_backup_disk") return "data"; // (fork)
   return "scraping";
 }
 
@@ -367,6 +366,19 @@ function AlertActions({
         renderRoot={(props) => <Link to="/transcode" {...props} />}
       >
         {t("systemAlerts.transcodeStopped.open")}
+      </Button>
+    );
+  }
+  if (alert.code === "database_backup_cleanup" || alert.code === "database_backup_disk") {
+    // (fork) 「占用与清理」是数据页的默认分页
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        color="white"
+        renderRoot={(props) => <Link to="/data" search={{ tab: "usage" }} {...props} />}
+      >
+        {t("systemAlerts.repackStopped.open")}
       </Button>
     );
   }

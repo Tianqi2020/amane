@@ -49,7 +49,12 @@ export function useUndoToast() {
         message: (
           <Group justify="space-between" wrap="nowrap">
             <Text size="sm">{message}</Text>
-            <Button size="compact-sm" variant="light" onClick={() => void undo(batch as string)}>
+            <Button
+              size="compact-sm"
+              variant="light"
+              style={{ flexShrink: 0 }}
+              onClick={() => void undo(batch as string)}
+            >
               {t("toast.undo")}
             </Button>
           </Group>

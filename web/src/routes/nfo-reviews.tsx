@@ -18,6 +18,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import {
+  getMetadataOptions,
   getPlaceholderReviewOptions,
   listNfoReviewsOptions,
   listNfoReviewsQueryKey,
@@ -47,7 +48,7 @@ import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
 import { IdentityReviews } from "@/components/reviews/identity-reviews";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
-import { RetryToolbar } from "@/components/reviews/retry-toolbar";
+import { RetryAllButton, RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { OutputsCard } from "@/components/data-usage/outputs-card"; // (fork)
@@ -111,6 +112,9 @@ export const Route = createFileRoute("/nfo-reviews")({
   search: { middlewares: [stripSearchParams({ tab: "identity" })] },
   component: NfoReviewsPage,
 });
+
+/** (fork) 真的按影片筛的分页; 别的分页列的是全部, 不显示「只看某部影片」. */
+const FILM_TABS: ReadonlySet<ReviewTab> = new Set(["nfo", "costars", "unmask", "images"]);
 
 const PAGE_SIZE = 50;
 const SORT_FIELDS = ["number", "field", "verdict"] as const satisfies readonly NfoReviewSortField[];
@@ -179,6 +183,13 @@ const STATUS_I18N_KEY = exhaustiveRecord<NfoReviewStatus>()({
   llm: "status.llm",
   manual: "status.manual",
   superseded: "status.superseded",
+} as const satisfies Record<NfoReviewStatus, ParseKeys<"nfoReviews">>);
+
+const EMPTY_I18N_KEY = exhaustiveRecord<NfoReviewStatus>()({
+  pending: "empty",
+  llm: "emptyLlm",
+  manual: "emptyManual",
+  superseded: "emptySuperseded",
 } as const satisfies Record<NfoReviewStatus, ParseKeys<"nfoReviews">>);
 
 /** 解析自定义输入; 格式不符返回 undefined. 列表按行或逗号 (含全角) 拆分. */
@@ -308,7 +319,7 @@ function useFocusRow(tab: string, focus: number | undefined) {
       if (row != null) {
         window.clearInterval(timer);
         row.scrollIntoView({ block: "center", behavior: "smooth" });
-        row.style.outline = "2px solid var(--mantine-color-orange-5)";
+        row.style.outline = "2px solid var(--mantine-color-yellow-5)";
         window.setTimeout(() => {
           row.style.outline = "";
         }, 3000);
@@ -327,6 +338,10 @@ function NfoReviewsPage() {
   const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
   useFocusRow(tab, focus);
+  const filmNumber = useQuery({
+    ...getMetadataOptions({ path: { metadata_id: film ?? 0 } }),
+    enabled: film != null,
+  }).data?.metadata.number;
   // 别的标签页里处理完一条, 「落盘前确认」的汇总、列表与徽标要跟着刷新.
   // 连续处理几条只重算一次 (停手 1.5 秒后).
   useEffect(() => {
@@ -377,6 +392,7 @@ function NfoReviewsPage() {
                 count > 0 ? (
                   <CountBadge
                     count={count}
+                    variant={item === tab && !narrow ? "white" : undefined}
                     color={BLOCKING_TABS.has(item) ? toneColor("warning") : undefined}
                   />
                 ) : undefined
@@ -412,10 +428,10 @@ function NfoReviewsPage() {
           <Tabs.List className={classes.side}>{groups}</Tabs.List>
         )}
         <Box className={classes.content}>
-          {film != null && tab !== "unresolved" && (
+          {film != null && FILM_TABS.has(tab) && (
             <Group gap="xs" pt={narrow ? "md" : undefined} pb={narrow ? undefined : "md"}>
-              <Badge variant="light" color={toneColor("progress")}>
-                {t("filmFilter", { id: film })}
+              <Badge size="sm" variant="light" color={toneColor("progress")}>
+                {t("filmFilter", { number: filmNumber ?? `#${film}` })}
               </Badge>
               <Button
                 size="compact-xs"
@@ -476,7 +492,7 @@ function NfoConflicts({ film }: { film?: number }) {
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
 
-  const { data, isLoading } = useQuery(
+  const { data, isPending, error, refetch } = useQuery(
     listNfoReviewsOptions({
       query: {
         status,
@@ -492,6 +508,12 @@ function NfoConflicts({ film }: { film?: number }) {
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const canRetry = status === "pending";
   const allOnPage = items.length > 0 && items.every((i) => selected.has(i.id));
+
+  /** 换排序即清空多选: 原先勾的行可能已经不在眼前. */
+  function sortBySelecting(field: Parameters<typeof onSort>[0]) {
+    setSelected(new Set());
+    onSort(field);
+  }
 
   function toggle(id: number, on: boolean) {
     setSelected((prev) => {
@@ -555,6 +577,23 @@ function NfoConflicts({ film }: { film?: number }) {
             }}
           />
         }
+        count={data?.total}
+        toolbar={
+          canRetry && (
+            <>
+              <RetryAllButton
+                retry={retry}
+                kind="field"
+                onAccepted={() => setSelected(new Set())}
+              />
+              <RejudgeButton
+                kind="nfo_field"
+                metadataIds={film != null ? [film] : undefined}
+                scope={film != null ? "film" : "all"}
+              />
+            </>
+          )
+        }
         belowToolbar={
           canRetry && (
             <RetryToolbar
@@ -562,18 +601,14 @@ function NfoConflicts({ film }: { film?: number }) {
               kind="field"
               selected={[...selected]}
               onAccepted={() => setSelected(new Set())}
-              extra={
-                <RejudgeButton
-                  kind="nfo_field"
-                  metadataIds={film != null ? [film] : undefined}
-                  scope={film != null ? "film" : "all"}
-                />
-              }
             />
           )
         }
-        empty={items.length === 0 && !isLoading}
-        emptyMessage={t("empty")}
+        loading={isPending}
+        error={error}
+        onRetry={() => void refetch()}
+        empty={items.length === 0}
+        emptyMessage={t(EMPTY_I18N_KEY[status])}
         page={page}
         totalPages={totalPages}
         onPageChange={setPage}
@@ -598,7 +633,7 @@ function NfoConflicts({ film }: { film?: number }) {
                   label={t("columns.number")}
                   sortBy={sortBy}
                   order={order}
-                  onSort={onSort}
+                  onSort={sortBySelecting}
                   w={150}
                 />
                 <SortableTh
@@ -606,7 +641,7 @@ function NfoConflicts({ film }: { film?: number }) {
                   label={t("columns.field")}
                   sortBy={sortBy}
                   order={order}
-                  onSort={onSort}
+                  onSort={sortBySelecting}
                   w={100}
                 />
                 <Table.Th>{t("columns.nfo")}</Table.Th>
@@ -616,7 +651,7 @@ function NfoConflicts({ film }: { film?: number }) {
                   label={t("columns.verdict")}
                   sortBy={sortBy}
                   order={order}
-                  onSort={onSort}
+                  onSort={sortBySelecting}
                   w={180}
                 />
                 <Table.Th w={320}>{t("columns.actions")}</Table.Th>

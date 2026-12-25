@@ -15,7 +15,7 @@ import { LogsPage } from "@/components/log/logs-page";
 import { LineagePanel, lineageSearchSchema } from "@/components/lineage/lineage-panel";
 import { RecomputePanel } from "@/components/lineage/recompute-panel";
 import { AutoReverts } from "@/components/undo/auto-reverts";
-import { UndoRecordsPanel } from "@/components/undo/undo-records-panel";
+import { UNDO_STATES, UndoRecordsPanel } from "@/components/undo/undo-records-panel";
 
 const DATA_TABS = ["logs", "usage", "trash", "history", "lineage", "recompute"] as const;
 
@@ -24,6 +24,10 @@ const dataSearchSchema = lineageSearchSchema.extend({
   /** 回收站分页: 哪个媒体库 (缺省第一个) 与看哪一类. */
   library: z.coerce.number().int().positive().optional().catch(undefined),
   trash: z.enum(TRASH_VIEWS).optional().catch(undefined),
+  /** 修改记录分页: 搜索词、状态、页码. */
+  q: z.string().optional().catch(undefined),
+  state: z.enum(UNDO_STATES).optional().catch(undefined),
+  page: z.coerce.number().int().positive().optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/data")({
@@ -34,7 +38,8 @@ export const Route = createFileRoute("/data")({
 
 function DataPage() {
   const { t } = useTranslation("common");
-  const { tab, library, trash, ...lineageSearch } = Route.useSearch();
+  // q / state / page 归修改记录分页 (它自己读地址), 这里只是不让它们混进来源追溯的条件.
+  const { tab, library, trash, q: _q, state: _s, page: _p, ...lineageSearch } = Route.useSearch();
   const navigate = Route.useNavigate();
   const labels = {
     logs: t("nav.logs"),
@@ -79,10 +84,7 @@ function DataPage() {
           }
         />
       ) : tab === "history" ? (
-        <Stack gap="md">
-          <AutoReverts />
-          <UndoRecordsPanel />
-        </Stack>
+        <UndoRecordsPanel end={<AutoReverts />} />
       ) : tab === "lineage" ? (
         <LineagePanel
           search={lineageSearch}

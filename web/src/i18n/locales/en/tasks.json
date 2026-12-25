@@ -77,7 +77,9 @@
     "badge": "Done, {{times}} problems",
     "title": "Finished with problems",
     "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
-    "redoFailed": "Redo failed items",
+    "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
+    "redoFailed": "Retry failed items",
+    "redoSubmitted": "Retry submitted",
     "imageStep": {
       "cover": "Cover not downloaded",
       "poster": "Poster not downloaded",
@@ -348,7 +350,7 @@
         "subtitle_target_exists": "Subtitle target path already holds another file",
         "series_mismatch": "Series folder does not match the series, awaiting review",
         "duplicate": "The library already has the same number and version, awaiting review",
-        "identity_unconfirmed": "Video identity awaiting review (legacy NFO differs a lot from the online data, or the duration does not match the listed runtime)",
+        "identity_unconfirmed": "Video identity awaiting review (the online sources disagree, or the duration does not match the listed runtime)",
         "unresolved_reviews": "This film still has unresolved reviews (field conflicts, actor / studio spellings, unmasking, co-stars, cover images); it stays in place until they are handled in Reviews > Pre-organize check",
         "segments_pending": "Other parts of this multi-part copy are not scraped yet; auto organize waits and resumes once they are (manual organize is not held)"
       },
@@ -1546,8 +1548,8 @@
   "worker": {
     "pause": "Pause",
     "resume": "Resume",
-    "pausedByUser": "You paused the task engine at {{time}} (it stays paused after a restart)",
-    "pausedBySystem": "A script paused the task engine at {{time}} (it stays paused after a restart)"
+    "pausedByUser": "You paused the task queue at {{time}} (it stays paused after a restart)",
+    "pausedBySystem": "The app paused the task queue at {{time}} (it stays paused after a restart)"
   },
   "groups": {
     "kind": {
@@ -1700,5 +1702,5 @@
     "selectedMessage_other": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedConfirm": "Cancel these tasks"
   },
-  "retryWaiting": "Automatic retry {{attempt}} of 5, starts at {{time}}"
+  "retryWaiting": "Automatic retry {{attempt}}, starts at {{time}}"
 }

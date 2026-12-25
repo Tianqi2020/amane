@@ -1,5 +1,5 @@
 /** (fork) 还原 NFO 前选版本: 上一版或最早那份, 各写明是哪天的备份. */
-import { Radio, Stack, Text } from "@mantine/core";
+import { Center, Loader, Radio, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,7 +21,7 @@ export function RestoreNfoDialog({
   onClose,
   onConfirm,
 }: RestoreNfoDialogProps) {
-  const { t, i18n } = useTranslation(["library", "common"]);
+  const { t } = useTranslation(["library", "common"]);
   const [version, setVersion] = useState<NfoVersion>("previous");
   const preview = useQuery({
     queryKey: ["nfo-backups", mediaFileIds.join(",")],
@@ -38,8 +38,8 @@ export function RestoreNfoDialog({
 
   function describe(dates: NfoBackupDates | undefined): string {
     if (!dates?.earliest || !dates.latest) return t("actions.restoreNfoNone");
-    const first = new Date(dates.earliest).toLocaleDateString(i18n.language);
-    const last = new Date(dates.latest).toLocaleDateString(i18n.language);
+    const first = new Date(dates.earliest).toLocaleDateString();
+    const last = new Date(dates.latest).toLocaleDateString();
     return first === last
       ? t("actions.restoreNfoDay", { num: dates.files, day: first })
       : t("actions.restoreNfoDays", { num: dates.files, first, last });
@@ -54,8 +54,8 @@ export function RestoreNfoDialog({
       title={t("actions.restoreNfoTitle")}
       size="simple"
       onSubmit={() => onConfirm(version)}
-      submitDisabled={!chosen?.files}
-      submitting={preview.isLoading}
+      // 读取备份期间只挡确认, 取消和关闭照常.
+      submitDisabled={preview.isLoading || !chosen?.files}
       submitLabel={t("actions.restoreNfo")}
       error={
         preview.error
@@ -65,6 +65,11 @@ export function RestoreNfoDialog({
     >
       <Stack gap="md">
         <Text size="sm">{t("actions.restoreNfoDesc", { num: mediaFileIds.length })}</Text>
+        {preview.isLoading ? (
+          <Center>
+            <Loader size="sm" />
+          </Center>
+        ) : null}
         <Radio.Group value={version} onChange={(value) => setVersion(value as NfoVersion)}>
           <Stack gap="xs">
             <Radio

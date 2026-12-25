@@ -14,6 +14,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import {
   IconChevronRight,
+  IconAlertTriangle,
   IconLanguageOff,
   IconPlayerStop,
   IconPlugConnectedX,
@@ -104,6 +105,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   const [view, setView] = useLocalEnumPref("tasks.group.view", TASK_VIEWS, "films");
   const [translationFailedOnly, setTranslationFailedOnly] = useState(false);
   const [rescueFailedOnly, setRescueFailedOnly] = useState(false);
+  const [warningsOnly, setWarningsOnly] = useState(false); // (fork)
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [focusId, setFocusId] = useState<number | null>(null);
   const films = useFilmSelection(); // (fork) 逐部勾选取消
@@ -114,6 +116,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
         view,
         translation_failed: translationFailedOnly || undefined,
         rescue_failed: rescueFailedOnly || undefined,
+        has_warnings: warningsOnly || undefined, // (fork)
         limit: TASK_PAGE_SIZE,
         offset: (page - 1) * TASK_PAGE_SIZE,
       },
@@ -252,6 +255,17 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             {t("rescueFailed.filter")}
           </FilterToggleButton>
         )}
+        {/* (fork) 分组没带问题计数, 开关常显 */}
+        <FilterToggleButton
+          active={warningsOnly}
+          icon={<IconAlertTriangle size={14} />}
+          onToggle={() => {
+            setWarningsOnly(!warningsOnly);
+            setPage(1);
+          }}
+        >
+          {t("warnings.filter")}
+        </FilterToggleButton>
         {(group.translation_failed ?? 0) > 0 && (
           <Button
             size="xs"

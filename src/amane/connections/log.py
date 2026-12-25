@@ -150,7 +150,7 @@ class ConnectionLog:
                 "连接状态文件读不出, 「曾登录过」的记录丢了, 掉登录可能不再提醒",
                 exc,
                 threshold=1,
-                hint="请到连接页确认各站登录状态",
+                hint="请到「设置 › 账号与密钥」页确认各站登录状态",
             )
             return
         with self._lock:

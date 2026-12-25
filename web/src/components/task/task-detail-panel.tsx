@@ -162,7 +162,7 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
         <Text size="xs" c="dimmed">
           {t("retryWaiting", {
             attempt: task.retry_attempt,
-            time: task.retry_at ? new Date(task.retry_at).toLocaleTimeString() : "",
+            time: task.retry_at ? new Date(task.retry_at).toLocaleString() : "",
           })}
           {task.error ? ` · ${task.error}` : ""}
         </Text>

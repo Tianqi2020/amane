@@ -154,6 +154,7 @@
     },
     "filter": {
       "title": "合集",
+      "level": "可靠程度",
       "presence": "组成它的片",
       "kinds": {
         "clips": "短片合并",
@@ -288,7 +289,7 @@
     "batchScrape": "批量重新刮削",
     "batchDelete": "批量删除",
     "confirmBatchDeleteTitle": "删除选中的影片？",
-    "confirmBatchDeleteDesc": "将删除选中的影片, 可在「数据 › 修改记录」里恢复"
+    "confirmBatchDeleteDesc": "将删除选中的影片, 可在「日志与数据 › 修改记录」里恢复"
   },
   "edit": {
     "title": "编辑影片"
@@ -350,7 +351,7 @@
     "commentSortNewest": "新 → 旧",
     "commentSortOldest": "旧 → 新",
     "deleteCommentTitle": "删除评论",
-    "deleteCommentMessage": "删除后可在「数据 › 修改记录」里恢复",
+    "deleteCommentMessage": "删除后可在「日志与数据 › 修改记录」里恢复",
     "playTrailer": "播放预告片",
     "closeTrailer": "关闭预告片",
     "trailerFailed": "无法播放此预告片",
@@ -590,8 +591,8 @@
       "title": "裁切头像",
       "success": "头像已更新"
     },
-    "genderHint": "未知时先查询通用来源, 取得性别后再补查该性别的站点. 部分来源可自动获取此字段",
-    "genderUnknownHint": "无法判断时选此项; 刮削先请求同时覆盖两性的站点, 取得性别后再补查该性别的站点",
+    "genderHint": "未知时先查询通用来源, 取得性别后再补抓该性别的站点. 部分来源可自动获取此字段",
+    "genderUnknownHint": "无法判断时选此项; 刮削先请求同时覆盖两性的站点, 取得性别后再补抓该性别的站点",
     "aliasesHint": "回车或逗号添加, 点 × 删除",
     "setDisplayName": "设为展示名",
     "setDisplayNameBody": "将「{{alias}}」设为「{{name}}」的展示名？「{{name}}」会保留为别名",
@@ -610,7 +611,6 @@
       "suspect": "疑似错人",
       "unverified": "页面主名无佐证,未采用,待核实",
       "conflict": "取值冲突待审",
-      "isHer": "是她",
       "adopted": "已确认, 按缓存重算演员资料",
       "trustFailed": "操作失败",
       "trust": "采信该站",
@@ -648,7 +648,7 @@
   },
   "notFound": "未找到影片",
   "invalidId": "无效的影片 ID",
-  "confirmDelete": "确定删除影片 #{{id}}？可在「数据 › 修改记录」里恢复",
+  "confirmDelete": "确定删除影片 #{{id}}？可在「日志与数据 › 修改记录」里恢复",
   "empty": "暂无影片记录",
   "editor": {
     "title": {
@@ -714,7 +714,7 @@
     "mergeNeedSources": "请先勾选要合并的来源项, 再点目标项的合并",
     "merge": "合并到此项",
     "mergeConfirm": "确认合并",
-    "mergeConfirmBody": "将把 {{count}} 个来源合并到目标项。合并后可在修改记录里撤销",
+    "mergeConfirmBody": "将把 {{count}} 个来源合并到目标项。合并后可在「日志与数据 › 修改记录」里恢复",
     "mergeEntriesLead": "将 {{count}} 部影片合并到「{{number}}」",
     "mergeEntriesKeep": "目标影片保留, 现有字段保持不变",
     "mergeEntriesRaw": "其余影片的刮削来源快照并入目标",
@@ -725,12 +725,12 @@
     "mergeActorAlias": "来源演员的名字成为目标的别名",
     "mergeActorFill": "人物信息填补目标的空缺",
     "mergeActorTags": "来源演员的用户标签转移到目标",
-    "mergeActorDelete": "来源演员会被删除；合并后可在修改记录里撤销",
+    "mergeActorDelete": "来源演员会被删除；合并后可在「日志与数据 › 修改记录」里恢复",
     "deleteFacetBody": "将从所有影片中移除「{{name}}」",
     "deleteFacetAddRule": "同时加入剔除名单, 后续刮削时自动剔除",
     "deleteFacetsBody": "将从所有影片中移除 {{count}} 个分类",
     "batchDeleteMissing": "{{count}} 项已不存在",
-    "deleteUserTagBody": "确定删除用户标签 「{{name}}」？将从所有影片上移除该标签, 可在「数据 › 修改记录」里恢复",
+    "deleteUserTagBody": "确定删除用户标签 「{{name}}」？将从所有影片上移除该标签, 可在「日志与数据 › 修改记录」里恢复",
     "rulesTitle": "分类规则",
     "rulesHint": "刮削时自动按别名重命名并剔除. 移除规则不会影响现有影片",
     "rulesDictionaryHint": "从 r18dev 导入的罗马字与日文对照词典, 刮削时查它换成日文名. 一条条都是译名, 不是规律, 不需要逐条看; 在这里可搜索, 一般无需删除",
@@ -814,12 +814,12 @@
     "deleteData": {
       "action": "删除数据",
       "title": "删除弃置片的数据",
-      "confirmOne": "将删除 {{number}} 在软件里的全部数据 (影片信息、关联、缓存和手动导入的图片与预告片、处理记录、这部片专属的抓取页面). 删掉的内容进「修改记录」, 保留期限内可整批恢复 (期间磁盘空间还不释放). 不会动 NAS 和 115 上的任何文件 (视频压缩包、数据包、缓存包、图片、NFO 都保留). 钥匙记录会保留, 115 上的包以后仍能解开. 继续?",
+      "confirmOne": "将删除 {{number}} 在软件里的全部数据 (影片信息、关联、缓存和手动导入的图片与预告片、处理记录、这部片专属的抓取页面). 删掉的内容进「日志与数据 › 修改记录」, 保留期限内可整批恢复 (期间磁盘空间还不释放). 不会动 NAS 和 115 上的任何文件 (视频压缩包、数据包、缓存包、图片、NFO 都保留). 钥匙记录会保留, 115 上的包以后仍能解开. 继续?",
       "confirm": "删除数据",
       "done": "已删除这部片的数据",
       "failed": "删除失败",
       "doneAll": "已删除 {{count}} 部弃置片的数据",
-      "confirmAll": "将删除全部 {{count}} 部弃置片在软件里的数据 (影片信息、关联、缓存和手动导入的图片与预告片、处理记录、专属的抓取页面). 删掉的内容进「修改记录」, 保留期限内可整批恢复 (期间磁盘空间还不释放). 不会动 NAS 和 115 上的任何文件. 钥匙记录会保留, 115 上的包以后仍能解开. 继续?",
+      "confirmAll": "将删除全部 {{count}} 部弃置片在软件里的数据 (影片信息、关联、缓存和手动导入的图片与预告片、处理记录、专属的抓取页面). 删掉的内容进「日志与数据 › 修改记录」, 保留期限内可整批恢复 (期间磁盘空间还不释放). 不会动 NAS 和 115 上的任何文件. 钥匙记录会保留, 115 上的包以后仍能解开. 继续?",
       "confirmAllLabel": "删除 {{count}} 部的数据",
       "actionAll": "删除全部弃置片的数据 ({{count}} 部)",
       "incomplete": "有一部分没清干净, 下次启动时会补清; 详情见日志"
@@ -1033,7 +1033,7 @@
       "converge": "收敛",
       "review": "待审",
       "catalog": "类别表",
-      "changes": "修改记录"
+      "changes": "类别改动"
     },
     "converge": {
       "intro": "先预览, 看过数字再执行. 表里没有的标签会交给大模型判定 (需启用 NFO 导入的大模型); 判不准的进「待审」, 判定前按原名保留.",
@@ -1080,7 +1080,14 @@
       "tag": "标签",
       "before": "改动前",
       "after": "改动后",
-      "revert": "撤销"
+      "revert": "撤销",
+      "time": "时间",
+      "review": "待审",
+      "none": "无",
+      "builtin": "默认名称",
+      "reverted": "已撤销",
+      "loadError": "读取类别改动失败",
+      "limit": "只列最近 200 条."
     }
   },
   "completeness": {
@@ -1136,7 +1143,7 @@
       "source_none": "来源没有"
     },
     "required": "必需",
-    "detailHint": "「没刮到」指有来源给过这项, 或还有来源没答复; 程序会自动联网补查, 也可以手动重刮. 「来源没有」指所有来源都没给这项."
+    "detailHint": "「没刮到」指有来源给过这项, 或还有来源没答复; 程序会自动联网补抓, 也可以手动重刮. 「来源没有」指所有来源都没给这项."
   },
   "pinnedUrls": {
     "title": "指定详情页网址",

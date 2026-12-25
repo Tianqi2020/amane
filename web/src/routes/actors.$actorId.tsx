@@ -9,6 +9,7 @@ import {
   rem,
   Stack,
   Text,
+  Tooltip,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
@@ -667,9 +668,15 @@ function ActorHero({
         {(actor.tagline || lockedFields.has("tagline")) && (
           <FieldBlock label={t("browse.person.tagline")} lock={lockProps("tagline")}>
             {actor.tagline ? (
-              <Text size="sm" title={actor.tagline_original ?? undefined}>
-                {actor.tagline}
-              </Text>
+              <Tooltip
+                label={actor.tagline_original}
+                disabled={!actor.tagline_original}
+                events={{ hover: true, focus: true, touch: true }}
+                multiline
+                maw={320}
+              >
+                <Text size="sm">{actor.tagline}</Text>
+              </Tooltip>
             ) : (
               <EmptyValue />
             )}
