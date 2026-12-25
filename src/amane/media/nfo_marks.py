@@ -850,6 +850,8 @@ def _slots_for(text: str, kind: FacetKind, options: NfoConfig) -> list[_NameSlot
             return [*_simple_slots(text, "series"), *_nested_name_slots(text, "set")]
         case FacetKind.ACTOR:
             return _nested_name_slots(text, "actor")
+        case FacetKind.DIRECTOR:  # (fork)
+            return _simple_slots(text, "director")
         case FacetKind.TAG:
             return _tag_slots(text, options.tags.get(NfoTagCategory.GENRES))
         case _:
@@ -879,11 +881,15 @@ def _rename_slots(
     options: NfoConfig,
     extra: Sequence[str] = (),
     keep: Collection[str] = (),
+    rendered: str = "",
 ) -> str:
     """名字的比对键等于 ``old`` 的文本换成 ``new``; 替换后同组重复值只留第一个.
 
+    (fork) ``old`` 为空表示加回 ``new``, 元素照 ``rendered`` (按现在的库内数据整份写出的 NFO) 里的样子; 那里没有的不加.
     ``new`` 为空表示删除 (整个元素); ``extra`` 是拆成多个名字时紧随新名写入的其余名字, 同组里已有的不重复写.
     """
+    if not old:  # (fork)
+        return _add_slots(text, kind, new, options, rendered)
     key = match_key(old)
     # VR 标签是固定写法, 改名与字形转换都不动它 (除非新名本身也是 VR 写法).
     protect_vr = kind == FacetKind.TAG and not is_protected_vr_spelling(new)
@@ -936,18 +942,57 @@ def _rename_slots(
     return text
 
 
+def _add_slots(text: str, kind: FacetKind, name: str, options: NfoConfig, rendered: str) -> str:
+    """(fork) 把 ``rendered`` 里名字是 ``name`` 的元素抄进 ``text``: 紧跟同类元素, 没有同类的放在末尾.
+    只有一个值的元素 (片商、系列等, 标签写法除外) 已经有别的值时不加."""
+    key = match_key(name)
+    for wanted in _slots_for(rendered, kind, options):
+        if match_key(wanted.name) != key:
+            continue
+        element = rendered[wanted.element[0] : wanted.element[1]]
+        present = [s for s in _slots_for(text, kind, options) if s.group == wanted.group]
+        single = kind not in (FacetKind.ACTOR, FacetKind.DIRECTOR, FacetKind.TAG) and wanted.group not in (
+            "genre",
+            "tag",
+        )
+        if any(match_key(s.name) == key for s in present) or (single and present):
+            continue
+        newline = "\r\n" if "\r\n" in text else "\n"
+        element = element.replace("\r\n", "\n").replace("\n", newline)
+        if present:
+            start, end = max((s.element for s in present), key=lambda span: span[1])
+        else:
+            end = text.rfind("</movie>")
+            if end < 0:
+                continue
+            end = _line_start(text, end)
+            text = text[:end] + "  " + element + newline + text[end:]
+            continue
+        indent = text[_line_start(text, start) : start] if _on_own_line(text, start, end) else ""
+        text = text[:end] + (newline + indent if _on_own_line(text, start, end) else "") + element + text[end:]
+    return text
+
+
 def rename_facets_in_text(
     text: str,
     renames: Sequence[FacetRename],
     options: NfoConfig,
     keep: Mapping[FacetKind, Collection[str]] | None = None,
+    rendered: str = "",
 ) -> TextPatch:
     """纯文本变换: 按改名逐条替换 NFO 里的片商 / 发行商 / 系列 / 演员名与影片类型标签, 其它字节不变."""
     result = text
     for rename in renames:
         if rename.old != rename.new:
             result = _rename_slots(
-                result, rename.kind, rename.old, rename.new, options, rename.extra, (keep or {}).get(rename.kind, ())
+                result,
+                rename.kind,
+                rename.old,
+                rename.new,
+                options,
+                rename.extra,
+                (keep or {}).get(rename.kind, ()),
+                rendered,
             )
     if result == text:
         return TextPatch(outcome=PatchOutcome.UNCHANGED, text=text)
@@ -955,7 +1000,7 @@ def rename_facets_in_text(
         outcome=PatchOutcome.CHANGED,
         text=result,
         added=list(dict.fromkeys(name for r in renames for name in (r.new, *r.extra) if name)),
-        removed=list(dict.fromkeys(r.old for r in renames)),
+        removed=list(dict.fromkeys(r.old for r in renames if r.old)),
     )
 
 
@@ -969,11 +1014,12 @@ def patch_nfo_facet_renames(
     trailer_pattern: str | None = DEFAULT_TRAILER_PATTERN,
     library_root: Path | None = None,
     keep: Mapping[FacetKind, Collection[str]] | None = None,
+    rendered: str = "",
 ) -> FileMarksNfoResult:
     """把视频旁 NFO 里命中的旧名换成新名 (比对键相等即命中); 无变化不写盘, 写法与备份同 ``patch_nfo_file_marks``."""
     return _patch_nfo(
         video_path,
-        lambda text: rename_facets_in_text(text, renames, options, keep),
+        lambda text: rename_facets_in_text(text, renames, options, keep, rendered),
         options=options,
         nfo_path=nfo_path,
         trailer_pattern=trailer_pattern,

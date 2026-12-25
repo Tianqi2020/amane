@@ -45,7 +45,7 @@ from ..models import (
     UserTagsCreateResponse,
 )
 from ..support.facet_covers import FACET_LIST_MAX, facet_covers  # (fork)
-from ..support.facet_sync import submit_change_sync
+from ..support.facet_sync import submit_change_sync, submit_delete_sync
 from ..support.undo_header import offer_undo
 
 logger = structlog.get_logger()
@@ -255,7 +255,7 @@ async def batch_delete_facet_rules(
 
 @router.post("/{kind}/batch")
 async def batch_facets(
-    kind: FacetKind, req: FacetBatchRequest, repo: RepoDep, response: Response
+    kind: FacetKind, req: FacetBatchRequest, repo: RepoDep, response: Response, config: ConfigDep
 ) -> FacetBatchResponse:
     """对一批分类执行同一个动作, 单个事务.
 
@@ -271,7 +271,11 @@ async def batch_facets(
         case FacetBatchAction.UNFAVORITE:
             result = await repo.set_facets_favorite(kind, req.facet_ids, is_favorite=False, batch=batch)
         case FacetBatchAction.DELETE:
-            changed, missing = await repo.batch_delete_facets(kind, req.facet_ids, add_rule=req.add_rule)
+            removed: dict[str, set[int]] = {}  # (fork)
+            changed, missing = await repo.batch_delete_facets(
+                kind, req.facet_ids, add_rule=req.add_rule, removed_names=removed
+            )
+            await submit_delete_sync(repo, config, kind, removed)
             result = FacetBatchResult(changed=changed, unchanged=0, missing=missing)
     logger.info(
         "facets batch",

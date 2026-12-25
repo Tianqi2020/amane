@@ -151,6 +151,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         tally = DeleteTally()
         held_failed = 0  # (fork) 因影片暂停处理留下的
         removed_paths: list[Path] = []
+        moved: list[tuple[Path, Path]] = []  # (fork) 挪进回收目录的 (原路径, 现路径): 记进删文件行的修改记录
         reverify_rejected = 0
         total = len(targets)
         film_extensions = _film_extensions(self._config)
@@ -187,11 +188,13 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 await self.report_progress(i, total, entry.path.name)
                 continue
             try:
-                outcome = await settle_before_cancel(delete_target(entry.path, library_root=library_root, batch=batch))
+                outcome = await settle_before_cancel(_delete_noting(entry.path, library_root, batch, moved))
             except asyncio.CancelledError:
                 # (fork) 取消时已经挪走的当场补删库记录 (连在挪的这一项), 不用等下次启动
                 await settle_before_cancel(
-                    self._drop_moved_rows(inventory.library_id, library_root, [*removed_paths, entry.path], token)
+                    self._drop_moved_rows(
+                        inventory.library_id, library_root, [*removed_paths, entry.path], token, moved
+                    )
                 )
                 raise
             tally.record(outcome)
@@ -201,7 +204,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 logger.warning("delete item failed", path=str(entry.path), error=outcome.error)
             await self.report_progress(i, total, entry.path.name)
 
-        indexed = await self._delete_index_rows(inventory.library_id, removed_paths)
+        indexed = await self._delete_index_rows(inventory.library_id, removed_paths, moved)
         op_intents.done(token)
         pruned = 0
         if payload.prune_empty_dirs and removed_paths:
@@ -276,14 +279,21 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         )
 
     async def _drop_moved_rows(
-        self, library_id: int, library_root: Path, paths: Sequence[Path], token: str | None
+        self,
+        library_id: int,
+        library_root: Path,
+        paths: Sequence[Path],
+        token: str | None,
+        moved: Sequence[tuple[Path, Path]] = (),
     ) -> None:
         found = await confirm_missing({path: str(path) for path in paths}, str(library_root))
-        await self._delete_index_rows(library_id, found.absent)
+        await self._delete_index_rows(library_id, found.absent, moved)
         if not found.unknown:
             op_intents.done(token)
 
-    async def _delete_index_rows(self, library_id: int, targets: Sequence[Path]) -> int:
+    async def _delete_index_rows(
+        self, library_id: int, targets: Sequence[Path], moved: Sequence[tuple[Path, Path]] = ()
+    ) -> int:
         """按路径删除已删目标的索引行; 目录目标按前缀. 不触碰 Metadata."""
         if not targets:
             return 0
@@ -293,10 +303,33 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             if media.id is None:
                 continue
             if _matches(media.path, exact=keys, subtrees=keys):
-                removed.append(await self._repo.delete_media_file(media.id))
+                removed.append(await self._repo.delete_media_file(media.id, moved=_moved_with(media.path, moved)))
         # 删掉的行连带删了挂在上面的片长审核: 同一份副本剩下的分段 (没被删的) 重判, 否则门卡会放行.
         await recheck_after_removal(self._repo, self._config.video_info if self._config is not None else None, removed)
         return sum(gone.count for gone in removed)
+
+
+async def _delete_noting(
+    path: Path, library_root: Path, batch: RecycleBatch, moved: list[tuple[Path, Path]]
+) -> DeleteOutcome:
+    """(fork) 删一个目标并记下去向; 取消时在挪的这一项也记得到."""
+    outcome = await delete_target(path, library_root=library_root, batch=batch)
+    if outcome.moved is not None:
+        moved.append(outcome.moved)
+    return outcome
+
+
+def _moved_with(media_path: str, moved: Sequence[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """(fork) 恢复这个文件行时要一起搬回的: 它自己、装着它的目录、同目录里跟着它起名的字幕图片等."""
+    video = Path(os.path.normcase(media_path))
+    stem = video.stem
+    out: list[tuple[Path, Path]] = []
+    for original, stored in moved:
+        item = Path(os.path.normcase(str(original)))
+        sidecar = item.parent == video.parent and item.name.startswith((f"{stem}.", f"{stem}-"))
+        if item == video or item in video.parents or sidecar:
+            out.append((original, stored))
+    return sorted(out, key=lambda pair: os.path.normcase(str(pair[0])) != str(video))
 
 
 def _path_keys(paths: Sequence[str | Path], *, root: Path | None) -> set[str]:

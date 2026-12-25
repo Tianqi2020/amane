@@ -1,6 +1,6 @@
 import os
 from collections.abc import Iterable, Sequence
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import NamedTuple, Unpack
 
 from sqlalchemy import and_, func, or_
@@ -412,11 +412,14 @@ class MediaRepoMixin(RepositoryMixinBase):
             await session.refresh(media)
             return MediaFilePathWrite(updated=media, occupant=None)
 
-    async def delete_media_file(self, media_id: int, *, record: bool = True) -> RemovedMediaFiles:
+    async def delete_media_file(
+        self, media_id: int, *, record: bool = True, moved: Sequence[tuple[Path, Path]] = ()
+    ) -> RemovedMediaFiles:
         """删一行; 不存在时返回空结果 (假值). 删后须交给 ``recheck_after_removal`` (见 ``RemovedMediaFiles``).
 
         这一行的整理意图记录同事务删掉: 意图表没有外键, 留着的记录在 id 复用后会被对账套到别的片上.
-        ``record=False``: 整理 / 对账时程序自己换行或清失效行, 不记进修改记录."""
+        ``record=False``: 整理 / 对账时程序自己换行或清失效行, 不记进修改记录.
+        ``moved`` (fork): 删行之前挪进回收目录的 ``(原路径, 现路径)``, 恢复这条记录时先搬回来."""
         async with self._write_session() as session, staged(session) as records:
             media = await session.get(MediaFile, media_id)
             if media is None:
@@ -431,6 +434,8 @@ class MediaRepoMixin(RepositoryMixinBase):
                     entity_id=media_id,
                 )
                 await entry.capture("media_files", [media_id])
+                if moved:
+                    entry.payload["moved"] = [[str(a), str(b)] for a, b in moved]
             record_media(media.id, media.created_at)  # (fork)
             await session.delete(media)
             await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))

@@ -436,6 +436,21 @@ def _set_pending_evidence(row: FacetDedupReview, evidence: Sequence[tuple[FacetD
     row.affected = rest
 
 
+async def _merged_away(session: AsyncSession, review: FacetDedupReview, name: str) -> str | None:
+    """(fork) ``review`` 之后、还没撤销的合并里把 ``name`` 并掉的那一次的标准名."""
+    stmt = select(FacetDedupReview).where(
+        col(FacetDedupReview.kind) == review.kind,
+        col(FacetDedupReview.status).in_(_UNDOABLE),
+        col(FacetDedupReview.id) != review.id,
+        col(FacetDedupReview.decided_at) > review.decided_at,
+    )
+    for other in (await session.exec(stmt)).all():
+        record = MergeRecord.model_validate(other.affected)
+        if name in record.sources and name != record.canonical:
+            return record.canonical
+    return None
+
+
 class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
     async def list_facet_dedup_entities(self, kind: FacetKind) -> list[FacetDedupEntity]:
         """该分类全部实体: 影片数与常见番号前缀 (演员与标签不取前缀)."""
@@ -1546,6 +1561,9 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 raise ValueError("只有已合并的项可以撤销")
             record = MergeRecord.model_validate(review.affected)
             kind = review.kind
+            # (fork) 合并目标后来又被并走了: 先撤早的这次会把影片归错, 要倒着撤
+            if later := await _merged_away(session, review, record.canonical):
+                raise ValueError(f"「{record.canonical}」后来又并进了「{later}」, 请先撤销那一次合并")
             await revert_rule_changes(session, kind, record.rule_changes)
             entities = await _entities_by_name(session, kind, [record.canonical])
             canonical_entity = entities.get(record.canonical)

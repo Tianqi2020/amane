@@ -443,9 +443,9 @@ def remove(
     kind: outputs.OutputKind | str | None = None,
     own_new_file: bool = False,
     name_as: Path | None = None,
-) -> None:
+) -> Path | None:
     """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进回收目录 (``batch`` 缺省取零散删除共用的批次)."""
-    _remove(
+    return _remove(  # (fork) 返回去向
         path,
         library_root=library_root,
         missing_ok=missing_ok,
@@ -457,9 +457,9 @@ def remove(
     )
 
 
-def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> None:
+def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> Path | None:
     """删除整个目录 (调用方已完成边界检查). 开启记账时整个目录一次改名进存放处, 关闭时一次改名进库内回收目录."""
-    _remove(path, library_root=library_root, missing_ok=False, tree=True, batch=batch)
+    return _remove(path, library_root=library_root, missing_ok=False, tree=True, batch=batch)
 
 
 def _remove(
@@ -481,7 +481,7 @@ def _remove(
             raise PermissionError(f"拒绝删除 {path}: {refusal}")
     journal = get_journal()
     if not journal.active:
-        _remove_untracked(
+        return _remove_untracked(
             path,
             library_root=library_root,
             missing_ok=missing_ok,
@@ -492,7 +492,6 @@ def _remove(
             own_new_file=own_new_file,
             name_as=name_as,
         )
-        return None
     if not os.path.lexists(path):
         if missing_ok:
             return None

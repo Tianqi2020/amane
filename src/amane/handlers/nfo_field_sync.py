@@ -1,6 +1,6 @@
 """合并或改名后同步 NFO: 受影响影片的 NFO 里, 旧名按比对键换成新名.
 
-只改名字文本 (片商 / 发行商 / 系列 / 演员), 不联网、不改 Metadata、不动图片. NFO 的定位与「更新文件标记」一致:
+只改名字文本 (片商 / 发行商 / 系列 / 演员 / 导演 / 标签), 删掉的分类连元素删掉, 撤销删除时加回, 不联网、不改 Metadata、不动图片. NFO 的定位与「更新文件标记」一致:
 绑定条目优先按整理模板算出的路径找, 找不到退回视频旁; 设置了链接模板的库位置不确定, 跳过.
 设了整理去向的库 (源库, 影片尚未整理) 不改 NFO、也不退回视频旁的 NFO, 只计入结果的「跳过: 源库未整理」: 整理时会写新 NFO.
 勾选「同时按模板整理」时, 补丁之后对视频模板用到相关占位符的库提交整理 (会挪动文件夹).
@@ -19,7 +19,7 @@ from ..db.repo_types import FacetRename, MetadataFacetChange
 from ..enums import ActorGender, NfoTagCategory
 from ..library.outputs import media_arg, output_owner, owned_by
 from ..localized_names.nfo import nfo_renames, nfo_view  # (fork)
-from ..media.nfo import basis_field_values, hash_value
+from ..media.nfo import basis_field_values, hash_value, render_nfo_text
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
@@ -50,12 +50,12 @@ def _basis_patch(
                 if _BASIS_FIELD.get(r.kind) != name:
                     continue
                 undone = [item for item in undone if item not in r.extra]
-                undone = [r.old if item == r.new else item for item in undone]
+                undone = [r.old if item == r.new else item for item in undone if r.old or item != r.new]
         else:
             undone = current
             for r in renames:
                 if _BASIS_FIELD.get(r.kind) == name and undone == r.new:
-                    undone = r.old
+                    undone = r.old or None
         out[name] = (hash_value(undone), hash_value(current))
     return out
 
@@ -73,7 +73,7 @@ _BASIS_FIELD: dict[FacetKind, str] = {
 __all__ = ["NFO_SYNC_KINDS", "NfoFieldSyncHandler", "nfo_sync_payload", "reverse_sync_payloads"]
 
 NFO_SYNC_KINDS: frozenset[FacetKind] = frozenset(
-    {FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR, FacetKind.TAG}
+    {FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.ACTOR, FacetKind.DIRECTOR, FacetKind.TAG}
 )
 """NFO 里存有名字文本的分类."""
 
@@ -83,6 +83,7 @@ _TEMPLATE_PLACEHOLDERS: dict[FacetKind, tuple[str, ...]] = {
     FacetKind.SERIES: ("series",),
     FacetKind.ACTOR: ("actor", "actors", "actress", "actresses"),
     FacetKind.TAG: (),
+    FacetKind.DIRECTOR: (),
 }
 _ORGANIZE_CHUNK = 500
 
@@ -199,9 +200,13 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
             self._repo, self._hot.name_zh, list(renames)
         )  # (fork) NFO 里写的是中文版时按中文版补丁
         keep: dict[FacetKind, set[str]] = {}
+        rendered = ""  # (fork) 加回元素时照它的样子写
         if metadata is not None:
             view = await nfo_view(  # (fork)
                 self._repo, self._hot.name_zh, metadata, await self._repo.get_film_actor_genders(metadata)
+            )
+            rendered = render_nfo_text(
+                view.metadata, self._hot.nfo, has_subtitle=media.has_subtitle, actor_genders=view.actor_genders
             )
             patch = _basis_patch(view.metadata, renames, dict(view.actor_genders or {}), self._hot.nfo)
             keep = _held_names(view.metadata, media, self._hot.nfo)
@@ -216,6 +221,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                         trailer_pattern=library.trailer_pattern,
                         library_root=Path(library.root_for(media.path)),
                         keep=keep,
+                        rendered=rendered,
                     )
                 )
         except Exception:  # 一个文件出错不能中断整批
@@ -260,6 +266,7 @@ def _held_names(metadata: Metadata, media: MediaFile, options: NfoConfig) -> dic
     held = {
         FacetKind.ACTOR: set(metadata.actors or []),
         FacetKind.TAG: set(metadata.tags or []),
+        FacetKind.DIRECTOR: set(metadata.directors or []),
         FacetKind.STUDIO: {metadata.studio or ""},
         FacetKind.PUBLISHER: {metadata.publisher or ""},
         FacetKind.SERIES: {metadata.series or ""},
@@ -278,9 +285,13 @@ def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange
     if kind not in NFO_SYNC_KINDS:
         return []
     groups: dict[tuple[str, tuple[str, ...]], list[int]] = {}
+    folded: dict[str, list[int]] = {}
     for change in changes:
         gone = [name for name in change.after if name not in change.before]
         back = [name for name in change.before if name not in change.after]
+        if not gone:  # (fork) 合并时本来就两个名字都有的片, 撤销要把那个名字加回去
+            for name in back:
+                folded.setdefault(name, []).append(change.metadata_id)
         # (fork) 别的分类多名无从按改名还原
         if len(gone) == 1 and back and (len(back) == 1 or kind is FacetKind.TAG):
             groups.setdefault((gone[0], tuple(back)), []).append(change.metadata_id)
@@ -289,4 +300,7 @@ def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange
         payload = nfo_sync_payload([FacetRename(kind=kind, old=new, new=old, extra=more)], ids)
         if payload is not None:
             payloads.append(payload)
+    for name, ids in sorted(folded.items()):
+        if added := nfo_sync_payload([FacetRename(kind=kind, old="", new=name)], ids):
+            payloads.append(added)
     return payloads

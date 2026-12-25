@@ -1592,6 +1592,7 @@ async def delete_link_facets(
     *,
     add_rule: bool = False,
     recorder: Recorder | None = None,
+    removed_names: dict[str, set[int]] | None = None,  # (fork)
 ) -> tuple[list[int], set[int]]:
     """批量删除链接型分类; 返回 (实际删除的 id, 请求中不存在的 id 集合).
 
@@ -1623,7 +1624,13 @@ async def delete_link_facets(
         if recorder is not None:  # (fork) 要改写的影片与它们的关联行
             named = list((await _named_entity_ids(session, spec.entity, blocked)).values())
             if named:
-                films = [metadata_id for metadata_id, _ in await _load_linked_facet_values(session, spec, named)]
+                linked = await _load_linked_facet_values(session, spec, named)
+                films = [metadata_id for metadata_id, _ in linked]
+                if removed_names is not None:
+                    for film, values in linked:
+                        listed = getattr(values, f"{spec.kind.value}s")
+                        for name in blocked.intersection(listed):
+                            removed_names.setdefault(name, set()).add(film)
                 await recorder.capture_rows("metadata", "id", films)
                 await recorder.capture_rows(str(spec.link.__tablename__), "metadata_id", films)
         await _strip_names_from_link_metadata(session, spec, blocked)
@@ -1648,6 +1655,7 @@ async def delete_scalar_facets(
     *,
     add_rule: bool = False,
     recorder: Recorder | None = None,
+    removed_names: dict[str, set[int]] | None = None,  # (fork)
 ) -> tuple[list[int], set[int]]:
     """批量删除标量型分类; 一次 ``IN`` 取回实体, 真值按标量列整体清空. 提交由调用方负责."""
     wanted = unique_ids(facet_ids)
@@ -1667,6 +1675,10 @@ async def delete_scalar_facets(
             stripped |= await _upsert_block(session, spec.kind, name)
     if recorder is not None:  # (fork) 要清掉这一列的影片
         await recorder.capture_rows("metadata", _SCALAR_COLUMN[spec.kind], stripped)
+    if removed_names is not None:  # (fork)
+        column = col(getattr(Metadata, _SCALAR_COLUMN[spec.kind]))
+        for film, name in (await session.exec(select(Metadata.id, column).where(column.in_(stripped)))).all():
+            removed_names.setdefault(name, set()).add(film or 0)
     await _strip_names_from_scalar_metadata(session, spec.kind, stripped)
     for entity in entities:
         await session.delete(entity)
