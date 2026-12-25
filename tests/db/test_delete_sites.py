@@ -38,6 +38,7 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("db/repos/agent.py", "delete_agent_session"): (2, OTHER),
     ("db/repos/agent.py", "delete_saved_queries"): (1, OTHER),
     ("db/repos/cloud115.py", "cloud115_drop_dir"): (1, OTHER),
+    ("db/repos/cloud115.py", "cloud115_drop_op"): (1, OTHER),
     ("db/repos/cloud115.py", "cloud115_index_remove"): (1, OTHER),
     ("db/repos/cloud115_originals.py", "cloud115_sync_originals"): (1, OTHER),
     ("db/repos/compilations.py", "_refresh_summary"): (1, OTHER),
