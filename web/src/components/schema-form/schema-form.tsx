@@ -339,7 +339,13 @@ export function SchemaForm({
       if (Object.keys(patch).length > 0) {
         const submission = { submitted: encoded, baseline: seenBaselineRef.current };
         pendingRef.current = submission;
-        onSave(patch, () => setConfirmed(submission));
+        onSave(patch, () => {
+          setConfirmed(submission);
+          // (fork) 藏起来的分段里副作用停着, 「未保存」的标记要在这里直接撤; 提交后又改过的不撤.
+          const latest: unknown = form.state.values;
+          const now = isRecord(latest) && isRecord(latest[prefix]) ? latest[prefix] : {};
+          if (deepEqual(encodeFormBody(schema, { ...now }), encoded)) onDirtyChange?.(false);
+        });
       }
     },
   });
