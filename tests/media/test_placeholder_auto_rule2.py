@@ -32,6 +32,11 @@ def _repo(**urls: list[str]) -> SimpleNamespace:
     return SimpleNamespace(get_metadata_by_number=get)
 
 
+def _usages(kind: str) -> dict[str, list[Usage]]:
+    """同 ``collect_usages``: 本片引用的网址都在里面 (不在的是暂停处理的片, 不打开)."""
+    return {url: [Usage("movie", kind, number="ABC-001")] for url in (SMALL, OTHER)}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "urls", "expected"),
@@ -52,7 +57,7 @@ async def test_placeholder_needs_another_candidate_of_the_same_kind(
     verdicts = await placeholder_auto.judge_small_by_other_sites(
         _store(kind),  # type: ignore[arg-type]
         _repo(**urls),  # type: ignore[arg-type]
-        {SMALL: [Usage("movie", kind, number="ABC-001")]},
+        _usages(kind),
     )
     assert [v.verdict for v in verdicts] == ([expected] if expected else [])
 
@@ -69,6 +74,6 @@ async def test_similar_images_are_normal_regardless_of_candidates(
     verdicts = await placeholder_auto.judge_small_by_other_sites(
         _store("poster"),  # type: ignore[arg-type]
         _repo(thumb_urls=[OTHER], poster_urls=[SMALL]),  # type: ignore[arg-type]
-        {SMALL: [Usage("movie", "poster", number="ABC-001")]},
+        _usages("poster"),
     )
     assert [v.verdict for v in verdicts] == ["normal"]
