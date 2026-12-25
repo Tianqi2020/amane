@@ -72,5 +72,7 @@
   "tabs": {
     "label": "助理",
     "chat": "对话"
-  }
+  },
+  "notConfigured": "助理还没有配置模型, 没法回答。",
+  "toSettings": "去设置"
 }
