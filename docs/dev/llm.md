@@ -10,7 +10,7 @@
 **旧 NFO 冲突不再问大模型 (2026-12-19)**: 旧 NFO 不是可信来源 (用户 12-15 / 12-19), 刮削不再把旧 NFO 与网上结果比谁对: 没有冲突裁决、字段待审、规则定值、演员筛选 / 别名规则 / 打码简介规则 / 多数站的值选项 / 「不是这部」身份裁决 (`conflict_rules`、`actor_final`、`llm/adjudicator.py` 的裁决请求在旧 NFO 路径上均已不用). 旧 NFO 只在网上完全没有值时兜底并把字段来源记为 `local_nfo` (见 data-model.md); 以前留下的待审行在下次刮削 / 离线重算时按新规则结案. 审核页「重试」对旧 NFO 字段待审 = 提交一次不联网的缓存重刮. `nfo_import` 的大模型设置仍给分类去重等别处使用.
 
 - **单轮调用不使用 Agent**: 请求经 `pydantic_ai.direct.model_request` 发出并取 `ModelResponse.text` — 该属性只拼接文本部分, 推理模型写在 `ThinkingPart` 的思维链天然排除; 写进正文的 `<think>` 块由翻译器剥离.
-- **传输客户端归属**: 翻译路径自建 `httpx.AsyncClient` (`llm/transport.py`; 超时 60 秒, 代理取 `network.proxy`, 服务在本机时直连) 交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
+- **传输客户端归属**: 翻译路径自建 `httpx.AsyncClient` (`llm/transport.py`; 超时 60 秒, 代理取 `network.proxy`, 服务在本机时直连) 交给 provider; (fork) 超时只由翻译器重试一次 (共 2 次请求), SDK 不对超时重试, 429 / 5xx / 连接错误的 SDK 退避重试照旧 (`llm/timeout_retry.py`, 覆盖了 SDK 内部方法, 升级 SDK 时看 `tests/llm/test_timeout_retry.py`); 助理不传, 由 pydantic-ai 构造默认客户端.
 - **重试由 SDK 按其默认策略承担**: Amane 不配置重试次数与退避. SDK 重试结束后仍失败, 或正文为空时, 翻译器返回 `None` 且不抛出 — 调用方保留原值.
 - **兼容端点的响应**由 `llm/tolerant.py` 补齐. 翻译与助理共用该适配.
 - **`Translator` 协议**是管线唯一依赖的翻译面, `ScrapeHandler` 仅依赖此协议, 测试可用结构兼容的替代实现.

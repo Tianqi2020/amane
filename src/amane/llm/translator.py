@@ -935,7 +935,14 @@ def build_translator(
     # 翻译路径自建传输客户端 (proxy + 超时) 并交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
     http_client = llm_http_client(base_url, proxy=proxy, timeout=timeout)  # (fork) 本机模型不走代理
     return LLMTranslator(
-        build_model(api_type, base_url=base_url, api_key=api_key, model=model, http_client=http_client),
+        build_model(
+            api_type,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            http_client=http_client,
+            sdk_retries_timeouts=False,  # (fork)
+        ),
         cache,
         coalescer=coalescer,
         rate_limit=rate_limit,
@@ -945,7 +952,12 @@ def build_translator(
         endpoint=f"{api_type}/{endpoint_category(base_url)}",
         gate=gate,
         english_model=build_model(
-            api_type, base_url=base_url, api_key=api_key, model=english_model.strip(), http_client=http_client
+            api_type,
+            base_url=base_url,
+            api_key=api_key,
+            model=english_model.strip(),
+            http_client=http_client,
+            sdk_retries_timeouts=False,
         )
         if english_model.strip() and english_model.strip() != model
         else None,

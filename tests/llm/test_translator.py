@@ -357,6 +357,7 @@ async def test_build_translator_builds_proxy_client(monkeypatch):
         api_key: str | None,
         model: str,
         http_client: httpx2.AsyncClient | None = None,
+        sdk_retries_timeouts: bool = True,
     ) -> FunctionModel:
         captured.update(api_type=api_type, http_client=http_client)
         return _recording_model()[0]
