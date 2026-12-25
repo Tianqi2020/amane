@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -29,7 +29,8 @@ async def test_nagae_rule_refetches_only_films_dated_by_nagae(repo: Repository) 
         "ZZT-006": {"release_physical": None, "raw": {"nagae": {"number": "ZZT"}}},
     }
     for number, fields in films.items():
-        await repo.upsert_metadata(number=number, locked_fields=["release"] if number == "ZZT-003" else [], **fields)
+        extra: dict[str, Any] = {**fields, "locked_fields": ["release"] if number == "ZZT-003" else []}
+        await repo.upsert_metadata(number=number, **extra)
     await repo.add_processing_holds([HoldEntry("ZZT-004")], initialize=True)
 
     await FacetRuleRerun(repo, lambda: None)._queue_refetch({"a3-nagae-rental"})
