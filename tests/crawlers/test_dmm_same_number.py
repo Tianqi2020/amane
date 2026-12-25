@@ -160,3 +160,24 @@ async def test_search_miss_without_file_duration_keeps_the_first_openable_page()
     crawler = _mirror_crawler([], _two_mirror_pages(120, 160))
     meta = await crawler.fetch(SearchQuery("QBD-001"))
     assert meta is not None and meta.studio == "甲社"
+
+
+@pytest.mark.asyncio
+async def test_missing_physical_page_is_picked_by_evidence_not_the_first_in_tolerance() -> None:
+    """配信页片长与文件差很远, 补找实体页: 两页都在容差内时取分得开的最接近者."""
+    pages = _two_mirror_pages(155, 161)
+    pages[_MIRROR_A] = pages[_MIRROR_A].model_copy(update={"runtime": 150})
+    pages[_DIGITAL] = _film(40, "丙社", "2019-01-01", "配信の短縮版", "別人花子")
+    crawler = _mirror_crawler([_DIGITAL], pages)
+    meta = await crawler.fetch(SearchQuery("QBD-001", file_duration=_file(161)))
+    assert meta is not None and meta.studio == "乙社"
+
+
+@pytest.mark.asyncio
+async def test_missing_physical_page_undecided_writes_nothing() -> None:
+    pages = _two_mirror_pages(158, 164)
+    pages[_DIGITAL] = _film(40, "丙社", "2019-01-01", "配信の短縮版", "別人花子")
+    crawler = _mirror_crawler([_DIGITAL], pages)
+    with undecided_scope() as notes:
+        assert await crawler.fetch(SearchQuery("QBD-001", file_duration=_file(161))) is None
+    assert len(notes) == 1
