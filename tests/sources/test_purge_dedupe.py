@@ -18,7 +18,6 @@ from amane.sources import store as store_module
 from amane.sources.purge import (
     PurgeAborted,
     PurgeMismatch,
-    PurgeRefused,
     SourcesPurger,
 )
 from amane.sources.purge_dedupe import PageDedupeExpectation
@@ -306,15 +305,12 @@ async def test_failure_after_commit_keeps_the_package(env: Env, monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_test_mode_refuses(env: Env) -> None:
-    await seed(env)
+async def test_works_in_test_mode(env: Env) -> None:
+    # 测试模式保护的是媒体库里的文件; 这里删的是内容完全相同的行 (用户 2026-12-25 定). 保留期清理照旧拒绝.
+    keep, dups = await seed(env)
     env.test_mode = True
-    before = await env.rows()
-    preview = await env.purger.preview_page_duplicates()
-    assert preview.blocked == "test_mode" and preview.page_fetches > 0
-    with pytest.raises(PurgeRefused):
-        await env.run()
-    assert await env.rows() == before and env.packages() == []
+    report = await env.run()
+    assert report.page_fetches == len(dups) and await env.ids() == sorted(keep) and len(env.packages()) == 1
 
 
 @pytest.mark.asyncio

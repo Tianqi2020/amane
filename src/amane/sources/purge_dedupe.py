@@ -70,7 +70,6 @@ class PageDedupeReport(BaseModel):
     """预览与执行共用的结果. 预览 (``dry_run``) 时 ``purge_id`` / ``archive_path`` 为空, 没改任何数据."""
 
     dry_run: bool
-    blocked: str | None = Field(default=None, description="不能真清的原因 (``test_mode``); 预览仍给出会清多少")
     page_fetches: int = Field(default=0, description="重复的页面记录行数 (会删 / 已删)")
     snapshots: int = Field(default=0, description="这些行涉及的快照份数 (快照本身不删)")
     ids_digest: str
