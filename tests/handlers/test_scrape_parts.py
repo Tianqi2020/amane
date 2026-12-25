@@ -462,4 +462,4 @@ async def test_images_or_translation_part_leaves_costar_records_alone(
 
     await env.run(parts={part}, use_cache={CacheKind.metadata})
 
-    assert [r.name for r in await repo.list_costar_records(meta.id)] == ["Pending B"]
+    assert [(r.name, str(r.status)) for r in await repo.list_costar_records(meta.id)] == [("Pending B", "pending")]
