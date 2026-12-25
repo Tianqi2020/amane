@@ -448,7 +448,7 @@
     "set": "Set 3D format",
     "batch": "Set 3D format",
     "manualHint": "Set manually",
-    "autoHint": "Guessed from the frame aspect ratio",
+    "autoHint": "Guessed from the frame aspect ratio; not written to NFO (pick a format to write it)",
     "batchResult": "Updated {{num}}",
     "batchResultMissing": "Updated {{num}}, {{missing}} not found",
     "options": {
