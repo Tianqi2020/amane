@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from ..account_keys import SITES_WITH_ACCOUNTS, validate_account_names  # (fork) 多账号
 from ..cloud115.api import (  # (fork) 115 网盘整理
     Cloud115GroupSplit,
     Cloud115ListApi,
@@ -715,6 +716,50 @@ class ProxyExit(SettingsModel):
         return checked
 
 
+_ACCOUNT_SECRET_BOUND = [_SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH]
+"""(fork) 其他账号的凭据经账号自己的出口、全局代理或 solver 发出, 这些地址改了要重填 (与站点 cookie 相同, 少了只属于站点的 ``base_url``)."""
+
+
+class SiteAccount(SettingsModel):
+    """(fork) 账号站的另一个账号; 站点本身的 cookie / 登录 / 出口是主账号. 一次刮削绑定一个账号 (cookie、出口、限速、请求预算、
+    登录熔断都按账号算), 见 ``net/site_accounts.py`` 与 ``docs/dev/proxy-pool.md``「多账号」."""
+
+    enabled: bool = Field(default=True, description="关闭后这个账号不再分到刮削")
+    exits: list[str] = Field(
+        default_factory=lambda: ["direct"],
+        max_length=1,
+        json_schema_extra={"x-widget": "ProxyExitPicker", "x-single": True},
+        description="这个账号固定用的出口 (只能选一个): 出口名、direct (直连)、global (全局代理). 一个账号对应一个 IP, 不要和主账号或别的账号选同一个",
+    )
+    cookie: dict[str, SecretText] = Field(
+        default_factory=dict, json_schema_extra={"x-secret-bound-to": _ACCOUNT_SECRET_BOUND}
+    )
+    cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
+    login_username: str | None = Field(
+        default=None,
+        description="登录窗口自动填写的用户名; 只在用户点「登录」时用",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": _ACCOUNT_SECRET_BOUND},
+    )
+    login_password: str | None = Field(
+        default=None,
+        description="登录窗口自动填写的密码; 只在用户点「登录」时用",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": _ACCOUNT_SECRET_BOUND},
+    )
+    hourly_limit: int | None = Field(
+        default=None, ge=0, le=100000, description="这个账号每小时最多发出的请求数; 留空 = 跟站点设置, 0 = 不限"
+    )
+    daily_limit: int | None = Field(
+        default=None, ge=0, le=1000000, description="这个账号每天最多发出的请求数; 留空 = 跟站点设置, 0 = 不限"
+    )
+
+    @model_validator(mode="after")
+    def _prune_cookie_expires(self) -> Self:
+        stale = [name for name in self.cookie_expires if name not in self.cookie]
+        for name in stale:
+            del self.cookie_expires[name]
+        return self
+
+
 class SiteConfig(SettingsModel):
     base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
@@ -970,6 +1015,16 @@ class SiteConfig(SettingsModel):
         json_schema_extra={"x-visible-when": EXIT_VISIBLE_WHEN},
         description="只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与",
     )
+    accounts: dict[str, SiteAccount] = Field(
+        default_factory=dict,
+        json_schema_extra={"x-visible-keys": SITES_WITH_ACCOUNTS},
+        description="(fork) 这个站的其他账号, 键是账号名 (小写字母、数字、_、-). 站点本身的 Cookie / 登录 / 出口是主账号; 每次刮削选一个空闲的账号, 整次刮削用它的 Cookie、出口和限速",
+    )
+
+    @field_validator("accounts")
+    @classmethod
+    def _validate_account_names(cls, value: dict[str, SiteAccount]) -> dict[str, SiteAccount]:
+        return validate_account_names(value)
 
 
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {

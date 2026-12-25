@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 import structlog
 
+from ..account_keys import split_account_key  # (fork) 多账号
 from ..connections.log import TRIGGER_PAGE, connection_log
 from ..enums import BrowserMode
 from ..net.anon_wall import anon_walls
@@ -48,7 +49,14 @@ from ..net.errors import (
 )
 from ..net.host_exclusive import HostExclusive
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
-from ..net.site_session import SessionStore, SiteSession, last_send_seq, probe_active, resolve_suspend_until
+from ..net.site_session import (
+    SessionStore,
+    SiteSession,
+    bound_session,
+    last_send_seq,
+    probe_active,
+    resolve_suspend_until,
+)
 from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
 from .queue_clock import queue_wait  # (fork) 任务层让位: 等名额也是排队
 
@@ -63,6 +71,7 @@ if TYPE_CHECKING:
     from ..enums import BrowserBackendName
     from ..net.browser import BrowserClient, FormPostResult
     from ..net.http import WebClient
+
 
 logger = structlog.get_logger()
 
@@ -369,9 +378,9 @@ class HttpClient:
         self._web = web
         self._sessions = sessions
         # 当前有效的 cookie 与登录熔断状态: 配了会话仓库的站点与仓库共享 (服务器下发的新值回写在这里), 否则只是构造时的一份快照.
-        self._session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
+        self._own_session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
         if login_probe is not None and login_probe.login_cookie_names:
-            self._session.login_names = frozenset(login_probe.login_cookie_names)
+            self._own_session.login_names = frozenset(login_probe.login_cookie_names)
         self._warned_expired: set[str] = set()
         self._login_probe = login_probe
         self._warned_logged_out = False
@@ -387,6 +396,16 @@ class HttpClient:
             available=lambda: browser is not None and browser.has_usable_backend(browser_backend),
         )
         self._needs_browser = needs_browser
+
+    @property
+    def _session(self) -> SiteSession:
+        """当前有效的会话: 这次刮削绑定了本站的另一个账号 (``net/site_accounts.py``) 时是它的会话, 否则是主账号的. (fork)"""
+        bound = bound_session.get()
+        if bound is not None and self._sessions is not None and split_account_key(bound)[0] == self._source:
+            found = self._sessions.get(bound)
+            if found is not None:
+                return found
+        return self._own_session
 
     @property
     def _default_cookies(self) -> dict[str, str]:
@@ -412,7 +431,7 @@ class HttpClient:
     def access_gate(self) -> tuple[str | None, bool]:
         """发请求前的总闸 (账号停用 / 登录熔断 / 请求预算): ``(跳过原因的 detail, 是否是到期后的探测)``, 见 ``SiteSession.gate``."""
         if self._sessions is not None and self._source is not None:
-            detail, probe = self._sessions.gate(self._source)
+            detail, probe = self._sessions.gate(self._session.site)
         else:
             detail, probe = self._session.gate(time.time())
         if probe:
@@ -426,7 +445,7 @@ class HttpClient:
                 self._source
             )  # 匿名登录墙的探测位: 没给出搜索页结论 (详情页 / 超时 / 5xx) 也要还, 否则整站冻结到重启
         if self._sessions is not None and self._source is not None:
-            self._sessions.end_probe(self._source)
+            self._sessions.end_probe(self._session.site)
         else:
             self._session.end_probe()
 
@@ -439,12 +458,12 @@ class HttpClient:
         found = detect_suspension(html, probe)
         if found is None:
             if self._sessions is not None and self._source is not None:
-                self._sessions.confirm_probe(self._source)
+                self._sessions.confirm_probe(self._session.site)
             else:
                 self._session.confirm_probe(time.time(), probe=probe_active.get())
             return
         if self._sessions is not None and self._source is not None:
-            self._sessions.suspend(self._source, found.until)
+            self._sessions.suspend(self._session.site, found.until)
         else:
             now = time.time()
             self._session.suspend(resolve_suspend_until(found.until, now), now)
@@ -457,14 +476,14 @@ class HttpClient:
     def trip_login_circuit(self, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> None:
         """判定登录失效: 进入熔断并通知界面; 没配登录 cookie 的来源不受影响. 弱信号的规则见 ``SiteSession.trip_login``."""
         if self._sessions is not None and self._source is not None:
-            self._sessions.trip_login(self._source, detail, strong=strong, seq=seq)
+            self._sessions.trip_login(self._session.site, detail, strong=strong, seq=seq)
         else:
             self._session.trip_login(detail, strong=strong, seq=seq)
 
     def note_logged_in(self, seq: int | None = None) -> None:
         """页面显示已登录 (本进程里确认过 cookie 有效)."""
         if self._sessions is not None and self._source is not None:
-            self._sessions.note_logged_in(self._source, seq)
+            self._sessions.note_logged_in(self._session.site, seq)
         else:
             self._session.note_logged_in(seq)
 
@@ -534,7 +553,9 @@ class HttpClient:
         默认 cookie 只发给站点域名 (入口地址与 ``base_url`` 的注册域) 及其子域; 其它主机 (图片 CDN、第三方)
         不附加. 没有任何站点域名可依时不限制. 调用方显式传入的 cookie 在站外照发, 但爬虫普遍传 ``cookies=self.cookies``
         (已含配置的值): 站外 URL 上与默认 cookie 同名且同值的项一并剔除, 配置的值不外泄.
+        (fork) 绑定了另一个账号时, 爬虫副本里主账号的值先去掉 (``_drop_primary_copies``), 不让主账号的登录态混进这个账号的请求.
         """
+        cookies = self._drop_primary_copies(cookies)
         if not self._default_cookies:
             stale = self._session.stale
             kept = {k: v for k, v in (cookies or {}).items() if v not in stale.get(k, ())}
@@ -553,6 +574,15 @@ class HttpClient:
         stale = self._session.stale
         given = {k: v for k, v in given.items() if v not in stale.get(k, ())}
         return {**defaults, **given} or None
+
+    def _drop_primary_copies(self, cookies: Mapping[str, str] | None) -> Mapping[str, str] | None:
+        """(fork) 多账号: 这次刮削绑定的不是主账号时, 去掉调用方 cookie 里等于主账号当前值或旧值的项 (``Crawler.cookies`` 是构造时从主账号设置拷的).
+        不分名字一律去掉: 登录态不只在声明的登录 cookie 里 (如 javdb 的 ``_jdb_session``), 留下任何一项都可能把这个账号的请求变成主账号的.
+        这个账号自己的值由会话补上 (``_default_cookies``)."""
+        session, own = self._session, self._own_session
+        if session is own or not cookies:
+            return cookies
+        return {k: v for k, v in cookies.items() if not (v == own.values.get(k) or v in own.stale.get(k, ()))}
 
     def _cookie_source(self, url: str, cookies: Mapping[str, str] | None) -> Callable[[], dict[str, str] | None]:
         """直连请求的 cookie: 占到并发名额、真正发出前才合并, 取当时的会话值 (排队期间服务器可能又下发了新值)."""

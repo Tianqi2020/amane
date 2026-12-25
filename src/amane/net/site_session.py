@@ -43,6 +43,7 @@ from urllib.parse import urlparse
 
 import structlog
 
+from ..account_keys import ACCOUNT_SEP, SITES_WITH_ACCOUNTS, account_key  # (fork) 多账号
 from .cookie_import import registered_domain
 
 if TYPE_CHECKING:
@@ -91,6 +92,10 @@ HOUR = 3600.0
 DAY = 24 * 3600.0
 probe_active: ContextVar[bool] = ContextVar("site_probe_active", default=False)
 """当前任务里的请求是不是账号停用到期后放行的那个探测 (``HttpClient.access_gate`` 置位, ``end_probe`` 清除): 只有探测请求才能解除停用."""
+
+bound_session: ContextVar[str | None] = ContextVar("site_bound_session", default=None)
+"""(fork) 多账号: 当前刮削绑定的会话键 (``javdb`` 或 ``javdb@<账号名>``, 见 ``net/site_accounts.py``). 按 host 找会话时先看它;
+没绑定时只用主账号的会话 (带 ``@`` 的会话只在绑定时用)."""
 
 STATE_FILE = "site_state.json"
 """数据目录下保存各站停用时间与请求时间的文件; 不放进 config.toml (不是用户设置, 也不该被设置接口读写)."""
@@ -360,6 +365,18 @@ class SiteSession:
             self.probing_since = now
         return None, probe
 
+    def blocked(self, now: float) -> str | None:
+        """(fork) ``gate`` 会不会挡下 (不占探测位、不改状态): 多账号选账号时用, 被挡的账号不分到刮削."""
+        if self.suspended_until is not None and (
+            now < self.suspended_until or (self.probing_since is not None and now - self.probing_since < PROBE_TIMEOUT)
+        ):
+            return ACCOUNT_SUSPENDED_DETAIL
+        if self.circuit_open():
+            return CIRCUIT_OPEN_DETAIL
+        if self.budget_exhausted(now):
+            return BUDGET_EXHAUSTED_DETAIL
+        return None
+
     def end_probe(self) -> None:
         self.probing_since = None
 
@@ -439,35 +456,82 @@ class SessionStore:
         domains: Mapping[str, frozenset[str]],
         login_names: Mapping[str, frozenset[str]] | None = None,
     ) -> None:
-        """与设置对齐 (启动与每次热重载). 设置里的 cookie 与上次对齐的一致就保留内存里更新的会话, 不一致 (用户改过) 就重置."""
+        """与设置对齐 (启动与每次热重载). 设置里的 cookie 与上次对齐的一致就保留内存里更新的会话, 不一致 (用户改过) 就重置.
+
+        (fork) 多账号: ``SITES_WITH_ACCOUNTS`` 里的站, ``accounts`` 里启用的每个账号各一个会话 (键 ``<站名>@<账号名>``, 域与登录 cookie 名同站点,
+        请求预算没填就跟站点); 设置里删掉 / 停用的账号会话一并去掉.
+        """
+        wanted: set[str] = set()
         for site, cfg in site_configs.items():
             site = str(site)
-            values = {k: str(v) for k, v in cfg.cookie.items()}
-            expires = dict(cfg.cookie_expires)
             site_domains = domains.get(site, frozenset())
-            session = self._sessions.get(site)
-            if session is None:
-                session = self._sessions[site] = SiteSession(site, values, expires, domains=site_domains)
-                if login_names is not None:
-                    session.login_names = login_names.get(site, frozenset())
-                self._apply_state(session)
-                session.hourly_limit = cfg.hourly_limit or None
-                session.daily_limit = cfg.daily_limit or None
-                self._known[site] = (dict(values), dict(expires))
+            names = login_names.get(site, frozenset()) if login_names is not None else None
+            self._sync_one(site, cfg.cookie, cfg.cookie_expires, site_domains, names, cfg.hourly_limit, cfg.daily_limit)
+            if site not in SITES_WITH_ACCOUNTS:
                 continue
-            session.hourly_limit = cfg.hourly_limit or None
-            session.daily_limit = cfg.daily_limit or None
-            session.domains = site_domains
-            if login_names is not None:
-                session.login_names = login_names.get(site, frozenset())
-            if self._known.get(site) != (values, expires):
-                was_lost = session.login_lost
-                session.reset(values, expires, self.last_seq)
-                self._known[site] = (dict(values), dict(expires))
-                self._dirty.discard(site)
-                if was_lost:
-                    logger.info("site cookie changed, login circuit released", site=site)
-                    self._notify(site, lost=False)
+            for name, account in cfg.accounts.items():
+                if not account.enabled:
+                    continue
+                key = account_key(site, name)
+                wanted.add(key)
+                self._sync_one(
+                    key,
+                    account.cookie,
+                    account.cookie_expires,
+                    site_domains,
+                    names,
+                    account.hourly_limit if account.hourly_limit is not None else cfg.hourly_limit,
+                    account.daily_limit if account.daily_limit is not None else cfg.daily_limit,
+                )
+        for key in [k for k in self._sessions if ACCOUNT_SEP in k and k not in wanted]:
+            del self._sessions[key]
+            self._known.pop(key, None)
+            self._dirty.discard(key)
+
+    def _sync_one(
+        self,
+        key: str,
+        cookie: Mapping[str, str],
+        cookie_expires: Mapping[str, float],
+        site_domains: frozenset[str],
+        names: frozenset[str] | None,
+        hourly_limit: int | None,
+        daily_limit: int | None,
+    ) -> None:
+        values = {k: str(v) for k, v in cookie.items()}
+        expires = dict(cookie_expires)
+        session = self._sessions.get(key)
+        if session is None:
+            session = self._sessions[key] = SiteSession(key, values, expires, domains=site_domains)
+            if names is not None:
+                session.login_names = names
+            self._apply_state(session)
+            session.hourly_limit = hourly_limit or None
+            session.daily_limit = daily_limit or None
+            self._known[key] = (dict(values), dict(expires))
+            return
+        session.hourly_limit = hourly_limit or None
+        session.daily_limit = daily_limit or None
+        session.domains = site_domains
+        if names is not None:
+            session.login_names = names
+        if self._known.get(key) != (values, expires):
+            was_lost = session.login_lost
+            session.reset(values, expires, self.last_seq)
+            self._known[key] = (dict(values), dict(expires))
+            self._dirty.discard(key)
+            if was_lost:
+                logger.info("site cookie changed, login circuit released", site=key)
+                self._notify(key, lost=False)
+
+    def _host_sessions(self, host: str) -> list[SiteSession]:
+        """(fork) 覆盖这个 host 的会话: 当前刮削绑定了账号且它覆盖该 host 就只用它; 否则只用主账号的会话."""
+        bound = bound_session.get()
+        if bound is not None:
+            session = self._sessions.get(bound)
+            if session is not None and session.covers(host):
+                return [session]
+        return [s for k, s in self._sessions.items() if ACCOUNT_SEP not in k and s.covers(host)]
 
     def trip_login(self, site: str, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> None:
         session = self._sessions.get(site)
@@ -510,8 +574,8 @@ class SessionStore:
         """``SiteSession.request_gate`` 的入口: 覆盖这个 host 的站点会话里, 有一个不放行就返回它的原因."""
         now = self.wall_clock()
         probe = probe_active.get()
-        for session in self._sessions.values():
-            if session.covers(host) and (detail := session.request_gate(now, probe=probe)) is not None:
+        for session in self._host_sessions(host):
+            if (detail := session.request_gate(now, probe=probe)) is not None:
                 return detail
         return None
 
@@ -566,8 +630,8 @@ class SessionStore:
         """``WebClient`` 每真正发出一个请求 (含重试、换指纹重发、浏览器渲染) 就记一笔, 数请求预算."""
         now = self.wall_clock()
         hit = False
-        for session in self._sessions.values():
-            if (session.hourly_limit or session.daily_limit) and session.covers(host):
+        for session in self._host_sessions(host):
+            if session.hourly_limit or session.daily_limit:
                 session.record_hit(now)
                 hit = True
         if hit:
@@ -677,7 +741,7 @@ class SessionStore:
             item = parse_set_cookie(header, now)
             if item is None:
                 continue
-            owners = [s for s in self._sessions.values() if s.tracked and s.covers(host)]
+            owners = [s for s in self._host_sessions(host) if s.tracked]
             # 多个站共用一个注册域时, 只给已经有这个名字的站; 只有一个站覆盖时全收.
             targets = [s for s in owners if item.name in s.values] or (owners if len(owners) == 1 else [])
             for session in targets:
