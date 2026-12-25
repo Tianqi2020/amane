@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakKeyDictionary
+from xml.etree import ElementTree
 
 import pytest
 from fastapi import Response
@@ -13,9 +14,10 @@ from fastapi import Response
 from amane.api.models.facets import FacetBatchAction, FacetBatchRequest, FacetRenameRequest
 from amane.api.routes.facets import batch_facets, rename_facet
 from amane.api.routes.undo import _follow_restore
+from amane.api.support.facet_sync import submit_change_sync
 from amane.config import HotSettings
 from amane.db.models import FacetKind, TaskType
-from amane.db.repo_types import MetadataFacetChange
+from amane.db.repo_types import MetadataFacetChange, WriteMode
 from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload
 from amane.handlers.nfo_field_sync import reverse_sync_payloads
 from amane.media.nfo import render_nfo_text
@@ -169,3 +171,58 @@ def test_reverse_sync_adds_back_a_name_the_merge_folded_away() -> None:
     change = MetadataFacetChange(metadata_id=1, before=["甲", "乙"], after=["甲"])
     [payload] = reverse_sync_payloads(FacetKind.ACTOR, [change])
     assert [(r.old, r.new) for r in payload.renames] == [("", "乙")]
+
+
+def _element_names(nfo: Path, tag: str) -> list[str]:
+    root = ElementTree.fromstring(nfo.read_text(encoding="utf-8"))
+    return sorted((e.findtext("name") or e.text or "").strip() for e in root.findall(tag))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undoing_a_translation_merge_keeps_the_other_tag(repo: Repository, tmp_path: Path) -> None:
+    films = await _films(repo, tmp_path / "lib", count=2)
+    for (film, nfo), tags in zip(films, (["旧名"], ["旧名", "已有"]), strict=True):
+        meta = await repo.update_metadata(film, mode=WriteMode.MANUAL, tags=tags)
+        assert meta is not None
+        nfo.write_text(render_nfo_text(meta), encoding="utf-8")
+    row = await repo.add_tag_translation("src", "旧名", "zh_cn")
+    changed = await repo.set_tag_translation(row.id or 0, "已有")
+    assert changed is not None and changed.facet is not None
+    await submit_change_sync(repo, _config(), FacetKind.TAG, changed.facet)
+    await _sync(repo)
+    assert [sorted({"旧名", "已有"}.intersection(_element_names(nfo, "tag"))) for _, nfo in films] == [
+        ["已有"],
+        ["已有"],
+    ]
+
+    await _undo_latest(repo)
+    await _sync(repo)
+
+    assert [sorted({"旧名", "已有"}.intersection(_element_names(nfo, "tag"))) for _, nfo in films] == [
+        ["旧名"],
+        ["已有", "旧名"],
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_deleting_the_subtitle_tag_keeps_the_subtitle_mark(repo: Repository, tmp_path: Path) -> None:
+    [(film, nfo)] = await _films(repo, tmp_path / "lib")
+    meta = await repo.update_metadata(film, mode=WriteMode.MANUAL, tags=["中文字幕", "标签甲"])
+    assert meta is not None
+    nfo.write_text(render_nfo_text(meta, has_subtitle=True), encoding="utf-8")
+    [media] = await repo.list_media_files(limit=None)
+    await repo.update_media_file(media.id or 0, chinese_subtitle=True)
+
+    facet_id = await _facet_id(repo, FacetKind.TAG, "中文字幕")
+    request = FacetBatchRequest(action=FacetBatchAction.DELETE, facet_ids=[facet_id])
+    await batch_facets(FacetKind.TAG, request, repo, Response(), _config())
+    await _sync(repo)
+
+    assert "中文字幕" in _element_names(nfo, "tag")
+
+
+@pytest.mark.parametrize("kind", [FacetKind.ACTOR, FacetKind.DIRECTOR])
+def test_reverse_sync_splits_two_names_merged_into_a_third(kind: FacetKind) -> None:
+    change = MetadataFacetChange(metadata_id=1, before=["甲", "乙"], after=["丙"])
+    payloads = reverse_sync_payloads(kind, [change])
+    assert [(r.old, r.new) for p in payloads for r in p.renames] == [("丙", "甲"), ("", "乙")]
