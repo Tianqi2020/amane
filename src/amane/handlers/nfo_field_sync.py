@@ -285,9 +285,13 @@ def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange
     if kind not in NFO_SYNC_KINDS:
         return []
     groups: dict[tuple[str, tuple[str, ...]], list[int]] = {}
+    folded: dict[str, list[int]] = {}
     for change in changes:
         gone = [name for name in change.after if name not in change.before]
         back = [name for name in change.before if name not in change.after]
+        if not gone:  # (fork) 合并时本来就两个名字都有的片, 撤销要把那个名字加回去
+            for name in back:
+                folded.setdefault(name, []).append(change.metadata_id)
         # (fork) 别的分类多名无从按改名还原
         if len(gone) == 1 and back and (len(back) == 1 or kind is FacetKind.TAG):
             groups.setdefault((gone[0], tuple(back)), []).append(change.metadata_id)
@@ -296,4 +300,7 @@ def reverse_sync_payloads(kind: FacetKind, changes: Sequence[MetadataFacetChange
         payload = nfo_sync_payload([FacetRename(kind=kind, old=new, new=old, extra=more)], ids)
         if payload is not None:
             payloads.append(payload)
+    for name, ids in sorted(folded.items()):
+        if added := nfo_sync_payload([FacetRename(kind=kind, old="", new=name)], ids):
+            payloads.append(added)
     return payloads

@@ -15,7 +15,9 @@ from amane.api.routes.facets import batch_facets, rename_facet
 from amane.api.routes.undo import _follow_restore
 from amane.config import HotSettings
 from amane.db.models import FacetKind, TaskType
+from amane.db.repo_types import MetadataFacetChange
 from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload
+from amane.handlers.nfo_field_sync import reverse_sync_payloads
 from amane.media.nfo import render_nfo_text
 
 if TYPE_CHECKING:
@@ -161,3 +163,9 @@ async def test_delete_without_sync_setting_leaves_nfo(repo: Repository, tmp_path
 
     assert await _sync(repo) == 0
     assert nfo.read_text(encoding="utf-8") == before
+
+
+def test_reverse_sync_adds_back_a_name_the_merge_folded_away() -> None:
+    change = MetadataFacetChange(metadata_id=1, before=["甲", "乙"], after=["甲"])
+    [payload] = reverse_sync_payloads(FacetKind.ACTOR, [change])
+    assert [(r.old, r.new) for r in payload.renames] == [("", "乙")]
