@@ -11,7 +11,7 @@ from sqlmodel import col, select
 from ... import failures
 from ...transient import MARKERS, RESULT_KEY
 from ..models import RESULT_REDO_KEY, RESULT_RETRIED_BY_KEY, Task, TaskLink, TaskStatus, TaskType
-from ..task_group_context import user_request
+from ..task_group_context import is_user_request
 from .base import RepositoryMixinBase
 
 if TYPE_CHECKING:
@@ -29,7 +29,7 @@ def transient_due_clause() -> ColumnElement[bool]:
 
 def wake(task: Task) -> None:
     """用户提交的请求并进了这条排队任务: 不再等下一次自动重试的时刻, 次数从头算."""
-    if not user_request.get() or task.status is not TaskStatus.QUEUED:
+    if not is_user_request() or task.status is not TaskStatus.QUEUED:
         return
     if (task.payload or {}).get("own_retry"):
         task.payload = {key: value for key, value in task.payload.items() if key != "own_retry"}
