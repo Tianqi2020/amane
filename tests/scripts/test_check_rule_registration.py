@@ -123,3 +123,36 @@ def test_only_refetches_added_by_this_change_count() -> None:
     head = 'MOVIE_RULES_REFETCH = {"a": ("sougouwiki_film",), "b": ("nagae",)}'
     assert check.added_refetch(base, head) == {"nagae"}
     assert check.added_refetch("", head) == {"sougouwiki_film", "nagae"}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/amane/aggregate/latest_stage_name.py",  # 展示名取最新艺名
+        "src/amane/aggregate/film_name_credits.py",
+        "src/amane/aggregate/official_cast.py",  # 展示名取官方现名
+        "src/amane/aggregate/given_name.py",
+        "src/amane/aggregate/alias_hygiene.py",
+        "src/amane/aggregate/birthday_slip.py",
+        "src/amane/aggregate/birthday_precision.py",
+        "src/amane/aggregate/name_keyed_pages.py",
+        "src/amane/aggregate/name_strength.py",
+        "src/amane/aggregate/page_claims.py",
+        "src/amane/parsing/actor_name.py",
+        "src/amane/parsing/actor_scrub.py",
+        "src/amane/parsing/alias_clean.py",
+        "src/amane/parsing/bio_age.py",
+        "src/amane/parsing/bio_template.py",
+        "src/amane/parsing/bio_text.py",
+        "src/amane/utils/name_key.py",
+        "src/amane/utils/name_variants.py",
+        "src/amane/utils/jp_variants.py",
+        "src/amane/sources/reparse_actor.py",
+        "src/amane/db/repos/actor_identity_evidence.py",
+        "src/amane/db/repos/actor_page_claims.py",
+    ],
+)
+def test_files_that_decide_actor_values_are_actor_rule_files(path: str) -> None:
+    root = Path(check.__file__).resolve().parent.parent
+    assert (root / path).is_file()
+    assert check.rule_files([path], *check.load_actor_paths(root)) == [path]
