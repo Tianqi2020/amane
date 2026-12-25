@@ -77,3 +77,30 @@ async def test_similar_images_are_normal_regardless_of_candidates(
         _usages("poster"),
     )
     assert [v.verdict for v in verdicts] == ["normal"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("referenced", "opened"),
+    [
+        ((OTHER,), []),  # 待审小图属于暂停处理的片: 什么都不读
+        ((SMALL,), [SMALL]),  # 别站的图属于暂停处理的片: 只读待审小图
+    ],
+)
+async def test_images_of_held_films_are_not_opened(
+    monkeypatch: pytest.MonkeyPatch, referenced: tuple[str, ...], opened: list[str]
+) -> None:
+    read: list[str] = []
+
+    async def facts(_store: object, url: str) -> object:
+        read.append(url)
+        return object()
+
+    monkeypatch.setattr(placeholder_auto, "_facts", facts)
+    monkeypatch.setattr(placeholder_auto, "distance", lambda _a, _b: 0)
+    await placeholder_auto.judge_small_by_other_sites(
+        _store("poster"),  # type: ignore[arg-type]
+        _repo(poster_urls=[SMALL, OTHER]),  # type: ignore[arg-type]
+        {url: [Usage("movie", "poster", number="ABC-001")] for url in referenced},
+    )
+    assert read == opened

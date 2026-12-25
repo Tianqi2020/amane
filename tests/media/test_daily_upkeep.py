@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import os
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -242,3 +243,30 @@ async def test_scan_judges_off_the_event_loop_and_writes_the_review_list_once(
     assert collecting == [False]  # 扫描期间不做全量回收
     assert gc.isenabled()
     assert writes == [3]
+
+
+def _link_dir(link: Path, target: Path) -> None:
+    """Windows 上建目录联接 (不需要权限), 别处建符号链接."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.asyncio
+async def test_temps_behind_a_linked_directory_are_not_touched(resource_store: ResourceStore, tmp_path: Path) -> None:
+    base = resource_store.tree_root("resources")
+    assert base is not None
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    base.mkdir(parents=True, exist_ok=True)
+    foreign = outside / f"{_NAME}.{_UUID}.part"
+    foreign.write_bytes(b"x")
+    old = time.time() - 3 * 86400
+    os.utime(foreign, (old, old))
+    _link_dir(base / "linked", outside)
+
+    assert await remove_stale_parts(resource_store) == []
+    assert foreign.exists()
