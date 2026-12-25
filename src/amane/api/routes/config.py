@@ -34,7 +34,14 @@ from ...llm.service_detect import detect_local_service
 from ...secret_scrub import collect_secret_values
 from ..config_errors import validation_error_items
 from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
-from ..support.config_history import plan_revert, record_config_change, recorded_changes  # (fork)
+from ..support.config_history import (  # (fork)
+    config_lock,
+    keep_holds,
+    plan_revert,
+    record_config_change,
+    recorded_changes,
+    unapplied,
+)
 
 logger = structlog.get_logger()
 
@@ -176,6 +183,23 @@ async def save_config_patch(
     repo: Repository,
     *,
     origin: Mapping[str, str] | None = None,  # (fork) request_origin
+    locked: bool = False,  # (fork) 调用方已持 ``config_lock``
+) -> None:
+    """(fork) 同一份设置的读改写排队, 见 ``_save_config_patch``."""
+    if locked:
+        await _save_config_patch(req, config, runtime, repo, origin=origin)
+        return
+    async with config_lock(config):
+        await _save_config_patch(req, config, runtime, repo, origin=origin)
+
+
+async def _save_config_patch(
+    req: dict[str, Any],
+    config: ConfigManager,
+    runtime: AppRuntime,
+    repo: Repository,
+    *,
+    origin: Mapping[str, str] | None = None,
 ) -> None:
     """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``.
 
@@ -238,6 +262,7 @@ async def save_config_patch(
         raise HTTPException(status_code=422, detail=scrub(str(e))) from e
 
     snapshot = config.snapshot()
+    keep_holds(req, current["worker"]["held_types"], list(config.hot.worker.held_types))  # (fork)
     config.update(req, confirm_clear=clears)
     try:
         rebuilt = await runtime.apply_rebuild(skip_if_unchanged=True)
@@ -306,12 +331,14 @@ async def revert_config_change(
     record_id: int, request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
 ) -> ConfigRevertResponse:
     """(fork) 只把这次变了的那几项改回改之前的值; 走与保存设置一样的校验, 改回本身也记一条."""
-    items = await recorded_changes(repo, record_id)
-    if items is None:
-        raise HTTPException(status_code=409, detail="这条记录改不回: 不是设置改动、已经改回过, 或留档不在了")
-    plan = plan_revert(items, public_config(config))
-    if plan.reverted:
-        await save_config_patch(plan.patch, config, runtime, repo, origin=request_origin(request))
+    async with config_lock(config):  # 读现值到写回之间不让别的保存 / 暂停插进来
+        items = await recorded_changes(repo, record_id)
+        if items is None:
+            raise HTTPException(status_code=409, detail="这条记录改不回: 不是设置改动、已经改回过, 或留档不在了")
+        plan = plan_revert(items, public_config(config))
+        if plan.reverted:
+            await save_config_patch(plan.patch, config, runtime, repo, origin=request_origin(request), locked=True)
+            unapplied(plan, public_config(config))
     if not plan.skipped:
         await repo.mark_undo_restored(record_id)
     return ConfigRevertResponse(reverted=plan.reverted, skipped=plan.skipped)

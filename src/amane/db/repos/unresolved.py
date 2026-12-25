@@ -64,6 +64,7 @@ from ..repo_types import _utcnow
 from ..series_state import active_names
 from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorFieldReviewDraft, draft_fingerprint
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .review_record import reviewing  # (fork)
 
 ALL_KINDS: frozenset[UnresolvedKind] = frozenset(UnresolvedKind)
 
@@ -1006,13 +1007,15 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
         """人工确认「保留库里现值」: 待审行结案并记下结论与时间 (之后的演员刮削候选没变就不重开).
 
         不存在返回 ``None``; 已经不是待审抛 ``ActorFieldAlreadyResolved`` (并发重复点击在写事务里判, 不重复写)."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_actor") as keep:  # (fork)
             await acquire_write_lock(session)
             row = await session.get(ActorFieldReview, review_id)
             if row is None:
                 return None
             if row.status is not ActorFieldReviewStatus.PENDING:
                 raise ActorFieldAlreadyResolved(review_id)
+            await keep.watch("actor_field_reviews", review_id)
+            await keep.watch("actors", row.actor_id)
             now = _utcnow()
             if not row.fingerprint:  # 旧行没有指纹: 按这一行当前的候选当场算出来存上, 之后候选变了才会重开
                 row.fingerprint = draft_fingerprint(
@@ -1032,7 +1035,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 )
                 actor.field_sources = sources
                 session.add(actor)
-            await session.commit()
+            name = actor.name if actor is not None else row.actor_id
+            await keep.commit(f"演员待审保留现值: {name} {row.field}", "actors", row.actor_id)  # (fork)
             await session.refresh(row)
             return row
 
@@ -1042,7 +1046,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
         待审行结案 (``resolution='adopted'``); 这个站的身份判定记 ``accepted`` 并带 ``detail['adopted']`` 标记 (之后每次演员刮削按它认, 不会被
         重判成未采用, 见 ``resolve_site_results`` 的 ``adopted_sites``), 页面作品表对库里影片零重合 (``foreign``) 的判定不能靠它翻过来.
         不是来源待审 (``source:`` 开头) 抛 ``ValueError``; 不存在返回 ``None``; 已处理抛 ``ActorFieldAlreadyResolved``. 之后要排一次演员刮削 (按缓存) 才会并进字段."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_actor") as keep:  # (fork)
             await acquire_write_lock(session)
             row = await session.get(ActorFieldReview, review_id)
             if row is None:
@@ -1062,6 +1066,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             ).first()
             if record is not None and record.status == "foreign":
                 raise ValueError("这个站的页面作品与库里影片零重合, 不能确认是同一人")
+            await keep.watch("actor_field_reviews", review_id)
+            await keep.watch("actors", row.actor_id)
             now = _utcnow()
             if record is not None:
                 record.status = "accepted"
@@ -1085,7 +1091,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
-            await session.commit()
+            await keep.commit(f"演员待审采用: 演员 {row.actor_id} {site}", "actors", row.actor_id)  # (fork)
             await session.refresh(row)
             return row
 

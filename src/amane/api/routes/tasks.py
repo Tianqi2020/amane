@@ -62,6 +62,7 @@ from ..models.tasks import (
     task_error_kind,  # (fork)
     task_retried_by,  # (fork)
 )
+from ..support.config_history import config_lock  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
 from ..support.task_batch import execute_task_batch
 from ..support.task_resolve import resolve_submission, submission_priority
@@ -435,11 +436,12 @@ def _worker_state(runtime: RuntimeDep, config: ConfigDep) -> TaskWorkerResponse:
 
 
 async def _set_held_types(config: ConfigDep, types: list[TaskType], *, hold: bool) -> None:
-    current = list(config.hot.worker.held_types)
-    wanted = set(types)
-    held = list(dict.fromkeys([*current, *types])) if hold else [t for t in current if t not in wanted]
-    if held != current:
-        config.update({"worker": {"held_types": [str(t) for t in held]}})
+    async with config_lock(config):  # (fork) 和保存 / 改回设置排队
+        current = list(config.hot.worker.held_types)
+        wanted = set(types)
+        held = list(dict.fromkeys([*current, *types])) if hold else [t for t in current if t not in wanted]
+        if held != current:
+            config.update({"worker": {"held_types": [str(t) for t in held]}})
 
 
 @router.post("/worker/hold")

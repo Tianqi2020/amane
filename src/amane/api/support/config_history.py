@@ -3,10 +3,12 @@
 留的是遮蔽过的设置 (密钥是占位), 改回时密钥沿用现在的值; 改回走与保存设置同一条校验与重建路径.
 """
 
+import asyncio
 import copy
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import structlog
 
@@ -21,6 +23,21 @@ logger = structlog.get_logger(__name__)
 KIND = "config_change"
 _TITLE_LIMIT = 200
 _MISSING = object()
+
+
+_LOCKS: WeakKeyDictionary[object, asyncio.Lock] = WeakKeyDictionary()
+
+
+def config_lock(config: object) -> asyncio.Lock:
+    """同一份设置的「读现值再写回」排队: 保存、改回、暂停 / 放行."""
+    return _LOCKS.setdefault(config, asyncio.Lock())
+
+
+def keep_holds(patch: dict[str, Any], started: list[Any], now: list[Any]) -> None:
+    """紧挨着写入之前调用: 保存途中别处加上的暂停类型不被这次的整段冲掉."""
+    worker = patch.get("worker")
+    if isinstance(worker, dict) and isinstance(held := worker.get("held_types"), list):
+        worker["held_types"] = [*held, *[t for t in now if t not in started and t not in held]]
 
 
 async def _refuse(*_args: Any) -> None:
@@ -92,12 +109,25 @@ class Revert:
     """要交给保存设置的整段: 现在的值, 只换掉能改回的那几项."""
     reverted: int
     skipped: list[str]
+    applied: list[tuple[list[str], Any]] = field(default_factory=list)
+
+
+def unapplied(plan: Revert, current: dict[str, Any]) -> None:
+    """保存之后核对每一项: 按键合并的设置删不掉新增的键, 没变回去的挪进 ``skipped``."""
+    for path, old in plan.applied:
+        value: Any = current
+        for part in path:
+            value = value.get(part, _MISSING) if isinstance(value, dict) else _MISSING
+        if value != old:
+            plan.reverted -= 1
+            plan.skipped.append(f"{'.'.join(path)}: 改不回 (保存时按键合并, 删不掉新增的项), 请到设置里处理")
 
 
 def plan_revert(items: list[dict[str, Any]], current: dict[str, Any]) -> Revert:
     """只改回这次变了的项. 现在的值已不是当时改成的值、或是密钥的跳过并列出; 「暂停整理」任何改回都不去掉."""
     wanted: dict[str, Any] = {}
     reverted, skipped = 0, []
+    applied: list[tuple[list[str], Any]] = []
     for item in items:
         path = item["path"]
         name = ".".join(path)
@@ -139,7 +169,14 @@ def plan_revert(items: list[dict[str, Any]], current: dict[str, Any]) -> Revert:
             holder[key] = old
         wanted[path[0]] = section
         reverted += 1
-    return Revert(wanted, reverted, skipped)
+        applied.append((path, old))
+    worker, now_worker = wanted.get("worker"), current.get("worker")
+    if isinstance(worker, dict) and isinstance(now_worker, dict) and "organize" in now_worker.get("held_types", []):
+        held = worker.get("held_types")  # 整段改回也一样: 整理的暂停不能去掉
+        if not isinstance(held, list) or "organize" not in held:
+            worker["held_types"] = [*(held if isinstance(held, list) else now_worker["held_types"]), "organize"]
+            worker["held_types"] = list(dict.fromkeys(worker["held_types"]))
+    return Revert(wanted, reverted, skipped, applied)
 
 
 async def record_config_change(repo: Repository, before: dict[str, Any], after: dict[str, Any]) -> None:

@@ -64,7 +64,12 @@
     "feeds": "feed",
     "feed_items": "feed item",
     "schedules": "schedule",
-    "localized_names": "localized name"
+    "localized_names": "localized name",
+    "nfo_field_reviews": "NFO reviews",
+    "actor_field_reviews": "Actor info reviews",
+    "actor_identity_records": "Actor identity checks",
+    "image_reviews": "Cover reviews",
+    "facet_dedup_reviews": "Duplicate reviews"
   },
   "fieldChanges": {
     "title": "Field changes",

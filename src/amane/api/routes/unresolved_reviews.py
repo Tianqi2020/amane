@@ -509,6 +509,27 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
         await repo.update_metadata(review.metadata_id, mode=WriteMode.AUTO, poster_urls=posters)
 
 
+async def _settle_cover(
+    repo: Repository,
+    runtime: AppRuntime,
+    review: ImageReview,
+    url: str | None,
+    resolution: ImageReviewResolution,
+) -> ImageReview | None:
+    review_id = review.id or 0
+    if url is None:
+        return await repo.settle_image_review(review_id, resolution)
+    # 选定封面: 先认领 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 写失败退回待审.
+    if await repo.claim_image_review(review_id, url) is None:
+        return None
+    try:
+        await _apply_chosen_cover(repo, runtime, review, url)
+        return await repo.finish_image_review(review_id)
+    except BaseException:
+        await repo.reopen_image_review(review_id)
+        raise
+
+
 @router.post("/images/{review_id}/resolve")
 async def resolve_image_review(
     review_id: int, req: ImageReviewResolveRequest, repo: RepoDep, runtime: RuntimeDep
@@ -535,20 +556,8 @@ async def resolve_image_review(
         ImageReviewAction.KEEP: ImageReviewResolution.KEPT,
     }[req.action]
     try:
-        if url is None:
-            row = await repo.settle_image_review(review_id, resolution)
-        else:
-            # 选定封面: 先认领 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 写失败退回待审.
-            claimed = await repo.claim_image_review(review_id, url)
-            if claimed is not None:
-                try:
-                    await _apply_chosen_cover(repo, runtime, review, url)
-                    row = await repo.finish_image_review(review_id)
-                except BaseException:
-                    await repo.reopen_image_review(review_id)
-                    raise
-            else:
-                row = None
+        async with repo.cover_review_record(review_id, review.metadata_id):  # (fork) 可退回待审
+            row = await _settle_cover(repo, runtime, review, url, resolution)
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条封面待审已处理") from e
     if row is None:  # 认领 / 结案时这条已不在 (影片被删、级联删除)

@@ -36,6 +36,10 @@ _SECRET_JSON_KEY = re.compile(
 _SECRET_COLUMN = re.compile(r"(^|_)(cookie|cookies|token|secret|password|passwd|api_key|apikey)($|_)", re.IGNORECASE)
 
 
+class ArchiveBroken(OSError):
+    """留档解不开 (内容坏了). 和「暂时读不了」(被占用) 分开."""
+
+
 class UndoWriteError(OSError):
     """留档写不进: 这一步整个不做."""
 
@@ -132,7 +136,9 @@ def write_archive(directory: Path, name: str, body: dict[str, Any]) -> int:
     path = directory / name
     with failures.watch("undo_archive", "撤销留档写不进, 这次什么都没改", threshold=1):
         try:
-            data = zstd.compress(json.dumps(body, ensure_ascii=False, default=_encode).encode("utf-8"))
+            raw = json.dumps(body, ensure_ascii=False, default=_encode).encode("utf-8")
+            # 带校验和: 中间坏一个字节时解压直接报错, 不会把乱码当旧值放回
+            data = zstd.compress(raw, options={zstd.CompressionParameter.checksum_flag: 1})
             path.parent.mkdir(parents=True, exist_ok=True)
             part = path.with_name(path.name + ".part")
             with part.open("wb") as fh:  # 落盘之后才换名: 断电不能出现「库提交了、留档是空的」
@@ -151,4 +157,4 @@ def read_archive(directory: Path, name: str) -> dict[str, Any]:
     try:
         return json.loads(zstd.decompress(data), object_hook=_decode)
     except (zstd.ZstdError, ValueError) as exc:  # 坏文件与缺文件一样按 OSError 处理
-        raise OSError(f"留档解不开: {name}") from exc
+        raise ArchiveBroken(f"留档解不开: {name}") from exc

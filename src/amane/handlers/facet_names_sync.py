@@ -1170,7 +1170,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
 
     async def _merge(self, kind: FacetKind, target_id: int, entity_id: int, target: str) -> None:
         async with lineage_write("facet_names", decided_by="system", note=f"{kind} → {target}"):
-            change = await self._repo.merge_facets_change(kind, target_id, [entity_id])
+            change = await self._repo.merge_facets_change(kind, target_id, [entity_id], origin="auto")
         if change.item is None:
             raise ValueError("合并目标已不存在")
 

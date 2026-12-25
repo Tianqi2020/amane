@@ -112,6 +112,7 @@ from ..models import (
 )
 from ..models.performer_flag import PerformerFlagInfo  # (fork)
 from ..support.compilations import compilation_badges  # (fork)
+from ..support.config_history import config_lock
 from ..support.costars import costar_item
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.holds import require_not_held
@@ -1333,9 +1334,10 @@ async def backfill_discard_data_pack(repo: RepoDep, config: ConfigDep) -> Metada
         statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.DISCARD_DATA_PACK,), limit=1
     ):
         raise HTTPException(status_code=409, detail="已有补写 .data 的任务在排队或运行")
-    held = list(config.hot.worker.held_types)
-    if TaskType.DISCARD_DATA_PACK not in held:
-        config.update({"worker": {"held_types": [str(t) for t in [*held, TaskType.DISCARD_DATA_PACK]]}})
+    async with config_lock(config):
+        held = list(config.hot.worker.held_types)
+        if TaskType.DISCARD_DATA_PACK not in held:
+            config.update({"worker": {"held_types": [str(t) for t in [*held, TaskType.DISCARD_DATA_PACK]]}})
     task = await repo.create_task(
         task_type=TaskType.DISCARD_DATA_PACK,
         payload=DiscardDataPackPayload(),

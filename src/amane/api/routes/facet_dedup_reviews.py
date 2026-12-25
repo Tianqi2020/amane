@@ -308,7 +308,7 @@ async def merge_facet_dedup_review(
     try:
         # 演员的合并一律存档, 撤销时才能按存档还原双方.
         merged = await repo.merge_facet_group(
-            review.kind, names, canonical, review=review_id, archive_actors=review.kind == FacetKind.ACTOR
+            review.kind, names, canonical, review=review_id, archive_actors=review.kind == FacetKind.ACTOR, record=True
         )
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -348,6 +348,7 @@ async def manual_merge_facets(
         canonical,
         review=(draft, FacetDedupStatus.MERGED),
         archive_actors=req.kind == FacetKind.ACTOR,
+        record=True,
     )
     _BRIEF_CACHES.pop(repo, None)
     if merged is None:

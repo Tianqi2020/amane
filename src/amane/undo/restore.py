@@ -7,12 +7,15 @@
 
 import asyncio
 import json
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from functools import cache
+from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
-from sqlalchemy import DateTime
+from sqlalchemy import DateTime, text
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -27,11 +30,13 @@ from .rows import (
     insert_row,
     pk_of,
     references,
+    referencing,
+    select_rows,
     table_of,
     unique_keys,
     update_row,
 )
-from .store import MASKED, is_hidden, read_archive, undo_dir
+from .store import MASKED, ArchiveBroken, is_hidden, read_archive, undo_dir
 
 _BOOKKEEPING = frozenset({"updated_at"})
 _ADOPT = {"libraries": "path", "media_files": "path"}
@@ -43,8 +48,21 @@ _NAMED_COLUMNS = {"actors": "actor", "studio": "studio", "publisher": "publisher
 """NFO 里写着名字文本的影片列."""
 _USER_OWNED = frozenset({"comments", "metadata_user_tags", "media_files"})
 """同番号已重新入库时, 只把这些 (和个人评分) 接到现在的片上; 名单、审核等按现在的."""
-_KEYED = frozenset({"locked_fields", "field_sources", "external_ids"})
-"""按项记账的列表 / 字典列: 只改回这条记录动过的项, 别的项保留现在的值."""
+_KEYED = frozenset({"locked_fields", "user_locked_fields", "field_sources", "external_ids"})
+"""按项记账的列表 / 字典列: 只改回这条记录动过的项, 别的项保留现在的值. 某个字段的值没改回时, 它的项也不动."""
+_BASIS_SUFFIX = "#basis"
+"""同 ``aggregate.actor_basis.BASIS_SUFFIX``: ``field_sources`` 里一个字段的依据项."""
+_LISTED = {"actors": "metadata_actors", "directors": "metadata_directors", "tags": "metadata_tags"}
+"""影片的名单列与它的关联表: 名单按项合并; 名单没放回时关联也不放."""
+_LINK_FK = {"metadata_actors": "actor_id", "metadata_directors": "director_id", "metadata_tags": "tag_id"}
+_SCALARS = {"studios": "studio", "publishers": "publisher", "series": "series"}
+_IDENTITY = {"metadata": "created_at", "actors": "created_at", "media_files": "created_at", "libraries": "path"}
+"""编号会被复用的表: 按哪一列认是不是原来那一条 (媒体库表没有入库时间, 用路径)."""
+_USER_CHILDREN = frozenset({"comments", "metadata_user_tags", "actor_user_tags", "actor_corrections"})
+"""级联删除但装着用户内容的子表: 撤回新增行时有它们挂着就不删."""
+HOLD_SECONDS = 4.0
+"""分批放回: 一个写事务最多占这么久就先提交一次, 别的进程才写得进库."""
+YIELD_SECONDS = 0.25
 
 
 @dataclass(slots=True)
@@ -61,6 +79,8 @@ class RestoreResult:
     films: list[int] = field(default_factory=list)
     libraries_restored: list[int] = field(default_factory=list)
     """写回的媒体库: 调用方让监视器重新接上."""
+    merges_undone: list[tuple[str, list[Any]]] = field(default_factory=list)
+    """撤掉的分类合并 ``(分类, 改回的影片)``: 调用方同步 NFO (不进应答)."""
     record_id: int | None = None
     """这次放回自己的记录号 (用它可以再撤回去)."""
     inserted: list[tuple[str, dict[str, Any], bool]] = field(default_factory=list)
@@ -77,8 +97,19 @@ class RestoreBlocked(Exception):
     """这条记录不能在程序里恢复."""
 
 
+@cache
+def _rank() -> dict[str, int]:
+    """被指向的表排在前面; 没声明外键的软引用也算 (逐片规则等要等影片拿到新编号)."""
+    graph = {name: {t for _, t in references(name) if t != name} for name in SQLModel.metadata.tables}
+    try:
+        names = list(TopologicalSorter(graph).static_order())
+    except CycleError:
+        names = [t.name for t in SQLModel.metadata.sorted_tables]
+    return {name: i for i, name in enumerate(names)}
+
+
 def _ordered(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rank = {t.name: i for i, t in enumerate(SQLModel.metadata.sorted_tables)}  # 没有的表排最后
+    rank = _rank()  # 没有的表排最后
     return sorted(entries, key=lambda e: rank.get(e["t"], len(rank)))
 
 
@@ -111,7 +142,17 @@ class _Restorer:
         """改过的行现在的样子, 按表一批取好 (只取要比的列), 用一次丢一次."""
         self.adopted_films: set[Any] = set()
         self.done: dict[str, Any] = {}
-        """写回过的行 -> 它现在的编号: 只放回一部分的记录再点时不重复写."""
+        """写回过的行 -> 它现在的编号 (认编号的表另带认人的值): 只放回一部分的记录再点时不重复写."""
+        self.adopted: dict[str, list[Any]] = {}
+        """原影片编号 -> 接到的那部 ``[编号, 入库时间]``."""
+        self.blocked_links: set[tuple[str, Any]] = set()
+        """``(关联表, 影片)``: 名单没放回, 关联也不放."""
+        self.merged_lists: set[tuple[str, Any]] = set()
+        self.renamed_back: list[tuple[str, int, str, str]] = []
+        """放回时改回名字的分类实体 ``(表, 编号, 现名, 改回的名)``."""
+        self.stale_aliases: set[Any] = set()
+        """别名在这条记录之后又改过的演员: 别名整组不动."""
+        self.stopped_tasks = 0
 
     def remap(self, table: str, row: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
         """把指向别表的列换成现在的编号; 第二项是指向的对象没放回来的列."""
@@ -130,11 +171,11 @@ class _Restorer:
         """``row`` 指向的编号现在是另一条 (原来那条删了、号被新的用上): 返回那一列."""
         for column, target in references(table):
             value = row.get(column)
-            created = self.idents.get((target, value))
-            if created is None or (target, value) in self.ids:
+            known = self.idents.get((target, value))
+            if known is None or (target, value) in self.ids:
                 continue
             current = await find_row(self.session, target, {"id": value})
-            if current is not None and not _same(current.get("created_at"), created):
+            if current is not None and not _same(current.get(_IDENTITY.get(target, "created_at")), known):
                 return column
         return None
 
@@ -216,6 +257,10 @@ class _Restorer:
             return
         if table == "schedules":
             row["next_run"] = None  # 由调度器重新排下一次: 过期的时间会让它一放回就补跑
+        if table == "tasks" and str(row.get("status", "")).lower() in ("queued", "running"):
+            # 放回来的任务只是记录, 不让它自己跑起来; 插入时就改: 分批提交后中途断电也不会被认领
+            row["status"] = "FAILED" if str(row["status"]).isupper() else "failed"
+            self.stopped_tasks += 1
         for column in [c for c, v in row.items() if is_hidden(v)]:
             row[column] = row[column].get(MASKED)  # 整列是密钥的置空; 地址 / JSON 里只少了密钥那部分
             if table == "feeds":
@@ -229,26 +274,77 @@ class _Restorer:
                 del row["id"]
         rowid = await insert_row(self.session, table, row)
         if rowid is None:
+            if table in _LINK_FK:  # 关联已经在 (重刮又挂上了)
+                self.done[_done_key(table, original)] = None
+                return
             self.miss(table, original, "库里已经有同样的一条")
             return
         if has_rowid_id(table):
             row.setdefault("id", rowid)
             self.ids[(table, original["id"])] = row["id"]
-        self.done[_done_key(table, original)] = row.get("id")
+        self.done[_done_key(table, original)] = self.identity(table, row)
         self.result.restored += 1
         self.result.inserted.append((table, row, root))
         if table == "libraries":
             self.result.libraries_restored.append(row["id"])
         self.recorder.add({"t": table, "before": None, "after": row, "root": root})
 
+    def identity(self, table: str, row: Mapping[str, Any]) -> Any:
+        column = _IDENTITY.get(table)
+        return row.get("id") if column is None else [row.get("id"), row.get(column)]
+
     async def same_number(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
-        return await find_row(self.session, "metadata", {"number": row["number"], "variant": row["variant"]})
+        """番号按程序认番号的规则比 (不分大小写, 同唯一索引)."""
+        conn = await self.session.connection()
+        found = await conn.execute(
+            text("SELECT * FROM metadata WHERE number = :n COLLATE NOCASE AND variant IS :v LIMIT 1"),
+            {"n": row["number"], "v": row["variant"]},
+        )
+        current = found.mappings().first()
+        return dict(current) if current is not None else None
+
+    async def reload(self, note: Mapping[str, Any], entries: list[dict[str, Any]]) -> None:
+        """接着上次放回: 记着的编号现在还是原来那一条才认."""
+        self.done = dict(note.get("done", {}))
+        self.adopted = dict(note.get("adopted", {}))
+        for old, (new, created) in list(self.adopted.items()):
+            current = await find_row(self.session, "metadata", {"id": new})
+            if current is not None and _same(current.get("created_at"), created):
+                continue
+            del self.adopted[old]  # 接过去的那部又删了: 挂在它上面的跟着没了, 按整部重新放回
+            for entry in entries:
+                row = entry["before"]
+                if entry["after"] is None and str(row.get("metadata_id")) == old:
+                    self.done.pop(_done_key(entry["t"], row), None)
+        for key, value in self.done.items():
+            table, ident = json.loads(key)
+            column = _IDENTITY.get(table)
+            if column is None or not isinstance(value, list):
+                continue
+            current = await find_row(self.session, table, {"id": value[0]})
+            if current is None or not _same(current.get(column), value[1]):
+                self.ids[(table, ident)] = _GONE  # 上次放回的又删了: 那次删除另有记录, 从那条恢复
 
     async def adopt_film(self, original: Mapping[str, Any], saved: Mapping[str, Any], current: dict[str, Any]) -> None:
         """删掉之后同番号又入了库: 放不回整部, 用户自己加的东西接到现在这部上."""
         self.ids[("metadata", original["id"])] = current["id"]
         self.adopted_films.add(current["id"])
-        self.done[_done_key("metadata", original)] = current["id"]
+        self.adopted[str(original["id"])] = [current["id"], current["created_at"]]
+        locked = {
+            f
+            for column in ("locked_fields", "user_locked_fields")
+            for f in json.loads(saved.get(column) or "[]")
+            if f in current and not _same(current[f], saved.get(f))
+        }
+        if locked:
+            self.result.missing.append(
+                {
+                    "table": "metadata",
+                    "id": original["id"],
+                    "reason": f"手改过的 {'、'.join(sorted(locked))} 没回来, 现在这部保留现在的值;"
+                    " 要整部放回, 先删掉现在这部再点恢复",
+                }
+            )
         if saved.get("user_rating") is not None and current.get("user_rating") is None:
             values = {"user_rating": saved["user_rating"]}
             await update_row(self.session, "metadata", {"id": current["id"]}, values)
@@ -280,6 +376,52 @@ class _Restorer:
         self.result.restored += 1
         self.recorder.add({"t": table, "before": current, "after": {**current, **values}, "root": root})
 
+    async def restore_row(self, entry: Mapping[str, Any]) -> None:
+        """写回一条删掉的行 (上次写过的不重复写)."""
+        table, before = entry["t"], entry["before"]
+        if (key := _done_key(table, before)) in self.done:
+            if "id" in before and (table, before["id"]) not in self.ids:
+                value = self.done[key]
+                self.ids[(table, before["id"])] = value[0] if isinstance(value, list) else value
+            return
+        if table in _LINK_FK:
+            film = self.ids.get(("metadata", before.get("metadata_id")), before.get("metadata_id"))
+            if (table, film) in self.blocked_links:
+                self.miss(table, before, "影片的名单之后改过没放回, 关联也不放")
+                return
+        if table == "actor_aliases" and self.stale(before["actor_id"]):
+            self.skip(table, before.get("id"), "name", f"别名「{before.get('name')}」: 之后改过别名, 保留现在的")
+            return
+        await self.insert(entry)
+
+    def stale(self, actor: Any) -> bool:
+        return self.ids.get(("actors", actor), actor) in self.stale_aliases
+
+    async def find_stale_aliases(self, entries: list[dict[str, Any]], after: Mapping[str, Any] | None) -> None:
+        """别名是整表替换的: 现在的别名不是这条记录写完时的样子, 就整组不动 (也不解它的锁)."""
+        if after is not None:
+            for actor, names in after.items():
+                rows = await select_rows(self.session, "actor_aliases", "actor_id", [int(actor)])
+                if sorted(r["name"] for r in rows) != sorted(names):
+                    self.stale_aliases.add(int(actor))
+            return
+        for entry in entries:  # 没记改后名单的记录: 当时加的行不在了就算改过
+            row = entry["after"]
+            if entry["t"] == "actor_aliases" and entry["before"] is None:
+                key = {"actor_id": row["actor_id"], "name": row["name"]}
+                if await find_row(self.session, "actor_aliases", key) is None:
+                    self.stale_aliases.add(row["actor_id"])
+
+    async def aliases_now(self, entries: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """放回改过别名的演员现在的名单, 记进这次放回的记录 (撤回时比)."""
+        out: dict[str, list[str]] = {}
+        for saved in {(e["before"] or e["after"])["actor_id"] for e in entries if e["t"] == "actor_aliases"}:
+            actor = self.ids.get(("actors", saved), saved)
+            if actor is not _GONE and actor not in self.stale_aliases:
+                rows = await select_rows(self.session, "actor_aliases", "actor_id", [actor])
+                out[str(actor)] = [r["name"] for r in rows]
+        return out
+
     def skip(self, table: str, row_id: Any, column: str, reason: str) -> None:
         self.result.skipped.append({"table": table, "id": row_id, "column": column, "reason": reason})
 
@@ -302,18 +444,20 @@ class _Restorer:
         found = self.current.pop((table, key_values["id"]), None) if "id" in key_values else None
         if found is None:
             found = await find_row(self.session, table, key_values)
-        if found is not None and ((table, row.get("id")) in self.ids or _same_row(row, found)):
+        if found is not None and ((table, row.get("id")) in self.ids or _same_row(table, wanted, found)):
             return found
         for key in unique_keys(table):
             if all(row.get(c) is not None for c in key):
                 wanted, lost = self.remap(table, row)
                 found = None if lost else await find_row(self.session, table, {c: wanted[c] for c in key})
-                if found is not None and (table in _ADOPT or _same_row(row, found)):
+                if found is not None and (table in _ADOPT or _same_row(table, wanted, found)):
                     return found
         return None
 
     async def revert(self, entry: Mapping[str, Any]) -> None:
         table, before, after = entry["t"], entry["before"], entry["after"]
+        if table == "actor_aliases" and self.stale(before["actor_id"]):
+            return
         current = await self.locate(table, after)
         if current is None:
             self.miss(table, before, "这一行已经不在库里")
@@ -323,11 +467,25 @@ class _Restorer:
         changed = [c for c in before if c in current and (is_hidden(before[c]) or not _same(before[c], after.get(c)))]
         mapped_before, _ = self.remap(table, before)
         mapped_after, _ = self.remap(table, after)
+        frozen = {  # 值在这条记录之后又改过的字段: 它的锁、来源也不动
+            c
+            for c, v in after.items()
+            if c in current
+            and c not in _KEYED
+            and c not in _BOOKKEEPING
+            and c not in pk_of(table)
+            and not is_hidden(v)
+            and not (_same(current[c], v) or _same(current[c], mapped_after.get(c)))
+        }
+        if table == "actors" and current.get("id") in self.stale_aliases:
+            frozen.add("aliases")
         values: dict[str, Any] = {}
         for column in changed:
             if column in pk_of(table) or column in _BOOKKEEPING:
                 continue
-            if column in _KEYED and (merged := _merge_keyed(before[column], after.get(column), current[column])):
+            if column in _KEYED and (
+                merged := _merge_keyed(before[column], after.get(column), current[column], frozen)
+            ):
                 value, kept = merged
                 if value != current[column]:
                     values[column] = value
@@ -339,6 +497,11 @@ class _Restorer:
             elif _same(current[column], mapped_before[column]):
                 continue
             elif not (_same(current[column], after.get(column)) or _same(current[column], mapped_after.get(column))):
+                listed = self.merge_list(column, before, after, current) if table == "metadata" else None
+                if listed is not None:
+                    self.merged_lists.add((_LISTED[column], current["id"]))
+                    values[column] = listed
+                    continue
                 reason = "之后又改过, 保留现在的值"
             elif column == await self.reused(table, {column: before[column]}):
                 reason = "原来指的那一条已经删了, 这个编号现在是另一条"
@@ -347,7 +510,12 @@ class _Restorer:
             else:
                 values[column] = mapped_before[column]
                 continue
-            self.result.skipped.append({"table": table, "id": current.get("id"), "column": column, "reason": reason})
+            if table == "metadata" and column in _LISTED:
+                self.blocked_links.add((_LISTED[column], current["id"]))
+            if not (table in _LINK_FK and column == "position"):  # 关联的次序跟着名单走
+                self.result.skipped.append(
+                    {"table": table, "id": current.get("id"), "column": column, "reason": reason}
+                )
         if not values:
             return
         if table == "schedules":
@@ -360,8 +528,80 @@ class _Restorer:
         self.result.restored += 1
         if table == "metadata":
             self.note_renames(current, values)
-        kept = {c: current[c] for c in before if c in current}
+        if "name" in values and (table in _SCALARS or table in ("actors", "directors", "tags")):
+            self.renamed_back.append((table, current["id"], current["name"], values["name"]))
+        keep = {*before, "id", "created_at"}
+        kept = {c: current[c] for c in current if c in keep}
         self.recorder.add({"t": table, "before": kept, "after": {**kept, **values}, "root": entry.get("root")})
+
+    def merge_list(
+        self, column: str, before: Mapping[str, Any], after: Mapping[str, Any], current: Mapping[str, Any]
+    ) -> str | None:
+        """名单之后又改过时按项放回: 删掉的人 / 标签加回去, 改了的名字换回去. 用户之后锁了这一列的不动."""
+        if column not in _LISTED:
+            return None
+        now, then = (json.loads(r.get("user_locked_fields") or "[]") for r in (current, after))
+        if column in now and column not in then:
+            return None
+        merged = _merge_names(before[column], after.get(column), current[column])
+        return None if merged is None else json.dumps(merged, ensure_ascii=False)
+
+    async def align_links(self) -> None:
+        """按项合并过的名单: 关联的次序照名单排."""
+        for table, film in sorted(self.merged_lists - self.blocked_links):
+            column = next(c for c, link in _LISTED.items() if link == table)
+            if "position" not in table_of(table).columns:
+                continue
+            found = await find_row(self.session, "metadata", {"id": film})
+            conn = await self.session.connection()
+            for index, name in enumerate(json.loads(found[column] or "[]") if found else []):
+                await conn.execute(
+                    text(
+                        f'UPDATE "{table}" SET position = :p WHERE metadata_id = :m'
+                        f' AND {_LINK_FK[table]} IN (SELECT id FROM "{column}" WHERE name = :n)'
+                    ),
+                    {"p": index, "m": film, "n": name},
+                )
+
+    async def follow_renames(self) -> None:
+        """改名之后入库或又改过名单的片还写着新名: 那个名字已经没有实体了, 一起改回."""
+        for table, entity_id, old, new in self.renamed_back:
+            if await find_row(self.session, table, {"name": old}) is not None:
+                continue
+            conn = await self.session.connection()
+            column = _SCALARS.get(table, table)
+            if table in _SCALARS:
+                found = await conn.execute(text(f"SELECT id FROM metadata WHERE {column} = :n"), {"n": old})
+            else:
+                link = _LISTED[column]
+                sql = f'SELECT metadata_id FROM "{link}" WHERE {_LINK_FK[link]} = :i'
+                found = await conn.execute(text(sql), {"i": entity_id})
+            done: list[str] = []
+            kept: list[str] = []
+            for film in await select_rows(self.session, "metadata", "id", [r[0] for r in found.all()]):
+                value = new
+                if table not in _SCALARS:
+                    names = json.loads(film[column] or "[]")
+                    if old not in names:
+                        continue
+                    value = json.dumps(list(dict.fromkeys(new if n == old else n for n in names)), ensure_ascii=False)
+                if column in json.loads(film.get("user_locked_fields") or "[]"):
+                    kept.append(film["number"])
+                    continue
+                await update_row(self.session, "metadata", {"id": film["id"]}, {column: value})
+                self.note_renames(film, {column: value})
+                before = {c: film[c] for c in ("id", "number", "variant", "created_at", column)}
+                after = {**before, column: value}
+                self.recorder.add({"t": "metadata", "before": before, "after": after, "root": False})
+                self.result.restored += 1
+                done.append(film["number"])
+            for numbers, what in (
+                (done, f"改名之后入库或改过的影片也改回了「{new}」"),
+                (kept, f"影片手改过这一项, 还写着「{old}」, 没有改"),
+            ):
+                if numbers:
+                    shown = "、".join(numbers[:10]) + (" 等" if len(numbers) > 10 else "")
+                    self.result.notes.append(f"{len(numbers)} 部{what}: {shown}")
 
     def note_renames(self, current: Mapping[str, Any], values: Mapping[str, Any]) -> None:
         for column, kind in _NAMED_COLUMNS.items():
@@ -385,6 +625,9 @@ class _Restorer:
     async def remove(self, entry: Mapping[str, Any]) -> None:
         """撤掉当时新增的一行."""
         table, after = entry["t"], entry["after"]
+        if table == "actor_aliases" and self.stale(after["actor_id"]):
+            self.skip(table, after.get("id"), "name", f"别名「{after.get('name')}」: 之后改过别名, 保留现在的")
+            return
         current = await self.locate(table, after)
         if current is None:
             return
@@ -400,6 +643,10 @@ class _Restorer:
                 )
             return
         pk = pk_of(table)
+        if table != "metadata" and has_rowid_id(table) and (held := await self.children(table, current["id"])):
+            reason = f"之后又挂上了新内容 ({'、'.join(held)}), 这一行不删"
+            self.result.skipped.append({"table": table, "id": current["id"], "column": "id", "reason": reason})
+            return
         if has_rowid_id(table):  # 连同之后挂上来的子表行一起留前像
             await self.recorder.capture(table, [current["id"]])
         else:
@@ -417,23 +664,62 @@ class _Restorer:
             await delete_row(self.session, table, {c: current[c] for c in pk})
         self.result.restored += 1
 
+    async def children(self, table: str, row_id: int) -> list[str]:
+        """还指着这一行、删它会报外键错或带走用户内容的子表."""
+        held: list[str] = []
+        for child, column in referencing(table):
+            declared = {fk.parent.name: str(fk.ondelete).upper() for fk in table_of(child).foreign_keys}
+            if declared.get(column) in ("CASCADE", "SET NULL") and child not in _USER_CHILDREN:
+                continue
+            if await select_rows(self.session, child, column, [row_id]):
+                held.append(child)
+        return held
 
-def _merge_keyed(before: Any, after: Any, current: Any) -> tuple[Any, list[str]] | None:
-    """三方合并一个按项记账的列; 返回 ``(写回的值, 没改回的键)``, 不是这种形状返回 None."""
+
+def _merge_names(before: Any, after: Any, current: Any) -> list[str] | None:
+    """名单的三方合并; 这条记录换上去的名字现在已经不在了就不动 (返回 None)."""
+    try:
+        old, new, now = (json.loads(v or "[]") for v in (before, after, current))
+    except TypeError, ValueError:
+        return None
+    if not all(isinstance(v, list) for v in (old, new, now)):
+        return None
+    removed = [x for x in old if x not in new]
+    added = [x for x in new if x not in old]
+    if not (removed or added) or any(x not in now for x in added):
+        return None
+    renamed: dict[str, str] = {}
+    if len(old) == len(new):
+        renamed = {n: o for o, n in zip(old, new, strict=True) if n in added and o in removed}
+    merged: list[str] = []
+    for name in now:
+        put = renamed.get(name, None if name in added else name)
+        if put is not None and put not in merged:
+            merged.append(put)
+    for name in removed:
+        if name not in merged:
+            earlier = [x for x in old[: old.index(name)] if x in merged]
+            merged.insert(merged.index(earlier[-1]) + 1 if earlier else 0, name)
+    return merged
+
+
+def _merge_keyed(before: Any, after: Any, current: Any, frozen: set[str]) -> tuple[Any, list[str]] | None:
+    """三方合并一个按项记账的列; 返回 ``(写回的值, 没改回的键)``, 不是这种形状返回 None. ``frozen`` 里的字段整项不动."""
     try:
         old, new, now = (json.loads(v) if isinstance(v, str) else v for v in (before, after, current))
     except ValueError:
         return None
     kept: list[str] = []
     if all(isinstance(v, list) for v in (old, new, now)):
-        merged: Any = [x for x in now if not (x in new and x not in old)]
-        merged += [x for x in old if x not in new and x not in merged]
+        merged: Any = [x for x in now if not (x in new and x not in old) or x in frozen]
+        merged += [x for x in old if x not in new and x not in merged and x not in frozen]
+        kept = [str(x) for x in {*old, *new} if x in frozen and (x in old) != (x in new) and (x in now) != (x in old)]
     elif all(isinstance(v, dict) for v in (old, new, now)):
         merged = dict(now)
         for key in {*old, *new}:
             if old.get(key) == new.get(key):
                 continue
-            if now.get(key) != new.get(key):
+            if str(key).removesuffix(_BASIS_SUFFIX) in frozen or now.get(key) != new.get(key):
                 if now.get(key) != old.get(key):
                     kept.append(str(key))
             elif key in old:
@@ -445,10 +731,17 @@ def _merge_keyed(before: Any, after: Any, current: Any) -> tuple[Any, list[str]]
     return (current if merged == now else json.dumps(merged, ensure_ascii=False)), sorted(kept)
 
 
-def _same_row(saved: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
-    """编号会被复用: 两边都有入库时间时以它认是不是同一条."""
+def _same_row(table: str, saved: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """编号会被复用: 有入库时间的按它认; 没有的先核唯一键, 媒体库核路径."""
     created = saved.get("created_at")
-    return created is None or "created_at" not in current or _same(created, current["created_at"])
+    if created is not None and "created_at" in current:
+        return _same(created, current["created_at"])
+    keys = [k for k in unique_keys(table) if all(saved.get(c) is not None and not is_hidden(saved.get(c)) for c in k)]
+    if keys:
+        return any(all(_same(saved[c], current.get(c)) for c in k) for k in keys)
+    if table == "libraries" and saved.get("path") is not None:
+        return _same(saved["path"], current.get("path"))
+    return True
 
 
 def _done_key(table: str, row: Mapping[str, Any]) -> str:
@@ -459,8 +752,12 @@ def _target(table: str, column: str) -> str:
     return dict(references(table)).get(column, "")
 
 
-async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None:
-    """在调用方的写事务里放回并提交; 记录不存在返回 None, 不能恢复抛 ``RestoreBlocked``. 放回过的不重复做."""
+async def restore(session: AsyncSession, record_id: int, *, chunked: bool = False) -> RestoreResult | None:
+    """在调用方的写事务里放回并提交; 记录不存在返回 None, 不能恢复抛 ``RestoreBlocked``. 放回过的不重复做.
+
+    ``chunked``: 事务占写锁超过 ``HOLD_SECONDS`` 就带着进度提交一次再接着放 (调用方全程持程序内的写锁, 程序里别的写入
+    排队等). 中途出错或断电, 记录停在「没恢复完」, 再点一次接着做.
+    """
     record = await session.get(UndoRecord, record_id)
     if record is None:
         return None
@@ -471,9 +768,16 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
     directory = undo_dir(session)
     try:
         body = await asyncio.to_thread(read_archive, directory, record.file)
-    except OSError as exc:
+    except (FileNotFoundError, ArchiveBroken) as exc:
         raise RestoreBlocked("留档文件坏了或不在了 (可能已按保留期限清掉)") from exc
+    except OSError as exc:
+        raise RestoreBlocked("留档暂时读不了 (可能被别的程序占着), 过一会儿再试") from exc
     result = RestoreResult()
+    payload = body.get("payload") or {}
+    if changed := await _guard(session, payload.get("guard", [])):
+        result.skipped = changed
+        result.notes.append("这次审核写进去的值之后又改过, 整条没有退回; 审核记录保持原样")
+        return result
     async with recording(
         session,
         kind=record.kind,
@@ -484,38 +788,88 @@ async def restore(session: AsyncSession, record_id: int) -> RestoreResult | None
         batch=record.batch and f"restore-{record.batch}",
     ) as recorder:
         restorer = _Restorer(session, recorder, result)
-        restorer.idents = {(t, i): created for t, i, created in body.get("idents", [])}
-        restorer.done = json.loads(record.restored_note or "{}").get("done", {})  # 上次只放回了一部分
+        restorer.idents = {(t, i): known for t, i, known in body.get("idents", [])}
         entries = _ordered(body["entries"])
+        await restorer.reload(json.loads(record.restored_note or "{}"), entries)  # 上次只放回了一部分
+        await restorer.find_stale_aliases(entries, payload.get("aliases_after"))
+        finished = 0
+
+        def note() -> str:
+            kept = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}
+            progress = {"done": restorer.done, "adopted": restorer.adopted}
+            return json.dumps({**kept, **progress}, ensure_ascii=False, default=str)
+
+        async def finish_part() -> None:
+            nonlocal finished
+            await session.flush()
+            await finish_restore(session, record, result, result.inserted[finished:])
+            finished = len(result.inserted)
+
+        held = time.monotonic()
+
+        async def checkpoint() -> None:
+            nonlocal held
+            if not chunked or time.monotonic() - held < HOLD_SECONDS:
+                return
+            await finish_part()
+            record.restored_note = note()
+            session.add(record)
+            await recorder.commit()
+            await asyncio.sleep(YIELD_SECONDS)
+            from ..db.repos.base import acquire_write_lock  # 放在这里: 顶层导入会和仓库层成环
+
+            await acquire_write_lock(session)
+            await session.refresh(record)
+            if recorder.record.id is not None:
+                await session.refresh(recorder.record)
+            restorer.current.clear()
+            held = time.monotonic()
+
         for saved in body.get("parents", []):
             await restorer.parent(saved)
-        for entry in entries:
-            if entry["after"] is None:
-                table, before = entry["t"], entry["before"]
-                if (key := _done_key(table, before)) in restorer.done:
-                    if "id" in before:
-                        restorer.ids[(table, before["id"])] = restorer.done[key]
-                    continue
-                await restorer.insert(entry)
+        deleted = [e for e in entries if e["after"] is None]
+        for entry in [e for e in deleted if e["t"] not in _LINK_FK]:
+            await restorer.restore_row(entry)
+            await checkpoint()
         await restorer.prefetch(entries)
         for entry in entries:
             if entry["after"] is not None and entry["before"] is not None:
                 await restorer.revert(entry)
+                await checkpoint()
+        for entry in [e for e in deleted if e["t"] in _LINK_FK]:  # 名单放回之后才知道哪些关联该放
+            await restorer.restore_row(entry)
+            await checkpoint()
         for entry in reversed(entries):
             if entry["before"] is None:
                 await restorer.remove(entry)
-        if body.get("payload") and (handler := HANDLERS.get(record.kind)):
-            await handler(session, record, body["payload"], result)
-        await session.flush()
-        await finish_restore(session, record, result)
+                await checkpoint()
+        await restorer.align_links()
+        await restorer.follow_renames()
+        if payload and (handler := HANDLERS.get(record.kind)):
+            await handler(session, record, payload, result)
+        if aliases := await restorer.aliases_now(entries):
+            recorder.payload["aliases_after"] = aliases
+        await finish_part()
+        if restorer.stopped_tasks:
+            count = restorer.stopped_tasks
+            result.notes.append(f"{count} 个删除时还没跑完的任务按「失败」放回, 需要的话在任务页重试")
         # 只放回一部分: 不算已恢复, 可以再点, 超容量清理也不当它恢复过
         complete = not result.missing and bool(result.restored or restorer.done or not result.skipped)
-        if complete or restorer.done:
+        if complete or restorer.done or restorer.adopted:
             record.restored_at = datetime.now(UTC) if complete else None
-            note = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}
-            note["done"] = restorer.done
-            record.restored_note = json.dumps(note, ensure_ascii=False, default=str)
+            record.restored_note = note()
             session.add(record)
         new = await recorder.commit()
         result.record_id = new.id if new is not None else None
     return result
+
+
+async def _guard(session: AsyncSession, guard: list[list[Any]]) -> list[dict[str, Any]]:
+    """审核记录: 审核行和它写进去的值同进退. ``guard`` = ``[表, 编号, 列, 改后值]``, 返回之后又改过的."""
+    changed: list[dict[str, Any]] = []
+    for table, row_id, column, after in guard:
+        current = await find_row(session, table, {"id": row_id})
+        if current is None or not _same(current.get(column), after):
+            reason = "这一行已经不在库里" if current is None else "之后又改过, 保留现在的值"
+            changed.append({"table": table, "id": row_id, "column": column, "reason": reason})
+    return changed
