@@ -577,7 +577,12 @@ async def aggregate(
         for k, v in state.fetched.items()
         if v is not None and k in state.excluded
     }
-    identity_raw.update(_judge_unfetched_stale(graph, state, snapshots, stamp))  # (fork)
+    stale_excluded = _judge_unfetched_stale(graph, state, snapshots, stamp)  # (fork)
+    identity_raw.update(stale_excluded)
+    # (fork) 这些快照的链接与编号在判定之前已照记 (``_keep_stored_refs``), 判成另一部片后撤掉.
+    for key in stale_excluded:
+        state.result.source_urls.pop(key, None)
+        state.result.external_ids.pop(key, None)
     for key, note in state.consensus_notes.items():
         if key in raw:
             raw[key][CONSENSUS_MARK] = dict(note)

@@ -61,8 +61,14 @@ FILM_FIELDS = frozenset({"title", "studio", "release", "runtime"})
 
 
 def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mapping[str, Any]) -> list[str]:
-    """(fork) 链接 / 站内编号少了键、而那个站没有被身份排除或降级的字段: 同样不自动采用."""
-    gone = {key.split(":", 1)[0] for key, info in sites.items() if info.get("identity") or info.get("demoted")}
+    """(fork) 链接 / 站内编号少了键、而那个站没有被身份排除或降级的字段: 同样不自动采用.
+
+    被排除的旧快照这次没重取也没重判时, 只记在 ``not_aggregated`` (``identity:excluded``) 里, 一样认."""
+    gone = {
+        key.split(":", 1)[0]
+        for key, info in sites.items()
+        if info.get("identity") or info.get("demoted") or info.get("not_aggregated") == "identity:excluded"
+    }
     out = []
     for name in ("external_ids", "source_urls"):
         diff = detail.get(name)
