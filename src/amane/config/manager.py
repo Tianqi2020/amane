@@ -737,12 +737,12 @@ class SiteAccount(SettingsModel):
     cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
     login_username: str | None = Field(
         default=None,
-        description="登录窗口自动填写的用户名; 只在用户点「登录」时用",
+        description="登录窗口自动填写的用户名; 不用于后台请求",
         json_schema_extra={"x-secret": True, "x-secret-bound-to": _ACCOUNT_SECRET_BOUND},
     )
     login_password: str | None = Field(
         default=None,
-        description="登录窗口自动填写的密码; 只在用户点「登录」时用",
+        description="登录窗口自动填写的密码; 不用于后台请求",
         json_schema_extra={"x-secret": True, "x-secret-bound-to": _ACCOUNT_SECRET_BOUND},
     )
     hourly_limit: int | None = Field(
