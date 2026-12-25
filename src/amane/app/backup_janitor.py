@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures
 from ..db import backup_trash
 from ..db.backup_daily import daily_backup
 from ..db.backup_retention import (
@@ -19,14 +20,18 @@ from ..db.backup_retention import (
     RetentionPolicy,
     backup_usage,
     get_cleanup_runner,
+    partial_backups,
     set_cleanup_runner,
 )
 from ..db.models import TaskStatus
+from ..db.sqlite_migrate import BackupSpaceError
 from .alerts import CODE_BACKUP_CLEANUP, CODE_BACKUP_DISK
 
 logger = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ..config import ConfigManager
     from ..config.manager import BackupConfig
     from ..db.repository import Repository
@@ -91,6 +96,23 @@ async def report_backup_disk(config: ConfigManager, alerts: AlertBoard) -> None:
     )
 
 
+def report_partial_backups(data_dir: Path) -> None:
+    """(fork) 启动时看一眼没写完的备份: 只告诉用户, 不删."""
+    parts = partial_backups(data_dir)
+    if not parts:
+        failures.ok("partial_backups")
+        return
+    size = sum(path.stat().st_size for path in parts)
+    shown = f"{size / 1024**2:.0f} MB" if size < 1024**3 else _gb(size)
+    failures.note(
+        "partial_backups",
+        f"有 {len(parts)} 个没写完的数据库备份文件",
+        f"共 {shown}, 文件名以 .bak.part 结尾, 在 {data_dir} 和它下面的 backups 里",
+        threshold=1,
+        hint="多半是备份写到一半程序被强行关掉留下的; 软件不会删, 确认不需要后可以手动删",
+    )
+
+
 async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: AlertBoard) -> None:
     """做一次当天的备份 (不到时间、没变化、任务在跑都跳过); 失败告警, 下一轮再试. 磁盘不足的提醒不看开关."""
     try:
@@ -99,10 +121,21 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         logger.warning("backup disk check failed", exc_info=True)
     if not config.hot.backup.enabled:
         alerts.clear("daily_backup")
+        failures.ok("daily_backup_space")
         return
     try:
         running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
         await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
+    except BackupSpaceError as exc:  # (fork) 没写任何东西, 下一轮只是再看一眼空间
+        logger.warning("daily database backup skipped, not enough space")
+        failures.note(
+            "daily_backup_space",
+            "硬盘空间不够, 数据库的每日备份跳过了",
+            str(exc),
+            threshold=1,
+            hint="腾出空间后会自动补做",
+        )
+        return
     except Exception as exc:
         logger.error("daily database backup failed", exc_info=True)
         alerts.raise_alert(
@@ -110,6 +143,7 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         )
         return
     alerts.clear("daily_backup")
+    failures.ok("daily_backup_space")
 
 
 async def run_backup_cleanup_daily(runner: CleanupRunner, daily: Callable[[], Awaitable[None]] | None = None) -> None:

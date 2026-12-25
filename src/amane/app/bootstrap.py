@@ -105,7 +105,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
-from ..scheduler.interrupted import alert_interrupted, schedule_tmp_cleanup  # (fork)
+from ..scheduler.interrupted import alert_interrupted, alert_organize_dropped, schedule_tmp_cleanup  # (fork)
 from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
@@ -139,6 +139,7 @@ from .alerts import (
 )
 from .backup_janitor import (  # (fork)
     register_backup_cleanup,
+    report_partial_backups,
     run_backup_cleanup_daily,
     run_daily_backup,
     stop_backup_cleanup,
@@ -618,6 +619,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
 
     await steps.run("interrupted_tasks", "启动时上次被中断的任务没收拾成", _recover_tasks, None)
+    try:  # (fork) 强杀留下的半成品备份: 只提示
+        with failures.startup("partial_backups", "启动时没能查没写完的备份"):
+            report_partial_backups(cold.data_dir)
+    except Exception:
+        logger.warning("partial backup check failed", exc_info=True)
     await steps.run("organize_intents", "启动时整理中断对账没做成", _reconcile_organize, None)
     # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
     recovered = await recover_interrupted_ops(repo)
@@ -767,6 +773,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)
+    # (fork) 放回时去掉过整理的, 告诉用户哪些还要自己整理
+    await steps.run("organize_dropped", "启动时没整理的改名没列出来", partial(alert_organize_dropped, repo), None)
     # (fork) 交互任务提档: 排队中的存量按设置校正
     await steps.run("priorities", "启动时任务优先级没对齐", partial(align_queued_priorities, repo, hot), None)
     # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)

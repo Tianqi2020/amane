@@ -118,7 +118,7 @@ def presents_api_token(request: Request) -> bool:
 
 
 class UserRequestMiddleware:
-    """(fork) 写请求标成「用户发起」(``task_group_context.user_request``), 入队层据此区分用户与后台循环."""
+    """(fork) 写请求标成「用户发起」(``task_group_context.is_user_request``), 入队层据此区分用户与后台循环."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app

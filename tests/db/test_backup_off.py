@@ -68,7 +68,7 @@ def test_forty_days_with_cleanup_off_keep_every_backup(tmp_path: Path, monkeypat
                 first.rename(moved)
                 made.add(moved.name)
             if day == 30:  # 磁盘将满
-                monkeypatch.setattr(br.backup_trash, "free_bytes", lambda _folder: 0)
+                monkeypatch.setattr(br.backup_trash, "free_bytes", lambda _folder: 3 * 1024**3)
             if day in (3, 33):  # 升级前备份
                 new = backup_sqlite_database(data / "amane.db", dest_dir=data / "backups", label="up")
                 assert new is not None

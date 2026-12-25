@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -1447,6 +1448,15 @@ def list_backups(data_dir: Path, *, now: datetime | None = None) -> list[ListedB
         state = None if cached is None else cached.result.state
         listed.append(ListedBackup(backup.item.db, backup.rel, backup.item.when, backup.item.size, state))
     return sorted(listed, key=lambda b: (b.database, -b.when.timestamp()))
+
+
+def partial_backups(data_dir: Path) -> list[Path]:
+    """(fork) 自己起名、没改成正式名的备份 (多半是写到一半程序被强杀), 数据目录顶层和 ``backups/``."""
+    found: list[Path] = []
+    for folder in (data_dir, data_dir / BACKUP_DIRNAME):
+        with contextlib.suppress(FileNotFoundError):
+            found += sorted(p for p in folder.iterdir() if _OWN_PART.fullmatch(p.name) and p.is_file())
+    return found
 
 
 def backup_usage(data_dir: Path) -> tuple[int, int]:

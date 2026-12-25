@@ -303,7 +303,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 ### 失败后怎么办 (fork)
 
-- **停机打断**: 写「应用关闭, 任务被中断」和做到第几项. 重跑无害的类型 (`REQUEUE_REASONS`) 放回队列; 其余类型 (`NO_REQUEUE_REASONS`, 逐个写明理由, 新增类型漏登记测试会红) 记失败, 启动时合成一条告警写明是什么任务、怎么重试 (`scheduler/interrupted.py`); 整理一律不自动重排. 强杀后媒体目录里自己留下的 `*.nfo.<8 位>.tmp` 放满 10 分钟清掉 (`media/stale_tmp.py`).
+- **停机打断**: 写「应用关闭, 任务被中断」和做到第几项. 重跑无害的类型 (`REQUEUE_REASONS`) 放回队列; 其余类型 (`NO_REQUEUE_REASONS`, 逐个写明理由, 新增类型漏登记测试会红) 记失败, 启动时合成一条告警写明是什么任务、怎么重试 (`scheduler/interrupted.py`); 整理一律不自动重排. 别的任务里会引出整理的载荷字段也一样 (现在只有 `NFO_FIELD_SYNC` 的 `reorganize`, 登记在 `db/repos/task_transient.py` 的 `ORGANIZE_TRIGGERS`): 凡不是用户按键的放回 (启动 / 关停清扫、自动再试、部分重试、启动补做) 一律去掉它, 告警栏写明哪次改名、多少部片还没整理 (关停时放回的下次启动再说一次); 用户按「重试」原样保留. 守护测试 `tests/scheduler/test_requeue_drops_organize.py`. 强杀后媒体目录里自己留下的 `*.nfo.<8 位>.tmp` 放满 10 分钟清掉 (`media/stale_tmp.py`).
 - **网络暂时失败** (超时、连不上、5xx、429、代理没开; `transient.NETWORK_RETRY_TYPES`): 按 1 / 5 / 15 / 30 / 60 分钟延后重试, 最多 5 次, 只重做失败的站或项; 登录失效、人机验证、地区封锁、参数错误不自动重试. 任务页显示第几次、下次时间、原因.
 - **判定** (`task_outcome.py`): 全部没做成记失败; 部分没做成记「完成但有问题」, 能单独重做的给「重做失败项」(`POST /tasks/{id}/redo-failed`). 新任务类型必须登记进 `RULES` 或 `NO_COUNTS`.
 - **图片没下到** (刮削, `handlers/image_missing.py`): 来源给了地址而封面 / 海报 / 剧照最终没下到, 记「完成但有问题」(站与原因, 界面按 `code` 显示中英文案), 并给只重做图片的「重做失败项」; 连不上、429、5xx 按上面的间隔自动再试.

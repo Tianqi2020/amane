@@ -7,6 +7,7 @@ worker 为每个任务设置它, 使 handler 内直接入队的任务 (整理、
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Protocol
 
 current_group_id: ContextVar[int | None] = ContextVar("amane_current_task_group_id", default=None)
@@ -26,17 +27,30 @@ def as_system_origin() -> Generator[None]:
         system_origin.reset(token)
 
 
-user_request: ContextVar[bool] = ContextVar("amane_task_user_request", default=False)
-"""(fork) 为真时正在处理用户发来的写请求: 并进等着自动重试的任务时让它立刻能跑 (``db/repos/task_transient.py::wake``)."""
+@dataclass(slots=True)
+class _UserRequest:
+    active: bool = True
+
+
+_user_request: ContextVar[_UserRequest | None] = ContextVar("amane_task_user_request", default=None)
+
+
+def is_user_request() -> bool:
+    """(fork) 正在处理用户发来的写请求: 并进等着自动重试的任务时让它立刻能跑 (``db/repos/task_transient.py::wake``)."""
+    request = _user_request.get()
+    return request is not None and request.active
 
 
 @contextmanager
 def as_user_request() -> Generator[None]:
-    token = user_request.set(True)
+    """请求里建的后台任务会带走上下文, 所以请求结束时连它们手里的标记一起作废."""
+    request = _UserRequest()
+    token = _user_request.set(request)
     try:
         yield
     finally:
-        user_request.reset(token)
+        request.active = False
+        _user_request.reset(token)
 
 
 class _HasGroup(Protocol):
