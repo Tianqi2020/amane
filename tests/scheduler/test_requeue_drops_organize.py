@@ -11,7 +11,7 @@ import amane
 from amane import failures, transient
 from amane.app.alerts import AlertBoard
 from amane.db import Repository, TaskStatus, TaskType
-from amane.db.models import FacetKind
+from amane.db.models import FacetKind, Task
 from amane.db.repo_types import FacetRename
 from amane.db.repos.task_transient import ORGANIZE_TRIGGERS, RESULT_KEY
 from amane.handlers import models as payload_models
@@ -37,7 +37,7 @@ def _payload() -> dict:
 async def _running(repo: Repository) -> int:
     task = await repo.create_task(TaskType.NFO_FIELD_SYNC, _payload())
     claimed = await repo.claim_next_task()
-    assert claimed is not None and claimed.id == task.id
+    assert claimed is not None and claimed.id is not None and claimed.id == task.id
     return claimed.id
 
 
@@ -104,6 +104,24 @@ async def test_old_transient_failure_revived(repo: Repository, board: AlertBoard
     await repo.fail_task(task_id, error="(sqlite3.OperationalError) database is locked")
     assert await repo.requeue_transient_failed([TaskType.NFO_FIELD_SYNC]) == 1
     await _check_dropped(repo, board, task_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_already_waiting_retry_is_dropped_at_startup(repo: Repository, board: AlertBoard) -> None:
+    """升级前就退回队列等着自动再试的 (结果里带 ``_transient``) 也不能带整理跑."""
+    task = await repo.create_task(TaskType.NFO_FIELD_SYNC, _payload())
+    waiting = await repo.create_task(TaskType.NFO_FIELD_SYNC, _payload())  # 用户提交、还没跑过: 不动
+    async with repo._write_session() as session:  # pyright: ignore[reportPrivateUsage]
+        row = await session.get(Task, task.id)
+        assert row is not None
+        row.result = {RESULT_KEY: {"count": 1, "not_before": 0}}
+        session.add(row)
+        await session.commit()
+    await repo.recover_interrupted_tasks(REQUEUE_ON_SHUTDOWN)
+    assert task.id is not None and waiting.id is not None
+    await _check_dropped(repo, board, task.id)
+    untouched = await repo.get_task(waiting.id)
+    assert untouched is not None and untouched.payload["reorganize"] is True
 
 
 @pytest.mark.asyncio(loop_scope="function")

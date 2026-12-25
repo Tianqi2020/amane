@@ -18,6 +18,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ... import task_issues  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
+from ...transient import RESULT_KEY as TRANSIENT_KEY  # (fork)
 from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.language import is_romanized  # (fork)
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
@@ -1766,7 +1767,11 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 looped = result.rowcount
             told: list[tuple[int, dict]] = []  # (fork) 放回的不带整理 (记失败的不动, 用户按重试时照旧)
             if triggering := [t for t in types if t in ORGANIZE_TRIGGERS]:
-                stmt = select(Task).where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(triggering))
+                deferred = func.json_extract(col(Task.result), f"$.{TRANSIENT_KEY}").is_not(None)  # 早先退回、还在等的
+                stmt = select(Task).where(
+                    col(Task.type).in_(triggering),
+                    or_(col(Task.status) == TaskStatus.RUNNING, and_(col(Task.status) == TaskStatus.QUEUED, deferred)),
+                )
                 for task in (await session.exec(stmt)).all():
                     if (dropped := without_organize(task.type, task.payload)) is not None:
                         task.payload = dropped
