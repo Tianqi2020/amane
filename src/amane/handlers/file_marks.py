@@ -35,7 +35,8 @@ from ..parsing import (
     parse_file_info,
 )
 from ..sources.resource_context import resource_context, sites_from_raw
-from ..utils.threads import existing_disk_path, in_thread, path_exists
+from ..utils.settle import write_in_thread
+from ..utils.threads import existing_disk_path, path_exists
 from ._common import (
     effective_format3d,
     effective_stereo,
@@ -112,7 +113,7 @@ _PLACE_TO_REPORT = {
 }
 
 
-@in_thread
+@write_in_thread
 def _place_marked_covers(
     paths: ResolvedPaths,
     *,

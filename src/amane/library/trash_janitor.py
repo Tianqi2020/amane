@@ -15,7 +15,7 @@ from pathlib import Path
 import structlog
 
 from .. import failures
-from ..utils.threads import in_thread
+from ..utils.settle import write_in_thread
 from . import fsops
 from .journal import get_journal
 from .recycle import (
@@ -65,7 +65,7 @@ def _expired(batch_dir: Path, started_at: datetime, *, now: datetime, retention_
     return last is None or (last <= now and now - last >= keep)
 
 
-@in_thread
+@write_in_thread
 def purge_expired(
     library_root: Path,
     *,
@@ -194,7 +194,7 @@ def held_in_trash(target: Path, library_root: Path, keys: frozenset[str]) -> boo
     return paths_touch_holds([target.relative_to(trash_dir).as_posix()], keys)
 
 
-@in_thread
+@write_in_thread
 def purge_batches(
     library_root: Path, names: list[str], *, reason: str, keys: frozenset[str] = frozenset()
 ) -> PurgeSummary:
