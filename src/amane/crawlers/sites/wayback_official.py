@@ -32,6 +32,7 @@ from ..number_routing import number_prefix
 from ..parsing import extract_all_texts, extract_text
 from ..work_number import canonical_number
 from .official import OfficialCrawler
+from .official_legacy import listed_numbers
 
 if TYPE_CHECKING:
     from parsel import SelectorList
@@ -107,6 +108,12 @@ def parse_kmp_page(text: str, url: str) -> MediaMetadata | None:
         thumb_urls=[cover_url] if cover_url else [],
         source_url=url,
     )
+
+
+def _lists_number(text: str, url: str) -> bool:
+    """(fork) 页面的「品番」处 (任何版式) 有网址这个番号."""
+    wanted = canonical_number(url.rstrip("/").rsplit("/", 1)[-1])
+    return any(canonical_number(token) == wanted for token in listed_numbers(Selector(text=text)))
 
 
 def _missing(detail: str) -> SourceError:
@@ -200,6 +207,8 @@ class WaybackOfficialCrawler(Crawler):
             return attach_snapshot(kmp, snapshot)
         parsed = OfficialCrawler.parse_detail_page(text, original)
         if parsed is None:
+            if _lists_number(text, original):  # (fork) 页面上有本片番号却解析不出: 记解析失败, 不记「站内没有」
+                raise SourceError(FailureReason.PARSE_ERROR, detail="存档页有本片品番但解析不出")
             raise _missing("存档页不是该作品的详情页")
         # 官网页面里的品番是首个必须对上的字段: 软 404 页没有品番 (解析为 ``None``), 别的作品页的品番与网址不符.
         if canonical_number(parsed.number) != canonical_number(original.rstrip("/").rsplit("/", 1)[-1]):

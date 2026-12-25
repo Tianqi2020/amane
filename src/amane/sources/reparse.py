@@ -2,6 +2,7 @@
 
 做法: 给正式的爬虫代码换一个只读存档网页的通道 (``ReplayWebClient``), 按「这份快照当初用的那几页」重新跑一遍解析;
 结果与旧快照一样就什么都不动, 不一样就追加一条新快照取代旧行 (旧行按第一层的取代链留着, 抓取时间沿用原来那次, 来源记 ``reparse``).
+以前记成「没找到 / 解析失败」而网页存着的 (``_MISS_SITES``), 现行解析认得出本片时补一条快照.
 
 **任何情况下都不发网络请求**: ``ReplayWebClient`` 覆盖了 ``WebClient`` 所有会联网的入口, 连底层会话都换成一用就报错的占位;
 没存的网址报 ``PageNotStored``, 这份快照保留旧值.
@@ -23,6 +24,7 @@ import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, override
 from urllib.parse import unquote_to_bytes, urlsplit
 
@@ -30,11 +32,11 @@ import structlog
 from curl_cffi.requests import Headers, Response
 
 from ..aggregate.engine import _normalize_source_text
-from ..aggregate.models import AggregatedMetadata
+from ..aggregate.models import AggregatedMetadata, SiteObservation
 from ..build_info import code_version
 from ..crawlers import factory as _factory  # noqa: F401  导入即注册全部爬虫
 from ..crawlers.cast_names import cast_roster_scope, clean_cast_names
-from ..crawlers.http import HttpClient
+from ..crawlers.http import CapturedPage, HttpClient
 from ..crawlers.models import MediaMetadata, SearchQuery
 from ..crawlers.parsing import select_number_index
 from ..crawlers.r18dev import to_metadata as r18dev_to_metadata
@@ -48,7 +50,7 @@ from ..lineage import append_only as ao
 from ..net.errors import FailureKind, RequestError, RequestFailure
 from ..net.http import RateLimiters, WebClient
 from ..net.urls import normalize_detail_url, redact_stored_url
-from .store import PAGE_FETCHES, SNAPSHOTS, decode_payload, encode_payload
+from .store import FETCH_ATTEMPTS, PAGE_FETCHES, SNAPSHOTS, decode_payload, encode_payload
 
 if TYPE_CHECKING:
     from curl_cffi.requests.session import HttpMethod
@@ -410,14 +412,14 @@ async def reparse_payload(
 _PAGE_FIELDS = "method, url, final_url, http_status, content_type, page_sha256, origin_kind"
 
 
-async def _stored_pages(sources: SourcesStore, snapshot_id: int) -> list[StoredPage]:
+async def _stored_pages(sources: SourcesStore, owner_id: int, owner: str = "snapshot_id") -> list[StoredPage]:
     """这份快照的存档网页: 每个 (方法, 网址) 取正文还在的最新一份. 镜像库的行自己没存正文的, 借同一网址 (同片同语言) 别处存的."""
     conn = await sources.connection()
     # ``+superseded_by``: 不让 SQLite 选「当前行」的部分索引 (那要扫全表), 走 ``snapshot_id`` 索引.
     async with conn.execute(
-        f"SELECT {_PAGE_FIELDS} FROM {PAGE_FETCHES} WHERE snapshot_id = ? AND +superseded_by IS NULL "
+        f"SELECT {_PAGE_FIELDS} FROM {PAGE_FETCHES} WHERE {owner} = ? AND +superseded_by IS NULL "
         "ORDER BY fetched_at DESC, id DESC",
-        [snapshot_id],
+        [owner_id],
     ) as cursor:
         rows = [tuple(row) for row in await cursor.fetchall()]
     out: dict[tuple[str, str], StoredPage] = {}
@@ -504,6 +506,8 @@ class ReparseSummary:
     rejected: int = 0
     skipped: int = 0
     """这个代码版本下已经查过的."""
+    recovered: int = 0
+    """以前没解析出来、这次从存着的网页里解析出来补上的快照数."""
     fields: Counter[str] = field(default_factory=Counter)
     """``站点:字段`` -> 变了几份."""
     reasons: Counter[str] = field(default_factory=Counter)
@@ -531,6 +535,110 @@ async def _current_snapshots(
         )
     ]
     return sorted(chosen, key=lambda row: (order[str(row["site_key"]).split(":", 1)[0]], row["id"]))
+
+
+#: 解析代码能认出以前认不出的版式时, 连「没找到 / 解析失败」的尝试一起重做的来源 (网页是下载下来的详情页).
+_MISS_SITES = frozenset({"wayback_official"})
+_MISS_REASONS = ("not_found", "parse_error")
+
+
+async def _missed_page(
+    name: str, number: str, pages: Sequence[StoredPage], web: ReplayWebClient
+) -> MediaMetadata | None:
+    """没出快照那次存下的详情页按现行代码解析; 认不出本片返回 ``None``."""
+    crawler_cls = registry.get(name)
+    if crawler_cls is None:
+        return None
+    web.use(pages)
+    crawler = crawler_cls(HttpClient(web=web, source=name))
+    for page in pages:
+        if "id_/" not in page.url:  # 只认存档的原始详情页, 不认存档的查询应答
+            continue
+        try:
+            result = await crawler._scrape(page.url)
+        except Exception:
+            continue  # 软 404 / 别的页面 / 还是解析不出: 那次的记录照旧
+        if result is not None and _same_number(result.number, number):
+            return result
+    return None
+
+
+async def _recover_misses(
+    sources: SourcesStore,
+    web: ReplayWebClient,
+    summary: ReparseSummary,
+    *,
+    sites: Sequence[str],
+    metadata_ids: set[int],
+    numbers: set[str],
+    task_id: int | None,
+) -> None:
+    """``_MISS_SITES`` 里没有当前快照、而最近一次「没找到」存着网页的片, 按现行解析补快照. 重复执行结果不变 (补上的不再进来)."""
+    wanted = _MISS_SITES & set(sites)
+    if not wanted:
+        return
+    conn = await sources.connection()
+    async with conn.execute(
+        f"SELECT subject_key, site_key FROM {SNAPSHOTS} WHERE subject_kind = 'movie' AND superseded_by IS NULL"
+    ) as cursor:
+        done = {(str(key).upper(), str(site)) for key, site in await cursor.fetchall()}
+    async with conn.execute(
+        f"SELECT id, subject_key, metadata_id, site_key, fetched_at FROM {FETCH_ATTEMPTS} "
+        f"WHERE subject_kind = 'movie' AND superseded_by IS NULL AND page_shas IS NOT NULL "
+        f"AND reason IN ({', '.join('?' * len(_MISS_REASONS))}) ORDER BY fetched_at DESC, id DESC",
+        list(_MISS_REASONS),
+    ) as cursor:
+        attempts = [tuple(row) for row in await cursor.fetchall()]
+    for attempt_id, number, metadata_id, site, fetched_at in attempts:
+        key = (str(number).upper(), str(site))
+        name = str(site).split(":", 1)[0]
+        mine = metadata_id in metadata_ids or (metadata_id is None and key[0] in numbers)
+        if name not in wanted or not mine or key in done:
+            continue
+        done.add(key)  # 只看最近一次
+        pages = await _stored_pages(sources, attempt_id, "attempt_id")
+        result = await _missed_page(name, number, pages, web)
+        await asyncio.sleep(0)  # 解析是纯 CPU: 让出事件循环
+        if result is None:
+            continue
+        result = _normalize_source_text(result, name)
+        result.number = number
+        if result.source_url:
+            result.source_url = normalize_detail_url(result.source_url)
+        moment = datetime.fromisoformat(str(fetched_at))
+        captured = [
+            CapturedPage(
+                method=page.method,
+                url=page.url,
+                final_url=page.final_url,
+                http_status=page.status,
+                content_type=page.content_type,
+                fetched_at=moment,
+                rendered=False,
+                truncated=False,
+                body=page.body,
+            )
+            for page in pages
+        ]
+        written = await sources.record_observations(
+            subject_kind="movie",
+            subject_key=number,
+            observations=[
+                SiteObservation(
+                    key=site,
+                    payload=result.source_dump(),
+                    detail_url=result.source_url,
+                    fetched_at=moment,
+                    pages=captured,
+                )
+            ],
+            metadata_id=metadata_id,
+            task_id=task_id,
+            source=SOURCE,
+            note=f"{NOTE} (原尝试 {attempt_id})",
+        )
+        if written:
+            summary.recovered += 1
 
 
 async def reparse_movies(
@@ -606,6 +714,9 @@ async def reparse_movies(
                 source=SOURCE,
             )
             await asyncio.sleep(0)  # 解析是纯 CPU: 让出事件循环
+        await _recover_misses(
+            sources, web, summary, sites=sites, metadata_ids=metadata_ids, numbers=numbers, task_id=task_id
+        )
     await web.close()
     logger.info(
         "stored pages reparsed",
@@ -616,6 +727,7 @@ async def reparse_movies(
         kept=summary.kept,
         rejected=summary.rejected,
         skipped=summary.skipped,
+        recovered=summary.recovered,
         reasons=dict(summary.reasons),
     )
     return summary

@@ -1,0 +1,91 @@
+"""官网旧版式详情页 (网页存档) 按标签文字解析. 结构照旧页裁出的最小片段, 番号与名字都是编的."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from amane.crawlers.http import HttpClient
+from amane.crawlers.sites.official import OfficialCrawler
+from amane.crawlers.sites.wayback_official import WaybackOfficialCrawler
+from amane.net.errors import FailureReason, SourceError
+
+_URL = "https://www.madonna-av.com/works/detail/zzz001"
+
+
+def _row(label: str, value: str) -> str:
+    return f"<dl><dt>{label}</dt><dd>{value}</dd></dl>"
+
+
+_MADONNA = (
+    '<html><head><meta property="og:title" content="テスト作品"><title>テスト作品 - 公式サイト</title></head><body>'
+    '<div class="works-detail-desc-tx"><p>紹介文。</p></div>'
+    '<div class="sample"><a href="/contents/works/zzz001/zzz001-pl.jpg"><img src="/contents/works/zzz001/zzz001-ps.jpg"></a>'
+    '<a href="/contents/works/zzz001/zzz001-01.jpg"><img src="/contents/works/zzz001/zzz001-01-s.jpg"></a></div>'
+    + _row("出演女優", '<ul><li><a href="/actress/detail/1/">山田花子</a></li></ul>')
+    + _row("監督", '<ul><li><a href="/works/list/director/2/">鈴木一郎</a></li></ul>')
+    + _row("発売日", '<a href="/works/list/date/20120825/">2012年8月25日</a>')
+    + _row("レーベル", "<p>----</p>")
+    + _row("シリーズ", '<a href="/works/list/series/3/">テスト系列</a>')
+    + _row("ジャンル", '<a href="/works/list/genre/4/"><div><p>ドラマ</p></div></a>')
+    + _row("収録時間", "<ul><li><span>DVD</span>160分</li><li><span>動画</span>160分</li></ul>")
+    + _row("品番", "<ul><li><span>DVD</span>ZZZ001</li><li><span>動画</span>ZZZ00001</li></ul>")
+    + '<ul><li><a href="/works/detail/zzz002/"><img src="/contents/works/zzz002/zzz002-ps.jpg"></a></li></ul>'
+    "</body></html>"
+)
+
+
+def test_label_based_parsing_of_an_old_layout() -> None:
+    meta = OfficialCrawler.parse_detail_page(_MADONNA, _URL)
+    assert meta is not None
+    assert (meta.number, meta.title, meta.release, meta.runtime) == ("ZZZ001", "テスト作品", "2012-08-25", 160)
+    assert [a.name for a in meta.actors] == ["山田花子"]
+    assert (meta.directors, meta.series, meta.publisher) == (["鈴木一郎"], "テスト系列", None)
+    assert (meta.tags, meta.plot) == (["ドラマ"], "紹介文。")
+    assert meta.thumb_urls == ["https://www.madonna-av.com/contents/works/zzz001/zzz001-pl.jpg"]
+    assert meta.poster_urls == ["https://www.madonna-av.com/contents/works/zzz001/zzz001-ps.jpg"]
+    assert meta.extrafanart == ["https://www.madonna-av.com/contents/works/zzz001/zzz001-01.jpg"]
+
+
+def test_number_and_runtime_next_to_the_buy_buttons() -> None:
+    buy = '<div class="buy-button-info"><p>120分</p><p>品番：{}</p></div>'
+    page = (
+        '<meta property="og:title" content="テスト作品">'
+        + buy.format("ZZZ001")
+        + buy.format("ZZZ00001")
+        + _row("女優", '<a href="/actress/detail/1/">山田花子</a>')
+        + _row("監督", "X2")
+    )
+    meta = OfficialCrawler.parse_detail_page(page, _URL)
+    assert meta is not None
+    assert (meta.number, meta.runtime, meta.directors) == ("ZZZ001", 120, ["X2"])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _row("品番", "ZZZ002"),  # 别的作品页
+        _row("品番", "ZZZ001") + _row("品番", "ZZZ002"),  # 列表页 / 系列页
+        _row("シリーズ", "テスト系列"),  # 没有品番
+    ],
+)
+def test_only_a_detail_page_of_this_number_counts(body: str) -> None:
+    assert OfficialCrawler.parse_detail_page(f"<html>{body}</html>", _URL) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (_row("品番", "ZZZ001") + _row("品番", "ZZZ002"), FailureReason.PARSE_ERROR),
+        (_row("品番", "ZZZ002"), FailureReason.NOT_FOUND),
+    ],
+)
+async def test_archived_page_listing_this_number_but_unparsed_is_a_parse_error(
+    body: str, reason: FailureReason
+) -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.web_client = AsyncMock(offline_replay=True)
+    client.get_bytes.return_value = f"<html><body>{body}</body></html>".encode()
+    with pytest.raises(SourceError) as error:
+        await WaybackOfficialCrawler(client)._scrape(f"https://web.archive.org/web/20200101000000id_/{_URL}")
+    assert error.value.reason is reason
