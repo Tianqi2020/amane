@@ -10,11 +10,14 @@ export function confirmOrganize(
   scope: "library" | "selected",
 ): Promise<boolean> {
   return confirm({
-    title: t("organize.tooltip"),
-    message: t(scope === "library" ? "organize.confirmLibrary" : "organize.confirmSelected", {
-      name,
-      num,
-    }),
-    confirmLabel: t("organize.confirm"),
+    title: t("library:organize.tooltip"),
+    message: t(
+      scope === "library" ? "library:organize.confirmLibrary" : "library:organize.confirmSelected",
+      {
+        name,
+        num,
+      },
+    ),
+    confirmLabel: t("library:organize.confirm"),
   });
 }
