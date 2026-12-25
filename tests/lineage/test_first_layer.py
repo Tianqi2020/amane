@@ -100,7 +100,11 @@ async def test_cached_rescrape_keeps_referencing_the_first_layer_snapshot(
     await sources.record_observations(
         subject_kind="movie",
         subject_key=NUMBER,
-        observations=[SiteObservation(key="dmm", payload=old, detail_url=old["source_url"], fetched_at=datetime.now(UTC), pages=[])],
+        observations=[
+            SiteObservation(
+                key="dmm", payload=old, detail_url=old["source_url"], fetched_at=datetime.now(UTC), pages=[]
+            )
+        ],
         attempts=[],
         metadata_id=meta.id,
     )

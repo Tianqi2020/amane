@@ -195,13 +195,17 @@ def verified_content_ids(
             for k in keys
         ):
             continue
-        by_identity = corroborated and duration is not None and any(
-            by_key.get(k) is not None
-            and by_key[k].get("verdict") in _TRUSTED_VERDICTS
-            and tight_runtime(by_key[k].get("site_runtime"), duration)
-            # 第二层记的是第一层原来那份的哈希 (``lineage/first_layer.py``), 旧记录是按 ``raw`` 现算的
-            and by_key[k].get("payload_sha256") in (payload_sha256(usable[k]), (first_layer or {}).get(k))
-            for k in keys
+        by_identity = (
+            corroborated
+            and duration is not None
+            and any(
+                by_key.get(k) is not None
+                and by_key[k].get("verdict") in _TRUSTED_VERDICTS
+                and tight_runtime(by_key[k].get("site_runtime"), duration)
+                # 第二层记的是第一层原来那份的哈希 (``lineage/first_layer.py``), 旧记录是按 ``raw`` 现算的
+                and by_key[k].get("payload_sha256") in (payload_sha256(usable[k]), (first_layer or {}).get(k))
+                for k in keys
+            )
         )
         value = next((str(usable[k]["external_id"]).strip() for k in keys if usable[k].get("external_id")), cid)
         if is_physical_page(value):

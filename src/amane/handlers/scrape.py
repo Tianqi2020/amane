@@ -4325,7 +4325,7 @@ class _Withdrawal:
         values_kept: Collection[MetadataField],
         links_kept: bool,
         locked: Collection[str],
-    ) -> "_Withdrawal":
+    ) -> _Withdrawal:
         """``raw`` 是这次要写的快照, 与库里的合起来判哪些站被排除. ``images_kept``: 图片字段里保持现值的; ``values_kept``: 需要模型而保持现值的;
         ``links_kept``: 外部 ID 与来源网址保持现值. 锁定的字段 (``locked``) 不动."""
         if prior is None or prior.id is None:

@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from ..db.raw_archive import comparable_payload, payload_sha256
@@ -37,7 +39,9 @@ def _filled(value: Any) -> Any:
 
 def loose_payload(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     """比较两份快照是不是同一份内容用的形状: 去标记、网址规范化、去空值; 演员写成名字与写成对象算一样."""
-    data = dict(comparable_payload(snapshot))  # type: ignore[call-overload]
+    comparable = comparable_payload(snapshot)
+    assert isinstance(comparable, Mapping)
+    data: dict[str, Any] = {str(key): item for key, item in comparable.items()}
     if isinstance(actors := data.get("actors"), list):
         data["actors"] = [{"name": a} if isinstance(a, str) else a for a in actors]
     return _filled(data)
@@ -45,6 +49,11 @@ def loose_payload(snapshot: Mapping[str, Any]) -> dict[str, Any]:
 
 def _without_rewritten(data: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in data.items() if key not in _REWRITTEN}
+
+
+def _same_but_rewritten(mine: Mapping[str, Any], data: Mapping[str, Any]) -> bool:
+    """详情页网址相同 (或两边都没有), 除聚合可能改写的键外内容一致."""
+    return data.get("source_url") == mine.get("source_url") and _without_rewritten(data) == _without_rewritten(mine)
 
 
 @dataclass
@@ -71,13 +80,7 @@ def match_snapshots(raw: Mapping[str, Any] | None, versions: Sequence[SnapshotVe
             out.resolved[key] = computed
             continue
         mine = loose_payload(snapshot)
-        found = _find(rows, lambda data: data == mine) or _find(
-            rows,
-            lambda data: (
-                data.get("source_url") == mine.get("source_url")
-                and _without_rewritten(data) == _without_rewritten(mine)
-            ),
-        )
+        found = _find(rows, partial(operator.eq, mine)) or _find(rows, partial(_same_but_rewritten, mine))
         if found is None:
             out.unmatched.append(key)
         else:

@@ -14,17 +14,17 @@ from ...db.repository import Repository
 from ...enums import MetadataField
 from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
+from ...lineage.first_layer import snapshot_sha  # (fork)
 from ...lineage.recorder import BARRED_STATES, site_state
 from ...lineage.rule_changes import rule_change_statuses
 from ...lineage.site_gaps import GAP_STATES, list_site_gaps
-from ...lineage.first_layer import snapshot_sha  # (fork)
-from ...sources import runtime as sources_runtime  # (fork)
 from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS
 from ...lineage.trace import TraceQuery, selfcheck, trace
 from ...parsing import ContentType
 from ...release_version.detect import usable_snapshots
 from ...release_version.service import load_file_facts
 from ...scheduler.interactive import interactive_priority
+from ...sources import runtime as sources_runtime  # (fork)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.lineage import (
     GapState,

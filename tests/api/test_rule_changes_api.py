@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.repos.processing_holds import HoldEntry
 from amane.db.models import Actor, Metadata, Task, TaskStatus, TaskType
+from amane.db.repos.processing_holds import HoldEntry
 from amane.lineage import recompute as store_api
 from amane.lineage.rule_changes import (
     RULE_CHANGES,

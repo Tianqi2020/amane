@@ -53,7 +53,6 @@ from ..repo_types import (
     TagTranslationSnapshot,
     _utcnow,
 )
-from .declined_split import split_declined
 from ..review_rejudge_models import ReviewRejudgeLog  # (fork)
 from ..review_sort import FacetDedupSortField, order_clauses
 from .actor_merge_archive import (
@@ -65,6 +64,7 @@ from .actor_merge_archive import (
 )
 from .actor_protections import return_actor_protections
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .declined_split import split_declined
 from .facet_helpers import (
     _FACET_COLUMNS,
     LINK_FACETS,

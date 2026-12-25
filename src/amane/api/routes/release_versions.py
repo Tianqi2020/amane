@@ -7,9 +7,9 @@ from ...config.manager import ReleaseVersionCategory
 from ...db.models import Metadata
 from ...enums import MetadataField
 from ...lineage.first_layer import snapshot_sha
-from ...sources import runtime as sources_runtime
 from ...release_version.detect import KIND_LABELS, SERVICE_LABELS, Detection, FileFacts, detect, runtime_product
 from ...release_version.service import load_file_facts
+from ...sources import runtime as sources_runtime
 from ..deps import ConfigDep, RepoDep
 from ..models.release_versions import ReleaseVersionChoiceRequest, ReleaseVersionInfo, ReleaseVersionProductItem
 

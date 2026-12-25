@@ -126,7 +126,10 @@ async def test_offline_adopt_withdraws_images_of_the_excluded_site(
 def test_rewritten_items_are_not_attributed_to_an_excluded_site() -> None:
     """标签翻译、演员改现名后按原样找不到: 不因为被排除站恰好写着同样的字样就记成取自它."""
     meta = Metadata(number="X-1", tags=["中出"], actors=["现名"])
-    snapshots = {"dmm": {"tags": ["中出し"], "actors": [{"name": "旧名"}]}, "javbus": _excluded(tags=["中出"], actors=[{"name": "现名"}])}
+    snapshots = {
+        "dmm": {"tags": ["中出し"], "actors": [{"name": "旧名"}]},
+        "javbus": _excluded(tags=["中出"], actors=[{"name": "现名"}]),
+    }
     rows = build_values(meta, {"tags": "dmm", "actors": "dmm"}, snapshots, task_id=None)
     by_field = {r["field"]: r for r in rows if r["field"] in ("tags", "actors")}
     assert {r["source_key"] for r in by_field.values()} == {"dmm"}

@@ -114,7 +114,9 @@ _REWRITTEN_FIELDS = frozenset({"tags", "actors", "directors"})
 """(fork) 写库时逐项改写过的列表字段: 标签翻译 / 收敛, 人名按演员库改成现名."""
 
 
-def _rewritten_from_source(name: str, source: str | None, usable: Collection[str], snapshots: Mapping[str, Any]) -> bool:
+def _rewritten_from_source(
+    name: str, source: str | None, usable: Collection[str], snapshots: Mapping[str, Any]
+) -> bool:
     """(fork) 改写过的项在字段来源的快照里按原样找不到是常态: 来源站没被排除且给过这个字段时记在它名下, 不因为某个被排除站恰好写着
     改写后的字样 (中文标签、旧艺名改成的现名) 就记成取自那个站."""
     if name not in _REWRITTEN_FIELDS or not source:
@@ -396,7 +398,8 @@ def _use_first_layer_hashes(aliases: Mapping[str, str], *tables: Sequence[dict[s
         return
     for rows in tables:
         for row in rows:
-            if (sha := row.get("payload_sha256")) in aliases:
+            sha = row.get("payload_sha256")
+            if sha is not None and sha in aliases:
                 row["payload_sha256"] = aliases[sha]
 
 

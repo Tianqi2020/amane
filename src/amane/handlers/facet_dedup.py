@@ -57,8 +57,8 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..crawlers.priority_lock import fetch_as_actor
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
-from ..db.repos.declined_split import split_declined  # (fork)
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft, FacetProfile
+from ..db.repos.declined_split import split_declined  # (fork)
 from ..db.repos.director_align import write_key
 from ..db.repository import Repository
 from ..enums import Language, MetadataField, SiteName
