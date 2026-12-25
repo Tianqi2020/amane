@@ -388,6 +388,10 @@ class SpacedLimiter:
         self.base_interval = 1 / rate
         self.jitter = jitter
 
+    def ready_in(self) -> float:
+        """(fork) 现在来排队的话大约多少秒后放行 (不算抖动)."""
+        return max(0.0, self._next - self._clock()) + self._lock.waiting * self.base_interval
+
     async def acquire(self) -> None:
         async with self._lock:
             wait = self._next - self._clock()

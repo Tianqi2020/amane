@@ -376,6 +376,9 @@ def _cooling_error(host: str, wait: float, *, down: bool) -> ExitsUnavailable:
     return ExitsUnavailable(url, failure)
 
 
+EXIT_PACED_HOSTS: Mapping[str, float] = {"www.minnano-av.com": 6.0}
+"""(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
+各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
 ACCOUNT_EXITS_KEY = "account_exits"
 """(fork) ``ExitHealth.extra`` 里多账号站各账号现在的出口 (会话键 → 出口 key) 的名字."""
 
@@ -607,8 +610,11 @@ class ExitRouter:
         return host is not None and host in self._plans
 
     def lanes(self, host: str) -> int:
-        """来源自己的主机门 (``crawlers/host_gate.py``) 应按几个 IP 放行; 这里不分, 仍是整站一个一个来."""
-        return 1
+        """来源自己的主机门 (``crawlers/host_gate.py``) 应按几个 IP 放行: ``EXIT_PACED_HOSTS`` 里的是现在能用的 IP 数, 其余整站一个一个来."""
+        plan = self.plan_for(host) if host in EXIT_PACED_HOSTS else None
+        if plan is None or plan.scope != "exit" or plan.sticky:
+            return 1
+        return max(1, len({spec.group for spec in plan.exits if self.health.available_in(spec, host) <= 0}))
 
     def rests_each_ip(self, host: str) -> bool:
         """``host`` 被限速后, 各个 IP 的休息与整站暂停是否都由路由安排 (使用 Surfshark 节点的网站). 是则主机门不再另外冷却."""
@@ -711,6 +717,10 @@ class ExitRouter:
         if plan.sticky and usable:
             candidates = [self._sticky_exit(plan, usable)]
         ready = [spec for spec in candidates if self.health.ready_in(spec.group, host) <= 0]
+        if (
+            ready and host in EXIT_PACED_HOSTS and plan.scope == "exit"
+        ):  # 先选这个主机上最早轮到的 IP, 别的站占着哪个出口不影响
+            return min(ready, key=lambda s: (self._exit_limiter(plan, host, s).ready_in(), self._load(s))), 0.0, False
         if ready:
             return min(ready, key=self._load), 0.0, False
         considered = candidates or list(plan.exits)
@@ -764,10 +774,15 @@ class ExitRouter:
         plan, host = lease.plan, lease.host
         if plan.scope == "site" or (plan.accounts and plan.is_primary(lease.spec)):  # 主账号与浏览器渲染共用整站那一份
             return self.limiters.get(host)
-        key = (host, lease.spec.group)
+        return self._exit_limiter(plan, host, lease.spec)
+
+    def _exit_limiter(self, plan: SitePlan, host: str, spec: ExitSpec) -> SpacedLimiter:
+        key = (host, spec.group)
         found = self._limiters.get(key)
         if found is None:
             rate = self._network_rates.get(host, plan.rate)
+            if host in EXIT_PACED_HOSTS:
+                rate = min(rate, 1 / EXIT_PACED_HOSTS[host])
             found = self._limiters[key] = self._book.limiter(
                 key, rate, 0.0 if host in self._network_rates else plan.jitter, generation=self._generation
             )

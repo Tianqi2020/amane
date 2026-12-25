@@ -14,7 +14,7 @@ from weakref import WeakKeyDictionary
 
 from ..concurrency.priority import PrioritySemaphore
 from ..net.errors import RequestError
-from ..net.proxy_pool import ExitRouter
+from ..net.proxy_pool import EXIT_PACED_HOSTS, ExitRouter
 from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate, gate_scope
 from .queue_clock import queued_semaphore
 
@@ -25,8 +25,8 @@ SEESAAWIKI_HOST = "seesaawiki.jp"
 SEESAAWIKI_INTERVAL = 3.0
 """seesaawiki.jp (素人系総合 wiki 的演员资料与作品两个来源合计) 相邻请求的最小间隔 (秒)."""
 MINNANO_HOST = "www.minnano-av.com"
-MINNANO_INTERVAL = 6.0
-"""みんなのAV (演员页与作品页两个来源合计) 相邻请求的最小间隔 (秒)."""
+MINNANO_INTERVAL = EXIT_PACED_HOSTS[MINNANO_HOST]
+"""みんなのAV (演员页与作品页两个来源合计) 同一个 IP 相邻两次发出请求的最小间隔 (秒)."""
 
 SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: 5.0}
 """(fork) 按「发出时刻间隔」限速的主机 -> 相邻两次请求发出的最小间隔 (秒): 不等上一个响应回来就可以发下一个, 但同时在途最多
@@ -103,12 +103,13 @@ def visits_waiting(client: HttpClient, host: str) -> int:
 
 
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
-    """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒."""
+    """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒 (``EXIT_PACED_HOSTS`` 与节点按每个 IP 算)."""
     slot_interval = SLOT_PACED_HOSTS.get(host)
     gate = gate_for(client, host)
     if slot_interval is None:
         lanes = _lanes(client, host)
-        if lanes > 1:  # (fork) 正在使用 Surfshark 节点: 间隔按每个 IP 计算, 各个 IP 的请求可以同时进行
+        # (fork) 正在使用 Surfshark 节点, 或按出口各算间隔的主机: 间隔按每个 IP 从发出时刻算, 各个 IP 的请求可以同时进行
+        if lanes > 1 or host in EXIT_PACED_HOSTS:
             return await gate.run(interval * INTERVAL_SCALE / lanes, call, slot_paced=True, max_in_flight=lanes)
         return await gate.run(interval * INTERVAL_SCALE, call)
 
