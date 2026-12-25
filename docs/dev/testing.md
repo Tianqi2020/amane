@@ -55,7 +55,7 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 - **数据**: `scripts/e2e/seed.py` 在截图数据集上补 fork 的数据, 待处理与论坛在 `seed_reviews.py`. 整轮生成一次模板, 每路测试的后端各拷一份; 会改数据的文件用 `test.use({ dataGroup })` 独占后端.
 - **断网**: 后端启动后会自己探测站点、排重算任务, 所以在没有外网的网络命名空间里跑 (`scripts/e2e/run.py` → `offline.py`), 任务类型在测试配置里全部留队. 任务的执行结果在后端测试里测.
 - **本地反复跑**: `AMANE_E2E_TEMPLATE` 复用已生成的数据目录, `AMANE_E2E_CHROMIUM` 指向已有的 Chromium. 改了 `web/src` 要重新构建 `web/dist` 才生效.
-- **每晚一轮** (`AMANE_E2E_STRENGTH=3`、`AMANE_E2E_BULK=10000`): 三三组合与大片库.
+- **每晚一轮** (`AMANE_E2E_STRENGTH=3`、`AMANE_E2E_BULK=10000`): 三三组合与大片库. 手动触发 UI test 时勾选 `full` 跑同一轮.
 
 `web/scripts/ui-inventory.mjs --base <提交>` 从源码列出界面控件, 比出减少、新增与搬动; PR 的运行摘要里自动附上, 只供核对, 不设门槛.
 

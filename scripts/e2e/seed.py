@@ -12,7 +12,7 @@
 
 不访问网络. 用法: uv run python -m scripts.e2e.seed --data-dir <空目录> [--font <CJK 字体>] [--bulk <部数>]
 
-``--bulk`` 另加这么多部只有基本信息的影片 (番号 ``BULK-00001`` 起), 测大片库时的翻页、排序与搜索; 不进期望清单.
+``--bulk`` 另加这么多部只有基本信息的影片 (番号 ``BULK-00001`` 起), 测大片库时的翻页、排序与搜索; 它们单独列在期望清单的 ``bulk`` 里.
 """
 
 from __future__ import annotations
@@ -56,6 +56,8 @@ from scripts.e2e.seed_transcode import TRANSCODE, add_transcodes, transcode_fold
 
 logger = logging.getLogger("e2e.seed")
 
+#: ``--bulk`` 所加影片的番号前缀.
+BULK_PREFIX = "BULK-"
 #: 收藏的影片、演员、系列; 数量都少于全部, 收藏按钮按下后应只剩这些.
 FAVORITE_NUMBERS: tuple[str, ...] = ("ABC-001", "ABC-004", "XYZ-002")
 FAVORITE_ACTORS: tuple[str, ...] = ("演员 A", "演员 C")
@@ -166,6 +168,8 @@ async def _manifest(data_dir: Path, metadata_ids: dict[str, int]) -> dict[str, o
             libraries = {lib.name: lib.id for lib in (await session.exec(select(Library))).all()}
             catalogs = {c.name: c.id for c in (await session.exec(select(SeriesCatalog))).all()}
             files = (await session.exec(select(MediaFile).where(col(MediaFile.metadata_id).is_not(None)))).all()
+            bulk_query = select(Metadata).where(col(Metadata.number).startswith(BULK_PREFIX)).order_by(col(Metadata.id))
+            bulk_rows = (await session.exec(bulk_query)).all()
     finally:
         await engine.dispose()
     libraries_of: dict[int, set[int]] = {}
@@ -194,8 +198,32 @@ async def _manifest(data_dir: Path, metadata_ids: dict[str, int]) -> dict[str, o
         }
         for m in MOVIES
     ]
+    # 按 id 升序: 后端排序键相同时按它定先后, 且都排在上面那些影片之后.
+    bulk = [
+        {
+            "id": row.id,
+            "number": row.number,
+            "title": row.title,
+            "release": row.release,
+            "runtime": row.runtime,
+            "score": 0,
+            "studio": row.studio,
+            "publisher": "",
+            "series": None,
+            "directors": [],
+            "actors": [],
+            "tags": [],
+            "vr": False,
+            "library_ids": [],
+            "favorite": False,
+            "discarded": False,
+            "compilation": None,
+        }
+        for row in bulk_rows
+    ]
     return {
         "movies": movies,
+        "bulk": bulk,
         "actors": [{"name": a.name, "gender": a.gender.value, "favorite": a.name in FAVORITE_ACTORS} for a in ACTORS],
         "favorite_series": list(FAVORITE_SERIES),
         "facets": facets,
@@ -216,7 +244,7 @@ async def _add_bulk(data_dir: Path, count: int) -> None:
         async with AsyncSession(engine) as session:
             session.add_all(
                 Metadata(
-                    number=f"BULK-{index:05d}",
+                    number=f"{BULK_PREFIX}{index:05d}",
                     content_type=ContentType.CENSORED,
                     title=f"大片库作品 {index}",
                     release=(first + timedelta(days=index % 9000)).isoformat(),
