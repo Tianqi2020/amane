@@ -2,9 +2,11 @@
 
 清空任务记录后 ``max(id)+1`` 会从头发号, 而审核重审、牌子同步撤回等按任务号找日志的地方、任务日志目录、来源库等还留着旧号,
 撤销会把旧记录一起撤掉. 已发出的最大号记在 ``task_id_counter`` 里, 取号与插入在同一事务; 删任务记录不让它变小.
-起点由迁移按主库取, 启动时再按别的库与日志目录里见过的号抬高 (``seen_task_id``).
+起点由迁移按主库取, 启动时再按别的库、日志目录和数据目录里的记号文件抬高. 记号文件另存已见过的最大号:
+主库从备份恢复后计数会倒退, 记号文件与别的库还留着较新的号.
 """
 
+import json
 import re
 import sqlite3
 from contextlib import closing
@@ -26,12 +28,15 @@ logger = structlog.get_logger()
 _TASK_DIR = re.compile(r"task-(\d+)")
 _MAIN_DB = "amane.db"
 _EPOCH = datetime.min.replace(tzinfo=UTC)
+_FLOOR_FILE = "task-id-floor.json"
+_TAIL_ROWS = 5000
+"""别的库每张表每次启动只看最新写入的这么多行 (按 rowid 倒序)."""
 
 
 async def allocate_task_ids(session: AsyncSession, count: int) -> int:
     """在当前事务里取 ``count`` 个连续任务号, 返回第一个. ``count=0`` 不取号."""
     used = select(func.coalesce(func.max(col(Task.id)), 0)).scalar_subquery()
-    stmt = insert(TaskIdCounter).values(id=1, last=used + count, side_scanned=False)
+    stmt = insert(TaskIdCounter).values(id=1, last=used + count)
     stmt = stmt.on_conflict_do_update(
         index_elements=["id"], set_={"last": func.max(col(TaskIdCounter.last), used) + count}
     )
@@ -39,13 +44,11 @@ async def allocate_task_ids(session: AsyncSession, count: int) -> int:
     return last - count + 1
 
 
-async def raise_task_id_floor(session: AsyncSession, seen: int, *, side_scanned: bool) -> None:
-    """别处见过任务号 ``seen``: 以后发的号都比它大. ``side_scanned`` 记下别的库扫过了."""
-    stmt = insert(TaskIdCounter).values(id=1, last=seen, side_scanned=side_scanned)
-    set_: dict = {"last": func.max(col(TaskIdCounter.last), seen)}
-    if side_scanned:
-        set_["side_scanned"] = True
-    await session.exec(stmt.on_conflict_do_update(index_elements=["id"], set_=set_))
+async def raise_task_id_floor(session: AsyncSession, seen: int) -> int:
+    """别处见过任务号 ``seen``: 以后发的号都比它大. 返回抬高后的已用最大号."""
+    stmt = insert(TaskIdCounter).values(id=1, last=seen)
+    stmt = stmt.on_conflict_do_update(index_elements=["id"], set_={"last": func.max(col(TaskIdCounter.last), seen)})
+    return (await session.exec(stmt.returning(col(TaskIdCounter.last)))).scalar_one()
 
 
 def since_task(moment: Mapped[datetime], task_id: int | None) -> ColumnElement[bool]:
@@ -63,8 +66,42 @@ def max_task_id_in_logs(log_dir: Path) -> int:
     return max((int(m.group(1)) for name in names if (m := _TASK_DIR.fullmatch(name))), default=0)
 
 
-def max_task_id_in_side_databases(data_dir: Path) -> tuple[int, bool]:
-    """数据目录里主库以外各库 (来源库、第二层记录等) 任务号列的最大值, 与是否每个库都读到了. 只读打开, 部分列没有索引要全表扫."""
+def read_floor_file(data_dir: Path) -> int | None:
+    """记号文件里的号; 没有或读不出返回 ``None`` (别的库要整表重扫)."""
+    try:
+        value = json.loads((data_dir / _FLOOR_FILE).read_text(encoding="utf-8"))["last"]
+    except OSError, ValueError, LookupError, TypeError:
+        return None
+    return value if isinstance(value, int) else None
+
+
+def write_floor_file(data_dir: Path, last: int) -> None:
+    """原子写记号文件; 写不进只告警."""
+    target = data_dir / _FLOOR_FILE
+    temporary = target.with_name(f"{_FLOOR_FILE}.tmp")
+    try:
+        temporary.write_text(json.dumps({"last": last}), encoding="utf-8")
+        temporary.replace(target)
+    except OSError as exc:
+        logger.warning("task id floor file not written", error=str(exc))
+
+
+def _max_in_column(conn: sqlite3.Connection, table: str, column: str, *, tail: bool) -> object:
+    if tail:
+        newest = f'SELECT "{column}" AS v FROM "{table}" ORDER BY rowid DESC LIMIT {_TAIL_ROWS}'
+        try:
+            return conn.execute(f"SELECT max(v) FROM ({newest})").fetchone()[0]
+        except sqlite3.OperationalError as exc:
+            if "rowid" not in str(exc):  # WITHOUT ROWID 表没有「最新一段」, 整列取
+                raise
+    return conn.execute(f'SELECT max("{column}") FROM "{table}"').fetchone()[0]
+
+
+def max_task_id_in_side_databases(data_dir: Path, *, tail: bool) -> tuple[int, bool]:
+    """数据目录里主库以外各库 (来源库、第二层记录等) 任务号列的最大值, 与是否每个库都读到了.
+
+    只读打开. ``tail`` 时每张表只看最新一段; 否则整列取 (部分列没有索引要全表扫).
+    """
     highest, complete = 0, True
     for path in sorted(data_dir.glob("*.db")):
         if path.name == _MAIN_DB:
@@ -76,7 +113,7 @@ def max_task_id_in_side_databases(data_dir: Path) -> tuple[int, bool]:
                     for column in [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]:
                         if "task_id" not in column:
                             continue
-                        (value,) = conn.execute(f'SELECT max("{column}") FROM "{table}"').fetchone()
+                        value = _max_in_column(conn, table, column, tail=tail)
                         if isinstance(value, int):
                             highest = max(highest, value)
         except sqlite3.Error as exc:

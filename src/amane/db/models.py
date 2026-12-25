@@ -531,8 +531,6 @@ class TaskIdCounter(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     last: int = Field(default=0)
-    side_scanned: bool = Field(default=False)
-    """主库以外的库里的任务号已经扫过一次."""
 
 
 class TaskLink(SQLModel, table=True):

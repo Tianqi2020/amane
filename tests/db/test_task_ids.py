@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,8 +16,6 @@ from amane.db.rescue_failure_models import RescueFailure
 from amane.db.review_rejudge_models import ReviewRejudgeLog
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from amane.db.repository import Repository
 
 
@@ -102,3 +102,52 @@ async def test_startup_raises_the_floor_from_logs_and_side_databases(repo: Repos
     (log_dir / "tasks" / "task-2000").mkdir()  # 日志目录每次启动都看
     await repo.seed_task_id_floor(data_dir, log_dir)
     assert await _new_task(repo, "y") == 2001
+
+
+def _side_database(path: Path, *task_ids: int) -> None:
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS snapshots (task_id INTEGER)")
+        conn.executemany("INSERT INTO snapshots VALUES (?)", [(i,) for i in task_ids])
+        conn.commit()
+
+
+def _rewind_counter(data_dir: Path, db_path: Path) -> None:
+    """主库从较早的备份恢复: 计数倒退, 数据目录里的别的文件还是新的."""
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("DELETE FROM tasks")
+        conn.execute("UPDATE task_id_counter SET last = 0")
+        conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_counter_does_not_go_back_when_the_main_database_is_restored(repo: Repository, tmp_path: Path) -> None:
+    data_dir, log_dir = tmp_path / "data", tmp_path / "logs"
+    data_dir.mkdir()
+    db_path = Path(repo._engine.url.database or "")
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    _side_database(data_dir / "sources.db", 700)  # 记号文件写过之后别的库又记了更大的号
+    _rewind_counter(data_dir, db_path)
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert await _new_task(repo, "a") == 701
+
+    await repo.save_task_id_floor()  # 关停时记下
+    (data_dir / "sources.db").unlink()
+    _rewind_counter(data_dir, db_path)
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert await _new_task(repo, "b") == 702
+
+
+@pytest.mark.asyncio
+async def test_side_databases_are_scanned_whole_without_a_floor_file(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("amane.db.task_ids._TAIL_ROWS", 2)
+    data_dir, log_dir = tmp_path / "data", tmp_path / "logs"
+    data_dir.mkdir()
+    _side_database(data_dir / "sources.db", 800, 1, 2)
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert await _new_task(repo, "a") == 801
+    (data_dir / "task-id-floor.json").write_text("{坏", encoding="utf-8")
+    _side_database(data_dir / "lineage.db", 900, 1, 2)
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert await _new_task(repo, "b") == 901

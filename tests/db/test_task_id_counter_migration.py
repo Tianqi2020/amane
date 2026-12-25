@@ -29,7 +29,7 @@ def test_floor_is_the_largest_id_seen_anywhere_and_downgrade_drops_it(tmp_path: 
 
     command.upgrade(cfg, _TARGET)
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT last, side_scanned FROM task_id_counter")).all() == [(4321, 0)]
+        assert conn.execute(text("SELECT last FROM task_id_counter")).scalar() == 4321
 
     command.downgrade(cfg, _PREVIOUS)
     with engine.connect() as conn:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextlib import suppress  # (fork)
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -337,6 +338,8 @@ class AppSession:
         if embeddings is not None:
             await embeddings.close()
         await cancel_scan_alert_rebuilds()
+        with suppress(Exception):  # (fork) 任务号记号文件; 写不进不挡关停
+            await self.runtime.repo.save_task_id_floor()
         await self._engine.dispose()
         set_archive_dir(None)
         set_journal(ChangeJournal(None))

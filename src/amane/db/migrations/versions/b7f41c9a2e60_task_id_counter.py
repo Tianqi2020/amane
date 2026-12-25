@@ -22,7 +22,6 @@ def upgrade() -> None:
         "task_id_counter",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("last", sa.Integer(), nullable=False),
-        sa.Column("side_scanned", sa.Boolean(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
     )
     bind = op.get_bind()
@@ -38,7 +37,7 @@ def upgrade() -> None:
         value = bind.execute(sa.text(f'SELECT max("{column}") FROM "{table}"')).scalar()
         if isinstance(value, int):
             floor = max(floor, value)
-    bind.execute(sa.text("INSERT INTO task_id_counter (id, last, side_scanned) VALUES (1, :last, 0)"), {"last": floor})
+    bind.execute(sa.text("INSERT INTO task_id_counter (id, last) VALUES (1, :last)"), {"last": floor})
 
 
 def downgrade() -> None:
