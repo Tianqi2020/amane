@@ -258,7 +258,9 @@ async def _groups(runtime: AppRuntime, source: str) -> list[TaskGroup]:
     return [g for g in rows if (g.params or {}).get("source") == source]
 
 
-async def _check(runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict[str, int]) -> None:
+async def _check(
+    runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict[str, int], *, dedup_interrupted: int = 0
+) -> None:
     """跑完之后都该成立的: 每位演员一次、分类每个方案一次、采用真的改了标签、片商并成一个、没有写媒体库的任务."""
     ours = {ids[n] for n in ACTORS}
     assert {i: n for i, n in probe.runs.items() if i in ours} == dict.fromkeys(ours, 1)
@@ -290,7 +292,8 @@ async def _check(runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict
     # 全量检查排在整串最后. 批后自动查重 (演员站点核对) 与这一串没有先后约定, 可能更晚; 它真合并了会自己排受影响影片的检查
     trailing = {TaskType.VIDEO_INFO_BACKFILL, TaskType.ACTOR_DUP_MERGE}
     assert checks[-1].id == max(t.id or 0 for t in tasks if t.type not in trailing)
-    assert len([t for t in checks if not t.payload.get("metadata_ids")]) == 1
+    # (fork) 分类查重做到一半被打断再放回时, 另排一次全量检查 (``NFO_LAG_TYPES``)
+    assert len([t for t in checks if not t.payload.get("metadata_ids")]) == 1 + dedup_interrupted
 
 
 async def _restart_changes_nothing(tmp_path: Path, before: list[Task]) -> None:
@@ -345,7 +348,7 @@ async def test_restart_in_the_middle_of_every_step(tmp_path: Path, monkeypatch: 
     probe.hold = None
     async with _running(tmp_path) as (_client, runtime):
         tasks = await _settled(runtime)
-        await _check(runtime, tasks, probe, ids)
+        await _check(runtime, tasks, probe, ids, dedup_interrupted=1)
     recomputes = [t for t in tasks if t.type is TaskType.RECOMPUTE]
     assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.DONE]  # 被打断的那条放回队列接着做
     await _restart_changes_nothing(tmp_path, tasks)
