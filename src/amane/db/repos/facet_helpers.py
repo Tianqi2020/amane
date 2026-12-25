@@ -1309,6 +1309,23 @@ async def _get_facet_rule(session: AsyncSession, kind: FacetKind, source_name: s
     ).first()
 
 
+def _rule_origin(rule: FacetRule | None) -> dict[str, Any]:
+    """(fork) 记进 ``RuleChange`` 的改前出处, 撤销时原样放回."""
+    if rule is None:
+        return {}
+    return {"before_origin": rule.origin, "before_evidence": rule.evidence, "before_source_key": rule.source_key}
+
+
+def _restore_origin(rule: FacetRule, change: RuleChange) -> bool:
+    """(fork) 合并把自动规则改成了手动时放回原来的出处与依据; 出处没变的 (只改指) 不动, 依据可能已被自动同步更新.
+    旧记录没记出处. 返回改没改."""
+    if change.before_origin is None or change.before_origin == rule.origin:
+        return False
+    rule.origin = change.before_origin
+    rule.evidence, rule.source_key = change.before_evidence, change.before_source_key
+    return True
+
+
 async def _set_facet_rule(
     session: AsyncSession,
     kind: FacetKind,
@@ -1328,6 +1345,7 @@ async def _set_facet_rule(
                 source_name=source_name,
                 before_action=existing.action if existing else None,
                 before_target=existing.target_name if existing else None,
+                **_rule_origin(existing),
                 after_action=action,
                 after_target=target_name,
             )
@@ -1388,7 +1406,12 @@ async def _upsert_alias(
         if existing is not None:
             if journal is not None:
                 journal.append(
-                    RuleChange(source_name=source, before_action=existing.action, before_target=existing.target_name)
+                    RuleChange(
+                        source_name=source,
+                        before_action=existing.action,
+                        before_target=existing.target_name,
+                        **_rule_origin(existing),
+                    )
                 )
             await session.delete(existing)
             await session.flush()
@@ -1410,6 +1433,7 @@ async def _upsert_alias(
                             source_name=rule.source_name,
                             before_action=rule.action,
                             before_target=rule.target_name,
+                            **_rule_origin(rule),
                             after_action=FacetRuleAction.ALIAS,
                             after_target=target,
                         )
@@ -1440,6 +1464,7 @@ async def _upsert_alias(
                     source_name=rule.source_name,
                     before_action=rule.action,
                     before_target=rule.target_name,
+                    **_rule_origin(rule),
                     after_action=None if rule.source_name == final_target else FacetRuleAction.ALIAS,
                     after_target=None if rule.source_name == final_target else final_target,
                 )
@@ -1484,6 +1509,7 @@ async def _upsert_block(
                     source_name=rule.source_name,
                     before_action=rule.action,
                     before_target=rule.target_name,
+                    **_rule_origin(rule),
                     after_action=FacetRuleAction.BLOCK,
                 )
             )
@@ -2373,14 +2399,17 @@ async def revert_rule_changes(session: AsyncSession, kind: FacetKind, changes: S
         state[change.source_name] = (
             None if change.before_action is None else (change.before_action, change.before_target)
         )
+    first = {change.source_name: change for change in reversed(changes)}  # (fork) 每条规则最早那次的改前
     for name, final in state.items():
         row = rows.get(name)
         if final is None:
             if row is not None:
                 await session.delete(row)
         elif row is None:
-            session.add(FacetRule(kind=kind, source_name=name, action=final[0], target_name=final[1]))
-        elif (row.action, row.target_name) != final:
+            row = FacetRule(kind=kind, source_name=name, action=final[0], target_name=final[1])
+            _restore_origin(row, first[name])
+            session.add(row)
+        elif _restore_origin(row, first[name]) or (row.action, row.target_name) != final:
             row.action, row.target_name, row.updated_at = final[0], final[1], _utcnow()
             session.add(row)
     await session.flush()

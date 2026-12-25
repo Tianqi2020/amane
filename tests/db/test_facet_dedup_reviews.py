@@ -16,6 +16,7 @@ from amane.db.models import (
     FacetKind,
     FacetRule,
     FacetRuleAction,
+    FacetRuleOrigin,
     Metadata,
     MetadataActor,
     Publisher,
@@ -651,3 +652,34 @@ async def test_series_undo_takes_back_only_the_activation_of_the_merge(
         stamps = {row.name: row.activated_at for row in (await session.exec(select(Series))).all()}
     assert (stamps["S1"] is not None) is added
     assert (stamps["S 1"] is not None) is carried
+
+
+@pytest.mark.parametrize("target", ["Elsewhere", "Foo Bar"])
+async def test_undo_restores_where_a_rule_came_from(repo: Repository, target: str) -> None:
+    """被并名字自己原有一条自动规则: 撤销后仍是自动规则, 依据一并放回."""
+    await _films(repo, FacetKind.STUDIO, {"Foo Bar": ["M-1", "M-2"], "FooBar": ["M-3"]})
+    async with repo._write_session() as session:
+        session.add(
+            FacetRule(
+                kind=FacetKind.STUDIO,
+                source_name="FooBar",
+                action=FacetRuleAction.ALIAS,
+                target_name=target,
+                origin=FacetRuleOrigin.R18DEV,
+                evidence={"source": "r18dev"},
+                source_key="maker:1",
+            )
+        )
+        await session.commit()
+    draft = _draft(FacetKind.STUDIO, ["Foo Bar", "FooBar"])
+    merged = await repo.merge_facet_group(
+        FacetKind.STUDIO, draft.names, "Foo Bar", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged.review is not None
+
+    await repo.undo_facet_group(merged.review.id)
+
+    async with repo._session() as session:
+        rule = (await session.exec(select(FacetRule).where(col(FacetRule.source_name) == "FooBar"))).one()
+    assert rule.target_name == target
+    assert (rule.origin, rule.evidence, rule.source_key) == (FacetRuleOrigin.R18DEV, {"source": "r18dev"}, "maker:1")
