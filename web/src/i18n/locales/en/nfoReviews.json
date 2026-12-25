@@ -624,7 +624,8 @@
     "preview": {
       "timeout": "The estimate is taking too long; stopped waiting. Check the task on the Tasks page or retry later",
       "queued": "The estimate task stayed queued too long; stopped waiting. The queue may be busy, retry later",
-      "gone": "The estimate task no longer exists (it may have been cleaned up); estimate again"
+      "gone": "The estimate task no longer exists (it may have been cleaned up); estimate again",
+      "background": "Running in the background, {{seconds}}s so far"
     },
     "groupSkipped": "{{num}} more sub-categories were skipped because their verdicts changed after the preview; estimate again and rerun",
     "rowsSkipped": "{{num}} more rows were skipped because they changed after the preview (the rest ran normally); estimate again to handle them",

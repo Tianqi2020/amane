@@ -35,7 +35,8 @@
 
 ## 补充 (fork, PR225 小问题)
 
-- 待审行 > `ASYNC_PREVIEW_ROWS` (100) 的预估放进 `dry_run` 的 `REVIEW_REJUDGE` 任务 (只读), 接口返回 `preview_task_id`, 前端轮询任务结果里的 `preview`.
+- 预估先在请求里算; 超过 `ASYNC_PREVIEW_SECONDS` (2 秒, 含冻结范围存库) 还没完, 建一条直接是 `RUNNING` 的 `dry_run` `REVIEW_REJUDGE` 任务行, 接口返回 `preview_task_id`, 同一个计算接着跑、算完写回这行 (`api/support/inline_task.py`), 前端轮询任务结果里的 `preview`. 已判的不重来; 不占 worker 工作位, 与全库重算等互斥类型无关. 相同请求在算完前并入同一个任务.
+  - 取消: 行标失败后不会被改回; 计算本身跑完即丢弃. 重启 / 关闭: 计算取消, 残留行由中断清扫标失败, 用户重新点预估. 在任务页重试则按普通排队任务由处理器重算.
 - NFO 类重审结果带日志编号 `log_ids` (撤销按它找); 撤销接口 `undo` 已有, 结果面板里的「撤销本次重审」按钮留待界面第 6 批.
 - 演员改名阶段遇共用别名挡掉的对, 记 debug 日志并计入 `ActorScrapeResult.shared_alias_skipped`.
 - 组合重审里后面的类别若与预估不同整组跳过, `ReviewRejudgeResult.skipped_groups` 列出, 界面提示需重新预估.

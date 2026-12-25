@@ -682,6 +682,7 @@
       "backup": "回填前备份: {{path}}"
     },
     "sourcesPagesCheck": {
+      "rescrapeSubmitted": "已排补抓 {{num}} 部",
       "totals": "{{category}} {{value}}",
       "category": {
         "hash_only_unchanged": "只有哈希 (内容没变, 正常)",

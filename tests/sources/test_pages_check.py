@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
@@ -24,6 +24,9 @@ from amane.sources.pages_check import (
     SNAPSHOT_NO_PAGE_OBSERVED,
     check_pages,
 )
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
 
@@ -194,10 +197,10 @@ async def test_failed_attempt_without_a_stored_body_is_an_orphan(world, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_task_handler_reports_totals_by_site_and_caps_items(world) -> None:
+async def test_task_handler_reports_totals_by_site_and_caps_items(world, repo: Repository) -> None:
     store, _pages, _ = world
     await _record(store, _obs("sougouwiki_film", "无页", None), key="HHH-008")
-    result = await SourcesPagesCheckHandler().handle(SourcesPagesCheckPayload())
+    result = await SourcesPagesCheckHandler(repo).handle(SourcesPagesCheckPayload())
     assert result.success and result.result is not None
     r = result.result
     assert r.totals[SNAPSHOT_NO_PAGE_OBSERVED] == 1 and r.totals[LOST] == 0
