@@ -34,6 +34,7 @@ from ..llm.translation_check import CHECK_PREFIX, check_translation, issue_summa
 from ..llm.translator import asking_from
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
+from ..utils.refusal import is_translation_refusal
 from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import KnownNames, actor_terms
@@ -223,6 +224,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
 
         async def one(text: str) -> None:
             old = records.get(text)
+            if old is not None and is_translation_refusal(old.translated_text):
+                old = None  # (fork) 写进去的拒答句: 当作没译过
             if old is not None and not force:
                 exhausted = (
                     old.status is not OverviewTranslationStatus.FAILED or old.attempts >= MAX_QUALITY_RETRIES + 1
@@ -337,6 +340,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             return False
         current_row = (await self._repo.live_overview_translations([actor])).get(actor_id)
         before = display_overview(actor, current_row)
+        if current_row is not None and is_translation_refusal(current_row.translated_text):
+            current_row = None  # (fork) 拒答句不当「保留原有的 OK 译文」
         lang = force_lang or source.lang
         record = ActorOverviewTranslation(
             actor_id=actor_id,

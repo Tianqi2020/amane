@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 from ..enums import ActorField
 from ..parsing.bio_text import drop_conflicting_date
 from ..utils.language import has_han, has_kana, has_letter, is_cp932_encodable
+from ..utils.refusal import is_translation_refusal
 from ..utils.text import normalize_long_text, overview_source_hash
 from .models import OverviewTranslationStatus
 
@@ -133,7 +134,12 @@ def _overview_snapshot_birthday(actor: Actor) -> str | None:
 def display_tagline(actor: Actor, row: ActorTaglineTranslation | None) -> str | None:
     """(fork) 一句话介绍的显示值: 有 ok 的译文取译文; 同样去掉和档案矛盾的出生年."""
     shown = actor.tagline
-    if row is not None and row.status is OverviewTranslationStatus.OK and row.translated_text:
+    if (
+        row is not None
+        and row.status is OverviewTranslationStatus.OK
+        and row.translated_text
+        and not is_translation_refusal(row.translated_text)  # (fork) 拒答句不当译文显示
+    ):
         shown = row.translated_text
     site = (actor.field_sources or {}).get(str(ActorField.TAGLINE))
     snapshot = (actor.raw or {}).get(site) if isinstance(site, str) else None
@@ -155,6 +161,7 @@ def _stored_overview(actor: Actor, row: ActorOverviewTranslation | None) -> str 
         row is not None
         and row.status is OverviewTranslationStatus.OK
         and row.translated_text
+        and not is_translation_refusal(row.translated_text)  # (fork)
         and normalize_source(text)
         and row.source_hash == source_hash(text)
     ):
@@ -166,6 +173,7 @@ def overview_status(
     overview: str | None, rows: Iterable[ActorOverviewTranslation]
 ) -> OverviewTranslationStatus | Literal["pending"] | None:
     """列表、筛选与详情共用的口径: 没有简介 → ``None``; 有对应当前原文 (哈希一致) 的记录取其状态; 否则 ``pending``.
+    (fork) 记录里的译文是拒答句的当作没有记录.
 
     与 SQL 筛选 (``actor_browse``) 同一口径. 锁定不影响: 锁只防重刮覆盖原文, 手写的简介由任务记为 ``skipped``.
     """
@@ -173,6 +181,6 @@ def overview_status(
         return None
     current = source_hash(overview)
     for row in rows:
-        if row.source_hash == current:
+        if row.source_hash == current and not is_translation_refusal(row.translated_text):
             return row.status
     return "pending"

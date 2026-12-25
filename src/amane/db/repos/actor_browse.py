@@ -22,6 +22,7 @@ from ..models import (
     SortOrder,
     metadata_not_discarded,
 )
+from ..plot_translation import translation_refused
 from ..repo_types import ActorBrowseItem, ActorBrowseParams
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .facet_helpers import select_facet_link_ids
@@ -168,6 +169,7 @@ def _build_browse_filters(
         match = and_(
             col(ActorOverviewTranslation.actor_id) == col(Actor.id),
             col(ActorOverviewTranslation.source_hash) == col(Actor.overview_hash),
+            ~translation_refused(col(ActorOverviewTranslation.translated_text)),  # (fork) 与 ``overview_status`` 同口径
         )
         if params.overview_translation is ActorOverviewFilter.PENDING:
             filters.append(

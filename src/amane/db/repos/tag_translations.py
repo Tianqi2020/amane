@@ -16,6 +16,7 @@ from ...undo import recording  # (fork)
 from ...utils.glyphs import is_target_glyph
 from ...utils.language import has_kana  # (fork)
 from ...utils.name_key import match_key
+from ...utils.refusal import is_translation_refusal
 from ..models import (
     FacetKind,
     FacetRule,
@@ -108,7 +109,10 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             if existing is not None:
                 # (fork) 旧的自动译名还带假名 (没译好): 换成这次的
                 chinese = target in (Language.ZH_CN, Language.ZH_TW)
-                if chinese and not existing.manual and has_kana(existing.translated) and not has_kana(translated):
+                stale = (
+                    chinese and has_kana(existing.translated) and not has_kana(translated)
+                ) or is_translation_refusal(existing.translated, existing.source)  # (fork) 或是模型的拒答句
+                if stale and not existing.manual:
                     existing.translated, existing.updated_at = translated, _utcnow()
                     session.add(existing)
                     await session.commit()

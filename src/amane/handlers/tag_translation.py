@@ -23,6 +23,7 @@ from ..parsing import is_protected_vr_spelling
 from ..utils.glyphs import is_chinese_target, to_target_glyphs
 from ..utils.language import has_kana, tag_needs_translation
 from ..utils.name_key import match_key
+from ..utils.refusal import is_translation_refusal
 from .nfo_field_sync import nfo_sync_payload
 
 logger = structlog.get_logger()
@@ -156,7 +157,9 @@ class TagTranslator:
         resolved: dict[str, str | None] = {
             key: row.translated
             for key, row in known.items()
-            if row.manual or not _untranslated(row.translated, target)  # (fork) 自动译名还带假名的重译
+            # (fork) 自动译名还带假名、或是模型拒答句的重译
+            if row.manual
+            or not (_untranslated(row.translated, target) or is_translation_refusal(row.translated, row.source))
         }
         resolved.update({key: tag for key, tag in pending.items() if key not in known and _exact(tag) in defined})
         todo = {key: source for key, source in pending.items() if key not in resolved}
