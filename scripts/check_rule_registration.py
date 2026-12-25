@@ -23,6 +23,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 REGISTRY = "src/amane/lineage/rule_changes_movie.py"
 FACET_REGISTRY = "src/amane/lineage/rule_changes_facet.py"
@@ -109,9 +110,10 @@ def added_refetch(base: str, head: str) -> set[str]:
     """登记表这次新增了补取登记的站 (``base`` / ``head``: 改动前后登记表的源码; 原来没有这个文件时给空串)."""
 
     def table(source: str) -> dict[str, tuple[str, ...]]:
-        namespace: dict[str, object] = {}
+        namespace: dict[str, Any] = {}
         exec(compile(source, REGISTRY, "exec"), namespace)  # 登记表只放纯数据
-        return namespace.get("MOVIE_RULES_REFETCH", {})  # type: ignore[return-value]
+        found: dict[str, tuple[str, ...]] = namespace.get("MOVIE_RULES_REFETCH", {})
+        return found
 
     old = table(base)
     return {site for rule, sites in table(head).items() if rule not in old for site in sites}
