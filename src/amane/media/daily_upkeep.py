@@ -46,10 +46,16 @@ _OURS = re.compile(
 )
 
 
+def _is_linked(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def _stale_parts(base_dir: Path, older_than: float) -> list[Path]:
     cutoff = time.time() - older_than
     found: list[Path] = []
-    for directory, _, files in os.walk(base_dir):  # 读不出的目录 os.walk 自己跳过
+    for directory, subdirs, files in os.walk(base_dir):  # 读不出的目录 os.walk 自己跳过
+        # 不走进链接目录: 指向的可能是外面的文件. Windows 的目录联接 islink 为假, os.walk 默认会走进去.
+        subdirs[:] = [d for d in subdirs if not _is_linked(Path(directory, d))]
         for name in files:
             if ".part" not in name or not _OURS.search(name):
                 continue
