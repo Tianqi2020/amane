@@ -13,7 +13,7 @@ from ..crawlers.editions import EditionBasis, EditionKind, source_edition, speci
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..enums import MetadataField
 from ..observability import current
-from .edition_decision import is_deluxe_only
+from .edition_decision import special_by_deluxe_title_only
 from .identity import WitnessDecision
 from .models import AggregatedMetadata, AggregateResult
 from .rescue import is_rescue_snapshot
@@ -90,10 +90,9 @@ def has_special_edition(
             # 降级站 (版次与文件不同 / 另一件商品) 只是别的站都没值时的兜底: 它是特典版不说明文件是特典版
             continue
         if source is not None and kinds is not None and kinds.get(source) is EditionKind.SPECIAL:
-            named = fetched.get(source)
-            if named is None or not is_deluxe_only(named):
-                return True
-            continue  # 「豪華版」「完全版」不是特典版
+            if special_by_deluxe_title_only(source, {k: d for k, d in fetched.items() if d is not None}):
+                continue
+            return True
         if source is not None and allowed_sites is not None and source.split(":", 1)[0] not in allowed_sites:
             continue
         snapshot = fetched.get(source) if source is not None else None

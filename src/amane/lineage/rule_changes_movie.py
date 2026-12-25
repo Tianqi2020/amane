@@ -19,6 +19,7 @@ MOVIE_RULE_PATHS: tuple[str, ...] = (
     "src/amane/lineage/image_drift.py",
     "src/amane/lineage/recompute.py",
     "src/amane/utils/text.py",
+    "src/amane/utils/plot_notices.py",
     "src/amane/utils/language.py",
     "src/amane/data/",
     "src/amane/parsing/",
