@@ -34,7 +34,7 @@ def test_check_requires_registration_or_a_reasoned_waiver(changed: list[str], bo
     passed, message = check.check(changed, body, PREFIXES, EXCLUDES)
     assert passed is ok
     if not ok:
-        assert check.REGISTRY in message and "rule-change: none" in message
+        assert check.REGISTRY in message and "rule-change(movie): none" in message
 
 
 def test_failure_message_lists_only_rule_files() -> None:
