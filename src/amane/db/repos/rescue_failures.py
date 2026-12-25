@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 from sqlalchemy import ColumnElement, exists, func, update
+from sqlalchemy.orm import aliased
 from sqlmodel import col, select
 
 from ...rescue_permanent import PERMANENT_STATUS, permanent_failure_reason, revive_reasons
@@ -62,11 +63,13 @@ class RescueRecordResult:
 
 def rescue_failed_clause() -> ColumnElement[bool]:
     """任务记过未解决的兜底站失败行 (任务列表「兜底站失败」徽标与筛选的同一判据, 见 ``rescue_failed_task_ids``)."""
-    return exists(
-        select(col(RescueFailure.id)).where(
-            col(RescueFailure.task_id) == col(Task.id),
+    created = aliased(Task)  # (fork) 子查询不与外层相关, 只算一次 (task_id 没索引, 逐行 EXISTS 慢三个数量级)
+    return col(Task.id).in_(
+        select(col(RescueFailure.task_id))
+        .join(created, col(created.id) == col(RescueFailure.task_id))
+        .where(
             col(RescueFailure.resolved_at).is_(None),
-            col(RescueFailure.last_failed_at) >= col(Task.created_at),  # 更早的是同号旧任务记的
+            col(RescueFailure.last_failed_at) >= col(created.created_at),  # 更早的是同号旧任务记的
         )
     )
 

@@ -10,8 +10,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import create_engine, func, select, text
+from sqlmodel import SQLModel
 
-from amane.db.models import FacetFilmRule, FacetKind, FacetRuleChange, TaskType
+from amane.db.models import FacetFilmRule, FacetKind, FacetRuleChange, Task, TaskType
+from amane.db.repos.rescue_failures import rescue_failed_clause
 from amane.db.rescue_failure_models import RescueFailure
 from amane.db.review_rejudge_models import ReviewRejudgeLog
 
@@ -151,3 +154,14 @@ async def test_side_databases_are_scanned_whole_without_a_floor_file(
     _side_database(data_dir / "lineage.db", 900, 1, 2)
     await repo.seed_task_id_floor(data_dir, log_dir)
     assert await _new_task(repo, "b") == 901
+
+
+def test_rescue_badge_clause_is_not_evaluated_per_task_row() -> None:
+    """``rescue_failures.task_id`` 没索引: 与外层相关的子查询会按任务行数乘失败行数扫."""
+    query = select(func.count()).select_from(Task).where(rescue_failed_clause())
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with engine.connect() as conn:
+        plan = conn.execute(text(f"EXPLAIN QUERY PLAN {query.compile(engine)}")).all()
+    engine.dispose()
+    assert not any("CORRELATED" in str(row) for row in plan), plan
