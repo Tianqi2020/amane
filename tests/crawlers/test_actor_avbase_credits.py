@@ -9,6 +9,7 @@ from amane.crawlers.actor import ActorMetadata
 from amane.crawlers.actor.avbase_credits import (
     LatestCredit,
     is_original_work,
+    label_alias,
     latest_original_credit,
     parallel_names,
 )
@@ -206,6 +207,16 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
             id="另有别的名字, 最新的名字只在一个厂牌上: 不下结论",
         ),
         pytest.param(
+            [
+                _work("KWBD-9", "2026 Dec 30", "羽月希", others=8),
+                _work("MSMP-059", "2026 Nov 10", "羽月希"),
+                _work("MSMP-056", "2025 Sep 01", "羽月希"),
+                *_twice("A-009", "2023 Mar 01", "羽田希"),
+            ],
+            LatestCredit("羽月希", "avbase 最新原创作品 MSMP-059 (2026-11-10) 的署名"),
+            id="别家的合集也这样署名: 不是厂牌化名",
+        ),
+        pytest.param(
             [_work("BUFE-144", "2026 Dec 18", "最上ゆら"), _work("BUFE-080", "2025 Sep 01", "最上ゆら")],
             LatestCredit("最上ゆら", "avbase 最新原创作品 BUFE-144 (2026-12-18) 的署名"),
             id="只有一个名字: 专属一个厂牌也照常",
@@ -266,7 +277,36 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
     ],
 )
 def test_latest_original_credit(works: object, expected: LatestCredit | None) -> None:
-    assert latest_original_credit(works, ME) == expected
+    found = latest_original_credit(works, ME)
+    assert (found and (found.name, found.basis)) == (expected and (expected.name, expected.basis))
+
+
+def test_credited_names_carry_the_newest_day_that_is_not_a_compilation() -> None:
+    found = latest_original_credit(
+        [
+            _work("KWBD-1", "2026 Dec 01", "旧名", others=8),
+            _linked("CUT-1", "2026 May 29", "新名", children=("GONE-1",)),
+            *_twice("A-001", "2025 Mar 01", "新名"),
+            _work("B-001", "2024 Jan 01", "旧名"),
+            _work("KWBD-2", "2023 Jan 01", "合集名", others=8),
+            _work("X-1", "2026 May 29", "別人", talent=9999),
+        ],
+        ME,
+    )
+    assert found is not None
+    assert found.credited == {"旧名": "2024-01-01", "新名": "2026-05-29", "合集名": ""}
+
+
+@pytest.mark.parametrize(
+    ("basis", "expected"),
+    [
+        ("avbase 署名「白鳥七楓」只出现在 BUFE 一个厂牌的番号上, 可能是厂牌给的化名", "白鳥七楓"),
+        ("avbase 最新原创作品 X-2 (2026-05-29) 的署名", ""),
+        (None, ""),
+    ],
+)
+def test_label_alias(basis: str | None, expected: str) -> None:
+    assert label_alias(basis) == expected
 
 
 def test_latest_original_credit_needs_the_talent_id() -> None:
