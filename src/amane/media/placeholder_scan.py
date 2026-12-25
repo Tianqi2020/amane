@@ -114,9 +114,9 @@ def evaluate_rows(
     return report
 
 
-def _owners(used: list[Usage]) -> set[str]:
-    """(fork) 有影片用到时只数番号 (同一张图既是某个演员的头像又是本片剧照是正常的); 纯头像才按演员名数."""
-    return {u.number for u in used if u.number} or {u.actor for u in used if u.actor}
+def _is_shared(used: list[Usage]) -> bool:
+    """(fork) 用到它的番号有两个以上, 或演员有两个以上. 两边分开数: 一个演员的头像又作本片剧照是正常的."""
+    return len({u.number for u in used if u.number}) >= 2 or len({u.actor for u in used if u.actor}) >= 2
 
 
 def _shared_hash_hits(
@@ -126,7 +126,7 @@ def _shared_hash_hits(
     flagged: set[str],
     confirmed_normal: frozenset[str],
 ) -> list[ScanHit]:
-    """同一内容哈希落在 >= 2 个资源行、且用到这些行的番号有 >= 2 个不同的 (纯演员头像则演员有 >= 2 个): 占位图的典型特征, 列为线索.
+    """同一内容哈希落在 >= 2 个资源行、且用到这些行的番号或演员有 >= 2 个不同的: 占位图的典型特征, 列为线索.
     已命中占位表 / 已按大小疑似的行不重复列; 用户判过正常图的哈希不列."""
     by_hash: dict[str, list[RowInfo]] = {}
     for row in rows:
@@ -136,8 +136,7 @@ def _shared_hash_hits(
     for sha, group in by_hash.items():
         if len(group) < 2:
             continue
-        owners = _owners([u for row in group for u in usages.get(row.url, [])])
-        if len(owners) < 2:
+        if not _is_shared([u for row in group for u in usages.get(row.url, [])]):
             continue
         for row in group:
             used = usages.get(row.url, [])
