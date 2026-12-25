@@ -1,4 +1,4 @@
-"""(fork) 图片资源的每日维护: 清掉下载中断留下的临时文件.
+"""(fork) 图片资源的每日维护: 清掉下载中断留下的临时文件, 按占位图规则扫一遍库里已存的图.
 
 挂在备份守护的定时循环上 (``app/backup_janitor.run_backup_cleanup_daily``, 半小时叫一次), 这里自己控制一天只做一遍.
 """
@@ -14,8 +14,12 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .placeholder_auto import AutoReport, auto_adjudicate
+from .placeholder_scan import RowInfo, ScanReport, Usage, scan_stored_resources
+from .placeholders import size_policy_from_config
 
 if TYPE_CHECKING:
+    from ..config.manager import ConfigManager
     from ..db.repository import Repository
     from .resource_store import ResourceStore
 
@@ -76,21 +80,46 @@ async def remove_stale_parts(store: ResourceStore, *, older_than: float = PART_S
     return removed
 
 
+async def scan_placeholders(store: ResourceStore, repo: Repository, config: ConfigManager) -> None:
+    """占位图扫描 (与接口 ``/placeholders/scan`` 带标记时同一做法): 有把握的打标记, 拿不准的进待审清单."""
+    scraping = config.hot.scraping
+    policy = size_policy_from_config(scraping)
+    auto = AutoReport()
+
+    async def augment(rows: list[RowInfo], usages: dict[str, list[Usage]], found: ScanReport) -> None:
+        await auto_adjudicate(store, repo, rows, usages, found, auto, policy=policy, apply=True)
+
+    report = await scan_stored_resources(
+        store, repo, policy=policy, mark=True, augment=augment if scraping.placeholder_auto else None
+    )
+    logger.info(
+        "daily placeholder scan",
+        scanned=report.scanned,
+        placeholders=len(report.placeholders),
+        suspects=len(report.suspects),
+        auto_verdicts=len(auto.verdicts),
+    )
+
+
 class DailyImageUpkeep:
     def __init__(self, store: ResourceStore, repo: Repository, config: ConfigManager) -> None:
         self._store, self._repo, self._config = store, repo, config
         self._done_at: float | None = None
 
     async def __call__(self) -> None:
-        """到点才做; 出错记日志, 明天再做."""
+        """到点才做; 两步互不影响, 出错记日志, 明天再做."""
         now = time.monotonic()
         if self._done_at is not None and now - self._done_at < INTERVAL_S:
             return
         self._done_at = now
-        try:
-            await remove_stale_parts(self._store)
-        except Exception:
-            logger.warning("stale download temp cleanup failed", exc_info=True)
+        for name, step in (
+            ("stale download temps", remove_stale_parts(self._store)),
+            ("placeholder scan", scan_placeholders(self._store, self._repo, self._config)),
+        ):
+            try:
+                await step
+            except Exception:
+                logger.warning("daily image upkeep step failed", step=name, exc_info=True)
 
 
 def daily_image_upkeep(store: ResourceStore, repo: Repository, config: ConfigManager) -> DailyImageUpkeep:

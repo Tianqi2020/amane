@@ -256,6 +256,12 @@ def _broken_flagged(record: Resource) -> bool:
     return isinstance(mark, dict) and META_BROKEN in mark and mark.get("sha256") == record.content_hash
 
 
+def _shared_flagged(record: Resource) -> bool:
+    """(fork) 自动规则 ``shared_url`` (``media/placeholder_auto``) 标过的行: 它没有哈希裁决, 只认这个标记."""
+    mark = (record.meta or {}).get(META_PLACEHOLDER)
+    return isinstance(mark, dict) and mark.get("by") == "auto:shared_url" and mark.get("sha256") == record.content_hash
+
+
 def _has_provenance(record: Resource) -> bool:
     """记录本身有保留价值: 带落盘位置 / 重下历史 / 另存的旧超分结果, 或本机文件已被清 / 已丢."""
     meta = record.meta or {}
@@ -546,6 +552,7 @@ class ResourceStore:
             )  # (fork) 网址文件名是「无图」(img_no / noimage ...) 的也当占位图, 缓存命中不再提供
             or (_stamp_flagged(record) and is_watermarked_url(record.url))  # (fork) javdb 水印
             or _broken_flagged(record)  # (fork) 体检认出的坏文件
+            or _shared_flagged(record)  # (fork) 多个番号共用同一网址, 与完整度同一口径
         )
 
     async def _mark_placeholder_locked(self, record: Resource) -> None:

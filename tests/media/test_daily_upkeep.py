@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import os
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.config.manager import ScrapingConfig
 from amane.db.models import Resource
+from amane.media import daily_upkeep
 from amane.media.daily_upkeep import remove_stale_parts
+from amane.media.resource_store import META_PLACEHOLDER
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from amane.db.repository import Repository
     from amane.media import ResourceStore
 
 _UUID = "0123456789abcdef" * 2
@@ -55,3 +60,56 @@ async def test_only_own_old_unregistered_temps_are_removed(resource_store: Resou
 
     assert sorted(removed) == sorted(ours)
     assert all(not p.exists() for p in ours) and all(p.exists() for p in kept)
+
+
+@pytest.mark.asyncio
+async def test_shared_url_mark_is_not_served(resource_store: ResourceStore, tmp_path: Path) -> None:
+    """标成多个番号共用的行, 资源库和完整度一样当作没有."""
+    path = tmp_path / "resources" / "a1" / "x.jpg"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x")
+    async with resource_store._session() as session:
+        session.add(
+            Resource(
+                url="http://x/shared.jpg",
+                file_path="a1/x.jpg",
+                content_hash="h",
+                size=1,
+                meta={META_PLACEHOLDER: {"sha256": "h", "by": "auto:shared_url"}},
+            )
+        )
+        await session.commit()
+    assert await resource_store.resolve("http://x/shared.jpg") is None
+    assert await resource_store.rows_for(["http://x/shared.jpg"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_daily_upkeep_runs_both_steps_once_a_day(
+    resource_store: ResourceStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+
+    async def parts(store: ResourceStore) -> list[Path]:
+        ran.append("parts")
+        raise OSError("disk")  # 一步出错不耽误另一步
+
+    async def scan(*args: object) -> None:
+        ran.append("scan")
+
+    monkeypatch.setattr(daily_upkeep, "remove_stale_parts", parts)
+    monkeypatch.setattr(daily_upkeep, "scan_placeholders", scan)
+    upkeep = daily_upkeep.daily_image_upkeep(resource_store, repo, None)  # type: ignore[arg-type]
+    await upkeep()
+    await upkeep()
+    assert ran == ["parts", "scan"]
+
+
+@pytest.mark.asyncio
+async def test_daily_scan_marks_no_image_rows(resource_store: ResourceStore, repo: Repository, tmp_path: Path) -> None:
+    async with resource_store._session() as session:
+        session.add(Resource(url="http://x/img_no.jpg", file_path="a1/n.jpg", content_hash="h", size=1))
+        await session.commit()
+    config = SimpleNamespace(hot=SimpleNamespace(scraping=ScrapingConfig()))
+    await daily_upkeep.scan_placeholders(resource_store, repo, config)  # type: ignore[arg-type]
+    row = await resource_store.get_by_url("http://x/img_no.jpg")
+    assert row is not None and META_PLACEHOLDER in row.meta
