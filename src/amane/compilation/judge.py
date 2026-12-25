@@ -293,17 +293,19 @@ def _containers(film: LibraryFilm, library: _Library, by_number: Mapping[str, Se
         if owner is not None and owner.id == film.id:
             continue
         page = pick_work(parent, by_number.get(parent.key, ()))
+        verdict = classify_children(parent.number, page.children if page is not None else ())
+        if verdict.kind is ChildrenKind.MERGED and owner is not None and number_key(owner.number) != parent.key:
+            owner = None  # 自己就收录了几部的不是别人的别名, 关系记在它自己名下
         if owner is not None and page is None and library.unchecked is not None:
             continue
-        released = (page.release if page is not None else None) or (
-            library.released(owner) if owner is not None else None
-        )
+        released = library.released(owner) if owner is not None else page.release if page is not None else None
         if _is_later(library.released(film), released):
             if owner is not None and _is_recut(film, owner):
                 links.append(_member(film, library, parent, 0, LinkBasis.AVBASE))
             continue
-        verdict = classify_children(parent.number, page.children if page is not None else ())
         if verdict.kind is ChildrenKind.PARTS:
+            continue
+        if verdict.kind is ChildrenKind.NONE and owner is not None and library.unchecked is not None:
             continue
         if verdict.kind is ChildrenKind.ALIAS and not (owner is not None and _is_recut(owner, film)):
             continue

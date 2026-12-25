@@ -158,6 +158,7 @@ def test_original_is_not_a_recut_of_a_later_and_longer_film() -> None:
         pytest.param([work("ORG-1", "AAA-1 AAA-2"), work("AAA-2", release="2021-01-01")], (), False, id="只剩一条"),
         pytest.param([work("ORG-1", "AAA-1 AAA-2"), work("AAA-2", release="2019-01-01")], (), True, id="两条都更早"),
         pytest.param([work("ORG-1", "ORG-1A ORG-1B")], (), False, id="对方只是拆成几段"),
+        pytest.param([work("ORG-1")], (), False, id="对方没有名单"),
         pytest.param([], (), False, id="对方自己还没查过"),
         pytest.param([], None, True, id="关掉补查"),
     ],
@@ -169,6 +170,20 @@ def test_owner_in_the_library_is_labelled_by_the_same_rule(
     films = [film(1, "ORG-1", release="2020-01-01", runtime=240), film(2, "AAA-1", release="2018-01-01")]
     result = judge(films, [work("AAA-1", parents="ORG-1", release="2018-01-01"), *owner], unchecked=unchecked)
     assert (1 in by_id(result), bool(result.links)) == (found, found)
+
+
+@pytest.mark.parametrize("release", ["2014-01-01", "2020-11-07"])
+def test_compilation_is_not_an_alias_of_the_only_film_listing_it(release: str) -> None:
+    """站点把后来的精选写成较早那部的 children, 精选收录的片不能因此记到较早那部名下."""
+    films = [film(1, "SHKD-703", release="2016-07-07"), film(2, "ADN-271", release=release)]
+    works = [
+        work("SHKD-703", "ATKD-424", release="2016-07-07"),
+        work("ADN-271", parents="ATKD-424", release=release),
+        work("ATKD-424", "ADN-271 ADN-280", release="2021-06-01"),
+    ]
+    result = judge(films, works, unchecked=())
+    assert result.films == ()
+    assert [(link.compilation_number, link.compilation_id) for link in result.links] == [("ATKD-424", None)]
 
 
 def test_member_with_a_colliding_number_is_not_taken_from_another_studio() -> None:
