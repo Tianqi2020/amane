@@ -1,4 +1,4 @@
-"""SOURCES_PAGES_CHECK: 页面原文对账 (只读; 只写任务结果). 口径与五类结果见 ``sources/pages_check.py``."""
+"""SOURCES_PAGES_CHECK: 页面原文对账 (只读; 只写任务结果). 口径与各类结果见 ``sources/pages_check.py``."""
 
 from __future__ import annotations
 

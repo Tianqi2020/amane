@@ -177,7 +177,7 @@ async def backfill_sources(
 
 @router.post("/pages-check", status_code=202)
 async def check_source_pages(repo: RepoDep, config: ConfigDep) -> SourcesPagesCheckResponse:
-    """提交 ``SOURCES_PAGES_CHECK``: 只读核对页面哈希在原文库里有没有正文、当前快照有没有页面 (五类结果见 ``sources/pages_check.py``).
+    """提交 ``SOURCES_PAGES_CHECK``: 只读核对页面哈希在原文库里有没有正文、当前快照有没有页面 (各类结果见 ``sources/pages_check.py``).
 
     只写任务结果, 不改来源库 / 原文库; 已有同类任务在排队或运行时 409.
     """
