@@ -26,10 +26,9 @@ from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..config import HotSettings
-    from ..db.models import RejudgeKind
     from ..db.repository import Repository
     from ..media.resource_store import ResourceStore
-    from ..reviews.rejudge.protocol import Rejudger
+    from ..reviews.rejudge.protocol import RejudgeKind, Rejudger
     from .hot_source import HotSource
 
 logger = structlog.get_logger()

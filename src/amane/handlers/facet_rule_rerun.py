@@ -221,7 +221,9 @@ class FacetRuleRerun:
             if change.refetch and await self._repo.rerun_groups(REFETCH_SOURCE, [change.id]):
                 continue
             for site in change.refetch:
-                films = await (self._repo.films_dated_by(site) if change.refetch_dated else self._films_to_refetch(site))
+                films = await (
+                    self._repo.films_dated_by(site) if change.refetch_dated else self._films_to_refetch(site)
+                )
                 tasks = [
                     (
                         TaskType.SCRAPE,
