@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, Text, delete, func, null, type_coerce, update
-from sqlalchemy.orm import QueryableAttribute, defer
+from sqlalchemy.orm import QueryableAttribute, defer, load_only
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -18,7 +18,7 @@ from ...compilation.models import USER_ONLY, CompilationFilm, Judgment, Link, Us
 from ...compilation.numbers import number_key
 from ...enums import MetadataField
 from ..compilation_models import CompilationEdit, CompilationLink, MovieCompilation
-from ..models import Metadata, MetadataTag, Tag
+from ..models import Metadata, MetadataTag, Resource, Tag
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 _PAGE = 300
@@ -41,6 +41,18 @@ class CompilationFilmRow:
     """标签由用户锁着."""
     field_sources: dict[str, str]
     raw: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CoverRow:
+    """一部影片正在用的封面 (本地有记录的)."""
+
+    metadata_id: int
+    number: str
+    variant: str
+    content_type: str
+    url: str
+    resource: Resource
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +112,33 @@ class CompilationsRepoMixin(RepositoryMixinBase):
                 )
                 for film, raw in rows
                 if film.id is not None
+            ]
+
+    async def cover_rows(self) -> list[CoverRow]:
+        """有封面、封面没被用户锁定的影片与封面的资源记录. 一页一个短会话."""
+        first = func.json_extract(type_coerce(col(Metadata.thumb_urls), Text), "$[0]")
+        needed = (Metadata.number, Metadata.variant, Metadata.content_type, Metadata.user_locked_fields)
+        found: list[CoverRow] = []
+        after = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(Metadata, Resource)
+                        .options(load_only(*(cast("QueryableAttribute[Any]", column) for column in needed)))
+                        .join(Resource, col(Resource.url) == first)
+                        .where(col(Metadata.id) > after)
+                        .order_by(col(Metadata.id))
+                        .limit(_PAGE)
+                    )
+                ).all()
+            if not rows:
+                return found
+            after = rows[-1][0].id or 0
+            found += [
+                CoverRow(film.id, film.number, film.variant or "", film.content_type, resource.url, resource)
+                for film, resource in rows
+                if film.id is not None and MetadataField.THUMB_URLS.value not in film.user_locked_fields
             ]
 
     async def compilation_signature(self) -> str:

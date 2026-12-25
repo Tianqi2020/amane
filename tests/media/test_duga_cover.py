@@ -1,0 +1,209 @@
+"""DUGA 大封面: 同一张图更大才换上, 盖字换字的不用, 来源单独标."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageDraw
+
+from amane.aggregate.models import AggregatedMetadata
+from amane.db.models import Metadata
+from amane.handlers.cover_review import check_covers
+from amane.lineage.image_drift import (
+    Materialized,
+    covers_digest,
+    image_drift,
+    inputs_digest,
+    last_materialized,
+    outputs_digest,
+    record_materialized,
+)
+from amane.lineage.recorder import build_values
+from amane.lineage.store import LineageStore
+from amane.media.duga_cover import (
+    MAX_BLOCK_DIFF,
+    RETRY_NOTE,
+    cover_identity,
+    duga_covers,
+    larger_duga_cover,
+    worst_block_diff,
+)
+from amane.media.stills_round import VERDICT_TRANSIENT
+
+DUGA = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+DMM = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1abc001/1abc001pl.jpg"
+
+
+def _cover(path: Path, size: tuple[int, int], *, dot: bool = False, shift: int = 0, seed: int = 0) -> Path:
+    """画一张有明暗块与「字」的假封面; ``dot`` 盖一个黑圆, ``shift`` 整体平移几个像素."""
+    base = Image.new("RGB", (1600, 1076), (200, 190, 180))
+    draw = ImageDraw.Draw(base)
+    for i in range(12):
+        for j in range(8):
+            tone = (i * 37 + j * 91 + seed * 53) % 200
+            draw.rectangle((i * 133, j * 134, i * 133 + 110, j * 134 + 112), fill=(tone, 255 - tone, (tone * 3) % 255))
+            draw.line((i * 133, j * 134, i * 133 + 110, j * 134 + 112), fill="white", width=14)
+    if dot:
+        draw.ellipse((900, 500, 1100, 700), fill="black")
+    if shift:
+        base = base.transform(base.size, Image.Transform.AFFINE, (1, 0, shift, 0, 1, shift))
+    base.resize(size, Image.Resampling.LANCZOS).save(path, quality=90)
+    return path
+
+
+class _Store:
+    def __init__(self, files: dict[str, Path | None]) -> None:
+        self.files = files
+        self.asked: list[str] = []
+        self.verdicts: list[str] = []
+
+    async def acquire(self, url: str, _client: object, *, verdict_out: list[str], **_kw: object) -> Path | None:
+        self.asked.append(url)
+        verdict_out.extend(self.verdicts)
+        return self.files.get(url)
+
+
+def test_duga_covers_reads_snapshots_and_skips_excluded_sites():
+    raw = {
+        "avbase": {"thumb_urls": [DMM, DUGA, DUGA], "_stale": {"at": "x"}},
+        "avbase:ja": {"thumb_urls": [DUGA.replace("0001", "0002")], "_identity": {"state": "excluded"}},
+        "other": {"thumb_urls": ["https://notduga.jp.example.com/a.jpg"]},
+        "broken": None,
+    }
+    assert duga_covers(raw) == [DUGA]
+    assert duga_covers(None) == []
+
+
+def test_worst_block_diff_separates_same_picture_from_altered_ones(tmp_path: Path):
+    small = _cover(tmp_path / "small.jpg", (800, 538))
+    same = worst_block_diff(small, _cover(tmp_path / "same.jpg", (1000, 672)))
+    moved = worst_block_diff(small, _cover(tmp_path / "moved.jpg", (1000, 672), shift=8))
+    dotted = worst_block_diff(small, _cover(tmp_path / "dot.jpg", (1000, 672), dot=True))
+    other = worst_block_diff(small, _cover(tmp_path / "other.jpg", (1000, 672), seed=5))
+    assert same is not None and moved is not None and dotted is not None and other is not None
+    assert max(same, moved) < MAX_BLOCK_DIFF < min(dotted, other)
+    (tmp_path / "bad.jpg").write_bytes(b"not an image")
+    assert worst_block_diff(small, tmp_path / "bad.jpg") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("size", "dot", "missing", "note"),
+    [
+        ((1000, 672), False, False, "duga_cover:used:1000x672:vs:800x538:"),
+        ((1000, 672), True, False, "duga_cover:rejected:different_picture:1000x672:vs:800x538:"),
+        ((800, 538), False, False, "duga_cover:rejected:not_larger:800x538:vs:800x538:"),
+        ((1000, 672), False, True, "duga_cover:rejected:unavailable:"),
+        ((1000, 760), False, False, "duga_cover:rejected:different_shape:1000x760:vs:800x538:"),
+    ],
+)
+async def test_larger_duga_cover(tmp_path: Path, size, dot, missing, note):
+    small = _cover(tmp_path / "small.jpg", (800, 538))
+    store = _Store({DUGA: None if missing else _cover(tmp_path / "duga.jpg", size, dot=dot)})
+    pick, notes = await larger_duga_cover([DUGA], (DMM, small, (800, 538)), store, object())  # type: ignore[arg-type]
+    assert (pick is not None) is (":used:" in note)
+    assert len(notes) == 1 and notes[0].startswith(note)
+
+
+def test_worst_block_diff_sees_a_colour_only_change_and_refuses_blank_pictures(tmp_path: Path):
+    small = _cover(tmp_path / "small.jpg", (800, 538))
+    with Image.open(small) as opened:
+        picture = opened.convert("YCbCr")
+    y, cb, cr = picture.split()
+    cr.paste(230, (360, 250, 440, 290))  # 亮度不变, 只有颜色不同
+    Image.merge("YCbCr", (y, cb, cr)).convert("RGB").save(tmp_path / "red.png")
+    changed = worst_block_diff(small, tmp_path / "red.png")
+    assert changed is not None and changed > MAX_BLOCK_DIFF
+    Image.new("RGB", (800, 538), "white").save(tmp_path / "white.jpg")
+    Image.new("RGB", (1000, 672), "black").save(tmp_path / "black.jpg")
+    assert worst_block_diff(tmp_path / "white.jpg", tmp_path / "black.jpg") == float("inf")
+
+
+@pytest.mark.asyncio
+async def test_a_transient_failure_is_marked_for_retry(tmp_path: Path):
+    store = _Store({DUGA: None})
+    store.verdicts = [VERDICT_TRANSIENT]
+    small = _cover(tmp_path / "small.jpg", (800, 538))
+    pick, notes = await larger_duga_cover([DUGA], (DMM, small, (800, 538)), store, object())  # type: ignore[arg-type]
+    assert pick is None and notes[0].startswith(RETRY_NOTE)
+
+
+@pytest.mark.asyncio
+async def test_cover_review_identifies_a_duga_cover_by_the_one_it_replaced(tmp_path: Path):
+    named = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc00001/abc00001pl.jpg"
+    assert (cover_identity([DUGA, named]), cover_identity([named, DUGA]), cover_identity([DUGA])) == (
+        named,
+        named,
+        DUGA,
+    )
+    files = {DUGA: _cover(tmp_path / "a.jpg", (1000, 672)), "other": _cover(tmp_path / "b.jpg", (800, 538), seed=5)}
+
+    async def fetch(url: str) -> Path | None:
+        return files.get(url)
+
+    urls, sites = [DUGA, named, "other"], {DUGA: "duga", named: "dmm", "other": "javdb"}
+    assert (await check_covers(urls, sites, fetch, number="ABC-001", swapped=True)).findings == []
+    found = (await check_covers(urls, sites, fetch, number="ABC-001")).findings  # 没比对过的不能借后面的网址自证
+    assert len(found) == 1 and found[0].candidates[0]["unverified"] is True
+
+
+@pytest.mark.asyncio
+async def test_current_duga_cover_is_not_compared_again(tmp_path: Path):
+    store = _Store({})
+    assert await larger_duga_cover([DUGA], (DUGA, tmp_path / "x.jpg", (800, 538)), store, object()) == (None, [])  # type: ignore[arg-type]
+    assert store.asked == []
+
+
+def _drift(thumb: str, *, duga: bool = True, checked: str | None = None, locked: tuple[str, ...] = ()) -> dict:
+    """``checked``: 上次拿 DUGA 封面比过时的候选 (``same`` 与现在相同, ``old`` 不同); 别的图片候选这次总与上次不同."""
+    stored = Metadata(number="ABC-001", thumb_urls=[thumb])
+    candidate = AggregatedMetadata(number="ABC-001", thumb_urls=[DMM], duga_covers=[DUGA] if duga else [])
+    materialized = None
+    if checked is not None:
+        covers = covers_digest(candidate) if checked == "same" else "old"
+        materialized = Materialized(inputs="old", outputs=outputs_digest(stored), covers=covers)
+    return image_drift(stored, candidate, locked, materialized=materialized)
+
+
+def test_untried_duga_cover_counts_as_drift_until_compared():
+    assert _drift(DMM) == {"thumb_urls": {"stored": DMM, "candidate": DUGA}}
+    assert _drift(DMM, checked="old") == {"thumb_urls": {"stored": DMM, "candidate": DUGA}}
+    assert _drift(DMM, checked="same") == {}, "已经比过; 别的图片候选变了不必重比"
+    assert _drift(DUGA) == {} and _drift(DUGA, checked="old") == {}  # 已在用
+    assert _drift(DMM, duga=False) == {}
+    assert _drift(DMM, locked=("thumb_urls",)) == {}
+
+
+def test_unchanged_materialization_still_compares_a_new_duga_cover():
+    stored = Metadata(number="ABC-001", thumb_urls=[DMM])
+    candidate = AggregatedMetadata(number="ABC-001", thumb_urls=[DMM], duga_covers=[DUGA])
+    same = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored))
+    assert set(image_drift(stored, candidate, materialized=same)) == {"thumb_urls"}
+
+
+@pytest.mark.asyncio
+async def test_compared_covers_are_remembered(tmp_path: Path):
+    store = LineageStore(tmp_path / "lineage.db")
+    meta = Metadata(id=1, number="ABC-001", thumb_urls=[DMM])
+    try:
+        await record_materialized(store, meta, "i1", task_id=None)
+        first = await last_materialized(store, "ABC-001", "")
+        await record_materialized(store, meta, "i2", task_id=None, covers="c")
+        await record_materialized(store, meta, "i3", task_id=None)
+        last = await last_materialized(store, "ABC-001", "")
+    finally:
+        await store.close()
+    assert first is not None and first.covers is None
+    assert last is not None and (last.inputs, last.covers) == ("i3", "c")
+
+
+def test_duga_cover_is_recorded_as_its_own_source():
+    """第二层照记 ``duga``, 不退回按网址在快照里找 (那样会记成 avbase 或字段的来源站 dmm); 从它裁的海报同样."""
+    meta = Metadata(number="ABC-001", thumb_urls=[DUGA, DMM], poster_urls=["/api/resources/x"])
+    snapshots = {"dmm": {"thumb_urls": [DMM]}, "avbase": {"thumb_urls": [DUGA]}}
+    items = {"thumb_urls": {DUGA: "duga", DMM: "dmm"}, "poster_urls": {"/api/resources/x": "duga"}}
+    fields = {"thumb_urls": "dmm", "poster_urls": "dmm"}
+    rows = build_values(meta, fields, snapshots, task_id=None, item_sources=items)
+    found = {row["value"]: row["source_key"] for row in rows if row["field"] in fields}
+    assert sorted(found.values()) == ["dmm", "duga", "duga"]

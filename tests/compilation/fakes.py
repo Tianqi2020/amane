@@ -4,13 +4,20 @@ import json
 from collections.abc import Sequence
 
 
-def page(*numbers: str, children: Sequence[str] = (), parents: Sequence[str] = (), released: str = "") -> str:
+def page(
+    *numbers: str,
+    children: Sequence[str] = (),
+    parents: Sequence[str] = (),
+    released: str = "",
+    covers: Sequence[str] = (),
+) -> str:
     works = [
         {
             "work_id": number,
             "prefix": "",
             "title": "題名",
             "min_date": released,
+            "products": [{"image_url": url} for url in covers],
             "relworks": {
                 "children": [{"work_id": item} for item in children],
                 "parents": [{"work_id": item} for item in parents],

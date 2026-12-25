@@ -1,6 +1,8 @@
 """补查计划、取页与 avbase 关系存放."""
 
+import sqlite3
 from collections.abc import Sequence
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -10,7 +12,8 @@ import pytest_asyncio
 from amane.compilation.archive import read_archived_pages
 from amane.compilation.auto import is_due
 from amane.compilation.avbase import AvbaseWork, WorkRef
-from amane.compilation.lookup import Query, plan_lookups, run_lookups, unchecked_members
+from amane.compilation.covers import defer_offer, stored_covers
+from amane.compilation.lookup import Query, plan_cover_lookups, plan_lookups, run_lookups, unchecked_members
 from amane.compilation.models import LibraryFilm
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.net.errors import FailureReason, SourceError
@@ -145,6 +148,68 @@ async def test_store_keeps_the_newest_copy(store: CompilationStore) -> None:
     await store.put_works([new])
     await store.put_works([AvbaseWork("aaa-001", "", "旧", fetched_at="2026-01-01T00:00:00+00:00")])
     assert await store.load_works() == [new]
+
+
+DUGA = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+
+
+def test_covers_are_looked_up_again_only_where_not_recorded() -> None:
+    works = [
+        *(AvbaseWork(f"AAA-{n}", "") for n in (1, 2, 3)),
+        AvbaseWork("BBB-1", "", covers=()),
+        AvbaseWork("CCC-1", ""),
+    ]
+    wanted = ["AAA-001", "AAA-002", "AAA-003", "BBB-001", "CCC-001", "DDD-001"]
+    stamp = NOW.isoformat()
+    queries = plan_cover_lookups(wanted, works, {"AAA": stamp}, now=NOW)
+    assert terms(queries) == [("AAA", True), ("CCC-001", False)], "为收录关系翻过的品番, 为封面还要再翻"
+    assert [query.mark for query in queries] == ["covers:AAA", "covers:CCC-001"]
+    looked = {"covers:AAA": stamp, "covers:AAA-001": stamp}
+    assert terms(plan_cover_lookups(wanted, works, looked, now=NOW, held={"CCC-001"})) == [
+        ("AAA-002", False),
+        ("AAA-003", False),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_store_adds_covers_to_an_old_file_and_keeps_known_ones(tmp_path: Path) -> None:
+    path = tmp_path / COMPILATION_DB_NAME
+    with closing(sqlite3.connect(path)) as old:
+        old.execute(
+            "CREATE TABLE avbase_works (key TEXT NOT NULL, prefix TEXT NOT NULL, number TEXT NOT NULL,"
+            " title TEXT NOT NULL, release TEXT, actors TEXT NOT NULL, children TEXT NOT NULL, parents TEXT NOT NULL,"
+            " fetched_at TEXT NOT NULL, PRIMARY KEY (key, prefix)) WITHOUT ROWID"
+        )
+        old.execute("INSERT INTO avbase_works VALUES ('aaa1', '', 'AAA-1', '', NULL, '[]', '[]', '[]', '2026-01-01')")
+        old.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+        old.execute("INSERT INTO state VALUES ('archive_cursor', '9')")
+        old.commit()
+    assert await stored_covers(tmp_path, "AAA-001") == []
+    subject = CompilationStore(path)
+    assert [work.covers for work in await subject.load_works()] == [None]
+    assert await subject.get_state("archive_cursor") is None, "留存的网页从头再读"
+    await subject.put_works([AvbaseWork("AAA-1", "", "旧标题", fetched_at="2025-01-01", covers=("early",))])
+    assert [(work.title, work.covers) for work in await subject.load_works()] == [("", ("early",))], "只补封面"
+    await subject.mark_offered({1: ("early",), 2: ("x",)})
+    await defer_offer(tmp_path, 1)
+    assert await subject.cover_offers() == {1: None, 2: ("x",)}, "一时没下到的先等着"
+    with closing(sqlite3.connect(path)) as raw:
+        raw.execute("UPDATE cover_offers SET offered_at='2025-01-01T00:00:00+00:00'")
+        raw.commit()
+    assert await subject.cover_offers() == {2: ("x",)}, "隔一天再排"
+    other = "https://img.example.com/a.jpg"
+    await run_lookups(
+        FakeClient({"AAA-001": page("AAA-1", covers=[DUGA, other, DUGA])}),  # type: ignore[arg-type]
+        subject,
+        [Query("AAA-001", frozenset({"aaa1"}), mark="covers:AAA-001")],
+        limit=5,
+    )
+    assert [work.covers for work in await subject.load_works()] == [(DUGA,)]
+    assert list(await subject.lookups()) == ["covers:AAA-001"]
+    await subject.put_works([AvbaseWork("AAA-1", "", fetched_at="2099-01-01")])
+    await subject.close()
+    assert await stored_covers(tmp_path, "AAA-001") == [DUGA]
+    assert await stored_covers(tmp_path, "AAA-002") == []
 
 
 class FakeCursor:

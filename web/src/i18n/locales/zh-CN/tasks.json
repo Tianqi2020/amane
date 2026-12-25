@@ -619,7 +619,8 @@
       "skipped": "已跳过: {{value}}",
       "stopped": "补查提前停止, 已用现有数据重算: {{value}}",
       "judged": "看了 {{films}} 部影片, 收录关系 {{links}} 条, 改了 {{tags}} 部的标签",
-      "lookup": "补查请求 {{requests}} 次, 取到 {{works}} 部作品, 还有 {{pending}} 个没查"
+      "lookup": "补查请求 {{requests}} 次, 取到 {{works}} 部作品, 还有 {{pending}} 个没查",
+      "covers": "{{films}} 部封面偏小的影片找到 DUGA 封面, 已排任务下载比对, 是同一张才换"
     },
     "javlibrarySync": {
       "skipped": "已跳过: {{value}}",

@@ -132,6 +132,11 @@ def lineage_names(keep_fields: Collection[str], keep_links: bool = False) -> set
     return names
 
 
+SOURCES_WITHOUT_SNAPSHOT = frozenset({"duga", "dmm_probed"})
+"""(fork) 不是刮削站、没有快照的来源标签: DUGA 大封面 (``media/duga_cover.py``)、按图床规则探测来的封面 (``media/dmm_dvd_cover.py``).
+逐项记了它们就照记, 不按值在快照里找."""
+
+
 def build_values(
     meta: Any,
     field_sources: Mapping[str, str],
@@ -208,7 +213,9 @@ def build_values(
                     steps.append(f"barred:{states[group]}")
             elif name in lineage_fields.LIST_FIELDS and origin in ("site", "unsourced"):
                 declared = item_sources.get(name, {}).get(item) if isinstance(item, str) else None
-                if declared is not None and declared in states:
+                if declared in SOURCES_WITHOUT_SNAPSHOT:  # (fork)
+                    row_source = declared
+                elif declared is not None and declared in states:
                     row_source = declared
                     if states[declared] in BARRED_STATES:
                         steps.append(f"barred:{states[declared]}")

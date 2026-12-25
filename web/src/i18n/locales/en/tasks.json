@@ -689,7 +689,8 @@
       "skipped": "Skipped: {{value}}",
       "stopped": "Lookup stopped early, recomputed with existing data: {{value}}",
       "judged": "{{films}} films checked, {{links}} links, tags changed on {{tags}} films",
-      "lookup": "{{requests}} lookup requests, {{works}} works fetched, {{pending}} still to look up"
+      "lookup": "{{requests}} lookup requests, {{works}} works fetched, {{pending}} still to look up",
+      "covers": "Found DUGA covers for {{films}} films with small covers; queued to download and compare, used only when it is the same picture"
     },
     "javlibrarySync": {
       "skipped": "Skipped: {{value}}",

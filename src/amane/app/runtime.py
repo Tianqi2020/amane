@@ -1380,6 +1380,7 @@ def build_handlers(
             sources_store=sources_store,
             raw_page_store=raw_page_store,
             hot_source=hot_source,
+            resource_store=resource_store,
         ),
         TaskType.REVIEW_REJUDGE: ReviewRejudgeHandler(  # (fork)
             repo, hot, hot_source=hot_source, resource_store=resource_store

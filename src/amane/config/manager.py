@@ -3985,7 +3985,8 @@ class CompilationConfig(SettingsModel):
 
     enabled: bool = Field(default=True, description="启用合集识别: 片库有新片或每隔一天重算一次; 关闭后已有结果保留")
     lookup: bool = Field(
-        default=True, description="到 avbase 补查片库里还不知道收录关系的影片; 关闭后只用刮削时已取到的数据"
+        default=True,
+        description="到 avbase 补查片库里还不知道收录关系的影片, 顺带给封面偏小的影片找 DUGA 的大封面; 关闭后只用刮削时已取到的数据",
     )
     lookup_requests: int = Field(
         default=300, ge=1, le=5000, description="每次补查约发多少个请求 (每个间隔约 6 秒), 满了就停; 没查完的下次接着查"

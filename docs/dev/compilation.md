@@ -34,6 +34,12 @@
 
 `COMPILATION_SYNC` (`handlers/compilation_sync.py`) 读留存的网页、按设置补查 avbase、重算. 由 `auto.py::CompilationAuto` 在片库有变化或隔一天时提交, 用户也可以手动提交; 有新的声纹结果时由声纹服务提交一次不联网的. 联网的一次约半小时, 途中有新的声纹结果时先重算一次. 不联网的一次不得更新「上次补查」的记录, 否则后台循环会推迟补查.
 
+补查顺带记下作品的 DUGA 封面地址 (`avbase_works.covers`), 供封面偏小的影片换大图 (`covers.py`, 规则见 [lineage.md](lineage.md)「DUGA 大封面」):
+
+- 站点上有、但存着的那份没记封面的 (`covers` 为空值, 早先存的), 由 `lookup.py::plan_cover_lookups` 排在收录关系之后再查, 查过的词加前缀 `covers:` 另记. 与收录关系共用每次的请求数与间隔.
+- 旧库加上 `covers` 列时把留存网页从头再读一遍, 本机已有的不联网.
+- 找到封面的影片由本任务排一次「只重做图片」, 排过的记在 `cover_offers`, 不重复排; 封面一时没下到的由刮削标成待重试 (`covers.py::defer_offer`), 隔一天再排.
+
 ## 声纹
 
 常驻服务 `sound/service.py::SoundService`, 不是任务. 一次读一个视频, 先后为: 用户要求核对的、刚转码完成的、片库里现有的 (只在设定的时段).
