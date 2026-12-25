@@ -9,10 +9,12 @@ import asyncio
 import os
 import re
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
+from sqlalchemy.exc import SQLAlchemyError
 
 from .image_upkeep import _held
 from .placeholder_auto import AutoReport, auto_adjudicate
@@ -31,6 +33,10 @@ logger = structlog.get_logger()
 INTERVAL_S = 24 * 3600.0
 PART_STALE_AFTER_S = 24 * 3600.0
 """正在下载的临时文件一直在写 (修改时间很新); 一天没动过的是进程中断留下的."""
+MAX_FILES = 500
+MAX_BYTES = 50 * 2**30
+"""一次最多删这么多. 下载中断一次只留一两个文件, 开发库攒了几个月是 91 个约 6.5 GB; 远超这个量更可能是目录指错、
+时钟不对或命名规则认错了东西, 留给人看."""
 _OURS = re.compile(
     r"(?:"
     r"\.[0-9a-f]{32}\.part(?:\.[0-9A-Za-z]{1,5})?"  # 资源库: <名>.<uuid>.part[.扩展名]
@@ -56,29 +62,59 @@ def _stale_parts(base_dir: Path, older_than: float) -> list[Path]:
     return found
 
 
-async def remove_stale_parts(store: ResourceStore, *, older_than: float = PART_STALE_AFTER_S) -> list[Path]:
-    """删掉 ``resources`` 目录里自己留下的下载临时文件 (本程序命名、放了超过一天、资源表没登记); 返回删掉的."""
-    base = store.tree_root("resources")
-    if base is None:
-        return []
-    found = await asyncio.to_thread(_stale_parts, base, older_than)
-    registered = await store.registered_paths([p.relative_to(base).as_posix() for p in found])
-    removed: list[Path] = []
-    size = 0
-    for path in found:
-        if path.relative_to(base).as_posix() in registered:
-            continue
+def _delete(paths: list[Path]) -> list[tuple[Path, int]]:
+    done: list[tuple[Path, int]] = []
+    for path in paths:
         try:
-            bytes_ = path.stat().st_size
+            size = path.stat().st_size
             path.unlink()
         except OSError as exc:
             logger.warning("stale download temp not removed", path=str(path), error=str(exc))
             continue
-        removed.append(path)
-        size += bytes_
+        done.append((path, size))
+    return done
+
+
+def _sizes(paths: list[Path]) -> int:
+    total = 0
+    for path in paths:
+        with suppress(OSError):
+            total += path.stat().st_size
+    return total
+
+
+async def remove_stale_parts(store: ResourceStore, *, older_than: float = PART_STALE_AFTER_S) -> list[Path]:
+    """删掉 ``resources`` 目录里自己留下的下载临时文件 (本程序命名、放了超过一天、资源表没登记); 返回删掉的.
+
+    直接删除不可找回: 资源表读不出时一个不删; 一次要删的超过 ``MAX_FILES`` 个或 ``MAX_BYTES`` 字节时只记警告.
+    """
+    base = store.tree_root("resources")
+    if base is None:
+        return []
+    found = await asyncio.to_thread(_stale_parts, base, older_than)
+    if not found:
+        return []
+    try:
+        registered = await store.registered_paths([p.relative_to(base).as_posix() for p in found])
+    except (OSError, SQLAlchemyError) as exc:
+        logger.warning("resource table unreadable, stale download temps kept", count=len(found), error=str(exc))
+        return []
+    doomed = [p for p in found if p.relative_to(base).as_posix() not in registered]
+    total = await asyncio.to_thread(_sizes, doomed)
+    if len(doomed) > MAX_FILES or total > MAX_BYTES:
+        logger.warning(
+            "unusually many stale download temps, none removed", count=len(doomed), bytes=total, directory=str(base)
+        )
+        return []
+    removed = await asyncio.to_thread(_delete, doomed)
     if removed:
-        logger.info("stale download temp files removed", count=len(removed), bytes=size)
-    return removed
+        logger.info(
+            "stale download temp files removed",
+            count=len(removed),
+            bytes=sum(size for _, size in removed),
+            files=[f"{path.relative_to(base).as_posix()} ({size})" for path, size in removed],
+        )
+    return [path for path, _ in removed]
 
 
 async def scan_placeholders(store: ResourceStore, repo: Repository, config: ConfigManager) -> None:

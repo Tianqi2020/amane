@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from amane.config.manager import ScrapingConfig
 from amane.db.models import Resource
@@ -165,3 +166,28 @@ async def test_shared_url_mark_is_lifted_only_when_no_longer_shared(
 
     marked = {r.url for r in await resource_store.list_all() if META_PLACEHOLDER in (r.meta or {})}
     assert marked == {"http://x/still-in-snapshots.jpg", "http://x/by-hand.jpg"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", ["unreadable_table", "too_many", "too_big"])
+async def test_temps_are_kept_when_in_doubt(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trouble: str
+) -> None:
+    base = tmp_path / "resources"
+    old = time.time() - 2 * 24 * 3600
+    paths = [base / "a1" / f"{_NAME}.{_UUID}.part.{n}" for n in ("jpg", "png")]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"xx")
+        os.utime(path, (old, old))
+    if trouble == "unreadable_table":
+
+        async def broken(_paths: list[str]) -> set[str]:
+            raise SQLAlchemyError("locked")
+
+        monkeypatch.setattr(resource_store, "registered_paths", broken)
+    else:
+        monkeypatch.setattr(daily_upkeep, "MAX_FILES" if trouble == "too_many" else "MAX_BYTES", 1)
+
+    assert await remove_stale_parts(resource_store) == []
+    assert all(p.exists() for p in paths)
