@@ -28,6 +28,7 @@ import type { TaskListItem } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TaskLogView } from "@/components/log/task-log-view";
 import { TaskResultPanel } from "@/components/task/task-result-panel";
+import { FailedRejudgeUndo } from "@/components/reviews/failed-rejudge-undo"; // (fork)
 import { RevertWithdrawButton } from "@/components/undo/auto-reverts";
 import { TaskWarnings } from "@/components/task/task-warnings"; // (fork)
 import { formatDuration } from "@/lib/format-duration";
@@ -156,6 +157,10 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
           taskId={task.id}
           rescueFailures={detail.rescue_failures ?? []}
         />
+      ) : null}
+
+      {task.type === "review_rejudge" && task.status === "failed" ? (
+        <FailedRejudgeUndo taskId={task.id} />
       ) : null}
 
       {task.status === "queued" && (task.retry_attempt ?? 0) > 0 ? (

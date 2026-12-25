@@ -11,6 +11,7 @@ import {
   listImageReviewGroupsQueryKey,
   listImageReviewsQueryKey,
   listNfoReviewsQueryKey,
+  listRejudgeLogOptions,
   listRejudgeLogQueryKey,
   listSeriesFolderReviewsQueryKey,
   listUnmaskRecordsQueryKey,
@@ -281,7 +282,9 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
 
   // 最近一次执行完的任务与它实际改动的行数: 结果处的「撤销本次」用 (渲染时推出, 不在 effect 里设状态).
   const taskResult = task.data?.result;
-  const finished =
+  // (fork) 中途失败 / 取消的任务: 已经改过的行照样能整批撤销
+  const failedRows = useRejudgeLogCount(taskStatus === "failed" ? taskId : null);
+  const done =
     taskId != null &&
     taskStatus === "done" &&
     taskId !== dismissedTask &&
@@ -292,6 +295,11 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
           applied: Object.values(taskResult.applied ?? {}).reduce((sum, n) => sum + n, 0),
         }
       : null;
+  const finished =
+    done ??
+    (taskId != null && taskId !== dismissedTask && failedRows > 0
+      ? { taskId, applied: failedRows }
+      : null);
 
   return {
     preview,
@@ -310,6 +318,15 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
     execute: (opts: RejudgeOptions) => executeMutation.mutate(opts),
     clearError: () => setError(null),
   };
+}
+
+/** (fork) 这次任务还没撤销的重审日志条数 (中途失败、取消的任务结果里没有行数, 撤销入口按它给). */
+export function useRejudgeLogCount(taskId: number | null): number {
+  const logs = useQuery({
+    ...listRejudgeLogOptions({ query: { task_id: taskId ?? 0, include_undone: false, limit: 1 } }),
+    enabled: taskId != null,
+  });
+  return logs.data?.total ?? 0;
 }
 
 /**
