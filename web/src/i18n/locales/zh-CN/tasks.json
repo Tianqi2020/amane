@@ -60,7 +60,21 @@
     "badge": "完成, 有 {{times}} 处问题",
     "title": "做完了, 但有问题",
     "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
-    "redoFailed": "重做失败项"
+    "redoFailed": "重做失败项",
+    "imageStep": {
+      "cover": "封面没下到",
+      "poster": "海报没下到",
+      "stills": "剧照没下全"
+    },
+    "imageCause": {
+      "network": "{{site}}: 连不上",
+      "http": "{{site}}: 服务器返回 {{status}}",
+      "gone": "{{site}}: 来源上已经没有这张图",
+      "broken": "{{site}}: 下到的不是完好的图",
+      "rejected": "{{site}}: 下到的图不采用",
+      "unknown": "{{site}}: 原因见任务日志",
+      "stillsCount": "{{reason}} ({{number}} 张)"
+    }
   },
   "empty": "暂无任务",
   "listLoadFailed": "任务列表加载失败",

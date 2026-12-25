@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 RESULT_KEY = "_warnings"
 
@@ -19,6 +19,9 @@ class TaskWarning(BaseModel):
     """对哪个对象 (番号、演员名、文件名等)."""
     reason: str
     count: int = 1
+    code: str = ""
+    """界面按它取中英文案 (``params`` 填进去); 空 = 直接显示 ``step`` / ``reason``."""
+    params: dict[str, str] = Field(default_factory=dict)
 
 
 def merge_into(result: dict | None, warnings: Iterable[TaskWarning]) -> dict | None:

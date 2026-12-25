@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 import structlog
 from structlog.contextvars import bind_contextvars
 
-from .. import failures
+from .. import failures, task_issues
 from ..aggregate import (
     ALL_FIELDS,
     SCALAR_FIELDS,
@@ -212,6 +212,7 @@ from ..utils.refusal import is_translation_refusal
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from . import (
     backfill_run,
+    image_missing,  # (fork)
     site_failures,  # (fork)
 )
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
@@ -1388,6 +1389,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
         images_materialized = False
+        cover_missing = False  # (fork) 写库后据此记「封面没下到」
         covers_checked: str | None = None  # (fork) 这次比对过的 DUGA 封面
         image_inputs: str | None = None  # (fork) 这次物化的输入 (聚合给的候选), 物化成功写库后记进第二层
         # (Q235) 用缓存重刮 (use_cache 含 metadata, 含按部分重刮) 时, 本地已有同网址的完好图片直接复用, 不再对每张图发 HEAD 核对远端;
@@ -1565,7 +1567,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     covers_checked = covers_input  # (fork) 原封面或 DUGA 图一时没下到的不算比过, 之后再试
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
-            except Exception:
+                cover_missing = materialized.cover_missing
+            except Exception as exc:
+                task_issues.warn("图片没处理成", payload.number, exc)  # (fork)
                 current().warning(
                     "image materialization failed, keeping raw urls", number=payload.number, exc_info=True
                 )
@@ -1932,9 +1936,29 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 skip_reasons=result.skip_reasons,
             )
         found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
+        missing = (  # (fork) 图片来源给了地址、最终没下到: 记问题, 网络类的过一会只重做图片
+            await image_missing.find_missing(
+                self._resource_store,
+                kinds=images_hot.scraping.download_resources,
+                cover_missing=cover_missing,
+                thumbs=meta.thumb_urls,
+                posters=meta.poster_urls,
+                stills=meta.extrafanart_urls or {},
+                sources=result.metadata.item_sources,
+                locked=set(meta.locked_fields),
+            )
+            if images_materialized
+            else []
+        )
+        image_missing.report_missing(payload.number, missing)
+        retry = None
+        if sb is None:
+            retry = site_failures.scrape_retry(payload, found, partial=True) or image_missing.images_retry(
+                payload, missing
+            )
         return TaskResult(
             success=True,
-            retry=None if sb is not None else site_failures.scrape_retry(payload, found, partial=True),
+            retry=retry,
             result=ScrapeResult(
                 metadata_id=meta.id,
                 field_sources=result.field_sources,

@@ -77,7 +77,21 @@
     "badge": "Done, {{times}} problems",
     "title": "Finished with problems",
     "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
-    "redoFailed": "Redo failed items"
+    "redoFailed": "Redo failed items",
+    "imageStep": {
+      "cover": "Cover not downloaded",
+      "poster": "Poster not downloaded",
+      "stills": "Stills incomplete"
+    },
+    "imageCause": {
+      "network": "{{site}}: could not connect",
+      "http": "{{site}}: server returned {{status}}",
+      "gone": "{{site}}: the image is no longer available",
+      "broken": "{{site}}: the download is not an intact image",
+      "rejected": "{{site}}: the downloaded image was not adopted",
+      "unknown": "{{site}}: see the task log",
+      "stillsCount": "{{reason}} ({{number}} images)"
+    }
   },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",
