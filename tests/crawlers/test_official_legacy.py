@@ -113,3 +113,17 @@ async def test_archived_page_listing_this_number_but_unparsed_is_a_parse_error(
     with pytest.raises(SourceError) as error:
         await WaybackOfficialCrawler(client)._scrape(f"https://web.archive.org/web/20200101000000id_/{_URL}")
     assert error.value.reason is reason
+
+
+def test_expand_button_and_placeholder_are_not_values() -> None:
+    """「----」加展开按钮的栏是空的; 值本身做成按钮样式的照取."""
+    button = '<ul><li>----</li></ul><div class="btn-more detail-toggle-btn"><span>すべての出演女優を見る</span></div>'
+    body = (
+        _row("女優", button)
+        + _row("監督", button)
+        + _row("発売日", '<div class="btn-p-wrapper"><p class="btn-p__txt">2020/11/25</p></div>')
+        + _row("品番", "ZZZ001")
+    )
+    meta = OfficialCrawler.parse_detail_page(f"<html>{body}</html>", _URL)
+    assert meta is not None
+    assert (meta.actors, meta.directors, meta.release) == ([], [], "2020-11-25")

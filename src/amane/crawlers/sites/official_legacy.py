@@ -56,6 +56,8 @@ _BODY_TEXT = (
 """正文文字: 不含容器里的小标题 (「作品コメント」)."""
 #: 不是简介的行: 规格 (收录时间 / 发售日 / 品番)、价格、「※」开头的站方告示 (延期道歉等).
 _NOT_PLOT_LINE = re.compile(r"^(?:※|(?:収録時間|発売日|品番)\s*[：:]|[\d,]+円\s*(?:[（(]税込[）)]|[+＋]税))")
+_UI_TEXT = './/text()[not(ancestor::button or ancestor::*[contains(@class,"btn-more") or contains(@class,"toggle")])]'
+"""栏里的值文字: 不含展开 / 收起按钮 (「すべての出演女優を見る」); 有的版式值本身是按钮样式 (``btn-p``), 那种照取."""
 
 
 def _clean(text: str) -> str:
@@ -81,7 +83,7 @@ def _first(rows: dict[str, list[SelectorList[Selector]]], *labels: str) -> Selec
 def _text(cell: SelectorList[Selector] | None) -> str:
     if cell is None:
         return ""
-    text = _clean(" ".join(cell.xpath(".//text()").getall()))
+    text = _clean(" ".join(cell.xpath(_UI_TEXT).getall()))
     return "" if _PLACEHOLDER.fullmatch(text) else text
 
 
