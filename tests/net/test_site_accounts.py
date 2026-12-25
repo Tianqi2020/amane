@@ -17,10 +17,11 @@ from amane.crawlers.models import FetchOptions, SearchQuery
 from amane.crawlers.sites.javdb import JAVDB_LOGIN_PROBE, JavDBCrawler
 from amane.enums import BrowserMode
 from amane.net.errors import FailureReason, RequestError, SourceError
+from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters, WebClient
 from amane.net.proxy_pool import BLOCK_LADDER, ExitHealth, ExitRouter
 from amane.net.site_accounts import AccountPicker
-from amane.net.site_session import SessionStore, bound_session
+from amane.net.site_session import SessionStore, account_bound, bound_session
 from tests.helpers import stub_web_session
 from tests.net.test_http import _StubResponse
 
@@ -256,9 +257,13 @@ async def test_unbound_requests_use_the_primary_account(rig: Rig) -> None:
     assert proxy == MAIN_EXIT and cookies[LOGIN] == "MAIN-FAKE"
 
 
-def test_account_with_an_unknown_exit_gets_no_scrapes(rig: Rig) -> None:
-    rig.build({"b": _account(exits=["gone"])})
-    assert [s.site for s in rig.picker().candidates()] == ["javdb"]
+@pytest.mark.asyncio
+async def test_account_with_an_unknown_exit_gets_no_scrapes(rig: Rig) -> None:
+    rig.build({"b": _account(exits=["gone"]), "c": _account("C")})
+    assert [s.site for s in rig.picker().candidates()] == ["javdb", "javdb@c"]
+    with account_bound("javdb@b"), pytest.raises(ExitsUnavailable):  # 不能带着它的 cookie 从主账号的 IP 发出
+        await rig.client.get_html(f"https://{HOST}/v/abc")
+    assert rig.site.calls == []
 
 
 def test_accounts_survive_surfshark_nodes(rig: Rig) -> None:

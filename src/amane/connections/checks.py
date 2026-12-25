@@ -16,6 +16,7 @@ import structlog
 from ..crawlers.base import Crawler
 from ..crawlers.login_probe import LoginCheck, LoginState, check_login
 from ..net.anon_wall import anon_walls
+from ..net.proxy_pool import login_exit
 from ..net.site_session import account_bound
 from .collector import login_cookie_state
 from .log import TRIGGER_MANUAL, TRIGGER_SCHEDULED, connection_log
@@ -61,6 +62,10 @@ def skip_reason(runtime: AppRuntime, site: LoginSite, now: float, *, manual: boo
 
 async def check_site(runtime: AppRuntime, site: LoginSite, trigger: str = TRIGGER_SCHEDULED) -> str | None:
     """检查一个站; 返回跳过原因 (没发请求) 或 ``None`` (已检查并记录)."""
+    if not site.enabled:
+        return "account_disabled"
+    if site.account is not None and login_exit(runtime.config.hot, site.site, site.account) is None:
+        return "unknown_exit"  # 带着它的 cookie 从别的 IP 发出会掉登录
     now = time.time()
     cfg = site.entry(runtime.config.hot.scraping.site_config.get(site.site))
     has_cookie, _expired, _ = login_cookie_state(site, cfg, now)

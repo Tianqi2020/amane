@@ -165,7 +165,9 @@ async def test_login_window_uses_the_account_login_exit_and_profile(client: Http
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_login_window_exit_matches_the_scraping_exit(client: HttpxClient, app: FastAPI) -> None:
+async def test_login_window_exit_matches_the_scraping_exit(
+    client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await _setup(client)
     hot = app.state.runtime.config.hot
     main, other = login_exit(hot, "javdb", None), login_exit(hot, "javdb", "b")
@@ -173,19 +175,35 @@ async def test_login_window_exit_matches_the_scraping_exit(client: HttpxClient, 
     assert main is not None and main.proxy == hot.network.proxy
     await _patch(client, accounts={"b": {"exits": ["gone"], "login_username": "U", "login_password": "P"}})
     assert (await client.post(f"{JAVDB}/login", params=B)).json()["detail"] == "unknown_exit"
+    # 带着它的 cookie 从主账号的 IP 发出会掉登录: 登录检查一个请求也不发
+    seen: list[str] = []
+
+    async def request(_method: str, url: str, **_kwargs: Any) -> Any:
+        seen.append(url)
+        raise AssertionError(url)
+
+    monkeypatch.setattr(app.state.runtime.web_client, "request", request)
+    refused = await client.post(f"{JAVDB}/cookies/test", params=B)
+    assert refused.status_code == 422 and refused.json()["detail"] == "unknown_exit"
+    row = (await client.post("connections/site:javdb@b/check")).json()
+    assert (row["level"], row["code"], seen) == ("warn", "account_exit_missing", [])
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_connections_page_has_one_row_per_enabled_account(client: HttpxClient, app: FastAPI) -> None:
+async def test_connections_page_has_one_row_per_account(client: HttpxClient, app: FastAPI) -> None:
     await _setup(client)
     app.state.runtime.sessions.trip_login("javdb@b")
     rows = {i["id"]: i for i in (await client.get("connections")).json()["items"]}
     main, other = rows["site:javdb"], rows["site:javdb@b"]
     assert (main["name"], main["account"], other["name"], other["account"]) == ("javdb", None, "javdb", "b")
     assert other["level"] == "error" and main["level"] != "error"
+    assert (await _patch(client, accounts={"c": {"exits": ["direct"]}})).status_code == 200
+    fresh = {i["id"]: i for i in (await client.get("connections")).json()["items"]}["site:javdb@c"]
+    assert (fresh["level"], fresh["code"]) == ("warn", "account_unused")
     assert (await _patch(client, accounts={"b": {"enabled": False}})).status_code == 200
-    rows = {i["id"] for i in (await client.get("connections")).json()["items"]}
-    assert "site:javdb@b" not in rows
+    rows = {i["id"]: i for i in (await client.get("connections")).json()["items"]}
+    off = rows["site:javdb@b"]  # 仍列出, 才能在那一行里改回来
+    assert (off["level"], off["code"], "test" in off["actions"]) == ("off", "disabled", False)
     disabled = await client.post(f"{JAVDB}/cookies/test", params=B)
     assert disabled.status_code == 409
 

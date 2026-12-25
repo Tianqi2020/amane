@@ -626,7 +626,7 @@ class ExitRouter:
         if plan is None or host is None:
             return None
         if plan.accounts:  # (fork) 多账号站: 绑定的账号固定它的出口
-            return await self._account_lease(plan, self._bound_exit(plan), host)
+            return await self._account_lease(plan, self._bound_exit(plan, host), host)
         pinned = _PIN.get()
         if pinned is not None:
             return self._lease(plan, pinned, host, pinned=True)
@@ -644,14 +644,15 @@ class ExitRouter:
                 await asyncio.sleep(wait)
         raise _cooling_error(host, 0.0, down=down)
 
-    def _bound_exit(self, plan: SitePlan) -> ExitSpec:
-        """(fork) 当前刮削绑定的账号的出口; 没绑定 (连通性检查、不经刮削入口的请求等) 走主账号的."""
+    def _bound_exit(self, plan: SitePlan, host: str) -> ExitSpec:
+        """(fork) 当前刮削绑定的账号的出口; 没绑定 (连通性检查、不经刮削入口的请求等) 走主账号的. 绑定的账号没有可用的出口时拒绝:
+        请求带的是它的 cookie, 不能从主账号的 IP 发出."""
         key = bound_session.get()
-        if key is not None and split_account_key(key)[0] in plan.sites:
-            spec = self._account_exits.get(key)
-            if spec is not None:
-                return spec
-        return plan.exits[0]
+        if key is None or split_account_key(key)[0] not in plan.sites:
+            return plan.exits[0]
+        if (spec := self._account_exits.get(key)) is None:
+            raise _cooling_error(host, 0.0, down=True)
+        return spec
 
     async def _account_lease(self, plan: SitePlan, spec: ExitSpec, host: str) -> ExitLease:
         """(fork) 账号固定的出口: 冷却 / 不可达在 ``ALL_COOLING_WAIT_MAX`` 秒内就等 (计入排队时间), 否则抛 ``ExitsUnavailable``; 不换出口."""

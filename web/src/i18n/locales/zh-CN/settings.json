@@ -4739,7 +4739,8 @@
       "noMarker": "无法判断: 页面里没有找到登录标记 (站点页面可能已改版)",
       "suspended": "账号停用到 {{until}}, 届时自动恢复；本次没有发请求, 期间重新导入 Cookie 无效",
       "sent": "本次请求带上的 Cookie: {{names}}"
-    }
+    },
+    "accountDisabled": "这个账号已停用, 先启用并保存"
   },
   "restartPending": {
     "banner": "有 {{count}} 项设置要重启后才生效: {{names}}",

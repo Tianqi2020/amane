@@ -16,6 +16,7 @@ from ..crawlers.r18dev_version import mirror_version
 from ..forum.hub import TARGET_KEY
 from ..media_server import MediaServerAuthError, MediaServerClient, MediaServerError
 from ..net.anon_wall import anon_walls
+from ..net.proxy_pool import login_exit
 from ..release import ReleaseSnapshot
 from ..version import get_version
 from .log import KEY_INVALID, KEY_OK, connection_log
@@ -132,6 +133,9 @@ def _login_item(
     facts = LoginFacts(
         now=now,
         in_use=site.site in used,
+        enabled=site.enabled,
+        extra_account=site.account is not None,
+        exit_missing=site.account is not None and login_exit(runtime.config.hot, site.site, site.account) is None,
         has_cookie=has_cookie,
         had_cookie_before=log.had_cookie(key) or credentials,
         cookie_expires_at=expires_at,
@@ -148,7 +152,7 @@ def _login_item(
     )
     verdict = judge_login_site(facts)
     actions = ["import_cookie"]
-    if site.probe is not None:
+    if site.probe is not None and site.enabled:
         actions.insert(0, "test")
     if site.form is not None and site.probe is not None:
         actions.insert(0, "login")

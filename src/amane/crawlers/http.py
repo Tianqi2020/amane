@@ -996,14 +996,14 @@ class HttpClient:
     @asynccontextmanager
     async def _render_slot(self, url: str) -> AsyncGenerator[None]:
         """渲染占的并发名额 (先过该主机的独占段); 通道对象没有 ``slot`` / ``host_exclusive`` (测试替身) 时不占."""
+        if self._session is not self._own_session:  # (fork) 浏览器走主账号的代理: 别的账号的登录态不能从那里发
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="browser unavailable for this account")
         slot = getattr(self._web, "slot", None)
         manager: Any = slot(url) if callable(slot) else None
         if manager is None or not hasattr(manager, "__aenter__"):
             if asyncio.iscoroutine(manager):
                 manager.close()
             manager = None
-        if self._session is not self._own_session:  # (fork) 浏览器走主账号的代理: 别的账号的登录态不能从那里发
-            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="browser unavailable for this account")
         exclusive = getattr(self._web, "host_exclusive", None)
         async with AsyncExitStack() as stack:
             # 等独占段、等并发名额都是在站点门前排队: 记进本任务的排队数 (任务层让位, ``concurrency/net_activity``), 否则 N 个任务挤在

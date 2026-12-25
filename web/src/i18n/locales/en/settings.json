@@ -4749,7 +4749,8 @@
       "sent": "Cookies sent with this request: {{names}}"
     },
     "imported_one": "siteCookie.imported",
-    "imported_other": "siteCookie.imported"
+    "imported_other": "siteCookie.imported",
+    "accountDisabled": "This account is disabled. Enable it and save first"
   },
   "restartPending": {
     "banner": "{{count}} settings take effect after a restart: {{names}}",

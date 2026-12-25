@@ -176,6 +176,8 @@ async def test_site_login(
     entry = _entry(_site_config(config, site), account)
     if isinstance(entry, SiteAccount) and not entry.enabled:
         raise HTTPException(status_code=409, detail="account_disabled")
+    if account is not None and login_exit(config.hot, site, account) is None:
+        raise HTTPException(status_code=422, detail="unknown_exit")
     key = account_key(site, account)
     cls = registry.get(site)
     assert cls is not None

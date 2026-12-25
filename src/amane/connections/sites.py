@@ -31,6 +31,8 @@ class LoginSite:
     form: LoginForm | None
     account: str | None = None
     """(fork) 多账号站的其他账号名; 主账号为 ``None``."""
+    enabled: bool = True
+    """(fork) 其他账号可以停用: 状态页仍列出 (要在那一行里改回来), 不做登录检查."""
 
     @property
     def key(self) -> str:
@@ -69,13 +71,13 @@ def login_sites() -> list[LoginSite]:
 
 
 def login_targets(configs: Mapping[str, SiteConfig]) -> list[LoginSite]:
-    """(fork) ``login_sites`` 加上多账号站里启用的其他账号 (排在所属站后面)."""
+    """(fork) ``login_sites`` 加上多账号站的其他账号 (排在所属站后面)."""
     out: list[LoginSite] = []
     for site in login_sites():
         out.append(site)
         cfg = configs.get(site.site) if site.site in SITES_WITH_ACCOUNTS else None
         if cfg is not None:
-            out.extend(replace(site, account=name) for name, account in cfg.accounts.items() if account.enabled)
+            out.extend(replace(site, account=name, enabled=account.enabled) for name, account in cfg.accounts.items())
     return out
 
 

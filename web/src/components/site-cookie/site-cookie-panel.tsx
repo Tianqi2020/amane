@@ -81,7 +81,12 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
     ...testSiteLoginMutation(),
     onError: (err) =>
       notifications.show({
-        message: extractErrorMessage(err, t("siteCookie.testFailed")),
+        message: ((message) =>
+          message.includes("unknown_exit")
+            ? t("siteCookie.login.unknownExit")
+            : message.includes("account_disabled")
+              ? t("siteCookie.accountDisabled")
+              : message)(extractErrorMessage(err, t("siteCookie.testFailed"))),
         color: "red",
       }),
   });

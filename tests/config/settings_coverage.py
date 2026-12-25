@@ -331,7 +331,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "scraping.site_config.*.accounts.*.enabled": (
         f"{_ACCOUNTS}::test_without_other_accounts_nothing_is_bound",
-        f"{_ACCOUNT_ROUTES}::test_connections_page_has_one_row_per_enabled_account",
+        f"{_ACCOUNT_ROUTES}::test_connections_page_has_one_row_per_account",
     ),
     "scraping.site_config.*.accounts.*.exits": (
         f"{_ACCOUNTS}::test_scrapes_alternate_and_never_mix_accounts",
