@@ -11,9 +11,15 @@ from pathlib import Path
 
 import pytest
 
+from amane.db import backup_judge
 from amane.db import backup_retention as br
+from amane.db.backup_check import check_backup
+from amane.db.backup_entries import Removals, lost_pins, read_entries
 from amane.db.backup_retention import RetentionPolicy, apply_retention, plan_retention
+from amane.db.models import Actor, FacetKind, MediaFile
 from amane.db.raw_archive import set_archive_dir
+from amane.db.removal_log import recorded_removals
+from amane.db.repository import Repository
 from amane.db.sqlite_migrate import backup_sqlite_database
 
 FIRST = datetime(2026, 6, 1, 10, tzinfo=UTC)
@@ -128,3 +134,289 @@ def test_first_startup_backup_of_another_database_is_still_a_first_run(folder: F
     result = folder.clean(19)
 
     assert result.deleted and br.WarningCode.RECORDS_DAMAGED not in _codes(result)
+
+
+# ==================== 记录丢了: 封存 ====================
+
+BOTH = ("pins.json", "pins-copy.json")
+ALL = (*BOTH, "cleanup-log.jsonl", "verified.json")
+
+
+def _markers(folder: Folder) -> set[str]:
+    found = [*folder.data.glob("*.sealed"), *folder.root.rglob("*.sealed")]
+    return {p.name.removesuffix(".sealed") for p in found}
+
+
+@pytest.mark.parametrize("kill", [BOTH, (*BOTH, "verified.json"), ALL, ("verified.json",)])
+def test_lost_records_seal_what_is_there_and_new_ones_follow_the_rules(folder: Folder, kill: tuple[str, ...]) -> None:
+    folder.run(0, 30)
+    there = [p for p in folder.made.values() if p.is_file()]
+    for name in kill:
+        (folder.root / name).unlink()
+
+    results = folder.run(30, 75)
+
+    assert all(p.is_file() for p in there)
+    assert {p.name for p in there} <= _markers(folder)
+    assert {br.WarningCode.RECORDS_DAMAGED, br.WarningCode.SEALED} <= _codes(results[0])
+    later = [p for day, p in folder.made.items() if day >= 31]
+    assert any(not p.is_file() for p in later), "新做的照平时规则清"
+    entries = {e.name: e for e in folder.plan(74).entries}
+    for path in there:
+        assert br.KeepReason.SEALED in entries[path.relative_to(folder.data).as_posix()].reasons
+
+
+def test_one_intact_record_is_used_and_nothing_is_sealed(folder: Folder) -> None:
+    folder.run(0, 30)
+    (folder.root / "pins.json").unlink()
+
+    results = folder.run(30, 33)
+
+    assert not results[0].deleted and results[1].deleted
+    assert not _markers(folder)
+
+
+def test_trash_present_when_records_are_lost_is_never_erased(folder: Folder) -> None:
+    folder.run(0, 30)
+    for name in BOTH:
+        (folder.root / name).unlink()
+    before = {item.path for item in br.backup_trash.listing(folder.root)}
+
+    results = folder.run(30, 60)
+
+    assert before and all(path.is_file() for path in before)
+    assert any(r.purged for r in results), "之后移走的照常满 7 天删"
+
+
+def test_sealed_backups_do_not_count_toward_the_total_cap(folder: Folder) -> None:
+    folder.run(0, 12)
+    for name in BOTH:
+        (folder.root / name).unlink()
+    folder.run(12, 13)
+    size = folder.made[12].stat().st_size
+    cap = RetentionPolicy(max_total_gb=size * 3.5 / 1024**3)
+
+    folder.add(13)
+    plan = folder.plan(13, cap)
+
+    assert br.WarningCode.OVER_LIMIT not in _codes(plan) and not plan.main_over
+
+
+@pytest.mark.parametrize("survivor", ["state", "marker"])
+def test_either_the_state_or_the_marker_is_enough(folder: Folder, survivor: str) -> None:
+    folder.run(0, 30)
+    for name in BOTH:
+        (folder.root / name).unlink()
+    folder.run(30, 31)
+    full = folder.made[4]
+    if survivor == "state":
+        for marker in folder.root.rglob("*.sealed"):
+            marker.unlink()
+    else:
+        (folder.root / "pins-copy.json").unlink()
+        (folder.root / "pins.json").unlink()
+        (folder.root / "cleanup-log.jsonl").unlink()
+
+    folder.run(31, 60)
+
+    assert full.is_file()
+    assert br.KeepReason.SEALED in next(e for e in folder.plan(59).entries if e.item.path == full).reasons
+
+
+def test_killed_before_the_state_was_saved_still_seals(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder.run(0, 30)
+    (folder.root / "verified.json").unlink()
+    there = [p for p in folder.made.values() if p.is_file()]
+
+    def die(*_: object, **__: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(br, "_checked", die)
+        folder.add(30)
+        with pytest.raises(KeyboardInterrupt):
+            folder.clean(30)
+    folder.run(31, 50)
+
+    assert all(p.is_file() for p in there)
+
+
+# ==================== 一般 2、3: 弃置后加回, 同番号的另一个版本 ====================
+
+
+def test_a_discard_pack_from_before_the_film_came_back_explains_nothing() -> None:
+    packed = FIRST + timedelta(days=7)
+    removals = Removals(discarded={"N-1": packed})
+
+    assert removals.explains("metadata", "N-1", FIRST + timedelta(days=6))
+    assert not removals.explains("metadata", "N-1", FIRST + timedelta(days=11))
+
+
+def test_another_version_of_the_same_number_is_its_own_film(tmp_path: Path) -> None:
+    backups = []
+    for day, variants in enumerate((("", "VR"), ("",))):
+        path = tmp_path / f"{day}.bak"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE metadata (id INTEGER, number TEXT, variant TEXT)")
+            conn.executemany("INSERT INTO metadata VALUES (1, 'N-1', ?)", [(v,) for v in variants])
+            conn.commit()
+        backups.append((path.name, FIRST + timedelta(days=day), read_entries(path)))
+
+    pins = lost_pins(backups, Removals(), {})
+
+    assert "metadata~lost" in pins["0.bak"].tables
+
+
+# ==================== 一般 4、6 ====================
+
+
+def test_every_backup_in_a_trash_folder_is_checked_before_erasing(folder: Folder) -> None:
+    folder.run(0, 12, {})
+    (first, second) = br.backup_trash.listing(folder.root)[:2]
+    extra = first.folder / "backups" / "amane.db.z-only-copy-20260301T100000Z.bak"
+    folder.build(extra, {"metadata": 60})
+
+    results = folder.run(12, 25, {})
+
+    assert extra.is_file()
+    assert br.WarningCode.TRASH_UNIQUE in _codes(results[-1])
+    assert not second.folder.exists()
+
+
+def test_two_cleanups_never_share_a_trash_folder(tmp_path: Path) -> None:
+    root = tmp_path / "backups"
+    first = br.backup_trash.new_folder(root, FIRST)
+    second = br.backup_trash.new_folder(root, FIRST)
+
+    assert first != second and first.is_dir() and second.is_dir()
+
+
+@pytest.mark.parametrize("change", ["counts-one-more-column", "column-renamed"])
+def test_a_changed_column_set_is_not_damage_or_loss(
+    folder: Folder, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    def make(day: int, column: str) -> Path:
+        path = folder.add(day, {})
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("DROP TABLE actors")
+            conn.execute(f"CREATE TABLE actors (id INTEGER, name TEXT, {column} TEXT)")
+            conn.executemany("INSERT INTO actors VALUES (?, ?, 'x')", [(i, f"a{i}") for i in range(50)])
+            conn.commit()
+        when = (FIRST + timedelta(days=day)).timestamp()
+        os.utime(path, (when, when))
+        br.write_manifest(path, check_backup(path))
+        return path
+
+    for day in range(6):
+        make(day, "overview")
+        folder.clean(day)
+    if change == "counts-one-more-column":
+        columns = backup_judge.FILLED_COLUMNS
+        monkeypatch.setitem(columns, "actors", (*columns["actors"], "name"))
+        (folder.root / "verified.json").write_text("{}", encoding="utf-8")
+        last = make(6, "overview")
+    else:
+        last = make(6, "bio")
+
+    result = folder.clean(6)
+
+    assert not _codes(result) & {br.WarningCode.FAILED_CHECK, br.WarningCode.DROPPED, br.WarningCode.REDUCED}
+    assert result.deleted and last.is_file()
+
+
+# ==================== 严重 4: 正常删除都登记 ====================
+
+
+def _recorded(repo: Repository, table: str) -> set[str]:
+    return set(recorded_removals(repo_dir(repo), {}).removed.get(table, {}))
+
+
+def repo_dir(repo: Repository) -> Path:
+    return Path(str(repo._engine.url.database)).parent
+
+
+@pytest.fixture
+def archived(repo: Repository):
+    set_archive_dir(repo_dir(repo) / "archive")
+    yield repo
+    set_archive_dir(None)
+
+
+@pytest.mark.asyncio
+async def test_clearing_empty_entries_is_on_record(archived: Repository) -> None:
+    async with archived._session() as session:
+        session.add(Actor(name="示例演员甲"))
+        await session.commit()
+
+    await archived.delete_orphan_facets()
+
+    assert len(_recorded(archived, "actors")) == 1
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_actor_is_on_record(archived: Repository) -> None:
+    async with archived._session() as session:
+        actor = Actor(name="示例演员乙")
+        session.add(actor)
+        await session.commit()
+        await session.refresh(actor)
+    assert actor.id is not None
+
+    await archived.batch_delete_facets(FacetKind.ACTOR, [actor.id])
+
+    assert len(_recorded(archived, "actors")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["missing-on-disk", "library-removed"])
+async def test_removing_media_rows_is_on_record(archived: Repository, tmp_path: Path, how: str) -> None:
+    library = await archived.create_library("示例库", str(tmp_path / "lib"))
+    assert library.id is not None
+    async with archived._session() as session:
+        path = str(tmp_path / "lib" / "a.mp4")
+        media = MediaFile(path=path, path_key=path, library_id=library.id)
+        session.add(media)
+        await session.commit()
+        await session.refresh(media)
+    assert media.id is not None
+
+    if how == "missing-on-disk":
+        assert await archived.delete_missing_media_file(media.id, media.path)
+    else:
+        assert await archived.delete_library(library.id) == 1
+
+    assert len(_recorded(archived, "media_files")) == 1
+
+
+# ==================== 移到一半断电留下的 -wal, 同一秒的两份 ====================
+
+
+@pytest.mark.parametrize("main_in_trash", [True, False])
+def test_a_wal_left_behind_is_never_moved_away_on_its_own(folder: Folder, main_in_trash: bool) -> None:
+    folder.run(0, 12, {})
+    moved = br.backup_trash.listing(folder.root)[0]
+    name = next((moved.folder / "backups").glob("*.bak")).name
+    wal = folder.root / f"{name}-wal"
+    wal.write_bytes(b"x" * 64)
+    old = (FIRST - timedelta(days=30)).timestamp()
+    os.utime(wal, (old, old))
+    if not main_in_trash:
+        (moved.folder / "backups" / name).rename(folder.data / "elsewhere")
+
+    folder.clean(11)
+
+    assert wal.is_file() is not main_in_trash
+    assert (moved.folder / "backups" / f"{name}-wal").is_file() is main_in_trash
+
+
+def test_two_backups_made_in_the_same_second(folder: Folder) -> None:
+    for day in range(12):
+        first = folder.add(day, {})
+        twin = first.with_name(first.name.replace("pre-", "manual-"))
+        assert twin != first
+        shutil.copy2(first, twin)
+        folder.clean(day)
+
+    trashed = br.backup_trash.listing(folder.root)
+    assert trashed and len({t.folder for t in trashed}) == len(trashed)
+    assert list(folder.root.glob("*.bak"))

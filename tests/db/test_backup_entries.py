@@ -353,19 +353,17 @@ def test_whatever_is_damaged_the_only_complete_backup_stays(dipped: Path, tmp_pa
         later = _clean_on(data, 10)
         assert (data / "backups" / whole).is_file(), broken
         lost = "ok" not in (pins, copy)
-        assert (br.WarningCode.PINS_LOST in {w.code for w in later.warnings}) is lost, broken
-        assert bool(later.deleted) is not lost, "补齐了就恢复清理, 两份都没了要等用户"
+        assert (br.WarningCode.SEALED in {w.code for w in later.warnings}) is lost, broken
+        assert bool(later.deleted) is not lost, "补齐了就恢复清理; 两份都没了就封存, 新做的还不足 3 份不清"
 
 
-def test_rebuilt_pins_keep_the_fullest_backup_after_the_user_resumes(dipped: Path, tmp_path: Path) -> None:
+def test_with_every_record_lost_the_fullest_backup_is_sealed(dipped: Path, tmp_path: Path) -> None:
     data = tmp_path / "data"
     shutil.copytree(dipped, data)
     for name in FILES:
         (data / "backups" / name).unlink()
-    _clean_on(data, 9)
-    br.confirm_lost(data)
 
-    for day in range(9, 12):
+    for day in range(9, 20):
         _dated(data, day, metadata=10, reviews=97)
         _clean_on(data, day)
 

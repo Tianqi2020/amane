@@ -25,7 +25,7 @@ SUFFIX = ".ids.gz"
 TOTAL = 20
 STEP = 5
 _QUERIES = {
-    "metadata": "SELECT number, number FROM metadata",
+    "metadata": "SELECT {film}, number FROM metadata",
     "media_files": "SELECT {key}, path FROM media_files",
     "actors": "SELECT {key}, name FROM actors",
 }
@@ -36,6 +36,11 @@ type Entries = dict[str, dict[str, str]]
 def entry_key(row_id: object, created_at: object) -> str:
     """编号会重发: 编号和创建时间都相同才算同一条."""
     return f"{row_id}@{str(created_at or '')[:19].replace('T', ' ')}"
+
+
+def film_key(number: object, variant: object) -> str:
+    """影片按番号加版本认: 同番号的两个版本是两部."""
+    return f"{number}|{variant}" if variant else str(number)
 
 
 def as_time(value: object) -> datetime | None:
@@ -58,19 +63,19 @@ class Removals:
     removed: dict[str, dict[str, datetime]] = field(default_factory=dict)
     """``{表: {条目: 最后一次记下的时间}}``."""
     discarded: dict[str, datetime] = field(default_factory=dict)
-    """弃置包里的番号与打包时间; 打包后影片还会留一阵, 所以和第一次见到的时间比."""
+    """弃置包里的影片与打包时间; 同样只认最后一次见到之后打的包: 弃置过又加回来的, 再丢一样认得出."""
 
     def add(self, table: str, item: str, at: datetime | None) -> None:
         if at is not None:
             known = self.removed.setdefault(table, {})
             known[item] = max(at, known.get(item, at))
 
-    def explains(self, table: str, item: str, first_seen: datetime, last_seen: datetime) -> bool:
+    def explains(self, table: str, item: str, last_seen: datetime) -> bool:
         at = self.removed.get(table, {}).get(item)
         if at is not None and at + _CLOCK_SLACK >= last_seen:
             return True
         packed = self.discarded.get(item) if table == "metadata" else None
-        return packed is not None and packed + _CLOCK_SLACK >= first_seen
+        return packed is not None and packed + _CLOCK_SLACK >= last_seen
 
 
 def sidecar(backup: Path) -> Path:
@@ -99,8 +104,13 @@ def read_entries(database: Path) -> Entries:
             key = (
                 "id || '@' || substr(replace(created_at, 'T', ' '), 1, 19)" if "created_at" in columns else "id || '@'"
             )
+            film = (
+                "number || CASE WHEN variant != '' THEN '|' || variant ELSE '' END"
+                if "variant" in columns
+                else "number"
+            )
             try:
-                found[table] = {str(k): str(label) for k, label in conn.execute(query.format(key=key))}
+                found[table] = {str(k): str(label) for k, label in conn.execute(query.format(key=key, film=film))}
             except sqlite3.OperationalError:
                 continue
         if "actors" in found:
@@ -236,6 +246,7 @@ def lost_pins(
             continue
         newest = series[-1][2]
         first: dict[str, int] = {}
+        """条目最早在哪一份里: 挑能顶几条就顶几条时用."""
         last: dict[str, int] = {}
         for index, (_, _, entries) in enumerate(series[:-1]):
             for item in entries[table].keys() - newest[table].keys():
@@ -244,7 +255,7 @@ def lost_pins(
         merges = Merges(newest) if table == "actors" and last else None
         for item, index in list(last.items()):
             _, seen, entries = series[index]
-            if removals.explains(table, item, series[first[item]][1], seen) or (
+            if removals.explains(table, item, seen) or (
                 merges is not None
                 and merges.explain(entries[table][item], entries.get("actor_facts", {}).get(item), seen)
             ):
@@ -290,7 +301,7 @@ def only_here(
         found.extend(
             entries[table][item]
             for item in sorted(rest)
-            if not removals.explains(table, item, seen, seen)
+            if not removals.explains(table, item, seen)
             and not (
                 merges is not None
                 and merges.explain(entries[table][item], entries.get("actor_facts", {}).get(item), seen)
@@ -302,4 +313,4 @@ def only_here(
 def recorded_count(table: str, before: Entries, after: Entries, removals: Removals, seen: datetime) -> int:
     """从 ``before`` 到 ``after`` 不见了的条目里有据可查的条数."""
     gone = before.get(table, {}).keys() - after.get(table, {}).keys()
-    return sum(removals.explains(table, item, seen, seen) for item in gone)
+    return sum(removals.explains(table, item, seen) for item in gone)

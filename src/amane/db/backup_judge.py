@@ -121,6 +121,12 @@ def _table_rows(key: str, rows: Mapping[str, int]) -> int:
     return rows.get(key.partition("#")[0], 0)
 
 
+def dropped_column(key: str, rows: Mapping[str, int]) -> bool:
+    """``表#列``: 表还在、这一份没数这一列 (库结构改名或删掉了它, 或那时还没数), 没法比."""
+    table, separator, _ = key.partition("#")
+    return bool(separator) and key not in rows and table in rows
+
+
 def _without_deleted_rows(key: str, after: int, rows_before: int, now: Mapping[str, int]) -> int:
     """``表#列`` 比的是字段被清空: 整行删掉带走的值不算 (删行另有规则)."""
     return after + max(0, rows_before - _table_rows(key, now)) if "#" in key else after
@@ -134,13 +140,11 @@ def judge(
     highs: Mapping[str, High] | None = None,
     removed: Collection[str] = (),
     by_entry: Collection[str] = (),
-    strict: bool = False,
 ) -> Judgement:
     """``candidates`` 是同一个库的.
 
     ``ignore``: ``{表: 不再拿来比的备份名}`` (用户确认过). ``highs``: 记下的历史最大.
     ``removed``: 迁移脚本里写明删掉或改名的表, 库版本不同时不见了不算变少.
-    ``strict``: 钉住记录丢了、正在重算: 比历史最大少一行也钉住.
     """
     ignore = ignore or {}
     ordered = sorted(candidates, key=lambda c: (c.when, c.name))
@@ -159,6 +163,9 @@ def judge(
         lost: dict[str, tuple[int, int]] = {}
         quiet: dict[str, tuple[int, int]] = {}
         for table, (before, source) in list(reference.items()):
+            if dropped_column(table, item.rows):
+                del reference[table]
+                continue
             if table in item.rows:
                 after = item.rows[table]
                 gone = False
@@ -194,7 +201,12 @@ def judge(
                         lost[table] = (count, 0)
         # 历史最大: 只钉住和提醒, 不改这份的判定 (否则确认之前后面每一份都算变少, 清理就停了)
         for table in sorted(set(result.highs) | set(computed)):
-            if table in noise or table in by_entry or item.name in ignore.get(table, ()):
+            if (
+                table in noise
+                or table in by_entry
+                or item.name in ignore.get(table, ())
+                or dropped_column(table, item.rows)
+            ):
                 continue
             seen = [h for h in (result.highs.get(table), computed.get(table)) if h is not None and h.when < item.when]
             if not seen:
@@ -205,7 +217,7 @@ def judge(
             if table not in item.rows and table in removed:
                 continue
             fewer = high.count - after
-            if (_lost_fraction(high.count, after) and fewer >= MIN_LOST_ROWS) or (strict and fewer > 0):
+            if _lost_fraction(high.count, after) and fewer >= MIN_LOST_ROWS:
                 holder = high.name
                 if holder not in names:
                     near = [c for c in goods.get(table, []) if c.name not in ignore.get(table, ())]

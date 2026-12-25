@@ -457,7 +457,9 @@
       "future": "Dated in the future: kept, not counted",
       "time_unknown": "Time unknown: kept, not counted",
       "too_few_good": "Fewer than 3 complete backups of this database, nothing deleted",
-      "pins_lost": "Cleanup records incomplete, nothing removed this round"
+      "records_damaged": "Cleanup records do not match, nothing removed this round",
+      "sealed": "Sealed after records were lost: never moved or deleted",
+      "pin_missing": "A pinned or sealed backup of this database cannot be found, nothing removed"
     },
     "drop": {
       "expired": "Expired, moved out at next cleanup",
@@ -494,12 +496,13 @@
       "backups_is_link": "The backups folder is a link (junction) to another place, so cleanup stops entirely. It resumes once it is a normal folder",
       "reduced": "Content shrank: table {{table}} of {{target}} has {{after}} rows against {{before}}, and there is no earlier good backup to pin",
       "too_few_good": "{{target}}: fewer than 3 complete backups, nothing is deleted for this database this time",
-      "pins_lost": "Both pin records are gone; pins and highest row counts were recomputed from the remaining backups and may be incomplete. Cleanup is paused: check the backup list, then resume",
-      "pin_missing": "A pinned backup is not visible: {{target}}. The record is kept; put the file back",
+      "pin_missing": "A pinned backup cannot be found: {{target}}. Put it back; nothing of that database is removed until it is found",
       "main_over": "Over the size cap {{target}}. Other databases were trimmed first; daily and weekly copies of the main database follow from {{day}}. Raise the cap to keep them",
       "records_damaged": "Cleanup record {{target}} is missing, damaged or cannot be written, so nothing is removed this round. Backups continue; it was restored from the intact copy where possible and cleanup resumes next round",
       "trash_unique": "{{target}}: due in the trash folder, but it holds entries found nowhere else or could not be checked, so it stays",
-      "low_disk": "Only {{target}} of disk space left (under 20 GB). The trash folder is not emptied early"
+      "low_disk": "Only {{target}} of disk space left (under 20 GB). The trash folder is not emptied early",
+      "sealed": "Cleanup records were lost, so the backups present then are sealed ({{target}} now): the program never moves or deletes them and they do not count toward the size cap. Move them out one by one under \"Sealed backups\"",
+      "sealed_missing": "A sealed backup cannot be found: {{target}}. Put it back; nothing of that database is removed until it is found"
     },
     "disabled": "Automatic backup and cleanup are off.",
     "empty": "No database backups yet",
@@ -548,7 +551,6 @@
     "lostTable": "{{value}} (entries missing without a record)",
     "filledTable": "{{table}} with {{column}} filled",
     "lossOnly": "Backups can reveal lost data, not data changed to wrong values.",
-    "resume": "Resume cleanup",
     "cause": {
       "nfo_field_reviews": "Common cause: older versions deleted machine verdict rows on re-import or recompute once a field no longer conflicted. Rows you chose yourself are kept.",
       "actor_field_reviews": "Common cause: pending rows are removed when a recompute resolves the conflict. Handled rows do not decrease.",
@@ -557,7 +559,23 @@
     "recorded": "{{value}} of them have a deletion record.",
     "trash": "Trash folder: {{value}} backups, {{size}}",
     "trashNote": "Not counted in the size cap. Deleted for good when due, the oldest earlier above 30 GB. To use one within 7 days, move the file back to where it was.",
-    "trashItem": "{{path}} (was {{file}}) · {{size}} · deleted {{time}}"
+    "trashItem": "{{path}} (was {{file}}) · {{size}} · deleted {{time}}",
+    "sealed": {
+      "title": "Sealed backups: {{value}}, {{size}}",
+      "note": "When pin records or check results are lost with no intact copy to restore from, every backup present then is sealed: the program never moves or deletes them and they do not count toward the size cap; newer backups are cleaned as usual. Move them out one by one to free space.",
+      "item": "{{name}} · {{size}} · sealed {{time}} · records that did not match: {{cause}}",
+      "seen": "Got it",
+      "forget": "Stop looking",
+      "remove": "Move out",
+      "removeTitle": "Move this sealed backup out",
+      "removeNote": "Moved to the trash folder and deleted after 7 days. Until then, move the file back to where it was.",
+      "removeFailed": "Not moved; review the refreshed list and try again",
+      "onlyEntries": "{{table}} only in this backup: {{value}}, for example {{samples}}",
+      "moreRows": "{{table}}: {{rows}} rows here, at most {{others}} in other backups",
+      "noOnlyEntries": "Every movie, video file and actor entry is also in another backup.",
+      "partlyChecked": "Only movie, video file and actor entries and row counts were compared; other content (such as edited fields) cannot be checked.",
+      "notChecked": "It cannot be checked what this backup holds that no other one does."
+    }
   },
   "backfill": {
     "title": "Missing-item lookups",

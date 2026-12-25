@@ -13,8 +13,9 @@
 
 删除前的保险: 只有核对通过 (能打开、``PRAGMA quick_check`` 通过、里面有表) 的备份参与分层; 一个库没有任何一份通过时,
 这个库一份都不删; 没通过的、检查不了的、做完不到 10 分钟的不删; 删之前先把记录写进 ``backups/cleanup-log.jsonl``
-并落盘. 时间在未来或看不出来的留着, 不占名额, 不参与任何比较. 状态或清理记录有任何一样对不上, 整轮一份都不删
-(``backup_state``).
+并落盘. 时间在未来或看不出来的留着, 不占名额, 不参与任何比较. 状态、清理记录、检查结果有任何一样对不上, 这一轮一份都不删
+(``backup_state``); 没有可以照着补的那种, 把在场的备份封存 (``backup_seal``): 从此不移走、不真删, 不占名额和总量,
+之后新做的照常管.
 
 内容变少的判定见 ``backup_judge``: 内容变少的照常占名额; 钉住的好备份不占名额、不删, 直到用户按表确认
 (状态见 ``backup_state``). 做备份时登记的行数、指纹、版本写在备份旁的 ``<备份>.json``, 之后检查先和它对,
@@ -54,6 +55,7 @@ from .backup_entries import (
     Entries,
     Removals,
     export_lost,
+    film_key,
     load_entries,
     lost_pins,
     only_here,
@@ -62,13 +64,26 @@ from .backup_entries import (
     save_entries,
 )
 from .backup_files import append_line, replace_with_retry, write_atomic, write_json
-from .backup_judge import NOISE_TABLES, Candidate, Judgement, Pin, Verdict, judge, merge_pin
-from .backup_seal import SEAL_SUFFIX
+from .backup_judge import NOISE_TABLES, Candidate, Judgement, Pin, Verdict, dropped_column, judge, merge_pin
+from .backup_seal import (
+    SEAL_SUFFIX,
+    Seal,
+    find_markers,
+    marker_path,
+    merge_markers,
+    print_data,
+    print_of,
+    same_file,
+    seal_data,
+    write_marker,
+)
 from .backup_state import (
     LOG_FILE,
     PINS_FILE,
     STATE_FILES,
+    VERIFIED_FILE,
     State,
+    cache_readable,
     declared_removals,
     ensure_state,
     ignores_data,
@@ -82,7 +97,6 @@ from .removal_log import recorded_removals
 logger = structlog.get_logger()
 
 BACKUP_DIRNAME = "backups"
-VERIFIED_FILE = "verified.json"
 LAST_RUN_FILE = "last-run.json"
 CONFIRMED_FILE = "confirmed.json"
 MANIFEST_SUFFIX = ".json"
@@ -125,6 +139,7 @@ _EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
 _OWN_PART = re.compile(r"(?P<db>[^\\/]+?\.db)\.pre-migrate-.+-\d{8}T\d{12}Z\.bak\.part")
 """只认 ``backup_sqlite_database`` 自己起名的半成品."""
 _STAMP = re.compile(r"(\d{8})T(\d{4}(?:\d{2})?)\d*Z")
+_TRASH_REL = f"{BACKUP_DIRNAME}/{backup_trash.TRASH_DIRNAME}/"
 
 _APPLY_LOCK = threading.Lock()
 _CACHE_LOCK = threading.RLock()
@@ -169,7 +184,9 @@ class KeepReason(StrEnum):
     FUTURE = "future"
     TIME_UNKNOWN = "time_unknown"
     TOO_FEW_GOOD = "too_few_good"
-    PINS_LOST = "pins_lost"
+    RECORDS_DAMAGED = "records_damaged"
+    SEALED = "sealed"
+    PIN_MISSING = "pin_missing"
 
 
 class DropReason(StrEnum):
@@ -189,8 +206,10 @@ class WarningCode(StrEnum):
     """内容变少了; ``target`` 是为此钉住的那份."""
     REDUCED = "reduced"
     """内容变少了, 但前面没有可钉的好备份; ``target`` 是变少的那份."""
-    PINS_LOST = "pins_lost"
-    """两份状态都没了, 钉住与历史最大是从现存备份重算的; 用户确认前不删."""
+    SEALED = "sealed"
+    """记录丢了, 当时在场的备份封存了; ``target`` 是份数."""
+    SEALED_MISSING = "sealed_missing"
+    """封存的那份找不到了."""
     RECORDS_DAMAGED = "records_damaged"
     """``target`` 这份记录缺了、坏了或写不进: 这一轮一份都不删."""
     MAIN_OVER = "main_over"
@@ -200,7 +219,7 @@ class WarningCode(StrEnum):
     LOW_DISK = "low_disk"
     """``target`` 是剩余空间."""
     PIN_MISSING = "pin_missing"
-    """钉住的那份这次看不见."""
+    """钉住的那份找不到了 (改名、挪位置认得出的不算); 那个库先不清."""
     TOO_FEW_GOOD = "too_few_good"
     """``target`` 是库名."""
     LIVE_DROPPED = "live_dropped"
@@ -581,7 +600,11 @@ def _against_manifest(path: Path, check: CheckResult) -> CheckResult:
     saved = _manifest(path)
     if check.state not in (CheckState.OK, CheckState.EMPTY) or saved is None:
         return check
-    differ = [name for name, now in (("rows", check.rows), ("version", check.version)) if saved.get(name) != now]
+    # 有值行数只比两边都数了的列: 以后多数一列、某列改名删掉, 旧登记不算对不上
+    counted = {k for k in {*saved["rows"], *check.rows} if "#" not in k or (k in saved["rows"] and k in check.rows)}
+    differ = ["rows"] if any(saved["rows"].get(k) != check.rows.get(k) for k in counted) else []
+    if saved.get("version") != check.version:
+        differ.append("version")
     if saved.get("sha256"):
         if check.sha256 is None:
             return replace(check, state=CheckState.UNKNOWN, detail="digest not readable")
@@ -622,10 +645,10 @@ def _removals(data_dir: Path) -> Removals:
     try:
         uri = f"{(data_dir / _MAIN_DB).resolve().as_uri()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as conn:
-            packed = {
-                str(n): str(at)
-                for n, at in conn.execute("SELECT number, max(written_at) FROM discard_packs GROUP BY 1")
-            }
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(discard_packs)")}
+            variant = "variant" if "variant" in columns else "''"
+            query = f"SELECT number, {variant}, max(written_at) FROM discard_packs GROUP BY 1, 2"
+            packed = {film_key(n, v): str(at) for n, v, at in conn.execute(query)}
     except OSError, sqlite3.Error:
         pass
     return recorded_removals(data_dir, packed)
@@ -661,6 +684,100 @@ def _by_entry(
             judged.pins[rel] = replace(pin, recorded=count)
     for rel, pin in lost_pins(backups, removals, ignore, keep_rows if export else None).items():
         judged.pins[rel] = merge_pin(judged.pins.get(rel), pin)
+
+
+@dataclass
+class _Followed:
+    missing_pins: list[str] = field(default_factory=list)
+    missing_sealed: list[str] = field(default_factory=list)
+    moved: list[tuple[str, str]] = field(default_factory=list)
+    """``(原来的相对路径, 现在的)``."""
+
+
+def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult | None], state: State) -> _Followed:
+    """钉住和封存的备份改名、挪了位置时按指纹找到它, 把钉子与封存转过去 (改 ``state``); 找不到的列出来."""
+    by_rel = {f.rel: f for f in found}
+    databases, _ = _files(data_dir)
+
+    def digest(path: Path) -> str | None:
+        check = checks.get(path)
+        return check.sha256 if check is not None and check.sha256 else digest_of(path)
+
+    result = _Followed()
+    expected = set(state.pins) | {rel for rel, seal in state.sealed.items() if not seal.released}
+    for rel in sorted(expected):
+        seal = state.sealed.get(rel)
+        mark = state.prints.get(rel) or (seal.mark if seal else None)
+        here = rel in by_rel
+        in_place = (here or rel.startswith(_TRASH_REL)) and _regular(data_dir / rel) is not None
+        if in_place and (mark is None or same_file(data_dir / rel, mark, digest)):
+            continue
+        db = _database_of(Path(rel).name, databases)
+        same = (
+            []
+            if mark is None
+            else [f for f in found if f.rel != rel and f.item.db == db and same_file(f.item.path, mark, digest)]
+        )
+        if not same:
+            (result.missing_pins if rel in state.pins else result.missing_sealed).append(rel)
+            continue
+        pin = state.pins.get(rel)
+        for other in same:  # 认不准是哪一份时都钉住: 只会多留
+            if pin is not None:
+                state.pins[other.rel] = merge_pin(state.pins.get(other.rel), pin)
+                if mark is not None:
+                    state.prints[other.rel] = mark
+            if seal is not None:
+                state.sealed[other.rel] = replace(seal, released=False)
+            result.moved.append((rel, other.rel))
+        if not here:
+            state.pins.pop(rel, None)
+            state.sealed.pop(rel, None)
+            state.prints.pop(rel, None)
+    return result
+
+
+def _seal_targets(data_dir: Path, found: list[_Found]) -> list[str]:
+    """在场的全部备份, 回收文件夹里的也算."""
+    trashed = backup_trash.listing(data_dir / BACKUP_DIRNAME)
+    return [f.rel for f in found] + [
+        path.relative_to(data_dir).as_posix() for item in trashed for path in item.mains if path.name.endswith(".bak")
+    ]
+
+
+def _seal_all(data_dir: Path, found: list[_Found], state: State, now: datetime) -> list[str]:
+    """把在场的备份记为封存 (改 ``state``), 返回它们的相对路径."""
+    targets = _seal_targets(data_dir, found)
+    for rel in targets:
+        old = state.sealed.get(rel)
+        if old is None:
+            state.sealed[rel] = Seal(now, state.damaged, print_of(data_dir / rel))
+        else:
+            state.sealed[rel] = replace(old, released=False, mark=old.mark or print_of(data_dir / rel))
+    return targets
+
+
+def _mark_sealed(data_dir: Path, rel: str, seal: Seal) -> None:
+    """标记与清理记录各记一笔; 写不进只记警告 (状态文件里还有)."""
+    try:
+        write_marker(data_dir / rel, seal)
+        _append_log(data_dir, {"event": "sealed", "time": datetime.now(UTC).isoformat(timespec="seconds"),
+                               "file": rel, **seal_data(seal)})  # fmt: skip
+    except OSError:
+        logger.warning("sealed backup not marked", file=rel, exc_info=True)
+
+
+def _record_moves(data_dir: Path, followed: _Followed, state: State) -> None:
+    for old, new in followed.moved:
+        try:
+            _append_log(data_dir, {"event": "moved", "time": datetime.now(UTC).isoformat(timespec="seconds"),
+                                   "from": old, "file": new})  # fmt: skip
+            if (seal := state.sealed.get(new)) is not None:
+                write_marker(data_dir / new, seal)
+            if old not in state.sealed and _regular(data_dir / old) is None:
+                marker_path(data_dir / old).unlink(missing_ok=True)  # 跟着改过去了, 原处的标记不用了
+        except OSError:
+            logger.warning("moved backup not recorded", file=new, exc_info=True)
 
 
 @dataclass
@@ -702,7 +819,6 @@ def _judge(
             candidates,
             # 每一份都有清单的表才按条目比
             by_entry=set.intersection(*(set(e) for e in listed)) if listed else (),
-            strict=state.lost,
             noise=NOISE_TABLES.get(db, {}),
             ignore=ignores.get(db),
             highs=state.highs.get(db),
@@ -785,7 +901,7 @@ def _full(
         check = checks[path]
         rows = None if check is None else check.rows
         short = rows is not None and any(
-            backup.item.when >= at and (before - rows.get(table, 0)) * 20 >= before
+            backup.item.when >= at and not dropped_column(table, rows) and (before - rows.get(table, 0)) * 20 >= before
             for at, table, before in lows.get(backup.item.db, ())
         )
         if path in complete and not short:
@@ -802,14 +918,16 @@ def _plan(
     judged: Judgement,
     records: State,
     live: dict[str, dict[str, int] | None],
+    followed: _Followed,
 ) -> RetentionPlan:
     trim_main = records.over_since is not None and now - records.over_since >= OVER_NOTICE
-    paused = records.lost or bool(records.damaged)
+    paused = records.seal_needed or bool(records.damaged)
+    sealed = {f.item.path for f in found if f.rel in records.sealed}
     good: list[BackupItem] = []
     complete: dict[str, set[Path]] = {}
     for backup in found:
         check = checks[backup.item.path]
-        if backup.odd is not None:
+        if backup.odd is not None or backup.item.path in sealed:  # 封存的不占名额和总量
             continue
         if check is not None and check.state is CheckState.OK:
             good.append(replace(backup.item, digest=check.sha256, held=backup.rel in judged.pins))
@@ -827,9 +945,11 @@ def _plan(
         trim_main=trim_main,
         complete=set().union(*complete.values()),
         full=_full(found, checks, judged.pins, set().union(*complete.values())),
-        other_bytes=sum(f.item.size for f in found if f.item.path not in counted),
+        other_bytes=sum(f.item.size for f in found if f.item.path not in counted | sealed),
     )
-    verified_dbs = {item.db for item in good}
+    verified_dbs = {item.db for item in good} | {
+        f.item.db for f in found if f.item.path in sealed and (c := checks[f.item.path]) and c.state is CheckState.OK
+    }
     too_few = {db for db in {f.item.db for f in found} if len(complete.get(db, ())) < policy.min_good}
     warnings: list[RetentionWarning] = []
     blocked: dict[str, KeepReason] = {}
@@ -843,6 +963,10 @@ def _plan(
             for table, (before, after) in shrunk_tables(db, check.rows, counts).items():
                 blocked[db] = KeepReason.LIVE_DROPPED
                 warnings.append(RetentionWarning(WarningCode.LIVE_DROPPED, db, table, before, after, backup.item.when))
+    databases = {f.item.db for f in found}
+    for rel in (*followed.missing_pins, *followed.missing_sealed):
+        if (db := _database_of(Path(rel).name, databases)) is not None:
+            blocked[db] = KeepReason.PIN_MISSING
     names_db = {backup.rel: backup.item.db for backup in found}
     entries: list[PlanEntry] = []
     for backup in sorted(found, key=lambda f: (f.item.db, -f.item.when.timestamp(), f.rel)):
@@ -851,6 +975,8 @@ def _plan(
         state = None if check is None else check.state
         reasons = list(selection.keep.get(path, []))
         drop = selection.drop.get(path)
+        if path in sealed:
+            reasons.append(KeepReason.SEALED)
         if state in (CheckState.BAD, CheckState.EMPTY):
             reasons.append(KeepReason.FAILED_CHECK)
             warnings.append(RetentionWarning(WarningCode.FAILED_CHECK, backup.rel))
@@ -869,7 +995,7 @@ def _plan(
             reasons.append(blocked[backup.item.db])
         verdict = judged.verdicts.get(backup.rel)
         if paused and drop is not None:
-            reasons.append(KeepReason.PINS_LOST)
+            reasons.append(KeepReason.RECORDS_DAMAGED)
         if backup.item.db in too_few and drop is not None:
             reasons.append(KeepReason.TOO_FEW_GOOD)
         pin = judged.pins.get(backup.rel)
@@ -918,11 +1044,11 @@ def _plan(
                 for table, (before, after) in shrunk.items()
             )
     warnings.extend(RetentionWarning(WarningCode.RECORDS_DAMAGED, name) for name in records.damaged)
-    if records.lost:
-        warnings.append(RetentionWarning(WarningCode.PINS_LOST, PINS_FILE))
-    warnings.extend(
-        RetentionWarning(WarningCode.PIN_MISSING, rel) for rel in sorted(judged.pins) if rel not in names_db
-    )
+    count = sum(not seal.released for seal in records.sealed.values())
+    if count and (records.notice or records.seal_needed):
+        warnings.append(RetentionWarning(WarningCode.SEALED, str(count)))
+    warnings.extend(RetentionWarning(WarningCode.PIN_MISSING, rel) for rel in followed.missing_pins)
+    warnings.extend(RetentionWarning(WarningCode.SEALED_MISSING, rel) for rel in followed.missing_sealed)
     blocked_dbs = {e.item.db for e in entries if KeepReason.TOO_FEW_GOOD in e.reasons}
     warnings.extend(RetentionWarning(WarningCode.TOO_FEW_GOOD, db) for db in sorted(blocked_dbs))
     cap = f"{policy.max_total_gb:g} GB"
@@ -972,6 +1098,7 @@ def ensure_records(data_dir: Path) -> None:
 def _load(data_dir: Path) -> tuple[State, dict[str, dict[str, set[str]]]]:
     root = data_dir / BACKUP_DIRNAME
     state = load_state(root, started=_started(data_dir))
+    merge_markers(state.sealed, find_markers(data_dir, BACKUP_DIRNAME))
     if _unlistable(root):
         state.damaged = (*state.damaged, BACKUP_DIRNAME)
         state.busy = True
@@ -1003,8 +1130,11 @@ def _preview(data_dir: Path, now: datetime) -> _Preview:
 def _planned(
     view: _Preview, data_dir: Path, policy: RetentionPolicy, now: datetime, tz: tzinfo | None
 ) -> tuple[RetentionPlan, State]:
+    if view.state.seal_needed:  # 下一次清理会封存; 现在就照封存了算
+        _seal_all(data_dir, view.found, view.state, now)
+    followed = _follow(data_dir, view.found, view.checks, view.state)
     judged = _judge(data_dir, view.found, view.checks, view.state, view.ignores, view.lists)
-    plan = _plan(view.found, view.checks, policy, now, tz, judged.judgement, view.state, view.live)
+    plan = _plan(view.found, view.checks, policy, now, tz, judged.judgement, view.state, view.live, followed)
     return plan, judged.state
 
 
@@ -1100,22 +1230,25 @@ def _unlistable(directory: Path) -> bool:
     return False
 
 
-def confirm_lost(data_dir: Path) -> None:
-    """用户看过备份明细后放行「两份状态都没了」: 重算出来的钉子与历史最大从此算数."""
-    if not _APPLY_LOCK.acquire(blocking=False):
-        raise ConfirmError("busy")
-    try:
-        view = _preview(data_dir, datetime.now(UTC))
-        if view.state.busy:
-            raise ConfirmError("busy")
-        if not view.state.lost:
-            raise ConfirmError("changed")
-        state = _judge(data_dir, view.found, view.checks, view.state, view.ignores, view.lists).state
-        state.lost = False
-        _append_log(data_dir, {"event": "lost_confirmed", "time": datetime.now(UTC).isoformat(timespec="seconds")})
-        save_state(data_dir / BACKUP_DIRNAME, state)
-    finally:
-        _APPLY_LOCK.release()
+def _fill_prints(data_dir: Path, state: State, checks: dict[Path, CheckResult | None]) -> None:
+    """钉住和封存的记下指纹: 改名、挪位置后靠它认. 已经记过的不改 (原处换了内容要看得出来)."""
+    state.prints = {rel: mark for rel, mark in state.prints.items() if rel in state.pins}
+    for rel in state.pins:
+        path = data_dir / rel
+        if rel not in state.prints and _regular(path) is not None:
+            check = checks.get(path)
+            sha256 = check.sha256 if check is not None and check.sha256 else digest_of(path)
+            if mark := print_of(path, sha256):
+                state.prints[rel] = mark
+    for rel, seal in list(state.sealed.items()):
+        path = data_dir / rel
+        if seal.released or (seal.mark is not None and seal.mark.sha256) or path not in checks:
+            continue
+        check = checks[path]
+        sha256 = check.sha256 if check is not None and check.sha256 else digest_of(path)
+        if (mark := print_of(path, sha256)) and (seal.mark is None or mark.size == seal.mark.size):
+            state.sealed[rel] = replace(seal, mark=mark)
+            _mark_sealed(data_dir, rel, state.sealed[rel])
 
 
 def _record_state(
@@ -1129,7 +1262,9 @@ def _record_state(
     try:
         for rel, pin in state.pins.items():
             if rel not in saved.pins or saved.pins[rel].tables != pin.tables:
-                _append_log(data_dir, {"event": "pinned", "time": stamp, "file": rel, **pin_data(pin)})
+                mark = state.prints.get(rel)
+                record = {"event": "pinned", "time": stamp, "file": rel, **pin_data(pin)}
+                _append_log(data_dir, record | ({"print": print_data(mark)} if mark else {}))
         for name in bad:
             if name not in saved.reported:
                 _append_log(data_dir, {"event": "bad", "time": stamp, "file": name})
@@ -1141,6 +1276,7 @@ def _record_state(
             state.over_since = state.over_since or now
         elif not any(e.drop_reason is DropReason.OVER_LIMIT and e.item.db == _MAIN_DB for e in plan.entries):
             state.over_since = None
+        state.checked = state.checked or (data_dir / BACKUP_DIRNAME / VERIFIED_FILE).is_file()
         save_state(data_dir / BACKUP_DIRNAME, state)
     except OSError:
         logger.warning("backup cleanup state not saved", data_dir=str(data_dir), exc_info=True)
@@ -1208,7 +1344,7 @@ def apply_retention(
         if _is_link_dir(root):
             logger.warning("backup cleanup skipped", reason="backups_is_link", data_dir=str(data_dir))
             return RetentionResult(skipped="backups_is_link")
-        if not found and not parts and not orphans:
+        if not found and not parts and not orphans and not _started(data_dir):
             return RetentionResult()
         if not _writable(root):
             logger.warning("backup cleanup skipped", reason="not_writable", data_dir=str(data_dir))
@@ -1216,8 +1352,13 @@ def apply_retention(
         result = RetentionResult()
         ensure_records(data_dir)
         saved, ignores = _load(data_dir)
-        paused = saved.lost or bool(saved.damaged)
+        sealing = saved.seal_needed and not saved.busy
+        paused = saved.seal_needed or bool(saved.damaged)
         for orphan in orphans:
+            path = orphan.item.path
+            if path.name.endswith("-wal") and orphan.item.size:
+                _rejoin_wal(data_dir, orphan)  # 里面可能有主文件还没收进去的内容: 只还给主文件, 不单独移走
+                continue
             if not paused and _unchanged(orphan):
                 _move_out(data_dir, orphan, DropReason.ORPHAN_SIDECAR, [], result, now)
         for part in parts:
@@ -1227,16 +1368,31 @@ def apply_retention(
             _settle_part(data_dir, part, result, now, paused=paused)
         if parts:
             found = _scan(data_dir, now)
+        if sealing:  # 要在重新检查之前记下: 检查会把丢了的 verified.json 写回来
+            damaged = saved.damaged
+            targets = _seal_all(data_dir, found, saved, now)
+            for rel in targets:
+                _mark_sealed(data_dir, rel, saved.sealed[rel])
+            saved.notice, saved.checked, saved.seal_needed = True, False, False
+            try:
+                save_state(root, saved)
+            except OSError:
+                logger.warning("backup cleanup state not saved", data_dir=str(data_dir), exc_info=True)
+                saved.seal_needed = True
+            result.warnings.extend(RetentionWarning(WarningCode.RECORDS_DAMAGED, name) for name in damaged)
         checks = _checked(data_dir, found, now, stop)
         if checks is None:
             result.skipped = "stopped"
             return result
 
+        followed = _follow(data_dir, found, checks, saved)
+        _record_moves(data_dir, followed, saved)
         lists = _entry_lists(found, checks, repair=True)
         live = _live_counts(data_dir, found, _latest(found, checks))
         judged = _judge(data_dir, found, checks, saved, ignores, lists, export=True)
-        plan = _plan(found, checks, policy, now, tz, judged.judgement, judged.state, live)
+        plan = _plan(found, checks, policy, now, tz, judged.judgement, judged.state, live, followed)
         result.warnings.extend(plan.warnings)
+        _fill_prints(data_dir, judged.state, checks)
         if not _record_state(data_dir, plan, judged.state, saved, judged.judgement.noise, now):  # 先记下再移走
             paused = True
             if not saved.damaged:
@@ -1244,7 +1400,9 @@ def apply_retention(
         if not paused:
             _sweep(data_dir, plan, found, result, now, stop)
             if result.skipped is None:
-                _purge_trash(data_dir, plan, found, lists, ignores.get(_MAIN_DB, {}), result, now)
+                _purge_trash(
+                    data_dir, plan, found, lists, ignores.get(_MAIN_DB, {}), result, now, judged.state, followed
+                )
             if result.deleted or result.purged:
                 try:
                     save_state(root, judged.state)  # 记下清理记录写到了哪
@@ -1327,43 +1485,65 @@ def _purge_trash(
     ignore: dict[str, set[str]],
     result: RetentionResult,
     now: datetime,
+    state: State,
+    followed: _Followed,
 ) -> None:
-    """真删回收文件夹里满 7 天的, 超上限时从最旧的删; 删之前核对它有的条目在留下的份里都有."""
+    """真删回收文件夹里满 7 天的, 超上限时从最旧的删; 删之前核对里面每一份有的条目在留下的份里都有.
+
+    封存的、有钉住 / 封存的备份找不到的库的不删, 也不算进上限; 用户自己移走的满 7 天照删.
+    """
     root = data_dir / BACKUP_DIRNAME
     # 同一次移走的几份, 先删备份时间最旧的
     items = sorted(
         backup_trash.listing(root), key=lambda i: (i.moved_at, backup_stamp(i.path.name) or i.moved_at, i.folder.name)
     )
-    total = sum(item.size for item in items)
+    databases, _ = _files(data_dir)
+    blocked = {_database_of(Path(rel).name, databases) for rel in (*followed.missing_pins, *followed.missing_sealed)}
+
+    def held(item: backup_trash.Trashed) -> bool:
+        for path in item.mains:
+            seal = state.sealed.get(path.relative_to(data_dir).as_posix())
+            if marker_path(path).is_file() or (seal is not None and not seal.released):
+                return True
+            if path.name.endswith(".bak") and _database_of(path.name, databases) in blocked:
+                return True
+        return False
+
+    released = {item.folder for item in items if (item.folder / backup_trash.RELEASED_FILE).is_file()}
+    items = [item for item in items if not held(item)]
+    total = sum(item.size for item in items if item.folder not in released)
     if not any(now >= item.purge_at for item in items) and total <= backup_trash.MAX_BYTES:
         return
     good = {e.name for e in plan.entries if e.checked is CheckState.OK}
     kept = [f for f in found if f.rel in good and _unchanged(f)]
     kept_lists = [(f.item.when, lists[f.rel]) for f in kept if f.rel in lists]
-    databases, _ = _files(data_dir)
     removals = _removals(data_dir)
 
-    def safe(item: backup_trash.Trashed) -> bool:
-        if not item.path.name.endswith(".bak"):
+    def safe(item: backup_trash.Trashed, path: Path) -> bool:
+        if not path.name.endswith(".bak"):
             return True  # 半成品、没主的旁文件
-        db = _database_of(item.path.name, databases)
+        db = _database_of(path.name, databases)
         if db not in {f.item.db for f in kept}:
             return False
         if db != _MAIN_DB:
             return True
-        entries = load_entries(item.path)
+        entries = load_entries(path)
         if entries is None:
             try:
-                entries = read_entries(item.path)
+                entries = read_entries(path)
             except OSError, sqlite3.Error:
                 return False
-        seen = backup_stamp(item.path.name) or item.moved_at
-        return not only_here(item.file, seen, entries, kept_lists, removals, ignore)
+        seen = backup_stamp(path.name) or item.moved_at
+        name = path.relative_to(item.folder).as_posix()
+        return not only_here(name, seen, entries, kept_lists, removals, ignore)
 
     for item in items:
-        if now < item.purge_at and total <= backup_trash.MAX_BYTES:
+        if item.folder in released:
+            if now < item.purge_at:
+                continue
+        elif now < item.purge_at and total <= backup_trash.MAX_BYTES:
             continue
-        if not safe(item):
+        elif not all(safe(item, path) for path in item.mains):
             result.warnings.append(RetentionWarning(WarningCode.TRASH_UNIQUE, item.file, at=item.purge_at))
             continue
         try:
@@ -1382,7 +1562,8 @@ def _purge_trash(
             logger.warning("trashed backup not erased", file=item.file, error=str(exc))
             result.warnings.append(RetentionWarning(WarningCode.DELETE_FAILED, item.file))
             continue
-        total -= item.size
+        if item.folder not in released:
+            total -= item.size
         result.purged.append(item.file)
         logger.info("trashed backup erased", file=item.file, size_bytes=item.size)
 
@@ -1422,6 +1603,20 @@ def _orphan_sidecars(data_dir: Path, now: datetime) -> list[_Found]:
             if side is not None and _stale(side, now):
                 orphans.append(side)
     return orphans
+
+
+def _rejoin_wal(data_dir: Path, wal: _Found) -> None:
+    """主文件移走后 ``-wal`` 没跟上 (移到一半断电): 放回回收文件夹里主文件旁边. 找不到主文件就原地留着."""
+    path = wal.item.path
+    main = path.with_name(path.name.removesuffix("-wal")).relative_to(data_dir).as_posix()
+    trash = data_dir / BACKUP_DIRNAME / backup_trash.TRASH_DIRNAME
+    for folder in sorted(trash.glob("*"), reverse=True):
+        if _regular(folder / main) is not None and not os.path.lexists(folder / f"{main}-wal"):
+            try:
+                backup_trash.move_in(data_dir, folder, f"{main}-wal", path)
+            except OSError as exc:
+                logger.warning("backup wal not rejoined", file=wal.rel, error=str(exc))
+            return
 
 
 def _settle_part(data_dir: Path, part: _Found, result: RetentionResult, now: datetime, *, paused: bool) -> None:
@@ -1471,9 +1666,14 @@ def _move_out(
     """连同旁文件移进回收文件夹."""
     path = backup.item.path
     root = data_dir / BACKUP_DIRNAME
-    folder = backup_trash.new_folder(root, now)
     # 移之前再看一眼: 要移的没变, 要留的至少还有一份原样在 (半成品没有「要留的」)
     if not _unchanged(backup) or (survivors is not None and not any(_unchanged(k) for k in survivors)):
+        return
+    try:
+        folder = backup_trash.new_folder(root, now)
+    except OSError as exc:
+        logger.warning("backup delete failed", file=backup.rel, error=str(exc))
+        result.warnings.append(RetentionWarning(WarningCode.DELETE_FAILED, backup.rel))
         return
     record = {
         "time": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -1488,6 +1688,7 @@ def _move_out(
         _append_log(data_dir, record)
     except OSError as exc:
         logger.warning("backup delete skipped, cannot write log", file=backup.rel, error=str(exc))
+        backup_trash.remove_empty(folder)
         result.warnings.append(RetentionWarning(WarningCode.DELETE_FAILED, backup.rel))
         return
     try:
@@ -1674,6 +1875,12 @@ class CleanupRunner:
         try:
             rel = backup.absolute().relative_to(self.data_dir.absolute()).as_posix()
         except ValueError:
+            return
+        root = self.data_dir / BACKUP_DIRNAME
+        try:  # 检查结果丢了要留给清理去发现: 这里写回去就看不出来了
+            if not cache_readable(root / VERIFIED_FILE) and load_state(root, started=True).checked:
+                return
+        except OSError:
             return
         _remember(self.data_dir, rel, signature, check, datetime.now(UTC))
 
