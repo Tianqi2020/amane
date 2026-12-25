@@ -3057,7 +3057,7 @@ class FacetDedupConfig(SettingsModel):
     sync_nfo: bool = Field(
         default=True,
         description=(
-            "用户自己发起的合并或改名后, 同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字); "
+            "用户自己发起的合并、改名、删除分类 (含撤销) 后, 同步改写受影响影片的 NFO (片商、发行商、系列、演员、导演、标签的名字); "
             "自动排的查重与演员重算不写媒体库, 只把这些 NFO 标成「需要重写」"
         ),
     )

@@ -148,7 +148,9 @@ async def register_duplicates(repo: Repository, metadata: Metadata) -> list[int]
     return held
 
 
-def _trash_sync(video: Path, subtitles: Sequence[Path], batch: TrashBatch, library_root: Path) -> Path:
+def _trash_sync(
+    video: Path, subtitles: Sequence[Path], batch: TrashBatch, library_root: Path, done: list[tuple[Path, Path]]
+) -> Path:
     moved: list[tuple[Path, Path]] = []
     try:
         moved.extend((move_to_trash(source, batch, library_root), source) for source in (video, *subtitles))
@@ -157,6 +159,7 @@ def _trash_sync(video: Path, subtitles: Sequence[Path], batch: TrashBatch, libra
         if left := [message for message in stuck if message]:  # (fork) 放不回的写进错误
             raise OSError(f"{exc}; {'; '.join(left)}") from exc
         raise
+    done.extend((source, trashed) for trashed, source in moved)
     return moved[0][0]
 
 
@@ -235,10 +238,14 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
 
 
-def _trash_folder_sync(video: Path, folder: Path, batch: TrashBatch, library_root: Path) -> Path | None:
+def _trash_folder_sync(
+    video: Path, folder: Path, batch: TrashBatch, library_root: Path, done: list[tuple[Path, Path]]
+) -> Path | None:
     """整个文件夹移入回收目录, 返回视频的新位置; 目录跨设备无法改名时返回 None, 由调用方逐个文件挪."""
     try:
-        return move_to_trash(folder, batch, library_root) / video.name
+        trashed = move_to_trash(folder, batch, library_root)
+        done.append((folder, trashed))
+        return trashed / video.name
     except OSError as exc:
         if fsops.is_cross_device(exc):
             return None
@@ -259,6 +266,7 @@ async def trash_media_file(
     *,
     media_extensions: frozenset[str],
     number: str | None = None,
+    moved: list[tuple[Path, Path]] | None = None,
 ) -> Path:
     """把视频移入所在库根的回收目录, 返回视频的新位置.
 
@@ -266,6 +274,8 @@ async def trash_media_file(
     不是库根且在库根之内、不在保留目录, 目录名以番号 (``number``, 缺省取文件的番号) 开头, 其中 (含子目录)
     没有别的视频 (按 ``media_extensions``), 也没有别的文件行落在其下. 文件夹移走后, 它的父目录 (如系列文件夹)
     因此变空且不是库根则一并删除. 不满足时只移动视频与配套的外挂字幕.
+
+    (fork) ``moved`` 收下实际挪动的 ``(原路径, 现路径)``, 删文件行时记下, 供修改记录搬回.
 
     任一移动失败时已移走的放回原位, 抛 ``OSError``. 视频不在磁盘上抛 ``FileNotFoundError``.
     """
@@ -283,14 +293,15 @@ async def trash_media_file(
         min_file_size=library.min_file_size,
         media_extensions=media_extensions,
     )
+    done: list[tuple[Path, Path]] = moved if moved is not None else []
     folder = await asyncio.to_thread(_number_folder, video, library_root, number or media.number, scan)
     if folder is not None:
         others = await repo.list_media_files_under(library.id, str(folder)) if library.id is not None else []
         if all(other.id == media.id for other in others):
-            trashed = await asyncio.to_thread(_trash_folder_sync, video, folder, batch, library_root)
+            trashed = await asyncio.to_thread(_trash_folder_sync, video, folder, batch, library_root, done)
             if trashed is not None:
                 await prune_empty_dirs([folder.parent], library_root=library_root)
                 return trashed
     subtitles = await discover_subtitles(video, library.subtitle_extensions)
     own = await asyncio.to_thread(_own_files, video, subtitles, library.subtitle_extensions)
-    return await asyncio.to_thread(_trash_sync, video, own, batch, library_root)
+    return await asyncio.to_thread(_trash_sync, video, own, batch, library_root, done)

@@ -409,6 +409,7 @@ async def _resolve_locked(
     queue_organize = True
     scrape_task_ids: list[int] = []
     batch = TrashBatch.start(TrashBatchKind.DUPLICATE)
+    moved: list[tuple[Path, Path]] = []  # (fork) 恢复删掉的文件记录时照它搬回
     match action:
         case DuplicateAction.REPLACE:
             library = await repo.get_library(other.library_id)
@@ -416,11 +417,19 @@ async def _resolve_locked(
                 raise HTTPException(status_code=404, detail="媒体库不存在")
             try:
                 trashed = await trash_media_file(
-                    repo, other, library, batch, media_extensions=media_extensions, number=metadata.number
+                    repo,
+                    other,
+                    library,
+                    batch,
+                    media_extensions=media_extensions,
+                    number=metadata.number,
+                    moved=moved,
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await recheck_after_removal(repo, config.hot.video_info, await repo.delete_media_file(other.id))
+            await recheck_after_removal(
+                repo, config.hot.video_info, await repo.delete_media_file(other.id, moved=moved)
+            )
             finish_trash()
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.REPLACE, other_path=str(trashed))
             other = None
@@ -430,11 +439,19 @@ async def _resolve_locked(
                 raise HTTPException(status_code=404, detail="媒体库不存在")
             try:
                 trashed = await trash_media_file(
-                    repo, media, library, batch, media_extensions=media_extensions, number=metadata.number
+                    repo,
+                    media,
+                    library,
+                    batch,
+                    media_extensions=media_extensions,
+                    number=metadata.number,
+                    moved=moved,
                 )
             except OSError as exc:
                 raise HTTPException(status_code=500, detail=f"移入回收目录失败: {exc}") from exc
-            await recheck_after_removal(repo, config.hot.video_info, await repo.delete_media_file(media.id))
+            await recheck_after_removal(
+                repo, config.hot.video_info, await repo.delete_media_file(media.id, moved=moved)
+            )
             finish_trash()
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_OLD, path=str(trashed))
             queue_organize = False

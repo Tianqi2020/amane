@@ -3338,8 +3338,8 @@
         "description": "Merge confident duplicates by themselves; when off, every group waits in Review"
       },
       "sync_nfo": {
-        "label": "Rewrite NFO after merging",
-        "description": "After a merge or rename you start, rewrite the names in the affected films' NFO files (studio, publisher, series, actor). Automatic duplicate checks never write to the library; they only mark those NFO files as needing a rewrite"
+        "label": "Rewrite NFO after merging, renaming or deleting",
+        "description": "After a merge, rename or deletion you start (or undo), rewrite the names in the affected films' NFO files (studio, publisher, series, actor, director, tag). Automatic duplicate checks never write to the library; they only mark those NFO files as needing a rewrite"
       },
       "actor_name_check": {
         "label": "Check actor names when finding duplicates",

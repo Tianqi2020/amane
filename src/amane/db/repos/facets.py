@@ -1826,7 +1826,12 @@ class FacetsRepoMixin(RepositoryMixinBase):
             return change
 
     async def batch_delete_facets(
-        self, kind: FacetKind, facet_ids: Sequence[int], *, add_rule: bool = False
+        self,
+        kind: FacetKind,
+        facet_ids: Sequence[int],
+        *,
+        add_rule: bool = False,
+        removed_names: dict[str, set[int]] | None = None,  # (fork) 填入: 从影片上拿掉的名字 -> 影片
     ) -> tuple[int, int]:
         """批量删除分类, 整个批次一次写事务; ``add_rule`` 对整批统一成立.
 
@@ -1876,12 +1881,22 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     removed |= set(part)
                 elif kind in LINK_FACETS:
                     done, _missing = await delete_link_facets(
-                        session, LINK_FACETS[kind], part, add_rule=add_rule, recorder=record
+                        session,
+                        LINK_FACETS[kind],
+                        part,
+                        add_rule=add_rule,
+                        recorder=record,
+                        removed_names=removed_names,
                     )
                     removed |= set(done)
                 else:
                     done, _missing = await delete_scalar_facets(
-                        session, SCALAR_FACETS[kind], part, add_rule=add_rule, recorder=record
+                        session,
+                        SCALAR_FACETS[kind],
+                        part,
+                        add_rule=add_rule,
+                        recorder=record,
+                        removed_names=removed_names,
                     )
                     removed |= set(done)
                 await record.stage()

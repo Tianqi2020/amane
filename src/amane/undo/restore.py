@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from functools import cache
 from graphlib import CycleError, TopologicalSorter
+from itertools import batched, groupby
 from typing import Any
 
 from sqlalchemy import DateTime, text
@@ -24,6 +25,7 @@ from .capture import Recorder, recording
 from .finish import finish_restore
 from .rows import (
     delete_row,
+    delete_rows,
     find_row,
     find_rows,
     has_rowid_id,
@@ -37,6 +39,7 @@ from .rows import (
     update_row,
 )
 from .store import MASKED, ArchiveBroken, is_hidden, read_archive, undo_dir
+from .trash_back import move_back, why_absent
 
 _BOOKKEEPING = frozenset({"updated_at"})
 _ADOPT = {"libraries": "path", "media_files": "path"}
@@ -44,7 +47,14 @@ _ADOPT = {"libraries": "path", "media_files": "path"}
 _FILE_FACTS = frozenset({"id", "path", "path_key", "library_id", "oshash", "size", "created_at", "updated_at"})
 """认领现成的文件行时不动的列: 身份与磁盘上量出来的."""
 _GONE = object()
-_NAMED_COLUMNS = {"actors": "actor", "studio": "studio", "publisher": "publisher", "series": "series"}
+_NAMED_COLUMNS = {
+    "actors": "actor",
+    "directors": "director",
+    "tags": "tag",
+    "studio": "studio",
+    "publisher": "publisher",
+    "series": "series",
+}
 """NFO 里写着名字文本的影片列."""
 _USER_OWNED = frozenset({"comments", "metadata_user_tags", "media_files"})
 """同番号已重新入库时, 只把这些 (和个人评分) 接到现在的片上; 名单、审核等按现在的."""
@@ -60,6 +70,11 @@ _IDENTITY = {"metadata": "created_at", "actors": "created_at", "media_files": "c
 """编号会被复用的表: 按哪一列认是不是原来那一条 (媒体库表没有入库时间, 用路径)."""
 _USER_CHILDREN = frozenset({"comments", "metadata_user_tags", "actor_user_tags", "actor_corrections"})
 """级联删除但装着用户内容的子表: 撤回新增行时有它们挂着就不删."""
+_REWRITTEN = frozenset({"actor_aliases"})
+"""改一次就整组删掉重写的子表: 行的编号没有意义 (新行还可能捡到别人刚腾出的号), 只按唯一键认行."""
+_ADOPTION = ("adopted", "adopted_fingerprint")
+"""演员身份判定 ``detail`` 里「采用来源」写的项: 之后刮削会重写别的项, 退回时单独去掉这两项."""
+_REMOVE_BATCH = 100
 HOLD_SECONDS = 4.0
 """分批放回: 一个写事务最多占这么久就先提交一次, 别的进程才写得进库."""
 YIELD_SECONDS = 0.25
@@ -153,6 +168,8 @@ class _Restorer:
         self.stale_aliases: set[Any] = set()
         """别名在这条记录之后又改过的演员: 别名整组不动."""
         self.stopped_tasks = 0
+        self.unmoved: dict[str, str] | None = None
+        """文件进过回收目录的记录: 没搬回原位的 ``原路径 -> 原因``; 别的记录为 None."""
 
     def remap(self, table: str, row: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
         """把指向别表的列换成现在的编号; 第二项是指向的对象没放回来的列."""
@@ -270,7 +287,7 @@ class _Restorer:
             )
         if has_rowid_id(table):
             use_old = root if keep_id is None else keep_id
-            if not use_old or await find_row(self.session, table, {"id": row["id"]}) is not None:
+            if not use_old or row["id"] < 0 or await find_row(self.session, table, {"id": row["id"]}) is not None:
                 del row["id"]
         rowid = await insert_row(self.session, table, row)
         if rowid is None:
@@ -379,10 +396,17 @@ class _Restorer:
     async def restore_row(self, entry: Mapping[str, Any]) -> None:
         """写回一条删掉的行 (上次写过的不重复写)."""
         table, before = entry["t"], entry["before"]
+        if entry.get("halfway"):  # 半成品留档: 记下了前像, 删除那一步没提交, 行可能还在
+            key = unique_keys(table)[0] if table in _REWRITTEN else pk_of(table)
+            if await find_row(self.session, table, {c: before[c] for c in key}):
+                return
         if (key := _done_key(table, before)) in self.done:
             if "id" in before and (table, before["id"]) not in self.ids:
                 value = self.done[key]
                 self.ids[(table, before["id"])] = value[0] if isinstance(value, list) else value
+            return
+        if table == "media_files" and self.unmoved is not None and (why := why_absent(before["path"], self.unmoved)):
+            self.miss(table, before, why)
             return
         if table in _LINK_FK:
             film = self.ids.get(("metadata", before.get("metadata_id")), before.get("metadata_id"))
@@ -438,6 +462,8 @@ class _Restorer:
     async def locate(self, table: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
         """先按主键找; 找不到 (文件重新扫描过, 编号换了) 再按唯一键. 编号在但入库时间不同的是后来的另一条."""
         wanted, _ = self.remap(table, row)
+        if table in _REWRITTEN:  # 编号没有意义, 放回过的行入库时间又和改后的不同: 只按唯一键认
+            return await find_row(self.session, table, {c: wanted[c] for c in unique_keys(table)[0]})
         key_values = {c: wanted[c] for c in pk_of(table)}
         if "id" in key_values:
             key_values["id"] = self.ids.get((table, row["id"]), row["id"])
@@ -497,6 +523,10 @@ class _Restorer:
             elif _same(current[column], mapped_before[column]):
                 continue
             elif not (_same(current[column], after.get(column)) or _same(current[column], mapped_after.get(column))):
+                if table == "actor_identity_records" and column == "detail":
+                    if not _same(value := _adoption_as(before[column], current[column]), current[column]):
+                        values[column] = value
+                    continue
                 listed = self.merge_list(column, before, after, current) if table == "metadata" else None
                 if listed is not None:
                     self.merged_lists.add((_LISTED[column], current["id"]))
@@ -608,19 +638,21 @@ class _Restorer:
             if column not in values:
                 continue
             old, new = current[column], values[column]
-            if column == "actors":
+            if column in _LISTED:
                 old, new = json.loads(old or "[]"), json.loads(new or "[]")
-                pairs = [(a, b) for a, b in zip(old, new, strict=False) if a != b] if len(old) == len(new) else []
-                paired = len(old) == len(new)
+                gone, back = [n for n in old if n not in new], [n for n in new if n not in old]
+                # 一样多且次序对得上的算改名, 否则一边删一边加回
+                if len(old) == len(new):
+                    pairs = [(a, b) for a, b in zip(old, new, strict=True) if a in gone and b in back]
+                else:
+                    pairs = []
+                pairs += [(a, "") for a in gone if a not in {p[0] for p in pairs}]
+                pairs += [("", b) for b in back if b not in {p[1] for p in pairs}]
             else:
-                pairs, paired = ([(old, new)], True) if old and new else ([], not old)
+                pairs = [(old or "", new or "")] if (old or "") != (new or "") else []
             if pairs:
                 self.result.films.append(current["id"])
                 self.result.renames += [r for a, b in pairs if (r := (kind, a, b)) not in self.result.renames]
-            if not paired:
-                note = "有影片的名单增减了人或名字, NFO 没有自动改回; 需要的话在影片页重写 NFO"
-                if note not in self.result.notes:
-                    self.result.notes.append(note)
 
     async def remove(self, entry: Mapping[str, Any]) -> None:
         """撤掉当时新增的一行."""
@@ -629,26 +661,19 @@ class _Restorer:
             self.skip(table, after.get("id"), "name", f"别名「{after.get('name')}」: 之后改过别名, 保留现在的")
             return
         current = await self.locate(table, after)
-        if current is None:
-            return
-        edited = [
-            c
-            for c, v in after.items()
-            if c in current and c not in _BOOKKEEPING and c != "id" and not is_hidden(v) and not _same(current[c], v)
-        ]
-        if edited:
-            for column in edited:
-                self.result.skipped.append(
-                    {"table": table, "id": current.get("id"), "column": column, "reason": "之后又改过, 这一行不删"}
-                )
+        if current is None or self.edited_since(table, after, current):
             return
         pk = pk_of(table)
         if table != "metadata" and has_rowid_id(table) and (held := await self.children(table, current["id"])):
             reason = f"之后又挂上了新内容 ({'、'.join(held)}), 这一行不删"
             self.result.skipped.append({"table": table, "id": current["id"], "column": "id", "reason": reason})
             return
+        if (column := _SCALARS.get(table)) and await select_rows(self.session, "metadata", column, [current["name"]]):
+            # 片商 / 发行商 / 系列按名字挂在影片上, 没有编号引用可查
+            self.skip(table, current["id"], "id", "还有影片在用, 这一行不删")
+            return
         if has_rowid_id(table):  # 连同之后挂上来的子表行一起留前像
-            await self.recorder.capture(table, [current["id"]])
+            await self.recorder.capture_deleted(table, [current["id"]])
         else:
             self.recorder.add({"t": table, "before": current, "after": None, "root": entry.get("root")})
         if table == "metadata":  # 放回之后又绑了文件等: 照删影片的做法解绑, 不撞外键
@@ -664,16 +689,56 @@ class _Restorer:
             await delete_row(self.session, table, {c: current[c] for c in pk})
         self.result.restored += 1
 
-    async def children(self, table: str, row_id: int) -> list[str]:
-        """还指着这一行、删它会报外键错或带走用户内容的子表."""
-        held: list[str] = []
+    def edited_since(self, table: str, after: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+        edited = [
+            c
+            for c, v in after.items()
+            if c in current and c not in _BOOKKEEPING and c != "id" and not is_hidden(v) and not _same(current[c], v)
+        ]
+        for column in edited:
+            self.result.skipped.append(
+                {"table": table, "id": current.get("id"), "column": column, "reason": "之后又改过, 这一行不删"}
+            )
+        return bool(edited)
+
+    async def remove_many(self, table: str, entries: list[dict[str, Any]]) -> None:
+        """同一张表的一批新增行一起撤: 查子表、留前像、删除各按批做, 逐行做时几千个文件要几十秒.
+        对不上号的 (编号换了、另一条占着) 逐行走 ``remove``."""
+        keys = [(self.ids.get((table, e["after"]["id"]), e["after"]["id"]),) for e in entries]
+        found = await find_rows(self.session, table, keys)
+        rows: dict[Any, dict[str, Any]] = {}
+        for entry, key in zip(entries, keys, strict=True):
+            wanted, _ = self.remap(table, entry["after"])
+            current = found.get(key)
+            if current is None or not ((table, entry["after"]["id"]) in self.ids or _same_row(table, wanted, current)):
+                await self.remove(entry)
+            elif not self.edited_since(table, entry["after"], current):
+                rows[current["id"]] = current
+        for child, column in self.blocking(table):
+            for held in await select_rows(self.session, child, column, list(rows)):
+                if held[column] in rows:
+                    reason = f"之后又挂上了新内容 ({child}), 这一行不删"
+                    self.result.skipped.append({"table": table, "id": held[column], "column": "id", "reason": reason})
+                    del rows[held[column]]
+        if not rows:
+            return
+        await self.recorder.capture_deleted(table, list(rows))
+        await delete_rows(self.session, table, list(rows.values()))
+        self.result.restored += len(rows)
+
+    def blocking(self, table: str) -> list[tuple[str, str]]:
+        """指着 ``table``、有行时删它会报外键错或带走用户内容的子表."""
+        out: list[tuple[str, str]] = []
         for child, column in referencing(table):
             declared = {fk.parent.name: str(fk.ondelete).upper() for fk in table_of(child).foreign_keys}
             if declared.get(column) in ("CASCADE", "SET NULL") and child not in _USER_CHILDREN:
                 continue
-            if await select_rows(self.session, child, column, [row_id]):
-                held.append(child)
-        return held
+            out.append((child, column))
+        return out
+
+    async def children(self, table: str, row_id: int) -> list[str]:
+        """还指着这一行、删它会报外键错或带走用户内容的子表."""
+        return [c for c, column in self.blocking(table) if await select_rows(self.session, c, column, [row_id])]
 
 
 def _merge_names(before: Any, after: Any, current: Any) -> list[str] | None:
@@ -701,6 +766,44 @@ def _merge_names(before: Any, after: Any, current: Any) -> list[str] | None:
             earlier = [x for x in old[: old.index(name)] if x in merged]
             merged.insert(merged.index(earlier[-1]) + 1 if earlier else 0, name)
     return merged
+
+
+def _adoption_as(before: Any, current: Any) -> str:
+    """``current`` 里「采用来源」写的项改回 ``before`` 的样子, 别的项不动."""
+    old, now = (json.loads(v) if isinstance(v, str) else dict(v or {}) for v in (before, current))
+    merged = {k: v for k, v in now.items() if k not in _ADOPTION}
+    merged |= {k: old[k] for k in _ADOPTION if k in old}
+    return current if merged == now else json.dumps(merged, ensure_ascii=False)
+
+
+def _paired(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """整组删掉重写的子表 (``_REWRITTEN``) 按唯一键重新配对: 记录里两边都有的是同一行 (编号换了、次序变了), 只改
+    那几列; 只在改前的要写回, 只在改后的要撤掉. 按编号配会把别名对错人. 没有 ``after`` 的是半成品留档."""
+    out: list[dict[str, Any]] = []
+    rows: dict[tuple[str, str], list[Any]] = {}  # (表, 唯一键) -> [改前, 改后, 是否根行, 半成品]
+    for entry in entries:
+        halfway = "after" not in entry
+        entry = {**entry, "after": None, "halfway": True} if halfway else entry
+        table = entry["t"]
+        if table not in _REWRITTEN:
+            out.append(entry)
+            continue
+        for index, name in enumerate(("before", "after")):
+            if (row := entry[name]) is not None:
+                key = json.dumps([row[c] for c in unique_keys(table)[0]], ensure_ascii=False)
+                slot = rows.setdefault((table, key), [None, None, False, False])
+                slot[index] = row
+                slot[2] = slot[2] or bool(entry.get("root"))
+                slot[3] = slot[3] or halfway
+    for (table, _), (before, after, root, halfway) in rows.items():
+        if before is not None and after is not None:
+            before = {**before, "id": after["id"]}
+            if before == after:
+                continue
+        elif before is not None:  # 旧编号可能已是另一行的现编号: 取负数当占位, 写回时另给新号
+            before, root = {**before, "id": -before["id"]}, False
+        out.append({"t": table, "before": before, "after": after, "root": root, "halfway": halfway and after is None})
+    return out
 
 
 def _merge_keyed(before: Any, after: Any, current: Any, frozen: set[str]) -> tuple[Any, list[str]] | None:
@@ -789,14 +892,19 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
     ) as recorder:
         restorer = _Restorer(session, recorder, result)
         restorer.idents = {(t, i): known for t, i, known in body.get("idents", [])}
-        entries = _ordered(body["entries"])
-        await restorer.reload(json.loads(record.restored_note or "{}"), entries)  # 上次只放回了一部分
-        await restorer.find_stale_aliases(entries, payload.get("aliases_after"))
+        entries = _ordered(_paired(body["entries"]))
+        earlier = json.loads(record.restored_note or "{}")
+        await restorer.reload(earlier, entries)  # 上次只放回了一部分
+        restorer.stale_aliases = set(earlier.get("stale", []))
+        # 上次放回到一半时别名已经改过一些: 和那时留下的样子比, 不和记录写完时比
+        await restorer.find_stale_aliases(entries, earlier.get("aliases", payload.get("aliases_after")))
         finished = 0
 
-        def note() -> str:
+        async def note() -> str:
             kept = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}
-            progress = {"done": restorer.done, "adopted": restorer.adopted}
+            progress: dict[str, Any] = {"done": restorer.done, "adopted": restorer.adopted}
+            if names := await restorer.aliases_now(entries):
+                progress |= {"aliases": names, "stale": sorted(restorer.stale_aliases)}
             return json.dumps({**kept, **progress}, ensure_ascii=False, default=str)
 
         async def finish_part() -> None:
@@ -812,7 +920,7 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
             if not chunked or time.monotonic() - held < HOLD_SECONDS:
                 return
             await finish_part()
-            record.restored_note = note()
+            record.restored_note = await note()
             session.add(record)
             await recorder.commit()
             await asyncio.sleep(YIELD_SECONDS)
@@ -825,6 +933,9 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
             restorer.current.clear()
             held = time.monotonic()
 
+        if moved := payload.get("moved"):  # 先把文件搬回来, 文件真的在了才放回库行
+            restorer.unmoved = await asyncio.to_thread(move_back, moved)
+            result.missing += [{"table": "files", "id": p, "reason": r} for p, r in restorer.unmoved.items()]
         for saved in body.get("parents", []):
             await restorer.parent(saved)
         deleted = [e for e in entries if e["after"] is None]
@@ -839,8 +950,15 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
         for entry in [e for e in deleted if e["t"] in _LINK_FK]:  # 名单放回之后才知道哪些关联该放
             await restorer.restore_row(entry)
             await checkpoint()
-        for entry in reversed(entries):
-            if entry["before"] is None:
+        # 片商 / 发行商 / 系列最后撤: 要等当时放回的影片先撤掉, 才看得出还有没有别的片在用
+        added = sorted((e for e in reversed(entries) if e["before"] is None), key=lambda e: e["t"] in _SCALARS)
+        for table, group in groupby(added, key=lambda e: e["t"]):
+            if has_rowid_id(table) and table != "metadata" and table not in _SCALARS and table not in _REWRITTEN:
+                for part in batched(group, _REMOVE_BATCH, strict=False):
+                    await restorer.remove_many(table, list(part))
+                    await checkpoint()
+                continue
+            for entry in group:
                 await restorer.remove(entry)
                 await checkpoint()
         await restorer.align_links()
@@ -857,7 +975,7 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
         complete = not result.missing and bool(result.restored or restorer.done or not result.skipped)
         if complete or restorer.done or restorer.adopted:
             record.restored_at = datetime.now(UTC) if complete else None
-            record.restored_note = note()
+            record.restored_note = await note()
             session.add(record)
         new = await recorder.commit()
         result.record_id = new.id if new is not None else None

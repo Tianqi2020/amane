@@ -60,6 +60,8 @@ class DeleteOutcome:
     files: list[DeletedFile] = field(default_factory=list)
     trashed_bytes: int = 0
     """挪进回收目录的字节数 (可还原, 不释放空间); 永久删除的在 ``files`` 里."""
+    moved: tuple[Path, Path] | None = None
+    """(fork) ``(原路径, 现路径)``: 挪进回收目录或存放处的目标."""
 
 
 @dataclass
@@ -142,26 +144,28 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
 
     files: list[DeletedFile] = []
     trashed = 0
+    stored: Path | None = None
     try:
         # 先判符号链接: 断链链接正是要删除的对象, 而 is_dir 会跟随目标.
         if is_link:
-            fsops.remove(disk_path, library_root=library_root, batch=batch)
+            stored = fsops.remove(disk_path, library_root=library_root, batch=batch)
         elif disk_path.is_dir():
             if in_store(disk_path, library_root) and not get_journal().active:
                 _purge(disk_path, library_root=library_root, files=files)
             else:
                 _check_tree(disk_path)
                 trashed = _size_if_untracked(disk_path)
-                fsops.remove_tree(disk_path, library_root=library_root, batch=batch)
+                stored = fsops.remove_tree(disk_path, library_root=library_root, batch=batch)
         elif in_store(disk_path, library_root) and not get_journal().active:
             _purge(disk_path, library_root=library_root, files=files)
         else:
             trashed = _size_if_untracked(disk_path)
-            fsops.remove(disk_path, library_root=library_root, batch=batch)
+            stored = fsops.remove(disk_path, library_root=library_root, batch=batch)
     except (OSError, _BoundaryRefusal) as exc:
         logger.warning("delete failed", path=str(disk_path), error=str(exc))
         return DeleteOutcome(status="failed", error=str(exc), files=files)
-    return DeleteOutcome(status="deleted", files=files, trashed_bytes=trashed)
+    moved = None if stored is None else (disk_path, stored)
+    return DeleteOutcome(status="deleted", files=files, trashed_bytes=trashed, moved=moved)
 
 
 def _size_if_untracked(path: Path) -> int:

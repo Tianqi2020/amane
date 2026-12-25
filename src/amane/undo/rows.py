@@ -161,6 +161,18 @@ async def update_row(session: AsyncSession, table: str, key: Mapping[str, Any], 
     await conn.execute(text(f'UPDATE "{table_of(table).name}" SET {sets} WHERE {where}'), params)
 
 
+async def delete_rows(session: AsyncSession, table: str, rows: list[dict[str, Any]]) -> None:
+    """按 ``id`` 一次删一批; ``rows`` 是这些行删前的样子."""
+    for row in rows:  # (fork) 撤销删掉的行备份里不算无故不见
+        record_row(table, row)
+    conn = await session.connection()
+    marks = ", ".join(f":v{i}" for i in range(len(rows)))
+    await conn.execute(
+        text(f'DELETE FROM "{table_of(table).name}" WHERE id IN ({marks})'),
+        {f"v{i}": row["id"] for i, row in enumerate(rows)},
+    )
+
+
 async def delete_row(session: AsyncSession, table: str, key: Mapping[str, Any]) -> None:
     if (row := await find_row(session, table, key)) is not None:  # (fork) 撤销删掉的行备份里不算无故不见
         record_row(table, row)

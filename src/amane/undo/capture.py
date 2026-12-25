@@ -67,6 +67,20 @@ class Recorder:
         await self._write_before()
         return len(found)
 
+    async def capture_deleted(self, table: str, row_ids: list[int]) -> None:
+        """马上要删的几行连同引用它的子表行记成删除. 只记在内存里, 提交时随整份留档写一次:
+        逐行重写留档是平方级的, 而且写进去的半成品在回滚后撤不回."""
+        await self._session.flush()
+        found = await select_rows(self._session, table, "id", row_ids)
+        wanted = set(row_ids)
+        fresh: dict[str, list[dict[str, Any]]] = {}
+        for key, row in (await self._walk(table, found)).items():
+            fresh.setdefault(key[0], []).append(row)
+            root = key[0] == table and row.get("id") in wanted
+            self.entries.append({"t": key[0], "before": _clean(key[0], row), "after": None, "root": root})
+        for name, batch in fresh.items():
+            await self._note_parents(name, batch)
+
     async def capture_rows(self, table: str, column: str, values: Iterable[Any], *, full: bool = False) -> None:
         """只取 ``table`` 里 ``column`` 在 ``values`` 中的这些行 (不带子表): 给「改了但不删」的行用.
 

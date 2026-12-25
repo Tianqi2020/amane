@@ -379,7 +379,7 @@ async def test_tag_merge_rejects_kana_canonical_when_group_has_kana_free_member(
     assert (await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "内射"})).status_code == 200
 
 
-async def test_director_merge_rewrites_films_without_nfo_sync_and_undo_restores(
+async def test_director_merge_rewrites_films_syncs_nfo_and_undo_restores(
     client: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:
     await repo.upsert_metadata("D-1", directors=["宝瀬博教"])
@@ -397,10 +397,10 @@ async def test_director_merge_rewrites_films_without_nfo_sync_and_undo_restores(
     merged = await client.post(f"facet-dedup-reviews/{row.id}/merge", json={"canonical": "宝瀬博教"})
 
     assert merged.status_code == 200, merged.text
-    assert merged.json()["review"]["kind"] == "director" and merged.json()["sync_task_ids"] == []
+    assert merged.json()["review"]["kind"] == "director" and len(merged.json()["sync_task_ids"]) == 1
     film = await repo.get_metadata_by_number("D-2")
     assert film is not None and film.directors == ["宝瀬博教"]
-    assert await _sync_tasks(repo) == []
+    assert len(await _sync_tasks(repo)) == 1  # (fork) 导演写进 NFO, 改了名要同步
 
     undone = await client.post(f"facet-dedup-reviews/{row.id}/undo")
 
