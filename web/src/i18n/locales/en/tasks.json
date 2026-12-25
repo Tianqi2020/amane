@@ -243,8 +243,8 @@
         "queue_timeout": "queue timeout",
         "fetch_timeout": "fetch timeout"
       },
-      "hint": "Temporarily failed sources returned no data this time (this is not \"not found\"). They are retried automatically with backoff (can be turned off in settings), retried when a site recovers, and listed in the site gaps of source lineage for one-click retry.",
-      "permanentHint": "Permanent failures will not get better on retry, so they are not retried automatically. Retry them manually (choose \"permanent\" in the site gaps of source lineage) or retry this task."
+      "hint": "Temporarily failed sources returned no data this time (this is not \"not found\"). They are retried automatically with backoff (can be turned off in settings), and retried when a site recovers. To fetch them now, open \"More scrape options\" on the film page, pick \"Specific sites only...\" and select these sources.",
+      "permanentHint": "Permanent failures will not get better on retry, so they are not retried automatically. To retry, open \"More scrape options\" on the film page, pick \"Specific sites only...\" and select these sources."
     },
     "rescueReport": {
       "accepted": "Rescue source {{site}}: used ({{fields}})",
@@ -1658,7 +1658,7 @@
   },
   "rescueFailed": {
     "badge": "Fallback site failed",
-    "badgeTooltip": "A fallback source request failed during this scrape (not a plain miss) and is not yet filled; retry it from Source tracing, site gaps",
+    "badgeTooltip": "A fallback source request failed during this scrape (not a plain miss) and is not yet filled. Expand the row to see which sources and whether they will be retried automatically",
     "filter": "Fallback site failed",
     "filterHint": "Combined with the status / type filters (all must match). Lists only tasks with an unresolved fallback-source failure; they drop off once the site answers for that film."
   },
