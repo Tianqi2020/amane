@@ -328,7 +328,7 @@ function TaskTreeNode({
         <Text
           className={classes.cell}
           size="xs"
-          c="red"
+          c={task.cancelled ? "dimmed" : "red"} // (fork) 取消不当失败
           lineClamp={1}
           title={task.error ?? undefined}
           visibleFrom="sm"
