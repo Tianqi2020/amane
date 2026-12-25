@@ -94,6 +94,12 @@ async def test_startup_drops_old_archives_without_a_record(repo: Repository) -> 
     os.utime(directory / record.file, (old, old))
 
     await repo.check_undo_records()
+    assert orphan.exists()  # 7 天从发现没有记录指向起算, 不按文件自己的时间
+
+    for marker in directory.glob("*/*.orphan"):
+        if marker.name.startswith(orphan.name):
+            os.utime(marker, (old, old))
+    await repo.check_undo_records()
 
     assert not orphan.exists() and fresh.exists() and (directory / record.file).is_file()
 

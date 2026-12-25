@@ -1,5 +1,6 @@
 """(fork) 第二次复审发现的问题各一条回归."""
 
+import asyncio
 import importlib
 import json
 import os
@@ -9,6 +10,7 @@ import pytest
 from sqlalchemy import text
 from sqlmodel import SQLModel, select
 
+from amane.compilation.models import Judgment, Link
 from amane.db.models import (
     Actor,
     ActorFieldReview,
@@ -23,6 +25,7 @@ from amane.db.models import (
     ImageReviewKind,
     ImageReviewResolution,
     ImageReviewStatus,
+    MediaFile,
     Metadata,
     NfoFieldReview,
     NfoReviewChoice,
@@ -438,3 +441,53 @@ async def test_cover_review_goes_back_to_pending(repo: Repository) -> None:
 
     [row] = await _all(repo, ImageReview)
     assert (row.status, row.resolution) == (ImageReviewStatus.PENDING, None)
+
+
+async def test_media_record_does_not_come_back_into_the_library_that_took_its_id(repo: Repository) -> None:
+    old = await repo.create_library("旧库", "/old")
+    media = await repo.create_media_file(old.id or 0, path="/old/TST-001.mp4")
+    await repo.delete_media_file(media.id or 0)
+    record = (await _records(repo))[0]
+    await repo.delete_library(old.id or 0)
+    new = await repo.create_library("新库", "/new")
+    assert new.id == old.id  # 编号被复用
+
+    result = await _restore(repo, record)
+
+    assert await _all(repo, MediaFile) == []
+    assert result.restored == 0 and result.missing
+
+
+async def test_restore_does_not_write_onto_the_link_that_took_the_row_id(repo: Repository) -> None:
+    compilation = await repo.upsert_metadata("TST-100")
+    source = await repo.upsert_metadata("TST-001")
+    kept = Link("TST-100", "TST-001", compilation_id=compilation.id, source_id=source.id)
+    other = Link("TST-100", "TST-002", compilation_id=compilation.id)  # 原片不在库里
+    await repo.replace_compilations(Judgment(links=(kept, other)))
+    await repo.delete_metadata(source.id or 0)
+    record = (await _records(repo))[0]
+    # 重算整批替换: 行号从头排, 原来那条的行号现在是另一条
+    await repo.replace_compilations(Judgment(links=(other, Link("TST-100", "TST-001", compilation_id=compilation.id))))
+
+    await _restore(repo, record)
+
+    restored = next(m for m in await _all(repo, Metadata) if m.number == "TST-001")
+    links = dict(await _sql(repo, "select source_number, source_id from compilation_links"))
+    assert links == {"TST-002": None, "TST-001": restored.id}
+
+
+async def test_batch_delete_leaves_a_gap_between_batches(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = [(await repo.upsert_metadata(f"TST-{i:03d}")).id or 0 for i in range(3)]
+    monkeypatch.setattr(importlib.import_module("amane.db.repos.metadata"), "BATCH_SIZE", 1)
+    real = asyncio.sleep
+    gaps: list[float] = []
+
+    async def spy(delay: float, *args: object) -> None:
+        gaps.append(delay)
+        await real(0, *args)
+
+    monkeypatch.setattr(asyncio, "sleep", spy)
+
+    await repo.batch_delete_metadata(ids)
+
+    assert len([g for g in gaps if g > 0]) == 2  # 批与批之间让别的进程写库

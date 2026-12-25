@@ -567,3 +567,26 @@ async def test_agent_library_changes_maintain_scan_only_alerts(write_deps: Agent
         assert board.items() == []
     finally:
         set_alert_sink(None)
+
+
+@pytest.mark.asyncio
+async def test_merge_facets_tool_can_be_undone(write_deps: AgentDeps) -> None:
+    repo = write_deps.repo
+    await repo.upsert_metadata(number="F-001", tags=["甲"])
+    await repo.upsert_metadata(number="F-002", tags=["乙"])
+    items, _ = await repo.list_facets(FacetKind.TAG, limit=10)
+    ids = {item.name: item.id for item in items}
+
+    merged = await tool_fn(build_facet_identity_capability(), "merge_facets")(
+        ToolCallContext(write_deps, tool_call_id="tc-merge", tool_call_approved=True),
+        kind=FacetKind.TAG,
+        target_id=ids["乙"],
+        source_ids=[ids["甲"]],
+    )
+    assert merged == TOOL_OK
+    records, _ = await repo.list_undo_records()
+    [record] = [r for r in records if r.action == "merge"]
+    await repo.restore_undo(record.id or 0)
+
+    items, _ = await repo.list_facets(FacetKind.TAG, limit=10)
+    assert sorted(item.name for item in items) == ["乙", "甲"]
