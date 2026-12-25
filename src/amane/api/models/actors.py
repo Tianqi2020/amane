@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from ...db.models import Actor, ActorOverviewFilter, OverviewTranslationStatus
 from ...enums import ActorField, ActorGender, Language
@@ -201,6 +201,8 @@ class ActorRecomputeResponse(BaseModel):
 
 class ActorLocksRequest(BaseModel):
     """整体替换锁定字段集合."""
+
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
     fields: list[ActorField] = Field(default_factory=list, description="锁定的字段集合; 空集解除全部锁定")
 

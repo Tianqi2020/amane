@@ -3,7 +3,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...cloud115.jobs.service import Cloud115JobsPhase
 from ...cloud115.repack.originals import Cloud115Packing
@@ -72,6 +72,8 @@ class Cloud115JobsChanged(BaseModel):
 
 
 class Cloud115UploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     metadata_ids: list[int] | None = Field(
         default=None, max_length=MAX_JOB_IDS, description="上传这些弃置影片的包; 不传 = 全部没传过的"
     )

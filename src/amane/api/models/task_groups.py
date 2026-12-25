@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...db.models import TaskGroupKind, TaskGroupStatus, TaskType
 from .tasks import TaskListItem
@@ -90,6 +90,8 @@ class TaskOverviewResponse(BaseModel):
 
 
 class TaskGroupClearRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     group_ids: list[int] | None = Field(default=None, description="None = 全部分组")
     include_failed: bool = Field(default=False, description="同时清掉失败的任务 (默认只清已完成与已取消的, 失败的留下)")
 
