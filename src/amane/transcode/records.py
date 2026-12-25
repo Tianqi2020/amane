@@ -104,6 +104,8 @@ class TranscodePlan(BaseModel):
     whole: bool = False
     """不分段, 一次编完."""
     chunks: list[Chunk] = Field(default_factory=list)
+    hangs: int = 0
+    """程序连续几次卡死 (盘有回应). 编好一段或重试时归零."""
     anyway: bool = False
     """省得少也照样转."""
     result: MediaFacts | None = None

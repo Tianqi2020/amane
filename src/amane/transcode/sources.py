@@ -160,15 +160,13 @@ async def fetched_jobs(repo: Repository, hot: HotSettings) -> list[TranscodeJob]
     todo = [Path(path) for path in paths if path not in seen]
     fetched = _by_path(chosen)
 
-    def look(chosen_paths: list[Path]) -> list[Original]:
-        found = [_read(path, fetched) for path in chosen_paths if path.suffix.lower() in extensions and path.is_file()]
-        return [item for item in found if item is not None and item.fetched is not None]
+    def look(path: Path) -> Original | None:
+        return _read(path, fetched) if path.suffix.lower() in extensions and path.is_file() else None
 
-    drives: dict[str, list[Path]] = {}
-    for path in todo:
-        drives.setdefault(path.anchor, []).append(path)
     originals: list[Original] = []
-    for items in drives.values():
-        with suppress(Stalled):  # 这个盘上的下一遍再看
-            originals += await within(partial(look, items), path=items[0])
+    for path in todo:  # 一个文件限一次时, 文件多不会超时; 没有响应的盘, 它上面其余的立即跳过, 下一遍再看
+        with suppress(Stalled):
+            item = await within(partial(look, path), path=path)
+            if item is not None and item.fetched is not None:
+                originals.append(item)
     return [item.job(TranscodeOrigin.FOLDER) for item in originals]

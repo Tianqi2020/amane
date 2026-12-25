@@ -4,8 +4,9 @@
 改名都在同一个文件夹里, 片库里的正被播放时第一步改名就失败, 什么都没变; 之后失败的按原路退回. 几个位置先写进 ``plan.swap``,
 程序中途退出、网络盘断线后再做一次同样的任务会按磁盘上还有哪些文件接着做.
 
-盘没有响应时: 只看的操作限时放下. 写盘的线程在单独的守护线程里, 一直等它; 任务被取消 (用户取消、程序关闭) 时最多等几秒,
-之后放下, ``plan.swap`` 保持原样. 它停下之前同一部片不能再换 (``_busy``).
+盘没有响应时: 只看的操作限时放下. 写盘在单独的守护线程里: 复制、算 SHA-1、移走旧文件按有没有进展判断;
+改名与改库不打断, 等得太久就让它带着库锁在后台做完. 任务被取消 (用户取消、程序关闭) 时最多等几秒.
+放下时 ``plan.swap`` 保持原样; 线程停下之前同一部片不能再换 (``_busy``).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -47,9 +48,16 @@ _LEAVE_S = 5.0
 """取消以后最多等正在写盘的操作多久: 能读写时改名马上完成、复制在下一块停下, 再久就是盘没有响应; 也不能让程序关不掉."""
 _FORGET_S = 30.0
 """删复制了一半的文件最多多久."""
+_COPY_PATIENCE_S = 600.0
+"""复制、算 SHA-1、移走旧文件时这么久没有进展, 算盘没有响应."""
+_COMMIT_PATIENCE_S = 600.0
+"""改名与改库这几步最多等多久; 过了让它在后台自己做完, 任务接着做下一部."""
 
 _RUNNING: dict[int, list[Callable[[], bool]]] = {}
 """媒体文件 id → 还在读写它的线程与收尾, 各是「停了没有」."""
+
+_LEFT: dict[asyncio.Lock, asyncio.Future[Any]] = {}
+"""库锁 → 放下不等、还拿着它的改名. 同一个库里后面的几部直接说换不了, 不排队等锁."""
 
 
 class CannotReplace(Exception):
@@ -84,16 +92,42 @@ async def _write[R](
     return await progressing(run, patience=patience, leave=_LEAVE_S if leave is None else leave)
 
 
-async def _finish[R](film: int, work: Awaitable[R]) -> R:
-    """动片库里文件的步骤不让取消打断; 取消后最多等 ``_LEAVE_S``, 没做完的留它自己继续, 这部片算忙着."""
+def _report(done: asyncio.Future[Any]) -> None:
+    """放下以后出的错没有人接."""
+    if not done.cancelled() and (error := done.exception()) is not None:
+        logger.warning("replacing step failed", error=str(error))
+
+
+async def _finish[R](film: int, work: Awaitable[R], *, lock: asyncio.Lock | None = None) -> R:
+    """动片库里文件的步骤不让取消打断; 取消后最多等 ``_LEAVE_S``, 没做完的留它自己继续, 这部片算忙着.
+
+    ``lock``: 交给这一步的库锁, 它真正结束才放开; 这时最多等 ``_COMMIT_PATIENCE_S``, 过了抛 ``CannotReplace``.
+    """
     task = asyncio.ensure_future(work)
     _RUNNING.setdefault(film, []).append(task.done)
-    task.add_done_callback(lambda done: done.cancelled() or done.exception())  # 放下以后出的错没有人接
+    task.add_done_callback(_report)
+    if lock is not None:
+        task.add_done_callback(lambda _: lock.release())
     try:
-        return await asyncio.shield(task)
+        done, _ = await asyncio.wait({task}, timeout=None if lock is None else _COMMIT_PATIENCE_S)
     except asyncio.CancelledError:
         await asyncio.wait({task}, timeout=_LEAVE_S)
+        if lock is not None and not task.done():
+            _LEFT[lock] = task
         raise
+    if not done:
+        assert lock is not None
+        _LEFT[lock] = task
+        raise CannotReplace("盘没有响应: 换文件的最后几步还在后台, 盘恢复以后会自己做完, 之后再点一次")
+    return task.result()
+
+
+class _Held:
+    """拿着的库锁. 交给改名那一步以后由它结束时放开."""
+
+    def __init__(self, lock: asyncio.Lock) -> None:
+        self.lock = lock
+        self.handed = False
 
 
 class Replacer:
@@ -125,9 +159,17 @@ class Replacer:
             if swap is not None and swap.back is (job.replaced_at is None):  # 上次已经换好, 只差把换出来的移走
                 job = await _finish(film, self._put_away(job, media, root, swap))
             if back is (job.replaced_at is not None):
-                async with await self._locks.get(media.library_id):
+                lock = await self._locks.get(media.library_id)
+                if (left := _LEFT.get(lock)) is not None and not left.done():
+                    raise CannotReplace("这个库里上一部片换文件的最后几步还没做完 (盘没有响应), 稍后再试")
+                await lock.acquire()
+                held = _Held(lock)
+                try:
                     media = await self._repo.get_media_file(media.id or 0) or media  # 拿到锁以后的才是定稿
-                    job = await self._swap(job, media, root, back=back)
+                    job = await self._swap(job, media, root, held, back=back)
+                finally:
+                    if not held.handed:
+                        lock.release()
                 if (swap := plan_of(job).swap) is not None:
                     job = await _finish(film, self._put_away(job, media, root, swap))
         except Stalled as exc:
@@ -136,27 +178,33 @@ class Replacer:
             raise CannotReplace(f"读写文件时出错: {exc}") from exc
         return job
 
-    def _places(self, media: Path, source: Path, folder: str, *, back: bool) -> Swap:
-        """(同步) 沿用片库里那个文件的名字, 与它同名的 NFO 和字幕因此不用动."""
-        final = media.with_suffix(source.suffix)
-        if final != media and _there(final):
-            raise CannotReplace(f"{final} 已经有了")
-        kept = next(
+    def _free_kept(self, folder: str, media: Path) -> Path:
+        """(同步) 放换下来的旧文件的位置, 不覆盖以前放的."""
+        return next(
             path
             for order in range(1, _MAX_SAME_NAME)
             if not (path := self._keep / folder / _numbered(media, order)).exists()
         )
+
+    def _places(self, media: Path, source: Path, kept: Path, *, back: bool) -> Swap:
+        """(同步) 沿用片库里那个文件的名字, 与它同名的 NFO 和字幕因此不用动."""
+        final = media.with_suffix(source.suffix)
+        if final != media and _there(final):
+            raise CannotReplace(f"{final} 已经有了")
+        aside = media.with_name(media.name + _ASIDE)
+        if _there(aside):  # 当成自己改过名会把它当作旧文件
+            raise CannotReplace(f"上一次换下来的文件还没移走: {aside}. 先把那一件接着做完")
         return Swap(
             back=back,
             old=str(media),
-            aside=str(media.with_name(media.name + _ASIDE)),
+            aside=str(aside),
             fresh=str(final.with_name(final.name + _FRESH)),
             final=str(final),
             kept=str(kept),
         )
 
     @owned_by(media_arg(2))
-    async def _swap(self, job: TranscodeJob, media: MediaFile, root: Path, *, back: bool) -> TranscodeJob:
+    async def _swap(self, job: TranscodeJob, media: MediaFile, root: Path, held: _Held, *, back: bool) -> TranscodeJob:
         swap, path = plan_of(job).swap, Path(media.path)
         film = media.id or 0
         moved = swap is not None and await within(partial(_there, Path(swap.aside)), path=Path(swap.aside))
@@ -165,10 +213,12 @@ class Replacer:
         if swap is None or not moved:  # 片库里的文件还没动过
             if swap is not None:
                 await self._forget(job, film, swap)
+            if (other := await self._repo.transcode_swapping(film, besides=_id(job))) is not None:
+                raise CannotReplace(f"这部片的第 {other} 件转码换到一半, 要先接着做完那一件")
             source, sha1 = await (restorable if back else replaceable)(self._repo, job, media)
             await ensure_free(self._repo, job.number, [media.path])
-            places = partial(self._places, path, source, job.number or path.stem, back=back)
-            swap = await within(places, path=path)
+            kept = await within(partial(self._free_kept, job.number or path.stem, path), path=self._keep)
+            swap = await within(partial(self._places, path, source, kept, back=back), path=path)
             job = await self._save(job, swap)
             try:
                 await self._bring(film, source, sha1, Path(swap.fresh))
@@ -178,7 +228,9 @@ class Replacer:
                     await self._give_up(job, film, swap)
                 raise
         # 从这里起动片库里的文件, 不让取消打断
-        return await _finish(film, self._commit(job, media, root, swap))
+        commit = self._commit(job, media, root, swap)
+        held.handed = True
+        return await _finish(film, commit, lock=held.lock)
 
     async def _give_up(self, job: TranscodeJob, film: int, swap: Swap) -> None:
         """换进来的还没就位就停下了: 清掉记录. 取消已经发生过, 因此这里自己限时, 不能让关闭等着没有响应的盘."""
@@ -197,9 +249,9 @@ class Replacer:
             fsops.staged_copy(source, fresh, on_chunk=step)
 
         try:
-            wanted = expected or await _write(film, partial(sha1_of, source))
-            await _write(film, copy)
-            sha1 = await _write(film, partial(sha1_of, fresh))
+            wanted = expected or await _write(film, partial(sha1_of, source), patience=_COPY_PATIENCE_S)
+            await _write(film, copy, patience=_COPY_PATIENCE_S)
+            sha1 = await _write(film, partial(sha1_of, fresh), patience=_COPY_PATIENCE_S)
         except OSError as exc:
             raise CannotReplace(f"复制到片库时出错: {exc}") from exc
         if sha1.upper() != wanted.upper():
@@ -242,7 +294,7 @@ class Replacer:
                     ) from exc
                 with suppress(Stalled):
                     await self._forget(job, film, swap)
-                await self._as_before(media)
+                await self._as_before(media, final)
                 raise CannotReplace(f"没有换成, 片库里的文件没有变: {exc}") from exc
         logger.info("library file replaced", job=job.id, media=media.id, back=swap.back)
         return changed
@@ -264,9 +316,12 @@ class Replacer:
                 duration=picture.duration,
             )
 
-    async def _as_before(self, media: MediaFile) -> None:
-        """文件退回以后, 库里登记的也退回."""
+    async def _as_before(self, media: MediaFile, final: Path) -> None:
+        """文件退回以后, 库里登记的也退回. 登记的已经是别处 (被别的任务移走过) 时不动."""
         assert media.id is not None
+        now = await self._repo.get_media_file(media.id)
+        if now is None or now.path not in (media.path, str(final)):
+            return
         await self._repo.update_media_file_path(media.id, media.path)
         await self._repo.update_media_file(
             media.id,
@@ -289,17 +344,17 @@ class Replacer:
             swap.back and output is not None and await within(partial(_size, output), path=output) == job.output_size
         )
 
-        def leave(*_: object) -> None:
-            _leave(aside, None if spare else kept, root)
+        def leave(_stop: threading.Event, step: Callable[[], None]) -> None:
+            _leave(aside, None if spare else kept, root, step)
 
         def drop(*_: object) -> None:
             _drop_kept(plan.kept, Path(swap.final), _size_of(job, swap))
 
         try:
-            await _write(film, leave, leave=0)
+            await _write(film, leave, patience=_COPY_PATIENCE_S, leave=0)
             if swap.back:
-                await _write(film, drop, leave=0)
-        except OSError as exc:
+                await _write(film, drop, patience=_COPY_PATIENCE_S, leave=0)
+        except (OSError, Stalled) as exc:
             logger.warning("replaced file not moved away", job=job.id, media=media.id, error=str(exc))
             raise CannotReplace(f"已经换好, 但换出来的文件没能移走, 还在 {aside}. 再点一次会接着移: {exc}") from exc
         if not swap.back:
@@ -316,15 +371,19 @@ class Replacer:
         return await self._repo.change_transcode_job(_id(job), plan=plan.model_dump(mode="json"))
 
     async def _forget(self, job: TranscodeJob, film: int, swap: Swap) -> None:
-        """没换成: 删掉复制过去的, 清掉记录. 盘没有响应时抛 ``Stalled``, 记录留着."""
+        """没换成: 删掉复制过去的, 清掉记录. 删不掉时记录留着, 下次再删; 盘没有响应时抛 ``Stalled``."""
         fresh = Path(swap.fresh)
 
         def clear(*_: object) -> None:
             for path in (fresh, fsops.part_path(fresh)):
-                with suppress(OSError):
+                if _there(path):  # 断线时抛 OSError, 不当成已经没有
                     path.unlink(missing_ok=True)
 
-        await _write(film, clear, patience=_FORGET_S, leave=0)
+        try:
+            await _write(film, clear, patience=_FORGET_S, leave=0)
+        except OSError as exc:
+            logger.warning("half copied file not removed", job=job.id, error=str(exc))
+            return
         await self._save(job, None)
 
 
@@ -363,7 +422,7 @@ async def restorable(_repo: Repository, job: TranscodeJob, media: MediaFile) -> 
     return Path(plan.kept), None
 
 
-def _leave(aside: Path, kept: Path | None, root: Path) -> None:
+def _leave(aside: Path, kept: Path | None, root: Path, step: Callable[[], None]) -> None:
     """(同步) ``aside`` 移到 ``kept``; ``None`` = 别处已经有同样的一份, 移到回收站."""
     if not _there(aside):
         if kept is not None and not kept.exists():
@@ -372,7 +431,8 @@ def _leave(aside: Path, kept: Path | None, root: Path) -> None:
     if kept is not None and (_size(kept) is None or _size(kept) != _size(aside)):  # 两边都读不到不算一样
         kept.parent.mkdir(parents=True, exist_ok=True)
         fsops.part_path(kept).unlink(missing_ok=True)  # 上次复制到一半的
-        fsops.move(aside, kept, library_root=root, mover=fsops.staged_move, kind=OutputKind.VIDEO)
+        mover = partial(fsops.staged_move, on_chunk=step)
+        fsops.move(aside, kept, library_root=root, mover=mover, kind=OutputKind.VIDEO)
     else:
         fsops.remove(aside, library_root=root, kind=OutputKind.VIDEO)
 

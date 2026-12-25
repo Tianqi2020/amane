@@ -108,3 +108,18 @@ async def test_a_drive_is_asked_once_until_it_answers(tmp_path: Path, hang: thre
         await asyncio.sleep(0.01)
     await within(lambda: asked.append(1), path=tmp_path)
     assert asked == [1]
+
+
+async def test_a_read_that_never_returns_does_not_condemn_the_drive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    """过一阵放一次新的读取去试, 盘答了就照常用."""
+    with pytest.raises(Stalled):
+        await within(hang.wait, path=tmp_path, patience=0.2)
+    with pytest.raises(Stalled):
+        await within(lambda: 1, path=tmp_path)
+    later = time.monotonic() + 601
+    monkeypatch.setattr(detached.time, "monotonic", lambda: later)
+    assert await within(lambda: 1, path=tmp_path) == 1
+    monkeypatch.undo()
+    assert await within(lambda: 2, path=tmp_path) == 2

@@ -1,8 +1,10 @@
 from sqlalchemy import delete as sqla_delete
+from sqlalchemy import func
 from sqlmodel import col, select
 
 from ..models import INTENT_SIDECARS_PENDING, MediaFile, OrganizeIntent
 from ..repo_types import RemovedMediaFiles
+from ..transcode_models import TranscodeJob
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
@@ -74,18 +76,25 @@ class OrganizeIntentsRepoMixin(RepositoryMixinBase):
     async def delete_missing_media_file(self, media_id: int, path: str) -> RemovedMediaFiles:
         """按「文件已不在磁盘」删一行, 统一给监控 / 刷新 / 整理清理 / 全局清理用.
 
-        同一个写事务里带两个条件: 行的路径仍是调用方看到的那条 (整理已提交新路径则不删),
-        且这行没有未收尾的整理意图 (文件可能正在被整理挪走). 返回删掉的行 (没删为假值); 删后须交给 ``recheck_after_removal``.
+        同一个写事务里带三个条件: 行的路径仍是调用方看到的那条 (整理已提交新路径则不删),
+        这行没有未收尾的整理意图 (文件可能正在被整理挪走),
+        且 (fork) 没有换到一半的转码 (``transcode_jobs.plan.swap``: 文件这时可能在改过的名字下).
+        返回删掉的行 (没删为假值); 删后须交给 ``recheck_after_removal``.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             intents = select(col(OrganizeIntent.media_file_id))
+            swapping = select(col(TranscodeJob.media_file_id)).where(
+                col(TranscodeJob.media_file_id).is_not(None),  # NOT IN 里有 NULL 时一行都删不掉
+                func.json_extract(col(TranscodeJob.plan), "$.swap").is_not(None),
+            )
             result = await session.exec(
                 sqla_delete(MediaFile)
                 .where(
                     col(MediaFile.id) == media_id,
                     col(MediaFile.path) == path,
                     col(MediaFile.id).not_in(intents),
+                    col(MediaFile.id).not_in(swapping),
                 )
                 .returning(col(MediaFile.metadata_id))
             )

@@ -191,12 +191,15 @@ def score(
     ]
 
 
-def decode(tools: Tools, path: Path, *, hardware_decode: bool) -> list[str | Path]:
+def decode(tools: Tools, path: Path, *, hardware_decode: bool, mp4: bool) -> list[str | Path]:
     """把画面从头解到尾."""
+    # ffmpeg 9.1 对同时有章节和 mov_text 字幕的 MP4 报章节的告警, 章节另外核对. 这个选项只有 MP4 的读取器认.
+    chapters = ("-ignore_chapters", "1") if mp4 else ()
     fast = ("-hwaccel", "cuda") if hardware_decode else ()
     # 时间全部重排: 输出端对时间的抱怨会和解码错误混在一起.
     timing = ("-vf", "settb=1/1000,setpts=N", "-enc_time_base", "1:1000", "-fps_mode", "passthrough")
-    return [*(tools.ffmpeg, *_QUIET, *_PROGRESS, *fast, "-i", path, "-map", "0:v:0", *timing), "-f", "null", "-"]
+    read = (*fast, *chapters, "-i", path)
+    return [*(tools.ffmpeg, *_QUIET, *_PROGRESS, *read, "-map", "0:v:0", *timing), "-f", "null", "-"]
 
 
 def frame_in(line: str) -> int | None:

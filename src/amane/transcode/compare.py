@@ -8,13 +8,12 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..concurrency.detached import Stalled
 from ..db.transcode_models import TranscodeVerdict
 from ..parsing import parse_file_info
 from .encoder import Scene
 from .probe import Unreadable, read_facts, read_frames
 from .records import Compared, TranscodeTrouble, ensure_free, plan_of
-from .runner import Stage
+from .runner import Stage, confirm_reachable
 
 if TYPE_CHECKING:
     from ..db.models import MediaFile
@@ -47,7 +46,7 @@ def copy_of(job: TranscodeJob, copies: list[MediaFile]) -> MediaFile | None:
 
 
 async def compare(job: TranscodeJob, transcoder: Transcoder) -> Outcome:
-    """比不了时 ``UNKNOWN``, 不影响转码的结果."""
+    """比不了时 ``UNKNOWN``, 不影响转码的结果. 盘没有响应或读不到抛 ``Stalled``, 以后再比: 结论一下, 原档可能就删了."""
     copies = await transcoder.repo.library_copies(job.number, job.variant) if job.number else []
     media = copy_of(job, copies)
     if media is None:
@@ -69,7 +68,8 @@ async def compare(job: TranscodeJob, transcoder: Transcoder) -> Outcome:
         if apart > _DURATION_SLACK_S:
             return failed(f"时长差 {apart:.0f} 秒, 可能不是同一个版本")
         old = await _score(path, facts, source, transcoder)
-    except (Unreadable, Stalled, OSError, TranscodeTrouble) as exc:
+    except (Unreadable, OSError, TranscodeTrouble) as exc:
+        await confirm_reachable(path, Path(job.source))
         return failed(str(exc))
     new = plan_of(job).score
     video = facts.video
