@@ -380,6 +380,8 @@
     "time": "Time",
     "content": "Content (steps)",
     "state": "Status",
+    "pending_one": "{{count}} step unconfirmed",
+    "pending_other": "{{count}} steps unconfirmed",
     "done_one": "{{count}} step done",
     "done_other": "{{count}} steps done",
     "undone_one": "{{count}} step undone",
@@ -414,6 +416,7 @@
       "delete": "Delete"
     },
     "status": {
+      "pending": "Unconfirmed",
       "done": "Done",
       "undone": "Undone",
       "undo_failed": "Undo failed"
