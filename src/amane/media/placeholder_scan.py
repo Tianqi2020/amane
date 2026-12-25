@@ -25,6 +25,7 @@ from .resource_store import META_PLACEHOLDER
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
+    from ..db.models import Resource
     from .resource_store import ResourceStore
 
 _PAGE = 500
@@ -36,6 +37,7 @@ class RowInfo:
     url: str
     size: int | None
     content_hash: str | None
+    mark_by: str | None = None  # (fork) 行上占位标记的 ``by`` (自动规则打的才有)
 
 
 @dataclass(frozen=True)
@@ -140,6 +142,11 @@ def _shared_hash_hits(
     return out
 
 
+def _info(row: Resource) -> RowInfo:
+    mark = (row.meta or {}).get(META_PLACEHOLDER)
+    return RowInfo(row.url, row.size, row.content_hash, mark.get("by") if isinstance(mark, dict) else None)
+
+
 async def collect_usages(repo: Repository) -> dict[str, list[Usage]]:
     """网址 -> 引用它的影片 (番号, 字段) 与演员; 类别按字段定."""
     out: dict[str, list[Usage]] = {}
@@ -197,14 +204,14 @@ async def scan_stored_resources(
         usages = {url: used for url, used in usages.items() if url not in skip}
     ledger = store.ledger
     report = evaluate_rows(
-        (RowInfo(r.url, r.size, r.content_hash) for r in rows),
+        (_info(r) for r in rows),
         usages,
         policy=policy,
         confirmed_placeholder=ledger.confirmed_placeholder(),
         confirmed_normal=ledger.confirmed_normal(),
     )
     if augment is not None:
-        await augment([RowInfo(r.url, r.size, r.content_hash) for r in rows], usages, report)
+        await augment([_info(r) for r in rows], usages, report)
     if mark:
         now = datetime.now(UTC).isoformat()
         existing = {r.url: r for r in rows}

@@ -183,6 +183,7 @@ async def auto_adjudicate(
             report.placeholders.append(hit)
     if apply:
         store.ledger.set_calibrated_hosts(auto.calibrated)
+        await _lift_shared_marks(store, repo, rows, usages, report)
     auto.verdicts = await judge_small_by_other_sites(store, repo, usages)
     if apply:
         for verdict in auto.verdicts:
@@ -193,6 +194,26 @@ async def auto_adjudicate(
                 by=f"auto:{verdict.rule}",
                 basis=verdict.basis,
             )
+
+
+async def _lift_shared_marks(
+    store: ResourceStore, repo: Repository, rows: list[RowInfo], usages: Mapping[str, list[Usage]], report: ScanReport
+) -> None:
+    """``shared_url`` 打过标记、现在不再有两个番号用它的行: 撤掉标记 (只撤这条规则自己打的).
+
+    打了标记之后那些片重刮会不再采用这张图, 只看现用字段会撤了又打; 所以快照里还列着它的番号也算.
+    """
+    still = {h.url for h in report.placeholders}
+    lifted = 0
+    for row in rows:
+        if row.mark_by != f"auto:{RULE_SHARED_URL}" or row.url in still:
+            continue
+        numbers = {u.number for u in usages.get(row.url, []) if u.kind in MOVIE_KINDS and u.number}
+        numbers |= await repo.numbers_with_snapshot_url(row.url)
+        if len(numbers) < 2 and await store.patch_meta(row.url, remove=[META_PLACEHOLDER]):
+            lifted += 1
+    if lifted:
+        logger.info("shared url placeholder marks lifted", count=lifted)
 
 
 async def revert_marks(store: ResourceStore, rule: str, hashes: Collection[str] = ()) -> int:

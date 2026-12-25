@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -783,6 +784,14 @@ class MetadataRepoMixin(RepositoryMixinBase):
             for index, item in enumerate(CompletenessItem)
         }
         return total, stats
+
+    async def numbers_with_snapshot_url(self, url: str) -> set[str]:
+        """(fork) 各站快照里还列着这个网址的番号."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Metadata.number)).where(func.instr(col(Metadata.raw), json.dumps(url)) > 0)
+            )
+            return set(rows.all())
 
     async def usable_resource_keys(self, keys: Collection[str]) -> set[str]:
         """(fork) ``keys`` 里在资源表有行、且没被认成占位图的: 完整度判图片有没有真下到 (``completeness.resource_keys``)."""

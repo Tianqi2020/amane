@@ -14,6 +14,7 @@ from amane.db.models import Resource
 from amane.media import daily_upkeep
 from amane.media.daily_upkeep import remove_stale_parts
 from amane.media.resource_store import META_PLACEHOLDER
+from amane.parsing import ContentType
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -141,3 +142,26 @@ async def test_daily_scan_leaves_held_films_alone(
     with pytest.raises(OSError):
         await daily_upkeep.scan_placeholders(resource_store, repo, config)  # type: ignore[arg-type]
     assert not [r for r in await resource_store.list_all() if META_PLACEHOLDER in (r.meta or {})]
+
+
+@pytest.mark.asyncio
+async def test_shared_url_mark_is_lifted_only_when_no_longer_shared(
+    resource_store: ResourceStore, repo: Repository
+) -> None:
+    mark = {META_PLACEHOLDER: {"sha256": "h", "by": "auto:shared_url"}}
+    manual = {META_PLACEHOLDER: {"sha256": "h"}}
+    urls = {"gone": mark, "still-in-snapshots": mark, "by-hand": manual}
+    async with resource_store._session() as session:
+        for name, meta in urls.items():
+            session.add(Resource(url=f"http://x/{name}.jpg", file_path=f"a1/{name}.jpg", content_hash="h", size=1, meta=dict(meta)))
+        await session.commit()
+    for number in ("ABC-001", "ABC-002"):
+        await repo.upsert_metadata(
+            number=number, content_type=ContentType.CENSORED, raw={"javbus": {"thumb_urls": ["http://x/still-in-snapshots.jpg"]}}
+        )
+    config = SimpleNamespace(hot=SimpleNamespace(scraping=ScrapingConfig()))
+
+    await daily_upkeep.scan_placeholders(resource_store, repo, config)  # type: ignore[arg-type]
+
+    marked = {r.url for r in await resource_store.list_all() if META_PLACEHOLDER in (r.meta or {})}
+    assert marked == {"http://x/still-in-snapshots.jpg", "http://x/by-hand.jpg"}
