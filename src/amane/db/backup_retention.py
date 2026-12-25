@@ -71,6 +71,7 @@ from .backup_seal import (
     find_markers,
     marker_path,
     merge_markers,
+    moved_here,
     print_data,
     print_of,
     same_file,
@@ -695,7 +696,7 @@ class _Followed:
 
 
 def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult | None], state: State) -> _Followed:
-    """钉住和封存的备份改名、挪了位置时按指纹找到它, 把钉子与封存转过去 (改 ``state``); 找不到的列出来."""
+    """钉住和封存的备份改名、挪了位置时按大小、修改时间和指纹找到它, 把钉子与封存转过去 (改 ``state``); 找不到的列出来."""
     by_rel = {f.rel: f for f in found}
     databases, _ = _files(data_dir)
 
@@ -716,7 +717,7 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
         same = (
             []
             if mark is None
-            else [f for f in found if f.rel != rel and f.item.db == db and same_file(f.item.path, mark, digest)]
+            else [f for f in found if f.rel != rel and f.item.db == db and moved_here(f.item.path, mark, digest)]
         )
         if not same:
             (result.missing_pins if rel in state.pins else result.missing_sealed).append(rel)
@@ -1356,7 +1357,7 @@ def apply_retention(
         paused = saved.seal_needed or bool(saved.damaged)
         for orphan in orphans:
             path = orphan.item.path
-            if path.name.endswith("-wal") and orphan.item.size:
+            if path.name.endswith("-wal") and _is_wal(path):
                 _rejoin_wal(data_dir, orphan)  # 里面可能有主文件还没收进去的内容: 只还给主文件, 不单独移走
                 continue
             if not paused and _unchanged(orphan):
@@ -1603,6 +1604,15 @@ def _orphan_sidecars(data_dir: Path, now: datetime) -> list[_Found]:
             if side is not None and _stale(side, now):
                 orphans.append(side)
     return orphans
+
+
+def _is_wal(path: Path) -> bool:
+    """开头是 SQLite WAL 的标识; 不是的话里面没有数据库会收进去的东西. 读不了当作是."""
+    try:
+        with path.open("rb") as handle:
+            return handle.read(4) in (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")
+    except OSError:
+        return True
 
 
 def _rejoin_wal(data_dir: Path, wal: _Found) -> None:

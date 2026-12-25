@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from amane.db import backup_judge
+from amane.db import backup_judge, backup_sealed
 from amane.db import backup_retention as br
 from amane.db.backup_check import check_backup
 from amane.db.backup_entries import Removals, lost_pins, read_entries
@@ -296,7 +296,7 @@ def test_a_changed_column_set_is_not_damage_or_loss(
     folder: Folder, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     def make(day: int, column: str) -> Path:
-        path = folder.add(day, {})
+        path = folder.add(day, {"reviews": 10})
         with closing(sqlite3.connect(path)) as conn:
             conn.execute("DROP TABLE actors")
             conn.execute(f"CREATE TABLE actors (id INTEGER, name TEXT, {column} TEXT)")
@@ -307,6 +307,7 @@ def test_a_changed_column_set_is_not_damage_or_loss(
         br.write_manifest(path, check_backup(path))
         return path
 
+    br.ensure_records(folder.data)  # 同真实顺序: 做备份先留记录, 再写旁文件
     for day in range(6):
         make(day, "overview")
         folder.clean(day)
@@ -397,7 +398,7 @@ def test_a_wal_left_behind_is_never_moved_away_on_its_own(folder: Folder, main_i
     moved = br.backup_trash.listing(folder.root)[0]
     name = next((moved.folder / "backups").glob("*.bak")).name
     wal = folder.root / f"{name}-wal"
-    wal.write_bytes(b"x" * 64)
+    wal.write_bytes(b"\x37\x7f\x06\x82" + b"x" * 60)
     old = (FIRST - timedelta(days=30)).timestamp()
     os.utime(wal, (old, old))
     if not main_in_trash:
@@ -450,3 +451,98 @@ def test_a_sealed_backup_that_changes_place_is_followed_or_reported(folder: Fold
         assert place.is_file()
         assert br.WarningCode.SEALED_MISSING not in _codes(results[-1])
         assert results[-1].deleted or any(r.deleted for r in results)
+
+
+# ==================== 封存之后: 看独有内容、移走、不用再找、不再越积越多 ====================
+
+
+def _sealed_at_day_6(folder: Folder) -> dict[int, str]:
+    """第 3 天那份多 10 部影片; 第 6 天两份记录丢了, 在场的全部封存. 返回每天那份的相对路径."""
+    for day in range(6):
+        folder.add(day, {"metadata": 60 if day == 3 else 50, "wob": 100 + day})
+        folder.clean(day)
+    for name in ("pins.json", "pins-copy.json"):
+        (folder.root / name).unlink()
+    folder.add(6, {"wob": 106})
+    folder.clean(6)
+    return {day: path.relative_to(folder.data).as_posix() for day, path in folder.made.items()}
+
+
+def _all_sealed(folder: Folder) -> set[Path]:
+    """封存的那些现在的位置 (封存前已移进回收文件夹的在回收文件夹里)."""
+    return {
+        folder.data / item.name
+        for item in backup_sealed.list_sealed(folder.data, now=FIRST + timedelta(days=6, hours=2))
+    }
+
+
+def _sealed_item(folder: Folder, name: str, day: int) -> backup_sealed.SealedItem:
+    items = backup_sealed.list_sealed(folder.data, now=FIRST + timedelta(days=day, hours=2))
+    return next(item for item in items if item.name == name)
+
+
+def test_a_sealed_backup_shows_what_only_it_has_and_leaves_only_when_the_user_says(folder: Folder) -> None:
+    names = _sealed_at_day_6(folder)
+    later = FIRST + timedelta(days=6, hours=2)
+    others = _all_sealed(folder) - {folder.data / names[3]}
+    item = _sealed_item(folder, names[3], 6)
+
+    unique = backup_sealed.unique_contents(folder.data, item.name, item.size, now=later)
+
+    assert unique.checked
+    assert [(e.table, e.count) for e in unique.entries if e.table == "metadata"] == [("metadata", 10)]
+    with pytest.raises(br.ConfirmError):
+        backup_sealed.remove_sealed(folder.data, item.name, item.size + 1, now=later)
+
+    backup_sealed.remove_sealed(folder.data, item.name, item.size, now=later)
+
+    path = folder.data / item.name
+    assert not path.exists() and not path.with_name(f"{path.name}.sealed").exists()
+    moved = [t for t in br.backup_trash.listing(folder.root) if any(m.name == path.name for m in t.mains)]
+    assert len(moved) == 1
+    folder.run(7, 12, {"wob": 7})
+    assert any(m.is_file() for m in moved[0].mains), "不满 7 天不删"
+    folder.run(12, 18, {"wob": 7})
+    assert not any(m.is_file() for m in moved[0].mains)
+    assert len(others) == 6 and all(path.is_file() for path in others), "别的封存备份一份不动"
+
+
+def test_a_missing_backup_can_be_given_up_and_cleaning_resumes(folder: Folder) -> None:
+    names = _sealed_at_day_6(folder)
+    (folder.data / names[3]).unlink()
+    missing = {br.WarningCode.SEALED_MISSING, br.WarningCode.PIN_MISSING}  # 这一份还钉着时报钉子找不到
+    stuck = folder.run(7, 14, {"wob": 7})
+    assert _codes(stuck[-1]) & missing
+    assert not any(r.deleted for r in stuck)
+
+    backup_sealed.dismiss(folder.data, names[3], now=FIRST + timedelta(days=13, hours=2))
+    after = folder.run(14, 16, {"wob": 7})
+
+    assert not _codes(after[-1]) & missing
+    assert any(r.deleted for r in after)
+
+
+def test_backups_made_after_sealing_do_not_pile_up(folder: Folder) -> None:
+    _sealed_at_day_6(folder)
+    sealed = _all_sealed(folder)
+
+    folder.run(7, 45, {"wob": 7})
+
+    assert all(path.is_file() for path in sealed)
+    assert len([p for p in folder.root.glob("*.bak") if p not in sealed]) <= 12
+
+
+# ==================== 装机: 旧版本只留下 .bak ====================
+
+
+@pytest.mark.parametrize("old_log", [False, True])
+def test_first_run_with_only_old_backups_unless_an_old_log_is_left(folder: Folder, old_log: bool) -> None:
+    for day in range(12):
+        folder.add(day, {"wob": 100 + day})
+    if old_log:  # 装机时没把手工清理留下的记录改名: 按记录丢了处理, 一份不清
+        (folder.root / "cleanup-log.jsonl").write_text('{"file": "x"}\n', encoding="utf-8")
+
+    result = folder.clean(12)
+
+    assert (br.WarningCode.SEALED in _codes(result)) is old_log
+    assert bool(result.deleted) is not old_log

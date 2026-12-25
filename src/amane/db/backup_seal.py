@@ -86,6 +86,14 @@ def same_file(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> 
     return found.mtime_ns == mark.mtime_ns or (mark.sha256 is not None and digest(path) == mark.sha256)
 
 
+def moved_here(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> bool:
+    """别处的文件是不是那一份挪过来的: 改名、移动不改修改时间; 只有内容相同的另一份 (时间不同) 不算."""
+    found = print_of(path)
+    if found is None or (found.size, found.mtime_ns) != (mark.size, mark.mtime_ns):
+        return False
+    return mark.sha256 is None or digest(path) == mark.sha256
+
+
 def marker_path(backup: Path) -> Path:
     return backup.with_name(backup.name + SEAL_SUFFIX)
 

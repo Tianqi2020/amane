@@ -52,9 +52,9 @@ def _stored(model: type[SQLModel], data: dict[str, Any]) -> dict[str, Any]:
     entity = model.model_validate(data)
     dialect = sqlite.dialect()
     row: dict[str, Any] = {}
-    for column in model.__table__.columns:  # type: ignore[attr-defined]
+    for column in SQLModel.metadata.tables[str(model.__tablename__)].columns:
         value = getattr(entity, column.key)
-        process = column.type.bind_processor(dialect)
+        process = column.type.dialect_impl(dialect).bind_processor(dialect)  # 通用类型本身不带转换
         row[column.name] = process(value) if process else value
     return row
 
