@@ -11,10 +11,17 @@ from .failures import endpoint_category
 
 __all__ = ["llm_http_client"]
 
+_POOL_NUDGE = 0.001
+"""openai / anthropic SDK 把「超时等于传输客户端自带默认值 (``Timeout(5.0)``)」当成没设置, 改用自己的 600 秒.
+取用连接的那一项多给一点, 让正好 5 秒的设置仍算设置过; 连接、读、写不变."""
+
 
 def llm_http_client(base_url: str | None, *, proxy: str | None, timeout: float) -> AsyncClient:
     """``base_url`` 是模型服务地址; 不是本机 (含留空用官方地址) 时走 ``proxy``."""
     local = endpoint_category(base_url).startswith("loopback:")
     return AsyncClient(
-        proxy=None if local else proxy, trust_env=not local, timeout=Timeout(timeout), follow_redirects=True
+        proxy=None if local else proxy,
+        trust_env=not local,
+        timeout=Timeout(timeout, pool=timeout + _POOL_NUDGE),  # (fork)
+        follow_redirects=True,
     )

@@ -7,7 +7,10 @@ from collections.abc import AsyncGenerator
 
 import pytest
 import pytest_asyncio
+from httpx2 import Timeout
 
+from amane.enums import ApiType
+from amane.llm.model import build_model
 from amane.llm.transport import llm_http_client
 
 
@@ -67,3 +70,23 @@ async def test_other_services_use_the_proxy(servers: tuple[Server, Server], base
     async with llm_http_client(base_url, proxy=f"http://127.0.0.1:{proxy.port}", timeout=5) as client:
         assert (await client.get(f"{target}/models")).status_code == 200
     assert proxy.lines == [f"GET {target}/models HTTP/1.1"] and model.lines == []
+
+
+@pytest.mark.parametrize("sdk_retries_timeouts", [True, False])
+@pytest.mark.parametrize("api_type", [ApiType.CHAT, ApiType.RESPONSE, ApiType.ANTHROPIC])
+@pytest.mark.parametrize("seconds", [4.0, 5.0, 6.0])
+def test_configured_timeout_is_the_one_the_sdk_uses(
+    api_type: ApiType, seconds: float, sdk_retries_timeouts: bool
+) -> None:
+    """(fork) 正好 5 秒是传输客户端自带的默认值, SDK 据此改用自己的 600 秒 (审计翻译组 3)."""
+    model = build_model(
+        api_type,
+        base_url="http://127.0.0.1:1/v1",
+        api_key="k",
+        model="m",
+        http_client=llm_http_client("http://127.0.0.1:1/v1", proxy=None, timeout=seconds),
+        sdk_retries_timeouts=sdk_retries_timeouts,
+    )
+    timeout = model.client.timeout
+    assert isinstance(timeout, Timeout)
+    assert (timeout.connect, timeout.read, timeout.write) == (seconds, seconds, seconds)
