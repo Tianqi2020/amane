@@ -1,8 +1,8 @@
 """(fork) 「角落小窗」过盾: Cloudflare 的验证后台过不去时, 在屏幕角落临时开一个小浏览器窗口让验证自己通过, 拿到凭证后关窗, 之后直连复用.
 
 背景 (2026-12-17/18 实测): JavLibrary 的验证页内嵌 Cloudflare Turnstile; 无头 patchright / camoufox、NAS 上的 solver 都过不去 (NAS 报
-``Tier 3 cloudflare-persistent``), 推断过盾凭证绑定了有界面浏览器的指纹. 有窗口的 camoufox 在窗口可见且在前台时约 10 秒自己过, 放到屏外或隐藏桌面就停在要人点的勾选框
-(自动点勾选框 = 自动完成人机验证, 不做). 所以这里只做一件事: 需要时开一个贴着屏幕角落的小窗, 用 ``forum.offscreen`` 的守护 (``SWP_NOACTIVATE`` /
+``Tier 3 cloudflare-persistent``), 推断过盾凭证绑定了有界面浏览器的指纹. 有窗口的 camoufox 在窗口可见且在前台时约 10 秒自己过, 放到屏外或隐藏桌面就停在要人点的勾选框.
+所以这里只做一件事: 需要时开一个贴着屏幕角落的小窗, 用 ``forum.offscreen`` 的守护 (``SWP_NOACTIVATE`` /
 ``SetWindowPlacement`` + ``SW_SHOWNOACTIVATE``, 不激活) 把它放在设置里的角落与大小, 过了验证就关窗.
 
 2026-12-21: NAS 的 trawl 升到 2.0.1 并开 ``BROWSER_VIRTUAL_DISPLAY`` (虚拟显示里的有界面浏览器, 有 WebGL) 后能过 JavLibrary, 所以小窗改为兜底:
