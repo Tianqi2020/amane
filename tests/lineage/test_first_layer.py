@@ -169,7 +169,7 @@ async def test_stale_hashes_converge_after_adoption(
     handler._first_layer = original  # type: ignore[method-assign]
     assert (await handler.handle(cached)).success
     after = await repo.get_metadata_by_number(NUMBER, "")
-    assert after is not None
+    assert after is not None and after.id is not None
     stale = payload_sha256(after.raw["dmm"])
     assert stale in {r["payload_sha256"] for r in await lineage.rows(VERDICTS, {"number": NUMBER})}
     assert await _stale_hashes(repo, after, sources) == []
