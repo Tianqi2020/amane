@@ -96,6 +96,6 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 | `AMANE_PYTEST_QUEUE_POLL` | 3 | 排队重试间隔秒数 |
 | `AMANE_PYTEST_SLOT_HELD` | 自动 | 内部标记, 不要手设: 持有名额进程的 pid, 子进程据此不排队 |
 
-**临时目录**: CI 之外, 同一个插件把 pytest 的临时目录根指到系统临时目录下的 `amane-pytest` (设 `PYTEST_DEBUG_TEMPROOT`; 已经设了它或传了 `--basetemp` 就不动). `pyproject.toml` 里 `tmp_path_retention_count = 1`、`tmp_path_retention_policy = "failed"`: 通过的测试当场删掉自己的目录, 全部通过的一轮删掉整个目录, 有失败的只留最新一轮; 同时在跑的几组靠各自目录里的 `.lock` 互不删除. 被强行结束的那一轮由下一次启动按锁里的主控 pid 清掉 (pytest 自己要等 3 天).
+**临时目录**: CI 之外, 同一个插件把 pytest 的临时目录根指到系统临时目录下的 `amane-pytest` (设 `PYTEST_DEBUG_TEMPROOT`; 已经设了它或传了 `--basetemp` 就不动). `pyproject.toml` 里 `tmp_path_retention_count = 1`、`tmp_path_retention_policy = "failed"`: 通过的测试当场删掉自己的目录, 全部通过的一轮删掉整个目录, 有失败的只留最新一轮; 同时在跑的几组靠各自目录里的 `.lock` 互不删除. 被强行结束的那一轮由下一次启动按锁里的主控 pid 清掉 (pytest 自己要等 3 天). 几组同时跑时留不住也是可能的: pytest 按编号只留最新的, 编号更大的那一组开始或结束时会清掉你这组失败的目录; 要看现场就单独重跑那一条.
 
 限制: 只约束本仓库的 pytest (其它仓库、非 pytest 的重负载不受管); 插件测试见 `tests/test_pytest_slot_queue.py`, 一律用临时锁目录.
