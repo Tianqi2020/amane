@@ -23,6 +23,16 @@ NEXT_STEPS: dict[FailureReason, str] = {
 }
 """要用户做点什么、自动重试没用的原因."""
 
+_MISSING = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+"""站点答了「没有这部片」的原因; 其余失败不能算查无."""
+_FAILED_TEXT = {
+    FailureReason.API_ERROR: "接口报错",
+    FailureReason.EMPTY_RESPONSE: "返回空页",
+    FailureReason.PARSE_ERROR: "页面解析不了",
+    FailureReason.CRAWLER_UNAVAILABLE: "来源不可用",
+    FailureReason.UNEXPECTED: "出错 (见任务日志)",
+}
+
 _UNSENT_TEXT = {
     "budget_exhausted": "今天或这小时的请求额度用完",
     "backfill_share": "今天的补问份额用完",
@@ -49,6 +59,8 @@ class SiteFailures:
     """没发请求的站 → 原因."""
     other: list[str] = field(default_factory=list)
     """查无、解析失败等: 站点答了话, 或原因与网络无关."""
+    refused: dict[str, str] = field(default_factory=dict)
+    """``other`` 里不是「没有这部片」的: 站 → 出了什么事."""
     ok: list[str] = field(default_factory=list)
 
     @property
@@ -61,6 +73,7 @@ class SiteFailures:
             parts.append(f"{'、'.join(self.network)} 连不上, 稍后重试")
         parts += [f"{site} {NEXT_STEPS[reason]}" for site, reason in self.blocked.items()]
         parts += [f"{site} {unsent_text(detail)}" for site, detail in self.unsent.items()]
+        parts += [f"{site} {what}" for site, what in self.refused.items()]
         return "; ".join(parts)
 
 
@@ -80,12 +93,23 @@ def classify(outcomes: Sequence[SiteOutcomeRecord], skip: Collection[str] = ()) 
             found.blocked[row.site] = row.reason
         else:
             found.other.append(row.site)
+            if row.reason is not None and row.reason not in _MISSING:
+                found.refused[row.site] = _refusal(row)
     return found
 
 
+def _refusal(row: SiteOutcomeRecord) -> str:
+    if row.reason is FailureReason.HTTP_ERROR:
+        verb = "拒绝访问" if row.http_status in (401, 403) else "返回错误"
+        return f"{verb} (HTTP {row.http_status})"
+    assert row.reason is not None
+    return _FAILED_TEXT.get(row.reason, str(row.reason))
+
+
 def scrape_message(number: str, found: SiteFailures, not_found: str) -> str:
-    """整部没刮到时的报错: 一个站都没答话就不能说「未找到」."""
-    if found.other or found.ok or not (found.network or found.blocked or found.unsent):
+    """整部没刮到时的报错: 没有一个站答「查无」就不能说「未找到」."""
+    answered = found.ok or len(found.other) > len(found.refused)
+    if answered or not (found.network or found.blocked or found.unsent or found.refused):
         return f"{not_found}; {found.describe()}" if found.describe() else not_found
     return f"{number} 这次没能查: {found.describe()}"
 
