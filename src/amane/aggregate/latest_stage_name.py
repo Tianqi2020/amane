@@ -21,12 +21,13 @@
    不把全名展示名换成通用名 (``is_generic_name``): 多人共用, 认不出是谁.
 5. minnano 与另一个来源组的资料站主名是同一写法 (第 2 条的护栏照查): avbase 按展示名找到了另一位 / 没有结果时靠它.
    两站的主名也会停在旧名, 所以排在能看出先后的依据之后; avbase 快照没看过作品时同第 2 条, 不走.
-6. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
+6. avbase 的署名因别站主名一致而没采用 (第 1 条), 展示名却正是这个署名 (或已经是那个主名) 时, 用那个主名.
+7. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
 
-第 2、5、6 条的名字还要过作品表这一关 (``_is_outdated``): avbase 演员页第 1 页一次都没署过它、却署过展示名的不采用;
+第 2、5、6、7 条的名字还要过作品表这一关 (``_is_outdated``): avbase 演员页第 1 页一次都没署过它、却署过展示名的不采用;
 它最近一部非合集作品比展示名的早的, 要拿它当主名的来源组更多才采用 (展示名已判为化名时不比日期).
 
-第 3、4 条与作品表这一关以当前展示名为输入, 但不会来回翻: 改成的名字再算一遍仍是它.
+第 3、4、6 条与作品表这一关以当前展示名为输入, 但不会来回翻: 改成的名字再算一遍仍是它.
 
 纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.apply``.
 """
@@ -74,6 +75,7 @@ def decide_current_name(
     avbase = snapshots.get(str(SiteName.AVBASE))
     denied = label_alias(avbase.current_name_basis) if avbase is not None else ""
     mains = _main_names(snapshots, sougouwiki)
+    settled: str | None = None
     if avbase is not None and avbase.current_name_basis:
         reason = avbase.current_name_basis
         if avbase.current_name:
@@ -107,6 +109,14 @@ def decide_current_name(
         and not _is_outdated(agreed.name, display, avbase, denied, mains)
     ):
         return agreed
+    if (
+        settled is not None
+        and match_key(display) in {match_key(denied), match_key(settled)}
+        and not _is_outdated(settled, display, avbase, denied, mains)
+    ):
+        return CurrentName(
+            settled, f"avbase 署名「{denied}」只是别名, {len(mains[match_key(settled)])} 个来源组的主名一致"
+        )
     if current and not _is_outdated(current, display, avbase, denied, mains):
         return CurrentName(current, SOUGOUWIKI_BASIS)
     return None
