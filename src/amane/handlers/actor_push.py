@@ -140,7 +140,10 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         digests = await self._repo.get_overview_push_digests(actor_ids)
         overviews = {
             actor.id: _OverviewPush.build(
-                actor, aliases.get(actor.id or 0, []), translations.get(actor.id or 0), digests.get(actor.id or 0)
+                actor,
+                aliases.get(actor.id or 0, []),
+                translations.get(actor.id or 0),
+                *digests.get(actor.id or 0, (None, None)),
             )
             for actor in actors
             if actor.id is not None
@@ -294,6 +297,11 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         counts: _Counts,
         overview: _OverviewPush | None = None,
     ) -> None:
+        # (fork) 服务器上已是我们要推 / 推过没收到应答的文本: 补记成已确认, 之后照常跟着更新
+        if overview is not None and actor.id is not None:
+            seen = overview.unconfirmed(person.overview)
+            if seen is not None:
+                await self._repo.set_overview_push_digest(actor.id, seen)
         updates = _profile_updates(actor, person, aliases, force=force, overview=overview)
         needs_image = portrait is not None and (force or not person.has_primary_image)
         if not updates and not needs_image:
@@ -302,6 +310,8 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
 
         person_failed = False
         if updates:
+            if overview is not None and "Overview" in updates and actor.id is not None:  # (fork) 先记再写
+                await self._repo.set_overview_push_pending(actor.id, overview.digest)
             try:
                 await client.update_person(person, updates)
             except MediaServerError as exc:
@@ -367,8 +377,8 @@ def _text_digest(text: str | None) -> str:
 class _OverviewPush:
     """一个演员要推送的简介文本 (取显示值) 及覆盖判据.
 
-    推送记录存「当时写到服务器上的文本」的摘要 (规整后). 下次推送前先看服务器现在的文本: 与记录一致说明没人改过,
-    我们的文本变了 (译文生效、资料块变了) 才覆盖; 不一致说明有人在媒体服务器里手改过, 不动 (除非 ``force``).
+    推送记录存「当时写到服务器上的文本」的摘要 (规整后), 写请求发出前另记「准备推」的摘要. 下次推送前先看服务器现在的文本:
+    与两者之一一致说明没人改过, 我们的文本变了 (译文生效、资料块变了) 才覆盖; 都不一致说明有人在媒体服务器里手改过, 不动 (除非 ``force``).
     """
 
     text: str | None
@@ -376,10 +386,17 @@ class _OverviewPush:
     original_overview: str
     """简介原文 (规整后), 没有记录时用来认出旧版本推送的文本."""
     last_digest: str | None
+    pending_digest: str | None
+    """上次准备推、没收到成功应答的摘要."""
 
     @classmethod
     def build(
-        cls, actor: Actor, aliases: Sequence[str], translation: ActorOverviewTranslation | None, last_digest: str | None
+        cls,
+        actor: Actor,
+        aliases: Sequence[str],
+        translation: ActorOverviewTranslation | None,
+        last_digest: str | None,
+        pending_digest: str | None,
     ) -> _OverviewPush:
         text = _overview_text(actor, aliases, translation)
         return cls(
@@ -387,15 +404,29 @@ class _OverviewPush:
             digest=_text_digest(text),
             original_overview=_norm_text(actor.overview),
             last_digest=last_digest,
+            pending_digest=pending_digest,
         )
+
+    def unconfirmed(self, server_text: str | None) -> str | None:
+        """服务器现在的文本是这次要推的或上次准备推的, 而记录里还没确认: 返回应补记的摘要."""
+        if not _has_text(server_text):
+            return None
+        seen = _text_digest(server_text)
+        if seen == self.last_digest:
+            return None
+        ours = seen == self.pending_digest or (self.text is not None and seen == self.digest)
+        return seen if ours else None
 
     def should_replace(self, server_text: str | None) -> bool:
         """服务器上已有简介时是否覆盖."""
         if self.text is None or _text_digest(server_text) == self.digest:
             return False
-        if self.last_digest is not None:
-            return _text_digest(server_text) == self.last_digest
-        return self._is_our_old_push(server_text)
+        if self.last_digest is None and self.pending_digest is None:
+            return self._is_our_old_push(server_text)
+        if _text_digest(server_text) in (self.last_digest, self.pending_digest):
+            return True
+        # 只有「准备推」而从没确认过: 服务器上可能还是旧版推的文本
+        return self.last_digest is None and self._is_our_old_push(server_text)
 
     def _is_our_old_push(self, server_text: str | None) -> bool:
         """没有推送记录 (旧版本推过): 服务器文本以原文开头、其余只是资料块 (任何版本) 才认作我们推的, 别人手写的不动."""

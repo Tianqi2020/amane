@@ -8,6 +8,7 @@ from amane.javlibrary_sync.codes import number_key, video_code_from_url
 from amane.javlibrary_sync.parse import (
     DetailState,
     NotAListPage,
+    NotASearchPage,
     SearchHit,
     number_from_title,
     parse_detail_state,
@@ -129,7 +130,15 @@ def test_search_result_list_picks_exact_number_only() -> None:
 
     assert parse_search_result(html, "abc-123") == SearchHit(video_code="javbbb")
     assert parse_search_result(html, "ZZZ-999") == SearchHit()
-    assert parse_search_result("", "ABC-123") == SearchHit()
+
+
+def test_search_result_without_hits_is_not_found_but_an_unknown_page_is_an_error() -> None:
+    empty = '<div class="videothumblist"><div class="videos"></div></div><p><em>搜寻没有结果。</em></p>'
+
+    assert parse_search_result(empty, "ABC-123") == SearchHit()
+    for page in ("", "<html><body>Internal Error</body></html>"):
+        with pytest.raises(NotASearchPage):
+            parse_search_result(page, "ABC-123")
 
 
 @pytest.mark.parametrize(

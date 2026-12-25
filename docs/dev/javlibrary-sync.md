@@ -22,17 +22,19 @@
 
 ## ajaxid 的来源
 
-按顺序取, 取到即写账本: 账本 -> `Metadata.raw.javlibrary.ajax_id` (爬虫解析详情页时顺手记, 不进聚合) -> 第一层 `sources.db` 页面观测关联的 `raw-pages.db` 详情页原文 (只取没被取代的快照) -> 网络 (已知站内编号开详情页, 否则按番号检索). 站点上找不到的片 7 天内不再搜.
+按顺序取, 取到即写账本: 账本 -> `Metadata.raw.javlibrary.ajax_id` (爬虫解析详情页时顺手记, 不进聚合) -> 第一层 `sources.db` 页面观测关联的 `raw-pages.db` 详情页原文 (只取没被取代的快照) -> 网络 (已知站内编号开详情页, 否则按番号检索). 站点上找不到的片 7 天内不再搜. 「找不到」只认得出的结果页 (有列表容器、没有对得上的条目) 或番号对不上的详情页; 两种页面都不是 (出错页、改版) 记单部失败 `page_unrecognized`, 按失败退避重试, 不记成站上没有.
 
 **番号核对**: 写接口只认 id, id 对错片会写到别人身上. 所以除检索结果外, 每个来源的 id 都要连同「取到它的详情页上显示的番号」(`#video_id` 下的 `.text`) 一起用 `is_same_number` 口径 (`codes.fold_key`, 与 `crawlers.parsing.fold_number` 一致) 核对: 账本存 `page_number`, 快照取 `raw.javlibrary.number` (片库视图 SQL 与 `facets.py` 一样过滤 `_stale` 与非 released 的 `_identity`), 留存页面与按站内编号开的详情页直接读页面番号. 对不上或缺失就丢弃 (计入 `ajax_discarded`, 账本里的旧 id 会被替换) 并改走检索.
 
-**写后核对**: 每次运行第一部写完后重新打开详情页, 用 `DetailState` 核对对应按钮确实变了、番号也对, 不对停 (`write_unverified`); 核对前不写账本.
+**写后核对**: 每次运行第一部写完后重新打开详情页, 用 `DetailState` 核对对应按钮确实变了、番号也对, 不对停 (`write_unverified`); 核对前不记成「已写成」.
+
+**先记后写**: 每个写请求发出前, 账本先记「准备写」的值 (`owned_pending` / `watched_pending`). 成功 (第一部要核对过) 后写进 `owned` / `watched` 并清掉; 站点明确没执行的失败 (`site_error_*`、408 以外的 4xx、没取到写接口 id、登录失效、401 / 403、被拦、预算用完等) 当场清掉. 超时、5xx、认不出的应答、任务取消、进程被杀时不知道写没写成, 记录留着, 下次读完三份清单先核实: 账号已是准备写的值就认作我们写的 (补进账本, 删片时能撤), 否则丢掉, 要写的照常重写. 账本只认有「准备写」记录的标记, 用户自己在站点上点的不会认成我们写的. 限度: 不知道结果、写请求实际没生效, 而用户在下次同步前自己点了同一个标记时, 分不出来.
 
 **删除刹车**: 一次运行要撤的「删掉的片」超过 `max(20, 账本行数的 5%)` 部就不执行删除, 其余动作照做, 最后以 `delete_spike` 停 (任务失败, 面板告警); 用户在面板点「确认这一批」(`POST /javlibrary-sync/confirm-deletes`, 给这批账本行打 `delete_confirmed`) 后下次才放行. 「删除」的正面证据只认删除归档 (`archive/raw-snapshots-*.jsonl` 里 `reason == film_deleted`, 见 `javlibrary_sync/evidence.py`), 没有归档记录的不算删除. 片已删、账号上也没有标记的账本行在计算动作时清掉 (`Plan.stale_ledger`).
 
 ## 存储与任务
 
-- 主库两张表 (迁移 `64785162b6ad`): `javlibrary_sync_entries` (账本: 番号、站内编号、ajaxid 与它的页面番号 `page_number`、我们最后写入的 owned / watched、删除批次确认 `delete_confirmed`、最后同步时间与错误类别; 不对 `metadata` 建外键) 与 `javlibrary_wanted`.
+- 主库两张表 (迁移 `64785162b6ad`, 「准备写」两列在其后的迁移里加): `javlibrary_sync_entries` (账本: 番号、站内编号、ajaxid 与它的页面番号 `page_number`、我们最后写入的 owned / watched、准备写而结果未知的 `owned_pending` / `watched_pending`、删除批次确认 `delete_confirmed`、最后同步时间与错误类别; 不对 `metadata` 建外键) 与 `javlibrary_wanted`.
 - 任务 `JAVLIBRARY_SYNC` (`handlers/javlibrary_sync.py`, 逻辑在 `javlibrary_sync/executor.py`), 并发 1. 定时由 `javlibrary_sync/auto.py` 按设置 `cron` 入队 (本机时间, 重启不补跑); 已有同类任务时不重复入队.
 - 日志只写番号、动作、结果类别, 不写 cookie 与页面内容.
 

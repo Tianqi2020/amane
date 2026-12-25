@@ -719,3 +719,86 @@ def test_degraded_birthday_clears_placeholder_premiere_date_pushed_earlier(
     updates = _profile_updates(actor, _person("某人", premiere_date=server_date, production_year=1993), [], force=False)
     assert ("PremiereDate" in updates and updates["PremiereDate"] is None) is cleared
     assert "-00" not in repr(updates)
+
+
+# --- 简介推送应答丢失 ---
+
+
+class _LossyClient(_FakeClient):
+    """写入生效 (``applied``) 或没生效, 应答都丢了; ``lost`` 为假时正常."""
+
+    lost = False
+    applied = True
+
+    async def update_person(self, person: MediaPerson, updates: Mapping[str, object]) -> None:
+        if not self.lost or self.applied:
+            await super().update_person(person, updates)
+            if "Overview" in updates:
+                person.overview = str(updates["Overview"])
+        if self.lost:
+            raise MediaServerError("应答丢失")
+
+
+async def _push(repo: Repository, store: ResourceStore, client: _FakeClient, actor_id: int) -> None:
+    handler = ActorPushHandler(repo, store, _hot(), client_factory=lambda _: client)
+    await handler.handle(ActorPushPayload(actor_ids=[actor_id]))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("first_time", [True, False])
+@pytest.mark.parametrize("changed_before_next_push", [True, False])
+async def test_overview_keeps_updating_after_a_lost_reply(
+    repo: Repository, resource_store: ResourceStore, first_time: bool, changed_before_next_push: bool
+) -> None:
+    actor_id = await _actor(repo, "Alice", overview="第一版")
+    person = _person("Alice")
+    client = _LossyClient([person])
+    if not first_time:
+        await _push(repo, resource_store, client, actor_id)
+        await repo.update_actor(actor_id, mode=WriteMode.MANUAL, overview="第二版")
+
+    client.lost = True
+    await _push(repo, resource_store, client, actor_id)
+    client.lost = False
+    if not changed_before_next_push:
+        await _push(repo, resource_store, client, actor_id)
+    await repo.update_actor(actor_id, mode=WriteMode.MANUAL, overview="第三版")
+    await _push(repo, resource_store, client, actor_id)
+
+    assert person.overview == "第三版"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_overview_that_never_arrived_is_sent_again(repo: Repository, resource_store: ResourceStore) -> None:
+    actor_id = await _actor(repo, "Alice", overview="第一版")
+    person = _person("Alice")
+    client = _LossyClient([person])
+    await _push(repo, resource_store, client, actor_id)
+    client.lost, client.applied = True, False
+    await repo.update_actor(actor_id, mode=WriteMode.MANUAL, overview="第二版")
+    await _push(repo, resource_store, client, actor_id)
+    client.lost = False
+    await repo.update_actor(actor_id, mode=WriteMode.MANUAL, overview="第三版")
+    await _push(repo, resource_store, client, actor_id)
+
+    assert person.overview == "第三版"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("lost", [True, False])
+async def test_hand_edit_stays_even_after_a_lost_reply(
+    repo: Repository, resource_store: ResourceStore, lost: bool
+) -> None:
+    actor_id = await _actor(repo, "Alice", overview="第一版")
+    person = _person("Alice")
+    client = _LossyClient([person])
+    await _push(repo, resource_store, client, actor_id)
+    client.lost = lost
+    await repo.update_actor(actor_id, mode=WriteMode.MANUAL, overview="第二版")
+    await _push(repo, resource_store, client, actor_id)
+    client.lost = False
+    person.overview = "媒体服务器里手写的"
+    await repo.update_actor(actor_id, mode=WriteMode.MANUAL, overview="第三版")
+    await _push(repo, resource_store, client, actor_id)
+
+    assert person.overview == "媒体服务器里手写的"

@@ -33,6 +33,10 @@ class JavlibrarySyncEntry(SQLModel, table=True):
     """我们最后写入的「看过了」状态; ``None`` = 没写过."""
     synced_at: datetime | None = None
     """最后一次成功写入的时间."""
+    owned_pending: bool | None = None
+    """准备写、还不知道写没写成的「已拥有」值 (写请求发出前记下, 有结果即清); 下次同步按账号现状核实."""
+    watched_pending: bool | None = None
+    """同上, 「看过了」."""
     last_error: str | None = None
     """最后一次失败的类别名 (``javlibrary_sync.errors``; 不含站点应答原文); 成功后清空."""
     delete_confirmed: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
