@@ -179,7 +179,7 @@ LABEL = "avbase 署名「旧名」只出现在 BUFE 一个厂牌的番号上, �
 def test_main_name_older_than_the_display_name_is_not_taken(
     credited: dict[str, str], basis: str, others: dict[str, ActorMetadata], expected: str | None
 ) -> None:
-    """资料站主名按 avbase 作品表看不比展示名新时不改; 第 2、5、6 条同一口径."""
+    """资料站主名按 avbase 作品表看不比展示名新时不改; 第 2、5、7 条同一口径."""
     page = _avbase("新名", None, basis).model_copy(update={"aliases": ["旧名"], "credited_names": credited})
     snapshots = {"avbase": page, "minnano": ActorMetadata(name="新名", aliases=["旧名"]), **others}
     decided = decide_current_name(snapshots, None, "旧名")
@@ -188,6 +188,35 @@ def test_main_name_older_than_the_display_name_is_not_taken(
     alone = {"avbase": page.model_copy(update={"name": "旧名"}), **others}
     decided = decide_current_name(alone, jump, "旧名")
     assert (decided and decided.name) == expected
+
+
+@pytest.mark.parametrize(
+    ("display", "credited", "expected"),
+    [
+        pytest.param(
+            "化名", {"化名": "2026-06-29", "本名": "2026-05-16"}, "本名", id="展示名就是没采用的署名: 改成主名"
+        ),
+        pytest.param("本名", {"化名": "2026-06-29", "本名": "2026-05-16"}, "本名", id="已经是主名: 再算一遍不变"),
+        pytest.param("化名", {"化名": "2026-06-29"}, None, id="近期一次都没署过主名, 也没署过跳转名: 都不用, 不改"),
+        pytest.param(
+            "别的名字", {"化名": "2026-06-29", "本名": "2026-05-16"}, "跳转名", id="展示名与这两个都不同: 不用它"
+        ),
+    ],
+)
+def test_display_name_that_is_only_an_alias_goes_back_to_the_settled_main_name(
+    display: str, credited: dict[str, str], expected: str | None
+) -> None:
+    """第 6 条: minnano 写着第三个名字, 第 2、5 条都用不上."""
+    page = _avbase("本名", "化名", CREDIT).model_copy(update={"aliases": ["化名"], "credited_names": credited})
+    snapshots = {
+        "avbase": page,
+        "minnano": ActorMetadata(name="另名", aliases=["化名", "本名"]),
+        "javdb": ActorMetadata(name="本名"),
+        "av_league": ActorMetadata(name="本名"),
+    }
+    jump = ActorMetadata(name="x", current_name="跳转名")
+    decided = decide_current_name(snapshots, jump, display)
+    assert (decided.name if decided is not None else None) == expected
 
 
 def test_current_name_is_stable_when_recomputed_from_its_own_result() -> None:
