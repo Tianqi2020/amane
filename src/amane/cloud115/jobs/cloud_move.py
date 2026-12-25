@@ -17,6 +17,7 @@ from ...db.cloud115_models import (
     Cloud115OpReason,
 )
 from ..api import ROOT_ID, Entry
+from ..apply import Applier
 from ..scan import child_path, list_all
 from .cloud import cloud_folder, film_path
 from .records import JobTrouble, JobWaits, batch_of, ensure_free, plan_of
@@ -69,6 +70,7 @@ async def cloud_move(job: Cloud115Job, ctx: JobContext) -> None:
         old = plan.cloud.folder
         new = film_path(root, job)
         async with ctx.connection.remote:
+            await _journal(ctx, batch_of(job.id)).reconcile(batch_of(job.id))  # 上次停在半路的先落定
             there = await _move_folder(ctx, batch_of(job.id), old, new)
         plan.cloud_files = [
             item.model_copy(update={"path": f"{new}{item.path.removeprefix(old)}"})
@@ -106,8 +108,8 @@ async def _move_folder(ctx: JobContext, batch: int, old: str, new: str) -> bool:
     for item in children:
         await _move(ctx, batch, item, child_path(old, item.name), same.id, child_path(new, item.name))
     if not await _list(ctx, source.id):
-        await ctx.connection.api.delete(source.id)
-        await _record(ctx, batch, Cloud115OpKind.DELETE, source, old)
+        record = _op(batch, Cloud115OpKind.DELETE, source, old)
+        await _journal(ctx, batch).journaled(record, lambda: ctx.connection.api.delete(source.id), _nothing)
     return True
 
 
@@ -131,32 +133,47 @@ def _alike(entry: Entry, name: str) -> bool:
 
 
 async def _move(ctx: JobContext, batch: int, entry: Entry, path: str, to_id: str, to_path: str) -> None:
-    await ctx.connection.api.move(entry.id, to_id)
-    await _record(ctx, batch, Cloud115OpKind.MOVE, entry, path, to_id, to_path)
+    record = _op(batch, Cloud115OpKind.MOVE, entry, path, to_id, to_path)
+    await _journal(ctx, batch).journaled(record, lambda: ctx.connection.api.move(entry.id, to_id), _nothing)
 
 
-async def _record(
-    ctx: JobContext,
+async def _nothing(_: None) -> None:
+    return None
+
+
+def _journal(ctx: JobContext, batch: int) -> Applier:
+    """记账与核实借 ``Applier`` 的."""
+    return Applier(
+        ctx.connection.api,
+        ctx.repo,
+        ctx.classifier,
+        batch=batch,
+        scan_id=ctx.scan_id,
+        scope=ctx.scope,
+        step_limit=None,
+        page_size=ctx.hot.cloud115.page_size,
+    )
+
+
+def _op(
     batch: int,
     kind: Cloud115OpKind,
     entry: Entry,
     path: str,
     to_id: str | None = None,
     to_path: str | None = None,
-) -> None:
-    await ctx.repo.cloud115_add_op(
-        Cloud115Op(
-            batch=batch,
-            kind=kind,
-            reason=Cloud115OpReason.CLOUD_MOVE if kind is Cloud115OpKind.MOVE else Cloud115OpReason.EMPTY_DIR,
-            file_id=entry.id,
-            name_before=entry.name,
-            name_after=entry.name if to_path is not None else None,
-            parent_before=entry.parent_id,
-            parent_after=to_id,
-            path_before=path,
-            path_after=to_path,
-            size=entry.size,
-            sha1=entry.sha1,
-        )
+) -> Cloud115Op:
+    return Cloud115Op(
+        batch=batch,
+        kind=kind,
+        reason=Cloud115OpReason.CLOUD_MOVE if kind is Cloud115OpKind.MOVE else Cloud115OpReason.EMPTY_DIR,
+        file_id=entry.id,
+        name_before=entry.name,
+        name_after=entry.name if to_path is not None else None,
+        parent_before=entry.parent_id,
+        parent_after=to_id,
+        path_before=path,
+        path_after=to_path,
+        size=entry.size,
+        sha1=entry.sha1,
     )
