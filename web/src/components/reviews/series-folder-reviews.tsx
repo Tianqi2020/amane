@@ -30,6 +30,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
+import { toneColor } from "@/lib/ui-colors";
 import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
@@ -74,7 +75,7 @@ export function SeriesFolderReviews() {
   /** 正在取元数据的待确认项. */
   const [loadingId, setLoadingId] = useState<number | null>(null);
 
-  const { data, isLoading } = useQuery(
+  const { data, isPending, error, refetch } = useQuery(
     listSeriesFolderReviewsOptions({
       query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE, sort: sortBy, order },
     }),
@@ -156,9 +157,13 @@ export function SeriesFolderReviews() {
             }}
           />
         }
+        count={data?.total}
         toolbar={status === "pending" ? <RejudgeButton kind="series_folder" /> : undefined}
-        empty={items.length === 0 && !isLoading}
-        emptyMessage={t("series.empty")}
+        loading={isPending}
+        error={error}
+        onRetry={() => void refetch()}
+        empty={items.length === 0}
+        emptyMessage={t(status === "pending" ? "series.empty" : "series.emptyResolved")}
         page={page}
         totalPages={totalPages}
         onPageChange={setPage}
@@ -287,7 +292,7 @@ export function SeriesFolderReviews() {
   );
 }
 
-/** 各来源的系列 / 制作商 / 标题; 系列与拦下时的系列不同的标橙色. */
+/** 各来源的系列 / 制作商 / 标题; 系列与拦下时的系列不同的标黄色. */
 function SourcesTable({ item }: { item: SeriesFolderReviewItem }) {
   const { t } = useTranslation("nfoReviews");
   const rows = Object.entries(item.sources);
@@ -315,7 +320,7 @@ function SourcesTable({ item }: { item: SeriesFolderReviewItem }) {
               <Text size="xs">{site}</Text>
             </Table.Td>
             <Table.Td>
-              <Text size="xs" c={info.series !== item.series ? "orange" : undefined}>
+              <Text size="xs" c={info.series !== item.series ? toneColor("warning") : undefined}>
                 {info.series ?? DASH}
               </Text>
             </Table.Td>

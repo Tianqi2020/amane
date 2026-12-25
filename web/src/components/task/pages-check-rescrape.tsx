@@ -1,5 +1,6 @@
 /** (fork) 页面核对结果里可补抓的类别: 每个站一个按钮, 确认框写明缺几处; 核对与排刮削在任务里做, 排了几部见任务结果. */
 import { Button, Group } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
 import { useTranslation } from "react-i18next";
 import { rescrapePagesCheckItemsMutation } from "@/client/@tanstack/react-query.gen";
 import { useAppMutation } from "@/hooks/use-app-mutation";
@@ -24,7 +25,11 @@ export function PagesCheckRescrape({
   const { t } = useTranslation("tasks");
   const submit = useAppMutation({
     mutationOptions: rescrapePagesCheckItemsMutation(),
-    successToast: () => t("result.sourcesPagesCheck.rescrape.submitted"),
+    onSuccess: () =>
+      notifications.show({
+        color: "blue",
+        message: t("result.sourcesPagesCheck.rescrape.submitted"),
+      }),
   });
   if (!RESCRAPABLE.has(category)) return null;
 
@@ -37,6 +42,7 @@ export function PagesCheckRescrape({
           ? `${message} ${t("result.sourcesPagesCheck.rescrape.capped", { limit: LIMIT })}`
           : message,
       confirmLabel: t("result.sourcesPagesCheck.rescrape.confirm"),
+      danger: false,
     });
     if (ok) submit.mutate({ body: { category, site, limit: LIMIT } });
   };

@@ -4,7 +4,7 @@
   "restoreBatch": "Restore whole batch",
   "detail": "Changes",
   "search": "Search by name",
-  "summary": "{{total}} records, archives use {{size}} MB",
+  "summary": "{{total}} records, {{size}} of saved data",
   "empty": "No records",
   "failed": "Operation failed",
   "bySystem": "automatic",
@@ -37,7 +37,7 @@
   "toast": {
     "undo": "Undo",
     "done": "Undone: {{value}} items",
-    "partial": "Undone: {{value}} items; some could not be restored, see Change history"
+    "partial": "Undid {{value}} items; some could not be changed back, see Logs & data › Change history"
   },
   "tables": {
     "metadata": "movie",
@@ -55,7 +55,7 @@
     "actor_user_tags": "performer user tag",
     "actor_aliases": "performer alias",
     "comments": "comment",
-    "media_files": "file record",
+    "media_files": "media file",
     "libraries": "library",
     "tasks": "task",
     "task_links": "task link",
@@ -63,7 +63,7 @@
     "resources": "cache record",
     "feeds": "feed",
     "feed_items": "feed item",
-    "schedules": "schedule",
+    "schedules": "scheduled task",
     "localized_names": "localized name",
     "nfo_field_reviews": "NFO reviews",
     "actor_field_reviews": "Actor info reviews",
@@ -96,7 +96,7 @@
     "organize_intents": "organize plan",
     "pinned_source_urls": "pinned source URL",
     "rescue_failures": "fallback failure",
-    "saved_queries": "saved query",
+    "saved_queries": "query preset",
     "scrape_provenance": "scrape provenance",
     "series_catalog_links": "series catalog match",
     "series_catalog_works": "series catalog work",
@@ -115,7 +115,10 @@
     "field": "Field",
     "before": "Before",
     "after": "After",
-    "source": "Source"
+    "source": "Source",
+    "manual": "Manual",
+    "program": "Program",
+    "loadError": "Failed to load field changes"
   },
   "auto": {
     "title": "Undo automatic actions",
@@ -127,16 +130,18 @@
       "same_as_other_site": "Compared with other sites' covers",
       "shared_url": "URL shared by several releases"
     },
-    "rescue": "Reopen auto-closed failures",
-    "rescueConfirm": "Reopen the failures that were closed automatically because the data was filled elsewhere?",
-    "rescueDone": "Reopened {{value}} rows",
+    "rescue": "Restore automatically closed failures",
+    "rescueConfirm": "Mark the failures that were closed automatically (filled from elsewhere) as unresolved again?",
+    "rescueDone": "Restored {{value}} records",
     "withdraw": "Restore withdrawn aliases and fields",
     "withdrawConfirm": "Restore the aliases and fields withdrawn by this scrape? Values edited since then are kept.",
-    "withdrawDone": "Restored {{value}}, skipped {{skipped}}"
+    "withdrawDone": "Restored {{value}}, skipped {{skipped}}",
+    "placeholdersTitle": "Move “{{rule}}” back to review",
+    "placeholdersAction": "Move to review"
   },
   "config": {
     "confirm": "Restore \"{{title}}\"? Only the items changed that time are put back. Items edited since and secrets keep their current values; a paused organize stays paused.",
-    "reverted": "Put back {{value}} items"
+    "reverted": "Restored {{value}} items"
   },
   "columns": {
     "action": "action",
@@ -696,5 +701,8 @@
   "bool": {
     "true": "on",
     "false": "off"
-  }
+  },
+  "detailHide": "Hide",
+  "settings": "Retention",
+  "configPrefix": "Settings changed: "
 }

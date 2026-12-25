@@ -2413,16 +2413,35 @@ class UndoConfig(SettingsModel):
 class BackupConfig(SettingsModel):
     """(fork) 数据库备份: 每天做一次; 分层保留与自动清理 (``db/backup_retention``) 暂停用."""
 
-    enabled: bool = Field(default=True, description="每天自动备份主库. 暂不自动清理过期备份, 以后补好再开")
+    enabled: bool = Field(
+        default=True, description="每天自动备份主库. 目前只增不删, 旧备份要自己移走 (数据目录的 backups 子目录)"
+    )
     auto_cleanup: bool = Field(
         default=False,
         description="按保留规则移走、删除过期备份 (含手动清理与封存备份的操作). 补好之前不开, 界面上不显示",
         json_schema_extra={"x-hidden": True},
     )
-    keep_last: int = Field(default=3, ge=1, le=100, description="每个库最近这么多份备份始终保留, 总量超限也不删")
-    keep_days: int = Field(default=4, ge=0, le=366, description="每个库最近这么多个有备份的日子, 每天保留最后一份")
+    # (fork) 下面 4 个保留项只在自动清理开着时起作用, 随 auto_cleanup 一起不在界面上显示.
+    keep_last: int = Field(
+        default=3,
+        ge=1,
+        le=100,
+        description="每个库最近这么多份备份始终保留, 总量超限也不删",
+        json_schema_extra={"x-hidden": True},
+    )
+    keep_days: int = Field(
+        default=4,
+        ge=0,
+        le=366,
+        description="每个库最近这么多个有备份的日子, 每天保留最后一份",
+        json_schema_extra={"x-hidden": True},
+    )
     keep_weeks: int = Field(
-        default=3, ge=0, le=520, description="每个库最近这么多个有备份的星期 (周一起算), 每周保留最后一份"
+        default=3,
+        ge=0,
+        le=520,
+        description="每个库最近这么多个有备份的星期 (周一起算), 每周保留最后一份",
+        json_schema_extra={"x-hidden": True},
     )
     max_total_gb: float = Field(
         default=20,
@@ -2431,6 +2450,7 @@ class BackupConfig(SettingsModel):
         allow_inf_nan=False,
         description="全部库的备份合计上限 (GB, 不含回收文件夹), 超过时先清其它库的旧备份, 还超才清主库的, 各库最近几份不动. "
         "0 表示不限",
+        json_schema_extra={"x-hidden": True},
     )
 
 
@@ -2464,7 +2484,7 @@ class SourcesConfig(SettingsModel):
     auto_purge: bool = Field(
         default=False,
         description=(
-            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在「数据 › 占用与清理」手动清. "
+            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在「日志与数据 › 占用与清理」手动清. "
             '范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认'
         ),
     )

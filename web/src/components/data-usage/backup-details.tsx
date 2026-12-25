@@ -24,6 +24,7 @@ import type {
   BackupWarning,
 } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
+import { QueryError } from "@/components/common/query-error";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
@@ -171,7 +172,6 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
     },
     onError: refresh,
   });
-  const error = preview.error ?? confirm.error;
   const data = preview.data;
   return (
     <>
@@ -198,6 +198,7 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
         submitLabel={t("backups.confirm")}
         cancelLabel={t("confirm.cancel")}
         onSubmit={() => confirm.mutate({ body: seen })}
+        error={confirm.error ? refusal(t, confirm.error, t("backups.confirmFailed")) : undefined}
       >
         <Stack gap="xs">
           {pin.tables.map((row) => (
@@ -218,6 +219,12 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
             <Text size="xs">{t("backups.lostItems", { value: pin.items.join(", ") })}</Text>
           ) : null}
           {preview.isPending ? <Loader size="sm" /> : null}
+          {preview.error ? (
+            <QueryError
+              error={refusal(t, preview.error, t("backups.confirmFailed"))}
+              onRetry={() => preview.mutate({ body: seen })}
+            />
+          ) : null}
           {data ? (
             <>
               <Text size="sm" fw={600}>
@@ -232,11 +239,6 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
                 {t(data.auto_enabled ? "backups.confirmLater" : "backups.confirmAutoOff")}
               </Text>
             </>
-          ) : null}
-          {error ? (
-            <Text size="sm" c={toneColor("danger")}>
-              {refusal(t, error, t("backups.confirmFailed"))}
-            </Text>
           ) : null}
         </Stack>
       </FormModal>
@@ -327,7 +329,6 @@ function RemoveSealedButton({ item }: { item: BackupSealedItem }) {
     },
     onError: refresh,
   });
-  const error = preview.error ?? remove.error;
   const body = { name: item.name, size_bytes: item.size_bytes };
   return (
     <>
@@ -354,21 +355,25 @@ function RemoveSealedButton({ item }: { item: BackupSealedItem }) {
         submitLabel={t("backups.sealed.remove")}
         cancelLabel={t("confirm.cancel")}
         onSubmit={() => remove.mutate({ body })}
+        error={
+          remove.error ? refusal(t, remove.error, t("backups.sealed.removeFailed")) : undefined
+        }
       >
         <Stack gap="xs">
           <Text size="xs" ff="monospace">
             {item.name}
           </Text>
           {preview.isPending ? <Loader size="sm" /> : null}
+          {preview.error ? (
+            <QueryError
+              error={refusal(t, preview.error, t("backups.sealed.removeFailed"))}
+              onRetry={() => preview.mutate({ body })}
+            />
+          ) : null}
           {preview.data ? <UniqueContents data={preview.data} /> : null}
           <Text size="xs" c="dimmed">
             {t("backups.sealed.removeNote")}
           </Text>
-          {error ? (
-            <Text size="sm" c={toneColor("danger")}>
-              {refusal(t, error, t("backups.sealed.removeFailed"))}
-            </Text>
-          ) : null}
         </Stack>
       </FormModal>
     </>
@@ -434,13 +439,11 @@ function TrashList({ items }: { items: BackupTrashItem[] }) {
 
 export function BackupDetails() {
   const { t } = useTranslation("dataUsage");
-  const { data, error } = useQuery(listDatabaseBackupsOptions());
+  const { data, error, refetch } = useQuery(listDatabaseBackupsOptions());
 
   if (error) {
     return (
-      <Alert color={toneColor("danger")} variant="light">
-        {extractErrorMessage(error, t("backups.loadError"))}
-      </Alert>
+      <QueryError error={error} title={t("backups.loadError")} onRetry={() => void refetch()} />
     );
   }
   if (!data) return <Loader size="sm" />;

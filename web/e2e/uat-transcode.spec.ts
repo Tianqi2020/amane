@@ -56,7 +56,7 @@ test("挑原档: 没转过的列出来, 改番号后排队", async ({ page, mani
   await row(page, original).getByRole("checkbox").check();
   await row(page, original).getByRole("textbox").fill("ABC-405");
   await add.click();
-  await expect(page.getByText("这里的都转过了")).toBeVisible();
+  await expect(page.getByText("这里没有还没排过队的原档")).toBeVisible();
   await open(page, "?status=pending");
   await expect(row(page, "ABC-405")).toHaveCount(1);
 });

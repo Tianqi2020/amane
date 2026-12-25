@@ -35,6 +35,7 @@ async def test_neither_the_clear_button_nor_the_actions_can_delete_a_backup(app:
 
     items = {i["key"]: i for i in (await client.get("data-usage")).json()["items"]}
     assert items["data_dir/database_backup"]["clearable"] is False
+    assert items["data_dir/database_backup"]["level"] == "protected"
     resp = await client.post("data-usage/clear", json={"keys": ["data_dir/database_backup"], "confirm_lossy": True})
     assert resp.status_code < 500
     if resp.status_code == 200:

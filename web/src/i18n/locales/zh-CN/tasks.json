@@ -60,7 +60,9 @@
     "badge": "完成, 有 {{times}} 处问题",
     "title": "做完了, 但有问题",
     "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
-    "redoFailed": "重做失败项",
+    "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
+    "redoFailed": "重试失败项",
+    "redoSubmitted": "已提交重试",
     "imageStep": {
       "cover": "封面没下到",
       "poster": "海报没下到",
@@ -302,7 +304,7 @@
         "subtitle_target_exists": "字幕目标路径已有其它文件",
         "series_mismatch": "系列文件夹与系列不一致, 待确认",
         "duplicate": "库里已有同番号同版本的文件, 待确认",
-        "identity_unconfirmed": "视频是不是这部片待确认 (旧 NFO 与网上数据差别很大, 或片长与标称不符)",
+        "identity_unconfirmed": "视频是不是这部片待确认 (来源之间对不上, 或片长与标称不符)",
         "unresolved_reviews": "影片还有待审项 (字段冲突、演员 / 片商写法、打码还原、共演、封面等), 暂不落盘; 到审核页「落盘前确认」处理后自动放行",
         "segments_pending": "这份多段副本还有分段没刮削, 自动整理暂缓, 刮完后自动补排 (手动整理不受限)"
       },
@@ -649,9 +651,9 @@
     },
     "compilationSync": {
       "skipped": "已跳过: {{value}}",
-      "stopped": "补查提前停止, 已用现有数据重算: {{value}}",
+      "stopped": "补抓提前停止, 已用现有数据重算: {{value}}",
       "judged": "看了 {{films}} 部影片, 收录关系 {{links}} 条, 改了 {{tags}} 部的标签",
-      "lookup": "补查请求 {{requests}} 次, 取到 {{works}} 部作品, 还有 {{pending}} 个没查",
+      "lookup": "补抓请求 {{requests}} 次, 取到 {{works}} 部作品, 还有 {{pending}} 个没抓",
       "covers": "{{films}} 部封面偏小的影片找到 DUGA 封面, 已排任务下载比对, 是同一张才换"
     },
     "javlibrarySync": {
@@ -1467,8 +1469,8 @@
   "worker": {
     "pause": "暂停",
     "resume": "恢复",
-    "pausedByUser": "你在 {{time}} 暂停了任务引擎（重启后仍是暂停）",
-    "pausedBySystem": "脚本或线程在 {{time}} 暂停了任务引擎（重启后仍是暂停）"
+    "pausedByUser": "你在 {{time}} 暂停了任务队列（重启后仍是暂停）",
+    "pausedBySystem": "程序在 {{time}} 暂停了任务队列（重启后仍是暂停）"
   },
   "groups": {
     "kind": {
@@ -1584,5 +1586,5 @@
     "selectedMessage": "取消所选 {{count}} 项还没做完的任务？每项连同它排队中或运行中的后续任务（整理、演员资料等）一起取消, 运行中的会立即中断；已完成的不受影响。",
     "selectedConfirm": "取消这些任务"
   },
-  "retryWaiting": "第 {{attempt}}/5 次自动再试, {{time}} 开始"
+  "retryWaiting": "第 {{attempt}} 次自动再试, {{time}} 开始"
 }

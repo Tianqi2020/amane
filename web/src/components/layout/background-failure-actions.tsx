@@ -28,7 +28,7 @@ export function BackgroundFailureActions({ alert }: { alert: SystemAlertResponse
             size="xs"
             variant="white"
             color="white"
-            c="red"
+            c={alert.severity === "error" ? "red" : "yellow.9"}
             loading={retryStep.isPending}
             onClick={() => retryStep.mutate({ path: { key: step } })}
           >

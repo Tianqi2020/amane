@@ -301,13 +301,18 @@
     "unsourced": "",
     "kept": ""
   },
+  "actorIdentity": {
+    "isHer": "It's this performer",
+    "isHerHint": "Confirm this page is this performer and use its details",
+    "trustHint": "Stop withdrawing what this site says about this performer, and restore what was withdrawn before"
+  },
   "systemAlerts": {
     "backgroundFailure": {
       "dismiss": "Got it",
       "showDetails": "Show details",
       "hideDetails": "Hide details",
       "body": "Reason: {{reason}}. {{hint}}",
-      "retry": "Try again"
+      "retry": "Retry"
     },
     "title": "System alerts",
     "retry": "Retry",
@@ -376,13 +381,13 @@
     "manualOpsRecovered": {
       "title": "Interrupted file operations were handled",
       "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}}",
-      "dismiss": "Mark as handled",
-      "retry": "Try again"
+      "dismiss": "Got it",
+      "retry": "Retry"
     },
     "backupCleanup": {
       "title": "Database backup cleanup needs attention",
-      "body": "Items to look at: {{value}} ({{detail}}). The data usage page says what to do for each.",
-      "stopped": "Cleanup did not run ({{detail}}). The data usage page says why."
+      "body": "Items to look at: {{value}} ({{detail}}). Open Logs & data › Usage & cleanup to see what to do for each.",
+      "stopped": "Cleanup did not run ({{detail}}). Open Logs & data › Usage & cleanup to see why."
     },
     "transcodeStopped": {
       "title": "Transcoding stopped",
@@ -391,7 +396,7 @@
     },
     "backupDisk": {
       "title": "The disk is almost full",
-      "body": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is paused, so move old backups away yourself when needed."
+      "body": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is paused, so move old backups away yourself when needed. Backups are in the data folder and its backups subfolder."
     }
   },
   "dictField": {
@@ -424,7 +429,7 @@
     "tagPage": "tag page",
     "actorsPage": "actors page",
     "unmaskReviews": "Review unmasked names",
-    "discardMovieNfoAt": "Rewrite movie.nfo for discarded films in Data › Usage & cleanup",
+    "discardMovieNfoAt": "Rewrite movie.nfo for discarded films in Logs & data › Usage & cleanup",
     "dataPage": "Open usage & cleanup",
     "toDependencies": "Program locations and updates",
     "toLogs": "Open logs",
@@ -446,7 +451,7 @@
     "submit": "Start scraping"
   },
   "pages": {
-    "data": "Logs, and what the app stores itself: usage and cleanup, recycle bin, where values came from, recompute with new rules"
+    "data": "Logs, and what the app stores itself: usage and cleanup, recycle bin, change history, where values came from, recompute with new rules"
   },
   "settingsForm": {
     "changedElsewhere": "Just changed elsewhere: {{names}}. Saving keeps the values on this page.",

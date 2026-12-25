@@ -13,7 +13,7 @@ import { useRejudge, useUndoRejudgeTask } from "./use-rejudge";
  */
 export function RejudgeButton({
   kind,
-  size = "xs",
+  size = "sm",
   label,
   metadataIds,
   scope = "all",

@@ -186,6 +186,11 @@ def translation_failed_clause() -> ColumnElement[bool]:
     )
 
 
+def has_warnings_clause() -> ColumnElement[bool]:
+    """(fork) 结果里记了「完成但有问题」."""
+    return func.json_extract(col(Task.result), f"$.{WARNINGS_KEY}").is_not(None)
+
+
 def _scope_tasks[T](
     stmt: SelectOfScalar[T],
     *,
@@ -211,7 +216,7 @@ def _scope_tasks[T](
     if rescue_failed:  # (fork) 兜底站失败 (未解决的失败行记在该任务上)
         stmt = stmt.where(rescue_failed_clause())
     if has_warnings:  # (fork) 结果里记了「完成但有问题」
-        stmt = stmt.where(func.json_extract(col(Task.result), f"$.{WARNINGS_KEY}").is_not(None))
+        stmt = stmt.where(has_warnings_clause())
     return stmt
 
 

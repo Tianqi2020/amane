@@ -25,14 +25,17 @@ import type {
   UnmaskSpan,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { ListPagination } from "@/components/common/list-pagination";
+import { QueryError } from "@/components/common/query-error";
 import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
-import { toneColor } from "@/lib/ui-colors";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 30;
+const GROUP_PAGE_SIZE = 20;
 const FILTERS = ["pending", "all"] as const;
 
 /** 待审的还原记录条数 (标签页徽标用). */
@@ -106,7 +109,7 @@ function SpanRow({
   decide: Decide;
   busy: boolean;
 }) {
-  const { t } = useTranslation("nfoReviews");
+  const { t } = useTranslation(["nfoReviews", "common"]);
   const [custom, setCustom] = useState("");
   const decided = decisionOf(record.decisions, span.start, span.masked);
   const width = span.masked.length;
@@ -115,17 +118,17 @@ function SpanRow({
   return (
     <Stack gap={4} py={4} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
       <Group gap={6} wrap="wrap">
-        <Badge variant="light" color={STATUS_COLOR[span.status] ?? "gray"}>
+        <Badge size="sm" variant="light" color={STATUS_COLOR[span.status] ?? "gray"}>
           {t(`unmask.status.${span.status}`)}
         </Badge>
         {span.method != null && (
-          <Badge variant="outline" size="sm">
+          <Badge variant="light" size="sm">
             {t(`unmask.method.${span.method}`)}
             {span.confidence != null && ` ${Math.round(span.confidence * 100)}%`}
           </Badge>
         )}
         {span.grade != null && (
-          <Badge variant="outline" size="sm" color="gray">
+          <Badge variant="light" size="sm" color="gray">
             {t(`unmask.grade.${span.grade}`)}
           </Badge>
         )}
@@ -136,7 +139,11 @@ function SpanRow({
       {(sources.length > 0 || span.word != null || span.seen != null || span.reason) && (
         <Text size="xs" c="dimmed">
           {sources.length > 0 &&
-            t("unmask.sources", { list: sources.map(([s, v]) => `${s}「${v}」`).join("、") })}
+            t("unmask.sources", {
+              list: sources
+                .map(([source, value]) => t("unmask.sourceItem", { source, value }))
+                .join(t("common:settingsForm.nameSeparator")),
+            })}
           {span.word != null && ` ${t("unmask.word", { word: span.word })}`}
           {span.seen != null && ` ${t("unmask.seen", { num: span.seen })}`}
           {span.reason ? ` ${span.reason}` : ""}
@@ -204,7 +211,7 @@ function TagRow({
   decide: Decide;
   busy: boolean;
 }) {
-  const { t } = useTranslation("nfoReviews");
+  const { t } = useTranslation(["nfoReviews", "common"]);
   const decided = decisionOf(record.decisions, -1, item.code);
   const sources = Object.entries(item.sources);
   return (
@@ -214,17 +221,21 @@ function TagRow({
       wrap="wrap"
       style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
     >
-      <Badge variant="light" color={STATUS_COLOR[item.status] ?? "gray"}>
+      <Badge size="sm" variant="light" color={STATUS_COLOR[item.status] ?? "gray"}>
         {t(`unmask.status.${item.status}`)}
       </Badge>
       <Text size="sm" fw={600}>
         {item.tag}
       </Text>
-      <Badge variant="outline" size="sm" color="gray">
+      <Badge variant="light" size="sm" color="gray">
         {t(`unmask.grade.${item.grade}`)}
       </Badge>
       <Text size="xs" c="dimmed">
-        {t("unmask.sources", { list: sources.map(([s, v]) => `${s}「${v}」`).join("、") })}
+        {t("unmask.sources", {
+          list: sources
+            .map(([source, value]) => t("unmask.sourceItem", { source, value }))
+            .join(t("common:settingsForm.nameSeparator")),
+        })}
       </Text>
       {decided == null ? (
         <Button
@@ -264,10 +275,13 @@ type GroupScope = (typeof GROUP_SCOPES)[number];
 function UnmaskGroupRow({
   group,
   busy,
+  spinning,
   onResolve,
 }: {
   group: UnmaskGroup;
   busy: boolean;
+  /** 这一组正在提交: 只有它的按钮转圈. */
+  spinning: boolean;
   onResolve: (body: UnmaskGroupResolveRequest) => void;
 }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
@@ -294,16 +308,16 @@ function UnmaskGroupRow({
         <Text size="sm" fw={600}>
           {byWord ? (group.words ?? []).join(" / ") : group.masked}
         </Text>
-        <Badge variant="light" color="gray">
+        <Badge size="sm" variant="light" color="gray">
           {t("unmask.groups.count", { count: group.count })}
         </Badge>
         {(group.pending ?? 0) > 0 && (
-          <Badge variant="light" color={toneColor("warning")}>
+          <Badge size="sm" variant="light" color={toneColor("warning")}>
             {t("unmask.groups.pending", { count: group.pending ?? 0 })}
           </Badge>
         )}
         {decision && (
-          <Badge variant="light" color={toneColor("success")}>
+          <Badge size="sm" variant="light" color={toneColor("success")}>
             {decision.action === "fill"
               ? t("unmask.groups.decidedWord", { word: decision.word ?? "" })
               : t("unmask.groups.decidedKeep")}
@@ -326,8 +340,8 @@ function UnmaskGroupRow({
             key={option}
             size="compact-xs"
             variant={option === group.suggestion ? "filled" : "default"}
-            loading={busy}
-            disabled={disabled}
+            loading={spinning}
+            disabled={disabled || busy}
             onClick={() => submit("fill", option)}
           >
             {t("unmask.groups.fillAll", { fill: label(option, index) })}
@@ -337,8 +351,8 @@ function UnmaskGroupRow({
           size="compact-xs"
           variant="subtle"
           color="gray"
-          loading={busy}
-          disabled={disabled}
+          loading={spinning}
+          disabled={disabled || busy}
           onClick={() => submit("keep_masked")}
         >
           {t("unmask.groups.keepAll")}
@@ -348,8 +362,8 @@ function UnmaskGroupRow({
             size="compact-xs"
             variant="subtle"
             color="gray"
-            loading={busy}
-            disabled={disabled}
+            loading={spinning}
+            disabled={disabled || busy}
             onClick={() => submit(null)}
           >
             {scope === "all" ? t("unmask.groups.revokeAll") : t("unmask.groups.revokeFilms")}
@@ -409,7 +423,8 @@ function UnmaskGroups() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [includeDecided, setIncludeDecided] = useState(false);
-  const { data } = useQuery(
+  const [page, setPage] = useState(1);
+  const { data, error, refetch } = useQuery(
     listUnmaskGroupsOptions({ query: { include_decided: includeDecided } }),
   );
   const resolve = useMutation({
@@ -430,7 +445,11 @@ function UnmaskGroups() {
     },
   });
   const groups = data?.items ?? [];
+  if (error != null && groups.length === 0) {
+    return <QueryError error={error} onRetry={() => void refetch()} />;
+  }
   if (groups.length === 0 && !includeDecided) return null;
+  const totalPages = Math.ceil(groups.length / GROUP_PAGE_SIZE);
   return (
     <Card withBorder padding="sm">
       <Stack gap={6}>
@@ -441,21 +460,26 @@ function UnmaskGroups() {
           <Switch
             size="xs"
             checked={includeDecided}
-            onChange={(event) => setIncludeDecided(event.currentTarget.checked)}
+            onChange={(event) => {
+              setIncludeDecided(event.currentTarget.checked);
+              setPage(1);
+            }}
             label={t("unmask.groups.includeDecided")}
           />
         </Group>
         <Text size="xs" c="dimmed">
           {t("unmask.groups.hint")}
         </Text>
-        {groups.slice(0, 20).map((group) => (
+        {groups.slice((page - 1) * GROUP_PAGE_SIZE, page * GROUP_PAGE_SIZE).map((group) => (
           <UnmaskGroupRow
             key={group.key}
             group={group}
             busy={resolve.isPending}
+            spinning={resolve.isPending && resolve.variables?.body.key === group.key}
             onResolve={(body) => resolve.mutate({ body })}
           />
         ))}
+        <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
       </Stack>
     </Card>
   );
@@ -479,6 +503,7 @@ function TagSources() {
           {items.map((item) => (
             <Badge
               key={item.source}
+              size="sm"
               variant={item.excluded ? "outline" : "light"}
               color={item.excluded ? "gray" : "blue"}
             >
@@ -507,7 +532,7 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   const single = metadataId != null;
 
-  const { data, isLoading } = useQuery(
+  const { data, isPending, error, refetch } = useQuery(
     listUnmaskRecordsOptions({
       query: single
         ? { metadata_id: metadataId, offset: 0, limit: 50 }
@@ -528,7 +553,7 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
     onSuccess: (res) =>
       notifications.show({
         message: res.rescrape_task_id != null ? t("unmask.doneRescrape") : t("unmask.doneNoChange"),
-        color: "teal",
+        color: notificationColor(res.rescrape_task_id != null ? "submitted" : "success"),
       }),
     onError: (err) =>
       notifications.show({
@@ -546,7 +571,8 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
     });
 
   if (single && items.length === 0) {
-    return isLoading ? null : (
+    if (error != null) return <QueryError error={error} onRetry={() => void refetch()} />;
+    return isPending ? null : (
       <Text size="sm" c="dimmed">
         {t("unmask.emptyForTitle")}
       </Text>
@@ -577,7 +603,10 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
         )
       }
       toolbar={single ? undefined : <RejudgeButton kind="unmask" />}
-      empty={items.length === 0 && !isLoading}
+      loading={isPending}
+      error={error}
+      onRetry={() => void refetch()}
+      empty={items.length === 0}
       emptyMessage={t("unmask.empty")}
       page={page}
       totalPages={single ? 1 : totalPages}
@@ -641,9 +670,11 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
                 )}
                 <Table.Td>
                   <Stack gap={4}>
-                    <Badge variant="light">{t(`fields.${record.field}`)}</Badge>
+                    <Badge size="sm" variant="light">
+                      {t(`fields.${record.field}`)}
+                    </Badge>
                     {record.pending > 0 && (
-                      <Badge color={toneColor("warning")} variant="outline" size="sm">
+                      <Badge color={toneColor("warning")} variant="light" size="sm">
                         {t("unmask.pending", { num: record.pending })}
                       </Badge>
                     )}

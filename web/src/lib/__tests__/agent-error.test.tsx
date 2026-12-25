@@ -19,7 +19,7 @@ describe("agentErrorMessage", () => {
     screen.getByRole("button", { name: i18n.t("agent:toSettings") }).click();
     expect(navigate).toHaveBeenCalledWith({
       to: "/settings",
-      search: { section: "llm", block: "agent", field: undefined },
+      search: { section: "accounts", block: "agentAccount", field: undefined },
     });
   });
 

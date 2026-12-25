@@ -28,6 +28,7 @@ export function TaskWarnings({ detail }: { detail: object }) {
   const redo = useMutation({
     ...redoFailedItemsMutation(),
     onSuccess: () => {
+      notifications.show({ message: t("warnings.redoSubmitted"), color: "blue" });
       invalidateTaskQueries(queryClient);
       invalidateTaskGroupQueries(queryClient);
     },
@@ -62,9 +63,9 @@ export function TaskWarnings({ detail }: { detail: object }) {
       <Stack gap={2}>
         {items.map((item) => (
           <Text key={`${item.step}|${item.subject ?? ""}|${item.reason}`} size="xs">
-            {t("warnings.item", {
+            {t(item.subject ? "warnings.item" : "warnings.itemNoSubject", {
               ...textOf(item),
-              subject: item.subject || "-",
+              subject: item.subject,
               times: item.count ?? 1, // 不叫 count: i18next 会当成复数键
             })}
           </Text>

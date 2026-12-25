@@ -24,6 +24,7 @@ from ...db.models import (
 from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, WriteMode
 from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewGroupRows, ImageReviewRow
 from ...db.repos.actor_field_reviews import SPLIT_REVIEW_FIELD  # (fork)
+from ...db.repos.actor_split import new_split_batch  # (fork)
 from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
@@ -241,7 +242,9 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
 
 @router.post("/actor-field/{review_id}/split")
 async def split_actor_field_review(review_id: int, repo: RepoDep, config: ConfigDep) -> ActorFieldResolveResponse:
-    """(fork) 「可能混了两个人」的待审选「拆开」: 走现成的拆分 (可在演员的修改记录里撤销), 两个条目各按缓存重算一次."""
+    """(fork) 「可能混了两个人」的待审选「拆开」: 走现成的拆分, 两个条目各按缓存重算一次.
+
+    返回纠正批次号, 可经 ``POST /actors/withdraw-batches/{batch_id}/revert`` 撤销 (不进「修改记录」; NFO 里的名字按设置跟着改回)."""
     rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
     review = next((r for r in rows if r.id == review_id and r.field == SPLIT_REVIEW_FIELD), None)
     if review is None:
@@ -250,7 +253,8 @@ async def split_actor_field_review(review_id: int, repo: RepoDep, config: Config
     if plan.action != "split":
         raise HTTPException(status_code=409, detail=f"不能自动拆开: {plan.reason}")
     old = await repo.get_actor(review.actor_id)
-    new_id = await repo.split_actor(review.actor_id, plan, applied_by="user")
+    batch_id = new_split_batch(review.actor_id)
+    new_id = await repo.split_actor(review.actor_id, plan, applied_by="user", batch_id=batch_id)
     if new_id is None:
         raise HTTPException(status_code=409, detail="拆分计划已过时, 请刷新后再试")
     if old is not None:  # (fork) 挪走的影片 NFO 里的名字跟着改
@@ -266,7 +270,7 @@ async def split_actor_field_review(review_id: int, repo: RepoDep, config: Config
         await repo.create_task(
             task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id, offline=True)
         )
-    return ActorFieldResolveResponse(id=review_id, status=row.status.value if row else "resolved")
+    return ActorFieldResolveResponse(id=review_id, status=row.status.value if row else "resolved", batch_id=batch_id)
 
 
 def _image_item(row: ImageReviewRow) -> ImageReviewItem:
