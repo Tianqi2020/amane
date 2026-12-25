@@ -1,7 +1,7 @@
 import { Alert, Badge, Button, FileInput, Group, Stack, Text, Textarea } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   cancelLoginWindowMutation,
@@ -45,7 +45,10 @@ function formatUntil(seconds: number | null | undefined): string {
 
 export function SiteCookiePanel({ site, account }: { site: string; account?: string | null }) {
   // (fork) 多账号站: 给了 account 就是那个账号的 Cookie 与登录窗口
-  const target = account == null ? { path: { site } } : { path: { site }, query: { account } };
+  const target = useMemo(
+    () => (account == null ? { path: { site } } : { path: { site }, query: { account } }),
+    [site, account],
+  );
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
   const [opened, setOpened] = useState(false);
@@ -134,7 +137,7 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
       void queryClient.invalidateQueries({ queryKey: getConfigQueryKey() });
     }
     previousLoginState.current = loginState;
-  }, [loginState, queryClient, site, account]);
+  }, [loginState, queryClient, target]);
 
   const onLoginResponse = (response: LoginWindowResponse) =>
     queryClient.setQueryData(loginKey, response);
