@@ -12,6 +12,8 @@ import pytest
 import pytest_asyncio
 
 from amane.app.alerts import AlertBoard
+from amane.concurrency import detached
+from amane.concurrency.detached import Stalled
 from amane.config import HotSettings
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import TaskStatus, TaskType
@@ -23,6 +25,7 @@ from amane.db.transcode_models import (
     TranscodeStep,
     TranscodeVerdict,
 )
+from amane.transcode import process, runner
 from amane.transcode import service as service_module
 from amane.transcode.compare import Outcome
 from amane.transcode.encoder import Tools
@@ -30,10 +33,13 @@ from amane.transcode.gpu import GpuTurn
 from amane.transcode.intake import TAKEN_FOLDER
 from amane.transcode.process import ToolFailed
 from amane.transcode.records import Compared, NotWorthIt, TranscodePlan, TranscodeTrouble, TranscodeWaits, plan_of
-from amane.transcode.runner import Progress, Transcoder
+from amane.transcode.runner import Progress, Source, Transcoder
 from amane.transcode.service import WORK_FOLDER, TranscodePhase, TranscodeService, TranscodeStop, in_hours
 
+from .conftest import Unkillable, stuck_stat
+
 if TYPE_CHECKING:
+    import threading
     from collections.abc import Callable
 
     from amane.db.repository import Repository
@@ -514,3 +520,155 @@ async def test_canceling_gives_back_the_repacked_original(bench: Bench, tmp_path
     [row] = await bench.service.add([job])
     assert await bench.service.cancel(row.id or 0)
     assert not source.parent.exists()
+
+
+# --- 盘没有响应 ---
+
+
+def _real(bench: Bench) -> None:
+    """换回真的 ``Transcoder``: 读原档的那一步不用 ffmpeg 就能走到."""
+    bench.service._make_transcoder = Transcoder
+    bench.work.release.set()
+
+
+def _repacked(folder: Path, **changes: object) -> TranscodeJob:
+    source = folder / TAKEN_FOLDER / "1" / "AAA-001.mp4"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"original")
+    values: dict[str, object] = {
+        "origin": TranscodeOrigin.REPACK,
+        "number": "AAA-001",
+        "original_id": 1,
+        "source": str(source),
+        "source_size": 8,
+        "source_mtime_ns": source.stat().st_mtime_ns,
+    }
+    return TranscodeJob.model_validate(values | changes)
+
+
+async def test_a_source_that_does_not_answer_is_not_gone(
+    bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    await bench.service.pause()
+    row = _repacked(tmp_path / "taken")
+    source = Path(row.source)
+    monkeypatch.setattr(detached, "_THERE_S", 0.3)
+    stuck_stat(monkeypatch, source, hang)
+    _real(bench)
+    [job] = await bench.service.add([row])
+    await bench.service.resume()
+
+    job = await bench.settled(job, TranscodeStatus.WAITING)
+
+    assert job.problem == TranscodeProblem.NO_RESPONSE and job.wait_until is not None
+    hang.set()
+    assert source.read_bytes() == b"original", "等着的一件原档要留着"
+
+
+async def test_hashing_that_makes_no_progress_waits(
+    bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    await bench.service.pause()
+    [job] = await bench.add("AAA-001")
+    monkeypatch.setattr(runner, "_READ_PATIENCE_S", 0.3)
+    monkeypatch.setattr(detached, "_LEAVE_S", 0.2)
+    monkeypatch.setattr(runner, "sha1_of", lambda *_: hang.wait())
+    transcoder = Transcoder(
+        repo=bench.repo,
+        tools=Tools(Path("ffmpeg"), Path("ffprobe")),
+        config=bench.hot.transcode,
+        output=bench.output,
+        work=bench.output / "w",
+    )
+    source = Source(tmp_path / "AAA-001.mp4", None, None)  # type: ignore[arg-type]  # 算 SHA-1 在读它们之前
+    with pytest.raises(Stalled):
+        await transcoder._choose(job, source)
+
+
+async def test_waits_for_a_drive_then_does_the_next_one(bench: Bench) -> None:
+    bench.work.fails = {"AAA-001": Stalled(Path("x"))}
+    stuck, fine = await bench.add("AAA-001", "BBB-002")
+    bench.work.release.set()
+    await bench.settled(fine, TranscodeStatus.DONE)
+    stuck = await bench.status(stuck)
+    assert (stuck.status, stuck.problem) == (TranscodeStatus.WAITING, TranscodeProblem.NO_RESPONSE)
+    assert (bench.output / WORK_FOLDER / str(stuck.id) / "000000000.chunk").exists(), "编好的各段留着"
+    assert not (await bench.repo.transcode_state()).paused
+
+
+async def test_closes_in_time_with_a_program_that_cannot_be_ended(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    proc = Unkillable(hang)
+    monkeypatch.setattr(process.subprocess, "Popen", proc)
+    monkeypatch.setattr(process, "_LEAVE_S", 0.2)
+
+    class Running(Transcoder):
+        async def run(self, job: TranscodeJob) -> TranscodeJob:
+            await process.run_tool(["ffmpeg"])
+            return job
+
+    bench.service._make_transcoder = Running
+    await bench.add("AAA-001")
+    await bench.until(lambda: bench.service.busy, "开始转")
+    await asyncio.sleep(0.2)
+    await asyncio.wait_for(bench.service.aclose(), 8)
+    assert proc.killed.is_set() and not hang.is_set()
+
+
+@pytest.mark.parametrize("action", ["recompare", "retry", "drop_output"])
+async def test_an_unanswered_look_changes_and_deletes_nothing(
+    bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hang: threading.Event, action: str
+) -> None:
+    await bench.service.pause()
+    source, output = tmp_path / "AAA-001.mkv", bench.output / "AAA-001.mkv"
+    source.write_bytes(b"original")
+    output.write_bytes(b"small")
+    library = tmp_path / "lib"
+    library.mkdir()
+    (library / "AAA-001.mkv").write_bytes(b"small")
+    row = await bench.repo.create_library("lib", str(library))
+    film = await bench.repo.upsert_metadata("AAA-001")
+    media = await bench.repo.create_media_file(
+        row.id or 0, path=str(library / "AAA-001.mkv"), size=5, metadata_id=film.id
+    )
+    values: dict[str, object] = {
+        "origin": TranscodeOrigin.PICKED,
+        "status": TranscodeStatus.DONE,
+        "number": "AAA-001",
+        "source": str(source),
+        "source_size": 8,
+        "source_mtime_ns": source.stat().st_mtime_ns,
+        "output": str(output),
+        "output_size": 5,
+        "media_file_id": media.id,
+        "replaced_at": datetime.now(UTC) if action == "drop_output" else None,
+    }
+    monkeypatch.setattr(detached, "_THERE_S", 0.3)
+    stuck_stat(monkeypatch, library / "AAA-001.mkv" if action == "drop_output" else source, hang)
+    [job] = await bench.repo.add_transcode_jobs([TranscodeJob.model_validate(values)])
+    if action == "drop_output":
+        assert not await bench.service.drop_output(job.id or 0)
+    elif action == "recompare":
+        with pytest.raises(Stalled):
+            await bench.service.recompare(job.id or 0)
+    else:
+        with pytest.raises(Stalled):
+            await bench.service.retry(job.id or 0, restart=True)
+    hang.set()
+    now = await bench.status(job)
+    assert (now.status, now.output) == (TranscodeStatus.DONE, str(output))
+    assert output.read_bytes() == b"small"
+
+
+async def test_an_unanswered_output_folder_is_waited_for(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    async def silent(*_: object) -> Path:
+        raise Stalled(bench.output)
+
+    monkeypatch.setattr(service_module, "outside_libraries", silent)
+    [job] = await bench.add("AAA-001")
+    await bench.until(lambda: bench.service.phase is TranscodePhase.NO_RESPONSE, "等盘")
+    assert not (await bench.repo.transcode_state()).paused
+    assert (await bench.status(job)).status == TranscodeStatus.PENDING

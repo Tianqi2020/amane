@@ -52,6 +52,8 @@ class Chunk(BaseModel, frozen=True):
     """第一帧."""
     count: int
     size: int
+    name: str = ""
+    """文件名; 空 = 按 ``first`` 起的默认名. 默认名被放下的进程占着时换一个."""
 
 
 class Compared(BaseModel, frozen=True):

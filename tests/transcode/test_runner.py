@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -210,3 +211,16 @@ async def test_held_films_wait(repo: Repository, tools: Tools, film: Path, tmp_p
     await repo.add_processing_holds([HoldEntry("ABC-123")])
     with pytest.raises(TranscodeWaits):
         await _transcoder(repo, tools, tmp_path).run(await _job(repo, film))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="别的系统可以覆盖打开着的文件")
+async def test_a_held_chunk_gets_another_name(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    """放下的进程还开着原来那一段时, 重编的换一个名字."""
+    transcoder = _transcoder(repo, tools, tmp_path)
+    transcoder.work.mkdir(parents=True)
+    held = transcoder.work / f"{0:09d}.chunk"
+    held.write_bytes(b"left behind")
+    with held.open("rb"):
+        job = await transcoder.run(await _job(repo, film))
+    assert job.step == TranscodeStep.PLACED
+    assert [bool(chunk.name) for chunk in plan_of(job).chunks] == [True, False, False]

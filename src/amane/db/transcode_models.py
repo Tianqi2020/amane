@@ -55,6 +55,8 @@ class TranscodeStep(StrEnum):
 class TranscodeProblem(StrEnum):
     HELD = "held"
     """影片暂停处理."""
+    NO_RESPONSE = "no_response"
+    """读原档的盘没有响应, 过一会再做."""
     GONE = "gone"
     """原档不在了, 或排队以后变了."""
     UNREADABLE = "unreadable"

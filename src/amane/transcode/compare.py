@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..concurrency.detached import Stalled
 from ..db.transcode_models import TranscodeVerdict
 from ..parsing import parse_file_info
 from .encoder import Scene
@@ -68,7 +69,7 @@ async def compare(job: TranscodeJob, transcoder: Transcoder) -> Outcome:
         if apart > _DURATION_SLACK_S:
             return failed(f"时长差 {apart:.0f} 秒, 可能不是同一个版本")
         old = await _score(path, facts, source, transcoder)
-    except (Unreadable, OSError, TranscodeTrouble) as exc:
+    except (Unreadable, Stalled, OSError, TranscodeTrouble) as exc:
         return failed(str(exc))
     new = plan_of(job).score
     video = facts.video

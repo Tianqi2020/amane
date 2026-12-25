@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
+from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.concurrency import detached
+from amane.concurrency.detached import Stalled, within
 from amane.transcode import process
 from amane.transcode.encoder import frame_in
-from amane.transcode.process import ToolFailed, run_tool
+from amane.transcode.process import ToolFailed, ToolStalled, run_tool
+
+from .conftest import Unkillable
+
+if TYPE_CHECKING:
+    import threading
+    from pathlib import Path
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -51,3 +61,50 @@ async def test_a_silent_program_has_a_limit_too(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(process, "_SILENT_PATIENCE_S", 0.6)
     with pytest.raises(ToolFailed, match="没有进展"):
         await run_tool([sys.executable, "-c", "import time; time.sleep(60)"])
+
+
+def _unkillable(monkeypatch: pytest.MonkeyPatch, release: threading.Event) -> Unkillable:
+    proc = Unkillable(release)
+    monkeypatch.setattr(process.subprocess, "Popen", proc)
+    monkeypatch.setattr(process, "_LEAVE_S", 0.2)
+    return proc
+
+
+async def test_leaves_a_program_that_cannot_be_ended(monkeypatch: pytest.MonkeyPatch, hang: threading.Event) -> None:
+    real = process.subprocess.Popen
+    proc = _unkillable(monkeypatch, hang)
+    started = time.monotonic()
+    with pytest.raises(ToolStalled, match=r"没有进展.*放下") as caught:
+        await run_tool(["ffmpeg"], patience=0.4)
+    assert time.monotonic() - started < 8 and proc.killed.is_set() and caught.value.abandoned
+    monkeypatch.setattr(process.subprocess, "Popen", real)
+    assert (await run_tool([sys.executable, "-c", "print('next')"]))[0].strip() == "next", "下一个照常"
+
+
+async def test_cancel_does_not_wait_for_a_program_that_cannot_be_ended(
+    monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    proc = _unkillable(monkeypatch, hang)
+    task = asyncio.create_task(run_tool(["ffmpeg"]))
+    await asyncio.sleep(0.2)
+    started = time.monotonic()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.monotonic() - started < 8 and proc.killed.is_set()
+
+
+async def test_a_drive_is_asked_once_until_it_answers(tmp_path: Path, hang: threading.Event) -> None:
+    with pytest.raises(Stalled):
+        await within(hang.wait, path=tmp_path, patience=0.2)
+    asked: list[int] = []
+    with pytest.raises(Stalled):
+        await within(lambda: asked.append(1), path=tmp_path)
+    assert not asked, "上一次还没返回时不再开线程"
+    hang.set()
+    for _ in range(500):
+        if all(event.is_set() for events in detached._ABANDONED.values() for event in events):
+            break
+        await asyncio.sleep(0.01)
+    await within(lambda: asked.append(1), path=tmp_path)
+    assert asked == [1]

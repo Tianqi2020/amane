@@ -163,8 +163,9 @@ def score(
     threads: int,
     *,
     shape: tuple[int, int] | None = None,
+    report: str = SCORES_NAME,
 ) -> list[str | Path]:
-    """两边各取 ``count`` 帧逐帧比, 结果写进当前文件夹的 ``SCORES_NAME`` (路径里的冒号在滤镜参数里要转义, 因此只写文件名).
+    """两边各取 ``count`` 帧逐帧比, 结果写进当前文件夹的 ``report`` (路径里的冒号在滤镜参数里要转义, 因此只写文件名).
 
     ``shape``: 被比的那一份画面大小与原档 (``video``) 不同时给出.
     """
@@ -180,7 +181,7 @@ def score(
         (
             side(f"0:{tested.stream}", shape or own, "tested"),
             side(f"1:{original.stream}", own, "original"),
-            f"[tested][original]libvmaf={options}:log_fmt=json:log_path={SCORES_NAME}:shortest=1",
+            f"[tested][original]libvmaf={options}:log_fmt=json:log_path={report}:shortest=1",
         )
     )
     return [

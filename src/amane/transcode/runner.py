@@ -10,11 +10,13 @@ import asyncio
 import errno
 import json
 import shutil
-import threading
 import time
+import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,19 +25,21 @@ from pydantic import BaseModel
 
 from ..cloud115.jobs.local import film_folder
 from ..cloud115.stops import KEEP_FREE
+from ..concurrency.detached import Stalled, progressing, within
 from ..db.transcode_models import TranscodeProblem, TranscodeStep
 from ..library import fsops
 from ..library.discard_pack import safe_name
 from ..library.pack_io import sha1_of
-from ..media.packs import in_thread
+from ..library.rules import PART_SUFFIX
 from . import encoder
 from .encoder import Scene, Tools
 from .probe import MediaFacts, Unreadable, read_facts, read_frames
-from .process import ToolFailed, run_tool
+from .process import ToolFailed, ToolStalled, run_tool
 from .quality import REFERENCE_CQ, Goal, Trial, best, next_cq, windows
 from .records import MARK, Chunk, NotWorthIt, TranscodePlan, TranscodeTrouble, comment_for, ensure_free, plan_of
 
 if TYPE_CHECKING:
+    import threading
     from collections.abc import Sequence
 
     from ..config.manager import TranscodeConfig
@@ -54,6 +58,8 @@ _CHUNK, _CHUNK_LARGE = 9000, 4500
 _SLACK = 3.0
 """整部的分数与试转时差这么多以内算正常."""
 _DURATION_SLACK_S = 1.0
+_READ_PATIENCE_S = 600.0
+"""读整个文件时这么久读不到下一块, 算盘没有响应."""
 DISC_IMAGES = frozenset({".iso", ".img", ".mdf", ".nrg", ".vob", ".ifo"})
 SIDE_SUBTITLES = frozenset({".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"})
 
@@ -130,9 +136,11 @@ class Transcoder:
         default=lambda facts: _CHUNK if facts.video.pixels <= encoder.LARGE else _CHUNK_LARGE
     )
     _source: Source | None = field(default=None, repr=False)
+    _token: str = field(default_factory=lambda: uuid.uuid4().hex[:8], repr=False)
+    """外部程序写的临时文件带着它: 以前放下的进程可能还在写它自己那些, 重试不能用同样的名字."""
 
     async def run(self, job: TranscodeJob) -> TranscodeJob:
-        """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble`` / ``TranscodeWaits`` / ``NotWorthIt``."""
+        """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble`` / ``TranscodeWaits`` / ``NotWorthIt``, 盘没有响应抛 ``Stalled``."""
         try:
             return await self._run(job)
         except OSError as exc:
@@ -170,7 +178,7 @@ class Transcoder:
         path = Path(job.source)
         await ensure_free(self.repo, job.number, [job.source])
         try:
-            stat = await asyncio.to_thread(path.stat)
+            stat = await within(path.stat, path=path)
         except OSError as exc:
             raise TranscodeTrouble(TranscodeProblem.GONE, f"原档不在了: {path}") from exc
         if (stat.st_size, stat.st_mtime_ns) != (job.source_size, job.source_mtime_ns):
@@ -197,9 +205,9 @@ class Transcoder:
 
     async def _choose(self, job: TranscodeJob, source: Source) -> TranscodeJob:
         if job.source_sha1 is None:
-            cancel = threading.Event()
             assert job.id is not None
-            sha1 = await in_thread(cancel, sha1_of, source.path, cancel)
+            read = partial(sha1_of, source.path)
+            sha1 = await progressing(read, patience=_READ_PATIENCE_S, path=source.path)
             job = await self.repo.change_transcode_job(job.id, source_sha1=sha1.upper())
         facts, frames = source.facts, source.frames
         plan = plan_of(job).model_copy(update={"facts": facts, "frames": frames.total, "chunks": []})
@@ -249,7 +257,7 @@ class Transcoder:
         return trials
 
     async def _try(self, source: Source, spans: Sequence[tuple[int, int]], cq: float) -> Trial:
-        settings, clip = self.encoder(source.facts.video, cq), self.work / "sample.chunk"
+        settings, clip = self.encoder(source.facts.video, cq), self.work / f"sample.{self._token}.chunk"
         scores: list[float] = []
         size = 0
         for span in spans:
@@ -259,7 +267,8 @@ class Transcoder:
         seconds = sum(
             float(source.frames.played(first + count) - source.frames.played(first)) for first, count in spans
         )
-        await asyncio.to_thread(clip.unlink, missing_ok=True)
+        with suppress(OSError):
+            await asyncio.to_thread(clip.unlink, missing_ok=True)
         return Trial(cq=cq, scores=tuple(scores), size=size, seconds=seconds)
 
     async def score(
@@ -269,14 +278,18 @@ class Transcoder:
         first, count = span
         video = source.facts.video
         original = Scene(source.path, video.index, source.frames.cut(first))
-        report = self.work / encoder.SCORES_NAME
+        report = self.work / f"scores.{uuid.uuid4().hex[:8]}.json"
         await asyncio.to_thread(self.work.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(report.unlink, missing_ok=True)
-        cmd = encoder.score(self.tools, tested, original, video, count, self.config.score_threads, shape=shape)
+        threads = self.config.score_threads
+        cmd = encoder.score(self.tools, tested, original, video, count, threads, shape=shape, report=report.name)
         try:
             await run_tool(cmd, cwd=self.work)
             scores = _Scores.model_validate(json.loads(await asyncio.to_thread(report.read_bytes)))
+            with suppress(OSError):
+                await asyncio.to_thread(report.unlink, missing_ok=True)
         except (ToolFailed, OSError, ValueError) as exc:
+            if isinstance(exc, ToolStalled):
+                await self._still_there(source.path, exc)
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, f"算不出画质分: {exc}") from exc
         if len(scores.frames) < count * 0.98 // encoder.every(video):
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, "算画质分时两边的帧数对不上")
@@ -316,6 +329,8 @@ class Transcoder:
         try:
             await run_tool(cmd, on_line=note)
         except ToolFailed as exc:
+            if isinstance(exc, ToolStalled):
+                await self._still_there(source.path, exc)
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, f"编码失败: {exc}") from exc
         return seen
 
@@ -328,9 +343,16 @@ class Transcoder:
             spans[-1] = (spans[-1][0], spans[-1][1] + tail[1])
         return spans
 
-    def _chunk_path(self, first: int) -> Path:
+    async def _still_there(self, path: Path, stalled: ToolStalled) -> None:
+        """程序卡住以后分清是不是原档所在的盘没有响应: 是的话抛 ``Stalled``, 编好的各段留着, 过一会再做."""
+        if stalled.abandoned:
+            raise Stalled(path) from stalled
+        with suppress(OSError):
+            await within(path.stat, path=path)
+
+    def _chunk_path(self, first: int, name: str = "") -> Path:
         """扩展名不用视频的: 输出文件夹万一在媒体库里, 扫描不会把它当成影片."""
-        return self.work / f"{first:09d}.chunk"
+        return self.work / (name or f"{first:09d}.chunk")
 
     async def _encode(self, job: TranscodeJob, source: Source) -> TranscodeJob:
         plan = plan_of(job)
@@ -338,13 +360,14 @@ class Transcoder:
         done = {chunk.first: chunk for chunk in plan.chunks}
         spans = self._spans(source, plan)
         for first, count in spans:
-            path = self._chunk_path(first)
             kept = done.get(first)
+            path = self._chunk_path(first, kept.name if kept is not None else "")
             if kept is not None and kept.count == count and await asyncio.to_thread(_size, path) == kept.size:
                 continue
             await ensure_free(self.repo, job.number, [job.source])
             self.progress.enter(Stage.ENCODING, done=first, total=source.frames.total)
-            part = path.with_suffix(".part")
+            path = self._chunk_path(first)
+            part = self.work / f"{first:09d}.{self._token}.part"
             seen = await self._encode_span(
                 source, part, (first, count), plan.settings, lambda frame, base=first: self.progress.reach(base + frame)
             )
@@ -356,8 +379,15 @@ class Transcoder:
                 logger.info("transcode falls back to a single pass", job=job.id, chunk=first, expected=count, got=seen)
                 plan = plan.model_copy(update={"whole": True, "chunks": []})
                 return await self._encode(await self._save(job, plan), source)
-            await asyncio.to_thread(part.replace, path)
-            chunk = Chunk(first=first, count=count, size=(await asyncio.to_thread(path.stat)).st_size)
+            name = ""
+            try:
+                await asyncio.to_thread(part.replace, path)
+            except PermissionError:  # 放下的进程还开着原来那一段
+                name = f"{first:09d}.{self._token}.chunk"
+                path = self._chunk_path(first, name)
+                await asyncio.to_thread(part.replace, path)
+            size = (await asyncio.to_thread(path.stat)).st_size
+            chunk = Chunk(first=first, count=count, size=size, name=name)
             chunks = [item for item in plan.chunks if item.first != first]
             plan = plan.model_copy(update={"chunks": sorted([*chunks, chunk], key=lambda item: item.first)})
             job = await self._save(job, plan)
@@ -378,18 +408,20 @@ class Transcoder:
     async def _join(self, job: TranscodeJob, source: Source) -> Path:
         plan = plan_of(job)
         self.progress.enter(Stage.JOINING)
-        target = self.work / f"joined{encoder.container_for(source.facts)}.part"
+        target = self.work / f"joined.{self._token}{encoder.container_for(source.facts)}.part"
         spans = [(chunk.first, chunk.count) for chunk in plan.chunks]
-        names = [self._chunk_path(first).name for first, _ in spans]
-        listing = encoder.chunk_list(names, spans, source.frames)
-        await asyncio.to_thread((self.work / encoder.LIST_NAME).write_text, listing, "utf-8")
+        names = [self._chunk_path(chunk.first, chunk.name).name for chunk in plan.chunks]
+        listing, listed = encoder.chunk_list(names, spans, source.frames), f"chunks.{self._token}.txt"
+        await asyncio.to_thread((self.work / listed).write_text, listing, "utf-8")
         score = sum(plan.expected) / len(plan.expected) if plan.expected else None
         assert plan.cq is not None and job.source_sha1 is not None
         comment = comment_for(job.source_sha1, plan.cq, score, source.facts.comment)
-        cmd = encoder.mux(self.tools, encoder.LIST_NAME, source.path, target, source.facts, source.frames, comment)
+        cmd = encoder.mux(self.tools, listed, source.path, target, source.facts, source.frames, comment)
         try:
             _, said = await run_tool(cmd, cwd=self.work)
         except ToolFailed as exc:
+            if isinstance(exc, ToolStalled):
+                await self._still_there(source.path, exc)
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, f"合并失败: {exc}") from exc
         if said:
             logger.info("transcode join warnings", job=job.id, said=said[:500])
@@ -431,6 +463,18 @@ class Transcoder:
             raise NotWorthIt(f"转好的文件有 {facts.size / _GB:.2f} GB, 不比原档小")
         return await self._save(job, plan.model_copy(update={"result": facts, "scores": scores}))
 
+    async def _place_subtitles(self, source: Path, target: Path) -> list[Path]:
+        """原档旁边的外挂字幕先放过去, 已有的不覆盖. 原档的文件夹可能在网络盘上."""
+        await asyncio.to_thread(_prepare, target)
+        extras: list[Path] = []
+        for path in await within(partial(_subtitles, source), path=source):
+            copy = target.with_name(path.name)
+            if not copy.exists():
+                part = copy.with_name(f".{copy.name}.{self._token}{PART_SUFFIX}")
+                await progressing(partial(_copy, path, copy, part), patience=_READ_PATIENCE_S, path=path)
+            extras.append(copy)
+        return extras
+
     def _window(self, facts: MediaFacts) -> int:
         return max(round(float(facts.video.fps) * self.window_s), 1)
 
@@ -443,10 +487,10 @@ class Transcoder:
     async def _place(self, job: TranscodeJob, source: Source, joined: Path, target: Path) -> TranscodeJob:
         self.progress.enter(Stage.PLACING)
         await ensure_free(self.repo, job.number, [job.source])
-        cancel = threading.Event()
-        sha1 = await in_thread(cancel, sha1_of, joined, cancel)
+        sha1 = await progressing(partial(sha1_of, joined), patience=_READ_PATIENCE_S, path=joined)
         size = (await asyncio.to_thread(joined.stat)).st_size
-        extras = await asyncio.to_thread(_put, joined, target, source.path)
+        extras = await self._place_subtitles(source.path, target)
+        await asyncio.to_thread(fsops.staged_move, joined, target)
         assert job.id is not None
         plan = plan_of(job).model_copy(update={"extras": [str(path) for path in extras]})
         return await self.repo.change_transcode_job(
@@ -502,17 +546,22 @@ def _size(path: Path) -> int | None:
         return None
 
 
-def _put(joined: Path, target: Path, source: Path) -> list[Path]:
-    """(同步) 外挂字幕先放, 视频最后放. 已有的字幕不覆盖."""
+def _prepare(target: Path) -> None:
+    """(同步)"""
     if target.exists():
         raise TranscodeTrouble(TranscodeProblem.TARGET_TAKEN, f"{target} 已经有了, 没有覆盖")
     target.parent.mkdir(parents=True, exist_ok=True)
-    extras: list[Path] = []
-    for path in sorted(source.parent.iterdir()):
-        if path.suffix.lower() in SIDE_SUBTITLES and path.name.startswith(f"{source.stem}.") and path.is_file():
-            copy = target.with_name(path.name)
-            if not copy.exists():
-                fsops.staged_copy(path, copy)
-            extras.append(copy)
-    fsops.staged_move(joined, target)
-    return extras
+
+
+def _subtitles(source: Path) -> list[Path]:
+    """(同步) 原档旁边与它同名的字幕."""
+    return [
+        path
+        for path in sorted(source.parent.iterdir())
+        if path.suffix.lower() in SIDE_SUBTITLES and path.name.startswith(f"{source.stem}.") and path.is_file()
+    ]
+
+
+def _copy(path: Path, copy: Path, part: Path, _stop: threading.Event, step: Callable[[], None]) -> None:
+    """(同步)"""
+    fsops.staged_copy(path, copy, part=part, on_chunk=step)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -12,6 +14,7 @@ from typing import TYPE_CHECKING, Unpack
 import pytest
 import pytest_asyncio
 
+from amane.concurrency import detached
 from amane.config import HotSettings
 from amane.db.cloud115_models import Cloud115Original, Cloud115OriginalStatus
 from amane.db.repos import HoldEntry
@@ -22,7 +25,10 @@ from amane.library.rules import TRASH_DIRNAME
 from amane.transcode import replace as replace_module
 from amane.transcode.records import Compared, Swap, TranscodePlan, plan_of
 
+from .conftest import stuck_stat
+
 if TYPE_CHECKING:
+    import threading
     from collections.abc import Awaitable, Callable
 
     from amane.db.models import MediaFile
@@ -356,12 +362,12 @@ class _Outage:
         for name in ("staged_copy", "raw_move", "staged_move"):
             monkeypatch.setattr(fsops, name, partial(self._run, getattr(fsops, name)))
 
-    def _run(self, real: Callable[[Path, Path], None], source: Path, dest: Path) -> None:
+    def _run(self, real: Callable[..., None], source: Path, dest: Path, **options: object) -> None:
         self.left -= 1
         if self.left != 0:
-            return real(source, dest)
+            return real(source, dest, **options)
         if self.late:
-            real(source, dest)
+            real(source, dest, **options)
         self.shelf.library.rename(self.away)
         raise OSError(59, "网络错误")
 
@@ -410,7 +416,7 @@ async def test_survives_an_outage_at_any_step(
 async def test_a_failed_copy_leaves_nothing_behind(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch, error: OSError
 ) -> None:
-    def half(source: Path, dest: Path) -> None:
+    def half(source: Path, dest: Path, **_: object) -> None:
         dest.write_bytes(source.read_bytes()[:4])
         raise error
 
@@ -448,3 +454,100 @@ async def test_reports_each_one(shelf: Shelf) -> None:
     result = await handler.handle(TranscodeReplacePayload(job_ids=[bad.id or 0, good.id or 0, 999, good.id or 0]))
     assert result.success and result.result is not None
     assert (result.result.total, result.result.replaced, len(result.result.problems)) == (3, 1, 2)
+
+
+# --- 盘没有响应 ---
+
+
+def _stuck_copy(monkeypatch: pytest.MonkeyPatch, hang: threading.Event, stuck: threading.Event) -> None:
+    """复制写下第一块以后不返回."""
+    real = fsops.staged_copy
+
+    def copy(source: Path, dest: Path, *, on_chunk: Callable[[], None]) -> None:
+        def block() -> None:
+            stuck.set()
+            hang.wait()
+            on_chunk()
+
+        real(source, dest, on_chunk=block)
+
+    monkeypatch.setattr(fsops, "staged_copy", copy)
+
+
+def _stuck_rename(monkeypatch: pytest.MonkeyPatch, hang: threading.Event, stuck: threading.Event) -> None:
+    """旧文件改了名, 换进来的改名不返回."""
+    real = fsops.raw_move
+
+    def move(source: Path, dest: Path) -> None:
+        if source.name.endswith(".amane-new"):
+            stuck.set()
+            hang.wait()
+        real(source, dest)
+
+    monkeypatch.setattr(fsops, "raw_move", move)
+
+
+async def _cancel_once_stuck(shelf: Shelf, job: TranscodeJob, stuck: threading.Event) -> None:
+    task = asyncio.create_task(shelf.replace(job))
+    assert await asyncio.to_thread(stuck.wait, 10)
+    started = time.monotonic()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.monotonic() - started < 8, "取消 (关闭程序) 不能一直等没有响应的盘"
+
+
+@pytest.mark.parametrize("make_stuck", [_stuck_copy, _stuck_rename], ids=["复制到一半", "改名做了一半"])
+async def test_an_unresponsive_drive_leaves_the_replacement_unfinished(
+    shelf: Shelf,
+    monkeypatch: pytest.MonkeyPatch,
+    hang: threading.Event,
+    make_stuck: Callable[[pytest.MonkeyPatch, threading.Event, threading.Event], None],
+) -> None:
+    monkeypatch.setattr(replace_module, "_LEAVE_S", 0.2)
+    stuck = type(hang)()
+    make_stuck(monkeypatch, hang, stuck)
+    job = await shelf.job()
+
+    await _cancel_once_stuck(shelf, job, stuck)
+
+    row = await shelf.now(job)
+    assert row.replaced_at is None and plan_of(row).swap is not None, "记录保持进行中"
+    files = shelf.files()
+    assert OLD in files.values(), "旧文件完好"
+    writing = [name for name in files if ".amane-part" in name or name.endswith(".amane-new")]
+    assert writing, "正在写的文件不删"
+
+    again = await shelf.replace(job)
+    assert again.result is not None and "还没停下" in again.result.problems[0]
+    assert shelf.files() == files
+
+    # 盘恢复, 放下的线程结束; 程序重启后内存里的记录没有了, 中途退出可能留下复制了一半的文件.
+    hang.set()
+    for _ in range(1000):
+        if not replace_module._busy(shelf.media.id or 0):
+            break
+        await asyncio.sleep(0.01)
+    replace_module._RUNNING.clear()
+    monkeypatch.undo()
+    if make_stuck is _stuck_copy:
+        fsops.part_path(shelf.old.with_name(shelf.old.name + ".amane-new")).write_bytes(b"half")
+
+    result = await shelf.replace(job)
+
+    assert result.success, result.result
+    assert shelf.files() == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
+    row = await shelf.now(job)
+    assert row.replaced_at is not None and plan_of(row).swap is None
+
+
+async def test_an_unanswered_look_replaces_nothing(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    monkeypatch.setattr(detached, "_THERE_S", 0.3)
+    stuck_stat(monkeypatch, shelf.old, hang)
+    job = await shelf.job()
+    result = await shelf.replace(job)
+    hang.set()
+    assert result.result is not None and "盘没有响应" in result.result.problems[0]
+    assert shelf.files() == UNTOUCHED and plan_of(await shelf.now(job)).swap is None
