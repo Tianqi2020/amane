@@ -104,9 +104,9 @@ def recorded_removals(data_dir: Path, discarded: dict[str, str]) -> Removals:
             at = as_time(raw.get("archived_at"))
             if at is not None and (since is None or at <= since):
                 found.add("metadata", str(raw.get("subject")), at)
-    for name, raw in _lines(archive, f"{ORPHAN_PREFIX}*.jsonl"):
+    for name, raw in _lines(archive, f"{ORPHAN_PREFIX}*.jsonl*"):  # 转成撤销记录后改名 ``.imported``, 一样认
         row = raw.get("row")
         if raw.get("kind") == "actor" and isinstance(row, dict):
-            stamp = as_time(name.removeprefix(ORPHAN_PREFIX).removesuffix(".jsonl"))
+            stamp = as_time(name.removeprefix(ORPHAN_PREFIX).removesuffix(".imported").removesuffix(".jsonl"))
             found.add("actors", entry_key(row.get("id"), row.get("created_at")), stamp)
     return found
