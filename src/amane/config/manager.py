@@ -3123,6 +3123,7 @@ class FacetDedupConfig(SettingsModel):
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
+        json_schema_extra={"x-hidden": True},  # (fork) 停用了就不摆在界面上
         description="(已停用: 大模型分出的重名组一律进审核页, 把握高的列进「建议批量确认」; 规则判定的 (比对键相同、只差装饰符号、读音注释) 照旧直接合并)",
     )
     llm_auto_merge_kinds_seen: list[FacetDedupAutoKind] = Field(
@@ -3563,6 +3564,7 @@ class ActorScrapingConfig(SettingsModel):
         default=3,
         ge=1,
         le=50,
+        json_schema_extra={"x-hidden": True},  # (fork) 停用了就不摆在界面上
         description="(已停用, 只为兼容旧设置保留) 旧口径按零重合的影片部数判「不是同一人」; 现在改按「官方出演者名单冲突的比例」判, 见 identity_foreign_conflict_ratio",
     )
     identity_foreign_conflict_ratio: float = Field(

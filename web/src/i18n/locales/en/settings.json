@@ -1830,10 +1830,12 @@
               "genre": "<genre> only",
               "tag": "<tag> only",
               "none": "Not written"
-            }
+            },
+            "description": "Which NFO element this kind of value goes into; choose not to write to skip it"
           },
           "template": {
-            "label": "Wording"
+            "label": "Wording",
+            "description": "Wording of the tag; {value} stands for the value; leave empty to skip"
           }
         },
         "hints": {
@@ -1943,7 +1945,8 @@
         "description": "Number of claude processes running at once (1–16)"
       },
       "cli_timeout": {
-        "label": "claude timeout (s)"
+        "label": "claude timeout (s)",
+        "description": "Timeout in seconds for one claude call"
       },
       "cli_workdir": {
         "label": "claude working directory",
@@ -2930,7 +2933,8 @@
             "wikidata": "Wikidata",
             "wikipedia": "wikipedia"
           }
-        }
+        },
+        "description": "Order of actor profile sources: fields that come from a single source are filled in this order. Actor profile sources only"
       },
       "profile_sites_seen": {
         "label": "Seen default items (internal) · profile_sites",
@@ -2995,7 +2999,8 @@
             "low": "Low trust",
             "wiki": "Wikipedia / Wikidata"
           }
-        }
+        },
+        "description": "Trust tiers for birthday sources, high to low: maker official > performer's own account > agency > DMM actress profile > high trust > low trust > wiki. Tier first, then majority of independent sources; copy sites count as one with their origin; unlisted sites are low trust"
       },
       "image_sites": {
         "label": "Avatar Source Priority",
@@ -3006,7 +3011,8 @@
           "options": {
             "gfriends": "gfriends"
           }
-        }
+        },
+        "description": "Order of avatar sources; they take precedence over pictures that come with profile sources. Avatar sources only"
       },
       "download_images": {
         "label": "Download Avatars",
@@ -3419,7 +3425,7 @@
       },
       "llm_auto_merge_kinds": {
         "label": "Kinds the LLM may auto-merge",
-        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",
+        "description": "(Retired) LLM-grouped duplicates always go to review",
         "$": {
           "options": {
             "studio": "Studio",
@@ -4490,7 +4496,8 @@
           "original": "Original",
           "zh_reliable": "Chinese (reliable only, no machine translation)",
           "zh_any": "Chinese (incl. machine translation)"
-        }
+        },
+        "description": "Whether the NFO title is the original or the Chinese name; originaltitle keeps the Japanese title"
       },
       "nfo_actors": {
         "label": "Actors",
@@ -4507,7 +4514,8 @@
           "original": "Original",
           "zh_reliable": "Chinese (reliable only, no machine translation)",
           "zh_any": "Chinese (incl. machine translation)"
-        }
+        },
+        "description": "Whether NFO series names (incl. collections) are original or Chinese"
       },
       "nfo_studio": {
         "label": "Studio",
@@ -4515,7 +4523,8 @@
           "original": "Original",
           "zh_reliable": "Chinese (reliable only, no machine translation)",
           "zh_any": "Chinese (incl. machine translation)"
-        }
+        },
+        "description": "Whether NFO studio names are original or Chinese"
       },
       "nfo_publisher": {
         "label": "Label",
@@ -4523,7 +4532,8 @@
           "original": "Original",
           "zh_reliable": "Chinese (reliable only, no machine translation)",
           "zh_any": "Chinese (incl. machine translation)"
-        }
+        },
+        "description": "Whether NFO label names are original or Chinese"
       },
       "display_names": {
         "label": "Actors / series / studios / labels",
@@ -4531,7 +4541,8 @@
           "dual": "Chinese and original",
           "zh": "Chinese only (original when missing)",
           "original": "Original only"
-        }
+        },
+        "description": "How actor, series, studio and label names show in the UI; display only, not search or NFO"
       },
       "display_title": {
         "label": "Title",
@@ -4554,23 +4565,28 @@
         "$": {
           "label": "Site",
           "parallel": {
-            "label": "Multithreaded"
+            "label": "Multithreaded",
+            "description": "On: several works download at once; off: one at a time"
           },
           "workers": {
-            "label": "Works at once"
+            "label": "Works at once",
+            "description": "How many works download at once when multithreaded"
           },
           "interval": {
             "label": "Wait",
             "options": {
               "fixed": "Fixed",
               "random": "Random"
-            }
+            },
+            "description": "Wait a fixed time before each image, or a random time between the bounds"
           },
           "interval_s": {
-            "label": "Seconds (lower bound when random)"
+            "label": "Seconds (lower bound when random)",
+            "description": "Seconds to wait before each image; the lower bound when random"
           },
           "interval_max_s": {
-            "label": "Random upper bound (s)"
+            "label": "Random upper bound (s)",
+            "description": "Upper bound in seconds when random; unused when fixed"
           }
         }
       }

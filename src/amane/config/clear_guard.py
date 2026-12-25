@@ -39,8 +39,15 @@ EXTRA_PROTECTED: tuple[str, ...] = (
     "network.proxy",
     "network.proxy_exits.*.url",
     "forum.proxy",
+    "cloud115.proxy",
+    "cloud115.repack_proxy",
+    "network.browser.solver_reuse_proxy",
+    "network.default_exits",
+    "scraping.site_config.*.accounts.*.exits",
 )
-"""不是凭据、但丢了同样会让站点失效的项: 站点与全局的代理、站点选的出口与代理池出口的地址 (javdb 退回全局日本出口就被地区封锁)."""
+"""不是凭据、但丢了同样会让站点失效的项: 各处的代理、选的出口与代理池出口的地址 (javdb 退回全局日本出口就被地区封锁).
+
+新增代理 / 出口 / 凭据类设置时在这里或模型的 ``x-secret`` 上登记; 漏了 ``tests/config/test_clear_guard_coverage.py`` 会失败."""
 
 _CREDENTIAL_KINDS: frozenset[object] = frozenset({True, "dsn", "env"})
 
