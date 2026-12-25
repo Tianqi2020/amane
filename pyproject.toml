@@ -129,8 +129,6 @@ unused-ignore-comment = "ignore"
 testpaths = ["tests"]
 pythonpath = ["tests"]
 asyncio_mode = "strict"
-# 通过的测试当场删掉自己的临时文件夹, 只留失败的, 免得系统盘越堆越多.
-tmp_path_retention_policy = "failed"
 # 单个测试超过 10 分钟时打印所有线程调用栈 (不中止), 卡死时能看出是哪个测试、停在哪一行.
 faulthandler_timeout = 600
 markers = [
