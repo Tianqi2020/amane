@@ -504,7 +504,11 @@ class TaskGroup(SQLModel, table=True):
 
 class Task(SQLModel, table=True):
     __tablename__ = "tasks"  # type: ignore[assignment]
-    __table_args__ = (Index("ix_tasks_group_status_finished", "group_id", "status", "finished_at"),)
+    __table_args__ = (
+        Index("ix_tasks_group_status_finished", "group_id", "status", "finished_at"),
+        # (fork) 任务列表默认按它倒序取一页; 没有它时每次把整张表连同结果列读一遍再排序
+        Index("ix_tasks_created_at", text("created_at DESC")),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     type: TaskType = Field(index=True)

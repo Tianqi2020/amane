@@ -101,7 +101,7 @@ async def test_descendant_counts_for_chain_roots(repo: Repository, stop_worker: 
             update(Task).where(col(Task.id) == kids[0].id).values(status=TaskStatus.DONE, result=_FAILED_RESULT)  # type: ignore[arg-type]
         )
         await session.commit()
-    assert await repo.translation_failed_descendant_counts([parent.id]) == {parent.id: 1}
+    assert await repo.chain_counts([parent.id]) == {parent.id: (1, 0, 1)}
     roots = await repo.list_tasks(roots_only=True, translation_failed=True)
     assert [t.id for t in roots] == [parent.id]
     assert await repo.count_tasks(roots_only=True, translation_failed=True) == 1
