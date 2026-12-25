@@ -19,6 +19,9 @@ import {
   METADATA_MATCH_KINDS,
   METADATA_SORT_FIELDS,
   MOSAICS,
+  COMPILATION_FILTER_KINDS,
+  LINK_LEVELS,
+  SOURCE_PRESENCES,
   PERFORMER_CATEGORIES,
   PERFORMER_FLAG_LEVELS,
   PLOT_TRANSLATION_STATES,
@@ -167,6 +170,10 @@ export const metaSearchSchema = z.object({
   performer_flag: z.enum(PERFORMER_FLAG_LEVELS).optional().catch(undefined),
   /** 变性/伪娘类演员标记: 类别. */
   performer_category: z.enum(PERFORMER_CATEGORIES).optional().catch(undefined),
+  /** (fork) 合集识别: 种类 (none = 不是合集)、原片在不在库里、依据. */
+  compilation_kind: z.enum(COMPILATION_FILTER_KINDS).optional().catch(undefined),
+  compilation_presence: z.enum(SOURCE_PRESENCES).optional().catch(undefined),
+  compilation_level: z.enum(LINK_LEVELS).optional().catch(undefined),
   /** 简介翻译状态 (fork): untranslated = 简介仍含大量假名, ok = 有简介且不含大量假名, empty = 没有简介. */
   plot_translation: z.enum(PLOT_TRANSLATION_STATES).optional().catch(undefined),
   /** (fork) 收藏按钮: 只看收藏的影片 / 系列, 两个页签共用. */

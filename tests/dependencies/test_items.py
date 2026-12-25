@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from amane.compilation.kinds import SoundScope
 from amane.config import HotSettings
 from amane.config.manager import AutoUpdatable, LocalServiceConfig, NfoLlmProvider
 from amane.dependencies.base import (
@@ -516,10 +517,12 @@ async def test_ffmpeg_trial_encodes_and_scores(tmp_path: Path, body: str, says: 
 
 
 @pytest.mark.asyncio
-async def test_ffmpeg_is_wanted_once_transcoding_is_set_up(tmp_path: Path) -> None:
+async def test_ffmpeg_is_wanted_by_transcoding_or_sound_prints(tmp_path: Path) -> None:
     hot, working = HotSettings(), [True]
     item = Ffmpeg(context(tmp_path, hot=hot), lambda: working[0])
-    assert not item.wanted() and await item.busy() == "正在转码"
+    assert item.wanted() and await item.busy() == "正在转码或取声纹"
+    hot.compilation.sound_fill = SoundScope.OFF
+    assert not item.wanted()
     hot.transcode.output_folder, working[0] = str(tmp_path), False
     assert item.wanted() and await item.busy() is None
 

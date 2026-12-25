@@ -14,6 +14,7 @@ from sqlalchemy import delete, func, or_, update
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
+from ...compilation.kinds import CompilationKind
 from ...crawlers.series_facets import WorkFormat, work_format
 from ..cloud115_models import (
     SCAN_ABANDONED,
@@ -29,6 +30,7 @@ from ..models import (
     SeriesCatalog,
     SeriesCatalogLink,
     SeriesCatalogWork,
+    SeriesWorkKind,
     metadata_vr_predicate,
 )
 from .base import RepositoryMixinBase, chunks
@@ -138,6 +140,8 @@ class ListedWork:
 
     series: str | None
     form: WorkFormat | None
+    compilation: bool | None = False
+    """要单独放的总集编 (清单的作品种类)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,8 +661,14 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             )
             return {metadata_id for metadata_id in found.all() if metadata_id is not None}
 
-    async def cloud115_listed_works(self) -> dict[str, ListedWork]:
-        """系列补全清单里每部作品的番号比对键 → 系列名 (清单关联到片库系列时用片库的名字) 与 2D / VR."""
+    async def cloud115_listed_works(
+        self, compilation_kinds: Collection[CompilationKind] = tuple(CompilationKind)
+    ) -> dict[str, ListedWork]:
+        """系列补全清单里每部作品的番号比对键 → 系列名 (清单关联到片库系列时用片库的名字)、2D / VR 与是不是总集编.
+
+        清单只分得出精选总集编, ``compilation_kinds`` (要单独放的种类) 里没有它时都不算.
+        """
+        apart = CompilationKind.SELECTION in compilation_kinds
         async with self._session() as session:
             catalogs = (await session.exec(select(SeriesCatalog.id, SeriesCatalog.name))).all()
             names = {catalog_id: name for catalog_id, name in catalogs if catalog_id is not None}
@@ -671,16 +681,23 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             names.update((catalog_id, name) for catalog_id, name in linked.all() if catalog_id is not None)
             works = (
                 await session.exec(
-                    select(SeriesCatalogWork.number, SeriesCatalogWork.catalog_id, SeriesCatalogWork.title)
+                    select(
+                        SeriesCatalogWork.number,
+                        SeriesCatalogWork.catalog_id,
+                        SeriesCatalogWork.title,
+                        SeriesCatalogWork.kind,
+                    )
                 )
             ).all()
         listed: dict[str, ListedWork] = {}
-        for number, catalog_id, title in works:
-            key, work = library_key(number), ListedWork(names[catalog_id], work_format(title))
+        for number, catalog_id, title, kind in works:
+            key = library_key(number)
+            work = ListedWork(names[catalog_id], work_format(title), apart and kind is SeriesWorkKind.COMPILATION)
             known = listed.get(key, work)
             listed[key] = ListedWork(
                 series=work.series if known.series == work.series else None,
                 form=work.form if known.form == work.form else None,
+                compilation=work.compilation if known.compilation == work.compilation else None,
             )
         return listed
 

@@ -9,7 +9,10 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list"; // (fork)
 import { ConnectionNavDot } from "@/components/connections/connection-alert"; // (fork)
+import { CoverMarksPage } from "@/components/cover-marks/settings/cover-marks-page"; // (fork)
 import { ForumCard } from "@/components/forum/forum-card"; // (fork)
+import { CompilationCard } from "@/components/compilation/compilation-card"; // (fork)
+import { SoundCard } from "@/components/compilation/sound-card"; // (fork)
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
 import { ProxyExitStatusCard } from "@/components/proxy-exits/proxy-exit-status-card"; // (fork)
@@ -38,6 +41,7 @@ import {
 const SECTION_CARDS: Record<string, () => ReactNode> = {
   test_mode: () => <TestModeCard />,
   performer_flag: () => <PerformerFlagCard />,
+  compilation: () => <CompilationCard />, // (fork)
   forum: () => <ForumCard />, // (fork)
   name_zh: () => <NameZhCard />, // (fork)
 };
@@ -47,6 +51,7 @@ const BLOCK_CARDS: Partial<Record<string, () => ReactNode>> = {
   proxyExits: () => <ProxyExitStatusCard />, // 代理池的出口状态
   surfshark: () => <SurfsharkStatusCard />,
   localService: () => <LlmServiceCard />, // 本机翻译服务
+  compilationSound: () => <SoundCard />, // 合集识别的声纹
 };
 
 /** (fork) 各表单共用的取值与保存. */
@@ -96,6 +101,7 @@ const PAGE_SHELLS: Partial<Record<string, (context: ShellContext) => ReactNode>>
       nonce={context.nonce}
     />
   ),
+  cover_marks: () => <CoverMarksPage />,
   dependencies: (context) => <DependencyPage settings={context.settings} />,
   network: (context) => (
     <>

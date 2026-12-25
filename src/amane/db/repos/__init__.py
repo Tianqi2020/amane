@@ -22,6 +22,7 @@ from .cast_roster import CastRosterRepoMixin  # (fork)
 from .cloud115 import Cloud115RepoMixin  # (fork) 115 网盘整理
 from .cloud115_jobs import Cloud115JobsRepoMixin  # (fork) 115 上传与取回
 from .cloud115_originals import Cloud115OriginalsRepoMixin  # (fork) 115 原档重新打包
+from .compilations import CompilationsRepoMixin, CompilationView  # (fork) 合集识别
 from .costars import CostarsRepoMixin
 from .downloads import DownloadRow, DownloadsRepoMixin, LibraryInfo  # (fork)
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
@@ -84,6 +85,7 @@ from .series_catalogs import (
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
 from .series_official_names import FilmSeriesNames, SeriesOfficialNamesRepoMixin  # (fork)
 from .series_shelf import SeriesShelfRepoMixin, SeriesShelfRow, SeriesShelfSort  # (fork)
+from .sound import SoundFile, SoundRepoMixin  # (fork) 合集识别的声纹
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
@@ -198,6 +200,8 @@ __all__ = [
     "SeriesShelfRow",  # (fork)
     "SeriesShelfSort",  # (fork)
     "SeriesWorkRow",
+    "SoundFile",  # (fork)
+    "SoundRepoMixin",  # (fork)
     "SourcesBackfillRepoMixin",
     "StageCounts",
     "StageEntry",

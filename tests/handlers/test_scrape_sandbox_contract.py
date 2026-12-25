@@ -41,6 +41,7 @@ READ_ONLY_CALLEES = {
     "library_preferred_ids",
     "pinned_for_scrape",  # (fork) 只读用户指定的详情页
     "cover_not_obtained",  # (fork) 只读资源记录, 判封面候选有没有真下到
+    "apply_compilation_tag",  # (fork) 只读合集识别的结果, 标签改在内存里的结果上
     "apply_crack_tags",  # (fork) 只读影片的文件, 标签改在内存里的结果上
 }
 """把 ``self._repo`` 交进去、但只读库 (查证据、回退取值只改内存里的结果) 的函数."""

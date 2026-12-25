@@ -71,6 +71,123 @@
       "open": "打开来源页"
     }
   },
+  "compilation": {
+    "kinds": {
+      "clips": "短片合并",
+      "selection": "精选总集编",
+      "recut": "重新剪辑"
+    },
+    "shortKinds": {
+      "clips": "短片",
+      "selection": "精选",
+      "recut": "重剪"
+    },
+    "counts": {
+      "clips": "{{count}} 条",
+      "selection": "{{count}} 部",
+      "recut": "{{count}} 部"
+    },
+    "headline": {
+      "clips": "由 {{count}} 条短片合并而成",
+      "selection": "收录了 {{count}} 部影片",
+      "recut": "由 {{count}} 部影片重新剪辑而成"
+    },
+    "containers": "这部片被 {{count}} 部合集收录",
+    "containedIn": "被 {{count}} 部合集收录",
+    "owned": "其中 {{owned}} / {{total}} 部在库里",
+    "unknownSources": "是合集, 还没找到收录了哪些片",
+    "unknownHint": "网站没有写明, 也推断不出来. 知道的话可以手动添加",
+    "levelCounts": {
+      "confirmed": "{{count}} 部已证实",
+      "stated": "{{count}} 部网站写明",
+      "inferred": "{{count}} 部是推断"
+    },
+    "candidates": "可能还收录了 {{count}} 部 (没有证实, 不计入)",
+    "removed": "已去掉 {{count}} 部",
+    "timeline": "各部影片在合集里的位置",
+    "from": "{{time}} 起",
+    "playFrom": "从 {{time}} 开始播放",
+    "unknownPosition": "未知",
+    "moreSpans": "还有 {{count}} 段",
+    "inLibrary": "在库里",
+    "notInLibrary": "不在库",
+    "columns": {
+      "film": "影片",
+      "kind": "种类",
+      "position": "在合集里的位置",
+      "sourcePosition": "在原片里的位置",
+      "library": "片库",
+      "basis": "依据"
+    },
+    "bases": {
+      "user": "手动确认",
+      "sound": "声纹对上",
+      "avbase": "avbase 名单",
+      "plot": "商品简介",
+      "inferred": "推断"
+    },
+    "levels": {
+      "confirmed": "已证实",
+      "stated": "网站写明",
+      "inferred": "只有推断",
+      "candidate": "可能"
+    },
+    "presence": {
+      "all": "原片都在库里",
+      "some": "部分在库",
+      "none": "都不在库"
+    },
+    "actions": {
+      "menu": "{{number}} 的操作",
+      "keep": "确认收录",
+      "remove": "去掉",
+      "restore": "恢复",
+      "clear": "撤销确认"
+    },
+    "add": {
+      "action": "手动添加",
+      "menu": "添加收录的影片",
+      "title": "添加收录的影片",
+      "submit": "添加",
+      "number": "番号",
+      "hint": "填这部片收录的一部影片的番号, 不在库里的也可以. 手动添加的按已证实处理, 重算后仍然保留"
+    },
+    "filter": {
+      "title": "合集",
+      "presence": "组成它的片",
+      "kinds": {
+        "clips": "短片合并",
+        "selection": "精选总集编",
+        "recut": "重新剪辑",
+        "none": "不是合集"
+      }
+    },
+    "card": {
+      "now": "立即重算",
+      "running": "正在重算…",
+      "submitted": "已提交合集识别任务",
+      "never": "还没有算过",
+      "status": "上次重算: {{last}}. 已知 avbase 作品 {{works}} 部, 还有 {{pending}} 个检索词没查"
+    },
+    "sound": {
+      "recheck": "用声纹重新核对",
+      "listening": "正在用声纹核对…",
+      "submitted": "开始用声纹核对. 没有声纹的片要先读一遍视频, 每部约 1–2 分钟",
+      "unheard": "声纹没有对上",
+      "taken": "取过 {{count}} 部, 占 {{size}}",
+      "waiting": "还要补取 {{count}} 个文件",
+      "phase": {
+        "off": "合集识别没有启用",
+        "idle": "没有要做的",
+        "off_hours": "等到设定的时段再补取",
+        "taking": "正在取声纹: {{number}}",
+        "comparing": "正在比对: {{number}}",
+        "no_ffmpeg": "没有可用的 ffmpeg",
+        "low_memory": "空闲内存不足 4 GB, 先等着",
+        "stalled": "影片所在的盘没有响应, 半小时内再试"
+      }
+    }
+  },
   "search": {
     "plotSection": "简介",
     "plotTranslation": "简介翻译",
@@ -1157,6 +1274,8 @@
     }
   },
   "detailTabs": {
+    "sources": "收录",
+    "containers": "被收录",
     "watch": "播放与评论",
     "watchPlayback": "播放",
     "watchComments": "评论",

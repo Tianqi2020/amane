@@ -2444,6 +2444,35 @@ class PerformerFlagRecomputeResult(BaseModel):
     """没有重算的原因 (如标记功能未启用); 重算了为空."""
 
 
+# --- COMPILATION SYNC (fork) ---
+
+
+class CompilationSyncPayload(BaseModel):
+    """补查 avbase 收录关系并重算合集. 由 ``POST /compilations/sync`` 与后台循环提交."""
+
+    online: bool = True
+    """假: 只用已有的数据重算, 不联网."""
+
+
+class CompilationSyncResult(BaseModel):
+    type: Literal[TaskType.COMPILATION_SYNC] = TaskType.COMPILATION_SYNC
+    archived: int = 0
+    """从已留存网页读到的作品数."""
+    requests: int = 0
+    works: int = 0
+    """联网查到的作品数."""
+    pending: int = 0
+    """还没查的检索词数, 下次接着查."""
+    stopped: str | None = None
+    """被站点挡住或出错而提前结束补查的原因; 已查到的照常参与重算."""
+    films_judged: int = 0
+    kinds: dict[str, int] = Field(default_factory=dict)
+    """各种合集的部数."""
+    links: int = 0
+    tags_changed: int = 0
+    skipped: str | None = None
+
+
 # --- ACTOR DUP MERGE (Q185) ---
 
 

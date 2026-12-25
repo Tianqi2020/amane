@@ -8,7 +8,15 @@ import { WorkCard } from "@/components/series/series-works-section";
 import { SeriesWorkCover, type SeriesWorkImages } from "@/components/series/series-work-cover";
 import { renderAt } from "./route-harness";
 
-const render = (ui: ReactElement) => rtlRender(ui, { wrapper: MantineProvider });
+// 封面标记读设置, 要 react-query.
+const render = (ui: ReactElement) =>
+  rtlRender(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <MantineProvider>{children}</MantineProvider>
+      </QueryClientProvider>
+    ),
+  });
 
 function work(number: string, extra: Partial<SeriesWorkItem> = {}): SeriesWorkItem {
   return {

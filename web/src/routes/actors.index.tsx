@@ -12,6 +12,7 @@ import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ListDefaultActions } from "@/components/common/list-default-actions";
+import { CoverMarksLink } from "@/components/cover-marks/cover-marks-link"; // (fork)
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { SortMenu } from "@/components/common/sort-menu";
 import { ActorFilterControls } from "@/components/media/actor-filter-controls";
@@ -224,7 +225,12 @@ function ActorsIndexPage() {
     <BrowsePageShell
       fill={isList}
       title={<Title order={2}>{t("actors.title")}</Title>}
-      actions={<ListDefaultActions update={{ key: "actors", value: actorListDefaults(search) }} />}
+      actions={
+        <Group gap="xs" wrap="nowrap">
+          {search.view !== "list" && <CoverMarksLink /> /* (fork) */}
+          <ListDefaultActions update={{ key: "actors", value: actorListDefaults(search) }} />
+        </Group>
+      }
       viewSwitch={
         // (fork) 视图切换右边是收藏按钮
         <Group gap="sm" wrap="nowrap">

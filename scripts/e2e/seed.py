@@ -2,6 +2,7 @@
 
 在 ``scripts/docs_screenshots/seed.py`` 的数据之上补:
 
+- 一部精选与一部短片合并 (``seed_compilations.py``), 让合集识别的页签、角标与筛选有内容;
 - 收藏 (影片、演员、系列) 与一部已弃置的影片, 让收藏按钮、弃置筛选有内容;
 - 一份已订阅的系列作品清单 (含库里没有的新片), 让系列补全页与顶栏的新片提醒有内容;
 - ``config.toml``: 所有任务类型留队不认领 (测试里点出的任务只入队、不真去刮站), 启动时不询问上次没做完的任务,
@@ -49,6 +50,7 @@ from amane.enums import TaskType
 from amane.parsing.file_info import ContentType
 from scripts.docs_screenshots.seed import ACTORS, MOVIES, VR_NUMBERS, find_font, seed
 from scripts.e2e.seed_cloud115 import CLOUD115, add_originals, cloud115_config
+from scripts.e2e.seed_compilations import COMPILATIONS, add_compilations
 from scripts.e2e.seed_reviews import DEDUP_NAMES, FORUM_NUMBER, REVIEWS, TRACKED_NUMBER, add_reviews
 from scripts.e2e.seed_transcode import TRANSCODE, add_transcodes, transcode_folders
 
@@ -121,6 +123,7 @@ async def _apply_states(data_dir: Path, metadata_ids: dict[str, int]) -> None:
             await session.commit()
         await repo.apply_feature_user_tag(actor_ids, name=favorite_tag, action="attach", scope="actor")
         await add_originals(engine, repo)
+        await add_compilations(repo, metadata_ids)
         await add_transcodes(repo, data_dir)
     finally:
         await engine.dispose()
@@ -187,6 +190,7 @@ async def _manifest(data_dir: Path, metadata_ids: dict[str, int]) -> dict[str, o
             "library_ids": sorted(libraries_of.get(metadata_ids[m.number], set())),
             "favorite": m.number in FAVORITE_NUMBERS,
             "discarded": m.number in DISCARDED_NUMBERS,
+            "compilation": COMPILATIONS.get(m.number),
         }
         for m in MOVIES
     ]

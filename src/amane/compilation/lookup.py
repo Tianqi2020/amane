@@ -1,0 +1,122 @@
+"""到 avbase 补查片库里还不知道收录关系的影片.
+
+搜索页一次给出约 30 部作品, 每部都带收录关系, 所以同一品番缺得多时按品番翻页, 缺得少时才逐部查.
+请求走 avbase 刮削来源自己的通道 (代理与限速相同), 同一主机串行; 被限速、拦截或出错立即停, 已取到的保留, 下次接着查.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+from urllib.parse import quote
+
+from ..crawlers.host_gate import paced
+from ..net.errors import FailureReason, SourceError
+from .avbase import AvbaseWork, parse_works
+from .models import LibraryFilm
+from .numbers import number_key, split_label
+
+if TYPE_CHECKING:
+    from ..crawlers.http import HttpClient
+    from .store import CompilationStore
+
+__all__ = ["LookupReport", "Query", "plan_lookups", "run_lookups"]
+
+HOST = "www.avbase.net"
+INTERVAL = 6.0
+"""相邻两次请求的最小间隔 (秒)."""
+GROUP_MIN = 3
+"""同一品番至少缺这么多部才翻品番页."""
+MAX_PAGES = 60
+RETRY_AFTER = timedelta(days=90)
+"""站内没有的番号隔这么久再查一次: 收录名单由网友补, 旧片也会新增条目."""
+
+
+@dataclass(frozen=True, slots=True)
+class Query:
+    term: str
+    wanted: frozenset[str]
+    """要找的番号 (比对键); 都见到就不再翻页."""
+    paged: bool = False
+
+
+@dataclass(slots=True)
+class LookupReport:
+    requests: int = 0
+    works: int = 0
+    pending: int = 0
+    """还没查的检索词数."""
+    stopped: str | None = None
+
+
+def plan_lookups(
+    films: Sequence[LibraryFilm], works: Sequence[AvbaseWork], looked_up: dict[str, str], *, now: datetime
+) -> list[Query]:
+    """要查的检索词, 先片库影片后收录它们的合集; 查过没有的番号在 ``RETRY_AFTER`` 之内不再查."""
+    cutoff = now - RETRY_AFTER
+    recent = {term for term, stamp in looked_up.items() if datetime.fromisoformat(stamp) > cutoff}
+    known = {work.key for work in works}
+    missing: dict[str, dict[str, str]] = {}
+    for film in films:
+        key = number_key(film.number)
+        if key and key not in known and film.number not in recent:
+            missing.setdefault(split_label(film.number), {})[key] = film.number
+    queries: list[Query] = []
+    for label, numbers in sorted(missing.items(), key=lambda item: (-len(item[1]), item[0])):
+        if len(numbers) >= GROUP_MIN and label not in recent:
+            queries.append(Query(label, frozenset(numbers), paged=True))
+        else:
+            queries += [Query(number, frozenset({key})) for key, number in numbers.items()]
+    library = {number_key(film.number) for film in films}
+    owners = {
+        parent.key: parent.number
+        for work in works
+        if work.key in library
+        for parent in work.parents
+        if parent.key not in known and parent.number not in recent
+    }
+    planned = {query.term for query in queries}
+    queries += [Query(number, frozenset({key})) for key, number in sorted(owners.items()) if number not in planned]
+    return queries
+
+
+async def run_lookups(
+    client: HttpClient,
+    store: CompilationStore,
+    queries: Sequence[Query],
+    *,
+    limit: int,
+    on_request: Callable[[int], Awaitable[None]] | None = None,
+) -> LookupReport:
+    """发满 ``limit`` 个请求后不再开始下一个检索词; 已开始翻页的品番翻完, 否则下次又从第一页翻起."""
+    report = LookupReport(pending=len(queries))
+    for query in queries:
+        if report.requests >= limit:
+            return report
+        wanted = set(query.wanted)
+        for page in range(1, (MAX_PAGES if query.paged else 1) + 1):
+            url = f"https://{HOST}/works?q={quote(query.term)}" + (f"&page={page}" if page > 1 else "")
+            report.requests += 1
+            try:
+                html = await paced(client, HOST, INTERVAL, lambda url=url: client.get_html(url))
+            except SourceError as exc:
+                if exc.reason is FailureReason.NOT_FOUND:
+                    break
+                report.stopped = f"{exc.reason}: {query.term}"
+                return report
+            found = parse_works(html)
+            if found is None:
+                report.stopped = f"页面没有作品数据: {query.term}"
+                return report
+            await store.put_works(found)
+            report.works += len(found)
+            if on_request is not None:
+                await on_request(report.requests)
+            wanted -= {work.key for work in found}
+            if not found or not wanted:
+                break
+        await store.mark_looked_up([query.term])
+        report.pending -= 1
+    return report

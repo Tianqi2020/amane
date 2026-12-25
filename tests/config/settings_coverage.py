@@ -551,6 +551,28 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/cloud115/repack/test_service.py::test_transfers_go_through_the_dedicated_line",
         "tests/net/test_surfshark_city.py::test_city_that_cannot_be_used",
     ),
+    # --- 合集识别 (fork) ---
+    "compilation.enabled": (
+        "tests/compilation/test_library.py::test_handler_when_disabled_or_without_data_dir",
+        "tests/compilation/test_library.py::test_auto_queues_once_and_only_when_enabled",
+    ),
+    "compilation.lookup": ("tests/compilation/test_library.py::test_lookup_settings",),
+    "compilation.lookup_requests": ("tests/compilation/test_library.py::test_lookup_settings",),
+    "compilation.folder": ("tests/compilation/test_placement.py::test_compilations_leave_for_their_own_folders",),
+    "compilation.series_folder": (
+        "tests/compilation/test_placement.py::test_compilations_leave_for_their_own_folders",
+    ),
+    "compilation.folder_kinds": ("tests/compilation/test_placement.py::test_nothing_is_split_off",),
+    "compilation.sound_take": ("tests/compilation/test_sound_service.py::test_transcoded_files_are_taken_at_any_hour",),
+    "compilation.sound_find": ("tests/compilation/test_sound_service.py::test_comparing_can_be_off_while_taking",),
+    "compilation.sound_fill": ("tests/compilation/test_sound_service.py::test_settings_decide_what_is_taken",),
+    "compilation.sound_hours_start": (
+        "tests/compilation/test_sound_service.py::test_library_waits_for_its_hours_but_the_user_does_not",
+    ),
+    "compilation.sound_hours_end": (
+        "tests/compilation/test_sound_service.py::test_library_waits_for_its_hours_but_the_user_does_not",
+    ),
+    "compilation.list_in_plot": ("tests/compilation/test_contents.py::test_plot_lists_what_is_known",),
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
         "tests/performer_flag/test_sync_and_handler.py::test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop",
@@ -1010,6 +1032,7 @@ EXEMPT: dict[str, str] = {
     "name_zh.display_title": "(fork) 只由前端读取, 决定片名显示中文 / 原名 / 两者; 后端没有按它分支的行为.",
     "ui.hidden_features": "(fork) 只由前端读取, 决定导航项与页面内入口是否显示; 后端没有按它分支的行为, 接口与页面不受影响.",
     "ui.trailer_muted": "(fork) 只由前端读取, 决定详情页的预告片点开时是否静音; 后端没有按它分支的行为.",
+    "ui.cover_marks": "(fork) 只由前端读取, 决定影片、演员、作品与分类封面上每个标记的位置与样子; 校验见 tests/config/test_cover_marks_config.py, 显示见 web/src/lib/__tests__/cover-marks.test.tsx.",
     "series_shelf.edge_hover_flip": "(fork) 只由前端读取, 决定片库「系列」页签停在一行两端那部影片上是否自动翻; 后端没有按它分支的行为.",
     "series_shelf.edge_hover_seconds": "(fork) 只由前端读取, 是上一项开启后停多久才开始自动翻; 后端没有按它分支的行为.",
     "library.name": "库名称只用于显示与自动建去向库时取名, 不参与任何处理分支.",

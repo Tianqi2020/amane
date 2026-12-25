@@ -29,6 +29,13 @@ import type {
 } from "@/client/types.gen";
 import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import {
+  CompilationFilterChip,
+  type CompilationFilters,
+  CompilationFilterSection,
+  isCompilationFilterActive,
+  NO_COMPILATION_FILTER,
+} from "@/components/compilation/compilation-filter"; // (fork)
+import {
   BrowseFilterChip,
   BrowseFilterGroup,
   BrowseFilterSummary,
@@ -36,6 +43,7 @@ import {
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ListDefaultActions } from "@/components/common/list-default-actions";
+import { CoverMarksLink } from "@/components/cover-marks/cover-marks-link"; // (fork)
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { SortMenu } from "@/components/common/sort-menu";
 import { BrowseAppliedFacetGroup } from "@/components/media/browse-applied-facet-group";
@@ -163,6 +171,12 @@ function MetaIndexPage() {
     level: search.performer_flag ?? null,
     category: search.performer_category ?? null,
   };
+  // (fork) 合集识别的筛选
+  const compilation: CompilationFilters = {
+    kind: search.compilation_kind ?? null,
+    presence: search.compilation_presence ?? null,
+    level: search.compilation_level ?? null,
+  };
   const performerFlagActive = performerFlag.level !== null || performerFlag.category !== null;
   const plotTranslation = search.plot_translation ?? null;
   const completenessActive =
@@ -216,6 +230,9 @@ function MetaIndexPage() {
         : undefined,
     performer_flag: performerFlag.level ?? undefined,
     performer_category: performerFlag.category ? [performerFlag.category] : undefined,
+    compilation_kind: compilation.kind ? [compilation.kind] : undefined, // (fork)
+    compilation_presence: compilation.presence ?? undefined, // (fork)
+    compilation_level: compilation.level ?? undefined, // (fork)
     plot_translation: plotTranslation ?? undefined,
     favorite: search.favorite, // (fork) 收藏按钮
     processing_hold: search.processing_hold != null ? true : undefined, // (fork) 暂停处理
@@ -450,6 +467,19 @@ function MetaIndexPage() {
     });
   }
 
+  // (fork)
+  function setCompilationFilter(value: CompilationFilters) {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        compilation_kind: value.kind ?? undefined,
+        compilation_presence: value.presence ?? undefined,
+        compilation_level: value.level ?? undefined,
+        page: 1,
+      }),
+    });
+  }
+
   /** 当前筛选范围内的全部影片 id (分页取回, 供「补译当前筛选」用). */
   async function listFilteredIds(): Promise<number[]> {
     const ids: number[] = [];
@@ -507,6 +537,7 @@ function MetaIndexPage() {
     phaseActive ||
     completenessActive ||
     performerFlagActive ||
+    isCompilationFilterActive(compilation) || // (fork)
     plotTranslation !== null ||
     search.processing_hold != null ||
     libraryIds.length > 0 ||
@@ -521,7 +552,12 @@ function MetaIndexPage() {
       // 搜索槽内另有语义切换按钮, 放宽到 560, 使输入框宽度接近其他页面的 480
       searchMaxWidth={560}
       title={<Title order={2}>{t("common:nav.meta")}</Title>}
-      actions={<ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />}
+      actions={
+        <Group gap="xs" wrap="nowrap">
+          {search.view !== "list" && <CoverMarksLink /> /* (fork) */}
+          <ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />
+        </Group>
+      }
       viewSwitch={
         // (fork) 视图切换右边是收藏按钮
         <Group gap={narrowViewport ? "xs" : "sm"} wrap={narrowViewport ? "wrap" : "nowrap"}>
@@ -737,6 +773,9 @@ function MetaIndexPage() {
           onCompletenessChange={setCompletenessFilter}
           performerFlag={performerFlag}
           onPerformerFlagChange={setPerformerFlagFilter}
+          compilation={
+            <CompilationFilterSection value={compilation} onChange={setCompilationFilter} />
+          } // (fork)
           plotTranslation={plotTranslation}
           onPlotTranslationChange={setPlotTranslationFilter}
         />
@@ -889,6 +928,10 @@ function MetaIndexPage() {
               onRemove={() => setPerformerFlagFilter({ level: null, category: null })}
             />
           )}
+          <CompilationFilterChip
+            value={compilation}
+            onClear={() => setCompilationFilter(NO_COMPILATION_FILTER)}
+          />
           {plotTranslation !== null && (
             <BrowseFilterChip
               color={toneColor("progress")}

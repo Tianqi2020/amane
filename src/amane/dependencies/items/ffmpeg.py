@@ -1,9 +1,10 @@
-"""(fork) 转码用的 ffmpeg."""
+"""(fork) 转码与取声纹用的 ffmpeg."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ...compilation.kinds import SoundScope
 from ...transcode.process import ToolFailed
 from ...transcode.program import FFMPEG
 from ...transcode.trial import try_out
@@ -26,10 +27,12 @@ class Ffmpeg(ManagedProgram):
         self._transcoding = transcoding
 
     def wanted(self) -> bool:
-        return bool(self.hot.transcode.output_folder)
+        compilation = self.hot.compilation
+        fills = compilation.enabled and compilation.sound_fill is not SoundScope.OFF
+        return bool(self.hot.transcode.output_folder) or fills
 
     async def busy(self) -> str | None:
-        return "正在转码" if self._transcoding() else None
+        return "正在转码或取声纹" if self._transcoding() else None
 
     async def trial(self, path: Path, report: Report) -> None:
         report.step("用新版让显卡转一小段, 再算一次画质分")

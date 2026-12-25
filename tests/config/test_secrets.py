@@ -81,6 +81,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "cloud115.folder_rules[].path",  # (fork) 115 上的文件夹路径, 不是凭据
         "cloud115.folder_rules[].version",  # (fork) 来源名, 不是凭据
         "cloud115.archive_groups[].folder",  # (fork) 归档分组的文件夹名, 不是凭据
+        "compilation.folder",  # (fork) 总集编的文件夹
+        "compilation.series_folder",
         "cloud115.unverified_folder",  # (fork) 同上
         "cloud115.trusted_paths[]",  # (fork) 115 上的文件夹路径, 不是凭据
         "cloud115.unsorted_folder",  # (fork) 同上
@@ -128,6 +130,10 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "scraping.site_config.*.extra_number_prefixes[]",
         "scraping.title_noise_patterns[]",
         "watcher.media_extensions[]",
+        "ui.cover_marks[].background",  # (fork) 封面标记的名字与颜色, 不是凭据
+        "ui.cover_marks[].icon_color",  # (fork) 封面标记的名字与颜色, 不是凭据
+        "ui.cover_marks[].id",  # (fork) 封面标记的名字与颜色, 不是凭据
+        "ui.cover_marks[].text_color",  # (fork) 封面标记的名字与颜色, 不是凭据
     }
 )
 

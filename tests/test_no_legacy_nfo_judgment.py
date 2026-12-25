@@ -92,6 +92,7 @@ KEY_USERS: dict[str, str] = {
     "handlers/series_official_names.py": "排除: 写明系列名来自哪些网站时跳过旧 NFO 快照",
     "handlers/pinned_urls.py": "排除: 钉住地址不适用旧 NFO",
     "performer_flag/library.py": "排除: 演员标记不看旧 NFO",
+    "compilation/service.py": "排除: 合集识别只读各站快照, 跳过旧 NFO",
     "release_version/detect.py": "排除: 版本识别不看旧 NFO",
     "reviews/rejudge/identity.py": "排除: 身份重审不看旧 NFO",
     "sources/pages_check.py": "排除: 来源页检查跳过旧 NFO",

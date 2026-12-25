@@ -19,6 +19,8 @@ export interface SeedMovie {
   library_ids: number[];
   favorite: boolean;
   discarded: boolean;
+  /** 合集识别的结果; 不是合集为空. */
+  compilation: { kind: string; presence: string; level: string } | null;
 }
 
 export interface SeedActor {
