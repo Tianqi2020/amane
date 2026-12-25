@@ -544,7 +544,7 @@ class AppRuntime:
     exit_health: ExitHealth | None = None
     """(fork) 代理池出口的冷却 / 不可达记录; 会话级, 热重载时复用同一实例 (见 ``net/proxy_pool.py``)."""
     login_windows: LoginWindowManager = field(default_factory=LoginWindowManager)
-    """站点「登录窗口」(用户点按钮才开的浏览器窗口); 进程级, 关闭时一并关掉."""
+    """站点「登录窗口」(程序自己的浏览器窗口); 进程级, 关闭时一并关掉."""
     forum: ForumHub | None = None
     """(fork) 论坛下载的进程内共用件 (浏览器配置目录的锁、登录状态记录、启动器); 论坛的登录窗口也经 ``login_windows`` (站点键 ``forum:x999x``)."""
     cloud115_repack: RepackService | None = None
