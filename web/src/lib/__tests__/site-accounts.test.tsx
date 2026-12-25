@@ -75,9 +75,13 @@ describe("账号站的其他账号", () => {
     const onSave = vi.fn();
     await renderAt("/page", wrap(<SiteAccountForm {...base} account="b" onSave={onSave} />));
     fireEvent.click(await screen.findByText("siteAccounts.remove"));
-    expect(onSave).toHaveBeenCalledWith("scraping", {
-      site_config: { javdb: { accounts: { b: null } } },
-    });
+    expect(onSave).toHaveBeenCalledWith(
+      "scraping",
+      {
+        site_config: { javdb: { accounts: { b: null } } },
+      },
+      undefined,
+    );
   });
 });
 
