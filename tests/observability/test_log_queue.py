@@ -1,4 +1,4 @@
-"""(fork) 写日志放单独线程: 内容与直接写一致, 次序不变, 写盘卡住时调用方不跟着停, 队列满时 WARNING 以上不丢."""
+"""(fork) 写日志放单独线程: 内容与直接写一致, 次序不变, 写盘卡住时调用方不跟着停, 队列满时 WARNING 以上不丢也不等."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from amane.observability import setup_logging
 from amane.observability.log_queue import LogQueue, enable_log_queue, stop_log_queue
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 
@@ -54,12 +54,12 @@ class _Gate(io.StringIO):
         return super().write(text)
 
 
-def _gated(maxsize: int = 100) -> tuple[logging.Logger, _Gate, LogQueue]:
+def _gated(maxsize: int = 100, error_wait_s: float = 0.05) -> tuple[logging.Logger, _Gate, LogQueue]:
     logger = logging.getLogger("amane")
     logger.setLevel(logging.DEBUG)
     gate = _Gate()
     logger.addHandler(logging.StreamHandler(gate))
-    log_queue = LogQueue(maxsize=maxsize, error_wait_s=0.05)
+    log_queue = LogQueue(maxsize=maxsize, error_wait_s=error_wait_s)
     log_queue.install(logger)
     return logger, gate, log_queue
 
@@ -117,23 +117,23 @@ def test_rotation_and_restore(tmp_path: Path) -> None:
     assert logger.handlers == [target] and target.formatter is formatter
 
 
+def _returns(function: Callable[[], None]) -> bool:
+    """在另一个线程里调用, 限时内返回为真: 卡死时测试失败而不是挂住."""
+    worker = threading.Thread(target=function, daemon=True)
+    worker.start()
+    worker.join(10)
+    return not worker.is_alive()
+
+
 def test_stuck_disk_does_not_hold_up_the_caller_and_full_queue_keeps_warnings() -> None:
     logger, gate, log_queue = _gated(maxsize=5)
     logger.info("first")
     assert gate.writing.wait(10)  # 写线程卡在第一条, 下面的都进队列
     for index in range(20):
         logger.info("info %d", index)  # 全部立即返回: 装得下 5 条, 其余丢弃
-    warned = threading.Event()
-
-    def warn() -> None:
-        logger.warning("kept warning")
-        warned.set()
-
-    worker = threading.Thread(target=warn, daemon=True)
-    worker.start()
-    assert not warned.wait(0.2)  # 队列满时 WARNING 等空位, 不丢
+    returned = _returns(lambda: logger.warning("kept warning"))  # 写线程还卡着, 队列已满
     gate.open.set()
-    assert warned.wait(10)
+    assert returned
     log_queue.stop()
 
     lines = gate.getvalue().splitlines()
@@ -143,8 +143,55 @@ def test_stuck_disk_does_not_hold_up_the_caller_and_full_queue_keeps_warnings() 
     assert lines[-1] == "kept warning"
 
 
-def test_error_is_on_disk_when_the_call_returns() -> None:
+def test_logging_again_while_putting_or_counting_does_not_deadlock() -> None:
+    """垃圾回收可能在持计数锁时、或正在放入队列时触发, 回收里又记日志."""
+    logger, gate, log_queue = _gated(maxsize=1)
+    real = log_queue._queue
+    nested: list[str] = []
+
+    class Reentrant:
+        def put(self, item: Any) -> None:
+            if not nested:
+                nested.append("put")
+                logger.warning("nested in put")
+            real.put(item)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real, name)
+
+    def log() -> None:
+        log_queue._queue = Reentrant()  # type: ignore[assignment]
+        logger.warning("outer")
+        with log_queue._lock:
+            logger.info("dropped while counting")  # 队列已超上限: 计数要再取同一把锁
+
+    returned = _returns(log)
+    gate.open.set()
+    assert returned
+    log_queue.stop()
+    lines = gate.getvalue().splitlines()
+    assert {"nested in put", "outer"} <= set(lines) and "dropped while counting" not in lines
+
+
+def test_stop_gives_up_on_a_stuck_disk_without_leaving_exit_to_wait_for_it() -> None:
     logger, gate, log_queue = _gated()
+    front = logger.handlers[0]
+    logger.info("stuck")
+    assert gate.writing.wait(10)
+
+    def stop() -> None:
+        log_queue.stop(timeout=0.1)
+        logger.warning("after stop")  # 不直接写, 否则要等写线程手里的锁
+
+    returned = _returns(stop)
+    listed = [ref() for ref in logging._handlerList]  # type: ignore[attr-defined]
+    gate.open.set()
+    assert returned
+    assert front.target not in listed  # type: ignore[attr-defined]
+
+
+def test_error_is_on_disk_when_the_call_returns() -> None:
+    logger, gate, log_queue = _gated(error_wait_s=5)
     gate.open.set()
     logger.info("before")
     logger.error("boom")

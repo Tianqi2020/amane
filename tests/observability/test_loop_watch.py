@@ -56,8 +56,8 @@ async def test_samples_tell_which_part_of_the_stall_took_the_time() -> None:
     """第一次报出时的栈是先跑的那个; 次数表里后面占得更久的排第一."""
 
     def work() -> None:
-        _first(0.3)
-        _second(1.2)
+        _first(0.6)
+        _second(2)
 
     logs = await _watched(work)
     blocked = next(log for log in logs if log["event"] == "event loop blocked")

@@ -4,7 +4,8 @@
 这里把这些处理器换成「调用线程里排好版, 写入交给写日志线程」. 排版留在调用线程, 所以上下文变量 (task_id 等)、异常文本、
 时间与记录当时的参数都和原来一样; 单一队列、单一写线程, 先后顺序不变. 每个任务自己的 ``task.log`` 与 WebSocket 转发不经过这里.
 
-队列有上限. 满了以后: WARNING 以下的丢弃并计数, 之后补记一条丢了几条; WARNING 及以上等到有空位, 不丢.
+队列超过上限后: WARNING 以下的丢弃并计数, 之后补记一条丢了几条; WARNING 及以上照样放入, 不丢也不等 (上限只管得住低级别).
+队列用可重入的 ``SimpleQueue``: 放入途中触发垃圾回收、回收时又记日志, 不会锁死自己.
 ERROR 及以上入队后最多等 ``error_wait_s`` 秒到写完; 等不到 (磁盘卡住) 就不再等, 直到队列重新排空.
 进程被强杀时队列里没写完的会丢; 正常退出经 ``atexit`` 写完.
 """
@@ -15,7 +16,6 @@ import atexit
 import logging
 import queue
 import threading
-from contextlib import suppress
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 
@@ -75,11 +75,12 @@ def _rendered(record: logging.LogRecord, line: str) -> logging.LogRecord:
 
 class LogQueue:
     def __init__(self, maxsize: int = _MAX_RECORDS, error_wait_s: float = _ERROR_WAIT_S) -> None:
-        self._queue: queue.Queue[_Entry | None] = queue.Queue(maxsize)
+        self._queue: queue.SimpleQueue[_Entry | None] = queue.SimpleQueue()
+        self._maxsize = maxsize
         self._error_wait_s = error_wait_s
         self._stalled = False
         self._stopped = False
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # 持锁时也可能经垃圾回收再记日志
         self._installed: list[tuple[logging.Logger, _Queued]] = []
         self._plain = logging.Formatter("%(message)s")
         self._writer = threading.Thread(target=self._run, name="log-writer", daemon=True)
@@ -103,15 +104,11 @@ class LogQueue:
             return
         urgent = record.levelno >= logging.ERROR
         entry = _Entry(handler, record, threading.Event() if urgent and not self._stalled else None)
-        if record.levelno >= logging.WARNING:
-            self._queue.put(entry)
-        else:
-            try:
-                self._queue.put_nowait(entry)
-            except queue.Full:
-                with self._lock:
-                    handler.dropped += 1
-                return
+        if record.levelno < logging.WARNING and self._queue.qsize() >= self._maxsize:
+            with self._lock:
+                handler.dropped += 1
+            return
+        self._queue.put(entry)
         if entry.written is not None and not entry.written.wait(self._error_wait_s):
             self._stalled = True
 
@@ -144,12 +141,14 @@ class LogQueue:
         """写完队列里的记录、停下写线程, 并把原处理器装回去."""
         if self._stopped:
             return
-        with suppress(queue.Full):  # 磁盘一直卡着时队列会满: 不为日志挡住退出
-            self._queue.put(None, timeout=timeout)
+        self._queue.put(None)
         self._writer.join(timeout)
-        self._stopped = True  # 此后直接写
         if self._writer.is_alive():
+            # 磁盘一直卡着: 不为日志挡住退出. 此后的记录仍只入队 (直接写会等写线程手里的锁).
+            self._stalled = True
+            self._forget_targets()
             return
+        self._stopped = True  # 此后直接写
         while not self._queue.empty():  # 哨兵之后才入队的
             if (late := self._queue.get_nowait()) is not None:
                 self._write(late)
@@ -157,6 +156,13 @@ class LogQueue:
             front.target.setFormatter(front.original_formatter)
             logger.handlers = [front.target if h is front else h for h in logger.handlers]
         self._installed.clear()
+
+    def _forget_targets(self) -> None:
+        """从标准库的退出清单里摘掉原处理器: ``logging.shutdown`` 会逐个加锁再 flush, 会一直等卡住的写线程放锁.
+        用了标准库的内部清单, 因为没有公开接口能只让它跳过某个处理器; 这几个处理器随进程退出, 不 flush 不再多丢什么."""
+        targets = [front.target for _, front in self._installed]
+        with logging._lock:  # type: ignore[attr-defined]
+            logging._handlerList[:] = [ref for ref in logging._handlerList if ref() not in targets]  # type: ignore[attr-defined]
 
 
 _current: LogQueue | None = None

@@ -21,7 +21,7 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 **轮转**: `app.log` 与 `request.log` 用 `RotatingFileHandler`, 大小与保留个数来自冷配置 `ColdSettings.log_max_mb` / `log_backups` (环境变量 `AMANE_LOG_MAX_MB` 默认 10、`AMANE_LOG_BACKUPS` 默认 5), 由 `bootstrap` 传给 `setup_logging(max_mb=, backups=)`; 超出保留个数的最早日志被丢弃.
 
-(fork) **写盘在单独线程** (`observability/log_queue.py`): 磁盘忙时写文件与 flush 会让记日志的线程停几秒. 服务启动 (`bootstrap`) 在 `setup_logging` 之后把 `app.log` / `request.log` / stderr 处理器换到一个队列后面, 由单一写线程写. 排版仍在记日志的线程, 所以 task_id、异常文本、时间和先后顺序与直接写一致; `task.log` 与界面实时日志不经过队列. 队列有上限: 满了丢弃 WARNING 以下的并补记一条 `log records dropped` (带 `count`), WARNING 及以上等空位、不丢; ERROR 及以上等写完再返回 (最多 0.2 秒, 磁盘卡住时只等一次). 正常退出时写完队列; 进程被强杀时可能丢最后几条.
+(fork) **写盘在单独线程** (`observability/log_queue.py`): 磁盘忙时写文件与 flush 会让记日志的线程停几秒. 服务启动 (`bootstrap`) 在 `setup_logging` 之后把 `app.log` / `request.log` / stderr 处理器换到一个队列后面, 由单一写线程写. 排版仍在记日志的线程, 所以 task_id、异常文本、时间和先后顺序与直接写一致; `task.log` 与界面实时日志不经过队列. 队列超过上限后丢弃 WARNING 以下的并补记一条 `log records dropped` (带 `count`), WARNING 及以上照样入队、不丢不等; ERROR 及以上等写完再返回 (最多 0.2 秒, 磁盘卡住时只等一次). 正常退出时写完队列; 进程被强杀时可能丢最后几条.
 
 **请求日志打点** (`api/middleware.py`): `LoggingMiddleware` 是最外层用户中间件 (见 [api.md](api.md)), 每个请求一条 `request completed` (info); 端点和内层中间件的**未捕获异常**在 Starlette 500 兜底前记 `request failed` (error, 含 traceback) 再重抛. 手动 `HTTPException` 在 `ExceptionMiddleware` 被转成响应, 只打 `request completed` + 状态码, 不会重复打 `request failed`. 降噪路径 (`/api/ws`, `/favicon.ico`, `/api/system/desktop` — 后者是菜单栏每 3s 轮询) 降为 debug. handler 不自行打点请求结果.
 
