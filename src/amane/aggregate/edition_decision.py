@@ -140,11 +140,11 @@ def _own_release_is_early(data: MediaMetadata, earliest: date) -> bool:
     return digital is not None and (digital - earliest).days < LATE_RELEASE_DAYS
 
 
-def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionKind]:
-    """各快照 (缓存键) 的版次."""
+def snapshot_kinds(snapshots: Mapping[str, MediaMetadata], *, deluxe_titles: bool = True) -> dict[str, EditionKind]:
+    """各快照 (缓存键) 的版次. (fork) ``deluxe_titles=False``: 不看标题里的「豪華版」「完全版」."""
     kinds: dict[str, EditionKind] = {}
     unmarked: dict[str, MediaMetadata] = {}
-    deluxe = _deluxe_flags(snapshots)
+    deluxe = _deluxe_flags(snapshots) if deluxe_titles else {}
     for key, data in snapshots.items():
         kind: EditionKind | None = None
         own = source_edition(data.edition)
@@ -200,6 +200,14 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
                 kind = EditionKind.REISSUE
         kinds[key] = kind
     return kinds
+
+
+def special_by_deluxe_title_only(key: str, snapshots: Mapping[str, MediaMetadata]) -> bool:
+    """(fork) 这个快照判成特典版只因为标题写了「豪華版」「完全版」: 不看这几个字就判不出. 这几个字只说明是另一件商品 (挑版次用), 不是特典版 (NHDTB-720)."""
+    data = snapshots.get(key)
+    if data is None or not _DELUXE.search(data.title or ""):
+        return False
+    return snapshot_kinds(snapshots, deluxe_titles=False).get(key) is not EditionKind.SPECIAL
 
 
 SOLE_STANDARD_MAX_GAP = 2.0  # 分钟

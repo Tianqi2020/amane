@@ -3374,7 +3374,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 旧 NFO 不是可靠来源: 库里简介来自旧 NFO (或来源不明) 时不立基线, 在线照常翻译, 离线算「需要模型」并保留库里原值.
             # 缓存里已有这部片旧原文的译文行 (原文换过) 同样说明库里的简介可能是旧原文的译文, 不立基线.
             baseline = (
-                (strip_promo_boilerplate(existing_plot) or existing_plot)  # (fork) 沿用的库内译文同样去掉宣传套话
+                strip_promo_boilerplate(
+                    existing_plot
+                )  # (fork) 沿用的库内译文同样去掉宣传套话; 去完是空的不当译文, 照常翻译
                 if existing_plot
                 and reuse_stored
                 and not plot_has_record
