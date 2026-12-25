@@ -513,6 +513,8 @@ class OutputsStore:
         self.task_id_source: Callable[[], int | None] = lambda: None
         """当前任务 id 的来源, 由启动流程注入 (本模块不依赖 observability)."""
         self.version_source: Callable[[], str] = code_version
+        self.number_source: Callable[[int], str | None] = lambda _metadata_id: None
+        """(fork) 影片 id -> 番号, 由启动流程注入 (本模块不依赖主库): 扫描登记的文件自己没有番号."""
         self.libraries: dict[str, int] = {}
         """库根比较键 → 库 id: 调用点没声明归属库时按库根补 (启动与每次列库后刷新)."""
         self._library_roots: dict[str, str] = {}
@@ -552,6 +554,36 @@ class OutputsStore:
         return self._library_roots.get(best, best), self.libraries[best]
 
     # --- 没记进清单 ---
+
+    # --- (fork) 番号 ---
+
+    def film_number(self, metadata_id: int) -> str | None:
+        """影片的番号; 主库读不了时为 None (缺番号不能挡记清单)."""
+        try:
+            return self.number_source(metadata_id)
+        except Exception:
+            logger.warning("outputs film number lookup failed", metadata_id=metadata_id, exc_info=True)
+            return None
+
+    def fill_missing_numbers(self) -> int:
+        """(同步) 记了影片、番号却为空的行补上影片的番号; 返回补了几行. 清单文件还没建时什么也不做."""
+        with self._lock:
+            conn = self._connect(create=False)
+            if conn is None:
+                return 0
+            missing = "number IS NULL AND metadata_id IS NOT NULL"
+            ids = [int(r[0]) for r in conn.execute(f"SELECT DISTINCT metadata_id FROM {OUTPUTS} WHERE {missing}")]
+            found = [(number, metadata_id) for metadata_id in ids if (number := self.film_number(metadata_id))]
+            if not found:
+                return 0
+            self._begin_write(conn)
+            try:
+                cursor = conn.executemany(f"UPDATE {OUTPUTS} SET number = ? WHERE {missing} AND metadata_id = ?", found)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            return cursor.rowcount
 
     def _count_unrecorded_lines(self) -> int:
         path = self.unrecorded_path
@@ -1062,6 +1094,17 @@ def _upgrade_to_v2(conn: sqlite3.Connection) -> None:
         raise sqlite3.OperationalError(f"outputs 表升级 v2 后仍缺列: {missing}")
 
 
+def film_number_reader(db_path: Path) -> Callable[[int], str | None]:
+    """(fork) 从主库按影片 id 读番号 (只读、同步; 写盘记录可能在工作线程里, 不走异步仓储)."""
+
+    def read(metadata_id: int) -> str | None:
+        with contextlib.closing(sqlite3.connect(sqlite_uri(db_path, "ro"), uri=True)) as conn:
+            row = conn.execute("SELECT number FROM metadata WHERE id = ?", (metadata_id,)).fetchone()
+        return str(row[0]) if row and row[0] else None
+
+    return read
+
+
 _current = OutputsStore(None)
 
 
@@ -1173,6 +1216,10 @@ def _row(
         chosen = infer_kind(display).value
     journal = get_journal()
     basis = _basis_columns(store, owner, chosen, action, display, inherit_owner)
+    metadata_id = owner.metadata_id if owner.metadata_id is not None else owner_src.get("metadata_id")
+    number = owner.number if owner.number is not None else owner_src.get("number")
+    if number is None and metadata_id is not None:  # (fork)
+        number = store.film_number(metadata_id)
     return {
         **basis,
         "at": _now(),
@@ -1187,9 +1234,9 @@ def _row(
         "action": action.value,
         "from_path": normalize_path(from_path) if from_path is not None else None,
         "to_path": normalize_path(to_path) if to_path is not None else None,
-        "metadata_id": owner.metadata_id if owner.metadata_id is not None else owner_src.get("metadata_id"),
+        "metadata_id": metadata_id,
         "media_file_id": owner.media_file_id if owner.media_file_id is not None else owner_src.get("media_file_id"),
-        "number": owner.number if owner.number is not None else owner_src.get("number"),
+        "number": number,
         "task_id": store.task_id_source(),
         "code_version": store.version_source(),
         "test_mode": 1 if journal.active else 0,
