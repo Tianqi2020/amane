@@ -413,3 +413,35 @@ def test_compilation_tag_is_added_without_special_edition() -> None:
     assert result.tags == [COMPILATION_TAG]
     plain = _special_result("dmm", title="ふつうの作品", runtime=480)
     assert apply_special_edition_tag(plain, {"dmm": MediaMetadata(number="ABF-164", title="x")}) is False
+
+
+@pytest.mark.parametrize("title", ["サンプル作品 豪華版", "サンプル作品 完全版"])
+def test_deluxe_title_alone_gets_no_special_edition_tag(title: str) -> None:
+    """「豪華版」「完全版」只让挑版次时当另一版处理, 不是特典版 (NHDTB-720 误标「特典版·DMM」)."""
+    fetched = {"r18dev:jp": _film(title, 240, "2022-11-10")}
+    result = AggregatedMetadata(
+        number="SDDE-733",
+        title=title,
+        tags=["企画"],
+        field_sources={"title": "r18dev:jp", "runtime": "r18dev:jp"},
+        runtime=240,
+    )
+    assert apply_special_edition_tag(result, fetched, kinds={"r18dev:jp": EditionKind.SPECIAL}) is False
+    assert result.tags == ["企画"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"edition": _ref()},
+        {"thumb_urls": ["https://pics.dmm.co.jp/digital/video/1sdde00733v/1sdde00733vpl.jpg"]},
+    ],
+)
+def test_deluxe_title_with_special_edition_evidence_keeps_tag(extra: dict[str, Any]) -> None:
+    title = "サンプル作品 豪華版"
+    fetched = {"dmm": _film(title, 164, "2024-09-12", **extra)}
+    result = AggregatedMetadata(
+        number="SDDE-733", title=title, tags=["企画"], field_sources={"title": "dmm", "runtime": "dmm"}, runtime=164
+    )
+    assert apply_special_edition_tag(result, fetched, kinds={"dmm": EditionKind.SPECIAL}) is True
+    assert SPECIAL_EDITION_TAG in result.tags
