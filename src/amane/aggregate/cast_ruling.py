@@ -96,6 +96,7 @@ class PagePerson:
     """她自己页面上本片那一条写的共演者."""
     years_after: int = 0
     birthday: str = ""
+    same_work: bool = False
     """本片比她库里别的片 (不含资料页补进的) 最晚一部晚了多少年, 年代没有对不上时为 0 (``db.repos.costars.ERA_GAP_YEARS``)."""
 
 
@@ -508,7 +509,7 @@ def _counter_evidence(
 ) -> list[str]:
     """这位资料页上的人不能自动补进名单的反证 (``aggregate/cast_counter.py``), 每条一句话."""
     out: list[str] = []
-    if other_film:
+    if other_film and not person.same_work:
         out.append(f"本片有被身份判定排除的同番号来源 ({'、'.join(sorted(other_film))}), 同一番号是两部不同的片")
     if crowded:
         out.append(f"现名单只有一人, {crowded}")

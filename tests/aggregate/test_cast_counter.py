@@ -150,3 +150,9 @@ def test_full_names_with_different_birthdays_are_two_people() -> None:
     ]:
         result = judge(listed, name, hers, theirs)
         assert not result.added and result.entries[0]["reason"] in ("page_counter", "short_name")
+
+
+def test_an_entry_matching_this_film_outweighs_another_film_under_the_number() -> None:
+    assert _added(_rule(["青空一花"], [_page("山川三奈", same_work=True)], other_film=["javbus"])) == ["山川三奈"]
+    result = _rule(["青空一花"], [_page("山川三奈")], other_film=["javbus"])
+    assert _held(result, "山川三奈")[0] == "page_counter"

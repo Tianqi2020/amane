@@ -203,10 +203,12 @@ class CostarRow:
     title: str | None
 
 
-type FilmPageRow = tuple[str, tuple[str, ...], tuple[str, ...], bool, str, tuple[str, ...], tuple[str, ...], int, str]
+type FilmPageRow = tuple[
+    str, tuple[str, ...], tuple[str, ...], bool, str, tuple[str, ...], tuple[str, ...], int, str, bool
+]
 """(fork) 依次是 ``cast_ruling.PagePerson`` 的各项: 展示名, 站, 展示名与别名, 早于出道, 谁的页面写她共演 (只有线索行非空), 身份核对过的站,
 她页面上本片条目写的共演者, 本片比她库里别的片晚了多少年 (不到
-``ERA_GAP_YEARS`` 记 0), 生日."""
+``ERA_GAP_YEARS`` 记 0), 生日, 她页面上有没有发行日与片名都和本片一致的作品."""
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
@@ -685,7 +687,8 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 gap = _era_gap(release, others)
                 shared = tuple(dict.fromkeys(costars))
                 born = actor.birthday or ""
-                out.append((actor.name, tuple(sorted(sites)), names, early, "", confirmed, shared, gap, born))
+                same = any(_same_day_and_title((actor.raw or {}).get(s), release, title) for s in sites)
+                out.append((actor.name, tuple(sorted(sites)), names, early, "", confirmed, shared, gap, born, same))
             # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
             for actor_id, site, written in sorted(listings):
                 if (
@@ -698,7 +701,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 mentioned = ((owner.raw or {}).get(site) or {}).get("film_costars") or {}
                 if number_match(written, number) is NumberMatch.NONE:
                     continue
-                out.extend((name, (), (name,), False, owner.name, (), (), 0, "") for name in mentioned.get(written, []))
+                out.extend(
+                    (name, (), (name,), False, owner.name, (), (), 0, "", False) for name in mentioned.get(written, [])
+                )
             return out
 
     async def costar_identity_check(

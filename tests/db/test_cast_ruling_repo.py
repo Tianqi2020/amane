@@ -187,3 +187,12 @@ async def test_birthdays_reach_the_ruling(repo: Repository) -> None:
     assert PagePerson(*row).birthday == "1995-01-02"
     identity = await load_actor_identity(repo, ["水谷あおい"], number="XQ-700")
     assert identity["水谷あおい"].birthday == "1998-03-04"
+
+
+@pytest.mark.asyncio
+async def test_page_entry_with_the_same_day_and_title_is_this_work(repo: Repository) -> None:
+    await repo.upsert_metadata(number="XQ-800", title="架空の物語 その一", release="2024-04-25")
+    await _actor(repo, "山川三奈", {"javdb": ["XQ-800"]}, film_dates={"架空の物語 その一": "2024-04-25"})
+    await _actor(repo, "森野四葉", {"javdb": ["XQ-800"]}, film_dates={"架空の物語 その一": "2019-01-01"})
+    rows = {row[0]: PagePerson(*row).same_work for row in await repo.get_film_page_people("XQ-800")}
+    assert rows == {"山川三奈": True, "森野四葉": False}
