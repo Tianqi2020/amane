@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 import structlog
@@ -33,6 +34,7 @@ from ..models import (
     TaskGroup,
     TaskGroupKind,
     TaskGroupStatus,
+    TaskIdCounter,
     TaskLink,
     TaskSortField,
     TaskStatus,
@@ -42,6 +44,12 @@ from ..models import (
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..series_state import SERIES_INHERITED_KEY, SERIES_TOUCHED_KEY, activate_due
 from ..task_group_context import current_group_id, system_origin
+from ..task_ids import (
+    allocate_task_ids,
+    max_task_id_in_logs,
+    max_task_id_in_side_databases,
+    raise_task_id_floor,
+)
 from .actor_field_reviews import IDENTITY_INPUTS_KEY, actor_inputs_fingerprints  # (fork)
 from .base import (
     ENQUEUED_GROUPS_KEY,
@@ -690,7 +698,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
         new_indexes.append(index)
 
     if new_rows:
-        last_id = (await session.exec(select(func.max(col(Task.id))))).one() or 0
+        first_id = await allocate_task_ids(session, len(new_rows))  # (fork) 任务号只增不复用
         stmt = insert(Task).returning(Task)
         for start in range(0, len(new_rows), _INSERT_CHUNK_SIZE):
             batch = new_rows[start : start + _INSERT_CHUNK_SIZE]
@@ -699,7 +707,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     stmt,
                     params=[
                         {
-                            "id": last_id + start + offset + 1,
+                            "id": first_id + start + offset,
                             "type": row.task_type,
                             "payload": row.payload,
                             "priority": row.priority,
@@ -712,7 +720,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             ).scalars()
             by_id = {task.id: task for task in inserted}
             for offset, index in enumerate(new_indexes[start : start + _INSERT_CHUNK_SIZE]):
-                slots[index] = by_id[last_id + start + offset + 1]
+                slots[index] = by_id[first_id + start + offset]
     for index, first in aliases.items():
         slots[index] = slots[first]
     # 新入队的任务让所属组回到活跃 (整组做完后又追加任务的情形).
@@ -830,6 +838,19 @@ async def _without_placeholder_actors(session: AsyncSession, actor_ids: Collecti
 
 
 class TasksRepoMixin(ProcessingHoldsRepoMixin):
+    async def seed_task_id_floor(self, data_dir: Path, log_dir: Path) -> None:
+        """(fork) 启动时: 任务日志目录 (每次) 与别的库 (只扫一次, 全读到才记) 里见过更大的任务号就抬高起点 (``db/task_ids.py``)."""
+        async with self._session() as session:
+            counter = await session.get(TaskIdCounter, 1)
+        scanned = counter is not None and counter.side_scanned
+        seen = await asyncio.to_thread(max_task_id_in_logs, log_dir)
+        if not scanned:
+            side, scanned = await asyncio.to_thread(max_task_id_in_side_databases, data_dir)
+            seen = max(seen, side)
+        async with self._write_session() as session:
+            await raise_task_id_floor(session, seen, side_scanned=scanned)
+            await session.commit()
+
     async def _relink_after_commit(self, names: Iterable[str]) -> None:
         """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).
 

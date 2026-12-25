@@ -1,0 +1,104 @@
+"""任务号只增不复用, 按任务号找记录时不认同号旧任务留下的."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db.models import FacetFilmRule, FacetKind, FacetRuleChange, TaskType
+from amane.db.rescue_failure_models import RescueFailure
+from amane.db.review_rejudge_models import ReviewRejudgeLog
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from amane.db.repository import Repository
+
+
+async def _new_task(repo: Repository, name: str = "x") -> int:
+    task = await repo.create_task(TaskType.FACET_NAMES_SYNC, {"name": name})
+    assert task.id is not None
+    return task.id
+
+
+@pytest.mark.asyncio
+async def test_ids_keep_growing_after_records_are_deleted(repo: Repository) -> None:
+    ids = [await _new_task(repo, str(i)) for i in range(3)]
+    assert await repo.delete_tasks(ids) == 3
+    assert await _new_task(repo) > ids[-1]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_creation_never_reuses_an_id(repo: Repository) -> None:
+    ids = await asyncio.gather(*(_new_task(repo, str(i)) for i in range(20)))
+    assert len(set(ids)) == 20
+
+
+@pytest.mark.asyncio
+async def test_older_records_under_the_same_id_are_ignored(repo: Repository) -> None:
+    task_id = await _new_task(repo)
+    old = datetime.now(UTC) - timedelta(days=3)
+    async with repo._write_session() as session:
+        for created, reason in ((old, "old"), (datetime.now(UTC), "new")):
+            session.add(
+                ReviewRejudgeLog(
+                    task_id=task_id,
+                    kind="nfo_value",
+                    row_table="nfo_field_reviews",
+                    row_id=1 if reason == "old" else 2,
+                    outcome="withdraw",
+                    reason=reason,
+                    created_at=created,
+                )
+            )
+        session.add(RescueFailure(metadata_id=1, site="a", status="failed", task_id=task_id, last_failed_at=old))
+        session.add(
+            FacetRuleChange(task_id=task_id, kind=FacetKind.STUDIO, source_name="a", change="run", created_at=old)
+        )
+        session.add(
+            FacetFilmRule(
+                kind=FacetKind.STUDIO, metadata_id=1, source_name="a", target_name="A", task_id=task_id, created_at=old
+            )
+        )
+        await session.commit()
+
+    assert await repo.list_rule_changes(FacetKind.STUDIO, task_id) == []
+    assert await repo.film_rules_of_task(FacetKind.STUDIO, task_id) == []
+    assert await repo.revert_film_rules(FacetKind.STUDIO, task_id, apply=False) == (0, 0, 0)
+    # 这次任务改写了旧结论: 算它的, 可以撤回
+    assert await repo.upsert_film_rules(FacetKind.STUDIO, [(1, "a", "B")], task_id=task_id) == 1
+    assert [r.target_name for r in await repo.film_rules_of_task(FacetKind.STUDIO, task_id)] == ["B"]
+
+    logs, total = await repo.list_rejudge_log(task_id=task_id)
+    assert (total, [log.reason for log in logs]) == (1, ["new"])
+    assert list(await repo.rejudge_done_rows(task_id)) == [("nfo_value", 2)]
+    assert await repo.rescue_failed_task_ids([task_id]) == set()
+    assert await repo.unresolved_rescue_failures_for_task(task_id) == []
+    assert await repo.rescue_failure_count_for_task(task_id) == 0
+    # 任务记录删掉以后没有创建时间可比, 仍能按任务号找到全部
+    await repo.delete_tasks([task_id])
+    assert (await repo.list_rejudge_log(task_id=task_id))[1] == 2
+
+
+@pytest.mark.asyncio
+async def test_startup_raises_the_floor_from_logs_and_side_databases(repo: Repository, tmp_path: Path) -> None:
+    data_dir, log_dir = tmp_path / "data", tmp_path / "logs"
+    (log_dir / "tasks" / "task-500").mkdir(parents=True)
+    data_dir.mkdir()
+    conn = sqlite3.connect(data_dir / "sources.db")
+    conn.execute("CREATE TABLE snapshots (task_id INTEGER)")
+    conn.execute("INSERT INTO snapshots VALUES (900)")
+    conn.commit()
+    conn.close()
+
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    first = await _new_task(repo)
+    assert first == 901
+
+    (log_dir / "tasks" / "task-2000").mkdir()  # 日志目录每次启动都看
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert await _new_task(repo, "y") == 2001

@@ -58,6 +58,7 @@ from ..repo_types import (
 )
 from ..review_rejudge_models import ReviewRejudgeLog  # (fork)
 from ..review_sort import FacetDedupSortField, order_clauses
+from ..task_ids import since_task
 from .actor_merge_archive import (
     TargetRestore,
     capture_actor_archive,
@@ -262,6 +263,7 @@ async def _undo_rejudge_merge_logs(session: AsyncSession, review_id: int, log_id
     session.add(entry)
     stmt = select(Log).where(
         col(Log.task_id) == entry.task_id,
+        since_task(col(Log.created_at), entry.task_id),
         col(Log.row_table) == "facet_dedup_reviews",
         col(Log.outcome) == "withdraw",
         col(Log.undone_at).is_(None),

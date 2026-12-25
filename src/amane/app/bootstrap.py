@@ -397,6 +397,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     embeddings = EmbeddingStore(cold.data_dir / "embeddings.db")
     write_lock = asyncio.Lock()
     repo = Repository(engine, embeddings=embeddings, write_lock=write_lock, rating_config=lambda: config.hot.rating)
+    await repo.seed_task_id_floor(cold.data_dir, cold.log_dir)  # (fork) 任务号只增不复用
 
     # 会话级只读引擎, 不纳入 Alembic; dsn 变更经 _rebuild() 重建
     r18_db = build_r18_db(hot.r18)

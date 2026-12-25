@@ -7,12 +7,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import ColumnElement, func, update
+from sqlalchemy import ColumnElement, exists, func, update
 from sqlmodel import col, select
 
 from ...rescue_permanent import PERMANENT_STATUS, permanent_failure_reason, revive_reasons
 from ..models import Task
 from ..rescue_failure_models import RescueFailure, RescueSiteHealth
+from ..task_ids import since_task
 from .base import RepositoryMixinBase
 
 if TYPE_CHECKING:
@@ -61,9 +62,11 @@ class RescueRecordResult:
 
 def rescue_failed_clause() -> ColumnElement[bool]:
     """任务记过未解决的兜底站失败行 (任务列表「兜底站失败」徽标与筛选的同一判据, 见 ``rescue_failed_task_ids``)."""
-    return col(Task.id).in_(
-        select(col(RescueFailure.task_id)).where(
-            col(RescueFailure.task_id).is_not(None), col(RescueFailure.resolved_at).is_(None)
+    return exists(
+        select(col(RescueFailure.id)).where(
+            col(RescueFailure.task_id) == col(Task.id),
+            col(RescueFailure.resolved_at).is_(None),
+            col(RescueFailure.last_failed_at) >= col(Task.created_at),  # 更早的是同号旧任务记的
         )
     )
 
@@ -251,7 +254,11 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = await session.exec(
                 select(RescueFailure)
-                .where(RescueFailure.task_id == task_id, col(RescueFailure.resolved_at).is_(None))
+                .where(
+                    RescueFailure.task_id == task_id,
+                    col(RescueFailure.resolved_at).is_(None),
+                    since_task(col(RescueFailure.last_failed_at), task_id),
+                )
                 .order_by(col(RescueFailure.site))
             )
             return list(rows.all())
@@ -265,9 +272,15 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             for start in range(0, len(ids), 500):
                 rows = await session.exec(
-                    select(RescueFailure.task_id).where(
+                    select(col(RescueFailure.task_id)).where(
                         col(RescueFailure.task_id).in_(ids[start : start + 500]),
                         col(RescueFailure.resolved_at).is_(None),
+                        ~exists(  # 同号旧任务记的不算
+                            select(col(Task.id)).where(
+                                col(Task.id) == col(RescueFailure.task_id),
+                                col(Task.created_at) > col(RescueFailure.last_failed_at),
+                            )
+                        ),
                     )
                 )
                 out.update(tid for tid in rows.all() if tid is not None)
@@ -292,7 +305,11 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
 
     async def rescue_failure_count_for_task(self, task_id: int) -> int:
         async with self._session() as session:
-            rows = await session.exec(select(RescueFailure.id).where(RescueFailure.task_id == task_id))
+            rows = await session.exec(
+                select(RescueFailure.id).where(
+                    RescueFailure.task_id == task_id, since_task(col(RescueFailure.last_failed_at), task_id)
+                )
+            )
             return len(rows.all())
 
     async def resolve_rescue_failures(  # (fork) 想补的字段已被别的站补齐 (``handlers/rescue_filled.py``)

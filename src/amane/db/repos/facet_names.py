@@ -26,6 +26,7 @@ from ..models import (
 from ..repo_types import _utcnow
 from ..review_sort import FilmRuleSortField, order_clauses
 from ..siblings import year_of
+from ..task_ids import since_task
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_dedup_reviews import SNAPSHOT_LIVE_SQL, _snapshot_match_sql
 from .facet_helpers import SCALAR_FACETS, _get_or_create_named
@@ -335,6 +336,7 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 elif row.target_name != target:
                     row.previous_target, row.target_name = row.target_name, target
                     row.previous_task_id, row.task_id = row.task_id, task_id
+                    row.created_at = _utcnow()  # (fork) 撤回只认不早于任务创建时间的记录 (``since_task``)
                     session.add(row)
                     done += 1
             # 同一部片同一个字段的结论只有一个去向: 别的来源名的结论跟着改成新目标, 来源名恰好等于新目标的 (会把新值改回去) 删掉.
@@ -366,6 +368,7 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                     elif sibling.target_name != target:
                         sibling.previous_target, sibling.target_name = sibling.target_name, target
                         sibling.previous_task_id, sibling.task_id = sibling.task_id, task_id
+                        sibling.created_at = _utcnow()
                         session.add(sibling)
                         done += 1
             await session.commit()
@@ -423,7 +426,9 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 (
                     await session.exec(
                         select(FacetFilmRule).where(
-                            col(FacetFilmRule.kind) == kind, col(FacetFilmRule.task_id) == task_id
+                            col(FacetFilmRule.kind) == kind,
+                            col(FacetFilmRule.task_id) == task_id,
+                            since_task(col(FacetFilmRule.created_at), task_id),
                         )
                     )
                 ).all()
@@ -439,7 +444,11 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 await acquire_write_lock(session)
             rows = (
                 await session.exec(
-                    select(FacetFilmRule).where(col(FacetFilmRule.kind) == kind, col(FacetFilmRule.task_id) == task_id)
+                    select(FacetFilmRule).where(
+                        col(FacetFilmRule.kind) == kind,
+                        col(FacetFilmRule.task_id) == task_id,
+                        since_task(col(FacetFilmRule.created_at), task_id),
+                    )
                 )
             ).all()
             for row in rows:
@@ -458,7 +467,9 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
             removals = (
                 await session.exec(
                     select(FacetFilmRuleRemoval).where(
-                        col(FacetFilmRuleRemoval.kind) == kind, col(FacetFilmRuleRemoval.removed_by_task_id) == task_id
+                        col(FacetFilmRuleRemoval.kind) == kind,
+                        col(FacetFilmRuleRemoval.removed_by_task_id) == task_id,
+                        since_task(col(FacetFilmRuleRemoval.created_at), task_id),
                     )
                 )
             ).all()
@@ -700,7 +711,11 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 (
                     await session.exec(
                         select(FacetRuleChange)
-                        .where(col(FacetRuleChange.kind) == kind, col(FacetRuleChange.task_id) == task_id)
+                        .where(
+                            col(FacetRuleChange.kind) == kind,
+                            col(FacetRuleChange.task_id) == task_id,
+                            since_task(col(FacetRuleChange.created_at), task_id),
+                        )
                         .order_by(col(FacetRuleChange.id))
                     )
                 ).all()
