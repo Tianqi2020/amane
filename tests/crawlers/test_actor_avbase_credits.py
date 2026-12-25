@@ -65,13 +65,13 @@ def _js_date(day: str) -> str:
 
 
 def _twice(number: str, day: str, credit: str, *, others: int = 0, title: str = "単体作品") -> list[dict[str, object]]:
-    """同一个名字署两部原创作品 (第二部在上个月 1 日): 够 ``MIN_NAME_CREDITS``, 算艺名."""
+    """同一个名字署两个厂牌的两部原创作品 (第二部在上个月 1 日): 够 ``MIN_NAME_CREDITS``, 算艺名."""
     year, month, _ = day.split()
     earlier = {"Jan": "Jan", **dict(zip(_MONTHS[1:], _MONTHS[:-1], strict=True))}[month]
     year_before = str(int(year) - 1) if month == "Jan" else year
     return [
         _work(number, day, credit, others=others, title=title),
-        _work(f"{number}B", f"{year_before} {earlier} 01", credit),
+        _work(f"ALT{number}", f"{year_before} {earlier} 01", credit),
     ]
 
 
@@ -99,7 +99,7 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
         pytest.param(
             [
                 _work("NEW-004", "2025 Jan 01", "最上ゆら", collected_in="BEST-004"),
-                _work("NEW-004B", "2024 Dec 01", "最上ゆら", collected_in="BEST-004"),
+                _work("ALT-004", "2024 Dec 01", "最上ゆら", collected_in="BEST-004"),
                 *_twice("OLD-004", "2020 Jul 25", "皆川ゆうな"),
             ],
             LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-004 (2025-01-01) 的署名"),
@@ -177,8 +177,38 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
                 _linked("DVD-003", "2026 May 29", "皆川ゆうな", children=("NET-005", "GONE-001")),
                 *_twice("NET-005", "2026 Apr 01", "最上ゆら"),
             ],
-            LatestCredit("最上ゆら", "avbase 最新原创作品 NET-005 (2026-04-01) 的署名"),
-            id="有一部查不到日期: 按合集, 看收录进去的那几部",
+            LatestCredit(None, "avbase 更晚的 DVD-003 (2026-05-29) 署名「皆川ゆうな」, 认不出是不是原创作品"),
+            id="更晚的一部收录了查不到日期的作品, 署名不同: 不下结论",
+        ),
+        pytest.param(
+            [
+                _linked("DVD-004", "2026 May 29", "最上ゆら", children=("NET-006", "GONE-002")),
+                *_twice("NET-006", "2026 Apr 01", "最上ゆら"),
+            ],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 NET-006 (2026-04-01) 的署名"),
+            id="更晚的那部认不出, 但署名相同: 照常",
+        ),
+        pytest.param(
+            [
+                *_twice("NET-007", "2026 Apr 01", "最上ゆら"),
+                _linked("CUT-013", "2020 May 29", "皆川ゆうな", parents=("GONE-003",)),
+            ],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 NET-007 (2026-04-01) 的署名"),
+            id="认不出的那部更早: 不影响",
+        ),
+        pytest.param(
+            [
+                _work("BUFE-144", "2026 Dec 18", "白鳥七楓"),
+                _work("BUFE-080", "2025 Sep 01", "白鳥七楓"),
+                *_twice("A-009", "2023 Mar 01", "阿由葉あみ"),
+            ],
+            LatestCredit(None, "avbase 署名「白鳥七楓」只出现在 BUFE 一个厂牌的番号上, 可能是厂牌给的化名"),
+            id="另有别的名字, 最新的名字只在一个厂牌上: 不下结论",
+        ),
+        pytest.param(
+            [_work("BUFE-144", "2026 Dec 18", "最上ゆら"), _work("BUFE-080", "2025 Sep 01", "最上ゆら")],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 BUFE-144 (2026-12-18) 的署名"),
+            id="只有一个名字: 专属一个厂牌也照常",
         ),
         pytest.param(
             [
@@ -196,8 +226,17 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
                 _linked("CUT-012", "2026 Apr 29", "最上ゆら", parents=("OLD-901",)),
                 *_twice("A-008", "2024 Mar 01", "皆川ゆうな"),
             ],
-            LatestCredit("皆川ゆうな", "avbase 最新原创作品 A-008 (2024-03-01) 的署名"),
-            id="收录它的作品不在同一页: 更早, 是切出来重新发行的",
+            LatestCredit(None, "avbase 更晚的 CUT-011 (2026-05-29) 署名「最上ゆら」, 认不出是不是原创作品"),
+            id="收录它的作品查不到日期, 署名不同: 不下结论",
+        ),
+        pytest.param(
+            [
+                _linked("CUT-014", "2026 May 29", "最上ゆら", parents=("OLD-902",)),
+                _work("OLD-902", "2020 May 29", "最上ゆら"),
+                *_twice("A-010", "2024 Mar 01", "皆川ゆうな"),
+            ],
+            LatestCredit("皆川ゆうな", "avbase 最新原创作品 A-010 (2024-03-01) 的署名"),
+            id="收录它的作品更早: 是切出来重新发行的",
         ),
         pytest.param(
             [_work("KWBD-1", "2026 May 29", "皆川ゆうな", others=8)],

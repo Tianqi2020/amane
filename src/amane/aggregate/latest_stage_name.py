@@ -5,8 +5,9 @@
 1. avbase 演员页原创单体作品最新一部的署名 (``crawlers/actor/avbase_credits.py``, 结果在 avbase 快照的
    ``current_name`` / ``current_name_basis``), 且这个名字另有一个与 avbase 不同来源组 (``source_group``) 的资料站页面
    (主名 / 现名 / 别名) 或这次的 sougouwiki 结果也记着: 「这个署名是这位演员」只有 avbase 一站说时不采用
-   (素人企划给职业演员起的化名, avbase 也归到本人名下).
-2. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没有别站记载时: minnano 与 avbase 的主名是同一写法就用它.
+   (素人企划给职业演员起的化名, avbase 也归到本人名下). 别站都只把它记作别名, 而至少 ``MIN_MAIN_NAME_GROUPS`` 个来源组的主名
+   一致写着另一个名字时也不采用 (``_settled_elsewhere``): 那是她的一个化名, 不是改名.
+2. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没通过第 1 条的核对时: minnano 与 avbase 的主名是同一写法就用它.
    avbase 快照没看过作品 (旧格式, 没有 ``current_name_basis``) 时不走这条: 主名可能早已改过, 不能用旧快照把已经按作品定下的名字改回去
    (这样的存量由 ``handlers/actor_site_backfill.py::queue_avbase_credit_backfill`` 排 avbase 重刮补齐, 补齐后再按本规则定名).
    这条有两道护栏 (调用方传入当前展示名 ``display`` 时生效): 展示名要出现在两站任一页面的别名里 (证明是同一个人改的名, 不是两个人);
@@ -29,7 +30,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from ..crawlers.actor import ActorMetadata
@@ -43,6 +45,9 @@ from .name_strength import is_generic_name
 __all__ = ["SOUGOUWIKI_BASIS", "CurrentName", "decide_current_name"]
 
 SOUGOUWIKI_BASIS = "sougouwiki 记载的最新艺名"
+
+MIN_MAIN_NAME_GROUPS = 2
+"""这么多个来源组 (不含 avbase 一组) 的主名一致, 才足以否定 avbase 的署名."""
 
 
 @dataclass(frozen=True)
@@ -68,9 +73,12 @@ def decide_current_name(
         reason = avbase.current_name_basis
         if avbase.current_name:
             site = _vouching_site(avbase.current_name, snapshots, sougouwiki)
-            if site is not None:
+            settled = _settled_elsewhere(avbase, snapshots, sougouwiki)
+            if site is not None and settled is None:
                 return CurrentName(avbase.current_name, f"{reason}, {site} 也记着这个名字")
-            reason = f"avbase 署名「{avbase.current_name}」别的资料站都没记载"
+            reason = f"avbase 署名「{avbase.current_name}」" + (
+                "别的资料站都没记载" if site is None else f"别的资料站只记作别名, 主名多是「{settled}」"
+            )
         minnano = snapshots.get(str(SiteName.MINNANO))
         if (
             minnano is not None
@@ -166,11 +174,38 @@ def _main_name_is_safe(display: str, official_names: Sequence[str], *pages: Acto
 def _vouching_site(name: str, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None) -> str | None:
     """与 avbase 不同来源组、页面上也记着 ``name`` 的站 (先看库里的可信快照, 再看这次的 sougouwiki 结果); 没有时 ``None``."""
     key = match_key(name)
-    avbase_group = source_group(str(SiteName.AVBASE))
-    pages = [(site, meta) for site, meta in snapshots.items() if source_group(site) != avbase_group]
-    if sougouwiki is not None:
-        pages.append((str(SiteName.SOUGOUWIKI), sougouwiki))
-    for site, meta in pages:
+    for site, meta in _other_pages(snapshots, sougouwiki):
         if key in {match_key(n) for n in (meta.name, meta.current_name, *meta.aliases) if n}:
             return site
     return None
+
+
+def _settled_elsewhere(
+    avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None
+) -> str | None:
+    """avbase 的署名在别站都不是主名 / 现名, 而 ``MIN_MAIN_NAME_GROUPS`` 个以上来源组的主名一致时, 那个主名; 否则 ``None``.
+
+    avbase 自己的主名就是这个署名时不查: 那是站点编辑认定的名字, 不是一个厂牌的署名."""
+    key = match_key(avbase.current_name or "")
+    if key == match_key(avbase.name or ""):
+        return None
+    groups: defaultdict[str, set[str]] = defaultdict(set)
+    written: dict[str, str] = {}
+    for site, meta in _other_pages(snapshots, sougouwiki):
+        if key in {match_key(n) for n in (meta.name, meta.current_name) if n}:
+            return None
+        if main := meta.current_name or meta.name:
+            groups[match_key(main)].add(source_group(site))
+            written.setdefault(match_key(main), main)
+    top = max(groups, key=lambda k: len(groups[k]), default=None)
+    return written[top] if top is not None and len(groups[top]) >= MIN_MAIN_NAME_GROUPS else None
+
+
+def _other_pages(
+    snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None
+) -> Iterator[tuple[str, ActorMetadata]]:
+    """与 avbase 不同来源组的页面: 库里的可信快照, 再加这次的 sougouwiki 结果."""
+    avbase_group = source_group(str(SiteName.AVBASE))
+    yield from ((site, meta) for site, meta in snapshots.items() if source_group(site) != avbase_group)
+    if sougouwiki is not None:
+        yield str(SiteName.SOUGOUWIKI), sougouwiki

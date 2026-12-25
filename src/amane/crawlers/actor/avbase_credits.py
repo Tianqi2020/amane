@@ -3,8 +3,9 @@
 合集 / 再版不算: 它们的署名跟着原片或当时的现名走, 日期却是新的. 原创 = 没有收录旧作 (``relworks.children`` 是它收录的作品)、
 不是从更早的作品里切出来的 (``relworks.parents`` 是收录了它的作品: 都比它晚发售才是原片后来被收进合集)、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 只署在一部原创作品上的名字 (素人企划的一次性化名) 不算艺名,
 既不当现名也不当并用的对手 (``MIN_NAME_CREDITS``, 按不同的作品号计). 这里只看 avbase 一站; 署名要别的资料站也记着才采用,
-由 ``aggregate/latest_stage_name.py`` 把关. 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品时
-(两个名字并用) 不下结论. 只看演员页第 1 页 (站点按发售日从新到旧排, 每页 30 部), 不为此多翻页.
+由 ``aggregate/latest_stage_name.py`` 把关. 下列情形不下结论: 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品
+(两个名字并用); 她另有别的名字, 而这个名字只出现在一个厂牌的番号上 (厂牌给的化名); 有更晚的作品署着别的名字,
+只因关系日期查不到而认不出是不是原创. 只看演员页第 1 页 (站点按发售日从新到旧排, 每页 30 部), 不为此多翻页.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from ...utils.name_key import match_key
+from ..number_routing import number_prefix
 
 __all__ = [
     "AMBIGUOUS_DAYS",
@@ -69,13 +71,20 @@ class LatestCredit:
 
 def is_original_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:
     """原创单体作品: 没有收录旧作、不是切出来的、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. ``released`` 见 ``release_dates``."""
-    if _collects_old_works(work, released or {}) or _cut_from_another(work, released or {}):
-        return False
-    actors = work.get("actors")
+    return _originality(work, released or {}) is True
+
+
+def _originality(work: Mapping[str, object], released: Mapping[str, date]) -> bool | None:
+    """是不是原创单体作品; 只因收录它 / 它收录的作品查不到日期而认不出时 ``None``."""
+    actors, title = work.get("actors"), work.get("title")
     if not isinstance(actors, list) or not 0 < len(actors) <= MAX_ORIGINAL_CAST:
         return False
-    title = work.get("title")
-    return not is_compilation_title(title if isinstance(title, str) else None)
+    if is_compilation_title(title if isinstance(title, str) else None):
+        return False
+    derived = (_collects_old_works(work, released), _cut_from_another(work, released))
+    if True in derived:
+        return False
+    return None if None in derived else True
 
 
 def release_dates(works: Sequence[object]) -> dict[str, date]:
@@ -87,29 +96,34 @@ def release_dates(works: Sequence[object]) -> dict[str, date]:
     }
 
 
-def _collects_old_works(work: Mapping[str, object], released: Mapping[str, date]) -> bool:
-    """收录的作品里有早于它 ``REISSUE_DAYS`` 天以上的.
-
-    收录了作品却看不出早多少的也算 (它自己拆开的分段除外): 收录进去的作品自己也列在作品表里, 署名不会因此看漏."""
+def _collects_old_works(work: Mapping[str, object], released: Mapping[str, date]) -> bool | None:
+    """收录的作品里有早于它 ``REISSUE_DAYS`` 天以上的; 收录了作品却查不到早多少时 ``None`` (它自己拆开的分段除外)."""
     children = _related(work, "children")
     if not children:
         return False
     number, when = _number(work), _date(work.get("min_date"))
+    if when is None:
+        return True
     dates = [
         _released_on(c, released) for c in children if _released_on(c, released) or not _is_part(_number(c), number)
     ]
-    return when is None or any(d is None or (when - d).days > REISSUE_DAYS for d in dates)
+    if any(d is not None and (when - d).days > REISSUE_DAYS for d in dates):
+        return True
+    return None if None in dates else False
 
 
-def _cut_from_another(work: Mapping[str, object], released: Mapping[str, date]) -> bool:
+def _cut_from_another(work: Mapping[str, object], released: Mapping[str, date]) -> bool | None:
     """收录了它的作品里有不比它晚发售的: 是从那部里切出来重新发行的, 署名是那部当时的.
 
-    作品表从新到旧排, 比它晚的作品一定和它列在同一页, 所以查不到日期的就是更早的."""
+    收录它的作品查不到日期时 ``None``: 可能是更早的作品, 也可能是没挂在她名下的更晚的合集."""
+    parents = _related(work, "parents")
+    if not parents:
+        return False
     when = _date(work.get("min_date"))
-    return any(
-        when is None or (parent := _released_on(p, released)) is None or parent <= when
-        for p in _related(work, "parents")
-    )
+    dates = [_released_on(p, released) for p in parents]
+    if when is None or any(d is not None and d <= when for d in dates):
+        return True
+    return None if None in dates else False
 
 
 def _released_on(work: Mapping[str, object], released: Mapping[str, date]) -> date | None:
@@ -148,6 +162,7 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         return None
     wanted = str(talent_id)
     credits: list[tuple[date, str, str]] = []
+    unsettled: list[tuple[date, str, str]] = []
     released = release_dates(works)
     whole: dict[str, str] = {}
     saw_cast = False
@@ -158,7 +173,11 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         saw_cast = True
         when = _date(work.get("min_date"))
         name = _credited_name(cast, wanted)
-        if when is None or not name or not is_original_work(work, released):
+        original = _originality(work, released)
+        if when is None or not name or original is False:
+            continue
+        if original is None:
+            unsettled.append((when, name, _number(work)))
             continue
         credits.append((when, name, _number(work)))
         whole[_number(work)] = _whole_number(work)
@@ -170,6 +189,7 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
     uses = Counter(
         key for key, _ in {(match_key(name), whole[number] or when.isoformat()) for when, name, number in credits}
     )
+    names = {match_key(name) for _, name, _ in (*credits, *unsettled)}
     credits = [c for c in credits if uses[match_key(c[1])] >= MIN_NAME_CREDITS]
     if not credits:
         return LatestCredit(None, f"avbase 作品表第 1 页没有署在 {MIN_NAME_CREDITS} 部以上原创单体作品上的名字")
@@ -182,6 +202,15 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
     }
     if rivals:
         return LatestCredit(None, _PARALLEL.format(newest=name, rivals="」「".join(sorted(rivals))))
+    key = match_key(name)
+    labels = {number_prefix(n) or n for _, other, n in credits if match_key(other) == key}
+    if len(labels) == 1 and len(names) > 1:
+        return LatestCredit(None, f"avbase 署名「{name}」只出现在 {labels.pop()} 一个厂牌的番号上, 可能是厂牌给的化名")
+    later = max((u for u in unsettled if u[0] > newest and match_key(u[1]) != key), default=None)
+    if later is not None:
+        return LatestCredit(
+            None, f"avbase 更晚的 {later[2]} ({later[0].isoformat()}) 署名「{later[1]}」, 认不出是不是原创作品"
+        )
     return LatestCredit(name, f"avbase 最新原创作品 {number} ({newest.isoformat()}) 的署名")
 
 

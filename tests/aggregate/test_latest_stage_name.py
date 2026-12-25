@@ -91,6 +91,40 @@ def _avbase(name: str, current: str | None = None, basis: str | None = None) -> 
             id="只有 minnano、sougouwiki 没跳转: 不改",
         ),
         pytest.param({}, None, None, id="什么都没有"),
+        pytest.param(
+            {
+                "avbase": _avbase("四宮繭", "浜波里帆", CREDIT),
+                "minnano": ActorMetadata(name="四宮繭", aliases=["浜波里帆"]),
+                "javstash": ActorMetadata(name="四宮繭", aliases=["浜波里帆"]),
+            },
+            None,
+            CurrentName(
+                "四宮繭",
+                "minnano 与 avbase 的主名一致 (avbase 署名「浜波里帆」别的资料站只记作别名, 主名多是「四宮繭」)",
+            ),
+            id="别站只记作别名, 两个来源组的主名都是另一个: 不采用署名",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("四宮繭", "浜波里帆", CREDIT),
+                "minnano": ActorMetadata(name="四宮繭", aliases=["浜波里帆"]),
+                "javstash": ActorMetadata(name="四宮繭"),
+                "javdb": ActorMetadata(name="浜波里帆"),
+            },
+            None,
+            CurrentName("浜波里帆", f"{CREDIT}, minnano 也记着这个名字"),
+            id="有一站的主名就是署名: 采用",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("小島ゆな", "小島ゆな", CREDIT),
+                "minnano": ActorMetadata(name="星乃せり", aliases=["小島ゆな"]),
+                "javstash": ActorMetadata(name="星乃せり"),
+            },
+            None,
+            CurrentName("小島ゆな", f"{CREDIT}, minnano 也记着这个名字"),
+            id="avbase 自己的主名就是署名: 采用",
+        ),
     ],
 )
 def test_decide_current_name(
