@@ -5,7 +5,7 @@ import pytest
 from amane.db import Repository
 from amane.db.models import RESULT_REDO_KEY, TaskStatus, TaskType
 from amane.handlers.protocol import FollowupTask, RetryPlan, TaskResult
-from tests.test_a3_wiring import _run_once, _Upscaled
+from tests.test_failure_handling_wired import _run_once, _Upscaled
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -1,4 +1,4 @@
-"""(fork) 第三次复审发现的问题各一条回归."""
+"""(fork) 撤销与恢复中途被打断、重刮之后再撤销."""
 
 import contextlib
 import importlib
@@ -30,7 +30,7 @@ R = importlib.import_module("amane.undo.restore")
 
 
 async def _sql(repo: Repository, sql: str, **params: object) -> list[tuple]:
-    from tests.undo.test_second_review import _sql as run
+    from tests.undo.test_undo_restore_partial import _sql as run
 
     return await run(repo, sql, **params)
 

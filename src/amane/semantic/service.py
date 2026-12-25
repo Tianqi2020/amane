@@ -753,12 +753,13 @@ class SemanticService:
         return max(due - now, 0.0)
 
     async def _reload_once(self) -> None:
-        ref = await self._ensure_model()
-        async with self._load_lock:
-            snapshot = self._snapshot
-            if snapshot is not None and snapshot.index.generation >= self.embeddings.generation:
-                return
-            self._install(await self.embeddings.load(ref.id, ref.dim))
+        with failures.watch("semantic_reload", "语义索引一直装不上, 语义检索用的还是旧内容"):  # (fork)
+            ref = await self._ensure_model()
+            async with self._load_lock:
+                snapshot = self._snapshot
+                if snapshot is not None and snapshot.index.generation >= self.embeddings.generation:
+                    return
+                self._install(await self.embeddings.load(ref.id, ref.dim))
 
     async def _settle_index(self) -> None:
         """索引任务收尾: 同步补一次重装, 之后的检索看到的就是任务写完的向量."""

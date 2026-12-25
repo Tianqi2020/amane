@@ -1595,7 +1595,7 @@ class SolverBackend:
         if self._monotonic() - clearance.obtained_at >= _CLEARANCE_MAX_AGE_S or (
             clearance.expires_at is not None and time.time() >= clearance.expires_at
         ):
-            return  # (fork, Q244) 放久了自然过期: 只是重新拿一个, 不说明出口或指纹对不上
+            return  # (fork) 放久了自然过期: 只是重新拿一个, 不说明出口或指纹对不上
         failures = self._clearance_quick_failures.get(scope, 0) + 1
         self._clearance_quick_failures[scope] = failures
         if failures >= _CLEARANCE_BREAKER_LIMIT and scope not in self._clearance_disabled:

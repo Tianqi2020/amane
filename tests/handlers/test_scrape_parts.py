@@ -429,7 +429,7 @@ async def test_image_part_gets_the_duga_cover_found_by_the_compilation_lookup(
 async def test_locked_field_is_not_sent_to_the_model(
     repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, locked: MetadataField
 ) -> None:
-    """(fork) 锁定的字段重译了也写不进去: 原文不发给模型 (审计翻译组 6)."""
+    """(fork) 锁定的字段重译了也写不进去: 原文不发给模型."""
     env = _env(repo, resource_store, monkeypatch, javdb=_Site("テスト題名", thumb="http://a/1.jpg", plot="あらすじ"))
     await env.run()
     meta = await _meta(repo)

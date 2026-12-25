@@ -2022,7 +2022,7 @@ async def test_solver_age_gate_page_is_refetched_directly_with_cookies():
 
 @pytest.mark.asyncio
 async def test_solver_clearance_expired_by_age_does_not_trip_breaker():
-    """(fork, Q244) 每次拿到后放 30 分钟才用 (定时登录检查): 过期不计熔断; 刚拿到就被拒的照旧计."""
+    """(fork) 每次拿到后放 30 分钟才用 (定时登录检查): 过期不计熔断; 刚拿到就被拒的照旧计."""
     now = [1000.0]
     web = _SolverWeb(_sessionless_clearance_handler)
     fetcher = _FakeFetcher([(403, "x")] * 8)

@@ -685,7 +685,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     except Exception:
         logger.warning("manual genre mapping audit failed", exc_info=True)
 
-    # (fork, 12-21 系列门槛) 补算存量系列的激活状态; 须先于 worker
+    # (fork) 系列门槛: 补算存量系列的激活状态; 须先于 worker
     await steps.run("series_activation", "启动时系列激活状态没补算成", partial(backfill_series_state, repo), None)
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
@@ -769,8 +769,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
-        if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN):
-            logger.info("tasks failed on temporary resource shortage requeued", count=revived)
+        with failures.startup("revive_transient", "启动时以前因一时故障失败的任务没能放回队列"):
+            if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN):
+                logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)
     # (fork) 放回时去掉过整理的, 告诉用户哪些还要自己整理

@@ -201,7 +201,7 @@ def test_body_tie_with_a_big_gap_is_a_conflict(field: str, sides: tuple[int, int
 
 @pytest.mark.parametrize(("field", "sides"), [("hip", (92, 86)), ("waist", (92, 58)), ("hip", (108, 85))])
 def test_measurement_tie_with_a_big_gap_is_settled_by_order(field: str, sides: tuple[int, int]) -> None:
-    """(审计第三轮) 三围各站本来就写得不一样: 同票差得再多也按来源顺序定, 不请人看 (定法记在 ``settled``)."""
+    """三围各站本来就写得不一样: 同票差得再多也按来源顺序定, 不请人看 (定法记在 ``settled``)."""
     res = _resolve(
         {"minnano": _meta(**{field: sides[0]}), "av_league": _meta(**{field: sides[1]})}, ["minnano", "av_league"]
     )
