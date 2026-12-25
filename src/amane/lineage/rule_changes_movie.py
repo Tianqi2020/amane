@@ -137,6 +137,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("PR-recheck-backend", "2026-12-25T07:00:00Z", "", "被判为另一部片的站以前供的图片撤下; 第二层改记第一层原快照的哈希; 片长重挑与通販行不再钉住库里那一版, 单一网上来源不算身份核对; 「----」「<別ページ>」不当演员名 (sougouwiki 站内搜索要重新请求, 不在离线重算里)"),
     ("duga-cover", "2026-12-25T07:40:00Z", "", "同一张封面有更大的 DUGA 图时换成它, 来源标 duga"),
     ("a3-translate", "2026-12-25T10:00:00Z", "", "模型用中文拒答的句子不再当译文: 库里已写进的标题、简介、标签按没翻译重做 (缓存里的拒答不再命中); 锁定的字段不发给模型"),
+    ("a3-nagae-rental", "2026-12-25T11:48:00Z", "", "ながえ出租开始日不当实体发售日: 旧快照没存网页原文, 实体发售日取自它的片各向该站补取一次 (发售日锁定、暂停处理、弃置的不动)"),
 )
 # fmt: on
 
@@ -163,8 +164,12 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
 }
 """影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
 
-MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {"a3-cast2": ("sougouwiki_film",)}
-"""影片登记 -> 重算与采用做完后联网补取一次的兜底来源: 只给因「没取到它的名单」进了共演待审的片各排一次 (``handlers/facet_rule_rerun.py``)."""
+MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {"a3-cast2": ("sougouwiki_film",), "a3-nagae-rental": ("nagae",)}
+"""影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次;
+列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑."""
+
+MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"a3-nagae-rental"})
+"""补取对象是实体发售日取自该站快照的片 (解析改了发售日口径、旧快照没存原文时用)."""
 
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),

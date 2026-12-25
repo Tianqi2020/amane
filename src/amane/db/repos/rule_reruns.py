@@ -6,14 +6,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
-from ...enums import SiteName
+from ...enums import MetadataField, SiteName
+from ...parsing import ContentType
 from ..models import Actor, Metadata, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType, metadata_not_discarded
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
@@ -68,6 +69,33 @@ async def _source_active(session: AsyncSession, sources: Collection[str]) -> boo
 
 
 class RuleRerunsRepoMixin(RepositoryMixinBase):
+    if TYPE_CHECKING:  # 实现在 ``ProcessingHoldsRepoMixin``
+
+        async def held_metadata_ids(self, metadata_ids: Iterable[int | None]) -> set[int]: ...
+
+    async def films_dated_by(self, site: str) -> list[tuple[str, ContentType, str]]:
+        """实体发售日取自 ``site`` 快照 (两者相同) 的影片 ``(番号, 类型, 版本)``: 这个站的日期口径改了、旧快照没存原文时补取用.
+        弃置、发售日锁定、暂停处理的不算."""
+        path = f'$."{site}".release_physical'
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(Metadata)
+                    .where(
+                        col(Metadata.release_physical).is_not(None),
+                        func.json_extract(col(Metadata.raw), path) == col(Metadata.release_physical),
+                        col(Metadata.discarded_at).is_(None),
+                    )
+                    .order_by(col(Metadata.number))
+                )
+            ).all()
+        held = await self.held_metadata_ids([m.id for m in rows])
+        return [
+            (m.number, m.content_type, m.variant or "")
+            for m in rows
+            if m.id not in held and MetadataField.RELEASE not in (m.locked_fields or [])
+        ]
+
     async def has_live_metadata(self) -> bool:
         """库里有没有未弃置的影片."""
         async with self._session() as session:

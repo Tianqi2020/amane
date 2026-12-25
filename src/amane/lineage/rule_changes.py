@@ -32,6 +32,7 @@ from .rule_changes_movie import (
     MOVIE_RULES,
     MOVIE_RULES_AFTER,
     MOVIE_RULES_REFETCH,
+    MOVIE_RULES_REFETCH_DATED,
     MOVIE_RULES_REPARSE,
 )  # (fork) 影片规则登记数据
 from .rule_reruns import first_seen_times, rerun_rule_ids
@@ -72,6 +73,8 @@ class RuleChange:
     影片登记: 重算做完后要联网补取一次的兜底来源 (``rule_changes_movie.MOVIE_RULES_REFETCH``).
     演员登记: ``reparse`` 的站里没存原文时也要联网补抓的那几个 —— 只给「旧代码把内容解析错了、又没有原文」的站开,
     开的时候 ``note`` 写明理由和估计请求数."""
+    refetch_dated: bool = False
+    """(fork) 影片登记: ``refetch`` 的对象是实体发售日取自该站快照的片; 默认是因没取到该站名单进了共演待审的片."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -282,6 +285,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             after=MOVIE_RULES_AFTER.get(rule_id, ()),
             reparse=MOVIE_RULES_REPARSE.get(rule_id, ()),
             refetch=MOVIE_RULES_REFETCH.get(rule_id, ()),
+            refetch_dated=rule_id in MOVIE_RULES_REFETCH_DATED,
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),
