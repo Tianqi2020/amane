@@ -240,3 +240,31 @@ describe("115 概况: 选文件夹与盘点", () => {
     );
   });
 });
+
+describe("115 概况: 登录只在「设置 › 账号与密钥」", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it.each([
+    ["没登录", null, "login.notLoggedIn"],
+    ["已登录", STATUS.login, "tester"],
+  ])("%s: 只显示状态和去设置的链接", async (_name, login, shown) => {
+    serve({ ...STATUS, login: login ?? null });
+    const { history } = await renderAt(
+      "/page",
+      <QueryClientProvider client={new QueryClient()}>
+        <Cloud115OverviewTab />
+      </QueryClientProvider>,
+    );
+    await screen.findByText(shown);
+    for (const text of ["login.byPassword", "login.logout", "login.check"]) {
+      expect(screen.queryByText(text)).toBeNull();
+    }
+    expect(screen.queryByLabelText("login.password")).toBeNull();
+    await press("login.toSettings");
+    expect(history.location.pathname).toBe("/settings");
+    expect(history.location.search).toContain("section=accounts");
+    expect(history.location.search).toContain("block=cloud115Account");
+  });
+});
