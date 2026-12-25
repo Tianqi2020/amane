@@ -69,7 +69,9 @@ describe("设置表单: 删掉字典里的一条", () => {
     await renderAt("/page", <Harness onSave={onSave} />);
     fireEvent.click(await screen.findByText("别处加了一个"));
     fireEvent.click((await screen.findAllByText("elsewhere"))[0]);
-    fireEvent.click(await screen.findByLabelText(i18n.t("common:form.removeNamed", { name: "elsewhere" })));
+    fireEvent.click(
+      await screen.findByLabelText(i18n.t("common:form.removeNamed", { name: "elsewhere" })),
+    );
     fireEvent.submit(document.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave).toHaveBeenCalledWith({
