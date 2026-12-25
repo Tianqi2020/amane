@@ -778,6 +778,24 @@
       "failures": "失败: {{value}}",
       "testMode": "测试模式期间写入: 写 JavLibrary 账号不进测试模式记账, 一键还原不会撤"
     },
+    "javlibraryFailure": {
+      "site_error": "站点返回错误码 {{code}}",
+      "http": "站点返回 HTTP {{code}}",
+      "page_unrecognized": "检索页认不出 (被拦截或改版)",
+      "parse_error": "详情页认不出 (被拦截或改版)",
+      "no_ajax_id": "详情页里找不到写入用的编号",
+      "number_mismatch": "页面上的番号对不上",
+      "not_found": "站点上没有这部片",
+      "interrupted": "写到一半被中断, 稍后重试",
+      "http_error": "站点返回错误状态",
+      "api_error": "站点应答表示失败",
+      "server_error": "站点服务器出错",
+      "timeout": "请求超时",
+      "network": "网络连接失败",
+      "empty_response": "站点返回了空内容",
+      "no_usable_metadata": "页面里没有解析出内容",
+      "unexpected": "意外错误, 详见日志"
+    },
     "discardDataPack": {
       "written": "数据包 {{value}}",
       "already": "已有 {{value}}",

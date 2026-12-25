@@ -47,6 +47,7 @@ import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-r
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
+import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 import { OriginLink } from "@/components/common/origin-link";
@@ -1107,7 +1108,7 @@ function JavlibrarySyncCounts({
     );
   }
   const failures = Object.entries(result.failures ?? {})
-    .map(([category, count]) => `${category} ${count}`)
+    .map(([category, count]) => `${javlibraryFailureLabel(t as never, category)} ${count}`)
     .join(", ");
   return (
     <Stack gap={4}>
@@ -1174,7 +1175,7 @@ function JavlibraryWantCounts({
     );
   }
   const failures = Object.entries(result.failures ?? {})
-    .map(([category, count]) => `${category} ${count}`)
+    .map(([category, count]) => `${javlibraryFailureLabel(t as never, category)} ${count}`)
     .join(", ");
   return (
     <Stack gap={4}>
