@@ -1218,6 +1218,17 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 stmt = stmt.order_by(asc(col(Actor.id)))
             return list((await session.exec(stmt.offset(offset).limit(limit))).all())
 
+    async def actor_image_rows(self, after_id: int, limit: int) -> list[tuple[int, str, Any]]:
+        """(fork) 按 id 分批: ``(id, 名字, 图片网址)``."""
+        stmt = (
+            select(col(Actor.id), col(Actor.name), col(Actor.image_urls))
+            .where(col(Actor.id) > after_id)
+            .order_by(col(Actor.id))
+            .limit(limit)
+        )
+        async with self._session() as session:
+            return [tuple(row) for row in (await session.execute(stmt)).all()]
+
     async def browse_actors(
         self, params: ActorBrowseParams, *, id_subquery_sql: str | None = None
     ) -> tuple[list[ActorBrowseItem], int]:

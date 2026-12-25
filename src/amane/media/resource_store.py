@@ -15,6 +15,7 @@ import shutil
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -26,6 +27,8 @@ from uuid import uuid4
 
 import structlog
 from sqlalchemy import func, or_
+from sqlalchemy import select as sa_select  # (fork)
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -51,6 +54,7 @@ from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 from .placeholders import (
     REASON_UNCALIBRATED,
+    REDOWNLOAD_MIN_SIDE_RATIO,
     PlaceholderLedger,
     ResourceKind,
     SizePolicy,
@@ -253,6 +257,12 @@ def _broken_flagged(record: Resource) -> bool:
     return isinstance(mark, dict) and META_BROKEN in mark and mark.get("sha256") == record.content_hash
 
 
+def _shared_flagged(record: Resource) -> bool:
+    """(fork) 自动规则 ``shared_url`` (``media/placeholder_auto``) 标过的行: 它没有哈希裁决, 只认这个标记."""
+    mark = (record.meta or {}).get(META_PLACEHOLDER)
+    return isinstance(mark, dict) and mark.get("by") == "auto:shared_url" and mark.get("sha256") == record.content_hash
+
+
 def _has_provenance(record: Resource) -> bool:
     """记录本身有保留价值: 带落盘位置 / 重下历史 / 另存的旧超分结果, 或本机文件已被清 / 已丢."""
     meta = record.meta or {}
@@ -369,6 +379,16 @@ class DownloadProblem:
     status: int | None = None
     transient: bool = False
     """过一会再试可能就好."""
+
+
+_LOCAL_FAILURES: ContextVar[list[str] | None] = ContextVar("resource_local_failures", default=None)
+
+
+def track_local_failures() -> list[str]:
+    """(fork) 从现在起把本上下文 (含它起的子任务) 里写盘 / 写库没写成的网址记进返回的列表."""
+    failures: list[str] = []
+    _LOCAL_FAILURES.set(failures)
+    return failures
 
 
 _PROBLEMS_KEPT = 4000
@@ -533,6 +553,7 @@ class ResourceStore:
             )  # (fork) 网址文件名是「无图」(img_no / noimage ...) 的也当占位图, 缓存命中不再提供
             or (_stamp_flagged(record) and is_watermarked_url(record.url))  # (fork) javdb 水印
             or _broken_flagged(record)  # (fork) 体检认出的坏文件
+            or _shared_flagged(record)  # (fork) 多个番号共用同一网址, 与完整度同一口径
         )
 
     async def _mark_placeholder_locked(self, record: Resource) -> None:
@@ -625,17 +646,43 @@ class ResourceStore:
         # 同一 URL 的内容写入串行: 一起到达的调用都判缓存未命中, 若各自下载并改名到同一路径,
         # 后写会覆盖先写 (含先写方刚做完的就地超分), 而先写方的记录仍然作数.
         async with self._serialized(url):
-            return await self._acquire_locked(
-                url,
-                client,
-                egress=egress,
-                max_bytes=max_bytes,
-                image_only=image_only,
-                recheck_hours=recheck_hours,
-                kind=kind,
-                size_policy=size_policy,
-                verdict_out=verdict_out,  # (fork) 下架片剧照兜底
-            )
+            try:
+                return await self._acquire_locked(
+                    url,
+                    client,
+                    egress=egress,
+                    max_bytes=max_bytes,
+                    image_only=image_only,
+                    recheck_hours=recheck_hours,
+                    kind=kind,
+                    size_policy=size_policy,
+                    verdict_out=verdict_out,  # (fork) 下架片剧照兜底
+                )
+            except (
+                OSError,
+                SQLAlchemyError,
+            ) as exc:  # (fork) 写盘 / 写库出错只算这一张暂时失败, 不连累整部片的图片步骤
+                self._note_local_failure(url, exc)
+                if verdict_out is not None:
+                    verdict_out.extend((CHECK_CHANGED_UNFETCHED, VERDICT_TRANSIENT))
+                return await self._file_on_hand(url)
+
+    def _note_local_failure(self, url: str, exc: BaseException) -> None:
+        logger.warning("resource could not be written locally", url=url, error=str(exc))
+        self._note_problem(url, "local", transient=True)
+        if (failures := _LOCAL_FAILURES.get()) is not None:
+            failures.append(url)
+
+    async def _file_on_hand(self, url: str) -> Path | None:
+        """(fork) 写入失败后库里原来那份还能用就照用."""
+        try:
+            record = await self.get_by_url(url)
+        except SQLAlchemyError:
+            return None
+        if record is None or self._row_is_placeholder(record):
+            return None
+        path = self.full_path(record)
+        return path if self._matches_record(path, record) else None
 
     def problem(self, url: str) -> DownloadProblem | None:
         """(fork) ``url`` 最近一次没取到的原因; 取到过或没试过为 ``None``."""
@@ -912,6 +959,8 @@ class ResourceStore:
                         sha256=new_hash,
                     )
                 suspect = size_policy.suspect_reason(kind, new_size, old_size) if size_policy else None
+                if suspect is None and size_policy and old_size and record is not None:
+                    suspect = self._resolution_drop(tmp, record, size_policy)  # (fork)
                 if suspect == "min_bytes" and not size_calibrated(
                     url, kind, self._ledger.calibrated_hosts()
                 ):  # (fork) 按数据校准
@@ -919,6 +968,8 @@ class ResourceStore:
                     suspect = (
                         size_policy.suspect_reason(kind, new_size, old_size, check_floor=False) if size_policy else None
                     )
+                    if suspect is None and old_size and record is not None and size_policy:
+                        suspect = self._resolution_drop(tmp, record, size_policy)  # (fork)
                     if suspect is None and new_hash not in self._ledger.confirmed_normal():
                         uncalibrated = {"kind": kind, "size": new_size}
                 if size_policy is None and self._ledger.is_suspect(url, new_hash):
@@ -1039,6 +1090,16 @@ class ResourceStore:
         else:
             await self._patch_meta_locked(record.url, {META_STAMP: {"score": score, "checked_at": now}}, ())
         return stamped
+
+    def _resolution_drop(self, new: Path, record: Resource, size_policy: SizePolicy) -> str | None:
+        """(fork) 新下到的图长边比库里原图明显小: 返回 ``"ratio"``. 任一边读不出尺寸不判; 超分过的按超分前比."""
+        if size_policy.min_ratio <= 0:
+            return None
+        old = unscaled_size(record, self.full_path(record))
+        got = probe_size(new)
+        if old is None or got is None:
+            return None
+        return "ratio" if max(got) < max(old) * REDOWNLOAD_MIN_SIDE_RATIO else None
 
     @staticmethod
     def _too_small_fanart(
@@ -1539,6 +1600,38 @@ class ResourceStore:
                 out.update((row.url, row) for row in (await session.exec(stmt)).all())
         return {url: row for url, row in out.items() if not self._row_is_placeholder(row)}
 
+    async def registered_paths(self, paths: Iterable[str]) -> set[str]:
+        """(fork) 这些相对路径里资源表登记着的."""
+        wanted = list(paths)
+        out: set[str] = set()
+        async with self._session() as session:
+            for start in range(0, len(wanted), 500):
+                stmt = select(Resource.file_path).where(col(Resource.file_path).in_(wanted[start : start + 500]))
+                out.update((await session.exec(stmt)).all())
+        return out
+
+    async def scan_rows(
+        self, after_id: int, limit: int
+    ) -> list[tuple[int, str, int | None, str | None, Any, Any, Any]]:
+        """(fork) 占位图扫描用的几列: ``(id, 网址, 大小, 内容哈希, 占位标记, 标记的 by, 派生图的源网址)``."""
+        meta = col(Resource.meta)
+        stmt = (
+            sa_select(
+                col(Resource.id),
+                col(Resource.url),
+                col(Resource.size),
+                col(Resource.content_hash),
+                func.json_extract(meta, f"$.{META_PLACEHOLDER}"),
+                func.json_extract(meta, f"$.{META_PLACEHOLDER}.by"),
+                func.json_extract(meta, "$.src"),
+            )
+            .where(col(Resource.id) > after_id)
+            .order_by(col(Resource.id))
+            .limit(limit)
+        )
+        async with self._session() as session:
+            return [tuple(row) for row in (await session.execute(stmt)).all()]
+
     async def rows_after(self, row_id: int, limit: int) -> list[Resource]:
         """(fork) 按 id 分批取资源行 (存量体检)."""
         async with self._session() as session:
@@ -1646,6 +1739,15 @@ class ResourceStore:
         ext: str = ".jpg",
     ) -> Resource | None:
         # 同 (src_url, op, args) 命中已有记录且磁盘仍是记录的那份字节则直出. producer 失败返回 None.
+        try:
+            return await self._acquire_derived(src_url, op, args, producer, ext=ext)
+        except (OSError, SQLAlchemyError) as exc:  # (fork) 同 ``acquire``: 写不成只算这一张暂时失败
+            self._note_local_failure(derived_locator(src_url, op, args), exc)
+            return None
+
+    async def _acquire_derived(
+        self, src_url: str, op: str, args: str, producer: Callable[[Path], Awaitable[bool]], *, ext: str
+    ) -> Resource | None:
         locator = derived_locator(src_url, op, args)
         dest = self._compute_path(locator, ext=ext)
         async with self._serialized(locator):
