@@ -15,6 +15,8 @@
 
 **写入顺序**: 第一层 (来源库 `sources.db`: 刮削真请求到的快照、页面、失败尝试, `SourcesStore.record_observations`; 哈希口径 `raw_archive.payload_sha256` 去掉顶层 `_` 标记键, 第二层引用它; 影片与演员刮削 (`subject_kind = movie / actor`) 都写; 图片下载另记 `resource_fetches`) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.
 
+**复用快照的哈希** (`lineage/first_layer.py`): 第二层记第一层原来那一份的哈希. 复用库里快照再写 `raw` 时会多出后加的空字段, 聚合也可能改写标题与占位演员名; 现算的哈希第一层没有时, 按去空值后的内容认出原来那一行 (标题 / 演员名单只在详情页网址一致且其余相同时忽略). 现算的哈希第一层有就照记. 认不出的站刮削时记 warning; 现行记录里还能改记的片, 离线重算记为 `differs`, 采用时改记. 只差 `same_number_check` 记号不算新快照.
+
 离线重算 (用来源库快照按当前规则重算并与库里比对, 只写本层的 `recompute_runs` / `recompute_results`) 见 [recompute.md](recompute.md).
 
 ## 通用只追加底座

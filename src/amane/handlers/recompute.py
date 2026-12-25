@@ -26,8 +26,10 @@ from ..build_info import code_version
 from ..db.raw_archive import payload_sha256
 from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
+from ..lineage.first_layer import match_first_layer  # (fork)
 from ..lineage.image_drift import last_materialized
 from ..lineage.rule_changes import RULE_CHANGES, _last_processed_times
+from ..lineage.store import VALUES, VERDICTS  # (fork)
 from ..llm.offline import OfflineGate, offline_gate
 from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
@@ -467,6 +469,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 materialized=materialized,
                 stored_unmask=stored_unmask,
                 stale_costar_names=await self._stale_costar_names(metadata_id),
+                stale_hashes=await _stale_hashes(self._repo, meta, sources),  # (fork)
             )
             row = store_api.result_row(
                 run_id=run_id,
@@ -511,6 +514,20 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 status="failed",
                 error=f"{type(exc).__name__}: {exc}"[:500],
             )
+
+
+async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str]:
+    """(fork) 现行第二层记录里能改记成第一层原哈希的那些 (``lineage/first_layer.py``). 清理认快照在用只看取值与逐站结论两张表."""
+    store = lineage_runtime.get_store()
+    if store is None:
+        return []
+    by_number = len(await repo.list_metadata_by_number(meta.number)) < 2
+    found = await match_first_layer(sources, meta.raw, metadata_id=meta.id, number=meta.number, by_number=by_number)
+    if not found.aliases:
+        return []
+    key = {"number": meta.number, "variant": meta.variant or ""}
+    rows = [*await store.rows(VALUES, key), *await store.rows(VERDICTS, key)]
+    return sorted({str(row["payload_sha256"]) for row in rows if row.get("payload_sha256") in found.aliases})
 
 
 async def _legacy_review_fields_of(repo: Any, metadata_id: int) -> list[str]:

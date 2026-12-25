@@ -390,6 +390,16 @@ def _stored_form(event: Any) -> str:
     return decode_entities(value)  # (fork)
 
 
+def _use_first_layer_hashes(aliases: Mapping[str, str], *tables: Sequence[dict[str, Any]]) -> None:
+    """(fork) 就地把各表行的快照哈希换成第一层那一份的 (沿用上一条判定的行也一样)."""
+    if not aliases:
+        return
+    for rows in tables:
+        for row in rows:
+            if (sha := row.get("payload_sha256")) in aliases:
+                row["payload_sha256"] = aliases[sha]
+
+
 def translation_marks(events: Sequence[Any]) -> dict[tuple[str, str], str]:
     """(字段, 译文输出) -> ``translated:<模型>:<提示词前 12 位>``: 同一输出出现多次时取最后一次."""
     return {
@@ -464,6 +474,7 @@ async def record_scrape(
     keep_links: bool = False,
     translations: Sequence[Any] = (),
     keep_translations: bool = False,
+    hash_aliases: Mapping[str, str] | None = None,
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
 
@@ -471,6 +482,7 @@ async def record_scrape(
     ``keep_links`` 为真时外部 ID 与来源网址也算. 它们的取值行沿用上一条判定 (值没变的行原样带上来源与原始网址),
     对不上的行至少按库里合并后的 ``meta.field_sources`` 认来源, 不用这次聚合结果的 ``field_sources`` (那是没写库的值).
     ``keep_translations``: 这次没有翻译器 (没有译文可记): 所有字段的现行译文记录原样保留, 不标为被取代.
+    ``hash_aliases`` (``lineage/first_layer.py``): 按 ``snapshots`` 现算的哈希 -> 第一层原来那一份的哈希, 记后者.
     """
     witness = result.witness or {}
     judgment = {
@@ -493,6 +505,9 @@ async def record_scrape(
     fresh = {k for k in (*result.raw, *result.identity_raw) if k not in set(reused_sites)}
     current_verdicts = await store.rows(VERDICTS, {"number": meta.number, "variant": meta.variant or ""})
     prior = {str(v["site_key"]): (v["payload_sha256"], v["snapshot_task_id"]) for v in current_verdicts}
+    aliases = dict(hash_aliases or {})
+    computed = {first: sha for sha, first in aliases.items()}
+    prior = {key: (computed.get(sha, sha), task) for key, (sha, task) in prior.items()}
     verdicts = build_verdicts(
         snapshots,
         excluded=result.excluded_sources,
@@ -530,13 +545,15 @@ async def record_scrape(
         inherit=inherit,
         translated=translation_marks(translations),
     )
+    translation_rows = build_translation_rows(translations, meta, field_sources, snapshots, task_id=task_id)
+    _use_first_layer_hashes(aliases, verdicts, values, translation_rows)  # (fork)
     judgment_id = await store.record_judgment(
         judgment,
         verdicts,
         values,
         source=source,
         decided_by=decided_by,
-        translations=build_translation_rows(translations, meta, field_sources, snapshots, task_id=task_id),
+        translations=translation_rows,
         keep_translation_fields=[
             *map(str, keep_fields),
             *(str(f) for f in TRANSLATED_FIELDS if keep_translations),

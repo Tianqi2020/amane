@@ -17,7 +17,9 @@ from ...lineage import append_only as ao
 from ...lineage.recorder import BARRED_STATES, site_state
 from ...lineage.rule_changes import rule_change_statuses
 from ...lineage.site_gaps import GAP_STATES, list_site_gaps
-from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS, payload_sha256
+from ...lineage.first_layer import snapshot_sha  # (fork)
+from ...sources import runtime as sources_runtime  # (fork)
+from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS
 from ...lineage.trace import TraceQuery, selfcheck, trace
 from ...parsing import ContentType
 from ...release_version.detect import usable_snapshots
@@ -425,7 +427,7 @@ async def lineage_choose_source(
         MetadataField(req.field),
         req.site,
         value,
-        payload_sha256=payload_sha256(snapshot),
+        payload_sha256=await snapshot_sha(sources_runtime.get_store(), meta, req.site),
         keep_locked=req.keep_locked,
     )
     if updated is None:

@@ -137,6 +137,7 @@ from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
+from ..lineage.first_layer import FirstLayer, match_first_layer  # (fork)
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import image_drift, inputs_digest, last_materialized, record_materialized  # (fork)
 from ..lineage.recompute import keep_for_model
@@ -1613,19 +1614,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         assert meta.id is not None
         await attach_scope_metadata(meta.id)
+        first_layer = await self._first_layer(meta)  # (fork) 复用的快照沿用第一层原来的哈希
         await self._record_lineage(
             meta,
             result,
             bound,
             payload,
             translation_events,
+            hash_aliases=first_layer.aliases,
             kept=adopt_kept | set(unsupplied_kept),
             kept_links=model_kept_links,
             no_translator=translator is None,
         )
         if images_materialized and image_inputs is not None:  # (fork)
             await self._record_materialized(meta, image_inputs)
-        self._check_layer_hashes(source_hashes, meta, payload.number)
+        self._check_layer_hashes(source_hashes, meta, payload.number, first_layer)
         await self._record_actor_site_ids(written_raw, [item.name for item in cast])
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
         if MetadataField.ACTORS not in adopt_kept:
@@ -1972,14 +1975,30 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().error("sources record failed", number=payload.number, exc_info=True)
             return {}
 
+    async def _first_layer(self, meta: Metadata) -> FirstLayer:
+        """(fork) 库里 ``raw`` 各站对到来源库的哪一份; 读不了来源库只记 warning (第二层照现算的哈希记)."""
+        try:
+            by_number = len(await self._repo.list_metadata_by_number(meta.number)) < 2
+            return await match_first_layer(
+                sources_runtime.get_store(), meta.raw, metadata_id=meta.id, number=meta.number, by_number=by_number
+            )
+        except Exception:
+            current().warning("first layer snapshots unreadable", number=meta.number, exc_info=True)
+            return FirstLayer()
+
     @staticmethod
-    def _check_layer_hashes(source_hashes: Mapping[str, str], meta: Metadata, number: str) -> None:
-        """第一层写下的快照哈希必须与第二层 (``meta.raw``) 看到的同一站快照一致 (两层共用 ``payload_sha256``); 对不上记 warning, 方便追查."""
-        mismatched = [
+    def _check_layer_hashes(
+        source_hashes: Mapping[str, str], meta: Metadata, number: str, first_layer: FirstLayer | None = None
+    ) -> None:
+        """第一层的快照哈希必须与第二层记的同一站一致: 这次请求到的站比刚写下的那份 (``source_hashes``), 复用的站要在第一层认得出
+        (``first_layer``). 对不上记 warning, 方便追查."""
+        found = first_layer or FirstLayer()
+        mismatched = {
             site
             for site, sha in source_hashes.items()
-            if isinstance(snap := (meta.raw or {}).get(site), Mapping) and payload_sha256(snap) != sha
-        ]
+            if isinstance(snap := (meta.raw or {}).get(site), Mapping)
+            and found.resolved.get(site, payload_sha256(snap)) != sha
+        } | {site for site in found.unmatched if site not in source_hashes}
         if mismatched:
             current().warning("sources and lineage snapshot hashes differ", number=number, sites=sorted(mismatched))
 
@@ -1994,6 +2013,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         kept: Collection[MetadataField] = (),
         kept_links: bool = False,
         no_translator: bool = False,
+        hash_aliases: Mapping[str, str] | None = None,
     ) -> None:
         """第二层: 写这次刮削的判定、逐站结论与每个库值的来源. 写失败只记 error, 不挡刮削, 指针不更新 (自检会列出这部片)."""
         store = lineage_runtime.get_store()
@@ -2021,6 +2041,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep_links=PartsScope.of(payload).keep_links or kept_links,
                 translations=translations,
                 keep_translations=no_translator,
+                hash_aliases=hash_aliases,
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:

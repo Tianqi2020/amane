@@ -44,7 +44,9 @@ from ..crawlers.preferred_id import (
 from ..db.models import IdentityResolution, IdentityReviewStatus
 from ..db.raw_archive import payload_sha256
 from ..lineage import runtime as lineage_runtime
+from ..lineage.first_layer import FirstLayer, match_first_layer
 from ..lineage.store import JUDGMENTS, VALUES, VERDICTS
+from ..sources import runtime as sources_runtime
 
 if TYPE_CHECKING:
     from ..crawlers.models import SearchHint
@@ -144,6 +146,7 @@ def verified_content_ids(
     fresh_sites: Collection[str] = (),
     judgment: Mapping[str, Any] | None = None,
     hint: SearchHint | None = None,
+    first_layer: Mapping[str, str] | None = None,
 ) -> dict[str, VerifiedId]:
     """站名 (``r18dev`` / ``dmm``) -> 已核实的 content_id 与依据; 判据见模块说明. 纯函数."""
     if identity_doubted or manual_external_ids or "external_ids" in locked_fields:
@@ -188,7 +191,8 @@ def verified_content_ids(
             by_key.get(k) is not None
             and by_key[k].get("verdict") in _TRUSTED_VERDICTS
             and tight_runtime(by_key[k].get("site_runtime"), duration)
-            and by_key[k].get("payload_sha256") == payload_sha256(usable[k])
+            # 第二层记的是第一层原来那份的哈希 (``lineage/first_layer.py``), 旧记录是按 ``raw`` 现算的
+            and by_key[k].get("payload_sha256") in (payload_sha256(usable[k]), (first_layer or {}).get(k))
             for k in keys
         )
         value = next((str(usable[k]["external_id"]).strip() for k in keys if usable[k].get("external_id")), cid)
@@ -233,6 +237,13 @@ async def library_preferred_ids(
     except Exception:  # 第二层是旁路, 读不到就不给偏好
         logger.warning("preferred content_id: lineage unreadable, skipped", metadata_id=meta.id, exc_info=True)
         return {}
+    try:
+        matched = await match_first_layer(
+            sources_runtime.get_store(), meta.raw, metadata_id=meta.id, number=meta.number, by_number=False
+        )
+    except Exception:
+        logger.warning("preferred content_id: sources unreadable", metadata_id=meta.id, exc_info=True)
+        matched = FirstLayer()
     manual = any(row.get("origin") == "manual" for row in values)
     reviews = await repo.list_identity_reviews_of_metadata(meta.id)
     found_ids = verified_content_ids(
@@ -247,6 +258,7 @@ async def library_preferred_ids(
         fresh_sites=fresh_sites,
         judgment=judgment,
         hint=hint,
+        first_layer=matched.resolved,
     )
     # (fork, A1) 以前这里还有「反证复核」: 用旧 NFO 的商品链接当另一方, 判定旧 NFO 那部胜出时把钉住的 cid 换成 NFO 链接里的编号.
     # 旧 NFO 不是可信来源 (用户 2026-12-19), 这段已删; 钉住的编号只由已核实的网上证据决定.

@@ -237,6 +237,8 @@ class Comparison:
     采用 (离线刮削) 时补记."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
+    stale_hashes: list[str] = field(default_factory=list)
+    """(fork) 现行第二层记录里第一层找不到的快照哈希 (按 ``raw`` 现算、而第一层有原来那一份): 字段没变也要采用, 写库刮削才会改记."""
     stale_costars: list[str] = field(default_factory=list)
     """库里还留着的待审共演行里括号不配对的名字 (旧规则拆开的括号残段): 影片字段没变也要采用, 写库刮削整组替换共演记录才会换掉它们 (并清掉只靠它们保护的空演员)."""
 
@@ -305,6 +307,7 @@ def compare(
     materialized: Materialized | None = None,
     stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     stale_costar_names: Sequence[str] = (),
+    stale_hashes: Collection[str] = (),
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
@@ -366,6 +369,7 @@ def compare(
             - {(item.get("start"), item.get("masked")) for item in stored_unmask.get(name, ())}
         )
     result.stale_costars = sorted(set(stale_costar_names))
+    result.stale_hashes = sorted(set(stale_hashes))  # (fork)
     if (
         result.changed
         or result.source_changes
@@ -373,6 +377,7 @@ def compare(
         or result.identity_marks
         or result.unmask_records
         or result.stale_costars
+        or result.stale_hashes
     ):
         result.status = "differs"
     elif labels:
