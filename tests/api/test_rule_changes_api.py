@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.db.repos.processing_holds import HoldEntry
 from amane.db.models import Actor, Metadata, Task, TaskStatus, TaskType
 from amane.lineage import recompute as store_api
 from amane.lineage.rule_changes import (
@@ -114,6 +115,18 @@ async def test_movie_pending_counts_by_last_judgment(client: HttpxClient, app: F
 
     (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_MOVIE,))
     assert (status.total, status.pending) == (4, 2)  # OLD-001 与 NONE-001
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_paused_movies_are_not_counted_as_waiting_for_a_rerun(client: HttpxClient, app: FastAPI) -> None:
+    """(fork) 暂停处理的片重算会跳过: 不进总数与「没重跑」, 另给部数."""
+    runtime = app.state.runtime
+    await _movie(app, "NONE-001", judged_at=None)
+    await _movie(app, "HELD-001", judged_at=None)
+    await runtime.repo.add_processing_holds([HoldEntry("HELD-001")], initialize=True)
+
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_MOVIE,))
+    assert (status.total, status.pending, status.paused) == (1, 1, 1)
 
 
 @pytest.mark.asyncio(loop_scope="function")
