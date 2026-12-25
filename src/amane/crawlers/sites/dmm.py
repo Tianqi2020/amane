@@ -21,6 +21,7 @@ from ...net.errors import FailureReason, SourceError, parse_detail
 from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
+from ...utils.trailer_quality import DMM_WIDE_TIERS  # (fork)
 from .. import partial
 from ..base import Crawler, CrawlerProfile
 from ..editions import (
@@ -1557,7 +1558,7 @@ class DmmCrawler(Crawler):
 
         release = _dmm_release_date(data.startDeliveryAt)
         sample_movie = data.sampleMovie
-        trailer_url = self._derive_fanza_trailer(sample_movie.url) if sample_movie else None
+        trailer_urls = self._derive_fanza_trailers(sample_movie.url) if sample_movie else []
 
         play_info = data.playInfo
         runtime = int(play_info.duration / 60) if play_info and play_info.duration else None
@@ -1578,7 +1579,7 @@ class DmmCrawler(Crawler):
             plot=data.description or None,
             poster_urls=[data.packageImage] if data.packageImage else [],
             thumb_urls=[data.packageLargeImage] if data.packageLargeImage else [],
-            trailer_urls=[trailer_url] if trailer_url else [],
+            trailer_urls=trailer_urls,
             score=data.reviewSummary.averagePoint if data.reviewSummary else None,
             score_max=_SCORE_MAX,
             score_count=data.reviewSummary.reviewerCount if data.reviewSummary else None,
@@ -1821,13 +1822,14 @@ class DmmCrawler(Crawler):
             return None
 
     @staticmethod
-    def _derive_fanza_trailer(hls_url: str) -> str | None:
-        # HLS playlist → litevideo 直链 MP4: 换路径并把 playlist.m3u8 换成 {cid}_sm_w.mp4.
+    def _derive_fanza_trailers(hls_url: str) -> list[str]:
+        # HLS playlist → litevideo 直链 MP4: 换路径并把 playlist.m3u8 换成 {cid}_{档}_w.mp4.
+        # (fork) 接口不说有哪几档: 从高到低全列出, 下载时按序尝试, 命中即停.
         if not hls_url:
-            return None
+            return []
         mp4_url = hls_url.replace("hlsvideo", "litevideo")
         cid_match = re.search(r"/([^/]+)/playlist\.m3u8", mp4_url)
         if not cid_match:
-            return None
+            return []
         cid = cid_match.group(1)
-        return mp4_url.replace("playlist.m3u8", f"{cid}_sm_w.mp4")
+        return [mp4_url.replace("playlist.m3u8", f"{cid}_{tier}_w.mp4") for tier in DMM_WIDE_TIERS]

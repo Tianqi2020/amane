@@ -9,9 +9,9 @@ class StopReason(StrEnum):
     """整个任务停下来的原因 (下次运行从现状重新计算, 接着做)."""
 
     LOGIN_REQUIRED = "login_required"
-    """页面要求登录 / 会员接口显示未登录: 需要用户在登录窗口里重新登录."""
+    """页面要求登录 / 会员接口显示未登录."""
     CHALLENGE_REQUIRED = "challenge_required"
-    """Cloudflare 人机验证 60 秒内没过: 需要用户在登录窗口里过一次验证."""
+    """Cloudflare 人机验证 60 秒内没过."""
     BROWSER_BUSY = "browser_busy"
     """登录窗口正占用浏览器配置目录, 本次跳过."""
     BROWSER_UNAVAILABLE = "browser_unavailable"

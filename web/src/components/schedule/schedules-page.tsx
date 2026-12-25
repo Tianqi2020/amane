@@ -29,6 +29,11 @@ import { ROUTINE_TYPES } from "@/lib/exhaustive-maps";
 const CREATE_FORM_ID = "schedule-create-form";
 const EDIT_FORM_ID = "schedule-edit-form";
 
+/** (fork) 新建时默认不启用的类型 (与后端 `schedules.py` 一致). */
+const DISABLED_BY_DEFAULT: ReadonlySet<string> = new Set(["actor_refresh", "series_refresh"]);
+/** (fork) 新建表单的预填值: 海报超分默认只在夜里跑. */
+const TYPE_DEFAULTS = { poster_upscale: { window_start: "02:00", window_end: "08:00" } };
+
 /** 供选择器与预填使用的本机时间表达式: 旧计划 (cron_local 为假) 的 UTC 表达式先换算. */
 function displayCron(schedule: ScheduleResponse): string {
   return schedule.cron_local ? schedule.cron : utcExpressionToLocal(schedule.cron);
@@ -266,6 +271,7 @@ export function SchedulesPage() {
             types={ROUTINE_TYPES}
             defaultType={initialSubmission?.type ?? "cleanup"}
             initialSubmission={initialSubmission}
+            typeDefaults={TYPE_DEFAULTS}
             active={createOpen}
             schemaQuery={getScheduleSchemaOptions()}
             saving={createMutation.isPending}
@@ -294,13 +300,16 @@ export function SchedulesPage() {
                 body: {
                   name: name.trim() || null,
                   cron: cron.trim(),
-                  // (fork) 新建「更新演员资料」默认停用, 由用户在列表里打开; 复制已有计划时沿用开关.
+                  // (fork) 新建「更新演员资料」「刷新系列清单」默认停用, 由用户在列表里打开; 复制已有计划时沿用开关.
                   enabled:
-                    initialSubmission == null && submission.type === "actor_refresh"
+                    initialSubmission == null && DISABLED_BY_DEFAULT.has(submission.type)
                       ? false
                       : enabled,
                   // Schema 表单产出松散 Record; 此处桥接到 OpenAPI submission 联合.
-                  submission: submission as ScheduleCreateRequest["submission"],
+                  // (fork) 海报超分清空时间窗时显式发 null, 否则后端会按默认值补上.
+                  submission: (submission.type === "poster_upscale"
+                    ? { window_start: null, window_end: null, ...submission }
+                    : submission) as ScheduleCreateRequest["submission"],
                 },
               });
             }}

@@ -267,6 +267,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
             self._report = applier.report
             if payload.undo_batch is not None:
                 report = await applier.undo(payload.undo_batch)
+            elif not await applier.recover():
+                report = applier.report
             else:
                 await ensure_rules(self._ctx.repo, classifier, latest.rules_fp)
                 plan = await current_plan(
@@ -283,6 +285,9 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
             await api.close()
         self._ctx.forget_login(report.stopped)
         error = _failure_text(report.stopped, report.error)
+        if error is None and report.unreturned:
+            first = next((text for text in report.problems if "没搬回" in text), "")
+            error = f"撤销没做完: {report.unreturned} 步没搬回. {first}".strip()
         return TaskResult(error is None, result=_apply_result(report, payload.undo_batch), error=error)
 
     def failure_result(self, payload: Cloud115ApplyPayload) -> Cloud115ApplyResult | None:

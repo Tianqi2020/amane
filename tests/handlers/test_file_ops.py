@@ -1127,7 +1127,8 @@ async def test_nfo_has_definition_tag(resource_store: ResourceStore, tmp_path: P
         (None, [], None, None, None, None),
         (23.976, [], None, None, "帧率:24fps", None),
         (59.94, [], (1920, 1080), None, "帧率:60fps", None),  # 2D 不猜测 3D
-        (30.0, ["VR"], (3840, 1920), None, "帧率:30fps", "FSBS"),  # VR 且宽高比 2:1 推导
+        (30.0, ["VR"], (3840, 1920), None, "帧率:30fps", None),  # 程序猜的不写 (用户 12-08: 手动选)
+        (30.0, ["VR"], (3840, 1920), StereoFormat.FSBS, "帧率:30fps", "FSBS"),  # 手动选的写
         (30.0, ["VR"], (1920, 1080), None, "帧率:30fps", None),  # 比例不像立体
         (30.0, ["VR"], (3840, 1920), StereoFormat.NONE, "帧率:30fps", None),  # 手动 NONE 不写
         (30.0, [], None, StereoFormat.HTAB, "帧率:30fps", "HTAB"),  # 手动值不依赖 VR

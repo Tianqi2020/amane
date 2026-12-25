@@ -51,6 +51,8 @@ class LedgerEntry:
     last_error: str | None = None
     delete_confirmed: bool = False
     updated_at: datetime | None = None
+    owned_pending: bool | None = None
+    watched_pending: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +86,8 @@ def _entry(row: JavlibrarySyncEntry) -> LedgerEntry:
         last_error=row.last_error,
         delete_confirmed=row.delete_confirmed,
         updated_at=row.updated_at,
+        owned_pending=row.owned_pending,
+        watched_pending=row.watched_pending,
     )
 
 
@@ -149,6 +153,8 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
             row.owned = entry.owned
             row.watched = entry.watched
             row.synced_at = entry.synced_at
+            row.owned_pending = entry.owned_pending
+            row.watched_pending = entry.watched_pending
             row.last_error = entry.last_error
             row.delete_confirmed = entry.delete_confirmed
             row.updated_at = datetime.now(UTC)

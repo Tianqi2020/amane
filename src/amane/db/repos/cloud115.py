@@ -153,6 +153,7 @@ class BatchSummary:
     done: int
     undone: int
     undo_failed: int
+    pending: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -815,6 +816,33 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             await session.refresh(op)
             return op
 
+    async def cloud115_confirm_op(self, op_id: int, *, file_id: str) -> None:
+        """「将做」的一步做成了. ``file_id``: 新建文件夹要到做成后才知道."""
+        async with self._write_session() as session:
+            op = await session.get(Cloud115Op, op_id)
+            if op is not None:
+                op.status = Cloud115OpStatus.DONE
+                op.file_id = file_id
+                op.error = None
+                session.add(op)
+                await session.commit()
+
+    async def cloud115_drop_op(self, op_id: int) -> None:
+        """「将做」的一步确实没做成, 不留记录."""
+        async with self._write_session() as session:
+            op = await session.get(Cloud115Op, op_id)
+            if op is not None and op.status == Cloud115OpStatus.PENDING:
+                await session.delete(op)
+                await session.commit()
+
+    async def cloud115_pending_ops(self, batch: int | None = None) -> list[Cloud115Op]:
+        """「将做」还没落定的步骤 (旧的在前); ``batch`` 为空时全部批次."""
+        query = select(Cloud115Op).where(col(Cloud115Op.status) == Cloud115OpStatus.PENDING.value)
+        if batch is not None:
+            query = query.where(col(Cloud115Op.batch) == batch)
+        async with self._session() as session:
+            return list((await session.exec(query.order_by(col(Cloud115Op.id)))).all())
+
     async def cloud115_ops(self, batch: int) -> list[Cloud115Op]:
         async with self._session() as session:
             return list(
@@ -871,6 +899,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                     done=statuses.get(Cloud115OpStatus.DONE, 0),
                     undone=statuses.get(Cloud115OpStatus.UNDONE, 0),
                     undo_failed=statuses.get(Cloud115OpStatus.UNDO_FAILED, 0),
+                    pending=statuses.get(Cloud115OpStatus.PENDING, 0),
                 )
             )
         return summaries

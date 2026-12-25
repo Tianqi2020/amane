@@ -129,8 +129,8 @@ class TestSchedules:
             "library_id": 2,
             "media_file_ids": None,
             "limit": 30,
-            "window_start": None,
-            "window_end": None,
+            "window_start": "02:00",
+            "window_end": "08:00",
             "deadline": None,
             "force": False,
         }
@@ -216,3 +216,23 @@ class TestSchedules:
                 "schedules", json={"cron": "0 * * * *", "submission": {"type": "rescrape", "targets": []}}
             )
         ).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_new_series_refresh_is_disabled_and_poster_upscale_has_night_window(client: AsyncClient) -> None:
+    """(fork) 系列清单刷新的定时任务建好但不启用 (用户 12-09); 海报超分默认 02:00-08:00 (用户 12-10)."""
+
+    async def create(**submission: object) -> dict:
+        response = await client.post("schedules", json={"cron": "0 2 * * *", "submission": submission})
+        assert response.status_code == 201
+        return response.json()
+
+    assert (await create(type="series_refresh"))["enabled"] is False
+    poster = await create(type="poster_upscale")
+    assert poster["enabled"] is True
+    assert (poster["payload"]["window_start"], poster["payload"]["window_end"]) == ("02:00", "08:00")
+    # 自己给的 (含清空) 照给的.
+    cleared = await create(type="poster_upscale", window_start=None, window_end=None)
+    assert cleared["payload"]["window_start"] is None
+    own = await create(type="poster_upscale", window_start="01:00", window_end="05:00")
+    assert own["payload"]["window_start"] == "01:00"

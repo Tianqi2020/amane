@@ -62,6 +62,11 @@ _ASSUMED_KEEP_ALIVE_SECONDS = 300.0
 
 _TIMEOUT = httpx2.Timeout(5.0, connect=3.0)
 
+#: (fork) 发完卸载请求后查 ``/api/ps`` 的次数与间隔: 到上限还在 (或查不到) 就按显卡被占着处理.
+_UNLOAD_CHECKS = 30
+_UNLOAD_CHECK_SECONDS = 1.0
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+
 
 class OllamaApi(Protocol):
     async def loaded_models(self) -> list[str] | None:
@@ -77,14 +82,25 @@ class HttpOllamaApi:
         self._origin = f"{parts.scheme}://{parts.netloc}"
         self.expires: dict[str, datetime] = {}
         """最近一次 ``loaded_models`` 里各模型的 ``expires_at`` (有的话)."""
+        self.unreachable = False
+        """(fork) 最近一次 ``loaded_models`` 是超时 / 中途断开 / 服务端出错 (查不到状态).
+
+        「答了但不是 Ollama」和「连接被拒」(没有程序在听, 即 Ollama 没开, 不占显存) 都不算."""
 
     async def loaded_models(self) -> list[str] | None:
+        self.unreachable = False
         try:
             # 本机 / 局域网服务, 不走代理.
             async with httpx2.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
                 resp = await client.get(f"{self._origin}/api/ps")
+            self.unreachable = resp.status_code >= 500
             data = resp.json() if resp.status_code == 200 else None
-        except httpx2.HTTPError, ValueError:
+        except httpx2.ConnectError:
+            return None
+        except httpx2.HTTPError:
+            self.unreachable = True
+            return None
+        except ValueError:
             return None
         models = data.get("models") if isinstance(data, dict) else None
         if not isinstance(models, list):
@@ -108,7 +124,8 @@ class HttpOllamaApi:
 
     async def unload(self, model: str) -> None:
         async with httpx2.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
-            await client.post(f"{self._origin}/api/generate", json={"model": model, "keep_alive": 0})
+            resp = await client.post(f"{self._origin}/api/generate", json={"model": model, "keep_alive": 0})
+        resp.raise_for_status()  # (fork)
 
 
 class GuardState(StrEnum):
@@ -122,12 +139,32 @@ class GuardState(StrEnum):
 class GuardOutcome:
     state: GuardState
     unloaded: list[str] = field(default_factory=list)
+    detail: str | None = None
+    """(fork) 因卸载没成功而按忙处理时的原因, 给任务结果看."""
+
+
+async def _still_loaded(api: OllamaApi, models: list[str], sleep: Callable[[float], Awaitable[None]]) -> str | None:
+    """(fork) 卸载请求发出后等模型真的从 ``/api/ps`` 消失. 消失返回 None, 否则返回原因."""
+    reason = ""
+    for attempt in range(_UNLOAD_CHECKS):
+        if attempt:
+            await sleep(_UNLOAD_CHECK_SECONDS)
+        loaded = await api.loaded_models()
+        if loaded is None:
+            reason = "查不到 Ollama 的状态, 无法确认模型已从显存卸载"
+            continue
+        remaining = [model for model in models if model in loaded]
+        if not remaining:
+            return None
+        reason = f"已请求卸载, 但模型仍在显存里: {', '.join(remaining)}"
+    return reason
 
 
 async def clear_gpu(
     api: OllamaApi,
     translation_busy: Callable[[], Awaitable[bool]],
     recently_used: Callable[[OllamaApi, list[str]], bool] = lambda _api, _models: False,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> GuardOutcome:
     models = await api.loaded_models()
     if not models:
@@ -140,8 +177,11 @@ async def clear_gpu(
             await api.unload(model)
         except (httpx2.HTTPError, OSError) as exc:
             logger.warning("ollama unload failed", model=model, error=str(exc))
-            return GuardOutcome(GuardState.BUSY, unloaded)
+            return GuardOutcome(GuardState.BUSY, unloaded, f"卸载模型 {model} 的请求失败: {exc}")
         unloaded.append(model)
+    if (reason := await _still_loaded(api, models, sleep)) is not None:  # (fork)
+        logger.warning("ollama unload not confirmed", models=models, reason=reason)
+        return GuardOutcome(GuardState.BUSY, detail=reason)
     logger.info("ollama models unloaded before upscaling", models=unloaded)
     return GuardOutcome(GuardState.FREE, unloaded)
 
@@ -171,6 +211,8 @@ class GpuGate:
         self._sleep = sleep
         self._poll = poll_seconds
         self._last_expiry: dict[str, datetime] = {}
+        self.busy_detail: str | None = None
+        """(fork) 最近一次 ``wait`` 停下时, 查不到状态 / 卸载没成功的原因."""
 
     async def translation_busy(self) -> bool:
         """有 (不在 ``_NON_LLM_TASKS`` 里的) 任务排队或在跑."""
@@ -205,15 +247,20 @@ class GpuGate:
 
     async def wait(self, deadline: datetime | None, unloaded: list[str]) -> str | None:
         """None = 可以继续; 否则是该停下的原因 ``"gpu_busy"`` / ``"deadline"``."""
+        self.busy_detail = None
         llm = self._config.llm
         if not llm.enabled:
             return None
         api = self._factory(llm.base_url)
         while True:
-            outcome = await clear_gpu(api, self.translation_busy, self.recently_used)
+            outcome = await clear_gpu(api, self.translation_busy, self.recently_used, self._sleep)
             unloaded.extend(m for m in outcome.unloaded if m not in unloaded)
+            self.busy_detail = outcome.detail
             if outcome.state is GuardState.FREE:
-                return None
+                # (fork) 翻译模型就在本机而查不到状态: 可能正占着显卡, 不能当空闲
+                if not (getattr(api, "unreachable", False) and urlsplit(llm.base_url).hostname in _LOCAL_HOSTS):
+                    return None
+                self.busy_detail = "查不到本机 Ollama 的状态 (超时或出错), 不能确认显卡空着"
             if self._config.worker.concurrency <= 1:
                 return "gpu_busy"
             if deadline is None:

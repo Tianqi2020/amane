@@ -57,6 +57,8 @@ export interface DiscriminatedSchemaFormProps<T extends string, TQueryKey extend
   types: readonly T[];
   defaultType: T;
   initialSubmission?: Readonly<Record<string, unknown>> & { type: T };
+  /** (fork) 各类型的预填值, 盖在 schema 默认值上; 有同类型的 `initialSubmission` 时不用. */
+  typeDefaults?: Readonly<Partial<Record<T, Record<string, unknown>>>>;
   /** When false, schema query is disabled (e.g. modal closed). */
   active?: boolean;
   /**
@@ -89,6 +91,7 @@ export function DiscriminatedSchemaForm<T extends string, TQueryKey extends Quer
   types,
   defaultType,
   initialSubmission,
+  typeDefaults,
   active = true,
   schemaQuery,
   i18nPrefix = "tasks:submit",
@@ -128,8 +131,10 @@ export function DiscriminatedSchemaForm<T extends string, TQueryKey extends Quer
   const initialValues = useMemo(() => {
     if (!variantSchema) return {};
     const defaults = defaultsFromSchema(variantSchema);
-    return initialSubmission?.type === type ? { ...defaults, ...initialSubmission } : defaults;
-  }, [initialSubmission, type, variantSchema]);
+    return initialSubmission?.type === type
+      ? { ...defaults, ...initialSubmission }
+      : { ...defaults, ...typeDefaults?.[type] };
+  }, [initialSubmission, type, typeDefaults, variantSchema]);
 
   function handleSave(values: Record<string, unknown>) {
     if (!variantSchema) return;

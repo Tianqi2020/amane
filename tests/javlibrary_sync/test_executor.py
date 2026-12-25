@@ -791,3 +791,181 @@ async def test_wanted_list_keeps_first_seen_and_drops_unwanted(repo: Repository)
     assert total == 2 and {row.number for row in second} == {"W-2", "W-3"}
     assert (report.wanted_added, report.wanted_removed) == (1, 1)
     assert {row.number: row.first_seen_at for row in second}["W-2"] == first_seen["W-2"]
+
+
+# --- 写成功但没记账 (应答丢失 / 记账前进程被杀): 写前先记「准备写」, 下次按账号现状核实 ---
+
+
+class LostReply(FakeGateway):
+    """写请求生效 (``applied``) 或没生效, 然后按 ``error`` 失败; ``lose`` 里的写接口 id 才这样."""
+
+    lose: frozenset[str] = frozenset()
+    applied = True
+    error: BaseException = ItemFailed("timeout")
+
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+        if ajax_id not in self.lose:
+            await super().write(kind, ajax_id, add=add, video_code=video_code)
+            return
+        if self.applied:
+            await super().write(kind, ajax_id, add=add, video_code=video_code)
+        raise self.error
+
+
+async def _nothing_played() -> set[str]:
+    return set()
+
+
+async def _sync(repo: Repository, gateway: FakeGateway, **kw: Any) -> None:
+    """只看「拥有」的一次同步."""
+    kw.setdefault("played_numbers", _nothing_played)
+    await _executor(repo, gateway, Clock(), _cfg(include_deleted=True), **kw).run()
+
+
+@pytest.mark.parametrize(
+    ("lost", "error"),
+    [
+        ("1", ItemFailed("timeout")),  # 本次运行第一部 (还没核对过)
+        ("2", ItemFailed("timeout")),  # 核对过之后的
+        ("1", asyncio.CancelledError()),  # 写成后、记账前进程没了
+        ("2", asyncio.CancelledError()),
+        ("1", SyncStopped(StopReason.UNREACHABLE)),
+    ],
+)
+async def test_a_write_that_took_effect_without_a_reply_is_recorded_next_run(
+    repo: Repository, lost: str, error: BaseException
+) -> None:
+    await _film(repo, "AAA-001", ajax_id="1")
+    await _film(repo, "BBB-002", ajax_id="2")
+    gateway = LostReply(site={"AAA-001": "1", "BBB-002": "2"})
+    gateway.lose, gateway.error = frozenset({lost}), error
+    number = {"1": "AAA-001", "2": "BBB-002"}[lost]
+
+    if isinstance(error, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await _sync(repo, gateway)
+    else:
+        await _sync(repo, gateway)
+    assert (await repo.javlibrary_ledger())[number].owned is None
+    gateway.lose = frozenset()
+    await _sync(repo, gateway)
+
+    row = (await repo.javlibrary_ledger())[number]
+    assert row.owned is True and row.owned_pending is None
+    assert row.synced_at is not None and row.last_error is None
+    assert [w for w in gateway.writes if w[1] == lost] == [(OWN, lost, True)]  # 没有重复写
+
+    await _sync(repo, gateway, deleted_numbers=_evidence(number))  # 影片记录还在: 不算删除
+    assert gateway.state[number] == {OWN}
+
+
+async def test_a_recovered_add_is_undone_when_the_film_is_deleted(repo: Repository) -> None:
+    await repo.javlibrary_ledger_save(
+        LedgerEntry(number="DEL-001", ajax_id="9", page_number="DEL-001", owned_pending=True)
+    )
+    gateway = FakeGateway(site={"DEL-001": "9"}, owned=["DEL-001"])  # 上次写成了, 之后片删了
+
+    await _sync(repo, gateway, deleted_numbers=_evidence("DEL-001"))
+
+    assert gateway.writes == [(OWN, "9", False)]
+
+
+async def test_a_removal_that_took_effect_without_a_reply_is_recorded_next_run(repo: Repository) -> None:
+    await repo.javlibrary_ledger_save(
+        LedgerEntry(number="DEL-001", ajax_id="9", page_number="DEL-001", owned=True, watched=True)
+    )
+    gateway = LostReply(site={"DEL-001": "9"}, owned=["DEL-001"], watched=["DEL-001"])
+    gateway.lose = frozenset({"9"})
+
+    await _sync(repo, gateway, deleted_numbers=_evidence("DEL-001"))
+    assert (await repo.javlibrary_ledger())["DEL-001"].owned_pending is False
+    gateway.state["DEL-001"] = {WATCH}
+    await _sync(repo, gateway, deleted_numbers=_evidence("DEL-001"))
+
+    row = (await repo.javlibrary_ledger())["DEL-001"]
+    assert (row.owned, row.owned_pending) == (False, None)
+    gateway.state["DEL-001"].add(OWN)  # 之后用户自己又标上
+    gateway.lose = frozenset()
+    gateway.writes.clear()
+    await _sync(repo, gateway, deleted_numbers=_evidence("DEL-001"))
+    assert gateway.writes == []
+
+
+async def test_a_write_that_did_not_take_effect_is_written_again(repo: Repository) -> None:
+    await _film(repo, "AAA-001", ajax_id="1")
+    gateway = LostReply(site={"AAA-001": "1"})
+    gateway.lose, gateway.applied = frozenset({"1"}), False
+
+    await _sync(repo, gateway)
+    row = (await repo.javlibrary_ledger())["AAA-001"]
+    assert (row.owned, row.owned_pending) == (None, True)
+    gateway.lose = frozenset()
+    await _sync(repo, gateway)
+
+    assert gateway.writes == [(OWN, "1", True)]
+    row = (await repo.javlibrary_ledger())["AAA-001"]
+    assert (row.owned, row.owned_pending) == (True, None)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ItemFailed("site_error_-2"),
+        ItemFailed("http_404"),
+        SyncStopped(StopReason.LOGIN_LOST),
+        SyncStopped(StopReason.WRITE_REJECTED),
+        SyncStopped(StopReason.BUDGET_EXHAUSTED),
+    ],
+)
+async def test_a_mark_the_user_sets_after_our_rejected_write_is_not_ours(
+    repo: Repository, error: BaseException
+) -> None:
+    await _film(repo, "AAA-001", ajax_id="1")
+    gateway = LostReply(site={"AAA-001": "1"})
+    gateway.lose, gateway.applied, gateway.error = frozenset({"1"}), False, error
+
+    await _sync(repo, gateway)
+    assert (await repo.javlibrary_ledger())["AAA-001"].owned_pending is None
+    gateway.state["AAA-001"] = {OWN}  # 用户自己标的
+    gateway.lose = frozenset()
+    await _sync(repo, gateway)
+
+    assert (await repo.javlibrary_ledger())["AAA-001"].owned is None
+
+
+async def test_a_pending_write_that_did_not_show_up_is_forgotten_even_without_a_new_write(repo: Repository) -> None:
+    """准备写的没在账号上出现, 之后也不打算再写 (没播放了): 清掉, 用户以后手工标的不认作我们的."""
+    await _film(repo, "AAA-001", ajax_id="1")
+    await repo.javlibrary_ledger_save(
+        LedgerEntry(number="AAA-001", ajax_id="1", page_number="AAA-001", owned=True, watched_pending=True)
+    )
+    gateway = FakeGateway(site={"AAA-001": "1"}, owned=["AAA-001"])
+
+    await _sync(repo, gateway)
+    gateway.state["AAA-001"].add(WATCH)
+    await _sync(repo, gateway)
+
+    row = (await repo.javlibrary_ledger())["AAA-001"]
+    assert (row.watched, row.watched_pending) == (None, None)
+
+
+async def test_marks_the_user_already_had_are_never_taken_over(repo: Repository) -> None:
+    await _film(repo, "AAA-001", ajax_id="1")
+    await repo.javlibrary_ledger_save(LedgerEntry(number="AAA-001", ajax_id="1", page_number="AAA-001"))
+    gateway = FakeGateway(site={"AAA-001": "1"}, owned=["AAA-001"])
+
+    await _sync(repo, gateway)
+
+    assert gateway.writes == []
+    assert (await repo.javlibrary_ledger())["AAA-001"].owned is None
+
+
+async def test_a_successful_write_leaves_nothing_pending(repo: Repository) -> None:
+    await _film(repo, "AAA-001", ajax_id="1")
+    await _film(repo, "BBB-002", ajax_id="2")
+    gateway = FakeGateway(site={"AAA-001": "1", "BBB-002": "2"})
+
+    await _executor(repo, gateway, Clock()).run()
+
+    for row in (await repo.javlibrary_ledger()).values():
+        assert (row.owned, row.watched, row.owned_pending, row.watched_pending) == (True, True, None, None)

@@ -71,7 +71,7 @@ JAVDB_LOGIN_PROBE = LoginProbe(
 _SIGNIN = 'form[action="/auth/signin"]'
 #: 登录页的「登入」表单 (同页还有隐藏的注册表单, 选择器都限定在 signin 表单里). 2026-12-15 用真实登录页核对
 #: (夹具 tests/crawlers/fixtures/javdb/login_form.html). 表单有图形验证码 ``_rucaptcha``, 程序只填账号密码、
-#: 勾「保持登入」并把焦点移到验证码框, 由用户输入验证码后自己点「登入」. 成功以 ``remember_me_token`` 出现为准
+#: 勾「保持登入」并把焦点移到验证码框. 成功以 ``remember_me_token`` 出现为准
 #: (勾了「保持登入」站点才会设; 它也是 ``JAVDB_LOGIN_PROBE`` 的登录 cookie). 账号密码填在站点设置里.
 JAVDB_LOGIN_FORM = LoginForm(
     path="/login",

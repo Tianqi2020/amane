@@ -96,6 +96,7 @@ from ..utils.text import (
     strip_promo_boilerplate,
     strip_title_noise,
 )
+from ..utils.trailer_quality import best_first, trailer_quality  # (fork)
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
@@ -3226,6 +3227,9 @@ def _assemble_url_fields(
                 elif item not in sources:
                     urls.append(item)
                     sources[item] = node.cache_key
+        if dst == "trailer_urls":  # (fork) 跨站先按清晰度从高到低, 看不出的保持字段链顺序
+            urls = best_first(urls)
+            late = sorted(late, key=lambda entry: -(trailer_quality(entry[0]) or 0))
         collected[dst] = (urls, sources, late)
     for dst, (urls, sources, late) in collected.items():
         # 降级 (同作品、不同商品) 的站的封面 / 预告只在别的站都没有时才用; 海报还要看封面: 别的站有封面就留空海报,
