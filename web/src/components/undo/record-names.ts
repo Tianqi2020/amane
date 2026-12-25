@@ -72,8 +72,7 @@ export function useRecordNames() {
     text.replace(/"([^"]*)"|\b(true|false|null)\b/g, (all: string, quoted?: string) => {
       if (quoted === undefined) return all === "null" ? t("undo:emptyValue") : t(`bool.${all}`);
       const option = child(options, quoted);
-      if (typeof option === "string") return option;
-      return /^[a-z0-9]+(_[a-z0-9]+)+$/.test(quoted) ? t("undo:otherValue") : all;
+      return typeof option === "string" ? option : all; // 没有固定叫法的是用户填的, 原样
     });
 
   /** 一段「设置路径 + 说明」; 不是这个样子的 (值里带分号、总项数) 原样. */

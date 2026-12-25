@@ -71,7 +71,7 @@ function serve() {
           item(
             2,
             "config_change",
-            '改设置: name_zh.nfo_series "original" → "zh_reliable"; discard.keys 已改; name_zh.gone.x 1 → 2',
+            '改设置: name_zh.nfo_series "original" → "zh_reliable"; discard.keys 已改; name_zh.gone.x 1 → 2; name_zh.nfo_series "old_folder_name" → "my_own_value"',
           ),
         ],
       });
@@ -101,6 +101,8 @@ describe("修改记录不露内部代号", () => {
     expect(text()).toContain("名称中文版 › 系列 (含合集名) 原名 → 中文版 (只用可靠的, 不用机翻)");
     expect(text()).toContain("弃置 › ");
     expect(text()).toContain("设置项 1 → 2");
+    // 用户自己填的值原样, 不盖成「其他状态」
+    expect(text()).toContain('系列 (含合集名) "old_folder_name" → "my_own_value"');
 
     await act(async () => fireEvent.click(screen.getAllByText("改了什么")[0]));
     await screen.findByText(/已刮削/);
