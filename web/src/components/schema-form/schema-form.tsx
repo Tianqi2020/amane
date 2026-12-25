@@ -132,7 +132,8 @@ interface SchemaFormProps {
   values: Record<string, unknown>;
   /** i18n lookup prefix: "namespace:pathPrefix" (e.g., "settings:fields"). */
   i18nPrefix: string;
-  onSave: (patch: Record<string, unknown>) => void;
+  /** (fork) `patch` 模式带 `onSaved`: 这次提交存成功后调用它, 表单才算自己存成了; 失败、取消不调. */
+  onSave: (patch: Record<string, unknown>, onSaved?: () => void) => void;
   saving: boolean;
   /**
    * Where dirty save/reset actions appear.
@@ -163,11 +164,6 @@ interface SchemaFormProps {
    * 显示在对应字段下; 只用来显示 (不参与校验, 不锁保存按钮); 表单里任何值一变就整体清掉. 表单里找不到的字段忽略 (调用方另行提示).
    */
   serverErrors?: Record<string, string>;
-  /**
-   * (fork) 本表单这个 section 最近一次保存成功的时间 (mutation 的 submittedAt).
-   * 变化后, 服务端新值到达时若表单自提交后没再改过, 就以新值重置表单 (凭据回来是遮蔽占位, 不重置会一直显示未保存).
-   */
-  savedAt?: number;
   /**
    * (fork) 保存接口对补丁做深度合并 (`PATCH /config`): 只提交改了的条目与子字段. 别的接口整字段替换, 不给.
    */
@@ -203,6 +199,9 @@ function DirtyReporter({
 
 const NO_ERRORS: Record<string, string> = {};
 
+/** (fork) 一次提交: 交出去的内容与提交时的服务端值. */
+type Submission = { submitted: Record<string, unknown>; baseline: Record<string, unknown> };
+
 export function SchemaForm({
   schema,
   prefix,
@@ -217,7 +216,6 @@ export function SchemaForm({
   requireOneOf,
   fieldLayout = "stack",
   serverErrors,
-  savedAt,
   deepPatch = false,
   advancedKeys,
   formId: formIdProp,
@@ -312,10 +310,9 @@ export function SchemaForm({
     setAdoptedState(next);
   }, []);
   // (fork) 提交了、还没确认成功的内容, 以及提交时的服务端值.
-  const pendingRef = useRef<{
-    submitted: Record<string, unknown>;
-    baseline: Record<string, unknown>;
-  } | null>(null);
+  const pendingRef = useRef<Submission | null>(null);
+  // (fork) 保存成功的那一次提交. 只认自己交的: 同一 section 别的块存成功、本次被拒或取消, 都不算.
+  const [confirmed, setConfirmed] = useState<Submission | null>(null);
   const seenBaselineRef = useRef(baseline);
   // (fork) 两边都改了的项: 按页面上的值提交, 但要告诉用户别处刚改过.
   const [conflicts, setConflicts] = useState<string[][]>([]);
@@ -340,8 +337,9 @@ export function SchemaForm({
           : markRemovedEntries(properties[field], before, val); // (fork)
       }
       if (Object.keys(patch).length > 0) {
-        pendingRef.current = { submitted: encoded, baseline: seenBaselineRef.current };
-        onSave(patch);
+        const submission = { submitted: encoded, baseline: seenBaselineRef.current };
+        pendingRef.current = submission;
+        onSave(patch, () => setConfirmed(submission));
       }
     },
   });
@@ -380,12 +378,12 @@ export function SchemaForm({
   // 新值到达时按「没动过」跟上; 和保存前完全一样时表单初值根本不变, 也不能一直显示「有未保存的更改」.
   useEffect(() => {
     const pending = pendingRef.current;
-    if (savedAt == null || pending === null) return;
+    if (pending === null || pending !== confirmed) return;
     pendingRef.current = null;
     setConflicts([]);
     if (deepEqual(seenBaselineRef.current, pending.baseline)) setAdopted(pending.submitted);
     else adopt(pending.submitted); // 新值先到了
-  }, [savedAt, adopt, setAdopted]);
+  }, [confirmed, adopt, setAdopted]);
   useEffect(() => {
     if (deepEqual(baseline, seenBaselineRef.current)) return;
     seenBaselineRef.current = baseline;
@@ -409,6 +407,7 @@ export function SchemaForm({
     form.reset(defaultValues);
     seenBaselineRef.current = baseline;
     setAdopted(baseline); // (fork)
+    pendingRef.current = null; // (fork)
     setConflicts([]);
   }, [form, defaultValues, baseline, setAdopted]);
 

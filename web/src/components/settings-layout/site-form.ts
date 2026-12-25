@@ -14,10 +14,10 @@ export interface SiteFormProps {
   site: string;
   /** `scraping` 这一段的当前值. */
   values: Record<string, unknown>;
-  onSave: (section: string, patch: Record<string, unknown>) => void;
+  /** `onSaved` 只在这次提交存成功后调用. */
+  onSave: (section: string, patch: Record<string, unknown>, onSaved?: () => void) => void;
   saving: boolean;
   serverErrors: Record<string, string>;
-  savedAt?: number;
 }
 
 /** 一个站的设置 (`site_config` 的条目) 的 schema. */

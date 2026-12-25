@@ -23,6 +23,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { LibraryCleanupDialog } from "@/components/library/library-cleanup-dialog"; // (fork)
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { confirmOrganize } from "./confirm-organize"; // (fork)
 import { notificationColor } from "@/lib/ui-colors";
 
 interface LibraryActionButtonsProps {
@@ -213,6 +214,25 @@ export function LibraryActionButtons({
       }),
   });
 
+  // (fork) 整理挪的是真实文件: 先问.
+  async function handleOrganize() {
+    let total: number;
+    try {
+      const { data } = await listMedia({
+        query: { library_id: library.id, limit: 1 },
+        throwOnError: true,
+      });
+      total = data.total;
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      });
+      return;
+    }
+    if (await confirmOrganize(t, library.name, total, "library")) organizeMutation.mutate();
+  }
+
   async function handleDelete() {
     const ok = await confirm({
       title: t("deleteLibrary.confirmTitle"),
@@ -241,7 +261,7 @@ export function LibraryActionButtons({
           <Menu.Label>{t("actionGroups.organize")}</Menu.Label>
           <Menu.Item
             leftSection={<IconFolderDown size={16} />}
-            onClick={() => void organizeMutation.mutate()}
+            onClick={() => void handleOrganize()} // (fork)
           >
             {t("organize.tooltip")}
           </Menu.Item>

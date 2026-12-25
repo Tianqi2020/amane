@@ -134,6 +134,16 @@ export function BackupClearNote() {
 }
 
 /** 表名; `表#列` 是有值的行数, `表~lost` 是按条目比出的无故不见. */
+/** (fork) 接口拒绝时回的是代号 (busy / changed), 换成说明. */
+function refusal(
+  t: ReturnType<typeof useTranslation<"dataUsage">>["t"],
+  error: unknown,
+  fallback: string,
+) {
+  const detail = extractErrorMessage(error, fallback);
+  return detail === "busy" || detail === "changed" ? t(`backups.refused.${detail}`) : detail;
+}
+
 function pinTableName(t: ReturnType<typeof useTranslation<"dataUsage">>["t"], key: string) {
   const [table, part] = key.split(/[#~]/);
   const name = t(`backups.tables.${table}`, { defaultValue: table });
@@ -225,7 +235,7 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
           ) : null}
           {error ? (
             <Text size="sm" c={toneColor("danger")}>
-              {extractErrorMessage(error, t("backups.confirmFailed"))}
+              {refusal(t, error, t("backups.confirmFailed"))}
             </Text>
           ) : null}
         </Stack>
@@ -356,7 +366,7 @@ function RemoveSealedButton({ item }: { item: BackupSealedItem }) {
           </Text>
           {error ? (
             <Text size="sm" c={toneColor("danger")}>
-              {extractErrorMessage(error, t("backups.sealed.removeFailed"))}
+              {refusal(t, error, t("backups.sealed.removeFailed"))}
             </Text>
           ) : null}
         </Stack>

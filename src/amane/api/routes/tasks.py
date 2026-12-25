@@ -21,6 +21,7 @@ from ...db.models import (  # (fork)
     TaskType,
     system_cancel_error,
 )
+from ...db.repos.task_transient import without_organize  # (fork)
 from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind, ScrapePart
@@ -737,6 +738,8 @@ async def redo_failed_items(task_id: int, repo: RepoDep, config: ConfigDep) -> T
     payload = (task.result or {}).get(RESULT_REDO_KEY)
     if task.status is not TaskStatus.DONE or not isinstance(payload, dict) or task_retried_by(task) is not None:
         raise HTTPException(status_code=409, detail="这个任务没有可重做的失败项, 或已经重做过")
+    # 重做不带整理 (第一次跑时该整理的已经排过); 是用户按的, 不留记号、不告警.
+    payload = without_organize(task.type, payload, mark=False) or payload
     created = await repo.retry_tasks([task], payloads={task.id: payload})
     return await _to_resp(repo, created[0], config)
 

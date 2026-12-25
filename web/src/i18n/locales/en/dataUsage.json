@@ -587,7 +587,11 @@
       "partlyChecked": "Only movie, video file and actor entries and row counts were compared; other content (such as edited fields) cannot be checked.",
       "notChecked": "It cannot be checked what this backup holds that no other one does."
     },
-    "paused": "Automatic cleanup is paused: backups are only added, never deleted, until it is fixed."
+    "paused": "Automatic cleanup is paused: backups are only added, never deleted, until it is fixed.",
+    "refused": {
+      "busy": "A cleanup or another backup operation is still running; try again when it finishes.",
+      "changed": "What you were looking at is out of date; review the latest content and confirm again."
+    }
   },
   "backfill": {
     "title": "Missing-item lookups",

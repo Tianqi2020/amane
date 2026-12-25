@@ -49,7 +49,10 @@
     "pendingNone": "No pending files"
   },
   "organize": {
-    "tooltip": "Organize"
+    "tooltip": "Organize",
+    "confirm": "Organize",
+    "confirmLibrary": "Files in library \"{{name}}\" will be moved and renamed by the organize template, up to {{num}} of them (unidentified or held files stay). This changes real files on disk.",
+    "confirmSelected": "The selected files in library \"{{name}}\" will be moved and renamed by the organize template, up to {{num}} of them (unidentified or held files stay). This changes real files on disk."
   },
   "imageTrash": {
     "tooltip": "Replaced images trash",
