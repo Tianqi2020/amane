@@ -108,6 +108,16 @@ async def test_rescrape_skips_held_films(
     assert sorted(t.payload["number"] for t in tasks) == [numbers[0], numbers[2]]
 
 
+async def test_rescrape_limit_is_not_used_up_by_held_films(
+    client: AsyncClient, repo: Repository, stop_worker: None, store: SourcesStore
+) -> None:
+    numbers = await _movies(store, repo, 2)
+    await repo.add_processing_holds([HoldEntry(numbers[0])], initialize=True)
+    body = {"category": SNAPSHOT_NO_PAGE_OBSERVED, "site": "sougouwiki_film", "limit": 1}
+    _, tasks = await _run_rescrape(client, repo, body)
+    assert [t.payload["number"] for t in tasks] == [numbers[1]]
+
+
 async def test_rescrape_refuses_unrescrapable_category_and_suspended_or_open_circuit_sites(
     client: AsyncClient, repo: Repository, stop_worker: None, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -46,6 +46,8 @@ class SourcesPagesCheckHandler(TaskHandler[SourcesPagesCheckPayload, SourcesPage
             if item.subject_kind == "movie" and item.metadata_id is not None and item.metadata_id not in seen:
                 seen.add(item.metadata_id)
                 ids.append(item.metadata_id)
+        held = await self._repo.held_metadata_ids(ids)  # 先去掉暂停处理的, 不让它们占 ``limit``
+        ids = [i for i in ids if i not in held]
         active = {
             (str(t.payload.get("number")), str(t.payload.get("variant") or ""))
             for t in await self._repo.find_tasks(

@@ -1,5 +1,6 @@
 """冲突审核「重审」: 按现行规则把已有待审行重新判一遍. 先预估 (只读), 用户确认后才执行; 执行记日志, 可撤销."""
 
+from hashlib import sha256
 from typing import Annotated
 
 import structlog
@@ -187,10 +188,12 @@ async def rejudge_reviews(
         async def estimate() -> RejudgePreviewSnapshot:
             return await estimate_preview(repo, rejudger, payload, freeze=frozen)
 
+        # 热配置指纹: 改了设置就不并入按旧规则算的那次 (重审读的分区可能不触发重建, 所以取全部)
+        settings = sha256(config.hot.model_dump_json().encode()).hexdigest()
         done, task_id = await run_inline(  # (fork) 2 秒内算完直接返回, 否则转后台接着算
             repo,
             runtime.event_bus,
-            key=(kind, payload.model_dump_json(), frozen),
+            key=(kind, payload.model_dump_json(), settings),
             seconds=ASYNC_PREVIEW_SECONDS,
             compute=estimate,
             task_type=TaskType.REVIEW_REJUDGE,
