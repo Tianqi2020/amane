@@ -11,6 +11,7 @@ from sqlalchemy import delete as sqla_delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlmodel.sql.expression import Select
 
 from ...aggregate.actor_identity import (
     FilmCast,
@@ -116,7 +117,7 @@ from .actor_field_reviews import (
 from .actor_overview import delete_overview_records
 from .actor_protections import MANUAL_ID_KIND
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .costars import NFO_SOURCE, actor_has_profile
+from .costars import NFO_SOURCE, actor_has_profile, is_among, page_added_names
 
 if TYPE_CHECKING:  # (fork)
     from ..repository import Repository
@@ -830,7 +831,20 @@ class FacetsRepoMixin(RepositoryMixinBase):
             base = select(Metadata.id, Metadata.number, Metadata.title, Metadata.release).join(
                 MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id)
             )
-            rows = (await session.exec(base.where(col(MetadataActor.actor_id) == actor_id))).all()
+            own = base.where(col(MetadataActor.actor_id) == actor_id).add_columns(
+                page_added_names()
+            )  # sqlmodel 的 select 只标到 4 列
+            stmt = cast("Select[int | None, str, str | None, str | None, str]", own)
+            found = (await session.exec(stmt)).all()
+            # (fork) 只凭演员资料页才补进名单的片不当作品重合: 否则补一次就把那一页「证实」了, 下次拦不住
+            added = {row[0]: [str(n) for n in _json_strings(row[4])] for row in found if _json_strings(row[4])}
+            if added:
+                names = [
+                    *(await session.exec(select(Actor.name).where(col(Actor.id) == actor_id))).all(),
+                    *(await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all(),
+                ]
+                added = {film: who for film, who in added.items() if any(is_among(n, names) for n in who)}
+            rows = [(row[0], row[1], row[2], row[3]) for row in found if row[0] not in added]
             site_titles = dict(
                 (
                     await session.exec(

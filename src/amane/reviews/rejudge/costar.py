@@ -33,6 +33,7 @@ ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
 
 UNBALANCED_REASON = "名字括号不配对, 是旧规则拆开的括号残段, 按缓存重算 (不联网) 后会接回"
 
+_PAGE_REASONS = (CostarReason.PAGE_UNVERIFIED, CostarReason.PAGE_COUNTER)
 _HEADCOUNT_REASONS = frozenset({CostarReason.COUNT_MISMATCH, CostarReason.OFFICIAL_COUNT_MATCHED})
 """(fork) 人数核对 (``aggregate/cast_count.py``) 转出来的待审: 重审不改判, 只做前面的撤回判断."""
 _HEADCOUNT_KEEP_REASON = "片名人数 / 官方名单的人数核对仍拦着, 名单人数变了重刮时会重判"
@@ -133,6 +134,9 @@ class CostarRejudger(RowRejudger):
         if row.reason == CostarReason.POSSIBLE_RENAME:
             # (fork) 是不是名单里某人的改名, 重审只凭这一行定不了 (要看各组名单), 不按 ``judge_costar`` 改判, 名单变了重刮时引擎会重判
             return RejudgeOutcome.KEEP, _RENAME_KEEP_REASON, None
+        if row.reason in _PAGE_REASONS:
+            # (fork) 资料页补人被拦下的: 重审看不到反证, 不按 ``judge_costar`` 改判 (否则会排重刮、又转回待审); 资料或名单变了重刮时引擎重判
+            return RejudgeOutcome.KEEP, "只凭演员资料页、没过补入条件的, 重刮时重判", None
         if row.reason in _HEADCOUNT_REASONS:
             # (fork) 片名人数 / 官方名单的人数核对拦下的: 补不补看名单人数与官方名单, 重审拿不到官方名单是否完整, 不按 ``judge_costar``
             # 判「会补进名单」(否则演员刮完复查会给影片排重刮, 重刮后又转回待审, 每刮一次演员就空转一次); 名单变了重刮时引擎会重判.
