@@ -4,6 +4,7 @@ from urllib.parse import urljoin
 from parsel import Selector
 
 from ...enums import MetadataField, SiteName
+from ...net.errors import FailureReason, SourceError, classify_block
 from ..base import Crawler, CrawlerProfile
 from ..http import capture_response
 from ..login_form import LoginForm
@@ -37,6 +38,8 @@ JAVLIBRARY_LOGIN_FORM = LoginForm(
     success_cookie_names=("userid", "session"),
 )
 
+_NO_RESULT = "搜寻没有结果"
+"""(fork) 检索没有命中时页面上的话."""
 _GENRE_CODE = re.compile(r"[?&]g=([0-9A-Za-z]+)")
 #: 详情页脚本里的写接口影片 id (``var $ajaxid = "585446";``); 与 URL 里的站内编号 (``?v=javmembxy4``) 不是一回事.
 _AJAX_ID = re.compile(r'var\s+\$ajaxid\s*=\s*"(\d+)"')
@@ -109,7 +112,12 @@ class JavLibraryCrawler(Crawler):
                 while len(self._detail_pages) > _DETAIL_PAGE_KEEP:
                     self._detail_pages.pop(next(iter(self._detail_pages)))
                 return [detail_url]
-            return []
+            # (fork) 只有站点明说没有结果、或完整地给了另一个番号的详情页才算「没有」; 半截页 / 出错页按暂时失败, 会再试.
+            if _NO_RESULT in text or (detail_number and canonical):
+                return []
+            raise SourceError(
+                classify_block(text) or FailureReason.EMPTY_RESPONSE, detail="检索页不完整或是出错页", url=url
+            )
 
         # 每个结果只有一个带 href 的链接, 其余 "我想要" 之类没有 href;
         # 链接相对检索页的 /cn/ 目录, 必须按检索 URL 解析, 按基址解析会落到 404.
