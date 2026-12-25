@@ -1,6 +1,7 @@
 """(fork) 影片字段取值的几类取错: 截短标题、同号另一部片、只在库里留着的旧快照、旧 NFO 放行记录、数字前缀普通商品的类型."""
 
 from collections import defaultdict
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +15,7 @@ from amane.aggregate.identity import (
     judge_sites,
     prefix_maker_scope,
 )
-from amane.aggregate.stale import is_identity_released, released_dims
+from amane.aggregate.stale import IDENTITY_MARK, is_identity_released, released_dims
 from amane.aggregate.title_completion import complete_title
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.enums import MetadataField, SiteName
@@ -241,3 +242,47 @@ async def test_links_of_a_rescue_snapshot_read_but_not_used(release: str, linked
         assert (WB in result.metadata.source_urls) is linked
         assert (WB in result.metadata.external_ids) is linked
         cache = {**cache, **result.raw, **result.identity_raw}
+
+
+@pytest.mark.parametrize(("title", "linked"), [("同じ作品の題名", True)])
+@pytest.mark.asyncio
+async def test_links_of_a_rescue_snapshot_first_fetched_online(title: str, linked: bool) -> None:
+    """库里没有快照、兜底站这次联网才取到且没被采用: 当场就记链接, 之后两次重算结果一样."""
+    routes = defaultdict(lambda: [SiteName.DMM, SiteName.JAVBUS, SiteName.WAYBACK_DMM])
+    own = {"release": "2020-01-10", "runtime": 120, "studio": "甲社", "actors": ["青木一子"]}
+    fetched = _meta(title, **own, source_url="https://example.invalid/kept", external_id="kept-1")
+    crawlers = {site: MockCrawler(_meta("同じ作品の題名", **own)) for site in (DMM, BUS)}
+    crawlers[WB] = MockCrawler(fetched)
+    cache: dict = {}
+    seen: list[tuple[bool, bool]] = []
+    for offline in ([], [WB], [WB]):
+        with engine.cache_only_sites(offline):
+            result = await aggregate(
+                SearchQuery("ABC-001"), crawlers, routes, cache=cache, rescue_sites=frozenset({WB})
+            )
+        seen.append((WB in result.metadata.source_urls, WB in result.metadata.external_ids))
+        cache = {**cache, **result.raw, **result.identity_raw}
+    assert seen == [(linked, linked)] * 3
+
+
+def test_refetched_snapshot_is_judged_by_this_run_not_by_the_old_mark() -> None:
+    """库里旧快照带存疑标记、这次重取通过了核对: 按这次的判定记链接; 这次没取到的仍看旧标记."""
+    data = _meta("同じ作品の題名", source_url="https://example.invalid/new", external_id="new-1")
+    marked = {"source_url": "https://example.invalid/old", "external_id": "old-1", IDENTITY_MARK: {"state": "disputed"}}
+    for fetched, expected in (({WB: data}, {WB: "https://example.invalid/new"}), ({}, {})):
+        state = SimpleNamespace(
+            excluded=set(),
+            held=set(),
+            rescue_reports={},
+            demoted=set(),
+            disputed={},
+            anchor_doubted=False,
+            deferred=False,
+            identity_frozen=False,
+            main_sites=set(),
+            edition=None,
+            fetched=fetched,
+            result=SimpleNamespace(source_urls={}, external_ids={}),
+        )
+        engine._keep_stored_refs(state, {WB: marked})  # type: ignore[arg-type]
+        assert state.result.source_urls == expected
