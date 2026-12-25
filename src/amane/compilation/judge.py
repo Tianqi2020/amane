@@ -49,10 +49,19 @@ class _Library:
     def work_of(self, ref: WorkRef) -> AvbaseWork | None:
         return pick_work(ref, self.by_number.get(ref.key, ()))
 
-    def released(self, film: LibraryFilm) -> str | None:
-        """发售日先取站点的: 两部比先后要用同一个口径, 片库里的可能是配信日也可能是 DVD 日期."""
+    def released(self, film: LibraryFilm, listed: str | None = None) -> str | None:
+        """发售日先取站点的: 两部比先后要用同一个口径, 片库里的可能是配信日也可能是 DVD 日期.
+
+        ``listed``: 别的作品的名单里给它写的发售日.
+        """
         work = self.works.get(film.id)
-        return (work.release if work is not None else None) or film.release
+        return (work.release if work is not None else None) or listed or film.release
+
+    def released_as(self, ref: WorkRef) -> str | None:
+        """站点上这个番号的发售日. 没写在名单里、前缀又对不上时, 才用只此一条的那部."""
+        work = self.work_of(ref)
+        guessed = work.release if work is not None else None
+        return (guessed if work is not None and work.prefix == ref.prefix else None) or ref.release or guessed
 
     def listed(self, verdict: ChildrenVerdict | None, release: str | None) -> list[WorkRef]:
         """``release`` 发售的一部作品收录了名单里的哪些 (两部以上才算).
@@ -61,7 +70,7 @@ class _Library:
         错的标签.
         """
         for group in verdict.groups if verdict is not None else ():
-            if self.unchecked is not None and any(ref.key in self.unchecked for ref in group):
+            if self.unchecked is not None and any(ref.release is None and ref.key in self.unchecked for ref in group):
                 return []
             if len(kept := self._not_later(group, release)) > 1:
                 return kept
@@ -77,9 +86,8 @@ class _Library:
 
     def _date_of(self, ref: WorkRef) -> str | None:
         """这个番号自己的发售日. 它是片库某部片的别名时不取那部片的: 站点把后来剪的短片也写成别名."""
-        work = self.work_of(ref)
-        if work is not None and work.release:
-            return work.release
+        if release := self.released_as(ref):
+            return release
         film = self.by_key.get(ref.key)
         return film.release if film is not None and number_key(film.number) == ref.key else None
 
@@ -298,7 +306,10 @@ def _containers(film: LibraryFilm, library: _Library, by_number: Mapping[str, Se
             owner = None  # 自己就收录了几部的不是别人的别名, 关系记在它自己名下
         if owner is not None and page is None and library.unchecked is not None:
             continue
-        released = library.released(owner) if owner is not None else page.release if page is not None else None
+        if owner is None:
+            released = library.released_as(parent)
+        else:
+            released = library.released(owner, parent.release if number_key(owner.number) == parent.key else None)
         if _is_later(library.released(film), released):
             if owner is not None and _is_recut(film, owner):
                 links.append(_member(film, library, parent, 0, LinkBasis.AVBASE))

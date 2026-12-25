@@ -193,7 +193,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 r18dev 重查以前每查一次就追加一行 `page_fetches`, 内容没变也追加 (现在只记 `snapshot_seen`). 「数据」页的第一层历史清理弹窗可以清掉这些存量, 只手动执行, 与 `sources` 的设置和保留期无关.
 
 - **算重复** (与写入端同一口径): `origin_kind = 'db'`、有快照和正文哈希、没有截断、`body_stored = 0`, 且与同 (快照, 方法, 网址) 里 id 紧挨在前的那一行在最终网址、状态码、类型、正文哈希、大小、是否截断、来源种类 / 时间 / 版本 / 详情上全部相同 (NULL 与 NULL 相同); 连续相同的一段留第一行, V1 -> V2 -> V1 的第三行保留. `snapshot_seen`、快照与原文不动.
-- **执行**: `sources/purge.py` 的同一套流程 (写入锁、`.part` 包、读回校验、改名、同一事务写 `purge_log` 并删行), `purge_log.action = 'dedupe'`; 回收包同样能还原、按 `trash.retention_days` 到期; 还原时所属快照已经不在的行不插回 (计入 `skipped` 与 `skipped_missing_snapshot`); 还原后预览会再次列出同一批. 测试模式开着时拒绝. 不读第二层.
+- **执行**: `sources/purge.py` 的同一套流程 (写入锁、`.part` 包、读回校验、改名、同一事务写 `purge_log` 并删行), `purge_log.action = 'dedupe'`; 回收包同样能还原、按 `trash.retention_days` 到期; 还原时所属快照已经不在的行不插回 (计入 `skipped` 与 `skipped_missing_snapshot`); 还原后预览会再次列出同一批. 测试模式开着也能清 (用户 2026-12-25 定: 测试模式保护的是媒体库里的文件, 这里删的是内容完全相同的数据库行; 保留期清理照旧拒绝). 不读第二层.
 - **删前核对**: 打包前、删行前、写记录后的事务里各重算一次; 重复集合变了, 或要删的行带 `superseded_by` / 被别的行指向 / 原文没有保留行引用 / 带 `attempt_id`, 整次中止.
 - **接口**: `POST /sources/duplicate-pages/preview` 与 `POST /sources/duplicate-pages/remove` (带预览的 `page_fetches`、`ids_digest`, 对不上 409).
 

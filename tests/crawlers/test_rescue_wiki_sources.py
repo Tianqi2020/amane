@@ -282,6 +282,18 @@ def _sub_page(*, cast_cell: str = "<a>試験花子</a>／<a>試験二郎子</a>"
     )
 
 
+def _series_page(
+    *, subtitle: str = "II セカンド<br>宣伝の文句！", release: str = "2020-11-20", number: str = "TSTA-123"
+) -> str:
+    """系列页: 系列名是页名, 表里只有副标题."""
+    return (
+        "<html><head><title>試験(秘)クラブ - 素人系総合 wiki</title></head><body><table><tr><th>NO</th><th>PHOTO</th><th>SUBTITLE</th>"
+        "<th>ACTRESS</th><th>RELEASE</th></tr>"
+        f"<tr><td><a>{number}</a></td><td></td><td>{subtitle}</td><td><a>試験花子</a>／<a>試験二郎子</a>ほか</td><td>{release}</td></tr>"
+        "</table></body></html>"
+    )
+
+
 def _actor_page(
     *,
     names: str = "試験花子（てすとはなこ）",
@@ -621,6 +633,53 @@ class TestSougouWikiFilmBySearch:
         )
         meta = await crawler.fetch(_query(publisher=LABEL))
         assert meta is not None and meta.source_url == SUB_URL
+
+    @pytest.mark.parametrize(
+        ("subtitle", "title"),
+        [
+            ("II セカンド<br>宣伝の文句！", "試験(秘)クラブ II セカンド"),
+            ("<a>番外編</a> 競馬場<br/>宣伝", "試験(秘)クラブ 番外編 競馬場"),
+            ("試験（秘）クラブ 3", "試験（秘）クラブ 3"),
+            ("", "試験(秘)クラブ"),
+        ],
+    )
+    def test_series_page_title_is_page_name_and_first_line(self, subtitle: str, title: str) -> None:
+        (row,) = parse_table_page(_series_page(subtitle=subtitle)).rows
+        assert row.title == title and row.series == "試験(秘)クラブ" and row.cast == ("試験花子", "試験二郎子")
+
+    def test_title_column_wins_over_the_page_name(self) -> None:
+        page = _sub_page().replace("<html>", "<html><head><title>試験 1 - 素人系総合 wiki</title></head>")
+        assert next((r.title, r.series) for r in parse_table_page(page).rows) == ("テスト作品の標題", "")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("via_label", [True, False])
+    async def test_cast_on_a_series_page_takes_title_and_date_from_the_label_table(self, via_label: bool) -> None:
+        # 作品表那一行的出演栏写「<別ページ>」; 系列页把发售日抄成了前一部的 (SDMS-723).
+        listed = _sub_page(cast_cell="&lt;別ページ&gt;").replace(
+            "テスト作品の標題 試験花子 試験二郎子", "試験(秘)クラブⅡ セカンド"
+        )
+        pages = {SUB_URL: listed, PAGE: _series_page()}
+        if via_label:
+            pages |= {_label_url(): _label_page(), _search_url(): _hits((PAGE, "TSTA-123"))}
+        else:
+            pages |= {_search_url(): _hits((SUB_URL, "TSTA-123"), (PAGE, "TSTA-123"))}
+        crawler, _ = _sougou(pages)
+        meta = await crawler.fetch(_query(publisher=LABEL) if via_label else _query())
+        assert meta is not None and meta.source_url == PAGE and len(meta.actors) == 2
+        assert (meta.title, meta.release, meta.release_physical) == (
+            "試験(秘)クラブⅡ セカンド",
+            "2021-02-19",
+            "2021-02-19",
+        )
+
+    @pytest.mark.asyncio
+    async def test_series_page_keeps_its_own_values_when_the_listed_title_differs(self) -> None:
+        listed = _sub_page(cast_cell="?")  # 标题是「テスト作品の標題」, 不含系列名
+        crawler, _ = _sougou(
+            {_search_url(): _hits((SUB_URL, "TSTA-123"), (PAGE, "")), SUB_URL: listed, PAGE: _series_page()}
+        )
+        meta = await crawler.fetch(_query())
+        assert meta is not None and (meta.title, meta.release) == ("試験(秘)クラブ II セカンド", "2020-11-20")
 
     @pytest.mark.asyncio
     async def test_page_owner_is_not_taken_when_the_entry_names_nobody(self) -> None:
