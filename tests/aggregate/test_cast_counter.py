@@ -133,3 +133,20 @@ def test_a_crowd_that_the_title_count_accounts_for_is_added() -> None:
     for stated in (None, 2):
         result = _rule(["青空一花"], pages, stated=stated)
         assert not result.added and {e["reason"] for e in result.entries} == {"page_counter"}
+
+
+def test_full_names_with_different_birthdays_are_two_people() -> None:
+    def judge(listed: str, name: str, hers: str, theirs: str) -> CastRuling:
+        entity = ActorEntity(ids=frozenset({1}), birthday=theirs)
+        return _rule([listed], [_page(name, birthday=hers)], {listed: entity})
+
+    assert _added(judge("水谷あおい", "枢木あおい", "1995-01-02", "1998-03-04")) == ["枢木あおい"]
+    # 生日相同、缺一边、或有一边只写名: 照旧算反证
+    for listed, name, hers, theirs in [
+        ("水谷あおい", "枢木あおい", "1995-01-02", "1995-01-02"),
+        ("水谷あおい", "枢木あおい", "", "1998-03-04"),
+        ("水谷あおい", "枢木あおい", "1995-01-02", ""),
+        ("水谷あおい", "あおい", "1995-01-02", "1998-03-04"),
+    ]:
+        result = judge(listed, name, hers, theirs)
+        assert not result.added and result.entries[0]["reason"] in ("page_counter", "short_name")

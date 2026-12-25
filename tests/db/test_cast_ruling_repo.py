@@ -5,9 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from sqlmodel import select
 
+from amane.aggregate.cast_ruling import PagePerson
 from amane.crawlers.parsing import fold_number
 from amane.db.models import Actor, ActorIdentityRecord, ActorSiteId, CostarStatus
+from amane.handlers.conflict_rules import load_actor_identity
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -169,3 +172,18 @@ async def test_page_entry_costars_and_era_gap(repo: Repository) -> None:
     await repo.upsert_metadata(number="XQ-602", release="2020-05-01", actors=["青空一花"])
     assert (await repo.get_film_page_people("XQ-600"))[0][7] == 0
     assert actor_id
+
+
+@pytest.mark.asyncio
+async def test_birthdays_reach_the_ruling(repo: Repository) -> None:
+    await repo.upsert_metadata(number="XQ-700", release="2024-04-25", actors=["水谷あおい"])
+    await _actor(repo, "枢木あおい", {"sougouwiki": ["XQ-700"]})
+    async with repo._write_session() as session:
+        for actor in (await session.exec(select(Actor))).all():
+            actor.birthday = "1995-01-02" if actor.name == "枢木あおい" else "1998-03-04"
+            session.add(actor)
+        await session.commit()
+    [row] = await repo.get_film_page_people("XQ-700")
+    assert PagePerson(*row).birthday == "1995-01-02"
+    identity = await load_actor_identity(repo, ["水谷あおい"], number="XQ-700")
+    assert identity["水谷あおい"].birthday == "1998-03-04"

@@ -95,6 +95,7 @@ class PagePerson:
     costars: tuple[str, ...] = ()
     """她自己页面上本片那一条写的共演者."""
     years_after: int = 0
+    birthday: str = ""
     """本片比她库里别的片 (不含资料页补进的) 最晚一部晚了多少年, 年代没有对不上时为 0 (``db.repos.costars.ERA_GAP_YEARS``)."""
 
 
@@ -494,6 +495,14 @@ def _vouched(film: _Film, listed: Sequence[str], candidates: Sequence[PagePerson
     return out
 
 
+def _born_apart(film: _Film, person: PagePerson, name: str) -> bool:
+    """两边都是全名、生日都有而不同: 名相同也是两个人."""
+    if is_given_name(person.name) or is_given_name(name):
+        return False
+    entity = film.entity(name)
+    return bool(person.birthday and entity and entity.birthday and person.birthday != entity.birthday)
+
+
 def _counter_evidence(
     film: _Film, person: PagePerson, listed: Sequence[str], other_film: Collection[str], crowded: str
 ) -> list[str]:
@@ -512,7 +521,8 @@ def _counter_evidence(
     out.extend(
         f"可能与名单里的 {name} 是同一人 (名或读音对得上: {found})"
         for name in listed
-        if (found := may_be_same_name(person.name, spellings, name, _spellings(film, name), writing_key))
+        if not _born_apart(film, person, name)
+        and (found := may_be_same_name(person.name, spellings, name, _spellings(film, name), writing_key))
     )
     return out
 
