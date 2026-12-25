@@ -26,3 +26,21 @@ async def test_current_translations_returns_the_films_current_rows_only(tmp_path
     assert [r["model_basis"] for r in got] == ["observed"]  # 译文等级: 原文没变时按它决定缓存译文能不能覆盖库里的
     assert await store.current_translations("NONE-000", "") == []
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_rows_written_outside_a_scrape_carry_the_movie_id(tmp_path: Path) -> None:
+    """改名 / 手改的字段记录与补记的译文记录: 写行时就带上当前判定的条目 id, 不等下次启动回填."""
+    store = LineageStore(tmp_path / "lineage.db")
+    try:
+        await store.record_judgment({"number": "ABC-001", "variant": "", "metadata_id": 7}, [], [], source="scrape")
+        field = {"field": "title", "item_index": 0, "value": '"x"', "value_hash": "h", "origin": "manual"}
+        await store.record_changes("ABC-001", "", [field], fields=["title"], source="manual")
+        await store.record_translations(
+            "ABC-001", "", "plot", [{"input_sha256": "i", "output": "o", "model": "m"}], source="backfill"
+        )
+        for table in ("field_values", "translation_records"):
+            [row] = await store.rows(table, {"number": "ABC-001"})
+            assert row["metadata_id"] == 7, table
+    finally:
+        await store.close()

@@ -179,3 +179,37 @@ async def test_links_of_stored_snapshots_are_kept() -> None:
 def test_adoption_holds_films_that_lose_a_link(sites: dict, held: bool) -> None:
     detail = {"source_urls": {"stored": {"javbus": "x", "dmm": "y"}, "candidate": {"dmm": "y"}}}
     assert bool(lost_refs(detail, ["source_urls"], sites)) is held
+
+
+@pytest.mark.asyncio
+async def test_links_of_a_stale_snapshot_judged_another_film_are_withdrawn() -> None:
+    """只在库里留着的旧快照先照记链接与编号, 随后被身份核对判成另一部片: 链接与编号要撤掉, 采用时少这两项放行."""
+    routes = defaultdict(lambda: [SiteName.DMM, SiteName.JAVBUS])
+    own = {"release": "2020-01-10", "runtime": 120, "studio": "甲社", "actors": ["青木一子"]}
+    other = _meta(
+        "別の作品の記録",
+        release="2008-08-13",
+        runtime=60,
+        studio="乙社",
+        actors=["白石二子"],
+        source_url="https://example.invalid/other",
+        external_id="other-1",
+    )
+    cache = {WB: {**other.model_dump(), "_stale": {"reason": "not_in_route"}}}
+    crawlers = {site: MockCrawler(_meta("同じ作品の題名", **own)) for site in (DMM, BUS)}
+    result = await aggregate(SearchQuery("ABC-001"), crawlers, routes, cache=cache)
+    assert result.identity_raw[WB]["_identity"]["state"] == "excluded"
+    assert WB not in result.metadata.source_urls
+    assert WB not in result.metadata.external_ids
+
+
+@pytest.mark.parametrize(
+    ("reason", "held"), [("identity:excluded", False), ("stale:not_in_route", True), ("identity:held", True)]
+)
+def test_adoption_releases_links_of_an_excluded_stored_snapshot(reason: str, held: bool) -> None:
+    """旧快照早已带排除标记、这次没重判: 只在 ``not_aggregated`` 里, 少它的链接与编号照样放行; 同时少了别的站的仍留给人."""
+    detail = {"source_urls": {"stored": {"javbus": "x", "dmm": "y"}, "candidate": {"dmm": "y"}}}
+    sites = {"javbus": {"not_aggregated": reason}}
+    assert bool(lost_refs(detail, ["source_urls"], sites)) is held
+    detail["source_urls"]["stored"]["javdb"] = "z"
+    assert lost_refs(detail, ["source_urls"], sites) == ["source_urls"]

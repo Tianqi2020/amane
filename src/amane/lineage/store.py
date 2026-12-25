@@ -109,6 +109,14 @@ def _drop_none(row: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _child_of(current: Sequence[Mapping[str, Any]], number: str, variant: str) -> dict[str, Any]:
+    """(fork) 挂在当前判定下的子行要带的列: 番号、版本, 判定记着条目 id 的一并带上 (不靠下次启动回填)."""
+    child: dict[str, Any] = {"number": number, "variant": variant}
+    if current and current[0]["metadata_id"] is not None:
+        child["metadata_id"] = current[0]["metadata_id"]
+    return child
+
+
 async def _ensure_appended_columns(conn: aiosqlite.Connection) -> None:
     for table, columns in _APPENDED_COLUMNS.items():
         async with conn.execute(f"PRAGMA table_info({ao._ident(table)})") as cur:
@@ -355,13 +363,11 @@ class LineageStore:
                         continue
                     current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
                     judgment_id = int(current[0]["id"]) if current else 0
+                    child = _child_of(current, number, variant)
                     ids = await ao.append_rows(
                         conn,
                         TRANSLATIONS,
-                        [
-                            {**row, "judgment_id": judgment_id, "number": number, "variant": variant, "field": field}
-                            for row in rows
-                        ],
+                        [{**child, **_drop_none(row), "judgment_id": judgment_id, "field": field} for row in rows],
                         key_columns=("number", "variant", "field"),
                         source=source,
                         note=note,
@@ -440,7 +446,7 @@ class LineageStore:
         decided_by: str = "system",
         note: str | None = None,
     ) -> None:
-        """非刮削入口 (手改、批量改名...) 的字段取值记录: 只取代这几个字段原先当前的行, 沿用当前判定 id (没有则 0).
+        """非刮削入口 (手改、批量改名...) 的字段取值记录: 只取代这几个字段原先当前的行, 沿用当前判定 id (没有则 0) 与它的条目 id.
 
         ``fields`` 里这次值变空的字段也要取代旧行, 所以不能只看 ``rows``.
         """
@@ -448,11 +454,10 @@ class LineageStore:
         async with self._lock:
             current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
             judgment_id = int(current[0]["id"]) if current else 0
+            child = _child_of(current, number, variant)
             for name in fields:
                 batch = [
-                    {**row, "judgment_id": judgment_id, "number": number, "variant": variant}
-                    for row in rows
-                    if row["field"] == name
+                    {**child, **_drop_none(row), "judgment_id": judgment_id} for row in rows if row["field"] == name
                 ]
                 if batch:
                     await ao.append_rows(

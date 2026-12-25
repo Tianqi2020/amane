@@ -1806,12 +1806,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 swapped=any(n.startswith(USED_NOTE) for n in result.field_notes.get("thumb_urls", ())),  # (fork)
             )
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
-        locked = set(meta.locked_fields) | {str(f) for f in model_kept}
+        locked = set(meta.locked_fields)
         if scope.reads_text:  # (fork) 只重做图片时不动还原记录
             await self._repo.record_unmask(
                 meta.id,
                 [item for item in unmasked if item.field not in locked],
                 tags=None if str(MetadataField.TAGS) in locked else restored_tags,
+                # (fork) 要调模型而保持现值的字段: 值没动, 它的还原记录与待审原样留着. 从被排除站撤下来的 (不在 ``adopt_kept`` 里) 不算.
+                untouched={f for f in model_kept & adopt_kept if str(f) not in locked},
             )
         # 身份待审: 只看站级身份核对「存疑」的结论 (旧 NFO 不参与), 有就搁置, 没有就清掉 (见 ``update_identity``).
         site_finding = source_identity_finding(

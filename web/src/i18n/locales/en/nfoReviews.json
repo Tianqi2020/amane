@@ -411,6 +411,8 @@
       "official_complete": "The official cast is complete (headcount in the title) and does not list her: not added; adopt to override",
       "mirror_only": "Besides the official cast only javbus lists her, while the wiki and avwiki / avbase have this film without her: not added; adopt to override",
       "mirror_unchecked": "Only javbus lists her besides the official cast, and the wiki entry was not fetched or this is a compilation: please confirm",
+      "page_unverified": "An actor page lists this film, but that page was never verified as hers: please confirm",
+      "page_counter": "An actor page lists this film, but there is evidence against adding her (another film under the same number, too many additions, co-stars that do not match, the release year does not fit her other films, or possibly someone already listed): please confirm",
       "before_debut": "An actor page lists this film, but it was released before her earliest work: please confirm",
       "same_person": "Another spelling or former name of someone already listed",
       "replaced_by_full_name": "The official source gives a first name only; the list already has the full name",

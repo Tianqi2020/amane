@@ -241,7 +241,7 @@ async def _settled(runtime: AppRuntime, timeout: float = 120) -> list[Task]:
                 store = lineage_runtime.get_store()
                 assert store is not None
                 done = await rerun_rule_ids(store)
-                quiet = 0 if active or done != wanted else quiet + 1
+                quiet = 0 if active or not wanted <= done else quiet + 1  # 表里还有译文重判、实体修复自己记的标记
     except TimeoutError as exc:
         left = [
             (t.id, t.type.value, t.status.value, t.error, t.payload) for t in tasks if t.status is not TaskStatus.DONE

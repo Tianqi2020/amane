@@ -339,7 +339,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if split_review is not None:
                 await self._repo.save_actor_split_review(payload.actor_id, split_review)
             if split_id is not None:
-                await self._recheck_offline(split_id, "split from another actor", sync_nfo=payload.sync_nfo)
+                _add_followups(
+                    result,
+                    await self._recheck_offline(split_id, "split from another actor", sync_nfo=payload.sync_nfo),
+                )
             if before is None or not result.success:
                 return result
             after = await self._repo.get_actor(payload.actor_id)
@@ -349,7 +352,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
             if after.name != before.name or withdrawn or merged:
                 reason = "renamed" if after.name != before.name else "fields withdrawn" if withdrawn else "films merged"
-                await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo)
+                _add_followups(result, await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo))
             return result
 
     async def _split_mixed(self, payload: ActorScrapePayload) -> tuple[int | None, SplitPlan | None]:
@@ -382,12 +385,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             current().warning("actor split failed", actor_id=payload.actor_id, exc_info=True)
             return None, None
 
-    async def _recheck_offline(
-        self, actor_id: int, reason: str, *, sync_nfo: bool = False
-    ) -> TaskResult[ActorScrapeResult] | None:
-        """用库里快照重核一位 (``sync_nfo`` 照原任务传: 重核里改名 / 合并也要同步 NFO); 重核时又并入了别人 (影片变了) 的再核, 最多 ``MAX_SELF_RECHECKS`` 次."""
+    async def _recheck_offline(self, actor_id: int, reason: str, *, sync_nfo: bool = False) -> list[FollowupTask]:
+        """用库里快照重核一位 (``sync_nfo`` 照原任务传: 重核里改名 / 合并也要同步 NFO); 重核时又并入了别人 (影片变了) 的再核, 最多 ``MAX_SELF_RECHECKS`` 次.
+        返回各次重核排出的后续任务 (翻译 / 推送), 由调用方并进本次任务的返回值."""
         films = set(await self._repo.get_actor_film_numbers(actor_id))
-        again: TaskResult[ActorScrapeResult] | None = None
+        followups: list[FollowupTask] = []
         for _ in range(MAX_SELF_RECHECKS):
             current().info("actor rechecked offline", recheck_actor_id=actor_id, reason=reason)
             again = await self._scrape(
@@ -397,12 +399,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 current().warning(
                     "actor offline recheck failed", recheck_actor_id=actor_id, reason=reason, error=again.error
                 )
-                return None
+                break
+            followups.extend(again.followups)
             now = set(await self._repo.get_actor_film_numbers(actor_id))
             if now == films or await self._repo.get_actor(actor_id) is None:
                 break
             films, reason = now, "films merged"
-        return again
+        return followups
 
     async def _scrape(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         with cast_roster_scope(await self._cast_roster.keys()):  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
@@ -1796,6 +1799,19 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 priority=-1,
             )
         ]
+
+
+def _add_followups(result: TaskResult[ActorScrapeResult], extra: Sequence[FollowupTask]) -> None:
+    """(fork) 当场重核排出的后续任务并进本次返回值: 同键只留一条, 后算的 (看到的是更新后的资料) 取代先前的.
+    同一位既要翻译又要直接推送时去掉推送 (翻译完由它排推送, 不会先推出原文). 本次任务失败时这些照样要建."""
+    if not extra:
+        return
+    merged = {item.key: item for item in (*result.followups, *extra)}
+    for key in [k for k in merged if k.startswith("actor-overview-translate:")]:
+        merged.pop(f"actor-push:{key.partition(':')[2]}", None)
+    result.followups = list(merged.values())
+    if not result.success:
+        result.keep_followups = True
 
 
 def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str, Collection[str]]) -> dict[str, str]:

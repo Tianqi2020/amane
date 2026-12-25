@@ -32,7 +32,7 @@ from ..utils.language import (
     tag_needs_translation,
 )
 from ..utils.refusal import is_translation_refusal
-from ..utils.text import decode_entities, has_entity
+from ..utils.text import decode_entities, has_entity, has_fullwidth_entity
 from . import offline
 from .ask_style import AskRequest, configured_request, is_sakura, next_request, sakura_requests
 from .availability import Pause, TranslationGate, translation_gate
@@ -797,9 +797,11 @@ class LLMTranslator:
 
     @staticmethod
     def _settled(answer: str, request: AskRequest, text: str) -> str:
-        """(fork) 替身换回占位符; 原文没有实体而译文有 (模型把 ' 写成 &#39; 之类) 的解码."""
+        """(fork) 替身换回占位符; 原文没有实体而译文有 (模型把 ' 写成 &#39; 之类) 的解码.
+        全角写坏的实体 (``＆#39;``) 不论原文有没有都解: 它不会是有意写的."""
         result = request.settle(answer)
-        return decode_entities(result) if has_entity(result) and not has_entity(text) else result
+        invented = has_entity(result) and not has_entity(text)
+        return decode_entities(result) if invented or has_fullwidth_entity(result) else result
 
     async def _ask_request(
         self,

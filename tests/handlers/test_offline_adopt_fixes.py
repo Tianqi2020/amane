@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
+from amane.aggregate.unmask import FieldUnmask, UnmaskSpan, UnmaskStatus
 from amane.db.models import TaskType
+from amane.enums import MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.models import CacheKind, ScrapePart
 from amane.lineage import runtime as lineage_runtime
@@ -411,3 +413,37 @@ async def test_actors_kept_for_model_skip_namesake_and_costar_writes(
     # 对照: 不需要模型时两步照常做
     await _handler(repo, resource_store, "あらすじ", None).handle(_adopt())
     assert "costars" in calls
+
+
+def _pending_records() -> list[FieldUnmask]:
+    """标题与简介各一条带一处待审的还原记录."""
+    span = UnmaskSpan(start=1, end=2, masked="●", context="春●", status=UnmaskStatus.REVIEW)
+    return [
+        FieldUnmask(field=field, original="春●", restored="春●", spans=[span], lexicon_version="v1")
+        for field in (MetadataField.TITLE, MetadataField.PLOT)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_offline_adopt_keeping_the_plot_leaves_its_unmask_record_and_pending_review(
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    translator_for: Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]],
+) -> None:
+    """简介要调模型、保持库里现值: 它的还原记录 (连同待审) 仍是当前行; 同一部里没保持的字段 (标题) 照常按这次结果取代."""
+    model = CountingModel("译文A")
+    translator, _cache = translator_for(model)
+    await _handler(repo, resource_store, "あらすじ", translator).handle(_online())
+    meta = await repo.get_metadata_by_number(NUMBER, "")
+    assert meta is not None and meta.id is not None
+    await repo.record_unmask(meta.id, _pending_records())
+
+    await _handler(repo, resource_store, "新しいあらすじです。", None).handle(_refetch())
+    await repo.record_unmask(meta.id, _pending_records())
+    await repo.upsert_metadata(number=NUMBER, plot="译文A")
+    adopted = await _handler(repo, resource_store, "新しいあらすじです。", translator).handle(_adopt())
+
+    assert adopted.success and adopted.result is not None and "plot" in adopted.result.kept_for_model
+    [row] = await repo.list_unmask_records(meta.id)
+    assert (row.field, row.pending, row.original) == (MetadataField.PLOT, 1, "春●")

@@ -271,3 +271,11 @@ async def test_a_page_once_recorded_as_missing_is_recovered(sources: SourcesStor
 
 def test_rule_rerun_reparses_the_old_official_layout() -> None:
     assert "wayback_official" in reparse_sites(["official-legacy"], RULE_CHANGES)
+
+
+def test_withdrawing_people_added_from_actor_pages_is_not_held() -> None:
+    """(fork) 规则收紧后撤下只凭资料页补进来的人属于预期, 自动采用; 别人也少了的照旧留给人."""
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": ["架空花子"]}}
+
+    assert fewer_actors(detail, ["actors"], ["架空月子", "架空星子"]) is False
+    assert fewer_actors(detail, ["actors"], ["架空月子"]) is True

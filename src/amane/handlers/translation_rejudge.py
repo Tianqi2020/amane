@@ -6,6 +6,8 @@
 - 影片: 现行简介对照来源快照的原文; 没有原文可对的 (旧 NFO 来的) 只查译文本身. 暂停处理的片不看.
 - 演员: 现行简介的译文; 中文简介里整句没译的日文也算.
 - 译文记录: 现行简介是某条已作废记录清理过的样子时, 补一条接替记录 (只补记录, 不改文字).
+- 实体残留: 现行简介里没解码的字符实体 (含全角写错的 ``＆#39;``) 直接按写库口径解码, 不重译; 不依赖模型,
+  单独记 ``ENTITY_REPAIR_ID``, 翻译没启用也做. 锁定的简介与暂停处理的片不动.
 
 规则登记的重跑做完才开始 (不和它抢). 比对放在线程里分批做; 每批排完任务记一次进度 (同一张表里的 ``REJUDGE_ID/阶段/最后一个 id``),
 重启后接着做, 不重复排.
@@ -22,11 +24,12 @@ from .. import failures
 from ..db.actor_overview import overview_source, source_hash
 from ..db.models import OverviewTranslationStatus, TaskType
 from ..enums import Language, MetadataField
+from ..lineage.guard import lineage_write
 from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids
 from ..lineage.store import TRANSLATIONS
 from ..lineage.translation_link import carried_by, successor_row
 from ..llm.translation_check import check_translation
-from ..utils.text import strip_promo_boilerplate
+from ..utils.text import has_entity, normalize_long_text, strip_promo_boilerplate
 from .legacy_nfo import NFO_SOURCE
 from .models import ActorOverviewTranslatePayload, CacheKind, ScrapePart, ScrapePayload
 from .translate_terms import KnownNames, actor_terms, film_terms
@@ -42,9 +45,17 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["REJUDGE_ID", "film_has_problems", "rejudge_translations", "relink_translation_records"]
+__all__ = [
+    "ENTITY_REPAIR_ID",
+    "REJUDGE_ID",
+    "film_has_problems",
+    "rejudge_translations",
+    "relink_translation_records",
+    "repair_plot_entities",
+]
 
 REJUDGE_ID = "translation-check-1"
+ENTITY_REPAIR_ID = "translation-entities-1"
 _BATCH = 200
 _WAIT_SECONDS = 60.0
 
@@ -70,6 +81,26 @@ def film_has_problems(meta: Metadata, unmasked: Sequence[tuple[str, str]], targe
     source = _source_plot(meta, unmasked).strip() or plot
     required = film_terms([*meta.actors], [*meta.directors], [], [], source)[0]
     return bool(check_translation(plot, source, target, required))
+
+
+async def repair_plot_entities(repo: Repository) -> int:
+    """现行简介里没解码的字符实体直接解码写回. 返回改了几部."""
+    ids = sorted(await repo.live_metadata_ids())
+    held = await repo.held_metadata_ids(ids)
+    fixed = 0
+    for meta_id in ids:
+        meta = None if meta_id in held else await repo.get_metadata(meta_id)
+        if meta is None or not meta.plot or not has_entity(meta.plot):
+            continue
+        if str(MetadataField.PLOT) in (meta.locked_fields or []):
+            continue
+        plot = normalize_long_text(meta.plot)
+        if plot == meta.plot:
+            continue
+        async with lineage_write("entity_repair", note="简介里的字符实体解码"):
+            await repo.update_metadata(meta_id, plot=plot)
+        fixed += 1
+    return fixed
 
 
 async def relink_translation_records(repo: Repository, store: LineageStore) -> int:
@@ -213,6 +244,14 @@ async def rejudge_translations(
     ready: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
     """跑过一次就不再跑; ``ready`` 为假 (规则重跑还没做完) 时等着. 失败只记日志, 下次启动从记下的进度接着做."""
+    try:
+        if ENTITY_REPAIR_ID not in await rerun_rule_ids(store) and await repo.has_live_metadata():
+            repaired = await repair_plot_entities(repo)
+            await _mark(store, ENTITY_REPAIR_ID)
+            logger.info("plot entities repaired", films=repaired)
+    except Exception as exc:
+        logger.warning("plot entity repair failed", exc_info=True)
+        failures.note("translation_rejudge", "简介实体修复没做成", exc, threshold=1, hint=failures.NEXT_START)
     target = hot.scraping.field_language.get(MetadataField.PLOT)
     if target is None or not hot.llm.enabled or not hot.llm.api_key:
         return
