@@ -91,3 +91,35 @@ def test_actor_rule_files_need_an_actor_registration() -> None:
 )
 def test_waivers_are_per_kind(body: str, ok: bool) -> None:
     assert check.check(["src/amane/aggregate/engine.py"], body, PREFIXES, EXCLUDES)[0] is ok
+
+
+@pytest.mark.parametrize(
+    ("changed", "body", "expected"),
+    [
+        (["src/amane/crawlers/sites/nagae.py"], "", ["nagae"]),  # 没存原文又没登记补取: 旧快照改不到
+        (["src/amane/crawlers/sites/mgstage.py"], "", []),  # 能用存着的原文重新解析
+        (["src/amane/crawlers/sites/stashbox.py"], "", []),  # javstash 的解析在这个文件
+        (["src/amane/crawlers/sites/dmm.py"], "", []),  # 这次登记了补取
+        (["src/amane/crawlers/sites/__init__.py", "src/amane/crawlers/actor/sites/x.py"], "", []),
+        (["src/amane/crawlers/sites/nagae.py"], "rule-change(site): none 只改了请求方式", []),
+        (["src/amane/crawlers/sites/nagae.py"], "rule-change(movie): none 只改日志", []),
+        (["src/amane/crawlers/sites/nagae.py"], "rule-change(actor): none 只改日志", ["nagae"]),
+    ],
+)
+def test_parser_changes_that_old_snapshots_never_see_are_reported(
+    changed: list[str], body: str, expected: list[str]
+) -> None:
+    assert check.unreachable_sites(changed, body, reparsable={"mgstage", "javstash"}, refetched={"dmm"}) == expected
+
+
+def test_reparsable_sites_load_without_importing_the_package() -> None:
+    root = Path(check.__file__).resolve().parent.parent
+    sites = check.load_reparsable(root)
+    assert {"mgstage", "javstash", "sougouwiki_film"} <= sites and "nagae" not in sites
+
+
+def test_only_refetches_added_by_this_change_count() -> None:
+    base = 'MOVIE_RULES_REFETCH = {"a": ("sougouwiki_film",)}'
+    head = 'MOVIE_RULES_REFETCH = {"a": ("sougouwiki_film",), "b": ("nagae",)}'
+    assert check.added_refetch(base, head) == {"nagae"}
+    assert check.added_refetch("", head) == {"sougouwiki_film", "nagae"}
