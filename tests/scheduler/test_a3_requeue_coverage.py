@@ -85,7 +85,8 @@ async def test_interrupted_sync_directory_is_cleaned(repo: Repository, tmp_path:
     assert media.id is not None and meta.id is not None
     leftover = tmp_path / "ZZN-1.nfo.1a2b3c4d.tmp"
     leftover.write_bytes(b"x")
-    os.utime(leftover, (time.time() - 3600,) * 2)
+    hour_ago = time.time() - 3600
+    os.utime(leftover, (hour_ago, hour_ago))
     await repo.create_task(TaskType.NFO_FIELD_SYNC, payload={"media_file_ids": [media.id]})
     assert await repo.claim_next_task() is not None
 
