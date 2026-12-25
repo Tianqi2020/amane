@@ -79,6 +79,21 @@ def test_protected_actor_marked_male_is_kept() -> None:
     assert by_mark.removed == ["男一"] and "伪娘A" in _names(by_mark)["javdb"]
 
 
+@pytest.mark.parametrize(
+    ("written", "identity", "marks"),
+    [
+        ("伪娘A（旧名B）", {"伪娘A": ActorEntity(protected=True)}, ()),
+        ("旧名B（伪娘A）", {"伪娘A": ActorEntity(protected=True)}, ()),
+        ("伪娘A（旧名B）", {}, ("伪娘A:TS",)),
+        ("伪娘A（ニューハーフ）", {}, ()),
+    ],
+)
+def test_protected_person_written_with_brackets_is_kept(written: str, identity: dict, marks: tuple) -> None:
+    sources = _src(javdb=[(written, M), ("甲", F)])
+    screen = screen_male_actors(sources, identity, marked=protected_names_from_marks(marks))
+    assert screen.removed == []
+
+
 def test_trans_film_unknown_male_is_kept_and_reviewed() -> None:
     sources = _src(javdb=[("伪娘B", M)], dmm=[("甲", F)])
     screen = screen_male_actors(sources, trans_film=True)

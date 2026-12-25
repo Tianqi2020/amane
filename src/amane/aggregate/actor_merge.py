@@ -1223,17 +1223,23 @@ def costar_is_protected(
     ``名字:标记``) / 演员库实体带变性者标记 (``ActorEntity.protected``) / 本片是变性题材 (``texts`` 是全部快照的标签与标题).
 
     有意比 ``screen_male_actors`` 更保守: 变性题材片里的人一律转待审 (``screen_male_actors`` 还要演员资料站确认是男才去掉); 这里没有资料站证据可用."""
-    names = list(names)
     marked = protected_names_from_marks(marks)
-    for name in names:
-        if name in marked or has_protected_mark(name):
+    return any(_is_protected_person(name, identity, marked) for name in names) or is_trans_film(texts)
+
+
+def _is_protected_person(name: str, identity: Mapping[str, ActorEntity], marked: Collection[str]) -> bool:
+    """(fork) 这个写法指的是受保护的人: 名字带 ``[TS]`` 之类标记, 或名字及其括号拆出的各写法 (``X（Y）``) 之一在 ``marked`` 里 / 演员库实体带变性者标记.
+    去男 (``screen_male_actors``) 与判共演 (``costar_is_protected``) 共用."""
+    if has_protected_mark(name):
+        return True
+    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+    for piece in (name, canonical, *aliases):
+        if not piece:
+            continue
+        entity = identity.get(piece)
+        if piece in marked or (entity is not None and entity.protected):
             return True
-        canonical, aliases = split_actor_aliases(normalize_actor_name(name))
-        for piece in (name, canonical, *aliases):
-            entity = identity.get(piece) if piece else None
-            if entity is not None and entity.protected:
-                return True
-    return is_trans_film(texts)
+    return False
 
 
 MALE_MIN_GROUPS = 2
@@ -1267,8 +1273,7 @@ def screen_male_actors(
     marked_set = set(marked)
 
     def protected(item: FilmActor) -> bool:
-        entity = (identity or {}).get(item.name)
-        return item.name in marked_set or (entity is not None and entity.protected)
+        return _is_protected_person(item.name, identity or {}, marked_set)
 
     removed: dict[str, None] = {}
     disputes: dict[str, MaleDispute] = {}
