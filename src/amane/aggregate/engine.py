@@ -4443,7 +4443,8 @@ async def _collect_rescue(
     allowed_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
     trigger_by_key: dict[SourceKey, list[str]] = {}
     asked: list[FetchNode] = []
-    named = _ASKED_RESCUE.get()  # (fork) 任务点名的站一定要问: 下面「用不着问」的各条都不适用于它 (结果照旧过身份核对, 只补空字段)
+    # (fork) 任务点名的站一定要问: 下面「用不着问」的各条都不适用于它 (结果照旧过身份核对, 只补空字段)
+    named = _ASKED_RESCUE.get()
     for node in kept:
         if only_costar and node.site in ARCHIVE_RESCUE_SITES and node.site not in named:
             # 只为核实共演时不查存档站: 存档里的 DMM 旧页与 dmm 同源 (不是独立来源), 官网旧页也要看存档有没有留着, 而存档门每 4 秒一次, 批量刮削会排长队.
