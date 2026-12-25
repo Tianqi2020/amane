@@ -3549,17 +3549,26 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
 
 
 def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
-    """(fork) 这次没取到数据、库里快照还在且没带身份标记的站, 链接和站内编号照样记 (剧照等仍在用它): 走缓存重算时兜底站不会被再次采用."""
+    """(fork) 库里快照还在、而结果里还没有它的链接和站内编号的站, 照记 (剧照等仍在用它): 走缓存重算时兜底站不取数, 或读了缓存没被采用,
+    两条记录路径 (``_collect_refs`` 只在装配时记、``_record_source_ref`` 只记采用的) 都轮不到它. 身份判定挡在外面的不记."""
+    blocked = {*state.excluded, *state.held}
+    blocked |= {key for key, report in state.rescue_reports.items() if report.status is RescueStatus.DISCARDED}
+    # 本次取到数据的站里, 装配时特意去掉的 (降级、存疑、另一版重制) 不补回来.
+    filtered = {*state.demoted, *_foreign_remaster_keys(state)}
+    disputed = _disputed_site_names(state)
     for key, snapshot in snapshots.items():
         mark = snapshot.get(IDENTITY_MARK)
         released = isinstance(mark, Mapping) and mark.get("state") == "released"
-        if state.fetched.get(key) is not None or key in state.excluded or (mark is not None and not released):
+        site = key.split(":", 1)[0]
+        if key in blocked or (mark is not None and not released) or site == SiteName.LOCAL_NFO:
             continue
-        if key.split(":", 1)[0] == SiteName.LOCAL_NFO:
+        data = state.fetched.get(key)
+        if data is not None and (key in filtered or site in disputed):
             continue
-        if url := snapshot.get("source_url"):
+        # 这次取到了的按取到的记 (写进库的就是它)
+        if url := data.source_url if data is not None else snapshot.get("source_url"):
             state.result.source_urls.setdefault(key, url)
-        if external_id := snapshot.get("external_id"):
+        if external_id := data.external_id if data is not None else snapshot.get("external_id"):
             state.result.external_ids.setdefault(key, external_id)
 
 

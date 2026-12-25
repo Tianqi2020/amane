@@ -4,7 +4,7 @@ from collections import defaultdict
 
 import pytest
 
-from amane.aggregate import aggregate
+from amane.aggregate import aggregate, engine
 from amane.aggregate.content_retype import retyped
 from amane.aggregate.identity import (
     Relation,
@@ -213,3 +213,31 @@ def test_adoption_releases_links_of_an_excluded_stored_snapshot(reason: str, hel
     assert bool(lost_refs(detail, ["source_urls"], sites)) is held
     detail["source_urls"]["stored"]["javdb"] = "z"
     assert lost_refs(detail, ["source_urls"], sites) == ["source_urls"]
+
+
+@pytest.mark.parametrize(("release", "linked"), [("2020-01-10", True), ("2008-08-13", False)])
+@pytest.mark.asyncio
+async def test_links_of_a_rescue_snapshot_read_but_not_used(release: str, linked: bool) -> None:
+    """兜底站读了缓存、没采用 (没有它能补的值): 链接与编号照记; 被身份核对排除的不记. 拿写下的快照再算一遍结果一样."""
+    routes = defaultdict(lambda: [SiteName.DMM, SiteName.JAVBUS, SiteName.WAYBACK_DMM])
+    own = {"release": "2020-01-10", "runtime": 120, "studio": "甲社", "actors": ["青木一子"]}
+    stored = _meta(
+        "同じ作品の題名",
+        **{**own, "release": release, **({} if linked else {"runtime": 60, "studio": "乙社", "actors": ["白石二子"]})},
+        source_url="https://example.invalid/kept",
+        external_id="kept-1",
+    ).model_dump()
+    crawlers = {site: MockCrawler(_meta("同じ作品の題名", **own)) for site in (DMM, BUS)}
+    crawlers[WB] = MockCrawler(None)
+    cache = {WB: stored}
+    for _ in range(2):
+        with engine.cache_only_sites([WB]):
+            result = await aggregate(
+                SearchQuery("ABC-001"), crawlers, routes, cache=cache, rescue_sites=frozenset({WB})
+            )
+        [report] = [r for r in result.rescue_report if r["site"] == WB]
+        if linked:
+            assert report["status"] == "unused"  # 读到了快照, 没采用
+        assert (WB in result.metadata.source_urls) is linked
+        assert (WB in result.metadata.external_ids) is linked
+        cache = {**cache, **result.raw, **result.identity_raw}
