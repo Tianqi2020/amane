@@ -16,6 +16,7 @@ import unicodedata
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache  # (fork)
 from pathlib import Path
 from typing import TypedDict
 
@@ -468,13 +469,13 @@ def parse_file_info(
     """
     if path is None and text is None:
         raise ValueError("path or text required")
-    escape = escape_strings or []
+    escape = tuple(escape_strings or ())  # (fork) 作缓存键
     if path is not None:
         # 路径: 文件名优先识别; 目录可覆盖类型, 分集可回退父目录.
         p = Path(path)
         stem = p.stem
         dirs = _dir_names(p)
-        number, content_type = _identify(stem.strip(), dirs, escape, fallback=True)
+        number, content_type = _identify_cached(stem.strip(), dirs, escape, fallback=True)
         content_type = _classify_from_path(stem, dirs) or content_type
         basename = stem.upper()
         cd = _detect_cd(basename)
@@ -485,7 +486,7 @@ def parse_file_info(
         # 文本: 只执行番号规则; 未命中则 number 为 None, 相位只依据该字符串.
         assert text is not None
         dirs = ()
-        number, content_type = _identify(text, dirs, escape, fallback=False)
+        number, content_type = _identify_cached(text, dirs, escape, fallback=False)
         basename = Path(text).stem.upper()
         cd = _detect_cd(basename)
         mosaic = _detect_mosaic(basename)
@@ -807,6 +808,14 @@ def _remove_escape_strings(filename: str, escape_strings: list[str]) -> str:
     for marker in _ESCAPE_MARKERS:
         upper = re.sub(rf"[-_ .\[]{marker}[-_ .\]]", "-", upper)
     return upper.replace("--", "-").strip("-_ .")
+
+
+@lru_cache(maxsize=65536)  # (fork) 同一批名字会被反复解析 (暂停名单比对、115 清单)
+def _identify_cached(
+    stem: str, dirs: tuple[str, ...], escape: tuple[str, ...], *, fallback: bool
+) -> tuple[str | None, ContentType]:
+    """(fork) ``_identify`` 的缓存版. 规则都是代码常量, 用户逃逸串在键里, 不需要失效."""
+    return _identify(stem, dirs, list(escape), fallback=fallback)
 
 
 def _identify(

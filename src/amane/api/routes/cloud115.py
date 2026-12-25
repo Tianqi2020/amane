@@ -616,24 +616,27 @@ def _delete_item(step: DeleteStep, lookup: _Lookup) -> Cloud115PlanItem:
     )
 
 
-def _plan_items(plan: Plan, view: Cloud115PlanView, lookup: _Lookup) -> list[Cloud115PlanItem]:
+def _plan_items(
+    plan: Plan, view: Cloud115PlanView, lookup: _Lookup, offset: int, limit: int
+) -> tuple[list[Cloud115PlanItem], int]:
+    """(这一页的条目, 总数). 只翻这一页: 清单有上万行, 全部翻成界面条目要几秒."""
     if view is Cloud115PlanView.BLOCKED:
         return [
             Cloud115PlanItem(
                 file=_item(entry.file, lookup), reason=Cloud115PlanReason.OCCUPIED, target_path=entry.target_path
             )
-            for entry in plan.blocked
-        ]
+            for entry in plan.blocked[offset : offset + limit]
+        ], len(plan.blocked)
     kind = Cloud115PlanKind(view.value)
-    items = [_delete_item(step, lookup) for step in plan.deletes if step.kind is kind]
-    items.extend(
-        Cloud115PlanItem(
+    steps = [step for step in [*plan.deletes, *plan.moves] if step.kind is kind]
+    return [
+        _delete_item(step, lookup)
+        if isinstance(step, DeleteStep)
+        else Cloud115PlanItem(
             file=_item(step.file, lookup), reason=Cloud115PlanReason.ORGANIZE, target_path=step.target_path
         )
-        for step in plan.moves
-        if step.kind is kind
-    )
-    return items
+        for step in steps[offset : offset + limit]
+    ], len(steps)
 
 
 @router.get("/plan")
@@ -662,10 +665,8 @@ async def cloud115_plan(
     for step in [*plan.deletes, *plan.moves]:
         sizes[step.kind.value] += step.file.size
     counts.update(blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused)
-    items = _plan_items(plan, view, lookup)
-    return Cloud115PlanPreview(
-        ready=True, counts=counts, sizes=sizes, view=view, items=items[offset : offset + limit], total=len(items)
-    )
+    items, total = _plan_items(plan, view, lookup, offset, limit)
+    return Cloud115PlanPreview(ready=True, counts=counts, sizes=sizes, view=view, items=items, total=total)
 
 
 @router.get("/sources")
