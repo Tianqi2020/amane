@@ -1,4 +1,5 @@
 import { Button, Group, Loader, Modal, NumberInput, Stack, Switch, Text } from "@mantine/core";
+import { useTranslation } from "react-i18next";
 import { notifications } from "@mantine/notifications";
 import { IconArrowBackUp, IconRotate, IconRotateClockwise } from "@tabler/icons-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -269,6 +270,7 @@ export function ImageCropDialog({
   onSubmit,
   submitting,
 }: ImageCropDialogProps) {
+  const { t } = useTranslation("common"); // (fork)
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [source, setSource] = useState<DecodedImage | null>(null);
   const [rotation, setRotation] = useState<CropRotation>(0);
@@ -495,7 +497,7 @@ export function ImageCropDialog({
                 <canvas
                   ref={canvasRef}
                   role="img"
-                  aria-label="crop source"
+                  aria-label={t("form.cropSource")}
                   style={{
                     maxWidth: "100%",
                     maxHeight: "60vh",

@@ -42,6 +42,30 @@ function openTags(text, name) {
 
 const OFF_PALETTE = "green|orange|lime|cyan|indigo|pink";
 
+// 写死的英文: 读屏与提示类属性、输入占位、标签之间的正文. 只认「像句子或单词」的值,
+// 代号、网址、示例值 (含数字、斜杠、下划线等) 不算.
+const WORDS = String.raw`\(?[A-Za-z][A-Za-z ,.'()-]*`;
+const UNTRANSLATED = [
+  // label="Add entry" / aria-label={`Remove item ${n}`}
+  new RegExp(
+    String.raw`\s(?:label|aria-label|title|alt)=(?:"${WORDS}"|\{\`[A-Z][a-z]+ [^\`]*\`\})`,
+    "g",
+  ),
+  // placeholder="(not set)" / placeholder={x ? "One value per line" : undefined}; 单个小写词多半是示例值
+  /\splaceholder=(?:"|\{[^}\n]*?")\(?(?:[A-Z][a-z]+|[a-z]+ [a-z]+)[A-Za-z ,.'()-]*"/g,
+  // <Button>\n Clear\n </Button>; `Item {index + 1}`
+  /(?<=(?<![=\s])\s*>\s*)[A-Z][a-z]+(?: [a-z]+)*(?= *(?:\{[^{}\n]*\})?\s*<\/)/g,
+];
+
+// 品牌名与三围字母两种语言写法一样.
+const BRAND = /^(?:Amane|TMDB|Surfshark)$|="(?:TMDB|B|W|H)"$/;
+
+function untranslated(text) {
+  return UNTRANSLATED.flatMap((re) =>
+    [...text.matchAll(re)].filter((m) => !BRAND.test(m[0])).map((m) => m.index),
+  );
+}
+
 /** @type {{id: string, desc: string, files: RegExp, skip?: RegExp, find: (text: string) => number[]}[]} */
 const RULES = [
   {
@@ -134,6 +158,23 @@ const RULES = [
     files: /components[\\/].*\.tsx$/,
     skip: /components[\\/]common[\\/]page-header\.tsx$/,
     find: (t) => openTags(t, "PageHeader").map((x) => x.index),
+  },
+  {
+    id: "host-outside-router",
+    desc: "提示与确认框的容器只从 components/app-hosts.tsx 挂 (在路由里面), 否则里面的链接让整个界面白屏",
+    files: /\.tsx$/,
+    skip: /(components[\\/]app-hosts\.tsx|lib[\\/]confirm\.tsx|__tests__[\\/].*)$/,
+    find: (t) =>
+      ["Notifications", "ConfirmHost", "ModalsProvider"].flatMap((n) =>
+        openTags(t, n).map((x) => x.index),
+      ),
+  },
+  {
+    id: "untranslated-text",
+    desc: "界面文字与读屏标签走翻译 (t()), 不写死英文",
+    files: /\.tsx$/,
+    skip: /__tests__[\\/]/,
+    find: (t) => untranslated(t),
   },
   {
     id: "zh-fullwidth-comma",

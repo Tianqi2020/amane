@@ -8,7 +8,7 @@ import { toneColor } from "@/lib/ui-colors";
 import { useSearchUpdater } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { formatTime, useStoppedLabel } from "./format";
-import { LoginCard } from "./login-card";
+import { LoginStatusCard } from "./login-status-card";
 import { QueryError } from "./query-error";
 import { ScopeCard } from "./scope-card";
 import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
@@ -26,11 +26,7 @@ export function Cloud115OverviewTab() {
   const data = status.data;
   return (
     <Stack gap="lg">
-      <LoginCard
-        login={data.login ?? null}
-        loginApp={data.login_app}
-        passwordSaved={data.password_saved}
-      />
+      <LoginStatusCard login={data.login ?? null} />
       <ScopeCard status={data} />
       <ScanCard status={data} />
       {data.scan != null && <ReportCard status={data} />}

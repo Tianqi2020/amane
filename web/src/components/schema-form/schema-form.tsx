@@ -150,6 +150,8 @@ interface SchemaFormProps {
   submitLabel?: string;
   /** Extra disable gate for the primary action (e.g. parent envelope fields incomplete). */
   submitDisabled?: boolean;
+  /** (fork) 新建表单里「这几项至少填一项」; schema 的 `required` 新建时一律拦. */
+  requireOneOf?: { keys: readonly string[]; message: string };
   /**
    * Field arrangement.
    * - `stack` (default): one field per row.
@@ -212,6 +214,7 @@ export function SchemaForm({
   mode = "patch",
   submitLabel,
   submitDisabled = false,
+  requireOneOf,
   fieldLayout = "stack",
   serverErrors,
   savedAt,
@@ -291,10 +294,13 @@ export function SchemaForm({
   // (与 use-schema-i18n.ts 的既有约定一致).
   const validate = useMemo(
     () =>
-      createSchemaValidator(prefix, properties, (key, opts) =>
-        String(t(key as never, opts as never)),
+      createSchemaValidator(
+        prefix,
+        properties,
+        (key, opts) => String(t(key as never, opts as never)),
+        isCreate ? { required: schema.required, oneOf: requireOneOf } : undefined,
       ),
-    [prefix, properties, t],
+    [prefix, properties, t, isCreate, schema.required, requireOneOf],
   );
 
   // (fork) 表单现在的内容取自哪一份服务端值 (`adopted`). 提交与「有没有改动」都对照它, 不对照最新的服务端值:

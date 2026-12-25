@@ -7,6 +7,7 @@ from sqlalchemy import and_, or_
 from sqlmodel import col, func, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...enum_text import enum_text  # (fork)
 from ...enums import BLOCKED_FAILURE_REASON, FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
 from ...parsing import ContentType
 from ..models import (
@@ -52,7 +53,7 @@ _CURRENT_MACHINE = (NfoReviewStatus.PENDING, NfoReviewStatus.LLM)
 def _supersede(row: NfoFieldReview, why: str) -> None:
     """(fork) 不删行: 转历史, 理由里写明原因、时间、原状态与原理由."""
     now = datetime.now(UTC)
-    was = f"原状态 {row.status.value}" + (f", 原理由: {row.reason}" if row.reason else "")
+    was = f"原状态 {enum_text(row.status)}" + (f", 原理由: {row.reason}" if row.reason else "")
     row.reason = f"{why} ({now:%Y-%m-%d %H:%M} UTC); {was}"
     row.status = NfoReviewStatus.SUPERSEDED
     row.updated_at = now

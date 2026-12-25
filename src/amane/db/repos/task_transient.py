@@ -8,13 +8,15 @@ from typing import TYPE_CHECKING
 from sqlalchemy import func, or_
 from sqlmodel import col, select
 
+from ... import failures
 from ...transient import MARKERS, RESULT_KEY
 from ..models import RESULT_REDO_KEY, RESULT_RETRIED_BY_KEY, Task, TaskLink, TaskStatus, TaskType
-from ..task_group_context import user_request
+from ..task_group_context import is_user_request
 from .base import RepositoryMixinBase
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable
+    from collections.abc import Collection, Iterable, Mapping
+    from datetime import datetime
 
     from sqlalchemy.sql.elements import ColumnElement
 
@@ -27,7 +29,7 @@ def transient_due_clause() -> ColumnElement[bool]:
 
 def wake(task: Task) -> None:
     """用户提交的请求并进了这条排队任务: 不再等下一次自动重试的时刻, 次数从头算."""
-    if not user_request.get() or task.status is not TaskStatus.QUEUED:
+    if not is_user_request() or task.status is not TaskStatus.QUEUED:
         return
     if (task.payload or {}).get("own_retry"):
         task.payload = {key: value for key, value in task.payload.items() if key != "own_retry"}
@@ -46,6 +48,39 @@ NFO_LAG_TYPES: frozenset[TaskType] = frozenset(
     }
 )
 """(fork) 改库提交之后才排 NFO 同步 / 过期标记的类型: 半途没了再放回队列时, 重跑看不到已改的部分, 所以同时排一次全量过期检查."""
+
+
+ORGANIZE_TRIGGERS: dict[TaskType, str] = {TaskType.NFO_FIELD_SYNC: "reorganize"}
+"""(fork) 任务类型 -> 载荷里打开后会引出整理的字段. 整理只由用户本人发起: 不是用户按键的放回一律经 ``without_organize``."""
+ORGANIZE_DROPPED_KEY = "_organize_dropped"
+"""(fork) 载荷里的记号: 放回时去掉过整理. 告警栏在进程内, 启动时按它补说一次."""
+
+
+def without_organize(task_type: TaskType, payload: Mapping[str, object] | None) -> dict | None:
+    """载荷开着会引出整理的字段时返回去掉它 (并留记号) 的新载荷, 否则 ``None``."""
+    field = ORGANIZE_TRIGGERS.get(task_type)
+    if field is None or not payload or not payload.get(field):
+        return None
+    return {**payload, field: False, ORGANIZE_DROPPED_KEY: True}
+
+
+def announce_organize_dropped(task_id: int, payload: Mapping[str, object]) -> None:
+    """告警栏: 哪次改名、多少部片还没按新名字整理."""
+    renames = payload.get("renames")
+    named = "、".join(
+        f"{r.get('old') or '(加回)'}→{r.get('new') or '(删除)'}"
+        for r in (renames if isinstance(renames, list) else [])
+        if isinstance(r, dict)
+    )
+    ids = payload.get("metadata_ids")
+    films = len(ids) if isinstance(ids, list) else 0
+    failures.item(
+        "organize_dropped",
+        task_id,
+        "有 {n} 个改名同步是自动续做的, 没有顺带整理",
+        f"任务 #{task_id}: {films} 部片还没按新名字整理, 改名 {named}",
+        hint="软件不会自己整理; 要按新名字挪文件夹, 请自己在页面上对这些影片点「整理」",
+    )
 
 
 class TaskTransientRepoMixin(RepositoryMixinBase):
@@ -72,9 +107,14 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             task.error = note
             if payload is not None:  # 只重做没做成的部分
                 task.payload = payload
+            dropped = without_organize(task.type, task.payload)  # (fork) 自动再试不带整理
+            if dropped is not None:
+                task.payload = dropped
             task.result = {**(task.result or {}), RESULT_KEY: {"count": count, "not_before": not_before}}
             session.add(task)
             await session.commit()
+        if dropped is not None:
+            announce_organize_dropped(task_id, dropped)
         return True
 
     async def create_retry_task(
@@ -92,7 +132,8 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
                 return None
             newest = (await session.exec(select(func.max(col(Task.id))))).one() or 0
             root = parent.root_task_id or parent_id
-            pending = _PendingTask(parent.type, payload, parent.priority - 1, root, parent.group_id)
+            dropped = without_organize(parent.type, payload)  # (fork) 自动再试不带整理
+            pending = _PendingTask(parent.type, dropped or payload, parent.priority - 1, root, parent.group_id)
             child = (await _insert_tasks(session, [pending]))[0]
             if child.id is None or child.id <= newest:
                 await session.commit()
@@ -107,6 +148,8 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             session.add(TaskLink(parent_task_id=parent_id, child_task_id=child.id, key=f"retry:{count}"))
             await session.commit()
             group = child.group_id
+        if dropped is not None:
+            announce_organize_dropped(child.id, dropped)
         self._notify_groups([group])
         return child.id
 
@@ -148,6 +191,7 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
                 key = (task_type, repr(sorted((payload or {}).items())))
                 newest[key] = max(newest.get(key, 0), int(task_id or 0))
             groups: set[int | None] = set()
+            told: list[tuple[int, dict]] = []
             count = 0
             for task in candidates:
                 if newest.get((task.type, repr(sorted((task.payload or {}).items()))), 0) > (task.id or 0):
@@ -157,9 +201,24 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
                 task.finished_at = None
                 task.error = None
                 task.result = {RESULT_KEY: {"count": 0, "not_before": 0}}
+                if (dropped := without_organize(task.type, task.payload)) is not None:  # (fork)
+                    task.payload = dropped
+                    told.append((task.id or 0, dropped))
                 session.add(task)
                 groups.add(task.group_id)
                 count += 1
             await session.commit()
+        for task_id, payload in told:
+            announce_organize_dropped(task_id, payload)
         self._notify_groups(groups)
         return count
+
+    async def organize_dropped_tasks(self, since: datetime) -> list[Task]:
+        """(fork) 放回时去掉过整理、还没做完或 ``since`` 之后做完的任务."""
+        async with self._session() as session:
+            stmt = select(Task).where(
+                col(Task.type).in_(ORGANIZE_TRIGGERS),
+                func.json_extract(col(Task.payload), f"$.{ORGANIZE_DROPPED_KEY}") == 1,
+                or_(col(Task.finished_at).is_(None), col(Task.finished_at) >= since),
+            )
+            return list((await session.exec(stmt)).all())

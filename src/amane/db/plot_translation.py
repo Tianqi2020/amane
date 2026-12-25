@@ -59,11 +59,14 @@ def plot_is_untranslated(plot: str | None) -> bool:
     """这段简介是「该译而没译成」(见模块说明; 是否锁定由调用方另看). 没有简介、纯数字符号都算否."""
     if not plot:
         return False
-    hiragana, han = len(_HIRAGANA.findall(plot)), len(_HAN.findall(plot))
-    if hiragana and hiragana / (hiragana + han) >= UNTRANSLATED_HIRAGANA_RATIO:
+    # 整库筛选时每行调一次: 汉字只在用得着时才数 (绝大多数是中文译文)
+    hiragana = len(_HIRAGANA.findall(plot))
+    if hiragana and hiragana / (hiragana + len(_HAN.findall(plot))) >= UNTRANSLATED_HIRAGANA_RATIO:
         return True
-    latin, other = len(_LATIN.findall(plot)), han + len(_KANA.findall(plot))
-    if latin and (not other or (latin >= _LATIN_MIN and latin > _LATIN_DOMINANCE * other)):
+    latin = len(_LATIN.findall(plot))
+    if latin and not (_HAN.search(plot) or _KANA.search(plot)):
+        return True
+    if latin >= _LATIN_MIN and latin > _LATIN_DOMINANCE * (len(_HAN.findall(plot)) + len(_KANA.findall(plot))):
         return True
     return is_translation_refusal(plot)
 
@@ -85,6 +88,7 @@ def plot_translation_clause(kind: PlotTranslationFilter) -> ColumnElement[bool]:
     plot = col(Metadata.plot)
     has_plot = and_(plot.is_not(None), func.length(plot) > 0)
     unlocked = func.instr(cast(col(Metadata.locked_fields), String), f'"{MetadataField.PLOT}"') == 0
+    # 先判正文再看锁定: ``locked_fields`` 排在 ``raw`` 大字段后面, 逐行读它要翻溢出页, 只给判成没翻的行读
     untranslated = and_(func.coalesce(func.amane_plot_untranslated(plot, type_=Integer), 0) == 1, unlocked)
     if kind is PlotTranslationFilter.UNTRANSLATED:
         return and_(has_plot, untranslated)

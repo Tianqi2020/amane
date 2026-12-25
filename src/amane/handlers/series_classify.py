@@ -28,6 +28,7 @@ from ..crawlers.series_kinds import (
 )
 from ..db.models import SeriesCatalogWork, SeriesKindSource, SeriesWorkKind
 from ..db.repos import WorkKindUpdate, WorkTraitsUpdate
+from ..enum_text import enum_text  # (fork)
 from ..llm.series_kind import KindQuestion, KindRuling, SeriesKindJudge, batch_questions
 
 if TYPE_CHECKING:
@@ -344,7 +345,7 @@ class SeriesKindClassifier:
                 report.low_confidence += 1 if low else 0
                 report.kinds[SeriesWorkKind.ORIGINAL.value] += 1
                 note = (
-                    f"大模型判 {ruling.kind.value} 但把握 {ruling.confidence:.2f} 低于 {threshold:.2f}, 按正片"
+                    f"大模型判{enum_text(ruling.kind)}但把握 {ruling.confidence:.2f} 低于 {threshold:.2f}, 按正片"
                     if low
                     else f"大模型判正片 (把握 {ruling.confidence:.2f})"
                 )

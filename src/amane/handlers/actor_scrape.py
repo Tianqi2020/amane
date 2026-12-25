@@ -98,6 +98,7 @@ from ..db.repo_types import FacetChange, FacetGroupDraft, FacetRename, MetadataF
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..db.repos.facet_helpers import gender_source_label
+from ..enum_text import enum_text  # (fork)
 from ..enums import LIBRARY_SITE, ActorField, ActorGender, MetadataField, SiteName
 from ..lineage.rule_changes import processed_before_latest_rule  # (fork)
 from ..media.images import probe_oriented_size  # (fork)
@@ -596,7 +597,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 )
 
         if not sites and not snapshot_only:
-            return TaskResult(success=False, error=f"没有适用于性别 {gender} 的演员刮削站点")
+            return TaskResult(success=False, error=f"没有适用于性别「{enum_text(gender)}」的演员刮削站点")
 
         use_metadata_cache = CacheKind.metadata in payload.use_cache
         # CacheKind.trans 写入 payload 但不改变本任务行为; raw 快照只经已查站读取, 被裁站不消费.

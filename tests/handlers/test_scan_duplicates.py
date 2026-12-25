@@ -104,7 +104,7 @@ async def test_same_number_in_scan_only_library_raises_alert(
     assert NUMBER in alert.params["detail"]
     assert str(a) in alert.params["detail"]
     assert str(b) in alert.params["detail"]
-    assert "normal" in alert.params["detail"]
+    assert "normal" not in alert.params["detail"]  # (fork) 默认的版本不写
     # 只提醒: 文件与库记录都不动, 没有搁置的审核.
     assert a.exists() and b.exists()
     assert len(await repo.list_media_files(library_id=lib.id, limit=None)) == 2
@@ -249,7 +249,7 @@ async def test_alert_version_uses_entry_content_type(repo: Repository, tmp_path:
         await repo.create_media_file(lib.id, path=str(path), metadata_id=meta.id, number=NUMBER, size=5)
 
     assert await refresh_scan_only_alerts(repo, board) == 1
-    assert "uncensored/content_type" in _alerts(board)[0].params["detail"]
+    assert "(无码, 按条目类型判)" in _alerts(board)[0].params["detail"]  # (fork)
 
 
 @pytest.mark.asyncio(loop_scope="function")

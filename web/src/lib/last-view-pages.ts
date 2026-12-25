@@ -2,6 +2,7 @@
  * (fork) 记住「上次的选择」的登记表: 哪些页面记, 每个地址参数算哪一类. 存取与恢复见 `lib/last-view.ts`.
  *
  * 口径:
+ * - 页签各有自己地址的页面另记「上次在哪个页签」, 见 `SECTION_PAGES`.
  * - `look` / `sort` 显示方式与排序: 所有页面都记.
  * - `filter` / `tab` 筛选与页签: 浏览类页面都记, 页面上看得见、能一键清除.
  *   待办与进度类页面 (待处理、任务、系统、数据、设置) 不记, 每次从默认开始, 免得漏看事项.
@@ -148,7 +149,7 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
       group: "once",
       q: "once",
       page: "once",
-      nodedupe: "once",
+      nodedupe: "filter",
     },
   },
   "/feeds/sources": {
@@ -189,6 +190,18 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
       page: "once",
     },
   },
+  "/transcode": {
+    perTab: { param: "tab", fallback: "queue" },
+    params: {
+      tab: "tab",
+      status: "filter",
+      show: "filter",
+      view: "filter",
+      folder: "once",
+      q: "once",
+      page: "once",
+    },
+  },
   // 待办: 只记排序, 页签与状态每次从默认开始.
   "/nfo-reviews": {
     perTab: { param: "tab", fallback: "identity" },
@@ -216,7 +229,6 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
 /** 带地址参数而不记的页面: 待办与进度、设置与说明、详情页 (只有来处). */
 export const NOT_REMEMBERED_PAGES: readonly string[] = [
   "/tasks",
-  "/transcode",
   "/data",
   "/settings",
   "/manual",
@@ -226,3 +238,14 @@ export const NOT_REMEMBERED_PAGES: readonly string[] = [
   "/series-gaps/$facetId",
   "/series-gaps/catalog/$catalogId",
 ];
+
+/**
+ * 页签各有自己地址的页面 (片库、RSS、助理、分类): 侧栏进入时回到上次停留的页签. 键是侧栏那一项的地址.
+ * 详情页不在此列: 从详情页离开不改变「上次在哪个页签」.
+ */
+export const SECTION_PAGES: Readonly<Record<string, readonly string[]>> = {
+  "/meta": ["/meta", "/series-gaps"],
+  "/feeds": ["/feeds", "/feeds/sources"],
+  "/": ["/", "/saved-queries"],
+  "/catalog": ["/catalog", "/catalog/$kind"],
+};

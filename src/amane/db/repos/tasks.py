@@ -19,6 +19,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ... import task_issues  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
+from ...transient import RESULT_KEY as TRANSIENT_KEY  # (fork)
 from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.language import is_romanized  # (fork)
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
@@ -61,7 +62,15 @@ from .base import (
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
 from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
-from .task_transient import NFO_LAG_TYPES, transient_due_clause, wake  # (fork)
+from .task_transient import (  # (fork)
+    NFO_LAG_TYPES,
+    ORGANIZE_DROPPED_KEY,
+    ORGANIZE_TRIGGERS,
+    announce_organize_dropped,
+    transient_due_clause,
+    wake,
+    without_organize,
+)
 
 logger = structlog.get_logger()
 
@@ -1750,9 +1759,16 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """
         types = list(requeue_types)
         counted = [t for t in count_types if t in types]
+        # (fork) 重审的预估 (``dry_run``) 只读, 多半在请求里算着: 请求没了就记失败, 再点一次即可, 不放回队列
+        not_preview = or_(
+            col(Task.type) != TaskType.REVIEW_REJUDGE,
+            func.coalesce(func.json_extract(col(Task.payload), "$.dry_run"), 0) == 0,
+        )
         if lagging := [t for t in types if t in NFO_LAG_TYPES]:
             async with self._session() as session:
-                stmt = select(Task.id).where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(lagging))
+                stmt = select(Task.id).where(
+                    col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(lagging), not_preview
+                )
                 found = (await session.exec(stmt.limit(1))).first()
             if found is not None:  # (fork) 先排检查再放回: 两步之间被杀, 下次启动还会看到它们在 RUNNING
                 await self.queue_outputs_stale_check()
@@ -1779,10 +1795,23 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     )
                 )
                 looped = result.rowcount
+            told: list[tuple[int, dict]] = []  # (fork) 放回的不带整理 (记失败的不动, 用户按重试时照旧)
+            if triggering := [t for t in types if t in ORGANIZE_TRIGGERS]:
+                deferred = func.json_extract(col(Task.result), f"$.{TRANSIENT_KEY}").is_not(None)  # 早先退回、还在等的
+                stmt = select(Task).where(
+                    col(Task.type).in_(triggering),
+                    or_(col(Task.status) == TaskStatus.RUNNING, and_(col(Task.status) == TaskStatus.QUEUED, deferred)),
+                )
+                for task in (await session.exec(stmt)).all():
+                    if (dropped := without_organize(task.type, task.payload)) is not None:
+                        task.payload = dropped
+                        session.add(task)
+                        told.append((task.id or 0, dropped))
+                await session.flush()
             if types:
                 result = await session.exec(
                     update(Task)
-                    .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types))
+                    .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types), not_preview)
                     .values(
                         {
                             col(Task.status): TaskStatus.QUEUED,
@@ -1804,7 +1833,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 )
             )
             await session.commit()
-            return requeued, result.rowcount + looped
+        for task_id, payload in told:
+            announce_organize_dropped(task_id, payload)
+        return requeued, result.rowcount + looped
 
     async def active_exclusive_ids(self, task_types: Iterable[TaskType], key: str, ids: Sequence[int]) -> set[int]:
         """载荷整数键 ``key`` 落在 ``ids`` 里、且仍在排队或运行的任务的键值; 只查本批 id, 不受条数上限影响."""
@@ -2341,7 +2372,13 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             group = await _resolve_group_id(session, group_id)
             overrides = payloads or {}
             pending = [
-                _PendingTask(task.type, overrides.get(task.id, task.payload or {}), task.priority, None, group)
+                _PendingTask(
+                    task.type,
+                    {k: v for k, v in overrides.get(task.id, task.payload or {}).items() if k != ORGANIZE_DROPPED_KEY},
+                    task.priority,
+                    None,
+                    group,
+                )
                 for task in tasks
             ]
             clones = await _insert_tasks(session, pending)

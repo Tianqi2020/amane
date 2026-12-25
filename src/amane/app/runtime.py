@@ -1,6 +1,7 @@
 """经 ``app.state.runtime`` / ``RuntimeDep`` 注入. ``apply_rebuild()`` 在 HotSettings 变更时重建依赖热配置的对象."""
 
 import asyncio
+import contextvars
 import logging
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
@@ -984,11 +985,16 @@ class AppRuntime:
         old_worker = self.worker
         old_r18 = self.r18_handle
         old_browser = self.browser
-        self._rebuild()
-        self._schedule_rating_recompute()
-        old_worker.retire()
-        self.worker.start()
-        self._retire_worker(old_worker, old_r18, old_browser)
+
+        def swap() -> None:
+            self._rebuild()
+            self._schedule_rating_recompute()
+            old_worker.retire()
+            self.worker.start()
+            self._retire_worker(old_worker, old_r18, old_browser)
+
+        # (fork) 这里建的执行器和后台循环一直活到下次重建: 不带走触发重建的那次请求的上下文 (用户发起标记、请求号等)
+        contextvars.Context().run(swap)
         if self._retiring:
             logger.warning("workers retiring", count=len(self._retiring))
         if old_playback is not None:

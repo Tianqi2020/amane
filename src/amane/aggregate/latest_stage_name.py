@@ -27,9 +27,10 @@
 第 2、5、6、7 条的名字还要过作品表这一关 (``_is_outdated``): avbase 演员页第 1 页一次都没署过它、却署过展示名的不采用;
 它最近一部非合集作品比展示名的早的, 要拿它当主名的来源组更多才采用 (展示名已判为化名时不比日期).
 
-第 3、4、6 条与作品表这一关以当前展示名为输入, 但不会来回翻: 改成的名字再算一遍仍是它.
+第 3、4、6 条与作品表这一关以当前展示名为输入, 不会来回翻, 但换了展示名后护栏的结论会变, 一遍不一定到头: ``settle_current_name`` 拿定出的名字
+当展示名接着算, 到不动为止 (至多 ``MAX_SETTLE_ROUNDS`` 遍, 还在变就记警告、保留原名).
 
-纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.apply``.
+纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.latest_name``.
 """
 
 from __future__ import annotations
@@ -38,15 +39,29 @@ from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
+import structlog
+
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias, parallel_names
 from ..enums import SiteName
+from ..parsing.actor_name import year_marked_base
+from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .actor_identity import source_group
 from .film_name_credits import NameCredit, newest_credit
 from .name_strength import is_generic_name
 
-__all__ = ["SOUGOUWIKI_BASIS", "CurrentName", "decide_current_name"]
+__all__ = [
+    "MAX_SETTLE_ROUNDS",
+    "SOUGOUWIKI_BASIS",
+    "CurrentName",
+    "decide_current_name",
+    "settle_current_name",
+]
+
+logger = structlog.get_logger(__name__)
+
+MAX_SETTLE_ROUNDS = 5
 
 SOUGOUWIKI_BASIS = "sougouwiki 记载的最新艺名"
 
@@ -59,6 +74,33 @@ class CurrentName:
     name: str
     basis: str
     """依据, 写进改名 / 合并的审核记录."""
+
+
+def settle_current_name(
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    display: str = "",
+    official_names: Sequence[str] = (),
+    credits: Sequence[NameCredit] = (),
+) -> CurrentName | None:
+    """``decide_current_name`` 算到名字不动为止, 返回停下来的名字与改到它时的依据; 到上限还在变返回 ``None`` (不改名). 参数同它."""
+    name, result = display, None
+    for _ in range(MAX_SETTLE_ROUNDS):
+        step = decide_current_name(snapshots, sougouwiki, name, official_names, credits)
+        if step is None or (result is not None and _same_name(step.name, name)):
+            return result
+        if _same_name(step.name, name):
+            return step
+        name, result = step.name, step
+    logger.warning("actor stage name did not settle, keeping the current name", display=display, last=name)
+    return None
+
+
+def _same_name(new: str, shown: str) -> bool:
+    """改名那一步当作没改的几种写法 (与 ``StageNameUpdater.apply`` 同一口径): 比对键 / 新旧字体相同, 或只多了年份括号."""
+    return (
+        match_key(new) == match_key(shown) or to_standard(new) == to_standard(shown) or year_marked_base(new) == shown
+    )
 
 
 def decide_current_name(

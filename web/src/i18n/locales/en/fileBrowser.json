@@ -20,5 +20,6 @@
     "computer": "This PC",
     "notAllowedAncestor": "This level is not allowed for browsing",
     "loadFailed": "Failed to read the folder"
-  }
+  },
+  "go": "Go"
 }

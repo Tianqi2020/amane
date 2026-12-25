@@ -29,7 +29,8 @@ from typing import Literal, NamedTuple
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
-from ..enums import SiteName
+from ..enum_text import enum_text  # (fork)
+from ..enums import ActorGender, SiteName
 from ..utils.name_key import match_key
 from ..utils.name_variants import latin_name_fits
 from .actor_dup import is_group_name, normalize_id
@@ -187,7 +188,8 @@ def gender_contradiction(a: Side, b: Side) -> str | None:
     """两边性别都已知且不同 (一方男一方女): 不是同一个人."""
     known = {"female", "male"}
     if a.gender in known and b.gender in known and a.gender != b.gender:
-        return f"性别不同 ({a.name}: {a.gender} / {b.name}: {b.gender})"
+        sides = " / ".join(f"{side.name}: {enum_text(ActorGender(side.gender))}" for side in (a, b))
+        return f"性别不同 ({sides})"
     return None
 
 

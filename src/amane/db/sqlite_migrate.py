@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
 
 from ..config.source_guard import ensure_outside_source_checkout
-from . import backup_new  # (fork) 备份分层保留
+from . import backup_new, backup_trash  # (fork) 备份分层保留
 
 logger = structlog.get_logger()
 
@@ -47,6 +47,29 @@ BACKUP_DIRNAME = "backups"
 """数据目录下存放按需备份 (如孤儿清理前) 的子目录; 迁移前备份仍在数据目录顶层."""
 
 
+BACKUP_FREE_MARGIN = 2 * 1024**3
+"""(fork) 写完备份后至少还要剩这么多: 主库、WAL 和接下来的迁移要用."""
+
+
+class BackupSpaceError(RuntimeError):
+    """(fork) 剩余空间放不下这份备份, 什么都没写."""
+
+
+def _require_space(db_path: Path, dest_dir: Path) -> None:
+    free = backup_trash.free_bytes(dest_dir)
+    if free is None:  # 查不出来不拦: 真写不下时备份本身会失败
+        return
+    wal = db_path.with_name(f"{db_path.name}-wal")
+    size = db_path.stat().st_size + (wal.stat().st_size if wal.is_file() else 0)
+    short = size + BACKUP_FREE_MARGIN - free
+    if short > 0:
+        gb = 1024**3
+        raise BackupSpaceError(
+            f"硬盘剩余空间不够做数据库备份, 还差 {short / gb:.2f} GB (备份约 {size / gb:.2f} GB, "
+            f"另留 {BACKUP_FREE_MARGIN / gb:.0f} GB 余量, 现在只剩 {free / gb:.2f} GB, 目录 {dest_dir}). 请先腾出空间"
+        )
+
+
 def migrations_dir() -> Path:
     return Path(__file__).parent / "migrations"
 
@@ -73,6 +96,7 @@ def backup_sqlite_database(
 
     dest_dir = dest_dir if dest_dir is not None else db_path.parent
     dest_dir.mkdir(parents=True, exist_ok=True)
+    _require_space(db_path, dest_dir)  # (fork)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")  # 带微秒: 同一秒内两次备份不互相覆盖
     safe_label = (label or "unknown").replace("/", "_")
     bak_path = dest_dir / f"{db_path.name}.pre-migrate-{safe_label}-{stamp}.bak"
@@ -215,12 +239,15 @@ def upgrade_sqlite_database(
     # 升级前备份
     bak: Path | None = None
     if backup:
-        bak = backup_sqlite_database(
-            db_path,
-            dest_dir=db_path.parent,
-            keep=backup_keep,
-            label=current_revision(db_path) or "empty",
-        )
+        try:
+            bak = backup_sqlite_database(
+                db_path,
+                dest_dir=db_path.parent,
+                keep=backup_keep,
+                label=current_revision(db_path) or "empty",
+            )
+        except BackupSpaceError as exc:  # (fork) 不许跳过备份就迁移
+            raise BackupSpaceError(f"数据库升级没有开始, 库没有改动. {exc}, 然后重新启动.") from exc
 
     # 应用迁移
     cfg = Config()

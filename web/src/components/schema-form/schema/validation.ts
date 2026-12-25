@@ -98,6 +98,10 @@ function formatError(error: ErrorObject, t: Translate): string {
   return error.message ?? t("common:validation.invalid", { defaultValue: "Invalid value" });
 }
 
+function isBlank(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && !value.trim());
+}
+
 /**
  * 表单级 onChange 校验器. 对每个字段独立编译并校验 (避免 nullable 折叠后整对象
  * 校验的复杂度, 同时天然对齐逐字段错误展示).
@@ -111,6 +115,8 @@ export function createSchemaValidator(
   prefix: string,
   properties: Record<string, JSONSchemaObject>,
   t: Translate,
+  // (fork) 只有新建表单传: 必填项空着不提交; `oneOf` 是「这几项至少填一项」.
+  must: { required?: readonly string[]; oneOf?: { keys: readonly string[]; message: string } } = {},
 ): (args: { value: Record<string, unknown> }) => { fields: Record<string, string> } | undefined {
   const validators = new Map<string, ValidateFunction>();
   for (const [key, schema] of Object.entries(properties)) {
@@ -132,6 +138,13 @@ export function createSchemaValidator(
       if (!validate(v) && validate.errors && validate.errors.length > 0) {
         fields[`${prefix}.${key}`] = formatError(validate.errors[0], t);
       }
+    }
+    for (const key of must.required ?? []) {
+      if (isBlank(section[key])) fields[`${prefix}.${key}`] = t("common:validation.required");
+    }
+    const { oneOf } = must;
+    if (oneOf !== undefined && oneOf.keys.every((key) => isBlank(section[key]))) {
+      for (const key of oneOf.keys) fields[`${prefix}.${key}`] = oneOf.message;
     }
     return Object.keys(fields).length > 0 ? { fields } : undefined;
   };

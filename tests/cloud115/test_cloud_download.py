@@ -184,7 +184,7 @@ async def test_check_stops_waiting_and_reports(bench: Bench) -> None:
     report = await bench.check(wait=300.0, now=lambda: float(next(clock))).run()
     failed = {step.name: step.detail for step in report.steps if not step.ok}
     assert failed.keys() == {"等它下完"}
-    assert "没有下完: running, 0%" in failed["等它下完"]
+    assert "没有下完: 下载中, 0%" in failed["等它下完"]
     assert bench.cloud.tasks == [], "没下完的任务也取消"
 
 

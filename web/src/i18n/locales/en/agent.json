@@ -72,5 +72,7 @@
   "tabs": {
     "label": "Assistant",
     "chat": "Chat"
-  }
+  },
+  "notConfigured": "The assistant has no model configured, so it can't answer.",
+  "toSettings": "Open Settings"
 }

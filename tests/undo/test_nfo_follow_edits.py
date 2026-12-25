@@ -18,6 +18,7 @@ from amane.api.support.facet_sync import submit_change_sync
 from amane.config import HotSettings
 from amane.db.models import FacetKind, TaskType
 from amane.db.repo_types import MetadataFacetChange, WriteMode
+from amane.enums import Language
 from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload
 from amane.handlers.nfo_field_sync import reverse_sync_payloads
 from amane.media.nfo import render_nfo_text
@@ -185,7 +186,7 @@ async def test_undoing_a_translation_merge_keeps_the_other_tag(repo: Repository,
         meta = await repo.update_metadata(film, mode=WriteMode.MANUAL, tags=tags)
         assert meta is not None
         nfo.write_text(render_nfo_text(meta), encoding="utf-8")
-    row = await repo.add_tag_translation("src", "旧名", "zh_cn")
+    row = await repo.add_tag_translation("src", "旧名", Language.ZH_CN)
     changed = await repo.set_tag_translation(row.id or 0, "已有")
     assert changed is not None and changed.facet is not None
     await submit_change_sync(repo, _config(), FacetKind.TAG, changed.facet)

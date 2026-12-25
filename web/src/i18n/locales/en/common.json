@@ -177,7 +177,8 @@
     "uniqueItems": "Items must be unique",
     "type": "Wrong type",
     "enum": "Must be one of the allowed values",
-    "format": "Invalid format"
+    "format": "Invalid format",
+    "required": "Required"
   },
   "toast": {
     "scrapeStarted": "Scrape task queued",
@@ -251,6 +252,8 @@
     "connectionFailed": "Cannot reach the server. Make sure it is running"
   },
   "errorBoundary": {
+    "crashed": "Something went wrong",
+    "reload": "Reload",
     "title": "Page error",
     "description": "Rendering this page threw an uncaught exception; details below",
     "retry": "Retry",
@@ -324,7 +327,7 @@
     },
     "scanOnlyDuplicates": {
       "title": "Library \"{{library}}\" has {{groups}} group(s) of same-number files",
-      "body": "This library is scan-only, so this is only a notice: nothing is held and no file is touched. {{detail}}. Each group lists the library, path and version (version/source); the notice clears on the next scan once the duplicates are gone."
+      "body": "This library is scan-only, so this is only a notice: nothing is held and no file is touched. {{detail}}. Each group lists the library, path and, unless it is a plain copy, the version and how it was determined; the notice clears on the next scan once the duplicates are gone."
     },
     "missingFilesHeld": {
       "title": "{{files}} files in \"{{library}}\" disappeared at once",
@@ -448,5 +451,22 @@
   "settingsForm": {
     "changedElsewhere": "Just changed elsewhere: {{names}}. Saving keeps the values on this page.",
     "nameSeparator": ", "
+  },
+  "form": {
+    "addEntry": "Add entry",
+    "removeNamed": "Remove {{name}}",
+    "notSet": "(not set)",
+    "clear": "Clear",
+    "commaSeparated": "Comma-separated values",
+    "onePerLine": "One value per line",
+    "addItemHint": "Add item...",
+    "addItem": "Add item",
+    "unsupportedField": "Unsupported field",
+    "noItems": "No items",
+    "item": "Item {{n}}",
+    "removeItem": "Remove item {{n}}",
+    "toggleNavbar": "Toggle navigation",
+    "language": "Language",
+    "cropSource": "Image to crop"
   }
 }

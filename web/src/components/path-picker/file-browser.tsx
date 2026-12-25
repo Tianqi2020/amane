@@ -306,7 +306,7 @@ export function FileBrowser({
             </Button>
           </Tooltip>
           <Button type="submit" size="sm">
-            Go
+            {t("go")}
           </Button>
         </Group>
       )}

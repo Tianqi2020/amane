@@ -20,5 +20,6 @@
     "computer": "此电脑",
     "notAllowedAncestor": "这一级没有放行, 不能浏览",
     "loadFailed": "读取文件夹失败"
-  }
+  },
+  "go": "前往"
 }

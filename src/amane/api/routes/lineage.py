@@ -11,6 +11,7 @@ from ...aggregate.disagreement import edition_group, stored_row_in_scope  # (for
 from ...aggregate.edition_decision import EditionFacts, decide
 from ...db.models import TaskType
 from ...db.repository import Repository
+from ...enum_text import site_state_text  # (fork)
 from ...enums import MetadataField
 from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
@@ -422,7 +423,7 @@ async def lineage_choose_source(
     snapshot = (meta.raw or {}).get(req.site)
     state = site_state(snapshot)
     if state in (*BARRED_STATES, "stale", "missing"):
-        raise HTTPException(status_code=409, detail=f"该站的数据不能当来源 ({state})")
+        raise HTTPException(status_code=409, detail=f"该站的数据不能当来源 ({site_state_text(state)})")
     assert isinstance(snapshot, dict)
     value = snapshot_value(req.field, snapshot)
     if value is None:

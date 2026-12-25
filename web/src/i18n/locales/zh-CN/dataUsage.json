@@ -359,7 +359,7 @@
       "status": {
         "current": "最新",
         "stale_values": "值变了",
-        "unknown": "",
+        "unknown": "原因不明",
         "stale_settings": "设置变了",
         "sources_changed_only": "只有来源变了",
         "no_basis": "没有依据",

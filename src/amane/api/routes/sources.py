@@ -6,6 +6,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import TaskType
+from ...enum_text import category_text  # (fork)
 from ...handlers import SourcesBackfillPayload, SourcesPagesCheckPayload
 from ...handlers.models import PagesCheckItemRow, PagesCheckRescrapeSpec
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -281,7 +282,7 @@ async def rescrape_pages_check_items(
     只补影片 (演员快照不在此列); 同一部片只排一次, 已有排队中或运行中的刮削的番号跳过. 每次最多 ``limit`` 部 (默认 50, 上限 500).
     账号被站点临时停用或登录熔断时直接拒绝 (409), 同补抓站点缺口."""
     if req.category not in RESCRAPABLE:
-        raise HTTPException(status_code=422, detail=f"这一类不用补抓: {req.category}")
+        raise HTTPException(status_code=422, detail=f"这一类不用补抓: {category_text(req.category)}")
     base = req.site.split(":", 1)[0]
     usable = runtime.sessions is not None and bool(runtime.sessions.open_accounts(base))  # (fork) 多账号站
     if not usable and runtime.sessions is not None and runtime.sessions.suspension(base) is not None:

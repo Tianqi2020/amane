@@ -6,6 +6,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
 from ..db.models import SCRAPE_FACET_KINDS, FacetKind
+from ..enum_text import enum_text  # (fork)
 from ..handlers.nfo_follow import follow_nfo
 from .tools import TOOL_OK, AgentDeps, require_approval
 
@@ -37,7 +38,7 @@ def build_facet_identity_capability() -> Capability[AgentDeps]:
         except ValueError as exc:
             return {"error": str(exc)}
         if change.item is None:
-            return {"error": f"{kind} {facet_id} 不存在"}
+            return {"error": f"{enum_text(kind)} {facet_id} 不存在"}
         await follow_nfo(ctx.deps.repo, change, sync_nfo=False, enabled=False)
         return TOOL_OK
 
@@ -97,7 +98,7 @@ def build_facet_identity_capability() -> Capability[AgentDeps]:
         """
         if not facet_ids:
             return {"error": "facet_ids 为空"}
-        detail = f"删除分类 {kind} ids={facet_ids} add_rule={add_rule}"
+        detail = f"删除分类 {enum_text(kind)} ids={facet_ids} add_rule={add_rule}"
         require_approval(
             ctx,
             sql=detail,

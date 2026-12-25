@@ -821,7 +821,9 @@
     "useAll": "Use all from {{source}}",
     "manualCurrent": "Currently a manual edit",
     "fileMeasuredCurrent": "Currently measured from the file",
-    "staleSource": "stale"
+    "staleSource": "stale",
+    "resultPanel": "Result",
+    "comparePanel": "Compare"
   },
   "lock": {
     "manage": "Field Locks",

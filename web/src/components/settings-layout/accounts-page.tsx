@@ -162,7 +162,7 @@ function ExtraCard({ row }: { row: ExtraRow }) {
   return null;
 }
 
-/** 115 的登录状态与扫码、密码登录、退出, 和「115 网盘 › 概况」同一张卡片. */
+/** 115 的登录状态与扫码、密码登录、退出: 全应用只有这里能登录. */
 function Cloud115Login() {
   const { data } = useCloud115Status();
   if (!data) return null;

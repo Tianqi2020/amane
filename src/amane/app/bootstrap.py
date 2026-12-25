@@ -105,7 +105,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
-from ..scheduler.interrupted import alert_interrupted, schedule_tmp_cleanup  # (fork)
+from ..scheduler.interrupted import alert_interrupted, alert_organize_dropped, schedule_tmp_cleanup  # (fork)
 from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
@@ -139,6 +139,7 @@ from .alerts import (
 )
 from .backup_janitor import (  # (fork)
     register_backup_cleanup,
+    report_partial_backups,
     run_backup_cleanup_daily,
     run_daily_backup,
     stop_backup_cleanup,
@@ -209,6 +210,15 @@ async def label_legacy_translations(repo: Repository, cache: TranslationCache) -
         logger.info("legacy translations labelled", rows=labelled, models=sorted(models))
 
 
+async def _fill_output_numbers(store: OutputsStore, db_path: Path) -> None:
+    """(fork) 成果清单以前记的行里影片番号是空的, 启动后在后台补上 (不拖启动); 读写失败只记日志."""
+    try:
+        if filled := await asyncio.to_thread(store.fill_missing_numbers, db_path):
+            logger.info("outputs rows filled with film numbers", rows=filled)
+    except Exception:
+        logger.warning("outputs number backfill failed", exc_info=True)
+
+
 async def _finish(task: asyncio.Task[Any]) -> None:
     """(fork) 取消并等一个后台任务结束; 它抛过的错只记日志."""
     task.cancel()
@@ -231,6 +241,7 @@ class AppSession:
     _emitter_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _outputs_fill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _compilation_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
@@ -286,6 +297,8 @@ class AppSession:
             await _finish(self._janitor_task)
         if self._scan_alert_task is not None:
             await _finish(self._scan_alert_task)
+        if self._outputs_fill_task is not None:  # (fork)
+            await _finish(self._outputs_fill_task)
         if self.runtime.watcher_service is not None:
             await self.runtime.watcher_service.stop()
         await self._feed_service.stop()
@@ -491,11 +504,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     # 信任边界: 安全目录 + API token
-    try:  # (fork) 以前记的行里影片番号是空的, 补上; 读写失败不挡启动
-        if filled := await asyncio.to_thread(outputs_store.fill_missing_numbers):
-            logger.info("outputs rows filled with film numbers", rows=filled)
-    except Exception:
-        logger.warning("outputs number backfill failed", exc_info=True)
     libraries_at_start = await repo.list_libraries()
     outputs_store.register_libraries(
         [(root, lib.id) for lib in libraries_at_start if lib.id is not None for root in lib.roots]
@@ -612,6 +620,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
 
     await steps.run("interrupted_tasks", "启动时上次被中断的任务没收拾成", _recover_tasks, None)
+    try:  # (fork) 强杀留下的半成品备份: 只提示
+        with failures.startup("partial_backups", "启动时没能查没写完的备份"):
+            report_partial_backups(cold.data_dir)
+    except Exception:
+        logger.warning("partial backup check failed", exc_info=True)
     await steps.run("organize_intents", "启动时整理中断对账没做成", _reconcile_organize, None)
     # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
     recovered = await recover_interrupted_ops(repo)
@@ -761,6 +774,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)
+    # (fork) 放回时去掉过整理的, 告诉用户哪些还要自己整理
+    await steps.run("organize_dropped", "启动时没整理的改名没列出来", partial(alert_organize_dropped, repo), None)
     # (fork) 交互任务提档: 排队中的存量按设置校正
     await steps.run("priorities", "启动时任务优先级没对齐", partial(align_queued_priorities, repo, hot), None)
     # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
@@ -813,6 +828,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
+
+    outputs_fill_task = asyncio.create_task(_fill_output_numbers(outputs_store, cold.db_path))  # (fork)
 
     feed_service = FeedService(repo, web_client)
     feed_task = asyncio.create_task(feed_service.start())
@@ -977,6 +994,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _emitter_task=emitter_task,
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
+        _outputs_fill_task=outputs_fill_task,  # (fork)
         _performer_flag_task=performer_flag_task,  # (fork)
         _compilation_task=compilation_task,  # (fork)
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
