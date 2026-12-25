@@ -82,3 +82,27 @@ async def test_daily_backup_is_skipped_and_reported(tmp_path: Path, monkeypatch:
         assert list(tmp_path.glob("backups/*.bak"))
     finally:
         failures.bind(None)
+
+
+def test_leftover_partial_backups_are_reported_not_deleted(tmp_path: Path) -> None:
+    (tmp_path / "backups").mkdir()
+    left = [
+        tmp_path / "amane.db.pre-migrate-old-20260101T000000000000Z.bak.part",
+        tmp_path / "backups" / "amane.db.pre-migrate-daily-20260102T000000000000Z.bak.part",
+    ]
+    for path in left:
+        path.write_bytes(b"x" * 1024**2)
+    (tmp_path / "别人的.bak.part").write_bytes(b"x")
+    board = AlertBoard()
+    failures.bind(board)
+    try:
+        backup_janitor.report_partial_backups(tmp_path)
+        [alert] = board.items()
+        assert "2 个" in alert.params["title"] and "2 MB" in alert.params["reason"] and "手动删" in alert.params["hint"]
+        assert all(path.is_file() for path in left)
+        for path in left:
+            path.unlink()
+        backup_janitor.report_partial_backups(tmp_path)
+        assert board.items() == []
+    finally:
+        failures.bind(None)

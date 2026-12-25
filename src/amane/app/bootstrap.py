@@ -139,6 +139,7 @@ from .alerts import (
 )
 from .backup_janitor import (  # (fork)
     register_backup_cleanup,
+    report_partial_backups,
     run_backup_cleanup_daily,
     run_daily_backup,
     stop_backup_cleanup,
@@ -611,6 +612,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
 
     await steps.run("interrupted_tasks", "启动时上次被中断的任务没收拾成", _recover_tasks, None)
+    try:  # (fork) 强杀留下的半成品备份: 只提示
+        with failures.startup("partial_backups", "启动时没能查没写完的备份"):
+            report_partial_backups(cold.data_dir)
+    except Exception:
+        logger.warning("partial backup check failed", exc_info=True)
     await steps.run("organize_intents", "启动时整理中断对账没做成", _reconcile_organize, None)
     # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
     recovered = await recover_interrupted_ops(repo)

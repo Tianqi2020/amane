@@ -20,6 +20,7 @@ from ..db.backup_retention import (
     RetentionPolicy,
     backup_usage,
     get_cleanup_runner,
+    partial_backups,
     set_cleanup_runner,
 )
 from ..db.models import TaskStatus
@@ -29,6 +30,8 @@ from .alerts import CODE_BACKUP_CLEANUP, CODE_BACKUP_DISK
 logger = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ..config import ConfigManager
     from ..config.manager import BackupConfig
     from ..db.repository import Repository
@@ -90,6 +93,23 @@ async def report_backup_disk(config: ConfigManager, alerts: AlertBoard) -> None:
         size=_gb(size),
         percent=f"{size * 100 / total:.0f}" if total else "?",
         free=_gb(free),
+    )
+
+
+def report_partial_backups(data_dir: Path) -> None:
+    """(fork) 启动时看一眼没写完的备份: 只告诉用户, 不删."""
+    parts = partial_backups(data_dir)
+    if not parts:
+        failures.ok("partial_backups")
+        return
+    size = sum(path.stat().st_size for path in parts)
+    shown = f"{size / 1024**2:.0f} MB" if size < 1024**3 else _gb(size)
+    failures.note(
+        "partial_backups",
+        f"有 {len(parts)} 个没写完的数据库备份文件",
+        f"共 {shown}, 文件名以 .bak.part 结尾, 在 {data_dir} 和它下面的 backups 里",
+        threshold=1,
+        hint="多半是备份写到一半程序被强行关掉留下的; 软件不会删, 确认不需要后可以手动删",
     )
 
 
