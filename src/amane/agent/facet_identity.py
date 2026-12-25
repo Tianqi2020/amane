@@ -45,7 +45,7 @@ def build_facet_identity_capability() -> Capability[AgentDeps]:
     ) -> str | dict[str, Any]:
         """Merge source facet ids into target; sources are deleted.
 
-        Links move to the target and the source entries disappear, so this is not undoable.
+        Links move to the target and the source entries disappear. The user can undo it from the change history.
         Scrape kinds also record the merged names as aliases.
         """
         if not source_ids:

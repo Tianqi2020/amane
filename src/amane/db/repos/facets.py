@@ -3,7 +3,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Any, Unpack, cast
+from typing import TYPE_CHECKING, Any, Unpack, cast
 
 from sqlalchemy import String, asc, func, or_
 from sqlalchemy import cast as sa_cast
@@ -34,7 +34,7 @@ from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.placeholder import is_placeholder
-from ...undo import BATCH_SIZE, Recorder, new_batch, recording, staged  # (fork)
+from ...undo import BATCH_SIZE, Recorder, new_batch, recording, referencing, staged  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
@@ -95,6 +95,7 @@ from ..repo_types import (
     CommentUpdates,
     FacetBatchResult,
     FacetChange,
+    FacetGroupDraft,
     FacetItem,
     FacetRename,
     MetadataFacetChange,
@@ -116,10 +117,14 @@ from .actor_overview import delete_overview_records
 from .actor_protections import MANUAL_ID_KIND
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .costars import NFO_SOURCE, actor_has_profile
+
+if TYPE_CHECKING:  # (fork)
+    from ..repository import Repository
 from .facet_helpers import (
     LINK_FACETS,
     SCALAR_FACETS,
     _load_facet_values_by_ids,
+    _load_named_sources,
     add_one_actor_alias,
     any_entity_exists,
     apply_user_tags_to_actors,
@@ -1744,14 +1749,23 @@ class FacetsRepoMixin(RepositoryMixinBase):
         """见 ``merge_facets_change``; 只取实体项."""
         return (await self.merge_facets_change(kind, target_id, source_ids)).item
 
-    async def merge_facets_change(self, kind: FacetKind, target_id: int, source_ids: list[int]) -> FacetChange:
+    async def merge_facets_change(
+        self, kind: FacetKind, target_id: int, source_ids: list[int], *, origin: str = "user"
+    ) -> FacetChange:
         """关联迁到 target, 删除 source. 爬取侧同时写压缩后的 alias.
+        (fork) 用户直接点的合并和查重合并走同一条路 (带存档, 记查重记录与修改记录, 可撤销逐列复原);
+        ``origin="auto"`` 是按名字同步任务, 它有自己的撤回.
         target 不存在时 ``item`` 为 None; source 含 target 或不存在则抛 ``ValueError``.
         返回里带受影响的影片与名字变化, 供撤销与同步 NFO.
         """
         source_id_set = set(source_ids)
         if target_id in source_id_set:
             raise ValueError("合并目标不能是来源之一")
+        if origin != "auto" and source_id_set:  # (fork)
+            if kind == FacetKind.USER_TAG:
+                return await self._merge_user_tags_recorded(target_id, source_id_set)
+            if kind in LINK_FACETS or kind in SCALAR_FACETS:
+                return await self._merge_recorded(kind, target_id, source_id_set)
 
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -1763,6 +1777,52 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 raise ValueError(f"unknown facet kind: {kind}")
             await session.commit()
             request_orphan_sweep()  # (fork)
+            return change
+
+    async def _merge_recorded(self, kind: FacetKind, target_id: int, source_ids: set[int]) -> FacetChange:
+        """(fork) 按编号直接合并, 走查重合并那条路."""
+        spec = LINK_FACETS.get(kind) or SCALAR_FACETS[kind]
+        async with self._session() as session:
+            target = await session.get(spec.entity, target_id)
+            if target is None:
+                return FacetChange()
+            sources = await _load_named_sources(session, spec.entity, source_ids, spec.label)
+            names = [target.name, *(source.name for source in sources)]
+        draft = FacetGroupDraft(
+            kind=kind,
+            names=names,
+            suggested_canonical=target.name,
+            reason="在列表里直接合并",
+            source=FacetDedupSource.MANUAL,
+        )
+        merged = await cast("Repository", self).merge_facet_group(
+            kind, names, target.name, review=(draft, FacetDedupStatus.MERGED), record=True
+        )
+        if merged is None:
+            raise ValueError("这些条目刚被别处改过, 请刷新后再合并")
+        request_orphan_sweep()
+        return merged.change
+
+    async def _merge_user_tags_recorded(self, target_id: int, source_ids: set[int]) -> FacetChange:
+        """(fork) 用户标签合并: 来源标签、它们的挂载和目标原有的挂载都留前像, 放回时新挂到目标上的摘掉."""
+        async with (
+            self._write_session() as session,
+            recording(
+                session, kind="user_tag_merge", title="", action="merge", entity="user_tags", entity_id=target_id
+            ) as rec,
+        ):
+            await acquire_write_lock(session)
+            target = await session.get(UserTag, target_id)
+            if target is None:
+                return FacetChange()
+            sources = await _load_named_sources(session, UserTag, source_ids, "标签")
+            rec.record.title = f"合并用户标签: {'、'.join(s.name for s in sources)} → {target.name}"
+            for table, column in referencing("user_tags"):
+                await rec.capture_rows(table, column, [target_id])
+            await rec.capture("user_tags", sorted(source_ids))
+            change = await merge_link_facets(session, LINK_FACETS[FacetKind.USER_TAG], target_id, source_ids)
+            await rec.commit()
+            request_orphan_sweep()
             return change
 
     async def batch_delete_facets(
