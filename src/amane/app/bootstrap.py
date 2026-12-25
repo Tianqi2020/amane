@@ -207,6 +207,15 @@ async def label_legacy_translations(repo: Repository, cache: TranslationCache) -
         logger.info("legacy translations labelled", rows=labelled, models=sorted(models))
 
 
+async def _fill_output_numbers(store: OutputsStore, db_path: Path) -> None:
+    """(fork) 成果清单以前记的行里影片番号是空的, 启动后在后台补上 (不拖启动); 读写失败只记日志."""
+    try:
+        if filled := await asyncio.to_thread(store.fill_missing_numbers, db_path):
+            logger.info("outputs rows filled with film numbers", rows=filled)
+    except Exception:
+        logger.warning("outputs number backfill failed", exc_info=True)
+
+
 async def _finish(task: asyncio.Task[Any]) -> None:
     """(fork) 取消并等一个后台任务结束; 它抛过的错只记日志."""
     task.cancel()
@@ -229,6 +238,7 @@ class AppSession:
     _emitter_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _outputs_fill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _compilation_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
@@ -283,6 +293,8 @@ class AppSession:
             await _finish(self._janitor_task)
         if self._scan_alert_task is not None:
             await _finish(self._scan_alert_task)
+        if self._outputs_fill_task is not None:  # (fork)
+            await _finish(self._outputs_fill_task)
         if self.runtime.watcher_service is not None:
             await self.runtime.watcher_service.stop()
         await self._feed_service.stop()
@@ -486,11 +498,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     # 信任边界: 安全目录 + API token
-    try:  # (fork) 以前记的行里影片番号是空的, 补上; 读写失败不挡启动
-        if filled := await asyncio.to_thread(outputs_store.fill_missing_numbers):
-            logger.info("outputs rows filled with film numbers", rows=filled)
-    except Exception:
-        logger.warning("outputs number backfill failed", exc_info=True)
     libraries_at_start = await repo.list_libraries()
     outputs_store.register_libraries(
         [(root, lib.id) for lib in libraries_at_start if lib.id is not None for root in lib.roots]
@@ -809,6 +816,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
 
+    outputs_fill_task = asyncio.create_task(_fill_output_numbers(outputs_store, cold.db_path))  # (fork)
+
     feed_service = FeedService(repo, web_client)
     feed_task = asyncio.create_task(feed_service.start())
 
@@ -972,6 +981,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _emitter_task=emitter_task,
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
+        _outputs_fill_task=outputs_fill_task,  # (fork)
         _performer_flag_task=performer_flag_task,  # (fork)
         _compilation_task=compilation_task,  # (fork)
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)

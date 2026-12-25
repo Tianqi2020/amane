@@ -66,6 +66,8 @@ SCHEMA_VERSION = 2
 CONTENT_LIMIT_BYTES = 256 * 1024
 """NFO / strm / 字幕这类小文本不超过此大小时存 zstd 压缩的原文."""
 BUSY_TIMEOUT_S = 1.0
+NUMBER_FILL_BATCH = 2000
+"""(fork) 启动后补番号时一个写事务更新几部影片的行."""
 WRITE_BACKOFF_S = 10.0
 """写清单撞上外部进程持有的锁后, 这么多秒内不再尝试写 (直接记为没记进清单), 免得每次写盘都白等满超时."""
 
@@ -565,25 +567,41 @@ class OutputsStore:
             logger.warning("outputs film number lookup failed", metadata_id=metadata_id, exc_info=True)
             return None
 
-    def fill_missing_numbers(self) -> int:
-        """(同步) 记了影片、番号却为空的行补上影片的番号; 返回补了几行. 清单文件还没建时什么也不做."""
+    def fill_missing_numbers(self, main_db: Path) -> int:
+        """(同步) 记了影片、番号却为空的行补上影片的番号; 返回补了几行. 清单文件还没建时什么也不做.
+
+        主库只开一个连接、一次查全 (影片已删的查不到, 不逐部重查); 按 ``NUMBER_FILL_BATCH`` 部一批写, 批与批之间放开锁,
+        后台补的时候不挡写盘记录."""
+        missing = "number IS NULL AND metadata_id IS NOT NULL"
         with self._lock:
             conn = self._connect(create=False)
             if conn is None:
                 return 0
-            missing = "number IS NULL AND metadata_id IS NOT NULL"
             ids = [int(r[0]) for r in conn.execute(f"SELECT DISTINCT metadata_id FROM {OUTPUTS} WHERE {missing}")]
-            found = [(number, metadata_id) for metadata_id in ids if (number := self.film_number(metadata_id))]
-            if not found:
-                return 0
-            self._begin_write(conn)
-            try:
-                cursor = conn.executemany(f"UPDATE {OUTPUTS} SET number = ? WHERE {missing} AND metadata_id = ?", found)
-                conn.execute("COMMIT")
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
-            return cursor.rowcount
+        if not ids:
+            return 0
+        with contextlib.closing(sqlite3.connect(sqlite_uri(main_db, "ro"), uri=True)) as source:
+            found = source.execute(
+                "SELECT number, id FROM metadata WHERE id IN (SELECT value FROM json_each(?)) AND number != ''",
+                (json.dumps(ids),),
+            ).fetchall()
+        filled = 0
+        for start in range(0, len(found), NUMBER_FILL_BATCH):
+            with self._lock:
+                conn = self._connect(create=False)
+                assert conn is not None
+                self._begin_write(conn)
+                try:
+                    cursor = conn.executemany(
+                        f"UPDATE {OUTPUTS} SET number = ? WHERE {missing} AND metadata_id = ?",
+                        found[start : start + NUMBER_FILL_BATCH],
+                    )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                filled += cursor.rowcount
+        return filled
 
     def _count_unrecorded_lines(self) -> int:
         path = self.unrecorded_path
