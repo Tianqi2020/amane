@@ -957,6 +957,11 @@ ROLE_NAME_WARNING = "role_name_list"
 """某来源的名单只有一个角色名形态、对不上演员库的名字, 没有当权威名单 (warnings 里 ``前缀:来源键:名字``)."""
 
 
+def is_role_name(name: str) -> bool:
+    """名字是角色名形态 (``_ROLE_NAME``)."""
+    return _ROLE_NAME.fullmatch(unicodedata.normalize("NFKC", name).strip()) is not None
+
+
 def _verified_person(matcher: _Matcher, name: str) -> bool:
     """演员库里有这个人、且性别经演员资料站证实 (不是只来自影片出演名单 / 旧 NFO): 才算「查得到的真人」.
 
@@ -988,7 +993,7 @@ def _role_name_lists(
         ]
         if not others or any(_find(matcher, item, other) is not None for item in named for other in others):
             continue
-        shaped = len(named) == 1 and _ROLE_NAME.fullmatch(unicodedata.normalize("NFKC", named[0].name).strip())
+        shaped = len(named) == 1 and is_role_name(named[0].name)
         # 只认角色名形态: 不是角色名形态的名单 (如合集 / 同号别片给的另一批人) 查不到时, 不能单凭别的来源的多数去掉官方名单 ——
         # 那样会把「官方与别的站演员对不上」这条真冲突 (同号撞片、合集) 一并抹掉, 身份核对问不出来. 这类交给站点对照与审核.
         if shaped:
@@ -1223,17 +1228,23 @@ def costar_is_protected(
     ``名字:标记``) / 演员库实体带变性者标记 (``ActorEntity.protected``) / 本片是变性题材 (``texts`` 是全部快照的标签与标题).
 
     有意比 ``screen_male_actors`` 更保守: 变性题材片里的人一律转待审 (``screen_male_actors`` 还要演员资料站确认是男才去掉); 这里没有资料站证据可用."""
-    names = list(names)
     marked = protected_names_from_marks(marks)
-    for name in names:
-        if name in marked or has_protected_mark(name):
+    return any(_is_protected_person(name, identity, marked) for name in names) or is_trans_film(texts)
+
+
+def _is_protected_person(name: str, identity: Mapping[str, ActorEntity], marked: Collection[str]) -> bool:
+    """(fork) 这个写法指的是受保护的人: 名字带 ``[TS]`` 之类标记, 或名字及其括号拆出的各写法 (``X（Y）``) 之一在 ``marked`` 里 / 演员库实体带变性者标记.
+    去男 (``screen_male_actors``) 与判共演 (``costar_is_protected``) 共用."""
+    if has_protected_mark(name):
+        return True
+    canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+    for piece in (name, canonical, *aliases):
+        if not piece:
+            continue
+        entity = identity.get(piece)
+        if piece in marked or (entity is not None and entity.protected):
             return True
-        canonical, aliases = split_actor_aliases(normalize_actor_name(name))
-        for piece in (name, canonical, *aliases):
-            entity = identity.get(piece) if piece else None
-            if entity is not None and entity.protected:
-                return True
-    return is_trans_film(texts)
+    return False
 
 
 MALE_MIN_GROUPS = 2
@@ -1267,8 +1278,7 @@ def screen_male_actors(
     marked_set = set(marked)
 
     def protected(item: FilmActor) -> bool:
-        entity = (identity or {}).get(item.name)
-        return item.name in marked_set or (entity is not None and entity.protected)
+        return _is_protected_person(item.name, identity or {}, marked_set)
 
     removed: dict[str, None] = {}
     disputes: dict[str, MaleDispute] = {}

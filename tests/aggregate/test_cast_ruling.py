@@ -335,3 +335,33 @@ def test_credit_swap_never_drops_an_approved_or_protected_person():
         assert not kept.removed and not kept.added
         assert _by_name(kept)["山川三奈"] == ("pending", "single_source")
         assert "はな" in kept.entries[0]["basis"]
+
+
+def test_role_name_credit_with_one_other_source_waits_for_review():
+    """官方只署角色名、只有一个来源写了真人: 名单不动, 真人进待审; 正常的署名不受影响."""
+    sources = {"dmm": ["テストー松本"], "avbase": ["青空一花", "海野二葉"]}
+    result = _rule(["テストー松本"], sources)
+    assert not result.removed and not result.added
+    assert _by_name(result) == {"青空一花": ("pending", "single_source"), "海野二葉": ("pending", "single_source")}
+    plain = _rule(["山川三奈"], {"dmm": ["山川三奈"], "avbase": ["青空一花", "海野二葉"]})
+    assert "青空一花" not in _by_name(plain) or _by_name(plain)["青空一花"][1] == "possible_rename"
+
+
+def test_single_source_list_outvoted_by_two_independent_sites_waits_for_review():
+    sources = {"javdb": ["青空一花"], "avwiki": ["海野二葉"], "avbase": ["海野二葉"]}
+    result = _rule(["青空一花"], sources)
+    assert not result.removed and not result.added
+    assert _by_name(result) == {"海野二葉": ("pending", "single_source")}
+    known = {"青空一花": ActorEntity(ids=frozenset({1}), established=True)}
+    # 只有一个站写别人、现名单有两个独立站、官方给了名单、用户采纳过: 都不算
+    for listed, other, kwargs in (
+        (["青空一花"], {"javdb": ["青空一花"], "avbase": ["海野二葉"]}, {}),
+        (
+            ["青空一花"],
+            {"javdb": ["青空一花"], "javlibrary": ["青空一花"], **{k: sources[k] for k in ("avwiki", "avbase")}},
+            {},
+        ),
+        (["青空一花"], {"dmm": ["青空一花"], **{k: sources[k] for k in ("avwiki", "avbase")}}, {"identity": known}),
+        (["青空一花"], sources, {"approved": {"青空一花"}}),
+    ):
+        assert "海野二葉" not in _by_name(_rule(listed, other, **kwargs))

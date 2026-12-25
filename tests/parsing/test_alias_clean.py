@@ -45,13 +45,13 @@ def test_slash_inside_brackets_is_still_one_fragment() -> None:
         ("花野香（人妻、熟女）", ["花野香（人妻、熟女）"]),
         ("花野香（星野）", ["花野香（星野）"]),  # 一段又太短: 可能是姓、地名或称呼
         ("花野香（2013）", ["花野香（2013）"]),
-        ("花野香(S1・2006年)", ["花野香(S1・2006年)"]),
+        ("花野香(S1・2006年)", ["花野香"]),  # 带年份的出处注记去掉
         ("ジュリア・ロバーツ＝スミス", ["ジュリア・ロバーツ＝スミス"]),  # 外国人名里的「＝」是连字符
         ("KAHO＝夏帆", ["KAHO＝夏帆"]),
         ("花野くらら、はなのくらら", ["花野くらら", "はなのくらら"]),
         ("花野香,はなのかおり", ["花野香", "はなのかおり"]),
         ("Hanano, Kaori", ["Hanano, Kaori"]),  # 罗马字的「姓, 名」不拆
-        ("花野、AAA-001", ["花野、AAA-001"]),  # 有一段不像名字: 不拆
+        ("花野、A", ["花野、A"]),  # 有一段不像名字: 不拆
         ("花野、花野", ["花野"]),
         ("花野あい、", ["花野あい"]),
         ("", []),
@@ -107,3 +107,20 @@ def test_amateur_credits_and_glued_titles_are_dropped(value: str) -> None:
 )
 def test_names_that_only_resemble_credits_are_kept(value: str) -> None:
     assert explain_actor_alias(value) == (value, None)
+
+
+@pytest.mark.parametrize(
+    "value", ["出所不明", "kanda miu20years old", "BJ レナ/일본인BJ레나", "១៊START-315", "venx-305"]
+)
+def test_notes_ages_codes_and_mixed_scripts_are_dropped(value: str) -> None:
+    assert clean_actor_alias(value) is None
+
+
+@pytest.mark.parametrize(("value", "expected"), [("青空りお(S1・2006年)", "青空りお"), ("陽葵(炉利)", "陽葵")])
+def test_dated_or_slang_bracket_notes_are_stripped(value: str, expected: str) -> None:
+    assert clean_actor_alias(value) == expected
+
+
+@pytest.mark.parametrize("value", ["高瀬りな（2020）", "佐々木玲奈(2013)", "KAHO[夏帆]", "레나", "千歳", "青8番"])
+def test_names_near_the_new_note_rules_are_kept(value: str) -> None:
+    assert clean_actor_alias(value) == value

@@ -38,6 +38,9 @@
    (``巨尻女子プロレスラー茉実耶``). 「素人」开头接名字的 (``素人みお``) 是别的站照署名列的, 不动. 名字后连着 MGS 素人厂牌名的
    (``羽田莉子ラグジュTV``) 分界明确, 只去掉厂牌名.
 
+12. (fork) 整条是「出所不明」一类说明、写着年龄 (``20years old``)、夹着番号 (``START-315``)、韩文混着假名汉字的丢弃; 末尾括号里是带年份的出处
+    (``（S1・2006年）``; 只有年份的是同名区分, 保留)、职业说明或黑话 (``(炉利)``) 时去掉括号.
+
 11. (fork) 带下划线的字母数字串 (``shibuya_akari_``) 是社交账号名, 不是艺名, 丢弃: 资料站把账号填进了别名栏. 不带下划线的 (``@LISA``、``remon.``) 不动.
 
 保留: 单字艺名、``@LISA`` 这类带符号的名字、
@@ -111,6 +114,15 @@ _MAX_NAME_WITH_GENRE = 12
 _AMATEUR_LABEL = re.compile(r"\s*(?:ラグジュ|シロウト|ナンパ|ドキュメン)[TＴ][VＶ]", re.IGNORECASE)
 # (fork) 第 11 条
 _ACCOUNT_NAME = re.compile(r"(?=.*_)@?[A-Za-z0-9_.]+")
+# (fork) 第 12 条: 资料站填进别名栏的说明与别的东西
+_UNKNOWN_ONLY = re.compile(r"(?:出所|出典|詳細|名前|氏名|本名|名義)?不明")
+_AGE_WORDS = re.compile(r"[0-9]\s*years?\s*old", re.IGNORECASE)
+_PRODUCT_CODE = re.compile(r"(?<![A-Za-z])[A-Za-z]{2,6}-[0-9]{2,5}(?![0-9])")
+_HANGUL = re.compile(r"[\u1100-\u11ff\uac00-\ud7a3]")
+_KANA_OR_HAN = re.compile(r"[\u3041-\u30fa\u3400-\u4dbf\u4e00-\u9fff]")
+#: 括号里带年份又带别的字 (``（S1・2006年）``) 是出处注记; 只有年份的是同名区分, 保留.
+_DATED_NOTE = re.compile(r"(?:19|20)[0-9]{2}\s*年|[^0-9\s].*(?:19|20)[0-9]{2}|(?:19|20)[0-9]{2}.*[^0-9\s年]")
+_SLANG_TAGS = frozenset({"炉利"})
 # (fork) 第 9 条: 一个字的类别名 (``妹``) 与艺名撞上的可能大, 不比
 _MIN_COMMON_WORD = 2
 
@@ -156,6 +168,7 @@ RULE_JOINED = "8 几个名字连写"
 RULE_COMMON_WORD = "9 普通词"
 RULE_CREDIT = "10 出演称呼 / 连写的作品名"
 RULE_ACCOUNT = "11 网络账号名"
+RULE_NOTE_JUNK = "12 说明 / 番号 / 混入别的文字"
 #: (fork) 只改写、不丢名字的规则: 哪个站都没列过的别名行也按它们改写 (``handlers/actor_alias_clean.py::plan_alias_cleaning``).
 REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE, RULE_JOINED})
 #: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
@@ -261,6 +274,9 @@ def _clean(value: str, rules: list[str]) -> str | None:
     if len(text) > _MAX_ALIAS_LENGTH or _TITLE_LIKE.search(_YEAR_SUFFIX.sub("", text)):
         rules.append(RULE_TITLE)
         return None
+    if _is_note_junk(text):  # (fork) 第 12 条
+        rules.append(RULE_NOTE_JUNK)
+        return None
     if _looks_like_title(text):
         rules.append(RULE_TITLE_MARKS)
         return None
@@ -278,6 +294,14 @@ def _clean(value: str, rules: list[str]) -> str | None:
         rules.append(RULE_ACCOUNT)
         return None
     return text
+
+
+def _is_note_junk(text: str) -> bool:
+    """(fork) 第 12 条: 「不明」一类说明、年龄、夹着番号的、韩文混着假名汉字的."""
+    plain = unicodedata.normalize("NFKC", text)
+    if _UNKNOWN_ONLY.fullmatch(plain) or _AGE_WORDS.search(plain) or _PRODUCT_CODE.search(plain):
+        return True
+    return _HANGUL.search(plain) is not None and _KANA_OR_HAN.search(plain) is not None
 
 
 def _is_descriptor(text: str) -> bool:
@@ -321,8 +345,10 @@ def _bracket_note_head(text: str) -> str | None:
     if match is None:
         return None
     head, inner = match.group("head").strip(), match.group("inner")
-    if _is_descriptor(inner):
+    if _is_descriptor(inner) or inner in _SLANG_TAGS:
         return head
+    if _DATED_NOTE.search(unicodedata.normalize("NFKC", inner)):
+        return head  # 第 12 条
     latin_head = _LATIN_NAME.fullmatch(unicodedata.normalize("NFKC", head)) is not None
     if _KANA_ONLY.fullmatch(inner) and (_HAN.search(head) or latin_head):
         return head  # 汉字 / 拉丁字母名字后的假名读音
