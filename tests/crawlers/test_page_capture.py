@@ -33,6 +33,7 @@ from tests.crawlers.test_rescue_wiki_sources import (
     _label_url,
     _query,
     _search_url,
+    _series_page,
     _sub_page,
 )
 
@@ -403,6 +404,19 @@ async def test_sougouwiki_film_keeps_only_the_page_that_hit() -> None:
         meta = await crawler.fetch(_query(publisher=other, studio=LABEL))
     assert meta is not None and meta.source_url == SUB_URL
     assert [p.url for p in capture.pages] == [SUB_URL]
+
+
+@pytest.mark.asyncio
+async def test_sougouwiki_film_keeps_both_pages_a_merged_result_came_from() -> None:
+    listed = _sub_page(cast_cell="?").replace("テスト作品の標題 試験花子 試験二郎子", "試験(秘)クラブⅡ")
+    series, other = f"{SUB_URL}8", f"{SUB_URL}9"
+    pages = {SUB_URL: listed, series: _series_page(), other: _sub_page(number_cell="TSTA-999")}
+    web = _wiki_web({_search_url(): _hits((SUB_URL, "TSTA-123"), (other, "TSTA-123"), (series, "TSTA-123")), **pages})
+    crawler = SougouWikiFilmCrawler(HttpClient(web=web, browser_mode=BrowserMode.OFF))
+    with collect_details() as capture:
+        meta = await crawler.fetch(_query())
+    assert meta is not None and meta.source_url == series
+    assert [p.url for p in capture.pages] == [SUB_URL, series]
 
 
 @pytest.mark.asyncio

@@ -13,7 +13,9 @@
   名字从该链接的 pagename 参数里取 (EUC-JP), 链接文字「?」本身不是名字.
 - (fork) 路径 C (参照里没有演员名, 路径 B 也没给出演员时; 用户 2026-12-24 定): 站内全文搜索番号 (``/search?keywords=``), 依次打开结果页,
   取第一个写了出演者的. 搜索是按文字匹配的 (搜 ``JAN-005`` 会带出 ``bejan005``), 所以页面里的作品条目 (表格行 / 演员页条目) 番号相同才算命中;
-  演员页的条目没写「出演者」时不拿页面主人充数.
+  演员页的条目没写「出演者」时不拿页面主人充数. 系列页的作品表没有标题列, 只有 ``SUBTITLE``: 标题 = 页名 + 副标题首行.
+  厂牌作品表里出演栏写「<別ページ>」、名单在系列页的片, 演员取系列页, 标题与发售日取作品表那一行 (系列页的发售日有抄错成前一部的, SDMS-723);
+  页名要包含在那一行的标题里才这样合并.
 
 名字或厂牌名不能按 EUC-JP 编码时不发请求 (跳过, 不算失败). 进程内缓存厂牌页与号段子页 (1 小时).
 """
@@ -40,6 +42,7 @@ from ..host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ..http import capture_detail, discard_captured, replay_captured
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import is_same_name
+from ..same_number import norm_text
 from ..work_number import canonical_number
 
 if TYPE_CHECKING:
@@ -59,6 +62,11 @@ _NUMBER = re.compile(r"[A-Za-z0-9]+[-_]?\d+")
 _PREFIX_CELL = re.compile(r"^[A-Za-z0-9]+$")
 _NUMBER_HEADS = ("NO", "品番", "番号")
 _TITLE_HEADS = ("TITLE", "タイトル")
+_SUBTITLE_HEADS = ("SUBTITLE", "サブタイトル")
+"""(fork) 系列页的作品表: 系列名是页名, 表里只写每一部的副标题."""
+_SITE_SUFFIX = re.compile(r"\s*[-－]\s*素人系総合\s*wiki\s*$")
+_MIN_SERIES_CHARS = 4
+"""(fork) 系列名短于这么多字时, 不凭「标题里包含它」认定是同一部."""
 _CAST_HEADS = ("ACTRESS", "出演", "女優")
 _DATE_HEADS = ("RELEASE", "発売", "配信")
 _NO_CAST = frozenset({"?", "？", ""})
@@ -82,6 +90,8 @@ class WikiRow:
     release: str | None = None
     ordered: bool = False
     """品番格里带「出演順」: 出演者的顺序即出演顺序."""
+    series: str = ""
+    """(fork) 系列页的页名 (表头是 ``SUBTITLE`` 时)."""
 
 
 @dataclass(frozen=True)
@@ -195,7 +205,25 @@ def _strip_cast_suffix(title: str, cast: tuple[str, ...]) -> str:
     return text
 
 
-def _parse_rows(table: Selector) -> list[WikiRow]:
+def _first_line(cell: Selector) -> str:
+    """(fork) 格子里第一个 ``<br>`` 之前的文字."""
+    text = ""
+    for node in cell.xpath(".//text() | .//br"):
+        if isinstance(node.root, str):
+            text += node.root
+        elif text.strip():
+            break
+    return " ".join(text.split())
+
+
+def _series_title(series: str, subtitle: str) -> str:
+    """(fork) 系列页的一部: 页名 + 副标题首行 (首行里已经写了系列名时不重复)."""
+    if not series or norm_text(series) in norm_text(subtitle):
+        return subtitle
+    return f"{series} {subtitle}".strip()
+
+
+def _parse_rows(table: Selector, page_name: str = "") -> list[WikiRow]:
     rows = table.xpath(".//tr")
     heads: list[str] = []
     for tr in rows:
@@ -207,6 +235,8 @@ def _parse_rows(table: Selector) -> list[WikiRow]:
     cast_col, date_col = _column(heads, _CAST_HEADS), _column(heads, _DATE_HEADS)
     if number_col is None or (title_col is None and cast_col is None):
         return []
+    subtitle_col = _column(heads, _SUBTITLE_HEADS) if title_col is None else None  # (fork) 系列页
+    series = page_name if subtitle_col is not None else ""
     out: list[WikiRow] = []
     for tr in rows:
         cells = _cells(tr)
@@ -217,6 +247,8 @@ def _parse_rows(table: Selector) -> list[WikiRow]:
             continue
         cast = _cast_of(cells[cast_col]) if cast_col is not None and cast_col < len(cells) else ()
         title = _text(cells[title_col]) if title_col is not None and title_col < len(cells) else ""
+        if subtitle_col is not None and subtitle_col < len(cells):
+            title = _series_title(series, _first_line(cells[subtitle_col]))
         date = _normalize_date(_text(cells[date_col])) if date_col is not None and date_col < len(cells) else None
         out.append(
             WikiRow(
@@ -225,6 +257,7 @@ def _parse_rows(table: Selector) -> list[WikiRow]:
                 cast=cast,
                 release=date,
                 ordered=_ORDERED_MARK in _text(cells[number_col]),
+                series=series,
             )
         )
     return out
@@ -257,8 +290,9 @@ def parse_table_page(text: str) -> TablePage:
     """一页 → 作品表各行 / 号段子页链接 / 总览页链接."""
     html = Selector(text=text)
     rows: list[WikiRow] = []
+    page_name = _SITE_SUFFIX.sub("", " ".join(html.xpath("string(//title)").get("").split()))
     for table in html.xpath("//table"):
-        rows.extend(_parse_rows(table))
+        rows.extend(_parse_rows(table, page_name))
     index = next(
         (
             href.split("#", 1)[0]
@@ -316,6 +350,18 @@ def _metadata(number: str, url: str, *, title: str, release: str | None, cast: t
     )
 
 
+def _with_listed_row(found: MediaMetadata, series: str, listed: MediaMetadata | None) -> MediaMetadata | None:
+    """(fork) 系列页上的一部 ``found`` 与厂牌作品表里同番号的那一行 ``listed`` 是同一部 (系列名包含在它的标题里) 时, 标题与发售日取作品表的;
+    不是或没有作品表的行时返回 ``None``."""
+    key = norm_text(series)
+    if listed is None or listed.source_url == found.source_url or len(key) < _MIN_SERIES_CHARS:
+        return None
+    if key not in norm_text(listed.title or ""):
+        return None
+    release = listed.release or found.release
+    return found.model_copy(update={"title": listed.title, "release": release, "release_physical": release})
+
+
 def _actor_page_metadata(number: str, url: str, work: SougouWork, actor: str) -> MediaMetadata:
     return _metadata(
         number,
@@ -331,7 +377,9 @@ class _Budget:
     total: int
     used: int = 0
     pages_by_url: dict[str, list[CapturedPage]] = field(default_factory=dict)
-    """这次查询里每个网址截到的页面 (本次调用的局部状态, 实例不留); 命中后只保留命中的那一页, 其余撤掉."""
+    """这次查询里每个网址截到的页面 (本次调用的局部状态, 实例不留); 命中后只保留命中的那一页 (与 ``basis``), 其余撤掉."""
+    basis: list[str] = field(default_factory=list)
+    """(fork) 命中的那一页之外, 结果里还用到了哪些页 (系列页的片, 标题与发售日取自作品表)."""
 
     @property
     def left(self) -> bool:
@@ -367,6 +415,7 @@ class SougouWikiFilmCrawler(Crawler):
 
     async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         budget = _Budget(MAX_REQUESTS)
+        basis: list[str] = []
         reference = query.partial_result
         names = [a.name for a in (reference.actors if reference else ()) if a.name and a.gender != ActorGender.MALE]
         if names:
@@ -375,13 +424,12 @@ class SougouWikiFilmCrawler(Crawler):
             labels = [x for x in ((reference.publisher, reference.studio) if reference else ()) if x]
             found = await self._by_label(query.number, list(dict.fromkeys(labels)), budget)
         if not names and (found is None or not found.actors):  # (fork) 不知道演员: 站内搜索
-            searched = await self._by_search(
-                query.number, _Budget(SEARCH_REQUESTS, pages_by_url=budget.pages_by_url), found is None
-            )
-            found = searched or found
+            search = _Budget(SEARCH_REQUESTS, pages_by_url=budget.pages_by_url)
+            found = await self._by_search(query.number, search, found) or found
+            basis = search.basis
         # 只留最后命中的那一页 (演员页 / 号段子页): 走过的跳转页、对不上的演员页、厂牌总览页不算这部片的原文, 没命中则一页都不留
-        keep = budget.pages_by_url.get(found.source_url or "", []) if found is not None else []
-        kept = {id(page) for page in keep}
+        used = [found.source_url or "", *basis] if found is not None else []
+        kept = {id(page) for url in used for page in budget.pages_by_url.get(url, [])}
         discard_captured([p for pages in budget.pages_by_url.values() for p in pages if id(p) not in kept])
         if found is None:
             raise SourceError(FailureReason.NOT_FOUND, detail=query.number)
@@ -461,13 +509,14 @@ class SougouWikiFilmCrawler(Crawler):
                     todo.append(page.index_url)
         return None
 
-    async def _by_search(self, number: str, budget: _Budget, any_row: bool) -> MediaMetadata | None:
-        """(fork) 路径 C: 站内搜索番号, 逐页找列出本番号且写了出演者的条目; ``any_row``: 都没写出演者时退回第一个对上的表格行."""
+    async def _by_search(self, number: str, budget: _Budget, known: MediaMetadata | None) -> MediaMetadata | None:
+        """(fork) 路径 C: 站内搜索番号, 逐页找列出本番号且写了出演者的条目; ``known`` 是路径 B 找到的没写出演者的那一行.
+        都没写出演者时退回第一个对上的表格行 (路径 B 已有一行时返回 ``None``)."""
         listing = await self._get(f"{self.base_url}/w/sougouwiki/search?keywords={quote(number)}", budget)
         if listing is None:
             return None
         wanted = canonical_number(number)
-        fallback: MediaMetadata | None = None
+        listed = known
         for hit in _search_hits(listing, number):
             if not budget.left:
                 break
@@ -477,17 +526,20 @@ class SougouWikiFilmCrawler(Crawler):
                 continue
             if (row := _find_row(parse_table_page(text).rows, number)) is not None:
                 found = _metadata(number, url, title=row.title, release=row.release, cast=row.cast)
-                if row.cast:
-                    return found
-                fallback = fallback or found
-                continue
+                if not row.cast:
+                    listed = listed or found
+                    continue
+                merged = _with_listed_row(found, row.series, listed)
+                if merged is not None and listed is not None:
+                    budget.basis.append(listed.source_url or "")
+                return merged or found
             page = parse_page(text)
             work = next((w for w in page.works if canonical_number(w.number) == wanted), None) if page else None
             if work is not None and work.cast:
                 return _metadata(
                     number, url, title=work.title, release=_normalize_date(work.date), cast=tuple(work.cast)
                 )
-        return fallback if any_row else None
+        return listed if known is None else None
 
     async def _table_page(self, url: str, budget: _Budget) -> TablePage | None:
         cached = _CACHE.get(url)
