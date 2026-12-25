@@ -24,6 +24,7 @@ from ..db.repos import LinkPruneReport, SeriesRef
 from ..db.repos.series_namesakes import is_named, same_series_name
 from ..enums import SiteName
 from ..net.errors import SourceError
+from ..net.reason_text import describe_source_error  # (fork)
 from .models import SeriesRefreshPayload, SeriesRefreshResult
 from .protocol import RetryPlan, TaskHandler, TaskResult
 from .series_classify import ClassifyReport, SeriesKindClassifier
@@ -348,7 +349,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         except SourceError as e:
             run.consecutive_failures += 1
             run.unresolved += 1
-            await self._repo.mark_series_unresolved(ref.id, f"DMM 请求失败: {e}")
+            await self._repo.mark_series_unresolved(ref.id, f"DMM 请求失败: {describe_source_error(e)}")
             logger.warning("series id lookup failed", series=ref.name, error=str(e))
             return None
         except SeriesLookupError as e:  # (fork) 查失败不当成「解析不出」
@@ -427,7 +428,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         except SourceError as e:
             run.consecutive_failures += 1
             run.failed += 1
-            await self._repo.record_series_refresh_error(catalog_id, f"DMM 请求失败: {e}")
+            await self._repo.record_series_refresh_error(catalog_id, f"DMM 请求失败: {describe_source_error(e)}")
             logger.warning("series works fetch failed", catalog_id=catalog_id, error=str(e))
             return
         run.consecutive_failures = 0
@@ -444,6 +445,9 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         run.refreshed += 1
         # (fork) 同一系列在 MGStage 的一览并进来 (只在 MGStage 有的作品也要分类、下图)
         mgstage_only = await sync_mgstage(self._repo, source, catalog, {w.number.upper() for w in works}, run.mgstage)
+        refreshed = await self._repo.get_series_catalog(catalog_id)  # (fork) 一览突然少了很多时清单上记着提醒
+        if lookup_failed is None and refreshed is not None and refreshed.refresh_error:
+            run.warnings.append(f"清单 {catalog.name}: {refreshed.refresh_error}")
         await self._classify(source, catalog_id, run)
         works = await self._with_dvd_covers(catalog_id, works)
         await self._cache_images([(SiteName.DMM, works), (SiteName.MGSTAGE, mgstage_only)], run)
