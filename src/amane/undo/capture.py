@@ -20,8 +20,8 @@ BATCH_SIZE = 200
 SWEPT_PARENTS = frozenset({"actors", "directors", "tags", "task_groups"})
 """删掉影片后可能被空条目清理顺手删掉的目标表: 连带记一份, 放回时缺了能一起补回."""
 
-IDENTIFIED = frozenset({"metadata", "actors", "libraries", "media_files"})
-"""指向这些表的行, 留档里带上所指那一条的入库时间."""
+IDENTIFIED = {"metadata": "created_at", "actors": "created_at", "libraries": "path", "media_files": "created_at"}
+"""指向这些表的行, 留档里带上所指那一条的入库时间 (媒体库表没有入库时间, 带路径)."""
 
 type _Key = tuple[str, tuple[Any, ...]]
 
@@ -43,7 +43,7 @@ class Recorder:
         self._name = new_name()
         self._before: dict[_Key, dict[str, Any]] = {}
         self._roots: dict[_Key, None] = {}
-        self._scans: list[tuple[str, str, tuple[Any, ...]]] = []
+        self._scans: list[tuple[str, str, tuple[Any, ...], tuple[str, ...] | None]] = []
         self._parents: dict[tuple[str, Any], dict[str, Any]] = {}
         self._idents: dict[tuple[str, Any], Any] = {}
         self.entries: list[dict[str, Any]] = []
@@ -67,16 +67,17 @@ class Recorder:
         await self._write_before()
         return len(found)
 
-    async def capture_rows(self, table: str, column: str, values: Iterable[Any]) -> None:
+    async def capture_rows(self, table: str, column: str, values: Iterable[Any], *, full: bool = False) -> None:
         """只取 ``table`` 里 ``column`` 在 ``values`` 中的这些行 (不带子表): 给「改了但不删」的行用.
 
         改完之后按同样的条件再查一遍, 多出来的行记为新增.
         """
         await self._session.flush()
         wanted = tuple(values)
-        self._scans.append((table, column, wanted))
+        columns = None if full else SLIM_COLUMNS.get(table)
+        self._scans.append((table, column, wanted, columns))
         fresh: list[dict[str, Any]] = []
-        for row in await select_rows(self._session, table, column, wanted, SLIM_COLUMNS.get(table)):
+        for row in await select_rows(self._session, table, column, wanted, columns):
             key = _key(table, row)
             if key not in self._before:
                 self._before[key] = row
@@ -85,8 +86,9 @@ class Recorder:
         await self._write_before()
 
     async def _write_before(self) -> None:
-        await self._write(
-            [{"t": k[0], "before": _clean(k[0], r), "root": k in self._roots} for k, r in self._before.items()]
+        await self._write(  # 已经记下的改动一起留着: 分批放回时这次重写不能把前几批丢了
+            self.entries
+            + [{"t": k[0], "before": _clean(k[0], r), "root": k in self._roots} for k, r in self._before.items()]
         )
 
     def add(self, entry: dict[str, Any]) -> None:
@@ -123,7 +125,7 @@ class Recorder:
                     r[column] for r in rows if r.get(column) is not None and (target, r[column]) not in self._idents
                 ]
                 for found in await select_rows(self._session, target, "id", wanted):
-                    self._idents[(target, found["id"])] = found.get("created_at")
+                    self._idents[(target, found["id"])] = found.get(IDENTIFIED[target])
             if target not in SWEPT_PARENTS:
                 continue
             values = [r[column] for r in rows if r.get(column) is not None and (target, r[column]) not in self._parents]
@@ -189,12 +191,15 @@ class Recorder:
                 if key not in self._before and key not in known:
                     known.add(key)
                     self.entries.append({"t": key[0], "before": None, "after": _clean(key[0], found), "root": False})
-        for table, column, values in self._scans:
-            for row in await select_rows(self._session, table, column, values, SLIM_COLUMNS.get(table)):
+        for table, column, values, columns in self._scans:
+            for row in await select_rows(self._session, table, column, values, columns):
                 key = _key(table, row)
                 if key not in self._before and key not in known:
                     known.add(key)
                     self.entries.append({"t": table, "before": None, "after": _clean(table, row), "root": False})
+        self._before.clear()  # 已经进了 ``entries``: 分批提交时下一批不重复算
+        self._roots.clear()
+        self._scans.clear()
 
     async def stage(self) -> UndoRecord | None:
         """取后像、写留档、把记录加进事务 (不提交). 什么都没变返回 None."""

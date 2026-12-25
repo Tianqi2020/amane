@@ -34,6 +34,7 @@ from ...lineage.guard import lineage_entry, note_source, set_decided_by
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
 from ...undo import BATCH_SIZE, new_batch, recording, staged  # (fork)
+from ...undo.restore import YIELD_SECONDS  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
 from ..actor_lookup import CREATED_ACTORS_KEY
@@ -109,6 +110,7 @@ from .facet_helpers import (
 from .media import sync_definition
 from .name_search import film_match  # (fork)
 from .orphans import film_facet_names, prune_dropped_facets
+from .review_record import reviewing  # (fork)
 
 logger = structlog.get_logger()
 
@@ -1495,7 +1497,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
 
         与 ``settle_nfo_review`` 同在写锁内串行, 重试不会在两步之间插进来. 记录或条目不存在时返回 None.
         """
-        async with self._write_session() as session:
+        async with self._write_session() as session, reviewing(session, "review_nfo") as keep:  # (fork)
             await acquire_write_lock(session)
             review = await session.get(NfoFieldReview, review_id)
             if review is None:
@@ -1503,6 +1505,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, review.metadata_id)
             if metadata is None:
                 return None
+            await keep.watch("metadata", metadata.id or 0)
+            await keep.watch("nfo_field_reviews", review_id)
             before = await self._write_metadata_fields(
                 session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL, align_keys=True
             )
@@ -1510,7 +1514,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             review.choice = choice
             review.updated_at = _utcnow()
             session.add(review)
-            await session.commit()
+            await keep.commit(f"NFO 判定: {metadata.number}", "metadata", metadata.id)  # (fork)
             await session.refresh(review)
             await session.refresh(metadata)
             changed = _image_signature(metadata) != before
@@ -2197,6 +2201,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     await rec.commit()
             await self._drop_embeddings(removed)
             total += len(removed)
+            if start + BATCH_SIZE < len(wanted):  # (fork) 给别的进程留写库的空当
+                await asyncio.sleep(YIELD_SECONDS)
         return total, missing
 
     async def _drop_embeddings(self, metadata_ids: list[int]) -> None:

@@ -520,10 +520,16 @@ async def _cleanup(
         ]
         kept += paths
         sizes[url] = sum(p.stat().st_size for p in paths)
-    await repo.keep_resource_files(
-        data_dir=store.data_dir, urls=list(victims), files=kept, title=f"{label}: 缓存文件", batch=batch
+    stuck = set(
+        await repo.keep_resource_files(
+            data_dir=store.data_dir, urls=list(victims), files=kept, title=f"{label}: 缓存文件", batch=batch
+        )
     )
     for url, row in victims.items():
+        if stuck.intersection([store.full_path(row), *store.registered_products(row)]):  # (fork) 没留成就不删
+            report.resource_failures += 1
+            logger.warning("discarded resource kept: file busy", url=url)
+            continue
         try:
             path = store.full_path(row)
             if store.contains(path) and path.is_file():  # 挪不走的 (不在数据目录里) 照旧删

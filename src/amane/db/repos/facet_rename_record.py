@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...undo import Recorder, read_archive, restore, undo_dir
+from ...undo import Recorder, RestoreBlocked, read_archive, restore, undo_dir
 from ...undo.rows import SLIM_COLUMNS, pk_of, select_rows
 from ...utils.name_key import match_key
 from ..models import FacetKind, FacetRule
@@ -126,6 +126,7 @@ async def _reversible(session: AsyncSession, scope: RenameScope) -> tuple[int, d
     stmt = (
         select(UndoRecord)
         .where(
+            col(UndoRecord.blocked_reason).is_(None),  # 恢复不了的当没有, 照常改名
             col(UndoRecord.kind) == RENAME_KIND,
             col(UndoRecord.entity) == scope.key,
             col(UndoRecord.entity_id) == scope.facet_id,
@@ -157,5 +158,8 @@ async def roll_back(session: AsyncSession, scope: RenameScope) -> bool:
     newer = select(FacetRule.id).where(col(FacetRule.updated_at) > stamp).limit(1)
     if (await session.exec(newer)).first() is not None:
         return False
-    await restore(session, record_id)
+    try:
+        await restore(session, record_id)
+    except RestoreBlocked:  # 留档此刻读不了: 照常改名
+        return False
     return True

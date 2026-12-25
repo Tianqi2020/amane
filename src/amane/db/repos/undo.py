@@ -3,19 +3,21 @@
 import asyncio
 import shutil
 import time
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ... import failures
 from ...undo import (
     FILES_KIND,
+    RestoreBlocked,
     RestoreResult,
     files_dir,
     move_files,
@@ -25,10 +27,18 @@ from ...undo import (
     undo_dir,
 )
 from ...undo.legacy import import_orphan_archives
+from ...undo.restore import YIELD_SECONDS
 from ...undo.rows import select_rows
+from ...undo.store import ArchiveBroken
 from ...undo.translations import KIND, backup_translations
+from ..models import Metadata
 from ..undo_models import UndoRecord
 from .base import RepositoryMixinBase, acquire_write_lock
+from .merge_record import MERGE_KIND, restore_merge
+from .review_record import reviewing
+
+if TYPE_CHECKING:
+    from ..repository import Repository
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,23 +56,38 @@ def _unlink(directory: Path, rows: Iterable[UndoRecord]) -> None:
 
 
 _ORPHAN_AGE = 7 * 86400
-"""没有记录指向的留档放这么久才删: 主库刚从备份换回来时还有机会找回."""
+"""发现留档没有记录指向后再放这么久才删: 主库刚从备份换回来时还有机会找回."""
+ORPHAN_SUFFIX = ".orphan"
+BROKEN_REASON = "留档文件坏了或不在了, 这条恢复不了"
 
 
 def _drop_orphans(directory: Path, known: set[str], cutoff: float) -> int:
-    """提交没做成 (断电、取消) 或记录已没了而留下的文件."""
-    dropped = 0
-    for path in [*directory.glob("*/*.json.zst*"), *directory.glob("*/*.files")]:
+    """提交没做成 (断电、取消) 或记录已没了而留下的文件. 7 天从第一次发现它没有记录起算 (旁边记一个 ``.orphan``),
+    不按文件自己的时间: 换回旧备份时, 很早以前写的留档也会暂时没有记录指向."""
+    found: dict[str, list[Path]] = {}
+    for path in {*directory.glob("*/*.json.zst*"), *directory.glob("*/*.files")}:
         name = path.relative_to(directory).as_posix()
-        for suffix in (".part", ".db", ".files"):
+        for suffix in (ORPHAN_SUFFIX, ".part", ".db", ".files"):
             name = name.removesuffix(suffix)
-        if name in known or path.stat().st_mtime > cutoff:
+        found.setdefault(name, []).append(path)
+    dropped = 0
+    for name, paths in found.items():
+        marker = directory / f"{name}{ORPHAN_SUFFIX}"
+        files = [p for p in paths if p != marker]
+        if name in known or not files:
+            marker.unlink(missing_ok=True)
             continue
-        if path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            path.unlink(missing_ok=True)
-        dropped += 1
+        if not marker.exists():
+            marker.touch()
+        if marker.stat().st_mtime > cutoff:
+            continue
+        for path in files:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+            dropped += 1
+        marker.unlink(missing_ok=True)
     return dropped
 
 
@@ -72,12 +97,19 @@ async def _flush_to_disk(session: AsyncSession) -> None:
     await session.commit()
 
 
-def _readable(directory: Path, name: str) -> bool:
-    try:
-        read_archive(directory, name)
-    except Exception:  # 空文件、半截文件、不在了都算
+def _damaged(directory: Path, row: UndoRecord, decode: bool) -> bool:
+    """留档 (及另带的备份库) 确实不在或解不开. 暂时读不了 (被别的程序占着) 不算坏."""
+    if not (directory / row.file).is_file() or (row.kind == KIND and not (directory / f"{row.file}.db").is_file()):
+        return True
+    if not decode:
         return False
-    return True
+    try:
+        read_archive(directory, row.file)
+    except FileNotFoundError, ArchiveBroken:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 class UndoRepoMixin(RepositoryMixinBase):
@@ -133,9 +165,16 @@ class UndoRepoMixin(RepositoryMixinBase):
                 return record, None
 
     async def restore_undo(self, record_id: int) -> RestoreResult | None:
+        async with self._session() as session:
+            record = await session.get(UndoRecord, record_id)
+        if record is None:
+            return None
+        if record.kind == MERGE_KIND:
+            return await self._restore_merge(record)
+        # 程序内的写锁全程持着 (别的写入排队等); 大批量时分批提交, 别的进程也写得进库
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            result = await restore(session, record_id)
+            result = await restore(session, record_id, chunked=True)
         if result is not None:
             for table, row, _ in result.inserted:
                 if table == "metadata":
@@ -167,7 +206,36 @@ class UndoRepoMixin(RepositoryMixinBase):
             total.renames += one.renames
             total.films += one.films
             total.libraries_restored += one.libraries_restored
+            total.merges_undone += one.merges_undone
+            await asyncio.sleep(YIELD_SECONDS)  # 给别的进程留写库的空当
         return total
+
+    @asynccontextmanager
+    async def cover_review_record(self, review_id: int, metadata_id: int) -> AsyncGenerator[None]:
+        """封面待审的处理分几个事务: 前后各取一次像, 处理成功才记."""
+        async with self._session() as session, reviewing(session, "review_cover") as keep:
+            await keep.watch("metadata", metadata_id)
+            await keep.watch("image_reviews", review_id)
+            await session.commit()  # 结束读事务: 中间的处理在别的事务里写
+            yield
+            async with self._write_session() as after:
+                await acquire_write_lock(after)
+                keep.bind(after)
+                film = await after.get(Metadata, metadata_id)
+                title = f"封面待审: {film.number if film else metadata_id}"
+                await keep.commit(title, "metadata", metadata_id)
+
+    async def _restore_merge(self, record: UndoRecord) -> RestoreResult:
+        """合并记录的放回走查重合并的撤销 (它自己开写事务)."""
+        if record.restored_at is not None:
+            return RestoreResult(already=True)
+        if record.blocked_reason:
+            raise RestoreBlocked(record.blocked_reason)
+        async with self._session() as session:
+            directory = undo_dir(session)
+        result = await restore_merge(cast("Repository", self), directory, record)
+        await self.mark_undo_restored(record.id or 0)
+        return result
 
     async def clear_undo(self) -> UndoCleanup:
         """全部记录与留档删掉 (数据占用页, 用户确认过)."""
@@ -230,15 +298,15 @@ class UndoRepoMixin(RepositoryMixinBase):
 
     async def keep_resource_files(
         self, *, data_dir: Path, urls: list[str], files: list[Path], title: str, batch: str | None
-    ) -> None:
-        """要删的缓存: 资源行记进修改记录, 文件挪到记录旁边. 记录写成了才动文件."""
+    ) -> list[Path]:
+        """要删的缓存: 资源行记进修改记录, 文件挪到记录旁边. 记录写成了才动文件. 返回挪不动 (被占着) 的文件."""
         moves = [
             {"from": path.relative_to(data_dir).as_posix(), "kept": f"{index}{path.suffix}"}
             for index, path in enumerate(dict.fromkeys(files))
             if path.is_file() and path.is_relative_to(data_dir)
         ]
         if not urls and not moves:
-            return
+            return []
         async with (
             self._write_session() as session,
             recording(
@@ -259,41 +327,49 @@ class UndoRepoMixin(RepositoryMixinBase):
             await session.commit()
             directory = undo_dir(session)
             await _flush_to_disk(session)  # 之后就挪文件了: 记录要先落盘
-        if record is not None:
-            await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
+        if record is None:
+            return []
+        return await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
 
     async def check_undo_records(self, limit: int = 200) -> int:
-        """启动时核没恢复过的记录: 留档 (及另带的备份库) 不在、最近 ``limit`` 条里解不开的标上原因 (返回标了几条); 顺带清掉没有记录指向的旧留档."""
+        """启动时核没恢复过的记录: 留档 (及另带的备份库) 不在、最近 ``limit`` 条里解不开的标上原因 (返回标了几条);
+        以前标过、现在读得了的去掉标记; 顺带清掉没有记录指向的旧留档."""
         async with self._session() as session:
             known = set((await session.exec(select(UndoRecord.file))).all())
             await asyncio.to_thread(_drop_orphans, undo_dir(session), known, time.time() - _ORPHAN_AGE)
         async with self._session() as session:
             stmt = (
                 select(UndoRecord)
-                .where(col(UndoRecord.restored_at).is_(None), col(UndoRecord.blocked_reason).is_(None))
+                .where(
+                    col(UndoRecord.restored_at).is_(None),
+                    or_(col(UndoRecord.blocked_reason).is_(None), col(UndoRecord.blocked_reason) == BROKEN_REASON),
+                )
                 .order_by(col(UndoRecord.id).desc())
             )
             rows = [r for r in (await session.exec(stmt)).all() if r.file]
             directory = undo_dir(session)
 
-        def broken() -> list[int | None]:
-            return [
-                r.id
-                for index, r in enumerate(rows)
-                if not (directory / r.file).is_file()
-                or (r.kind == KIND and not (directory / f"{r.file}.db").is_file())
-                or (index < limit and not _readable(directory, r.file))
-            ]
+        def check() -> tuple[list[int | None], list[int | None]]:
+            bad: list[int | None] = []
+            healed: list[int | None] = []
+            for index, row in enumerate(rows):
+                marked = row.blocked_reason is not None
+                damaged = _damaged(directory, row, marked or index < limit)
+                if damaged != marked:
+                    (bad if damaged else healed).append(row.id)
+            return bad, healed
 
-        bad = await asyncio.to_thread(broken)
-        if not bad:
+        bad, healed = await asyncio.to_thread(check)
+        if not (bad or healed):
             return 0
         async with self._write_session() as session:
-            for record_id in bad:
+            for record_id in (*bad, *healed):
                 if record := await session.get(UndoRecord, record_id):
-                    record.blocked_reason = "留档文件坏了或不在了, 这条恢复不了"
+                    record.blocked_reason = BROKEN_REASON if record_id in bad else None
                     session.add(record)
             await session.commit()
+        if not bad:
+            return 0
         failures.note(
             "undo_archive_check",
             f"{len(bad)} 条修改记录的留档坏了或不在了, 这些恢复不了",

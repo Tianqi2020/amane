@@ -1,5 +1,6 @@
 """(fork) 修改记录: 查、看改了什么、放回."""
 
+import json
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -10,7 +11,8 @@ from ...app.runtime import AppRuntime
 from ...db.models import FacetKind
 from ...db.repo_types import FacetRename
 from ...db.repository import Repository
-from ...handlers.nfo_field_sync import nfo_sync_payload
+from ...db.undo_models import UndoRecord
+from ...handlers.nfo_field_sync import nfo_sync_payload, reverse_sync_payloads
 from ...undo import RestoreBlocked, RestoreResult
 from ...undo.store import is_hidden, is_secret_column
 from ...utils.model import to_resp
@@ -26,6 +28,7 @@ from ..models.undo import (
     UndoSkipped,
 )
 from ..support.facet_sync import submit_nfo_sync
+from .facet_dedup_reviews import _BRIEF_CACHES
 
 logger = structlog.get_logger()
 
@@ -34,6 +37,18 @@ router = APIRouter(prefix="/undo", tags=["undo"])
 _MAX_ROWS = 200
 _MAX_VALUE = 500
 _LABEL_COLUMNS = ("number", "name", "title", "path", "body", "url")
+
+
+_PROGRESS_KEYS = ("done", "adopted")
+"""``restored_note`` 里给程序接着做用的进度: 几万行, 接口不回."""
+
+
+def _item(record: UndoRecord) -> UndoRecordItem:
+    item = to_resp(UndoRecordItem, record)
+    if item.restored_note:
+        note = json.loads(item.restored_note)
+        item.restored_note = json.dumps({k: v for k, v in note.items() if k not in _PROGRESS_KEYS}, ensure_ascii=False)
+    return item
 
 
 def _text(value: Any) -> str | None:
@@ -71,6 +86,10 @@ async def _follow_restore(repo: Repository, runtime: AppRuntime, result: Restore
     payload = nfo_sync_payload(renames, result.films)
     if payload is not None and await submit_nfo_sync(repo, runtime.config, [payload]):
         result.notes.append("已提交任务把改回的名字同步进 NFO")
+    for kind, changes in result.merges_undone:  # 撤掉的合并: 同查重页的撤销
+        _BRIEF_CACHES.pop(repo, None)
+        if await submit_nfo_sync(repo, runtime.config, reverse_sync_payloads(FacetKind(kind), changes)):
+            result.notes.append("已提交任务把改回的名字同步进 NFO")
 
 
 def _restore_response(result: RestoreResult) -> UndoRestoreResponse:
@@ -114,7 +133,7 @@ async def list_undo_records(
         limit=limit,
     )
     _, size = await repo.undo_usage()
-    return UndoRecordList(items=[to_resp(UndoRecordItem, row) for row in rows], total=total, total_bytes=size)
+    return UndoRecordList(items=[_item(row) for row in rows], total=total, total_bytes=size)
 
 
 @router.get("/{record_id}")
@@ -125,7 +144,7 @@ async def get_undo_record(record_id: int, repo: RepoDep) -> UndoRecordDetail:
     record, body = found
     entries = (body or {}).get("entries", [])
     return UndoRecordDetail(
-        **to_resp(UndoRecordItem, record).model_dump(),
+        **_item(record).model_dump(),
         changes=[_row_change(entry) for entry in entries[:_MAX_ROWS]],
         truncated=len(entries) > _MAX_ROWS,
         archive_missing=body is None,

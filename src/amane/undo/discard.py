@@ -37,18 +37,19 @@ def _decode(value: Any) -> Any:
     return base64.b64decode(value["$b64"]) if isinstance(value, dict) and "$b64" in value else value
 
 
-def move_files(data_dir: Path, target: Path, files: list[dict[str, str]]) -> int:
-    """按清单把缓存文件挪进 ``target``; 返回挪走的字节数. 挪不动的原样留着, 由调用方照常清理."""
-    moved = 0
+def move_files(data_dir: Path, target: Path, files: list[dict[str, str]]) -> list[Path]:
+    """按清单把缓存文件挪进 ``target``; 返回挪不动的 (被别的程序占着): 原样留着, 调用方这次别删, 下次启动再做."""
+    stuck: list[Path] = []
     for item in files:
         source = data_dir / item["from"]
         if not source.is_file():
             continue
         target.mkdir(parents=True, exist_ok=True)
-        size = source.stat().st_size
-        shutil.move(source, target / item["kept"])
-        moved += size
-    return moved
+        try:
+            shutil.move(source, target / item["kept"])
+        except OSError:
+            stuck.append(source)
+    return stuck
 
 
 def _move_back(data_dir: Path, source: Path, files: list[dict[str, str]]) -> tuple[int, int]:
