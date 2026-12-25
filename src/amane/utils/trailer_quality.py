@@ -19,6 +19,9 @@ _DMM_TIERS = {"sm": 240, "dm": 360, "dmb": 480, "mhb": 720, "hhb": 1080, "hhbs":
 #: ``{cid}_{档}_w.mp4`` 这种写法里见过的档位, 从高到低.
 DMM_WIDE_TIERS = ("mhb", "dmb", "dm", "sm")
 
+#: 看不出档位的按 720 线与 480 线之间排: 官方站的正片预告常常看不出, 不能让 ``sm`` 这种小样压过它.
+_UNKNOWN = 600
+
 # ``abc00001hhb.mp4`` / ``abc00001_mhb_w.mp4``: 档位紧跟在数字或下划线后面, 后面可带画幅标记 (``_w`` 宽屏, ``_s`` 4:3).
 _DMM_NAME = re.compile(r"(?:\d|_)(4ks|4k|hhbs|hhb|mhb|dmb|dm|sm)(?:_[wsn])?\.mp4$")
 _LINES_NAME = re.compile(r"(?<![a-z0-9])(2160|1440|1080|720|576|480|360|240)p(?![a-z0-9])")
@@ -34,5 +37,5 @@ def trailer_quality(url: str) -> int | None:
 
 
 def best_first(urls: Iterable[str]) -> list[str]:
-    """看得出清晰度的按高到低排在前面, 看不出的排在后面并保持原来的先后; 同档的也保持原来的先后."""
-    return sorted(urls, key=lambda url: -(trailer_quality(url) or 0))
+    """清晰度从高到低; 看不出的排在 720 线以上的后面, 更低档的前面. 同档的和看不出的都保持原来的先后."""
+    return sorted(urls, key=lambda url: -(trailer_quality(url) or _UNKNOWN))

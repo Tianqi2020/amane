@@ -75,6 +75,14 @@ def _refuse(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused", request=request)
 
 
+def _hang(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ReadTimeout("timed out", request=request)
+
+
+def _broken(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(500)
+
+
 def _not_ollama(request: httpx2.Request) -> httpx2.Response:
     return httpx2.Response(404)
 
@@ -83,11 +91,13 @@ def _not_ollama(request: httpx2.Request) -> httpx2.Response:
 @pytest.mark.parametrize(
     ("handler", "base_url", "expected"),
     [
-        (_refuse, "http://127.0.0.1:11434/v1", "gpu_busy"),
-        (_refuse, "https://api.example/v1", None),  # 翻译不在本机: 与本机显卡无关
+        (_hang, "http://127.0.0.1:11434/v1", "gpu_busy"),
+        (_broken, "http://127.0.0.1:11434/v1", "gpu_busy"),
+        (_refuse, "http://127.0.0.1:11434/v1", None),  # 没有程序在听: Ollama 没开, 不占显存
+        (_hang, "https://api.example/v1", None),  # 翻译不在本机: 与本机显卡无关
         (_not_ollama, "http://127.0.0.1:8080/v1", None),  # 答了但不是 Ollama
     ],
-    ids=["local_unreachable", "remote_unreachable", "not_ollama"],
+    ids=["local_timeout", "local_error", "local_not_running", "remote_timeout", "not_ollama"],
 )
 async def test_unknown_local_state_is_not_free(
     monkeypatch: pytest.MonkeyPatch, handler: Any, base_url: str, expected: str | None

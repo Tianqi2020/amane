@@ -30,9 +30,9 @@ def test_tiers_are_ordered(low: str, high: str) -> None:
     assert best_first([_BASE + low, _BASE + high]) == [_BASE + high, _BASE + low]
 
 
-def test_unknown_urls_follow_known_ones_in_original_order() -> None:
+def test_unknown_urls_sit_between_high_and_low_tiers_in_original_order() -> None:
     urls = ["https://a.example/b.mp4", _BASE + "_sm_w.mp4", "https://a.example/a.mp4", _BASE + "_mhb_w.mp4"]
-    assert best_first(urls) == [urls[3], urls[1], urls[0], urls[2]]
+    assert best_first(urls) == [urls[3], urls[0], urls[2], urls[1]]
     # 都看不出的原样返回; 片名里的字母不当档位.
     plain = ["https://a.example/wisdom.mp4", "https://a.example/trailer.mp4"]
     assert best_first(plain) == plain

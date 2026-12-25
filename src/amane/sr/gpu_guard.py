@@ -83,7 +83,9 @@ class HttpOllamaApi:
         self.expires: dict[str, datetime] = {}
         """最近一次 ``loaded_models`` 里各模型的 ``expires_at`` (有的话)."""
         self.unreachable = False
-        """(fork) 最近一次 ``loaded_models`` 是连不上 / 超时 / 服务端出错 (查不到状态), 而不是「答了但不是 Ollama」."""
+        """(fork) 最近一次 ``loaded_models`` 是超时 / 中途断开 / 服务端出错 (查不到状态).
+
+        「答了但不是 Ollama」和「连接被拒」(没有程序在听, 即 Ollama 没开, 不占显存) 都不算."""
 
     async def loaded_models(self) -> list[str] | None:
         self.unreachable = False
@@ -93,6 +95,8 @@ class HttpOllamaApi:
                 resp = await client.get(f"{self._origin}/api/ps")
             self.unreachable = resp.status_code >= 500
             data = resp.json() if resp.status_code == 200 else None
+        except httpx2.ConnectError:
+            return None
         except httpx2.HTTPError:
             self.unreachable = True
             return None
@@ -256,7 +260,7 @@ class GpuGate:
                 # (fork) 翻译模型就在本机而查不到状态: 可能正占着显卡, 不能当空闲
                 if not (getattr(api, "unreachable", False) and urlsplit(llm.base_url).hostname in _LOCAL_HOSTS):
                     return None
-                self.busy_detail = "查不到本机 Ollama 的状态 (连不上或出错), 不能确认显卡空着"
+                self.busy_detail = "查不到本机 Ollama 的状态 (超时或出错), 不能确认显卡空着"
             if self._config.worker.concurrency <= 1:
                 return "gpu_busy"
             if deadline is None:
