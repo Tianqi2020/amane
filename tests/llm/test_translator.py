@@ -377,7 +377,7 @@ async def test_build_translator_builds_proxy_client(monkeypatch):
     client = captured["client"]
     assert isinstance(client, httpx2.AsyncClient)
     assert captured["proxy"] == "http://proxy.example:8080"
-    assert client.timeout == httpx2.Timeout(60.0)
+    assert client.timeout.read == client.timeout.connect == 60.0  # (fork) pool 故意错开一点, 见 transport
     assert captured["api_type"] is ApiType.ANTHROPIC
     assert captured["http_client"] is client
     await client.aclose()

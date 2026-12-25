@@ -19,7 +19,7 @@ interface RetranslatePlotButtonProps {
 
 /**
  * 补译简介 (台账 Q211): 先预演统计「简介仍是日文」的件数, 确认框写明件数后再提交 `POST /api/tasks/retranslate`
- * (复用各站快照, 只重译没缓存的; 没有日文简介的影片自动略过).
+ * (复用各站快照, 只重译没缓存的; 简介不需要翻译的影片自动略过).
  */
 export function RetranslatePlotButton({
   resolveIds,
