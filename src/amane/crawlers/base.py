@@ -10,6 +10,7 @@ from ..net.anon_wall import ANON_WALL_DETAIL, anon_walls
 from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
 from ..net.errors import FailureReason, SourceError
+from ..net.site_accounts import AccountPicker, run_with_account  # (fork) 多账号
 from ..net.site_session import (
     ACCOUNT_SUSPENDED_DETAIL,
     BUDGET_EXHAUSTED_DETAIL,
@@ -41,6 +42,12 @@ if TYPE_CHECKING:
     from ..enums import SiteName
     from .connectivity import ConnectivityProbe
     from .models import FetchOptions, MediaMetadata, SearchQuery
+
+
+def account_picker(crawler: object) -> AccountPicker | None:
+    """(fork) 多账号站的账号选择 (``net/site_accounts.py``); 别的站与测试替身为 ``None``."""
+    client = getattr(crawler, "client", None)
+    return client.account_picker() if isinstance(client, HttpClient) else None
 
 
 def guard_login_circuit(client: HttpClient | None, url: str) -> None:
@@ -237,6 +244,9 @@ class Crawler(ABC):
             return self._logger
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return await run_with_account(account_picker(self), lambda: self._fetch_guarded(query, options))  # (fork)
+
+    async def _fetch_guarded(self, query: SearchQuery, options: FetchOptions | None) -> MediaMetadata | None:
         client = getattr(self, "client", None)
         probe = guard_site_access(client, getattr(self, "base_url", ""))
         seq = login_seq(client)
@@ -251,6 +261,9 @@ class Crawler(ABC):
 
     async def fetch_pinned(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         """(fork) 用户指定的详情页网址 (``aggregate/pinned.py``): 不搜索, 直接取这一页; 番号对不对得上交身份核对."""
+        return await run_with_account(account_picker(self), lambda: self._pinned_guarded(url, options))
+
+    async def _pinned_guarded(self, url: str, options: FetchOptions | None) -> MediaMetadata | None:
         client = getattr(self, "client", None)
         probe = guard_site_access(client, getattr(self, "base_url", ""))
         seq = login_seq(client)

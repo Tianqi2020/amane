@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2 as httpx
 import structlog
 
+from ..account_keys import split_account_key  # (fork) 多账号
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
@@ -131,6 +132,7 @@ if TYPE_CHECKING:
     from ..agent import AgentService
     from ..compilation.sound.service import SoundService
     from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
+    from ..config.manager import SiteAccount  # (fork)
     from ..connections.checks import ConnectionChecker
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
@@ -348,13 +350,19 @@ def make_cookie_persister(
     """
 
     def persist(
-        site: str,
+        key: str,
         cookie: dict[str, str],
         expires: dict[str, float],
         expected: tuple[dict[str, str], dict[str, float]] | None,
     ) -> tuple[dict[str, str], dict[str, float]] | None:
-        current = config.hot.scraping.site_config.get(site)
-        if current is None:
+        site, account = split_account_key(key)  # (fork) 多账号站的其他账号写回它自己那一项
+
+        def saved() -> SiteConfig | SiteAccount | None:
+            entry = config.hot.scraping.site_config.get(site)
+            return entry.accounts.get(account) if entry is not None and account is not None else entry
+
+        whole, current = config.hot.scraping.site_config.get(site), saved()
+        if whole is None or current is None:
             return None
         if (
             expected is not None
@@ -365,13 +373,10 @@ def make_cookie_persister(
             != expected
         ):
             raise SettingsChanged
-        patch = {
-            "scraping": {
-                "site_config": {site: {**current.model_dump(mode="json"), "cookie": cookie, "cookie_expires": expires}}
-            }
-        }
-        config.update(patch)
-        stored = config.hot.scraping.site_config.get(site)
+        entry = {**whole.model_dump(mode="json")}
+        (entry if account is None else entry["accounts"][account]).update(cookie=cookie, cookie_expires=expires)
+        config.update({"scraping": {"site_config": {site: entry}}})
+        stored = saved()
         if stored is None:
             return None
         return {k: str(v) for k, v in stored.cookie.items()}, dict(stored.cookie_expires)
@@ -496,7 +501,10 @@ def unavailable_sites_of(
     return held | {
         site
         for site, session in sessions.sessions().items()
-        if session_unavailable(session, wall) or (browser is not None and browser.paused(site))
+        if all(
+            session_unavailable(s, wall) for s in sessions.accounts(site) or [session]
+        )  # (fork) 多账号: 都不能用才算
+        or (browser is not None and browser.paused(site))
     }
 
 

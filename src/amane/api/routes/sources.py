@@ -255,13 +255,14 @@ async def rescrape_pages_check_items(
     if req.category not in RESCRAPABLE:
         raise HTTPException(status_code=422, detail=f"这一类不用补抓: {req.category}")
     base = req.site.split(":", 1)[0]
-    if runtime.sessions is not None and runtime.sessions.suspension(base) is not None:
+    usable = runtime.sessions is not None and runtime.sessions.open_account(base) is not None  # (fork) 多账号站
+    if not usable and runtime.sessions is not None and runtime.sessions.suspension(base) is not None:
         raise HTTPException(
             status_code=409,
             detail=f"{base} 账号被站点临时停用 (恢复时间前不请求, 重新导入 Cookie 无效): 等到期自动恢复",
         )
     session = runtime.sessions.get(base) if runtime.sessions is not None else None
-    if session is not None and session.circuit_open():
+    if not usable and session is not None and session.circuit_open():
         raise HTTPException(status_code=409, detail=f"{base} 登录已失效 (熔断中): 先更新 Cookie 或手动重试")
     store = sources_runtime.get_store()
     if store is None:

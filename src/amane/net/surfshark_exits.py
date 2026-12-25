@@ -196,8 +196,17 @@ class NodeExitRouter(ExitRouter):
         network_rates: Mapping[str, float],
         node_hosts: Mapping[str, NodeHost],
         line: NodeLine,
+        account_exits: Mapping[str, ExitSpec] | None = None,
+        account_hosts: Mapping[str, str] | None = None,
     ) -> None:
-        super().__init__(plans, health, limiters, network_rates=network_rates)
+        super().__init__(
+            plans,
+            health,
+            limiters,
+            network_rates=network_rates,
+            account_exits=account_exits,
+            account_hosts=account_hosts,
+        )
         self.node_hosts = dict(node_hosts)
         self._line = line
 
@@ -333,6 +342,8 @@ def build_exit_router(
         network_rates=hot.network.rate_limits,
         node_hosts=node_hosts,
         line=line,
+        account_exits=router.account_exits if router is not None else None,
+        account_hosts=router.account_hosts if router is not None else None,
     )
 
 

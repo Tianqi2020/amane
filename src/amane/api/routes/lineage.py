@@ -202,7 +202,9 @@ async def lineage_site_gaps_rescrape(
     站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``). 账号被临时停用期间直接拒绝 (409).
     """
     session = runtime.sessions.get(req.site) if runtime.sessions is not None else None
-    if runtime.sessions is not None and runtime.sessions.suspension(req.site) is not None:  # 到期后不再拒绝
+    if runtime.sessions is not None and runtime.sessions.open_account(req.site) is not None:
+        session = None  # (fork) 多账号站: 还有账号能用就不拒绝
+    elif runtime.sessions is not None and runtime.sessions.suspension(req.site) is not None:  # 到期后不再拒绝
         raise HTTPException(
             status_code=409,
             detail=f"{req.site} 账号被站点临时停用 (恢复时间前不请求, 重新导入 Cookie 无效): 等到期自动恢复",

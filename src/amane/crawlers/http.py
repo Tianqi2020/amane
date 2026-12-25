@@ -24,7 +24,7 @@ import asyncio
 import time
 from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -48,7 +48,9 @@ from ..net.errors import (
     classify_block,
 )
 from ..net.host_exclusive import HostExclusive
+from ..net.proxy_pool import ExitRouter  # (fork)
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
+from ..net.site_accounts import AccountPicker  # (fork) 多账号
 from ..net.site_session import (
     SessionStore,
     SiteSession,
@@ -381,16 +383,16 @@ class HttpClient:
         self._own_session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
         if login_probe is not None and login_probe.login_cookie_names:
             self._own_session.login_names = frozenset(login_probe.login_cookie_names)
-        self._warned_expired: set[str] = set()
+        self._warned_expired: set[tuple[str, str]] = set()
         self._login_probe = login_probe
-        self._warned_logged_out = False
+        self._warned_logged_out: set[str] = set()
         self._cookie_domains = cookie_domains
         self._browser_proxy = browser_proxy
         self._browser = browser
         self._source = source
         self._browser_backend = tuple(browser_backend) if browser_backend else None
         self._browser_timeout = browser_timeout
-        self._policy = RenderPolicy(
+        self._own_policy = RenderPolicy(
             mode=browser_mode,
             memory=browser_required if browser_required is not None else ChallengeMemory(),
             available=lambda: browser is not None and browser.has_usable_backend(browser_backend),
@@ -402,10 +404,26 @@ class HttpClient:
         """当前有效的会话: 这次刮削绑定了本站的另一个账号 (``net/site_accounts.py``) 时是它的会话, 否则是主账号的. (fork)"""
         bound = bound_session.get()
         if bound is not None and self._sessions is not None and split_account_key(bound)[0] == self._source:
-            found = self._sessions.get(bound)
+            found = self._sessions.bound(bound)
             if found is not None:
                 return found
         return self._own_session
+
+    @property
+    def _policy(self) -> RenderPolicy:
+        """(fork) 绑定了另一个账号时不用浏览器: 浏览器走站点 (主账号) 的代理, 会把这个账号的登录态从别的 IP 发出去."""
+        if self._session is self._own_session:
+            return self._own_policy
+        return replace(self._own_policy, mode=BrowserMode.OFF)
+
+    def account_picker(self) -> AccountPicker | None:
+        """(fork) 本站配了其他账号时, 刮削入口用它选账号 (``crawlers/base.py``); 否则 ``None``."""
+        router = self._web.exit_router
+        if self._sessions is None or self._source is None or not isinstance(router, ExitRouter):
+            return None
+        if self._source not in router.account_hosts:
+            return None
+        return AccountPicker(self._source, self._sessions, router)
 
     @property
     def _default_cookies(self) -> dict[str, str]:
@@ -516,7 +534,7 @@ class HttpClient:
             browser_mode=config.use_browser,
             browser_backend=config.browser_backend,
             browser_timeout=self._browser_timeout,
-            browser_required=self._policy.memory,
+            browser_required=self._own_policy.memory,
             needs_browser=needs_browser,
             default_cookies=config.cookie,
             default_cookie_expires=config.cookie_expires,
@@ -600,29 +618,31 @@ class HttpClient:
         state, marker = detect_login_state(html, probe)
         if self._source is not None and state is not LoginState.UNKNOWN:
             connection_log().observe(
-                self._source, TRIGGER_PAGE, str(state), marker
+                self._session.site, TRIGGER_PAGE, str(state), marker
             )  # 状态页: 刮削取到的页面里认出的登录标记
         if state is LoginState.LOGGED_IN:
             self.note_logged_in(seq)
             return
         if state is LoginState.LOGGED_OUT:
             self.trip_login_circuit(f"logged_out:{marker}", strong=False, seq=seq)
-            if self._warned_logged_out:
+            account = self._session.site
+            if account in self._warned_logged_out:
                 return
-            self._warned_logged_out = True
+            self._warned_logged_out.add(account)
             logger.warning(
                 "site cookie configured but page looks logged out",
-                source=self._source,
+                source=account,
                 marker=marker,
                 cookie_names=sorted(self._default_cookies),
             )
 
     def _warn_expired(self, names: frozenset[str]) -> None:
         """每个来源每个 cookie 只警告一次, 日志只含名字."""
-        fresh = names - self._warned_expired
+        account = self._session.site
+        fresh = {name for name in names if (account, name) not in self._warned_expired}
         if fresh:
-            self._warned_expired |= fresh
-            logger.warning("site cookie expired, not sent", source=self._source, cookie_names=sorted(fresh))
+            self._warned_expired |= {(account, name) for name in fresh}
+            logger.warning("site cookie expired, not sent", source=account or None, cookie_names=sorted(fresh))
 
     def _covers(self, url: str) -> bool:
         if not self._cookie_domains:
@@ -982,6 +1002,8 @@ class HttpClient:
             if asyncio.iscoroutine(manager):
                 manager.close()
             manager = None
+        if self._session is not self._own_session:  # (fork) 浏览器走主账号的代理: 别的账号的登录态不能从那里发
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="browser unavailable for this account")
         exclusive = getattr(self._web, "host_exclusive", None)
         async with AsyncExitStack() as stack:
             # 等独占段、等并发名额都是在站点门前排队: 记进本任务的排队数 (任务层让位, ``concurrency/net_activity``), 否则 N 个任务挤在

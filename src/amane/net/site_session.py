@@ -35,7 +35,7 @@ import itertools
 import json
 import time
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -408,6 +408,15 @@ class SiteSession:
         return was
 
 
+@dataclass(slots=True)
+class AccountUse:
+    """(fork) 多账号: 按会话键记正在绑定的刮削数与最近一次被选的先后."""
+
+    active: dict[str, int] = field(default_factory=dict)
+    picked: dict[str, int] = field(default_factory=dict)
+    turn: int = 0
+
+
 class SessionStore:
     """全部站点的会话. 进程内一份, 跨热重载保留."""
 
@@ -432,6 +441,10 @@ class SessionStore:
         self._state: dict[str, dict[str, Any]] = self._load_state()
         """文件里读到的各站状态 (停用时间 / 请求时间): 站点会话建好时套上去, 文件里有而设置里没有的站原样带着写回."""
         self._sessions: dict[str, SiteSession] = {}
+        self._removed: dict[str, SiteSession] = {}
+        """(fork) 设置里删掉 / 停用的账号: 已经绑定它的刮削还用它做完 (不能换成主账号的登录态从它的出口发出), 之后的刮削选不到它."""
+        self.account_use = AccountUse()
+        """(fork) 多账号: 各账号正在绑定的刮削数与最近一次被选的时间 (``net/site_accounts.py``)."""
         self._known: dict[str, _Cookies] = {}
         """每站最近一次与设置对齐的内容 (同步时读到的, 或我们写回的): 设置与它不同就是用户改了."""
         self._dirty: set[str] = set()
@@ -447,8 +460,29 @@ class SessionStore:
     def get(self, site: str) -> SiteSession | None:
         return self._sessions.get(site)
 
+    def bound(self, key: str) -> SiteSession | None:
+        """(fork) 正在进行的刮削绑定的会话; 期间账号被删掉 / 停用的也给."""
+        return self._sessions.get(key) or self._removed.get(key)
+
     def sessions(self) -> dict[str, SiteSession]:
-        return dict(self._sessions)
+        """各站主账号的会话; 其他账号见 ``accounts``."""
+        return {key: session for key, session in self._sessions.items() if ACCOUNT_SEP not in key}
+
+    def accounts(self, site: str) -> list[SiteSession]:
+        """(fork) 这个站可以分到刮削的账号, 主账号在前. 有其他账号时只算有登录 cookie 的 (都没有就只有主账号)."""
+        primary = self._sessions.get(site)
+        if primary is None:
+            return []
+        prefix = f"{site}{ACCOUNT_SEP}"
+        others = [s for key, s in self._sessions.items() if key.startswith(prefix) and s.login_eligible()]
+        if not others:
+            return [primary]
+        return [primary, *others] if primary.login_eligible() else others
+
+    def open_account(self, site: str) -> SiteSession | None:
+        """(fork) 一个现在能发请求的账号; 全部账号都停用 / 掉登录 / 用完预算时返回 ``None``."""
+        now = self.wall_clock()
+        return next((s for s in self.accounts(site) if s.blocked(now) is None), None)
 
     def sync(
         self,
@@ -484,9 +518,13 @@ class SessionStore:
                     account.daily_limit if account.daily_limit is not None else cfg.daily_limit,
                 )
         for key in [k for k in self._sessions if ACCOUNT_SEP in k and k not in wanted]:
-            del self._sessions[key]
+            session = self._removed[key] = self._sessions.pop(key)
             self._known.pop(key, None)
             self._dirty.discard(key)
+            if session.login_lost:
+                self._notify(key, lost=False)
+            if session.suspended_until is not None:
+                self._notify_suspension(key, None)
 
     def _sync_one(
         self,
@@ -503,9 +541,17 @@ class SessionStore:
         session = self._sessions.get(key)
         if session is None:
             session = self._sessions[key] = SiteSession(key, values, expires, domains=site_domains)
+            old = self._removed.pop(key, None)
+            if old is not None:  # 停用后又启用: 请求记录与账号停用时间接着算
+                session.hits, session.suspended_until, session.suspended_at = (
+                    old.hits,
+                    old.suspended_until,
+                    old.suspended_at,
+                )
             if names is not None:
                 session.login_names = names
-            self._apply_state(session)
+            if old is None:
+                self._apply_state(session)
             session.hourly_limit = hourly_limit or None
             session.daily_limit = daily_limit or None
             self._known[key] = (dict(values), dict(expires))
@@ -528,19 +574,19 @@ class SessionStore:
         """(fork) 覆盖这个 host 的会话: 当前刮削绑定了账号且它覆盖该 host 就只用它; 否则只用主账号的会话."""
         bound = bound_session.get()
         if bound is not None:
-            session = self._sessions.get(bound)
+            session = self.bound(bound)
             if session is not None and session.covers(host):
                 return [session]
         return [s for k, s in self._sessions.items() if ACCOUNT_SEP not in k and s.covers(host)]
 
     def trip_login(self, site: str, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> None:
-        session = self._sessions.get(site)
+        session = self.bound(site)
         if session is not None and session.trip_login(detail, strong=strong, seq=seq):
             logger.warning("site login lost, scraping paused until cookie updated or retried", site=site, detail=detail)
             self._notify(site, lost=True)
 
     def note_logged_in(self, site: str, seq: int | None = None) -> None:
-        session = self._sessions.get(site)
+        session = self.bound(site)
         if session is not None:
             session.note_logged_in(seq)
 
@@ -557,7 +603,7 @@ class SessionStore:
 
     def gate(self, site: str) -> tuple[str | None, bool]:
         """``SiteSession.gate`` 的入口; 没有该站会话时放行."""
-        session = self._sessions.get(site)
+        session = self.bound(site)
         if session is None:
             return None, False
         detail, probe = session.gate(self.wall_clock())
@@ -566,7 +612,7 @@ class SessionStore:
         return detail, probe
 
     def end_probe(self, site: str) -> None:
-        session = self._sessions.get(site)
+        session = self.bound(site)
         if session is not None:
             session.end_probe()
 
@@ -581,7 +627,7 @@ class SessionStore:
 
     def confirm_probe(self, site: str) -> bool:
         """到期后的探测请求取回了正常页面: 解除停用 (只有探测请求能解除, 见 ``SiteSession.confirm_probe``)."""
-        session = self._sessions.get(site)
+        session = self.bound(site)
         if session is None or not session.confirm_probe(self.wall_clock(), probe=probe_active.get()):
             return False
         self._save_state()
@@ -591,7 +637,7 @@ class SessionStore:
 
     def suspend(self, site: str, until: float | None = None) -> float | None:
         """识别到账号停用页: 立即熔断到 ``until`` (没解析出恢复时间按 ``DEFAULT_SUSPEND_SECONDS`` 算); 返回实际记下的恢复时间."""
-        session = self._sessions.get(site)
+        session = self.bound(site)
         if session is None:
             return None
         now = self.wall_clock()

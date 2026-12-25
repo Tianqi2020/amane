@@ -13,6 +13,7 @@ from parsel import Selector
 from ...net.connectivity import ConnectivityOutcome
 from ...net.cookie_import import live_cookies
 from ...net.errors import SourceError
+from ...net.site_accounts import run_with_account  # (fork) 多账号
 from ..priority_lock import actor_request
 from .models import ActorMetadata
 
@@ -157,6 +158,11 @@ class ActorCrawler(ABC):
         return await self._guarded(lambda: self._scrape(url))
 
     async def _guarded(self, call: Callable[[], Awaitable[ActorMetadata | None]]) -> ActorMetadata | None:
+        from ..base import account_picker
+
+        return await run_with_account(account_picker(self), lambda: self._guarded_call(call))  # (fork) 多账号
+
+    async def _guarded_call(self, call: Callable[[], Awaitable[ActorMetadata | None]]) -> ActorMetadata | None:
         from ..base import guard_site_access, login_seq, note_login_failure
 
         client = getattr(self, "client", None)
