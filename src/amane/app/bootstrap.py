@@ -103,7 +103,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
-from ..scheduler.interrupted import alert_interrupted_organize  # (fork)
+from ..scheduler.interrupted import alert_interrupted, schedule_tmp_cleanup  # (fork)
 from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
@@ -585,6 +585,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     async def _recover_tasks() -> None:
         if worker_running():  # 「再试一次」: 有任务在跑时不能把它们当残留清掉
             raise RuntimeError("有任务正在跑, 请重启程序")
+        await schedule_tmp_cleanup(repo)  # (fork) 须在清扫 RUNNING 之前记下涉及的目录
         requeued, failed = await repo.recover_interrupted_tasks(
             REQUEUE_ON_SHUTDOWN,
             count_types=RESTART_COUNTED,
@@ -593,7 +594,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         )
         if requeued or failed:
             logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
-        await alert_interrupted_organize(repo)  # (fork) 被打断的整理不自动重排, 只告警
+        await alert_interrupted(repo)  # (fork) 不自动续做的任务进告警栏
 
     live: list[AppRuntime] = []
 

@@ -122,8 +122,7 @@ SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 # 被中断 (优雅关停或强杀重启) 后放回队列自动重跑的类型白名单: 只收「重跑无害」的, 每个类型写明理由 (逐个核对过处理器的副作用).
 # 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回; 不在表里的类型标 FAILED, 交人工处理.
 # (fork) 整理不收: 落盘只由用户本人发起, 被中断的整理记失败并进告警栏, 不自动重排.
-# 不收: 会动文件 / 整理落盘以外的写入、或半途改过数据重跑会重复写的 (POSTER_UPSCALE 就地覆盖原图, FACET_DEDUP / GENRE_CANONICALIZE / 各类改名合并
-# 与 NFO 补救边改库边排 NFO 同步, JAVLIBRARY_SYNC 写用户账号, FORUM_SEARCH 下载附件, ACTOR_PUSH 写媒体服务器, DELETE / DISCARD 类).
+# 不收的类型逐个写在下面的 ``NO_REQUEUE_REASONS`` (两张表合起来须覆盖全部任务类型, ``tests/scheduler/test_a3_requeue_coverage.py`` 核对).
 REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",
@@ -146,6 +145,38 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",
     TaskType.SOURCES_PAGES_CHECK: "(fork) 只读核对页面原文, 不写任何数据",
     TaskType.ACTOR_OVERVIEW_TRANSLATE: "(fork) 只补简介译文, 已译好的跳过",
+    TaskType.NFO_FIELD_SYNC: "(fork) 按改名记录给 NFO 打补丁, 改过的文件里已没有旧名, 重跑只补没改到的; 单个文件先写临时文件再改名顶替",
+    TaskType.NFO_TAG_REPAIR: "(fork) 先排 NFO 同步再改库, 已改好的片不再有要改的标签; 多排的同步重复做结果相同",
+    TaskType.GENRE_CANONICALIZE: "(fork) 只改库 (不写 NFO), 类别名再收敛还是它自己, 已判过的映射在库里不再问模型",
+    TaskType.NAME_LOCALIZE: "(fork) 只写中文版表, 分批写库, 已生成的跳过",
+    TaskType.FACET_NAMES_SYNC: "(fork) 规则整批重算, 只改库, 重跑结果不变",
+    TaskType.R18_IMPORT: "(fork) 导进临时库、校验后原子换名, 中断时正式库不动, 重跑结果相同",
+    TaskType.DISCARD_MOVIE_NFO: "(fork) 只补写缺的 movie.nfo 副本, 内容相同的不动, 别人的文件不覆盖",
+    TaskType.DISCARD_DATA_PACK: "(fork) 只补缺的 .data 包, 已有的不动, 上次中断写下的认领回来",
+}
+NO_REQUEUE_REASONS: dict[
+    TaskType, str
+] = {  # (fork) 被中断后记失败并进告警栏 (``scheduler/interrupted.py``), 由用户决定重试
+    TaskType.ORGANIZE: "落盘只由用户本人发起, 绝不自动重排",
+    TaskType.DELETE: "删除类",
+    TaskType.DISCARD: "删除类: 挪走视频并清文件",
+    TaskType.DISCARD_RESTORE: "动库里的视频文件, 中途状态要人看",
+    TaskType.LEGACY_CLEANUP: "删除类: 把旧文件挪进回收站",
+    TaskType.CLEANUP: "删除类: 删记录与资源文件",
+    TaskType.TEST_MODE_UNDO: "按账本挪回文件, 半途状态要人看",
+    TaskType.CLOUD115_APPLY: "删改用户 115 账号里的文件",
+    TaskType.JAVLIBRARY_SYNC: "写用户的站点账号",
+    TaskType.JAVLIBRARY_WANT: "写用户的站点账号",
+    TaskType.FORUM_SEARCH: "用用户的论坛账号下载附件, 可能扣额度",
+    TaskType.ACTOR_PUSH: "写媒体服务器上的人物条目和图片",
+    TaskType.UPSCALE: "就地覆盖原图",
+    TaskType.POSTER_UPSCALE: "就地覆盖原图",
+    TaskType.FILE_MARKS: "就地覆盖片库里的 poster / thumb",
+    TaskType.FACET_DEDUP: "合并用大模型判断, 重跑结果可能不同; 中断时没排出的 NFO 同步重跑补不回",
+    TaskType.ACTOR_DUP_MERGE: "合并后才排 NFO 同步, 中断时没排出的重跑补不回",
+    TaskType.TAG_TRANSLATION_REPAIR: "改库后才提交 NFO 同步, 强杀时没提交的重跑补不回, 要人核对过期的 NFO",
+    TaskType.TAG_TRANSLATE_LEFTOVER: "改库后才提交 NFO 同步, 强杀时没提交的重跑补不回, 要人核对过期的 NFO",
+    TaskType.REVIEW_REJUDGE: "只按用户确认过的那份预估执行, 做了一部分后预估对不上, 重跑什么也不做",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 # (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.
