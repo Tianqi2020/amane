@@ -188,7 +188,11 @@ async def test_daily_cap_waits(repo: Repository, monkeypatch: pytest.MonkeyPatch
     await _seed(repo, 4)
     repacker = FakeRepacker(repo)
     task = asyncio.create_task(_runner(repo, repacker, parallel=1, daily=200).run())
-    await asyncio.sleep(0.3)
+    for _ in range(2000):  # (fork) 机器忙时 0.3 秒不一定够做完两个
+        if len(repacker.calls) == 2:
+            break
+        await asyncio.sleep(0.005)
+    await asyncio.sleep(0.1)
     assert len(repacker.calls) == 2 and not task.done()
 
     async def nothing(_since: datetime) -> int:

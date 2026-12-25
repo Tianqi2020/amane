@@ -130,4 +130,9 @@ async def test_undoing_a_tag_merge_restores_every_old_name() -> None:
 
     rename = payload.renames[0]
     assert (rename.old, rename.new, rename.extra) == ("合并后", "旧甲", ["旧乙"])
-    assert reverse_sync_payloads(FacetKind.ACTOR, [change]) == []  # 别的分类无从按改名还原
+    # (fork) 别的分类一次改名只对一个名字: 第一个照改名还原, 其余加回
+    actors = reverse_sync_payloads(FacetKind.ACTOR, [change])
+    assert [(p.renames[0].old, p.renames[0].new, p.renames[0].extra) for p in actors] == [
+        ("合并后", "旧甲", []),
+        ("", "旧乙", []),
+    ]

@@ -1736,9 +1736,16 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """
         types = list(requeue_types)
         counted = [t for t in count_types if t in types]
+        # (fork) 重审的预估 (``dry_run``) 只读, 多半在请求里算着: 请求没了就记失败, 再点一次即可, 不放回队列
+        not_preview = or_(
+            col(Task.type) != TaskType.REVIEW_REJUDGE,
+            func.coalesce(func.json_extract(col(Task.payload), "$.dry_run"), 0) == 0,
+        )
         if lagging := [t for t in types if t in NFO_LAG_TYPES]:
             async with self._session() as session:
-                stmt = select(Task.id).where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(lagging))
+                stmt = select(Task.id).where(
+                    col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(lagging), not_preview
+                )
                 found = (await session.exec(stmt.limit(1))).first()
             if found is not None:  # (fork) 先排检查再放回: 两步之间被杀, 下次启动还会看到它们在 RUNNING
                 await self.queue_outputs_stale_check()
@@ -1781,7 +1788,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             if types:
                 result = await session.exec(
                     update(Task)
-                    .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types))
+                    .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types), not_preview)
                     .values(
                         {
                             col(Task.status): TaskStatus.QUEUED,
