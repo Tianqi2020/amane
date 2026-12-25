@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
-from amane.db.models import TaskType
+from amane.config import HotSettings
+from amane.db.models import Metadata, TaskType
 from amane.enums import MetadataField
 from amane.handlers import ActorOverviewTranslatePayload, translate_terms, translation_rejudge
 from amane.handlers.translate_terms import KnownNames, actor_terms, known_names_in
-from amane.handlers.translation_rejudge import REJUDGE_ID, rejudge_translations
+from amane.handlers.translation_rejudge import ENTITY_REPAIR_ID, REJUDGE_ID, rejudge_translations
+from amane.lineage.guard import lineage_write
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LINEAGE_DB_NAME, LineageStore
 
@@ -126,3 +128,29 @@ async def test_rejudge_waits_for_rule_reruns(
     assert seen == [0, 0, 0]
     assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1
     assert MetadataField.PLOT in _hot().llm.translate_fields
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_plot_entities_are_decoded_in_place_without_a_model(repo: Repository, tmp_path: Path) -> None:
+    """现行简介里的实体残留直接解码, 翻译没启用也做; 锁定的简介不动; 只跑一次."""
+    store = LineageStore(tmp_path / "lineage.db")
+    try:
+        plain = await repo.upsert_metadata(number="ABC-001", title="t")
+        locked = await repo.upsert_metadata(number="ABC-002", title="t")
+        # 绕过写库归一, 造出存量残留
+        async with repo._write_session() as session:
+            for meta_id, locks in ((plain.id, []), (locked.id, ["plot"])):
+                row = await session.get(Metadata, meta_id)
+                assert row is not None
+                async with lineage_write("test"):
+                    row.plot, row.locked_fields = "好天气＆#9825;", locks
+                    session.add(row)
+                    await session.commit()
+        await rejudge_translations(repo, store, HotSettings())
+        first = await repo.get_metadata_by_number("ABC-001")
+        second = await repo.get_metadata_by_number("ABC-002")
+        assert first is not None and first.plot == "好天气♡"
+        assert second is not None and second.plot == "好天气＆#9825;"
+        assert ENTITY_REPAIR_ID in await rerun_rule_ids(store)
+    finally:
+        await store.close()
