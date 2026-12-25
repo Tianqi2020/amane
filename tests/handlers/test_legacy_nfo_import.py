@@ -381,13 +381,13 @@ async def test_no_web_source_keeps_existing_values(
             "库里简介。",
             id="日文声明去掉",
         ),
-        # 编辑说明 (版本、特典内容) 不是套话, 不动
+        # 特典标注同样去掉 (R-24)
         pytest.param(
             "local_nfo",
             True,
             "库里简介。【附MGS专属特典视频】40分钟",
-            "库里简介。【附MGS专属特典视频】40分钟",
-            id="编辑说明保留",
+            "库里简介。",
+            id="特典标注去掉",
         ),
         # 只有套话: 去完为空, 保持库里原值 (不清空)
         pytest.param(
