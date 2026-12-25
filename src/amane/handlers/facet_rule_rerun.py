@@ -180,8 +180,12 @@ class FacetRuleRerun:
         if await self._busy():
             return True
         await self._advance()
-        # 只等连带重核时上面几类都没有在跑, 但还没走完
-        return await self._busy() or (not self._finished and await self._repo.actor_rechecks_active())
+        if await self._busy():
+            return True
+        # 只等连带重核 / 规则补取时上面几类都没有在跑, 但还没走完
+        return not self._finished and (
+            await self._repo.actor_rechecks_active() or await self._repo.rerun_active([REFETCH_SOURCE])
+        )
 
     async def _advance(self) -> int | None:
         store = self._get_store()

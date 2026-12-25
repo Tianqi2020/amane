@@ -215,3 +215,22 @@ async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(repo: Reposit
             assert await hook._advance_movies(store, set(done)) == {"wayback-snapshots"}
     finally:
         await sources.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_still_underway_while_a_rule_refetch_is_active(repo: Repository, tmp_path: Path) -> None:
+    """登记还没走完、补取还在做: 等整串走完的钩子要继续等; 登记都记完了就不再等."""
+    sources = SourcesStore(tmp_path / "sources.db", RawPageStore(tmp_path / "raw-pages.db"))
+    try:
+        await _waiting_films(repo, sources)
+        store: Any = SimpleNamespace(path="unused")
+        hook = FacetRuleRerun(repo, lambda: store, get_sources=lambda: sources)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(hook, "_advance", AsyncMock())  # 这一步排不出别的东西
+            assert not await hook.underway()
+            assert await hook._queue_refetch({"a3-cast2"})
+            assert await hook.underway()
+            hook._finished = True
+            assert not await hook.underway()
+    finally:
+        await sources.close()
