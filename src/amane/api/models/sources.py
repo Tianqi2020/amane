@@ -87,6 +87,7 @@ class PagesCheckRescrapeRequest(BaseModel):
     limit: int = Field(
         default=50, ge=1, le=500, description="最多补抓几部 (按番号去重后, 跳过已有排队中或运行中刮削的番号)"
     )
+    dry_run: bool = Field(default=False, description="(fork) 只算这次会补抓几部 (``submitted``), 不排任务")
 
 
 class PagesCheckRescrapeResponse(BaseModel):

@@ -44,6 +44,7 @@ import {
   DiscardMovieNfoResultView,
 } from "@/components/task/discard-movie-nfo-result";
 import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-result";
+import { PagesCheckRescrape } from "@/components/task/pages-check-rescrape"; // (fork)
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
@@ -1475,6 +1476,7 @@ function SourcesPagesCheckCounts({
                 .map(([site, count]) => `${site} ${count}`)
                 .join(" · ")}
             </Text>
+            <PagesCheckRescrape category={category} sites={bySite[category] ?? {}} />
           </Stack>
         ))
       )}

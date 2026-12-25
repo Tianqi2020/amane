@@ -299,6 +299,8 @@ async def delete_genre_mapping(
     """撤销一个标签写法的人工判定: 删掉它 (及 ``PUT`` 时一并写上的原文) 的手动行, 再灌一次内置种子, 让种子 / 规则重新生效.
 
     只删手动行, 种子、规则、大模型写的行不动; 没有手动行返回 404. 对库里已有影片的生效仍由 ``genre_canonicalize`` 任务按标签重算.
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
     """
     source = source_name.strip()
     existing = (await repo.get_genre_mappings([genre_key(source)])).get(genre_key(source))

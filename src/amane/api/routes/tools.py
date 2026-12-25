@@ -92,6 +92,8 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
     上下文固定为「已批准」且无会话: 外部通道没有可等用户点击的界面, 审批只对内置助理生效;
     无会话使交付的查询预设直接保留并进入预设列表.
     (fork) 会删除、改动文件的调用要在 ``args`` 里带 ``confirm: true``, 否则 409.
+
+    (fork) 只给程序 / 脚本用 (助理与外部程序调用工具), 界面没有入口.
     """
     registry = agent.tool_registry
     if name not in registry:

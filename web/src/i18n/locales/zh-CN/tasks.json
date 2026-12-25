@@ -692,6 +692,15 @@
       "backup": "回填前备份: {{path}}"
     },
     "sourcesPagesCheck": {
+      "rescrape": {
+        "button": "补抓 {{site}}",
+        "title": "补抓页面",
+        "message": "会从 {{site}} 补抓 {{count}} 部片 (联网, 不落盘、不整理).",
+        "capped": "一次最多 {{limit}} 部, 剩下的跑完后再点.",
+        "confirm": "开始补抓",
+        "submitted": "已提交 {{count}} 部",
+        "nothing": "没有可补抓的影片"
+      },
       "totals": "{{category}} {{value}}",
       "category": {
         "hash_only_unchanged": "只有哈希 (内容没变, 正常)",

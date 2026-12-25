@@ -183,6 +183,8 @@ async def backfill_sources(
     可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409 (查与建在同一个事务里, 并发提交只会成功一个).
     只经此端点入队, 只能由用户触发. 请求体可选: ``site_keys`` 限定站点 (补存量旧 NFO 用 ``["local_nfo"]``; 不限站点的全量重跑会把 raw 里处理过的值写进第一层),
     ``include_archive`` / ``include_resources`` 关掉对应步骤, ``read_nfo_files`` (读磁盘旧 NFO) 与 ``r18dev_recheck`` (重查本机镜像库) 默认关.
+
+    (fork) 只给程序 / 脚本用 (一次性回填), 界面没有入口.
     """
     payload = body or SourcesBackfillPayload()
     if not payload.site_keys and not payload.all_sites:
@@ -320,6 +322,8 @@ async def rescrape_pages_check_items(
                 no_organize=True,
             )
         )
+    if req.dry_run:  # (fork)
+        return PagesCheckRescrapeResponse(submitted=len(payloads), task_ids=[])
     tasks = await repo.create_tasks(TaskType.SCRAPE, payloads) if payloads else []
     task_ids = [t.id for t in tasks if t.id is not None]
     logger.info("pages check rescrape submitted", site=req.site, category=req.category, submitted=len(task_ids))

@@ -325,7 +325,10 @@ async def restore_image_trash(
 async def purge_image_trash(
     library_id: int, req: TrashPurgeRequest, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep
 ) -> TrashPurgeResponse:
-    """永久清理回收站里的批次 (不可撤销, 写清理记录). 与同库的整理 / 删除任务互斥: 任务持锁时返回 409."""
+    """永久清理回收站里的批次 (不可撤销, 写清理记录). 与同库的整理 / 删除任务互斥: 任务持锁时返回 409.
+
+    (fork) 只给程序 / 脚本用 (界面的回收站面板只做恢复), 界面没有入口.
+    """
     if not req.batches and not req.expired:
         raise HTTPException(status_code=422, detail="没有指定要清理的批次")
     root = await _library_root(repo, library_id)

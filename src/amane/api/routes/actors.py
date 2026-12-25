@@ -235,7 +235,10 @@ async def overview_translate_count(repo: RepoDep) -> OverviewTranslateCountRespo
 
 @router.post("/site-backfill", status_code=202)
 async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> ActorSiteBackfillResponse:
-    """(fork) 对存量演员补抓指定的资料站 (新增 / 新启用的站会自动补一次, 这里用于手动再补; 站点限速与失败重试沿用各站设定)."""
+    """(fork) 对存量演员补抓指定的资料站 (新增 / 新启用的站会自动补一次, 这里用于手动再补; 站点限速与失败重试沿用各站设定).
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
+    """
     known = set(actor_registry.sites())
     unknown = [site for site in req.sites if site not in known]
     if unknown:
@@ -246,7 +249,10 @@ async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> 
 
 @router.post("/recompute", status_code=202)
 async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRecomputeResponse:
-    """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上."""
+    """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上.
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
+    """
     queued = await queue_actor_refresh(
         repo, ActorRefreshPayload(only_with_works=req.only_with_works), group_id=None, offline=True, sync_nfo=True
     )
@@ -395,7 +401,10 @@ async def set_actor_locks(actor_id: int, req: ActorLocksRequest, repo: RepoDep) 
 
 @router.post("/{actor_id}/clear-person", deprecated=True)
 async def clear_actor_person(actor_id: int, repo: RepoDep) -> ActorResponse:
-    """已弃用: 改用 `POST /actors/batch` 的 `clear_person` 动作用单元素列表 (只回计数)."""
+    """已弃用: 改用 `POST /actors/batch` 的 `clear_person` 动作用单元素列表 (只回计数).
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
+    """
     actor = await repo.clear_actor_person(actor_id)
     if actor is None:
         raise HTTPException(status_code=404, detail="演员不存在")

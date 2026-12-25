@@ -138,3 +138,14 @@ async def test_items_paging_uses_the_cached_report_and_does_not_rerun_the_check(
     assert (await client.get(f"sources/pages-check/{other.id}/items")).status_code == 404
     assert (await client.get(f"sources/pages-check/{task.id}/items", params={"category": "nope"})).status_code == 422
     remember_report(task.id, cached_report(task.id))  # type: ignore[arg-type]
+
+
+async def test_rescrape_dry_run_counts_without_queuing(
+    client: AsyncClient, repo: Repository, stop_worker: None, store: SourcesStore
+) -> None:
+    """(fork) 界面提交前先问会补抓几部."""
+    await _movies(store, repo, 3)
+    body = {"category": SNAPSHOT_NO_PAGE_OBSERVED, "site": "sougouwiki_film", "limit": 2, "dry_run": True}
+    res = await client.post("sources/pages-check/rescrape", json=body)
+    assert res.status_code == 202 and res.json() == {"submitted": 2, "task_ids": []}
+    assert not await repo.find_tasks(task_types=[TaskType.SCRAPE])

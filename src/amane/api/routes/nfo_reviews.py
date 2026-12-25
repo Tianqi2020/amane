@@ -144,6 +144,8 @@ async def readjudicate_nfo_reviews(
     挑出字段审核 / 身份审核里「未启用大模型或请求失败」的待审记录 (判定依据见 ``list_unadjudicated_files``),
     对其关联文件提交带旧 NFO 的刮削 (复用各站快照与译文缓存). 重刮时重新裁决, 字段审核整体替换、身份审核刷新或清除.
     大模型已给出结论 (含把握低) 的与人工处理过的不会被选中.
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
     """
     files = await repo.list_unadjudicated_files(library_id=req.library_id)
     numbers = list(dict.fromkeys(f.number for f in files))
