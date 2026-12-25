@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import threading
 import time
@@ -216,10 +217,12 @@ async def test_scan_judges_off_the_event_loop_and_writes_the_review_list_once(
         )
     loop_thread = threading.get_ident()
     threads: list[int] = []
+    collecting: list[bool] = []
     real = placeholder_scan.evaluate_rows
 
     def judged(*args: Any, **kwargs: Any) -> Any:
         threads.append(threading.get_ident())
+        collecting.append(gc.isenabled())
         return real(*args, **kwargs)
 
     writes: list[int] = []
@@ -236,4 +239,6 @@ async def test_scan_judges_off_the_event_loop_and_writes_the_review_list_once(
     await daily_upkeep.scan_placeholders(resource_store, repo, config)  # type: ignore[arg-type]
 
     assert threads and loop_thread not in threads
+    assert collecting == [False]  # 扫描期间不做全量回收
+    assert gc.isenabled()
     assert writes == [3]

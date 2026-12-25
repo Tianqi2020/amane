@@ -8,7 +8,9 @@
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+import gc
+from collections.abc import Awaitable, Callable, Collection, Generator, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -177,6 +179,19 @@ async def collect_usages(repo: Repository) -> dict[str, list[Usage]]:
     return await asyncio.to_thread(_usages, films, actors)
 
 
+@contextmanager
+def _gc_paused() -> Generator[None]:
+    """(fork) 暂停循环垃圾回收: 扫描一次建几十万个对象, 期间触发的全量回收每次停住整个进程 (事件循环在内) 两百多毫秒.
+    这些对象不成环, 靠引用计数就能释放."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
 Augment = Callable[[list[RowInfo], dict[str, list[Usage]], ScanReport], Awaitable[None]]
 """(fork) 判完后、打标记前追加判定 (自动规则, 见 ``placeholder_auto``): 可往 ``report.placeholders`` 里加命中."""
 
@@ -194,6 +209,19 @@ async def scan_stored_resources(
 
     (fork) 几十万行: 分批读, 判定放线程, 待审清单一次写完, 不长时间占住事件循环.
     """
+    with _gc_paused():
+        return await _scan(store, repo, policy=policy, mark=mark, augment=augment, skip=skip)
+
+
+async def _scan(
+    store: ResourceStore,
+    repo: Repository,
+    *,
+    policy: SizePolicy,
+    mark: bool,
+    augment: Augment | None,
+    skip: Collection[str],
+) -> ScanReport:
     rows = await _all(store.scan_rows)
     usages = await collect_usages(repo)
     ledger = store.ledger
