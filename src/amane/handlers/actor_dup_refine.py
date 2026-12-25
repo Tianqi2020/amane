@@ -137,12 +137,13 @@ def weak_of(group: DupGroup, reasons: list[str]) -> DupGroup:
         evidence=list(group.evidence),
         weak_reasons=["强证据, 但" + "; ".join(reasons)],
         agree_groups=list(group.agree_groups),
+        links=list(group.links),
     )
 
 
 def demote(group: DupGroup, by_id: Mapping[int, ActorDupInput], declined: Sequence[frozenset[str]]) -> DupGroup:
     """强证据也不自动合并的情形转待审: 用户驳回 / 撤销过组里的某一对 (或某个驳回集合是这组名字的子集); 任一方有锁定字段 (合并会改它);
-    任一方的展示名是用户亲手定的. 整组降级, 不拆."""
+    任一方的展示名是用户亲手定的. 整组降级; 记待审时再把驳回过的一对拆开 (``split_declined``)."""
     if group.verdict is not Verdict.STRONG:
         return group
     names = frozenset(by_id[m].name for m in group.members)

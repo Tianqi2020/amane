@@ -32,6 +32,7 @@ from ..aggregate.actor_merge import is_capped_javlibrary
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.raw_archive import REASON_MERGE_DISCARDED, archive_snapshot
 from ..db.repo_types import FacetGroupDraft, MergeRecord
+from ..db.repos.declined_split import split_declined
 from ..enums import ActorGender
 from ..observability.recorder import get_task_id
 from ..sources import runtime as sources_runtime
@@ -169,7 +170,7 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             if action in (RefinedAction.DECLINE, RefinedAction.WITHDRAW):
                 item.reasons = refined.reasons
             if not payload.dry_run:
-                await self._execute(group, by_id, names, item, result, refined, sync_nfo=payload.sync_nfo)
+                await self._execute(group, by_id, names, item, result, refined, declined, sync_nfo=payload.sync_nfo)
             if len(result.groups) < _RESULT_GROUP_LIMIT:
                 result.groups.append(item)
         await self.report_progress(total, total, "actor_dup_merge")
@@ -277,6 +278,7 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         item: ActorDupGroupItem,
         result: ActorDupMergeResult,
         refined: Refined,
+        declined: Sequence[frozenset[str]],
         *,
         sync_nfo: bool,
     ) -> None:
@@ -285,10 +287,16 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             await self._settle(refined, draft, names, item, result)
             return
         if group.verdict is not Verdict.STRONG:
-            added = await self._repo.add_pending_facet_dedup(draft)
-            if added is not None:
+            # 组里有驳回过的一对就拆开, 只提有直接依据、又没定过的部分
+            linked = {frozenset((by_id[p].name, by_id[q].name)) for p, q in group.links}
+            parts = split_declined(draft, declined, linked=linked or None)
+            added = [row for part in parts if (row := await self._repo.add_pending_facet_dedup(part)) is not None]
+            if not parts:
+                item.outcome = "declined"
+                result.declined += 1
+            elif added:
                 item.outcome = "pending_added"
-                result.pending_added += 1
+                result.pending_added += len(added)
             elif len(await self._repo.get_actors_by_names(names)) < len(names):
                 item.outcome = "stale"  # 名字已对不上现状 (被别处合并 / 改名)
                 result.stale += 1

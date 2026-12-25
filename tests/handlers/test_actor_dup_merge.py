@@ -290,10 +290,10 @@ async def test_pending_rows_survive_actor_facet_dedup(repo: Repository, sources:
     assert (await repo.list_facet_dedup_reviews())[1] == 1
 
 
-async def test_declined_pair_inside_a_three_member_strong_group_demotes_the_whole_group(
+async def test_declined_pair_inside_a_three_member_strong_group_is_split_along_the_evidence(
     repo: Repository, sources: SourcesStore
 ) -> None:
-    """用户驳回过 {甲, 乙}: 强证据的 {甲, 乙, 丙} 整组转待审, 不合并 (驳回的这一对不能被第三者绕回去)."""
+    """用户驳回过 {甲, 乙}: 强证据的 {甲, 乙, 丙} 不合并, 待审里也不再带着这一对; 只提有直接依据的 {乙, 丙} (甲、丙是靠乙连起来的)."""
     ab = {"minnano": "https://www.minnano-av.com/actress300.html", "avbase": "300"}
     bc = {"javdb": "J300", "theporndb": "T300"}
     a = await _actor(repo, "测试甲", ["A-1", "A-2", "A-3"], provider_ids=ab)
@@ -319,7 +319,36 @@ async def test_declined_pair_inside_a_three_member_strong_group_demotes_the_whol
     assert "驳回" in result.groups[0].reasons[0]
     assert all([await _exists(repo, i) for i in (a, b, c)])
     reviews, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
-    assert [set(r.names) for r in reviews] == [{"测试甲", "测试乙", "测试丙"}]
+    assert [set(r.names) for r in reviews] == [{"测试乙", "测试丙"}]
+    assert "测试甲、测试乙 你驳回过" in reviews[0].reason
+
+
+async def test_every_linked_pair_declined_leaves_nothing_to_propose(repo: Repository, sources: SourcesStore) -> None:
+    """甲乙、乙丙都驳回过: 剩下的甲、丙没有直接依据, 不提."""
+    ab = {"minnano": "https://www.minnano-av.com/actress300.html", "avbase": "300"}
+    bc = {"javdb": "J300", "theporndb": "T300"}
+    await _actor(repo, "测试甲", ["A-1", "A-2", "A-3"], provider_ids=ab)
+    await _actor(repo, "测试乙", ["B-1"], provider_ids={**ab, **bc})
+    await _actor(repo, "测试丙", ["C-1"], provider_ids=bc)
+    async with repo._write_session() as session:
+        from amane.db.models import FacetDedupReview
+
+        for pair in (["测试甲", "测试乙"], ["测试乙", "测试丙"]):
+            session.add(
+                FacetDedupReview(
+                    kind=FacetKind.ACTOR,
+                    names=pair,
+                    counts={},
+                    suggested_canonical=pair[0],
+                    reason="用户驳回",
+                    source=FacetDedupSource.SITE_ID,
+                    status=FacetDedupStatus.REJECTED,
+                )
+            )
+        await session.commit()
+    result = await _run(repo, sources, dry_run=False)
+    assert (result.merged_groups, result.pending_added, result.declined) == (0, 0, 1)
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[1] == 0
 
 
 async def test_locked_field_on_either_side_or_pinned_name_demotes_to_pending(
