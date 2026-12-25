@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -65,6 +66,52 @@ def _file_touches(path: str, keys: frozenset[str]) -> bool:
     """视频文件自己的名字 (及所在目录名) 是否命中; 不看更上层的目录."""
     file = Path(path)
     return paths_touch_holds([f"{file.parent.name}/{file.name}"], keys)
+
+
+# 下面几个比对函数处理整库的行: 调用方取完行、关掉会话后放到线程里跑, 不占事件循环.
+# 调用处仍在 ``_guarded_read`` 里, 出错照旧抛 ``ProcessingHoldUnavailable``.
+
+
+def _touching_ids(rows: Iterable[tuple[int | None, str | None]], keys: frozenset[str]) -> list[int]:
+    return [i for i, number in rows if i is not None and touches(number, keys)]
+
+
+def _held_media(rows: Iterable[tuple[int | None, str | None, str, str | None]], keys: frozenset[str]) -> set[int]:
+    return {
+        media_id
+        for media_id, number, path, film in rows
+        if media_id is not None and (touches(number, keys) or touches(film, keys) or _file_touches(path, keys))
+    }
+
+
+def _held_paths(
+    rows: Iterable[tuple[str | None, str, str | None]], paths: Sequence[str], keys: frozenset[str]
+) -> set[str]:
+    held_dirs = {
+        str(Path(path).parent).casefold()
+        for number, path, film in rows
+        if touches(number, keys) or touches(film, keys) or _file_touches(path, keys)
+    }
+    return {raw for raw in paths if str(Path(raw).parent).casefold() in held_dirs or paths_touch_holds([raw], keys)}
+
+
+def _unmatched(
+    numbers: Sequence[str], films: Iterable[str | None], files: Iterable[tuple[str | None, str]]
+) -> list[str]:
+    known: set[str] = set()
+    for number in films:
+        if number:
+            known |= match_keys(number)
+    for number, path in files:
+        for candidate in (number, *path_numbers(Path(path).name)):
+            if candidate:
+                known |= match_keys(candidate)
+    return [number for number in numbers if match_keys(number).isdisjoint(known)]
+
+
+def _released_ids(rows: Iterable[tuple[int | None, str | None]], number: str, active: frozenset[str]) -> list[int]:
+    released = match_keys(number)
+    return [i for i, n in rows if i is not None and touches(n, released) and not touches(n, active)]
 
 
 class ProcessingHoldsRepoMixin(RepositoryMixinBase):
@@ -130,12 +177,14 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
         keys = await self.processing_hold_keys()
         if not keys:
             return []
-        async with _guarded_read(), self._session() as session:
-            rows = await session.exec(select(Metadata.id, Metadata.number))
-            ids = [i for i, number in rows.all() if i is not None and touches(number, keys)]
+        async with _guarded_read():
+            async with self._session() as session:
+                rows = (await session.exec(select(Metadata.id, Metadata.number))).all()
+            ids = await asyncio.to_thread(_touching_ids, rows, keys)
             films: list[Metadata] = []
-            for chunk in chunks(ids):
-                films.extend((await session.exec(select(Metadata).where(col(Metadata.id).in_(chunk)))).all())
+            async with self._session() as session:
+                for chunk in chunks(ids):
+                    films.extend((await session.exec(select(Metadata).where(col(Metadata.id).in_(chunk)))).all())
         return films
 
     async def held_titles(self) -> set[str]:
@@ -148,36 +197,30 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
         keys = await self.processing_hold_keys()
         if not keys or not ids:
             return set()
-        held: set[int] = set()
-        async with _guarded_read(), self._session() as session:
-            for chunk in chunks(ids):
-                stmt = (
-                    select(MediaFile.id, MediaFile.number, MediaFile.path, Metadata.number)
-                    .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id), isouter=True)
-                    .where(col(MediaFile.id).in_(chunk))
-                )
-                for media_id, number, path, film in (await session.exec(stmt)).all():
-                    if media_id is not None and (
-                        touches(number, keys) or touches(film, keys) or _file_touches(path, keys)
-                    ):
-                        held.add(media_id)
-        return held
+        async with _guarded_read():
+            rows: list[tuple[int | None, str | None, str, str | None]] = []
+            async with self._session() as session:
+                for chunk in chunks(ids):
+                    stmt = (
+                        select(MediaFile.id, MediaFile.number, MediaFile.path, Metadata.number)
+                        .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id), isouter=True)
+                        .where(col(MediaFile.id).in_(chunk))
+                    )
+                    rows.extend((await session.exec(stmt)).all())
+            return await asyncio.to_thread(_held_media, rows, keys)
 
     async def held_paths(self, paths: Collection[str]) -> set[str]:
         """这些磁盘路径里属于暂停影片的那些: 路径任一段命中, 或同目录里登记的视频是暂停的片."""
         keys = await self.processing_hold_keys()
         if not keys or not paths:
             return set()
-        async with _guarded_read(), self._session() as session:
-            stmt = select(MediaFile.number, MediaFile.path, Metadata.number).join(
-                Metadata, col(Metadata.id) == col(MediaFile.metadata_id), isouter=True
-            )
-            held_dirs = {
-                str(Path(path).parent).casefold()
-                for number, path, film in (await session.exec(stmt)).all()
-                if touches(number, keys) or touches(film, keys) or _file_touches(path, keys)
-            }
-        return {raw for raw in paths if str(Path(raw).parent).casefold() in held_dirs or paths_touch_holds([raw], keys)}
+        async with _guarded_read():
+            async with self._session() as session:
+                stmt = select(MediaFile.number, MediaFile.path, Metadata.number).join(
+                    Metadata, col(Metadata.id) == col(MediaFile.metadata_id), isouter=True
+                )
+                rows = (await session.exec(stmt)).all()
+            return await asyncio.to_thread(_held_paths, rows, list(paths), keys)
 
     async def hidden_films(self) -> HiddenFilms | None:
         """智能助手要略去的内容; 没有生效标记时 ``None``. 读不出标记时抛异常 (不放行)."""
@@ -217,23 +260,18 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
         keys = await self._active_hold_keys()
         if not keys:
             return []
-        async with _guarded_read(), self._session() as session:
-            rows = await session.exec(select(Metadata.id, Metadata.number))
-            return [i for i, number in rows.all() if i is not None and touches(number, keys)]
+        async with _guarded_read():
+            async with self._session() as session:
+                rows = (await session.exec(select(Metadata.id, Metadata.number))).all()
+            return await asyncio.to_thread(_touching_ids, rows, keys)
 
     async def unmatched_numbers(self, numbers: Sequence[str]) -> list[str]:
         """这些番号里, 库里 (影片条目、视频文件番号与文件名) 没有一个对得上的; 多半是写法有误, 给人看."""
-        async with _guarded_read(), self._session() as session:
-            films = (await session.exec(select(Metadata.number))).all()
-            files = (await session.exec(select(MediaFile.number, MediaFile.path))).all()
-        known: set[str] = set()
-        for number in films:
-            known |= match_keys(number)
-        for number, path in files:
-            for candidate in (number, *path_numbers(Path(path).name)):
-                if candidate:
-                    known |= match_keys(candidate)
-        return [number for number in numbers if match_keys(number).isdisjoint(known)]
+        async with _guarded_read():
+            async with self._session() as session:
+                films = (await session.exec(select(Metadata.number))).all()
+                files = (await session.exec(select(MediaFile.number, MediaFile.path))).all()
+            return await asyncio.to_thread(_unmatched, list(numbers), films, files)
 
     # --- 增删改 ---
 
@@ -283,10 +321,11 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
 
     async def released_metadata_ids(self, number: str) -> list[int]:
         """番号命中 ``number``、且现在已经没有任何标记挡着的影片条目 (解除后补做错过的重算用)."""
-        released, active = match_keys(number), await self._active_hold_keys()
-        async with _guarded_read(), self._session() as session:
-            rows = await session.exec(select(Metadata.id, Metadata.number))
-            return [i for i, n in rows.all() if i is not None and touches(n, released) and not touches(n, active)]
+        active = await self._active_hold_keys()
+        async with _guarded_read():
+            async with self._session() as session:
+                rows = (await session.exec(select(Metadata.id, Metadata.number))).all()
+            return await asyncio.to_thread(_released_ids, rows, number, active)
 
     async def release_processing_hold(self, hold_id: int, basis: str) -> ProcessingHold | None:
         """解除 (不删行). ``basis`` 是核实依据, 不能为空. 不存在或已解除返回 None."""

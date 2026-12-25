@@ -93,17 +93,18 @@ def touches(number: str | None, keys: frozenset[str]) -> bool:
     return bool(number) and not keys.isdisjoint(match_keys(number))
 
 
-def path_numbers(path: str) -> list[str]:
+@lru_cache(maxsize=65536)
+def path_numbers(path: str) -> tuple[str, ...]:
     """路径里可能是番号的串: 每一段 (文件名去扩展名、目录名) 本身, 以及按规则解析出来的番号."""
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     if not parts:
-        return []
+        return ()
     last = parts[-1]
     out = [*parts[:-1], Path(last).stem if Path(last).suffix else last]
     out += [parsed for part in parts if (parsed := parse_file_info(text=part).number)]
     if parsed := parse_file_info(path).number:
         out.append(parsed)
-    return out
+    return tuple(out)
 
 
 def path_recognized(path: str) -> bool:
