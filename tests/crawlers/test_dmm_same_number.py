@@ -6,6 +6,7 @@ import pytest
 
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
+from amane.crawlers.same_number import undecided_scope
 from amane.crawlers.sites.dmm import DmmCrawler, _is_split_cid
 
 _BUGSERIES = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=bug00023/"  # 奉行 2008, 120 分
@@ -106,3 +107,56 @@ async def test_suffixed_cid_stays_a_candidate_and_is_picked_when_the_file_matche
         assert meta is not None and meta.runtime == 120
     finally:
         _PAGES.pop(_SPECIAL, None)
+
+
+_MIRROR_A = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=24qbd001/"
+_MIRROR_B = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=h_100qbd001/"
+_DIGITAL = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=qbd00001/"
+
+
+def _mirror_crawler(urls: list[str], pages: dict[str, MediaMetadata]) -> DmmCrawler:
+    crawler = DmmCrawler(AsyncMock(spec=HttpClient))
+
+    async def search(_query: SearchQuery) -> list[str]:
+        return urls
+
+    async def cids(_number: str) -> list[str]:
+        return ["24qbd001", "h_100qbd001"]
+
+    async def scrape(url: str, _options: object) -> MediaMetadata | None:
+        return pages.get(url)
+
+    crawler._search_urls = search  # type: ignore[method-assign]
+    crawler._r18_mono_cids = cids  # type: ignore[method-assign]
+    crawler._scrape = scrape  # type: ignore[method-assign]
+    return crawler
+
+
+def _two_mirror_pages(first: int, second: int) -> dict[str, MediaMetadata]:
+    return {
+        _MIRROR_A: _film(first, "甲社", "2008-03-01", "甲の作品", "別人花子"),
+        _MIRROR_B: _film(second, "乙社", "2018-12-21", "乙の作品", "ひなた澪"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_miss_picks_the_mirror_mono_page_by_file_duration() -> None:
+    """检索无结果按镜像直开通販页: 两个都打得开时按片长挑, 不是第一个打得开的."""
+    crawler = _mirror_crawler([], _two_mirror_pages(120, 160))
+    meta = await crawler.fetch(SearchQuery("QBD-001", file_duration=_file(160)))
+    assert meta is not None and meta.studio == "乙社"
+
+
+@pytest.mark.asyncio
+async def test_search_miss_with_two_indistinct_mirror_pages_is_undecided() -> None:
+    crawler = _mirror_crawler([], _two_mirror_pages(120, 131))
+    with undecided_scope() as notes:
+        assert await crawler.fetch(SearchQuery("QBD-001", file_duration=_file(125.5))) is None
+    assert len(notes) == 1
+
+
+@pytest.mark.asyncio
+async def test_search_miss_without_file_duration_keeps_the_first_openable_page() -> None:
+    crawler = _mirror_crawler([], _two_mirror_pages(120, 160))
+    meta = await crawler.fetch(SearchQuery("QBD-001"))
+    assert meta is not None and meta.studio == "甲社"

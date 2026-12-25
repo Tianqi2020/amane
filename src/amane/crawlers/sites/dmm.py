@@ -471,8 +471,9 @@ class DmmCrawler(Crawler):
         # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
         cache: dict[str, MediaMetadata | None] = {}
         urls = await self._search_urls(query)
-        if not urls:
-            urls = await self._mirror_mono_fallback(query.number, options, cache)  # (fork)
+        from_mirror = not urls  # (fork)
+        if from_mirror:
+            urls = await self._mirror_mono_fallback(query, options, cache)
         if not urls:
             self.logger.info("search miss", number=query.number)
             return None
@@ -531,7 +532,7 @@ class DmmCrawler(Crawler):
                 # 按证据挑与文件吻合的那部; 抓过的页复用 ``cache``. 排在最前的配信页有同号通販页可合并时以前不挑,
                 # SKSK-003 因此取了 AVS 2013 年的那部 (文件是 SUKESUKE 2019 年的 142 分版), 现在一样要挑 (fork).
                 selection, same_film = await self._pick_by_duration(
-                    urls, query, exact_ids, options, cache, per_family=partnered
+                    urls, query, exact_ids, options, cache, per_family=partnered, all_same_number=from_mirror
                 )
                 if selection.ambiguous:
                     # 同号多部片, 片长 / 路径线索都分不出是哪一部: 不猜, 这一来源这次不写入, 交身份待审 (其余来源与兜底照常).
@@ -748,23 +749,33 @@ class DmmCrawler(Crawler):
         return None
 
     async def _mirror_mono_fallback(
-        self, number: str, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
+        self, query: SearchQuery, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
     ) -> list[str]:
         """(fork) 检索没有结果时按 r18 镜像的 dvd_id 对应关系直接打开通販页: 老片 (店铺前缀 cid, 如 ``24qbd001``) 的通販页常检索不到、详情页还在.
 
-        至多试 ``_MIRROR_MONO_PROBES`` 个 cid, 返回第一个取得到页面的地址 (页面留在 ``cache`` 里不重抓); 都取不到返回空列表 (仍算检索未命中).
+        没有文件片长时至多试 ``_MIRROR_MONO_PROBES`` 个 cid, 取第一个打得开的; 有片长时镜像给的几个 (``find_mono_content_ids`` 的上限)
+        都取回, 交给主路径按证据挑. 页面留在 ``cache`` 里不重抓; 都取不到返回空列表 (仍算检索未命中).
         """
-        for cid in (await self._r18_mono_cids(number))[:_MIRROR_MONO_PROBES]:
+        number = query.number
+        cids = await self._r18_mono_cids(number)
+        if query.file_duration is None:
+            cids = cids[:_MIRROR_MONO_PROBES]
+        urls: list[str] = []
+        for cid in cids:
             url = _mono_url(cid)
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.info("mirror mono page unavailable", number=number, url=url, error=str(exc))
+                if query.file_duration is not None:
+                    partial.missed(partial.EDITION, exc)
                 continue
             if isinstance(page, MediaMetadata) and page.title:
                 self.logger.info("search miss, mono page from r18 mirror", number=number, url=url)
-                return [url]
-        return []
+                urls.append(url)
+                if query.file_duration is None:
+                    break
+        return urls
 
     async def _r18_mono_cids(self, number: str) -> list[str]:
         """r18 镜像里这个番号的通販 cid; 镜像未配置或查询失败返回空列表 (只记日志, 不影响刮削)."""
@@ -823,6 +834,7 @@ class DmmCrawler(Crawler):
         cache: dict[str, MediaMetadata | None],
         *,
         per_family: bool = False,
+        all_same_number: bool = False,
     ) -> tuple[Selection, frozenset[str]]:
         """前 ``_DURATION_PROBE_LIMIT`` 个与检索番号同号的候选 (厂牌前缀的 cid 也算), 加上其余每个商品家族的第一个 (至多
         ``_FAMILY_PROBE_LIMIT`` 个家族), 里按证据挑与文件吻合的那部; 第二项是与选中者是同一部片的商品家族 (选中者自己的家族在内).
@@ -833,7 +845,8 @@ class DmmCrawler(Crawler):
         不算「番号完全相等」, 但不被排除); 抓到的页复用 ``cache``.
         """
         assert query.file_duration is not None
-        same_number = self._same_number_urls(urls, query.number, exact_ids)
+        # (fork) 按镜像 dvd_id 对应打开的页 (``all_same_number``) 本来就是这个番号的商品, cid 写法对不上番号也算.
+        same_number = list(urls) if all_same_number else self._same_number_urls(urls, query.number, exact_ids)
         # 排在最前的配信页另有同号通販页可合并时 (``per_family``), 同一家族的商品交给合并与版次查询, 这里每个家族只看第一个.
         head = [] if per_family else same_number[:_DURATION_PROBE_LIMIT]
         families = {self._url_family(u) for u in head}
