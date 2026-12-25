@@ -22,7 +22,7 @@ import structlog
 from ..concurrency.priority import task_priority
 from ..config.proxy_exits import NODE_SITE_SOURCES, NodeSite
 from ..crawlers.queue_clock import queue_wait
-from .http import _make_limiter
+from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
 from .original_route import note_node_use, original_only, original_route
 from .proxy_pool import (
     ALL_COOLING_WAIT_MAX,
@@ -41,8 +41,6 @@ from .proxy_pool import (
 from .surfshark_line import LineSettings, NodeLine, node_line
 
 if TYPE_CHECKING:
-    from aiolimiter import AsyncLimiter
-
     from ..config.manager import HotSettings, SiteConfig
     from .http import RateLimiters, SpacedLimiter
 
@@ -54,6 +52,10 @@ NODE_REST_LADDER: tuple[float, ...] = (2700.0, 5400.0, 10800.0)
 休息 38 至 72 分钟的都能再答 20 次左右."""
 
 
+NODE_TOTAL = "nodes"
+"""使用节点的 host 上全部 IP 合计的限速桶 (``LimiterBook`` 键的出口一栏)."""
+
+
 @dataclass(frozen=True, slots=True)
 class NodeHost:
     """一个使用节点的 host. ``base`` 是原线路的用法, ``hosts`` 是同一网站的全部 host (整站暂停时一起停)."""
@@ -61,7 +63,7 @@ class NodeHost:
     site: NodeSite
     hosts: tuple[str, ...]
     base: SitePlan
-    total: AsyncLimiter | SpacedLimiter
+    total: SpacedLimiter
 
 
 class NodeLease(ExitLease):
@@ -320,7 +322,7 @@ def build_exit_router(
         return router
     settings, problem = line_settings(hot)
     line.configure(settings, problem=problem)
-    node_hosts = _node_hosts(hot, site_urls, router, proxy_overrides) if settings is not None else {}
+    node_hosts = _node_hosts(hot, site_urls, router, proxy_overrides, health) if settings is not None else {}
     if not node_hosts:
         return router
     logger.info("surfshark nodes enabled", hosts=sorted(node_hosts))
@@ -339,8 +341,11 @@ def _node_hosts(
     site_urls: Mapping[str, list[str]],
     router: ExitRouter | None,
     proxy_overrides: Mapping[str, str | None],
+    health: ExitHealth,
 ) -> dict[str, NodeHost]:
     out: dict[str, NodeHost] = {}
+    book = health.extra(LIMITER_BOOK_KEY, LimiterBook)
+    generation = book.next_generation()
     for site in hot.network.surfshark.sites:
         names = [str(source) for source in NODE_SITE_SOURCES[site]]
         configs = {name: cfg for name in names if (cfg := hot.scraping.site_config.get(name)) is not None}
@@ -358,7 +363,12 @@ def _node_hosts(
             single = hot.network.rate_limits.get(host, base.rate)
             jitter = 0.0 if host in hot.network.rate_limits else base.jitter
             times = max(hot.network.surfshark.total_multiple, len(base.exits) if base.scope == "exit" else 1)
-            out[host] = NodeHost(site, tuple(owners), base, _make_limiter(single * times, jitter / times))
+            out[host] = NodeHost(
+                site,
+                tuple(owners),
+                base,
+                book.limiter((host, NODE_TOTAL), single * times, jitter / times, generation=generation),
+            )
     return out
 
 

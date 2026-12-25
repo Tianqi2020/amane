@@ -31,12 +31,11 @@ from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
-from .http import _DOMAIN_KEY_PREFIX, _make_limiter
+from .http import _DOMAIN_KEY_PREFIX
+from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-
-    from aiolimiter import AsyncLimiter
 
     from ..config.manager import HotSettings, NetworkConfig, SiteConfig
     from .http import RateLimiters, SpacedLimiter
@@ -520,7 +519,9 @@ class ExitRouter:
         self._network_rates = dict(network_rates or {})
         self._use: dict[str, _ExitUse] = {}
         self._active: dict[int, str] = {}
-        self._limiters: dict[tuple[str, str], AsyncLimiter | SpacedLimiter] = {}
+        self._book = health.extra(LIMITER_BOOK_KEY, LimiterBook)  # 各出口的限速桶跨设置重建共用
+        self._generation = self._book.next_generation()
+        self._limiters: dict[tuple[str, str], SpacedLimiter] = {}
         self._host_sems: dict[tuple[str, str], PrioritySemaphore] = {}
         self._exit_sems: dict[str, PrioritySemaphore] = {}
         for plan in self._plans.values():
@@ -677,7 +678,7 @@ class ExitRouter:
 
     # -- 限速与并发 --
 
-    def limiter(self, lease: ExitLease) -> AsyncLimiter | SpacedLimiter:
+    def limiter(self, lease: ExitLease) -> SpacedLimiter:
         plan, host = lease.plan, lease.host
         if plan.scope == "site":
             return self.limiters.get(host)
@@ -685,7 +686,9 @@ class ExitRouter:
         found = self._limiters.get(key)
         if found is None:
             rate = self._network_rates.get(host, plan.rate)
-            found = self._limiters[key] = _make_limiter(rate, 0.0 if host in self._network_rates else plan.jitter)
+            found = self._limiters[key] = self._book.limiter(
+                key, rate, 0.0 if host in self._network_rates else plan.jitter, generation=self._generation
+            )
         return found
 
     def slot(self, lease: ExitLease) -> AbstractAsyncContextManager[None]:
@@ -701,12 +704,16 @@ class ExitRouter:
                 key = (host, spec.group)
                 sem = self._host_sems.get(key)
                 if sem is None:
-                    sem = self._host_sems[key] = PrioritySemaphore(plan.host_concurrency)
+                    sem = self._host_sems[key] = self._book.seats(
+                        key, plan.host_concurrency, generation=self._generation
+                    )
                 await stack.enter_async_context(queued_semaphore(sem))
             if spec.max_concurrency:
                 exit_sem = self._exit_sems.get(spec.key)
                 if exit_sem is None:
-                    exit_sem = self._exit_sems[spec.key] = PrioritySemaphore(spec.max_concurrency)
+                    exit_sem = self._exit_sems[spec.key] = self._book.seats(
+                        ("", spec.key), spec.max_concurrency, generation=self._generation
+                    )
                 await stack.enter_async_context(queued_semaphore(exit_sem))
             yield
 

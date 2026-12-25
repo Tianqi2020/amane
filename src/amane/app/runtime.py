@@ -102,7 +102,9 @@ from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
 from ..net.cookie_import import registered_domain
 from ..net.corner_window import CornerWindowBackend, CornerWindowSettings
+from ..net.host_exclusive import HostExclusive
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
+from ..net.limiter_book import LIMITER_BOOK_KEY, LimiterBook  # (fork)
 from ..net.login_window import LoginWindowManager
 from ..net.proxied_egress import site_domains  # (fork) 经代理的站点域名不按本机解析判内网
 from ..net.proxy_pool import ExitHealth  # (fork) 代理池
@@ -231,12 +233,15 @@ def build_network_stack(
                 site_urls[descriptor.id] = list(descriptor.urls)
                 plugin_rates[descriptor.id] = descriptor.rate_limit
 
+    if exit_health is None:
+        exit_health = ExitHealth()
     limiters = RateLimiters.from_config(
         hot.network.rate_limits,
         hot.scraping.site_config,
         site_urls,
         source_rates=plugin_rates,
         default_rate=hot.network.default_rate_limit,
+        book=exit_health.extra(LIMITER_BOOK_KEY, LimiterBook),  # (fork) 跨设置重建共用同一份限速
     )
     # 站点会话 (回写的 cookie、登录熔断) 跨热重载保留; 不传时是一份不持久化的临时仓库 (观测脚本等).
     if sessions is None:
@@ -247,8 +252,6 @@ def build_network_stack(
         login_names,
     )
     # (fork) 代理池: 不配置出口时为 None, WebClient 完全走原路径
-    if exit_health is None:
-        exit_health = ExitHealth()
     proxy_overrides = site_proxy_overrides(hot.scraping.site_config, site_urls, site_asset_domains)
     exit_router = build_exit_router(hot, site_urls, site_asset_domains, exit_health, limiters, proxy_overrides)
     web_client = WebClient(
@@ -265,6 +268,8 @@ def build_network_stack(
         bucket_stats=exit_health.extra(BUCKET_STATS_KEY, BucketStats),  # (fork) 会话级, 跨热重载保留
         rate_headers=apply_rate_settings(exit_health.extra(RATE_HEADERS_KEY, RateHeaderTracker), hot.network),  # (fork)
         host_gate_actor_first=hot.network.host_gate_actor_first,
+        gate_scope=exit_health,  # (fork) 主机门跨设置重建共用
+        host_exclusive=exit_health.extra("host_exclusive", HostExclusive),  # (fork)
         challenge_rotations=hot.network.challenge_rotations,  # (fork)
         fingerprint_state=(data_dir / "fingerprints.json") if data_dir is not None else None,  # (fork)
         site_domains=site_domains(site_urls, site_asset_domains),  # (fork) 经代理时不按本机解析判内网的站点域名

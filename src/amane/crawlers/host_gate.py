@@ -15,7 +15,7 @@ from weakref import WeakKeyDictionary
 from ..concurrency.priority import PrioritySemaphore
 from ..net.errors import RequestError
 from ..net.proxy_pool import ExitRouter
-from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate
+from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate, gate_scope
 from .queue_clock import queued_semaphore
 
 if TYPE_CHECKING:
@@ -45,8 +45,8 @@ _GATES: WeakKeyDictionary[Any, dict[str, ArchiveGate]] = WeakKeyDictionary()
 
 
 def gate_for(client: HttpClient, host: str) -> ArchiveGate:
-    """同一出站通道 (``WebClient``) 上同一主机共用一个门."""
-    per_host = _GATES.setdefault(client.web_client, {})
+    """同一进程 (``WebClient.gate_scope``) 里同一主机共用一个门; 保存设置重建网络栈后仍是同一个 (新旧 worker 合计不超频率)."""
+    per_host = _GATES.setdefault(gate_scope(client), {})
     gate = per_host.get(host)
     if gate is None:
         gate = per_host[host] = ArchiveGate()
@@ -86,7 +86,7 @@ _SEATS: WeakKeyDictionary[Any, dict[str, _Seats]] = WeakKeyDictionary()
 async def one_visit(client: HttpClient, host: str) -> AsyncGenerator[None]:
     """(fork) 块内是查询一位演员的全部请求. 同时查询的演员数等于正在使用的 IP 数, 一位查完再开始下一位:
     请求分散到所有排队的演员时, 中途被限速会使整批都查不完."""
-    seats = _SEATS.setdefault(client.web_client, {}).setdefault(host, _Seats())
+    seats = _SEATS.setdefault(gate_scope(client), {}).setdefault(host, _Seats())
     seats.fit(_lanes(client, host))
     try:
         async with queued_semaphore(seats.turns):
@@ -98,7 +98,7 @@ async def one_visit(client: HttpClient, host: str) -> AsyncGenerator[None]:
 
 def visits_waiting(client: HttpClient, host: str) -> int:
     """(fork) 有几位演员在排队等着查询 (``one_visit``)."""
-    seats = _SEATS.get(client.web_client, {}).get(host)
+    seats = _SEATS.get(gate_scope(client), {}).get(host)
     return seats.turns.waiting if seats is not None else 0
 
 
