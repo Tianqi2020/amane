@@ -454,6 +454,23 @@ def _role_name_credit(film: _Film, lists: Mapping[str, list[str]], listed: Seque
     return out
 
 
+def _outvoted_single_list(
+    film: _Film, lists: Mapping[str, list[str]], raw: Mapping[str, Sequence[str]], listed: Sequence[str]
+) -> tuple[str, ...]:
+    """(fork) 官方没给名单、库里名单整份只有一个站点组给, 而另外两个以上独立站点组一致写着一个都对不上的另一批人 (人数相同):
+    返回那一批人 (进待审, 由人认是改名还是另一个人); 不是这种情形返回空."""
+    if not listed or any(key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES for key, found in film.sources if found):
+        return ()
+    groups = set().union(*(film.groups(n) for n in listed))
+    if len(groups) != 1 or any(film.has(n, list(film.approved)) for n in listed):
+        return ()
+    agreed = _agreed(film, lists, raw, skip=groups)
+    if len(agreed) != len(listed) or any(film.has(n, listed) for n in agreed):
+        return ()
+    others = {g: names for g, names in lists.items() if g not in groups}
+    return agreed if _written_alike(film, others, agreed) else ()
+
+
 def _written_exact(film: _Film, name: str) -> dict[str, str]:
     """各来源里这个写法 (按写法认, 不按演员库: 两个署名被认成同一人时也各记各的)."""
     wanted = writing_key(name)
@@ -582,14 +599,17 @@ def rule_cast(
             if not any(e["name"] == name for e in result.entries):
                 result.entries.append(_entry(film, name, "pending", "possible_rename"))
         # (fork) 名单定不了、别的来源写着别人: 名单不动, 那些名字进待审
-        for name in _role_name_credit(film, lists, listed):
-            if film.has(name, list(suppressed)) or any(film.same(str(e["name"]), name) for e in result.entries):
-                continue
-            entry = _entry(film, name, "pending", "single_source")
-            entry["basis"] = (
-                f"官方署名像角色名、查无其人 ({'、'.join(listed)}); {'、'.join(sorted(film.groups(name)))} 写的是她"
-            )
-            result.entries.append(entry)
+        for reason, names in (
+            ("role_name", _role_name_credit(film, lists, listed)),
+            ("outvoted", _outvoted_single_list(film, lists, raw_names, listed)),
+        ):
+            for name in names:
+                if film.has(name, list(suppressed)) or any(film.same(str(e["name"]), name) for e in result.entries):
+                    continue
+                entry = _entry(film, name, "pending", "single_source")
+                written = "官方署名像角色名、查无其人" if reason == "role_name" else "现名单只有一个来源"
+                entry["basis"] = f"{written} ({'、'.join(listed)}); {'、'.join(sorted(film.groups(name)))} 写的是她"
+                result.entries.append(entry)
 
     # 写法不同 / 改名 / 只写名换成了全名
     for entry in result.entries:
