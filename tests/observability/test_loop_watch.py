@@ -9,6 +9,7 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from structlog.dev import ConsoleRenderer
 from structlog.testing import capture_logs
 
 from amane.observability.loop_watch import watch_event_loop
@@ -38,9 +39,14 @@ async def test_stall_names_the_blocking_code() -> None:
     logs = await _watched(lambda: _hog(1.0))
     blocked = [log for log in logs if log["event"] == "event loop blocked"]
     assert 1 <= len(blocked) <= 3  # 0.2, 0.4, 0.8 秒各一次, 不是每 0.02 秒一次
-    assert blocked[0]["stack"][-1].endswith(" _hog") and "observability/test_loop_watch.py" in blocked[0]["stack"][-1]
+    assert (
+        blocked[0]["stopped_at"][-1].endswith(" _hog")
+        and "observability/test_loop_watch.py" in blocked[0]["stopped_at"][-1]
+    )
     [resumed] = [log for log in logs if log["event"] == "event loop resumed"]
     assert resumed["blocked_s"] >= 0.9
+    for log in logs:  # 控制台也写得出来
+        assert log["event"] in str(ConsoleRenderer(colors=False)(None, "warning", dict(log)))
 
 
 def _first(seconds: float) -> None:
@@ -61,7 +67,7 @@ async def test_samples_tell_which_part_of_the_stall_took_the_time() -> None:
 
     logs = await _watched(work)
     blocked = next(log for log in logs if log["event"] == "event loop blocked")
-    assert blocked["stack"][-1].endswith(" _first")
+    assert blocked["stopped_at"][-1].endswith(" _first")
     [resumed] = [log for log in logs if log["event"] == "event loop resumed"]
     samples = resumed["samples"]
     assert next(iter(samples)).endswith(" _second")
