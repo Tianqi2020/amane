@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures
 from ..db import backup_trash
 from ..db.backup_daily import daily_backup
 from ..db.backup_retention import (
@@ -22,6 +23,7 @@ from ..db.backup_retention import (
     set_cleanup_runner,
 )
 from ..db.models import TaskStatus
+from ..db.sqlite_migrate import BackupSpaceError
 from .alerts import CODE_BACKUP_CLEANUP, CODE_BACKUP_DISK
 
 logger = structlog.get_logger(__name__)
@@ -99,10 +101,21 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         logger.warning("backup disk check failed", exc_info=True)
     if not config.hot.backup.enabled:
         alerts.clear("daily_backup")
+        failures.ok("daily_backup_space")
         return
     try:
         running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
         await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
+    except BackupSpaceError as exc:  # (fork) 没写任何东西, 下一轮只是再看一眼空间
+        logger.warning("daily database backup skipped, not enough space")
+        failures.note(
+            "daily_backup_space",
+            "硬盘空间不够, 数据库的每日备份跳过了",
+            str(exc),
+            threshold=1,
+            hint="腾出空间后会自动补做",
+        )
+        return
     except Exception as exc:
         logger.error("daily database backup failed", exc_info=True)
         alerts.raise_alert(
@@ -110,6 +123,7 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         )
         return
     alerts.clear("daily_backup")
+    failures.ok("daily_backup_space")
 
 
 async def run_backup_cleanup_daily(runner: CleanupRunner, daily: Callable[[], Awaitable[None]] | None = None) -> None:
