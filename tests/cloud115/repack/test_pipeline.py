@@ -17,7 +17,7 @@ from amane.cloud115.classify import Classifier
 from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.repack.inspect import MANIFEST_NAME, MD5_NAME
 from amane.cloud115.repack.records import contents_of
-from amane.cloud115.repack.table import refresh_originals
+from amane.cloud115.repack.table import FilmFolders, refresh_originals
 from amane.cloud115.scope import Scope
 from amane.cloud115.transfer.download import ChecksumMismatch
 from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
@@ -361,3 +361,41 @@ async def test_split_film_compares_the_total(bench: Bench) -> None:
         "ABC-001-CD1-DMM-原版-1080P-30fps.rar",
         "ABC-001-CD2-DMM-原版-1080P-30fps.rar",
     }
+
+
+class _Killed(BaseException):
+    """进程被杀: 谁都接不住."""
+
+
+@pytest.mark.parametrize("folders_changed", [False, True], ids=["同一个文件夹", "影片文件夹改了"])
+@pytest.mark.asyncio
+async def test_killed_after_the_pack_was_moved_into_place(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, folders_changed: bool
+) -> None:
+    """新包移到位、还没记下这一步就被杀: 认出来接着删旧文件, 不重新打包、不再传."""
+    bench.courier.put("/片/ABC-001.rar", archive({"ABC-001.mp4": VIDEO}))
+    await bench.scan()
+    row = await bench.only()
+    real_move = bench.cloud.move
+
+    async def move_then_die(file_id: str, to_dir_id: str) -> None:
+        await real_move(file_id, to_dir_id)
+        raise _Killed
+
+    monkeypatch.setattr(bench.cloud, "move", move_then_die)
+    with pytest.raises(_Killed):
+        await bench.process(row)
+    monkeypatch.setattr(bench.cloud, "move", real_move)
+    assert TARGET in bench.files()
+    if folders_changed:
+
+        async def elsewhere(*_: object) -> tuple[str, ...]:
+            return ("原档", "别处")
+
+        monkeypatch.setattr(FilmFolders, "__call__", elsewhere)
+
+    row = await bench.process(row)
+
+    assert (row.status, row.path) == (Cloud115OriginalStatus.VERIFIED, TARGET)
+    assert bench.files() == {TARGET}
+    assert (bench.courier.downloads, bench.courier.uploads) == (1, 1)

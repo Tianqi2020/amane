@@ -20,23 +20,27 @@ import structlog
 
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import (
+    Cloud115OpKind,
     Cloud115OpReason,
+    Cloud115OpStatus,
     Cloud115OriginalProblem,
     Cloud115OriginalStatus,
     Cloud115OriginalStep,
 )
 from ...db.holds import ProcessingHeld, paths_touch_holds
-from ...db.repos.cloud115 import FileRow
+from ...db.repos.cloud115 import ROOT_ID, FileRow, child_path
 from ...library.pack_io import MEDIA_NAME
 from ...library.rar import RarError
 from ...media.packs import PackJob, in_thread, pack_files
 from ...parsing import frame_rate_label
+from ..api import Rejected
 from ..apply import Applier, StepRefused
 from ..budget import space_needed
 from ..holds import film_holds
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
 from ..rar_headers import RarHeaderError, read_rar
+from ..scan import list_all
 from ..staging import Staging
 from .fetching import blamed, download_parts, has_size, open_parts
 from .inspect import (
@@ -166,9 +170,15 @@ class Repacker:
         try:
             await self._ensure_free(row)
             if row.step == Cloud115OriginalStep.UPLOADED and not await self._still_staged(row):
-                row = await self._repo.cloud115_change_original(
-                    original_id, step=Cloud115OriginalStep.NEW, remote_id=None
-                )
+                placed = await self._placed_path(row)  # (fork) 移到位了、还没记下就被打断
+                if placed is not None:
+                    row = await self._repo.cloud115_change_original(
+                        original_id, step=Cloud115OriginalStep.PLACED, path=placed
+                    )
+                else:
+                    row = await self._repo.cloud115_change_original(
+                        original_id, step=Cloud115OriginalStep.NEW, remote_id=None
+                    )
             if row.step not in (Cloud115OriginalStep.UPLOADED, Cloud115OriginalStep.PLACED):
                 row = await self._to_staging(row)
             row = await self._swap(row)
@@ -433,6 +443,42 @@ class Repacker:
         """上次传好的新包还在不在: 暂存文件夹里的可能被用户清掉过."""
         entry = await self._staging.find(row.pack_name or "")
         return entry is not None and (entry.id, entry.size, entry.sha1) == (row.remote_id, row.pack_size, row.pack_sha1)
+
+    async def _placed_path(self, row: Cloud115Original) -> str | None:
+        """(fork) 不在暂存里的新包是不是已经移到位了: 是的话返回它现在的路径. 只读.
+
+        看两处: 这一份的移动记录 (``cloud115_ops``) 写的目标文件夹, 与现在算出来的影片文件夹 (影片资料变了两者会不同).
+        按文件 id、名字、大小与 SHA-1 都对上才算.
+        """
+        assert row.id is not None and row.pack_name is not None
+        async with self._remote:
+            places: dict[str, str] = {
+                op.parent_after: op.path_after
+                for op in await self._repo.cloud115_ops(batch_of(row.id))
+                if op.kind == Cloud115OpKind.MOVE
+                and op.file_id == row.remote_id
+                and op.status != Cloud115OpStatus.UNDONE
+                and op.parent_after is not None
+                and op.path_after is not None
+            }
+            folder_id, path = ROOT_ID, "/"
+            for name in await self._film_folders(row):
+                entries = await list_all(self._api, folder_id, self._setup.page_size)
+                found = next((e for e in entries if e.is_dir and e.name == name), None)
+                if found is None:
+                    break
+                folder_id, path = found.id, child_path(path, name)
+            else:
+                places.setdefault(folder_id, child_path(path, row.pack_name))
+            wanted = (row.remote_id, row.pack_name, row.pack_size, row.pack_sha1)
+            for dir_id, placed in places.items():
+                try:
+                    entries = await list_all(self._api, dir_id, self._setup.page_size)
+                except Rejected:  # 那个文件夹已经不在了
+                    continue
+                if any((e.id, e.name, e.size, e.sha1) == wanted for e in entries):
+                    return placed
+        return None
 
     async def _upload(self, row: Cloud115Original, pack: Path) -> Cloud115Original:
         """传到暂存文件夹并核对大小与 SHA-1. 上次已经传完的不再传."""
