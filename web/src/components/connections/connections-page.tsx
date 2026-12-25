@@ -219,12 +219,15 @@ export function ConnectionsPage({
       </Center>
     );
   }
-  if (error || !data) {
-    return <QueryError title={t("loadError")} error={error} onRetry={() => void refetch()} />;
-  }
+  // 刷新失败时手头的旧数据照常列出, 错误摆在上面.
+  const failure = (
+    <QueryError title={t("loadError")} error={error} onRetry={() => void refetch()} />
+  );
+  if (!data) return failure;
   const group = (name: ConnectionItem["group"]) => data.items.filter((item) => item.group === name);
   return (
     <Stack gap="md" data-testid="connections-page">
+      {error && failure}
       <Text size="sm" c="dimmed">
         {t("description")}
       </Text>

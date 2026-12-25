@@ -1419,7 +1419,7 @@
       },
       "sync_nfo": {
         "label": "Sync NFO after merging",
-        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
+        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging, renaming or deleting\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
       }
     },
     "actor_dup_merge": {
@@ -1433,7 +1433,7 @@
       },
       "sync_nfo": {
         "label": "Sync NFO after merging",
-        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
+        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging, renaming or deleting\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
       }
     },
     "facet_names_sync": {

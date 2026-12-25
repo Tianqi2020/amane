@@ -231,10 +231,12 @@ function ProblemDetails() {
   });
   const items = data?.items ?? [];
   if (isPending) return <DetailLoading />;
-  if (error != null) return <QueryError error={error} onRetry={() => void refetch()} />;
-  if (data.total === 0) return <EmptyState message={t("outputs.problemsEmpty")} />;
+  const failure = error != null && <QueryError error={error} onRetry={() => void refetch()} />;
+  if (data == null) return failure;
+  if (data.total === 0) return failure || <EmptyState message={t("outputs.problemsEmpty")} />;
   return (
     <Stack gap="xs" data-testid="outputs-problems">
+      {failure}
       <Table.ScrollContainer minWidth={600} type="native">
         <Table withRowBorders={false} fz="xs">
           <Table.Thead>
@@ -321,10 +323,12 @@ function StaleDetails() {
   });
   const items = data?.items ?? [];
   if (isPending) return <DetailLoading />;
-  if (error != null) return <QueryError error={error} onRetry={() => void refetch()} />;
-  if (data.total === 0) return <EmptyState message={t("outputs.stale.empty")} />;
+  const failure = error != null && <QueryError error={error} onRetry={() => void refetch()} />;
+  if (data == null) return failure;
+  if (data.total === 0) return failure || <EmptyState message={t("outputs.stale.empty")} />;
   return (
     <Stack gap="xs" data-testid="outputs-stale">
+      {failure}
       <Text size="xs" c="dimmed">
         {t("outputs.stale.note")}{" "}
         <Text size="xs" component={Link} to="/meta">

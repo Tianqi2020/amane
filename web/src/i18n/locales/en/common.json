@@ -380,7 +380,7 @@
     },
     "manualOpsRecovered": {
       "title": "Interrupted file operations were handled",
-      "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}}",
+      "body": "Discard, delete or trash operations that were running when the app stopped: {{finished}} finished, {{reverted}} rolled back, {{kept}} left untouched (no original file was removed). {{detail}} After you press Got it, this list is no longer kept (items on unreadable drives excepted), so note down anything you need first.",
       "dismiss": "Got it",
       "retry": "Retry"
     },

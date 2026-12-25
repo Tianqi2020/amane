@@ -45,12 +45,17 @@ export function CoverMarksPage() {
   const editor = useRef<HTMLDivElement>(null);
   const images = useSampleImages(surface);
 
-  if (error) return <QueryError title={t("preview.loadError")} error={error} onRetry={retry} />;
+  // 刷新失败时设置还在手头, 照常能编辑, 错误摆在上面.
+  const failure = error != null && (
+    <QueryError title={t("preview.loadError")} error={error} onRetry={retry} />
+  );
   if (!ready)
     return (
-      <Center py="xl">
-        <Loader size="sm" />
-      </Center>
+      failure || (
+        <Center py="xl">
+          <Loader size="sm" />
+        </Center>
+      )
     );
 
   const marks = resolveMarks(surface, overrides, scheme);
@@ -90,6 +95,7 @@ export function CoverMarksPage() {
 
   return (
     <Stack gap="md" className={classes.page} data-testid="cover-marks-page">
+      {failure}
       <Group justify="space-between" align="flex-start" gap="sm">
         <Text size="sm" c="dimmed" flex="1 1 18rem">
           {t("intro")}

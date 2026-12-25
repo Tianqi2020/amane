@@ -62,6 +62,16 @@ describe("按下选项后输入框被弄失焦", () => {
     expect(onChange.mock.calls).toEqual([["b"]]);
   });
 
+  it("点击选中时 onChange 里同步移走焦点, 不再选第二次", () => {
+    const box: { input?: HTMLElement } = {};
+    const onChange = vi.fn(() => box.input?.blur());
+    const { input, option } = open("multi", onChange);
+    box.input = input;
+    fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
+    fireEvent.click(option);
+    expect(onChange.mock.calls).toEqual([[["b"]]]);
+  });
+
   it("触屏按下 (多半在滑动列表) 与右键不选", () => {
     const onChange = vi.fn();
     const { input, option } = open("single", onChange);

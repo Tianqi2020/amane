@@ -32,15 +32,10 @@ export function FieldChanges({ metadataId }: { metadataId: number }) {
   const { data, error, isPending, refetch } = useQuery(
     filmFieldChangesOptions({ path: { metadata_id: metadataId } }),
   );
-  if (error != null) {
-    return (
-      <QueryError
-        error={error}
-        title={t("fieldChanges.loadError")}
-        onRetry={() => void refetch()}
-      />
-    );
-  }
+  // (fork) 刷新失败时手头的旧数据照常列出, 错误摆在上面.
+  const failure = error != null && (
+    <QueryError error={error} title={t("fieldChanges.loadError")} onRetry={() => void refetch()} />
+  );
   if (isPending) {
     return (
       <Center>
@@ -48,7 +43,8 @@ export function FieldChanges({ metadataId }: { metadataId: number }) {
       </Center>
     );
   }
-  if (data.items.length === 0) return null;
+  if (data == null) return failure;
+  if (data.items.length === 0) return failure || null;
   /** 来源是任务类型代号或 ``manual``. */
   const sourceName = (source: string) => {
     if (source === "manual") return t("fieldChanges.manual");
@@ -57,6 +53,7 @@ export function FieldChanges({ metadataId }: { metadataId: number }) {
   };
   return (
     <Stack gap="xs">
+      {failure}
       <Text fw={600}>{t("fieldChanges.title")}</Text>
       <Table.ScrollContainer minWidth={420}>
         <Table verticalSpacing={4} fz="xs">

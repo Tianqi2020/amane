@@ -154,7 +154,7 @@ async def test_what_cannot_be_checked_is_reported_and_kept(repo: Repository) -> 
     assert any(left.path_before in text and "查不到" in text for text in report.problems if left.path_before)
     [still] = await repo.cloud115_pending_ops()
     assert still.id == left.id and "查不到" in (still.error or "")
-    [summary] = await repo.cloud115_batches()
+    [summary], _ = await repo.cloud115_batches()
     assert summary.pending == 1
 
 

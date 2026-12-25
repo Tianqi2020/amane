@@ -554,23 +554,26 @@ function ChangesTab() {
     },
     onError,
   });
-  if (changes.error != null) {
-    return (
-      <QueryError
-        error={changes.error}
-        title={t("genreCanon.changes.loadError")}
-        onRetry={() => void changes.refetch()}
-      />
-    );
-  }
+  // (fork) 刷新失败时手头的旧数据照常列出, 错误摆在上面.
+  const failure = changes.error != null && (
+    <QueryError
+      error={changes.error}
+      title={t("genreCanon.changes.loadError")}
+      onRetry={() => void changes.refetch()}
+    />
+  );
   if (changes.data == null) {
     return (
-      <Center py="xl">
-        <Loader size="sm" />
-      </Center>
+      failure || (
+        <Center py="xl">
+          <Loader size="sm" />
+        </Center>
+      )
     );
   }
-  if (changes.data.length === 0) return <EmptyState message={t("genreCanon.changes.empty")} />;
+  if (changes.data.length === 0) {
+    return failure || <EmptyState message={t("genreCanon.changes.empty")} />;
+  }
 
   const category = (code: unknown) => {
     const found = genres.data?.items.find((g) => g.code === code);
@@ -592,6 +595,7 @@ function ChangesTab() {
 
   return (
     <Stack gap="sm">
+      {failure}
       <Text size="xs" c="dimmed">
         {t("genreCanon.changes.limit")}
       </Text>
