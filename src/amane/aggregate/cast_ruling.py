@@ -472,9 +472,12 @@ def _mentions(film: _Film, texts: Sequence[str], name: str) -> bool:
     return any(len(key := writing_key(n)) >= MIN_NAME_PART and key in written for n in _spellings(film, name))
 
 
-def _crowded(film: _Film, listed: Sequence[str], candidates: Sequence[PagePerson]) -> str:
-    """现名单只有一人, 而某个站的资料页要给它加两人以上 (多半是合集或同号另一部): 写明哪个站加几人; 没有为空."""
+def _crowded(film: _Film, listed: Sequence[str], candidates: Sequence[PagePerson], stated: int | None) -> str:
+    """现名单只有一人, 而某个站的资料页要给它加两人以上 (多半是合集或同号另一部): 写明哪个站加几人; 没有为空.
+    片名写明了人数、补完不超过它时不算: 名单本来就少了人."""
     if len(film.people(listed)) != 1:
+        return ""
+    if stated is not None and len(film.people([*listed, *(p.name for p in candidates)])) <= stated:
         return ""
     counts: Counter[str] = Counter()
     for name in film.people([p.name for p in candidates]):
@@ -704,7 +707,7 @@ def rule_cast(
         if not p.mentioned_by
         and not any(film.has(n, on_list) or film.groups(n) or film.has(n, list(suppressed)) for n in (p.name, *p.names))
     ]
-    crowded = _crowded(film, on_list, candidates)
+    crowded = _crowded(film, on_list, candidates, stated)
     vouched = _vouched(film, on_list, candidates)
 
     def hold(person: PagePerson, reason: str, why: str) -> None:

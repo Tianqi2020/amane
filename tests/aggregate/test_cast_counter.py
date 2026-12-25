@@ -125,3 +125,11 @@ def test_a_person_the_user_approved_is_added_despite_counter_evidence() -> None:
     result = _rule(["青空一花"], [_page("山川三奈", confirmed=())], other_film=["javbus"], approved=["山川三奈"])
     assert _added(result) == ["山川三奈"]
     assert [(e["status"], e["reason"]) for e in result.entries] == [("adopted", "approved")]
+
+
+def test_a_crowd_that_the_title_count_accounts_for_is_added() -> None:
+    pages = [_page("山川三奈"), _page("森野四葉")]
+    assert _added(_rule(["青空一花"], pages, stated=3)) == ["山川三奈", "森野四葉"]
+    for stated in (None, 2):
+        result = _rule(["青空一花"], pages, stated=stated)
+        assert not result.added and {e["reason"] for e in result.entries} == {"page_counter"}
