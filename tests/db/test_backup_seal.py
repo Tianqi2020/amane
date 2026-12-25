@@ -431,7 +431,7 @@ def test_a_sealed_backup_that_changes_place_is_followed_or_reported(folder: Fold
     for name in ("pins.json", "pins-copy.json"):
         (folder.root / name).unlink()
     folder.run(6, 7, {})
-    target = sorted(folder.root.glob("*.bak"))[0]
+    target = min(folder.root.glob("*.bak"))
     target.with_name(f"{target.name}.sealed").unlink()
     if change == "gone":
         target.unlink()
