@@ -107,6 +107,7 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
             nhpedia_missing=report.nhpedia_missing,
             requests=report.requests,
             stopped=report.stopped,
+            stopped_url=report.stopped_url,
             recompute_queued=queued,
         )
         return TaskResult(True, result=result)
@@ -149,7 +150,6 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
         except SyncStopped as exc:
             # 被挡住就整体停下: 不重试, 已写入的保留, 下次同步再来.
             logger.warning("performer flag sync stopped", url=exc.url, reason=exc.reason, status=exc.status)
-            report.stopped = str(exc)
 
 
 class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, PerformerFlagRecomputeResult]):

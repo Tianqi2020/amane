@@ -37,7 +37,9 @@ class SyncReport:
     nhpedia_missing: int = 0
     requests: int = 0
     stopped: str | None = None
-    """被来源挡住时的原因 (含网址与状态码); 没被挡住为 ``None``."""
+    """提前结束时的「来源: 原因」; 没被挡住为 ``None``."""
+    stopped_url: str | None = None
+    """停下时请求的网址."""
     warnings: list[str] = field(default_factory=list)
 
 
@@ -75,7 +77,7 @@ async def sync_av_somurie(fetcher: Fetcher, store: ListStore, report: SyncReport
     except SyncStopped as exc:
         # 一条都没拿到算失败, 不更新上次成功时间
         status = "partial" if report.av_somurie_actors or report.av_somurie_works else "failed"
-        report.stopped = str(exc)
+        report.stopped, report.stopped_url = f"av-somurie: {exc.describe()}", exc.url
         raise
     except BaseException:
         # 其它异常 (解析 / 写库出错、任务被取消) 不能记成成功: last_success_at 据此判断「上次成功」.
@@ -119,7 +121,7 @@ async def sync_nhpedia(
     except SyncStopped as exc:
         got = report.nhpedia_listed or report.nhpedia_fetched or report.nhpedia_missing
         status = "partial" if got else "failed"
-        report.stopped = str(exc)
+        report.stopped, report.stopped_url = f"NHpedia: {exc.describe()}", exc.url
         raise
     except BaseException:
         # 其它异常 (解析 / 写库出错、任务被取消) 不能记成成功: last_success_at 据此判断「上次成功」.

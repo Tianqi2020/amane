@@ -1075,6 +1075,11 @@ function PerformerFlagSyncCounts({
           {t("result.performerFlagSync.stopped", { value: result.stopped })}
         </Text>
       )}
+      {result.stopped_url && (
+        <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
+          {result.stopped_url}
+        </Text>
+      )}
       {!result.skipped && (
         <Text size="xs" c="dimmed">
           {t("result.performerFlagSync.lists", {
