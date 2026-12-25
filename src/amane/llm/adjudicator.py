@@ -47,6 +47,7 @@ from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..db.models import ReviewSuggestionKind
 from ..enums import FAILURE_REASON_PREFIX, MetadataField
+from ..utils.refusal import ENGLISH_REFUSAL
 from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
 from .failures import TranslationFailureKind, classify_exception
@@ -112,17 +113,9 @@ AUTO_RULE_PREFIX = "兜底规则:"
 PLOT_REFUSAL_REASON = f"{AUTO_RULE_PREFIX} 模型拒答, 按规则保留 NFO 简介"
 """简介组被拒答或答复无法解析时的固定规则: 旧 NFO 的简介是用户整理过的, 优先保留. 记入判定记录的理由."""
 
-_JUDGE_VERBS = r"(?!\s+(?:determine|judge|assess|evaluate|tell)\b)"
-"""「cannot determine / unable to tell」是正常的无法判断, 不算拒答."""
 _REFUSAL = re.compile(
-    r"^\s*(?:抱歉\s*[，,]\s*)?"
-    r"(?:I(?:\s+(?:won['’]t|will\s+not|(?:can['’]t|cannot|am\s+unable\s+to|am\s+not\s+able\s+to)" + _JUDGE_VERBS + ")"
-    r"|['’]m\s+(?:unable|not\s+able)\s+to" + _JUDGE_VERBS + ")"
-    r"|(?:I['’]m\s+sorry|Sorry),?\s+(?:but\s+)?I\s+(?:won['’]t|(?:can['’]t|cannot|am\s+unable(?:\s+to)?)"
-    + _JUDGE_VERBS
-    + ")"
-    + r"|I['’]m\s+sorry,?\s+but"
-    r"|我(?:不能|不会)(?:协助|评估|处理|帮助|帮你|回答这)|我无法(?:协助|处理|帮助|帮你|回答这)|无法协助|拒绝(?:评估|回答|处理))"
+    r"^\s*(?:抱歉\s*[，,]\s*)?(?:" + ENGLISH_REFUSAL + "|"
+    r"我(?:不能|不会)(?:协助|评估|处理|帮助|帮你|回答这)|我无法(?:协助|处理|帮助|帮你|回答这)|无法协助|拒绝(?:评估|回答|处理))"
 )
 """只匹配明确拒答的开头短语 (区分大小写, 开头可带「抱歉，」); 「我无法判断 / 评估 / 确定…」
 「I cannot determine…」「Sorry, it is unclear」是正常的无法判断, 不算."""

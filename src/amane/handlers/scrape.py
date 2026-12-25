@@ -151,9 +151,6 @@ from ..lineage.recompute_settle import settle_adopted  # (fork)
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
 from ..llm import offline
-from ..llm.adjudicator import (
-    is_refusal,
-)
 from ..llm.cache import BASIS_RANK, BASIS_UNKNOWN, basis_rank
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
@@ -203,6 +200,7 @@ from ..sources import runtime as sources_runtime
 from ..sources.answered import known_misses_scope  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
+from ..utils.refusal import is_translation_refusal
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from . import (
     backfill_run,
@@ -3517,7 +3515,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and target is not None
                 and self._usable_existing_plot(existing_plot, target, terms)
                 and not is_garbled(existing_plot)
-                and not is_refusal(existing_plot)
+                and not is_translation_refusal(existing_plot)
                 and rejection_reason(existing_plot, metadata.plot, "", target, MetadataField.PLOT) is None
                 and not await self._old_plot_cached(translator, prior_plots, target, terms)
                 else None
@@ -3553,7 +3551,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and target is not None
                 and self._usable_existing_plot(cleaned, target, terms)
                 and not is_garbled(cleaned)
-                and not is_refusal(cleaned)
+                and not is_translation_refusal(cleaned)
                 and rejection_reason(cleaned, metadata.plot, "", target, MetadataField.PLOT) is None
                 # 原文只是去了套话 (旧原文去套话后就是现在的原文) 时, 缓存里有旧原文的译文行正说明库里译文就是它的译文
                 and (
@@ -3722,7 +3720,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             or not isinstance(translator, LLMTranslator)
             or looks_repetitive(existing_plot)
             or is_garbled(existing_plot)
-            or is_refusal(existing_plot)
+            or is_translation_refusal(existing_plot)
             or rejection_reason(existing_plot, plot, "", target, MetadataField.PLOT) is not None
             # 库里的译文必须是译好的: 去掉本片人名后残留的假名段都得是原文里原样的专有名词 (「『さり』」「九十九メイ」这类), 不能是漏译.
             or judge_residue(existing_plot, plot, _residue_names(terms)).failed

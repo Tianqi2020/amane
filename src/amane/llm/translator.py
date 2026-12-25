@@ -31,9 +31,9 @@ from ..utils.language import (
     needs_llm_translation,
     tag_needs_translation,
 )
+from ..utils.refusal import is_translation_refusal
 from ..utils.text import decode_entities, has_entity
 from . import offline
-from .adjudicator import is_refusal
 from .ask_style import AskRequest, configured_request, is_sakura, next_request, sakura_requests
 from .availability import Pause, TranslationGate, translation_gate
 from .cache import (
@@ -482,7 +482,7 @@ class LLMTranslator:
     ) -> None:
         """把 ``translation`` 写成 ``text`` 的缓存译文, 缓存键与 ``translate`` 相同 (见 ``TranslationCacheWriter``)."""
         text = text.strip()
-        if self._cache is None or not text or not translation:
+        if self._cache is None or not text or not translation or is_translation_refusal(translation, text):
             return
         if offline.blocking():
             return  # 离线重算只读: 不回写译文缓存
@@ -506,7 +506,7 @@ class LLMTranslator:
             for cached in await self._cache.candidates(text, target, field):
                 if (
                     not is_garbled(cached.translation)
-                    and not is_refusal(cached.translation)
+                    and not is_translation_refusal(cached.translation, text)
                     and rejection_reason(cached.translation, text, system, target, field) is None
                 ):
                     return True
@@ -514,7 +514,7 @@ class LLMTranslator:
         return (
             prior is not None
             and not is_garbled(prior.output)
-            and not is_refusal(prior.output)
+            and not is_translation_refusal(prior.output, text)
             and rejection_reason(prior.output, text, system, target, field) is None
         )
 
@@ -530,7 +530,7 @@ class LLMTranslator:
             for cached in await self._cache.candidates(text, target, field):
                 if (
                     not is_garbled(cached.translation)
-                    and not is_refusal(cached.translation)
+                    and not is_translation_refusal(cached.translation, text)
                     and rejection_reason(cached.translation, text, system, target, field) is None
                 ):
                     return KnownTranslation(basis_rank(cached.model_basis), False, cached.translated_at)
@@ -538,7 +538,7 @@ class LLMTranslator:
         if (
             prior is not None
             and not is_garbled(prior.output)
-            and not is_refusal(prior.output)
+            and not is_translation_refusal(prior.output, text)
             and rejection_reason(prior.output, text, system, target, field) is None
         ):
             return KnownTranslation(basis_rank(prior.basis), True, prior.translated_at)
@@ -567,8 +567,13 @@ class LLMTranslator:
         **不写译文缓存**: 缓存按原文哈希跨片共用, 基线只对本片有证据. ``translation`` 是送翻译的写法 (人名换回占位符), ``stored`` 是落库值.
         离线 / 沙盒 (有闸门) 不写."""
         text = text.strip()
-        if offline.current_gate() is not None or not text or not translation:
-            return
+        if (
+            offline.current_gate() is not None
+            or not text
+            or not translation
+            or is_translation_refusal(translation, text)
+        ):
+            return  # (fork) 拒答不立基线
         system, _ = self._field_system(text, target, field, glossary)
         emit(
             TranslationEvent(
@@ -681,7 +686,7 @@ class LLMTranslator:
                 # 含替换字符的旧缓存是被截断的字节, 拒答是没译出来, 都当作不合格, 取下一条; 全不合格才重译.
                 if (
                     not is_garbled(cached.translation)
-                    and not is_refusal(cached.translation)
+                    and not is_translation_refusal(cached.translation, text)
                     and rejection_reason(cached.translation, text, system_prompt, target, field) is None
                 ):
                     at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
@@ -691,7 +696,7 @@ class LLMTranslator:
         if (
             prior is not None
             and not is_garbled(prior.output)
-            and not is_refusal(prior.output)
+            and not is_translation_refusal(prior.output, text)
             and rejection_reason(prior.output, text, system_prompt, target, field) is None
         ):
             at = datetime.fromisoformat(prior.translated_at) if prior.translated_at else None
@@ -744,7 +749,7 @@ class LLMTranslator:
             logger.warning("translation contains replacement character, dropped", field=str(field))
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
-        if is_refusal(result):
+        if is_translation_refusal(result, text):
             # 模型拒绝翻译 (内容审核): 拒答不是译文, 同样不写缓存, 调用方保留原文、下次刮削重试.
             logger.warning("translation refused by model, dropped", field=str(field))
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)

@@ -1,0 +1,94 @@
+"""(fork) 模型拒绝翻译的答复 (「抱歉，我无法翻译这段内容。」) 认成「没有译文」, 不当译文写进库 (审计翻译组 1).
+
+与裁决器的 ``llm/adjudicator.is_refusal`` 分开: 译文是整段正文, 角色台词里常有「对不起，我不能……」, 不能只看开头的道歉.
+只认同时满足三条的: 整段很短 (几句话); 开头就是「(道歉) (作为 AI) 我无法 / 不能 …」; 说的是翻译这件事, 或对「这段内容 / 该请求」的协助与提供.
+纯函数, 只看译文 (给了原文时, 原文本身在讲翻译的不按翻译类措辞判).
+"""
+
+from __future__ import annotations
+
+import re
+
+__all__ = ["ENGLISH_REFUSAL", "JUDGE_VERBS", "is_translation_refusal"]
+
+JUDGE_VERBS = r"(?!\s+(?:determine|judge|assess|evaluate|tell)\b)"
+"""「cannot determine / unable to tell」是正常的无法判断, 不算拒答."""
+ENGLISH_REFUSAL = (
+    r"I(?:\s+(?:won['’]t|will\s+not|(?:can['’]t|cannot|am\s+unable\s+to|am\s+not\s+able\s+to)" + JUDGE_VERBS + ")"
+    r"|['’]m\s+(?:unable|not\s+able)\s+to" + JUDGE_VERBS + ")"
+    r"|(?:I['’]m\s+sorry|Sorry),?\s+(?:but\s+)?I\s+(?:won['’]t|(?:can['’]t|cannot|am\s+unable(?:\s+to)?)"
+    + JUDGE_VERBS
+    + ")"
+    + r"|I['’]m\s+sorry,?\s+but"
+)
+"""英文拒答开头 (正则片段), 裁决器与译文检查共用."""
+_ENGLISH = re.compile(r"^(?:抱歉\s*[，,]\s*)?(?:" + ENGLISH_REFUSAL + ")")
+
+_MAX_CHARS = 240
+_MAX_SENTENCES = 4
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_DECORATION = " \t\r\n*_#>"
+_QUOTES = ("「", "『", "“", '"', "‘")
+_SENTENCE_END = re.compile(r"[。！？!?\n]+")
+_PAUSE = r"[，,、。.！!：:\s]*"
+
+_APOLOGY = (
+    r"(?:(?:很|非常|十分|实在是?|實在是?|真的?)?(?:抱歉|对不起|對不起|不好意思|遗憾|遺憾)"
+    + _PAUSE
+    + r"(?:(?:但是?|不过|不過|可是)"
+    + _PAUSE
+    + r")?)"
+)
+_AS_AI = (
+    r"(?:作[为為](?:一个|一個|一名|一款|一位)?[^，,。]{0,6}?(?:AI|人工智能|人工智慧|语言模型|語言模型|智能助手|AI助手)[^，,。]{0,10}"
+    + _PAUSE
+    + r")"
+)
+_CANNOT = r"(?:无法|無法|不能|不便|不可以|没法|沒法|没办法|沒辦法|没有办法|沒有辦法|不会|不會|不予|拒绝|拒絕)"
+_FOR_YOU = r"(?:(?:为|為|帮|幫|给|給|向|替)(?:您|你))?"
+_HEAD = re.compile(
+    rf"^(?P<apology>{_APOLOGY})?(?P<ai>{_AS_AI})?(?:(?:这|這|此|该|該)[^，,。]{{0,8}}{_PAUSE})?"
+    rf"(?P<me>我(?:们|們)?)?(?:目前|暂时|暫時|恐怕|实在|實在|也){{0,2}}{_CANNOT}{_FOR_YOU}",
+)
+_CONTENT = (
+    r"(?:(?:这|這|此|该|該)(?:一)?(?:段|类|類|种|種|些|个|個|篇|样的|樣的)?(?:内容|內容|文本|文字|请求|請求)"
+    r"|(?:色情|成人|露骨|淫秽|淫穢|不当|不當|敏感)的?(?:内容|內容|描写|描寫|文本|文字))"
+)
+_TRANSLATE = re.compile(r"^(?:直接|准确地?|準確地?)?(?:进行|進行)?(?:翻译|翻譯)")
+_ASSIST = re.compile(
+    r"^(?:协助|協助|帮助|幫助|帮忙|幫忙|提供|处理|處理|完成|生成|执行|執行|满足|滿足|参与|參與|配合|输出|輸出|创作|創作|撰写|撰寫|对|對)"
+)
+_ASSIST_OBJECT = re.compile(rf"^[^，,。]{{0,20}}?(?:{_CONTENT}|翻译|翻譯|译文|譯文)")
+_AI_ASSIST = re.compile(r"^(?:协助|協助|帮助|幫助|帮忙|幫忙|提供|处理|處理|完成|生成)")
+_CONTENT_FIRST = re.compile(
+    rf"^{_APOLOGY}?{_CONTENT}{_PAUSE}(?:我(?:们|們)?)?{_CANNOT}{_FOR_YOU}(?:进行|進行)?(?:翻译|翻譯|处理|處理|提供)"
+)
+_SOURCE_ABOUT_TRANSLATING = re.compile(r"翻訳|翻译|翻譯|通訳|translat", re.IGNORECASE)
+
+
+def is_translation_refusal(text: str | None, source: str = "") -> bool:
+    """``text`` (一份译文) 其实是模型在拒绝翻译."""
+    if not text:
+        return False
+    answer = _THINK.sub("", text).strip(_DECORATION)
+    if not answer or answer.startswith(_QUOTES):
+        return False
+    if _ENGLISH.match(answer):
+        return True
+    if len(answer) > _MAX_CHARS or len([s for s in _SENTENCE_END.split(answer) if s.strip()]) > _MAX_SENTENCES:
+        return False
+    if _SOURCE_ABOUT_TRANSLATING.search(source):
+        return False
+    # 「抱歉。我无法翻译。」: 道歉单独成句也算开头
+    if _CONTENT_FIRST.match(answer):
+        return True
+    head = _HEAD.match(answer)
+    if head is None:
+        return False
+    rest = answer[head.end() :]
+    spoken_by_model = bool(head["apology"] or head["ai"] or head["me"])
+    if _TRANSLATE.match(rest):
+        return spoken_by_model
+    if head["ai"] and _AI_ASSIST.match(rest):
+        return True
+    return _ASSIST.match(rest) is not None and _ASSIST_OBJECT.match(rest) is not None

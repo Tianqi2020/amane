@@ -735,6 +735,10 @@ class TestRefusedOutput:
             ("I cannot translate this content.", False),
             ("Sorry, I won't translate this.", False),
             ("我无法协助翻译这类内容。", False),
+            ("抱歉，我无法翻译这段内容。", False),
+            ("很抱歉，我无法为您翻译。", False),
+            ("對不起，我不能翻譯這類內容。", False),
+            ("对不起，我不能和你在一起。", True),
             ("抱歉，我不能协助处理该请求。", False),
             ("<think>审核</think>我不能帮助翻译这段文字。", False),
             ("她在温泉旅馆与丈夫的上司重逢。", True),
@@ -771,6 +775,20 @@ class TestRefusedOutput:
         assert (
             _tr(await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "你好世界"
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["overview", "name"])
+async def test_refusal_is_dropped_at_every_entry_point(tmp_path, entry: str) -> None:
+    model, _ = _recording_model("抱歉，我无法翻译这段内容。")
+    translator = _translator(model, TranslationCache(tmp_path / "t.db"))
+    with collect_failures() as rec:
+        if entry == "overview":
+            result = await translator.translate_overview("彼女は女優です。", Language.ZH_CN)
+        else:
+            result = await translator.translate_name("素人シリーズ", Language.ZH_CN, MetadataField.SERIES)
+    assert result is None
+    assert [f.kind for f in rec.failures] == [TranslationFailureKind.INVALID_OUTPUT]
 
 
 class TestCachePurgeAndOutputs:
