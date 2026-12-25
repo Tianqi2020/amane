@@ -2182,6 +2182,14 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         async with self._session() as session:
             return await last_backfill_started_at(session)
 
+    async def task_payloads_since(self, task_type: TaskType, priority: int, since: datetime) -> list[dict[str, Any]]:
+        """(fork) 某时刻之后建的、这一类型和优先级的任务载荷. 只取一列: 任务表很大."""
+        async with self._session() as session:
+            stmt = select(col(Task.payload)).where(
+                col(Task.type) == task_type, col(Task.priority) == priority, col(Task.created_at) >= since
+            )
+            return [payload or {} for payload in (await session.exec(stmt)).all()]
+
     async def find_tasks(
         self,
         *,
