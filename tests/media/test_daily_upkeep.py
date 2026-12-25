@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from amane.config.manager import ScrapingConfig
 from amane.db.models import Resource
-from amane.media import daily_upkeep
+from amane.media import daily_upkeep, placeholder_scan
 from amane.media.daily_upkeep import remove_stale_parts
 from amane.media.resource_store import META_PLACEHOLDER
 from amane.parsing import ContentType
@@ -123,7 +124,9 @@ async def test_daily_scan_leaves_held_films_alone(
 ) -> None:
     async with resource_store._session() as session:
         for name in ("held", "free"):
-            session.add(Resource(url=f"http://x/{name}/img_no.jpg", file_path=f"a1/{name}.jpg", content_hash=name, size=1))
+            session.add(
+                Resource(url=f"http://x/{name}/img_no.jpg", file_path=f"a1/{name}.jpg", content_hash=name, size=1)
+            )
         await session.commit()
     config = SimpleNamespace(hot=SimpleNamespace(scraping=ScrapingConfig()))
 
@@ -154,11 +157,17 @@ async def test_shared_url_mark_is_lifted_only_when_no_longer_shared(
     urls = {"gone": mark, "still-in-snapshots": mark, "by-hand": manual}
     async with resource_store._session() as session:
         for name, meta in urls.items():
-            session.add(Resource(url=f"http://x/{name}.jpg", file_path=f"a1/{name}.jpg", content_hash="h", size=1, meta=dict(meta)))
+            session.add(
+                Resource(
+                    url=f"http://x/{name}.jpg", file_path=f"a1/{name}.jpg", content_hash="h", size=1, meta=dict(meta)
+                )
+            )
         await session.commit()
     for number in ("ABC-001", "ABC-002"):
         await repo.upsert_metadata(
-            number=number, content_type=ContentType.CENSORED, raw={"javbus": {"thumb_urls": ["http://x/still-in-snapshots.jpg"]}}
+            number=number,
+            content_type=ContentType.CENSORED,
+            raw={"javbus": {"thumb_urls": ["http://x/still-in-snapshots.jpg"]}},
         )
     config = SimpleNamespace(hot=SimpleNamespace(scraping=ScrapingConfig()))
 
@@ -191,3 +200,40 @@ async def test_temps_are_kept_when_in_doubt(
 
     assert await remove_stale_parts(resource_store) == []
     assert all(p.exists() for p in paths)
+
+
+@pytest.mark.asyncio
+async def test_scan_judges_off_the_event_loop_and_writes_the_review_list_once(
+    resource_store: ResourceStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with resource_store._session() as session:
+        for n in range(3):
+            session.add(Resource(url=f"http://x/{n}.jpg", file_path=f"a1/{n}.jpg", content_hash="same", size=30000))
+        await session.commit()
+    for n in range(3):
+        await repo.upsert_metadata(
+            number=f"ABC-00{n}", content_type=ContentType.CENSORED, thumb_urls=[f"http://x/{n}.jpg"]
+        )
+    loop_thread = threading.get_ident()
+    threads: list[int] = []
+    real = placeholder_scan.evaluate_rows
+
+    def judged(*args: Any, **kwargs: Any) -> Any:
+        threads.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    writes: list[int] = []
+    save = resource_store.ledger._save
+
+    def counted(data: dict[str, Any]) -> None:
+        writes.append(len(data["suspects"]))
+        save(data)
+
+    monkeypatch.setattr(placeholder_scan, "evaluate_rows", judged)
+    monkeypatch.setattr(resource_store.ledger, "_save", counted)
+    config = SimpleNamespace(hot=SimpleNamespace(scraping=ScrapingConfig(placeholder_auto=False)))
+
+    await daily_upkeep.scan_placeholders(resource_store, repo, config)  # type: ignore[arg-type]
+
+    assert threads and loop_thread not in threads
+    assert writes == [3]

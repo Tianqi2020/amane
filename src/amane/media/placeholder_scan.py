@@ -7,10 +7,11 @@
   没有任何影片 / 演员引用的行类别未知, 不按大小判.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from .. import failures  # (fork)
 from .placeholders import (
@@ -25,10 +26,10 @@ from .resource_store import META_PLACEHOLDER
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
-    from ..db.models import Resource
+    from .placeholders import PlaceholderLedger
     from .resource_store import ResourceStore
 
-_PAGE = 500
+_BATCH = 2000
 _FIELD_KIND = {"poster_urls": "poster", "thumb_urls": "cover", "extrafanart_urls": "fanart"}
 
 
@@ -142,45 +143,38 @@ def _shared_hash_hits(
     return out
 
 
-def _info(row: Resource) -> RowInfo:
-    mark = (row.meta or {}).get(META_PLACEHOLDER)
-    return RowInfo(row.url, row.size, row.content_hash, mark.get("by") if isinstance(mark, dict) else None)
+async def _all(page: Callable[[int, int], Awaitable[list[Any]]]) -> list[Any]:
+    """(fork) 按 id 分批取完; 批与批之间让出事件循环."""
+    out: list[Any] = []
+    after = 0
+    while batch := await page(after, _BATCH):
+        out.extend(batch)
+        after = batch[-1][0]
+    return out
+
+
+def _usages(films: list[Any], actors: list[Any]) -> dict[str, list[Usage]]:
+    out: dict[str, list[Usage]] = {}
+    for _, number, posters, thumbs, stills in films:
+        fields = {"poster_urls": posters, "thumb_urls": thumbs, "extrafanart_urls": stills}
+        for fname, kind in _FIELD_KIND.items():
+            value = fields[fname]
+            urls = [u for site in (value or {}).values() for u in site] if fname == "extrafanart_urls" else value or []
+            for u in urls:
+                out.setdefault(u, []).append(
+                    Usage(extrafanart_kind(u) if kind == "fanart" else kind, fname, number=number)
+                )
+    for _, name, images in actors:
+        for u in images or []:
+            out.setdefault(u, []).append(Usage("actor", "image_urls", actor=name))
+    return out
 
 
 async def collect_usages(repo: Repository) -> dict[str, list[Usage]]:
-    """网址 -> 引用它的影片 (番号, 字段) 与演员; 类别按字段定."""
-    out: dict[str, list[Usage]] = {}
-    offset = 0
-    while True:
-        batch, _total = await repo.list_metadata(offset=offset, limit=_PAGE)
-        if not batch:
-            break
-        for meta in batch:
-            for fname, kind in _FIELD_KIND.items():
-                urls = (
-                    [u for site in meta.extrafanart_urls.values() for u in site]
-                    if fname == "extrafanart_urls"
-                    else getattr(meta, fname)
-                )
-                for u in urls:
-                    out.setdefault(u, []).append(
-                        Usage(extrafanart_kind(u) if kind == "fanart" else kind, fname, number=meta.number)
-                    )
-        offset += len(batch)
-        if len(batch) < _PAGE:
-            break
-    offset = 0
-    while True:
-        actors = await repo.list_actors(offset=offset, limit=_PAGE)
-        if not actors:
-            break
-        for actor in actors:
-            for u in actor.image_urls or []:
-                out.setdefault(u, []).append(Usage("actor", "image_urls", actor=actor.name))
-        offset += len(actors)
-        if len(actors) < _PAGE:
-            break
-    return out
+    """网址 -> 引用它的影片 (番号, 字段) 与演员; 类别按字段定. (fork) 只取用得到的列, 组装放线程."""
+    films = await _all(repo.image_url_rows)
+    actors = await _all(repo.actor_image_rows)
+    return await asyncio.to_thread(_usages, films, actors)
 
 
 Augment = Callable[[list[RowInfo], dict[str, list[Usage]], ScanReport], Awaitable[None]]
@@ -196,27 +190,35 @@ async def scan_stored_resources(
     augment: Augment | None = None,
     skip: Collection[str] = (),
 ) -> ScanReport:
-    """扫全部资源行. ``mark``: 命中占位表的行打 ``meta["placeholder"]``、大小疑似与同哈希线索记进待审清单; 默认 (假) 只出清单, 不写任何东西."""
-    rows = await store.list_all()
+    """扫全部资源行. ``mark``: 命中占位表的行打 ``meta["placeholder"]``、大小疑似与同哈希线索记进待审清单; 默认 (假) 只出清单, 不写任何东西.
+
+    (fork) 几十万行: 分批读, 判定放线程, 待审清单一次写完, 不长时间占住事件循环.
+    """
+    rows = await _all(store.scan_rows)
     usages = await collect_usages(repo)
-    if skip:  # (fork) 暂停处理的片引用的图 (及由它裁出的派生图) 不判、不打标记、不打开
-        rows = [r for r in rows if r.url not in skip and (r.meta or {}).get("src") not in skip]
-        usages = {url: used for url, used in usages.items() if url not in skip}
     ledger = store.ledger
-    report = evaluate_rows(
-        (_info(r) for r in rows),
-        usages,
-        policy=policy,
-        confirmed_placeholder=ledger.confirmed_placeholder(),
-        confirmed_normal=ledger.confirmed_normal(),
-    )
+
+    def judge() -> tuple[list[RowInfo], dict[str, list[Usage]], ScanReport, set[str]]:
+        # (fork) 暂停处理的片引用的图 (及由它裁出的派生图) 不判、不打标记、不打开
+        kept = [r for r in rows if r[1] not in skip and r[6] not in skip] if skip else rows
+        used = {url: found for url, found in usages.items() if url not in skip} if skip else usages
+        infos = [RowInfo(url, size, sha, by) for _, url, size, sha, _, by, _ in kept]
+        report = evaluate_rows(
+            infos,
+            used,
+            policy=policy,
+            confirmed_placeholder=ledger.confirmed_placeholder(),
+            confirmed_normal=ledger.confirmed_normal(),
+        )
+        return infos, used, report, {r[1] for r in kept if r[4] is not None}
+
+    infos, usages, report, already = await asyncio.to_thread(judge)
     if augment is not None:
-        await augment([_info(r) for r in rows], usages, report)
+        await augment(infos, usages, report)
     if mark:
         now = datetime.now(UTC).isoformat()
-        existing = {r.url: r for r in rows}
         for hit in report.placeholders:
-            if isinstance((existing[hit.url].meta or {}).get(META_PLACEHOLDER), dict):
+            if hit.url in already:
                 hit.marked = True  # 已标过, 不覆盖 detected_at
                 continue
             hit.marked = await store.patch_meta(
@@ -225,16 +227,27 @@ async def scan_stored_resources(
                     META_PLACEHOLDER: {"sha256": hit.sha256, "detected_at": now, **({"by": hit.by} if hit.by else {})}
                 },
             )
-        for hit in (*report.suspects, *report.shared):
-            if hit.sha256 and hit.size is not None:
-                try:
-                    # 未校准主机上的小图只请用户裁决 (照常采用), 与取图时一致.
-                    why = REASON_UNCALIBRATED if hit.why == "min_bytes" and not size_calibrated(hit.url) else hit.why
-                    ledger.add_suspect(hit.url, hit.kind, hit.size, hit.sha256, why)
-                except OSError as exc:
-                    failures.note(
-                        "placeholder_ledger", "占位图待审清单写不进, 这次停止标记", exc, threshold=1
-                    )  # (fork)
-                    break  # 清单写不进去 (见 ``LedgerUnwritable``): 不标记, 其余照常出清单
-                hit.marked = True
+        await asyncio.to_thread(_record_suspects, ledger, [*report.suspects, *report.shared])
     return report
+
+
+def _record_suspects(ledger: PlaceholderLedger, hits: list[ScanHit]) -> None:
+    listed = [hit for hit in hits if hit.sha256 and hit.size is not None]
+    entries = [
+        # 未校准主机上的小图只请用户裁决 (照常采用), 与取图时一致.
+        (
+            hit.url,
+            hit.kind,
+            cast("int", hit.size),
+            cast("str", hit.sha256),
+            REASON_UNCALIBRATED if hit.why == "min_bytes" and not size_calibrated(hit.url) else hit.why,
+        )
+        for hit in listed
+    ]
+    try:
+        ledger.add_suspects(entries)
+    except OSError as exc:  # 清单写不进去 (见 ``LedgerUnwritable``): 不标记, 其余照常出清单
+        failures.note("placeholder_ledger", "占位图待审清单写不进, 这次停止标记", exc, threshold=1)  # (fork)
+        return
+    for hit in listed:
+        hit.marked = True

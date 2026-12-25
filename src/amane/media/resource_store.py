@@ -27,6 +27,7 @@ from uuid import uuid4
 
 import structlog
 from sqlalchemy import func, or_
+from sqlalchemy import select as sa_select  # (fork)
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -1608,6 +1609,28 @@ class ResourceStore:
                 stmt = select(Resource.file_path).where(col(Resource.file_path).in_(wanted[start : start + 500]))
                 out.update((await session.exec(stmt)).all())
         return out
+
+    async def scan_rows(
+        self, after_id: int, limit: int
+    ) -> list[tuple[int, str, int | None, str | None, Any, Any, Any]]:
+        """(fork) 占位图扫描用的几列: ``(id, 网址, 大小, 内容哈希, 占位标记, 标记的 by, 派生图的源网址)``."""
+        meta = col(Resource.meta)
+        stmt = (
+            sa_select(
+                col(Resource.id),
+                col(Resource.url),
+                col(Resource.size),
+                col(Resource.content_hash),
+                func.json_extract(meta, f"$.{META_PLACEHOLDER}"),
+                func.json_extract(meta, f"$.{META_PLACEHOLDER}.by"),
+                func.json_extract(meta, "$.src"),
+            )
+            .where(col(Resource.id) > after_id)
+            .order_by(col(Resource.id))
+            .limit(limit)
+        )
+        async with self._session() as session:
+            return [tuple(row) for row in (await session.execute(stmt)).all()]
 
     async def rows_after(self, row_id: int, limit: int) -> list[Resource]:
         """(fork) 按 id 分批取资源行 (存量体检)."""

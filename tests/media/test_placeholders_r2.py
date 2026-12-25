@@ -474,12 +474,10 @@ class TestCalibrationScope:
         from amane.media.placeholder_scan import ScanHit
 
         class _Repo:
-            async def list_metadata(self, **_k: object):
-                from amane.db.models import Metadata
+            async def image_url_rows(self, after_id: int, _limit: int):
+                return [] if after_id else [(1, "ABC-001", [], [OTHER_COVER], {})]
 
-                return [Metadata(number="ABC-001", thumb_urls=[OTHER_COVER])], 1
-
-            async def list_actors(self, **_k: object):
+            async def actor_image_rows(self, _after_id: int, _limit: int):
                 return []
 
         await resource_store.acquire(OTHER_COVER, _wc(_Client(_img(900))))  # 无判据地存进库

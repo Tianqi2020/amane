@@ -123,7 +123,7 @@ async def judge_small_by_other_sites(
     """规则 2: 待审清单里的未校准小图 (封面 / 海报), 与同片别站的图比 dHash."""
     ledger = store.ledger
     out: list[AutoVerdict] = []
-    for entry in ledger.snapshot()["suspects"].values():
+    for entry in (await asyncio.to_thread(ledger.snapshot))["suspects"].values():
         if not isinstance(entry, dict) or entry.get("reason") != REASON_UNCALIBRATED:
             continue
         url, sha = entry.get("url"), entry.get("sha256")
@@ -176,18 +176,21 @@ async def auto_adjudicate(
     apply: bool,
 ) -> None:
     """三条规则的总入口, 结果写进 ``auto``. ``apply`` 为真才写清单; 规则 3 的命中并进 ``report.placeholders`` (why = ``shared_url``)."""
-    auto.calibrated = compute_calibration(rows, usages, policy)
-    known = {h.url for h in report.placeholders}
-    for hit in shared_url_hits(rows, usages):
-        if hit.url not in known:
-            report.placeholders.append(hit)
+
+    def judge() -> list[ScanHit]:
+        auto.calibrated = compute_calibration(rows, usages, policy)
+        known = {h.url for h in report.placeholders}
+        return [hit for hit in shared_url_hits(rows, usages) if hit.url not in known]
+
+    report.placeholders.extend(await asyncio.to_thread(judge))  # 几十万行, 放线程
     if apply:
-        store.ledger.set_calibrated_hosts(auto.calibrated)
+        await asyncio.to_thread(store.ledger.set_calibrated_hosts, auto.calibrated)
         await _lift_shared_marks(store, repo, rows, usages, report)
     auto.verdicts = await judge_small_by_other_sites(store, repo, usages)
     if apply:
         for verdict in auto.verdicts:
-            store.ledger.confirm(
+            await asyncio.to_thread(
+                store.ledger.confirm,
                 verdict.sha256,
                 verdict.verdict,
                 url=verdict.url,
@@ -205,8 +208,9 @@ async def _lift_shared_marks(
     """
     still = {h.url for h in report.placeholders}
     lifted = 0
-    for row in rows:
-        if row.mark_by != f"auto:{RULE_SHARED_URL}" or row.url in still:
+    marked = await asyncio.to_thread(lambda: [r for r in rows if r.mark_by == f"auto:{RULE_SHARED_URL}"])
+    for row in marked:
+        if row.url in still:
             continue
         numbers = {u.number for u in usages.get(row.url, []) if u.kind in MOVIE_KINDS and u.number}
         numbers |= await repo.numbers_with_snapshot_url(row.url)

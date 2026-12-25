@@ -45,7 +45,7 @@ from .. import failures  # (fork)
 from ..utils.dmm_images import host_matches, is_dmm_sample
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
 
     from ..config import ScrapingConfig
 
@@ -482,24 +482,35 @@ class PlaceholderLedger:
         self, url: str, kind: str | None, size: int, sha256: str, reason: str, old_size: int | None = None
     ) -> None:
         """记一条疑似占位 (同网址只留最新一次); 已被用户裁决过的哈希不再记; 预览缩略图的网址不记 (fork)."""
-        if not_reviewable_reason(url) is not None:
+        self.add_suspects([(url, kind, size, sha256, reason)], old_size=old_size)
+
+    def add_suspects(
+        self, items: Iterable[tuple[str, str | None, int, str, str]], *, old_size: int | None = None
+    ) -> None:
+        """(fork) 同 ``add_suspect``, 一批 ``(网址, 类别, 大小, 哈希, 原因)`` 只写一次文件."""
+        wanted = [item for item in items if not_reviewable_reason(item[0]) is None]
+        if not wanted:
             return
         with self._lock:
             data = self._load()
-            if sha256 in data["confirmed_normal"] or sha256 in data["confirmed_placeholder"]:
-                return
-            entry: dict[str, Any] = {
-                "url": url,
-                "kind": kind,
-                "size": size,
-                "sha256": sha256,
-                "seen_at": utc_now_iso(),
-                "reason": reason,
-            }
-            if old_size is not None:
-                entry["old_size"] = old_size
-            data = {**data, "suspects": {**data["suspects"], url: entry}}
-            self._save(data)
+            suspects = dict(data["suspects"])
+            seen_at = utc_now_iso()
+            for url, kind, size, sha256, reason in wanted:
+                if sha256 in data["confirmed_normal"] or sha256 in data["confirmed_placeholder"]:
+                    continue
+                entry: dict[str, Any] = {
+                    "url": url,
+                    "kind": kind,
+                    "size": size,
+                    "sha256": sha256,
+                    "seen_at": seen_at,
+                    "reason": reason,
+                }
+                if old_size is not None:
+                    entry["old_size"] = old_size
+                suspects[url] = entry
+            if suspects != data["suspects"]:
+                self._save({**data, "suspects": suspects})
 
     def discard_suspect(self, url: str) -> bool:
         """这个网址后来被正常采用了: 清单里它的旧疑似项作废. 没有则不写文件."""
