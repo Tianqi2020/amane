@@ -6,19 +6,24 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from httpx2 import ASGITransport, AsyncClient
+from structlog.testing import capture_logs
 
-from amane.api.routes import review_rejudge
+from amane.api.routes import API_PREFIX, review_rejudge
 from amane.api.support import inline_task
+from amane.db.engine import create_async_engine_from_path
 from amane.db.models import ImageReviewKind, TaskStatus, TaskType
 from amane.db.repos import ImageFinding
+from amane.db.repository import Repository
 from amane.reviews.rejudge import service
 from amane.scheduler.worker import CANCEL_ERROR, REQUEUE_ON_SHUTDOWN
 
 if TYPE_CHECKING:
-    from httpx import AsyncClient
+    from pathlib import Path
+
+    from fastapi import FastAPI
 
     from amane.db.models import Task
-    from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -119,8 +124,11 @@ async def test_cancelled_task_stays_failed_and_the_next_request_starts_over(
     res = await client.post("tasks/batch", json={"action": "cancel", "task_ids": [first]})
     assert res.status_code == 200 and res.json()["affected"] == 1
 
+    [old] = [run.compute for run in inline_task._runs.values()]
     second = (await client.post(URL, json={})).json()["preview_task_id"]
     assert second != first
+    await asyncio.sleep(0.01)
+    assert old.cancelled()  # 旧计算停掉, 不叠着算
     gate.release.set()
     assert (await _finished(repo, second)).status == TaskStatus.DONE
     cancelled = await repo.get_task(first)
@@ -151,3 +159,61 @@ async def test_shutdown_cancels_the_computation_and_the_sweep_fails_the_row(
     task = await repo.get_task(task_id)
     assert task is not None and task.status == TaskStatus.RUNNING  # 取消本身不写行
     assert await repo.recover_interrupted_tasks(REQUEUE_ON_SHUTDOWN) == (0, 1)  # 不放回队列重跑
+
+
+async def test_failure_status_write_is_retried_and_logged(
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写 DONE 抛错、写 FAILED 头两次也抛错: 重试到写成, 行不会停在 RUNNING."""
+    await _low_res_review(repo)
+    gate = Gate(monkeypatch)
+    monkeypatch.setattr(inline_task, "FAIL_RETRY_SECONDS", (0.0, 0.0, 0.0))
+    real_fail = repo.fail_running_task
+    attempts: list[int] = []
+
+    async def broken_complete(*_a: object, **_k: object) -> bool:
+        raise RuntimeError("database is locked")
+
+    async def flaky_fail(task_id: int, error: str) -> bool:
+        attempts.append(task_id)
+        if len(attempts) < 3:
+            raise RuntimeError("database is locked")
+        return await real_fail(task_id, error=error)
+
+    monkeypatch.setattr(repo, "complete_task", broken_complete)
+    monkeypatch.setattr(repo, "fail_running_task", flaky_fail)
+    task_id = (await client.post(URL, json={})).json()["preview_task_id"]
+    with capture_logs() as logs:
+        gate.release.set()
+        task = await _finished(repo, task_id)
+    assert task.status == TaskStatus.FAILED and task.error == "database is locked" and len(attempts) == 3
+    assert sum(entry["event"] == "inline task failure not recorded" for entry in logs) == 2
+
+
+async def test_app_shutdown_cancels_the_computation_before_the_sweep(
+    app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """真实关闭顺序 (``AppSession.aclose``): 计算被取消, 任务行由 worker 关停时的清扫标失败."""
+    lifespan = app.router.lifespan_context(app)
+    await lifespan.__aenter__()
+    closed = False
+    try:
+        repo: Repository = app.state.runtime.repo
+        await _low_res_review(repo)
+        gate = Gate(monkeypatch)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as http:
+            task_id = (await http.post(URL, json={})).json()["preview_task_id"]
+        closed = True
+        await lifespan.__aexit__(None, None, None)
+    finally:
+        if not closed:
+            await lifespan.__aexit__(None, None, None)
+    assert not inline_task._live and not inline_task._runs and not gate.release.is_set()
+    engine = await create_async_engine_from_path(tmp_path / "data" / "amane.db")
+    try:
+        task = await Repository(engine).get_task(task_id)
+    finally:
+        await engine.dispose()
+    assert task is not None and task.status == TaskStatus.FAILED
+    assert task.error == "Task marked as failed due to application restart"

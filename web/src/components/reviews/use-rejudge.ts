@@ -147,16 +147,23 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
 
   const estimateMutation = useMutation({
     mutationFn: async (allSamples: boolean): Promise<RejudgePreviewItem> => {
+      // 发请求之前就建: 请求在途时卸载或又点了一次, 返回后不再往下等.
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const { signal } = controller;
       const res = await rejudgeReviews({
         path: { kind },
         body: { dry_run: true, metadata_ids: metadataIds, all_samples: allSamples },
+        signal,
+      }).catch((err: unknown) => {
+        if (signal.aborted) throw new PreviewWaitError("aborted");
+        throw err;
       });
+      if (signal.aborted) throw new PreviewWaitError("aborted");
       if (res.data?.preview != null) return res.data.preview;
       // 慢的预估转成任务接着算 (只读): 等它结束, 结果里带预估.
       if (res.data?.preview_task_id != null) {
-        abortRef.current?.abort();
-        abortRef.current = new AbortController();
-        const { signal } = abortRef.current;
         return await waitForPreviewTask(res.data.preview_task_id, signal, setBackgroundSeconds);
       }
       throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
