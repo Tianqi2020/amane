@@ -854,27 +854,27 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
     async def seed_task_id_floor(self, data_dir: Path, log_dir: Path) -> None:
         """(fork) 启动时: 任务日志目录、别的库与记号文件里见过更大的任务号就抬高起点 (``db/task_ids.py``).
 
-        记号文件在时别的库每张表只看最新一段; 没有或坏了就整表扫, 每个库都读到才写记号文件.
+        记号文件里记过的库每张表只看最新一段; 没记过的 (含文件没有或坏了) 整表扫.
         """
         self._task_floor_dir = data_dir
-        known = await asyncio.to_thread(read_floor_file, data_dir)
-        side, complete = await asyncio.to_thread(max_task_id_in_side_databases, data_dir, tail=known is not None)
-        seen = max(known or 0, side, await asyncio.to_thread(max_task_id_in_logs, log_dir))
+        known, scanned = await asyncio.to_thread(read_floor_file, data_dir)
+        side, scanned = await asyncio.to_thread(max_task_id_in_side_databases, data_dir, scanned)
+        seen = max(known, side, await asyncio.to_thread(max_task_id_in_logs, log_dir))
         async with self._write_session() as session:
             last = await raise_task_id_floor(session, seen)
             await session.commit()
-        if known is not None or complete:
-            await asyncio.to_thread(write_floor_file, data_dir, last)
+        await asyncio.to_thread(write_floor_file, data_dir, last, scanned)
 
     async def save_task_id_floor(self) -> None:
         """(fork) 关停时把这一轮发出的号记进记号文件 (主库之后被备份覆盖也不倒退)."""
         data_dir = self._task_floor_dir
-        if data_dir is None or await asyncio.to_thread(read_floor_file, data_dir) is None:
+        if data_dir is None:
             return
+        _, scanned = await asyncio.to_thread(read_floor_file, data_dir)
         async with self._session() as session:
             counter = await session.get(TaskIdCounter, 1)
         if counter is not None:
-            await asyncio.to_thread(write_floor_file, data_dir, counter.last)
+            await asyncio.to_thread(write_floor_file, data_dir, counter.last, scanned)
 
     async def _relink_after_commit(self, names: Iterable[str]) -> None:
         """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).

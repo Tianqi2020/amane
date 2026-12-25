@@ -33,6 +33,8 @@ _EPOCH = datetime.min.replace(tzinfo=UTC)
 _FLOOR_FILE = "task-id-floor.json"
 _TAIL_ROWS = 5000
 """别的库每张表每次启动只看最新写入的这么多行 (按 rowid 倒序)."""
+_LOCK_WAIT_S = 1.0
+"""别的库被写锁住时最多等这么久: 不为它拖住启动, 下次启动再看."""
 
 
 async def allocate_task_ids(session: AsyncSession, count: int) -> int:
@@ -72,21 +74,24 @@ def max_task_id_in_logs(log_dir: Path) -> int:
     return max((n for n in numbers if n <= MAX_TASK_ID), default=0)
 
 
-def read_floor_file(data_dir: Path) -> int | None:
-    """记号文件里的号; 没有或读不出返回 ``None`` (别的库要整表重扫)."""
+def read_floor_file(data_dir: Path) -> tuple[int, set[str]]:
+    """记号文件里的号与整表扫过的库名; 没有或读不出时是 ``(0, 空)``, 别的库都要整表重扫."""
     try:
-        value = json.loads((data_dir / _FLOOR_FILE).read_text(encoding="utf-8"))["last"]
+        content = json.loads((data_dir / _FLOOR_FILE).read_text(encoding="utf-8"))
+        last, scanned = content["last"], {str(name) for name in content["scanned"]}
     except OSError, ValueError, LookupError, TypeError:
-        return None
-    return value if isinstance(value, int) and value <= MAX_TASK_ID else None
+        return 0, set()
+    if not isinstance(last, int) or last > MAX_TASK_ID:
+        return 0, set()
+    return last, scanned
 
 
-def write_floor_file(data_dir: Path, last: int) -> None:
+def write_floor_file(data_dir: Path, last: int, scanned: set[str]) -> None:
     """原子写记号文件; 写不进只告警."""
     target = data_dir / _FLOOR_FILE
     temporary = target.with_name(f"{_FLOOR_FILE}.tmp")
     try:
-        temporary.write_text(json.dumps({"last": last}), encoding="utf-8")
+        temporary.write_text(json.dumps({"last": last, "scanned": sorted(scanned)}), encoding="utf-8")
         temporary.replace(target)
     except OSError as exc:
         logger.warning("task id floor file not written", error=str(exc))
@@ -104,26 +109,29 @@ def _max_in_column(conn: sqlite3.Connection, table: str, column: str, *, tail: b
     return conn.execute(f'SELECT max("{column}") FROM "{table}" WHERE "{column}" {sane}').fetchone()[0]
 
 
-def max_task_id_in_side_databases(data_dir: Path, *, tail: bool) -> tuple[int, bool]:
-    """数据目录里主库以外各库 (来源库、第二层记录等) 任务号列的最大值, 与是否每个库都读到了.
+def max_task_id_in_side_databases(data_dir: Path, scanned: set[str]) -> tuple[int, set[str]]:
+    """数据目录里主库以外各库 (来源库、第二层记录等) 任务号列的最大值, 与整表扫过的库名.
 
-    只读打开. ``tail`` 时每张表只看最新一段; 否则整列取 (部分列没有索引要全表扫).
+    只读打开. ``scanned`` 里的库每张表只看最新一段; 其余整列取 (部分列没有索引要全表扫), 读成了才记进返回的名单.
+    各库互不影响: 一个读不了只它下次重扫.
     """
-    highest, complete = 0, True
+    highest, done = 0, set(scanned)
     for path in sorted(data_dir.glob("*.db")):
         if path.name == _MAIN_DB:
             continue
         try:
-            with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)) as conn:
+            uri = f"{path.resolve().as_uri()}?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=_LOCK_WAIT_S)) as conn:
                 tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
                 for table in tables:
                     for column in [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]:
                         if "task_id" not in column:
                             continue
-                        value = _max_in_column(conn, table, column, tail=tail)
+                        value = _max_in_column(conn, table, column, tail=path.name in scanned)
                         if isinstance(value, int):
                             highest = max(highest, value)
-        except sqlite3.Error as exc:
-            complete = False
+        except (sqlite3.Error, OSError) as exc:
             logger.warning("task id scan failed", database=path.name, error=str(exc))
-    return highest, complete
+        else:
+            done.add(path.name)
+    return highest, done

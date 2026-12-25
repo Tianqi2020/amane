@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
+import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +19,7 @@ from amane.db.models import FacetFilmRule, FacetKind, FacetRuleChange, Task, Tas
 from amane.db.repos.rescue_failures import rescue_failed_clause
 from amane.db.rescue_failure_models import RescueFailure
 from amane.db.review_rejudge_models import ReviewRejudgeLog
+from amane.db.task_ids import max_task_id_in_side_databases
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -180,6 +183,34 @@ async def test_unreadable_log_directory_and_absurd_numbers_are_ignored(repo: Rep
     (log_dir / "tasks").unlink()
     (log_dir / "tasks" / "task-20261225130000").mkdir(parents=True)
     (log_dir / "tasks" / f"task-{10**30}").mkdir()
-    (data_dir / "task-id-floor.json").write_text('{"last": 20261225130000}', encoding="utf-8")
+    (data_dir / "task-id-floor.json").write_text('{"last": 20261225130000, "scanned": []}', encoding="utf-8")
     await repo.seed_task_id_floor(data_dir, log_dir)
     assert await _new_task(repo, "b") == 42
+
+
+@pytest.mark.asyncio
+async def test_one_unreadable_side_database_does_not_cause_the_others_to_be_rescanned(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("amane.db.task_ids._TAIL_ROWS", 2)
+    data_dir, log_dir = tmp_path / "data", tmp_path / "logs"
+    data_dir.mkdir()
+    _side_database(data_dir / "sources.db", 10, 1, 2)
+    (data_dir / "broken.db").write_text("这不是数据库" * 100, encoding="utf-8")
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert json.loads((data_dir / "task-id-floor.json").read_text(encoding="utf-8"))["scanned"] == ["sources.db"]
+
+    with closing(sqlite3.connect(data_dir / "sources.db")) as conn:  # 大号不在最新一段里: 整表重扫才看得到
+        conn.execute("INSERT INTO snapshots (rowid, task_id) VALUES (-1, 5000)")
+        conn.commit()
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert await _new_task(repo) == 11
+
+
+def test_a_locked_side_database_is_given_up_quickly(tmp_path: Path) -> None:
+    _side_database(tmp_path / "sources.db", 10)
+    with closing(sqlite3.connect(tmp_path / "sources.db", isolation_level=None)) as holder:
+        holder.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        assert max_task_id_in_side_databases(tmp_path, set()) == (0, set())
+    assert time.monotonic() - started < 5
