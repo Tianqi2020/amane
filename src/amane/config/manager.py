@@ -2410,12 +2410,13 @@ class UndoConfig(SettingsModel):
 
 
 class BackupConfig(SettingsModel):
-    """(fork) 数据库备份的分层保留 (``db/backup_retention``). 每个库各算各的, 满足任一条就留."""
+    """(fork) 数据库备份: 每天做一次; 分层保留与自动清理 (``db/backup_retention``) 暂停用."""
 
-    enabled: bool = Field(
-        default=True,
-        description="每天自动备份主库, 并自动清理过期的数据库备份 (做完备份后、程序启动后和每天一次). 关闭后两样都不做, "
-        "只在「数据 › 占用与清理」手动清",
+    enabled: bool = Field(default=True, description="每天自动备份主库. 暂不自动清理过期备份, 以后补好再开")
+    auto_cleanup: bool = Field(
+        default=False,
+        description="按保留规则移走、删除过期备份 (含手动清理与封存备份的操作). 补好之前不开, 界面上不显示",
+        json_schema_extra={"x-hidden": True},
     )
     keep_last: int = Field(default=3, ge=1, le=100, description="每个库最近这么多份备份始终保留, 总量超限也不删")
     keep_days: int = Field(default=4, ge=0, le=366, description="每个库最近这么多个有备份的日子, 每天保留最后一份")

@@ -199,7 +199,7 @@
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" and \"not in source\" filters and the marks on cards use the items selected here. Entries missing any of them while some source has not answered are checked online automatically (not when \"Retry fallback sites after recovery\" is off)",
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
-    "backup": "Tiered retention for database backups, counted per database: the latest few, the last one of each recent day that has a backup, and the last one of each recent week that has a backup; a backup is kept if any rule matches, and identical backups less than 10 minutes apart count as the last one only. Only <database>.db.<note>.bak files are recognized; only backups that pass the integrity check are deleted, and nothing is deleted for a database without one. When content shrinks, the backup from before that is pinned until you confirm; when the database in use has less than half of the newest backup, nothing is removed for it. Removed backups wait 7 days in a trash folder before they are deleted, and everything is logged",
+    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes. Automatic cleanup is paused until it is fixed, so backups are only added",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "compilation": "Finds clip collections, best-of compilations and re-edits in the library, and lists which films each one contains. Lists come from avbase and product descriptions; when neither says, sources are inferred from series, cast and release dates and marked as inferred. Films whose sources are stated or confirmed get a tag for their kind",
@@ -3783,9 +3783,13 @@
       }
     },
     "backup": {
+      "auto_cleanup": {
+        "label": "Automatic cleanup of old backups",
+        "description": "Paused until it is fixed"
+      },
       "enabled": {
-        "label": "Automatic backup and cleanup",
-        "description": "Back up the main database once a day, and remove expired backups after each backup, after startup and once a day. When off, neither happens; clean up by hand under Data › Usage & cleanup"
+        "label": "Daily automatic backup",
+        "description": "Back up the main database once a day. Automatic cleanup of old backups is paused until it is fixed"
       },
       "keep_last": {
         "label": "Latest backups to keep",

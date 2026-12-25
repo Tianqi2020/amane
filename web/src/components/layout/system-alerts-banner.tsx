@@ -123,7 +123,7 @@ type CommonT = ReturnType<typeof useTranslation<"common">>["t"];
 function settingsSection(code: string): string {
   if (code.startsWith("forum_")) return "forum";
   if (code === "corner_window_required" || code === "surfshark_unavailable") return "network";
-  if (code === "database_backup_cleanup") return "data"; // (fork)
+  if (code === "database_backup_cleanup" || code === "database_backup_disk") return "data"; // (fork)
   return "scraping";
 }
 
@@ -164,6 +164,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "database_backup_cleanup") {
     return t("systemAlerts.backupCleanup.title"); // (fork)
   }
+  if (alert.code === "database_backup_disk") return t("systemAlerts.backupDisk.title"); // (fork)
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
   }
@@ -234,6 +235,15 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
       reverted: alert.params.reverted ?? "0",
       kept: alert.params.kept ?? "0",
       detail: alert.params.detail ?? "",
+    });
+  }
+  if (alert.code === "database_backup_disk") {
+    // (fork)
+    return t("systemAlerts.backupDisk.body", {
+      value: alert.params.count ?? "",
+      size: alert.params.size ?? "",
+      percent: alert.params.percent ?? "",
+      free: alert.params.free ?? "",
     });
   }
   if (alert.code === "database_backup_cleanup") {

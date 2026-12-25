@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ...app.backup_janitor import backup_policy
@@ -21,6 +21,7 @@ from ...db.backup_retention import (
     confirm_pin,
     confirm_preview,
     get_cleanup_runner,
+    list_backups,
     plan_retention,
     read_cleanup_log,
 )
@@ -162,6 +163,8 @@ class BackupListResponse(BaseModel):
     """回收文件夹里的, 最早移走的在前; 不算进总量上限."""
     sealed: list[BackupSealedItem]
     auto_enabled: bool
+    cleanup_enabled: bool
+    """关着时只列备份: 不清理, 下面的提醒、记录、回收文件夹、封存都是空的, 各项操作一律拒绝."""
 
 
 class BackupRunResult(BaseModel):
@@ -179,6 +182,7 @@ class BackupCleanupStatus(BaseModel):
     running: bool
     """正在核对 / 清理 (自动的或手动的)."""
     auto_enabled: bool
+    cleanup_enabled: bool
     last_run: BackupRunResult | None = None
     """最近一次清理 (自动或手动) 的结果; 手动清理进行中时为空."""
 
@@ -209,12 +213,14 @@ def _pin(pin: Pin | None) -> BackupPin | None:
 async def database_backup_cleanup_status(runtime: RuntimeDep) -> BackupCleanupStatus:
     enabled = runtime.config.hot.backup.enabled
     runner = get_cleanup_runner()
-    if runner is None:
-        return BackupCleanupStatus(running=False, auto_enabled=enabled)
+    cleanup = runtime.config.hot.backup.auto_cleanup
+    if runner is None or not cleanup:  # 关着时不带出以前的结果
+        return BackupCleanupStatus(running=False, auto_enabled=enabled, cleanup_enabled=cleanup)
     last = runner.last_run
     return BackupCleanupStatus(
         running=runner.running,
         auto_enabled=enabled,
+        cleanup_enabled=cleanup,
         last_run=None
         if last is None
         else BackupRunResult(
@@ -234,6 +240,30 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
     """只算不删: 按当前设置列出每份备份的去留."""
     hot = runtime.config.hot
     data_dir = runtime.config.cold.data_dir
+    if not hot.backup.auto_cleanup:
+        return BackupListResponse(
+            entries=[
+                BackupEntry(
+                    database=b.database,
+                    name=b.name,
+                    created_at=b.when,
+                    size_bytes=b.size,
+                    keep=True,
+                    reasons=[],
+                    drop_reason=None,
+                    checked=b.checked,
+                    verdict=None,
+                    pin=None,
+                )
+                for b in await asyncio.to_thread(list_backups, data_dir)
+            ],
+            warnings=[],
+            recent=[],
+            trash=[],
+            sealed=[],
+            auto_enabled=hot.backup.enabled,
+            cleanup_enabled=False,
+        )
     plan = await asyncio.to_thread(plan_retention, data_dir, backup_policy(hot.backup))
     records = await asyncio.to_thread(read_cleanup_log, data_dir)
     trash = await asyncio.to_thread(backup_trash.listing, data_dir / BACKUP_DIRNAME)
@@ -281,10 +311,16 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
             for s in sealed
         ],
         auto_enabled=hot.backup.enabled,
+        cleanup_enabled=True,
     )
 
 
-@router.post("/sealed/contents")
+def _require_cleanup(runtime: RuntimeDep) -> None:
+    if not runtime.config.hot.backup.auto_cleanup:
+        raise HTTPException(status_code=409, detail="暂不自动清理备份, 备份只增不删; 以后补好再开")
+
+
+@router.post("/sealed/contents", dependencies=[Depends(_require_cleanup)])
 async def preview_database_backup_sealed(body: BackupSealedSeen, runtime: RuntimeDep) -> BackupUnique:
     """移走前看这一份里独有什么 (只算). 409: ``changed`` 页面上看到的已经过时."""
     try:
@@ -300,7 +336,7 @@ async def preview_database_backup_sealed(body: BackupSealedSeen, runtime: Runtim
     )
 
 
-@router.post("/sealed/remove", status_code=204)
+@router.post("/sealed/remove", status_code=204, dependencies=[Depends(_require_cleanup)])
 async def remove_database_backup_sealed(body: BackupSealedSeen, runtime: RuntimeDep) -> None:
     """移走一份封存的备份 (进回收文件夹, 7 天后真删). 409: ``changed`` / ``busy``."""
     try:
@@ -309,7 +345,7 @@ async def remove_database_backup_sealed(body: BackupSealedSeen, runtime: Runtime
         raise HTTPException(status_code=409, detail=exc.code) from exc
 
 
-@router.post("/dismiss", status_code=204)
+@router.post("/dismiss", status_code=204, dependencies=[Depends(_require_cleanup)])
 async def dismiss_database_backup_notice(body: BackupDismiss, runtime: RuntimeDep) -> None:
     """「知道了」或「不用再找」. 409: ``changed`` 没有这回事, ``busy`` 正在清理."""
     try:
@@ -318,7 +354,7 @@ async def dismiss_database_backup_notice(body: BackupDismiss, runtime: RuntimeDe
         raise HTTPException(status_code=409, detail=exc.code) from exc
 
 
-@router.post("/confirm-preview")
+@router.post("/confirm-preview", dependencies=[Depends(_require_cleanup)])
 async def preview_database_backup_confirm(body: BackupPinSeen, runtime: RuntimeDep) -> BackupConfirmPreview:
     """确认之后哪几份以后会被清掉 (只算)."""
     data_dir = runtime.config.cold.data_dir
@@ -330,7 +366,7 @@ async def preview_database_backup_confirm(body: BackupPinSeen, runtime: RuntimeD
     return BackupConfirmPreview(would_delete=names, auto_enabled=runtime.config.hot.backup.enabled)
 
 
-@router.post("/confirm", status_code=204)
+@router.post("/confirm", status_code=204, dependencies=[Depends(_require_cleanup)])
 async def confirm_database_backup_change(body: BackupPinSeen, runtime: RuntimeDep) -> None:
     """确认这几张表的变少是正常的: 只记下来, 清理照原来的时间做 (自动清理关着就不删).
 

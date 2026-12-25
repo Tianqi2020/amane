@@ -80,7 +80,7 @@ export function BackupRunStatus() {
       </Alert>
     );
   }
-  if (!data) return null;
+  if (!data?.cleanup_enabled) return null;
   const last = data.last_run;
   const warnings = last?.warnings ?? [];
   const skipped = last?.skipped;
@@ -438,7 +438,7 @@ export function BackupDetails() {
   return (
     <Stack gap="xs" data-testid="backup-details">
       <Text size="xs" c="dimmed">
-        {t("backups.lossOnly")}
+        {t(data.cleanup_enabled ? "backups.lossOnly" : "backups.paused")}
       </Text>
       {data.auto_enabled ? null : (
         <Text size="xs" c={toneColor("warning")}>
@@ -459,7 +459,7 @@ export function BackupDetails() {
                 <Table.Th>{t("backups.columns.database")}</Table.Th>
                 <Table.Th>{t("backups.columns.time")}</Table.Th>
                 <Table.Th ta="right">{t("backups.columns.size")}</Table.Th>
-                <Table.Th>{t("backups.columns.why")}</Table.Th>
+                {data.cleanup_enabled ? <Table.Th>{t("backups.columns.why")}</Table.Th> : null}
                 <Table.Th>{t("backups.columns.checked")}</Table.Th>
               </Table.Tr>
             </Table.Thead>
@@ -478,13 +478,17 @@ export function BackupDetails() {
                   <Table.Td ta="right" style={NOWRAP}>
                     <Text size="xs">{formatFileSize(entry.size_bytes)}</Text>
                   </Table.Td>
-                  <Table.Td>
-                    <Text size="xs" c={entry.keep ? undefined : "dimmed"}>
-                      {entry.drop_reason
-                        ? t(`backups.drop.${entry.drop_reason}`)
-                        : entry.reasons.map((reason) => t(`backups.reasons.${reason}`)).join(" / ")}
-                    </Text>
-                  </Table.Td>
+                  {data.cleanup_enabled ? (
+                    <Table.Td>
+                      <Text size="xs" c={entry.keep ? undefined : "dimmed"}>
+                        {entry.drop_reason
+                          ? t(`backups.drop.${entry.drop_reason}`)
+                          : entry.reasons
+                              .map((reason) => t(`backups.reasons.${reason}`))
+                              .join(" / ")}
+                      </Text>
+                    </Table.Td>
+                  ) : null}
                   <Table.Td style={NOWRAP}>
                     <Text size="xs">{t(`backups.checked.${entry.checked ?? "none"}`)}</Text>
                     {entry.verdict && entry.verdict !== "good" ? (
@@ -500,24 +504,28 @@ export function BackupDetails() {
           </Table>
         </Table.ScrollContainer>
       )}
-      <SealedList items={data.sealed} />
-      <TrashList items={data.trash} />
-      <Text size="sm" fw={600}>
-        {t("backups.recent")}
-      </Text>
-      {data.recent.length === 0 ? (
-        <Text size="xs" c="dimmed">
-          {t("backups.noRecent")}
-        </Text>
-      ) : (
-        data.recent.map((record) => (
-          <Text key={`${record.time}:${record.file}`} size="xs" c="dimmed">
-            {record.deleted ? "" : t("backups.notDeleted")}
-            {formatTime(record.time)} · {record.file} · {formatFileSize(record.size_bytes)} ·{" "}
-            {t(`backups.dropped.${record.reason}`)}
+      {data.cleanup_enabled ? (
+        <>
+          <SealedList items={data.sealed} />
+          <TrashList items={data.trash} />
+          <Text size="sm" fw={600}>
+            {t("backups.recent")}
           </Text>
-        ))
-      )}
+          {data.recent.length === 0 ? (
+            <Text size="xs" c="dimmed">
+              {t("backups.noRecent")}
+            </Text>
+          ) : (
+            data.recent.map((record) => (
+              <Text key={`${record.time}:${record.file}`} size="xs" c="dimmed">
+                {record.deleted ? "" : t("backups.notDeleted")}
+                {formatTime(record.time)} · {record.file} · {formatFileSize(record.size_bytes)} ·{" "}
+                {t(`backups.dropped.${record.reason}`)}
+              </Text>
+            ))
+          )}
+        </>
+      ) : null}
     </Stack>
   );
 }

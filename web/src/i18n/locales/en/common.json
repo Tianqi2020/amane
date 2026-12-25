@@ -385,6 +385,10 @@
       "title": "Transcoding stopped",
       "body": "{{reason}}. The queue is kept; fix this, then press Resume on the Transcode page",
       "open": "Take a look"
+    },
+    "backupDisk": {
+      "title": "The disk is almost full",
+      "body": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is paused, so move old backups away yourself when needed."
     }
   },
   "dictField": {

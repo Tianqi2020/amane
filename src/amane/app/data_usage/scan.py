@@ -211,6 +211,10 @@ async def scan_data_usage(
         _scan_log_dir_sync(log_dir, active),
     )
     items = [*data_items, *log_items]
+    if not runtime.config.hot.backup.auto_cleanup:  # (fork) 暂不清理备份: 不给点
+        for item in items:
+            if item.type is DataUsageType.DATABASE_BACKUP:
+                item.clearable = False
     locations = [
         DataUsageLocation(
             location=DATA_LOCATION,

@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db import backup_trash
 from ..db.backup_daily import daily_backup
 from ..db.backup_retention import (
     AutoSettings,
     CleanupRunner,
     LastRun,
     RetentionPolicy,
+    backup_usage,
     get_cleanup_runner,
     set_cleanup_runner,
 )
 from ..db.models import TaskStatus
-from .alerts import CODE_BACKUP_CLEANUP
+from .alerts import CODE_BACKUP_CLEANUP, CODE_BACKUP_DISK
 
 logger = structlog.get_logger(__name__)
 
@@ -48,7 +51,11 @@ def backup_policy(settings: BackupConfig) -> RetentionPolicy:
 def auto_settings(config: ConfigManager) -> AutoSettings:
     """测试模式不影响: 它管媒体库里的文件, 备份在数据目录里."""
     settings = config.hot.backup
-    return AutoSettings(policy=backup_policy(settings), skip_reason=None if settings.enabled else "disabled")
+    return AutoSettings(
+        policy=backup_policy(settings),
+        skip_reason=None if settings.enabled else "disabled",
+        cleanup=settings.auto_cleanup,
+    )
 
 
 def register_backup_cleanup(config: ConfigManager) -> CleanupRunner:
@@ -57,8 +64,39 @@ def register_backup_cleanup(config: ConfigManager) -> CleanupRunner:
     return runner
 
 
+def _gb(size: int) -> str:
+    return f"{size / 1024**3:.1f} GB"
+
+
+async def report_backup_disk(config: ConfigManager, alerts: AlertBoard) -> None:
+    """磁盘快满时提醒备份占了多少: 不自动清理时备份只增不减."""
+    data_dir = config.cold.data_dir
+    free = backup_trash.free_bytes(data_dir)
+    if free is None or free >= backup_trash.LOW_DISK_BYTES:
+        alerts.clear(CODE_BACKUP_DISK)
+        return
+    count, size = await asyncio.to_thread(backup_usage, data_dir)
+    try:
+        total = shutil.disk_usage(data_dir).total
+    except OSError:
+        total = 0
+    alerts.raise_alert(
+        CODE_BACKUP_DISK,
+        CODE_BACKUP_DISK,
+        "warning",
+        count=str(count),
+        size=_gb(size),
+        percent=f"{size * 100 / total:.0f}" if total else "?",
+        free=_gb(free),
+    )
+
+
 async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: AlertBoard) -> None:
-    """做一次当天的备份 (不到时间、没变化、任务在跑都跳过); 失败告警, 下一轮再试. 和自动清理同一个开关: 没人清就不做."""
+    """做一次当天的备份 (不到时间、没变化、任务在跑都跳过); 失败告警, 下一轮再试. 磁盘不足的提醒不看开关."""
+    try:
+        await report_backup_disk(config, alerts)
+    except Exception:  # 提醒算不出来不能耽误备份
+        logger.warning("backup disk check failed", exc_info=True)
     if not config.hot.backup.enabled:
         alerts.clear("daily_backup")
         return
