@@ -10,7 +10,7 @@ import pytest_asyncio
 from amane.compilation.archive import read_archived_pages
 from amane.compilation.auto import is_due
 from amane.compilation.avbase import AvbaseWork, WorkRef
-from amane.compilation.lookup import Query, plan_lookups, run_lookups
+from amane.compilation.lookup import Query, plan_lookups, run_lookups, unchecked_members
 from amane.compilation.models import LibraryFilm
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.net.errors import FailureReason, SourceError
@@ -51,6 +51,44 @@ def test_plan_adds_unknown_owners_of_library_films() -> None:
         AvbaseWork("ZZZ-9", "", parents=(WorkRef("QQQ-1"),)),
     ]
     assert terms(plan_lookups(films("AAA-001"), works, {}, now=NOW)) == [("OFJE-300", False)]
+
+
+def test_plan_looks_up_listed_members_first() -> None:
+    """名单里的片查到发售日才能下结论, 排在片库影片之前, 片库里有的也一样; 已知的与别名不查."""
+    listed = tuple(WorkRef(number) for number in ("ETQR-1", "ETQR-2", "BBB-1", "ETQR-3"))
+    works = [AvbaseWork("BAZX-1", "", children=listed), AvbaseWork("ETQR-2", "")]
+    library = films("BAZX-001", "ETQR-003", "AAA-001", "AAA-002", "AAA-003")
+    assert terms(plan_lookups(library, works, {}, now=NOW)) == [("ETQR-1", False), ("ETQR-003", False), ("AAA", True)]
+    assert unchecked_members(library, works, {"ETQR-1"}) == {"etqr3": "ETQR-003"}
+
+
+def test_member_known_only_from_another_studio_is_still_looked_up() -> None:
+    works = [
+        AvbaseWork("BAZX-1", "", children=(WorkRef("OKS-1", "a"), WorkRef("OKS-2", "a"))),
+        AvbaseWork("OKS-1", "b"),
+        AvbaseWork("OKS-2", "a"),
+    ]
+    assert unchecked_members(films("BAZX-001"), works, ()) == {"oks1": "OKS-1"}
+
+
+def test_plan_leaves_held_numbers_alone() -> None:
+    listed = (WorkRef("ETQR-1"), WorkRef("ETQR-2"), WorkRef("BBB-001"))
+    works = [
+        AvbaseWork("BAZX-1", "", children=listed, parents=(WorkRef("OFJE-1"), WorkRef("OFJE-2"))),
+        AvbaseWork("CCC-1", "", children=(WorkRef("DDD-1"), WorkRef("DDD-2"))),
+    ]
+    held = {"ETQR-2", "BBB-001", "OFJE-2", "CCC-001"}
+    queries = plan_lookups(films("BAZX-001", "BBB-001", "CCC-001"), works, {}, now=NOW, held=held)
+    assert terms(queries) == [("ETQR-1", False), ("OFJE-1", False)]
+
+
+def test_plan_skips_paging_when_the_label_is_longer_than_the_list() -> None:
+    library = films("IPTD-001", "IPTD-002", "IPTD-999")
+    assert terms(plan_lookups(library, [], {}, now=NOW)) == [
+        ("IPTD-001", False),
+        ("IPTD-002", False),
+        ("IPTD-999", False),
+    ]
 
 
 @pytest_asyncio.fixture
@@ -94,10 +132,10 @@ async def test_lookup_failures(store: CompilationStore, answer: str | Exception,
 @pytest.mark.asyncio(loop_scope="function")
 async def test_lookup_limit_finishes_the_label_it_started(store: CompilationStore) -> None:
     client = FakeClient({"AAA": page("AAA-9"), "AAA&page=2": page("AAA-8")})
-    queries = [Query("AAA", frozenset({"none"}), paged=True), Query("BBB-1", frozenset({"y"}))]
+    queries = [Query("AAA", frozenset({"aaa1", "aaa2"}), paged=True), Query("BBB-1", frozenset({"y"}))]
     report = await run_lookups(client, store, queries, limit=1)  # type: ignore[arg-type]
-    assert client.asked == ["AAA", "AAA&page=2", "AAA&page=3"]
-    assert (report.requests, report.pending) == (3, 1)
+    assert client.asked == ["AAA", "AAA&page=2"], "翻到要找的部数还没找齐就停, 剩下的逐部查"
+    assert (report.requests, report.pending) == (2, 1)
     assert set(await store.lookups()) == {"AAA"}
 
 

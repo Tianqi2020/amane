@@ -166,9 +166,10 @@ def handler(
 
 
 async def test_handler_recomputes_even_when_the_site_is_unavailable(repo: Repository, tmp_path: Path) -> None:
-    clips = await add(repo, "BAZX-268")
+    clips = await add(repo, "BAZX-268", release="2021-01-15")
     store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
-    await store.put_works([merged("BAZX-268", "ETQR-1", "ETQR-2")])
+    dated = [AvbaseWork(number, "", release="2020-12-18", fetched_at="2026-01-01") for number in ("ETQR-1", "ETQR-2")]
+    await store.put_works([merged("BAZX-268", "ETQR-1", "ETQR-2"), *dated])
     await store.close()
     outcome = await handler(repo, tmp_path).handle(CompilationSyncPayload())
     assert outcome.success and outcome.result is not None
@@ -187,10 +188,34 @@ async def test_handler_when_disabled_or_without_data_dir(repo: Repository, tmp_p
 async def test_handler_looks_up_the_library_then_its_containers(repo: Repository, tmp_path: Path) -> None:
     await add(repo, "SSIS-001")
     client = FakeClient({"SSIS-001": page("SSIS-1", parents=["OFJE-300"]), "OFJE-300": page("OFJE-300")})
-    for expected in (["SSIS-001"], ["SSIS-001", "OFJE-300"], ["SSIS-001", "OFJE-300"]):
+    for _ in range(2):
         outcome = await handler(repo, tmp_path, client).handle(CompilationSyncPayload())
-        assert outcome.success
-        assert client.asked == expected
+        assert outcome.result is not None
+        assert (client.asked, outcome.result.pending) == (["SSIS-001", "OFJE-300"], 0)
+
+
+async def test_direction_is_settled_by_the_dates_of_the_listed_films(repo: Repository, tmp_path: Path) -> None:
+    """名单里的片都查到发售日之后才贴标签; 后来剪出来的不算收录."""
+    dvd, original = await add(repo, "BAZX-268"), await add(repo, "VDD-107")
+    dates = {"old": "Fri Dec 18 2020 09:00:00 GMT+0900", "new": "Fri Oct 04 2024 09:00:00 GMT+0900"}
+    client = FakeClient(
+        {
+            "BAZX-268": page("BAZX-268", children=["ETQR-1", "ETQR-2"], released="Fri Jan 15 2021 09:00:00 GMT+0900"),
+            "VDD-107": page("VDD-107", children=["CLO-2", "CLO-51"], released="Fri Jul 31 2015 09:00:00 GMT+0900"),
+            **{number: page(number, released=dates["old"]) for number in ("ETQR-1", "ETQR-2")},
+            **{number: page(number, released=dates["new"]) for number in ("CLO-2", "CLO-51")},
+        }
+    )
+    await run(repo, merged("VDD-107", "CLO-2", "CLO-51"))
+    assert await tags_of(repo, original) == ["短片合并"], "只照名单算会贴错"
+    await handler(repo, tmp_path, client, lookup_requests=2).handle(CompilationSyncPayload())
+    assert len(client.asked) == 2
+    assert (await tags_of(repo, dvd), await tags_of(repo, original)) == ([], []), "短片的发售日还没查到"
+    outcome = await handler(repo, tmp_path, client).handle(CompilationSyncPayload())
+    assert outcome.result is not None
+    assert (outcome.result.requests, outcome.result.pending) == (4, 0)
+    assert await tags_of(repo, dvd) == ["短片合并"]
+    assert await tags_of(repo, original) == []
 
 
 @pytest.mark.parametrize(
@@ -241,6 +266,32 @@ async def test_held_films_are_neither_looked_up_nor_tagged(repo: Repository, tmp
     await run(repo, merged("BAZX-268", "ETQR-1", "ETQR-2"))
     assert (await repo.compilation_view(held)).film is not None
     assert await tags_of(repo, held) == []
+
+
+async def test_without_lookup_the_list_is_taken_as_it_is(repo: Repository, tmp_path: Path) -> None:
+    film = await add(repo, "BAZX-268")
+    store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
+    await store.put_works([merged("BAZX-268", "ETQR-1", "ETQR-2")])
+    await store.close()
+    for lookup, tags in ((True, []), (False, ["短片合并"])):
+        await handler(repo, tmp_path, lookup=lookup).handle(CompilationSyncPayload(online=False))
+        assert await tags_of(repo, film) == tags
+
+
+async def test_result_is_kept_while_the_film_is_held(repo: Repository) -> None:
+    """不留着的话, 恢复处理后就不知道「合集」标签是这里加的, 再也去不掉."""
+    film = await add(repo, "ONEX-077")
+    await add(repo, "MDTM-729")
+    works = merged("ONEX-077", "MDTM-729", "MDTM-734")
+    await run(repo, works)
+    await repo.add_processing_holds([HoldEntry("ONEX-077")])
+    await run(repo)
+    assert await tags_of(repo, film) == ["合集"]
+    [hold] = await repo.list_processing_holds()
+    assert hold.id is not None
+    await repo.release_processing_hold(hold.id, "test")
+    await run(repo)
+    assert await tags_of(repo, film) == []
 
 
 async def test_edit_updates_the_tag(repo: Repository) -> None:
