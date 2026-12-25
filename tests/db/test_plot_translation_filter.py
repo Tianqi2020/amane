@@ -96,3 +96,19 @@ async def test_untranslated_means_should_have_been_translated_and_was_not(repo: 
     listed, _ = await repo.list_metadata(plot_translation=PlotTranslationFilter.UNTRANSLATED, limit=100)
     assert {m.number for m in listed} == _MORE_UNTRANSLATED
     assert {f.number for f in await repo.list_untranslated_plot_files()} == _MORE_UNTRANSLATED
+
+
+@pytest.mark.parametrize(
+    ("plot", "untranslated"),
+    [
+        ("A story about a girl who moves to the city.", True),
+        ("Sho", True),  # 没有汉字假名的拉丁文字, 再短也算英文原文
+        ("VR 作品的中文简介", False),
+        ("story " * 10 + "三上悠亚", True),  # 拉丁字母远多于汉字与假名
+        ("story " * 10 + "这是已经翻译好的中文简介, 只夹了一段英文宣传语.", False),
+        ("抱歉，我无法翻译这段内容。", True),
+        ("12345 !!", False),
+    ],
+)
+def test_python_rule_latin_and_refusal_branches(plot: str, untranslated: bool) -> None:
+    assert plot_is_untranslated(plot) is untranslated

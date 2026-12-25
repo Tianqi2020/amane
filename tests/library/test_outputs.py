@@ -24,7 +24,6 @@ from amane.library.outputs import (
     OutputOwner,
     OutputQuery,
     OutputsStore,
-    film_number_reader,
     infer_kind,
     normalize_path,
     output_key,
@@ -988,7 +987,27 @@ async def test_existing_rows_without_a_number_are_filled_from_the_film(
             record_write(root / name)
     assert [r["number"] for r in current(store)] == [None, None, None]  # 以前写下的样子
 
-    store.number_source = film_number_reader(tmp_path / "amane.db")
-    assert store.fill_missing_numbers() == 1
+    assert store.fill_missing_numbers(tmp_path / "amane.db") == 1
     assert [r["number"] for r in current(store)] == ["ZZN-002", None, None]
-    assert store.fill_missing_numbers() == 0
+    assert store.fill_missing_numbers(tmp_path / "amane.db") == 0
+
+
+@pytest.mark.asyncio
+async def test_number_backfill_reads_the_main_db_once_however_many_films(
+    store: OutputsStore, root: Path, tmp_path: Path, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    films = [await repo.upsert_metadata(number=f"ZZN-{n:03}") for n in (11, 12, 13)]
+    for i, metadata_id in enumerate([f.id for f in films] + [999998, 999999]):
+        (root / f"{i}.nfo").write_text("<movie/>", encoding="utf-8")
+        with output_owner(metadata_id=metadata_id):
+            record_write(root / f"{i}.nfo")
+    opened: list[str] = []
+    real = sqlite3.connect
+    monkeypatch.setattr(
+        outputs_module.sqlite3, "connect", lambda db, *a, **k: (opened.append(str(db)), real(db, *a, **k))[1]
+    )
+    monkeypatch.setattr(outputs_module, "NUMBER_FILL_BATCH", 2)  # 分批写也要补全
+
+    assert store.fill_missing_numbers(tmp_path / "amane.db") == 3
+    assert [r["number"] for r in current(store)] == ["ZZN-011", "ZZN-012", "ZZN-013", None, None]
+    assert len([db for db in opened if "amane.db" in db]) == 1

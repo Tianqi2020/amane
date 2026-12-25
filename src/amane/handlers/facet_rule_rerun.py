@@ -208,14 +208,16 @@ class FacetRuleRerun:
             await mark_rerun(store, ids, run_id=run_id, task_id=task_id)
 
     async def _queue_refetch(self, ids: Collection[str]) -> None:
-        """(fork) 刚记完的影片登记里要联网补取的兜底来源: 给等它名单的片各排一次只补这个站的刮削 只排一次: 排过的 (中断后再走到) 不重排."""
+        """(fork) 刚记完的影片登记里要联网补取的来源: 给相关的片 (等它名单的, 或实体发售日取自它的) 各排一次只补这个站的刮削.
+        只排一次: 排过的 (中断后再走到) 不重排."""
         for change in self._all:
             if change.id not in ids:
                 continue
             if change.refetch and await self._repo.rerun_groups(REFETCH_SOURCE, [change.id]):
                 continue
             for site in change.refetch:
-                films = await self._repo.films_waiting_for_cast_list(site)
+                pick = self._repo.films_dated_by if change.refetch_dated else self._repo.films_waiting_for_cast_list
+                films = await pick(site)
                 tasks = [
                     (
                         TaskType.SCRAPE,
@@ -233,7 +235,7 @@ class FacetRuleRerun:
                 ]
                 if tasks:
                     await self._repo.create_rerun_group(REFETCH_SOURCE, [change.id], tasks, priority=BACKFILL_PRIORITY)
-                    logger.info("cast list refetch queued", rule_change=change.id, site=site, films=len(tasks))
+                    logger.info("rule refetch queued", rule_change=change.id, site=site, films=len(tasks))
 
     async def _advance_movies(self, store: LineageStore, done: set[str]) -> set[str]:
         """记下已经重算并采用完的影片登记; 还有剩的就排重算. 返回这次记下的. 调用时没有离线重算与采用在跑."""
