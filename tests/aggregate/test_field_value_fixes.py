@@ -244,10 +244,10 @@ async def test_links_of_a_rescue_snapshot_read_but_not_used(release: str, linked
         cache = {**cache, **result.raw, **result.identity_raw}
 
 
-@pytest.mark.parametrize(("title", "linked"), [("同じ作品の題名", True)])
+@pytest.mark.parametrize(("title", "linked"), [("同じ作品の題名", True), ("【AIリマスター版】同じ作品の題名", False)])
 @pytest.mark.asyncio
 async def test_links_of_a_rescue_snapshot_first_fetched_online(title: str, linked: bool) -> None:
-    """库里没有快照、兜底站这次联网才取到且没被采用: 当场就记链接, 之后两次重算结果一样."""
+    """库里没有快照、兜底站这次联网才取到且没被采用: 当场就记链接, 之后两次重算结果一样; 重制版的兜底站快照不补记."""
     routes = defaultdict(lambda: [SiteName.DMM, SiteName.JAVBUS, SiteName.WAYBACK_DMM])
     own = {"release": "2020-01-10", "runtime": 120, "studio": "甲社", "actors": ["青木一子"]}
     fetched = _meta(title, **own, source_url="https://example.invalid/kept", external_id="kept-1")
