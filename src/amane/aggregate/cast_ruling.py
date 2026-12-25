@@ -95,9 +95,10 @@ class PagePerson:
     costars: tuple[str, ...] = ()
     """她自己页面上本片那一条写的共演者."""
     years_after: int = 0
+    """本片比她库里别的片 (不含资料页补进的) 最晚一部晚了多少年, 年代没有对不上时为 0 (``db.repos.costars.ERA_GAP_YEARS``)."""
     birthday: str = ""
     same_work: bool = False
-    """本片比她库里别的片 (不含资料页补进的) 最晚一部晚了多少年, 年代没有对不上时为 0 (``db.repos.costars.ERA_GAP_YEARS``)."""
+    """她页面上有发行日与片名都和本片一致的作品: 同番号另一部片的反证不算她的."""
 
 
 @dataclass
