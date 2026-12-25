@@ -244,13 +244,19 @@ def resale(number: str, children: str = "", *, actors: tuple[str, ...] = ("乙",
     return replace(work(number, children, title=title), actors=actors)
 
 
-def listed_again(page: AvbaseWork | None, *, pending: bool = False, **own_list: str) -> Judgment:
+def listed_again(
+    page: AvbaseWork | None, *others: AvbaseWork, pending: bool = False, own_parent: str = "", **own_list: str
+) -> Judgment:
     """较早的 SHKD-703 把较晚的 ATKD-424 写成 children; 另一部合集的名单里有 ATKD-424."""
     films = [film(1, "SHKD-703", release="2016-07-07", actors=("乙",)), film(2, "SABA-1", release="2022-01-01")]
     works = [
-        dated("SHKD-703", ATKD_424="2020-11-07", ATKD_500="2021-06-01", OTHER_1="", OTHER_2="", **own_list),
+        replace(
+            dated("SHKD-703", ATKD_424="2020-11-07", ATKD_500="2021-06-01", OTHER_1="", OTHER_2="", **own_list),
+            parents=tuple(WorkRef(number) for number in own_parent.split()),
+        ),
         dated("SABA-1", ATKD_424="2020-11-07", ATKD_9="2020-01-01"),
         *([page] if page is not None else []),
+        *others,
     ]
     return judge(films, works, unchecked={number_key("OTHER-1")} if pending else ())
 
@@ -273,6 +279,20 @@ def test_later_listed_work_is_an_alias_only_when_its_page_looks_like_a_resale(
     links = {link.source_number: link for link in listed_again(page).links}
     number = "SHKD-703" if owner is not None else "ATKD-424"
     assert links[number].source_id == owner
+
+
+@pytest.mark.parametrize(
+    ("claimant", "owner"),
+    [("ABP-643", None), ("SHKD-703", 1), ("ATKD-500", 1)],
+    ids=["别的作品写它是自己的合集", "本片写的", "本片名单里的写的"],
+)
+def test_work_named_as_parent_by_others_is_not_an_alias(claimant: str, owner: int | None) -> None:
+    if claimant == "SHKD-703":
+        result = listed_again(resale("ATKD-424"), own_parent="ATKD-424")
+    else:
+        result = listed_again(resale("ATKD-424"), work(claimant, parents="ATKD-424"))
+    number = "SHKD-703" if owner is not None else "ATKD-424"
+    assert {link.source_number: link.source_id for link in result.links}[number] == owner
 
 
 @pytest.mark.parametrize(
@@ -371,6 +391,37 @@ def test_near_dates_from_the_listed_side(owned: bool) -> None:
     assert 2 not in by_id(result), "短片不是从合集重新剪辑的"
     [link] = [link for link in result.links if link.source_id == 2]
     assert (link.compilation_number, link.compilation_id) == ("BAZX-1", 1 if owned else None)
+
+
+def test_later_short_is_a_recut_when_the_list_does_not_count() -> None:
+    """名单里两条都是这部短片的番号, 不算收录; 票数为正也仍按重新剪辑."""
+    films = [film(2, "ORETD-2", release="2021-01-16", runtime=40), film(1, "BAZX-1", release="2021-01-15", runtime=240)]
+    films += [film(n, f"BAZX-{n - 1}", release="2021-01-15") for n in (3, 4)]
+    works = [
+        dated("BAZX-1", ORETD_1=BEFORE, ORETD_2="2021-01-16"),
+        dated("BAZX-2", ORETD_3=BEFORE, ORETD_4=BEFORE),
+        dated("BAZX-3", ORETD_5=BEFORE, ORETD_6=BEFORE),
+        work("ORETD-2", "ORETD-1", parents="BAZX-1", release="2021-01-16"),
+    ]
+    assert by_id(judge(films, works, unchecked=()))[2].kind is CompilationKind.RECUT
+
+
+@pytest.mark.parametrize("parents", ["", "SABA-1"], ids=["从名单", "两边都写了"])
+@pytest.mark.parametrize(
+    ("runtime", "kind"),
+    [(100, CompilationKind.RECUT), (240, None), (None, None)],
+    ids=["明显更短", "长度相近", "不知道片长"],
+)
+def test_list_resolving_to_one_film_is_a_recut_only_when_much_shorter(
+    runtime: int | None, kind: CompilationKind | None, parents: str
+) -> None:
+    films = [film(1, "VDD-107", release="2015-01-01", runtime=240), film(2, "SABA-1", runtime=runtime)]
+    clips = {"CLO_2": "2017-01-01", "CLO_51": "2017-01-01"}
+    original = replace(dated("VDD-107", **clips), parents=tuple(WorkRef(number) for number in parents.split()))
+    works = [original, dated("SABA-1", **clips), resale("CLO-2"), resale("CLO-51")]
+    result = judge(films, works, unchecked=())
+    assert {item.metadata_id: item.kind for item in result.films} == ({2: kind} if kind else {})
+    assert [(link.compilation_id, link.source_id) for link in result.links] == ([(2, 1)] if kind else [])
 
 
 def test_members_without_a_date() -> None:
