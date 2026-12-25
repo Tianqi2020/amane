@@ -756,6 +756,7 @@
       "backup": "Backup before backfill: {{path}}"
     },
     "sourcesPagesCheck": {
+      "rescrapeSubmitted": "Queued {{num}} film(s) for re-scrape",
       "totals": "{{category}} {{value}}",
       "category": {
         "hash_only_unchanged": "Hash only (content unchanged, normal)",

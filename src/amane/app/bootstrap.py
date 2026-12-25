@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..agent import AgentService, ResultCache
+from ..api.support.inline_task import cancel_inline_tasks  # (fork)
 from ..build_info import code_version
 from ..cloud115.connection import ConnectionHub  # (fork)
 from ..cloud115.jobs.service import JobService  # (fork)
@@ -204,6 +205,7 @@ class AppSession:
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
         begin_sweep_shutdown()  # 此后结束的整理不再安排清理; 已在跑的等 stop_workers 之后再取消
+        await cancel_inline_tasks(self.runtime.repo)  # (fork) 请求内转后台的计算; 残留行由 stop_workers 清扫
         await self.runtime.event_bus.close_all()
         if self._emitter_task is not None:
             self._emitter_task.cancel()

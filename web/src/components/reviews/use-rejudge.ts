@@ -64,10 +64,11 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** 等预估任务结束并取出预估 (行多的预估放在任务里做, 见后端 ``ASYNC_PREVIEW_ROWS``). 有出口: 整体超时、排队太久、任务不见了、组件卸载. */
+/** 等预估任务结束并取出预估 (慢的预估转成任务接着算, 见后端 ``ASYNC_PREVIEW_SECONDS``); ``onWait`` 报已等秒数. 有出口: 整体超时、排队太久、任务不见了、组件卸载. */
 async function waitForPreviewTask(
   taskId: number,
   signal: AbortSignal,
+  onWait: (seconds: number) => void,
   pollMs = POLL_MS,
 ): Promise<RejudgePreviewItem> {
   const started = Date.now();
@@ -91,6 +92,7 @@ async function waitForPreviewTask(
     if (task.status === "queued" && waited > PREVIEW_MAX_QUEUED_MS)
       throw new PreviewWaitError("queued");
     if (waited > PREVIEW_MAX_WAIT_MS) throw new PreviewWaitError("timeout");
+    onWait(Math.round(waited / 1000));
     await sleep(pollMs, signal);
   }
 }
@@ -136,6 +138,9 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
   /** 用户点掉了「撤销本次」入口的任务 (再次执行时设成新任务前的值). */
   const [dismissedTask, setDismissedTask] = useState<number | null>(null);
 
+  /** 预估转后台之后已等的秒数; 没有在等时为 null. */
+  const [backgroundSeconds, setBackgroundSeconds] = useState<number | null>(null);
+
   // 组件卸载时停止等预估任务 (不留着无限轮询).
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -147,14 +152,16 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
         body: { dry_run: true, metadata_ids: metadataIds, all_samples: allSamples },
       });
       if (res.data?.preview != null) return res.data.preview;
-      // 待审行很多时预估改在任务里做 (只读): 等它结束, 结果里带预估.
+      // 慢的预估转成任务接着算 (只读): 等它结束, 结果里带预估.
       if (res.data?.preview_task_id != null) {
         abortRef.current?.abort();
         abortRef.current = new AbortController();
-        return await waitForPreviewTask(res.data.preview_task_id, abortRef.current.signal);
+        const { signal } = abortRef.current;
+        return await waitForPreviewTask(res.data.preview_task_id, signal, setBackgroundSeconds);
       }
       throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
     },
+    onSettled: () => setBackgroundSeconds(null),
     onSuccess: (p) => {
       setError(null);
       setPreview(p);
@@ -283,6 +290,7 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
     preview,
     error,
     estimating: estimateMutation.isPending,
+    backgroundSeconds,
     /** 提交后到任务结束: 按钮保持忙碌, 防止重复提交. */
     running:
       executeMutation.isPending ||
