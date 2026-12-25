@@ -1,4 +1,4 @@
-// (fork) 下载列表的「进行中 / 已结束」记住上次的选择 (R-58).
+// (fork) 下载列表的「进行中 / 已结束」记住上次的选择.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";

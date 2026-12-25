@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..handlers.missing_files import HoldReason, MissingVerdict, RemovalBasis, judge_missing, removal_limit
 from ..handlers.scrape import alert_sink
 from ..library.watch_suspension import get_watch_suspension
@@ -89,6 +90,7 @@ class RemovalQueue:
         self._pending.pop(library_id, None)
         self._recent.pop(library_id, None)
         self._clear_alert(library_id)
+        failures.ok(f"removals:{library_id}")  # (fork)
 
     def waiting(self, library_id: int) -> set[str]:
         entry = self._pending.get(library_id)
@@ -123,12 +125,19 @@ class RemovalQueue:
         entry.checking = batch
         try:
             kept, held = await self._check(library_id, batch)
-        except Exception:
+        except Exception as exc:
             logger.exception("missing file check failed, will retry", library_id=library_id)
             kept, held = batch, entry.held
+            error = exc
+        else:
+            error = None
         entry.checking = set()
         if self._pending.get(library_id) is not entry:
             return  # 核对期间库被移除
+        if error is None:  # (fork)
+            failures.ok(f"removals:{library_id}")
+        else:
+            failures.note(f"removals:{library_id}", "移走文件的核对一直失败, 库里可能还列着已经不在的文件", error)
         entry.paths |= kept
         if not entry.paths:
             del self._pending[library_id]

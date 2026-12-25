@@ -228,7 +228,7 @@ def test_full_name_credit_is_replaced_when_two_sites_write_the_same_other_person
 
 
 def test_one_listing_page_is_enough_when_nothing_speaks_against_it():
-    """只有一个站写的演员可以用 (B-25); 有反证的进待审或结案并写明, 不能没有下文."""
+    """只有一个站写的演员可以用; 有反证的进待审或结案并写明, 不能没有下文."""
     sources = {"dmm": ["青空一花"]}
     page = [PagePerson("山川三奈", ("avwiki_perfect",))]
     taken = _rule(["青空一花"], sources, pages=page)

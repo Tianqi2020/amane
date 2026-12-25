@@ -725,7 +725,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 kept = existing.get(name)
                 if kept is not None and kept[0] is not None and name not in wanted:
                     wanted[name] = (kept[0], dict(kept[1] or {}))
-            # (fork) Q169: 这个拉丁写法在别的站快照里还写给了别的牌子的片 = 写法对应不止一个牌子, 规则只按牌子编号套用.
+            # (fork) 这个拉丁写法在别的站快照里还写给了别的牌子的片 = 写法对应不止一个牌子, 规则只按牌子编号套用.
             for item in analysis.side:
                 if item.name in wanted and unicodedata.normalize("NFKC", item.name).isascii():
                     wanted[item.name][1]["ids_only"] = True

@@ -521,7 +521,7 @@ async def test_single_source_value_is_replaced_by_a_near_new_value_or_by_two_agr
 async def test_user_keeping_the_library_value_makes_it_count_as_a_vote(repo: Repository) -> None:
     """待审里点「保留库里现值」= 人工审定: 记依据, 之后这个值算一票 (单一新来源与它平票, 差得多就不覆盖).
 
-    两边取同一档的来源: 档次不同时 (审计第三轮) 直接按档次自动定, 不再进待审."""
+    两边取同一档的来源: 档次不同时直接按档次自动定, 不再进待审."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="av_league")
     await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)

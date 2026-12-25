@@ -1,4 +1,4 @@
-"""(fork) 第二次复审发现的问题各一条回归."""
+"""(fork) 直接合并、部分恢复、恢复后再编辑时的撤销."""
 
 import asyncio
 import importlib

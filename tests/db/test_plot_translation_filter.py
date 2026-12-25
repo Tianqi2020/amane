@@ -69,7 +69,7 @@ async def test_list_ids_takes_plot_translation(repo: Repository) -> None:
     assert len(await repo.list_metadata_ids(plot_translation=PlotTranslationFilter.EMPTY)) == 2
 
 
-# (fork) 审计翻译组 1、2: 判断的是「该译而没译成」, 不只看假名
+# (fork) 判断的是「该译而没译成」, 不只看假名
 _EN = "Mau is a newcomer who is nervous about her very first shoot in the studio today."
 _MORE: dict[str, str] = {
     "PT-EN": _EN,

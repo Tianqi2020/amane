@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import i18n from "@/i18n";
 import { translationFailureLine } from "@/lib/translation-failure-line";
 
-// (fork) 审计翻译组 4、5: 任务失败明细显示说明, 不显示英文代号.
+// (fork) 任务失败明细显示说明, 不显示英文代号.
 describe.each([
   ["zh-CN", "架空: 模型输出不可用 (空、与原文相同或仍是原文语言)", "名: 没有译文"],
   ["en", "架空: ", "名: "],

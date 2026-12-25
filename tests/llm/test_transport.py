@@ -78,7 +78,7 @@ async def test_other_services_use_the_proxy(servers: tuple[Server, Server], base
 def test_configured_timeout_is_the_one_the_sdk_uses(
     api_type: ApiType, seconds: float, sdk_retries_timeouts: bool
 ) -> None:
-    """(fork) 正好 5 秒是传输客户端自带的默认值, SDK 据此改用自己的 600 秒 (审计翻译组 3)."""
+    """(fork) 正好 5 秒是传输客户端自带的默认值, SDK 据此改用自己的 600 秒."""
     model = build_model(
         api_type,
         base_url="http://127.0.0.1:1/v1",

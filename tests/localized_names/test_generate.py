@@ -490,7 +490,7 @@ async def test_load_mdcx_refresh(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_machine_failure_records_why_not_empty(repo: Repository, data_dir: Path) -> None:
-    """(fork) 超时就记超时, 不记成「empty」(审计翻译组 4)."""
+    """(fork) 超时就记超时, 不记成「empty」."""
 
     class Timeouts(FakeTranslator):
         async def translate_name(

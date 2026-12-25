@@ -1,4 +1,4 @@
-"""(fork) 审计翻译组 1: 库里已经写进去的拒答句, 由现成的重译机制认出来并重做 (手改、锁定的不动)."""
+"""(fork) 库里已经写进去的拒答句, 由现成的重译机制认出来并重做 (手改、锁定的不动)."""
 
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ async def test_stored_tagline_refusal_is_redone(repo: Repository) -> None:
 
 
 async def test_tagline_timeout_is_recorded_as_timeout(repo: Repository) -> None:
-    """(fork) 审计翻译组 4 的同类: 一句话介绍超时也记成超时, 不记「输出不可用」."""
+    """(fork) 一句话介绍超时也记成超时, 不记「输出不可用」."""
     actor_id = await _actor(repo, "Slow", None)
     actor = await repo.get_actor(actor_id)
     assert actor is not None

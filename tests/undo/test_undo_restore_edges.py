@@ -1,4 +1,4 @@
-"""(fork) 审核发现的问题各一条回归."""
+"""(fork) 撤销与恢复的边界情形."""
 
 import asyncio
 import json
