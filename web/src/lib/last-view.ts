@@ -11,7 +11,12 @@
  */
 import type { AnyRouter } from "@tanstack/react-router";
 import type { NavListDefaults } from "@/lib/nav-defaults";
-import { type PageRule, type ParamKind, REMEMBERED_PAGES } from "@/lib/last-view-pages";
+import {
+  type PageRule,
+  type ParamKind,
+  REMEMBERED_PAGES,
+  SECTION_PAGES,
+} from "@/lib/last-view-pages";
 import { useUIStore } from "@/stores/ui";
 
 declare module "@tanstack/react-router" {
@@ -34,19 +39,41 @@ interface PageMatch {
   rule: PageRule;
 }
 
-function matchPage(pathname: string): PageMatch | null {
-  const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+function trimSlash(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+}
+
+function matches(pattern: string, path: string): boolean {
+  const wanted = pattern.split("/");
   const segments = path.split("/");
+  return (
+    wanted.length === segments.length &&
+    wanted.every((part, i) => (part.startsWith("$") ? segments[i] !== "" : part === segments[i]))
+  );
+}
+
+function matchPage(pathname: string): PageMatch | null {
+  const path = trimSlash(pathname);
   for (const [pattern, rule] of Object.entries(REMEMBERED_PAGES)) {
-    const wanted = pattern.split("/");
-    if (
-      wanted.length === segments.length &&
-      wanted.every((part, i) => (part.startsWith("$") ? segments[i] !== "" : part === segments[i]))
-    ) {
-      return { pattern, path, rule };
-    }
+    if (matches(pattern, path)) return { pattern, path, rule };
   }
   return null;
+}
+
+/** 进了某个页签页: 记下它是所属那一项上次停留的页签. */
+function recordSection(pathname: string): void {
+  const path = trimSlash(pathname);
+  for (const [entry, members] of Object.entries(SECTION_PAGES)) {
+    if (members.some((pattern) => matches(pattern, path))) write(`section${entry}`, { path });
+  }
+}
+
+/** 侧栏 `entry` 这一项上次停留在哪个页签页; 没记过返回 null. */
+export function sectionTarget(entry: string): string | null {
+  const members = SECTION_PAGES[entry];
+  const { path } = read(`section${entry}`);
+  if (members === undefined || typeof path !== "string") return null;
+  return members.some((pattern) => matches(pattern, path)) ? path : null;
 }
 
 function read(scope: string): SearchBag {
@@ -282,6 +309,7 @@ export function installLastView(router: AnyRouter): void {
       recordChange(path, last.search, search);
     }
     last = { path, search };
+    recordSection(path);
   });
 
   onEntry = (location, preload) => {

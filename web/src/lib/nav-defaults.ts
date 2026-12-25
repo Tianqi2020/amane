@@ -45,7 +45,6 @@ export const feedsListDefaultsSchema = feedsSearchSchema.omit({
   group: true,
   q: true,
   page: true,
-  nodedupe: true,
 });
 
 export type MetaListDefaults = z.infer<typeof metaListDefaultsSchema>;
