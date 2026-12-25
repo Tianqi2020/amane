@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
-from .. import task_issues, task_outcome  # (fork)
+from .. import failures, task_issues, task_outcome  # (fork)
 from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
@@ -355,6 +355,7 @@ class AsyncWorker:
                 raise
             except Exception as e:
                 logger.error("worker main loop crashed, restarting", delay=delay, exc_info=e)
+                failures.note("worker_loop", "任务队列一直出错, 排队的任务可能没在跑", e)  # (fork)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(self._stop_signal.wait(), delay)
                 delay = min(delay * 2, LOOP_RESTART_MAX_DELAY)
@@ -568,6 +569,7 @@ class AsyncWorker:
             # 未暂停且有空闲容量时认领
             if not self._paused and self._has_capacity():
                 task = await self._claim(exclude, fair_slots=fair_slots)
+                failures.ok("worker_loop")  # (fork) 认领恢复了
                 if task is not None:
                     if self._start_interval > 0 and task.type not in exempt:
                         self._next_claim_at = time.monotonic() + self._start_interval
