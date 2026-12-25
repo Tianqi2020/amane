@@ -1058,3 +1058,22 @@ class TestNamedRescueSites:
             )
         assert len(sgw.fetch_calls) == asked
         assert _names(result) == [A, B]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("named", [(), (SGW,)])
+    async def test_named_cast_site_is_checked_when_the_film_is_there_for_another_reason(
+        self, named: tuple[str, ...]
+    ) -> None:
+        """缺剧照进第三段、两个来源名单一致 (没判缺口): 点名站多列的人当次就核对; 没点名时只拿剧照, 名单照旧不看."""
+        main = _dmm(A, B).model_copy(update={"extrafanart": [], "plot": None})
+        second = _film(actors=_f(A, B), plot="あらすじ")
+        sgw = MockCrawler(_film(actors=_f(A, B, C), extrafanart=["http://sgw/e.jpg"]))
+        with asked_rescue_sites(named):
+            result = await _run(
+                {DMM: MockCrawler(main), DB: MockCrawler(second), BUS: MockCrawler(second), SGW: sgw},
+                [SGW],
+                rescue_fields={SGW: [MetadataField.ACTORS, MetadataField.EXTRAFANART]},
+            )
+        assert len(sgw.fetch_calls) == 1
+        assert _names(result) == [A, B]
+        assert (C in _costars(result)) is bool(named)

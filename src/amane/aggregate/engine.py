@@ -4451,7 +4451,8 @@ async def _collect_rescue(
     allowed_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
     trigger_by_key: dict[SourceKey, list[str]] = {}
     asked: list[FetchNode] = []
-    # (fork) 任务点名的站一定要问: 下面「用不着问」的各条都不适用于它 (结果照旧过身份核对, 只补空字段)
+    # (fork) 任务点名的站一定要问: 下面「用不着问」的各条都不适用于它. 结果照旧过身份核对; 补字段只补空的, 但它给的日期照样参与计票,
+    # 剧照排在最后备用. 能给演员的点名站一并核对名单 (问到了就当次核对, 不等下次重算).
     named = _ASKED_RESCUE.get()
     for node in kept:
         if only_costar and node.site in ARCHIVE_RESCUE_SITES and node.site not in named:
@@ -4491,6 +4492,9 @@ async def _collect_rescue(
                 continue
             # (fork) 简介为空时也补简介: 这页就是文件对应的 MGS 配信版 (含特典) 的商品页, 简介比旧 NFO 里存的更可靠 (旧 NFO 不是真源); 其它字段只供核对.
             wanted = frozenset({MetadataField.RUNTIME}) | (wanted & {MetadataField.PLOT})
+        if node.site in named and MetadataField.ACTORS in allowed[node.site]:  # (fork)
+            wanted = wanted | {MetadataField.ACTORS}
+            state.costar_triggered = True
         if not wanted and node.site not in named and not (is_on_demand and (identity_wanted or stale_wanted)):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
             # (fork) 按需站只记报告, 不动 ``state.fetched``: 旧快照留在 usable 与 raw 里由 ``_freeze_unrequested_on_demand`` 冻结
@@ -4797,7 +4801,8 @@ async def _collect_rescue(
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.SKIPPED, FILLED_BY_EARLIER)
             current().debug("rescue source skipped: filled by earlier round", site=node.site, number=query.number)
             continue
-        wanted_by_key[key] = frozenset(allowed[node.site] & now_empty)
+        cast = {MetadataField.ACTORS} if node.site in named else set()  # (fork) 同第一轮
+        wanted_by_key[key] = frozenset(allowed[node.site] & (now_empty | cast))
         run_late.append(node)
     if run_late:
         await _run_round(run_late, copy.deepcopy(state.result))
