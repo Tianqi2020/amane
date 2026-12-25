@@ -161,8 +161,8 @@ class LogQueue:
         """从标准库的退出清单里摘掉原处理器: ``logging.shutdown`` 会逐个加锁再 flush, 会一直等卡住的写线程放锁.
         用了标准库的内部清单, 因为没有公开接口能只让它跳过某个处理器; 这几个处理器随进程退出, 不 flush 不再多丢什么."""
         targets = [front.target for _, front in self._installed]
-        with logging._lock:  # type: ignore[attr-defined]
-            logging._handlerList[:] = [ref for ref in logging._handlerList if ref() not in targets]  # type: ignore[attr-defined]
+        with logging._lock:  # ty: ignore[missing-attribute]
+            logging._handlerList[:] = [ref for ref in logging._handlerList if ref() not in targets]  # ty: ignore[missing-attribute]
 
 
 _current: LogQueue | None = None
