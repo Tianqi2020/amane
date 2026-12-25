@@ -8,7 +8,13 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.enums import Language, MetadataField
 from amane.llm.segments import split_segments
-from amane.llm.translation_check import blocking_reason, check_translation, japanese_sentences
+from amane.llm.translation_check import (
+    blocking_reason,
+    check_translation,
+    japanese_sentences,
+    opening_readings,
+    restore_reading,
+)
 from amane.llm.translator import LLMTranslator, asking_from
 
 ZH = Language.ZH_CN
@@ -130,3 +136,60 @@ async def test_invented_age_is_never_adopted() -> None:
     model, users = _model(lambda user, count: GOOD.replace("25岁", "65岁"))
     assert await LLMTranslator(model, rate_limit=1000).translate(SOURCE, ZH, MetadataField.PLOT) is None
     assert len(users) == 2
+
+
+_BIO = "春陽 モカ（はるひ モカ、2002年5月27日 - ）は、日本のAV女優。"
+
+
+@pytest.mark.parametrize(
+    ("translated", "code"),
+    [
+        ("春阳茉香（春阳 茉香，2002年5月27日—）是日本AV女优。", "reading_rewritten"),
+        ("春阳茉香（Haruhi Moka，2002年5月27日—）是日本AV女优。", "reading_rewritten"),
+        ("春陽 モカ（日语：はるひ モカ，2002年5月27日—）是日本AV女优。", "label_added"),
+    ],
+)
+def test_bio_reading_and_added_label_are_flagged(translated: str, code: str) -> None:
+    issues = check_translation(translated, _BIO, Language.ZH_CN, bio=True)
+    assert [(i.code, i.blocking) for i in issues] == [(code, False)]
+
+
+@pytest.mark.parametrize(
+    ("translated", "source"),
+    [
+        ("春陽 モカ（はるひ モカ，2002年5月27日—）是日本AV女优。", _BIO),
+        ("春陽 モカ（2002年5月27日—）是日本AV女优。", _BIO),
+        ("春陽 モカ（生年月日2002年5月27日）是日本AV女优。", _BIO),
+        ("春陽 モカ（原名：春春，2002年5月27日）是日本AV女优。", _BIO),
+        (
+            "2012年1月13日，以某某之名出道。所属事务所为Lucent（卢森特）。",
+            "2012年1月13日、デビュー。所属はLucent(ルーセント)。",
+        ),
+        ("所属事务所为Lucent（卢森特）。", "事務所。Lucent(ルーセント)。"),
+    ],
+)
+def test_bio_parentheses_that_are_not_a_rewritten_reading(translated: str, source: str) -> None:
+    codes = {i.code for i in check_translation(translated, source, Language.ZH_CN, bio=True)}
+    assert "reading_rewritten" not in codes
+
+
+def test_rewritten_reading_is_put_back_only_when_the_place_is_certain() -> None:
+    assert (
+        restore_reading("春阳茉香（春阳 茉香，2002年5月27日）是女优。", _BIO)
+        == "春阳茉香（はるひ モカ，2002年5月27日）是女优。"
+    )
+    assert restore_reading("春阳茉香（日语：春阳茉香）是女优。", _BIO) == "春阳茉香（はるひ モカ）是女优。"
+    assert restore_reading("春阳茉香，女优（春阳 茉香）。", _BIO) is None
+    assert restore_reading("春陽 モカ（はるひ モカ）是女优。", _BIO) is None
+    assert opening_readings("所属は「Lucent(ルーセント) Production」。") == []
+
+
+def test_one_character_nickname_in_chinese_counts_as_rewritten() -> None:
+    assert "name_rewritten" in _codes("我侵犯了他的妻子铃小姐。", "俺はアイツの嫁、すずさんを犯した。")
+
+
+@pytest.mark.parametrize(
+    "source", ["ごっくん好き。", "まっさんと遊ぶ。", "がん様のご命令。", "ひっさつくん登場。", "これまでに様々な内容。"]
+)
+def test_words_ending_like_an_honorific_are_not_names(source: str) -> None:
+    assert "name_rewritten" not in _codes("这位美丽小姐登场。", source)
