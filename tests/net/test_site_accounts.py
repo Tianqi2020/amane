@@ -24,7 +24,7 @@ from amane.enums import BrowserMode
 from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters, WebClient
-from amane.net.proxy_pool import BLOCK_LADDER, ExitHealth, ExitRouter
+from amane.net.proxy_pool import BLOCK_LADDER, ExitHealth, ExitLease, ExitRouter
 from amane.net.site_accounts import CHALLENGE_REST_S, AccountPicker
 from amane.net.site_session import SessionStore, account_bound, bound_session
 from tests.helpers import stub_web_session
@@ -107,7 +107,9 @@ class Rig:
         assert router is not None
         self.router = router
         self.store.exit_wait = router.account_wait
-        self.web = WebClient(limiters=limiters, exit_router=router, sessions=self.store, max_retries=0)
+        self.web = WebClient(
+            proxy=self.hot.network.proxy, limiters=limiters, exit_router=router, sessions=self.store, max_retries=0
+        )
         if self.stubbed:
             stub_web_session(self.monkeypatch, self.web, self.site)
         self.client = HttpClient(self.web, sessions=self.store).for_source(
@@ -381,6 +383,80 @@ async def test_swapped_exits_are_refused_by_the_old_stack_for_both_accounts(rig:
     assert rig.site.calls == []
 
 
+@pytest.mark.asyncio
+async def test_request_queued_before_the_exit_changed_is_not_sent(rig: Rig) -> None:
+    """两个账号互换出口时, 已经选好出口、在限速桶前排队的请求: 轮到时 cookie 是新的, 不能还从旧出口发出."""
+    permit = ExitLease.permit
+
+    async def swapped_while_waiting(lease: ExitLease) -> None:
+        rig.monkeypatch.setattr(ExitLease, "permit", permit)
+        rig.site_config.update(proxy_exits=["b"], cookie={LOGIN: "MAIN-NEW"})
+        rig.build({"b": {"exits": ["main"], "cookie": {LOGIN: "B-NEW"}}})
+        await permit(lease)
+
+    for key in ("javdb", "javdb@b"):
+        rig.site_config["proxy_exits"] = ["main"]
+        rig.build({"b": _account()})
+        old = rig.client
+        rig.monkeypatch.setattr(ExitLease, "permit", swapped_while_waiting)
+        with account_bound(key), pytest.raises(ExitsUnavailable):
+            await old.get_html(f"https://{HOST}/search")
+    assert rig.site.calls == []
+
+
+class _Browser:
+    def __init__(self) -> None:
+        self.proxies: list[str | None] = []
+
+    async def get_page(self, _url: str, *, proxy: str | None, **_kwargs: Any) -> tuple[str, None]:
+        self.proxies.append(proxy)
+        return OK_PAGE.decode(), None
+
+
+@pytest.mark.parametrize(
+    ("site", "network", "exits", "expected"),
+    [
+        pytest.param({"proxy": B_EXIT}, {}, ["b"], MAIN_EXIT, id="站点代理是另一个账号的出口"),
+        pytest.param({}, {"proxy": B_EXIT}, ["global"], MAIN_EXIT, id="另一个账号走全局代理"),
+        pytest.param({"proxy_exits": [], "use_proxy": False}, {}, ["b"], None, id="主账号直连"),
+        pytest.param(
+            {"proxy_exits": [], "use_proxy": False},
+            {"proxy": B_EXIT},
+            ["b"],
+            "refused",
+            id="直连但浏览器只能走全局代理",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_browser_uses_the_exit_of_the_primary_account(
+    monkeypatch: pytest.MonkeyPatch,
+    site: dict[str, Any],
+    network: dict[str, Any],
+    exits: list[str],
+    expected: str | None,
+) -> None:
+    rig = Rig(monkeypatch, {"b": _account(exits=exits)}, use_browser=BrowserMode.ALWAYS, **site)
+    rig.build({"b": _account(exits=exits)}, **network)
+    browser = _Browser()
+    monkeypatch.setattr(rig.client, "_browser", browser)
+    with account_bound("javdb"):
+        if expected == "refused":
+            with pytest.raises(SourceError, match="browser unavailable"):
+                await rig.client.get_html(f"https://{HOST}/search")
+        else:
+            await rig.client.get_html(f"https://{HOST}/search")
+    assert browser.proxies == ([] if expected == "refused" else [expected])
+    assert rig.site.calls == []
+
+    old = rig.client  # 主账号换了出口: 旧网络栈的渲染也不发
+    rig.site_config.update(proxy_exits=["c"], use_proxy=True)
+    rig.build({"b": _account(exits=exits)}, **network)
+    with account_bound("javdb"), pytest.raises(ExitsUnavailable):
+        await old.get_html(f"https://{HOST}/search")
+    assert len(browser.proxies) == (0 if expected == "refused" else 1)
+
+
 # ---- 主账号的出口与没有其他账号时一致 ----
 
 
@@ -541,3 +617,25 @@ def test_account_that_cannot_send_does_not_keep_the_site_available(rig: Rig) -> 
     assert rig.store.open_accounts("javdb") == [] and "javdb" in unavailable_sites_of(rig.store, None)
     rig.build({"b": _account(exits=["gone"])})
     assert rig.store.accounts("javdb") == [main] and "javdb" in unavailable_sites_of(rig.store, None)
+
+
+def test_primary_whose_exit_is_cooling_does_not_keep_the_site_available(rig: Rig) -> None:
+    rig.build({"b": _account(daily_limit=1)})
+    other = rig.store.get("javdb@b")
+    assert other is not None
+    other.hits.append(rig.wall[0])
+    assert "javdb" not in unavailable_sites_of(rig.store, None)
+    rig.health.cool(rig.router.account_exits["javdb"], HOST, 600)
+    assert "javdb" in unavailable_sites_of(rig.store, None)
+
+
+def test_late_answer_for_a_deleted_account_is_not_saved_into_its_namesake(rig: Rig) -> None:
+    sent = rig.store.next_seq()
+    rig.build({})
+    rig.build({"b": _account("OTHER")})
+    with account_bound("javdb@b"):
+        rig.store.observe(f"https://{HOST}/", sent, ["_jdb_session=B-LATE; path=/"])
+        rig.store.trip_login("javdb@b", seq=sent)
+    fresh = rig.store.get("javdb@b")
+    assert fresh is not None and fresh.values["_jdb_session"] == "OTHER-SESSION" and not fresh.login_lost
+    assert rig.writes == []

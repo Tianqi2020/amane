@@ -5218,7 +5218,8 @@ def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) 
     for old, new in list(pairs):  # (fork) 多账号站的其他账号各有自己的 cookie
         if isinstance(old, dict) and isinstance(new, dict):
             accounts, saved = new.get("accounts") or {}, old.get("accounts") or {}
-            pairs.extend((saved.get(name), account) for name, account in accounts.items())
+            if isinstance(accounts, dict) and isinstance(saved, dict):
+                pairs.extend((saved.get(name), account) for name, account in accounts.items())
     for old, new in pairs:
         if not isinstance(old, dict) or not isinstance(new, dict):
             continue

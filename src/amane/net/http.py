@@ -709,6 +709,10 @@ class WebClient:
         reason = FailureReason.ACCOUNT_SUSPENDED if detail == ACCOUNT_SUSPENDED_DETAIL else FailureReason.RATE_LIMITED
         raise _SkippedRequest(reason, url=url, detail=detail)
 
+    @property
+    def has_global_proxy(self) -> bool:  # (fork)
+        return bool(self._proxy)
+
     def _proxy_for(self, host: str | None) -> str | None:
         """该 host 实际使用的代理: 站点级设定优先, 含显式直连 (值为 ``None``)."""
         if host in self._proxy_overrides:
@@ -958,6 +962,8 @@ class WebClient:
                         self._buckets.sent(*bucket)
                         bucket = None
                     self._gate_request(url, host)
+                    if lease is not None:  # (fork)
+                        lease.confirm()
                     # 序号在占到名额、取完许可之后、合并 cookie 之前领: 排队期间用户导入了新 cookie 的话, 这次请求带的是新值, 它的应答也该被认.
                     issued = self._sessions.next_seq() if self._sessions is not None else 0
                     last_send_seq.set(issued)

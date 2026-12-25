@@ -118,7 +118,6 @@ from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
-from ..scheduler.site_hold import session_unavailable  # (fork)
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
@@ -498,17 +497,12 @@ def unavailable_sites_of(
         held |= exit_health.paused_sites()
     if sessions is None:
         return held
-    wall = sessions.wall_clock()
     return held | {
         site
         for site, session in sessions.sessions().items()
-        # (fork) 多账号: 别的账号能用就不算 (它们不经浏览器); 主账号没登录时不分刮削, 只看别的账号
-        if not any(s is not session for s in sessions.open_accounts(site))
-        and (
-            session not in (sessions.accounts(site) or [session])
-            or session_unavailable(session, wall)
-            or (browser is not None and browser.paused(site))
-        )
+        # (fork) 多账号: 有一个账号能用就不算; 浏览器只给主账号用, 它暂停时别的账号照常
+        if not (usable := sessions.open_accounts(site))
+        or (usable == [session] and browser is not None and browser.paused(site))
     }
 
 

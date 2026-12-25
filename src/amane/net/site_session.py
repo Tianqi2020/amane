@@ -420,7 +420,7 @@ def account_bound(key: str) -> Generator[None]:
 
 
 LONG_EXIT_WAIT = 30.0
-"""(fork) 其他账号的出口要等超过这么久时, 不当作能用的账号 (与 ``proxy_pool.ALL_COOLING_WAIT_MAX`` 相同)."""
+"""(fork) 多账号站: 账号的出口要等超过这么久时, 不当作能用的账号 (与 ``proxy_pool.ALL_COOLING_WAIT_MAX`` 相同)."""
 
 
 @dataclass(slots=True)
@@ -462,7 +462,7 @@ class SessionStore:
         self._disabled: set[str] = set()
         """``_removed`` 里只是停用的: 再启用时接着用同一个会话 (请求记录、停用时间、还没写回设置的 cookie). 删掉的同名重建算新账号."""
         self.exit_wait: Callable[[str], float] | None = None
-        """(fork) 其他账号的出口还要等多少秒才能用 (``ExitRouter.account_wait``), 建网络栈时接上."""
+        """(fork) 多账号站的账号的出口还要等多少秒才能用 (``ExitRouter.account_wait``), 建网络栈时接上."""
         self.account_use = AccountUse()
         """(fork) 多账号: 各账号正在绑定的刮削数与最近一次被选的时间 (``net/site_accounts.py``)."""
         self._known: dict[str, _Cookies] = {}
@@ -510,13 +510,9 @@ class SessionStore:
         return self.exit_wait(key) if self.exit_wait is not None else 0.0
 
     def open_accounts(self, site: str) -> list[SiteSession]:
-        """(fork) 现在能发请求的账号: 没停用、没掉登录、预算没用完; 其他账号的出口还要等很久 (``LONG_EXIT_WAIT``) 的不算."""
+        """(fork) 现在能发请求的账号: 没停用、没掉登录、预算没用完, 多账号站的出口也不用等很久 (``LONG_EXIT_WAIT``)."""
         now = self.wall_clock()
-        return [
-            s
-            for s in self.accounts(site)
-            if s.blocked(now) is None and (ACCOUNT_SEP not in s.site or self._exit_wait(s.site) <= LONG_EXIT_WAIT)
-        ]
+        return [s for s in self.accounts(site) if s.blocked(now) is None and self._exit_wait(s.site) <= LONG_EXIT_WAIT]
 
     def sync(
         self,
@@ -593,6 +589,8 @@ class SessionStore:
         self._disabled.discard(key)
         if session is None:
             session = self._sessions[key] = SiteSession(key, values, expires, domains=site_domains)
+            if old is not None:  # 删掉后同名重建: 原来那个账号还没回来的应答不认
+                session.floor = session.login_floor = self.last_seq
             if names is not None:
                 session.login_names = names
             self._apply_state(session)

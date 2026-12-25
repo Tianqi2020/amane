@@ -419,6 +419,11 @@ class ExitLease:
         """限速许可: ``scope=site`` 取整站的限速器, ``scope=exit`` 取本出口组的."""
         await self.router.limiter(self).acquire()
 
+    def confirm(self) -> None:
+        """马上要发出时再核对一次: 排队期间设置里给账号换了出口就不发 (见 ``ExitRouter._bound_exit``)."""
+        if self.plan.accounts:
+            self.router.bound_exit(self.host)
+
     def ok(self) -> None:
         self.router.health.succeed(self.spec, self.host)
         if self.plan.accounts:
@@ -664,6 +669,11 @@ class ExitRouter:
             with queue_wait():
                 await asyncio.sleep(wait)
         raise _cooling_error(host, 0.0, down=down)
+
+    def bound_exit(self, host: str | None) -> ExitSpec | None:
+        """(fork) 多账号站: 当前刮削绑定的账号的出口 (不能用时抛 ``ExitsUnavailable``); 别的站为 ``None``."""
+        plan = self.plan_for(host)
+        return self._bound_exit(plan, host) if plan is not None and plan.accounts and host is not None else None
 
     def _bound_exit(self, plan: SitePlan, host: str) -> ExitSpec:
         """(fork) 当前刮削绑定的账号的出口; 没绑定 (连通性检查、不经刮削入口的请求等) 走主账号的.

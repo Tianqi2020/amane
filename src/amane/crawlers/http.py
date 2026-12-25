@@ -870,7 +870,7 @@ class HttpClient:
                     data=data,
                     cookies=self._merge_cookies(url, cookies),
                     timeout=timeout,
-                    proxy=self._browser_proxy,
+                    proxy=self._render_proxy(url),
                     scope=self._scope(
                         url
                     ),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
@@ -957,7 +957,7 @@ class HttpClient:
                     timeout=timeout if timeout is not None else self._browser_timeout,
                     # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
                     network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
-                    proxy=self._browser_proxy,
+                    proxy=self._render_proxy(url),
                 )
         if html is None:
             raise RequestError(
@@ -1009,11 +1009,22 @@ class HttpClient:
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
 
+    def _render_proxy(self, url: str) -> str | None:
+        """浏览器取这一页走的代理: 站点代理 (``None`` = 全局代理). (fork) 多账号站走主账号现在的出口: 站点代理可能正是别的账号的出口."""
+        router = getattr(self._web, "exit_router", None)
+        spec = router.bound_exit(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
+        if spec is None:
+            return self._browser_proxy
+        if spec.proxy is None and self._web.has_global_proxy:  # 浏览器不给代理就走全局代理, 不能直连
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
+        return spec.proxy
+
     @asynccontextmanager
     async def _render_slot(self, url: str) -> AsyncGenerator[None]:
         """渲染占的并发名额 (先过该主机的独占段); 通道对象没有 ``slot`` / ``host_exclusive`` (测试替身) 时不占."""
         if self._session is not self._own_session:  # (fork) 浏览器走主账号的代理: 别的账号的登录态不能从那里发
             raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
+        self._render_proxy(url)  # 走不了主账号的出口时不排队
         slot = getattr(self._web, "slot", None)
         manager: Any = slot(url) if callable(slot) else None
         if manager is None or not hasattr(manager, "__aenter__"):
