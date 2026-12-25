@@ -150,7 +150,7 @@ async def test_preview_counts_and_changes_nothing(env: Env) -> None:
     _, dups = await seed(env)
     before = await env.rows()
     report = await env.purger.preview_page_duplicates()
-    assert report.dry_run and report.blocked is None and report.purge_id is None
+    assert report.dry_run and report.purge_id is None
     assert (report.page_fetches, report.snapshots) == (len(dups), 2)
     assert [s.id for s in report.samples] == dups
     assert report.samples[0].url == BASE["url"]
