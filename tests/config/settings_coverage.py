@@ -434,9 +434,6 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_post_batch_dedup.py::test_switch_off_does_not_trigger",
         "tests/scheduler/test_post_batch_dedup.py::test_finished_batch_queues_director_actor_dedup_and_site_id_merge",
     ),
-    "facet_dedup.llm_auto_merge_kinds": (
-        f"{_FACET_DEDUP}::test_llm_groups_never_auto_merge_whatever_kinds_are_configured",
-    ),
     "facet_dedup.actor_single_source_min": (
         "tests/handlers/test_actor_stage_name.py::test_single_source_with_one_film_merges_and_records_basis",
         "tests/aggregate/test_actor_dup.py::test_single_source_with_cross_credit_is_strong",
@@ -664,9 +661,6 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "actor_scraping.birthday_placeholder_min_count": (
         "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
-    ),
-    "actor_scraping.identity_min_foreign_films": (
-        "tests/aggregate/test_actor_identity_rules.py::test_official_conflict_ratio_decides_foreign_and_is_configurable",
     ),
     "actor_scraping.identity_foreign_conflict_ratio": (
         "tests/aggregate/test_actor_identity_rules.py::test_official_conflict_ratio_decides_foreign_and_is_configurable",
@@ -1054,6 +1048,8 @@ EXEMPT: dict[str, str] = {
     "actor_scraping.dmm_affiliate_id": "(预留) DMM アフィリエイト API 的 affiliate_id: 同上, 目前没有读取它的代码分支.",
     "scraping.content_routes_seen": "内部记录 (界面隐藏): 用户见过的默认影片来源, 只决定新增默认站是否并入已落盘的 content_routes; 行为见 tests/config/test_new_default_merge.py.",
     "actor_scraping.profile_sites_seen": "内部记录 (界面隐藏): 用户见过的默认演员资料来源, 只决定新增默认站是否并入已落盘的 profile_sites; 行为见 tests/config/test_new_default_merge.py.",
+    "facet_dedup.llm_auto_merge_kinds": "已停用 (界面隐藏, 只为兼容旧设置): 大模型分出的组一律进审核页, 改它没有行为差别 (tests/handlers/test_facet_dedup.py 有断言).",
+    "actor_scraping.identity_min_foreign_films": "已停用 (界面隐藏, 只为兼容旧设置): 现按官方出演者名单的冲突比例判, 这个部数没有读取点.",
     "facet_dedup.llm_auto_merge_kinds_seen": "内部记录 (界面隐藏): 用户见过的默认自动合并分类, 只决定新增默认分类是否并入已落盘的 llm_auto_merge_kinds; 行为见 tests/config/test_new_default_merge.py.",
     "scraping.rescue_routes_seen": "内部记录 (界面隐藏): 用户见过的默认兜底站, 只决定新增默认站是否并入已落盘的 rescue_routes; 行为见 tests/config/test_rescue_routes_seen.py.",
     "network.max_clients": "连接池容量, 只影响并发连接数上限, 不改变任何请求的结果; 界面隐藏, 仅供 config.toml 调优.",

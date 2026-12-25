@@ -67,7 +67,10 @@ async def semantic_diagnostics(runtime: RuntimeDep) -> SemanticDiagnosticsRespon
 
 @router.post("/release")
 async def release_semantic(runtime: RuntimeDep) -> SemanticStatusResponse:
-    """释放内存里的向量索引与两个塔; 下次检索重新装载. 内存紧张时手动触发, 不影响库内向量."""
+    """释放内存里的向量索引与两个塔; 下次检索重新装载. 内存紧张时手动触发, 不影响库内向量.
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
+    """
     service = runtime.semantic
     if service is None:
         return SemanticStatusResponse()

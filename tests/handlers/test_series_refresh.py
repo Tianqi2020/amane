@@ -348,7 +348,7 @@ async def test_failed_refresh_is_recorded_and_others_continue(repo: Repository) 
         assert catalog is not None
         if catalog.refresh_error:
             errors.append(catalog.refresh_error)
-    assert errors == ["DMM 请求失败: 超时"]
+    assert errors == ["DMM 请求失败: 请求超时"]  # (fork) 原因用中文说法
 
 
 @pytest.mark.asyncio(loop_scope="function")

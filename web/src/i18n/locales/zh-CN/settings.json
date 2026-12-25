@@ -1830,10 +1830,12 @@
               "genre": "仅 <genre>",
               "tag": "仅 <tag>",
               "none": "不写"
-            }
+            },
+            "description": "这一类的值写进 NFO 的哪个元素; 选「不写」就不写这一类"
           },
           "template": {
-            "label": "写法"
+            "label": "写法",
+            "description": "标签文字的写法, {value} 代表该类的值; 留空不写"
           }
         },
         "hints": {
@@ -1943,7 +1945,8 @@
         "description": "同时运行的 claude 进程数 (1–16)"
       },
       "cli_timeout": {
-        "label": "claude 超时 (秒)"
+        "label": "claude 超时 (秒)",
+        "description": "单次 claude 调用的超时 (秒)"
       },
       "cli_workdir": {
         "label": "claude 工作目录",
@@ -2930,7 +2933,8 @@
             "wikidata": "Wikidata",
             "wikipedia": "wikipedia"
           }
-        }
+        },
+        "description": "演员资料来源的顺序: 单一来源的字段按它依次填空. 只列演员资料来源"
       },
       "profile_sites_seen": {
         "label": "已见过的默认项（内部记录） · profile_sites",
@@ -2995,7 +2999,8 @@
             "low": "低可信",
             "wiki": "Wikipedia / Wikidata"
           }
-        }
+        },
+        "description": "生日来源的可信度档次, 由高到低: 片商官方 > 本人账号 > 事务所官网 > DMM 女优档案 > 高可信 > 低可信 > 百科. 先比档次, 同档按独立来源多数; 抄录站与被抄的站算一票; 表里没有的站按低可信"
       },
       "image_sites": {
         "label": "头像来源优先级",
@@ -3006,7 +3011,8 @@
           "options": {
             "gfriends": "gfriends"
           }
-        }
+        },
+        "description": "头像来源的顺序, 优先于资料来源附带的图. 只列演员头像来源"
       },
       "download_images": {
         "label": "下载头像",
@@ -3419,7 +3425,7 @@
       },
       "llm_auto_merge_kinds": {
         "label": "大模型自动合并的分类",
-        "description": "大模型分出的重名组允许自动合并的分类; 不在其中的 (默认只有标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+        "description": "(已停用) 大模型分出的重名组一律进审核页",
         "$": {
           "options": {
             "studio": "制作商",
@@ -4490,7 +4496,8 @@
           "original": "原名",
           "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
           "zh_any": "中文版 (含机翻)"
-        }
+        },
+        "description": "NFO 里的片名写原名还是中文版; 写中文版时 originaltitle 仍写日文原名"
       },
       "nfo_actors": {
         "label": "演员",
@@ -4507,7 +4514,8 @@
           "original": "原名",
           "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
           "zh_any": "中文版 (含机翻)"
-        }
+        },
+        "description": "NFO 里的系列名 (含合集名) 写原名还是中文版"
       },
       "nfo_studio": {
         "label": "片商",
@@ -4515,7 +4523,8 @@
           "original": "原名",
           "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
           "zh_any": "中文版 (含机翻)"
-        }
+        },
+        "description": "NFO 里的片商名写原名还是中文版"
       },
       "nfo_publisher": {
         "label": "厂牌",
@@ -4523,7 +4532,8 @@
           "original": "原名",
           "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
           "zh_any": "中文版 (含机翻)"
-        }
+        },
+        "description": "NFO 里的厂牌名写原名还是中文版"
       },
       "display_names": {
         "label": "演员 / 系列 / 片商 / 厂牌",
@@ -4531,7 +4541,8 @@
           "dual": "中文和原名都显示",
           "zh": "只显示中文 (没有时显示原名)",
           "original": "只显示原名"
-        }
+        },
+        "description": "界面上演员、系列、片商、厂牌的名字怎么显示; 只影响显示, 不影响查找与 NFO"
       },
       "display_title": {
         "label": "片名",
@@ -4554,23 +4565,28 @@
         "$": {
           "label": "网站",
           "parallel": {
-            "label": "多线程"
+            "label": "多线程",
+            "description": "开: 几部作品同时下图; 关: 一部一部下"
           },
           "workers": {
-            "label": "同时下几部"
+            "label": "同时下几部",
+            "description": "开了多线程时同时下几部"
           },
           "interval": {
             "label": "等待方式",
             "options": {
               "fixed": "固定",
               "random": "随机"
-            }
+            },
+            "description": "每张图下载前固定等待, 还是在下限与上限之间随机等"
           },
           "interval_s": {
-            "label": "等待秒数 (随机时是下限)"
+            "label": "等待秒数 (随机时是下限)",
+            "description": "每张图下载前等几秒; 随机时是下限"
           },
           "interval_max_s": {
-            "label": "随机上限秒数"
+            "label": "随机上限秒数",
+            "description": "随机等待时的上限秒数; 固定等待时不用"
           }
         }
       }

@@ -203,6 +203,8 @@ async def lineage_site_gaps_rescrape(
     """只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
 
     站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``). 账号被临时停用期间直接拒绝 (409).
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
     """
     session = runtime.sessions.get(req.site) if runtime.sessions is not None else None
     if runtime.sessions is not None and runtime.sessions.open_accounts(req.site):

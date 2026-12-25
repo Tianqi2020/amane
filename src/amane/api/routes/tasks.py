@@ -448,7 +448,10 @@ async def _set_held_types(config: ConfigDep, types: list[TaskType], *, hold: boo
 async def hold_task_types(
     req: Annotated[TaskWorkerHoldRequest, Body(...)], runtime: RuntimeDep, config: ConfigDep
 ) -> TaskWorkerResponse:
-    """挡住这些类型 (不再认领, 已在跑的不受影响); 落盘到配置, 与 PATCH /config 一致."""
+    """挡住这些类型 (不再认领, 已在跑的不受影响); 落盘到配置, 与 PATCH /config 一致.
+
+    (fork) 只给程序 / 脚本用 (界面用设置与任务页的放行), 界面没有入口.
+    """
     await _set_held_types(config, req.types, hold=True)
     return _worker_state(runtime, config)
 

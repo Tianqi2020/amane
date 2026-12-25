@@ -444,5 +444,9 @@
   },
   "pages": {
     "data": "Logs, and what the app stores itself: usage and cleanup, recycle bin, where values came from, recompute with new rules"
+  },
+  "settingsForm": {
+    "changedElsewhere": "Just changed elsewhere: {{names}}. Saving keeps the values on this page.",
+    "nameSeparator": ", "
   }
 }

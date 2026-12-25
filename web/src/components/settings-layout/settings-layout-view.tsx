@@ -266,6 +266,7 @@ function BlockForm({
           saving={saving}
           serverErrors={serverErrors}
           savedAt={saved?.section === block.section ? saved.at : undefined}
+          deepPatch
           advancedKeys={block.advanced}
           advancedLabel={label.advanced}
           onDirtyChange={onDirtyChange}

@@ -137,6 +137,7 @@ export function SiteAccountForm({
         saving={saving}
         serverErrors={errors}
         savedAt={savedAt}
+        deepPatch
       />
       <Group>
         <Button

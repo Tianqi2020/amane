@@ -54,6 +54,7 @@ export function SiteCredentialsForm({
       saving={saving}
       serverErrors={errors}
       savedAt={savedAt}
+      deepPatch
     />
   );
 }

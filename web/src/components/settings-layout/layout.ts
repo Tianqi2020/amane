@@ -321,7 +321,6 @@ export const SETTINGS_LAYOUT = [
             section: "actor_scraping",
             title: "actorIdentity",
             fields: [
-              "identity_min_foreign_films",
               "identity_foreign_conflict_ratio",
               "identity_female_only_sites",
               "identity_ts_genres",

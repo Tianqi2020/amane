@@ -247,6 +247,11 @@ class UnresolvedSeries:
     checked_at: datetime
 
 
+def _shrunk(before: int, kept: int) -> bool:
+    """(fork) 这次一览里原有作品不到一半 (且少了不止一部)."""
+    return before - kept >= 2 and kept * 2 < before
+
+
 def _listings(row: SeriesCatalogWork) -> dict[str, bool]:
     """(fork) 作品的 ``listed_on``; 迁移前的旧行为空时按「来自 DMM」补上."""
     return dict(row.listed_on) if row.listed_on else {WorkSource.DMM.value: row.in_source}
@@ -487,6 +492,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 session, [*(r.number for r in existing_rows), *(w.number for w in works)]
             )
             await self._consolidate_works(session, existing_rows, library)
+            # (fork) 这次之前该网站列出的作品, 用来认「一览突然少了很多」
+            listed_before = [row for row in existing_rows if _listings(row).get(site.value)]
             existing = {row.number: row for row in existing_rows}
             by_cid = {row.content_id.lower(): row for row in existing_rows if row.content_id}
             by_key = unique_by_key(existing_rows)
@@ -539,6 +546,11 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     row.actors = row.actors or work.actors
                 _set_listed(row, site, listed=True)
                 session.add(row)
+            # (fork) 少了一半以上多半是来源给了残缺的一览: 不当成下架, 原清单保留并提醒 (阈值同备份的「少一半以上算变少」)
+            kept = sum(row.number in seen for row in listed_before)
+            shrunk = not partial and _shrunk(len(listed_before), kept)
+            if shrunk:
+                partial = True
             for number, row in list(existing.items()):
                 if not partial and number not in seen and _listings(row).get(site.value):
                     _set_listed(row, site, listed=False)
@@ -557,6 +569,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     catalog.name = name
             else:
                 catalog.mgstage_initialized = True
+            if shrunk:  # (fork)
+                catalog.refresh_error = f"{site.value.upper()} 这次只给出原有 {len(listed_before)} 部里的 {kept} 部, 多半是一览不全: 原清单保留"
             session.add(catalog)
             await session.commit()
             return added

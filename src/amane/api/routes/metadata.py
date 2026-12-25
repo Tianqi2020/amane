@@ -1203,7 +1203,10 @@ async def list_costars(metadata_id: int, repo: RepoDep) -> MetadataCostarsRespon
 
 @router.post("/{metadata_id}/costars/revoke")
 async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo: RepoDep) -> MetadataCostarsResponse:
-    """撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉."""
+    """撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉.
+
+    (fork) 只给程序 / 脚本用 (界面在影片页按记录撤回, 走 records 接口), 界面没有入口.
+    """
     if await repo.get_metadata(metadata_id) is None:
         raise HTTPException(status_code=404, detail="影片不存在")
     if not await repo.revoke_costar(metadata_id, req.name):

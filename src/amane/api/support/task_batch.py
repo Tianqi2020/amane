@@ -35,6 +35,14 @@ _ACTION_STATUSES: dict[TaskBatchAction, frozenset[TaskStatus]] = {
 }
 
 
+def _delete_note(retained: int, blocked_pending: int) -> str | None:
+    """(fork) 批量清除留下记录的原因: 两种原因都在时都说."""
+    notes = [RETAINED_TASK_NOTE] if retained else []
+    if blocked_pending:
+        notes.append(f"{blocked_pending} 条记录还有排队中或运行中的跟进任务, 等它们做完再清")
+    return "; ".join(notes) or None
+
+
 async def sources_live_since() -> datetime | None:
     """来源库开始实时记录刮削的时刻 (``SourcesStore.live_since``); 来源库没启用时为 ``None``. 批量清除判断刮削记录保留用."""
     store = sources_runtime.get_store()
@@ -237,7 +245,7 @@ async def _apply_found(
             skipped_other_descendants=blocked - blocked_pending - blocked_failed,
             skipped_retained=retained,
             skipped_translation_failed=kept_translation_failed,  # (fork)
-            note=RETAINED_TASK_NOTE if retained else None,
+            note=_delete_note(retained, blocked_pending),  # (fork)
             missing=missing,
         )
 

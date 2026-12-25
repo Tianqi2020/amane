@@ -536,7 +536,10 @@ async def resolve_image_review(
 ) -> ImageReviewResolveResponse:
     """选定一张封面 (写进影片并锁定封面字段, 海报按新封面重裁), 或保持现状 / 保留本地图; 都结案.
 
-    先在事务里认领这条待审 (还是待审才行, 并发的第二次得 409; 认领后是仍挡落盘的「处理中」), 再写影片数据, 最后结案; 写影片失败就把这条重开."""
+    先在事务里认领这条待审 (还是待审才行, 并发的第二次得 409; 认领后是仍挡落盘的「处理中」), 再写影片数据, 最后结案; 写影片失败就把这条重开.
+
+    (fork) 只给程序 / 脚本用 (界面按组处理), 界面没有入口.
+    """
     review = await repo.get_image_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="没有这条封面待审")

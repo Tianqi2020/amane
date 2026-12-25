@@ -46,6 +46,7 @@ function Harness({ onSave }: { onSave: (patch: Record<string, unknown>) => void 
         i18nPrefix="settings:fields"
         onSave={onSave}
         saving={false}
+        deepPatch
       />
     </>
   );
@@ -59,7 +60,7 @@ describe("设置表单: 删掉字典里的一条", () => {
     fireEvent.click(screen.getByText("别处加了一个"));
     fireEvent.submit(document.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() => expect(onSave).toHaveBeenCalled());
-    expect(onSave).toHaveBeenCalledWith({ exits: { a: null, b: entry("2") } });
+    expect(onSave).toHaveBeenCalledWith({ exits: { a: null } });
   });
 
   it("表单跟上了服务端的新值之后再删, 照常标成删除", async () => {
@@ -71,7 +72,7 @@ describe("设置表单: 删掉字典里的一条", () => {
     fireEvent.submit(document.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave).toHaveBeenCalledWith({
-      exits: { a: entry("1"), b: entry("2"), elsewhere: null },
+      exits: { elsewhere: null },
     });
   });
 });
