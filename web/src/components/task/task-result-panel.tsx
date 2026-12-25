@@ -3041,6 +3041,8 @@ function rescueNoteText(t: TFunction<"tasks">, note: RescueNote): string {
       return t("result.rescueNote.single_source", { field, site: chosen });
     case "actors_contradict":
       return t("result.rescueNote.actors_contradict", { values });
+    case "actors_replaced":
+      return t("result.rescueNote.actors_replaced", { values });
     case "field_disagreement":
       return t("result.rescueNote.field_disagreement", {
         field,

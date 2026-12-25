@@ -249,6 +249,7 @@
     "rescueNote": {
       "single_source": "{{field}}只有一个兜底来源 ({{site}}) 给出, 没有第二个来源印证, 已采用",
       "actors_contradict": "兜底来源给出的演员名单互相矛盾 (没有共同的名字), 都没采用: {{values}}",
+      "actors_replaced": "重刷失败后留着的旧演员名单, 被兜底来源取回的新名单换掉; 旧名单里新名单没有的: {{values}}",
       "field_disagreement": "兜底来源在「{{field}}」上互相不一致, 采用了 {{site}} 的 ({{values}})"
     },
     "actorAdded": "演员由多个来源合并补入: {{name}} (来自 {{sources}})",

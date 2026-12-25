@@ -260,8 +260,9 @@ class RescueSiteReport(BaseModel):
 class RescueNote(BaseModel):
     """第三段交叉验证的提示."""
 
-    kind: Literal["single_source", "actors_contradict", "field_disagreement"]
+    kind: Literal["single_source", "actors_contradict", "actors_replaced", "field_disagreement"]
     """``single_source`` 只有一个兜底来源给出 / ``actors_contradict`` 多个来源的演员名单没有共同的名字, 都没采用 /
+    ``actors_replaced`` 点名重刷退回的旧名单被兜底取回的新名单换掉 (``values``: 旧来源键 → 新名单没有的名字) /
     ``field_disagreement`` 多个来源互相不一致, 取了靠前的或多数一致的那一组."""
     field: str
     sites: list[str] = Field(default_factory=list)
@@ -275,11 +276,14 @@ class CostarEntry(BaseModel):
     """名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``)."""
 
     name: str
-    status: Literal["adopted", "source_gone", "pending"]
-    """``adopted`` 至少两个独立来源列了, 已补进名单 / ``pending`` 没补, 等人看."""
+    status: Literal["adopted", "source_gone", "withdrawn", "pending"]
+    """``adopted`` 至少两个独立来源列了, 已补进名单 / ``withdrawn`` 不收并结案 / ``pending`` 没补, 等人看."""
     reason: (
         Literal[
             "single_source",
+            "no_longer_conflict",
+            "superseded",
+            "unrevoked",
             "identity_ambiguous",
             "identity_suspect",
             "identity_confirmed",
@@ -293,11 +297,20 @@ class CostarEntry(BaseModel):
             "count_mismatch",
             "official_count_matched",
             "possible_rename",
+            "official_complete",
+            "mirror_only",
+            "same_person",
+            "replaced_by_full_name",
+            "unverified_credit",
+            "actor_pages",
+            "list_backed",
+            "mirror_unchecked",
+            "before_debut",
             "approved",
         ]
         | None
     ) = None
-    """``pending`` 的原因: 只有一个独立来源列了 / 名字在演员库里对应多个实体."""
+    """处置的依据; 取值就是 ``aggregate/rescue.CostarReason`` (对不齐时整个任务结果校验不过, 由测试守着)."""
     sources: list[str] = Field(default_factory=list)
     """给出他的来源键."""
     groups: list[str] = Field(default_factory=list)
