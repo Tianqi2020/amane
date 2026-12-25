@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...db.models import ReviewSuggestionKind
 
@@ -42,6 +42,8 @@ class ReviewSuggestionBatchList(BaseModel):
 
 
 class ReviewSuggestionBatchConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     ids: list[int] | None = Field(default=None, description="只处理其中仍是建议批量确认项的待审行; 不给为整批")
 
 

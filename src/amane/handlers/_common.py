@@ -23,7 +23,7 @@ from ..library.rules import media_file_size
 from ..media.video_probe import VideoSize, probe_video_size
 from ..observability import current, get_task_id
 from ..observability.provenance import ProvenanceStage, snapshots
-from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path
+from ..parsing import StereoFormat, effective_definition, effective_stereo_format, file_phase_from_path, parse_file_info
 from ..parsing.subtitle_language import SubtitleVerdict
 from ..utils.oshash import compute_oshash
 from ..utils.threads import existing_disk_path, in_thread
@@ -130,6 +130,15 @@ def scan_library(scan_dir: Path, *, recursive: bool, scan: LibraryScan) -> list[
     return hits
 
 
+def path_number(path: Path) -> str | None:
+    """(fork) 文件名解析出的番号; 解析不了为 ``None``."""
+    try:
+        return parse_file_info(str(path)).number
+    except Exception:  # 解析器认不出的怪名字不该挡住登记
+        logger.debug("cannot parse number", path=str(path), exc_info=True)
+        return None
+
+
 async def register_media_file(
     repo: Repository, library_id: int, path: Path, *, library: Library | None = None, scan_hit: LibraryHit | None = None
 ) -> MediaFile:
@@ -151,6 +160,7 @@ async def register_media_file(
     return await repo.create_media_file(
         library_id=library_id,
         path=str(path),
+        number=path_number(path),  # (fork) 成果清单等按它认片
         size=size,
         video_width=video_size.width if video_size is not None else None,
         video_height=video_size.height if video_size is not None else None,

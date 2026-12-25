@@ -13,7 +13,13 @@ interface TaskWarningItem {
   subject?: string;
   reason: string;
   count?: number;
+  /** 有 code 的按界面语言显示, 没有的直接显示 step / reason. */
+  code?: string;
+  params?: Record<string, string>;
 }
+
+type ImageKind = "cover" | "poster" | "stills";
+type ImageCause = "network" | "http" | "gone" | "broken" | "rejected" | "unknown";
 
 /** (fork) 「完成但有问题」: 任务做完了, 但某些步骤没做成 (步骤、对象、原因、次数). */
 export function TaskWarnings({ detail }: { detail: object }) {
@@ -34,6 +40,18 @@ export function TaskWarnings({ detail }: { detail: object }) {
   const task = detail as { id?: number; redo_available?: boolean; retried_by?: number | null };
   const items = (detail as { warnings?: TaskWarningItem[] }).warnings ?? [];
   if (items.length === 0) return null;
+  const textOf = (item: TaskWarningItem) => {
+    if (item.code !== "image_missing") return { step: item.step, reason: item.reason };
+    const { kind, cause, site, status, count } = item.params ?? {};
+    const why = t(`warnings.imageCause.${cause as ImageCause}`, { site, status });
+    return {
+      step: t(`warnings.imageStep.${kind as ImageKind}`),
+      reason:
+        kind === "stills"
+          ? t("warnings.imageCause.stillsCount", { reason: why, number: count })
+          : why,
+    };
+  };
   return (
     <Alert
       color="yellow"
@@ -45,9 +63,8 @@ export function TaskWarnings({ detail }: { detail: object }) {
         {items.map((item) => (
           <Text key={`${item.step}|${item.subject ?? ""}|${item.reason}`} size="xs">
             {t("warnings.item", {
-              step: item.step,
+              ...textOf(item),
               subject: item.subject || "-",
-              reason: item.reason,
               times: item.count ?? 1, // 不叫 count: i18next 会当成复数键
             })}
           </Text>

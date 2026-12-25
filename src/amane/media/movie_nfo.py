@@ -30,6 +30,7 @@ from ..library.trash import TrashBatch, move_to_trash
 from ..parsing.nfo_files import MIRROR_MARK_RE, NFO_SUFFIX, mirror_source_name
 from ..utils.path import path_key
 from ..utils.threads import in_thread
+from .stale_tmp import remove_stale_nfo_tmps  # (fork)
 
 logger = structlog.get_logger()
 
@@ -180,6 +181,7 @@ def _write_bytes(target: Path, data: bytes, library_root: Path | None) -> None:
     if get_journal().active:
         fsops.create(target, lambda: target.write_bytes(data), library_root=library_root)
         return
+    remove_stale_nfo_tmps([target.parent])  # (fork) 顺带清掉以前强杀留下的临时文件
     tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.tmp")
     existed = False
     try:

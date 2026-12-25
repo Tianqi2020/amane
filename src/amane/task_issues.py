@@ -30,7 +30,14 @@ _BUSY = frozenset({429, 500, 502, 503, 504})
 _sink: ContextVar[dict[tuple[str, str, str], TaskWarning] | None] = ContextVar("task_issues", default=None)
 
 
-def warn(step: str, subject: str, reason: BaseException | str) -> None:
+def warn(
+    step: str,
+    subject: str,
+    reason: BaseException | str,
+    *,
+    code: str = "",
+    params: dict[str, str] | None = None,  # (fork)
+) -> None:
     """``step`` 这一步对 ``subject`` 没做成. 同一步同一对象同一原因只记一条并累计次数."""
     text = failures.reason_of(reason)
     items = _sink.get()
@@ -45,7 +52,7 @@ def warn(step: str, subject: str, reason: BaseException | str) -> None:
     if key in items:
         items[key].count += 1
     else:
-        items[key] = TaskWarning(step=step, subject=subject, reason=text)
+        items[key] = TaskWarning(step=step, subject=subject, reason=text, code=code, params=params or {})
 
 
 async def run_collecting[P: BaseModel | dict, R: BaseModel | dict](

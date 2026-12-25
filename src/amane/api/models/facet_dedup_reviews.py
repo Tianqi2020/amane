@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ...utils.script_lang import NameScript
@@ -127,6 +127,8 @@ class FacetDedupBatchSuggestions(BaseModel):
 
 
 class FacetDedupBatchConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     kind: FacetKind | None = Field(default=None, description="只处理这一类; 空表示全部分类")
     ids: list[int] | None = Field(default=None, description="只确认这几组 (须是当前的建议批量确认项); 空表示全部")
     reorganize: bool = Field(default=False, description="同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)")

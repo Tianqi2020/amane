@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -78,7 +78,7 @@ from .stills_round import (  # (fork) 下架片剧照兜底
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -360,6 +360,35 @@ def _import_problem(path: Path) -> str | None:
     return "image_gray_tail" if gray_tail(path) else None
 
 
+@dataclass(frozen=True)
+class DownloadProblem:
+    """(fork) 一个网址没取到的原因."""
+
+    cause: str
+    """``network`` (连不上 / 中断) / ``http`` (状态码) / ``gone`` (来源已没有) / ``broken`` (不是完好的图) / ``rejected`` (下到了但不采用)."""
+    status: int | None = None
+    transient: bool = False
+    """过一会再试可能就好."""
+
+
+_PROBLEMS_KEPT = 4000
+
+
+def _problem_of(check: str, info: Mapping[str, object], status: int | None) -> tuple[str, int | None, bool]:
+    """(fork) ``_acquire_locked.rejected`` 的参数换成 ``_note_problem`` 的."""
+    failed = info.get("download") == "failed"
+    status = status if status is not None else cast("int | None", info.get("status"))
+    if check == CHECK_SOURCE_GONE:
+        return "gone", status, False
+    if "defect" in info:
+        return "broken", status, failed
+    if not failed:
+        return "rejected", status, False
+    if status is None or status < 400:
+        return "network", None, True
+    return "http", status, status == 429 or status >= 500
+
+
 class ResourceStore:
     def __init__(self, engine: AsyncEngine, base_dir: Path, *, write_lock: asyncio.Lock | None = None):
         self._engine = engine
@@ -370,6 +399,7 @@ class ResourceStore:
         self._upstream_placeholders: OrderedDict[str, float] = OrderedDict()
         self._placeholder_memory_path = base_dir.parent / _PLACEHOLDER_MEMORY_FILE
         self._rejections = RejectionLedger(base_dir.parent)  # (fork) 下到了但不采用的网址
+        self._problems: dict[str, DownloadProblem] = {}  # (fork) 本进程里每个网址最近一次没取到的原因
         self._placeholder_dirty = False  # (fork) 占位记录有未落盘的变动
         self._placeholder_flush_handle: asyncio.TimerHandle | None = None
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
@@ -607,6 +637,16 @@ class ResourceStore:
                 verdict_out=verdict_out,  # (fork) 下架片剧照兜底
             )
 
+    def problem(self, url: str) -> DownloadProblem | None:
+        """(fork) ``url`` 最近一次没取到的原因; 取到过或没试过为 ``None``."""
+        return self._problems.get(url)
+
+    def _note_problem(self, url: str, cause: str, status: int | None = None, *, transient: bool = False) -> None:
+        self._problems.pop(url, None)
+        self._problems[url] = DownloadProblem(cause, status, transient)
+        while len(self._problems) > _PROBLEMS_KEPT:
+            del self._problems[next(iter(self._problems))]
+
     async def _acquire_locked(
         self,
         url: str,
@@ -622,6 +662,7 @@ class ResourceStore:
     ) -> Path | None:
         # 缓存命中: 记录 + 文件存在, 再过本地大小与 (图片) 远端核对. 不看哈希: 超分是就地覆盖, 哈希每次都会变.
         # 唯一看哈希的是占位图: 命中占位表的行当作没有 (按核对间隔重试下载, 上游换成正常图才替换).
+        self._problems.pop(url, None)  # (fork)
         record = await self.get_by_url(url)
         cached: Path | None = None
         placeholder_row = False
@@ -635,6 +676,7 @@ class ResourceStore:
                 placeholder_row = True
                 record = await self.get_by_url(url) or record
                 if not self._placeholder_retry_due(record, recheck_hours):
+                    self._note_problem(url, "gone")  # (fork)
                     if verdict_out is not None:
                         verdict_out.append(CHECK_SOURCE_GONE)  # (fork) 已知占位图的行: 与刚下到占位图同义
                         if _stamp_flagged(record):
@@ -663,6 +705,9 @@ class ResourceStore:
         )
         if local_problem and record is not None and self._rejected_recently(record, recheck_hours):
             logger.info("resource re-download throttled after upstream rejection", url=url)
+            last = (record.meta or {}).get(META_REMOTE, {})  # (fork)
+            failed = (last.get("detail") or {}).get("download") == "failed"
+            self._note_problem(url, "network" if failed else "gone", transient=failed)
             if verdict_out is not None:  # (fork) 下架片剧照兜底
                 stored = (record.meta or {}).get(META_REMOTE, {})
                 verdict_out.append(str(stored.get("check", CHECK_CHANGED_UNFETCHED)))
@@ -675,6 +720,7 @@ class ResourceStore:
         # 已有占位行的走上面按核对间隔的节流, 不在此处拦, 以免挡住重刮要求的重试.
         if not placeholder_row and self.is_upstream_placeholder(url, recheck_hours=recheck_hours):
             logger.info("resource known upstream placeholder, not downloading again", url=url)
+            self._note_problem(url, "gone")  # (fork)
             if verdict_out is not None:
                 verdict_out.append(
                     CHECK_SOURCE_GONE
@@ -688,6 +734,7 @@ class ResourceStore:
             and (known := self._known_rejection(url)) is not None
         ):
             logger.debug("resource rejected before, not downloading again", url=url, reason=known.reason)
+            self._note_problem(url, "gone" if known.check == CHECK_SOURCE_GONE else "rejected")  # (fork)
             if verdict_out is not None:
                 verdict_out.append(known.check)
                 if known.stamped:
@@ -715,6 +762,8 @@ class ResourceStore:
                     verdict_out.append(VERDICT_TRANSIENT)
             if outcome == rc.OUTCOME_PLACEHOLDER_REJECTED:
                 self._note_upstream_placeholder(url)
+            cause, code, transient = _problem_of(check, info, status)  # (fork)
+            self._note_problem(url, cause, code, transient=transient)
             # (fork) 只按大小怀疑的 (min_bytes / ratio) 随设置与下一份内容而变, 不记; 水印疑似记
             remembered = outcome in _REMEMBERED_REJECTIONS or info.get("suspect") == META_STAMP
             if remembered and not info.get("download"):

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...crawlers.series_facets import WorkFormat, WorkSource
 from ...db.models import SeriesKindSource, SeriesWorkKind, SeriesWorkStatus
@@ -208,6 +208,8 @@ class SeriesActorHintsResponse(BaseModel):
 
 
 class SeriesWorkKindRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     kind: SeriesWorkKind | None
     """人工指定的种类; 空表示撤销人工分类, 下次分类时重判."""
     original: str | None = Field(default=None, description="原片番号 (分割版 / 重发 / 版本时可填)")
@@ -250,6 +252,8 @@ class SeriesSourcesRequest(BaseModel):
 
 
 class SeriesSeenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     catalog_ids: list[int] | None = Field(
         default=None, min_length=1, description="要标为已看的清单; 与 work_ids 都不给表示全部"
     )

@@ -5,7 +5,7 @@ import pytest
 from amane import failures
 from amane.app.alerts import AlertBoard
 from amane.db import Repository, TaskType
-from amane.scheduler.interrupted import alert_interrupted_organize
+from amane.scheduler.interrupted import alert_interrupted
 from amane.scheduler.worker import REQUEUE_ON_SHUTDOWN, SHUTDOWN_ERROR
 
 
@@ -20,7 +20,7 @@ async def test_interrupted_organize_is_alerted_and_not_requeued(repo: Repository
         assert task.id is not None and other.id is not None
         await repo.fail_task(task.id, error=SHUTDOWN_ERROR)
         await repo.fail_task(other.id, error="目标盘写不进")
-        assert await alert_interrupted_organize(repo) == 1
+        assert await alert_interrupted(repo) == 1
         assert len(board.items()) == 1
     finally:
         failures.bind(None)

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ...enums import GenreMappingAction, GenreMappingOrigin
 from ...parsing.genre_canon import GenreKind
@@ -34,6 +34,8 @@ MAX_NAME_LENGTH = 40
 
 
 class GenreNameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     zh_cn: str | None = Field(default=None, description="简中显示名; 空表示不覆盖")
     zh_tw: str | None = Field(default=None, description="繁中显示名; 空表示不覆盖")
 
@@ -109,6 +111,8 @@ class GenreMappingDeleteResponse(BaseModel):
 
 
 class GenreMappingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     source_name: str = Field(min_length=1)
     action: GenreMappingAction = Field(description="map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃")
     code: str | None = Field(default=None, description="action 为 map 时的类别代码")

@@ -1,9 +1,11 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...db.models import FacetKind
 
 
 class OrphanCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     dry_run: bool = Field(default=True, description="为真只统计不删除 (默认); 为假才删除")
     kinds: list[FacetKind] | None = Field(
         default=None,

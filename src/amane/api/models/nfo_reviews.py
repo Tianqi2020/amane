@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...db.models import NfoReviewChoice, NfoReviewStatus
 from ...enums import MetadataField, NfoRetryItemKind, NfoRetryOutcome
@@ -48,6 +48,8 @@ class NfoReviewResolveResponse(BaseModel):
 
 
 class NfoReadjudicateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     library_id: int | None = Field(default=None, description="只处理该库; 缺省为全部库")
     dry_run: bool = Field(default=False, description="只统计并列出番号, 不建任务")
 

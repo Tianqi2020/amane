@@ -251,6 +251,8 @@ class MetadataMergeEntriesRequest(BaseModel):
 class MetadataLocksRequest(BaseModel):
     """整体替换锁定字段集合."""
 
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     fields: list[MetadataField] = Field(default_factory=list, description="锁定的字段集合; 空集解除全部锁定")
     mark_user: list[MetadataField] = Field(
         default_factory=list,

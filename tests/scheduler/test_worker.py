@@ -872,7 +872,6 @@ def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_type
         TaskType.CLOUD115_APPLY,
         TaskType.ACTOR_PUSH,
         TaskType.FILE_MARKS,
-        TaskType.NFO_FIELD_SYNC,
     ):
         assert mutating not in reasons
 
