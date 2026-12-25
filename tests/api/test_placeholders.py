@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from httpx2 import AsyncClient
 
 from amane.db.models import Actor
+from amane.db.repos.processing_holds import HoldEntry
 from amane.db.repository import Repository
 from amane.media import placeholders as ph
 from amane.media.placeholders import HostRule
@@ -243,3 +244,24 @@ async def test_scan_auto_rule_shared_url_follows_setting(
     assert undo.status_code == 200
     row = await store.get_by_url(shared)
     assert row is not None and "placeholder" not in row.meta
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scan_skips_films_on_hold(app: FastAPI, client: AsyncClient, repo: Repository) -> None:
+    store = app.state.runtime.resource_store
+
+    async def download(url: str, dest: Path, **_kwargs: object) -> bool:
+        dest.write_bytes(_bytes(9000, 3 if "held" in url else 4))  # 封面 < 20000: 疑似
+        return True
+
+    stub = AsyncMock(spec=WebClient, download=download)
+    urls = {"ZZT-901": "https://s/held.jpg", "ZZT-902": "https://s/free.jpg"}
+    for number, url in urls.items():
+        assert await store.acquire(url, stub) is not None
+        await repo.upsert_metadata(number, thumb_urls=[url])
+    await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
+
+    body = (await client.post("placeholders/scan", json={"mark": True})).json()
+    assert body["scanned"] == 1
+    assert [h["url"] for h in body["suspects"]] == [urls["ZZT-902"]]
+    assert list(store.ledger.snapshot()["suspects"]) == [urls["ZZT-902"]]
