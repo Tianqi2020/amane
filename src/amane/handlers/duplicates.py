@@ -5,7 +5,7 @@ import os
 import unicodedata
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
@@ -32,14 +32,26 @@ from ..utils.threads import existing_disk_path
 logger = structlog.get_logger()
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
-    from ..db.models import Library
+    from ..db.models import DuplicateReview, Library
     from ..db.repository import Repository
 
 
+class DuplicateSource(Protocol):
+    """(fork) ``find_duplicates`` 要读的几样; 整库推演用一次读齐的那份, 不逐部查库."""
+
+    async def list_libraries(self) -> Sequence[Library]: ...
+    async def list_duplicate_candidates(self, metadata_id: int, exclude_media_file_id: int) -> list[MediaFile]: ...
+    async def get_duplicate_review_by_media(self, media_file_id: int) -> DuplicateReview | None: ...
+
+
+async def _inline[T](call: Callable[[], T]) -> T:
+    return call()
+
+
 async def find_duplicates(
-    repo: Repository,
+    repo: DuplicateSource,
     media_file: MediaFile,
     metadata: Metadata,
     *,
@@ -56,7 +68,9 @@ async def find_duplicates(
     assert media_file.id is not None and metadata.id is not None
     found: list[MediaFile] = []
     trailer_patterns = {lib.id: lib.trailer_pattern for lib in await repo.list_libraries() if lib.id is not None}
-    media_version = await asyncio.to_thread(
+    # 只看库里记录时是纯计算: 不进线程, 整库推演几千部省下的切换要一秒多.
+    run = asyncio.to_thread if disk else _inline
+    media_version = await run(
         partial(
             file_version,
             media_file,
@@ -71,7 +85,7 @@ async def find_duplicates(
             continue
         if disk and await existing_disk_path(Path(other.path)) is None:
             continue
-        if not await asyncio.to_thread(
+        if not await run(
             partial(
                 are_duplicates,
                 media_file,
@@ -93,7 +107,8 @@ async def find_duplicates(
             continue
         found.append(other)
     # (fork) 查重只认 Amane 写的 NFO 与实测时长: 日志写出本文件的版本与来源 (``nfo`` = Amane 写的 NFO), 便于核对
-    logger.info(
+    log = logger.info if disk else logger.debug  # 整库推演一次几千部, 不逐部刷日志
+    log(
         "duplicate check",
         media_file_id=media_file.id,
         metadata_id=metadata.id,

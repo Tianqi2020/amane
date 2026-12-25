@@ -56,12 +56,13 @@ ORGANIZE_DROPPED_KEY = "_organize_dropped"
 """(fork) 载荷里的记号: 放回时去掉过整理. 告警栏在进程内, 启动时按它补说一次."""
 
 
-def without_organize(task_type: TaskType, payload: Mapping[str, object] | None) -> dict | None:
-    """载荷开着会引出整理的字段时返回去掉它 (并留记号) 的新载荷, 否则 ``None``."""
+def without_organize(task_type: TaskType, payload: Mapping[str, object] | None, *, mark: bool = True) -> dict | None:
+    """载荷开着会引出整理的字段时返回去掉它的新载荷, 否则 ``None``. ``mark``: 留记号供告警补说 (自动放回用)."""
     field = ORGANIZE_TRIGGERS.get(task_type)
     if field is None or not payload or not payload.get(field):
         return None
-    return {**payload, field: False, ORGANIZE_DROPPED_KEY: True}
+    dropped = {**payload, field: False}
+    return {**dropped, ORGANIZE_DROPPED_KEY: True} if mark else dropped
 
 
 def announce_organize_dropped(task_id: int, payload: Mapping[str, object]) -> None:

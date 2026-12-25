@@ -2221,6 +2221,14 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         async with self._session() as session:
             return await last_backfill_started_at(session)
 
+    async def task_payloads_since(self, task_type: TaskType, priority: int, since: datetime) -> list[dict[str, Any]]:
+        """(fork) 某时刻之后建的、这一类型和优先级的任务载荷. 只取一列: 任务表很大."""
+        async with self._session() as session:
+            stmt = select(col(Task.payload)).where(
+                col(Task.type) == task_type, col(Task.priority) == priority, col(Task.created_at) >= since
+            )
+            return [payload or {} for payload in (await session.exec(stmt)).all()]
+
     async def find_tasks(
         self,
         *,
@@ -2379,7 +2387,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """克隆为无根裸任务, 一批提交. 不保留原链归属, 否则会与原有后继冲突; 请求分组按 ``group_id`` (缺省同 ``create_tasks``).
 
         (fork) 每个原任务的 ``result`` 记下新任务 id (``RESULT_RETRIED_BY_KEY``). ``payloads`` 按原任务 id 换掉克隆的载荷
-        (重新翻译时只改缓存选项), 没给的沿用原载荷."""
+        (重新翻译时只改缓存选项), 没给的沿用原载荷.
+
+        (fork) 「重试」没写整理: 载荷里会引出整理的字段一律去掉并告警 (第一次可能还没排过整理就失败了)."""
         if not tasks:
             return []
         async with self._write_session() as session:
@@ -2387,16 +2397,14 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             group = await _resolve_group_id(session, group_id)
             overrides = payloads or {}
-            pending = [
-                _PendingTask(
-                    task.type,
-                    {k: v for k, v in overrides.get(task.id, task.payload or {}).items() if k != ORGANIZE_DROPPED_KEY},
-                    task.priority,
-                    None,
-                    group,
-                )
-                for task in tasks
-            ]
+            pending: list[_PendingTask] = []
+            dropped_at: dict[int, dict] = {}
+            for index, task in enumerate(tasks):
+                source = overrides.get(task.id, task.payload or {})
+                payload = {k: v for k, v in source.items() if k != ORGANIZE_DROPPED_KEY}
+                if (dropped := without_organize(task.type, payload)) is not None:
+                    payload = dropped_at[index] = dropped
+                pending.append(_PendingTask(task.type, payload, task.priority, None, group))
             clones = await _insert_tasks(session, pending)
             # (fork) 原失败任务记下「已由哪个任务重试」: 任务页显示「已重试 → #新编号」, 不再计入请求组的失败数.
             marks = {
@@ -2417,6 +2425,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     await session.exec(update(Task), params=updates)
             await session.commit()
         self._notify_groups([group])
+        for index, payload in dropped_at.items():
+            announce_organize_dropped(clones[index].id or 0, payload)
         created: list[Task] = []
         seen: set[int] = set()
         for clone in clones:

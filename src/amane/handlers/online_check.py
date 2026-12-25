@@ -16,12 +16,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from itertools import batched
 from typing import TYPE_CHECKING
+from weakref import WeakKeyDictionary
 
 import structlog
 
@@ -582,6 +585,89 @@ class BackfillStatus:
     stopped: list[StoppedCheck]
 
 
+INVENTORY_TTL = 60.0
+"""状态页的全库盘点隔多少秒重做 (几万部要几秒到几十秒)."""
+
+
+@dataclass
+class _Inventory:
+    """状态页要的全库盘点结果."""
+
+    remaining: int
+    sites: Counter[str]
+    stopped: list[StoppedCheck]
+    challenged: set[str]
+
+
+async def _inventory(
+    repo: Repository, hot: HotSettings, store: SourcesStore | None, stamp: datetime, stopped_limit: int
+) -> _Inventory:
+    plan = await plan_online_checks(repo, hot, store=store, now=stamp)
+    stopped: list[StoppedCheck] = []
+    for candidate in plan.candidates:
+        if candidate.check.attempts < MAX_ATTEMPTS or len(stopped) >= stopped_limit:
+            continue
+        found = plan.answers.get(candidate.number.upper(), {})
+        errors = {base_site(key): a.error_reason or "" for key, a in found.items() if a.error_at is not None}
+        reasons = {site: errors.get(site, "") for site in sorted(candidate.todo)}
+        stopped.append(StoppedCheck(candidate.metadata_id, candidate.number, reasons))
+    sites = Counter(site for c in plan.candidates for site in c.todo)
+    return _Inventory(len(plan.candidates), sites, stopped, _challenged(plan.answers, stamp))
+
+
+class InventoryCache:
+    """状态页盘点的短时缓存: 过了时限先给旧数、后台重做; 要查的项或站点设置变了、``clear`` 之后当次重做."""
+
+    def __init__(self) -> None:
+        self._entries: WeakKeyDictionary[Repository, tuple[str, float, _Inventory]] = WeakKeyDictionary()
+        self._running: dict[tuple[Repository, str, int], asyncio.Task[_Inventory]] = {}
+        self._generation = 0
+        """``clear`` 的次数: 之前开始的盘点算完不写回."""
+
+    def clear(self) -> None:
+        self._generation += 1
+        self._entries.clear()
+
+    async def get(
+        self, repo: Repository, hot: HotSettings, store: SourcesStore | None, stopped_limit: int
+    ) -> _Inventory:
+        items = ",".join(str(item) for item in checked_items(hot))
+        key = f"{items}|{stopped_limit}|{hot.scraping.model_dump_json()}|{hot.completeness.model_dump_json()}"
+        entry = self._entries.get(repo)
+        if entry is None or entry[0] != key:
+            # shield: 走掉一个请求不取消别人也在等的这次盘点
+            return await asyncio.shield(self._start(key, repo, hot, store, stopped_limit))
+        if time.monotonic() - entry[1] >= INVENTORY_TTL:
+            self._start(key, repo, hot, store, stopped_limit)
+        return entry[2]
+
+    def _start(
+        self, key: str, repo: Repository, hot: HotSettings, store: SourcesStore | None, stopped_limit: int
+    ) -> asyncio.Task[_Inventory]:
+        """同一把键正在算的直接用那一次."""
+        slot = (repo, key, self._generation)
+        task = self._running.get(slot)
+        if task is None:
+            task = asyncio.create_task(self._compute(key, repo, hot, store, stopped_limit))
+            self._running[slot] = task
+            task.add_done_callback(lambda done: self._finished(slot, done))
+        return task
+
+    def _finished(self, slot: tuple[Repository, str, int], task: asyncio.Task[_Inventory]) -> None:
+        self._running.pop(slot, None)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error("backfill inventory failed", exc_info=error)
+
+    async def _compute(
+        self, key: str, repo: Repository, hot: HotSettings, store: SourcesStore | None, stopped_limit: int
+    ) -> _Inventory:
+        generation, started = self._generation, time.monotonic()
+        result = await _inventory(repo, hot, store, datetime.now(UTC), stopped_limit)
+        if generation == self._generation:
+            self._entries[repo] = (key, started, result)
+        return result
+
+
 async def backfill_status(
     repo: Repository,
     hot: HotSettings,
@@ -590,42 +676,33 @@ async def backfill_status(
     sessions: SessionStore | None = None,
     now: datetime | None = None,
     stopped_limit: int = 200,
+    cache: InventoryCache | None = None,
 ) -> BackfillStatus:
-    """补问的现状 (只读). 「今天」按最近 24 小时内排过的记录算."""
+    """补问的现状 (只读). 「今天」按最近 24 小时内排过的记录算. ``cache`` 给了时全库盘点的部分可能是一分钟前的."""
     stamp = now or datetime.now(UTC)
-    plan = await plan_online_checks(repo, hot, store=store, now=stamp)
-    remaining: Counter[str] = Counter(site for c in plan.candidates for site in c.todo)
+    if cache is None:
+        inventory = await _inventory(repo, hot, store, stamp, stopped_limit)
+    else:
+        inventory = await cache.get(repo, hot, store, stopped_limit)
     asked: Counter[str] = Counter()
-    asked_films = 0
-    day_ago = stamp - timedelta(days=1)
-    queued = await repo.find_tasks(task_types=[TaskType.SCRAPE])
-    for task in queued:
-        payload = task.payload or {}
-        if task.priority == PRIORITY and _aware(task.created_at) >= day_ago:
-            asked_films += 1
-            asked.update(str(site) for site in payload.get("only_sites", ()))
+    payloads = await repo.task_payloads_since(TaskType.SCRAPE, PRIORITY, stamp - timedelta(days=1))
+    for payload in payloads:
+        asked.update(str(site) for site in payload.get("only_sites", ()))
     faulty = {row.site for row in await repo.rescue_site_health() if row.faulty_since is not None}
-    allowance = SiteAllowance(hot, sessions, inflight={}, blocked=faulty | _challenged(plan.answers, stamp))
-    stopped: list[StoppedCheck] = []
+    allowance = SiteAllowance(hot, sessions, inflight={}, blocked=faulty | inventory.challenged)
     run = backfill_run.load()
-    for candidate in plan.candidates:
-        if candidate.check.attempts < MAX_ATTEMPTS or len(stopped) >= stopped_limit:
-            continue
-        found = plan.answers.get(candidate.number.upper(), {})
-        errors = {base_site(key): a.error_reason or "" for key, a in found.items() if a.error_at is not None}
-        reasons = {site: errors.get(site, "") for site in sorted(candidate.todo)}
-        stopped.append(StoppedCheck(candidate.metadata_id, candidate.number, reasons))
+    remaining = inventory.sites
     return BackfillStatus(
         enabled=hot.scraping.online_backfill,
         running=run is not None,
         daily_share=run.daily_share if run is not None else None,
-        remaining=len(plan.candidates),
-        asked_today=asked_films,
+        remaining=inventory.remaining,
+        asked_today=len(payloads),
         sites=[
             SiteProgress(site, remaining[site], asked[site], allowance.blocked(site))
             for site in sorted(set(remaining) | set(asked))
         ],
-        stopped=stopped,
+        stopped=inventory.stopped,
     )
 
 

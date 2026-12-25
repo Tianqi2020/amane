@@ -10,7 +10,7 @@ from sqlmodel import col, select
 
 from amane.db.models import Actor, ActorAlias, FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, MetadataActor
 from amane.db.repo_types import FacetGroupDraft, MergeRecord, MetadataFacetChange
-from amane.db.repos.actor_merge_memory import merged_names_of
+from amane.db.repos.actor_merge_memory import merged_actor_names, merged_names_of
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -356,6 +356,45 @@ async def test_merged_spelling_stays_with_the_merge_target_on_rescrape(repo: Rep
     await repo.undo_facet_group(review_id)
     await repo.upsert_metadata("SHKD-353", actors=["ERIKA"])
     assert await _film(repo, "SHKD-353") == (["ERIKA"], ["ERIKA"])
+
+
+async def _merged_names(repo: Repository, number: str) -> dict[str, str]:
+    async with repo._session() as session:
+        meta_id = (await session.exec(select(col(Metadata.id)).where(col(Metadata.number) == number))).one()
+        return await merged_actor_names(session, meta_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reversed_merge_does_not_come_back_when_the_old_name_exists_again(repo: Repository) -> None:
+    """甲 并进 乙, 后来 乙 又并回 甲: 只留最后的方向. 以后又有了叫 乙 的演员 (拆分建出来的), 署名 甲 的片仍归 甲."""
+    await _actor(repo, "甲")
+    await _actor(repo, "乙")
+    await repo.upsert_metadata("ABC-001", actors=["甲"])
+    await _merge(repo, ["甲", "乙"], "乙")
+    await _actor(repo, "甲")
+    await _merge(repo, ["乙", "甲"], "甲")
+    assert await _merged_names(repo, "ABC-001") == {"乙": "甲"}
+
+    await _actor(repo, "乙")
+    await repo.upsert_metadata("ABC-001", actors=["甲"])
+    assert await _film(repo, "ABC-001") == (["甲"], ["甲"])
+
+
+@pytest.mark.parametrize("in_film", [True, False], ids=["第二次合并也改写了这部片", "第二次合并没有改写这部片"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merge_chain_leads_to_the_last_actor(repo: Repository, in_film: bool) -> None:
+    """甲 并进 乙, 乙 再并进 丙: 甲 归 丙. 第二次没改写这部片 (那时名单里已不是 乙) 也一样."""
+    for name in ("甲", "乙", "丙"):
+        await _actor(repo, name)
+    await repo.upsert_metadata("ABC-001", actors=["甲"])
+    await _merge(repo, ["甲", "乙"], "乙")
+    if not in_film:
+        await repo.upsert_metadata("ABC-001", actors=["丁"])
+    second = await _merge(repo, ["乙", "丙"], "丙")
+    expected = {"甲": "丙", "乙": "丙"} if in_film else {"甲": "丙"}
+    assert await _merged_names(repo, "ABC-001") == expected
+    await repo.undo_facet_group(second)
+    assert await _merged_names(repo, "ABC-001") == {"甲": "乙"}
 
 
 @pytest.mark.parametrize(

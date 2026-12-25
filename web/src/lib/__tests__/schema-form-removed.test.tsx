@@ -61,7 +61,7 @@ describe("设置表单: 删掉字典里的一条", () => {
     fireEvent.click(screen.getByText("别处加了一个"));
     fireEvent.submit(document.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() => expect(onSave).toHaveBeenCalled());
-    expect(onSave).toHaveBeenCalledWith({ exits: { a: null } });
+    expect(onSave.mock.calls[0][0]).toEqual({ exits: { a: null } });
   });
 
   it("表单跟上了服务端的新值之后再删, 照常标成删除", async () => {
@@ -74,8 +74,6 @@ describe("设置表单: 删掉字典里的一条", () => {
     );
     fireEvent.submit(document.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() => expect(onSave).toHaveBeenCalled());
-    expect(onSave).toHaveBeenCalledWith({
-      exits: { elsewhere: null },
-    });
+    expect(onSave.mock.calls[0][0]).toEqual({ exits: { elsewhere: null } });
   });
 });

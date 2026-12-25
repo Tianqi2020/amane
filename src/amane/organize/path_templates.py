@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -177,9 +177,12 @@ def missing_template_fields(
     return tuple(dict.fromkeys(found))
 
 
-def empty_placeholders(metadata: Metadata, actor_genders: Mapping[str, ActorGender] | None = None) -> frozenset[str]:
-    """(fork) 这部片取值为空的元数据占位符: 整库推演时先用它筛掉不可能缺资料的片, 再走 ``missing_template_fields``."""
-    return metadata_missing(metadata, actor_genders)
+def empty_placeholders(
+    metadata: Metadata, actor_genders: Mapping[str, ActorGender] | None = None, *, only: Collection[str] | None = None
+) -> frozenset[str]:
+    """(fork) 这部片取值为空的元数据占位符: 整库推演时先用它筛掉不可能缺资料的片, 再走 ``missing_template_fields``.
+    ``only``: 只看这几个."""
+    return metadata_missing(metadata, actor_genders, only=only)
 
 
 def missing_template_fields_error(library: Library, fields: Sequence[str]) -> str:

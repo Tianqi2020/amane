@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import structlog
+from structlog.dev import ConsoleRenderer
 from structlog.testing import capture_logs
 
 from amane.observability.loop_watch import watch_event_loop
@@ -43,6 +44,8 @@ async def test_stall_names_the_blocking_code() -> None:
     assert blocked[0]["where"][-1].endswith(" _hog") and "observability/test_loop_watch.py" in blocked[0]["where"][-1]
     [resumed] = [log for log in logs if log["event"] == "event loop resumed"]
     assert resumed["blocked_s"] >= 0.9
+    for log in logs:  # 控制台也写得出来
+        assert log["event"] in str(ConsoleRenderer(colors=False)(None, "warning", dict(log)))
 
 
 def _first(seconds: float) -> None:

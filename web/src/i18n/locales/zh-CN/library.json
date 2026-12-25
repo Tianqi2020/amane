@@ -49,7 +49,10 @@
     "pendingNone": "没有待处理的文件"
   },
   "organize": {
-    "tooltip": "整理落盘"
+    "tooltip": "整理落盘",
+    "confirm": "开始整理",
+    "confirmLibrary": "将按整理模板挪动、改名媒体库「{{name}}」里的文件, 最多 {{num}} 个 (没识别出影片的、被挡住的不动). 改的是硬盘上的真实文件.",
+    "confirmSelected": "将按整理模板挪动、改名媒体库「{{name}}」里选中的文件, 最多 {{num}} 个 (没识别出影片的、被挡住的不动). 改的是硬盘上的真实文件."
   },
   "imageTrash": {
     "tooltip": "旧图片回收站",

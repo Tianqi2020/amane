@@ -22,6 +22,7 @@ import { FieldChanges } from "@/components/provenance/field-changes";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
+import { useRecordNames } from "./record-names";
 
 const PAGE_SIZE = 50;
 const STATES = ["all", "open", "restored"] as const;
@@ -32,6 +33,7 @@ export type UndoScope = { entity: "metadata" | "actors"; entityId: number };
 
 function Outcome({ result }: { result: UndoRestoreResponse }) {
   const { t } = useTranslation("undo");
+  const names = useRecordNames();
   const incomplete = result.missing.length > 0 || result.skipped.length > 0;
   return (
     <Alert color={toneColor(incomplete ? "warning" : "progress")} variant="light">
@@ -44,7 +46,7 @@ function Outcome({ result }: { result: UndoRestoreResponse }) {
         ) : null}
         {result.missing.map((m) => (
           <Text size="xs" key={`m-${m.table}-${m.id}-${m.reason}`}>
-            {m.table} #{m.id}: {m.reason}
+            {names.table(m.table)} #{m.id}: {names.reason(m.reason)}
           </Text>
         ))}
         {result.skipped.length > 0 ? (
@@ -52,7 +54,7 @@ function Outcome({ result }: { result: UndoRestoreResponse }) {
         ) : null}
         {result.skipped.map((s) => (
           <Text size="xs" key={`s-${s.table}-${s.id}-${s.column}`}>
-            {s.table} #{s.id} {s.column}: {s.reason}
+            {names.table(s.table)} #{s.id} {names.column(s.column)}: {names.reason(s.reason)}
           </Text>
         ))}
         {result.notes.map((note) => (
@@ -67,6 +69,7 @@ function Outcome({ result }: { result: UndoRestoreResponse }) {
 
 function Changes({ recordId }: { recordId: number }) {
   const { t } = useTranslation("undo");
+  const names = useRecordNames();
   const detail = useQuery(getUndoRecordOptions({ path: { record_id: recordId } }));
   if (detail.data == null) {
     return detail.error == null ? null : (
@@ -81,15 +84,15 @@ function Changes({ recordId }: { recordId: number }) {
       {detail.data.changes.map((row) => (
         <Stack gap={0} key={`${row.table}-${row.id}-${row.op}-${row.label}`}>
           <Text size="xs" fw={600}>
-            {t(`ops.${row.op}`)} {t(`tables.${row.table}`, { defaultValue: row.table })} {row.label}
+            {t(`ops.${row.op}`)} {names.table(row.table)} {row.label}
           </Text>
           {row.op === "update"
             ? row.columns.map((column) => (
                 <Text size="xs" key={column.column} style={{ wordBreak: "break-all" }}>
-                  {column.column}:{" "}
+                  {names.column(column.column)}:{" "}
                   {column.secret
                     ? t("secretChanged")
-                    : `${column.before ?? "∅"} → ${column.after ?? "∅"}`}
+                    : `${names.value(column.column, column.before)} → ${names.value(column.column, column.after)}`}
                 </Text>
               ))
             : null}
@@ -103,6 +106,7 @@ function Changes({ recordId }: { recordId: number }) {
 export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
   const { t, i18n } = useTranslation("undo");
   const queryClient = useQueryClient();
+  const names = useRecordNames();
   const [state, setState] = useState<State>("all");
   const [search, setSearch] = useState("");
   const [query] = useDebouncedValue(search.trim(), 300);
@@ -135,7 +139,10 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
     ...revertConfigChangeMutation(),
     onSuccess: (data) => {
       notifications.show({
-        message: [t("config.reverted", { value: data.reverted }), ...data.skipped].join("\n"),
+        message: [
+          t("config.reverted", { value: data.reverted }),
+          ...data.skipped.map(names.settingLine),
+        ].join("\n"),
         color: data.skipped.length > 0 ? "yellow" : "teal",
         style: { whiteSpace: "pre-line" },
       });
@@ -148,7 +155,7 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
       title: t("confirm.title"),
       message: t(
         item.kind === "config_change" ? "config.confirm" : whole ? "confirm.batch" : "confirm.one",
-        { title: item.title },
+        { title: names.title(item) },
       ),
       confirmLabel: t("restore"),
       danger: false,
@@ -209,7 +216,7 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
                 <Table.Tr key={item.id}>
                   <Table.Td>
                     <Stack gap={4}>
-                      <Text size="sm">{item.title}</Text>
+                      <Text size="sm">{names.title(item)}</Text>
                       <Text size="xs" c="dimmed">
                         {new Date(item.created_at).toLocaleString(i18n.language)}
                         {item.origin === "user" ? "" : ` · ${t("bySystem")}`}
