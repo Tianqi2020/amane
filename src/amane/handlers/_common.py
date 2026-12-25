@@ -172,13 +172,12 @@ def effective_stereo(media: MediaFile, *, is_vr: bool) -> StereoFormat | None:
     return effective_stereo_format(media.stereo_format, size, is_vr)
 
 
-def effective_format3d(media: MediaFile, *, is_vr: bool) -> str | None:
-    """写进 NFO 的 3D 格式三态: 具体格式的值 / ``"NONE"`` (只有手动设为 NONE) / None (未知, 不碰 NFO 里已有的值).
+def effective_format3d(media: MediaFile) -> str | None:
+    """写进 NFO 的 3D 格式三态: 具体格式的值 / ``"NONE"`` (只有手动设为 NONE) / None (没手选, 不碰 NFO 里已有的值).
 
-    非 VR 条目没有手动值时也是未知: 别的工具写的 ``<format3d>`` 可能是对的, 只是条目没打 VR 标签.
+    (fork) 只认用户手动选的值 (用户 12-08: 3D 格式由他手动选): 按宽高比猜的只在界面显示 (``effective_stereo``), 不写进 NFO.
     """
-    effective = effective_stereo(media, is_vr=is_vr)
-    return None if effective is None else effective.value
+    return None if media.stereo_format is None else media.stereo_format.value
 
 
 async def sync_effective_definition(repo: Repository, media: MediaFile, *, is_vr: bool) -> str | None:

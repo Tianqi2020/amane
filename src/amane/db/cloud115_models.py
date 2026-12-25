@@ -52,6 +52,8 @@ class Cloud115OpReason(StrEnum):
 
 
 class Cloud115OpStatus(StrEnum):
+    PENDING = "pending"
+    """将做: 已记账, 接口调没调成还不知道."""
     DONE = "done"
     UNDONE = "undone"
     UNDO_FAILED = "undo_failed"

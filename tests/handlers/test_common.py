@@ -10,6 +10,7 @@ import structlog.testing
 from amane.db import MediaFile, MediaFileStatus
 from amane.handlers._common import (
     effective_format3d,
+    effective_stereo,
     ensure_oshash,
     finalize_media_file,
     judge_external_subtitle,
@@ -484,4 +485,5 @@ def test_effective_format3d(
         video_width=size[0] if size else None,
         video_height=size[1] if size else None,
     )
-    assert effective_format3d(media, is_vr=is_vr) == expected
+    assert effective_format3d(media) == (manual.value if manual else None)
+    assert effective_stereo(media, is_vr=is_vr) == expected

@@ -366,6 +366,7 @@
     "time": "时间",
     "content": "内容 (步数)",
     "state": "状态",
+    "pending": "未确认 {{count}} 步",
     "done": "已做 {{count}} 步",
     "undone": "已撤销 {{count}} 步",
     "undoFailed": "撤销失败 {{count}} 步",
@@ -396,6 +397,7 @@
       "delete": "删除"
     },
     "status": {
+      "pending": "未确认",
       "done": "已做",
       "undone": "已撤销",
       "undo_failed": "撤销失败"

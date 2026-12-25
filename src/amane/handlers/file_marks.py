@@ -296,7 +296,7 @@ async def _update_one(
             has_subtitle=media.has_subtitle,
             definition_label=nfo_definition_label(definition, is_vr=is_vr),
             frame_rate_label=frame_rate_label(media.video_frame_rate),
-            format3d=effective_format3d(media, is_vr=is_vr),
+            format3d=effective_format3d(media),
             options=config.nfo,
             nfo_path=paths.nfo if paths is not None else None,
             trailer_pattern=library.trailer_pattern,

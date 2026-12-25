@@ -936,7 +936,7 @@ async def execute_file_operations(
                         has_subtitle=file_info.has_subtitle,
                         definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
                         frame_rate_label=frame_rate_label(media_file.video_frame_rate),
-                        format3d=effective_format3d(media_file, is_vr=metadata.vr),
+                        format3d=effective_format3d(media_file),
                         library_root=library_root,
                         actor_genders=view.actor_genders,
                         original_title=view.original_title,

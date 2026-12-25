@@ -17,6 +17,7 @@ import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
 const OPS_PER_PAGE = 50;
 
 const OP_TONE: Record<Cloud115OpStatus, StatusTone> = {
+  pending: "warning",
   done: "success",
   undone: "neutral",
   undo_failed: "danger",
@@ -76,6 +77,11 @@ export function Cloud115BatchesTab() {
                 </Table.Td>
                 <Table.Td>
                   <Group gap={6} wrap="wrap">
+                    {batch.pending > 0 && (
+                      <Badge size="sm" variant="light" color={toneColor("warning")}>
+                        {t("batches.pending", { count: batch.pending })}
+                      </Badge>
+                    )}
                     {batch.done > 0 && (
                       <Badge size="sm" variant="light" color={toneColor("success")}>
                         {t("batches.done", { count: batch.done })}
@@ -103,7 +109,7 @@ export function Cloud115BatchesTab() {
                     >
                       {t("batches.details")}
                     </Button>
-                    {batch.done + batch.undo_failed > 0 && (
+                    {batch.done + batch.undo_failed + batch.pending > 0 && (
                       <Button
                         size="compact-xs"
                         variant="light"

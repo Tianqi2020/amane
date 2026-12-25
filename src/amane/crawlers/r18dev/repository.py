@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...utils.trailer_quality import best_first  # (fork)
 from ..editions import EditionRef, tight_runtime
 from ..same_number import (
     Candidate,
@@ -655,9 +656,10 @@ class R18Repository:
         return [R18Named.model_validate(dict(r)) for r in rows]
 
     async def _trailer(self, content_id: str) -> str | None:
-        stmt = text("SELECT url FROM source_dmm_trailer WHERE content_id = :cid LIMIT 1")
-        row = (await self.session.execute(stmt, {"cid": content_id})).first()
-        return row[0] if row else None
+        stmt = text("SELECT url FROM source_dmm_trailer WHERE content_id = :cid ORDER BY url")
+        rows = (await self.session.execute(stmt, {"cid": content_id})).all()
+        # (fork) 一部片可能有几档: 取最高的 (看不出档位的排在后面)
+        return next(iter(best_first(row[0] for row in rows if row[0])), None)
 
     @staticmethod
     def index_signature(definition: str) -> str:

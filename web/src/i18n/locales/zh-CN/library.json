@@ -426,7 +426,7 @@
     "set": "设置 3D 格式",
     "batch": "设置 3D 格式",
     "manualHint": "手动设置",
-    "autoHint": "按画面宽高比自动判断",
+    "autoHint": "按画面宽高比猜的, 不写进 NFO (要写入请手动选择)",
     "batchResult": "已更新 {{num}} 个",
     "batchResultMissing": "已更新 {{num}} 个, {{missing}} 个不存在",
     "options": {

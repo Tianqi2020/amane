@@ -277,6 +277,8 @@ class Cloud115BatchItem(BaseModel):
     done: int
     undone: int
     undo_failed: int
+    pending: int
+    """做到一半停下、还没核实做没做成的步数."""
 
 
 class Cloud115BatchDetail(Cloud115BatchItem):

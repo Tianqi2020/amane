@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+import re
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -14,15 +15,16 @@ from urllib.parse import quote
 
 from ..crawlers.host_gate import paced
 from ..net.errors import FailureReason, SourceError
-from .avbase import AvbaseWork, parse_works
+from .avbase import AvbaseWork, parse_works, pick_work
 from .models import LibraryFilm
 from .numbers import number_key, split_label
+from .relations import classify_children
 
 if TYPE_CHECKING:
     from ..crawlers.http import HttpClient
     from .store import CompilationStore
 
-__all__ = ["LookupReport", "Query", "plan_lookups", "run_lookups"]
+__all__ = ["LookupReport", "Query", "plan_lookups", "run_lookups", "unchecked_members"]
 
 HOST = "www.avbase.net"
 INTERVAL = 6.0
@@ -30,6 +32,7 @@ INTERVAL = 6.0
 GROUP_MIN = 3
 """同一品番至少缺这么多部才翻品番页."""
 MAX_PAGES = 60
+PAGE_SIZE = 30
 RETRY_AFTER = timedelta(days=90)
 """站内没有的番号隔这么久再查一次: 收录名单由网友补, 旧片也会新增条目."""
 
@@ -51,24 +54,76 @@ class LookupReport:
     stopped: str | None = None
 
 
-def plan_lookups(
-    films: Sequence[LibraryFilm], works: Sequence[AvbaseWork], looked_up: dict[str, str], *, now: datetime
-) -> list[Query]:
-    """要查的检索词, 先片库影片后收录它们的合集; 查过没有的番号在 ``RETRY_AFTER`` 之内不再查."""
-    cutoff = now - RETRY_AFTER
-    recent = {term for term, stamp in looked_up.items() if datetime.fromisoformat(stamp) > cutoff}
-    known = {work.key for work in works}
-    missing: dict[str, dict[str, str]] = {}
-    for film in films:
-        key = number_key(film.number)
-        if key and key not in known and film.number not in recent:
-            missing.setdefault(split_label(film.number), {})[key] = film.number
+def unchecked_members(
+    films: Iterable[LibraryFilm], works: Iterable[AvbaseWork], skip: Collection[str]
+) -> dict[str, str]:
+    """片库影片的收录名单里, 还没到站点查过的番号 (比对键 -> 番号). 要知道它们的发售日, 才分得清谁收录谁.
+
+    ``skip``: 查过的与暂停处理的番号. 片库里有的也要查: 片库的日期与站点的常差几天, 不能拿来比先后.
+    """
+    library = {number_key(film.number): film.number for film in films}
+    known: dict[str, list[AvbaseWork]] = {}
+    for work in works:
+        known.setdefault(work.key, []).append(work)
+    return {
+        ref.key: number
+        for key in library.keys() & known.keys()
+        for work in known[key]
+        for group in classify_children(library[key], work.children).groups
+        for ref in group
+        if (number := library.get(ref.key, ref.number)) not in skip and pick_work(ref, known.get(ref.key, ())) is None
+    }
+
+
+def _by_label(missing: Iterable[tuple[str, str]], recent: Collection[str], pages: Callable[[str], int]) -> list[Query]:
+    """同一品番缺得多时翻品番页, 否则逐部查; 整个品番要翻的页数比缺的部数还多时, 逐部查的请求更少."""
+    labels: dict[str, dict[str, str]] = {}
+    for key, number in missing:
+        labels.setdefault(split_label(number), {})[key] = number
     queries: list[Query] = []
-    for label, numbers in sorted(missing.items(), key=lambda item: (-len(item[1]), item[0])):
-        if len(numbers) >= GROUP_MIN and label not in recent:
+    for label, numbers in sorted(labels.items(), key=lambda item: (-len(item[1]), item[0])):
+        if len(numbers) >= GROUP_MIN and label not in recent and len(numbers) >= pages(label):
             queries.append(Query(label, frozenset(numbers), paged=True))
         else:
             queries += [Query(number, frozenset({key})) for key, number in numbers.items()]
+    return queries
+
+
+def _page_counts(numbers: Iterable[str]) -> Callable[[str], int]:
+    """各品番大约有几页, 按见过的最大编号估."""
+    top: dict[str, int] = {}
+    for number in numbers:
+        if digits := re.findall(r"\d+", number):
+            label = split_label(number)
+            top[label] = max(top.get(label, 0), int(digits[-1]))
+    return lambda label: top.get(label, 0) // PAGE_SIZE + 1
+
+
+def plan_lookups(
+    films: Iterable[LibraryFilm],
+    works: Sequence[AvbaseWork],
+    looked_up: Mapping[str, str],
+    *,
+    now: datetime,
+    held: Collection[str] = (),
+) -> list[Query]:
+    """要查的检索词: 先是已知名单里的片 (查到发售日才能下结论), 再是片库影片, 最后是收录它们的合集.
+
+    查过没有的番号在 ``RETRY_AFTER`` 之内不再查; ``held`` 是暂停处理的番号, 它们自己与只为它们才要查的都不查.
+    """
+    films = [film for film in films if film.number not in held]
+    cutoff = now - RETRY_AFTER
+    recent = {term for term, stamp in looked_up.items() if datetime.fromisoformat(stamp) > cutoff} | set(held)
+    known = {work.key for work in works}
+    members = unchecked_members(films, works, recent)
+    pages = _page_counts([*(film.number for film in films), *(work.number for work in works), *members.values()])
+    labels = {split_label(number) for number in members.values()}
+    first, rest = list(members.items()), []
+    for film in films:
+        key = number_key(film.number)
+        if key and key not in known and key not in members and film.number not in recent:
+            (first if split_label(film.number) in labels else rest).append((key, film.number))
+    queries = _by_label(first, recent, pages) + _by_label(rest, recent, pages)
     library = {number_key(film.number) for film in films}
     owners = {
         parent.key: parent.number
@@ -90,13 +145,16 @@ async def run_lookups(
     limit: int,
     on_request: Callable[[int], Awaitable[None]] | None = None,
 ) -> LookupReport:
-    """发满 ``limit`` 个请求后不再开始下一个检索词; 已开始翻页的品番翻完, 否则下次又从第一页翻起."""
+    """发满 ``limit`` 个请求后不再开始下一个检索词; 已开始翻页的品番翻完, 否则下次又从第一页翻起.
+
+    翻的页数到了要找的部数还没找齐就停, 剩下的由下一次计划逐部查, 不会更多.
+    """
     report = LookupReport(pending=len(queries))
     for query in queries:
         if report.requests >= limit:
             return report
         wanted = set(query.wanted)
-        for page in range(1, (MAX_PAGES if query.paged else 1) + 1):
+        for page in range(1, (min(MAX_PAGES, len(wanted)) if query.paged else 1) + 1):
             url = f"https://{HOST}/works?q={quote(query.term)}" + (f"&page={page}" if page > 1 else "")
             report.requests += 1
             try:

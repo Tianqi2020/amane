@@ -17,7 +17,7 @@ from ..apply import Applier, StepRefused
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
 from ..repack.originals import pack_name, resolution_label
-from ..scan import list_all
+from ..scan import child_path, list_all
 from ..staging import Staging
 from .records import JobTrouble, batch_of, ensure_free
 
@@ -105,6 +105,14 @@ class Sender:
             async with self._remote:
                 folder_id = await applier.folder(folders)
                 entries = await list_all(self._api, folder_id, ctx.hot.cloud115.page_size)
+            if (there := _already_there(entries, names, pack)) is not None:  # 上次移到位了, 没来得及记索引
+                path = child_path("/" + "/".join(folders), there.name)
+                on_cloud = PackOnCloud(
+                    there.id, there.name, pack.size, pack.sha1, datetime.now(UTC), self._job.number, pack.cd
+                )
+                row = index_row(ctx.classifier, on_cloud, path, folder_id, ctx.scan_id)
+                await self._repo.cloud115_index_file(row, version=version)
+                return Sent(there.id, path)
             name = _free_name(names, entries)
             if name is None:
                 where = "/".join(folders)
@@ -134,6 +142,12 @@ class Sender:
             if any((entry.id, entry.sha1, entry.size) == (row.id, sha1, size) for entry in entries):
                 return Sent(row.id, row.path)
         return None
+
+
+def _already_there(entries: Sequence[Entry], names: Sequence[str], pack: Outgoing) -> Entry | None:
+    """目标文件夹里叫这个包的名字、内容也一样的那一份."""
+    same = (pack.size, pack.sha1)
+    return next((e for e in entries if not e.is_dir and e.name in names and (e.size, e.sha1) == same), None)
 
 
 def _free_name(names: Sequence[str], entries: Sequence[Entry]) -> str | None:

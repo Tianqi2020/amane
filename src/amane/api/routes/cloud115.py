@@ -507,6 +507,7 @@ def _batch_item(summary: BatchSummary) -> Cloud115BatchItem:
         done=summary.done,
         undone=summary.undone,
         undo_failed=summary.undo_failed,
+        pending=summary.pending,
     )
 
 

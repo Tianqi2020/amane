@@ -102,9 +102,9 @@ async def get_forum_login(runtime: RuntimeDep) -> LoginWindowResponse:
 
 @router.post("/login", response_model=LoginWindowResponse)
 async def start_forum_login(config: ConfigDep, runtime: RuntimeDep) -> LoginWindowResponse:
-    """弹出浏览器窗口, 用设置里的账号密码预填登录页; 人机验证与点登录都由用户自己做. 已有窗口在跑时返回它的状态.
+    """弹出浏览器窗口, 用设置里的账号密码预填登录页. 已有窗口在跑时返回它的状态.
 
-    登录成功后只记录最近登录时间 (登录态留在论坛专属的浏览器配置目录里, 不存进设置). 只在用户点按钮时调用, 程序不会自动触发.
+    登录成功后只记录最近登录时间 (登录态留在论坛专属的浏览器配置目录里, 不存进设置).
     """
     hub = _require_hub(runtime)
     cfg = config.hot.forum

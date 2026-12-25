@@ -29,6 +29,7 @@ from .parse import (
     ListKind,
     ListPage,
     NotAListPage,
+    NotASearchPage,
     SearchHit,
     parse_detail_state,
     parse_list_page,
@@ -221,7 +222,10 @@ class HttpGateway:
     async def search(self, number: str) -> SearchHit:
         url = f"{self._base}/cn/vl_searchbyid.php?keyword={quote(number)}"
         html = await self._guarded(url, lambda: self._client.get_html(url))
-        hit = parse_search_result(html, number)
+        try:
+            hit = parse_search_result(html, number)
+        except NotASearchPage as exc:
+            raise ItemFailed("page_unrecognized") from exc
         if hit.detail is not None and (page := _SEGMENT.get()) is not None:
             page.remember(hit.detail)  # 唯一命中时检索结果就是详情页, 也是最近打开的一页
         return hit

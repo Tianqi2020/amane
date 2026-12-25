@@ -813,7 +813,7 @@ class SiteConfig(SettingsModel):
     """(fork) stash-box 来源 (javstash / stashdb) 的账号用户名; 缺它与缺 ``api_token`` 一样不发请求."""
     login_username: str | None = Field(
         default=None,
-        description="登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求",
+        description="登录窗口自动填写的用户名; 不用于后台请求",
         json_schema_extra={
             "x-secret": True,
             "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
@@ -822,7 +822,7 @@ class SiteConfig(SettingsModel):
     )
     login_password: str | None = Field(
         default=None,
-        description="登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台请求",
+        description="登录窗口自动填写的密码; 不用于后台请求",
         json_schema_extra={
             "x-secret": True,
             "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
@@ -4145,12 +4145,12 @@ class ForumConfig(SettingsModel):
     )
     login_username: str | None = Field(
         default=None,
-        description="登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台任务",
+        description="登录窗口自动填写的用户名; 不用于后台任务",
         json_schema_extra={"x-secret": True, "x-secret-bound-to": ["base_url", "proxy"]},
     )
     login_password: str | None = Field(
         default=None,
-        description="登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台任务",
+        description="登录窗口自动填写的密码; 不用于后台任务",
         json_schema_extra={"x-secret": True, "x-secret-bound-to": ["base_url", "proxy"]},
     )
     daily_limit_per_board: int = Field(

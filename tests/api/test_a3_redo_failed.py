@@ -10,7 +10,8 @@ from amane.db.models import RESULT_REDO_KEY, TaskType
 @pytest.mark.asyncio(loop_scope="function")
 async def test_redo_failed_items_queues_only_the_failed_part(client: AsyncClient, app: FastAPI) -> None:
     runtime = app.state.runtime
-    runtime.worker.set_paused(True)
+    runtime.worker.retire()  # 只暂停的话, 已经在认领的那一次会把下面的任务拿走
+    await runtime.worker.wait_stopped()
     task = await runtime.repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 1})
     assert await runtime.repo.claim_next_task() is not None
     only = {"actor_id": 1, "only_sites": ["wikipedia"]}

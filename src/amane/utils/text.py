@@ -18,6 +18,8 @@ import zlib
 from collections.abc import Sequence
 from functools import lru_cache
 
+from .plot_notices import strip_plot_notices
+
 _LINE_BREAK = re.compile(r"(?i)<br\s*/?>")
 _BLOCK_END = re.compile(r"(?i)</(?:p|div|li|h[1-6]|tr|td|section|article)\s*>")
 # 标签名以字母开头, 避免把 ``5 < 6 > 4`` 这类数学文本当标签忽略.
@@ -270,7 +272,8 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
     """去掉简介里的宣传套话 (翻译与比对之前); 清空后返回 None. 幂等, 日文原文与中文机翻版都处理."""
     if value is None:
         return None
-    text = _PROMO_BOXED.sub(_drop_promo_box, value)
+    text = strip_plot_notices(value)  # (fork) 购买通知、特典 / 重制版标注等商品说明
+    text = _PROMO_BOXED.sub(_drop_promo_box, text)
     text = _PROMO_COUPON.sub(_drop_promo_coupon, text)
     text = _JA_CAMPAIGN_TAIL.sub(_drop_ja_campaign, text)
     text = _JA_CONSENT_NOTICE.sub("", text)

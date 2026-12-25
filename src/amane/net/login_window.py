@@ -1,7 +1,7 @@
-"""站点「登录窗口」: 用户点按钮后弹出程序自己的浏览器窗口 (camoufox, 有界面, 该站专属的持久配置), 自动填好账号密码并点一次登录;
-登录前的人机验证由用户在窗口里完成. 登录成功后取该站 cookie 交给回调存进设置, 然后关窗.
+"""站点「登录窗口」: 弹出程序自己的浏览器窗口 (camoufox, 有界面, 该站专属的持久配置), 自动填好账号密码并点一次登录;
+登录成功后取该站 cookie 交给回调存进设置, 然后关窗.
 
-只在用户点按钮时运行, 不自动触发; 每站最多一个窗口. 凭据只存在于任务的局部变量里:
+每站最多一个窗口. 凭据只存在于任务的局部变量里:
 状态、日志与异常信息都不含用户名、密码、cookie 值与页面文本, ``reason`` 只是固定类别字符串或异常类名.
 """
 
@@ -42,7 +42,7 @@ POLL_INTERVAL_S = 2.0
 CLOSE_DELAY_S = 3.0
 """登录完成 (cookie 已交出) 后再等这么久才关窗: 站点还在写登录态 / 用户想确认页面, 一闪而过会以为出错."""
 FORM_WAIT_S = 60.0
-"""等登录表单出现的上限 (页面可能先停在人机验证, 用户做完才出现表单)."""
+"""等登录表单出现的上限 (页面可能先停在人机验证, 过了才出现表单)."""
 
 #: 失败原因的固定类别 (异常另用异常类名).
 REASON_NO_DISPLAY = "no_display"
@@ -358,14 +358,14 @@ class LoginWindowManager:
             if page.is_closed():
                 raise _LoginFailure(REASON_WINDOW_CLOSED)
             if await self._logged_in(page, context, form, probe, login_check):
-                break  # 持久配置里还有登录态 (或用户已自己登录完): 不必再填
+                break  # 持久配置里还有登录态 (或已经登录完): 不必再填
             if not submitted:
                 if await self._form_visible(page, form):
                     await self._submit(page, form, username, password)
                     submitted = True
                 elif time.monotonic() > form_deadline and not form.form_optional:
                     # 页面停在人机验证时表单迟迟不出现: 继续等用户做完, 超过上限才放弃.
-                    # (表单可选的站点不放弃: 窗口一直开着让用户自己输入, 表单之后出现仍会自动填.)
+                    # (表单可选的站点不放弃: 窗口一直开着, 表单之后出现仍会自动填.)
                     raise _LoginFailure(REASON_NO_FORM)
             await asyncio.sleep(self._poll_interval)
 
@@ -389,11 +389,11 @@ class LoginWindowManager:
         if form.remember_selector:
             await page.check(form.remember_selector)
         if form.human_check_selector and await page.query_selector(form.human_check_selector) is not None:
-            # 表单里有要用户自己做的验证: 不替用户点登录 (空着提交站点会弹错误提示), 焦点留在验证项上.
+            # 表单里有验证项: 不点登录 (空着提交站点会弹错误提示), 焦点留在验证项上.
             await page.focus(form.human_check_selector)
             return
         if form.submit_selector:
-            await page.click(form.submit_selector)  # 只点一次; 遇到人机验证由用户自己点
+            await page.click(form.submit_selector)  # 只点一次
 
     @staticmethod
     async def _logged_in(

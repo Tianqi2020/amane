@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -13,7 +13,7 @@ from ..crawlers.parsing import next_data_props
 from ..crawlers.sites.avbase import parse_js_date
 from .numbers import number_key
 
-__all__ = ["AvbaseWork", "WorkRef", "parse_works"]
+__all__ = ["AvbaseWork", "WorkRef", "parse_works", "pick_work"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +58,14 @@ def parse_works(html: str, *, fetched_at: str | None = None) -> list[AvbaseWork]
         works = [work]
     stamp = fetched_at or datetime.now(UTC).isoformat(timespec="seconds")
     return [parsed for item in works if (parsed := _work(item, stamp)) is not None]
+
+
+def pick_work(ref: WorkRef, found: Sequence[AvbaseWork]) -> AvbaseWork | None:
+    """名单里写的是同番号的哪一条. 前缀相同的优先; 两边都有前缀却不同的是另一家撞了番号的片, 不取."""
+    same = next((work for work in found if work.prefix == ref.prefix), None)
+    if same is not None or len(found) != 1 or (ref.prefix and found[0].prefix):
+        return same
+    return found[0]
 
 
 def _work(item: object, stamp: str) -> AvbaseWork | None:

@@ -73,7 +73,8 @@ async def sync_av_somurie(fetcher: Fetcher, store: ListStore, report: SyncReport
             runs = 0
         await store.set_state(ListSource.AV_SOMURIE, _RUNS_KEY, str(runs))
     except SyncStopped as exc:
-        status = "partial"
+        # 一条都没拿到算失败, 不更新上次成功时间
+        status = "partial" if report.av_somurie_actors or report.av_somurie_works else "failed"
         report.stopped = str(exc)
         raise
     except BaseException:
@@ -116,7 +117,8 @@ async def sync_nhpedia(
             report.nhpedia_fetched += 1
         report.nhpedia_pending = len(await store.pages_to_fetch(ListSource.NHPEDIA, 100000, stale_before=stale))
     except SyncStopped as exc:
-        status = "partial"
+        got = report.nhpedia_listed or report.nhpedia_fetched or report.nhpedia_missing
+        status = "partial" if got else "failed"
         report.stopped = str(exc)
         raise
     except BaseException:

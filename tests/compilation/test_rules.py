@@ -27,12 +27,12 @@ from amane.compilation.relations import ChildrenKind, classify_children
 def test_children(number: str, children: list[str], kind: str, members: list[str]) -> None:
     verdict = classify_children(number, [WorkRef(child) for child in children])
     assert verdict.kind == ChildrenKind(kind)
-    assert [ref.number for ref in verdict.members] == members
+    assert [ref.number for ref in (verdict.groups or [()])[0]] == members
 
 
 def test_children_ignores_site_order() -> None:
     refs = [WorkRef(number) for number in ("AAA-1", "BBB-1", "AAA-2", "BBB-2")]
-    assert classify_children("XYZ-001", refs).members == classify_children("XYZ-001", refs[::-1]).members
+    assert classify_children("XYZ-001", refs).groups == classify_children("XYZ-001", refs[::-1]).groups
 
 
 @pytest.mark.parametrize(
