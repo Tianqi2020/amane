@@ -19,6 +19,7 @@ MOVIE_RULE_PATHS: tuple[str, ...] = (
     "src/amane/lineage/image_drift.py",
     "src/amane/lineage/recompute.py",
     "src/amane/utils/text.py",
+    "src/amane/utils/plot_notices.py",
     "src/amane/utils/language.py",
     "src/amane/data/",
     "src/amane/parsing/",
@@ -132,6 +133,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("A3-cast", "2026-12-24T14:38:00Z", "", "出演名单与共演待审收尾裁定: 官方名单完整与仅镜像站列出的结案、改名与只写名结案、官方署名查无其人换真人、演员页补人、同名按官方女优编号"),
     ("A3-r18rec", "2026-12-24T16:00:00Z", "", "r18 镜像: 主记录空的导演 / 系列 / 厂牌从同一部片的其它商品记录补; 品番编号补到 6 位的也认得"),
     ("a3-cast2", "2026-12-24T19:00:00Z", "", "素人百科: 演员页条目没写「出演者」的不再当整份名单; 演员页取不到时接着查片商页与系列页"),
+    ("plot-notices", "2026-12-25T01:40:00Z", "", "简介去掉商品说明 (购买通知、画质宣传语、特典 / 重制版标注、与别的商品内容相同或删减的说明、前作链接、账号与耳机提示、虚构声明与观看提醒), 整段只有购买通知的不算有简介; 「豪華版」「完全版」不加特典版标签"),
 )
 # fmt: on
 
