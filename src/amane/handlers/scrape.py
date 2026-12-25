@@ -1721,8 +1721,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             await defer_offer(self._resource_store.data_dir, meta.id)
         self._check_layer_hashes(source_hashes, meta, payload.number, first_layer)
         await self._record_actor_site_ids(written_raw, meta.id)
-        # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
-        if MetadataField.ACTORS not in adopt_kept:
+        # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型, 或只重取图片 /
+        # 只重译) 不动.
+        if MetadataField.ACTORS not in adopt_kept and (
+            MetadataField.ACTORS not in scope.keep_fields or MetadataField.ACTORS in keep_back.fields  # (fork)
+        ):
             held_names = [r.name for r in await self._repo.list_costar_records(meta.id)]
             entity_ids = await self._repo.actor_ids_by_name([*held_names, *(str(e["name"]) for e in result.costars)])
             await self._repo.replace_costar_records(meta.id, result.costars, entity_ids)
