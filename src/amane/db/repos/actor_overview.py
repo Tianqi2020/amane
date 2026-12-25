@@ -247,13 +247,14 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 session.add(existing)
             await session.commit()
 
-    async def get_overview_push_digests(self, actor_ids: Sequence[int]) -> dict[int, str]:
+    async def get_overview_push_digests(self, actor_ids: Sequence[int]) -> dict[int, tuple[str | None, str | None]]:
+        """演员 -> (确认在服务器上的摘要, 准备推而没收到应答的摘要)."""
         ids = unique_ids(actor_ids)
-        out: dict[int, str] = {}
+        out: dict[int, tuple[str | None, str | None]] = {}
         async with self._session() as session:
             for part in chunks(ids):
                 rows = await session.exec(select(ActorPushMark).where(col(ActorPushMark.actor_id).in_(part)))
-                out.update({r.actor_id: r.overview_digest for r in rows})
+                out.update({r.actor_id: (r.overview_digest or None, r.pending_digest) for r in rows})
         return out
 
     async def set_overview_push_digest(self, actor_id: int, digest: str) -> None:
@@ -265,6 +266,20 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 session.add(ActorPushMark(actor_id=actor_id, overview_digest=digest))
             else:
                 mark.overview_digest = digest
+                mark.pending_digest = None
                 mark.pushed_at = _utcnow()
+                session.add(mark)
+            await session.commit()
+
+    async def set_overview_push_pending(self, actor_id: int, digest: str) -> None:
+        """写请求发出前记下要推的文本摘要; 应答丢失时下次靠它认出服务器上是我们的文本."""
+        async with self._write_session() as session:
+            if await session.get(Actor, actor_id) is None:
+                return
+            mark = await session.get(ActorPushMark, actor_id)
+            if mark is None:
+                session.add(ActorPushMark(actor_id=actor_id, overview_digest="", pending_digest=digest))
+            else:
+                mark.pending_digest = digest
                 session.add(mark)
             await session.commit()

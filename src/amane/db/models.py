@@ -856,6 +856,9 @@ class ActorPushMark(SQLModel, table=True):
 
     actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", primary_key=True)
     overview_digest: str = Field(nullable=False)
+    """确认在服务器上的文本; 还没确认过任何一次为空串."""
+    pending_digest: str | None = None
+    """准备推、还没收到成功应答的文本 (写请求发出前记下)."""
     pushed_at: datetime = Field(default_factory=_utcnow)
 
 

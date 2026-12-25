@@ -7,7 +7,10 @@
 - 每部片写入前随机间隔 ``interval_min_s``..``interval_max_s`` 秒 (第一部不等); 同一部片的两次写入之间固定隔 ``WRITE_GAP_S`` 秒.
   睡眠与随机数都可注入, 测试不真等.
 - 取消 (``CancelledError``) 在任何 ``await`` 处生效; 每次成功写入立即写账本, 取消 / 中断都不丢进度.
-  例外: 每次运行的第一部片先不写账本, 写完后重开详情页核对按钮真的变了 (``WRITE_UNVERIFIED``), 核对过再一并写账本.
+  例外: 每次运行的第一部片先不记成「已写成」, 写完后重开详情页核对按钮真的变了 (``WRITE_UNVERIFIED``), 核对过再一并记.
+- 每个写请求发出前先在账本记「准备写」(``owned_pending`` / ``watched_pending``); 成功后改成已写成, 站点明确没执行就清掉.
+  应答丢失、进程被杀等不知道结果的留着, 下次读完清单按账号现状核实: 已是准备写的值就认作我们写的, 否则丢掉 (要写的话照常重写).
+  没有「准备写」记录的标记 (用户自己点的) 不认作我们写的.
 - 写接口 id 只在页面番号与这部片对得上 (``is_same_number``) 时才用; 对不上的丢弃, 改走检索.
 - 「删掉的片」要有删除归档作正面证据; 一次要撤的太多 (超过 20 部或账本的 5%) 先停, 等用户确认这一批 (``DELETE_SPIKE``).
 - ``FAVORITE_TYPE_VERIFIED`` 为假时只读清单、存想要清单、算待办, 不写.
@@ -57,6 +60,18 @@ SOFT_FAILURES = frozenset({NOT_FOUND, NO_AJAX_ID, NUMBER_MISMATCH})
 DELETE_SPIKE_MIN = 20
 DELETE_SPIKE_RATIO = 0.05
 """一次运行要撤的「删掉的片」超过 ``max(20, 账本行数 * 5%)`` 就停, 等用户确认."""
+_NOT_APPLIED_STOPS = frozenset(
+    {
+        StopReason.LOGIN_LOST,
+        StopReason.WRITE_REJECTED,
+        StopReason.BUDGET_EXHAUSTED,
+        StopReason.ACCOUNT_SUSPENDED,
+        StopReason.SITE_BLOCKED,
+        StopReason.SOLVER_UNAVAILABLE,
+        StopReason.PARAMS_UNVERIFIED,
+    }
+)
+"""写入时以这些原因停下: 写请求没有被站点执行."""
 
 type Sleep = Callable[[float], Awaitable[None]]
 type Progress = Callable[[int, int, str], Awaitable[None]]
@@ -185,6 +200,8 @@ class SyncExecutor:
             (e.number, e.video_code) for e in wanted
         )
 
+        await self._reconcile_pending(ledger, [e.number for e in owned], [e.number for e in watched])
+
         evidence = await self._deleted_numbers() if self._deleted_numbers is not None else ()
         # 看过了只按播放状态加、不撤 (用户 12-18); 没有播放状态来源时一部也不标看过
         played = await self._played_numbers() if self._played_numbers is not None else ()
@@ -256,6 +273,29 @@ class SyncExecutor:
         if spiking:
             raise SyncStopped(StopReason.DELETE_SPIKE)
 
+    async def _reconcile_pending(self, ledger: dict[str, LedgerEntry], owned: list[str], watched: list[str]) -> None:
+        """上次准备写、没记到结果的: 按刚读完的清单核实, 结果写账本并就地更新 ``ledger``."""
+        owned_keys = {fold_key(n) for n in owned}
+        watched_keys = {fold_key(n) for n in watched}
+        for key, row in list(ledger.items()):
+            if row.owned_pending is None and row.watched_pending is None:
+                continue
+            folded = fold_key(key)
+            settled = row
+            for kind, pending, listed in (
+                (StateKind.OWNED, row.owned_pending, folded in owned_keys),
+                (StateKind.WATCHED, row.watched_pending, folded in watched_keys),
+            ):
+                if pending is None:
+                    continue
+                if pending == listed:
+                    settled = _after_write(settled, Action(key, kind, pending, FilmStatus.PRESENT), self._now())
+                    logger.info("javlibrary sync write recovered", number=key, kind=kind.value, add=pending)
+                else:
+                    settled = _set_pending(settled, kind, None)
+            await self._repo.javlibrary_ledger_save(settled)
+            ledger[key] = settled
+
     def _delete_spike(self, actions: list[Action], ledger: dict[str, LedgerEntry]) -> set[str]:
         """要撤的「删掉的片」超过 ``max(20, 账本行数 * 5%)`` 且没有全部被用户确认过: 返回这批片的番号 (本次不动它们)."""
         deleting = {a.number for a in actions if a.status is FilmStatus.DELETED}
@@ -314,12 +354,19 @@ class SyncExecutor:
             return Outcome.SOFT
         if fetched:
             await self._sleep(WRITE_GAP_S)  # 刚请求过站点: 写入前再隔一会儿
+        # ``current`` 只含已核对过的结果与「准备写」; 本次运行第一部的成功写入先记在 ``unverified``, 核对过再并入.
         unverified: list[Action] = []
         for index, action in enumerate(actions):
             if index:
                 await self._sleep(WRITE_GAP_S)
+            current = _set_pending(current, action.kind, action.add)
+            await self._repo.javlibrary_ledger_save(current)
             try:
                 await self._gateway.write(action.kind, ajax_id, add=action.add, video_code=current.video_code)
+            except SyncStopped as stop:
+                if stop.reason in _NOT_APPLIED_STOPS:
+                    await self._repo.javlibrary_ledger_save(_set_pending(current, action.kind, None))
+                raise
             except ItemFailed as failure:
                 logger.warning(
                     "javlibrary sync write failed",
@@ -328,10 +375,14 @@ class SyncExecutor:
                     add=action.add,
                     result=failure.category,
                 )
+                if _not_applied(failure.category):
+                    current = _set_pending(current, action.kind, None)
+                for done in unverified:
+                    current = _after_write(current, done, self._now())
                 await self._record_failure(current, failure.category)
                 return Outcome.FAILED
-            current = _after_write(current, action, self._now())
             if self._verified:
+                current = _after_write(current, action, self._now())
                 await self._repo.javlibrary_ledger_save(current)
                 self._count(action)
             else:
@@ -340,9 +391,10 @@ class SyncExecutor:
         if not self._verified:
             await self._verify_first_write(key, actions, current)
             self._verified = True
-            await self._repo.javlibrary_ledger_save(current)
             for action in unverified:
+                current = _after_write(current, action, self._now())
                 self._count(action)
+            await self._repo.javlibrary_ledger_save(current)
         if actions[0].status is FilmStatus.DELETED:
             # 删掉的片已撤完: 账本行不再需要 (留着只会一直算作「已删除」).
             await self._repo.javlibrary_ledger_drop([key])
@@ -463,10 +515,25 @@ def _page_matches(detail: DetailState, key: str) -> bool:
     return bool(detail.number) and is_same_number(detail.number or "", key)
 
 
+def _not_applied(category: str) -> bool:
+    """单部写入的这类失败说明站点没有执行写请求 (超时、5xx、认不出的应答等不算: 可能已经执行)."""
+    if category.startswith("site_error_") or category in {NO_AJAX_ID, "parse_error"}:
+        return True
+    return category.startswith("http_4") and category != "http_408"
+
+
+def _set_pending(row: LedgerEntry, kind: StateKind, value: bool | None) -> LedgerEntry:
+    if kind is StateKind.OWNED:
+        return replace(row, owned_pending=value)
+    if kind is StateKind.WANTED:
+        raise ValueError("想要不记进同步账本")
+    return replace(row, watched_pending=value)
+
+
 def _after_write(row: LedgerEntry, action: Action, now: datetime) -> LedgerEntry:
     """写入成功后的账本行: 记下我们写入的状态, 清掉上次的错误."""
     if action.kind is StateKind.OWNED:
-        return replace(row, owned=action.add, synced_at=now, last_error=None)
+        return replace(row, owned=action.add, owned_pending=None, synced_at=now, last_error=None)
     if action.kind is StateKind.WANTED:
         raise ValueError("想要不记进同步账本")
-    return replace(row, watched=action.add, synced_at=now, last_error=None)
+    return replace(row, watched=action.add, watched_pending=None, synced_at=now, last_error=None)
