@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 
 from ..aggregate.special_edition import is_compilation
+from ..crawlers.series_kinds import has_compilation_keyword
 from ..utils.name_key import match_key
 from .avbase import AvbaseWork, WorkRef, pick_work
 from .infer import SeriesIndex
@@ -46,7 +47,7 @@ class _Library:
     unchecked: Collection[str] | None = None
     by_key: dict[str, LibraryFilm] = field(default_factory=dict)
     votes: Counter[tuple[str, str]] = field(default_factory=Counter)
-    """(收录方品番, 名单品番) -> 按日期规则算收录的组数减去不算的组数. 比不出先后的组不计."""
+    """(收录方品番, 名单品番) -> 按日期规则算收录的组数减去不算的组数. 分不出先后的组不计."""
 
     def __post_init__(self) -> None:
         """番号 -> 影片; 别名只在恰好指向一部片时才用, 本片番号优先.
@@ -57,44 +58,53 @@ class _Library:
         own = {number_key(film.number): film for film in self.films}
         self.by_key.update(own)
         self._count_votes(films)
-        aliases: dict[str, set[int]] = {}
+        direct: dict[str, set[int]] = {}
+        resold: dict[str, set[int]] = {}
         for metadata_id, verdict in self.verdicts.items():
-            for ref in (*verdict.aliases, *self._resold(films[metadata_id], verdict)):
-                aliases.setdefault(ref.key, set()).add(metadata_id)
+            for ref in verdict.aliases:
+                direct.setdefault(ref.key, set()).add(metadata_id)
+            for ref in self._resold(films[metadata_id], verdict):
+                resold.setdefault(ref.key, set()).add(metadata_id)
+        aliases = resold | direct  # 有直接别名的番号不看换番号再卖的
         self.by_key.update(
             {key: films[next(iter(ids))] for key, ids in aliases.items() if len(ids) == 1 and key not in own}
         )
 
     def _count_votes(self, films: Mapping[int, LibraryFilm]) -> None:
+        """同一番号的几个版本只投一次."""
+        counted: set[str] = set()
         for metadata_id, verdict in self.verdicts.items():
             film = films[metadata_id]
             release = self.released(film)
+            if not release or (key := number_key(film.number)) in counted:
+                continue
+            counted.add(key)
             for group in verdict.groups:
-                if release and not self._pending(group) and any(self._date_of(ref) for ref in group):
+                dates = [found for ref in group if (found := self._date_of(ref))]
+                if dates and not self._pending(group) and not _only_near_later(release, dates):
                     pair = split_label(film.number), split_label(group[0].number)
                     self.votes[pair] += 1 if len(self._not_later(group, release)) > 1 else -1
 
     def _resold(self, film: LibraryFilm, verdict: ChildrenVerdict) -> list[WorkRef]:
-        """名单分组里晚于本片发售、又不算收录的里面, 是本片换番号再卖的那些 (同品番两次以上时不在 ``aliases``).
+        """本片换番号再卖、落在名单分组里的 (同品番两次以上时不在 ``aliases``).
 
-        站点也会把较晚的精选合集写成较早那部的 children, 因此只认查到了页面、页面自己没有收录名单、演员不多于本片的.
-        演员只比人数: 各站对同一人的写法不同. 有一组还没查完时先都不认.
+        站点也会把较晚的精选合集写成较早那部的 children. 因此本片自己不是合集、名单都查完了, 且对方晚于本片发售、页面
+        没有任何 children、写了演员且不多于本片、片名没有合集字样时才认. 演员只比人数: 各站对同一人的写法不同.
         """
-        if any(self._pending(group) for group in verdict.groups):
-            return []
         release = self.released(film)
-        listed = {ref.key for ref in self.listed(verdict, release, film.number)}
+        if any(self._pending(group) for group in verdict.groups) or self.listed(verdict, release, film.number):
+            return []
         own = self.works.get(film.id)
         cast = max(len(own.actors) if own is not None else 0, len(film.actors), 1)
         return [
             ref
             for group in verdict.groups
             for ref in group
-            if ref.key not in listed
-            and _is_later(self.released_as(ref), release)
+            if _is_later(self.released_as(ref), release)
             and (page := self.work_of(ref)) is not None
-            and classify_children(page.number, page.children).kind is not ChildrenKind.MERGED
-            and len(page.actors) <= cast
+            and classify_children(page.number, page.children).kind is ChildrenKind.NONE
+            and 0 < len(page.actors) <= cast
+            and not has_compilation_keyword(page.title)
         ]
 
     def find(self, number: str) -> LibraryFilm | None:
@@ -135,9 +145,36 @@ class _Library:
                 return kept
         return []
 
+    def members(self, refs: Sequence[WorkRef], owner: LibraryFilm) -> list[WorkRef]:
+        """``listed`` 的结果按片库换算: 简介写明剪自 ``owner`` 的去掉, 余下不足两部不同作品的不算收录."""
+        kept = [ref for ref in refs if not self._recut_of(ref, owner)]
+        works = {number_key(film.number) if (film := self.find(ref.number)) else ref.key for ref in kept}
+        return kept if len(works) > 1 else []
+
     def lists(self, verdict: ChildrenVerdict, release: str | None, number: str, film: LibraryFilm) -> bool:
         """名单算作收录的里面有没有 ``film``."""
-        return any(self.find(ref.number) is film for ref in self.listed(verdict, release, number))
+        return any(self._refers(ref.number, film) for ref in self.listed(verdict, release, number))
+
+    def voted_out(self, verdict: ChildrenVerdict, release: str | None, number: str, film: LibraryFilm) -> bool:
+        """``film`` 所在的那一组被票数判为不算."""
+        return any(
+            any(self._refers(ref.number, film) for ref in group)
+            and self._voted(group, release, self.votes[split_label(number), split_label(group[0].number)]) is False
+            for group in verdict.groups
+        )
+
+    def _refers(self, number: str, film: LibraryFilm) -> bool:
+        found = self.find(number)
+        return found is not None and number_key(found.number) == number_key(film.number)
+
+    def _recut_of(self, ref: WorkRef, owner: LibraryFilm) -> bool:
+        source = self.find(ref.number)
+        if source is None or number_key(source.number) == number_key(owner.number):
+            return False
+        return any(
+            (original := parse_plot(plot, source.number).recut_of) is not None and self._refers(original, owner)
+            for plot in source.plots
+        )
 
     def _pending(self, group: Sequence[WorkRef]) -> bool:
         """组里有条目还没到站点查过发售日."""
@@ -152,8 +189,7 @@ class _Library:
         if not own or not vote:
             return None
         dates = [found for ref in group if (found := self._date_of(ref))]
-        later = [found for found in dates if found > own]
-        if not later or not all(_within_near_days(own, found) for found in later):
+        if not _only_near_later(own, dates):
             return None
         if vote > 0:
             return True
@@ -284,7 +320,7 @@ def _sources(film: LibraryFilm, library: _Library) -> tuple[list[Link], Compilat
     links: dict[tuple[str, str], Link] = {}
     verdict = library.verdicts.get(film.id)
     kind: CompilationKind | None = None
-    if members := library.listed(verdict, library.released(film), film.number):
+    if members := library.members(library.listed(verdict, library.released(film), film.number), film):
         for position, ref in enumerate(members):
             _merge(links, _member(film, library, ref, position, LinkBasis.AVBASE))
         # 名单里有片库的完整影片, 说明是从原片里剪的; 单独卖的短片不会以自己的番号进片库
@@ -317,6 +353,12 @@ def _is_recut(film: LibraryFilm, source: LibraryFilm) -> bool:
 
 def _is_later(release: str | None, other: str | None) -> bool:
     return bool(release and other and release > other)
+
+
+def _only_near_later(own: str, dates: Sequence[str]) -> bool:
+    """有晚于 ``own`` 的, 且都只晚 ``NEAR_DAYS`` 天以内: 单凭日期分不出先后."""
+    later = [found for found in dates if found > own]
+    return bool(later) and all(_within_near_days(own, found) for found in later)
 
 
 def _within_near_days(release: str, later: str) -> bool:
@@ -381,6 +423,7 @@ def _containers(film: LibraryFilm, library: _Library, by_number: Mapping[str, Se
     重新剪辑, 长度相近则是同一部片换番号再卖, 不算. 对方只收录这一部时同样是换番号再卖.
     对方不在片库时没有片长可比, 方向反了就不算. 对方在片库时这里会决定它的标签, 与从它的名单判断同一个标准
     (``_Library.listed``), 它自己还没到站点查过时先不下结论; 名单算作收录的, 晚几天发售也不算方向反了.
+    名单里这部所在的一组被票数判为不算时, 这里也不算.
     """
     work = library.works.get(film.id)
     if work is None:
@@ -410,12 +453,11 @@ def _containers(film: LibraryFilm, library: _Library, by_number: Mapping[str, Se
             continue
         if verdict.kind is ChildrenKind.ALIAS and not (owner is not None and _is_recut(owner, film)):
             continue
-        if (
-            verdict.kind is ChildrenKind.MERGED
-            and owner is not None
-            and not library.listed(verdict, released, parent.number)
-        ):
-            continue
+        if verdict.kind is ChildrenKind.MERGED:
+            if library.voted_out(verdict, released, parent.number, film):
+                continue
+            if owner is not None and not library.members(library.listed(verdict, released, parent.number), owner):
+                continue
         links.append(
             Link(
                 compilation_number=owner.number if owner is not None else parent.number,
@@ -462,7 +504,7 @@ def _apply_sounds(links: dict[tuple[str, str], Link], sounds: Iterable[SoundResu
                 links[key] = replace(known, unheard=True, candidate=True)
             continue
         owner, source = library.by_key.get(heard.compilation_key), library.by_key.get(heard.source_key)
-        if owner is None or source is None:
+        if owner is None or source is None or owner.id == source.id:
             continue
         link = known or Link(owner.number, source.number, owner.id, source.id, position=_AFTER_LIST)
         links[key] = replace(link, bases=link.bases | {LinkBasis.SOUND}, candidate=False, spans=heard.spans)
