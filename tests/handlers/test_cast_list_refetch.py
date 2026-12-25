@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -10,13 +10,19 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.aggregate.models import FetchAttempt
+from amane.config.manager import HotSettings
 from amane.crawlers.http import CapturedPage
+from amane.crawlers.models import MediaMetadata
 from amane.db.models import TaskStatus, TaskType
+from amane.db.repos.rescue_failures import NAMED_ASK, RescueOutcome
 from amane.db.repos.rule_reruns import RuleRecompute
 from amane.handlers import ScrapePayload
 from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun
+from amane.handlers.rescue_backoff import schedule_backoff_retries
+from amane.handlers.rescue_failures import schedule_recovered_retries
 from amane.handlers.rule_rerun import pending_movie_rules
 from amane.lineage.rule_changes import RULE_CHANGES
+from amane.net.errors import FailureReason, SourceError
 from amane.parsing import ContentType
 from amane.sources.answered import invalid_before
 from amane.sources.pages import RawPageStore
@@ -234,3 +240,118 @@ async def test_still_underway_while_a_rule_refetch_is_active(repo: Repository, t
             assert not await hook.underway()
     finally:
         await sources.close()
+
+
+class _Down(_Site):
+    """请求一直网络出错."""
+
+    async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+        self.calls += 1
+        raise SourceError(FailureReason.NETWORK)
+
+
+class _Full(_Site):
+    """权威来源, 资料齐全: 平时不会为缺字段请求兜底站."""
+
+    async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+        self.calls += 1
+        return MediaMetadata.model_validate(
+            {
+                "number": "MIDV-123",
+                "title": "title",
+                "actors": ["Actor A"],
+                "studio": "S",
+                "publisher": "P",
+                "series": "R",
+                "plot": "plot",
+                "release": "2020-01-01",
+                "runtime": 120,
+                "tags": ["ドラマ"],
+                "directors": ["D"],
+                "poster_urls": ["http://dmm/p.jpg"],
+                "thumb_urls": ["http://dmm/t.jpg"],
+                "extrafanart": ["http://dmm/e.jpg"],
+            }
+        )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("site", ["wayback_dmm", "sougouwiki_film"])
+@pytest.mark.parametrize("entrance", ["backoff", "recovered"])
+@pytest.mark.parametrize("named", [True, False])
+async def test_retry_of_a_named_question_is_still_named(
+    repo: Repository,
+    resource_store: ResourceStore,
+    monkeypatch: pytest.MonkeyPatch,
+    site: str,
+    entrance: str,
+    named: bool,
+) -> None:
+    """点名问的站请求失败: 两个自动补抓入口排出的任务照样点名, 资料齐的片也真的再请求一次; 没点名的行照旧."""
+    env = _env(repo, resource_store, monkeypatch, dmm=_Full("unused"))
+    await env.run()
+    down = _Down("unused")
+    env.factory.sites[site] = down
+    meta = await repo.get_metadata_by_number("MIDV-123")
+    assert meta is not None and meta.id is not None
+    if named:
+        env.reset()
+        _new_task()
+        await env.handler.handle(
+            ScrapePayload(number="MIDV-123", only_sites=[site], fresh_sites=[site], ask_named=True, no_organize=True)
+        )
+        assert down.calls == 1
+    else:  # 平时的共演失败行: 只因共演缺口, 没有记号
+        await repo.record_rescue_outcomes(
+            meta.id, 1, [RescueOutcome(site, "failed", "network", costar_only=True)], fault_threshold=99
+        )
+    [row] = await repo.unresolved_rescue_failures(site)
+    assert (NAMED_ASK in row.wanted, row.costar_only) == (named, not named)
+
+    created: list[ScrapePayload] = []
+
+    async def capture(task_type: TaskType, payloads: list[ScrapePayload], **_: Any) -> list[Any]:
+        created.extend(payloads)
+        return []
+
+    monkeypatch.setattr(repo, "create_tasks", capture)
+    if entrance == "backoff":
+        later = datetime.now(UTC) + timedelta(days=2)
+        await schedule_backoff_retries(repo, HotSettings(), now=later)
+    else:
+        await schedule_recovered_retries(repo, HotSettings(), site)
+    if not named and entrance == "recovered":
+        assert created == []  # 只因共演缺口的行恢复时不补抓 (原样)
+        return
+    [payload] = created
+    assert payload.ask_named is named
+    if not named:  # 任务与以前一样, 不带点名
+        return
+    env.reset()
+    _new_task()
+    await env.handler.handle(payload)
+    assert down.calls == 1
+    [row] = await repo.unresolved_rescue_failures(site)  # 又失败了: 记号还在, 下次照样点名
+    assert NAMED_ASK in row.wanted
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_named_mark_stays_until_the_site_answers(repo: Repository) -> None:
+    """点名问的站没答复之前: 别的任务「字段齐了没去问」不结案, 别的任务又失败也不丢记号; 答复后结案, 再失败从头记."""
+    meta_id = (await repo.upsert_metadata("ABC-001", title="t")).id
+    assert meta_id is not None
+
+    async def record(status: str, reason: str | None, *, wanted: tuple[str, ...] = ()) -> None:
+        outcome = RescueOutcome("sougouwiki_film", status, reason, wanted=wanted)
+        await repo.record_rescue_outcomes(meta_id, 1, [outcome], fault_threshold=99)
+
+    await record("failed", "network", wanted=(NAMED_ASK,))
+    await record("skipped", "nothing_to_fill")
+    await record("failed", "timeout", wanted=("plot",))
+    [row] = await repo.unresolved_rescue_failures("sougouwiki_film")
+    assert row.wanted == ["plot", NAMED_ASK]
+    await record("not_found", None)
+    assert await repo.unresolved_rescue_failures("sougouwiki_film") == []
+    await record("failed", "network", wanted=("plot",))
+    [row] = await repo.unresolved_rescue_failures("sougouwiki_film")
+    assert row.wanted == ["plot"]

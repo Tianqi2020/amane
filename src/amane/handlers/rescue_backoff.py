@@ -31,7 +31,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..db.models import TaskStatus
-from ..db.repos.rescue_failures import NO_REQUEST_REASONS, NO_REQUEST_SITE_REASONS
+from ..db.repos.rescue_failures import NAMED_ASK, NO_REQUEST_REASONS, NO_REQUEST_SITE_REASONS
 from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
 from ..parsing import ContentType
@@ -149,6 +149,7 @@ async def schedule_backoff_retries(
                 only_sites=[row.site],
                 no_organize=True,
                 own_retry=True,  # (fork)
+                ask_named=NAMED_ASK in row.wanted,  # (fork) 点名问的行: 重试照样点名, 否则又按「用不着问」跳过
             )
         )
         picked.append(row.id)

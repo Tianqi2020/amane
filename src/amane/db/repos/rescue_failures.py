@@ -40,6 +40,10 @@ FILLED_SKIP_REASON = "nothing_to_fill"
 """``skipped`` 的这个原因 = 允许字段都已有值, 没必要请求: 此前的失败行不再有意义, 算已解决."""
 
 
+NAMED_ASK = "named"
+"""``RescueFailure.wanted`` 里的记号: 这个站是任务点名问的 (``ScrapePayload.ask_named``). 没得到答复前一直算还缺, 自动补抓照样点名."""
+
+
 @dataclass(frozen=True, slots=True)
 class RescueOutcome:
     """一部片里一个兜底站这次的结果 (取自任务结果的 ``rescue_report``)."""
@@ -103,7 +107,7 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                             )
                         )
                     ).first()
-                    if stale is not None:
+                    if stale is not None and NAMED_ASK not in stale.wanted:  # 点名问的还没答复: 不因字段齐了结案
                         stale.resolved_at, stale.resolved_by = stamp, "filled"
                         session.add(stale)
                     continue
@@ -137,6 +141,8 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                             )
                         )
                     else:
+                        # 点名问的行在答复之前记号一直留着 (之后的失败未必还是点名任务记的)
+                        named = row.resolved_at is None and NAMED_ASK in row.wanted
                         if row.resolved_at is not None:
                             row.resolved_at, row.resolved_by = None, ""
                             row.first_failed_at, row.retries, row.last_retry_at = stamp, 0, None
@@ -156,6 +162,8 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                             stamp,
                         )
                         row.wanted, row.costar_only = list(item.wanted), item.costar_only
+                        if named and NAMED_ASK not in row.wanted:
+                            row.wanted, row.costar_only = [*row.wanted, NAMED_ASK], False
                         if not (revived_before and permanent is not None):
                             row.source = "scrape"
                         session.add(row)

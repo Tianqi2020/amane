@@ -1995,6 +1995,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 *named_site_answers(payload.only_sites, current().site_outcomes(), result.rescue_report),
             ],
             rescue_fields,
+            named=payload.only_sites if payload.ask_named else (),  # (fork)
         )
         if not payload.offline:  # (fork) 缺必需项的片: 记下哪些站答复过
             await note_online_scrape(

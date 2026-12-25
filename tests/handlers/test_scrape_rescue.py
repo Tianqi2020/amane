@@ -633,7 +633,9 @@ async def test_snapshot_only_rescue_site_is_not_reported_as_an_answer(
     """(fork) 按部分重刮里只读快照的兜底站不是站点的答复: 不交给失败记录 (免得清零连续失败数、误判恢复); 点名它或整部重刮才算."""
     seen: list[list[str]] = []
 
-    async def spy(_repo: object, _hot: object, _meta: object, _task: object, report: list, _fields: object) -> None:
+    async def spy(
+        _repo: object, _hot: object, _meta: object, _task: object, report: list, _fields: object, **_: object
+    ) -> None:
         seen.append([str(r["site"]) for r in report])
 
     monkeypatch.setattr("amane.handlers.scrape.record_rescue_report", spy)
