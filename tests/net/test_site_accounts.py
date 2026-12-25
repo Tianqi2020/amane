@@ -20,7 +20,7 @@ from amane.config import HotSettings, SiteConfig
 from amane.crawlers.http import HttpClient, capture_detail, collect_details
 from amane.crawlers.models import FetchOptions, SearchQuery
 from amane.crawlers.sites.javdb import JAVDB_LOGIN_PROBE, JavDBCrawler
-from amane.enums import BrowserMode
+from amane.enums import BrowserBackendName, BrowserMode
 from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters, WebClient
@@ -107,9 +107,7 @@ class Rig:
         assert router is not None
         self.router = router
         self.store.exit_wait = router.account_wait
-        self.web = WebClient(
-            proxy=self.hot.network.proxy, limiters=limiters, exit_router=router, sessions=self.store, max_retries=0
-        )
+        self.web = WebClient(limiters=limiters, exit_router=router, sessions=self.store, max_retries=0)
         if self.stubbed:
             stub_web_session(self.monkeypatch, self.web, self.site)
         self.client = HttpClient(self.web, sessions=self.store).for_source(
@@ -405,11 +403,18 @@ async def test_request_queued_before_the_exit_changed_is_not_sent(rig: Rig) -> N
 
 
 class _Browser:
-    def __init__(self) -> None:
+    def __init__(self, default_proxy: str | None = None, chain: tuple[BrowserBackendName, ...] = ()) -> None:
         self.proxies: list[str | None] = []
+        self.skipped: list[set[Any]] = []
+        self.has_default_proxy = default_proxy is not None
+        self.chain = chain or (BrowserBackendName.BSK, BrowserBackendName.SOLVER)
 
-    async def get_page(self, _url: str, *, proxy: str | None, **_kwargs: Any) -> tuple[str, None]:
+    def resolve(self, _backend: Any) -> tuple[BrowserBackendName, ...]:
+        return self.chain
+
+    async def get_page(self, _url: str, *, proxy: str | None, skip: Any = (), **_kwargs: Any) -> tuple[str, None]:
         self.proxies.append(proxy)
+        self.skipped.append(set(skip))
         return OK_PAGE.decode(), None
 
 
@@ -438,7 +443,7 @@ async def test_browser_uses_the_exit_of_the_primary_account(
 ) -> None:
     rig = Rig(monkeypatch, {"b": _account(exits=exits)}, use_browser=BrowserMode.ALWAYS, **site)
     rig.build({"b": _account(exits=exits)}, **network)
-    browser = _Browser()
+    browser = _Browser(rig.hot.network.proxy)
     monkeypatch.setattr(rig.client, "_browser", browser)
     with account_bound("javdb"):
         if expected == "refused":
@@ -449,12 +454,25 @@ async def test_browser_uses_the_exit_of_the_primary_account(
     assert browser.proxies == ([] if expected == "refused" else [expected])
     assert rig.site.calls == []
 
+    assert browser.skipped == ([] if expected == "refused" else [{BrowserBackendName.BSK}])
+
     old = rig.client  # 主账号换了出口: 旧网络栈的渲染也不发
     rig.site_config.update(proxy_exits=["c"], use_proxy=True)
     rig.build({"b": _account(exits=exits)}, **network)
     with account_bound("javdb"), pytest.raises(ExitsUnavailable):
         await old.get_html(f"https://{HOST}/search")
     assert len(browser.proxies) == (0 if expected == "refused" else 1)
+
+
+@pytest.mark.asyncio
+async def test_primary_is_not_rendered_in_the_users_own_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """bsk 不听代理设置, 从本机直连发出, 那可能正是另一个账号的出口; 只配了它时换别的账号."""
+    rig = Rig(monkeypatch, {"b": _account()}, use_browser=BrowserMode.ALWAYS)
+    browser = _Browser(chain=(BrowserBackendName.BSK,))
+    monkeypatch.setattr(rig.client, "_browser", browser)
+    with account_bound("javdb"), pytest.raises(SourceError, match="browser unavailable"):
+        await rig.client.get_html(f"https://{HOST}/search")
+    assert browser.proxies == [] and rig.site.calls == []
 
 
 # ---- 主账号的出口与没有其他账号时一致 ----

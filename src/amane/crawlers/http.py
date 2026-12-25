@@ -33,7 +33,7 @@ import structlog
 
 from ..account_keys import split_account_key  # (fork) 多账号
 from ..connections.log import TRIGGER_PAGE, connection_log
-from ..enums import BrowserMode
+from ..enums import BrowserBackendName, BrowserMode
 from ..net.anon_wall import anon_walls
 from ..net.challenge import ChallengeMemory, cookie_signature, pause_bypass
 from ..net.connectivity import ConnectivityOutcome, probe_get
@@ -70,7 +70,6 @@ if TYPE_CHECKING:
     from curl_cffi.requests.session import HttpMethod
 
     from ..config import SiteConfig
-    from ..enums import BrowserBackendName
     from ..net.browser import BrowserClient, FormPostResult
     from ..net.http import WebClient
 
@@ -943,6 +942,7 @@ class HttpClient:
                     reason=FailureReason.CLOUDFLARE_CHALLENGE,
                 ),
             )
+        skipped = self._skipped_backends(url)
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
         async with self._render_slot(url):
             await self._web.acquire(url)
@@ -958,6 +958,7 @@ class HttpClient:
                     # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
                     network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
                     proxy=self._render_proxy(url),
+                    **skipped,
                 )
         if html is None:
             raise RequestError(
@@ -1015,9 +1016,21 @@ class HttpClient:
         spec = router.bound_exit(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
         if spec is None:
             return self._browser_proxy
-        if spec.proxy is None and self._web.has_global_proxy:  # 浏览器不给代理就走全局代理, 不能直连
+        if spec.proxy is None and getattr(
+            self._browser, "has_default_proxy", False
+        ):  # 浏览器不给代理就走默认代理, 不能直连
             raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
         return spec.proxy
+
+    def _skipped_backends(self, url: str) -> dict[str, Any]:
+        """(fork) 多账号站不用 bsk: 它是用户自己的浏览器, 不听代理设置, 主账号的 cookie 会从别的线路发出. 返回给 ``get_page`` 的附加参数."""
+        router = getattr(self._web, "exit_router", None)
+        plan = router.plan_for(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
+        if self._browser is None or plan is None or not plan.accounts:
+            return {}
+        if set(self._browser.resolve(self._browser_backend)) <= {BrowserBackendName.BSK}:
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
+        return {"skip": frozenset({BrowserBackendName.BSK})}
 
     @asynccontextmanager
     async def _render_slot(self, url: str) -> AsyncGenerator[None]:

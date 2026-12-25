@@ -709,10 +709,6 @@ class WebClient:
         reason = FailureReason.ACCOUNT_SUSPENDED if detail == ACCOUNT_SUSPENDED_DETAIL else FailureReason.RATE_LIMITED
         raise _SkippedRequest(reason, url=url, detail=detail)
 
-    @property
-    def has_global_proxy(self) -> bool:  # (fork)
-        return bool(self._proxy)
-
     def _proxy_for(self, host: str | None) -> str | None:
         """该 host 实际使用的代理: 站点级设定优先, 含显式直连 (值为 ``None``)."""
         if host in self._proxy_overrides:

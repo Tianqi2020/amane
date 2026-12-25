@@ -45,7 +45,7 @@ from .errors import (
 from .recording import skip_body_recording
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from .corner_window import CornerWindowBackend
@@ -407,6 +407,11 @@ class BrowserPool:
         """已确认被 Cloudflare 质询挡住的来源 (带过期与 cookie 签名); 随池存活, 网络栈热重建 (池保留) 后不必再直连试探."""
         self._closed = False
 
+    @property
+    def has_default_proxy(self) -> bool:
+        """(fork) 没有逐请求指定代理时会不会经别的代理发出 (全局代理 / solver 复用的代理)."""
+        return bool(self._proxy or self._solver_reuse_proxy)
+
     def resolve(self, site_backends: Sequence[BrowserBackendName] | None = None) -> tuple[BrowserBackendName, ...]:
         """按尝试顺序给出后端: 全局非空用全局, 否则用网站自己的, 都没有用默认顺序."""
         if self._default:
@@ -532,6 +537,7 @@ class BrowserPool:
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
         proxy: str | None = None,
+        skip: Collection[BrowserBackendName] = (),
     ) -> BrowserPageResult:
         paused, probe = self._pause_gate(scope)
         if paused is not None:
@@ -550,6 +556,7 @@ class BrowserPool:
                 network_idle_timeout=network_idle_timeout,
                 proxy=proxy,
                 failed_backends=failed_backends,
+                skip=skip,
             )
             deferred = failure is not None and failure.message == BROWSER_PAUSED_DETAIL  # (fork) 角落小窗推迟: 没发请求
             if (
@@ -585,8 +592,9 @@ class BrowserPool:
         network_idle_timeout: float | None = None,
         proxy: str | None = None,
         failed_backends: list[str] | None = None,
+        skip: Collection[BrowserBackendName] = (),
     ) -> BrowserPageResult:
-        chain = self.resolve(backend)
+        chain = tuple(name for name in self.resolve(backend) if name not in skip)
         if not chain:
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled")
         order = self._ordered(chain, scope)
