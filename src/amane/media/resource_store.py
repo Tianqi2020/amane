@@ -15,6 +15,7 @@ import shutil
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -26,6 +27,7 @@ from uuid import uuid4
 
 import structlog
 from sqlalchemy import func, or_
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -371,6 +373,16 @@ class DownloadProblem:
     """过一会再试可能就好."""
 
 
+_LOCAL_FAILURES: ContextVar[list[str] | None] = ContextVar("resource_local_failures", default=None)
+
+
+def track_local_failures() -> list[str]:
+    """(fork) 从现在起把本上下文 (含它起的子任务) 里写盘 / 写库没写成的网址记进返回的列表."""
+    failures: list[str] = []
+    _LOCAL_FAILURES.set(failures)
+    return failures
+
+
 _PROBLEMS_KEPT = 4000
 
 
@@ -625,17 +637,43 @@ class ResourceStore:
         # 同一 URL 的内容写入串行: 一起到达的调用都判缓存未命中, 若各自下载并改名到同一路径,
         # 后写会覆盖先写 (含先写方刚做完的就地超分), 而先写方的记录仍然作数.
         async with self._serialized(url):
-            return await self._acquire_locked(
-                url,
-                client,
-                egress=egress,
-                max_bytes=max_bytes,
-                image_only=image_only,
-                recheck_hours=recheck_hours,
-                kind=kind,
-                size_policy=size_policy,
-                verdict_out=verdict_out,  # (fork) 下架片剧照兜底
-            )
+            try:
+                return await self._acquire_locked(
+                    url,
+                    client,
+                    egress=egress,
+                    max_bytes=max_bytes,
+                    image_only=image_only,
+                    recheck_hours=recheck_hours,
+                    kind=kind,
+                    size_policy=size_policy,
+                    verdict_out=verdict_out,  # (fork) 下架片剧照兜底
+                )
+            except (
+                OSError,
+                SQLAlchemyError,
+            ) as exc:  # (fork) 写盘 / 写库出错只算这一张暂时失败, 不连累整部片的图片步骤
+                self._note_local_failure(url, exc)
+                if verdict_out is not None:
+                    verdict_out.extend((CHECK_CHANGED_UNFETCHED, VERDICT_TRANSIENT))
+                return await self._file_on_hand(url)
+
+    def _note_local_failure(self, url: str, exc: BaseException) -> None:
+        logger.warning("resource could not be written locally", url=url, error=str(exc))
+        self._note_problem(url, "local", transient=True)
+        if (failures := _LOCAL_FAILURES.get()) is not None:
+            failures.append(url)
+
+    async def _file_on_hand(self, url: str) -> Path | None:
+        """(fork) 写入失败后库里原来那份还能用就照用."""
+        try:
+            record = await self.get_by_url(url)
+        except SQLAlchemyError:
+            return None
+        if record is None or self._row_is_placeholder(record):
+            return None
+        path = self.full_path(record)
+        return path if self._matches_record(path, record) else None
 
     def problem(self, url: str) -> DownloadProblem | None:
         """(fork) ``url`` 最近一次没取到的原因; 取到过或没试过为 ``None``."""
@@ -1646,6 +1684,15 @@ class ResourceStore:
         ext: str = ".jpg",
     ) -> Resource | None:
         # 同 (src_url, op, args) 命中已有记录且磁盘仍是记录的那份字节则直出. producer 失败返回 None.
+        try:
+            return await self._acquire_derived(src_url, op, args, producer, ext=ext)
+        except (OSError, SQLAlchemyError) as exc:  # (fork) 同 ``acquire``: 写不成只算这一张暂时失败
+            self._note_local_failure(derived_locator(src_url, op, args), exc)
+            return None
+
+    async def _acquire_derived(
+        self, src_url: str, op: str, args: str, producer: Callable[[Path], Awaitable[bool]], *, ext: str
+    ) -> Resource | None:
         locator = derived_locator(src_url, op, args)
         dest = self._compute_path(locator, ext=ext)
         async with self._serialized(locator):

@@ -192,7 +192,11 @@ from ..media.dmm_dvd_cover import (
 from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers  # (fork) DUGA 大封面
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import release_scope  # (fork)
-from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
+from ..media.resource_store import (
+    IMAGE_FETCH_EGRESS,
+    track_local_failures,  # (fork)
+    unscaled_size,
+)
 from ..net.errors import FailureReason
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..observability import current
@@ -1389,6 +1393,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
         images_materialized = False
+        image_step_failed = False  # (fork) 图片步整个出错
+        local_failures: list[str] = track_local_failures()  # (fork) 单张写盘 / 写库没写成的
         cover_missing = False  # (fork) 写库后据此记「封面没下到」
         covers_checked: str | None = None  # (fork) 这次比对过的 DUGA 封面
         image_inputs: str | None = None  # (fork) 这次物化的输入 (聚合给的候选), 物化成功写库后记进第二层
@@ -1569,6 +1575,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 images_materialized = True
                 cover_missing = materialized.cover_missing
             except Exception as exc:
+                image_step_failed = True  # (fork)
                 task_issues.warn("图片没处理成", payload.number, exc)  # (fork)
                 current().warning(
                     "image materialization failed, keeping raw urls", number=payload.number, exc_info=True
@@ -1596,6 +1603,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if payload.offline and scope.images and prior is not None
             else {}
         )
+
+        # (fork) 图片步没做完: 会被改掉的库里图片字段保持原值 (免得本地裁好的海报被外站小图地址盖掉), 过一会只重做图片
+        image_incomplete = image_step_failed or bool(local_failures)
+        if local_failures:
+            task_issues.warn("图片没写成", payload.number, f"{len(local_failures)} 张写盘或写库出错")
+        image_kept: set[MetadataField] = set()
+        if image_incomplete and prior is not None:
+            written = {
+                MetadataField.POSTER_URLS: (prior.poster_urls, poster_out),
+                MetadataField.THUMB_URLS: (prior.thumb_urls, thumb_out),
+                MetadataField.TRAILER_URLS: (prior.trailer_urls, trailer_out),
+            }
+            image_kept = {name for name, (old, new) in written.items() if old and list(old) != list(new)}
+            if image_step_failed and prior.extrafanart_urls:
+                image_kept.add(MetadataField.EXTRAFANART)
 
         # 「重新开始」重提的刮削: 旧 NFO 导入成功后才清上一轮的字段审核 (没导入成功什么也不动); 导入留下的锁已在上面规划好, 随 upsert 解开.
         cleared_reviews = 0
@@ -1636,7 +1658,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             result,
             prior,
             incoming_raw,
-            images_kept=adopt_kept | set(scope.keep_fields),
+            images_kept=adopt_kept | set(scope.keep_fields) | image_kept,
             values_kept=model_kept,
             links_kept=model_kept_links,
             locked=locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)},
@@ -1650,6 +1672,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if payload.offline and scope.images:  # 撤下后按候选重挑并下载
                 image_drifted = {**image_drifted, **{str(f): {} for f in keep_back.images}}
         adopt_kept -= keep_back.fields
+        image_kept -= keep_back.fields
         model_kept_links = model_kept_links and not keep_back.links
         if (skipped := await self._held_skip(payload)) is not None:  # (fork) 写库前紧挨着再查一次
             return skipped
@@ -1696,6 +1719,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         if not (plot_cleaned and f is MetadataField.PLOT)
                     ),
                     *unsupplied_kept,
+                    *image_kept,
                 ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段与图片字段也保持; 取自旧 NFO 的字段、网上没给值的字段保持现值
                 keep_links=scope.keep_links or model_kept_links,
             )
@@ -1710,12 +1734,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             payload,
             translation_events,
             hash_aliases=first_layer.aliases,
-            kept=adopt_kept | set(unsupplied_kept),
+            kept=adopt_kept | set(unsupplied_kept) | image_kept,
             kept_links=model_kept_links,
             no_translator=translator is None,
             untranslated=unwritten,
         )
-        if images_materialized and image_inputs is not None:  # (fork)
+        if images_materialized and not image_incomplete and image_inputs is not None:  # (fork)
             await self._record_materialized(meta, image_inputs, covers_checked)
         if image_inputs is not None and result.metadata.duga_covers and covers_checked is None:  # (fork)
             await defer_offer(self._resource_store.data_dir, meta.id)
@@ -1876,7 +1900,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         }
         # 本次没跑的可选步骤: 旧记录对应的结果已不在库里 (图片物化失败时库里已换回原始地址), 删掉, 否则一直算作受影响
         # 且重做也消不掉. aggregate 每次都记; nfo_write 归整理, 不动.
-        skipped = [stage for ran, stage, _ in step_runs if not ran and in_scope[stage]]
+        skipped = [
+            stage
+            for ran, stage, _ in step_runs
+            if not ran and in_scope[stage] and not (stage is ProvenanceStage.IMAGES and image_kept)  # (fork) 保持原值的
+        ]
         await record_provenance_by_stage(self._repo, meta.id, used, drop=skipped)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
@@ -1956,8 +1984,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         image_missing.report_missing(payload.number, missing)
         retry = None
         if sb is None:
-            retry = site_failures.scrape_retry(payload, found, partial=True) or image_missing.images_retry(
-                payload, missing
+            retry = (
+                site_failures.scrape_retry(payload, found, partial=True)
+                or (image_missing.images_redo(payload, "图片步骤没做完", 1) if image_incomplete else None)
+                or image_missing.images_retry(payload, missing)
             )
         return TaskResult(
             success=True,
