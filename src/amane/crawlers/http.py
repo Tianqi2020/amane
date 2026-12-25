@@ -433,7 +433,7 @@ class HttpClient:
 
     def account_picker(self) -> AccountPicker | None:
         """(fork) 本站配了其他账号时, 刮削入口用它选账号 (``crawlers/base.py``); 否则 ``None``."""
-        router = self._web.exit_router
+        router = getattr(self._web, "exit_router", None)
         if self._sessions is None or self._source is None or not isinstance(router, ExitRouter):
             return None
         if self._source not in router.account_hosts:

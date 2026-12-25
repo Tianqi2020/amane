@@ -92,7 +92,7 @@ def _scheduler(
     )
     sessions = SimpleNamespace(
         sessions=lambda: {"javlibrary": session},
-        open_accounts=lambda _site: [session] if session.blocked(0.0) is None else [],
+        open_accounts=lambda _site: [session],  # 能不能用由 ``_room`` 再判一次
         wall_clock=lambda: 0.0,
     )
     return BudgetRetryScheduler(
