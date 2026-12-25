@@ -125,3 +125,42 @@ def test_a_person_the_user_approved_is_added_despite_counter_evidence() -> None:
     result = _rule(["青空一花"], [_page("山川三奈", confirmed=())], other_film=["javbus"], approved=["山川三奈"])
     assert _added(result) == ["山川三奈"]
     assert [(e["status"], e["reason"]) for e in result.entries] == [("adopted", "approved")]
+
+
+def test_a_crowd_that_the_title_count_accounts_for_is_added() -> None:
+    pages = [_page("山川三奈"), _page("森野四葉")]
+    assert _added(_rule(["青空一花"], pages, stated=3)) == ["山川三奈", "森野四葉"]
+    for stated in (None, 2):
+        result = _rule(["青空一花"], pages, stated=stated)
+        assert not result.added and {e["reason"] for e in result.entries} == {"page_counter"}
+
+
+def test_full_names_with_different_birthdays_are_two_people() -> None:
+    def judge(listed: str, name: str, hers: str, theirs: str) -> CastRuling:
+        entity = ActorEntity(ids=frozenset({1}), birthday=theirs)
+        return _rule([listed], [_page(name, birthday=hers)], {listed: entity})
+
+    assert _added(judge("水谷あおい", "枢木あおい", "1995-01-02", "1998-03-04")) == ["枢木あおい"]
+    # 生日相同、缺一边、或有一边只写名: 照旧算反证
+    for listed, name, hers, theirs in [
+        ("水谷あおい", "枢木あおい", "1995-01-02", "1995-01-02"),
+        ("水谷あおい", "枢木あおい", "", "1998-03-04"),
+        ("水谷あおい", "枢木あおい", "1995-01-02", ""),
+        ("水谷あおい", "あおい", "1995-01-02", "1998-03-04"),
+    ]:
+        result = judge(listed, name, hers, theirs)
+        assert not result.added and result.entries[0]["reason"] in ("page_counter", "short_name")
+
+
+def test_an_entry_matching_this_film_outweighs_another_film_under_the_number() -> None:
+    assert _added(_rule(["青空一花"], [_page("山川三奈", same_work=True)], other_film=["javbus"])) == ["山川三奈"]
+    result = _rule(["青空一花"], [_page("山川三奈")], other_film=["javbus"])
+    assert _held(result, "山川三奈")[0] == "page_counter"
+
+
+def test_a_name_that_is_only_the_end_of_the_other_is_not_a_full_name() -> None:
+    """两个字的名 (美玲) 认不出是只写名: 它是对方名字的末尾时, 生日不同也照旧算反证."""
+    entity = ActorEntity(ids=frozenset({1}), birthday="1998-03-04")
+    for listed, name in [("花村美鈴", "美鈴"), ("美鈴", "花村美鈴")]:
+        result = _rule([listed], [_page(name, birthday="1995-01-02")], {listed: entity})
+        assert _held(result, name)[0] == "page_counter"

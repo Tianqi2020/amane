@@ -95,6 +95,8 @@ class PagePerson:
     costars: tuple[str, ...] = ()
     """她自己页面上本片那一条写的共演者."""
     years_after: int = 0
+    birthday: str = ""
+    same_work: bool = False
     """本片比她库里别的片 (不含资料页补进的) 最晚一部晚了多少年, 年代没有对不上时为 0 (``db.repos.costars.ERA_GAP_YEARS``)."""
 
 
@@ -472,9 +474,12 @@ def _mentions(film: _Film, texts: Sequence[str], name: str) -> bool:
     return any(len(key := writing_key(n)) >= MIN_NAME_PART and key in written for n in _spellings(film, name))
 
 
-def _crowded(film: _Film, listed: Sequence[str], candidates: Sequence[PagePerson]) -> str:
-    """现名单只有一人, 而某个站的资料页要给它加两人以上 (多半是合集或同号另一部): 写明哪个站加几人; 没有为空."""
+def _crowded(film: _Film, listed: Sequence[str], candidates: Sequence[PagePerson], stated: int | None) -> str:
+    """现名单只有一人, 而某个站的资料页要给它加两人以上 (多半是合集或同号另一部): 写明哪个站加几人; 没有为空.
+    片名写明了人数、补完不超过它时不算: 名单本来就少了人."""
     if len(film.people(listed)) != 1:
+        return ""
+    if stated is not None and len(film.people([*listed, *(p.name for p in candidates)])) <= stated:
         return ""
     counts: Counter[str] = Counter()
     for name in film.people([p.name for p in candidates]):
@@ -491,12 +496,29 @@ def _vouched(film: _Film, listed: Sequence[str], candidates: Sequence[PagePerson
     return out
 
 
+def _ends(short: str, spellings: Sequence[str]) -> bool:
+    """``short`` 整个是某个更长写法的末尾."""
+    key = writing_key(short)
+    return any((long := writing_key(n)) != key and long.endswith(key) for n in spellings)
+
+
+def _born_apart(film: _Film, person: PagePerson, name: str) -> bool:
+    """两边都是全名、生日都有而不同: 名相同也是两个人."""
+    if is_given_name(person.name) or is_given_name(name):
+        return False
+    pairs = ((person.name, name), (name, person.name))
+    if any(_ends(short, _spellings(film, other)) for short, other in pairs):  # 「美玲」对「花澤美玲」: 是只写名
+        return False
+    entity = film.entity(name)
+    return bool(person.birthday and entity and entity.birthday and person.birthday != entity.birthday)
+
+
 def _counter_evidence(
     film: _Film, person: PagePerson, listed: Sequence[str], other_film: Collection[str], crowded: str
 ) -> list[str]:
     """这位资料页上的人不能自动补进名单的反证 (``aggregate/cast_counter.py``), 每条一句话."""
     out: list[str] = []
-    if other_film:
+    if other_film and not person.same_work:
         out.append(f"本片有被身份判定排除的同番号来源 ({'、'.join(sorted(other_film))}), 同一番号是两部不同的片")
     if crowded:
         out.append(f"现名单只有一人, {crowded}")
@@ -509,7 +531,8 @@ def _counter_evidence(
     out.extend(
         f"可能与名单里的 {name} 是同一人 (名或读音对得上: {found})"
         for name in listed
-        if (found := may_be_same_name(person.name, spellings, name, _spellings(film, name), writing_key))
+        if not _born_apart(film, person, name)
+        and (found := may_be_same_name(person.name, spellings, name, _spellings(film, name), writing_key))
     )
     return out
 
@@ -704,7 +727,7 @@ def rule_cast(
         if not p.mentioned_by
         and not any(film.has(n, on_list) or film.groups(n) or film.has(n, list(suppressed)) for n in (p.name, *p.names))
     ]
-    crowded = _crowded(film, on_list, candidates)
+    crowded = _crowded(film, on_list, candidates, stated)
     vouched = _vouched(film, on_list, candidates)
 
     def hold(person: PagePerson, reason: str, why: str) -> None:
