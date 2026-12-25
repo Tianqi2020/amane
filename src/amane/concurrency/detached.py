@@ -28,7 +28,10 @@ _LOOK_S = 0.2
 _RETRY_S = 600.0
 """超时的读取一直不返回时, 过多久放一次新的读取去试这个盘."""
 _MAX_STUCK = 5
-"""同一个盘最多留几个不返回的线程."""
+"""同一个盘的不返回的线程到了这么多, 改成过 ``_RETRY_FULL_S`` 才放一次."""
+_RETRY_FULL_S = 3600.0
+_HARD_MAX = 50
+"""同一个盘绝对最多留这么多: 按每小时一个是两天左右, 再多只是白占内存, 重启程序后重新计."""
 
 
 class Stalled(Exception):
@@ -82,6 +85,10 @@ def _drive(path: Path) -> str:
     return path.anchor if len(path.anchor) > 1 else str(path.parent)
 
 
+def _wait_for(stuck: int) -> float:
+    return _RETRY_S if stuck < _MAX_STUCK else _RETRY_FULL_S
+
+
 async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None = None) -> R:
     """只读地看一下 ``path``. ``patience`` 秒没有返回抛 ``Stalled``.
 
@@ -91,10 +98,10 @@ async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None =
     if waiting := [event for event in _ABANDONED.get(key, ()) if not event.is_set()]:
         _ABANDONED[key] = waiting
         now = time.monotonic()
-        if len(waiting) >= _MAX_STUCK or now < _HELD_OFF.get(key, 0.0):
+        if len(waiting) >= _HARD_MAX or now < _HELD_OFF.get(key, 0.0):
             raise Stalled(path)
         if key in _HELD_OFF:
-            _HELD_OFF[key] = now + _RETRY_S  # 这一次放行; 它返回以前别的照样直接抛
+            _HELD_OFF[key] = now + _wait_for(len(waiting))  # 这一次放行; 它返回以前别的照样直接抛
     returned = threading.Event()
 
     def look() -> R:
@@ -107,7 +114,7 @@ async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None =
     try:
         if not (await asyncio.wait({work}, timeout=_THERE_S if patience is None else patience))[0]:
             _ABANDONED.setdefault(key, []).append(returned)
-            _HELD_OFF[key] = time.monotonic() + _RETRY_S
+            _HELD_OFF[key] = time.monotonic() + _wait_for(len(_ABANDONED[key]))
             raise Stalled(path)
         _HELD_OFF.pop(key, None)
         return work.result()
