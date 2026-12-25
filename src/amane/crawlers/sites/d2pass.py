@@ -35,8 +35,8 @@ _DETAIL_PATH = "/dyn/phpauto/movie_details/movie_id"
 _GALLERY_PATH = "/dyn/dla/json/movie_gallery"
 _LEGACY_GALLERY_PATH = "/dyn/phpauto/movie_galleries/movie_id"
 _GALLERY_IMAGE_PATH = "/dyn/dla/images"
-# 预告片优先级: 720p 体积与画质平衡; 站点缺档时按序降级.
-_SAMPLE_ORDER = ("720p.mp4", "1080p.mp4", "480p.mp4", "360p.mp4", "240p.mp4")
+# 预告片优先级: (fork) 从高到低 (用户 12-09: 取最高码率); 站点缺档或下载失败时按序降级.
+_SAMPLE_ORDER = ("1080p.mp4", "720p.mp4", "480p.mp4", "360p.mp4", "240p.mp4")
 
 
 class D2PassSample(ResponseModel):
@@ -292,9 +292,8 @@ def minutes_from_seconds(seconds: int | None) -> int | None:
 
 def trailer_urls(samples: list[D2PassSample]) -> list[str]:
     by_name = {sample.FileName: sample.URL for sample in samples if sample.URL}
-    for name in _SAMPLE_ORDER:
-        if url := by_name.get(name):
-            return [url]
+    if ordered := [url for name in _SAMPLE_ORDER if (url := by_name.get(name))]:
+        return ordered
     # 站点新增档位时按列出的第一项兜底, 不比大小.
     return [next(iter(by_name.values()))] if by_name else []
 

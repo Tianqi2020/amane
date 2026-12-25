@@ -19,6 +19,8 @@ from ..events import EventBus, EventType
 from ..handlers._common import inherit_scrape, refresh_external_subtitle, register_media_file, scan_library
 from ..handlers.duration_review import recheck_after_removal
 from ..handlers.models import RefreshPayload, ScanMode, ScrapePayload
+from ..handlers.scan_duplicates import request_scan_alert_rebuild_soon  # (fork)
+from ..handlers.scrape import alert_sink  # (fork)
 from ..library import LibraryFileKind, LibraryScan
 from ..library.presence import Presence, RootState, confirm_missing, probe_path, probe_root
 from ..library.rules import POINTER_EXTENSIONS, media_file_size
@@ -788,6 +790,7 @@ class WatcherService:
                     ),
                 )
                 logger.info("scrape task submitted", task_id=task.id, number=parsed.number, path=path_str)
+            request_scan_alert_rebuild_soon(self._repo, alert_sink())  # (fork) 只扫描库的同番号提醒
 
         await self._event_bus.emit(EventType.FILE_DISCOVERED, {"path": path_str, "media_file_id": media.id})
 

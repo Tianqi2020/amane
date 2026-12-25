@@ -210,6 +210,8 @@ class _Coordinator:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
     pending: tuple[Repository, _AlertSink] | None = None
+    timer: asyncio.Task[None] | None = None
+    """(fork) 攒一批再重算的定时器, 见 ``request_scan_alert_rebuild_soon``."""
 
 
 _coordinators: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Coordinator] = weakref.WeakKeyDictionary()
@@ -325,6 +327,29 @@ def request_scan_alert_rebuild(repo: Repository, alerts: _AlertSink) -> asyncio.
         _background.add(task)
         task.add_done_callback(_background.discard)
     return coordinator.task
+
+
+SCAN_ALERT_BATCH_SECONDS = 5.0
+"""(fork) 库监控新发现文件后等这么久再重算: 期间到达的合并成一次."""
+
+
+def request_scan_alert_rebuild_soon(repo: Repository, alerts: _AlertSink | None) -> None:
+    """(fork) 过一会儿做一次后台全量重算 (库监控新登记了带番号的文件时). 已有定时在等时什么都不做, 所以一批文件只算一次;
+    定时到点之后到达的另起一次. 须在事件循环里调用."""
+    if alerts is None:
+        return
+    coordinator = _coordinator()
+    if coordinator.timer is not None and not coordinator.timer.done():
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(SCAN_ALERT_BATCH_SECONDS)
+        coordinator.timer = None
+        request_scan_alert_rebuild(repo, alerts)
+
+    coordinator.timer = task = asyncio.create_task(later())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 
 
 def _alert_view(library: Library) -> tuple[object, ...]:
