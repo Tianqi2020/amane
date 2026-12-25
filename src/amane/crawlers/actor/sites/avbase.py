@@ -106,6 +106,7 @@ def build_metadata(
         films_oldest=oldest,
         current_name=credit.name if credit is not None else None,
         current_name_basis=credit.basis if credit is not None else None,
+        credited_names=dict(credit.credited) if credit is not None else {},
     )
 
 

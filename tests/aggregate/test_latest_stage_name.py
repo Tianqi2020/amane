@@ -150,6 +150,46 @@ def test_main_name_agreement_guards() -> None:
     assert decide_current_name(snapshots, jump, "不在别名里的名字") == CurrentName("跳转名", SOUGOUWIKI_BASIS)
 
 
+LABEL = "avbase 署名「旧名」只出现在 BUFE 一个厂牌的番号上, 可能是厂牌给的化名"
+
+
+@pytest.mark.parametrize(
+    ("credited", "basis", "others", "expected"),
+    [
+        pytest.param({}, UNDECIDED, {}, "新名", id="快照没记作品表: 不查"),
+        pytest.param({"旧名": "2026-01-01"}, UNDECIDED, {}, None, id="近期一次都没署过主名: 不改"),
+        pytest.param({"別名": "2026-01-01"}, UNDECIDED, {}, "新名", id="两个名字都没署过: 不查"),
+        pytest.param({"新名": "2026-01-02", "旧名": "2026-01-01"}, UNDECIDED, {}, "新名", id="主名更新"),
+        pytest.param(
+            {"新名": "2024-01-01", "旧名": "2026-01-01"},
+            UNDECIDED,
+            {"javdb": ActorMetadata(name="旧名")},
+            None,
+            id="主名更旧, 两边来源组一样多: 不改",
+        ),
+        pytest.param(
+            {"新名": "2024-01-01", "旧名": "2026-01-01"}, UNDECIDED, {}, "新名", id="主名更旧, 但当主名的来源组更多"
+        ),
+        pytest.param(
+            {"旧名": "2026-01-01", "新名": ""}, LABEL, {"javdb": ActorMetadata(name="旧名")}, "新名", id="化名"
+        ),
+        pytest.param({"旧名": "2026-01-01"}, LABEL, {}, None, id="展示名是化名, 但主名近期一次都没署过: 不改"),
+    ],
+)
+def test_main_name_older_than_the_display_name_is_not_taken(
+    credited: dict[str, str], basis: str, others: dict[str, ActorMetadata], expected: str | None
+) -> None:
+    """资料站主名按 avbase 作品表看不比展示名新时不改; 第 2、5、6 条同一口径."""
+    page = _avbase("新名", None, basis).model_copy(update={"aliases": ["旧名"], "credited_names": credited})
+    snapshots = {"avbase": page, "minnano": ActorMetadata(name="新名", aliases=["旧名"]), **others}
+    decided = decide_current_name(snapshots, None, "旧名")
+    assert (decided and decided.name) == expected
+    jump = ActorMetadata(name="旧名", current_name="新名")
+    alone = {"avbase": page.model_copy(update={"name": "旧名"}), **others}
+    decided = decide_current_name(alone, jump, "旧名")
+    assert (decided and decided.name) == expected
+
+
 def test_current_name_is_stable_when_recomputed_from_its_own_result() -> None:
     """(审计 P2) 结果不能依赖当前展示名翻来覆去: 展示名改成上一遍的结果后再算, 仍是同一个名字 (官方老片署着现艺名也一样)."""
     snapshots = {

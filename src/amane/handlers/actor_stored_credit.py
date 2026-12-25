@@ -26,5 +26,9 @@ async def refresh_stored_credit(results: MutableMapping[SiteName, ActorMetadata 
     credit = credit_from_page(found[0].decode("utf-8", errors="replace")) if found is not None else None
     if credit is not None:
         results[SiteName.AVBASE] = meta.model_copy(
-            update={"current_name": credit.name, "current_name_basis": credit.basis}
+            update={
+                "current_name": credit.name,
+                "current_name_basis": credit.basis,
+                "credited_names": dict(credit.credited),
+            }
         )
