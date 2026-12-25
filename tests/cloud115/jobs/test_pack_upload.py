@@ -228,9 +228,11 @@ async def test_a_pack_moved_but_not_indexed_is_not_sent_again(film: Film, monkey
     await until(lambda: film.bench.service.offline)
     assert broke
     sent = film.bench.courier.uploads
+    there = film.bench.on_cloud()
 
     await film.bench.service.resume()
     again = await film.bench.settled(job)
 
     assert again.status == Cloud115JobStatus.DONE, again.detail
-    assert film.bench.courier.uploads == sent + 2  # 只再传数据包与缓存包, 视频包不再传\n    assert there <= film.bench.on_cloud() and len(film.bench.on_cloud()) == len(there) + 2
+    assert film.bench.courier.uploads == sent + 2  # 只再传数据包与缓存包, 视频包不再传
+    assert there <= film.bench.on_cloud() and len(film.bench.on_cloud()) == len(there) + 2
