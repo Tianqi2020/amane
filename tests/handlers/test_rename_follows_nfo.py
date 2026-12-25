@@ -20,13 +20,10 @@ MUTATORS = {
     "split_actor",
     "undo_facet_group",
 }
-FOLLOWS = {"follow_nfo", "_follow_nfo", "mark_nfo_stale", "submit_change_sync", "submit_rename_sync"}
+FOLLOWS = {"follow_nfo", "_follow_nfo", "mark_nfo_stale", "submit_change_sync", "submit_nfo_sync", "submit_rename_sync"}
 
 #: 不需要 (或由别处负责) 跟进的函数, 写明理由.
 EXCEPTIONS = {
-    # 撤销合并: 撤销路径的 NFO 跟进另行处理 (见撤销模块), 这里只记着.
-    "api/routes/facet_dedup_reviews.py::undo_facet_dedup_review",
-    "api/routes/review_rejudge.py::_undo_entry",
     # 这三个只攒改动, 由任务末尾统一 ``submit_rename_sync`` / ``mark_nfo_stale``.
     "handlers/tag_translate_leftover.py::_apply_canonical",
     "handlers/tag_translate_leftover.py::_apply",

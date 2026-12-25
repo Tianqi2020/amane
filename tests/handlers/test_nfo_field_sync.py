@@ -165,7 +165,9 @@ def _change(metadata_id: int, before: list[str], after: list[str]) -> MetadataFa
         pytest.param(
             FacetKind.ACTOR, [_change(1, ["X", "旧"], ["X", "新"])], [("新", "旧", [1])], id="演员列表换掉一个名字"
         ),
-        pytest.param(FacetKind.ACTOR, [_change(1, ["新", "旧"], ["新"])], [], id="原本就同时含新旧名的无从还原"),
+        pytest.param(
+            FacetKind.ACTOR, [_change(1, ["新", "旧"], ["新"])], [("", "旧", [1])], id="原本就同时含新旧名的加回旧名"
+        ),
     ],
 )
 def test_reverse_sync_payloads(
