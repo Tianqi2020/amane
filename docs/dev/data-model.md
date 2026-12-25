@@ -188,6 +188,15 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `sources.db` 的 `snapshots.superseded_by` 指向取代它的新行. 清理 (purge) 把旧行打包移走后, 链上可能出现指向不存在的行的断头指针; 目前 src 里没有代码按 `superseded_by` 去取目标行. 以后做时间线时, 要能跳过不存在的目标行 (取不到就当链在此处结束), 不能把它当错误.
 
+## 第一层来源库的重复页面记录
+
+r18dev 重查以前每查一次就追加一行 `page_fetches`, 内容没变也追加 (现在只记 `snapshot_seen`). 「数据」页的第一层历史清理弹窗可以清掉这些存量, 只手动执行, 与 `sources` 的设置和保留期无关.
+
+- **算重复** (与写入端同一口径): `origin_kind = 'db'`、有快照和正文哈希、没有截断、`body_stored = 0`, 且与同 (快照, 方法, 网址) 里 id 紧挨在前的那一行在最终网址、状态码、类型、正文哈希、大小、是否截断、来源种类 / 时间 / 版本 / 详情上全部相同 (NULL 与 NULL 相同); 连续相同的一段留第一行, V1 -> V2 -> V1 的第三行保留. `snapshot_seen`、快照与原文不动.
+- **执行**: `sources/purge.py` 的同一套流程 (写入锁、`.part` 包、读回校验、改名、同一事务写 `purge_log` 并删行), `purge_log.action = 'dedupe'`; 回收包同样能还原、按 `trash.retention_days` 到期; 还原时所属快照已经不在的行不插回 (计入 `skipped` 与 `skipped_missing_snapshot`); 还原后预览会再次列出同一批. 测试模式开着时拒绝. 不读第二层.
+- **删前核对**: 打包前、删行前、写记录后的事务里各重算一次; 重复集合变了, 或要删的行带 `superseded_by` / 被别的行指向 / 原文没有保留行引用 / 带 `attempt_id`, 整次中止.
+- **接口**: `POST /sources/duplicate-pages/preview` 与 `POST /sources/duplicate-pages/remove` (带预览的 `page_fetches`、`ids_digest`, 对不上 409).
+
 ## Resource (一等存储, 非缓存)
 
 `Resource.url` UNIQUE, 作**通用 locator key**: 原始外部图用真实外部 URL, 派生裁剪用合成串 `derived:{sha256(src_url)}:crop:{args}`. 手动裁切写入派生 Resource: 海报替换 `poster_urls`, 演员头像前插 `image_urls` 并保留原图; 均**不**修改库路径海报 (ORGANIZE 再复制). (fork) 手动导入的图 (`src/amane/media/user_import.py`) locator 为 `user-import:{sha256}`, `meta.op=user_import` 记原文件名与导入时间: 不按占位判、不被任何清理删掉; 以 MANUAL 前插到字段 (加用户锁, 原值留在后面). 封面 / 海报字段锁着时刮削只用库里首张 (`pipeline.materialize_images` 的 `pin_thumb` / `pin_poster`): 不清洗、不判比例、不换图; 锁着的封面是手动导入的而海报没锁时, 海报一律从它裁. 文件路径相对 `{data_dir}/resources/`, 扩展名取 URL 后缀 (无后缀为 `.bin`, 派生资源由 `ext` 指定); `mime_type` 在入库与就地超分后按内容判定 (见 `src/amane/media/file_type.py::detect_media_type`), 判不出为 `NULL` — 存量行的值可能来自 URL 后缀, 读取方遇 `NULL` 或 `application/octet-stream` 须按内容复核.
