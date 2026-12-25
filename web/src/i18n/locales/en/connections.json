@@ -112,7 +112,9 @@
     "reserved": "Not wired",
     "upstream_newer": "New release",
     "upstream_latest": "Up to date",
-    "upstream_unknown": "Unknown"
+    "upstream_unknown": "Unknown",
+    "account_unused": "Not signed in",
+    "account_exit_missing": "Invalid exit"
   },
   "reason": {
     "guest_mode": "No login cookie set; visiting as a guest, which the site rate-limits.",
@@ -143,7 +145,9 @@
     "auth_failed": "The server rejected the API key (HTTP 401 / 403). Check the key and its permissions.",
     "upstream_newer": "The official v{{latest}} is out. Press Copy update request and send it to the project chat; the model merges it, runs the tests and opens a PR.",
     "upstream_latest": "The latest official release is v{{latest}}.",
-    "upstream_unknown": "Could not look up the latest official release (GitHub unreachable); it is retried automatically."
+    "upstream_unknown": "Could not look up the latest official release (GitHub unreachable); it is retried automatically.",
+    "account_unused": "Not signed in, so it is not used for scraping yet. Pick its exit, then log in or import cookies.",
+    "account_exit_missing": "The chosen exit is missing from the proxy pool or disabled, so this account is not used. Click Edit to pick another."
   },
   "action": {
     "login": "Log in",
@@ -179,7 +183,8 @@
     "missingCredentials": "Fill in the account and password in settings first",
     "suspended": "The account is temporarily limited by the site; logging in is not possible meanwhile",
     "browserBusy": "The browser is busy; try again later",
-    "loginOpened": "Login window opened; finish the login / verification in it"
+    "loginOpened": "Login window opened; finish the login / verification in it",
+    "unknownExit": "The exit chosen for this account is not in the proxy pool. Fix it and save first"
   },
   "alert": {
     "topbar_one": "{{count}} item needs action",

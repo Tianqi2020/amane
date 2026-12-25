@@ -229,9 +229,15 @@ class ArchiveGate:
 _GATES: WeakKeyDictionary[Any, ArchiveGate] = WeakKeyDictionary()
 
 
+def gate_scope(client: HttpClient) -> Any:
+    """(fork) 门按它共用: 会话级对象 (跨设置重建不变); 没给的是 ``WebClient`` 自己."""
+    web = client.web_client
+    return getattr(web, "gate_scope", web)
+
+
 def _gate_for(client: HttpClient) -> ArchiveGate:
-    """同一出站通道 (``WebClient``) 的所有存档来源共用一个门."""
-    key = client.web_client
+    """同一进程的所有存档来源共用一个门 (见 ``gate_scope``)."""
+    key = gate_scope(client)
     gate = _GATES.get(key)
     if gate is None:
         gate = _GATES[key] = ArchiveGate()

@@ -541,7 +541,8 @@ class TestJitterLimiter:
         }
         limiters = RateLimiters.from_config({}, cfgs, {"jd": [], "plain": []}, rng=random.Random(1))
         assert isinstance(limiters.get("jd.example.test"), SpacedLimiter)
-        assert not isinstance(limiters.get("plain.example.test"), SpacedLimiter)
+        plain = limiters.get("plain.example.test")
+        assert plain.time_period == pytest.approx(2.0) and plain.jitter == 0
 
 
 class _SlowSession:

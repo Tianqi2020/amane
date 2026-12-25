@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from ..account_keys import SITES_WITH_ACCOUNTS, validate_account_names  # (fork) 多账号
 from ..cloud115.api import (  # (fork) 115 网盘整理
     Cloud115GroupSplit,
     Cloud115ListApi,
@@ -715,6 +716,50 @@ class ProxyExit(SettingsModel):
         return checked
 
 
+_ACCOUNT_SECRET_BOUND: list[Any] = [_SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH]
+"""(fork) 其他账号的凭据经账号自己的出口、全局代理或 solver 发出, 这些地址改了要重填 (与站点 cookie 相同, 少了只属于站点的 ``base_url``)."""
+
+
+class SiteAccount(SettingsModel):
+    """(fork) 账号站的另一个账号; 站点本身的 cookie / 登录 / 出口是主账号. 一次刮削绑定一个账号 (cookie、出口、限速、请求预算、
+    登录熔断都按账号算), 见 ``net/site_accounts.py`` 与 ``docs/dev/proxy-pool.md``「多账号」."""
+
+    enabled: bool = Field(default=True, description="关闭后这个账号不再分到刮削")
+    exits: list[str] = Field(
+        default_factory=lambda: ["direct"],
+        max_length=1,
+        json_schema_extra={"x-widget": "ProxyExitPicker", "x-single": True},
+        description="这个账号固定用的出口 (只能选一个): 出口名、direct (直连)、global (全局代理). 一个账号对应一个 IP, 不要和主账号或别的账号选同一个",
+    )
+    cookie: dict[str, SecretText] = Field(
+        default_factory=dict, json_schema_extra={"x-secret-bound-to": _ACCOUNT_SECRET_BOUND}
+    )
+    cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
+    login_username: str | None = Field(
+        default=None,
+        description="登录窗口自动填写的用户名; 不用于后台请求",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": _ACCOUNT_SECRET_BOUND},
+    )
+    login_password: str | None = Field(
+        default=None,
+        description="登录窗口自动填写的密码; 不用于后台请求",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": _ACCOUNT_SECRET_BOUND},
+    )
+    hourly_limit: int | None = Field(
+        default=None, ge=0, le=100000, description="这个账号每小时最多发出的请求数; 留空 = 跟站点设置, 0 = 不限"
+    )
+    daily_limit: int | None = Field(
+        default=None, ge=0, le=1000000, description="这个账号每天最多发出的请求数; 留空 = 跟站点设置, 0 = 不限"
+    )
+
+    @model_validator(mode="after")
+    def _prune_cookie_expires(self) -> Self:
+        stale = [name for name in self.cookie_expires if name not in self.cookie]
+        for name in stale:
+            del self.cookie_expires[name]
+        return self
+
+
 class SiteConfig(SettingsModel):
     base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
@@ -970,6 +1015,16 @@ class SiteConfig(SettingsModel):
         json_schema_extra={"x-visible-when": EXIT_VISIBLE_WHEN},
         description="只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与",
     )
+    accounts: dict[str, SiteAccount] = Field(
+        default_factory=dict,
+        json_schema_extra={"x-visible-keys": SITES_WITH_ACCOUNTS, "x-hidden": True},  # 在「账号与密钥」页改
+        description="(fork) 这个站的其他账号, 键是账号名 (小写字母、数字、_、-). 站点本身的 Cookie / 登录 / 出口是主账号; 每次刮削选一个空闲的账号, 整次刮削用它的 Cookie、出口和限速",
+    )
+
+    @field_validator("accounts")
+    @classmethod
+    def _validate_account_names(cls, value: dict[str, SiteAccount]) -> dict[str, SiteAccount]:
+        return validate_account_names(value)
 
 
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
@@ -5088,6 +5143,7 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
     - 字段类型是 ``dict[str, 模型]`` (``plugins``、``scraping.site_config``): 按键合并; 条目已存在时按条目的模型递归合并
       (规则同子模型, 同一条目里补丁没给的键保留, 条目内 ``dict[str, 标量]`` 如 cookie 仍整体替换), 条目不存在时整条新建.
       补丁只带一个条目、或只带条目里一个字段时其余都保留 (PATCH 单个字段不会把这个站的 cookie / 限额打回默认).
+      条目值给 ``None`` 是删除这个条目 (设置页删掉一个代理出口 / 其他账号时这样提交).
     - 其余 (标量 / list / ``dict[str, 标量]`` 如 ``network.rate_limits``): 整体替换, 补丁里省略的条目即被删除.
 
     没给 model 时 (未知段) 同样整体替换. patch 中有而 base 中没有的 key 一并纳入.
@@ -5109,7 +5165,9 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
             merged_entries = dict(base[key])
             for name, entry in value.items():
                 old = merged_entries.get(name)
-                if isinstance(old, dict) and isinstance(entry, dict):
+                if entry is None:
+                    merged_entries.pop(name, None)
+                elif isinstance(old, dict) and isinstance(entry, dict):
                     merged_entries[name] = _deep_merge(old, entry, entry_model)
                 else:
                     merged_entries[name] = entry
@@ -5147,7 +5205,7 @@ def _sync_discard_keys(current: dict[str, Any], merged: dict[str, Any]) -> None:
 
 
 def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) -> None:
-    """站点 ``cookie`` 里某项的值被改成别的值, 而补丁没有同时给它新的过期时间时, 删掉它旧的 ``cookie_expires`` 记录.
+    """站点 (与它的其他账号) ``cookie`` 里某项的值被改成别的值, 而补丁没有同时给它新的过期时间时, 删掉它旧的 ``cookie_expires`` 记录.
 
     过期时间属于旧值; 留着会让新值被当成已过期而不发送, 或继承旧的到期时间. 「导入 Cookie」自己写了新过期时间
     (记录与现有的不同) 或已清掉该项时不受影响.
@@ -5156,8 +5214,13 @@ def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) 
     new_sites = (merged.get("scraping") or {}).get("site_config")
     if not isinstance(old_sites, dict) or not isinstance(new_sites, dict):
         return
-    for site, new in new_sites.items():
-        old = old_sites.get(site)
+    pairs = [(old_sites.get(site), new) for site, new in new_sites.items()]
+    for old, new in list(pairs):  # (fork) 多账号站的其他账号各有自己的 cookie
+        if isinstance(old, dict) and isinstance(new, dict):
+            accounts, saved = new.get("accounts") or {}, old.get("accounts") or {}
+            if isinstance(accounts, dict) and isinstance(saved, dict):
+                pairs.extend((saved.get(name), account) for name, account in accounts.items())
+    for old, new in pairs:
         if not isinstance(old, dict) or not isinstance(new, dict):
             continue
         old_cookie, new_cookie = old.get("cookie") or {}, new.get("cookie") or {}

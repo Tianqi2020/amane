@@ -14,8 +14,8 @@ from weakref import WeakKeyDictionary
 
 from ..concurrency.priority import PrioritySemaphore
 from ..net.errors import RequestError
-from ..net.proxy_pool import ExitRouter
-from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate
+from ..net.proxy_pool import EXIT_PACED_HOSTS, ExitRouter
+from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate, gate_scope
 from .queue_clock import queued_semaphore
 
 if TYPE_CHECKING:
@@ -25,8 +25,8 @@ SEESAAWIKI_HOST = "seesaawiki.jp"
 SEESAAWIKI_INTERVAL = 3.0
 """seesaawiki.jp (素人系総合 wiki 的演员资料与作品两个来源合计) 相邻请求的最小间隔 (秒)."""
 MINNANO_HOST = "www.minnano-av.com"
-MINNANO_INTERVAL = 6.0
-"""みんなのAV (演员页与作品页两个来源合计) 相邻请求的最小间隔 (秒)."""
+MINNANO_INTERVAL = EXIT_PACED_HOSTS[MINNANO_HOST]
+"""みんなのAV (演员页与作品页两个来源合计) 同一个 IP 相邻两次发出请求的最小间隔 (秒)."""
 
 SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: 5.0}
 """(fork) 按「发出时刻间隔」限速的主机 -> 相邻两次请求发出的最小间隔 (秒): 不等上一个响应回来就可以发下一个, 但同时在途最多
@@ -45,8 +45,8 @@ _GATES: WeakKeyDictionary[Any, dict[str, ArchiveGate]] = WeakKeyDictionary()
 
 
 def gate_for(client: HttpClient, host: str) -> ArchiveGate:
-    """同一出站通道 (``WebClient``) 上同一主机共用一个门."""
-    per_host = _GATES.setdefault(client.web_client, {})
+    """同一进程 (``WebClient.gate_scope``) 里同一主机共用一个门; 保存设置重建网络栈后仍是同一个 (新旧 worker 合计不超频率)."""
+    per_host = _GATES.setdefault(gate_scope(client), {})
     gate = per_host.get(host)
     if gate is None:
         gate = per_host[host] = ArchiveGate()
@@ -86,7 +86,7 @@ _SEATS: WeakKeyDictionary[Any, dict[str, _Seats]] = WeakKeyDictionary()
 async def one_visit(client: HttpClient, host: str) -> AsyncGenerator[None]:
     """(fork) 块内是查询一位演员的全部请求. 同时查询的演员数等于正在使用的 IP 数, 一位查完再开始下一位:
     请求分散到所有排队的演员时, 中途被限速会使整批都查不完."""
-    seats = _SEATS.setdefault(client.web_client, {}).setdefault(host, _Seats())
+    seats = _SEATS.setdefault(gate_scope(client), {}).setdefault(host, _Seats())
     seats.fit(_lanes(client, host))
     try:
         async with queued_semaphore(seats.turns):
@@ -98,17 +98,18 @@ async def one_visit(client: HttpClient, host: str) -> AsyncGenerator[None]:
 
 def visits_waiting(client: HttpClient, host: str) -> int:
     """(fork) 有几位演员在排队等着查询 (``one_visit``)."""
-    seats = _SEATS.get(client.web_client, {}).get(host)
+    seats = _SEATS.get(gate_scope(client), {}).get(host)
     return seats.turns.waiting if seats is not None else 0
 
 
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
-    """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒."""
+    """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒 (``EXIT_PACED_HOSTS`` 与节点按每个 IP 算)."""
     slot_interval = SLOT_PACED_HOSTS.get(host)
     gate = gate_for(client, host)
     if slot_interval is None:
         lanes = _lanes(client, host)
-        if lanes > 1:  # (fork) 正在使用 Surfshark 节点: 间隔按每个 IP 计算, 各个 IP 的请求可以同时进行
+        # (fork) 正在使用 Surfshark 节点, 或按出口各算间隔的主机: 间隔按每个 IP 从发出时刻算, 各个 IP 的请求可以同时进行
+        if lanes > 1 or host in EXIT_PACED_HOSTS:
             return await gate.run(interval * INTERVAL_SCALE / lanes, call, slot_paced=True, max_in_flight=lanes)
         return await gate.run(interval * INTERVAL_SCALE, call)
 

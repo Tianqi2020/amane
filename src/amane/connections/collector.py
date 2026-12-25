@@ -16,6 +16,7 @@ from ..crawlers.r18dev_version import mirror_version
 from ..forum.hub import TARGET_KEY
 from ..media_server import MediaServerAuthError, MediaServerClient, MediaServerError
 from ..net.anon_wall import anon_walls
+from ..net.proxy_pool import login_exit
 from ..release import ReleaseSnapshot
 from ..version import get_version
 from .log import KEY_INVALID, KEY_OK, connection_log
@@ -33,13 +34,14 @@ from .rules import (
     judge_r18,
     judge_upstream,
 )
-from .sites import LoginSite, key_sites, login_sites, missing_key, used_sites
+from .sites import LoginSite, key_sites, login_targets, missing_key, used_sites
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from ..app.runtime import AppRuntime
     from ..config import ConfigManager, SiteConfig
+    from ..config.manager import SiteAccount
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
@@ -94,7 +96,9 @@ def _item(
 # -- 登录站 --------------------------------------------------------------------
 
 
-def login_cookie_state(site: LoginSite, cfg: SiteConfig | None, now: float) -> tuple[bool, bool, float | None]:
+def login_cookie_state(
+    site: LoginSite, cfg: SiteConfig | SiteAccount | None, now: float
+) -> tuple[bool, bool, float | None]:
     """``(有可用的登录 cookie, 登录 cookie 全部过期, 最早到期时间)``; 只看名字与过期记录."""
     if cfg is None or not cfg.cookie:
         return False, False, None
@@ -110,26 +114,30 @@ def _login_item(
     site: LoginSite, runtime: AppRuntime, cfg: SiteConfig | None, used: set[str], now: float
 ) -> ConnectionItem:
     log = connection_log()
-    has_cookie, all_expired, expires_at = login_cookie_state(site, cfg, now)
+    entry, key = site.entry(cfg), site.key  # (fork) 多账号: 其他账号各看各的
+    has_cookie, all_expired, expires_at = login_cookie_state(site, entry, now)
     if has_cookie:
-        log.note_cookie_present(site.site)
+        log.note_cookie_present(key)
     sessions = runtime.sessions
-    session = sessions.get(site.site) if sessions is not None else None
-    suspended = sessions.suspension(site.site) if sessions is not None else None
+    session = sessions.get(key) if sessions is not None else None
+    suspended = sessions.suspension(key) if sessions is not None else None
     circuit = session is not None and session.circuit_open()
     detail = None
     if circuit and session is not None:
         detail = "logged_out" if (session.login_lost_detail or "").startswith("logged_out:") else "login_required"
-    anon_until = next((s.until for s in anon_walls().status() if s.site == site.site and s.paused), None)
-    budget = sessions.budget_status(site.site) if sessions is not None else None
+    anon_until = next((s.until for s in anon_walls().status() if s.site == key and s.paused), None)
+    budget = sessions.budget_status(key) if sessions is not None else None
     day_limit = session.daily_limit if session is not None else None
-    latest = log.latest(site.site)
-    credentials = bool(cfg and cfg.login_username and cfg.login_password)
+    latest = log.latest(key)
+    credentials = bool(entry and entry.login_username and entry.login_password)
     facts = LoginFacts(
         now=now,
         in_use=site.site in used,
+        enabled=site.enabled,
+        extra_account=site.account is not None,
+        exit_missing=site.account is not None and login_exit(runtime.config.hot, site.site, site.account) is None,
         has_cookie=has_cookie,
-        had_cookie_before=log.had_cookie(site.site) or credentials,
+        had_cookie_before=log.had_cookie(key) or credentials,
         cookie_expires_at=expires_at,
         cookie_all_expired=all_expired,
         circuit_open=circuit,
@@ -138,30 +146,31 @@ def _login_item(
         anon_paused_until=anon_until,
         last_state=latest.state if latest is not None else None,
         last_state_detail=latest.detail if latest is not None else None,
-        last_ok_at=log.last_ok_at(site.site),
+        last_ok_at=log.last_ok_at(key),
         budget_day=budget[1] if budget is not None else None,
         budget_day_limit=day_limit,
     )
     verdict = judge_login_site(facts)
     actions = ["import_cookie"]
-    if site.probe is not None:
+    if site.probe is not None and site.enabled:
         actions.insert(0, "test")
     if site.form is not None and site.probe is not None:
         actions.insert(0, "login")
     return _item(
-        f"site:{site.site}",
+        f"site:{key}",
         "login",
         site.site,
         verdict,
         enabled=verdict.level != "off",
         actions=actions,
+        account=site.account,
         account_set=credentials or has_cookie,
         cookie_set=has_cookie,
         last_verified_at=facts.last_ok_at,
         cookie_expires_at=expires_at,
         requests_day=facts.budget_day,
         requests_day_limit=day_limit,
-        checks=_checks(site.site),
+        checks=_checks(key),
     )
 
 
@@ -367,7 +376,7 @@ async def collect(
     used = used_sites(hot)
     configs = hot.scraping.site_config
     items: list[ConnectionItem] = [
-        _login_item(site, runtime, configs.get(site.site), used, stamp) for site in login_sites()
+        _login_item(site, runtime, configs.get(site.site), used, stamp) for site in login_targets(configs)
     ]
     forum = await _forum_item(runtime, config, repo)
     if forum is not None:

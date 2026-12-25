@@ -29,6 +29,7 @@ import { NameZhCard } from "@/components/localized-names/name-zh-card"; // (fork
 import { AccountsPage } from "./accounts-page"; // (fork)
 import { SettingsActionLinks } from "./settings-action-links";
 import { SettingsFocusContext, useFlashField } from "./settings-focus"; // (fork)
+import { AddSiteAccount, SiteAccountForm, siteAccountSchema } from "./site-accounts"; // (fork)
 import { siteCredentialSchema, SiteCredentialsForm } from "./site-credentials-form"; // (fork)
 import {
   OTHER_PAGE_ID,
@@ -83,19 +84,25 @@ const PAGE_SHELLS: Partial<Record<string, (context: ShellContext) => ReactNode>>
   accounts: (context) => (
     <AccountsPage
       renderBlock={context.form}
-      renderSite={(site) =>
-        siteCredentialSchema(context.root, site) === null ? null : (
-          <SiteCredentialsForm
-            root={context.root}
-            site={site}
-            values={context.values.scraping ?? {}}
-            onSave={context.onSave}
-            saving={context.saving}
-            serverErrors={context.serverErrors}
-            savedAt={context.saved?.section === "scraping" ? context.saved.at : undefined}
-          />
-        )
-      }
+      renderSite={(site, account) => {
+        const form = {
+          root: context.root,
+          site,
+          values: context.values.scraping ?? {},
+          onSave: context.onSave,
+          saving: context.saving,
+          serverErrors: context.serverErrors,
+          savedAt: context.saved?.section === "scraping" ? context.saved.at : undefined,
+        };
+        if (account !== null) return <SiteAccountForm {...form} account={account} />;
+        if (siteCredentialSchema(context.root, site) === null) return null;
+        return (
+          <>
+            <SiteCredentialsForm {...form} />
+            {siteAccountSchema(context.root, site) !== null && <AddSiteAccount {...form} />}
+          </>
+        );
+      }}
       anchor={context.anchor}
       focus={context.focus}
       nonce={context.nonce}

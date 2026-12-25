@@ -53,7 +53,9 @@ export function ProxyExitPicker({
 
   // 绑定路径形如 scraping.site_config.<站点>.proxy_exits: 倒数第二段是站点
   const siteKey = name.split(".").at(-2);
-  const single = siteKey !== undefined && (schema["x-single-keys"] ?? []).includes(siteKey);
+  const single =
+    schema["x-single"] === true ||
+    (siteKey !== undefined && (schema["x-single-keys"] ?? []).includes(siteKey));
 
   const options: ExitOption[] = [
     ...(single ? [] : [{ value: POOL_TOKEN, label: t("proxyExits.pool") }]),
@@ -93,7 +95,11 @@ export function ProxyExitPicker({
               ) : (
                 <Text size="xs" c="dimmed">
                   {t(
-                    name.includes(".site_config.") ? "proxyExits.empty" : "proxyExits.emptyDefault",
+                    schema["x-single"] === true
+                      ? "proxyExits.emptyAccount"
+                      : name.includes(".site_config.")
+                        ? "proxyExits.empty"
+                        : "proxyExits.emptyDefault",
                   )}
                 </Text>
               )}
