@@ -128,6 +128,9 @@ unused-ignore-comment = "ignore"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
+# (fork) 临时目录不堆积: 通过的测试当场删自己的目录, 全过的一轮删整个目录, 有失败的只留最新一轮.
+tmp_path_retention_count = 1
+tmp_path_retention_policy = "failed"
 asyncio_mode = "strict"
 # 单个测试超过 10 分钟时打印所有线程调用栈 (不中止), 卡死时能看出是哪个测试、停在哪一行.
 faulthandler_timeout = 600
