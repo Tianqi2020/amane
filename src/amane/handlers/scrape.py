@@ -1647,7 +1647,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if image_step_failed
                 else _image_fields_failed(result.metadata, local_failures)  # 按字段: 一张剧照写不成不挡海报
             )
-            image_kept = {name for name, (old, new) in written.items() if name in failed and old and list(old) != list(new)}
+            image_kept = {
+                name for name, (old, new) in written.items() if name in failed and old and list(old) != list(new)
+            }
             if image_step_failed and prior.extrafanart_urls:
                 image_kept.add(MetadataField.EXTRAFANART)
 
