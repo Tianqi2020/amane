@@ -173,8 +173,8 @@ class CompilationStore:
 
 
 def _dump_refs(refs: Sequence[WorkRef]) -> str:
-    return json.dumps([[ref.number, ref.prefix, ref.title] for ref in refs], ensure_ascii=False)
+    return json.dumps([[ref.number, ref.prefix, ref.title, ref.release] for ref in refs], ensure_ascii=False)
 
 
 def _load_refs(text: str) -> tuple[WorkRef, ...]:
-    return tuple(WorkRef(number, prefix, title) for number, prefix, title in json.loads(text))
+    return tuple(WorkRef(*fields) for fields in json.loads(text))  # 早先存的没有发售日

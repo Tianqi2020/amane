@@ -78,8 +78,8 @@ class _Library:
     def _date_of(self, ref: WorkRef) -> str | None:
         """这个番号自己的发售日. 它是片库某部片的别名时不取那部片的: 站点把后来剪的短片也写成别名."""
         work = self.work_of(ref)
-        if work is not None and work.release:
-            return work.release
+        if release := (work.release if work is not None else None) or ref.release:
+            return release
         film = self.by_key.get(ref.key)
         return film.release if film is not None and number_key(film.number) == ref.key else None
 
@@ -298,7 +298,7 @@ def _containers(film: LibraryFilm, library: _Library, by_number: Mapping[str, Se
             owner = None  # 自己就收录了几部的不是别人的别名, 关系记在它自己名下
         if owner is not None and page is None and library.unchecked is not None:
             continue
-        released = library.released(owner) if owner is not None else page.release if page is not None else None
+        released = library.released(owner) if owner is not None else (page or parent).release
         if _is_later(library.released(film), released):
             if owner is not None and _is_recut(film, owner):
                 links.append(_member(film, library, parent, 0, LinkBasis.AVBASE))

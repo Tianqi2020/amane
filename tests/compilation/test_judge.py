@@ -133,6 +133,18 @@ def test_members_without_a_date() -> None:
     assert by_id(judge(films, [listed]))[1].total == 2, "关掉补查时照名单算"
 
 
+@pytest.mark.parametrize(("date", "total"), [("2019-12-01", 2), ("2021-12-01", 0)])
+def test_dates_written_beside_the_list_are_enough(date: str, total: int) -> None:
+    children = (WorkRef("ETQR-170", release=date), WorkRef("ETQR-171", release=date))
+    found = by_id(judge([film(1, "BAZX-268")], [AvbaseWork("BAZX-268", "", children=children)], unchecked=()))
+    assert (found[1].total if 1 in found else 0) == total
+
+
+def test_owner_date_written_beside_the_film_is_enough() -> None:
+    owned = AvbaseWork("CLO-292", "", parents=(WorkRef("VDD-130", release="2017-09-01"),))
+    assert judge([film(1, "CLO-292", release="2023-09-15")], [owned], unchecked=()).links == ()
+
+
 def test_member_is_compared_by_its_own_date_not_its_alias() -> None:
     """站点把后来剪的短片也写成别的影片的别名, 拿那部片的日期去比会得出相反的结论."""
     films = [film(1, "VDD-107", release="2015-07-31"), film(2, "VDD-100", release="2015-01-01"), film(3, "VDD-101")]

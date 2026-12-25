@@ -1,6 +1,7 @@
 """avbase 网页里的作品关系: ``relworks.children`` 是这部作品收录了哪些, ``parents`` 是它被哪些作品收录.
 
-网页卡片把两者混在一起显示, 只有页面内嵌的 JSON 分得开. 搜索页 (``works``) 与详情页 (``work``) 的条目形状相同.
+网页卡片把两者混在一起显示, 只有页面内嵌的 JSON 分得开. 搜索页 (``works``) 写在条目里; 详情页 (``work``) 条目里的
+``relworks`` 是空值, 关系写在条目外面, 每一条带片名与发售日.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ class WorkRef:
     number: str
     prefix: str = ""
     title: str = ""
+    release: str | None = None
+    """名单里顺带写的发售日, 只有详情页有."""
 
     @property
     def key(self) -> str:
@@ -58,7 +61,7 @@ def parse_works(html: str, *, fetched_at: str | None = None) -> list[AvbaseWork]
         work = props.get("work")
         if not isinstance(work, Mapping):
             return None
-        works = [work]
+        works = [{**work, "relworks": props}]
     stamp = fetched_at or datetime.now(UTC).isoformat(timespec="seconds")
     return [parsed for item in works if (parsed := _work(item, stamp)) is not None]
 
@@ -77,8 +80,9 @@ def _work(item: object, stamp: str) -> AvbaseWork | None:
     number = _text(item.get("work_id"))
     if not number_key(number):
         return None
-    relworks = item.get("relworks")
-    relations: Mapping[object, object] = relworks if isinstance(relworks, Mapping) else {}
+    relations = item.get("relworks")
+    if not isinstance(relations, Mapping):
+        return None  # 没写收录关系的不能当成「没有收录」存下来, 否则以后不再查它
     return AvbaseWork(
         number=number,
         prefix=_text(item.get("prefix")),
@@ -106,7 +110,12 @@ def _refs(value: object) -> tuple[WorkRef, ...]:
     for item in value:
         if not isinstance(item, Mapping):
             continue
-        ref = WorkRef(_text(item.get("work_id")), _text(item.get("prefix")), " ".join(_text(item.get("title")).split()))
+        ref = WorkRef(
+            number=_text(item.get("work_id")),
+            prefix=_text(item.get("prefix")),
+            title=" ".join(_text(item.get("title")).split()),
+            release=parse_js_date(_text(item.get("min_date"))),
+        )
         if ref.key:
             refs.setdefault((ref.prefix, ref.key), ref)
     return tuple(refs.values())

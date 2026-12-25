@@ -9,6 +9,8 @@ from amane.compilation.numbers import same_product_part, split_label
 from amane.compilation.plot import parse_plot
 from amane.compilation.relations import ChildrenKind, classify_children
 
+from .fakes import detail, page
+
 
 @pytest.mark.parametrize(
     ("number", "children", "kind", "members"),
@@ -94,6 +96,20 @@ def test_infer(selection: LibraryFilm, others: list[LibraryFilm], inferred: list
     result = SeriesIndex.build([selection, *others]).infer(selection)
     assert [f.id for f in result.inferred] == inferred
     assert [f.id for f in result.candidates] == candidates
+
+
+def test_detail_page_lists_relations_beside_the_work() -> None:
+    dated = "Fri Dec 18 2020 09:00:00 GMT+0900"
+    [work] = parse_works(detail("BAZX-268", children=["ETQR-170", "ETQR-171"], dated=dated)) or []
+    assert work.children == (
+        WorkRef("ETQR-170", title="ETQR-170 の題名", release="2020-12-18"),
+        WorkRef("ETQR-171", title="ETQR-171 の題名", release="2020-12-18"),
+    )
+
+
+def test_work_without_relations_is_not_taken_as_containing_nothing() -> None:
+    html = page("AAA-1", "AAA-2").replace('"relworks": {"children": [], "parents": []}', '"relworks": null', 1)
+    assert [work.number for work in parse_works(html) or []] == ["AAA-2"]
 
 
 @pytest.mark.parametrize("html", ["", "<html></html>", '<script id="__NEXT_DATA__">{broken</script>'])

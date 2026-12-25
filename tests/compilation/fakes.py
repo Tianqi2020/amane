@@ -29,6 +29,14 @@ def page(
     return f'<script id="__NEXT_DATA__" type="application/json">{data}</script>'
 
 
+def detail(number: str, *, released: str = "", children: Sequence[str] = (), dated: str = "") -> str:
+    """详情页: 条目里的 ``relworks`` 是空值, 关系写在条目外面并带发售日."""
+    listed = [{"work_id": item, "prefix": "", "title": f"{item} の題名", "min_date": dated} for item in children]
+    work = {"work_id": number, "prefix": "", "title": "題名", "min_date": released, "relworks": None}
+    data = json.dumps({"props": {"pageProps": {"work": work, "children": listed, "parents": []}}}, ensure_ascii=False)
+    return f'<script id="__NEXT_DATA__" type="application/json">{data}</script>'
+
+
 class FakeClient:
     def __init__(self, pages: dict[str, str | Exception]) -> None:
         self.web_client = self

@@ -18,7 +18,7 @@ from amane.compilation.models import LibraryFilm
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.net.errors import FailureReason, SourceError
 
-from .fakes import FakeClient, page
+from .fakes import FakeClient, detail, page
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -63,6 +63,13 @@ def test_plan_looks_up_listed_members_first() -> None:
     library = films("BAZX-001", "ETQR-003", "AAA-001", "AAA-002", "AAA-003")
     assert terms(plan_lookups(library, works, {}, now=NOW)) == [("ETQR-1", False), ("ETQR-003", False), ("AAA", True)]
     assert unchecked_members(library, works, {"ETQR-1"}) == {"etqr3": "ETQR-003"}
+
+
+def test_member_listed_with_its_date_is_not_looked_up() -> None:
+    children = (WorkRef("ETQR-1", release="2020-12-18"), WorkRef("ETQR-2"))
+    assert unchecked_members(films("BAZX-001"), [AvbaseWork("BAZX-1", "", children=children)], ()) == {
+        "etqr2": "ETQR-2"
+    }
 
 
 def test_member_known_only_from_another_studio_is_still_looked_up() -> None:
@@ -212,6 +219,15 @@ async def test_store_adds_covers_to_an_old_file_and_keeps_known_ones(tmp_path: P
     assert await stored_covers(tmp_path, "AAA-002") == []
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_store_reads_references_saved_without_a_date(store: CompilationStore) -> None:
+    dated = WorkRef("B-2", "p", "題", "2020-12-18")
+    await store.put_works([AvbaseWork("AAA-1", "", children=(dated,)), AvbaseWork("AAA-2", "")])
+    db = await store._db()
+    await db.execute("""UPDATE avbase_works SET children='[["B-1", "p", "題"]]' WHERE number='AAA-2'""")
+    assert [work.children for work in await store.load_works()] == [(dated,), (WorkRef("B-1", "p", "題"),)]
+
+
 class FakeCursor:
     def __init__(self, rows: list[tuple[int, str, str]]) -> None:
         self.rows = rows
@@ -254,6 +270,23 @@ async def test_archive_resumes_after_the_last_page(store: CompilationStore) -> N
     archive.bodies["b"] = page("BBB-1", "BBB-2").encode()
     assert await read_archived_pages(store, archive, archive) == 2  # type: ignore[arg-type]
     assert {work.number for work in await store.load_works()} == {"AAA-1", "BBB-1", "BBB-2"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archive_is_read_again_when_the_parser_changes(store: CompilationStore) -> None:
+    """早先把详情页当成没有收录关系存了下来, 换了解析方法后由留存的网页改正, 之后查到的不动."""
+    stamp, later = "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00"
+    listed = ["ETQR-1", "ETQR-2"]
+    bodies = {"a": detail("BAZX-1", children=listed).encode(), "b": detail("BAZX-2", children=listed).encode()}
+    archive = FakeArchive([(1, "a", stamp), (2, "b", stamp)], bodies)
+    newer = AvbaseWork("BAZX-2", "", children=(WorkRef("ETQR-9"),), fetched_at=later)
+    await store.put_works([AvbaseWork("BAZX-1", "", fetched_at=stamp), newer])
+    await store.set_state("archive_cursor", "2")
+    assert await read_archived_pages(store, archive, archive) == 2  # type: ignore[arg-type]
+    first, second = await store.load_works()
+    assert [ref.number for ref in first.children] == listed
+    assert second == newer
+    assert await read_archived_pages(store, archive, archive) == 0  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
