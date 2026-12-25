@@ -240,3 +240,10 @@ def test_withdrawing_people_added_from_actor_pages_is_not_held() -> None:
 
     assert fewer_actors(detail, ["actors"], ["架空月子", "架空星子"]) is False
     assert fewer_actors(detail, ["actors"], ["架空月子"]) is True
+
+
+def test_a_real_loss_is_held_while_a_page_added_person_stays() -> None:
+    """(fork) 补进来的人重算后还在, 别人丢了: 补进来的人两边都不算, 照样扣下."""
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": ["架空花子", "架空月子"]}}
+
+    assert fewer_actors(detail, ["actors"], ["架空月子"]) is True
