@@ -2,16 +2,19 @@
 (``SourcesPurger.preview_page_duplicates`` / ``dedupe_pages``), 这里不删任何东西.
 
 来历: r18dev 重查以前每查一次就追加一行 ``page_fetches``, 即使内容没变 (现在只记 ``snapshot_seen``, 见
-``store.REPEATABLE_PAGE_ORIGINS``). 一行算重复: ``origin_kind = 'db'``、``snapshot_id`` 非空, 且有 id 更小的另一行与它在
-``_SAME_COLUMNS`` 上全部相同 (``IS`` 比较, NULL 与 NULL 相同); 每组留 id 最小的一行. 抓取时间不参与比较: 每次重查的时间
-在它自己的 ``snapshot_seen`` 行里, 那一行不删.
+``store.REPEATABLE_PAGE_ORIGINS``). 判定与写入端 (``SourcesStore._page_already_recorded``) 一致: 只与同 (快照, 方法, 网址)
+里 id 紧挨在前的那一行比, 所以来源版本来回变 (V1 -> V2 -> V1) 时回到 V1 的那行保留.
+
+一行算重复: ``origin_kind = 'db'``、``snapshot_id`` 与 ``page_sha256`` 非空、没有被截断、``body_stored = 0``, 且与紧挨在前的那
+一行在 ``_SAME_COLUMNS`` 上全部相同 (``IS`` 比较, NULL 与 NULL 相同); 连续相同的一段留第一行. 抓取时间不参与比较: 每次重查
+的时间在它自己的 ``snapshot_seen`` 行里, 那一行不删.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
@@ -32,15 +35,20 @@ _SAME_COLUMNS = (
     "content_type",
     "page_sha256",
     "size",
+    "truncated",
     "origin_kind",
     "origin_time",
     "origin_version",
     "origin_detail",
 )
 _SAME = " AND ".join(f"o.{c} IS p.{c}" for c in _SAME_COLUMNS)
-_DUPLICATE = (
-    "p.origin_kind = 'db' AND p.snapshot_id IS NOT NULL AND "
-    f"EXISTS (SELECT 1 FROM {PAGE_FETCHES} o WHERE o.id < p.id AND {_SAME})"
+_DUPLICATES = (
+    "WITH chain AS (SELECT id, LAG(id) OVER (PARTITION BY snapshot_id, method, url ORDER BY id) AS prev_id "
+    f"FROM {PAGE_FETCHES} WHERE snapshot_id IS NOT NULL) "
+    f"SELECT p.id, p.snapshot_id FROM chain c JOIN {PAGE_FETCHES} p ON p.id = c.id "
+    f"JOIN {PAGE_FETCHES} o ON o.id = c.prev_id "
+    "WHERE p.origin_kind = 'db' AND p.page_sha256 IS NOT NULL AND p.truncated = 0 AND p.body_stored IS 0 "
+    f"AND {_SAME} ORDER BY p.id"
 )
 
 
@@ -78,9 +86,7 @@ def ids_digest(ids: Sequence[int]) -> str:
 
 async def find_duplicates(conn: aiosqlite.Connection) -> tuple[list[int], int]:
     """``(重复行 id (升序), 涉及的快照份数)``."""
-    async with conn.execute(
-        f"SELECT p.id, p.snapshot_id FROM {PAGE_FETCHES} p WHERE {_DUPLICATE} ORDER BY p.id"
-    ) as cur:
+    async with conn.execute(_DUPLICATES) as cur:
         rows = list(await cur.fetchall())
     return [int(r[0]) for r in rows], len({r[1] for r in rows})
 
@@ -93,6 +99,16 @@ async def sample_rows(conn: aiosqlite.Connection, ids: Sequence[int]) -> list[Pa
         [wanted],
     ) as cur:
         return [PageDuplicateSample(id=r[0], site_key=r[1], subject_key=r[2], url=r[3]) for r in await cur.fetchall()]
+
+
+async def with_snapshot(conn: aiosqlite.Connection, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """还原用: 只留快照还在的行 (去重之后快照可能已被别的清理删掉, 插回去就成了没有主人的页面记录)."""
+    wanted = json.dumps(sorted({r["snapshot_id"] for r in rows}))
+    async with conn.execute(
+        f"SELECT id FROM {SNAPSHOTS} WHERE id IN (SELECT value FROM json_each(?))", [wanted]
+    ) as cur:
+        present = {r[0] for r in await cur.fetchall()}
+    return [r for r in rows if r["snapshot_id"] in present]
 
 
 async def blocker(conn: aiosqlite.Connection, ids: Sequence[int]) -> str | None:

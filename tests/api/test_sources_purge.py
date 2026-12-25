@@ -316,10 +316,12 @@ async def test_concurrent_backfill_submissions_create_only_one_task(
 async def test_duplicate_pages_preview_and_remove(client: AsyncClient) -> None:
     runtime: AppRuntime = client._transport.app.state.runtime  # pyright: ignore[reportAttributeAccessIssue]
     assert runtime.sources_store is not None
+    await _seed(runtime)  # 页面记录要挂在存在的快照上, 否则还原时不插回
     conn = await runtime.sources_store.connection()
     row = {
         "snapshot_id": 1,
         "url": "r18dev://movie/abc00001",
+        "page_sha256": "a" * 64,
         "origin_kind": "db",
         "body_stored": 0,
         "fetched_at": "2026-12-02T00:00:00+00:00",

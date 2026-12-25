@@ -14,7 +14,17 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
 
 /** 重复页面记录: 先预览, 确认后才删; 删掉的行进回收包, 和保留期清理共用下面的回收包列表. */
-export function PageDedupeSection({ disabled }: { disabled: boolean }) {
+export function PageDedupeSection({
+  disabled,
+  retentionDays,
+  onBusyChange,
+}: {
+  disabled: boolean;
+  /** 回收包保留天数, 0 为不按时间到期; 还没读到时不传. */
+  retentionDays: number | undefined;
+  /** 删除进行中为 true: 弹窗据此锁住 (不能关、不能同时清理或还原). */
+  onBusyChange: (busy: boolean) => void;
+}) {
   const { t } = useTranslation("dataUsage");
   const [preview, setPreview] = useState<PageDedupeReport | null>(null);
   const [done, setDone] = useState<PageDedupeReport | null>(null);
@@ -104,21 +114,32 @@ export function PageDedupeSection({ disabled }: { disabled: boolean }) {
           {preview.page_fetches ? (
             <>
               <Text size="xs" c="dimmed">
-                {t("sourcesPurge.recoverable")}
+                {t("sourcesPurge.duplicates.recovery")}
+                {retentionDays === undefined
+                  ? null
+                  : ` ${
+                      retentionDays
+                        ? t("sourcesPurge.duplicates.keptDays", { days: retentionDays })
+                        : t("sourcesPurge.retentionNever")
+                    }`}
               </Text>
               <Group justify="flex-end">
                 <Button
                   color={toneColor("danger")}
                   disabled={disabled || preview.blocked != null}
                   loading={removeMutation.isPending}
-                  onClick={() =>
-                    removeMutation.mutate({
-                      body: {
-                        page_fetches: preview.page_fetches ?? 0,
-                        ids_digest: preview.ids_digest,
+                  onClick={() => {
+                    onBusyChange(true);
+                    removeMutation.mutate(
+                      {
+                        body: {
+                          page_fetches: preview.page_fetches ?? 0,
+                          ids_digest: preview.ids_digest,
+                        },
                       },
-                    })
-                  }
+                      { onSettled: () => onBusyChange(false) },
+                    );
+                  }}
                 >
                   {t("sourcesPurge.duplicates.confirm")}
                 </Button>

@@ -14,7 +14,7 @@
 ``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
 ``resource_fetches`` 同理按 (网址, 方法): 每个网址最新的一条 GET、最新的一条 HEAD 和最新的一条 PEEK (读尺寸, 当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
 进回收包一并清 (``purge_log.resource_fetches`` 记条数; 它不引用原文, 第二层也不引用它, 所以没有「在用」判断).
-``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``restore`` / ``expire``), 都只追加.
+``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``dedupe`` / ``restore`` / ``expire``), 都只追加.
 
 回收包 ``data/archive/purged-<UTC 时间>.tar.zst`` (tar 外层 zstd, Python 3.14 标准库):
 
@@ -230,6 +230,9 @@ class RestoreReport(BaseModel):
     resource_fetches: int = 0
     skipped: int = Field(default=0, description="行 id 已存在而跳过的条数 (含原文已在库里的)")
     skipped_ids: dict[str, list[int]] = Field(default_factory=dict, description="跳过的行 id, 每张表最多列 50 个")
+    skipped_missing_snapshot: int = Field(
+        default=0, description="``skipped`` 里因所属快照已不在而没插回的页面记录数 (只出现在重复页面记录的包)"
+    )
     superseded_on_restore: list[int] = Field(
         default_factory=list,
         description="还原时同键已有当前行, 因而还原成「被现在的当前行取代」的快照 id (原先是当前行, 见 ``purge_scope = all``)",
@@ -1146,7 +1149,9 @@ class SourcesPurger:
                 try:
                     # 注意: 原文 (原文库) 在 _restore_stream 里是分批先提交的, 主库的行事务在后面才提交; 若中途失败主库回滚,
                     # 已放回原文库的原文会成为孤儿原文. 下次保留期清理会把孤儿原文带走; 代价只是 restore 报告里的 pages 数会偏高.
-                    await self._restore_stream(conn, stream, report, _iso(self._clock()))
+                    await self._restore_stream(
+                        conn, stream, report, _iso(self._clock()), dedupe=entry["action"] == ACTION_DEDUPE
+                    )
                     await ao.append_row(
                         conn,
                         PURGE_LOG,
@@ -1189,7 +1194,13 @@ class SourcesPurger:
         return report
 
     async def _restore_stream(
-        self, conn: aiosqlite.Connection, stream: Iterator[_PackageItem], report: RestoreReport, restored_at: str
+        self,
+        conn: aiosqlite.Connection,
+        stream: Iterator[_PackageItem],
+        report: RestoreReport,
+        restored_at: str,
+        *,
+        dedupe: bool = False,
     ) -> None:
         """逐个成员把包里的东西放回: 行进同一个未提交的事务, 原文分批放回原文库."""
         pending: list[dict[str, Any]] = []
@@ -1213,6 +1224,11 @@ class SourcesPurger:
                 if len(pending) >= _PAGE_BATCH:
                     await flush()
                 continue
+            if dedupe and item.rows:  # 去重包不带快照: 快照已经不在的页面记录不插回
+                kept = await purge_dedupe.with_snapshot(conn, item.rows)
+                report.skipped += len(item.rows) - len(kept)
+                report.skipped_missing_snapshot += len(item.rows) - len(kept)
+                item.rows = kept
             assert item.table is not None
             inserted_rows, skipped_ids = await self._insert_rows(conn, item.table, item.rows)
             if item.table in (SNAPSHOTS, RESOURCE_FETCHES):
@@ -1361,8 +1377,10 @@ class SourcesPurger:
 
 def _restore_note(report: RestoreReport) -> str | None:
     parts: list[str] = []
-    if report.skipped:
+    if report.skipped > report.skipped_missing_snapshot:
         parts.append("冲突跳过: " + json.dumps(report.skipped_ids, ensure_ascii=False))
+    if report.skipped_missing_snapshot:
+        parts.append(f"快照已不在, 未插回页面记录 {report.skipped_missing_snapshot} 条")
     if report.superseded_on_restore:
         parts.append("同键已有当前行, 还原成被取代的快照 id: " + json.dumps(report.superseded_on_restore))
     return "; ".join(parts) or None

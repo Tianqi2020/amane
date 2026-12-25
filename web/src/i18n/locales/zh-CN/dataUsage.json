@@ -205,7 +205,9 @@
       "preview": "查找重复记录",
       "found": "重复的页面记录 {{rows}} 条, 涉及 {{snapshots}} 份快照. 样例:",
       "confirm": "确认删除重复记录",
-      "done": "已删除重复页面记录 {{rows}} 条; 回收包 {{file}}"
+      "done": "已删除重复页面记录 {{rows}} 条; 回收包 {{file}}",
+      "recovery": "删掉的行先写进数据目录 archive/ 里的回收包, 可以在下方列表里还原; 还原之后再查找, 会重新列出同一批.",
+      "keptDays": "回收包保留 {{days}} 天, 到期自动删除."
     },
     "open": "第一层历史清理",
     "title": "第一层历史清理",
@@ -252,6 +254,7 @@
     "restoredTitle": "已还原",
     "restored": "已放回快照 {{snapshots}} 份, 重复观测记录 {{seen}} 条, 页面记录 {{pageFetches}} 条, 原文 {{pages}} 份, 下载记录 {{resourceFetches}} 条",
     "restoredSkipped": "有 {{value}} 项因原位置已被占用而跳过: {{detail}}",
+    "restoredMissingSnapshot": "有 {{value}} 条页面记录没有放回: 它们所属的快照已经不在库里",
     "restoredSuperseded": "有 {{value}} 份快照同键已有当前快照, 还原成了被取代的旧版本",
     "orphanPages": "其中 {{value}} 份原文没有任何记录引用 (遗留), 一并打包",
     "unrecordedPackages": "回收包目录里有 {{value}} 个清理记录没有登记的包 (只列出, 不会自动删除, 请人工确认): {{names}}",

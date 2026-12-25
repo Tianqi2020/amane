@@ -10,8 +10,11 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from amane.aggregate.models import SiteObservation
+from amane.crawlers.http import CapturedPage
 from amane.lineage import append_only as ao
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
+from amane.sources import store as store_module
 from amane.sources.purge import (
     PurgeAborted,
     PurgeMismatch,
@@ -42,8 +45,8 @@ BASE: dict[str, Any] = {
 
 class Env:
     def __init__(self, tmp_path: Path) -> None:
-        self.store = SourcesStore(tmp_path / SOURCES_DB_NAME)
         self.pages = RawPageStore(tmp_path / RAW_PAGES_DB_NAME)
+        self.store = SourcesStore(tmp_path / SOURCES_DB_NAME, self.pages)
         self.archive = tmp_path / "archive"
         self.test_mode = False
         self.purger = SourcesPurger(
@@ -85,8 +88,20 @@ async def env(tmp_path: Path):
     await e.pages.close()
 
 
+async def add_snapshots(env: Env, *ids: int) -> None:
+    conn = await env.store.connection()
+    for sid in ids:
+        await conn.execute(
+            "INSERT INTO snapshots (id, subject_kind, subject_key, site_key, payload_sha256, payload, fetched_at, "
+            "created_at, code_version) VALUES (?, 'movie', ?, 'r18dev:jp', ?, x'00', ?, ?, 'test')",
+            [sid, f"AAA-{sid:03d}", f"{sid:064d}", BASE["fetched_at"], BASE["fetched_at"]],
+        )
+    await conn.commit()
+
+
 async def seed(env: Env) -> tuple[list[int], list[int]]:
     """``(该留的行 id, 重复的行 id)``."""
+    await add_snapshots(env, 1, 2)
     keep = [await env.add()]
     dups = [await env.add(fetched_at="2026-12-03T00:00:00+00:00"), await env.add(seen_id=7)]
     # NULL 与 NULL 相同
@@ -105,11 +120,29 @@ async def seed(env: Env) -> tuple[list[int], list[int]]:
         {"origin_version": "v2"},
         {"origin_detail": None},
         {"snapshot_id": 3},
+        {"truncated": 1},
+        {"body_stored": 1},
     )
-    keep.extend([await env.add(**change) for change in variants])
+    for offset, change in enumerate(variants):
+        # 每个变体一个快照: 先放基准行, 紧接着放只差一个字段的行, 两行都该留
+        snapshot = change.get("snapshot_id", 100 + offset)
+        if "snapshot_id" not in change:
+            keep.append(await env.add(snapshot_id=snapshot))
+        keep.append(await env.add(**{**change, "snapshot_id": snapshot}))
     # 完全相同但不在清理范围
-    for change in ({"origin_kind": "file"}, {"origin_kind": "reuse"}, {"origin_kind": None}, {"snapshot_id": None}):
-        keep += [await env.add(**change), await env.add(**change)]
+    for offset, change in enumerate(
+        (
+            {"origin_kind": "file"},
+            {"origin_kind": "reuse"},
+            {"origin_kind": None},
+            {"snapshot_id": None},
+            {"page_sha256": None},
+            {"truncated": 1},
+            {"body_stored": 1},
+        )
+    ):
+        row = {"snapshot_id": 200 + offset, **change}
+        keep += [await env.add(**row), await env.add(**row)]
     return keep, dups
 
 
@@ -187,7 +220,6 @@ async def test_changed_data_since_preview_is_refused(env: Env) -> None:
         "UPDATE page_fetches SET superseded_by = {dup} WHERE id = {keep}",
         "UPDATE page_fetches SET superseded_by = {keep} WHERE id = {dup}",
         "UPDATE page_fetches SET attempt_id = 1 WHERE id = {dup}",
-        "UPDATE page_fetches SET body_stored = 1 WHERE id = {dup}",
     ],
 )
 async def test_unsafe_row_aborts_everything(env: Env, poison: str) -> None:
@@ -283,3 +315,123 @@ async def test_test_mode_refuses(env: Env) -> None:
     with pytest.raises(PurgeRefused):
         await env.run()
     assert await env.rows() == before and env.packages() == []
+
+
+@pytest.mark.asyncio
+async def test_same_count_but_different_rows_is_refused(env: Env) -> None:
+    _, dups = await seed(env)
+    preview = await env.purger.preview_page_duplicates()
+    conn = await env.store.connection()
+    await conn.execute("DELETE FROM page_fetches WHERE id = ?", [dups[0]])
+    await conn.commit()
+    await env.add(snapshot_id=50)
+    await env.add(snapshot_id=50)
+    assert (await env.purger.preview_page_duplicates()).page_fetches == preview.page_fetches
+    before = await env.rows()
+    with pytest.raises(PurgeMismatch):
+        await env.purger.dedupe_pages(
+            expect=PageDedupeExpectation(page_fetches=preview.page_fetches, ids_digest=preview.ids_digest)
+        )
+    assert await env.rows() == before and env.packages() == []
+
+
+@pytest.mark.asyncio
+async def test_duplicates_with_a_stored_body_are_not_offered(env: Env) -> None:
+    await env.add(body_stored=1)
+    await env.add(body_stored=1)
+    assert (await env.purger.preview_page_duplicates()).page_fetches == 0
+    assert (await env.run()).purge_id is None
+
+
+@pytest.mark.asyncio
+async def test_restore_skips_rows_whose_snapshot_is_gone(env: Env) -> None:
+    keep, dups = await seed(env)
+    report = await env.run()
+    conn = await env.store.connection()
+    await conn.execute("DELETE FROM snapshots WHERE id = 2")
+    await conn.commit()
+    assert report.purge_id
+    restored = await env.purger.restore(report.purge_id)
+    assert (restored.page_fetches, restored.skipped, restored.skipped_missing_snapshot) == (len(dups) - 1, 1, 1)
+    assert restored.skipped_ids == {}
+    assert await env.ids() == sorted(keep + dups[:-1])
+    entry = (await ao.history_rows(conn, "purge_log"))[-1]
+    assert entry["action"] == "restore" and entry["note"] == "快照已不在, 未插回页面记录 1 条"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["packaging", "deleting"])
+async def test_cancellation_leaves_a_consistent_store(env: Env, monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    """打包阶段被取消: 什么都不删、不留包; 删行阶段被取消: 事务照常提交完, 包和记录齐全."""
+    keep, dups = await seed(env)
+    name = "_verify_package" if stage == "packaging" else "_delete_duplicates"
+    real = getattr(SourcesPurger, name)
+    started = asyncio.Event()
+
+    async def slow(self: SourcesPurger, *args: Any) -> Any:
+        started.set()
+        await asyncio.sleep(0.2)
+        return await real(self, *args)
+
+    monkeypatch.setattr(SourcesPurger, name, slow)
+    task = asyncio.create_task(env.run())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not env.store.write_lock.locked()
+    logged = await ao.history_rows(await env.store.connection(), "purge_log")
+    if stage == "packaging":
+        assert await env.ids() == sorted(keep + dups) and env.packages() == [] and logged == []
+    else:
+        assert await env.ids() == sorted(keep)
+        assert [e["archive_path"] for e in logged] == env.packages() and len(logged) == 1
+
+
+def _r18_page(version: str) -> CapturedPage:
+    return CapturedPage(
+        method="GET",
+        url="r18dev://movie/abc00001",
+        final_url=None,
+        http_status=200,
+        content_type="application/json",
+        fetched_at=NOW,
+        rendered=False,
+        truncated=False,
+        body=b'{"content_id":"abc00001"}',
+        origin_kind="db",
+        origin_version=version,
+    )
+
+
+async def _record(env: Env, version: str) -> None:
+    observation = SiteObservation(
+        key="r18dev:jp",
+        payload={"number": "ABC-001", "title": "t"},
+        detail_url="https://x.test/abc00001",
+        fetched_at=NOW,
+        pages=[_r18_page(version)],
+        duration_ms=1,
+    )
+    await env.store.record_observations(subject_kind="movie", subject_key="ABC-001", observations=[observation])
+
+
+@pytest.mark.asyncio
+async def test_real_writes_what_the_old_writer_appended_is_removed(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_module, "REPEATABLE_PAGE_ORIGINS", frozenset())  # 以前的写法: 每查一次都追加
+    for _ in range(3):
+        await _record(env, "v1")
+    monkeypatch.undo()
+    first, *again = await env.ids()
+    report = await env.run()
+    assert report.page_fetches == len(again) == 2
+    assert await env.ids() == [first]
+    assert report.samples[0].subject_key == "ABC-001" and report.samples[0].site_key == "r18dev:jp"
+
+
+@pytest.mark.asyncio
+async def test_real_writes_that_go_back_to_an_older_version_are_kept(env: Env) -> None:
+    for version in ("v1", "v2", "v1", "v1"):
+        await _record(env, version)
+    assert [r["origin_version"] for r in await env.rows()] == ["v1", "v2", "v1"]
+    assert (await env.purger.preview_page_duplicates()).page_fetches == 0

@@ -205,7 +205,9 @@
       "preview": "Find duplicates",
       "found": "{{rows}} duplicate page records across {{snapshots}} snapshots. Examples:",
       "confirm": "Remove duplicate records",
-      "done": "Removed {{rows}} duplicate page records; package {{file}}"
+      "done": "Removed {{rows}} duplicate page records; package {{file}}",
+      "recovery": "Removed rows are first written to a recovery package in the archive/ folder of the data directory and can be restored from the list below; after restoring, a new search lists the same rows again.",
+      "keptDays": "Packages are kept for {{days}} days and then deleted automatically."
     },
     "open": "Source history cleanup",
     "title": "Source history cleanup",
@@ -252,6 +254,7 @@
     "restoredTitle": "Restored",
     "restored": "Put back {{snapshots}} snapshots, {{seen}} repeat sightings, {{pageFetches}} page records, {{pages}} originals, {{resourceFetches}} download records",
     "restoredSkipped": "{{value}} items were skipped because their ids are already taken: {{detail}}",
+    "restoredMissingSnapshot": "{{value}} page records were not put back: the snapshots they belong to are no longer in the store",
     "restoredSuperseded": "{{value}} snapshots already had a current snapshot for the same key and were restored as superseded older versions",
     "orphanPages": "{{value}} of the originals are not referenced by any record (leftovers) and are packed along",
     "unrecordedPackages": "{{value}} packages in the recovery folder are not registered in the cleanup log (listed only, never deleted automatically, please check by hand): {{names}}",

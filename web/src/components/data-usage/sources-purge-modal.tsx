@@ -58,6 +58,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
   const [done, setDone] = useState<PurgeReport | null>(null);
   const [restored, setRestored] = useState<RestoreReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deduping, setDeduping] = useState(false);
 
   const packages = useQuery({ ...listSourcePurgesOptions(), enabled: opened });
   // 清除记录一次取全 (弹窗里的小表): 前端排序; 「内容」按清掉的字节数排, 「状态」按显示的文字排
@@ -141,7 +142,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
     });
   }
 
-  const busy = purgeMutation.isPending || restoreMutation.isPending;
+  const busy = purgeMutation.isPending || restoreMutation.isPending || deduping;
   const canPurge =
     preview != null &&
     preview.blocked == null &&
@@ -357,11 +358,18 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                 })}
               </Text>
             ) : null}
-            {(restored.skipped ?? 0) > 0 ? (
+            {(restored.skipped ?? 0) > (restored.skipped_missing_snapshot ?? 0) ? (
               <Text size="xs" c={toneColor("warning")}>
                 {t("sourcesPurge.restoredSkipped", {
-                  value: restored.skipped,
+                  value: (restored.skipped ?? 0) - (restored.skipped_missing_snapshot ?? 0),
                   detail: JSON.stringify(restored.skipped_ids),
+                })}
+              </Text>
+            ) : null}
+            {(restored.skipped_missing_snapshot ?? 0) > 0 ? (
+              <Text size="xs" c={toneColor("warning")}>
+                {t("sourcesPurge.restoredMissingSnapshot", {
+                  value: restored.skipped_missing_snapshot,
                 })}
               </Text>
             ) : null}
@@ -369,7 +377,11 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
         ) : null}
 
         <Divider label={t("sourcesPurge.duplicates.title")} labelPosition="left" />
-        <PageDedupeSection disabled={busy} />
+        <PageDedupeSection
+          disabled={busy}
+          retentionDays={packages.data?.trash_retention_days}
+          onBusyChange={setDeduping}
+        />
 
         <Divider label={t("sourcesPurge.packages")} labelPosition="left" />
         {(packages.data?.unrecorded_packages?.length ?? 0) > 0 ? (
