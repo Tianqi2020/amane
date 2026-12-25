@@ -132,7 +132,7 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 
 ## 评估过未接入的来源
 
-- **Archive.today**: 不接. 2026-12-10 直连 (家宽出口)、普通 HTTP 请求, 第一个请求 `archive.ph/timemap/<DMM 网址>` 就 302 到 archive.li, 返回 Google reCAPTCHA 安全检查页; 总共只发了 2 个请求 (间隔 8 秒), 第一个就弹, 不是速率引起. 根因: 站点对非浏览器的自动访问一律出 reCAPTCHA (不是 Cloudflare 的 JS 挑战, trawl 这类过盾服务也解不了). 没试且不试: 换出口、换镜像 (archive.is / .md)、浏览器后端 -- 这些都是为了让人机验证放行, 属于绕过验证码, 不做. 需要时只能由用户自己在浏览器里查. Wayback 已覆盖同类需求.
+- **Archive.today**: 没有接. 2026-12-10 直连 (家宽出口)、普通 HTTP 请求, 第一个请求 `archive.ph/timemap/<DMM 网址>` 就 302 到 archive.li, 返回 Google reCAPTCHA 安全检查页; 总共只发了 2 个请求 (间隔 8 秒), 第一个就弹, 不是速率引起. 根因: 站点对非浏览器的自动访问一律出 reCAPTCHA (不是 Cloudflare 的 JS 挑战, trawl 这类过盾服务也解不了). 还没试过: 换出口、换镜像 (archive.is / .md)、浏览器后端. Wayback 已覆盖同类需求.
 - **SHIROUTO-DB**: 不接. 2026-12-10 查 9 个候选域名 (shirouto-db / shiroutodb x .com / .net / .jp / .info), 只有 shiroutodb.com 能解析, 直连取首页是 2026-05-18 新装的空白 WordPress (只有「Hello world!」示例文章), 没有任何作品数据; 网页搜索两次 (标准 / 扩展) 都没找到叫这个名字的资料站. Wayback CDX: shirouto-db.com 只有 5 条记录, 2024-04 起全是 302 跳到域名停放页, 没有作品页存档; shiroutodb.com 无记录. 没试: 其它拼法、请用户给网址.
 
 ## 连通性探测

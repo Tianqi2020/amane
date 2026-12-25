@@ -324,9 +324,9 @@ async def get_login_window(
 async def start_login_window(
     site: str, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep, account: AccountQuery = None
 ) -> LoginWindowResponse:
-    """弹出浏览器窗口, 用设置里的账号密码自动填写并登录; 人机验证由用户在窗口里完成. 已有窗口在跑时返回它的状态.
+    """弹出浏览器窗口, 用设置里的账号密码自动填写并登录. 已有窗口在跑时返回它的状态.
 
-    成功后该站 cookie 以合并方式存进设置并解除登录熔断. 只在用户点按钮时调用, 程序不会自动触发.
+    成功后该站 cookie 以合并方式存进设置并解除登录熔断.
     """
     cfg = _login_form_site(config, site, account)
     entry, key = _entry(cfg, account), account_key(site, account)
