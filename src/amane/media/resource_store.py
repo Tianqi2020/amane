@@ -1630,7 +1630,8 @@ class ResourceStore:
             .limit(limit)
         )
         async with self._session() as session:
-            return [tuple(row) for row in (await session.execute(stmt)).all()]
+            rows = (await (await session.connection()).execute(stmt)).all()
+            return [(int(row[0] or 0), row[1], row[2], row[3], row[4], row[5], row[6]) for row in rows]
 
     async def rows_after(self, row_id: int, limit: int) -> list[Resource]:
         """(fork) 按 id 分批取资源行 (存量体检)."""

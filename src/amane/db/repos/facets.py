@@ -859,7 +859,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             recent = sorted(kept, key=lambda row: row[3] or "", reverse=True)
             cast_hits = await self._film_cast_hits(
-                session, actor_id, [(int(row[0]), str(row[1])) for row in recent if row[0] is not None]
+                session, actor_id, [(int(row[0] or 0), str(row[1])) for row in recent if row[0] is not None]
             )
             shared = await self._films_with_other_actresses(session, actor_id)
         refs = build_film_refs(
@@ -1241,7 +1241,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
             .limit(limit)
         )
         async with self._session() as session:
-            return [tuple(row) for row in (await session.execute(stmt)).all()]
+            rows = (await (await session.connection()).execute(stmt)).all()
+            return [(int(row[0] or 0), row[1], row[2]) for row in rows]
 
     async def browse_actors(
         self, params: ActorBrowseParams, *, id_subquery_sql: str | None = None

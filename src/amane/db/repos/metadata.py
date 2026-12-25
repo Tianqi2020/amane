@@ -801,7 +801,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             .limit(limit)
         )
         async with self._session() as session:
-            return [tuple(row) for row in (await session.execute(stmt)).all()]
+            rows = (await (await session.connection()).execute(stmt)).all()
+            return [(int(row[0] or 0), row[1], row[2], row[3], row[4]) for row in rows]
 
     async def numbers_with_snapshot_url(self, url: str) -> set[str]:
         """(fork) 各站快照里还列着这个网址的番号."""
