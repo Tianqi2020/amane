@@ -787,6 +787,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 bound=bound,
                 copy_seconds=copy_seconds,
                 video_info=start_hot.video_info,
+                pinned=pins,
             )
             if use_metadata_cache and db_data is not None and sb is None and not ambiguous
             else {}

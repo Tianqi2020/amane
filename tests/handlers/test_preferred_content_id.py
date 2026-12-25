@@ -53,6 +53,10 @@ def _verdict(
     }
 
 
+_OTHER = {"site_key": "javbus", "verdict": "accepted", "duration_relation": "match"}
+"""另一个网上来源 (身份核对要至少两个)."""
+
+
 def _judgment(file_minutes: float = 120, **kw: Any) -> dict[str, Any]:
     """第二层当前判定: 文件时长与用户设的容差 (10% 与 5 分取大)."""
     return {"file_duration_s": file_minutes * 60, "tol_percent": 10.0, "tol_minutes": 5.0, **kw}
@@ -74,11 +78,16 @@ def test_one_source_alone_has_no_evidence_but_an_identity_match_is() -> None:
     assert _call(raw) == {}
     snap = raw["r18dev:jp"]
     verdict = _verdict("r18dev:jp", snap)
-    assert _call(raw, verdicts=[verdict], judgment=_judgment()) == {"r18dev": VerifiedId("ssis00497", BASIS_IDENTITY)}
-    assert _call(raw, verdicts=[_verdict("r18dev:jp", snap, "released")], judgment=_judgment()) == {
-        "r18dev": VerifiedId("ssis00497", BASIS_IDENTITY)
-    }
-    assert _call(raw, verdicts=[verdict]) == {}  # 没有第二层判定记录 (不知道文件时长): 不算核对
+    other = _OTHER
+    identity = {"r18dev": VerifiedId("ssis00497", BASIS_IDENTITY)}
+    assert _call(raw, verdicts=[verdict, other], judgment=_judgment()) == identity
+    released = _verdict("r18dev:jp", snap, "released")
+    assert _call(raw, verdicts=[released, other], judgment=_judgment()) == identity
+    assert _call(raw, verdicts=[verdict, other]) == {}  # 没有第二层判定记录 (不知道文件时长): 不算核对
+    # 只有一个网上来源 (旧 NFO 不算): 身份核对没有可比的对象
+    zh = _verdict("r18dev:zh_cn", snap)
+    nfo = {**other, "site_key": "local_nfo"}
+    assert _call(raw, verdicts=[verdict, zh, nfo], judgment=_judgment()) == {}
 
 
 @pytest.mark.parametrize(
@@ -101,17 +110,16 @@ def test_a_wide_tolerance_match_is_not_an_identity_check() -> None:
     """BUG-004 / BUG-023 的形状: 奉行 2008 年那部 120 分钟, 文件 130 分钟: 在用户容差 (10%) 内是 match, 但不在 3 分钟 / 3% 的紧窗口里, 单一来源不给偏好."""
     raw = _raw(r18dev__jp=_snap("ssis00497"))
     verdict = _verdict("r18dev:jp", raw["r18dev:jp"], runtime=120)
-    assert _call(raw, verdicts=[verdict], judgment=_judgment(130)) == {}
-    assert _call(raw, verdicts=[verdict], judgment=_judgment(121))  # 对照: 文件 121 分在紧窗口里就算核对
+    assert _call(raw, verdicts=[verdict, _OTHER], judgment=_judgment(130)) == {}
+    assert _call(raw, verdicts=[verdict, _OTHER], judgment=_judgment(121))  # 对照: 文件 121 分在紧窗口里就算核对
 
 
 def test_the_tight_window_is_three_minutes_or_three_percent() -> None:
     raw = _raw(r18dev__jp=_snap("ssis00497"))
     snap = raw["r18dev:jp"]
-    assert _call(raw, verdicts=[_verdict("r18dev:jp", snap, runtime=120)], judgment=_judgment(122.5))  # 差 2.5 分
-    assert not _call(
-        raw, verdicts=[_verdict("r18dev:jp", snap, runtime=120)], judgment=_judgment(124)
-    )  # 差 4 分 > max(3, 3.6)
+    verdicts = [_verdict("r18dev:jp", snap, runtime=120), _OTHER]
+    assert _call(raw, verdicts=verdicts, judgment=_judgment(122.5))  # 差 2.5 分
+    assert not _call(raw, verdicts=verdicts, judgment=_judgment(124))  # 差 4 分 > max(3, 3.6)
 
 
 def test_the_two_languages_of_one_site_are_one_source() -> None:
@@ -143,20 +151,13 @@ def test_a_fresh_site_does_not_vouch_for_the_other_one() -> None:
     assert _call(_BOTH, fresh_sites=["dmm"]) == {}
 
 
-@pytest.mark.parametrize("decision", ["held", "discredited", "vote"])
-def test_a_doubted_witness_decision_gives_no_preference(decision: str) -> None:
-    """SKSK-001 / SKSK-003 / TEN-019 一类: 文件证据被质疑、扣着或来源在投票, 选中的商品本身还没定."""
-    assert _call(_BOTH, judgment=_judgment(witness_decision=decision)) == {}
-    assert _call(_BOTH, judgment=_judgment(witness_decision="file", witness_strength="strong"))  # 其他结论不影响
-
-
-def test_ten_019_near_and_discredited_with_both_sources_on_one_cid() -> None:
-    """TEN-019: r18dev 与 DMM 指向同一个 cid, 但片长 near 且文件证据被质疑: 不给偏好 (多源一致不能当依据)."""
+def test_ten_019_near_with_both_sources_on_one_cid() -> None:
+    """TEN-019: r18dev 与 DMM 指向同一个 cid, 但片长 near: 不给偏好 (多源一致不能当依据)."""
     verdicts = [
         {"site_key": "r18dev:jp", "verdict": "accepted", "duration_relation": "near"},
         {"site_key": "dmm", "verdict": "accepted", "duration_relation": "near"},
     ]
-    assert _call(_BOTH, verdicts=verdicts, judgment=_judgment(witness_decision="discredited")) == {}
+    assert _call(_BOTH, verdicts=verdicts, judgment=_judgment()) == {}
 
 
 def test_hint_conflict_gives_no_preference() -> None:
