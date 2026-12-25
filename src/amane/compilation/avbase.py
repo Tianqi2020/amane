@@ -1,7 +1,7 @@
 """avbase 网页里的作品关系: ``relworks.children`` 是这部作品收录了哪些, ``parents`` 是它被哪些作品收录.
 
-网页卡片把两者混在一起显示, 只有页面内嵌的 JSON 分得开. 搜索页 (``works``) 写在条目里; 详情页 (``work``) 条目里的
-``relworks`` 是空值, 关系写在条目外面, 每一条带片名与发售日.
+网页卡片把两者混在一起显示, 只有页面内嵌的 JSON 分得开. 搜索页 (``works``) 写在条目的 ``relworks`` 里,
+只有番号; 详情页 (``work``) 的条目里没有, ``children`` / ``parents`` 写在条目外面, 每一条带片名与发售日.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from ..media.duga_cover import is_duga
 from .numbers import number_key
 
 __all__ = ["AvbaseWork", "WorkRef", "parse_works", "pick_work"]
+
+_RELATIONS = ("children", "parents")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +54,9 @@ class AvbaseWork:
 
 
 def parse_works(html: str, *, fetched_at: str | None = None) -> list[AvbaseWork] | None:
-    """搜索页或详情页里的作品; 页面没有内嵌数据 (错误页、验证页) 返回 ``None``, 搜不到是空列表."""
+    """搜索页或详情页里的作品; 搜不到是空列表. 页面没有内嵌数据 (错误页、验证页), 或有作品却都没写收录关系 (改版) 时返回
+    ``None``.
+    """
     props = next_data_props(html)
     if props is None:
         return None
@@ -62,6 +66,8 @@ def parse_works(html: str, *, fetched_at: str | None = None) -> list[AvbaseWork]
         if not isinstance(work, Mapping):
             return None
         works = [{**work, "relworks": props}]
+    if works and not any(_has_relations(item) for item in works):
+        return None
     stamp = fetched_at or datetime.now(UTC).isoformat(timespec="seconds")
     return [parsed for item in works if (parsed := _work(item, stamp)) is not None]
 
@@ -74,23 +80,26 @@ def pick_work(ref: WorkRef, found: Sequence[AvbaseWork]) -> AvbaseWork | None:
     return found[0]
 
 
+def _has_relations(item: object) -> bool:
+    """两份名单都写了才算, 空的也算写了. 没写的不能当成「没有收录」存下来, 否则以后不再查它."""
+    relations = item.get("relworks") if isinstance(item, Mapping) else None
+    return isinstance(relations, Mapping) and all(isinstance(relations.get(key), list) for key in _RELATIONS)
+
+
 def _work(item: object, stamp: str) -> AvbaseWork | None:
-    if not isinstance(item, Mapping):
+    if not isinstance(item, Mapping) or not _has_relations(item):
         return None
     number = _text(item.get("work_id"))
     if not number_key(number):
         return None
-    relations = item.get("relworks")
-    if not isinstance(relations, Mapping):
-        return None  # 没写收录关系的不能当成「没有收录」存下来, 否则以后不再查它
     return AvbaseWork(
         number=number,
         prefix=_text(item.get("prefix")),
         title=" ".join(_text(item.get("title")).split()),
         release=parse_js_date(_text(item.get("min_date"))),
         actors=_actors(item),
-        children=_refs(relations.get("children")),
-        parents=_refs(relations.get("parents")),
+        children=_refs(item["relworks"]["children"]),
+        parents=_refs(item["relworks"]["parents"]),
         fetched_at=stamp,
         covers=_covers(item.get("products")),
     )

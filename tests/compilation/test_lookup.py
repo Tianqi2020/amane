@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from amane.compilation.archive import read_archived_pages
+from amane.compilation.archive import _PARSER_VERSION, read_archived_pages
 from amane.compilation.auto import is_due
 from amane.compilation.avbase import AvbaseWork, WorkRef
 from amane.compilation.covers import defer_offer, stored_covers
@@ -272,6 +272,58 @@ async def test_archive_resumes_after_the_last_page(store: CompilationStore) -> N
     assert {work.number for work in await store.load_works()} == {"AAA-1", "BBB-1", "BBB-2"}
 
 
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["先详情页", "先搜索页"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_search_page_keeps_the_dates_read_from_the_detail_page(
+    store: CompilationStore, order: tuple[int, int]
+) -> None:
+    """搜索页的名单只有番号, 晚取得也不能把详情页给的发售日冲掉, 否则认出的合集又不算了."""
+    dated = AvbaseWork(
+        "BAZX-1",
+        "",
+        children=(WorkRef("ETQR-1", "", "題1", "2020-12-18"), WorkRef("ETQR-2", "", "題2", "2020-12-18")),
+        parents=(WorkRef("OFJE-1", "", "題", "2023-01-01"),),
+        fetched_at="2026-01-01T00:00:00+00:00",
+        covers=("cover",),
+    )
+    bare = AvbaseWork(
+        "BAZX-1",
+        "",
+        "新題",
+        children=(WorkRef("ETQR-2"), WorkRef("ETQR-3")),
+        parents=(WorkRef("OFJE-1"),),
+        fetched_at="2026-02-01T00:00:00+00:00",
+    )
+    for index in order:
+        await store.put_works([(dated, bare)[index]])
+    [work] = await store.load_works()
+    assert (work.title, work.fetched_at, work.covers) == ("新題", bare.fetched_at, ("cover",))
+    assert work.children == (WorkRef("ETQR-2", "", "題2", "2020-12-18"), WorkRef("ETQR-3")), "名单以晚取得的为准"
+    assert work.parents == dated.parents
+    assert unchecked_members(films("BAZX-001"), [work], ()) == {"etqr3": "ETQR-3"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_write_leaves_the_store_usable(store: CompilationStore) -> None:
+    good = AvbaseWork("AAA-1", "", fetched_at="2026-01-01")
+    with pytest.raises(TypeError):
+        await store.put_works([good, AvbaseWork("AAA-2", "", actors=(b"x",))])  # type: ignore[arg-type]
+    assert await store.load_works() == []
+    await store.put_works([good])
+    assert await store.load_works() == [good]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archive_reads_on_after_an_interruption(store: CompilationStore) -> None:
+    """重读到一半停下的, 下次接着读, 不再从头."""
+    stamp = "2026-01-01T00:00:00+00:00"
+    rows = [(n, str(n), stamp) for n in range(1, 4)]
+    archive = FakeArchive(rows, {str(n): page(f"AAA-{n}").encode() for n in range(1, 4)})
+    await store.set_state("archive_parser", _PARSER_VERSION)
+    await store.set_state("archive_cursor", "2")
+    assert await read_archived_pages(store, archive, archive) == 1  # type: ignore[arg-type]
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_archive_is_read_again_when_the_parser_changes(store: CompilationStore) -> None:
     """早先把详情页当成没有收录关系存了下来, 换了解析方法后由留存的网页改正, 之后查到的不动."""
@@ -285,7 +337,7 @@ async def test_archive_is_read_again_when_the_parser_changes(store: CompilationS
     assert await read_archived_pages(store, archive, archive) == 2  # type: ignore[arg-type]
     first, second = await store.load_works()
     assert [ref.number for ref in first.children] == listed
-    assert second == newer
+    assert (second.children, second.fetched_at) == (newer.children, later)
     assert await read_archived_pages(store, archive, archive) == 0  # type: ignore[arg-type]
 
 

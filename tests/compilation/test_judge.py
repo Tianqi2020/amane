@@ -140,6 +140,33 @@ def test_dates_written_beside_the_list_are_enough(date: str, total: int) -> None
     assert (found[1].total if 1 in found else 0) == total
 
 
+def test_date_missing_on_another_list_does_not_hold_back_a_dated_one() -> None:
+    dated = (WorkRef("ETQR-170", release="2019-12-01"), WorkRef("ETQR-171", release="2019-12-01"))
+    works = [
+        AvbaseWork("BAZX-268", "", children=dated),
+        AvbaseWork("SABA-1", "", children=(WorkRef("ETQR-170"), WorkRef("ETQR-172"))),
+    ]
+    found = by_id(judge([film(1, "BAZX-268"), film(2, "SABA-1")], works, unchecked={"etqr170", "etqr172"}))
+    assert found[1].total == 2
+    assert 2 not in found
+
+
+def test_date_on_the_list_beats_a_work_of_another_studio() -> None:
+    children = (WorkRef("ETQR-170", release="2019-12-01"), WorkRef("ETQR-171", release="2019-12-01"))
+    works = [
+        AvbaseWork("BAZX-268", "", children=children),
+        AvbaseWork("ETQR-170", "other", release="2023-01-01"),
+        AvbaseWork("ETQR-171", "other", release="2023-01-01"),
+    ]
+    assert by_id(judge([film(1, "BAZX-268")], works, unchecked=()))[1].total == 2
+
+
+def test_owner_date_on_the_list_beats_the_library_date() -> None:
+    owned = AvbaseWork("CLO-292", "", release="2020-12-18", parents=(WorkRef("VDD-130", release="2020-12-18"),))
+    films = [film(1, "CLO-292", release="2020-12-18", runtime=60), film(2, "VDD-130", release="2020-12-15")]
+    assert by_id(judge(films, [owned])).get(1) is None, "同一天发售, 不是从它重新剪辑的"
+
+
 def test_owner_date_written_beside_the_film_is_enough() -> None:
     owned = AvbaseWork("CLO-292", "", parents=(WorkRef("VDD-130", release="2017-09-01"),))
     assert judge([film(1, "CLO-292", release="2023-09-15")], [owned], unchecked=()).links == ()

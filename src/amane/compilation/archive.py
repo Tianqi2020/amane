@@ -35,7 +35,6 @@ async def read_archived_pages(store: CompilationStore, sources: SourcesStore, pa
         await store.set_state(PARSER, _PARSER_VERSION)
     cursor = int(await store.get_state(ARCHIVE_CURSOR) or 0)
     connection = await sources.connection()
-    seen: set[str] = set()
     count = 0
     while True:
         async with connection.execute(_SQL, (cursor,)) as cur:
@@ -43,9 +42,6 @@ async def read_archived_pages(store: CompilationStore, sources: SourcesStore, pa
         if not rows:
             return count
         for _, sha, fetched_at in rows:
-            if sha in seen:
-                continue
-            seen.add(sha)
             body = await pages.get(sha)
             if body is None:
                 continue

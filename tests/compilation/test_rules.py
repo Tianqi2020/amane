@@ -100,16 +100,29 @@ def test_infer(selection: LibraryFilm, others: list[LibraryFilm], inferred: list
 
 def test_detail_page_lists_relations_beside_the_work() -> None:
     dated = "Fri Dec 18 2020 09:00:00 GMT+0900"
-    [work] = parse_works(detail("BAZX-268", children=["ETQR-170", "ETQR-171"], dated=dated)) or []
+    html = detail("BAZX-268", children=["ETQR-170", "ETQR-171"], parents=["OFJE-300"], dated=dated)
+    [work] = parse_works(html) or []
     assert work.children == (
         WorkRef("ETQR-170", title="ETQR-170 の題名", release="2020-12-18"),
         WorkRef("ETQR-171", title="ETQR-171 の題名", release="2020-12-18"),
     )
+    assert work.parents == (WorkRef("OFJE-300", title="OFJE-300 の題名", release="2020-12-18"),)
 
 
 def test_work_without_relations_is_not_taken_as_containing_nothing() -> None:
     html = page("AAA-1", "AAA-2").replace('"relworks": {"children": [], "parents": []}', '"relworks": null', 1)
     assert [work.number for work in parse_works(html) or []] == ["AAA-2"]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param(page("AAA-1").replace('"relworks"', '"related"'), id="搜索页"),
+        pytest.param(detail("AAA-1").replace('"children"', '"contains"'), id="详情页"),
+    ],
+)
+def test_page_that_never_mentions_relations_is_refused(html: str) -> None:
+    assert parse_works(html) is None
 
 
 @pytest.mark.parametrize("html", ["", "<html></html>", '<script id="__NEXT_DATA__">{broken</script>'])
