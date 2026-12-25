@@ -141,3 +141,77 @@ async def test_archive_refetch_asks_films_whose_archived_page_was_not_this_film(
 def test_archive_rule_refetches_both_archive_sites() -> None:
     change = next(c for c in RULE_CHANGES if c.id == "wayback-snapshots")
     assert set(change.refetch) == {"wayback_official", "wayback_dmm"}
+
+
+async def _waiting_films(repo: Repository, sources: SourcesStore) -> None:
+    """MIDV-001 既等素人百科的名单又缺 DMM 存档页, MIDV-002 缺官网存档页."""
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    for number, site in (("MIDV-001", "wayback_dmm"), ("MIDV-002", "wayback_official")):
+        await repo.upsert_metadata(number=number, title="t")
+        url = f"https://web.archive.org/web/20210101000000id_/https://example.test/{number}"
+        page = CapturedPage("GET", url, url, 200, "text/html", stamp, False, False, b"x")
+        attempt = FetchAttempt(site, "miss", stamp, reason="not_found", pages=[page])
+        await sources.record_observations(subject_kind="movie", subject_key=number, observations=[], attempts=[attempt])
+    meta = await repo.get_metadata_by_number("MIDV-001")
+    assert meta is not None and meta.id is not None
+    entry = {"name": "山川三奈", "status": "pending", "reason": "mirror_unchecked"}
+    await repo.replace_costar_records(meta.id, [entry | {"sources": [], "groups": [], "written": {}}])
+
+
+async def _queued_sites(repo: Repository) -> dict[str, set[str]]:
+    return {t.payload["number"]: set(t.payload["only_sites"]) for t in await repo.rerun_tasks(REFETCH_SOURCE)}
+
+
+_BOTH = {"a3-cast2", "wayback-snapshots"}
+_EXPECTED = {"MIDV-001": {"sougouwiki_film", "wayback_dmm"}, "MIDV-002": {"wayback_official"}}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_two_rules_and_their_sites_are_queued_together_once(repo: Repository, tmp_path: Path) -> None:
+    """两条登记、几个站一次建成一组; 记完成之前中断重启, 不重排也不漏站."""
+    sources = SourcesStore(tmp_path / "sources.db", RawPageStore(tmp_path / "raw-pages.db"))
+    try:
+        await _waiting_films(repo, sources)
+        recompute = RuleRecompute(1, TaskStatus.DONE, frozenset(_BOTH), "run", None)
+        done = {c.id for c in RULE_CHANGES} - _BOTH
+        store: Any = SimpleNamespace(path="unused")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(repo, "rule_recomputes", AsyncMock(return_value=[recompute]))
+            first = FacetRuleRerun(repo, lambda: None, get_sources=lambda: sources)
+            patch.setattr(first, "_mark", AsyncMock(side_effect=RuntimeError("中断")))
+            with pytest.raises(RuntimeError):
+                await first._advance_movies(store, set(done))
+            assert await _queued_sites(repo) == _EXPECTED
+
+            again = FacetRuleRerun(repo, lambda: None, get_sources=lambda: sources)
+            mark = AsyncMock()
+            patch.setattr(again, "_mark", mark)
+            assert await again._advance_movies(store, set(done)) == _BOTH
+        assert await _queued_sites(repo) == _EXPECTED
+        assert len(await repo.rerun_tasks(REFETCH_SOURCE)) == 2
+    finally:
+        await sources.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(repo: Repository, tmp_path: Path) -> None:
+    """上一组补取还没做完: 这次排不上, 登记不算做完; 做完后再走到就排上."""
+    sources = SourcesStore(tmp_path / "sources.db", RawPageStore(tmp_path / "raw-pages.db"))
+    try:
+        await _waiting_films(repo, sources)
+        hook = FacetRuleRerun(repo, lambda: None, get_sources=lambda: sources)
+        assert await hook._queue_refetch({"a3-cast2"})
+        recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"wayback-snapshots"}), "run", None)
+        done = {c.id for c in RULE_CHANGES} - {"wayback-snapshots"}
+        store: Any = SimpleNamespace(path="unused")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(repo, "rule_recomputes", AsyncMock(return_value=[recompute]))
+            mark = AsyncMock()
+            patch.setattr(hook, "_mark", mark)
+            assert await hook._advance_movies(store, set(done)) == set()
+            mark.assert_not_awaited()
+
+            patch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))  # 上一组做完了
+            assert await hook._advance_movies(store, set(done)) == {"wayback-snapshots"}
+    finally:
+        await sources.close()
