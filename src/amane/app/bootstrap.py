@@ -79,6 +79,7 @@ from ..net.site_session import STATE_FILE, SessionStore
 from ..net.surfshark import node_catalog  # (fork)
 from ..net.surfshark_line import NodeLine, attach_node_line, close_node_line  # (fork) Surfshark 节点
 from ..observability import get_task_id, setup_logging
+from ..observability.log_queue import enable_log_queue  # (fork)
 from ..observability.loop_watch import watch_event_loop  # (fork)
 from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
@@ -328,6 +329,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     setup_logging(
         hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir, max_mb=cold.log_max_mb, backups=cold.log_backups
     )
+    enable_log_queue()  # (fork) 写日志文件与控制台放单独线程, 磁盘忙时不停住事件循环
 
     logger.info("starting amane service", data_dir=str(cold.data_dir), code_version=code_version())
 

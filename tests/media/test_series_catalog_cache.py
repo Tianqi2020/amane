@@ -26,6 +26,7 @@ from amane.media.series_catalog_cache import (
     work_dir_name,
 )
 from amane.net.http import FAILURE_PERMANENT, FAILURE_SIZE_CAP
+from tests.loop_heartbeat import heartbeat
 
 DIGITAL = "https://pics.dmm.co.jp/digital/video/abc00001/abc00001pl.jpg"
 MONO = "https://pics.dmm.co.jp/mono/movie/adult/abc001/abc001pl.jpg"
@@ -812,3 +813,19 @@ async def test_not_found_around_the_release_is_retried_sooner(tmp_path: Path, da
     assert got is not None and got.status == "not_found" and got.fetched_at is not None
     assert not cache.due("ABC-001", now=got.fetched_at + NEW_RELEASE_RETRY_AFTER - timedelta(minutes=1))
     assert cache.due("ABC-001", now=got.fetched_at + NEW_RELEASE_RETRY_AFTER) is soon
+
+
+@pytest.mark.asyncio
+async def test_loop_keeps_running_while_nothing_is_due(tmp_path: Path) -> None:
+    """(fork) 整批「不用下」时逐部读 ``info.json`` 不在事件循环上."""
+    client = _Client({DIGITAL: _jpeg(1000)})
+    cache = _cache(tmp_path, client)
+    work = _work([DIGITAL])
+    assert await cache.fill(work) is not None
+    calls = len(client.calls)
+    async with heartbeat() as monitor:
+        cache.due = monitor.guard(cache.due)  # type: ignore[method-assign]
+        for _ in range(300):
+            assert await cache.fill(work) is None
+    assert monitor.alive == {"due": True}
+    assert len(client.calls) == calls

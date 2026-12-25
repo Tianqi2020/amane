@@ -7,10 +7,12 @@ import pytest
 import pytest_asyncio
 
 from amane.db.repository import Repository
+from amane.performer_flag import service
 from amane.performer_flag.filters import FlagFilterLevel, PerformerFlagFilter
 from amane.performer_flag.kinds import CategoryBasis, ListSource, PerformerCategory, SourceActor, SourceWork
 from amane.performer_flag.service import recompute
 from amane.performer_flag.store import ListStore
+from tests.loop_heartbeat import heartbeat
 
 C = PerformerCategory
 
@@ -167,3 +169,17 @@ async def test_recompute_skips_when_inputs_did_not_change(repo: Repository, stor
     await repo.upsert_metadata("NEW-002", actors=["别の人"], raw={"javbus": snap("那々未")})
     changed = await recompute(repo, store, last_digest=first.digest)
     assert not changed.unchanged and changed.digest != first.digest
+
+
+async def test_loop_keeps_running_while_digest_and_names_are_computed(
+    repo: Repository, store: ListStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 输入摘要与名字比对不在事件循环上算; 摘要和结果不变."""
+    await seed(repo)
+    before = await recompute(repo, store)
+    async with heartbeat() as monitor:
+        monkeypatch.setattr(service, "inputs_digest", monitor.guard(service.inputs_digest))
+        monkeypatch.setattr(service, "candidate_names", monitor.guard(service.candidate_names))
+        after = await recompute(repo, store)
+    assert monitor.alive == {"inputs_digest": True, "candidate_names": True}
+    assert (after.digest, after.films, after.actors) == (before.digest, before.films, before.actors)

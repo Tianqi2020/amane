@@ -23,7 +23,7 @@ def _hog(seconds: float) -> None:
 
 async def _watched(work: Callable[[], None]) -> list[dict[str, Any]]:
     with capture_logs() as logs:
-        task = asyncio.create_task(watch_event_loop(beat=0.02, stall=0.2))
+        task = asyncio.create_task(watch_event_loop(beat=0.02, stall=0.2, sample_after=0.1))
         await asyncio.sleep(0.1)
         work()
         await asyncio.sleep(0.1)
@@ -41,6 +41,31 @@ async def test_stall_names_the_blocking_code() -> None:
     assert blocked[0]["stack"][-1].endswith(" _hog") and "observability/test_loop_watch.py" in blocked[0]["stack"][-1]
     [resumed] = [log for log in logs if log["event"] == "event loop resumed"]
     assert resumed["blocked_s"] >= 0.9
+
+
+def _first(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _second(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+@pytest.mark.asyncio
+async def test_samples_tell_which_part_of_the_stall_took_the_time() -> None:
+    """第一次报出时的栈是先跑的那个; 次数表里后面占得更久的排第一."""
+
+    def work() -> None:
+        _first(0.3)
+        _second(1.2)
+
+    logs = await _watched(work)
+    blocked = next(log for log in logs if log["event"] == "event loop blocked")
+    assert blocked["stack"][-1].endswith(" _first")
+    [resumed] = [log for log in logs if log["event"] == "event loop resumed"]
+    samples = resumed["samples"]
+    assert next(iter(samples)).endswith(" _second")
+    assert {place.rsplit(" ", 1)[-1] for place in samples} >= {"_first", "_second"}
 
 
 @pytest.mark.asyncio

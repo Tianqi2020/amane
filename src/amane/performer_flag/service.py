@@ -144,10 +144,13 @@ async def recompute(
         works = await store.load_works()
         films = await _load_films(repo)
         actors = await repo.performer_flag_actors()
-        digest = inputs_digest(entries, works, actors, films, rules or FlagRules(), r18 is not None)
+        # (fork) 摘要与名字比对放线程 (输入都是本次刚读出的, 没有别处改它们): 在事件循环上算要停好几秒.
+        digest = await asyncio.to_thread(
+            inputs_digest, entries, works, actors, films, rules or FlagRules(), r18 is not None
+        )
         if last_digest is not None and digest == last_digest:
             return RecomputeStats(films_judged=len(films), actors_judged=len(actors), digest=digest, unchanged=True)
-        r18_map = await _r18_for(r18, candidate_names(entries, actors))
+        r18_map = await _r18_for(r18, await asyncio.to_thread(candidate_names, entries, actors))
         result = await asyncio.to_thread(judge, entries, works, actors, films, r18_map, rules)
         stats = await _store(repo, result, films, actors, len(r18_map))
         stats.digest = digest

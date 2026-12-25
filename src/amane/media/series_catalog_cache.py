@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -274,15 +275,13 @@ class SeriesCatalogImageCache:
         )
         return (now or _now()) - cached.fetched_at >= retry
 
-    async def fill(
-        self, work: SeriesWork, *, force: bool = False, pause: Callable[[], Awaitable[None]] | None = None
-    ) -> CachedWork | None:
-        """下载一部作品的封面与剧照并写 ``info.json``; 不到时间、没有客户端时返回 None 不动. ``pause`` 在每张图发请求前等待."""
-        if self._client is None or (not force and not self.due(work.number)):
+    def _prepare(self, number: str, force: bool) -> tuple[Path, CachedWork | None, str | None] | None:
+        """(fork) ``fill`` 开头的同步部分: 不到时间返回 None, 否则建好目录并返回 (目录, 旧结果, 可沿用的封面)."""
+        if not force and not self.due(number):
             return None
-        target = self.work_dir(work.number)
+        target = self.work_dir(number)
         target.mkdir(parents=True, exist_ok=True)
-        prev = self.read(work.number)
+        prev = self.read(number)
         keep_cover = (
             prev.cover
             if prev is not None
@@ -291,6 +290,19 @@ class SeriesCatalogImageCache:
             and (target / prev.cover).is_file()
             else None
         )
+        return target, prev, keep_cover
+
+    async def fill(
+        self, work: SeriesWork, *, force: bool = False, pause: Callable[[], Awaitable[None]] | None = None
+    ) -> CachedWork | None:
+        """下载一部作品的封面与剧照并写 ``info.json``; 不到时间、没有客户端时返回 None 不动. ``pause`` 在每张图发请求前等待."""
+        if self._client is None:
+            return None
+        # (fork) 开头的小文件读写放线程: 整批「不用下」时逐部在事件循环上读会把循环占住十秒以上.
+        prepared = await asyncio.to_thread(self._prepare, work.number, force)
+        if prepared is None:
+            return None
+        target, prev, keep_cover = prepared
         if keep_cover is not None and prev is not None and not prev.stills_incomplete and not force:
             return await self._recheck_cover(work, target, prev, keep_cover, pause)
         budget = self._max
