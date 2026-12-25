@@ -8,7 +8,7 @@ import { TaskDetailPanel } from "@/components/task/task-detail-panel";
 import i18n from "@/i18n";
 import { renderAt } from "./route-harness";
 
-function serve(logs: number) {
+function serve(logs: number, task: object = {}) {
   apiClient.setConfig({
     baseUrl: "http://localhost",
     fetch: (async (input: Request | string, init?: RequestInit) => {
@@ -18,7 +18,7 @@ function serve(logs: number) {
         ? { total: logs, items: [] }
         : path.endsWith("/logs")
           ? { entries: [] }
-          : { id: 7, type: "review_rejudge", status: "failed", payload: {}, result: null };
+          : { id: 7, type: "review_rejudge", status: "failed", payload: {}, result: null, ...task };
       return new Response(JSON.stringify(body), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -49,6 +49,15 @@ describe("TaskDetailPanel: 失败与取消", () => {
     await show({ id: 7, type: "review_rejudge", status: "failed", error: "boom" });
     await waitFor(() => expect(screen.getByText(undoLabel())).toBeTruthy());
     expect(screen.getByText(i18n.t("tasks:result.headline"))).toBeTruthy();
+  });
+
+  it("续做时预估过期的任务: 写明已处理几条, 按日志给整批撤销", async () => {
+    const result = { type: "review_rejudge", stale: true, task_id: 7, applied: { withdraw: 3 } };
+    serve(3, { status: "done", result });
+    await show({ id: 7, type: "review_rejudge", status: "done" });
+    await waitFor(() => expect(screen.getByText(undoLabel())).toBeTruthy());
+    const badge = i18n.t("tasks:result.reviewRejudge.staleWritten", { value: 3 });
+    expect(screen.getByText(badge)).toBeTruthy();
   });
 
   it("取消的任务不显示失败原因框; 没有日志没有撤销按钮", async () => {

@@ -282,8 +282,9 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
 
   // 最近一次执行完的任务与它实际改动的行数: 结果处的「撤销本次」用 (渲染时推出, 不在 effect 里设状态).
   const taskResult = task.data?.result;
-  // (fork) 中途失败 / 取消的任务: 已经改过的行照样能整批撤销
-  const failedRows = useRejudgeLogCount(taskStatus === "failed" ? taskId : null);
+  // (fork) 中途失败 / 取消 / 续做时发现预估过期的任务: 已经改过的行照样能整批撤销
+  const stale = taskResult?.type === "review_rejudge" && taskResult.stale === true;
+  const partialRows = useRejudgeLogCount(taskStatus === "failed" || stale ? taskId : null);
   const done =
     taskId != null &&
     taskStatus === "done" &&
@@ -297,8 +298,8 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
       : null;
   const finished =
     done ??
-    (taskId != null && taskId !== dismissedTask && failedRows > 0
-      ? { taskId, applied: failedRows }
+    (taskId != null && taskId !== dismissedTask && partialRows > 0
+      ? { taskId, applied: partialRows }
       : null);
 
   return {
