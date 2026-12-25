@@ -40,6 +40,7 @@ import {
   deleteMedia,
   submitTask,
   updateMedia,
+  getLibrary,
 } from "@/client/sdk.gen";
 import type {
   ContentType,
@@ -69,6 +70,7 @@ import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
 import { confirm } from "@/lib/confirm";
+import { confirmOrganize } from "./confirm-organize"; // (fork)
 import { assertNever } from "@/lib/exhaustive";
 import { MEDIA_FILE_STATUSES } from "@/lib/exhaustive-maps";
 import { formatFileSize } from "@/lib/utils";
@@ -367,6 +369,10 @@ export function LibraryMediaTable({
 
   async function handleBatchOrganize() {
     const ids = selectedIds;
+    // (fork) 整理挪的是真实文件: 先问. 库名取不到时用库目录.
+    const found = await getLibrary({ path: { library_id: libraryId } }).catch(() => null);
+    const name = found?.data?.name ?? libraryPath;
+    if (!(await confirmOrganize(t, name, ids.length, "selected"))) return;
     setBatchOrganizing(true);
     try {
       await submitTask({
