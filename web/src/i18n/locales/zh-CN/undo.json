@@ -64,7 +64,12 @@
     "feeds": "订阅源",
     "feed_items": "订阅条目",
     "schedules": "计划任务",
-    "localized_names": "中文名"
+    "localized_names": "中文名",
+    "nfo_field_reviews": "NFO 判定",
+    "actor_field_reviews": "演员资料待审",
+    "actor_identity_records": "演员身份判定",
+    "image_reviews": "封面待审",
+    "facet_dedup_reviews": "分类查重"
   },
   "fieldChanges": {
     "title": "字段改动",
