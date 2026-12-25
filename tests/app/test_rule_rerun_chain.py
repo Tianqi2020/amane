@@ -303,7 +303,7 @@ async def _restart_changes_nothing(tmp_path: Path, before: list[Task]) -> None:
     assert [(t.type, t.payload) for t in after if t.id not in known] == []
 
 
-WAITING = ["PR367-weak-alias", "a3-cast2"]
+WAITING = ["PR367-weak-alias", "PR425-cast2"]
 """等演员做完才重算的影片登记 (``RuleChange.after``), 按登记顺序."""
 
 

@@ -46,7 +46,7 @@ async def test_queued_refetch_really_asks_the_site_that_once_said_no(
     create = AsyncMock(return_value=1)
     monkeypatch.setattr(repo, "create_rerun_group", create)
     monkeypatch.setattr(repo, "rerun_groups", AsyncMock(return_value=[]))
-    await FacetRuleRerun(repo, lambda: None)._queue_refetch({"a3-cast2"})
+    await FacetRuleRerun(repo, lambda: None)._queue_refetch({"PR425-cast2"})
     assert create.await_args is not None
     ((task_type, data),) = create.await_args.args[2]
     assert task_type is TaskType.SCRAPE
@@ -59,7 +59,7 @@ async def test_queued_refetch_really_asks_the_site_that_once_said_no(
 
 
 def test_old_answers_of_the_site_no_longer_count() -> None:
-    change = next(c for c in RULE_CHANGES if c.id == "a3-cast2")
+    change = next(c for c in RULE_CHANGES if c.id == "PR425-cast2")
     assert invalid_before("sougouwiki_film") >= change.effective_at
 
 
@@ -68,7 +68,7 @@ async def test_refetch_is_queued_before_the_rule_is_marked_done(
     repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """排补取时中断: 登记不算做完, 下次接着排."""
-    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"a3-cast2"}), "run", None)
+    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"PR425-cast2"}), "run", None)
     monkeypatch.setattr(repo, "rule_recomputes", AsyncMock(return_value=[recompute]))
     hook = FacetRuleRerun(repo, lambda: None)
     mark = AsyncMock()
@@ -77,7 +77,7 @@ async def test_refetch_is_queued_before_the_rule_is_marked_done(
 
     with pytest.raises(RuntimeError):
         store: Any = SimpleNamespace(path="unused")
-        await hook._advance_movies(store, {c.id for c in RULE_CHANGES if c.id != "a3-cast2"})
+        await hook._advance_movies(store, {c.id for c in RULE_CHANGES if c.id != "PR425-cast2"})
 
     mark.assert_not_awaited()
 
@@ -89,23 +89,23 @@ async def test_refetch_is_not_queued_twice(repo: Repository, monkeypatch: pytest
     monkeypatch.setattr(repo, "films_waiting_for_cast_list", AsyncMock(return_value=films))
     hook = FacetRuleRerun(repo, lambda: None)
 
-    await hook._queue_refetch({"a3-cast2"})
+    await hook._queue_refetch({"PR425-cast2"})
     for task in await repo.rerun_tasks(REFETCH_SOURCE):
         assert task.status is TaskStatus.QUEUED
     monkeypatch.setattr(repo, "rerun_active", AsyncMock(return_value=False))
-    await hook._queue_refetch({"a3-cast2"})
+    await hook._queue_refetch({"PR425-cast2"})
 
     assert len(await repo.rerun_tasks(REFETCH_SOURCE)) == 1
-    assert len(await repo.rerun_groups(REFETCH_SOURCE, ["a3-cast2"])) == 1
+    assert len(await repo.rerun_groups(REFETCH_SOURCE, ["PR425-cast2"])) == 1
 
 
 def test_cast_rules_wait_for_the_actor_page_reparse() -> None:
     """出演名单的重算与补取读演员页重解析出的结果: 排在它之后."""
-    assert "a3-cast2" not in pending_movie_rules(set())
-    assert "a3-cast2" in pending_movie_rules({"a3-actor-costars"})
+    assert "PR425-cast2" not in pending_movie_rules(set())
+    assert "PR425-cast2" in pending_movie_rules({"PR425-actor-costars"})
 
 
-_BOTH = {"a3-cast2", "a3-nagae-rental"}
+_BOTH = {"PR425-cast2", "PR425-nagae-rental"}
 
 
 def _films(monkeypatch: pytest.MonkeyPatch, repo: Repository) -> None:
@@ -126,8 +126,8 @@ async def test_two_rules_and_their_sites_are_queued_together_once(
     """两条登记、几个站一次建成一组; 记完成之前中断重启, 不重排也不漏站."""
     _films(monkeypatch, repo)
     expected = {
-        "MIDV-001": {*_change("a3-cast2").refetch, *_change("a3-nagae-rental").refetch},
-        "MIDV-002": set(_change("a3-nagae-rental").refetch),
+        "MIDV-001": {*_change("PR425-cast2").refetch, *_change("PR425-nagae-rental").refetch},
+        "MIDV-002": set(_change("PR425-nagae-rental").refetch),
     }
     recompute = RuleRecompute(1, TaskStatus.DONE, frozenset(_BOTH), "run", None)
     done = {c.id for c in RULE_CHANGES} - _BOTH
@@ -154,9 +154,9 @@ async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(
     """上一组补取还没做完: 这次排不上, 登记不算做完; 做完后再走到就排上."""
     _films(monkeypatch, repo)
     hook = FacetRuleRerun(repo, lambda: None)
-    assert await hook._queue_refetch({"a3-cast2"})
-    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"a3-nagae-rental"}), "run", None)
-    done = {c.id for c in RULE_CHANGES} - {"a3-nagae-rental"}
+    assert await hook._queue_refetch({"PR425-cast2"})
+    recompute = RuleRecompute(1, TaskStatus.DONE, frozenset({"PR425-nagae-rental"}), "run", None)
+    done = {c.id for c in RULE_CHANGES} - {"PR425-nagae-rental"}
     store: Any = SimpleNamespace(path="unused")
     monkeypatch.setattr(repo, "rule_recomputes", AsyncMock(return_value=[recompute]))
     mark = AsyncMock()
@@ -166,7 +166,7 @@ async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(
     mark.assert_not_awaited()
 
     monkeypatch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))  # 上一组做完了
-    assert await hook._advance_movies(store, set(done)) == {"a3-nagae-rental"}
+    assert await hook._advance_movies(store, set(done)) == {"PR425-nagae-rental"}
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -187,7 +187,7 @@ async def test_rerun_is_not_over_while_the_refetch_is_running(
     repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """联网补取没做完: ``settled`` 假、``underway`` 真 (登记全记下之后也一样); 往下排演员登记不等它; 补取失败了也走得下去."""
-    changes = (_change("a3-actor-costars"),)
+    changes = (_change("PR425-actor-costars"),)
     done: set[str] = set()
     monkeypatch.setattr("amane.handlers.facet_rule_rerun.rerun_rule_ids", AsyncMock(side_effect=lambda _: set(done)))
     store: Any = SimpleNamespace(path="unused")
@@ -199,7 +199,7 @@ async def test_rerun_is_not_over_while_the_refetch_is_running(
     await hook.on_groups([1])
     actors.assert_awaited()  # 补取在跑也照常往下排
 
-    done.add("a3-actor-costars")
+    done.add("PR425-actor-costars")
     assert not await hook.settled()
     assert await hook.underway()
     await hook.on_groups([1])  # 全部记下: 之后不再往下排

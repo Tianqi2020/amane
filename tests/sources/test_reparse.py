@@ -184,7 +184,7 @@ async def test_mirror_row_adds_person_ids_without_a_database(sources: SourcesSto
 
 
 def test_rule_rerun_reparses_the_sites_of_pending_rules() -> None:
-    sites = reparse_sites(["a3-parsers"], RULE_CHANGES)
+    sites = reparse_sites(["PR425-parsers"], RULE_CHANGES)
 
     assert sites[0] == "r18dev"
     assert set(sites) <= set(SUPPORTED_SITES)

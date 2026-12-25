@@ -121,7 +121,7 @@ async def test_film_the_old_query_already_saw_is_not_queried_again(monkeypatch: 
 @pytest.mark.asyncio
 async def test_rule_rerun_queries_the_mirror_for_the_pending_rule(monkeypatch: pytest.MonkeyPatch) -> None:
     """规则登记带的 ``r18dev_mirror`` 走到离线重算的补项步骤; 没配镜像时跳过."""
-    assert "r18dev_mirror" in reparse_sites(["A3-r18rec"])
+    assert "r18dev_mirror" in reparse_sites(["PR425-r18rec"])
     seen: list[list[int]] = []
 
     async def fill(repo: object, sources: object, r18: object, ids: list[int], **kwargs: object) -> int:
