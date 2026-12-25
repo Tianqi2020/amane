@@ -7,7 +7,7 @@
   没有任何影片 / 演员引用的行类别未知, 不按大小判.
 """
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -182,11 +182,20 @@ Augment = Callable[[list[RowInfo], dict[str, list[Usage]], ScanReport], Awaitabl
 
 
 async def scan_stored_resources(
-    store: ResourceStore, repo: Repository, *, policy: SizePolicy, mark: bool = False, augment: Augment | None = None
+    store: ResourceStore,
+    repo: Repository,
+    *,
+    policy: SizePolicy,
+    mark: bool = False,
+    augment: Augment | None = None,
+    skip: Collection[str] = (),
 ) -> ScanReport:
     """扫全部资源行. ``mark``: 命中占位表的行打 ``meta["placeholder"]``、大小疑似与同哈希线索记进待审清单; 默认 (假) 只出清单, 不写任何东西."""
     rows = await store.list_all()
     usages = await collect_usages(repo)
+    if skip:  # (fork) 暂停处理的片引用的图 (及由它裁出的派生图) 不判、不打标记、不打开
+        rows = [r for r in rows if r.url not in skip and (r.meta or {}).get("src") not in skip]
+        usages = {url: used for url, used in usages.items() if url not in skip}
     ledger = store.ledger
     report = evaluate_rows(
         (RowInfo(r.url, r.size, r.content_hash) for r in rows),

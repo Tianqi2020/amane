@@ -129,6 +129,8 @@ async def judge_small_by_other_sites(
         url, sha = entry.get("url"), entry.get("sha256")
         if not isinstance(url, str) or not isinstance(sha, str) or entry.get("kind") not in ("cover", "poster"):
             continue
+        if url not in usages:  # 没有影片引用 (或属于暂停处理的片): 不打开
+            continue
         mine = await _facts(store, url)
         if mine is None:
             continue
@@ -140,7 +142,7 @@ async def judge_small_by_other_sites(
             if meta is None:
                 continue
             for other in (*meta.thumb_urls, *meta.poster_urls):
-                if other == url or _host(other) == _host(url):
+                if other not in usages or other == url or _host(other) == _host(url):
                     continue
                 theirs = await _facts(store, other)
                 if theirs is not None:
