@@ -61,7 +61,7 @@ def unchecked_members(
 ) -> dict[str, str]:
     """片库影片的收录名单里, 还没到站点查过的番号 (比对键 -> 番号). 要知道它们的发售日, 才分得清谁收录谁.
 
-    ``skip``: 查过的与暂停处理的番号. 片库里有的也要查: 片库的日期与站点的常差几天, 不能拿来比先后.
+    名单里已经写着发售日的 (详情页) 不用查. ``skip``: 查过的与暂停处理的番号. 片库里有的也要查: 片库的日期与站点的常差几天, 不能拿来比先后.
     """
     library = {number_key(film.number): film.number for film in films}
     known: dict[str, list[AvbaseWork]] = {}
@@ -73,7 +73,9 @@ def unchecked_members(
         for work in known[key]
         for group in classify_children(library[key], work.children).groups
         for ref in group
-        if (number := library.get(ref.key, ref.number)) not in skip and pick_work(ref, known.get(ref.key, ())) is None
+        if ref.release is None
+        and (number := library.get(ref.key, ref.number)) not in skip
+        and pick_work(ref, known.get(ref.key, ())) is None
     }
 
 
