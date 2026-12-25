@@ -22,7 +22,7 @@
 
 ## ajaxid 的来源
 
-按顺序取, 取到即写账本: 账本 -> `Metadata.raw.javlibrary.ajax_id` (爬虫解析详情页时顺手记, 不进聚合) -> 第一层 `sources.db` 页面观测关联的 `raw-pages.db` 详情页原文 (只取没被取代的快照) -> 网络 (已知站内编号开详情页, 否则按番号检索). 站点上找不到的片 7 天内不再搜.
+按顺序取, 取到即写账本: 账本 -> `Metadata.raw.javlibrary.ajax_id` (爬虫解析详情页时顺手记, 不进聚合) -> 第一层 `sources.db` 页面观测关联的 `raw-pages.db` 详情页原文 (只取没被取代的快照) -> 网络 (已知站内编号开详情页, 否则按番号检索). 站点上找不到的片 7 天内不再搜. 「找不到」只认得出的结果页 (有列表容器、没有对得上的条目) 或番号对不上的详情页; 两种页面都不是 (出错页、改版) 记单部失败 `page_unrecognized`, 按失败退避重试, 不记成站上没有.
 
 **番号核对**: 写接口只认 id, id 对错片会写到别人身上. 所以除检索结果外, 每个来源的 id 都要连同「取到它的详情页上显示的番号」(`#video_id` 下的 `.text`) 一起用 `is_same_number` 口径 (`codes.fold_key`, 与 `crawlers.parsing.fold_number` 一致) 核对: 账本存 `page_number`, 快照取 `raw.javlibrary.number` (片库视图 SQL 与 `facets.py` 一样过滤 `_stale` 与非 released 的 `_identity`), 留存页面与按站内编号开的详情页直接读页面番号. 对不上或缺失就丢弃 (计入 `ajax_discarded`, 账本里的旧 id 会被替换) 并改走检索.
 

@@ -41,6 +41,10 @@ class NotAListPage(Exception):
         super().__init__("login page" if logged_out else "unrecognized list page")
 
 
+class NotASearchPage(Exception):
+    """检索返回的既不是详情页也不是结果页 (出错页、改版): 不能当成「站上没有」."""
+
+
 @dataclass(frozen=True, slots=True)
 class ListEntry:
     number: str
@@ -136,11 +140,16 @@ class SearchHit:
 
 
 def parse_search_result(html: str, number: str) -> SearchHit:
-    """``vl_searchbyid.php`` 的结果. 详情页要核对番号 (相近番号也会被重定向); 列表按标题里的番号精确匹配, 没有精确的不取."""
+    """``vl_searchbyid.php`` 的结果. 详情页要核对番号 (相近番号也会被重定向); 列表按标题里的番号精确匹配, 没有精确的不取.
+    两种页面都不是时抛 ``NotASearchPage``; 没有结果的结果页 (有列表容器、没有条目) 是合法的「没找到」."""
     state = parse_detail_state(html)
     if state is not None:
         return SearchHit(detail=state) if state.number and is_same_number(state.number, number) else SearchHit()
     sel = Selector(text=html)
+    if not sel.xpath(
+        '//div[@class="videothumblist"] | //div[@class="video"] | //table[contains(@class, "videotextlist")]'
+    ):
+        raise NotASearchPage
     for item in sel.xpath('//div[@class="video"]'):
         link = item.xpath(".//a[@href]")
         if not link:

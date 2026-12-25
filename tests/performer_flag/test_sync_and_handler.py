@@ -92,12 +92,13 @@ async def test_av_somurie_sync_writes_actors_and_remembers_cursor(store: ListSto
 
 
 async def test_sync_stops_at_403_and_keeps_what_was_written(store: ListStore) -> None:
-    fetcher = FakeFetcher(som_routes(), blocked_after=1)
+    fetcher = FakeFetcher(som_routes(), blocked_after=2)  # 分类取完, 文章页被挡
     report = SyncReport()
     with pytest.raises(SyncStopped):
         await sync_av_somurie(fetcher, store, report)  # type: ignore[arg-type]
     assert report.stopped is not None and "403" in report.stopped
-    assert fetcher.requests == 2  # 第 2 个请求被挡后不再继续, 不重试
+    assert fetcher.requests == 3  # 第 3 个请求被挡后不再继续, 不重试
+    assert (await store.counts(ListSource.AV_SOMURIE))[0] > 0
     run = (await store.last_runs(ListSource.AV_SOMURIE, 1))[0]
     assert run.status == "partial"
 
@@ -384,3 +385,24 @@ async def test_handler_source_switches(repo: Repository, tmp_path: Path, monkeyp
         outcome = await handler.handle(PerformerFlagSyncPayload())
         assert outcome.success
         assert calls == expected
+
+
+async def test_blocked_on_the_first_request_is_not_a_success_and_is_retried_next_day(store: ListStore) -> None:
+    with pytest.raises(SyncStopped):
+        await sync_av_somurie(FakeFetcher(som_routes(), blocked_after=0), store, SyncReport())  # type: ignore[arg-type]
+
+    assert (await store.last_runs(ListSource.AV_SOMURIE, 1))[0].status == "failed"
+    assert await store.last_success_at(ListSource.AV_SOMURIE) is None
+    now = datetime.now(UTC)
+    assert not await is_due(store, interval_days=7, refresh_days=30, now=now + timedelta(hours=2))
+    assert await is_due(store, interval_days=7, refresh_days=30, now=now + timedelta(days=2))
+
+
+async def test_partial_sync_is_continued_next_day(store: ListStore) -> None:
+    run = await store.start_run(ListSource.AV_SOMURIE, "sync", None)
+    await store.finish_run(run, "partial", 3, {})
+    now = datetime.now(UTC)
+
+    assert await store.last_success_at(ListSource.AV_SOMURIE) is not None
+    assert not await is_due(store, interval_days=7, refresh_days=30, now=now + timedelta(hours=2))
+    assert await is_due(store, interval_days=7, refresh_days=30, now=now + timedelta(days=2))

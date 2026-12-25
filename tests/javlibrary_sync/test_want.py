@@ -11,9 +11,12 @@ from amane.config import JavlibrarySyncConfig
 from amane.db.repos import DownloadRow
 from amane.db.repository import Repository
 from amane.javlibrary_sync.errors import ItemFailed, StopReason, SyncStopped
+from amane.javlibrary_sync.gateway import HttpGateway
 from amane.javlibrary_sync.parse import DetailState, SearchHit
 from amane.javlibrary_sync.plan import StateKind
 from amane.javlibrary_sync.want import ITEM_BACKOFF, MAX_ATTEMPTS, STOP_BACKOFF, WantExecutor
+
+from .test_gateway import FakeClient
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -394,3 +397,17 @@ async def test_not_yet_due_items_are_left_alone(repo: Repository) -> None:
     report = await _executor(repo, site, Clock()).run()
 
     assert report.due == 0 and site.calls == []
+
+
+async def test_unrecognized_search_page_is_a_retryable_failure_not_missing_from_the_site(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+    client = FakeClient()
+    client.pages["https://jl.example/cn/vl_searchbyid.php?keyword=ABC-001"] = "<html><body>Error</body></html>"
+    gateway = HttpGateway(client, "https://jl.example")  # type: ignore[arg-type]
+
+    report = await _executor(repo, gateway, Clock()).run()  # type: ignore[arg-type]
+
+    row = await _state(repo, "ABC-001")
+    assert (row.jl_state, row.jl_error, row.jl_attempts) == ("pending_add", "page_unrecognized", 1)
+    assert row.jl_next_at == NOW + ITEM_BACKOFF[0]
+    assert (report.not_on_site, report.failures) == (0, {"page_unrecognized": 1})
