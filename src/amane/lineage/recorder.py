@@ -110,6 +110,18 @@ KEPT_LINEAGE_FIELDS: Mapping[str, tuple[str, ...]] = {
 """``MetadataField`` 的名字与第二层字段名不同的对应 (其余同名): 发售日带着两个分日期, 评分带着综合评分."""
 
 
+_REWRITTEN_FIELDS = frozenset({"tags", "actors", "directors"})
+"""(fork) 写库时逐项改写过的列表字段: 标签翻译 / 收敛, 人名按演员库改成现名."""
+
+
+def _rewritten_from_source(name: str, source: str | None, usable: Collection[str], snapshots: Mapping[str, Any]) -> bool:
+    """(fork) 改写过的项在字段来源的快照里按原样找不到是常态: 来源站没被排除且给过这个字段时记在它名下, 不因为某个被排除站恰好写着
+    改写后的字样 (中文标签、旧艺名改成的现名) 就记成取自那个站."""
+    if name not in _REWRITTEN_FIELDS or not source:
+        return False
+    return any(key in usable and _snapshot_items(name, snapshots[key]) for key in source.split(","))
+
+
 def lineage_names(keep_fields: Collection[str], keep_links: bool = False) -> set[str]:
     """按部分重刮里保持现值的字段 -> 第二层字段名; ``keep_links`` 再带上外部 ID 与来源网址."""
     names = {name for field in keep_fields for name in KEPT_LINEAGE_FIELDS.get(str(field), (str(field),))}
@@ -210,7 +222,7 @@ def build_values(
                     leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]
                     if supporters:
                         row_source = supporters[0] if source not in supporters else source
-                    elif leaked:
+                    elif leaked and not _rewritten_from_source(name, source, usable, snapshots):
                         row_source = leaked[0]
                         steps.append(f"barred:{states[leaked[0]]}")
                     elif origin == "site":

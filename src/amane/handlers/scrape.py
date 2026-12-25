@@ -37,6 +37,7 @@ from ..aggregate.actor_merge import (
     name_keys,
 )
 from ..aggregate.actor_site_ids import actor_site_id_entries
+from ..aggregate.barred import barred_fields, conflict_barred, withdrawn_images, withdrawn_links  # (fork)
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
@@ -1534,6 +1535,33 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         written_raw = {
             key: snap for key, snap in result.raw.items() if not (snapshot_import is not None and key == NFO_SOURCE)
         }
+        incoming_raw = {
+            **self._carry_released({**written_raw, **result.identity_raw}, prior),
+            # (fork) 离线采用: 沿用的旧标记里去掉旧 NFO 这个依据
+            **(
+                self._witness_free_marks((prior.raw if prior is not None else None) or {}, result) if rejudge_on else {}
+            ),
+        }
+        # (fork) 保持库里现值的字段里出自「另一部片」的部分撤下, 那些字段改为照写
+        keep_back = _Withdrawal.of(
+            result,
+            prior,
+            incoming_raw,
+            images_kept=adopt_kept | set(scope.keep_fields),
+            values_kept=model_kept,
+            links_kept=model_kept_links,
+            locked=locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)},
+        )
+        if keep_back.images:
+            poster_out, thumb_out, trailer_out = (
+                result.metadata.poster_urls if MetadataField.POSTER_URLS in keep_back.images else poster_out,
+                result.metadata.thumb_urls if MetadataField.THUMB_URLS in keep_back.images else thumb_out,
+                result.metadata.trailer_urls if MetadataField.TRAILER_URLS in keep_back.images else trailer_out,
+            )
+            if payload.offline and scope.images:  # 撤下后按候选重挑并下载
+                image_drifted = {**image_drifted, **{str(f): {} for f in keep_back.images}}
+        adopt_kept -= keep_back.fields
+        model_kept_links = model_kept_links and not keep_back.links
         if (skipped := await self._held_skip(payload)) is not None:  # (fork) 写库前紧挨着再查一次
             return skipped
         async with lineage_write("scrape", manual_record=True):
@@ -1563,15 +1591,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 source_urls=result.metadata.source_urls,
                 field_sources=result.field_sources,
                 # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
-                raw={
-                    **self._carry_released({**written_raw, **result.identity_raw}, prior),
-                    # (fork) 离线采用: 沿用的旧标记里去掉旧 NFO 这个依据
-                    **(
-                        self._witness_free_marks((prior.raw if prior is not None else None) or {}, result)
-                        if rejudge_on
-                        else {}
-                    ),
-                },
+                raw=incoming_raw,
                 # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
                 # 失败的站在旧快照里记「最近失败」. 不删任何快照.
                 merge_raw=True,
@@ -1579,7 +1599,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 release_locks=released_locks,
                 keep_fields=[
-                    *scope.keep_fields,
+                    *(f for f in scope.keep_fields if f not in keep_back.fields),
                     *adopt_kept,
                     *(
                         f
@@ -4253,7 +4273,7 @@ def _unsupplied_kept_fields(
         if source:
             site = source.split(",")[0].split(":", 1)[0]
             snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
-            if site in barred or source in barred or site_state(snapshot) in BARRED_STATES:
+            if site in barred or source in barred or site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
                 continue  # 库里的值取自这次判为另一部片的站: 不保持
             result.field_sources[name] = source
         setattr(result.metadata, name, list(stored) if isinstance(stored, list) else stored)
@@ -4262,6 +4282,51 @@ def _unsupplied_kept_fields(
             result.metadata.release_digital = result.metadata.release_digital or prior.release_digital
         kept.append(field)
     return kept
+
+
+@dataclasses.dataclass(frozen=True)
+class _Withdrawal:
+    """(fork) 保持库里现值的字段里要撤下的部分 (``aggregate/barred.py``): ``images`` 已就地写进 ``result.metadata``; ``fields`` 改为照写."""
+
+    images: frozenset[MetadataField] = frozenset()
+    fields: frozenset[MetadataField] = frozenset()
+    links: bool = False
+
+    @classmethod
+    def of(
+        cls,
+        result: AggregateResult,
+        prior: Metadata | None,
+        raw: Mapping[str, Any],
+        *,
+        images_kept: Collection[MetadataField],
+        values_kept: Collection[MetadataField],
+        links_kept: bool,
+        locked: Collection[str],
+    ) -> "_Withdrawal":
+        """``raw`` 是这次要写的快照, 与库里的合起来判哪些站被排除. ``images_kept``: 图片字段里保持现值的; ``values_kept``: 需要模型而保持现值的;
+        ``links_kept``: 外部 ID 与来源网址保持现值. 锁定的字段 (``locked``) 不动."""
+        if prior is None or prior.id is None:
+            return cls()
+        merged = {**(prior.raw or {}), **raw}
+        images: set[MetadataField] = set()
+        for name, value in withdrawn_images(prior, merged, result.metadata, locked).items():
+            field = MetadataField.EXTRAFANART if name == "extrafanart_urls" else MetadataField(name)
+            if field in images_kept:
+                setattr(result.metadata, name, value)
+                images.add(field)
+        values = barred_fields(prior, merged, [f for f in values_kept if str(f) not in locked])
+        links = withdrawn_links(prior, merged) if links_kept else {}
+        if links:
+            result.metadata.external_ids = links.get("external_ids", dict(prior.external_ids or {}))
+            result.metadata.source_urls = links.get("source_urls", dict(prior.source_urls or {}))
+        if images or values or links:
+            current().info(
+                "withdrawing values taken from an excluded source",
+                number=prior.number,
+                fields=sorted(map(str, images | values)) + sorted(links),
+            )
+        return cls(images=frozenset(images), fields=frozenset(images | values), links=bool(links))
 
 
 def _nfo_summary(snapshot_import: SnapshotImport | None) -> dict[str, Any] | None:

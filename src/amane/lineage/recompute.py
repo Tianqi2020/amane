@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
+from ..aggregate.barred import withdrawal_detail, withdrawn_images
 from ..aggregate.rating import compute_rating, score_counts_from_raw
 from ..aggregate.unmask import wildcard_equal
 from ..enums import MetadataField
@@ -283,6 +284,15 @@ def _same_value(stored: Any, refused: Any) -> bool:
     return a == b or wildcard_equal(b, a)
 
 
+def _compare_withdrawn(result: Comparison, stored: Metadata, outcome: SandboxOutcome, locked: Collection[str]) -> None:
+    """(fork) 库里还在用被排除站的图片 / 预告片 (正在用的那张之外的也算): 记进差异, 采用时撤下."""
+    raw = {**(stored.raw or {}), **(getattr(outcome, "written_raw", None) or {})}
+    for name, value in withdrawn_images(stored, raw, outcome.metadata, locked).items():
+        if name not in result.changed:
+            result.detail[name] = withdrawal_detail(stored, name, value)
+            result.changed.append(name)
+
+
 def compare(
     stored: Metadata,
     outcome: SandboxOutcome,
@@ -329,6 +339,7 @@ def compare(
     for name, diff in image_drift(stored, outcome.metadata, locked_now, materialized=materialized).items():  # (fork)
         result.detail[name] = diff
         result.changed.append(name)
+    _compare_withdrawn(result, stored, outcome, locked_now)  # (fork) 被排除站供的图片
     stored_sources = dict(getattr(stored, "field_sources", None) or {})
     new_sources = dict(getattr(outcome, "field_sources", None) or {})
     barred = barred_sites(outcome)  # (fork)
