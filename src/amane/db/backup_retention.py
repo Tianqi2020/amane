@@ -61,8 +61,9 @@ from .backup_entries import (
     recorded_count,
     save_entries,
 )
-from .backup_files import append_line, replace_with_retry, write_json
+from .backup_files import append_line, replace_with_retry, write_atomic, write_json
 from .backup_judge import NOISE_TABLES, Candidate, Judgement, Pin, Verdict, judge, merge_pin
+from .backup_seal import SEAL_SUFFIX
 from .backup_state import (
     LOG_FILE,
     PINS_FILE,
@@ -89,6 +90,9 @@ _TRACES = frozenset(
     (*STATE_FILES, LOG_FILE, VERIFIED_FILE, LAST_RUN_FILE, CONFIRMED_FILE, "daily.json", backup_trash.TRASH_DIRNAME)
 )
 """``backups/`` 里有其中任何一样 (或备份的登记、清单、人工数据小文件), 就是做过备份或清理了."""
+TOP_TRACE = "backups.started"
+"""数据目录顶层的记号: 整个 ``backups/`` 没了也认得出不是第一次."""
+_TOP_SIDECARS = (".bak" + MANIFEST_SUFFIX, ".bak" + ENTRIES_SUFFIX, ".bak" + SEAL_SUFFIX)
 
 OVER_NOTICE = timedelta(days=1)
 """只减其它库还超总量时, 提醒满这么久才动主库的每天 / 每周那几份."""
@@ -936,7 +940,15 @@ def _plan(
 
 
 def _started(data_dir: Path) -> bool:
-    """``backups/`` 里有没有本程序的痕迹; 列不出来当有 (那三样记录就该在)."""
+    """``backups/`` 或数据目录顶层有没有本程序的痕迹; 列不出来当有 (那几样记录就该在)."""
+    try:
+        with os.scandir(data_dir) as entries:
+            if any(e.name == TOP_TRACE or e.name.endswith(_TOP_SIDECARS) for e in entries):
+                return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
     try:
         with os.scandir(data_dir / BACKUP_DIRNAME) as entries:
             names = [e.name for e in entries]
@@ -944,16 +956,15 @@ def _started(data_dir: Path) -> bool:
         return False
     except OSError:
         return True
-    return any(
-        n in _TRACES or n.startswith("manual-") or n.endswith((".bak" + MANIFEST_SUFFIX, ".bak" + ENTRIES_SUFFIX))
-        for n in names
-    )
+    return any(n in _TRACES or n.startswith("manual-") or n.endswith(_TOP_SIDECARS) for n in names)
 
 
 def ensure_records(data_dir: Path) -> None:
     """第一次在 ``backups/`` 里留登记、清单之前先建好状态; 写不进只记警告 (之后清理会停下提醒)."""
     try:
         ensure_state(data_dir / BACKUP_DIRNAME, started=_started(data_dir))
+        if not (data_dir / TOP_TRACE).exists():
+            write_atomic(data_dir / TOP_TRACE, b"")
     except OSError:
         logger.warning("backup cleanup state not created", data_dir=str(data_dir), exc_info=True)
 

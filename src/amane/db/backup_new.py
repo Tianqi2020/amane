@@ -52,7 +52,7 @@ def finish_backup(part: Path, bak_path: Path, db_path: Path, source_rows: dict[s
     logger.info("sqlite pre-migrate backup created", backup=str(target), source=str(db_path))
     backups = db_path.parent / BACKUP_DIRNAME
     main = db_path.name == "amane.db" and target is bak_path
-    if main or backups in bak_path.parents:
+    if main or backups in bak_path.parents or (db_path.parent / "amane.db").is_file():
         backup_retention.ensure_records(db_path.parent)  # 要在留下登记、清单之前: 有痕迹没记录算丢了
     if check.state is not backup_retention.CheckState.UNKNOWN:
         check = replace(check, sha256=digest_of(target))
