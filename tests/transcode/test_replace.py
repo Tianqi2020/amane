@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
+import shutil
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeSt
 from amane.handlers import TranscodeReplaceHandler, TranscodeReplacePayload
 from amane.handlers._common import LibraryTaskLocks
 from amane.library import fsops
+from amane.library.presence import RootState
 from amane.library.rules import TRASH_DIRNAME
 from amane.transcode import replace as replace_module
 from amane.transcode.records import Compared, Swap, TranscodePlan, plan_of
@@ -789,3 +791,112 @@ async def test_a_silent_keep_drive_is_blamed_by_name(
     result = await shelf.replace(await shelf.job())
     assert result.result is not None and result.result.problems[0].endswith(str(shelf.keep))
     assert shelf.files() == UNTOUCHED
+
+
+@pytest.mark.parametrize("root", [RootState.READABLE, RootState.UNREACHABLE])
+async def test_a_record_whose_folder_was_removed_can_be_cleared(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, root: RootState
+) -> None:
+    """记录留着但还没改名, 用户整理后旧文件夹删掉了. 盘根读不出时不能当成没有."""
+    old = str(shelf.old)
+    kept = str(shelf.keep / "ABC-123" / "ABC-123.mp4")
+    swap = Swap(old=old, aside=f"{old}.amane-old", fresh=f"{old}.amane-new", final=old, kept=kept)
+    compared = Compared(path=old, size=len(OLD))
+    first = await shelf.job(plan=TranscodePlan(compare=compared, swap=swap).model_dump(mode="json"))
+    moved = shelf.library / "sorted" / shelf.old.name
+    moved.parent.mkdir()
+    shelf.old.rename(moved)
+    shutil.rmtree(shelf.old.parent)
+    await shelf.repo.update_media_file_path(shelf.media.id or 0, str(moved))
+    monkeypatch.setattr(replace_module, "probe_root", lambda _root: root)
+
+    result = await shelf.replace(first)
+
+    assert result.result is not None and result.result.replaced == 0
+    if root is RootState.UNREACHABLE:
+        assert plan_of(await shelf.now(first)).swap is not None
+        return
+    assert "片库里的文件变过" in result.result.problems[0]
+    assert plan_of(await shelf.now(first)).swap is None
+    again = TranscodePlan(compare=Compared(path=str(moved), size=len(OLD))).model_dump(mode="json")
+    assert (await shelf.replace(await shelf.job(source="/in/2.mkv", plan=again))).success
+    assert moved.read_bytes() == NEW
+
+
+def _fail_moving(monkeypatch: pytest.MonkeyPatch) -> None:
+    def full(*_: object, **__: object) -> None:
+        raise OSError(28, "硬盘满了")
+
+    monkeypatch.setattr(fsops, "staged_move", full)
+
+
+@pytest.mark.parametrize("old_spot", ["broken", "empty", "silent", "unchanged", "has_copy"])
+async def test_a_new_kept_folder_finishes_the_move(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, hang: threading.Event, old_spot: str
+) -> None:
+    """存放旧文件的位置不能用了, 用户换了设置. 原位置只是没有响应时照旧: 那边可能有一份."""
+    job = await shelf.job()
+    _fail_moving(monkeypatch)
+    assert not (await shelf.replace(job)).success
+    monkeypatch.undo()
+    was = shelf.keep / "ABC-123" / "ABC-123.mp4"
+    now = shelf.keep.with_name("keep2")
+    now.mkdir()
+    if old_spot != "unchanged":
+        shelf.hot.transcode.replaced_folder = str(now)
+    if old_spot == "broken":
+        monkeypatch.setattr(replace_module, "probe_root", lambda _root: RootState.UNREACHABLE)
+        monkeypatch.setattr(replace_module, "_there", lambda path, _root: path.exists())
+    elif old_spot == "silent":
+        monkeypatch.setattr(detached, "_THERE_S", 0.3)
+
+        def stuck(_kept: Path) -> bool:
+            hang.wait()
+            return True
+
+        monkeypatch.setattr(replace_module, "_spot_given_up", stuck)
+    elif old_spot == "has_copy":
+        was.parent.mkdir(exist_ok=True)
+        was.write_bytes(OLD)
+
+    result = await shelf.replace(job)
+
+    row = await shelf.now(job)
+    expected = now / "ABC-123" / "ABC-123.mp4" if old_spot in ("broken", "empty") else was
+    if old_spot == "silent":
+        assert not result.success and plan_of(row).swap is not None
+        assert shelf.old.with_name(shelf.old.name + ".amane-old").read_bytes() == OLD
+        return
+    assert result.success, result.result
+    assert plan_of(row).kept == str(expected) and expected.read_bytes() == OLD
+
+
+@pytest.mark.parametrize("edited", [False, True])
+async def test_finishes_putting_back_after_the_film_was_moved(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    """换回只差删掉外面那一份时片被整理移走: 按登记的位置核对, 对不上就不删."""
+    job = await shelf.job()
+    await shelf.replace(job)
+    kept = shelf.keep / "ABC-123" / "ABC-123.mp4"
+
+    def later(*_: object) -> None:
+        raise OSError(59, "网络错误")
+
+    monkeypatch.setattr(replace_module, "_drop_kept", later)
+    assert not (await shelf.replace(job, restore=True)).success
+    monkeypatch.undo()
+    moved = shelf.library / "sorted" / shelf.old.name
+    moved.parent.mkdir()
+    shelf.old.rename(moved)
+    await shelf.repo.update_media_file_path(shelf.media.id or 0, str(moved))
+    if edited:
+        moved.write_bytes(b"edited later")
+
+    result = await shelf.replace(job, restore=True)
+
+    assert result.success is not edited, result.result
+    assert kept.exists() is edited
+    plan = plan_of(await shelf.now(job))
+    if not edited:
+        assert plan.swap is None and plan.compare is not None and plan.compare.path == str(moved)

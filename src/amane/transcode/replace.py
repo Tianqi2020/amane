@@ -28,6 +28,7 @@ from ..db.transcode_models import REPLACEABLE, TranscodeStatus
 from ..library import fsops
 from ..library.outputs import OutputKind, media_arg, owned_by
 from ..library.pack_io import sha1_of
+from ..library.presence import Presence, RootState, probe_path, probe_root
 from ..library.watch_suspension import get_watch_suspension
 from ..media.video_probe import probe_video_size
 from .records import Swap, ensure_free, plan_of
@@ -186,13 +187,13 @@ class Replacer:
             if not (path := self._keep / folder / _numbered(media, order)).exists()
         )
 
-    def _places(self, media: Path, source: Path, kept: Path, *, back: bool) -> Swap:
+    def _places(self, media: Path, source: Path, kept: Path, root: Path, *, back: bool) -> Swap:
         """(同步) 沿用片库里那个文件的名字, 与它同名的 NFO 和字幕因此不用动."""
         final = media.with_suffix(source.suffix)
-        if final != media and _there(final):
+        if final != media and _there(final, root):
             raise CannotReplace(f"{final} 已经有了")
         aside = media.with_name(media.name + _ASIDE)
-        if _there(aside):  # 当成自己改过名会把它当作旧文件
+        if _there(aside, root):  # 当成自己改过名会把它当作旧文件
             raise CannotReplace(f"上一次换下来的文件还没移走: {aside}. 先把那一件接着做完")
         return Swap(
             back=back,
@@ -207,34 +208,34 @@ class Replacer:
     async def _swap(self, job: TranscodeJob, media: MediaFile, root: Path, held: _Held, *, back: bool) -> TranscodeJob:
         swap, path = plan_of(job).swap, Path(media.path)
         film = media.id or 0
-        moved = swap is not None and await within(partial(_there, Path(swap.aside)), path=Path(swap.aside))
+        moved = swap is not None and await within(partial(_there, Path(swap.aside), root), path=Path(swap.aside))
         if swap is not None and moved and swap.back is not back:
             raise CannotReplace("上次换到一半, 要先接着做完" + ("换回旧文件" if swap.back else "换进片库"))
         if swap is None or not moved:  # 片库里的文件还没动过
             if swap is not None:
-                await self._forget(job, film, swap)
+                await self._forget(job, film, root, swap)
             if (other := await self._repo.transcode_swapping(film, besides=_id(job))) is not None:
                 raise CannotReplace(f"这部片的第 {other} 件转码换到一半, 要先接着做完那一件")
             source, sha1 = await (restorable if back else replaceable)(self._repo, job, media)
             await ensure_free(self._repo, job.number, [media.path])
             kept = await within(partial(self._free_kept, job.number or path.stem, path), path=self._keep)
-            swap = await within(partial(self._places, path, source, kept, back=back), path=path)
+            swap = await within(partial(self._places, path, source, kept, root, back=back), path=path)
             job = await self._save(job, swap)
             try:
                 await self._bring(film, source, sha1, Path(swap.fresh))
                 await ensure_free(self._repo, job.number, [media.path])
             except BaseException:
                 if not _busy(film):  # 还在写的不删, 记录留着
-                    await self._give_up(job, film, swap)
+                    await self._give_up(job, film, root, swap)
                 raise
         # 从这里起动片库里的文件, 不让取消打断
         commit = self._commit(job, media, root, swap)
         held.handed = True
         return await _finish(film, commit, lock=held.lock)
 
-    async def _give_up(self, job: TranscodeJob, film: int, swap: Swap) -> None:
+    async def _give_up(self, job: TranscodeJob, film: int, root: Path, swap: Swap) -> None:
         """换进来的还没就位就停下了: 清掉记录. 取消已经发生过, 因此这里自己限时, 不能让关闭等着没有响应的盘."""
-        task = asyncio.create_task(self._forget(job, film, swap))
+        task = asyncio.create_task(self._forget(job, film, root, swap))
         _RUNNING.setdefault(film, []).append(task.done)
         task.add_done_callback(lambda done: done.cancelled() or done.exception())
         if (await asyncio.wait({task}, timeout=_LEAVE_S))[0] and not isinstance(task.exception(), Stalled | None):
@@ -262,15 +263,15 @@ class Replacer:
         size, film = _size_of(job, swap), media.id or 0
 
         def rename(*_: object) -> None:
-            if not _there(aside):
+            if not _there(aside, root):
                 fsops.move(old, aside, library_root=root, mover=fsops.raw_move, kind=OutputKind.VIDEO)
-            if _there(fresh):
+            if _there(fresh, root):
                 fsops.create(final, lambda: fsops.raw_move(fresh, final), library_root=root, kind=OutputKind.VIDEO)
             if _size(final) != size:  # 断线时上面两步都可能什么也没做
                 raise OSError(f"{final} 没有放好")
 
         def undo(*_: object) -> None:
-            if not _there(aside):
+            if not _there(aside, root):
                 return
             if final.exists():
                 fsops.remove(final, library_root=root, kind=OutputKind.VIDEO)
@@ -293,7 +294,7 @@ class Replacer:
                         f"没有换成, 片库里原来的文件也没能改回原名, 现在是 {aside}. 能读写以后再点一次会接着做完: {stuck}"
                     ) from exc
                 with suppress(Stalled):
-                    await self._forget(job, film, swap)
+                    await self._forget(job, film, root, swap)
                 await self._as_before(media, final)
                 raise CannotReplace(f"没有换成, 片库里的文件没有变: {exc}") from exc
         logger.info("library file replaced", job=job.id, media=media.id, back=swap.back)
@@ -337,46 +338,71 @@ class Replacer:
     @owned_by(media_arg(2))
     async def _put_away(self, job: TranscodeJob, media: MediaFile, root: Path, swap: Swap) -> TranscodeJob:
         """换出来的移到用户选的文件夹. 移不走时留着改过的名字, 下次再试. 可能要跨盘复制很久, 不占着库的锁."""
-        aside, kept, plan = Path(swap.aside), Path(swap.kept), plan_of(job)
+        aside = Path(swap.aside)
         output = Path(job.output) if job.output is not None else None
         film = media.id or 0
         spare = (
             swap.back and output is not None and await within(partial(_size, output), path=output) == job.output_size
         )
 
-        def leave(_stop: threading.Event, step: Callable[[], None]) -> None:
-            _leave(aside, None if spare else kept, root, step)
-
-        def drop(*_: object) -> None:
-            _drop_kept(plan.kept, Path(swap.final), _size_of(job, swap))
-
+        current = await self._repo.get_media_file(film)  # 可能已经被整理移走
+        now = Path(current.path if current is not None else swap.final)
         try:
+            if not spare:
+                job, swap = await self._keep_elsewhere(job, root, swap)
+            kept, plan = Path(swap.kept), plan_of(job)
+
+            def leave(_stop: threading.Event, step: Callable[[], None]) -> None:
+                _leave(aside, None if spare else kept, root, step)
+
+            def drop(*_: object) -> None:
+                _drop_kept(plan.kept, now, _size_of(job, swap))
+
             await _write(film, leave, patience=_COPY_PATIENCE_S, leave=0)
             if swap.back:
                 await _write(film, drop, patience=_COPY_PATIENCE_S, leave=0)
         except (OSError, Stalled) as exc:
             logger.warning("replaced file not moved away", job=job.id, media=media.id, error=str(exc))
-            raise CannotReplace(f"已经换好, 但换出来的文件没能移走, 还在 {aside}. 再点一次会接着移: {exc}") from exc
+            raise CannotReplace(
+                f"已经换好, 但换出来的文件没能移到 {swap.kept}, 还在 {aside}. 再点一次会接着移; "
+                f"那个位置不能用了就在设置里换一个文件夹: {exc}"
+            ) from exc
         if not swap.back:
             plan = plan.model_copy(update={"swap": None, "kept": swap.kept})
             return await self._repo.change_transcode_job(_id(job), plan=plan.model_dump(mode="json"))
-        compare = plan.compare.model_copy(update={"path": swap.final}) if plan.compare is not None else None
+        compare = plan.compare.model_copy(update={"path": str(now)}) if plan.compare is not None else None
         plan = plan.model_copy(update={"swap": None, "kept": None, "compare": compare})
         return await self._repo.change_transcode_job(
             _id(job), plan=plan.model_dump(mode="json"), output=job.output if spare else swap.kept
         )
 
+    async def _keep_elsewhere(self, job: TranscodeJob, root: Path, swap: Swap) -> tuple[TranscodeJob, Swap]:
+        """记下的存放位置不能用、而用户换过设置时, 改用现在的文件夹并记下. 拿不准就照旧.
+
+        只改记录: 换出来的文件移到新位置、大小核对过以后才删. 原位置没有响应时抛 ``Stalled``: 那边可能有拷到一半或拷完的一份.
+        """
+        aside, kept = Path(swap.aside), Path(swap.kept)
+        if kept.is_relative_to(self._keep) or not await within(partial(_there, aside, root), path=aside):
+            return job, swap
+        if not await within(partial(_spot_given_up, kept), path=kept):
+            return job, swap
+        old = Path(swap.old)
+        fresh = await within(partial(self._free_kept, job.number or old.stem, old), path=self._keep)
+        swap = swap.model_copy(update={"kept": str(fresh)})
+        logger.warning("kept folder changed for a half finished replacement", job=job.id, was=str(kept))
+        return await self._save(job, swap), swap
+
     async def _save(self, job: TranscodeJob, swap: Swap | None) -> TranscodeJob:
         plan = plan_of(job).model_copy(update={"swap": swap})
         return await self._repo.change_transcode_job(_id(job), plan=plan.model_dump(mode="json"))
 
-    async def _forget(self, job: TranscodeJob, film: int, swap: Swap) -> None:
+    async def _forget(self, job: TranscodeJob, film: int, root: Path, swap: Swap) -> None:
         """没换成: 删掉复制过去的, 清掉记录. 删不掉时记录留着, 下次再删; 盘没有响应时抛 ``Stalled``."""
         fresh = Path(swap.fresh)
 
         def clear(*_: object) -> None:
             for path in (fresh, fsops.part_path(fresh)):
-                if _there(path):  # 断线时抛 OSError, 不当成已经没有
+                if _there(path, root):  # 断线时抛 OSError, 不当成已经没有
                     path.unlink(missing_ok=True)
 
         try:
@@ -424,7 +450,7 @@ async def restorable(_repo: Repository, job: TranscodeJob, media: MediaFile) -> 
 
 def _leave(aside: Path, kept: Path | None, root: Path, step: Callable[[], None]) -> None:
     """(同步) ``aside`` 移到 ``kept``; ``None`` = 别处已经有同样的一份, 移到回收站."""
-    if not _there(aside):
+    if not _there(aside, root):
         if kept is not None and not kept.exists():
             raise OSError(f"{kept} 不在")
         return  # 上次移好了, 没来得及记
@@ -460,10 +486,31 @@ def _size_of(job: TranscodeJob, swap: Swap) -> int | None:
     return compare.size if compare is not None else None
 
 
-def _there(path: Path) -> bool:
-    """(同步) ``path`` 在不在. 网络盘断线时 ``exists`` 也返回假, 因此先读它所在的文件夹, 读不到时抛 ``OSError``."""
-    with os.scandir(path.parent):
-        return path.exists()
+def _there(path: Path, root: Path) -> bool:
+    """(同步) ``path`` 在不在. 网络盘断线时 ``exists`` 也返回假, 因此先读它所在的文件夹, 读不到时抛 ``OSError``.
+
+    文件夹本身不在而 ``root`` (片库根目录) 可读时就是不在 (用户整理后旧文件夹删掉了). 根目录读不出、是空的,
+    或上面有指向别处的链接时仍抛: 可能只是盘或链到的地方没接上.
+    """
+    try:
+        with os.scandir(path.parent):
+            return path.exists()
+    except FileNotFoundError, NotADirectoryError:
+        if probe_root(root) is not RootState.READABLE or _behind_link(path.parent):
+            raise
+        return False
+
+
+def _behind_link(folder: Path) -> bool:
+    """(同步) 还在的最近一层是不是在链接 (或联接) 之下."""
+    return any(part.is_symlink() or part.is_junction() for part in (folder, *folder.parents))
+
+
+def _spot_given_up(kept: Path) -> bool:
+    """(同步) 设置改过以后, 原来记下的存放位置能不能不要了: 它的盘根读不出, 或确实没有这个文件."""
+    if probe_root(kept.anchor or ".") is not RootState.READABLE:
+        return True
+    return probe_path(kept) is Presence.ABSENT
 
 
 def _id(job: TranscodeJob) -> int:

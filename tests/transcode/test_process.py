@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -123,3 +124,29 @@ async def test_a_read_that_never_returns_does_not_condemn_the_drive(
     assert await within(lambda: 1, path=tmp_path) == 1
     monkeypatch.undo()
     assert await within(lambda: 2, path=tmp_path) == 2
+
+
+async def test_a_drive_with_many_stuck_reads_is_still_tried_now_and_then(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hang: threading.Event
+) -> None:
+    """不返回的满了也不永久拒绝整个盘: 每小时放一次; 到绝对上限才不再放."""
+    now = [time.monotonic()]
+    monkeypatch.setattr(detached, "time", SimpleNamespace(monotonic=lambda: now[0]))  # 不动事件循环的钟
+    monkeypatch.setattr(detached, "_HARD_MAX", detached._MAX_STUCK + 2)
+
+    async def stick() -> None:
+        with pytest.raises(Stalled):
+            await within(hang.wait, path=tmp_path, patience=0.1)
+
+    for _ in range(detached._MAX_STUCK):
+        await stick()
+        now[0] += 601
+    with pytest.raises(Stalled):
+        await within(lambda: 1, path=tmp_path)
+    now[0] += 3600
+    assert await within(lambda: 1, path=tmp_path) == 1
+    for _ in range(2):
+        await stick()
+        now[0] += 3601
+    with pytest.raises(Stalled):
+        await within(lambda: 1, path=tmp_path)
