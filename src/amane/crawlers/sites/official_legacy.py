@@ -35,20 +35,27 @@ _TITLE_PATHS = (
     '//h1[contains(@class,"hd-ttl")]//text()',
     '//h2[contains(@class,"capt-ttl")]//text()',
 )
-#: 简介: 各版式的正文容器, 依次取第一个有字的.
+#: 简介: 各版式的正文元素, 依次取第一个有正文的. 同一路径匹配到多处时只取与第一处同一父元素的 (分段写的简介),
+#: 别处同名的块是口号、价格、收录时间.
 _PLOT_PATHS = (
-    '//dt[normalize-space()="作品の内容"]/following-sibling::dd[1]//text()',
-    '//*[contains(@class,"works-detail-desc-tx")]//text()',
-    '//*[contains(@class,"works-info-comment")]//text()',
-    '//p[@class="txt-comment"]//text()',
-    '//div[@class="bx-comment"]/p[@class="comment"]//text()',
-    '//p[contains(@class,"tx-works-comment")]//text()',
-    '//p[contains(@class,"works-detail-tx")]//text()',
-    '//div[contains(@class,"wrap-detail-description")]/p//text()',
-    '//div[@class="bx-detail"]/p[@class="tx-detail"][1]//text()',
-    '//div[@class="bx-information"]/p//text()',
-    '//div[@class="box-detail"]/p//text()',
+    '//dt[normalize-space()="作品の内容"]/following-sibling::dd[1]',
+    '//*[contains(@class,"works-detail-desc-tx")]',
+    '//*[contains(@class,"works-info-comment")]',
+    '//p[@class="txt-comment"]',
+    '//div[@class="bx-comment"]/p[@class="comment"]',
+    '//p[contains(@class,"tx-works-comment")]',
+    '//p[contains(@class,"works-detail-tx")]',
+    '//div[contains(@class,"wrap-detail-description")]/p',
+    '//div[@class="bx-detail"]/p[@class="tx-detail"]',
+    '//div[@class="bx-information"]/p',
+    '//div[@class="box-detail"]/p',
 )
+_BODY_TEXT = (
+    ".//text()[not(ancestor::h1 or ancestor::h2 or ancestor::h3 or ancestor::h4 or ancestor::h5 or ancestor::h6)]"
+)
+"""正文文字: 不含容器里的小标题 (「作品コメント」)."""
+#: 不是简介的行: 规格 (收录时间 / 发售日 / 品番)、价格、「※」开头的站方告示 (延期道歉等).
+_NOT_PLOT_LINE = re.compile(r"^(?:※|(?:収録時間|発売日|品番)\s*[：:]|[\d,]+円\s*(?:[（(]税込[）)]|[+＋]税))")
 
 
 def _clean(text: str) -> str:
@@ -101,6 +108,24 @@ def _images(html: Selector, url: str, slug: str) -> tuple[str | None, str | None
     return cover, poster, pick(r"(?:-|jp-)\d+")
 
 
+def _plot(html: Selector) -> str:
+    for path in _PLOT_PATHS:
+        nodes = html.xpath(path)
+        if not nodes:
+            continue
+        parent = nodes[0].root.getparent()
+        lines = [
+            line
+            for node in nodes
+            if node.root.getparent() == parent
+            for part in node.xpath(_BODY_TEXT).getall()
+            if (line := part.strip()) and not _NOT_PLOT_LINE.match(line)
+        ]
+        if lines:
+            return "\n".join(lines)
+    return ""
+
+
 def listed_numbers(html: Selector) -> list[str]:
     """页面「品番」处写着的番号 (原样): 作品信息栏 (新旧版式), 或购买按钮旁的「品番：X」行."""
     rows = _rows(html)
@@ -136,10 +161,7 @@ def parse_legacy_page(text: str, url: str, studio_from_title: str | None = None)
     for path in _TITLE_PATHS:
         if title := _clean("".join(html.xpath(path).getall())).lstrip("■ 　"):
             break
-    plot = ""
-    for path in _PLOT_PATHS:
-        if plot := "\n".join(line for part in html.xpath(path).getall() if (line := part.strip())):
-            break
+    plot = _plot(html)
 
     runtime_row = _MINUTES.search(_text(_first(rows, "収録時間", "品番・分数")))
     runtime = int(runtime_row.group(1)) if runtime_row else None

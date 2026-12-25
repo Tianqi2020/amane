@@ -63,6 +63,30 @@ def test_number_and_runtime_next_to_the_buy_buttons() -> None:
 @pytest.mark.parametrize(
     "body",
     [
+        # 正文容器里带小标题
+        '<div class="works-info-comment"><div><h3>作品コメント</h3></div><p class="works-info-comment-tx">紹介文。</p></div>',
+        # 同名块分几处: 第一处是正文, 别处是口号、价格、收录时间
+        '<div class="bx-detail"><p class="tx-detail">紹介文。</p></div>'
+        '<div class="bx-detail"><p class="tx-detail">テストの味方ハンター</p></div>'
+        '<div class="bx-detail"><p class="tx-detail">3,278円(税込)<span>収録時間：240分</span></p></div>',
+        # 正文后的站方告示与规格行
+        '<div class="works-detail-desc-tx"><p>紹介文。<br>※こちらの作品は発売日を延期いたしました。<br>収録時間：120分<br>2,980円+税</p></div>',
+    ],
+)
+def test_plot_keeps_only_the_body_text(body: str) -> None:
+    meta = OfficialCrawler.parse_detail_page(f"<html>{body}{_row('品番', 'ZZZ001')}</html>", _URL)
+    assert meta is not None and meta.plot == "紹介文。"
+
+
+def test_plot_written_in_several_paragraphs_is_kept_whole() -> None:
+    body = '<div class="box-detail"><p>一段目。</p><p>二段目。</p></div>'
+    meta = OfficialCrawler.parse_detail_page(f"<html>{body}{_row('品番', 'ZZZ001')}</html>", _URL)
+    assert meta is not None and meta.plot == "一段目。\n二段目。"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
         _row("品番", "ZZZ002"),  # 别的作品页
         _row("品番", "ZZZ001") + _row("品番", "ZZZ002"),  # 列表页 / 系列页
         _row("シリーズ", "テスト系列"),  # 没有品番
