@@ -61,6 +61,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "release_versions.categories[].name",  # (fork) 版本名称
         "network.proxy_exits.*.egress_group",  # 出口分组名, 不是凭据
         "scraping.site_config.*.proxy_exits[]",  # 引用出口的名字 (出口地址在 network.proxy_exits.*.url, 已标 x-secret)
+        "scraping.site_config.*.accounts.*.exits[]",  # 同上: 其他账号固定的出口名
         "network.default_exits[]",  # 同上: 无账号站默认出口, 只是出口名
         "network.surfshark.nodes[]",  # (fork) 节点短名
         "network.surfshark.skip_nodes[]",  # (fork) 同上
@@ -212,6 +213,9 @@ def test_known_secret_fields_are_annotated() -> None:
     paths = dict(iter_secret_paths(HotSettings))
     for path in (
         "scraping.site_config.*.cookie.*",
+        "scraping.site_config.*.accounts.*.cookie.*",
+        "scraping.site_config.*.accounts.*.login_username",
+        "scraping.site_config.*.accounts.*.login_password",
         "scraping.site_config.*.api_token",
         "media_server.api_key",
         "nfo_import.api_key",

@@ -775,30 +775,13 @@ class ExitRouter:
         """按设置展开各站点的出口: ``@pool`` (池里已启用且地区符合的出口, 按设置里的顺序) / ``direct`` / ``global`` / 具体名;
         去重, 按 ``exit_region`` 过滤; 不认识的名字丢弃并记 warning (只记名字). 解析不出出口的站点不进池. 没有任何站点进池返回 ``None``."""
         network = hot.network
-        named: dict[str, ExitSpec] = {}
-        for name, cfg in network.proxy_exits.items():
-            if not cfg.enabled:
-                continue
-            group = f"g:{cfg.egress_group}" if cfg.egress_group else exit_key(name, cfg.url)
-            named[name] = ExitSpec(
-                name=name,
-                proxy=cfg.url,
-                region=cfg.region,
-                group=group,
-                key=exit_key(name, cfg.url),
-                max_concurrency=cfg.max_concurrency,
-            )
+        named, direct, global_spec = _known_exits(network)
         with_accounts = [site for site, cfg in hot.scraping.site_config.items() if _enabled_accounts(site, cfg)]
         if (
             not named and not with_accounts
         ):  # 池里没有可用出口 = 没启用代理池: 不建路由, 全部走旧路径 (wayback 的默认值含 direct, 也不例外)
             health.retain(())
             return None
-        direct = ExitSpec(EXIT_DIRECT, None, "unknown", EXIT_DIRECT, EXIT_DIRECT)
-        global_proxy = network.proxy
-        global_key = exit_key(EXIT_GLOBAL, global_proxy)
-        global_spec = ExitSpec(EXIT_GLOBAL, global_proxy, "unknown", global_key, global_key)
-
         builders: dict[str, _PlanBuilder] = {}
         defaulted: dict[str, list[str]] = {}  # (fork) 用默认出口的站点 → 它的 host 键
         reserved: set[str] = set()  # 不适用默认出口的站点用到的 host 键: 这些 host 不加默认出口
@@ -901,6 +884,36 @@ def _takes_default_exits(site: str, use_proxy: bool, proxy: str | None, cookie: 
     """(fork) 站点没配自己的出口时, 是否改走 ``network.default_exits``: 只限原本走全局代理 (``use_proxy`` 开、没填专用代理)、
     没配 cookie (登录态可能绑 IP) 的无账号站. 账号站 (javdb / javlibrary) 永远不用默认出口."""
     return site not in _ACCOUNT_SITES and use_proxy and not proxy and not cookie
+
+
+def _known_exits(network: NetworkConfig) -> tuple[dict[str, ExitSpec], ExitSpec, ExitSpec]:
+    """(池里启用的出口, 直连, 全局代理)."""
+    named: dict[str, ExitSpec] = {}
+    for name, cfg in network.proxy_exits.items():
+        if not cfg.enabled:
+            continue
+        group = f"g:{cfg.egress_group}" if cfg.egress_group else exit_key(name, cfg.url)
+        named[name] = ExitSpec(
+            name=name,
+            proxy=cfg.url,
+            region=cfg.region,
+            group=group,
+            key=exit_key(name, cfg.url),
+            max_concurrency=cfg.max_concurrency,
+        )
+    direct = ExitSpec(EXIT_DIRECT, None, "unknown", EXIT_DIRECT, EXIT_DIRECT)
+    global_key = exit_key(EXIT_GLOBAL, network.proxy)
+    return named, direct, ExitSpec(EXIT_GLOBAL, network.proxy, "unknown", global_key, global_key)
+
+
+def login_exit(hot: HotSettings, site: str, account: str | None) -> ExitSpec | None:
+    """(fork) 登录窗口走的出口: 与这个账号刮削时同一个 (登录态绑定 IP). 出口名不认识时返回 ``None``."""
+    cfg = hot.scraping.site_config[site]
+    known = _known_exits(hot.network)
+    if account is None:
+        return _primary_account_exit(site, cfg, hot.network, *known)
+    found = _expand(site, cfg.accounts[account].exits[:1] or [EXIT_DIRECT], *known)
+    return found[0] if found else None
 
 
 def _enabled_accounts(site: str, cfg: SiteConfig) -> list[str]:

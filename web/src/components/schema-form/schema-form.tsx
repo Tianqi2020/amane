@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { useTranslation } from "react-i18next";
 import { UnsavedChangesBar } from "@/components/common/unsaved-changes-bar";
 import { isRecord } from "@/lib/utils";
-import { encodeFormBody } from "./encode";
+import { encodeFormBody, markRemovedEntries } from "./encode";
 import { FieldRouter } from "./fields";
 import { ServerErrorsContext } from "./fields/server-errors";
 import { focusWithin, useSettingsFocus } from "@/components/settings-layout/settings-focus"; // (fork)
@@ -305,7 +305,7 @@ export function SchemaForm({
       const patch: Record<string, unknown> = {};
       for (const [field, val] of Object.entries(encoded)) {
         if (!deepEqual(val, effectiveBaseline[field])) {
-          patch[field] = val;
+          patch[field] = markRemovedEntries(properties[field], effectiveBaseline[field], val); // (fork)
         }
       }
       if (Object.keys(patch).length > 0) {

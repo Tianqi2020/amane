@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from ...connections.checks import TRIGGER_MANUAL, check_site
 from ...connections.collector import collect
 from ...connections.models import ConnectionItem, ConnectionsResponse
-from ...connections.sites import login_sites
+from ...connections.sites import login_targets
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 
 router = APIRouter(prefix="/connections", tags=["connections"])
@@ -24,7 +24,9 @@ async def get_connections(runtime: RuntimeDep, config: ConfigDep, repo: RepoDep)
 async def recheck_connection(item_id: str, runtime: RuntimeDep, config: ConfigDep, repo: RepoDep) -> ConnectionItem:
     """重新检查一项并返回它的最新状态: 本机服务绕过缓存重新探测; 需要登录的站做一次登录检查 (站点暂停中不发请求)."""
     if item_id.startswith("site:"):
-        site = next((s for s in login_sites() if s.site == item_id.removeprefix("site:")), None)
+        site = next(
+            (s for s in login_targets(config.hot.scraping.site_config) if s.key == item_id.removeprefix("site:")), None
+        )
         if site is None:
             raise HTTPException(status_code=404, detail="unknown connection")
         await check_site(runtime, site, TRIGGER_MANUAL)

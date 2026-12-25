@@ -179,7 +179,8 @@
     "missingCredentials": "Fill in the account and password in settings first",
     "suspended": "The account is temporarily limited by the site; logging in is not possible meanwhile",
     "browserBusy": "The browser is busy; try again later",
-    "loginOpened": "Login window opened; finish the login / verification in it"
+    "loginOpened": "Login window opened; finish the login / verification in it",
+    "unknownExit": "The exit chosen for this account is not in the proxy pool. Fix it and save first"
   },
   "alert": {
     "topbar_one": "{{count}} item needs action",

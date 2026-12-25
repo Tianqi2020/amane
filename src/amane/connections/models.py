@@ -21,9 +21,12 @@ class ConnectionCheck(BaseModel):
 
 
 class ConnectionItem(BaseModel):
-    id: str = Field(description="``site:<站>`` / ``forum:x999x`` / ``key:<站>`` / ``service:<名>``")
+    id: str = Field(
+        description="``site:<站>`` (其他账号是 ``site:<站>@<账号名>``) / ``forum:x999x`` / ``key:<站>`` / ``service:<名>``"
+    )
     group: ConnectionGroup
     name: str = Field(description="站点 / 服务的内部名 (界面据此取显示名)")
+    account: str | None = Field(default=None, description="(fork) 多账号站的其他账号名; 主账号为空")
     level: Level
     code: str = Field(description="原因代码 (界面本地化)")
     params: dict[str, str] = Field(default_factory=dict)

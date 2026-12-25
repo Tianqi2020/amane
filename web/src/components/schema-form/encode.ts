@@ -1,4 +1,4 @@
-import { getEffectiveType, isDict, isFrozenKeys, isNullable } from "./schema/guards";
+import { getEffectiveType, isDict, isFrozenKeys, isNullable, isObject } from "./schema/guards";
 import type { JSONSchemaObject } from "./schema/types";
 
 /** OpenAPI / JSON Schema 对象 (含 hey-api `as const` 生成物). */
@@ -61,6 +61,29 @@ export function encodeEmptyValue(schema: unknown, value: unknown): unknown {
     return out;
   }
   return value;
+}
+
+/**
+ * (fork) `dict[str, 模型]` 的条目后端按键合并, 补丁里省略的条目会保留; 要删掉的条目必须明确给 `null`.
+ * 对照 `before` 给 `after` 补上删掉的条目 (嵌套的也补). 值是标量 / 列表的 dict 后端整体替换, 不需要.
+ */
+export function markRemovedEntries(schema: unknown, before: unknown, after: unknown): unknown {
+  if (!isSchemaObject(schema) || !isSchemaObject(before) || !isSchemaObject(after)) return after;
+  const old = before as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...(after as Record<string, unknown>) };
+  if (isDict(schema)) {
+    const entry = schema.additionalProperties;
+    if (!isSchemaObject(entry) || !isObject(entry)) return after;
+    for (const key of Object.keys(next)) next[key] = markRemovedEntries(entry, old[key], next[key]);
+    if (!isFrozenKeys(schema)) {
+      for (const key of Object.keys(old)) if (!(key in next)) next[key] = null;
+    }
+    return next;
+  }
+  for (const [key, field] of Object.entries(schema.properties ?? {})) {
+    if (key in next) next[key] = markRemovedEntries(field, old[key], next[key]);
+  }
+  return next;
 }
 
 /** 逐字段 `encodeEmptyValue`; `undefined` 键不出现在结果里. */

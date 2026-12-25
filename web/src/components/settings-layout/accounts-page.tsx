@@ -47,8 +47,8 @@ type ExtraRow = (typeof EXTRA_ROWS)[number];
 export interface AccountsPageProps {
   /** 按锚点渲染登记表里的块; 当前 schema 里没有该块时为 null. */
   renderBlock: (anchor: string) => ReactNode;
-  /** 一个站的账号 / 密钥表单; 该站没有凭据字段时为 null. */
-  renderSite: (site: string) => ReactNode;
+  /** 一个站的账号 / 密钥表单 (`account` 不为 null 时是那个其他账号的); 该站没有凭据字段时为 null. */
+  renderSite: (site: string, account: string | null) => ReactNode;
   /** 地址指定的块锚点与设置路径. */
   anchor: string | null;
   focus: string | null;
@@ -60,6 +60,12 @@ function targetSite(focus: string | null): string | null {
   return rest ? (rest.split(".")[0] ?? null) : null;
 }
 
+/** 搜索结果或链接指到某个其他账号时的账号名. */
+function targetAccount(focus: string | null): string | null {
+  const parts = focusWithin(focus, SITE_CONFIG_PATH)?.split(".") ?? [];
+  return parts[1] === "accounts" ? (parts[2] ?? null) : null;
+}
+
 export function AccountsPage({ renderBlock, renderSite, anchor, focus, nonce }: AccountsPageProps) {
   const { t } = useTranslation("settings");
   const navigate = useNavigate();
@@ -68,8 +74,9 @@ export function AccountsPage({ renderBlock, renderSite, anchor, focus, nonce }: 
     const block = ROW_BLOCKS[item.name];
     if (block !== undefined) return renderBlock(block);
     if (item.group === "local") return null;
-    const form = renderSite(item.name);
-    if (form === null) return null;
+    const account = item.account ?? null;
+    const form = renderSite(item.name, account);
+    if (form === null || account !== null) return form;
     return (
       <Stack gap="xs" align="stretch">
         {form}
@@ -92,7 +99,8 @@ export function AccountsPage({ renderBlock, renderSite, anchor, focus, nonce }: 
   };
   const isTarget = (item: ConnectionItem): boolean => {
     const block = ROW_BLOCKS[item.name];
-    return block === undefined ? item.name === site : block === anchor;
+    if (block !== undefined) return block === anchor;
+    return item.name === site && (item.account ?? null) === targetAccount(focus);
   };
   return (
     <Stack gap="md">

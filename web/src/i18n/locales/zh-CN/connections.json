@@ -178,7 +178,8 @@
     "missingCredentials": "先在设置里填账号和密码",
     "suspended": "账号正被站点临时限制, 期间不能登录",
     "browserBusy": "浏览器正被占用, 稍后再试",
-    "loginOpened": "登录窗口已打开, 在窗口里完成登录 / 验证"
+    "loginOpened": "登录窗口已打开, 在窗口里完成登录 / 验证",
+    "unknownExit": "这个账号选的出口不在代理池里, 请先改好并保存"
   },
   "alert": {
     "topbar_other": "有 {{count}} 项需要处理",

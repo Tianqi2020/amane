@@ -47,7 +47,7 @@ from ..account_keys import ACCOUNT_SEP, SITES_WITH_ACCOUNTS, account_key  # (for
 from .cookie_import import registered_domain
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Generator, Iterable, Mapping
 
     from ..config import SiteConfig
 
@@ -406,6 +406,16 @@ class SiteSession:
         self.login_lost_at = None
         self.weak_count = 0
         return was
+
+
+@contextlib.contextmanager
+def account_bound(key: str) -> Generator[None]:
+    """(fork) 块内按会话键 ``key`` 这个账号发请求 (登录检查用; 刮削由 ``net/site_accounts.py`` 选账号)."""
+    token = bound_session.set(key)
+    try:
+        yield
+    finally:
+        bound_session.reset(token)
 
 
 @dataclass(slots=True)

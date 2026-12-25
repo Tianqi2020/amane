@@ -23,6 +23,18 @@
 - **站点拒绝熔断** (`ExitHealth.reject`): 非粘性、未钉住、计划里不止一个出口时, 某出口组在 host 上连续被拒 (403 / 406, 没有质询特征; 换指纹试探中的质询不算) 达到 `REJECT_THRESHOLD` (3) 次, 且别的出口组在这个 host 上成功过、现在也可用, 就按 `REJECT_LADDER` (10 / 30 / 60 分钟, 再被拒升档) 暂停该出口组 × host 并换出口重发, 记 INFO `proxy exit rejected` (站、出口名、连续次数、暂停秒数、恢复时刻); 成功一次清零连续计数. 状态只在内存, 重启清空. 别的出口没成功过 / 都在冷却时维持原状 (照常记失败, 不暂停). 冷却记录与 429、质询共用, 状态说明写 `rejected @ host`.
 - 限速器按 `rate_limit_scope=exit` 以 (主机, 出口组) 为键; `rate_limit_scope=site` 仍以主机为键.
 
+## 多账号
+
+`javdb` (`account_keys.py::SITES_WITH_ACCOUNTS`) 可以配不止一个账号, 分担请求. 站点本身的 cookie / 登录 / 出口是主账号, `SiteConfig.accounts` 里的每一项 (`SiteAccount`) 是另一个账号: 自己的 `cookie`、`login_username` / `login_password`、一个固定出口 (`exits`, 默认直连) 和可选的 `hourly_limit` / `daily_limit` (留空跟站点设置). 会话键是站名 (主账号) 或 `<站名>@<账号名>`, 会话、连接记录、告警、浏览器资料目录都按它分.
+
+- **一次刮削一个账号**: `Crawler.fetch` / `fetch_pinned` 与演员来源的取数经 `net/site_accounts.py::run_with_account` 选一个账号, 绑定在 `site_session.bound_session` (ContextVar) 上, 整次刮削的 cookie、出口、限速、请求预算与登录熔断都用它. 没绑定的请求用主账号. 没有其他可用账号时整段跳过, 行为与单账号相同.
+- **选账号**: 依次比较「现在能不能用」(停用、登录熔断、预算用完、出口在冷却的靠后)、出口还要等多久、正在用它的刮削数、上次用它的时间. 配了其他账号后, 没有登录 cookie 的账号不参与. 刮削失败且原因是这个账号或它的出口暂时不能用、还有别的账号能用时, 换一个从头再来一次; 掉登录不换, 免得把同一个问题带给别的账号.
+- **出口**: `SitePlan.accounts` 记每个账号的出口. 绑定了账号的请求只走它自己的出口, 429、连不上、连续 3 次 403 或人机验证只记下这个出口暂时不能用, 不换出口. 主账号的限速器仍是整站那一份 (与浏览器渲染共用), 其他账号按 (主机, 出口组) 各一份; 两个账号选了同一个出口就共用一份. 图床不分账号, 走原来的线路.
+- **浏览器渲染只给主账号**: 浏览器与 solver 用的是站点代理, 其他账号的登录态不能从那个 IP 发出. 其他账号遇到人机验证时停用它的出口 (`BLOCK_LADDER`), 由别的账号接手.
+- **改设置时**: 删掉或停用的账号, 已经绑定它的刮削仍用它自己的 cookie 与出口做完, 不会退回主账号的 cookie.
+- **界面**: 「账号与密钥」页主账号那一行里添加, 每个启用的账号自己占一行 (登录、导入 Cookie、测试、修改、删除). `/api/config/sites/{site}/` 下的 cookie、登录窗口与熔断接口用查询参数 `account` 指定账号, 不给是主账号. 登录窗口走这个账号刮削用的出口 (`proxy_pool.login_exit`).
+- 删除一个账号 (或代理池的一个出口) 时, 补丁里给这一条明确的 `null`: `dict[str, 模型]` 按键合并, 只是省略的条目会保留 (`config/manager.py::_deep_merge`, 前端 `markRemovedEntries`).
+
 ## Surfshark 节点
 
 `network.surfshark` 让不登录的网站 (`sites`, 可选范围是 `config/proxy_exits.py::NodeSite`) 在原线路之外再使用几个 Surfshark 节点. 节点由 `net/surfshark_exits.py::NodeExitRouter` 追加在站点原有的出口之后, 不进 `network.proxy_exits`, `@pool` 与出口选择器里都没有它.
@@ -39,7 +51,7 @@
 
 ## 限速桶
 
-限速在项目层面按 (站点, 账号, 出口) 各算一份, 跨任务共享: 账号站一个账号一个出口, 就是一份 (javdb 默认 10~30 秒一次、每小时 240、每天 2400); 无账号站配了多个出口 (自己的 `proxy_exits` 加 `rate_limit_scope=exit`, 或 `network.default_exits`) 就每个出口一份. 任务层不再为限速占着工作位: 请求全在桶前排队满 3 秒的任务让出工作位 (见 [task-system.md](task-system.md)「工作位软让位」), 桶前按任务优先级放行 (`concurrency/priority.py`).
+限速在项目层面按 (站点, 账号, 出口) 各算一份, 跨任务共享, 保存设置重建网络栈时也沿用同一份 (`net/limiter_book.py`): 账号站一个账号一个出口, 就是一份 (javdb 默认 10~30 秒一次、每小时 240、每天 2400); 无账号站配了多个出口 (自己的 `proxy_exits` 加 `rate_limit_scope=exit`, 或 `network.default_exits`) 就每个出口一份. 任务层不再为限速占着工作位: 请求全在桶前排队满 3 秒的任务让出工作位 (见 [task-system.md](task-system.md)「工作位软让位」), 桶前按任务优先级放行 (`concurrency/priority.py`).
 
 `net/bucket_stats.py` 的 `BucketStats` 只做观测: `WebClient._send` 在选好出口后 `enter_wait(主机, 出口标签)`, 拿到许可时 `exit_wait` + `sent`, 中途失败 / 取消时 `exit_wait`. 出口标签: 池内是出口名, 池外是 `direct` / `site` / `global`. 发出数按分钟存最近 24 小时. 它挂在 `ExitHealth.extra("bucket_stats", ...)` 上 (会话级, 跨热重载保留, 重启清零), `build_network_stack` 传给 `WebClient(bucket_stats=)`. 存档门与主机门在 `WebClient` 之外的排队不计入.
 

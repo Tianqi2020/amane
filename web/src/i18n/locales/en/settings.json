@@ -924,6 +924,44 @@
               "jp": "Japan exits only",
               "non_jp": "Non-Japan exits only"
             }
+          },
+          "accounts": {
+            "label": "Other accounts",
+            "description": "Other accounts of this site; the site's own cookie, login and exit belong to the main account",
+            "$": {
+              "enabled": {
+                "label": "Enabled",
+                "description": "When off, this account is no longer used for scraping and its login is not checked"
+              },
+              "exits": {
+                "label": "Exit",
+                "description": "The exit this account always uses, including its login window. One account per IP: do not reuse the exit of the main account or another account"
+              },
+              "cookie": {
+                "label": "Cookie",
+                "description": "Saved after login, or imported. An account without a login cookie is not used for scraping"
+              },
+              "cookie_expires": {
+                "label": "Cookie expiry",
+                "description": "Written by cookie import; not edited in the UI"
+              },
+              "login_username": {
+                "label": "Login username",
+                "description": "Filled into the login window; only used when you click Log in"
+              },
+              "login_password": {
+                "label": "Login password",
+                "description": "Filled into the login window; only used when you click Log in"
+              },
+              "hourly_limit": {
+                "label": "Hourly request limit",
+                "description": "Counts only this account; empty = same as the main account, 0 = unlimited"
+              },
+              "daily_limit": {
+                "label": "Daily request limit",
+                "description": "Counts only this account; empty = same as the main account, 0 = unlimited"
+              }
+            }
           }
         },
         "tags": {
@@ -4696,7 +4734,8 @@
       },
       "missingCredentials": "Fill in and save the username and password above first",
       "suspended": "The account is temporarily suspended by the site; login is unavailable",
-      "startFailed": "Could not open the login window"
+      "startFailed": "Could not open the login window",
+      "unknownExit": "The exit chosen for this account is not in the proxy pool. Fix it and save first"
     },
     "test": {
       "loggedIn": "Logged in (page contains marker {{marker}})",
@@ -4915,7 +4954,8 @@
       "exitSite": "site proxy",
       "exitGlobal": "global proxy",
       "exitDirect": "direct"
-    }
+    },
+    "emptyAccount": "No exit selected: connects directly"
   },
   "surfshark": {
     "pickPlaceholder": "Search by country or city",
@@ -5042,5 +5082,14 @@
     "everySite": "Every site",
     "siteAll": "All settings of this site",
     "wholePage": "All settings on this page"
+  },
+  "siteAccounts": {
+    "title": "Other accounts",
+    "hint": "Add more accounts here. Each scrape uses one idle account; every account has its own exit, request spacing and request counts. An added account gets its own row in the table above: pick its exit, then enter the login and sign in, or import cookies.",
+    "name": "Account name (e.g. b)",
+    "add": "Add account",
+    "badName": "Use lowercase letters, digits, _ and -, starting with a letter or digit",
+    "duplicate": "This account already exists",
+    "remove": "Delete this account"
   }
 }

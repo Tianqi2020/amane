@@ -182,9 +182,10 @@ async def test_new_cookies_are_saved_to_the_account_that_got_them(rig: Rig) -> N
     assert saved["javdb@b"][LOGIN] == "B-FAKE"
 
 
+@pytest.mark.parametrize("limit", ["hourly_limit", "daily_limit"])
 @pytest.mark.asyncio
-async def test_budgets_are_counted_per_account(monkeypatch: pytest.MonkeyPatch) -> None:
-    rig = Rig(monkeypatch, {"b": _account(hourly_limit=2)}, hourly_limit=100)
+async def test_budgets_are_counted_per_account(monkeypatch: pytest.MonkeyPatch, limit: str) -> None:
+    rig = Rig(monkeypatch, {"b": _account(**{limit: 2})}, hourly_limit=100)
     for _ in range(4):
         await rig.fetch()
     assert rig.site.proxies().count(B_EXIT) == 2  # 用完之后都给主账号

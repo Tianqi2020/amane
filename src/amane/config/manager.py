@@ -716,7 +716,7 @@ class ProxyExit(SettingsModel):
         return checked
 
 
-_ACCOUNT_SECRET_BOUND = [_SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH]
+_ACCOUNT_SECRET_BOUND: list[Any] = [_SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH]
 """(fork) 其他账号的凭据经账号自己的出口、全局代理或 solver 发出, 这些地址改了要重填 (与站点 cookie 相同, 少了只属于站点的 ``base_url``)."""
 
 
@@ -1017,7 +1017,7 @@ class SiteConfig(SettingsModel):
     )
     accounts: dict[str, SiteAccount] = Field(
         default_factory=dict,
-        json_schema_extra={"x-visible-keys": SITES_WITH_ACCOUNTS},
+        json_schema_extra={"x-visible-keys": SITES_WITH_ACCOUNTS, "x-hidden": True},  # 在「账号与密钥」页改
         description="(fork) 这个站的其他账号, 键是账号名 (小写字母、数字、_、-). 站点本身的 Cookie / 登录 / 出口是主账号; 每次刮削选一个空闲的账号, 整次刮削用它的 Cookie、出口和限速",
     )
 
@@ -5143,6 +5143,7 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
     - 字段类型是 ``dict[str, 模型]`` (``plugins``、``scraping.site_config``): 按键合并; 条目已存在时按条目的模型递归合并
       (规则同子模型, 同一条目里补丁没给的键保留, 条目内 ``dict[str, 标量]`` 如 cookie 仍整体替换), 条目不存在时整条新建.
       补丁只带一个条目、或只带条目里一个字段时其余都保留 (PATCH 单个字段不会把这个站的 cookie / 限额打回默认).
+      条目值给 ``None`` 是删除这个条目 (设置页删掉一个代理出口 / 其他账号时这样提交).
     - 其余 (标量 / list / ``dict[str, 标量]`` 如 ``network.rate_limits``): 整体替换, 补丁里省略的条目即被删除.
 
     没给 model 时 (未知段) 同样整体替换. patch 中有而 base 中没有的 key 一并纳入.
@@ -5164,7 +5165,9 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
             merged_entries = dict(base[key])
             for name, entry in value.items():
                 old = merged_entries.get(name)
-                if isinstance(old, dict) and isinstance(entry, dict):
+                if entry is None:
+                    merged_entries.pop(name, None)
+                elif isinstance(old, dict) and isinstance(entry, dict):
                     merged_entries[name] = _deep_merge(old, entry, entry_model)
                 else:
                     merged_entries[name] = entry

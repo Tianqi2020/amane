@@ -4,24 +4,18 @@
  */
 import { useMemo } from "react";
 import { SchemaForm } from "@/components/schema-form/schema-form";
-import { isDict, isObject, type JSONSchemaObject } from "@/components/schema-form/schema";
+import type { JSONSchemaObject } from "@/components/schema-form/schema";
 import { isRecord } from "@/lib/utils";
 import { SITE_CONFIG_PATH, siteCredentialKeys } from "./site-credential-keys";
-
-/** 表单内部的字段前缀: 与站点设置共用 `site_config.$` 的文案. */
-const PREFIX = "$";
+import { PREFIX, scopedErrors, siteEntrySchema, type SiteFormProps } from "./site-form";
 
 /** 这个站用得上的凭据字段; 没有凭据的站返回 null. */
 export function siteCredentialSchema(
   root: JSONSchemaObject,
   site: string,
 ): JSONSchemaObject | null {
-  const scraping = root.properties?.scraping;
-  if (scraping === undefined || typeof scraping === "boolean" || !isObject(scraping)) return null;
-  const sites = scraping.properties?.site_config;
-  if (sites === undefined || typeof sites === "boolean" || !isDict(sites)) return null;
-  const entry = sites.additionalProperties;
-  if (typeof entry === "boolean" || !isObject(entry)) return null;
+  const entry = siteEntrySchema(root);
+  if (entry === null) return null;
   const properties: NonNullable<JSONSchemaObject["properties"]> = {};
   const keys = siteCredentialKeys(entry, site);
   for (const key of keys) {
@@ -41,29 +35,12 @@ export function SiteCredentialsForm({
   saving,
   serverErrors,
   savedAt,
-}: {
-  root: JSONSchemaObject;
-  site: string;
-  /** `scraping` 这一段的当前值. */
-  values: Record<string, unknown>;
-  onSave: (section: string, patch: Record<string, unknown>) => void;
-  saving: boolean;
-  serverErrors: Record<string, string>;
-  savedAt?: number;
-}) {
+}: SiteFormProps) {
   const schema = useMemo(() => siteCredentialSchema(root, site), [root, site]);
   const configs = values.site_config;
   const entry = isRecord(configs) ? configs[site] : undefined;
   const path = `${SITE_CONFIG_PATH}.${site}`;
-  const errors = useMemo(
-    () =>
-      Object.fromEntries(
-        Object.entries(serverErrors)
-          .filter(([field]) => field.startsWith(`${path}.`))
-          .map(([field, message]) => [`${PREFIX}.${field.slice(path.length + 1)}`, message]),
-      ),
-    [serverErrors, path],
-  );
+  const errors = useMemo(() => scopedErrors(serverErrors, path), [serverErrors, path]);
   const current = useMemo(() => (isRecord(entry) ? entry : {}), [entry]);
   if (schema === null) return null;
   return (

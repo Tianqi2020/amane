@@ -173,6 +173,7 @@ export function ConnectionsPage({
     if (message.includes("missing_credentials")) return t("toast.missingCredentials");
     if (message.includes("account_suspended")) return t("toast.suspended");
     if (message.includes("browser_busy")) return t("toast.browserBusy");
+    if (message.includes("unknown_exit")) return t("toast.unknownExit"); // (fork)
     return message;
   };
   const onLoginDone = () => {
@@ -206,7 +207,8 @@ export function ConnectionsPage({
     onLogin: (item: ConnectionItem) => {
       setBusyId(item.id);
       if (item.id.startsWith("forum:")) forumLogin.mutate({});
-      else siteLogin.mutate({ path: { site: item.name } });
+      else if (item.account == null) siteLogin.mutate({ path: { site: item.name } });
+      else siteLogin.mutate({ path: { site: item.name }, query: { account: item.account } }); // (fork) 其他账号
     },
   };
 
