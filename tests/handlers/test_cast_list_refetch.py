@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.db.models import TaskStatus, TaskType
-from amane.db.repos.rule_reruns import RuleRecompute
+from amane.db.repos.rule_reruns import RERUN_ALREADY_QUEUED, RuleRecompute
 from amane.handlers import ScrapePayload
-from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun
+from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun, _ActorStep
 from amane.handlers.rule_rerun import pending_movie_rules
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.parsing import ContentType
@@ -167,3 +167,46 @@ async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(
 
     monkeypatch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))  # 上一组做完了
     assert await hook._advance_movies(store, set(done)) == {"a3-nagae-rental"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rerun_group_tells_already_queued_from_previous_still_running(repo: Repository) -> None:
+    """任务全部复用了别处已排的: 返回 ``RERUN_ALREADY_QUEUED``, 当已排上; 上一组没做完: 仍返回 ``None``."""
+    payload = {"actor_id": 7, "offline": True}
+    await repo.create_task(TaskType.ACTOR_SCRAPE, payload)
+    again = [(TaskType.ACTOR_SCRAPE, dict(payload))]
+
+    assert await repo.create_rerun_group("actor_rule_rerun", ["r1"], again) == RERUN_ALREADY_QUEUED
+    assert await repo.rerun_groups("actor_rule_rerun", ["r1"]) == []  # 不留空组
+    assert await repo.create_rerun_group("x", ["r1"], [(TaskType.ACTOR_SCRAPE, {"actor_id": 8})]) is not None
+    assert await repo.create_rerun_group("x", ["r2"], again) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rerun_is_not_over_while_the_refetch_is_running(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """联网补取没做完: ``settled`` 假、``underway`` 真 (登记全记下之后也一样); 往下排演员登记不等它; 补取失败了也走得下去."""
+    changes = (_change("a3-actor-costars"),)
+    done: set[str] = set()
+    monkeypatch.setattr("amane.handlers.facet_rule_rerun.rerun_rule_ids", AsyncMock(side_effect=lambda _: set(done)))
+    store: Any = SimpleNamespace(path="unused")
+    hook = FacetRuleRerun(repo, lambda: store, changes)
+    scrape = ScrapePayload(number="MIDV-001", content_type=ContentType.CENSORED, no_organize=True)
+    await repo.create_rerun_group(REFETCH_SOURCE, ["r1"], [(TaskType.SCRAPE, scrape.model_dump(mode="json"))])
+    actors = AsyncMock(return_value=_ActorStep(blocks=True))
+    monkeypatch.setattr(hook, "_advance_actors", actors)
+    await hook.on_groups([1])
+    actors.assert_awaited()  # 补取在跑也照常往下排
+
+    done.add("a3-actor-costars")
+    assert not await hook.settled()
+    assert await hook.underway()
+    await hook.on_groups([1])  # 全部记下: 之后不再往下排
+    assert await hook.underway()
+
+    task = await repo.claim_next_task()
+    assert task is not None and task.id is not None
+    await repo.fail_task(task.id, "x")
+    assert await hook.settled()
+    assert not await hook.underway()

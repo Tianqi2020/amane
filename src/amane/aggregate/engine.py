@@ -151,7 +151,7 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     upgrade_given_cast,
 )
 from .disagreement import find_field_disagreements
-from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts
+from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts, snapshot_kinds
 from .edition_decision import decide as decide_edition
 from .identity import (
     AUTHORITATIVE_SITES,
@@ -3549,26 +3549,39 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
 
 
 def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
-    """(fork) 库里快照还在、而结果里还没有它的链接和站内编号的站, 照记 (剧照等仍在用它): 走缓存重算时兜底站不取数, 或读了缓存没被采用,
-    两条记录路径 (``_collect_refs`` 只在装配时记、``_record_source_ref`` 只记采用的) 都轮不到它. 身份判定挡在外面的不记."""
+    """(fork) 有快照 (库里的或这次取到的)、而结果里还没有它的链接和站内编号的站, 照记 (剧照等仍在用它): 兜底站走缓存重算时不取数, 或取到 /
+    读到了却没被采用, 两条记录路径 (``_collect_refs`` 只在装配时记、``_record_source_ref`` 只记采用的) 都轮不到它. 身份判定挡在外面的、另一版重制的不记.
+    这次取到数据的只看这次的判定 (首次抓取与之后的重算结果一致); 库里快照的旧身份标记只在没取到时看."""
     blocked = {*state.excluded, *state.held}
     blocked |= {key for key, report in state.rescue_reports.items() if report.status is RescueStatus.DISCARDED}
     # 本次取到数据的站里, 装配时特意去掉的 (降级、存疑、另一版重制) 不补回来.
     filtered = {*state.demoted, *_foreign_remaster_keys(state)}
     disputed = _disputed_site_names(state)
-    for key, snapshot in snapshots.items():
-        mark = snapshot.get(IDENTITY_MARK)
-        released = isinstance(mark, Mapping) and mark.get("state") == "released"
-        site = key.split(":", 1)[0]
-        if key in blocked or (mark is not None and not released) or site == SiteName.LOCAL_NFO:
-            continue
+    # 版次在兜底站取数之前推断, 兜底站的键不在 ``edition.kinds`` 里: 文件不是重制版时对它单独判一次.
+    originals = state.edition is not None and state.edition.target is not EditionKind.REMASTER
+    for key in dict.fromkeys([*snapshots, *state.fetched]):
         data = state.fetched.get(key)
-        if data is not None and (key in filtered or site in disputed):
+        stored = snapshots.get(key) or {}
+        site = key.split(":", 1)[0]
+        if key in blocked or site == SiteName.LOCAL_NFO:
             continue
+        if data is not None:
+            if key in filtered or site in disputed:
+                continue
+        else:
+            if not stored:  # 这次问了、没取到, 库里也没有
+                continue
+            mark = stored.get(IDENTITY_MARK)
+            if mark is not None and not (isinstance(mark, Mapping) and mark.get("state") == "released"):
+                continue
+        if originals and state.edition is not None and key not in state.edition.kinds:
+            product = data if data is not None else MediaMetadata(**stored)
+            if snapshot_kinds({key: product})[key] is EditionKind.REMASTER:
+                continue
         # 这次取到了的按取到的记 (写进库的就是它)
-        if url := data.source_url if data is not None else snapshot.get("source_url"):
+        if url := data.source_url if data is not None else stored.get("source_url"):
             state.result.source_urls.setdefault(key, url)
-        if external_id := data.external_id if data is not None else snapshot.get("external_id"):
+        if external_id := data.external_id if data is not None else stored.get("external_id"):
             state.result.external_ids.setdefault(key, external_id)
 
 

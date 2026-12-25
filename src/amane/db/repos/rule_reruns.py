@@ -68,6 +68,10 @@ async def _source_active(session: AsyncSession, sources: Collection[str]) -> boo
     return row.first() is not None
 
 
+RERUN_ALREADY_QUEUED = 0
+"""``create_rerun_group`` 的返回值: 要排的任务全部复用了别处已排着的, 没建新组 (分组 id 从 1 起). 与「上一组没做完」(``None``) 不同: 活已经排上了."""
+
+
 class RuleRerunsRepoMixin(RepositoryMixinBase):
     if TYPE_CHECKING:  # 实现在 ``ProcessingHoldsRepoMixin``
 
@@ -295,7 +299,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
         *,
         priority: int = 0,
     ) -> int | None:
-        """建一个重跑分组并排上它的全部任务; 同一 ``source`` 还有没做完的返回 ``None``, 什么都不建.
+        """建一个重跑分组并排上它的全部任务; 同一 ``source`` 还有没做完的返回 ``None``; 任务全部复用了别处已排的返回 ``RERUN_ALREADY_QUEUED``. 两种都什么都不建.
 
         判断、建组、入队在同一个写事务里: 新旧两个 worker 的钩子同时到只建出一组; 建到一半崩溃不会留下缺任务的组 (缺的会被当成做完了)."""
         async with self._write_session() as session:
@@ -314,7 +318,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             )
             if all(task.group_id != group_id for task in created):
                 await session.rollback()  # 全部复用了别处已排的: 不留空组
-                return None
+                return RERUN_ALREADY_QUEUED
             await session.commit()
         self._notify_groups([group_id])
         return group_id

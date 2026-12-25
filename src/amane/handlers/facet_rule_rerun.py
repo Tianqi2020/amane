@@ -155,8 +155,10 @@ class FacetRuleRerun:
         return finished_at is None or finished_at < self.started_at
 
     async def _busy(self) -> bool:
+        """``settled`` / ``underway`` 问的「还有没做完的」; 含影片登记的联网补取 (登记排上补取就记完成, 活还在做). 往下排 (``_advance``) 不看它,
+        补取不挡演员、分类登记."""
         return await self._repo.recompute_busy() or await self._repo.rerun_active(
-            (ACTOR_RERUN_SOURCE, FACET_RERUN_SOURCE)
+            (ACTOR_RERUN_SOURCE, FACET_RERUN_SOURCE, REFETCH_SOURCE)
         )
 
     async def settled(self) -> bool:
@@ -171,8 +173,10 @@ class FacetRuleRerun:
         """整串重跑 (影片 → 演员 → 分类) 还没走完: 给要等它走完的钩子 (批量刮削后的查重、NFO 过期检查) 问.
 
         没有在跑的就先往下排一步再看: 光看「有没有在跑」, 会在两步之间的空当误以为走完了."""
-        if self._get_store() is None or self._finished:
+        if self._get_store() is None:
             return False
+        if self._finished:  # 登记全记下了, 最后排的补取可能还没做完
+            return await self._repo.rerun_active((REFETCH_SOURCE,))
         if await self._busy():
             return True
         await self._advance()
@@ -321,9 +325,9 @@ class FacetRuleRerun:
             for i in actor_ids
         ]
         group_id = await self._repo.create_rerun_group(ACTOR_RERUN_SOURCE, rule_ids, tasks, priority=BACKFILL_PRIORITY)
-        if group_id is not None:
+        if group_id:  # 全部复用了别处已排的 (``RERUN_ALREADY_QUEUED``): 没有新组, 同样等它们做完
             logger.info("actor rule rerun queued", group_id=group_id, rule_changes=rule_ids, actors=len(tasks))
-        return _ActorStep(blocks=True, group_id=group_id)
+        return _ActorStep(blocks=True, group_id=group_id or None)
 
     async def _note_failures(self, group_id: int, outcomes: dict[int, TaskStatus], *, unfinished: bool) -> None:
         """没重算成的演员写进分组参数并记一条警告: 记不记已重跑都让人看得见是谁."""
@@ -365,6 +369,6 @@ class FacetRuleRerun:
         if not missing:
             return None
         group_id = await self._repo.create_rerun_group(FACET_RERUN_SOURCE, waiting, list(missing.values()))
-        if group_id is not None:
+        if group_id:
             logger.info("facet rule rerun queued", group_id=group_id, rule_changes=waiting, tasks=len(missing))
-        return group_id
+        return group_id or None
