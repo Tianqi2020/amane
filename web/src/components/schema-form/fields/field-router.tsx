@@ -1,4 +1,5 @@
 import { Alert, Box, Code, Text } from "@mantine/core";
+import { useTranslation } from "react-i18next";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useContext } from "react";
 import { devLog } from "@/lib/dev-logger";
@@ -107,6 +108,7 @@ function FieldRouterBody({
   i18nPrefix = "settings:fields",
   variant,
 }: FieldRouterProps) {
+  const { t } = useTranslation("common"); // (fork)
   const effectiveI18nPath = i18nPath ?? name;
   const { label, description } = useSchemaI18n(effectiveI18nPath, schema, i18nPrefix);
   const basic = {
@@ -238,7 +240,7 @@ function FieldRouterBody({
       color="yellow"
       variant="light"
       icon={<IconAlertTriangle size={16} />}
-      title="Unsupported field"
+      title={t("form.unsupportedField")}
     >
       <Text size="sm" mb={4}>
         <Code>{name}</Code>

@@ -12,9 +12,9 @@ import {
   getForumLoginQueryKey,
   listTasksQueryKey,
   runForumSearchMutation,
-  startForumLoginMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { ForumLastRun, LoginStatus, LoginWindowResponse } from "@/client/types.gen";
+import { SettingsLink } from "@/components/common/settings-link";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 
@@ -33,7 +33,7 @@ function formatTime(value: string | number | null | undefined): string {
 }
 
 /**
- * 设置页「论坛下载」顶部的专属卡片: 登录状态与登录按钮、各板块今日次数、立即搜索与最近一次任务.
+ * 设置页「论坛下载」顶部的专属卡片: 登录状态 (登录在账号页)、各板块今日次数、立即搜索与最近一次任务.
  * 开关、账号密码、次数上限、窗口方式等字段由下面的表单负责.
  */
 export function ForumCard() {
@@ -65,19 +65,6 @@ export function ForumCard() {
     void queryClient.invalidateQueries({ queryKey: getForumLoginQueryKey() });
     void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
   };
-  const start = useMutation({
-    ...startForumLoginMutation(),
-    onSuccess: refresh,
-    onError: (err) => {
-      const message = extractErrorMessage(err, t("forum:card.login.startFailed"));
-      const known = message.includes("missing_credentials")
-        ? t("forum:card.login.missingCredentials")
-        : message.includes("browser_busy")
-          ? t("forum:card.login.busy")
-          : message;
-      notifications.show({ message: known, color: notificationColor("error") });
-    },
-  });
   const cancel = useMutation({ ...cancelForumLoginMutation(), onSuccess: refresh });
   const run = useMutation({
     ...runForumSearchMutation(),
@@ -121,7 +108,7 @@ export function ForumCard() {
           {t("forum:card.login.hint")}
         </Text>
         <Group gap="xs">
-          {windowState === "running" ? (
+          {windowState === "running" && (
             <Button
               size="xs"
               variant="default"
@@ -130,17 +117,13 @@ export function ForumCard() {
             >
               {t("forum:card.login.cancel")}
             </Button>
-          ) : (
-            <Button
-              size="xs"
-              variant="light"
-              loading={start.isPending}
-              disabled={data === undefined}
-              onClick={() => start.mutate({})}
-            >
-              {t("forum:card.login.button")}
-            </Button>
           )}
+          <SettingsLink
+            section="accounts"
+            block="forumAccount"
+            variant="text"
+            label={t("forum:card.login.toSettings")}
+          />
         </Group>
         {login && <LoginWindowNote window={login.window} />}
       </Stack>

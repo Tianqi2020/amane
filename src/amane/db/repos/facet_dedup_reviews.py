@@ -14,6 +14,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput
+from ...enum_text import enum_text  # (fork)
 from ...undo import recording  # (fork)
 from ...utils.name_key import match_key
 from ..actor_recheck import note_partner_recheck, pending_partner_ids
@@ -430,7 +431,7 @@ def pending_evidence(row: FacetDedupReview) -> list[tuple[FacetDedupSource, str]
 def _set_pending_evidence(row: FacetDedupReview, evidence: Sequence[tuple[FacetDedupSource, str]]) -> None:
     """改写待审行的证据: 来源与理由跟着第一条, 其余的写在理由后面给人看."""
     row.source, first = evidence[0]
-    row.reason = " | ".join([first, *(f"另有证据 ({source.value}): {reason}" for source, reason in evidence[1:])])
+    row.reason = " | ".join([first, *(f"另有证据 ({enum_text(source)}): {reason}" for source, reason in evidence[1:])])
     rest = {k: v for k, v in (row.affected or {}).items() if k != PENDING_EVIDENCE_KEY}
     if len(evidence) > 1:
         rest[PENDING_EVIDENCE_KEY] = [{"source": source.value, "reason": reason} for source, reason in evidence]

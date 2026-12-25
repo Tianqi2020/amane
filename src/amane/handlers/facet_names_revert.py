@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..db.models import FacetKind, TaskStatus, TaskType
+from ..enum_text import enum_text  # (fork)
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
 from ..utils.name_key import match_key
@@ -212,7 +213,7 @@ async def revert_sync(
         restored_from: set[str] = set()
         for metadata_id, number, item in pending[kind]:
             async with lineage_write(
-                REVERT_ORIGIN, decided_by="system", note=f"撤回任务 {task_id}: {kind} → {item.restored_to}"
+                REVERT_ORIGIN, decided_by="system", note=f"撤回任务 {task_id}: {enum_text(kind)} → {item.restored_to}"
             ):
                 changed = await repo.set_film_scalar_name(kind, metadata_id, item.written, item.restored_to)
             if not changed:  # 备份期间被别处改了: 不覆盖

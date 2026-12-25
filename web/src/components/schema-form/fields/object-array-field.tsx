@@ -62,7 +62,7 @@ export function ObjectArrayField({
             <Stack gap="sm">
               {items.length === 0 && (
                 <Text size="sm" c="dimmed" ta="center" py="md">
-                  No items
+                  {t("form.noItems")}
                 </Text>
               )}
 
@@ -70,11 +70,11 @@ export function ObjectArrayField({
                 <Paper key={index} withBorder radius="md" p="sm">
                   <Group justify="space-between" mb="xs">
                     <Text size="sm" fw={500}>
-                      Item {index + 1}
+                      {t("form.item", { n: index + 1 })}
                     </Text>
                     {!readonly && (
                       <HintedActionIcon
-                        label={`Remove item ${index + 1}`}
+                        label={t("form.removeItem", { n: index + 1 })}
                         variant="subtle"
                         color="gray"
                         size="sm"

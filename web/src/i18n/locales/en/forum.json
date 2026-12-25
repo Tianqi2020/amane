@@ -2,8 +2,8 @@
   "card": {
     "login": {
       "title": "Forum login",
-      "hint": "Login opens a browser window and pre-fills the login page with the account saved above; do the human check and click Login yourself in the window. The login stays in this machine's forum-only browser profile and is not stored in settings",
-      "button": "Login",
+      "hint": "Log in and set the account under Settings › Accounts & keys. The login stays in this machine's forum-only browser profile and is not stored in settings",
+      "toSettings": "Log in in Settings",
       "cancel": "Close window",
       "lastLogin": "Last login: {{time}}",
       "never": "Never logged in",
@@ -24,10 +24,7 @@
         "no_display": "This machine has no display environment",
         "window_closed": "The window was closed",
         "ForumProfileBusy": "The browser is in use by a background search; wait for it to finish"
-      },
-      "missingCredentials": "Fill in and save the account and password below first",
-      "busy": "The browser is in use by a background search; wait for it to finish",
-      "startFailed": "Could not open the login window"
+      }
     },
     "quota": {
       "title": "Board quota today",

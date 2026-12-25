@@ -15,6 +15,7 @@ import {
 import { TranscodeQueueTab } from "@/components/transcode/queue-tab";
 import { TRANSCODE_REPLACE_VIEWS, TranscodeReplaceTab } from "@/components/transcode/replace-tab";
 import { TRANSCODE_STATUSES } from "@/lib/exhaustive-maps";
+import { tabView } from "@/lib/last-view";
 import { useSearchUpdater, useUrlEnum } from "@/lib/url-state";
 
 const TABS = ["queue", "originals", "replace"] as const;
@@ -83,6 +84,7 @@ function TranscodePage() {
               folder: undefined,
               show: undefined,
               view: undefined,
+              ...tabView("/transcode", next), // 那个页签自己上次的筛选
             });
         }}
       >

@@ -16,10 +16,11 @@ import {
   rememberView,
   restoreOnEntry,
   type SearchBag,
+  sectionTarget,
   tabView,
 } from "@/lib/last-view";
 import { NOT_REMEMBERED_PAGES, REMEMBERED_PAGES } from "@/lib/last-view-pages";
-import { actorListDefaultsSchema } from "@/lib/nav-defaults";
+import { actorListDefaultsSchema, feedListDefaults } from "@/lib/nav-defaults";
 import { routeTree } from "@/routeTree.gen";
 import { useUIStore } from "@/stores/ui";
 
@@ -242,6 +243,69 @@ describe("有页签的页面: 各页签记各的", () => {
 
   it("没登记的页面没有可带的参数", () => {
     expect(tabView("/tasks", "schedules")).toEqual({});
+  });
+});
+
+describe("转码与订阅的筛选 (R-58: 浏览类要记)", () => {
+  it.each([
+    ["/transcode", { status: "queued" }],
+    ["/transcode", { tab: "originals", show: "all" }],
+    ["/feeds", { nodedupe: true }],
+  ] as [string, SearchBag][])("%s 记得 %j", (path, change) => {
+    const before = change.tab === undefined ? {} : { tab: change.tab };
+    if (change.tab !== undefined) recordChange(path, {}, before);
+    recordChange(path, before, change);
+    expect(filledSearch(path, {})).toEqual(change);
+  });
+
+  it("订阅「设为默认」连「合并相同番号」一起存", () => {
+    const saved = feedListDefaults({ nodedupe: true, page: 2 } as never);
+    expect(saved.nodedupe).toBe(true);
+    expect("page" in saved).toBe(false);
+  });
+});
+
+describe("页签各有自己地址的页面: 记得上次在哪个页签", () => {
+  async function visit(paths: string[]) {
+    const root = createRootRoute();
+    const at = (path: string) => createRoute({ getParentRoute: () => root, path });
+    const router = createRouter({
+      routeTree: root.addChildren(
+        [
+          "/meta",
+          "/series-gaps",
+          "/series-gaps/$facetId",
+          "/feeds",
+          "/feeds/sources",
+          "/",
+          "/saved-queries",
+          "/catalog",
+          "/catalog/$kind",
+          "/actors",
+        ].map(at),
+      ),
+      history: createMemoryHistory({ initialEntries: ["/actors"] }),
+    });
+    installLastView(router);
+    await act(async () => {
+      render(<RouterProvider router={router} />);
+    });
+    for (const to of paths) await act(() => router.navigate({ to }));
+  }
+
+  it.each([
+    ["/meta", ["/meta", "/series-gaps", "/actors"], "/series-gaps"],
+    ["/meta", ["/series-gaps", "/meta", "/actors"], "/meta"],
+    ["/meta", ["/series-gaps", "/series-gaps/3"], "/series-gaps"],
+    ["/feeds", ["/feeds/sources", "/actors"], "/feeds/sources"],
+    ["/", ["/saved-queries", "/actors"], "/saved-queries"],
+    ["/catalog", ["/catalog/tag", "/actors"], "/catalog/tag"],
+    ["/catalog", ["/catalog/tag", "/catalog"], "/catalog"],
+    ["/actors", ["/actors"], null],
+    ["/meta", [], null],
+  ])("侧栏 %s: 走过 %j → %s", async (entry, paths, want) => {
+    await visit(paths);
+    expect(sectionTarget(entry)).toBe(want);
   });
 });
 

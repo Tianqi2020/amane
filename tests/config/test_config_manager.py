@@ -516,10 +516,10 @@ class TestSourceOrderSettings:
     @pytest.mark.parametrize(
         ("model", "key", "bad", "message"),
         [
-            (ScrapingConfig, "preferred_fields", "actors", "字段 actors 不能设首选来源"),
-            (ScrapingConfig, "preferred_fields", "release", "字段 release 不能设首选来源"),
-            (ScrapingConfig, "preferred_fields", "poster_urls", "字段 poster_urls 不能设首选来源"),
-            (ScrapingConfig, "preferred_fields", "score", "字段 score 不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "actors", "「演员」不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "release", "「发行日期」不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "poster_urls", "「封面」不能设首选来源"),
+            (ScrapingConfig, "preferred_fields", "score", "「评分」不能设首选来源"),
             (ScrapingConfig, "preferred_sites", {"censored": ["minnano"]}, "preferred_sites"),
             (ScrapingConfig, "preferred_sites", {"censored": ["local_nfo"]}, "旧 NFO 不能作首选来源"),
         ],

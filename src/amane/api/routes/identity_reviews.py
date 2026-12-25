@@ -19,6 +19,7 @@ from ...db.models import (
 from ...db.repos import IdentityAlreadyResolved, IdentityNotRejudgeable, IdentityReviewRow
 from ...db.repository import Repository
 from ...db.review_sort import IdentityReviewSortField
+from ...enum_text import enum_text  # (fork)
 from ...handlers.duration_review import enqueue_organize_for_files
 from ...handlers.models import OrganizePayload, ScrapePayload
 from ...lineage import runtime as lineage_runtime
@@ -269,7 +270,7 @@ async def resolve_identity_review(
             metadata,
             str(req.action),
             released=released,
-            note=req.note or f"用户选了 {req.action}",
+            note=req.note or f"用户选了{enum_text(req.action)}",
             decided_by=decided_by,
         )
     else:
@@ -279,7 +280,7 @@ async def resolve_identity_review(
             metadata,
             str(req.action),
             released=[],
-            note=req.note or f"用户选了 {req.action}",
+            note=req.note or f"用户选了{enum_text(req.action)}",
             decided_by=decided_by,
         )
     task_ids: list[int] = []

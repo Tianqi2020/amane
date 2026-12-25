@@ -136,6 +136,15 @@ export function DiscriminatedSchemaForm<T extends string, TQueryKey extends Quer
       : { ...defaults, ...typeDefaults?.[type] };
   }, [initialSubmission, type, typeDefaults, variantSchema]);
 
+  // (fork) schema 写不出「二选一」, 这里补上; 后端的同一条见 `ScrapeRequest`.
+  const requireOneOf = useMemo(
+    () =>
+      type === "scrape"
+        ? { keys: ["number", "media_id"], message: t("submit.needNumberOrMediaId") }
+        : undefined,
+    [type, t],
+  );
+
   function handleSave(values: Record<string, unknown>) {
     if (!variantSchema) return;
     const cleaned = sanitizeValues(values, variantSchema);
@@ -185,6 +194,7 @@ export function DiscriminatedSchemaForm<T extends string, TQueryKey extends Quer
           mode="create"
           submitLabel={submitLabel ?? t("common:actions.submit")}
           submitDisabled={submitDisabled}
+          requireOneOf={requireOneOf}
           formId={externalFormId}
           hideCreateActions={externalFormId != null}
         />

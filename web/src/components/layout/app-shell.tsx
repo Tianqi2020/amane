@@ -58,6 +58,7 @@ import { SystemAlertsBanner } from "./system-alerts-banner";
 import { ResumeBadge } from "@/components/task/resume-banner";
 import { useConfig } from "@/hooks/use-config";
 import { FeatureHiddenNotice } from "@/components/ui-features/feature-hidden-notice"; // (fork)
+import { sectionTarget } from "@/lib/last-view"; // (fork)
 import { isPathVisible, useFeatureVisible, useHiddenFeatures } from "@/lib/feature-visibility"; // (fork)
 import { APP_NAME, GITHUB_URL } from "@/lib/app";
 import { navItemClick } from "@/lib/nav-defaults";
@@ -142,7 +143,15 @@ function NavItemLink({
   const { t } = useTranslation("common");
   const navigate = useNavigate();
   const listDefaults = useUIStore((state) => state.listDefaults);
+  const hidden = useHiddenFeatures(); // (fork)
   const Icon = item.icon;
+  // (fork) 页签各有自己地址的页面: 回到上次停留的页签 (「设为默认」优先), 见 lib/last-view.ts.
+  const resume = (to: string): boolean => {
+    const target = sectionTarget(to);
+    if (target === null || target === to || !isPathVisible(hidden, target)) return false;
+    void navigate({ to: target, state: NAV_STATE });
+    return true;
+  };
   const shell = {
     label: t(item.labelKey),
     leftSection: <Icon size={18} stroke={1.6} />,
@@ -166,11 +175,10 @@ function NavItemLink({
         component={Link}
         to="/meta"
         onClick={(event) =>
-          navItemClick(
-            event,
-            onNavigate,
-            () => void navigate({ to: "/meta", search: listDefaults.meta ?? {}, state: NAV_STATE }),
-          )
+          navItemClick(event, onNavigate, () => {
+            if (listDefaults.meta === undefined && resume("/meta")) return;
+            void navigate({ to: "/meta", search: listDefaults.meta ?? {}, state: NAV_STATE });
+          })
         }
         {...shell}
       />
@@ -199,12 +207,10 @@ function NavItemLink({
         component={Link}
         to="/feeds"
         onClick={(event) =>
-          navItemClick(
-            event,
-            onNavigate,
-            () =>
-              void navigate({ to: "/feeds", search: listDefaults.feeds ?? {}, state: NAV_STATE }),
-          )
+          navItemClick(event, onNavigate, () => {
+            if (listDefaults.feeds === undefined && resume("/feeds")) return;
+            void navigate({ to: "/feeds", search: listDefaults.feeds ?? {}, state: NAV_STATE });
+          })
         }
         {...shell}
         activeOptions={{ exact: true, includeSearch: false }}
@@ -233,7 +239,15 @@ function NavItemLink({
       component={Link}
       to={item.to}
       state={NAV_STATE} // (fork)
-      onClick={onNavigate}
+      onClick={(event) => {
+        // (fork) 没记过别的页签时走链接本身
+        const target = sectionTarget(item.to);
+        if (target === null || target === item.to || !isPathVisible(hidden, target)) {
+          onNavigate?.();
+          return;
+        }
+        navItemClick(event, onNavigate, () => void resume(item.to));
+      }}
       {...shell}
       activeOptions={item.end ? { exact: true, includeSearch: false } : undefined}
     />
@@ -276,7 +290,7 @@ function LanguageMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
     <Menu position="bottom-end" shadow="md">
       <Menu.Target>
         <HintedActionIcon
-          label="language"
+          label={t("form.language")}
           variant="subtle"
           color="gray"
           size="lg"
@@ -461,7 +475,7 @@ export function AppShellLayout(): ReactNode {
         <Group h="100%" px="md" gap="sm" wrap="nowrap">
           <Burger opened={mobileOpened} onClick={toggleMobile} hiddenFrom="sm" size="sm" />
           <HintedActionIcon
-            label="toggle navbar"
+            label={t("form.toggleNavbar")}
             variant="subtle"
             color="gray"
             size="lg"

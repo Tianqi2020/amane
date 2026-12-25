@@ -48,6 +48,7 @@ from ..crawlers.site_roles import (
     site_list_value_schema,
 )
 from ..crawlers.sites.official import Manufacturer
+from ..enum_text import enum_text  # (fork)
 from ..enums import (
     ApiType,
     BrowserBackendName,
@@ -1556,7 +1557,7 @@ class ScrapingConfig(SettingsModel):
         out: list[MetadataField] = []
         for item in v:
             if item not in PREFERABLE_FIELDS:
-                allowed = ", ".join(str(f) for f in PREFERABLE_FIELDS)
+                allowed = ", ".join(enum_text(f) for f in PREFERABLE_FIELDS)
                 reason = (
                     "演员由多个来源合并"
                     if item is MetadataField.ACTORS
@@ -1564,7 +1565,7 @@ class ScrapingConfig(SettingsModel):
                     if item is MetadataField.RELEASE
                     else "不是单源标量字段"
                 )
-                raise ValueError(f"字段 {item} 不能设首选来源 ({reason}); 允许的字段: {allowed}")
+                raise ValueError(f"「{enum_text(item)}」不能设首选来源 ({reason}); 允许的字段: {allowed}")
             if item not in out:
                 out.append(item)
         return out
@@ -2877,13 +2878,15 @@ class NfoConfig(SettingsModel):
             if category in _VALUELESS_CATEGORIES:
                 others = [p for p in _PLACEHOLDER_RE.findall(rule.template) if p != _VALUE_PLACEHOLDER]
                 if others:
-                    raise ValueError(f"{category} 的写法不能含 {{value}} 以外的占位符: {others[0]}")
+                    raise ValueError(f"{enum_text(category)}的写法不能含 {{value}} 以外的占位符: {others[0]}")
                 if _VALUE_PLACEHOLDER in rule.template:
-                    raise ValueError(f"{category} 没有值, 写法不能含 {_VALUE_PLACEHOLDER} 占位符")
+                    raise ValueError(f"{enum_text(category)}没有值, 写法不能含 {_VALUE_PLACEHOLDER} 占位符")
             elif rule.template.count(_VALUE_PLACEHOLDER) != 1:
-                raise ValueError(f"{category} 的写法必须恰好包含一次 {_VALUE_PLACEHOLDER} 占位符")
+                raise ValueError(f"{enum_text(category)}的写法必须恰好包含一次 {_VALUE_PLACEHOLDER} 占位符")
             elif category in _FILE_VALUE_CATEGORIES and rule.template.replace(_VALUE_PLACEHOLDER, "").strip() == "":
-                raise ValueError(f"{category} 的写法需要在 {_VALUE_PLACEHOLDER} 前后加上文字, 以便与影片类型标签区分")
+                raise ValueError(
+                    f"{enum_text(category)}的写法需要在 {_VALUE_PLACEHOLDER} 前后加上文字, 以便与影片类型标签区分"
+                )
         return tags
 
     @field_validator("mpaa")

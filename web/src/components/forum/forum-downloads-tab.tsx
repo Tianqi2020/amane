@@ -37,6 +37,7 @@ import {
   invalidateDownloadQueries,
   useDownloadActions,
 } from "@/components/downloads/use-download-actions";
+import { useLocalEnumPref } from "@/lib/ui-prefs";
 import { extractErrorMessage } from "@/lib/api-error";
 import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
@@ -141,7 +142,8 @@ function EnableForumModal({
 export function ForumDownloadsTab() {
   const { t } = useTranslation(["forum", "common", "tasks"]);
   const queryClient = useQueryClient();
-  const [view, setView] = useState<View>("active");
+  // (fork) R-58: 浏览类页面记页签与筛选
+  const [view, setView] = useLocalEnumPref<View>("forum.downloads.view", VIEWS, "active");
   const query = useQuery({
     ...listDownloadsOptions(
       view === "active" ? undefined : { query: { status: ["canceled", "done"] } },

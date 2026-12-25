@@ -90,8 +90,8 @@ test("系列补全: 回到上次的页签, 各页签的筛选各记各的", asyn
   const tab = param(page, "tab");
   expect(tab).not.toBeNull();
   await leaveAndReturn(page, "片库");
-  await main(page).getByRole("tab", { name: "系列补全", exact: true }).click();
-  await settle(page);
+  // (fork) 侧栏直接回到上次停留的片库页签
+  expect(new URL(page.url()).pathname).toBe("/series-gaps");
   await expect(page.getByRole("tab", { name: "订阅" })).toHaveAttribute("aria-selected", "true");
   expect(param(page, "tab")).toBe(tab);
 });

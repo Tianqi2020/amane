@@ -140,6 +140,7 @@ function PlainTextField({
   form,
   variant,
 }: FieldProps<TextJSONSchema>) {
+  const { t } = useTranslation("common"); // (fork)
   const id = useFieldDomId(name);
   const nullable = isNullable(schema);
   const multiline = schema["x-long"] === true;
@@ -163,7 +164,7 @@ function PlainTextField({
                 onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
                   field.handleChange(e.target.value || (nullable ? null : ""))
                 }
-                placeholder={nullable ? "(not set)" : undefined}
+                placeholder={nullable ? t("form.notSet") : undefined}
                 style={{ flex: 1 }}
               />
             ) : (
@@ -173,7 +174,7 @@ function PlainTextField({
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                   field.handleChange(e.target.value || (nullable ? null : ""))
                 }
-                placeholder={nullable ? "(not set)" : undefined}
+                placeholder={nullable ? t("form.notSet") : undefined}
                 style={{ flex: 1 }}
               />
             )}
@@ -184,7 +185,7 @@ function PlainTextField({
                 size="compact-sm"
                 onClick={() => field.handleChange(null)}
               >
-                Clear
+                {t("form.clear")}
               </Button>
             )}
           </Group>

@@ -7,6 +7,8 @@ import { shellEnvironment, shellSwitchServer } from "@/lib/shell";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  /** (fork) 应用最外层: 整页重新载入, 而不是原地重试. */
+  reload?: boolean;
 }
 
 interface ErrorBoundaryState {
@@ -16,22 +18,24 @@ interface ErrorBoundaryState {
 interface ErrorFallbackProps {
   message: string;
   onRetry: () => void;
+  /** (fork) 应用最外层的兜底: 「出错了」+「重新载入」. */
+  reload?: boolean;
 }
 
 /** 兜底界面: 走 i18n, 语言切换后随之更新. 单个页面的错误也用它 (`route-error.tsx`, fork). */
-export function ErrorFallback({ message, onRetry }: ErrorFallbackProps) {
+export function ErrorFallback({ message, onRetry, reload }: ErrorFallbackProps) {
   const { t } = useTranslation("common");
   return (
     <Alert
       color="red"
       variant="light"
       icon={<IconAlertTriangle size={20} />}
-      title={t("errorBoundary.title")}
+      title={reload ? t("errorBoundary.crashed") : t("errorBoundary.title")}
       m="xl"
       radius="md"
     >
       <Stack gap="sm">
-        <Text size="sm">{t("errorBoundary.description")}</Text>
+        {!reload && <Text size="sm">{t("errorBoundary.description")}</Text>}
         <Code block>{message}</Code>
         <Group gap="xs">
           <Button
@@ -40,7 +44,7 @@ export function ErrorFallback({ message, onRetry }: ErrorFallbackProps) {
             leftSection={<IconRefresh size={14} />}
             onClick={onRetry}
           >
-            {t("errorBoundary.retry")}
+            {reload ? t("errorBoundary.reload") : t("errorBoundary.retry")}
           </Button>
           {/* 壳内渲染失败时页面入口点不到, 这里是唯一的补救操作. */}
           {shellEnvironment() ? (
@@ -78,6 +82,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const { error } = this.state;
     if (!error) return this.props.children;
 
+    if (this.props.reload) {
+      return (
+        <ErrorFallback reload message={error.message} onRetry={() => window.location.reload()} />
+      );
+    }
     return <ErrorFallback message={error.message} onRetry={this.reset} />;
   }
 }
