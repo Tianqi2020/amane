@@ -420,3 +420,33 @@ def test_two_backups_made_in_the_same_second(folder: Folder) -> None:
     trashed = br.backup_trash.listing(folder.root)
     assert trashed and len({t.folder for t in trashed}) == len(trashed)
     assert list(folder.root.glob("*.bak"))
+
+
+# ==================== 严重 3: 改名、挪位置后认得回来 ====================
+
+
+@pytest.mark.parametrize("change", ["renamed", "moved-to-top", "gone"])
+def test_a_sealed_backup_that_changes_place_is_followed_or_reported(folder: Folder, change: str) -> None:
+    folder.run(0, 6, {})
+    for name in ("pins.json", "pins-copy.json"):
+        (folder.root / name).unlink()
+    folder.run(6, 7, {})
+    target = sorted(folder.root.glob("*.bak"))[0]
+    target.with_name(f"{target.name}.sealed").unlink()
+    if change == "gone":
+        target.unlink()
+        place = target
+    else:
+        where = folder.root if change == "renamed" else folder.data
+        place = where / target.name.replace("pre-x", "pre-renamed")
+        target.rename(place)
+
+    results = folder.run(7, 20, {})
+
+    if change == "gone":
+        assert br.WarningCode.SEALED_MISSING in _codes(results[-1])
+        assert not results[-1].deleted
+    else:
+        assert place.is_file()
+        assert br.WarningCode.SEALED_MISSING not in _codes(results[-1])
+        assert results[-1].deleted or any(r.deleted for r in results)
