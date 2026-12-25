@@ -24,6 +24,7 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("compilation/sound/store.py", "ask"): (2, OTHER),
     ("compilation/sound/store.py", "judged"): (1, OTHER),
     ("compilation/sound/store.py", "put_print"): (2, OTHER),
+    ("compilation/store.py", "_db"): (1, OTHER),
     ("db/embeddings.py", "clear"): (1, OTHER),
     ("db/embeddings.py", "delete_keys"): (1, OTHER),
     ("db/embeddings.py", "delete_metadata"): (1, OTHER),
