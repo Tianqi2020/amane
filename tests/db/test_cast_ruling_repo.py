@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -106,7 +106,7 @@ async def test_costar_mentions_on_a_page_that_lists_the_film(repo: Repository) -
     assert mention[1] == () and mention[4] == "青空一花"
 
 
-async def _page_added(repo: Repository, number: str, name: str, **film: object) -> None:
+async def _page_added(repo: Repository, number: str, name: str, **film: Any) -> None:
     meta = await repo.upsert_metadata(number=number, actors=[name], **film)
     assert meta.id is not None
     entry = {
