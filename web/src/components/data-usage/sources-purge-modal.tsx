@@ -25,6 +25,7 @@ import {
 import type { PurgePackage, PurgeReport, RestoreReport } from "@/client/types.gen";
 import { SettingsLink } from "@/components/common/settings-link";
 import { SortableTh } from "@/components/common/sortable-th";
+import { PageDedupeSection } from "@/components/data-usage/page-dedupe-section";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
@@ -158,6 +159,11 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
           </Text>
         </Table.Td>
         <Table.Td>
+          {entry.action === "dedupe" ? (
+            <Text size="xs" fw={600}>
+              {t("sourcesPurge.duplicates.title")}
+            </Text>
+          ) : null}
           <Text size="xs">{counts(entry)}</Text>
           <Text size="xs" c="dimmed">
             {formatFileSize(entry.bytes)}
@@ -361,6 +367,9 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
             ) : null}
           </Alert>
         ) : null}
+
+        <Divider label={t("sourcesPurge.duplicates.title")} labelPosition="left" />
+        <PageDedupeSection disabled={busy} />
 
         <Divider label={t("sourcesPurge.packages")} labelPosition="left" />
         {(packages.data?.unrecorded_packages?.length ?? 0) > 0 ? (

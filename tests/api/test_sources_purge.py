@@ -310,3 +310,39 @@ async def test_concurrent_backfill_submissions_create_only_one_task(
     tasks = await repo.list_tasks(task_types=(TaskType.SOURCES_BACKFILL,), limit=10)
     assert len(tasks) == 1
     assert await repo.create_task_if_none_active(TaskType.SOURCES_BACKFILL, {}) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_duplicate_pages_preview_and_remove(client: AsyncClient) -> None:
+    runtime: AppRuntime = client._transport.app.state.runtime  # pyright: ignore[reportAttributeAccessIssue]
+    assert runtime.sources_store is not None
+    conn = await runtime.sources_store.connection()
+    row = {
+        "snapshot_id": 1,
+        "url": "r18dev://movie/abc00001",
+        "origin_kind": "db",
+        "body_stored": 0,
+        "fetched_at": "2026-12-02T00:00:00+00:00",
+    }
+    for _ in range(3):
+        await ao.append_row(conn, "page_fetches", row)
+
+    preview = await client.post("sources/duplicate-pages/preview")
+    assert preview.status_code == 200
+    body = preview.json()
+    assert body["dry_run"] is True and body["page_fetches"] == 2 and body["snapshots"] == 1
+
+    stale = {"page_fetches": 1, "ids_digest": body["ids_digest"]}
+    assert (await client.post("sources/duplicate-pages/remove", json=stale)).status_code == 409
+    assert (await client.post("sources/duplicate-pages/remove", json={})).status_code == 422
+    assert len(await ao.history_rows(conn, "page_fetches")) == 3
+
+    confirm = {"page_fetches": 2, "ids_digest": body["ids_digest"]}
+    done = await client.post("sources/duplicate-pages/remove", json=confirm)
+    assert done.status_code == 200 and done.json()["page_fetches"] == 2
+    assert len(await ao.history_rows(conn, "page_fetches")) == 1
+    (entry,) = (await client.get("sources/purges")).json()["purges"]
+    assert entry["action"] == "dedupe" and entry["status"] == "available"
+    restored = await client.post(f"sources/purges/{entry['id']}/restore")
+    assert restored.status_code == 200 and restored.json()["page_fetches"] == 2
+    assert len(await ao.history_rows(conn, "page_fetches")) == 3
