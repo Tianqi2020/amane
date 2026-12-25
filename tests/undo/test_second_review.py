@@ -1,5 +1,6 @@
 """(fork) 第二次复审发现的问题各一条回归."""
 
+import importlib
 import json
 import os
 import time
@@ -29,8 +30,10 @@ from amane.db.models import (
     Studio,
     Tag,
 )
+from amane.db.repo_types import WriteMode
 from amane.db.repository import Repository
 from amane.db.undo_models import UndoRecord
+from amane.enums import MetadataField
 from amane.undo import undo_dir
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -97,14 +100,14 @@ async def test_direct_merge_is_recorded_and_fully_undone(repo: Repository, merge
     assert await _sql(repo, "select number, actors, tags from metadata order by number") == films
     if merge == "direct":
         assert await _actors(repo) == {"甲": "1990-01-01", "乙": None}
-    assert (await _records(repo))[-1].restored_at is not None
+    assert next(r for r in await _records(repo) if r.id == record.id).restored_at is not None
 
 
 async def test_restore_keeps_the_lock_of_a_field_edited_again(repo: Repository) -> None:
     await repo.upsert_metadata("TST-001", actors=["甲"])
     [actor] = await _all(repo, Actor)
-    await repo.update_actor(actor.id or 0, birthday="1990-01-01")
-    await repo.update_actor(actor.id or 0, birthday="1991-02-02")
+    await repo.update_actor(actor.id or 0, mode=WriteMode.MANUAL, birthday="1990-01-01")
+    await repo.update_actor(actor.id or 0, mode=WriteMode.MANUAL, birthday="1991-02-02")
 
     result = await _restore(repo, (await _records(repo))[-1])
 
@@ -117,7 +120,7 @@ async def test_restore_keeps_the_lock_of_a_field_edited_again(repo: Repository) 
 async def test_restore_of_a_single_edit_still_unlocks(repo: Repository) -> None:
     await repo.upsert_metadata("TST-001", actors=["甲"])
     [actor] = await _all(repo, Actor)
-    await repo.update_actor(actor.id or 0, birthday="1990-01-01")
+    await repo.update_actor(actor.id or 0, mode=WriteMode.MANUAL, birthday="1990-01-01")
 
     await _restore(repo, (await _records(repo))[0])
 
@@ -129,8 +132,8 @@ async def test_restore_of_a_single_edit_still_unlocks(repo: Repository) -> None:
 async def test_restore_keeps_aliases_edited_again(repo: Repository) -> None:
     await repo.upsert_metadata("TST-001", actors=["甲"])
     [actor] = await _all(repo, Actor)
-    await repo.update_actor(actor.id or 0, aliases=["一"])
-    await repo.update_actor(actor.id or 0, aliases=["二"])
+    await repo.update_actor(actor.id or 0, mode=WriteMode.MANUAL, aliases=["一"])
+    await repo.update_actor(actor.id or 0, mode=WriteMode.MANUAL, aliases=["二"])
 
     await _restore(repo, (await _records(repo))[-1])
 
@@ -140,8 +143,9 @@ async def test_restore_keeps_aliases_edited_again(repo: Repository) -> None:
 
 
 async def test_partial_film_restore_works_again_after_the_new_film_is_deleted(repo: Repository) -> None:
-    meta = await repo.upsert_metadata("TST-001", title="原标题")
+    meta = await repo.upsert_metadata("TST-001", title="刮到的")
     await repo.create_comment(meta.id or 0, "评论")
+    await repo.update_metadata(meta.id or 0, mode=WriteMode.MANUAL, title="原标题")
     await repo.delete_metadata(meta.id or 0)
     first = (await _records(repo))[0]
     await repo.upsert_metadata("TST-001", title="新标题")
@@ -157,7 +161,7 @@ async def test_partial_film_restore_works_again_after_the_new_film_is_deleted(re
 
 async def test_reingested_film_lists_the_hand_edits_that_did_not_come_back(repo: Repository) -> None:
     meta = await repo.upsert_metadata("tst-001", title="刮到的")
-    await repo.update_metadata(meta.id or 0, title="手改的")
+    await repo.update_metadata(meta.id or 0, mode=WriteMode.MANUAL, title="手改的")
     await repo.delete_metadata(meta.id or 0)
     record = (await _records(repo))[0]
     await repo.upsert_metadata("TST-001", title="刮到的")
@@ -209,7 +213,7 @@ async def test_skipped_list_does_not_leave_a_lone_link(repo: Repository) -> None
     await repo.batch_delete_facets(FacetKind.ACTOR, [ids["乙"] or 0])
     record = (await _records(repo))[0]
     [meta] = await _all(repo, Metadata)
-    await repo.update_metadata(meta.id or 0, actors=["丙"])  # 用户锁住了名单
+    await repo.update_metadata(meta.id or 0, mode=WriteMode.MANUAL, actors=["丙"])  # 用户锁住了名单
 
     await _restore(repo, record)
 
@@ -250,14 +254,14 @@ async def test_old_orphan_archive_gets_seven_days_from_discovery(repo: Repositor
     async with repo._session() as session:
         directory = undo_dir(session)
     path = directory / record.file
-    os.utime(path, (time.time() - 30 * 86400,) * 2)
+    os.utime(path, (time.time() - 30 * 86400, time.time() - 30 * 86400))
     await _sql(repo, "delete from undo_records")
 
     await repo.check_undo_records()
 
     assert path.is_file()
     marker = path.with_name(f"{path.name}.orphan")
-    os.utime(marker, (time.time() - 8 * 86400,) * 2)
+    os.utime(marker, (time.time() - 8 * 86400, time.time() - 8 * 86400))
     await repo.check_undo_records()
     assert not path.exists()
     assert not marker.exists()
@@ -298,9 +302,9 @@ async def test_restore_commits_in_chunks_and_resumes(repo: Repository, monkeypat
     ids = [(await repo.upsert_metadata(f"TST-{i:03d}", actors=["甲"])).id or 0 for i in range(20)]
     await repo.batch_delete_metadata(ids)
     record = (await _records(repo))[0]
-    monkeypatch.setattr("amane.undo.restore.HOLD_SECONDS", 0.0)
-    monkeypatch.setattr("amane.undo.restore.YIELD_SECONDS", 0.0)
-    from amane.undo import restore as module
+    module = importlib.import_module("amane.undo.restore")
+    monkeypatch.setattr(module, "HOLD_SECONDS", 0.0)
+    monkeypatch.setattr(module, "YIELD_SECONDS", 0.0)
 
     real = module._Restorer.restore_row
     calls = 0
@@ -335,7 +339,7 @@ async def _nfo_review(repo: Repository) -> tuple[int, int]:
     async with repo._session() as session:
         review = NfoFieldReview(
             metadata_id=meta.id or 0,
-            field="title",
+            field=MetadataField.TITLE,
             status=NfoReviewStatus.PENDING,
             nfo_value="旧标题",
             online_value="网上标题",
@@ -362,7 +366,7 @@ async def test_review_is_not_reverted_when_the_value_changed_since(repo: Reposit
     metadata_id, review_id = await _nfo_review(repo)
     await repo.resolve_nfo_review(review_id, NfoReviewChoice.NFO, {"title": "旧标题"})
     record = (await _records(repo))[0]
-    await repo.update_metadata(metadata_id, title="又改的标题")
+    await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, title="又改的标题")
 
     result = await _restore(repo, record)
 
@@ -377,7 +381,7 @@ async def test_review_is_not_reverted_when_the_value_changed_since(repo: Reposit
 async def test_rejected_duplicate_group_and_kept_actor_field_go_back(repo: Repository) -> None:
     await repo.upsert_metadata("TST-001", actors=["甲"])
     [actor] = await _all(repo, Actor)
-    await repo.update_actor(actor.id or 0, birthday="1990-01-01")
+    await repo.update_actor(actor.id or 0, mode=WriteMode.MANUAL, birthday="1990-01-01")
     async with repo._session() as session:
         dup = FacetDedupReview(
             kind=FacetKind.TAG, names=["一", "1"], source=FacetDedupSource.RULE, status=FacetDedupStatus.PENDING

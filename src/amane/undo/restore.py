@@ -579,9 +579,9 @@ class _Restorer:
             done: list[str] = []
             kept: list[str] = []
             for film in await select_rows(self.session, "metadata", "id", [r[0] for r in found.all()]):
-                value = film[column]
+                value = new
                 if table not in _SCALARS:
-                    names = json.loads(value or "[]")
+                    names = json.loads(film[column] or "[]")
                     if old not in names:
                         continue
                     value = json.dumps(list(dict.fromkeys(new if n == old else n for n in names)), ensure_ascii=False)
