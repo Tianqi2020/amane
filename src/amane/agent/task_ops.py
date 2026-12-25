@@ -11,6 +11,7 @@ from pydantic_ai.capabilities import Capability
 
 from ..api.support.task_resolve import resolve_submission
 from ..db.models import TaskStatus
+from ..db.repos.task_transient import ORGANIZE_DROPPED_KEY, announce_organize_dropped, without_organize  # (fork)
 from ..enum_text import enum_text  # (fork)
 from ..scheduler.worker import CANCEL_ERROR
 from .payload_schema import TASK_SUBMISSION, TaskSubmissionType
@@ -83,8 +84,13 @@ def build_task_ops_capability() -> Capability[AgentDeps]:
             return {"error": f"task {task_id} 不存在"}
         if task.status != TaskStatus.FAILED:
             return {"error": "仅失败任务可重试"}
-        new_task = await ctx.deps.repo.create_task(task_type=task.type, payload=task.payload, priority=task.priority)
+        # (fork) 重试不带整理, 同页面上的「重试」.
+        dropped = without_organize(task.type, task.payload)
+        payload = dropped or {k: v for k, v in (task.payload or {}).items() if k != ORGANIZE_DROPPED_KEY}
+        new_task = await ctx.deps.repo.create_task(task_type=task.type, payload=payload, priority=task.priority)
         assert new_task.id is not None
+        if dropped is not None:
+            announce_organize_dropped(new_task.id, dropped)
         return {"task_id": new_task.id}
 
     return cap

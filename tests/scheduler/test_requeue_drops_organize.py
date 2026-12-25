@@ -1,14 +1,18 @@
-"""(fork) 整理只由用户本人发起: 任务被自动放回队列时, 载荷里会引出整理的字段一律去掉并告警; 用户按的重试原样保留."""
+"""(fork) 整理只由用户本人发起: 任务被放回队列或重试时, 载荷里会引出整理的字段一律去掉并告警 (「重试」按钮没写整理)."""
 
 import ast
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 import amane
 from amane import failures, transient
+from amane.agent.task_ops import build_task_ops_capability
+from amane.agent.tools import AgentDeps
 from amane.app.alerts import AlertBoard
 from amane.db import Repository, TaskStatus, TaskType
 from amane.db.models import FacetKind, Task
@@ -18,6 +22,7 @@ from amane.handlers import models as payload_models
 from amane.handlers.nfo_field_sync import nfo_sync_payload
 from amane.scheduler.interrupted import alert_organize_dropped
 from amane.scheduler.worker import REQUEUE_ON_SHUTDOWN
+from tests.agent.support import ToolCallContext, tool_fn
 
 
 @pytest.fixture
@@ -125,18 +130,43 @@ async def test_already_waiting_retry_is_dropped_at_startup(repo: Repository, boa
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_user_retry_keeps_reorganize(repo: Repository, board: AlertBoard) -> None:
+async def test_user_retry_drops_reorganize(repo: Repository, board: AlertBoard) -> None:
     task_id = await _running(repo)
     await repo.fail_task(task_id, error="出错")
     failed = await repo.get_task(task_id)
     assert failed is not None
     [clone] = await repo.retry_tasks([failed])
-    assert clone.payload["reorganize"] is True and not board.items()
+    assert clone.id is not None and clone.id != task_id
+    await _check_dropped(repo, board, clone.id)
+    fresh = AlertBoard()
+    failures.bind(fresh)
+    assert await alert_organize_dropped(repo) == 1  # 重启后还能再说一次
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_agent_retry_drops_reorganize(repo: Repository, board: AlertBoard) -> None:
+    task_id = await _running(repo)
+    await repo.fail_task(task_id, error="出错")
+    deps = cast("AgentDeps", SimpleNamespace(repo=repo))
+    out = await tool_fn(build_task_ops_capability(), "retry_task")(ToolCallContext(deps), task_id=task_id)
+    await _check_dropped(repo, board, out["task_id"])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_user_organize_retry_is_untouched(repo: Repository, board: AlertBoard) -> None:
+    task = await repo.create_task(TaskType.ORGANIZE, {"library_id": 1})
+    await repo.claim_next_task()
+    assert task.id is not None
+    await repo.fail_task(task.id, error="出错")
+    failed = await repo.get_task(task.id)
+    assert failed is not None
+    [clone] = await repo.retry_tasks([failed])
+    assert clone.type is TaskType.ORGANIZE and clone.payload == {"library_id": 1} and not board.items()
 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_failed_by_sweep_keeps_reorganize(repo: Repository, board: AlertBoard) -> None:
-    """连续中断到上限记失败的没有被放回: 载荷不动, 用户按重试时照旧."""
+    """连续中断到上限记失败的没有被放回: 载荷不动 (按重试时才去掉)."""
     task_id = await _running(repo)
     await repo.recover_interrupted_tasks(REQUEUE_ON_SHUTDOWN, count_types=(TaskType.NFO_FIELD_SYNC,), max_interrupts=1)
     task = await repo.get_task(task_id)
