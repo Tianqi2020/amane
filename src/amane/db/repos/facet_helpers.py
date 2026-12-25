@@ -28,6 +28,7 @@ from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import has_han_or_kana, is_placeholder_name
 from ...utils.name_key import match_key as compute_match_key
+from ...utils.name_variant_key import same_only_by_phrase
 from ..actor_lookup import (
     RELINK_NAMES_KEY,
     generic_witness,
@@ -1084,6 +1085,7 @@ async def _existing_entity_lookup(
         rows = [row for row in rows if prefer(row[1])]
     if only is not None:
         rows = [row for row in rows if only(row[1])]
+    rows = [row for row in rows if not same_only_by_phrase(value, row[1])]  # (fork) 「仲介」不归到「中介」
     if not rows:
         return value, False
     if len(rows) == 1:

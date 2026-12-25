@@ -3375,3 +3375,34 @@ async def test_different_japanese_kanji_that_only_simplification_equates_go_pend
     assert {first, second} <= set(await _entity_names(repo))
     [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert sorted(row.names) == sorted([first, second]) and "不同的日文汉字" in row.reason
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("kind", [FacetKind.STUDIO, FacetKind.SERIES, FacetKind.TAG])
+@pytest.mark.parametrize(("first", "second"), [("仲介", "中介"), ("反覆", "反復"), ("慇懃", "殷勤")])
+async def test_words_alike_only_after_phrase_conversion_are_not_auto_merged(
+    repo: Repository, kind: FacetKind, first: str, second: str
+) -> None:
+    make = {FacetKind.STUDIO: _studios, FacetKind.SERIES: _series, FacetKind.TAG: _tags}[kind]
+    await make(repo, {first: 2, second: 1})
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=kind))
+    assert await _entity_names(repo, kind) == sorted([first, second])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("field", ["series", "studio", "publisher"])
+@pytest.mark.parametrize(
+    ("have", "incoming", "stored"),
+    [
+        pytest.param("仲介", "中介", "中介", id="按词组才相同: 不归并"),
+        pytest.param("条件", "條件", "条件", id="同一个字的简繁写法: 归到库里已有的"),
+    ],
+)
+async def test_scrape_write_aligns_names_only_when_each_character_matches(
+    repo: Repository, field: str, have: str, incoming: str, stored: str
+) -> None:
+    await repo.upsert_metadata("AIAV-1", **{field: have})
+    await repo.upsert_metadata("AIAV-2", **{field: incoming})
+    meta = await repo.get_metadata_by_number("AIAV-2")
+    assert meta is not None
+    assert getattr(meta, field) == stored
