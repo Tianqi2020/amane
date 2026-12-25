@@ -53,6 +53,7 @@ from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 from .placeholders import (
     REASON_UNCALIBRATED,
+    REDOWNLOAD_MIN_SIDE_RATIO,
     PlaceholderLedger,
     ResourceKind,
     SizePolicy,
@@ -950,6 +951,8 @@ class ResourceStore:
                         sha256=new_hash,
                     )
                 suspect = size_policy.suspect_reason(kind, new_size, old_size) if size_policy else None
+                if suspect is None and size_policy and old_size and record is not None:
+                    suspect = self._resolution_drop(tmp, record, size_policy)  # (fork)
                 if suspect == "min_bytes" and not size_calibrated(
                     url, kind, self._ledger.calibrated_hosts()
                 ):  # (fork) 按数据校准
@@ -957,6 +960,8 @@ class ResourceStore:
                     suspect = (
                         size_policy.suspect_reason(kind, new_size, old_size, check_floor=False) if size_policy else None
                     )
+                    if suspect is None and old_size and record is not None and size_policy:
+                        suspect = self._resolution_drop(tmp, record, size_policy)  # (fork)
                     if suspect is None and new_hash not in self._ledger.confirmed_normal():
                         uncalibrated = {"kind": kind, "size": new_size}
                 if size_policy is None and self._ledger.is_suspect(url, new_hash):
@@ -1077,6 +1082,16 @@ class ResourceStore:
         else:
             await self._patch_meta_locked(record.url, {META_STAMP: {"score": score, "checked_at": now}}, ())
         return stamped
+
+    def _resolution_drop(self, new: Path, record: Resource, size_policy: SizePolicy) -> str | None:
+        """(fork) 新下到的图长边比库里原图明显小: 返回 ``"ratio"``. 任一边读不出尺寸不判; 超分过的按超分前比."""
+        if size_policy.min_ratio <= 0:
+            return None
+        old = unscaled_size(record, self.full_path(record))
+        got = probe_size(new)
+        if old is None or got is None:
+            return None
+        return "ratio" if max(got) < max(old) * REDOWNLOAD_MIN_SIDE_RATIO else None
 
     @staticmethod
     def _too_small_fanart(

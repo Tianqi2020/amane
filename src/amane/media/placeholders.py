@@ -248,6 +248,8 @@ DEFAULT_MIN_BYTES: dict[str, int] = {"cover": 20000, "poster": 6000, "fanart": 8
 """各类别的「疑似占位」大小下限 (字节), 0 不按大小判. 依据开发库 12-12 的分布: 封面 p1 130 KB、海报 p1 10.8 KB、
 剧照 p1 44 KB, 小于下限的全是占位图; 演员头像 (DMM actjpgs 正常就 3~6 KB) 与小样图不能按大小判."""
 DEFAULT_MIN_RATIO = 0.5
+REDOWNLOAD_MIN_SIDE_RATIO = 0.9
+"""(fork) 同一网址重下时, 长边缩到旧图的这个比例以下算明显变小 (分辨率降了, 字节数可能还过得去), 与 ``ratio`` 同样不替换."""
 FANART_MIN_LONG_SIDE = 400  # (fork) 剧照小图过滤
 """剧照 (``fanart`` 类) 长边不足这么多像素的不算可用剧照 (下架片的 javdb 样图列表里偶有 147x200 的封面缩略图, 2026-12-15 审计);
 DMM 的小样图 (``extrafanart_kind`` 为 ``other``) 本来就小, 不适用."""

@@ -1,9 +1,11 @@
 """占位图 / 下架: 占位图表、判定路径 (哈希主判据、终址标记、HEAD 已下架)、已存占位行、预告片、按大小兜底与待审清单."""
 
 import hashlib
+import io
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from amane.media import ResourceStore
 from amane.media import placeholders as ph
@@ -511,3 +513,26 @@ class TestExtrafanartKind:
         assert len(paths) == 1
         assert await resource_store.get_by_url(urls["dmm"][0]) is not None
         assert await resource_store.get_by_url(urls["dmm"][1]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("side", "adopted"), [(300, False), (380, True), (800, True)])
+async def test_redownload_with_lower_resolution_is_not_adopted(
+    resource_store: ResourceStore, side: int, adopted: bool
+) -> None:
+    """(fork) 同网址换成分辨率明显低的图: 字节数够也不替换 (长边 400 → 300)."""
+
+    def picture(long_side: int, color: str) -> bytes:
+        out = io.BytesIO()
+        Image.new("RGB", (long_side, long_side // 2), color).save(out, "JPEG")
+        return out.getvalue().ljust(10000, b"\0")
+
+    policy = SizePolicy(min_bytes={}, min_ratio=0.5)
+    client = _Client(picture(400, "red"))
+    path = await resource_store.acquire(IMG, _wc(client), kind="poster", size_policy=policy)
+    assert path is not None
+    await _age_check(resource_store, IMG, 48)
+    client.head = RemoteInfo(9999, "e2", "lm1", None)
+    client.content = picture(side, "blue")
+    await resource_store.acquire(IMG, _wc(client), kind="poster", size_policy=policy, recheck_hours=24)
+    assert (path.read_bytes() == client.content) is adopted
