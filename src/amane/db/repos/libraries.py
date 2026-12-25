@@ -39,6 +39,7 @@ from ...organize.target_library import (
 from ...undo import recording  # (fork)
 from ...utils.path import path_is_under, path_key, resolved_path
 from ..models import Library, MediaFile, OrganizeIntent, default_copy_resources
+from ..removal_log import record_media
 from ..repo_types import LibraryUpdates
 from .base import RepositoryMixinBase, chunks
 
@@ -466,6 +467,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
     ) -> None:
         library_id = lib.id
         for mf in media_files:
+            record_media(mf.id, mf.created_at)  # (fork)
             await session.delete(mf)
         # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
         deleted_ids = [mf.id for mf in media_files if mf.id is not None]

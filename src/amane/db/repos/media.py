@@ -24,9 +24,8 @@ from ...parsing.file_info import SUBTITLE_MATCH_VERSION
 from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under, path_key
-from ..backup_entries import entry_key
 from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
-from ..removal_log import record_removal
+from ..removal_log import record_media
 from ..repo_types import (
     _MEDIA_SORT_COLUMNS,
     MediaFileUpdates,
@@ -432,7 +431,7 @@ class MediaRepoMixin(RepositoryMixinBase):
                     entity_id=media_id,
                 )
                 await entry.capture("media_files", [media_id])
-            record_removal("media_files", entry_key(media.id, media.created_at))  # (fork)
+            record_media(media.id, media.created_at)  # (fork)
             await session.delete(media)
             await session.exec(sqla_delete(OrganizeIntent).where(col(OrganizeIntent.media_file_id) == media_id))
             if record:
@@ -460,7 +459,7 @@ class MediaRepoMixin(RepositoryMixinBase):
                     continue
                 found = [path for _, _, path in rows]
                 for row_id, created, _ in rows:
-                    record_removal("media_files", entry_key(row_id, created))
+                    record_media(row_id, created)  # (fork)
                 entry = records.new(
                     kind="media_delete",
                     title=f"删除文件记录: {PurePath(found[0]).name}"

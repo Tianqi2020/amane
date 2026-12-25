@@ -37,6 +37,7 @@ from ..models import (
     Tag,
     TagTranslation,
 )
+from ..removal_log import record_entity
 from ..repo_types import (
     BATCH_HOLD_KEY,
     PENDING_EVIDENCE_KEY,
@@ -372,6 +373,7 @@ async def _restore_named_entities(session: AsyncSession, kind: FacetKind, record
         spec = LINK_FACETS[kind]
         used = (await session.exec(select(count()).where(col(spec.link_fk) == entity.id))).one()
     if not used:
+        record_entity(entity)  # (fork)
         await session.delete(entity)
         await session.flush()
 

@@ -42,6 +42,7 @@ from ..models import (
     MetadataActor,
 )
 from ..raw_archive import archive_raw_changes
+from ..removal_log import record_entity
 from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorCorrectionDraft, ActorFieldReviewsRepoMixin
 from .base import acquire_write_lock
 
@@ -526,6 +527,7 @@ async def revert_split_in_session(
         review.status = FacetDedupStatus.WITHDRAWN
         review.reason = f"{review.reason}; 拆分已撤销 ({datetime.now(UTC):%Y-%m-%d %H:%M} UTC)"
         session.add(review)
+    record_entity(new)  # (fork)
     await session.delete(new)
     await session.flush()
     return None, kept

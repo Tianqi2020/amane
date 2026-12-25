@@ -77,6 +77,7 @@ from ..raw_archive import (
     archive_snapshot,
     record_field_change,
 )
+from ..removal_log import record_media
 from ..repo_types import (
     MANUAL_FIELD_SOURCE,
     MetadataFields,
@@ -1721,9 +1722,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     await session.exec(
                         sqla_delete(MediaFile)
                         .where(col(MediaFile.id).in_(chunk), col(MediaFile.metadata_id) == metadata_id)
-                        .returning(col(MediaFile.id))
+                        .returning(col(MediaFile.id), col(MediaFile.created_at))
                     )
                 ).all()
+                for row_id, created in gone:  # (fork)
+                    record_media(row_id, created)
                 # 整理意图表无外键: 删行时一并删掉, 免得 id 复用后被对账套到别的片上.
                 if deleted_ids := [row[0] for row in gone]:
                     await session.exec(
