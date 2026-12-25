@@ -9,6 +9,7 @@ import aiosqlite
 import pytest
 
 from amane.aggregate import aggregate
+from amane.aggregate.edition_decision import decide
 from amane.aggregate.identity import WitnessDecision
 from amane.aggregate.models import AggregatedMetadata, AggregateResult
 from amane.aggregate.special_edition import (
@@ -413,3 +414,47 @@ def test_compilation_tag_is_added_without_special_edition() -> None:
     assert result.tags == [COMPILATION_TAG]
     plain = _special_result("dmm", title="ふつうの作品", runtime=480)
     assert apply_special_edition_tag(plain, {"dmm": MediaMetadata(number="ABF-164", title="x")}) is False
+
+
+def _deluxe_result(title: str, source: str, runtime: int) -> AggregatedMetadata:
+    return AggregatedMetadata(
+        number="SDDE-733",
+        title=title,
+        tags=["企画"],
+        runtime=runtime,
+        field_sources={"title": source, "runtime": source},
+    )
+
+
+@pytest.mark.parametrize("title", ["サンプル作品 豪華版", "サンプル作品 完全版"])
+def test_deluxe_title_alone_gets_no_special_edition_tag(title: str) -> None:
+    """「豪華版」「完全版」只让挑版次时当另一版处理, 不是特典版 (NHDTB-720 误标「特典版·DMM」)."""
+    fetched = {"r18dev": _film(title, 240, "2022-11-10"), "javbus": _film("サンプル作品", 240, "2022-11-10")}
+    kinds = decide(fetched).kinds
+    assert kinds["r18dev"] is EditionKind.SPECIAL  # 挑版次照旧分开
+    result = _deluxe_result(title, "r18dev", 240)
+    assert apply_special_edition_tag(result, fetched, kinds=kinds) is False
+    assert result.tags == ["企画"]
+
+
+@pytest.mark.parametrize(
+    ("title", "extra"),
+    [
+        ("サンプル作品 豪華版", {"edition": _ref()}),
+        ("【SP特典版】サンプル作品 豪華版", {}),
+        ("サンプル作品 豪華版", {"thumb_urls": ["https://pics.dmm.co.jp/digital/video/1sdde00733v/1sdde00733vpl.jpg"]}),
+    ],
+)
+def test_deluxe_title_with_special_edition_evidence_keeps_tag(title: str, extra: dict[str, Any]) -> None:
+    fetched = {"dmm": _film(title, 164, "2024-09-12", **extra), "javbus": _film("サンプル作品", 149, "2024-08-06")}
+    result = _deluxe_result(title, "dmm", 164)
+    assert apply_special_edition_tag(result, fetched, kinds=decide(fetched).kinds) is True
+    assert SPECIAL_EDITION_TAG in result.tags
+
+
+def test_deluxe_title_judged_special_by_runtime_keeps_tag() -> None:
+    """各站标题都写「完全版」, 其中一份比别的长出一截: 是按片长判的特典版, 与标题那几个字无关."""
+    title = "サンプル作品 完全版"
+    fetched = {k: _film(title, m, "2024-08-06") for k, m in {"dmm": 180, "javbus": 120, "avbase": 120}.items()}
+    result = _deluxe_result(title, "dmm", 180)
+    assert apply_special_edition_tag(result, fetched, kinds=decide(fetched).kinds) is True

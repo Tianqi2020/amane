@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any
 
-from ..net.site_session import PROBE_TIMEOUT, SiteSession
+from ..net.site_session import SiteSession
 
 BROWSER_PAUSED_HOLD_S = 300.0
 """浏览器通道暂停 (用户在用电脑 / 锁屏 / 登录窗口占用配置目录): 隔多久再放一个任务去试."""
@@ -36,12 +36,7 @@ def session_unavailable(session: SiteSession, now: float) -> bool:
 
     账号停用已到期时放行 (要有任务去做那次探测请求); 探测在途时挡住 (``PROBE_TIMEOUT`` 内).
     """
-    if session.suspended_until is not None:
-        if now < session.suspended_until:
-            return True
-        if session.probing_since is not None and now - session.probing_since < PROBE_TIMEOUT:
-            return True
-    return session.circuit_open() or session.budget_exhausted(now)
+    return session.blocked(now) is not None
 
 
 def deferred_hold_seconds(detail: object) -> float:

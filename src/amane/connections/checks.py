@@ -16,9 +16,11 @@ import structlog
 from ..crawlers.base import Crawler
 from ..crawlers.login_probe import LoginCheck, LoginState, check_login
 from ..net.anon_wall import anon_walls
+from ..net.proxy_pool import login_exit
+from ..net.site_session import account_bound
 from .collector import login_cookie_state
 from .log import TRIGGER_MANUAL, TRIGGER_SCHEDULED, connection_log
-from .sites import LoginSite, login_sites
+from .sites import LoginSite, login_targets
 
 if TYPE_CHECKING:
     from ..app.runtime import AppRuntime
@@ -42,26 +44,30 @@ def skip_reason(runtime: AppRuntime, site: LoginSite, now: float, *, manual: boo
     """不该发检查请求的原因 (固定类别); ``None`` = 可以检查. ``manual``: 用户主动检查不受浏览器失败暂停限制, 定时检查在暂停期间不发."""
     sessions = runtime.sessions
     if sessions is not None:
-        if sessions.suspension(site.site) is not None:
+        if sessions.suspension(site.key) is not None:
             return "suspended"
-        session = sessions.get(site.site)
+        session = sessions.get(site.key)
         if session is not None:
             if session.circuit_open():
                 return "circuit_open"
             if session.budget_exhausted(now):
                 return "budget_exhausted"
-    if any(s.site == site.site and s.paused for s in anon_walls().status()):
+    if any(s.site == site.key and s.paused for s in anon_walls().status()):
         return "anon_wall"
     browser = getattr(runtime, "browser", None)
-    if not manual and browser is not None and browser.paused(site.site):
+    if not manual and browser is not None and browser.paused(site.key):
         return "browser_paused"
     return None
 
 
 async def check_site(runtime: AppRuntime, site: LoginSite, trigger: str = TRIGGER_SCHEDULED) -> str | None:
     """检查一个站; 返回跳过原因 (没发请求) 或 ``None`` (已检查并记录)."""
+    if not site.enabled:
+        return "account_disabled"
+    if site.account is not None and login_exit(runtime.config.hot, site.site, site.account) is None:
+        return "unknown_exit"  # 带着它的 cookie 从别的 IP 发出会掉登录
     now = time.time()
-    cfg = runtime.config.hot.scraping.site_config.get(site.site)
+    cfg = site.entry(runtime.config.hot.scraping.site_config.get(site.site))
     has_cookie, _expired, _ = login_cookie_state(site, cfg, now)
     if site.probe is None or not has_cookie:
         return "no_cookie"
@@ -70,13 +76,14 @@ async def check_site(runtime: AppRuntime, site: LoginSite, trigger: str = TRIGGE
     if reason is not None:
         return reason
     crawler = await runtime.factory.get(site.site)
-    if not isinstance(crawler, Crawler) or not crawler.cookies:
+    if not isinstance(crawler, Crawler) or (site.account is None and not crawler.cookies):
         return "no_cookie"
-    result = await check_login(
-        crawler.client, site.probe, crawler.base_url, crawler.cookies, crawler.headers, bypass_pause=manual
-    )
-    record_check(site.site, trigger, result)
-    logger.info("login check", site=site.site, trigger=trigger, state=result.state, reason=result.reason)
+    with account_bound(site.key):  # (fork) 多账号: 用这个账号的 cookie 与出口
+        result = await check_login(
+            crawler.client, site.probe, crawler.base_url, crawler.cookies, crawler.headers, bypass_pause=manual
+        )
+    record_check(site.key, trigger, result)
+    logger.info("login check", site=site.key, trigger=trigger, state=result.state, reason=result.reason)
     return None
 
 
@@ -116,15 +123,15 @@ class ConnectionChecker:
     async def tick(self) -> dict[str, str | None]:
         """检查一轮; 返回每个站的结果 (``None`` = 已检查, 否则是跳过原因)."""
         outcome: dict[str, str | None] = {}
-        for site in login_sites():
+        for site in login_targets(self._runtime.config.hot.scraping.site_config):
             try:
-                outcome[site.site] = await check_site(self._runtime, site)
+                outcome[site.key] = await check_site(self._runtime, site)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.warning("login check failed", site=site.site, exc_info=True)
-                outcome[site.site] = "error"
-            if outcome[site.site] is None:
+                logger.warning("login check failed", site=site.key, exc_info=True)
+                outcome[site.key] = "error"
+            if outcome[site.key] is None:
                 await asyncio.sleep(SITE_GAP_S)
         return outcome
 

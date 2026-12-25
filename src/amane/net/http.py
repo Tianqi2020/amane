@@ -18,7 +18,6 @@ from uuid import uuid4
 import aiofiles
 import httpx2 as httpx
 import structlog
-from aiolimiter import AsyncLimiter
 from curl_cffi import CurlError, CurlHttpVersion
 from curl_cffi.const import CurlECode
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
@@ -43,6 +42,7 @@ if TYPE_CHECKING:
 
     from ..config import SiteConfig
     from .bucket_stats import BucketStats
+    from .limiter_book import LimiterBook
     from .proxy_pool import ExitLease, ExitRouter
     from .site_session import SessionStore
 
@@ -378,6 +378,20 @@ class SpacedLimiter:
         self._next = float("-inf")
         self._lock = PrioritySemaphore(1)  # (fork) 按任务优先级放行 (同级先来后到, 与 asyncio.Lock 一致)
 
+    @property
+    def time_period(self) -> float:
+        """不算抖动的间隔 (与 ``AsyncLimiter.time_period`` 同名)."""
+        return self.base_interval
+
+    def configure(self, rate: float, jitter: float) -> None:
+        """(fork) 就地改间隔 (设置重建时, 见 ``limiter_book.py``); 已经排好的下一次发出时刻不变."""
+        self.base_interval = 1 / rate
+        self.jitter = jitter
+
+    def ready_in(self) -> float:
+        """(fork) 现在来排队的话大约多少秒后放行 (不算抖动)."""
+        return max(0.0, self._next - self._clock()) + self._lock.waiting * self.base_interval
+
     async def acquire(self) -> None:
         async with self._lock:
             wait = self._next - self._clock()
@@ -388,20 +402,27 @@ class SpacedLimiter:
 
 
 class RateLimiters:
-    """严格平滑限流: ``AsyncLimiter(1, 1/rate)``, 桶容量 1, 完全无突发."""
+    """严格平滑限流, 完全无突发 (``SpacedLimiter``). (fork) ``book``: 会话级的限速桶, 给了就跨设置重建共用 (见 ``limiter_book.py``)."""
 
     _BUILTIN_HOSTS = frozenset({"127.0.0.1", "localhost"})
     _LOCALHOST_RATE = 300.0
 
-    def __init__(self, default_rate: float = 5, *, rng: random.Random | None = None):
+    def __init__(self, default_rate: float = 5, *, rng: random.Random | None = None, book: LimiterBook | None = None):
         self._default_rate = default_rate
         self._rng = rng
+        self._book = book
+        self._generation = book.next_generation() if book is not None else 0
         self._max_concurrency: dict[str, int] = {}
         self._semaphores: dict[str, PrioritySemaphore] = {}  # (fork) 按任务优先级放行
-        self._limiters: dict[str, AsyncLimiter | SpacedLimiter] = {
+        self._limiters: dict[str, SpacedLimiter] = {
             "127.0.0.1": _make_limiter(self._LOCALHOST_RATE),
             "localhost": _make_limiter(self._LOCALHOST_RATE),
         }
+
+    def _new(self, host: str, rate: float, jitter: float = 0) -> SpacedLimiter:
+        if self._book is not None:
+            return self._book.limiter((host, ""), rate, jitter, generation=self._generation, rng=self._rng)
+        return _make_limiter(rate, jitter, rng=self._rng)
 
     @classmethod
     def from_config(
@@ -413,9 +434,10 @@ class RateLimiters:
         source_rates: Mapping[str, float | None] | None = None,
         default_rate: float = 5,
         rng: random.Random | None = None,
+        book: LimiterBook | None = None,
     ) -> RateLimiters:
         """优先级: 全局 network.rate_limits > site_config.rate_limit > 默认. 站点设置的 ``jitter_seconds`` 给该站的间隔加随机抖动."""
-        instance = cls(default_rate=default_rate, rng=rng)
+        instance = cls(default_rate=default_rate, rng=rng, book=book)
 
         # site_config.rate_limit (低优先级)
         for site_name, cfg in site_configs.items():
@@ -428,7 +450,7 @@ class RateLimiters:
                 host = httpx.URL(url).host
                 if host:
                     if cfg.rate_limit is not None:
-                        instance._limiters[host] = _make_limiter(cfg.rate_limit, cfg.jitter_seconds, rng=rng)
+                        instance._limiters[host] = instance._new(host, cfg.rate_limit, cfg.jitter_seconds)
                     if cfg.max_concurrency:  # 0 = 明确不限, 与留空一样不设上限
                         instance.set_max_concurrency(host, cfg.max_concurrency)
 
@@ -440,11 +462,11 @@ class RateLimiters:
             for url in site_urls.get(str(source_name), []):
                 host = httpx.URL(url).host
                 if host and host not in instance._limiters:
-                    instance._limiters[host] = _make_limiter(rate)
+                    instance._limiters[host] = instance._new(host, rate)
 
         # network.rate_limits (高优先级, 覆盖上一层)
         for host, rate in network_rate_limits.items():
-            instance._limiters[host] = _make_limiter(rate)
+            instance._limiters[host] = instance._new(host, rate)
 
         configured = len(instance._limiters) - len(cls._BUILTIN_HOSTS)
         if configured:
@@ -452,18 +474,22 @@ class RateLimiters:
 
         return instance
 
-    def get(self, host: str, *, rate: float | None = None) -> AsyncLimiter | SpacedLimiter:
+    def get(self, host: str, *, rate: float | None = None) -> SpacedLimiter:
         if host not in self._limiters:
-            self._limiters[host] = _make_limiter(rate or self._default_rate)
+            self._limiters[host] = self._new(host, rate or self._default_rate)
         return self._limiters[host]
 
     def set_rate(self, host: str, rate: float) -> None:
-        self._limiters[host] = _make_limiter(rate)
+        self._limiters[host] = self._new(host, rate)
 
     def set_max_concurrency(self, host: str, limit: int) -> None:
         """该主机同时在途的请求上限 (``SiteConfig.max_concurrency``); 与限速独立: 限速管开始的间隔, 这里管同时在途的个数."""
         self._max_concurrency[host] = limit
-        self._semaphores[host] = PrioritySemaphore(limit)
+        self._semaphores[host] = (
+            self._book.seats((host, ""), limit, generation=self._generation)
+            if self._book is not None
+            else PrioritySemaphore(limit)
+        )
 
     def slot(self, host: str | None) -> AbstractAsyncContextManager[Any]:
         """占一个并发名额; 该主机没设上限时不占."""
@@ -471,11 +497,9 @@ class RateLimiters:
         return semaphore if semaphore is not None else nullcontext()
 
 
-def _make_limiter(rate: float, jitter: float = 0, *, rng: random.Random | None = None) -> AsyncLimiter | SpacedLimiter:
-    """``AsyncLimiter(1, 1/rate)``: 桶容量 1, 无突发; 有抖动时用 ``SpacedLimiter``."""
-    if jitter > 0:
-        return SpacedLimiter(rate, jitter, rng=rng)
-    return AsyncLimiter(1, 1 / rate)
+def _make_limiter(rate: float, jitter: float = 0, *, rng: random.Random | None = None) -> SpacedLimiter:
+    """(fork) 没有抖动的也用 ``SpacedLimiter``: 间隔与 ``AsyncLimiter(1, 1/rate)`` 相同, 但排队的按任务优先级放行."""
+    return SpacedLimiter(rate, jitter, rng=rng)
 
 
 def site_proxy_overrides(
@@ -589,6 +613,8 @@ class WebClient:
         bucket_stats: BucketStats | None = None,  # (fork) 限速桶的排队数与发出数: 见 ``net/bucket_stats.py``
         rate_headers: RateHeaderTracker | None = None,  # (fork) 按站点响应头限速: 见 ``net/rate_headers.py``
         host_gate_actor_first: bool = True,  # (fork) 主机门里演员刮削的请求先于影片刮削: 见 ``crawlers/priority_lock.py``
+        gate_scope: object | None = None,  # (fork) 主机门按它共用, 跨设置重建不变: 见 ``crawlers/host_gate.py``
+        host_exclusive: HostExclusive | None = None,  # (fork) 会话级的独占段, 跨设置重建共用
         challenge_rotations: int = 8,  # (fork) 收到 Cloudflare 质询时, 转交浏览器 / solver 之前先换几个没试过的指纹
         fingerprint_state: Path | None = None,  # (fork) 各 host 成功 / 被拒的指纹落盘位置 (重启后沿用)
         site_domains: frozenset[str] = frozenset(),  # (fork) 已登记站点的域名: 见 ``net/proxied_egress.py``
@@ -599,8 +625,9 @@ class WebClient:
         self.exit_router = exit_router  # (fork)
         self._buckets = bucket_stats  # (fork)
         self._rate_headers = rate_headers  # (fork)
+        self.gate_scope: object = gate_scope if gate_scope is not None else self  # (fork)
         self.host_exclusive = (
-            HostExclusive()
+            host_exclusive if host_exclusive is not None else HostExclusive()
         )  # (fork) 同主机的独占段 (JavLibrary 打开详情页后立即写入): 见 ``net/host_exclusive.py``
         self._sessions = sessions
         self._proxy = proxy
@@ -910,6 +937,8 @@ class WebClient:
             try:
                 if use_proxy and self.exit_router is not None:  # (fork) 代理池: 直连 HTTP 经池分配出口
                     lease = await self.exit_router.begin(host, after=left)
+                    if lease is not None:
+                        lease.url = url
                 exit_name = lease.name if lease is not None else self._exit_label(host, use_proxy)  # (fork)
                 if self._buckets is not None:  # (fork)
                     bucket = (host or "", exit_name or "direct")
@@ -933,6 +962,8 @@ class WebClient:
                         self._buckets.sent(*bucket)
                         bucket = None
                     self._gate_request(url, host)
+                    if lease is not None:  # (fork)
+                        lease.confirm()
                     # 序号在占到名额、取完许可之后、合并 cookie 之前领: 排队期间用户导入了新 cookie 的话, 这次请求带的是新值, 它的应答也该被认.
                     issued = self._sessions.next_seq() if self._sessions is not None else 0
                     last_send_seq.set(issued)
@@ -956,6 +987,8 @@ class WebClient:
                         stream=stream,
                         http_version=http_version,  # None: 不设该选项, 按指纹协商
                         verify=self.verifies_tls(host),
+                        # (fork) 多账号站: 下发的 cookie 不进连接共用的 cookie 罐, 否则会随下一个账号的请求一起发出; 各账号的会话自己从响应头记
+                        discard_cookies=lease is not None and lease.plan.accounts,
                     )
                 self._observe_cookies(url, issued, resp)
                 if (

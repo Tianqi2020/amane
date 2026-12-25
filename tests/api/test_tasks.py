@@ -398,6 +398,18 @@ class TestSubmitTask:
         assert response.status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_submit_gives_management_tasks_the_same_priority_as_single(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        submission = {"type": "genre_canonicalize", "dry_run": True, "tags": ["羞辱"]}
+        response = await client.post("tasks/batch/submit", json={"submissions": [submission]})
+
+        assert response.status_code == 202
+        (task_id,) = response.json()["task_ids"]
+        task = await repo.get_task(task_id)
+        assert task is not None and task.priority == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_submit_semantic_benchmark(self, client: AsyncClient, stop_worker: None):
         response = await client.post("tasks", json={"type": "semantic_benchmark"})
 

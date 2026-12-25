@@ -21,7 +21,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -248,6 +248,8 @@ class RuleChangeStatus:
     """该类对象总数 (影片: 未弃置的; 演员: 全部)."""
     pending: int | None
     """还没按新规则重跑过的对象数; 取不到依据 (第二层不可用) 时为 ``None``."""
+    paused: int = 0
+    """(fork) 暂停处理的影片数 (重算会跳过它们): 不算进 ``total`` / ``pending``."""
 
 
 def _parse(value: str) -> datetime | None:
@@ -286,11 +288,18 @@ async def _last_processed_times(store: LineageStore) -> dict[int, datetime]:
     return out
 
 
+async def _active_movie_ids(repo: Repository) -> tuple[list[int], int]:
+    """(fork) 未弃置且没有暂停处理的影片 id, 以及暂停处理的部数."""
+    ids = await repo.live_metadata_ids()
+    held = await repo.held_metadata_ids(ids)
+    return [i for i in ids if i not in held], len(held)
+
+
 async def rule_change_statuses(
     repo: Repository, store: LineageStore | None, changes: tuple[RuleChange, ...] = RULE_CHANGES
 ) -> list[RuleChangeStatus]:
     """每条规则变更的未重跑对象数 (只读)."""
-    movie_ids = await repo.live_metadata_ids() if any(c.subject == "movie" for c in changes) else []
+    movie_ids, paused = await _active_movie_ids(repo) if any(c.subject == "movie" for c in changes) else ([], 0)
     # (fork) 只数有资料站快照的: 没有快照的演员离线重算处理不了, 算进来「还没重跑」永远归不了零
     actor_ids = sorted(await repo.recomputable_actor_ids()) if any(c.subject == "actor" for c in changes) else []
     movie_times = await _last_processed_times(store) if store is not None and movie_ids else None
@@ -325,4 +334,4 @@ async def rule_change_statuses(
         since = max(change.effective_at, seen.get(change.id, change.effective_at))
         pending = sum(1 for i in ids if (t := times.get(i)) is None or t < since)
         out.append(RuleChangeStatus(change, len(ids), pending))
-    return out
+    return [replace(s, paused=paused) if s.change.subject == "movie" else s for s in out]

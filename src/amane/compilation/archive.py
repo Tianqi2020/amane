@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from .avbase import AvbaseWork, parse_works
 from .lookup import HOST
+from .store import ARCHIVE_CURSOR
 
 if TYPE_CHECKING:
     from ..sources import RawPageStore, SourcesStore
@@ -17,7 +18,6 @@ if TYPE_CHECKING:
 
 __all__ = ["read_archived_pages"]
 
-CURSOR = "archive_cursor"
 _BATCH = 50
 _SQL = (
     "SELECT id, page_sha256, fetched_at FROM page_fetches"
@@ -27,7 +27,7 @@ _SQL = (
 
 async def read_archived_pages(store: CompilationStore, sources: SourcesStore, pages: RawPageStore) -> int:
     """把上次之后新留存的页面读进 ``store``, 返回读到的作品数."""
-    cursor = int(await store.get_state(CURSOR) or 0)
+    cursor = int(await store.get_state(ARCHIVE_CURSOR) or 0)
     connection = await sources.connection()
     seen: set[str] = set()
     count = 0
@@ -47,7 +47,7 @@ async def read_archived_pages(store: CompilationStore, sources: SourcesStore, pa
             await store.put_works(works)
             count += len(works)
         cursor = rows[-1][0]
-        await store.set_state(CURSOR, str(cursor))
+        await store.set_state(ARCHIVE_CURSOR, str(cursor))
 
 
 def _parse(body: bytes, fetched_at: str) -> list[AvbaseWork]:

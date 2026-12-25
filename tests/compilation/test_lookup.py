@@ -1,6 +1,8 @@
 """补查计划、取页与 avbase 关系存放."""
 
+import sqlite3
 from collections.abc import Sequence
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -10,7 +12,8 @@ import pytest_asyncio
 from amane.compilation.archive import read_archived_pages
 from amane.compilation.auto import is_due
 from amane.compilation.avbase import AvbaseWork, WorkRef
-from amane.compilation.lookup import Query, plan_lookups, run_lookups
+from amane.compilation.covers import defer_offer, stored_covers
+from amane.compilation.lookup import Query, plan_cover_lookups, plan_lookups, run_lookups, unchecked_members
 from amane.compilation.models import LibraryFilm
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.net.errors import FailureReason, SourceError
@@ -51,6 +54,44 @@ def test_plan_adds_unknown_owners_of_library_films() -> None:
         AvbaseWork("ZZZ-9", "", parents=(WorkRef("QQQ-1"),)),
     ]
     assert terms(plan_lookups(films("AAA-001"), works, {}, now=NOW)) == [("OFJE-300", False)]
+
+
+def test_plan_looks_up_listed_members_first() -> None:
+    """名单里的片查到发售日才能下结论, 排在片库影片之前, 片库里有的也一样; 已知的与别名不查."""
+    listed = tuple(WorkRef(number) for number in ("ETQR-1", "ETQR-2", "BBB-1", "ETQR-3"))
+    works = [AvbaseWork("BAZX-1", "", children=listed), AvbaseWork("ETQR-2", "")]
+    library = films("BAZX-001", "ETQR-003", "AAA-001", "AAA-002", "AAA-003")
+    assert terms(plan_lookups(library, works, {}, now=NOW)) == [("ETQR-1", False), ("ETQR-003", False), ("AAA", True)]
+    assert unchecked_members(library, works, {"ETQR-1"}) == {"etqr3": "ETQR-003"}
+
+
+def test_member_known_only_from_another_studio_is_still_looked_up() -> None:
+    works = [
+        AvbaseWork("BAZX-1", "", children=(WorkRef("OKS-1", "a"), WorkRef("OKS-2", "a"))),
+        AvbaseWork("OKS-1", "b"),
+        AvbaseWork("OKS-2", "a"),
+    ]
+    assert unchecked_members(films("BAZX-001"), works, ()) == {"oks1": "OKS-1"}
+
+
+def test_plan_leaves_held_numbers_alone() -> None:
+    listed = (WorkRef("ETQR-1"), WorkRef("ETQR-2"), WorkRef("BBB-001"))
+    works = [
+        AvbaseWork("BAZX-1", "", children=listed, parents=(WorkRef("OFJE-1"), WorkRef("OFJE-2"))),
+        AvbaseWork("CCC-1", "", children=(WorkRef("DDD-1"), WorkRef("DDD-2"))),
+    ]
+    held = {"ETQR-2", "BBB-001", "OFJE-2", "CCC-001"}
+    queries = plan_lookups(films("BAZX-001", "BBB-001", "CCC-001"), works, {}, now=NOW, held=held)
+    assert terms(queries) == [("ETQR-1", False), ("OFJE-1", False)]
+
+
+def test_plan_skips_paging_when_the_label_is_longer_than_the_list() -> None:
+    library = films("IPTD-001", "IPTD-002", "IPTD-999")
+    assert terms(plan_lookups(library, [], {}, now=NOW)) == [
+        ("IPTD-001", False),
+        ("IPTD-002", False),
+        ("IPTD-999", False),
+    ]
 
 
 @pytest_asyncio.fixture
@@ -94,10 +135,10 @@ async def test_lookup_failures(store: CompilationStore, answer: str | Exception,
 @pytest.mark.asyncio(loop_scope="function")
 async def test_lookup_limit_finishes_the_label_it_started(store: CompilationStore) -> None:
     client = FakeClient({"AAA": page("AAA-9"), "AAA&page=2": page("AAA-8")})
-    queries = [Query("AAA", frozenset({"none"}), paged=True), Query("BBB-1", frozenset({"y"}))]
+    queries = [Query("AAA", frozenset({"aaa1", "aaa2"}), paged=True), Query("BBB-1", frozenset({"y"}))]
     report = await run_lookups(client, store, queries, limit=1)  # type: ignore[arg-type]
-    assert client.asked == ["AAA", "AAA&page=2", "AAA&page=3"]
-    assert (report.requests, report.pending) == (3, 1)
+    assert client.asked == ["AAA", "AAA&page=2"], "翻到要找的部数还没找齐就停, 剩下的逐部查"
+    assert (report.requests, report.pending) == (2, 1)
     assert set(await store.lookups()) == {"AAA"}
 
 
@@ -107,6 +148,68 @@ async def test_store_keeps_the_newest_copy(store: CompilationStore) -> None:
     await store.put_works([new])
     await store.put_works([AvbaseWork("aaa-001", "", "旧", fetched_at="2026-01-01T00:00:00+00:00")])
     assert await store.load_works() == [new]
+
+
+DUGA = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+
+
+def test_covers_are_looked_up_again_only_where_not_recorded() -> None:
+    works = [
+        *(AvbaseWork(f"AAA-{n}", "") for n in (1, 2, 3)),
+        AvbaseWork("BBB-1", "", covers=()),
+        AvbaseWork("CCC-1", ""),
+    ]
+    wanted = ["AAA-001", "AAA-002", "AAA-003", "BBB-001", "CCC-001", "DDD-001"]
+    stamp = NOW.isoformat()
+    queries = plan_cover_lookups(wanted, works, {"AAA": stamp}, now=NOW)
+    assert terms(queries) == [("AAA", True), ("CCC-001", False)], "为收录关系翻过的品番, 为封面还要再翻"
+    assert [query.mark for query in queries] == ["covers:AAA", "covers:CCC-001"]
+    looked = {"covers:AAA": stamp, "covers:AAA-001": stamp}
+    assert terms(plan_cover_lookups(wanted, works, looked, now=NOW, held={"CCC-001"})) == [
+        ("AAA-002", False),
+        ("AAA-003", False),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_store_adds_covers_to_an_old_file_and_keeps_known_ones(tmp_path: Path) -> None:
+    path = tmp_path / COMPILATION_DB_NAME
+    with closing(sqlite3.connect(path)) as old:
+        old.execute(
+            "CREATE TABLE avbase_works (key TEXT NOT NULL, prefix TEXT NOT NULL, number TEXT NOT NULL,"
+            " title TEXT NOT NULL, release TEXT, actors TEXT NOT NULL, children TEXT NOT NULL, parents TEXT NOT NULL,"
+            " fetched_at TEXT NOT NULL, PRIMARY KEY (key, prefix)) WITHOUT ROWID"
+        )
+        old.execute("INSERT INTO avbase_works VALUES ('aaa1', '', 'AAA-1', '', NULL, '[]', '[]', '[]', '2026-01-01')")
+        old.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+        old.execute("INSERT INTO state VALUES ('archive_cursor', '9')")
+        old.commit()
+    assert await stored_covers(tmp_path, "AAA-001") == []
+    subject = CompilationStore(path)
+    assert [work.covers for work in await subject.load_works()] == [None]
+    assert await subject.get_state("archive_cursor") is None, "留存的网页从头再读"
+    await subject.put_works([AvbaseWork("AAA-1", "", "旧标题", fetched_at="2025-01-01", covers=("early",))])
+    assert [(work.title, work.covers) for work in await subject.load_works()] == [("", ("early",))], "只补封面"
+    await subject.mark_offered({1: ("early",), 2: ("x",)})
+    await defer_offer(tmp_path, 1)
+    assert await subject.cover_offers() == {1: None, 2: ("x",)}, "一时没下到的先等着"
+    with closing(sqlite3.connect(path)) as raw:
+        raw.execute("UPDATE cover_offers SET offered_at='2025-01-01T00:00:00+00:00'")
+        raw.commit()
+    assert await subject.cover_offers() == {2: ("x",)}, "隔一天再排"
+    other = "https://img.example.com/a.jpg"
+    await run_lookups(
+        FakeClient({"AAA-001": page("AAA-1", covers=[DUGA, other, DUGA])}),  # type: ignore[arg-type]
+        subject,
+        [Query("AAA-001", frozenset({"aaa1"}), mark="covers:AAA-001")],
+        limit=5,
+    )
+    assert [work.covers for work in await subject.load_works()] == [(DUGA,)]
+    assert list(await subject.lookups()) == ["covers:AAA-001"]
+    await subject.put_works([AvbaseWork("AAA-1", "", fetched_at="2099-01-01")])
+    await subject.close()
+    assert await stored_covers(tmp_path, "AAA-001") == [DUGA]
+    assert await stored_covers(tmp_path, "AAA-002") == []
 
 
 class FakeCursor:

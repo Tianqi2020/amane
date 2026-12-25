@@ -9,6 +9,8 @@ import pytest
 from sqlmodel import select
 
 from amane.aggregate.stale import IDENTITY_MARK
+from amane.compilation.avbase import AvbaseWork
+from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
 from amane.db.models import Resource
@@ -95,6 +97,7 @@ class _Env:
     def __init__(self, handler: ScrapeHandler, factory: _Factory, translator: _Translator, repo: Repository) -> None:
         self.handler, self.factory, self.translator, self.repo = handler, factory, translator, repo
         self.materialized = 0
+        self.duga_covers: list[str] = []
         self.gone: set[str] = set()
         """下不到的封面地址 (已下架): 物化照样把它留在候选里, 但资源表没有行."""
 
@@ -134,8 +137,9 @@ def _env(repo: Repository, store: ResourceStore, monkeypatch: pytest.MonkeyPatch
         repo,
     )
 
-    async def fake_materialize(posters: list[str], thumbs: list[str], trailers: list[str], *_: Any, **__: Any) -> Any:
+    async def fake_materialize(posters: list[str], thumbs: list[str], trailers: list[str], *_: Any, **kw: Any) -> Any:
         env.materialized += 1
+        env.duga_covers = list(kw["duga_covers"])
         local = [f"local:{u}" for u in thumbs]
         async with repo._session() as session:  # 下到的图在资源表有行 (完整度据此判封面真下到了没有)
             for url in local:
@@ -399,3 +403,22 @@ async def test_partial_rescrape_of_an_unscraped_number_fails(
     assert await repo.get_metadata_by_number("MIDV-123") is None
     await env.run()
     assert env.calls() == {"javdb": 1}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_image_part_gets_the_duga_cover_found_by_the_compilation_lookup(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """合集识别补查存下的 DUGA 封面交给物化去比对, 不为它请求来源站."""
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("javdb title", thumb="http://a/1.jpg"))
+    await env.run()
+    assert env.duga_covers == []
+    cover = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+    found = CompilationStore(resource_store.data_dir / COMPILATION_DB_NAME)
+    await found.put_works([AvbaseWork("MIDV-123", "", covers=(cover,))])
+    await found.close()
+    env.reset()
+
+    await env.run(parts={P.images}, use_cache=FULL)
+
+    assert (env.calls(), env.materialized, env.duga_covers) == ({"javdb": 0}, 1, [cover])

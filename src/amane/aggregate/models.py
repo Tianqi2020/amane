@@ -131,6 +131,8 @@ class AggregatedMetadata:
     poster_fallback: dict[str, str] = field(default_factory=dict)
     """降级站 (同作品、不同商品) 的海报地址 -> 来源站键: 别的站有封面所以 ``poster_urls`` 留空等物化裁切时, 把降级站的海报留作
     物化的最后候选 (裁切没成功或关了 ``crop_poster`` 才用, 见 ``materialize_images``). 不在 ``item_sources`` 里, 真用上了才由刮削记入."""
+    duga_covers: list[str] = field(default_factory=list)
+    """(fork) 快照里的 DUGA 封面地址 (``media/duga_cover``, 刮削处理器填): 不进 ``thumb_urls`` 候选, 物化时与挑出的封面是同一张且更大才换上."""
 
 
 @dataclass

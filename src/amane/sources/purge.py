@@ -14,7 +14,7 @@
 ``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
 ``resource_fetches`` 同理按 (网址, 方法): 每个网址最新的一条 GET、最新的一条 HEAD 和最新的一条 PEEK (读尺寸, 当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
 进回收包一并清 (``purge_log.resource_fetches`` 记条数; 它不引用原文, 第二层也不引用它, 所以没有「在用」判断).
-``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``restore`` / ``expire``), 都只追加.
+``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``dedupe`` / ``restore`` / ``expire``), 都只追加.
 
 回收包 ``data/archive/purged-<UTC 时间>.tar.zst`` (tar 外层 zstd, Python 3.14 标准库):
 
@@ -51,7 +51,7 @@ import os
 import re
 import sqlite3
 import tarfile
-from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Iterable, Iterator, Sequence
 from compression import zstd
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -63,6 +63,8 @@ from pydantic import BaseModel, Field
 
 from ..config.manager import SourcesPurgeScope
 from ..lineage import append_only as ao
+from . import purge_dedupe
+from .purge_dedupe import PageDedupeExpectation, PageDedupeReport
 from .store import (
     FETCH_ATTEMPTS,
     PAGE_FETCHES,
@@ -87,6 +89,10 @@ PACKAGE_FORMAT = 1
 ACTION_PURGE = "purge"
 ACTION_RESTORE = "restore"
 ACTION_EXPIRE = "expire"
+ACTION_DEDUPE = "dedupe"
+"""清重复页面记录 (``sources/purge_dedupe.py``): 回收包、还原、到期与 ``purge`` 同一套."""
+_PACKAGED_ACTIONS = (ACTION_PURGE, ACTION_DEDUPE)
+"""留下回收包的动作 (能还原、会到期)."""
 DECIDED_USER = "user"
 DECIDED_AUTO = "auto"
 BLOCKED_TEST_MODE = "test_mode"
@@ -195,6 +201,7 @@ class PurgePackage(BaseModel):
 
     id: int
     created_at: str
+    action: Literal["purge", "dedupe"] = Field(default="purge", description="purge 保留期清理 / dedupe 清重复页面记录")
     status: Literal["available", "restored", "expired", "missing"] = Field(
         description="available 可还原 / restored 已还原 / expired 已到期删除 / missing 包文件不在了"
     )
@@ -223,6 +230,9 @@ class RestoreReport(BaseModel):
     resource_fetches: int = 0
     skipped: int = Field(default=0, description="行 id 已存在而跳过的条数 (含原文已在库里的)")
     skipped_ids: dict[str, list[int]] = Field(default_factory=dict, description="跳过的行 id, 每张表最多列 50 个")
+    skipped_missing_snapshot: int = Field(
+        default=0, description="``skipped`` 里因所属快照已不在而没插回的页面记录数 (只出现在重复页面记录的包)"
+    )
     superseded_on_restore: list[int] = Field(
         default_factory=list,
         description="还原时同键已有当前行, 因而还原成「被现在的当前行取代」的快照 id (原先是当前行, 见 ``purge_scope = all``)",
@@ -660,22 +670,26 @@ class SourcesPurger:
         self,
         conn: aiosqlite.Connection,
         plan: _Plan,
-        report: PurgeReport,
+        report: PurgeReport | PageDedupeReport,
         final: Path,
         part: Path,
         *,
         now: datetime,
         cutoff: datetime,
-        scope: SourcesPurgeScope,
+        scope: SourcesPurgeScope | str,
         decided_by: str,
+        recheck: Callable[[], Awaitable[None]] | None = None,
+        delete: Callable[[str], Coroutine[Any, Any, int]] | None = None,
     ) -> int:
         """打包 -> 校验 -> 落盘改名 -> 删行. 改名之前任何失败只删 ``.part``; 改名之后任何异常 (含取消) 都不删包, 除非回滚后确认
-        ``purge_log`` 里没有它 (``_discard_unlogged_package``)."""
+        ``purge_log`` 里没有它 (``_discard_unlogged_package``).
+
+        ``recheck`` / ``delete`` 给出时替换「复核第二层」与「写记录、删行」两步 (清重复页面记录用), 其余步骤与保证不变."""
         renamed = False
         try:
             digest = await self._write_package(conn, plan, part, now=now, cutoff=cutoff, scope=scope)
             await self._verify_package(part, plan)
-            await self._recheck_lineage(plan)
+            await (recheck() if recheck else self._recheck_lineage(plan))
             try:
                 await asyncio.to_thread(_fsync_file, part)
             except OSError as exc:
@@ -690,7 +704,10 @@ class SourcesPurger:
                 report.archive_bytes = await asyncio.to_thread(_package_size, final)
             except OSError:
                 logger.warning("sources purge: package size unreadable", package=final.name, exc_info=True)
-            return await self._delete_shielded(conn, plan, report, final, digest, now=now, decided_by=decided_by)
+            if delete is not None:
+                return await _shielded(delete(digest))
+            assert isinstance(report, PurgeReport)
+            return await _shielded(self._delete_rows(conn, plan, report, final, digest, now=now, decided_by=decided_by))
         except BaseException:
             with suppress(OSError):
                 part.unlink(missing_ok=True)
@@ -706,28 +723,6 @@ class SourcesPurger:
             raise PurgeAborted(
                 f"清理期间第二层新引用了 {len(clash)} 份要清的快照, 本次中止 (没有删任何数据), 请稍后重试"
             )
-
-    async def _delete_shielded(
-        self,
-        conn: aiosqlite.Connection,
-        plan: _Plan,
-        report: PurgeReport,
-        package: Path,
-        digest: str,
-        *,
-        now: datetime,
-        decided_by: str,
-    ) -> int:
-        """「写记录、删行、提交」包进 ``asyncio.shield``: 提交可能已在 aiosqlite 线程里完成, 这时协程被取消不能让它半途而废.
-        被取消时等它提交或回滚完再往外抛 (写入锁一直持着, 别的写入不会穿插进这条连接的事务)."""
-        task = asyncio.ensure_future(
-            self._delete_rows(conn, plan, report, package, digest, now=now, decided_by=decided_by)
-        )
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await _wait_quietly(task)
-            raise
 
     async def _discard_unlogged_package(self, conn: aiosqlite.Connection, package: Path) -> None:
         """改名之后出了异常: 只有 ``purge_log`` 里确实没有这个包名 (行没删成), 才删包; 查不了就留着 (包只多不少, 不会丢数据)."""
@@ -760,7 +755,7 @@ class SourcesPurger:
         *,
         now: datetime,
         cutoff: datetime,
-        scope: SourcesPurgeScope,
+        scope: SourcesPurgeScope | str,
     ) -> str:
         """写包到 ``part`` 并返回整个包文件的 sha256."""
         try:
@@ -921,6 +916,118 @@ class SourcesPurger:
             raise
         return purge_id
 
+    # ---- 重复页面记录 (清单与核对见 ``purge_dedupe``) ----
+
+    async def preview_page_duplicates(self) -> PageDedupeReport:
+        """只读预览: 有多少重复页面记录、涉及几份快照、样例几条. 来源库文件还不存在时给 0, 不建库."""
+        blocked = BLOCKED_TEST_MODE if await self._test_mode_active() else None
+        if not (await asyncio.to_thread(self._files_exist))[0]:
+            return PageDedupeReport(dry_run=True, blocked=blocked, ids_digest=purge_dedupe.ids_digest([]))
+        conn = await self._store.connection()
+        ids, snapshots = await purge_dedupe.find_duplicates(conn)
+        return PageDedupeReport(
+            dry_run=True,
+            blocked=blocked,
+            page_fetches=len(ids),
+            snapshots=snapshots,
+            ids_digest=purge_dedupe.ids_digest(ids),
+            samples=await purge_dedupe.sample_rows(conn, ids),
+        )
+
+    async def dedupe_pages(self, *, expect: PageDedupeExpectation, decided_by: str = DECIDED_USER) -> PageDedupeReport:
+        """清掉重复页面记录 (整行进回收包, 可还原). 写入锁里重算清单, 与预览对不上抛 ``PurgeMismatch``; 要删的行过不了
+        ``purge_dedupe.blocker`` 抛 ``PurgeAborted``. 两种情况都什么也不删. 原文库与快照不动."""
+        if await self._test_mode_active():
+            raise PurgeRefused("测试模式开着, 不清理来源库历史")
+        conn = await self._store.connection()
+        async with self._store.write_lock:
+            if await self._test_mode_active():
+                raise PurgeRefused("测试模式开着, 不清理来源库历史")
+            ids, snapshots = await purge_dedupe.find_duplicates(conn)
+            id_digest = purge_dedupe.ids_digest(ids)
+            if len(ids) != expect.page_fetches or id_digest != expect.ids_digest:
+                raise PurgeMismatch(
+                    f"预览之后数据变了 (预览 {expect.page_fetches} 行, 现在重算是 {len(ids)} 行), 没有删任何数据, 请重新预览"
+                )
+            report = PageDedupeReport(
+                dry_run=False,
+                page_fetches=len(ids),
+                snapshots=snapshots,
+                ids_digest=id_digest,
+                samples=await purge_dedupe.sample_rows(conn, ids),
+            )
+            if not ids:
+                return report
+
+            async def check() -> None:
+                reason = await purge_dedupe.blocker(conn, ids)
+                if reason:
+                    raise PurgeAborted(f"本次中止, 没有删任何数据: {reason}")
+
+            await check()  # 打包前先核对一遍: 过不了就不必写包
+            plan = _Plan()
+            plan.page_fetch_ids = ids
+            now = self._clock()
+            archive_dir = self._archive()
+            try:
+                await asyncio.to_thread(archive_dir.mkdir, parents=True, exist_ok=True)
+            except OSError as exc:
+                raise PurgeAborted(f"回收包目录建不了, 没有删任何数据: {exc}") from exc
+            final = self._unique_package_path(archive_dir, now)
+            self._inflight.add(final.name)
+            try:
+                report.purge_id = await self._package_and_delete(
+                    conn,
+                    plan,
+                    report,
+                    final,
+                    final.with_name(final.name + ".part"),
+                    now=now,
+                    cutoff=now,
+                    scope=ACTION_DEDUPE,
+                    decided_by=decided_by,
+                    recheck=check,
+                    delete=lambda sha: self._delete_duplicates(conn, ids, final.name, sha, check, decided_by),
+                )
+            finally:
+                self._inflight.discard(final.name)
+            report.archive_path = final.name
+        logger.info(
+            "sources duplicate pages removed",
+            purge_id=report.purge_id,
+            page_fetches=report.page_fetches,
+            archive=report.archive_path,
+            decided_by=decided_by,
+        )
+        return report
+
+    async def _delete_duplicates(
+        self,
+        conn: aiosqlite.Connection,
+        ids: Sequence[int],
+        package: str,
+        digest: str,
+        check: Callable[[], Awaitable[None]],
+        decided_by: str,
+    ) -> int:
+        """一个事务: 写 ``purge_log`` -> 再核对一次 (写过记录后已持有 SQLite 写锁, 别的进程改不了) -> 删行."""
+        try:
+            purge_id = await ao.append_row(
+                conn,
+                PURGE_LOG,
+                {"action": ACTION_DEDUPE, "page_fetches": len(ids), "archive_path": package, "archive_sha256": digest},
+                source="purge",
+                decided_by=decided_by,
+                commit=False,
+            )
+            await check()
+            await delete_by_ids(conn, ((PAGE_FETCHES, ids),))
+            await conn.commit()
+        except BaseException:
+            await conn.rollback()
+            raise
+        return purge_id
+
     # ---- 回收包列表 / 还原 / 到期 ----
 
     async def list_purges(self, *, trash_retention_days: int) -> list[PurgePackage]:
@@ -935,7 +1042,7 @@ class SourcesPurger:
         out: list[PurgePackage] = []
         archive_dir = self._archive()
         for row in rows:
-            if row["action"] != ACTION_PURGE:
+            if row["action"] not in _PACKAGED_ACTIONS:
                 continue
             after = follow.get(int(row["id"]), {})
             path = archive_dir / row["archive_path"] if row["archive_path"] else None
@@ -957,6 +1064,7 @@ class SourcesPurger:
                 PurgePackage(
                     id=int(row["id"]),
                     created_at=row["created_at"],
+                    action=row["action"],
                     status=status,
                     archive_path=row["archive_path"],
                     archive_exists=exists,
@@ -1011,7 +1119,7 @@ class SourcesPurger:
         conn = await self._store.connection()
         async with self._store.write_lock:
             rows = await ao.history_rows(conn, PURGE_LOG)
-            entry = next((r for r in rows if r["id"] == purge_id and r["action"] == ACTION_PURGE), None)
+            entry = next((r for r in rows if r["id"] == purge_id and r["action"] in _PACKAGED_ACTIONS), None)
             if entry is None:
                 raise PurgeNotFound(f"没有这条清理记录: {purge_id}")
             for row in rows:
@@ -1041,7 +1149,9 @@ class SourcesPurger:
                 try:
                     # 注意: 原文 (原文库) 在 _restore_stream 里是分批先提交的, 主库的行事务在后面才提交; 若中途失败主库回滚,
                     # 已放回原文库的原文会成为孤儿原文. 下次保留期清理会把孤儿原文带走; 代价只是 restore 报告里的 pages 数会偏高.
-                    await self._restore_stream(conn, stream, report, _iso(self._clock()))
+                    await self._restore_stream(
+                        conn, stream, report, _iso(self._clock()), dedupe=entry["action"] == ACTION_DEDUPE
+                    )
                     await ao.append_row(
                         conn,
                         PURGE_LOG,
@@ -1084,7 +1194,13 @@ class SourcesPurger:
         return report
 
     async def _restore_stream(
-        self, conn: aiosqlite.Connection, stream: Iterator[_PackageItem], report: RestoreReport, restored_at: str
+        self,
+        conn: aiosqlite.Connection,
+        stream: Iterator[_PackageItem],
+        report: RestoreReport,
+        restored_at: str,
+        *,
+        dedupe: bool = False,
     ) -> None:
         """逐个成员把包里的东西放回: 行进同一个未提交的事务, 原文分批放回原文库."""
         pending: list[dict[str, Any]] = []
@@ -1108,6 +1224,11 @@ class SourcesPurger:
                 if len(pending) >= _PAGE_BATCH:
                     await flush()
                 continue
+            if dedupe and item.rows:  # 去重包不带快照: 快照已经不在的页面记录不插回
+                kept = await purge_dedupe.with_snapshot(conn, item.rows)
+                report.skipped += len(item.rows) - len(kept)
+                report.skipped_missing_snapshot += len(item.rows) - len(kept)
+                item.rows = kept
             assert item.table is not None
             inserted_rows, skipped_ids = await self._insert_rows(conn, item.table, item.rows)
             if item.table in (SNAPSHOTS, RESOURCE_FETCHES):
@@ -1188,7 +1309,7 @@ class SourcesPurger:
             rows = await ao.history_rows(conn, PURGE_LOG)
             done = {int(r["ref_id"]) for r in rows if r["action"] == ACTION_EXPIRE and r["ref_id"] is not None}
             for row in rows:
-                if row["action"] != ACTION_PURGE or row["id"] in done:
+                if row["action"] not in _PACKAGED_ACTIONS or row["id"] in done:
                     continue
                 created: datetime = datetime.fromisoformat(row["created_at"])
                 if created + timedelta(days=trash_retention_days) > now:
@@ -1256,8 +1377,10 @@ class SourcesPurger:
 
 def _restore_note(report: RestoreReport) -> str | None:
     parts: list[str] = []
-    if report.skipped:
+    if report.skipped > report.skipped_missing_snapshot:
         parts.append("冲突跳过: " + json.dumps(report.skipped_ids, ensure_ascii=False))
+    if report.skipped_missing_snapshot:
+        parts.append(f"快照已不在, 未插回页面记录 {report.skipped_missing_snapshot} 条")
     if report.superseded_on_restore:
         parts.append("同键已有当前行, 还原成被取代的快照 id: " + json.dumps(report.superseded_on_restore))
     return "; ".join(parts) or None
@@ -1266,6 +1389,17 @@ def _restore_note(report: RestoreReport) -> str | None:
 def _chunks_of[T](items: Sequence[T], size: int) -> Iterable[Sequence[T]]:
     for start in range(0, len(items), size):
         yield items[start : start + size]
+
+
+async def _shielded(delete: Coroutine[Any, Any, int]) -> int:
+    """「写记录、删行、提交」包进 ``asyncio.shield``: 提交可能已在 aiosqlite 线程里完成, 这时协程被取消不能让它半途而废.
+    被取消时等它提交或回滚完再往外抛 (写入锁一直持着, 别的写入不会穿插进这条连接的事务)."""
+    task = asyncio.ensure_future(delete)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await _wait_quietly(task)
+        raise
 
 
 async def _wait_quietly[T](task: asyncio.Future[T]) -> None:

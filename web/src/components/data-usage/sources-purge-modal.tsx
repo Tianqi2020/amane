@@ -25,6 +25,7 @@ import {
 import type { PurgePackage, PurgeReport, RestoreReport } from "@/client/types.gen";
 import { SettingsLink } from "@/components/common/settings-link";
 import { SortableTh } from "@/components/common/sortable-th";
+import { PageDedupeSection } from "@/components/data-usage/page-dedupe-section";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
@@ -57,6 +58,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
   const [done, setDone] = useState<PurgeReport | null>(null);
   const [restored, setRestored] = useState<RestoreReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deduping, setDeduping] = useState(false);
 
   const packages = useQuery({ ...listSourcePurgesOptions(), enabled: opened });
   // 清除记录一次取全 (弹窗里的小表): 前端排序; 「内容」按清掉的字节数排, 「状态」按显示的文字排
@@ -140,7 +142,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
     });
   }
 
-  const busy = purgeMutation.isPending || restoreMutation.isPending;
+  const busy = purgeMutation.isPending || restoreMutation.isPending || deduping;
   const canPurge =
     preview != null &&
     preview.blocked == null &&
@@ -158,6 +160,11 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
           </Text>
         </Table.Td>
         <Table.Td>
+          {entry.action === "dedupe" ? (
+            <Text size="xs" fw={600}>
+              {t("sourcesPurge.duplicates.title")}
+            </Text>
+          ) : null}
           <Text size="xs">{counts(entry)}</Text>
           <Text size="xs" c="dimmed">
             {formatFileSize(entry.bytes)}
@@ -351,16 +358,30 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                 })}
               </Text>
             ) : null}
-            {(restored.skipped ?? 0) > 0 ? (
+            {(restored.skipped ?? 0) > (restored.skipped_missing_snapshot ?? 0) ? (
               <Text size="xs" c={toneColor("warning")}>
                 {t("sourcesPurge.restoredSkipped", {
-                  value: restored.skipped,
+                  value: (restored.skipped ?? 0) - (restored.skipped_missing_snapshot ?? 0),
                   detail: JSON.stringify(restored.skipped_ids),
+                })}
+              </Text>
+            ) : null}
+            {(restored.skipped_missing_snapshot ?? 0) > 0 ? (
+              <Text size="xs" c={toneColor("warning")}>
+                {t("sourcesPurge.restoredMissingSnapshot", {
+                  value: restored.skipped_missing_snapshot,
                 })}
               </Text>
             ) : null}
           </Alert>
         ) : null}
+
+        <Divider label={t("sourcesPurge.duplicates.title")} labelPosition="left" />
+        <PageDedupeSection
+          disabled={busy}
+          retentionDays={packages.data?.trash_retention_days}
+          onBusyChange={setDeduping}
+        />
 
         <Divider label={t("sourcesPurge.packages")} labelPosition="left" />
         {(packages.data?.unrecorded_packages?.length ?? 0) > 0 ? (

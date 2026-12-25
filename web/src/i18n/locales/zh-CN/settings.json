@@ -924,6 +924,44 @@
               "jp": "只用日本出口",
               "non_jp": "只用非日本出口"
             }
+          },
+          "accounts": {
+            "label": "其他账号",
+            "description": "这个站的其他账号; 站点自己的 Cookie、登录和出口是主账号",
+            "$": {
+              "enabled": {
+                "label": "启用",
+                "description": "关闭后这个账号不再用于刮削, 也不再检查登录"
+              },
+              "exits": {
+                "label": "出口",
+                "description": "这个账号固定用的出口, 登录窗口也走它. 一个账号对应一个 IP: 不要和主账号或别的账号选同一个"
+              },
+              "cookie": {
+                "label": "Cookie",
+                "description": "登录后自动保存, 也可以导入. 没有登录 Cookie 的账号不会用于刮削"
+              },
+              "cookie_expires": {
+                "label": "Cookie 过期时间",
+                "description": "由「导入 Cookie」写入, 不在界面编辑"
+              },
+              "login_username": {
+                "label": "登录用户名",
+                "description": "登录窗口自动填写用; 只在点「登录」时使用"
+              },
+              "login_password": {
+                "label": "登录密码",
+                "description": "登录窗口自动填写用; 只在点「登录」时使用"
+              },
+              "hourly_limit": {
+                "label": "每小时请求上限",
+                "description": "只算这个账号的请求; 留空 = 和主账号的设置相同, 0 = 不限"
+              },
+              "daily_limit": {
+                "label": "每天请求上限",
+                "description": "只算这个账号的请求; 留空 = 和主账号的设置相同, 0 = 不限"
+              }
+            }
           }
         },
         "tags": {
@@ -4688,7 +4726,8 @@
       },
       "missingCredentials": "请先在上面填写用户名和密码并保存",
       "suspended": "账号被站点临时停用, 期间不能登录",
-      "startFailed": "无法打开登录窗口"
+      "startFailed": "无法打开登录窗口",
+      "unknownExit": "这个账号选的出口不在代理池里, 请先改好并保存"
     },
     "test": {
       "loggedIn": "已登录 (页面出现标记 {{marker}})",
@@ -4700,7 +4739,8 @@
       "noMarker": "无法判断: 页面里没有找到登录标记 (站点页面可能已改版)",
       "suspended": "账号停用到 {{until}}, 届时自动恢复；本次没有发请求, 期间重新导入 Cookie 无效",
       "sent": "本次请求带上的 Cookie: {{names}}"
-    }
+    },
+    "accountDisabled": "这个账号已停用, 先启用并保存"
   },
   "restartPending": {
     "banner": "有 {{count}} 项设置要重启后才生效: {{names}}",
@@ -4886,7 +4926,8 @@
       "exitSite": "站点代理",
       "exitGlobal": "全局代理",
       "exitDirect": "直连"
-    }
+    },
+    "emptyAccount": "还没有选出口: 按直连处理"
   },
   "surfshark": {
     "pickPlaceholder": "按国家或城市搜索",
@@ -5011,5 +5052,14 @@
     "wholePage": "这一页的全部设置",
     "found": "找到 {{count}} 项",
     "more": "还有 {{count}} 项"
+  },
+  "siteAccounts": {
+    "title": "其他账号",
+    "hint": "有多个账号时在这里添加. 每次刮削用其中一个空闲的账号, 各账号用自己的出口, 间隔和请求数分开算. 加好后在上面的表里单独占一行: 先选好出口, 再填账号密码并登录, 或导入 Cookie.",
+    "name": "账号名 (如 b)",
+    "add": "添加账号",
+    "badName": "只能用小写字母、数字、_ 和 -, 以字母或数字开头",
+    "duplicate": "已经有这个账号了",
+    "remove": "删除这个账号"
   }
 }

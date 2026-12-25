@@ -75,14 +75,20 @@ def strip_marks(value: object) -> object:
 
 
 def comparable_payload(value: object) -> object:
-    """**只用于比较** (不改正文、不改哈希): 去掉标记键, 并把 ``source_url`` 换成规范化后的网址 (去跟踪参数, 见 ``normalize_detail_url``).
+    """**只用于比较** (不改正文、不改哈希): 去掉标记键与 ``same_number_check`` 记号, 并把 ``source_url`` 换成规范化后的网址 (去跟踪参数, 见 ``normalize_detail_url``).
 
     规范化上线前写进库的快照, ``source_url`` 还带 ``i3_ord`` 之类的跟踪参数; 上线后第一次重刮, 新快照的网址已规范化, 内容其实没变,
     不能因此判成 ``overwritten`` 再归档一遍, 回填去重也按这个口径比."""
     stripped = strip_marks(value)
+    if isinstance(stripped, Mapping) and _CHECK_NOTE in stripped:  # (fork) 核对记号不是来源给的内容
+        stripped = {key: item for key, item in stripped.items() if key != _CHECK_NOTE}
     if isinstance(stripped, Mapping) and isinstance(stripped.get("source_url"), str):
         return {**stripped, "source_url": normalize_detail_url(stripped["source_url"])}
     return stripped
+
+
+_CHECK_NOTE = "same_number_check"
+"""(fork) ``MediaMetadata.same_number_check``: 「这份是知道文件时长时取的」的记号."""
 
 
 def comparable_sha256(value: object) -> str:

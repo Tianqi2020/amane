@@ -111,7 +111,9 @@
     "reserved": "暂不接入",
     "upstream_newer": "有新版",
     "upstream_latest": "已是最新",
-    "upstream_unknown": "没查到"
+    "upstream_unknown": "没查到",
+    "account_unused": "没登录",
+    "account_exit_missing": "出口无效"
   },
   "reason": {
     "guest_mode": "没配登录 Cookie, 以游客身份访问, 站点会限次。",
@@ -142,7 +144,9 @@
     "auth_failed": "服务器拒绝了 API Key (HTTP 401 / 403), 请检查密钥和权限。",
     "upstream_newer": "官方已发布 v{{latest}}。点「复制更新请求」发到项目聊天, 由大模型合并、测试并开 PR。",
     "upstream_latest": "官方最新版就是 v{{latest}}。",
-    "upstream_unknown": "没查到官方的最新版 (连不上 GitHub), 稍后自动再查。"
+    "upstream_unknown": "没查到官方的最新版 (连不上 GitHub), 稍后自动再查。",
+    "account_unused": "还没登录, 暂不用于刮削。先选好出口, 再登录或导入 Cookie。",
+    "account_exit_missing": "选的出口不在代理池里或已停用, 暂不用于刮削。点「修改」重选出口。"
   },
   "action": {
     "login": "登录",
@@ -178,7 +182,8 @@
     "missingCredentials": "先在设置里填账号和密码",
     "suspended": "账号正被站点临时限制, 期间不能登录",
     "browserBusy": "浏览器正被占用, 稍后再试",
-    "loginOpened": "登录窗口已打开, 在窗口里完成登录 / 验证"
+    "loginOpened": "登录窗口已打开, 在窗口里完成登录 / 验证",
+    "unknownExit": "这个账号选的出口不在代理池里, 请先改好并保存"
   },
   "alert": {
     "topbar_other": "有 {{count}} 项需要处理",

@@ -14,15 +14,17 @@ from ...db.repository import Repository
 from ...enums import MetadataField
 from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
+from ...lineage.first_layer import snapshot_sha  # (fork)
 from ...lineage.recorder import BARRED_STATES, site_state
 from ...lineage.rule_changes import rule_change_statuses
 from ...lineage.site_gaps import GAP_STATES, list_site_gaps
-from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS, payload_sha256
+from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS
 from ...lineage.trace import TraceQuery, selfcheck, trace
 from ...parsing import ContentType
 from ...release_version.detect import usable_snapshots
 from ...release_version.service import load_file_facts
 from ...scheduler.interactive import interactive_priority
+from ...sources import runtime as sources_runtime  # (fork)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.lineage import (
     GapState,
@@ -152,6 +154,7 @@ async def lineage_rule_changes(repo: RepoDep, runtime: RuntimeDep) -> RuleChange
                 note=s.change.note,
                 total=s.total,
                 pending=s.pending,
+                paused=s.paused,
             )
             for s in statuses
         ]
@@ -202,7 +205,9 @@ async def lineage_site_gaps_rescrape(
     站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``). 账号被临时停用期间直接拒绝 (409).
     """
     session = runtime.sessions.get(req.site) if runtime.sessions is not None else None
-    if runtime.sessions is not None and runtime.sessions.suspension(req.site) is not None:  # 到期后不再拒绝
+    if runtime.sessions is not None and runtime.sessions.open_accounts(req.site):
+        session = None  # (fork) 多账号站: 还有账号能用就不拒绝
+    elif runtime.sessions is not None and runtime.sessions.suspension(req.site) is not None:  # 到期后不再拒绝
         raise HTTPException(
             status_code=409,
             detail=f"{req.site} 账号被站点临时停用 (恢复时间前不请求, 重新导入 Cookie 无效): 等到期自动恢复",
@@ -275,7 +280,7 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
             value = json.loads(raw) if raw is not None else None
         except ValueError:
             value = raw
-        verdict = verdict_of.get(row["source_key"] or "")
+        verdict = verdict_of.get(row["item_group"] or row["source_key"] or "")
         fields.append(
             LineageFieldSource(
                 field=row["field"],
@@ -425,7 +430,7 @@ async def lineage_choose_source(
         MetadataField(req.field),
         req.site,
         value,
-        payload_sha256=payload_sha256(snapshot),
+        payload_sha256=await snapshot_sha(sources_runtime.get_store(), meta, req.site),
         keep_locked=req.keep_locked,
     )
     if updated is None:

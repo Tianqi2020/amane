@@ -835,7 +835,7 @@ class PagesCheckItemRow(BaseModel):
 
 class SourcesPagesCheckResult(BaseModel):
     type: Literal[TaskType.SOURCES_PAGES_CHECK] = TaskType.SOURCES_PAGES_CHECK
-    totals: dict[str, int] = Field(default_factory=dict, description="五类各多少")
+    totals: dict[str, int] = Field(default_factory=dict, description="各类多少 (影片与演员的缺页分开计)")
     by_site: dict[str, dict[str, int]] = Field(default_factory=dict, description="类别 -> 站点键 -> 数量")
     items: list[PagesCheckItemRow] = Field(
         default_factory=list, description="明细 (每类最多 500 条, 完整列表走接口分页)"
@@ -2470,6 +2470,8 @@ class CompilationSyncResult(BaseModel):
     """各种合集的部数."""
     links: int = 0
     tags_changed: int = 0
+    covers: int = 0
+    """找到 DUGA 大封面、排了重做图片的影片数."""
     skipped: str | None = None
 
 

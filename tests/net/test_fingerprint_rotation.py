@@ -145,12 +145,15 @@ async def test_fingerprint_only_challenge_does_not_pause_the_exit(monkeypatch: p
         name = "jp1"
         proxy = None
         rotates_fingerprint = True
-        plan = type("P", (), {"max_failovers": 0})()
+        plan = type("P", (), {"max_failovers": 0, "accounts": False})()
 
         def slot(self):  # type: ignore[no-untyped-def]
             return http_module.nullcontext()
 
         async def permit(self) -> None:
+            return
+
+        def confirm(self) -> None:
             return
 
         def ok(self) -> None:

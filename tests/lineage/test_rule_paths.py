@@ -40,6 +40,7 @@ def test_every_file_in_a_value_directory_is_a_rule_file_or_explicitly_excluded(d
 @pytest.mark.parametrize(
     "path",
     [
+        "src/amane/utils/plot_notices.py",
         "src/amane/handlers/scrape_cover.py",
         "src/amane/handlers/scrape_stills.py",
         "src/amane/handlers/scrape_parts.py",

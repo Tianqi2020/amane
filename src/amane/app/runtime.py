@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2 as httpx
 import structlog
 
+from ..account_keys import split_account_key  # (fork) 多账号
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
@@ -102,7 +103,9 @@ from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
 from ..net.cookie_import import registered_domain
 from ..net.corner_window import CornerWindowBackend, CornerWindowSettings
+from ..net.host_exclusive import HostExclusive
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
+from ..net.limiter_book import LIMITER_BOOK_KEY, LimiterBook  # (fork)
 from ..net.login_window import LoginWindowManager
 from ..net.proxied_egress import site_domains  # (fork) 经代理的站点域名不按本机解析判内网
 from ..net.proxy_pool import ExitHealth  # (fork) 代理池
@@ -115,7 +118,6 @@ from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
-from ..scheduler.site_hold import session_unavailable  # (fork)
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
@@ -129,6 +131,7 @@ if TYPE_CHECKING:
     from ..agent import AgentService
     from ..compilation.sound.service import SoundService
     from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
+    from ..config.manager import SiteAccount  # (fork)
     from ..connections.checks import ConnectionChecker
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
@@ -231,12 +234,15 @@ def build_network_stack(
                 site_urls[descriptor.id] = list(descriptor.urls)
                 plugin_rates[descriptor.id] = descriptor.rate_limit
 
+    if exit_health is None:
+        exit_health = ExitHealth()
     limiters = RateLimiters.from_config(
         hot.network.rate_limits,
         hot.scraping.site_config,
         site_urls,
         source_rates=plugin_rates,
         default_rate=hot.network.default_rate_limit,
+        book=exit_health.extra(LIMITER_BOOK_KEY, LimiterBook),  # (fork) 跨设置重建共用同一份限速
     )
     # 站点会话 (回写的 cookie、登录熔断) 跨热重载保留; 不传时是一份不持久化的临时仓库 (观测脚本等).
     if sessions is None:
@@ -247,10 +253,9 @@ def build_network_stack(
         login_names,
     )
     # (fork) 代理池: 不配置出口时为 None, WebClient 完全走原路径
-    if exit_health is None:
-        exit_health = ExitHealth()
     proxy_overrides = site_proxy_overrides(hot.scraping.site_config, site_urls, site_asset_domains)
     exit_router = build_exit_router(hot, site_urls, site_asset_domains, exit_health, limiters, proxy_overrides)
+    sessions.exit_wait = exit_router.account_wait if exit_router is not None else None  # (fork) 多账号
     web_client = WebClient(
         proxy=hot.network.proxy,
         proxy_overrides=proxy_overrides,
@@ -265,6 +270,8 @@ def build_network_stack(
         bucket_stats=exit_health.extra(BUCKET_STATS_KEY, BucketStats),  # (fork) 会话级, 跨热重载保留
         rate_headers=apply_rate_settings(exit_health.extra(RATE_HEADERS_KEY, RateHeaderTracker), hot.network),  # (fork)
         host_gate_actor_first=hot.network.host_gate_actor_first,
+        gate_scope=exit_health,  # (fork) 主机门跨设置重建共用
+        host_exclusive=exit_health.extra("host_exclusive", HostExclusive),  # (fork)
         challenge_rotations=hot.network.challenge_rotations,  # (fork)
         fingerprint_state=(data_dir / "fingerprints.json") if data_dir is not None else None,  # (fork)
         site_domains=site_domains(site_urls, site_asset_domains),  # (fork) 经代理时不按本机解析判内网的站点域名
@@ -343,13 +350,19 @@ def make_cookie_persister(
     """
 
     def persist(
-        site: str,
+        key: str,
         cookie: dict[str, str],
         expires: dict[str, float],
         expected: tuple[dict[str, str], dict[str, float]] | None,
     ) -> tuple[dict[str, str], dict[str, float]] | None:
-        current = config.hot.scraping.site_config.get(site)
-        if current is None:
+        site, account = split_account_key(key)  # (fork) 多账号站的其他账号写回它自己那一项
+
+        def saved() -> SiteConfig | SiteAccount | None:
+            entry = config.hot.scraping.site_config.get(site)
+            return entry.accounts.get(account) if entry is not None and account is not None else entry
+
+        whole, current = config.hot.scraping.site_config.get(site), saved()
+        if whole is None or current is None:
             return None
         if (
             expected is not None
@@ -360,13 +373,10 @@ def make_cookie_persister(
             != expected
         ):
             raise SettingsChanged
-        patch = {
-            "scraping": {
-                "site_config": {site: {**current.model_dump(mode="json"), "cookie": cookie, "cookie_expires": expires}}
-            }
-        }
-        config.update(patch)
-        stored = config.hot.scraping.site_config.get(site)
+        entry = {**whole.model_dump(mode="json")}
+        (entry if account is None else entry["accounts"][account]).update(cookie=cookie, cookie_expires=expires)
+        config.update({"scraping": {"site_config": {site: entry}}})
+        stored = saved()
         if stored is None:
             return None
         return {k: str(v) for k, v in stored.cookie.items()}, dict(stored.cookie_expires)
@@ -487,11 +497,12 @@ def unavailable_sites_of(
         held |= exit_health.paused_sites()
     if sessions is None:
         return held
-    wall = sessions.wall_clock()
     return held | {
         site
         for site, session in sessions.sessions().items()
-        if session_unavailable(session, wall) or (browser is not None and browser.paused(site))
+        # (fork) 多账号: 有一个账号能用就不算; 浏览器只给主账号用, 它暂停时别的账号照常
+        if not (usable := sessions.open_accounts(site))
+        or (usable == [session] and browser is not None and browser.paused(site))
     }
 
 
@@ -544,7 +555,7 @@ class AppRuntime:
     exit_health: ExitHealth | None = None
     """(fork) 代理池出口的冷却 / 不可达记录; 会话级, 热重载时复用同一实例 (见 ``net/proxy_pool.py``)."""
     login_windows: LoginWindowManager = field(default_factory=LoginWindowManager)
-    """站点「登录窗口」(用户点按钮才开的浏览器窗口); 进程级, 关闭时一并关掉."""
+    """站点「登录窗口」(程序自己的浏览器窗口); 进程级, 关闭时一并关掉."""
     forum: ForumHub | None = None
     """(fork) 论坛下载的进程内共用件 (浏览器配置目录的锁、登录状态记录、启动器); 论坛的登录窗口也经 ``login_windows`` (站点键 ``forum:x999x``)."""
     cloud115_repack: RepackService | None = None
@@ -1369,6 +1380,7 @@ def build_handlers(
             sources_store=sources_store,
             raw_page_store=raw_page_store,
             hot_source=hot_source,
+            resource_store=resource_store,
         ),
         TaskType.REVIEW_REJUDGE: ReviewRejudgeHandler(  # (fork)
             repo, hot, hot_source=hot_source, resource_store=resource_store

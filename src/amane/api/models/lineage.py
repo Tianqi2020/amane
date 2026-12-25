@@ -202,6 +202,8 @@ class RuleChangeItem(BaseModel):
     total: int
     pending: int | None
     """还没按新规则重跑过的对象数; 第二层不可用而判不出时为空. 判定口径与局限见 ``lineage.rule_changes``."""
+    paused: int = 0
+    """(fork) 暂停处理、重算会跳过的影片数; 不在 ``total`` / ``pending`` 里."""
 
 
 class RuleChangesResponse(BaseModel):

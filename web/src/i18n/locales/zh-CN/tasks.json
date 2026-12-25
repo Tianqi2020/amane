@@ -619,7 +619,8 @@
       "skipped": "已跳过: {{value}}",
       "stopped": "补查提前停止, 已用现有数据重算: {{value}}",
       "judged": "看了 {{films}} 部影片, 收录关系 {{links}} 条, 改了 {{tags}} 部的标签",
-      "lookup": "补查请求 {{requests}} 次, 取到 {{works}} 部作品, 还有 {{pending}} 个没查"
+      "lookup": "补查请求 {{requests}} 次, 取到 {{works}} 部作品, 还有 {{pending}} 个没查",
+      "covers": "{{films}} 部封面偏小的影片找到 DUGA 封面, 已排任务下载比对, 是同一张才换"
     },
     "javlibrarySync": {
       "skipped": "已跳过: {{value}}",
@@ -686,8 +687,9 @@
         "hash_only_unchanged": "只有哈希 (内容没变, 正常)",
         "hash_only_orphan": "只有哈希 (没有任何原文, 可补抓)",
         "lost": "声称存了原文却不在原文库",
-        "snapshot_no_page_observed": "实时快照没有页面 (爬虫漏截)",
-        "snapshot_no_page_backfill": "回填快照没有页面"
+        "snapshot_no_page_observed": "影片实时快照没有页面 (爬虫漏截)",
+        "snapshot_no_page_backfill": "影片回填快照没有页面",
+        "actor_snapshot_no_page": "演员快照没有页面 (只查要存页面的来源)"
       },
       "none": "没有发现问题",
       "withoutStore": "没接原文库, 无法核对",

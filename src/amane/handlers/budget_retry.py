@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from ..config.manager import HotSettings
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
-    from ..net.site_session import SessionStore
+    from ..net.site_session import SessionStore, SiteSession
 
 logger = structlog.get_logger(__name__)
 
@@ -132,18 +132,10 @@ class BudgetRetryScheduler:
         max_attempts = int(getattr(hot.scraping, "budget_retry_max_attempts", DEFAULT_MAX_ATTEMPTS))
         in_queue = await self._scrape_numbers_in_queue()
         total = 0
-        for site, session in sessions.sessions().items():
+        for site in sessions.sessions():
             wall = sessions.wall_clock()
-            limited = bool(session.hourly_limit or session.daily_limit)
-            if limited and session.budget_exhausted(wall):
-                continue  # 预算还是满的: 等下一轮
-            if session.circuit_open() or session.suspended_until is not None:
-                continue
-            free = (
-                room(session.budget_used(wall), session.hourly_limit, session.daily_limit)
-                if limited
-                else BATCH * REQUESTS_PER_FILM
-            )
+            # 多账号站把各个可用账号的余量加起来; 预算还是满的 (或停用 / 掉登录) 的账号这一轮不算
+            free = sum(self._room(account, wall) for account in sessions.open_accounts(site))
             count = min(BATCH, free // REQUESTS_PER_FILM)
             if count <= 0:
                 continue
@@ -218,6 +210,15 @@ class BudgetRetryScheduler:
     @staticmethod
     def _fold(number: str) -> str:
         return number.strip().upper()
+
+    @staticmethod
+    def _room(session: SiteSession, now: float) -> int:
+        """这个账号现在能给补抓的请求数; 停用 / 掉登录 / 预算用完为 0."""
+        if session.circuit_open() or session.suspended_until is not None or session.budget_exhausted(now):
+            return 0
+        if not (session.hourly_limit or session.daily_limit):
+            return BATCH * REQUESTS_PER_FILM
+        return room(session.budget_used(now), session.hourly_limit, session.daily_limit)
 
     @staticmethod
     def _exhausted(state: tuple[int, datetime, datetime], max_attempts: int, wall_now: datetime) -> bool:

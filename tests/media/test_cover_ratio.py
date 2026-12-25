@@ -845,3 +845,54 @@ async def test_failed_crop_after_all_posters_rejected_restores_the_tall_one_firs
     monkeypatch.setattr("amane.media.pipeline.crop_poster", lambda *a, **k: False)
     out = await _run(resource_store, tmp_path, sizes, _gate(reader))
     assert out.poster_urls == [OFFICIAL_P, DMM_P]
+
+
+DUGA_T = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("duga_size", "used"), [((1000, 672), True), ((800, 538), False), (None, False)])
+async def test_larger_duga_cover_replaces_the_picked_cover(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, duga_size, used
+):
+    """(fork) 挑出 DMM 封面后, 同一张更大的 DUGA 图换上来, 没有来源海报时海报从它裁; 不更大 / 下不到就照旧."""
+    monkeypatch.setattr("amane.media.duga_cover.worst_block_diff", lambda *_: 0.0)  # 假图是纯色的
+    sizes = {DMM_T: (800, 538), **({DUGA_T: duga_size} if duga_size else {})}
+    out = await materialize_images(
+        [],
+        [DMM_T],
+        [],
+        resource_store,
+        cast("WebClient", FakeClient(sizes)),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        ratio_gate=_gate(StubReader({DMM_T: (800, 538)}), thumb={DMM_T: "dmm"}, poster={}),
+        duga_covers=[DUGA_T],
+    )
+    cover = DUGA_T if used else DMM_T
+    assert out.thumb_urls == ([DUGA_T, DMM_T] if used else [DMM_T])
+    assert list(out.origins.values()) == [cover]
+    assert any(n.startswith(f"duga_cover:{'used' if used else 'rejected'}:") for n in out.ratio_notes["thumb_urls"])
+
+
+@pytest.mark.asyncio
+async def test_duga_cover_does_not_change_the_poster_choice(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """(fork) 来源海报和原封面一样高时照用来源海报: 换上更高的 DUGA 封面不让它变成「偏矮」而改走裁切."""
+    monkeypatch.setattr("amane.media.duga_cover.worst_block_diff", lambda *_: 0.0)
+    sizes = {DMM_T: (800, 538), DMM_P: (379, 538), DUGA_T: (1000, 672)}
+    out = await materialize_images(
+        [DMM_P],
+        [DMM_T],
+        [],
+        resource_store,
+        cast("WebClient", FakeClient(sizes)),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        ratio_gate=_gate(StubReader({DMM_T: (800, 538)}), thumb={DMM_T: "dmm"}, poster={DMM_P: "dmm"}),
+        duga_covers=[DUGA_T],
+    )
+    assert out.thumb_urls[0] == DUGA_T and out.poster_urls[0] == DMM_P

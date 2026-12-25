@@ -41,6 +41,13 @@ MATERIALIZED_COLUMNS = (
 )
 MATERIALIZED_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{MATERIALIZED}_number ON {MATERIALIZED}(number, variant)",)
 
+COVER_CHECKS = "duga_cover_checks"
+COVER_CHECK_COLUMNS = (
+    "metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', task_id INTEGER, "
+    "covers_digest TEXT NOT NULL"
+)
+COVER_CHECK_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{COVER_CHECKS}_number ON {COVER_CHECKS}(number, variant)",)
+
 
 @dataclass(frozen=True)
 class Materialized:
@@ -48,6 +55,8 @@ class Materialized:
 
     inputs: str
     outputs: str
+    covers: str | None = None
+    """最近一次拿 DUGA 封面比对时的输入 (``covers_digest``); 没比过为 ``None``."""
 
 
 def _remote(url: str) -> bool:
@@ -86,6 +95,11 @@ def inputs_digest(candidate: AggregatedMetadata) -> str:
     )
 
 
+def covers_digest(candidate: AggregatedMetadata) -> str:
+    """拿 DUGA 封面与挑出的封面比对时的输入: 封面候选与 DUGA 封面. 与别的图片候选分开算, 它们变了不必重比."""
+    return _digest([list(candidate.thumb_urls or []), list(candidate.duga_covers)])
+
+
 def outputs_digest(meta: Metadata) -> str:
     """库里的图片字段."""
     return _digest(
@@ -98,13 +112,15 @@ def outputs_digest(meta: Metadata) -> str:
     )
 
 
-async def _has_table(conn: aiosqlite.Connection) -> bool:
-    async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (MATERIALIZED,)) as cur:
+async def _has_table(conn: aiosqlite.Connection, table: str) -> bool:
+    async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)) as cur:
         return await cur.fetchone() is not None
 
 
-async def record_materialized(store: LineageStore, meta: Metadata, inputs: str, *, task_id: int | None) -> None:
-    """联网物化写库之后记一行; ``meta`` 是写库后的库值."""
+async def record_materialized(
+    store: LineageStore, meta: Metadata, inputs: str, *, task_id: int | None, covers: str | None = None
+) -> None:
+    """联网物化写库之后记一行; ``meta`` 是写库后的库值. ``covers`` 是这次比对过的 DUGA 封面 (``covers_digest``), 没比或没下到为 ``None``."""
     conn = await store.connection()
     await ao.ensure_table(conn, MATERIALIZED, MATERIALIZED_COLUMNS, indexes=MATERIALIZED_INDEXES)
     await ao.append_rows(
@@ -123,6 +139,27 @@ async def record_materialized(store: LineageStore, meta: Metadata, inputs: str, 
         key_columns=("number", "variant"),
         source="scrape",
     )
+    if covers is not None:
+        await _record_covers(conn, meta, covers, task_id)
+
+
+async def _record_covers(conn: aiosqlite.Connection, meta: Metadata, covers: str, task_id: int | None) -> None:
+    await ao.ensure_table(conn, COVER_CHECKS, COVER_CHECK_COLUMNS, indexes=COVER_CHECK_INDEXES)
+    await ao.append_rows(
+        conn,
+        COVER_CHECKS,
+        [
+            {
+                "metadata_id": meta.id,
+                "number": meta.number,
+                "variant": meta.variant or "",
+                "task_id": task_id,
+                "covers_digest": covers,
+            }
+        ],
+        key_columns=("number", "variant"),
+        source="scrape",
+    )
 
 
 async def last_materialized(store: LineageStore | None, number: str, variant: str) -> Materialized | None:
@@ -130,13 +167,19 @@ async def last_materialized(store: LineageStore | None, number: str, variant: st
     if store is None:
         return None
     conn = await store.connection()
-    if not await _has_table(conn):
+    key = {"number": number, "variant": variant}
+    if not await _has_table(conn, MATERIALIZED):
         return None
-    rows = await ao.current_rows(conn, MATERIALIZED, {"number": number, "variant": variant})
+    rows = await ao.current_rows(conn, MATERIALIZED, key)
     if not rows:
         return None
     row = rows[-1]
-    return Materialized(inputs=str(row["inputs_digest"]), outputs=str(row["outputs_digest"]))
+    checks = await ao.current_rows(conn, COVER_CHECKS, key) if await _has_table(conn, COVER_CHECKS) else []
+    return Materialized(
+        inputs=str(row["inputs_digest"]),
+        outputs=str(row["outputs_digest"]),
+        covers=str(checks[-1]["covers_digest"]) if checks else None,
+    )
 
 
 def image_drift(
@@ -151,21 +194,37 @@ def image_drift(
     封面 / 海报 / 预告片看列表第一项 (正在用的那张), 现值是本地资源 (海报由封面裁切等) 时不比; 剧照看首组 (正在用的那组)
     的第一张在不在候选首组里. 候选为空的不算 (离线算不出候选, 不等于现值不对); 锁着的字段 (``locked``, 用户选定过的图) 不动.
     ``materialized`` (``last_materialized``) 的输入与结果都和这次的候选、库值相同时整个不算: 上次就是按这些候选物化出的这些图.
+    有 DUGA 封面 (``duga_covers``) 而还没拿它们与现在的封面候选比过 (``Materialized.covers``) 时封面算差异: 能不能换上要下载比对才知道.
     """
+    thumbs = str(MetadataField.THUMB_URLS)
+    current_cover = _first_remote(stored.thumb_urls or [])
+    untried = bool(
+        candidate.duga_covers
+        and candidate.thumb_urls
+        and thumbs not in locked
+        and current_cover is not None
+        and current_cover not in candidate.duga_covers
+        and (materialized is None or materialized.covers != covers_digest(candidate))
+    )
     if (
-        materialized is not None
+        not untried
+        and materialized is not None
         and materialized.inputs == inputs_digest(candidate)
         and materialized.outputs == outputs_digest(stored)
     ):
         return {}
     out: dict[str, dict[str, Any]] = {}
+    if untried:
+        out[thumbs] = {"stored": current_cover, "candidate": candidate.duga_covers[0]}
     for field in LIST_FIELDS:
         name = str(field)
-        if name in locked:
+        if name in locked or name in out:
             continue
         current = _first_remote(getattr(stored, name) or [])
         options: list[str] = list(getattr(candidate, name) or [])
-        if current is None or not options or current in options:
+        if current is None or not options:
+            continue
+        if current in options or (name == thumbs and current in candidate.duga_covers):
             continue
         out[name] = {"stored": current, "candidate": options[0]}
     if str(MetadataField.EXTRAFANART) not in locked:

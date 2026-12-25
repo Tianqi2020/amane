@@ -1,7 +1,7 @@
 """(fork) 影片规则变更的登记数据 (``lineage/rule_changes.py::RULE_CHANGES`` 展开这里的行).
 
 **改了下面 ``MOVIE_RULE_PATHS`` 里的文件就要在 ``MOVIE_RULES`` 末尾登记一行** (编号 ``PR<号>``、合入时刻 UTC、合入提交、标题);
-确实不改变已有影片取值的 (纯重构、日志、界面) 在 PR 正文写一行 ``rule-change: none <理由>``. CI 由
+确实不改变已有影片取值的 (纯重构、日志、界面) 在 PR 正文写一行 ``rule-change(movie): none <理由>``. CI 由
 ``scripts/check_rule_registration.py`` 检查. 开发版启动时发现还没重跑过的登记就排一次离线重算并自动采用
 (``handlers/rule_rerun.py``).
 
@@ -19,6 +19,7 @@ MOVIE_RULE_PATHS: tuple[str, ...] = (
     "src/amane/lineage/image_drift.py",
     "src/amane/lineage/recompute.py",
     "src/amane/utils/text.py",
+    "src/amane/utils/plot_notices.py",
     "src/amane/utils/language.py",
     "src/amane/data/",
     "src/amane/parsing/",
@@ -122,6 +123,9 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("PR375", "2026-12-23T11:14:00Z", "", "译简介: 本片演员 3 字以上的平假名名一律保护 (前后连着别的假名也认), 不再把一个名从中间切开保护, 署名是旧艺名时按别名找演员, 留着占位符残片的译文不采用, 只作括号注释的演员名可省略"),
     ("PR376-movie", "2026-12-23T14:23:00Z", "", "演员名单: 只有 JavLibrary 列了、两个独立站的完整演员表都没有的人转待审, 不写入名单"),
     ("PR386", "2026-12-23T23:00:00Z", "", "系列: 配信行没挂系列的取通販行的, 数字开头的 DVD 番号也查 r18 镜像, 不同片商的同名系列分开存 (少数的一方带片商名)"),
+    ("plot-notices", "2026-12-25T01:40:00Z", "", "简介去掉商品说明 (购买通知、画质宣传语、特典 / 重制版标注、与别的商品内容相同或删减的说明、前作链接、账号与耳机提示、虚构声明与观看提醒), 整段只有购买通知的不算有简介; 「豪華版」「完全版」不加特典版标签"),
+    ("PR-recheck-backend", "2026-12-25T07:00:00Z", "", "被判为另一部片的站以前供的图片撤下; 第二层改记第一层原快照的哈希; 片长重挑与通販行不再钉住库里那一版, 单一网上来源不算身份核对; 「----」「<別ページ>」不当演员名 (sougouwiki 站内搜索要重新请求, 不在离线重算里)"),
+    ("duga-cover", "2026-12-25T07:40:00Z", "", "同一张封面有更大的 DUGA 图时换成它, 来源标 duga"),
 )
 # fmt: on
 

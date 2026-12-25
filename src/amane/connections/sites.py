@@ -7,15 +7,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from ..account_keys import SITES_WITH_ACCOUNTS, account_key  # (fork) 多账号
 from ..config import SiteConfig
 from ..crawlers.actor import actor_registry
 from ..crawlers.registry import registry
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from ..config import HotSettings
+    from ..config.manager import SiteAccount
     from ..crawlers.login_form import LoginForm
     from ..crawlers.login_probe import LoginProbe
 
@@ -25,6 +29,19 @@ class LoginSite:
     site: str
     probe: LoginProbe | None
     form: LoginForm | None
+    account: str | None = None
+    """(fork) 多账号站的其他账号名; 主账号为 ``None``."""
+    enabled: bool = True
+    """(fork) 其他账号可以停用: 状态页仍列出 (要在那一行里改回来), 不做登录检查."""
+
+    @property
+    def key(self) -> str:
+        """(fork) 会话键 (``SessionStore`` 与检查记录按它存): 主账号就是站名."""
+        return account_key(self.site, self.account)
+
+    def entry(self, cfg: SiteConfig | None) -> SiteConfig | SiteAccount | None:
+        """(fork) 存着这个账号 cookie 与账号密码的那段设置."""
+        return cfg if cfg is None or self.account is None else cfg.accounts.get(self.account)
 
     @property
     def cookie_names(self) -> tuple[str, ...]:
@@ -51,6 +68,17 @@ def login_sites() -> list[LoginSite]:
         if name not in found and (profile.login_probe is not None or profile.login_form is not None):
             found[name] = LoginSite(name, profile.login_probe, profile.login_form)
     return sorted(found.values(), key=lambda s: s.site)
+
+
+def login_targets(configs: Mapping[str, SiteConfig]) -> list[LoginSite]:
+    """(fork) ``login_sites`` 加上多账号站的其他账号 (排在所属站后面)."""
+    out: list[LoginSite] = []
+    for site in login_sites():
+        out.append(site)
+        cfg = configs.get(site.site) if site.site in SITES_WITH_ACCOUNTS else None
+        if cfg is not None:
+            out.extend(replace(site, account=name, enabled=account.enabled) for name, account in cfg.accounts.items())
+    return out
 
 
 def _visible_keys(field: str) -> list[str]:

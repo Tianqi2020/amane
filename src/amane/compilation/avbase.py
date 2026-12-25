@@ -5,15 +5,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ..crawlers.parsing import next_data_props
 from ..crawlers.sites.avbase import parse_js_date
+from ..media.duga_cover import is_duga
 from .numbers import number_key
 
-__all__ = ["AvbaseWork", "WorkRef", "parse_works"]
+__all__ = ["AvbaseWork", "WorkRef", "parse_works", "pick_work"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +40,8 @@ class AvbaseWork:
     children: tuple[WorkRef, ...] = ()
     parents: tuple[WorkRef, ...] = ()
     fetched_at: str = ""
+    covers: tuple[str, ...] | None = None
+    """DUGA 商品的封面地址 (见 ``covers.py``); ``None`` 是早先存的, 当时没记."""
 
     @property
     def key(self) -> str:
@@ -60,6 +63,14 @@ def parse_works(html: str, *, fetched_at: str | None = None) -> list[AvbaseWork]
     return [parsed for item in works if (parsed := _work(item, stamp)) is not None]
 
 
+def pick_work(ref: WorkRef, found: Sequence[AvbaseWork]) -> AvbaseWork | None:
+    """名单里写的是同番号的哪一条. 前缀相同的优先; 两边都有前缀却不同的是另一家撞了番号的片, 不取."""
+    same = next((work for work in found if work.prefix == ref.prefix), None)
+    if same is not None or len(found) != 1 or (ref.prefix and found[0].prefix):
+        return same
+    return found[0]
+
+
 def _work(item: object, stamp: str) -> AvbaseWork | None:
     if not isinstance(item, Mapping):
         return None
@@ -77,7 +88,15 @@ def _work(item: object, stamp: str) -> AvbaseWork | None:
         children=_refs(relations.get("children")),
         parents=_refs(relations.get("parents")),
         fetched_at=stamp,
+        covers=_covers(item.get("products")),
     )
+
+
+def _covers(products: object) -> tuple[str, ...]:
+    if not isinstance(products, list):
+        return ()
+    urls = [_text(product.get("image_url")) for product in products if isinstance(product, Mapping)]
+    return tuple(dict.fromkeys(url for url in urls if url and is_duga(url)))
 
 
 def _refs(value: object) -> tuple[WorkRef, ...]:

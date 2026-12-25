@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import time
 from collections.abc import AsyncGenerator, Callable, Generator, Iterable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
@@ -26,18 +27,19 @@ import httpx2 as httpx
 import structlog
 from curl_cffi import CurlError
 
+from ..account_keys import SITES_WITH_ACCOUNTS, account_key, split_account_key
 from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
-from .http import _DOMAIN_KEY_PREFIX, _make_limiter
+from .http import _DOMAIN_KEY_PREFIX
+from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
+from .site_session import bound_session
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from aiolimiter import AsyncLimiter
-
-    from ..config.manager import HotSettings
+    from ..config.manager import HotSettings, NetworkConfig, SiteConfig
     from .http import RateLimiters, SpacedLimiter
 
 logger = structlog.get_logger()
@@ -45,6 +47,8 @@ logger = structlog.get_logger()
 EXIT_DIRECT = "direct"
 EXIT_GLOBAL = "global"
 POOL_TOKEN = "@pool"
+EXIT_SITE = "site"
+"""(fork) 多账号站的主账号用站点「专用代理」(不在池里) 时, 给它的临时出口名."""
 
 ALL_COOLING_WAIT_MAX = 30.0
 """``WebClient`` 路径: 全部出口都在冷却 / 不可达时, 最早恢复在这么多秒内就等, 否则立即抛 ``exits_cooling``."""
@@ -103,6 +107,12 @@ class SitePlan:
     rate: float = 2.0
     jitter: float = 0.0
     host_concurrency: int | None = None
+    accounts: bool = False
+    """(fork) 多账号站的计划: ``exits`` 第一个是主账号的出口, 其余是各账号的; 请求只走绑定账号的出口 (没绑定走主账号的), 不换出口."""
+
+    def is_primary(self, spec: ExitSpec) -> bool:
+        """主账号的出口, 或与它同一个公网 IP."""
+        return spec.group == self.exits[0].group
 
     @property
     def max_failovers(self) -> int:
@@ -366,6 +376,13 @@ def _cooling_error(host: str, wait: float, *, down: bool) -> ExitsUnavailable:
     return ExitsUnavailable(url, failure)
 
 
+EXIT_PACED_HOSTS: Mapping[str, float] = {"www.minnano-av.com": 6.0}
+"""(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
+各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
+ACCOUNT_EXITS_KEY = "account_exits"
+"""(fork) ``ExitHealth.extra`` 里多账号站各账号现在的出口 (会话键 → 出口 key) 的名字."""
+
+
 class ExitLease:
     """一次尝试占用的出口. ``WebClient._send`` 用法: ``begin`` → ``slot`` / ``permit`` → 发请求 → ``ok`` 或 ``failed`` → ``release``."""
 
@@ -375,6 +392,8 @@ class ExitLease:
         self.spec = spec
         self.host = host
         self.pinned = pinned
+        self.url = ""
+        """这次请求的网址 (多账号站按不同网址数连续被拒)."""
         self._released = False
 
     @property
@@ -403,8 +422,15 @@ class ExitLease:
         """限速许可: ``scope=site`` 取整站的限速器, ``scope=exit`` 取本出口组的."""
         await self.router.limiter(self).acquire()
 
+    def confirm(self) -> None:
+        """马上要发出时再核对一次: 排队期间设置里给账号换了出口就不发 (见 ``ExitRouter._bound_exit``)."""
+        if self.plan.accounts:
+            self.router.bound_exit(self.host)
+
     def ok(self) -> None:
         self.router.health.succeed(self.spec, self.host)
+        if self.plan.accounts:
+            self.router.rejected_urls.pop((self.spec.group, self.host), None)
         self.router.note_active(self)
 
     def failed(
@@ -430,6 +456,9 @@ class ExitLease:
         - 其余 (5xx / 404 / 解析错误) 是站点的事, 不归咎出口.
         """
         router = self.router
+        if self.plan.accounts:
+            self._account_failed(status, error, retry_after, challenged, fingerprint_trial)
+            return False
         if error is not None and _is_connect_failure(error) and self.can_mark_down:
             seconds = router.health.mark_down(self.spec, self.host)
             router.drop_active(self)
@@ -470,6 +499,45 @@ class ExitLease:
                 return True
         return False
 
+    def _account_failed(
+        self,
+        status: int | None,
+        error: BaseException | None,
+        retry_after: float | None,
+        challenged: bool,
+        fingerprint_trial: bool,
+    ) -> None:
+        """(fork) 多账号站: 账号的出口不换, 只记下它暂时不能用, 之后的刮削改选别的账号 (``net/site_accounts.py``).
+
+        429 按 ``Retry-After`` 冷却; 出口连不上标记不可达; 连续 ``REJECT_THRESHOLD`` 个不同的网址回没有质询特征的 403 / 406 按 ``BLOCK_LADDER`` 停
+        (同一个网址换指纹重发、换账号重来都只算一个: 那一页本身可能就不给看).
+        质询: 其他账号没有浏览器可转 (浏览器走的是主账号的出口), 按 ``BLOCK_LADDER`` 停; 主账号照原样交给浏览器."""
+        health, spec, host = self.router.health, self.spec, self.host
+        if error is not None:
+            if spec.proxy is not None and _is_connect_failure(error):
+                seconds = health.mark_down(spec, host)
+                logger.warning("proxy exit down", exit=self.name, host=host, down_s=seconds)
+            return
+        if status == 429:
+            seconds = health.cool(spec, host, retry_after)
+            logger.info("proxy exit cooled", exit=self.name, host=host, cool_s=seconds)
+            return
+        if fingerprint_trial or not self.router.is_page_host(host):
+            return
+        if challenged:
+            blocked = not self.plan.is_primary(spec)
+        elif status in _REJECT_STATUSES:
+            urls = self.router.rejected_urls.setdefault((spec.group, host), set())
+            urls.add(self.url)
+            blocked = len(urls) >= REJECT_THRESHOLD
+        else:
+            return
+        if blocked and health.ready_in(spec.group, host) <= 0:
+            self.router.rejected_urls.pop((spec.group, host), None)
+            note = "challenge" if challenged else "rejected"
+            seconds = health.cool(spec, host, None, ladder=BLOCK_LADDER, cap=BLOCK_LADDER[-1], note=note)
+            logger.warning("proxy exit account blocked", exit=self.name, host=host, pause_s=seconds, reason=note)
+
     def release(self) -> None:
         if not self._released:
             self._released = True
@@ -492,14 +560,25 @@ class ExitRouter:
         limiters: RateLimiters,
         *,
         network_rates: Mapping[str, float] | None = None,
+        account_exits: Mapping[str, ExitSpec] | None = None,
+        account_hosts: Mapping[str, str] | None = None,
     ) -> None:
         self._plans = dict(plans)
+        self._account_exits = dict(account_exits or {})
+        """(fork) 多账号: 会话键 (``javdb`` / ``javdb@<名>``) → 该账号固定的出口."""
+        self._current_exits = health.extra(ACCOUNT_EXITS_KEY, dict[str, str])
+        self.rejected_urls = health.extra("account_rejected_urls", dict[tuple[str, str], set[str]])
+        """(fork) 多账号站: (出口组, host) → 上次成功以来被拒绝的网址."""
+        self._account_hosts = dict(account_hosts or {})
+        """(fork) 多账号站 → 它的页面 host (看出口在这个 host 上是否冷却 / 不可达)."""
         self.health = health
         self.limiters = limiters
         self._network_rates = dict(network_rates or {})
         self._use: dict[str, _ExitUse] = {}
         self._active: dict[int, str] = {}
-        self._limiters: dict[tuple[str, str], AsyncLimiter | SpacedLimiter] = {}
+        self._book = health.extra(LIMITER_BOOK_KEY, LimiterBook)  # 各出口的限速桶跨设置重建共用
+        self._generation = self._book.next_generation()
+        self._limiters: dict[tuple[str, str], SpacedLimiter] = {}
         self._host_sems: dict[tuple[str, str], PrioritySemaphore] = {}
         self._exit_sems: dict[str, PrioritySemaphore] = {}
         for plan in self._plans.values():
@@ -531,12 +610,37 @@ class ExitRouter:
         return host is not None and host in self._plans
 
     def lanes(self, host: str) -> int:
-        """来源自己的主机门 (``crawlers/host_gate.py``) 应按几个 IP 放行; 这里不分, 仍是整站一个一个来."""
-        return 1
+        """来源自己的主机门 (``crawlers/host_gate.py``) 应按几个 IP 放行: ``EXIT_PACED_HOSTS`` 里的是现在能用的 IP 数, 其余整站一个一个来."""
+        plan = self.plan_for(host) if host in EXIT_PACED_HOSTS else None
+        if plan is None or plan.scope != "exit" or plan.sticky:
+            return 1
+        return max(1, len({spec.group for spec in plan.exits if self.health.available_in(spec, host) <= 0}))
 
     def rests_each_ip(self, host: str) -> bool:
         """``host`` 被限速后, 各个 IP 的休息与整站暂停是否都由路由安排 (使用 Surfshark 节点的网站). 是则主机门不再另外冷却."""
         return False
+
+    @property
+    def account_exits(self) -> Mapping[str, ExitSpec]:
+        """(fork) 多账号站各账号 (会话键) 固定的出口; 出口名不认识的账号不在里面."""
+        return self._account_exits
+
+    @property
+    def account_hosts(self) -> Mapping[str, str]:
+        return self._account_hosts
+
+    def account_wait(self, key: str) -> float:
+        """(fork) 账号的出口在它的站上还要冷却 / 不可达多少秒; 0 = 可用. 没有可用的出口、或设置里已经给它换了出口 (这是旧的网络栈) 时是无穷大."""
+        site, name = split_account_key(key)
+        spec, host = self._account_exits.get(key), self._account_hosts.get(site)
+        if spec is None:
+            return 0.0 if name is None else math.inf
+        if self._moved(key, spec):
+            return math.inf
+        return self.health.available_in(spec, host) if host is not None else 0.0
+
+    def _moved(self, key: str, spec: ExitSpec) -> bool:
+        return self._current_exits.get(key, spec.key) != spec.key
 
     def exit_names(self) -> list[str]:
         """全部出现过的出口名 (去重, 保序)."""
@@ -553,6 +657,8 @@ class ExitRouter:
         plan = self.plan_for(host)
         if plan is None or host is None:
             return None
+        if plan.accounts:  # (fork) 多账号站: 绑定的账号固定它的出口
+            return await self._account_lease(plan, self._bound_exit(plan, host), host)
         pinned = _PIN.get()
         if pinned is not None:
             return self._lease(plan, pinned, host, pinned=True)
@@ -570,6 +676,40 @@ class ExitRouter:
                 await asyncio.sleep(wait)
         raise _cooling_error(host, 0.0, down=down)
 
+    def bound_exit(self, host: str | None) -> ExitSpec | None:
+        """(fork) 多账号站: 当前刮削绑定的账号的出口 (不能用时抛 ``ExitsUnavailable``); 别的站为 ``None``."""
+        plan = self.plan_for(host)
+        return self._bound_exit(plan, host) if plan is not None and plan.accounts and host is not None else None
+
+    def _bound_exit(self, plan: SitePlan, host: str) -> ExitSpec:
+        """(fork) 当前刮削绑定的账号的出口; 没绑定 (连通性检查、不经刮削入口的请求等) 走主账号的.
+
+        绑定的账号没有可用的出口时拒绝: 请求带的是它的 cookie, 不能从主账号的 IP 发出. 设置里给账号换了出口后, 还在用旧网络栈的刮削也拒绝:
+        cookie 是新旧共用的最新值, 可能是在新出口上登录得到的."""
+        key = bound_session.get()
+        if key is None or split_account_key(key)[0] not in plan.sites:
+            key = next((site for site in plan.sites if site in self._account_exits), None)
+            if key is None:
+                return plan.exits[0]
+        spec = self._account_exits.get(key)
+        if spec is None or self._moved(key, spec):
+            logger.warning("proxy exit account route gone", host=host, account=key)
+            raise _cooling_error(host, 0.0, down=True)
+        return spec
+
+    async def _account_lease(self, plan: SitePlan, spec: ExitSpec, host: str) -> ExitLease:
+        """(fork) 账号固定的出口: 冷却 / 不可达在 ``ALL_COOLING_WAIT_MAX`` 秒内就等 (计入排队时间), 否则抛 ``ExitsUnavailable``; 不换出口."""
+        for _ in range(3):
+            wait = self.health.available_in(spec, host)
+            if wait <= 0:
+                return self._lease(plan, spec, host, pinned=True)
+            if wait > ALL_COOLING_WAIT_MAX:
+                logger.warning("proxy exit account cooling", host=host, exit=spec.name, wait_s=round(wait, 1))
+                raise _cooling_error(host, wait, down=self.health.down_in(spec.key, host) > 0)
+            with queue_wait():
+                await asyncio.sleep(wait)
+        raise _cooling_error(host, 0.0, down=False)
+
     def _choose(self, plan: SitePlan, host: str) -> tuple[ExitSpec | None, float, bool]:
         """(选中的出口, 否则最早可用的等待秒数, 等待是否因为全部不可达)."""
         usable = [spec for spec in plan.exits if self.health.down_in(spec.key, host) <= 0]
@@ -577,6 +717,10 @@ class ExitRouter:
         if plan.sticky and usable:
             candidates = [self._sticky_exit(plan, usable)]
         ready = [spec for spec in candidates if self.health.ready_in(spec.group, host) <= 0]
+        if (
+            ready and host in EXIT_PACED_HOSTS and plan.scope == "exit"
+        ):  # 先选这个主机上最早轮到的 IP, 别的站占着哪个出口不影响
+            return min(ready, key=lambda s: (self._exit_limiter(plan, host, s).ready_in(), self._load(s))), 0.0, False
         if ready:
             return min(ready, key=self._load), 0.0, False
         considered = candidates or list(plan.exits)
@@ -626,15 +770,22 @@ class ExitRouter:
 
     # -- 限速与并发 --
 
-    def limiter(self, lease: ExitLease) -> AsyncLimiter | SpacedLimiter:
+    def limiter(self, lease: ExitLease) -> SpacedLimiter:
         plan, host = lease.plan, lease.host
-        if plan.scope == "site":
+        if plan.scope == "site" or (plan.accounts and plan.is_primary(lease.spec)):  # 主账号与浏览器渲染共用整站那一份
             return self.limiters.get(host)
-        key = (host, lease.spec.group)
+        return self._exit_limiter(plan, host, lease.spec)
+
+    def _exit_limiter(self, plan: SitePlan, host: str, spec: ExitSpec) -> SpacedLimiter:
+        key = (host, spec.group)
         found = self._limiters.get(key)
         if found is None:
             rate = self._network_rates.get(host, plan.rate)
-            found = self._limiters[key] = _make_limiter(rate, 0.0 if host in self._network_rates else plan.jitter)
+            if host in EXIT_PACED_HOSTS:
+                rate = min(rate, 1 / EXIT_PACED_HOSTS[host])
+            found = self._limiters[key] = self._book.limiter(
+                key, rate, 0.0 if host in self._network_rates else plan.jitter, generation=self._generation
+            )
         return found
 
     def slot(self, lease: ExitLease) -> AbstractAsyncContextManager[None]:
@@ -644,18 +795,22 @@ class ExitRouter:
     async def _slot(self, lease: ExitLease) -> AsyncGenerator[None]:
         plan, spec, host = lease.plan, lease.spec, lease.host
         async with AsyncExitStack() as stack:
-            if plan.scope == "site":
+            if plan.scope == "site" or (plan.accounts and plan.is_primary(spec)):
                 await stack.enter_async_context(self.limiters.slot(host))
             elif plan.host_concurrency:
                 key = (host, spec.group)
                 sem = self._host_sems.get(key)
                 if sem is None:
-                    sem = self._host_sems[key] = PrioritySemaphore(plan.host_concurrency)
+                    sem = self._host_sems[key] = self._book.seats(
+                        key, plan.host_concurrency, generation=self._generation
+                    )
                 await stack.enter_async_context(queued_semaphore(sem))
             if spec.max_concurrency:
                 exit_sem = self._exit_sems.get(spec.key)
                 if exit_sem is None:
-                    exit_sem = self._exit_sems[spec.key] = PrioritySemaphore(spec.max_concurrency)
+                    exit_sem = self._exit_sems[spec.key] = self._book.seats(
+                        ("", spec.key), spec.max_concurrency, generation=self._generation
+                    )
                 await stack.enter_async_context(queued_semaphore(exit_sem))
             yield
 
@@ -673,32 +828,39 @@ class ExitRouter:
         """按设置展开各站点的出口: ``@pool`` (池里已启用且地区符合的出口, 按设置里的顺序) / ``direct`` / ``global`` / 具体名;
         去重, 按 ``exit_region`` 过滤; 不认识的名字丢弃并记 warning (只记名字). 解析不出出口的站点不进池. 没有任何站点进池返回 ``None``."""
         network = hot.network
-        named: dict[str, ExitSpec] = {}
-        for name, cfg in network.proxy_exits.items():
-            if not cfg.enabled:
-                continue
-            group = f"g:{cfg.egress_group}" if cfg.egress_group else exit_key(name, cfg.url)
-            named[name] = ExitSpec(
-                name=name,
-                proxy=cfg.url,
-                region=cfg.region,
-                group=group,
-                key=exit_key(name, cfg.url),
-                max_concurrency=cfg.max_concurrency,
-            )
-        if not named:  # 池里没有可用出口 = 没启用代理池: 不建路由, 全部走旧路径 (wayback 的默认值含 direct, 也不例外)
+        named, direct, global_spec = _known_exits(network)
+        with_accounts = [site for site, cfg in hot.scraping.site_config.items() if _enabled_accounts(site, cfg)]
+        _note_account_exits(hot, health, named, direct, global_spec)
+        if (
+            not named and not with_accounts
+        ):  # 池里没有可用出口 = 没启用代理池: 不建路由, 全部走旧路径 (wayback 的默认值含 direct, 也不例外)
             health.retain(())
             return None
-        direct = ExitSpec(EXIT_DIRECT, None, "unknown", EXIT_DIRECT, EXIT_DIRECT)
-        global_proxy = network.proxy
-        global_key = exit_key(EXIT_GLOBAL, global_proxy)
-        global_spec = ExitSpec(EXIT_GLOBAL, global_proxy, "unknown", global_key, global_key)
-
         builders: dict[str, _PlanBuilder] = {}
         defaulted: dict[str, list[str]] = {}  # (fork) 用默认出口的站点 → 它的 host 键
         reserved: set[str] = set()  # 不适用默认出口的站点用到的 host 键: 这些 host 不加默认出口
+        account_exits: dict[str, ExitSpec] = {}  # (fork) 多账号: 会话键 → 出口
+        account_hosts: dict[str, str] = {}
         for site, cfg in hot.scraping.site_config.items():
             keys = _site_keys(site, cfg.base_url, site_urls, asset_domains)
+            if site in with_accounts:  # (fork) 多账号站: 每个账号一个出口, 各一份限速与并发名额
+                specs = _account_plan(site, cfg, network, named, direct, global_spec, account_exits)
+                reserved.update(keys)
+                pages = [key for key in keys if not key.startswith(_DOMAIN_KEY_PREFIX)]
+                if pages:  # 填了 ``base_url`` 时请求发往它
+                    own = httpx.URL(cfg.base_url).host if cfg.base_url else None
+                    account_hosts[site] = own if own in pages else pages[0]
+                rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
+                pace = (rate, cfg.jitter_seconds, cfg.max_concurrency or None)
+                for key in pages:
+                    builders.setdefault(key, _PlanBuilder()).merge(site, specs, "exit", False, *pace, accounts=True)
+                # 图床不分账号: 与没有其他账号时一样
+                if chosen := _chosen_exits(site, cfg, named, direct, global_spec, warn=True):
+                    for key in keys[len(pages) :]:
+                        builders.setdefault(key, _PlanBuilder()).merge(site, chosen, "site", True, *pace)
+                continue
+            if not named:
+                continue
             if not cfg.proxy_exits:
                 if network.default_exits and _takes_default_exits(site, cfg.use_proxy, cfg.proxy, cfg.cookie):
                     defaulted[site] = keys
@@ -706,11 +868,7 @@ class ExitRouter:
                     reserved.update(keys)
                 continue
             reserved.update(keys)
-            specs = _expand(site, cfg.proxy_exits, named, direct, global_spec)
-            specs = [s for s in specs if _region_ok(s, cfg.exit_region)]
-            if site in _ACCOUNT_SITES and len(specs) > 1:  # 一个账号固定一个出口 (设置界面也只让选一个)
-                logger.warning("proxy exit account site single", site=site, used=specs[0].name, dropped=len(specs) - 1)
-                specs = specs[:1]
+            specs = _chosen_exits(site, cfg, named, direct, global_spec, warn=True)
             if not specs:
                 continue
             scope: Scope = "site" if site in _ACCOUNT_SITES else cfg.rate_limit_scope
@@ -745,7 +903,14 @@ class ExitRouter:
                 scope=plan.scope,
                 sticky=plan.sticky,
             )
-        return cls(plans, health, limiters, network_rates=network.rate_limits)
+        return cls(
+            plans,
+            health,
+            limiters,
+            network_rates=network.rate_limits,
+            account_exits=account_exits,
+            account_hosts=account_hosts,
+        )
 
 
 _ACCOUNT_SITES = frozenset(
@@ -771,6 +936,147 @@ def _takes_default_exits(site: str, use_proxy: bool, proxy: str | None, cookie: 
     """(fork) 站点没配自己的出口时, 是否改走 ``network.default_exits``: 只限原本走全局代理 (``use_proxy`` 开、没填专用代理)、
     没配 cookie (登录态可能绑 IP) 的无账号站. 账号站 (javdb / javlibrary) 永远不用默认出口."""
     return site not in _ACCOUNT_SITES and use_proxy and not proxy and not cookie
+
+
+def _known_exits(network: NetworkConfig) -> tuple[dict[str, ExitSpec], ExitSpec, ExitSpec]:
+    """(池里启用的出口, 直连, 全局代理)."""
+    named: dict[str, ExitSpec] = {}
+    for name, cfg in network.proxy_exits.items():
+        if not cfg.enabled:
+            continue
+        group = f"g:{cfg.egress_group}" if cfg.egress_group else exit_key(name, cfg.url)
+        named[name] = ExitSpec(
+            name=name,
+            proxy=cfg.url,
+            region=cfg.region,
+            group=group,
+            key=exit_key(name, cfg.url),
+            max_concurrency=cfg.max_concurrency,
+        )
+    direct = ExitSpec(EXIT_DIRECT, None, "unknown", EXIT_DIRECT, EXIT_DIRECT)
+    global_key = exit_key(EXIT_GLOBAL, network.proxy)
+    return named, direct, ExitSpec(EXIT_GLOBAL, network.proxy, "unknown", global_key, global_key)
+
+
+def _chosen_exits(
+    site: str,
+    cfg: SiteConfig,
+    named: Mapping[str, ExitSpec],
+    direct: ExitSpec,
+    global_spec: ExitSpec,
+    *,
+    warn: bool = False,
+) -> list[ExitSpec]:
+    """站点自己选的出口 (按地区过滤); 池里没有可用出口、没选、或一个都不符时为空 = 走站点代理 / 全局代理. 账号站只留第一个."""
+    if not named or not cfg.proxy_exits:
+        return []
+    specs = [s for s in _expand(site, cfg.proxy_exits, named, direct, global_spec) if _region_ok(s, cfg.exit_region)]
+    if site in _ACCOUNT_SITES and len(specs) > 1:  # 一个账号固定一个出口 (设置界面也只让选一个)
+        if warn:
+            logger.warning("proxy exit account site single", site=site, used=specs[0].name, dropped=len(specs) - 1)
+        specs = specs[:1]
+    return specs
+
+
+def login_exit(hot: HotSettings, site: str, account: str | None) -> ExitSpec | None:
+    """(fork) 多账号站的登录窗口走的出口: 与这个账号刮削时同一个 (登录态绑定 IP). 出口名不认识时返回 ``None``."""
+    cfg = hot.scraping.site_config[site]
+    known = _known_exits(hot.network)
+    if account is None:
+        return _primary_account_exit(site, cfg, hot.network, *known)
+    return _account_exit(site, cfg, account, *known)
+
+
+def has_other_accounts(hot: HotSettings, site: str) -> bool:
+    """(fork) 这个站启用了其他账号."""
+    cfg = hot.scraping.site_config.get(site)
+    return cfg is not None and bool(_enabled_accounts(site, cfg))
+
+
+def _account_exit(
+    site: str, cfg: SiteConfig, account: str, named: Mapping[str, ExitSpec], direct: ExitSpec, global_spec: ExitSpec
+) -> ExitSpec | None:
+    found = _expand(site, cfg.accounts[account].exits[:1] or [EXIT_DIRECT], named, direct, global_spec)
+    return found[0] if found else None
+
+
+def _note_account_exits(
+    hot: HotSettings, health: ExitHealth, named: Mapping[str, ExitSpec], direct: ExitSpec, global_spec: ExitSpec
+) -> None:
+    """(fork) 登记多账号站每个账号现在的出口 (会话级, 新旧网络栈共用): 旧网络栈据此发现账号已经换了出口 (``ExitRouter._bound_exit``).
+    没有登记的 (删掉、停用、出口名不认识) 保持上一次的, 还没做完的刮削照旧."""
+    current = health.extra(ACCOUNT_EXITS_KEY, dict[str, str])
+    for site in map(str, SITES_WITH_ACCOUNTS):
+        cfg = hot.scraping.site_config.get(site)
+        if cfg is None:
+            continue
+        current[site] = _primary_account_exit(site, cfg, hot.network, named, direct, global_spec).key
+        for name in _enabled_accounts(site, cfg):
+            if (spec := _account_exit(site, cfg, name, named, direct, global_spec)) is not None:
+                current[account_key(site, name)] = spec.key
+
+
+def _enabled_accounts(site: str, cfg: SiteConfig) -> list[str]:
+    """(fork) 多账号站里启用的其他账号名; 不是多账号站或没有账号时为空."""
+    if site not in SITES_WITH_ACCOUNTS:
+        return []
+    return [name for name, account in cfg.accounts.items() if account.enabled]
+
+
+def _primary_account_exit(
+    site: str,
+    cfg: SiteConfig,
+    network: NetworkConfig,
+    named: Mapping[str, ExitSpec],
+    direct: ExitSpec,
+    global_spec: ExitSpec,
+) -> ExitSpec:
+    """(fork) 多账号站主账号的出口: ``proxy_exits`` 的第一个 → 站点专用代理 (是池里某个出口的地址就用那个出口) → 全局代理 → 直连.
+    与没开多账号时这个站走的路一致."""
+    if chosen := _chosen_exits(site, cfg, named, direct, global_spec):
+        return chosen[0]
+    if not cfg.use_proxy:
+        return direct
+    proxy = cfg.proxy or network.proxy
+    if not proxy:
+        return direct
+    for spec in named.values():
+        if spec.proxy == proxy:
+            return spec
+    if proxy == network.proxy:
+        return global_spec
+    key = exit_key(EXIT_SITE, proxy)
+    return ExitSpec(EXIT_SITE, proxy, "unknown", key, key)
+
+
+def _account_plan(
+    site: str,
+    cfg: SiteConfig,
+    network: NetworkConfig,
+    named: Mapping[str, ExitSpec],
+    direct: ExitSpec,
+    global_spec: ExitSpec,
+    account_exits: dict[str, ExitSpec],
+) -> list[ExitSpec]:
+    """(fork) 多账号站的出口表 (第一个是主账号的), 并把每个账号的出口记进 ``account_exits``. 出口名不认识的账号不分刮削 (记 warning);
+    和别的账号共用一个出口组 (同一个公网 IP) 的照用, 但共用一份限速 (记 warning, 等于没提速)."""
+    primary = _primary_account_exit(site, cfg, network, named, direct, global_spec)
+    account_exits[account_key(site, None)] = primary
+    specs: dict[str, ExitSpec] = {primary.key: primary}
+    groups: dict[str, str] = {primary.group: "main"}
+    for name in _enabled_accounts(site, cfg):
+        spec = _account_exit(site, cfg, name, named, direct, global_spec)
+        if spec is None:
+            logger.warning("proxy exit account unknown", site=site, account=name)
+            continue
+        if spec.group in groups:
+            logger.warning(
+                "proxy exit account shares ip", site=site, account=name, other=groups[spec.group], exit=spec.name
+            )
+        groups.setdefault(spec.group, name)
+        account_exits[account_key(site, name)] = spec
+        specs.setdefault(spec.key, spec)
+    return list(specs.values())
 
 
 def _region_ok(spec: ExitSpec, region: str) -> bool:
@@ -813,6 +1119,7 @@ class _PlanBuilder:
         self._rate: float | None = None
         self._jitter = 0.0
         self._conc: int | None = None
+        self._accounts = False
 
     def merge(
         self,
@@ -823,7 +1130,10 @@ class _PlanBuilder:
         rate: float,
         jitter: float,
         concurrency: int | None,
+        *,
+        accounts: bool = False,
     ) -> None:
+        self._accounts = self._accounts or accounts
         if site not in self._sites:
             self._sites.append(site)
         for spec in specs:
@@ -843,4 +1153,5 @@ class _PlanBuilder:
             rate=self._rate if self._rate is not None else 2.0,
             jitter=self._jitter,
             host_concurrency=self._conc,
+            accounts=self._accounts,
         )

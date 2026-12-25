@@ -143,3 +143,40 @@ async def test_undecided_refetch_does_not_fall_back_to_the_old_snapshot() -> Non
     assert state.fetched["dmm"] is None
     marks = stale_marks(state.failed, [], undecided=state.undecided)
     assert marks["dmm"]["reason"] == REASON_AMBIGUOUS
+
+
+class _Recording(_Picker):
+    """记下每次请求带的偏好; ``external_id`` 是偏好那一版时原样给它."""
+
+    def __init__(self, result: MediaMetadata | None) -> None:
+        super().__init__(result)
+        self.preferred: list[dict[str, str] | None] = []
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        self.preferred.append(query.preferred_ids)
+        return await super().fetch(query, options)
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_request_carries_no_preference_and_a_pinned_result_is_not_marked_checked() -> None:
+    graph = build_graph(defaultdict(lambda: [DMM]), {})
+    pinned = _SUKESUKE.model_copy(update={"external_id": "1skeskk003", "same_number_check": None})
+    preferred = {"dmm": "1skeskk003"}
+    fd = _file(141.98)
+
+    recheck = _Recording(pinned.model_copy())
+    await execute_graph(
+        graph,
+        {str(DMM): recheck},
+        SearchQuery("SKSK-003", file_duration=fd, preferred_ids=preferred),
+        db_cache={"dmm": _AVS.model_dump()},
+    )
+    assert recheck.preferred == [None]  # 要重挑: 钉住库里那一版就等于没挑
+
+    plain = _Recording(pinned.model_copy())
+    state = await execute_graph(
+        graph, {str(DMM): plain}, SearchQuery("SKSK-003", file_duration=fd, preferred_ids=preferred)
+    )
+    assert plain.preferred == [preferred]
+    fetched = state.fetched["dmm"]
+    assert fetched is not None and not fetched.same_number_check

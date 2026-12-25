@@ -37,6 +37,7 @@ from ..aggregate.actor_merge import (
     name_keys,
 )
 from ..aggregate.actor_site_ids import actor_site_id_entries
+from ..aggregate.barred import barred_fields, conflict_barred, withdrawn_images, withdrawn_links  # (fork)
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
@@ -102,6 +103,7 @@ from ..aggregate.unmask import (
 from ..aggregate.unmask_llm import UnmaskAsker, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..aggregate.unmask_word import apply_word_decisions
+from ..compilation.covers import defer_offer, stored_covers  # (fork)
 from ..compilation.service import apply_compilation_tag  # (fork)
 from ..config import NfoConfig
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
@@ -136,8 +138,15 @@ from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
+from ..lineage.first_layer import FirstLayer, match_first_layer  # (fork)
 from ..lineage.guard import lineage_write
-from ..lineage.image_drift import image_drift, inputs_digest, last_materialized, record_materialized  # (fork)
+from ..lineage.image_drift import (
+    covers_digest,
+    image_drift,
+    inputs_digest,
+    last_materialized,
+    record_materialized,
+)  # (fork)
 from ..lineage.recompute import keep_for_model
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
@@ -174,6 +183,7 @@ from ..media.dmm_dvd_cover import (
     trace_note,
     unverified_cids,
 )
+from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers  # (fork) DUGA 大封面
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
 from ..net.errors import FailureReason
@@ -785,6 +795,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 bound=bound,
                 copy_seconds=copy_seconds,
                 video_info=start_hot.video_info,
+                pinned=pins,
             )
             if use_metadata_cache and db_data is not None and sb is None and not ambiguous
             else {}
@@ -1246,6 +1257,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
+        # (fork) 快照与合集识别补查里的 DUGA 大封面: 库里的快照也算 (avbase 是兜底站, 这次不一定请求), 联网与离线算出的一样
+        snapshots = {**((prior.raw or {}) if prior is not None else {}), **result.raw, **result.identity_raw}
+        result.metadata.duga_covers = list(
+            dict.fromkeys(
+                [*duga_covers(snapshots), *await stored_covers(self._resource_store.data_dir, payload.number)]
+            )
+        )
+        if result.metadata.duga_covers:  # 库里正在用的也要认得出, 所以不等换上才记
+            sources = result.metadata.item_sources.setdefault("thumb_urls", {})
+            sources.update(dict.fromkeys(result.metadata.duga_covers, DUGA_SOURCE))
+
         if sb is not None:
             # 离线重算到此为止: 值已按当前规则与快照算出, 把它们交给重算任务去和库里比; 不物化图片、不写库、不写第二层、不排后续任务.
             sb.block("materialize_images")
@@ -1311,6 +1333,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
         images_materialized = False
+        covers_checked: str | None = None  # (fork) 这次比对过的 DUGA 封面
         image_inputs: str | None = None  # (fork) 这次物化的输入 (聚合给的候选), 物化成功写库后记进第二层
         # (Q235) 用缓存重刮 (use_cache 含 metadata, 含按部分重刮) 时, 本地已有同网址的完好图片直接复用, 不再对每张图发 HEAD 核对远端;
         # 只有网址变了 / 文件缺失 / 损坏 / 用户要求强制刷新 (use_cache 不含 metadata) 才请求.
@@ -1320,6 +1343,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         web_client = self._current_web_client()
         log_hot_change("images", start_hot, images_hot, IMAGES_SCOPES, number=payload.number)
         if web_client is not None and scope.images and not payload.offline:  # (fork) 离线采用不联网: 图片保持库里现值
+            covers_input = covers_digest(result.metadata)  # (fork)
             image_inputs = inputs_digest(result.metadata)  # (fork) 探测封面、兜底回合加进来的不算输入: 离线算不出它们
             await self._add_dvd_cover(result, payload.number, web_client, locked_now)
             try:
@@ -1380,6 +1404,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                                 jacket_tolerance=images_hot.scraping.cover_ratio_tolerance,
                                 poster_tolerance=images_hot.scraping.poster_ratio_tolerance,
                             ),
+                            duga_covers=result.metadata.duga_covers,  # (fork)
                         )
 
                 materialized = await materialize(materialize_thumbs)
@@ -1477,6 +1502,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls
+                compared = [n for n in materialized.ratio_notes.get("thumb_urls", ()) if n.startswith("duga_cover:")]
+                if compared and not any(note.startswith(RETRY_NOTE) for note in compared):
+                    covers_checked = covers_input  # (fork) 原封面或 DUGA 图一时没下到的不算比过, 之后再试
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
             except Exception:
@@ -1534,6 +1562,33 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         written_raw = {
             key: snap for key, snap in result.raw.items() if not (snapshot_import is not None and key == NFO_SOURCE)
         }
+        incoming_raw = {
+            **self._carry_released({**written_raw, **result.identity_raw}, prior),
+            # (fork) 离线采用: 沿用的旧标记里去掉旧 NFO 这个依据
+            **(
+                self._witness_free_marks((prior.raw if prior is not None else None) or {}, result) if rejudge_on else {}
+            ),
+        }
+        # (fork) 保持库里现值的字段里出自「另一部片」的部分撤下, 那些字段改为照写
+        keep_back = _Withdrawal.of(
+            result,
+            prior,
+            incoming_raw,
+            images_kept=adopt_kept | set(scope.keep_fields),
+            values_kept=model_kept,
+            links_kept=model_kept_links,
+            locked=locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)},
+        )
+        if keep_back.images:
+            poster_out, thumb_out, trailer_out = (
+                result.metadata.poster_urls if MetadataField.POSTER_URLS in keep_back.images else poster_out,
+                result.metadata.thumb_urls if MetadataField.THUMB_URLS in keep_back.images else thumb_out,
+                result.metadata.trailer_urls if MetadataField.TRAILER_URLS in keep_back.images else trailer_out,
+            )
+            if payload.offline and scope.images:  # 撤下后按候选重挑并下载
+                image_drifted = {**image_drifted, **{str(f): {} for f in keep_back.images}}
+        adopt_kept -= keep_back.fields
+        model_kept_links = model_kept_links and not keep_back.links
         if (skipped := await self._held_skip(payload)) is not None:  # (fork) 写库前紧挨着再查一次
             return skipped
         async with lineage_write("scrape", manual_record=True):
@@ -1563,15 +1618,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 source_urls=result.metadata.source_urls,
                 field_sources=result.field_sources,
                 # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
-                raw={
-                    **self._carry_released({**written_raw, **result.identity_raw}, prior),
-                    # (fork) 离线采用: 沿用的旧标记里去掉旧 NFO 这个依据
-                    **(
-                        self._witness_free_marks((prior.raw if prior is not None else None) or {}, result)
-                        if rejudge_on
-                        else {}
-                    ),
-                },
+                raw=incoming_raw,
                 # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
                 # 失败的站在旧快照里记「最近失败」. 不删任何快照.
                 merge_raw=True,
@@ -1579,7 +1626,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 release_locks=released_locks,
                 keep_fields=[
-                    *scope.keep_fields,
+                    *(f for f in scope.keep_fields if f not in keep_back.fields),
                     *adopt_kept,
                     *(
                         f
@@ -1593,19 +1640,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         assert meta.id is not None
         await attach_scope_metadata(meta.id)
+        first_layer = await self._first_layer(meta)  # (fork) 复用的快照沿用第一层原来的哈希
         await self._record_lineage(
             meta,
             result,
             bound,
             payload,
             translation_events,
+            hash_aliases=first_layer.aliases,
             kept=adopt_kept | set(unsupplied_kept),
             kept_links=model_kept_links,
             no_translator=translator is None,
         )
         if images_materialized and image_inputs is not None:  # (fork)
-            await self._record_materialized(meta, image_inputs)
-        self._check_layer_hashes(source_hashes, meta, payload.number)
+            await self._record_materialized(meta, image_inputs, covers_checked)
+        if image_inputs is not None and result.metadata.duga_covers and covers_checked is None:  # (fork)
+            await defer_offer(self._resource_store.data_dir, meta.id)
+        self._check_layer_hashes(source_hashes, meta, payload.number, first_layer)
         await self._record_actor_site_ids(written_raw, [item.name for item in cast])
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
         if MetadataField.ACTORS not in adopt_kept:
@@ -1628,6 +1679,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 images_hot,
                 web_client,
                 unverified_cids(result.field_notes.get(str(MetadataField.THUMB_URLS), ())),
+                swapped=any(n.startswith(USED_NOTE) for n in result.field_notes.get("thumb_urls", ())),  # (fork)
             )
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields) | {str(f) for f in model_kept}
@@ -1952,14 +2004,30 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().error("sources record failed", number=payload.number, exc_info=True)
             return {}
 
+    async def _first_layer(self, meta: Metadata) -> FirstLayer:
+        """(fork) 库里 ``raw`` 各站对到来源库的哪一份; 读不了来源库只记 warning (第二层照现算的哈希记)."""
+        try:
+            by_number = len(await self._repo.list_metadata_by_number(meta.number)) < 2
+            return await match_first_layer(
+                sources_runtime.get_store(), meta.raw, metadata_id=meta.id, number=meta.number, by_number=by_number
+            )
+        except Exception:
+            current().warning("first layer snapshots unreadable", number=meta.number, exc_info=True)
+            return FirstLayer()
+
     @staticmethod
-    def _check_layer_hashes(source_hashes: Mapping[str, str], meta: Metadata, number: str) -> None:
-        """第一层写下的快照哈希必须与第二层 (``meta.raw``) 看到的同一站快照一致 (两层共用 ``payload_sha256``); 对不上记 warning, 方便追查."""
-        mismatched = [
+    def _check_layer_hashes(
+        source_hashes: Mapping[str, str], meta: Metadata, number: str, first_layer: FirstLayer | None = None
+    ) -> None:
+        """第一层的快照哈希必须与第二层记的同一站一致: 这次请求到的站比刚写下的那份 (``source_hashes``), 复用的站要在第一层认得出
+        (``first_layer``). 对不上记 warning, 方便追查."""
+        found = first_layer or FirstLayer()
+        mismatched = {
             site
             for site, sha in source_hashes.items()
-            if isinstance(snap := (meta.raw or {}).get(site), Mapping) and payload_sha256(snap) != sha
-        ]
+            if isinstance(snap := (meta.raw or {}).get(site), Mapping)
+            and found.resolved.get(site, payload_sha256(snap)) != sha
+        } | {site for site in found.unmatched if site not in source_hashes}
         if mismatched:
             current().warning("sources and lineage snapshot hashes differ", number=number, sites=sorted(mismatched))
 
@@ -1974,6 +2042,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         kept: Collection[MetadataField] = (),
         kept_links: bool = False,
         no_translator: bool = False,
+        hash_aliases: Mapping[str, str] | None = None,
     ) -> None:
         """第二层: 写这次刮削的判定、逐站结论与每个库值的来源. 写失败只记 error, 不挡刮削, 指针不更新 (自检会列出这部片)."""
         store = lineage_runtime.get_store()
@@ -2001,6 +2070,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep_links=PartsScope.of(payload).keep_links or kept_links,
                 translations=translations,
                 keep_translations=no_translator,
+                hash_aliases=hash_aliases,
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:
@@ -3008,6 +3078,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         hot: HotSettings,
         web_client: WebClient,
         unverified: Collection[str] = (),
+        *,
+        swapped: bool = False,
     ) -> None:
         """封面核对并记待审 (见 ``cover_review``); 任何失败只记日志, 不影响刮削.
 
@@ -3064,6 +3136,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     number=meta.number,
                     edition_suffix=film_edition_suffix(meta.number, meta.raw),
                     unverified_cids=unverified,
+                    swapped=swapped,
                     poster_source=await poster_crop_origin(store, meta.poster_urls),
                 )
             if check.checked:
@@ -3374,7 +3447,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 旧 NFO 不是可靠来源: 库里简介来自旧 NFO (或来源不明) 时不立基线, 在线照常翻译, 离线算「需要模型」并保留库里原值.
             # 缓存里已有这部片旧原文的译文行 (原文换过) 同样说明库里的简介可能是旧原文的译文, 不立基线.
             baseline = (
-                (strip_promo_boilerplate(existing_plot) or existing_plot)  # (fork) 沿用的库内译文同样去掉宣传套话
+                strip_promo_boilerplate(
+                    existing_plot
+                )  # (fork) 沿用的库内译文同样去掉宣传套话; 去完是空的不当译文, 照常翻译
                 if existing_plot
                 and reuse_stored
                 and not plot_has_record
@@ -3610,13 +3685,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return known.rank < existing_rank or (known.rank == existing_rank and not known.from_record and not newer)
 
     @staticmethod
-    async def _record_materialized(meta: Metadata, inputs: str) -> None:
+    async def _record_materialized(meta: Metadata, inputs: str, covers: str | None) -> None:
         """(fork) 第二层: 联网物化的输入与写进库的图片 (``lineage/image_drift.py``). 写失败只记 warning, 不挡刮削 (之后重算按图片现值判)."""
         store = lineage_runtime.get_store()
         if store is None:
             return
         try:
-            await record_materialized(store, meta, inputs, task_id=get_task_id())
+            await record_materialized(store, meta, inputs, task_id=get_task_id(), covers=covers)
         except Exception:
             current().warning("image materialization record failed", number=meta.number, exc_info=True)
 
@@ -4251,7 +4326,7 @@ def _unsupplied_kept_fields(
         if source:
             site = source.split(",")[0].split(":", 1)[0]
             snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
-            if site in barred or source in barred or site_state(snapshot) in BARRED_STATES:
+            if site in barred or source in barred or site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
                 continue  # 库里的值取自这次判为另一部片的站: 不保持
             result.field_sources[name] = source
         setattr(result.metadata, name, list(stored) if isinstance(stored, list) else stored)
@@ -4260,6 +4335,51 @@ def _unsupplied_kept_fields(
             result.metadata.release_digital = result.metadata.release_digital or prior.release_digital
         kept.append(field)
     return kept
+
+
+@dataclasses.dataclass(frozen=True)
+class _Withdrawal:
+    """(fork) 保持库里现值的字段里要撤下的部分 (``aggregate/barred.py``): ``images`` 已就地写进 ``result.metadata``; ``fields`` 改为照写."""
+
+    images: frozenset[MetadataField] = frozenset()
+    fields: frozenset[MetadataField] = frozenset()
+    links: bool = False
+
+    @classmethod
+    def of(
+        cls,
+        result: AggregateResult,
+        prior: Metadata | None,
+        raw: Mapping[str, Any],
+        *,
+        images_kept: Collection[MetadataField],
+        values_kept: Collection[MetadataField],
+        links_kept: bool,
+        locked: Collection[str],
+    ) -> _Withdrawal:
+        """``raw`` 是这次要写的快照, 与库里的合起来判哪些站被排除. ``images_kept``: 图片字段里保持现值的; ``values_kept``: 需要模型而保持现值的;
+        ``links_kept``: 外部 ID 与来源网址保持现值. 锁定的字段 (``locked``) 不动."""
+        if prior is None or prior.id is None:
+            return cls()
+        merged = {**(prior.raw or {}), **raw}
+        images: set[MetadataField] = set()
+        for name, value in withdrawn_images(prior, merged, result.metadata, locked).items():
+            field = MetadataField.EXTRAFANART if name == "extrafanart_urls" else MetadataField(name)
+            if field in images_kept:
+                setattr(result.metadata, name, value)
+                images.add(field)
+        values = barred_fields(prior, merged, [f for f in values_kept if str(f) not in locked])
+        links = withdrawn_links(prior, merged) if links_kept else {}
+        if links:
+            result.metadata.external_ids = links.get("external_ids", dict(prior.external_ids or {}))
+            result.metadata.source_urls = links.get("source_urls", dict(prior.source_urls or {}))
+        if images or values or links:
+            current().info(
+                "withdrawing values taken from an excluded source",
+                number=prior.number,
+                fields=sorted(map(str, images | values)) + sorted(links),
+            )
+        return cls(images=frozenset(images), fields=frozenset(images | values), links=bool(links))
 
 
 def _nfo_summary(snapshot_import: SnapshotImport | None) -> dict[str, Any] | None:

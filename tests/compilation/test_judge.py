@@ -14,11 +14,19 @@ def film(film_id: int, number: str, **values: object) -> LibraryFilm:
     return LibraryFilm(film_id, number, **(base | values))  # type: ignore[arg-type]
 
 
-def work(number: str, children: str = "", parents: str = "", *, prefix: str = "", title: str = "") -> AvbaseWork:
+def work(
+    number: str,
+    children: str = "",
+    parents: str = "",
+    *,
+    prefix: str = "",
+    title: str = "",
+    release: str | None = None,
+) -> AvbaseWork:
     def refs(text: str) -> tuple[WorkRef, ...]:
         return tuple(WorkRef(item) for item in text.split())
 
-    return AvbaseWork(number, prefix, title, children=refs(children), parents=refs(parents))
+    return AvbaseWork(number, prefix, title, release, children=refs(children), parents=refs(parents))
 
 
 def edit(compilation: str, source: str, keep: bool) -> UserEdit:
@@ -86,6 +94,112 @@ def test_contained_in_a_compilation_outside_the_library() -> None:
     assert judge(films, [work("SSIS-001", parents="XXX-1"), work("XXX-1", "SSIS-001")]).links == (), (
         "对方只收录这一部 = 换番号再卖"
     )
+
+
+def test_clips_cut_from_the_film_later_are_not_its_sources() -> None:
+    """站点把后来从原片剪出的短片也写成「原片收录了它们」."""
+    films = [film(1, "VDD-107", release="2015-08-07")]
+    dvd = work("VDD-107", "CLO-002 CLO-051", release="2015-07-31")
+    clips = [work("CLO-002", release="2019-10-04"), work("CLO-051", release="2020-06-19")]
+    for known in ([dvd, *clips], [dvd, clips[0]]):  # 同组有晚于它的, 站内没有日期的那条也不算
+        result = judge(films, known)
+        assert (result.films, result.links) == ((), ())
+    owned = [*films, film(2, "CLO-002", release="2019-10-04", runtime=40)]
+    [found] = judge(owned, [dvd, work("CLO-002", parents="VDD-107", release="2019-10-04"), clips[1]]).films
+    assert (found.metadata_id, found.kind) == (2, CompilationKind.RECUT), "短片在库里时, 它才是重新剪辑"
+
+
+def test_earlier_clips_stay_when_the_site_lists_later_cuts_too() -> None:
+    films = [film(1, "BAZX-268", release="2021-01-15")]
+    works = [
+        work("BAZX-268", "ETQR-170 ETQR-171 CLO-1 CLO-2 CLO-3", release="2021-01-15"),
+        work("ETQR-170", release="2020-12-18", title="短片の題名"),
+        work("ETQR-171", release="2021-01-15"),
+        *(work(f"CLO-{n}", release="2023-01-01") for n in (1, 2, 3)),
+    ]
+    result = judge(films, works)
+    assert sources(result, 1) == [("ETQR-170", None), ("ETQR-171", None)], "条数更多的那组是后来剪出来的"
+    assert [link.title for link in result.links] == ["短片の題名", ""]
+    works[2] = work("ETQR-171", release="2021-02-01")
+    assert by_id(judge(films, works)) == {}, "只剩一条不算"
+
+
+def test_members_without_a_date() -> None:
+    films = [film(1, "BAZX-268")]
+    listed, dated = work("BAZX-268", "ETQR-170 ETQR-171"), work("ETQR-170", release="2019-12-01")
+    assert judge(films, [listed, dated], unchecked={number_key("ETQR-171")}).films == (), "还没查过"
+    assert by_id(judge(films, [listed, dated], unchecked=()))[1].total == 2, "查过没有的跟着确知更早的那条算"
+    assert judge(films, [listed], unchecked=()).films == (), "一条日期也没有"
+    assert by_id(judge(films, [listed]))[1].total == 2, "关掉补查时照名单算"
+
+
+def test_member_is_compared_by_its_own_date_not_its_alias() -> None:
+    """站点把后来剪的短片也写成别的影片的别名, 拿那部片的日期去比会得出相反的结论."""
+    films = [film(1, "VDD-107", release="2015-07-31"), film(2, "VDD-100", release="2015-01-01"), film(3, "VDD-101")]
+    works = [
+        work("VDD-107", "CLO-2 CLO-51", release="2015-07-31"),
+        work("VDD-100", "CLO-2", release="2015-01-01"),
+        work("VDD-101", "CLO-51", release="2015-02-01"),
+        work("CLO-2", release="2019-10-04"),
+        work("CLO-51", release="2020-06-19"),
+    ]
+    assert judge(films, works, unchecked=()).films == ()
+
+
+def test_original_is_not_a_recut_of_a_later_and_longer_film() -> None:
+    films = [film(1, "SHKD-703", release="2016-07-07"), film(2, "ATKD-424", release="2020-11-07", runtime=240)]
+    assert judge(films, [work("SHKD-703", "ATKD-424")]).films == ()
+
+
+@pytest.mark.parametrize(
+    ("owner", "unchecked", "found"),
+    [
+        pytest.param([work("ORG-1", "AAA-1 AAA-2")], ("aaa2",), False, id="名单里有一条还没查过"),
+        pytest.param([work("ORG-1", "AAA-1 AAA-2"), work("AAA-2", release="2021-01-01")], (), False, id="只剩一条"),
+        pytest.param([work("ORG-1", "AAA-1 AAA-2"), work("AAA-2", release="2019-01-01")], (), True, id="两条都更早"),
+        pytest.param([work("ORG-1", "ORG-1A ORG-1B")], (), False, id="对方只是拆成几段"),
+        pytest.param([work("ORG-1")], (), False, id="对方没有名单"),
+        pytest.param([], (), False, id="对方自己还没查过"),
+        pytest.param([], None, True, id="关掉补查"),
+    ],
+)
+def test_owner_in_the_library_is_labelled_by_the_same_rule(
+    owner: list[AvbaseWork], unchecked: tuple[str, ...] | None, found: bool
+) -> None:
+    """从被收录的一方得知的关系也会给收录方贴标签, 标准与从它的名单判断相同."""
+    films = [film(1, "ORG-1", release="2020-01-01", runtime=240), film(2, "AAA-1", release="2018-01-01")]
+    result = judge(films, [work("AAA-1", parents="ORG-1", release="2018-01-01"), *owner], unchecked=unchecked)
+    assert (1 in by_id(result), bool(result.links)) == (found, found)
+
+
+@pytest.mark.parametrize("release", ["2014-01-01", "2020-11-07"])
+def test_compilation_is_not_an_alias_of_the_only_film_listing_it(release: str) -> None:
+    """站点把后来的精选写成较早那部的 children, 精选收录的片不能因此记到较早那部名下."""
+    films = [film(1, "SHKD-703", release="2016-07-07"), film(2, "ADN-271", release=release)]
+    works = [
+        work("SHKD-703", "ATKD-424", release="2016-07-07"),
+        work("ADN-271", parents="ATKD-424", release=release),
+        work("ATKD-424", "ADN-271 ADN-280", release="2021-06-01"),
+    ]
+    result = judge(films, works, unchecked=())
+    assert result.films == ()
+    assert [(link.compilation_number, link.compilation_id) for link in result.links] == [("ATKD-424", None)]
+
+
+def test_member_with_a_colliding_number_is_not_taken_from_another_studio() -> None:
+    films = [film(1, "BAZX-268")]
+    children = (WorkRef("OKS-001", "a"), WorkRef("OKS-002", "a"))
+    works = [AvbaseWork("BAZX-268", "", children=children), work("OKS-001", prefix="b", release="2010-01-01")]
+    assert judge(films, works, unchecked=()).films == (), "撞号的那条不是名单里写的, 日期不算数"
+
+
+def test_owner_outside_the_library_released_earlier_is_the_original() -> None:
+    films = [film(1, "CLO-292", release="2023-09-15")]
+    works = [
+        work("CLO-292", parents="VDD-130", release="2023-09-15"),
+        work("VDD-130", "CLO-292 CLO-293", release="2017-09-01"),
+    ]
+    assert judge(films, works).links == ()
 
 
 def test_title_only_selection_has_no_level() -> None:

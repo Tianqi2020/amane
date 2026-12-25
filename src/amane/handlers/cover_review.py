@@ -36,6 +36,7 @@ from ..media.cover_hash import (
 from ..media.cover_orient import comparable
 from ..media.cover_watermark import has_watermark, is_watermarked_copy, is_watermarked_url
 from ..media.dmm_dvd_cover import names_edition_product
+from ..media.duga_cover import cover_identity, is_duga
 from ..media.placeholders import is_placeholder_url
 
 logger = structlog.get_logger()
@@ -91,6 +92,7 @@ async def check_covers(
     edition_suffix: str | None = None,
     unverified_cids: Collection[str] = (),
     poster_source: str | None = None,
+    swapped: bool = False,
 ) -> CoverCheck:
     """``thumb_urls[0]`` 是主选封面, ``sources`` 是网址 -> 来源站. 主选封面取不到 / 读不出时什么也不判 (不清旧待审).
 
@@ -99,6 +101,7 @@ async def check_covers(
     ``edition_suffix`` 是影片版次的商品编号后缀 (特典版 ``v``, 普通版空串,
     来源没标版次为 ``None``): 主选是这个版次的 DMM 商品图 (``1sdde733v``) 也自证身份.
     ``poster_source`` 是海报的裁切来源图 (竖的正面图): 主选提成横图之后它不再是主选, 低清也要查它.
+    ``swapped``: 主选是比对过、从原封面换上来的 DUGA 大图 (``media/duga_cover``), 按原封面认身份; 没比对过的 DUGA 图不能自证.
     ``unscaled`` 给出超分之前的尺寸 (超分就地放大盘上文件, 低清要按原图判); 默认取盘上尺寸."""
     out = CoverCheck()
     if not thumb_urls:
@@ -106,13 +109,14 @@ async def check_covers(
     fetch_other = fetch_other or fetch
     primary_url = thumb_urls[0]
     primary_site = sources.get(primary_url, "")
+    identity_url = cover_identity(thumb_urls) if swapped else primary_url
     self_identified = (
         bool(number)
         and (
-            url_names_number(primary_url, number or "")
-            or names_edition_product(primary_url, number or "", edition_suffix)
+            url_names_number(identity_url, number or "")
+            or names_edition_product(identity_url, number or "", edition_suffix)
         )
-        and image_cid(primary_url) not in unverified_cids  # 只靠同厂牌规律拼出的 cid 不能自证, 照常与别站的图比对
+        and image_cid(identity_url) not in unverified_cids  # 只靠同厂牌规律拼出的 cid 不能自证, 照常与别站的图比对
     )
     primary_path = await fetch(primary_url)
     primary = await asyncio.to_thread(read_cover, primary_path) if primary_path is not None else None
@@ -149,7 +153,7 @@ async def check_covers(
 
     def candidates() -> list[dict[str, Any]]:
         found = [_candidate(primary_url, primary_site, "primary", primary_size, 0)]
-        if image_cid(primary_url) in unverified_cids:
+        if image_cid(identity_url) in unverified_cids or (is_duga(primary_url) and not swapped):
             found[0][UNVERIFIED_KEY] = True
         if poster_low is not None:
             found[0][POSTER_LOW_KEY] = poster_low  # 结构化标记: 低清的是海报的裁切来源图 (重审据此不靠换主选结案)
