@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 
 from ..undo.recycle import discard_tree  # (fork)
-from .rows import TRACE_ROW, AguiEventRow, TraceRow, UiRow
+from .rows import TRACE_ROW, AguiEventRow, InterruptedRow, TraceRow, UiRow, no_approvals
 
 logger = structlog.get_logger()
 
@@ -47,14 +47,15 @@ class SessionStore:
         self._rows_need_newline = self._events_need_newline()
         self._last_seq = self._scan_last_seq()
         # 进程重启后无后台任务; 纠正陈旧 turn_running
+        self._turn_running = False
+        self._wake = asyncio.Event()
         if bool(self.read_meta().get("turn_running", False)):
-            self._turn_running = False
+            # (fork) 回合进行中进程没了: 落一条「中断」, 否则对话里只剩提问; 同时清掉上一轮遗留的待批态
+            self._write_row(InterruptedRow(type="interrupted"))
+            self._write_row(no_approvals())
             meta = self.read_meta()
             meta["turn_running"] = False
             self.write_meta(meta)
-        else:
-            self._turn_running = False
-        self._wake = asyncio.Event()
 
     def _scan_last_seq(self) -> int:
         last = 0

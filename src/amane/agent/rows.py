@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -124,11 +125,45 @@ class RetriedRow(RowBase):
     """触发重试的错误文案."""
 
 
+AgentErrorKind = Literal["auth", "not_found", "rate_limit", "server", "bad_request", "unreachable", "timeout", "other"]
+"""(fork) 回合异常的原因类别: 页面据此显示说明, 原文放详情."""
+
+
 class ErrorRow(RowBase):
-    """回合异常; 文案直接进助手气泡."""
+    """回合异常; 页面按 ``kind`` 显示说明, ``message`` (原文, 多是英文) 放在详情里."""
 
     type: Literal["error"]
     message: str
+    kind: AgentErrorKind = "other"
+
+
+_STATUS = re.compile(r"status_code:\s*(\d{3})")
+_STATUS_KINDS: dict[int, AgentErrorKind] = {
+    401: "auth",
+    403: "auth",
+    404: "not_found",
+    408: "timeout",
+    429: "rate_limit",
+}
+
+
+def error_row(message: str) -> ErrorRow:
+    """(fork) 按异常文案归类: pydantic-ai 的接口错误带 ``status_code: N``, 连接与超时是固定说法."""
+    kind: AgentErrorKind = "other"
+    if status := _STATUS.search(message):
+        code = int(status[1])
+        kind = _STATUS_KINDS.get(code) or ("server" if code >= 500 else "bad_request")
+    elif "timed out" in message.lower() or "timeout" in message.lower():
+        kind = "timeout"
+    elif "connection" in message.lower() or "connect" in message.lower():
+        kind = "unreachable"
+    return ErrorRow(type="error", message=message, kind=kind)
+
+
+class InterruptedRow(RowBase):
+    """(fork) 回合进行中程序退出了: 重开会话时补的一行."""
+
+    type: Literal["interrupted"]
 
 
 class CancelledRow(RowBase):
@@ -165,7 +200,8 @@ UiRow = Annotated[
     | ApprovalsRow
     | RetriedRow
     | ErrorRow
-    | CancelledRow,
+    | CancelledRow
+    | InterruptedRow,
     Field(discriminator="type"),
 ]
 """页面契约: 页面重建对话所需的行, 是闭集."""
