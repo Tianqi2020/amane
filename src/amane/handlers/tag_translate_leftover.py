@@ -40,6 +40,7 @@ from .models import (
     TagTranslateLeftoverResult,
     TagTranslateLeftoverStatus,
 )
+from .nfo_follow import mark_nfo_stale
 from .protocol import TaskHandler, TaskResult
 from .tag_translation import TagTranslator, follow_tag_translations, submit_rename_sync
 from .tag_translation_repair import canonical_tag_name
@@ -229,6 +230,8 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
             await self.report_progress(3, 4, "提交 NFO 同步")
             result.nfo_sync_tasks = await submit_rename_sync(self._repo, self._hot, applied.pending)
         result.tags_changed = sum(1 for i in result.items if i.status is Status.CHANGED)
+        # 没排同步的改动 (类别表收敛、丢弃) 只标「需要重写」
+        await mark_nfo_stale(self._repo, applied.metadata_ids - set(applied.pending))
         result.metadata_affected = len(applied.metadata_ids)
         self._tally(result)
         await self.report_progress(4, 4, "完成")

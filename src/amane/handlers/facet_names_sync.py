@@ -6,7 +6,7 @@
 
 只改数据库: 规则整批重算 (只动 ``origin=r18dev`` 的行, 手动行一律不动, 重跑结果不变), 库里已有的影片与实体用现有的
 ``rename_facet_change`` / ``merge_facets_change`` 改名或合并. **不提交 NFO 同步任务、不触发整理** (未整理片在存储上的旧 NFO
-不许改写, 新 NFO 由整理按库内数据写出); 路由里的 ``submit_change_sync`` 不在这里调.
+不许改写, 新 NFO 由整理按库内数据写出), 只把已写出的 NFO 标成「需要重写」; 路由里的 ``submit_change_sync`` 不在这里调.
 
 测试模式: 测试模式账本只记媒体库文件系统条目与 ``MediaFile.path``, 数据库里的改名与合并从来不进账本 (用户定: 还原不退回数据库),
 本任务只改数据库, 照旧不记; 每部影片的改动由第二层记录 (``lineage_write("facet_names")``) 留前后值.
@@ -106,6 +106,7 @@ from .models import (
     FacetNamesSyncResult,
     FacetNamesTwin,
 )
+from .nfo_follow import follow_nfo
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
 logger = structlog.get_logger()
@@ -1167,12 +1168,14 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             change = await self._repo.rename_facet_change(kind, entity_id, target, origin="auto")
         if change.item is None:
             raise ValueError("实体已不存在")
+        await follow_nfo(self._repo, change, sync_nfo=False, enabled=False)
 
     async def _merge(self, kind: FacetKind, target_id: int, entity_id: int, target: str) -> None:
         async with lineage_write("facet_names", decided_by="system", note=f"{kind} → {target}"):
             change = await self._repo.merge_facets_change(kind, target_id, [entity_id], origin="auto")
         if change.item is None:
             raise ValueError("合并目标已不存在")
+        await follow_nfo(self._repo, change, sync_nfo=False, enabled=False)
 
     async def _still_multiple(self, kind: FacetKind, rules: Mapping[str, str]) -> list[FacetNamesMultiple]:
         """自检: 同一个显示名 (连同它的自动规则来源名) 在库里是否仍有多个实体."""

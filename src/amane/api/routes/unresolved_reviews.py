@@ -12,6 +12,7 @@ from ... import failures  # (fork)
 from ...app.runtime import AppRuntime
 from ...db.models import (
     ActorFieldReviewStatus,
+    FacetKind,
     ImageReview,
     ImageReviewKind,
     ImageReviewResolution,
@@ -20,7 +21,7 @@ from ...db.models import (
     TaskType,
     UnresolvedKind,
 )
-from ...db.repo_types import WriteMode
+from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, WriteMode
 from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewGroupRows, ImageReviewRow
 from ...db.repos.actor_field_reviews import SPLIT_REVIEW_FIELD  # (fork)
 from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
@@ -28,6 +29,7 @@ from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
 from ...handlers.actor_scrape import unheld_split  # (fork)
 from ...handlers.models import ActorScrapePayload, CacheKind
+from ...handlers.nfo_follow import follow_nfo  # (fork)
 from ...handlers.organize_preflight import OrganizeGate, organize_preflight
 from ...handlers.unresolved import enabled_kinds
 from ...media.file_type import detect_media_type, is_image_mime
@@ -238,7 +240,7 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
 
 
 @router.post("/actor-field/{review_id}/split")
-async def split_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldResolveResponse:
+async def split_actor_field_review(review_id: int, repo: RepoDep, config: ConfigDep) -> ActorFieldResolveResponse:
     """(fork) 「可能混了两个人」的待审选「拆开」: 走现成的拆分 (可在演员的修改记录里撤销), 两个条目各按缓存重算一次."""
     rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
     review = next((r for r in rows if r.id == review_id and r.field == SPLIT_REVIEW_FIELD), None)
@@ -247,9 +249,18 @@ async def split_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
     plan = await unheld_split(repo, await repo.plan_actor_split(review.actor_id, forced=True))
     if plan.action != "split":
         raise HTTPException(status_code=409, detail=f"不能自动拆开: {plan.reason}")
+    old = await repo.get_actor(review.actor_id)
     new_id = await repo.split_actor(review.actor_id, plan, applied_by="user")
     if new_id is None:
         raise HTTPException(status_code=409, detail="拆分计划已过时, 请刷新后再试")
+    if old is not None:  # (fork) 挪走的影片 NFO 里的名字跟着改
+        change = FacetChange(
+            renames=[FacetRename(kind=FacetKind.ACTOR, old=old.name, new=plan.new_name)],
+            changes=[
+                MetadataFacetChange(metadata_id=i, before=[old.name], after=[plan.new_name]) for i in plan.move_films
+            ],
+        )
+        await follow_nfo(repo, change, sync_nfo=True, enabled=config.hot.facet_dedup.sync_nfo)
     row = await repo.resolve_actor_field_review(review_id, "split")
     for actor_id in (review.actor_id, new_id):
         await repo.create_task(

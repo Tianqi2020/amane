@@ -461,9 +461,19 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         rules = IdentityRules.from_config(self._config.actor_scraping)
         try:  # 展示名统一成官方现名 (有官方署名作品证据才改); 改了名后下面按新名继续
-            if await unify_official_name(self._repo, payload.actor_id) is not None:
+            if (
+                await unify_official_name(
+                    self._repo, payload.actor_id, sync_nfo=payload.sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                )
+                is not None
+            ):
                 actor = await self._repo.get_actor(payload.actor_id) or actor
-            if await drop_year_marker(self._repo, payload.actor_id) is not None:  # (fork)
+            if (
+                await drop_year_marker(  # (fork)
+                    self._repo, payload.actor_id, sync_nfo=payload.sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                )
+                is not None
+            ):
                 actor = await self._repo.get_actor(payload.actor_id) or actor
         except Exception:
             rec.warning("actor official name unify failed", actor_id=payload.actor_id, exc_info=True)
@@ -1742,7 +1752,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
             return actor_id, 0
         if outcome.renamed or outcome.merged:  # (fork) 最新艺名是带年份的页面名时, 库里没有同名的另一位就当场去掉年份
-            await drop_year_marker(self._repo, outcome.actor_id or actor_id)
+            await drop_year_marker(
+                self._repo,
+                outcome.actor_id or actor_id,
+                sync_nfo=sync_nfo,
+                enabled=self._config.facet_dedup.sync_nfo,
+            )
         return outcome.actor_id or actor_id, outcome.shared_alias_skipped
 
     async def _followups(self, actor_id: int, overview: str | None) -> list[FollowupTask]:
