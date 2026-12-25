@@ -247,6 +247,8 @@ async def test_takes_the_videos_the_library_has(
 
     home = shelf.taken / str(row.id)
     assert sorted(job.source for job in await shelf.jobs()) == [str(home / name) for name in chosen]
+    left = {path.relative_to(home).as_posix() for path in home.rglob("*") if path.is_file()}
+    assert left == set(chosen), "不转的视频不留着占地方"
 
 
 @pytest.mark.parametrize("setting", [{"take_repacked": False}, {"output_folder": ""}])

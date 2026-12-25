@@ -1,0 +1,168 @@
+"""(fork) 执行可能一直不返回的磁盘操作: 网络盘没有响应时, 读写文件的系统调用不返回, 结束外部程序后它也可能不退出.
+
+线程池的线程卡住会占住名额, 并让程序退出时一直等它; 单独的守护线程可以放下不管.
+放下的线程照常执行到返回, 因此它之后能做的事须是无害的: 只读, 或只碰自己独占的文件.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import threading
+import time
+from contextlib import suppress
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+__all__ = ["Stalled", "progressing", "start_detached", "within"]
+
+_THERE_S = 30.0
+"""看一眼文件最多等多久: 硬盘从休眠里转起来、网络盘重连都在这以内."""
+_LEAVE_S = 5.0
+"""让线程停下以后最多等它多久: 能读写时下一块就停, 再久就是卡在系统调用里."""
+_LOOK_S = 0.2
+_RETRY_S = 600.0
+"""超时的读取一直不返回时, 过多久放一次新的读取去试这个盘."""
+_MAX_STUCK = 5
+"""同一个盘的不返回的线程到了这么多, 改成过 ``_RETRY_FULL_S`` 才放一次."""
+_RETRY_FULL_S = 3600.0
+_HARD_MAX = 50
+"""同一个盘绝对最多留这么多: 按每小时一个是两天左右, 再多只是白占内存, 重启程序后重新计."""
+
+
+class Stalled(Exception):
+    """盘没有响应. 不是「文件不在」: 故意不继承 ``OSError``, 不会被当成读写出错."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        super().__init__("盘没有响应, 稍后再试" + (f": {path}" if path is not None else ""))
+
+
+class _GiveUp(Exception):
+    """让放下的线程在下一次报进展时停下."""
+
+
+_ABANDONED: dict[str, list[threading.Event]] = {}
+"""盘 → 读取超时、还没返回的线程. 有这样的线程时一般不再对同一个盘开新的, 免得越积越多."""
+
+_HELD_OFF: dict[str, float] = {}
+"""盘 → 在此之前直接算没有响应; 读取有回应以后撤掉."""
+
+
+def start_detached[R](fn: Callable[[], R]) -> asyncio.Future[R]:
+    """在单独的守护线程里执行. 取消返回值只是不再等它, ``fn`` 照常执行到返回. 上下文变量与 ``to_thread`` 一样带过去."""
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[R] = loop.create_future()
+    context = contextvars.copy_context()
+
+    def settle(result: R) -> None:
+        if not future.done():
+            future.set_result(result)
+
+    def fail(error: Exception) -> None:
+        if not future.done():
+            future.set_exception(error)
+
+    def work() -> None:
+        try:
+            result = context.run(fn)
+        except Exception as exc:
+            with suppress(RuntimeError):  # 事件循环已经关闭
+                loop.call_soon_threadsafe(fail, exc)
+        else:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(settle, result)
+
+    threading.Thread(target=work, daemon=True).start()
+    return future
+
+
+def _drive(path: Path) -> str:
+    """路径在哪个盘或共享上; 只有根目录可认时 (POSIX) 按所在文件夹分."""
+    return path.anchor if len(path.anchor) > 1 else str(path.parent)
+
+
+def _wait_for(stuck: int) -> float:
+    return _RETRY_S if stuck < _MAX_STUCK else _RETRY_FULL_S
+
+
+async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None = None) -> R:
+    """只读地看一下 ``path``. ``patience`` 秒没有返回抛 ``Stalled``.
+
+    同一个盘上超时的读取还没返回时直接抛, 过一阵放一次新的去试: 那一个调用可能永远不返回, 而盘早已恢复.
+    """
+    key = _drive(path)
+    if waiting := [event for event in _ABANDONED.get(key, ()) if not event.is_set()]:
+        _ABANDONED[key] = waiting
+        now = time.monotonic()
+        if len(waiting) >= _HARD_MAX or now < _HELD_OFF.get(key, 0.0):
+            raise Stalled(path)
+        if key in _HELD_OFF:
+            _HELD_OFF[key] = now + _wait_for(len(waiting))  # 这一次放行; 它返回以前别的照样直接抛
+    returned = threading.Event()
+
+    def look() -> R:
+        try:
+            return fn()
+        finally:
+            returned.set()
+
+    work = start_detached(look)
+    try:
+        if not (await asyncio.wait({work}, timeout=_THERE_S if patience is None else patience))[0]:
+            _ABANDONED.setdefault(key, []).append(returned)
+            _HELD_OFF[key] = time.monotonic() + _wait_for(len(_ABANDONED[key]))
+            raise Stalled(path)
+        _HELD_OFF.pop(key, None)
+        return work.result()
+    finally:
+        work.cancel()
+
+
+async def progressing[R](
+    fn: Callable[[threading.Event, Callable[[], None]], R],
+    *,
+    patience: float | None,
+    leave: float | None = None,
+    path: Path | None = None,
+) -> R:
+    """费时长短不定的读写: 按有没有进展判断, 不限总时长. ``fn(stop, step)`` 每有进展调一次 ``step``.
+
+    ``patience`` 秒没有进展抛 ``Stalled``; ``None`` = 一直等. 超时或取消时置 ``stop`` (此后 ``step`` 抛异常),
+    最多再等 ``leave`` 秒让线程停下, 停不下就放下它.
+    """
+    leave = _LEAVE_S if leave is None else leave
+    stop = threading.Event()
+    steps = 0
+
+    def step() -> None:
+        nonlocal steps
+        if stop.is_set():
+            raise _GiveUp
+        steps += 1
+
+    work = start_detached(partial(fn, stop, step))
+    try:
+        seen, quiet, look = -1, 0.0, _LOOK_S if patience is None else min(_LOOK_S, patience)
+        while not (await asyncio.wait({work}, timeout=look))[0]:
+            # 按检查的次数累计, 不看钟: 电脑睡眠的时间不算.
+            seen, quiet = steps, quiet + look if steps == seen else 0.0
+            if patience is not None and quiet >= patience:
+                stop.set()
+                await asyncio.wait({work}, timeout=leave)
+                if work.done() and work.exception() is None:
+                    break
+                raise Stalled(path)
+        return work.result()
+    except asyncio.CancelledError:
+        stop.set()
+        await asyncio.wait({work}, timeout=leave)
+        raise
+    finally:
+        if work.done() and not work.cancelled():
+            work.exception()  # 取走, 免得报「没有人接的异常」
+        else:
+            work.cancel()

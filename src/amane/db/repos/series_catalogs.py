@@ -1,5 +1,6 @@
 """系列补全清单: 清单与作品的读写, 以及按番号现算的「有视频 / 只有资料 / 没有」状态."""
 
+import asyncio
 import heapq
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -61,6 +62,7 @@ from .series_catalog_links import (
     link_evidence,
     prune_links,
 )
+from .series_summary_rows import SUMMARY_COLUMNS, SummaryWork, summary_work  # (fork)
 from .series_unlisted import is_unlisted, site_listing, unlisted_works  # (fork)
 from .series_work_numbers import LibrarySpellings, load_library_spellings, rename_work, unique_by_key
 
@@ -264,7 +266,7 @@ def _status_expr() -> ColumnElement[str]:
     )
 
 
-def is_kind_unsure(work: SeriesCatalogWork) -> bool:
+def is_kind_unsure(work: SeriesCatalogWork | SummaryWork) -> bool:
     """种类「拿不准」: 暂按正片、判定来源是规则、规则版本 0 (= 待大模型判定 / 大模型也拿不准, 下次分类再问).
 
     规则与大模型的正式结论都带当前规则版本 (>= 1), 人工分类的来源是 ``manual``, 都不算.
@@ -279,7 +281,7 @@ _STATUS_RANK = {
 }
 
 
-def _one_row_per_work[W: SeriesCatalogWork](rows: Sequence[tuple[W, str]]) -> list[tuple[W, str]]:
+def _one_row_per_work[W: SeriesCatalogWork | SummaryWork](rows: Sequence[tuple[W, str]]) -> list[tuple[W, str]]:
     """同号有多个条目 (兄弟条目, 见 ``Metadata.variant``) 时按番号外连接会给同一作品出多行; 每个作品只留一行,
     状态取最好的 (有文件 > 只有资料 > 缺), 保持首次出现的顺序."""
     best: dict[int, tuple[W, str]] = {}
@@ -750,17 +752,26 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             catalogs = list((await session.exec(select(SeriesCatalog))).all())
             ids = [c.id for c in catalogs if c.id is not None]
             series = await self._catalog_series(session, ids)
-            stmt = select(SeriesCatalogWork, _status_expr()).outerjoin(
+            # (fork) 只取计数用的列 (不建 ORM 对象), 计算放线程: 两万多部作品在事件循环上算要停两秒以上.
+            stmt = sa_select(*SUMMARY_COLUMNS, _status_expr()).outerjoin(
                 Metadata, metadata_number_matches(col(SeriesCatalogWork.number))
             )
-            rows = _one_row_per_work((await session.exec(stmt)).all())
-            rows += [row for films in (await unlisted_works(session)).values() for row in films]  # (fork)
+            conn = await session.connection()
+            records = (await conn.execute(stmt)).all()
+            unlisted = [row for films in (await unlisted_works(session)).values() for row in films]  # (fork)
+        # (fork) 一览里没有的影片: 代表作要原对象, 按 (清单, 番号) 记下.
+        transient = {(work.catalog_id, work.number): work for work, _ in unlisted}
+        converted = [(summary_work(work), status) for work, status in unlisted]
+
+        def compute():
+            rows = _one_row_per_work([(SummaryWork(*record[:-1]), record[-1]) for record in records])
+            rows += converted
             entries: dict[int, list[CatalogEntry]] = {i: [] for i in ids}
             for work, _status in rows:
                 entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
             limited_by_catalog = {i: other_edition_numbers(n) for i, n in entries.items()}
 
-            def is_limited(work: SeriesCatalogWork) -> bool:
+            def is_limited(work: SummaryWork) -> bool:
                 return (
                     work.kind is not SeriesWorkKind.ORIGINAL
                     or canonical_number(work.number) in limited_by_catalog[work.catalog_id]
@@ -768,7 +779,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
 
             facts: dict[int, list[tuple[str | None, Mapping[str, bool] | None, bool]]] = {i: [] for i in ids}
             for work, _status in rows:
-                facts[work.catalog_id].append((work.title, site_listing(work), is_limited(work)))
+                facts[work.catalog_id].append((work.title, work.listed_on, is_limited(work)))
             views = {c.id: catalog_view(c, facts[c.id]) for c in catalogs if c.id is not None}
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
@@ -776,10 +787,10 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             limited: Counter[int] = Counter()
             limited_kinds: dict[int, Counter[SeriesWorkKind]] = {i: Counter() for i in ids}
             unsure: Counter[int] = Counter()
-            covers: dict[int, list[tuple[tuple[bool, str, str], SeriesCatalogWork]]] = {i: [] for i in ids}
+            covers: dict[int, list[tuple[tuple[bool, str, str], SummaryWork]]] = {i: [] for i in ids}
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
-                if not views[catalog_id].visible(work.title, site_listing(work)):
+                if not views[catalog_id].visible(work.title, work.listed_on):
                     continue
                 if is_limited(work):
                     limited[catalog_id] += 1
@@ -797,6 +808,28 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     counts[catalog_id][status] += 1
                 if work.is_new:
                     new[catalog_id] += 1
+            picked = {
+                i: [work for _, work in heapq.nlargest(COVER_CANDIDATES, covers[i], key=itemgetter(0))] for i in ids
+            }
+            return views, counts, new, total, limited, limited_kinds, unsure, picked
+
+        views, counts, new, total, limited, limited_kinds, unsure, picked = await asyncio.to_thread(compute)
+        # (fork) 只给代表作取 ORM 行.
+        cover_ids = [work.id for works in picked.values() for work in works if work.id is not None]
+        loaded: dict[int, SeriesCatalogWork] = {}
+        async with self._session() as session:
+            for offset in range(0, len(cover_ids), 500):
+                chunk = cover_ids[offset : offset + 500]
+                found = await session.exec(select(SeriesCatalogWork).where(col(SeriesCatalogWork.id).in_(chunk)))
+                loaded.update({work.id: work for work in found.all() if work.id is not None})
+
+        def cover_rows(works: list[SummaryWork]) -> list[SeriesCatalogWork]:
+            rows = (
+                transient[(w.catalog_id, w.number)] if w.id is None else loaded.get(w.id)  # 期间被删的跳过
+                for w in works
+            )
+            return [row for row in rows if row is not None]
+
         summaries = [
             SeriesCatalogSummary(
                 catalog=catalog,
@@ -807,7 +840,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 limited=limited[catalog.id],
                 limited_kinds=limited_kinds[catalog.id],
                 unsure=unsure[catalog.id],
-                covers=[work for _, work in heapq.nlargest(COVER_CANDIDATES, covers[catalog.id], key=itemgetter(0))],
+                covers=cover_rows(picked[catalog.id]),
                 view=views[catalog.id],
             )
             for catalog in catalogs

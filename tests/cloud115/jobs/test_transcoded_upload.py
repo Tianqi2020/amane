@@ -13,7 +13,7 @@ import pytest
 
 from amane.cloud115.api import Rejected
 from amane.cloud115.classify import match_key
-from amane.cloud115.jobs.records import plan_of
+from amane.cloud115.jobs.records import JobFile, JobPlan, plan_of
 from amane.config.manager import DiscardConfig
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from amane.db.repos import HoldEntry
@@ -96,6 +96,31 @@ async def test_goes_to_the_transcoded_folder_of_its_source(
     assert (pack.remote_path, pack.retired_at) == (name, None)
     assert (await _now(bench, made)).uploaded_at is not None
     assert not list((tmp_path / "bench").rglob("*.rar"))
+
+
+@pytest.mark.parametrize(
+    ("fetched", "verified", "root"),
+    [
+        ("AB" * 20, False, "未核实"),
+        ("ab" * 20, False, "未核实"),
+        ("AB" * 20, True, "未分类"),
+        ("CD" * 20, False, "未分类"),
+    ],
+    ids=["取回时没核实过", "不分大小写", "取回时核实过", "取回的是另一份"],
+)
+async def test_an_unverified_original_stays_unverified(
+    bench: JobBench, tmp_path: Path, fetched: str, verified: bool, root: str
+) -> None:
+    plan = JobPlan(files=[JobFile(name="ABC-123.mkv", size=9, sha1=fetched)], version="DMM", verified=verified)
+    row = Cloud115Job(kind=Cloud115JobKind.FETCH, number="ABC-123", match_key=match_key("ABC-123"))
+    row.plan, row.status = plan.model_dump(mode="json"), Cloud115JobStatus.DONE
+    await bench.repo.cloud115_add_job(row)
+    await _replaced(bench, tmp_path, source_sha1="AB" * 20)
+
+    job = await bench.settled(await _queue(bench))
+
+    assert (job.status, job.problem, job.detail) == (Cloud115JobStatus.DONE, None, None)
+    assert bench.on_cloud() == {f"/原档/{root}/ABC/ABC-123/DMM-NAS版/ABC-123-DMM-NAS版-{TAIL}"}
 
 
 async def test_queues_itself_once_for_each_replacement(bench: JobBench, tmp_path: Path) -> None:

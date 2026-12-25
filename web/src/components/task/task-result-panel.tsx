@@ -1450,6 +1450,11 @@ function SourcesPagesCheckCounts({
   const bySite = result.by_site ?? {};
   return (
     <Stack gap={4}>
+      {result.rescrape_submitted != null && (
+        <Text size="xs">
+          {t("result.sourcesPagesCheck.rescrapeSubmitted", { num: result.rescrape_submitted })}
+        </Text>
+      )}
       {result.pages_without_store ? (
         <Text size="xs" c="dimmed">
           {t("result.sourcesPagesCheck.withoutStore")}

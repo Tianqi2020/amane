@@ -26,11 +26,43 @@ if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.repository import Repository
     from ..media.resource_store import ResourceStore
+    from ..reviews.rejudge.protocol import Rejudger
     from .hot_source import HotSource
 
 logger = structlog.get_logger()
 
-__all__ = ["ReviewRejudgeHandler", "ReviewRejudgePayload", "ReviewRejudgeResult"]
+__all__ = ["ReviewRejudgeHandler", "ReviewRejudgePayload", "ReviewRejudgeResult", "estimate_preview"]
+
+
+async def estimate_preview(
+    repo: Repository, rejudger: Rejudger, payload: ReviewRejudgePayload, *, freeze: bool
+) -> RejudgePreviewSnapshot:
+    """(fork) 预估 (只读; ``freeze`` 时顺带冻结判过的行); 同步接口、超时转后台的请求与排队的 ``dry_run`` 任务共用."""
+    # 同 handle: 函数内导入避免包级循环.
+    from ..reviews.rejudge import service
+
+    scope = RejudgeScope(ids=payload.ids, metadata_ids=payload.metadata_ids)
+    done = await service.preview(rejudger, scope, all_samples=payload.all_samples)
+    preview_id: int | None = None
+    if freeze:  # 冻结这次预估判过的行, 执行时只处理它们
+        preview_id = await repo.save_rejudge_preview(
+            payload.kind.value, {"ids": payload.ids, "metadata_ids": payload.metadata_ids}, done.frozen_rows
+        )
+    return RejudgePreviewSnapshot(
+        kind=done.kind,
+        total=done.total,
+        counts=done.counts,
+        samples={
+            outcome: [
+                RejudgeSamplePayload(id=s.row_id, subject=s.subject, reason=s.reason, detail=s.detail) for s in rows
+            ]
+            for outcome, rows in done.samples.items()
+        },
+        reasons=done.reasons,
+        rescrape_films=done.rescrape_films,
+        token=done.token,
+        preview_id=preview_id,
+    )
 
 
 class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult]):
@@ -59,35 +91,10 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
         scope = RejudgeScope(ids=payload.ids, metadata_ids=payload.metadata_ids)
         if payload.dry_run:  # (fork) 待审行很多时预估也放在任务里做 (只读)
             await self.report_progress(0, 1, "estimating")
-            done = await service.preview(rejudger, scope, all_samples=payload.all_samples)
+            preview = await estimate_preview(self._repo, rejudger, payload, freeze=hot.reviews.rejudge_frozen_scope)
             await self.report_progress(1, 1, "done")
-            preview_id: int | None = None
-            if hot.reviews.rejudge_frozen_scope:  # (fork) 冻结这次预估判过的行, 执行时只处理它们
-                preview_id = await self._repo.save_rejudge_preview(
-                    payload.kind.value, {"ids": payload.ids, "metadata_ids": payload.metadata_ids}, done.frozen_rows
-                )
             return TaskResult(
-                True,
-                result=ReviewRejudgeResult(
-                    kind=payload.kind,
-                    task_id=get_task_id(),
-                    preview=RejudgePreviewSnapshot(
-                        kind=done.kind,
-                        total=done.total,
-                        counts=done.counts,
-                        samples={
-                            outcome: [
-                                RejudgeSamplePayload(id=s.row_id, subject=s.subject, reason=s.reason, detail=s.detail)
-                                for s in rows
-                            ]
-                            for outcome, rows in done.samples.items()
-                        },
-                        reasons=done.reasons,
-                        rescrape_films=done.rescrape_films,
-                        token=done.token,
-                        preview_id=preview_id,
-                    ),
-                ),
+                True, result=ReviewRejudgeResult(kind=payload.kind, task_id=get_task_id(), preview=preview)
             )
         ctx = RejudgeContext(repo=self._repo, hot=hot, task_id=get_task_id(), sync_nfo=payload.sync_nfo)
         if payload.preview_id is not None:  # (fork) 冻结范围: 逐行核对, 变动的行只跳过这一行

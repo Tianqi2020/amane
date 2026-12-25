@@ -27,7 +27,8 @@
     "low_memory": "内存不够, 空出来以后接着转",
     "gpu_busy": "翻译或超分在用显卡, 用完接着转",
     "preparing": "正在准备 ffmpeg",
-    "working": "正在转"
+    "working": "正在转",
+    "no_response": "磁盘没有响应, 稍后再试"
   },
   "stopped": {
     "bad_folder": "输出文件夹不能用",
@@ -67,7 +68,8 @@
     "low_quality": "画质没有达到目标",
     "small_saving": "省得太少",
     "target_taken": "输出文件夹里已经有同名文件",
-    "no_folder": "输出文件夹不能用"
+    "no_folder": "输出文件夹不能用",
+    "no_response": "磁盘没有响应"
   },
   "verdict": {
     "absent": "片库里没有",

@@ -112,6 +112,16 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(TranscodeJob, job_id)
 
+    async def transcode_swapping(self, media_file_id: int, *, besides: int) -> int | None:
+        """除 ``besides`` 以外, 把这个文件换到一半的一件."""
+        stmt = select(TranscodeJob.id).where(
+            col(TranscodeJob.media_file_id) == media_file_id,
+            col(TranscodeJob.id) != besides,
+            func.json_extract(col(TranscodeJob.plan), "$.swap").is_not(None),
+        )
+        async with self._session() as session:
+            return (await session.exec(stmt)).first()
+
     async def change_transcode_job(self, job_id: int, **changes: Unpack[TranscodeChanges]) -> TranscodeJob:
         async with self._write_session() as session:
             row = await session.get(TranscodeJob, job_id)

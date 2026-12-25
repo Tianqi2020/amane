@@ -1,7 +1,7 @@
 """115 后台重新打包时, 把解开的原档留给转码, 免得同一部片下载两次.
 
 - 只留片库里有的影片; 同一番号只留来源级别最高的一份, 级别相同的留分辨率高的.
-- 整个文件夹改名移到临时文件夹的 ``TAKEN_FOLDER`` 里, 不复制. 先移再排队: 中间退出时文件夹没有主, 下次启动删掉, 115 上的原档不受影响.
+- 整个文件夹改名移到临时文件夹的 ``TAKEN_FOLDER`` 里, 不复制, 不转的视频随即删掉. 先移再排队: 中间退出时文件夹没有主, 下次启动删掉, 115 上的原档不受影响.
 - 转好了、跳过了、取消了或做不成就删掉. 占满 ``take_max_gb`` 或硬盘不够时, 重新打包先等着.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,7 +20,7 @@ from ..cloud115.repack.records import contents_of
 from ..cloud115.stops import KEEP_FREE
 from ..cloud115.versions import SUBTITLE, UNKNOWN_LEVEL, Versions
 from ..db.cloud115_models import Cloud115OriginalStatus
-from ..db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStatus
+from ..db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStatus, TranscodeStep
 from ..parsing import parse_file_info
 from .compare import copy_of
 
@@ -43,7 +44,8 @@ _SAME_LENGTH_S = 3.0
 def _needs_file(job: TranscodeJob) -> bool:
     """还要用到原档的. 做不成的多半是原档本身的问题, 留着只占地方."""
     if job.status == TranscodeStatus.PROBLEM:
-        return job.problem == TranscodeProblem.TARGET_TAKEN
+        # 转好了、只差比较的 (程序反复卡死) 重试时还要原档.
+        return job.problem == TranscodeProblem.TARGET_TAKEN or job.step == TranscodeStep.PLACED
     return job.status in (TranscodeStatus.PENDING, TranscodeStatus.WORKING, TranscodeStatus.WAITING)
 
 
@@ -75,9 +77,10 @@ class Intake:
             chosen = _videos(row, copies, self._hot().cloud115.video_extensions)
             if not chosen or not await self._best(row):
                 return False
-            home = work.parent / TAKEN_FOLDER / str(row.id)
+            home, names = work.parent / TAKEN_FOLDER / str(row.id), [item.path for item, _ in chosen]
+            others = [item.path for item in contents_of(row) if item.path not in names and self._is_film(item.name)]
             try:
-                times = await asyncio.to_thread(_move, files, home, [item.path for item, _ in chosen])
+                times = await asyncio.to_thread(_move, files, home, names, others)
             except OSError as exc:
                 logger.warning("original not kept for transcoding", original=row.id, error=str(exc))
                 return False
@@ -125,6 +128,9 @@ class Intake:
                         shutil.rmtree(path, ignore_errors=True)
 
             await asyncio.to_thread(clean)
+
+    def _is_film(self, name: str) -> bool:
+        return is_video(name, self._hot().cloud115.video_extensions) or is_image(name)
 
     async def _waiting(self) -> list[TranscodeJob]:
         return [job for job in await self._repo.transcodes_from(TranscodeOrigin.REPACK) if _needs_file(job)]
@@ -183,10 +189,13 @@ def _videos(
     return list(found.values())
 
 
-def _move(files: Path, home: Path, names: list[str]) -> list[int]:
-    """(同步) 改名移过去, 返回 ``names`` 各自的修改时间."""
+def _move(files: Path, home: Path, names: list[str], others: list[str]) -> list[int]:
+    """(同步) 改名移过去, 返回 ``names`` 各自的修改时间. ``others``: 不转的视频, 删掉, 免得占着没有算进 ``take_max_gb`` 的空间."""
     times = [(files / name).stat().st_mtime_ns for name in names]
     home.parent.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(home, ignore_errors=True)
     files.rename(home)
+    for name in others:
+        with suppress(OSError):
+            (home / name).unlink(missing_ok=True)
     return times

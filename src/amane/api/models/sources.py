@@ -90,5 +90,4 @@ class PagesCheckRescrapeRequest(BaseModel):
 
 
 class PagesCheckRescrapeResponse(BaseModel):
-    submitted: int
-    task_ids: list[int]
+    task_id: int = Field(description="提交的 SOURCES_PAGES_CHECK 任务 id; 排了几部见它的结果 ``rescrape_submitted``")

@@ -1,6 +1,6 @@
 """冲突审核「重审」: 按现行规则把已有待审行重新判一遍. 先预估 (只读), 用户确认后才执行; 执行记日志, 可撤销."""
 
-from dataclasses import replace
+from hashlib import sha256
 from typing import Annotated
 
 import structlog
@@ -10,7 +10,8 @@ from ...db.models import TaskType
 from ...db.repo_types import UndoConflictError
 from ...db.repos import RejudgeLogNotFound, RejudgeUndoConflict
 from ...db.review_rejudge_models import ReviewRejudgeLog
-from ...handlers.models import ReviewRejudgePayload
+from ...handlers.models import RejudgePreviewSnapshot, ReviewRejudgePayload, ReviewRejudgeResult
+from ...handlers.review_rejudge import estimate_preview
 from ...reviews.rejudge import service
 from ...reviews.rejudge.protocol import RejudgeKind, RejudgeScope
 from ...reviews.rejudge.registry import build_rejudger, implemented_kinds
@@ -23,33 +24,17 @@ from ..models.review_rejudge import (
     RejudgePreviewItem,
     RejudgeRequest,
     RejudgeResponse,
-    RejudgeSampleItem,
     RejudgeUndoFailure,
 )
+from ..support.inline_task import run_inline  # (fork)
 from ..support.task_resolve import MANAGEMENT_TASK_PRIORITY
 
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/reviews", tags=["review-rejudge"])
 
-ASYNC_PREVIEW_ROWS = 100
-"""待审行超过这个数, 预估改在任务里做 (同步预估要逐行判定, 行多了请求会等很久)."""
-
-
-def _preview_item(p: service.RejudgePreview) -> RejudgePreviewItem:
-    return RejudgePreviewItem(
-        preview_id=p.preview_id,
-        kind=p.kind,
-        total=p.total,
-        counts=p.counts,
-        samples={
-            outcome: [RejudgeSampleItem(id=s.row_id, subject=s.subject, reason=s.reason, detail=s.detail) for s in rows]
-            for outcome, rows in p.samples.items()
-        },
-        reasons=p.reasons,
-        rescrape_films=p.rescrape_films,
-        token=p.token,
-    )
+ASYNC_PREVIEW_SECONDS = 2.0
+"""预估超过这么久就转成后台任务, 请求先返回任务号 (同一个计算接着跑, 已判的不重来)."""
 
 
 def _log_item(entry: ReviewRejudgeLog) -> RejudgeLogItem:
@@ -196,25 +181,29 @@ async def rejudge_reviews(
     scope = RejudgeScope(ids=req.ids, metadata_ids=req.metadata_ids)
     frozen = config.hot.reviews.rejudge_frozen_scope  # (fork) 冻结预估范围, 设置 reviews.rejudge_frozen_scope
     if req.dry_run:
-        rows = len(await rejudger.digest(scope))
-        if rows > ASYNC_PREVIEW_ROWS:  # (fork) 行多的预估放进任务, 不占着请求等
-            task = await repo.create_task(
-                TaskType.REVIEW_REJUDGE,
-                ReviewRejudgePayload(
-                    kind=kind, ids=req.ids, metadata_ids=req.metadata_ids, dry_run=True, all_samples=req.all_samples
-                ),
-                MANAGEMENT_TASK_PRIORITY,  # (fork) 用户手动发起的管理类任务比刮削高一级 (Q224)
-            )
-            return RejudgeResponse(preview_task_id=task.id)
-        done = await service.preview(rejudger, scope, all_samples=req.all_samples)
-        if frozen:  # (fork) 冻结这次预估判过的行
-            done = replace(
-                done,
-                preview_id=await repo.save_rejudge_preview(
-                    kind.value, {"ids": req.ids, "metadata_ids": req.metadata_ids}, done.frozen_rows
-                ),
-            )
-        return RejudgeResponse(preview=_preview_item(done))
+        payload = ReviewRejudgePayload(
+            kind=kind, ids=req.ids, metadata_ids=req.metadata_ids, dry_run=True, all_samples=req.all_samples
+        )
+
+        async def estimate() -> RejudgePreviewSnapshot:
+            return await estimate_preview(repo, rejudger, payload, freeze=frozen)
+
+        # 热配置指纹: 改了设置就不并入按旧规则算的那次 (重审读的分区可能不触发重建, 所以取全部)
+        settings = sha256(config.hot.model_dump_json().encode()).hexdigest()
+        done, task_id = await run_inline(  # (fork) 2 秒内算完直接返回, 否则转后台接着算
+            repo,
+            runtime.event_bus,
+            key=(kind, payload.model_dump_json(), settings),
+            seconds=ASYNC_PREVIEW_SECONDS,
+            compute=estimate,
+            task_type=TaskType.REVIEW_REJUDGE,
+            payload=payload,
+            priority=MANAGEMENT_TASK_PRIORITY,  # (fork) 用户手动发起的管理类任务比刮削高一级 (Q224)
+            result=lambda snapshot, row_id: ReviewRejudgeResult(kind=kind, task_id=row_id, preview=snapshot),
+        )
+        if done is None:
+            return RejudgeResponse(preview_task_id=task_id)
+        return RejudgeResponse(preview=RejudgePreviewItem.model_validate(done.model_dump()))
     if frozen and req.preview_id is not None:  # (fork) 冻结范围: 只核对预估是否还在, 行的变化在任务里逐行处理
         if not req.confirm:
             raise HTTPException(422, detail="执行重审须 confirm=true")

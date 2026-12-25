@@ -58,13 +58,17 @@ class FilmRuntimes:
 async def recheck_durations(
     repo: Repository, runtimes: FilmRuntimes, rule: DurationRule, video_extensions: Collection[str]
 ) -> int:
-    """已经换好、当时没有片长可比的, 现在查得到就补上核对, 返回补了几份. 对不上的只写进说明: 旧文件已经换掉."""
+    """已经换好、当时没有片长可比的, 现在查得到就补上核对, 返回补了几份. 对不上的只写进说明: 旧文件已经换掉.
+
+    换好以后用户给新包填过番号的, 按那个番号查.
+    """
     done = 0
     for row in await repo.cloud115_uncompared_originals():
         assert row.id is not None and row.number is not None
         if Cloud115OriginalProblem.DURATION_MISMATCH.value in row.accepted:
             continue
-        nominal = await runtimes(row.number)
+        pack = await repo.cloud115_file(row.remote_id) if row.remote_id is not None else None
+        nominal = await runtimes((pack.manual_number if pack is not None else None) or row.number)
         try:
             compared = check_duration(findings(contents_of(row), video_extensions), nominal, (), rule)
         except OriginalTrouble as exc:

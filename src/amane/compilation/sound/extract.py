@@ -11,8 +11,8 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ...concurrency.detached import start_detached
 from ...transcode.process import ToolFailed, Watched
-from .detached import start_detached
 from .prints import RATE, PrintBuilder
 
 if TYPE_CHECKING:

@@ -10,16 +10,19 @@ import pytest_asyncio
 
 from amane.aggregate.models import SiteObservation
 from amane.db.models import TaskStatus, TaskType
+from amane.db.repos import HoldEntry
+from amane.handlers import SourcesPagesCheckHandler
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from amane.sources import runtime as sources_runtime
 from amane.sources.pages_check import SNAPSHOT_NO_PAGE_OBSERVED, cached_report, remember_report
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Mapping
     from pathlib import Path
 
     from httpx2 import AsyncClient
 
+    from amane.db.models import Task
     from amane.db.repository import Repository
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
@@ -59,6 +62,22 @@ async def _movies(store: SourcesStore, repo: Repository, count: int) -> list[str
     return numbers
 
 
+async def _run_rescrape(client: AsyncClient, repo: Repository, body: Mapping[str, object]) -> tuple[int, list[Task]]:
+    """提交按站补抓并代 (已停的) worker 跑完那条任务, 返回 ``(任务号, 排出来的刮削任务)``."""
+    res = await client.post("sources/pages-check/rescrape", json=body)
+    assert res.status_code == 202
+    task_id = res.json()["task_id"]
+    task = await repo.claim_next_task(only_types=[TaskType.SOURCES_PAGES_CHECK])
+    assert task is not None and task.id == task_id
+    handler = SourcesPagesCheckHandler(repo)
+    result = await handler.handle(handler.parse_payload(task.payload))
+    assert result.success and result.result is not None
+    followups = [(f.key, f.task_type, f.payload, f.priority) for f in result.followups]
+    children = await repo.complete_task_with_followups(task_id, result.as_dict(), followups)
+    assert result.result.rescrape_submitted == len(children)
+    return task_id, children
+
+
 async def test_rescrape_defaults_to_50_caps_at_500_and_skips_numbers_already_queued(
     client: AsyncClient, repo: Repository, stop_worker: None, store: SourcesStore
 ) -> None:
@@ -67,16 +86,36 @@ async def test_rescrape_defaults_to_50_caps_at_500_and_skips_numbers_already_que
     assert queued.status in (TaskStatus.QUEUED, TaskStatus.RUNNING)
 
     body = {"category": SNAPSHOT_NO_PAGE_OBSERVED, "site": "sougouwiki_film"}
-    res = await client.post("sources/pages-check/rescrape", json={**body, "limit": 2})
-    assert res.status_code == 202 and res.json()["submitted"] == 2  # 已排队的 AAA-001 不再排, 且受 limit 约束
-    tasks = [t for t in await repo.find_tasks(task_types=[TaskType.SCRAPE]) if t.id in res.json()["task_ids"]]
+    _, tasks = await _run_rescrape(client, repo, {**body, "limit": 2})
+    assert len(tasks) == 2  # 已排队的 AAA-001 不再排, 且受 limit 约束
     assert numbers[0] not in {t.payload["number"] for t in tasks}
     assert all(t.payload["only_sites"] == ["sougouwiki_film"] and t.payload["no_organize"] for t in tasks)
+    assert all(t.priority == 0 for t in tasks)
 
     assert (await client.post("sources/pages-check/rescrape", json={**body, "limit": 501})).status_code == 422
     assert (await client.post("sources/pages-check/rescrape", json={**body, "limit": 0})).status_code == 422
-    default = await client.post("sources/pages-check/rescrape", json=body)
-    assert default.status_code == 202 and default.json()["submitted"] <= 50
+    _, rest = await _run_rescrape(client, repo, body)
+    assert [t.payload["number"] for t in rest] == [numbers[3]]  # 前两部已在排队, 跳过
+
+
+async def test_rescrape_skips_held_films(
+    client: AsyncClient, repo: Repository, stop_worker: None, store: SourcesStore
+) -> None:
+    numbers = await _movies(store, repo, 3)
+    await repo.add_processing_holds([HoldEntry(numbers[1])], initialize=True)
+    body = {"category": SNAPSHOT_NO_PAGE_OBSERVED, "site": "sougouwiki_film"}
+    _, tasks = await _run_rescrape(client, repo, body)
+    assert sorted(t.payload["number"] for t in tasks) == [numbers[0], numbers[2]]
+
+
+async def test_rescrape_limit_is_not_used_up_by_held_films(
+    client: AsyncClient, repo: Repository, stop_worker: None, store: SourcesStore
+) -> None:
+    numbers = await _movies(store, repo, 2)
+    await repo.add_processing_holds([HoldEntry(numbers[0])], initialize=True)
+    body = {"category": SNAPSHOT_NO_PAGE_OBSERVED, "site": "sougouwiki_film", "limit": 1}
+    _, tasks = await _run_rescrape(client, repo, body)
+    assert [t.payload["number"] for t in tasks] == [numbers[1]]
 
 
 async def test_rescrape_refuses_unrescrapable_category_and_suspended_or_open_circuit_sites(

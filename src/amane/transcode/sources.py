@@ -5,24 +5,31 @@
 
 from __future__ import annotations
 
-import asyncio
+from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..cloud115.classify import match_key
 from ..cloud115.jobs.records import plan_of as fetched_plan
+from ..concurrency.detached import Stalled, progressing, within
 from ..db.cloud115_models import Cloud115JobKind
 from ..db.transcode_models import TranscodeJob, TranscodeOrigin
 from ..parsing import parse_file_info
 from ..utils.path import path_is_under, path_key
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    import threading
+    from collections.abc import Callable, Iterable, Sequence
 
     from ..config import HotSettings
     from ..db.cloud115_models import Cloud115Job
     from ..db.repository import Repository
+
+
+_LOOK_PATIENCE_S = 60.0
+"""翻文件夹时这么久没有看到下一项, 算盘没有响应."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,12 +105,15 @@ def _read(path: Path, fetched: dict[tuple[str, int], Fetched]) -> Original | Non
     )
 
 
-def _videos(paths: Sequence[Path], extensions: frozenset[str], skip: Path | None) -> list[Path]:
-    """(同步) 这些文件, 与这些文件夹里 (连同子文件夹) 的视频. 输出文件夹里的不算."""
+def _videos(
+    paths: Sequence[Path], extensions: frozenset[str], skip: Path | None, step: Callable[[], None]
+) -> list[Path]:
+    """(同步) 这些文件, 与这些文件夹里 (连同子文件夹) 的视频. 输出文件夹里的不算. ``step``: 每看过一项调一次."""
     found: dict[Path, None] = {}
     for path in paths:
         items = [path] if path.is_file() else path.rglob("*")
         for item in items:
+            step()
             outside = skip is None or not path_is_under(item, skip)
             if item.suffix.lower() in extensions and outside and item.is_file():
                 found[item] = None
@@ -111,18 +121,24 @@ def _videos(paths: Sequence[Path], extensions: frozenset[str], skip: Path | None
 
 
 async def find_originals(repo: Repository, hot: HotSettings, paths: Sequence[Path]) -> list[Original]:
-    """``paths`` 是文件或文件夹; 不存在的抛 ``FileNotFoundError``."""
+    """``paths`` 是文件或文件夹; 不存在的抛 ``FileNotFoundError``, 盘没有响应抛 ``Stalled``."""
     extensions = _video_extensions(hot)
     output = Path(hot.transcode.output_folder) if hot.transcode.output_folder else None
     fetched = _by_path(await _fetches(repo))
 
-    def look() -> list[Original]:
+    def look(_stop: threading.Event, step: Callable[[], None]) -> list[Original]:
         for path in paths:
             if not path.exists():
                 raise FileNotFoundError(str(path))
-        return [item for path in _videos(paths, extensions, output) if (item := _read(path, fetched)) is not None]
+            step()
+        found: list[Original] = []
+        for path in _videos(paths, extensions, output, step):
+            if (item := _read(path, fetched)) is not None:
+                found.append(item)
+            step()
+        return found
 
-    return await asyncio.to_thread(look)
+    return await progressing(look, patience=_LOOK_PATIENCE_S, path=paths[0] if paths else None)
 
 
 def _video_extensions(hot: HotSettings) -> frozenset[str]:
@@ -144,8 +160,13 @@ async def fetched_jobs(repo: Repository, hot: HotSettings) -> list[TranscodeJob]
     todo = [Path(path) for path in paths if path not in seen]
     fetched = _by_path(chosen)
 
-    def look() -> list[Original]:
-        found = [_read(path, fetched) for path in todo if path.suffix.lower() in extensions and path.is_file()]
-        return [item for item in found if item is not None and item.fetched is not None]
+    def look(path: Path) -> Original | None:
+        return _read(path, fetched) if path.suffix.lower() in extensions and path.is_file() else None
 
-    return [item.job(TranscodeOrigin.FOLDER) for item in await asyncio.to_thread(look)] if todo else []
+    originals: list[Original] = []
+    for path in todo:  # 一个文件限一次时, 文件多不会超时; 没有响应的盘, 它上面其余的立即跳过, 下一遍再看
+        with suppress(Stalled):
+            item = await within(partial(look, path), path=path)
+            if item is not None and item.fetched is not None:
+                originals.append(item)
+    return [item.job(TranscodeOrigin.FOLDER) for item in originals]

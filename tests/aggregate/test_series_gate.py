@@ -801,3 +801,16 @@ def test_film_facts_follow_the_facet_rules_so_names_match_the_stored_spelling() 
     facts = _film_facts("SSIS-001", [meta], rules)
     assert facts.studios == {match_key("標準片商")} and facts.directors == {match_key("監督甲")}
     assert _film_facts("SSIS-001", [meta]).studios == {match_key("別名片商")}
+
+
+@pytest.mark.asyncio
+async def test_loop_keeps_running_while_series_census_is_built(repo, monkeypatch) -> None:
+    """(fork) 佐证统计在线程里算."""
+    from amane.db import series_census as module
+    from tests.loop_heartbeat import heartbeat
+
+    await repo.upsert_metadata("AAA-001", raw={"javdb": {"series": "系列甲", "title": "片名一"}})
+    async with heartbeat() as monitor:
+        monkeypatch.setattr(module, "census_from_rows", monitor.guard(module.census_from_rows))
+        await repo.series_census(fresh=True)
+    assert monitor.alive == {"census_from_rows": True}

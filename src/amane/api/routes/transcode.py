@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Awaitable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...cloud115.classify import match_key
+from ...concurrency.detached import Stalled, within
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind
 from ...db.models import TaskType
 from ...db.transcode_models import (
@@ -68,6 +70,13 @@ def _service(runtime: RuntimeDep) -> TranscodeService:
 
 
 ServiceDep = Annotated[TranscodeService, Depends(_service)]
+
+
+async def _answered[T](work: Awaitable[T]) -> T:
+    try:
+        return await work
+    except Stalled as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
 def _picture(facts: MediaFacts | None) -> TranscodePicture | None:
@@ -214,10 +223,12 @@ async def _find(repo: Repository, config: ConfigDep, runtime: RuntimeDep, paths:
         if not Path(path).is_absolute():
             raise HTTPException(status_code=422, detail=f"要写完整路径: {path}")
         chosen.append(Path(path))  # 不换成解析后的: 取回记录里的位置是字面写法
-        if allowed is not None and not is_any_descendant(await asyncio.to_thread(Path(path).resolve), *allowed):
+        if allowed is not None and not is_any_descendant(
+            await _answered(within(partial(Path(path).resolve), path=Path(path))), *allowed
+        ):
             raise HTTPException(status_code=403, detail=f"不在允许访问的文件夹里: {path}")
     try:
-        return await find_originals(repo, config.hot, chosen)
+        return await _answered(find_originals(repo, config.hot, chosen))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=f"文件或文件夹不存在: {exc}") from None
 
@@ -274,7 +285,7 @@ async def transcode_add(
 @router.post("/retry")
 async def transcode_retry(req: TranscodeRetryRequest, service: ServiceDep) -> TranscodeChanged:
     """重新做. 转好了还没换的只能 ``restart``, 转好的那一份会删掉."""
-    done = [await service.retry(job_id, anyway=req.anyway, restart=req.restart) for job_id in req.ids]
+    done = [await _answered(service.retry(job_id, anyway=req.anyway, restart=req.restart)) for job_id in req.ids]
     return TranscodeChanged(changed=sum(done))
 
 
@@ -287,7 +298,7 @@ async def transcode_cancel(req: TranscodeIds, service: ServiceDep) -> TranscodeC
 @router.post("/recompare")
 async def transcode_recompare(req: TranscodeIds, service: ServiceDep) -> TranscodeChanged:
     """片库里的文件变过以后, 再与它比一次. 原档不在了的比不了, 不算."""
-    return TranscodeChanged(changed=sum([await service.recompare(job_id) for job_id in req.ids]))
+    return TranscodeChanged(changed=sum([await _answered(service.recompare(job_id)) for job_id in req.ids]))
 
 
 @router.post("/{job_id}/top", status_code=204)

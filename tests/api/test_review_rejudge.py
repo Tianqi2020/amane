@@ -175,11 +175,11 @@ async def test_execute_only_checks_row_digest_not_a_full_rejudge(
 async def test_large_preview_runs_as_a_read_only_task(
     client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """待审行超过阈值时预估改在任务里做: 接口只返回任务 id, 任务结果带预估, 不写库."""
+    """预估超时转成任务: 接口只返回任务 id, 任务结果带预估, 不写库; 同一载荷排队重跑 (任务页重试) 结果相同."""
     from amane.api.routes import review_rejudge
 
     review_id = await _low_res_review(repo)
-    monkeypatch.setattr(review_rejudge, "ASYNC_PREVIEW_ROWS", 0)
+    monkeypatch.setattr(review_rejudge, "ASYNC_PREVIEW_SECONDS", 0)
     res = await client.post("reviews/image/rejudge", json={})
     body = res.json()
     assert res.status_code == 200 and body["preview"] is None and body["task_id"] is None
@@ -195,7 +195,7 @@ async def test_large_preview_runs_as_a_read_only_task(
     row = await repo.get_image_review(review_id)
     assert row is not None and row.status is ImageReviewStatus.PENDING
     # 任务里预估出的 token 与同步预估的一致, 可直接用来确认执行
-    monkeypatch.setattr(review_rejudge, "ASYNC_PREVIEW_ROWS", 100)
+    monkeypatch.setattr(review_rejudge, "ASYNC_PREVIEW_SECONDS", 60)
     sync = (await client.post("reviews/image/rejudge", json={})).json()["preview"]
     assert sync["token"] == preview.token
 

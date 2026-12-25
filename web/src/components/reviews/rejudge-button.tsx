@@ -1,4 +1,4 @@
-import { Button, Group, Tooltip } from "@mantine/core";
+import { Button, Group, Text, Tooltip } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { RejudgeKind } from "@/client/types.gen";
@@ -44,6 +44,11 @@ export function RejudgeButton({
             {label ?? t("rejudge.button")}
           </Button>
         </Tooltip>
+        {rejudge.backgroundSeconds != null && (
+          <Text size="xs" c="dimmed">
+            {t("rejudge.preview.background", { seconds: rejudge.backgroundSeconds })}
+          </Text>
+        )}
         {rejudge.finished != null && rejudge.finished.applied > 0 && (
           <Tooltip label={t("rejudge.undoTask.hint")} multiline maw={320}>
             <Button

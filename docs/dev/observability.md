@@ -21,6 +21,8 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 **轮转**: `app.log` 与 `request.log` 用 `RotatingFileHandler`, 大小与保留个数来自冷配置 `ColdSettings.log_max_mb` / `log_backups` (环境变量 `AMANE_LOG_MAX_MB` 默认 10、`AMANE_LOG_BACKUPS` 默认 5), 由 `bootstrap` 传给 `setup_logging(max_mb=, backups=)`; 超出保留个数的最早日志被丢弃.
 
+(fork) **写盘在单独线程** (`observability/log_queue.py`): 磁盘忙时写文件与 flush 会让记日志的线程停几秒. 服务启动 (`bootstrap`) 在 `setup_logging` 之后把 `app.log` / `request.log` / stderr 处理器换到一个队列后面, 由单一写线程写. 排版仍在记日志的线程, 所以 task_id、异常文本、时间和先后顺序与直接写一致; `task.log` 与界面实时日志不经过队列. 队列超过上限后丢弃 WARNING 以下的并补记一条 `log records dropped` (带 `count`), WARNING 及以上照样入队、不丢不等; ERROR 及以上等写完再返回 (最多 0.2 秒, 磁盘卡住时只等一次). 正常退出时写完队列; 进程被强杀时可能丢最后几条.
+
 **请求日志打点** (`api/middleware.py`): `LoggingMiddleware` 是最外层用户中间件 (见 [api.md](api.md)), 每个请求一条 `request completed` (info); 端点和内层中间件的**未捕获异常**在 Starlette 500 兜底前记 `request failed` (error, 含 traceback) 再重抛. 手动 `HTTPException` 在 `ExceptionMiddleware` 被转成响应, 只打 `request completed` + 状态码, 不会重复打 `request failed`. 降噪路径 (`/api/ws`, `/favicon.ico`, `/api/system/desktop` — 后者是菜单栏每 3s 轮询) 降为 debug. handler 不自行打点请求结果.
 
 **打点约定**: Worker 在 `task started` 时打印 payload 全量; scrape 等 handler 用 `current().debug/info/...`. WebClient 的 `request retry` 是 info — 重试属预期路径; 最终失败的 `request failed` 在 Recorder 活跃时降为 debug, 结构化失败以 `http exchange` + `http/index.jsonl` 为准. `http exchange` 与 `http/index.jsonl` 的 `elapsed_ms` 只计真正发请求到收完 (含重试间隔), 等并发名额与限速许可的时间单独记 `queue_ms` (Q184; 旧记录里 `elapsed_ms` 含排队, 没有 `queue_ms`); 看「请求变慢」用 `elapsed_ms`, 看「被限速挤占」用 `queue_ms`.
@@ -34,6 +36,8 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 - **限速与计数**: 同一类别两次日志之间有最小间隔; 窗口内被抑制的条数由下一次日志的 `count` 交代, 因此日志里的条数即实际发生数.
 
 (fork) 慢提交的时间大多在 SQL 之外 (`outside_sql_ms`) 时, 是事件循环被占住, 不是等锁: 看同一时间 `app.log` 里的 `event loop blocked` (`observability/loop_watch.py`), 它写明停在哪段代码; `watcher_late_s` 同样很大表示整个进程没得到 CPU.
+
+(fork) 停住满 1 秒记 `event loop blocked` (之后隔一倍时间再记), 恢复时记 `event loop resumed`; 只想看长停顿时按 `blocked_s >= 3` 筛. 停住满 0.5 秒起每 0.25 秒取一次主线程位置, 两条日志的 `samples` 是「位置 -> 次数」(`resumed` 里是整段停顿的). `stack` 只是第一次报出时的那一刻, 可能只是受害者; 按 `samples` 里次数最多的位置归类.
 
 ## Per-task 隔离
 

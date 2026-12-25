@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..agent import AgentService, ResultCache
+from ..api.support.inline_task import cancel_inline_tasks  # (fork)
 from ..build_info import code_version
 from ..cloud115.connection import ConnectionHub  # (fork)
 from ..cloud115.jobs.service import JobService  # (fork)
@@ -79,6 +80,7 @@ from ..net.site_session import STATE_FILE, SessionStore
 from ..net.surfshark import node_catalog  # (fork)
 from ..net.surfshark_line import NodeLine, attach_node_line, close_node_line  # (fork) Surfshark 节点
 from ..observability import get_task_id, setup_logging
+from ..observability.log_queue import enable_log_queue  # (fork)
 from ..observability.loop_watch import watch_event_loop  # (fork)
 from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
@@ -204,6 +206,7 @@ class AppSession:
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
         begin_sweep_shutdown()  # 此后结束的整理不再安排清理; 已在跑的等 stop_workers 之后再取消
+        await cancel_inline_tasks(self.runtime.repo)  # (fork) 请求内转后台的计算; 残留行由 stop_workers 清扫
         await self.runtime.event_bus.close_all()
         if self._emitter_task is not None:
             self._emitter_task.cancel()
@@ -328,6 +331,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     setup_logging(
         hot.logging.level, event_bus=event_bus, log_dir=cold.log_dir, max_mb=cold.log_max_mb, backups=cold.log_backups
     )
+    enable_log_queue()  # (fork) 写日志文件与控制台放单独线程, 磁盘忙时不停住事件循环
 
     logger.info("starting amane service", data_dir=str(cold.data_dir), code_version=code_version())
 
