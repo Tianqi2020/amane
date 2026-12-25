@@ -327,7 +327,7 @@
     },
     "scanOnlyDuplicates": {
       "title": "Library \"{{library}}\" has {{groups}} group(s) of same-number files",
-      "body": "This library is scan-only, so this is only a notice: nothing is held and no file is touched. {{detail}}. Each group lists the library, path and version (version/source); the notice clears on the next scan once the duplicates are gone."
+      "body": "This library is scan-only, so this is only a notice: nothing is held and no file is touched. {{detail}}. Each group lists the library, path and, unless it is a plain copy, the version and how it was determined; the notice clears on the next scan once the duplicates are gone."
     },
     "missingFilesHeld": {
       "title": "{{files}} files in \"{{library}}\" disappeared at once",

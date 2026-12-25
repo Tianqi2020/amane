@@ -536,7 +536,7 @@ class ConfirmAllSubmission(StrictSubmission):
     def _require_confirm(self) -> Self:
         if self.confirm_all or getattr(self, "dry_run", False) or not self._whole_library():
             return self
-        hint = "请勾选「确认全库」或先预演" if hasattr(self, "dry_run") else "请勾选「确认全库」"
+        hint = "请开启「确认全库真跑」(confirm_all)" + (" 或先预演 (dry_run)" if hasattr(self, "dry_run") else "")
         raise ValueError(f"范围为空会改全库, {hint}")
 
 
@@ -742,7 +742,7 @@ class RetranslateRequest(BaseModel):
     @model_validator(mode="after")
     def _require_confirm(self) -> Self:
         if self.library_id is None and self.metadata_ids is None and not self.dry_run and not self.confirm_all:
-            raise ValueError("范围为空会改全库, 请勾选「确认全库」或先预演")
+            raise ValueError("范围为空会改全库, 请开启「确认全库真跑」(confirm_all) 或先预演 (dry_run)")
         return self
 
 
