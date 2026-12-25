@@ -4,7 +4,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { transcodeJobsOptions } from "@/client/@tanstack/react-query.gen";
 import type { TranscodeItem, TranscodeJobsData, TranscodeStatusResponse } from "@/client/types.gen";
-import { QueryError } from "@/components/cloud115/query-error";
+import { QueryError } from "@/components/common/query-error";
 import { EmptyState } from "@/components/common/empty-state";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SelectionBar } from "@/components/common/selection-bar";

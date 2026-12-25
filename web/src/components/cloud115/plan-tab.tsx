@@ -27,7 +27,7 @@ import { toneColor } from "@/lib/ui-colors";
 import { useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { useStoppedLabel } from "./format";
-import { QueryError } from "./query-error";
+import { QueryError } from "@/components/common/query-error";
 import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
@@ -90,12 +90,22 @@ export function Cloud115PlanTab() {
       />
       <TabToolbar
         start={
-          <EnumToggle
-            options={CLOUD115_PLAN_VIEWS}
-            value={view}
-            onChange={setView}
-            getLabel={(option) => `${t(`plan.view.${option}`)} ${data.counts[option] ?? 0}`}
-          />
+          <>
+            <EnumToggle
+              options={CLOUD115_PLAN_VIEWS}
+              value={view}
+              onChange={setView}
+              getLabel={(option) => `${t(`plan.view.${option}`)} ${data.counts[option] ?? 0}`}
+            />
+            <Text size="sm" c="dimmed">
+              {t("plan.inPlace", { count: data.counts.in_place ?? 0 })}
+            </Text>
+            {(data.counts.paused ?? 0) > 0 && (
+              <Text size="sm" c="dimmed">
+                {t("plan.paused", { count: data.counts.paused ?? 0 })}
+              </Text>
+            )}
+          </>
         }
         end={
           <>
@@ -115,18 +125,10 @@ export function Cloud115PlanTab() {
                 {t("plan.setSources")}
               </Button>
             )}
-            <Text size="sm" c="dimmed">
-              {t("plan.inPlace", { count: data.counts.in_place ?? 0 })}
-            </Text>
-            {(data.counts.paused ?? 0) > 0 && (
-              <Text size="sm" c="dimmed">
-                {t("plan.paused", { count: data.counts.paused ?? 0 })}
-              </Text>
-            )}
           </>
         }
       />
-      <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+      <Text size="sm" c="dimmed" style={{ flexShrink: 0 }}>
         {t(`plan.viewHint.${shown}`, { root: archiveRoot })}
       </Text>
       {data.items.length === 0 ? (

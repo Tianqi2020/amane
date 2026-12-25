@@ -3,11 +3,14 @@ import { type UseMutationOptions, useMutation, useQueryClient } from "@tanstack/
 import { notifications } from "@mantine/notifications";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor, type NotificationKind } from "@/lib/ui-colors";
 
 export interface AppMutationConfig<TData, TError, TVars> {
   mutationOptions: UseMutationOptions<TData, TError, TVars>;
   invalidates?: QueryKey[];
   successToast?: string | ((data: TData, vars: TVars) => string | null);
+  /** (fork) 成功提示的类别, 缺省为已完成; 只是排进后台的传 `submitted`, 做不了的传 `warning`. */
+  toastKind?: NotificationKind | ((data: TData, vars: TVars) => NotificationKind);
   onSuccess?: (data: TData, vars: TVars) => void;
   /** 自定义失败提示; 返回 null 表示不弹 (调用方自己在界面上显示). */
   errorMessage?: (error: TError) => string | null | undefined;
@@ -32,7 +35,9 @@ export function useAppMutation<TData, TError, TVars>(
           ? config.successToast(data, vars)
           : config.successToast;
       if (msg) {
-        notifications.show({ color: "teal", message: msg });
+        const kind =
+          typeof config.toastKind === "function" ? config.toastKind(data, vars) : config.toastKind;
+        notifications.show({ color: notificationColor(kind ?? "success"), message: msg });
       }
       config.mutationOptions.onSuccess?.(data, vars, onMutateResult, context);
       config.onSuccess?.(data, vars);

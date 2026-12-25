@@ -1,6 +1,14 @@
 // (fork) 115 网盘页的显示小件: 时间、中途停下的原因、清晰度与时长.
 import { useTranslation } from "react-i18next";
 import type { Cloud115FileItem } from "@/client/types.gen";
+import type { StatusTone } from "@/lib/ui-colors";
+
+/** 内容可靠到哪一步的颜色, 各处共用: 核对过、来源可信、未核实. */
+export const TRUST_TONE = {
+  checked: "success",
+  trusted: "progress",
+  untrusted: "warning",
+} as const satisfies Record<string, StatusTone>;
 
 export function formatTime(value: string | null | undefined): string {
   if (!value) return "";

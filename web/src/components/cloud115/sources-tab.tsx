@@ -36,7 +36,7 @@ import { useAppMutation } from "@/hooks/use-app-mutation";
 import { toneColor } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { crumbs, replaceRule } from "./folder-rules";
-import { QueryError } from "./query-error";
+import { QueryError } from "@/components/common/query-error";
 import { useCloud115Status, useCloud115Tasks, useRefreshCloud115 } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
@@ -118,7 +118,7 @@ export function Cloud115SourcesTab() {
           </>
         }
       />
-      <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+      <Text size="sm" c="dimmed" style={{ flexShrink: 0 }}>
         {t("sources.hint")}
       </Text>
       {folder !== undefined && (

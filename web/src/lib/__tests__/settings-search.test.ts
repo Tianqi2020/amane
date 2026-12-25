@@ -86,6 +86,8 @@ describe("设置搜索", () => {
     ["浏览器策略", { section: "sites", block: "sites", field: "scraping.site_config" }],
     ["网段", { section: "ui", block: "access" }],
     ["插件", { section: "plugins" }],
+    // 只出现在列表型设置的选项里.
+    ["ffmpeg", { section: "dependencies", field: "dependencies.auto_update" }],
   ])("「%s」的第一条指到对的位置", (query, expected) => {
     expect(where(searchSettings(index, query)[0])).toMatchObject(expected);
   });

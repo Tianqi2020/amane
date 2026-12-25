@@ -1,5 +1,5 @@
 // (fork) 转码的一张表: 每件转前转后的大小与画质分、和片库现有的比、能做的操作. 队列与替换两页共用.
-import { Badge, Checkbox, Group, Stack, Table, Text } from "@mantine/core";
+import { Badge, Checkbox, Group, Stack, Table, Text, Tooltip } from "@mantine/core";
 import {
   IconArrowBackUp,
   IconArrowBarToUp,
@@ -50,8 +50,8 @@ const VERDICT_TONE: Record<TranscodeVerdict, StatusTone> = {
 
 export const idsOf = (jobs: readonly TranscodeItem[]) => jobs.map((job) => job.id);
 
-function askFirst(title: string, message: string, go: () => void) {
-  void confirm({ title, message, confirmLabel: title }).then((ok) => {
+function askFirst(title: string, message: string, go: () => void, danger = false) {
+  void confirm({ title, message, confirmLabel: title, danger }).then((ok) => {
     if (ok) go();
   });
 }
@@ -89,8 +89,11 @@ export function useAskFirst(status: TranscodeStatusResponse) {
         restore.mutate({ body: { ids: idsOf(jobs) } }),
       ),
     drop: (jobs: readonly TranscodeItem[]) =>
-      askFirst(t("actions.drop"), t("confirm.drop", { count: jobs.length }), () =>
-        drop.mutate({ body: { ids: idsOf(jobs) } }),
+      askFirst(
+        t("actions.drop"),
+        t("confirm.drop", { count: jobs.length }),
+        () => drop.mutate({ body: { ids: idsOf(jobs) } }),
+        true,
       ),
   };
 }
@@ -265,11 +268,19 @@ function Versus({ job }: { job: TranscodeItem }) {
         {t(`verdict.${job.verdict}`)}
       </Badge>
       {facts.length > 0 && (
-        <Text size="xs" c="dimmed" title={old?.path}>
-          {t(job.replaced_at == null ? "table.existing" : "table.before", {
-            facts: facts.join(" · "),
-          })}
-        </Text>
+        <Tooltip
+          label={old?.path}
+          multiline
+          maw={360}
+          events={{ hover: true, focus: true, touch: true }}
+          disabled={!old?.path}
+        >
+          <Text size="xs" c="dimmed">
+            {t(job.replaced_at == null ? "table.existing" : "table.before", {
+              facts: facts.join(" · "),
+            })}
+          </Text>
+        </Tooltip>
       )}
       {old?.new_score != null && (
         <Text size="xs" c="dimmed">
@@ -343,7 +354,13 @@ function RowActions({ job, status }: { job: TranscodeItem; status: TranscodeStat
       {actions
         .filter((action) => action.show)
         .map(({ key, Icon, go }) => (
-          <HintedActionIcon key={key} variant="subtle" label={t(`actions.${key}`)} onClick={go}>
+          <HintedActionIcon
+            key={key}
+            variant="subtle"
+            color={key === "drop" ? toneColor("danger") : undefined}
+            label={t(`actions.${key}`)}
+            onClick={go}
+          >
             <Icon size={16} />
           </HintedActionIcon>
         ))}

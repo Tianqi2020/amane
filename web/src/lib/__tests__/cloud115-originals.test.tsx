@@ -23,9 +23,9 @@ describe("视频信息", () => {
   it.each([
     [
       { duration_s: 7293, width: 1920, height: 1080, frame_rate: 59.94, codec: "h264" },
-      "2:01:33 · 1920x1080 · 60fps · h264",
+      "2:01:33 · H264 · 1920x1080 · 59.94 fps",
     ],
-    [{ duration_s: null, width: 1920, height: null, codec: "hevc" }, "hevc"],
+    [{ duration_s: null, width: 1920, height: null, codec: "hevc" }, "H265"],
     [{}, ""],
   ])("%j", (file, expected) => expect(videoFacts(file)).toBe(expected));
 });

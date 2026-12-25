@@ -21,9 +21,10 @@ import { FormModal } from "@/components/common/form-modal";
 import { useTranscodeStatus } from "@/components/transcode/use-transcode";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
+import { videoFactParts } from "@/lib/video-facts";
 import { FetchFolderModal } from "./fetch-folder-modal";
-import { formatLength } from "./format";
-import { QueryError } from "./query-error";
+import { formatLength, TRUST_TONE } from "./format";
+import { QueryError } from "@/components/common/query-error";
 import { useTransferActions, useTransferStatus } from "./use-transfers";
 
 const keyOf = (copy: Cloud115Copy) => copy.ids.join("\n");
@@ -172,12 +173,10 @@ function CopyLabel({ copy }: { copy: Cloud115Copy }) {
     formatFileSize(copy.size),
     copy.cds.length > 1 ? t("fetch.discs", { count: copy.cds.length }) : "",
     copy.duration_s != null && copy.duration_s > 0 ? formatLength(copy.duration_s) : "",
-    copy.height != null
-      ? `${copy.width}x${copy.height}`
-      : copy.definition != null
-        ? t(`definition.${copy.definition}` as never, { defaultValue: "" })
-        : "",
-    copy.frame_rate != null ? `${Math.round(copy.frame_rate)}fps` : "",
+    copy.height == null && copy.definition != null
+      ? t(`definition.${copy.definition}` as never, { defaultValue: "" })
+      : "",
+    ...videoFactParts({ width: copy.width, height: copy.height, fps: copy.frame_rate }),
   ];
   const trust = copy.checked ? "checked" : copy.verified ? "trusted" : "untrusted";
   return (
@@ -185,13 +184,7 @@ function CopyLabel({ copy }: { copy: Cloud115Copy }) {
       <Text size="sm" fw={500}>
         {copy.version ?? t("fetch.noVersion")}
       </Text>
-      <Badge
-        size="sm"
-        variant="light"
-        color={toneColor(
-          trust === "checked" ? "success" : trust === "trusted" ? "progress" : "warning",
-        )}
-      >
+      <Badge size="sm" variant="light" color={toneColor(TRUST_TONE[trust])}>
         {t(`fetch.trust.${trust}`)}
       </Badge>
       {copy.grade != null && !copy.transcoded && (
