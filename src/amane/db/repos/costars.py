@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy.sql.selectable import ScalarSelect
 from sqlmodel import col, func, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
@@ -141,6 +143,58 @@ def _same_day_and_title(snap: object, release: str, title: str | None) -> bool:
 
 _WAITING_FOR_LIST = ("mirror_unchecked", "identity_ambiguous")
 
+ERA_GAP_YEARS = 10
+"""(fork) 本片发行比她库里别的片 (不含资料页补进的) 最晚一部还晚这么多年以上: 年代对不上, 页面列的多半是同号的另一部."""
+
+PAGE_ADDED = "actor_pages"
+"""(fork) ``ADOPTED`` 行的 ``reason``: 影片来源都没列, 只凭演员资料页补进名单."""
+
+
+def _era_gap(release: str, others: Iterable[str]) -> int:
+    """``release`` 比 ``others`` 里最晚的发行日晚了几整年; 不到 ``ERA_GAP_YEARS`` 或没有日期时为 0."""
+    newest = max((day[:10] for day in others if day), default="")
+    if not release[:4].isdigit() or not newest[:4].isdigit():
+        return 0
+    years = int(release[:4]) - int(newest[:4]) - (release[5:10] < newest[5:10])
+    return years if years >= ERA_GAP_YEARS else 0
+
+
+def page_added_names() -> ScalarSelect[str]:
+    """(fork) 相关子查询: 外层这部影片里只凭演员资料页补进名单的名字 (JSON 数组; 没有是 ``[]``)."""
+    return (
+        select(func.json_group_array(col(CostarRecord.name)))
+        .where(
+            col(CostarRecord.metadata_id) == col(Metadata.id),
+            col(CostarRecord.status) == CostarStatus.ADOPTED,
+            col(CostarRecord.reason) == PAGE_ADDED,
+        )
+        .scalar_subquery()
+    )
+
+
+def is_among(name: str, spellings: Collection[str]) -> bool:
+    """(fork) ``name`` 是不是这些写法里的某一个."""
+    return bool(_keys(name) & {key for spelling in spellings for key in _keys(spelling)})
+
+
+async def page_added_films(session: AsyncSession, names: Collection[str]) -> dict[int, str]:
+    """(fork) 这些名字 (同一位演员的展示名与别名) 只凭演员资料页被补进名单的影片: 影片 id -> 番号. 用户采纳过的不算."""
+    keys = {key for name in names for key in _keys(name)}
+    stmt = (
+        select(col(CostarRecord.metadata_id), col(CostarRecord.name), col(Metadata.number))
+        .join(Metadata, col(Metadata.id) == col(CostarRecord.metadata_id))
+        .where(col(CostarRecord.status) == CostarStatus.ADOPTED, col(CostarRecord.reason) == PAGE_ADDED)
+    )
+    return {int(film): str(number) for film, name, number in (await session.exec(stmt)).all() if _keys(name) & keys}
+
+
+def _page_confirmed(record: ActorIdentityRecord, self_proving: Collection[str]) -> bool:
+    """(fork) 这条身份记录能不能撑着自动补人: ``confirmed``, 且作品重合不是只有 ``self_proving`` 里的片 (本片与只凭资料页补进来的片)."""
+    if record.evidence != "confirmed":
+        return False
+    matched = [fold_number(str(n)) for n in (record.detail or {}).get("matched_numbers") or []]
+    return not (matched and record.common_films <= len(matched) and set(matched) <= set(self_proving))
+
 
 @dataclass(frozen=True)
 class CostarRow:
@@ -149,9 +203,10 @@ class CostarRow:
     title: str | None
 
 
-type FilmPageRow = (  # (fork) 第五项是「谁的页面写她共演」, 只有线索行有
-    tuple[str, tuple[str, ...], tuple[str, ...], bool] | tuple[str, tuple[str, ...], tuple[str, ...], bool, str]
-)
+type FilmPageRow = tuple[str, tuple[str, ...], tuple[str, ...], bool, str, tuple[str, ...], tuple[str, ...], int]
+"""(fork) 依次是 ``cast_ruling.PagePerson`` 的各项: 展示名, 站, 展示名与别名, 早于出道, 谁的页面写她共演 (只有线索行非空), 身份核对过的站,
+她页面上本片条目写的共演者, 本片比她库里别的片晚了多少年 (不到
+``ERA_GAP_YEARS`` 记 0)."""
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
@@ -535,10 +590,20 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 found.update((await session.exec(stmt)).all())
         return found
 
+    async def page_added_costar_names(self, metadata_id: int) -> list[str]:
+        """(fork) 这部片里只凭演员资料页补进名单的人 (规则收紧后重算撤下他们属于预期, 见 ``handlers/rule_rerun.py``)."""
+        async with self._session() as session:
+            stmt = select(col(CostarRecord.name)).where(
+                col(CostarRecord.metadata_id) == metadata_id,
+                col(CostarRecord.status) == CostarStatus.ADOPTED,
+                col(CostarRecord.reason) == PAGE_ADDED,
+            )
+            return list((await session.exec(stmt)).all())
+
     async def get_film_page_people(
         self, number: str, official_has: Callable[[str], Awaitable[bool]] | None = None
     ) -> list[FilmPageRow]:
-        """(fork) 资料页 (身份核对已采用) 作品表里有本片的非男演员: ``(展示名, 站, 展示名与别名, 本片早于她最早的作品)``.
+        """(fork) 资料页 (身份核对已采用) 作品表里有本片的非男演员, 每行见 ``FilmPageRow``.
 
         页面写的番号要与本片完全一致. 只差开头数字的 (``XYZ-061`` 与 ``24XYZ-061`` 是两部片) 要发行日和片名也对得上才算, 页面没给
         发行日和片名就不算证据; 页面带数字段而本片不带、本片已采用的 MGStage 编号正好是它时算.
@@ -558,6 +623,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     if actor.id is not None and actor.gender != ActorGender.MALE:
                         actors[actor.id] = actor
             found: dict[int, set[str]] = {}
+            entries: dict[int, set[tuple[str, str]]] = {}
             for actor_id, site, written in listings:
                 if (actor := actors.get(actor_id)) is None:
                     continue
@@ -570,17 +636,19 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     )
                 ):
                     found.setdefault(actor_id, set()).add(site)
-            accepted: dict[int, set[str]] = {}
+                    entries.setdefault(actor_id, set()).add((site, written))
+            accepted: dict[int, dict[str, ActorIdentityRecord]] = {}
             for batch in chunks(sorted(found)):
-                stmt = select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                stmt = select(ActorIdentityRecord).where(
                     col(ActorIdentityRecord.actor_id).in_(batch), col(ActorIdentityRecord.status) == "accepted"
                 )
-                for actor_id, site in (await session.exec(stmt)).all():
-                    accepted.setdefault(actor_id, set()).add(site)
+                for record in (await session.exec(stmt)).all():
+                    accepted.setdefault(record.actor_id, {})[record.site] = record
             out: list[FilmPageRow] = []
             for actor_id in sorted(found):
                 actor = actors[actor_id]
-                sites = found[actor_id] & accepted.get(actor_id, set())
+                records = accepted.get(actor_id, {})
+                sites = found[actor_id] & records.keys()
                 if not sites:
                     continue
                 oldest = [
@@ -590,12 +658,30 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 ]
                 early = bool(release and oldest and release < min(oldest))
                 aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
-                out.append((actor.name, tuple(sorted(sites)), (actor.name, *aliases.all()), early))
+                names = (actor.name, *aliases.all())
+                added = await page_added_films(session, names)
+                self_proving = {fold_number(n) for n in (number, *added.values())}
+                confirmed = tuple(s for s in sorted(sites) if _page_confirmed(records[s], self_proving))
+                dated = select(col(Metadata.id), col(Metadata.release)).join(
+                    MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id)
+                )
+                dated = dated.where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                others = [str(day) for film, day in (await session.exec(dated)).all() if day and film not in added]
+                costars = [
+                    str(name)
+                    for site, written in sorted(entries[actor_id])
+                    if site in sites
+                    for name in (((actor.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
+                ]
+                gap = _era_gap(release, others)
+                out.append(
+                    (actor.name, tuple(sorted(sites)), names, early, "", confirmed, tuple(dict.fromkeys(costars)), gap)
+                )
             # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
             for actor_id, site, written in sorted(listings):
                 if (
                     site != "sougouwiki"
-                    or site not in accepted.get(actor_id, set())
+                    or site not in accepted.get(actor_id, {})
                     or site not in found.get(actor_id, set())
                 ):
                     continue
@@ -603,7 +689,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 mentioned = ((owner.raw or {}).get(site) or {}).get("film_costars") or {}
                 if number_match(written, number) is NumberMatch.NONE:
                     continue
-                out.extend((name, (), (name,), False, owner.name) for name in mentioned.get(written, []))
+                out.extend((name, (), (name,), False, owner.name, (), (), 0) for name in mentioned.get(written, []))
             return out
 
     async def costar_identity_check(

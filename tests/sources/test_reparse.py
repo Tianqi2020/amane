@@ -232,3 +232,11 @@ def test_fewer_actors_are_left_for_a_person(candidate: list[str], held: bool) ->
     detail = {"actors": {"stored": ["架空花子", "架空月子", "架空　花子"], "candidate": candidate}}
 
     assert fewer_actors(detail, ["actors"]) is held
+
+
+def test_withdrawing_people_added_from_actor_pages_is_not_held() -> None:
+    """(fork) 规则收紧后撤下只凭资料页补进来的人属于预期, 自动采用; 别人也少了的照旧留给人."""
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": ["架空花子"]}}
+
+    assert fewer_actors(detail, ["actors"], ["架空月子", "架空星子"]) is False
+    assert fewer_actors(detail, ["actors"], ["架空月子"]) is True

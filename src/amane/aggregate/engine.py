@@ -671,8 +671,24 @@ def _replaced_costar_entry(replaced: ReplacedName) -> dict[str, Any]:
     return costar_entry(extra, CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
 
 
+def _other_film_sites(graph: FetchGraph, state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> set[str]:
+    """(fork) 同番号、被身份判定排除的来源站: 这次排除的、只在库里的旧快照里判出或早先标过的 (旧 NFO 不算)."""
+    keys: set[str] = set(state.excluded) | set(_judge_unfetched_stale(graph, state, snapshots, "", quiet=True))
+    keys |= {
+        key
+        for key, snap in snapshots.items()
+        if state.fetched.get(key) is None
+        and isinstance(mark := snap.get(IDENTITY_MARK), Mapping)
+        and mark.get("state") == "excluded"
+    }
+    return {key.split(":", 1)[0] for key in keys} - {str(SiteName.LOCAL_NFO)}
+
+
 async def _rule_cast(
-    state: ExecutionState, load_actor_identity: LoadActorIdentity | None, load_cast_pages: LoadCastPages | None
+    state: ExecutionState,
+    load_actor_identity: LoadActorIdentity | None,
+    load_cast_pages: LoadCastPages | None,
+    other_film: Collection[str] = (),
 ) -> None:
     """(fork) 主合并与共演补充之后, 拿全部网上来源裁定一次名单与共演记录 (``aggregate/cast_ruling.py``)."""
     if not state.costar_record or not state.result.actors or MetadataField.ACTORS not in state.result.field_sources:
@@ -697,9 +713,7 @@ async def _rule_cast(
     pages: list[PagePerson] = []
     if load_cast_pages is not None:
         try:
-            pages = [
-                PagePerson(*row[:4], mentioned_by=row[4] if len(row) == 5 else "") for row in await load_cast_pages()
-            ]
+            pages = [PagePerson(*row) for row in await load_cast_pages()]
         except Exception as error:
             current().warning("cast pages unavailable", error=str(error))
     males = [a for a in state.result.actors if a.gender is ActorGender.MALE]
@@ -723,6 +737,7 @@ async def _rule_cast(
         approved=state.approved_costars,
         suppressed=state.suppressed_costars,
         pages=pages,
+        other_film=other_film,
         protected=lambda name: _costar_protected(state, ExtraCostar(FilmActor(name=name), {}, ()), film=False),
     )
     state.ruled_costars = ruling.entries
@@ -1227,7 +1242,8 @@ async def execute_graph(
         load_actor_identity=load_actor_identity,
         check_costar_identity=check_costar_identity,
     )
-    await _rule_cast(state, load_actor_identity, load_cast_pages)  # (fork) 出演名单与共演待审的收尾裁定
+    other_film = _other_film_sites(graph, state, snapshots)  # (fork)
+    await _rule_cast(state, load_actor_identity, load_cast_pages, other_film)  # (fork) 出演名单与共演待审的收尾裁定
     _fill_foreign_only_plot(graph, state)  # (fork)
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
@@ -1613,7 +1629,7 @@ PREFIX_MAKER_MIN_FILMS = 3
 
 
 def _judge_unfetched_stale(
-    graph: FetchGraph, state: ExecutionState, snapshots: Mapping[SourceKey, dict], stamp: str
+    graph: FetchGraph, state: ExecutionState, snapshots: Mapping[SourceKey, dict], stamp: str, *, quiet: bool = False
 ) -> dict[str, dict]:
     """(fork) 这次没取、只在库里留着的旧快照 (``_stale``, 多是兜底站) 也和定下的主群比一次: 判为另一部片的打排除标记,
     免得另一部同号片的旧快照一直当本片的挂着. 返回 快照键 -> 带标记的原快照."""
@@ -1653,6 +1669,8 @@ def _judge_unfetched_stale(
             continue
         exclusion.cache_keys.append(key)
         out[key] = {**snapshots[key], IDENTITY_MARK: identity_mark("excluded", stamp, _mark_details(exclusion))}
+        if quiet:
+            continue
         current().warning(
             "stale snapshot excluded by identity check",
             site=exclusion.site,

@@ -142,8 +142,8 @@ async def queue_rule_rerun(
     return task.id
 
 
-def fewer_actors(detail: Mapping[str, Any], changed: Collection[str]) -> bool:
-    """(fork) 演员会变少 (同一名字的不同写法合并、占位值去掉不算)."""
+def fewer_actors(detail: Mapping[str, Any], changed: Collection[str], expected: Collection[str] = ()) -> bool:
+    """(fork) 演员会变少 (同一名字的不同写法合并、占位值去掉不算). ``expected`` 是撤下属于预期的人 (只凭演员资料页补进来的): 不算变少."""
     diff = detail.get("actors")
     if "actors" not in changed or not isinstance(diff, Mapping):
         return False
@@ -153,7 +153,7 @@ def fewer_actors(detail: Mapping[str, Any], changed: Collection[str]) -> bool:
         names = (str(item.get("name", "")) if isinstance(item, Mapping) else str(item) for item in items)
         return {match_key(cleaned) for name in names for cleaned in clean_cast_names(name)}
 
-    return len(people(diff.get("candidate"))) < len(people(diff.get("stored")))
+    return len(people(diff.get("candidate"))) < len(people(diff.get("stored")) - people(list(expected)))
 
 
 async def adopt_followups(
@@ -175,7 +175,7 @@ async def adopt_followups(
         if (
             lost_refs(detail, changed, unpacked.get("sites") or {})
             or lost_fields(detail, changed)
-            or (hold_fewer_actors and fewer_actors(detail, changed))
+            or (hold_fewer_actors and fewer_actors(detail, changed, await repo.page_added_costar_names(metadata_id)))
         ):
             held.append(metadata_id)
             continue

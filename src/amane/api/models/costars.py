@@ -40,6 +40,8 @@ class CostarItem(BaseModel):
             "replaced_by_full_name",
             "unverified_credit",
             "actor_pages",
+            "page_unverified",
+            "page_counter",
             "list_backed",
             "mirror_unchecked",
             "before_debut",
