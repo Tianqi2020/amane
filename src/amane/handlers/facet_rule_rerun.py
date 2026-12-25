@@ -49,6 +49,8 @@ from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
 if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
+    from ..parsing import ContentType
+    from ..sources.store import SourcesStore
 
 logger = structlog.get_logger()
 
@@ -58,6 +60,7 @@ FACET_RERUN_SOURCE = "facet_rule_rerun"
 """分组参数 ``source`` 的取值: 认出分类重跑分组."""
 ACTOR_RERUN_SOURCE = "actor_rule_rerun"
 REFETCH_SOURCE = "rule_refetch"
+_ARCHIVE_PREFIX = "wayback_"
 """演员登记的自动重跑分组."""
 FAILED_ACTORS_PARAM = "failed_actors"
 """演员重跑分组的参数: 没重算成的演员 ``[{"id", "name"}]``."""
@@ -130,10 +133,12 @@ class FacetRuleRerun:
         get_store: Callable[[], LineageStore | None],
         changes: Sequence[RuleChange] = RULE_CHANGES,
         *,
+        get_sources: Callable[[], SourcesStore | None] = lambda: None,
         started_at: datetime | None = None,
     ) -> None:
         self._repo = repo
         self._get_store = get_store
+        self._get_sources = get_sources
         self._all = tuple(changes)
         self._changes = tuple(c for c in changes if c.subject == "facet")
         self._actor_changes = tuple(c for c in changes if c.subject == "actor")
@@ -215,7 +220,7 @@ class FacetRuleRerun:
             if change.refetch and await self._repo.rerun_groups(REFETCH_SOURCE, [change.id]):
                 continue
             for site in change.refetch:
-                films = await self._repo.films_waiting_for_cast_list(site)
+                films = await self._films_to_refetch(site)
                 tasks = [
                     (
                         TaskType.SCRAPE,
@@ -234,6 +239,25 @@ class FacetRuleRerun:
                 if tasks:
                     await self._repo.create_rerun_group(REFETCH_SOURCE, [change.id], tasks, priority=BACKFILL_PRIORITY)
                     logger.info("cast list refetch queued", rule_change=change.id, site=site, films=len(tasks))
+
+    async def _films_to_refetch(self, site: str) -> list[tuple[str, ContentType, str]]:
+        """(fork) 一个补取来源要重问的片 ``(番号, 类型, 版本)``: 存档站是取到过网页却记成没有的, 其余是等它出演名单的."""
+        if not site.startswith(_ARCHIVE_PREFIX):
+            return await self._repo.films_waiting_for_cast_list(site)
+        sources = self._get_sources()
+        if sources is None:
+            raise RuntimeError("来源库未就绪, 补取留到下次")  # 抛出 = 登记不记完成
+        found = {}
+        for metadata_id, number in await sources.missed_with_pages(site):
+            meta = (
+                await self._repo.get_metadata(metadata_id)
+                if metadata_id is not None
+                else await self._repo.get_metadata_by_number(number)
+            )
+            if meta is not None and meta.id is not None and meta.discarded_at is None:
+                found[meta.id] = (meta.number, meta.content_type, meta.variant or "")
+        held = await self._repo.held_metadata_ids(found)
+        return [film for metadata_id, film in found.items() if metadata_id not in held]
 
     async def _advance_movies(self, store: LineageStore, done: set[str]) -> set[str]:
         """记下已经重算并采用完的影片登记; 还有剩的就排重算. 返回这次记下的. 调用时没有离线重算与采用在跑."""

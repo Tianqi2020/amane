@@ -138,6 +138,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("duga-cover", "2026-12-25T07:40:00Z", "", "同一张封面有更大的 DUGA 图时换成它, 来源标 duga"),
     ("a3-translate", "2026-12-25T10:00:00Z", "", "模型用中文拒答的句子不再当译文: 库里已写进的标题、简介、标签按没翻译重做 (缓存里的拒答不再命中); 锁定的字段不发给模型"),
     ("official-legacy", "2026-12-25T13:00:00Z", "", "官网旧版式详情页 (网页存档) 按标签文字解析; 以前记成「没有」的从存着的原页补上"),
+    ("wayback-snapshots", "2026-12-25T13:00:00Z", "", "存档站不只看最近一份快照 (下架后的 404 页不再盖住以前的好页), DMM 配信页无效时继续试通販页; 以前记成「没有」的重问一次"),
 )
 # fmt: on
 
@@ -165,8 +166,12 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
 }
 """影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
 
-MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {"a3-cast2": ("sougouwiki_film",)}
-"""影片登记 -> 重算与采用做完后联网补取一次的兜底来源: 只给因「没取到它的名单」进了共演待审的片各排一次 (``handlers/facet_rule_rerun.py``)."""
+MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
+    "a3-cast2": ("sougouwiki_film",),
+    "wayback-snapshots": ("wayback_official", "wayback_dmm"),
+}
+"""影片登记 -> 重算与采用做完后联网补取一次的兜底来源 (``handlers/facet_rule_rerun.py``): 百科只给因「没取到它的名单」进了共演待审的片排,
+存档站只给取到过网页却记成「没有」的片排."""
 
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),

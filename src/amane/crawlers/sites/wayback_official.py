@@ -1,7 +1,8 @@
 """网页存档里的片商官网旧页 (兜底来源, 第三段).
 
 官网也会删下架片的作品页 (Will 集团官网实测 2021 年的片已 404), 但网页存档里常有当年的快照.
-网址的拼法与官网来源一致, 先查存档里有没有该精确网址的快照 (HTTP 200), 有才取页, 每部 1 次可用性查询 + 1 次取页:
+网址的拼法与官网来源一致, 先按 CDX 列出该精确网址 HTTP 200 的快照, 从新到旧逐份试到认得出本片为止 (下架后的 404 页返回 200,
+会盖住以前的好页; 每部 1 次查询 + 最多 ``MAX_SNAPSHOT_TRIES`` 次取页):
 
 - Will / Outvision 集团官网 (``official`` 的番号前缀与片商别名映射): ``https://<域名>/works/detail/<番号小写无横线>``,
   页面结构与官网一致, 解析直接复用 ``OfficialCrawler.parse_detail_page``.
@@ -24,7 +25,7 @@ from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
-from ..archive import Snapshot, attach_snapshot, fetch_snapshot_html, find_snapshot
+from ..archive import Snapshot, attach_snapshot, fetch_snapshot_html, find_snapshots_cdx
 from ..base import Crawler, CrawlerProfile
 from ..kmp_prefix_data import KMP_PREFIXES
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
@@ -42,6 +43,8 @@ if TYPE_CHECKING:
 
 KMP_ORIGIN = "https://www.km-produce.com"
 KMP_MAKER = "ケイ・エム・プロデュース"
+MAX_SNAPSHOT_TRIES = 4
+"""(fork) 一部片最多取几份快照."""
 _KMP_NUMBER = re.compile(r"^\d*([A-Za-z]+)[-_]?(\d+)$")
 _KMP_COPYRIGHT_LINE = re.compile(r"^『制作・著作[^』]*』$")
 _ORIGINAL_URL = re.compile(r"/web/(\d{14})id_/(.+)$")
@@ -128,6 +131,7 @@ class WaybackOfficialCrawler(Crawler):
         super().__init__(client, config)
         # 番号 → 官网域名的映射与官网来源是同一份 (含前序聚合结果里的片商别名), 这里不另写一份.
         self._official = OfficialCrawler(client=self.client, config=self.config)
+        self._candidates: dict[str, list[Snapshot]] = {}  # (fork) 原网址 → _search 查到的快照
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -186,31 +190,43 @@ class WaybackOfficialCrawler(Crawler):
         url = self._original_url(query)
         if url is None:
             return None
-        snapshot = await find_snapshot(self.client, url)
-        if snapshot is None:
+        # (fork) 不按长度筛: 旧版式的小页比现行的软 404 页还小, 只看内容认.
+        snapshots = await find_snapshots_cdx(self.client, url, min_length=0)
+        if not snapshots:
             # 存档里没有快照 = 站内查无此片, 不是请求出错: 抛 NOT_FOUND, 引擎不把它记成失败站.
             raise SourceError(FailureReason.NOT_FOUND, detail="没有网页存档快照")
-        return snapshot.raw_url
+        self._candidates[url] = snapshots[:MAX_SNAPSHOT_TRIES]
+        return snapshots[0].raw_url
 
     @override
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         match = _ORIGINAL_URL.search(url)
         if match is None:
             raise _missing("不是存档地址")
-        original = match.group(2)
-        snapshot = Snapshot(original, match.group(1))
-        text = await fetch_snapshot_html(self.client, snapshot)
-        if original.startswith(KMP_ORIGIN):
-            kmp = parse_kmp_page(text, original)
-            if kmp is None:
-                raise _missing("存档页不是该作品的详情页")
-            return attach_snapshot(kmp, snapshot)
-        parsed = OfficialCrawler.parse_detail_page(text, original)
-        if parsed is None:
-            if _lists_number(text, original):  # (fork) 页面上有本片番号却解析不出: 记解析失败, 不记「站内没有」
-                raise SourceError(FailureReason.PARSE_ERROR, detail="存档页有本片品番但解析不出")
-            raise _missing("存档页不是该作品的详情页")
-        # 官网页面里的品番是首个必须对上的字段: 软 404 页没有品番 (解析为 ``None``), 别的作品页的品番与网址不符.
-        if canonical_number(parsed.number) != canonical_number(original.rstrip("/").rsplit("/", 1)[-1]):
-            raise _missing("存档页品番与网址不符")
-        return attach_snapshot(parsed, snapshot)
+        first = Snapshot(match.group(2), match.group(1))
+        queue = self._candidates.pop(first.original_url, [first])  # (fork) 逐份试
+        if first not in queue:
+            queue = [first]
+        listed = False
+        for snapshot in queue:
+            text = await fetch_snapshot_html(self.client, snapshot)
+            parsed = _parse_snapshot(text, snapshot.original_url)
+            if parsed is not None:
+                return attach_snapshot(parsed, snapshot)
+            listed = listed or (
+                not snapshot.original_url.startswith(KMP_ORIGIN) and _lists_number(text, snapshot.original_url)
+            )
+        if listed:  # (fork) 页面上有本片番号却解析不出: 记解析失败, 不记「站内没有」
+            raise SourceError(FailureReason.PARSE_ERROR, detail="存档页有本片品番但解析不出")
+        raise _missing("存档页不是该作品的详情页 (404 页、别的页面或品番与网址不符)")
+
+
+def _parse_snapshot(text: str, original: str) -> MediaMetadata | None:
+    """一份快照 → 元数据; 不是本片的详情页返回 ``None``."""
+    if original.startswith(KMP_ORIGIN):
+        return parse_kmp_page(text, original)
+    parsed = OfficialCrawler.parse_detail_page(text, original)
+    # 官网页面里的品番是首个必须对上的字段: 软 404 页没有品番 (解析为 ``None``), 别的作品页的品番与网址不符.
+    if parsed is None or canonical_number(parsed.number) != canonical_number(original.rstrip("/").rsplit("/", 1)[-1]):
+        return None
+    return parsed
