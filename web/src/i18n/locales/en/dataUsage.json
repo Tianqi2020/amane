@@ -359,7 +359,7 @@
       "status": {
         "current": "Current",
         "stale_values": "Values changed",
-        "unknown": "",
+        "unknown": "Unknown",
         "stale_settings": "Settings changed",
         "sources_changed_only": "Only sources changed",
         "no_basis": "No basis",
