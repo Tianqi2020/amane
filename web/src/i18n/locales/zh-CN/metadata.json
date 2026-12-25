@@ -183,7 +183,8 @@
         "taking": "正在取声纹: {{number}}",
         "comparing": "正在比对: {{number}}",
         "no_ffmpeg": "没有可用的 ffmpeg",
-        "low_memory": "空闲内存不足 4 GB, 先等着"
+        "low_memory": "空闲内存不足 4 GB, 先等着",
+        "stalled": "影片所在的盘没有响应, 半小时内再试"
       }
     }
   },

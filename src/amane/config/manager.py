@@ -3991,7 +3991,7 @@ class CompilationConfig(SettingsModel):
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
     )
     folder_kinds: list[CompilationKind] = Field(
-        default_factory=lambda: [CompilationKind.SELECTION],
+        default_factory=lambda: list(CompilationKind),
         description="哪几种算总集编, 要单独放: clips 短片合并 / selection 精选总集编 / recut 重新剪辑. 115 归档的「只收总集编」也按它",
     )
 

@@ -145,6 +145,26 @@ async def test_compilations_leave_for_their_own_folders(env: _Env) -> None:
     assert len(await env.repo.list_libraries()) == 3
 
 
+@pytest.mark.parametrize(
+    ("settings", "moved"),
+    [({}, {"XYZ-001", "XYZ-002", "XYZ-003"}), ({"folder_kinds": [CLIPS]}, {"XYZ-002"})],
+    ids=["默认三种都放", "只放选中的"],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_kinds_that_leave(env: _Env, settings: dict[str, Any], moved: set[str]) -> None:
+    library = await env.library()
+    films: list[CompilationFilm] = []
+    for number, kind in (("XYZ-001", SELECTION), ("XYZ-002", CLIPS), ("XYZ-003", RECUT)):
+        await env.add(library, number, tag=False)
+        film = await env.repo.get_metadata_by_number(number)
+        assert film is not None and film.id is not None
+        films.append(CompilationFilm(film.id, kind, 2, 0, LinkLevel.STATED))
+    await env.repo.replace_compilations(Judgment(films=tuple(films)))
+    result = await env.organize(library, folder=str(env.single), **settings)
+    assert result.success is True, result.error
+    assert {number for number, path in (await env.film_paths()).items() if path.startswith("总集编/")} == moved
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_series_compilations_share_the_folder_when_only_one_is_set(env: _Env) -> None:
     env.series.mkdir()

@@ -662,7 +662,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             return {metadata_id for metadata_id in found.all() if metadata_id is not None}
 
     async def cloud115_listed_works(
-        self, compilation_kinds: Collection[CompilationKind] = (CompilationKind.SELECTION,)
+        self, compilation_kinds: Collection[CompilationKind] = tuple(CompilationKind)
     ) -> dict[str, ListedWork]:
         """系列补全清单里每部作品的番号比对键 → 系列名 (清单关联到片库系列时用片库的名字)、2D / VR 与是不是总集编.
 

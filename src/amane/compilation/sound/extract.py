@@ -2,29 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 import tempfile
 import threading
+from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ...media.packs import in_thread
 from ...transcode.process import ToolFailed, Watched
+from .detached import start_detached
 from .prints import RATE, PrintBuilder
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Callable
 
     from .prints import SoundPrint
 
-__all__ = ["UNREADABLE", "take_print"]
+__all__ = ["UNREADABLE", "ReadStalled", "take_print", "video_there"]
 
 UNREADABLE = frozenset({".iso", ".img", ".mdf", ".nrg", ".ifo", ".strm"})
 """光盘镜像与只有网址的文件取不了声音."""
 _CHUNK = 1024 * 1024
 _PATIENCE_S = 600.0
 """这么久没有新的声音算卡住: 网络盘断开时读取会一直等."""
+_LEAVE_S = 10.0
+"""结束 ffmpeg 后最多等它退出多久: 它卡在读网络盘上时不会马上退出."""
+_LOOK_S = 0.5
+_THERE_S = 30.0
 _TAIL = 300
+
+
+class ReadStalled(Exception):
+    """视频所在的盘没有响应."""
 
 
 def _flags() -> int:
@@ -64,13 +75,39 @@ def _take(command: list[str], watched: Watched) -> SoundPrint:
         errors.seek(0)
         complaint = errors.read().decode("utf-8", errors="replace").strip()
     if watched.stuck.is_set():
-        raise ToolFailed(f"{watched.patience / 60:.0f} 分钟没有读到声音, 已停下")
+        raise ReadStalled
     if code != 0 and not watched.stop.is_set():
         raise ToolFailed(complaint[-_TAIL:] or f"返回错误 {code}")
     return builder.finish()
 
 
-async def take_print(ffmpeg: Path, video: Path) -> SoundPrint:
-    """读不出时抛 ``ToolFailed``, 没有声音抛 ``prints.NoSound``. 取消时结束 ffmpeg 并等它退出."""
-    stop = threading.Event()
-    return await in_thread(stop, _take, _command(ffmpeg, video), Watched(stop, _PATIENCE_S))
+async def take_print(
+    ffmpeg: Path, video: Path, *, patience: float = _PATIENCE_S, leave: float = _LEAVE_S
+) -> SoundPrint:
+    """读不出时抛 ``ToolFailed``, 没有声音抛 ``prints.NoSound``, ``patience`` 秒没有读到新的声音抛 ``ReadStalled``.
+
+    卡住或取消时结束 ffmpeg, 最多等它 ``leave`` 秒.
+    """
+    watched = Watched(threading.Event(), patience)
+    work = start_detached(partial(_take, _command(ffmpeg, video), watched))
+    try:
+        while not watched.stuck.is_set():
+            if (await asyncio.wait({work}, timeout=_LOOK_S))[0]:
+                return work.result()
+        await asyncio.wait({work}, timeout=leave)
+        raise ReadStalled
+    except asyncio.CancelledError:
+        watched.stop.set()
+        await asyncio.wait({work}, timeout=leave)
+        raise
+    finally:
+        work.cancel()
+
+
+async def video_there(path: Path, *, look: Callable[[Path], bool] = Path.is_file, patience: float = _THERE_S) -> bool:
+    """视频在不在. 盘没有响应时抛 ``ReadStalled``."""
+    work = start_detached(partial(look, path))
+    try:
+        return await asyncio.wait_for(work, patience)
+    except TimeoutError as exc:
+        raise ReadStalled from exc
