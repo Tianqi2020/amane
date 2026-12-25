@@ -259,7 +259,9 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
-        note="没存演员页原文的由 queue_page_backfill 分批补取, 取到后按新规则算",
+        note="署名只出现在一个番号字头上、或至少两个来源组的主名一致写另一个名字的不采用, 展示名正是这个署名时改成那个主名; "
+        "资料站主名和跳转名在作品表里近期没署过或比展示名旧的不用; "
+        "没存演员页原文的由 queue_page_backfill 分批补取, 取到后按新规则算",
     ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
