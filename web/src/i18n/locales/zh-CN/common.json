@@ -433,5 +433,9 @@
   },
   "pages": {
     "data": "运行日志, 以及程序自己存的东西: 占用与清理、回收站、每个值的来源、按新规则重算"
+  },
+  "settingsForm": {
+    "changedElsewhere": "别处刚改过: {{names}}。保存会以页面上的值为准。",
+    "nameSeparator": "、"
   }
 }
