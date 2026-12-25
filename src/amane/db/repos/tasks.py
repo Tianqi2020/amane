@@ -50,6 +50,7 @@ from .base import (
     RELINK_AFTER_COMMIT_KEY,
     acquire_write_lock,
     chunks,
+    no_index,
 )
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
@@ -108,7 +109,7 @@ def _serial_conflict(task_type: TaskType, field: str) -> ColumnElement[bool]:
     running_key = func.json_extract(col(running.payload), path)
     running_keys = select(running_key).where(
         col(running.status) == TaskStatus.RUNNING,
-        col(running.type) == task_type,
+        no_index(col(running.type)) == task_type,  # (fork) 走状态索引, 否则每次把同类型全部历史行读一遍
         running_key.is_not(None),
     )
     return and_(col(Task.type) == task_type, key.is_not(None), key.in_(running_keys))

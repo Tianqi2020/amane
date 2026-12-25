@@ -7,7 +7,7 @@ from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import failures  # (fork)
-from . import repos
+from . import repos, rules_cache
 from .shielded import new_session
 
 if TYPE_CHECKING:
@@ -106,6 +106,7 @@ class Repository(
         rating_config: Callable[[], RatingConfig] | None = None,
     ):
         self._engine = engine
+        rules_cache.install(engine)  # (fork)
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
         # 向量在 sidecar 库, 本库不持有其 schema; 级联删除经它清理.
         self._embeddings = embeddings
