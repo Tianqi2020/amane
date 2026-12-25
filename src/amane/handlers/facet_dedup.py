@@ -57,6 +57,7 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..crawlers.priority_lock import fetch_as_actor
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
+from ..db.repos.declined_split import split_declined  # (fork)
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft, FacetProfile
 from ..db.repos.director_align import write_key
 from ..db.repository import Repository
@@ -899,6 +900,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
         (fork) 涉及 0 部影片的名字的待审不出 (演员除外: 没有影片的演员可能有资料): 空条目没有可合并、可判的, 由空条目清理删掉
         (``db/repos/orphans.py``); 出了卡反倒让它一直留着."""
+        declined = await self._repo.list_facet_dedup_declined(run.kind)  # (fork) 驳回过的一对不能又凑在一组里
+        run.pending = [
+            (part, {name: counts[name] for name in part.names if name in counts})
+            for draft, counts in run.pending
+            for part in split_declined(draft, declined)
+        ]
         if run.kind is not FacetKind.ACTOR:
             run.pending = [(draft, counts) for draft, counts in run.pending if not _names_empty(draft.names, counts)]
         if not run.unattended:

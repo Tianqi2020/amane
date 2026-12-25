@@ -263,7 +263,7 @@ async def test_rejected_groups_are_not_proposed_again(repo: Repository) -> None:
 @pytest.mark.parametrize("how", ["驳回", "撤销"])
 @pytest.mark.asyncio
 async def test_superset_of_declined_pair_never_auto_merges(repo: Repository, how: str) -> None:
-    """判过「不是同一个」的两个名字，后来被拉进更大的一组时也不自动合并，整组进待审."""
+    """判过「不是同一个」的两个名字，后来被拉进更大的一组时也不自动合并; 进待审的只有拆开后没定过的部分, 批准它不会把那一对合并."""
     await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2, "Moodyz Extra": 1})
     first = FakeGrouper([[_group(["Moodyz", "Moodyz Diva"], confidence=0.5)]])
     await FacetDedupHandler(repo, _hot(), grouper=first).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
@@ -281,7 +281,8 @@ async def test_superset_of_declined_pair_never_auto_merges(repo: Repository, how
     assert result.result is not None
     assert (result.result.auto_merged, result.result.pending) == (0, 1)
     rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
-    assert [sorted(r.names) for r in rows] == [["Moodyz", "Moodyz Diva", "Moodyz Extra"]]
+    assert [sorted(r.names) for r in rows] == [["Moodyz", "Moodyz Extra"]]
+    assert "你驳回过" in rows[0].reason and "Moodyz Diva" in rows[0].reason
 
 
 @pytest.mark.asyncio
@@ -305,6 +306,8 @@ async def test_same_key_group_overlapping_a_rejected_pair_goes_pending(repo: Rep
 
     assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
     assert await _entity_names(repo) == ["Foo Bar", "Foo-Bar", "FooBar"]
+    [pending], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(pending.names) == ["Foo-Bar", "FooBar"]
 
 
 @pytest.mark.asyncio
