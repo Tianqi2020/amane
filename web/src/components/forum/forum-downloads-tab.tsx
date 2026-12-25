@@ -38,6 +38,7 @@ import {
   useDownloadActions,
 } from "@/components/downloads/use-download-actions";
 import { extractErrorMessage } from "@/lib/api-error";
+import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const VIEWS = ["active", "ended"] as const;
@@ -138,7 +139,7 @@ function EnableForumModal({
 
 /** 链接清单的「下载列表」: 加入下载的片. 在这里选「马上开始」或「加入定时任务」, 也可重新搜索与取消. */
 export function ForumDownloadsTab() {
-  const { t } = useTranslation(["forum", "common"]);
+  const { t } = useTranslation(["forum", "common", "tasks"]);
   const queryClient = useQueryClient();
   const [view, setView] = useState<View>("active");
   const query = useQuery({
@@ -292,7 +293,7 @@ export function ForumDownloadsTab() {
                     <Text size="xs">{t(`forum:download.list.jlState.${item.jl_state}`)}</Text>
                     {item.jl_error && (
                       <Text size="xs" c="red">
-                        {item.jl_error}
+                        {javlibraryFailureLabel(t as never, item.jl_error)}
                       </Text>
                     )}
                   </Table.Td>

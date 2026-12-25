@@ -4,6 +4,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,9 +20,10 @@ from amane.handlers.performer_flag_sync import (
     PerformerFlagSyncPayload,
     queue_performer_flag_recompute,
 )
+from amane.net.errors import FailureKind, RequestError, RequestFailure
 from amane.performer_flag import av_somurie, nhpedia
 from amane.performer_flag.auto import PerformerFlagAutoSync, is_due
-from amane.performer_flag.fetch import PageMissing, SyncStopped
+from amane.performer_flag.fetch import HostFetcher, PageMissing, SyncStopped
 from amane.performer_flag.kinds import ListSource
 from amane.performer_flag.store import ListStore
 from amane.performer_flag.sync import SyncReport, sync_av_somurie, sync_nhpedia
@@ -406,3 +408,47 @@ async def test_partial_sync_is_continued_next_day(store: ListStore) -> None:
     assert await store.last_success_at(ListSource.AV_SOMURIE) is not None
     assert not await is_due(store, interval_days=7, refresh_days=30, now=now + timedelta(hours=2))
     assert await is_due(store, interval_days=7, refresh_days=30, now=now + timedelta(days=2))
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (RequestFailure(kind=FailureKind.TIMEOUT, message="timeout"), "请求超时"),
+        (RequestFailure(kind=FailureKind.CURL, message="curl: (7)"), "连不上站点"),
+        (RequestFailure(kind=FailureKind.HTTP_STATUS, message="HTTP 403", status=403), "被站点挡住 (HTTP 403)"),
+        (RequestFailure(kind=FailureKind.UNEXPECTED, message="unexpected: KeyError: 'x'"), "意外错误 KeyError"),
+    ],
+)
+async def test_stop_reason_names_the_source_and_cause_with_the_url_apart(
+    store: ListStore, failure: RequestFailure, expected: str
+) -> None:
+    class Broken:
+        web_client = SimpleNamespace(offline_replay=True)  # 不排主机门
+
+        async def request(self, method: str, url: str, **_: Any) -> Any:
+            raise RequestError(url, failure)
+
+    report = SyncReport()
+    fetcher = HostFetcher(Broken(), "stop-reason.invalid", interval=0)  # type: ignore[arg-type]
+    with pytest.raises(SyncStopped):
+        await sync_av_somurie(fetcher, store, report)
+    assert report.stopped is not None and report.stopped.startswith("av-somurie: ")
+    assert expected in report.stopped and "http://" not in report.stopped and "https://" not in report.stopped
+    assert report.stopped_url is not None and report.stopped_url.startswith(av_somurie.BASE)
+
+
+async def test_unreadable_listing_says_the_page_is_not_recognized(store: ListStore) -> None:
+    class Html:
+        web_client = SimpleNamespace(offline_replay=True)
+
+        async def request(self, method: str, url: str, **_: Any) -> Any:
+            class Response:
+                def json(self) -> Any:
+                    raise ValueError("not json")
+
+            return Response()
+
+    report = SyncReport()
+    with pytest.raises(SyncStopped):
+        await sync_av_somurie(HostFetcher(Html(), "stop-reason.invalid", interval=0), store, report)  # type: ignore[arg-type]
+    assert report.stopped is not None and "页面认不出" in report.stopped

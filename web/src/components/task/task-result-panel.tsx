@@ -47,6 +47,7 @@ import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-r
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
+import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 import { OriginLink } from "@/components/common/origin-link";
@@ -1074,6 +1075,11 @@ function PerformerFlagSyncCounts({
           {t("result.performerFlagSync.stopped", { value: result.stopped })}
         </Text>
       )}
+      {result.stopped_url && (
+        <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
+          {result.stopped_url}
+        </Text>
+      )}
       {!result.skipped && (
         <Text size="xs" c="dimmed">
           {t("result.performerFlagSync.lists", {
@@ -1107,7 +1113,7 @@ function JavlibrarySyncCounts({
     );
   }
   const failures = Object.entries(result.failures ?? {})
-    .map(([category, count]) => `${category} ${count}`)
+    .map(([category, count]) => `${javlibraryFailureLabel(t as never, category)} ${count}`)
     .join(", ");
   return (
     <Stack gap={4}>
@@ -1174,7 +1180,7 @@ function JavlibraryWantCounts({
     );
   }
   const failures = Object.entries(result.failures ?? {})
-    .map(([category, count]) => `${category} ${count}`)
+    .map(([category, count]) => `${javlibraryFailureLabel(t as never, category)} ${count}`)
     .join(", ");
   return (
     <Stack gap={4}>

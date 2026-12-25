@@ -64,7 +64,7 @@ from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore, op_intents
 from ..library.discard_export import sweep_leftovers  # (fork)
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
-from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_outputs
+from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, film_number_reader, get_outputs, set_outputs
 from ..library.rar import rar_warnings  # (fork)
 from ..library.recycle import configure_side_trash  # (fork)
 from ..lineage import runtime as lineage_runtime
@@ -364,6 +364,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 成果清单 (第三层): 一直在记 (测试模式开或关都记), 独立 SQLite, 只追加, 不经 Alembic; 首次有东西要记才建文件.
     outputs_store = OutputsStore(cold.data_dir / OUTPUTS_DB_NAME)
     outputs_store.task_id_source = get_task_id
+    outputs_store.number_source = film_number_reader(cold.db_path)  # (fork)
     set_outputs(outputs_store)
     if hot.test_mode.enabled:
         logger.warning("test mode enabled: library changes are journaled and originals are preserved")
@@ -485,6 +486,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     # 信任边界: 安全目录 + API token
+    try:  # (fork) 以前记的行里影片番号是空的, 补上; 读写失败不挡启动
+        if filled := await asyncio.to_thread(outputs_store.fill_missing_numbers):
+            logger.info("outputs rows filled with film numbers", rows=filled)
+    except Exception:
+        logger.warning("outputs number backfill failed", exc_info=True)
     libraries_at_start = await repo.list_libraries()
     outputs_store.register_libraries(
         [(root, lib.id) for lib in libraries_at_start if lib.id is not None for root in lib.roots]

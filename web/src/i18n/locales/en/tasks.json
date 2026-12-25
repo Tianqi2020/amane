@@ -853,6 +853,24 @@
       "failures": "Failures: {{value}}",
       "testMode": "Ran in test mode: JavLibrary account writes are not journaled, so one-click undo will not revert them"
     },
+    "javlibraryFailure": {
+      "site_error": "site error code {{code}}",
+      "http": "HTTP {{code}} from the site",
+      "page_unrecognized": "search page not recognized (blocked or changed)",
+      "parse_error": "detail page not recognized (blocked or changed)",
+      "no_ajax_id": "no write id on the detail page",
+      "number_mismatch": "number on the page does not match",
+      "not_found": "not on the site",
+      "interrupted": "interrupted while writing, will retry",
+      "http_error": "the site returned an error status",
+      "api_error": "the site reported a failure",
+      "server_error": "site server error",
+      "timeout": "request timed out",
+      "network": "network connection failed",
+      "empty_response": "empty response from the site",
+      "no_usable_metadata": "nothing could be parsed from the page",
+      "unexpected": "unexpected error, see the logs"
+    },
     "discardDataPack": {
       "written": "Data packs {{value}}",
       "already": "Already had {{value}}",

@@ -2458,7 +2458,9 @@ class PerformerFlagSyncResult(BaseModel):
     nhpedia_missing: int = 0
     requests: int = 0
     stopped: str | None = None
-    """被来源挡住 (403 / 429 / 挑战 / 请求错误) 而提前结束的原因; 没被挡住为空."""
+    """提前结束时的「来源: 原因」 (被挡 / 超时 / 页面认不出 / 连不上等); 没被挡住为空."""
+    stopped_url: str | None = None
+    """停下时请求的网址."""
     recompute_queued: bool = False
     """同步完之后会有一条标记重算读到这次的名单: 新排的, 或已在排队中的那条 (还没开跑, 开跑时读最新名单).
     本任务不算标记, 重算在 ``PERFORMER_FLAG_RECOMPUTE`` 里做; 排队失败时为 ``False``."""
