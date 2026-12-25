@@ -52,6 +52,8 @@ async def _snapshot(repo: Repository) -> dict[str, list[str]]:
     for table in SQLModel.metadata.sorted_tables:
         if table.name in ("undo_records", "tasks", "task_groups", "facet_rule_changes", "actor_name_index"):
             continue
+        if table.name.startswith("_"):  # 别的用例登记的试验表, 库里没有
+            continue
         columns = [c.name for c in table.columns if c.name not in ("updated_at", "next_run")]
         if table.name in ("actor_aliases", "comments"):
             columns.remove("id")

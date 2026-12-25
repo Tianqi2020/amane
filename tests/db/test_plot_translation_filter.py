@@ -85,8 +85,10 @@ _MORE_UNTRANSLATED = {"PT-EN", "PT-EN-NAME", "PT-EN-SHORT", "PT-REFUSAL"}
 
 async def test_untranslated_means_should_have_been_translated_and_was_not(repo: Repository) -> None:
     library = await repo.create_library(name="l", path="/l")
+    assert library.id is not None
     for number, plot in _MORE.items():
         meta = await repo.upsert_metadata(number=number, plot=plot)
+        assert meta.id is not None
         if number.startswith("PT-LOCKED"):
             await repo.set_metadata_locks(meta.id, {MetadataField.PLOT})
         await repo.create_media_file(library.id, path=f"/l/{number}.mp4", metadata_id=meta.id)
