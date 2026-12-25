@@ -3508,8 +3508,11 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
 
     external_ids: dict[str, str] = {}
     source_urls: dict[str, str] = {}
+    # (fork) 兜底站只有被采用了才记链接与站内编号 (采用处 ``_record_source_ref``); 按需站取回新数据后的重拼走到这里时,
+    # 本次请求到、没采用的兜底结果也在 ``usable`` 里, 写进去联网刮削就和离线重算 (不记) 来回增删.
+    unadopted = _rescue_keys(state) - set(state.rescue_accepted)
     for ck, data in fetched.items():
-        if data is None:
+        if data is None or ck in unadopted:
             continue
         if data.external_id and ck not in state.result.external_ids:
             external_ids[ck] = data.external_id

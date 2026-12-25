@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from amane.aggregate import aggregate, frozen_snapshots
-from amane.aggregate.engine import ON_DEMAND_NOT_TRIGGERED
+from amane.aggregate.engine import ON_DEMAND_NOT_TRIGGERED, cache_only_sites
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.enums import MetadataField
 from amane.net.errors import FailureReason, SourceError
@@ -411,3 +411,33 @@ async def test_clue_mismatch_from_the_new_result_does_not_retain_the_old_snapsho
         )
     assert DB not in result.stale_fallback_sites
     assert DB not in result.metadata.field_sources.values()
+
+
+@pytest.mark.asyncio
+async def test_reassembly_does_not_record_refs_of_an_unadopted_rescue_site() -> None:
+    """按需站取回数据后重拼: 本次请求到、没采用的兜底站不记外部编号与网址, 和离线重算 (只读快照) 结果一致."""
+    wb = MockCrawler(
+        _film(external_id="wb-1", source_url="https://wiki.example.test/1", thumb_urls=["http://wb/t.jpg"])
+    )
+    crawlers = {DMM: MockCrawler(None), BUS: MockCrawler(_film()), DB: MockCrawler(_db_film()), "avwiki": wb}
+
+    async def run(cache: dict | None = None, offline: bool = False) -> Any:
+        with cache_only_sites({DMM, BUS, DB, "avwiki"} if offline else ()):
+            return await aggregate(
+                SearchQuery(NUMBER),
+                crawlers,
+                _priority([DMM, BUS]),
+                cache=cache,
+                rescue_sites=[DB, "avwiki"],
+                rescue_fields={**FIELDS, "avwiki": frozenset({MetadataField.THUMB_URLS})},
+                on_demand_sites=frozenset({DB}),
+                costar_supplement=False,
+            )
+
+    online = await run()
+    assert wb.fetch_calls == [NUMBER] and online.metadata.thumb_urls == ["http://db/t.jpg"]
+    assert "avwiki" not in online.rescue_accepted
+    assert "avwiki" not in online.metadata.external_ids and "avwiki" not in online.metadata.source_urls
+    replay = await run(cache=online.raw, offline=True)
+    assert replay.metadata.external_ids == online.metadata.external_ids
+    assert replay.metadata.source_urls == online.metadata.source_urls
