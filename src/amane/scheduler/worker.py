@@ -153,6 +153,12 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.R18_IMPORT: "(fork) 导进临时库、校验后原子换名, 中断时正式库不动, 重跑结果相同",
     TaskType.DISCARD_MOVIE_NFO: "(fork) 只补写缺的 movie.nfo 副本, 内容相同的不动, 别人的文件不覆盖",
     TaskType.DISCARD_DATA_PACK: "(fork) 只补缺的 .data 包, 已有的不动, 上次中断写下的认领回来",
+    # (fork) 下面几种改库后才排 NFO 同步 / 过期标记: 放回时另排全量过期检查 (``db/repos/task_transient.py`` 的 ``NFO_LAG_TYPES``)
+    TaskType.FACET_DEDUP: "(fork) 每组合并连同审核行、译名表一个事务, 并掉的名字不再出现; 大模型分的组只进待审 (整批替换或按名字去重)",
+    TaskType.ACTOR_DUP_MERGE: "(fork) 不调模型; 合并与审核行一个事务, 并掉的实体不再是候选, 待审按名字去重",
+    TaskType.TAG_TRANSLATION_REPAIR: "(fork) 不调模型; 改名与译名表跟随一个事务, 已改好的不再改, 要删的译名行最后才删",
+    TaskType.TAG_TRANSLATE_LEFTOVER: "(fork) 改库与写译名表一个事务, 已译的不再是候选, 译过的走翻译缓存",
+    TaskType.REVIEW_REJUDGE: "(fork) 按冻结的预估逐行做, 本任务写过的行照已做计; 设置关掉冻结范围时重跑只报预估过期, 不写任何东西",
 }
 NO_REQUEUE_REASONS: dict[
     TaskType, str
@@ -172,11 +178,6 @@ NO_REQUEUE_REASONS: dict[
     TaskType.UPSCALE: "就地覆盖原图",
     TaskType.POSTER_UPSCALE: "就地覆盖原图",
     TaskType.FILE_MARKS: "就地覆盖片库里的 poster / thumb",
-    TaskType.FACET_DEDUP: "合并用大模型判断, 重跑结果可能不同; 中断时没排出的 NFO 同步重跑补不回",
-    TaskType.ACTOR_DUP_MERGE: "合并后才排 NFO 同步, 中断时没排出的重跑补不回",
-    TaskType.TAG_TRANSLATION_REPAIR: "改库后才提交 NFO 同步, 强杀时没提交的重跑补不回, 要人核对过期的 NFO",
-    TaskType.TAG_TRANSLATE_LEFTOVER: "改库后才提交 NFO 同步, 强杀时没提交的重跑补不回, 要人核对过期的 NFO",
-    TaskType.REVIEW_REJUDGE: "只按用户确认过的那份预估执行, 做了一部分后预估对不上, 重跑什么也不做",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 # (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.

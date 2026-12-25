@@ -63,6 +63,11 @@ class UnresolvedRejudger:
             out.extend((_encode(index, i), snap) for i, snap in await member.digest(self._scope_for(index, scope)))
         return out
 
+    def log_key(self, row_id: int) -> tuple[str, int]:
+        """(fork) 组合行在重审日志里记的 (子类别, 子类别内的行 id)."""
+        index, member_row = divmod(row_id, _STRIDE)
+        return self._members[index].kind.value, member_row
+
     def group_of(self, row_id: int) -> str:
         return str(row_id // _STRIDE)
 

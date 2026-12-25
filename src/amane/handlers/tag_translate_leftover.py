@@ -2,7 +2,7 @@
 
 翻译走刮削同一个 ``TagTranslator`` (查表优先、同一个提示词与译名清洗规则, 见 ``handlers/tag_translation.py``);
 译名可用 (不含假名) 才写译名表 (非手动) 并把库里的标签改名 / 并入已有标签, 改名与译名表跟随复用补救任务那一套
-(``move_library_tag`` + ``follow_tag_translations``), 改名后按 ``facet_dedup.sync_nfo`` 提交 NFO 同步.
+(``move_library_tag``, 改库、写译名表与跟随同一事务), 改名后按 ``facet_dedup.sync_nfo`` 提交 NFO 同步.
 改库前先做数据库在线备份; 备份不成功就什么也不改. ``dry_run`` 只翻译出清单, 不写表、不改库、不备份.
 译名表里已有的行 (含用户手改的 ``manual`` 行) 不是候选, 永远不会被覆盖.
 
@@ -42,7 +42,7 @@ from .models import (
 )
 from .nfo_follow import mark_nfo_stale
 from .protocol import TaskHandler, TaskResult
-from .tag_translation import TagTranslator, follow_tag_translations, submit_rename_sync
+from .tag_translation import TagTranslator, submit_rename_sync
 from .tag_translation_repair import canonical_tag_name
 
 logger = structlog.get_logger()
@@ -410,8 +410,16 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
     async def _apply(self, planned: _Planned, target: Language, applied: _Applied) -> TagTranslateLeftoverItem:
         source, new_name = planned.source, planned.new_name
         try:
+            # (fork) 改库、写译名表、译名跟随同一事务: 出错时哪样都不留 (重跑仍把它当候选), 中间被杀也不会只改了库.
             change = await self._repo.move_library_tag(
-                source, new_name, keep_vr=True, keep_rules=False, source=TaskType.TAG_TRANSLATE_LEFTOVER.value
+                source,
+                new_name,
+                keep_vr=True,
+                keep_rules=False,
+                source=TaskType.TAG_TRANSLATE_LEFTOVER.value,
+                add_translation=(source, planned.translated, target),
+                follow_translations=True,
+                skip_manual=True,
             )
         except Exception as e:
             logger.warning("tag translate leftover move failed", old=source, new=new_name, error=str(e))
@@ -420,24 +428,16 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
             return self._item(planned, Status.SKIPPED, "库里没有可改的标签")
         # 库里改好就先登记: 之后任何一步出错, 已改的影片仍会同步 NFO.
         applied.add(change)
-        reasons: list[str] = []
-        # 库里改好之后才写译名表: 改名出错时不留下「表里有、库里没改」的行, 重跑仍会把它当候选.
-        try:
-            row = await self._repo.add_tag_translation(source, planned.translated, target)
-        except Exception as e:
-            logger.warning("tag translate leftover table write failed", source=source, error=str(e))
-            reasons.append("译名表未写入")
-        else:
-            if row.translated != planned.translated:
-                # 并发刮削抢先写了不同的译名: 表里的为准, 库里再改到它.
-                final = self._glyph(row.translated, target)
-                if final != new_name:
-                    note, moved = await self._follow_table(new_name, final, row.translated, applied)
-                    reasons.append(note)
-                    if moved:
-                        new_name = final
-        await follow_tag_translations(self._repo, FacetKind.TAG, change, mark_manual=False, skip_manual=True)
-        return self._item(planned, Status.CHANGED, "; ".join(r for r in reasons if r) or None, new_name=new_name)
+        reason = None
+        table_value = change.table_translation
+        if table_value is not None and table_value != planned.translated:
+            # 并发刮削抢先写了不同的译名: 表里的为准, 库里再改到它.
+            final = self._glyph(table_value, target)
+            if final != new_name:
+                reason, moved = await self._follow_table(new_name, final, table_value, applied)
+                if moved:
+                    new_name = final
+        return self._item(planned, Status.CHANGED, reason, new_name=new_name)
 
     async def _follow_table(self, old: str, new: str, table_value: str, applied: _Applied) -> tuple[str, bool]:
         """译名表里已有不同的译名时, 把库里刚改的名字再改到表里的那个; 返回写进结果的说明与是否改成."""

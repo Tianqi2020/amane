@@ -864,7 +864,6 @@ def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_type
     for mutating in (
         TaskType.POSTER_UPSCALE,
         TaskType.UPSCALE,
-        TaskType.FACET_DEDUP,
         TaskType.DELETE,
         TaskType.DISCARD,
         TaskType.JAVLIBRARY_SYNC,

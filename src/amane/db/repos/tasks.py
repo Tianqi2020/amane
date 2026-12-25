@@ -53,7 +53,7 @@ from .base import (
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
 from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
-from .task_transient import transient_due_clause, wake  # (fork)
+from .task_transient import NFO_LAG_TYPES, transient_due_clause, wake  # (fork)
 
 logger = structlog.get_logger()
 
@@ -1727,6 +1727,12 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """
         types = list(requeue_types)
         counted = [t for t in count_types if t in types]
+        if lagging := [t for t in types if t in NFO_LAG_TYPES]:
+            async with self._session() as session:
+                stmt = select(Task.id).where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(lagging))
+                found = (await session.exec(stmt.limit(1))).first()
+            if found is not None:  # (fork) 先排检查再放回: 两步之间被杀, 下次启动还会看到它们在 RUNNING
+                await self.queue_outputs_stale_check()
         async with self._write_session() as session:
             requeued = 0
             looped = 0

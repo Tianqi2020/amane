@@ -100,30 +100,9 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
 
     async def add_tag_translation(self, source: str, translated: str, target: Language) -> TagTranslation:
         """写入一行自动译名; 同键同语言已有行时不改, 读回已有的那一行 (并发刮削同一个新标签只落一行)."""
-        key = match_key(source)
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            existing = (
-                await session.exec(
-                    select(TagTranslation)
-                    .where(TagTranslation.source_key == key)
-                    .where(TagTranslation.target_lang == target)
-                )
-            ).first()
-            if existing is not None:
-                # (fork) 旧的自动译名还带假名 (没译好): 换成这次的
-                chinese = target in (Language.ZH_CN, Language.ZH_TW)
-                stale = (
-                    chinese and has_kana(existing.translated) and not has_kana(translated)
-                ) or is_translation_refusal(existing.translated, existing.source)  # (fork) 或是模型的拒答句
-                if stale and not existing.manual:
-                    existing.translated, existing.updated_at = translated, _utcnow()
-                    session.add(existing)
-                    await session.commit()
-                    await session.refresh(existing)
-                return existing
-            row = TagTranslation(source=source, source_key=key, translated=translated, target_lang=target)
-            session.add(row)
+            row = await _add_translation(session, source, translated, target)
             try:
                 await session.commit()
             except IntegrityError:
@@ -131,10 +110,11 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 return (
                     await session.exec(
                         select(TagTranslation)
-                        .where(TagTranslation.source_key == key)
+                        .where(TagTranslation.source_key == match_key(source))
                         .where(TagTranslation.target_lang == target)
                     )
                 ).one()
+            await session.refresh(row)
             return row
 
     async def list_tag_translations(
@@ -339,12 +319,25 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return deleted
 
     async def move_library_tag(
-        self, old_name: str, new_name: str, *, keep_vr: bool = False, keep_rules: bool = True, source: str = "unknown"
+        self,
+        old_name: str,
+        new_name: str,
+        *,
+        keep_vr: bool = False,
+        keep_rules: bool = True,
+        source: str = "unknown",
+        follow_translations: bool = False,
+        skip_manual: bool = False,
+        add_translation: tuple[str, str, Language] | None = None,
     ) -> FacetChange | None:
         """库里同比对键的标签改名或并入 ``new_name`` (写别名规则、真值与投影一并处理); 没有这样的标签返回 ``None``.
 
         ``keep_rules`` 为假时, 这次改名写下的别名规则随即还原, 库里只留下真值与投影的改动.
         ``source`` 是做这次改动的任务类型 (或 ``manual``), 影片标签的改前改后写进改动记录 (``db/raw_archive.py``).
+
+        (fork) 维护任务的改名要和译名表一起提交 (分两步写, 中间被杀重跑时看不到已改的名字, 补不回): ``add_translation``
+        (原文, 译名, 语言) 写一行自动译名, 表里现有的译名记在返回值的 ``table_translation``; ``follow_translations`` 让译名为旧名的行
+        跟着改成新名 (不置 ``manual``; ``skip_manual`` 时手改过的行不动).
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -355,6 +348,13 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 change.aliased = []
             if change is not None:
                 await _record_tag_changes(session, change.changes, source=source)
+                if add_translation is not None:
+                    change.table_translation = (await _add_translation(session, *add_translation)).translated
+                if follow_translations:
+                    for rename in change.renames:
+                        await follow_translation_rows(
+                            session, rename.old, rename.new, mark_manual=False, skip_manual=skip_manual
+                        )
             await session.commit()
             return change
 
@@ -459,28 +459,61 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return []
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            # 按比对键匹配: 库里的标签可能是另一种字形的写法, 译名表里仍是原来的写法.
-            old_key = match_key(old_name)
-            rows = [
-                row
-                for row in (await session.exec(select(TagTranslation))).all()
-                if match_key(row.translated) == old_key
-                and row.translated != new_name
-                and not (skip_manual and row.manual)
-            ]
-            snapshots = [
-                TagTranslationSnapshot(id=row.id, translated=row.translated, manual=row.manual)
-                for row in rows
-                if row.id is not None
-            ]
-            now = _utcnow()
-            for row in rows:
-                row.translated = new_name
-                row.manual = row.manual or mark_manual
-                row.updated_at = now
-                session.add(row)
+            snapshots = await follow_translation_rows(
+                session, old_name, new_name, mark_manual=mark_manual, skip_manual=skip_manual
+            )
             await session.commit()
             return snapshots
+
+
+async def _add_translation(session: AsyncSession, source: str, translated: str, target: Language) -> TagTranslation:
+    """``add_tag_translation`` 的事务内部分 (不提交)."""
+    key = match_key(source)
+    existing = (
+        await session.exec(
+            select(TagTranslation).where(TagTranslation.source_key == key).where(TagTranslation.target_lang == target)
+        )
+    ).first()
+    if existing is None:
+        row = TagTranslation(source=source, source_key=key, translated=translated, target_lang=target)
+        session.add(row)
+        return row
+    # (fork) 旧的自动译名还带假名 (没译好): 换成这次的
+    chinese = target in (Language.ZH_CN, Language.ZH_TW)
+    stale = (chinese and has_kana(existing.translated) and not has_kana(translated)) or is_translation_refusal(
+        existing.translated, existing.source
+    )  # (fork) 或是模型的拒答句
+    if stale and not existing.manual:
+        existing.translated, existing.updated_at = translated, _utcnow()
+        session.add(existing)
+    return existing
+
+
+async def follow_translation_rows(
+    session: AsyncSession, old_name: str, new_name: str, *, mark_manual: bool, skip_manual: bool = False
+) -> list[TagTranslationSnapshot]:
+    """(fork) ``follow_tag_translation_rename`` 的事务内部分 (不提交): 返回被改的行改动前的值."""
+    if old_name == new_name:
+        return []
+    # 按比对键匹配: 库里的标签可能是另一种字形的写法, 译名表里仍是原来的写法.
+    old_key = match_key(old_name)
+    rows = [
+        row
+        for row in (await session.exec(select(TagTranslation))).all()
+        if match_key(row.translated) == old_key and row.translated != new_name and not (skip_manual and row.manual)
+    ]
+    snapshots = [
+        TagTranslationSnapshot(id=row.id, translated=row.translated, manual=row.manual)
+        for row in rows
+        if row.id is not None
+    ]
+    now = _utcnow()
+    for row in rows:
+        row.translated = new_name
+        row.manual = row.manual or mark_manual
+        row.updated_at = now
+        session.add(row)
+    return snapshots
 
 
 _NUMBER_LOOKUP_BATCH = 500
