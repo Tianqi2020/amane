@@ -565,10 +565,11 @@ def result_row(
             "legacy_reviews": cmp.legacy_reviews,
             "unmask_records": cmp.unmask_records,
             "stale_costars": cmp.stale_costars,
+            "stale_hashes": cmp.stale_hashes,
         }
         if cmp is not None
         and cmp.status == "differs"
-        and (cmp.source_changes or cmp.legacy_reviews or cmp.unmask_records or cmp.stale_costars)
+        and (cmp.source_changes or cmp.legacy_reviews or cmp.unmask_records or cmp.stale_costars or cmp.stale_hashes)
         else {}
     )
     return {
@@ -615,12 +616,14 @@ async def previous_needs_model(store: LineageStore, metadata_ids: Sequence[int])
 
 
 async def needs_model_movie_ids(store: LineageStore, prefix: str) -> set[int]:
-    """当前结果行里「要模型」标签以 ``prefix`` 开头的片 (如 ``translate`` = 上次重算因为没开模型而没法翻译的片)."""
+    """当前结果行里「要模型」标签以 ``prefix`` 开头的片 (如 ``translate`` = 上次重算因为没开模型而没法翻译的片).
+
+    (fork) 只看标签不看状态: 同一部片还有别的差异时状态记的是 ``differs``, 照样要模型."""
     if not Path(store.path).exists():  # (fork) 第二层还没建: 没有结果行, 不为查一下去建库
         return set()
     conn = await store.connection()
     async with conn.execute(
-        f"SELECT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND status = 'needs_model' "
+        f"SELECT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL "
         f"AND EXISTS (SELECT 1 FROM json_each({RESULTS}.needs_model) WHERE value LIKE ? || '%')",
         [prefix],
     ) as cur:
@@ -666,6 +669,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["legacy_reviews"] = unpacked.get("legacy_reviews", [])
         out["unmask_records"] = unpacked.get("unmask_records", [])
         out["stale_costars"] = unpacked.get("stale_costars", [])
+        out["stale_hashes"] = unpacked.get("stale_hashes", [])  # (fork)
     return out
 
 
