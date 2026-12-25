@@ -54,7 +54,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 /** `cron` 写成 `bad` 的保存被拒 (422), 其余照单全收. */
-function serve() {
+function serve(gate: Promise<void> = Promise.resolve()) {
   const values = { name_zh: { cron: "0 1 * * *", mdcx_actor_url: "http://a", nfo_series: "one" } };
   const patches: Record<string, unknown>[] = [];
   apiClient.setConfig({
@@ -66,6 +66,7 @@ function serve() {
       if (path === "/api/config" && req.method === "PATCH") {
         const body = (await req.json()) as { name_zh: Record<string, string> };
         patches.push(body.name_zh);
+        await gate;
         if (body.name_zh.cron === "bad") {
           return json({ detail: [{ type: "value_error", loc: ["cron"], msg: "no" }] }, 422);
         }
@@ -173,6 +174,20 @@ describe("设置页: 只有自己那次提交成功才算存成", () => {
     expect(screen.getByDisplayValue("http://b")).toBeTruthy();
     expect(unsaved(first)).toBe(true);
     expect(patches).toEqual([{ nfo_series: "two" }]);
+  });
+
+  it("点保存后马上切到别的段, 存进去之后离开不提醒", async () => {
+    let answer = () => {};
+    const patches = serve(new Promise<void>((resolve) => (answer = resolve)));
+    router = await open();
+    change("0 1 * * *", "0 2 * * *");
+    await submit(form("0 2 * * *"));
+    await waitFor(() => expect(patches.length).toBe(1));
+    await goTo(block("nameZhNfo"));
+    await act(async () => answer());
+    await settle();
+    expect(screen.queryByRole("img", { name: i18n.t("settings:layout.unsaved") })).toBeNull();
+    expect(await leaves()).toBe(true);
   });
 
   it("失败后自己改对再存, 提示消失", async () => {
