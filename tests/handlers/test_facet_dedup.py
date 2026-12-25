@@ -3357,3 +3357,21 @@ def test_deterministic_only_is_only_for_non_person_kinds(payload: dict[str, obje
 
     with pytest.raises(ValidationError):
         FacetDedupPayload.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [("令嬢倶楽部", "令娘倶楽部"), ("制服工房", "製服工房"), ("乾企画室", "幹企画室")]
+)
+@pytest.mark.asyncio
+async def test_different_japanese_kanji_that_only_simplification_equates_go_pending(
+    repo: Repository, first: str, second: str
+) -> None:
+    """(fork) 嬢 / 娘、制 / 製、乾 / 幹 是不同的字: 只提待审; 同一轮里真正的新旧字形照旧自动合并."""
+    await _studios(repo, {first: 5, second: 2, "広田映像社": 3, "廣田映像社": 1})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (1, 1)
+    assert {first, second} <= set(await _entity_names(repo))
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert sorted(row.names) == sorted([first, second]) and "不同的日文汉字" in row.reason
