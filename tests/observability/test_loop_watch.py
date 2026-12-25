@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import structlog
 from structlog.testing import capture_logs
 
 from amane.observability.loop_watch import watch_event_loop
@@ -38,7 +40,7 @@ async def test_stall_names_the_blocking_code() -> None:
     logs = await _watched(lambda: _hog(1.0))
     blocked = [log for log in logs if log["event"] == "event loop blocked"]
     assert 1 <= len(blocked) <= 3  # 0.2, 0.4, 0.8 秒各一次, 不是每 0.02 秒一次
-    assert blocked[0]["stack"][-1].endswith(" _hog") and "observability/test_loop_watch.py" in blocked[0]["stack"][-1]
+    assert blocked[0]["where"][-1].endswith(" _hog") and "observability/test_loop_watch.py" in blocked[0]["where"][-1]
     [resumed] = [log for log in logs if log["event"] == "event loop resumed"]
     assert resumed["blocked_s"] >= 0.9
 
@@ -61,7 +63,7 @@ async def test_samples_tell_which_part_of_the_stall_took_the_time() -> None:
 
     logs = await _watched(work)
     blocked = next(log for log in logs if log["event"] == "event loop blocked")
-    assert blocked["stack"][-1].endswith(" _first")
+    assert blocked["where"][-1].endswith(" _first")
     [resumed] = [log for log in logs if log["event"] == "event loop resumed"]
     samples = resumed["samples"]
     assert next(iter(samples)).endswith(" _second")
@@ -92,3 +94,14 @@ async def test_quiet_when_nothing_blocks_and_thread_ends() -> None:
     assert await _watched(lambda: None) == []
     await asyncio.sleep(0.1)
     assert "loop-watch" not in {thread.name for thread in threading.enumerate()}
+
+
+@pytest.mark.asyncio
+async def test_the_blocked_line_renders_for_console_and_json() -> None:
+    logs = await _watched(lambda: _hog(0.5))
+    blocked = next(log for log in logs if log["event"] == "event loop blocked")
+    blocked.pop("log_level")
+    for renderer in (structlog.dev.ConsoleRenderer(colors=False), structlog.processors.JSONRenderer()):
+        line = str(renderer(None, "warning", dict(blocked)))
+        assert "event loop blocked" in line and " _hog" in line
+    assert json.loads(str(structlog.processors.JSONRenderer()(None, "warning", dict(blocked))))["where"]

@@ -95,7 +95,7 @@ class _Watch:
                 blocked_s=round(blocked, 1),
                 # 本线程也晚了, 就是整个进程没得到 CPU (或解释器锁被占着), 不一定怪主线程停住的那一行.
                 watcher_late_s=round(max(0.0, late - self._interval), 1),
-                stack=_stack(frame),
+                where=_stack(frame),  # 键名不能用 stack: 控制台格式化把它当现成的堆栈文本, 给列表会抛 TypeError
                 samples=samples,
                 busy_threads=_busy(frames, skip={self._loop_thread, threading.get_ident()}),
             )
