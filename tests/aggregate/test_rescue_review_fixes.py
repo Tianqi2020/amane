@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -109,6 +108,8 @@ class TestConcurrentCollect:
     @pytest.mark.asyncio
     async def test_sites_are_fetched_concurrently_but_judged_in_route_order(self) -> None:
         order: list[str] = []
+        in_flight: list[str] = []
+        peak = 0
 
         class Slow(MockCrawler):
             def __init__(self, name: str, delay: float, data: MediaMetadata) -> None:
@@ -116,7 +117,11 @@ class TestConcurrentCollect:
                 self.name, self.delay = name, delay
 
             async def fetch(self, query, options=None):
+                nonlocal peak
+                in_flight.append(self.name)
+                peak = max(peak, len(in_flight))
                 await asyncio.sleep(self.delay)
+                in_flight.remove(self.name)
                 order.append(self.name)
                 return await super().fetch(query, options)
 
@@ -126,9 +131,8 @@ class TestConcurrentCollect:
             WB: Slow(WB, 0.4, _film(release="2018-08-19", plot="前者")),
             WBO: Slow(WBO, 0.4, _film(release="2013-02-01", plot="后者")),
         }
-        started = time.monotonic()
         result = await _run(crawlers, [WB, WBO])
-        assert time.monotonic() - started < 0.7  # 并发: 不是 0.8 秒
+        assert peak == 2  # 并发: 两个请求同时在途
         assert order  # 都请求了
         # 判定顺序仍按路由: 后者与前者 (已通过) 日期差一年 -> 后者被丢弃.
         record = next(item for item in result.excluded_sources if item["site"] == WBO)

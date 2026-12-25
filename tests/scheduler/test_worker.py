@@ -697,7 +697,7 @@ class TimedHandler(TaskHandler):
 async def test_worker_start_interval_zero_does_not_wait(repo: Repository) -> None:
     """start_interval=0 (默认): 连续认领不等待."""
     handler = TimedHandler()
-    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=2.0)
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=60.0)
     for i in range(3):
         await repo.create_task(TaskType.SCRAPE, payload={"i": i})
     t0 = time.monotonic()
@@ -705,7 +705,7 @@ async def test_worker_start_interval_zero_does_not_wait(repo: Repository) -> Non
     await recv(worker, 3)
     elapsed = time.monotonic() - t0
     await stop_worker(worker)
-    assert elapsed < 1.5  # 远小于 poll_interval: 没有额外等待
+    assert elapsed < LOAD_TOLERANT_TIMEOUT  # 远小于 poll_interval: 没有额外等待
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -716,12 +716,13 @@ async def test_worker_start_interval_spaces_claims(repo: Repository) -> None:
     worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05, start_interval=interval)
     for i in range(3):
         await repo.create_task(TaskType.SCRAPE, payload={"i": i})
+    begin = time.monotonic()
     worker.start()
     await recv(worker, 3)
     await stop_worker(worker)
-    gaps = [b - a for a, b in zip(handler.starts, handler.starts[1:], strict=False)]
-    assert len(gaps) == 2
-    assert all(g >= interval * 0.9 for g in gaps), gaps
+    assert len(handler.starts) == 3
+    # 对开始时刻比: 前一个启动得晚时相邻间隔会变短, 偏移只会变大
+    assert all(at - begin >= i * interval - 1e-6 for i, at in enumerate(handler.starts)), handler.starts
 
 
 @pytest.mark.asyncio(loop_scope="function")

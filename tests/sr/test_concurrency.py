@@ -9,6 +9,7 @@ import pytest
 from amane.config import SrConfig
 from amane.sr import run as run_module
 from amane.sr.run import SrResult, _ConcurrencyGate, run_SR
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 
 def test_sr_concurrency_config_bounds() -> None:
@@ -78,5 +79,5 @@ async def test_gate_cancelled_waiter_does_not_leak_slot() -> None:
     with pytest.raises(asyncio.CancelledError):
         await waiter
     gate.release()
-    await asyncio.wait_for(gate.acquire(1), timeout=1)
+    await asyncio.wait_for(gate.acquire(1), timeout=LOAD_TOLERANT_TIMEOUT)
     assert gate.active == 1

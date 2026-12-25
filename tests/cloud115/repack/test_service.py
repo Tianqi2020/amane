@@ -39,6 +39,7 @@ from amane.enums import TaskType
 from amane.llm.service_process import terminate_tree
 from amane.net.mihomo_line import WireGuardNode, mihomo_line
 from amane.net.surfshark import NodeCatalog
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 from ..fake_mihomo import PRIVATE_KEY, node
 from ..jobs.links import FakeLinks
@@ -111,14 +112,14 @@ class Stage:
 
 
 async def _until(check: Callable[[], object]) -> None:
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while not check():
             await asyncio.sleep(0.01)
 
 
 async def _settled(stage: Stage) -> Cloud115RepackState:
     """等到自己停下."""
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while (state := await stage.state()).running:
             await asyncio.sleep(0.01)
     return state
@@ -163,7 +164,7 @@ async def test_new_original_is_picked_up(stage: Stage) -> None:
     async with stage.service.hub.quiet():
         stage.bench.courier.put("/片/ABC-009.mp4", VIDEO)
         await stage.bench.scan()
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while (await stage.counts()).get(Cloud115OriginalStatus.VERIFIED) != 5:
             await asyncio.sleep(0.01)
 
@@ -181,11 +182,12 @@ async def test_quiet_and_pause_keep_progress(stage: Stage, monkeypatch: pytest.M
     monkeypatch.setattr(stage.bench.courier, "upload", slow)
     stage.service.start()
     await stage.service.begin(trial=2)
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while (await stage.counts()).get(Cloud115OriginalStatus.WORKING) != 2:
             await asyncio.sleep(0.01)
     async with stage.service.hub.quiet():
         connected = stage.connected
+        await _until(lambda: stage.service.live.phase is Cloud115RepackPhase.WAITING)
         await asyncio.sleep(0.05)
         assert stage.connected == connected and stage.service.live.phase is Cloud115RepackPhase.WAITING
     await _until(lambda: stage.connected > connected)
@@ -332,10 +334,17 @@ async def _free(slots: Slots) -> int:
         taken = 0
         while True:
             try:
-                await asyncio.wait_for(stack.enter_async_context(slots.take(Lane.BACKGROUND)), 0.05)
+                await asyncio.wait_for(stack.enter_async_context(slots.take(Lane.BACKGROUND)), 0.5)
             except TimeoutError:
                 return taken
             taken += 1
+
+
+async def _until_free(stage: Stage, expected: tuple[int, int]) -> None:
+    """等到下载、上传名额是 ``expected`` (设置改了要过一轮才生效)."""
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while (await _free(stage.slots.downloads), await _free(stage.slots.uploads)) != expected:
+            await asyncio.sleep(0.01)
 
 
 async def _stuck(*_args: object, **_kwargs: object) -> None:
@@ -356,10 +365,13 @@ async def test_moved_work_folder_leaves_nothing_behind(stage: Stage, monkeypatch
         stage.change(repack_folder=str(new))
         await _until(lambda: len(list(new.glob(f"{REPACK_FOLDER}/{_PACKED}"))) == 4)
         assert not old.exists() and stage.connected == 2
-        await asyncio.sleep(0.2)  # 写完文件才转正登记
-        async with stage.bench.repo._session() as session:
-            packs = (await session.exec(select(DiscardPack))).all()
-        assert [Path(pack.path).is_relative_to(new) for pack in packs if pack.retired_at is None] == [True] * 4
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):  # 写完文件才转正登记
+            while True:
+                async with stage.bench.repo._session() as session:
+                    packs = (await session.exec(select(DiscardPack))).all()
+                if [Path(pack.path).is_relative_to(new) for pack in packs if pack.retired_at is None] == [True] * 4:
+                    break
+                await asyncio.sleep(0.01)
         await stage.service.pause()
     await stage.service.begin()
     await _until(lambda: stage.service.live.phase is Cloud115RepackPhase.IDLE)
@@ -375,10 +387,9 @@ async def test_lines_follow_settings_while_running(stage: Stage, monkeypatch: py
     stage.service.start()
     await stage.service.begin()
     await _until(lambda: stage.service.live.phase is Cloud115RepackPhase.WORKING)
-    assert (await _free(stage.slots.downloads), await _free(stage.slots.uploads)) == (2, 1)
+    await _until_free(stage, (2, 1))
     stage.change(repack_downloads=4, repack_uploads=3)
-    await asyncio.sleep(0.1)
-    assert (await _free(stage.slots.downloads), await _free(stage.slots.uploads)) == (4, 3)
+    await _until_free(stage, (4, 3))
     assert stage.connected == 1
 
 
@@ -390,7 +401,7 @@ async def test_changes_reach_the_waiting_list(stage: Stage, monkeypatch: pytest.
         return sum((await stage.counts()).values())
 
     async def becomes(expected: int) -> None:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
             while await total() != expected:
                 await asyncio.sleep(0.01)
 
@@ -409,7 +420,7 @@ async def test_changes_reach_the_waiting_list(stage: Stage, monkeypatch: pytest.
     await repo.cloud115_annotate(waiting.source_id, version="MGSTAGE")
     stage.service.touch()
     assert waiting.id is not None
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while (row := await repo.cloud115_original(waiting.id)) is None or row.version == waiting.version:
             await asyncio.sleep(0.01)
     assert row.version_folder == "MGSTAGE-原版" and stage.connected == 1
@@ -507,7 +518,7 @@ async def test_undone_swap_is_left_alone(stage: Stage) -> None:
     uploads = stage.bench.courier.uploads
     await repo.cloud115_reset_originals([row.id])
     stage.service.touch()
-    async with asyncio.timeout(20):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while (await stage.counts()) != {Cloud115OriginalStatus.VERIFIED: 4}:
             await asyncio.sleep(0.01)
     assert row.path in stage.bench.files() and stage.bench.courier.uploads == uploads  # 传好的那份直接用

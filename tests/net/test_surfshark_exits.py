@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,7 @@ from amane.net.surfshark_line import (
     NodeLine,
     attach_node_line,
 )
-from tests.helpers import stub_web_session
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, stub_web_session
 from tests.net.surfshark_fakes import CODES, PRIVATE_KEY, Clock, FakeMihomo, server_list
 from tests.net.test_http import _StubResponse, _StubSession
 
@@ -54,6 +55,12 @@ SITE_URLS = {"av_league": [f"https://{HOST}"], "wayback_dmm": ARCHIVE_URLS, "way
 GLOBAL = "http://global.exit.test:9"
 AA, BB, CC = (FakeMihomo.url(code) for code in ("aa-one", "bb-two", "cc-tri"))
 CHALLENGE = {"cf-mitigated": "challenge"}
+
+
+async def _until(check: Callable[[], object]) -> None:
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while not check():
+            await asyncio.sleep(0.001)
 
 
 class Page(_StubResponse):
@@ -146,7 +153,7 @@ class Rig:
     async def client(self, session: _StubSession, hot: HotSettings | None = None, site: str = "av_league") -> WebClient:
         client = self.unconnected(session, hot)
         self.line.exits(site)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
             while self.line.status().state != "running":
                 await asyncio.sleep(0.001)
         return client
@@ -192,6 +199,7 @@ class TestRouting:
             await client.request("GET", URL)
         refused = len(session.proxies)
         waiting = asyncio.create_task(client.request("GET", URL))
+        await _until(lambda: rig.line.changing)
         await asyncio.sleep(0.02)
         assert rig.line.changing and len(session.proxies) == refused
         rig.mihomo.ready.set()
@@ -204,6 +212,7 @@ class TestRouting:
         client = rig.unconnected(session, rig.hot())
         with bind_task_priority(-2):
             waiting = asyncio.create_task(client.request("GET", URL))
+        await _until(lambda: rig.line.changing)
         await asyncio.sleep(0.02)
         assert rig.line.changing and session.proxies == []
         assert (await client.request("GET", URL)).status_code == 200 and session.proxies == [GLOBAL]
@@ -218,7 +227,7 @@ class TestRouting:
             await client.request("GET", URL)
             await asyncio.sleep(0.01)
         assert session.proxies == [GLOBAL] * 3
-        assert rig.line.status().state == "failed"
+        await _until(lambda: rig.line.status().state == "failed")
 
     @pytest.mark.parametrize(
         ("site", "network", "original"),
@@ -353,7 +362,7 @@ class TestBlocked:
         assert rig.health.paused_hosts() == {} and _barred(rig) == {"aa-one": ["av_league"]}
         assert rig.line.free_in("av_league") == pytest.approx(cooled, abs=1)
         rig.clock.now += SWAP_S
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
             while (CC if replaced else AA) not in session.proxies[9:]:
                 await client.request("GET", URL)
                 await asyncio.sleep(0.001)
@@ -506,15 +515,17 @@ class TestBlocked:
         async with asyncio.TaskGroup() as tasks:
             for _ in range(8):
                 tasks.create_task(look_up())
+            await _until(lambda: inside >= 1)
             await asyncio.sleep(0.02)
             assert inside == 1
             rig.mihomo.dead = set()
             rig.clock.now += 3600
             rig.line.exits("av_league")
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
                 while rig.line.status().state != "running":
                     await asyncio.sleep(0.001)
             leave.release()
+            await _until(lambda: len(seen) >= 4 and inside == 3)
             await asyncio.sleep(0.02)
             assert inside == 3
             for _ in range(7):

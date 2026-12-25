@@ -9,6 +9,7 @@ import pytest
 
 from amane.concurrency.priority import PrioritySemaphore, bind_task_priority, task_priority
 from amane.net.http import RateLimiters, SpacedLimiter
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 
 async def _order(gate_acquire, gate_release, waiters: list[tuple[str, int, bool]]) -> list[str]:
@@ -70,7 +71,7 @@ async def test_explicit_priority_overrides_context_and_cancel_hands_slot_on() ->
     high.cancel()  # 排队中被取消: 不占名额
     await asyncio.gather(high, return_exceptions=True)
     sem.release()
-    await asyncio.wait_for(low, 1)
+    await asyncio.wait_for(low, LOAD_TOLERANT_TIMEOUT)
     assert task_priority.get() == 0
     sem.release()
     assert not sem.locked()

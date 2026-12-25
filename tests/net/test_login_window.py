@@ -20,6 +20,7 @@ from amane.net.login_window import (
     filter_cookies,
     has_desktop_display,
 )
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -172,6 +173,12 @@ async def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> No
         await asyncio.sleep(0.01)
 
 
+async def _until_launched(launcher: FakeLauncher) -> None:
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while not launcher.launched:
+            await asyncio.sleep(0.01)
+
+
 async def _wait_done(manager: LoginWindowManager, site: str = "javlibrary") -> Any:
     for _ in range(500):
         if manager.status(site).state is not LoginWindowState.RUNNING:
@@ -247,7 +254,7 @@ async def test_cancel_closes_window_and_allows_restart(tmp_path: Path) -> None:
     launcher = FakeLauncher(FakePage(login_after_submit=False))
     manager = _manager(launcher)
     _start(manager, tmp_path)
-    await asyncio.sleep(0.05)
+    await _until_launched(launcher)
     status = await manager.cancel("javlibrary")
     assert status.state is LoginWindowState.CANCELLED and launcher.closed == 1
     # 取消后可以再开; 马上取消 (任务还没跑起来) 也要落成 cancelled
@@ -263,6 +270,7 @@ async def test_duplicate_start_returns_existing_task(tmp_path: Path) -> None:
     first = _start(manager, tmp_path)
     again = _start(manager, tmp_path)
     assert first.started_at == again.started_at and again.state is LoginWindowState.RUNNING
+    await _until_launched(launcher)
     await asyncio.sleep(0.05)
     assert len(launcher.launched) == 1
     await manager.close()
