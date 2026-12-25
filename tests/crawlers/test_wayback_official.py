@@ -30,8 +30,22 @@ def _kmp_page() -> str:
     return (FIXTURES / "wayback_kmp_work_min.html").read_text(encoding="utf-8")
 
 
-def _snapshot(timestamp: str = "20230101000000") -> dict:
-    return {"archived_snapshots": {"closest": {"available": True, "status": "200", "timestamp": timestamp}}}
+def _web(page: bytes = b"", cdx: list[str] | None = None) -> AsyncMock:
+    """CDX 查询答一行 (``cdx`` 给出每次查询的应答), 其余网址答 ``page``."""
+    answers = None if cdx is None else iter(cdx)
+    web = AsyncMock()
+
+    async def get_bytes(url: str, **_: object) -> bytes:
+        if url.startswith(archive.CDX_ENDPOINT):
+            return (_row("20230101000000") if answers is None else next(answers)).encode()
+        return page
+
+    web.get_bytes.side_effect = get_bytes
+    return web
+
+
+def _row(timestamp: str) -> str:
+    return f"{timestamp} 200 20000\n"
 
 
 def _crawler(web: AsyncMock, config: SiteConfig | None = None) -> WaybackOfficialCrawler:
@@ -122,9 +136,7 @@ class TestRouting:
 class TestFetch:
     @pytest.mark.asyncio
     async def test_will_page_one_lookup_one_fetch(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = _will_page().encode()
+        web = _web(_will_page().encode())
         meta = await _crawler(web).fetch(
             SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
         )
@@ -137,7 +149,7 @@ class TestFetch:
         assert meta.plot == "テスト用のあらすじ一行目。\nテスト用のあらすじ二行目。"
         assert meta.thumb_urls == ["https://cdn.example.invalid/image/tst/cover.jpeg"]
         assert len(meta.extrafanart) == 2
-        assert web.get_json.await_count == 1 and web.get_bytes.await_count == 1
+        assert web.get_bytes.await_count == 2  # 一次查询 + 一次取页
         assert web.get_bytes.call_args.args[0] == f"https://web.archive.org/web/20230101000000id_/{WILL_URL}"
         assert meta.source_url == f"https://web.archive.org/web/20230101000000/{WILL_URL}"
         assert meta.archive is not None
@@ -146,9 +158,7 @@ class TestFetch:
 
     @pytest.mark.asyncio
     async def test_kmp_page(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = _kmp_page().encode()
+        web = _web(_kmp_page().encode())
         crawler = _crawler(web, SiteConfig(extra_number_prefixes=["TSTK"]))
         meta = await crawler.fetch(SearchQuery("TSTK-123"))
         assert meta is not None and meta.number == "TSTK-123"
@@ -157,9 +167,7 @@ class TestFetch:
 
     @pytest.mark.asyncio
     async def test_wrong_product_number_on_the_page_is_rejected(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = _will_page().replace("TSTA123", "TSTA999").encode()
+        web = _web(_will_page().replace("TSTA123", "TSTA999").encode())
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(
                 SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
@@ -168,31 +176,49 @@ class TestFetch:
 
     @pytest.mark.asyncio
     async def test_soft_404_page_is_rejected(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = b"<html><head><title>404 | official</title></head><body>not found</body></html>"
+        web = _web(b"<html><head><title>404 | official</title></head><body>not found</body></html>")
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(SearchQuery("SSIS-007"))
         assert info.value.reason is FailureReason.NOT_FOUND
 
     @pytest.mark.asyncio
-    async def test_no_snapshot_means_no_page_request(self) -> None:
+    async def test_newer_404_captures_do_not_hide_an_older_good_page(self) -> None:
+        gone = b"<html><head><title>404 | official</title></head><body>not found</body></html>"
         web = AsyncMock()
-        web.get_json.return_value = {"archived_snapshots": {}}
+        cdx = "".join(_row(f"20{year}0101000000") for year in (19, 24, 25))
+        web.get_bytes.side_effect = [cdx.encode(), gone, gone, _will_page().encode()]
+        meta = await _crawler(web).fetch(
+            SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
+        )
+        assert meta is not None and meta.source_url == f"https://web.archive.org/web/20190101000000/{WILL_URL}"
+        assert web.get_bytes.await_count == 4
+
+    @pytest.mark.asyncio
+    async def test_snapshot_tries_are_capped(self) -> None:
+        web = AsyncMock()
+        cdx = "".join(_row(f"20{year}0101000000") for year in range(15, 25))
+        web.get_bytes.side_effect = [cdx.encode(), *([b"<html></html>"] * 10)]
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(
+                SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
+            )
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert web.get_bytes.await_count == 1 + 4
+
+    @pytest.mark.asyncio
+    async def test_no_snapshot_means_no_page_request(self) -> None:
+        web = _web(cdx=[""])
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(SearchQuery("SSIS-007"))
         assert info.value.reason is FailureReason.NOT_FOUND
-        assert web.get_json.await_count == 1
-        web.get_bytes.assert_not_awaited()
+        assert web.get_bytes.await_count == 1  # 只有查询, 没有取页
 
 
 @pytest.mark.asyncio
 async def test_m3_archived_official_page_is_captured() -> None:
     from amane.crawlers.http import collect_details
 
-    web = AsyncMock()
-    web.get_json.return_value = _snapshot()
-    web.get_bytes.return_value = _will_page().encode()
+    web = _web(_will_page().encode())
     with collect_details() as capture:
         meta = await _crawler(web).fetch(
             SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))

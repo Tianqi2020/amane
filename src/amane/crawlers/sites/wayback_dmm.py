@@ -2,7 +2,8 @@
 
 DMM 下架的片, 现行站点搜不到; 网页存档 (web.archive.org) 里常还留着 2005-2020 年间的旧版详情页.
 旧页是服务端渲染的表格 (``<td class="nw">标签：</td><td>值</td>``), 与现行页面 (``dt`` / ``dd`` 与 GraphQL) 结构不同,
-所以单独解析. 定位只靠 cid 拼出来的精确网址: 先查配信页, 没有快照再查通販 DVD 页 (每部最多 2 次可用性查询 + 1 次取页).
+所以单独解析. 定位只靠 cid 拼出来的精确网址: 先查配信页, 没有快照、或快照都不是本片详情页 (年龄确认页等) 再查通販 DVD 页.
+每个网址按 CDX 列出快照, 从新到旧逐份试 (每部最多 2 次查询 + ``2 * MAX_SNAPSHOT_TRIES`` 次取页).
 cid 优先取 r18 镜像里这个番号的配信 / 通販行 (带店铺前缀的 ``55t2800530``、``24qbd00076`` 从番号推不出来), 镜像没有才按番号推导;
 页面上的品番必须与网址里的 cid 一致, 否则视为没有 (存档的 200 也可能是年龄确认页或另一部片).
 
@@ -24,7 +25,7 @@ from ...net.errors import FailureReason, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from .. import partial
-from ..archive import Snapshot, attach_snapshot, fetch_snapshot_html, find_snapshot
+from ..archive import Snapshot, attach_snapshot, fetch_snapshot_html, find_snapshots_cdx
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text
@@ -40,6 +41,10 @@ if TYPE_CHECKING:
     from ..http import HttpClient
     from ..r18dev import R18Database
 
+MAX_SNAPSHOT_TRIES = 3
+"""(fork) 一个网址最多取几份快照."""
+_MIN_LENGTH = 5000
+"""(fork) CDX 记录长度下限: 年龄确认页约 4k, 详情页压缩后在 1 万以上."""
 #: 站内「无」的占位写法.
 _EMPTY_VALUES = frozenset({"", "-", "--", "---", "----"})
 _LABEL_TAIL = re.compile(r"[：:\s]+$")
@@ -161,6 +166,8 @@ class WaybackDmmCrawler(Crawler):
         super().__init__(client, config)
         # 只读 r18 镜像: 取番号对应的真实 cid; 未配置时只按番号推导.
         self._r18_db = r18_db
+        # (fork) _search 返回的地址 → (该网址的快照, 还没查的网址)
+        self._candidates: dict[str, tuple[list[Snapshot], list[str]]] = {}
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -199,10 +206,13 @@ class WaybackDmmCrawler(Crawler):
     @override
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """依次查配信页、通販页有没有快照; 返回第一份快照的原始页地址."""
-        for url in await self._archive_urls(query.number):
-            snapshot = await find_snapshot(self.client, url)
-            if snapshot is not None:
-                return snapshot.raw_url
+        urls = await self._archive_urls(query.number)
+        for index, url in enumerate(urls):
+            snapshots = await self._snapshots(url)
+            if snapshots:
+                raw_url = snapshots[0].raw_url
+                self._candidates[raw_url] = (snapshots, urls[index + 1 :])
+                return raw_url
         # 存档里没有快照 = 站内查无此片, 不是请求出错: 抛 NOT_FOUND, 引擎不把它记成失败站.
         raise SourceError(FailureReason.NOT_FOUND, detail="没有网页存档快照")
 
@@ -216,6 +226,9 @@ class WaybackDmmCrawler(Crawler):
         if found is not None and found.group(1).lower() in await self._mirror_cids(query.number):
             return result.model_copy(update={"number": query.number})
         return result
+
+    async def _snapshots(self, url: str) -> list[Snapshot]:
+        return (await find_snapshots_cdx(self.client, url, min_length=_MIN_LENGTH))[:MAX_SNAPSHOT_TRIES]
 
     async def _archive_urls(self, number: str) -> list[str]:
         """配信页、通販页各一个: 镜像里有该类行就用最早那行的 cid, 没有才用 ``DmmCrawler.archive_urls`` 推导的."""
@@ -252,13 +265,18 @@ class WaybackDmmCrawler(Crawler):
         timestamp = re.search(r"/web/(\d{14})id_/", url)
         if timestamp is None:
             raise SourceError(FailureReason.NOT_FOUND, detail="不是存档地址")
-        snapshot = Snapshot(original, timestamp.group(1))
-        text = await fetch_snapshot_html(self.client, snapshot)
-        parsed = parse_archived_dmm(text, original)
-        if parsed is None:
-            # 快照取到了却不是这部片的详情页 (年龄确认页 / 品番对不上): 站内查无此片, 不是请求出错.
-            raise SourceError(FailureReason.NOT_FOUND, detail="存档页不是该作品的详情页")
-        return attach_snapshot(parsed, snapshot)
+        first = Snapshot(original, timestamp.group(1))
+        queue, urls = self._candidates.pop(url, ([first], []))  # (fork) 逐份试, 配信页都无效再试通販页
+        while True:
+            for snapshot in queue:
+                text = await fetch_snapshot_html(self.client, snapshot)
+                parsed = parse_archived_dmm(text, snapshot.original_url)
+                if parsed is not None:
+                    return attach_snapshot(parsed, snapshot)
+            if not urls:
+                # 快照取到了却不是这部片的详情页 (年龄确认页 / 品番对不上): 站内查无此片, 不是请求出错.
+                raise SourceError(FailureReason.NOT_FOUND, detail="存档页不是该作品的详情页")
+            queue, urls = await self._snapshots(urls[0]), urls[1:]
 
     async def probe_cdn_images(self, meta: MediaMetadata) -> tuple[list[str], list[str]]:
         """(第三段采用之后) DMM 详情页已 404 / 存档页没带封面时, 按存档原页网址里的 cid 拼图床地址并探测是否还在: 返回 (封面候选, 海报候选).

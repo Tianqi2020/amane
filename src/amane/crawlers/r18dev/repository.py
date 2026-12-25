@@ -74,12 +74,15 @@ def _norm_title(value: object) -> str:
 
 
 def _same_film(main: dict, other: dict) -> bool:
-    """通販行与主行是同一部片: 厂商 ID 相同, 或规范化后的日文标题相似 (相似度 >= 0.5 或前缀相同).
+    """通販行与主行是同一部片: 厂商 ID 相同且发行年相差不超过一年, 或规范化后的日文标题相似 (相似度 >= 0.5 或前缀相同).
 
-    同一 dvd_id 在 DMM 上会被不同年代 / 不同厂商的作品复用, 只凭番号命中不足以认定同一部.
+    同一 dvd_id 在 DMM 上会被不同年代 / 不同厂商的作品复用, 只凭番号命中不足以认定同一部. (fork) 同片商也可能隔几年复用番号,
+    与 ``_same_row_film`` 一样要求年差 <= 1 (缺日期的行不据此否定).
     """
     maker, other_maker = main.get("maker_id"), other.get("maker_id")
-    if maker is not None and maker == other_maker:
+    year, other_year = _row_year(main), _row_year(other)
+    close = year is None or other_year is None or abs(year - other_year) <= 1
+    if maker is not None and maker == other_maker and close:
         return True
     a, b = _norm_title(main.get("title_ja")), _norm_title(other.get("title_ja"))
     if not a or not b:

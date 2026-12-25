@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.models import FetchAttempt
+from amane.crawlers.http import CapturedPage
 from amane.db.models import TaskStatus, TaskType
 from amane.db.repos.rule_reruns import RuleRecompute
 from amane.handlers import ScrapePayload
@@ -16,10 +19,14 @@ from amane.handlers.rule_rerun import pending_movie_rules
 from amane.lineage.rule_changes import RULE_CHANGES
 from amane.parsing import ContentType
 from amane.sources.answered import invalid_before
+from amane.sources.pages import RawPageStore
+from amane.sources.store import SourcesStore
 
 from .test_scrape_parts import _env, _new_task, _recorder, _Site
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
     from amane.media import ResourceStore
 
@@ -103,3 +110,34 @@ def test_cast_rules_wait_for_the_actor_page_reparse() -> None:
     """出演名单的重算与补取读演员页重解析出的结果: 排在它之后."""
     assert "a3-cast2" not in pending_movie_rules(set())
     assert "a3-cast2" in pending_movie_rules({"a3-actor-costars"})
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archive_refetch_asks_films_whose_archived_page_was_not_this_film(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """存档站: 取到过原始页却记成没有的片重问一次; 没取到页的、已有快照的不问."""
+    sources = SourcesStore(tmp_path / "sources.db", RawPageStore(tmp_path / "raw-pages.db"))
+    try:
+        for number, url in (
+            ("MIDV-001", "https://web.archive.org/web/20210101000000id_/https://example.test/works/detail/midv001"),
+            ("MIDV-002", "https://web.archive.org/cdx/search/cdx?url=midv002"),
+        ):
+            await repo.upsert_metadata(number=number, title="t")
+            page = CapturedPage("GET", url, url, 200, "text/html", datetime(2026, 1, 1, tzinfo=UTC), False, False, b"x")
+            attempt = FetchAttempt("wayback_official", "miss", page.fetched_at, reason="not_found", pages=[page])
+            await sources.record_observations(
+                subject_kind="movie", subject_key=number, observations=[], attempts=[attempt]
+            )
+        hook = FacetRuleRerun(repo, lambda: None, get_sources=lambda: sources)
+
+        films = await hook._films_to_refetch("wayback_official")
+
+        assert films == [("MIDV-001", ContentType.CENSORED, "")]
+    finally:
+        await sources.close()
+
+
+def test_archive_rule_refetches_both_archive_sites() -> None:
+    change = next(c for c in RULE_CHANGES if c.id == "wayback-snapshots")
+    assert set(change.refetch) == {"wayback_official", "wayback_dmm"}
