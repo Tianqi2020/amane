@@ -12,6 +12,7 @@ from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetDedupEntity, FacetGroupDraft
 from amane.enums import Language
 from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload, rule_candidates
+from amane.handlers.models import FacetDedupKind
 from amane.llm.facet_dedup import DedupItem, FacetGroup
 
 if TYPE_CHECKING:
@@ -3381,7 +3382,7 @@ async def test_different_japanese_kanji_that_only_simplification_equates_go_pend
 @pytest.mark.parametrize("kind", [FacetKind.STUDIO, FacetKind.SERIES, FacetKind.TAG])
 @pytest.mark.parametrize(("first", "second"), [("仲介", "中介"), ("反覆", "反復"), ("慇懃", "殷勤")])
 async def test_words_alike_only_after_phrase_conversion_are_not_auto_merged(
-    repo: Repository, kind: FacetKind, first: str, second: str
+    repo: Repository, kind: FacetDedupKind, first: str, second: str
 ) -> None:
     make = {FacetKind.STUDIO: _studios, FacetKind.SERIES: _series, FacetKind.TAG: _tags}[kind]
     await make(repo, {first: 2, second: 1})
@@ -3401,8 +3402,9 @@ async def test_words_alike_only_after_phrase_conversion_are_not_auto_merged(
 async def test_scrape_write_aligns_names_only_when_each_character_matches(
     repo: Repository, field: str, have: str, incoming: str, stored: str
 ) -> None:
-    await repo.upsert_metadata("AIAV-1", **{field: have})
-    await repo.upsert_metadata("AIAV-2", **{field: incoming})
+    for number, name in (("AIAV-1", have), ("AIAV-2", incoming)):
+        values: dict[str, Any] = {field: name}
+        await repo.upsert_metadata(number, **values)
     meta = await repo.get_metadata_by_number("AIAV-2")
     assert meta is not None
     assert getattr(meta, field) == stored

@@ -675,7 +675,7 @@ async def test_undo_restores_where_a_rule_came_from(repo: Repository, target: st
     merged = await repo.merge_facet_group(
         FacetKind.STUDIO, draft.names, "Foo Bar", review=(draft, FacetDedupStatus.AUTO_MERGED)
     )
-    assert merged.review is not None
+    assert merged is not None and merged.review is not None and merged.review.id is not None
 
     await repo.undo_facet_group(merged.review.id)
 

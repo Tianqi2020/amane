@@ -15,8 +15,15 @@ import pytest
 
 from amane.api.routes import test_mode as test_mode_routes
 from amane.config import HotSettings
-from amane.handlers import LibraryTaskLocks, TestModeUndoHandler, TestModeUndoPayload
-from amane.handlers import duplicates, file_marks, legacy_cleanup, poster_upscale
+from amane.handlers import (
+    LibraryTaskLocks,
+    TestModeUndoHandler,
+    TestModeUndoPayload,
+    duplicates,
+    file_marks,
+    legacy_cleanup,
+    poster_upscale,
+)
 from amane.handlers import file as organize
 from amane.handlers import test_mode as undo_handlers
 from amane.library import RestoreItem, TrashBatch, TrashBatchKind, delete, fsops, outputs, trash, trash_janitor
