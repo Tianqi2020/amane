@@ -46,12 +46,17 @@ _FULLWIDTH_ENTITY = re.compile(r"[&＆][#＃][0-9０-９xXｘＸa-fA-Fａ-ｆＡ
 _ENTITY_MAX_PASSES = 3
 
 
+def _halfwidth_entities(value: str) -> str:
+    """全角写错的数字实体 (``＆#12345;``) 归成半角写法, 别的字符不动."""
+    return _FULLWIDTH_ENTITY.sub(lambda m: unicodedata.normalize("NFKC", m.group(0)), value)
+
+
 def decode_entities(value: str) -> str:
     """短字段 (标题 / 片商 / 系列 / 导演 / 演员名 / 标签 ...) 的 HTML 实体解码, 幂等: 反复解到不再变化 (双重编码也收掉),
     全角写错的数字实体 (``＆#12345;``) 也认. 不动标签与空白 (那是长文本 ``normalize_long_text`` 的事)."""
     text = value
     for _ in range(_ENTITY_MAX_PASSES):
-        fixed = _FULLWIDTH_ENTITY.sub(lambda m: unicodedata.normalize("NFKC", m.group(0)), text)
+        fixed = _halfwidth_entities(text)
         decoded = html.unescape(fixed)
         if decoded == text:
             break
@@ -75,7 +80,7 @@ def normalize_long_text(value: str | None) -> str | None:
     """长文本字段 (简介等) → 纯文本; 无有效内容返回 None."""
     if value is None:
         return None
-    text = html.unescape(value)
+    text = html.unescape(_halfwidth_entities(value))  # (fork) 全角写错的数字实体归成半角再解码
     text = _LINE_BREAK.sub("\n", text)
     text = _BLOCK_END.sub("\n\n", text)
     text = _TAG.sub("", text)

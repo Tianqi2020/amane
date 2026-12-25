@@ -1,5 +1,5 @@
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy.sql.elements import ColumnElement
@@ -130,14 +130,22 @@ def _same(a: UnmaskRecord, b: UnmaskRecord) -> bool:
 
 class UnmaskRepoMixin(RepositoryMixinBase):
     async def record_unmask(
-        self, metadata_id: int, records: Sequence[FieldUnmask], *, tags: TagRestore | None = None
+        self,
+        metadata_id: int,
+        records: Sequence[FieldUnmask],
+        *,
+        tags: TagRestore | None = None,
+        untouched: Collection[MetadataField] = (),
     ) -> None:
         """写这部的打码还原记录 (``ScrapeHandler`` 写库之后调用). 只追加: 与当前行完全相同的保留, 其余当前行
         (包括这次没有打码的字段) 标 ``superseded_at``, 新结果另起一行.
 
+        (fork) ``untouched``: 这次库里的值原样没动的字段 (离线采用时要调模型才算得出而保持现值的): 当前行不取代、也不另起,
+        跟着库里的值一起留着 (待审照旧在).
+
         ``tags`` 是补回的敏感类别, 存成 ``field=tags`` 的一行: 原文 / 结果是换行分隔的标签, ``spans`` 是每个类别的判定.
         """
-        new = _rows(metadata_id, records, tags)
+        new = [row for row in _rows(metadata_id, records, tags) if row.field not in untouched]
         async with self._write_session() as session:
             await acquire_write_lock(session)
             current = list(
@@ -154,7 +162,7 @@ class UnmaskRepoMixin(RepositoryMixinBase):
                     row.created_at = now
                     added.append(row)
             for old in current:
-                if old.id not in kept:
+                if old.id not in kept and old.field not in untouched:
                     old.superseded_at = now
                     session.add(old)
             # 先落下取代, 再写新行: 部分唯一索引不许同一字段同时有两条当前行.

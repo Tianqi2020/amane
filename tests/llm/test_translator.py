@@ -1310,6 +1310,13 @@ class TestGarbledRetryAndEntities:
         result = await _translator(model).translate(src, Language.ZH_CN, MetadataField.PLOT)
         assert result is not None and result.endswith("&amp;")
 
+    @pytest.mark.asyncio
+    async def test_miswritten_fullwidth_entity_is_decoded_even_when_the_source_has_it(self) -> None:
+        model, _ = _recording_model("今天天气很好, 适合出门散步。＆#9825;")
+        source = "今日はとてもいい天気なので、散歩に行きます。＆#9825;"
+        result = await _translator(model).translate(source, Language.ZH_CN, MetadataField.PLOT)
+        assert result is not None and result.endswith("♡")
+
 
 @pytest.mark.asyncio
 async def test_prior_translation_record_with_same_input_hash_is_reused_without_the_model(cache):

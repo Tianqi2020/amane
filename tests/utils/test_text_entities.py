@@ -5,7 +5,7 @@ import pytest
 from amane.aggregate.engine import _decode_short_fields
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.crawlers.parsing import clean_string
-from amane.utils.text import decode_entities, has_entity
+from amane.utils.text import decode_entities, has_entity, normalize_long_text
 
 
 @pytest.mark.parametrize(
@@ -47,3 +47,12 @@ def test_short_fields_are_decoded_on_aggregation() -> None:
     _decode_short_fields(meta)
     assert (meta.title, meta.studio, meta.series) == ("A&B", "S&T", "あ")
     assert meta.directors == ["D's"] and meta.tags == ["x&y"] and meta.actors[0].name == "N&M"
+
+
+@pytest.mark.parametrize("raw", ["好天气＆#9825;", "好天气&＃9825；", "好天气&#9825;", "好天气＆＃x2661;"])
+def test_long_text_decodes_miswritten_entities(raw: str) -> None:
+    assert normalize_long_text(raw) == "好天气♡"
+
+
+def test_long_text_keeps_fullwidth_punctuation() -> None:
+    assert normalize_long_text("甲＆乙；丙＃1") == "甲＆乙；丙＃1"
