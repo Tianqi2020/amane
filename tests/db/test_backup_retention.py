@@ -1587,11 +1587,11 @@ def test_nothing_is_deleted_when_the_pins_cannot_be_rebuilt(data: Path) -> None:
     result = apply_retention(data, TIGHT, now=NOW, tz=UTC)
 
     assert result.deleted == []
-    assert {br.WarningCode.PINS_LOST, br.WarningCode.RECORDS_DAMAGED} <= _codes(result)
+    assert {br.WarningCode.SEALED, br.WarningCode.RECORDS_DAMAGED} <= _codes(result)
     assert all(p.is_file() for p in made)
-    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == [], "用户确认前一直停着"
-    br.confirm_lost(data)
-    assert apply_retention(data, TIGHT, now=NOW, tz=UTC).deleted == [made[1], made[0]]
+    later = [_day(data, i, FULL) for i in range(5, 10)]
+    assert apply_retention(data, TIGHT, now=NOW + timedelta(days=9), tz=UTC).deleted == [later[1], later[0]]
+    assert all(p.is_file() for p in made)
 
 
 def test_cleaning_stops_at_three_complete_backups(data: Path) -> None:

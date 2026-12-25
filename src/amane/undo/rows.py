@@ -8,6 +8,8 @@ from sqlalchemy import Table, UniqueConstraint, text
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..db.removal_log import record_row
+
 _IN_CHUNK = 500
 
 SOFT_REFERENCES: Mapping[str, str] = {
@@ -160,6 +162,8 @@ async def update_row(session: AsyncSession, table: str, key: Mapping[str, Any], 
 
 
 async def delete_row(session: AsyncSession, table: str, key: Mapping[str, Any]) -> None:
+    if (row := await find_row(session, table, key)) is not None:  # (fork) 撤销删掉的行备份里不算无故不见
+        record_row(table, row)
     conn = await session.connection()
     where = " AND ".join(f'"{c}" IS :k{i}' for i, c in enumerate(key))
     await conn.execute(

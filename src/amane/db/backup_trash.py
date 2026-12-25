@@ -26,6 +26,8 @@ LOW_DISK_BYTES = 20 * 1024**3
 """剩余空间低于它只提醒, 不提前真删."""
 
 _FOLDER = re.compile(r"(\d{8}T\d{12})Z(?:-\d+)?")
+RELEASED_FILE = "released"
+"""时刻文件夹里有它: 用户看过里面独有什么之后自己移走的, 满 7 天照删."""
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,8 @@ class Trashed:
     moved_at: datetime
     size: int
     """连同旁文件."""
+    mains: tuple[Path, ...] = ()
+    """里面全部的 ``.bak`` (一般只有一份); 一份都没有时是代表它的那个文件."""
 
     @property
     def purge_at(self) -> datetime:
@@ -53,19 +57,25 @@ def free_bytes(folder: Path) -> int | None:
 
 
 def new_folder(root: Path, now: datetime) -> Path:
-    """``root`` 是 ``backups/``; 同一时刻的几份各占一个."""
+    """建一个时刻文件夹 (``root`` 是 ``backups/``). 名字被占 (同一时刻的几份, 或另一个进程刚建) 就换一个: 一夹只放一份."""
     base = root / TRASH_DIRNAME / f"{now.astimezone(UTC):%Y%m%dT%H%M%S%f}Z"
+    base.parent.mkdir(parents=True, exist_ok=True)
     folder, number = base, 1
-    while os.path.lexists(folder):
-        number += 1
-        folder = base.with_name(f"{base.name}-{number}")
-    return folder
+    while True:
+        try:
+            folder.mkdir()
+        except FileExistsError:
+            number += 1
+            folder = base.with_name(f"{base.name}-{number}")
+        else:
+            return folder
 
 
-def move_in(data_dir: Path, folder: Path, rel: str) -> None:
+def move_in(data_dir: Path, folder: Path, rel: str, source: Path | None = None) -> None:
+    """``rel`` 是它原来的相对路径; ``source`` 是现在的位置 (默认就在原处)."""
     target = folder / rel
     target.parent.mkdir(parents=True, exist_ok=True)
-    replace_with_retry(data_dir / rel, target)
+    replace_with_retry(source or data_dir / rel, target)
 
 
 def remove_empty(folder: Path) -> None:
@@ -100,11 +110,12 @@ def listing(root: Path) -> list[Trashed]:
         match = _FOLDER.fullmatch(folder.name)
         if match is None or not folder.is_dir() or is_name_surrogate_dir(folder):
             continue
-        files = sorted(_files(folder))
+        files = sorted(f for f in _files(folder) if f[0] != folder / RELEASED_FILE)
         if not files:
             remove_empty(folder)
             continue
-        main = next((path for path, _ in files if path.name.endswith(".bak")), files[0][0])
+        mains = tuple(path for path, _ in files if path.name.endswith(".bak")) or (files[0][0],)
+        main = mains[0]
         found.append(
             Trashed(
                 folder=folder,
@@ -112,6 +123,7 @@ def listing(root: Path) -> list[Trashed]:
                 path=main,
                 moved_at=datetime.strptime(match[1], "%Y%m%dT%H%M%S%f").replace(tzinfo=UTC),
                 size=sum(size for _, size in files),
+                mains=mains,
             )
         )
     return sorted(found, key=lambda t: (t.moved_at, t.folder.name))

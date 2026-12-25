@@ -50,6 +50,7 @@ from ..models import (
     TaskType,
 )
 from ..performer_flag_models import ActorPerformerFlag  # (fork)
+from ..removal_log import record_actor
 from ..repo_types import _utcnow  # (fork)
 from .actor_protections import MANUAL_ID_KIND  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -523,6 +524,11 @@ async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]
                 await session.exec(sqla_delete(ActorUserTag).where(col(ActorUserTag.actor_id).in_(chunk)))
             elif scan.kind is FacetKind.SERIES:
                 await session.exec(sqla_delete(SeriesCatalogLink).where(col(SeriesCatalogLink.series_id).in_(chunk)))
+            if scan.kind is FacetKind.ACTOR:  # (fork) 备份按条目比时, 按规矩清掉的不算无故不见
+                for row_id, created in (
+                    await session.exec(sm_select(col(Actor.id), col(Actor.created_at)).where(col(Actor.id).in_(chunk)))
+                ).all():
+                    record_actor(row_id, created)
             await session.exec(sqla_delete(model).where(col(model.id).in_(chunk)))
         await _withdraw_pending_reviews(session, scan.kind, [item.name for item in scan.items])  # (fork)
 

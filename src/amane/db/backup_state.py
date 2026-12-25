@@ -1,8 +1,9 @@
-"""(fork) 备份清理的持久状态: 钉住的备份、主表历史最大行数、用户确认过的表.
+"""(fork) 备份清理的持久状态: 钉住与封存的备份、钉住的指纹、主表历史最大行数、用户确认过的表.
 
 状态存两份一样的 (``STATE_FILES``), 各带校验与递增的序号; 状态里还记着清理记录 (只追加) 写到了哪, 也带校验.
 判断只有一条: 这三样本该有而有任何一样对不上, 这一轮一份都不删 (``State.damaged``), 不分是缺了、空了还是坏了一行.
-还有一份状态完好就照它补齐, 下一轮恢复. 两份都没了就从现存备份和清理记录里还读得懂的钉住事件重算, 停到用户确认 (``lost``).
+还有一份状态完好就照它补齐, 下一轮恢复. 两份都没了, 或检查结果 (``verified.json``) 本该有而读不出来, 就是没有可以照着补的:
+把在场的备份全部封存 (``seal_needed``, 见 ``backup_seal``); 钉子和封存名单能从清理记录里读得懂的行找回多少算多少.
 """
 
 from __future__ import annotations
@@ -20,10 +21,12 @@ from typing import Any
 
 from .backup_files import append_line, write_json
 from .backup_judge import High, Pin, merge_pin
+from .backup_seal import Print, Seal, parse_print, parse_seal, print_data, seal_data
 
 PINS_FILE = "pins.json"
 STATE_FILES = (PINS_FILE, "pins-copy.json")
 LOG_FILE = "cleanup-log.jsonl"
+VERIFIED_FILE = "verified.json"
 _BROKEN = (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, RecursionError)
 """读到的内容不对."""
 
@@ -41,8 +44,16 @@ class State:
     """已经记过「损坏」事件的备份."""
     over_since: datetime | None = None
     """从什么时候起超总量、要减主库的了; 满一天才减."""
-    lost: bool = False
-    """两份状态都没了, 现在的是重算的; 用户确认前不清."""
+    sealed: dict[str, Seal] = field(default_factory=dict)
+    """封存的备份 (相对数据目录的路径): 从不移走、不真删."""
+    prints: dict[str, Print] = field(default_factory=dict)
+    """钉住的备份的指纹, 改名、挪位置后靠它认."""
+    checked: bool = False
+    """``verified.json`` 写成过: 之后读不出来就是记录丢了."""
+    notice: bool = False
+    """刚封存过, 用户还没点「知道了」."""
+    seal_needed: bool = False
+    """没有可以照着补的记录: 这一轮要封存在场的备份. 不存盘."""
     damaged: tuple[str, ...] = ()
     """这次对不上的记录文件; 非空就一份都不删. 不存盘."""
     busy: bool = False
@@ -77,7 +88,10 @@ def _state_data(state: State) -> dict[str, Any]:
         },
         "reported": state.reported,
         "over_since": None if state.over_since is None else state.over_since.isoformat(),
-        "lost": state.lost,
+        "sealed": {rel: seal_data(seal) for rel, seal in state.sealed.items()},
+        "prints": {rel: print_data(mark) for rel, mark in state.prints.items()},
+        "checked": state.checked,
+        "notice": state.notice,
     }
 
 
@@ -100,7 +114,10 @@ def _parse(data: Any, serial: int) -> State:
         },
         reported=[str(name) for name in data["reported"]],
         over_since=None if data["over_since"] is None else _time(data["over_since"]),
-        lost=bool(data["lost"]),
+        sealed={str(rel): parse_seal(raw) for rel, raw in data.get("sealed", {}).items()},
+        prints={str(rel): mark for rel, raw in data.get("prints", {}).items() if (mark := parse_print(raw))},
+        checked=bool(data.get("checked", False)),
+        notice=bool(data.get("notice", False)),
         serial=serial,
     )
 
@@ -145,24 +162,51 @@ def _log_holds(data: bytes | None, mark: Any) -> bool:
     return _log_mark(data[:size]) == mark and _log_events(data[size:])[1]
 
 
-def _pins_from_log(data: bytes | None) -> dict[str, Pin]:
-    """按清理记录里还读得懂的钉住与确认事件重放."""
+def _replay(data: bytes | None) -> tuple[dict[str, Pin], dict[str, Seal], dict[str, Print]]:
+    """按清理记录里还读得懂的事件重放: ``(钉子, 封存, 指纹)``."""
     pins: dict[str, Pin] = {}
+    sealed: dict[str, Seal] = {}
+    prints: dict[str, Print] = {}
     for raw in _log_events(data or b"")[0]:
         try:
             name = str(raw.get("file"))
-            if raw.get("event") == "pinned":
+            event = raw.get("event")
+            if event == "pinned":
                 pins[name] = merge_pin(pins.get(name), _parse_pin(raw))
-            elif raw.get("event") == "confirmed" and name in pins:
+                if mark := parse_print(raw.get("print")):
+                    prints[name] = mark
+            elif event == "confirmed" and name in pins:
                 tables = {t: v for t, v in pins[name].tables.items() if t not in raw["tables"]}
                 pins[name] = replace(pins[name], tables=tables)
+            elif event == "sealed":
+                sealed[name] = parse_seal(raw)
+            elif event in ("released", "dismissed"):
+                pins.pop(name, None)
+                if name in sealed:
+                    sealed[name] = replace(sealed[name], released=True)
+            elif event == "moved":
+                old = str(raw["from"])
+                if old in pins:
+                    pins[name] = merge_pin(pins.get(name), pins.pop(old))
+                if old in sealed:
+                    sealed[name] = sealed.pop(old)
+                if old in prints:
+                    prints[name] = prints.pop(old)
         except _BROKEN:
             continue
-    return {name: pin for name, pin in pins.items() if pin.tables}
+    return {name: pin for name, pin in pins.items() if pin.tables}, sealed, prints
+
+
+def cache_readable(path: Path) -> bool:
+    """检查结果读得出来; 一时打不开 (被占用) 抛 ``OSError``."""
+    try:
+        return isinstance(json.loads(path.read_bytes()), dict)
+    except FileNotFoundError, ValueError, RecursionError:
+        return False
 
 
 def load_state(root: Path, *, started: bool) -> State:
-    """``started``: 备份文件夹里已经有本程序的痕迹, 这三样本该在; 没有痕迹才是第一次."""
+    """``started``: 备份文件夹或数据目录顶层已经有本程序的痕迹, 这几样本该在; 没有痕迹才是第一次."""
     bodies: list[dict[str, Any]] = []
     states: list[State] = []
     damaged: list[str] = []
@@ -193,10 +237,26 @@ def load_state(root: Path, *, started: bool) -> State:
         state = states[newest]
         if not _log_holds(log, bodies[newest]["log"]):
             damaged.append(LOG_FILE)
+        if state.checked:
+            try:
+                if not cache_readable(root / VERIFIED_FILE):
+                    damaged.append(VERIFIED_FILE)
+                    state.seal_needed = True
+            except OSError:
+                damaged.append(VERIFIED_FILE)
+                busy = True
     else:
-        state = State(pins=_pins_from_log(log), lost=True)
+        state = State(seal_needed=True)
         if not log or not _log_events(log)[1]:
             damaged.append(LOG_FILE)
+    if damaged:  # 照着补的那份可能比清理记录旧: 记录里读得懂的钉子、封存并进来, 只会多留
+        pins, sealed, prints = _replay(log)
+        for rel, pin in pins.items():
+            state.pins[rel] = merge_pin(state.pins.get(rel), pin)
+        for rel, seal in sealed.items():
+            state.sealed.setdefault(rel, seal)
+        for rel, mark in prints.items():
+            state.prints.setdefault(rel, mark)
     state.damaged = tuple(damaged)
     state.busy = busy
     return state

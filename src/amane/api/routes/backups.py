@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ...app.backup_janitor import backup_policy
-from ...db import backup_trash
+from ...db import backup_sealed, backup_trash
 from ...db.backup_judge import Pin, Verdict
 from ...db.backup_retention import (
     BACKUP_DIRNAME,
@@ -18,7 +18,6 @@ from ...db.backup_retention import (
     RetentionWarning,
     SeenPin,
     WarningCode,
-    confirm_lost,
     confirm_pin,
     confirm_preview,
     get_cleanup_runner,
@@ -110,6 +109,50 @@ class BackupTrashItem(BaseModel):
     """到这时才真删 (超过回收文件夹上限时最旧的会提前)."""
 
 
+class BackupSealedItem(BaseModel):
+    """记录丢了时封存的备份: 程序从不移走、不删除, 也不算进总量上限; 只能用户逐份移走."""
+
+    name: str
+    """现在的位置 (相对数据目录)."""
+    database: str
+    size_bytes: int
+    sealed_at: datetime
+    cause: list[str]
+    """封存时对不上的记录文件."""
+    in_trash: bool
+
+
+class BackupSealedSeen(BaseModel):
+    name: str
+    size_bytes: int
+
+
+class BackupUniqueEntries(BaseModel):
+    table: str
+    count: int
+    samples: list[str]
+
+
+class BackupMoreRows(BaseModel):
+    table: str
+    rows: int
+    others: int
+
+
+class BackupUnique(BaseModel):
+    """这一份里有、同一个库别的备份没有的."""
+
+    checked: bool
+    """影片、媒体文件、演员的条目比过了; 否则核不出来."""
+    entries: list[BackupUniqueEntries]
+    more_rows: list[BackupMoreRows]
+
+
+class BackupDismiss(BaseModel):
+    name: str | None = None
+    """不用再找的那份; 空为「封存提示知道了」."""
+
+
 class BackupListResponse(BaseModel):
     entries: list[BackupEntry]
     warnings: list[BackupWarning]
@@ -117,6 +160,7 @@ class BackupListResponse(BaseModel):
     """最近的清理记录, 新的在前."""
     trash: list[BackupTrashItem]
     """回收文件夹里的, 最早移走的在前; 不算进总量上限."""
+    sealed: list[BackupSealedItem]
     auto_enabled: bool
 
 
@@ -193,6 +237,7 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
     plan = await asyncio.to_thread(plan_retention, data_dir, backup_policy(hot.backup))
     records = await asyncio.to_thread(read_cleanup_log, data_dir)
     trash = await asyncio.to_thread(backup_trash.listing, data_dir / BACKUP_DIRNAME)
+    sealed = await asyncio.to_thread(backup_sealed.list_sealed, data_dir)
     return BackupListResponse(
         entries=[
             BackupEntry(
@@ -224,8 +269,53 @@ async def list_database_backups(runtime: RuntimeDep) -> BackupListResponse:
             )
             for item in trash
         ],
+        sealed=[
+            BackupSealedItem(
+                name=s.name,
+                database=s.database,
+                size_bytes=s.size,
+                sealed_at=s.sealed_at,
+                cause=list(s.cause),
+                in_trash=s.in_trash,
+            )
+            for s in sealed
+        ],
         auto_enabled=hot.backup.enabled,
     )
+
+
+@router.post("/sealed/contents")
+async def preview_database_backup_sealed(body: BackupSealedSeen, runtime: RuntimeDep) -> BackupUnique:
+    """移走前看这一份里独有什么 (只算). 409: ``changed`` 页面上看到的已经过时."""
+    try:
+        found = await asyncio.to_thread(
+            backup_sealed.unique_contents, runtime.config.cold.data_dir, body.name, body.size_bytes
+        )
+    except ConfirmError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
+    return BackupUnique(
+        checked=found.checked,
+        entries=[BackupUniqueEntries(table=e.table, count=e.count, samples=e.samples) for e in found.entries],
+        more_rows=[BackupMoreRows(table=m.table, rows=m.rows, others=m.others) for m in found.more_rows],
+    )
+
+
+@router.post("/sealed/remove", status_code=204)
+async def remove_database_backup_sealed(body: BackupSealedSeen, runtime: RuntimeDep) -> None:
+    """移走一份封存的备份 (进回收文件夹, 7 天后真删). 409: ``changed`` / ``busy``."""
+    try:
+        await asyncio.to_thread(backup_sealed.remove_sealed, runtime.config.cold.data_dir, body.name, body.size_bytes)
+    except ConfirmError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
+
+
+@router.post("/dismiss", status_code=204)
+async def dismiss_database_backup_notice(body: BackupDismiss, runtime: RuntimeDep) -> None:
+    """「知道了」或「不用再找」. 409: ``changed`` 没有这回事, ``busy`` 正在清理."""
+    try:
+        await asyncio.to_thread(backup_sealed.dismiss, runtime.config.cold.data_dir, body.name)
+    except ConfirmError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from exc
 
 
 @router.post("/confirm-preview")
@@ -250,14 +340,5 @@ async def confirm_database_backup_change(body: BackupPinSeen, runtime: RuntimeDe
     policy = backup_policy(runtime.config.hot.backup)
     try:
         await asyncio.to_thread(confirm_pin, data_dir, _seen(body), policy)
-    except ConfirmError as exc:
-        raise HTTPException(status_code=409, detail=exc.code) from exc
-
-
-@router.post("/confirm-lost", status_code=204)
-async def confirm_database_backup_records_lost(runtime: RuntimeDep) -> None:
-    """钉住记录丢了: 用户看过备份明细后让清理继续. 409: ``changed`` 没有这回事, ``busy`` 正在清理."""
-    try:
-        await asyncio.to_thread(confirm_lost, runtime.config.cold.data_dir)
     except ConfirmError as exc:
         raise HTTPException(status_code=409, detail=exc.code) from exc

@@ -1,20 +1,28 @@
 // (fork) 数据库备份明细: 每份备份的去留与检查结果, 以及最近的清理记录.
 
-import { Alert, Button, Loader, Stack, Table, Text } from "@mantine/core";
+import { Alert, Button, Group, Loader, Stack, Table, Text } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   confirmDatabaseBackupChangeMutation,
-  confirmDatabaseBackupRecordsLostMutation,
   databaseBackupCleanupStatusOptions,
   databaseBackupCleanupStatusQueryKey,
+  dismissDatabaseBackupNoticeMutation,
   getDataUsageQueryKey,
   listDatabaseBackupsOptions,
   listDatabaseBackupsQueryKey,
   previewDatabaseBackupConfirmMutation,
+  previewDatabaseBackupSealedMutation,
+  removeDatabaseBackupSealedMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { BackupPin, BackupTrashItem, BackupWarning } from "@/client/types.gen";
+import type {
+  BackupPin,
+  BackupSealedItem,
+  BackupTrashItem,
+  BackupUnique,
+  BackupWarning,
+} from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
@@ -125,28 +133,6 @@ export function BackupClearNote() {
   );
 }
 
-/** 钉住记录丢了时, 用户看过明细后让清理继续. */
-function ResumeButton() {
-  const { t } = useTranslation("dataUsage");
-  const queryClient = useQueryClient();
-  const resume = useMutation({
-    ...confirmDatabaseBackupRecordsLostMutation(),
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() });
-    },
-  });
-  return (
-    <Button
-      size="compact-xs"
-      variant="light"
-      loading={resume.isPending}
-      onClick={() => resume.mutate({})}
-    >
-      {t("backups.resume")}
-    </Button>
-  );
-}
-
 /** 表名; `表#列` 是有值的行数, `表~lost` 是按条目比出的无故不见. */
 function pinTableName(t: ReturnType<typeof useTranslation<"dataUsage">>["t"], key: string) {
   const [table, part] = key.split(/[#~]/);
@@ -248,6 +234,167 @@ function ConfirmButton({ name, pin }: { name: string; pin: BackupPin }) {
   );
 }
 
+function useBackupRefresh() {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() });
+    void queryClient.invalidateQueries({ queryKey: databaseBackupCleanupStatusQueryKey() });
+  };
+}
+
+/** 「知道了」(刚封存过) 与「不用再找」(钉住、封存的那份找不到了, 认了之后那个库恢复清理). */
+function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
+  const { t } = useTranslation("dataUsage");
+  const refresh = useBackupRefresh();
+  const dismiss = useMutation({ ...dismissDatabaseBackupNoticeMutation(), onSettled: refresh });
+  return warnings
+    .filter((warning) => ["sealed", "pin_missing", "sealed_missing"].includes(warning.code))
+    .map((warning) => (
+      <Group key={`${warning.code}:${warning.target}`} gap="xs">
+        <Button
+          size="compact-xs"
+          variant="light"
+          loading={dismiss.isPending}
+          onClick={() =>
+            dismiss.mutate({ body: { name: warning.code === "sealed" ? null : warning.target } })
+          }
+        >
+          {t(warning.code === "sealed" ? "backups.sealed.seen" : "backups.sealed.forget")}
+        </Button>
+        {warning.code === "sealed" ? null : (
+          <Text size="xs" c="dimmed" ff="monospace">
+            {warning.target}
+          </Text>
+        )}
+      </Group>
+    ));
+}
+
+/** 这一份里有、别的备份没有的; 核不出来就写核不出来. */
+function UniqueContents({ data }: { data: BackupUnique }) {
+  const { t } = useTranslation("dataUsage");
+  const name = (table: string) => pinTableName(t, table);
+  return (
+    <Stack gap={4}>
+      {data.entries.map((row) => (
+        <Text key={row.table} size="sm">
+          {t("backups.sealed.onlyEntries", {
+            table: name(row.table),
+            value: row.count,
+            samples: row.samples.join(", "),
+          })}
+        </Text>
+      ))}
+      {data.more_rows.map((row) => (
+        <Text key={row.table} size="xs">
+          {t("backups.sealed.moreRows", {
+            table: name(row.table),
+            rows: row.rows,
+            others: row.others,
+          })}
+        </Text>
+      ))}
+      {data.checked && data.entries.length === 0 ? (
+        <Text size="sm">{t("backups.sealed.noOnlyEntries")}</Text>
+      ) : null}
+      <Text size="xs" c={toneColor("warning")}>
+        {t(data.checked ? "backups.sealed.partlyChecked" : "backups.sealed.notChecked")}
+      </Text>
+    </Stack>
+  );
+}
+
+function RemoveSealedButton({ item }: { item: BackupSealedItem }) {
+  const { t } = useTranslation("dataUsage");
+  const refresh = useBackupRefresh();
+  const [opened, setOpened] = useState(false);
+  const preview = useMutation({ ...previewDatabaseBackupSealedMutation(), onError: refresh });
+  const remove = useMutation({
+    ...removeDatabaseBackupSealedMutation(),
+    onSuccess: () => {
+      setOpened(false);
+      refresh();
+    },
+    onError: refresh,
+  });
+  const error = preview.error ?? remove.error;
+  const body = { name: item.name, size_bytes: item.size_bytes };
+  return (
+    <>
+      <Button
+        size="compact-xs"
+        variant="light"
+        onClick={() => {
+          remove.reset();
+          setOpened(true);
+          preview.mutate({ body });
+        }}
+      >
+        {t("backups.sealed.remove")}
+      </Button>
+      <FormModal
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t("backups.sealed.removeTitle")}
+        size="simple"
+        stickyFooter={false}
+        submitting={remove.isPending}
+        submitDisabled={!preview.data}
+        submitColor={toneColor("danger")}
+        submitLabel={t("backups.sealed.remove")}
+        cancelLabel={t("confirm.cancel")}
+        onSubmit={() => remove.mutate({ body })}
+      >
+        <Stack gap="xs">
+          <Text size="xs" ff="monospace">
+            {item.name}
+          </Text>
+          {preview.isPending ? <Loader size="sm" /> : null}
+          {preview.data ? <UniqueContents data={preview.data} /> : null}
+          <Text size="xs" c="dimmed">
+            {t("backups.sealed.removeNote")}
+          </Text>
+          {error ? (
+            <Text size="sm" c={toneColor("danger")}>
+              {extractErrorMessage(error, t("backups.sealed.removeFailed"))}
+            </Text>
+          ) : null}
+        </Stack>
+      </FormModal>
+    </>
+  );
+}
+
+/** 封存的备份: 为什么封存、占多大; 只有用户能逐份移走. */
+function SealedList({ items }: { items: BackupSealedItem[] }) {
+  const { t } = useTranslation("dataUsage");
+  if (items.length === 0) return null;
+  const size = items.reduce((total, item) => total + item.size_bytes, 0);
+  return (
+    <Stack gap={4} data-testid="backup-sealed">
+      <Text size="sm" fw={600}>
+        {t("backups.sealed.title", { value: items.length, size: formatFileSize(size) })}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {t("backups.sealed.note")}
+      </Text>
+      {items.map((item) => (
+        <Group key={item.name} gap="xs" wrap="nowrap">
+          <RemoveSealedButton item={item} />
+          <Text size="xs" c="dimmed">
+            {t("backups.sealed.item", {
+              name: item.name,
+              size: formatFileSize(item.size_bytes),
+              time: formatTime(item.sealed_at),
+              cause: item.cause.join(", "),
+            })}
+          </Text>
+        </Group>
+      ))}
+    </Stack>
+  );
+}
+
 /** 回收文件夹: 放在哪、什么时候真删; 占用另算. */
 function TrashList({ items }: { items: BackupTrashItem[] }) {
   const { t } = useTranslation("dataUsage");
@@ -293,13 +440,13 @@ export function BackupDetails() {
       <Text size="xs" c="dimmed">
         {t("backups.lossOnly")}
       </Text>
-      {data.warnings.some((warning) => warning.code === "pins_lost") ? <ResumeButton /> : null}
       {data.auto_enabled ? null : (
         <Text size="xs" c={toneColor("warning")}>
           {t("backups.disabled")}
         </Text>
       )}
       <WarningLines warnings={data.warnings} />
+      <DismissLines warnings={data.warnings} />
       {data.entries.length === 0 ? (
         <Text size="sm" c="dimmed">
           {t("backups.empty")}
@@ -353,6 +500,7 @@ export function BackupDetails() {
           </Table>
         </Table.ScrollContainer>
       )}
+      <SealedList items={data.sealed} />
       <TrashList items={data.trash} />
       <Text size="sm" fw={600}>
         {t("backups.recent")}
