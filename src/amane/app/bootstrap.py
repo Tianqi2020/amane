@@ -105,7 +105,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
-from ..scheduler.interrupted import alert_interrupted, schedule_tmp_cleanup  # (fork)
+from ..scheduler.interrupted import alert_interrupted, alert_organize_dropped, schedule_tmp_cleanup  # (fork)
 from ..scheduler.orphan_sweep import OrphanSweep, request_on_groups  # (fork)
 from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
@@ -760,6 +760,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)
+    # (fork) 放回时去掉过整理的, 告诉用户哪些还要自己整理
+    await steps.run("organize_dropped", "启动时没整理的改名没列出来", partial(alert_organize_dropped, repo), None)
     # (fork) 交互任务提档: 排队中的存量按设置校正
     await steps.run("priorities", "启动时任务优先级没对齐", partial(align_queued_priorities, repo, hot), None)
     # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)

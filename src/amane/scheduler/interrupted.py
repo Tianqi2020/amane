@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from .. import failures
 from ..db.models import TaskStatus, TaskType
+from ..db.repos.task_transient import announce_organize_dropped
 from ..media.stale_tmp import STALE_AFTER_S, remove_stale_nfo_tmps
 
 if TYPE_CHECKING:
@@ -103,6 +104,14 @@ async def alert_interrupted(repo: Repository) -> int:
             hint="不会自动重跑; 到任务页打开这个任务看做到哪一步, 确认后点「重试」",
         )
     return found
+
+
+async def alert_organize_dropped(repo: Repository, *, now: datetime | None = None) -> int:
+    """(fork) 放回时去掉过整理的改名同步 (多半是上次关停时放回的, 那时的告警随进程没了); 返回条数."""
+    tasks = await repo.organize_dropped_tasks((now or datetime.now(UTC)) - RECENT)
+    for task in tasks:
+        announce_organize_dropped(task.id or 0, task.payload or {})
+    return len(tasks)
 
 
 async def _media_directories(repo: Repository) -> list[Path]:
