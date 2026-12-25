@@ -26,6 +26,8 @@ from .models import Task, TaskIdCounter
 logger = structlog.get_logger()
 
 _TASK_DIR = re.compile(r"task-(\d+)")
+MAX_TASK_ID = 999_999_999
+"""认得下的最大任务号. 更大的 (形如时间戳的目录名、别处的脏值) 忽略, 否则起点被永久抬上去."""
 _MAIN_DB = "amane.db"
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 _FLOOR_FILE = "task-id-floor.json"
@@ -63,7 +65,11 @@ def max_task_id_in_logs(log_dir: Path) -> int:
         names = [path.name for path in (log_dir / "tasks").iterdir()]
     except FileNotFoundError:
         return 0
-    return max((int(m.group(1)) for name in names if (m := _TASK_DIR.fullmatch(name))), default=0)
+    except OSError as exc:
+        logger.warning("task id scan failed", directory="tasks", error=str(exc))
+        return 0
+    numbers = (int(m.group(1)) for name in names if (m := _TASK_DIR.fullmatch(name)))
+    return max((n for n in numbers if n <= MAX_TASK_ID), default=0)
 
 
 def read_floor_file(data_dir: Path) -> int | None:
@@ -72,7 +78,7 @@ def read_floor_file(data_dir: Path) -> int | None:
         value = json.loads((data_dir / _FLOOR_FILE).read_text(encoding="utf-8"))["last"]
     except OSError, ValueError, LookupError, TypeError:
         return None
-    return value if isinstance(value, int) else None
+    return value if isinstance(value, int) and value <= MAX_TASK_ID else None
 
 
 def write_floor_file(data_dir: Path, last: int) -> None:
@@ -87,14 +93,15 @@ def write_floor_file(data_dir: Path, last: int) -> None:
 
 
 def _max_in_column(conn: sqlite3.Connection, table: str, column: str, *, tail: bool) -> object:
+    sane = f"<= {MAX_TASK_ID}"
     if tail:
         newest = f'SELECT "{column}" AS v FROM "{table}" ORDER BY rowid DESC LIMIT {_TAIL_ROWS}'
         try:
-            return conn.execute(f"SELECT max(v) FROM ({newest})").fetchone()[0]
+            return conn.execute(f"SELECT max(v) FROM ({newest}) WHERE v {sane}").fetchone()[0]
         except sqlite3.OperationalError as exc:
             if "rowid" not in str(exc):  # WITHOUT ROWID 表没有「最新一段」, 整列取
                 raise
-    return conn.execute(f'SELECT max("{column}") FROM "{table}"').fetchone()[0]
+    return conn.execute(f'SELECT max("{column}") FROM "{table}" WHERE "{column}" {sane}').fetchone()[0]
 
 
 def max_task_id_in_side_databases(data_dir: Path, *, tail: bool) -> tuple[int, bool]:

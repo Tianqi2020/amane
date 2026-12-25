@@ -34,7 +34,7 @@ def upgrade() -> None:
     ]
     floor = 0
     for table, column in columns:
-        value = bind.execute(sa.text(f'SELECT max("{column}") FROM "{table}"')).scalar()
+        value = bind.execute(sa.text(f'SELECT max("{column}") FROM "{table}" WHERE "{column}" <= 999999999')).scalar()
         if isinstance(value, int):
             floor = max(floor, value)
     bind.execute(sa.text("INSERT INTO task_id_counter (id, last) VALUES (1, :last)"), {"last": floor})

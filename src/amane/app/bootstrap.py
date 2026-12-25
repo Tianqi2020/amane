@@ -413,7 +413,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     embeddings = EmbeddingStore(cold.data_dir / "embeddings.db")
     write_lock = asyncio.Lock()
     repo = Repository(engine, embeddings=embeddings, write_lock=write_lock, rating_config=lambda: config.hot.rating)
-    await repo.seed_task_id_floor(cold.data_dir, cold.log_dir)  # (fork) 任务号只增不复用
 
     # 会话级只读引擎, 不纳入 Alembic; dsn 变更经 _rebuild() 重建
     r18_db = build_r18_db(hot.r18)
@@ -589,6 +588,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
     # 仍会另建, 同一部片可能被先后整理两次 (重复写一次 NFO, 无害).
     steps = StartupSteps(alerts)  # (fork) 启动步骤出错不挡启动: 暂停自动任务并告警
+    await steps.run(  # (fork) 任务号只增不复用; 须在任何任务新建之前
+        "task_id_floor", "任务号起点没对齐", partial(repo.seed_task_id_floor, cold.data_dir, cold.log_dir), None
+    )
 
     # (fork) 暂停处理清单文件: 须先于任何后台任务与自动重跑; 文件坏了时下面的自动重跑都不启动
     async def _import_holds() -> bool:

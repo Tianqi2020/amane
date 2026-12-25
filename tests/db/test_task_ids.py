@@ -165,3 +165,21 @@ def test_rescue_badge_clause_is_not_evaluated_per_task_row() -> None:
         plan = conn.execute(text(f"EXPLAIN QUERY PLAN {query.compile(engine)}")).all()
     engine.dispose()
     assert not any("CORRELATED" in str(row) for row in plan), plan
+
+
+@pytest.mark.asyncio
+async def test_unreadable_log_directory_and_absurd_numbers_are_ignored(repo: Repository, tmp_path: Path) -> None:
+    data_dir, log_dir = tmp_path / "data", tmp_path / "logs"
+    data_dir.mkdir()
+    log_dir.mkdir()
+    (log_dir / "tasks").write_text("不是目录", encoding="utf-8")
+    _side_database(data_dir / "sources.db", 40, 20_261_225_130_000, 10**18)
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert await _new_task(repo, "a") == 41
+
+    (log_dir / "tasks").unlink()
+    (log_dir / "tasks" / "task-20261225130000").mkdir(parents=True)
+    (log_dir / "tasks" / f"task-{10**30}").mkdir()
+    (data_dir / "task-id-floor.json").write_text('{"last": 20261225130000}', encoding="utf-8")
+    await repo.seed_task_id_floor(data_dir, log_dir)
+    assert await _new_task(repo, "b") == 42
