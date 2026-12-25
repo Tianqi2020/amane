@@ -415,6 +415,21 @@ ON_DEMAND_FALLBACK_ALERT = "on_demand_fallback"
 """系统告警 code: 主路由除按需站外一个来源也建不出来, 按需站退回成每部都请求 (``params = {"sites": 站名逗号串}``)."""
 
 
+def _image_fields_failed(metadata: AggregatedMetadata, failures: Collection[str]) -> set[MetadataField]:
+    """(fork) 写盘 / 写库没写成的这些网址影响哪些图片字段. 认不出的 (含裁图产物) 按封面 / 海报处理; 海报从封面裁, 封面没写成两个都算."""
+    posters, thumbs, trailers = set(metadata.poster_urls), set(metadata.thumb_urls), set(metadata.trailer_urls)
+    stills = {url for urls in metadata.extrafanart_urls.values() for url in urls} - posters - thumbs
+    cover = set(failures) - stills - trailers
+    fields: set[MetadataField] = set()
+    if cover:
+        fields.add(MetadataField.POSTER_URLS)
+    if any(url in thumbs or (url not in posters and not url.startswith("derived:")) for url in cover):
+        fields.add(MetadataField.THUMB_URLS)
+    if trailers & set(failures):
+        fields.add(MetadataField.TRAILER_URLS)
+    return fields
+
+
 def _drop_unrecorded_refs(result: AggregateResult, stored: Metadata | None) -> None:
     """(fork) 照库内快照补记的链接 / 站内编号只留库里本来就记着的: 当初没采用的兜底站, 走缓存重算也不添上, 与联网刮削一致."""
     if stored is None:
@@ -1627,7 +1642,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 MetadataField.THUMB_URLS: (prior.thumb_urls, thumb_out),
                 MetadataField.TRAILER_URLS: (prior.trailer_urls, trailer_out),
             }
-            image_kept = {name for name, (old, new) in written.items() if old and list(old) != list(new)}
+            failed = (
+                set(written)
+                if image_step_failed
+                else _image_fields_failed(result.metadata, local_failures)  # 按字段: 一张剧照写不成不挡海报
+            )
+            image_kept = {name for name, (old, new) in written.items() if name in failed and old and list(old) != list(new)}
             if image_step_failed and prior.extrafanart_urls:
                 image_kept.add(MetadataField.EXTRAFANART)
 
