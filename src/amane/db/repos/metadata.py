@@ -1433,7 +1433,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
-            if metadata is None or metadata.plot != expected or str(MetadataField.PLOT) in (metadata.locked_fields or []):
+            if (
+                metadata is None
+                or metadata.plot != expected
+                or str(MetadataField.PLOT) in (metadata.locked_fields or [])
+            ):
                 return False
             await self._write_metadata_fields(session, metadata, {"plot": plot}, mode=WriteMode.AUTO)
             await session.commit()

@@ -151,9 +151,8 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     upgrade_given_cast,
 )
 from .disagreement import find_field_disagreements
-from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts
+from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts, snapshot_kinds
 from .edition_decision import decide as decide_edition
-from .edition_decision import snapshot_kinds
 from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,

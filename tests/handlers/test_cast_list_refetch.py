@@ -183,7 +183,9 @@ async def test_rerun_group_tells_already_queued_from_previous_still_running(repo
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_rerun_is_not_over_while_the_refetch_is_running(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_rerun_is_not_over_while_the_refetch_is_running(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """联网补取没做完: ``settled`` 假、``underway`` 真 (登记全记下之后也一样); 往下排演员登记不等它; 补取失败了也走得下去."""
     changes = (_change("a3-actor-costars"),)
     done: set[str] = set()
