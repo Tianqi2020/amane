@@ -13,6 +13,7 @@ import asyncio
 import itertools
 import time
 from collections.abc import Mapping
+from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import quote
 
@@ -23,7 +24,7 @@ from amane.config import SiteConfig
 from amane.crawlers import host_gate
 from amane.crawlers.actor.sites.sougouwiki import SougouWikiActorCrawler, page_url
 from amane.crawlers.factory import CrawlerFactory
-from amane.crawlers.http import HttpClient
+from amane.crawlers.http import HttpClient, collect_details, record_source_page
 from amane.crawlers.models import FilmActor, SearchQuery
 from amane.crawlers.sites import avwiki, sougouwiki_film
 from amane.crawlers.sites.avwiki import AvWikiCrawler, parse_work_page
@@ -710,6 +711,33 @@ class TestSougouWikiFilmBySearch:
             "2021-02-19",
             "2021-02-19",
         )
+
+    @pytest.mark.asyncio
+    async def test_series_from_the_reference_takes_title_and_date_from_the_label_table(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 参照里有系列名时直接查系列页 (不走站内搜索), 同样要套作品表那一行, 两页原文都留 (SDMS-723).
+        series = "試験(秘)クラブ"
+        listed = _sub_page(cast_cell="&lt;別ページ&gt;").replace(
+            "テスト作品の標題 試験花子 試験二郎子", "試験(秘)クラブⅡ セカンド"
+        )
+        url = _label_url(series)
+        crawler, _ = _sougou({_label_url(): _label_page(), SUB_URL: listed, url: _series_page()})
+        fetch_html = crawler.client.get_html
+
+        async def recording(target: str, **kwargs: Any) -> str:  # 假网络不记原文, 这里代记
+            text = await fetch_html(target, **kwargs)
+            record_source_page(
+                method="GET", url=target, body=text.encode(), content_type="text/html", origin_kind="reuse"
+            )
+            return text
+
+        monkeypatch.setattr(crawler.client, "get_html", recording)
+        with collect_details() as collector:
+            meta = await crawler.fetch(_query(publisher=LABEL, series=series))
+        assert meta is not None and meta.source_url == url and len(meta.actors) == 2
+        assert (meta.title, meta.release) == ("試験(秘)クラブⅡ セカンド", "2021-02-19")
+        assert sorted(p.url for p in collector.pages) == sorted([SUB_URL, url])
 
     @pytest.mark.asyncio
     async def test_series_page_keeps_its_own_values_when_the_listed_title_differs(self) -> None:
