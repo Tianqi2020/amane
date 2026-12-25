@@ -52,6 +52,7 @@ import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 import { OriginLink } from "@/components/common/origin-link";
 import { NameLocalizeCounts } from "@/components/localized-names/name-localize-result"; // (fork)
+import { translationFailureLine } from "@/lib/translation-failure-line"; // (fork)
 
 interface TaskResultPanelProps {
   result: TaskResult | null;
@@ -2131,7 +2132,7 @@ function ActorOverviewTranslateCounts({
 }: {
   result: Extract<TaskResult, { type: "actor_overview_translate" }>;
 }) {
-  const { t } = useTranslation("tasks");
+  const { t } = useTranslation(["tasks", "metadata"]);
   const badges = [
     ["requested", result.requested ?? 0, "gray"],
     ["translated", result.translated ?? 0, "teal"],
@@ -2151,7 +2152,7 @@ function ActorOverviewTranslateCounts({
       </Group>
       {failures.map((line) => (
         <Text key={line} size="xs" c="yellow">
-          {line}
+          {translationFailureLine(t as unknown as (key: string) => string, line)}
         </Text>
       ))}
     </Stack>

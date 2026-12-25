@@ -3,13 +3,14 @@ import { useTranslation } from "react-i18next";
 import type { NameKind, NameLocalizeResult } from "@/client/types.gen";
 import { exhaustiveTuple } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
+import { translationFailureLine } from "@/lib/translation-failure-line"; // (fork)
 
 const KIND_ORDER = exhaustiveTuple<NameKind>()("actor", "series", "studio", "publisher", "title");
 const FAILURE_PREVIEW = 5;
 
 /** 「生成名称中文版」任务的结果: 各种类改了几个、机翻成功 / 失败 / 还剩多少. */
 export function NameLocalizeCounts({ result }: { result: NameLocalizeResult }) {
-  const { t } = useTranslation(["metadata"]);
+  const { t } = useTranslation(["metadata", "tasks"]);
   const kinds = KIND_ORDER.filter((kind) => result.kinds?.[kind] != null);
   const failures = result.failures ?? [];
   return (
@@ -54,7 +55,7 @@ export function NameLocalizeCounts({ result }: { result: NameLocalizeResult }) {
       )}
       {failures.slice(0, FAILURE_PREVIEW).map((line) => (
         <Text key={line} size="xs" c="orange">
-          {line}
+          {translationFailureLine(t as unknown as (key: string) => string, line)}
         </Text>
       ))}
       {failures.length > FAILURE_PREVIEW && (

@@ -119,3 +119,16 @@ async def test_stored_tagline_refusal_is_redone(repo: Repository) -> None:
     await _run(repo, FakeTranslator(), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
 
     assert (await repo.tagline_translations([JA]))[JA].translated_text == ZH
+
+
+async def test_tagline_timeout_is_recorded_as_timeout(repo: Repository) -> None:
+    """(fork) 审计翻译组 4 的同类: 一句话介绍超时也记成超时, 不记「输出不可用」."""
+    actor_id = await _actor(repo, "Slow", None)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.tagline = JA
+    await repo.save_actor(actor)
+
+    await _run(repo, FakeTranslator(fail=True), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert (await repo.tagline_translations([JA]))[JA].error_kind == "timeout"

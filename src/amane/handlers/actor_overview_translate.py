@@ -258,15 +258,19 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             record.translated_text = converted
             return record
         record.attempts, record.model = 1, translator.model_name
-        try:
-            raw = await translator.translate_overview(text, target, use_cache=use_cache)
-        except Exception as exc:
-            logger.warning("actor tagline translation raised", error=str(exc))
-            raw = None
+        kind: TranslationFailureKind | None = None  # (fork) 超时等记实际原因
+        with collect_failures() as recorder:
+            try:
+                raw = await translator.translate_overview(text, target, use_cache=use_cache)
+            except Exception as exc:
+                logger.warning("actor tagline translation raised", error=str(exc))
+                raw, kind = None, classify_exception(exc)[0]
         cleaned = chinese_variant(raw.strip(), target) if raw else ""
         if not cleaned or still_source_language(cleaned, "ja" if has_kana(text) else "en"):
             record.status = OverviewTranslationStatus.FAILED
-            record.error_kind = str(TranslationFailureKind.INVALID_OUTPUT)
+            if not cleaned:
+                kind = kind or (recorder.failures[-1].kind if recorder.failures else None)
+            record.error_kind = str(kind or TranslationFailureKind.INVALID_OUTPUT)
             return record
         record.translated_text = cleaned
         record.error_kind = issue_summary(check_translation(cleaned, text, target))
