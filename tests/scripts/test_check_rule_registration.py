@@ -65,3 +65,29 @@ def test_facet_rule_files_need_the_facet_registry() -> None:
     assert check.check([*changed, check.FACET_REGISTRY], "", prefixes, excludes, check.FACET_REGISTRY)[0]
     assert check.check(changed, "rule-change: none 只改日志", prefixes, excludes, check.FACET_REGISTRY)[0]
     assert not check.rule_files([check.FACET_REGISTRY], prefixes, excludes)
+
+
+def test_actor_rule_files_need_an_actor_registration() -> None:
+    root = Path(check.__file__).resolve().parent.parent
+    prefixes, excludes = check.load_actor_paths(root)
+    changed = ["src/amane/handlers/actor_scrape.py"]
+    assert check.rule_files(changed, prefixes, excludes) == changed
+    assert not check.rule_files(["src/amane/handlers/actor_push.py"], prefixes, excludes)
+    ok, message = check.check(changed, "", prefixes, excludes, check.ACTOR_REGISTRY)
+    assert not ok and "rule-change(actor): none" in message
+    assert check.check([*changed, check.ACTOR_REGISTRY], "", prefixes, excludes, check.ACTOR_REGISTRY)[0]
+    assert check.registers_actor_rule('+        subject="actor",\n')
+    assert not check.registers_actor_rule(' subject="actor",\n+    paused: int = 0\n')
+
+
+@pytest.mark.parametrize(
+    ("body", "ok"),
+    [
+        ("rule-change(movie): none 只改日志", True),
+        ("rule-change: none 只改日志", True),  # 旧写法对每一类都算
+        ("rule-change(facet): none 只改日志", False),  # 别的类别的豁免不算
+        ("rule-change(facet): none 甲\nrule-change(Movie): none 乙", True),
+    ],
+)
+def test_waivers_are_per_kind(body: str, ok: bool) -> None:
+    assert check.check(["src/amane/aggregate/engine.py"], body, PREFIXES, EXCLUDES)[0] is ok

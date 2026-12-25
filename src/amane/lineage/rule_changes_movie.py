@@ -1,7 +1,7 @@
 """(fork) 影片规则变更的登记数据 (``lineage/rule_changes.py::RULE_CHANGES`` 展开这里的行).
 
 **改了下面 ``MOVIE_RULE_PATHS`` 里的文件就要在 ``MOVIE_RULES`` 末尾登记一行** (编号 ``PR<号>``、合入时刻 UTC、合入提交、标题);
-确实不改变已有影片取值的 (纯重构、日志、界面) 在 PR 正文写一行 ``rule-change: none <理由>``. CI 由
+确实不改变已有影片取值的 (纯重构、日志、界面) 在 PR 正文写一行 ``rule-change(movie): none <理由>``. CI 由
 ``scripts/check_rule_registration.py`` 检查. 开发版启动时发现还没重跑过的登记就排一次离线重算并自动采用
 (``handlers/rule_rerun.py``).
 
