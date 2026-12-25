@@ -306,7 +306,7 @@ async def current_plan(
     rows = await repo.cloud115_files()
     latest = await repo.cloud115_latest_scan()
     if latest is not None and latest.rules_fp != classifier.fingerprint:
-        rows = _reclassified(rows, classifier)  # (fork) 预览不写库: 规则改过、索引还没写回时只在内存里按新规则算
+        rows = await asyncio.to_thread(_reclassified, rows, classifier)  # (fork) 索引还没按新规则写回: 只在内存里算
     return await asyncio.to_thread(
         build_plan,
         rows,
