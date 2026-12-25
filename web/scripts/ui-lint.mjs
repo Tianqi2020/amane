@@ -136,6 +136,16 @@ const RULES = [
     find: (t) => openTags(t, "PageHeader").map((x) => x.index),
   },
   {
+    id: "host-outside-router",
+    desc: "提示与确认框的容器只从 components/app-hosts.tsx 挂 (在路由里面), 否则里面的链接让整个界面白屏",
+    files: /\.tsx$/,
+    skip: /(components[\\/]app-hosts\.tsx|lib[\\/]confirm\.tsx|__tests__[\\/].*)$/,
+    find: (t) =>
+      ["Notifications", "ConfirmHost", "ModalsProvider"].flatMap((n) =>
+        openTags(t, n).map((x) => x.index),
+      ),
+  },
+  {
     id: "zh-fullwidth-comma",
     desc: "zh-CN 文案标点跟上游: 逗号用半角「, 」",
     files: /i18n[\\/]locales[\\/]zh-CN[\\/][^\\/]+\.json$/,

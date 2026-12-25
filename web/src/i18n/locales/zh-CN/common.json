@@ -240,6 +240,8 @@
     "connectionFailed": "无法连接服务器, 请确认服务已启动"
   },
   "errorBoundary": {
+    "crashed": "出错了",
+    "reload": "重新载入",
     "title": "页面发生错误",
     "description": "渲染此页面时抛出了未捕获的异常, 详情见下方",
     "retry": "重试",

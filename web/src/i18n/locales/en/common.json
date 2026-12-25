@@ -251,6 +251,8 @@
     "connectionFailed": "Cannot reach the server. Make sure it is running"
   },
   "errorBoundary": {
+    "crashed": "Something went wrong",
+    "reload": "Reload",
     "title": "Page error",
     "description": "Rendering this page threw an uncaught exception; details below",
     "retry": "Retry",
