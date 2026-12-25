@@ -911,7 +911,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         await _insert_tasks(
             session,
             [
-                _PendingTask(TaskType.ACTOR_SCRAPE, {"actor_id": i}, ACTOR_FOLLOWUP_PRIORITY, None, group)
+                _PendingTask(
+                    TaskType.ACTOR_SCRAPE, {"actor_id": i, "no_organize": True}, ACTOR_FOLLOWUP_PRIORITY, None, group
+                )
                 for i in sorted(created)
             ],
         )

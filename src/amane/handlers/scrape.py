@@ -1877,7 +1877,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await record_provenance_by_stage(self._repo, meta.id, used, drop=skipped)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
-        actor_followups = await self._actor_scrape_followups(meta.actors) if scope.actor_followups else []  # (fork)
+        actor_followups = (
+            await self._actor_scrape_followups(
+                meta.actors, no_organize=payload.no_organize or payload.offline
+            )  # (fork)
+            if scope.actor_followups
+            else []
+        )
         image_followups = _image_redo_followups(payload, variant, meta.id, sorted(image_drifted))  # (fork)
         retry_translation = retry_followups(  # (fork)
             plot_result,
@@ -3457,7 +3463,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         except Exception:
             current().warning("failed to record actor site ids", exc_info=True)
 
-    async def _actor_scrape_followups(self, actor_names: list[str]) -> list[FollowupTask]:
+    async def _actor_scrape_followups(self, actor_names: list[str], *, no_organize: bool) -> list[FollowupTask]:
         """为尚未刮削的影片演员描述 ACTOR_SCRAPE 后继; 失败不阻断主流程.
 
         ``meta.actors`` 已是 FacetRule 后的规范名, 与 sync_metadata_facets 创建的 Actor 对应, 缺失名静默跳过.
@@ -3472,7 +3478,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 FollowupTask(
                     key=f"actor-scrape:{actor_id}",
                     task_type=TaskType.ACTOR_SCRAPE,
-                    payload=ActorScrapePayload(actor_id=actor_id).model_dump(mode="json"),
+                    payload=ActorScrapePayload(actor_id=actor_id, no_organize=no_organize).model_dump(mode="json"),
                     priority=ACTOR_FOLLOWUP_PRIORITY,
                 )
                 for actor_id in actors_needing_scrape(self._hot(), actors)

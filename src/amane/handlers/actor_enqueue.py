@@ -66,7 +66,7 @@ async def sweep_unscraped_actors(repo: Repository, hot: HotSettings) -> int:
     with as_system_origin():
         await repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
-            [ActorScrapePayload(actor_id=i) for i in actor_ids],
+            [ActorScrapePayload(actor_id=i, no_organize=True) for i in actor_ids],  # (fork) 自动排的不带整理
             priority=ACTOR_FOLLOWUP_PRIORITY,
         )
     logger.info("unscraped actors enqueued at startup", count=len(actor_ids))
