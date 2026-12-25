@@ -20,6 +20,7 @@ from ..error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ..error_text import describe  # (fork)
 from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import RetryPlan, TaskResult
+from ..llm.availability import translation_gate  # (fork)
 from ..observability import Recorder
 from ..secret_scrub import scrub_text
 from ..task_warnings import TaskWarning  # (fork)
@@ -444,6 +445,8 @@ class AsyncWorker:
         extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
         if self._translation_hold.active():
             extra["skip_translation_retries"] = True
+        if translation_gate().reason is not None:  # (fork) 后端在等条件: 手动重译也留队, 与横幅一致
+            extra["skip_translation_only"] = True
         return await self._claim_filtered(exclude, fair_slots=fair_slots, extra=extra)
 
     async def _claim_filtered(

@@ -34,6 +34,7 @@ from ..llm.translation_check import CHECK_PREFIX, check_translation, issue_summa
 from ..llm.translator import asking_from
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
+from ..utils.refusal import is_translation_refusal
 from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .translate_terms import KnownNames, actor_terms
@@ -223,6 +224,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
 
         async def one(text: str) -> None:
             old = records.get(text)
+            if old is not None and is_translation_refusal(old.translated_text):
+                old = None  # (fork) 写进去的拒答句: 当作没译过
             if old is not None and not force:
                 exhausted = (
                     old.status is not OverviewTranslationStatus.FAILED or old.attempts >= MAX_QUALITY_RETRIES + 1
@@ -255,15 +258,19 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             record.translated_text = converted
             return record
         record.attempts, record.model = 1, translator.model_name
-        try:
-            raw = await translator.translate_overview(text, target, use_cache=use_cache)
-        except Exception as exc:
-            logger.warning("actor tagline translation raised", error=str(exc))
-            raw = None
+        kind: TranslationFailureKind | None = None  # (fork) 超时等记实际原因
+        with collect_failures() as recorder:
+            try:
+                raw = await translator.translate_overview(text, target, use_cache=use_cache)
+            except Exception as exc:
+                logger.warning("actor tagline translation raised", error=str(exc))
+                raw, kind = None, classify_exception(exc)[0]
         cleaned = chinese_variant(raw.strip(), target) if raw else ""
         if not cleaned or still_source_language(cleaned, "ja" if has_kana(text) else "en"):
             record.status = OverviewTranslationStatus.FAILED
-            record.error_kind = str(TranslationFailureKind.INVALID_OUTPUT)
+            if not cleaned:
+                kind = kind or (recorder.failures[-1].kind if recorder.failures else None)
+            record.error_kind = str(kind or TranslationFailureKind.INVALID_OUTPUT)
             return record
         record.translated_text = cleaned
         record.error_kind = issue_summary(check_translation(cleaned, text, target))
@@ -337,6 +344,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             return False
         current_row = (await self._repo.live_overview_translations([actor])).get(actor_id)
         before = display_overview(actor, current_row)
+        if current_row is not None and is_translation_refusal(current_row.translated_text):
+            current_row = None  # (fork) 拒答句不当「保留原有的 OK 译文」
         lang = force_lang or source.lang
         record = ActorOverviewTranslation(
             actor_id=actor_id,

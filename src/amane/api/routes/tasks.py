@@ -380,7 +380,7 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
 
 @router.post("/retranslate")
 async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)], repo: RepoDep) -> RetranslateResponse:
-    """简介仍含假名 (译文失败留日文) 的影片只重译 (``parts=[translation]``): 复用各站快照, 不请求来源站, 只对没缓存的重新翻译.
+    """简介该译而没译成 (留着日文或英文原文、或是拒答) 的影片只重译 (``parts=[translation]``): 复用各站快照, 不请求来源站, 只对没缓存的重新翻译.
 
     失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则不读旧 NFO (只重译, 用不着).
     """

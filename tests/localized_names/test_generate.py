@@ -22,6 +22,7 @@ from amane.handlers.name_localize import NameLocalizeHandler
 from amane.lineage import append_only as ao
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LOCALIZED_NAMES, LineageStore
+from amane.llm.failures import TranslationFailureKind, record_failure
 from amane.localized_names.auto import NameLocalizeAuto
 from amane.localized_names.nfo import nfo_actor_name, nfo_renames, nfo_view
 from amane.localized_names.sources import MDCX_FILE, load_mdcx
@@ -485,3 +486,22 @@ async def test_load_mdcx_refresh(tmp_path: Path) -> None:
         kept = await load_mdcx(tmp_path, broken, "https://example.invalid/c.xml", ZH, now=1_000_000 + 8 * 86400)  # type: ignore[arg-type]
         assert kept is not None and kept.by_jp["葵つかさ"] == ["葵司"] and broken.urls
     assert await load_mdcx(tmp_path / "none", FakeWeb(None), "https://example.invalid/d.xml", ZH) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_machine_failure_records_why_not_empty(repo: Repository, data_dir: Path) -> None:
+    """(fork) 超时就记超时, 不记成「empty」(审计翻译组 4)."""
+
+    class Timeouts(FakeTranslator):
+        async def translate_name(
+            self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+        ) -> str | None:
+            record_failure(field, TranslationFailureKind.TIMEOUT)
+            return None
+
+    await repo.upsert_metadata("ABC-009", series="ナンパ連れ込みSEX")
+    result = await _handler(repo, _hot(), Timeouts({}), data_dir).handle(NameLocalizePayload(machine=True))
+
+    assert result.result is not None and result.result.failures == ["ナンパ連れ込みSEX: timeout"]
+    row = (await repo.localized_names(NameKind.SERIES, ZH))["ナンパ連れ込みSEX"]
+    assert row.evidence["error"] == "timeout"

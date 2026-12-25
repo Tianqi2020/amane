@@ -263,6 +263,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         "资料站主名和跳转名在作品表里近期没署过或比展示名旧的不用; "
         "没存演员页原文的由 queue_page_backfill 分批补取, 取到后按新规则算",
     ),
+    RuleChange(
+        id="a3-actor-translate-refusal",
+        title="演员简介与一句话介绍: 模型用中文拒答的句子不当译文, 库里已写进的重做",
+        effective_at=datetime(2026, 12, 25, 10, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

@@ -820,7 +820,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         library_id: int | None = None,
         metadata_ids: Sequence[int] | None = None,
     ) -> list[UntranslatedPlotFile]:
-        """简介仍是日文 (``plot_is_untranslated``) 且有关联文件的条目, 每个文件一行; 译文失败留日文的台账.
+        """简介该译而没译成 (``plot_is_untranslated``, 没锁定) 且有关联文件的条目, 每个文件一行; 译文失败留原文的台账.
 
         SQL 与片库「简介翻译状态」筛选同一口径 (``db/plot_translation.py``, 同一份 Python 判定), Python 侧再核对一遍.
         按文件 id 升序. ``library_id`` 限定库; ``metadata_ids`` (fork) 限定影片 (空表 = 没有任何影片).
@@ -844,7 +844,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
         return [
             UntranslatedPlotFile(media.id, media.library_id, meta.number, meta.content_type)
             for media, meta in rows
-            if media.id is not None and plot_is_untranslated(meta.plot)
+            if media.id is not None
+            and plot_is_untranslated(meta.plot)
+            and MetadataField.PLOT not in (meta.locked_fields or [])
         ]
 
     async def get_metadata_by_number(self, number: str, variant: str = "") -> Metadata | None:

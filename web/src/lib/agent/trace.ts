@@ -7,6 +7,7 @@
 返回类型比库的 `ThreadMessageLike` 更窄, 用量部件因此带确切载荷.
 */
 
+import i18n from "@/i18n"; // (fork)
 import type {
   AgentTraceResponse,
   Interrupt,
@@ -206,7 +207,16 @@ export function foldTrace(rows: readonly TraceRow[]): AgentMessage[] {
 
       case "error":
         // 失败写入本轮气泡, 与已产出的内容同处一段上下文
-        push(null, { type: "text", text: `⚠ ${row.message}` });
+        // (fork) 先给看得懂的说明, 接口原文放详情
+        push(null, {
+          type: "text",
+          text: `⚠ ${i18n.t(`agent:error.${row.kind ?? "other"}`)}\n\n${i18n.t("agent:error.detail", { message: row.message, interpolation: { escapeValue: false } })}`,
+        });
+        flush();
+        break;
+
+      case "interrupted": // (fork)
+        push(null, { type: "text", text: `⚠ ${i18n.t("agent:error.interrupted")}` });
         flush();
         break;
 

@@ -19,6 +19,7 @@ from ..models import (
     ActorTaglineTranslation,
     OverviewTranslationStatus,
 )
+from ..plot_translation import translation_refused
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, chunks
 
@@ -127,6 +128,7 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 .where(
                     col(ActorOverviewTranslation.actor_id) == col(Actor.id),
                     col(ActorOverviewTranslation.source_hash) == col(Actor.overview_hash),
+                    ~translation_refused(col(ActorOverviewTranslation.translated_text)),  # (fork) 拒答句要重译
                     or_(
                         col(ActorOverviewTranslation.status) != OverviewTranslationStatus.FAILED,
                         and_(  # (fork) 试满次数就停

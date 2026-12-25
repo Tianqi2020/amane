@@ -116,6 +116,7 @@ from ..sources.reparse_actor import reparse_before_recompute  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import needs_llm_translation
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
+from ..utils.refusal import is_translation_refusal
 from . import (
     backfill_run,
     site_failures,  # (fork)
@@ -1764,7 +1765,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         tagline = actor.tagline if actor is not None else None
         if not tagline or target is None or not needs_llm_translation(tagline, target):
             return None
-        return None if await self._repo.tagline_translations([tagline]) else tagline
+        row = (await self._repo.tagline_translations([tagline])).get(tagline)
+        return None if row is not None and not is_translation_refusal(row.translated_text) else tagline
 
     def _media_server_followups(self, actor_id: int) -> list[FollowupTask]:
         """刮削成功后把该演员推送到媒体服务器; 未配置或开关关闭时不入队."""

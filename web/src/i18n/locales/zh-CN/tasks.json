@@ -568,6 +568,13 @@
         "other": "翻译出错"
       }
     },
+    "translationFailureReason": {
+      "empty": "没有译文",
+      "unchanged": "和原文一样",
+      "kana_left": "译文里还有假名",
+      "too_long": "译文过长 (不像名称)",
+      "refusal": "模型拒绝翻译"
+    },
     "actorOverview": {
       "requested": "选中 {{value}}",
       "translated": "已译 {{value}}",

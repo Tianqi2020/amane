@@ -638,6 +638,13 @@
       "times_one": ", {{count}} time",
       "times_other": ", {{count}} times"
     },
+    "translationFailureReason": {
+      "empty": "No translation",
+      "unchanged": "Same as the original",
+      "kana_left": "Kana left in the translation",
+      "too_long": "Translation too long to be a name",
+      "refusal": "The model refused to translate"
+    },
     "actorOverview": {
       "requested": "Selected {{value}}",
       "translated": "Translated {{value}}",

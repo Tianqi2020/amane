@@ -158,9 +158,6 @@ from ..lineage.recompute_settle import settle_adopted  # (fork)
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
 from ..llm import offline
-from ..llm.adjudicator import (
-    is_refusal,
-)
 from ..llm.cache import BASIS_RANK, BASIS_UNKNOWN, basis_rank
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
@@ -211,6 +208,7 @@ from ..sources import runtime as sources_runtime
 from ..sources.answered import known_misses_scope  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
+from ..utils.refusal import is_translation_refusal
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from . import (
     backfill_run,
@@ -1176,6 +1174,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         # (fork) 来源快照里的原文带着现在会去掉的套话: 库里的简介是按带套话的原文译的 (译文里也有那句声明), 同样不立基线
         plot_history = plot_history or _source_had_boilerplate(prior)
+        # (fork) 这次写不进去的字段 (用户锁定、按部分重刮的范围外): 原文不发给模型, 已有的译文记录原样保留
+        unwritten = {*locked_now, *(str(f) for f in (*held_by_lock, *preserved_by_scope, *scope.keep_fields))}
         with collect_failures() as recorder, translation_log() as translation_events, prior_translations(prior_records):
             if translator is not None and scope.translates:  # (fork)
                 translation_failed = await self._translate_metadata(
@@ -1196,6 +1196,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     source_plot=_source_plot(prior),
                     plot_records=_plot_records(prior_records),
                     retried=payload.translation_retry,  # (fork)
+                    skip=unwritten,
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -1204,7 +1205,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and await self._canonicalize_tags(
                     result.metadata,
                     translate_hot,
-                    translator,
+                    None if str(MetadataField.TAGS) in unwritten else translator,  # (fork)
                     CacheKind.trans in payload.use_cache or payload.translation_retry > 0,
                     result.raw,
                     tag_chain=field_priority[MetadataField.TAGS],  # (fork)
@@ -1228,8 +1229,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             translator is not None
             and scope.translates
             and not offline.blocking()
-            and str(MetadataField.PLOT)
-            not in (locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope, *scope.keep_fields)})
+            and str(MetadataField.PLOT) not in unwritten
         )
         plot_result = plot_outcome(recorder, translation_failed) if retryable else None
 
@@ -1709,6 +1709,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             kept=adopt_kept | set(unsupplied_kept),
             kept_links=model_kept_links,
             no_translator=translator is None,
+            untranslated=unwritten,
         )
         if images_materialized and image_inputs is not None:  # (fork)
             await self._record_materialized(meta, image_inputs, covers_checked)
@@ -2111,6 +2112,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         kept: Collection[MetadataField] = (),
         kept_links: bool = False,
         no_translator: bool = False,
+        untranslated: Collection[str] = (),
         hash_aliases: Mapping[str, str] | None = None,
     ) -> None:
         """第二层: 写这次刮削的判定、逐站结论与每个库值的来源. 写失败只记 error, 不挡刮削, 指针不更新 (自检会列出这部片)."""
@@ -2139,6 +2141,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep_links=PartsScope.of(payload).keep_links or kept_links,
                 translations=translations,
                 keep_translations=no_translator,
+                keep_translation_fields=untranslated,
                 hash_aliases=hash_aliases,
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
@@ -3508,17 +3511,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         source_plot: str | None = None,
         plot_records: Mapping[str, PriorTranslation] | None = None,
         retried: int = 0,
+        skip: Collection[str] = (),
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存. ``retried`` 不为 0 (第几次队尾重译, fork) 时库里合格的旧简介也不沿用, 只在没译好时留着;
         重译只为简介, 标题照常用缓存.
+        ``skip`` (fork) 里的字段写不进去 (锁定 / 范围外), 原样不动.
         返回翻译失败 (需要翻译却没拿到译文, 仍是原文) 的字段名. ``kept_terms_out`` 非空时收集简介里合法保留的原文词.
         """
         failed: list[str] = []
         fields = hot.llm.translate_fields
         # (fork) 标题来源是旧 NFO (网上完全没有标题时的兜底值) 也照常按普通标题翻译: 旧 NFO 不是可靠来源, 「用户自己的写法不翻译」的前提
         # (导入记录与落库值逐字比对) 已不存在 (比对只在网上完全没有这个字段时兜底).
-        if MetadataField.TITLE in fields and metadata.title:
+        if MetadataField.TITLE in fields and metadata.title and str(MetadataField.TITLE) not in skip:
             translated = await self._translate_field(
                 translator, metadata.title, field_language, MetadataField.TITLE, use_cache or retried > 0
             )
@@ -3526,7 +3531,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 metadata.title = translated
             elif self._translation_missed(metadata.title, field_language, MetadataField.TITLE):
                 failed.append(str(MetadataField.TITLE))
-        if MetadataField.PLOT in fields and metadata.plot:
+        if MetadataField.PLOT in fields and metadata.plot and str(MetadataField.PLOT) not in skip:
             terms = await self._plot_terms(metadata)
             kept: list[str] = []
             target = field_language.get(MetadataField.PLOT)
@@ -3548,7 +3553,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and target is not None
                 and self._usable_existing_plot(existing_plot, target, terms)
                 and not is_garbled(existing_plot)
-                and not is_refusal(existing_plot)
+                and not is_translation_refusal(existing_plot)
                 and rejection_reason(existing_plot, metadata.plot, "", target, MetadataField.PLOT) is None
                 and not await self._old_plot_cached(translator, prior_plots, target, terms)
                 else None
@@ -3584,7 +3589,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and target is not None
                 and self._usable_existing_plot(cleaned, target, terms)
                 and not is_garbled(cleaned)
-                and not is_refusal(cleaned)
+                and not is_translation_refusal(cleaned)
                 and rejection_reason(cleaned, metadata.plot, "", target, MetadataField.PLOT) is None
                 # 原文只是去了套话 (旧原文去套话后就是现在的原文) 时, 缓存里有旧原文的译文行正说明库里译文就是它的译文
                 and (
@@ -3753,7 +3758,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             or not isinstance(translator, LLMTranslator)
             or looks_repetitive(existing_plot)
             or is_garbled(existing_plot)
-            or is_refusal(existing_plot)
+            or is_translation_refusal(existing_plot)
             or rejection_reason(existing_plot, plot, "", target, MetadataField.PLOT) is not None
             # 库里的译文必须是译好的: 去掉本片人名后残留的假名段都得是原文里原样的专有名词 (「『さり』」「九十九メイ」这类), 不能是漏译.
             or judge_residue(existing_plot, plot, _residue_names(terms)).failed
