@@ -124,6 +124,158 @@ def test_earlier_clips_stay_when_the_site_lists_later_cuts_too() -> None:
     assert by_id(judge(films, works)) == {}, "只剩一条不算"
 
 
+def dated(number: str, **releases: str) -> AvbaseWork:
+    """名单里带发售日的作品: ``ORETD_1="2020-12-01"``."""
+    children = tuple(WorkRef(name.replace("_", "-"), release=release or None) for name, release in releases.items())
+    return AvbaseWork(number, "", children=children)
+
+
+BEFORE, AFTER = "2020-12-01", "2023-01-01"
+
+
+@pytest.mark.parametrize(
+    ("release", "total"), [("2021-01-16", 2), ("2021-02-23", 2), ("2021-03-16", 2), ("2021-03-17", 0)]
+)
+def test_slightly_later_clips_follow_the_majority_of_their_labels(release: str, total: int) -> None:
+    films = [film(n, f"BAZX-{n}", release="2021-01-15") for n in (1, 2, 3)]
+    works = [
+        dated("BAZX-1", ORETD_1=BEFORE, ORETD_2=release),
+        dated("BAZX-2", ORETD_3=BEFORE, ORETD_4=BEFORE),
+        dated("BAZX-3", ORETD_5=BEFORE, ORETD_6=BEFORE),
+    ]
+    found = by_id(judge(films, works, unchecked=())).get(1)
+    assert (found.total if found else 0) == total
+
+
+def test_one_slightly_later_clip_stays_on_the_list() -> None:
+    same = dict.fromkeys(("ORETD_1", "ORETD_2", "ORETD_3"), "2021-01-15")
+    result = judge([film(1, "BAZX-1", release="2021-01-15")], [dated("BAZX-1", **same, ORETD_4="2021-01-17")])
+    assert by_id(result)[1].total == 4
+
+
+@pytest.mark.parametrize(("cut_later", "total"), [(0, 4), (1, 2), (2, 0)], ids=["多数在前", "票数相等", "多数在后"])
+def test_direction_of_near_dates_is_voted(cut_later: int, total: int) -> None:
+    films = [film(n, f"BAZX-{n}", release="2021-01-15") for n in range(1, cut_later + 2)]
+    target = dated("BAZX-1", ORETD_1="2021-01-10", ORETD_2="2021-01-10", ORETD_3="2021-01-20", ORETD_4="2021-01-20")
+    others = [dated(f"BAZX-{n}", **{f"ORETD_{n}0": AFTER, f"ORETD_{n}1": AFTER}) for n in range(2, cut_later + 2)]
+    found = by_id(judge(films, [target, *others], unchecked=())).get(1)
+    assert (found.total if found else 0) == total
+
+
+def test_majority_against_does_not_drop_clips_released_long_before() -> None:
+    films = [film(n, f"BAZX-{n}", release="2021-01-15") for n in (1, 2, 3)]
+    works = [
+        dated("BAZX-1", ORETD_1="2020-01-01", ORETD_2="2021-01-10", ORETD_3="2021-01-20"),
+        dated("BAZX-2", ORETD_20=AFTER, ORETD_21=AFTER),
+        dated("BAZX-3", ORETD_30=AFTER, ORETD_31=AFTER),
+    ]
+    assert by_id(judge(films, works, unchecked=()))[1].total == 2
+
+
+def test_groups_without_direction_do_not_vote() -> None:
+    """本片没有发售日、或组里一条日期都没有."""
+    films = [film(1, "BAZX-1", release="2021-01-15"), film(2, "BAZX-2", release=None), film(3, "BAZX-3")]
+    works = [
+        dated("BAZX-1", ORETD_1="2021-01-10", ORETD_2="2021-01-10", ORETD_3="2021-01-20"),
+        dated("BAZX-2", ORETD_20=BEFORE, ORETD_21=BEFORE),
+        work("BAZX-3", "ORETD-30 ORETD-31"),
+    ]
+    assert by_id(judge(films, works, unchecked=()))[1].total == 3
+
+
+@pytest.mark.parametrize("release", ["2021-02", "2021-02-30", "2021-02-01頃"])
+def test_malformed_date_is_not_near(release: str) -> None:
+    films = [film(1, "BAZX-1", release="2021-01-15")]
+    target = dated("BAZX-1", ORETD_1=BEFORE, ORETD_2=BEFORE, ORETD_3=BEFORE, ORETD_4=release)
+    assert by_id(judge(films, [target]))[1].total == 3
+
+
+def test_film_renumbered_twice_is_listed_once() -> None:
+    """同品番的两个新番号落在名单分组里, 不在别名里."""
+    films = [film(1, "ONEZ-149", release="2019-01-01"), film(2, "ONEX-900", release="2022-01-01", runtime=480)]
+    works = [
+        dated("ONEZ-149", ETQR_045="2020-01-01", ETQR_457="2021-01-01"),
+        dated("ONEX-900", ETQR_457="2021-01-01", ETQR_900="2021-01-01"),
+        work("ETQR-457"),
+    ]
+    result = judge(films, works, sounds=[heard("ONEX-900", "ONEZ-149", (0, 3000, 0))], unchecked=())
+    assert by_id(result).keys() == {2}
+    assert by_id(result)[2].kind is CompilationKind.SELECTION
+    assert sources(result, 2) == [("ONEZ-149", 1), ("ETQR-900", None)]
+    assert result.links[0].bases == {LinkBasis.AVBASE, LinkBasis.SOUND}
+
+
+def test_included_later_clip_is_not_an_alias() -> None:
+    films = [film(1, "BAZX-1", release="2021-01-15"), film(2, "SABA-1", release="2022-01-01")]
+    works = [
+        dated("BAZX-1", ORETD_1=BEFORE, ORETD_2=BEFORE, ORETD_3="2021-01-16"),
+        dated("SABA-1", ORETD_3="2021-01-16", ORETD_9=BEFORE),
+        work("ORETD-3"),
+    ]
+    result = judge(films, works, unchecked=())
+    assert sources(result, 2) == [("ORETD-3", None), ("ORETD-9", None)]
+
+
+def listed_again(page: AvbaseWork | None, *, pending: bool = False) -> Judgment:
+    """较早的 SHKD-703 把较晚的 ATKD-424 写成 children; 另一部合集的名单里有 ATKD-424."""
+    films = [film(1, "SHKD-703", release="2016-07-07", actors=("乙",)), film(2, "SABA-1", release="2022-01-01")]
+    works = [
+        dated("SHKD-703", ATKD_424="2020-11-07", ATKD_500="2021-06-01", OTHER_1="", OTHER_2=""),
+        dated("SABA-1", ATKD_424="2020-11-07", ATKD_9="2020-01-01"),
+        *([page] if page is not None else []),
+    ]
+    return judge(films, works, unchecked={number_key("OTHER-1")} if pending else ())
+
+
+@pytest.mark.parametrize(
+    ("page", "pending", "owner"),
+    [
+        pytest.param(AvbaseWork("ATKD-424", "", actors=("乙",)), False, 1, id="没有名单且演员不多于本片"),
+        pytest.param(work("ATKD-424", "ADN-271 ADN-280"), False, None, id="自己的页面有名单"),
+        pytest.param(None, False, None, id="没有页面"),
+        pytest.param(AvbaseWork("ATKD-424", "", actors=("乙", "丙")), False, None, id="演员更多"),
+        pytest.param(AvbaseWork("ATKD-424", "", actors=("乙",)), True, None, id="本片名单还没查完"),
+    ],
+)
+def test_later_listed_work_is_an_alias_only_when_its_page_looks_like_a_resale(
+    page: AvbaseWork | None, pending: bool, owner: int | None
+) -> None:
+    links = {link.source_number: link for link in listed_again(page, pending=pending).links}
+    number = "SHKD-703" if owner is not None else "ATKD-424"
+    assert links[number].source_id == owner
+
+
+@pytest.mark.parametrize("looked_up", [True, False], ids=["合集有页面", "合集没有页面"])
+def test_later_compilation_listed_by_an_original_keeps_its_own_contents(looked_up: bool) -> None:
+    films = [film(1, "SHKD-703", release="2016-07-07"), film(2, "ADN-271", release="2019-01-01")]
+    works = [
+        dated("SHKD-703", ATKD_424="2020-11-07", ATKD_500="2021-06-01"),
+        work("ADN-271", parents="ATKD-424", release="2019-01-01"),
+    ]
+    if looked_up:
+        works.append(work("ATKD-424", "ADN-271 ADN-280", release="2020-11-07"))
+    [link] = judge(films, works, unchecked=()).links
+    assert (link.compilation_number, link.compilation_id, link.source_id) == ("ATKD-424", None, 2)
+
+
+@pytest.mark.parametrize("owned", [True, False], ids=["合集在库里", "合集不在库里"])
+def test_near_dates_from_the_listed_side(owned: bool) -> None:
+    short = film(2, "ORETD-2", release="2021-01-16", runtime=40)
+    films = [short, film(3, "BAZX-2", release="2021-01-15"), film(4, "BAZX-3", release="2021-01-15")]
+    if owned:
+        films.append(film(1, "BAZX-1", release="2021-01-15", runtime=240))
+    works = [
+        dated("BAZX-1", ORETD_1=BEFORE, ORETD_2="2021-01-16"),
+        dated("BAZX-2", ORETD_3=BEFORE, ORETD_4=BEFORE),
+        dated("BAZX-3", ORETD_5=BEFORE, ORETD_6=BEFORE),
+        work("ORETD-2", parents="BAZX-1", release="2021-01-16"),
+    ]
+    result = judge(films, works, unchecked=())
+    assert 2 not in by_id(result), "短片不是从合集重新剪辑的"
+    [link] = [link for link in result.links if link.source_id == 2]
+    assert (link.compilation_number, link.compilation_id) == ("BAZX-1", 1 if owned else None)
+
+
 def test_members_without_a_date() -> None:
     films = [film(1, "BAZX-268")]
     listed, dated = work("BAZX-268", "ETQR-170 ETQR-171"), work("ETQR-170", release="2019-12-01")
