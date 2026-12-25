@@ -277,7 +277,7 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
             value = json.loads(raw) if raw is not None else None
         except ValueError:
             value = raw
-        verdict = verdict_of.get(row["source_key"] or "")
+        verdict = verdict_of.get(row["item_group"] or row["source_key"] or "")
         fields.append(
             LineageFieldSource(
                 field=row["field"],

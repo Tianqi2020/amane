@@ -85,12 +85,16 @@ class TraceResult:
     suspect_sites: dict[str, list[str]]
 
 
+_VERDICT_KEY = "COALESCE(fv.item_group, fv.source_key)"
+"""(fork) 逐站结论的键: 分组记的行 (剧照 / 外部编号 / 评分 / 来源网址) 分组名带语言 (``r18dev:jp``), 来源列只记站名."""
+
 _BASE = f"""
 SELECT fv.id, fv.number, fv.variant, fv.field, fv.item_index, fv.value, fv.origin, fv.source_key, fv.locked,
        fv.created_at, fv.superseded_at, fv.payload_sha256, fv.task_id, fv.judgment_id,
-       v.verdict, v.duration_relation, v.basis, v.product_key, j.created_at AS judged_at
+       v.verdict, v.duration_relation, v.basis, v.product_key, j.created_at AS judged_at,
+       {_VERDICT_KEY} AS verdict_key
 FROM {VALUES} fv
-LEFT JOIN {VERDICTS} v ON v.judgment_id = fv.judgment_id AND v.site_key = fv.source_key
+LEFT JOIN {VERDICTS} v ON v.judgment_id = fv.judgment_id AND v.site_key = {_VERDICT_KEY}
 LEFT JOIN identity_judgments j ON j.id = fv.judgment_id
 """
 
@@ -142,7 +146,7 @@ def _where(q: TraceQuery) -> tuple[str, list[Any]]:
         # 当时被判为另一部, 或同一份快照 (payload) 在之后任何一次判定里被判为另一部.
         add(
             f"(v.verdict IN ({_marks(len(BARRED_VERDICTS))}) OR (fv.payload_sha256 IS NOT NULL AND EXISTS ("
-            f"SELECT 1 FROM {VERDICTS} b WHERE b.payload_sha256 = fv.payload_sha256 AND b.site_key = fv.source_key "
+            f"SELECT 1 FROM {VERDICTS} b WHERE b.payload_sha256 = fv.payload_sha256 AND b.site_key = {_VERDICT_KEY} "
             f"AND b.verdict IN ({_marks(len(BARRED_VERDICTS))}))))",
             *BARRED_VERDICTS,
             *BARRED_VERDICTS,
@@ -169,7 +173,7 @@ async def trace(store: LineageStore, q: TraceQuery) -> TraceResult:
         if q.ever_affected and r["payload_sha256"]:
             async with conn.execute(
                 f"SELECT DISTINCT verdict FROM {VERDICTS} WHERE payload_sha256 = ? AND site_key = ?",
-                (r["payload_sha256"], r["source_key"]),
+                (r["payload_sha256"], r["verdict_key"]),
             ) as cur:
                 later = sorted(row[0] for row in await cur.fetchall())
         rows.append(
@@ -259,7 +263,7 @@ async def selfcheck(
             if have != want:
                 issues.append(SelfCheckIssue(number, variant, "value_mismatch", name, "库里的值与来源记录对不上"))
             for r in rows:
-                v = verdicts.get((r["judgment_id"], r["source_key"] or ""))
+                v = verdicts.get((r["judgment_id"], r["item_group"] or r["source_key"] or ""))
                 if r["origin"] == "site" and v in BARRED_VERDICTS:
                     # 已报问题: 值来自被排除 / 定不下的站 (写入时 recorder 另有 warning), 一键重刮该站后再查
                     issues.append(
