@@ -1577,6 +1577,16 @@ class ResourceStore:
                 out.update((row.url, row) for row in (await session.exec(stmt)).all())
         return {url: row for url, row in out.items() if not self._row_is_placeholder(row)}
 
+    async def registered_paths(self, paths: Iterable[str]) -> set[str]:
+        """(fork) 这些相对路径里资源表登记着的."""
+        wanted = list(paths)
+        out: set[str] = set()
+        async with self._session() as session:
+            for start in range(0, len(wanted), 500):
+                stmt = select(Resource.file_path).where(col(Resource.file_path).in_(wanted[start : start + 500]))
+                out.update((await session.exec(stmt)).all())
+        return out
+
     async def rows_after(self, row_id: int, limit: int) -> list[Resource]:
         """(fork) 按 id 分批取资源行 (存量体检)."""
         async with self._session() as session:

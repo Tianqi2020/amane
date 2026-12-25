@@ -112,7 +112,11 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
     alerts.clear("daily_backup")
 
 
-async def run_backup_cleanup_daily(runner: CleanupRunner, daily: Callable[[], Awaitable[None]] | None = None) -> None:
+async def run_backup_cleanup_daily(
+    runner: CleanupRunner,
+    daily: Callable[[], Awaitable[None]] | None = None,
+    upkeep: Callable[[], Awaitable[None]] | None = None,  # (fork) 图片资源的每日维护 (自己控制一天一次)
+) -> None:
     """清理在后台线程里跑, 这里只管定时发起."""
     await asyncio.sleep(FIRST_RUN_DELAY_SECONDS)
     runner.release()
@@ -123,6 +127,8 @@ async def run_backup_cleanup_daily(runner: CleanupRunner, daily: Callable[[], Aw
                 await daily()
             except Exception:  # 循环停了就再也不备份、不清理, 到重启为止
                 logger.error("daily database backup check failed", exc_info=True)
+        if upkeep is not None:
+            await upkeep()  # 它自己接住各步的异常
         if waited >= RUN_INTERVAL_SECONDS:
             runner.request()
             waited = 0.0

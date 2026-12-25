@@ -77,6 +77,7 @@ from ..llm.rulings import RulingStore
 from ..llm.service_process import pid_alive
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
+from ..media.daily_upkeep import daily_image_upkeep  # (fork)
 from ..media.discard_data import DeleteStores, finish_pending_deletes, migrate_discarded_resources
 from ..media.image_upkeep import run_image_upkeep  # (fork)
 from ..media.trailer_retention import (
@@ -838,7 +839,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir) if holds_ok else asyncio.sleep(0)
     )
     backup_cleanup_task = asyncio.create_task(
-        run_backup_cleanup_daily(backup_cleanup, partial(run_daily_backup, config, repo, alerts))
+        run_backup_cleanup_daily(
+            backup_cleanup,
+            partial(run_daily_backup, config, repo, alerts),
+            daily_image_upkeep(resource_store, repo, config) if holds_ok else None,
+        )
     )  # (fork)
 
     watcher_service = None
