@@ -266,6 +266,7 @@ def build_sandbox_raw(db_raw: Mapping[str, Any] | None, sources: Mapping[str, Ma
     """沙盒的快照集合: 站集合以库里 ``raw`` 为准, 每站内容取来源库当前行 (没有就用 ``raw`` 的), 再叠加 ``raw`` 上的内部标记;
     来源库里有而 ``raw`` 里没有的站也放进来."""
     from ..db.raw_archive import payload_sha256
+    from ..lineage.first_layer import loose_payload
 
     db_raw = db_raw or {}
     out = SandboxRaw(raw={})
@@ -283,6 +284,9 @@ def build_sandbox_raw(db_raw: Mapping[str, Any] | None, sources: Mapping[str, Ma
             for mark in MARK_KEYS:
                 if mark in snapshot:
                     payload[mark] = snapshot[mark]
+            # (fork) 来源库按「只差核对记号」认成同一份时没有这个记号: 沿用库里的, 免得缓存模式又为它重新请求
+            if (note := snapshot.get("same_number_check")) and loose_payload(payload) == loose_payload(snapshot):
+                payload["same_number_check"] = note
         out.raw[key] = payload
     for key, stored in sources.items():
         if key not in out.raw and key not in db_raw:

@@ -1,7 +1,7 @@
 import { Alert, Badge, Button, FileInput, Group, Stack, Text, Textarea } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   cancelLoginWindowMutation,
@@ -43,7 +43,12 @@ function formatUntil(seconds: number | null | undefined): string {
   return seconds != null ? new Date(seconds * 1000).toLocaleString() : "";
 }
 
-export function SiteCookiePanel({ site }: { site: string }) {
+export function SiteCookiePanel({ site, account }: { site: string; account?: string | null }) {
+  // (fork) 多账号站: 给了 account 就是那个账号的 Cookie 与登录窗口
+  const target = useMemo(
+    () => (account == null ? { path: { site } } : { path: { site }, query: { account } }),
+    [site, account],
+  );
   const { t } = useTranslation("settings");
   const queryClient = useQueryClient();
   const [opened, setOpened] = useState(false);
@@ -51,13 +56,13 @@ export function SiteCookiePanel({ site }: { site: string }) {
   const [mode, setMode] = useState<"replace" | "merge">("replace");
   const [result, setResult] = useState<CookieImportResponse | null>(null);
 
-  const { data: list } = useQuery(listCookiesOptions({ path: { site } }));
+  const { data: list } = useQuery(listCookiesOptions(target));
   const items: CookieItemResponse[] = list?.items ?? [];
   const expired = items.filter((item) => item.status === "expired");
   const expiring = items.filter((item) => item.status === "expiring_soon");
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: listCookiesQueryKey({ path: { site } }) });
+    void queryClient.invalidateQueries({ queryKey: listCookiesQueryKey(target) });
     void queryClient.invalidateQueries({ queryKey: getConfigQueryKey() });
   };
 
@@ -79,7 +84,12 @@ export function SiteCookiePanel({ site }: { site: string }) {
     ...testSiteLoginMutation(),
     onError: (err) =>
       notifications.show({
-        message: extractErrorMessage(err, t("siteCookie.testFailed")),
+        message: ((message) =>
+          message.includes("unknown_exit")
+            ? t("siteCookie.login.unknownExit")
+            : message.includes("account_disabled")
+              ? t("siteCookie.accountDisabled")
+              : message)(extractErrorMessage(err, t("siteCookie.testFailed"))),
         color: "red",
       }),
   });
@@ -112,9 +122,9 @@ export function SiteCookiePanel({ site }: { site: string }) {
 
   // 登录窗口: 只有声明了登录表单的站才有. 账号密码在上面的站点设置里填 (x-secret 字段, 不回显), 这里只管开窗与状态.
   const hasLoginForm = list?.has_login_form === true;
-  const loginKey = getLoginWindowQueryKey({ path: { site } });
+  const loginKey = getLoginWindowQueryKey(target);
   const { data: login } = useQuery({
-    ...getLoginWindowOptions({ path: { site } }),
+    ...getLoginWindowOptions(target),
     enabled: hasLoginForm,
     refetchInterval: (query) => (query.state.data?.state === "running" ? 2000 : false),
   });
@@ -123,11 +133,11 @@ export function SiteCookiePanel({ site }: { site: string }) {
   useEffect(() => {
     // 窗口登录成功后 cookie 已存进设置: 刷新 cookie 列表与设置
     if (previousLoginState.current === "running" && loginState === "succeeded") {
-      void queryClient.invalidateQueries({ queryKey: listCookiesQueryKey({ path: { site } }) });
+      void queryClient.invalidateQueries({ queryKey: listCookiesQueryKey(target) });
       void queryClient.invalidateQueries({ queryKey: getConfigQueryKey() });
     }
     previousLoginState.current = loginState;
-  }, [loginState, queryClient, site]);
+  }, [loginState, queryClient, target]);
 
   const onLoginResponse = (response: LoginWindowResponse) =>
     queryClient.setQueryData(loginKey, response);
@@ -140,7 +150,9 @@ export function SiteCookiePanel({ site }: { site: string }) {
         ? t("siteCookie.login.missingCredentials")
         : message.includes("account_suspended")
           ? t("siteCookie.login.suspended")
-          : message;
+          : message.includes("unknown_exit")
+            ? t("siteCookie.login.unknownExit")
+            : message;
       notifications.show({ message: known, color: "red" });
     },
   });
@@ -175,10 +187,14 @@ export function SiteCookiePanel({ site }: { site: string }) {
     }
   })();
 
-  const submit = () => importMutation.mutate({ path: { site }, body: { text, mode } });
+  const submit = () => importMutation.mutate({ ...target, body: { text, mode } });
 
   return (
-    <Stack gap="xs" mt="md" data-testid={`site-cookie-${site}`}>
+    <Stack
+      gap="xs"
+      mt="md"
+      data-testid={`site-cookie-${site}${account == null ? "" : `-${account}`}`}
+    >
       <Group justify="space-between">
         <Text size="sm" fw={500}>
           {t("siteCookie.title")}
@@ -198,7 +214,7 @@ export function SiteCookiePanel({ site }: { site: string }) {
             size="xs"
             variant="default"
             loading={testMutation.isPending}
-            onClick={() => testMutation.mutate({ path: { site } })}
+            onClick={() => testMutation.mutate(target)}
           >
             {t("siteCookie.testLogin")}
           </Button>
@@ -226,7 +242,7 @@ export function SiteCookiePanel({ site }: { site: string }) {
         </Alert>
       )}
       {hasLoginForm && (
-        <Stack gap={4} data-testid={`site-login-${site}`}>
+        <Stack gap={4} data-testid={`site-login-${site}${account == null ? "" : `-${account}`}`}>
           <Group justify="space-between">
             <Text size="xs" c="dimmed" style={{ flex: 1 }}>
               {t("siteCookie.login.hint")}
@@ -236,7 +252,7 @@ export function SiteCookiePanel({ site }: { site: string }) {
                 size="xs"
                 variant="default"
                 loading={cancelLoginMutation.isPending}
-                onClick={() => cancelLoginMutation.mutate({ path: { site } })}
+                onClick={() => cancelLoginMutation.mutate(target)}
               >
                 {t("siteCookie.login.cancel")}
               </Button>
@@ -245,7 +261,7 @@ export function SiteCookiePanel({ site }: { site: string }) {
                 size="xs"
                 variant="light"
                 loading={startLoginMutation.isPending}
-                onClick={() => startLoginMutation.mutate({ path: { site } })}
+                onClick={() => startLoginMutation.mutate(target)}
               >
                 {t("siteCookie.login.button")}
               </Button>

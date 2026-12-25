@@ -56,6 +56,8 @@ def all_leaf_fields() -> list[str]:
 
 
 _PIPELINE = "tests/media/test_pipeline.py"
+_ACCOUNTS = "tests/net/test_site_accounts.py"
+_ACCOUNT_ROUTES = "tests/api/test_site_account_routes.py"
 _PROXY_POOL = "tests/net/test_proxy_pool.py"
 _SURFSHARK = "tests/net/test_surfshark_exits.py"
 _SURFSHARK_LINE = "tests/net/test_surfshark_line.py"
@@ -331,6 +333,24 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_SURFSHARK}::test_settings_reach_the_line",
         f"{_SURFSHARK_LINE}::test_connects_on_first_use_and_disconnects_when_idle",
     ),
+    "scraping.site_config.*.accounts.*.enabled": (
+        f"{_ACCOUNTS}::test_without_other_accounts_nothing_is_bound",
+        f"{_ACCOUNT_ROUTES}::test_connections_page_has_one_row_per_account",
+    ),
+    "scraping.site_config.*.accounts.*.exits": (
+        f"{_ACCOUNTS}::test_scrapes_alternate_and_never_mix_accounts",
+        f"{_ACCOUNT_ROUTES}::test_login_window_exit_matches_the_scraping_exit",
+    ),
+    "scraping.site_config.*.accounts.*.cookie": (f"{_ACCOUNTS}::test_scrapes_alternate_and_never_mix_accounts",),
+    "scraping.site_config.*.accounts.*.cookie_expires": (f"{_ACCOUNT_ROUTES}::test_import_goes_to_the_chosen_account",),
+    "scraping.site_config.*.accounts.*.login_username": (
+        f"{_ACCOUNT_ROUTES}::test_login_window_uses_the_account_login_exit_and_profile",
+    ),
+    "scraping.site_config.*.accounts.*.login_password": (
+        f"{_ACCOUNT_ROUTES}::test_login_window_uses_the_account_login_exit_and_profile",
+    ),
+    "scraping.site_config.*.accounts.*.hourly_limit": (f"{_ACCOUNTS}::test_budgets_are_counted_per_account",),
+    "scraping.site_config.*.accounts.*.daily_limit": (f"{_ACCOUNTS}::test_budgets_are_counted_per_account",),
     "scraping.site_config.*.exit_region": (f"{_PROXY_POOL}::TestPlanExpansion::test_expansion",),
     "scraping.site_config.*.rate_limit_scope": (
         f"{_PROXY_POOL}::TestWebClientIntegration::test_scope_site_shares_one_limiter_and_scope_exit_splits_per_group",

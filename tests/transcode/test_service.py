@@ -418,7 +418,6 @@ async def test_the_copy_goes_after_upload_when_the_library_has_it(
     if changes:
         await bench.repo.change_transcode_job(row.id or 0, uploaded_at=changes["uploaded_at"])
 
-    bench.service.start()
     if dropped:
         await bench.until(lambda: not output.parent.exists(), "删掉输出文件夹里的那一份")
     await bench.looked()
@@ -461,6 +460,7 @@ async def _replaced(
         media_file_id=media.id,
         replaced_at=datetime(2026, 1, 1, tzinfo=UTC) if replaced else None,
     )
+    bench.service.start()
     return row, output
 
 

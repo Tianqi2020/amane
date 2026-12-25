@@ -90,7 +90,11 @@ def _scheduler(
     hot = SimpleNamespace(
         scraping=SimpleNamespace(content_routes={"censored": ["javlibrary"]}, budget_retry_max_attempts=max_attempts)
     )
-    sessions = SimpleNamespace(sessions=lambda: {"javlibrary": session}, wall_clock=lambda: 0.0)
+    sessions = SimpleNamespace(
+        sessions=lambda: {"javlibrary": session},
+        open_accounts=lambda _site: [session],  # 能不能用由 ``_room`` 再判一次
+        wall_clock=lambda: 0.0,
+    )
     return BudgetRetryScheduler(
         cast("Any", repo),
         cast("Any", lambda: hot),

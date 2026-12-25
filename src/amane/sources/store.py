@@ -18,7 +18,7 @@
 
 写入顺序: 第一层 -> 第二层 -> 主库. ``record_observations`` 一部片的全部观测在一个事务里写完; 写失败只记 error, 不抛 (不挡刮削).
 表结构版本用 ``PRAGMA user_version`` 自管; 会话级单连接, 首次用到才建文件.
-- ``purge_log`` / ``purged_snapshots``: 保留期清理的记录 (清理本身见 ``sources.purge``). 另一条删除路径是「删除弃置片的数据」
+- ``purge_log`` / ``purged_snapshots``: 保留期清理与重复页面记录清理 (``dedupe``) 的记录 (清理本身见 ``sources.purge``). 另一条删除路径是「删除弃置片的数据」
   (``sources.film_delete``, 只删专属这部片的行, 删前写 jsonl 备份).
 - ``resource_fetches``: 图片 / 预告逐个网址的外部观测 (下载结果、被拒的原因、HEAD 核对). 逻辑键 ``(url, method)``: 同网址同方法的新观测追加并取代旧行,
   每个网址最新的一条 GET 和最新的一条 HEAD 各是一条当前行 (保留期清理永不清); HEAD 只是核对, 不顶替带内容哈希的 GET 行. ``method`` 是 ``GET`` / ``HEAD`` / ``PEEK`` (只读文件头取图片尺寸, ``kind = size_probe``, 自成一组, 不取代 GET / HEAD 行); 视频只记地址、大小、类型、哈希, 不存文件. 裁切派生
@@ -46,6 +46,7 @@ import json
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from compression import zstd
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
@@ -205,6 +206,28 @@ def _last_status(pages: Sequence[CapturedPage]) -> int | None:
 
 class StoreClosedError(RuntimeError):
     """来源库已关闭后又被读写."""
+
+
+def _same_but_check_note(row: Mapping[str, Any], obs: SiteObservation) -> bool:
+    """(fork) 与当前行只差 ``same_number_check`` 记号 (它记的是「取的时候知道文件时长」, 不是来源给的内容)."""
+    old = decode_payload(row["payload"])
+    if old.get("same_number_check") == obs.payload.get("same_number_check"):
+        return False
+    return raw_archive.comparable_payload(old) == raw_archive.comparable_payload(obs.payload)
+
+
+@dataclass(frozen=True)
+class SnapshotVersion:
+    """(fork) 来源库里的一行快照 (正文压缩着, 用到才解)."""
+
+    id: int
+    site_key: str
+    payload_sha256: str
+    current: bool
+    blob: bytes
+
+    def payload(self) -> dict[str, Any]:
+        return decode_payload(self.blob)
 
 
 class SourcesStore:
@@ -742,6 +765,30 @@ class SourcesStore:
             )
         return out
 
+    async def movie_snapshot_versions(
+        self, metadata_id: int | None, number: str, *, by_number: bool = True
+    ) -> list[SnapshotVersion]:
+        """(fork) 这部片在来源库的全部快照行 (含已被取代的); 归属口径同 ``current_movie_raw``."""
+        out: dict[int, SnapshotVersion] = {}
+        conn = await self.connection()
+        queries: list[tuple[str, list[Any]]] = []
+        if metadata_id is not None:
+            queries.append(("metadata_id = ?", [metadata_id]))
+        if by_number:
+            numbers = list(dict.fromkeys([number, number.upper()]))
+            marks = ",".join("?" * len(numbers))
+            queries.append((f"subject_key IN ({marks})", numbers))
+        for where, params in queries:
+            async with conn.execute(
+                f"SELECT id, metadata_id, site_key, payload_sha256, payload, superseded_by FROM {SNAPSHOTS} "
+                f"WHERE subject_kind = 'movie' AND {where}",
+                params,
+            ) as cur:
+                for rid, mid, site, sha, blob, superseded in await cur.fetchall():
+                    if mid is None or metadata_id is None or int(mid) == metadata_id:
+                        out[int(rid)] = SnapshotVersion(int(rid), str(site), str(sha), superseded is None, blob)
+        return list(out.values())
+
     async def current_movie_raw(
         self,
         metadata_id: int | None,
@@ -1115,7 +1162,8 @@ class SourcesStore:
                     key = {**base, "site_key": obs.key, "detail_url": detail_url}
                     current = await ao.current_rows(conn, SNAPSHOTS, key)
                     present = [s for s in kept_shas if s]  # 真存进原文库的; 只记元信息的不在其中
-                    if current and current[0]["payload_sha256"] == sha:
+                    if current and (current[0]["payload_sha256"] == sha or _same_but_check_note(current[0], obs)):
+                        sha = str(current[0]["payload_sha256"])  # (fork) 同一份内容记原来的哈希
                         seen_id = await ao.append_row(
                             conn,
                             SNAPSHOT_SEEN,

@@ -1,4 +1,4 @@
-"""第一层来源库的保留期清理: 预览 / 清理、回收包列表、一键还原. 规则见 ``sources/purge.py``."""
+"""第一层来源库的清理: 保留期清理与重复页面记录 (预览 / 执行)、回收包列表、一键还原. 规则见 ``sources/purge.py``."""
 
 from typing import Annotated
 
@@ -30,6 +30,7 @@ from ...sources.purge import (
     PurgeRefused,
     SourcesPurger,
 )
+from ...sources.purge_dedupe import PageDedupeExpectation, PageDedupeReport
 from ...sources.safeopen import DatabaseUnavailable
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.sources import (
@@ -118,6 +119,32 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
         raise _unavailable(exc) from exc
 
 
+@router.post("/duplicate-pages/preview")
+async def preview_duplicate_pages(runtime: RuntimeDep) -> PageDedupeReport:
+    """只读预览重复页面记录 (本机镜像库重查追加、与更早一行完全相同的 ``page_fetches``): 行数、快照数、样例."""
+    try:
+        return await _purger(runtime).preview_page_duplicates()
+    except PurgeError as exc:
+        raise _http(exc) from exc
+    except DatabaseUnavailable as exc:
+        raise _unavailable(exc) from exc
+
+
+@router.post("/duplicate-pages/remove")
+async def remove_duplicate_pages(body: PageDedupeExpectation, runtime: RuntimeDep) -> PageDedupeReport:
+    """清掉重复页面记录: 先打回收包校验无误才删, 之后可在回收包列表里还原.
+
+    要带预览的 ``page_fetches`` / ``ids_digest``; 对不上或测试模式开着 409; 要删的行不满足删除前核对 503. 失败什么都不删.
+    """
+    try:
+        return await _purger(runtime).dedupe_pages(expect=body)
+    except PurgeError as exc:
+        logger.warning("sources duplicate pages removal refused", reason=str(exc))
+        raise _http(exc) from exc
+    except DatabaseUnavailable as exc:
+        raise _unavailable(exc) from exc
+
+
 @router.get("/purges")
 async def list_source_purges(runtime: RuntimeDep, config: ConfigDep) -> SourcesPurgeListResponse:
     days = config.hot.trash.retention_days
@@ -177,7 +204,7 @@ async def backfill_sources(
 
 @router.post("/pages-check", status_code=202)
 async def check_source_pages(repo: RepoDep, config: ConfigDep) -> SourcesPagesCheckResponse:
-    """提交 ``SOURCES_PAGES_CHECK``: 只读核对页面哈希在原文库里有没有正文、当前快照有没有页面 (五类结果见 ``sources/pages_check.py``).
+    """提交 ``SOURCES_PAGES_CHECK``: 只读核对页面哈希在原文库里有没有正文、当前快照有没有页面 (各类结果见 ``sources/pages_check.py``).
 
     只写任务结果, 不改来源库 / 原文库; 已有同类任务在排队或运行时 409.
     """
@@ -255,13 +282,14 @@ async def rescrape_pages_check_items(
     if req.category not in RESCRAPABLE:
         raise HTTPException(status_code=422, detail=f"这一类不用补抓: {req.category}")
     base = req.site.split(":", 1)[0]
-    if runtime.sessions is not None and runtime.sessions.suspension(base) is not None:
+    usable = runtime.sessions is not None and bool(runtime.sessions.open_accounts(base))  # (fork) 多账号站
+    if not usable and runtime.sessions is not None and runtime.sessions.suspension(base) is not None:
         raise HTTPException(
             status_code=409,
             detail=f"{base} 账号被站点临时停用 (恢复时间前不请求, 重新导入 Cookie 无效): 等到期自动恢复",
         )
     session = runtime.sessions.get(base) if runtime.sessions is not None else None
-    if session is not None and session.circuit_open():
+    if not usable and session is not None and session.circuit_open():
         raise HTTPException(status_code=409, detail=f"{base} 登录已失效 (熔断中): 先更新 Cookie 或手动重试")
     store = sources_runtime.get_store()
     if store is None:

@@ -59,11 +59,19 @@ class LoginFacts:
     last_ok_at: float | None
     budget_day: int | None
     budget_day_limit: int | None
+    enabled: bool = True
+    """(fork) 其他账号可以停用."""
+    extra_account: bool = False
+    """(fork) 多账号站的其他账号: 没有登录 cookie 时不会分到刮削, 不是以游客身份访问."""
+    exit_missing: bool = False
+    """(fork) 其他账号选的出口不在代理池里 (或已停用): 不会分到刮削."""
 
 
 def judge_login_site(f: LoginFacts) -> Verdict:
-    if not f.in_use and not f.has_cookie:
+    if not f.enabled or (not f.in_use and not f.has_cookie):
         return Verdict("off", "disabled")
+    if f.exit_missing:
+        return Verdict("warn", "account_exit_missing", paused=True)
     if f.suspended_until is not None and f.suspended_until > f.now:
         return Verdict("warn", "account_suspended", until=f.suspended_until)
     if f.circuit_open:
@@ -76,7 +84,7 @@ def judge_login_site(f: LoginFacts) -> Verdict:
             return Verdict("warn", "anon_wall_cooldown", until=f.anon_paused_until)
         if f.had_cookie_before:
             return Verdict("error", "cookie_missing", paused=True)
-        return Verdict("warn", "guest_mode")
+        return Verdict("warn", "account_unused" if f.extra_account else "guest_mode")
     if f.cookie_all_expired:
         return Verdict("error", "cookie_expired", paused=True)
     if f.last_state == "logged_out":

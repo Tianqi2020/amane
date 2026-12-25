@@ -44,8 +44,11 @@ from ..crawlers.preferred_id import (
 )
 from ..db.models import IdentityResolution, IdentityReviewStatus
 from ..db.raw_archive import payload_sha256
+from ..enums import SiteName
 from ..lineage import runtime as lineage_runtime
+from ..lineage.first_layer import FirstLayer, match_first_layer
 from ..lineage.store import JUDGMENTS, VALUES, VERDICTS
+from ..sources import runtime as sources_runtime
 
 if TYPE_CHECKING:
     from ..crawlers.models import SearchHint
@@ -61,8 +64,6 @@ BASIS_MULTI_SOURCE = "multi_source"
 _DOUBTED_VERDICTS = frozenset({"excluded", "held", "disputed", "demoted"})
 _TRUSTED_VERDICTS = frozenset({"accepted", "released"})
 _OFF_DURATION = frozenset({"near", "far"})
-_DOUBTED_WITNESS = frozenset({"held", "discredited", "vote"})
-"""第二层判定的文件证据结论: 被质疑 (``discredited``)、扣着 (``held``)、来源在投票 (``vote``) 时, 选中的商品本身还没定, 不给偏好."""
 _CLEARED_RESOLUTIONS = frozenset({IdentityResolution.ONLINE, IdentityResolution.RECHECKED})
 _YEAR_KEYS = ("release", "release_physical", "release_digital")
 _YEAR = re.compile(r"(?<!\d)(\d{4})(?!\d)")
@@ -132,6 +133,16 @@ def _snapshot_ok(
     return True
 
 
+def _trusted_online_sites(verdicts: Sequence[Mapping[str, Any]]) -> set[str]:
+    """当前判定里认过身份的网上来源 (站名; 旧 NFO 不是网上来源)."""
+    return {
+        site
+        for verdict in verdicts
+        if verdict.get("verdict") in _TRUSTED_VERDICTS
+        and (site := _base(str(verdict.get("site_key") or ""))) != SiteName.LOCAL_NFO
+    }
+
+
 def verified_content_ids(
     *,
     number: str,
@@ -145,11 +156,10 @@ def verified_content_ids(
     fresh_sites: Collection[str] = (),
     judgment: Mapping[str, Any] | None = None,
     hint: SearchHint | None = None,
+    first_layer: Mapping[str, str] | None = None,
 ) -> dict[str, VerifiedId]:
     """站名 (``r18dev`` / ``dmm``) -> 已核实的 content_id 与依据; 判据见模块说明. 纯函数."""
     if identity_doubted or manual_external_ids or "external_ids" in locked_fields:
-        return {}
-    if judgment is not None and judgment.get("witness_decision") in _DOUBTED_WITNESS:
         return {}
     usable = current_sources(raw)
     by_key = {str(v["site_key"]): v for v in verdicts}
@@ -164,6 +174,7 @@ def verified_content_ids(
         if ck is not None and _base(key) in CID_SITES:
             agreed.setdefault(ck, set()).add(_base(key))
     out: dict[str, VerifiedId] = {}
+    corroborated = len(_trusted_online_sites(verdicts)) >= 2  # 只有一个网上来源时无从核对身份
     for site in sorted(PREFERRED_SITES):
         keys = [k for k in usable if _base(k) == site]
         # 这个站的每份快照都要可用: 有一份被质疑 / 点名重刮 / 与线索冲突, 这个站这次就不给偏好
@@ -185,12 +196,17 @@ def verified_content_ids(
             for k in keys
         ):
             continue
-        by_identity = duration is not None and any(
-            by_key.get(k) is not None
-            and by_key[k].get("verdict") in _TRUSTED_VERDICTS
-            and tight_runtime(by_key[k].get("site_runtime"), duration)
-            and by_key[k].get("payload_sha256") == payload_sha256(usable[k])
-            for k in keys
+        by_identity = (
+            corroborated
+            and duration is not None
+            and any(
+                by_key.get(k) is not None
+                and by_key[k].get("verdict") in _TRUSTED_VERDICTS
+                and tight_runtime(by_key[k].get("site_runtime"), duration)
+                # 第二层记的是第一层原来那份的哈希 (``lineage/first_layer.py``), 旧记录是按 ``raw`` 现算的
+                and by_key[k].get("payload_sha256") in (payload_sha256(usable[k]), (first_layer or {}).get(k))
+                for k in keys
+            )
         )
         value = next((str(usable[k]["external_id"]).strip() for k in keys if usable[k].get("external_id")), cid)
         if is_physical_page(value):
@@ -212,6 +228,7 @@ async def library_preferred_ids(
     bound: MediaFile | None = None,
     copy_seconds: float | None = None,
     video_info: VideoInfoConfig | None = None,
+    pinned: Collection[str] = (),
 ) -> dict[str, str]:
     """库里这部片 (同一条目) 已核实的 content_id: ``{站名: 编号或地址}``, 交给 ``SearchQuery.preferred_ids``.
 
@@ -235,6 +252,13 @@ async def library_preferred_ids(
         task_issues.warn("读已核实的编号 (这次没有版本偏好)", meta.number, exc)  # (fork)
         logger.warning("preferred content_id: lineage unreadable, skipped", metadata_id=meta.id, exc_info=True)
         return {}
+    try:
+        matched = await match_first_layer(
+            sources_runtime.get_store(), meta.raw, metadata_id=meta.id, number=meta.number, by_number=False
+        )
+    except Exception:
+        logger.warning("preferred content_id: sources unreadable", metadata_id=meta.id, exc_info=True)
+        matched = FirstLayer()
     manual = any(row.get("origin") == "manual" for row in values)
     reviews = await repo.list_identity_reviews_of_metadata(meta.id)
     found_ids = verified_content_ids(
@@ -249,7 +273,10 @@ async def library_preferred_ids(
         fresh_sites=fresh_sites,
         judgment=judgment,
         hint=hint,
+        first_layer=matched.resolved,
     )
     # (fork, A1) 以前这里还有「反证复核」: 用旧 NFO 的商品链接当另一方, 判定旧 NFO 那部胜出时把钉住的 cid 换成 NFO 链接里的编号.
     # 旧 NFO 不是可信来源 (用户 2026-12-19), 这段已删; 钉住的编号只由已核实的网上证据决定.
+    if SiteName.DMM in pinned:  # 用户指定了 DMM 的详情页: r18dev (DMM 的镜像) 不再按旧的核实结果钉商品
+        found_ids.pop(SiteName.R18DEV.value, None)
     return {site: verified.content_id for site, verified in found_ids.items()}

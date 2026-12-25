@@ -202,6 +202,15 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `sources.db` 的 `snapshots.superseded_by` 指向取代它的新行. 清理 (purge) 把旧行打包移走后, 链上可能出现指向不存在的行的断头指针; 目前 src 里没有代码按 `superseded_by` 去取目标行. 以后做时间线时, 要能跳过不存在的目标行 (取不到就当链在此处结束), 不能把它当错误.
 
+## 第一层来源库的重复页面记录
+
+r18dev 重查以前每查一次就追加一行 `page_fetches`, 内容没变也追加 (现在只记 `snapshot_seen`). 「数据」页的第一层历史清理弹窗可以清掉这些存量, 只手动执行, 与 `sources` 的设置和保留期无关.
+
+- **算重复** (与写入端同一口径): `origin_kind = 'db'`、有快照和正文哈希、没有截断、`body_stored = 0`, 且与同 (快照, 方法, 网址) 里 id 紧挨在前的那一行在最终网址、状态码、类型、正文哈希、大小、是否截断、来源种类 / 时间 / 版本 / 详情上全部相同 (NULL 与 NULL 相同); 连续相同的一段留第一行, V1 -> V2 -> V1 的第三行保留. `snapshot_seen`、快照与原文不动.
+- **执行**: `sources/purge.py` 的同一套流程 (写入锁、`.part` 包、读回校验、改名、同一事务写 `purge_log` 并删行), `purge_log.action = 'dedupe'`; 回收包同样能还原、按 `trash.retention_days` 到期; 还原时所属快照已经不在的行不插回 (计入 `skipped` 与 `skipped_missing_snapshot`); 还原后预览会再次列出同一批. 测试模式开着时拒绝. 不读第二层.
+- **删前核对**: 打包前、删行前、写记录后的事务里各重算一次; 重复集合变了, 或要删的行带 `superseded_by` / 被别的行指向 / 原文没有保留行引用 / 带 `attempt_id`, 整次中止.
+- **接口**: `POST /sources/duplicate-pages/preview` 与 `POST /sources/duplicate-pages/remove` (带预览的 `page_fetches`、`ids_digest`, 对不上 409).
+
 ## Resource (一等存储, 非缓存)
 
 `Resource.url` UNIQUE, 作**通用 locator key**: 原始外部图用真实外部 URL, 派生裁剪用合成串 `derived:{sha256(src_url)}:crop:{args}`. 手动裁切写入派生 Resource: 海报替换 `poster_urls`, 演员头像前插 `image_urls` 并保留原图; 均**不**修改库路径海报 (ORGANIZE 再复制). (fork) 手动导入的图 (`src/amane/media/user_import.py`) locator 为 `user-import:{sha256}`, `meta.op=user_import` 记原文件名与导入时间: 不按占位判、不被任何清理删掉; 以 MANUAL 前插到字段 (加用户锁, 原值留在后面). 封面 / 海报字段锁着时刮削只用库里首张 (`pipeline.materialize_images` 的 `pin_thumb` / `pin_poster`): 不清洗、不判比例、不换图; 锁着的封面是手动导入的而海报没锁时, 海报一律从它裁. 文件路径相对 `{data_dir}/resources/`, 扩展名取 URL 后缀 (无后缀为 `.bin`, 派生资源由 `ext` 指定); `mime_type` 在入库与就地超分后按内容判定 (见 `src/amane/media/file_type.py::detect_media_type`), 判不出为 `NULL` — 存量行的值可能来自 URL 后缀, 读取方遇 `NULL` 或 `application/octet-stream` 须按内容复核.
@@ -250,7 +259,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 比对键只用于判断「是不是同一个」, 且只在自动写入 (`WriteMode.AUTO`, 刮削) 时用于归一; 手动写入 (PATCH、合并等) 保留用户写的值. 写库期, 片商 / 发行商 / 系列套完规则后若库里没有同名实体、但有同键实体, 改用该实体的名字 (同键多个取影片最多, 再取 id 最小; 沿用名再套一次规则, 被剔除时保留原值); 系列名已是别家片商的系列时写成「名字（片商）」(`db/repos/series_namesakes.py`), 按系列名对照来源快照的地方要用同一文件的 `is_named` 认; 标签逐个同样归并后去重保序, 属于 `parsing/file_info.py::VR_TAGS` 的写法不归并, 同键候选里有 VR 写法时只归到它 (VR 判定要求标签整体等于该词表). 演员在别名唯一命中之后、新建之前按展示名或别名的键唯一命中, 多个命中按歧义处理新建 (只命中展示名的同键重复实体除外: 归到影片最多的, 不再新建第三个); 人工在旧 NFO 字段审核里选定的值 (`resolve_nfo_review`) 同样按键归一, 免得选了 NFO 里的写法就新建同键实体; 名字不含汉字或假名 (纯拉丁字母, 如大小写不同的两个英文名) 时不按键解析.
 
-`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm` / `sougouwiki` / `manual`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone` / `renamed`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `renamed` 是用户手动改演员展示名时留下的标记 (`source=manual`), 不进审核页, 只让 sougouwiki 之后不再改这个展示名. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 整组转待审. 流程见 [task-system.md](task-system.md).
+`FacetDedupReview` (`facet_dedup_reviews`) 记录每一组重名: `names`、`counts` (影片数快照)、`suggested_canonical`、`confidence`、`reason`、`source` (`key` / `rule` / `llm` / `sougouwiki` / `manual`)、`status` (`pending` / `merged` / `rejected` / `auto_merged` / `undone` / `renamed`)、`decided_canonical`, 以及 `affected` (`MergeRecord`: 被并掉的名字、每部影片合并前后的该分类取值、按顺序记下的规则变化 (含入边压缩改写)、演员并入的别名行与被并演员原来的别名、被改名实体的原名), 撤销依据于此. `renamed` 是用户手动改演员展示名时留下的标记 (`source=manual`), 不进审核页, 只让 sougouwiki 之后不再改这个展示名. `rejected` 与 `undone` 的名字集合及其子集不再被查重提出; 新组里有两个以上名字同属某个这样的集合时不自动合并, 进待审前把它们分到不同的组, 只提没定过的部分 (理由里写明哪两个驳回过, `db/repos/declined_split.py`). 只靠简体转换才相同、而原字是不同日文汉字的两个写法 (`嬢` / `娘`、`乾` / `幹`, `utils/name_variant_key.py::distinct_kanji`) 不自动合并, 只提待审. 流程见 [task-system.md](task-system.md).
 
 ### 演员身份与人物元数据
 

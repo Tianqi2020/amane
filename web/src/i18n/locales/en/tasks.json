@@ -771,8 +771,9 @@
         "hash_only_unchanged": "Hash only (content unchanged, normal)",
         "hash_only_orphan": "Hash only (no original at all, can re-fetch)",
         "lost": "Claims a stored original that is missing",
-        "snapshot_no_page_observed": "Live snapshot without page (crawler gap)",
-        "snapshot_no_page_backfill": "Backfilled snapshot without page"
+        "snapshot_no_page_observed": "Live movie snapshot without page (crawler gap)",
+        "snapshot_no_page_backfill": "Backfilled movie snapshot without page",
+        "actor_snapshot_no_page": "Actor snapshot without page (only sources that store pages)"
       },
       "none": "No problems found",
       "withoutStore": "Page store not attached; cannot verify",

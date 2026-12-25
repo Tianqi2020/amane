@@ -35,6 +35,7 @@ from amane.net.site_session import (
     SKIP_DETAILS,
     SessionStore,
     backfill_share_scope,
+    bound_session,
 )
 from amane.observability import SiteOutcomeKind, SiteOutcomeRecord
 from amane.parsing import ContentType
@@ -429,6 +430,27 @@ async def test_login_site_is_held_to_the_share_the_starter_filled(repo: Reposito
     assert sessions.gate("javdb")[0] is None  # 正常刮削不受影响
     assert await queue_online_checks(repo, hot, now=_T0 + timedelta(hours=1), sessions=sessions) == 0
     assert hot.scraping.site_config[SiteName.JAVDB].daily_limit == configured  # 不改站点设置
+
+
+def test_share_is_counted_across_the_accounts_of_a_site(tmp_path: Path) -> None:
+    """份额按站给: 站点配了几个账号时, 哪个账号发的都算在一起, 重启后也接着算."""
+    accounts = {"second": {"cookie": {"_jdb_session": "b"}}}
+    site = {"javdb": {"cookie": {"_jdb_session": "a"}, "accounts": accounts}}
+    configs = _hot(site_config=site).scraping.site_config
+    state = tmp_path / "sessions.json"
+    sessions = SessionStore(state_path=state)
+    sessions.sync(configs, {"javdb": frozenset({"example.test"})})
+    with backfill_share_scope({"javdb": 3}):
+        for key in ("javdb", "javdb@second", "javdb@second"):
+            assert sessions.gate(key)[0] is None
+            token = bound_session.set(key)
+            sessions.record_request("example.test")
+            bound_session.reset(token)
+        assert sessions.backfill_sent("javdb") == 3
+        assert [sessions.gate(key)[0] for key in ("javdb", "javdb@second")] == [BACKFILL_SHARE_DETAIL] * 2
+    again = SessionStore(state_path=state)
+    again.sync(configs, {"javdb": frozenset({"example.test"})})
+    assert again.backfill_sent("javdb") == 3
 
 
 def test_share_used_up_is_not_taken_for_a_site_budget() -> None:

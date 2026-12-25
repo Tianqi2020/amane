@@ -96,6 +96,9 @@ async def test_rescrape_refuses_unrescrapable_category_and_suspended_or_open_cir
         def flush(self) -> None:
             pass
 
+        def open_accounts(self, _site: str) -> list[object]:
+            return []
+
         def suspension(self, site: str) -> float | None:
             return 123.0 if site == "javdb" else None
 

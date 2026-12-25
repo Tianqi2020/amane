@@ -24,15 +24,16 @@ import asyncio
 import time
 from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import structlog
 
+from ..account_keys import split_account_key  # (fork) 多账号
 from ..connections.log import TRIGGER_PAGE, connection_log
-from ..enums import BrowserMode
+from ..enums import BrowserBackendName, BrowserMode
 from ..net.anon_wall import anon_walls
 from ..net.challenge import ChallengeMemory, cookie_signature, pause_bypass
 from ..net.connectivity import ConnectivityOutcome, probe_get
@@ -47,8 +48,17 @@ from ..net.errors import (
     classify_block,
 )
 from ..net.host_exclusive import HostExclusive
+from ..net.proxy_pool import ExitRouter  # (fork)
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
-from ..net.site_session import SessionStore, SiteSession, last_send_seq, probe_active, resolve_suspend_until
+from ..net.site_accounts import NO_BROWSER_DETAIL, AccountPicker  # (fork) 多账号
+from ..net.site_session import (
+    SessionStore,
+    SiteSession,
+    bound_session,
+    last_send_seq,
+    probe_active,
+    resolve_suspend_until,
+)
 from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
 from .queue_clock import queue_wait  # (fork) 任务层让位: 等名额也是排队
 
@@ -60,9 +70,9 @@ if TYPE_CHECKING:
     from curl_cffi.requests.session import HttpMethod
 
     from ..config import SiteConfig
-    from ..enums import BrowserBackendName
     from ..net.browser import BrowserClient, FormPostResult
     from ..net.http import WebClient
+
 
 logger = structlog.get_logger()
 
@@ -162,6 +172,22 @@ _capture_ctx: ContextVar[PageCapture | None] = ContextVar("page_capture", defaul
 
 def current_capture() -> PageCapture | None:
     return _capture_ctx.get()
+
+
+def page_rewinder() -> Callable[[], None]:
+    """(fork) 记下收集器现在有哪些页面; 调用返回的函数就丢掉之后收集的 (多账号站换账号重来: 前一次撞到的停用页不是这部片的原文)."""
+    capture = _capture_ctx.get()
+    if capture is None:
+        return lambda: None
+    pages, search = list(capture.pages), capture.search if isinstance(capture, DetailCollector) else None
+    searched = list(search.pages) if search is not None else []
+
+    def rewind() -> None:
+        capture.pages[:] = pages
+        if search is not None:
+            search.pages[:] = searched
+
+    return rewind
 
 
 @contextmanager
@@ -369,24 +395,50 @@ class HttpClient:
         self._web = web
         self._sessions = sessions
         # 当前有效的 cookie 与登录熔断状态: 配了会话仓库的站点与仓库共享 (服务器下发的新值回写在这里), 否则只是构造时的一份快照.
-        self._session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
+        self._own_session = session or SiteSession(source or "", default_cookies, default_cookie_expires)
         if login_probe is not None and login_probe.login_cookie_names:
-            self._session.login_names = frozenset(login_probe.login_cookie_names)
-        self._warned_expired: set[str] = set()
+            self._own_session.login_names = frozenset(login_probe.login_cookie_names)
+        self._warned_expired: set[tuple[str, str]] = set()
         self._login_probe = login_probe
-        self._warned_logged_out = False
+        self._warned_logged_out: set[str] = set()
         self._cookie_domains = cookie_domains
         self._browser_proxy = browser_proxy
         self._browser = browser
         self._source = source
         self._browser_backend = tuple(browser_backend) if browser_backend else None
         self._browser_timeout = browser_timeout
-        self._policy = RenderPolicy(
+        self._own_policy = RenderPolicy(
             mode=browser_mode,
             memory=browser_required if browser_required is not None else ChallengeMemory(),
             available=lambda: browser is not None and browser.has_usable_backend(browser_backend),
         )
         self._needs_browser = needs_browser
+
+    @property
+    def _session(self) -> SiteSession:
+        """当前有效的会话: 这次刮削绑定了本站的另一个账号 (``net/site_accounts.py``) 时是它的会话, 否则是主账号的. (fork)"""
+        bound = bound_session.get()
+        if bound is not None and self._sessions is not None and split_account_key(bound)[0] == self._source:
+            found = self._sessions.bound(bound)
+            if found is not None:
+                return found
+        return self._own_session
+
+    @property
+    def _policy(self) -> RenderPolicy:
+        """(fork) 绑定了另一个账号时不用浏览器: 浏览器走站点 (主账号) 的代理, 会把这个账号的登录态从别的 IP 发出去."""
+        if self._session is self._own_session:
+            return self._own_policy
+        return replace(self._own_policy, mode=BrowserMode.OFF)
+
+    def account_picker(self) -> AccountPicker | None:
+        """(fork) 本站配了其他账号时, 刮削入口用它选账号 (``crawlers/base.py``); 否则 ``None``."""
+        router = getattr(self._web, "exit_router", None)
+        if self._sessions is None or self._source is None or not isinstance(router, ExitRouter):
+            return None
+        if self._source not in router.account_hosts:
+            return None
+        return AccountPicker(self._source, self._sessions, router)
 
     @property
     def _default_cookies(self) -> dict[str, str]:
@@ -412,7 +464,7 @@ class HttpClient:
     def access_gate(self) -> tuple[str | None, bool]:
         """发请求前的总闸 (账号停用 / 登录熔断 / 请求预算): ``(跳过原因的 detail, 是否是到期后的探测)``, 见 ``SiteSession.gate``."""
         if self._sessions is not None and self._source is not None:
-            detail, probe = self._sessions.gate(self._source)
+            detail, probe = self._sessions.gate(self._session.site)
         else:
             detail, probe = self._session.gate(time.time())
         if probe:
@@ -426,7 +478,7 @@ class HttpClient:
                 self._source
             )  # 匿名登录墙的探测位: 没给出搜索页结论 (详情页 / 超时 / 5xx) 也要还, 否则整站冻结到重启
         if self._sessions is not None and self._source is not None:
-            self._sessions.end_probe(self._source)
+            self._sessions.end_probe(self._session.site)
         else:
             self._session.end_probe()
 
@@ -439,12 +491,12 @@ class HttpClient:
         found = detect_suspension(html, probe)
         if found is None:
             if self._sessions is not None and self._source is not None:
-                self._sessions.confirm_probe(self._source)
+                self._sessions.confirm_probe(self._session.site)
             else:
                 self._session.confirm_probe(time.time(), probe=probe_active.get())
             return
         if self._sessions is not None and self._source is not None:
-            self._sessions.suspend(self._source, found.until)
+            self._sessions.suspend(self._session.site, found.until)
         else:
             now = time.time()
             self._session.suspend(resolve_suspend_until(found.until, now), now)
@@ -457,14 +509,14 @@ class HttpClient:
     def trip_login_circuit(self, detail: str | None = None, *, strong: bool = True, seq: int | None = None) -> None:
         """判定登录失效: 进入熔断并通知界面; 没配登录 cookie 的来源不受影响. 弱信号的规则见 ``SiteSession.trip_login``."""
         if self._sessions is not None and self._source is not None:
-            self._sessions.trip_login(self._source, detail, strong=strong, seq=seq)
+            self._sessions.trip_login(self._session.site, detail, strong=strong, seq=seq)
         else:
             self._session.trip_login(detail, strong=strong, seq=seq)
 
     def note_logged_in(self, seq: int | None = None) -> None:
         """页面显示已登录 (本进程里确认过 cookie 有效)."""
         if self._sessions is not None and self._source is not None:
-            self._sessions.note_logged_in(self._source, seq)
+            self._sessions.note_logged_in(self._session.site, seq)
         else:
             self._session.note_logged_in(seq)
 
@@ -497,7 +549,7 @@ class HttpClient:
             browser_mode=config.use_browser,
             browser_backend=config.browser_backend,
             browser_timeout=self._browser_timeout,
-            browser_required=self._policy.memory,
+            browser_required=self._own_policy.memory,
             needs_browser=needs_browser,
             default_cookies=config.cookie,
             default_cookie_expires=config.cookie_expires,
@@ -534,7 +586,9 @@ class HttpClient:
         默认 cookie 只发给站点域名 (入口地址与 ``base_url`` 的注册域) 及其子域; 其它主机 (图片 CDN、第三方)
         不附加. 没有任何站点域名可依时不限制. 调用方显式传入的 cookie 在站外照发, 但爬虫普遍传 ``cookies=self.cookies``
         (已含配置的值): 站外 URL 上与默认 cookie 同名且同值的项一并剔除, 配置的值不外泄.
+        (fork) 绑定了另一个账号时, 爬虫副本里主账号的值先去掉 (``_drop_primary_copies``), 不让主账号的登录态混进这个账号的请求.
         """
+        cookies = self._drop_primary_copies(cookies)
         if not self._default_cookies:
             stale = self._session.stale
             kept = {k: v for k, v in (cookies or {}).items() if v not in stale.get(k, ())}
@@ -554,6 +608,15 @@ class HttpClient:
         given = {k: v for k, v in given.items() if v not in stale.get(k, ())}
         return {**defaults, **given} or None
 
+    def _drop_primary_copies(self, cookies: Mapping[str, str] | None) -> Mapping[str, str] | None:
+        """(fork) 多账号: 这次刮削绑定的不是主账号时, 去掉调用方 cookie 里等于主账号当前值或旧值的项 (``Crawler.cookies`` 是构造时从主账号设置拷的).
+        不分名字一律去掉: 登录态不只在声明的登录 cookie 里 (如 javdb 的 ``_jdb_session``), 留下任何一项都可能把这个账号的请求变成主账号的.
+        这个账号自己的值由会话补上 (``_default_cookies``)."""
+        session, own = self._session, self._own_session
+        if session is own or not cookies:
+            return cookies
+        return {k: v for k, v in cookies.items() if not (v == own.values.get(k) or v in own.stale.get(k, ()))}
+
     def _cookie_source(self, url: str, cookies: Mapping[str, str] | None) -> Callable[[], dict[str, str] | None]:
         """直连请求的 cookie: 占到并发名额、真正发出前才合并, 取当时的会话值 (排队期间服务器可能又下发了新值)."""
         return lambda: self._merge_cookies(url, cookies)
@@ -570,29 +633,31 @@ class HttpClient:
         state, marker = detect_login_state(html, probe)
         if self._source is not None and state is not LoginState.UNKNOWN:
             connection_log().observe(
-                self._source, TRIGGER_PAGE, str(state), marker
+                self._session.site, TRIGGER_PAGE, str(state), marker
             )  # 状态页: 刮削取到的页面里认出的登录标记
         if state is LoginState.LOGGED_IN:
             self.note_logged_in(seq)
             return
         if state is LoginState.LOGGED_OUT:
             self.trip_login_circuit(f"logged_out:{marker}", strong=False, seq=seq)
-            if self._warned_logged_out:
+            account = self._session.site
+            if account in self._warned_logged_out:
                 return
-            self._warned_logged_out = True
+            self._warned_logged_out.add(account)
             logger.warning(
                 "site cookie configured but page looks logged out",
-                source=self._source,
+                source=account,
                 marker=marker,
                 cookie_names=sorted(self._default_cookies),
             )
 
     def _warn_expired(self, names: frozenset[str]) -> None:
         """每个来源每个 cookie 只警告一次, 日志只含名字."""
-        fresh = names - self._warned_expired
+        account = self._session.site
+        fresh = {name for name in names if (account, name) not in self._warned_expired}
         if fresh:
-            self._warned_expired |= fresh
-            logger.warning("site cookie expired, not sent", source=self._source, cookie_names=sorted(fresh))
+            self._warned_expired |= {(account, name) for name in fresh}
+            logger.warning("site cookie expired, not sent", source=account or None, cookie_names=sorted(fresh))
 
     def _covers(self, url: str) -> bool:
         if not self._cookie_domains:
@@ -804,7 +869,7 @@ class HttpClient:
                     data=data,
                     cookies=self._merge_cookies(url, cookies),
                     timeout=timeout,
-                    proxy=self._browser_proxy,
+                    proxy=self._render_proxy(url),
                     scope=self._scope(
                         url
                     ),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
@@ -877,6 +942,7 @@ class HttpClient:
                     reason=FailureReason.CLOUDFLARE_CHALLENGE,
                 ),
             )
+        skipped = self._skipped_backends(url)
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
         async with self._render_slot(url):
             await self._web.acquire(url)
@@ -891,7 +957,8 @@ class HttpClient:
                     timeout=timeout if timeout is not None else self._browser_timeout,
                     # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
                     network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
-                    proxy=self._browser_proxy,
+                    proxy=self._render_proxy(url),
+                    **skipped,
                 )
         if html is None:
             raise RequestError(
@@ -943,9 +1010,34 @@ class HttpClient:
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
 
+    def _render_proxy(self, url: str) -> str | None:
+        """浏览器取这一页走的代理: 站点代理 (``None`` = 全局代理). (fork) 多账号站走主账号现在的出口: 站点代理可能正是别的账号的出口."""
+        router = getattr(self._web, "exit_router", None)
+        spec = router.bound_exit(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
+        if spec is None:
+            return self._browser_proxy
+        if spec.proxy is None and getattr(
+            self._browser, "has_default_proxy", False
+        ):  # 浏览器不给代理就走默认代理, 不能直连
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
+        return spec.proxy
+
+    def _skipped_backends(self, url: str) -> dict[str, Any]:
+        """(fork) 多账号站不用 bsk: 它是用户自己的浏览器, 不听代理设置, 主账号的 cookie 会从别的线路发出. 返回给 ``get_page`` 的附加参数."""
+        router = getattr(self._web, "exit_router", None)
+        plan = router.plan_for(urlparse(url).hostname) if isinstance(router, ExitRouter) else None
+        if self._browser is None or plan is None or not plan.accounts:
+            return {}
+        if set(self._browser.resolve(self._browser_backend)) <= {BrowserBackendName.BSK}:
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
+        return {"skip": frozenset({BrowserBackendName.BSK})}
+
     @asynccontextmanager
     async def _render_slot(self, url: str) -> AsyncGenerator[None]:
         """渲染占的并发名额 (先过该主机的独占段); 通道对象没有 ``slot`` / ``host_exclusive`` (测试替身) 时不占."""
+        if self._session is not self._own_session:  # (fork) 浏览器走主账号的代理: 别的账号的登录态不能从那里发
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
+        self._render_proxy(url)  # 走不了主账号的出口时不排队
         slot = getattr(self._web, "slot", None)
         manager: Any = slot(url) if callable(slot) else None
         if manager is None or not hasattr(manager, "__aenter__"):

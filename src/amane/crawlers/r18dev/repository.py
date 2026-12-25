@@ -253,6 +253,13 @@ def pick_preferred_row(rows: Sequence[dict], content_id: str) -> tuple[dict, dic
     return row, mono
 
 
+def _shadows_digital(row: dict, rows: Sequence[dict]) -> bool:
+    """(fork) ``row`` 不是配信行, 而候选里有同一部片的配信行."""
+    if row.get("service_code") == "digital":
+        return False
+    return any(other.get("service_code") == "digital" and _same_film(other, row) for other in rows)
+
+
 def year_matched(rows: Sequence[dict], year: int | None) -> bool:
     """``pick_rows`` 会不会按年份选行: 有发行年份相符 (没有就差一年) 的行."""
     if year is None:
@@ -488,7 +495,10 @@ class R18Repository:
         rows = await self.find_video_rows(number)
         if preferred_cid is not None:
             preferred = pick_preferred_row(rows, preferred_cid)
-            if preferred is None:
+            if preferred is not None and _shadows_digital(preferred[0], rows):
+                # (fork) 钉在通販行上配信的信息进不来 (``preferred_id.is_physical_page`` 只认网址, 这里只有 cid): 照常选行
+                logger.debug("preferred row is a physical product, not pinned", number=number, content_id=preferred_cid)
+            elif preferred is None:
                 logger.debug("preferred content_id not among candidates", number=number, content_id=preferred_cid)
             else:
                 heuristic = await self._pick_by_evidence(

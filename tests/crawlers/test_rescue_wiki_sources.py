@@ -298,8 +298,22 @@ def _redirect_page(target: str) -> str:
     return f'<html><body><div class="user-area">リダイレクト：<a href="x">{target}</a></div></body></html>'
 
 
+def _search_url(number: str = NUMBER) -> str:
+    return f"{BASE_SOUGOU}/w/sougouwiki/search?keywords={number}"
+
+
+def _hits(*found: tuple[str, str]) -> str:
+    """站内搜索结果页: (页面地址, 摘要)."""
+    boxes = "".join(
+        f'<div class="body"><h3 class="keyword"><a href="{url}">頁</a></h3><p class="text">{summary}</p></div>'
+        for url, summary in found
+    )
+    return f'<html><body><div class="result-box">{boxes}</div></body></html>'
+
+
 def _sougou(pages: Mapping[str, str | RequestError]) -> tuple[SougouWikiFilmCrawler, list[tuple[str, dict]]]:
-    web, requested = _web(pages)
+    """没给搜索页时, 站内搜索一律没有结果."""
+    web, requested = _web({_search_url(): _hits(), **pages})
     return SougouWikiFilmCrawler(HttpClient(web=web)), requested
 
 
@@ -358,9 +372,11 @@ class TestSougouWikiFilmParsing:
         cell = "<a>試験花子</a>／2人目／<a>試験二郎子</a>　ほか計4名"
         assert parse_table_page(_sub_page(cast_cell=cell)).rows[0].cast == ("試験花子", "試験二郎子")
 
-    @pytest.mark.parametrize("cell", ["[[]]", "?(杏さん)", "？ 計3名"])
+    @pytest.mark.parametrize(
+        "cell", ["[[]]", "?(杏さん)", "？ 計3名", "----", "－－", "&lt;別ページ&gt;", "＜別ページ＞"]
+    )
     def test_unknown_cast_marks_are_not_names(self, cell: str) -> None:
-        # 空的 wiki 链接写法、以「?」开头的「真名不明 (化名 / 人数)」都不是名字.
+        # 空的 wiki 链接写法、以「?」开头的「真名不明 (化名 / 人数)」、横线占位、「<別ページ>」指引都不是名字.
         assert parse_table_page(_sub_page(cast_cell=cell)).rows[0].cast == ()
 
     def test_ordered_mark(self) -> None:
@@ -430,21 +446,21 @@ class TestSougouWikiFilmByLabel:
         with pytest.raises(SourceError) as info:
             await crawler.fetch(_query(publisher=LABEL))
         assert info.value.reason is FailureReason.NOT_FOUND
-        assert len(requested) == 3
+        assert [u for u, _ in requested] == [_label_url(), INDEX_URL, SUB_URL, _search_url()]
 
     @pytest.mark.asyncio
     async def test_no_range_table_gives_up_without_guessing_page_names(self) -> None:
         crawler, requested = _sougou({_label_url(): _label_page(with_ranges=False)})
         with pytest.raises(SourceError):
             await crawler.fetch(_query(publisher=LABEL))
-        assert len(requested) == 1
+        assert [u for u, _ in requested] == [_label_url(), _search_url()]
 
     @pytest.mark.asyncio
     async def test_unencodable_label_is_skipped_without_a_request(self) -> None:
         crawler, requested = _sougou({})
         with pytest.raises(SourceError):
             await crawler.fetch(_query(publisher="😀"))
-        assert requested == []
+        assert [u for u, _ in requested] == [_search_url()]  # 厂牌页不请求, 只剩站内搜索
 
     @pytest.mark.asyncio
     async def test_label_and_range_pages_are_cached(self) -> None:
@@ -566,6 +582,107 @@ class TestSougouWikiFilmByActor:
         film = host_gate.gate_for(client, host_gate.SEESAAWIKI_HOST)
         assert host_gate.gate_for(client, sougouwiki_film.HOST) is film
         assert SougouWikiActorCrawler(client) is not None  # 演员来源与作品来源取的是同一个主机键
+
+
+PAGE = f"{BASE_SOUGOU}/w/sougouwiki/d/%a5%da%a1%bc%a5%b8"
+
+
+class TestSougouWikiFilmBySearch:
+    """不知道演员时的站内搜索 (用户 2026-12-24 定)."""
+
+    @pytest.mark.asyncio
+    async def test_searches_when_no_actor_is_known(self) -> None:
+        crawler, requested = _sougou({_search_url(): _hits((PAGE, "2021/02/19 TSTA-123 テスト")), PAGE: _sub_page()})
+        meta = await crawler.fetch(_query())
+        assert meta is not None and meta.source_url == PAGE
+        assert [a.name for a in meta.actors] == ["試験花子", "試験二郎子"]
+        assert [u for u, _ in requested] == [_search_url(), PAGE]
+
+    @pytest.mark.asyncio
+    async def test_known_actor_never_searches(self) -> None:
+        url = _label_url("試験花子")
+        crawler, requested = _sougou({url: _not_found(url)})
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert [u for u, _ in requested] == [url]
+
+    @pytest.mark.asyncio
+    async def test_label_page_with_cast_never_searches(self) -> None:
+        crawler, requested = _sougou({_label_url(): _label_page(), SUB_URL: _sub_page()})
+        assert await crawler.fetch(_query(publisher=LABEL)) is not None
+        assert _search_url() not in [u for u, _ in requested]
+
+    @pytest.mark.asyncio
+    async def test_text_match_of_another_number_is_not_a_hit(self) -> None:
+        # 站内搜索按文字匹配 (搜 JAN-005 会带出 bejan005): 摘要里直接写着本番号的页面先开, 页面条目的番号相同才算命中.
+        longer, wider = f"{PAGE}1", f"{PAGE}2"
+        crawler, requested = _sougou(
+            {
+                _search_url(): _hits((longer, "雑誌 betsta123 掲載"), (wider, "TSTA-1234"), (PAGE, "tsta00123")),
+                PAGE: _sub_page(number_cell="TSTA-125"),
+                longer: _sub_page(number_cell="BETSTA-123"),
+                wider: _sub_page(number_cell="TSTA-1234"),
+            }
+        )
+        with pytest.raises(SourceError) as info:
+            await crawler.fetch(_query())
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert [u for u, _ in requested] == [_search_url(), PAGE, longer, wider]
+
+    @pytest.mark.asyncio
+    async def test_page_without_cast_is_passed_over_for_one_that_has_it(self) -> None:
+        first = f"{PAGE}1"
+        crawler, _ = _sougou(
+            {
+                _search_url(): _hits((first, "TSTA-123"), (PAGE, "TSTA-123")),
+                first: _sub_page(cast_cell="----"),
+                PAGE: _sub_page(),
+            }
+        )
+        meta = await crawler.fetch(_query())
+        assert meta is not None and meta.source_url == PAGE and len(meta.actors) == 2
+
+    @pytest.mark.asyncio
+    async def test_row_without_cast_still_gives_title_and_date(self) -> None:
+        crawler, _ = _sougou({_search_url(): _hits((PAGE, "TSTA-123")), PAGE: _sub_page(cast_cell="?")})
+        meta = await crawler.fetch(_query())
+        assert meta is not None and meta.actors == [] and meta.release == "2021-02-19" and meta.source_url == PAGE
+
+    @pytest.mark.asyncio
+    async def test_label_row_is_kept_when_the_search_adds_no_cast(self) -> None:
+        crawler, _ = _sougou(
+            {
+                _label_url(): _label_page(),
+                SUB_URL: _sub_page(cast_cell="?"),
+                _search_url(): _hits((PAGE, "TSTA-123")),
+                PAGE: _sub_page(cast_cell="?"),
+            }
+        )
+        meta = await crawler.fetch(_query(publisher=LABEL))
+        assert meta is not None and meta.source_url == SUB_URL
+
+    @pytest.mark.asyncio
+    async def test_page_owner_is_not_taken_when_the_entry_names_nobody(self) -> None:
+        # 演员页的条目没写「出演者」: 不拿页面主人充数.
+        page = _actor_page(entries="2021/02/19 TSTA-123<br />テスト作品の標題<br />")
+        crawler, _ = _sougou({_search_url(): _hits((PAGE, "TSTA-123")), PAGE: page})
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query())
+
+    @pytest.mark.asyncio
+    async def test_actor_page_entry_with_cast_is_a_hit(self) -> None:
+        crawler, _ = _sougou({_search_url(): _hits((PAGE, "TSTA-123")), PAGE: _actor_page()})
+        meta = await crawler.fetch(_query())
+        assert meta is not None and [a.name for a in meta.actors] == ["試験花子", "試験二郎子"]
+
+    @pytest.mark.asyncio
+    async def test_at_most_five_result_pages(self) -> None:
+        found = [(f"{PAGE}{n}", "TSTA-123") for n in range(8)]
+        pages = {url: _sub_page(number_cell="TSTA-999") for url, _ in found}
+        crawler, requested = _sougou({_search_url(): _hits(*found), **pages})
+        with pytest.raises(SourceError):
+            await crawler.fetch(_query())
+        assert len(requested) == sougouwiki_film.SEARCH_REQUESTS == 6
 
 
 # ---------------------------------------------------------------------------------------------------------------------

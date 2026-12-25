@@ -6,9 +6,10 @@ from fastapi import APIRouter, HTTPException
 from ...config.manager import ReleaseVersionCategory
 from ...db.models import Metadata
 from ...enums import MetadataField
-from ...lineage.store import payload_sha256
+from ...lineage.first_layer import snapshot_sha
 from ...release_version.detect import KIND_LABELS, SERVICE_LABELS, Detection, FileFacts, detect, runtime_product
 from ...release_version.service import load_file_facts
+from ...sources import runtime as sources_runtime
 from ..deps import ConfigDep, RepoDep
 from ..models.release_versions import ReleaseVersionChoiceRequest, ReleaseVersionInfo, ReleaseVersionProductItem
 
@@ -87,13 +88,12 @@ async def set_release_version(
     if product is not None and (
         product.runtime != meta.runtime or (meta.field_sources or {}).get(MetadataField.RUNTIME) != product.key
     ):
-        snapshot = (meta.raw or {}).get(product.key)
         updated = await repo.choose_field_source(
             metadata_id,
             MetadataField.RUNTIME,
             product.key,
             product.runtime,
-            payload_sha256=payload_sha256(snapshot) if isinstance(snapshot, dict) else None,
+            payload_sha256=await snapshot_sha(sources_runtime.get_store(), meta, product.key),
             keep_locked=True,
         )
         meta = updated or meta

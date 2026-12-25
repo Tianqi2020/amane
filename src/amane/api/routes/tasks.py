@@ -694,7 +694,9 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config:
                     task_type,
                     payloads,
                     group_id=group_id,
-                    priority=interactive_priority(config.hot, task_type, len(payloads)),  # (fork) 交互任务提档
+                    priority=max(  # (fork) 同单个提交: 管理类高一级与交互任务提档取较大值
+                        submission_priority(task_type), interactive_priority(config.hot, task_type, len(payloads))
+                    ),
                 )
             )
     task_ids: list[int] = []

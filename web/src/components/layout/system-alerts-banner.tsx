@@ -95,7 +95,9 @@ export function SystemAlertsBanner() {
             <AlertActions
               alert={alert}
               retrying={retry.isPending}
-              onRetry={(site) => retry.mutate({ path: { site } })}
+              onRetry={(site, account) =>
+                retry.mutate(account ? { path: { site }, query: { account } } : { path: { site } })
+              }
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
               onDismiss={() => dismissOps.mutate({})}
@@ -131,8 +133,14 @@ function suspendedUntil(alert: SystemAlertResponse): string {
   return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000).toLocaleString() : "";
 }
 
+/** (fork) 站点名; 其他账号带上账号名. */
+function siteLabel(alert: SystemAlertResponse): string {
+  const { site = "", account } = alert.params;
+  return account ? `${site} · ${account}` : site;
+}
+
 function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
-  const site = alert.params.site ?? "";
+  const site = siteLabel(alert);
   if (alert.code === "background_failure") return alert.params.title ?? ""; // (fork)
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.title", { site });
   if (alert.code === "site_account_suspended") {
@@ -188,7 +196,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
 }
 
 function alertBody(t: CommonT, alert: SystemAlertResponse): string {
-  const site = alert.params.site ?? "";
+  const site = siteLabel(alert);
   if (alert.code === "background_failure") {
     // (fork)
     return t("systemAlerts.backgroundFailure.body", {
@@ -289,7 +297,7 @@ function AlertActions({
 }: {
   alert: SystemAlertResponse;
   retrying: boolean;
-  onRetry: (site: string) => void;
+  onRetry: (site: string, account: string | undefined) => void;
   opening: boolean;
   onOpenWindow: (site: string) => void;
   onDismiss: () => void;
@@ -394,7 +402,7 @@ function AlertActions({
         variant="white"
         c="red"
         loading={retrying}
-        onClick={() => onRetry(alert.params.site ?? "")}
+        onClick={() => onRetry(alert.params.site ?? "", alert.params.account)}
       >
         {t("systemAlerts.retry")}
       </Button>

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 
 import structlog
 
+from ..account_keys import split_account_key  # (fork) 多账号
 from ..events import Event, EventType
 from ..net.backends import BROWSER_EXTRA_FIX, missing_browser_packages
 
@@ -133,13 +134,19 @@ def broadcast_changes(board: AlertBoard, bus: EventBus) -> None:
     board.on_change = announce
 
 
+def _site_params(key: str) -> dict[str, str]:
+    """(fork) 会话键拆成告警参数: 多账号站的其他账号另带账号名."""
+    site, account = split_account_key(key)
+    return {"site": site, "account": account} if account is not None else {"site": site}
+
+
 def login_state_listener(board: AlertBoard) -> Callable[[str, bool], None]:
     """``SessionStore.on_login_state`` 的实现: 站点登录失效时登记告警, 解除时清掉."""
 
     def listen(site: str, lost: bool) -> None:
         key = f"{CODE_SITE_LOGIN_LOST}:{site}"
         if lost:
-            board.raise_alert(key, CODE_SITE_LOGIN_LOST, "error", site=site)
+            board.raise_alert(key, CODE_SITE_LOGIN_LOST, "error", **_site_params(site))
         else:
             board.clear(key)
 
@@ -177,7 +184,7 @@ def suspension_listener(board: AlertBoard) -> Callable[[str, float | None], None
     def listen(site: str, until: float | None) -> None:
         key = f"{CODE_SITE_ACCOUNT_SUSPENDED}:{site}"
         if until is not None:
-            board.raise_alert(key, CODE_SITE_ACCOUNT_SUSPENDED, "error", site=site, until=str(int(until)))
+            board.raise_alert(key, CODE_SITE_ACCOUNT_SUSPENDED, "error", **_site_params(site), until=str(int(until)))
         else:
             board.clear(key)
 

@@ -1,13 +1,14 @@
 """页面原文对账 (只读): ``page_fetches`` / ``snapshots`` 里记着的页面哈希, 在详情页原文库里是不是真有正文.
 
 ``seen`` 行内容没变时只记哈希、不存正文 (``_store_pages(keep_body=False)``), 同一份内容早先的正文已经在库里: 这是设计如此,
-``page_fetches.body_stored`` 区分「已存正文」与「只有哈希」. 五类结果:
+``page_fetches.body_stored`` 区分「已存正文」与「只有哈希」. 六类结果:
 
 - ``hash_only_unchanged``: ``seen`` 行只有哈希 (原文库里没有这个哈希), 且同一快照有存过正文的页 -> 正常;
 - ``hash_only_orphan``: 只有哈希, 同一快照一份正文都没有 -> 可以补抓;
 - ``lost``: 声称存了 (``body_stored = 1``, 或快照 / seen / 尝试的 ``page_shas`` 列出) 的哈希, 原文库里却没有 -> 真丢失, 应为 0;
-- ``snapshot_no_page_backfill``: 当前快照没有任何页面, 且是回填行 (``time_basis`` 不是 ``observed``);
-- ``snapshot_no_page_observed``: 当前快照没有任何页面, 且是实时观测 -> 爬虫漏洞.
+- ``snapshot_no_page_backfill``: 当前影片快照没有任何页面, 且是回填行 (``time_basis`` 不是 ``observed``);
+- ``snapshot_no_page_observed``: 当前影片快照没有任何页面, 且是实时观测 -> 爬虫漏洞;
+- ``actor_snapshot_no_page``: 当前演员快照没有任何页面, 且它的来源声明要存页面 (``ACTOR_PAGE_SITES``). 其它演员来源按设计不存页面, 不算缺口.
 
 r18dev (镜像库页) 与旧 NFO (文件页) 的快照不在「没有页面」之列单独算 (它们各有自己的来源页, 由别的回填补).
 """
@@ -35,13 +36,17 @@ HASH_ONLY_ORPHAN: Final = "hash_only_orphan"
 LOST: Final = "lost"
 SNAPSHOT_NO_PAGE_BACKFILL: Final = "snapshot_no_page_backfill"
 SNAPSHOT_NO_PAGE_OBSERVED: Final = "snapshot_no_page_observed"
+ACTOR_SNAPSHOT_NO_PAGE: Final = "actor_snapshot_no_page"
 CATEGORIES: Final = (
     HASH_ONLY_UNCHANGED,
     HASH_ONLY_ORPHAN,
     LOST,
     SNAPSHOT_NO_PAGE_BACKFILL,
     SNAPSHOT_NO_PAGE_OBSERVED,
+    ACTOR_SNAPSHOT_NO_PAGE,
 )
+ACTOR_PAGE_SITES: Final = ("minnano",)
+"""会存演员页原文的演员来源 (有详情阶段截取, 见 ``handlers/actor_scrape.py``)."""
 NO_PAGE_SKIPPED_SITES: Final = ("r18dev", "local_nfo")
 RESCRAPABLE: Final = (HASH_ONLY_ORPHAN, LOST, SNAPSHOT_NO_PAGE_BACKFILL, SNAPSHOT_NO_PAGE_OBSERVED)
 """可以按站补抓的类别 (``hash_only_unchanged`` 正常, 不用补)."""
@@ -245,6 +250,11 @@ async def _check_with(
         f"AND NOT EXISTS (SELECT 1 FROM {PAGE_FETCHES} p JOIN {SNAPSHOT_SEEN} e ON e.id = p.seen_id WHERE e.snapshot_id = s.id)"
     ) as cur:
         for snapshot_id, site_key, kind, subject, metadata_id, basis in await cur.fetchall():
-            which = SNAPSHOT_NO_PAGE_OBSERVED if basis == "observed" else SNAPSHOT_NO_PAGE_BACKFILL
+            if kind == "actor":  # 演员与影片分开计
+                if site_key.split(":", 1)[0] not in ACTOR_PAGE_SITES:
+                    continue
+                which = ACTOR_SNAPSHOT_NO_PAGE
+            else:
+                which = SNAPSHOT_NO_PAGE_OBSERVED if basis == "observed" else SNAPSHOT_NO_PAGE_BACKFILL
             item = PageCheckItem(which, site_key, kind, subject, int(snapshot_id), metadata_id)
             report.add(item, keep=keep(item))

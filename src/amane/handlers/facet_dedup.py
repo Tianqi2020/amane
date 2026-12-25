@@ -58,6 +58,7 @@ from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..crawlers.priority_lock import fetch_as_actor
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft, FacetProfile
+from ..db.repos.declined_split import split_declined  # (fork)
 from ..db.repos.director_align import write_key
 from ..db.repository import Repository
 from ..enums import Language, MetadataField, SiteName
@@ -68,7 +69,7 @@ from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana, match_key, strip_custom_marker
-from ..utils.name_variant_key import TAIL_PUNCT, decor_key, loose_key, near_pairs, variant_key
+from ..utils.name_variant_key import TAIL_PUNCT, decor_key, distinct_kanji, loose_key, near_pairs, variant_key
 from ..utils.name_variants import (
     Reading,
     ReadingSource,
@@ -900,6 +901,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
         (fork) 涉及 0 部影片的名字的待审不出 (演员除外: 没有影片的演员可能有资料): 空条目没有可合并、可判的, 由空条目清理删掉
         (``db/repos/orphans.py``); 出了卡反倒让它一直留着."""
+        declined = await self._repo.list_facet_dedup_declined(run.kind)  # (fork) 驳回过的一对不能又凑在一组里
+        run.pending = [
+            (part, {name: counts[name] for name in part.names if name in counts})
+            for draft, counts in run.pending
+            for part in split_declined(draft, declined)
+        ]
         if run.kind is not FacetKind.ACTOR:
             run.pending = [(draft, counts) for draft, counts in run.pending if not _names_empty(draft.names, counts)]
         if run.unattended:
@@ -1792,7 +1799,19 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     ) -> list[FacetDedupEntity]:
         return _ranked(entities, hint, kind=kind, glyph_target=self._glyph_target)
 
+    async def _hold_distinct_kanji(self, run: _Run, draft: FacetGroupDraft) -> bool:
+        """(fork) 组里有两个写法只靠简体转换才相同而原字是不同的日文汉字: 不自动合并, 改进待审."""
+        if not any(distinct_kanji(a, b) for a, b in combinations(draft.names, 2)):
+            return False
+        counts = {e.name: e.count for e in await self._live(run) if e.name in draft.names}
+        note = "原字是不同的日文汉字 (简体化后才相同), 需要人工确认"
+        held = draft.model_copy(update={"reason": f"{draft.reason}; {note}" if draft.reason else note})
+        run.pending.append((held, counts))
+        return True
+
     async def _auto_merge(self, run: _Run, draft: FacetGroupDraft, canonical: str) -> bool:
+        if await self._hold_distinct_kanji(run, draft):
+            return False
         merged = await self._repo.merge_facet_group(
             run.kind, draft.names, canonical, review=(draft, FacetDedupStatus.AUTO_MERGED)
         )

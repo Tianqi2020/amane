@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { useTranslation } from "react-i18next";
 import { UnsavedChangesBar } from "@/components/common/unsaved-changes-bar";
 import { isRecord } from "@/lib/utils";
-import { encodeFormBody } from "./encode";
+import { encodeFormBody, markRemovedEntries } from "./encode";
 import { FieldRouter } from "./fields";
 import { ServerErrorsContext } from "./fields/server-errors";
 import { focusWithin, useSettingsFocus } from "@/components/settings-layout/settings-focus"; // (fork)
@@ -290,6 +290,9 @@ export function SchemaForm({
 
   const [savedBaseline, setSavedBaseline] = useState<Record<string, unknown> | null>(null);
   const effectiveBaseline = savedBaseline ?? baseline;
+  // (fork) 表单现在的内容取自哪一份服务端值. 改过没保存时, 之后到达的服务端值不进表单; 判断「哪些条目是用户删的」只能对照这一份,
+  // 否则别处刚加的条目会被当成删掉的.
+  const adoptedRef = useRef(baseline);
 
   const form = useForm({
     defaultValues,
@@ -305,7 +308,7 @@ export function SchemaForm({
       const patch: Record<string, unknown> = {};
       for (const [field, val] of Object.entries(encoded)) {
         if (!deepEqual(val, effectiveBaseline[field])) {
-          patch[field] = val;
+          patch[field] = markRemovedEntries(properties[field], adoptedRef.current[field], val); // (fork)
         }
       }
       if (Object.keys(patch).length > 0) {
@@ -335,6 +338,7 @@ export function SchemaForm({
     const submitted = submittedRef.current;
     if (savedAt == null || submitted == null) return;
     submittedRef.current = null;
+    adoptedRef.current = submitted;
     if (deepEqual(currentEncoded(), submitted)) applySavedBaseline(submitted);
   }, [savedAt, currentEncoded, applySavedBaseline]);
   useEffect(() => {
@@ -343,6 +347,9 @@ export function SchemaForm({
     if (deepEqual(currentEncoded(), prev)) form.reset(defaultValues);
     applySavedBaseline(null);
   }, [defaultValues, currentEncoded, form, applySavedBaseline]);
+  useEffect(() => {
+    if (deepEqual(currentEncoded(), baseline)) adoptedRef.current = baseline;
+  }, [baseline, currentEncoded]);
 
   // 服务端逐字段错误: 只用来显示 (经 context 交给字段), 不写进表单校验, 不会锁住保存按钮;
   // 表单里任何一个值变了就整体清掉 (错误是针对上一次提交的内容).
@@ -360,7 +367,8 @@ export function SchemaForm({
   const handleReset = useCallback(() => {
     applySavedBaseline(null); // (fork) 放弃更改回到服务端的值, 不再用保存时的基准
     form.reset(defaultValues);
-  }, [form, defaultValues, applySavedBaseline]);
+    adoptedRef.current = baseline;
+  }, [form, defaultValues, baseline, applySavedBaseline]);
 
   const primaryLabel =
     submitLabel ??

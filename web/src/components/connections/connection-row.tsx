@@ -82,6 +82,7 @@ function NameCell({ item }: { item: ConnectionItem }) {
     <Stack gap={0} style={{ minWidth: 0 }}>
       <Text size="sm" fw={600} style={{ whiteSpace: "nowrap" }}>
         {t(`name.${item.name}` as never, { defaultValue: item.name })}
+        {item.account != null && ` · ${item.account}`}
       </Text>
       <Text size="xs" c="dimmed">
         {sub}
@@ -376,7 +377,9 @@ export function ConnectionRow({
           <Collapse expanded={open}>
             <Stack gap="sm" p="md" bg="var(--mantine-color-default-hover)">
               <ChecksPanel item={item} />
-              {hasCookiePanel && showImport && <SiteCookiePanel site={item.name} />}
+              {hasCookiePanel && showImport && (
+                <SiteCookiePanel site={item.name} account={item.account} />
+              )}
               {editor !== null && editorMounted && (
                 <Box style={{ display: showEditor ? undefined : "none", maxWidth: 760 }}>
                   {editor}

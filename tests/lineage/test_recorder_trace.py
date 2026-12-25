@@ -372,3 +372,30 @@ async def test_child_metadata_id_backfilled_on_open(tmp_path: Path) -> None:
         rows = await (await conn2.execute(f"SELECT metadata_id FROM {table} WHERE judgment_id = ?", (jid,))).fetchall()
         assert rows and all(r[0] == 9 for r in rows), table
     await s2.close()
+
+
+@pytest.mark.asyncio
+async def test_grouped_rows_find_their_verdict_by_the_group_key(store: LineageStore) -> None:
+    """r18dev 的剧照 / 外部编号: 来源列是站名, 逐站结论的键带语言, 要按分组键对."""
+    key = "r18dev:zh_cn"
+    good = _snap("good", 120, poster="https://img.example/good.jpg", external_id="abc001")
+    values: dict[str, Any] = {"external_ids": {key: "abc001"}, "extrafanart_urls": {key: ["https://img.example/e.jpg"]}}
+
+    async def scrape(raw: dict[str, Any]) -> None:
+        meta = _meta(raw)
+        vars(meta).update(values)
+        await record_scrape(
+            store, meta=meta, result=_result(), snapshots=raw, task_id=1, media_file_id=None, file_duration=None
+        )
+
+    await scrape({"siteA": good, key: good})
+    await scrape({"siteA": good, key: {**good, "_identity": {"state": "excluded", "at": "t"}}})
+    fields = ["external_ids", "extrafanart_urls"]
+    current = await trace(store, TraceQuery(verdicts=["excluded"], fields=fields))
+    assert sorted(r.field for r in current.rows) == fields
+    assert current.suspect_sites == {"ABC-001": ["r18dev"]}
+    affected = await trace(store, TraceQuery(ever_affected=True, fields=fields))
+    assert len(affected.rows) == 4  # 旧的两行: 同一份快照后来被判为另一部
+    assert all("excluded" in r.later_verdicts for r in affected.rows)
+    issues = await selfcheck(store, [{"number": "ABC-001", "lineage_judgment_id": 2, **values}])
+    assert {i.field for i in issues if i.kind == "barred_source"} == set(fields)

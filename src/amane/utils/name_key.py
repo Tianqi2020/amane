@@ -36,6 +36,11 @@ def _drop_deleted(text: str) -> str:
     return "".join(ch for ch in text if ch not in _DELETED and not ch.isspace() and not _invisible(ch))
 
 
+def strip_unimportant(text: str) -> str:
+    """(fork) 去掉不参与比对的字符并统一括号, 不做简体转换."""
+    return _drop_deleted(text).translate(_BRACKETS)
+
+
 def _once(text: str) -> str:
     # 删除两次: NFKC 会把全角 / 半角形式换成上面的字符, 兼容分解也会产生新的空白与标记.
     text = _drop_deleted(unicodedata.normalize("NFKC", _drop_deleted(text))).casefold()

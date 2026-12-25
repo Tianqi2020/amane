@@ -75,6 +75,8 @@ export interface AmaneArrayExtensions extends AmaneBaseExtensions {
   "x-ordered"?: boolean;
   /** (fork) 出口选择器 (x-widget: "ProxyExitPicker"): 在这些 dict key 下只能选一个出口, 不提供「池里全部可用出口」(账号站一个账号固定一个出口) */
   "x-single-keys"?: string[];
+  /** (fork) 出口选择器: 不论在哪个 key 下都只能选一个 (其他账号各自固定的出口) */
+  "x-single"?: boolean;
   /** 固定高度滚动, 不自由换行铺开. */
   "x-long"?: boolean;
 }
