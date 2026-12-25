@@ -289,7 +289,7 @@ async def current_plan(
     repo: Repository,
     cfg: Cloud115Config,
     films: Mapping[str, Sequence[LibraryFilm]],
-    compilation_kinds: Collection[CompilationKind] = (CompilationKind.SELECTION,),
+    compilation_kinds: Collection[CompilationKind] = tuple(CompilationKind),
 ) -> Plan:
     """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
     return await asyncio.to_thread(
