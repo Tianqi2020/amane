@@ -50,6 +50,8 @@ DISK_READERS: dict[str, str] = {
 
 # 二、用 local_nfo 这个来源键 / 常量
 KEY_USERS: dict[str, str] = {
+    "aggregate/barred.py": "排除: 找「被判为另一部片的站供过的图片」时, 旧 NFO 快照不当作还在用的来源",
+    "handlers/preferred_content_id.py": "排除: 数认过身份的网上来源时不算旧 NFO",
     "handlers/online_check.py": "被排除: 列能给某一项的站时不含旧 NFO",
     "handlers/legacy_nfo.py": "兜底: 网上没有值时取旧 NFO 的值 (fill_missing)",
     "handlers/scrape.py": "兜底 + 导入记录: 兜底入口与 local_nfo 快照的存取",

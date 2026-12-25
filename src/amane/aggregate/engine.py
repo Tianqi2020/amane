@@ -3690,6 +3690,7 @@ async def _fetch_one(
             # (fork) 旧代码只取第一条留下的快照, 有可能是同号另一部片的迹象: 先重新请求一次按证据挑 (请求不到才退回旧快照).
             current().info("site snapshot not picked by file duration, refetching", site=site, lang=lang)
             retry_first = True
+            q.preferred_ids = _without_preference(q.preferred_ids, site)  # (fork) 钉住库里那一版就等于没重挑
 
     if cached and site in _FRESH_SITES.get():
         # 点名重刮 (fresh_sites) 的站: 先请求新的, 请求成功才替换旧快照; 请求失败 (取不到 / 被盾 / 超时) 退回旧快照并记
@@ -3828,6 +3829,7 @@ async def _fetch_one(
         query.file_duration is not None
         and getattr(crawler, "picks_by_file_evidence", False)
         and not normalized.same_number_check
+        and not _took_preference(q.preferred_ids, site, normalized)  # (fork) 钉选得来的没有按证据挑过
     ):
         # (fork) 知道文件时长、来源按证据挑过同号的哪一部: 快照记下, 缓存模式据此不再重新请求 (见 aggregate/same_number_cache).
         normalized.same_number_check = same_number_check_note(query.file_duration)
@@ -3851,6 +3853,21 @@ async def _fetch_one(
             )
         )
     return node, normalized
+
+
+def _without_preference(preferred: dict[str, str] | None, site: str) -> dict[str, str] | None:
+    """(fork) 去掉这个站的「库里已核实编号」偏好."""
+    return {name: value for name, value in (preferred or {}).items() if name != site} or None
+
+
+def _took_preference(preferred: Mapping[str, str] | None, site: str, found: MediaMetadata) -> bool:
+    """(fork) 这次结果就是偏好指的那一个商品 (编号原样相同, 不忽略补零: r18 的通販与配信只差补零)."""
+    wanted = (preferred or {}).get(site)
+    if wanted is None:
+        return False
+    if "://" in wanted:
+        return same_product(found.external_id, wanted)
+    return str(found.external_id or "").strip().lower() == wanted.strip().lower()
 
 
 def _http_page_url(pages: Sequence[CapturedPage]) -> str | None:

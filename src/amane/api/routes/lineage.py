@@ -14,15 +14,17 @@ from ...db.repository import Repository
 from ...enums import MetadataField
 from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
+from ...lineage.first_layer import snapshot_sha  # (fork)
 from ...lineage.recorder import BARRED_STATES, site_state
 from ...lineage.rule_changes import rule_change_statuses
 from ...lineage.site_gaps import GAP_STATES, list_site_gaps
-from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS, payload_sha256
+from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS
 from ...lineage.trace import TraceQuery, selfcheck, trace
 from ...parsing import ContentType
 from ...release_version.detect import usable_snapshots
 from ...release_version.service import load_file_facts
 from ...scheduler.interactive import interactive_priority
+from ...sources import runtime as sources_runtime  # (fork)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.lineage import (
     GapState,
@@ -152,6 +154,7 @@ async def lineage_rule_changes(repo: RepoDep, runtime: RuntimeDep) -> RuleChange
                 note=s.change.note,
                 total=s.total,
                 pending=s.pending,
+                paused=s.paused,
             )
             for s in statuses
         ]
@@ -275,7 +278,7 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
             value = json.loads(raw) if raw is not None else None
         except ValueError:
             value = raw
-        verdict = verdict_of.get(row["source_key"] or "")
+        verdict = verdict_of.get(row["item_group"] or row["source_key"] or "")
         fields.append(
             LineageFieldSource(
                 field=row["field"],
@@ -425,7 +428,7 @@ async def lineage_choose_source(
         MetadataField(req.field),
         req.site,
         value,
-        payload_sha256=payload_sha256(snapshot),
+        payload_sha256=await snapshot_sha(sources_runtime.get_store(), meta, req.site),
         keep_locked=req.keep_locked,
     )
     if updated is None:

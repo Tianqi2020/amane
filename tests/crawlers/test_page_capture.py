@@ -25,7 +25,16 @@ from amane.crawlers.sites.sougouwiki_film import SougouWikiFilmCrawler, clear_ca
 from amane.enums import BrowserBackendName, BrowserMode
 from amane.net.errors import SourceError
 from amane.net.http import RateLimiters, WebClient
-from tests.crawlers.test_rescue_wiki_sources import LABEL, SUB_URL, _label_page, _label_url, _query, _sub_page
+from tests.crawlers.test_rescue_wiki_sources import (
+    LABEL,
+    SUB_URL,
+    _hits,
+    _label_page,
+    _label_url,
+    _query,
+    _search_url,
+    _sub_page,
+)
 
 
 class _Resp:
@@ -398,7 +407,7 @@ async def test_sougouwiki_film_keeps_only_the_page_that_hit() -> None:
 
 @pytest.mark.asyncio
 async def test_sougouwiki_film_miss_keeps_no_pages() -> None:
-    web = _wiki_web({_label_url(LABEL): _label_page(with_ranges=False)})
+    web = _wiki_web({_label_url(LABEL): _label_page(with_ranges=False), _search_url(): _hits()})
     crawler = SougouWikiFilmCrawler(HttpClient(web=web, browser_mode=BrowserMode.OFF))
     with collect_details() as capture, pytest.raises(SourceError):
         await crawler.fetch(_query(publisher=LABEL))

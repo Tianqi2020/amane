@@ -15,6 +15,7 @@ from amane.handlers import SourcesPagesCheckHandler, SourcesPagesCheckPayload
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from amane.sources import runtime as sources_runtime
 from amane.sources.pages_check import (
+    ACTOR_SNAPSHOT_NO_PAGE,
     CATEGORIES,
     HASH_ONLY_ORPHAN,
     HASH_ONLY_UNCHANGED,
@@ -143,6 +144,18 @@ async def test_current_snapshots_without_pages_split_by_time_basis(world) -> Non
     assert report.counts[SNAPSHOT_NO_PAGE_OBSERVED] == {"sougouwiki_film": 1}
     assert report.counts[SNAPSHOT_NO_PAGE_BACKFILL] == {"javlibrary": 1}
     assert "r18dev" not in report.counts[SNAPSHOT_NO_PAGE_OBSERVED]
+
+
+@pytest.mark.asyncio
+async def test_actor_snapshots_are_counted_apart_and_only_where_pages_are_expected(world) -> None:
+    store, _pages, _ = world
+    for site, key in (("minnano", "甲"), ("gfriends", "乙")):
+        await store.record_observations(
+            subject_kind="actor", subject_key=key, observations=[_obs(site, "演员", None)], task_id=1
+        )
+    report = await check_pages(store)
+    assert report.counts[ACTOR_SNAPSHOT_NO_PAGE] == {"minnano": 1}  # 其它演员来源按设计不存页面
+    assert report.totals()[SNAPSHOT_NO_PAGE_OBSERVED] == 0
 
 
 @pytest.mark.asyncio

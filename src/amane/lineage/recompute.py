@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from compression import zstd
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
+from ..aggregate.barred import withdrawal_detail, withdrawn_images
 from ..aggregate.rating import compute_rating, score_counts_from_raw
 from ..aggregate.unmask import wildcard_equal
 from ..enums import MetadataField
@@ -236,6 +237,8 @@ class Comparison:
     采用 (离线刮削) 时补记."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
+    stale_hashes: list[str] = field(default_factory=list)
+    """(fork) 现行第二层记录里第一层找不到的快照哈希 (按 ``raw`` 现算、而第一层有原来那一份): 字段没变也要采用, 写库刮削才会改记."""
     stale_costars: list[str] = field(default_factory=list)
     """库里还留着的待审共演行里括号不配对的名字 (旧规则拆开的括号残段): 影片字段没变也要采用, 写库刮削整组替换共演记录才会换掉它们 (并清掉只靠它们保护的空演员)."""
 
@@ -283,6 +286,15 @@ def _same_value(stored: Any, refused: Any) -> bool:
     return a == b or wildcard_equal(b, a)
 
 
+def _compare_withdrawn(result: Comparison, stored: Metadata, outcome: SandboxOutcome, locked: Collection[str]) -> None:
+    """(fork) 库里还在用被排除站的图片 / 预告片 (正在用的那张之外的也算): 记进差异, 采用时撤下."""
+    raw = {**(stored.raw or {}), **(getattr(outcome, "written_raw", None) or {})}
+    for name, value in withdrawn_images(stored, raw, outcome.metadata, locked).items():
+        if name not in result.changed:
+            result.detail[name] = withdrawal_detail(stored, name, value)
+            result.changed.append(name)
+
+
 def compare(
     stored: Metadata,
     outcome: SandboxOutcome,
@@ -295,6 +307,7 @@ def compare(
     materialized: Materialized | None = None,
     stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     stale_costar_names: Sequence[str] = (),
+    stale_hashes: Collection[str] = (),
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
@@ -329,6 +342,7 @@ def compare(
     for name, diff in image_drift(stored, outcome.metadata, locked_now, materialized=materialized).items():  # (fork)
         result.detail[name] = diff
         result.changed.append(name)
+    _compare_withdrawn(result, stored, outcome, locked_now)  # (fork) 被排除站供的图片
     stored_sources = dict(getattr(stored, "field_sources", None) or {})
     new_sources = dict(getattr(outcome, "field_sources", None) or {})
     barred = barred_sites(outcome)  # (fork)
@@ -355,6 +369,7 @@ def compare(
             - {(item.get("start"), item.get("masked")) for item in stored_unmask.get(name, ())}
         )
     result.stale_costars = sorted(set(stale_costar_names))
+    result.stale_hashes = sorted(set(stale_hashes))  # (fork)
     if (
         result.changed
         or result.source_changes
@@ -362,6 +377,7 @@ def compare(
         or result.identity_marks
         or result.unmask_records
         or result.stale_costars
+        or result.stale_hashes
     ):
         result.status = "differs"
     elif labels:

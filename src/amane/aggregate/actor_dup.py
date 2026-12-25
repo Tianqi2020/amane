@@ -454,6 +454,8 @@ class DupGroup:
     """强证据的依据说明 (写进审核行理由); 空表示按默认的「站点 id 一致 + 交叉署名」."""
     weak_kind: WeakKind | None = None
     """弱证据的类别 (``WeakKind``), 调用方按类别决定: 记待审 / 记「不是同一人」/ 撤回 / 走第二条证据."""
+    links: list[tuple[int, int]] = field(default_factory=list)
+    """(fork) 强证据组里有直接依据的成员对 (组是传递闭包, 不是每两个成员都有); 组里有驳回过的一对要拆开时按它分."""
 
     @property
     def sources(self) -> list[int]:
@@ -855,6 +857,7 @@ def judge_actor_duplicates(
                 agree_groups=sorted(agree_groups),
                 waived=any(v.cross_waived for v in inner.values() if v.strong),
                 basis=_single_source_basis([v for v in inner.values() if v.single_source and v.strong]),
+                links=[k for k, v in inner.items() if v.strong or v.agree],
             )
         )
 

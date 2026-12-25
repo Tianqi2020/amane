@@ -4,6 +4,7 @@
   落了单的括号当撇号去掉 (旧 NFO 里的 ``OFFICE K」S`` 与 ``OFFICE K’S``). 对照表 ``data/jp_old_variants.json``
   由 ``scripts/gen_jp_old_variants.py`` 从 Unicode 官方 Unihan 数据生成, 不手写条目. 键相同 = 确定是同一个名字.
 - ``loose_key``: 再把有歧义的新字体 (``弁``、``芸`` 等在中文里另有其字的) 也折掉; 只用来提待审候选.
+- ``distinct_kanji``: 两个名字的键相同只是因为简体转换把两个不同的日文汉字并到了一起 (``嬢``/``娘``、``復``/``複``): 这样的不自动合并.
 - ``near_difference``: 两个键只差一两个字时说明差在哪 (长音、小假名、浊点、一个汉字、末尾数字、其它), 相差太多返回 None.
 - ``near_pairs``: 在一批键里找相近的对, 用「删字邻域」索引, 不做全量两两比较: 每个键生成删掉 1 个字的变体 (长度 >= 7 的再删 2 个字),
   按变体建字典, 同一变体下的键才互为候选, 再交给 ``near_difference`` 判定; 差 1~2 个字的对不会漏.
@@ -17,7 +18,7 @@ from difflib import SequenceMatcher
 from functools import cache
 from importlib.resources import files
 
-from .name_key import match_key, strip_custom_marker
+from .name_key import match_key, strip_custom_marker, strip_unimportant
 
 TABLE_FILE = "jp_old_variants.json"
 _OPEN = "([<{（［＜｛【〈《「『"
@@ -78,6 +79,42 @@ def loose_key(name: str) -> str:
     """``variant_key`` 再折掉有歧义的新字体; 只用来提候选."""
     _, loose = _tables()
     return _fold_key(name, loose)
+
+
+def _japanese(ch: str) -> bool:
+    """日文里在用的汉字 (能用 cp932 编码): 简体字 (时、东) 不在其中."""
+    try:
+        ch.encode("cp932")
+    except UnicodeEncodeError:
+        return False
+    return _is_han(ch)
+
+
+def _unconverted(name: str) -> str:
+    """``decor_key`` 的同一套整理, 只差不做简体转换和新旧字体折叠."""
+    text = unicodedata.normalize("NFKC", _stray_brackets(strip_custom_marker(name))).casefold()
+    text = strip_unimportant(text).rstrip(TAIL_PUNCT)
+    bare = "".join(ch for ch in text if not _is_decor(ch))
+    return bare if len(bare) >= _MIN_DECOR_BASE else text
+
+
+def distinct_kanji(first: str, second: str) -> bool:
+    """两个名字对得上的位置上有两个不同的日文汉字, 是靠简体转换才算相同的 (``乾``/``幹``、``発射``/``髪射``).
+
+    新旧字形 (``広``/``廣``、``沢``/``澤``、``台``/``臺``) 与简体写法对日文写法 (``时间``/``時間``) 不算."""
+    a, b = _unconverted(first), _unconverted(second)
+    if len(a) != len(b):
+        return False
+    strict, loose = _tables()
+    return any(
+        x != y
+        and _japanese(x)
+        and _japanese(y)
+        and x.translate(strict) != y.translate(strict)
+        and x.translate(loose) != y.translate(loose)
+        and match_key(x.translate(strict)) == match_key(y.translate(strict))
+        for x, y in zip(a, b, strict=True)
+    )
 
 
 _DECOR_KEEP = frozenset("●○〇◯■□◎♂♀")
@@ -178,4 +215,4 @@ def near_pairs(keys: Iterable[str]) -> list[tuple[str, str, str]]:
     return [(first, second, reason) for (first, second), reason in sorted(found.items())]
 
 
-__all__ = ["TABLE_FILE", "TAIL_PUNCT", "loose_key", "near_difference", "near_pairs", "variant_key"]
+__all__ = ["TABLE_FILE", "TAIL_PUNCT", "distinct_kanji", "loose_key", "near_difference", "near_pairs", "variant_key"]

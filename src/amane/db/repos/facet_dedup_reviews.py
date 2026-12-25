@@ -64,6 +64,7 @@ from .actor_merge_archive import (
 )
 from .actor_protections import return_actor_protections
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .declined_split import split_declined
 from .facet_helpers import (
     _FACET_COLUMNS,
     LINK_FACETS,
@@ -1181,6 +1182,10 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
 
     async def add_pending_facet_dedup(self, draft: FacetGroupDraft) -> FacetDedupReview | None:
         """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行 (演员的把这条证据并进去)、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
+        parts = split_declined(draft, await self.list_facet_dedup_declined(draft.kind))  # (fork)
+        if parts != [draft]:
+            added = [await self.add_pending_facet_dedup(part) for part in parts]
+            return next((row for row in added if row is not None), None)
         async with self._write_session() as session:
             await acquire_write_lock(session)
             wanted = frozenset(draft.names)

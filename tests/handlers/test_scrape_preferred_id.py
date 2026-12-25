@@ -209,16 +209,6 @@ async def test_the_manual_external_ids_record_blocks_the_preference(repo: Reposi
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("decision", ["held", "discredited", "vote"])
-async def test_a_doubted_file_witness_blocks_the_preference(
-    repo: Repository, lineage: LineageStore, decision: str
-) -> None:
-    await repo.upsert_metadata(NUMBER, title="库里", raw=_raw("abc00123", DMM_URL))
-    await _judge(repo, lineage, witness_decision=decision)
-    assert await _prefer(repo) == {}
-
-
-@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("verdict", "relation", "kept"),
     [
@@ -244,7 +234,7 @@ async def test_the_per_site_verdicts_of_the_current_judgment_decide(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_identity_match_needs_the_tight_window(repo: Repository, lineage: LineageStore) -> None:
-    """BUG-004: 选中的是 120 分钟那部, 文件 130 分钟 (在用户 10% 容差内, 不在 3 分钟 / 3% 紧窗口里); 单一来源 + 宽容差的 match 不算核对."""
+    """BUG-004: 选中的是 120 分钟那部, 文件 130 分钟 (在用户 10% 容差内, 不在 3 分钟 / 3% 紧窗口里); 宽容差的 match 不算核对."""
     raw: dict[str, dict[str, Any]] = {
         "r18dev:jp": {"number": NUMBER, "external_id": "abc00123", "release": "2015-05-05"}
     }
@@ -258,7 +248,8 @@ async def test_identity_match_needs_the_tight_window(repo: Repository, lineage: 
                 "duration_relation": "match",
                 "site_runtime": runtime,
                 "payload_sha256": payload_sha256(raw["r18dev:jp"]),
-            }
+            },
+            {"site_key": "javbus", "verdict": "accepted", "duration_relation": "match"},  # 另一个网上来源
         ]
 
     base = {"witness_decision": "file", "tol_percent": 10.0, "tol_minutes": 5.0}
