@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import os
 import re
 import unicodedata
 from collections.abc import Mapping
@@ -14,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..db.models import FacetKind
+from ..db.models import DuplicateReviewStatus, FacetKind
 from ..library.rules import is_in_reserved_dir
 from ..organize.misfit import is_misfit, is_series_entry
 from ..organize.path_templates import (
@@ -24,13 +25,14 @@ from ..organize.path_templates import (
     single_library_series_template_error,
 )
 from ..organize.template import METADATA_FALLBACK_KEYS, PathEngine
+from ..utils.path import path_key
 from .duplicates import find_duplicates
 from .identity import identity_gate
 from .series_folder import folder_name_for, mismatched_folder, series_folder_approved
 
 if TYPE_CHECKING:
     from ..config import HotSettings
-    from ..db.models import Library, MediaFile, Metadata
+    from ..db.models import DuplicateReview, Library, MediaFile, Metadata
     from ..db.repos.unresolved import PreflightInputs
     from ..db.repository import Repository
 
@@ -46,6 +48,35 @@ class OrganizeGate(StrEnum):
     DUPLICATE = "duplicate"
     SERIES_FOLDER = "series_folder"
     MISSING_FIELDS = "missing_fields"
+
+
+class _Duplicates:
+    """查重要读的行一次读齐 (口径同 ``list_duplicate_candidates`` / ``get_duplicate_review_by_media``)."""
+
+    def __init__(self, libraries: list[Library], files: list[MediaFile], reviews: list[DuplicateReview]) -> None:
+        self.libraries = libraries
+        self.files = {f.id: f for f in files}
+        self.by_film: dict[int, list[MediaFile]] = {}
+        for f in files:
+            self.by_film.setdefault(f.metadata_id or 0, []).append(f)
+        self.reviews: dict[int, DuplicateReview] = {}
+        for review in reviews:
+            if review.media_file_id is not None:
+                self.reviews.setdefault(review.media_file_id, review)
+        self.pending = {
+            r.media_file_id for r in reviews if r.status is DuplicateReviewStatus.PENDING and r.media_file_id
+        }
+
+    async def list_libraries(self) -> list[Library]:
+        return self.libraries
+
+    async def list_duplicate_candidates(self, metadata_id: int, exclude_media_file_id: int) -> list[MediaFile]:
+        return [
+            f for f in self.by_film.get(metadata_id, []) if f.id != exclude_media_file_id and f.id not in self.pending
+        ]
+
+    async def get_duplicate_review_by_media(self, media_file_id: int) -> DuplicateReview | None:
+        return self.reviews.get(media_file_id)
 
 
 @dataclass(frozen=True)
@@ -85,6 +116,11 @@ def _placeholders(library: Library) -> frozenset[str]:
     )
     engines = [PathEngine(t) for t in templates if t]
     return frozenset(name for name in METADATA_FALLBACK_KEYS if any(e.uses(name) for e in engines))
+
+
+def _root_keys(library: Library) -> tuple[str, ...]:
+    """本库各文件夹的比较键, 带结尾分隔符 (同 ``Library.contains`` 的口径)."""
+    return tuple(os.path.join(path_key(root), "") for root in library.roots)  # noqa: PTH118
 
 
 def _compact(text: str) -> str:
@@ -134,6 +170,15 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
     genders: Mapping[int, Mapping] = {}
     if any(_uses_actors(lib) for lib in libraries.values()):
         genders = await repo.get_films_actor_genders(list(rows.films.values()))
+    # 每个文件都要判在不在库里: 库目录先归一好, 逐个建 Path 比父目录在几万个文件上要一秒多.
+    roots = {lib_id: _root_keys(lib) for lib_id, lib in libraries.items()}
+    checked: set[int] = set()
+    if hot.nfo.duplicate_check:
+        checked = {f.metadata_id for f in rows.pending if f.metadata_id in rows.multi_file_films}
+    duplicates = _Duplicates(list(libraries.values()), *await repo.preflight_duplicates(checked))
+    checked_films = {m.id: m for m in await repo.get_metadata_by_ids(sorted(checked))}
+    # 模板要的资料缺着的, 攒起来一次读整行.
+    incomplete: list[tuple[MediaFile, int, Library]] = []
     hits: list[GateHit] = []
     duplicate_held: set[int] = set()
     unsettled: list[tuple[MediaFile, Metadata, Path, Path, str]] = []
@@ -145,7 +190,10 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         if film is None or library is None or media.id is None or film.id is None:
             continue
         path = Path(media.path)
-        if not library.contains(path) or is_in_reserved_dir(path):
+        key = path_key(media.path)
+        if not (key.startswith(roots[media.library_id]) or f"{key}{os.sep}" in roots[media.library_id]) or (
+            is_in_reserved_dir(path)
+        ):
             continue
 
         def hit(
@@ -167,11 +215,11 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
             hit(OrganizeGate.IDENTITY)
         if hot.nfo.duplicate_check and film.id in rows.multi_file_films:
             # 内容比对要整行 (文件的实测时长、影片的站点快照)
-            whole_file, whole_film = await repo.get_media_file(media.id), await repo.get_metadata(film.id)
+            whole_file, whole_film = duplicates.files.get(media.id), checked_films.get(film.id)
             if whole_file is None or whole_film is None:
                 continue
-            found = await find_duplicates(repo, whole_file, whole_film, disk=False, also_held=duplicate_held)
-            review = await repo.get_duplicate_review_by_media(media.id)
+            found = await find_duplicates(duplicates, whole_file, whole_film, disk=False, also_held=duplicate_held)
+            review = duplicates.reviews.get(media.id)
             approved = set(review.approved_other_ids or []) if review and review.resolution == "keep_both" else set()
             if found and not {f.id for f in found} <= approved:
                 duplicate_held.add(media.id)
@@ -192,12 +240,18 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         assert target.id is not None
         if not is_series_entry(film.series, active=active) and (error := single_errors[target.id]):
             hit(OrganizeGate.MISSING_FIELDS, detail=error)
-        elif (
-            used[target.id] & empty_placeholders(film, genders.get(film.id))
-            and (whole := await repo.get_metadata(film.id)) is not None
-            and (missing := missing_template_fields(target, whole, genders.get(film.id)))
-        ):
-            hit(OrganizeGate.MISSING_FIELDS, detail=missing_template_fields_error(target, missing))
+        elif empty_placeholders(film, genders.get(film.id), only=used[target.id]):
+            incomplete.append((media, film.id, target))
+    whole_films = {m.id: m for m in await repo.get_metadata_by_ids([film_id for _, film_id, _ in incomplete])}
+    for index, (media, film_id, target) in enumerate(incomplete):
+        if index % YIELD_EVERY == 0:
+            await asyncio.sleep(0)
+        whole = whole_films.get(film_id)
+        if whole is None or not (missing := missing_template_fields(target, whole, genders.get(film_id))):
+            continue
+        assert media.id is not None
+        detail = missing_template_fields_error(target, missing)
+        hits.append(GateHit(OrganizeGate.MISSING_FIELDS, film_id, media.id, whole.number, media.path, detail=detail))
     names = [folder for *_, folder in unsettled]
     rules = await repo.load_rules_for_names(
         {FacetKind.SERIES: names, FacetKind.STUDIO: names, FacetKind.PUBLISHER: names}
