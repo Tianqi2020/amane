@@ -36,6 +36,7 @@ from .actor_merge import (
     ActorEntity,
     _has_simplified_only_char,
     costar_matcher,
+    is_role_name,
     site_group,
 )
 from .given_name import is_given_name
@@ -435,6 +436,24 @@ def _disputed_credit(film: _Film, lists: Mapping[str, list[str]], listed: Sequen
     return out
 
 
+def _role_name_credit(film: _Film, lists: Mapping[str, list[str]], listed: Sequence[str]) -> list[str]:
+    """(fork) 官方署名是角色名形态 (``トキトメー松本``)、查无其人、没换上人: 别的站写的真人名字进待审.
+
+    两个以上站点组写法一致的在 ``_real_cast_for_credits`` 就换上了; 这里管的是只有一个来源的 (定不了, 由人认)."""
+    official = [
+        item.name for key, found in film.sources if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES for item in found
+    ]
+    if not official or not all(film.has(n, official) for n in listed):
+        return []
+    if not all(is_role_name(n) and _unverifiable(film, n) for n in official):
+        return []
+    out: list[str] = []
+    for group, names in lists.items():
+        if group not in MIRROR_GROUPS and not any(film.has(n, official) for n in names):
+            out.extend(n for n in names if not film.has(n, [*listed, *out]))
+    return out
+
+
 def _written_exact(film: _Film, name: str) -> dict[str, str]:
     """各来源里这个写法 (按写法认, 不按演员库: 两个署名被认成同一人时也各记各的)."""
     wanted = writing_key(name)
@@ -562,6 +581,15 @@ def rule_cast(
         for name in _disputed_credit(film, lists, listed):
             if not any(e["name"] == name for e in result.entries):
                 result.entries.append(_entry(film, name, "pending", "possible_rename"))
+        # (fork) 名单定不了、别的来源写着别人: 名单不动, 那些名字进待审
+        for name in _role_name_credit(film, lists, listed):
+            if film.has(name, list(suppressed)) or any(film.same(str(e["name"]), name) for e in result.entries):
+                continue
+            entry = _entry(film, name, "pending", "single_source")
+            entry["basis"] = (
+                f"官方署名像角色名、查无其人 ({'、'.join(listed)}); {'、'.join(sorted(film.groups(name)))} 写的是她"
+            )
+            result.entries.append(entry)
 
     # 写法不同 / 改名 / 只写名换成了全名
     for entry in result.entries:

@@ -957,6 +957,11 @@ ROLE_NAME_WARNING = "role_name_list"
 """某来源的名单只有一个角色名形态、对不上演员库的名字, 没有当权威名单 (warnings 里 ``前缀:来源键:名字``)."""
 
 
+def is_role_name(name: str) -> bool:
+    """名字是角色名形态 (``_ROLE_NAME``)."""
+    return _ROLE_NAME.fullmatch(unicodedata.normalize("NFKC", name).strip()) is not None
+
+
 def _verified_person(matcher: _Matcher, name: str) -> bool:
     """演员库里有这个人、且性别经演员资料站证实 (不是只来自影片出演名单 / 旧 NFO): 才算「查得到的真人」.
 
@@ -988,7 +993,7 @@ def _role_name_lists(
         ]
         if not others or any(_find(matcher, item, other) is not None for item in named for other in others):
             continue
-        shaped = len(named) == 1 and _ROLE_NAME.fullmatch(unicodedata.normalize("NFKC", named[0].name).strip())
+        shaped = len(named) == 1 and is_role_name(named[0].name)
         # 只认角色名形态: 不是角色名形态的名单 (如合集 / 同号别片给的另一批人) 查不到时, 不能单凭别的来源的多数去掉官方名单 ——
         # 那样会把「官方与别的站演员对不上」这条真冲突 (同号撞片、合集) 一并抹掉, 身份核对问不出来. 这类交给站点对照与审核.
         if shaped:
