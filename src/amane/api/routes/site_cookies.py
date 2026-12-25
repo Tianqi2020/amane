@@ -24,7 +24,7 @@ from ...crawlers.registry import registry
 from ...net.cookie_import import CookieImportError, cookie_status, import_cookies, site_hosts
 from ...net.corner_window import CornerCode, corner_code_of
 from ...net.login_window import LoginCookie, LoginWindowStatus
-from ...net.proxy_pool import login_exit  # (fork)
+from ...net.proxy_pool import has_other_accounts, login_exit  # (fork)
 from ...net.site_session import account_bound  # (fork)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
@@ -343,10 +343,14 @@ async def start_login_window(
         raise HTTPException(status_code=409, detail={"code": "account_suspended", "suspended_until": suspended_until})
 
     base_url = (cfg.base_url or profile.base_url).rstrip("/")
-    # (fork) 与这个账号刮削时同一个出口: 登录态绑定 IP
-    exit_spec = login_exit(config.hot, site, account)
-    if exit_spec is None:
-        raise HTTPException(status_code=422, detail="unknown_exit")
+    proxy = (cfg.proxy or config.hot.network.proxy) if cfg.use_proxy else None
+    if account is not None or has_other_accounts(
+        config.hot, site
+    ):  # (fork) 多账号: 与这个账号刮削时同一个出口, 登录态绑定 IP
+        exit_spec = login_exit(config.hot, site, account)
+        if exit_spec is None:
+            raise HTTPException(status_code=422, detail="unknown_exit")
+        proxy = exit_spec.proxy
 
     async def on_success(cookies: list[LoginCookie]) -> None:
         # 成功时重新读设置: 窗口开着的这段时间用户可能改过别的项.
@@ -368,7 +372,7 @@ async def start_login_window(
         password=entry.login_password,
         hosts=site_hosts([cfg.base_url, profile.base_url, *profile.urls]),
         profile_dir=config.cold.data_dir / "browser-profiles" / key,
-        proxy=exit_spec.proxy,
+        proxy=proxy,
         on_success=on_success,
     )
     return _login_response(status)

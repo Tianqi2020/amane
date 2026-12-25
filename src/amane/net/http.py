@@ -933,6 +933,8 @@ class WebClient:
             try:
                 if use_proxy and self.exit_router is not None:  # (fork) 代理池: 直连 HTTP 经池分配出口
                     lease = await self.exit_router.begin(host, after=left)
+                    if lease is not None:
+                        lease.url = url
                 exit_name = lease.name if lease is not None else self._exit_label(host, use_proxy)  # (fork)
                 if self._buckets is not None:  # (fork)
                     bucket = (host or "", exit_name or "direct")
@@ -979,6 +981,8 @@ class WebClient:
                         stream=stream,
                         http_version=http_version,  # None: 不设该选项, 按指纹协商
                         verify=self.verifies_tls(host),
+                        # (fork) 多账号站: 下发的 cookie 不进连接共用的 cookie 罐, 否则会随下一个账号的请求一起发出; 各账号的会话自己从响应头记
+                        discard_cookies=lease is not None and lease.plan.accounts,
                     )
                 self._observe_cookies(url, issued, resp)
                 if (

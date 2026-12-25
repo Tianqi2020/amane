@@ -21,7 +21,7 @@ from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
 from .editions import tight_runtime
 from .hint import release_years
-from .http import HttpClient, capture_detail
+from .http import HttpClient, capture_detail, page_rewinder
 from .login_form import LoginForm
 from .login_probe import LoginProbe
 from .parsing import select_number_index
@@ -37,6 +37,8 @@ from .same_number import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ..aggregate.engine import CrawlerLike
     from ..config import SiteConfig
     from ..enums import SiteName
@@ -48,6 +50,12 @@ def account_picker(crawler: object) -> AccountPicker | None:
     """(fork) 多账号站的账号选择 (``net/site_accounts.py``); 别的站与测试替身为 ``None``."""
     client = getattr(crawler, "client", None)
     return client.account_picker() if isinstance(client, HttpClient) else None
+
+
+async def with_account[T](crawler: object, call: Callable[[], Awaitable[T]]) -> T:
+    """(fork) 刮削入口: 多账号站选一个账号执行 ``call``, 必要时换账号重来一次; 别的站直接执行."""
+    picker = account_picker(crawler)
+    return await run_with_account(picker, call, before_retry=page_rewinder() if picker is not None else None)
 
 
 def guard_login_circuit(client: HttpClient | None, url: str) -> None:
@@ -244,7 +252,7 @@ class Crawler(ABC):
             return self._logger
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        return await run_with_account(account_picker(self), lambda: self._fetch_guarded(query, options))  # (fork)
+        return await with_account(self, lambda: self._fetch_guarded(query, options))  # (fork)
 
     async def _fetch_guarded(self, query: SearchQuery, options: FetchOptions | None) -> MediaMetadata | None:
         client = getattr(self, "client", None)
@@ -261,7 +269,7 @@ class Crawler(ABC):
 
     async def fetch_pinned(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         """(fork) 用户指定的详情页网址 (``aggregate/pinned.py``): 不搜索, 直接取这一页; 番号对不对得上交身份核对."""
-        return await run_with_account(account_picker(self), lambda: self._pinned_guarded(url, options))
+        return await with_account(self, lambda: self._pinned_guarded(url, options))
 
     async def _pinned_guarded(self, url: str, options: FetchOptions | None) -> MediaMetadata | None:
         client = getattr(self, "client", None)

@@ -256,6 +256,7 @@ def build_network_stack(
     # (fork) 代理池: 不配置出口时为 None, WebClient 完全走原路径
     proxy_overrides = site_proxy_overrides(hot.scraping.site_config, site_urls, site_asset_domains)
     exit_router = build_exit_router(hot, site_urls, site_asset_domains, exit_health, limiters, proxy_overrides)
+    sessions.exit_wait = exit_router.account_wait if exit_router is not None else None  # (fork) 多账号
     web_client = WebClient(
         proxy=hot.network.proxy,
         proxy_overrides=proxy_overrides,
@@ -501,10 +502,13 @@ def unavailable_sites_of(
     return held | {
         site
         for site, session in sessions.sessions().items()
-        if all(
-            session_unavailable(s, wall) for s in sessions.accounts(site) or [session]
-        )  # (fork) 多账号: 都不能用才算
-        or (browser is not None and browser.paused(site))
+        # (fork) 多账号: 别的账号能用就不算 (它们不经浏览器); 主账号没登录时不分刮削, 只看别的账号
+        if not any(s is not session for s in sessions.open_accounts(site))
+        and (
+            session not in (sessions.accounts(site) or [session])
+            or session_unavailable(session, wall)
+            or (browser is not None and browser.paused(site))
+        )
     }
 
 

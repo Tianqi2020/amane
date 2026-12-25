@@ -5205,7 +5205,7 @@ def _sync_discard_keys(current: dict[str, Any], merged: dict[str, Any]) -> None:
 
 
 def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) -> None:
-    """站点 ``cookie`` 里某项的值被改成别的值, 而补丁没有同时给它新的过期时间时, 删掉它旧的 ``cookie_expires`` 记录.
+    """站点 (与它的其他账号) ``cookie`` 里某项的值被改成别的值, 而补丁没有同时给它新的过期时间时, 删掉它旧的 ``cookie_expires`` 记录.
 
     过期时间属于旧值; 留着会让新值被当成已过期而不发送, 或继承旧的到期时间. 「导入 Cookie」自己写了新过期时间
     (记录与现有的不同) 或已清掉该项时不受影响.
@@ -5214,8 +5214,12 @@ def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) 
     new_sites = (merged.get("scraping") or {}).get("site_config")
     if not isinstance(old_sites, dict) or not isinstance(new_sites, dict):
         return
-    for site, new in new_sites.items():
-        old = old_sites.get(site)
+    pairs = [(old_sites.get(site), new) for site, new in new_sites.items()]
+    for old, new in list(pairs):  # (fork) 多账号站的其他账号各有自己的 cookie
+        if isinstance(old, dict) and isinstance(new, dict):
+            accounts, saved = new.get("accounts") or {}, old.get("accounts") or {}
+            pairs.extend((saved.get(name), account) for name, account in accounts.items())
+    for old, new in pairs:
         if not isinstance(old, dict) or not isinstance(new, dict):
             continue
         old_cookie, new_cookie = old.get("cookie") or {}, new.get("cookie") or {}

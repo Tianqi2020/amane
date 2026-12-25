@@ -50,7 +50,7 @@ from ..net.errors import (
 from ..net.host_exclusive import HostExclusive
 from ..net.proxy_pool import ExitRouter  # (fork)
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
-from ..net.site_accounts import AccountPicker  # (fork) 多账号
+from ..net.site_accounts import NO_BROWSER_DETAIL, AccountPicker  # (fork) 多账号
 from ..net.site_session import (
     SessionStore,
     SiteSession,
@@ -173,6 +173,22 @@ _capture_ctx: ContextVar[PageCapture | None] = ContextVar("page_capture", defaul
 
 def current_capture() -> PageCapture | None:
     return _capture_ctx.get()
+
+
+def page_rewinder() -> Callable[[], None]:
+    """(fork) 记下收集器现在有哪些页面; 调用返回的函数就丢掉之后收集的 (多账号站换账号重来: 前一次撞到的停用页不是这部片的原文)."""
+    capture = _capture_ctx.get()
+    if capture is None:
+        return lambda: None
+    pages, search = list(capture.pages), capture.search if isinstance(capture, DetailCollector) else None
+    searched = list(search.pages) if search is not None else []
+
+    def rewind() -> None:
+        capture.pages[:] = pages
+        if search is not None:
+            search.pages[:] = searched
+
+    return rewind
 
 
 @contextmanager
@@ -997,7 +1013,7 @@ class HttpClient:
     async def _render_slot(self, url: str) -> AsyncGenerator[None]:
         """渲染占的并发名额 (先过该主机的独占段); 通道对象没有 ``slot`` / ``host_exclusive`` (测试替身) 时不占."""
         if self._session is not self._own_session:  # (fork) 浏览器走主账号的代理: 别的账号的登录态不能从那里发
-            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="browser unavailable for this account")
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail=NO_BROWSER_DETAIL)
         slot = getattr(self._web, "slot", None)
         manager: Any = slot(url) if callable(slot) else None
         if manager is None or not hasattr(manager, "__aenter__"):

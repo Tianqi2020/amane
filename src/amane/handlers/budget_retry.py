@@ -132,10 +132,10 @@ class BudgetRetryScheduler:
         max_attempts = int(getattr(hot.scraping, "budget_retry_max_attempts", DEFAULT_MAX_ATTEMPTS))
         in_queue = await self._scrape_numbers_in_queue()
         total = 0
-        for site, session in sessions.sessions().items():
+        for site in sessions.sessions():
             wall = sessions.wall_clock()
             # 多账号站把各个可用账号的余量加起来; 预算还是满的 (或停用 / 掉登录) 的账号这一轮不算
-            free = sum(self._room(account, wall) for account in sessions.accounts(site) or [session])
+            free = sum(self._room(account, wall) for account in sessions.open_accounts(site))
             count = min(BATCH, free // REQUESTS_PER_FILM)
             if count <= 0:
                 continue

@@ -255,7 +255,7 @@ async def rescrape_pages_check_items(
     if req.category not in RESCRAPABLE:
         raise HTTPException(status_code=422, detail=f"这一类不用补抓: {req.category}")
     base = req.site.split(":", 1)[0]
-    usable = runtime.sessions is not None and runtime.sessions.open_account(base) is not None  # (fork) 多账号站
+    usable = runtime.sessions is not None and bool(runtime.sessions.open_accounts(base))  # (fork) 多账号站
     if not usable and runtime.sessions is not None and runtime.sessions.suspension(base) is not None:
         raise HTTPException(
             status_code=409,

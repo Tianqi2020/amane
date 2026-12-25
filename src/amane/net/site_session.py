@@ -33,6 +33,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import math
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -418,12 +419,17 @@ def account_bound(key: str) -> Generator[None]:
         bound_session.reset(token)
 
 
+LONG_EXIT_WAIT = 30.0
+"""(fork) 其他账号的出口要等超过这么久时, 不当作能用的账号 (与 ``proxy_pool.ALL_COOLING_WAIT_MAX`` 相同)."""
+
+
 @dataclass(slots=True)
 class AccountUse:
-    """(fork) 多账号: 按会话键记正在绑定的刮削数与最近一次被选的先后."""
+    """(fork) 多账号: 按会话键记正在绑定的刮削数、最近一次被选的先后, 与人机验证没过之后歇到什么时候 (``SessionStore`` 的单调时钟)."""
 
     active: dict[str, int] = field(default_factory=dict)
     picked: dict[str, int] = field(default_factory=dict)
+    rest: dict[str, float] = field(default_factory=dict)
     turn: int = 0
 
 
@@ -453,6 +459,10 @@ class SessionStore:
         self._sessions: dict[str, SiteSession] = {}
         self._removed: dict[str, SiteSession] = {}
         """(fork) 设置里删掉 / 停用的账号: 已经绑定它的刮削还用它做完 (不能换成主账号的登录态从它的出口发出), 之后的刮削选不到它."""
+        self._disabled: set[str] = set()
+        """``_removed`` 里只是停用的: 再启用时接着用同一个会话 (请求记录、停用时间、还没写回设置的 cookie). 删掉的同名重建算新账号."""
+        self.exit_wait: Callable[[str], float] | None = None
+        """(fork) 其他账号的出口还要等多少秒才能用 (``ExitRouter.account_wait``), 建网络栈时接上."""
         self.account_use = AccountUse()
         """(fork) 多账号: 各账号正在绑定的刮削数与最近一次被选的时间 (``net/site_accounts.py``)."""
         self._known: dict[str, _Cookies] = {}
@@ -462,6 +472,9 @@ class SessionStore:
         self._timer: asyncio.TimerHandle | None = None
         self._counter = itertools.count(1)
         self.last_seq = 0
+
+    def clock(self) -> float:
+        return self._clock()
 
     def next_seq(self) -> int:
         self.last_seq = next(self._counter)
@@ -484,15 +497,26 @@ class SessionStore:
         if primary is None:
             return []
         prefix = f"{site}{ACCOUNT_SEP}"
-        others = [s for key, s in self._sessions.items() if key.startswith(prefix) and s.login_eligible()]
+        others = [
+            s
+            for key, s in self._sessions.items()
+            if key.startswith(prefix) and s.login_eligible() and self._exit_wait(key) != math.inf
+        ]
         if not others:
             return [primary]
         return [primary, *others] if primary.login_eligible() else others
 
-    def open_account(self, site: str) -> SiteSession | None:
-        """(fork) 一个现在能发请求的账号; 全部账号都停用 / 掉登录 / 用完预算时返回 ``None``."""
+    def _exit_wait(self, key: str) -> float:
+        return self.exit_wait(key) if self.exit_wait is not None else 0.0
+
+    def open_accounts(self, site: str) -> list[SiteSession]:
+        """(fork) 现在能发请求的账号: 没停用、没掉登录、预算没用完; 其他账号的出口还要等很久 (``LONG_EXIT_WAIT``) 的不算."""
         now = self.wall_clock()
-        return next((s for s in self.accounts(site) if s.blocked(now) is None), None)
+        return [
+            s
+            for s in self.accounts(site)
+            if s.blocked(now) is None and (ACCOUNT_SEP not in s.site or self._exit_wait(s.site) <= LONG_EXIT_WAIT)
+        ]
 
     def sync(
         self,
@@ -527,14 +551,23 @@ class SessionStore:
                     account.hourly_limit if account.hourly_limit is not None else cfg.hourly_limit,
                     account.daily_limit if account.daily_limit is not None else cfg.daily_limit,
                 )
+        existing = {account_key(str(site), name) for site, cfg in site_configs.items() for name in cfg.accounts}
         for key in [k for k in self._sessions if ACCOUNT_SEP in k and k not in wanted]:
+            self._save_state()  # 停用的账号之后不再更新状态文件, 先存下现在的
             session = self._removed[key] = self._sessions.pop(key)
-            self._known.pop(key, None)
-            self._dirty.discard(key)
+            self._disabled.add(key)  # 还没写回设置的 cookie 照常写回 (``_flush_site``)
             if session.login_lost:
                 self._notify(key, lost=False)
             if session.suspended_until is not None:
                 self._notify_suspension(key, None)
+        gone = [k for k in {*self._disabled, *self._state} if ACCOUNT_SEP in k and k not in existing]
+        for key in gone:
+            self._disabled.discard(key)
+            self._dirty.discard(key)
+            self._known.pop(key, None)
+            self._state.pop(key, None)
+        if gone:
+            self._save_state()
 
     def _sync_one(
         self,
@@ -549,19 +582,20 @@ class SessionStore:
         values = {k: str(v) for k, v in cookie.items()}
         expires = dict(cookie_expires)
         session = self._sessions.get(key)
+        old = self._removed.pop(key, None) if session is None else None
+        if old is not None and key in self._disabled:
+            # 停用后又启用: 接着用原来的会话, 设置里的 cookie 改过的话下面会重置
+            session = self._sessions[key] = old
+            if old.login_lost:
+                self._notify(key, lost=True)
+            if old.suspended_until is not None:
+                self._notify_suspension(key, old.suspended_until)
+        self._disabled.discard(key)
         if session is None:
             session = self._sessions[key] = SiteSession(key, values, expires, domains=site_domains)
-            old = self._removed.pop(key, None)
-            if old is not None:  # 停用后又启用: 请求记录与账号停用时间接着算
-                session.hits, session.suspended_until, session.suspended_at = (
-                    old.hits,
-                    old.suspended_until,
-                    old.suspended_at,
-                )
             if names is not None:
                 session.login_names = names
-            if old is None:
-                self._apply_state(session)
+            self._apply_state(session)
             session.hourly_limit = hourly_limit or None
             session.daily_limit = daily_limit or None
             self._known[key] = (dict(values), dict(expires))
@@ -593,7 +627,8 @@ class SessionStore:
         session = self.bound(site)
         if session is not None and session.trip_login(detail, strong=strong, seq=seq):
             logger.warning("site login lost, scraping paused until cookie updated or retried", site=site, detail=detail)
-            self._notify(site, lost=True)
+            if site in self._sessions:  # 设置里已经删掉 / 停用的账号不告警: 之后没有地方能解除
+                self._notify(site, lost=True)
 
     def note_logged_in(self, site: str, seq: int | None = None) -> None:
         session = self.bound(site)
@@ -656,7 +691,8 @@ class SessionStore:
         self._save_state()
         if changed:
             logger.warning("site account suspended, scraping paused until it is restored", site=site, until=target)
-            self._notify_suspension(site, target)
+            if site in self._sessions:
+                self._notify_suspension(site, target)
         return target
 
     def clear_suspension(self, site: str) -> bool:
@@ -837,7 +873,7 @@ class SessionStore:
             self._flush_site(site)
 
     def _flush_site(self, site: str) -> None:
-        session = self._sessions.get(site)
+        session = self._sessions.get(site) or (self._removed.get(site) if site in self._disabled else None)
         self._dirty.discard(site)
         if session is None or self._persist is None:
             return

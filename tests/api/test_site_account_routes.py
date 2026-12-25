@@ -165,6 +165,38 @@ async def test_login_window_uses_the_account_login_exit_and_profile(client: Http
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_login_window_of_a_site_without_other_accounts_keeps_the_site_proxy(
+    client: HttpxClient, app: FastAPI
+) -> None:
+    from amane.net.login_window import LoginWindowManager
+    from tests.net.test_login_window import FakeLauncher, FakePage
+
+    launcher = FakeLauncher(FakePage())
+    exits = await client.patch("config", json={"network": {"proxy_exits": {"b": {"url": EXIT}}}})
+    assert exits.status_code == 200
+    login = {"login_username": "U", "login_password": "P", "proxy": "http://site.test:9", "proxy_exits": ["b"]}
+    for accounts, expected in (({}, "http://site.test:9"), ({"b": {"exits": ["direct"]}}, EXIT)):
+        assert (await _patch(client, **login, accounts=accounts)).status_code == 200
+        app.state.runtime.login_windows = LoginWindowManager(
+            launcher=launcher, timeout=5, poll_interval=0.01, form_wait=1, close_delay=0, display_check=lambda: True
+        )
+        assert (await client.post(f"{JAVDB}/login")).status_code == 200
+        while (await client.get(f"{JAVDB}/login")).json()["state"] == "running":
+            await asyncio.sleep(0.01)
+        assert launcher.launched[-1][1] == expected
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_new_cookie_typed_into_an_account_drops_the_old_expiry(client: HttpxClient, app: FastAPI) -> None:
+    past = time.time() - 3600
+    await _setup(client, cookie_expires={"remember_me_token": past})
+    typed = {"cookie": {"remember_me_token": "TYPED-FAKE"}, "cookie_expires": {"remember_me_token": past}}
+    assert (await _patch(client, accounts={"b": typed})).status_code == 200
+    account = _site(app).accounts["b"]
+    assert account.cookie == {"remember_me_token": "TYPED-FAKE"} and account.cookie_expires == {}
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_login_window_exit_matches_the_scraping_exit(
     client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:

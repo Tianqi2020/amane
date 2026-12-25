@@ -6,13 +6,18 @@ cookie 值与代理地址全是假的.
 from __future__ import annotations
 
 import asyncio
+import math
+import time
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
-from amane.config import HotSettings
-from amane.crawlers.http import HttpClient
+from amane.app.runtime import site_proxy_overrides, unavailable_sites_of
+from amane.config import HotSettings, SiteConfig
+from amane.crawlers.http import HttpClient, capture_detail, collect_details
 from amane.crawlers.models import FetchOptions, SearchQuery
 from amane.crawlers.sites.javdb import JAVDB_LOGIN_PROBE, JavDBCrawler
 from amane.enums import BrowserMode
@@ -20,13 +25,14 @@ from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters, WebClient
 from amane.net.proxy_pool import BLOCK_LADDER, ExitHealth, ExitRouter
-from amane.net.site_accounts import AccountPicker
+from amane.net.site_accounts import CHALLENGE_REST_S, AccountPicker
 from amane.net.site_session import SessionStore, account_bound, bound_session
 from tests.helpers import stub_web_session
 from tests.net.test_http import _StubResponse
 
 HOST = "javdb.test"
-MAIN_EXIT, B_EXIT = "http://main.exit.test:1", "http://b.exit.test:2"
+MAIN_EXIT, B_EXIT, C_EXIT = "http://main.exit.test:1", "http://b.exit.test:2", "http://c.exit.test:3"
+EXITS = {"main": {"url": MAIN_EXIT}, "b": {"url": B_EXIT}, "c": {"url": C_EXIT}}
 LOGIN = "remember_me_token"
 OK_PAGE = b"<html><body><a href='/logout'>x</a></body></html>"
 CHALLENGE = {"cf-mitigated": "challenge"}
@@ -53,9 +59,12 @@ class _Site:
 class _Crawler(JavDBCrawler):
     """每次刮削取两页 (搜索 + 详情)."""
 
+    scheme = "https"
+
     async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> None:
         for page in ("search", "v/abc"):
-            await self.client.get_html(f"https://{HOST}/{page}", cookies=self.cookies)
+            with capture_detail():
+                await self.client.get_html(f"{self.scheme}://{HOST}/{page}", cookies=self.cookies)
 
 
 class Rig:
@@ -65,10 +74,17 @@ class Rig:
         self.health = ExitHealth(lambda: self.now[0])
         self.wall = [1_800_000_000.0]
         self.writes: list[tuple[str, dict[str, str]]] = []
+        self.lost: list[tuple[str, bool]] = []
+        self.suspended: list[tuple[str, float | None]] = []
+        self.exits: dict[str, Any] = EXITS
+        self.stubbed = True
         self.store = SessionStore(
             persist=lambda key, cookie, _expires, _known: self.writes.append((key, dict(cookie))),
             min_interval=0,
             wall_clock=lambda: self.wall[0],
+            clock=lambda: self.now[0],
+            on_login_state=lambda key, lost: self.lost.append((key, lost)),
+            on_suspension=lambda key, until: self.suspended.append((key, until)),
         )
         self.monkeypatch = monkeypatch
         self.site_config = {"proxy_exits": ["main"], "rate_limit": 100.0, "jitter_seconds": 0, **site}
@@ -78,10 +94,7 @@ class Rig:
     def build(self, accounts: dict[str, Any], **network: Any) -> None:
         self.hot = HotSettings.model_validate(
             {
-                "network": {
-                    "proxy_exits": {"main": {"url": MAIN_EXIT}, "b": {"url": B_EXIT}},
-                    **network,
-                },
+                "network": {"proxy_exits": self.exits, **network},
                 "scraping": {"site_config": {"javdb": {**self.site_config, "accounts": accounts}}},
             }
         )
@@ -93,8 +106,10 @@ class Rig:
         )
         assert router is not None
         self.router = router
+        self.store.exit_wait = router.account_wait
         self.web = WebClient(limiters=limiters, exit_router=router, sessions=self.store, max_retries=0)
-        stub_web_session(self.monkeypatch, self.web, self.site)
+        if self.stubbed:
+            stub_web_session(self.monkeypatch, self.web, self.site)
         self.client = HttpClient(self.web, sessions=self.store).for_source(
             "javdb", cfg, [f"https://{HOST}/"], JAVDB_LOGIN_PROBE
         )
@@ -219,7 +234,7 @@ async def test_lost_login_does_not_spread_to_the_other_account(rig: Rig) -> None
     assert rig.site.proxies() == [MAIN_EXIT]  # 没有拿另一个账号去试
     main, other = rig.store.get("javdb"), rig.store.get("javdb@b")
     assert main is not None and other is not None and main.circuit_open() and not other.circuit_open()
-    assert rig.store.open_account("javdb") is other
+    assert rig.store.open_accounts("javdb") == [other]
 
 
 @pytest.mark.asyncio
@@ -284,3 +299,245 @@ def test_accounts_survive_surfshark_nodes(rig: Rig) -> None:
         "javdb",
         "javdb@b",
     }
+
+
+# ---- 账号之间不串登录信息 ----
+
+
+@pytest.mark.asyncio
+async def test_cookies_set_by_the_site_never_ride_along_with_another_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """真的 curl 会话: 站点下发的 cookie 会进连接共用的 cookie 罐, 不能随下一个账号的请求发出."""
+    seen: dict[str, list[str]] = {"MAIN": [], "B": []}
+
+    def proxy(name: str) -> Callable[[asyncio.StreamReader, asyncio.StreamWriter], Any]:
+        async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            head = (await reader.readuntil(b"\r\n\r\n")).decode()
+            lines = [line for line in head.split("\r\n") if line.lower().startswith("cookie:")]
+            seen[name].append(lines[0] if lines else "")
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n"
+                + f"Set-Cookie: _jdb_session={name}-ROTATED; domain={HOST}; path=/\r\n".encode()
+                + f"Set-Cookie: only_{name.lower()}={name}-EXTRA; path=/\r\n".encode()
+                + f"Content-Length: {len(OK_PAGE)}\r\n\r\n".encode()
+                + OK_PAGE
+            )
+            await writer.drain()
+            writer.close()
+
+        return handle
+
+    servers = {name: await asyncio.start_server(proxy(name), "127.0.0.1", 0) for name in seen}
+    ports = {name: server.sockets[0].getsockname()[1] for name, server in servers.items()}
+    rig = Rig(monkeypatch, {})
+    rig.stubbed = False
+    rig.exits = {"main": {"url": f"http://127.0.0.1:{ports['MAIN']}"}, "b": {"url": f"http://127.0.0.1:{ports['B']}"}}
+    rig.build({"b": {"exits": ["b"], "cookie": {LOGIN: "B-FAKE"}}})
+    rig.crawler.scheme = "http"
+    try:
+        for _ in range(4):
+            await rig.fetch()
+    finally:
+        await rig.web.close()
+        for server in servers.values():
+            server.close()
+    assert [len(v) for v in seen.values()] == [4, 4]
+    assert not any("B-" in line for line in seen["MAIN"]) and not any("MAIN" in line for line in seen["B"])
+    assert "_jdb_session" not in seen["B"][0]
+    for name, lines in seen.items():
+        assert all(line.count("_jdb_session=") == 1 and f"{name}-ROTATED" in line for line in lines[1:]), name
+
+
+@pytest.mark.asyncio
+async def test_old_network_stack_stops_using_an_exit_the_account_has_left(rig: Rig) -> None:
+    """刮削做到一半时 b 换了出口并重新登录: 旧网络栈不能把新 cookie 从旧出口发出, 这次刮削改由别的账号重来."""
+    await rig.fetch()  # 主账号
+    old, old_client = rig.crawler, rig.client
+    pages = iter(range(10))
+
+    async def two_pages(_query: SearchQuery, _options: FetchOptions | None = None) -> None:
+        await old_client.get_html(f"https://{HOST}/search", cookies=old.cookies)
+        if next(pages) == 0:
+            rig.build({"b": {"exits": ["c"], "cookie": {LOGIN: "B-NEW"}}})
+        await old_client.get_html(f"https://{HOST}/v/abc", cookies=old.cookies)
+
+    rig.monkeypatch.setattr(old, "_fetch", two_pages)
+    await old.fetch(SearchQuery(number="ABC-002"))
+    assert rig.site.proxies()[2:] == [B_EXIT, MAIN_EXIT, MAIN_EXIT]
+    await rig.fetch()  # 新网络栈: b 走新出口
+    assert [(p, c[LOGIN]) for _, p, c in rig.site.calls[5:]] == [(C_EXIT, "B-NEW")] * 2
+
+
+@pytest.mark.asyncio
+async def test_swapped_exits_are_refused_by_the_old_stack_for_both_accounts(rig: Rig) -> None:
+    old_client, old_router = rig.client, rig.router
+    rig.site_config["proxy_exits"] = ["b"]
+    rig.build({"b": _account(exits=["main"])})
+    for key in ("javdb", "javdb@b"):
+        with account_bound(key), pytest.raises(ExitsUnavailable):
+            await old_client.get_html(f"https://{HOST}/search")
+        assert old_router.account_wait(key) == math.inf
+    with pytest.raises(ExitsUnavailable):  # 没绑定的请求用主账号, 同样不能从旧出口发
+        await old_client.get_html(f"https://{HOST}/search")
+    assert rig.site.calls == []
+
+
+# ---- 主账号的出口与没有其他账号时一致 ----
+
+
+@pytest.mark.parametrize(
+    ("exits", "site"),
+    [
+        pytest.param(EXITS, {}, id="没选出口"),
+        pytest.param(EXITS, {"proxy": "http://site.exit.test:9"}, id="站点代理"),
+        pytest.param(EXITS, {"proxy": B_EXIT}, id="站点代理就是池里的出口"),
+        pytest.param(EXITS, {"use_proxy": False}, id="直连"),
+        pytest.param(EXITS, {"proxy_exits": ["c"]}, id="选了出口"),
+        pytest.param(
+            {**EXITS, "off": {"url": "http://off.test:4", "enabled": False}},
+            {"proxy_exits": ["off", "main"]},
+            id="第一个已停用",
+        ),
+        pytest.param(EXITS, {"proxy_exits": ["main"], "exit_region": "jp"}, id="地区不符"),
+        pytest.param({}, {"proxy_exits": ["direct"]}, id="池为空"),
+        pytest.param({}, {"proxy_exits": ["direct"], "proxy": "http://site.exit.test:9"}, id="池为空且有站点代理"),
+    ],
+)
+def test_primary_exit_is_the_same_with_and_without_other_accounts(exits: dict[str, Any], site: dict[str, Any]) -> None:
+    def route(accounts: dict[str, Any]) -> str | None:
+        hot = HotSettings.model_validate(
+            {
+                "network": {"proxy": "http://global.test:8", "proxy_exits": exits},
+                "scraping": {"site_config": {"javdb": {**site, "accounts": accounts}}},
+            }
+        )
+        urls = {"javdb": [f"https://{HOST}/"]}
+        router = ExitRouter.from_config(hot, urls, {}, ExitHealth(), RateLimiters(100))
+        plan = router.plan_for(HOST) if router is not None else None
+        if plan is not None:
+            return plan.exits[0].proxy
+        return site_proxy_overrides(hot.scraping.site_config, urls, {}).get(HOST, hot.network.proxy)
+
+    assert route({"x": {"exits": ["direct"]}}) == route({})
+
+
+def test_cooling_is_looked_up_on_the_mirror_the_requests_go_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = Rig(monkeypatch, {"b": _account()}, base_url="https://mirror.test")
+    spec = rig.router.account_exits["javdb@b"]
+    rig.health.cool(spec, "mirror.test", 600)
+    assert rig.router.account_wait("javdb@b") == pytest.approx(600)
+
+
+# ---- 什么时候停用出口、换账号 ----
+
+
+@pytest.mark.asyncio
+async def test_one_refused_page_does_not_stop_the_accounts(rig: Rig) -> None:
+    rig.site.reply = lambda _proxy: _StubResponse(status=403)
+    for _ in range(4):
+        with pytest.raises((RequestError, SourceError)):
+            await rig.fetch()  # 同一个网址, 换指纹重发多次
+    assert [rig.router.account_wait(key) for key in ("javdb", "javdb@b")] == [0, 0]
+    with account_bound("javdb@b"):
+        for page in ("v/1", "v/2"):
+            with pytest.raises((RequestError, SourceError)):
+                await rig.client.get_html(f"https://{HOST}/{page}")
+    assert rig.router.account_wait("javdb@b") == pytest.approx(BLOCK_LADDER[0])
+    assert rig.router.account_wait("javdb") == 0
+
+
+@pytest.mark.asyncio
+async def test_primary_stuck_at_a_challenge_hands_over_and_rests(monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = Rig(monkeypatch, {"b": _account()}, use_browser=BrowserMode.OFF)
+
+    def reply(proxy: str | None) -> _StubResponse:
+        return _StubResponse(status=403, headers=CHALLENGE) if proxy == MAIN_EXIT else _StubResponse(content=OK_PAGE)
+
+    rig.site.reply = reply
+    await rig.fetch()
+    assert rig.site.proxies()[-2:] == [B_EXIT, B_EXIT]
+    sent = len(rig.site.calls)
+    await rig.fetch()
+    assert rig.site.proxies()[sent:] == [B_EXIT, B_EXIT]  # 歇着的时候不再分给主账号
+    rig.now[0] += CHALLENGE_REST_S + 1
+    assert rig.picker().pick() is rig.store.get("javdb")
+
+
+@pytest.mark.asyncio
+async def test_pages_of_the_first_attempt_are_dropped_when_the_scrape_is_redone(rig: Rig) -> None:
+    main_pages = iter([_StubResponse(content=b"<html>first</html>"), _StubResponse(status=429)])
+    rig.site.reply = lambda proxy: next(main_pages) if proxy == MAIN_EXIT else _StubResponse(content=OK_PAGE)
+    with collect_details() as collector:
+        await rig.fetch()
+    assert rig.site.proxies() == [MAIN_EXIT, MAIN_EXIT, B_EXIT, B_EXIT]
+    assert [page.body for page in collector.pages] == [OK_PAGE, OK_PAGE]
+
+
+# ---- 停用、删除、出口失效 ----
+
+
+def test_removed_account_raises_no_alert_that_cannot_be_cleared(rig: Rig) -> None:
+    rig.build({"b": _account(enabled=False)})
+    rig.store.trip_login("javdb@b")
+    rig.store.suspend("javdb@b", rig.wall[0] + 3600)
+    assert rig.lost == [] and rig.suspended == []
+    rig.build({"b": _account()})  # 再启用: 状态还在, 这时才告警
+    assert rig.lost == [("javdb@b", True)] and rig.suspended == [("javdb@b", rig.wall[0] + 3600)]
+
+
+def test_reenabled_account_continues_and_a_recreated_one_starts_fresh(rig: Rig) -> None:
+    session = rig.store.get("javdb@b")
+    assert session is not None
+    session.hits.append(rig.wall[0])
+    rig.monkeypatch.setattr(rig.store, "_min_interval", 60)
+    with account_bound("javdb@b"):
+        for value in ("B-NEW", "B-NEWER"):  # 第二个还没到写盘间隔, 停用时还没写回设置
+            rig.store.observe(f"https://{HOST}/", rig.store.next_seq(), [f"_jdb_session={value}; path=/"])
+    assert rig.writes[-1] == ("javdb@b", {LOGIN: "B-FAKE", "_jdb_session": "B-NEW"})
+    rig.build({"b": _account(enabled=False, cookie={LOGIN: "B-FAKE", "_jdb_session": "B-NEW"})})
+    rig.store.flush()
+    assert rig.writes[-1] == ("javdb@b", {LOGIN: "B-FAKE", "_jdb_session": "B-NEWER"})
+    rig.build({"b": _account(cookie={LOGIN: "B-FAKE", "_jdb_session": "B-NEWER"})})
+    assert rig.store.budget_status("javdb@b") == (1, 1)
+    assert rig.store.get("javdb@b") is session and session.values["_jdb_session"] == "B-NEWER"
+
+    rig.store.suspend("javdb@b", rig.wall[0] + 3600)
+    rig.build({})
+    rig.build({"b": _account("OTHER")})
+    fresh = rig.store.get("javdb@b")
+    assert fresh is not None and fresh is not session and fresh.values[LOGIN] == "OTHER-FAKE"
+    assert rig.store.suspension("javdb@b") is None and rig.store.budget_status("javdb@b") == (0, 0)
+
+
+def test_deleted_account_leaves_no_state_behind(tmp_path: Path) -> None:
+    def store() -> SessionStore:
+        return SessionStore(state_path=tmp_path / "state.json")
+
+    def sync(target: SessionStore, accounts: dict[str, Any]) -> None:
+        cfg = SiteConfig.model_validate({"accounts": accounts})
+        target.sync({"javdb": cfg}, {"javdb": frozenset({HOST})}, {"javdb": frozenset({LOGIN})})
+
+    until = time.time() + 3600
+    first = store()
+    sync(first, {"b": _account()})
+    first.suspend("javdb@b", until)
+    sync(first, {"b": _account(enabled=False)})
+    again = store()  # 重启: 停用的账号状态还在
+    sync(again, {"b": _account()})
+    assert again.suspension("javdb@b") == until
+    sync(again, {})
+    last = store()
+    sync(last, {"b": _account()})
+    assert last.suspension("javdb@b") is None
+
+
+def test_account_that_cannot_send_does_not_keep_the_site_available(rig: Rig) -> None:
+    main, other = rig.store.get("javdb"), rig.store.get("javdb@b")
+    assert main is not None and other is not None
+    paused = cast("Any", SimpleNamespace(paused=lambda _site: True))
+    assert "javdb" not in unavailable_sites_of(rig.store, paused)  # 主账号的浏览器暂停不影响 b
+    main.trip_login("logged_out", strong=True)
+    assert rig.store.open_accounts("javdb") == [other] and "javdb" not in unavailable_sites_of(rig.store, None)
+    rig.health.cool(rig.router.account_exits["javdb@b"], HOST, 600)
+    assert rig.store.open_accounts("javdb") == [] and "javdb" in unavailable_sites_of(rig.store, None)
+    rig.build({"b": _account(exits=["gone"])})
+    assert rig.store.accounts("javdb") == [main] and "javdb" in unavailable_sites_of(rig.store, None)
