@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from parsel import Selector
@@ -22,7 +24,7 @@ from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
-from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
+from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, one_visit, paced
 from ...http import capture_detail, discard_captured
 from ...parsing import extract_text, is_same_name, normalize_name
 from ..base import ActorCrawler
@@ -77,6 +79,12 @@ class MinnanoActorCrawler(ActorCrawler):
             # 站点用 JS 注入年龄确认弹层, 仅在缺 cookie 时出现; 预置后页面不再被拦截判定命中.
             cookies={"age_verified": "1"},
         )
+
+    @asynccontextmanager
+    async def visit(self) -> AsyncGenerator[None]:
+        """(fork) 一位演员要取一到几页 (演员页加作品表翻页): 一位取完再取下一位. 轮着取时几十位都停在半路, 程序一重启已取的页全部白取."""
+        async with one_visit(self.client, MINNANO_HOST):
+            yield
 
     async def _search(self, name: str) -> str | None:
         return (await self._search_page(name))[0]
