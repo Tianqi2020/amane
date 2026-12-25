@@ -47,6 +47,7 @@ CODE_MANUAL_OPS_RECOVERED = "manual_ops_recovered"
 
 
 CODE_BACKUP_CLEANUP = "database_backup_cleanup"
+CODE_BACKUP_DISK = "database_backup_disk"  # (fork)
 """(fork) 数据库备份清理没做成或有提醒: ``params = {"reason": 整轮没做的原因 (可为空), "count": 涉及个数, "detail": 文件名或报错}``."""
 
 

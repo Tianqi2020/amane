@@ -192,6 +192,12 @@ async def _wait_cleanup() -> None:
     assert await asyncio.to_thread(runner.wait, 60)
 
 
+@pytest.fixture(autouse=True)
+def _cleanup_on(app: FastAPI, client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """备份清理默认关着; 这里的用例显式打开."""
+    monkeypatch.setattr(app.state.runtime.config.hot.backup, "auto_cleanup", True)
+
+
 def _by_key(body: dict) -> dict[str, dict]:
     return {item["key"]: item for item in body["items"]}
 

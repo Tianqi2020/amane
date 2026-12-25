@@ -863,6 +863,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
     "undo.retention_days": (f"{_UNDO}_drives_cleanup",),
     "undo.max_gb": ("tests/undo/test_core.py::test_cleanup_drops_old_records_and_their_files",),
+    "backup.auto_cleanup": ("tests/db/test_backup_off.py::test_forty_days_with_cleanup_off_keep_every_backup",),
     "backup.enabled": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.keep_last": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),
     "backup.keep_days": ("tests/db/test_backup_retention.py::test_settings_change_what_is_deleted",),

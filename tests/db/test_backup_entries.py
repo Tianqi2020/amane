@@ -732,7 +732,7 @@ def test_daily_loop_survives_any_error(
             raise asyncio.CancelledError
 
     monkeypatch.setattr(backup_janitor.asyncio, "sleep", nap)
-    runner = br.CleanupRunner(tmp_path, lambda: br.AutoSettings(policy=ONLY, skip_reason="disabled"))
+    runner = br.CleanupRunner(tmp_path, lambda: br.AutoSettings(policy=ONLY, skip_reason="disabled", cleanup=True))
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(backup_janitor.run_backup_cleanup_daily(runner, look))
 

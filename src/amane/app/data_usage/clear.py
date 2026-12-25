@@ -168,8 +168,10 @@ async def _clear_file_group(runtime: AppRuntime, kind: DataUsageType) -> _Outcom
     return await _remove_paths_sync(paths, data_dir)
 
 
-async def _clear_backups() -> _Outcome:
-    """(fork) 手动清理与自动清理同一套保留规则, 交给后台执行器: 核对大备份很慢, 请求不等它. 关了自动清理也可以手动清."""
+async def _clear_backups(runtime: AppRuntime) -> _Outcome:
+    """(fork) 手动清理与自动清理同一套保留规则, 交给后台执行器: 核对大备份很慢, 请求不等它. 关了每日备份也可以手动清."""
+    if not runtime.config.hot.backup.auto_cleanup:
+        return _Outcome(errors=["暂不自动清理备份, 备份只增不删; 以后补好再开"])
     runner = get_cleanup_runner()
     if runner is None:
         return _Outcome(errors=["备份清理执行器未启动"])
@@ -324,7 +326,7 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
         return _Outcome(errors=["有任务开始执行, 已跳过"])
     match kind:
         case DataUsageType.DATABASE_BACKUP:  # (fork)
-            return await _clear_backups()
+            return await _clear_backups(runtime)
         case (
             DataUsageType.GFRIENDS_INDEX
             | DataUsageType.SR_TOOLS

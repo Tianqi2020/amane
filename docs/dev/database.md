@@ -70,6 +70,8 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 
 ## 备份保留 (fork)
 
+**自动清理暂停用**: `backup.auto_cleanup` (默认关, 界面不显示) 关着时执行器只检查备份 (`check_backups`), 不移动、不删除、不改名任何备份, 不读写封存与钉子, 手动清理与备份明细的各项操作一律拒绝, 磁盘不足的提醒在每日循环里发 (`database_backup_disk`). `backup.enabled` 只管每日备份. 下面是打开以后的行为 (用例显式打开跑).
+
 规则与执行在 `src/amane/db/backup_retention.py` (分层、总量上限、认哪些文件见模块说明), 单份备份的检查在 `db/backup_check.py`, 刚做完那一份的处理在 `db/backup_new.py`, 接线在 `app/backup_janitor.py`. 跨模块约定:
 
 - `backup_sqlite_database` 只负责写备份, 检查与改名交 `backup_new`; 清旧备份一律经 `backup_retention`, 按库计算, 与子目录和调用方无关, 调用处的 `keep` 不起作用.

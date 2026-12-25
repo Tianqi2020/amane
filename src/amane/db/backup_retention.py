@@ -1419,6 +1419,43 @@ def apply_retention(
         return result
 
 
+def check_backups(data_dir: Path, *, stop: threading.Event | None = None) -> None:
+    """只检查、记下结果; 不移动、不删除、不改名任何备份."""
+    with _APPLY_LOCK:
+        now = datetime.now(UTC)
+        found = _scan(data_dir, now)
+        if found and _writable(data_dir / BACKUP_DIRNAME):
+            ensure_records(data_dir)  # 检查结果也是痕迹: 有它没状态以后会当成记录丢了
+            _checked(data_dir, found, now, stop)
+
+
+@dataclass(frozen=True)
+class ListedBackup:
+    database: str
+    name: str
+    when: datetime
+    size: int
+    checked: CheckState | None
+
+
+def list_backups(data_dir: Path, *, now: datetime | None = None) -> list[ListedBackup]:
+    """在场的备份与记下的检查结果; 不看清理状态."""
+    cache = _read_cache(data_dir)
+    listed: list[ListedBackup] = []
+    for backup in _scan(data_dir, now or datetime.now(UTC)):
+        cached = _cached(cache, backup)
+        state = None if cached is None else cached.result.state
+        listed.append(ListedBackup(backup.item.db, backup.rel, backup.item.when, backup.item.size, state))
+    return sorted(listed, key=lambda b: (b.database, -b.when.timestamp()))
+
+
+def backup_usage(data_dir: Path) -> tuple[int, int]:
+    """``(份数, 字节)``: 数据目录里全部备份, 回收文件夹里的也算."""
+    sizes = [f.item.size for f in _scan(data_dir, datetime.now(UTC))]
+    sizes += [item.size for item in backup_trash.listing(data_dir / BACKUP_DIRNAME)]
+    return len(sizes), sum(sizes)
+
+
 def _checked(
     data_dir: Path, found: list[_Found], now: datetime, stop: threading.Event | None
 ) -> dict[Path, CheckResult | None] | None:
@@ -1777,6 +1814,8 @@ class AutoSettings:
     policy: RetentionPolicy
     skip_reason: str | None = None
     """非空时自动清理整轮跳过 (已关闭); 手动清理不看它."""
+    cleanup: bool = False
+    """清理 (移走、删除) 开没开; 关着时手动的也不做, 只检查新增的备份."""
 
 
 @dataclass(frozen=True)
@@ -1921,6 +1960,9 @@ class CleanupRunner:
             detail = ""
             try:
                 settings = self._settings()
+                if not settings.cleanup:
+                    check_backups(self.data_dir, stop=self._stop)
+                    continue
                 if settings.skip_reason is not None and not manual:
                     logger.info("backup cleanup skipped", reason=settings.skip_reason)
                     continue

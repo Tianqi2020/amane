@@ -374,6 +374,10 @@
       "title": "转码停下了",
       "body": "{{reason}}. 队列还在, 处理好以后到「转码」页点「继续」",
       "open": "去看看"
+    },
+    "backupDisk": {
+      "title": "磁盘快满了",
+      "body": "备份共 {{value}} 份 {{size}}, 占整个磁盘 {{percent}}%, 只剩 {{free}}. 暂不自动清理, 需要时请自己挪走旧备份."
     }
   },
   "dictField": {

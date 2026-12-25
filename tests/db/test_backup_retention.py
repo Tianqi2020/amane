@@ -382,7 +382,7 @@ def test_concurrent_runs_delete_once(data: Path) -> None:
 
 @pytest.fixture
 def runner(data: Path):
-    state = br.AutoSettings(policy=ONE)
+    state = br.AutoSettings(policy=ONE, cleanup=True)
     runner = br.CleanupRunner(data, lambda: state)
     br.set_cleanup_runner(runner)
     yield runner
@@ -407,7 +407,7 @@ def test_new_backup_triggers_cleanup(data: Path, runner: br.CleanupRunner, subdi
 @pytest.mark.parametrize("skip", ["disabled", "test_mode"])
 def test_runner_skips_with_reason(data: Path, skip: str) -> None:
     old, _new = _bak(data, 1), _bak(data, 2)
-    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE, skip_reason=skip))
+    runner = br.CleanupRunner(data, lambda: br.AutoSettings(cleanup=True, policy=ONE, skip_reason=skip))
     runner.request()
     assert runner.wait(30)
     assert old.exists()
@@ -448,6 +448,7 @@ def test_settings_change_what_is_deleted(
         if field == "max_total_gb":
             backup["keep_days"] = 3
         backup[field] = value
+        backup["auto_cleanup"] = True
         hot = HotSettings.model_validate({"backup": backup, "test_mode": {"enabled": False}})
         config = ConfigManager(cold=ColdSettings(data_dir=root), hot=hot)
         _already_warned(root)
@@ -683,7 +684,7 @@ def test_first_daily_run_waits_after_startup(data: Path, monkeypatch: pytest.Mon
         if len(events) > 4:
             raise _Stop
 
-    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
+    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE, cleanup=True))
     monkeypatch.setattr(runner, "request", lambda: events.append("run"))
     monkeypatch.setattr(runner, "release", lambda: events.append("release"))
     loop = asyncio.new_event_loop()
@@ -759,7 +760,7 @@ def test_manual_request_runs_in_background_even_when_disabled(data: Path) -> Non
 
     def settings() -> br.AutoSettings:
         assert gate.wait(30)
-        return br.AutoSettings(policy=ONE, skip_reason="disabled")
+        return br.AutoSettings(cleanup=True, policy=ONE, skip_reason="disabled")
 
     runner = br.CleanupRunner(data, settings)
     runner.request(manual=True)  # 立即返回
@@ -1144,7 +1145,7 @@ def test_bad_source_database_says_to_move_it_away(data: Path, monkeypatch: pytes
 
 def test_startup_runner_waits_for_release(data: Path) -> None:
     old, _new = _bak(data, 1), _bak(data, 2)
-    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE), hold_auto=True)
+    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE, cleanup=True), hold_auto=True)
     runner.request()
     assert runner.wait(30)
     assert old.exists()
@@ -1173,7 +1174,7 @@ def test_last_run_is_kept_and_reported(data: Path, monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(br, "_writable", lambda _folder: False)
         monkeypatch.setattr(br, "write_json", _refuse)
     seen: list[br.LastRun] = []
-    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
+    runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE, cleanup=True))
     runner.listen(seen.append)
     runner.request()
     assert runner.wait(30)
@@ -1182,7 +1183,7 @@ def test_last_run_is_kept_and_reported(data: Path, monkeypatch: pytest.MonkeyPat
     assert last is not None and seen == [last]
     assert last.skipped == (None if writable else "not_writable")
     assert bool(last.warnings) is writable
-    reloaded = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
+    reloaded = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE, cleanup=True))
     assert reloaded.last_run == (last if writable else None)
 
 
@@ -1223,7 +1224,7 @@ def test_alert_is_registered_from_the_cleanup_thread(data: Path) -> None:
     board = AlertBoard()
 
     async def run() -> None:
-        runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE))
+        runner = br.CleanupRunner(data, lambda: br.AutoSettings(policy=ONE, cleanup=True))
         backup_janitor.watch_backup_cleanup(runner, board)
         runner.request()
         assert await asyncio.to_thread(runner.wait, 30)
