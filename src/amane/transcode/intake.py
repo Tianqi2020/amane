@@ -20,7 +20,7 @@ from ..cloud115.repack.records import contents_of
 from ..cloud115.stops import KEEP_FREE
 from ..cloud115.versions import SUBTITLE, UNKNOWN_LEVEL, Versions
 from ..db.cloud115_models import Cloud115OriginalStatus
-from ..db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStatus
+from ..db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStatus, TranscodeStep
 from ..parsing import parse_file_info
 from .compare import copy_of
 
@@ -44,7 +44,8 @@ _SAME_LENGTH_S = 3.0
 def _needs_file(job: TranscodeJob) -> bool:
     """还要用到原档的. 做不成的多半是原档本身的问题, 留着只占地方."""
     if job.status == TranscodeStatus.PROBLEM:
-        return job.problem == TranscodeProblem.TARGET_TAKEN
+        # 转好了、只差比较的 (程序反复卡死) 重试时还要原档.
+        return job.problem == TranscodeProblem.TARGET_TAKEN or job.step == TranscodeStep.PLACED
     return job.status in (TranscodeStatus.PENDING, TranscodeStatus.WORKING, TranscodeStatus.WAITING)
 
 

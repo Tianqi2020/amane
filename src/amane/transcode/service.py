@@ -33,7 +33,7 @@ from .memory import free_memory
 from .process import ToolFailed
 from .program import ensure_ffmpeg
 from .records import NotWorthIt, TranscodeTrouble, TranscodeWaits, plan_of
-from .runner import Progress, Transcoder
+from .runner import Hung, Progress, Transcoder
 from .sources import fetched_jobs
 from .trial import try_out
 
@@ -54,6 +54,8 @@ _LOOK_EVERY_S = 3.0
 _GB = 1024**3
 _AGAIN = timedelta(minutes=30)
 """盘没有响应的一件过多久再做."""
+_MAX_HANGS = 3
+"""程序连续卡死这么多次 (盘有回应) 就记为有问题, 不再自己重来."""
 _ALERT = "transcode_stopped"
 """告警的类别与键: ``params = {"reason": TranscodeStop, "detail": 说明}``."""
 
@@ -108,6 +110,11 @@ def _stat(path: Path) -> tuple[int, int] | None:
     except OSError:
         return None
     return stat.st_size, stat.st_mtime_ns
+
+
+def _numbered_folders(root: Path) -> list[str]:
+    """(同步)"""
+    return [path.name for path in root.iterdir() if path.name.isdecimal() and path.is_dir()]
 
 
 async def _look(path: Path) -> tuple[int, int] | None:
@@ -263,7 +270,8 @@ class TranscodeService:
         if placed and restart and not await self._drop_result(row):
             return False
         plan = plan_of(row)
-        if row.problem == TranscodeProblem.GONE and (now := await _look(Path(row.source))):
+        was = (row.source_size, row.source_mtime_ns)
+        if row.problem == TranscodeProblem.GONE and (now := await _look(Path(row.source))) and now != was:
             size, mtime_ns = now
             await self._repo.change_transcode_job(
                 job_id, source_size=size, source_mtime_ns=mtime_ns, source_sha1=None, version=None
@@ -281,7 +289,7 @@ class TranscodeService:
             job_id,
             status=TranscodeStatus.PENDING,
             step=TranscodeStep.NEW if again else row.step,
-            plan=plan.model_copy(update={"anyway": plan.anyway or anyway}).model_dump(mode="json"),
+            plan=plan.model_copy(update={"anyway": plan.anyway or anyway, "hangs": 0}).model_dump(mode="json"),
             problem=None,
             detail=None,
             wait_until=None,
@@ -302,6 +310,7 @@ class TranscodeService:
         if state.stopped is not None:  # 重启前自己停下的, 告警栏还要接着提醒
             self._raise_alert(TranscodeStop(state.stopped), state.error)
         await self.intake.tidy()
+        await self._sweep_work()
         while True:
             again = False
             try:
@@ -442,15 +451,10 @@ class TranscodeService:
             await change(
                 job_id, status=TranscodeStatus.WAITING, problem=TranscodeProblem.HELD, detail=None, wait_until=exc.until
             )
+        except Hung as exc:
+            job = await self._hung(job_id, tools, work, exc)
         except Stalled as exc:  # 编好的各段与原档都留着
-            job = await change(
-                job_id,
-                status=TranscodeStatus.WAITING,
-                problem=TranscodeProblem.NO_RESPONSE,
-                detail=str(exc),
-                wait_until=datetime.now(UTC) + _AGAIN,
-            )
-            logger.warning("transcode waits for an unresponsive drive", job=job_id)
+            job = await self._later(job_id, exc)
         except NotWorthIt as exc:
             await self._clear(work)
             job = await change(
@@ -482,6 +486,48 @@ class TranscodeService:
             )
             logger.info("transcode done", job=job_id, verdict=outcome.verdict.value)
         await self.intake.release(job)
+
+    async def _later(self, job_id: int, exc: Stalled) -> TranscodeJob:
+        logger.warning("transcode waits for an unresponsive drive or program", job=job_id, reason=str(exc))
+        return await self._repo.change_transcode_job(
+            job_id,
+            status=TranscodeStatus.WAITING,
+            problem=TranscodeProblem.NO_RESPONSE,
+            detail=str(exc),
+            wait_until=datetime.now(UTC) + _AGAIN,
+        )
+
+    async def _hung(self, job_id: int, tools: Tools, work: Path, exc: Hung) -> TranscodeJob:
+        """程序卡死: 过一会再做; 连续几次以后记为有问题, 免得一直重来、每次多留一个进程."""
+        row = await self._repo.transcode_job(job_id)
+        assert row is not None
+        plan = plan_of(row)
+        hangs = plan.hangs + 1
+        counted = plan.model_copy(update={"hangs": hangs}).model_dump(mode="json")
+        await self._repo.change_transcode_job(job_id, plan=counted)
+        if hangs < _MAX_HANGS:
+            return await self._later(job_id, exc)
+        await self._encoder_works(tools)  # 显卡整个不能用时全部停下, 不算这一件的问题
+        if row.step != TranscodeStep.PLACED:
+            await self._clear(work)
+        return await self._repo.change_transcode_job(
+            job_id, status=TranscodeStatus.PROBLEM, problem=TranscodeProblem.ENCODE_FAILED, detail=str(exc)
+        )
+
+    async def _sweep_work(self) -> None:
+        """启动时删掉取消了、做完了的各件还留着的临时文件夹. 认不出的编号不动."""
+        if not (chosen := self._hot().transcode.output_folder):
+            return
+        root = Path(chosen) / WORK_FOLDER
+        try:
+            names = await within(partial(_numbered_folders, root), path=root)
+        except Stalled, OSError:
+            return
+        over = (TranscodeStatus.DONE, TranscodeStatus.CANCELED, TranscodeStatus.SKIPPED)
+        for name in names:
+            row = await self._repo.transcode_job(int(name))
+            if row is not None and row.status in over:
+                await self._clear(root / name)
 
     async def _encoder_works(self, tools: Tools) -> None:
         """编码失败时先看是不是显卡本身不能用: 是的话全部停下, 不把排着的一个个标成有问题."""

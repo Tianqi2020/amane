@@ -121,13 +121,15 @@ def part_path(dest: Path) -> Path:
     return dest.with_name(f".{dest.name}{PART_SUFFIX}")
 
 
-def staged_move(source: Path, dest: Path) -> None:
+def staged_move(source: Path, dest: Path, *, on_chunk: Callable[[], None] | None = None) -> None:
     """``move(mover=...)`` 用的挪动: 目标上永远不会出现半截的正式文件.
 
     同卷是一次原子改名. 跨卷先完整复制到目标目录的临时名 (``part_path``), flush 并 fsync 后再 replace
     成正式名, 最后删源. 目标已存在一律抛 ``FileExistsError``, 不覆盖. 中途失败只留临时文件 (已清掉自己的半成品),
     源不动; 只有最后删源这一步失败才会两边都在, 启动对账按大小一致补删源.
     账本里它仍是一条 MOVE (撤回把目标挪回源), 删源不另记.
+
+    (fork) ``on_chunk``: 跨卷复制时同 ``staged_copy``.
     """
     if os.path.lexists(dest):
         raise FileExistsError(errno.EEXIST, "目标已存在", str(dest))
@@ -145,7 +147,10 @@ def staged_move(source: Path, dest: Path) -> None:
     if source.is_dir():
         raise OSError(errno.EXDEV, "不支持跨设备移动目录", str(source))
     # 临时文件独占创建 (见 staged_copy): 残留的临时文件只由启动对账清, 这里不预删, 以免两个收尾互相踩.
-    staged_copy(source, dest)
+    if on_chunk is None:
+        staged_copy(source, dest)
+    else:
+        staged_copy(source, dest, on_chunk=on_chunk)
     source.unlink()
 
 

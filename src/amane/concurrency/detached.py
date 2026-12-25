@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import threading
+import time
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -24,6 +25,10 @@ _THERE_S = 30.0
 _LEAVE_S = 5.0
 """让线程停下以后最多等它多久: 能读写时下一块就停, 再久就是卡在系统调用里."""
 _LOOK_S = 0.2
+_RETRY_S = 600.0
+"""超时的读取一直不返回时, 过多久放一次新的读取去试这个盘."""
+_MAX_STUCK = 5
+"""同一个盘最多留几个不返回的线程."""
 
 
 class Stalled(Exception):
@@ -38,7 +43,10 @@ class _GiveUp(Exception):
 
 
 _ABANDONED: dict[str, list[threading.Event]] = {}
-"""盘 → 读取超时、还没返回的线程. 有这样的线程时不再对同一个盘开新的, 免得越积越多."""
+"""盘 → 读取超时、还没返回的线程. 有这样的线程时一般不再对同一个盘开新的, 免得越积越多."""
+
+_HELD_OFF: dict[str, float] = {}
+"""盘 → 在此之前直接算没有响应; 读取有回应以后撤掉."""
 
 
 def start_detached[R](fn: Callable[[], R]) -> asyncio.Future[R]:
@@ -75,11 +83,18 @@ def _drive(path: Path) -> str:
 
 
 async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None = None) -> R:
-    """只读地看一下 ``path``. ``patience`` 秒没有返回抛 ``Stalled``; 同一个盘上超时的读取还没返回时直接抛."""
+    """只读地看一下 ``path``. ``patience`` 秒没有返回抛 ``Stalled``.
+
+    同一个盘上超时的读取还没返回时直接抛, 过一阵放一次新的去试: 那一个调用可能永远不返回, 而盘早已恢复.
+    """
     key = _drive(path)
     if waiting := [event for event in _ABANDONED.get(key, ()) if not event.is_set()]:
         _ABANDONED[key] = waiting
-        raise Stalled(path)
+        now = time.monotonic()
+        if len(waiting) >= _MAX_STUCK or now < _HELD_OFF.get(key, 0.0):
+            raise Stalled(path)
+        if key in _HELD_OFF:
+            _HELD_OFF[key] = now + _RETRY_S  # 这一次放行; 它返回以前别的照样直接抛
     returned = threading.Event()
 
     def look() -> R:
@@ -92,7 +107,9 @@ async def within[R](fn: Callable[[], R], *, path: Path, patience: float | None =
     try:
         if not (await asyncio.wait({work}, timeout=_THERE_S if patience is None else patience))[0]:
             _ABANDONED.setdefault(key, []).append(returned)
+            _HELD_OFF[key] = time.monotonic() + _RETRY_S
             raise Stalled(path)
+        _HELD_OFF.pop(key, None)
         return work.result()
     finally:
         work.cancel()

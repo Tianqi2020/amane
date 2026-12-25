@@ -30,6 +30,7 @@ from ..db.transcode_models import TranscodeProblem, TranscodeStep
 from ..library import fsops
 from ..library.discard_pack import safe_name
 from ..library.pack_io import sha1_of
+from ..library.presence import Presence, RootState, probe_path, probe_root
 from ..library.rules import PART_SUFFIX
 from . import encoder
 from .encoder import Scene, Tools
@@ -62,6 +63,36 @@ _READ_PATIENCE_S = 600.0
 """读整个文件时这么久读不到下一块, 算盘没有响应."""
 DISC_IMAGES = frozenset({".iso", ".img", ".mdf", ".nrg", ".vob", ".ifo"})
 SIDE_SUBTITLES = frozenset({".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"})
+
+
+class Hung(Stalled):
+    """盘有回应, 外部程序却结束不掉: 多半是显卡卡死. 与盘没有响应一样过一会再做, 但连续几次以后记为有问题."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.args = (f"程序卡死, 结束它以后仍不退出 (盘有回应, 可能是显卡): {path}",)
+
+
+def _root_readable(path: Path) -> bool:
+    """(同步)"""
+    return probe_root(path.anchor or path.parent) is RootState.READABLE
+
+
+def _unreadable(path: Path) -> bool:
+    """(同步) 读不到 ``path``, 也不能断定它不在: 读取出错, 或它所在的盘根读不出."""
+    return probe_path(path) is Presence.UNKNOWN or not _root_readable(path)
+
+
+def _surely_gone(path: Path) -> bool:
+    """(同步)"""
+    return probe_path(path) is Presence.ABSENT and _root_readable(path)
+
+
+async def confirm_reachable(*paths: Path) -> None:
+    """断定文件或它的内容有问题之前调: 盘读不到时抛 ``Stalled``."""
+    for path in paths:
+        if await within(partial(_unreadable, path), path=path):
+            raise Stalled(path)
 
 
 class Stage(StrEnum):
@@ -140,12 +171,16 @@ class Transcoder:
     """外部程序写的临时文件带着它: 以前放下的进程可能还在写它自己那些, 重试不能用同样的名字."""
 
     async def run(self, job: TranscodeJob) -> TranscodeJob:
-        """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble`` / ``TranscodeWaits`` / ``NotWorthIt``, 盘没有响应抛 ``Stalled``."""
+        """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble`` / ``TranscodeWaits`` / ``NotWorthIt``, 盘没有响应或读不到抛 ``Stalled``."""
         try:
             return await self._run(job)
+        except TranscodeTrouble:
+            await confirm_reachable(Path(job.source), self.output)  # 断线时立刻报的错不算这个文件的问题
+            raise
         except OSError as exc:
             if exc.errno == errno.ENOSPC:
                 raise  # 整个转码都停下
+            await confirm_reachable(Path(job.source), self.output)
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, f"{type(exc).__name__}: {exc}") from exc
 
     async def _run(self, job: TranscodeJob) -> TranscodeJob:
@@ -155,6 +190,8 @@ class Transcoder:
         source = await self.open(job)
         target = self._target(job, source.facts)
         await asyncio.to_thread(self.work.mkdir, parents=True, exist_ok=True)
+        kept = {self._chunk_path(chunk.first, chunk.name).name for chunk in plan_of(job).chunks}
+        await asyncio.to_thread(_sweep, self.work, kept)
         if job.step == TranscodeStep.NEW:
             job = await self._choose(job, source)
         job = await self._encode(job, source)  # 各段都在时只是核对一遍
@@ -180,6 +217,8 @@ class Transcoder:
         try:
             stat = await within(path.stat, path=path)
         except OSError as exc:
+            if not await within(partial(_surely_gone, path), path=path):
+                raise Stalled(path) from exc
             raise TranscodeTrouble(TranscodeProblem.GONE, f"原档不在了: {path}") from exc
         if (stat.st_size, stat.st_mtime_ns) != (job.source_size, job.source_mtime_ns):
             raise TranscodeTrouble(TranscodeProblem.GONE, "原档在排队以后变过, 请重新选择这个文件")
@@ -289,7 +328,7 @@ class Transcoder:
                 await asyncio.to_thread(report.unlink, missing_ok=True)
         except (ToolFailed, OSError, ValueError) as exc:
             if isinstance(exc, ToolStalled):
-                await self._still_there(source.path, exc)
+                await self._still_there(exc, source.path, Path(tested.path))
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, f"算不出画质分: {exc}") from exc
         if len(scores.frames) < count * 0.98 // encoder.every(video):
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, "算画质分时两边的帧数对不上")
@@ -330,7 +369,7 @@ class Transcoder:
             await run_tool(cmd, on_line=note)
         except ToolFailed as exc:
             if isinstance(exc, ToolStalled):
-                await self._still_there(source.path, exc)
+                await self._still_there(exc, source.path)
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, f"编码失败: {exc}") from exc
         return seen
 
@@ -343,12 +382,17 @@ class Transcoder:
             spans[-1] = (spans[-1][0], spans[-1][1] + tail[1])
         return spans
 
-    async def _still_there(self, path: Path, stalled: ToolStalled) -> None:
-        """程序卡住以后分清是不是原档所在的盘没有响应: 是的话抛 ``Stalled``, 编好的各段留着, 过一会再做."""
+    async def _still_there(self, stalled: ToolStalled, *paths: Path) -> None:
+        """程序卡住以后分清是不是它读的盘没有响应: 是的话抛 ``Stalled``, 编好的各段留着, 过一会再做.
+
+        盘有回应而程序结束不掉抛 ``Hung``.
+        """
+        for path in paths:
+            with suppress(OSError):
+                await within(path.stat, path=path)
         if stalled.abandoned:
-            raise Stalled(path) from stalled
-        with suppress(OSError):
-            await within(path.stat, path=path)
+            await confirm_reachable(*paths)
+            raise Hung(paths[0]) from stalled
 
     def _chunk_path(self, first: int, name: str = "") -> Path:
         """扩展名不用视频的: 输出文件夹万一在媒体库里, 扫描不会把它当成影片."""
@@ -389,7 +433,7 @@ class Transcoder:
             size = (await asyncio.to_thread(path.stat)).st_size
             chunk = Chunk(first=first, count=count, size=size, name=name)
             chunks = [item for item in plan.chunks if item.first != first]
-            plan = plan.model_copy(update={"chunks": sorted([*chunks, chunk], key=lambda item: item.first)})
+            plan = plan.model_copy(update={"chunks": sorted([*chunks, chunk], key=lambda item: item.first), "hangs": 0})
             job = await self._save(job, plan)
         return await self._save(job, plan, TranscodeStep.ENCODED)
 
@@ -421,7 +465,7 @@ class Transcoder:
             _, said = await run_tool(cmd, cwd=self.work)
         except ToolFailed as exc:
             if isinstance(exc, ToolStalled):
-                await self._still_there(source.path, exc)
+                await self._still_there(exc, source.path)
             raise TranscodeTrouble(TranscodeProblem.ENCODE_FAILED, f"合并失败: {exc}") from exc
         if said:
             logger.info("transcode join warnings", job=job.id, said=said[:500])
@@ -438,7 +482,8 @@ class Transcoder:
             raise TranscodeTrouble(TranscodeProblem.MISMATCH, f"转好的文件读不出: {exc}") from exc
         if differences := _differences(source, facts, frames):
             raise TranscodeTrouble(TranscodeProblem.MISMATCH, "转好的文件与原档对不上: " + "; ".join(differences))
-        cmd = encoder.decode(self.tools, joined, hardware_decode=self.config.hardware_decode)
+        mp4 = "mp4" in facts.container.split(",")
+        cmd = encoder.decode(self.tools, joined, hardware_decode=self.config.hardware_decode, mp4=mp4)
 
         def note(line: str) -> bool:
             if (frame := encoder.frame_in(line)) is None or frame == self.progress.done:
@@ -537,6 +582,14 @@ def _differences(source: Source, facts: MediaFacts, frames: Frames) -> list[str]
     if old.duration - new.duration > _DURATION_SLACK_S:
         said.append(f"时长原来是 {old.duration:.1f} 秒, 现在是 {new.duration:.1f} 秒")
     return said
+
+
+def _sweep(work: Path, kept: set[str]) -> None:
+    """(同步) 删掉以前几次留下的临时文件, 只留编好的各段. 放下的进程还开着的删不掉, 下次再删."""
+    for path in work.iterdir():
+        if path.name not in kept and path.is_file():
+            with suppress(OSError):
+                path.unlink()
 
 
 def _size(path: Path) -> int | None:
