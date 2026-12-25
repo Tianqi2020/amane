@@ -399,3 +399,26 @@ async def test_partial_rescrape_of_an_unscraped_number_fails(
     assert await repo.get_metadata_by_number("MIDV-123") is None
     await env.run()
     assert env.calls() == {"javdb": 1}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("locked", [MetadataField.PLOT, MetadataField.TITLE])
+async def test_locked_field_is_not_sent_to_the_model(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, locked: MetadataField
+) -> None:
+    """(fork) 锁定的字段重译了也写不进去: 原文不发给模型 (审计翻译组 6)."""
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("テスト題名", thumb="http://a/1.jpg", plot="あらすじ"))
+    await env.run()
+    meta = await _meta(repo)
+    assert meta.id is not None
+    stored = getattr(meta, str(locked))
+    await repo.set_metadata_locks(meta.id, {locked})
+    env.reset()
+
+    await env.run(parts={P.translation}, use_cache={CacheKind.metadata})
+
+    original = {MetadataField.PLOT: "あらすじ", MetadataField.TITLE: "テスト題名"}
+    sent = [value for value, _ in env.translator.calls]
+    assert original[locked] not in sent
+    assert {v for f, v in original.items() if f is not locked} <= set(sent)
+    assert getattr(await _meta(repo), str(locked)) == stored

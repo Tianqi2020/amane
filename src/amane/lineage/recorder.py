@@ -478,6 +478,7 @@ async def record_scrape(
     keep_links: bool = False,
     translations: Sequence[Any] = (),
     keep_translations: bool = False,
+    keep_translation_fields: Collection[str] = (),
     hash_aliases: Mapping[str, str] | None = None,
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
@@ -486,6 +487,7 @@ async def record_scrape(
     ``keep_links`` 为真时外部 ID 与来源网址也算. 它们的取值行沿用上一条判定 (值没变的行原样带上来源与原始网址),
     对不上的行至少按库里合并后的 ``meta.field_sources`` 认来源, 不用这次聚合结果的 ``field_sources`` (那是没写库的值).
     ``keep_translations``: 这次没有翻译器 (没有译文可记): 所有字段的现行译文记录原样保留, 不标为被取代.
+    ``keep_translation_fields`` (fork): 这次没送翻译的字段 (锁定等), 现行译文记录原样保留.
     ``hash_aliases`` (``lineage/first_layer.py``): 按 ``snapshots`` 现算的哈希 -> 第一层原来那一份的哈希, 记后者.
     """
     witness = result.witness or {}
@@ -573,6 +575,7 @@ async def record_scrape(
         translations=translation_rows,
         keep_translation_fields=[
             *carried,
+            *keep_translation_fields,
             *map(str, keep_fields),
             *(str(f) for f in TRANSLATED_FIELDS if keep_translations),
         ],
