@@ -620,9 +620,12 @@ class InventoryCache:
 
     def __init__(self) -> None:
         self._entries: WeakKeyDictionary[Repository, tuple[str, float, _Inventory]] = WeakKeyDictionary()
-        self._refresh: asyncio.Task[None] | None = None
+        self._running: dict[tuple[Repository, str, int], asyncio.Task[_Inventory]] = {}
+        self._generation = 0
+        """``clear`` 的次数: 之前开始的盘点算完不写回."""
 
     def clear(self) -> None:
+        self._generation += 1
         self._entries.clear()
 
     async def get(
@@ -632,26 +635,37 @@ class InventoryCache:
         key = f"{items}|{stopped_limit}|{hot.scraping.model_dump_json()}|{hot.completeness.model_dump_json()}"
         entry = self._entries.get(repo)
         if entry is None or entry[0] != key:
-            return await self._compute(key, repo, hot, store, stopped_limit)
-        if time.monotonic() - entry[1] >= INVENTORY_TTL and (self._refresh is None or self._refresh.done()):
-            self._refresh = asyncio.create_task(self._background(key, repo, hot, store, stopped_limit))
+            # shield: 走掉一个请求不取消别人也在等的这次盘点
+            return await asyncio.shield(self._start(key, repo, hot, store, stopped_limit))
+        if time.monotonic() - entry[1] >= INVENTORY_TTL:
+            self._start(key, repo, hot, store, stopped_limit)
         return entry[2]
+
+    def _start(
+        self, key: str, repo: Repository, hot: HotSettings, store: SourcesStore | None, stopped_limit: int
+    ) -> asyncio.Task[_Inventory]:
+        """同一把键正在算的直接用那一次."""
+        slot = (repo, key, self._generation)
+        task = self._running.get(slot)
+        if task is None:
+            task = asyncio.create_task(self._compute(key, repo, hot, store, stopped_limit))
+            self._running[slot] = task
+            task.add_done_callback(lambda done: self._finished(slot, done))
+        return task
+
+    def _finished(self, slot: tuple[Repository, str, int], task: asyncio.Task[_Inventory]) -> None:
+        self._running.pop(slot, None)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error("backfill inventory failed", exc_info=error)
 
     async def _compute(
         self, key: str, repo: Repository, hot: HotSettings, store: SourcesStore | None, stopped_limit: int
     ) -> _Inventory:
-        started = time.monotonic()
+        generation, started = self._generation, time.monotonic()
         result = await _inventory(repo, hot, store, datetime.now(UTC), stopped_limit)
-        self._entries[repo] = (key, started, result)
+        if generation == self._generation:
+            self._entries[repo] = (key, started, result)
         return result
-
-    async def _background(
-        self, key: str, repo: Repository, hot: HotSettings, store: SourcesStore | None, stopped_limit: int
-    ) -> None:
-        try:
-            await self._compute(key, repo, hot, store, stopped_limit)
-        except Exception:
-            logger.exception("backfill inventory refresh failed")
 
 
 async def backfill_status(
