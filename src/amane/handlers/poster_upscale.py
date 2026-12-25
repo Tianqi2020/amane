@@ -395,6 +395,8 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                     done = i
                     continue
                 reason = await self._gate.wait(deadline, result.unloaded)
+                if reason is not None and self._gate.busy_detail:  # (fork)
+                    self._note(result, f"显卡按占用处理: {self._gate.busy_detail}")
             if reason is not None:
                 result.stop_reason = reason
                 break

@@ -12,6 +12,7 @@ from ..api.models.schedules import ScheduleResponse
 from ..db.models import RoutineType, Schedule
 from ..db.repo_types import ScheduleUpdates
 from ..scheduler.cron import edit_updates, next_run_after
+from ..scheduler.schedule_defaults import default_enabled, default_payload  # (fork)
 from ..utils.model import to_resp
 from .payload_schema import ROUTINE_SUBMISSION, RoutineSubmissionType
 from .tools import TOOL_OK, AgentDeps, require_approval
@@ -93,7 +94,7 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
         cron: str,
         submission: dict[str, Any],
         name: str | None = None,
-        enabled: bool = True,
+        enabled: bool | None = None,
     ) -> dict[str, object]:
         """Create a routine schedule; the `submission` shape comes from get_routine_submission_schema."""
         if not croniter.is_valid(cron):
@@ -109,8 +110,8 @@ def build_schedule_ops_capability() -> Capability[AgentDeps]:
             cron=cron,
             cron_local=True,
             task_type=task_type,
-            payload=routine.model_dump(mode="json"),
-            enabled=enabled,
+            payload=default_payload(task_type, routine.model_dump(mode="json"), submission),  # (fork)
+            enabled=default_enabled(task_type) if enabled is None else enabled,  # (fork)
             next_run=next_run,
         )
         assert schedule.id is not None

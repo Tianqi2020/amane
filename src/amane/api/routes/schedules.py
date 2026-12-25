@@ -8,6 +8,7 @@ from pydantic import TypeAdapter
 
 from ...db.models import RoutineType
 from ...scheduler.cron import edit_updates, next_run_after
+from ...scheduler.schedule_defaults import default_enabled, default_payload  # (fork)
 from ...utils.model import to_resp
 from ..deps import RepoDep
 from ..models import (
@@ -45,6 +46,7 @@ async def create_schedule(req: ScheduleCreateRequest, repo: RepoDep) -> Schedule
     next_run = next_run_after(req.cron, True, datetime.now(UTC))
     task_type = RoutineType(req.submission.type)
     payload = req.submission.model_dump(mode="json")
+    payload = default_payload(task_type, payload, req.submission.model_fields_set)  # (fork)
 
     schedule = await repo.create_schedule(
         name=req.name,
@@ -52,7 +54,7 @@ async def create_schedule(req: ScheduleCreateRequest, repo: RepoDep) -> Schedule
         cron_local=True,
         task_type=task_type,
         payload=payload,
-        enabled=req.enabled if req.enabled is not None else task_type is not RoutineType.ACTOR_REFRESH,  # (fork)
+        enabled=req.enabled if req.enabled is not None else default_enabled(task_type),  # (fork)
         next_run=next_run,
     )
     logger.info("schedule created", schedule_id=schedule.id, name=req.name, cron=req.cron, task_type=task_type)
