@@ -11,7 +11,9 @@ import pytest
 from amane.aggregate import aggregate, frozen_snapshots
 from amane.aggregate.engine import ON_DEMAND_NOT_TRIGGERED, cache_only_sites
 from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.db.models import Metadata
 from amane.enums import MetadataField
+from amane.handlers.scrape import _drop_unrecorded_refs
 from amane.net.errors import FailureReason, SourceError
 from amane.net.site_session import ACCOUNT_SUSPENDED_DETAIL, BUDGET_EXHAUSTED_DETAIL
 from tests.aggregate.test_engine import MockCrawler
@@ -441,3 +443,20 @@ async def test_reassembly_does_not_record_refs_of_an_unadopted_rescue_site() -> 
     replay = await run(cache=online.raw, offline=True)
     assert replay.metadata.external_ids == online.metadata.external_ids
     assert replay.metadata.source_urls == online.metadata.source_urls
+    # 重算时这个兜底站根本没被请求到: 照库内快照补记的, 库里原来没记着就去掉, 记着的 (当初采用过) 留下
+    with cache_only_sites({DMM, BUS, DB, "avwiki"}):
+        skipped = await aggregate(
+            SearchQuery(NUMBER),
+            crawlers,
+            _priority([DMM, BUS]),
+            cache=online.raw,
+            on_demand_sites=frozenset({DB}),
+            costar_supplement=False,
+        )
+    assert "avwiki" in skipped.kept_ref_keys and "avwiki" in skipped.metadata.source_urls
+    stored = Metadata(number=NUMBER, source_urls=dict(online.metadata.source_urls), external_ids={})
+    _drop_unrecorded_refs(skipped, stored)
+    assert "avwiki" not in skipped.metadata.source_urls and "avwiki" not in skipped.metadata.external_ids
+    skipped.metadata.source_urls["avwiki"] = "https://wiki.example.test/1"
+    _drop_unrecorded_refs(skipped, Metadata(number=NUMBER, source_urls=dict(skipped.metadata.source_urls)))
+    assert "avwiki" in skipped.metadata.source_urls

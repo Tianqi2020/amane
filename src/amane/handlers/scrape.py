@@ -415,6 +415,17 @@ ON_DEMAND_FALLBACK_ALERT = "on_demand_fallback"
 """系统告警 code: 主路由除按需站外一个来源也建不出来, 按需站退回成每部都请求 (``params = {"sites": 站名逗号串}``)."""
 
 
+def _drop_unrecorded_refs(result: AggregateResult, stored: Metadata | None) -> None:
+    """(fork) 照库内快照补记的链接 / 站内编号只留库里本来就记着的: 当初没采用的兜底站, 走缓存重算也不添上, 与联网刮削一致."""
+    if stored is None:
+        return
+    for name in ("source_urls", "external_ids"):
+        refs = getattr(result.metadata, name)
+        for key in result.kept_ref_keys:
+            if key not in (getattr(stored, name) or {}):
+                refs.pop(key, None)
+
+
 def _on_demand_counts(reports: Sequence[Mapping[str, Any]], sites: Sequence[str]) -> dict[str, dict[str, int]]:
     """任务摘要里按需站的触发情况: 请求了的按各触发原因记 1 次, 没触发记 ``not_triggered``, 因别的原因没请求 (没参照 / 没东西可补等) 记那个原因."""
     out: dict[str, dict[str, int]] = {}
@@ -975,6 +986,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 采用照常 (与身份无关的修正不再卡住); 离线采用会走到同一分支, 结果一致.
             current().warning("identity rejudge conflicts with the old marks, keeping them", reasons=rejudge_conflict)
             result = await _aggregate(False, void_witness=True)
+        _drop_unrecorded_refs(result, stored)  # (fork)
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
         collector.absorb(result)

@@ -643,6 +643,7 @@ async def aggregate(
         undecided_sites=_site_names_of_keys(state, sorted(state.undecided)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
         stale_fallback_keys=sorted(state.stale_fallback),
+        kept_ref_keys=sorted(state.kept_ref_keys),  # (fork)
         frozen_sites=sorted(state.frozen_sites),
         rejudged_keys=sorted(state.rejudged_keys),  # (fork)
         circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
@@ -987,6 +988,8 @@ class ExecutionState:
     rescue_requested: list[SourceKey] = _f(default_factory=list)
     """第三段 (兜底来源 rescue, 与上面的「兜底放行」不是一回事) 本次请求过的节点."""
     rescue_accepted: list[SourceKey] = _f(default_factory=list)
+    kept_ref_keys: set[SourceKey] = _f(default_factory=set)
+    """(fork) 链接 / 站内编号是照库内快照补记的站 (``_keep_stored_refs``)."""
     """第三段里通过身份核对且确实补上了字段的节点."""
     rescue_candidates: list[RescueCandidate] = _f(default_factory=list)
     """第三段里通过身份核对、等交叉验证后采用的兜底结果 (按请求顺序)."""
@@ -3537,6 +3540,8 @@ def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]
             continue
         if key.split(":", 1)[0] == SiteName.LOCAL_NFO:
             continue
+        if not released:  # (fork) 记下是「照库内快照补的」, 由调用方只保留库里本来就记着的 (``kept_ref_keys``)
+            state.kept_ref_keys.add(key)
         if url := snapshot.get("source_url"):
             state.result.source_urls.setdefault(key, url)
         if external_id := snapshot.get("external_id"):
