@@ -11,8 +11,9 @@ import type { Cloud115OriginalItem } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { formatFileSize } from "@/lib/utils";
+import { videoFactParts } from "@/lib/video-facts";
 import { formatLength, formatTime } from "./format";
-import { QueryError } from "./query-error";
+import { QueryError } from "@/components/common/query-error";
 import { useRefreshCloud115 } from "./use-cloud115";
 
 export function OriginalDetails({
@@ -133,7 +134,7 @@ export function notCompared(item: Pick<Cloud115OriginalItem, "duration_s" | "cd"
   return item.cd == null ? "noLength" : "parts";
 }
 
-/** 「2:01:33 · 1920x1080 · 60fps · h264」; 没有的部分略去. */
+/** 「2:01:33 · H264 · 1920x1080 · 60 fps」; 没有的部分略去. */
 export function videoFacts(file: {
   duration_s?: number | null;
   width?: number | null;
@@ -142,13 +143,9 @@ export function videoFacts(file: {
   codec?: string | null;
 }): string {
   return [
-    file.duration_s != null ? formatLength(file.duration_s) : "",
-    file.width != null && file.height != null ? `${file.width}x${file.height}` : "",
-    file.frame_rate != null ? `${Math.round(file.frame_rate)}fps` : "",
-    file.codec ?? "",
-  ]
-    .filter((part) => part !== "")
-    .join(" · ");
+    ...(file.duration_s != null ? [formatLength(file.duration_s)] : []),
+    ...videoFactParts({ ...file, fps: file.frame_rate }),
+  ].join(" · ");
 }
 
 export function OriginalNumberModal({

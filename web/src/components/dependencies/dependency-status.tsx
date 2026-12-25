@@ -1,9 +1,9 @@
 import {
   Accordion,
-  Alert,
   Anchor,
   Badge,
   Button,
+  Center,
   Group,
   Loader,
   Paper,
@@ -14,7 +14,7 @@ import {
   Text,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconAlertCircle, IconExternalLink, IconRefresh } from "@tabler/icons-react";
+import { IconExternalLink, IconRefresh } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -31,10 +31,10 @@ import type {
   DependencyRow,
   DependencyState,
 } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useConfig, useUpdateConfig } from "@/hooks/use-config";
-import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { notificationColor, type StatusTone, toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
@@ -67,7 +67,7 @@ function isWorking(row: DependencyRow): boolean {
 export function DependencyStatus({ onOpenLog }: { onOpenLog: (name: string) => void }) {
   const { t, i18n } = useTranslation("dependencies");
   const queryClient = useQueryClient();
-  const { data, error, isLoading } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     ...listDependenciesOptions(),
     refetchInterval: (query) => (query.state.data?.rows.some(isWorking) ? BUSY_MS : IDLE_MS),
   });
@@ -84,13 +84,15 @@ export function DependencyStatus({ onOpenLog }: { onOpenLog: (name: string) => v
     },
   });
 
-  if (isLoading) return <Loader size="sm" />;
-  if (error || !data) {
+  if (isLoading) {
     return (
-      <Alert color={toneColor("danger")} variant="light" icon={<IconAlertCircle size={18} />}>
-        {extractErrorMessage(error, t("loadError"))}
-      </Alert>
+      <Center>
+        <Loader size="sm" />
+      </Center>
     );
+  }
+  if (error || !data) {
+    return <QueryError title={t("loadError")} error={error} onRetry={() => void refetch()} />;
   }
 
   const time = (value: string) =>
@@ -228,7 +230,7 @@ function DependencyCard({
               <Button
                 key={action}
                 size="xs"
-                variant={action === "update" ? "filled" : "light"}
+                variant="light"
                 color={action === "stop" ? toneColor("danger") : undefined}
                 loading={run.isPending}
                 onClick={() => void start(action)}

@@ -64,7 +64,7 @@
     "tmdb": "TMDB",
     "dmm_affiliate": "DMM affiliate API",
     "llm": "Local translation",
-    "r18dev": "r18dev database",
+    "r18dev": "r18.dev database",
     "media_server": "Emby / Jellyfin",
     "amane": "Official amane release"
   },

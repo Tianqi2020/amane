@@ -1,5 +1,6 @@
 import { Badge, Button, Group, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -9,6 +10,7 @@ import {
   listTasksQueryKey,
   syncCompilationsMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { QueryError } from "@/components/common/query-error";
 import { extractErrorMessage } from "@/lib/api-error";
 import { COMPILATION_KINDS } from "@/lib/exhaustive-maps";
 import { formatRelativeTime } from "@/lib/format-relative-time";
@@ -42,19 +44,23 @@ export function CompilationCard() {
     <Stack gap="xs" mb="md">
       <Group gap="xs">
         <Button
-          size="xs"
+          size="sm"
+          variant="default"
+          leftSection={<IconRefresh size={16} />}
           loading={sync.isPending}
           disabled={running || data?.enabled === false}
           onClick={() => sync.mutate({})}
         >
           {running ? t("compilation.card.running") : t("compilation.card.now")}
         </Button>
-        {COMPILATION_KINDS.map((kind) => (
-          <Badge key={kind} variant="light" color="violet">
-            {t(`compilation.kinds.${kind}`)} {data?.kinds[kind] ?? 0}
-          </Badge>
-        ))}
+        {data != null &&
+          COMPILATION_KINDS.map((kind) => (
+            <Badge key={kind} size="sm" variant="light" color="violet">
+              {t(`compilation.kinds.${kind}`)} {data.kinds[kind] ?? 0}
+            </Badge>
+          ))}
       </Group>
+      {status.error && <QueryError error={status.error} onRetry={() => void status.refetch()} />}
       {data != null && (
         <Text size="xs" c="dimmed">
           {t("compilation.card.status", {

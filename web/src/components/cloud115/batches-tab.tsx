@@ -1,5 +1,5 @@
 import { Badge, Button, Center, Group, Loader, Stack, Table, Text } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115BatchesOptions, cloud115BatchOptions } from "@/client/@tanstack/react-query.gen";
@@ -10,10 +10,12 @@ import { ListPagination } from "@/components/common/list-pagination";
 import { confirm } from "@/lib/confirm";
 import { CLOUD115_OP_REASONS } from "@/lib/exhaustive-maps";
 import { toneColor, type StatusTone } from "@/lib/ui-colors";
+import { useUrlPage } from "@/lib/url-state";
 import { formatTime } from "./format";
-import { QueryError } from "./query-error";
+import { QueryError } from "@/components/common/query-error";
 import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
 
+const BATCHES_PER_PAGE = 50;
 const OPS_PER_PAGE = 50;
 
 const OP_TONE: Record<Cloud115OpStatus, StatusTone> = {
@@ -26,7 +28,13 @@ const OP_TONE: Record<Cloud115OpStatus, StatusTone> = {
 export function Cloud115BatchesTab() {
   const { t } = useTranslation("cloud115");
   const status = useCloud115Status();
-  const query = useQuery(cloud115BatchesOptions());
+  const [listPage, setListPage] = useUrlPage();
+  const query = useQuery({
+    ...cloud115BatchesOptions({
+      query: { limit: BATCHES_PER_PAGE, offset: (listPage - 1) * BATCHES_PER_PAGE },
+    }),
+    placeholderData: keepPreviousData,
+  });
   const { undo } = useCloud115Tasks();
   const [opened, setOpened] = useState<Cloud115BatchItem | null>(null);
   if (query.error) return <QueryError error={query.error} onRetry={() => void query.refetch()} />;
@@ -36,7 +44,8 @@ export function Cloud115BatchesTab() {
         <Loader size="sm" />
       </Center>
     );
-  if (query.data.length === 0) return <EmptyState message={t("batches.empty")} />;
+  const { items, total } = query.data;
+  if (total === 0) return <EmptyState message={t("batches.empty")} />;
   const blocked =
     status.data?.login == null || status.data.scanning || status.data.applying || undo.isPending;
   const askUndo = (batch: number) => {
@@ -62,7 +71,7 @@ export function Cloud115BatchesTab() {
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {query.data.map((batch) => (
+            {items.map((batch) => (
               <Table.Tr key={batch.batch}>
                 <Table.Td style={{ whiteSpace: "nowrap" }}>{formatTime(batch.created_at)}</Table.Td>
                 <Table.Td>
@@ -128,6 +137,11 @@ export function Cloud115BatchesTab() {
           </Table.Tbody>
         </Table>
       </Table.ScrollContainer>
+      <ListPagination
+        totalPages={Math.max(1, Math.ceil(total / BATCHES_PER_PAGE))}
+        page={listPage}
+        onChange={setListPage}
+      />
       {opened !== null && (
         <BatchDetails key={opened.batch} batch={opened} onClose={() => setOpened(null)} />
       )}
@@ -153,6 +167,7 @@ function BatchDetails({ batch, onClose }: { batch: Cloud115BatchItem; onClose: (
           <Loader size="sm" />
         </Center>
       )}
+      {query.data && ops.length === 0 && <EmptyState message={t("batches.noSteps")} />}
       {ops.length > 0 && (
         <Stack gap="sm">
           <Table.ScrollContainer minWidth={560}>

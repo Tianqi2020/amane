@@ -3,7 +3,6 @@
   "description": "Inventory the folders you choose on 115, clean up junk and duplicates from a list, and file videos by number and source. Deletions only go to the 115 recycle bin, and every batch can be undone",
   "settings": "115 settings",
   "loadFailed": "Failed to load",
-  "retry": "Retry",
   "submitted": "Submitted, running in the background",
   "tabs": {
     "overview": "Overview",
@@ -53,7 +52,8 @@
       "confirmed": "Signed in",
       "expired": "The QR code has expired",
       "canceled": "Sign-in was canceled on the phone"
-    }
+    },
+    "manage": "Manage sign-in"
   },
   "scope": {
     "title": "Folders to organize",
@@ -425,7 +425,8 @@
     },
     "step": "Step",
     "path": "Path",
-    "close": "Close"
+    "close": "Close",
+    "noSteps": "No steps recorded for this batch"
   },
   "movie": {
     "title": "Originals on 115",
@@ -621,5 +622,7 @@
     "organize": "Organize",
     "transfer": "Transfers & packing",
     "files": "Files"
-  }
+  },
+  "listSeparator": ", ",
+  "openPage": "Go to 115 Drive"
 }

@@ -8,6 +8,7 @@ export type ActionTarget =
   | { to: "/settings"; section: string; block?: string }
   | { to: "/forum-links" }
   | { to: "/transcode" }
+  | { to: "/cloud115" }
   | { to: "/actors" }
   | { to: "/catalog/$kind"; kind: "studio" | "publisher" | "tag" | "series" | "director" }
   | { to: "/nfo-reviews"; tab: "unmask" | "facetDedup" };

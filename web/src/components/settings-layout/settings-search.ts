@@ -167,6 +167,21 @@ export function buildSettingsIndex(
           if (!visible(sub)) continue;
           const path = `${prefix}.${key}`;
           const { label, description } = texts.field(path, sub);
+          const item = isObject(sub) && !isDict(sub) ? undefined : listItem(sub);
+          // 列表型设置的可选值与子项写在 `$` 下, 都并到列表自己这一条 (界面上没有单独可跳的位置)
+          const listWords = item
+            ? [
+                ...texts.options(`${path}.$`),
+                ...Object.entries(item.properties ?? {}).flatMap(([name, child]) =>
+                  visible(child)
+                    ? [
+                        texts.field(`${path}.$.${name}`, child).label,
+                        ...texts.options(`${path}.$.${name}`),
+                      ]
+                    : [],
+                ),
+              ]
+            : [];
           out.push(
             entry(
               {
@@ -178,7 +193,7 @@ export function buildSettingsIndex(
                 description,
                 target: at(path),
               },
-              [path.replace(/[._]/g, " "), path, ...texts.options(path)],
+              [path.replace(/[._]/g, " "), path, ...texts.options(path), ...listWords],
             ),
           );
           if (path === SITE_CONFIG_PATH) {
@@ -198,6 +213,13 @@ export function buildSettingsIndex(
     }
   }
   return out;
+}
+
+/** 列表型设置的元素; 不是列表时为空. */
+function listItem(schema: JSONSchemaObject): JSONSchemaObject | undefined {
+  const list = schema.anyOf?.find((part) => typeof part === "object" && part.type === "array");
+  const items = typeof list === "object" ? list.items : schema.items;
+  return typeof items === "object" && !Array.isArray(items) ? items : undefined;
 }
 
 function siteEntries(

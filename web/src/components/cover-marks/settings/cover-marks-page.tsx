@@ -1,6 +1,5 @@
 // (fork) 设置 › 封面标记: 每种封面上的标记显示与否、放在哪、什么样子. 登记表见 lib/cover-marks/registry.ts.
 import {
-  Alert,
   Button,
   Center,
   Group,
@@ -18,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import type { CoverMarkPosition } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { QueryError } from "@/components/common/query-error";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { useCoverMarkSettings } from "@/hooks/use-cover-mark-settings";
 import { confirm } from "@/lib/confirm";
@@ -45,14 +45,7 @@ export function CoverMarksPage() {
   const editor = useRef<HTMLDivElement>(null);
   const images = useSampleImages(surface);
 
-  if (error)
-    return (
-      <Alert color="red" title={t("preview.loadError")}>
-        <Button size="xs" variant="default" onClick={retry}>
-          {t("common:actions.retry")}
-        </Button>
-      </Alert>
-    );
+  if (error) return <QueryError title={t("preview.loadError")} error={error} onRetry={retry} />;
   if (!ready)
     return (
       <Center py="xl">
