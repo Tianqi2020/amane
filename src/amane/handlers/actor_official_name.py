@@ -22,6 +22,7 @@ from ..db.repository import Repository
 from ..enums import ActorField
 from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.name_key import match_key
+from .nfo_follow import follow_nfo
 
 logger = structlog.get_logger()
 
@@ -49,8 +50,10 @@ def official_spelling(current: str, views: Iterable[FilmOfficialView]) -> Offici
     return OfficialName(name, None, tuple(films), "spelling_variant")
 
 
-async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
-    """返回已改成的官方现名 (没改返回 ``None``)."""
+async def unify_official_name(
+    repo: Repository, actor_id: int, *, min_films: int = 2, sync_nfo: bool = False, enabled: bool = False
+) -> OfficialName | None:
+    """返回已改成的官方现名 (没改返回 ``None``). ``sync_nfo`` / ``enabled`` 见 ``follow_nfo``."""
     actor = await repo.get_actor(actor_id)
     if actor is None or ActorField.ALIASES in locked_fields_of(actor):
         return None
@@ -78,11 +81,14 @@ async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int
         await repo.add_pending_facet_dedup(draft)
         logger.info("official name held for review", actor_id=actor_id, old=name, new=decision.name)
         return None
+    await follow_nfo(repo, renamed.change, sync_nfo=sync_nfo, enabled=enabled)
     logger.info("actor renamed to official name", actor_id=actor_id, old=name, new=decision.name, basis=decision.basis)
     return decision
 
 
-async def drop_year_marker(repo: Repository, actor_id: int) -> str | None:
+async def drop_year_marker(
+    repo: Repository, actor_id: int, *, sync_nfo: bool = False, enabled: bool = False
+) -> str | None:
     """(fork) 去掉展示名末尾的年份括号, 返回改成的名字 (没改返回 ``None``).
 
     年份只在库里另有人叫这个名字时才用得上: 括号外的名字已是别的演员的展示名 / 别名 (或比对键相同) 时不动.
@@ -106,7 +112,9 @@ async def drop_year_marker(repo: Repository, actor_id: int) -> str | None:
         reason="名字末尾的年份是 sougouwiki 区分同名演员的标记, 库里没有同名的另一位演员, 去掉年份, 原写法留作别名",
         source=FacetDedupSource.RULE,
     )
-    if await repo.rename_actor_with_review(actor_id, base, draft) is None:
+    renamed = await repo.rename_actor_with_review(actor_id, base, draft)
+    if renamed is None:
         return None
+    await follow_nfo(repo, renamed.change, sync_nfo=sync_nfo, enabled=enabled)
     logger.info("actor year marker dropped", actor_id=actor_id, old=actor.name, new=base)
     return base

@@ -75,10 +75,13 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             rows = await session.exec(select(TagTranslation.translated).where(TagTranslation.target_lang == target))
             return set(rows)
 
-    async def restore_tag_translation(self, translation_id: int, translated: str, manual: bool) -> None:
+    async def restore_tag_translation(
+        self, translation_id: int, translated: str, manual: bool
+    ) -> TagTranslationChange | None:
         """(fork) 撤销改译名: 库里标签与同名行一起改回, 手改标记恢复原值."""
-        if await self.set_tag_translation(translation_id, translated) is None:
-            return
+        change = await self.set_tag_translation(translation_id, translated)
+        if change is None:
+            return None
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(TagTranslation, translation_id)
@@ -86,6 +89,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 row.manual = manual
                 session.add(row)
                 await session.commit()
+        return change
 
     async def list_manual_tag_translations(self, target: Language) -> list[TagTranslation]:
         """(fork) 该语言下用户改过的译名行."""

@@ -28,6 +28,7 @@ from ..models.genres import (
     LearnedGenreListResponse,
 )
 from ..support.change_log import request_actor  # (fork)
+from ..support.facet_sync import submit_change_sync  # (fork)
 
 logger = structlog.get_logger()
 
@@ -412,7 +413,11 @@ async def revert_genre_change(change_id: int, repo: RepoDep, config: ConfigDep, 
         return
     if item.log == LOG_TRANSLATION:
         assert item.before is not None and item.after is not None
-        await repo.restore_tag_translation(item.before["id"], item.before["translated"], item.before["manual"])
+        restored = await repo.restore_tag_translation(
+            item.before["id"], item.before["translated"], item.before["manual"]
+        )
+        if restored is not None and restored.facet is not None:  # (fork) 撤销改名后 NFO 跟着改回
+            await submit_change_sync(repo, config, FacetKind.TAG, restored.facet)
         await repo.record_genre_change(LOG_TRANSLATION, actor, item.source_name, item.after, item.before)
         return
     image = item.before or item.after

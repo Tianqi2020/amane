@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -42,7 +43,7 @@ class _Repo:
 
     async def rename_actor_with_review(self, actor_id: int, new: str, draft: Any) -> Any:
         self.renamed.append(new)
-        return SimpleNamespace(id=actor_id)
+        return SimpleNamespace(id=actor_id, change="change")
 
     async def add_pending_facet_dedup(self, draft: Any) -> None:  # pragma: no cover - 不应走到
         raise AssertionError("unexpected")
@@ -50,6 +51,7 @@ class _Repo:
 
 @pytest.fixture(autouse=True)
 def _decide(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(actor_official_name, "follow_nfo", AsyncMock())
     monkeypatch.setattr(actor_official_name, "decide_official_name", lambda *a, **k: DECISION)
     monkeypatch.setattr(actor_official_name, "locked_fields_of", lambda actor: set[ActorField]())
 
@@ -58,6 +60,16 @@ async def test_renames_when_nothing_declined() -> None:
     repo = _Repo([])
     assert await unify_official_name(cast("Any", repo), 1) == DECISION
     assert repo.renamed == ["新名字"]
+
+
+@pytest.mark.parametrize("sync_nfo", [True, False])
+async def test_auto_rename_follows_nfo(monkeypatch: pytest.MonkeyPatch, sync_nfo: bool) -> None:
+    """(fork) 改名后按任务是否用户发起: 排 NFO 同步或标「需要重写」."""
+    follow = AsyncMock()
+    monkeypatch.setattr(actor_official_name, "follow_nfo", follow)
+    repo = cast("Any", _Repo([]))
+    await unify_official_name(repo, 1, sync_nfo=sync_nfo, enabled=True)
+    follow.assert_awaited_once_with(repo, "change", sync_nfo=sync_nfo, enabled=True)
 
 
 async def test_undone_rename_is_not_redone_on_next_scrape() -> None:
