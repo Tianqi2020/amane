@@ -14,7 +14,7 @@ from ..task_group_context import user_request
 from .base import RepositoryMixinBase
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
 
     from sqlalchemy.sql.elements import ColumnElement
 
@@ -36,15 +36,33 @@ def wake(task: Task) -> None:
         task.error = None
 
 
+NFO_LAG_TYPES: frozenset[TaskType] = frozenset(
+    {
+        TaskType.FACET_DEDUP,
+        TaskType.ACTOR_DUP_MERGE,
+        TaskType.TAG_TRANSLATION_REPAIR,
+        TaskType.TAG_TRANSLATE_LEFTOVER,
+        TaskType.REVIEW_REJUDGE,
+    }
+)
+"""(fork) 改库提交之后才排 NFO 同步 / 过期标记的类型: 半途没了再放回队列时, 重跑看不到已改的部分, 所以同时排一次全量过期检查."""
+
+
 class TaskTransientRepoMixin(RepositoryMixinBase):
     if TYPE_CHECKING:
 
         def _notify_groups(self, group_ids: Iterable[int | None]) -> None: ...
 
+        async def queue_outputs_stale_check(self, metadata_ids: Collection[int] | None = None) -> Task | None: ...
+
     async def defer_task(
         self, task_id: int, *, count: int, not_before: float, note: str, payload: dict | None = None
     ) -> bool:
         """``RUNNING → QUEUED``, 记下第几次与最早再认领时刻; 返回是否命中."""
+        async with self._session() as session:
+            current = await session.get(Task, task_id)
+        if current is not None and current.type in NFO_LAG_TYPES:  # (fork) 先排检查再放回: 中途被杀下次还会再排
+            await self.queue_outputs_stale_check()
         async with self._write_session() as session:
             task = await session.get(Task, task_id)
             if task is None or task.status is not TaskStatus.RUNNING:
@@ -99,6 +117,15 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
         返回放回的条数."""
         types = list(task_types)
         matches = or_(*(col(Task.error).contains(marker) for marker, _ in MARKERS))
+        async with self._session() as session:  # (fork) 要补过期检查的先排好 (见 ``NFO_LAG_TYPES``)
+            lagging = select(Task.id).where(
+                col(Task.status) == TaskStatus.FAILED,
+                col(Task.type).in_([t for t in types if t in NFO_LAG_TYPES]),
+                matches,
+            )
+            found = (await session.exec(lagging.limit(1))).first()
+        if found is not None:
+            await self.queue_outputs_stale_check()
         async with self._write_session() as session:
             rows = (
                 await session.exec(

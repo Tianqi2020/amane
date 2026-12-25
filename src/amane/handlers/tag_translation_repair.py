@@ -19,7 +19,7 @@ from ..utils.language import has_kana
 from ..utils.name_key import match_key
 from .models import TagTranslationRepairPayload, TagTranslationRepairResult
 from .protocol import TaskHandler, TaskResult
-from .tag_translation import follow_tag_translations, submit_rename_sync
+from .tag_translation import submit_rename_sync
 
 logger = structlog.get_logger()
 
@@ -114,7 +114,12 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
             return
         try:
             change = await self._repo.move_library_tag(
-                old, new, keep_vr=True, keep_rules=False, source=TaskType.TAG_TRANSLATION_REPAIR.value
+                old,
+                new,
+                keep_vr=True,
+                keep_rules=False,
+                source=TaskType.TAG_TRANSLATION_REPAIR.value,
+                follow_translations=True,
             )
         except Exception as e:
             run.result.move_failed += 1
@@ -123,7 +128,6 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         if change is None:
             return
         run.add(change.renames, change.metadata_ids)
-        await follow_tag_translations(self._repo, FacetKind.TAG, change, mark_manual=False)
 
     async def _revert_wrong_translations(
         self, run: _Run, target: Language, rows: list[MechanicalTagTranslation]

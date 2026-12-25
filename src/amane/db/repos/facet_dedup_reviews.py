@@ -92,6 +92,7 @@ from .facet_merge_rows import (
 from .merge_record import MERGE_KIND  # (fork)
 from .review_record import reviewing  # (fork)
 from .series_namesakes import is_named  # (fork)
+from .tag_translations import follow_translation_rows  # (fork)
 
 
 def _json_list(value: object) -> list[object] | None:
@@ -1378,6 +1379,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         rejudge_log: dict[str, Any] | None = None,  # (fork) 给出时同事务写重审日志, 并把同类待审行改记撤回而不是删掉
         rename_single: bool = False,  # 组里只有一个现存实体、``canonical`` 是新名字时改名 (去掉「(自定义)」标记用), 不当作「合并不了」
         record: bool = False,  # (fork) 用户点的合并: 同一事务里记一条修改记录
+        follow_translations: bool = False,  # (fork) 自动查重: 标签译名表同一事务里跟着改名 (提交后再改, 中间被杀就补不回)
     ) -> FacetGroupMerge | None:
         """把一组重名并成 ``canonical``, 在同一个事务里记下审核行 (已有行改状态, 或按草稿新建).
 
@@ -1466,6 +1468,13 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             )
             if kind == FacetKind.ACTOR:
                 note_partner_recheck(session, [target.id])  # (fork) 演员刮削里并进了另一位: 那一位的影片变了, 重核
+            if follow_translations and kind == FacetKind.TAG:  # (fork)
+                known: set[int] = set()
+                for rename in combined.renames:
+                    for snapshot in await follow_translation_rows(session, rename.old, rename.new, mark_manual=False):
+                        if snapshot.id not in known:  # 同一行只记最早的值
+                            known.add(snapshot.id)
+                            merge_record.translation_rows.append(snapshot)
             now = _utcnow()
             if existing is not None:
                 row = existing

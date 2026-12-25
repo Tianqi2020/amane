@@ -11,6 +11,7 @@ from sqlmodel import select
 
 from amane.config import HotSettings
 from amane.db.models import FacetKind, FacetRule, FacetRuleAction, Metadata, MetadataTag, Tag, TagTranslation, TaskType
+from amane.db.repos import tag_translations
 from amane.enums import Language, MetadataField
 from amane.handlers import TagTranslateLeftoverHandler, TagTranslateLeftoverPayload
 from amane.handlers.models import TagTranslateLeftoverStatus as Status
@@ -253,7 +254,7 @@ async def test_move_error_is_recorded_and_others_continue(
     assert "おねえちゃん" not in await _rows(repo)  # 改名没成功就不写表
 
 
-async def test_table_write_error_keeps_the_rename_and_still_syncs_nfo(
+async def test_table_write_error_rolls_back_the_rename(
     repo: Repository, backups: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _seed(repo, {"おねえちゃん": 2})
@@ -261,11 +262,10 @@ async def test_table_write_error_keeps_the_rename_and_still_syncs_nfo(
     async def boom(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
         raise RuntimeError("table locked")
 
-    monkeypatch.setattr(repo, "add_tag_translation", boom)
+    monkeypatch.setattr("amane.db.repos.tag_translations._add_translation", boom)
     result = await _run(repo, FakeTranslator({"おねえちゃん": "大姐头"}))
-    assert result.items[0].status is Status.CHANGED and result.items[0].reason == "译名表未写入"
-    assert result.tags_changed == 1 and result.metadata_affected == 2 and result.nfo_sync_tasks >= 1
-    assert await _names(repo) == {"大姐头": 2}
+    assert result.items[0].status is Status.FAILED and "table locked" in (result.items[0].reason or "")
+    assert result.nfo_sync_tasks == 0 and await _names(repo) == {"おねえちゃん": 2}  # 改库与写表同一事务, 重跑仍是候选
 
 
 async def test_nfo_sync_off_submits_nothing_and_says_so(repo: Repository, backups: list[Path]) -> None:
@@ -389,13 +389,13 @@ async def test_table_row_written_concurrently_with_another_translation_wins(
     repo: Repository, backups: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _seed(repo, {"おねえちゃん": 2})
-    real = repo.add_tag_translation
+    real = tag_translations._add_translation
 
-    async def other(source: str, translated: str, target: Language) -> TagTranslation:
-        await real(source, "大姐", target)
-        return await real(source, translated, target)
+    async def other(session: Any, source: str, translated: str, target: Language) -> TagTranslation:
+        await real(session, source, "大姐", target)
+        return await real(session, source, translated, target)
 
-    monkeypatch.setattr(repo, "add_tag_translation", other)
+    monkeypatch.setattr(tag_translations, "_add_translation", other)
     result = await _run(repo, FakeTranslator({"おねえちゃん": "大姐头"}))
     assert await _names(repo) == {"大姐": 2}
     assert result.items[0].new_name == "大姐" and "已改到它" in (result.items[0].reason or "")

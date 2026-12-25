@@ -91,7 +91,6 @@ from .protocol import TaskHandler, TaskResult
 from .series_mask_naming import decide_name
 from .series_official_names import official_name_matches  # (fork)
 from .series_overlap import overlapping_series  # (fork)
-from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
 
@@ -1813,16 +1812,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         if await self._hold_distinct_kanji(run, draft):
             return False
         merged = await self._repo.merge_facet_group(
-            run.kind, draft.names, canonical, review=(draft, FacetDedupStatus.AUTO_MERGED)
+            run.kind,
+            draft.names,
+            canonical,
+            review=(draft, FacetDedupStatus.AUTO_MERGED),
+            follow_translations=True,
         )
         if merged is None:
             run.result.skipped += 1
             return False
         run.result.auto_merged += 1
         run.merged.update(name for name in draft.names if name != canonical)
-        await follow_tag_translations(
-            self._repo, run.kind, merged.change, review_id=merged.review.id, mark_manual=False
-        )
         await self._follow_nfo(run, merged.change)
         return True
 

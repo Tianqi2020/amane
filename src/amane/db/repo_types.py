@@ -283,6 +283,8 @@ class FacetChange(BaseModel):
     """(fork) 演员: 被并掉的演员展示名 → 改挂到目标的用户决定."""
     rule_changes: list[RuleChange] = Field(default_factory=list)
     """爬取侧分类: 本次写下或改写的规则, 按发生顺序 (撤销时倒着还原)."""
+    table_translation: str | None = None
+    """(fork) 标签改名同时写译名表时 (``move_library_tag`` 的 ``add_translation``): 表里这一原文现在的译名."""
 
     @property
     def metadata_ids(self) -> list[int]:
