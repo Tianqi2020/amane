@@ -1,6 +1,6 @@
 """测试刮削期资源管线 materialize_images (选源/裁剪/就地超分)."""
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from PIL import Image
@@ -1212,3 +1212,35 @@ async def test_user_import_protected_from_purge(resource_store: ResourceStore):
     assert resource_store.full_path(first).exists()
     with pytest.raises(ValueError, match="图片"):
         await resource_store.import_user_image(b"not an image", filename="z.txt", kind="poster")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_pinned_images_are_not_revalidated(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+):
+    """(fork) 锁定的封面 / 海报不做远端核对: 同网址换了内容也不自动替换."""
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://s/p.jpg": (379, 538)})
+    seen: dict[str, object] = {}
+    real = resource_store.acquire
+
+    async def spy(url: str, *args: Any, **kwargs: Any):
+        seen[url] = kwargs.get("recheck_hours")
+        return await real(url, *args, **kwargs)
+
+    monkeypatch.setattr(resource_store, "acquire", spy)
+    await materialize_images(
+        ["https://s/p.jpg"],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        pin_poster=pinned,
+        pin_thumb=pinned,
+        revalidate_remote=True,
+    )
+    assert set(seen) >= {"https://s/t.jpg", "https://s/p.jpg"}
+    assert all((value is None) is pinned for value in seen.values())
