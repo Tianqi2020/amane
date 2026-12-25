@@ -496,9 +496,18 @@ def _vouched(film: _Film, listed: Sequence[str], candidates: Sequence[PagePerson
     return out
 
 
+def _ends(short: str, spellings: Sequence[str]) -> bool:
+    """``short`` 整个是某个更长写法的末尾."""
+    key = writing_key(short)
+    return any((long := writing_key(n)) != key and long.endswith(key) for n in spellings)
+
+
 def _born_apart(film: _Film, person: PagePerson, name: str) -> bool:
     """两边都是全名、生日都有而不同: 名相同也是两个人."""
     if is_given_name(person.name) or is_given_name(name):
+        return False
+    pairs = ((person.name, name), (name, person.name))
+    if any(_ends(short, _spellings(film, other)) for short, other in pairs):  # 「美玲」对「花澤美玲」: 是只写名
         return False
     entity = film.entity(name)
     return bool(person.birthday and entity and entity.birthday and person.birthday != entity.birthday)

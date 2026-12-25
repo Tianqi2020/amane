@@ -156,3 +156,11 @@ def test_an_entry_matching_this_film_outweighs_another_film_under_the_number() -
     assert _added(_rule(["青空一花"], [_page("山川三奈", same_work=True)], other_film=["javbus"])) == ["山川三奈"]
     result = _rule(["青空一花"], [_page("山川三奈")], other_film=["javbus"])
     assert _held(result, "山川三奈")[0] == "page_counter"
+
+
+def test_a_name_that_is_only_the_end_of_the_other_is_not_a_full_name() -> None:
+    """两个字的名 (美玲) 认不出是只写名: 它是对方名字的末尾时, 生日不同也照旧算反证."""
+    entity = ActorEntity(ids=frozenset({1}), birthday="1998-03-04")
+    for listed, name in [("花村美鈴", "美鈴"), ("美鈴", "花村美鈴")]:
+        result = _rule([listed], [_page(name, birthday="1995-01-02")], {listed: entity})
+        assert _held(result, name)[0] == "page_counter"
