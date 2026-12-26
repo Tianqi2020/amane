@@ -359,6 +359,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-namesake-body",
+        title="同艺名另一个人的资料页按生日与身材排除; 单人片里别的来源写成名字极像的另一位记待审",
+        effective_at=datetime(2026, 12, 26, 7, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        note="没有资料快照的演员离线重算轮不到, 单人片署名的待审下次联网刮削时才提.",
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

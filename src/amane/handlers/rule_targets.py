@@ -8,11 +8,19 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
+from ..aggregate.actor_identity import (
+    Evidence,
+    SiteStatus,
+    backed_birthdays,
+    is_other_birthday,
+    is_unnamed_page,
+)
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES
 from ..aggregate.identity import is_legacy_mark
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
+from ..crawlers.actor import ActorMetadata
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender, MetadataField
 from ..lineage.recompute import RESULTS, differs_movie_ids
@@ -20,11 +28,12 @@ from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
+from .actor_cast_namesake import NamesakeVote, lookalike_ids, namesake_votes
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
 
 if TYPE_CHECKING:
-    from ..db.models import Metadata
+    from ..db.models import Actor, Metadata
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
     from ..sources.store import SourcesStore
@@ -231,6 +240,55 @@ async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]
     return await repo.actors_with_contested_ids()
 
 
+async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """两类: 采用着可能是同艺名另一个人的页面的 (无作品证据, 名字与生日对不上; 身材不看, 占位生日不扣: 宁可多选几位);
+    和名字极像的另一位之间有单人片署名票的 (先按展示名挑, 只读这些人的影片)."""
+    wanted = set(actor_ids)
+    adopted: dict[int, dict[str, str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            adopted.setdefault(row.actor_id, {})[row.site] = row.evidence
+    lookalikes = lookalike_ids(await repo.list_actor_display_names())
+    votes: dict[int, dict[str, list[NamesakeVote]]] = {}
+
+    async def credited(person: Actor) -> dict[str, list[NamesakeVote]]:
+        assert person.id is not None
+        if person.id not in votes:
+            votes[person.id] = await namesake_votes(repo, person)
+        return votes[person.id]
+
+    async def has_votes(person: Actor) -> bool:
+        for other_id in sorted(lookalikes.get(person.id or 0, ())):
+            other = await repo.get_actor(other_id)
+            if other is not None and (other.name in await credited(person) or person.name in await credited(other)):
+                return True
+        return False
+
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        actor = await repo.get_actor(actor_id)
+        if actor is None:
+            continue
+        pages: dict[str, ActorMetadata] = {}
+        for site in adopted.get(actor_id, {}):
+            try:
+                pages[site] = ActorMetadata.model_validate((actor.raw or {}).get(site))
+            except ValueError:
+                continue
+        evidence = adopted.get(actor_id, {})
+        verified = {site: meta for site, meta in pages.items() if evidence[site] == Evidence.CONFIRMED}
+        days = backed_birthdays(verified, lambda site, day: False)
+        if any(
+            evidence[site] == Evidence.NONE
+            and meta.birthday
+            and any(is_other_birthday(meta.birthday, day) for day in days)
+            and is_unnamed_page(meta, actor.name, verified.values())
+            for site, meta in pages.items()
+        ) or await has_votes(actor):
+            found.add(actor_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -248,6 +306,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "PR429-actor-shared-id": _contested_ids,
     "actor-page-costars": _unread_costar_pages,
     "actor-alias-page-fill": _alias_pages,
+    "actor-namesake-body": _namesake_pages_and_credits,
 }
 
 
