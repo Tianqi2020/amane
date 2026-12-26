@@ -128,3 +128,47 @@ async def test_answers_of_task_ignores_older_task_with_same_number(store: Source
     await _write(store, 8, _NOW, hit="gfriends")
     seen = await answers_of_task(store, 7, 8, created.replace(tzinfo=None))
     assert seen.snapshots == {"gfriends": {"name": "虚构花子"}}
+
+
+@pytest.mark.asyncio
+async def test_answers_of_task_named_sites_need_current_code(
+    store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """点名重取的站只沿用当前代码版本写的快照与「没有」."""
+    created = _NOW - timedelta(hours=1)
+    await _write(store, 5, _NOW, hit="minnano", miss="avbase")
+    await _write(store, 5, _NOW, hit="gfriends")
+    named = {"minnano", "avbase"}
+    same = await answers_of_task(store, 7, 5, created, fresh_sites=named)
+    assert set(same.snapshots) == {"minnano", "gfriends"}
+    assert same.misses == {"avbase"}
+
+    monkeypatch.setattr(actor_answers, "code_version", lambda: "newer-code")
+    changed = await answers_of_task(store, 7, 5, created, fresh_sites=named)
+    assert set(changed.snapshots) == {"gfriends"}
+    assert changed.misses == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_answers_of_task_drops_invalidated_misses(store: SourcesStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _write(store, 5, _NOW, miss="avbase")
+    monkeypatch.setitem(actor_answers.ACTOR_ANSWERS_INVALID_BEFORE, "avbase", (_NOW + timedelta(days=1)).isoformat())
+    assert (await answers_of_task(store, 7, 5, _NOW - timedelta(hours=1))).misses == frozenset()
+
+
+def test_local_index_is_never_remembered() -> None:
+    assert not still_missing(_miss(), _ASKED, now=_NOW, ttl=miss_ttl(30), site="gfriends")
+
+
+@pytest.mark.parametrize("site", ["wikipedia", "tmdb", "av_league"])
+def test_birthday_is_part_of_the_question(site: str) -> None:
+    born = "1990-01-02"
+    keys = asked_keys(site, ["虚构花子"], {}, None, born)
+    assert keys == {"name:虚构花子", f"born:{born}"}
+    later = datetime(2026, 12, 29, tzinfo=UTC)  # 晚于各站的作废时刻
+    ttl = miss_ttl(30)
+    without = ActorAnswer("miss", later, frozenset({"name:虚构花子"}))
+    assert not still_missing(without, keys, now=later, ttl=ttl, site=site)
+    assert still_missing(ActorAnswer("miss", later, keys), keys, now=later, ttl=ttl, site=site)
+    assert still_missing(ActorAnswer("miss", later), keys, now=later, ttl=ttl, site=site)  # 旧记录期限内照算
+    assert asked_keys("minnano", ["虚构花子"], {}, None, born) == {"name:虚构花子"}

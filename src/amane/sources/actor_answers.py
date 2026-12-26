@@ -2,7 +2,7 @@
 
 与影片版 (``sources.answered``) 分开: 同一个站键影片和演员用的是两个爬虫, 作废时刻不能共用.
 
-- ``still_missing``: 期限 ``miss_ttl``; 按这次拿去问的名字 / 编号 / 详情页网址 (``asked_keys``) 判断, 比上次问过的多出任何一项就再问.
+- ``still_missing``: 期限 ``miss_ttl``; 按这次拿去问的名字 / 编号 / 详情页网址 / 生日 (``asked_keys``) 判断, 比上次问过的多出任何一项就再问.
   问过什么记在 ``fetch_attempts.note`` (``encode_asked``), 没记的旧「没有」只有名字时算数, 有编号或网址时照问.
 - 改了某站的演员解析 / 检索代码, 在 ``ACTOR_ANSWERS_INVALID_BEFORE`` 登记, 此前的「没有」一律作废.
 - ``answers_of_task``: 同一个任务号 (重启后接着跑的任务) 已经写进第一层的快照与「没有」, 供重跑沿用.
@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..build_info import code_version
 from ..net.errors import FailureReason
 from .store import decode_payload
 
@@ -29,12 +30,20 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-ACTOR_ANSWERS_INVALID_BEFORE: dict[str, str] = {}
+ACTOR_ANSWERS_INVALID_BEFORE: dict[str, str] = {
+    "theporndb": "2026-12-16T00:00:00Z",  # 此前没设密钥, 没真发请求
+    "wikipedia": "2026-12-23T12:00:00Z",  # 此前查人不准
+    "javdatabase": "2026-12-26T11:00:00Z",  # 此前没有罗马字名也记成没有
+}
 """站键 → UTC 时刻 (ISO 8601): 早于它的演员「没有」作废. 改了某站的演员解析 / 检索代码, 在这里加一条."""
 
 DEFAULT_MISS_DAYS = 30
 _ID_SITES: dict[str, tuple[str, ...]] = {"dmm": ("fanza",), "wikidata": ("wikidata", "fanza"), "tmdb": ("tmdb",)}
 """按编号查人的站 → 它读的编号键 (``handlers/actor_scrape.py::known_ids_for``)."""
+_BORN_SITES = frozenset({"wikipedia", "tmdb", "av_league"})
+"""按库里生日决定问不问、认不认的站 (``crawlers/actor/known_person.py``)."""
+_LOCAL_SITES = frozenset({"gfriends"})
+"""查本机索引的站: 沿用省不了请求, 索引更新后还会晚拿到, 不记「没有」(同影片版 ``answered._LOCAL_SITES``)."""
 _DEFINITE_REASONS = (None, FailureReason.NOT_FOUND.value)
 
 
@@ -63,11 +72,16 @@ def miss_ttl(cache_max_age_days: int) -> timedelta:
     return timedelta(days=cache_max_age_days if cache_max_age_days > 0 else DEFAULT_MISS_DAYS)
 
 
-def asked_keys(site: str, names: Sequence[str], ids: Mapping[str, str], known_url: str | None) -> frozenset[str]:
+def asked_keys(
+    site: str, names: Sequence[str], ids: Mapping[str, str], known_url: str | None, born: str | None = None
+) -> frozenset[str]:
+    """``born``: 爬虫拿来判断的那个生日 (``KnownPerson.birthday``)."""
     keys = {f"name:{name}" for name in names}
     keys.update(f"id:{key}:{ids[key]}" for key in _ID_SITES.get(site, ()) if key in ids)
     if known_url:
         keys.add(f"url:{known_url}")
+    if born and site in _BORN_SITES:
+        keys.add(f"born:{born}")
     return frozenset(keys)
 
 
@@ -91,14 +105,18 @@ def _moment(value: str) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+def _invalidated(site: str, at: datetime) -> bool:
+    floor = ACTOR_ANSWERS_INVALID_BEFORE.get(site)
+    return floor is not None and at < _moment(floor)
+
+
 def still_missing(
     answer: ActorAnswer | None, keys: frozenset[str], *, now: datetime, ttl: timedelta, site: str
 ) -> bool:
     """上次答复的「没有」这次能不能直接沿用."""
-    if answer is None or answer.outcome != "miss":
+    if site in _LOCAL_SITES or answer is None or answer.outcome != "miss":
         return False
-    floor = ACTOR_ANSWERS_INVALID_BEFORE.get(site)
-    if (floor is not None and answer.at < _moment(floor)) or now - answer.at >= ttl:
+    if _invalidated(site, answer.at) or now - answer.at >= ttl:
         return False
     if answer.asked is None:
         return not any(key.startswith(("id:", "url:")) for key in keys)
@@ -154,34 +172,53 @@ async def load_actor_answers(
     return out
 
 
-async def answers_of_task(store: SourcesStore, actor_id: int, task_id: int, since: datetime) -> TaskAnswers:
-    """这个任务为这位演员已经写进第一层的结果. ``since`` 是任务创建时间 (不带时区按 UTC): 任务号重置过, 早于它的是同号旧任务的.
-    读失败返回空."""
+async def answers_of_task(
+    store: SourcesStore,
+    actor_id: int,
+    task_id: int,
+    since: datetime,
+    *,
+    fresh_sites: Collection[str] = (),
+) -> TaskAnswers:
+    """这个任务为这位演员已经写进第一层的结果. ``since`` 是沿用起点 (任务创建时间, 或并入重问请求的时刻; 不带时区按 UTC):
+    任务号重置过, 早于它的是同号旧任务的. ``fresh_sites``: 点名重取的站, 只沿用当前代码版本写的. 读失败返回空."""
     moment = since if since.tzinfo else since.replace(tzinfo=UTC)
     floor = moment.astimezone(UTC).isoformat(timespec="seconds")
     args = (str(actor_id), task_id, floor)
+    current = code_version()
+
+    def _old_code(site: str, version: str) -> bool:
+        return site in fresh_sites and version != current
+
     snapshots: dict[str, dict[str, Any]] = {}
     latest: dict[str, str] = {}
     try:
         conn = await store.connection()
         for sql in (
-            "SELECT site_key, payload, fetched_at FROM snapshots "
+            "SELECT site_key, payload, fetched_at, code_version FROM snapshots "
             "WHERE subject_kind = 'actor' AND subject_key = ? AND task_id = ? AND fetched_at >= ?",
-            "SELECT s.site_key, s.payload, seen.seen_at FROM snapshot_seen AS seen "
+            "SELECT s.site_key, s.payload, seen.seen_at, seen.code_version FROM snapshot_seen AS seen "
             "JOIN snapshots AS s ON s.id = seen.snapshot_id "
             "WHERE s.subject_kind = 'actor' AND s.subject_key = ? AND seen.task_id = ? AND seen.seen_at >= ?",
         ):
             async with conn.execute(sql, args) as cur:
-                for site, blob, at in await cur.fetchall():
-                    if str(at) >= latest.get(str(site), ""):
+                for site, blob, at, version in await cur.fetchall():
+                    if not _old_code(str(site), str(version)) and str(at) >= latest.get(str(site), ""):
                         latest[str(site)] = str(at)
                         snapshots[str(site)] = decode_payload(blob)
         async with conn.execute(
-            "SELECT site_key, outcome FROM fetch_attempts WHERE id IN (SELECT MAX(id) FROM fetch_attempts "
+            "SELECT site_key, outcome, fetched_at, code_version FROM fetch_attempts "
+            "WHERE id IN (SELECT MAX(id) FROM fetch_attempts "
             "WHERE subject_kind = 'actor' AND subject_key = ? AND task_id = ? AND fetched_at >= ? GROUP BY site_key)",
             args,
         ) as cur:
-            misses = frozenset(str(site) for site, outcome in await cur.fetchall() if outcome == "miss")
+            misses = frozenset(
+                str(site)
+                for site, outcome, at, version in await cur.fetchall()
+                if outcome == "miss"
+                and not _old_code(str(site), str(version))
+                and not _invalidated(str(site), _moment(str(at)))
+            )
     except Exception:
         logger.warning("actor task answers lookup failed", actor_id=actor_id, exc_info=True)
         return TaskAnswers()

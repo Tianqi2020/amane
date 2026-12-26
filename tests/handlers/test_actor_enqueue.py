@@ -389,7 +389,7 @@ async def test_startup_sweep_skips_placeholder_named_actors(repo: Repository) ->
 )
 @pytest.mark.asyncio
 async def test_startup_sweep_skips_recently_scraped(repo: Repository, days: int, failed: bool, queued: bool) -> None:
-    at = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
+    at = datetime.now(UTC) - timedelta(days=days)  # 列类型要带时区
     async with repo._write_session() as session:
         session.add(Actor(name="刮过的人", last_scraped_at=at))
         await session.commit()

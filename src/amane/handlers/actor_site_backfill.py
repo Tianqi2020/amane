@@ -22,12 +22,14 @@ import structlog
 
 from ..aggregate.actor_identity import identity_key
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
+from ..db.actor_person import locked_fields_of
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import SiteName, TaskType
 from ..sources import runtime as sources_runtime
 from ..sources.actor_answers import DEFAULT_MISS_DAYS, asked_keys, load_actor_answers, miss_ttl, still_missing
 from . import backfill_run
+from .actor_known_person import known_person_of
 from .models import ActorScrapePayload
 from .online_check import PRIORITY, SiteAllowance, daily_shares
 
@@ -99,14 +101,16 @@ async def _without_known_misses(repo: Repository, site: str, ids: list[int], ttl
         return ids
     names = await repo.get_actor_names(missed)
     aliases = await repo.get_actor_aliases_map(missed)
-    provider_ids = {a.id: a.provider_ids or {} for a in await repo.get_actors(missed)}
+    actors = {a.id: a for a in await repo.get_actors(missed)}
     now = datetime.now(UTC)
     skip: set[int] = set()
     for actor_id in missed:
         known = [n for n in (names.get(actor_id), *aliases.get(actor_id, [])) if n]
-        keys = asked_keys(site, known, {}, None)
+        actor = actors.get(actor_id)
+        born = known_person_of(actor, known, locked=locked_fields_of(actor)).birthday if actor else None
+        keys = asked_keys(site, known, {}, None, born)
         if still_missing(answers[actor_id][site], keys, now=now, ttl=ttl, site=site) and not await _has_site_id(
-            repo, site, actor_id, provider_ids.get(actor_id, {})
+            repo, site, actor_id, (actor.provider_ids or {}) if actor else {}
         ):
             skip.add(actor_id)
     return [i for i in ids if i not in skip]

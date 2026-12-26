@@ -541,6 +541,27 @@ async def test_recheck_misses_survives_merging(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_manual_rescrape_merging_into_a_queued_task_sets_recheck_and_resume_since(repo: Repository) -> None:
+    """(fork) 反方向: 自动任务在排队, 手动重刮并进来; 新增点名站同样记沿用起点, 之后换载荷不丢."""
+    auto = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 64})
+    [manual] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 64, "recheck_misses": True}])
+    assert manual.id == auto.id
+    stored = await repo.get_task(auto.id or 0)
+    assert stored is not None and stored.payload["recheck_misses"] is True
+    assert stored.payload["resume_since"]
+
+    check = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 65, "only_changed": True})
+    await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 65, "only_sites": ["x"], "refresh_sites": ["x"]}])
+    stored = await repo.get_task(check.id or 0)
+    assert stored is not None
+    since = stored.payload["resume_since"]
+    await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 65}])
+    stored = await repo.get_task(check.id or 0)
+    assert stored is not None and stored.payload["resume_since"] == since
+    assert "only_changed" not in stored.payload
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_recheck_misses_is_queued_beside_a_running_task(repo: Repository) -> None:
     running = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 63})
     claimed = await repo.claim_next_task()

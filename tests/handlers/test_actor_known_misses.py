@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from sqlmodel import col, update
 
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.db.models import FacetKind, TaskType
+from amane.db.models import Actor, FacetKind, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload, CacheKind
@@ -179,4 +181,61 @@ async def test_interrupted_task_reuses_its_own_answers(
         assert await _rows(store, "snapshots") == ["minnano", "gfriends"]
         conn = await store.connection()
         async with conn.execute("SELECT count(*) FROM snapshot_seen") as cur:
-            assert await cur.fetchall() == [(0,)]  # 沿用的不重复写第一层
+            row = await cur.fetchone()
+        assert row is not None and int(row[0]) == 0  # 沿用的不重复写第一层
+        assert await _rows(store, "fetch_attempts") == []
+
+
+@pytest.mark.parametrize("same_task", [True, False])
+@pytest.mark.asyncio
+async def test_new_page_of_interrupted_task_beats_the_expired_snapshot(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch, same_task: bool
+) -> None:
+    """库里快照已过期, 新页写进第一层后任务被打断: 同一任务直接用新页, 别的任务照过期重新请求."""
+    actor_id = await _actor(repo)
+    old = datetime.now(UTC) - timedelta(days=40)
+    stale = {"minnano": {"name": _NAME, "birthday": "1980-01-01", "fetched_at": old.isoformat()}}
+    async with repo._write_session() as session:
+        await session.exec(update(Actor).where(col(Actor.id) == actor_id).values(raw=stale, last_scraped_at=old))
+        await session.commit()
+    first = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": actor_id})
+    monkeypatch.setattr("amane.handlers.actor_scrape.get_task_id", lambda: first.id)
+    minnano = _Crawler(ActorMetadata(name=_NAME, birthday="1990-01-02"))
+    gfriends = _Crawler(_avatar(), gate=asyncio.Event())
+    handler = _handler(repo, minnano, gfriends)
+    await _interrupt(handler, store, actor_id)
+    assert minnano.calls == 1
+    gfriends.gate = None
+    if not same_task:
+        second = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": actor_id + 1})
+        monkeypatch.setattr("amane.handlers.actor_scrape.get_task_id", lambda: second.id)
+
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id))).success
+
+    assert minnano.calls == (1 if same_task else 2)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.raw is not None
+    assert actor.raw["minnano"]["birthday"] == "1990-01-02"
+
+
+@pytest.mark.asyncio
+async def test_manual_rescrape_merged_into_interrupted_task_asks_again(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actor_id = await _actor(repo)
+    first = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": actor_id})
+    monkeypatch.setattr("amane.handlers.actor_scrape.get_task_id", lambda: first.id)
+    minnano = _Crawler(ActorMetadata(name=_NAME, birthday="1990-01-02"))
+    gfriends = _Crawler(_avatar(), gate=asyncio.Event())
+    handler = _handler(repo, minnano, gfriends)
+    await _interrupt(handler, store, actor_id)
+    gfriends.gate = None
+    await asyncio.sleep(1.1)  # 时刻只记到秒
+    [merged] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": actor_id, "recheck_misses": True}])
+    assert merged.id == first.id
+    stored = await repo.get_task(merged.id or 0)
+    assert stored is not None
+
+    assert (await handler.handle(ActorScrapePayload.model_validate(stored.payload))).success
+
+    assert minnano.calls == 2

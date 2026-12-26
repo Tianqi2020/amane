@@ -161,7 +161,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             async with self._session() as session:
                 rows = (
                     await session.exec(
-                        select(  # type: ignore[call-overload]
+                        select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
                             col(Metadata.id),
                             col(Metadata.thumb_urls),
                             col(Metadata.poster_urls),

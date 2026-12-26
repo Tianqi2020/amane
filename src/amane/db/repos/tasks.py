@@ -635,6 +635,12 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 incoming_offline = row.payload.get("offline") is True
                 # (fork) 有一方是用户发起的 (sync_nfo) 就算用户发起的, 不论下面哪条分支替换载荷
                 sync_nfo = row.payload.get("sync_nfo") is True or existing.payload.get("sync_nfo") is True
+                # (fork) 重问类请求 (手动重刮 / 新增点名站) 并进排着的任务: 被打断过的任务不能沿用此前取到的 (``resume_since``)
+                resume_since = existing.payload.get("resume_since")
+                ask_again = row.payload.get("recheck_misses") is True or any(
+                    set(_str_list(row.payload.get(key))) - set(_str_list(existing.payload.get(key)))
+                    for key in ("refresh_sites", "refetch_sites", "reparse_sites")
+                )
                 # (fork) 手动重刮的 ``recheck_misses`` 同样取「或」
                 recheck_misses = (
                     row.payload.get("recheck_misses") is True or existing.payload.get("recheck_misses") is True
@@ -729,6 +735,16 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "recheck_misses": True}
                     session.add(existing)
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and not incoming_offline
+                ):
+                    if ask_again:
+                        resume_since = datetime.now(UTC).isoformat(timespec="seconds")
+                    if resume_since and resume_since != existing.payload.get("resume_since"):  # 换载荷时也不丢
+                        existing.payload = {**existing.payload, "resume_since": resume_since}
+                        session.add(existing)
                 wake(existing)  # (fork)
                 session.add(existing)
                 slots[index] = existing
