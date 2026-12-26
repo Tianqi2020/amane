@@ -50,6 +50,7 @@ from .content_check import (  # (fork) 坏文件不采用
     gray_tail,
 )
 from .cover_watermark import carries_stamp, is_watermarked_url  # (fork) javdb 水印
+from .fetch_backoff import Backoff, pending_backoff  # (fork) 404 / 连不上的网址隔一段时间再取
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 from .placeholders import (
@@ -797,6 +798,14 @@ class ResourceStore:
             return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
+        # (fork) 图片上次答复没有 / 连不上且还没到再试的时间: 不发请求, 结论与这次下载失败一样 (换来源 / 兜底照走).
+        # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 预告片与存档副本各有自己的规则.
+        if (wait := await self._held_back(url, record, kind, recheck_hours)) is not None:
+            gone = wait.cause == "gone"
+            self._note_problem(url, "gone" if gone else "network", wait.status, transient=not gone)
+            if verdict_out is not None:
+                verdict_out.extend((CHECK_SOURCE_GONE,) if gone else (CHECK_CHANGED_UNFETCHED, VERDICT_TRANSIENT))
+            return fallback
 
         async def rejected(
             check: str,
@@ -1137,6 +1146,20 @@ class ResourceStore:
                 self._ledger.discard_suspect(url)
         except OSError as e:
             logger.warning("cannot drop stale suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
+
+    async def _held_back(
+        self, url: str, record: Resource | None, kind: ResourceKind | None, recheck_hours: float | None
+    ) -> Backoff | None:
+        """(fork) 这张图现在还不该再取 (``media/fetch_backoff.py``). 预告片与存档副本各有自己的规则."""
+        if recheck_hours == 0 or retry_requested() or is_archive_key(url):
+            return None
+        video = kind == VIDEO_KIND or urlsplit(url).path.lower().endswith(".mp4")
+        if video or (record is not None and self._is_video(record, kind)):
+            return None
+        wait = pending_backoff(await rc.fetch_history(url))
+        if wait is not None:
+            logger.debug("resource failed before, not retrying yet", url=url, until=wait.until.isoformat())
+        return wait
 
     @staticmethod
     def _rejected_recently(record: Resource, recheck_hours: float | None) -> bool:
