@@ -22,6 +22,7 @@ from ...db.models import (  # (fork)
     system_cancel_error,
 )
 from ...db.repos.task_transient import without_organize  # (fork)
+from ...db.repos.tasks import ChainCounts  # (fork)
 from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind, ScrapePart
@@ -159,10 +160,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     titles = await _task_titles(repo, tasks)
     status_map = await repo.child_status_counts([t.id for t in tasks if t.id is not None])
     cancelled_map = await repo.cancelled_child_counts([t.id for t in tasks if t.id is not None])  # (fork)
-    descendant_map = await repo.descendant_counts(
-        [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
-    )
-    translation_map = await repo.translation_failed_descendant_counts(
+    chain_map = await repo.chain_counts(  # (fork)
         [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
     )
     failed_ids = await repo.translation_failed_task_ids([t.id for t in tasks if t.id is not None])
@@ -172,14 +170,15 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
         child_status = _child_status(
             status_map.get(t.id) if t.id is not None else None, cancelled_map.get(t.id or 0, 0)
         )
+        chain = chain_map.get(t.id or 0, ChainCounts())  # (fork)
         items.append(
             to_resp(model, t).model_copy(
                 update={
                     "title": titles.get(t.id) if t.id is not None else None,
                     "child_count": sum(child_status.model_dump().values()),  # (fork) 含已取消
                     "child_status": child_status,
-                    "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
-                    "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,
+                    "pending_descendants": chain.pending,
+                    "failed_descendants": chain.failed,
                     "translation_failed": t.id in failed_ids,
                     "rescue_failed": t.id in rescue_failed_ids,  # (fork)
                     "warning_count": sum(w.count for w in warnings_from_result(t.result)),  # (fork)
@@ -187,7 +186,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "redo_available": t.status is TaskStatus.DONE and RESULT_REDO_KEY in (t.result or {}),  # (fork)
                     "retried_by": task_retried_by(t),  # (fork)
                     "error_kind": task_error_kind(t),  # (fork)
-                    "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),
+                    "translation_failed_descendants": chain.translation_failed,
                 }
             )
         )

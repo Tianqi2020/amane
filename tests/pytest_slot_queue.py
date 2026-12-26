@@ -6,13 +6,12 @@
 
 - 每组测试最多 `AMANE_PYTEST_WORKERS` (默认 4) 个 xdist 进程; `-n auto` / `-n logical` / 更大的 `-n` 一律改成 4.
   不传 `-n` 或 `-n 0` 的不改, 但同样占名额.
-- 全机最多 `AMANE_PYTEST_SLOTS` (默认 3) 组同时跑: 名额是锁目录里的 N 个文件锁 (Windows 用 `msvcrt.locking`,
+- 全机最多 `AMANE_PYTEST_SLOTS` (默认 1) 组同时跑: 名额是锁目录里的 N 个文件锁 (Windows 用 `msvcrt.locking`,
   posix 用 `fcntl.flock`), 进程退出或崩溃时由操作系统释放, 不会留下死锁. 抢不到就排队, 定时重试并打印中文提示.
 - 只有 xdist 主控进程 (或不开 xdist 的单进程) 抢名额, worker 不抢.
+- 拿到名额后把自己调成低于正常的优先级, xdist 进程跟着继承, 不和正在用电脑的人抢处理器.
 - 拿到名额后在环境变量 `AMANE_PYTEST_SLOT_HELD` 记下自己的 pid, 子进程 (嵌套 pytest) 继承后不再排队 (`-n` 照常改写).
-- 拿到名额前把自己降到低优先级, 之后起的 worker 与子进程跟着低 (Windows 上子进程继承「低于正常」及以下的优先级,
-  posix 继承 nice 值): 电脑忙时让给别的程序.
-- CI (`CI` / `GITHUB_ACTIONS`) 与 `AMANE_PYTEST_NO_QUEUE=1` 不排队、不改 `-n`、不降优先级.
+- CI (`CI` / `GITHUB_ACTIONS`) 与 `AMANE_PYTEST_NO_QUEUE=1` 不排队、不改 `-n`.
 
 另管临时目录 (CI 之外): pytest 的临时目录放到系统临时目录下自己的根 `amane-pytest`, 不和别的项目混在一起; 保留几轮由 pyproject 的
 `tmp_path_retention_*` 决定; 被强行结束的那一轮由下一次启动清掉.
@@ -51,7 +50,7 @@ ENV_TIMEOUT: Final = "AMANE_PYTEST_QUEUE_TIMEOUT"
 ENV_POLL: Final = "AMANE_PYTEST_QUEUE_POLL"
 ENV_SLOT_HELD: Final = "AMANE_PYTEST_SLOT_HELD"  # 内部标记: 拿到名额的进程设为自己的 pid, 子进程继承后不再排队
 
-DEFAULT_SLOTS: Final = 3
+DEFAULT_SLOTS: Final = 1
 DEFAULT_WORKERS: Final = 4
 DEFAULT_TIMEOUT: Final = 7200.0
 DEFAULT_POLL: Final = 3.0
@@ -232,22 +231,16 @@ def acquire_slot(
 
 # ---- 优先级 ----
 
-_BELOW_NORMAL: Final = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
-_IDLE: Final = 0x40  # IDLE_PRIORITY_CLASS
-_NICE: Final = 10
-
 
 def lower_priority() -> None:
-    """把本进程降到低优先级; 已经更低的不动, 改不了就算了 (不影响测试)."""
+    """调成低于正常的优先级; 之后起的子进程跟着继承. 调不了就照原样跑."""
     if sys.platform == "win32":
-        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-        me = ctypes.c_void_p(kernel32.GetCurrentProcess())
-        if kernel32.GetPriorityClass(me) not in (_BELOW_NORMAL, _IDLE):
-            kernel32.SetPriorityClass(me, _BELOW_NORMAL)
-    else:
-        with contextlib.suppress(OSError):
-            os.nice(max(0, _NICE - os.nice(0)))
+        kernel32.SetPriorityClass(ctypes.c_void_p(kernel32.GetCurrentProcess()), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+        return
+    with contextlib.suppress(OSError):
+        os.nice(5)
 
 
 # ---- -n 改写 ----
@@ -375,13 +368,13 @@ def pytest_configure(config: pytest.Config) -> None:
         return  # 祖先进程已持有名额 (嵌套 pytest): 再排队会和父进程互相等死
     if config.getoption("collectonly", False):
         return  # 只收集不跑, 不占名额
-    lower_priority()  # 赶在 xdist 起 worker 之前, 它们才会跟着低
     try:
         _held = acquire_slot(load_settings())
     except QueueTimeoutError as exc:
         raise pytest.UsageError(str(exc)) from exc
     os.environ[ENV_SLOT_HELD] = str(os.getpid())
     atexit.register(_release_held)
+    lower_priority()
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
