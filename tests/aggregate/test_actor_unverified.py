@@ -153,6 +153,17 @@ def test_page_id_page_that_names_her_is_used_despite_birthday() -> None:
 
 
 def test_film_chain_ignores_name_and_birthday() -> None:
-    page = _linked(provider_ids={}, birthday="1995-06-15", film_numbers=["LIB-001", "LIB-002", "OUT-100"])
-    res, _ = _chained(page)
-    assert res.status["tmdb"] is SiteStatus.ACCEPTED and PAGE_ID_OWNER not in res.assessments["tmdb"].detail
+    films = {"架空の夏休み特別編": "2021-05-01", "架空の秋の旅行記録": "2021-09-01", "架空の冬の温泉日記": "2021-12-01"}
+    library_only = {"film_numbers": ["LIB-001", "LIB-002"], "film_dates": films}
+    results = {
+        "minnano": ActorMetadata(name=NAME, birthday="1986-12-11", **library_only),  # type: ignore[arg-type]
+        "javstash": ActorMetadata(name=NAME, birthday="1986-12-11", **library_only),  # type: ignore[arg-type]
+        "tmdb": _linked(provider_ids={}, birthday="1995-06-15", film_dates=films),
+    }
+    res = resolve_site_results(results, _refs("LIB-001", "LIB-002"), display_name=NAME, order=list(results))
+    assert res.status["tmdb"] is SiteStatus.ACCEPTED and res.assessments["tmdb"].detail["chain"] == "films"
+
+
+def test_page_id_page_that_names_her_in_brackets_is_used() -> None:
+    res, _ = _chained(_linked(aliases=[f"架空葉子({NAME})"], birthday="1995-06-15"))
+    assert res.status["tmdb"] is SiteStatus.ACCEPTED and res.assessments["tmdb"].detail["chain"] == "page_id"

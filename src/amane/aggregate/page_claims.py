@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from ..crawlers.actor import ActorMetadata
 from .actor_dup import SITE_KEYS, normalize_id
 
-__all__ = ["own_page_ids"]
+__all__ = ["identity_ids", "identity_key_of", "own_page_ids"]
 
 _EXTRA_KEYS: Mapping[str, frozenset[str]] = {
     "wikidata": SITE_KEYS["wikipedia"],
@@ -22,3 +22,14 @@ def own_page_ids(site: str, meta: ActorMetadata) -> dict[str, str]:
     """页面自己的人物编号 (归一后): 站点名同名的键, 加上 ``SITE_KEYS`` / ``_EXTRA_KEYS`` 里这个站的键. 第三方转录的编号 (stash-box 的链接) 不算."""
     keys = {site} | SITE_KEYS.get(site, frozenset()) | _EXTRA_KEYS.get(site, frozenset())
     return {key: norm for key in sorted(keys) if (norm := normalize_id(key, meta.provider_ids.get(key)))}
+
+
+def identity_key_of(site: str) -> str:
+    """(fork) 这个站的页面自己的身份编号是哪个键 (页面上顺带写着的推特、FANZA 等不算)."""
+    return {"wikipedia": "wikidata", "dmm": "fanza"}.get(site, site)
+
+
+def identity_ids(site: str, meta: ActorMetadata) -> dict[str, str]:
+    """(fork) 页面自己的身份编号 (归一后): ``own_page_ids`` 里 ``identity_key_of`` 那一项."""
+    key = identity_key_of(site)
+    return {k: v for k, v in own_page_ids(site, meta).items() if k == key}

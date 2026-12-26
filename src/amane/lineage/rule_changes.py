@@ -371,7 +371,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-page-id-owner",
-        title="靠别的页面写着的编号认的页面, 名字与生日都对不上的不用, 那个编号归真正的那一位",
+        title="靠别的页面写着的编号认的页面, 名字与生日都对不上的不用, 这一页的编号也撤掉",
         effective_at=datetime(2026, 12, 26, 12, 30, tzinfo=UTC),
         commit="",
         subject="actor",

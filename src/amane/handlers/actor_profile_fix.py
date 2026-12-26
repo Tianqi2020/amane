@@ -11,7 +11,7 @@ from ..aggregate.actor_conflict_settle import user_decided
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import PAGE_ID_OWNER, Evidence, Resolution, SiteStatus
 from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
-from ..aggregate.page_claims import own_page_ids
+from ..aggregate.page_claims import identity_ids, identity_key_of
 from ..crawlers.actor import ActorMetadata
 from ..db.actor_person import locked_fields_of
 from ..db.models import Actor, FacetDedupSource, FacetKind
@@ -142,17 +142,18 @@ async def fix_profile(
 async def _disowned_ids(
     repo: Repository, actor: Actor, resolution: Resolution, results: Mapping[str, ActorMetadata | None]
 ) -> set[tuple[str, str]]:
-    """(fork) 认出不是她的页面 (``PAGE_ID_OWNER``) 的人物编号; 这次没核对的站按上次的判定记录."""
+    """(fork) 认出不是她的页面 (``PAGE_ID_OWNER``) 的身份编号; 这次没核对的站按上次的判定记录."""
     found = {
         item
         for site, a in resolution.assessments.items()
         if a.detail.get(PAGE_ID_OWNER) and (page := results.get(site)) is not None
-        for item in own_page_ids(site, page).items()
+        for item in identity_ids(site, page).items()
     }
     if actor.id is not None:
         for row in await repo.list_actor_identity_records(actor.id):
             if row.site not in resolution.assessments and (row.detail or {}).get(PAGE_ID_OWNER):
-                found.update((row.detail or {}).get("page_ids", {}).items())
+                ids = (row.detail or {}).get("page_ids", {})
+                found.update((k, v) for k, v in ids.items() if k == identity_key_of(row.site))
     return found
 
 

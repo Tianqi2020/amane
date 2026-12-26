@@ -1120,8 +1120,6 @@ class PageClaim:
     name: str
     confirmed: bool
     """她对这一页有作品证据 (身份记录 ``evidence=confirmed``)."""
-    disowned: bool = False
-    """(fork) 她这一页按编号链认过、后来认出是别人的 (``PAGE_ID_OWNER``): 不算认领."""
 
 
 CLAIM_HELD = "claim_held"
@@ -1133,9 +1131,7 @@ THIN_ZERO_OVERLAP = "thin_zero_overlap"
 """(fork) 身份记录 detail 的键 (旧记录里才有, 用户 12-21 改口径后不再产生): 作品表零重合、窗口内影片不到 3 部时转 ``HELD`` 待核对."""
 PAGE_ID_OWNER = "page_id_owner"
 """(fork) 身份记录 detail 的键: 别的页面写着这一页的编号, 但页面名字与生日都对不上她, 不是她 (``actor_unverified.apply_chain``):
-这一页的人物编号不归她."""
-PAGE_ID_FREED = "page_id_freed"
-"""(fork) 身份记录 detail 的键: 另一位演员认出这一页不是自己的 (``PAGE_ID_OWNER``), 页面主名是本演员的展示名: 只凭名字采用也写这一页自己的编号."""
+这一页的身份编号 (``page_claims.identity_ids``) 不归她."""
 ZERO_OVERLAP = "zero_overlap"
 """(fork) 身份记录 detail 的键: 页面作品表与库里该演员的影片零重合 (没判 ``FOREIGN``): 跨站作品号放行时与 ``FOREIGN`` 同一口径 (``_release_by_cross_site_numbers``)."""
 FILL_ONLY = "fill_only"
@@ -1162,18 +1158,12 @@ def _apply_page_claims(
     谁也不写 (``SHARED_PAGE``). 页面上的名字同时列着两人的展示名时记 ``Resolution.same_person_claims`` (调用方进「可能同一人」待审)."""
     held: set[str] = set()
     same_person: list[tuple[str, PageClaim]] = []
-    for site, claimed in claims.items():
+    for site, others in claims.items():
         meta = present.get(site)
-        if meta is None or site in res.status or not claimed:
+        if meta is None or site in res.status or not others:
             continue
         page_key = identity_key(meta.name) if meta.name and not is_generic_name(meta.name) else ""
         named = bool(page_key and page_key in display_keys)
-        others = [o for o in claimed if not o.disowned]  # (fork)
-        if named and len(others) < len(claimed):
-            a = res.assessments[site]
-            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, PAGE_ID_FREED: True})
-        if not others:
-            continue
         names = "、".join(sorted({o.name for o in others}))
         detail = {**res.assessments[site].detail, "page_claims": sorted(o.actor_id for o in others)}
         page_names = _identity_keys(meta) | ({identity_key(meta.current_name)} if meta.current_name else set())
@@ -2466,16 +2456,11 @@ def merge_actor_checked(
 
     被丢弃的站 (作品零重合、疑似错人) 的原始结果照常写进 ``raw`` (原始数据不因判定而删改), 只是不影响任何字段; 判定另存 (``actor_identity_records``).
     """
-    from .page_claims import own_page_ids  # (fork) 该模块经 actor_dup 反过来用本模块
-
     kept = dict(resolution.kept)
     weak = weak_sites(resolution, kept)
     profiles = dict(kept)
     for site in weak:  # (fork, 用户 12-21 第 8 项) 只凭名字规则采用的页面只补展示: 不写生日 / 外部编号 (别名照写, 见下)
-        a = resolution.assessments.get(site)
-        freed = own_page_ids(site, kept[site]) if a is not None and a.detail.get(PAGE_ID_FREED) else {}  # (fork)
-        ids = {key: kept[site].provider_ids[key] for key in freed}
-        kept[site] = kept[site].model_copy(update={"birthday": None, "provider_ids": ids})
+        kept[site] = kept[site].model_copy(update={"birthday": None, "provider_ids": {}})
     for site, meta in kept.items():  # (fork)
         kept[site] = sane_profile(meta)
     fill = resolution.fill_only_sites  # (fork) 只填空的页排最后: 正常来源的值 (和新图) 先到

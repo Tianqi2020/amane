@@ -8,7 +8,7 @@ import pytest
 from sqlmodel import col, select
 
 from amane.crawlers.actor import ActorMetadata
-from amane.db.models import Task, TaskStatus, TaskType
+from amane.db.models import FacetDedupStatus, FacetKind, Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
@@ -431,10 +431,8 @@ async def test_followups_of_the_split_off_actor_are_returned(repo: Repository, s
     assert result.keep_followups is not success
 
 
-async def test_page_id_page_of_another_actress_goes_to_its_owner(repo: Repository) -> None:
-    """靠编号链采用着别人的页面, 认出来之后: 自己不用、编号撤掉; 那一位跟着重核并写上编号."""
-    from unittest.mock import AsyncMock
-
+async def test_page_id_page_of_another_actress_is_withdrawn(repo: Repository) -> None:
+    """靠编号链采用着别人的页面, 认出来之后: 自己不用、编号撤掉; 那一位只凭名字采用, 不写编号, 也不记待审."""
     owner = await _actor(repo, "架空花子", "PO-101", gender=ActorGender.FEMALE)
     mine = await _actor(repo, "架空愛子", "PO-001", gender=ActorGender.FEMALE)
     await repo.upsert_metadata(number="PO-002", actors=["架空愛子"], release="2020-03-01")
@@ -459,11 +457,13 @@ async def test_page_id_page_of_another_actress_goes_to_its_owner(repo: Repositor
     # 那一页的生日取回来了, 和她的对不上
     actor.raw = {**(actor.raw or {}), "tmdb": {**(actor.raw or {})["tmdb"], "birthday": "1995-06-15"}}
     await repo.save_actor(actor)
-    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), hot, web_client=None)
-    await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=mine, offline=True))
-    assert owner in [p["actor_id"] for p in await queued_rechecks(repo)]
-    await drain_rechecks(repo, handler)
-    state = await _state(repo, [owner, mine])
-    assert state[owner][1].get("tmdb") == "99" and "tmdb" not in state[mine][1]  # type: ignore[index]
-    assert "架空葉子" not in state[mine][0]  # type: ignore[index]
-    assert ("tmdb", "foreign", "foreign") in state[mine][3]  # type: ignore[index]
+    for actor_id in (mine, owner):
+        await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    once = await _state(repo, [owner, mine])
+    assert "tmdb" not in once[owner][1] and "tmdb" not in once[mine][1]  # type: ignore[index]
+    assert "架空葉子" not in once[mine][0]  # type: ignore[index]
+    assert ("tmdb", "foreign", "foreign") in once[mine][3]  # type: ignore[index]
+    assert await repo.list_facet_dedup_reviews(FacetKind.ACTOR, FacetDedupStatus.PENDING) == []
+    for actor_id in (owner, mine):
+        await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert await _state(repo, [owner, mine]) == once

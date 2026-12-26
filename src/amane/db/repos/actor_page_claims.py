@@ -10,6 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_identity import FILL_ONLY, PAGE_ID_OWNER, PageClaim
+from ...aggregate.page_claims import identity_key_of
 from ..actor_page_index import MERGED, actor_page_index
 from ..models import Actor, ActorIdentityRecord, MetadataActor
 from .base import RepositoryMixinBase
@@ -40,19 +41,19 @@ async def _adopting(session: AsyncSession, actor_ids: set[int], key: str, norm: 
     return found
 
 
-async def _disowning(session: AsyncSession, actor_ids: Collection[int], ids: Mapping[str, str]) -> set[tuple[int, str]]:
-    """(fork) ``actor_ids`` 里认出「带这些编号的页面不是自己的」(``PAGE_ID_OWNER``) 的: ``(演员, 页面的站)``."""
-    if not actor_ids or not ids:
+async def _disowning(session: AsyncSession, actor_ids: Collection[int], key: str, norm: str) -> set[int]:
+    """(fork) ``actor_ids`` 里认出「身份编号是它的那一页不是自己的」(``PAGE_ID_OWNER``) 的."""
+    if not actor_ids:
         return set()
     detail = col(ActorIdentityRecord.detail)
     rows = await session.exec(
         select(ActorIdentityRecord.actor_id, ActorIdentityRecord.site).where(
             col(ActorIdentityRecord.actor_id).in_(sorted(actor_ids)),
             func.json_extract(detail, f"$.{PAGE_ID_OWNER}") == 1,
-            or_(*(func.json_extract(detail, f'$.page_ids."{key}"') == value for key, value in ids.items())),
+            func.json_extract(detail, f'$.page_ids."{key}"') == norm,
         )
     )
-    return {(int(owner), str(site)) for owner, site in rows.all()}
+    return {int(owner) for owner, site in rows.all() if identity_key_of(str(site)) == key}
 
 
 class ActorPageClaimsRepoMixin(RepositoryMixinBase):
@@ -77,7 +78,7 @@ class ActorPageClaimsRepoMixin(RepositoryMixinBase):
                 listed = await index.owners_anywhere(session, key, norm) - merged - {actor_id}
                 adopting = await _adopting(session, listed, key, norm)
                 # (fork) 认出那一页不是自己的 (``PAGE_ID_OWNER``): 别的页面写着这个编号不算她占着
-                others = merged | (adopting - {owner for owner, _ in await _disowning(session, adopting, {key: norm})})
+                others = merged | (adopting - await _disowning(session, adopting, key, norm))
                 if others:  # 再查一遍人还在不在: 整批清空条目不经 ORM, 索引里可能还留着
                     alive = (await session.exec(select(Actor.id).where(col(Actor.id).in_(sorted(others))))).all()
                     if ids_left := sorted(int(i) for i in alive if i is not None):
@@ -142,15 +143,9 @@ class ActorPageClaimsRepoMixin(RepositoryMixinBase):
                     )
                 ).all()
             }
-            disowned = {
-                (owner, site)
-                for site in found
-                for owner, record_site in await _disowning(session, found[site], wanted[site])
-                if record_site == site
-            }
         return {
             site: [
-                PageClaim(pid, names.get(pid, ""), (pid, site) in confirmed, (pid, site) in disowned)
+                PageClaim(pid, names.get(pid, ""), (pid, site) in confirmed)
                 for pid in sorted(by_site)
                 if pid in with_films and pid in names
             ]

@@ -467,7 +467,7 @@ async def test_actors_using_someone_elses_page_through_its_id_are_picked(repo: R
                 )
             ],
         )
-    assert await ACTOR_TARGETS["actor-page-id-owner"](repo, ids) == {ids[0], ids[2]}
+    assert await ACTOR_TARGETS["actor-page-id-owner"](repo, ids) == {ids[0]}
 
 
 @pytest.mark.asyncio

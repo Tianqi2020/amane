@@ -292,7 +292,7 @@ async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]
 
 
 async def _page_id_owners(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 靠编号链采用的页面名字与生日都对不上的演员, 加上记着也采用那一页的另一位 (占位生日不扣: 宁可多选几位)."""
+    """(fork) 靠编号链采用的页面名字与生日都对不上的演员 (占位生日不扣: 宁可多选几位)."""
     wanted = set(actor_ids)
     records: dict[int, dict[str, tuple[str, Mapping[str, object]]]] = {}
     for row in await repo.list_actor_identity_records():
@@ -317,10 +317,8 @@ async def _page_id_owners(repo: Repository, actor_ids: Sequence[int]) -> set[int
         own = identity_key(actor.name)
         adopted = [m for s, m in pages.items() if s in verified or (m.name and identity_key(m.name) == own)]
         days = backed_birthdays(verified, lambda site, day: False)
-        for site in chained:
-            if site in pages and other_owner_birthday(pages[site], actor.name, adopted, days):
-                claims = sites[site][1].get("page_claims")
-                found |= {actor_id, *(claims if isinstance(claims, list) else ())}
+        if any(site in pages and other_owner_birthday(pages[site], actor.name, adopted, days) for site in chained):
+            found.add(actor_id)
     return found
 
 

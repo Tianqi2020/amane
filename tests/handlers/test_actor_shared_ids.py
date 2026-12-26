@@ -6,7 +6,7 @@ import pytest
 from sqlmodel import select
 
 from amane.aggregate.actor_dup import normalize_id
-from amane.aggregate.actor_identity import build_film_refs, merge_actor_checked, resolve_site_results
+from amane.aggregate.actor_identity import SiteStatus, build_film_refs, merge_actor_checked, resolve_site_results
 from amane.crawlers.actor import ActorMetadata
 from amane.db import Repository
 from amane.db.models import Actor, ActorCorrection, ActorIdentityRecord
@@ -224,3 +224,26 @@ async def test_a_broken_link_value_is_not_an_id(repo: Repository) -> None:
     assert normalize_id("twitter", broken) is None
     assert normalize_id("instagram", "http:") is None
     assert normalize_id("twitter", "https://twitter.com/someone") == "someone"
+
+
+async def test_only_the_identity_id_of_someone_elses_page_is_dropped(repo: Repository) -> None:
+    """被否决的 wiki 页和她核对通过的页面写着同一个推特号: 撤 wikidata 编号, 推特号留着."""
+    async with repo._write_session() as session:
+        mine = Actor(name="架空壬子")
+        session.add(mine)
+        await session.commit()
+    ids = {"wikidata": "Q99", "twitter": "kakuu_x"}
+    hers = ActorMetadata(name="架空壬子", birthday="1986-12-11", film_numbers=["AAA-001"])
+    pages = {
+        "minnano": hers,
+        "javstash": hers,
+        "wikidata": ActorMetadata(name="架空壬子", film_numbers=["AAA-001"], provider_ids=ids),
+        "wikipedia": ActorMetadata(name="架空葉子", birthday="1995-06-15", provider_ids=ids),
+    }
+    library = build_film_refs([("AAA-001", [], "2020-01-01")])
+    resolution = resolve_site_results(pages, library, display_name=mine.name, order=list(pages))
+    assert resolution.status["wikipedia"] is SiteStatus.FOREIGN
+    merged = merge_actor_checked(pages, resolution, profile_sites=list(pages), image_sites=[])
+    fixed = await fix_profile(repo, mine, merged, resolution, pages, RestoredValues())
+    assert fixed.provider_ids.get("twitter") == "kakuu_x" and "wikidata" not in fixed.provider_ids
+

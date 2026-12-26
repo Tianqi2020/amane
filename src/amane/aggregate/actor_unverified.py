@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from ..crawlers.actor import ActorMetadata
+from ..parsing.alias_clean import clean_actor_aliases
 from .actor_dup import normalize_id
 from .actor_identity import (
     PAGE_ID_OWNER,
@@ -93,7 +94,9 @@ def _films(page: ActorMetadata) -> set[str]:
 
 
 def _written_names(page: ActorMetadata) -> set[str]:
-    return {identity_key(n) for n in (page.name, page.current_name, *page.aliases) if n}
+    """页面写着的名字; 括注、连写的 (``菜々葉(愛羽なな)``) 拆开的每一段也算."""
+    written = [n for n in (page.name, page.current_name, *page.aliases) if n]
+    return {identity_key(part) for n in written for part in (n, *clean_actor_aliases(n))}
 
 
 def other_owner_birthday(
