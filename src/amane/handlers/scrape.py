@@ -211,7 +211,7 @@ from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
-from ..sources.answered import known_misses_scope  # (fork)
+from ..sources.answered import known_misses_scope, misses_in  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.refusal import is_translation_refusal
@@ -1523,6 +1523,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     if stored_only
                     else cache_raw
                 )
+                # (fork) 兜底回合也沿用「没有」: 记忆里的, 加上这次刮削刚答过的
+                missing = set(remembered) | misses_in(collector.attempts)
                 source_hashes = {  # (fork) 下架片剧照兜底: 剧照全部失效时再请求只补剧照的兜底来源并重下
                     **source_hashes,
                     **await run_stills_round(
@@ -1546,6 +1548,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         task_id=get_task_id(),
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                         revalidate_remote=revalidate_images,
+                        known_missing=missing,  # (fork)
                     ),
                 }
                 cover_round = (
@@ -1563,6 +1566,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         snapshots=round_snapshots,
                         rematerialize=materialize,
                         record_sources=lambda c: self._record_sources(c, payload, variant),
+                        known_missing=missing,  # (fork)
                     )
                 )
                 source_hashes = {**source_hashes, **cover_round.hashes}
