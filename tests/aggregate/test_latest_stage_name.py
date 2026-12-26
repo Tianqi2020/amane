@@ -436,3 +436,77 @@ def test_label_alias_gives_way_to_the_main_name_other_sites_agree_on(alias_is_a_
     if first is not None:
         again = settle_current_name(snapshots, None, first.name)
         assert again is None or again.name == first.name
+
+
+_NEWER = {"架空旧": "2024-01-10", "架空新": "2026-03-01"}
+_CLOSE = {"架空旧": "2025-09-10", "架空新": "2026-03-01"}
+
+
+def _credited(days: dict[str, str], basis: str = UNDECIDED, **mains: str) -> dict[str, ActorMetadata]:
+    """avbase 主名是旧名、带作品表; ``mains``: 别的站 -> 主名."""
+    avbase = _avbase("架空旧", None, basis).model_copy(update={"credited_names": days})
+    return {"avbase": avbase, **{site: ActorMetadata(name=name, aliases=["架空旧"]) for site, name in mains.items()}}
+
+
+def _wiki(name: str) -> ActorMetadata:
+    return ActorMetadata(name="架空旧", current_name=name)
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "sougouwiki"),
+    [
+        pytest.param(_credited(_NEWER, javstash="架空新", minnano="架空旧"), None, id="晚一年以上, 一个别的来源组佐证"),
+        pytest.param(
+            _credited(_CLOSE, javstash="架空新", javdb="架空新", minnano="架空旧"),
+            _wiki("架空新"),
+            id="不满一年, sougouwiki 现名与多数主名都是它",
+        ),
+    ],
+)
+def test_newer_credit_is_taken_and_stays(snapshots: dict[str, ActorMetadata], sougouwiki: ActorMetadata | None) -> None:
+    first = settle_current_name(snapshots, sougouwiki, "架空旧")
+    assert first is not None and first.name == "架空新"
+    assert first.basis.startswith("avbase 最近的署名是「架空新」(2026-03-01)")
+
+    again = settle_current_name(snapshots, sougouwiki, "架空新")
+    assert again is not None and again.name == "架空新"
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "sougouwiki", "fill_only"),
+    [
+        pytest.param(_credited(_CLOSE, javstash="架空新"), None, (), id="不满一年"),
+        pytest.param(_credited(_NEWER), None, (), id="没有佐证"),
+        pytest.param(_credited(_NEWER, av_league="架空新", gfriends="架空新"), None, (), id="只有不作证的站"),
+        pytest.param(_credited(_NEWER, javstash="架空新"), None, ("javstash",), id="只有只填空的站"),
+        pytest.param(
+            _credited(_CLOSE, javstash="架空新", minnano="架空旧"), _wiki("架空新"), (), id="不满一年, 来源组数不够"
+        ),
+        pytest.param(_credited({**_NEWER, "架空別": "2026-03-01"}, javstash="架空新"), None, (), id="同一天两个名字"),
+        pytest.param(
+            _credited(
+                _NEWER, "avbase 署名「架空新」只出现在 ZZL 一个厂牌的番号上, 可能是厂牌给的化名", javstash="架空新"
+            ),
+            None,
+            (),
+            id="厂牌化名",
+        ),
+    ],
+)
+def test_newer_credit_is_not_taken(
+    snapshots: dict[str, ActorMetadata], sougouwiki: ActorMetadata | None, fill_only: tuple[str, ...]
+) -> None:
+    decided = settle_current_name(snapshots, sougouwiki, "架空旧", fill_only=fill_only)
+    assert decided is None or decided.name == "架空旧"
+
+
+@pytest.mark.parametrize(("old", "new"), [("架空ミク", "架空みく"), ("架空旧", "Alice")])
+def test_newer_credit_ignores_kana_spelling_and_generic_names(old: str, new: str) -> None:
+    avbase = _avbase(old, None, UNDECIDED).model_copy(update={"credited_names": {old: "2024-01-10", new: "2026-03-01"}})
+    decided = settle_current_name({"avbase": avbase, "javstash": ActorMetadata(name=new)}, None, old)
+    assert decided is None or decided.name == old
+
+
+def test_main_name_agreement_still_applies_when_the_newer_credit_has_no_backer() -> None:
+    decided = settle_current_name(_credited(_NEWER, minnano="架空旧"), None, "架空旧")
+    assert decided == CurrentName("架空旧", f"minnano 与 avbase 的主名一致 ({UNDECIDED})")

@@ -22,6 +22,7 @@ from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import is_legacy_mark
+from ..aggregate.latest_stage_name import NEWER_CREDIT_BASIS
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
@@ -37,6 +38,7 @@ from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, namesake_votes
+from .actor_stage_name import latest_name_of
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
 
@@ -395,6 +397,27 @@ async def _namesake_merge_and_label_alias(repo: Repository, actor_ids: Sequence[
     return found
 
 
+async def _newer_credit_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 现行定名规则按 avbase 最近的署名改展示名的."""
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        actor = await repo.get_actor(actor_id)
+        if actor is None:
+            continue
+        try:
+            wiki = ActorMetadata.model_validate((actor.raw or {}).get(SiteName.SOUGOUWIKI.value))
+        except ValueError:
+            wiki = None
+        decided = await latest_name_of(repo, actor, wiki)
+        if (
+            decided is not None
+            and decided.basis.startswith(NEWER_CREDIT_BASIS)
+            and match_key(decided.name) != match_key(actor.name)
+        ):
+            found.add(actor_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -417,6 +440,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-namesake-body": _namesake_pages_and_credits,
     "actor-page-id-owner": _page_id_owners,
     "actor-namesake-merge": _namesake_merge_and_label_alias,
+    "actor-latest-credit": _newer_credit_names,
 }
 
 

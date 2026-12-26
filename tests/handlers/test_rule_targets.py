@@ -621,3 +621,20 @@ async def test_actors_shown_under_a_label_alias_are_picked(repo: Repository) -> 
     # ``_actors`` 按序取名 ``虚构0``…: 第二位的化名不是展示名
     ids = await _actors(repo, basis("虚构0"), basis("架空化名"), {})
     assert await ACTOR_TARGETS["actor-namesake-merge"](repo, ids) == {ids[0]}
+
+
+@pytest.mark.asyncio
+async def test_actors_with_a_newer_backed_credit_are_picked(repo: Repository) -> None:
+    def raw(name: str, backed: bool) -> dict[str, object]:
+        days = {name: "2024-01-10", "架空新": "2026-03-01"}
+        avbase = {"name": name, "current_name_basis": "依据", "credited_names": days}
+        return {"avbase": avbase, **({"javstash": {"name": "架空新", "aliases": [name]}} if backed else {})}
+
+    # ``_actors`` 按序取名 ``虚构0``…: 第二位没有别的来源佐证
+    ids = await _actors(repo, raw("虚构0", True), raw("虚构1", False), {})
+    for actor_id in ids[:2]:
+        await repo.replace_actor_identity_records(
+            actor_id,
+            [ActorIdentityDraft(site, "confirmed", "accepted", 0, 0, "", {}, None) for site in ("avbase", "javstash")],
+        )
+    assert await ACTOR_TARGETS["actor-latest-credit"](repo, ids) == {ids[0]}
