@@ -112,3 +112,30 @@ async def test_request_after_clear_does_not_join_earlier_scan(tmp_path: Path, mo
     scans.gate.set()
     assert await asyncio.gather(before, after) == [1, 2]
     await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_shared_scan_reaches_every_waiter_and_the_next_request_rescans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate = asyncio.Event()
+    calls = 0
+
+    async def scan(_runtime: Any, *, include_libraries: bool) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await gate.wait()
+            raise RuntimeError("scan failed")
+        return calls
+
+    monkeypatch.setattr("amane.app.data_usage.scan.scan_data_usage", scan)
+    runtime = _runtime()
+    first, second = _request(runtime), _request(runtime)
+    await _settle()
+    gate.set()
+    results = await asyncio.gather(first, second, return_exceptions=True)
+    assert [str(r) for r in results] == ["scan failed", "scan failed"]
+    assert all(isinstance(r, RuntimeError) for r in results)
+    assert runtime.data_usage_scans == {}
+    assert await _request(runtime) == 2

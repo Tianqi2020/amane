@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.config import HotSettings, ScrapingConfig
-from amane.db.models import Metadata, TaskStatus
+from amane.db.models import CostarStatus, Metadata, TaskStatus
 from amane.db.repos import RescueOutcome
 from amane.db.repos.rescue_failures import NAMED_ASK
 from amane.enums import TaskType
@@ -325,12 +325,44 @@ async def test_only_rows_the_rules_would_never_ask_again_are_closed(
 async def test_record_report_closes_never_asked_rows_of_that_film_only(repo: Repository) -> None:
     old = await _movie(repo, "ABP-001")
     new = await _movie(repo, "ABP-002")
-    await repo.record_rescue_outcomes(old.id or 0, None, [_fail(costar_only=True)], fault_threshold=99)
+    for movie in (old, new):
+        await repo.record_rescue_outcomes(movie.id or 0, None, [_fail(costar_only=True)], fault_threshold=99)
     report = [
-        {"site": "surugaya", "key": "surugaya", "status": "failed", "reason": "timeout", "triggers": ["costar_gap"]}
+        {
+            "site": "surugaya",
+            "key": "surugaya",
+            "status": "skipped",
+            "reason": "costar_not_full_cast",
+            "triggers": ["costar_gap"],
+        }
     ]
     await record_rescue_report(repo, _hot(), new, 1, report, {"surugaya": {"actors"}})
     assert [r.metadata_id for r in await repo.unresolved_rescue_failures()] == [old.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_site_that_just_failed_is_not_closed_as_never_asked(repo: Repository) -> None:
+    movie = await _movie(repo, "ABP-001")
+    report = [
+        {"site": "surugaya", "key": "surugaya", "status": "failed", "reason": "timeout", "triggers": ["costar_gap"]}
+    ]
+    await record_rescue_report(repo, _hot(), movie, 1, report, {"surugaya": {"actors"}})
+    (row,) = await repo.unresolved_rescue_failures()
+    assert row.costar_only
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_films_with_an_approved_costar_keep_their_rows(repo: Repository) -> None:
+    movie = await _movie(repo, "ABP-001")
+    assert movie.id is not None
+    entry = {"name": "甲", "status": "pending", "reason": "single_source", "sources": [], "groups": [], "written": {}}
+    await repo.replace_costar_records(movie.id, [entry])
+    (record,) = await repo.list_costar_records(movie.id)
+    await repo.set_costar_decision(record.id or 0, CostarStatus.ADOPTED)
+    for site in ("surugaya", "wayback_dmm"):
+        await repo.record_rescue_outcomes(movie.id, None, [_fail(site, costar_only=True)], fault_threshold=99)
+    assert await resolve_never_asked(repo, _hot()) == 0
+    assert await resolve_never_asked(repo, _hot(costar_supplement=False)) == 2
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -347,3 +379,22 @@ async def test_recovery_skips_films_with_a_queued_task_for_the_same_site(repo: R
     assert await schedule_recovered_retries(repo, _hot(), "surugaya") == 2
     retried = {r.metadata_id: r.retries for r in await repo.unresolved_rescue_failures("surugaya")}
     assert sorted(retried.values()) == [0, 1, 1]
+
+
+@pytest.mark.parametrize(("site", "closed"), [("surugaya", True), ("avwiki", False)])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_narrow_skip_closes_the_row_even_with_an_approved_costar(
+    repo: Repository, site: str, closed: bool
+) -> None:
+    movie = await _movie(repo, "ABP-001")
+    assert movie.id is not None
+    entry = {"name": "甲", "status": "pending", "reason": "single_source", "sources": [], "groups": [], "written": {}}
+    await repo.replace_costar_records(movie.id, [entry])
+    (record,) = await repo.list_costar_records(movie.id)
+    await repo.set_costar_decision(record.id or 0, CostarStatus.ADOPTED)
+    await repo.record_rescue_outcomes(movie.id, None, [_fail(site, costar_only=True)], fault_threshold=99)
+    report = [
+        {"site": site, "key": site, "status": "skipped", "reason": "costar_not_full_cast", "triggers": ["costar_gap"]}
+    ]
+    await record_rescue_report(repo, _hot(), movie, 1, report, {site: {"actors"}})
+    assert len(await repo.unresolved_rescue_failures()) == int(not closed)

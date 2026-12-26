@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .. import failures  # (fork)
-from ..aggregate.costar_gate import COMPLETE_CAST_SITES  # (fork)
+from ..aggregate.costar_gate import COMPLETE_CAST_SITES, NOT_FULL_CAST  # (fork)
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES  # (fork)
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS  # (fork)
 from ..db.models import TaskStatus  # (fork)
@@ -157,7 +157,10 @@ async def record_rescue_report(
             meta.id, task_id, outcomes, fault_threshold=hot.scraping.rescue_fault_threshold
         )
         await resolve_filled_elsewhere(repo, hot, [meta.id])  # (fork) 想补的字段已被别的站补齐的失败行标成已解决
-        await resolve_never_asked(repo, hot, [meta.id])  # (fork) 现行规则下不会再问的共演失败行结案
+        # (fork) 现行规则下不会再问的共演失败行结案; 这次刚问过 (失败了) 的站不结
+        just_failed = {outcome.site for outcome in outcomes if outcome.status in FAILED_STATUSES}
+        just_skipped = {o.site for o in outcomes if o.status == "skipped" and o.reason in _COSTAR_SKIP_REASONS}
+        await resolve_never_asked(repo, hot, [meta.id], just_failed=just_failed, just_skipped=just_skipped)
         for site in result.faulty_sites:
             current().warning("rescue site judged faulty", site=site, threshold=hot.scraping.rescue_fault_threshold)
         for site in result.recovered_sites:
@@ -185,7 +188,7 @@ async def schedule_recovered_retries(
         return 0
     rows = await repo.unresolved_rescue_failures(site, reason=reason)
     # (fork) 已经排着只补这个站的同号任务 (多半是退避重试刚排的) 就不再排. 只看排队中的: 本函数在一个正在跑的刮削里调用.
-    queued = await scrape_numbers_in_queue(repo, statuses=(TaskStatus.QUEUED,), only_site=site) if rows else set()
+    queued = await scrape_numbers_in_queue(repo, statuses=(TaskStatus.QUEUED,)) if rows else {}
     payloads: list[ScrapePayload] = []
     picked: list[int] = []
     for row in rows:
@@ -198,7 +201,7 @@ async def schedule_recovered_retries(
         meta = await repo.get_metadata(row.metadata_id)
         if meta is None or meta.discarded_at is not None or not empty_wanted_fields(meta, row.wanted):
             continue
-        if fold_number(meta.number) in queued:  # (fork)
+        if frozenset({site}) in queued.get(fold_number(meta.number), ()):  # (fork)
             continue
         payloads.append(
             ScrapePayload(
@@ -230,21 +233,21 @@ def fold_number(number: str) -> str:
 
 
 async def scrape_numbers_in_queue(
-    repo: Repository,
-    *,
-    statuses: Collection[TaskStatus] = (TaskStatus.QUEUED, TaskStatus.RUNNING),
-    only_site: str | None = None,
-) -> set[str]:
-    """``statuses`` 里刮削任务的番号 (折叠大小写); ``only_site`` 给出时只算只补这一个站的任务."""
+    repo: Repository, *, statuses: Collection[TaskStatus] = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+) -> dict[str, set[frozenset[str]]]:
+    """``statuses`` 里的刮削任务: 番号 (折叠大小写) -> 各任务限定的站 (``only_sites``; 空集 = 整片刮削)."""
     tasks = await repo.find_tasks(statuses=list(statuses), task_types=[TaskType.SCRAPE])
-    out: set[str] = set()
+    out: dict[str, set[frozenset[str]]] = {}
     for task in tasks:
         payload = task.payload or {}
-        if only_site is not None and payload.get("only_sites") != [only_site]:
-            continue
         if number := payload.get("number"):
-            out.add(fold_number(str(number)))
+            out.setdefault(fold_number(str(number)), set()).add(frozenset(payload.get("only_sites") or ()))
     return out
+
+
+def site_queued(queue: Mapping[str, Collection[frozenset[str]]], number: str, site: str) -> bool:
+    """队列里这个番号的任务会不会问到 ``site``: 整片刮削, 或限定的站里有它. 只补别的站的不算."""
+    return any(not sites or site in sites for sites in queue.get(fold_number(number), ()))
 
 
 # --- (fork) 按现行规则已经不会去问的共演失败行结案 ---
@@ -252,6 +255,9 @@ async def scrape_numbers_in_queue(
 # 接入点: 启动时全库一次 (``bootstrap``)、每次 ``record_rescue_report`` 之后对这部片、退避重试每轮排之前 (``rescue_backoff``).
 
 NEVER_ASKED = "never_asked"
+COSTAR_ARCHIVE = "costar_archive"
+"""只因共演缺口时不查存档站的跳过原因 (``aggregate/engine.py`` 的 ``_collect_rescue`` 里是字面量)."""
+_COSTAR_SKIP_REASONS = frozenset({COSTAR_ARCHIVE, NOT_FULL_CAST})
 
 
 def is_never_asked(row: RescueFailure, hot: HotSettings) -> bool:
@@ -268,13 +274,35 @@ def is_never_asked(row: RescueFailure, hot: HotSettings) -> bool:
     return not on_demand
 
 
-async def resolve_never_asked(repo: Repository, hot: HotSettings, metadata_ids: Collection[int] | None = None) -> int:
-    """把 ``is_never_asked`` 的未解决失败行标成已解决; 返回行数. 出错只记日志."""
+async def resolve_never_asked(
+    repo: Repository,
+    hot: HotSettings,
+    metadata_ids: Collection[int] | None = None,
+    *,
+    just_failed: Collection[str] = (),
+    just_skipped: Collection[str] = (),
+) -> int:
+    """把 ``is_never_asked`` 的未解决失败行标成已解决; 返回行数. 出错只记日志.
+
+    ``just_failed``: 这次刮削刚问过且失败的站, 不结. 有用户采纳过的共演的片也不结 (开着 ``costar_supplement`` 时):
+    采纳的人不在名单里的那次, 引擎照样请求这些站 (``only_costar`` 要求 ``not approved_missing``).
+    ``just_skipped``: 这次引擎按收窄规则跳过的站, 已经证明不会问, 不受采纳共演的保护 (仍要满足 ``is_never_asked``:
+    ``cache_only`` 时给得出完整名单的站也会报 ``NOT_FULL_CAST``, 它们不结)."""
     try:
         with failures.watch("rescue_never_asked", "不会再问的兜底失败行没结案"):
-            rows = await repo.unresolved_rescue_failures(metadata_ids=metadata_ids)
-            done = [row.id for row in rows if row.id is not None and is_never_asked(row, hot)]
-            return await repo.resolve_rescue_failures(done, NEVER_ASKED)
+            rows = [
+                row
+                for row in await repo.unresolved_rescue_failures(metadata_ids=metadata_ids)
+                if row.id is not None and row.site not in just_failed and is_never_asked(row, hot)
+            ]
+            if hot.scraping.costar_supplement:
+                films = dict.fromkeys(row.metadata_id for row in rows if row.site not in just_skipped)
+                approved = {film for film in films if await repo.approved_costar_names(film)}
+                rows = [row for row in rows if row.site in just_skipped or row.metadata_id not in approved]
+            count = await repo.resolve_rescue_failures([row.id for row in rows if row.id is not None], NEVER_ASKED)
+            if count:
+                logger.info("never asked rescue failures closed", count=count, sites=sorted({row.site for row in rows}))
+            return count
     except Exception:
         logger.warning("resolve never asked rescue failures failed", exc_info=True)
         return 0

@@ -379,6 +379,8 @@ async def clear_data_usage(runtime: AppRuntime, keys: list[str], *, confirm_loss
         except Exception as exc:
             logger.exception("data usage clear failed", key=item.key)
             result = DataClearResult(key=item.key, status=DataClearStatus.FAILED, error=f"{type(exc).__name__}: {exc}")
+        finally:
+            forget_scans(runtime)  # (fork) 清除期间开始的扫描看到的也是半途的数据; 清除被打断也一样
         logger.info(
             "data usage cleared",
             key=item.key,
@@ -388,5 +390,4 @@ async def clear_data_usage(runtime: AppRuntime, keys: list[str], *, confirm_loss
             error=result.error,
         )
         results.append(result)
-        forget_scans(runtime)  # (fork) 清除期间开始的扫描看到的也是半途的数据
     return DataClearResponse(results=results, freed_bytes=sum(r.freed_bytes for r in results))

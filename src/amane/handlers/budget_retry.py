@@ -2,7 +2,8 @@
 
 过盾失败 (``cloudflare_challenge`` / ``browser_paused`` / ``corner_*``) 同理: 这类任务本身照常结束 (不占工作位等人), 缺口留在补抓清单里;
 浏览器通道不再暂停后 (用户在角落小窗点过了、暂停到期) 才排补抓, 不会一批全部烧掉; 暂停期间每小时在日志里提示一次「需要去角落小窗点一下」.
-兜底站的失败行 (缺口 ``source == "rescue"``) 不在这里排, 交给 ``rescue_backoff`` (两边都排会各记各的次数、重复补抓); 提示里的 held 仍把它们算上.
+兜底站的失败行 (缺口 ``source == "rescue"``) 不在这里排, 交给 ``rescue_backoff`` (两边都排会各记各的次数、重复补抓); 路由里的按需站过盾失败
+会同时留下缺口和失败行, 同片同站有 ``rescue_backoff`` 还会接着排的失败行 (有下次自动重试时刻) 时这里也不排; 提示里的 held 仍把它们算上.
 
 站点设置里的 ``hourly_limit`` / ``daily_limit`` 用完后, 该站这次刮削被「跳过」(不算失败也不熔断); 第二层记下逐站结论 ``skipped`` /
 ``budget_exhausted`` (``lineage/site_gaps.py`` 里叫 ``circuit_skipped`` 缺口). 只靠人去「补抓」清单里点, 预算一恢复就没人接着做. 这里挂在定时检查上:
@@ -13,7 +14,7 @@
 - 多站刮削里只是某个站预算用完的, 整部片照旧用别的站完成 (跳过的站记进缺口), 这里再补这一个站;
   整个刮削只限定了这一个站 (``only_sites``) 又被跳过的任务也一样走这条路, 任务本身照常结束, 不占着工作位等预算;
 - 已经排过、还没补上的片 ``REQUEUE_AFTER`` 内不重复排; 按「站 + 番号」把次数与下次最早时间存库 (``budget_retry_attempts``, 重启不丢),
-  同一番号最多自动补 ``scraping.budget_retry_max_attempts`` 次 (超过留日志, 不再自动补; ``ATTEMPT_RESET_AFTER`` 之后重新计); 队列里已有同号的刮削任务 (排队或在跑) 也不再排;
+  同一番号最多自动补 ``scraping.budget_retry_max_attempts`` 次 (超过留日志, 不再自动补; ``ATTEMPT_RESET_AFTER`` 之后重新计); 队列里已有会问到这个站的同号刮削任务 (排队或在跑) 也不再排;
 - 登录熔断 / 账号被停用的站由别的机制管 (清单里的 ``circuit_skipped`` 依据只取 ``budget_exhausted``), 队列暂停或排队的刮削很多时这一轮不排.
 """
 
@@ -35,7 +36,7 @@ from ..enums import TaskType
 from ..lineage.site_gaps import list_site_gaps
 from ..parsing import ContentType
 from .models import ScrapePayload
-from .rescue_failures import fold_number, scrape_numbers_in_queue
+from .rescue_failures import scrape_numbers_in_queue, site_queued
 
 if TYPE_CHECKING:
     from ..config.manager import HotSettings
@@ -163,6 +164,16 @@ class BudgetRetryScheduler:
                     )  # 提示: 去角落小窗点一下过盾
                 gaps = [g for g in gaps if g.state == "circuit_skipped"]
             gaps = [g for g in gaps if g.source != "rescue"]  # 兜底行归 ``rescue_backoff``
+            if any(g.state == "failed" for g in gaps):  # 同片同站另有失败行、退避重试还会排的过盾缺口也归它
+                from .rescue_backoff import next_auto_retry_at  # 延迟导入: rescue_backoff 反过来用本模块
+
+                auto, limit = hot.scraping.rescue_auto_retry, hot.scraping.rescue_retry_max
+                owned = {
+                    row.metadata_id
+                    for row in await self._repo.unresolved_rescue_failures(site)
+                    if next_auto_retry_at(row, auto_retry=auto, retry_max=limit) is not None
+                }
+                gaps = [g for g in gaps if g.state != "failed" or g.metadata_id not in owned]
             state = await self._repo.get_budget_retry_state(site, [g.number for g in gaps])
             gave_up = [
                 g.number for g in gaps if (s := state.get(g.number)) and self._exhausted(s, max_attempts, wall_now)
@@ -180,8 +191,8 @@ class BudgetRetryScheduler:
             numbers: list[str] = []
             reset: list[str] = []
             for gap in gaps:
-                if fold_number(gap.number) in in_queue:
-                    continue  # 队列里已经有同号的刮削任务 (排队或在跑)
+                if site_queued(in_queue, gap.number, site):
+                    continue  # 队列里已经有会问这个站的同号刮削任务 (排队或在跑)
                 if (known := state.get(gap.number)) is not None:
                     if self._exhausted(known, max_attempts, wall_now):
                         continue

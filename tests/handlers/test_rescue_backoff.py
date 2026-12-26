@@ -278,3 +278,47 @@ async def test_fallback_challenge_failure_is_queued_once_by_backoff_only(repo: R
     assert await backoff.tick() == 0  # 距上次补抓不到 6 小时
     assert await budget.tick() == 0
     assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_faulty_site_gets_one_challenge_probe_per_round_when_the_challenge_can_be_passed(
+    repo: Repository,
+) -> None:
+    films = [await repo.upsert_metadata(number=f"SHKD-{n}") for n in (240, 241, 242)]
+    for film, reason in zip(films, ("network", "corner_timeout", "cloudflare_challenge"), strict=True):
+        await repo.record_rescue_outcomes(
+            film.id or 0, None, [_fail(site="surugaya", reason=reason)], fault_threshold=1, now=_T0
+        )
+    later = _T0 + timedelta(hours=2)
+    assert await schedule_backoff_retries(repo, _hot(), now=later, challenge_ready=lambda _site: False) == 0
+    assert await schedule_backoff_retries(repo, _hot(), now=later) == 1
+    (task,) = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+    assert task.payload["number"] in {"SHKD-241", "SHKD-242"}  # 别的原因的行照旧不排
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_challenge_rows_have_no_permanent_retry_cap(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="SHKD-243")
+    await repo.record_rescue_outcomes(
+        meta.id or 0, None, [_fail(site="surugaya", reason="corner_cooldown")], fault_threshold=99, now=_T0
+    )
+    (row,) = await repo.unresolved_rescue_failures()
+    for _ in range(EXTRA_DAILY + 3):
+        await repo.mark_rescue_retried([row.id or 0], now=_T0)
+    (row,) = await repo.unresolved_rescue_failures()
+    assert next_auto_retry_at(row, auto_retry=True, retry_max=1) == _T0 + timedelta(hours=24)
+    hot = _hot(rescue_retry_max=1)
+    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=23)) == 0
+    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=25)) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_a_queued_task_that_would_ask_the_same_site_blocks_the_retry(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="SHKD-244")
+    await repo.record_rescue_outcomes(meta.id or 0, None, [_fail()], fault_threshold=99, now=_T0)
+    later = _T0 + timedelta(hours=2)
+    task = await repo.create_task(TaskType.SCRAPE, {"number": "SHKD-244", "only_sites": ["hmv", "wayback_dmm"]})
+    assert await schedule_backoff_retries(repo, _hot(), now=later) == 0
+    await repo.fail_task(task.id or 0, "done")
+    await repo.create_task(TaskType.SCRAPE, {"number": "SHKD-244", "only_sites": ["hmv"]})
+    assert await schedule_backoff_retries(repo, _hot(), now=later) == 1
