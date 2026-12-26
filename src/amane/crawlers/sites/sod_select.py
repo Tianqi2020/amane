@@ -5,9 +5,13 @@
 FANZA / MGS 的链接、没有简介, 且只能看最新一天的新作列表, 都不能按番号取; SOD select 是 SOD 系 (SODクリエイト与旗下厂牌, 另含 RADIX
 等) 的自营配信站, 详情页有品番、片商、系列、出演者、简介, 且不需要登录 / 年龄确认 cookie (年龄确认是页面里的前端弹层, 正文在 HTML 里).
 
-检索: 站内搜索是 ``/show/<关键词>`` (关键词按标题 / 标签 / 品番分词匹配, 排序不保证精确项在前), 返回每页 10 条的商品卡片, 卡片上没有品番.
-因此取前几条候选的详情页 ``/video/<站内 id>/``, 逐个核对页面自报的品番 (``prefix_digits`` 口径, 同一部才收), 同一部有「【特典版】」
+检索: 站内搜索是 ``/show/<关键词>`` (关键词按标题 / 标签 / 品番分词匹配, 排序不保证精确项在前), 返回每页 10 条的商品卡片, 卡片上有片名、
+没有品番. 因此取候选的详情页 ``/video/<站内 id>/``, 逐个核对页面自报的品番 (``prefix_digits`` 口径, 同一部才收), 同一部有「【特典版】」
 (品番带字母后缀, 如 ``START-511-V``) 与普通版两条时优先普通版, 只有特典版时取特典版 (番号去掉后缀). 找不到对得上的 → 未命中 (不算来源失败).
+
+**先按片名搜**: 按番号搜时站方把番号拆成词分别匹配, 要找的那部常排不进前几条; 用片名搜排第一. 所以本来源在第二段执行
+(``NEEDS_PARTIAL``), 拿前面来源的片名当关键词, 只取卡片片名与它足够像的几条详情页. 没有片名、片名太短或按片名没对上时退回按番号搜;
+有参照片名时番号搜索的候选也按同一相似度筛.
 
 字段: 标题 ``h1 .ttl_inner_videotitle``, 简介 ``div.slide_comment_omitted p``, 信息表 (メーカー / 収録時間 / 監督 / シリーズ / 出演者 / 品番 / タグ),
 封面 ``og:image``. **不写发售日**: 页面上的「出品日」是上架到 SOD select 的日期, 不是这部片的发售日. 不写剧照 (不改主路由的剧照顺序).
@@ -17,12 +21,14 @@ FANZA / MGS 的链接、没有简介, 且只能看最新一天的新作列表, �
 from __future__ import annotations
 
 import re
-from collections import OrderedDict
+import unicodedata
+from collections import Counter, OrderedDict
 from urllib.parse import quote
 
 from parsel import Selector
 
 from ...enums import SiteName
+from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text, prefix_digits
@@ -38,6 +44,8 @@ SOD_SELECT_PREFIXES: frozenset[str] = frozenset(
         "OKK", "RCTD", "SGKI", "SW", "KUSU",
         # 旗下其它厂牌
         "GUN",
+        # (fork) 片库里片商为 SOD Create 的番号前缀
+        "STAR", "MOGI", "MMGH", "SDMUA", "MSFH", "SUWK",
     }
 )  # fmt: skip
 
@@ -51,6 +59,14 @@ _PAGE_CACHE_SIZE = 32
 _VIDEO_ID = re.compile(r"sod-select\.com/video/(\d+)/")
 _CLOCK = re.compile(r"^(\d+):(\d{2}):(\d{2})$")
 _BONUS = "特典版"
+#: (fork) 按片名检索: 关键词最多取多少字; 归一化后少于多少字不用片名; 卡片片名与参照片名至少多像; 最多核对几条.
+_TERMS_LENGTH = 30
+_MIN_TITLE_LENGTH = 4
+_TITLE_SIMILARITY = 0.6
+#: (fork) 截短的片名 (带「…」) 是全名的一部分时直接算同一个; 短的那个至少这么多字.
+_MIN_CONTAINED_LENGTH = 8
+_MAX_TITLE_CANDIDATES = 3
+_MASKS = frozenset("●○〇◯")
 #: 特典版的品番是普通版加字母后缀 (``START-511`` / ``START-511-V``).
 _EDITION_SUFFIX = re.compile(r"^(.*\d)-[A-Z]{1,3}$")
 
@@ -66,6 +82,42 @@ def page_number(number: str) -> str | None:
 def candidate_ids(html: str) -> list[str]:
     """检索结果页 → 详情页站内 id (去重保序, 最多 ``_MAX_CANDIDATES`` 个)."""
     return list(dict.fromkeys(_VIDEO_ID.findall(html)))[:_MAX_CANDIDATES]
+
+
+def _words(text: str) -> str:
+    """(fork) 打码字、括号、标点、符号换成空格, 连续空白并成一个."""
+    kept = (" " if c in _MASKS or unicodedata.category(c)[0] in "PSZC" else c for c in text)
+    return " ".join("".join(kept).split())
+
+
+def _title_key(title: str) -> str:
+    """(fork) 比较片名用: NFKC、小写, 去掉标点空白与打码字."""
+    return _words(unicodedata.normalize("NFKC", title)).replace(" ", "").casefold()
+
+
+def _similarity(a: str, b: str) -> float:
+    """(fork) 两个归一化片名的相似度: 够长的一方整个出现在另一方里 (别的来源给的片名常是截短的) 记 1, 否则取二字组 Dice."""
+    short, long = sorted((a, b), key=len)
+    if len(short) >= _MIN_CONTAINED_LENGTH and short in long:
+        return 1.0
+    x = Counter(a[i : i + 2] for i in range(len(a) - 1))
+    y = Counter(b[i : i + 2] for i in range(len(b) - 1))
+    total = x.total() + y.total()
+    return 2 * (x & y).total() / total if total else 0.0
+
+
+def title_candidates(html: str, reference: str) -> list[tuple[float, str]]:
+    """(fork) 检索结果页里片名与参照片名 (已归一化) 够像的卡片: (相似度, 站内 id), 保持页面顺序, 同一 id 只留一条."""
+    found: dict[str, float] = {}
+    for heading in Selector(text=html).xpath('//h2[contains(@class, "videotitle")]'):
+        link = _VIDEO_ID.search(heading.xpath("./parent::a/@href").get() or "")
+        title = heading.xpath("./@title").get() or "".join(heading.xpath(".//text()").getall())
+        if link is None:
+            continue
+        score = _similarity(reference, _title_key(title))
+        if score >= _TITLE_SIMILARITY:
+            found.setdefault(link.group(1), score)
+    return [(score, video_id) for video_id, score in found.items()]
 
 
 def _row(label: str) -> str:
@@ -99,6 +151,7 @@ class SodSelectCrawler(Crawler):
             studio_official=True,
             base_url="https://sod-select.com",
             number_prefixes=SOD_SELECT_PREFIXES,
+            traits=frozenset({SourceTrait.NEEDS_PARTIAL}),  # (fork) 第二段: 要前面来源的片名
         )
 
     def _keep(self, url: str, text: str) -> None:
@@ -114,9 +167,35 @@ class SodSelectCrawler(Crawler):
         if number is None:
             return None
         wanted = prefix_digits(number)
-        listing = await self.client.get_text(f"{self.base_url}/show/{quote(number, safe='')}")
+        title = (query.partial_result.title if query.partial_result else None) or ""
+        reference = _title_key(title)
+        if len(reference) < _MIN_TITLE_LENGTH:
+            reference = ""
+        checked: set[str] = set()
+        if reference:
+            ranked = sorted(
+                title_candidates(await self._listing(_words(title)[:_TERMS_LENGTH].strip()), reference),
+                key=lambda item: item[0],
+                reverse=True,
+            )
+            ids = [video_id for _, video_id in ranked[:_MAX_TITLE_CANDIDATES]]
+            checked.update(ids)
+            if found := await self._match(ids, wanted):
+                return found
+        listing = await self._listing(number)
+        if reference:
+            ids = [video_id for _, video_id in title_candidates(listing, reference)][:_MAX_CANDIDATES]
+        else:
+            ids = candidate_ids(listing)
+        return await self._match([video_id for video_id in ids if video_id not in checked], wanted)
+
+    async def _listing(self, keyword: str) -> str:
+        return await self.client.get_text(f"{self.base_url}/show/{quote(keyword, safe='')}")
+
+    async def _match(self, video_ids: list[str], wanted: tuple[str, int] | None) -> str | None:
+        """逐个取详情页核对品番; 命中返回详情页地址并把页面留给 ``_scrape``."""
         fallback: tuple[str, str] | None = None
-        for video_id in candidate_ids(listing):
+        for video_id in video_ids:
             url = self._detail_url(video_id)
             text = await self.client.get_text(url)
             found = _page_number(Selector(text=text))

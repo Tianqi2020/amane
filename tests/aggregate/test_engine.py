@@ -14,12 +14,16 @@ from amane.aggregate import (
     compile_priority,
     execute_graph,
 )
-from amane.aggregate.engine import _cache_key
+from amane.aggregate.engine import _cache_key, anchor_priority
 from amane.aggregate.models import AggregatedMetadata
+from amane.config import HotSettings
 from amane.crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
+from amane.crawlers.site_roles import builtin_descriptors
 from amane.db.facet_rules import RuleEntry
 from amane.db.models import SCRAPE_FACET_KINDS, FacetKind, FacetRuleAction
 from amane.enums import ActorGender, Language, MetadataField, SiteName
+from amane.parsing.file_info import ContentType
+from amane.plugins.models import SourceTrait
 from amane.utils.text import normalize_long_text
 
 # --- 辅助工具 ---
@@ -1476,6 +1480,36 @@ class TestFacetRuleFallback:
         assert calls[1][FacetKind.TAG] == ["第二段标签"]
         assert result.metadata.series == "系列A"
         assert result.metadata.tags == ["第二段标签"]
+
+    @pytest.mark.asyncio
+    async def test_sod_select_receives_the_first_phase_title_under_default_routes(self) -> None:
+        """(fork) 默认路由与字段顺序下, sod_select 在第二段拿得到第一段 DMM 给的片名 (它按片名检索)."""
+        scraping = HotSettings().scraping
+        content_type = ContentType.CENSORED
+        route = scraping.content_routes[content_type]
+        partial_sources = {d.id for d in builtin_descriptors() if SourceTrait.NEEDS_PARTIAL in d.traits}
+        priority = compile_priority(
+            route,
+            anchor_priority(
+                scraping.field_priority, scraping.preferred_sites.get(content_type, []), scraping.preferred_fields
+            ),
+            scraping.field_blacklist,
+        )
+        crawlers: dict[str, MockCrawler | RecordingCrawler] = {str(site): MockCrawler(None) for site in route}
+        crawlers[str(SiteName.DMM)] = MockCrawler(MediaMetadata(number="SDMU-100", title="テスト作品の春の散歩"))
+        sod = RecordingCrawler(MediaMetadata(number="SDMU-100", title="テスト作品の春の散歩"))
+        crawlers[str(SiteName.SOD_SELECT)] = sod
+        assert str(SiteName.SOD_SELECT) in partial_sources and str(SiteName.SOD_SELECT) in route
+
+        await aggregate(
+            SearchQuery("SDMU-100", content_type=content_type),
+            crawlers,
+            priority,
+            scraping.field_language,
+            deferred_sites=frozenset(name for name in crawlers if name in partial_sources),
+        )
+
+        assert [p.title if p else None for p in sod.partials] == ["テスト作品の春の散歩"]
 
     @pytest.mark.asyncio
     async def test_second_phase_does_not_requery_unmatched_names(self) -> None:

@@ -37,6 +37,7 @@ ANSWERS_INVALID_BEFORE: dict[str, datetime] = {
     "jptt": datetime(2026, 12, 21, tzinfo=UTC),  # 加了检索
     "dmm": datetime(2026, 12, 20, tzinfo=UTC),  # 搜不到时按镜像的通販页兜底
     "sougouwiki_film": datetime(2026, 12, 25, 20, 30, tzinfo=UTC),  # 演员页没有时接着查厂牌页与系列页
+    "sod_select": datetime(2026, 12, 26, 0, 0, tzinfo=UTC),  # 先按片名搜
 }
 """站名 (或 ``*`` = 番号规则这类影响所有站的改动) → 改动生效时间 (UTC): 早于它的「没有」作废.
 改了某站的解析 / 检索代码, 或番号规则, 在这里加一条."""

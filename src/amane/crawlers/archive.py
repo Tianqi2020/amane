@@ -354,6 +354,26 @@ async def find_snapshots_cdx(client: HttpClient, url: str, *, min_length: int = 
     ]
 
 
+async def find_snapshots_cdx_prefix(client: HttpClient, prefix: str, accept: Callable[[str], bool]) -> list[Snapshot]:
+    """(fork) 按网址前缀列出 HTTP 200 的快照 (新的在前; 没有为空), ``original_url`` 是各条自己的原网址, ``accept`` 判断要不要.
+    同一页面在存档里有多种写法 (协议 / 端口 / ``index.html``) 时用它. 不按长度筛, 查询失败按请求错误冒泡."""
+    params = {
+        "url": prefix,
+        "matchType": "prefix",
+        "fl": "timestamp,statuscode,length,original",
+        "filter": "statuscode:200",
+    }
+    query = f"{CDX_ENDPOINT}?{urlencode(params)}"
+    raw = await _gated(client, lambda: client.get_bytes(query, fail_fast_statuses=_FAIL_FAST_429), url=query)
+    found: list[Snapshot] = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        parts = line.split()
+        if len(parts) != 4 or not _TIMESTAMP.fullmatch(parts[0]) or parts[1] != "200" or not accept(parts[3]):
+            continue
+        found.append(Snapshot(original_url=parts[3], timestamp=parts[0]))
+    return sorted(found, key=lambda s: s.timestamp, reverse=True)
+
+
 async def fetch_snapshot_html(client: HttpClient, snapshot: Snapshot) -> str:
     """取快照原始页并按页面声明的编码解码."""
     raw = await _gated(
