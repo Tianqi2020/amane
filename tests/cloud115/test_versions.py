@@ -221,7 +221,7 @@ def test_only_our_packs_without_a_number_get_one(name: str, folder: str, number:
 
 
 def test_a_name_that_would_be_too_long_is_not_renumbered() -> None:
-    folder = "长" * 76
+    folder = "长" * 78
     name = f"ABC-123-{folder}-NAS版.rar"
     assert len(name.encode()) <= 255 < len(name.encode()) + len("-v00")
     assert unnumbered_pack(name, f"{folder}-NAS版", "ABC-123") is None

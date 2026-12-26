@@ -212,6 +212,7 @@ def test_fetched_pack_with_several_videos_gets_disc_names(tmp_path: Path) -> Non
 async def test_partial_scan_does_not_hide_outdated_rules(repo: Repository) -> None:
     fake = FakeCloud115()
     fake.add("/片/NSPS-666/NSPS-666_1.mp4", size=10, sha1="A" * 40)
+    fake.add("/片/别的/ABC-001.mp4", size=11, sha1="B" * 40)  # 部分盘点不会重新列到它
     cfg = Cloud115Config(include_paths=["/片"])
     scope, classifier = Scope.from_config(cfg), Classifier.from_config(cfg)
 

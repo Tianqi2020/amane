@@ -537,6 +537,7 @@ def only_in_archive(
     outside = [row for row in files if not scope.archived(row.path)]
     contents = {key for row in outside if (key := _content_key(row)) is not None}
     paths = {row.path for row in outside}
+    folded = {row.path.casefold() for row in outside}
     found: dict[str, str] = {}
     for row in files:
         mark = marks.get(row.id)
@@ -545,6 +546,9 @@ def only_in_archive(
             continue
         key = _content_key(row)
         there = key in contents if key is not None else origin in paths
+        # 复制回去了但停在改名前 (115 把扩展名变了小写): 还要接着改.
+        if origin in restored and origin not in paths and origin.casefold() in folded:
+            there = False
         if there or (not scope.covers(origin) and origin in restored):
             continue
         found[row.id] = origin

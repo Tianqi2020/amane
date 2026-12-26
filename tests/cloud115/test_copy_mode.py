@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from amane.cloud115.api import LoginLost, OutsideArchive, Page, RecycledEntry, StopReason, Unreachable
 from amane.cloud115.apply import Applier
 from amane.cloud115.classify import Classifier
-from amane.cloud115.guard import FRESH_S, GuardedApi
+from amane.cloud115.guard import FRESH_S, GuardedApi, read_only
 from amane.cloud115.layout import ArchiveLayout
 from amane.cloud115.plan import Cloud115PlanKind, build_plan
 from amane.cloud115.repack import service
@@ -137,6 +138,7 @@ async def _applier(fake: FakeCloud115, repo: Repository, mode: Mode, batch: int)
         step_limit=None,
         page_size=100,
         sleep=sleep,
+        read_only=partial(read_only, cfg),
     )
 
 
@@ -269,7 +271,7 @@ async def test_held_files_are_not_restored(repo: Repository) -> None:
         await repo.cloud115_annotate(row.id, hold=True)
     plan = await _plan(repo, "copy")
     assert [s for s in plan.moves if s.kind == Cloud115PlanKind.RESTORE_ORIGINALS] == []
-    assert plan.unreturned == 3 and plan.restore_held == 3
+    assert plan.unreturned == 2 and plan.restore_held == 2  # SSIS-001.MP4 在「备份」里还有同内容的一份
 
 
 @pytest.mark.parametrize(
@@ -320,8 +322,8 @@ def _id(fake: FakeCloud115, path: str) -> str:
 async def test_folder_dragged_out_of_the_archive_is_left_alone(repo: Repository, kinds: set[Cloud115PlanKind]) -> None:
     """索引还以为在归档里, 网盘上已经整个拖到外面: 归档外一次写请求都没有."""
     fake = Watched()
-    fake.add("/原档/旧处/SSIS-010/SSIS-010.mp4", size=40, sha1="A" * 40)
-    fake.add("/原档/旧处/SSIS-010/广告.url", size=1, sha1="D" * 40)
+    fake.add("/原档/旧处/DMM-原版/SSIS-010/SSIS-010.mp4", size=40, sha1="A" * 40)
+    fake.add("/原档/旧处/DMM-原版/SSIS-010/广告.url", size=1, sha1="D" * 40)
     fake.add("/下载/空/", size=0)
     await _scan(fake, repo, "copy")
     plan = await _plan(repo, "copy")
