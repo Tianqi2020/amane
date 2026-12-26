@@ -393,6 +393,8 @@ async def test_narrowed_actor_rules_ignore_when_she_was_last_processed(
         repo,
         {"minnano": {"name": "甲"}, "sougouwiki": capped},
         {"minnano": {"name": "乙"}, "avwiki_perfect": capped},
+        # 现行上限 (1000) 截断的长表不归这条登记
+        {"minnano": {"name": "丙"}, "sougouwiki": {**capped, "film_numbers": [f"BBB-{i:04d}" for i in range(1000)]}},
     )
     async with repo._write_session() as session:  # 装上新版以后刚被别的任务处理过
         for actor_id in ids:

@@ -179,12 +179,20 @@ async def _voided_plot_films(repo: Repository, lineage: LineageStore, sources: S
     return found
 
 
-async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki", "avwiki_perfect"], OLD_FILM_LIST_CAP))
+_SPLIT_SLACK = 10
+"""存的时候「错号（正号）」拆成两个番号, 被旧上限截断的表会多出几条 (实测最多 2)."""
 
 
 async def _truncated_sougouwiki(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki"], OLD_FILM_LIST_CAP))
+    """停在旧上限的 (拆番号可能多出几条); 现行上限 (1000) 截断的长表不算."""
+    found = await repo.actors_with_truncated_films(
+        actor_ids, ["sougouwiki"], OLD_FILM_LIST_CAP, upto=OLD_FILM_LIST_CAP + _SPLIT_SLACK
+    )
+    return set(found)
+
+
+async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki", "avwiki_perfect"], OLD_FILM_LIST_CAP))
 
 
 async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
@@ -201,9 +209,9 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "plot-voided-restore": _voided_plot_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
+    "actor-films-cap-rest": _truncated_sougouwiki,
     "actor-films-cap": _truncated_films,
     "PR429-actor-shared-id": _contested_ids,
-    "actor-films-cap-rest": _truncated_sougouwiki,
 }
 
 
