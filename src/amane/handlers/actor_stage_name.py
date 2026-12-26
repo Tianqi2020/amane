@@ -433,10 +433,7 @@ class StageNameUpdater:
         first, fresh = _with_pages(first, pages)
         ctx = await self.pair_context(first_id, second_id)
         side_a, side_b = await self._side(first, fresh), await self._side(second)
-        pair = (first.name, second.name)
-        weak = [
-            n for n in pair if is_weak_name(n) or is_short_kana(n) or await alias_is_shared(self._repo, n, ignore=pair)
-        ]
+        weak = await self.weak_names(first.name, second.name)
         close, far = profile_evidence(None, body_of(first), None, body_of(second))
         evidence = find_second_evidence(
             side_a,
@@ -454,6 +451,18 @@ class StageNameUpdater:
         if ctx.apart and not evidence.note:  # 名单分列是软反证, 被多站别名推翻 (note) 才放行; 多个来源都分列则推翻不了
             hard.append(f"出演名单把两人分开列 ({len(ctx.apart)} 部, 例 {min(ctx.apart)})")
         return PairCheck(evidence, hard, await self._settled(first, second, side_a, side_b, evidence, weak, far))
+
+    async def weak_names(self, first: str, second: str) -> list[str]:
+        """(fork) 一对展示名里的弱名 (短假名 / 多人共用 / 太短或不含汉字假名)."""
+        pair = (first, second)
+        return [
+            n for n in pair if is_weak_name(n) or is_short_kana(n) or await alias_is_shared(self._repo, n, ignore=pair)
+        ]
+
+    @property
+    def auto_merge(self) -> bool:
+        """(fork) 「自动合并」设置开着."""
+        return self._config.auto_merge
 
     async def _settled(
         self,

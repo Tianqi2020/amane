@@ -3,21 +3,38 @@
 只读库里已存的影片来源快照 (``Metadata.raw[站].actors``, 旧 NFO、过期与身份未放行的不算). 一部片里某站只列一个人、这个名字只属于库里另一位演员
 (展示名, 或不是通用名的别名) 且不是她的任何名字, 记一票; 同一部片有两个以上独立来源组 (``actor_merge.site_group``) 投给同一位、两人展示名极像, 才提. 两个方向都算 (``pair_votes``), 提待审
 (``ActorScrapeHandler._propose_cast_namesakes``)、重审 (``reviews/rejudge/facet_dedup.py``) 与规则重跑的选人 (``handlers/rule_targets.py``) 共用这一份.
+
+有票的一对, 同一部单人片有三个以上独立来源组指向同一位、多过署本人名字的组、又没有反证时直接合并 (``namesake_merge``), 其余记待审.
+合并用的独立来源组 (``_group``) 在同源站之外, 互相照抄的站也只算一组. 她的单人片有任何一处署成第三个人、各站给两人分立两页达三组、
+这一对的自动合并撤销过的, 都不合.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from ..aggregate.actor_identity import identity_key
+from ..aggregate.actor_dup import birthday_conflict, normalize_id, profile_evidence
+from ..aggregate.actor_identity import (
+    FILL_ONLY,
+    INDEPENDENCE_GROUPS,
+    SiteStatus,
+    identity_key,
+    source_group,
+)
 from ..aggregate.actor_merge import site_group
 from ..aggregate.name_strength import is_generic_name
 from ..aggregate.stale import current_sources
-from ..enums import SiteName
+from ..crawlers.actor import ActorMetadata
+from ..crawlers.parsing import fold_number
+from ..db.actor_person import locked_fields_of
+from ..db.models import FacetKind
+from ..enums import ActorField, SiteName
 from ..utils.name_key import match_key
 from ..utils.name_variants import has_kana, kana_key
+from .actor_stage_name import StageNameUpdater, body_of
 
 if TYPE_CHECKING:
     from ..db.models import Actor
@@ -28,6 +45,8 @@ __all__ = [
     "alike_names",
     "describe_votes",
     "lookalike_ids",
+    "merge_basis",
+    "namesake_merge",
     "namesake_votes",
     "pair_votes",
     "votes_between",
@@ -35,6 +54,8 @@ __all__ = [
 
 _MIN_ALIKE_LEN = 3
 _MIN_GROUPS = 2
+_MIN_MERGE_GROUPS = 3
+_SPLIT_GROUPS = 3
 
 
 @dataclass(frozen=True)
@@ -42,6 +63,8 @@ class NamesakeVote:
     number: str
     written: Mapping[str, str]
     """站 -> 它写的名字."""
+    own: frozenset[str] = field(default=frozenset())
+    """这部片单人署名写她本人名字 (含别名) 的站."""
 
 
 def alike_names(a: str, b: str) -> bool:
@@ -72,9 +95,8 @@ def lookalike_ids(names: Iterable[tuple[int, str]]) -> dict[int, set[int]]:
     return out
 
 
-def _lone_names(raw: Mapping[str, object] | None) -> dict[str, str]:
-    """站 -> 它这部片唯一列出的名字; 列了几个人的不看. 同一站不同语言的快照各看各的."""
-    out: dict[str, str] = {}
+def _lone_entries(raw: Mapping[str, object] | None) -> Iterator[tuple[str, str]]:
+    """``(站, 它这部片唯一列出的名字)``; 列了几个人的不看. 同一站不同语言的快照各看各的."""
     for source, snapshot in sorted(current_sources(raw).items()):
         site = source.split(":", 1)[0]
         entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
@@ -87,7 +109,14 @@ def _lone_names(raw: Mapping[str, object] | None) -> dict[str, str]:
             if (key := identity_key(entry["name"]))
         }
         if len(names) == 1:
-            out.setdefault(site, next(iter(names.values())))
+            yield site, next(iter(names.values()))
+
+
+def _lone_names(raw: Mapping[str, object] | None) -> dict[str, str]:
+    """站 -> 它唯一列出的名字; 一个站几份快照时取第一份."""
+    out: dict[str, str] = {}
+    for site, name in _lone_entries(raw):
+        out.setdefault(site, name)
     return out
 
 
@@ -126,7 +155,8 @@ async def namesake_votes(repo: Repository, actor: Actor) -> dict[str, list[Names
             if len({site_group(site) for site in written}) >= _MIN_GROUPS:
                 other = owners[next(iter(written.values()))]
                 assert other is not None
-                out.setdefault(other.name, []).append(NamesakeVote(number, written))
+                own = frozenset(site for site, name in _lone_entries(raw) if identity_key(name) in hers)
+                out.setdefault(other.name, []).append(NamesakeVote(number, written, own))
     return out
 
 
@@ -144,6 +174,136 @@ async def votes_between(repo: Repository, names: Sequence[str]) -> list[Namesake
     """按两个展示名查 ``pair_votes``; 不是库里的两位演员时为空."""
     actors = await repo.get_actors_by_names(list(names))
     return await pair_votes(repo, actors[0], actors[1]) if len(actors) == 2 else []
+
+
+def _group(site: str) -> str:
+    """自动合并数来源用的独立来源组: 同源站 (``site_group``) 与互相照抄的站 (``INDEPENDENCE_GROUPS``) 都只算一组."""
+    base = site.split(":", 1)[0]
+    if base in INDEPENDENCE_GROUPS or base in INDEPENDENCE_GROUPS.values():
+        return source_group(base)
+    return site_group(base)
+
+
+async def _accepted_pages(repo: Repository, actor: Actor) -> dict[str, ActorMetadata]:
+    """采信着的资料页 (只凭生日认回来的 ``FILL_ONLY`` 页与旧 NFO 不算)."""
+    assert actor.id is not None
+    pages: dict[str, ActorMetadata] = {}
+    for record in await repo.list_actor_identity_records(actor.id):
+        if record.status != SiteStatus.ACCEPTED or record.detail.get(FILL_ONLY) or record.site == SiteName.LOCAL_NFO:
+            continue
+        with suppress(ValueError):  # 没有快照或旧快照解析不出就当没有
+            pages[record.site] = ActorMetadata.model_validate((actor.raw or {}).get(record.site))
+    return pages
+
+
+def _one_number_off(a: ActorMetadata, b: ActorMetadata) -> bool:
+    """两页身高、腰、臀、罩杯四项都有值且全相同, 只有胸围不同: 同一组数里写错了一项."""
+    same = ((a.height, b.height), (a.waist, b.waist), (a.hip, b.hip), ((a.cup or "").upper(), (b.cup or "").upper()))
+    return all(x and x == y for x, y in same) and bool(a.bust and b.bust and a.bust != b.bust)
+
+
+async def _body_apart(repo: Repository, a: Actor, b: Actor, theirs: Mapping[str, ActorMetadata]) -> bool:
+    """身材差别很大. 差的只是胸围、而同一个站的两页也只差胸围 (``_one_number_off``) 时不算."""
+    _, far = profile_evidence(None, body_of(a), None, body_of(b))
+    if not far:
+        return False
+    if any(not item.startswith("胸围") for item in far):
+        return True
+    mine = await _accepted_pages(repo, a)
+    return not any(_one_number_off(mine[site], theirs[site]) for site in mine.keys() & theirs.keys())
+
+
+async def _dmm_apart(repo: Repository, a: Actor, b: Actor) -> bool:
+    """两人都有影片署名给的 DMM 女优编号 (``dmm`` 与 ``r18dev`` 是同一套) 且没有一个相同."""
+    assert a.id is not None and b.id is not None
+    found: list[set[str]] = []
+    for actor_id in (a.id, b.id):
+        ids = await repo.get_actor_site_ids(actor_id)
+        found.append({v for site in ("dmm", "r18dev") for raw in ids.get(site, ()) if (v := normalize_id("dmm", raw))})
+    first, second = found
+    return bool(first and second and not first & second)
+
+
+async def _credited_elsewhere(repo: Repository, lone: Actor, other: Actor) -> bool:
+    """``lone`` 的任一部单人片里, 有来源单人署名指向库里这两位以外的演员 (名字像不像、几个来源都算)."""
+    assert lone.id is not None and other.id is not None
+    hers = {identity_key(n) for n in (lone.name, *await repo.get_actor_aliases(lone.id))}
+    names = {
+        name
+        for _, raw in await repo.get_actor_only_film_raws(lone.id)
+        for _, name in _lone_entries(raw)
+        if identity_key(name) not in hers
+    }
+    for name in sorted(names):
+        if any(a.id not in (lone.id, other.id) for a in await repo.find_actors_like_name(name)):
+            return True
+    return False
+
+
+async def _against(
+    repo: Repository, updater: StageNameUpdater, lone: Actor, other: Actor, theirs: Mapping[str, ActorMetadata]
+) -> bool:
+    """有反证或不该自动合并的情形."""
+    assert lone.id is not None and other.id is not None
+    names = [lone.name, other.name]
+    if (
+        not updater.auto_merge
+        or any(is_generic_name(n) for n in names)
+        or await updater.weak_names(lone.name, other.name)
+        # 用户锁了别名、或手工定过要被并掉的那个名字的, 交人工
+        or any(ActorField.ALIASES in locked_fields_of(a) for a in (lone, other))
+        or await repo.facet_name_pinned(FacetKind.ACTOR, lone.name)
+        or updater.is_declined(names, await repo.list_facet_dedup_declined(FacetKind.ACTOR))
+        or await repo.facet_merge_undone(FacetKind.ACTOR, names)
+        or await _credited_elsewhere(repo, lone, other)
+        or await updater.has_no_films(names)
+        or birthday_conflict(lone.birthday, other.birthday)
+        or await _dmm_apart(repo, lone, other)
+        or await _body_apart(repo, lone, other, theirs)
+    ):
+        return True
+    mine, others = [{fold_number(n) for n in await repo.get_actor_film_numbers(i)} for i in (lone.id, other.id)]
+    if mine & others:
+        return True
+    check = await updater.pair_check(lone.id, other.id)
+    # 写错的名字在站上本来就会另立一页, 不到 ``_SPLIT_GROUPS`` 组分立时不算反证 (``settled`` 的推断也不看)
+    return bool(check.hard) or len({_group(site) for site in check.second.apart_sites}) >= _SPLIT_GROUPS
+
+
+async def merge_basis(repo: Repository, updater: StageNameUpdater, lone: Actor, other: Actor) -> str | None:
+    """``lone`` 的单人片别的来源写成 ``other``, 够不够直接把 ``lone`` 并进 ``other``: 够时返回依据, 否则 ``None``.
+
+    同一部单人片有三个以上独立来源组 (``_group``) 指向 ``other`` (单人署名写成这一位的站, 加上这一位采信着、作品表列着这部片的
+    资料页), 且多过单人署名写 ``lone`` 本人名字的组; ``lone`` 的单人片没有一处署成第三个人, 且没有反证 (``_against``)."""
+    if not (films := (await namesake_votes(repo, lone)).get(other.name)):
+        return None
+    theirs = await _accepted_pages(repo, other)
+    for film in films:
+        number = fold_number(film.number)
+        listing = sorted(
+            site for site, page in theirs.items() if number in {fold_number(n) for n in page.film_numbers if n}
+        )
+        groups = {_group(site) for site in (*film.written, *listing)}
+        if len(groups) >= _MIN_MERGE_GROUPS and len(groups) > len({_group(site) for site in film.own}):
+            break
+    else:
+        return None
+    if await _against(repo, updater, lone, other, theirs):
+        return None
+    pages = f", {'、'.join(listing)} 的页面作品表列着这部片" if listing else ""
+    return f"{describe_votes([film])}{pages}; {len(groups)} 个独立来源组指向「{other.name}」, 没有反证"
+
+
+async def namesake_merge(
+    repo: Repository, updater: StageNameUpdater, first: Actor, second: Actor
+) -> tuple[Actor, Actor, str] | None:
+    """两个方向各按 ``merge_basis`` 判一次: ``(并掉的那位, 留下名字的那位, 依据)``. 两个方向都成立时说不准该留哪个名字, 不合."""
+    found = [
+        (lone, other, basis)
+        for lone, other in ((first, second), (second, first))
+        if (basis := await merge_basis(repo, updater, lone, other)) is not None
+    ]
+    return found[0] if len(found) == 1 else None
 
 
 def describe_votes(films: Sequence[NamesakeVote]) -> str:

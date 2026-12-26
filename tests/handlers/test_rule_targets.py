@@ -610,3 +610,14 @@ async def test_narrowed_actor_rules_ignore_when_she_was_last_processed(
     await _run_actors(repo, group, set())
     assert await FacetRuleRerun(repo, lambda: lineage, changes).queue() is None  # 条数还是 200, 不再排
     assert await rerun_rule_ids(lineage) == {"actor-films-cap-rest"}
+
+
+@pytest.mark.asyncio
+async def test_actors_shown_under_a_label_alias_are_picked(repo: Repository) -> None:
+    def basis(name: str) -> dict[str, object]:
+        text = f"avbase 署名「{name}」只出现在 ZZL 一个厂牌的番号上, 可能是厂牌给的化名"
+        return {"avbase": {"name": "架空本名", "current_name_basis": text}}
+
+    # ``_actors`` 按序取名 ``虚构0``…: 第二位的化名不是展示名
+    ids = await _actors(repo, basis("虚构0"), basis("架空化名"), {})
+    assert await ACTOR_TARGETS["actor-namesake-merge"](repo, ids) == {ids[0]}

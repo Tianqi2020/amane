@@ -415,3 +415,24 @@ def test_old_name_pages_do_not_count_as_main_names_against_the_credit() -> None:
 
     assert counted is not None and counted.name == "架空旧"  # 正常页面两个来源组的主名一致: 署名只是别名
     assert ignored is None or ignored.name == "架空新"
+
+
+@pytest.mark.parametrize("alias_is_a_main_name", [False, True])
+def test_label_alias_gives_way_to_the_main_name_other_sites_agree_on(alias_is_a_main_name: bool) -> None:
+    """avbase 判为厂牌化名、展示名正是它: 别站主名一致时改回主名; 有站拿化名当主名时不改. 算两遍不翻."""
+    basis = "avbase 署名「架空化名」只出现在 ZZL 一个厂牌的番号上, 可能是厂牌给的化名"
+    snapshots = {
+        "avbase": _avbase("架空本名", None, basis),
+        "minnano": ActorMetadata(name="架空本名"),
+        "javstash": ActorMetadata(name="架空本名"),
+        "stashdb": ActorMetadata(name="架空本名"),
+    }
+    if alias_is_a_main_name:
+        snapshots["javdb"] = ActorMetadata(name="架空化名")
+
+    first = settle_current_name(snapshots, None, "架空化名")
+
+    assert (first.name if first is not None else None) == (None if alias_is_a_main_name else "架空本名")
+    if first is not None:
+        again = settle_current_name(snapshots, None, first.name)
+        assert again is None or again.name == first.name
