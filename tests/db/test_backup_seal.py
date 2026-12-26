@@ -9,6 +9,7 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -737,17 +738,22 @@ def test_confirm_waits_for_the_check_results(folder: Folder) -> None:
 
 
 @pytest.mark.parametrize("day", [10, 20])
-def test_a_pinned_backup_is_recognised_after_its_name_and_time_both_change(folder: Folder, day: int) -> None:
+def test_a_pinned_backup_whose_name_and_time_both_changed_survives_giving_up(folder: Folder, day: int) -> None:
     folder.run(0, day)
     full = folder.made[4]
     place = full.with_name(full.name.replace("pre-x", "pre-cloud"))
     full.rename(place)
     os.utime(place, (place.stat().st_atime, place.stat().st_mtime + 3600))
 
-    results = folder.run(day, day + 40)
+    assert br.WarningCode.PIN_MISSING in _codes(folder.run(day, day + 1)[0])
+    backup_sealed.dismiss(
+        folder.data, folder.made[4].relative_to(folder.data).as_posix(), now=FIRST + timedelta(days=day, hours=2)
+    )
+    results = folder.run(day + 1, day + 40)
 
     assert place.is_file()
-    assert br.WarningCode.PIN_MISSING not in _codes(results[0])
+    assert br.WarningCode.PIN_MISSING not in _codes(results[-1]) and any(r.deleted for r in results)
+    assert place.relative_to(folder.data).as_posix() in folder.plan(day + 39).pins
 
 
 @pytest.mark.parametrize(
@@ -771,10 +777,10 @@ def test_a_marker_that_cannot_be_read_for_a_moment_stops_that_round_only(
             raise PermissionError(errno.EACCES, "busy")
         return real_bytes(path)
 
-    def busy_text(path: Path, *args: object, **kwargs: object) -> str:
+    def busy_text(path: Path, *args: Any, **kwargs: Any) -> str:
         if path == marker:
             raise PermissionError(errno.EACCES, "busy")
-        return real_text(path, *args, **kwargs)  # ty: ignore[invalid-argument-type]
+        return real_text(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "read_bytes", busy_bytes)
@@ -889,11 +895,11 @@ def test_a_batch_that_fails_half_way_says_how_many_left(folder: Folder, monkeypa
     real = backup_sealed._append_log
     calls: list[int] = []
 
-    def full_second_time(*args: object, **kwargs: object) -> None:
+    def full_second_time(*args: Any, **kwargs: Any) -> None:
         calls.append(1)
         if len(calls) == 2:
             raise OSError(errno.ENOSPC, "full")
-        real(*args, **kwargs)  # ty: ignore[invalid-argument-type]
+        real(*args, **kwargs)
 
     monkeypatch.setattr(backup_sealed, "_append_log", full_second_time)
 

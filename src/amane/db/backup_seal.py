@@ -89,12 +89,19 @@ def same_file(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> 
 
 
 def moved_here(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> bool:
-    """别处的文件是不是那一份挪过来的: 先比大小; 记过指纹的比指纹 (网盘、别的盘转一圈后修改时间会变),
-    没记过的比修改时间 (改名、移动不改它)."""
+    """别处的文件是不是那一份挪过来的: 改名、移动不改修改时间; 时间不同的见 ``copy_here``."""
     found = print_of(path)
-    if found is None or found.size != mark.size:
+    if found is None or (found.size, found.mtime_ns) != (mark.size, mark.mtime_ns):
         return False
-    return found.mtime_ns == mark.mtime_ns if mark.sha256 is None else digest(path) == mark.sha256
+    return mark.sha256 is None or digest(path) == mark.sha256
+
+
+def copy_here(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> bool:
+    """内容和那一份一样、修改时间不同: 可能是它在网盘、别的盘转了一圈, 也可能本来就是另一份, 认不准."""
+    found = print_of(path)
+    if found is None or found.size != mark.size or found.mtime_ns == mark.mtime_ns:
+        return False
+    return mark.sha256 is not None and digest(path) == mark.sha256
 
 
 def marker_path(backup: Path) -> Path:

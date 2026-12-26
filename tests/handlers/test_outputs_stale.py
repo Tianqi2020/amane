@@ -499,8 +499,9 @@ def test_a_protected_vr_tag_left_in_the_nfo_is_not_counted_as_removed(vr: bool, 
     meta = Metadata(number="R-1", tags=["甲"])
     renames = [FacetRename(kind=FacetKind.TAG, old=name, new="") for name in removed]
 
-    before, _ = _basis_patch(meta, renames, {}, NfoConfig())["tags"]
+    patch = _basis_patch(meta, renames, {}, NfoConfig())
 
     written = hash_value(["甲", *removed])  # 删除前写 NFO 时记下的
+    before = patch["tags"][0] if "tags" in patch else ()  # 只删 VR 时没有可更新的项: 照过期算
     candidates = before if isinstance(before, tuple) else (before,)
     assert (written in candidates) is not kept

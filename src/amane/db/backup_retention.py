@@ -72,6 +72,7 @@ from .backup_seal import (
     SEAL_SUFFIX,
     Print,
     Seal,
+    copy_here,
     find_markers,
     marker_path,
     merge_markers,
@@ -702,9 +703,9 @@ class _Followed:
     moved: list[tuple[str, str]] = field(default_factory=list)
     """``(原来的相对路径, 现在的)``."""
     revived: list[str] = field(default_factory=list)
-    """「不用再找」过、又出现了而重新钉上的."""
+    """重新钉上的: 「不用再找」过又出现了, 或和找不到的那份内容一样."""
     resealed: list[str] = field(default_factory=list)
-    """「不用再找」或移走过、原处又有了文件而重新封存的."""
+    """重新封存的: 「不用再找」或移走过原处又有了文件, 或和那一份内容一样."""
 
 
 def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult | None], state: State) -> _Followed:
@@ -722,11 +723,27 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
         db = _database_of(Path(rel).name, databases)
         return [f for f in found if f.rel != rel and f.item.db == db and moved_here(f.item.path, mark, digest)]
 
+    def copies(rel: str, mark: Print) -> list[_Found]:
+        db = _database_of(Path(rel).name, databases)
+        return [f for f in found if f.rel != rel and f.item.db == db and copy_here(f.item.path, mark, digest)]
+
+    def also_keep(other: _Found, mark: Print, pin: Pin | None, seal: Seal | None) -> None:
+        """内容一样的那份也钉住、封存; 原来那份的记录不动."""
+        own = print_of(other.item.path, mark.sha256)
+        if pin is not None and (merged := merge_pin(state.pins.get(other.rel), pin)) != state.pins.get(other.rel):
+            state.pins[other.rel] = merged
+            if own is not None:
+                state.prints.setdefault(other.rel, own)
+            result.revived.append(other.rel)
+        if seal is not None and ((held := state.sealed.get(other.rel)) is None or held.released):
+            state.sealed[other.rel] = replace(seal, released=False, mark=own)
+            result.resealed.append(other.rel)
+
     # 「不用再找」过的又出现了 (原处, 或改了名、挪了位置): 重新钉上
     for rel, gone in list(state.dismissed.items()):
         back = [rel] if rel not in state.pins and _regular(data_dir / rel) is not None else []
-        if gone.mark is not None:
-            back += [f.rel for f in elsewhere(rel, gone.mark)]
+        if gone.mark is not None:  # 只认这一次 (记录随即去掉), 内容一样的也钉上
+            back += [f.rel for f in elsewhere(rel, gone.mark) + copies(rel, gone.mark)]
         if not back:
             continue
         for other in back:
@@ -755,6 +772,8 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
             if back_as.rel not in state.sealed:
                 state.sealed[back_as.rel] = replace(seal, released=False)
                 result.moved.append((rel, back_as.rel))
+        for twin in copies(rel, seal.mark):
+            also_keep(twin, seal.mark, None, seal)
     expected = set(state.pins) | {rel for rel, seal in state.sealed.items() if not seal.released}
     for rel in sorted(expected):
         seal = state.sealed.get(rel)
@@ -766,6 +785,9 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
         same = [] if mark is None else elsewhere(rel, mark)
         if not same:
             (result.missing_pins if rel in state.pins else result.missing_sealed).append(rel)
+            # 照样报找不到; 内容一样的先保住, 用户点了「不用再找」它也还在
+            for twin in [] if mark is None else copies(rel, mark):
+                also_keep(twin, mark, state.pins.get(rel), seal)
             continue
         pin = state.pins.get(rel)
         for other in same:  # 认不准是哪一份时都钉住: 只会多留
@@ -1338,7 +1360,8 @@ def _unwritten(data_dir: Path, exc: OSError) -> str:
         return PINS_FILE
     path = Path(target)
     path = path.with_name(path.name.removesuffix(".tmp"))
-    if path.parent == data_dir / BACKUP_DIRNAME or not path.is_relative_to(data_dir):
+    records = path.parent == data_dir / BACKUP_DIRNAME and path.suffix in (".json", ".jsonl")
+    if records or not path.is_relative_to(data_dir):
         return path.name
     return path.relative_to(data_dir).as_posix()
 
