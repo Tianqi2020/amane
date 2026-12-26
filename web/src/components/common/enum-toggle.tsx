@@ -28,7 +28,7 @@ type EnumToggleMultiple<T extends string | number> = EnumToggleBase<T> & {
 /**
  * Segmented enum: sliding indicator, item separators; `fullWidth` fills the row.
  * 标签在容器内放不下时改用 `Select` —— SegmentedControl 自带 `overflow: hidden`,
- * 被裁掉的段点不到. 多选分支改用按钮组, 窄屏允许换行.
+ * 被裁掉的段点不到. 多选分支改用按钮组, 放不下就换行.
  */
 export function EnumToggle<T extends string | number>(
   props: EnumToggleSingle<T> | EnumToggleMultiple<T>,
@@ -77,7 +77,8 @@ export function EnumToggle<T extends string | number>(
         // `maxWidth` 限制分组宽度, 使窄屏换行发生在可视区域内.
         w={fullWidth ? "100%" : "max-content"}
         maw="100%"
-        style={{ flexWrap: narrow ? "wrap" : undefined }}
+        // 选项多到一行放不下时也换行; 不换行会把每个按钮压成一条, 看不到字.
+        style={{ flexWrap: narrow || !fullWidth ? "wrap" : undefined }}
       >
         {options.map((opt, i) => {
           const selected = (props.value ?? []).includes(opt);

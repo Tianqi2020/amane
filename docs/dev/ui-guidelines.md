@@ -37,6 +37,7 @@
 |---|---|---|
 | 单选枚举 | `EnumToggle` | 裸 `SegmentedControl` [raw-segmented] |
 | 多选枚举 | `EnumToggle multiple` | `Chip` [raw-chip]、彩色 light Button、Checkbox 组 |
+| 勾选一组影片 | 一部一格的 `Checkbox`, 写番号与片名 (见 `reviews/unmask-group-films.tsx`) | `EnumToggle multiple` |
 | 三态 (是 / 否 / 不限) | `TriStateSegment` | |
 | 实体多选 (演员、标签…) | `BrowseFacetPicker` | |
 | 选项多 (十几个以上) | 可搜索的 `MultiSelect` | 常驻展开的按钮墙 |

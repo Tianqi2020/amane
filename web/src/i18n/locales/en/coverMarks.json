@@ -194,10 +194,6 @@
         "sample": "Not found",
         "note": "No download link found"
       },
-      "download_discarded": {
-        "name": "Download discarded",
-        "sample": "Discarded"
-      },
       "download_again": {
         "name": "Redownload",
         "sample": "Redownload"

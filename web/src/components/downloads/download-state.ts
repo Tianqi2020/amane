@@ -1,7 +1,7 @@
 import type { DownloadBrief, SeriesWorkStatus } from "@/client/types.gen";
 
 /** 角标种类 (文案见 forum.json `download.badge.*`). */
-export type DownloadBadgeKind = "pending" | "has_links" | "not_found" | "discarded" | "redownload";
+export type DownloadBadgeKind = "pending" | "has_links" | "not_found" | "redownload";
 
 /** 按钮种类: add 加入下载 / redownload 重新下载 / cancel 取消下载 (进行中) / none 不出按钮. */
 export type DownloadActionKind = "add" | "redownload" | "cancel" | "none";
@@ -24,7 +24,7 @@ export interface DownloadUiInput {
  * 一部作品 (按它自己的番号) 的下载角标与按钮, 规则 (用户 12-18):
  * - 片库里已有视频 (owned): 不出按钮、不出角标 (进行中的请求下次对账会转为已完成);
  * - 进行中的请求: 角标按状态 (待下载 / 有链接 / 没找到), 弃置后重下的另标「重下」; 按钮是「取消下载」;
- * - 只有资料且弃置: 角标「弃置」, 按钮「重新下载」; 其余 (没有片 / 只有资料): 按钮「加入下载」.
+ * - 只有资料且弃置: 按钮「重新下载」, 不出角标 (「已弃置」由影片状态的标记说); 其余 (没有片 / 只有资料): 按钮「加入下载」.
  */
 export function downloadUi({ number, status, discarded, download }: DownloadUiInput): DownloadUi {
   const base = { target: number };
@@ -40,7 +40,7 @@ export function downloadUi({ number, status, discarded, download }: DownloadUiIn
             : "pending";
     return { ...base, badge, action: "cancel" };
   }
-  if (discarded) return { ...base, badge: "discarded", action: "redownload" };
+  if (discarded) return { ...base, badge: null, action: "redownload" };
   return { ...base, badge: null, action: "add" };
 }
 

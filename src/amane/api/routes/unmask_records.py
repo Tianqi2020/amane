@@ -167,17 +167,22 @@ def _group_items(
             continue
         first = members[0][1]
         suggestions = [s.suggestion for _r, s in members if s.suggestion]
-        films: dict[int, UnmaskGroupFilm] = {}
+        # 同一部片里可能一处待审、一处已定: 按怎么定的分开列
+        films: dict[tuple[int, UnmaskGroupFilmState, str | None], UnmaskGroupFilm] = {}
         for row, span in members:
-            films.setdefault(
-                row.metadata_id,
-                UnmaskGroupFilm(
-                    metadata_id=row.metadata_id,
-                    number=row.number,
-                    record_id=row.record_id,
-                    state=_state(span),
-                    fill=span.fill if span.status is UnmaskStatus.APPLIED else None,
-                ),
+            state = _state(span)
+            fill = span.fill if span.status is UnmaskStatus.APPLIED else None
+            film = films.get((row.metadata_id, state, fill))
+            if film is not None:
+                film.count += 1
+                continue
+            films[row.metadata_id, state, fill] = UnmaskGroupFilm(
+                metadata_id=row.metadata_id,
+                number=row.number,
+                record_id=row.record_id,
+                state=state,
+                fill=fill,
+                title=row.title,
             )
         decision = (
             word_decisions.get(key.removeprefix(WORD_GROUP_PREFIX)) if key.startswith(WORD_GROUP_PREFIX) else None
@@ -205,8 +210,9 @@ def _group_items(
 
 @router.post("/groups/resolve")
 async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) -> UnmaskGroupResolveResponse:
-    """一组一次判定, 两种范围 (见 ``UnmaskGroupResolveRequest.scope``):
+    """一组一次判定, 三种范围 (见 ``UnmaskGroupResolveRequest.scope``):
 
+    - ``state``: 现在是某一种定法的处 (待审、大模型判过…) 写单部人工判定, 同一部片里别的处不动;
     - ``films``: 勾选的几部里这一组的每一处写单部人工判定 (第二层, 只追加, 与逐条判定同一路径), 优先于全库判定;
     - ``all``: 按整词归的组写全库人工判定 (``unmask_word_decisions``), 组里没单独定过的片各排一次刮削, 以后新进的片也照它;
       按打码字归的组 (没有整词) 仍是给每个待审处写单部判定.
@@ -227,6 +233,10 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         members = [(row, span) for row, span in members if row.metadata_id in chosen]
         if not members:
             raise HTTPException(status_code=422, detail="勾选的影片不在这一组里")
+    elif req.scope == "state":
+        members = [(row, span) for row, span in members if _state(span) is req.state]
+        if not members:
+            raise HTTPException(status_code=422, detail="这一块已经没有打码处了, 请刷新")
     else:
         members = [(row, span) for row, span in members if span.status is UnmaskStatus.REVIEW]
         if req.action is None or not members:
@@ -257,6 +267,7 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         "unmask group resolved",
         key=req.key,
         scope=req.scope,
+        state=str(req.state) if req.state is not None else None,
         records=done_records,
         spans=spans_done,
         failed=len(failed),

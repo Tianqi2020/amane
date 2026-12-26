@@ -69,6 +69,7 @@ class UnmaskSpanRow:
     metadata_id: int
     number: str
     spans: list[dict[str, Any]]
+    title: str | None
 
 
 def decisions_by_field(rows: Sequence[UnmaskDecision]) -> tuple[Decisions, dict[str, SpanDecision]]:
@@ -266,14 +267,20 @@ class UnmaskRepoMixin(RepositoryMixinBase):
         """(fork) 一次读全当前有效的记录, 只取归组用得到的列, 按条目、字段排序; ``tags`` 只要标签行, 否则只要其余字段."""
         is_tags = col(UnmaskRecord.field) == MetadataField.TAGS
         stmt = (
-            select(col(UnmaskRecord.id), col(UnmaskRecord.metadata_id), col(Metadata.number), col(UnmaskRecord.spans))
+            select(
+                col(UnmaskRecord.id),
+                col(UnmaskRecord.metadata_id),
+                col(Metadata.number),
+                col(UnmaskRecord.spans),
+                col(Metadata.title),
+            )
             .join(Metadata, col(Metadata.id) == col(UnmaskRecord.metadata_id))
             .where(col(UnmaskRecord.superseded_at).is_(None), is_tags if tags else ~is_tags)
             .order_by(col(UnmaskRecord.metadata_id), col(UnmaskRecord.field))
         )
         async with self._session() as session:
             rows = (await (await session.connection()).execute(stmt)).all()
-        return [UnmaskSpanRow(int(row[0] or 0), row[1], row[2], row[3] or []) for row in rows]
+        return [UnmaskSpanRow(int(row[0] or 0), row[1], row[2], row[3] or [], row[4]) for row in rows]
 
     async def list_unmask_decisions(self, metadata_id: int) -> list[UnmaskDecision]:
         """这部当前有效的人工判定."""

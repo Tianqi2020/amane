@@ -41,7 +41,6 @@ async def list_costar_records(
     )
 
 
-GROUP_FILMS = 8
 GROUP_SCAN_PAGE = 200
 
 
@@ -68,7 +67,7 @@ async def list_costar_groups(repo: RepoDep) -> CostarGroupListResponse:
             groups=sorted({g for r in rows for g in r.record.groups}),
             films=[
                 CostarGroupFilm(metadata_id=r.record.metadata_id, number=r.number, record_id=r.record.id or 0)
-                for r in rows[:GROUP_FILMS]
+                for r in rows
             ],
         )
         for name, rows in (await _pending_by_name(repo)).items()
