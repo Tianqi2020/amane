@@ -1021,6 +1021,14 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 ).all()
             )
 
+    async def cloud115_steps_done(self, batch: int) -> int:
+        """这一批已经做完的步数."""
+        query = select(func.count()).where(
+            col(Cloud115Op.batch) == batch, col(Cloud115Op.status) == Cloud115OpStatus.DONE.value
+        )
+        async with self._session() as session:
+            return (await session.exec(query)).one()
+
     async def cloud115_op_status(self, op_id: int, status: Cloud115OpStatus, error: str | None = None) -> None:
         async with self._write_session() as session:
             op = await session.get(Cloud115Op, op_id)

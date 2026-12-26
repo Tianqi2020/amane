@@ -259,6 +259,9 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
             return TaskResult(False, error="提交这个任务以后归档方式改过 (或任务里没记), 没有执行: 请看过清单重新提交")
         classifier = Classifier.from_config(cfg)
         scope = Scope.from_config(cfg)
+        limit = None
+        if not payload.until_done:  # 被重启打断后重跑的还是同一批: 打断之前做过的步数也算
+            limit = max(cfg.ops_per_run - await self._ctx.repo.cloud115_steps_done(batch), 0)
         inner = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
         api = GuardedApi(inner, self._ctx.repo, self._ctx.cfg)
         try:
@@ -269,7 +272,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 batch=batch,
                 scan_id=latest.id,
                 scope=scope,
-                step_limit=None if payload.until_done else cfg.ops_per_run,
+                step_limit=limit,
                 page_size=cfg.page_size,
                 progress=self.report_progress,
                 read_only=partial(read_only, cfg),

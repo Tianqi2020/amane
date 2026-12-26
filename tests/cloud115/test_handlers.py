@@ -13,6 +13,7 @@ from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.session_store import load_session, save_session
 from amane.config import HotSettings
 from amane.config.manager import Cloud115Config, Cloud115FolderRule
+from amane.db.cloud115_models import Cloud115OpKind
 from amane.handlers.cloud115 import Cloud115ApplyHandler, Cloud115ScanHandler
 from amane.handlers.models import Cloud115ApplyPayload, Cloud115ScanPayload
 
@@ -143,6 +144,28 @@ async def test_until_done_ignores_the_step_limit(repo: Repository, tmp_path: Pat
     assert (done.result.stopped, done.result.remaining, done.result.moved) == (
         (None, 0, 1) if until_done else ("limit", 1, 0)
     )
+
+
+async def test_a_run_cut_by_a_restart_goes_on_in_the_same_batch(repo: Repository, tmp_path: Path) -> None:
+    """重启后重排的还是同一个任务 (同一批): 做完的不重做, 步数上限连打断之前的一起算."""
+    fake = _drive()
+    fake.add("/下载/SSIS-002/SSIS-002.mp4", size=20, sha1="B" * 40)
+    save_session(tmp_path, SESSION)
+    kinds = [Cloud115PlanKind.ORGANIZE_OTHER]
+    scan, apply = _handlers(repo, tmp_path, fake, ops_per_run=6, mode="copy")
+    assert (await scan.handle(Cloud115ScanPayload())).success
+    first = await apply.handle(Cloud115ApplyPayload(archive_mode="copy", kinds=kinds))
+    assert first.result is not None and (first.result.stopped, first.result.copied) == ("limit", 1)
+
+    tree = fake.tree()
+    again = await apply.handle(Cloud115ApplyPayload(archive_mode="copy", kinds=kinds))
+    assert again.result is not None and (again.result.stopped, again.result.steps) == ("limit", 0)
+    assert fake.tree() == tree
+
+    rest = await apply.handle(Cloud115ApplyPayload(archive_mode="copy", kinds=kinds, until_done=True))
+    assert rest.success and rest.result is not None and (rest.result.stopped, rest.result.copied) == (None, 1)
+    copies = [op.path_before for op in await repo.cloud115_ops(5) if op.kind == Cloud115OpKind.COPY]
+    assert sorted(path for path in copies if path) == ["/下载/SSIS-001/SSIS-001.mp4", "/下载/SSIS-002/SSIS-002.mp4"]
 
 
 @pytest.mark.parametrize(
