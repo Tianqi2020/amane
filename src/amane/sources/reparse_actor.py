@@ -54,6 +54,12 @@ async def _fetch_by_name(crawler: ActorCrawler, name: str, old: Mapping[str, Any
 ENTRIES: dict[str, Entry] = {}
 """站点 -> 自己的重新解析入口; 没列的站用 ``fetch(快照里的名字)``."""
 
+OLD_FILM_LIST_CAP = 200
+"""演员页作品表旧的条数上限: 到了这么多又没列全的是被它截断的."""
+TRUNCATED_LOSS_ALLOWED = 3
+"""被旧上限截断的作品表, 重新解析出的更多时最多容许少几部. 快照当时的网页不一定存下来了, 找到的存页可能早几个小时, 缺的是这期间页面新添的条目
+(实测 4 位各缺 1 部); 缺得更多说明页面或解析不对, 照旧保留旧的."""
+
 _KEPT_FROM_OLD = ("fetched_at", "current_name", "current_name_basis")
 """抓取时间沿用原来那次; 改名线索只有当时的联网过程知道."""
 
@@ -73,8 +79,15 @@ def _lost(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
     emptied = [k for k, v in old.items() if v not in (None, "", [], {}) and new.get(k) in (None, "", [], {})]
     if emptied:
         return "字段变空: " + "、".join(sorted(emptied))
+    films = old.get("film_numbers") or ()
+    outgrown = (  # (fork) 旧表是截断的、新表更长: 少几部换来多得多的, 采用新的
+        not old.get("films_complete")
+        and len(films) >= OLD_FILM_LIST_CAP
+        and len(new.get("film_numbers") or ()) > len(films)
+    )
     for field in ("film_numbers", "film_titles"):
-        if gone := set(old.get(field) or ()) - set(new.get(field) or ()):
+        gone = set(old.get(field) or ()) - set(new.get(field) or ())
+        if gone and not (outgrown and len(gone) <= TRUNCATED_LOSS_ALLOWED):
             return f"作品变少: {field} 少了 {len(gone)} 个 ({'、'.join(sorted(gone)[:5])})"
     return ""
 

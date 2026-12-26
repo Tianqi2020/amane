@@ -20,7 +20,7 @@ from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.lineage.store import LineageStore
 from amane.sources import runtime as sources_runtime
 from amane.sources.reparse import ReplayWebClient, StoredPage
-from amane.sources.reparse_actor import reparse_actor, reparse_payload
+from amane.sources.reparse_actor import TRUNCATED_LOSS_ALLOWED, _lost, reparse_actor, reparse_payload
 from amane.sources.store import SourcesStore
 
 if TYPE_CHECKING:
@@ -161,3 +161,23 @@ async def test_actor_page_is_captured_for_later_reparsing() -> None:
     finally:
         await web.close()
     assert [page.url for page in collector.pages] == [URL]
+
+
+@pytest.mark.parametrize(
+    ("size", "complete", "gone", "added", "kept"),
+    [
+        pytest.param(200, False, 1, 300, False, id="截断的旧表换成更长的新表"),
+        pytest.param(200, False, TRUNCATED_LOSS_ALLOWED, 300, False, id="容许的上限"),
+        pytest.param(200, False, TRUNCATED_LOSS_ALLOWED + 1, 300, True, id="缺太多"),
+        pytest.param(200, False, 1, 1, True, id="没有更长"),
+        pytest.param(200, True, 1, 300, True, id="旧表本来列全了"),
+        pytest.param(150, False, 1, 300, True, id="没被截断的变少仍保留旧的"),
+    ],
+)
+def test_a_truncated_list_may_lose_a_few_when_it_grows(
+    size: int, complete: bool, gone: int, added: int, kept: bool
+) -> None:
+    films = [f"AAA-{i:03d}" for i in range(size)]
+    old = {"film_numbers": films, "films_complete": complete}
+    new = {"film_numbers": [*films[gone:], *(f"BBB-{i:03d}" for i in range(added))], "films_complete": True}
+    assert bool(_lost(old, new)) is kept

@@ -19,6 +19,7 @@ from ..lineage.recompute import RESULTS
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
 
@@ -30,8 +31,6 @@ if TYPE_CHECKING:
 
 __all__ = ["ACTOR_TARGETS", "MOVIE_TARGETS", "OLD_FILM_LIST_CAP", "actor_targets", "movie_targets", "weak_casts"]
 
-OLD_FILM_LIST_CAP = 200
-"""演员页作品表旧的条数上限: 到了这么多又没列全的是被它截断的."""
 _NOT_FRONT_SITES = COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya"}
 """不算前两段名单来源的站 (兜底站与旧 NFO)."""
 
@@ -184,6 +183,10 @@ async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[in
     return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki", "avwiki_perfect"], OLD_FILM_LIST_CAP))
 
 
+async def _truncated_sougouwiki(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki"], OLD_FILM_LIST_CAP))
+
+
 async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return await repo.actors_with_contested_ids()
 
@@ -200,6 +203,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,
     "PR429-actor-shared-id": _contested_ids,
+    "actor-films-cap-rest": _truncated_sougouwiki,
 }
 
 
