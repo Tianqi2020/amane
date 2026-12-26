@@ -380,10 +380,11 @@ async def test_solo_credits_under_a_lookalike_name_propose_a_merge(
     raw = {site: _credit(name) for site, name in credits.items()}
     cast = ["虚那りく", *(["虚構共演"] if costar else [])]
     await repo.upsert_metadata(number="ZZK-040", actors=cast, release="2020-03-01", raw=raw)
-    actor_id = await _actor(repo, other, "ZZK-041", gender=ActorGender.FEMALE)
-    await repo.add_actor_alias(actor_id, "仮名うみ")
     [mine] = await repo.get_actors_by_names(["虚那りく"])
     assert mine.id is not None
+    await repo.update_actor(mine.id, gender=ActorGender.FEMALE)
+    actor_id = await _actor(repo, other, "ZZK-041", gender=ActorGender.FEMALE)
+    await repo.add_actor_alias(actor_id, "仮名うみ")
     if declined:
         draft = FacetGroupDraft(
             kind=FacetKind.ACTOR,
