@@ -49,7 +49,7 @@ def build_rejudger(
     if kind is RejudgeKind.ACTOR_FIELD:
         return ActorFieldRejudger(repo, hot)
     if kind is RejudgeKind.UNRESOLVED:
-        return UnresolvedRejudger(repo, hot)
+        return UnresolvedRejudger(repo, hot, store)
     if kind is RejudgeKind.COSTAR:
         return CostarRejudger(repo, hot)
     if kind is RejudgeKind.UNMASK:

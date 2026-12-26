@@ -1,14 +1,15 @@
 """进程级已迁移 SQLite 模板. 每测拷文件, 避免重复跑 24 个 Alembic revision.
 
-xdist 每个 worker 各持一份; 首次 copy 时物化, 纯函数测试若不碰库则零开销.
+xdist 每个 worker 各持一份; 首次 copy 时物化, 纯函数测试若不碰库则零开销. 进程退出时删掉.
 """
 
 from __future__ import annotations
 
+import atexit
 import sqlite3
 import tempfile
 from pathlib import Path
-from shutil import copy2
+from shutil import copy2, rmtree
 
 from amane.db.sqlite_migrate import upgrade_sqlite_database
 
@@ -20,6 +21,7 @@ def schema_template() -> Path:
     global _template
     if _template is None:
         directory = Path(tempfile.mkdtemp(prefix="amane-schema-"))
+        atexit.register(rmtree, directory, ignore_errors=True)
         path = directory / "template.db"
         upgrade_sqlite_database(path)
         conn = sqlite3.connect(path)

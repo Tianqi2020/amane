@@ -8,6 +8,7 @@ import pytest
 
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.javlibrary import JavLibraryCrawler
+from amane.net.errors import FailureReason, SourceError
 from amane.net.http import RateLimiters, WebClient
 
 _DETAIL = """<html><head><link rel="canonical" href="/cn/?v=javme4jety"/></head><body>
@@ -55,3 +56,44 @@ async def test_paid_permit_makes_the_inner_acquire_free_once() -> None:
         await client.acquire("https://www.javlibrary.com/a")  # 第二次起照付
     assert calls == 2
     await client.close()
+
+
+def _crawler(page: str) -> JavLibraryCrawler:
+    client = _Client()
+
+    async def get_html(url: str, **_: Any) -> str:
+        return page
+
+    client.get_html = get_html  # type: ignore[method-assign]
+    crawler = JavLibraryCrawler.__new__(JavLibraryCrawler)
+    crawler.client = client  # type: ignore[assignment]
+    crawler.base_url = "https://www.javlibrary.com"  # type: ignore[misc]
+    return crawler
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "page",
+    [
+        "",
+        "<html><body><div id='header'></div>",  # 半截页
+        "<html><body>Database error</body></html>",
+        "<html><body><div id='video_id'><table><tr><td class='text'>ZZZ-001</td></tr></table></div>",  # 详情页只到一半
+    ],
+)
+async def test_broken_search_page_is_a_failure_not_a_miss(page: str) -> None:
+    with pytest.raises(SourceError) as info:
+        await _crawler(page)._search_all(SearchQuery("ZZZ-001"))
+    assert info.value.reason is FailureReason.EMPTY_RESPONSE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "page",
+    [
+        '<div class="videothumblist"><div class="videos"></div></div><p><em>搜寻没有结果。</em></p>',
+        '<link rel="canonical" href="?v=other"><div id="video_id"><table><tr><td class="text">ZZZ-999</td></tr></table></div>',
+    ],
+)
+async def test_explicit_no_result_is_a_miss(page: str) -> None:
+    assert await _crawler(page)._search_all(SearchQuery("ZZZ-001")) == []

@@ -3572,7 +3572,8 @@ def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]
             if not stored:  # 这次问了、没取到, 库里也没有
                 continue
             mark = stored.get(IDENTITY_MARK)
-            if mark is not None and not (isinstance(mark, Mapping) and mark.get("state") == "released"):
+            released = isinstance(mark, Mapping) and mark.get("state") == "released"
+            if mark is not None and not released:
                 continue
         if originals and state.edition is not None and key not in state.edition.kinds:
             product = data if data is not None else MediaMetadata(**stored)
@@ -4488,8 +4489,11 @@ async def _collect_rescue(
     allowed_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
     trigger_by_key: dict[SourceKey, list[str]] = {}
     asked: list[FetchNode] = []
+    # (fork) 任务点名的站一定要问: 下面「用不着问」的各条都不适用于它. 结果照旧过身份核对; 补字段只补空的, 但它给的日期照样参与计票,
+    # 剧照排在最后备用. 能给演员的点名站一并核对名单 (问到了就当次核对, 不等下次重算).
+    named = _ASKED_RESCUE.get()
     for node in kept:
-        if only_costar and node.site in ARCHIVE_RESCUE_SITES:
+        if only_costar and node.site in ARCHIVE_RESCUE_SITES and node.site not in named:
             # 只为核实共演时不查存档站: 存档里的 DMM 旧页与 dmm 同源 (不是独立来源), 官网旧页也要看存档有没有留着, 而存档门每 4 秒一次, 批量刮削会排长队.
             state.fetched[node.cache_key] = None
             state.rescue_reports[node.cache_key] = RescueSiteReport(
@@ -4499,6 +4503,7 @@ async def _collect_rescue(
         if (
             only_costar
             and state.costar_narrow
+            and node.site not in named  # (fork)
             and node.site not in on_demand
             and (
                 node.site not in COMPLETE_CAST_SITES
@@ -4525,7 +4530,10 @@ async def _collect_rescue(
                 continue
             # (fork) 简介为空时也补简介: 这页就是文件对应的 MGS 配信版 (含特典) 的商品页, 简介比旧 NFO 里存的更可靠 (旧 NFO 不是真源); 其它字段只供核对.
             wanted = frozenset({MetadataField.RUNTIME}) | (wanted & {MetadataField.PLOT})
-        if not wanted and not (is_on_demand and (identity_wanted or stale_wanted)):
+        if node.site in named and MetadataField.ACTORS in allowed[node.site]:  # (fork)
+            wanted = wanted | {MetadataField.ACTORS}
+            state.costar_triggered = True
+        if not wanted and node.site not in named and not (is_on_demand and (identity_wanted or stale_wanted)):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
             # (fork) 按需站只记报告, 不动 ``state.fetched``: 旧快照留在 usable 与 raw 里由 ``_freeze_unrequested_on_demand`` 冻结
             # (置 None 会让同轮别的按需站重组时丢掉它给过的剧照 / 图片地址 / 日期, field_sources 仍指向它而 raw 里没有 Q219).
@@ -4538,6 +4546,7 @@ async def _collect_rescue(
             continue
         if (
             is_on_demand
+            and node.site not in named  # (fork)
             and not (identity_wanted or stale_wanted)
             and not fillable_trigger_fields(on_demand_reasons, allowed[node.site], base_empty)
         ):
@@ -4802,7 +4811,8 @@ async def _collect_rescue(
         for index, batch in enumerate(batches(early)):
             await _run_round(batch, partial if index == 0 else copy.deepcopy(state.result))
             if _agreed(graph, state):
-                for node in early[(index + 1) * COSTAR_ASKED_AT_ONCE :]:
+                rest = early[(index + 1) * COSTAR_ASKED_AT_ONCE :]
+                for node in [n for n in rest if n.site not in named]:  # (fork)
                     if (
                         node.site not in on_demand
                     ):  # (fork) 按需站不动 state.fetched, 同 ``nothing_to_fill`` 一支 (Q219)
@@ -4810,6 +4820,8 @@ async def _collect_rescue(
                     state.rescue_reports[node.cache_key] = RescueSiteReport(
                         node.site, node.cache_key, RescueStatus.SKIPPED, COSTAR_AGREED
                     )
+                if asked_rest := [n for n in rest if n.site in named]:  # (fork)
+                    await _run_round(asked_rest, copy.deepcopy(state.result))
                 break
     elif early:
         await _run_round(early, partial)
@@ -4823,11 +4835,12 @@ async def _collect_rescue(
     for node in late:
         key = node.cache_key
         need = fillable_trigger_fields(on_demand_reasons, allowed[node.site], now_empty) - provisional
-        if not need and not (identity_wanted or node.site in stale_sites):
+        if not need and node.site not in named and not (identity_wanted or node.site in stale_sites):
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.SKIPPED, FILLED_BY_EARLIER)
             current().debug("rescue source skipped: filled by earlier round", site=node.site, number=query.number)
             continue
-        wanted_by_key[key] = frozenset(allowed[node.site] & now_empty)
+        cast = {MetadataField.ACTORS} if node.site in named else set()  # (fork) 同第一轮
+        wanted_by_key[key] = frozenset(allowed[node.site] & (now_empty | cast))
         run_late.append(node)
     if run_late:
         await _run_round(run_late, copy.deepcopy(state.result))

@@ -394,6 +394,10 @@ def series_still_guesses(cid: str) -> list[str]:
     return [f"{PICS_CDN}/digital/video/{cid}/{cid}jp-{n}.jpg" for n in range(1, SERIES_STILL_GUESSES + 1)]
 
 
+class _UndecidedPages(Exception):
+    """(fork) 补找通販页时有几部不同的片都对得上又分不出: 本来源这次不写入 (与主路径挑片未定同一结果)."""
+
+
 class DmmCrawler(Crawler):
     """``base_url`` 只决定检索页 (``/search/``) 与连通性探测的主机; GraphQL 接口与详情页主机取自检索结果与固定地址."""
 
@@ -454,7 +458,10 @@ class DmmCrawler(Crawler):
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         with partial.collecting() as gaps:  # (fork) 没取到的页面记在结果上, 不当定论
-            result = await self._fetch_pages(query, options)
+            try:
+                result = await self._fetch_pages(query, options)
+            except _UndecidedPages:
+                return None
         if result is not None:
             # 别的页已经给了演员时, 某一页的名单不全不影响结果
             marks = sorted(gaps - ({partial.CAST} if result.actors else set()))
@@ -471,8 +478,9 @@ class DmmCrawler(Crawler):
         # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
         cache: dict[str, MediaMetadata | None] = {}
         urls = await self._search_urls(query)
-        if not urls:
-            urls = await self._mirror_mono_fallback(query.number, options, cache)  # (fork)
+        from_mirror = not urls  # (fork)
+        if from_mirror:
+            urls = await self._mirror_mono_fallback(query, options, cache)
         if not urls:
             self.logger.info("search miss", number=query.number)
             return None
@@ -531,7 +539,7 @@ class DmmCrawler(Crawler):
                 # 按证据挑与文件吻合的那部; 抓过的页复用 ``cache``. 排在最前的配信页有同号通販页可合并时以前不挑,
                 # SKSK-003 因此取了 AVS 2013 年的那部 (文件是 SUKESUKE 2019 年的 142 分版), 现在一样要挑 (fork).
                 selection, same_film = await self._pick_by_duration(
-                    urls, query, exact_ids, options, cache, per_family=partnered
+                    urls, query, exact_ids, options, cache, per_family=partnered, all_same_number=from_mirror
                 )
                 if selection.ambiguous:
                     # 同号多部片, 片长 / 路径线索都分不出是哪一部: 不猜, 这一来源这次不写入, 交身份待审 (其余来源与兜底照常).
@@ -694,7 +702,7 @@ class DmmCrawler(Crawler):
             return None
         derived = False
         if partner_url is None:
-            found = await self._find_mono_page(query.number, file_duration, options, cache)
+            found = await self._find_mono_page(query, file_duration, options, cache)
             if found is None:
                 return None
             partner_url, partner, derived = found
@@ -724,47 +732,76 @@ class DmmCrawler(Crawler):
 
     async def _find_mono_page(
         self,
-        number: str,
+        query: SearchQuery,
         file_duration: FileDuration,
         options: FetchOptions | None,
         cache: dict[str, MediaMetadata | None],
     ) -> tuple[str, MediaMetadata, bool] | None:
-        """检索结果里没有实体版时找通販页: 先按 r18 镜像的 dvd_id 对应关系取 cid (厂牌前缀推不出来的也能找到),
-        都不吻合再按番号推导一个 cid 兜底. 返回第一个片长与文件吻合的 (网址, 页面, 是否推导所得); 都不吻合返回 None (Q105)."""
+        """检索结果里没有实体版时找通販页: r18 镜像按 dvd_id 对应的 cid (厂牌前缀推不出来的也能找到) 与按番号推导的一个 cid (Q105).
+
+        (fork) 镜像给的候选都取回 (都对不上才试推导的), 按 ``select_by_evidence`` 挑 (与主路径同一套): 返回片长与文件吻合的那部的 (网址, 页面, 是否推导所得);
+        没有吻合的返回 None; 几部不同的片里有吻合的但分不出哪一部时报未定 (``_UndecidedPages``)."""
+        number = query.number
         candidates = [(_mono_url(cid), False) for cid in await self._r18_mono_cids(number)]
         derived_url = self._physical_url(number)
         if derived_url is not None and all(url != derived_url for url, _ in candidates):
             candidates.append((derived_url, True))
+        path_text = path_segments(query.file_path, _norm_text)
+        found: dict[str, tuple[MediaMetadata, bool]] = {}
+        cands: list[Candidate] = []
         for url, derived in candidates:
+            if derived and any(file_duration.matches(c.runtime) is True for c in cands):
+                break  # 推导的 cid 是猜的, 只在镜像给的页都对不上时才试
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
-                task_issues.warn("取 DMM 通販页", url, exc)
+                if not partial.is_absent(exc):
+                    task_issues.warn("取 DMM 通販页", url, exc)
                 self.logger.warning("mono page failed", url=url, derived=derived, error=str(exc))
                 partial.missed(partial.EDITION, exc)
                 continue
-            if isinstance(page, MediaMetadata) and file_duration.matches(page.runtime) is True:
-                return url, page, derived
-        return None
+            if isinstance(page, MediaMetadata):
+                found[url] = (page, derived)
+                cands.append(self._page_candidate(url, page, query, path_text))
+        selection = select_by_evidence(cands, file_duration, decisive=bool(query.hint and query.hint.decisive))
+        if selection.ambiguous and any(file_duration.matches(c.runtime) is True for c in cands):
+            report_undecided("dmm", selection.candidates, file_duration)
+            self.logger.warning("same number mono pages, undecided", number=number)
+            current().warning("dmm: same number undecided, not written", number=number)
+            raise _UndecidedPages
+        chosen = found.get(selection.key or "")
+        if selection.key is None or chosen is None or file_duration.matches(chosen[0].runtime) is not True:
+            return None
+        return selection.key, chosen[0], chosen[1]
 
     async def _mirror_mono_fallback(
-        self, number: str, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
+        self, query: SearchQuery, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
     ) -> list[str]:
         """(fork) 检索没有结果时按 r18 镜像的 dvd_id 对应关系直接打开通販页: 老片 (店铺前缀 cid, 如 ``24qbd001``) 的通販页常检索不到、详情页还在.
 
-        至多试 ``_MIRROR_MONO_PROBES`` 个 cid, 返回第一个取得到页面的地址 (页面留在 ``cache`` 里不重抓); 都取不到返回空列表 (仍算检索未命中).
+        没有文件片长时至多试 ``_MIRROR_MONO_PROBES`` 个 cid, 取第一个打得开的; 有片长时镜像给的几个 (``find_mono_content_ids`` 的上限)
+        都取回, 交给主路径按证据挑. 页面留在 ``cache`` 里不重抓; 都取不到返回空列表 (仍算检索未命中).
         """
-        for cid in (await self._r18_mono_cids(number))[:_MIRROR_MONO_PROBES]:
+        number = query.number
+        cids = await self._r18_mono_cids(number)
+        if query.file_duration is None:
+            cids = cids[:_MIRROR_MONO_PROBES]
+        urls: list[str] = []
+        for cid in cids:
             url = _mono_url(cid)
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.info("mirror mono page unavailable", number=number, url=url, error=str(exc))
+                if query.file_duration is not None:
+                    partial.missed(partial.EDITION, exc)
                 continue
             if isinstance(page, MediaMetadata) and page.title:
                 self.logger.info("search miss, mono page from r18 mirror", number=number, url=url)
-                return [url]
-        return []
+                urls.append(url)
+                if query.file_duration is None:
+                    break
+        return urls
 
     async def _r18_mono_cids(self, number: str) -> list[str]:
         """r18 镜像里这个番号的通販 cid; 镜像未配置或查询失败返回空列表 (只记日志, 不影响刮削)."""
@@ -823,6 +860,7 @@ class DmmCrawler(Crawler):
         cache: dict[str, MediaMetadata | None],
         *,
         per_family: bool = False,
+        all_same_number: bool = False,
     ) -> tuple[Selection, frozenset[str]]:
         """前 ``_DURATION_PROBE_LIMIT`` 个与检索番号同号的候选 (厂牌前缀的 cid 也算), 加上其余每个商品家族的第一个 (至多
         ``_FAMILY_PROBE_LIMIT`` 个家族), 里按证据挑与文件吻合的那部; 第二项是与选中者是同一部片的商品家族 (选中者自己的家族在内).
@@ -833,7 +871,8 @@ class DmmCrawler(Crawler):
         不算「番号完全相等」, 但不被排除); 抓到的页复用 ``cache``.
         """
         assert query.file_duration is not None
-        same_number = self._same_number_urls(urls, query.number, exact_ids)
+        # (fork) 按镜像 dvd_id 对应打开的页 (``all_same_number``) 本来就是这个番号的商品, cid 写法对不上番号也算.
+        same_number = list(urls) if all_same_number else self._same_number_urls(urls, query.number, exact_ids)
         # 排在最前的配信页另有同号通販页可合并时 (``per_family``), 同一家族的商品交给合并与版次查询, 这里每个家族只看第一个.
         head = [] if per_family else same_number[:_DURATION_PROBE_LIMIT]
         families = {self._url_family(u) for u in head}
@@ -852,24 +891,8 @@ class DmmCrawler(Crawler):
                 self.logger.warning("duration probe page failed, skipped", url=url, error=str(exc))
                 partial.missed(partial.EDITION, exc)
                 continue
-            if page is None:
-                continue
-            years = release_years(page)
-            cands.append(
-                Candidate(
-                    key=url,
-                    detail=(
-                        f"{self._url_content_id(url)} / {page.studio or '-'} / {page.release or '-'} / "
-                        f"{page.runtime or '-'} 分 / {page.title or '-'}"
-                    ),
-                    runtime=page.runtime,
-                    maker=_norm_text(page.studio),
-                    year=min(years) if years else None,
-                    path_clue=path_clue(page, path_text, _norm_text),
-                    hint_match=hint_supports(page, query.hint),
-                    year_clue=year_clue(years, query.file_path),
-                )
-            )
+            if page is not None:
+                cands.append(self._page_candidate(url, page, query, path_text))
         selection = select_by_evidence(cands, query.file_duration, decisive=bool(query.hint and query.hint.decisive))
         chosen = next((c for c in cands if c.key == selection.key), None)
         if chosen is None:
@@ -878,6 +901,25 @@ class DmmCrawler(Crawler):
         # 一个家族里有一个商品被判为另一部片, 整个家族都不算 (同店铺前缀的配信 / 通販是同一部片的两个商品).
         same_film -= {self._url_family(c.key) for c in cands if is_distinct(chosen, c)}
         return selection, frozenset(same_film | {self._url_family(chosen.key)})
+
+    def _page_candidate(
+        self, url: str, page: MediaMetadata, query: SearchQuery, path_text: tuple[str, ...]
+    ) -> Candidate:
+        """(fork) 详情页 -> ``select_by_evidence`` 的候选: 挑页的几处共用."""
+        years = release_years(page)
+        return Candidate(
+            key=url,
+            detail=(
+                f"{self._url_content_id(url)} / {page.studio or '-'} / {page.release or '-'} / "
+                f"{page.runtime or '-'} 分 / {page.title or '-'}"
+            ),
+            runtime=page.runtime,
+            maker=_norm_text(page.studio),
+            year=min(years) if years else None,
+            path_clue=path_clue(page, path_text, _norm_text),
+            hint_match=hint_supports(page, query.hint),
+            year_clue=year_clue(years, query.file_path),
+        )
 
     def _same_number_urls(self, urls: Sequence[str], number: str, exact_ids: frozenset[str]) -> list[str]:
         """与检索番号同号的候选 (厂牌前缀的 cid、已知的特典 / 分割后缀也算), 保持排序."""

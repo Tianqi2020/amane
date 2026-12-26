@@ -445,3 +445,21 @@ async def test_locked_field_is_not_sent_to_the_model(
     assert original[locked] not in sent
     assert {v for f, v in original.items() if f is not locked} <= set(sent)
     assert getattr(await _meta(repo), str(locked)) == stored
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("part", [P.images, P.translation], ids=str)
+async def test_images_or_translation_part_leaves_costar_records_alone(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, part: ScrapePart
+) -> None:
+    """演员不在范围内: 共演待审行原样保留 (整组替换只跟着演员字段走)."""
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("テスト題名", thumb="http://a/1.jpg"))
+    await env.run()
+    meta = await _meta(repo)
+    entry = {"name": "Pending B", "status": "pending", "reason": "single_source", "sources": ["javdb"], "written": {}}
+    await repo.replace_costar_records(meta.id, [entry])
+    env.reset()
+
+    await env.run(parts={part}, use_cache={CacheKind.metadata})
+
+    assert [(r.name, str(r.status)) for r in await repo.list_costar_records(meta.id)] == [("Pending B", "pending")]

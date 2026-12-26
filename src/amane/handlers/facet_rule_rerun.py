@@ -3,7 +3,7 @@
 与影片的自动重跑 (``handlers/rule_rerun.py``) 同一套记录 (``lineage/rule_reruns.py``) 与互斥, 区别在任务: 登记 (``lineage/rule_changes_facet.py``)
 指明要重跑哪些「方案」, 每个方案是几条不调模型的任务 (``plan_tasks``).
 
-**三类登记的先后**: 影片 (``rule_rerun.queue_rule_rerun``, 全库离线重算 + 采用) → 演员 (``subject=actor``: 每位各排一条离线演员刮削, 不联网) → 分类
+**三类登记的先后**: 影片 (``rule_rerun.queue_rule_rerun``, 离线重算 + 采用, 全库; 只剩 ``affected_only`` 的登记时只算受影响的片) → 演员 (``subject=actor``: 每位各排一条离线演员刮削, 不联网) → 分类
 (上面的方案). 前一类还在跑不排后一类: 重算采用会改系列 / 片商写法、演员重算会改名合并, 都要等它们做完再查重.
 
 (审查第 3 轮) 用到演员重算结果的影片登记 (``RuleChange.after``) 不进第一遍影片重算, 等演员那一类记完再单独排一遍, 之后才是分类. 演员失败太多没记的,
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
     from ..parsing import ContentType
+    from ..sources.store import SourcesStore
 
 logger = structlog.get_logger()
 
@@ -59,6 +60,7 @@ FACET_RERUN_SOURCE = "facet_rule_rerun"
 """分组参数 ``source`` 的取值: 认出分类重跑分组."""
 ACTOR_RERUN_SOURCE = "actor_rule_rerun"
 REFETCH_SOURCE = "rule_refetch"
+_ARCHIVE_PREFIX = "wayback_"
 """演员登记的自动重跑分组."""
 FAILED_ACTORS_PARAM = "failed_actors"
 """演员重跑分组的参数: 没重算成的演员 ``[{"id", "name"}]``."""
@@ -131,10 +133,12 @@ class FacetRuleRerun:
         get_store: Callable[[], LineageStore | None],
         changes: Sequence[RuleChange] = RULE_CHANGES,
         *,
+        get_sources: Callable[[], SourcesStore | None] = lambda: None,
         started_at: datetime | None = None,
     ) -> None:
         self._repo = repo
         self._get_store = get_store
+        self._get_sources = get_sources
         self._all = tuple(changes)
         self._changes = tuple(c for c in changes if c.subject == "facet")
         self._actor_changes = tuple(c for c in changes if c.subject == "actor")
@@ -180,8 +184,10 @@ class FacetRuleRerun:
         if await self._busy():
             return True
         await self._advance()
+        if await self._busy():
+            return True
         # 只等连带重核时上面几类都没有在跑, 但还没走完
-        return await self._busy() or (not self._finished and await self._repo.actor_rechecks_active())
+        return not self._finished and await self._repo.actor_rechecks_active()
 
     async def _advance(self) -> int | None:
         store = self._get_store()
@@ -224,8 +230,10 @@ class FacetRuleRerun:
         wanted: dict[tuple[str, ContentType, str], list[str]] = {}
         for change in pending:
             for site in change.refetch:
-                pick = self._repo.films_dated_by if change.refetch_dated else self._repo.films_waiting_for_cast_list
-                for film in await pick(site):
+                films = await (
+                    self._repo.films_dated_by(site) if change.refetch_dated else self._films_to_refetch(site)
+                )
+                for film in films:
                     sites = wanted.setdefault(film, [])
                     if site not in sites:
                         sites.append(site)
@@ -252,6 +260,25 @@ class FacetRuleRerun:
             return False
         logger.info("rule refetch queued", rule_changes=rule_ids, films=len(tasks))
         return True
+
+    async def _films_to_refetch(self, site: str) -> list[tuple[str, ContentType, str]]:
+        """(fork) 一个补取来源要重问的片 ``(番号, 类型, 版本)``: 存档站是取到过网页却记成没有的, 其余是等它出演名单的."""
+        if not site.startswith(_ARCHIVE_PREFIX):
+            return await self._repo.films_waiting_for_cast_list(site)
+        sources = self._get_sources()
+        if sources is None:
+            raise RuntimeError("来源库未就绪, 补取留到下次")  # 抛出 = 登记不记完成
+        found = {}
+        for metadata_id, number in await sources.missed_with_pages(site):
+            meta = (
+                await self._repo.get_metadata(metadata_id)
+                if metadata_id is not None
+                else await self._repo.get_metadata_by_number(number)
+            )
+            if meta is not None and meta.id is not None and meta.discarded_at is None:
+                found[meta.id] = (meta.number, meta.content_type, meta.variant or "")
+        held = await self._repo.held_metadata_ids(found)
+        return [film for metadata_id, film in found.items() if metadata_id not in held]
 
     async def _advance_movies(self, store: LineageStore, done: set[str]) -> set[str]:
         """记下已经重算并采用完的影片登记; 还有剩的就排重算. 返回这次记下的. 调用时没有离线重算与采用在跑."""

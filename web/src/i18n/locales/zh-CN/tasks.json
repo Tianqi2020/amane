@@ -347,6 +347,7 @@
       "retag": "改写理由 {{value}}",
       "skipped": "行已变动跳过 {{value}}",
       "stale": "预估已过期, 未处理",
+      "staleWritten": "预估已过期, 停止前已处理 {{value}} 条",
       "groupsSkipped": "有 {{num}} 组因预估之后判定变了整组跳过, 需要重新预估再做",
       "previewOnly": "预估 (只读, 没有写库), 共 {{total}} 行",
       "undo": "撤销本次重审 ({{num}})",
@@ -745,6 +746,7 @@
       "scanned": "读过影片 {{value}} 部"
     },
     "recompute": {
+      "affectedOnly": "只算受影响的 {{value}} 部",
       "total": "范围 {{value}} 部",
       "done": "已算 {{value}} 部",
       "same": "一致 {{value}}",

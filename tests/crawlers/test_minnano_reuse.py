@@ -701,3 +701,12 @@ async def test_not_found_reused_only_when_no_request_was_sent(stored: Any) -> No
     with pytest.raises(SourceError) as info:
         await crawler.fetch(_query(actors=[_female("試験花子"), _female("他人")]))
     assert requested and info.value.detail == "TSTA-123"
+
+
+def test_only_declared_actor_sources_accept_a_known_url() -> None:
+    """(PR 255) 跳过搜索直接取页只给声明了的来源: javdb 补抓任务与 minnano 记下的网址靠它生效."""
+    from amane.crawlers.actor.base import ActorCrawler
+    from amane.crawlers.actor.sites.javdb import JavDBActorCrawler
+
+    assert JavDBActorCrawler.accepts_known_url and MinnanoActorCrawler.accepts_known_url
+    assert not ActorCrawler.accepts_known_url

@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import operator
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -20,8 +20,9 @@ from ..db.raw_archive import comparable_payload, payload_sha256
 if TYPE_CHECKING:
     from ..sources.store import SnapshotVersion, SourcesStore
 
-_REWRITTEN = ("title", "actors")
-"""聚合可能改写的键: 只在详情页网址相同 (或两边都没有) 而其余内容一致时才忽略它们."""
+_REWRITTEN = ("title", "actors", "placeholder_values")
+"""聚合或读取时的清洗可能改写的键 (``placeholder_values`` 是读快照时记下的「改写过什么」): 只在详情页网址相同 (或两边都没有)
+而其余内容一致时才忽略它们."""
 
 
 def _filled(value: Any) -> Any:
@@ -47,13 +48,17 @@ def loose_payload(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     return _filled(data)
 
 
-def _without_rewritten(data: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in data.items() if key not in _REWRITTEN}
+def _without(data: Mapping[str, Any], keys: Collection[str]) -> dict[str, Any]:
+    return {key: value for key, value in data.items() if key not in keys}
 
 
 def _same_but_rewritten(mine: Mapping[str, Any], data: Mapping[str, Any]) -> bool:
-    """详情页网址相同 (或两边都没有), 除聚合可能改写的键外内容一致."""
-    return data.get("source_url") == mine.get("source_url") and _without_rewritten(data) == _without_rewritten(mine)
+    """详情页网址相同 (或两边都没有), 除聚合 / 清洗可能改写的键外内容一致."""
+    if data.get("source_url") != mine.get("source_url"):
+        return False
+    # (fork) 清洗滤掉过占位值的字段 (``placeholder_values`` 里点名的 directors / series / studio / publisher) 两边也不一样
+    keys = {*_REWRITTEN, *(mine.get("placeholder_values") or ()), *(data.get("placeholder_values") or ())}
+    return _without(data, keys) == _without(mine, keys)
 
 
 @dataclass

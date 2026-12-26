@@ -96,8 +96,10 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 | `AMANE_PYTEST_QUEUE_POLL` | 3 | 排队重试间隔秒数 |
 | `AMANE_PYTEST_SLOT_HELD` | 自动 | 内部标记, 不要手设: 持有名额进程的 pid, 子进程据此不排队 |
 
+**临时目录**: CI 之外, 同一个插件把 pytest 的临时目录根指到系统临时目录下的 `amane-pytest` (设 `PYTEST_DEBUG_TEMPROOT`; 已经设了它或传了 `--basetemp` 就不动). `pyproject.toml` 里 `tmp_path_retention_count = 1`: 有失败的只留最新一轮 (通过的测试由下一节的插件当场删掉自己的目录); 同时在跑的几组靠各自目录里的 `.lock` 互不删除. 被强行结束的那一轮由下一次启动按锁里的主控 pid 清掉 (pytest 自己要等 3 天). 几组同时跑时留不住也是可能的: pytest 按编号只留最新的, 编号更大的那一组开始或结束时会清掉你这组失败的目录; 要看现场就单独重跑那一条.
+
 限制: 只约束本仓库的 pytest (其它仓库、非 pytest 的重负载不受管); 插件测试见 `tests/test_pytest_slot_queue.py`, 一律用临时锁目录.
 
 ## 测试的临时文件夹
 
-整套测试的临时文件有好几 GB. 插件 `tests/pytest_tmp_cleanup.py` (同样由根目录 `conftest.py` 加载) 在每个测试收尾后删掉它的 `tmp_path`; 失败的留着备查, 按 pytest 默认只留最近三次. 不要改用 `tmp_path_retention_policy`: 它在 `monkeypatch` 撤掉之前就删, 换掉 `os` 函数的测试会在收尾报错.
+整套测试的临时文件有好几 GB. 插件 `tests/pytest_tmp_cleanup.py` (同样由根目录 `conftest.py` 加载) 在每个测试收尾后删掉它的 `tmp_path`; 失败的留着备查, 只留最新一轮. 不要改用 `tmp_path_retention_policy`: 它在 `monkeypatch` 撤掉之前就删, 换掉 `os` 函数的测试会在收尾报错.

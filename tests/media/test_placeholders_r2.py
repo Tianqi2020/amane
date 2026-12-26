@@ -64,6 +64,25 @@ class TestNowPrintingPoster:
         assert {h.why for h in report.shared} == {"shared_hash"}
         assert report.placeholders == report.suspects == []
 
+    def test_actor_portrait_reused_as_still_is_not_a_lead(self) -> None:
+        shared = "7" * 64
+        rows = [RowInfo("https://s/face.jpg", 9000, shared), RowInfo("https://s/still.jpg", 9000, shared)]
+        usages = {
+            "https://s/face.jpg": [Usage("actor", "image_urls", actor="甲")],
+            "https://s/still.jpg": [Usage("fanart", "extrafanart_urls", number="ABC-001")],
+        }
+        assert evaluate_rows(rows, usages, policy=POLICY).shared == []
+
+    def test_avatar_shared_by_actors_stays_a_lead_when_one_film_uses_it_as_still(self) -> None:
+        shared = "7" * 64
+        rows = [RowInfo(f"https://s/{n}.jpg", 9000, shared) for n in ("a", "b", "still")]
+        usages = {
+            "https://s/a.jpg": [Usage("actor", "image_urls", actor="甲")],
+            "https://s/b.jpg": [Usage("actor", "image_urls", actor="乙")],
+            "https://s/still.jpg": [Usage("fanart", "extrafanart_urls", number="ABC-001")],
+        }
+        assert len(evaluate_rows(rows, usages, policy=POLICY).shared) == 3
+
     def test_same_number_or_confirmed_normal_or_known_placeholder_not_listed(self) -> None:
         shared = "7" * 64
         rows = [RowInfo("https://s/a.jpg", 9000, shared), RowInfo("https://s/b.jpg", 9000, shared)]
@@ -465,12 +484,10 @@ class TestCalibrationScope:
         from amane.media.placeholder_scan import ScanHit
 
         class _Repo:
-            async def list_metadata(self, **_k: object):
-                from amane.db.models import Metadata
+            async def image_url_rows(self, after_id: int, _limit: int):
+                return [] if after_id else [(1, "ABC-001", [], [OTHER_COVER], {})]
 
-                return [Metadata(number="ABC-001", thumb_urls=[OTHER_COVER])], 1
-
-            async def list_actors(self, **_k: object):
+            async def actor_image_rows(self, _after_id: int, _limit: int):
                 return []
 
         await resource_store.acquire(OTHER_COVER, _wc(_Client(_img(900))))  # 无判据地存进库

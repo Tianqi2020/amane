@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 import structlog
@@ -34,6 +35,7 @@ from ..models import (
     TaskGroup,
     TaskGroupKind,
     TaskGroupStatus,
+    TaskIdCounter,
     TaskLink,
     TaskSortField,
     TaskStatus,
@@ -43,6 +45,14 @@ from ..models import (
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..series_state import SERIES_INHERITED_KEY, SERIES_TOUCHED_KEY, activate_due
 from ..task_group_context import current_group_id, system_origin
+from ..task_ids import (
+    allocate_task_ids,
+    max_task_id_in_logs,
+    max_task_id_in_side_databases,
+    raise_task_id_floor,
+    read_floor_file,
+    write_floor_file,
+)
 from .actor_field_reviews import IDENTITY_INPUTS_KEY, actor_inputs_fingerprints  # (fork)
 from .base import (
     ENQUEUED_GROUPS_KEY,
@@ -699,7 +709,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
         new_indexes.append(index)
 
     if new_rows:
-        last_id = (await session.exec(select(func.max(col(Task.id))))).one() or 0
+        first_id = await allocate_task_ids(session, len(new_rows))  # (fork) 任务号只增不复用
         stmt = insert(Task).returning(Task)
         for start in range(0, len(new_rows), _INSERT_CHUNK_SIZE):
             batch = new_rows[start : start + _INSERT_CHUNK_SIZE]
@@ -708,7 +718,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     stmt,
                     params=[
                         {
-                            "id": last_id + start + offset + 1,
+                            "id": first_id + start + offset,
                             "type": row.task_type,
                             "payload": row.payload,
                             "priority": row.priority,
@@ -721,7 +731,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             ).scalars()
             by_id = {task.id: task for task in inserted}
             for offset, index in enumerate(new_indexes[start : start + _INSERT_CHUNK_SIZE]):
-                slots[index] = by_id[last_id + start + offset + 1]
+                slots[index] = by_id[first_id + start + offset]
     for index, first in aliases.items():
         slots[index] = slots[first]
     # 新入队的任务让所属组回到活跃 (整组做完后又追加任务的情形).
@@ -839,6 +849,33 @@ async def _without_placeholder_actors(session: AsyncSession, actor_ids: Collecti
 
 
 class TasksRepoMixin(ProcessingHoldsRepoMixin):
+    _task_floor_dir: Path | None = None  # (fork) 记号文件所在的数据目录
+
+    async def seed_task_id_floor(self, data_dir: Path, log_dir: Path) -> None:
+        """(fork) 启动时: 任务日志目录、别的库与记号文件里见过更大的任务号就抬高起点 (``db/task_ids.py``).
+
+        记号文件里记过的库每张表只看最新一段; 没记过的 (含文件没有或坏了) 整表扫.
+        """
+        self._task_floor_dir = data_dir
+        known, scanned = await asyncio.to_thread(read_floor_file, data_dir)
+        side, scanned = await asyncio.to_thread(max_task_id_in_side_databases, data_dir, scanned)
+        seen = max(known, side, await asyncio.to_thread(max_task_id_in_logs, log_dir))
+        async with self._write_session() as session:
+            last = await raise_task_id_floor(session, seen)
+            await session.commit()
+        await asyncio.to_thread(write_floor_file, data_dir, last, scanned)
+
+    async def save_task_id_floor(self) -> None:
+        """(fork) 关停时把这一轮发出的号记进记号文件 (主库之后被备份覆盖也不倒退)."""
+        data_dir = self._task_floor_dir
+        if data_dir is None:
+            return
+        _, scanned = await asyncio.to_thread(read_floor_file, data_dir)
+        async with self._session() as session:
+            counter = await session.get(TaskIdCounter, 1)
+        if counter is not None:
+            await asyncio.to_thread(write_floor_file, data_dir, counter.last, scanned)
+
     async def _relink_after_commit(self, names: Iterable[str]) -> None:
         """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).
 
@@ -899,7 +936,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         await _insert_tasks(
             session,
             [
-                _PendingTask(TaskType.ACTOR_SCRAPE, {"actor_id": i}, ACTOR_FOLLOWUP_PRIORITY, None, group)
+                _PendingTask(
+                    TaskType.ACTOR_SCRAPE, {"actor_id": i, "no_organize": True}, ACTOR_FOLLOWUP_PRIORITY, None, group
+                )
                 for i in sorted(created)
             ],
         )

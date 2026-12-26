@@ -31,8 +31,22 @@ def _page() -> str:
     return FIXTURE.read_text(encoding="utf-8")
 
 
-def _snapshot(timestamp: str = "20190608123456") -> dict:
-    return {"archived_snapshots": {"closest": {"available": True, "status": "200", "timestamp": timestamp}}}
+def _web(page: bytes = b"", cdx: list[str] | None = None) -> AsyncMock:
+    """CDX 查询答一行 (``cdx`` 给出每次查询的应答), 其余网址答 ``page``."""
+    answers = None if cdx is None else iter(cdx)
+    web = AsyncMock()
+
+    async def get_bytes(url: str, **_: object) -> bytes:
+        if url.startswith(archive.CDX_ENDPOINT):
+            return (_row("20190608123456") if answers is None else next(answers)).encode()
+        return page
+
+    web.get_bytes.side_effect = get_bytes
+    return web
+
+
+def _row(timestamp: str) -> str:
+    return f"{timestamp} 200 20000\n"
 
 
 def _crawler(web: AsyncMock) -> WaybackDmmCrawler:
@@ -213,13 +227,10 @@ class TestCrawler:
 
     @pytest.mark.asyncio
     async def test_digital_snapshot_costs_one_lookup_and_one_fetch(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = _page().encode()
+        web = _web(_page().encode())
         meta = await _crawler(web).fetch(SearchQuery("TST-123"))
         assert meta is not None and meta.title == "朝の散歩と夏の約束"
-        assert web.get_json.await_count == 1
-        assert web.get_bytes.await_count == 1
+        assert web.get_bytes.await_count == 2  # 一次查询 + 一次取页
         assert web.get_bytes.call_args.args[0] == f"https://web.archive.org/web/20190608123456id_/{DIGITAL}"
         # 存档页网址 (原站已下架, 点原网址打不开) 与存档时间随结果一起记下; 原网址在 archive.original_url.
         assert meta.source_url == f"https://web.archive.org/web/20190608123456/{DIGITAL}"
@@ -233,25 +244,33 @@ class TestCrawler:
 
     @pytest.mark.asyncio
     async def test_falls_back_to_mono_page_after_two_lookups(self) -> None:
-        web = AsyncMock()
-        web.get_json.side_effect = [{"archived_snapshots": {}}, _snapshot("20170101000000")]
-        web.get_bytes.return_value = _page().replace("tst00123", "tst123").encode()
+        web = _web(_page().replace("tst00123", "tst123").encode(), ["", _row("20170101000000")])
         meta = await _crawler(web).fetch(SearchQuery("TST-123"))
         assert meta is not None and meta.number == "TST-123"
-        assert web.get_json.await_count == 2
-        assert web.get_bytes.await_count == 1
+        assert web.get_bytes.await_count == 3  # 两次查询 + 一次取页
         assert web.get_bytes.call_args.args[0].endswith(f"id_/{MONO}")
 
     @pytest.mark.asyncio
     async def test_no_snapshot_means_no_page_request(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = {"archived_snapshots": {}}
+        web = _web(cdx=["", ""])
         # 存档里没有快照 = 站内查无此片: NOT_FOUND (引擎不把它记成失败站).
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(SearchQuery("TST-123"))
         assert info.value.reason is FailureReason.NOT_FOUND
-        assert web.get_json.await_count == 2  # 每部最多两次可用性查询
-        web.get_bytes.assert_not_awaited()
+        assert web.get_bytes.await_count == 2  # 两次查询, 没有取页
+
+    @pytest.mark.asyncio
+    async def test_useless_digital_snapshots_fall_through_to_the_mono_page(self) -> None:
+        age = b"<html><head><title>age check</title></head></html>"
+        web = AsyncMock()
+        web.get_bytes.side_effect = [
+            _row("20190101000000").encode(),
+            age,
+            _row("20170101000000").encode(),
+            _page().replace("tst00123", "tst123").encode(),
+        ]
+        meta = await _crawler(web).fetch(SearchQuery("TST-123"))
+        assert meta is not None and meta.source_url == f"https://web.archive.org/web/20170101000000/{MONO}"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -290,14 +309,13 @@ class TestCrawler:
     async def test_lookup_urls_prefer_mirror_cids(
         self, monkeypatch: pytest.MonkeyPatch, rows: list[dict], expected_urls: list[str]
     ) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = {"archived_snapshots": {}}
+        web = _web(cdx=["", ""])
         crawler = _crawler(web)
         monkeypatch.setattr(crawler, "_mirror_rows", AsyncMock(return_value=rows))
         with pytest.raises(SourceError):
             await crawler.fetch(SearchQuery("T28-530"))
-        looked_up = [parse_qs(urlsplit(call.args[0]).query)["url"][0] for call in web.get_json.await_args_list]
-        assert looked_up == expected_urls  # 仍是每部最多两次可用性查询
+        looked_up = [parse_qs(urlsplit(call.args[0]).query)["url"][0] for call in web.get_bytes.await_args_list]
+        assert looked_up == expected_urls  # 仍是每部最多两次查询
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -312,9 +330,7 @@ class TestCrawler:
     async def test_store_prefixed_cid_number_follows_mirror(
         self, monkeypatch: pytest.MonkeyPatch, mirror: list[dict], expected_number: str
     ) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = _page().replace("tst00123", "55t2800530").encode()
+        web = _web(_page().replace("tst00123", "55t2800530").encode())
         crawler = _crawler(web)
         rows = mirror or [{"content_id": "55t2800530", "service_code": "digital"}]
         lookups = AsyncMock(side_effect=[rows, mirror])  # 第一次定网址, 第二次核对番号
@@ -337,22 +353,18 @@ class TestCrawler:
 
     @pytest.mark.asyncio
     async def test_euc_jp_page_is_decoded(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
         body = _page().split("-->", 1)[1]  # 文件头的说明注释含简体字, 不属于页面
-        web.get_bytes.return_value = body.replace('<meta charset="UTF-8">', '<meta charset="EUC-JP">').encode("euc_jp")
+        web = _web(body.replace('<meta charset="UTF-8">', '<meta charset="EUC-JP">').encode("euc_jp"))
         meta = await _crawler(web).fetch(SearchQuery("TST-123"))
         assert meta is not None and meta.title == "朝の散歩と夏の約束"
 
 
 @pytest.mark.asyncio
 async def test_m3_archived_detail_page_is_captured_but_the_lookup_is_not() -> None:
-    """M3: ``get_bytes`` 取回的存档页是详情页, 要进截取器; 前面的可用性查询 (get_json) 属搜索阶段, 不进."""
+    """M3: ``get_bytes`` 取回的存档页是详情页, 要进截取器; 前面的 CDX 查询属搜索阶段, 不进."""
     from amane.crawlers.http import collect_details
 
-    web = AsyncMock()
-    web.get_json.return_value = _snapshot()
-    web.get_bytes.return_value = _page().encode()
+    web = _web(_page().encode())
     with collect_details() as capture:
         assert await _crawler(web).fetch(SearchQuery("TST-123")) is not None
     assert [(p.method, p.url, p.http_status, p.body) for p in capture.pages] == [

@@ -107,7 +107,10 @@ async def queue_actor_refresh(
             ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True, sync_nfo=sync_nfo)
             if offline
             else ActorScrapePayload(
-                actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, only_changed=True
+                actor_id=actor_id,
+                use_cache={CacheKind.metadata, CacheKind.trans},
+                only_changed=True,
+                no_organize=True,
             )
             for actor_id in ids
         ],
