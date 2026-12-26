@@ -707,3 +707,38 @@ async def test_actors_shown_under_a_label_alias_are_picked(repo: Repository) -> 
     # ``_actors`` 按序取名 ``虚构0``…: 第二位的化名不是展示名
     ids = await _actors(repo, basis("虚构0"), basis("架空化名"), {})
     assert await ACTOR_TARGETS["actor-namesake-merge"](repo, ids) == {ids[0]}
+
+
+@pytest.mark.asyncio
+async def test_actors_whose_avbase_page_has_another_name_are_picked(repo: Repository) -> None:
+    def raw(*names: str) -> dict[str, object]:
+        return {"avbase": {"name": names[0], "credited_names": dict.fromkeys(names, "")}}
+
+    # ``_actors`` 按序取名 ``虚构0``…: 第二位只有自己的名字; 第三位是没有署名表的旧快照
+    old = {"avbase": {"name": "虚构2", "aliases": ["架空新"]}}
+    ids = await _actors(repo, raw("虚构0", "架空新"), raw("虚构1"), old, {})
+    assert await ACTOR_TARGETS["actor-original-credit"](repo, ids) == {ids[0], ids[2]}
+
+
+@pytest.mark.asyncio
+async def test_generic_names_chained_to_another_person_are_picked(repo: Repository) -> None:
+    names = ["かな", "架空全名"]
+    await repo.upsert_metadata(number="ZZT-900", actors=names)
+    found = {a.name: a.id for a in await repo.get_actors_by_names(names)}
+    ids = [i for name in names if (i := found[name]) is not None]
+    for actor_id, name in zip(ids, names, strict=True):
+        other = {"name": "架空他人", "aliases": [name]}
+        # javdb 是经链认下的页面: 它写着同一个主名也不替 avbase 页作证
+        await repo.update_actor(actor_id, raw={"minnano": {"name": name}, "avbase": other, "javdb": other})
+    for actor_id in ids:  # 第二位是全名, 不算
+        await repo.replace_actor_identity_records(
+            actor_id,
+            [
+                ActorIdentityDraft("minnano", "confirmed", "accepted", 0, 0, "", {}, None),
+                ActorIdentityDraft("javdb", "confirmed", "accepted", 3, 30, "", {"chain": "films"}, None),
+                ActorIdentityDraft(
+                    "avbase", "confirmed", "accepted", 3, 30, "", {"chain": "films", "zero_overlap": True}, None
+                ),
+            ],
+        )
+    assert await ACTOR_TARGETS["actor-generic-chain"](repo, ids) == {ids[0]}

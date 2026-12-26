@@ -7,31 +7,41 @@
    (主名 / 现名 / 别名) 或这次的 sougouwiki 结果也记着: 「这个署名是这位演员」只有 avbase 一站说时不采用
    (素人企划给职业演员起的化名, avbase 也归到本人名下). 别站都只把它记作别名, 而至少 ``MIN_MAIN_NAME_GROUPS`` 个来源组的主名
    一致写着另一个名字时也不采用 (``_settled_elsewhere``): 那是她的一个化名, 不是改名.
-2. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没通过第 1 条的核对时: minnano 与 avbase 的主名是同一写法就用它.
+2. 看原创作品的先后 (``_reassigned``; 快照的 ``original_credits``, 旧快照没有时不走): 更晚的署名多半是合集 / 再版署的旧名, 只有原创作品说明得了方向.
+   以展示名 D 最后一部原创为界, 之后的非素人原创只署着一个别的名字 N, 来自至少 ``MIN_NEW_NAME_MAKERS`` 家片商 (一两家可能是厂牌给的化名,
+   或两个名字并用), N 不是通用名 / 厂牌化名 / 带年份的写法, 别的来源组的页面也记着它, 就用 N. 素人番号 / 素人片商的作品不算 (D 的界线按全部原创).
+   同一部作品的几段、几种片商写法只算一次 (解析端归并, 见 ``avbase_credits``).
+   不改的情形: minnano 的主名 (有现名取现名) 与 avbase 的页面主名都还是 D (这两站改名后会更新主名, 别的站常停在旧名); D 与 N 没在同一张已收的页面上
+   出现过 (主名、现名、别名或 avbase 作品表署名), 可能是认错了人; D 一部原创都没有, 而 minnano 的主名是 D, 或 avbase 作品表没在合集 / 再版以外
+   署过 D、avbase 页面主名也不是 N (D 可能才是刚改的新名);
+   比 N 更晚还有认不出是不是原创的作品署着 D, 而 avbase 的页面主名不是 N. avbase 一侧只看页面主名, 不看按作品算出的 ``current_name``.
+   别站主名的多少不作依据: 刚改名时多数站写的是旧名.
+   排在第 1 条之后: 第 1 条没采用的、第 4 条「展示名是并用名字之一」的都让位给它. 展示名已经是按它改到的名字时停住 (那两站一致写着另一个名字时除外).
+3. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没通过第 1 条的核对时: minnano 与 avbase 的主名是同一写法就用它.
    avbase 快照没看过作品 (旧格式, 没有 ``current_name_basis``) 时不走这条: 主名可能早已改过, 不能用旧快照把已经按作品定下的名字改回去
    (这样的存量由 ``handlers/actor_site_backfill.py::queue_avbase_credit_backfill`` 排 avbase 重刮补齐, 补齐后再按本规则定名).
    这条有两道护栏 (调用方传入当前展示名 ``display`` 时生效): 展示名要出现在两站任一页面的别名里 (证明是同一个人改的名, 不是两个人);
    官方出演者栏 (DMM) 现在仍署着展示名的不改 (影片署名还在用这个名字, 归官方署名的规则 ``official_cast.decide_official_name`` 管).
-   展示名本身就是这个一致的主名时不用护栏 (结果就是不改): 护栏不能把「已经是现艺名」判成不通过再退到第 3 条改回旧名,
+   展示名本身就是这个一致的主名时不用护栏 (结果就是不改): 护栏不能把「已经是现艺名」判成不通过再退到第 4 条改回旧名,
    否则每重算一遍来回翻 (审计 P2: 结果不能以当前展示名为输入翻转).
-3. avbase 说两个名字并用 (``avbase_credits.parallel_names``) 时只在这几个名字里定 (``_among_parallel``), 后面几条不再看: 库里的影片只是她作品的一小部分,
-   资料站主名与 sougouwiki 页面名也常停在其中一个. 展示名就在其中的不改, 除非最近一部署的是另一个名字, 且官方括号或第 5 条也认它 (最近一部可能只是一次性的名字).
-4. 库里影片的署名 (``film_name_credits.newest_credit``): 官方把旧名写在新名后面的括号里, 或最近的署名明显晚于别的名字的最近一次署名.
+4. avbase 说两个名字并用 (``avbase_credits.parallel_names``) 时只在这几个名字里定 (``_among_parallel``), 后面几条不再看: 库里的影片只是她作品的一小部分,
+   资料站主名与 sougouwiki 页面名也常停在其中一个. 展示名就在其中的不改, 除非最近一部署的是另一个名字, 且官方括号或第 6 条也认它 (最近一部可能只是一次性的名字).
+5. 库里影片的署名 (``film_name_credits.newest_credit``): 官方把旧名写在新名后面的括号里, 或最近的署名明显晚于别的名字的最近一次署名.
    要能证明它比当前展示名与 sougouwiki 页面名都新; 那个名字没在库里影片上署过的 (可能更晚才改) 不走这条.
    不把全名展示名换成通用名 (``is_generic_name``): 多人共用, 认不出是谁.
-5. minnano 与另一个来源组的资料站主名是同一写法 (第 2 条的护栏照查): avbase 按展示名找到了另一位 / 没有结果时靠它.
-   两站的主名也会停在旧名, 所以排在能看出先后的依据之后; avbase 快照没看过作品时同第 2 条, 不走.
-6. avbase 的署名因别站主名一致而没采用 (第 1 条), 或 avbase 自己判为厂牌化名 (只出现在一个厂牌的番号上, ``label_alias``) 而按同一口径
+6. minnano 与另一个来源组的资料站主名是同一写法 (第 3 条的护栏照查): avbase 按展示名找到了另一位 / 没有结果时靠它.
+   两站的主名也会停在旧名, 所以排在能看出先后的依据之后; avbase 快照没看过作品时同第 3 条, 不走.
+7. avbase 的署名因别站主名一致而没采用 (第 1 条), 或 avbase 自己判为厂牌化名 (只出现在一个厂牌的番号上, ``label_alias``) 而按同一口径
    别站主名一致写着另一个名字, 展示名却正是这个署名 (或已经是那个主名) 时, 用那个主名.
-7. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
+8. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
 
-第 2、5、6、7 条的名字还要过作品表这一关 (``_is_outdated``): avbase 演员页第 1 页一次都没署过它、却署过展示名的不采用;
+第 3、6、7、8 条的名字还要过作品表这一关 (``_is_outdated``): avbase 演员页第 1 页一次都没署过它、却署过展示名的不采用;
 它最近一部非合集作品比展示名的早的, 要拿它当主名的来源组更多才采用 (展示名已判为化名时不比日期).
 
-第 3、4、6 条与作品表这一关以当前展示名为输入, 不会来回翻, 但换了展示名后护栏的结论会变, 一遍不一定到头: ``settle_current_name`` 拿定出的名字
+第 4、5、7 条与作品表这一关以当前展示名为输入, 不会来回翻 (第 2 条改到新名后仍停在新名), 但换了展示名后护栏的结论会变, 一遍不一定到头: ``settle_current_name`` 拿定出的名字
 当展示名接着算, 到不动为止 (至多 ``MAX_SETTLE_ROUNDS`` 遍, 还在变就记警告、保留原名).
 
-只凭生日认回来的旧名页面 (``fill_only``) 照样作依据 (第 1 条的核对、第 2、5 条), 但不算「别站主名」的一票: 它的主名本来就可能是旧名.
+只凭生日认回来的旧名页面 (``fill_only``) 照样作依据 (第 1 条的核对、第 3、6 条), 但不算「别站主名」的一票: 它的主名本来就可能是旧名.
 
 纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.latest_name``.
 """
@@ -51,14 +61,18 @@ from ..parsing.actor_name import year_marked_base
 from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .actor_identity import source_group
+from .content_retype import is_amateur_label
 from .film_name_credits import NameCredit, newest_credit
+from .identity import norm_person_name
 from .name_strength import is_generic_name
 
 __all__ = [
+    "AMATEUR_MAKER_WORDS",
     "MAX_SETTLE_ROUNDS",
     "SOUGOUWIKI_BASIS",
     "CurrentName",
     "decide_current_name",
+    "may_have_newer_name",
     "settle_current_name",
 ]
 
@@ -70,6 +84,29 @@ SOUGOUWIKI_BASIS = "sougouwiki 记载的最新艺名"
 
 MIN_MAIN_NAME_GROUPS = 2
 """这么多个来源组 (不含 avbase 一组) 的主名一致, 才足以否定 avbase 的署名."""
+
+MIN_NEW_NAME_MAKERS = 3
+"""第 2 条: 界线之后署新名的原创来自这么多家片商, 才算改名 (一两家可能是厂牌给的化名)."""
+
+AMATEUR_MAKER_WORDS = (
+    "素人",
+    "しろうと",
+    "シロウト",
+    "シロート",
+    "ナンパ",
+    "人妻",
+    "ワイフ",
+    "エステ",
+    "同人",
+    "個撮",
+    "投稿",
+    "ハメ撮り",
+    "はめまん",
+    "エチチ",
+    "S-CUTE",
+    "GENEKI",
+)
+"""片商名含这些的是素人片: 给职业演员起一次性化名, 第 2 条里不算改署."""
 
 
 @dataclass(frozen=True)
@@ -117,8 +154,8 @@ def decide_current_name(
 ) -> CurrentName | None:
     """按模块说明的顺序定最新艺名; ``snapshots``: 可信的站点快照 (站 -> 快照, 不含 sougouwiki), ``sougouwiki``: 这次的 sougouwiki 结果.
 
-    ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 用于第 2、5 条的两道护栏; ``display`` 为空不查.
-    ``credits``: 库里影片对她的署名 (第 3、4 条); ``fill_only``: 不算主名票数的站."""
+    ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 用于第 3、6 条的两道护栏; ``display`` 为空不查.
+    ``credits``: 库里影片对她的署名 (第 4、5 条); ``fill_only``: 不算主名票数的站."""
     avbase = snapshots.get(str(SiteName.AVBASE))
     denied = label_alias(avbase.current_name_basis) if avbase is not None else ""
     mains = _main_names(snapshots, sougouwiki, fill_only)
@@ -134,8 +171,10 @@ def decide_current_name(
                 "别的资料站都没记载" if site is None else f"别的资料站只记作别名, 主名多是「{settled}」"
             )
             denied = avbase.current_name
-        elif denied:  # 厂牌化名: avbase 没给现名, 照样看别站是否一致写着另一个主名 (第 6 条)
+        elif denied:  # 厂牌化名: avbase 没给现名, 照样看别站是否一致写着另一个主名 (第 7 条)
             settled = _settled_elsewhere(avbase, denied, snapshots, sougouwiki, fill_only)
+        if (moved := _reassigned(avbase, snapshots, sougouwiki, display)) is not None:
+            return moved
         minnano = snapshots.get(str(SiteName.MINNANO))
         if (
             minnano is not None
@@ -171,6 +210,117 @@ def decide_current_name(
     return None
 
 
+def may_have_newer_name(avbase: ActorMetadata, display: str) -> bool:
+    """avbase 页还有别的名字: 第 2 条可能改名, 值得按原页重解析. 不比日期: 旧快照里展示名更晚的那部常是合集 / 认不出是不是原创的作品.
+    没有署名表的旧快照看页面列的名字."""
+    names = avbase.credited_names or [avbase.name or "", *avbase.aliases]
+    shown = _reading_key(display)
+    return any(name and _reading_key(name) != shown for name in names)
+
+
+def _reading_key(name: str) -> str:
+    """假名 (片 / 平) 与异体字写法归一的比对键."""
+    return match_key(norm_person_name(to_standard(name)))
+
+
+def _reassigned(
+    avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None, display: str
+) -> CurrentName | None:
+    """第 2 条. 展示名就是按它改到的名字时返回展示名本身 (停住, 不被后面的条改回去)."""
+    if not avbase.original_credits or not display:
+        return None
+    if (moved := _moved_from(avbase, snapshots, sougouwiki, display)) is not None:
+        return moved
+    shown = _reading_key(display)
+    if _updated_main_name(avbase, snapshots) not in (None, shown):
+        return None  # 改名后会更新主名的两站一致写着另一个名字: 可能又改了名, 交给第 3 条
+    # 改过来的旧名可能一部原创都没有 (只在合集上署过、或只有资料站写着): 页面上出现过的名字 (含别名) 都拿来核对,
+    # 范围不能比 ``_listed_together`` 窄, 否则从某页别名里的旧名改过来后停不住
+    pages = (
+        n for _, meta in _other_pages(snapshots, sougouwiki) for n in (meta.name, meta.current_name, *meta.aliases)
+    )
+    for other in dict.fromkeys([*avbase.original_credits, *avbase.credited_names, *avbase.aliases, *pages]):
+        if not other or _reading_key(other) == shown:
+            continue
+        back = _moved_from(avbase, snapshots, sougouwiki, other)
+        if back is not None and _reading_key(back.name) == shown:
+            return CurrentName(display, back.basis)
+    return None
+
+
+def _updated_main_name(avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata]) -> str | None:
+    """minnano 的主名 (有现名取现名) 与 avbase 的页面主名一致时的比对键; 不一致或缺一站时 ``None``."""
+    minnano = snapshots.get(str(SiteName.MINNANO))
+    # avbase 只看页面主名: 它的 ``current_name`` 是我们按作品算的, 不是站点更新的主名
+    key = _reading_key(avbase.name or "")
+    return key if key and minnano is not None and _reading_key(_main_name(minnano)) == key else None
+
+
+def _moved_from(
+    avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None, old: str
+) -> CurrentName | None:
+    """第 2 条: 署着 ``old`` 的人按原创作品是不是已改用另一个名字."""
+    shown = _reading_key(old)
+    if _updated_main_name(avbase, snapshots) == shown:
+        return None
+    works: defaultdict[str, list[tuple[str, str, str, str]]] = defaultdict(list)  # 名字 -> (日期, 片商, 番号, 写法)
+    for credited, listed in avbase.original_credits.items():
+        works[_reading_key(credited)].extend((day, maker, number, credited) for day, maker, number in listed)
+    cut = max((w[0] for w in works.get(shown, ())), default="")
+    newer = {
+        key: found
+        for key, listed in works.items()
+        if key != shown and (found := [w for w in listed if w[0] > cut and not _is_amateur_work(w[1], w[2])])
+    }
+    if len(newer) != 1:
+        return None
+    ((key, after),) = newer.items()
+    main = _reading_key(avbase.name or "")
+    unsettled = max((day for n, day in avbase.credited_names.items() if _reading_key(n) == shown), default="")
+    if not cut:  # 旧名一部原创都没有, 分不清谁先谁后: 它其实可能是刚改的新名
+        minnano = snapshots.get(str(SiteName.MINNANO))
+        if minnano is not None and _reading_key(_main_name(minnano)) == shown:
+            return None
+        if not unsettled and main != key:
+            return None
+    last, _, _, name = max(after)
+    makers = {w[1] for w in after if w[1]}
+    if (
+        len(makers) < MIN_NEW_NAME_MAKERS
+        or is_generic_name(name)
+        or year_marked_base(name)
+        or match_key(name) == match_key(label_alias(avbase.current_name_basis))
+        or (unsettled > last and main != key)
+        or (site := _vouching_site(name, snapshots, sougouwiki)) is None
+        or not _listed_together(old, name, avbase, snapshots, sougouwiki)
+    ):
+        return None
+    return CurrentName(
+        name,
+        f"avbase「{old}」最后一部原创 ({cut or '无'}) 之后 {len(after)} 部原创署「{name}」"
+        f"({min(after)[0]} 至 {last}), {len(makers)} 家片商, {site} 也记着这个名字",
+    )
+
+
+def _listed_together(
+    first: str,
+    second: str,
+    avbase: ActorMetadata,
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+) -> bool:
+    """两个名字在同一张已收的页面上都出现过."""
+    wanted = {_reading_key(first), _reading_key(second)}
+    pages = [*snapshots.values(), *([sougouwiki] if sougouwiki is not None else [])]
+    listed = [[m.name, m.current_name, *m.aliases] for m in pages]
+    listed.append([avbase.name, *avbase.aliases, *avbase.credited_names, *avbase.original_credits])
+    return any(wanted <= {_reading_key(n) for n in names if n} for names in listed)
+
+
+def _is_amateur_work(maker: str, number: str) -> bool:
+    return is_amateur_label(number) or any(word in maker.upper() for word in AMATEUR_MAKER_WORDS)
+
+
 def _is_outdated(
     name: str, display: str, avbase: ActorMetadata | None, denied: str, mains: Mapping[str, Collection[str]]
 ) -> bool:
@@ -198,7 +348,7 @@ def _among_parallel(
     official_names: Sequence[str],
     credits: Sequence[NameCredit],
 ) -> CurrentName | None:
-    """第 3 条: avbase 说几个名字并用时取哪一个; 没说并用, 或展示名不在其中、别的来源也没认哪一个时 ``None``."""
+    """第 4 条: avbase 说几个名字并用时取哪一个; 没说并用, 或展示名不在其中、别的来源也没认哪一个时 ``None``."""
     names = {match_key(n): n for n in parallel_names(avbase.current_name_basis)}
     if not names:
         return None
@@ -230,7 +380,7 @@ def _among_parallel(
 def _agreed_name(
     snapshots: Mapping[str, ActorMetadata], display: str, official_names: Sequence[str]
 ) -> CurrentName | None:
-    """第 5 条: minnano 与另一个来源组的站主名一致, 且过了护栏."""
+    """第 6 条: minnano 与另一个来源组的站主名一致, 且过了护栏."""
     pair = _agreeing_pages(snapshots)
     if pair is None or not _main_name_is_safe(display, official_names, pair[0], pair[2]):
         return None
@@ -238,7 +388,7 @@ def _agreed_name(
 
 
 def _agreeing_pages(snapshots: Mapping[str, ActorMetadata]) -> tuple[ActorMetadata, str, ActorMetadata] | None:
-    """第 5 条: minnano 的页面, 与它主名相同的另一个来源组的站和页面. 维基一组 (含 avbase) 不算: avbase 归第 1、2 条, 维基的条目名多是出道时的名字."""
+    """第 6 条: minnano 的页面, 与它主名相同的另一个来源组的站和页面. 维基一组 (含 avbase) 不算: avbase 归第 1、3 条, 维基的条目名多是出道时的名字."""
     minnano = snapshots.get(str(SiteName.MINNANO))
     if minnano is None or not minnano.name:
         return None
@@ -250,7 +400,7 @@ def _agreeing_pages(snapshots: Mapping[str, ActorMetadata]) -> tuple[ActorMetada
 
 
 def _main_name_is_safe(display: str, official_names: Sequence[str], *pages: ActorMetadata) -> bool:
-    """第 2、5 条的护栏: 展示名在两站任一页面的别名 (含主名 / 现名) 里, 且官方出演者栏没署展示名; ``display`` 为空不查."""
+    """第 3、6 条的护栏: 展示名在两站任一页面的别名 (含主名 / 现名) 里, 且官方出演者栏没署展示名; ``display`` 为空不查."""
     shown = match_key(display)
     if not shown:
         return True

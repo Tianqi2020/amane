@@ -14,7 +14,8 @@ from .stale import IDENTITY_MARK
 _NORMAL_PAGES = ("/mono/dvd/", "video.dmm.co.jp/av/", "/digital/videoa/")
 
 
-def _is_amateur_label(number: str) -> bool:
+def is_amateur_label(number: str) -> bool:
+    """番号是素人番号 (SIRO 与 ``SUREN_LABELS`` 里的厂牌)."""
     upper = number.upper().lstrip("0123456789")
     return upper.startswith("SIRO") or any(upper.startswith(label) for label in SUREN_LABELS)
 
@@ -37,6 +38,6 @@ def has_normal_product(raw: Mapping[str, Any] | None) -> bool:
 
 def retyped(content_type: ContentType, number: str, raw: Mapping[str, Any] | None) -> ContentType:
     """按快照纠正后的类型; 只把素人改成有码, 其余原样返回."""
-    if content_type is ContentType.AMATEUR and not _is_amateur_label(number) and has_normal_product(raw):
+    if content_type is ContentType.AMATEUR and not is_amateur_label(number) and has_normal_product(raw):
         return ContentType.CENSORED
     return content_type
