@@ -20,7 +20,6 @@ from .. import failures  # (fork)
 from ..library.rules import WORK_LOG_FILENAME, WORK_PROGRESS_FILENAME
 from ..utils.path import is_any_descendant
 from ..utils.settle import write_in_thread
-from ..utils.threads import in_thread
 
 logger = structlog.get_logger()
 
@@ -87,10 +86,27 @@ def _queue(pending: Path, directory: Path, row: Sequence[str]) -> int:
     return sum(item["directory"] == str(directory) for item in _read_pending(pending))
 
 
+def pending_has(data_dir: Path | None, directory: Path, *needles: str) -> bool:
+    """(fork) 排队待补的行里是否已有同时含这几段文字的一行."""
+    if data_dir is None:
+        return False
+    return any(
+        item["directory"] == str(directory) and all(n in ",".join(item["row"]) for n in needles)
+        for item in _read_pending(data_dir / PENDING_FILENAME)
+    )
+
+
 @write_in_thread
 def _append_row(
     directory: Path, safe_dirs: Sequence[Path] | None, row: Sequence[str], pending: Path | None = None
 ) -> None:
+    _append_or_queue(directory, safe_dirs, [row], pending)
+
+
+def _append_or_queue(
+    directory: Path, safe_dirs: Sequence[Path] | None, rows: Sequence[Sequence[str]], pending: Path | None
+) -> None:
+    """(fork) 连同先前排队的行一起追加; 写不进去就把这几行排队 (没给排队文件则抛 ``OSError``)."""
     target = directory / WORK_LOG_FILENAME
     if not _writable(target, directory, safe_dirs):
         logger.warning("organize worklog outside safe dirs", path=str(target))
@@ -98,11 +114,11 @@ def _append_row(
     queued = _read_pending(pending) if pending is not None else []
     mine = [item["row"] for item in queued if item["directory"] == str(directory)]
     try:
-        _write_rows(target, [*mine, row])
+        _write_rows(target, [*mine, *rows])
     except OSError as exc:
         if pending is None:
             raise
-        waiting = _queue(pending, directory, row)
+        waiting = [_queue(pending, directory, row) for row in rows][-1]
         logger.warning("organize worklog row queued", path=str(target), waiting=waiting, error=str(exc))
         return
     if mine and pending is not None:
@@ -224,27 +240,26 @@ class RestoredMove(BaseModel):
     restored_to: str
 
 
-@in_thread
-def _record_restored(directory: Path, moves: Sequence[RestoredMove]) -> bool:
-    """库根已有工作文件时追加「已还原」行并在进度文件末尾注明; 没有工作文件的库不新建. 返回是否写了."""
+@write_in_thread
+def _record_restored(directory: Path, moves: Sequence[RestoredMove], pending: Path | None) -> bool:
+    """库根已有工作文件时追加「已还原」行并在进度文件末尾注明; 没有工作文件的库不新建. 返回是否写了 (含排队待补)."""
     log = directory / WORK_LOG_FILENAME
     if not log.is_file():
         return False
     now = _now()
-    with log.open("a", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        for move in moves:
-            writer.writerow(
-                (
-                    now,
-                    "",
-                    Path(move.restored_to).stem,
-                    move.moved_to,
-                    WorkResult.RESTORED.value,
-                    move.restored_to,
-                    "测试模式全部还原: 撤回整理, 文件回到原路径",
-                )
-            )
+    rows = [
+        (
+            now,
+            "",
+            Path(move.restored_to).stem,
+            move.moved_to,
+            WorkResult.RESTORED.value,
+            move.restored_to,
+            "测试模式全部还原: 撤回整理, 文件回到原路径",
+        )
+        for move in moves
+    ]
+    _append_or_queue(directory, None, rows, pending)  # (fork) 被占用时与整理记录同样排队补写
     progress = directory / WORK_PROGRESS_FILENAME
     if progress.is_file():
         with progress.open("a", encoding="utf-8") as handle:
@@ -255,7 +270,7 @@ def _record_restored(directory: Path, moves: Sequence[RestoredMove]) -> bool:
     return True
 
 
-async def record_restored(directory: Path, moves: Sequence[RestoredMove]) -> bool:
+async def record_restored(directory: Path, moves: Sequence[RestoredMove], data_dir: Path | None = None) -> bool:
     """测试模式撤回后同步库根的整理工作文件 (Q95); 写失败只记警告, 不让撤回失败.
 
     有意直接写文件、不经 fsops: 这几行是「还原」本身的历史, 不进测试模式的账, 再点一次撤回也不会把它们撤掉.
@@ -264,7 +279,8 @@ async def record_restored(directory: Path, moves: Sequence[RestoredMove]) -> boo
     if not moves:
         return False
     try:
-        return await _record_restored(directory, moves)
+        pending = data_dir / PENDING_FILENAME if data_dir is not None else None
+        return await _record_restored(directory, moves, pending)
     except OSError as exc:
         logger.warning("organize worklog restore note failed", path=str(directory), error=str(exc))
         return False

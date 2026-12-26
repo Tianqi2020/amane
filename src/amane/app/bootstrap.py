@@ -621,7 +621,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         return any(r.running_task_count for r in live)
 
     async def _reconcile_organize() -> None:
-        committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
+        committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs, cold.data_dir)
         if committed or cleared or kept:
             logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
 
