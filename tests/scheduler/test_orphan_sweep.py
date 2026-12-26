@@ -21,7 +21,7 @@ from amane.db.models import (
 from amane.db.orphan_requests import request_orphan_sweep, take_orphan_sweep_request
 from amane.db.repos import OrphanCleanupBusy
 from amane.db.repository import Repository
-from amane.scheduler.orphan_sweep import DAILY_SECONDS, OrphanSweep, request_on_groups
+from amane.scheduler.orphan_sweep import BLOCKING_TYPES, DAILY_SECONDS, OrphanSweep, request_on_groups
 
 
 @pytest.fixture(autouse=True)
@@ -229,3 +229,29 @@ async def test_unwritable_archive_rolls_back_and_backs_off(repo: Repository, tmp
     assert len(list((tmp_path / "backups").glob("*orphan-sweep*.bak"))) == 1
     clock.now = 3600.0
     assert await sweep.tick() == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backup_wasted_by_a_new_task_waits_an_hour(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _add(repo, Studio(name="甲"))
+    clock = _Clock()
+    sweep = _sweep(repo, tmp_path, clock)
+    calls: list[int] = []
+
+    async def busy(**_: object) -> None:
+        calls.append(1)
+        raise OrphanCleanupBusy
+
+    monkeypatch.setattr(repo, "delete_orphan_facets", busy)
+    assert await sweep.tick() == 0
+    clock.now = 600.0
+    assert await sweep.tick() == 0 and len(calls) == 1
+    clock.now = 3600.0
+    assert await sweep.tick() == 0 and len(calls) == 2
+
+
+@pytest.mark.parametrize("task_type", [TaskType.REVIEW_REJUDGE, TaskType.COMPILATION_SYNC])
+def test_blocking_types(task_type: TaskType) -> None:
+    assert task_type in BLOCKING_TYPES

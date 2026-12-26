@@ -29,6 +29,8 @@ DAILY_SECONDS = 86400.0
 _RETRY_AFTER = (3600.0, DAILY_SECONDS)
 """连续第 1 次、第 2 次起出错后隔多久再试."""
 _BACKUP_KEEP = 3
+_BUSY_AFTER_BACKUP = 3600.0
+"""备份之后复查发现又有任务、这次作废时, 隔多久再试 (不每 10 分钟备份一次整库)."""
 
 BLOCKING_TYPES: frozenset[TaskType] = frozenset(
     {
@@ -45,6 +47,8 @@ BLOCKING_TYPES: frozenset[TaskType] = frozenset(
         TaskType.TAG_TRANSLATE_LEFTOVER,
         TaskType.NFO_TAG_REPAIR,
         TaskType.SERIES_REFRESH,
+        TaskType.COMPILATION_SYNC,
+        TaskType.REVIEW_REJUDGE,
         # 写演员的标记行: 有标记的演员要保留
         TaskType.PERFORMER_FLAG_SYNC,
         TaskType.PERFORMER_FLAG_RECOMPUTE,
@@ -123,7 +127,11 @@ class OrphanSweep:
         if backup is None:
             raise OSError("数据库备份失败")
         # 事务内再确认一次没有这些任务, 并重新扫描引用
-        scans = await self._repo.delete_orphan_facets(origin="system", blocking=BLOCKING_TYPES, held=held)
+        try:
+            scans = await self._repo.delete_orphan_facets(origin="system", blocking=BLOCKING_TYPES, held=held)
+        except OrphanCleanupBusy:
+            self._retry_at = self._clock() + _BUSY_AFTER_BACKUP
+            raise
         self._last = self._clock()
         deleted = {str(scan.kind): [f"{item.id}:{item.name}" for item in scan.items] for scan in scans if scan.items}
         total = sum(len(names) for names in deleted.values())
