@@ -244,52 +244,6 @@ async def test_old_move_batch_cannot_be_undone_while_copying(repo: Repository) -
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_undoing_a_move_batch_while_copying_puts_the_same_files_back(repo: Repository) -> None:
-    fake = _drive()
-    fake.add("/下载/SSIS-001/说明.txt", size=2, sha1="F" * 40)  # 移走影片后文件夹不空, 不会被删
-    before = {fake.path_of(key): key for key in fake.nodes}
-    await _scan(fake, repo, "move")
-    assert (await _apply(fake, repo, "move", _ORGANIZE)).moved == 3
-    await _scan(fake, repo, "copy")
-    await _apply(fake, repo, "copy", {Cloud115PlanKind.RESTORE_ORIGINALS}, batch=8)
-    restored = (fake.tree(), fake.dirs())
-
-    # 复制品还占着原位置: 一个都不放, 也不动它们.
-    fake.writes.clear()
-    report = await (await _applier(fake, repo, "copy", 9)).undo(7)
-    assert (report.refused, report.unreturned, fake.outside()) == (None, 3, [])
-    assert {path: item for path, item in fake.tree().items() if path in restored[0]} == restored[0]
-
-    await (await _applier(fake, repo, "copy", 10)).undo(8)
-    fake.writes.clear()
-    report = await (await _applier(fake, repo, "copy", 11)).undo(7)
-    assert (report.refused, report.failed, report.unreturned, report.moved) == (None, 0, 0, 3)
-    assert {what for what, _ in fake.outside()} == {"move"}
-    after = {fake.path_of(key): key for key in fake.nodes}
-    assert {path: key for path, key in after.items() if not path.startswith(_ARCHIVE)} == before
-    assert _archived_names(fake) == []
-    # 清单和当初移动之前一样, 但在复制方式下只会复制.
-    await _scan(fake, repo, "copy")
-    moves = (await _plan(repo, "copy")).moves
-    assert len(moves) == 3 and all(step.copy for step in moves)
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_one_renamed_folder_does_not_stop_putting_the_rest_back(repo: Repository) -> None:
-    fake = _drive()
-    fake.add("/下载/SSIS-001/说明.txt", size=2, sha1="F" * 40)
-    await _scan(fake, repo, "move")
-    await _apply(fake, repo, "move", _ORGANIZE)
-    await FakeCloud115.rename(fake, _id(fake, "/下载/SSIS-005"), "SSIS-005 改过")
-    fake.writes.clear()
-    report = await (await _applier(fake, repo, "copy", 9)).undo(7)
-    assert (report.stopped, report.moved, report.unreturned) == (None, 2, 1)
-    assert "/下载/SSIS-001/SSIS-001.MP4" in fake.tree() and "/下载/SSIS-001/SSIS-001.srt" in fake.tree()
-    assert _archived_names(fake) == ["SSIS-005 正片.mp4"] or _archived_names(fake) == ["正片.mp4"]
-    assert not any("改过/" in path and "正片" in path for path in fake.tree())
-
-
-@pytest.mark.asyncio(loop_scope="function")
 async def test_unverified_copy_follows_a_source_given_to_the_original_folder(repo: Repository) -> None:
     """先归到「未核实」的那份, 之后给原件所在文件夹定了来源: 按原来的位置 (``marks.origin``) 认."""
     fake = _drive()

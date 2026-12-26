@@ -1013,6 +1013,7 @@ class Applier:
         """撤销它只是把归档里的原件放回原来的文件夹 (那里有同名的就不放, 已有的东西不动)."""
         return (
             op.kind == Cloud115OpKind.MOVE
+            and op.reason != Cloud115OpReason.CLOUD_MOVE  # 传输任务还记着新位置
             and op.path_before is not None
             and op.path_after is not None
             and self._scope.archived(op.path_after)
@@ -1138,6 +1139,9 @@ class Applier:
             return
         try:
             back = await self._listing(op.parent_before)
+            if not back.taken(live.name, by_other_than=op.file_id) and self._puts_back(op):
+                # 115 移动时直接覆盖同名的, 找不回: 一批要做几小时, 动手前再看一眼.
+                back = await self._listing(op.parent_before, fresh=True)
         except Rejected as exc:
             raise _Skip("原来的文件夹已不在") from exc
         if back.taken(live.name, by_other_than=op.file_id):
