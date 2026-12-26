@@ -6,13 +6,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
 from typing import Literal
 
+from ..llm.term_guard import protect
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 
-__all__ = ["carried_by", "successor_row"]
+__all__ = ["carried_by", "made_from_voided_text", "successor_row"]
 
 _HOLDER = re.compile(r"(⟦T\d+⟧)")
 _SAME_TEXT_RATIO = 0.9
@@ -59,6 +62,47 @@ def carried_by(output: str, stored: str) -> Literal["same", "cleaned"] | None:
     if matcher.real_quick_ratio() < _SAME_TEXT_RATIO or matcher.quick_ratio() < _SAME_TEXT_RATIO:
         return None
     return "cleaned" if matcher.ratio() >= _SAME_TEXT_RATIO else None
+
+
+def made_from_voided_text(
+    stored: str,
+    text: str,
+    voided: Iterable[str],
+    outputs: Mapping[str, str],
+    required: Sequence[str],
+    aliases: Sequence[str],
+) -> bool:
+    """库里译文 ``stored`` 能证明是按一份已作废的打码还原文本译的, 而不是现在要译的 ``text``: 原文算是变了.
+
+    ``voided`` 是还原记录历史里被取代的还原结果, ``outputs`` 是译文记录 (送翻译写法的哈希 -> 模型输出). 要有一条输出就是库里译文、
+    输入是作废文本的记录, 且现在这份文本没有同样输出的记录. 证明不了 (没有记录, 或哈希因人名占位、清理而对不上) 一律返回假.
+    """
+    wanted = stored.strip()
+
+    def translated(form: str) -> tuple[str, bool]:
+        guarded = protect(form, required, aliases)
+        sha = hashlib.sha256(guarded.text.strip().encode("utf-8")).hexdigest()
+        output = outputs.get(sha)
+        if output is None:
+            return sha, False
+        return sha, wanted in (output.strip(), (guarded.restore(output) or "").strip())
+
+    def cleaned(value: str) -> str:
+        return (strip_promo_boilerplate(value) or value).strip()
+
+    now = cleaned(text)
+    current = [translated(form) for form in (text, now)]
+    if any(made for _, made in current):
+        return False
+    shas = {sha for sha, _ in current}
+    for old in voided:
+        if cleaned(old) == now:
+            continue  # 只差宣传套话: 还原结果没变
+        for form in (old, cleaned(old)):
+            sha, made = translated(form)
+            if made and sha not in shas:
+                return True
+    return False
 
 
 def successor_row(row: dict[str, object], stored: str) -> dict[str, object]:

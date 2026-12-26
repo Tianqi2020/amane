@@ -15,7 +15,7 @@ __all__ = ["contents_line"]
 
 
 async def contents_line(repo: Repository, metadata: Metadata) -> str | None:
-    """只列网站写明的与已证实的; 不是合集、或没有这样的来源时为空."""
+    """只列网站写明的与已证实的; 没有这样的来源时为空. 附赠总集编碟的两碟装不算合集, 它查实的收录照样列."""
     if metadata.id is None:
         return None
     links = (await repo.compilation_view(metadata.id)).sources

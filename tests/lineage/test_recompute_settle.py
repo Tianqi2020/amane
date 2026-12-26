@@ -183,3 +183,32 @@ async def test_an_old_row_without_any_reason_is_left_alone(tmp_path: Path) -> No
         assert await _after(store) == before
     finally:
         await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("queued", "status"),
+    [
+        (set(), "same"),  # 重做过、比完保留原图: 这次采用没再排
+        ({"thumb_urls"}, "differs"),
+        (None, "differs"),  # 这次没核对图片
+    ],
+)
+async def test_settle_waits_only_for_queued_image_redo(tmp_path: Path, queued: set[str] | None, status: str) -> None:
+    store = LineageStore(tmp_path / "lineage.db")
+    cover = "https://example.com/a.jpg"
+    try:
+        detail = {"thumb_urls": {"stored": cover, "candidate": "https://example.com/b.jpg"}}
+        cmp = store_api.Comparison(status="differs", changed=["thumb_urls"], detail=detail)
+        row = store_api.result_row(
+            run_id="r", metadata_id=1, number="AAA-001", variant="", status="differs", comparison=cmp
+        )
+        await store_api.save_results(store, [row])
+
+        await settle_adopted(store, Metadata(id=1, number="AAA-001", thumb_urls=[cover]), images_queued=queued)
+
+        (saved,) = await ao.current_rows(await store.connection(), store_api.RESULTS)
+        assert saved["status"] == status
+        assert ("等重做图片" in saved["note"]) is (status == "differs")
+    finally:
+        await store.close()

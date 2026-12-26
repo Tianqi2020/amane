@@ -1062,7 +1062,7 @@ function TitleDetailPage() {
       <FilmDetailTabs
         metadataId={id}
         sources={
-          item.compilation != null ? (
+          item.compilation != null || (data.contains ?? 0) > 0 ? (
             <CompilationSources
               metadataId={id}
               runtime={item.runtime}
@@ -1070,7 +1070,7 @@ function TitleDetailPage() {
             />
           ) : null
         }
-        sourceCount={item.compilation?.total ?? 0}
+        sourceCount={item.compilation?.total ?? data.contains ?? 0}
         containers={(data.contained_in ?? 0) > 0 ? <CompilationContainers metadataId={id} /> : null}
         containerCount={data.contained_in ?? 0}
         playback={

@@ -231,6 +231,8 @@ class MetadataDetailResponse(BaseModel):
     series_id: int | None = None
     contained_in: int = 0
     """(fork) 收录了这部片的合集数; 名单见 ``GET /compilations/movie/{id}``."""
+    contains: int = 0
+    """(fork) 这部片收录名单的条数 (不含可能的, 含用户去掉的): 不记成合集的片 (附赠总集编碟) 也可能有."""
 
 
 class MergeRequest(BaseModel):
