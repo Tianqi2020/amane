@@ -13,7 +13,7 @@ import pytest
 from amane.aggregate.unmask import FieldUnmask
 from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, MetadataActor, TaskType
 from amane.enums import MetadataField
-from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
+from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, actor_targets, movie_targets
 from amane.lineage import append_only as ao
@@ -259,9 +259,9 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
         rerun = FacetRuleRerun(repo, lambda: lineage, changes)
         picked: list[int] = []
 
-        async def note(rule_ids: object, actor_ids: list[int]) -> int:
+        async def note(rule_ids: object, actor_ids: list[int]) -> _ActorStep:
             picked.extend(actor_ids)
-            return 1
+            return _ActorStep(blocks=True, group_id=1)
 
         rerun._queue_actors = note  # type: ignore[method-assign, assignment]
         await rerun._advance_actors(lineage, changes)
