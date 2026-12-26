@@ -38,7 +38,7 @@ import {
   type LibraryFormState,
 } from "@/components/library/library-form";
 import { LibraryMediaTable } from "@/components/library/library-media-table";
-import { useResettingState } from "@/hooks/use-resetting-state";
+import { useSearchInput } from "@/hooks/use-search-input";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { extractErrorMessage } from "@/lib/api-error";
 import { isOneOf } from "@/lib/exhaustive";
@@ -111,7 +111,7 @@ function LibraryDetailPage() {
 
   const [editOpen, setEditOpen] = useState(false);
   const [editForm, setEditForm] = useState<LibraryFormState>(emptyLibraryForm());
-  const [searchInput, setSearchInput] = useResettingState(() => search.q ?? "", search.q);
+  const [searchInput, setSearchInput] = useSearchInput(search.q);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -168,7 +168,9 @@ function LibraryDetailPage() {
     setSearchInput(value);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
-      void routeNavigate({ search: (prev) => ({ ...prev, q: value || undefined, page: 1 }) });
+      void routeNavigate({
+        search: (prev) => ({ ...prev, q: value.trim() || undefined, page: 1 }),
+      });
     }, 300);
   }
 

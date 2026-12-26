@@ -1076,7 +1076,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.JAV321: {"rate_limit": 0.2},
     # (fork) jptt 直连可达 (无质询、无年龄确认、不用登录), 只在封面都没下到时请求, 一部片 1 次请求, 约每 5 秒一次.
     SiteName.JPTT: {"use_proxy": False, "rate_limit": 0.2},
-    # (fork) sod_select 要日本出口 (2026-12-18 实测走 127.0.0.1:1082 日本出口返回 200): 不设 use_proxy / proxy, 与 dmm / surugaya 一样走全局代理; 站点配了出口列表时只用日本出口; 约每 5 秒一次 (详情页逐个核对品番, 一部片最多 6 次请求).
+    # (fork) sod_select 要日本出口 (2026-12-18 实测走 127.0.0.1:1082 日本出口返回 200): 不设 use_proxy / proxy, 与 dmm / surugaya 一样走全局代理; 站点配了出口列表时只用日本出口; 约每 5 秒一次 (详情页逐个核对品番, 先按片名搜, 搜不到退回番号, 一部片最多 10 次请求).
     SiteName.SOD_SELECT: {"rate_limit": 0.2, "exit_region": "jp"},
     # (fork) HMV 来源: HMV 是零售站, 覆盖低、只当最低优先级的兜底 (用户 12-15 定): 默认按需抓取 (第三段, 前面的来源缺字段才请求, 不是每部都请求), 每 2 秒一次.
     SiteName.HMV: {"rate_limit": 0.5, "on_demand": True},

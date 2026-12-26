@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from .. import failures
 from ..utils.path import is_descendant, path_key
+from ..utils.settle import write_in_thread
 from ..utils.threads import in_thread
 from . import fsops, op_intents
 from .recycle import (
@@ -354,7 +355,7 @@ def _restore_one(library_root: Path, item: RestoreItem, batch: TrashBatch) -> tu
     return RestoreResult(batch=item.batch, path=item.path, outcome=RestoreOutcome.RESTORED), source
 
 
-@in_thread
+@write_in_thread
 def restore_from_trash(library_root: Path, items: Sequence[RestoreItem], batch: TrashBatch) -> list[RestoreResult]:
     """逐条还原. 原位置已有文件时先挪进 ``batch`` (类型应为还原), 因此还原可撤销.
 

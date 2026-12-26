@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "./support/fixtures";
-import { facetId, movie, seriesNumbers, shelfMovies } from "./support/manifest";
+import { facetId, movie, seriesNumbers, shelfPageLength } from "./support/manifest";
 import { settle, shownNumbers } from "./support/page";
 import { toSearch } from "./support/search";
 
@@ -17,11 +17,11 @@ const cardNumbers = (page: Page) =>
 
 test("搜番号只剩那一部, 清空后恢复", async ({ page, manifest }) => {
   await page.goto("/meta?view=list");
-  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfPageLength(manifest));
   await searchBox(page).fill("abc-005");
   await expect.poll(() => shownNumbers(page)).toEqual(["ABC-005"]);
   await searchBox(page).fill("");
-  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfPageLength(manifest));
 });
 
 test("收藏按钮: 影片与系列都只剩收藏的, 海报与列表一致, 再按恢复", async ({ page, manifest }) => {
@@ -46,7 +46,7 @@ test("收藏按钮: 影片与系列都只剩收藏的, 海报与列表一致, �
 
   await page.getByRole("tab", { name: "影片" }).click();
   await toggle.first().click();
-  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfPageLength(manifest));
 });
 
 test("在详情页收藏后, 片库的收藏里能看到; 取消后消失", async ({ page, manifest }) => {
@@ -57,13 +57,17 @@ test("在详情页收藏后, 片库的收藏里能看到; 取消后消失", asyn
     await settle(page);
     return await shownNumbers(page);
   };
-  await page.goto(`/meta/${target.id}`);
-  await star.click();
-  await settle(page);
+  // 点完马上换页会把还没发完的请求打断: 等存好再走.
+  const toggle = async () => {
+    await page.goto(`/meta/${target.id}`);
+    const saved = page.waitForResponse((r) => r.request().method() !== "GET");
+    await star.click();
+    expect((await saved).ok()).toBe(true);
+    await settle(page);
+  };
+  await toggle();
   expect(await favorites()).toContain(target.number);
-  await page.goto(`/meta/${target.id}`);
-  await star.click();
-  await settle(page);
+  await toggle();
   expect(await favorites()).not.toContain(target.number);
 });
 

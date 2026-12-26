@@ -40,6 +40,7 @@ from ..models import (
     to_media_file_response,
 )
 from ..support.metadata_filters import require_known_definition
+from ..support.search_text import SearchText
 
 if TYPE_CHECKING:
     from ...app.runtime import AppRuntime
@@ -70,7 +71,7 @@ async def _phase_responses(repo: Repository, items: Sequence[MediaFile]) -> list
 async def list_media(
     repo: RepoDep,
     status: Annotated[MediaFileStatus | None, Query(description="Filter by media file status")] = None,
-    search: Annotated[str | None, Query(description="Search by path or number")] = None,
+    search: Annotated[SearchText, Query(description="Search by path or number")] = None,
     library_id: Annotated[int | None, Query(description="Filter by owning library")] = None,
     has_subtitle: Annotated[bool | None, Query(description="Filter by subtitle marker")] = None,
     mosaic: Annotated[Mosaic | None, Query(description="Filter by mosaic marker")] = None,

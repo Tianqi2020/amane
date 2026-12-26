@@ -5,16 +5,21 @@
 
 只在现算的哈希第一层里一份都没有时才换 (有就照记原样): 来源库清理靠第二层哈希判断快照是否在用, 换只会让更多真正在用的快照
 被认出来, 不会让原来认得出的变成认不出.
+
+取值行还有第二条路 (``FirstLayer.replacement``): 沿用上一条判定抄下来的哈希可能按现在的 ``raw`` 已经算不出了 (重新解析换过 ``raw``),
+按内容认不出时按值在该站的快照里找; 找不到的保持原样, 自检列出 (``missing_snapshot``).
 """
 
 from __future__ import annotations
 
+import json
 import operator
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from ..crawlers.models import normalize_score
 from ..db.raw_archive import comparable_payload, payload_sha256
 
 if TYPE_CHECKING:
@@ -69,12 +74,69 @@ class FirstLayer:
     """第一层有这个站的快照、却没有一份对得上的 ``raw`` 键."""
     resolved: dict[str, str] = field(default_factory=dict)
     """``raw`` 键 -> 第二层该记的哈希 (第一层认得出的)."""
+    versions: dict[str, list[SnapshotVersion]] = field(default_factory=dict)
+    """第一层的全部快照行, 按站点键; 每站当前的在前, 再按新旧."""
+
+    def replacement(self, row: Mapping[str, Any]) -> str | None:
+        """第二层一行 (取值 / 逐站结论 / 译文记录) 的快照哈希该改记成哪一份; 不用改或找不到对应的为 ``None``.
+
+        写第二层与离线重算判「记录过时」用的是同一个判断, 采用后才能收敛."""
+        sha = row.get("payload_sha256")
+        if sha is None:
+            return None
+        if sha in self.aliases:
+            return self.aliases[sha]
+        if "field" not in row or "value" not in row:  # 逐站结论与译文记录没有可查的值
+            return None
+        if any(v.payload_sha256 == sha for rows in self.versions.values() for v in rows):
+            return None
+        return self._holding(row)
+
+    def _holding(self, row: Mapping[str, Any]) -> str | None:
+        """这一行的值出自的那个站, 哪份快照里有这个值: 当前的先, 旧的后."""
+        group = row.get("item_group")
+        sites = [group] if group in self.versions else str(row.get("source_key") or "").split(",")
+        keys = [key for key in sites if key in self.versions]
+        keys += [k for k in self.versions for site in sites if k not in keys and k.split(":")[0] == site.split(":")[0]]
+        item = json.loads(row["value"])
+        wanted = [item, *([url] if (url := row.get("resource_url")) else [])]
+        candidates = [v for key in keys for v in self.versions[key]]
+        candidates.sort(key=lambda v: v.current, reverse=True)  # 稳定排序: 同样新旧的保持站的先后
+        return next((v.payload_sha256 for v in candidates if _holds(v.payload(), str(row["field"]), wanted)), None)
+
+
+_STILL_KEYS = ("extrafanart", "verified_stills", "scene_images")
+"""快照里装剧照的键."""
+
+
+def snapshot_stills(snapshot: Mapping[str, Any]) -> list[str]:
+    """快照里这个站给的剧照地址."""
+    return [url for key in _STILL_KEYS for url in snapshot.get(key) or ()]
+
+
+def _holds(payload: Mapping[str, Any], name: str, wanted: Sequence[Any]) -> bool:
+    """快照里有没有第二层字段 ``name`` 的这个值 (``wanted``: 库值与它的原始网址)."""
+    if name == "external_ids":
+        have: list[Any] = [payload.get("external_id")]
+    elif name == "source_urls":
+        have = [payload.get("source_url")]
+    elif name == "scores":
+        score = payload.get("score")
+        have = [] if score is None else [normalize_score(score, payload.get("score_max"))]
+    elif name == "extrafanart_urls":
+        have = snapshot_stills(payload)
+    elif name == "actors":
+        have = [a.get("name") if isinstance(a, Mapping) else a for a in payload.get(name) or ()]
+    else:
+        value = payload.get(name)
+        have = value if isinstance(value, list) else [value]
+    return any(item is not None and item in have for item in wanted)
 
 
 def match_snapshots(raw: Mapping[str, Any] | None, versions: Sequence[SnapshotVersion]) -> FirstLayer:
     """``raw`` 逐站认第一层的行; ``versions`` 是这部片在来源库的全部快照行 (含已被取代的)."""
     out = FirstLayer()
-    by_site: dict[str, list[SnapshotVersion]] = {}
+    by_site = out.versions
     for version in sorted(versions, key=lambda v: (v.current, v.id), reverse=True):
         by_site.setdefault(version.site_key, []).append(version)
     for key, snapshot in (raw or {}).items():

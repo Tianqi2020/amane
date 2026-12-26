@@ -26,7 +26,7 @@ from amane.db.models import TaskType
 from amane.db.repository import Repository
 from amane.dependencies.records import Choice, RecordBook
 from amane.dependencies.replacements import OLLAMA
-from amane.llm import service_process
+from amane.llm import local_service, service_process
 from amane.llm.local_service import (
     ErrorCode,
     LocalServiceError,
@@ -38,6 +38,7 @@ from amane.llm.local_service import (
 )
 from amane.llm.service_process import (
     SpawnError,
+    SpawnTimeout,
     build_windows_command_line,
     build_windows_spawn_script,
     listener_pid,
@@ -818,3 +819,36 @@ async def test_forced_kill_rechecks_the_listener_first(
     result = await manager.stop()
     assert not result.ok and "不再强制结束" in result.message
     assert answers(port)
+
+
+def test_windows_spawn_waits_90_seconds_and_tells_a_timeout_apart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.undo()  # 撤掉 _patient_powershell, 看真正的时限
+    waited: list[object] = []
+
+    def slow(*_a: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        waited.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired("powershell", 90)
+
+    monkeypatch.setattr(service_process.subprocess, "run", slow)
+    with pytest.raises(SpawnTimeout):
+        service_process._spawn_windows([sys.executable], {}, tmp_path / "svc.log", None)
+    assert waited == [90]
+
+
+@pytest.mark.asyncio
+async def test_spawn_timeout_still_finds_the_service_that_came_up(
+    manager: LocalServiceManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = local_service._spawn_with_banner
+
+    def late(argv: list[str], env: dict[str, str], log: Path, cwd: Path | None) -> None:
+        real(argv, env, log, cwd)  # 进程起来了, PowerShell 却没来得及返回
+        raise SpawnTimeout("超时")
+
+    monkeypatch.setattr(local_service, "_spawn_with_banner", late)
+
+    result = await manager.start()
+
+    assert result.ok, result.message

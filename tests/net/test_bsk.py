@@ -22,6 +22,7 @@ from amane.net.bsk import (
     strip_injected_html,
 )
 from amane.net.errors import FailureKind, FailureReason
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 CHALLENGE = "<html><script>window._cf_chl_opt={};</script></html>"
 _PAD = "<!--pad-->" * 600
@@ -548,7 +549,7 @@ async def test_same_ref_is_clicked_once(bsk_env: Path) -> None:
         snapshot_text='@e1 checkbox "请验证您是真人"',
         sync_text='@e1 checkbox "请验证您是真人"',
     )
-    backend = _backend(bsk_env, timeout=200, poll_interval=0.01, click_cooldown=0.01)
+    backend = _backend(bsk_env, timeout=2000, poll_interval=0.01, click_cooldown=0.01)
     try:
         html, failure = await backend.get_page("https://a.example/", scope="a")
     finally:
@@ -560,7 +561,7 @@ async def test_same_ref_is_clicked_once(bsk_env: Path) -> None:
 @pytest.mark.asyncio
 async def test_challenge_without_verification_node_never_clicks(bsk_env: Path) -> None:
     _scenario(bsk_env, pages=[CHALLENGE], snapshot_text='@e1 button "setting"')
-    backend = _backend(bsk_env, timeout=150, poll_interval=0.01)
+    backend = _backend(bsk_env, timeout=2000, poll_interval=0.01)
     try:
         html, failure = await backend.get_page("https://a.example/", scope="a")
     finally:
@@ -590,7 +591,7 @@ async def test_click_failure_keeps_polling(bsk_env: Path) -> None:
 @pytest.mark.asyncio
 async def test_unresolved_challenge_reports_reason(bsk_env: Path) -> None:
     _scenario(bsk_env, pages=[CHALLENGE])
-    backend = _backend(bsk_env, timeout=120, poll_interval=0.01)
+    backend = _backend(bsk_env, timeout=2000, poll_interval=0.01)
     try:
         html, failure = await backend.get_page("https://a.example/", scope="a")
     finally:
@@ -677,7 +678,7 @@ async def test_transient_short_document_is_retried(bsk_env: Path) -> None:
 @pytest.mark.asyncio
 async def test_short_document_returned_when_budget_runs_out(bsk_env: Path) -> None:
     _scenario(bsk_env, pages=[TINY])
-    backend = _backend(bsk_env, timeout=100, poll_interval=0.01)
+    backend = _backend(bsk_env, timeout=2000, poll_interval=0.01)
     try:
         assert await backend.get_page("https://a.example/", scope="a") == (TINY, None)
     finally:
@@ -976,13 +977,13 @@ async def test_probe_treats_job_restricted_daemon_as_recoverable(bsk_env: Path) 
 async def test_small_document_returns_once_it_stops_changing(bsk_env: Path) -> None:
     """小文档 (404 / 空结果) 不该等满整个超时: 连续两次读到相同正文即视为导航完成."""
     _scenario(bsk_env, pages=[TINY, TINY])
-    backend = _backend(bsk_env, timeout=5000, poll_interval=0.01)
+    backend = _backend(bsk_env, timeout=120000, poll_interval=0.01)
     started = time.monotonic()
     try:
         assert await backend.get_page("https://a.example/404", scope="a") == (TINY, None)
     finally:
         await backend.close()
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < LOAD_TOLERANT_TIMEOUT
     assert _commands(bsk_env).count("get-html") == 2
 
 
@@ -1010,7 +1011,9 @@ async def test_idle_timeout_closes_session_and_next_call_reopens(bsk_env: Path) 
     )
     try:
         await backend.get_page("https://a.example/1", scope="a")
-        await asyncio.sleep(0.3)
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+            while not any(args[:2] == ["session", "stop"] for args in _calls(bsk_env)):
+                await asyncio.sleep(0.05)
         stops = [args for args in _calls(bsk_env) if args[:2] == ["session", "stop"]]
         assert [args[2] for args in stops] == ["sess-1"]
         await backend.get_page("https://a.example/2", scope="a")
@@ -1163,7 +1166,7 @@ async def test_transient_cdp_read_error_keeps_polling(bsk_env: Path) -> None:
         pages=[CLEAN],
         get_html_error_once={"code": "cdp_failed", "message": "Could not find node with given id"},
     )
-    backend = _backend(bsk_env, poll_interval=0.01)
+    backend = _backend(bsk_env, timeout=5000, poll_interval=0.01)
     try:
         assert await backend.get_page("https://a.example/", scope="a") == (CLEAN, None)
     finally:

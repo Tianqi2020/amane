@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./support/fixtures";
 import { settle } from "./support/page";
+import { toSearch } from "./support/search";
 
 /** UAT · 封面标记: 设置里改显示与否、位置、大小、颜色, 单个还原、全部还原, 片库和演员页跟着变. */
 test.use({ dataGroup: "uat-cover-marks" });
@@ -178,6 +179,8 @@ test("往前、往后改同一处的先后; 刚改完就离开也存得下来", 
   const done = saved(page);
   await page.getByRole("link", { name: "片库" }).first().click();
   await done;
+  // 大片库时默认第一页全是新加的影片, 没有 VR: 只看 VR 的.
+  await page.goto(`/meta${toSearch({ vr: "true" })}`);
   const card = page
     .locator("main a[href^='/meta/']")
     .filter({ has: page.locator('[data-cover-mark="movie.vr"]') })

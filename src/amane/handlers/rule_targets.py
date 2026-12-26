@@ -1,0 +1,166 @@
+"""(fork) 只影响一部分存量的规则登记 (``RuleChange.affected_only``): 各自挑出受影响的影片 / 演员, 自动重跑只算这些, 不整库重算.
+
+挑的时候宁可多几部, 不能漏: 漏掉的不会再有人去算. 说不清影响哪些的登记不要标 ``affected_only``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from typing import TYPE_CHECKING
+
+from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
+from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
+from ..aggregate.engine import ARCHIVE_RESCUE_SITES
+from ..aggregate.identity import is_legacy_mark
+from ..aggregate.stale import IDENTITY_MARK, retry_decision
+from ..crawlers.models import FilmActor, MediaMetadata
+from ..enums import ActorGender
+from ..lineage.store import VALUES
+from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from .conflict_rules import load_actor_identity
+
+if TYPE_CHECKING:
+    from ..db.models import Metadata
+    from ..db.repository import Repository
+    from ..lineage.store import LineageStore
+    from ..sources.store import SourcesStore
+
+__all__ = ["ACTOR_TARGETS", "MOVIE_TARGETS", "OLD_FILM_LIST_CAP", "actor_targets", "movie_targets", "weak_casts"]
+
+OLD_FILM_LIST_CAP = 200
+"""演员页作品表旧的条数上限: 到了这么多又没列全的是被它截断的."""
+_NOT_FRONT_SITES = COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya"}
+"""不算前两段名单来源的站 (兜底站与旧 NFO)."""
+
+
+def _front_casts(raw: Mapping[str, Mapping[str, object]]) -> list[tuple[str, list[FilmActor]]]:
+    """库里快照中前两段来源给的名单; 判成另一部片 / 身份未定的不算."""
+    found: list[tuple[str, list[FilmActor]]] = []
+    for key, snapshot in raw.items():
+        if key.split(":", 1)[0] in _NOT_FRONT_SITES or retry_decision(snapshot) in ("skip", "refetch"):
+            continue
+        try:
+            actors = MediaMetadata.model_validate(dict(snapshot)).actors
+        except ValueError:
+            continue
+        if actors:
+            found.append((key, actors))
+    return found
+
+
+async def weak_casts(repo: Repository, *, asked: bool) -> AsyncIterator[Metadata]:
+    """库里名单支持不足 (``costar_gate.weakly_supported``) 的片. ``asked``: 有没有完整演员表来源的快照 (有的离线重算就用得上, 没有的要联网补问).
+
+    只有一个独立来源组的片原来的缺口规则就管, 不在其内."""
+    async for meta in repo.iter_shared_casts():
+        raw = meta.raw or {}
+        if any(key.split(":", 1)[0] in COMPLETE_CAST_SITES for key in raw) is not asked:
+            continue
+        front = _front_casts(raw)
+        if len({site_group(key) for key, _ in front}) < ACTOR_MIN_INDEPENDENT_SOURCES:
+            continue
+        male = {a.name for _, actors in front for a in actors if a.gender == ActorGender.MALE}
+        current = [
+            FilmActor(name=n, gender=ActorGender.MALE if n in male else ActorGender.UNKNOWN) for n in meta.actors
+        ]
+        if not weakly_supported(front, current, {}):
+            continue  # 查演员库只会把更多写法认成同一人, 按字面都不缺的不用查
+        names = {a.name for _, actors in front for a in actors} | set(meta.actors)
+        identity = await load_actor_identity(repo, names, number=meta.number)
+        if weakly_supported(front, current, identity):
+            yield meta
+
+
+async def _weak_casts_asked(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """没问过完整演员表来源的由联网补问 (``RuleChange.refetch_weak``) 处理, 那次刮削本来就按新规则算."""
+    return {meta.id async for meta in weak_casts(repo, asked=True) if meta.id is not None}
+
+
+async def _costar_pages(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    return set(await repo.costar_affected_ids())
+
+
+async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """第二层现行取值记的快照在来源库里找不到的, 与海报没认出来源的片."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    known = await sources.movie_snapshot_hashes()
+    conn = await lineage.connection()
+    async with conn.execute(
+        f"SELECT DISTINCT number, payload_sha256, field = 'poster_urls' AND origin = 'unsourced' FROM {VALUES} "
+        "WHERE superseded_by IS NULL AND (payload_sha256 IS NOT NULL OR origin = 'unsourced')"
+    ) as cursor:
+        found = {
+            str(number)
+            for number, sha, poster in await cursor.fetchall()
+            if poster or (sha is not None and sha not in known)
+        }
+    return await _films_numbered(repo, found)
+
+
+async def _films_numbered(repo: Repository, found: Collection[str]) -> set[int]:
+    """第二层按番号记, 换成没弃置的影片 id."""
+    numbers = await repo.get_metadata_numbers(sorted(await repo.live_metadata_ids()))
+    return {metadata_id for metadata_id, number in numbers.items() if number in found}
+
+
+async def _duga_compared(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 或被判成不是同一张."""
+    conn = await lineage.connection()
+    async with conn.execute(
+        f"SELECT DISTINCT number FROM {VALUES} WHERE superseded_by IS NULL AND field = 'thumb_urls' "
+        "AND (instr(steps, ?) > 0 OR instr(steps, ?) > 0)",
+        (USED_NOTE, DIFFERENT_PICTURE_NOTE),
+    ) as cursor:
+        found = {str(number) for (number,) in await cursor.fetchall()}
+    return await _films_numbered(repo, found)
+
+
+async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """有快照带没记理由的旧身份标记 (``identity.is_legacy_mark``) 的片."""
+    return {
+        metadata_id
+        async for metadata_id, raw in repo.iter_identity_marked_raws()
+        if any(isinstance(snap, Mapping) and is_legacy_mark(snap.get(IDENTITY_MARK)) for snap in raw.values())
+    }
+
+
+async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki", "avwiki_perfect"], OLD_FILM_LIST_CAP))
+
+
+async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return await repo.actors_with_contested_ids()
+
+
+MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
+    "PR425-cast2": _costar_pages,
+    "lineage-sources": _unmatched_records,
+    "weak-cast": _weak_casts_asked,
+    "duga-compare": _duga_compared,
+    "legacy-identity-marks": _legacy_marked_films,
+}
+ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
+    "actor-films-cap": _truncated_films,
+    "PR429-actor-shared-id": _contested_ids,
+}
+
+
+async def movie_targets(
+    rule_ids: Collection[str], repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+) -> set[int]:
+    """这几条影片登记影响的影片 id (可能含暂停处理的, 重算任务自己会跳过)."""
+    if unknown := set(rule_ids) - MOVIE_TARGETS.keys():
+        raise ValueError(f"这些登记没有写怎么挑受影响的影片: {'、'.join(sorted(unknown))}")
+    found: set[int] = set()
+    for rule_id in rule_ids:
+        found |= await MOVIE_TARGETS[rule_id](repo, lineage, sources)
+    return found
+
+
+async def actor_targets(rule_ids: Collection[str], repo: Repository, actor_ids: Sequence[int]) -> list[int]:
+    """``actor_ids`` 里受这几条演员登记影响的, 保持次序."""
+    found: set[int] = set()
+    for rule_id in rule_ids:
+        found |= await ACTOR_TARGETS[rule_id](repo, actor_ids)
+    return [i for i in actor_ids if i in found]

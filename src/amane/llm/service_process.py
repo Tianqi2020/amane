@@ -33,7 +33,7 @@ _AF_INET6 = 23
 _TCP_TABLE_OWNER_PID_LISTENER = 3
 _ERROR_INSUFFICIENT_BUFFER = 122
 _TASKKILL_TIMEOUT_SECONDS = 20.0
-_SPAWN_TIMEOUT_SECONDS = 30.0
+_SPAWN_TIMEOUT_SECONDS = 90.0  # (fork) 电脑忙时 PowerShell 首次启动能超过 30 秒
 _WMI_RETURN_CODES = {
     2: "拒绝访问 (返回码 2)",
     3: "权限不足 (返回码 3)",
@@ -45,6 +45,10 @@ _WMI_RETURN_CODES = {
 
 class SpawnError(OSError):
     """进程没起来 (参数不合法, 系统拒绝, WMI 报错)."""
+
+
+class SpawnTimeout(SpawnError):
+    """(fork) PowerShell 超时被结束: 进程由 WMI 创建, 可能已经起来了, 不在被结束的那棵树里."""
 
 
 @dataclass(frozen=True)
@@ -425,7 +429,9 @@ def _spawn_windows(argv: Sequence[str], env: Mapping[str, str], log_path: Path, 
             creationflags=_CREATE_NO_WINDOW,
             stdin=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:  # (fork) 原话里带整段编码过的脚本, 不照抄
+        raise SpawnTimeout(f"调用 PowerShell 超过 {_SPAWN_TIMEOUT_SECONDS:g} 秒没有返回") from None
+    except OSError as exc:
         raise SpawnError(f"调用 PowerShell 失败: {exc}") from exc
     text = done.stdout.decode("utf-8-sig", errors="replace").strip()
     try:

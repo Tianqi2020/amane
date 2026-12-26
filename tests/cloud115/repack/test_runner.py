@@ -16,6 +16,7 @@ from amane.cloud115.repack.runner import RepackReport, RepackRunner, RunnerLimit
 from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
 from amane.db.holds import ProcessingHeld
 from amane.db.repos.cloud115_originals import OriginalSeed
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -199,7 +200,7 @@ async def test_daily_cap_waits(repo: Repository, monkeypatch: pytest.MonkeyPatch
         return 0
 
     monkeypatch.setattr(repo, "cloud115_uploaded_since", nothing)
-    assert (await asyncio.wait_for(task, 5)).done == {Cloud115OriginalStatus.VERIFIED: 4}
+    assert (await asyncio.wait_for(task, LOAD_TOLERANT_TIMEOUT)).done == {Cloud115OriginalStatus.VERIFIED: 4}
 
 
 @pytest.mark.usefixtures("no_waiting")

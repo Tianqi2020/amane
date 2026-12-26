@@ -69,7 +69,7 @@ export function BrowseFacetPicker({
   const facets = useInfiniteQuery({
     ...listFacetsInfiniteOptions({
       path: { kind: kind ?? "tag" },
-      query: { search: debouncedTerm || undefined, limit: PICKER_LIMIT },
+      query: { search: debouncedTerm.trim() || undefined, limit: PICKER_LIMIT },
     }),
     enabled: kind !== undefined && open && settled,
     initialPageParam: 0,

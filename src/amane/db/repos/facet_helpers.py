@@ -5,7 +5,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import structlog
 from sqlalchemy import and_, bindparam, distinct, exists, literal, tuple_, update
@@ -28,6 +28,8 @@ from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import has_han_or_kana, is_placeholder_name
 from ...utils.name_key import match_key as compute_match_key
+from ...utils.name_variant_key import same_only_by_phrase
+from .. import rules_cache  # (fork)
 from ..actor_lookup import (
     RELINK_NAMES_KEY,
     generic_witness,
@@ -959,20 +961,32 @@ def _is_in_place_rename(
     )
 
 
-async def load_all_rules(session: AsyncSession) -> dict[FacetKind, dict[str, RuleEntry]]:
-    """全表读取治理规则.
+async def load_all_rules(session: AsyncSession) -> RulesByKind:
+    """全表读取治理规则; 返回值只读.
 
     只有批量治理 (改名 / 合并 / 删除) 用它: 它们要按任意旧名反查入边, 候选名无法预先枚举.
     刮削取值走 ``load_rules_for_names`` (只查候选名); 条目写入仍读全表, 那里要判解析后的展示名, 候选名无法预先枚举.
     """
+    return await rules_cache.cached_rules(session, _read_all_rules)  # (fork) 规则没变时不重读
+
+
+async def _read_all_rules(session: AsyncSession) -> RulesByKind:
     out = empty_rules_by_kind()
     stored: list[tuple[FacetKind, str, FacetRuleAction, str | None]] = []
     brand_ids: dict[tuple[FacetKind, str], tuple[list[int], bool]] = {}
-    for row in (await session.exec(select(FacetRule))).all():
-        kind = row.kind if isinstance(row.kind, FacetKind) else FacetKind(row.kind)
-        stored.append((kind, row.source_name, row.action, row.target_name))
-        if ids := _brand_ids_of(row):
-            brand_ids[kind, row.source_name] = ids, bool((row.evidence or {}).get("ids_only"))
+    stmt = select(  # (fork) 只取要用的列, 不建 ORM 对象
+        col(FacetRule.kind),
+        col(FacetRule.source_name),
+        col(FacetRule.action),
+        col(FacetRule.target_name),
+    ).add_columns(
+        col(FacetRule.origin),
+        col(FacetRule.evidence),
+    )
+    for kind, source_name, action, target_name, origin, evidence in (await session.exec(cast("Any", stmt))).all():
+        stored.append((kind, source_name, action, target_name))
+        if ids := _brand_ids_of(origin, kind, evidence):
+            brand_ids[kind, source_name] = ids, bool((evidence or {}).get("ids_only"))
     # 目标行的 action 从同一份结果里取, 与定向读取的外连接一致: 两条路径产出同一份 RuleEntry.
     action_of = {(kind, name): action for kind, name, action, _ in stored}
     rows: list[RuleRow] = [
@@ -986,11 +1000,11 @@ async def load_all_rules(session: AsyncSession) -> dict[FacetKind, dict[str, Rul
     return out
 
 
-def _brand_ids_of(rule: FacetRule) -> list[int]:
+def _brand_ids_of(origin: FacetRuleOrigin, kind: FacetKind, evidence: dict[str, Any] | None) -> list[int]:
     """名字级自动规则的依据里记的 r18dev 牌子编号 (只有片商 / 发行商的自动规则有)."""
-    if rule.origin != FacetRuleOrigin.R18DEV or rule.kind not in BRAND_ID_KEYS:
+    if origin != FacetRuleOrigin.R18DEV or kind not in BRAND_ID_KEYS:
         return []
-    ids = (rule.evidence or {}).get("ids")
+    ids = (evidence or {}).get("ids")
     return [i for i in ids if isinstance(i, int)] if isinstance(ids, list) else []
 
 
@@ -1031,7 +1045,7 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
         for row_kind, rules in rules_from_rows(rows).items():
             out[row_kind].update(rules)
         for rule, _target_action in hits:
-            if ids := _brand_ids_of(rule):
+            if ids := _brand_ids_of(rule.origin, rule.kind, rule.evidence):
                 ids_only = bool((rule.evidence or {}).get("ids_only"))
                 _attach_brand_ids(out, rule.kind, rule.source_name, ids, ids_only)
     return await add_manual_key_rules(session, out, names)  # (fork) 手动规则按比对键也认 (db/repos/manual_rules.py)
@@ -1084,6 +1098,7 @@ async def _existing_entity_lookup(
         rows = [row for row in rows if prefer(row[1])]
     if only is not None:
         rows = [row for row in rows if only(row[1])]
+    rows = [row for row in rows if not same_only_by_phrase(value, row[1])]  # (fork) 「仲介」不归到「中介」
     if not rows:
         return value, False
     if len(rows) == 1:
@@ -1307,6 +1322,23 @@ async def _get_facet_rule(session: AsyncSession, kind: FacetKind, source_name: s
     ).first()
 
 
+def _rule_origin(rule: FacetRule | None) -> dict[str, Any]:
+    """(fork) 记进 ``RuleChange`` 的改前出处, 撤销时原样放回."""
+    if rule is None:
+        return {}
+    return {"before_origin": rule.origin, "before_evidence": rule.evidence, "before_source_key": rule.source_key}
+
+
+def _restore_origin(rule: FacetRule, change: RuleChange) -> bool:
+    """(fork) 合并把自动规则改成了手动时放回原来的出处与依据; 出处没变的 (只改指) 不动, 依据可能已被自动同步更新.
+    旧记录没记出处. 返回改没改."""
+    if change.before_origin is None or change.before_origin == rule.origin:
+        return False
+    rule.origin = change.before_origin
+    rule.evidence, rule.source_key = change.before_evidence, change.before_source_key
+    return True
+
+
 async def _set_facet_rule(
     session: AsyncSession,
     kind: FacetKind,
@@ -1326,6 +1358,7 @@ async def _set_facet_rule(
                 source_name=source_name,
                 before_action=existing.action if existing else None,
                 before_target=existing.target_name if existing else None,
+                **_rule_origin(existing),
                 after_action=action,
                 after_target=target_name,
             )
@@ -1386,7 +1419,12 @@ async def _upsert_alias(
         if existing is not None:
             if journal is not None:
                 journal.append(
-                    RuleChange(source_name=source, before_action=existing.action, before_target=existing.target_name)
+                    RuleChange(
+                        source_name=source,
+                        before_action=existing.action,
+                        before_target=existing.target_name,
+                        **_rule_origin(existing),
+                    )
                 )
             await session.delete(existing)
             await session.flush()
@@ -1408,6 +1446,7 @@ async def _upsert_alias(
                             source_name=rule.source_name,
                             before_action=rule.action,
                             before_target=rule.target_name,
+                            **_rule_origin(rule),
                             after_action=FacetRuleAction.ALIAS,
                             after_target=target,
                         )
@@ -1438,6 +1477,7 @@ async def _upsert_alias(
                     source_name=rule.source_name,
                     before_action=rule.action,
                     before_target=rule.target_name,
+                    **_rule_origin(rule),
                     after_action=None if rule.source_name == final_target else FacetRuleAction.ALIAS,
                     after_target=None if rule.source_name == final_target else final_target,
                 )
@@ -1482,6 +1522,7 @@ async def _upsert_block(
                     source_name=rule.source_name,
                     before_action=rule.action,
                     before_target=rule.target_name,
+                    **_rule_origin(rule),
                     after_action=FacetRuleAction.BLOCK,
                 )
             )
@@ -1835,14 +1876,37 @@ async def add_actor_aliases(session: AsyncSession, actor: Actor, names: Sequence
 
 
 async def replace_actor_aliases(session: AsyncSession, actor: Actor, names: Sequence[str]) -> None:
-    """整表替换别名行 (保序写入 position); 不动 person 字段."""
+    """整表替换别名行 (保序写入 position); 不动 person 字段. (fork) 结果与现有行一样时不删不插, 后续动作照记."""
     assert actor.id is not None
-    await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == actor.id))
     session.info.setdefault(PERFORMER_FLAG_PENDING_KEY, set()).add(
         actor.id
     )  # (fork) 提交前记「待重算」 (旧标记留着, 重算覆盖)
+    if (kept := await _unchanged_aliases(session, actor, names)) is not None:  # (fork)
+        if kept:
+            session.info.setdefault(RELINK_NAMES_KEY, set()).update(kept)
+        await session.flush()
+        return
+    await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == actor.id))
     await session.flush()
     await add_actor_aliases(session, actor, names)
+
+
+async def _unchanged_aliases(session: AsyncSession, actor: Actor, names: Sequence[str]) -> list[str] | None:  # (fork)
+    """按 ``names`` 重写出来的别名行与现有行 (名字、顺序、比对键) 完全一样时返回这些名字, 否则 None."""
+    stmt = (
+        select(col(ActorAlias.name), col(ActorAlias.position), col(ActorAlias.match_key))
+        .where(col(ActorAlias.actor_id) == actor.id)
+        .order_by(col(ActorAlias.position), col(ActorAlias.id))
+    )
+    existing = [tuple(row) for row in (await session.exec(stmt)).all()]
+    candidates = _normalize_alias_names(names, actor.name)
+    # 先比写法再查异性同键: 写法本来就不同的走整表重写, 不在这里多查一遍.
+    if [row[0] for row in existing] != candidates:
+        return None
+    wanted = await _drop_opposite_gender_aliases(session, actor, candidates)
+    if existing != [(name, position, compute_match_key(name)) for position, name in enumerate(wanted)]:
+        return None
+    return wanted
 
 
 async def add_one_actor_alias(session: AsyncSession, actor: Actor, name: str) -> bool:
@@ -2371,14 +2435,17 @@ async def revert_rule_changes(session: AsyncSession, kind: FacetKind, changes: S
         state[change.source_name] = (
             None if change.before_action is None else (change.before_action, change.before_target)
         )
+    first = {change.source_name: change for change in reversed(changes)}  # (fork) 每条规则最早那次的改前
     for name, final in state.items():
         row = rows.get(name)
         if final is None:
             if row is not None:
                 await session.delete(row)
         elif row is None:
-            session.add(FacetRule(kind=kind, source_name=name, action=final[0], target_name=final[1]))
-        elif (row.action, row.target_name) != final:
+            row = FacetRule(kind=kind, source_name=name, action=final[0], target_name=final[1])
+            _restore_origin(row, first[name])
+            session.add(row)
+        elif _restore_origin(row, first[name]) or (row.action, row.target_name) != final:
             row.action, row.target_name, row.updated_at = final[0], final[1], _utcnow()
             session.add(row)
     await session.flush()

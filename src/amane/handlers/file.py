@@ -99,6 +99,7 @@ from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
 from ..sources.resource_context import resource_context, sites_from_raw
 from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
+from ..utils.settle import settle_before_cancel, write_in_thread
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
 from ._common import (
     LibraryTaskLocks,
@@ -217,7 +218,7 @@ class IntentOutcome(StrEnum):
     """暂时无法判定 (库根不可达、两边内容对不上、提交出错): 记录保留, 下次再对账."""
 
 
-@in_thread
+@write_in_thread
 def _unlink_quiet(path: Path) -> None:
     with suppress(OSError):
         path.unlink(missing_ok=True)
@@ -636,7 +637,7 @@ async def reconcile_organize_intent(
         if is_move:
             # 与 staged_move 一致直接删源, 不经 fsops.remove: 账本里这次挪动已是一条 MOVE, 再记一条保全会让撤回多留一份.
             try:
-                await asyncio.to_thread(source.unlink)
+                await settle_before_cancel(asyncio.to_thread(source.unlink))
             except OSError as exc:
                 failures.item(
                     "organize_intent",
@@ -656,12 +657,14 @@ async def reconcile_organize_intent(
                 number=media.number,
                 library_id=intent.dest_library_id,
             ):
-                await asyncio.to_thread(
-                    outputs.record_move,
-                    source,
-                    dest,
-                    library_root=Path(intent.library_root),
-                    note="启动对账: 补删源文件",
+                await settle_before_cancel(
+                    asyncio.to_thread(
+                        outputs.record_move,
+                        source,
+                        dest,
+                        library_root=Path(intent.library_root),
+                        note="启动对账: 补删源文件",
+                    )
                 )
     # 先标「附属文件待补」再提交路径: 提交写库期间被取消 (run_uncancellable 让提交做完再抛取消) 或进程被杀时,
     # 记录已是 sidecars_pending, 下次对账走待补分支照样排补写; 反过来顺序则会停在 move,

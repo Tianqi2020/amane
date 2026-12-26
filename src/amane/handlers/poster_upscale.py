@@ -54,6 +54,7 @@ from ..organize import normalize_link_template, resolve_companion_paths
 from ..parsing import parse_file_info
 from ..sr import run_SR
 from ..sr.gpu_guard import GpuGate, HttpOllamaApi, OllamaApi
+from ..utils.settle import write_in_thread
 from ..utils.threads import in_thread
 from ._common import LibraryTaskLocks, sync_effective_definition
 from .file import LibraryImagePlacer, PlaceResult
@@ -208,7 +209,7 @@ async def find_pending_posters(
     return list(by_url.values())
 
 
-@in_thread
+@write_in_thread
 def _place_poster(
     source: Path,
     target: Path,

@@ -30,7 +30,15 @@ from ..llm.failures import TranslationFailureKind, classify_exception, collect_f
 from ..llm.protocol import OverviewTranslator
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import protect, unromanized_glossary
-from ..llm.translation_check import CHECK_PREFIX, check_translation, issue_summary, japanese_sentences, severity
+from ..llm.translation_check import (
+    CHECK_PREFIX,
+    check_translation,
+    issue_summary,
+    japanese_sentences,
+    opening_readings,
+    restore_reading,
+    severity,
+)
 from ..llm.translator import asking_from
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
@@ -356,6 +364,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             translated_at=datetime.now(UTC),
             attempts=0,
         )
+        terms: tuple[list[str], list[str], list[str]] = ([], [], [])
         if source.kind == "manual":
             # 用户手写并加锁的文字不翻译 (锁只防重刮覆盖原文, 不挡翻译; 手写的是例外), 记为 skipped 不再算待翻译.
             record.source_lang = source.lang
@@ -377,8 +386,14 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     result=result,
                     terms=terms,
                 )
+            # (fork) 重试用尽读音还是被改写: 程序换回原文读音
+            last = retried >= MAX_QUALITY_RETRIES
             if record.status is OverviewTranslationStatus.OK and record.translated_text:
-                issues = check_translation(record.translated_text, source.text, target, terms[0])
+                if last:
+                    record.translated_text = (
+                        restore_reading(record.translated_text, source.text) or record.translated_text
+                    )
+                issues = check_translation(record.translated_text, source.text, target, terms[0], bio=True)
                 record.error_kind = issue_summary(issues)
                 if issues:
                     flawed.append(actor_id)
@@ -388,8 +403,11 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     and current_row.status is OverviewTranslationStatus.OK
                     and current_row.translated_text
                 ):
-                    old = check_translation(current_row.translated_text, source.text, target, terms[0])
+                    old = check_translation(current_row.translated_text, source.text, target, terms[0], bio=True)
                     if severity(old) <= severity(issues):  # 取毛病最少的一次
+                        if last and await self._restore_kept(actor_id, source.text, current_row, target, terms[0]):
+                            result.translated += 1
+                            return True
                         if old:
                             await self._repo.note_overview_translation_failure(
                                 actor_id, source_hash=record.source_hash, error_kind=str(issue_summary(old))
@@ -407,6 +425,11 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             # 旧的坏译文要强制重译成功才会更新.
             if retried or (current_row.error_kind or "").startswith(CHECK_PREFIX):
                 flawed.append(actor_id)  # (fork) 旧译文本来就有毛病: 排队再试
+            if retried >= MAX_QUALITY_RETRIES and await self._restore_kept(
+                actor_id, source.text, current_row, target, terms[0]
+            ):
+                result.translated += 1
+                return True
             noted = await self._repo.note_overview_translation_failure(
                 actor_id, source_hash=record.source_hash, error_kind=str(record.error_kind)
             )
@@ -427,6 +450,23 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 result.skipped += 1
         after = display_overview(actor, record)
         return after != before
+
+    async def _restore_kept(
+        self,
+        actor_id: int,
+        source: str,
+        row: ActorOverviewTranslation,
+        target: Language,
+        required: Sequence[str],
+    ) -> bool:
+        """(fork) 留用的旧译文改写了读音: 换回原文读音存下. 没改写或认不出位置时返回 False, 照原来处理."""
+        restored = restore_reading(row.translated_text or "", source)
+        if restored is None:
+            return False
+        record = ActorOverviewTranslation(**row.model_dump())
+        record.translated_text, record.attempts = restored, 0
+        record.error_kind = issue_summary(check_translation(restored, source, target, required, bio=True))
+        return await self._repo.save_overview_translation(actor_id, expected_overview=source, record=record)
 
     async def _mend_japanese(
         self, record: ActorOverviewTranslation, text: str, translator: OverviewTranslator, target: Language
@@ -475,7 +515,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         status_code: int | None = None
         translated: str | None = None
         required, aliases, glossary = terms
-        guarded = protect(source.text, required, aliases)
+        guarded = protect(source.text, required, aliases, droppable=opening_readings(source.text))
         roles = assign_roles(guarded.terms, (*required, *aliases))
         with collect_failures() as recorder:
             for attempt in (1, 2):

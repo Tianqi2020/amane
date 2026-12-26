@@ -4,7 +4,8 @@ from collections import defaultdict
 
 import pytest
 
-from amane.aggregate import aggregate, build_graph, execute_graph
+from amane.aggregate import aggregate, build_graph, cache_only_sites, execute_graph, rejudge_identity_marks
+from amane.aggregate.stale import StalePlan, merge_raw_keep_stale
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import MetadataField, SiteName
 from tests.aggregate.test_engine import MockCrawler
@@ -474,6 +475,106 @@ class TestOfflineRejudgeRescueSites:
         assert released.usable.get("avwiki") is not None and "avwiki" not in released.excluded
         judged = await run(tainted, True)
         assert judged.usable.get("avwiki") is not None and "avwiki" not in judged.excluded
+
+
+class TestLegacyIdentityMarks:
+    """(fork) 没有 ``reason`` 的旧格式身份标记: 离线重判时一律重判一次, 第三段有没有请求那个站都一样."""
+
+    @staticmethod
+    def _film(**kw: object) -> MediaMetadata:
+        base: dict[str, object] = {
+            "number": "ABC-001",
+            "title": "ある晴れた日の長い散歩道を歩く記録",
+            "release": "2022-01-04",
+            "runtime": 120,
+            "actors": ["山田花子"],
+            "plot": "散歩の記録",
+            "poster_urls": ["http://x/p.jpg"],
+            "thumb_urls": ["http://x/t.jpg"],
+            "extrafanart": ["http://x/e.jpg"],
+        }
+        return MediaMetadata.model_validate({**base, **kw})
+
+    @staticmethod
+    def _mark(**kw: object) -> dict:
+        return {
+            "state": "excluded",
+            "at": "2026-12-15T00:00:00+00:00",
+            "site": "avbase",
+            "conflicts_with": [DMM],
+            "dimensions": ["date"],
+            "main_sites": [DMM],
+            **kw,
+        }
+
+    async def _run(self, cache: dict, *, rejudge: bool = True):
+        data = {site: self._film() for site in (DMM, R18, OFF, "avbase")}
+        crawlers = _crawlers(data)
+        with cache_only_sites(list(crawlers)), rejudge_identity_marks(rejudge):
+            return await aggregate(
+                SearchQuery("ABC-001"), crawlers, _priority([DMM, R18, OFF]), cache=cache, rescue_sites=["avbase"]
+            )
+
+    def _cache(self, mark: dict | None, *, stale: bool = True, **rescue: object) -> dict:
+        cache = {site: self._film().model_dump() for site in (DMM, R18, OFF)}
+        cache["avbase"] = self._film(**rescue).model_dump()
+        if mark is not None:
+            cache["avbase"]["_identity"] = mark
+        if stale:
+            cache["avbase"]["_stale"] = {"at": "2026-12-20T00:00:00+00:00", "reason": "not_fetched"}
+        return cache
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("empty", [{}, {"conflicts_with": [], "dimensions": []}])
+    async def test_same_film_loses_the_mark_and_stays_clean(self, empty: dict) -> None:
+        cache = self._cache(self._mark(**empty), release="2022-01-14")
+        first = await self._run(cache)
+        assert "_identity" not in first.identity_raw["avbase"]
+        assert "avbase" in first.rejudged_keys and first.excluded_sources == []
+        assert first.field_sources["release"] != "avbase"
+        merged = merge_raw_keep_stale(
+            cache,
+            {**first.raw, **first.identity_raw},
+            StalePlan(at="2026-12-26T00:00:00+00:00", rejudged_sites=first.rejudged_keys),
+        )
+        assert "_identity" not in merged["avbase"]
+        second = await self._run(merged)
+        assert "avbase" not in second.identity_raw and "avbase" not in second.rejudged_keys
+        assert second.metadata == first.metadata
+
+    @pytest.mark.asyncio
+    async def test_another_film_gets_a_mark_with_a_reason(self) -> None:
+        cache = self._cache(
+            self._mark(),
+            title="全く別の海辺の旅行を撮った映像その二",
+            release="2019-03-01",
+            runtime=240,
+            actors=["佐藤良子"],
+        )
+        first = await self._run(cache)
+        mark = first.identity_raw["avbase"]["_identity"]
+        assert mark["state"] == "excluded" and mark["reason"] == "rescue_conflict" and mark["comparisons"]
+        merged = merge_raw_keep_stale(
+            cache,
+            {**first.raw, **first.identity_raw},
+            StalePlan(at="2026-12-26T00:00:00+00:00", rejudged_sites=first.rejudged_keys),
+        )
+        second = await self._run(merged)
+        assert "avbase" not in second.identity_raw and "avbase" not in second.raw
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "extra",
+        [{"basis": "user_witness"}, {"reason": "nfo_narrowed"}, {"reason": "rescue_unsure"}],
+    )
+    async def test_marks_with_a_basis_or_reason_are_left_alone(self, extra: dict) -> None:
+        result = await self._run(self._cache(self._mark(**extra)))
+        assert "avbase" not in result.identity_raw and "avbase" not in result.rejudged_keys
+
+    @pytest.mark.asyncio
+    async def test_nothing_happens_without_offline_rejudge(self) -> None:
+        result = await self._run(self._cache(self._mark()), rejudge=False)
+        assert "avbase" not in result.identity_raw and "avbase" not in result.rejudged_keys
 
 
 class TestSeriesGateTrust:

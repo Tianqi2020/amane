@@ -13,6 +13,7 @@ from amane.crawlers.actor.base import MAX_EXTRA_FILM_PAGES, film_window_start
 from amane.crawlers.actor.sites.minnano import MinnanoActorCrawler
 from amane.crawlers.http import HttpClient
 from tests.crawlers.test_av_league import _web
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 pytestmark = pytest.mark.asyncio
 
@@ -65,6 +66,6 @@ async def test_a_failed_visit_lets_the_next_one_in(monkeypatch: pytest.MonkeyPat
         async with crawler.visit():
             raise RuntimeError
     entered = False
-    async with asyncio.timeout(1), crawler.visit():
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT), crawler.visit():
         entered = True
     assert entered

@@ -17,6 +17,19 @@ def _meta(etag: str = "abc") -> RemoteMeta:
     return RemoteMeta(filename="dump.sql.gz", size=100, etag=etag, file_url="https://x/dump.sql.gz")
 
 
+@pytest.fixture(autouse=True)
+def ensured(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """补建索引的调用记录 (不连数据库)."""
+    calls: list[str] = []
+
+    async def _ensure(self):
+        calls.append(self.config.db_name)
+        return []
+
+    monkeypatch.setattr("amane.handlers.r18_import.R18Importer.ensure_indexes", _ensure)
+    return calls
+
+
 @pytest.fixture
 def web_client():
     from unittest.mock import AsyncMock
@@ -34,7 +47,9 @@ class TestR18ImportHandler:
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize("download_url", [None, ""])
-    async def test_empty_download_url_skips_with_success(self, tmp_path, web_client, monkeypatch, download_url):
+    async def test_empty_download_url_skips_with_success(
+        self, tmp_path, web_client, monkeypatch, download_url, ensured
+    ):
         """未配置下载地址 = 不自动导入: 定时任务成功跳过, 不碰 importer 与状态文件."""
         cfg = R18Config(dsn="postgresql://u@h/postgres", download_url=download_url)
         handler = R18ImportHandler(cfg, web_client, tmp_path)
@@ -49,9 +64,10 @@ class TestR18ImportHandler:
         assert result.result is not None
         assert result.result.imported is False
         assert not (tmp_path / "r18_import.json").exists()
+        assert len(ensured) == 1  # 不下载也补建缺的索引
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_successful_import_persists_etag(self, tmp_path, web_client, monkeypatch):
+    async def test_successful_import_persists_etag(self, tmp_path, web_client, monkeypatch, ensured):
         cfg = R18Config(dsn="postgresql://u@h/postgres", download_url="https://x/dump.sql.gz")
         handler = R18ImportHandler(cfg, web_client, tmp_path)
 
@@ -65,12 +81,13 @@ class TestR18ImportHandler:
         assert result.result is not None
         assert result.result.imported is True
         assert result.result.etag == "new-etag"
+        assert ensured == []  # 真导入时导入过程自己建
         # 状态落盘
         state = json.loads(read_text(tmp_path / "r18_import.json"))
         assert state["etag"] == "new-etag"
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_loads_prior_meta_for_comparison(self, tmp_path, web_client, monkeypatch):
+    async def test_loads_prior_meta_for_comparison(self, tmp_path, web_client, monkeypatch, ensured):
         cfg = R18Config(dsn="postgresql://u@h/postgres", download_url="https://x/dump.sql.gz")
         # 预置上次导入的状态
         write_text(tmp_path / "r18_import.json", json.dumps(_meta("old")._asdict()))
@@ -91,6 +108,7 @@ class TestR18ImportHandler:
         assert result.success is True
         assert result.result is not None
         assert result.result.imported is False  # 未变化, 视为跳过
+        assert len(ensured) == 1
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_force_ignores_prior_meta(self, tmp_path, web_client, monkeypatch):

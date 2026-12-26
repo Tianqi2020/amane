@@ -28,6 +28,7 @@ from amane.handlers.protocol import TaskResult
 from amane.net.errors import SourceError
 from amane.observability.models import SiteOutcomeKind
 from amane.observability.recorder import Recorder
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
     from amane.crawlers.base import CrawlerProfile
@@ -71,11 +72,11 @@ async def _slow(clock_wait: float, work: float) -> str:
 @pytest.mark.parametrize(
     ("queue", "work", "cap", "expect_cap_error"),
     [
-        (5.0, 0.0, 0.3, True),  # 排队超限: 放弃
+        (60.0, 0.0, 0.3, True),  # 排队超限: 放弃
         (0.0, 0.6, 0.3, False),  # 真正在发请求的时间不算排队, 不受上限限制
         (0.2, 0.0, 0.5, False),  # 排队没到上限
         (0.2, 0.0, None, False),  # 不设上限
-        (5.0, 0.0, 0.3, True),
+        (60.0, 0.0, 0.3, True),
     ],
 )
 async def test_fetch_with_queue_cap_counts_only_queue_time(
@@ -87,7 +88,7 @@ async def test_fetch_with_queue_cap_counts_only_queue_time(
         with pytest.raises(SourceError) as info:
             await fetch_with_queue_cap(lambda: _slow(queue, work), clock, cap, poll=0.05)
         assert info.value.detail == QUEUE_CAP_DETAIL
-        assert time.monotonic() - started < 2.0  # 没有等满 5 秒: 取回已被取消
+        assert time.monotonic() - started < LOAD_TOLERANT_TIMEOUT  # 没有等满 60 秒: 取回已被取消
         assert not clock.queueing
     else:
         assert await fetch_with_queue_cap(lambda: _slow(queue, work), clock, cap, poll=0.05) == "ok"

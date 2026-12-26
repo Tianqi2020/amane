@@ -33,6 +33,8 @@ export type FacetKind = "studio" | "publisher" | "series" | "tag" | "director" |
 
 export interface Manifest {
   movies: SeedMovie[];
+  /** 大片库另加的影片 (AMANE_E2E_BULK), 不设时为空; 不在 `movies` 里. */
+  bulk: SeedMovie[];
   actors: SeedActor[];
   favorite_series: string[];
   facets: Record<FacetKind, Record<string, number>>;
@@ -80,6 +82,14 @@ export function movie(manifest: Manifest, number: string): SeedMovie {
 /** 片库不加筛选、不搜索时列出的影片: 弃置的不在里面 (搜索或选「已弃置」才列出). */
 export function shelfMovies(manifest: Manifest): SeedMovie[] {
   return manifest.movies.filter((m) => !m.discarded);
+}
+
+/** 片库列表视图默认的每页部数 (src/lib/page-size.ts 的 metaList). */
+export const LIST_PAGE_SIZE = 50;
+
+/** 片库列表视图不加筛选时第一页的行数, 含大片库另加的影片. */
+export function shelfPageLength(manifest: Manifest): number {
+  return Math.min(shelfMovies(manifest).length + manifest.bulk.length, LIST_PAGE_SIZE);
 }
 
 /** 一个系列里的全部番号. */

@@ -28,7 +28,7 @@
 | 旧 NFO 独有的名字之后成了别名 / 实体 / 合并时补挂 (Q185 后续) | `tests/db/test_actor_relink_unlinked.py` | — |
 | (fork) 依赖项 (版本记录与下载 / 检查与自动更新的规则 / 各程序的试运行与退回) | `tests/dependencies/` | `tests/api/test_dependencies.py` 列表、202/404/409/422、日志 |
 | 只留女演员 (名单剔除男演员)、别名与异性演员同键 | `tests/aggregate/test_actors_female_only.py`、`tests/db/test_actor_alias_gender_clash.py` | — |
-| 各站已查、来源没有资料 / 演员站点失败定期重排 | `tests/handlers/test_actor_data_exhausted.py`、`tests/handlers/test_actor_retry.py`、`tests/handlers/test_actor_first_fetch.py` | — |
+| 各站已查、来源没有资料 / 演员站点失败定期重排 | `tests/handlers/test_actor_data_exhausted.py`、`tests/handlers/test_actor_retry.py`、`tests/handlers/test_actor_image_retry.py`、`tests/handlers/test_actor_first_fetch.py` | — |
 | 身份核对补强: unchecked 记待审、性别 / 影片变了排离线重算、影片侧佐证与合并待审、缓存按天数过期 | `tests/handlers/test_actor_identity_recheck.py`、`tests/crawlers/test_actor_film_paging.py` | — |
 | 演员重复核对 (站点 id 判定、合并 / 待审、预演) / 旧 NFO 独有的人不建实体 (Q185) | `tests/aggregate/test_actor_dup.py`、`tests/handlers/test_actor_dup_merge.py`、`tests/db/test_legacy_only_actors_no_entity.py` | — |
 | 任务 batch 计数 / 跳过链 / 取消 fallback | `tests/db/test_task_batch.py` (无 lifespan) | `POST /tasks/batch` 接线 |
@@ -55,7 +55,7 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 - **数据**: `scripts/e2e/seed.py` 在截图数据集上补 fork 的数据, 待处理与论坛在 `seed_reviews.py`. 整轮生成一次模板, 每路测试的后端各拷一份; 会改数据的文件用 `test.use({ dataGroup })` 独占后端.
 - **断网**: 后端启动后会自己探测站点、排重算任务, 所以在没有外网的网络命名空间里跑 (`scripts/e2e/run.py` → `offline.py`), 任务类型在测试配置里全部留队. 任务的执行结果在后端测试里测.
 - **本地反复跑**: `AMANE_E2E_TEMPLATE` 复用已生成的数据目录, `AMANE_E2E_CHROMIUM` 指向已有的 Chromium. 改了 `web/src` 要重新构建 `web/dist` 才生效.
-- **每晚一轮** (`AMANE_E2E_STRENGTH=3`、`AMANE_E2E_BULK=10000`): 三三组合与大片库.
+- **每晚一轮** (`AMANE_E2E_STRENGTH=3`、`AMANE_E2E_BULK=10000`): 三三组合与大片库. 手动触发 UI test 时勾选 `full` 跑同一轮.
 
 `web/scripts/ui-inventory.mjs --base <提交>` 从源码列出界面控件, 比出减少、新增与搬动; PR 的运行摘要里自动附上, 只供核对, 不设门槛.
 
@@ -81,16 +81,18 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 本机常有多个线程 / 子代理同时跑 pytest, 满核并行 (`-n logical` / `-n auto`) 会把大家一起拖慢并互相超时. 仓库内置插件 `tests/pytest_slot_queue.py`, 由根目录 `conftest.py` 的 `pytest_plugins` 加载, 所以 `pytest` / `uv run pytest` / `python -m pytest` / `just test` 在本仓库里都会生效, 不靠口头约定:
 
 - **并行数**: `-n auto` / `-n logical` / 大于 4 的 `-n` 一律改成 `-n 4` 并打印一行中文说明; 不传 `-n` 或 `-n 0` 不改, `--dist` 照常.
-- **全机名额**: 最多 3 组同时跑. 名额是锁目录下的 `slot-0..2.lock` 文件锁 (Windows `msvcrt.locking`, posix `fcntl.flock`); 进程退出或崩溃时由操作系统释放, 不会留下死锁. 单进程也占名额. 抢不到就排队, 每隔几秒重试并打印「排队中: 前面还有 N 组在跑」, 超过最长等待时间 (默认 2 小时) 报错退出.
+- **全机名额**: 同时最多 1 组. 本机只跑和改动直接相关的几个, 整套测试在 GitHub 上跑. 名额是锁目录下的 `slot-0.lock` 文件锁 (Windows `msvcrt.locking`, posix `fcntl.flock`); 进程退出或崩溃时由操作系统释放, 不会留下死锁. 单进程也占名额. 抢不到就排队, 每隔几秒重试并打印「排队中: 前面还有 N 组在跑」, 超过最长等待时间 (默认 2 小时) 报错退出.
+- **优先级**: 拿到名额后调成低于正常 (Windows `BELOW_NORMAL_PRIORITY_CLASS`, posix `nice +5`), xdist 进程继承.
 - **只有 xdist 主控进程抢名额**, worker 不抢; 拿到名额后在环境变量 `AMANE_PYTEST_SLOT_HELD` 记下自己的 pid, 子进程继承到就不再排队 (测试里用 subprocess / pytester 起的嵌套 pytest 否则会和父进程互相等死; `-n` 仍照常改写), 释放名额时清掉该变量; `--collect-only` 不占名额.
-- **例外**: `CI` / `GITHUB_ACTIONS` 环境下不排队、不改 `-n`; `AMANE_PYTEST_NO_QUEUE=1` 是逃生开关, **只在排查插件本身的问题时用**, 平时不要设.
+- **低优先级**: 主控进程起 worker 之前把自己降到低于正常 (posix 为 nice 10), worker 与子进程继承, 电脑忙时让给别的程序.
+- **例外**: `CI` / `GITHUB_ACTIONS` 环境下不排队、不改 `-n`、不降优先级; `AMANE_PYTEST_NO_QUEUE=1` 是逃生开关, **只在排查插件本身的问题时用**, 平时不要设.
 - **锁目录**: 默认为系统临时目录下的 `amane-pytest-slots` (不放 `%LOCALAPPDATA%\Amane`, 那是正式版数据目录), 所有线程共用; 可用 `AMANE_PYTEST_SLOT_DIR` 统一指定; 锁文件第 16 字节起写着持有者 pid 与命令行, 排队提示里会带出.
 
 | 环境变量 | 默认 | 作用 |
 |---|---|---|
-| `AMANE_PYTEST_NO_QUEUE` | 空 | 非空且不为 `0` 时关闭排队与 `-n` 改写 (逃生用) |
+| `AMANE_PYTEST_NO_QUEUE` | 空 | 非空且不为 `0` 时关闭排队、`-n` 改写与降优先级 (逃生用) |
 | `AMANE_PYTEST_SLOT_DIR` | 见上 | 锁目录 (测试用临时目录, 别指到真实名额) |
-| `AMANE_PYTEST_SLOTS` | 3 | 全机同时运行的组数 |
+| `AMANE_PYTEST_SLOTS` | 1 | 全机同时运行的组数 |
 | `AMANE_PYTEST_WORKERS` | 4 | 每组最多的 xdist 进程数 |
 | `AMANE_PYTEST_QUEUE_TIMEOUT` | 7200 | 最长排队秒数, 超时报错 |
 | `AMANE_PYTEST_QUEUE_POLL` | 3 | 排队重试间隔秒数 |

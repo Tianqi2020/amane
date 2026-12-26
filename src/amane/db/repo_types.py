@@ -30,6 +30,7 @@ from .models import (
     FacetDedupSource,
     FacetKind,
     FacetRuleAction,
+    FacetRuleOrigin,
     FacetSortField,
     MediaFile,
     MediaFileStatus,
@@ -253,6 +254,10 @@ class RuleChange(BaseModel):
     source_name: str
     before_action: FacetRuleAction | None = None
     before_target: str | None = None
+    before_origin: FacetRuleOrigin | None = None
+    """(fork) 改前的出处与依据; 旧记录没有."""
+    before_evidence: dict[str, Any] | None = None
+    before_source_key: str | None = None
     after_action: FacetRuleAction | None = None
     after_target: str | None = None
 

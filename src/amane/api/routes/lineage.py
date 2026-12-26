@@ -70,7 +70,9 @@ async def lineage_trace(req: LineageTraceRequest, repo: RepoDep, runtime: Runtim
                 break
             current.extend(page)
             offset += _PAGE
-        issues = await selfcheck(store, current, limit=req.limit)
+        sources = sources_runtime.get_store()  # (fork)
+        hashes = await sources.movie_snapshot_hashes() if sources is not None else None
+        issues = await selfcheck(store, current, limit=req.limit, snapshot_hashes=hashes)
         return LineageTraceResponse(
             rows=[],
             by_number={},

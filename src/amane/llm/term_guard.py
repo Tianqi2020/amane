@@ -224,10 +224,12 @@ def protect(
     optional: Iterable[str] = (),
     *,
     substitute: bool = True,
+    droppable: Iterable[str] = (),
 ) -> GuardedText:
     """把 ``terms`` (必需保留) 与 ``optional`` (别名, 可被译文省略) 里出现在 ``text`` 的名字换成占位符.
 
     同一写法同号; 必需名字被包在更长的可省略名字里时, 那个长名按必需处理; 每一处都只是括号注释的名字按可省略处理.
+    ``droppable`` 里的写法 (开头的名字读音) 即使含着必需名字, 仍可省略.
     ``substitute=False`` 或原文自带 ``⟦⟧`` 时不替换, 只把原文里出现的必需名字写进 ``checks`` 供译后核对.
     """
     required_set = {t.strip() for t in terms if t and t.strip()}
@@ -261,9 +263,14 @@ def protect(
         return GuardedText(text)
     surfaces = tuple(sorted(order, key=order.__getitem__))
     squashed = [squash(t) for t in required_set]
+    kept_optional = {squash(t) for t in droppable}
     for surface in surfaces:
         # 必需名字落在更长的可省略名字里 (被它吞掉): 长名一并按必需处理, 两条路径的判法一致.
-        if is_optional[surface] and any(r and r in squash(surface) for r in squashed):
+        if (
+            is_optional[surface]
+            and squash(surface) not in kept_optional
+            and any(r and r in squash(surface) for r in squashed)
+        ):
             is_optional[surface] = False
         if surface not in in_story:
             is_optional[surface] = True

@@ -49,6 +49,7 @@ from ..aggregate.engine import (
 from ..aggregate.identity import (
     WitnessDecision,
     build_views,
+    is_legacy_mark,
     is_nfo_tainted_mark,
     is_nfo_witness_mark,
     released_status,
@@ -189,7 +190,7 @@ from ..media.dmm_dvd_cover import (
     trace_note,
     unverified_cids,
 )
-from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers  # (fork) DUGA 大封面
+from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers, is_duga  # (fork) DUGA 大封面
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import (
@@ -1586,6 +1587,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 compared = [n for n in materialized.ratio_notes.get("thumb_urls", ()) if n.startswith("duga_cover:")]
                 if compared and not any(note.startswith(RETRY_NOTE) for note in compared):
                     covers_checked = covers_input  # (fork) 原封面或 DUGA 图一时没下到的不算比过, 之后再试
+                elif (
+                    not compared
+                    and thumb_out[:1] == result.metadata.thumb_urls[:1]
+                    and any(map(is_duga, thumb_out[:1]))
+                ):
+                    covers_checked = covers_input  # (fork) 首选候选本来就是 DUGA 图, 无从比: 记下, 免得一直算没比过
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
                 cover_missing = materialized.cover_missing
@@ -1755,7 +1762,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             bound,
             payload,
             translation_events,
-            hash_aliases=first_layer.aliases,
+            first_layer=first_layer,
             kept=adopt_kept | set(unsupplied_kept) | image_kept,
             kept_links=model_kept_links,
             no_translator=translator is None,
@@ -2212,7 +2219,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         kept_links: bool = False,
         no_translator: bool = False,
         untranslated: Collection[str] = (),
-        hash_aliases: Mapping[str, str] | None = None,
+        first_layer: FirstLayer | None = None,
     ) -> None:
         """第二层: 写这次刮削的判定、逐站结论与每个库值的来源. 写失败只记 error, 不挡刮削, 指针不更新 (自检会列出这部片)."""
         store = lineage_runtime.get_store()
@@ -2241,7 +2248,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translations=translations,
                 keep_translations=no_translator,
                 keep_translation_fields=untranslated,
-                hash_aliases=hash_aliases,
+                first_layer=first_layer,
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:
@@ -2991,6 +2998,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
         # (fork) 只靠旧 NFO 判出来的旧标记 (``is_nfo_witness_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
         # 重判后不再被它挡回. 旧 NFO 与网上的站一起判的 (27ID-009 的 javdb) 站与站之间的冲突仍在, 照旧计入. 见 ``_voided_witness_marks``.
+        # 兜底站的没记依据的旧格式标记 (``is_legacy_mark``) 同样不计入, 否则标题 / 发行日一取自该站就整部退回, 永远清不掉.
+        # 主站 (javdb / dmm / mgstage 等) 的旧格式标记照旧挡: 它们的排除可能是对的 (27ID-009 的形状).
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
@@ -2998,6 +3007,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
             and not is_nfo_witness_mark(snap[IDENTITY_MARK])
+            and not (base_site(key) in RESCUE_SOURCE_IDS and is_legacy_mark(snap[IDENTITY_MARK]))
         }
         if not marked:
             return []
@@ -3056,11 +3066,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if key in result.raw or not isinstance(snap, Mapping):
                 continue
             mark = snap.get(IDENTITY_MARK)
-            if key in result.identity_raw:
-                state = (result.identity_raw[key].get(IDENTITY_MARK) or {}).get("state")
-                out[key] = f"identity:{state or 'unknown'}"
+            new = result.identity_raw.get(key)
+            if new is not None and IDENTITY_MARK in new:
+                out[key] = f"identity:{new[IDENTITY_MARK].get('state') or 'unknown'}"
             elif (
-                isinstance(mark, Mapping)
+                new is None  # (fork) 不带标记的 = 旧格式标记重判放行, 按没标记看
+                and isinstance(mark, Mapping)
                 and is_identity_marked(snap)
                 and (not rejudged or mark.get("reason") == NARROWED_REASON or base_site(key) in RESCUE_SOURCE_IDS)
             ):  # 重判开着时旧标记作废, 但大模型缩窄的排除与兜底站不重判, 仍挡在聚合外

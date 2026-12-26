@@ -28,6 +28,7 @@ from ..library.rules import DEFAULT_TRAILER_PATTERN, is_skipped_media, is_video_
 from ..parsing import NFO_DEFINITION_LABELS, is_protected_vr_spelling
 from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
 from ..utils.name_key import match_key
+from ..utils.settle import write_in_thread
 from ..utils.threads import in_thread
 from .movie_nfo import sync_after_write
 from .nfo_backup import NfoLookup, backup_nfo, find_nfo
@@ -551,7 +552,7 @@ def _patch_nfo(
     return FileMarksNfoResult(outcome=FileMarksNfoOutcome.CHANGED, path=nfo, added=patch.added, removed=patch.removed)
 
 
-@in_thread
+@write_in_thread
 def patch_nfo_file_marks(
     video_path: Path,
     *,
@@ -585,7 +586,7 @@ def patch_nfo_file_marks(
     )
 
 
-@in_thread
+@write_in_thread
 def patch_nfo_discard_mark(
     video_path: Path,
     *,
@@ -733,7 +734,7 @@ def patch_rating(text: str, rating: float) -> _RatingPatch:
     return _RatingPatch(outcome=PatchOutcome.CHANGED, text=patched)
 
 
-@in_thread
+@write_in_thread
 def patch_nfo_rating(
     video_path: Path,
     *,

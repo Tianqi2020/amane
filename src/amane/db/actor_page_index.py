@@ -67,6 +67,16 @@ class ActorPageIndex:
                 for i in owners
             }
 
+    async def contested(self, session: AsyncSession) -> set[int]:
+        """同一个编号 (不论哪一站或库里合并后的) 有两位以上给着的演员."""
+        async with self._lock:
+            await self._refresh(session)
+            owners: dict[tuple[str, str], set[int]] = {}
+            for (site, key, value), found in self._owners.items():
+                if site != TITLES:
+                    owners.setdefault((key, value), set()).update(found)
+            return {i for found in owners.values() if len(found) > 1 for i in found}
+
     async def _refresh(self, session: AsyncSession) -> None:
         if self._built and not self._stale:
             return
