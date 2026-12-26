@@ -2867,6 +2867,8 @@ class Cloud115ApplyPayload(BaseModel):
     until_done: bool = False
     """不受每次步数上限约束, 一直做到清单做完."""
     undo_batch: int | None = None
+    archive_mode: str | None = None
+    """提交时的归档方式; 执行时和设置不一致 (含没记) 就不执行. 撤销不看它."""
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -2892,6 +2894,7 @@ class Cloud115ApplyResult(BaseModel):
     steps: int = 0
     deleted: int = 0
     moved: int = 0
+    copied: int = 0
     renamed: int = 0
     dirs_created: int = 0
     dirs_removed: int = 0

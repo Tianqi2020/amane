@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from amane.cloud115.plan import locate
 from amane.cloud115.scope import Scope
 from amane.cloud115.source_folders import source_folders
-from amane.cloud115.versions import UNKNOWN_LEVEL, Versions
+from amane.cloud115.versions import UNKNOWN_LEVEL, Versions, generation_label, generation_of, unnumbered_pack
 from amane.config.manager import Cloud115Config
 from amane.db.repos.cloud115 import FileMark
 
@@ -193,3 +193,42 @@ def test_levels_run_from_official_to_cracked() -> None:
 def test_unknown_grade_is_refused() -> None:
     with pytest.raises(ValidationError, match="official"):
         Cloud115Config.model_validate({"sources": [_source("甲", grade="best")]})
+
+
+@pytest.mark.parametrize(
+    ("name", "folder", "number", "renamed"),
+    [
+        ("ABC-123-DMM-NAS版-1080P-30fps.rar", "DMM-NAS版", "ABC-123", "ABC-123-DMM-NAS版-v00-1080P-30fps.rar"),
+        ("ABC-123-NAS版.rar", "NAS版", "ABC-123", "ABC-123-NAS版-v00.rar"),
+        ("abc-123-CD2-NAS版-2-4K.rar", "NAS版", "ABC-123", "abc-123-CD2-NAS版-v00-2-4K.rar"),
+        ("ABC-123 [乙]-CD1-DMM-NAS版-4K.rar", "DMM-NAS版", "ABC-123", "ABC-123 [乙]-CD1-DMM-NAS版-v00-4K.rar"),
+        # 来源名自己带 v01 的不当成版本号.
+        ("ABC-123-站v01-NAS版-4K.rar", "站v01-NAS版", "ABC-123", "ABC-123-站v01-NAS版-v00-4K.rar"),
+        ("ABC-123-DMM-NAS版-v00-1080P.rar", "DMM-NAS版", "ABC-123", None),
+        ("ABC-123-DMM-NAS版-v12.rar", "DMM-NAS版", "ABC-123", None),
+        # 认不出是我们的包名的: 别的番号、文件夹名对不上、不紧跟番号、不是 rar.
+        ("ABC-124-DMM-NAS版-4K.rar", "DMM-NAS版", "ABC-123", None),
+        ("ABC-123-DMM-NAS版-4K.rar", "NAS版", "ABC-123", None),
+        ("ABC-123-高清-DMM-NAS版.rar", "DMM-NAS版", "ABC-123", None),
+        ("ABC-123-DMM-NAS版合集.rar", "DMM-NAS版", "ABC-123", None),
+        ("ABC-123.rar", "DMM-NAS版", "ABC-123", None),
+        ("ABC-123-DMM-NAS版.mp4", "DMM-NAS版", "ABC-123", None),
+        ("ABC-123-DMM-原版-4K.rar", "DMM-原版", "ABC-123", None),
+    ],
+)
+def test_only_our_packs_without_a_number_get_one(name: str, folder: str, number: str, renamed: str | None) -> None:
+    assert unnumbered_pack(name, folder, number) == renamed
+
+
+def test_a_name_that_would_be_too_long_is_not_renumbered() -> None:
+    folder = "长" * 78
+    name = f"ABC-123-{folder}-NAS版.rar"
+    assert len(name.encode()) <= 255 < len(name.encode()) + len("-v00")
+    assert unnumbered_pack(name, f"{folder}-NAS版", "ABC-123") is None
+    assert unnumbered_pack("ABC-123-SP1-FIX-NAS版.rar", "NAS版", "ABC-123") == "ABC-123-SP1-FIX-NAS版-v00.rar"
+
+
+def test_the_version_number_is_read_from_the_name() -> None:
+    assert generation_label("DMM-NAS版", 3) == "DMM-NAS版-v03"
+    names = ["A-1-NAS版-v00.rar", "A-1-DMM-NAS版-v07-4K.rar", "A-1-NAS版-v100-2.rar", "A-1-v05-NAS版.rar", "A-1.rar"]
+    assert [generation_of(name) for name in names] == [0, 7, 100, 0, 0]

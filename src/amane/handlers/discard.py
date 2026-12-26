@@ -20,6 +20,7 @@ import structlog
 from pydantic import ValidationError
 
 from .. import task_issues  # (fork)
+from ..cloud115.parts import special_of
 from ..config import DiscardConfig, HotSettings
 from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
@@ -266,7 +267,12 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
                 if pack.uploaded_at is not None or not Path(pack.path).is_file()
             }
         )
-        cds = [parse_file_info(text=source.video.stem).cd for source in sources]
+        cds = [  # 特典记负号, 不占分集号
+            special
+            if (special := special_of(source.video.stem)) is not None
+            else parse_file_info(text=source.video.stem).cd
+            for source in sources
+        ]
         return pack_stems(metadata.number, metadata.variant, cds, taken)
 
     async def _execute(

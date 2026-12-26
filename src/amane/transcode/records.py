@@ -119,6 +119,8 @@ class TranscodePlan(BaseModel):
     """换到一半."""
     kept: str | None = None
     """换下来的旧文件在哪里."""
+    generations: dict[str, int] = Field(default_factory=dict)
+    """成品的 SHA-1 → 传 115 时包名里给过的版本号 (``db/repos/transcode.py::transcode_generation``). 重做也不清."""
 
     @property
     def score(self) -> float | None:

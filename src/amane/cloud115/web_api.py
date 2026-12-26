@@ -183,6 +183,31 @@ def parse_app_entry(item: Mapping[str, Any]) -> Entry | None:
     )
 
 
+def _trail(body: Mapping[str, Any]) -> tuple[tuple[str, str], ...] | None:
+    """应答里的上级链; 根只按 ``cid`` 等于 0 认 (app 接口给的是整数 0, 名字也不一样)."""
+    path = body.get("path")
+    if not isinstance(path, list):
+        return None
+    chain: list[tuple[str, str]] = []
+    rooted = False
+    for item in path:
+        if not isinstance(item, dict):
+            return None
+        cid = item.get("cid")
+        node = _str(item.get("file_id")) if cid is None else _str(cid)
+        if node == ROOT_ID:
+            chain.clear()
+            rooted = True
+            continue
+        if not rooted:  # 链不是从根开始的: 拼出来的路径是错的
+            return None
+        name = _str(item.get("name")) or _str(item.get("file_name"))
+        if node is None or name is None:
+            return None
+        chain.append((node, name))
+    return tuple(chain)
+
+
 def parse_page(body: Mapping[str, Any], dir_id: str, api: Cloud115ListApi) -> Page:
     """一页目录列表. 115 把不存在的目录当根目录列出: 应答的目录链末端或条目的上级对不上所请求的目录时, 按目录不存在处理."""
     data = body.get("data")
@@ -207,7 +232,10 @@ def parse_page(body: Mapping[str, Any], dir_id: str, api: Cloud115ListApi) -> Pa
     total = _int(body.get("count"))
     if total is None and isinstance(data, dict):
         total = _int(data.get("count"))
-    return Page(entries=entries, total=total if total is not None else len(entries))
+    trail = _trail(body)
+    if trail is not None and dir_id != ROOT_ID and (not trail or trail[-1][0] != dir_id):
+        trail = None
+    return Page(entries=entries, total=total if total is not None else len(entries), trail=trail)
 
 
 def parse_recycled(item: Mapping[str, Any]) -> RecycledEntry | None:
@@ -220,6 +248,8 @@ def parse_recycled(item: Mapping[str, Any]) -> RecycledEntry | None:
         file_id=_str(item.get("file_id")) or _str(item.get("fid")),
         name=name,
         size=_int(item.get("file_size")) or _int(item.get("size")) or _int(item.get("s")) or 0,
+        parent_id=_str(item.get("cid")),
+        deleted_at=_when(item.get("dtime")),
     )
 
 
@@ -459,6 +489,9 @@ class WebApi:
 
     async def move(self, file_id: str, to_dir_id: str) -> None:
         await self._call("POST", f"{_WEBAPI}/files/move", data={"fid[0]": file_id, "pid": to_dir_id})
+
+    async def copy(self, file_id: str, to_dir_id: str) -> None:
+        await self._call("POST", f"{_WEBAPI}/files/copy", data={"fid[0]": file_id, "pid": to_dir_id})
 
     async def rename(self, file_id: str, name: str) -> None:
         await self._call("POST", f"{_WEBAPI}/files/batch_rename", data={f"files_new_name[{file_id}]": name})

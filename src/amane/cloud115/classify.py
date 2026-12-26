@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from ..crawlers.parsing import NumberMatch, number_match
 from ..db.repos.cloud115 import Derived, library_key
 from ..parsing.file_info import parse_file_info
+from .parts import own_part
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -31,7 +32,7 @@ ARCHIVE_EXTENSIONS = frozenset({".rar", ".zip", ".7z", ".tar", ".gz", ".tgz"})
 _ARCHIVE_VOLUME = re.compile(r"\.(?:r\d{2,3}|\d{3}|z\d{2})$", re.IGNORECASE)
 """分卷压缩包的后续卷: ``.r00`` / ``.001`` / ``.z01``."""
 _SIDE_PACK = re.compile(r"\.(?:data|internal)(?:(?:\.part\d+)?\.rar)?$", re.IGNORECASE)
-_RULES_VERSION = "2"
+_RULES_VERSION = "3"
 """改了 ``Classifier.classify`` 里写死的规则就加一, 已存的分类才会重算."""
 
 MAX_NAME_BYTES = 255
@@ -166,13 +167,14 @@ def recognize(name: str, folders: Sequence[str]) -> Recognized:
     """先认文件名, 认不出再从近到远认上级文件夹名. 分集号只取文件名上的. 认不出不猜 (不把原文当番号)."""
     stem = PurePosixPath(name).stem
     info = parse_file_info(text=stem)
+    cd = own_part(name)  # 要看全文件夹才能定的 (``_1``、``A``) 在写索引时补 (``parts.folder_parts``)
     if info.number:
-        return Recognized(info.number, "name", info.cd)
+        return Recognized(info.number, "name", cd)
     for folder in reversed(folders):
         found = parse_file_info(text=folder).number
         if found:
-            return Recognized(found, "folder", info.cd)
-    return Recognized(None, None, info.cd)
+            return Recognized(found, "folder", cd)
+    return Recognized(None, None, cd)
 
 
 match_key = library_key

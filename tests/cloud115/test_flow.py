@@ -57,6 +57,7 @@ def _cfg(**changes: object) -> Cloud115Config:
         "folder_rules": [{"path": folder, "version": "DMM"} for folder in folders],
         "archive_root": "原档",
         "junk_keyword_max_mb": 0,
+        "archive_mode": "move",  # 复制方式在 test_copy_mode
     }
     return Cloud115Config.model_validate({**defaults, **changes})
 
@@ -101,6 +102,7 @@ async def _apply(
         step_limit=limit,
         page_size=2,
         sleep=sleep,
+        read_only=lambda _: False,
     )
     deletes, moves = plan.selected(kinds)
     await applier.run(deletes, moves)
@@ -118,6 +120,7 @@ async def _undo(fake: FakeCloud115, repo: Repository, batch: int) -> None:
         scope=Scope.from_config(cfg),
         step_limit=None,
         page_size=100,
+        read_only=lambda _: False,
     )
     report = await undo.undo(batch)
     assert (report.stopped, report.skipped, report.failed) == (None, 0, 0), report.problems
@@ -282,6 +285,7 @@ async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
         scope=Scope.from_config(_cfg()),
         step_limit=1,
         page_size=2,
+        read_only=lambda _: False,
     )
     undone = await undo.undo(7)
     assert undone.stopped is None and (undone.skipped, undone.failed) == (0, 0)
@@ -401,6 +405,7 @@ async def test_undo_reports_what_it_could_not_put_back(repo: Repository) -> None
         scope=Scope.from_config(_cfg()),
         step_limit=300,
         page_size=2,
+        read_only=lambda _: False,
     ).undo(7)
     assert report.skipped >= 2 and fake.overwritten == []
     statuses = {op.path_before: (op.status, op.error) for op in await repo.cloud115_ops(7)}
@@ -536,6 +541,7 @@ async def test_unverified_films_are_kept_apart(repo: Repository) -> None:
             "trusted_paths": ["/好"],
             "folder_rules": [{"path": "/好", "version": "MGSTAGE"}, {"path": "/网上/另存", "version": "ISO"}],
             "junk_keyword_max_mb": 0,
+            "archive_mode": "move",
         }
     )
     await _scan(fake, repo, cfg)
@@ -762,3 +768,44 @@ async def test_plan_preview_follows_new_rules_without_writing(repo: Repository) 
 
     assert not plan.deletes
     assert [row.category for row in await repo.cloud115_files()] == ["junk"]
+
+
+async def test_old_transcoded_packs_get_a_number_without_moving(repo: Repository) -> None:
+    """归档里没带版本号的转码包原地改名补 v00; 认不出的、带号的、原版、还要移动的、归档外的都不列."""
+    fake = FakeCloud115()
+    films = "/原档/未分类/ABC"
+    renamed = {
+        f"{films}/ABC-101/DMM-NAS版/ABC-101-DMM-NAS版-1080P.rar": "ABC-101-DMM-NAS版-v00-1080P.rar",
+        f"{films}/ABC-102/NAS版/ABC-102-CD1-NAS版-1080P.rar": "ABC-102-CD1-NAS版-v00-1080P.rar",
+    }
+    kept = [
+        f"{films}/ABC-103/DMM-NAS版/ABC-103-DMM-NAS版-v01-1080P.rar",
+        f"{films}/ABC-104/DMM-NAS版/ABC-104.rar",
+        f"{films}/ABC-105/DMM-原版/ABC-105-DMM-原版-1080P.rar",
+        f"{films}/ABC-106/DMM-NAS版/ABC-106-DMM-NAS版.rar",
+        f"{films}/ABC-106/DMM-NAS版/ABC-106-DMM-NAS版-v00.rar",
+    ]
+    moving = [
+        "/原档/别处/ABC-107/DMM-NAS版/ABC-107-DMM-NAS版.rar",
+        "/下载/ABC-108/DMM-NAS版/ABC-108-DMM-NAS版.rar",
+    ]
+    for index, path in enumerate([*renamed, *kept, *moving]):
+        fake.add(path, size=10, sha1=f"{index:040X}")
+    await _scan(fake, repo)
+    before = fake.tree()
+
+    plan = await _plan(repo)
+    listed = {step.file.path: step for step in plan.moves if step.kind is Cloud115PlanKind.NUMBER_PACKS}
+    assert {path: step.name for path, step in listed.items()} == renamed
+    assert f"{films}/ABC-106/DMM-NAS版/ABC-106-DMM-NAS版.rar" in {item.file.path for item in plan.blocked}
+    assert set(moving) <= {step.file.path for step in plan.moves}
+
+    report = (await _apply(fake, repo, {Cloud115PlanKind.NUMBER_PACKS})).report
+
+    assert (report.renamed, report.moved, report.deleted) == (2, 0, 0), report.problems
+    targets = {path: f"{path.rsplit('/', 1)[0]}/{name}" for path, name in renamed.items()}
+    assert fake.tree() == {targets.get(path, path): found for path, found in before.items()}
+    assert not [step for step in (await _plan(repo)).moves if step.kind is Cloud115PlanKind.NUMBER_PACKS]
+
+    await _undo(fake, repo, 7)
+    assert fake.tree() == before

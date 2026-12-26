@@ -39,7 +39,7 @@ async def test_cloud115_apply_leaves_held_files(repo: Repository, tmp_path: Path
     await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
     before = fake.tree()
 
-    result = await apply.handle(Cloud115ApplyPayload(kinds=KINDS))
+    result = await apply.handle(Cloud115ApplyPayload(archive_mode="move", kinds=KINDS))
 
     assert result.success and result.result is not None
     assert result.result.held >= 1 and (result.result.deleted, result.result.moved) == (0, 0)
@@ -53,7 +53,7 @@ async def test_cloud115_apply_refuses_before_the_list_is_initialized(repo: Repos
     assert (await scan.handle(Cloud115ScanPayload())).success
     before = fake.tree()
 
-    result = await apply.handle(Cloud115ApplyPayload(kinds=KINDS))
+    result = await apply.handle(Cloud115ApplyPayload(archive_mode="move", kinds=KINDS))
 
     assert not result.success and "清单" in (result.error or "")
     assert fake.tree() == before

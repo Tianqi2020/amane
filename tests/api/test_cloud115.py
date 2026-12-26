@@ -170,7 +170,9 @@ async def test_submit_requires_login_and_finished_scan(
 ) -> None:
     unset = await client.post("cloud115/scan", json={"restart": True})
     assert unset.status_code == 422 and "还没选要整理的文件夹" in unset.json()["detail"]
-    assert (await client.patch("config", json={"cloud115": {"include_paths": ["/下载"]}})).status_code == 200
+    assert (
+        await client.patch("config", json={"cloud115": {"include_paths": ["/下载"], "archive_mode": "move"}})
+    ).status_code == 200
     assert (await client.post("cloud115/scan", json={})).status_code == 409
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
@@ -195,7 +197,9 @@ async def test_scan_can_be_paused_abandoned_and_restarted(
         status = (await client.get("cloud115/status")).json()
         return {"scanning": status["scanning"], **{k: status["scan"][k] for k in ("id", "stopped", "finished_at")}}
 
-    assert (await client.patch("config", json={"cloud115": {"include_paths": ["/下载"]}})).status_code == 200
+    assert (
+        await client.patch("config", json={"cloud115": {"include_paths": ["/下载"], "archive_mode": "move"}})
+    ).status_code == 200
     await app.state.runtime.stop_workers(closing=False)  # 改设置会重建并启动 worker: 改完再停, 免得它先认领了任务
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
@@ -256,6 +260,7 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
         "trusted_paths": ["/下载/SSIS-001"],
         "folder_rules": [{"path": "/下载", "version": "DMM"}],
         "junk_keyword_max_mb": 0,
+        "archive_mode": "move",
     }
     assert (await client.patch("config", json={"cloud115": chosen})).status_code == 200
     before = (await client.get("cloud115/status")).json()
@@ -322,7 +327,7 @@ async def test_sources_are_reviewed_by_folder_and_picked_per_file(client: AsyncC
     fake.add("/片/原版 - DMM/SSIS-001.mp4", size=10, sha1="A" * 40)
     fake.add("/片/某系列/SSIS-002.mp4", size=10, sha1="B" * 40)
     fake.add("/片/某系列/SSIS-003.mp4", size=10, sha1="C" * 40)
-    chosen = {"include_paths": ["/片"], "trusted_paths": ["/片"]}
+    chosen = {"include_paths": ["/片"], "trusted_paths": ["/片"], "archive_mode": "move"}
     assert (await client.patch("config", json={"cloud115": chosen})).status_code == 200
     empty = (await client.get("cloud115/sources")).json()
     assert (empty["ready"], empty["folders"]) == (False, []) and {"name": "DMM", "folder": "DMM-原版"} in empty[
@@ -362,7 +367,9 @@ async def test_sources_are_reviewed_by_folder_and_picked_per_file(client: AsyncC
 async def test_partial_scan_needs_a_finished_one(
     client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert (await client.patch("config", json={"cloud115": {"include_paths": ["/下载"]}})).status_code == 200
+    assert (
+        await client.patch("config", json={"cloud115": {"include_paths": ["/下载"], "archive_mode": "move"}})
+    ).status_code == 200
     assert (await client.post("cloud115/scan", json={"only_new": True})).status_code == 409
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
@@ -388,7 +395,7 @@ async def test_plan_says_why_it_cannot_run_while_the_paused_films_are_unknown(
 ) -> None:
     fake = FakeCloud115()
     fake.add("/片/DMM/SSIS-001.mp4", size=10, sha1="A" * 40)
-    chosen = {"include_paths": ["/片"], "trusted_paths": ["/片"]}
+    chosen = {"include_paths": ["/片"], "trusted_paths": ["/片"], "archive_mode": "move"}
     assert (await client.patch("config", json={"cloud115": chosen})).status_code == 200
     cfg = Cloud115Config.model_validate(chosen)
     await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()

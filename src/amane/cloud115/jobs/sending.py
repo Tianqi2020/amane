@@ -7,18 +7,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING
 
 from ...db.cloud115_models import Cloud115JobProblem, Cloud115OpReason
 from ...parsing import frame_rate_label
 from ..api import Cloud115Error, LoginLost, Throttled, Unreachable
 from ..apply import Applier, StepRefused
+from ..guard import read_only
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
 from ..repack.originals import pack_name, resolution_label
 from ..scan import child_path, list_all
 from ..staging import Staging
+from ..versions import generation_label
 from .records import JobTrouble, batch_of, ensure_free
 
 if TYPE_CHECKING:
@@ -68,16 +70,21 @@ class Sender:
             self._api, ctx.courier, ctx.scope, ctx.hot.cloud115.page_size, remote=self._remote, sleep=ctx.sleep
         )
 
-    def video_names(self, source: Provenance, cd: int | None, picture: VideoSize | None) -> list[str]:
+    def video_names(
+        self, source: Provenance, cd: int | None, picture: VideoSize | None, *, fix: bool = False
+    ) -> list[str]:
         """视频包可以用的文件名, 前一个被别的文件占着就用下一个."""
         labels = (
             resolution_label(picture.width, picture.height) if picture is not None else None,
             frame_rate_label(picture.frame_rate) if picture is not None else None,
         )
-        folders = [source.folder, *(f"{source.folder}-{order}".strip("-") for order in range(2, _MAX_SAME_NAME))]
+        base = source.folder
+        if source.generation is not None:
+            base = generation_label(base, source.generation)
+        versions = [base, *(f"{base}-{order}".strip("-") for order in range(2, _MAX_SAME_NAME))]
         job = self._job
         try:
-            return [pack_name(job.number, cd, folder, labels, variant=job.variant) for folder in folders]
+            return [pack_name(job.number, cd, version, labels, variant=job.variant, fix=fix) for version in versions]
         except ValueError as exc:
             raise JobTrouble(Cloud115JobProblem.REJECTED, str(exc)) from None
 
@@ -98,6 +105,7 @@ class Sender:
             scope=ctx.scope,
             step_limit=None,
             page_size=ctx.hot.cloud115.page_size,
+            read_only=partial(read_only, ctx.hot.cloud115),
         )
         try:
             if (kept := await self._same_content(pack.sha1, pack.size)) is not None:
