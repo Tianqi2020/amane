@@ -256,6 +256,43 @@ async def test_llm_answer_is_dropped_once_its_case_is_gone(repo: Repository) -> 
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("title", "kept"),
+    [
+        pytest.param("Retitled In Another Language", True, id="no-conclusion-keeps-llm-compilation"),
+        pytest.param("完全ノーカット版", False, id="rule-excludes-compilation"),
+    ],
+)
+async def test_llm_compilation_survives_a_title_change(repo: Repository, title: str, kept: bool) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"KW-001": _ruling("KW-001", SeriesWorkKind.COMPILATION, 0.9)})
+    await SeriesKindClassifier(repo, judge).classify([catalog_id], _source())
+    await repo.apply_series_works(catalog_id, [_w("KW-001", title, content_id="kw001")])
+    await SeriesKindClassifier(repo).classify([catalog_id], _source(), use_llm=False)
+    expected = SeriesWorkKind.COMPILATION if kept else SeriesWorkKind.ORIGINAL
+    assert (await _work(repo, catalog_id, "KW-001")).kind is expected
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retracted_rule_verdict_is_reverted_without_llm(repo: Repository) -> None:
+    """规则撤回原判、改成疑例的作品, 不问模型的自动重跑也要退回正片."""
+    catalog_id = await _catalog(repo, _mixed())
+    await SeriesKindClassifier(repo).classify([catalog_id], _source())
+    assert (await _kinds(repo, catalog_id))["SPL-001"] is SeriesWorkKind.SPLIT
+    # 两部可作原片的都改了题名: 分割版找不到原片, 规则撤回, 改成疑例.
+    await repo.apply_series_works(
+        catalog_id,
+        [
+            _w("OLD-010", "別の作品になった題名です", "2017-01-01"),
+            _w("DUP-010", "これも無関係な題名です", "2018-01-01"),
+        ],
+    )
+    await SeriesKindClassifier(repo).classify([catalog_id], _source(), use_llm=False)
+    row = await _work(repo, catalog_id, "SPL-001")
+    assert (row.kind, row.kind_version) == (SeriesWorkKind.ORIGINAL, 0)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_rule_verdict_that_no_longer_holds_goes_back_to_original(repo: Repository) -> None:
     catalog_id = await _catalog(repo, _mixed())
     await SeriesKindClassifier(repo).classify([catalog_id], _source())

@@ -743,3 +743,77 @@ def test_uncut_compilation_needs_category_length_and_cast() -> None:
     title = "作品名 総集編ノーカット版"
     out = classify_kinds([KindEntry("AAA-001", None, title, "2020-01-01", 600, tuple(BEST), cast)], "")
     assert out.verdicts["AAA-001"].kind is SeriesWorkKind.COMPILATION
+
+
+def _f(
+    number: str, title: str, runtime: int, actors: int = 0, cats: tuple[int, ...] = (), release: str = "2020-01-01"
+) -> KindEntry:
+    cast = tuple(f"演者{i}" for i in range(actors))
+    return KindEntry(number, None, title, release, runtime, cats, cast)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _f("ATAD-078", "あなた、許して…。完全保存版001", 1196, 10),
+        _f("ATAD-087", "あなた、許して…。完全保存版002", 1325, 10),
+        _f("ATAD-106", "奴隷色のステージ 完全ノーカット版003", 829, 6),
+        _f("ATKD-217", "貞操帯の女 完全ノーカット版001", 469, 5),
+        _f("ATAD-154", "女教師玩具化計画 完全ノーカット9時間", 541, 4, (6003, 6012)),
+        _f("DVDES-999", "【福袋】一般男女モニタリングAV 人気10作品全編ノーカット収録！ 44人！ 2333分！", 2334),
+        _f("MIBD-344", "女教師 レイプ 輪姦BEST4時間2", 239, 5),
+        _f("ONSD-656", "鮮明高画質 交わる体液、超濃密セックス8時間", 478, 15),
+        _f("ONSD-712", "鮮明高画質 交わる体液、激濃密セックス8時間", 478, 22),
+        _f("ONSD-760", "鮮明高画質 交わる体液、極濃密セックス8時間", 478, 18),
+    ],
+    ids=lambda e: e.number,
+)
+def test_japanese_compilation_wordings(entry: KindEntry) -> None:
+    out = classify_kinds([entry], "")
+    assert out.verdicts[entry.number].kind is SeriesWorkKind.COMPILATION
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        # 单部新拍长片与员工企划
+        _f("DVDMS-172", "一般男女モニタリングAV 連続射精プロジェクトが480分完全保存版スペシャルで始動", 482),
+        _f("SDMM-101", "【マジックミラー号25周年記念作品】「カップル限定」8時間", 482),
+        _f("SDJS-030", "SOD女子社員 男女混合20人vs20人 真夏の水泳大会4時間SP", 245, 20, (6012,)),
+        _f("SDMU-344", "マジックミラー号 出演交渉336時間！AVデビュー", 239, 12),
+        _f("SNIS-759", "交わる体液、濃密セックス 完全ノーカット4本番", 143, 1),
+        _f("HFD-099", "女医in…2 朝まで密室調教性交 4時間", 240, 4),
+    ],
+    ids=lambda e: e.number,
+)
+def test_long_single_films_stay_original(entry: KindEntry) -> None:
+    out = classify_kinds([entry], "")
+    assert entry.number not in out.verdicts
+    assert entry.number not in out.cases
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _f("ATAD-141", "あなた、許して…。完全保存版007", 413, 1),
+        _f("NSBB-006", "美女だらけの中出しドキュメントSP", 948, 1),
+    ],
+    ids=lambda e: e.number,
+)
+def test_long_collection_with_one_performer_asks_llm(entry: KindEntry) -> None:
+    out = classify_kinds([entry], "")
+    assert entry.number not in out.verdicts
+    assert entry.number in out.cases
+
+
+def test_same_label_with_only_runtime_evidence_is_not_a_rule_reissue() -> None:
+    title = "免許合宿NTR ～女子大生の彼女とチャラ男の最低な浮気中出し映像～"
+    rows = [
+        _f("PRED-059", title, 120, 1, release="2018-03-25"),
+        _f("PRED-127", title, 119, release="2018-12-29"),
+        _f("PRED-148", title + "（PRED-148）", 120, release="2019-05-04"),
+    ]
+    out = classify_kinds(rows, "")
+    assert out.verdicts == {}
+    assert out.cases["PRED-127"].origin == "PRED-059"
+    assert "PRED-148" not in out.cases
