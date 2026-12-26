@@ -193,10 +193,6 @@
         "sample": "没找到",
         "note": "没找到下载链接"
       },
-      "download_discarded": {
-        "name": "下载弃置",
-        "sample": "弃置"
-      },
       "download_again": {
         "name": "重下",
         "sample": "重下"

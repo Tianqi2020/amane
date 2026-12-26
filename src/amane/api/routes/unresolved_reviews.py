@@ -158,7 +158,7 @@ async def list_unresolved(
                 reviews=loose.reviews,
                 by_kind=loose.by_kind,
                 films=len(loose.film_numbers),
-                film_numbers=loose.film_numbers[:200],
+                film_numbers=loose.film_numbers,
             ),
             by_kind=summary.by_kind,
             gate_kinds=sorted(kinds, key=lambda k: list(UnresolvedKind).index(k)),

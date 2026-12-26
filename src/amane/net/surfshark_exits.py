@@ -29,13 +29,17 @@ from .proxy_pool import (
     BLOCK_LADDER,
     EXIT_DIRECT,
     EXIT_GLOBAL,
+    EXIT_PACED_HOSTS,
+    HOST_LIMITS,
     REJECT_THRESHOLD,
     ExitHealth,
     ExitLease,
     ExitRouter,
     ExitSpec,
+    HostLimits,
     SitePlan,
     exit_key,
+    missing_image,
     pinned_exit,
 )
 from .surfshark_line import LineSettings, NodeLine, node_line
@@ -64,6 +68,8 @@ class NodeHost:
     hosts: tuple[str, ...]
     base: SitePlan
     total: SpacedLimiter
+    max_lanes: int | None = None
+    """``HOST_LIMITS`` 里的主机: 主机门最多按这么多个 IP 放行, 免得都堵在合计限速前."""
 
 
 class NodeLease(ExitLease):
@@ -113,7 +119,13 @@ class NodeLease(ExitLease):
     def bar(self, reason: str) -> None:
         """停用这个节点."""
         if self.spec.node is not None:
-            self._line.bar(self._node_host.site, self.spec.node, reason)
+            limits = HOST_LIMITS.get(self.host)
+            self._line.bar(
+                self._node_host.site,
+                self.spec.node,
+                reason,
+                max_new_blocked=limits.max_new_blocked if limits is not None else None,
+            )
 
     def _refused(self) -> None:
         """原线路收到 403 且没有别的原线路可换: 连续 ``REJECT_THRESHOLD`` 次说明站点在拦这个出口, 只冷却它.
@@ -149,9 +161,12 @@ class NodeLease(ExitLease):
         fingerprint_trial: bool = False,
     ) -> bool:
         node = self.spec.node
+        if missing_image(self.host, self.url, status, challenged):
+            # 不停用节点, 也不算原线路被拒. 节点回的回原线路再取一次: 节点真被拦时不把存在的图当成缺图
+            return node is not None and not self.pinned
         if status == 429 and node is not None:
             self._limited(node, retry_after)
-            return not self.pinned
+            return not self._site_limited(status, retry_after, challenged) and not self.pinned
         if status == 429 and self.pinned:
             self._pause(retry_after, "http_429")
             return False
@@ -164,7 +179,7 @@ class NodeLease(ExitLease):
                 challenged=challenged,
                 fingerprint_trial=fingerprint_trial,
             )
-            if self.pinned or fingerprint_trial:
+            if self.pinned or fingerprint_trial or self.halted:
                 return switched
             if challenged:  # 站点要求人机验证时不改用节点
                 if not any(self._ready(spec) for spec in self.plan.exits):
@@ -178,8 +193,10 @@ class NodeLease(ExitLease):
         if self.pinned:  # 存档来源自己选出口, 403 多为该网页不允许查看, 与 IP 无关
             return False
         if challenged:
+            # 没成功过的节点第一次就被质询多半是这个 IP 信誉差, 不是整站限速: 只停用它, 不计入整站暂停
+            worked = self._line.succeeded(self._node_host.site, node)
             self.bar("challenge")
-            return True
+            return not (worked and self._site_limited(status, retry_after, challenged))
         if status in _BLOCKED_STATUSES:
             self.bar(f"http_{status}")
             return True
@@ -225,7 +242,8 @@ class NodeExitRouter(ExitRouter):
         plan = self.plan_for(host)
         if found is None or plan is None or plan is found.base:
             return super().lanes(host)
-        return sum(spec.node is not None or self.health.available_in(spec, host) <= 0 for spec in plan.exits)
+        ips = sum(spec.node is not None or self.health.available_in(spec, host) <= 0 for spec in plan.exits)
+        return ips if found.max_lanes is None else min(ips, found.max_lanes)
 
     def rests_each_ip(self, host: str) -> bool:
         return host in self.node_hosts
@@ -273,7 +291,24 @@ class NodeExitRouter(ExitRouter):
         nodes = [s for s in plan.exits if s.node is not None]
         if not nodes:
             return spec, wait, down
-        return min([*([spec] if spec is not None else []), *nodes], key=self._load), 0.0, False
+        options = [*([spec] if spec is not None else []), *nodes]
+        if host in EXIT_PACED_HOSTS:  # 按 IP 有最小间隔: 先选最早轮到的
+            return self._earliest(plan, host, options), 0.0, False
+        return min(options, key=self._load), 0.0, False
+
+    def limiter(self, lease: ExitLease) -> SpacedLimiter:
+        """按 IP 有最小间隔的主机使用节点时, 原线路也按出口各算: 整站那一份的频率是站点设置的, 不含这个间隔."""
+        if lease.host in self.node_hosts and lease.host in EXIT_PACED_HOSTS:
+            return self._exit_limiter(lease.plan, lease.host, lease.spec)
+        return super().limiter(lease)
+
+    def _pause_limited(self, host: str, limits: HostLimits, retry_after: float | None, exit_name: str) -> None:
+        found = self.node_hosts.get(host)
+        if found is None:
+            super()._pause_limited(host, limits, retry_after, exit_name)
+            return
+        self.pause_site(host, retry_after, exit_name=exit_name, reason="several_ips_limited")
+        self._line.hold(found.site, self.health.paused_in(host))
 
     def _lease(self, plan: SitePlan, spec: ExitSpec, host: str, *, pinned: bool) -> ExitLease:
         found = self.node_hosts.get(host)
@@ -376,12 +411,18 @@ def _node_hosts(
             base = _original_plan(hot, site, host, cfg, router, proxy_overrides)
             single = hot.network.rate_limits.get(host, base.rate)
             jitter = 0.0 if host in hot.network.rate_limits else base.jitter
-            times = max(hot.network.surfshark.total_multiple, len(base.exits) if base.scope == "exit" else 1)
+            multiple = hot.network.surfshark.total_multiple
+            limits = HOST_LIMITS.get(host)
+            if limits is not None:  # 单个 IP 的频率取站点设置与最小间隔中较慢的
+                single = min(single, 1 / limits.interval)
+                multiple = min(multiple, limits.total_multiple or multiple)
+            times = max(multiple, len(base.exits) if base.scope == "exit" else 1)
             out[host] = NodeHost(
                 site,
                 tuple(owners),
                 base,
                 book.limiter((host, NODE_TOTAL), single * times, jitter / times, generation=generation),
+                None if limits is None else max(1, int(times)),
             )
     return out
 

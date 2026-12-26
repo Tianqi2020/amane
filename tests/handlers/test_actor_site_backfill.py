@@ -93,17 +93,21 @@ async def test_offline_recompute_is_claimed_before_site_backfill(repo: Repositor
     assert claimed is not None and claimed.id == recompute.id
 
 
-async def test_recompute_merged_into_site_backfill_raises_its_priority(repo: Repository) -> None:
+async def test_recompute_is_queued_beside_a_waiting_site_backfill(repo: Repository) -> None:
+    """离线重算不并进排着的单站补抓 (那条可能排很久): 另排一条, 补抓那条的内容与优先级不变."""
     actor_id = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
     await queue_site_backfill(repo, ["av_league"])
-    [merged] = await repo.create_tasks(
+    [before] = await _queued(repo)
+    [recompute] = await repo.create_tasks(
         TaskType.ACTOR_SCRAPE,
         [{"actor_id": actor_id, "offline": True, "reparse_sites": ["minnano"]}],
         priority=BACKFILL_PRIORITY,
     )
-    [task] = await _queued(repo)
-    assert merged.id == task.id and task.priority == BACKFILL_PRIORITY
-    assert task.payload["only_sites"] == ["av_league"] and task.payload["reparse_sites"] == ["minnano"]
+    queued = {task.id: task for task in await _queued(repo)}
+    assert len(queued) == 2 and recompute.id != before.id and recompute.priority == BACKFILL_PRIORITY
+    assert queued[before.id].payload == before.payload and queued[before.id].priority == before.priority
+    assert queued[recompute.id].payload["reparse_sites"] == ["minnano"]
+    assert not queued[recompute.id].payload.get("only_sites")
 
 
 async def test_startup_lowers_only_plain_queued_site_backfills_once(repo: Repository) -> None:

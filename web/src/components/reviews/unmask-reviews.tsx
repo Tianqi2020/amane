@@ -30,6 +30,11 @@ import { QueryError } from "@/components/common/query-error";
 import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
+import {
+  type UnmaskFilmBlock,
+  unmaskFilmBlocks,
+  UnmaskGroupFilms,
+} from "@/components/reviews/unmask-group-films";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { OriginLink } from "@/components/common/origin-link";
@@ -261,18 +266,61 @@ function TagRow({
   );
 }
 
-const FILM_STATE_COLOR: Record<UnmaskGroupFilmState, string> = {
-  pending: toneColor("warning"),
-  llm: toneColor("progress"),
-  word_manual: toneColor("success"),
-  film_manual: toneColor("neutral"),
-};
+/** 改哪些: 现在是某一种定法的那一块 / 整组 / 勾选的几部. */
+type GroupScope = UnmaskGroupFilmState | "all" | "films";
 
-const GROUP_SCOPES = ["all", "films"] as const;
-type GroupScope = (typeof GROUP_SCOPES)[number];
+/** 选中的范围会改到哪些, 写在按钮上方. */
+function ScopeHint({
+  scope,
+  blocks,
+  chosen,
+}: {
+  scope: GroupScope;
+  blocks: readonly UnmaskFilmBlock[];
+  chosen: number;
+}) {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const parts: string[] = [];
+  if (scope === "films") {
+    parts.push(t("unmask.groups.scopeHint.films", { num: chosen }));
+  } else if (scope === "all") {
+    const changed = blocks.filter((block) => block.state !== "film_manual");
+    const kept = blocks.find((block) => block.state === "film_manual");
+    if (changed.length > 0) {
+      parts.push(
+        t("unmask.groups.scopeHint.all", {
+          spans: changed.reduce((sum, block) => sum + block.spans, 0),
+          list: changed
+            .map((block) => t(`unmask.groups.block.${block.state}`, { num: block.spans }))
+            .join(t("common:settingsForm.nameSeparator")),
+        }),
+      );
+    }
+    if (kept) parts.push(t("unmask.groups.scopeHint.kept", { num: kept.spans }));
+    parts.push(t("unmask.groups.scopeHint.future"));
+  } else {
+    const block = blocks.find((item) => item.state === scope);
+    if (block) {
+      parts.push(
+        t("unmask.groups.scopeHint.state", {
+          block: t(`unmask.groups.block.${block.state}`, { num: block.spans }),
+          films: new Set(block.films.map((film) => film.metadata_id)).size,
+        }),
+      );
+    }
+  }
+  return (
+    <Text size="xs" c="dimmed">
+      {parts.join("; ")}
+    </Text>
+  );
+}
 
-/** 一组打码处: 可整组定 (按整词归的组写全库判定, 以后新进的片也照它), 也可只定勾选的几部 (单部判定优先于全库判定). */
-function UnmaskGroupRow({
+/**
+ * 一组打码处. 默认只改待审的那一块; 按整词归的组还可以选别的块 (都写单部判定)、整组 (写全库判定, 以后新进的片也照它,
+ * 单独定过的不动) 或只改勾选的几部.
+ */
+export function UnmaskGroupRow({
   group,
   busy,
   spinning,
@@ -282,23 +330,37 @@ function UnmaskGroupRow({
   busy: boolean;
   /** 这一组正在提交: 只有它的按钮转圈. */
   spinning: boolean;
-  onResolve: (body: UnmaskGroupResolveRequest) => void;
+  /** ``done`` 在提交成功后调用. */
+  onResolve: (body: UnmaskGroupResolveRequest, done: () => void) => void;
 }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
-  const [scope, setScope] = useState<GroupScope>("all");
+  const [picked, setPicked] = useState<GroupScope | null>(null);
   const [chosen, setChosen] = useState<number[]>([]);
   const byWord = (group.words ?? []).length > 0;
-  const films = group.films;
-  const metadataIds = chosen;
-  const disabled = scope === "films" && metadataIds.length === 0;
+  const blocks = unmaskFilmBlocks(group);
+  const states = blocks.map((block) => block.state);
+  const scopes: GroupScope[] = byWord ? [...states, "all", "films"] : states;
+  // 选中的那一块改完就没有了: 回到默认 (有待审的只改待审的, 没有就等勾选).
+  const scope =
+    picked !== null && scopes.includes(picked)
+      ? picked
+      : states.includes("pending")
+        ? "pending"
+        : "films";
+  const disabled = scope === "films" && chosen.length === 0;
   const submit = (action: UnmaskDecisionAction | null, fill?: string) =>
-    onResolve({
-      key: group.key,
-      action,
-      fill: fill ?? null,
-      scope,
-      metadata_ids: scope === "films" ? metadataIds : [],
-    });
+    onResolve(
+      {
+        key: group.key,
+        action,
+        fill: fill ?? null,
+        scope: scope === "all" || scope === "films" ? scope : "state",
+        state: scope === "all" || scope === "films" ? null : scope,
+        metadata_ids: scope === "films" ? chosen : [],
+      },
+      // 勾选只管这一次: 留着的话, 再勾别的片时会把刚定的一起改掉.
+      () => setChosen([]),
+    );
   const label = (option: string, index: number) =>
     byWord ? (group.words?.[index] ?? option) : option;
   const decision = group.word_decision;
@@ -311,11 +373,6 @@ function UnmaskGroupRow({
         <Badge size="sm" variant="light" color="gray">
           {t("unmask.groups.count", { count: group.count })}
         </Badge>
-        {(group.pending ?? 0) > 0 && (
-          <Badge size="sm" variant="light" color={toneColor("warning")}>
-            {t("unmask.groups.pending", { count: group.pending ?? 0 })}
-          </Badge>
-        )}
         {decision && (
           <Badge size="sm" variant="light" color={toneColor("success")}>
             {decision.action === "fill"
@@ -323,17 +380,17 @@ function UnmaskGroupRow({
               : t("unmask.groups.decidedKeep")}
           </Badge>
         )}
-        {byWord && (
-          <EnumToggle
-            options={GROUP_SCOPES}
-            value={scope}
-            onChange={setScope}
-            getLabel={(value) =>
-              value === "all" ? t("unmask.groups.scopeAll") : t("unmask.groups.scopeFilms")
-            }
-          />
-        )}
       </Group>
+      {byWord && (
+        <EnumToggle
+          options={scopes}
+          value={scope}
+          onChange={setPicked}
+          getLabel={(value) => t(`unmask.groups.scope.${value}`)}
+          ariaLabel={t("unmask.groups.scopeLabel")}
+        />
+      )}
+      <ScopeHint scope={scope} blocks={blocks} chosen={chosen.length} />
       <Group gap={6} wrap="wrap">
         {group.options.map((option, index) => (
           <Button
@@ -357,7 +414,7 @@ function UnmaskGroupRow({
         >
           {t("unmask.groups.keepAll")}
         </Button>
-        {((scope === "all" && decision) || scope === "films") && (
+        {((scope === "all" && decision) || scope === "films" || scope === "film_manual") && (
           <Button
             size="compact-xs"
             variant="subtle"
@@ -366,57 +423,24 @@ function UnmaskGroupRow({
             disabled={disabled || busy}
             onClick={() => submit(null)}
           >
-            {scope === "all" ? t("unmask.groups.revokeAll") : t("unmask.groups.revokeFilms")}
+            {scope === "all"
+              ? t("unmask.groups.revokeAll")
+              : scope === "films"
+                ? t("unmask.groups.revokeFilms")
+                : t("unmask.groups.revokeBlock")}
           </Button>
         )}
       </Group>
-      {scope === "films" ? (
-        <EnumToggle
-          multiple
-          options={films.map((film) => film.metadata_id)}
-          value={chosen}
-          onChange={setChosen}
-          getLabel={(_id, index) => {
-            const film = films[index];
-            if (film === undefined) return "";
-            const state = t(`unmask.groups.state.${film.state ?? "pending"}`);
-            return `${film.number} ${film.fill ?? ""}${state}`;
-          }}
-        />
-      ) : (
-        <Group gap={6} wrap="wrap">
-          {films.slice(0, GROUP_FILM_LINKS).map((film) => (
-            <Group key={film.metadata_id} gap={2} wrap="nowrap">
-              <OriginLink
-                kind="meta"
-                id={film.metadata_id}
-                style={{
-                  color: "var(--mantine-color-anchor)",
-                  fontSize: "var(--mantine-font-size-xs)",
-                }}
-              >
-                {film.number}
-              </OriginLink>
-              {byWord && (
-                <Text size="xs" c={FILM_STATE_COLOR[film.state ?? "pending"]}>
-                  {film.fill ?? ""}
-                  {t(`unmask.groups.state.${film.state ?? "pending"}`)}
-                </Text>
-              )}
-            </Group>
-          ))}
-          {films.length > GROUP_FILM_LINKS && (
-            <Text size="xs" c="dimmed">
-              {t("unmask.groups.more", { count: films.length - GROUP_FILM_LINKS })}
-            </Text>
-          )}
-        </Group>
-      )}
+      <UnmaskGroupFilms
+        blocks={blocks}
+        picking={scope === "films"}
+        chosen={chosen}
+        onChange={setChosen}
+        disabled={busy}
+      />
     </Stack>
   );
 }
-
-const GROUP_FILM_LINKS = 12;
 
 /** 打码处归组: 几个整词都能填的按候选整词归 (全库同一打码), 其余待审的按「打码字 + 候选写法」归. */
 function UnmaskGroups() {
@@ -476,7 +500,7 @@ function UnmaskGroups() {
             group={group}
             busy={resolve.isPending}
             spinning={resolve.isPending && resolve.variables?.body.key === group.key}
-            onResolve={(body) => resolve.mutate({ body })}
+            onResolve={(body, done) => resolve.mutate({ body }, { onSuccess: done })}
           />
         ))}
         <ListPagination totalPages={totalPages} page={page} onChange={setPage} />

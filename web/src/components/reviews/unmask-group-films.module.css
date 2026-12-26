@@ -1,0 +1,11 @@
+/* 一部一格: 放不下就换行, 每格至少留得下番号与来源, 不会被压成一条. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  gap: 6px 16px;
+}
+
+.labelWrapper {
+  flex: 1;
+  min-width: 0;
+}

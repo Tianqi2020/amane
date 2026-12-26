@@ -22,12 +22,13 @@ from sqlmodel import col
 from ...aggregate.unmask import (
     FieldUnmask,
     UnmaskOptions,
+    UnmaskSpan,
     load_lexicon,
     original_sha256,
     unmask_value,
 )
 from ...aggregate.unmask_llm import count_askable
-from ...aggregate.unmask_word import WordDecisions, apply_word_decisions
+from ...aggregate.unmask_word import WordDecisions, apply_word_decisions, keep_filled
 from ...db.models import UnmaskRecord
 from ...db.repos.unmask import decisions_by_field
 from ...enums import MetadataField
@@ -134,6 +135,13 @@ class UnmaskRejudger:
             if self._words is None:
                 self._words = await self._repo.list_unmask_word_decisions()
             [record] = apply_word_decisions([record], self._words)
+            stored = FieldUnmask(
+                field=row.field,
+                original=row.original,
+                restored=row.restored,
+                spans=[UnmaskSpan.model_validate(item) for item in row.spans],
+            )
+            [record] = keep_filled([record], [stored], self._words)
             left = record.pending
             resolved = row.pending - left
             asking = count_askable([record])

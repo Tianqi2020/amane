@@ -52,6 +52,7 @@ class TaskResult[R: BaseModel | dict]:
     keep_followups: bool = False  # (fork) 处理器报的是成功、改判成失败的: 后继任务照建
     postpone: str | None = None  # (fork) 这次什么都没做成也不算失败 (来源暂停中): 执行器把任务原样放回队列, 值是说明
     paused_sites: tuple[str, ...] = ()  # (fork) 因来源暂停没请求成的点名站: 执行器让同站的单站任务暂缓出队
+    pause_left: dict[str, float] = field(default_factory=dict)  # (fork) 其中知道还要暂停多少秒的
 
     def as_dict(self) -> dict | None:
         """结果载荷的唯一落库形状: 以 JSON 模式 dump, 由 `tasks.result` 列的 `json.dumps` 直接写出.

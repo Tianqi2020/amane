@@ -427,7 +427,7 @@ function WorkCardView({
   actorHints: ActorHints;
   kindMenu?: ReactNode;
   footer?: ReactNode;
-  /** 下载状态 (待下载 / 有链接 / 没找到 / 弃置 / 重下), 标在封面上. */
+  /** 下载状态 (待下载 / 有链接 / 没找到 / 重下), 标在封面上. */
   download?: DownloadBadgeProps | null;
 }) {
   const { t } = useTranslation("seriesGaps");

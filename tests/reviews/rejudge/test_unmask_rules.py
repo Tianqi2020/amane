@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.aggregate.unmask import load_lexicon
+from amane.aggregate.unmask import UnmaskMethod, UnmaskSpan, UnmaskStatus, load_lexicon
 from amane.db.models import UnmaskRecord
 from amane.enums import MetadataField
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
@@ -104,3 +104,40 @@ async def test_plot_or_changed_value_needs_rescrape(repo: Repository) -> None:
     assert outcome_of(p, title_id) is RejudgeOutcome.NEEDS_RESCRAPE
     result = await run(repo, RejudgeKind.UNMASK, token=p.token)
     assert result.applied == {}
+
+
+async def test_filled_mask_stays_when_another_one_is_resolved(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 一处已填、一处待审: 新规则判出了待审的那处、却不再填已填的那处时, 已填的不退回打码."""
+    from amane.reviews.rejudge import unmask as rejudge_unmask
+
+    def span(start: int, status: UnmaskStatus, fill: str | None = None) -> UnmaskSpan:
+        method = UnmaskMethod.LEXICON if fill else None
+        return UnmaskSpan(start=start, end=start + 1, masked="●", context="", status=status, fill=fill, method=method)
+
+    original = "東●の朝と京●の夜"
+    meta = await repo.upsert_metadata("UR-9", title="東京の朝と京●の夜")
+    assert meta.id is not None
+    row_id = await _pending_record(repo, meta.id, MetadataField.TITLE, original)
+    async with repo._write_session() as session:
+        row = await session.get(UnmaskRecord, row_id)
+        assert row is not None
+        row.restored = "東京の朝と京●の夜"
+        row.spans = [
+            span(1, UnmaskStatus.APPLIED, "京").model_dump(mode="json"),
+            span(6, UnmaskStatus.REVIEW).model_dump(mode="json"),
+        ]
+        session.add(row)
+        await session.commit()
+    judged = [span(1, UnmaskStatus.KEPT), span(6, UnmaskStatus.APPLIED, "都")]
+    monkeypatch.setattr(rejudge_unmask, "unmask_value", lambda *_: ("東●の朝と京都の夜", judged))
+
+    p = await preview(repo, RejudgeKind.UNMASK)
+    assert outcome_of(p, row_id) is RejudgeOutcome.AUTO
+    await run(repo, RejudgeKind.UNMASK, token=p.token)
+
+    after = await repo.get_metadata(meta.id)
+    assert after is not None and after.title == "東京の朝と京都の夜"
+    [current] = await repo.list_unmask_records(meta.id)
+    assert [s["status"] for s in current.spans] == ["applied", "applied"]

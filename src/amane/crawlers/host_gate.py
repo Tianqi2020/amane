@@ -109,12 +109,27 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
         return await call()
     slot_interval = SLOT_PACED_HOSTS.get(host)
     gate = gate_for(client, host)
+    exits = getattr(client.web_client, "exit_router", None)  # (fork)
+    request = call
+
+    def check() -> None:  # (fork) 整站暂停中不进门; 排队中的轮到时直接失败, 不再等间隔
+        if isinstance(exits, ExitRouter):
+            exits.ensure_not_halted(host)
+
+    async def unless_halted() -> T:  # (fork) 等到发出时刻后再查一次
+        check()
+        return await request()
+
+    check()
+    call = unless_halted
     if slot_interval is None:
         lanes = _lanes(client, host)
         # (fork) 正在使用 Surfshark 节点, 或按出口各算间隔的主机: 间隔按每个 IP 从发出时刻算, 各个 IP 的请求可以同时进行
         if lanes > 1 or host in EXIT_PACED_HOSTS:
-            return await gate.run(interval * INTERVAL_SCALE / lanes, call, slot_paced=True, max_in_flight=lanes)
-        return await gate.run(interval * INTERVAL_SCALE, call)
+            return await gate.run(
+                interval * INTERVAL_SCALE / lanes, call, slot_paced=True, max_in_flight=lanes, check=check
+            )
+        return await gate.run(interval * INTERVAL_SCALE, call, check=check)
 
     async def guarded() -> T:
         try:
@@ -123,7 +138,9 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
             if exc.http_status == 429:  # 限速: 门冷却 (取 Retry-After, 没有就 COOLDOWN_DEFAULT, 封顶 COOLDOWN_MAX)
                 router = getattr(client.web_client, "exit_router", None)
                 left = router.rest_left(host) if isinstance(router, ExitRouter) else None  # (fork)
-                if left is None:
+                if isinstance(router, ExitRouter) and router.halted_for(host) > 0:
+                    pass  # (fork) 整站暂停由路由记着, 门不另外冷却
+                elif left is None:
                     retry_after = exc.failure.retry_after if exc.failure else None
                     gate.cool_down(min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX))
                 elif left > 0:  # (fork) 全部 IP 都不能用: 门停到最早恢复的一个, 不另外计时
@@ -132,5 +149,9 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
 
     lanes = _lanes(client, host)  # (fork)
     return await gate.run(
-        slot_interval * INTERVAL_SCALE / lanes, guarded, slot_paced=True, max_in_flight=SLOT_MAX_IN_FLIGHT * lanes
+        slot_interval * INTERVAL_SCALE / lanes,
+        guarded,
+        slot_paced=True,
+        max_in_flight=SLOT_MAX_IN_FLIGHT * lanes,
+        check=check,
     )

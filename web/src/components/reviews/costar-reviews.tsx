@@ -19,6 +19,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
 import { QueryError } from "@/components/common/query-error";
 import { SortableTh } from "@/components/common/sortable-th";
+import { ExpandableFilms } from "@/components/reviews/expandable-films";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
@@ -28,6 +29,7 @@ import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
 const GROUP_PAGE_SIZE = 20;
+const GROUP_FILM_LINKS = 8;
 const STATUSES = ["pending", "adopted", "sourceGone", "revoked", "withdrawn"] as const;
 const STATUS_VALUE = {
   pending: "pending",
@@ -111,24 +113,23 @@ function CostarGroups() {
               {t("costars.groups.revokeAll")}
             </Button>
             <Group gap={4}>
-              {group.films.map((film) => (
-                <OriginLink
-                  key={film.record_id}
-                  kind="meta"
-                  id={film.metadata_id}
-                  style={{
-                    color: "var(--mantine-color-anchor)",
-                    fontSize: "var(--mantine-font-size-xs)",
-                  }}
-                >
-                  {film.number}
-                </OriginLink>
-              ))}
-              {group.count > group.films.length && (
-                <Text size="xs" c="dimmed">
-                  {t("costars.groups.more")}
-                </Text>
-              )}
+              <ExpandableFilms
+                films={group.films}
+                limit={GROUP_FILM_LINKS}
+                render={(film) => (
+                  <OriginLink
+                    key={film.record_id}
+                    kind="meta"
+                    id={film.metadata_id}
+                    style={{
+                      color: "var(--mantine-color-anchor)",
+                      fontSize: "var(--mantine-font-size-xs)",
+                    }}
+                  >
+                    {film.number}
+                  </OriginLink>
+                )}
+              />
             </Group>
           </Group>
         ))}

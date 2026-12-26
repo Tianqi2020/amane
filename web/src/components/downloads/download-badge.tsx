@@ -1,5 +1,5 @@
 import { Badge } from "@mantine/core";
-import { IconBan, IconClock, IconLink, IconRefresh, IconSearchOff } from "@tabler/icons-react";
+import { IconClock, IconLink, IconRefresh, IconSearchOff } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,7 +12,6 @@ const BADGE_TONE: Record<DownloadBadgeKind, StatusTone> = {
   pending: "progress",
   has_links: "success",
   not_found: "warning",
-  discarded: "danger",
   redownload: "progress",
 };
 
@@ -20,7 +19,6 @@ const BADGE_ICON: Record<DownloadBadgeKind, ReactNode> = {
   pending: <IconClock size={12} />,
   has_links: <IconLink size={12} />,
   not_found: <IconSearchOff size={12} />,
-  discarded: <IconBan size={12} />,
   redownload: <IconRefresh size={12} />,
 };
 
@@ -39,7 +37,6 @@ const COVER_MARK = {
   pending: "download_pending",
   has_links: "download_links",
   not_found: "download_not_found",
-  discarded: "download_discarded",
   redownload: "download_again",
 } as const satisfies Record<DownloadBadgeKind, CoverMarkId<"work">>;
 
@@ -69,7 +66,7 @@ export interface DownloadBadgeProps {
 }
 
 /**
- * 下载状态角标: 待下载 / 有链接 / 没找到 / 弃置 / 重下. 有链接的点一下跳到链接清单并筛选这个番号.
+ * 下载状态角标: 待下载 / 有链接 / 没找到 / 重下. 有链接的点一下跳到链接清单并筛选这个番号.
  */
 export function DownloadBadge({ kind, number, hasLinks = false }: DownloadBadgeProps) {
   const { t } = useTranslation("forum");

@@ -5,6 +5,7 @@
 (``ActorScrapeHandler._propose_cast_namesakes``)、重审 (``reviews/rejudge/facet_dedup.py``) 与规则重跑的选人 (``handlers/rule_targets.py``) 共用这一份.
 
 有票的一对, 同一部单人片有三个以上独立来源组指向同一位、多过署本人名字的组、又没有反证时直接合并 (``namesake_merge``), 其余记待审.
+多人片里名字写错一个字建出来的另一条演员另按 ``miscredit_merge`` 合并 (提审、重审、规则重跑的选人同样共用).
 合并用的独立来源组 (``_group``) 在同源站之外, 互相照抄的站也只算一组. 她的单人片有任何一处署成第三个人、各站给两人分立两页达三组、
 这一对的自动合并撤销过的, 都不合.
 """
@@ -16,7 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from ..aggregate.actor_dup import birthday_conflict, normalize_id, profile_evidence
+from ..aggregate.actor_dup import birthday_conflict, profile_evidence
 from ..aggregate.actor_identity import (
     FILL_ONLY,
     INDEPENDENCE_GROUPS,
@@ -24,7 +25,8 @@ from ..aggregate.actor_identity import (
     identity_key,
     source_group,
 )
-from ..aggregate.actor_merge import site_group
+from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES, site_group
+from ..aggregate.name_keyed_pages import NAME_KEYED_SITES
 from ..aggregate.name_strength import is_generic_name
 from ..aggregate.stale import current_sources
 from ..crawlers.actor import ActorMetadata
@@ -34,6 +36,7 @@ from ..db.models import FacetKind
 from ..enums import ActorField, SiteName
 from ..utils.name_key import match_key
 from ..utils.name_variants import has_kana, kana_key
+from .actor_borrowed_name import MIN_ALIKE_LEN, alike_names, cast_keys, dmm_apart
 from .actor_stage_name import StageNameUpdater, body_of
 
 if TYPE_CHECKING:
@@ -46,16 +49,18 @@ __all__ = [
     "describe_votes",
     "lookalike_ids",
     "merge_basis",
+    "miscredit_basis",
+    "miscredit_merge",
     "namesake_merge",
     "namesake_votes",
     "pair_votes",
     "votes_between",
 ]
 
-_MIN_ALIKE_LEN = 3
 _MIN_GROUPS = 2
 _MIN_MERGE_GROUPS = 3
 _SPLIT_GROUPS = 3
+_CO_LISTED_LIMIT = 2
 
 
 @dataclass(frozen=True)
@@ -67,21 +72,13 @@ class NamesakeVote:
     """这部片单人署名写她本人名字 (含别名) 的站."""
 
 
-def alike_names(a: str, b: str) -> bool:
-    """两个名字极像: 比对键等长 (至少 ``_MIN_ALIKE_LEN``) 只差一个字, 或假名读音相同."""
-    ka, kb = match_key(a), match_key(b)
-    if len(ka) == len(kb) >= _MIN_ALIKE_LEN and sum(x != y for x, y in zip(ka, kb, strict=True)) == 1:
-        return True
-    return has_kana(a) and has_kana(b) and kana_key(a) == kana_key(b)
-
-
 def lookalike_ids(names: Iterable[tuple[int, str]]) -> dict[int, set[int]]:
     """``(演员 id, 展示名)`` 里名字极像 (``alike_names``) 的: id -> 像它的那些 id. 按「去掉一个字的比对键」与假名读音分桶, 不两两比."""
     known = dict(names)
     buckets: dict[tuple[object, str], list[int]] = {}
     for actor_id, name in known.items():
         key = match_key(name)
-        if len(key) >= _MIN_ALIKE_LEN:
+        if len(key) >= MIN_ALIKE_LEN:
             for i in range(len(key)):
                 buckets.setdefault((i, key[:i] + key[i + 1 :]), []).append(actor_id)
         if has_kana(name):
@@ -213,17 +210,6 @@ async def _body_apart(repo: Repository, a: Actor, b: Actor, theirs: Mapping[str,
     return not any(_one_number_off(mine[site], theirs[site]) for site in mine.keys() & theirs.keys())
 
 
-async def _dmm_apart(repo: Repository, a: Actor, b: Actor) -> bool:
-    """两人都有影片署名给的 DMM 女优编号 (``dmm`` 与 ``r18dev`` 是同一套) 且没有一个相同."""
-    assert a.id is not None and b.id is not None
-    found: list[set[str]] = []
-    for actor_id in (a.id, b.id):
-        ids = await repo.get_actor_site_ids(actor_id)
-        found.append({v for site in ("dmm", "r18dev") for raw in ids.get(site, ()) if (v := normalize_id("dmm", raw))})
-    first, second = found
-    return bool(first and second and not first & second)
-
-
 async def _credited_elsewhere(repo: Repository, lone: Actor, other: Actor) -> bool:
     """``lone`` 的任一部单人片里, 有来源单人署名指向库里这两位以外的演员 (名字像不像、几个来源都算)."""
     assert lone.id is not None and other.id is not None
@@ -241,9 +227,15 @@ async def _credited_elsewhere(repo: Repository, lone: Actor, other: Actor) -> bo
 
 
 async def _against(
-    repo: Repository, updater: StageNameUpdater, lone: Actor, other: Actor, theirs: Mapping[str, ActorMetadata]
+    repo: Repository,
+    updater: StageNameUpdater,
+    lone: Actor,
+    other: Actor,
+    theirs: Mapping[str, ActorMetadata],
+    *,
+    co_listed_ok: bool = False,
 ) -> bool:
-    """有反证或不该自动合并的情形."""
+    """有反证或不该自动合并的情形. ``co_listed_ok``: 两人同在一部片由调用方按来源组数另判 (``miscredit_basis``)."""
     assert lone.id is not None and other.id is not None
     names = [lone.name, other.name]
     if (
@@ -258,16 +250,17 @@ async def _against(
         or await _credited_elsewhere(repo, lone, other)
         or await updater.has_no_films(names)
         or birthday_conflict(lone.birthday, other.birthday)
-        or await _dmm_apart(repo, lone, other)
+        or await dmm_apart(repo, lone, other)
         or await _body_apart(repo, lone, other, theirs)
     ):
         return True
     mine, others = [{fold_number(n) for n in await repo.get_actor_film_numbers(i)} for i in (lone.id, other.id)]
-    if mine & others:
+    if mine & others and not co_listed_ok:
         return True
     check = await updater.pair_check(lone.id, other.id)
+    hard = [h for h in check.hard if not (co_listed_ok and h == check.listed_apart)]
     # 写错的名字在站上本来就会另立一页, 不到 ``_SPLIT_GROUPS`` 组分立时不算反证 (``settled`` 的推断也不看)
-    return bool(check.hard) or len({_group(site) for site in check.second.apart_sites}) >= _SPLIT_GROUPS
+    return bool(hard) or len({_group(site) for site in check.second.apart_sites}) >= _SPLIT_GROUPS
 
 
 async def merge_basis(repo: Repository, updater: StageNameUpdater, lone: Actor, other: Actor) -> str | None:
@@ -302,6 +295,141 @@ async def namesake_merge(
         (lone, other, basis)
         for lone, other in ((first, second), (second, first))
         if (basis := await merge_basis(repo, updater, lone, other)) is not None
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+_MAX_WRONG_FILMS = 3
+_FULL_MATCH_GROUPS = 2
+_BODY_FIELDS = ("birthday", "height", "bust", "waist", "hip", "cup")
+
+
+async def _has_own_identity(repo: Repository, actor: Actor) -> bool:
+    """有生日、身材、DMM 编号或资料站的人物编号 (avbase 自动建的人物页除外)."""
+    assert actor.id is not None
+    if any(getattr(actor, name) for name in _BODY_FIELDS) or set(actor.provider_ids or {}) - {SiteName.AVBASE.value}:
+        return True
+    ids = await repo.get_actor_site_ids(actor.id)
+    return bool(ids.get("dmm") or ids.get("r18dev"))
+
+
+def _same_but_one(wrong: list[str], right: list[str], wrong_keys: set[str], right_keys: set[str]) -> bool:
+    """两份多人名单人数相同、其余人全相同, 只有写错的那一位不同."""
+    if len(wrong) < 2 or len(wrong) != len(right) or set(wrong) & right_keys or set(right) & wrong_keys:
+        return False
+    a, b = sorted(k for k in wrong if k not in wrong_keys), sorted(k for k in right if k not in right_keys)
+    return len(a) == len(wrong) - 1 and a == b
+
+
+def _page_films(pages: Mapping[str, ActorMetadata]) -> dict[str, set[str]]:
+    """站 -> 这一页作品表的番号 (折叠后)."""
+    return {site: {fold_number(n) for n in page.film_numbers if n} for site, page in pages.items()}
+
+
+async def _third_person(
+    repo: Repository, listed: Mapping[str, list[str]], wrong_keys: set[str], right_keys: set[str], ids: set[int]
+) -> bool:
+    """有来源的名单在写错的那一位的位置上署了库里第三个人 (其余人全相同)."""
+    for wrong in [keys for keys in listed.values() if set(keys) & wrong_keys]:
+        rest = set(wrong) - wrong_keys
+        for other in listed.values():
+            extra = set(other) - rest
+            if not rest or len(other) != len(wrong) or set(other) & (wrong_keys | right_keys) or len(extra) != 1:
+                continue
+            if any(a.id not in ids for a in await repo.find_actors_like_name(next(iter(extra)))):
+                return True
+    return False
+
+
+async def miscredit_basis(repo: Repository, updater: StageNameUpdater, wrong: Actor, other: Actor) -> str | None:
+    """``wrong`` 是不是影片名单把 ``other`` 写错一个字建出来的: 是时返回依据, 否则 ``None``. 要有多人片, 只有单人片的归 ``merge_basis``.
+
+    两人展示名极像、都不是通用名; ``wrong`` 没有自己的身份, 片 (库里的加它采信页作品表的) 不超过 ``_MAX_WRONG_FILMS`` 部;
+    一个站写了谁 = 它的影片名单列着, 或它给那个人立的采信页作品表列着 (按罗马字归页的站不作 ``other`` 的凭据);
+    每一部都有来源组写成 ``other`` 而不写 ``wrong``, 且多过同时列两人的组; 写 ``other`` 的组不少于只写 ``wrong`` 的组;
+    官方来源 (``OFFICIAL_ACTOR_SITES``) 在任一部里同列两人、或同列两人的组达到 ``_CO_LISTED_LIMIT`` 个的不合;
+    指向 ``other`` 的组合计三个以上, 或两个且有一部的整份名单只差这一位; 并多过只写 ``wrong`` 的组; 没有反证 (``_against``).
+    最近一次没有再查的站留着的名单也算 (``cast_keys`` 的 ``kept``): 一部片的出演名单不随时间变."""
+    if wrong.id is None or other.id is None or wrong.id == other.id or not alike_names(wrong.name, other.name):
+        return None
+    if any(is_generic_name(a.name) for a in (wrong, other)) or await _has_own_identity(repo, wrong):
+        return None
+    films = {fold_number(number): (number, raw) for number, raw in await repo.get_actor_film_raws(wrong.id)}
+    mine = await _accepted_pages(repo, wrong)
+    for page in mine.values():
+        for number in page.film_numbers:
+            if number:
+                films.setdefault(fold_number(number), (number, {}))
+    if not films or len(films) > _MAX_WRONG_FILMS:
+        return None
+    if not any(len(keys) > 1 for _, raw in films.values() for keys in cast_keys(raw, kept=True).values()):
+        return None  # 只有单人片的按 ``merge_basis`` 判
+    theirs = await _accepted_pages(repo, other)
+    wrong_pages = _page_films(mine)
+    right_pages = {s: found for s, found in _page_films(theirs).items() if s not in NAME_KEYED_SITES}
+    assert wrong.id is not None and other.id is not None
+    wrong_keys = {identity_key(n) for n in (wrong.name, *await repo.get_actor_aliases(wrong.id))} - {""}
+    right_names = [a for a in await repo.get_actor_aliases(other.id) if not is_generic_name(a)]
+    right_keys = {identity_key(n) for n in (other.name, *right_names)} - wrong_keys - {""}
+    pointing: set[str] = set()
+    only_wrong: set[str] = set()
+    co_listed: set[str] = set()
+    full: str | None = None
+    notes: list[str] = []
+    for folded, (number, raw) in sorted(films.items()):
+        listed = cast_keys(raw, kept=True)
+        own_pages = sorted(s for s, found in wrong_pages.items() if folded in found)
+        pages = sorted(s for s, found in right_pages.items() if folded in found)
+        written_wrong = {_group(s) for s, keys in listed.items() if wrong_keys & set(keys)}
+        written_wrong |= {_group(s) for s in own_pages}
+        written_right = {_group(s) for s, keys in listed.items() if right_keys & set(keys)}
+        written_right |= {_group(s) for s in pages}
+        both = written_wrong & written_right
+        right = written_right - written_wrong
+        if not right or (both and len(both) >= len(right)) or len(written_right) < len(written_wrong - written_right):
+            return None
+        same_list = {
+            s.split(":", 1)[0] for s, keys in listed.items() if wrong_keys & set(keys) and right_keys & set(keys)
+        } | (set(own_pages) & set(pages))
+        co_listed |= both | {_group(s) for s in same_list}
+        if same_list & OFFICIAL_ACTOR_SITES or len(co_listed) >= _CO_LISTED_LIMIT:
+            return None
+        if await _third_person(repo, listed, wrong_keys, right_keys, {wrong.id, other.id}):
+            return None
+        pointing |= right
+        only_wrong |= written_wrong - written_right
+        if full is None and any(
+            _same_but_one(a, b, wrong_keys, right_keys)
+            for a in listed.values()
+            if wrong_keys & set(a)
+            for b in listed.values()
+            if right_keys & set(b)
+        ):
+            full = number
+        sites = [s for s, keys in listed.items() if right_keys & set(keys) and not wrong_keys & set(keys)]
+        wrong_sites = [s for s, keys in listed.items() if wrong_keys & set(keys)]
+        notes.append(
+            f"{number}: {'、'.join(sites) or '名单没有来源'} 写「{other.name}」"
+            + (f", {'、'.join(pages)} 的页面作品表列着" if pages else "")
+            + (f", {'、'.join(wrong_sites)} 列着「{wrong.name}」" if wrong_sites else "")
+        )
+    enough = len(pointing) >= _MIN_MERGE_GROUPS or (len(pointing) >= _FULL_MATCH_GROUPS and full is not None)
+    if not enough or len(pointing) <= len(only_wrong):
+        return None
+    if await _against(repo, updater, wrong, other, theirs, co_listed_ok=True):
+        return None
+    matched = f"; {full} 的整份名单只差这一位" if full else ""
+    return f"{'; '.join(notes)}{matched}; {len(pointing)} 个独立来源组指向「{other.name}」, 没有反证"
+
+
+async def miscredit_merge(
+    repo: Repository, updater: StageNameUpdater, first: Actor, second: Actor
+) -> tuple[Actor, Actor, str] | None:
+    """两个方向各按 ``miscredit_basis`` 判一次: ``(并掉的那位, 留下名字的那位, 依据)``; 两个方向都成立时不合."""
+    found = [
+        (wrong, other, basis)
+        for wrong, other in ((first, second), (second, first))
+        if (basis := await miscredit_basis(repo, updater, wrong, other)) is not None
     ]
     return found[0] if len(found) == 1 else None
 

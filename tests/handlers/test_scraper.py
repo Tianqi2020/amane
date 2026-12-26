@@ -2045,6 +2045,32 @@ class TestScrapeUnmask:
             assert last["confidence"] == confidence and "制服" in last["reason"]
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_filled_mask_stays_when_the_rules_stop_filling_it(
+        self, repo: Repository, resource_store, monkeypatch: pytest.MonkeyPatch
+    ):
+        """(fork) 库里已经填好的处, 规则改了不再填它时也不退回打码, 取值与记录都不变."""
+        from dataclasses import replace
+
+        from amane.aggregate import unmask
+
+        h = _unmask_handler(repo, resource_store, enabled=True)
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        await h.handle(payload)
+
+        lexicon = unmask.load_lexicon()
+        narrower = replace(lexicon, words=tuple(w for w in lexicon.words if "痴漢" not in w[0]))
+        assert unmask.unmask_text("痴●電車で", {}, unmask.UnmaskOptions(), narrower)[0] == "痴●電車で"
+        monkeypatch.setattr(unmask, "load_lexicon", lambda: narrower)
+        await h.handle(payload)
+
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        assert meta.title == "痴漢電車で女子●生と"
+        [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
+        assert [s["status"] for s in row.spans] == ["applied", "review"]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_llm_unmask_answer_is_reused_on_rescrape(self, repo: Repository, resource_store):
         """大模型定过的打码处 (同原文、同一处、选的字仍在候选里) 重刮时沿用上次答案, 不再重问, 取值与记录保持一致."""
 

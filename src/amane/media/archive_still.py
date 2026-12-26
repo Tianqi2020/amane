@@ -31,7 +31,7 @@ import re
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 from weakref import WeakKeyDictionary
 
 import structlog
@@ -45,7 +45,7 @@ from ..crawlers.http import HttpClient
 from ..crawlers.queue_clock import QueueClock, bind_queue_clock, queue_wait
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from ..sources import resource_context as rc
-from .placeholders import extrafanart_kind, host_matches
+from ..utils.dmm_images import is_sample_name
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
@@ -83,18 +83,15 @@ _MONO_CATEGORY = "adult"
 def archive_original_url(url: str) -> str | None:
     """DMM 剧照大图地址 → 存档里存在的 ``pics.dmm.co.jp`` 原址; 不是 DMM 的剧照大图 (其他站、小样图) 返回 ``None``."""
     clean = url.split("?", 1)[0].split("#", 1)[0]
-    parts = urlsplit(clean)
-    host = (parts.hostname or "").lower()
-    if not (host_matches(host, "dmm.co.jp") or host_matches(host, "dmm.com")) or extrafanart_kind(clean) != "fanart":
+    # 只看开头, 不拆网址: 数据占用与清理要对全库几十万个地址各问一次
+    if not clean.startswith((_AWS, f"{_PICS}/")) or is_sample_name(clean.rsplit("/", 1)[-1]):
         return None
     if clean.startswith(_AWS):
         rel = clean[len(_AWS) :]
         if rel.startswith(_MONO) and rel.count("/") == 3:  # mono/movie/<cid>/<文件>: 补回分类目录
             rel = f"{_MONO}{_MONO_CATEGORY}/{rel[len(_MONO) :]}"
         return f"{_PICS}/{rel}"
-    if clean.startswith(f"{_PICS}/"):
-        return clean
-    return None
+    return clean
 
 
 def archive_key(original_url: str) -> str:

@@ -314,12 +314,12 @@ async def current_plan(
 ) -> Plan:
     """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
     classifier = Classifier.from_config(cfg)
-    rows = await repo.cloud115_files()
+    rows = indexed = await repo.cloud115_files()
     latest = await repo.cloud115_latest_scan()
     if latest is not None and latest.rules_fp != classifier.fingerprint:
         rows = await asyncio.to_thread(_reclassified, rows, classifier)  # (fork) 索引还没按新规则写回: 只在内存里算
     scope = Scope.from_config(cfg)
-    away = await moved_away(repo, scope) if cfg.archive_mode == "copy" else MovedAway({}, {})
+    away = await moved_away(repo, scope, indexed) if cfg.archive_mode == "copy" else MovedAway({}, {})
     return await asyncio.to_thread(
         build_plan,
         rows,

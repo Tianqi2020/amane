@@ -237,6 +237,13 @@ _CHALLENGE_STATUSES = frozenset({403, 429, 503})
 """Cloudflare 质询可能使用的状态码 (managed challenge 多为 403, 限速质询为 429 / 503)."""
 
 
+def _is_missing_image(host: str | None, url: str, status: int, challenged: bool) -> bool:
+    """(fork) 见 ``proxy_pool.missing_image``."""
+    from .proxy_pool import missing_image  # proxy_pool 引用本模块
+
+    return missing_image(host, url, status, challenged)
+
+
 def _is_cloudflare_challenge(resp: Response) -> bool:
     """应答是 Cloudflare 质询页: ``cf-mitigated: challenge`` 头, 或质询状态码加质询页正文特征.
 
@@ -1113,7 +1120,12 @@ class WebClient:
             if lease is not None:  # (fork) 没换成出口 (次数用完): 撤掉换出口核对, 之后的重发可能换了指纹, 不能拿来比
                 lease.recheck = False
 
-            if rotate_on_block and resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:  # (fork)
+            if (
+                rotate_on_block
+                and resp is not None
+                and resp.status_code in _IMPERSONATE_REJECTED_STATUSES
+                and not _is_missing_image(host, url, resp.status_code, challenged)  # 缺图不换整个主机的指纹
+            ):  # (fork)
                 # 先记录拒绝项并选出下一个: 预算用尽时它留给该 host 的下一次请求, 不重复试探同一个指纹.
                 rotated = self._fingerprints.rotate(key)
                 if rotated is None:

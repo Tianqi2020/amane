@@ -132,6 +132,17 @@ async def test_pending_group_by_actor_and_decide_the_whole_group(repo: Repositor
     assert missing.status_code == 404
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_group_lists_every_film(repo: Repository, client: AsyncClient) -> None:
+    """(fork) 一个名字涉及的影片全部列出, 界面才能展开列全."""
+    for i in range(12):
+        meta = await repo.upsert_metadata(number=f"ABC-{i:03d}")
+        assert meta.id is not None
+        await repo.replace_costar_records(meta.id, [_entry("甲", "pending", "single_source")])
+    [group] = (await client.get("costars/groups")).json()["items"]
+    assert group["count"] == len(group["films"]) == 12
+
+
 @pytest.mark.asyncio
 async def test_adopt_queues_an_offline_recompute_of_that_film(repo: Repository, client: AsyncClient) -> None:
     """(fork) 采纳后名单马上更新: 排一次这部片的缓存重算 (不联网、不整理)."""

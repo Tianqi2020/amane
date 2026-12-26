@@ -65,7 +65,7 @@ class UnresolvedNonBlocking(BaseModel):
     by_kind: dict[FacetKind, int]
     films: int
     film_numbers: list[str]
-    """按番号排序, 最多前 200 个."""
+    """按番号排序, 全部列出."""
 
 
 class UnresolvedCountResponse(BaseModel):

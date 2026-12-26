@@ -682,11 +682,13 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
         return sorted(out)
 
     async def active_actor_ids(self) -> set[int]:
-        """有演员刮削在排队 / 运行的演员 id."""
+        """有演员刮削在排队 / 运行的演员 id; (fork) 只补抓点名站的不算, 离线重算不并进它 (``_insert_tasks``)."""
         async with self._session() as session:
             rows = await session.exec(
                 select(func.json_extract(col(Task.payload), "$.actor_id")).where(
-                    col(Task.type) == TaskType.ACTOR_SCRAPE, col(Task.status).in_(_ACTIVE_STATUSES)
+                    col(Task.type) == TaskType.ACTOR_SCRAPE,
+                    col(Task.status).in_(_ACTIVE_STATUSES),
+                    func.coalesce(func.json_array_length(col(Task.payload), "$.only_sites"), 0) == 0,
                 )
             )
             return {int(i) for i in rows.all() if i is not None}

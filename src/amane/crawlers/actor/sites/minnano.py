@@ -17,15 +17,18 @@ from parsel import Selector
 
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome
+from amane.net.errors import FailureReason, SourceError
+from amane.net.original_route import challenged_on_node, original_route
 from amane.parsing import split_actor_aliases
 from amane.parsing.actor_name import normalize_actor_name
 from amane.parsing.alias_clean import clean_actor_alias, is_common_word
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
+from ...archive import COOLDOWN_DEFAULT, COOLDOWN_MAX
 from ...base import CrawlerProfile
-from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, one_visit, paced
-from ...http import capture_detail, discard_captured
+from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, gate_for, one_visit, paced
+from ...http import HttpClient, capture_detail, captured_mark, discard_captured, drop_captured_since
 from ...parsing import extract_text, is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..minnano_overview import parse_minnano_overview  # (fork)
@@ -58,6 +61,47 @@ _ACTRESS_HREF_RE = re.compile(r"actress\d+\.html", re.IGNORECASE)
 _WORK_DATE_RE = re.compile(r"^(\d{4})/(\d{2})/(\d{2})$")
 _MAX_TITLES = 100
 _THUMBNAIL_PATH = "/p_actress_125_125/"
+
+
+# (fork) 正常页面的标记: 站名在页头、标题与页脚的固定模板里, 搜索无结果页也有; 其余是演员页 / 列表 / 作品页的结构.
+_REAL_PAGE_MARKERS = ("みんなのAV", "act-profile", "tbllist", "prof-table")
+
+
+UNRECOGNIZED_PAGE = "challenge_page"
+"""(fork) 认不出页面时 ``SourceError.detail``."""
+
+
+def is_minnano_page(text: str) -> bool:
+    """(fork) 是站点的正常页面; 认不出的 200 页 (质询页等) 不能当「站内没有」."""
+    return any(marker in text for marker in _REAL_PAGE_MARKERS)
+
+
+async def get_minnano_page(client: HttpClient, url: str, cookies: dict[str, str] | None) -> str:
+    """(fork) 按主机门取一页. Surfshark 节点取到认不出的页面时停用该节点, 回原线路重取; 仍认不出就抛错, 不当「站内没有」.
+
+    接连两个不同网址在原线路上都认不出 (中间没有正常页面) 才按被拦冷却主机门. 抛 ``EMPTY_RESPONSE``: 重试受次数上限约束,
+    个别固定认不出的页面不会被一直重试 (``rate_limited`` 不受上限)."""
+
+    async def once() -> str:
+        return await paced(client, MINNANO_HOST, MINNANO_INTERVAL, lambda: client.get_html(url, cookies=cookies))
+
+    mark = captured_mark()
+    text = await once()
+    if not is_minnano_page(text) and challenged_on_node(MINNANO_HOST):
+        drop_captured_since(mark)
+        with original_route():
+            text = await once()
+    gate = gate_for(client, MINNANO_HOST)
+    if is_minnano_page(text):
+        gate.odd_url = None
+        return text
+    drop_captured_since(mark)
+    if gate.odd_url is not None and gate.odd_url != url:
+        gate.odd_url = None
+        gate.cool_down(min(COOLDOWN_DEFAULT, COOLDOWN_MAX))
+    else:
+        gate.odd_url = url
+    raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail=UNRECOGNIZED_PAGE)
 
 
 def is_minnano_thumbnail(url: str) -> bool:
@@ -94,9 +138,7 @@ class MinnanoActorCrawler(ActorCrawler):
         再取一次; 否则原文为 ``None``."""
         search_url = self._search_url(name)
         # 与按作品查的 minnano_film 来源同一主机: 经主机门合计限速.
-        text = await paced(
-            self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(search_url, cookies=self.cookies)
-        )
+        text = await get_minnano_page(self.client, search_url, self.cookies)
         html = Selector(text=text)
 
         # 精确命中时常 302 到详情页; 跟随重定向后 HTML 已是详情.
@@ -157,15 +199,11 @@ class MinnanoActorCrawler(ActorCrawler):
     async def _scrape(self, url: str) -> ActorMetadata | None:
         # (fork) 演员页原文交给调用方的收集器 (``collect_details``), 存进第一层: 兜底来源 minnano_film 之后复用它, 不再重抓
         with capture_detail():
-            text = await paced(
-                self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies)
-            )
+            text = await get_minnano_page(self.client, url, self.cookies)
         first = parse_minnano_detail(text, page_url=url, base_url=self.base_url)
 
         async def load(page: str) -> str:
-            return await paced(
-                self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(page, cookies=self.cookies)
-            )
+            return await get_minnano_page(self.client, page, self.cookies)
 
         return await self._more_film_pages(
             first,
