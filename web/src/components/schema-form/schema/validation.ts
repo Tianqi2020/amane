@@ -1,6 +1,8 @@
 import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import addFormats from "ajv-formats";
+import { isDict } from "./guards";
 import type { JSONSchemaObject } from "./types";
+import { isRecord } from "@/lib/utils";
 
 /**
  * JSON Schema 校验 - 把后端 Pydantic 导出的标准约束 (minimum/maxLength/pattern/...)
@@ -103,6 +105,40 @@ function isBlank(value: unknown): boolean {
 }
 
 /**
+ * (fork) 单个值按 schema 的标准约束校验, 返回错误说明. 给字典条目里的项用 (它们不是单独登记的表单字段).
+ */
+export function constraintError(
+  schema: JSONSchemaObject,
+  value: unknown,
+  t: Translate,
+): string | undefined {
+  if (value === undefined || !hasConstraints(schema)) return undefined;
+  const validate = ajv.compile(toAjvSchema(schema));
+  if (validate(value) || !validate.errors?.[0]) return undefined;
+  return formatError(validate.errors[0], t);
+}
+
+/**
+ * (fork) 可改名字典 (`x-renamable`) 各条目里不合约束的项: `条目名.属性名` → 说明.
+ */
+export function entryErrors(
+  schema: JSONSchemaObject,
+  value: unknown,
+  t: Translate,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isDict(schema) || schema["x-renamable"] !== true || !isRecord(value)) return out;
+  for (const [key, item] of Object.entries(value)) {
+    if (!isRecord(item)) continue;
+    for (const [prop, propSchema] of Object.entries(schema.additionalProperties.properties ?? {})) {
+      const error = constraintError(propSchema, item[prop], t);
+      if (error !== undefined) out[`${key}.${prop}`] = error;
+    }
+  }
+  return out;
+}
+
+/**
  * 表单级 onChange 校验器. 对每个字段独立编译并校验 (避免 nullable 折叠后整对象
  * 校验的复杂度, 同时天然对齐逐字段错误展示).
  *
@@ -137,6 +173,15 @@ export function createSchemaValidator(
       if (v === undefined) continue;
       if (!validate(v) && validate.errors && validate.errors.length > 0) {
         fields[`${prefix}.${key}`] = formatError(validate.errors[0], t);
+      }
+    }
+    // (fork) 字典条目里的错误记在整个字典上, 保存随之禁用; 各项旁边的红字由 DictField 显示.
+    for (const [key, schema] of Object.entries(properties)) {
+      if (typeof schema === "boolean") continue;
+      const [first] = Object.entries(entryErrors(schema, section[key], t));
+      if (first) {
+        const entry = first[0].slice(0, first[0].lastIndexOf("."));
+        fields[`${prefix}.${key}`] = `${entry}: ${first[1]}`;
       }
     }
     for (const key of must.required ?? []) {

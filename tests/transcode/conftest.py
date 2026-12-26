@@ -11,6 +11,8 @@ import pytest
 import pytest_asyncio
 
 from amane.concurrency import detached
+from amane.llm import local_turn
+from amane.llm.local_turn import LocalModelTurn
 from amane.transcode import replace
 from amane.transcode.encoder import Tools
 
@@ -26,6 +28,14 @@ async def repo(repo: Repository) -> Repository:
     """「暂停处理」清单已导入, 没有标记."""
     await repo.initialize_processing_holds()
     return repo
+
+
+@pytest.fixture
+def model_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """换一个干净的「本机模型在用」记录, 时间由测试拨动. 返回值的第一项就是现在的时间."""
+    now = [1000.0]
+    monkeypatch.setattr(local_turn, "_TURN", LocalModelTurn(clock=lambda: now[0], wait_s=20))
+    return now
 
 
 def x265(_video: VideoFacts, cq: float) -> list[str]:

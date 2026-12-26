@@ -2,23 +2,28 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.concurrency.detached import Stalled
 from amane.config.manager import TranscodeConfig
 from amane.db.models import MediaFile
 from amane.db.repos import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeVerdict
-from amane.transcode.compare import compare, copy_of, judge
+from amane.library.presence import RootState
+from amane.transcode import compare as comparing
+from amane.transcode import runner
+from amane.transcode.compare import compare, copy_of, judge, library_score
+from amane.transcode.encoder import Tools
 from amane.transcode.records import TranscodePlan, TranscodeWaits
-from amane.transcode.runner import Transcoder
+from amane.transcode.runner import Source, Transcoder
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
-    from amane.transcode.encoder import Tools
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -93,6 +98,71 @@ async def test_scores_both_against_the_original(
         old = outcome.compared.old_score
         assert old is not None and outcome.compared.new_score == 80
         assert 0 < old < 80 if verdict is TranscodeVerdict.BETTER else old > 80
+
+
+@pytest.mark.parametrize(
+    ("options", "scored"),
+    [(("-vf", "scale=240:-2"), True), (("-t", "6"), False), (None, False)],
+    ids=["缩小过", "剪短过", "坏文件"],
+)
+async def test_the_library_copy_is_scored_on_its_own(
+    repo: Repository, tools: Tools, film: Path, tmp_path: Path, options: tuple[str, ...] | None, scored: bool
+) -> None:
+    path = tmp_path / "lib" / "ABC-123.mp4"
+    if options is None:
+        path.parent.mkdir()
+        path.write_bytes(b"broken")
+    else:
+        _make(tools, film, path, *options)
+    await _in_library(repo, path)
+    found = await library_score(_job(film), _transcoder(repo, tools, tmp_path))
+    assert (found is not None and 0 < found.score <= 100) is scored
+
+
+async def test_a_known_score_is_used_until_the_copy_changes(
+    repo: Repository, tools: Tools, film: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _make(tools, film, tmp_path / "lib" / "ABC-123.mp4", "-vf", "scale=240:-2")
+    await _in_library(repo, path)
+    measured: list[Path] = []
+
+    async def measure(_job: TranscodeJob, path: Path, _transcoder: Transcoder) -> tuple[None, float]:
+        measured.append(path)
+        return None, 90.0
+
+    monkeypatch.setattr(comparing, "_measure", measure)
+    transcoder = _transcoder(repo, tools, tmp_path)
+    job = _job(film)
+    found = await library_score(job, transcoder)
+    assert found is not None
+    job.plan = TranscodePlan(library=found).model_dump(mode="json")
+    assert await library_score(job, transcoder) == found and len(measured) == 1
+    os.utime(path, ns=(found.mtime_ns + 10**9, found.mtime_ns + 10**9))
+    changed = await library_score(job, transcoder)
+    assert changed is not None and changed.mtime_ns != found.mtime_ns and len(measured) == 2
+
+
+async def test_no_library_copy_no_score(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+    transcoder = _transcoder(repo, tools, tmp_path)
+    assert await library_score(_job(film), transcoder) is None
+    await _in_library(repo, film)
+    assert await library_score(_job(film), transcoder) is None, "就是原档自己"
+
+
+async def test_a_disconnected_library_is_not_a_missing_copy(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "a.mp4"
+    source.write_bytes(b"x")
+    await _in_library(repo, tmp_path / "lib" / "ABC-123.mp4")
+
+    async def fails(_self: Transcoder, _job: TranscodeJob) -> Source:
+        raise OSError(59, "网络错误")
+
+    monkeypatch.setattr(Transcoder, "open", fails)
+    monkeypatch.setattr(runner, "probe_root", lambda _root: RootState.UNREACHABLE)
+    with pytest.raises(Stalled):
+        await library_score(_job(source), _transcoder(repo, Tools(Path("ffmpeg"), Path("ffprobe")), tmp_path))
 
 
 async def test_nothing_to_compare_with(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:

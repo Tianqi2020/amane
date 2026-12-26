@@ -4902,6 +4902,43 @@ class Cloud115Config(SettingsModel):
         return self
 
 
+class TranscodeProfile(SettingsModel):
+    """(fork) 一个画质档位; 各项怎么用见 ``transcode/quality.py::Goal``."""
+
+    max_loss: float = Field(
+        default=2.0,
+        ge=0.5,
+        le=20.0,
+        description=(
+            "画质分 (VMAF, 满分 100) 平均最多比这部片能达到的最好成绩低几分. 数字越小画质越好、文件越大. "
+            "一般认为差 6 分左右才看得出来"
+        ),
+    )
+    max_loss_worst: float = Field(
+        default=4.0, ge=0.5, le=40.0, description="取的几个片段里, 最差的那一段最多比它能达到的最好成绩低几分"
+    )
+    good_enough: float = Field(
+        default=92.0, ge=60.0, le=100.0, description="画质分到了这个数就算达标, 不再为更高的分数加码率"
+    )
+    beat_library: bool = Field(
+        default=True,
+        description=(
+            "片库里已经有这部时, 转出来至少比那份好一点 (仍不超过能达到的最好成绩减去允许低的分数); "
+            "关掉后只按上面三项选, 可能换不进片库 (分数差不多而文件更小时也能换)"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _worst_not_stricter(self) -> Self:
+        if self.max_loss_worst < self.max_loss:
+            raise ValueError("最差的片段允许低的分数不能比平均的少")
+        return self
+
+
+def _default_transcode_profiles() -> dict[str, TranscodeProfile]:
+    return {"小": TranscodeProfile(), "大": TranscodeProfile(max_loss=1.0, max_loss_worst=3.0, good_enough=95.0)}
+
+
 class TranscodeConfig(SettingsModel):
     """(fork) 视频转码: 用显卡把原档转成更小的 10 bit H265. 说明见 ``docs/dev/transcode.md``."""
 
@@ -4913,20 +4950,17 @@ class TranscodeConfig(SettingsModel):
         ),
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
     )
-    max_loss: float = Field(
-        default=2.0,
-        ge=0.5,
-        le=20.0,
-        description=(
-            "画质目标: 画质分 (VMAF, 满分 100) 平均最多比这部片能达到的最好成绩低几分. 数字越小画质越好、文件越大. "
-            "一般认为差 6 分左右才看得出来"
-        ),
+    # profiles 要排在 profile 前面: 校验 profile 时要读到它.
+    profiles: dict[str, TranscodeProfile] = Field(
+        default_factory=_default_transcode_profiles,
+        description="画质档位: 每个档位是一组画质要求. 可以改、加、删、改名",
+        json_schema_extra={"x-renamable": True},
     )
-    max_loss_worst: float = Field(
-        default=4.0, ge=0.5, le=40.0, description="取的几个片段里, 最差的那一段最多比它能达到的最好成绩低几分"
-    )
-    good_enough: float = Field(
-        default=95.0, ge=60.0, le=100.0, description="画质分到了这个数就算达标, 不再为更高的分数加码率"
+    profile: str = Field(
+        default="小",
+        validate_default=True,
+        description="转码现在用哪个画质档位. 改了只影响还没选好画质的影片",
+        json_schema_extra={"x-widget": "TranscodeProfilePicker"},
     )
     min_saving_percent: int = Field(
         default=20, ge=0, le=90, description="预计省不到原档的百分之几就不转, 只列出来. 0 = 只要变小就转"
@@ -4969,11 +5003,37 @@ class TranscodeConfig(SettingsModel):
     def _strip_folder(cls, value: str) -> str:
         return value.strip()
 
-    @model_validator(mode="after")
-    def _worst_not_stricter(self) -> Self:
-        if self.max_loss_worst < self.max_loss:
-            raise ValueError("最差的片段允许低的分数不能比平均的少")
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_fields(cls, data: Any) -> Any:
+        """丢弃已移进画质档位的 max_loss / max_loss_worst / good_enough."""
+        if isinstance(data, dict):
+            data.pop("max_loss", None)
+            data.pop("max_loss_worst", None)
+            data.pop("good_enough", None)
+        return data
+
+    @field_validator("profiles")
+    @classmethod
+    def _named_profiles(cls, value: dict[str, TranscodeProfile]) -> dict[str, TranscodeProfile]:
+        if not value:
+            raise ValueError("至少要有一个画质档位")
+        if any(not name.strip() for name in value):
+            raise ValueError("画质档位的名字不能是空的")
+        return value
+
+    @field_validator("profile")
+    @classmethod
+    def _existing_profile(cls, value: str, info: ValidationInfo) -> str:
+        profiles = info.data.get("profiles")
+        if profiles is not None and value not in profiles:
+            raise ValueError(f"没有叫「{value}」的画质档位, 请在「现在用的画质档位」里另选一个")
+        return value
+
+    @property
+    def chosen(self) -> TranscodeProfile:
+        """现在用的画质档位."""
+        return self.profiles[self.profile]
 
 
 class AutoUpdatable(StrEnum):
@@ -5169,6 +5229,9 @@ def _strip_invalid(data: dict[str, Any], exc: ValidationError) -> bool:
     removed = False
     for error in exc.errors():
         loc = tuple(error["loc"])
+        if loc == ("transcode", "profile") and _use_first_profile(data):  # (fork)
+            removed = True
+            continue
         if error["type"] == "extra_forbidden":
             target, reason = loc, "unknown key"
         elif loc and loc[-1] == "[key]":
@@ -5203,6 +5266,22 @@ def _strip_invalid(data: dict[str, Any], exc: ValidationError) -> bool:
                 )
                 removed = True
     return removed
+
+
+def _use_first_profile(data: dict[str, Any]) -> bool:
+    """(fork) 配置文件里「现在用的画质档位」不存在时改用第一个, 不让程序起不来."""
+    section = data.get("transcode")
+    if not isinstance(section, dict):
+        return False
+    profiles = section.get("profiles", _default_transcode_profiles())
+    if not isinstance(profiles, dict) or not profiles:
+        return False
+    first = next(iter(profiles))
+    if section.get("profile") == first:
+        return False
+    logger.warning("unknown transcode profile replaced on load", value=str(section.get("profile")), used=str(first))
+    section["profile"] = first
+    return True
 
 
 def _locate(data: Any, path: tuple[Any, ...]) -> Any:

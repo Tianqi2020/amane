@@ -25,7 +25,7 @@ from ..db.transcode_models import TranscodeProblem, TranscodeStatus, TranscodeSt
 from ..dependencies.fetch import FetchError, WebFetch
 from ..dependencies.programs import ProgramError
 from ..library.journal import get_journal
-from .compare import compare
+from .compare import compare, library_score
 from .folders import BadFolder, outside_libraries
 from .gpu import GpuTurn
 from .intake import Intake
@@ -279,7 +279,9 @@ class TranscodeService:
             restart = True
         again = restart or row.step in (TranscodeStep.ENCODED, TranscodeStep.NEW)
         if again:
-            plan = plan.model_copy(update={"chunks": [], "whole": False} | ({"trials": []} if restart else {}))
+            plan = plan.model_copy(
+                update={"chunks": [], "whole": False} | ({"trials": [], "library": None} if restart else {})
+            )
             plan = plan.model_copy(update={"scores": [], "compare": None})
             await self._drop_files(job_id)
             await self._repo.change_transcode_job(
@@ -362,6 +364,21 @@ class TranscodeService:
         if not await self.gpu.claim():
             self.phase = TranscodePhase.GPU_BUSY
             return False
+        # 找程序和腾显卡可能花几十秒, 其间按的暂停、取消这里才看得到
+        assert job.id is not None
+        start_it = False
+        try:
+            current = await self._repo.transcode_job(job.id)
+            paused = (await self._repo.transcode_state()).paused
+            start_it = not paused and current is not None and current.status == job.status
+        finally:
+            if not start_it:
+                self.gpu.release()
+        if paused:
+            self.phase = TranscodePhase.PAUSED
+            return False
+        if not start_it:
+            return True
         self.phase = TranscodePhase.WORKING
         return await self._watch(job, tools, output)
 
@@ -421,8 +438,11 @@ class TranscodeService:
                     logger.info("transcoding yields", job=job.id, reason=reason.value)
                     break
         finally:
-            await self._halt()
-            self._task, self._job_id = None, None
+            try:
+                await self._halt()
+                self._task, self._job_id = None, None
+            finally:
+                self.gpu.release()
         if task.cancelled():
             if reason is not None:
                 self.phase = reason
@@ -443,6 +463,7 @@ class TranscodeService:
             output=output,
             work=work,
             progress=self._progress,
+            library_score=library_score,
         )
         try:
             job = await transcoder.run(job)

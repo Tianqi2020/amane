@@ -15,7 +15,7 @@ import pytest
 
 from amane.concurrency import detached
 from amane.concurrency.detached import Stalled
-from amane.config.manager import TranscodeConfig
+from amane.config.manager import TranscodeConfig, TranscodeProfile
 from amane.db.repos import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStep
 from amane.library.presence import RootState
@@ -23,9 +23,11 @@ from amane.transcode import runner
 from amane.transcode.encoder import Scene, Tools, decode
 from amane.transcode.probe import Frames, MediaFacts, VideoFacts, read_facts
 from amane.transcode.process import ToolStalled, run_tool
+from amane.transcode.quality import Trial
 from amane.transcode.records import (
     MARK,
     Chunk,
+    LibraryScore,
     NotWorthIt,
     TranscodePlan,
     TranscodeTrouble,
@@ -38,6 +40,7 @@ from .conftest import stuck_stat, x265
 
 if TYPE_CHECKING:
     import threading
+    from collections.abc import Callable
 
     from amane.db.repository import Repository
 
@@ -53,7 +56,11 @@ def _transcoder(repo: Repository, tools: Tools, tmp_path: Path, kind: type[Trans
         repo=repo,
         tools=tools,
         # 画质目标写明, 不随默认值变: 这里的片段只有 0.4 秒, 开头的关键帧占得多, 试转的分数比整部偏高.
-        config=TranscodeConfig(hardware_decode=False, score_threads=2, max_loss=3, max_loss_worst=6),
+        config=TranscodeConfig(
+            hardware_decode=False,
+            score_threads=2,
+            profiles={"小": TranscodeProfile(max_loss=3, max_loss_worst=6, good_enough=95)},
+        ),
         output=output,
         work=output / "amane-transcode" / "1",
         encoder=x265,
@@ -386,3 +393,141 @@ async def test_a_stale_plan_does_not_drop_the_version_number(repo: Repository, t
     assert await repo.transcode_generation(job.id or 0) == 1
     job = await repo.change_transcode_job(job.id or 0, plan=stale)
     assert job.plan["generations"] == {"AB": 1}
+
+
+class _Measured(Transcoder):
+    """试转由算式代替: 每个片段的分数是 ``99 - (cq - 20) / 2``. ``stop_after``: 试过这么多个数值后打断."""
+
+    tried: list[tuple[int, float]]
+    stop_after: int
+    curve: Callable[[float], float] = staticmethod(lambda cq: 99 - (cq - 20) / 2)
+
+    async def _try(self, source: Source, spans: object, cq: float) -> Trial:
+        assert isinstance(spans, list)
+        if len(self.tried) >= self.stop_after:
+            raise RuntimeError("让出显卡")
+        self.tried.append((len(spans), cq))
+        score = self.curve(cq)
+        return Trial(cq=cq, scores=(score,) * len(spans), size=round(1e6 * 2 ** ((40 - cq) / 6)), seconds=10)
+
+
+def _measured(repo: Repository, tmp_path: Path, config: TranscodeConfig, stop_after: int = 99) -> _Measured:
+    transcoder = _Measured(
+        repo=repo,
+        tools=Tools(Path("ffmpeg"), Path("ffprobe")),
+        config=config,
+        output=tmp_path,
+        work=tmp_path / "work",
+        encoder=x265,
+    )
+    transcoder.tried, transcoder.stop_after = [], stop_after
+    return transcoder
+
+
+_LONG = Source(
+    Path("a.mp4"),
+    MediaFacts(size=10**12, duration=1000.0, video=_VIDEO),
+    Frames(range(30_000), Fraction(1, 30), Fraction(0), Fraction(30)),
+)
+
+
+async def _queued(repo: Repository, tmp_path: Path, plan: TranscodePlan | None = None) -> TranscodeJob:
+    row = TranscodeJob(
+        origin=TranscodeOrigin.PICKED,
+        source=str(tmp_path / "a.mp4"),
+        source_size=1,
+        source_mtime_ns=1,
+        source_sha1="AB",
+        plan=(plan or TranscodePlan(anyway=True)).model_dump(mode="json"),
+    )
+    [job] = await repo.add_transcode_jobs([row])
+    return job
+
+
+@pytest.mark.parametrize(
+    ("profile", "beat", "held", "cq"),
+    [
+        ("小", True, None, 34.0),
+        ("大", True, None, 28.0),
+        ("小", True, 94.0, 28.5),
+        ("小", True, 99.0, 24.0),
+        ("小", False, 99.0, 34.0),
+    ],
+    ids=["小", "大", "比片库高一点", "不超过参照减允许的", "不看片库"],
+)
+async def test_the_chosen_profile_and_the_library_copy_decide(
+    repo: Repository, tmp_path: Path, profile: str, beat: bool, held: float | None, cq: float
+) -> None:
+    config = TranscodeConfig(profile=profile)
+    config.profiles[profile].beat_library = beat
+    asked: list[int | None] = []
+
+    async def library(job: TranscodeJob, _transcoder: Transcoder) -> LibraryScore | None:
+        asked.append(job.id)
+        return None if held is None else LibraryScore(path="old.mp4", size=1, mtime_ns=2, score=held)
+
+    transcoder = _measured(repo, tmp_path, config)
+    transcoder.library_score = library
+    job = await transcoder._choose(await _queued(repo, tmp_path), _LONG)
+    plan = plan_of(job)
+    assert plan.cq is not None and abs(plan.cq - cq) <= 0.5
+    assert plan.profile == profile
+    assert bool(asked) is beat
+
+
+def _bent(knee: float, gentle: float, cliff: float, steep: float) -> Callable[[float], float]:
+    """到 ``knee`` 为止不掉分, 之后每级掉 ``gentle``, 过了 ``cliff`` 每级掉 ``steep``."""
+    return lambda cq: 99 - gentle * max(min(cq, cliff) - knee, 0) - steep * max(cq - cliff, 0)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "curve"),
+    [("小", "大", _bent(20, 0.6, 30, 5)), ("大", "小", _bent(22, 0.4, 32, 3))],
+    ids=["小换大", "大换小"],
+)
+async def test_trials_taken_over_from_another_profile_do_not_count(
+    repo: Repository, tmp_path: Path, first: str, second: str, curve: Callable[[float], float]
+) -> None:
+    async def chosen(profile: str, job: TranscodeJob) -> TranscodeJob:
+        transcoder = _measured(repo, tmp_path, TranscodeConfig(profile=profile))
+        transcoder.curve = curve
+        return await transcoder._choose(job, _LONG)
+
+    fresh = plan_of(await chosen(second, await _queued(repo, tmp_path / "fresh"))).cq
+    taken = plan_of(await chosen(first, await _queued(repo, tmp_path / "first")))
+    again = await _queued(repo, tmp_path / "again", plan=TranscodePlan(anyway=True, trials=taken.trials))
+    cq = plan_of(await chosen(second, again)).cq
+    assert cq is not None and fresh is not None and abs(cq - fresh) <= 0.5
+
+
+async def test_the_library_copy_is_scored_once(repo: Repository, tmp_path: Path) -> None:
+    held = LibraryScore(path="old.mp4", size=1, mtime_ns=2, score=94.0)
+
+    async def library(job: TranscodeJob, _transcoder: Transcoder) -> LibraryScore | None:
+        return plan_of(job).library or held
+
+    first = _measured(repo, tmp_path, TranscodeConfig(), stop_after=0)
+    first.library_score = library
+    job = await _queued(repo, tmp_path)
+    with pytest.raises(RuntimeError):
+        await first._choose(job, _LONG)
+    row = await repo.transcode_job(job.id or 0)
+    assert row is not None and plan_of(row).library == held, "打完分就记下, 试转还没做完也在"
+
+
+async def test_interrupted_sampling_goes_on_where_it_stopped(repo: Repository, tmp_path: Path) -> None:
+    first = _measured(repo, tmp_path, TranscodeConfig(), stop_after=2)
+    job = await _queued(repo, tmp_path)
+    with pytest.raises(RuntimeError):
+        await first._choose(job, _LONG)
+    row = await repo.transcode_job(job.id or 0)
+    assert row is not None and row.step == TranscodeStep.NEW
+    assert [trial.cq for trial in plan_of(row).trials] == [cq for _, cq in first.tried]
+
+    second = _measured(repo, tmp_path, TranscodeConfig())
+    done = await second._choose(row, _LONG)
+    plan = plan_of(done)
+    assert done.step == TranscodeStep.CHOSEN
+    sampled = [cq for count, cq in second.tried if count == 8]
+    assert not {cq for _, cq in first.tried} & set(sampled), "试过的又试了一遍"
+    assert {len(trial.scores) for trial in plan.trials} == {8}, "核对用的那组位置不记在这里"
