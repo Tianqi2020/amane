@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from typing import ClassVar
+from typing import ClassVar, cast
 
 import pytest
 
@@ -1563,3 +1563,87 @@ class TestAliasOnlyContradiction:
             }
         )
         assert res.status["minnano"] is SiteStatus.ACCEPTED
+
+
+_NAMESAKE_ORDER = ["minnano", "wikipedia", "javstash"]
+
+
+def _namesake_pages(**other: object) -> dict[str, ActorMetadata | None]:
+    """(fork) 两页作品核对通过、生日身材一致, 把「虚叶」列成别名; javstash 上是另一位叫「虚叶」的人."""
+    hers: dict[str, object] = {"birthday": "1990-08-19", "height": 160, "bust": 95, "waist": 63, "hip": 86}
+    namesake: dict[str, object] = {
+        "name": "虚叶",
+        "aliases": ["虚偽ゆめ"],
+        "birthday": "1988-12-24",
+        "height": 154,
+        "bust": 83,
+        "waist": 54,
+        "hip": 82,
+    }
+    confirmed = {"name": "虚構ゆりな", "aliases": ["虚叶"], "film_numbers": ["AAA-001"], **hers}
+    return {
+        "minnano": ActorMetadata.model_validate(confirmed),
+        "wikipedia": ActorMetadata.model_validate(confirmed),
+        "javstash": ActorMetadata.model_validate({**namesake, **other}),
+    }
+
+
+def _resolve_namesake(results: Mapping[str, ActorMetadata | None], adopted: tuple[str, ...] = ()):
+    return resolve_site_results(
+        results, LIBRARY, display_name="虚構ゆりな", order=_NAMESAKE_ORDER, adopted_sites=adopted
+    )
+
+
+def test_page_of_another_person_with_the_same_stage_name_is_not_used() -> None:
+    results = _namesake_pages()
+    resolution = _resolve_namesake(results)
+    assert resolution.status["javstash"] is SiteStatus.FOREIGN
+    found = cast("dict[str, object]", resolution.assessments["javstash"].detail["body_contradiction"])
+    assert found["birthday"] == ["1988-12-24", ["1990-08-19"]] and found["bust"] == [83, [95]]
+    merged = merge_actor_checked(results, resolution, profile_sites=_NAMESAKE_ORDER, image_sites=[])
+    assert "虚叶" in merged.aliases and "虚偽ゆめ" not in merged.aliases
+    assert merged.raw["javstash"]["birthday"] == "1988-12-24"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"aliases": ["虚構ゆりな"]}, id="页面别名里有展示名"),
+        pytest.param({"name": "虚構ゆりな"}, id="主名就是展示名"),
+        pytest.param({"height": 160, "bust": 95}, id="身材只有两项对不上"),
+        pytest.param({"height": None, "bust": None}, id="能比的身材不足三项"),
+        pytest.param({"height": 160, "bust": 95, "waist": 63, "hip": 86}, id="身材一样"),
+        pytest.param({"birthday": "1988-08-19"}, id="月日相同只差年份"),
+        pytest.param({"birthday": "1990-02-01"}, id="相差不到一年"),
+        pytest.param({"birthday": "1988-00-00"}, id="只有年份"),
+    ],
+)
+def test_namesake_rule_needs_every_condition(change: dict[str, object]) -> None:
+    resolution = _resolve_namesake(_namesake_pages(**change))
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+def test_namesake_rule_leaves_confirmed_by_hand_pages_alone() -> None:
+    resolution = _resolve_namesake(_namesake_pages(), adopted=("javstash",))
+    assert resolution.status["javstash"] is SiteStatus.ACCEPTED
+
+
+@pytest.mark.parametrize("second", [None, "1990-03-03"], ids=["只有一个来源组写", "两个来源组写得不一样"])
+def test_namesake_rule_needs_two_groups_on_one_birthday(second: str | None) -> None:
+    results = _namesake_pages()
+    page = results["wikipedia"]
+    assert page is not None
+    results["wikipedia"] = page.model_copy(update={"birthday": second})
+    resolution = _resolve_namesake(results)
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+def test_namesake_rule_spares_a_page_sharing_works() -> None:
+    shared = ["ZZ-001", "ZZ-002", "ZZ-003"]
+    results = _namesake_pages(film_numbers=shared)
+    for site in ("minnano", "wikipedia"):
+        page = results[site]
+        assert page is not None
+        results[site] = page.model_copy(update={"film_numbers": ["AAA-001", *shared]})
+    resolution = _resolve_namesake(results)
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail

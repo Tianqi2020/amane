@@ -8,15 +8,24 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
+from ..aggregate.actor_identity import (
+    Evidence,
+    SiteStatus,
+    backed_birthdays,
+    is_other_birthday,
+    is_unnamed_page,
+)
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES
 from ..aggregate.identity import is_legacy_mark
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
+from ..crawlers.actor import ActorMetadata
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender
 from ..lineage.store import VALUES
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from .actor_cast_namesake import namesake_votes
 from .conflict_rules import load_actor_identity
 
 if TYPE_CHECKING:
@@ -133,6 +142,39 @@ async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]
     return await repo.actors_with_contested_ids()
 
 
+async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """两类: 采用着可能是同艺名另一个人的页面的 (无作品证据, 名字与生日对不上; 身材不看, 占位生日不扣: 宁可多选几位);
+    单人片里有名字极像的另一位的署名票的."""
+    wanted = set(actor_ids)
+    adopted: dict[int, dict[str, str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            adopted.setdefault(row.actor_id, {})[row.site] = row.evidence
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        actor = await repo.get_actor(actor_id)
+        if actor is None:
+            continue
+        pages: dict[str, ActorMetadata] = {}
+        for site in adopted.get(actor_id, {}):
+            try:
+                pages[site] = ActorMetadata.model_validate((actor.raw or {}).get(site))
+            except ValueError:
+                continue
+        evidence = adopted.get(actor_id, {})
+        verified = {site: meta for site, meta in pages.items() if evidence[site] == Evidence.CONFIRMED}
+        days = backed_birthdays(verified, lambda site, day: False)
+        if any(
+            evidence[site] == Evidence.NONE
+            and meta.birthday
+            and any(is_other_birthday(meta.birthday, day) for day in days)
+            and is_unnamed_page(meta, actor.name, verified.values())
+            for site, meta in pages.items()
+        ) or await namesake_votes(repo, actor):
+            found.add(actor_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -143,6 +185,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,
     "PR429-actor-shared-id": _contested_ids,
+    "actor-namesake-body": _namesake_pages_and_credits,
 }
 
 
