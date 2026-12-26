@@ -22,8 +22,10 @@ from ...parsing import ContentType
 from ..actor_film_index import actor_film_index
 from ..models import (
     Actor,
+    ActorAlias,
     ActorIdentityRecord,
     CostarRecord,
+    CostarStatus,
     Metadata,
     MetadataActor,
     Task,
@@ -34,6 +36,7 @@ from ..models import (
     metadata_not_discarded,
 )
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .costars import PAGE_ADDED, is_among
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
 
 if TYPE_CHECKING:
@@ -195,6 +198,66 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                         if actor_id is not None:
                             out.setdefault(actor_id, []).append(site)
         return out
+
+    async def actors_with_unread_film_costars(self, actor_ids: Sequence[int]) -> set[int]:
+        """(fork) ``actor_ids`` 里素人百科演员页快照没解析过共演者的 (早先的代码抓的; 读过而页面没写的带 ``film_costars_read``)."""
+        out: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(actor_ids)):
+                stmt = select(col(Actor.id)).where(
+                    col(Actor.id).in_(chunk),
+                    func.json_type(col(Actor.raw), '$."sougouwiki"') == "object",
+                    func.json_extract(col(Actor.raw), '$."sougouwiki".film_costars').is_(None),
+                    func.json_extract(col(Actor.raw), '$."sougouwiki".film_costars_read').is_(None),
+                )
+                out |= {i for i in (await session.exec(stmt)).all() if i is not None}
+        return out
+
+    async def sougouwiki_page_gaps(self) -> dict[int, set[int]]:
+        """(fork) 身份核对已采用的素人百科演员页作品表列了库里的片, 而这位非男演员不在那部片的名单里、或只凭资料页补进去的:
+        演员 id -> 影片 id (比对同 ``get_film_page_people``, 只差开头数字的也算, 宁可多几部)."""
+        async with self._session() as session:
+            films = (
+                await session.exec(select(col(Metadata.id), col(Metadata.number)).where(metadata_not_discarded()))
+            ).all()
+            male = set((await session.exec(select(col(Actor.id)).where(col(Actor.gender) == ActorGender.MALE))).all())
+            stmt = select(col(ActorIdentityRecord.actor_id)).where(
+                col(ActorIdentityRecord.site) == SiteName.SOUGOUWIKI.value,
+                col(ActorIdentityRecord.status) == "accepted",
+            )
+            accepted = set((await session.exec(stmt)).all()) - male
+            linked = set((await session.exec(select(MetadataActor.metadata_id, MetadataActor.actor_id))).all())
+            stmt = select(col(CostarRecord.metadata_id), col(CostarRecord.name)).where(
+                col(CostarRecord.status) == CostarStatus.ADOPTED, col(CostarRecord.reason) == PAGE_ADDED
+            )
+            added: dict[int, list[str]] = {}
+            for metadata_id, name in (await session.exec(stmt)).all():
+                added.setdefault(metadata_id, []).append(name)
+            index = actor_film_index(session)
+            out: dict[int, set[int]] = {}
+            names: dict[int, list[str]] = {}
+            for done, (metadata_id, number) in enumerate(films):
+                if done % 200 == 0:
+                    await asyncio.sleep(0)
+                if metadata_id is None:
+                    continue
+                for actor_id, site, _written in await index.listings(session, number):
+                    if site != SiteName.SOUGOUWIKI.value or actor_id not in accepted:
+                        continue
+                    if (metadata_id, actor_id) in linked:
+                        if metadata_id not in added:
+                            continue
+                        if actor_id not in names:
+                            actor = await session.get(Actor, actor_id)
+                            aliases = select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id)
+                            names[actor_id] = [
+                                *([actor.name] if actor else []),
+                                *(await session.exec(aliases)).all(),
+                            ]
+                        if not any(is_among(name, names[actor_id]) for name in added[metadata_id]):
+                            continue
+                    out.setdefault(actor_id, set()).add(metadata_id)
+            return out
 
     async def costar_affected_ids(self) -> list[int]:
         """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 四类取并集: 有素人百科片条目快照的;

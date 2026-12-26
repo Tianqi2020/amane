@@ -355,6 +355,9 @@ class FacetRuleRerun:
         if await self._repo.actor_rechecks_active():
             # 她们的重算牵连到的人 (``db/actor_recheck.py``) 还没重核完, 可能在别的分组里: 做完 / 失败 / 取消都会有分组通知, 那时再来
             return _ActorStep(blocks=True)
+        # (fork) 没存原文的补取是另排的联网刮削: 等它做完 / 失败, 之后的影片重算要读取回来的页
+        if any(c.refetch for c in pending) and set(outcomes) & await self._repo.active_actor_ids():
+            return _ActorStep(blocks=True)
         if groups:
             await self._note_failures(groups[0][0], outcomes, unfinished=bool(failed) and not few)
         if failed and not few:
@@ -365,7 +368,12 @@ class FacetRuleRerun:
 
     async def _queue_actors(self, rule_ids: Sequence[str], actor_ids: Sequence[int]) -> _ActorStep:
         sites = reparse_sites(rule_ids, self._actor_changes)  # (fork) 解析改了的站
-        refetch = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch]  # (fork) 默认空
+        applied = [c for c in self._actor_changes if c.id in rule_ids]
+        refetch = [site for c in applied if not c.affected_only for site in c.refetch]  # (fork) 默认空
+        targeted: dict[int, list[str]] = {}  # (fork) 只算受影响的登记, 只给它挑中的人补取
+        for change in (c for c in applied if c.affected_only and c.refetch):
+            for actor_id in await actor_targets([change.id], self._repo, actor_ids):
+                targeted.setdefault(actor_id, []).extend(change.refetch)
         capped = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch_truncated]  # (fork)
         truncated = await self._repo.actors_with_truncated_films(actor_ids, capped, OLD_FILM_LIST_CAP)
         tasks = [
@@ -376,7 +384,9 @@ class FacetRuleRerun:
                     offline=True,
                     no_organize=True,
                     reparse_sites=sites,
-                    refetch_sites=[*refetch, *truncated.get(i, [])],  # (fork) 作品表被截断的, 没存原文才联网补抓
+                    refetch_sites=[
+                        *dict.fromkeys([*refetch, *targeted.get(i, []), *truncated.get(i, [])])
+                    ],  # (fork) 没存原文才联网补抓
                 ).model_dump(mode="json"),
             )
             for i in actor_ids

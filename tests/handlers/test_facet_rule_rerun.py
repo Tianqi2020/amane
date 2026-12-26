@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,6 +16,7 @@ from amane.db.models import Metadata, TaskGroupKind, TaskStatus, TaskType
 from amane.handlers.actor_site_backfill import BACKFILL_PRIORITY
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, FacetRuleRerun, plan_tasks
 from amane.handlers.models import RecomputePayload
+from amane.handlers.rule_targets import ACTOR_TARGETS
 from amane.lineage.recompute import needs_model_movie_ids, result_row, save_results
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.lineage.rule_changes_facet import FACET_RULES, PLANS
@@ -650,3 +652,34 @@ async def test_needs_model_label_counts_even_when_the_row_also_differs(tmp_path:
         assert await needs_model_movie_ids(store, "translate") == {1}
     finally:
         await store.close()
+
+
+@pytest.mark.asyncio
+async def test_affected_only_refetch_goes_to_the_picked_actors_and_is_waited_for(
+    repo: Repository, lineage: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只算受影响的登记带补取: 只给挑中的人补取站; 另排的联网刮削没做完, 不记已重跑."""
+    await _movie(repo)
+    picked, other = await _actor(repo, "甲"), await _actor(repo, "乙")
+
+    async def only_picked(_repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+        return {picked} & set(actor_ids)
+
+    monkeypatch.setitem(ACTOR_TARGETS, "R1", only_picked)
+    narrowed = replace(_actor_change("R1"), affected_only=True, refetch=("sougouwiki",))
+    rerun = _rerun(repo, lineage, narrowed, _actor_change("A1"))
+    group = await rerun.queue()
+    assert group is not None
+    tasks = await repo.find_tasks(group_id=group)
+    wanted = {int(t.payload["actor_id"]): t.payload.get("refetch_sites", []) for t in tasks}
+    assert wanted == {picked: ["sougouwiki"], other: []}
+    await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": picked, "only_sites": ["sougouwiki"]}], priority=-9)
+    await _run_actors(repo, group, set())
+    await rerun.on_groups([group])
+    assert await rerun_rule_ids(lineage) == set()
+    for task in await repo.find_tasks(task_types=[TaskType.ACTOR_SCRAPE], statuses=[TaskStatus.QUEUED]):
+        claimed = await repo.claim_next_task()
+        assert claimed is not None and claimed.id is not None, task
+        await repo.complete_task(claimed.id, {})
+    await rerun.on_groups([group])
+    assert await rerun_rule_ids(lineage) == {"R1", "A1"}

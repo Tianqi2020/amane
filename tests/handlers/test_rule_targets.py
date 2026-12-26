@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.db.models import TaskType
+from amane.db.models import ActorIdentityRecord, CostarRecord, CostarStatus, MetadataActor, TaskType
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
 from amane.handlers.rule_rerun import queue_rule_rerun
-from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, movie_targets
+from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, actor_targets, movie_targets
 from amane.lineage import append_only as ao
 from amane.lineage import recompute as store_api
 from amane.lineage.rows import value_row
@@ -355,3 +355,38 @@ async def test_rerun_gaps_takes_merged_wiki_pages_and_unadopted_differences(
     with pytest.raises(RuntimeError, match="来源库未就绪"):
         await movie_targets(["rerun-gaps"], repo, lineage, None)
     assert await store_api.translation_pending_movie_ids(lineage) == {needs_model}
+
+
+@pytest.mark.asyncio
+async def test_unread_costar_pages_are_the_ones_the_cast_rules_use(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """演员页列了库里的片、她不在名单里或只凭资料页补进去, 而快照没解析过共演者: 才补取; 影片范围是她列的那些片."""
+    lineage, sources = layers
+    films = [await repo.upsert_metadata(number=f"ZZT-20{i}") for i in range(6)]
+    ids = [m.id for m in films if m.id is not None]
+
+    def page(i: int, **extra: Any) -> dict[str, Any]:
+        return {"sougouwiki": {"name": "x", "film_numbers": [f"ZZT-20{i}"], **extra}}
+
+    raws = [
+        page(0),  # 不在名单里
+        page(1),  # 只凭资料页补进去的
+        page(2),  # 名单本来就有她
+        page(3, film_costars_read=True),  # 解析过, 页面没写
+        page(4, film_costars={"ZZT-204": ["别人"]}),
+        page(5),  # 身份没采用
+    ]
+    actors = await _actors(repo, *raws)
+    async with repo._write_session() as session:
+        for i, actor_id in enumerate(actors):
+            status = "rejected" if i == 5 else "accepted"
+            session.add(ActorIdentityRecord(actor_id=actor_id, site="sougouwiki", evidence="films", status=status))
+        for i in (1, 2):
+            session.add(MetadataActor(metadata_id=ids[i], actor_id=actors[i]))
+        name = "虚构1"
+        session.add(CostarRecord(metadata_id=ids[1], name=name, status=CostarStatus.ADOPTED, reason="actor_pages"))
+        await session.commit()
+
+    assert set(await actor_targets(["actor-page-costars"], repo, actors)) == set(actors[:2])
+    assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {ids[0], ids[1], ids[3], ids[4]}

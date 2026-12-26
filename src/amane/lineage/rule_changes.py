@@ -327,6 +327,17 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-page-costars",
+        title="资料页补人要看页面写的共演者: 用得上、而快照没解析过共演者的素人百科演员页, 没存原页的重新请求一次",
+        effective_at=datetime(2026, 12, 26, 6, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        reparse=("sougouwiki",),
+        refetch=("sougouwiki",),
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

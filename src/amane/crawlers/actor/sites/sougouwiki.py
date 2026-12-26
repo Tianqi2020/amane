@@ -309,6 +309,7 @@ class SougouWikiActorCrawler(ActorCrawler):
             current_name=page_name if redirected else None,
             film_numbers=film_numbers_of(page.works),
             film_costars=film_costars_of(page.works, page.names),  # (fork)
+            film_costars_read=True,  # (fork)
             films_complete=complete,
             films_oldest=oldest,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),

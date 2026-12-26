@@ -127,17 +127,25 @@ async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources:
 
 
 async def _rerun_gap_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """素人百科现行快照存了两页以上原页的片 (重新解析要合并), 与现行重算结果还是「有差异」的片 (自动采用条件改了)."""
+    """素人百科现行快照存了两页以上原页的片 (重新解析要合并), 与现行重算结果还是「有差异」的片 (自动采用条件改了),
+    与演员页作品表列了、名单里没有或只凭资料页补进那位演员的片 (演员页共演者补取过)."""
     if sources is None:
         raise RuntimeError("来源库未就绪, 规则重跑留到下次")
     pages = await sources.multi_page_movie_snapshots("sougouwiki_film")
     merged = {metadata_id for metadata_id, _ in pages if metadata_id is not None}
     merged |= await _films_numbered(repo, {number for metadata_id, number in pages if metadata_id is None})
-    return merged | await differs_movie_ids(lineage)
+    listed = set().union(*(await repo.sougouwiki_page_gaps()).values())  # 补取过演员页共演者的那些片
+    return merged | listed | await differs_movie_ids(lineage)
 
 
 async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki", "avwiki_perfect"], OLD_FILM_LIST_CAP))
+
+
+async def _unread_costar_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 资料页补人要看页面写的共演者: 用得上她页面的 (``sougouwiki_page_gaps``) 而快照没解析过共演者的."""
+    gaps = await repo.sougouwiki_page_gaps()
+    return await repo.actors_with_unread_film_costars([i for i in actor_ids if i in gaps])
 
 
 async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
@@ -155,6 +163,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,
     "PR429-actor-shared-id": _contested_ids,
+    "actor-page-costars": _unread_costar_pages,
 }
 
 
