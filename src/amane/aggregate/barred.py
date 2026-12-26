@@ -91,7 +91,8 @@ def withdrawn_images(
         if base != cover and base not in bad:
             bad = bad - {cover}
     out: dict[str, Any] = {}
-    cover_dropped = bool(stored.thumb_urls) and stored.thumb_urls[0] in bad
+    # 封面锁着就没撤: 由它裁出的海报也不撤
+    cover_dropped = bool(stored.thumb_urls) and stored.thumb_urls[0] in bad and "thumb_urls" not in locked
     for field in LIST_IMAGE_FIELDS:
         name = str(field)
         if name in locked:
