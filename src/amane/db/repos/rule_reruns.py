@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -16,12 +17,15 @@ from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
 from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
-from ...enums import MetadataField, SiteName
+from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
+from ..actor_film_index import actor_film_index
 from ..models import (
     Actor,
+    ActorIdentityRecord,
     CostarRecord,
     Metadata,
+    MetadataActor,
     Task,
     TaskGroup,
     TaskGroupKind,
@@ -126,8 +130,10 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
         ]
 
     async def costar_affected_ids(self) -> list[int]:
-        """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 三类取并集: 有素人百科片条目快照的;
-        有共演记录的; 番号写在某位演员的素人百科页共演线索 (``film_costars``) 里的 (比对同 ``costars.py``: ``number_match``)."""
+        """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 四类取并集: 有素人百科片条目快照的;
+        有共演记录的; 番号写在某位演员的素人百科页共演线索 (``film_costars``) 里的 (比对同 ``costars.py``: ``number_match``);
+        身份核对已采用的资料页列了它、而那位非男演员不在它现在名单里的 (重算时会补人, 见 ``get_film_page_people``).
+        后两类要等演员重算做完才准."""
         async with self._session() as session:
             live = metadata_not_discarded()
             stmt = select(col(Metadata.id)).where(
@@ -148,17 +154,26 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             for found in (await session.exec(stmt)).all():
                 for number in json.loads(found):
                     written.setdefault(_number_bucket(number), set()).add(number)
-            if written:
-                rows = await session.exec(select(col(Metadata.id), col(Metadata.number)).where(live))
-                ids |= {
-                    metadata_id
-                    for metadata_id, number in rows.all()
-                    if metadata_id is not None
-                    and any(
-                        number_match(name, number) is not NumberMatch.NONE
-                        for name in written.get(_number_bucket(number), ())
-                    )
+            films = (await session.exec(select(col(Metadata.id), col(Metadata.number)).where(live))).all()
+            male = set((await session.exec(select(col(Actor.id)).where(col(Actor.gender) == ActorGender.MALE))).all())
+            stmt = select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                col(ActorIdentityRecord.status) == "accepted"
+            )
+            accepted = {(actor_id, site) for actor_id, site in (await session.exec(stmt)).all() if actor_id not in male}
+            linked = set((await session.exec(select(MetadataActor.metadata_id, MetadataActor.actor_id))).all())
+            index = actor_film_index(session)
+            for done, (metadata_id, number) in enumerate(films):
+                if done % 200 == 0:
+                    await asyncio.sleep(0)  # 近万部逐部比对, 中间让出事件循环
+                if metadata_id is None or metadata_id in ids:
+                    continue
+                mentioned = written.get(_number_bucket(number), set()) | {
+                    listed
+                    for actor_id, site, listed in await index.listings(session, number)
+                    if (actor_id, site) in accepted and (metadata_id, actor_id) not in linked
                 }
+                if any(number_match(name, number) is not NumberMatch.NONE for name in mentioned):
+                    ids.add(metadata_id)
         return sorted(ids)
 
     async def has_live_metadata(self) -> bool:

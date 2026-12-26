@@ -11,7 +11,17 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
-from amane.db.models import Actor, CostarRecord, CostarStatus, Metadata, TaskStatus, TaskType
+from amane.db.models import (
+    Actor,
+    ActorIdentityRecord,
+    CostarRecord,
+    CostarStatus,
+    Metadata,
+    MetadataActor,
+    TaskStatus,
+    TaskType,
+)
+from amane.enums import ActorGender
 from amane.handlers.facet_rule_rerun import FacetRuleRerun
 from amane.handlers.rule_rerun import ADOPT_PRIORITY, adopt_followups, lost_fields, queue_rule_rerun
 from amane.lineage import recompute as store_api
@@ -261,7 +271,7 @@ async def test_affected_only_registrations_recompute_just_the_films_the_actor_pa
     snapshot = await _film(repo, "AAA-001", raw={"sougouwiki_film": {}})
     costar = await _film(repo, "AAA-002")
     mentioned = await _film(repo, "300MIUM-1000")
-    await _film(repo, "AAA-003")  # 三类都不沾
+    await _film(repo, "AAA-003")  # 都不沾
     await _film(repo, "BBB-002", raw={"r18dev": {}})
     await _film(repo, "AAA-004", raw={"sougouwiki_film": {}}, discarded_at=_AT)
     async with repo._write_session() as session:
@@ -276,6 +286,28 @@ async def test_affected_only_registrations_recompute_just_the_films_the_actor_pa
     task = await repo.get_task(task_id)
     assert task is not None and task.payload["scope"] == "metadata_ids"
     assert task.payload["metadata_ids"] == sorted([snapshot, costar, mentioned])
+
+
+@pytest.mark.asyncio
+async def test_films_listed_on_an_accepted_page_of_someone_missing_from_the_cast_are_affected(repo: Repository) -> None:
+    # 演员重算把资料页判成「采用」后才补得进来的人: 没有共演记录, 番号也不在素人百科的共演线索里
+    listed = await _film(repo, "CCC-001")
+    already = await _film(repo, "CCC-002")
+    await _film(repo, "CCC-003")  # 页面没采用
+    await _film(repo, "CCC-004")  # 男演员
+    await _film(repo, "CCC-005")  # 没有页面列它
+    async with repo._write_session() as session:
+        page = Actor(name="虚构甲", raw={"minnano": {"film_numbers": ["CCC-001", "CCC-002"]}})
+        refused = Actor(name="虚构乙", raw={"minnano": {"film_numbers": ["CCC-003"]}})
+        man = Actor(name="虚构丙", gender=ActorGender.MALE, raw={"minnano": {"film_numbers": ["CCC-004"]}})
+        session.add_all([page, refused, man])
+        await session.flush()
+        assert page.id is not None and refused.id is not None and man.id is not None
+        for actor_id, status in ((page.id, "accepted"), (refused.id, "rejected"), (man.id, "accepted")):
+            session.add(ActorIdentityRecord(actor_id=actor_id, site="minnano", evidence="films", status=status))
+        session.add(MetadataActor(metadata_id=already, actor_id=page.id))
+        await session.commit()
+    assert await repo.costar_affected_ids() == [listed]
 
 
 @pytest.mark.asyncio
