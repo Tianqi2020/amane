@@ -68,6 +68,8 @@ def test_pack_name_keeps_parts_apart(cd: int | None, name: str) -> None:
     assert part_label(cd) == (name.split("-")[2] if cd else None)
 
 
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("holds_ready")
 async def test_index_follows_the_folder(repo: Repository) -> None:
     fake = FakeCloud115()
     first = fake.add("/片/NSPS-666/NSPS-666_1.mp4", size=10, sha1="A" * 40)

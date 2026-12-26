@@ -18,6 +18,8 @@ from amane.handlers.cloud115 import current_plan
 
 from .fake import FakeCloud115
 
+pytestmark = [pytest.mark.usefixtures("holds_ready")]
+
 if TYPE_CHECKING:
     from amane.cloud115.apply import ApplyReport
     from amane.cloud115.plan import Plan
@@ -141,6 +143,7 @@ def _archived_names(fake: FakeCloud115) -> list[str]:
 
 
 @pytest.mark.parametrize("mode", ["copy", "move"])
+@pytest.mark.asyncio(loop_scope="function")
 async def test_organize_by_mode(repo: Repository, mode: Mode) -> None:
     fake = _drive()
     before = _outside_files(fake)
@@ -167,6 +170,7 @@ async def test_organize_by_mode(repo: Repository, mode: Mode) -> None:
 
 
 @pytest.mark.parametrize(("method", "error"), [("rename", LoginLost("掉线")), ("copy", Unreachable("超时"))])
+@pytest.mark.asyncio(loop_scope="function")
 async def test_interrupted_copy_is_not_repeated(repo: Repository, method: str, error: Exception) -> None:
     fake = _drive()
     before = _outside_files(fake)
@@ -182,6 +186,7 @@ async def test_interrupted_copy_is_not_repeated(repo: Repository, method: str, e
     assert _outside_files(fake) == before and fake.outside() == []
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_restore_originals_after_moving(repo: Repository) -> None:
     fake = _drive()
     fake.nodes = {key: node for key, node in fake.nodes.items() if node.name != "广告.url"}
@@ -211,6 +216,7 @@ async def test_restore_originals_after_moving(repo: Repository) -> None:
     assert len((await _plan(repo, "copy")).moves) == 3
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_old_move_batch_cannot_be_undone_while_copying(repo: Repository) -> None:
     fake = _drive()
     await _scan(fake, repo, "move")
@@ -222,6 +228,7 @@ async def test_old_move_batch_cannot_be_undone_while_copying(repo: Repository) -
     assert set(_outside_files(fake)) == {path for path in tree if not path.startswith(_ARCHIVE)}
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_held_files_are_not_restored(repo: Repository) -> None:
     fake = _drive()
     await _scan(fake, repo, "move")
@@ -244,6 +251,7 @@ async def test_held_files_are_not_restored(repo: Repository) -> None:
         ("mkdir", "/下载", None),
     ],
 )
+@pytest.mark.asyncio(loop_scope="function")
 async def test_guard_refuses(repo: Repository, write: str, path: str, other: str | None) -> None:
     fake = _drive()
     fake.add("/原档/x.mp4", size=1, sha1="E" * 40)

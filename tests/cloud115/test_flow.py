@@ -537,6 +537,7 @@ async def test_unverified_films_are_kept_apart(repo: Repository) -> None:
             "trusted_paths": ["/好"],
             "folder_rules": [{"path": "/好", "version": "MGSTAGE"}, {"path": "/网上/另存", "version": "ISO"}],
             "junk_keyword_max_mb": 0,
+            "archive_mode": "move",
         }
     )
     await _scan(fake, repo, cfg)
