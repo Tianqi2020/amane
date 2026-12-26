@@ -417,6 +417,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-namesake-merge",
+        title="单人片互相署错且三个以上独立来源指向同一人的自动合并; 展示名是厂牌化名的按别站一致的主名改回",
+        effective_at=datetime(2026, 12, 26, 15, 59, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
