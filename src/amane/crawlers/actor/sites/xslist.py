@@ -7,6 +7,8 @@
 搜索 ``/search?query=<名字>&lg=en`` 是子串匹配, 结果 ``ul.r`` 里每条标题是「罗马字 - 日文名」; 只认整名相同的条目, 同名多条不猜.
 无结果页的正文是 ``No results found.``.
 
+取到的搜索页与演员页原文都存进第一层 (``capture_detail``); 没找到 / 认不出时页面随尝试记录存 (``keeps_miss_pages``).
+
 演员页 ``/en/model/<编号>.html``: ``h1`` 是「罗马字 (日文名/Age NN)」, ``Also known as`` 一行别名, ``Profile`` 小节两段 (字段、``Biography``),
 ``table#movices`` 是作品表 (番号 / 英文标题 / ``MM/DD/YYYY``). 别名里混着误译的中文名, 不写进 ``aliases``.
 缺 ``Profile:`` 小节或页脚 (``div#footer``) 的演员页按半截页算失败; 没有作品表按零作品.
@@ -25,6 +27,7 @@ from amane.net.errors import FailureReason, SourceError, classify_block
 from amane.plugins.models import SourceCapability
 
 from ...base import CrawlerProfile
+from ...http import capture_detail
 from ...parsing import is_same_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -160,6 +163,7 @@ def parse_model(text: str, url: str) -> ActorMetadata | None:
 
 class XsListActorCrawler(ActorCrawler):
     accepts_known_url = True
+    keeps_miss_pages = True
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -168,13 +172,15 @@ class XsListActorCrawler(ActorCrawler):
             base_url="https://xslist.org",
             needs_browser=True,
             solver_only=True,
+            persist_clearance=True,
             capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
             genders=frozenset({ActorGender.FEMALE}),
         )
 
     async def _search(self, name: str) -> str | None:
         url = f"{self.base_url}/search?query={quote(name, safe='')}&lg=en"
-        text = await self.client.get_html(url)
+        with capture_detail():  # 原文存进第一层 (搜索页与演员页都存)
+            text = await self.client.get_html(url)
         links = Selector(text=text).xpath('//ul[@class="r"]/li//h3/a[@href]')
         if not links:
             if _NO_RESULT in text:
@@ -192,7 +198,8 @@ class XsListActorCrawler(ActorCrawler):
         return matched[0] if matched else None
 
     async def _scrape(self, url: str) -> ActorMetadata | None:
-        text = await self.client.get_html(url)
+        with capture_detail():
+            text = await self.client.get_html(url)
         meta = parse_model(text, url)
         if meta is None:
             raise _broken_page(text, url, "演员页不完整或是出错页")

@@ -1039,6 +1039,25 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             )
             return [frozenset(names) for names in (await session.exec(stmt)).all()]
 
+    async def facet_merge_undone(self, kind: FacetKind, names: Collection[str]) -> bool:
+        """(fork) 这一组名字的自动合并在重审日志里撤销过. 那样撤销后行退回待审, 不在 ``list_facet_dedup_declined`` 里."""
+        wanted = set(names)
+        async with self._session() as session:
+            stmt = (
+                select(FacetDedupReview.names, ReviewRejudgeLog.follow_ups)
+                .join(ReviewRejudgeLog, col(ReviewRejudgeLog.row_id) == col(FacetDedupReview.id))
+                .where(
+                    col(FacetDedupReview.kind) == kind,
+                    col(ReviewRejudgeLog.row_table) == "facet_dedup_reviews",
+                    col(ReviewRejudgeLog.outcome) == "auto",
+                    col(ReviewRejudgeLog.undone_at).is_not(None),
+                )
+            )
+            return any(
+                set(known) == wanted and any(f.get("undo") == "facet_group" for f in follow_ups)
+                for known, follow_ups in (await session.exec(stmt)).all()
+            )
+
     async def list_auto_distinct(self, kind: FacetKind) -> list[FacetDedupReview]:  # (fork)
         """程序判定「不是同一个」的现行记录 (``source=auto_distinct``, 状态 ``rejected``); 查重每轮拿它核对依据."""
         async with self._session() as session:
