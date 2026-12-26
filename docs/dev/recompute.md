@@ -32,6 +32,7 @@
 - 单部片失败只记 `failed` (不影响其它); 比对只看「刮削会写进库」的文本 / 数值 / 名单字段, 比较是**精确**的 (名单按 `lineage/rows.py::expand` 的逐项、按顺序比), 只有写法不同 (`match_key` 相同: 全半角、大小写、简繁) 的另标 `spelling_only` (仍算差异, 不当 same, 界面单独标出); 综合评分按当前评分设置重新派生. `COMPARED_FIELDS` 由合同测试保证等于第二层登记字段 (`RECORDED`) 减去图片 / 预告地址; `needs_model` 的映射见 `lineage/recompute.py::needs_model_fields` (`adjudicate:unmask` -> 标题 / 简介 / 系列; 身份裁决与不认识的标签 -> 整部片). **锁定字段**单列为 `locked` (重算与采用都不会改它们), **需要模型才算得出的字段**单列为 `needs_model`, 都不计入 `changed`.
 - (fork) 字段一样、只是第二层里有能改记成来源库原哈希的快照哈希, 也记 `differs` (明细 `stale_hashes`), 采用后改记. 只看现行那次判定的逐站结论与现行取值行: 逐站结论只追加不标取代, 历史行算进来就永远收敛不了. 挑「要模型」的片看结果行的标签, 不看状态.
 - 状态: `same` / `differs` / `needs_model` / `failed`. 打码判定按 (起点, 打码写法, 状态) 与库里的还原记录比, 这次有而库里没有的算 `differs` (值没变也要采用, 记录才改得过来); 库里大模型填的、这次待审的不算 (离线不问模型). 缺译文与打码还原裁决的片由 `scheduler/auto_model_rerun.py` 在对应模型可用时带模型补算并采用: 只算带这些标签的片 (`scope=metadata_ids`), 翻译模型暂时用不了时要译文的片整部先不算 (裁决模型没配置不挡译文), 两类各记各的重试次数; 裁决请求失败的也记 `adjudicate:unmask`.
+- (fork) 重新解析出的现行快照同步进库里 `raw` 并记女优编号 (`sources/reparse_sync.py`): 拿现行的重新解析快照直接与 `raw` 比, 不看解析的代码版本. 以前漏同步的由启动后的后台步骤补一次 (不重算, 按批记进度, 做过不再扫).
 - 重新解析后来源不再给的值 (`reparsed_out`): 旧值从来源库里被那次重新解析取代的快照行认 (库里 `raw` 这时已是新内容). 「有差异」结清时, 重判后换成新标记而库里还是旧格式的, 照旧算没改.
 - 只写第二层 `lineage.db` 的两张表 (只追加, 同一部片只留最新结果行): `recompute_runs` (一次运行一行, 进度变化追加新行取代旧行) 与 `recompute_results` (列含 `changed_fields`、`needs_model`、`locked_fields`、`blocked_side_effects`、`raw_only_sites`、`sources_only_sites`; `detail` 是 zstd JSON, 只有 `differs` 的有, 记 `{字段: {stored, candidate}}`, 候选里还有定不下的打码处时带 `unmask_review` (候选写法, 来自 `SandboxOutcome.unmask_review`; 采用后写下的还原记录进打码还原审核)). **不写** `field_values` / `identity_judgments`, 不写主库、NFO、图片, 不排任何后续任务 (含整理); `held_types` 里的 `organize` 不受影响.
 - 任务并发 1, 与会改名 / 并入分类与演员的任务 (`FACET_NAMES_SYNC`、`FACET_DEDUP`、`ACTOR_DUP_MERGE`、`REVIEW_REJUDGE`) 互斥, 与刮削不互斥. 不在 `REQUEUE_REASONS` 里 (中断后不自动重排, 用 `run_id` 续跑).
@@ -49,6 +50,8 @@
 `ScrapePayload.offline`: 与沙盒同一份快照 (来源库当前行)、所有站只用缓存、不请求兜底站、模型闸门不放行, 但**正常写库、写第二层**; 这部片需要模型才算得出的字段会让这次刮削失败、什么也不写 (免得没译的原文盖掉库里的译文). 所以采用写出的值等于审过的候选值. 采用时标签收敛不登记未知类别、不落译名、解锁与翻译健康记录都放在「确定不需要模型」之后 (或跳过), 需要模型时什么都不写.
 
 **采用本身不联网**: 离线刮削 (`offline=True`) 只写文本字段, 图片字段保持库里现值; 同一判据 (`lineage/image_drift.py`) 判出图片现值已不在候选里 (或任何图片字段含只有图床根地址的网址) 时, 写库后排一个「只重做图片」的后继 (`handlers/scrape.py::_image_redo_followups`, `parts={images}`、先用缓存、不整理), 联网只为下载图片. 采用也可能排其它后续任务 (如 `ACTOR_SCRAPE`). 离线重算本身 (只算不采用) 完全不联网.
+
+(fork) 自动采用时, 链接与站内编号少了键的, 只有那个键 (`站` 或 `站:语言`) 被身份排除或降级才放行 (`handlers/rule_rerun.py::lost_refs`): 同站另一语言的键被排除不算.
 
 界面是「数据」页的「离线重算」分页: 发起 (范围、每秒几部、「允许调用模型」默认关并说明)、运行列表、按状态 / 字段筛选的结果表、逐字段差异展开、多选「采用 (只刮削, 不整理)」.
 

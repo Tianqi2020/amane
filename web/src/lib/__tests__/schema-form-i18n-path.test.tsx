@@ -1,8 +1,9 @@
 import { MantineProvider } from "@mantine/core";
 import { useForm } from "@tanstack/react-form";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FieldRouter } from "@/components/schema-form/fields/field-router";
+import { useDictKeyI18n } from "@/components/schema-form/hooks";
 import type { JSONSchemaObject } from "@/components/schema-form/schema";
 import i18n from "@/i18n";
 import { devLog } from "@/lib/dev-logger";
@@ -59,6 +60,13 @@ describe("表单译文路径", () => {
       />,
     );
     expect(screen.getByLabelText(label("cloud115.sources.$.name"))).toBeTruthy();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("字典的键没有译文时照原样显示, 不告警", () => {
+    const warn = vi.spyOn(devLog, "warn");
+    const { result } = renderHook(() => useDictKeyI18n("network.proxy_exits", "settings:fields"));
+    expect(result.current("my_exit")).toBe("my_exit");
     expect(warn).not.toHaveBeenCalled();
   });
 

@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_identity import (
+    PASSIVE_SITES,
     Evidence,
     SiteStatus,
     backed_birthdays,
@@ -19,6 +21,10 @@ from ..aggregate.actor_identity import (
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday
+from ..aggregate.birthday_precision import table_from_entries
+from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
+from ..aggregate.cast_counter import MIN_NAME_PART
+from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
@@ -28,14 +34,16 @@ from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..aggregate.unmask import UNRECOGNIZED_UNKNOWN, UNSEEN_REASON, Lexicon, load_lexicon, new_rules_touch
 from ..crawlers.actor import ActorMetadata
+from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
-from ..enums import ActorGender, MetadataField
+from ..enums import ActorGender, MetadataField, SiteName
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
+from ..utils.name_key import match_key
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, namesake_votes
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
@@ -97,6 +105,32 @@ async def _weak_casts_asked(repo: Repository, lineage: LineageStore, sources: So
 
 async def _costar_pages(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     return set(await repo.costar_affected_ids())
+
+
+async def _other_film_entries(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    return await repo.films_with_other_film_entries()
+
+
+async def _mention_changed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 资料页条目点没点到某人, 新旧判法结论不同的片. 旧判法 (整串子串) 只留在这里挑范围."""
+    read: dict[tuple[str, ...], tuple[str, set[str]]] = {}
+    key_of: dict[str, str] = {}
+    found: set[int] = set()
+    for done, (metadata_id, people, texts) in enumerate(await repo.costar_mention_inputs()):
+        if done % 100 == 0:
+            await asyncio.sleep(0)
+        for text in texts:
+            if text not in read:
+                read[text] = (writing_key(" ".join(text)), named_in(text))
+        for names in people:
+            for name in names:
+                if name not in key_of:
+                    key_of[name] = writing_key(name)
+            keys = {key for name in names if len(key := key_of[name]) >= MIN_NAME_PART}
+            if any(any(key in read[t][0] for key in keys) is not bool(keys & read[t][1]) for t in texts):
+                found.add(metadata_id)
+                break
+    return found
 
 
 async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -198,7 +232,8 @@ async def _rerun_gap_films(repo: Repository, lineage: LineageStore, sources: Sou
     merged = {metadata_id for metadata_id, _ in pages if metadata_id is not None}
     merged |= await _films_numbered(repo, {number for metadata_id, number in pages if metadata_id is None})
     listed = set().union(*(await repo.sougouwiki_page_gaps()).values())  # 补取过演员页共演者的那些片
-    return merged | listed | await differs_movie_ids(lineage)
+    # 结果表、快照里还留着已弃置的片: 重算不碰它们, 挑进来登记永远记不完
+    return (merged | listed | await differs_movie_ids(lineage)) & set(await repo.live_metadata_ids())
 
 
 def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], lexicon: Lexicon) -> set[int]:
@@ -310,23 +345,88 @@ async def _unread_costar_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return await repo.actors_with_unread_film_costars([i for i in actor_ids if i in gaps])
 
 
+async def _undated_film_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return await repo.actors_with_undated_film_pages(actor_ids)
+
+
 async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     notices = await repo.actors_with_overview_notices(actor_ids)  # 同一条登记: 简介要按现行清理重出
     return await repo.actors_with_fillable_alias_pages(actor_ids) | notices
+
+
+async def _shared_placeholder_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 有资料页写着「本站没认出、别站认出」是占位的完整日期的: 只有这种日期原来起过的作用变了."""
+    entries, _ = await repo.list_birthday_placeholders()
+    table = table_from_entries([e for e in entries if e.kind != "none"])
+    if not table:
+        return set()
+
+    def newly(site: str, day: str) -> bool:
+        real = days_apart(day, day) is not None
+        return real and table.demote(site, day) == day and table.unwitnessed(site, day)
+
+    given = await repo.collect_actor_site_birthdays()
+    return {
+        actor_id
+        for actor_id in actor_ids
+        if any(site not in PASSIVE_SITES and newly(site, day) for site, day in given.get(actor_id, {}).items())
+    }
+
+
+async def _used_pages(repo: Repository, actor_ids: Sequence[int]) -> AsyncIterator[tuple[Actor, dict[str, dict]]]:
+    """(fork) ``(演员, 站点 -> 资料页原始快照)``; 身份核对没采用的页面不在内."""
+    unused = {
+        (row.actor_id, row.site)
+        for row in await repo.list_actor_identity_records()
+        if row.status != SiteStatus.ACCEPTED
+    }
+    for actor in await repo.get_actors(actor_ids):
+        pages = {
+            site: page
+            for site, page in (actor.raw or {}).items()
+            if isinstance(page, dict) and (actor.id, site) not in unused
+        }
+        yield actor, pages
+
+
+async def _early_day_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 现生日只有常早一天的站写, 后一天有别的站写."""
+    found: set[int] = set()
+    async for actor, pages in _used_pages(repo, actor_ids):
+        now = str(actor.birthday or "")[:10]
+        if days_apart(now, now) is None:
+            continue
+        written: dict[str, set[str]] = {}
+        for site, page in pages.items():
+            written.setdefault(str(page.get("birthday") or "")[:10], set()).add(site)
+        later = (date.fromisoformat(now) + timedelta(days=1)).isoformat()
+        early = written.get(now, set())
+        if early and early <= EARLY_DAY_SITES and written.get(later, set()) - EARLY_DAY_SITES:
+            assert actor.id is not None
+            found.add(actor.id)
+    return found
+
+
+async def _pieced_measurements(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 现三围不是任何一个资料页写的整套, 而有资料页三项齐全."""
+    names = ("bust", "waist", "hip")
+    found: set[int] = set()
+    async for actor, pages in _used_pages(repo, actor_ids):
+        now = (actor.bust, actor.waist, actor.hip)
+        sets = [tuple(page.get(name) for name in names) for page in pages.values()]
+        complete = [values for values in sets if all(values)]
+        if all(now) and complete and now not in complete:
+            assert actor.id is not None
+            found.add(actor.id)
+    return found
 
 
 async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return await repo.actors_with_contested_ids()
 
 
-async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """两类: 采用着可能是同艺名另一个人的页面的 (无作品证据, 名字与生日对不上; 身材不看, 占位生日不扣: 宁可多选几位);
-    和名字极像的另一位之间有单人片署名票的 (先按展示名挑, 只读这些人的影片)."""
-    wanted = set(actor_ids)
-    adopted: dict[int, dict[str, str]] = {}
-    for row in await repo.list_actor_identity_records():
-        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
-            adopted.setdefault(row.actor_id, {})[row.site] = row.evidence
+async def _namesake_voted(repo: Repository) -> Callable[[Actor], Awaitable[bool]]:
+    """(fork) 判一位演员和名字极像的另一位之间有没有单人片署名票 (任一方向); 先按展示名挑, 只读这些人的影片."""
     lookalikes = lookalike_ids(await repo.list_actor_display_names())
     votes: dict[int, dict[str, list[NamesakeVote]]] = {}
 
@@ -343,6 +443,18 @@ async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]
                 return True
         return False
 
+    return has_votes
+
+
+async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """两类: 采用着可能是同艺名另一个人的页面的 (无作品证据, 名字与生日对不上; 身材不看, 占位生日不扣: 宁可多选几位);
+    和名字极像的另一位之间有单人片署名票的 (先按展示名挑, 只读这些人的影片)."""
+    wanted = set(actor_ids)
+    adopted: dict[int, dict[str, str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            adopted.setdefault(row.actor_id, {})[row.site] = row.evidence
+    has_votes = await _namesake_voted(repo)
     found: set[int] = set()
     for actor_id in actor_ids:
         actor = await repo.get_actor(actor_id)
@@ -399,6 +511,22 @@ async def _page_id_owners(repo: Repository, actor_ids: Sequence[int]) -> set[int
     return found
 
 
+async def _namesake_merge_and_label_alias(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 两类: 单人片署名互相写错的两方; 展示名正是 avbase 判定的厂牌化名的."""
+    has_votes = await _namesake_voted(repo)
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        actor = await repo.get_actor(actor_id)
+        if actor is None:
+            continue
+        snapshot = (actor.raw or {}).get(SiteName.AVBASE.value)
+        basis = snapshot.get("current_name_basis") if isinstance(snapshot, Mapping) else None
+        alias = label_alias(basis if isinstance(basis, str) else None)
+        if (alias and match_key(alias) == match_key(actor.name)) or await has_votes(actor):
+            found.add(actor_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -408,6 +536,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "bare-host-images": _bare_host_images,
     "legacy-identity-marks": _legacy_marked_films,
     "rerun-gaps": _rerun_gap_films,
+    "cast-mention-whole-name": _mention_changed,
+    "film-page-date": _other_film_entries,
     "identity-marks-cleared": _stuck_identity_marks,
     "image-redo-wait": _image_waiting,
     "plot-voided-restore": _voided_plot_films,
@@ -418,9 +548,14 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-films-cap": _truncated_films,
     "PR429-actor-shared-id": _contested_ids,
     "actor-page-costars": _unread_costar_pages,
+    "actor-film-page-date": _undated_film_pages,
     "actor-alias-page-fill": _alias_pages,
     "actor-namesake-body": _namesake_pages_and_credits,
+    "actor-shared-placeholder-birthday": _shared_placeholder_birthdays,
+    "actor-early-day-birthday": _early_day_birthdays,
+    "actor-whole-measurement-set": _pieced_measurements,
     "actor-page-id-owner": _page_id_owners,
+    "actor-namesake-merge": _namesake_merge_and_label_alias,
 }
 
 

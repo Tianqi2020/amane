@@ -61,6 +61,9 @@ jobs:
         uses: extractions/setup-just@v4
 
       - name: just ci-static
+        env:
+          # (fork) pyright 查全库偶尔超过 node 默认的约 4 GB 堆上限
+          NODE_OPTIONS: --max-old-space-size=8192
         run: just ci-static
 
   test:

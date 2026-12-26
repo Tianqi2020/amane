@@ -103,7 +103,7 @@ async def _has_site_id(repo: Repository, site: str, actor_id: int, provider_ids:
     return "fanza" in keys and bool((await repo.get_actor_site_ids(actor_id)).get("dmm"))
 
 
-async def _without_known_misses(repo: Repository, site: str, ids: list[int], ttl: timedelta) -> list[int]:
+async def without_known_misses(repo: Repository, site: str, ids: list[int], ttl: timedelta) -> list[int]:
     """(fork) 去掉这个站期限内答过「没有」的演员 (``sources/actor_answers.py``). 有没问过的名字或有站点编号的照排,
     由刮削时细判 (不该问的不发请求)."""
     answers = await load_actor_answers(sources_runtime.get_store(), ids)
@@ -145,7 +145,7 @@ async def queue_site_backfill(
         ids = await repo.list_actor_ids_missing_site(
             site, only_with_works=only_with_works, only_with_site_id=SITE_ID_ONLY.get(site)
         )
-        ids = await _without_known_misses(repo, site, ids, miss_ttl(miss_days))  # (fork)
+        ids = await without_known_misses(repo, site, ids, miss_ttl(miss_days))  # (fork)
         for actor_id in ids:
             wanted.setdefault(actor_id, []).append(site)
         queued[site] = len(ids)

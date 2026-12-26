@@ -13,7 +13,8 @@ import pytest_asyncio
 
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
-from amane.crawlers.http import capture_detail
+from amane.crawlers.actor.sites.xslist import XsListActorCrawler
+from amane.crawlers.http import HttpClient, capture_detail, capture_response
 from amane.db.models import FacetKind
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -319,3 +320,55 @@ async def test_actor_snapshot_chain_survives_a_rename(
     assert len(rows) == 2 and {r["subject_key"] for r in rows} == {str(actor_id)}
     old, new = sorted(rows, key=lambda r: r["id"])
     assert old["superseded_by"] == new["id"] and new["superseded_by"] is None
+
+
+def _xslist(search: str, model: str) -> XsListActorCrawler:
+    """真爬虫, 客户端像 ``HttpClient`` 一样把取到的页面交给当前截取器."""
+
+    async def get_html(url: str) -> str:
+        text = search if "/search?" in url else model
+        capture_response(
+            method="GET", url=url, http_status=None, content_type="text/html", body=text.encode(), rendered=True
+        )
+        return text
+
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.side_effect = get_html
+    client.access_gate.return_value = (None, False)
+    return XsListActorCrawler(client=client)
+
+
+_XSLIST_HIT = '<ul class="r"><li><h3><a title="Alice" href="/en/model/1.html">Alice</a></h3></li></ul>'
+_XSLIST_MODEL = (
+    '<h1><span itemprop="name">Alice</span></h1><h2>Alice Profile:</h2><p>Born: n/a</p><div id="footer"></div>'
+)
+
+
+@pytest.mark.parametrize(
+    ("search", "model", "outcome", "urls"),
+    [
+        (_XSLIST_HIT, _XSLIST_MODEL, None, ["/search?query=Alice&lg=en", "/en/model/1.html"]),
+        ("<p>No results found.</p>", "", "miss", ["/search?query=Alice&lg=en"]),
+        (_XSLIST_HIT, "<p>half page</p>", "error", ["/search?query=Alice&lg=en", "/en/model/1.html"]),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_xslist_pages_are_stored(
+    repo: Repository, sources: SourcesStore, search: str, model: str, outcome: str | None, urls: list[str]
+) -> None:
+    actor_id = await _actor(repo, "Alice")
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(profile_sites=[SiteName.XSLIST], image_sites=[], download_images=False)
+    )
+    factory = _FakeFactory(cast("dict", {"xslist": _xslist(search, model)}))
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+
+    await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+
+    conn = await sources.connection()
+    pages = await ao.history_rows(conn, "page_fetches")
+    assert [p["url"] for p in pages] == [f"https://xslist.org{url}" for url in urls]
+    assert all(p["page_sha256"] for p in pages)
+    attempts = await ao.history_rows(conn, "fetch_attempts")
+    assert [a["outcome"] for a in attempts] == ([] if outcome is None else [outcome])
+    assert all(p["attempt_id" if outcome else "snapshot_id"] is not None for p in pages)

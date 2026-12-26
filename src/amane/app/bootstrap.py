@@ -43,7 +43,7 @@ from ..handlers import (
     release_retry,  # (fork)
 )
 from ..handlers.actor_enqueue import sweep_unscraped_actors
-from ..handlers.actor_first_fetch import note_past_first_fetch_failures  # (fork)
+from ..handlers.actor_first_fetch import note_past_first_fetch_failures, requeue_unsent_failures  # (fork)
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
 from ..handlers.actor_site_backfill import (
     align_site_backfill_priority,  # (fork)
@@ -128,6 +128,7 @@ from ..semantic import SemanticService
 from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from ..sources import runtime as sources_runtime
 from ..sources.purge import SourcesPurger
+from ..sources.reparse_sync import sync_all_reparsed  # (fork)
 from ..transcode.service import TranscodeService  # (fork)
 from ..utils.random_logging import run_random_logging
 from .alerts import (
@@ -246,6 +247,7 @@ class AppSession:
     _emitter_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _janitor_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _reparse_backfill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _outputs_fill_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _compilation_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
@@ -300,6 +302,8 @@ class AppSession:
             await stop_backup_cleanup()
         if self._janitor_task is not None:
             await _finish(self._janitor_task)
+        if self._reparse_backfill_task is not None:  # (fork) 进度按批记着, 下次接着做
+            await _finish(self._reparse_backfill_task)
         if self._scan_alert_task is not None:
             await _finish(self._scan_alert_task)
         if self._outputs_fill_task is not None:  # (fork)
@@ -352,6 +356,18 @@ class AppSession:
             set_outputs(OutputsStore(None))
             outputs_store.close()
         logger.info("amane service stopped")
+
+
+async def _backfill_reparsed_raw(repo: Repository) -> None:
+    """(fork) 现行的重新解析快照补进主库一次 (``sources/reparse_sync.py``)."""
+    sources, lineage = sources_runtime.get_store(), lineage_runtime.get_store()
+    if sources is None or lineage is None:
+        return
+    try:
+        if changed := await sync_all_reparsed(repo, sources, lineage):
+            logger.info("reparsed snapshots backfilled into library", films=changed)
+    except Exception:
+        logger.warning("reparsed snapshot backfill failed", exc_info=True)
 
 
 async def _rebuild_scan_alerts(repo: Repository, alerts: AlertBoard) -> None:
@@ -792,6 +808,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # (fork) 交互任务提档: 排队中的存量按设置校正
     await steps.run("priorities", "启动时任务优先级没对齐", partial(align_queued_priorities, repo, hot), None)
     await align_site_backfill_priority(repo)  # (fork) 旧版本排的新站补抓降到更低档; 自己兜错, 不挡启动
+    await requeue_unsent_failures(repo, hot)  # (fork) 旧版本把没发请求的站记成了失败: 重排一次; 自己兜错
     # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
     await steps.run(
         "filled_elsewhere", "启动时已补到的失败记录没清掉", partial(resolve_filled_elsewhere, repo, hot), None
@@ -841,6 +858,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.warning("actor site backfill failed", exc_info=True)
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
     scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
+    reparse_backfill_task = asyncio.create_task(_backfill_reparsed_raw(repo))  # (fork) 只做一次, 后台, 不挡启动
 
     cron_scheduler = CronScheduler(repo)
     cron_task = asyncio.create_task(cron_scheduler.start())
@@ -1022,6 +1040,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _emitter_task=emitter_task,
         _janitor_task=janitor_task,
         _scan_alert_task=scan_alert_task,
+        _reparse_backfill_task=reparse_backfill_task,
         _outputs_fill_task=outputs_fill_task,  # (fork)
         _performer_flag_task=performer_flag_task,  # (fork)
         _compilation_task=compilation_task,  # (fork)

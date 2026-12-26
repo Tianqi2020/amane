@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.birthday_precision import PlaceholderEntry
 from amane.aggregate.unmask import (
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
@@ -426,6 +427,8 @@ async def test_rerun_gaps_takes_merged_wiki_pages_and_unadopted_differences(
     await store_api.save_results(lineage, rows)
 
     assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {two, differs}
+    await _discard(repo, differs)
+    assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {two}  # 弃置的片重算不碰, 不再挑
     with pytest.raises(RuntimeError, match="来源库未就绪"):
         await movie_targets(["rerun-gaps"], repo, lineage, None)
     assert await store_api.translation_pending_movie_ids(lineage) == {needs_model}
@@ -492,6 +495,42 @@ async def test_actors_with_namesake_pages_or_lookalike_credits_are_picked(repo: 
     assert lookalike.id is not None
     pick = ACTOR_TARGETS["actor-namesake-body"]
     assert await pick(repo, [*ids, lookalike.id]) == {ids[0], lookalike.id}
+
+
+@pytest.mark.asyncio
+async def test_only_actors_whose_birthday_evidence_changes_are_rerun(repo: Repository) -> None:
+    """(fork) 占位只被 wikipedia 认出: 别的站写着这一天的都要重算 (单独一页、同月日不同年份的也受影响)."""
+    day = "1990-01-01"
+    ids = [
+        await _actor_with_pages(repo, name, pages)
+        for name, pages in (
+            ("虚那甲", {"minnano": day, "javstash": day}),
+            ("虚那乙", {"minnano": day, "javstash": "1990-03-05"}),
+            ("虚那丙", {"wikipedia": day, "minnano": day}),
+            ("虚那丁", {"javstash": day}),
+        )
+    ]
+    await repo.replace_birthday_placeholders([PlaceholderEntry("wikipedia", "month_day", "01-01", 28, 1900, 5.2)])
+    pick = ACTOR_TARGETS["actor-shared-placeholder-birthday"]
+    # 只要有一页写着只被别站认出的占位日期就算; wikidata 那类本站认出的不算
+    assert await pick(repo, ids) == set(ids)
+
+
+@pytest.mark.asyncio
+async def test_only_films_whose_mention_verdict_changes_are_rerun(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    films = [
+        await repo.upsert_metadata(number="ZZT-050", actors=["白石花"]),
+        await repo.upsert_metadata(number="ZZT-051", actors=["白石花"]),
+    ]
+    page = {"film_numbers": [], "film_costars": {"ZZT-050": ["大白石花子"], "ZZT-051": ["白石花"]}}
+    async with repo._write_session() as session:
+        session.add(Actor(name="页主", raw={"sougouwiki": page}))
+        await session.commit()
+
+    assert await movie_targets(["cast-mention-whole-name"], repo, lineage, sources) == {films[0].id}
 
 
 @pytest.mark.asyncio
@@ -651,3 +690,61 @@ async def test_films_whose_masks_the_new_unmask_rules_judge_differently(
         ids.append(meta.id)
 
     assert await movie_targets(["unmask-review"], repo, lineage, sources) == set(ids[:6])
+
+
+async def _discard(repo: Repository, metadata_id: int) -> None:
+    async with repo._write_session() as session:
+        film = await session.get(Metadata, metadata_id)
+        assert film is not None
+        film.discarded_at = datetime.now(UTC)
+        session.add(film)
+        await session.commit()
+
+
+async def _actor_with_pages(repo: Repository, name: str, birthdays: dict[str, str]) -> int:
+    async with repo._write_session() as session:
+        row = Actor(name=name, raw={site: {"name": name, "birthday": day} for site, day in birthdays.items()})
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+        assert row.id is not None
+        return row.id
+
+
+@pytest.mark.asyncio
+async def test_early_day_and_pieced_measurement_targets(repo: Repository) -> None:
+    async def add(name: str, birthday: str, triple: tuple[int, int, int], pages: dict[str, Any]) -> int:
+        async with repo._write_session() as session:
+            row = Actor(name=name, raw=pages, birthday=birthday, bust=triple[0], waist=triple[1], hip=triple[2])
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            assert row.id is not None
+            return row.id
+
+    size = {"bust": 90, "waist": 60, "hip": 85}
+    early = await add(
+        "虚那甲",
+        "1990-01-18",
+        (90, 60, 85),
+        {"javdatabase": {"birthday": "1990-01-18", **size}, "minnano": {"birthday": "1990-01-19"}},
+    )
+    pieced = await add(
+        "虚那乙",
+        "1990-01-18",
+        (92, 60, 85),
+        {"minnano": {"birthday": "1990-01-18", **size}, "javdatabase": {"bust": 92, "waist": 58, "hip": 88}},
+    )
+    assert await ACTOR_TARGETS["actor-early-day-birthday"](repo, [early, pieced]) == {early}
+    assert await ACTOR_TARGETS["actor-whole-measurement-set"](repo, [early, pieced]) == {pieced}
+
+
+@pytest.mark.asyncio
+async def test_actors_shown_under_a_label_alias_are_picked(repo: Repository) -> None:
+    def basis(name: str) -> dict[str, object]:
+        text = f"avbase 署名「{name}」只出现在 ZZL 一个厂牌的番号上, 可能是厂牌给的化名"
+        return {"avbase": {"name": "架空本名", "current_name_basis": text}}
+
+    # ``_actors`` 按序取名 ``虚构0``…: 第二位的化名不是展示名
+    ids = await _actors(repo, basis("虚构0"), basis("架空化名"), {})
+    assert await ACTOR_TARGETS["actor-namesake-merge"](repo, ids) == {ids[0]}

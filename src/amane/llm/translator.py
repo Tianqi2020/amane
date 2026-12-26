@@ -46,6 +46,7 @@ from .cache import (
     basis_rank,
 )
 from .coalescer import TranslationCoalescer
+from .date_hold import hold_dates, release_dates
 from .failures import (
     MODEL_NOT_FOUND_STATUS,
     PERMANENT_KINDS,
@@ -58,7 +59,7 @@ from .failures import (
 from .model import build_model
 from .model_switch import ModelSwitch
 from .plot_words import listed_makers, maker_names, plain_words
-from .segments import split_segments
+from .segments import split_segments, split_sentences
 from .stand_in import current_roles, current_turn, dress
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
 from .translation_check import blocking_reason, check_translation
@@ -271,16 +272,35 @@ def rejection_reason(
     return reason
 
 
+def _rejected_detail(result: str, source: str, target: Language, field: MetadataField) -> str | None:
+    """(fork) 译后检查里「必须重译」的各条具体是什么 (多出来的年份、日期等), 写进日志供查是真写错还是误拦."""
+    if field is not MetadataField.PLOT:
+        return None
+    found = [f"{i.code}: {i.detail}"[:80] for i in check_translation(result, source, target) if i.blocking]
+    return "; ".join(found[:5]) or None
+
+
 SEGMENTED_STRATEGY = "segmented"
 """(fork) 第三种问法的标识: 原文按句子分段, 各段用极简提示词分别译再拼起来."""
+
+DATES_HELD_STRATEGY = "dates_held"
+"""(fork) 第四种问法的标识: 原文的年月日换成占位符, 逐句译 (极简提示词), 合格的句子留下; 不合格的那句把年月日换成占位符重问 (``date_hold``)."""
+
+LATEST_STRATEGY = DATES_HELD_STRATEGY
+"""(fork) 现有最新一种问法. 不合格的失败记录记着它, 之后加了新问法才自动再试一次; 加问法时改这里."""
+
+_STRATEGIES = {1: RETRY_STRATEGY, 2: SEGMENTED_STRATEGY, 3: DATES_HELD_STRATEGY}
+
+_HELD_TRIES = 3
+"""(fork) 第四种问法里一句换上日期占位符后最多问几次."""
 
 _FIRST_METHOD: ContextVar[int] = ContextVar("translation_first_method", default=0)
 
 
 @contextmanager
 def asking_from(method: int) -> Generator[None]:
-    """(fork) 这段时间里的翻译从第几种问法起: 0 现有提示词, 1 极简提示词, 2 分段. 排到队尾的重译据此换做法."""
-    token = _FIRST_METHOD.set(max(0, min(method, 2)))
+    """(fork) 这段时间里的翻译从第几种问法起: 0 现有提示词, 1 极简提示词, 2 分段, 3 日期占位. 排到队尾的重译据此换做法."""
+    token = _FIRST_METHOD.set(max(0, min(method, 3)))
     try:
         yield
     finally:
@@ -708,15 +728,17 @@ class LLMTranslator:
         model = self._model_for(text)  # (fork) 按原文的文字选模型
         model_name = str(model.model_name)
         request = await self._ask_request(text, target, field, system_prompt, model_name, notes, overview)  # (fork)
-        # (fork) 三种问法依次试: 现有提示词 -> 极简提示词 -> 分段; 排到队尾的重译从靠后的起 (``asking_from``).
+        # (fork) 几种问法依次试: 现有提示词 -> 极简提示词 -> 分段 -> 日期占位 (简介里有年月日时); 排到队尾的重译从靠后的起 (``asking_from``).
         segments = split_segments(request.source) if field is MetadataField.PLOT else []
-        last = 2 if segments else 1
+        dated = field is MetadataField.PLOT and bool(hold_dates(request.source)[1])
+        methods = [0, 1, *([2] if segments else []), *([3] if dated else [])]
+        first = _FIRST_METHOD.get()
         retry_tag: str | None = None  # 走过重问时的策略标识, 之后的失败记录都带上
         result = ""
         invalid: str | None = None
-        for method in range(min(_FIRST_METHOD.get(), last), last + 1):
+        for method in [m for m in methods if m >= first] or methods[-1:]:
             if method:
-                retry_tag = SEGMENTED_STRATEGY if method == 2 else RETRY_STRATEGY
+                retry_tag = _STRATEGIES[method]
                 if invalid is not None:
                     logger.warning(
                         "translation looks invalid, retrying", field=str(field), reason=invalid, strategy=retry_tag
@@ -727,7 +749,7 @@ class LLMTranslator:
                 return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
             if answered is None:
                 return None
-            result, echoes = answered
+            result, echoes, unfit = answered
             invalid = next(
                 (r for source in echoes if (r := rejection_reason(result, text, source, target, field))), None
             )
@@ -736,12 +758,22 @@ class LLMTranslator:
             if invalid is None and is_garbled(result):
                 # (fork) 译文混进解码失败的字符 (U+FFFD): 同样换提示词再问一次
                 invalid = "replacement_character"
+            invalid = invalid or (unfit[0] if unfit else None)  # (fork) 有一句重问后仍不合格: 整篇不采用
             if invalid is None:
                 if retry_tag:
                     logger.info("translation recovered by retry", field=str(field), strategy=retry_tag)
                 break
         if invalid is not None:
-            logger.warning("translation still invalid, dropped", field=str(field), reason=invalid, strategy=retry_tag)
+            detail = _rejected_detail(result, text, target, field) or (
+                _rejected_detail(unfit[1], unfit[2], target, field) if unfit else None
+            )
+            logger.warning(
+                "translation still invalid, dropped",
+                field=str(field),
+                reason=invalid,
+                strategy=retry_tag,
+                detail=detail,
+            )
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
         if is_garbled(result):
@@ -772,28 +804,55 @@ class LLMTranslator:
         target: Language,
         field: MetadataField,
         notes: Sequence[str],
-    ) -> tuple[str, tuple[str, ...]] | None:
-        """(fork) 按第 ``method`` 种问法问一次: 返回 (换回占位符的译文, 查提示词回显要对照的文字); 没拿到为 ``None``."""
+    ) -> tuple[str, tuple[str, ...], tuple[str, str, str] | None] | None:
+        """(fork) 按第 ``method`` 种问法问一次: 返回 (换回占位符的译文, 查提示词回显要对照的文字, 重问后仍不合格的那一句的
+        ``(原因, 译文, 原句)``); 没拿到为 ``None``."""
         if method == 0:
             answer = await self._ask(model, system_prompt=request.system, user_prompt=request.user, field=field)
-            return (self._settled(answer, request, text), (request.echo_source,)) if answer else None
+            return (self._settled(answer, request, text), (request.echo_source,), None) if answer else None
         # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
         # 所以换极简提示词并调高温度. 回显的是哪份提示词就按哪份判, 也覆盖首次的提示词.
         sakura = is_sakura(str(model.model_name))
         settings = ModelSettings(temperature=RETRY_TEMPERATURE)
-        strategy = SEGMENTED_STRATEGY if method == 2 else RETRY_STRATEGY
+        strategy = _STRATEGIES[method]
+        piece_notes = _notes_for(text, request.source, notes)
+        if method == 2:
+            pieces = list(segments)
+        elif method == 3:
+            pieces = split_sentences(request.source)
+        else:
+            pieces = [(request.source, "")]
         answers: list[str] = []
         echoes: list[str] = []
-        for piece, gap in segments if method == 2 else [(request.source, "")]:
-            system, user = build_retry_prompts(target, piece, _notes_for(text, request.source, notes), sakura=sakura)
-            answer = await self._ask(
+        unfit: tuple[str, str, str] | None = None
+
+        async def ask(piece: str, extra: Sequence[str]) -> str | None:
+            system, user = build_retry_prompts(target, piece, extra, sakura=sakura)
+            echoes.append(f"{system} {user}".replace(piece, " "))
+            return await self._ask(
                 model, system_prompt=system, user_prompt=user, field=field, settings=settings, retry=strategy
             )
+
+        for piece, gap in pieces:
+            answer = await ask(piece, piece_notes)
             if not answer:
                 return None
+            if method == 3 and (reason := blocking_reason(check_translation(answer, piece, target))) is not None:
+                # 合格的句子留下, 只重问不合格的这一句: 日期换成占位符, 模型看不到数字就编不出来
+                masked, held = hold_dates(piece)
+                extra = piece_notes if PLACEHOLDER_NOTE in piece_notes else [PLACEHOLDER_NOTE, *piece_notes]
+                for _ in range(_HELD_TRIES if held else 0):
+                    again = await ask(masked, extra)
+                    if not again:
+                        return None
+                    released = release_dates(again, masked, held)  # 占位符丢了 / 多了的不要
+                    if released is not None and blocking_reason(check_translation(released, piece, target)) is None:
+                        answer = released
+                        break
+                else:  # 没得占位, 或重问几次仍不合格
+                    unfit = unfit or (reason, answer, piece)
             answers.append(answer + gap)
-            echoes.append(f"{system} {user}".replace(piece, " "))
-        return self._settled("".join(answers), request, text), (*dict.fromkeys(echoes), request.echo_source)
+        return self._settled("".join(answers), request, text), (*dict.fromkeys(echoes), request.echo_source), unfit
 
     @staticmethod
     def _settled(answer: str, request: AskRequest, text: str) -> str:

@@ -85,13 +85,14 @@ def placeholder_keys(entries: Iterable[PlaceholderEntry]) -> set[PlaceholderKey]
 
 
 def actors_hit(per_actor: Mapping[int, Mapping[str, str]], keys: set[PlaceholderKey]) -> list[int]:
-    """哪些演员有站点快照的完整生日落在 ``keys`` 的写法上 (月-日或日号)."""
+    """哪些演员有站点快照的完整生日落在 ``keys`` 的写法上 (月-日或日号). (fork) 月-日占位在任一站写着都不算佐证, 不限站."""
+    month_days = {value for _, kind, value in keys if kind == KIND_MONTH_DAY}
     hit: list[int] = []
     for actor_id, by_site in per_actor.items():
         for site, value in by_site.items():
             if date_precision(value) != "day":
                 continue
-            if (site, KIND_MONTH_DAY, value[5:10]) in keys or (site, KIND_DAY, value[8:10]) in keys:
+            if value[5:10] in month_days or (site, KIND_DAY, value[8:10]) in keys:
                 hit.append(actor_id)
                 break
     return sorted(hit)

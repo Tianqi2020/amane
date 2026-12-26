@@ -835,7 +835,7 @@ class ActorOverviewTranslation(SQLModel, table=True):
     """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / model_not_found / invalid_output / names_altered / other)."""
     error_status_code: int | None = None
     error_retry: str | None = None
-    """``failed`` 时失败前重问所用的策略 (``llm/translator.py::RETRY_STRATEGY``); 没重问过为空."""
+    """失败前重问所用的策略 (``llm/translator.py``); (fork) 不合格的失败记 ``LATEST_STRATEGY``, 出了新问法才自动再试; 没重问过为空."""
     attempts: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
     """对这段原文累计的翻译次数 (任务内部的自动重试不计)."""
     translated_at: datetime | None = None

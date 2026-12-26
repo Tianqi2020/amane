@@ -12,9 +12,11 @@ from amane.db.actor_overview import display_overview, display_tagline
 from amane.db.models import OverviewTranslationStatus, TaskType
 from amane.enums import MetadataField
 from amane.handlers import ActorOverviewTranslateHandler, ActorOverviewTranslatePayload, ActorScrapeHandler
+from amane.handlers.actor_overview_translate import QUALITY_FAILURES
 from amane.handlers.translation_rejudge import REJUDGE_ID, rejudge_translations, relink_translation_records
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LINEAGE_DB_NAME, TRANSLATIONS, LineageStore
+from amane.llm.translator import LATEST_STRATEGY
 
 from .test_actor_overview_translate import FakeTranslator, _actor, _hot, _row, _shown
 
@@ -208,3 +210,23 @@ async def test_kept_old_translation_also_gets_the_reading_back(repo: Repository)
     broken = FakeTranslator(fail=True)
     await _run(repo, broken, actor_ids=[actor_id], force=True, retried=3)
     assert await _shown(repo, actor_id) == _RESTORED
+
+
+@pytest.mark.asyncio
+async def test_new_method_counts_only_after_it_was_really_tried(repo: Repository) -> None:
+    """(fork) 不合格的记录: 出了没试过的问法时是候选; 服务连不上的那次不算, 记录原样; 真试过才记下."""
+    actor_id = await _actor(repo, "甲野一子", JA)
+    bad = FakeTranslator({JA: "日本の女優。二〇一八年にデビューしたのです。"})
+    await _run(repo, bad, actor_ids=[actor_id])
+    row = await _row(repo, actor_id)
+    assert row is not None and row.error_retry == LATEST_STRATEGY  # 刚失败的已经试过现有最新问法
+    assert await repo.overview_retry_candidates(QUALITY_FAILURES, LATEST_STRATEGY) == []
+    assert await repo.overview_retry_candidates(QUALITY_FAILURES, "newer") == [actor_id]
+    assert await repo.overview_retry_candidates(QUALITY_FAILURES, "newer") == [actor_id]  # 只读, 不认领
+
+    await repo.mark_overview_retried(actor_id, source_hash=row.source_hash, strategy="older")
+    down = FakeTranslator(fail=True)  # 超时: 没问成
+    await _run(repo, down, actor_ids=[actor_id], force=True, retried=1)
+    kept = await _row(repo, actor_id)
+    assert kept is not None and (kept.error_kind, kept.error_retry) == (row.error_kind, "older")
+    assert await repo.overview_retry_candidates(QUALITY_FAILURES, LATEST_STRATEGY) == [actor_id]

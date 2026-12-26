@@ -1025,3 +1025,49 @@ async def test_delete_result_reports_trash_and_survives_a_second_batch(repo: Rep
     assert manifest.kind is TrashBatchKind.DELETE
     assert (batch_dir / "a" / "x.nfo").read_bytes() == b"12345"
     assert not (root / "a" / "x.nfo").exists()
+
+
+@pytest.mark.asyncio
+async def test_pairing_moved_files_does_not_rescan_the_list_for_every_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 挪动清单只整理一遍; 每个文件行拿到的仍是它自己、同名的附属文件和装着它的目录."""
+    from types import SimpleNamespace
+
+    from amane.db.repo_types import RemovedMediaFiles
+    from amane.handlers import delete
+
+    root = Path("/lib")
+    paths = [root / f"d{i}" / f"v{i}.mp4" for i in range(300)]
+    paired: dict[int, list] = {}
+
+    class Repo:
+        async def list_media_files(self, **_: object) -> list:
+            return [SimpleNamespace(id=i, path=str(p)) for i, p in enumerate(paths)]
+
+        async def delete_media_file(self, media_id: int, *, moved: list) -> RemovedMediaFiles:
+            paired[media_id] = moved
+            return RemovedMediaFiles()
+
+    async def nothing(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(delete, "recheck_after_removal", nothing)
+    handler = object.__new__(delete.DeleteHandler)
+    handler._repo, handler._config = Repo(), None  # pyright: ignore[reportAttributeAccessIssue]
+    moved = [
+        (item, Path("/bin") / item.name)
+        for i, p in enumerate(paths)
+        for item in (p.with_name(f"v{i}-poster.jpg"), p, p.with_name(f"v{i}.srt"), p.with_name(f"v{i}x.srt"))
+    ]
+    calls = [0]
+    real = os.path.normcase
+
+    def counting(value: str) -> str:
+        calls[0] += 1
+        return real(value)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os.path, "normcase", counting)
+        await handler._delete_index_rows(1, paths, moved)
+
+    assert [original.name for original, _ in paired[7]] == ["v7.mp4", "v7-poster.jpg", "v7.srt"]
+    assert calls[0] < 40 * len(paths)
