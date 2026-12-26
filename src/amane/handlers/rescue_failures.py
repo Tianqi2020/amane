@@ -121,6 +121,10 @@ def outcomes_from_report(
     return out
 
 
+_DEFINITE_MISS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+"""站点答复了「没有这部片」的原因, 与第三段同一口径 (``aggregate/engine.py`` 的 ``_DEFINITE_MISS``)."""
+
+
 def named_site_answers(
     only_sites: Collection[str], outcomes: Iterable[SiteOutcomeRecord], report: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -134,7 +138,7 @@ def named_site_answers(
             continue
         if outcome.outcome is SiteOutcomeKind.OK:
             out.append({"site": outcome.site, "status": "unused"})
-        elif outcome.reason is FailureReason.NOT_FOUND:
+        elif outcome.reason in _DEFINITE_MISS:
             out.append({"site": outcome.site, "status": "not_found"})
     return out
 
