@@ -752,6 +752,34 @@ class SourcesStore:
         except DatabaseUnavailable:
             return None
 
+    async def missed_with_pages(self, site_key: str) -> list[tuple[int | None, str]]:
+        """(fork) 某站最近一次尝试是「没有这部片」但取到过存档原始页 (快照里有东西却不是本片详情页)、至今没有快照的
+        ``(影片条目 id, 番号)``; 很多尝试没记条目 id, 那时只能按番号认."""
+        conn = await self.connection()
+        async with conn.execute(
+            f"SELECT DISTINCT attempt_id FROM {PAGE_FETCHES} WHERE attempt_id IS NOT NULL AND url LIKE '%id!_/%' ESCAPE '!'"
+        ) as cursor:
+            with_page = {row[0] for row in await cursor.fetchall()}
+        async with conn.execute(
+            f"SELECT subject_key FROM {SNAPSHOTS} WHERE subject_kind = 'movie' AND site_key = ? AND superseded_by IS NULL",
+            (site_key,),
+        ) as cursor:
+            seen = {str(row[0]).upper() for row in await cursor.fetchall()}
+        async with conn.execute(
+            f"SELECT id, subject_key, metadata_id, reason FROM {FETCH_ATTEMPTS} WHERE subject_kind = 'movie' "
+            "AND site_key = ? AND superseded_by IS NULL ORDER BY fetched_at DESC, id DESC",
+            (site_key,),
+        ) as cursor:
+            attempts = await cursor.fetchall()
+        missed: list[tuple[int | None, str]] = []
+        for attempt_id, key, metadata_id, reason in attempts:
+            if str(key).upper() in seen:
+                continue
+            seen.add(str(key).upper())  # 只看最近一次
+            if reason == "not_found" and attempt_id in with_page:
+                missed.append((metadata_id, str(key)))
+        return missed
+
     async def _movie_rows(
         self, column: str, values: Sequence[Any]
     ) -> list[tuple[Any, Any, str, tuple[str, int], bytes, str]]:
@@ -796,6 +824,12 @@ class SourcesStore:
                     if mid is None or metadata_id is None or int(mid) == metadata_id:
                         out[int(rid)] = SnapshotVersion(int(rid), str(site), str(sha), superseded is None, blob)
         return list(out.values())
+
+    async def movie_snapshot_hashes(self) -> set[str]:
+        """(fork) 来源库里全部影片快照的哈希 (含已被取代的); 第二层自检用."""
+        conn = await self.connection()
+        async with conn.execute(f"SELECT payload_sha256 FROM {SNAPSHOTS} WHERE subject_kind = 'movie'") as cur:
+            return {str(row[0]) for row in await cur.fetchall()}
 
     async def current_movie_raw(
         self,

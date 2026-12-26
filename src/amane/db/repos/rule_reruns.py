@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -99,6 +99,49 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             for m in rows
             if m.id not in held and MetadataField.RELEASE not in (m.locked_fields or [])
         ]
+
+    async def iter_shared_casts(self) -> AsyncIterator[Metadata]:
+        """名单两人以上、没弃置也没暂停处理的影片, 按 id 分批读 (带来源快照, 一次全读太占内存)."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(Metadata)
+                        .where(
+                            col(Metadata.id) > last,
+                            func.json_array_length(col(Metadata.actors)) >= 2,
+                            col(Metadata.discarded_at).is_(None),
+                        )
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1].id or last
+            held = await self.held_metadata_ids([m.id for m in rows])
+            for meta in rows:
+                if meta.id not in held:
+                    yield meta
+
+    async def actors_with_truncated_films(
+        self, actor_ids: Sequence[int], sites: Sequence[str], cap: int
+    ) -> dict[int, list[str]]:
+        """``actor_ids`` 里哪些人在 ``sites`` 的资料快照作品表没列全且条数到了 ``cap`` (被旧上限截断): 演员 id -> 站."""
+        out: dict[int, list[str]] = {}
+        async with self._session() as session:
+            for site in dict.fromkeys(sites):
+                for chunk in chunks(list(actor_ids)):
+                    stmt = select(col(Actor.id)).where(
+                        col(Actor.id).in_(chunk),
+                        func.json_extract(col(Actor.raw), f'$."{site}".films_complete') == 0,
+                        func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') >= cap,
+                    )
+                    for actor_id in (await session.exec(stmt)).all():
+                        if actor_id is not None:
+                            out.setdefault(actor_id, []).append(site)
+        return out
 
     async def has_live_metadata(self) -> bool:
         """库里有没有未弃置的影片."""

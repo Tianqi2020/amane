@@ -11,12 +11,16 @@ import pytest
 import pytest_asyncio
 
 from amane.aggregate.models import SiteObservation
+from amane.config import HotSettings
 from amane.db.raw_archive import comparable_payload, payload_sha256
-from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers import RecomputeHandler, RecomputePayload, ScrapeHandler, ScrapePayload
 from amane.handlers.models import CacheKind
+from amane.handlers.recompute import _stale_hashes
 from amane.lineage import runtime as lineage_runtime
-from amane.lineage.first_layer import match_snapshots
+from amane.lineage.first_layer import FirstLayer, match_snapshots
+from amane.lineage.rows import value_row
 from amane.lineage.store import VALUES, VERDICTS, LineageStore
+from amane.lineage.trace import selfcheck
 from amane.observability.recorder import _recorder_ctx
 from amane.parsing import ContentType
 from amane.sources import runtime as sources_runtime
@@ -119,3 +123,201 @@ async def test_cached_rescrape_keeps_referencing_the_first_layer_snapshot(
         rows = await lineage.rows(table, {"number": NUMBER})
         shas = {r["payload_sha256"] for r in rows if r["payload_sha256"]}
         assert shas == first
+
+
+@pytest.mark.asyncio
+async def test_stale_hashes_converge_after_adoption(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[LineageStore, SourcesStore]
+) -> None:
+    """现行记录里对不上第一层的哈希要报出来; 采用 (带别名写一次) 之后, 只追加的旧逐站结论不再让它一直「有差异」."""
+    lineage, sources = stores
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory({"dmm": yonaka()}),
+        resource_store=resource_store,
+        pipeline_config=hot(["dmm"]),
+    )
+    cached = ScrapePayload(
+        number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, use_cache={CacheKind.metadata}
+    )
+    old = {key: value for key, value in yonaka().model_dump().items() if value not in (None, "", [], {})}
+    meta = await repo.upsert_metadata(number=NUMBER, raw={"dmm": old})
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key=NUMBER,
+        observations=[
+            SiteObservation(
+                key="dmm",
+                payload=old,
+                detail_url=old.get("source_url") or "http://d/x",
+                fetched_at=datetime.now(UTC),
+                pages=[],
+            )
+        ],
+        attempts=[],
+        metadata_id=meta.id,
+    )
+    original = handler._first_layer
+
+    async def no_alias(meta: object) -> FirstLayer:  # 旧版本的写法: 第二层记按 raw 现算的哈希
+        return FirstLayer()
+
+    handler._first_layer = no_alias  # type: ignore[method-assign]
+    assert (await handler.handle(cached)).success
+    after = await repo.get_metadata_by_number(NUMBER, "")
+    assert after is not None
+    assert await _stale_hashes(repo, after, sources) == [payload_sha256(after.raw["dmm"])]
+
+    handler._first_layer = original  # type: ignore[method-assign]
+    assert (await handler.handle(cached)).success
+    after = await repo.get_metadata_by_number(NUMBER, "")
+    assert after is not None and after.id is not None
+    stale = payload_sha256(after.raw["dmm"])
+    assert stale in {r["payload_sha256"] for r in await lineage.rows(VERDICTS, {"number": NUMBER})}
+    assert await _stale_hashes(repo, after, sources) == []
+    recompute = RecomputeHandler(repo, handler, lambda: HotSettings().rating)
+    outcome = await recompute.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[after.id], max_per_second=200)
+    )
+    assert outcome.success and outcome.result is not None
+    assert (outcome.result.same, outcome.result.differs) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("cleaned", "key"),
+    [
+        pytest.param({"actors_rewritten": ["甲（乙、丙）→甲（乙＆丙）"]}, None, id="改写记录"),
+        pytest.param({"directors": ["003"]}, "directors", id="滤掉占位导演"),
+    ],
+)
+def test_cleaning_record_does_not_hide_the_first_layer_snapshot(cleaned: dict[str, Any], key: str | None) -> None:
+    stored = {**BASE, **({key: cleaned[key]} if key else {})}
+    version = _version(1, stored)
+    found = match_snapshots({"dmm": {**BASE, "placeholder_values": cleaned}}, [version])
+    assert found.resolved == {"dmm": version.payload_sha256}
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        pytest.param({"field": "title", "value": '"原题"', "source_key": "dmm"}, "new", id="当前快照里有"),
+        pytest.param({"field": "title", "value": '"旧题"', "source_key": "dmm"}, "old", id="只在旧快照里有"),
+        pytest.param({"field": "title", "value": '"没见过"', "source_key": "dmm"}, None, id="哪份都没有"),
+        pytest.param(
+            {"field": "extrafanart_urls", "value": '"http://d/e.jpg"', "item_group": "dmm"}, "new", id="剧照按组认站"
+        ),
+        pytest.param(
+            {
+                "field": "poster_urls",
+                "value": '"/api/resources/1"',
+                "resource_url": "http://d/p.jpg",
+                "source_key": "dmm",
+            },
+            "new",
+            id="本地裁切图按原网址",
+        ),
+        pytest.param({"field": "scores", "value": "8.0", "item_group": "dmm"}, "new", id="评分换成十分制"),
+        pytest.param({"field": "source_urls", "value": '"http://d/x"', "item_group": "dmm"}, "new", id="来源网址"),
+        pytest.param({"field": "title", "value": '"原题"', "source_key": "javdb"}, None, id="别的站的快照不算"),
+    ],
+)
+def test_unknown_hash_is_replaced_by_the_snapshot_that_holds_the_value(
+    row: dict[str, Any], expected: str | None
+) -> None:
+    old = _version(1, {**BASE, "title": "旧题"}, current=False)
+    new = _version(
+        2,
+        {**BASE, "extrafanart": ["http://d/e.jpg"], "poster_urls": ["http://d/p.jpg"], "score": 4.0, "score_max": 5.0},
+    )
+    found = match_snapshots({}, [old, new])
+    want = {"new": new.payload_sha256, "old": old.payload_sha256, None: None}[expected]
+    assert found.replacement({**row, "payload_sha256": "0" * 64}) == want
+    assert found.replacement({**row, "payload_sha256": old.payload_sha256}) is None  # 第一层认得的不换
+
+
+@pytest.mark.asyncio
+async def test_inherited_image_rows_move_off_a_hash_the_first_layer_never_had(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[LineageStore, SourcesStore]
+) -> None:
+    """重新解析换了 ``raw`` 之后, 沿用下来的图片行记着旧的现算哈希: 重算要报差异, 采用后改记新快照并收敛."""
+    lineage, sources = stores
+    data = with_extras(yonaka(), "dmm").model_copy(update={"score": None, "score_max": None})
+    handler = ScrapeHandler(
+        repo=repo, factory=Factory({"dmm": data}), resource_store=resource_store, pipeline_config=hot(["dmm"])
+    )
+    cached = ScrapePayload(
+        number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, use_cache={CacheKind.metadata}
+    )
+    old = {key: value for key, value in data.model_dump().items() if value not in (None, "", [], {})}
+    meta = await repo.upsert_metadata(number=NUMBER, raw={"dmm": old})
+
+    async def observe(payload: dict[str, Any]) -> None:
+        observation = SiteObservation(
+            key="dmm", payload=payload, detail_url=data.source_url, fetched_at=datetime.now(UTC), pages=[]
+        )
+        await sources.record_observations(
+            subject_kind="movie", subject_key=NUMBER, observations=[observation], attempts=[], metadata_id=meta.id
+        )
+
+    await observe(old)
+    original = handler._first_layer
+
+    async def no_alias(meta: object) -> FirstLayer:
+        return FirstLayer()
+
+    handler._first_layer = no_alias  # type: ignore[method-assign]
+    assert (await handler.handle(cached)).success
+    handler._first_layer = original  # type: ignore[method-assign]
+    before = await repo.get_metadata_by_number(NUMBER, "")
+    assert before is not None and before.id is not None
+    stale = payload_sha256(before.raw["dmm"])
+
+    reparsed = {**before.raw["dmm"], "runtime": 148}
+    await observe(reparsed)
+    await repo.upsert_metadata(number=NUMBER, raw={"dmm": reparsed})
+    after = await repo.get_metadata_by_number(NUMBER, "")
+    assert after is not None
+    assert stale in await _stale_hashes(repo, after, sources)
+
+    known = {v.payload_sha256 for v in await sources.movie_snapshot_versions(meta.id, NUMBER)}
+    current = [{**after.model_dump(), "variant": ""}]
+    issues = await selfcheck(lineage, current, snapshot_hashes=known)
+    assert "missing_snapshot" in {issue.kind for issue in issues}
+
+    recompute = RecomputeHandler(repo, handler, lambda: HotSettings().rating)
+    payload = RecomputePayload(scope="metadata_ids", metadata_ids=[before.id], adopt_differs=True, max_per_second=200)
+    outcome = await recompute.handle(payload)
+    assert outcome.success and outcome.followups
+    for followup in outcome.followups:  # 采用是排出来的离线刮削
+        assert (await handler.handle(ScrapePayload.model_validate(followup.payload))).success
+    rows = await lineage.rows(VALUES, {"number": NUMBER})
+    assert {r["payload_sha256"] for r in rows if r["payload_sha256"]} <= known
+    done = await repo.get_metadata_by_number(NUMBER, "")
+    assert done is not None
+    assert await _stale_hashes(repo, done, sources) == []
+    second = await recompute.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[before.id], max_per_second=200)
+    )
+    assert second.result is not None and (second.result.same, second.result.differs) == (1, 0)
+    assert "missing_snapshot" not in {i.kind for i in await selfcheck(lineage, current, snapshot_hashes=known)}
+
+
+@pytest.mark.asyncio
+async def test_an_unsourced_borrowed_poster_is_reported_until_adopted(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = stores
+    still = "http://dmm/e1.jpg"
+    data = with_extras(yonaka(), "dmm").model_copy(update={"poster_urls": []})
+    handler = ScrapeHandler(
+        repo=repo, factory=Factory({"dmm": data}), resource_store=resource_store, pipeline_config=hot(["dmm"])
+    )
+    cached = ScrapePayload(
+        number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, use_cache={CacheKind.metadata}
+    )
+    assert (await handler.handle(cached)).success
+    meta = await repo.upsert_metadata(number=NUMBER, poster_urls=[still])
+    row = value_row("poster_urls", 0, None, still, origin="unsourced", resource_url=still)
+    judgment = {"metadata_id": meta.id, "number": NUMBER, "variant": "", "settled": 1}
+    await lineage.record_judgment(judgment, [], [row], source="scrape")
+    assert await _stale_hashes(repo, meta, sources) == ["poster:unsourced"]

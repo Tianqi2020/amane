@@ -415,7 +415,8 @@
       "previewOnly": "Estimate only (nothing written), {{total}} rows",
       "undo": "Undo this rejudge ({{num}})",
       "undoHint": "Restore every review row this rejudge changed, newest first",
-      "stale": "Estimate out of date, nothing done"
+      "stale": "Estimate out of date, nothing done",
+      "staleWritten": "Estimate out of date; {{value}} rows were done before it stopped"
     },
     "posterUpscale": {
       "stopped": "Stopped, {{value}} left",

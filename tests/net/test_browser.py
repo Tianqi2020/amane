@@ -2059,3 +2059,23 @@ async def test_solver_clearance_expired_by_age_does_not_trip_breaker():
     for name in "fghi":
         await solver.get_page(f"https://www.javlibrary.com/{name}", scope="jl")
     assert "jl" in solver._clearance_disabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "reason"),
+    [
+        (429, "slow down", FailureReason.RATE_LIMITED),
+        (503, "oops", FailureReason.SERVER_ERROR),
+        (403, "<script>window._cf_chl_opt={}</script>", FailureReason.CLOUDFLARE_CHALLENGE),
+        (403, "denied", FailureReason.HTTP_ERROR),
+    ],
+)
+async def test_solver_reports_site_error_statuses_as_failures(status: int, body: str, reason: FailureReason):
+    solver, _ = _make_solver([{"status": "ok"}, {"status": "ok", "solution": {"response": body, "status": status}}])
+
+    html, failure = await solver.get_page("https://a.example/", scope="site-a")
+
+    assert html is None
+    assert failure is not None and failure.status == status
+    assert classify_request_error(failure) is reason

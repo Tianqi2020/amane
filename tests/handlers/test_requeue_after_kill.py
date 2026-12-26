@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -195,3 +196,34 @@ async def test_review_rejudge(repo: Repository, monkeypatch: pytest.MonkeyPatch)
     for row_id in rows:
         row = await repo.get_image_review(row_id)
         assert row is not None and row.status is not ImageReviewStatus.PENDING
+
+
+@pytest.mark.parametrize("frozen", [True, False])
+async def test_review_rejudge_expired_on_resume_reports_the_rows_already_written(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, frozen: bool
+) -> None:
+    await _low_res_review(repo)
+    await _second_review(repo)
+    hot = HotSettings()
+    hot.reviews.rejudge_frozen_scope = frozen
+    preview = await ReviewRejudgeHandler(repo, hot).handle(ReviewRejudgePayload(kind=RejudgeKind.IMAGE, dry_run=True))
+    assert preview.result is not None and preview.result.preview is not None
+    payload = ReviewRejudgePayload(
+        kind=RejudgeKind.IMAGE,
+        preview_id=preview.result.preview.preview_id,
+        token=preview.result.preview.token,
+    )
+    task_id = await _start(repo, TaskType.REVIEW_REJUDGE)
+    monkeypatch.setattr("amane.handlers.review_rejudge.get_task_id", lambda: task_id)
+
+    async def run() -> Any:
+        return await ReviewRejudgeHandler(repo, hot).handle(payload)
+
+    with monkeypatch.context() as patch:
+        _kill_after_first(patch, ImageRejudger, "apply")
+        await _restart(repo, task_id, run)
+    monkeypatch.setattr("amane.db.repos.review_rejudge.PREVIEW_TTL", timedelta(0))  # 停得太久, 预估过期
+    result = (await run()).result
+
+    assert result.stale and result.task_id == task_id
+    assert result.applied == {"withdraw": 1} and len(result.log_ids) == 1

@@ -139,6 +139,11 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("PR425-translate", "2026-12-25T20:27:39Z", "", "模型用中文拒答的句子不再当译文: 库里已写进的标题、简介、标签按没翻译重做 (缓存里的拒答不再命中); 锁定的字段不发给模型"),
     ("PR425-nagae-rental", "2026-12-25T20:27:39Z", "", "ながえ出租开始日不当实体发售日: 旧快照没存网页原文, 实体发售日取自它的片各向该站补取一次 (发售日锁定、暂停处理、弃置的不动)"),
     ("PR425-triage-misc", "2026-12-25T20:27:39Z", "", "身份判定排除的旧快照撤掉链接与外部编号; 兜底站取到或读到缓存但没采用的照记链接与编号 (重制版除外); 全角写坏的字符实体写库前解码"),
+    ("re-cast", "2026-12-25T20:45:00Z", "", "出演名单: 官方署名像角色名、只有一个来源写了真人的, 或名单只有一个来源而两个以上独立来源一致写着另一批人的, 那些名字进共演待审"),
+    ("official-legacy", "2026-12-25T20:45:00Z", "", "官网旧版式详情页 (网页存档) 按标签文字解析; 以前记成「没有」的从存着的原页补上"),
+    ("wayback-snapshots", "2026-12-25T20:45:00Z", "", "存档站不只看最近一份快照 (下架后的 404 页不再盖住以前的好页), DMM 配信页无效时继续试通販页; 以前记成「没有」的重问一次"),
+    ("lineage-sources", "2026-12-25T23:00:00Z", "", "来源记录: 第二层记的快照哈希在第一层找不到的, 改记该站里有这个值的那一份; 借剧照首张当的海报记上是哪个站的 (只补记录, 不改影片的值)"),
+    ("weak-cast", "2026-12-25T23:05:00Z", "", "出演名单两人以上、有人只有一个独立来源支持、又没有官方名单的, 请有完整演员表的站核一次 (没问过的片各补问一次)"),
 )
 # fmt: on
 
@@ -162,18 +167,24 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
         "javstash",
     ),
     "PR425-r18rec": ("r18dev_mirror",),
+    "official-legacy": ("wayback_official",),
 }
 """影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
 
 MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "PR425-cast2": ("sougouwiki_film",),
     "PR425-nagae-rental": ("nagae",),
+    "wayback-snapshots": ("wayback_official", "wayback_dmm"),
+    "weak-cast": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
 }
-"""影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次;
-列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑."""
+"""影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
+存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑."""
 
 MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
 """补取对象是实体发售日取自该站快照的片 (解析改了发售日口径、旧快照没存原文时用)."""
+
+MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
+"""补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
 
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),

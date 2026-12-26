@@ -15,7 +15,7 @@ from amane.db.models import Metadata, TaskGroupKind, TaskStatus, TaskType
 from amane.handlers.actor_site_backfill import BACKFILL_PRIORITY
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, FacetRuleRerun, plan_tasks
 from amane.handlers.models import RecomputePayload
-from amane.lineage.recompute import needs_model_movie_ids
+from amane.lineage.recompute import needs_model_movie_ids, result_row, save_results
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.lineage.rule_changes_facet import FACET_RULES, PLANS
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
@@ -629,5 +629,22 @@ async def test_startup_queue_does_not_create_a_missing_lineage_db(repo: Reposito
         assert await rerun_rule_ids(store) == set()
         assert await needs_model_movie_ids(store, "translate") == set()
         assert not (tmp_path / "missing" / "lineage.db").exists()
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_needs_model_label_counts_even_when_the_row_also_differs(tmp_path: Path) -> None:
+    """(fork) 挑要翻译的片看标签: 同一部还有别的差异时状态是 differs, 不能被漏掉."""
+    store = LineageStore(tmp_path / "lineage.db")
+    try:
+        await store.connection()
+        rows = [
+            result_row(run_id="r", metadata_id=1, number="A-1", variant="", status="differs"),
+            result_row(run_id="r", metadata_id=2, number="A-2", variant="", status="same"),
+        ]
+        rows[0]["needs_model"] = '["translate:plot"]'
+        await save_results(store, rows)
+        assert await needs_model_movie_ids(store, "translate") == {1}
     finally:
         await store.close()

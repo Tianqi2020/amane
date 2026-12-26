@@ -846,7 +846,10 @@ class AppRuntime:
 
         # 使用新处理器与并发数重建 worker
         facet_rule_rerun = FacetRuleRerun(  # (fork) 状态全在库里, 重建不丢
-            self.repo, lambda: self.lineage_store, started_at=self.started_at
+            self.repo,
+            lambda: self.lineage_store,
+            started_at=self.started_at,
+            get_sources=lambda: self.sources_store,
         )
         post_batch_dedup = PostBatchDedup(self.repo, lambda: self.config.hot, facet_rule_rerun.underway)  # (fork)
         self.worker = AsyncWorker(

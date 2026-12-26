@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING
 
 import structlog
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.repository import Repository
     from ..media.resource_store import ResourceStore
-    from ..reviews.rejudge.protocol import Rejudger
+    from ..reviews.rejudge.protocol import RejudgeKind, Rejudger
     from .hot_source import HotSource
 
 logger = structlog.get_logger()
@@ -80,6 +81,21 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
         self._hot_source = hot_source
         self._resource_store = resource_store
 
+    async def _stale(self, kind: RejudgeKind) -> TaskResult[ReviewRejudgeResult]:
+        """(fork) 预估过期. 被打断后续做时上一轮可能已经写了一部分: 带上已写的条数, 页面照样给撤销."""
+        task_id = get_task_id()
+        written = await self._repo.rejudge_done_rows(task_id) if task_id is not None else {}
+        return TaskResult(
+            True,
+            result=ReviewRejudgeResult(
+                kind=kind,
+                stale=True,
+                task_id=task_id,
+                applied=dict(Counter(outcome for _, outcome in written.values())),
+                log_ids=sorted(log_id for log_id, _ in written.values())[:2000],
+            ),
+        )
+
     async def handle(self, payload: ReviewRejudgePayload) -> TaskResult[ReviewRejudgeResult]:
         # 重审器会反过来用 handlers 里的判定件 (演员艺名、旧 NFO 重试), 在函数内导入避免包级循环.
         from ..reviews.rejudge import service
@@ -101,7 +117,7 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
         if payload.preview_id is not None:  # (fork) 冻结范围: 逐行核对, 变动的行只跳过这一行
             saved = await self._repo.get_rejudge_preview(payload.preview_id)
             if saved is None or saved.kind != payload.kind.value:
-                return TaskResult(True, result=ReviewRejudgeResult(kind=payload.kind, stale=True))
+                return await self._stale(payload.kind)
             frozen_run = await run_frozen(
                 rejudger,
                 ctx,
@@ -141,7 +157,7 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
             )
         except ValueError as exc:
             if str(exc) == "预估已过期":
-                return TaskResult(True, result=ReviewRejudgeResult(kind=payload.kind, stale=True))
+                return await self._stale(payload.kind)
             raise
         logger.info(
             "review rejudge done",

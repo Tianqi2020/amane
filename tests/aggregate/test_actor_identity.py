@@ -1525,3 +1525,41 @@ def test_birth_year_gap_alone_does_not_reject_a_corroborated_page(page: ActorMet
     assert res.status["javdb"] is status
     assert res.votes["birthday"].winner == "1999-01-02"
     assert set(res.votes["birthday"].candidates) == {"1999-01-02"}
+
+
+class TestAliasOnlyContradiction:
+    """页面只靠别名对上影片署名: 混了两个人的页面互相把两个名字列成别名, 不能算主名有别的来源支持."""
+
+    CREDIT = dataclasses.replace(FilmRefs(), cast_hits=((identity_key("旧名花子"), ("AAA-001", "AAA-002")),))
+
+    def _run(self, pages: Mapping[str, ActorMetadata]):
+        base = {
+            "javstash": ActorMetadata(name="旧名花子", birthday="1988-06-06"),
+            "wikipedia": ActorMetadata(name="旧名花子", birthday="1989-06-06"),
+        }
+        return resolve_site_results(
+            {**base, **pages}, self.CREDIT, display_name="新名花子", order=[*ORDER, "javstash", "stashdb"]
+        )
+
+    def test_other_person_listed_only_as_alias_is_foreign(self):
+        res = self._run(
+            {
+                "minnano": ActorMetadata(name="他人良子", aliases=["旧名花子"], birthday="1998-03-30"),
+                "stashdb": ActorMetadata(name="Ryoko Tanin", aliases=["他人良子", "旧名花子"], birthday="1998-03-30"),
+            }
+        )
+        assert res.status["minnano"] is SiteStatus.FOREIGN
+        assert res.status["stashdb"] is SiteStatus.FOREIGN
+
+    def test_renamed_page_with_a_matching_birthday_is_kept(self):
+        res = self._run({"minnano": ActorMetadata(name="別名良子", aliases=["旧名花子"], birthday="1988-06-06")})
+        assert res.status["minnano"] is SiteStatus.ACCEPTED
+
+    def test_main_name_carried_by_another_source_is_kept(self):
+        res = self._run(
+            {
+                "minnano": ActorMetadata(name="改名良子", aliases=["旧名花子"], birthday="1998-03-30"),
+                "avbase": ActorMetadata(name="改名良子", aliases=["旧名花子"]),
+            }
+        )
+        assert res.status["minnano"] is SiteStatus.ACCEPTED

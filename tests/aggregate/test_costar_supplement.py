@@ -6,6 +6,7 @@ import pytest
 
 from amane.aggregate import aggregate
 from amane.aggregate.actor_merge import ActorEntity, ExtraCostar, find_extra_costars
+from amane.aggregate.engine import asked_rescue_sites
 from amane.aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, judge_costar
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, MetadataField
@@ -1027,3 +1028,52 @@ def test_unlinked_list_sharing_one_name_does_not_corroborate() -> None:
     ]
     extras = {e.actor.name: e for e in find_extra_costars(_l("葉月美音"), sources)}
     assert set(extras["紺野まこ"].groups) == {"sougouwiki_film"}
+
+
+class TestNamedRescueSites:
+    """(fork) 任务点名的兜底站 (``asked_rescue_sites``): 资料齐也要真的问; 没点名时照旧不问."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("named", "asked"), [((), 0), (("wayback_dmm",), 1)])
+    async def test_complete_film_asks_a_named_archive_site(self, named: tuple[str, ...], asked: int) -> None:
+        wb = MockCrawler(_film(actors=_f(A, B), title="別のタイトル"))
+        with asked_rescue_sites(named):
+            result = await _run({DMM: MockCrawler(_dmm(A, B)), "wayback_dmm": wb}, ["wayback_dmm"])
+        assert len(wb.fetch_calls) == asked
+        assert _names(result) == [A, B] and result.metadata.title == _full_dmm().title
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("named", "asked"), [((), 0), ((SGW,), 1)])
+    async def test_film_with_cast_but_no_stills_asks_a_named_cast_site(
+        self, named: tuple[str, ...], asked: int
+    ) -> None:
+        main = _dmm(A, B).model_copy(update={"extrafanart": []})
+        sgw = MockCrawler(_film(actors=_f(A, B)))
+        with asked_rescue_sites(named):
+            result = await _run(  # 缺剧照触发兜底, 但这个站只给名单, 补不了剧照
+                {DMM: MockCrawler(main), SGW: sgw},
+                [SGW],
+                rescue_fields={SGW: [MetadataField.ACTORS]},
+                costar_supplement=False,
+            )
+        assert len(sgw.fetch_calls) == asked
+        assert _names(result) == [A, B]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("named", [(), (SGW,)])
+    async def test_named_cast_site_is_checked_when_the_film_is_there_for_another_reason(
+        self, named: tuple[str, ...]
+    ) -> None:
+        """缺剧照进第三段、两个来源名单一致 (没判缺口): 点名站多列的人当次就核对; 没点名时只拿剧照, 名单照旧不看."""
+        main = _dmm(A, B).model_copy(update={"extrafanart": [], "plot": None})
+        second = _film(actors=_f(A, B), plot="あらすじ")
+        sgw = MockCrawler(_film(actors=_f(A, B, C), extrafanart=["http://sgw/e.jpg"]))
+        with asked_rescue_sites(named):
+            result = await _run(
+                {DMM: MockCrawler(main), DB: MockCrawler(second), BUS: MockCrawler(second), SGW: sgw},
+                [SGW],
+                rescue_fields={SGW: [MetadataField.ACTORS, MetadataField.EXTRAFANART]},
+            )
+        assert len(sgw.fetch_calls) == 1
+        assert _names(result) == [A, B]
+        assert (C in _costars(result)) is bool(named)

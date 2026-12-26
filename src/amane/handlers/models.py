@@ -2787,7 +2787,7 @@ class ReviewRejudgeResult(BaseModel):
     follow_up_task_ids: list[int] = Field(default_factory=list)
     log_ids: list[int] = Field(default_factory=list)
     stale: bool = False
-    """预估摘要与现状不一致, 没有写任何东西."""
+    """预估摘要与现状不一致, 本轮什么也没写; 被打断后续做时 ``applied`` 是上一轮已经写下的条数."""
     preview: RejudgePreviewSnapshot | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
     """``dry_run`` 任务的预估结果; 真执行的任务没有."""
 

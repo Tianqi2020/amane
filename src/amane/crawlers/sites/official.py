@@ -17,6 +17,7 @@ from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text
+from .official_legacy import parse_legacy_page
 
 if TYPE_CHECKING:
     from ...config import SiteConfig
@@ -388,7 +389,7 @@ class OfficialCrawler(Crawler):
 
         number = cls._extract_number(html)
         if not number:
-            return None
+            return parse_legacy_page(text, url, cls._extract_studio(html))  # (fork) 旧版式按标签文字找值
 
         title = cls._extract_title(html)
 

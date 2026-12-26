@@ -323,3 +323,17 @@ class TestEditions:
         assert is_edition_of("1sdde00733v", ["1sdde733"])
         assert not is_edition_of("1sdde7033", ["1sdde733"])  # 去 0 撞键, 但数字不同
         assert not is_edition_of("sdde00733", ["1sdde733"])  # 厂牌前导不同
+
+
+@pytest.mark.parametrize(
+    ("mono_date", "paired"),
+    [(date(2019, 12, 1), True), (date(2011, 3, 1), False), (None, True)],
+)
+def test_same_maker_pairs_mono_row_only_within_a_year(mono_date: date | None, paired: bool) -> None:
+    """同片商隔几年复用番号: 标题对不上时发行年差超过一年不算同一部, 缺日期不据此否定."""
+    digital = {"content_id": "aad00004", "service_code": "digital", "maker_id": 7, "title_ja": "新しい作品のタイトル"}
+    mono = {"content_id": "1aad004", "service_code": "mono", "maker_id": 7, "title_ja": "昔の別の物語"}
+    picked = pick_rows(
+        [{**digital, "release_date": date(2020, 1, 10)}, {**mono, "release_date": mono_date}], ["aad00004"]
+    )
+    assert picked is not None and (picked[1] is not None) is paired

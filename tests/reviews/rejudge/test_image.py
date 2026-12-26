@@ -655,6 +655,18 @@ async def test_lone_primary_is_replaced_by_the_agreeing_majority_and_undone(
     assert meta is not None and meta.thumb_urls[0] == SO_COVER
 
 
+async def test_combined_rejudge_reads_the_cover_cache_for_the_majority(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """落盘前确认的组合重审同样带图片缓存, 「少数服从多数」能判."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    await _majority_film(repo, resource_store, tmp_path)
+    p = await preview(repo, RejudgeKind.UNRESOLVED, hot, resource_store)
+    result = await run(repo, RejudgeKind.UNRESOLVED, hot, token=p.token, store=resource_store)
+    assert result.applied == {"auto": 2}
+
+
 async def test_majority_needs_two_agreeing_covers(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:

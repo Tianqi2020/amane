@@ -123,11 +123,13 @@ async def judge_small_by_other_sites(
     """规则 2: 待审清单里的未校准小图 (封面 / 海报), 与同片别站的图比 dHash."""
     ledger = store.ledger
     out: list[AutoVerdict] = []
-    for entry in ledger.snapshot()["suspects"].values():
+    for entry in (await asyncio.to_thread(ledger.snapshot))["suspects"].values():
         if not isinstance(entry, dict) or entry.get("reason") != REASON_UNCALIBRATED:
             continue
         url, sha = entry.get("url"), entry.get("sha256")
         if not isinstance(url, str) or not isinstance(sha, str) or entry.get("kind") not in ("cover", "poster"):
+            continue
+        if url not in usages:  # 没有影片引用 (或属于暂停处理的片): 不打开
             continue
         mine = await _facts(store, url)
         if mine is None:
@@ -140,7 +142,7 @@ async def judge_small_by_other_sites(
             if meta is None:
                 continue
             for other in (*meta.thumb_urls, *meta.poster_urls):
-                if other == url or _host(other) == _host(url):
+                if other not in usages or other == url or _host(other) == _host(url):
                     continue
                 theirs = await _facts(store, other)
                 if theirs is not None:
@@ -174,23 +176,48 @@ async def auto_adjudicate(
     apply: bool,
 ) -> None:
     """三条规则的总入口, 结果写进 ``auto``. ``apply`` 为真才写清单; 规则 3 的命中并进 ``report.placeholders`` (why = ``shared_url``)."""
-    auto.calibrated = compute_calibration(rows, usages, policy)
-    known = {h.url for h in report.placeholders}
-    for hit in shared_url_hits(rows, usages):
-        if hit.url not in known:
-            report.placeholders.append(hit)
+
+    def judge() -> list[ScanHit]:
+        auto.calibrated = compute_calibration(rows, usages, policy)
+        known = {h.url for h in report.placeholders}
+        return [hit for hit in shared_url_hits(rows, usages) if hit.url not in known]
+
+    report.placeholders.extend(await asyncio.to_thread(judge))  # 几十万行, 放线程
     if apply:
-        store.ledger.set_calibrated_hosts(auto.calibrated)
+        await asyncio.to_thread(store.ledger.set_calibrated_hosts, auto.calibrated)
+        await _lift_shared_marks(store, repo, rows, usages, report)
     auto.verdicts = await judge_small_by_other_sites(store, repo, usages)
     if apply:
         for verdict in auto.verdicts:
-            store.ledger.confirm(
+            await asyncio.to_thread(
+                store.ledger.confirm,
                 verdict.sha256,
                 verdict.verdict,
                 url=verdict.url,
                 by=f"auto:{verdict.rule}",
                 basis=verdict.basis,
             )
+
+
+async def _lift_shared_marks(
+    store: ResourceStore, repo: Repository, rows: list[RowInfo], usages: Mapping[str, list[Usage]], report: ScanReport
+) -> None:
+    """``shared_url`` 打过标记、现在不再有两个番号用它的行: 撤掉标记 (只撤这条规则自己打的).
+
+    打了标记之后那些片重刮会不再采用这张图, 只看现用字段会撤了又打; 所以快照里还列着它的番号也算.
+    """
+    still = {h.url for h in report.placeholders}
+    lifted = 0
+    marked = await asyncio.to_thread(lambda: [r for r in rows if r.mark_by == f"auto:{RULE_SHARED_URL}"])
+    for row in marked:
+        if row.url in still:
+            continue
+        numbers = {u.number for u in usages.get(row.url, []) if u.kind in MOVIE_KINDS and u.number}
+        numbers |= await repo.numbers_with_snapshot_url(row.url)
+        if len(numbers) < 2 and await store.patch_meta(row.url, remove=[META_PLACEHOLDER]):
+            lifted += 1
+    if lifted:
+        logger.info("shared url placeholder marks lifted", count=lifted)
 
 
 async def revert_marks(store: ResourceStore, rule: str, hashes: Collection[str] = ()) -> int:

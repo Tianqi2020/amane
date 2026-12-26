@@ -45,6 +45,7 @@ import {
 } from "@/components/task/discard-movie-nfo-result";
 import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-result";
 import { PagesCheckRescrape } from "@/components/task/pages-check-rescrape"; // (fork)
+import { FailedRejudgeUndo } from "@/components/reviews/failed-rejudge-undo"; // (fork)
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
@@ -2243,10 +2244,17 @@ function ReviewRejudgeCounts({
   const applied = result.applied ?? {};
   const appliedTotal = Object.values(applied).reduce((sum, n) => sum + n, 0);
   if (result.stale === true) {
+    const id = taskId ?? result.task_id;
+    // (fork) 被打断后续做才发现过期: 上一轮已经写下的行照样给撤销
     return (
-      <Badge variant="light" color="yellow">
-        {t("result.reviewRejudge.stale")}
-      </Badge>
+      <Group gap="xs">
+        <Badge variant="light" color="yellow">
+          {appliedTotal > 0
+            ? t("result.reviewRejudge.staleWritten", { value: appliedTotal })
+            : t("result.reviewRejudge.stale")}
+        </Badge>
+        {id != null && <FailedRejudgeUndo taskId={id} />}
+      </Group>
     );
   }
   if (result.preview != null) {

@@ -193,11 +193,11 @@ def test_slash_separated_written_forms_are_not_work_titles() -> None:
     """(fork) 「/」两边带空格的是同一个人的几种写法, 不当「中间有空格的作品名」(开发库实例)."""
     page = (
         '<div class="act-profile"><table><tr><td><h2>BJレナ （びーじぇいれな / BJ Lena）</h2></td></tr>'
-        f"{_alias_row('BJ レナ / 일본인BJ레나 （びーじぇいれな / BJ Lena）')}</table></div>"
+        f"{_alias_row('BJ レナ / 試験BJレナ （びーじぇいれな / BJ Lena）')}</table></div>"
     )
     meta = parse_minnano_detail(page, page_url="u", base_url="https://www.minnano-av.com")
     assert meta is not None
-    assert "BJ レナ/일본인BJ레나" in meta.aliases
+    assert "BJ レナ/試験BJレナ" in meta.aliases
     assert minnano_work_title_aliases(page) == frozenset()
 
 

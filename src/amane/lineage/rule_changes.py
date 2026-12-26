@@ -33,6 +33,7 @@ from .rule_changes_movie import (
     MOVIE_RULES_AFTER,
     MOVIE_RULES_REFETCH,
     MOVIE_RULES_REFETCH_DATED,
+    MOVIE_RULES_REFETCH_WEAK,
     MOVIE_RULES_REPARSE,
 )  # (fork) 影片规则登记数据
 from .rule_reruns import first_seen_times, rerun_rule_ids
@@ -75,6 +76,10 @@ class RuleChange:
     开的时候 ``note`` 写明理由和估计请求数."""
     refetch_dated: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是实体发售日取自该站快照的片; 默认是因没取到该站名单进了共演待审的片."""
+    refetch_weak: bool = False
+    """(fork) 影片登记: ``refetch`` 的对象是名单支持不足、没问过完整演员表来源的片 (按现行缺口条件挑)."""
+    refetch_truncated: tuple[str, ...] = ()
+    """(fork) 演员登记: ``reparse`` 里的站没存原文时, 只给作品表被旧上限截断的演员联网补抓 (``refetch`` 是给所有人)."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -283,6 +288,32 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
     RuleChange(
+        id="re-actor-alias-only",
+        title="页面只靠别名对上影片署名: 主名只被别的页面列成别名不算有来源支持, 生日对不上的按另一个人处置",
+        effective_at=datetime(2026, 12, 25, 20, 45, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="re-actor-alias-junk",
+        title="别名清洗: 说明、年龄、番号、混着别的文字的丢掉, 带年份的出处注记与黑话括号去掉",
+        effective_at=datetime(2026, 12, 25, 20, 45, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="actor-films-cap",
+        title="演员页作品表放宽到 1000 条: 以前被截断的从存着的原页重新解析, 没存原页的只重新请求那一个站",
+        effective_at=datetime(2026, 12, 25, 23, 5, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        reparse=("sougouwiki",),
+        refetch_truncated=("sougouwiki",),
+    ),
+    RuleChange(
         id="PR-ledger-actor-shared-id",
         title="同一个外部编号两边都没作品证据时, 按编号那一站的页面认人, 结果与先算哪一位无关; 写坏的链接值不当编号",
         effective_at=datetime(2026, 12, 25, 23, 30, tzinfo=UTC),
@@ -302,6 +333,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             reparse=MOVIE_RULES_REPARSE.get(rule_id, ()),
             refetch=MOVIE_RULES_REFETCH.get(rule_id, ()),
             refetch_dated=rule_id in MOVIE_RULES_REFETCH_DATED,
+            refetch_weak=rule_id in MOVIE_RULES_REFETCH_WEAK,
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),

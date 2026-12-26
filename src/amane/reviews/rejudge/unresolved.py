@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .actor_field import ActorFieldRejudger
 from .costar import CostarRejudger
@@ -19,6 +19,9 @@ from .image import ImageRejudger
 from .nfo_field import NfoFieldRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeScope, RejudgeVerdict
 from .unmask import UnmaskRejudger
+
+if TYPE_CHECKING:
+    from ...media.resource_store import ResourceStore
 
 _STRIDE = 10**9
 _MEMBERS: tuple[type, ...] = (
@@ -40,8 +43,9 @@ def _encode(index: int, row_id: int) -> int:
 class UnresolvedRejudger:
     kind = RejudgeKind.UNRESOLVED
 
-    def __init__(self, repo: Any, hot: Any) -> None:
-        self._members = [cls(repo, hot) for cls in _MEMBERS]
+    def __init__(self, repo: Any, hot: Any, store: ResourceStore | None = None) -> None:
+        # (fork) 封面类要读图片缓存才能判「少数服从多数」.
+        self._members = [cls(repo, hot, store) if cls is ImageRejudger else cls(repo, hot) for cls in _MEMBERS]
 
     async def candidates(self, scope: RejudgeScope) -> list[int]:
         out: list[int] = []

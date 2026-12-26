@@ -37,7 +37,7 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 (fork) 慢提交的时间大多在 SQL 之外 (`outside_sql_ms`) 时, 是事件循环被占住, 不是等锁: 看同一时间 `app.log` 里的 `event loop blocked` (`observability/loop_watch.py`), 它写明停在哪段代码; `watcher_late_s` 同样很大表示整个进程没得到 CPU.
 
-(fork) 停住满 1 秒记 `event loop blocked` (之后隔一倍时间再记), 恢复时记 `event loop resumed`; 只想看长停顿时按 `blocked_s >= 3` 筛. 停住满 0.5 秒起每 0.25 秒取一次主线程位置, 两条日志的 `samples` 是「位置 -> 次数」(`resumed` 里是整段停顿的). `stack` 只是第一次报出时的那一刻, 可能只是受害者; 按 `samples` 里次数最多的位置归类.
+(fork) 停住满 1 秒记 `event loop blocked` (之后隔一倍时间再记), 恢复时记 `event loop resumed`; 只想看长停顿时按 `blocked_s >= 3` 筛. 停住满 0.5 秒起每 0.25 秒取一次主线程位置, 两条日志的 `samples` 是「位置 -> 次数」(`resumed` 里是整段停顿的). `where` 只是第一次报出时的那一刻, 可能只是受害者; 按 `samples` 里次数最多的位置归类.
 
 ## Per-task 隔离
 

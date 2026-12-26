@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
@@ -222,11 +222,16 @@ class SelfCheckIssue:
 
 
 async def selfcheck(
-    store: LineageStore, current: Iterable[Mapping[str, Any]], *, limit: int = 1000
+    store: LineageStore,
+    current: Iterable[Mapping[str, Any]],
+    *,
+    limit: int = 1000,
+    snapshot_hashes: Collection[str] | None = None,
 ) -> list[SelfCheckIssue]:
     """库里每个当前值都必须有来源记录. ``current`` 是主库当前条目的 ``{number, variant, lineage_judgment_id, <值列>...}``.
 
-    列出: 没有指针 / 指针不是当前判定 / 某字段有值却没有当前记录 / 记录里的值与库里不一致 / 值来自被排除、定不下、存疑的站.
+    列出: 没有指针 / 指针不是当前判定 / 某字段有值却没有当前记录 / 记录里的值与库里不一致 / 值来自被排除、定不下、存疑的站;
+    给了 ``snapshot_hashes`` (来源库里有的影片快照哈希) 时还列出记的快照在来源库找不到的字段.
     """
     conn = await store.connection()
     issues: list[SelfCheckIssue] = []
@@ -268,6 +273,11 @@ async def selfcheck(
                     # 已报问题: 值来自被排除 / 定不下的站 (写入时 recorder 另有 warning), 一键重刮该站后再查
                     issues.append(
                         SelfCheckIssue(number, variant, "barred_source", name, f"值来自 {r['source_key']} (判定 {v})")
+                    )
+                sha = r["payload_sha256"]
+                if snapshot_hashes is not None and sha is not None and sha not in snapshot_hashes:
+                    issues.append(
+                        SelfCheckIssue(number, variant, "missing_snapshot", name, f"来源库里没有快照 {sha[:12]}")
                     )
                 if r["origin"] == "unsourced":
                     issues.append(SelfCheckIssue(number, variant, "unsourced", name, "找不到来源"))
