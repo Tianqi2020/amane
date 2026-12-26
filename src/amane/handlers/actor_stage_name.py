@@ -645,4 +645,3 @@ class StageNameUpdater:
     link_is_sound = _link_is_sound
     link_weakness = _link_weakness
     title_names = _title_names
-    follow_merged = _follow_nfo

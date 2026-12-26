@@ -1914,7 +1914,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     assert kept.id is not None
                     if gone.id == actor_id:
                         actor_id = kept.id
-                    await self._stage_names.follow_merged(merged.change, sync_nfo)
+                    await follow_nfo(
+                        self._repo, merged.change, sync_nfo=sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                    )
                     current().info("actor cast namesake merged", actor_id=kept.id, merged_id=gone.id)
                 continue
             if await self._repo.has_pending_facet_dedup(FacetKind.ACTOR, names):
