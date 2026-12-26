@@ -584,7 +584,7 @@ async def test_retry_does_not_weigh_the_voided_translation(
 
 
 @pytest.mark.asyncio
-async def test_offline_keeps_the_stored_translation_until_a_new_one_exists(
+async def test_offline_without_a_new_translation_reports_needs_model(
     repo: Repository, resource_store: ResourceStore, cache: TranslationCache
 ) -> None:
     translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
@@ -592,5 +592,6 @@ async def test_offline_keeps_the_stored_translation_until_a_new_one_exists(
         meta, failed = await _run(
             repo, resource_store, translator, plot_records=_old_record(), voided_plots=(OLD_PLOT,)
         )
-    assert meta.plot == STORED and failed == [str(MetadataField.PLOT)]
+    # 不沿用作废的旧译: 这一步留原文、记「需要模型」, 库里的中文由 ``handle`` 保住 (见 test_offline_adopt_fixes)
+    assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
     assert f"translate:{MetadataField.PLOT}" in gate.needs_model

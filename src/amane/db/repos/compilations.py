@@ -186,10 +186,13 @@ class CompilationsRepoMixin(RepositoryMixinBase):
             return (await session.exec(select(func.count()).where(*_containing(metadata_id)))).one()
 
     async def compilation_source_count(self, metadata_id: int) -> int:
-        """这部片收录关系的条数, 口径同 ``CompilationView.sources``."""
-        owned = col(CompilationLink.compilation_id) == metadata_id
+        """这部片收录名单的条数: 不含「可能的」, 含用户去掉的 (要能在页签里恢复)."""
+        listed = (
+            col(CompilationLink.compilation_id) == metadata_id,
+            (col(CompilationLink.level) != LinkLevel.CANDIDATE.value) | col(CompilationLink.removed).is_(True),
+        )
         async with self._session() as session:
-            return (await session.exec(select(func.count()).select_from(CompilationLink).where(owned))).one()
+            return (await session.exec(select(func.count()).select_from(CompilationLink).where(*listed))).one()
 
     async def movie_compilations(self, metadata_ids: Sequence[int]) -> dict[int, CompilationFilm]:
         out: dict[int, CompilationFilm] = {}

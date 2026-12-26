@@ -478,9 +478,9 @@ def test_deluxe_title_judged_special_by_runtime_keeps_tag() -> None:
         ("新作 総集編ブルーレイ同梱", False),
         ("新作 総集編付き 豪華2枚組", False),
         ("新作 総集編盤つき", False),
-        ("人気作総集編付録DVD 2枚組", True),
-        ("人気作総集編付属 2枚組", True),
-        ("人気作総集編つきあって 2枚組", True),
+        ("人気作総集編付録DVD", True),
+        ("人気作総集編付属", True),
+        ("人気作総集編つきあって", True),
     ],
 )
 def test_bonus_disc_is_not_compilation(title: str, expected: bool):

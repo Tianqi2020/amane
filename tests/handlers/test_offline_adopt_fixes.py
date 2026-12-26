@@ -459,3 +459,30 @@ async def test_offline_adopt_keeping_the_plot_leaves_its_unmask_record_and_pendi
     assert adopted.success and adopted.result is not None and "plot" in adopted.result.kept_for_model
     [row] = await repo.list_unmask_records(meta.id)
     assert (row.field, row.pending, row.original) == (MetadataField.PLOT, 1, "春●")
+
+
+@pytest.mark.asyncio
+async def test_offline_adopt_keeps_the_stored_plot_of_a_voided_restore_until_a_new_translation_exists(
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    translator_for: Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]],
+) -> None:
+    """(fork) 库里的简介是按作废的还原文本译的, 现在这份文本还没有译文: 离线采用记「需要模型」, 库里的中文简介不动."""
+    old, now = "改正前のあらすじです。", "改正後のあらすじです。"
+    model = CountingModel("译文甲")
+    translator, _cache = translator_for(model)
+    await _handler(repo, resource_store, old, translator).handle(_online())
+    assert await _plot(repo) == "译文甲"
+    await _handler(repo, resource_store, now, None).handle(_refetch())  # 换快照; 没有翻译器, 译文记录原样
+    await repo.upsert_metadata(number=NUMBER, plot="译文甲")
+    meta = await repo.get_metadata_by_number(NUMBER, "")
+    assert meta is not None and meta.id is not None
+    await repo.record_unmask(meta.id, [FieldUnmask(field=MetadataField.PLOT, original=now, restored=old, spans=[])])
+    calls = model.calls
+
+    adopted = await _handler(repo, resource_store, now, translator).handle(_adopt())
+
+    assert adopted.success and adopted.result is not None
+    assert "plot" in adopted.result.kept_for_model
+    assert await _plot(repo) == "译文甲" and model.calls == calls
