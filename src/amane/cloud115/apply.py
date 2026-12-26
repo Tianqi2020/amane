@@ -1001,11 +1001,23 @@ class Applier:
                     report.dirs_removed += 1
 
     def _changes_outside(self, op: Cloud115Op) -> bool:
-        """撤销这一步要不要改只读位置的东西. 撤销自己的复制、自己建的文件夹不算."""
+        """撤销这一步要不要改只读位置的东西. 撤销自己的复制、自己建的文件夹, 把移进归档的原件放回去都不算."""
         if op.kind in (Cloud115OpKind.COPY, Cloud115OpKind.MKDIR) or op.reason == Cloud115OpReason.RESTORE_ORIGINALS:
+            return False
+        if self._puts_back(op):
             return False
         paths = (op.path_before, op.path_after)
         return any(path is not None and self._read_only(path) for path in paths)
+
+    def _puts_back(self, op: Cloud115Op) -> bool:
+        """撤销它只是把归档里的原件放回原来的文件夹 (那里有同名的就不放, 已有的东西不动)."""
+        return (
+            op.kind == Cloud115OpKind.MOVE
+            and op.reason != Cloud115OpReason.CLOUD_MOVE  # 传输任务还记着新位置
+            and op.path_before is not None
+            and op.path_after is not None
+            and self._scope.archived(op.path_after)
+        )
 
     @staticmethod
     def _is_file_op(op: Cloud115Op) -> bool:
@@ -1031,6 +1043,13 @@ class Applier:
         if ours:  # 撤销自己建的文件夹、复制回去的文件: 只放行这一个
             with allow(Allowance(ids={op.file_id})):
                 await self._undo_one(op, refresh)
+        elif self._puts_back(op) and op.path_before is not None:
+            folder = _parent_path(op.path_before)
+            try:
+                with allow(Allowance(folders={folder})):  # 只放行放进原来的那一个文件夹
+                    await self._undo_one(op, refresh)
+            except OutsideArchive as exc:  # 只有这一个放不回去, 别的照做
+                raise _Skip(f"它或原来的文件夹改过名、挪过地方 ({exc})") from exc
         else:
             await self._undo_one(op, refresh)
 
@@ -1120,6 +1139,9 @@ class Applier:
             return
         try:
             back = await self._listing(op.parent_before)
+            if not back.taken(live.name, by_other_than=op.file_id) and self._puts_back(op):
+                # 115 移动时直接覆盖同名的, 找不回: 一批要做几小时, 动手前再看一眼.
+                back = await self._listing(op.parent_before, fresh=True)
         except Rejected as exc:
             raise _Skip("原来的文件夹已不在") from exc
         if back.taken(live.name, by_other_than=op.file_id):
