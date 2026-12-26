@@ -1695,24 +1695,6 @@ class ResourceStore:
                 return out
             after = int(rows[-1][0] or 0)
 
-    async def list_refs(self, page: int = 5000) -> list[ResourceRef]:
-        """(fork) 全部资源行的网址、相对路径、类型. 只取这几列并按 id 分批, 批与批之间让出事件循环."""
-        out: list[ResourceRef] = []
-        after = -1
-        while True:
-            stmt = (
-                sa_select(col(Resource.id), col(Resource.url), col(Resource.file_path), col(Resource.mime_type))
-                .where(col(Resource.id) > after)
-                .order_by(col(Resource.id))
-                .limit(page)
-            )
-            async with self._session() as session:
-                rows = (await (await session.connection()).execute(stmt)).all()
-            out.extend(ResourceRef(row[1], row[2], row[3]) for row in rows)
-            if len(rows) < page:
-                return out
-            after = int(rows[-1][0] or 0)
-
     async def rows_for(self, urls: Iterable[str]) -> dict[str, Resource]:
         """(fork) 这些网址里已经登记、且不是占位 / 坏文件的资源行."""
         wanted = list(dict.fromkeys(urls))
