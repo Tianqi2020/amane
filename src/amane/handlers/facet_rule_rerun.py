@@ -368,12 +368,20 @@ class FacetRuleRerun:
         refetch = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch]  # (fork) 默认空
         capped = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch_truncated]  # (fork)
         truncated = await self._repo.actors_with_truncated_films(actor_ids, capped, OLD_FILM_LIST_CAP)
+        fetch: dict[int, list[str]] = {}  # (fork) 只给挑中的演员联网取; 同批有整库登记时别人照旧离线
+        for change in self._actor_changes:
+            if change.id in rule_ids and change.fetch:
+                for i in await actor_targets([change.id], self._repo, actor_ids):
+                    fetch[i] = list(dict.fromkeys([*fetch.get(i, []), *change.fetch]))
         tasks = [
             (
                 TaskType.ACTOR_SCRAPE,
                 ActorScrapePayload(
                     actor_id=i,
-                    offline=True,
+                    offline=i not in fetch,
+                    only_sites=fetch.get(i, []),
+                    refresh_sites=fetch.get(i, []),
+                    rule_fetch=fetch.get(i, []),
                     no_organize=True,
                     reparse_sites=sites,
                     refetch_sites=[*refetch, *truncated.get(i, [])],  # (fork) 作品表被截断的, 没存原文才联网补抓

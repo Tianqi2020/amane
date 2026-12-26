@@ -20,7 +20,7 @@ from parsel import Selector
 from amane.enums import ActorGender, SiteName
 from amane.plugins.models import SourceCapability
 
-from ...archive import Snapshot, fetch_snapshot_html, find_snapshots_cdx
+from ...archive import fetch_snapshot_html, find_snapshots_cdx
 from ...base import CrawlerProfile
 from ...parsing import is_same_name
 from ..base import ActorCrawler, known_site_ids, lookup_names
@@ -32,9 +32,10 @@ MIN_LENGTH = 2000
 """CDX 记录长度下限: 演员页压缩后 4 KB 以上 (没有作品表的也是)."""
 MAX_SNAPSHOT_TRIES = 3
 
-_MONTHS = (
-    "january february march april may june july august september october november december".split()
-)
+_MONTHS: list[str] = [
+    *("january", "february", "march", "april", "may", "june"),
+    *("july", "august", "september", "october", "november", "december"),
+]
 _AGE = re.compile(r"\s*/\s*Age\s*\d+", re.IGNORECASE)
 _HEADING = re.compile(r"^(.*?)\s*[(（](.*)[)）]$")
 _BORN = re.compile(r"Born:\s*([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})")
@@ -43,6 +44,7 @@ _CUP = re.compile(r"Cup Size:\s*([A-Za-z]{1,2})\s+Cup")
 _HEIGHT = re.compile(r"Height:\s*(\d{2,3})\s*cm")
 _RELEASE = re.compile(r"(\d{2})/(\d{2})/(\d{4})")
 _CM = re.compile(r"\d{2,3}")
+_MODEL_ID = re.compile(r"model/(\d+)\.html")
 
 
 def _text(node: Selector) -> str:
@@ -60,20 +62,28 @@ def _iso(year: str, month: int, day: str) -> str | None:
         return None
 
 
-def parse_model(text: str, model_id: str, snapshot: Snapshot) -> tuple[ActorMetadata, list[str]] | None:
-    """存档页 -> (档案, 只用来核对查找名的其它写法); 不是演员页 (认不出名字) 返回 ``None``."""
+def page_names(text: str) -> list[str]:
+    """页面上她的全部写法 (主名在前, 然后罗马字名与 ``Also known as``), 只用来核对查找名; 不是演员页为空."""
     page = Selector(text=text)
     headings = page.xpath('//h1[span[@itemprop="name"]]')
     if not headings:
-        return None
+        return []
     romaji = _text(headings[0].xpath('span[@itemprop="name"]')[0])
     heading = _AGE.sub("", _text(headings[0]))
     found = _HEADING.match(heading)
     name = (found.group(2).strip() if found else heading) or romaji
     if not name:
-        return None
-    others = [romaji, *(_text(a) for a in page.xpath('//span[@itemprop="additionalName"]'))]
+        return []
+    return [name, romaji, *(_text(a) for a in page.xpath('//span[@itemprop="additionalName"]'))]
 
+
+def parse_model(text: str, url: str) -> ActorMetadata | None:
+    """演员页 HTML 与它的网址 -> 档案 (纯函数, 不管页面从哪取来); 网址里没有编号或认不出名字返回 ``None``."""
+    names = page_names(text)
+    model_id = _MODEL_ID.search(url)
+    if not names or model_id is None:
+        return None
+    page = Selector(text=text)
     blocks = page.xpath('//h2[contains(., "Profile:")]/following-sibling::p')
     profile = _text(blocks[0]) if blocks else ""
     born = _BORN.search(profile)
@@ -103,8 +113,8 @@ def parse_model(text: str, model_id: str, snapshot: Snapshot) -> tuple[ActorMeta
         if released and (day := _iso(released.group(3), int(released.group(1)), released.group(2))):
             dates.append(day)
 
-    meta = ActorMetadata(
-        name=name,
+    return ActorMetadata(
+        name=names[0],
         gender=ActorGender.FEMALE,
         birthday=birthday,
         height=int(height.group(1)) if height else None,
@@ -113,13 +123,12 @@ def parse_model(text: str, model_id: str, snapshot: Snapshot) -> tuple[ActorMeta
         hip=hip,
         cup=cup.group(1).upper() if cup else None,
         overview=overview,
-        provider_ids={"xslist": model_id},
-        source_url=snapshot.page_url,
+        provider_ids={"xslist": model_id.group(1)},
+        source_url=url,
         film_numbers=list(dict.fromkeys(numbers)),
         films_oldest=min(dates) if dates else None,
         fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )
-    return meta, others
 
 
 class XsListActorCrawler(ActorCrawler):
@@ -145,12 +154,12 @@ class XsListActorCrawler(ActorCrawler):
             return None
         snapshots = await find_snapshots_cdx(self.client, MODEL_URL.format(model_id), min_length=MIN_LENGTH)
         for snapshot in snapshots[:MAX_SNAPSHOT_TRIES]:
-            parsed = parse_model(await fetch_snapshot_html(self.client, snapshot), model_id, snapshot)
-            if parsed is None:
+            text = await fetch_snapshot_html(self.client, snapshot)
+            meta = parse_model(text, snapshot.page_url)
+            if meta is None:
                 continue
-            meta, others = parsed
             wanted = [name, *lookup_names.get()]
-            if not any(is_same_name(found, known) for found in [meta.name or "", *others] for known in wanted):
+            if not any(is_same_name(found, known) for found in page_names(text) for known in wanted):
                 self.logger.info("page is for another name, skipped", model_id=model_id, page_name=meta.name)
                 return None
             return meta

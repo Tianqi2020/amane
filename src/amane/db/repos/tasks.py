@@ -639,7 +639,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 # (fork) 要先重解析 / 补抓的站同样两边取并集: 并进联网刮削也不能丢 (它做完盖了时间, 不会再排重解析)
                 reparse_union = {
                     key: list(dict.fromkeys([*_str_list(existing.payload.get(key)), *_str_list(row.payload.get(key))]))
-                    for key in ("reparse_sites", "refetch_sites")
+                    for key in ("reparse_sites", "refetch_sites", "rule_fetch")
                 }
                 if incoming_offline:
                     # (审查第 3 轮) 连带重核并进了排着的普通任务: 记上层数, 规则重跑据此等它做完 (``actor_rechecks_active``)

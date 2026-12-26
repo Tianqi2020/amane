@@ -84,6 +84,13 @@ class RuleChange:
     """(fork) 影片登记: ``refetch`` 的对象是名单支持不足、没问过完整演员表来源的片 (按现行缺口条件挑)."""
     refetch_truncated: tuple[str, ...] = ()
     """(fork) 演员登记: ``reparse`` 里的站没存原文时, 只给作品表被旧上限截断的演员联网补抓 (``refetch`` 是给所有人)."""
+    fetch: tuple[str, ...] = ()
+    """(fork) 演员登记: 受这条影响的演员联网请求一次这几个站 (没有快照的也请求), 其余站只用库里快照. 只能和 ``affected_only`` 一起用;
+    没取成的不算按这条处理过. 默认空 = 不联网."""
+
+    def __post_init__(self) -> None:
+        if self.fetch and not (self.affected_only and self.subject == "actor"):
+            raise ValueError(f"登记 {self.id}: fetch 只能用于 affected_only 的演员登记")
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -326,6 +333,17 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
+    ),
+    RuleChange(
+        id="PRNNN-xslist-archive",
+        title="接入 XsList (网页存档): 缺生日、身高、三围或罩杯的女演员向 JAVStash / StashDB 重取档案里的链接, 再读存档页",
+        effective_at=datetime(2026, 12, 26, 6, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        note="每位最多 JAVStash、StashDB 各 1 到 2 次, 存档 1 次查快照加 1 到 3 次取页 (每 4 秒一次)",
+        affected_only=True,
+        fetch=("javstash", "stashdb", "xslist"),
     ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(

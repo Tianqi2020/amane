@@ -133,6 +133,10 @@ async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]
     return await repo.actors_with_contested_ids()
 
 
+async def _missing_body_fields(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return await repo.actresses_missing_body_fields(actor_ids)
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -143,6 +147,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,
     "PR429-actor-shared-id": _contested_ids,
+    "PRNNN-xslist-archive": _missing_body_fields,
 }
 
 

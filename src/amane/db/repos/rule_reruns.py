@@ -196,6 +196,20 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                             out.setdefault(actor_id, []).append(site)
         return out
 
+    async def actresses_missing_body_fields(self, actor_ids: Sequence[int]) -> set[int]:
+        """(fork) ``actor_ids`` 里生日、身高、胸围、腰围、臀围、罩杯缺任一项的女演员."""
+        columns = [col(getattr(Actor, name)) for name in ("birthday", "height", "bust", "waist", "hip", "cup")]
+        out: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(actor_ids)):
+                stmt = select(col(Actor.id)).where(
+                    col(Actor.id).in_(chunk),
+                    col(Actor.gender) == ActorGender.FEMALE,
+                    or_(*(column.is_(None) for column in columns), col(Actor.birthday) == "", col(Actor.cup) == ""),
+                )
+                out.update(i for i in (await session.exec(stmt)).all() if i is not None)
+        return out
+
     async def costar_affected_ids(self) -> list[int]:
         """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 四类取并集: 有素人百科片条目快照的;
         有共演记录的; 番号写在某位演员的素人百科页共演线索 (``film_costars``) 里的 (比对同 ``costars.py``: ``number_match``);

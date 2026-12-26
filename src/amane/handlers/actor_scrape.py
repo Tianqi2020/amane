@@ -109,7 +109,7 @@ from ..net.errors import FailureReason, SourceError
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
-from ..observability.models import SiteOutcomeKind
+from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..parsing.actor_name import normalize_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
@@ -128,7 +128,7 @@ from .actor_avatar import pick_avatars  # (fork)
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
-from .actor_first_fetch import note_first_fetches, refund_unsent  # (fork)
+from .actor_first_fetch import NOT_REQUEST_PROBLEMS, note_first_fetches, refund_unsent  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
 from .actor_kept_birthday import kept_birthday_of, with_kept_birthday  # (fork)
 from .actor_known_person import known_person_of  # (fork)
@@ -237,10 +237,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             raise
         except Exception:
             await self._finished(
-                payload.actor_id, organize=not (payload.no_organize or payload.offline), stamp=not payload.offline
+                payload.actor_id,
+                organize=not (payload.no_organize or payload.offline),
+                stamp=not (payload.offline or payload.rule_fetch),
             )
             raise
-        stamp = True
+        stamp = not payload.rule_fetch or result.success  # (fork) 规则要的站没取到: 不盖时间, 之后还算没按它处理
         if (
             payload.offline
         ):  # (fork, 审计 P3) 离线重算只给真处理过的演员盖章: 跳过的 / 失败的 / 没有真站点快照的不算「已按新规则处理」
@@ -727,6 +729,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             kept_meta = _actor_from_raw(raw_snapshot) if raw_snapshot is not None else None
             if kept_meta is not None and retry_decision(raw_snapshot) not in ("skip", "refetch"):
                 results[held_site] = kept_meta
+                if held_site is SiteName.XSLIST:  # (fork) 只读快照时没有爬虫实例声明它只填空
+                    fill_only_sites.add(held_site.value)
                 cache_hits.add(held_site.value)
                 rec.note_cache_hit(str(held_site))
                 snapshot_used.append(held_site)
@@ -1173,8 +1177,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             image_count=len(merged.image_urls),
         )
         await queue_performer_flag_recompute(self._repo, self._config, actor_id=payload.actor_id)  # (fork)
+        unfinished = rule_fetch_unfinished(payload.rule_fetch, not_configured, current().site_outcomes())  # (fork)
         return TaskResult(
-            success=True,
+            success=unfinished is None,
+            error=unfinished,
+            keep_followups=unfinished is not None,  # (fork) 资料照写、后继照建, 只是这条规则对她不算做完
             retry=site_failures.actor_retry(payload, current().site_outcomes()),  # (fork)
             result=ActorScrapeResult(
                 actor_id=payload.actor_id,
@@ -1872,6 +1879,23 @@ def xslist_id_of(known: str | None, results: Mapping[SiteName, ActorMetadata | N
     if len(linked) > 1:
         return None
     return known or next(iter(linked), None)
+
+
+def rule_fetch_unfinished(
+    wanted: Collection[str], not_configured: Collection[str], outcomes: Sequence[SiteOutcomeRecord]
+) -> str | None:
+    """(fork) 规则登记要联网取的站 (``ActorScrapePayload.rule_fetch``) 有没有没取成的; 没有返回 ``None``.
+
+    请求失败 (存档限速、超时等) 与 JAVStash 缺密钥 (xslist 的编号多半从它来) 都算没取成; 站点答了「查无」算取过."""
+    if not wanted:
+        return None
+    missed = {
+        row.site
+        for row in outcomes
+        if row.site in wanted and row.outcome is SiteOutcomeKind.FAILED and row.reason not in NOT_REQUEST_PROBLEMS
+    }
+    missed |= {str(site) for site in not_configured if str(site) == SiteName.JAVSTASH and str(site) in wanted}
+    return f"规则要重取的站没取到: {'、'.join(sorted(missed))}" if missed else None
 
 
 def _any_needs_romaji(crawlers: Iterable[object]) -> bool:  # (fork) javdatabase 罗马字查找名
