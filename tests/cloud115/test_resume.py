@@ -253,3 +253,70 @@ async def test_a_copy_sent_just_before_a_restart_gets_time_to_show(repo: Reposit
     assert [(op.status, op.reason) for op in kept] == (
         [(Cloud115OpStatus.DONE, Cloud115OpReason.ORGANIZE_OTHER)] if shows else []
     )
+
+
+async def test_a_rerun_after_identical_deletes_removes_no_junk(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/片/乙/SSIS-002.mp4", size=8, sha1="B" * 40)  # 先加的留下
+    fake.add("/片/甲/SSIS-001.mp4", size=9, sha1="A" * 40)
+    fake.add("/片/甲/SSIS-002.mp4", size=8, sha1="B" * 40)
+    tool = "/片/甲/附带/工具.exe"  # 上级有两部片时不算垃圾
+    fake.add(tool, size=1, sha1="C" * 40)
+    cfg = _cfg(include_paths=["/片"], trusted_paths=["/片"], folder_rules=[{"path": "/片", "version": "DMM"}])
+    await _scan(fake, repo, cfg)
+    kinds = {Cloud115PlanKind.JUNK, Cloud115PlanKind.IDENTICAL}
+    assert [step.file.path for step in (await _plan(repo, cfg)).deletes] == ["/片/甲/SSIS-002.mp4"]
+    await _killed_run(fake, repo, cfg, kinds, "delete")
+
+    report = await _run(fake, repo, cfg, kinds)
+
+    assert (report.stopped, report.deleted) == (None, 1), report.problems
+    assert tool in fake.tree()
+    assert any("垃圾没有删除" in text for text in report.problems), report.problems
+    assert [step.file.path for step in (await _plan(repo, cfg)).deletes] == [tool]  # 下一批照常列出
+
+
+async def test_a_subtitle_does_not_overtake_its_film_in_review(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/片/甲/SSIS-001.mp4", size=9, sha1="A" * 40)
+    fake.add("/片/甲/SSIS-001.srt", size=1, sha1="B" * 40)
+    known = "/片/龘 - DMM/SSIS-001.mp4"  # 同番号, 来源明确; 排在后面, 打断时还没移
+    fake.add(known, size=7, sha1="C" * 40)
+    cfg = _cfg(
+        include_paths=["/片"],
+        trusted_paths=["/片"],
+        folder_rules=[],
+        sources=[{"name": "DMM", "words": ["DMM"]}],
+    )
+    await _scan(fake, repo, cfg)
+    kinds = {Cloud115PlanKind.REVIEW, Cloud115PlanKind.ORGANIZE_OTHER}
+    await _killed_run(fake, repo, cfg, kinds, "move")
+
+    report = await _run(fake, repo, cfg, kinds)
+
+    assert (report.stopped, report.failed, report.skipped) == (None, 0, 0), report.problems
+    assert "/片/甲/SSIS-001.srt" in fake.tree()
+    assert known not in fake.tree()
+    assert {path for path in _archived(fake) if not path.startswith(_WAITING)} == {
+        "/原档/未分类/SSIS/SSIS-001/DMM-原版/SSIS-001.mp4"
+    }
+    assert any("附属文件留在原处" in text for text in report.problems), report.problems
+
+
+@pytest.mark.parametrize("parts", [1, 2])
+async def test_followers_of_a_copy_in_review_still_go_with_it(repo: Repository, parts: int) -> None:
+    fake = FakeCloud115()
+    names = [f"SSIS-001-cd{part}.mp4" for part in range(1, parts + 1)] if parts > 1 else ["SSIS-001.mp4"]
+    for index, name in enumerate(names):
+        fake.add(f"/片/甲/{name}", size=9 + index, sha1="AB"[index] * 40)
+    fake.add("/片/甲/SSIS-001.srt", size=1, sha1="C" * 40)
+    before = fake.tree()
+    cfg = _unknown_source("copy")
+    await _scan(fake, repo, cfg)
+    await _killed_run(fake, repo, cfg, {Cloud115PlanKind.REVIEW}, "copy")
+
+    report = await _run(fake, repo, cfg, {Cloud115PlanKind.REVIEW})
+
+    assert (report.stopped, report.failed, report.skipped) == (None, 0, 0), report.problems
+    waiting = {f"{_WAITING}片/甲/{name}" for name in (*names, "SSIS-001.srt")}
+    assert set(fake.tree()) == {*before, *waiting}

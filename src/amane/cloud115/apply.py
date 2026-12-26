@@ -44,7 +44,7 @@ from .api import (
 )
 from .classify import derive, match_key
 from .guard import Allowance, allow
-from .plan import Cloud115PlanKind, DeleteStep
+from .plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep
 from .scan import list_all, listed_entries
 from .settle import Drive, as_utc, settle
 
@@ -203,9 +203,13 @@ class Applier:
         self._recovered = False
         self._moving = False
         """同一批打断之前已经做到移动阶段: 清单里的删除都排在它前面, 不再执行."""
+        self._deduped = False
+        """同一批打断之前删过相同副本: 清单里的垃圾都排在它们前面, 不再删."""
         self._reviewed_ids: set[str] = set()
         self._reviewed_paths: set[str] = set()
         """同一批打断之前放进「待审核」的文件: 这一批不能接着就「审核通过」."""
+        self._reviewed_numbers: set[str] = set()
+        """这些文件的番号比对键: 它们的附属文件这一批只能跟进「待审核」."""
         self._unanswered = False
         """正在做的这一步有没有发出去却没等到应答过: 有的话之后的拒绝说明不了它没做成."""
         self._consecutive = 0
@@ -398,6 +402,7 @@ class Applier:
             # 核实之前看: 停在半路、核实下来没做成的记录会被删掉, 但它说明当时已经做到那一步了.
             earlier = await self._repo.cloud115_ops(self.report.batch)
             self._moving = any(op.kind != Cloud115OpKind.DELETE for op in earlier)
+            self._deduped = any(op.reason == Cloud115OpReason.IDENTICAL for op in earlier)
             try:
                 await self.reconcile()
             except Cloud115Error as exc:
@@ -443,6 +448,10 @@ class Applier:
             source, before = op.parent_before, op.path_before
             if left and source is not None and before is not None and not self._read_only(before):
                 self._emptied[source] = _parent_path(before)
+        for file_id in self._reviewed_ids:
+            row = await self._repo.cloud115_file(file_id)
+            if row is not None and row.effective_number is not None:
+                self._reviewed_numbers.add(match_key(row.effective_number))
 
     def _op(
         self,
@@ -570,6 +579,9 @@ class Applier:
         if self._moving and deletes:
             self.report.note(f"重启前这一批已经做到移动, 现在清单里的 {len(deletes)} 项删除没有执行")
             deletes = []
+        if self._deduped and (junk := sum(step.kind == Cloud115PlanKind.JUNK for step in deletes)):
+            self.report.note(f"重启前这一批已经删过相同副本, 现在清单里的 {junk} 项垃圾没有删除")
+            deletes = [step for step in deletes if step.kind != Cloud115PlanKind.JUNK]
         kept = [
             step
             for step in moves
@@ -578,7 +590,19 @@ class Applier:
         ]
         if len(kept) != len(moves):
             self.report.note(f"这一批刚放进「待审核」的 {len(moves) - len(kept)} 个文件留在那里, 等看过再通过")
-        return deletes, kept
+        wanted = [step for step in kept if not self._ahead_of_review(step)]
+        if len(wanted) != len(kept):
+            self.report.note(f"影片还在「待审核」, {len(kept) - len(wanted)} 个附属文件留在原处, 没有先归档")
+        return deletes, wanted
+
+    def _ahead_of_review(self, step: MoveStep) -> bool:
+        """附属文件会不会越过还在「待审核」的影片: 影片移走后它在清单里成了单独的字幕."""
+        return (
+            step.kind != Cloud115PlanKind.REVIEW
+            and step.file.category not in FILM_CATEGORIES
+            and match_key(step.number) in self._reviewed_numbers
+            and not self._scope.reviewing(step.target_path)
+        )
 
     async def place(self, new: MoveStep, old: Sequence[FileRow]) -> str:
         """换包的前一半: 确认旧文件都还在、都没变, 再把已经传到 115 的新包移到位, 返回它所在文件夹的 id.
