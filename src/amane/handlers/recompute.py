@@ -42,7 +42,6 @@ from .models import RecomputePayload, RecomputeResult, ScrapePayload
 from .protocol import FollowupTask, RetryPlan, TaskHandler, TaskResult
 from .recompute_pool import PoolUnavailable, RecomputePool, WorkerEntry, WorkerJob, auto_processes
 from .rule_rerun import adopt_followups
-from .rule_targets import movie_targets  # (fork)
 from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandbox
 from .translation_retry import retry_followups  # (fork)
 
@@ -113,11 +112,6 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         live = sorted(await self._repo.live_metadata_ids())
         if payload.scope == "all":
             return live
-        if payload.scope == "rule_targets":  # (fork)
-            sources = sources_runtime.get_store()
-            assert sources is not None  # ``handle`` 已查过
-            found = await movie_targets(payload.rule_change_ids, self._repo, lineage, sources)
-            return [i for i in live if i in found]
         if payload.scope == "rule_change_id":
             change = next((c for c in RULE_CHANGES if c.id == payload.rule_change_id), None)
             if change is None or change.subject != "movie":
@@ -187,6 +181,12 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 ids = [i for i in ids if i not in finished]
             english = await self._repo.romanized_plot_ids()
             ids = [i for i in ids if i not in english] + [i for i in ids if i in english]
+        elif payload.scope == "metadata_ids" and payload.rule_change_ids and payload.after_id is None:
+            # (fork) 规则重跑缩小过的范围是排任务时现查的, 接着上次做时可能多出 id 更小的片: 按做过的跳过, 不看游标
+            after = None
+            if previous is not None:
+                finished = await store_api.run_metadata_ids(lineage, run_id)
+                ids = [i for i in ids if i not in finished]
         else:
             after = payload.after_id if payload.after_id is not None else (previous or {}).get("last_id")
             if after is not None:
@@ -296,6 +296,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             complete=True,
             duration_s=round(time.monotonic() - started, 2),
             processes=int(params["processes_used"]),
+            affected_only=payload.scope == "metadata_ids" and bool(payload.rule_change_ids),
         )
         followups: list[FollowupTask] = []
         if payload.adopt_differs:  # (fork) 规则登记的自动重跑: 有差异的排离线采用
@@ -310,6 +311,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             "recompute finished",
             run_id=run_id,
             scope=str(payload.scope),
+            affected_only=result.affected_only,
             total=result.total,
             done=result.done,
             same=result.same,

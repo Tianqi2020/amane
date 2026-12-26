@@ -1549,6 +1549,9 @@ function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "reco
   const blocked = Object.keys(result.blocked_side_effects ?? {});
   return (
     <Stack gap={4}>
+      {result.affected_only && (
+        <Text size="xs">{t("result.recompute.affectedOnly", { value: result.total ?? 0 })}</Text>
+      )}
       <Group gap="xs">
         <Badge variant="light" color="teal">
           {t("result.recompute.same", { value: result.same ?? 0 })}

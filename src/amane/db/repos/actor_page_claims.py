@@ -37,16 +37,9 @@ async def _adopting(session: AsyncSession, actor_ids: set[int], key: str, norm: 
 
 class ActorPageClaimsRepoMixin(RepositoryMixinBase):
     async def actors_with_contested_ids(self) -> set[int]:
-        """(fork) 有编号与别的演员相同的, 或库里存着写坏的编号 (归一后没有值) 的演员."""
+        """(fork) 有编号与别的演员相同的演员."""
         async with self._session() as session:
-            shared = await actor_page_index(session).contested(session)
-            rows = await session.exec(select(Actor.id, Actor.provider_ids))
-            broken = {
-                int(actor_id)
-                for actor_id, ids in rows.all()
-                if actor_id is not None and any(v and normalize_id(k, v) is None for k, v in (ids or {}).items())
-            }
-        return shared | broken
+            return await actor_page_index(session).contested(session)
 
     async def taken_provider_ids(self, actor_id: int, ids: Mapping[str, str]) -> dict[str, list[int]]:
         """(fork, 审计 P4) 外部编号 ``ids`` (键 -> 值) 里已被库里别的演员占着的: 键 -> 那些演员的 id. 写入前查, 已被别人采用的不写.

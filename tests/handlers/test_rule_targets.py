@@ -1,4 +1,4 @@
-"""(fork) 只影响一部分存量的规则登记 (``RuleChange.targeted``): 自动重跑只算受影响的影片 / 演员. 名字全是编的."""
+"""(fork) 只影响一部分存量的规则登记 (``RuleChange.affected_only``): 自动重跑只算受影响的影片 / 演员. 名字全是编的."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.db.models import TaskType
-from amane.handlers import RecomputePayload
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, movie_targets
@@ -21,7 +20,8 @@ from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
 from amane.lineage.store import VALUES
 from amane.media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 
-from .test_recompute import _first_scrape, _recompute, layers
+from .test_facet_rule_rerun import _run_actors
+from .test_recompute import _first_scrape, layers
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -34,7 +34,7 @@ __all__ = ["layers"]
 _AT = datetime(2026, 12, 25, tzinfo=UTC)
 
 
-def _movie_rule(rule_id: str, *, targeted: bool = True) -> RuleChange:
+def _movie_rule(rule_id: str, *, affected_only: bool = True) -> RuleChange:
     return RuleChange(
         id=rule_id,
         title="t",
@@ -42,11 +42,11 @@ def _movie_rule(rule_id: str, *, targeted: bool = True) -> RuleChange:
         commit="",
         subject="movie",
         rerun_task=TaskType.SCRAPE,
-        targeted=targeted,
+        affected_only=affected_only,
     )
 
 
-def _actor_rule(rule_id: str, *, targeted: bool = True) -> RuleChange:
+def _actor_rule(rule_id: str, *, affected_only: bool = True) -> RuleChange:
     return RuleChange(
         id=rule_id,
         title="t",
@@ -54,7 +54,7 @@ def _actor_rule(rule_id: str, *, targeted: bool = True) -> RuleChange:
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
-        targeted=targeted,
+        affected_only=affected_only,
     )
 
 
@@ -72,23 +72,24 @@ async def _actors(repo: Repository, *raws: dict[str, Any]) -> list[int]:
     return ids
 
 
-def test_every_targeted_rule_says_which_objects_it_touches() -> None:
-    """标了 ``targeted`` 而没写怎么挑, 自动重跑会卡住; 写了却没标, 会白算整库."""
-    targeted = {
-        subject: {c.id for c in RULE_CHANGES if c.targeted and c.subject == subject} for subject in ("movie", "actor")
+def test_every_narrowed_rule_says_which_objects_it_touches() -> None:
+    """标了 ``affected_only`` 而没写怎么挑, 自动重跑会卡住; 写了却没标, 会白算整库."""
+    marked = {
+        subject: {c.id for c in RULE_CHANGES if c.affected_only and c.subject == subject}
+        for subject in ("movie", "actor")
     }
-    assert targeted == {"movie": set(MOVIE_TARGETS), "actor": set(ACTOR_TARGETS)}
-    assert not [c.id for c in RULE_CHANGES if c.targeted and c.subject == "facet"]
+    assert marked == {"movie": set(MOVIE_TARGETS), "actor": set(ACTOR_TARGETS)}
+    assert not [c.id for c in RULE_CHANGES if c.affected_only and c.subject == "facet"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("whole", "scope"), [(False, "rule_targets"), (True, "all")])
+@pytest.mark.parametrize(("whole", "scope"), [(False, "metadata_ids"), (True, "all")])
 async def test_recompute_covers_the_library_only_when_some_rule_needs_it(
     repo: Repository, layers: tuple[LineageStore, SourcesStore], whole: bool, scope: str
 ) -> None:
     lineage, _ = layers
     await repo.upsert_metadata(number="ZZT-001")
-    changes = [_movie_rule("weak-cast"), *([_movie_rule("W1", targeted=False)] if whole else [])]
+    changes = [_movie_rule("weak-cast"), *([_movie_rule("W1", affected_only=False)] if whole else [])]
     task_id = await queue_rule_rerun(repo, lineage, changes)
     assert task_id is not None
     task = await repo.get_task(task_id)
@@ -100,31 +101,26 @@ async def test_recompute_covers_the_library_only_when_some_rule_needs_it(
 async def test_records_pointing_at_missing_snapshots_are_the_ones_recomputed(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
-    """来源记录: 快照都对得上的不算; 有一条现行取值的快照在来源库里找不到就算这部. 一部都没有时任务照常做完."""
-    lineage, _ = layers
+    """来源记录: 快照都对得上的不算; 有一条现行取值的快照在来源库里找不到就算这部."""
+    lineage, sources = layers
     metadata_id = await _first_scrape(repo, resource_store)
-    handler, _ = _recompute(repo, resource_store)
-
-    async def run() -> int:
-        outcome = await handler.handle(
-            RecomputePayload(scope="rule_targets", rule_change_ids=["lineage-sources"], max_per_second=200)
-        )
-        assert outcome.success and outcome.result is not None and outcome.result.complete
-        return outcome.result.total
-
+    changes = (_movie_rule("lineage-sources"),)
     conn = await lineage.connection()
     await conn.execute("UPDATE field_values SET origin = 'site' WHERE field = 'poster_urls' AND origin = 'unsourced'")
     await conn.commit()
-    assert await run() == 0
+    assert await movie_targets(["lineage-sources"], repo, lineage, sources) == set()
 
     await conn.execute(
         "UPDATE field_values SET payload_sha256 = 'gone' WHERE id = "
         "(SELECT MAX(id) FROM field_values WHERE superseded_by IS NULL AND payload_sha256 IS NOT NULL)"
     )
     await conn.commit()
-    assert await run() == 1
-    payload = RecomputePayload(scope="rule_targets", rule_change_ids=["lineage-sources"])
-    assert await handler._select_scope(payload, lineage) == [metadata_id]
+    with pytest.raises(RuntimeError, match="来源库未就绪"):  # 不能当成一部都没有而记完成
+        await queue_rule_rerun(repo, lineage, changes)
+    task_id = await queue_rule_rerun(repo, lineage, changes, sources=sources)
+    assert task_id is not None
+    task = await repo.get_task(task_id)
+    assert task is not None and task.payload["metadata_ids"] == [metadata_id]
 
 
 @pytest.mark.asyncio
@@ -204,10 +200,11 @@ async def test_an_empty_target_set_still_moves_the_chain_on(
     repo: Repository, layers: tuple[LineageStore, SourcesStore], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """一部受影响的都没有: 重算任务照排、照做完, 登记照记, 不会每次启动再排."""
-    lineage, _ = layers
+    lineage, sources = layers
+    await lineage.connection()  # 正式库里第二层早就建好了; 没建时不记重跑
     await repo.upsert_metadata(number="ZZT-001")
     changes = (_movie_rule("lineage-sources"),)
-    rerun = FacetRuleRerun(repo, lambda: lineage, changes)
+    rerun = FacetRuleRerun(repo, lambda: lineage, changes, get_sources=lambda: sources)
     await rerun.queue()
     [task] = await repo.find_tasks(task_types=[TaskType.RECOMPUTE])
     claimed = await repo.claim_next_task()
@@ -226,7 +223,8 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
     ids = await _actors(
         repo,
         {"minnano": {"name": "甲"}, "sougouwiki": capped},
-        {"minnano": {"name": "乙"}, "avwiki_perfect": capped},
+        # 「错号（正号）」存的时候拆成两个番号, 被截断的会多于旧上限
+        {"minnano": {"name": "乙"}, "avwiki_perfect": {**capped, "film_numbers": [*capped["film_numbers"], "B-1"]}},
         {"minnano": {"name": "丙", "provider_ids": {"minnano": "901"}}},
         {"minnano": {"name": "丁", "provider_ids": {"minnano": "901"}}},
         {"minnano": {"name": "戊", "provider_ids": {"minnano": "902"}}},
@@ -248,12 +246,37 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
     assert await queued(films) == sorted(ids[:2])
     assert await queued(shared) == sorted(ids[2:4])
     assert await queued(films, shared) == sorted(ids[:4])
-    assert await queued(films, _actor_rule("A9", targeted=False)) == sorted(ids)
+    assert await queued(films, _actor_rule("A9", affected_only=False)) == sorted(ids)
     assert await repo.rerun_active([ACTOR_RERUN_SOURCE]) is False
 
 
 @pytest.mark.asyncio
-async def test_a_recorded_targeted_rule_leaves_nothing_waiting(
+async def test_failed_actors_are_retried_even_after_their_list_was_reparsed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """重新解析先落库、随后刮削失败的: 她已不算被截断, 下次启动仍要重试, 不能当成做完."""
+    lineage, _ = layers
+    await lineage.connection()
+    films = [f"AAA-{i:03d}" for i in range(OLD_FILM_LIST_CAP)]
+
+    def raw(complete: bool) -> dict[str, Any]:
+        return {"minnano": {"name": "甲"}, "sougouwiki": {"film_numbers": films, "films_complete": complete}}
+
+    ids = await _actors(repo, *(raw(False) for _ in range(12)))
+    changes = (_actor_rule("actor-films-cap"),)
+    first = await FacetRuleRerun(repo, lambda: lineage, changes).queue()
+    assert first is not None
+    await _run_actors(repo, first, set(ids[2:]))
+    for actor_id in ids:
+        await repo.update_actor(actor_id, raw=raw(True))
+    again = await FacetRuleRerun(repo, lambda: lineage, changes).queue()  # 下次启动
+    assert again is not None and again != first
+    assert sorted(int(t.payload["actor_id"]) for t in await repo.find_tasks(group_id=again)) == sorted(ids[2:])
+    assert await rerun_rule_ids(lineage) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_narrowed_rule_leaves_nothing_waiting(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     """不受影响的片没有重算过: 记完以后不能还数成「没按它重跑」, 也不当作按旧规则处理过."""

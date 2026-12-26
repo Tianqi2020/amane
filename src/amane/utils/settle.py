@@ -15,19 +15,18 @@ from .threads import in_thread
 logger = structlog.get_logger(__name__)
 
 _SLOW_AFTER_S = 3.0  # 桌面壳退出时只等 5 秒就强杀, 要赶在那之前记下
-_stop: ContextVar[threading.Event | None] = ContextVar("write_stop", default=None)
+_stops: ContextVar[tuple[threading.Event, ...]] = ContextVar("write_stops", default=())  # 由外到内
 
 
 def stop_requested() -> bool:
     """``write_in_thread`` 的线程里问: 调用方是不是已经取消. 分批做的写盘做完手上这一批就停."""
-    event = _stop.get()
-    return event is not None and event.is_set()
+    return any(event.is_set() for event in _stops.get())
 
 
 def _caller() -> str:
     """本文件以外最近的调用处, 日志里认得出在等谁."""
     frame = sys._getframe(1)
-    while frame is not None and frame.f_code.co_filename == __file__:
+    while frame is not None and frame.f_globals is globals():
         frame = frame.f_back
     if frame is None:
         return "?"
@@ -66,11 +65,11 @@ async def settle[R](
 
 async def settle_before_cancel[R](write: Coroutine[Any, Any, R], *, what: str | None = None) -> R:
     stop = threading.Event()
-    token = _stop.set(stop)  # 下面建的任务与线程带着这份上下文
+    token = _stops.set((*_stops.get(), stop))  # 下面建的任务与线程带着这份上下文
     try:
         return await settle(asyncio.ensure_future(write), stop.set, what=what)
     finally:
-        _stop.reset(token)
+        _stops.reset(token)
 
 
 class write_in_thread[**P, R](in_thread[P, R]):

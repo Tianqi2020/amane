@@ -1,6 +1,6 @@
-"""(fork) 只影响一部分存量的规则登记 (``RuleChange.targeted``): 各自挑出受影响的影片 / 演员, 自动重跑只算这些, 不整库重算.
+"""(fork) 只影响一部分存量的规则登记 (``RuleChange.affected_only``): 各自挑出受影响的影片 / 演员, 自动重跑只算这些, 不整库重算.
 
-挑的时候宁可多几部, 不能漏: 漏掉的不会再有人去算. 说不清影响哪些的登记不要标 ``targeted``.
+挑的时候宁可多几部, 不能漏: 漏掉的不会再有人去算. 说不清影响哪些的登记不要标 ``affected_only``.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 __all__ = ["ACTOR_TARGETS", "MOVIE_TARGETS", "OLD_FILM_LIST_CAP", "actor_targets", "movie_targets", "weak_casts"]
 
 OLD_FILM_LIST_CAP = 200
-"""演员页作品表旧的条数上限: 正好这么多又没列全的是被它截断的."""
+"""演员页作品表旧的条数上限: 到了这么多又没列全的是被它截断的."""
 _NOT_FRONT_SITES = COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya"}
 """不算前两段名单来源的站 (兜底站与旧 NFO)."""
 
@@ -71,13 +71,19 @@ async def weak_casts(repo: Repository, *, asked: bool) -> AsyncIterator[Metadata
             yield meta
 
 
-async def _weak_casts_asked(repo: Repository, lineage: LineageStore, sources: SourcesStore) -> set[int]:
+async def _weak_casts_asked(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """没问过完整演员表来源的由联网补问 (``RuleChange.refetch_weak``) 处理, 那次刮削本来就按新规则算."""
     return {meta.id async for meta in weak_casts(repo, asked=True) if meta.id is not None}
 
 
-async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: SourcesStore) -> set[int]:
+async def _costar_pages(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    return set(await repo.costar_affected_ids())
+
+
+async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """第二层现行取值记的快照在来源库里找不到的, 与海报没认出来源的片."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
     known = await sources.movie_snapshot_hashes()
     conn = await lineage.connection()
     async with conn.execute(
@@ -127,7 +133,8 @@ async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]
     return await repo.actors_with_contested_ids()
 
 
-MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore], Awaitable[set[int]]]] = {
+MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
+    "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
     "weak-cast": _weak_casts_asked,
     "duga-compare": _duga_compared,
@@ -140,9 +147,9 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
 
 
 async def movie_targets(
-    rule_ids: Collection[str], repo: Repository, lineage: LineageStore, sources: SourcesStore
+    rule_ids: Collection[str], repo: Repository, lineage: LineageStore, sources: SourcesStore | None
 ) -> set[int]:
-    """这几条影片登记影响的影片 id (可能含暂停处理的, 由调用方去掉)."""
+    """这几条影片登记影响的影片 id (可能含暂停处理的, 重算任务自己会跳过)."""
     if unknown := set(rule_ids) - MOVIE_TARGETS.keys():
         raise ValueError(f"这些登记没有写怎么挑受影响的影片: {'、'.join(sorted(unknown))}")
     found: set[int] = set()
