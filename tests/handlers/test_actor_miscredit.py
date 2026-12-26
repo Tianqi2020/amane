@@ -178,7 +178,7 @@ async def test_solo_film_merge_can_be_undone(repo: Repository) -> None:
     await repo.upsert_metadata("ZZT-002", actors=[_RIGHT])
     wrong = await _actor(repo, _WRONG)
     assert wrong.id is not None
-    await repo.update_actor(wrong.id, height=160)
+    await repo.update_actor(wrong.id, height=160, gender=ActorGender.FEMALE)  # minnano 只收女演员
     await _scrape(repo, wrong.id, {"minnano": ActorMetadata(name="架空无关")})
     rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR)
     [row] = [r for r in rows if r.status is FacetDedupStatus.AUTO_MERGED]
