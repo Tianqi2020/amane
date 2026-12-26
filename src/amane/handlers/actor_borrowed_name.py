@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import FILL_ONLY, SiteStatus, identity_key, source_group
-from ..aggregate.stale import current_sources
+from ..aggregate.stale import REASON_NOT_FETCHED, STALE_MARK, current_sources, is_identity_marked
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..enums import SiteName
@@ -46,10 +46,23 @@ def source_unit(site: str) -> str:
     return source_group(site.split(":", 1)[0])
 
 
-def cast_keys(raw: Mapping[str, object] | None) -> dict[str, list[str]]:
-    """站快照 (键可带语言后缀) -> 出演名单的名字比对键; 旧 NFO、过期与身份未放行的快照、空名单不算."""
+def _not_asked_again(snapshot: object) -> bool:
+    """最近一次没有再查这个站 (``REASON_NOT_FETCHED``), 留着的是上次真正取到的; 取失败、同号分不清、线索对不上、身份未放行的不在内."""
+    if not isinstance(snapshot, Mapping) or is_identity_marked(snapshot):
+        return False
+    mark = snapshot.get(STALE_MARK)
+    return isinstance(mark, Mapping) and mark.get("reason") == REASON_NOT_FETCHED
+
+
+def cast_keys(raw: Mapping[str, object] | None, *, kept: bool = False) -> dict[str, list[str]]:
+    """站快照 (键可带语言后缀) -> 出演名单的名字比对键; 旧 NFO、过期与身份未放行的快照、空名单不算.
+
+    ``kept``: 最近一次没有再查的站也算 (``_not_asked_again``)."""
     out: dict[str, list[str]] = {}
-    for source, snapshot in sorted(current_sources(raw).items()):
+    sources = current_sources(raw)
+    if kept:
+        sources |= {key: snap for key, snap in (raw or {}).items() if _not_asked_again(snap)}
+    for source, snapshot in sorted(sources.items()):
         entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
         if source.split(":", 1)[0] == SiteName.LOCAL_NFO.value or not isinstance(entries, list):
             continue

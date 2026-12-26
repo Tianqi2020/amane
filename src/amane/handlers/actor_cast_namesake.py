@@ -359,7 +359,8 @@ async def miscredit_basis(repo: Repository, updater: StageNameUpdater, wrong: Ac
 
     两人展示名极像、都不是通用名; ``wrong`` 没有自己的身份, 片 (库里的加它采信页作品表的) 不超过 ``_MAX_WRONG_FILMS`` 部;
     每一部都有来源组写成 ``other`` (名单里有 ``other`` 没有 ``wrong``, 或 ``other`` 的采信页作品表列着), 且多过同时列两人的组;
-    指向 ``other`` 的组合计三个以上, 或两个且有一部的整份名单只差这一位; 并多过只写 ``wrong`` 的组; 没有反证 (``_against``)."""
+    指向 ``other`` 的组合计三个以上, 或两个且有一部的整份名单只差这一位; 并多过只写 ``wrong`` 的组; 没有反证 (``_against``).
+    最近一次没有再查的站留着的名单也算 (``cast_keys`` 的 ``kept``): 一部片的出演名单不随时间变."""
     if wrong.id is None or other.id is None or wrong.id == other.id or not alike_names(wrong.name, other.name):
         return None
     if any(is_generic_name(a.name) for a in (wrong, other)) or await _has_own_identity(repo, wrong):
@@ -371,7 +372,7 @@ async def miscredit_basis(repo: Repository, updater: StageNameUpdater, wrong: Ac
                 films.setdefault(fold_number(number), (number, {}))
     if not films or len(films) > _MAX_WRONG_FILMS:
         return None
-    if not any(len(keys) > 1 for _, raw in films.values() for keys in cast_keys(raw).values()):
+    if not any(len(keys) > 1 for _, raw in films.values() for keys in cast_keys(raw, kept=True).values()):
         return None  # 只有单人片的按 ``merge_basis`` 判
     theirs = await _accepted_pages(repo, other)
     assert wrong.id is not None and other.id is not None
@@ -383,7 +384,7 @@ async def miscredit_basis(repo: Repository, updater: StageNameUpdater, wrong: Ac
     full: str | None = None
     notes: list[str] = []
     for folded, (number, raw) in sorted(films.items()):
-        listed = cast_keys(raw)
+        listed = cast_keys(raw, kept=True)
         written_wrong = {_group(s) for s, keys in listed.items() if wrong_keys & set(keys)}
         written_right = {_group(s) for s, keys in listed.items() if right_keys & set(keys)}
         pages = sorted(s for s, p in theirs.items() if folded in {fold_number(n) for n in p.film_numbers if n})

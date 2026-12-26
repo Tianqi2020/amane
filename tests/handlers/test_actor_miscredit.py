@@ -30,8 +30,14 @@ async def _actor(repo: Repository, name: str) -> Actor:
     return actor
 
 
-async def _film(repo: Repository, number: str, linked: list[str], casts: dict[str, list[str]]) -> None:
-    raw = {site: {"number": number, "actors": [{"name": n} for n in names]} for site, names in casts.items()}
+async def _film(
+    repo: Repository, number: str, linked: list[str], casts: dict[str, list[str]], stale: dict[str, str] | None = None
+) -> None:
+    raw: dict[str, dict[str, object]] = {
+        site: {"number": number, "actors": [{"name": n} for n in names]} for site, names in casts.items()
+    }
+    for site, reason in (stale or {}).items():
+        raw[site]["_stale"] = {"at": "2026-01-01T00:00:00+00:00", "reason": reason}
     await repo.upsert_metadata(number, actors=linked, raw=raw)
 
 
@@ -59,6 +65,16 @@ _BASE = {"dmm": [_RIGHT, _MATE], "javbus": [_RIGHT, _MATE], "nagae": [_WRONG, _M
 async def test_one_wrong_character_in_a_multi_cast(repo: Repository, casts: dict[str, list[str]], merged: bool) -> None:
     await repo.upsert_metadata("ZZT-002", actors=["架空第三者"])
     await _film(repo, "ZZT-001", _BOTH_SPELLINGS, casts)
+    assert await _merge(repo) == ((_WRONG, _RIGHT) if merged else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reason", "merged"), [("not_fetched", True), ("ambiguous", False), ("network", False)])
+async def test_kept_cast_counts_only_when_the_site_was_not_asked_again(
+    repo: Repository, reason: str, merged: bool
+) -> None:
+    casts = {"dmm": [_RIGHT], "javbus": [_RIGHT, _MATE], "avbase": [_RIGHT, _MATE], "javdb": [_WRONG]}
+    await _film(repo, "ZZT-001", _BOTH_SPELLINGS, casts, {"javbus": reason, "avbase": reason})
     assert await _merge(repo) == ((_WRONG, _RIGHT) if merged else None)
 
 
