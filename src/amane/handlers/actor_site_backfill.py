@@ -5,7 +5,7 @@
 
 - ``queue_site_backfill``: 给库里 ``Actor.raw`` 还没有该站快照的演员 (默认只取有作品的) 各排一条 ``only_sites=[站]`` 的演员刮削, 手动与自动共用;
 - ``sync_new_profile_sites``: 对「已启用 (``actor_scraping.profile_sites``)、已配置好、又没记录过」的站自动触发一次并记录 (``actor_site_backfills``),
-  之后不再自动重排. 本机制之前就有的老站 (``BASELINE_SITES``) 只记基线、不补 (存量早刮过); 以后新增的资料站什么都不用做, 第一次启用就会补一遍.
+  之后不再自动重排. ``BASELINE_SITES`` (本机制之前就有的老站, 加只能按别站链接里的编号查的站) 只记基线、不补; 以后新增的资料站什么都不用做, 第一次启用就会补一遍.
 
 缺项还有站没问过的演员 (``queue_actor_gap_backfill``): 与影片补问同一条低优先通道、同一个开关与请求预算, 只点名没答复过的站
 (取到过快照或明确查无都算答复过); 每位演员每站只排一次 (请求失败的由 ``actor_retry`` 重排). DMM 官方演员档案很少补得到, 别的站都问过了才问它, 排最后.
@@ -59,8 +59,11 @@ __all__ = [
 KEYED_SITES: frozenset[str] = frozenset({SiteName.THEPORNDB, SiteName.JAVSTASH, SiteName.STASHDB, SiteName.TMDB})
 """要填密钥才请求的站 (实现了 ``not_configured_reason``)."""
 
-BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES) - KEYED_SITES
-"""本机制之前就有的资料站: 存量演员早已对它们刮过, 只记基线、不补. 要密钥的站不算: 列在默认来源里不等于请求过, 填好密钥那天起才有数据."""
+RULE_BACKFILLED_SITES: frozenset[str] = frozenset({SiteName.XSLIST})
+"""编号只来自别站链接的站: 成批补抓和缺项补问都没有编号可查, 存量由演员规则挑着补 (``lineage/rule_changes.py``)."""
+
+BASELINE_SITES: frozenset[str] = (frozenset(LEGACY_SEEN_PROFILE_SITES) - KEYED_SITES) | RULE_BACKFILLED_SITES
+"""只记基线、不补的资料站: 本机制之前就有的老站 (存量早已对它们刮过), 加 ``RULE_BACKFILLED_SITES``. 要密钥的站不算: 列在默认来源里不等于请求过, 填好密钥那天起才有数据."""
 
 BACKFILL_PRIORITY = -3
 """存量补抓与成批离线重算的优先级, 低于失败重试 (``actor_retry.PRIORITY``): 一次有几千个, 不低于时重试要等它们全部做完.
@@ -285,7 +288,7 @@ async def queue_actor_gap_backfill(
     profile = [str(s) for s in cfg.profile_sites]
     images = [str(s) for s in cfg.image_sites]
     # 要密钥的站: 配好并整批补抓过才算可问
-    off = {site for site in KEYED_SITES if origins.get(str(site)) != "backfill"}
+    off = {site for site in KEYED_SITES if origins.get(str(site)) != "backfill"} | RULE_BACKFILLED_SITES
     with_id = {
         site: set(await repo.list_actor_ids_missing_site(site, only_with_site_id=name))
         for site, name in SITE_ID_ONLY.items()

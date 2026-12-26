@@ -75,7 +75,7 @@ from ..aggregate.stale import (
     stale_sites,
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
-from ..crawlers.actor.base import film_window_start, known_site_ids, searched_urls  # (fork, Q230)
+from ..crawlers.actor.base import film_window_start, known_site_ids, lookup_names, searched_urls  # (fork, Q230)
 from ..crawlers.actor.known_person import known_person  # (fork)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
@@ -747,6 +747,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         known_person.set(
             known_person_of(actor, names, locked=locked_fields_of(actor))
         )  # (fork) 按名字查人时排除同名的别人
+        lookup_names.set(tuple(names))  # (fork) 按编号查人的 xslist 用来核对页面
+
+        # (fork) xslist 的编号常常要等第一段 stash-box 的链接给出来, 留到最后请求
+        xslist_held = SiteName.XSLIST in [*sites, *deferred]
+        xslist_deferred = SiteName.XSLIST in deferred
+        sites = [s for s in sites if s is not SiteName.XSLIST]
+        deferred = [s for s in deferred if s is not SiteName.XSLIST]
 
         await _fetch_phase(sites)
 
@@ -814,9 +821,25 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         fill_only_sites.add(held.value)  # 旧快照也是只填空来源
                         second = [*second, held]  # 旧快照照常参与合并
 
+        if xslist_held and not (
+            xslist_deferred and learned is not None and not filter_sites_for_gender([SiteName.XSLIST], learned)[0]
+        ):  # (fork)
+            ids = dict(known_site_ids.get() or {})
+            manual = (await self._repo.restored_actor_values(payload.actor_id)).manual_ids.get("xslist")
+            model_id = xslist_id_of(ids.pop("xslist", None), results, manual)
+            if model_id is not None:
+                ids["xslist"] = model_id
+            known_site_ids.set(ids)
+            # 没有编号、库里也没有旧快照: 不走这个站, 免得记成一次查无
+            if model_id is not None or raw_cache.get(SiteName.XSLIST.value) is not None:
+                if xslist_deferred and learned is None:
+                    released_blind.add(SiteName.XSLIST)
+                await _fetch_phase([SiteName.XSLIST])
+                second = [*second, SiteName.XSLIST]
+
         second = [*second, *snapshot_used]
         queried = {*sites, *second} - not_configured
-        if not_configured or second:
+        if not_configured or second or xslist_held:
             rec.update_summary(sites_queried=[s for s in [*sites, *second] if s in queried])
         if (
             payload.only_changed
@@ -1815,7 +1838,7 @@ def _add_followups(result: TaskResult[ActorScrapeResult], extra: Sequence[Follow
 
 
 def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str, Collection[str]]) -> dict[str, str]:
-    """(fork) 这位演员已知的站点编号 (给 dmm、wikidata 与 tmdb 查人): ``wikidata`` 的 Q 号、``fanza`` 女优编号与 ``tmdb`` 人物编号.
+    """(fork) 这位演员已知的站点编号 (给 dmm、wikidata、tmdb 与 xslist 查人): ``wikidata`` 的 Q 号、``fanza`` 女优编号、``tmdb`` 人物编号与 ``xslist`` 页面编号.
 
     FANZA 编号先取演员档案里记的 (取自 wikipedia 快照的 P9781), 没有再取影片署名里 DMM 给的 (只有一个编号才用: 两个以上是实体里混了同名的人);
     r18dev 的编号对应没逐一核对, 不用."""
@@ -1831,7 +1854,24 @@ def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str,
         out["fanza"] = fanza
     if tmdb := normalize_id("tmdb", (provider_ids or {}).get("tmdb")):
         out["tmdb"] = tmdb
+    if xslist := normalize_id("xslist", (provider_ids or {}).get("xslist")):
+        out["xslist"] = xslist
     return out
+
+
+def xslist_id_of(known: str | None, results: Mapping[SiteName, ActorMetadata | None], manual: str | None) -> str | None:
+    """(fork) 这次查 xslist 用哪个编号: 用户手填的优先; 两个 stash-box 站给的链接编号不同时不查; 否则用库里记的, 没有就用链接给的."""
+    if by_hand := normalize_id("xslist", manual):
+        return by_hand
+    linked = {
+        found
+        for site in (SiteName.JAVSTASH, SiteName.STASHDB)
+        if (meta := results.get(site)) is not None
+        and (found := normalize_id("xslist", meta.provider_ids.get("xslist"))) is not None
+    }
+    if len(linked) > 1:
+        return None
+    return known or next(iter(linked), None)
 
 
 def _any_needs_romaji(crawlers: Iterable[object]) -> bool:  # (fork) javdatabase 罗马字查找名
