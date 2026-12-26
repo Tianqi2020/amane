@@ -384,6 +384,7 @@ class HttpClient:
         browser_timeout: float = 30000.0,
         browser_required: ChallengeMemory | None = None,
         needs_browser: bool = False,
+        solver_only: bool = False,
         default_cookies: Mapping[str, str] | None = None,
         default_cookie_expires: Mapping[str, float] | None = None,
         browser_proxy: str | None = None,
@@ -413,6 +414,7 @@ class HttpClient:
             available=lambda: browser is not None and browser.has_usable_backend(browser_backend),
         )
         self._needs_browser = needs_browser
+        self._solver_only = solver_only  # (fork) 见 ``CrawlerProfile.solver_only``
 
     @property
     def _session(self) -> SiteSession:
@@ -533,15 +535,21 @@ class HttpClient:
         login_probe: LoginProbe | None = None,
         *,
         needs_browser: bool = False,
+        solver_only: bool = False,
     ) -> HttpClient:
         """派生绑定来源的视图; 无来源配置时返回原对象.
 
         ``urls`` 是来源自身的入口地址 (profile), 与配置的 ``base_url`` 一起决定站点域名, 见 ``_merge_cookies``.
         ``needs_browser`` 是 profile 声明的「已知必须过盾」: ``auto`` 下该视图直接走浏览器, 省掉每次先直连被拦的往返.
         这只是视图自己的标志, 不写进共享记忆; 来源配了有效 cf_clearance 时不预切换 (直连可能放行), 命中质询才切换.
+        (fork) ``solver_only`` (``CrawlerProfile.solver_only``): 视图取 HTML 只经过盾服务; 没有来源配置也照样锁住 (按默认站点配置派生).
         """
         if config is None:
-            return self
+            if not solver_only:
+                return self
+            from ..config import SiteConfig
+
+            config = SiteConfig()
         return HttpClient(
             self._web,
             self._browser,
@@ -551,6 +559,7 @@ class HttpClient:
             browser_timeout=self._browser_timeout,
             browser_required=self._own_policy.memory,
             needs_browser=needs_browser,
+            solver_only=solver_only,
             default_cookies=config.cookie,
             default_cookie_expires=config.cookie_expires,
             browser_proxy=config.proxy,
@@ -665,6 +674,11 @@ class HttpClient:
         host = (urlparse(url).hostname or "").lower()
         return any(host == domain or host.endswith("." + domain) for domain in self._cookie_domains)
 
+    def _reject_solver_only(self, url: str) -> None:
+        """(fork) ``solver_only`` 来源只能经走 solver 的入口 (``get_html`` 等) 取页: 会直接发请求的公开方法在开头拒绝."""
+        if self._solver_only:
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="solver only")
+
     async def request(
         self,
         method: HttpMethod,
@@ -678,6 +692,7 @@ class HttpClient:
         ok_statuses: frozenset[int] | None = None,  # (fork) surugaya: 页面正常但状态码是 404 的站点按成功取回
     ) -> Response:
         """需要读取响应头的单次请求 (年龄确认、ETag 探测); 默认 cookie 与其它入口一致."""
+        self._reject_solver_only(url)
         return await self._web.request(
             method,
             url,
@@ -697,6 +712,7 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
     ) -> str:
+        self._reject_solver_only(url)
         return await self._web.get_text(
             url, headers=headers, cookies=self._cookie_source(url, cookies), encoding=encoding
         )
@@ -727,6 +743,8 @@ class HttpClient:
         encoding: str,
         wait_for: str | None,
     ) -> str:
+        if self._solver_only:  # (fork) 不直连, 不看质询记忆与 cookie
+            return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
         scope = self._scope(url)
         signature = self._signature()
         if self._policy.mode is BrowserMode.ALWAYS or self._preset():
@@ -833,6 +851,7 @@ class HttpClient:
         encoding: str = "utf-8",
     ) -> str:
         """表单 POST 取 HTML. 浏览器渲染只提供 GET, 该路径一律直连, 拦截判定与 ``get_html`` 相同."""
+        self._reject_solver_only(url)
         mark = _captured_count()
         text = await self._web.post_text(
             url, data=data, headers=headers, cookies=self._cookie_source(url, cookies), encoding=encoding
@@ -888,6 +907,7 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> Any:
+        self._reject_solver_only(url)
         if fail_fast_statuses is None:
             return await self._web.get_json(url, headers=headers, cookies=self._cookie_source(url, cookies))
         return await self._web.get_json(
@@ -902,6 +922,7 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         fail_fast_statuses: frozenset[int] | None = None,
     ) -> bytes:
+        self._reject_solver_only(url)
         if fail_fast_statuses is None:
             return await self._web.get_bytes(url, headers=headers, cookies=self._cookie_source(url, cookies))
         return await self._web.get_bytes(
@@ -916,6 +937,7 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         cookies: dict[str, str] | None = None,
     ) -> Any:
+        self._reject_solver_only(url)
         return await self._web.post_json(url, json=json, headers=headers, cookies=self._cookie_source(url, cookies))
 
     async def _render(
@@ -929,8 +951,16 @@ class HttpClient:
         network_idle: bool = True,
     ) -> str:
         # 未配置后端或获取失败抛 RequestError; 拦截页抛 SourceError.
+        if self._solver_only and self._own_policy.mode is BrowserMode.OFF:  # (fork) 关了浏览器: 不改走直连
+            raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="solver only: use_browser is off")
         if self._browser is None:
             raise RequestError(url, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled"))
+        if self._solver_only and not self._browser.solver_configured:  # (fork) 没配 solver: 不发请求
+            raise SourceError(
+                FailureReason.CRAWLER_UNAVAILABLE,
+                url=url,
+                detail="solver not configured (network.browser.solver_url)",
+            )
         # (fork, Q229) 来源被失败暂停时在占名额、排限速队之前就拒绝 (池里还会再判一次, 兜住排队期间才暂停的请求)
         paused = getattr(self._browser, "paused", None)
         if callable(paused) and paused(self._scope(url)) is True:
@@ -942,7 +972,8 @@ class HttpClient:
                     reason=FailureReason.CLOUDFLARE_CHALLENGE,
                 ),
             )
-        skipped = self._skipped_backends(url)
+        # (fork) 只走过盾服务的来源不看后端顺序, 也就不需要按账号跳过 bsk
+        options: dict[str, Any] = {"solver_only": True} if self._solver_only else self._skipped_backends(url)
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
         async with self._render_slot(url):
             await self._web.acquire(url)
@@ -958,7 +989,7 @@ class HttpClient:
                     # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
                     network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
                     proxy=self._render_proxy(url),
-                    **skipped,
+                    **options,
                 )
         if html is None:
             raise RequestError(
@@ -985,7 +1016,7 @@ class HttpClient:
     ) -> ConnectivityOutcome:
         """按本视图的请求形态探测: 渲染视图经浏览器, 否则单次 HTTP GET; auto 命中挑战后切换."""
         scope = self._scope(url)
-        if self._should_render(scope):
+        if self._solver_only or self._should_render(scope):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
         outcome = await probe_get(
             self._web,
@@ -1070,6 +1101,7 @@ class HttpClient:
         return self._source or urlparse(url).hostname or url
 
     async def download(self, url: str, dest: Path) -> bool:
-        # 失败返回 False, 不抛异常.
+        # 失败返回 False, 不抛异常. (fork) solver_only 视图例外: 这里是直连, 直接拒绝 (头像等图片经 media 层的 WebClient 下载).
+        self._reject_solver_only(url)
         # 不传 egress: 刮削要下载内网 LAN 镜像, 地址判定会让这些来源全部失败; 协议白名单仍是全局底线.
         return await self._web.download(url, dest)

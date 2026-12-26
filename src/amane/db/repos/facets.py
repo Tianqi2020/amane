@@ -1173,6 +1173,26 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ).all()
         return PairCast(apart, [str(n) for n in multi], hard)
 
+    async def get_actor_only_film_raws(self, actor_id: int) -> list[tuple[str, dict[str, object]]]:
+        """(fork) 库里只挂着她一位演员的影片: ``(番号, raw)``, 按番号升序; 弃置的不算."""
+        own = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == actor_id)
+        shared = select(MetadataActor.metadata_id).where(
+            col(MetadataActor.metadata_id).in_(own), col(MetadataActor.actor_id) != actor_id
+        )
+        async with self._session() as session:
+            stmt = (
+                select(Metadata.number, Metadata.raw)
+                .where(col(Metadata.id).in_(own), col(Metadata.id).not_in(shared), col(Metadata.discarded_at).is_(None))
+                .order_by(col(Metadata.number))
+            )
+            return [(str(number), dict(raw or {})) for number, raw in (await session.exec(stmt)).all()]
+
+    async def list_actor_display_names(self) -> list[tuple[int, str]]:
+        """(fork) 全部演员的 ``(id, 展示名)``."""
+        async with self._session() as session:
+            rows = (await session.exec(select(Actor.id, Actor.name).order_by(col(Actor.id)))).all()
+            return [(int(actor_id), str(name)) for actor_id, name in rows if actor_id is not None]
+
     async def get_actor_solo_film_numbers(self, actor_id: int, others: Sequence[int]) -> list[str]:
         """该演员出演、且 ``others`` 里的演员都没出演的影片番号 (按番号升序); ``others`` 里的 ``actor_id`` 自身被忽略."""
         excluded = [other for other in dict.fromkeys(others) if other != actor_id]

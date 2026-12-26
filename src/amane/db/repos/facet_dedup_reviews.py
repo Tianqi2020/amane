@@ -42,6 +42,7 @@ from ..models import (
 from ..removal_log import record_entity
 from ..repo_types import (
     BATCH_HOLD_KEY,
+    NAMESAKE_KEY,
     PENDING_EVIDENCE_KEY,
     FacetChange,
     FacetDedupEntity,
@@ -1248,6 +1249,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return withdrawn
 
+    async def has_pending_facet_dedup(self, kind: FacetKind, names: Collection[str]) -> bool:
+        """(fork) 同一组名字已有待审行."""
+        wanted = set(names)
+        async with self._session() as session:
+            stmt = select(FacetDedupReview.names).where(
+                col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+            )
+            return any(set(known) == wanted for known in (await session.exec(stmt)).all())
+
     async def add_pending_facet_dedup(self, draft: FacetGroupDraft) -> FacetDedupReview | None:
         """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行 (演员的把这条证据并进去)、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
         parts = split_declined(draft, await self.list_facet_dedup_declined(draft.kind))  # (fork)
@@ -1301,7 +1311,10 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 reason=draft.reason,
                 source=draft.source,
                 status=FacetDedupStatus.PENDING,
-                affected={BATCH_HOLD_KEY: draft.batch_hold} if draft.batch_hold else {},
+                affected={
+                    **({BATCH_HOLD_KEY: draft.batch_hold} if draft.batch_hold else {}),
+                    **({NAMESAKE_KEY: True} if draft.namesake else {}),
+                },
             )
             session.add(row)
             await session.commit()

@@ -38,7 +38,15 @@ from ..observability.recorder import get_task_id
 from ..sources import runtime as sources_runtime
 from ..sources.safeopen import DatabaseUnavailable
 from ..sources.store import StoreClosedError
-from .actor_dup_refine import Refined, RefinedAction, conflicting_merges, demote, refine_group, weak_of
+from .actor_dup_refine import (
+    Refined,
+    RefinedAction,
+    conflicting_merges,
+    demote,
+    kept_by_votes,
+    refine_group,
+    weak_of,
+)
 from .actor_stage_name import StageNameUpdater
 from .models import ActorDupGroupItem, ActorDupMember, ActorDupMergePayload, ActorDupMergeResult
 from .nfo_follow import follow_nfo
@@ -240,6 +248,9 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         from ..reviews.rejudge.protocol import RejudgeContext, RejudgeOutcome, RejudgeVerdict
 
         decline = refined.action is RefinedAction.DECLINE
+        if await kept_by_votes(refined, names, self._repo, StageNameUpdater(self._repo, self._hot)):  # (fork)
+            item.outcome = "nothing"
+            return
         row = await self._repo.find_pending_facet_dedup(FacetKind.ACTOR, names)
         if row is None and decline:
             row = await self._repo.add_pending_facet_dedup(draft)

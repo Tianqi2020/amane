@@ -9,7 +9,7 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import { DependencyPage } from "@/components/dependencies/dependency-page";
@@ -71,5 +71,10 @@ describe("依赖项页的离开提醒", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
     expect(router.state.location.pathname).toBe("/settings");
+    // 确认框还开着就结束的话, React 排着的更新会在 jsdom 撤掉之后才跑 (window is not defined)
+    await act(async () => {
+      cleanup();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
   });
 });

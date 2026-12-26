@@ -136,6 +136,7 @@ from . import (
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
 from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
 from .actor_avatar import pick_avatars  # (fork)
+from .actor_cast_namesake import alike_names, describe_votes, pair_votes  # (fork)
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
@@ -1205,6 +1206,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             actor, resolution, by_site
         )  # 放在改名 / 现名待审之后: 同一对名字已有待审时不再重复提
         await self._propose_listed_pairs(pushed_actor_id, likely_same)  # 同上: 艺名那一步能直接合并的先合并
+        await self._propose_cast_namesakes(pushed_actor_id)  # (fork) 放最后: 同一对名字已有待审时不再重复提
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(
@@ -1811,6 +1813,51 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     continue
                 if await self._repo.add_pending_facet_dedup(draft) is not None:
                     current().info("actor cast-name merge proposed", actor_id=actor.id, other_id=other_id, site=site)
+
+    async def _propose_cast_namesakes(self, actor_id: int) -> None:
+        """(fork) 单人片里两个以上独立来源把她和名字极像的另一位互相写错 (``actor_cast_namesake.pair_votes``): 记「可能同一人」待审, 不自动合并.
+        建议名取库里影片多的一位 (一样多取 id 小的), 与先刮到谁无关. 有票就不看 ``settled_names`` 按资料页与身材的推断; 用户判过不是同一个的、任何一方在库里没有影片的、已有同一对待审的不提."""
+        actor = await self._repo.get_actor(actor_id)
+        if actor is None:
+            return
+        others = [
+            other_id
+            for other_id, name in await self._repo.list_actor_display_names()
+            if other_id != actor_id and alike_names(actor.name, name)
+        ]
+        if not others:
+            return
+        declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
+        for other_id in others:
+            other = await self._repo.get_actor(other_id)
+            if other is None:
+                continue
+            ranked = [
+                (-len(await self._repo.get_actor_film_numbers(person_id)), person_id, person)
+                for person_id, person in ((actor_id, actor), (other_id, other))
+            ]
+            first, second = (person for *_, person in sorted(ranked, key=lambda item: item[:2]))
+            names = [first.name, second.name]
+            if (
+                self._stage_names.is_declined(names, declined)
+                or await self._repo.has_pending_facet_dedup(FacetKind.ACTOR, names)
+                or await self._stage_names.has_no_films(names)
+                or not (films := await pair_votes(self._repo, first, second))
+            ):
+                continue
+            draft = FacetGroupDraft(
+                kind=FacetKind.ACTOR,
+                names=names,
+                suggested_canonical=first.name,
+                reason=(
+                    f"{len(films)} 部单人片别的来源把一位署成另一位 ({describe_votes(films)}), 两人展示名极像:"
+                    " 疑似同一人, 需要人工确认"
+                ),
+                source=FacetDedupSource.CAST_NAME,
+                namesake=True,
+            )
+            if await self._repo.add_pending_facet_dedup(draft) is not None:
+                current().info("actor cast namesake proposed", actor_id=actor_id, other_id=other_id)
 
     async def _apply_stage_name(
         self, actor_id: int, meta: ActorMetadata | None, *, sync_nfo: bool = False

@@ -12,6 +12,7 @@ import pytest
 
 from amane.aggregate.unmask import FieldUnmask
 from amane.db.models import Actor, Metadata, TaskType
+from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
 from amane.handlers.rule_rerun import queue_rule_rerun
@@ -342,6 +343,34 @@ async def test_forced_refetch_does_not_force_the_sites_asked_for_a_weak_cast(
     [task] = await repo.rerun_tasks(REFETCH_SOURCE)
     assert task.payload["fresh_sites"] == ["sougouwiki_film"]
     assert set(task.payload["only_sites"]) > {"sougouwiki_film"}
+
+
+@pytest.mark.asyncio
+async def test_actors_with_namesake_pages_or_lookalike_credits_are_picked(repo: Repository) -> None:
+    hers = {"name": "虚構0", "birthday": "1990-08-19"}
+    other = {"name": "虚偽叶", "birthday": "1988-12-24"}
+    listed = {**other, "aliases": ["虚構1"]}
+    ids = await _actors(
+        repo,
+        {"minnano": hers, "wikipedia": hers, "javstash": other},
+        {"minnano": {**hers, "name": "虚構1"}, "wikipedia": {**hers, "name": "虚構1"}, "javstash": listed},
+        {"minnano": {"name": "虚構2"}},
+    )
+    for actor_id in ids[:2]:
+        await repo.replace_actor_identity_records(
+            actor_id,
+            [
+                ActorIdentityDraft(site, evidence, "accepted", 0, 0, "", {}, None)
+                for site, evidence in (("minnano", "confirmed"), ("wikipedia", "confirmed"), ("javstash", "none"))
+            ],
+        )
+    raw = {"avbase": _cast("虚那りく写"), "avwiki": _cast("虚那りく写")}
+    await repo.upsert_metadata(number="ZZT-040", actors=["虚那りく子"], raw=raw)
+    await repo.upsert_metadata(number="ZZT-041", actors=["虚那りく写"])
+    [lookalike] = await repo.get_actors_by_names(["虚那りく子"])
+    assert lookalike.id is not None
+    pick = ACTOR_TARGETS["actor-namesake-body"]
+    assert await pick(repo, [*ids, lookalike.id]) == {ids[0], lookalike.id}
 
 
 @pytest.mark.asyncio

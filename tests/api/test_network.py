@@ -69,6 +69,9 @@ async def test_network_check(client: HttpxClient, app: FastAPI, monkeypatch: pyt
     routes = app.state.runtime.config.hot.scraping.content_routes
     for content_type, sites in routes.items():
         routes[content_type] = [site for site in sites if site != SiteName.JAVLIBRARY]
+    # 演员来源 xslist 同样声明 needs_browser.
+    actors = app.state.runtime.config.hot.actor_scraping
+    actors.profile_sites = [site for site in actors.profile_sites if site != SiteName.XSLIST]
     # 省略 body 与空对象走同一分支: 探测当前热配置真正会请求的全部来源.
     for body in (None, {}):
         urls = _stub_transport(app, monkeypatch, _ok)
