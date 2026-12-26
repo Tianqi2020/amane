@@ -149,6 +149,7 @@ describe("画质档位", () => {
     fireEvent.change(input as Element, { target: { value: "5" } });
     const message = i18n.t("common:validation.minimum", { limit: 60 });
     await vi.waitFor(() => expect(screen.queryByText(message)).not.toBeNull());
+    expect(screen.queryByText(`小: ${message}`)).not.toBeNull();
     const save = document.querySelector('button[type="submit"]') as HTMLButtonElement;
     expect(save.disabled).toBe(true);
   });

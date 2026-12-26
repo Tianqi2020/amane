@@ -179,7 +179,10 @@ export function createSchemaValidator(
     for (const [key, schema] of Object.entries(properties)) {
       if (typeof schema === "boolean") continue;
       const [first] = Object.entries(entryErrors(schema, section[key], t));
-      if (first) fields[`${prefix}.${key}`] = `${first[0]}: ${first[1]}`;
+      if (first) {
+        const entry = first[0].slice(0, first[0].lastIndexOf("."));
+        fields[`${prefix}.${key}`] = `${entry}: ${first[1]}`;
+      }
     }
     for (const key of must.required ?? []) {
       if (isBlank(section[key])) fields[`${prefix}.${key}`] = t("common:validation.required");
