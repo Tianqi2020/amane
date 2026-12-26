@@ -135,7 +135,7 @@ async def test_queued_retry_starts_with_a_later_method() -> None:
 async def test_invented_age_is_never_adopted() -> None:
     model, users = _model(lambda user, count: GOOD.replace("25岁", "65岁"))
     assert await LLMTranslator(model, rate_limit=1000).translate(SOURCE, ZH, MetadataField.PLOT) is None
-    assert len(users) == 2
+    assert len(users) == 9  # 现提示词、极简提示词、逐句 (不合格的句子再换日期占位重问), 哪一种都不采用
 
 
 _BIO = "春陽 モカ（はるひ モカ、2002年5月27日 - ）は、日本のAV女優。"
