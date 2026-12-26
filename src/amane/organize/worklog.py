@@ -6,6 +6,7 @@
 
 import csv
 import json
+import threading
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
@@ -64,6 +65,9 @@ def _writable(path: Path, base: Path, safe_dirs: Sequence[Path] | None) -> bool:
 PENDING_FILENAME = "organize_worklog_pending.jsonl"
 """(fork) 整理记录写不进去 (被别的程序占着) 的行先存在本机数据目录, 下次能写时补上."""
 
+_PENDING_LOCK = threading.Lock()
+"""(fork) 各库的写入在不同线程里, 排队文件是共用的: 读出改写整段加锁, 免得丢行."""
+
 
 def _read_pending(pending: Path) -> list[dict[str, Any]]:
     try:
@@ -107,6 +111,13 @@ def _append_or_queue(
     directory: Path, safe_dirs: Sequence[Path] | None, rows: Sequence[Sequence[str]], pending: Path | None
 ) -> None:
     """(fork) 连同先前排队的行一起追加; 写不进去就把这几行排队 (没给排队文件则抛 ``OSError``)."""
+    with _PENDING_LOCK:
+        _append_locked(directory, safe_dirs, rows, pending)
+
+
+def _append_locked(
+    directory: Path, safe_dirs: Sequence[Path] | None, rows: Sequence[Sequence[str]], pending: Path | None
+) -> None:
     target = directory / WORK_LOG_FILENAME
     if not _writable(target, directory, safe_dirs):
         logger.warning("organize worklog outside safe dirs", path=str(target))

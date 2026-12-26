@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -73,3 +75,30 @@ async def test_restored_rows_are_queued_when_the_log_is_locked(tmp_path: Path, m
     text = (root / WORK_LOG_FILENAME).read_text(encoding="utf-8-sig")
     assert text.index("new-0") < text.index("new-1") < text.index(",M,")
     assert _pending(data_dir) == []
+
+
+def test_concurrent_writers_do_not_lose_queued_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """一个库正在补写排队的行时, 另一个库往共用的排队文件里加行: 一行不丢."""
+    pending = tmp_path / "data" / worklog.PENDING_FILENAME
+    locked, free = tmp_path / "locked", tmp_path / "free"
+    locked.mkdir()
+    free.mkdir()
+    worklog._queue(pending, free, ["old"])
+    writing = threading.Event()
+    write = worklog._write_rows
+
+    def slow(target: Path, rows: Sequence[Sequence[str]]) -> None:
+        if target.parent == locked:
+            raise PermissionError("被占用")
+        writing.set()
+        time.sleep(0.3)  # 读了排队文件还没改写回去
+        write(target, rows)
+
+    monkeypatch.setattr(worklog, "_write_rows", slow)
+    first = threading.Thread(target=worklog._append_or_queue, args=(free, None, [["new"]], pending))
+    first.start()
+    assert writing.wait(5)
+    worklog._append_or_queue(locked, None, [["a"], ["b"]], pending)
+    first.join()
+
+    assert [item["row"] for item in worklog._read_pending(pending)] == [["a"], ["b"]]
