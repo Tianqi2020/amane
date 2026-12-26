@@ -31,7 +31,15 @@ from ..sr.gpu_guard import llm_task_types
 from .availability import translation_gate
 from .service_detect import DetectResult, configured_models_dir, detect_local_service
 from .service_guard import BackendProbe
-from .service_process import SpawnedProcess, SpawnError, listener_pid, process_exe, spawn_detached, terminate_tree
+from .service_process import (
+    SpawnedProcess,
+    SpawnError,
+    SpawnTimeout,
+    listener_pid,
+    process_exe,
+    spawn_detached,
+    terminate_tree,
+)
 
 if TYPE_CHECKING:
     from ..config import ConfigManager
@@ -462,27 +470,32 @@ class LocalServiceManager:
                 "local translation service starts without a models directory",
                 detail="no OLLAMA_MODELS in settings or environment",
             )
+        spawned: SpawnedProcess | None = None
         try:
             spawned = await asyncio.to_thread(_spawn_with_banner, argv, env, log, cwd)
+        except SpawnTimeout as exc:  # (fork) 进程可能已经起来了: 照样等它响应, 不直接报启动失败
+            logger.warning("local translation service spawn timed out, probing", error=str(exc), command=command)
         except (SpawnError, OSError) as exc:
             return False, f"启动失败: {exc}", False, await self._tail_lines(log)
-        logger.info("local translation service spawned", pid=spawned.pid, command=command, log=str(log))
+        else:
+            logger.info("local translation service spawned", pid=spawned.pid, command=command, log=str(log))
         loop = asyncio.get_running_loop()
         deadline = loop.time() + ls.start_timeout
         while True:
             version = await self._probe_version(ep)
             if version is not None:
                 return True, f"已启动 (版本 {version})", False, []
-            if not spawned.is_alive():
+            if spawned is not None and not spawned.is_alive():
                 # 给它最后一次机会: 进程可能刚好在探测之后才开始监听.
                 version = await self._probe_version(ep)
                 if version is not None:
                     return True, f"已启动 (版本 {version})", False, []
                 return False, "服务进程启动后马上退出了, 看下面的日志", False, await self._tail_lines(log)
             if loop.time() >= deadline:
+                state = "进程还在, 可能仍在加载" if spawned is not None else "启动命令超时, 不确定进程起没起来"
                 return (
                     False,
-                    f"等了 {ls.start_timeout:g} 秒仍没有响应 /api/version (进程还在, 可能仍在加载); 没有被强行结束",
+                    f"等了 {ls.start_timeout:g} 秒仍没有响应 /api/version ({state}); 没有被强行结束",
                     False,
                     await self._tail_lines(log),
                 )

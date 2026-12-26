@@ -13,7 +13,7 @@ import shutil
 import time
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -60,6 +60,8 @@ logger = structlog.get_logger()
 _POLL_S = 60.0
 _LOOK_EVERY_S = 5.0
 _OFFLINE_WAIT_S = 600.0
+_FILE_AGAIN_MIN = 10  # (fork) 本机文件被占用时多久再试
+_FILE_GIVE_UP = timedelta(hours=24)  # (fork) 一直动不了 (多半真没有权限) 就停下这一件, 同云下载没进展的时限
 _GB = 1024**3
 _QUICK = (Cloud115JobKind.CLOUD, Cloud115JobKind.CLOUD_MOVE)
 _HEAVY = (
@@ -518,7 +520,11 @@ class JobService:
         assert job.id is not None
         try:
             await self._work(job, ctx)
+        except PermissionError as exc:  # (fork) 一个文件动不了只耽误这一件, 不停整个传输
+            await self._file_busy(job.id, ctx, exc)
         except JobWaits as exc:
+            if job.plan.get("blocked_since"):  # (fork) 走到了别处: 占用的时限从头算
+                await self._set_blocked(job.id, None)
             await self._repo.cloud115_change_job(
                 job.id,
                 status=Cloud115JobStatus.WAITING,
@@ -544,6 +550,39 @@ class JobService:
             await self._repo.cloud115_change_job(job.id, status=Cloud115JobStatus.DONE, finished_at=datetime.now(UTC))
             logger.info("cloud115 transfer done", job=job.id, kind=job.kind)
 
+    async def _set_blocked(self, job_id: int, since: datetime | None) -> None:
+        """(fork) 记下从什么时候起被本机文件挡住. 做事途中 ``plan`` 改过, 要读现在的."""
+        row = await self._repo.cloud115_job(job_id)
+        assert row is not None
+        plan = plan_of(row)
+        plan.blocked_since = since
+        await self._repo.cloud115_change_job(job_id, plan=plan.model_dump(mode="json"))
+
+    async def _file_busy(self, job_id: int, ctx: JobContext, exc: PermissionError) -> None:
+        """(fork) 本机文件被占用或没权限: 过一会再试, 临时文件留着不用重新下; 太久了算这一件有问题."""
+        row = await self._repo.cloud115_job(job_id)
+        assert row is not None
+        now = datetime.now(UTC)
+        since = plan_of(row).blocked_since or now
+        names = " → ".join(f"「{name}」" for name in (exc.filename, exc.filename2) if name) or "本机文件"
+        detail = f"{names}被别的程序占用, 或没有权限 ({exc.strerror or exc})"
+        give_up = now - since >= _FILE_GIVE_UP
+        await self._set_blocked(job_id, None if give_up else since)
+        logger.warning("cloud115 transfer blocked by a file", job=job_id, gave_up=give_up, error=str(exc))
+        if give_up:
+            await self._remove_work(ctx.work)
+            await self._repo.cloud115_change_job(
+                job_id, status=Cloud115JobStatus.PROBLEM, problem=Cloud115JobProblem.NO_FOLDER, detail=detail
+            )
+        else:
+            await self._repo.cloud115_change_job(
+                job_id,
+                status=Cloud115JobStatus.WAITING,
+                problem=Cloud115JobProblem.NO_FOLDER,
+                detail=detail,
+                wait_until=now + timedelta(minutes=_FILE_AGAIN_MIN),
+            )
+
     async def _work(self, job: Cloud115Job, ctx: JobContext) -> None:
         """有了结果先删临时文件, 再由调用方记下: 反过来的话, 两步之间程序退出, 文件会一直占着硬盘."""
         try:
@@ -568,6 +607,7 @@ class JobService:
         if (await self._repo.cloud115_job_state()).paused:  # 用户已经停下了
             return
         await self._repo.cloud115_set_job_state(paused=True, stopped=reason.value, error=detail)
+        logger.warning("cloud115 transfers stopped", reason=reason.value, detail=detail)  # (fork)
         self._raise_alert(reason, detail)
 
     def _raise_alert(self, reason: Cloud115PauseReason, detail: str | None) -> None:

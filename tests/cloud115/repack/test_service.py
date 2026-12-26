@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 from sqlmodel import select
+from structlog.testing import capture_logs
 
 from amane.app.alerts import AlertBoard
 from amane.cloud115.api import Cloud115LoginApp, LoginLost, Session
@@ -235,9 +236,13 @@ async def test_abort_clears_local_files(stage: Stage, monkeypatch: pytest.Monkey
 @pytest.mark.asyncio
 async def test_login_lost_stops_and_forgets_login(stage: Stage) -> None:
     stage.bench.courier.fail["download"] = [LoginLost("登录失效")]
-    stage.service.start()
-    await stage.service.begin()
-    state = await _settled(stage)
+    with capture_logs() as logs:
+        stage.service.start()
+        await stage.service.begin()
+        state = await _settled(stage)
+        await _until(stage.reason)
+    [stopped] = [entry for entry in logs if entry["event"] == "cloud115 repack stopped"]
+    assert (stopped["log_level"], stopped["reason"], stopped["detail"]) == ("warning", "login_lost", "登录失效")
     assert (state.stopped, state.error) == (Cloud115PauseReason.LOGIN_LOST, "登录失效")
     await _until(stage.reason)  # 告警在记完状态之后才挂
     assert load_session(stage.data_dir) is None and stage.reason() == Cloud115PauseReason.LOGIN_LOST

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
+from structlog.testing import capture_logs
 
 from amane.cloud115.api import LoginLost
 from amane.cloud115.jobs.records import JobContext, JobTrouble, JobWaits
 from amane.cloud115.session_store import load_session
+from amane.cloud115.stops import Cloud115PauseReason, local_limit
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 
 from .bench import until
@@ -205,3 +209,71 @@ async def test_a_canceled_discard_is_not_queued_again_until_discarded_anew(film:
     await asyncio.sleep(0.05)
 
     assert await bench.repo.cloud115_job_counts() == {Cloud115JobStatus.CANCELED: 1}
+
+
+async def test_stopping_by_itself_is_logged_once(bench: JobBench, work: Work) -> None:
+    work.errors["ABC-001"] = [LoginLost("登录过期")]
+    job = await _add(bench, "ABC-001")
+
+    with capture_logs() as logs:
+        await bench.settled(job)
+        await asyncio.sleep(0.1)  # 停着的几轮不再记
+
+    [stopped] = [entry for entry in logs if entry["event"] == "cloud115 transfers stopped"]
+    assert (stopped["log_level"], stopped["reason"], stopped["detail"]) == ("warning", "login_lost", "登录过期")
+
+
+async def test_nothing_is_logged_when_the_user_already_paused(bench: JobBench) -> None:
+    await bench.service.pause()
+
+    with capture_logs() as logs:
+        await bench.service._stop(Cloud115PauseReason.FAILED, "x")
+
+    assert logs == []
+
+
+async def test_a_busy_file_only_delays_its_own_job(bench: JobBench, work: Work) -> None:
+    work.errors["ABC-001"] = [PermissionError(13, "拒绝访问", "占着的.mp4")]
+    job = await _add(bench, "ABC-001")
+    other = await _add(bench, "ABC-002")
+
+    job = await bench.settled(job)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.WAITING, Cloud115JobProblem.NO_FOLDER)
+    assert "占着的.mp4" in (job.detail or "") and job.wait_until is not None
+    assert (await bench.settled(other)).status == Cloud115JobStatus.DONE
+    assert not (await bench.repo.cloud115_job_state()).paused
+
+
+async def test_a_file_that_stays_blocked_becomes_a_problem(bench: JobBench, work: Work) -> None:
+    work.errors["ABC-001"] = [PermissionError(13, "拒绝访问", "占着的.mp4") for _ in range(2)]
+    job = await bench.settled(await _add(bench, "ABC-001"))
+    assert job.id is not None and job.status == Cloud115JobStatus.WAITING
+    long_ago = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    await bench.repo.cloud115_change_job(job.id, plan={**job.plan, "blocked_since": long_ago})
+
+    assert await bench.service.retry(job.id)
+    job = await bench.settled(job)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.NO_FOLDER)
+    assert job.plan["blocked_since"] is None  # 用户处理完点重试, 时限从头算
+    assert not list(bench.data_dir.rglob("半截"))
+
+
+async def test_files_vanishing_while_counting_space_are_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "amane-transfer"
+    work.mkdir()
+    (work / "gone").write_bytes(b"1")
+    real = Path.is_file
+
+    def vanishing(path: Path) -> bool:
+        found = real(path)
+        if path.name == "gone":
+            path.unlink()
+        return found
+
+    monkeypatch.setattr(Path, "is_file", vanishing)
+
+    assert local_limit(work, 100) == 100
