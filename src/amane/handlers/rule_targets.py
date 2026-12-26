@@ -15,6 +15,7 @@ from ..aggregate.identity import is_legacy_mark
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender
+from ..lineage.recompute import RESULTS
 from ..lineage.store import VALUES
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from .conflict_rules import load_actor_identity
@@ -125,6 +126,16 @@ async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
+async def _stuck_identity_marks(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行重算结果因「快照身份标记仍没改」挂着「有差异」的片 (``recompute_settle.unresolved_reasons`` 写的备注)."""
+    conn = await lineage.connection()
+    async with conn.execute(
+        f"SELECT DISTINCT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND status = 'differs' "
+        "AND instr(note, '快照身份标记仍没改') > 0"
+    ) as cursor:
+        return {int(metadata_id) for (metadata_id,) in await cursor.fetchall()}
+
+
 async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki", "avwiki_perfect"], OLD_FILM_LIST_CAP))
 
@@ -139,6 +150,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "weak-cast": _weak_casts_asked,
     "duga-compare": _duga_compared,
     "legacy-identity-marks": _legacy_marked_films,
+    "identity-marks-cleared": _stuck_identity_marks,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,

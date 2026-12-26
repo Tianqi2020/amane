@@ -14,6 +14,7 @@ from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, 
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, movie_targets
 from amane.lineage import append_only as ao
+from amane.lineage import recompute
 from amane.lineage.rows import value_row
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
@@ -193,6 +194,23 @@ async def test_only_films_with_marks_lacking_a_reason_are_recomputed(
     await film("ZZT-035", state="disputed")
     await film("ZZT-036")
     assert await movie_targets(["legacy-identity-marks"], repo, lineage, sources) == {excluded, held}
+
+
+@pytest.mark.asyncio
+async def test_only_rows_stuck_on_identity_marks_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    for metadata_id, status, note in (
+        (1, "differs", "采用后快照身份标记仍没改: avbase"),
+        (2, "differs", "采用后仍是原值: title"),
+        (3, "same", "采用后快照身份标记仍没改: avbase"),
+    ):
+        row = recompute.result_row(
+            run_id="r", metadata_id=metadata_id, number=f"ZZT-04{metadata_id}", variant="", status=status
+        )
+        await recompute.save_results(lineage, [row], note=note)
+    assert await movie_targets(["identity-marks-cleared"], repo, lineage, sources) == {1}
 
 
 @pytest.mark.asyncio

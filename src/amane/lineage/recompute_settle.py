@@ -6,7 +6,7 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ..aggregate.identity import is_nfo_tainted_mark
+from ..aggregate.identity import is_legacy_mark, is_nfo_tainted_mark
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from . import append_only as ao
 from .recompute import NOT_COMPARED_FIELDS, RESULTS, save_results, stored_values, unpack_detail
@@ -24,6 +24,7 @@ _CHECKABLE_REASONS = (  # ``unresolved_reasons`` 核对得了的明细键
     "stale_hashes",
     "unmask_missing",
     "identity_marks",
+    "identity_marks_cleared",
     "voided_witness_marks",
 )
 
@@ -101,12 +102,17 @@ def unresolved_reasons(
         left.append(f"打码处仍没有还原记录: {'、'.join(fields)}")
     raw = metadata.raw or {}
     voided = set(detail.get("voided_witness_marks") or ())
+    cleared = set(detail.get("identity_marks_cleared") or ())  # (fork)
     marks: list[str] = []
     for key in sorted(voided | set(detail.get("identity_marks") or ())):
         snap = raw.get(key)
         if not isinstance(snap, Mapping):
             continue
         mark = snap.get(IDENTITY_MARK)
+        if key in cleared:  # (fork) 要做的是去掉旧标记
+            if is_legacy_mark(mark):
+                marks.append(key)
+            continue
         if (isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark)) or (
             mark is None and key not in voided and STALE_MARK in snap  # 该打的排除标记没写进库
         ):
