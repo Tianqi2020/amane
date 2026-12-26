@@ -337,6 +337,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         reparse=("sougouwiki",),
         refetch=("sougouwiki",),
         affected_only=True,
+        note="旧快照没解析过作品表的共演者、也多半没存原页; 只补取用得上的演员, 约 60 次请求",
     ),
     RuleChange(
         id="actor-alias-page-fill",
