@@ -2,7 +2,7 @@
 
 先读已留存的网页, 再按设置联网补查, 被站点挡住时照常用已有的数据重算. 只写 ``compilations.db``、主库的结果表与影片标签, 不动文件;
 找到 DUGA 大封面的影片另排「只重做图片」.
-系列清单里缺日文标题的作品也在这里补 (``series_titles.py``), 不随合集判定.
+系列清单里缺日文标题的作品也在这里补 (片库、avbase、javbus) (``series_titles.py``), 不随合集判定.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from ..compilation.judge import signature_with_rules
 from ..compilation.lookup import (
     LookupReport,
     plan_cover_lookups,
+    plan_javbus_lookups,
     plan_lookups,
     plan_title_lookups,
     run_lookups,
@@ -36,7 +37,7 @@ from .hot_source import HotSource
 from .models import CompilationSyncPayload, CompilationSyncResult, ScrapePart, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .series_classify import SeriesKindClassifier
-from .series_titles import fill_series_titles
+from .series_titles import fetch_javbus_titles, fill_series_titles
 
 if TYPE_CHECKING:
     from ..compilation.avbase import AvbaseWork
@@ -121,7 +122,8 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             if payload.online and cfg.lookup:
                 report = await self._look_up(store, library, cfg.lookup_requests, films, untitled)
                 if report.works:
-                    await self._fill_titles(store)
+                    untitled = await self._fill_titles(store)
+                await self._ask_javbus(store, report, cfg.lookup_requests, untitled)
             await self.report_progress(0, 1, "重算合集")
             stats = await self._recompute(store, library, lookup=cfg.lookup)
             await store.set_state(LAST_RUN, now_iso())
@@ -155,6 +157,36 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         gaps = [g.work.number for g in await self._repo.list_series_title_gaps()]
         held = await self._repo.marked_numbers(gaps)
         return await fill_series_titles(self._repo, works, self._classifier, held)
+
+    async def _ask_javbus(
+        self, store: CompilationStore, report: LookupReport, limit: int, untitled: Sequence[str]
+    ) -> None:
+        """(fork) avbase 问过仍缺日文标题的番号问 javbus, 用 avbase 剩下的请求额度; avbase 被挡住时照常."""
+        works, looked_up = await store.load_works(), await store.lookups()
+        numbers = plan_javbus_lookups(untitled, works, looked_up, now=datetime.now(UTC))
+        if not numbers:
+            return
+        crawler = await self._factory.get(str(SiteName.JAVBUS))
+        if not isinstance(crawler, Crawler):
+            return
+
+        async def progress(done: int) -> None:
+            await self.report_progress(done, len(numbers), "查 javbus 系列标题")
+
+        part = await fetch_javbus_titles(
+            self._repo,
+            crawler,
+            store,
+            numbers,
+            self._classifier,
+            limit=limit - report.requests,
+            on_request=progress,
+        )
+        report.requests += part.requests
+        report.pending += part.pending  # 额度不够或被挡住时, 后台循环隔一阵接着查
+        report.stopped = report.stopped or part.stopped
+        if part.stopped is not None:
+            logger.warning("javbus title lookup stopped", reason=part.stopped, requests=part.requests)
 
     async def _read_archive(self, store: CompilationStore) -> int:
         if self._sources_store is None or self._raw_page_store is None:

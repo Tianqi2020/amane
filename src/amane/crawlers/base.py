@@ -190,6 +190,10 @@ class CrawlerProfile:
     # 该站点已知被 Cloudflare 质询挡住: ``use_browser=auto`` 时一开始就走浏览器 / solver, 不先直连试探 (白费一次
     # 403 加请求). 来源配了 cookie 时仍先直连, 导入的 cf_clearance 可能让直连放行. 见 ``HttpClient.for_source``.
     needs_browser: bool = False
+    # (fork) 取页只用 solver 后端 (``network.browser.solver_url``), 不用本机浏览器引擎, 不进角落小窗, 不退回普通直连: 全局与站点的
+    # 后端顺序都压不过; solver 没配置时抛 ``SourceError`` 不发请求, 取页失败同样抛错. 过盾拿到的 clearance 按 solver 后端原有机制直连
+    # 复用 (与 JavLibrary 相同), 图片直接下载. ``HttpClient`` 的直接请求方法对这类来源一律拒绝. 见 ``HttpClient.for_source``.
+    solver_only: bool = False
     # 库里已有该站快照且记着详情页地址时, 直接请求详情页 (跳过搜索, 一部片 1 次请求); 404 或番号对不上再退回搜索. 见 ``Crawler._fetch_known``.
     reuse_known_url: bool = False
     # 连通性探测的路径 (相对 base_url, 如 ``/top/``); 空 = 探首页. 首页是年龄确认页 (无对应 cookie 可预置) 而内容页直接可取的站声明它, 否则探测把可用的站报成「年龄验证拦截」. (fork)

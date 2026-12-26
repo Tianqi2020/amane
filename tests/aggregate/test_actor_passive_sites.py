@@ -1,4 +1,4 @@
-"""(fork) 只接受核对的站 (``PASSIVE_SITES``: tmdb): 不替别的页面作证, 不左右生日."""
+"""(fork) 只接受核对的站 (``PASSIVE_SITES``: tmdb, xslist): 不替别的页面作证, 不左右生日."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from amane.aggregate.actor_identity import (
 from amane.crawlers.actor import ActorMetadata
 
 _NAME = "山田花子"
-_ORDER = ["minnano", "javdb", "av_league", "tmdb"]
+_ORDER = ["minnano", "javdb", "av_league", "tmdb", "xslist"]
+_PASSIVE = ["tmdb", "xslist"]
 
 
 def _page(name: str = _NAME, birthday: str | None = None, **fields: object) -> ActorMetadata:
@@ -37,24 +38,28 @@ def _resolve(results: Mapping[str, ActorMetadata | None], **kwargs: object):
     ],
     ids=["不给别的站凑多数", "别的站都没写", "只有它", "库里已有"],
 )
+@pytest.mark.parametrize("site", _PASSIVE)
 def test_birthday_only_counts_when_nobody_else_has_one(
-    others: dict[str, str | None], library: str | None, expected: tuple[str | None, str | None]
+    site: str, others: dict[str, str | None], library: str | None, expected: tuple[str | None, str | None]
 ) -> None:
-    results: dict[str, ActorMetadata | None] = {site: _page(birthday=day, height=160) for site, day in others.items()}
-    results["tmdb"] = _page(birthday="1991-03-04", overview="经历。")
+    results: dict[str, ActorMetadata | None] = {s: _page(birthday=day, height=160) for s, day in others.items()}
+    results[site] = _page(birthday="1991-03-04", overview="经历。")
+    if expected[1] == "tmdb":
+        expected = (expected[0], site)
     stored = {"birthday": LibraryValue(library, "minnano")} if library else None
     resolution = _resolve(results, stored=stored)
     merged = merge_actor_checked(results, resolution, profile_sites=_ORDER, image_sites=[])
     assert (merged.birthday, merged.field_sources.get("birthday")) == expected
     assert resolution.conflicts == []
-    assert merged.overview == "经历。" and merged.raw["tmdb"]["birthday"] == "1991-03-04"
+    assert merged.overview == "经历。" and merged.raw[site]["birthday"] == "1991-03-04"
 
 
 @pytest.mark.parametrize("passive", [True, False])
-def test_it_neither_vouches_for_nor_displaces_another_page(passive: bool) -> None:
-    """另一个站的页面主名只有 tmdb 提到 (或 tmdb 什么也没提): 判定与没有 tmdb 时相同."""
+@pytest.mark.parametrize("site", _PASSIVE)
+def test_it_neither_vouches_for_nor_displaces_another_page(site: str, passive: bool) -> None:
+    """另一个站的页面主名只有只接受核对的站提到 (或它什么也没提): 判定与没有它时相同."""
     other = _page("別名良子", "1985-05-05")
-    tmdb = _page(aliases=["別名良子"] if passive else [], overview="经历。")
-    alone, both = _resolve({"javdb": other}), _resolve({"javdb": other, "tmdb": tmdb})
+    page = _page(aliases=["別名良子"] if passive else [], overview="经历。")
+    alone, both = _resolve({"javdb": other}), _resolve({"javdb": other, site: page})
     assert both.status["javdb"] is alone.status["javdb"]
-    assert both.status["tmdb"] is SiteStatus.ACCEPTED
+    assert both.status[site] is SiteStatus.ACCEPTED

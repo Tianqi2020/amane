@@ -16,7 +16,7 @@ from amane.parsing import ContentType
 def test_old_saved_profile_sites_get_new_default_sites_once() -> None:
     hot = HotSettings.load_lenient({"actor_scraping": {"profile_sites": ["minnano", "javdb"]}})
     sites = [str(s) for s in hot.actor_scraping.profile_sites]
-    assert "av_league" in sites and "wikidata" in sites and sites[:1] == ["minnano"]
+    assert "av_league" in sites and "wikidata" in sites and "xslist" in sites and sites[:1] == ["minnano"]
     # 已见过的默认站用户删掉后不再加回
     seen = [str(s) for s in hot.actor_scraping.profile_sites_seen]
     again = HotSettings.load_lenient(
@@ -101,3 +101,10 @@ def test_category_keys_and_studio_sites_in_saved_tiers_do_not_warn_and_unknown_w
     with structlog.testing.capture_logs() as logs:
         HotSettings.load_lenient({"actor_scraping": {"birthday_source_tiers": {"nope": "low", "nope2": "low"}}})
     assert [e["site"] for e in logs if "birthday_source_tiers" in e["event"]] == ["nope2"]
+
+
+def test_xslist_defaults_to_solver_backend_and_old_entries_get_it() -> None:  # (fork)
+    assert [str(b) for b in HotSettings().scraping.site_config["xslist"].browser_backend] == ["solver"]
+    old = HotSettings.load_lenient({"scraping": {"site_config": {"xslist": {"rate_limit": 1.0}}}})
+    entry = old.scraping.site_config["xslist"]
+    assert [str(b) for b in entry.browser_backend] == ["solver"] and entry.rate_limit == 1.0
