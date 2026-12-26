@@ -19,6 +19,7 @@ from amane.db.models import (
     TaskType,
 )
 from amane.db.orphan_requests import request_orphan_sweep, take_orphan_sweep_request
+from amane.db.repos import OrphanCleanupBusy
 from amane.db.repository import Repository
 from amane.scheduler.orphan_sweep import DAILY_SECONDS, OrphanSweep, request_on_groups
 
@@ -108,12 +109,21 @@ async def test_runs_daily_or_on_request(repo: Repository, tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_waits_while_tasks_are_queued(repo: Repository, tmp_path: Path) -> None:
+async def test_waits_only_for_tasks_that_change_references(repo: Repository, tmp_path: Path) -> None:
     await _add(repo, Studio(name="甲"))
-    await repo.create_task(TaskType.CLEANUP, {})
-    sweep = _sweep(repo, tmp_path, _Clock())
-    assert await sweep.tick() == 0
-    assert await _names(repo, Studio) == {"甲"}
+    await repo.create_task(TaskType.CLEANUP, {})  # 不改引用: 不挡
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 1
+    await _add(repo, Studio(name="乙"))
+    await repo.create_task(TaskType.ORGANIZE, {})
+    held = _sweep(repo, tmp_path, _Clock())
+    held._held_types = lambda: {TaskType.ORGANIZE}
+    assert await held.tick() == 1  # 扣住的排队任务不挡
+    await _add(repo, Studio(name="丙"))
+    await repo.create_task(TaskType.SCRAPE, {})
+    assert await _sweep(repo, tmp_path, _Clock()).tick() == 0
+    assert await _names(repo, Studio) == {"丙"}
+    with pytest.raises(OrphanCleanupBusy):  # 事务内同样复查
+        await repo.delete_orphan_facets(blocking={TaskType.SCRAPE}, held=set())
 
 
 @pytest.mark.asyncio(loop_scope="function")
