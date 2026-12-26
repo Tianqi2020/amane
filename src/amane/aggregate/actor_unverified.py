@@ -24,12 +24,15 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import unicodedata
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
 from ..crawlers.actor import ActorMetadata
 from ..parsing.alias_clean import clean_actor_aliases
+from ..utils.jp_variants import to_standard
+from ..utils.name_key import match_key
 from .actor_dup import normalize_id
 from .actor_identity import (
     PAGE_ID_OWNER,
@@ -50,6 +53,7 @@ from .actor_identity import (
     source_group,
 )
 from .birthday_precision import PlaceholderTable
+from .identity import norm_person_name
 from .name_strength import is_generic_name
 from .page_claims import own_page_ids
 
@@ -78,6 +82,10 @@ class ChainKind(StrEnum):
     FILMS = "films"
 
 
+GENERIC_CHAIN = "generic_chain"
+"""(Q277) 身份记录 detail 的键 (值是页面主名): 页面只凭作品表链挂在通用展示名下、认不得 (``unbacked_generic_chain``)."""
+
+
 @dataclass(frozen=True)
 class Proof:
     kind: ChainKind
@@ -87,6 +95,8 @@ class Proof:
     """作品相同的太少、又没有旁证: 不采用, 留待审."""
     thin: bool = False
     """认得下, 但相同的不到 ``MIN_CORROBORATED`` 部: 不用来撤别人的外部编号."""
+    generic: bool = False
+    """(Q277) 作品表链够数, 但按 ``unbacked_generic_chain`` 认不得: 页面带来的别名要撤 (``GENERIC_CHAIN``)."""
 
 
 def _films(page: ActorMetadata) -> set[str]:
@@ -113,6 +123,31 @@ def other_owner_birthday(
     return next((day for day in days if is_other_birthday(meta.birthday, day)), None)
 
 
+def _kana_folded(keys: Iterable[str]) -> set[str]:
+    """片假名 / 平假名、异体字归一: ``ナオミ`` 与 ``なおみ`` 是同一个名字的两种写法. 带括号后缀的不归一 (归一会去掉括号, ``かな(熟女)``
+    就成了 ``かな``); 归一后为空的 (没有汉字、假名、拉丁字母) 不算名字."""
+    folded = (
+        k if "(" in unicodedata.normalize("NFKC", k) else match_key(norm_person_name(to_standard(k))) for k in keys
+    )
+    return {k for k in folded if k}
+
+
+def unbacked_generic_chain(
+    meta: ActorMetadata,
+    display_name: str,
+    numbers: Collection[str],
+    others: Iterable[ActorMetadata],
+) -> bool:
+    """(Q277) 只凭作品表链认不得的页面: 她的展示名是通用名, 页面主名不是别的已认页面 (``others``) 写过的任何名字, 页面与库里她的影片
+    (``numbers``) 零重合, 生日也没有对上的 —— 页面列着展示名多半只是另一个同样叫过这个名字的人."""
+    if not is_generic_name(display_name) or _films(meta) & set(numbers):
+        return False
+    others = list(others)
+    hers = _kana_folded({identity_key(display_name)}.union(*(_written_names(page) for page in others)))
+    mains = _kana_folded(identity_key(n) for n in (meta.name, meta.current_name) if n)
+    return not mains & hers and not (meta.birthday and any(m.birthday == meta.birthday for m in others))
+
+
 def chain_evidence(
     site: str,
     meta: ActorMetadata,
@@ -125,6 +160,24 @@ def chain_evidence(
 ) -> Proof | None:
     """经她别的核对通过的页面 (``verified``: 站 -> 快照) 证明 ``meta`` 这一页就是她 (规则 2、3).
     ``adopted`` 是她已采用的页面 (含核对通过的), ``shared`` 是合集番号."""
+    proof = _chain_proof(site, meta, verified, refs, display_name, adopted=adopted, shared=shared)
+    if proof is not None and proof.kind is ChainKind.FILMS and not proof.weak:  # (Q277)
+        others = [m for s, m in {**(adopted or {}), **verified}.items() if s != site]
+        if unbacked_generic_chain(meta, display_name, refs.numbers, others):
+            return dataclasses.replace(proof, weak=True, generic=True)
+    return proof
+
+
+def _chain_proof(
+    site: str,
+    meta: ActorMetadata,
+    verified: Mapping[str, ActorMetadata],
+    refs: FilmRefs,
+    display_name: str,
+    *,
+    adopted: Mapping[str, ActorMetadata] | None,
+    shared: Collection[str],
+) -> Proof | None:
     accepted = {s: m for s, m in {**(adopted or {}), **verified}.items() if s != site and s not in NAME_KEYED_SITES}
     listed = _films(meta) - refs.unproven
     numbers = listed - set(shared)
@@ -230,6 +283,36 @@ def verified_pages(res: Resolution, present: Mapping[str, ActorMetadata]) -> dic
     }
 
 
+def _demote_generic_releases(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    refs: FilmRefs | Mapping[str, FilmRefs],
+    display_name: str,
+) -> None:
+    """(Q277) 靠跨站作品号重合放行 (``detail.cross_site_with``) 的页面同样只是「作品表和别的页面重合」: 按 ``unbacked_generic_chain``
+    认不得的退回没有证据, 记 ``GENERIC_CHAIN``. 旁证只看直接核对通过 (不是放行来的) 的页面与主名就是展示名的页面."""
+    own = identity_key(display_name or "")
+    released = {s for s, a in res.assessments.items() if a.detail.get("cross_site_with")}
+    backing = {s: m for s, m in verified_pages(res, present).items() if s not in released}
+    for site, meta in present.items():
+        kept = res.assessments[site].evidence is not Evidence.FOREIGN and site not in res.status
+        if kept and meta.name and identity_key(meta.name) == own:
+            backing[site] = meta
+    for site in sorted(released):
+        a = res.assessments[site]
+        if a.evidence is not Evidence.CONFIRMED or site in res.status:
+            continue
+        others = [m for s, m in backing.items() if s != site]
+        site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
+        if others and unbacked_generic_chain(present[site], display_name, site_refs.numbers, others):
+            res.assessments[site] = dataclasses.replace(
+                a,
+                evidence=Evidence.NONE,
+                reason=f"{a.reason}; 但展示名是通用名, 页面主名别的页面没写过、与库里影片零重合、生日对不上: 不认",
+                detail={**a.detail, "chain_weak": True, GENERIC_CHAIN: present[site].name},
+            )
+
+
 def apply_chain(
     res: Resolution,
     present: Mapping[str, ActorMetadata],
@@ -239,6 +322,7 @@ def apply_chain(
     placeholders: PlaceholderTable | None = None,
 ) -> None:
     """页面主名不是展示名、没有作品证据的页面, 经直接核对通过的页面能证明是她的, 记为作品核对通过 (只认直接核对通过的一层, 不层层传递)."""
+    _demote_generic_releases(res, present, refs, display_name)  # (Q277) 先撤, 它们不能替别的页面作证
     verified = verified_pages(res, present)
     own = identity_key(display_name or "")
     adopted = dict(verified)
@@ -283,7 +367,8 @@ def apply_chain(
                 detail={**a.detail, PAGE_ID_OWNER: True},
             )
         elif proof is not None and proof.weak:  # 不采用, 记下来: 结案那一步跳过它, 留给人看
-            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, "chain_weak": True})
+            mark = {GENERIC_CHAIN: meta.name} if proof.generic else {}
+            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, "chain_weak": True, **mark})
         elif proof is not None:
             res.assessments[site] = dataclasses.replace(
                 a,
@@ -291,7 +376,11 @@ def apply_chain(
                 common=max(a.common, proof.common),
                 reason=proof.reason,
                 counter=False,
-                detail={**a.detail, "chain": str(proof.kind), **({"chain_thin": True} if proof.thin else {})},
+                detail={
+                    **{k: v for k, v in a.detail.items() if k != GENERIC_CHAIN},
+                    "chain": str(proof.kind),
+                    **({"chain_thin": True} if proof.thin else {}),
+                },
             )
 
 

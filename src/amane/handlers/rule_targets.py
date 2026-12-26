@@ -11,7 +11,9 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_identity import (
+    PAGE_MIXED,
     PASSIVE_SITES,
+    ZERO_OVERLAP,
     Evidence,
     SiteStatus,
     backed_birthdays,
@@ -20,7 +22,7 @@ from ..aggregate.actor_identity import (
     is_unnamed_page,
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
-from ..aggregate.actor_unverified import ChainKind, other_owner_birthday
+from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.birthday_precision import table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
@@ -29,6 +31,7 @@ from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import is_legacy_mark
+from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
@@ -500,6 +503,67 @@ async def _namesake_merge_and_label_alias(repo: Repository, actor_ids: Sequence[
     return found
 
 
+async def _later_credit_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) avbase 页还有别的名字的: 按原页重解析出原创作品后定名规则可能改名."""
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        actor = await repo.get_actor(actor_id)
+        if actor is None:
+            continue
+        try:
+            avbase = ActorMetadata.model_validate((actor.raw or {}).get(SiteName.AVBASE.value))
+        except ValueError:
+            continue
+        if may_have_newer_name(avbase, actor.name):
+            found.add(actor_id)
+    return found
+
+
+async def _generic_name_chains(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(Q277) 通用展示名的演员靠作品表链或跨站作品号重合认下、与库里影片零重合、名字与生日都对不上的页面."""
+    wanted = set(actor_ids)
+    records: dict[int, dict[str, tuple[str, Mapping[str, object]]]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            records.setdefault(row.actor_id, {})[row.site] = (row.evidence, row.detail or {})
+    found: set[int] = set()
+    for actor_id, sites in records.items():
+        chained = [
+            s
+            for s, (_, d) in sites.items()
+            if (d.get("chain") == ChainKind.FILMS and d.get(ZERO_OVERLAP))
+            or (d.get("cross_site_with") and not d.get("matched_numbers"))
+        ]
+        if not chained or (actor := await repo.get_actor(actor_id)) is None:
+            continue
+        pages: dict[str, ActorMetadata] = {}
+        for site in sites:
+            try:
+                pages[site] = ActorMetadata.model_validate((actor.raw or {}).get(site))
+            except ValueError:
+                continue
+        own = identity_key(actor.name)
+        for site in chained:
+            # 与 ``apply_chain`` 同一口径: 直接核对通过的 (经链认下的、混了别人作品的不算), 加主名就是展示名的
+            others = [
+                m
+                for s, m in pages.items()
+                if s != site
+                and (
+                    (
+                        sites[s][0] == Evidence.CONFIRMED
+                        and not sites[s][1].get("chain")
+                        and not sites[s][1].get("cross_site_with")
+                        and not sites[s][1].get(PAGE_MIXED)
+                    )
+                    or (sites[s][0] != Evidence.FOREIGN and m.name and identity_key(m.name) == own)
+                )
+            ]
+            if site in pages and unbacked_generic_chain(pages[site], actor.name, (), others):
+                found.add(actor_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -528,6 +592,8 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-whole-measurement-set": _pieced_measurements,
     "actor-page-id-owner": _page_id_owners,
     "actor-namesake-merge": _namesake_merge_and_label_alias,
+    "actor-original-credit": _later_credit_names,
+    "actor-generic-chain": _generic_name_chains,
 }
 
 

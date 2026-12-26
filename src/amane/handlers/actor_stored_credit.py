@@ -30,5 +30,6 @@ async def refresh_stored_credit(results: MutableMapping[SiteName, ActorMetadata 
                 "current_name": credit.name,
                 "current_name_basis": credit.basis,
                 "credited_names": dict(credit.credited),
+                "original_credits": dict(credit.originals),
             }
         )

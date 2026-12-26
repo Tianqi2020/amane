@@ -107,6 +107,7 @@ def build_metadata(
         current_name=credit.name if credit is not None else None,
         current_name_basis=credit.basis if credit is not None else None,
         credited_names=dict(credit.credited) if credit is not None else {},
+        original_credits=dict(credit.originals) if credit is not None else {},
     )
 
 
