@@ -180,6 +180,21 @@ class UnmaskRepoMixin(RepositoryMixinBase):
             )
             return list(rows.all())
 
+    async def list_voided_unmask(self, field: MetadataField, metadata_id: int | None = None) -> dict[int, list[str]]:
+        """(fork) 已被取代的还原记录里的还原结果: 条目 id -> 还原后的文本 (旧的在前)."""
+        statement = (
+            select(UnmaskRecord.metadata_id, UnmaskRecord.restored)
+            .where(col(UnmaskRecord.superseded_at).is_not(None), col(UnmaskRecord.field) == field)
+            .order_by(col(UnmaskRecord.id))
+        )
+        if metadata_id is not None:
+            statement = statement.where(col(UnmaskRecord.metadata_id) == metadata_id)
+        found: dict[int, list[str]] = {}
+        async with self._session() as session:
+            for film, restored in (await session.exec(statement)).all():
+                found.setdefault(film, []).append(restored)
+        return found
+
     async def get_unmask_record(self, record_id: int) -> UnmaskRecord | None:
         async with self._session() as session:
             return await session.get(UnmaskRecord, record_id)

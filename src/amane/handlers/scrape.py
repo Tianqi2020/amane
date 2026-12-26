@@ -158,6 +158,7 @@ from ..lineage.recompute import keep_for_model
 from ..lineage.recompute_settle import settle_adopted  # (fork)
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
+from ..lineage.translation_link import made_from_voided_text  # (fork)
 from ..llm import offline
 from ..llm.cache import BASIS_RANK, BASIS_UNKNOWN, basis_rank
 from ..llm.failures import (
@@ -1216,6 +1217,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     prior_plots=_prior_plots(prior),
                     source_plot=_source_plot(prior),
                     plot_records=_plot_records(prior_records),
+                    voided_plots=await self._voided_plots(prior),  # (fork)
                     retried=payload.translation_retry,  # (fork)
                     skip=unwritten,
                 )
@@ -1861,7 +1863,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         await self._sync_rule_reviews(meta, result, held_by_lock, {*preserved_by_scope, *adopt_kept}, scope)
         if payload.offline and payload.no_organize and sb is None and meta.id is not None:  # (fork) 采用重算结果
-            await self._settle_recompute(meta.id)
+            # 图片没重新核对过的 (范围不含图片) 传 None: 说不清要不要重做, 照旧记着
+            await self._settle_recompute(meta.id, images_queued=set(image_drifted) if scope.images else None)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``).
@@ -2927,7 +2930,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ):
                 entry["status"] = str(CostarStatus.ADOPTED)
 
-    async def _settle_recompute(self, metadata_id: int, *, images_redone: bool = False) -> None:
+    async def _settle_recompute(
+        self, metadata_id: int, *, images_redone: bool = False, images_queued: Collection[str] | None = None
+    ) -> None:
         """(fork) 这部片的「重算有差异」记成现在的实情; 第二层写不进只记日志."""
         try:
             stored = await self._repo.get_metadata(metadata_id)
@@ -2945,6 +2950,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 stale_hashes=None if sources is None else await _stale_hashes(self._repo, stored, sources),
                 unmask_records={str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)},
                 images_redone=images_redone,
+                images_queued=images_queued,
             )
         except Exception:
             current().exception("recompute result not settled", metadata_id=metadata_id)
@@ -3632,6 +3638,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         prior_plots: Sequence[str] = (),
         source_plot: str | None = None,
         plot_records: Mapping[str, PriorTranslation] | None = None,
+        voided_plots: Sequence[str] = (),
         retried: int = 0,
         skip: Collection[str] = (),
     ) -> list[str]:
@@ -3690,6 +3697,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 plot_source=plot_source,
                 source_plot=source_plot,
                 plot_records=plot_records or {},
+                voided_plots=voided_plots,
             ):
                 assert existing_plot is not None
                 current().info(
@@ -3709,6 +3717,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and plot_source
                 and plot_source != NFO_SOURCE
                 and target is not None
+                and not _plot_made_from_voided(existing_plot, metadata.plot, voided_plots, plot_records or {}, terms)
                 and self._usable_existing_plot(cleaned, target, terms)
                 and not is_garbled(cleaned)
                 and not is_translation_refusal(cleaned)
@@ -3859,6 +3868,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         plot_source: str | None,
         source_plot: str | None,
         plot_records: Mapping[str, PriorTranslation],
+        voided_plots: Sequence[str] = (),
     ) -> bool:
         """原文没变时, 译文缓存 / 第二层里的译文等级不高于库里已有译文的, 不覆盖它 (离线重算与在线都一样).
 
@@ -3866,6 +3876,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         来源站快照里的原文一致 (``source_plot``; 别的站、旧 NFO 的原文不算), 或第二层有这份原文 (送翻译写法的哈希) 的译文记录 (``plot_records``);
         翻译这份原文会沿用的已有译文等级 (``known_translation_rank``) 低于库里译文的等级 (``_existing_plot_rank``: 只认输出就是库里简介、或输入就是
         当前原文的那条记录), 同级时只有缓存里的不覆盖 (第二层记录照旧采用).
+
+        (fork) 打码还原改正后, 送翻译的文本也算原文: 能证明库里译文是按作废的还原文本 (``voided_plots``) 译的就不保留
+        (``lineage/translation_link.made_from_voided_text``).
 
         所以库里保留下来的若是错译文, 只有不用译文缓存重刮 (``use_cache`` 为假) 才会换掉.
         """
@@ -3893,6 +3906,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         input_hash = hashlib.sha256(guarded.text.strip().encode("utf-8")).hexdigest()
         if not (source_plot is not None and plot == source_plot.strip()) and input_hash not in plot_records:
             return False  # 原文变了 (或说不清没变): 不保留库里的译文
+        if _plot_made_from_voided(existing_plot, plot, voided_plots, plot_records, terms):
+            return False
         known = await translator.known_translation_rank(guarded.text, target, MetadataField.PLOT, glossary=glossary)
         if known is None:
             return False
@@ -3904,6 +3919,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             known.translated_at, _existing_plot_translated_at(plot_records, existing_plot, input_hash, guarded.restore)
         )
         return known.rank < existing_rank or (known.rank == existing_rank and not known.from_record and not newer)
+
+    async def _voided_plots(self, prior: Metadata | None) -> list[str]:
+        """(fork) 这部片简介还原记录里已作废的还原结果."""
+        if prior is None or prior.id is None:
+            return []
+        return (await self._repo.list_voided_unmask(MetadataField.PLOT, prior.id)).get(prior.id, [])
 
     @staticmethod
     async def _record_materialized(meta: Metadata, inputs: str, covers: str | None) -> None:
@@ -4335,6 +4356,19 @@ async def pick_bound_file(repo: Repository, files: Iterable[MediaFile]) -> Media
 def _plot_records(prior_records: Mapping[tuple[str, str], PriorTranslation]) -> dict[str, PriorTranslation]:
     """第二层里这部片简介的现行译文记录: 送翻译写法的哈希 -> 记录."""
     return {sha: rec for (name, sha), rec in prior_records.items() if name == str(MetadataField.PLOT)}
+
+
+def _plot_made_from_voided(
+    existing_plot: str | None,
+    plot: str | None,
+    voided: Sequence[str],
+    plot_records: Mapping[str, PriorTranslation],
+    terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
+) -> bool:
+    if not existing_plot or not plot or not voided:
+        return False
+    outputs = {sha: rec.output for sha, rec in plot_records.items()}
+    return made_from_voided_text(existing_plot, plot, voided, outputs, terms[0], terms[1])
 
 
 def _existing_plot_records(

@@ -16,6 +16,7 @@ from ...aggregate.special_edition import COMPILATION_TAG, is_compilation
 from ...compilation.kinds import TAG_LEVELS, CompilationKind, LinkBasis, LinkLevel
 from ...compilation.models import USER_ONLY, CompilationFilm, Judgment, Link, UserEdit, summarize
 from ...compilation.numbers import number_key
+from ...crawlers.series_kinds import is_bonus_disc_pack
 from ...enums import MetadataField
 from ..compilation_models import CompilationEdit, CompilationLink, MovieCompilation
 from ..models import Metadata, MetadataTag, Resource, Tag
@@ -327,8 +328,19 @@ async def _refresh_summary(session: AsyncSession, film: Metadata) -> None:
         await session.delete(row)
         await session.flush()
     refused = all(link.removed for link in links)
-    if not refused or is_compilation(film.title, film.runtime):
+    # (fork) 附赠总集编碟的两碟装只有用户确认过收录时才算合集 (同 ``judge``)
+    bonus = is_bonus_disc_pack(_original_title(film)) and not any(
+        LinkBasis.USER in link.bases and not link.removed for link in links
+    )
+    if not bonus and (not refused or is_compilation(film.title, film.runtime)):
         session.add(_film_row(summarize(film.id, kind, links), datetime.now(UTC)))
+
+
+def _original_title(film: Metadata) -> str | None:
+    """(fork) 标题来源站快照里的原文: 库里的标题可能译过."""
+    snapshot = (film.raw or {}).get((film.field_sources or {}).get(str(MetadataField.TITLE), ""))
+    title = snapshot.get("title") if isinstance(snapshot, dict) else None
+    return title if isinstance(title, str) and title else film.title
 
 
 async def _links_of(session: AsyncSession, metadata_id: int) -> list[Link]:
