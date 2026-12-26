@@ -1593,10 +1593,26 @@ class ResourceStore:
             result = await session.exec(select(Resource).where(Resource.url == url))
             return result.first()
 
-    async def list_all(self) -> list[Resource]:
+    async def list_all(self, page: int = 2000) -> list[Resource]:
+        """(fork) 按 id 分批读, 批与批之间让出事件循环: 一次建出几十万个行对象会占住主线程十秒以上."""
+        out: list[Resource] = []
+        after = -1
+        while True:
+            stmt = select(Resource).where(col(Resource.id) > after).order_by(col(Resource.id)).limit(page)
+            async with self._session() as session:
+                rows = list((await session.exec(stmt)).all())
+            out.extend(rows)
+            if len(rows) < page:
+                return out
+            after = int(rows[-1].id or 0)
+
+    async def list_legacy(self) -> list[Resource]:
+        """(fork) 带旧就地覆盖标记的行 (与 ``has_legacy_marker`` 同一判定), 在数据库里筛完再建对象."""
+        stmt = select(Resource).where(
+            func.json_type(Resource.meta, "$.sr") == "object", func.json_type(Resource.meta, "$.sr.file").is_(None)
+        )
         async with self._session() as session:
-            result = await session.exec(select(Resource))
-            return list(result.all())
+            return list((await session.exec(stmt)).all())
 
     async def list_refs(self, page: int = 5000) -> list[ResourceRef]:
         """(fork) 全部资源行的网址、相对路径、类型. 只取这几列并按 id 分批, 批与批之间让出事件循环."""
