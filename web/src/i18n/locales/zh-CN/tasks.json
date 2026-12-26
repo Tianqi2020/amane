@@ -907,7 +907,8 @@
     },
     "cleanup": {
       "remove_missing_files": {
-        "label": "移除缺失文件"
+        "label": "移除缺失文件",
+        "description": "删除磁盘上已不存在的文件记录 (不动影片资料)"
       },
       "remove_unreferenced_resources": {
         "label": "移除未引用资源",

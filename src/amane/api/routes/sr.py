@@ -37,7 +37,7 @@ async def get_sr_pending(
     sr = config.hot.sr
     store = runtime.resource_store
     found = await find_pending_posters(repo, store, sr, library_id=library_id)
-    legacy = [r for r in await store.list_all() if store.has_legacy_marker(r)]
+    legacy = await store.list_legacy()  # (fork) 不整表读
     originals = [r for r in legacy if r.url.startswith(("http://", "https://"))]
     return SrPendingResponse(
         enabled=sr.enabled,

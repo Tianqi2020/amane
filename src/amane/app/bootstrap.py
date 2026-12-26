@@ -624,7 +624,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         return any(r.running_task_count for r in live)
 
     async def _reconcile_organize() -> None:
-        committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
+        committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs, cold.data_dir)
         if committed or cleared or kept:
             logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
 
@@ -999,7 +999,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         else asyncio.sleep(0)
     )
     orphan_sweep_task = asyncio.create_task(  # (fork) 没有影片用的空条目: 有请求时与每天各清一次
-        OrphanSweep(repo, cold.db_path, cold.data_dir).run() if holds_ok else asyncio.sleep(0)
+        OrphanSweep(
+            repo,
+            cold.db_path,
+            cold.data_dir,
+            held_types=lambda: {*config.hot.worker.held_types, *translation_gate().held_task_types()},
+        ).run()
+        if holds_ok
+        else asyncio.sleep(0)
     )
 
     logger.info("amane service ready")

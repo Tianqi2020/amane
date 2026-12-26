@@ -22,6 +22,7 @@ from amane.handlers import (
     DiscardPayload,
     DiscardRestoreHandler,
     DiscardRestorePayload,
+    LibraryTaskLocks,
     ScanInvalidHandler,
     ScanInvalidPayload,
     TestModeUndoHandler,
@@ -1001,3 +1002,21 @@ async def test_discard_again_after_the_video_changed_repacks(repo: Repository, t
     [old] = _trashed(case, archive.name)
     assert old.read_bytes() == before
     assert archive.read_bytes() != before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_waits_for_organize_on_the_same_library(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    """(Q21) 同库整理持着库锁时弃置不动原文件, 等它做完再做."""
+    case = await _make(repo, tmp_path, fake_rar)
+    assert case.library.id is not None
+    locks = LibraryTaskLocks()
+
+    async with await locks.get(case.library.id):  # 整理执行期持着这把锁
+        running = asyncio.create_task(DiscardHandler(repo, case.hot, library_locks=locks).handle(case.payload()))
+        done, _ = await asyncio.wait({running}, timeout=1.0)
+        assert not done
+        case.untouched()
+        assert (await case.refreshed()).discarded_at is None
+
+    assert (await running).success
+    assert not case.videos[0].exists()

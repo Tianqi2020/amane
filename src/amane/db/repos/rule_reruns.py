@@ -206,7 +206,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                     yield metadata_id, raw
 
     async def actors_with_truncated_films(
-        self, actor_ids: Sequence[int], sites: Sequence[str], cap: int
+        self, actor_ids: Sequence[int], sites: Sequence[str], cap: int, *, upto: int | None = None
     ) -> dict[int, list[str]]:
         """``actor_ids`` 里哪些人在 ``sites`` 的资料快照作品表没列全且条数到了 ``cap`` (被旧上限截断; 存的时候「错号（正号）」会拆成两个, 可能多出几条): 演员 id -> 站."""
         out: dict[int, list[str]] = {}
@@ -218,6 +218,8 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                         func.json_extract(col(Actor.raw), f'$."{site}".films_complete') == 0,
                         func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') >= cap,
                     )
+                    if upto is not None:  # (fork) 只要停在旧上限附近的, 不要现行上限截断的长表
+                        stmt = stmt.where(func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') <= upto)
                     for actor_id in (await session.exec(stmt)).all():
                         if actor_id is not None:
                             out.setdefault(actor_id, []).append(site)

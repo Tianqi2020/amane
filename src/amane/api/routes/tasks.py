@@ -740,6 +740,8 @@ async def redo_failed_items(task_id: int, repo: RepoDep, config: ConfigDep) -> T
         raise HTTPException(status_code=409, detail="这个任务没有可重做的失败项, 或已经重做过")
     # 重做不带整理 (第一次跑时该整理的已经排过); 是用户按的, 不留记号、不告警.
     payload = without_organize(task.type, payload, mark=False) or payload
+    if task.type is TaskType.SCRAPE and ScrapePart.images in (payload.get("parts") or ()):
+        payload = {**payload, "refetch_images": True}  # 只重做图片: 没下到的现在就取
     created = await repo.retry_tasks([task], payloads={task.id: payload})
     return await _to_resp(repo, created[0], config)
 

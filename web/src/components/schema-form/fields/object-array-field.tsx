@@ -13,6 +13,7 @@ export function ObjectArrayField({
   itemSchema,
   schema,
   form,
+  i18nPath,
   i18nPrefix,
 }: ArrayFieldProps<ObjectJSONSchema>) {
   const { t } = useTranslation("common");
@@ -96,6 +97,8 @@ export function ObjectArrayField({
                         name={`${name}[${index}].${fieldName}`}
                         schema={fieldSchema}
                         form={form}
+                        // (fork) 翻译键不带下标: 各项共用 `…$.字段`
+                        i18nPath={`${i18nPath}.${fieldName}`}
                         i18nPrefix={i18nPrefix}
                       />
                     ))}

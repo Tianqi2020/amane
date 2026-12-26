@@ -50,6 +50,7 @@ from .content_check import (  # (fork) 坏文件不采用
     gray_tail,
 )
 from .cover_watermark import carries_stamp, is_watermarked_url  # (fork) javdb 水印
+from .fetch_backoff import Backoff, pending_backoff  # (fork) 404 / 连不上的网址隔一段时间再取
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 from .placeholders import (
@@ -387,15 +388,22 @@ class DownloadProblem:
     status: int | None = None
     transient: bool = False
     """过一会再试可能就好."""
+    held_until: datetime | None = None
+    """连不上, 到这个时间才再取 (``media/fetch_backoff.py``)."""
 
 
 _LOCAL_FAILURES: ContextVar[list[str] | None] = ContextVar("resource_local_failures", default=None)
+
+
+_REQUESTED: ContextVar[set[str] | None] = ContextVar("resource_requested", default=None)
+"""(fork) 本任务里真发过请求的网址: 同一任务里再要同一张被退避挡住时, 保留真请求的失败原因 (它照常计一次自动重试)."""
 
 
 def track_local_failures() -> list[str]:
     """(fork) 从现在起把本上下文 (含它起的子任务) 里写盘 / 写库没写成的网址记进返回的列表."""
     failures: list[str] = []
     _LOCAL_FAILURES.set(failures)
+    _REQUESTED.set(set())
     return failures
 
 
@@ -696,9 +704,17 @@ class ResourceStore:
         """(fork) ``url`` 最近一次没取到的原因; 取到过或没试过为 ``None``."""
         return self._problems.get(url)
 
-    def _note_problem(self, url: str, cause: str, status: int | None = None, *, transient: bool = False) -> None:
+    def _note_problem(
+        self,
+        url: str,
+        cause: str,
+        status: int | None = None,
+        *,
+        transient: bool = False,
+        held_until: datetime | None = None,
+    ) -> None:
         self._problems.pop(url, None)
-        self._problems[url] = DownloadProblem(cause, status, transient)
+        self._problems[url] = DownloadProblem(cause, status, transient, held_until)
         while len(self._problems) > _PROBLEMS_KEPT:
             del self._problems[next(iter(self._problems))]
 
@@ -717,7 +733,7 @@ class ResourceStore:
     ) -> Path | None:
         # 缓存命中: 记录 + 文件存在, 再过本地大小与 (图片) 远端核对. 不看哈希: 超分是就地覆盖, 哈希每次都会变.
         # 唯一看哈希的是占位图: 命中占位表的行当作没有 (按核对间隔重试下载, 上游换成正常图才替换).
-        self._problems.pop(url, None)  # (fork)
+        before = self._problems.pop(url, None)  # (fork)
         record = await self.get_by_url(url)
         cached: Path | None = None
         placeholder_row = False
@@ -797,6 +813,23 @@ class ResourceStore:
             return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
+        # (fork) 图片上次答复没有 / 连不上且还没到再试的时间: 不发请求, 结论与这次下载失败一样 (换来源 / 兜底照走).
+        # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 预告片与存档副本各有自己的规则.
+        if (wait := await self._held_back(url, record, kind, recheck_hours)) is not None:
+            gone = wait.cause == "gone"
+            if url in (_REQUESTED.get() or ()) and before is not None:  # 本任务真请求过: 原因照旧
+                self._problems[url] = before
+            else:
+                self._note_problem(
+                    url,
+                    "gone" if gone else "network",
+                    wait.status,
+                    transient=not gone,
+                    held_until=None if gone else wait.until,
+                )
+            if verdict_out is not None:
+                verdict_out.extend((CHECK_SOURCE_GONE,) if gone else (CHECK_CHANGED_UNFETCHED, VERDICT_TRANSIENT))
+            return fallback
 
         async def rejected(
             check: str,
@@ -840,6 +873,10 @@ class ResourceStore:
                 sha256=sha256,
                 detail={"check": check, **info},
             )
+            # (fork) 刚记下的这次连不上起了再试间隔: 自动重试排到它之后
+            waits = transient and code is None and not self._own_retry_rules(url, record, kind)
+            if waits and (next_try := pending_backoff(await rc.fetch_history(url))) is not None:
+                self._note_problem(url, cause, code, transient=True, held_until=next_try.until)
             await self._note_rejected(
                 url,
                 placeholder_row=placeholder_row,
@@ -863,6 +900,7 @@ class ResourceStore:
         # 上游改派占位图时下载通道在应答头到达后即放弃, 不读正文: 终址取自这次 GET, 不另发 HEAD 探测.
         placeholder: list[str] = []
         statuses: list[int] = []
+        failed_why: list[str] = []  # (fork)
         info_out: list[RemoteInfo] = []
 
         def reject_placeholder(final_url: str) -> bool:
@@ -871,6 +909,8 @@ class ResourceStore:
                 return True
             return False
 
+        if (requested := _REQUESTED.get()) is not None:  # (fork)
+            requested.add(url)
         try:
             if not await client.download(
                 url,
@@ -879,6 +919,7 @@ class ResourceStore:
                 max_bytes=max_bytes,
                 reject_final_url=reject_placeholder,
                 status_out=statuses,
+                failure_out=failed_why,
                 info_out=info_out,
             ):
                 if placeholder:
@@ -895,7 +936,11 @@ class ResourceStore:
                     return await rejected(CHECK_SOURCE_GONE, {"status": gone}, rc.OUTCOME_HTTP_ERROR, status=gone)
                 return await rejected(
                     CHECK_CHANGED_UNFETCHED,
-                    {"download": "failed", "status": statuses[-1] if statuses else None},
+                    {
+                        "download": "failed",
+                        "status": statuses[-1] if statuses else None,
+                        **({"failure": failed_why[-1]} if failed_why else {}),  # (fork) 退避按它区分连不上
+                    },
                     rc.OUTCOME_HTTP_ERROR,
                     status=statuses[-1] if statuses else None,
                 )
@@ -1137,6 +1182,24 @@ class ResourceStore:
                 self._ledger.discard_suspect(url)
         except OSError as e:
             logger.warning("cannot drop stale suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
+
+    def _own_retry_rules(self, url: str, record: Resource | None, kind: ResourceKind | None) -> bool:
+        """(fork) 预告片与存档副本不按图片的再试间隔走."""
+        if is_archive_key(url) or kind == VIDEO_KIND or urlsplit(url).path.lower().endswith(".mp4"):
+            return True
+        return record is not None and self._is_video(record, kind)
+
+    async def _held_back(
+        self, url: str, record: Resource | None, kind: ResourceKind | None, recheck_hours: float | None
+    ) -> Backoff | None:
+        """(fork) 这张图现在还不该再取 (``media/fetch_backoff.py``). 预告片与存档副本各有自己的规则."""
+        if recheck_hours == 0 or retry_requested() or self._own_retry_rules(url, record, kind):
+            return None
+        days = RETRY_DAYS if kind == "actor" else placeholder_retry_days()  # 「上游没有」与占位图同一间隔
+        wait = pending_backoff(await rc.fetch_history(url), again=timedelta(days=days))
+        if wait is not None:
+            logger.debug("resource failed before, not retrying yet", url=url, until=wait.until.isoformat())
+        return wait
 
     @staticmethod
     def _rejected_recently(record: Resource, recheck_hours: float | None) -> bool:
@@ -1593,10 +1656,26 @@ class ResourceStore:
             result = await session.exec(select(Resource).where(Resource.url == url))
             return result.first()
 
-    async def list_all(self) -> list[Resource]:
+    async def list_all(self, page: int = 2000) -> list[Resource]:
+        """(fork) 按 id 分批读, 批与批之间让出事件循环: 一次建出几十万个行对象会占住主线程十秒以上."""
+        out: list[Resource] = []
+        after = -1
+        while True:
+            stmt = select(Resource).where(col(Resource.id) > after).order_by(col(Resource.id)).limit(page)
+            async with self._session() as session:
+                rows = list((await session.exec(stmt)).all())
+            out.extend(rows)
+            if len(rows) < page:
+                return out
+            after = int(rows[-1].id or 0)
+
+    async def list_legacy(self) -> list[Resource]:
+        """(fork) 带旧就地覆盖标记的行 (与 ``has_legacy_marker`` 同一判定), 在数据库里筛完再建对象."""
+        stmt = select(Resource).where(
+            func.json_type(Resource.meta, "$.sr") == "object", func.json_type(Resource.meta, "$.sr.file").is_(None)
+        )
         async with self._session() as session:
-            result = await session.exec(select(Resource))
-            return list(result.all())
+            return list((await session.exec(stmt)).all())
 
     async def list_refs(self, page: int = 5000) -> list[ResourceRef]:
         """(fork) 全部资源行的网址、相对路径、类型. 只取这几列并按 id 分批, 批与批之间让出事件循环."""
