@@ -349,7 +349,7 @@ def test_edition_cover_is_recorded_under_its_site():
         task_id=None,
         item_sources={"thumb_urls": {MAKER: "prestige", DMM: "dmm"}},
     )
-    found = {row["value"]: row["source_key"] for row in rows if row["field"] == "thumb_urls"}
+    found = {json.loads(row["value"]): row["source_key"] for row in rows if row["field"] == "thumb_urls"}
     assert found == {MAKER: "prestige", DMM: "dmm"}
 
 

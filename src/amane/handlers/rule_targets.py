@@ -10,14 +10,14 @@ from typing import TYPE_CHECKING
 
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
-from ..aggregate.edition_decision import snapshot_kinds
+from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import is_legacy_mark
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
-from ..enums import ActorGender, SiteName
+from ..enums import ActorGender
 from ..lineage.recompute import RESULTS
 from ..lineage.store import VALUES
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
@@ -131,7 +131,7 @@ def _has_edition_cover(special: bool, raw: Mapping[str, object]) -> bool:
         return False
     snapshots: dict[str, MediaMetadata] = {}
     for key, snapshot in raw.items():
-        if not isinstance(snapshot, Mapping) or key.split(":", 1)[0] == SiteName.LOCAL_NFO:
+        if not isinstance(snapshot, Mapping):
             continue
         mark = snapshot.get(IDENTITY_MARK)
         if isinstance(mark, Mapping) and mark.get("state") in _UNUSABLE_MARKS:
@@ -140,6 +140,7 @@ def _has_edition_cover(special: bool, raw: Mapping[str, object]) -> bool:
             snapshots[key] = MediaMetadata.model_validate(dict(snapshot))
         except ValueError:
             continue
+    snapshots = evidence_snapshots(snapshots)  # 只看网上来源
     kinds = snapshot_kinds(snapshots)
     if len(set(kinds.values())) < 2:
         return False  # 只有一种版次时没有快照被降级
