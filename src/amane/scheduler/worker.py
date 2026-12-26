@@ -656,7 +656,7 @@ class AsyncWorker:
         activity = NetActivity(lease.park, lease.unpark) if lease is not None else None
         try:
             with bind_activity(activity), bind_task_priority(task.priority):
-                await self._execute_claimed(task)
+                await self._execute_claimed(task, lease)
         except asyncio.CancelledError:
             # 取消落在信号量等待 / recorder 初始化 / 完成事务等无终态窗口: 条件补写后传播.
             current = asyncio.current_task()
@@ -778,7 +778,7 @@ class AsyncWorker:
         )
         return (None if exhausted else plan), done
 
-    async def _execute_claimed(self, task: Task) -> None:
+    async def _execute_claimed(self, task: Task, lease: SlotLease | None = None) -> None:
         assert task.id is not None
         task_id = task.id
         task_type_str = str(task.type)
@@ -863,6 +863,11 @@ class AsyncWorker:
                 await self._event_bus.emit(EventType.TASK_STARTED, {"task_id": task_id, "type": task_type_str})
 
             start_time = time.monotonic()
+
+            def _queued_s() -> float:
+                """(fork) 这次运行让出工作位的累计秒数."""
+                return round(lease.queued_s, 2) if lease is not None else 0.0
+
             # mode="json": payload 经 WS 广播时会被 json 序列化, set/enum/Path 等需先转为原生类型,
             # 否则 EventBus.broadcast 序列化失败 (见 events.py 对该类异常的处理).
             payload_dump = (
@@ -940,7 +945,9 @@ class AsyncWorker:
                     duration_s = round(time.monotonic() - start_time, 2)
                     line, raw = describe(e)  # (fork) 一句中文说明加下一步, 原文放详情
                     crash_error = scrub_text(line)  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
-                    logger.exception("task crashed", error=scrub_text(raw or line), duration_s=duration_s)
+                    logger.exception(
+                        "task crashed", error=scrub_text(raw or line), duration_s=duration_s, queued_s=_queued_s()
+                    )
                     payload_on_fail = _failure_payload()
                     if raw is not None:
                         payload_on_fail = {**(payload_on_fail or {}), ERROR_DETAIL_KEY: scrub_text(raw)}
@@ -984,7 +991,10 @@ class AsyncWorker:
                     except Exception as e:
                         followup_error = scrub_text(str(e))
                         logger.exception(
-                            "task complete with followups failed", error=followup_error, duration_s=duration_s
+                            "task complete with followups failed",
+                            error=followup_error,
+                            duration_s=duration_s,
+                            queued_s=_queued_s(),
                         )
                         saved = await self._fail_or_defer(task, followup_error, e, None)  # (fork)
                         await _finalize_recorder(success=False, error=saved or followup_error)
@@ -995,7 +1005,12 @@ class AsyncWorker:
                             )
                         self._done_queue.put_nowait(task_id)
                         return
-                    logger.info("task completed", duration_s=duration_s, followups=[key for key, _, _, _ in followups])
+                    logger.info(
+                        "task completed",
+                        duration_s=duration_s,
+                        queued_s=_queued_s(),
+                        followups=[key for key, _, _, _ in followups],
+                    )
                     if again is not None:  # (fork)
                         await self._queue_partial_retry(task, again, tried)
                     await _finalize_recorder(success=True, error=None)
@@ -1015,7 +1030,13 @@ class AsyncWorker:
                     kept = (result.followups or []) if result.keep_followups else []  # (fork)
                     after = [(f.key, f.task_type, f.payload, f.priority) for f in kept]
                     saved = await self._fail_or_defer(task, err, err, result_dict, result.retry, result.no_retry, after)
-                    logger.warning("task failed", error=saved or err, duration_s=duration_s, deferred=saved is None)
+                    logger.warning(
+                        "task failed",
+                        error=saved or err,
+                        duration_s=duration_s,
+                        queued_s=_queued_s(),
+                        deferred=saved is None,
+                    )
                     await _finalize_recorder(success=False, error=saved or err)
                     if self._event_bus and saved is not None:
                         await self._event_bus.emit(

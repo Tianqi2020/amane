@@ -1,7 +1,7 @@
 """seesaawiki.jp 上各 wiki 共用的页名编码与取页 (``sougouwiki`` 与 ``avwiki_perfect`` 各自的来源都走这里).
 
 站点页面与地址里的页名是 EUC-JP (实际是 eucJP-ms, 带 NEC 选定扩展, Python 里按 ``euc_jis_2004`` 才能严格解码).
-取页一律经 ``host_gate`` 的 seesaawiki.jp 主机门, 同一出站通道上所有 seesaawiki.jp 来源合计相邻请求至少隔 3 秒.
+取页一律经 ``host_gate`` 的 seesaawiki.jp 主机门, 所有 seesaawiki.jp 来源合计, 每个 IP 相邻两次发出至少隔 5 秒.
 """
 
 from __future__ import annotations

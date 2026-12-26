@@ -7,9 +7,13 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+import time
+from typing import TYPE_CHECKING, Protocol
 
 from ..observability import current
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 class LeaseRegistry(Protocol):
@@ -24,10 +28,18 @@ class LeaseRegistry(Protocol):
 class SlotLease:
     """一个任务的让位租约; ``park`` / ``unpark`` 幂等."""
 
-    def __init__(self, task_id: int, registry: LeaseRegistry) -> None:
+    def __init__(self, task_id: int, registry: LeaseRegistry, *, clock: Callable[[], float] = time.monotonic) -> None:
         self.task_id = task_id
         self._registry = registry
         self.parked = False
+        self._clock = clock
+        self._parked_at = 0.0
+        self._parked_total = 0.0
+
+    @property
+    def queued_s(self) -> float:
+        """让位的累计秒数 (含还没收回的这一段)."""
+        return self._parked_total + (self._clock() - self._parked_at if self.parked else 0.0)
 
     def park(self) -> bool:
         if self.parked:
@@ -35,12 +47,14 @@ class SlotLease:
         if not self._registry.park(self.task_id):
             return False
         self.parked = True
+        self._parked_at = self._clock()
         current().info("task slot parked", task_id=self.task_id, parked=self._registry.count)
         return True
 
     def unpark(self) -> None:
         if not self.parked:
             return
+        self._parked_total += self._clock() - self._parked_at
         self.parked = False
         self._registry.unpark(self.task_id)
         current().info("task slot resumed", task_id=self.task_id, parked=self._registry.count)

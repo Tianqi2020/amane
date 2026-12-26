@@ -8,19 +8,21 @@
 - 站点 `SiteConfig` 新增四个字段 (放在类末尾): `proxy_exits` (有序出口列表, 元素可写池里的名字、`direct`、`global`、`@pool`=池里全部可用出口; 留空 = 沿用 `use_proxy` / `proxy`)、`rate_limit_scope` (`site` / `exit`, `exit` = 每个出口各按站点限速算一份)、`sticky_exit`、`exit_region` (`any` / `jp` / `non_jp`; `direct` 与 `global` 地区未知, 选了 jp / non_jp 就不参与). 后三项在设置页只有该站配了 `proxy_exits` 时才显示 (`x-visible-when` 的 `non_empty` 写法).
 - 账号站 (`config/proxy_exits.py::SITES_WITHOUT_EXIT_SCOPE`: `javdb` / `javlibrary`, 以及按 API key 限次的 stash-box 两站 `javstash` / `stashdb`): 构建时强制 `rate_limit_scope=site` 与 `sticky_exit=true` (登录态与按账号限速); 配置校验也拒绝 `exit`. **一个账号固定一个出口**: `proxy_exits` 展开后多于一个时只用第一个 (`@pool` 即池里第一个, 记 warning `proxy exit account site single`), 出口断了只等或跳过, 不换 IP; 设置页的出口选择器对它们只能选一个、不提供「池里全部」(`x-single-keys`). 不报配置错误, 免得旧设置启动不了.
 - `network.default_exits` (无账号站默认出口, 写法同站点的 `proxy_exits`, 默认空 = 不启用): 站点**没配自己的出口、原本走全局代理 (`use_proxy` 开、没填 `proxy`)、没配 cookie**, 且不是账号站时, 改走这些出口, `rate_limit_scope=exit`、非粘性 (每个出口各一份站点限速, 请求交给在途最少的出口). 站点的 `exit_region` 照样过滤. 一个 host 只要被不适用的站点用到 (配了 cookie / 专用代理 / 直连 / 自己的出口 / 账号站), 就不给它加默认出口, 免得带 cookie 的请求换了 IP. 要日本 IP 的站 (DMM 等) 也会走默认出口, 只填与全局代理同地区的出口.
+- **seesaawiki.jp 走直连加默认出口** (`proxy_pool.DIRECT_AND_DEFAULT_SITES`: `sougouwiki` / `sougouwiki_film` / `avwiki_perfect` 共用这个主机): 设了 `network.default_exits`, 且这三个站都没配自己的出口、专用代理、cookie 时, 主机的出口是直连 (排第一) 加默认出口, `rate_limit_scope=exit`、非粘性, 不看各站的 `use_proxy`. 站点限定了 `exit_region` 时出口要同时符合. 过滤后除直连外没有出口、或别的不适用默认出口的站也用这个主机时, 按上一条处理. 用户自己给三站之一配了多个出口、按出口限速 (`rate_limit_scope=exit`) 且不固定出口时, 这个主机同样按 IP 并行. 名单同步的 NHpedia 固定走直连 ([performer-flag.md](performer-flag.md)).
 - `wayback_dmm` / `wayback_official` / `wayback_mgstage` 默认 `proxy_exits=["direct", "@pool"]`、`rate_limit_scope="exit"`: 多一个不经代理的独立 IP. **池里没有任何启用的出口时不建路由 (`from_config` 返回 `None`), 全部走旧路径**, 即不配置 `proxy_exits` 时行为与旧版完全一致.
 - 浏览器渲染与 solver 不走出口池, 仍按 `network.proxy` / 站点 `proxy`; 配了多个账号的站例外, 走主账号现在的出口.
 
 ## 路由与冷却
 
-- `ExitRouter.begin(host)` 取出该 host 的出口计划 (`SitePlan`) 并选出口: 粘性站点固定首选 (只有它在该 host 上不可达才换); 非粘性按「在途数最少」选. `WebClient._send` 在发送前后调用 `begin` / `permit` / `ok` / `failed` / `release`; 换出口由 `failed` 的返回值 (是否应换) 驱动, `_send` 自己重发, 不占重试预算, 最多换 `min(出口数 - 1, 3)` 次.
+- `ExitRouter.begin(host)` 取出该 host 的出口计划 (`SitePlan`) 并选出口: 粘性站点固定首选 (只有它在该 host 上不可达才换); 非粘性按「在途数最少」选 (`EXIT_PACED_HOSTS` 里的主机先选最早轮到的 IP; `EXIT_SINGLE_FLIGHT_HOSTS` 里的先避开正有请求的 IP). `WebClient._send` 在发送前后调用 `begin` / `permit` / `ok` / `failed` / `release`; 换出口由 `failed` 的返回值 (是否应换) 驱动, `_send` 自己重发, 不占重试预算, 最多换 `min(出口数 - 1, 3)` 次.
 - `ExitHealth` 跨热重载重建共享 (挂在 `AppRuntime.exit_health`, `build_network_stack(exit_health=)` 传入); `from_config` 把当前在用的出口集合交给它 (`retain`), 改地址 / 删除的出口的状态行与记录随之消失.
 - **429 冷却**按 (出口组, host) 记: 响应带 `Retry-After` 就直接取用 (封顶 1 小时), 否则按连续次数走 30 / 60 / 120 / 300 / 600 秒阶梯; 成功一次清零连续计数. **只有非粘性站点在 429 时立刻换下一个出口** (存档来源经存档门池也会换); 粘性站点只冷却, 沿用原重试路径, 下次 `begin` 会等冷却结束.
 - **不可达**按 (出口, host) 记 (60 秒, 连续再失败 300 秒), 条件: curl 码 5 / 7 / 97, 或 28 且消息是「Connection timed out」(连代理超时); 经代理的隧道超时 (如 `CONNECT aborted`) 是目标站的事, 不算. **直连永远不标记, 计划里只有一个出口时也不标记** (保持原来的重试次数). 钉住出口的请求遵守同样规则, 只标记不换. 可标记时粘性站点也换出口.
 - 全部出口冷却时: 最早恢复不超过 30 秒就等, 否则抛 `ExitsUnavailable` (`net/exit_errors.py`, `RequestError` 子类) 429 `exits_cooling`; 全部不可达抛 CURL 类 `exits_down`. `WebClient._send` 只对 `ExitsUnavailable` 原样上抛, 其它 `RequestError` 照旧处理.
 - 调用方把 429 放进 `fail_fast_statuses` (存档来源) 或请求被 `pin_exit` 钉住时, `WebClient` 不冷却也不换出口 (由调用方的门处理, 避免双重计数); 单出口的存档仍走旧 `ArchiveGate`, 行为不变.
-- **Cloudflare 质询** (`cf-mitigated: challenge` 头, 或质询状态码加质询页正文, 判定同 `_is_cloudflare_challenge`): 计划里不止一个出口且非粘性时, 该出口组在这个 host 上暂停 1 / 2 / 4 小时 (`BLOCK_LADDER`, 连续再遇到升档, 冷却记录与 429 共用, 状态说明写 `challenge @ host`), 立即换出口重发; 调用方要求质询立即失败 (`challenge_fails_fast`, 转浏览器) 时也先换完出口再交回. 粘性站点 (账号站、登录态) 与单出口不暂停, 照原路径交给浏览器 / solver. 没有质询特征的 403 是站点的事, 不归咎出口.
-- **站点拒绝熔断** (`ExitHealth.reject`): 非粘性、未钉住、计划里不止一个出口时, 某出口组在 host 上连续被拒 (403 / 406, 没有质询特征; 换指纹试探中的质询不算) 达到 `REJECT_THRESHOLD` (3) 次, 且别的出口组在这个 host 上成功过、现在也可用, 就按 `REJECT_LADDER` (10 / 30 / 60 分钟, 再被拒升档) 暂停该出口组 × host 并换出口重发, 记 INFO `proxy exit rejected` (站、出口名、连续次数、暂停秒数、恢复时刻); 成功一次清零连续计数. 状态只在内存, 重启清空. 别的出口没成功过 / 都在冷却时维持原状 (照常记失败, 不暂停). 冷却记录与 429、质询共用, 状态说明写 `rejected @ host`.
+- **Cloudflare 质询** (`cf-mitigated: challenge` 头, 或质询状态码加质询页正文, 判定同 `_is_cloudflare_challenge`): 计划里不止一个出口且非粘性时, 该出口组在这个 host 上暂停 1 / 2 / 4 小时 (`BLOCK_LADDER`, 连续再遇到升档, 冷却记录与 429 共用, 状态说明写 `challenge @ host`), 立即换出口重发; 调用方要求质询立即失败 (`challenge_fails_fast`, 转浏览器) 时也先换完出口再交回. 粘性站点 (账号站、登录态) 与单出口不暂停, 照原路径交给浏览器 / solver. 没有质询特征的 403 按下两条处理.
+- **站点拒绝熔断** (`ExitHealth.reject`): 非粘性、未钉住、计划里不止一个出口时, 某出口组在 host 上连续被拒 (403 / 406, 没有质询特征; 换指纹试探中的质询不算) 达到 `REJECT_THRESHOLD` (3) 次, 且别的出口组在这个 host 上成功过、现在也可用, 就按 `REJECT_LADDER` (10 / 30 / 60 分钟, 再被拒升档) 暂停该出口组 × host 并换出口重发, 记 INFO `proxy exit rejected` (站、出口名、连续次数、暂停秒数、恢复时刻); 成功一次清零连续计数. 状态只在内存, 重启清空. 没到暂停条件时走下一条的核对. 冷却记录与 429、质询共用, 状态说明写 `rejected @ host`.
+- **换出口核对** (条件同上一条; 使用 Surfshark 节点的主机不做, `ExitRouter.rechecks`): 403 / 406 还没到熔断条件、且别的出口组现在可用时, 用同一网址在别的出口组重发一次 (每个请求最多一次, 不占重试预算, 受换出口次数上限约束). 重发成功, 或回了 404 / 410, 说明只有原出口被拒: 原出口组 × host 按 `BLOCK_LADDER` (1 / 2 / 4 小时) 暂停, 记 INFO `proxy exit rejected` (带 `confirmed_by`); 正在短档暂停的延长到这一档, 连续被拒的计数清零. 重发也是 403 / 406: 与出口无关, 不暂停, `RECHECK_QUIET_S` (30 分钟) 内该 host 不再核对 (期间有成功也不解除), 这个请求换指纹重发再被拒也不计数. 其他结果 (429、质询、5xx、连不上、别的 4xx), 或两次用的指纹不同 (别的请求中途换了指纹), 不下结论. 已按核对结果暂停的出口再回 403 只换出口, 不计数、不升档.
 - 限速器按 `rate_limit_scope=exit` 以 (主机, 出口组) 为键; `rate_limit_scope=site` 仍以主机为键.
 
 ## 多账号
@@ -65,9 +67,9 @@
 
 `crawlers/host_gate.paced` 给各站点按主机限速 (同一出站通道上同一主机共用一个 `ArchiveGate`, 跨任务共享): 默认串行, 相邻请求在上一次结束后至少隔 `interval` 秒. 等门的时间记进取回的排队时间 (`QueueClock`), 不计入取回用时.
 
-`proxy_pool.EXIT_PACED_HOSTS` 里的主机 (现为 minnano, 6 秒) 按出口各算间隔: 没有账号的站按 IP 限速, 几个出口能用就几个请求同时进行 (`ExitRouter.lanes`), 每个 IP 相邻两次发出至少隔 6 秒 (各出口自己的限速桶保证), 从发出时刻算. 出口冷却或不可达时名额随之减少, 只剩一个出口就是整站每 6 秒一次.
+`proxy_pool.EXIT_PACED_HOSTS` 里的主机 (minnano 6 秒, seesaawiki.jp 5 秒) 按出口各算间隔: 没有账号的站按 IP 限速, 几个出口能用就几个请求同时进行 (`ExitRouter.lanes`), 每个 IP 相邻两次发出至少隔这么久 (各出口自己的限速桶保证), 从发出时刻算. 出口冷却或不可达时名额随之减少, 只剩一个出口就是整站按这个间隔一次.
 
-`SLOT_PACED_HOSTS` 里的主机 (现为 seesaawiki.jp) 改按「发出时刻」限速: 相邻两次请求的发出至少隔 5 秒, 同时在途最多 1 个 (`SLOT_MAX_IN_FLIGHT`), 所以请求不会叠在一起, 频率上限每 5 秒一次 (0.2 次/秒), 低于旧做法的名义上限 (串行、响应一结束隔 3 秒就发, 响应很快时每 3 秒多一次). 开发版日志里 seesaawiki 响应平均约 3.4 秒, 旧做法实际约每 6.4 秒一次 (响应加 3 秒), 新做法每 5 秒一次, 差别只在省掉响应后再等 3 秒那段. 遇到 429 给这个门记冷却 (取 `Retry-After`, 没有就 60 秒, 封顶 3600 秒; 同存档门的 `cool_down`): 冷却期内排队中的和新来的请求直接以 `rate_limited` (`detail="cooldown"`) 失败.
+`SLOT_PACED_HOSTS` 里的主机 (现为 seesaawiki.jp) 按「发出时刻」限速: 响应回来不影响下一次的发出时刻. 只有一个 IP 时相邻两次发出至少隔 5 秒, 同时在途最多 1 个 (`SLOT_MAX_IN_FLIGHT`). 代理池给它几个 IP 时, 门的间隔是 5 秒除以 IP 数, 在途上限是 IP 数; 每个 IP 仍隔 5 秒、同时最多 1 个 (`EXIT_SINGLE_FLIGHT_HOSTS`, 路由的限速桶与名额保证). 429 冷却: 只有一个 IP 时冷却整个门 (取 `Retry-After`, 没有就 60 秒, 封顶 3600 秒); 有几个 IP 时由路由冷却那个出口并换出口, 全部出口都在休息时门才停到最早恢复的一个. 冷却期内排队中的和新来的请求直接以 `rate_limited` (`detail="cooldown"`) 失败.
 
 ## 观测与界面
 

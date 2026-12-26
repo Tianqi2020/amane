@@ -11,19 +11,25 @@ from curl_cffi import CurlError
 
 from amane.app.runtime import build_network_stack
 from amane.config import HotSettings
+from amane.crawlers import host_gate
+from amane.crawlers.http import HttpClient
+from amane.net import proxy_pool
 from amane.net.errors import RequestError
 from amane.net.http import RateLimiters, WebClient
 from amane.net.proxy_pool import (
     ALL_COOLING_WAIT_MAX,
     BLOCK_LADDER,
+    RECHECK_QUIET_S,
     REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
     ExitRouter,
     ExitSpec,
+    SitePlan,
     exit_key,
     pin_exit,
 )
+from amane.performer_flag.fetch import HostFetcher, SyncStopped
 from tests.helpers import stub_web_session
 from tests.net.test_http import _FakeRecorder, _StubResponse, _StubSession
 
@@ -357,7 +363,7 @@ class TestLeaseVerdicts:
         assert health.ready_in(pinned.spec.group, HOST) == 0
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", [403, 404, 500, 503])
+    @pytest.mark.parametrize("status", [404, 500, 503])
     async def test_site_side_errors_are_not_blamed_on_the_exit(self, status: int) -> None:
         router, health = _router(_hot(_THREE, {"sticky_exit": False}))
         lease = await router.begin(HOST)
@@ -407,8 +413,8 @@ class TestRejectedExitBreaker:
     async def test_needs_another_exit_that_succeeded(self) -> None:
         router, health = _router(_hot(self._TWO, {"sticky_exit": False}))
         bad, _good = await self._leases(router)
-        for _ in range(REJECT_THRESHOLD + 2):
-            assert bad.failed(status=403) is False  # 别的出口没成功过: 可能是站点整体在拒, 维持现状
+        verdicts = [bad.failed(status=403) for _ in range(REJECT_THRESHOLD + 2)]
+        assert verdicts == [True] + [False] * (REJECT_THRESHOLD + 1)  # 只要求换出口核对一次, 不暂停
         assert health.ready_in(bad.spec.group, HOST) == 0
 
     @pytest.mark.asyncio
@@ -419,7 +425,7 @@ class TestRejectedExitBreaker:
         good.ok()
         with structlog.testing.capture_logs() as logs:
             verdicts = [bad.failed(status=403) for _ in range(REJECT_THRESHOLD)]
-        assert verdicts == [False] * (REJECT_THRESHOLD - 1) + [True]
+        assert verdicts == [True] + [False] * (REJECT_THRESHOLD - 2) + [True]  # 第一次是换出口核对
         assert health.ready_in(bad.spec.group, HOST) == REJECT_LADDER[0]
         event = [e for e in logs if e["event"] == "proxy exit rejected"]
         assert len(event) == 1
@@ -447,7 +453,7 @@ class TestRejectedExitBreaker:
         bad, good = await self._leases(router)
         good.ok()
         for _ in range(REJECT_THRESHOLD - 1):
-            assert bad.failed(status=403) is False
+            bad.failed(status=403)
         bad.ok()
         assert bad.failed(status=403) is False
         assert health.ready_in(bad.spec.group, HOST) == 0
@@ -524,7 +530,7 @@ class TestRejectedExitBreaker:
         good.ok()
         clock.now += 1801.0  # 别的出口的成功太久以前了
         for _ in range(REJECT_THRESHOLD + 1):
-            assert bad.failed(status=403) is False
+            bad.failed(status=403)
         assert health.ready_in(bad.spec.group, HOST) == 0
 
     @pytest.mark.asyncio
@@ -731,13 +737,12 @@ class TestWebClientIntegration:
         for _ in range(8):
             resp = await client.request("GET", f"https://{HOST}/x")
             assert resp.status_code == 200
-        calls_a = _proxies(session).count(JP1)
-        assert calls_a <= REJECT_THRESHOLD  # 熔断后不再走坏出口
-        assert {row["name"]: row["cooling"] for row in health.snapshot()}["a"] == {HOST: REJECT_LADDER[0]}
+        assert _proxies(session).count(JP1) == 1  # 换出口核对一次就证实, 之后不再走坏出口
+        assert {row["name"]: row["cooling"] for row in health.snapshot()}["a"] == {HOST: BLOCK_LADDER[0]}
         before = len(session.calls)
         await client.request("GET", f"https://{HOST}/x")
         assert _proxies(session)[before:] == [JP2]
-        clock.now += REJECT_LADDER[0] + 1
+        clock.now += BLOCK_LADDER[0] + 1
         for _ in range(4):
             await client.request("GET", f"https://{HOST}/x")
         assert JP1 in _proxies(session)[before + 1 :]  # 冷却到期后恢复试探
@@ -878,6 +883,274 @@ class TestWebClientIntegration:
         for host in ("other.example.test", "site.example.test", "direct.example.test"):
             await client.request("GET", f"https://{host}/x")
         assert [ex["exit"] for ex in recorder.exchanges] == ["global", "site", "direct"]
+
+
+class _ByExit(_StubSession):
+    """按出口回固定状态码, ``statuses`` 可以中途改."""
+
+    def __init__(self, statuses: dict[str | None, int]) -> None:
+        super().__init__()
+        self.statuses = statuses
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+        self.calls.append({"method": method, "url": url, **kwargs})
+        return _StubResponse(status=self.statuses.get(kwargs["proxy"], 200))
+
+
+class TestRecheck:
+    """403 / 406 还没到熔断条件时换出口核对."""
+
+    _TWO: ClassVar[dict[str, dict[str, Any]]] = {"a": {"url": JP1, "region": "jp"}, "b": {"url": JP2, "region": "jp"}}
+
+    def _rig(
+        self, monkeypatch: pytest.MonkeyPatch, statuses: dict[str | None, int], *, sticky: bool = False
+    ) -> tuple[WebClient, _ByExit, ExitHealth, FakeClock]:
+        clock, session = FakeClock(), _ByExit(statuses)
+        hot = _hot(self._TWO, {"sticky_exit": sticky, "rate_limit": 100})
+        client, health = _client(monkeypatch, hot, session, clock=clock, max_retries=0)
+        return client, session, health, clock
+
+    async def _send(self, client: WebClient) -> int | None:
+        try:
+            return (await client.request("GET", f"https://{HOST}/x", rotate_on_block=False)).status_code
+        except RequestError as exc:
+            return exc.http_status
+
+    def _cooling(self, health: ExitHealth) -> dict[str, dict[str, float]]:
+        return {row["name"]: row["cooling"] for row in health.snapshot() if row["cooling"]}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [200, 404, 410])
+    async def test_other_exit_answering_pauses_the_refused_one(
+        self, monkeypatch: pytest.MonkeyPatch, answer: int
+    ) -> None:
+        client, session, health, _clock = self._rig(monkeypatch, {JP1: 403, JP2: answer})
+        with structlog.testing.capture_logs() as logs:
+            assert await self._send(client) == answer
+        assert _proxies(session) == [JP1, JP2]
+        assert self._cooling(health) == {"a": {HOST: BLOCK_LADDER[0]}}
+        event = [e for e in logs if e["event"] == "proxy exit rejected"]
+        assert len(event) == 1 and event[0]["exit"] == "a" and event[0]["pause_s"] == BLOCK_LADDER[0]
+        assert "exit.test" not in str(event)
+
+    @pytest.mark.asyncio
+    async def test_both_refused_pauses_nothing_and_stops_checking_for_a_while(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client, session, health, clock = self._rig(monkeypatch, {JP1: 403, JP2: 403})
+
+        async def sent() -> int:
+            before = len(session.calls)
+            await self._send(client)
+            return len(session.calls) - before
+
+        assert await sent() == 2
+        assert self._cooling(health) == {}
+        assert await sent() == 1
+        clock.now += RECHECK_QUIET_S + 1
+        assert await sent() == 2
+        session.statuses = {}
+        assert await sent() == 1
+        session.statuses = {JP1: 403, JP2: 403}
+        assert await sent() == 1  # 中间的成功不解除记录
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("answer", "cooled"), [(500, set()), (429, {"b"}), (400, set()), (401, set()), (408, set()), (451, set())]
+    )
+    async def test_inconclusive_answer_does_not_blame_the_first_exit(
+        self, monkeypatch: pytest.MonkeyPatch, answer: int, cooled: set[str]
+    ) -> None:
+        client, session, health, _clock = self._rig(monkeypatch, {JP1: 403, JP2: answer})
+        assert await self._send(client) == answer
+        assert _proxies(session) == [JP1, JP2]
+        assert set(self._cooling(health)) == cooled
+
+    @pytest.mark.asyncio
+    async def test_sticky_plan_is_not_checked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client, session, health, _clock = self._rig(monkeypatch, {JP1: 403}, sticky=True)
+        assert await self._send(client) == 403
+        assert _proxies(session) == [JP1] and self._cooling(health) == {}
+
+    @pytest.mark.asyncio
+    async def test_requests_checked_at_the_same_time_pause_one_rung(self) -> None:
+        router, health = _router(_hot(self._TWO, {"sticky_exit": False}))
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        checks = []
+        for _ in range(2):
+            with pin_exit(plan.exits[0]):
+                first = await router.begin(HOST)
+            assert first is not None
+            first.pinned = False
+            assert first.failed(status=403) is True
+            checks.append(await router.begin(HOST, after=first))
+        for check in checks:
+            assert check is not None and check.name == "b"
+            check.ok()
+        assert health.ready_in(plan.exits[0].group, HOST) == BLOCK_LADDER[0]
+
+    @pytest.mark.asyncio
+    async def test_pause_climbs_one_two_four_hours(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client, _session, health, clock = self._rig(monkeypatch, {JP1: 403})
+        assert client.exit_router is not None
+        plan = client.exit_router.plan_for(HOST)
+        assert plan is not None
+        for expected in BLOCK_LADDER:
+            with pin_exit(plan.exits[1]):  # 另一个出口近期成功过: 短档熔断的条件也具备
+                assert await self._send(client) == 200
+            clock.now += 1
+            assert await self._send(client) == 200
+            assert health.ready_in(plan.exits[0].group, HOST) == expected
+            clock.now += expected + 1
+
+    @pytest.mark.asyncio
+    async def test_many_rejections_at_once_still_pause_an_hour(self) -> None:
+        router, health = _router(_hot(self._TWO, {"sticky_exit": False}))
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        leases = []
+        for spec in (plan.exits[1], *[plan.exits[0]] * 7):
+            with pin_exit(spec):
+                lease = await router.begin(HOST)
+            assert lease is not None
+            lease.pinned = False
+            leases.append(lease)
+        good, *bad = leases
+        good.ok()
+        checks = [await router.begin(HOST, after=lease) for lease in bad if lease.failed(status=403)]
+        assert health.ready_in(plan.exits[0].group, HOST) > 0
+        for check in checks:
+            assert check is not None
+            check.ok()
+        assert health.ready_in(plan.exits[0].group, HOST) == BLOCK_LADDER[0]
+        assert health.rejects(plan.exits[0], HOST) == 0
+        for lease in bad:  # 迟到的 403 不再计数
+            assert lease.failed(status=403) is True
+        assert health.rejects(plan.exits[0], HOST) == 0
+
+    @pytest.mark.asyncio
+    async def test_page_level_403_with_fingerprint_rotation_pauses_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client, session, health, _clock = self._rig(monkeypatch, {})
+        assert client.exit_router is not None
+        plan = client.exit_router.plan_for(HOST)
+        assert plan is not None
+        for spec in plan.exits:
+            with pin_exit(spec):
+                assert await self._send(client) == 200
+        for spec in plan.exits:
+            health.reject(spec, HOST, ())  # 此前各被拒过一次
+        session.statuses = {JP1: 403, JP2: 403}
+        session.calls.clear()
+        with pytest.raises(RequestError):
+            await client.request("GET", f"https://{HOST}/x")
+        assert len(session.calls) > 2  # 换指纹重发过
+        assert self._cooling(health) == {}
+
+    @pytest.mark.asyncio
+    async def test_fingerprint_changed_in_between_gives_no_verdict(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client, session, health, _clock = self._rig(monkeypatch, {JP1: 403})
+        answer = session.request
+
+        async def rotate_meanwhile(method: str, url: str, **kwargs: Any) -> _StubResponse:
+            if kwargs["proxy"] == JP1:
+                client._fingerprints.rotate(HOST)  # 别的并发请求换了这个 host 的指纹
+            return await answer(method, url, **kwargs)
+
+        monkeypatch.setattr(session, "request", rotate_meanwhile)
+        assert await self._send(client) == 200
+        assert session.calls[0]["impersonate"] != session.calls[1]["impersonate"]
+        assert self._cooling(health) == {} and not health.refused_everywhere(HOST)
+
+
+def _wiki_client(monkeypatch: pytest.MonkeyPatch, session: _StubSession) -> tuple[WebClient, ExitHealth]:
+    """seesaawiki.jp 的真实组合: 直连 + 两个默认出口."""
+    monkeypatch.setattr(proxy_pool, "EXIT_PACED_HOSTS", {_WIKI_HOST: 0.01})
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
+    hot = HotSettings.model_validate(
+        {
+            "network": {"proxy_exits": {"a": {"url": JP1}, "b": {"url": JP2}}, "default_exits": ["a", "b"]},
+            "scraping": {"site_config": {site: {"rate_limit": 100} for site in _WIKIS}},
+        }
+    )
+    health, limiters = ExitHealth(FakeClock()), RateLimiters(default_rate=1000)
+    urls = {site: [f"https://{_WIKI_HOST}"] for site in _WIKIS}
+    router = ExitRouter.from_config(hot, urls, {}, health, limiters)
+    client = WebClient(limiters=limiters, exit_router=router, max_retries=0)
+    stub_web_session(monkeypatch, client, session)
+    return client, health
+
+
+@pytest.mark.asyncio
+async def test_one_refused_default_exit_gets_one_request_and_nothing_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _ByExit({JP1: 403})
+    client, _health = _wiki_client(monkeypatch, session)
+    for index in range(9):
+        assert (await client.request("GET", f"https://{_WIKI_HOST}/{index}")).status_code == 200
+    assert _proxies(session).count(JP1) == 1 and {None, JP2} <= set(_proxies(session))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 429])
+async def test_name_list_sync_stays_on_the_direct_route(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    session = _ByExit({None: status, JP1: status, JP2: status})
+    client, health = _wiki_client(monkeypatch, session)
+    fetcher = HostFetcher(HttpClient(web=client), _WIKI_HOST)
+    with pytest.raises(SyncStopped):
+        await fetcher.text(f"https://{_WIKI_HOST}/nhpedia/d/x", encoding="euc-jp")
+    assert _proxies(session) == [None]
+    assert (health.ready_in("direct", _WIKI_HOST) > 0) is (status == 429)
+    with pytest.raises(SyncStopped):
+        await fetcher.text(f"https://{_WIKI_HOST}/nhpedia/d/y", encoding="euc-jp")
+    assert _proxies(session) == [None] * (1 if status == 429 else 2)  # 直连在休息时不发
+
+
+_WIKIS = ("sougouwiki", "sougouwiki_film", "avwiki_perfect")
+_WIKI_HOST = "seesaawiki.jp"
+
+
+class TestDirectAndDefaultExits:
+    def _plan(
+        self, network: dict[str, Any] | None = None, sites: dict[str, Any] | None = None, **exits: Any
+    ) -> SitePlan | None:
+        hot = HotSettings.model_validate(
+            {
+                "network": {
+                    "proxy_exits": exits or {"jp1": {"url": JP1, "region": "jp"}},
+                    **({"default_exits": ["@pool"]} if network is None else network),
+                },
+                "scraping": {"site_config": sites or {}},
+            }
+        )
+        urls = {**SITE_URLS, **{site: [f"https://{_WIKI_HOST}"] for site in _WIKIS}}
+        router = ExitRouter.from_config(hot, urls, {}, ExitHealth(), RateLimiters())
+        return None if router is None else router.plan_for(_WIKI_HOST)
+
+    def test_direct_comes_first_then_default_exits(self) -> None:
+        plan = self._plan()
+        assert plan is not None
+        assert [s.name for s in plan.exits] == ["direct", "jp1"]
+        assert plan.scope == "exit" and plan.sticky is False and set(plan.sites) == set(_WIKIS)
+
+    def test_without_default_exits_nothing_changes(self) -> None:
+        assert self._plan(network={}) is None
+        assert self._plan(jp1={"url": JP1, "enabled": False}) is None
+
+    @pytest.mark.parametrize(
+        ("site", "own", "expected"),
+        [
+            ("sougouwiki", {"proxy_exits": ["jp1"]}, ["jp1"]),
+            ("sougouwiki_film", {"proxy": JP2}, None),
+            ("avwiki_perfect", {"cookie": {"k": "v"}}, None),
+        ],
+    )
+    def test_a_site_with_its_own_route_keeps_the_old_behaviour(
+        self, site: str, own: dict[str, Any], expected: list[str] | None
+    ) -> None:
+        plan = self._plan(sites={site: own})
+        assert (None if plan is None else [s.name for s in plan.exits]) == expected
 
 
 class TestSurvivesRebuild:

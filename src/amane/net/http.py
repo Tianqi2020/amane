@@ -947,6 +947,7 @@ class WebClient:
                     lease = await self.exit_router.begin(host, after=left)
                     if lease is not None:
                         lease.url = url
+                        lease.fingerprint = impersonate  # (fork) 换出口核对要比同一个指纹
                 exit_name = lease.name if lease is not None else self._exit_label(host, use_proxy)  # (fork)
                 if self._buckets is not None:  # (fork)
                     bucket = (host or "", exit_name or "direct")
@@ -1109,6 +1110,8 @@ class WebClient:
                 need_permit = True
                 await self._close(resp)
                 continue
+            if lease is not None:  # (fork) 没换成出口 (次数用完): 撤掉换出口核对, 之后的重发可能换了指纹, 不能拿来比
+                lease.recheck = False
 
             if rotate_on_block and resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:  # (fork)
                 # 先记录拒绝项并选出下一个: 预算用尽时它留给该 host 的下一次请求, 不重复试探同一个指纹.

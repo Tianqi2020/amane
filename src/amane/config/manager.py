@@ -1029,7 +1029,7 @@ class SiteConfig(SettingsModel):
 
 
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
-    # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
+    # seesaawiki.jp 对抓取很敏感. (fork) 实际发出间隔由主机门定: 每个 IP 5 秒.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
     # (fork) xslist 只经过盾服务 (solver) 取页, 不退回本机浏览器 (与 javlibrary 一样连同一个服务): 同时一个请求、约每 5 秒一次.
     SiteName.XSLIST: {"rate_limit": 0.2, "max_concurrency": 1, "browser_backend": [BrowserBackendName.SOLVER]},
@@ -1068,7 +1068,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.WIKIDATA: {"use_proxy": False, "rate_limit": 1.0},
     # (fork) TMDB 官方接口直连可达, 站方上限约每秒 40 次; 一位演员 1 到 5 次 (按编号 1 次, 按名字搜 1 次加逐个核对).
     SiteName.TMDB: {"use_proxy": False, "rate_limit": 4.0},
-    # (fork) avwiki_perfect 直连可达 (seesaawiki.jp, 与 sougouwiki 两个来源共用主机门, 最小间隔 3 秒), 约每 5 秒一次.
+    # (fork) avwiki_perfect 直连可达 (seesaawiki.jp, 与 sougouwiki 两个来源共用主机门, 每个 IP 最小间隔 5 秒).
     SiteName.AVWIKI_PERFECT: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) javtrailers 直连可达 (Cloudflare 代理, 无挑战页), 约每 5 秒一次.
     SiteName.JAVTRAILERS: {"use_proxy": False, "rate_limit": 0.2},
@@ -1955,7 +1955,7 @@ class NetworkConfig(SettingsModel):
     default_exits: list[str] = Field(  # (fork) 限速桶: 无账号站按出口分担
         default_factory=list,
         json_schema_extra={"x-widget": "ProxyExitPicker"},
-        description="无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用",
+        description="无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. 例外: seesaawiki.jp 的三个来源 (sougouwiki、sougouwiki_film、avwiki_perfect) 都没配出口、专用代理、cookie 时, 关了「使用代理」的也会用直连加默认出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用",
     )
     """(fork) 见 ``net/proxy_pool.py::ExitRouter.from_config`` 与 ``docs/dev/proxy-pool.md``「无账号站的默认出口」; 写法同站点的 ``proxy_exits``."""
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)

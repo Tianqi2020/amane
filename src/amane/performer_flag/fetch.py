@@ -10,7 +10,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ..crawlers.host_gate import paced
-from ..net.errors import FailureReason, SourceError
+from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
+from ..net.exit_errors import ExitsUnavailable
+from ..net.proxy_pool import DIRECT_EXIT, ExitRouter, pin_exit
 
 if TYPE_CHECKING:
     from curl_cffi.requests import Response
@@ -99,7 +101,29 @@ class HostFetcher:
             raise SyncStopped(url, str(exc.reason), exc.http_status, detail=_unexpected_kind(exc)) from exc
 
     async def _get(self, url: str) -> Response:
-        return await self._client.request("GET", url, max_attempts=1, rotate_on_block=False)
+        """(fork) 固定走直连: 代理池给这个主机配了几个出口时 (seesaawiki.jp) 也不换出口; 直连的限速与 429 冷却照旧算数."""
+        web = getattr(self._client, "web_client", None)
+        router = getattr(web, "exit_router", None)
+        if not isinstance(router, ExitRouter) or router.plan_for(self._host) is None:
+            router = None
+        elif (wait := router.health.available_in(DIRECT_EXIT, self._host)) > 0:  # 直连在休息: 不发
+            raise ExitsUnavailable(
+                url,
+                RequestFailure(
+                    kind=FailureKind.HTTP_STATUS,
+                    status=429,
+                    message="exits_cooling",
+                    reason=FailureReason.RATE_LIMITED,
+                    retry_after=wait,
+                ),
+            )
+        with pin_exit(DIRECT_EXIT):
+            try:
+                return await self._client.request("GET", url, max_attempts=1, rotate_on_block=False)
+            except RequestError as exc:
+                if router is not None and exc.http_status == 429:  # 钉住的请求路由不记冷却, 这里记给别的请求看
+                    router.health.cool(DIRECT_EXIT, self._host, exc.failure.retry_after if exc.failure else None)
+                raise
 
     async def json(self, url: str) -> Any:
         # WP 的页码越界回 400 (rest_post_invalid_page_number), 当作没有下一页.

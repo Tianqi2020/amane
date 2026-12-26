@@ -230,12 +230,15 @@ class NodeExitRouter(ExitRouter):
     def rests_each_ip(self, host: str) -> bool:
         return host in self.node_hosts
 
+    def rechecks(self, host: str) -> bool:
+        return host not in self.node_hosts  # 使用节点的网站对 403 另有规则 (原线路被拒后改等节点, 之后重查)
+
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
         if after is None:
             await self._wait_for_an_ip(host)
             return await super().begin(host)
         with original_route():
-            return await super().begin(host)
+            return await super().begin(host, after=after)
 
     async def _wait_for_an_ip(self, host: str | None) -> None:
         """成批补抓的请求 (任务优先级为负), 以及原线路都不能使用、刚被拒绝过时, 等正在连接或更换的节点可用, 否则排队的请求会全部失败.

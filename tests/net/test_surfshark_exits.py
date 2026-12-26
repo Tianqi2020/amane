@@ -453,6 +453,28 @@ class TestBlocked:
             rig.clock.now += 0.1
         assert set(originals) <= set(session.proxies[sent + 6 :])
 
+    async def test_node_sites_skip_the_recheck_on_another_exit(self, rig: Rig) -> None:
+        """使用节点的网站对 403 另有规则, 不换出口核对; 同一个路由里别的网站照常核对."""
+        jp = ["http://jp1.test:1", "http://jp2.test:1"]
+        hot = rig.hot(
+            surfshark={"sites": ["av_league"]},
+            network={"proxy_exits": {f"jp{i}": {"url": url} for i, url in enumerate(jp, 1)}},
+            site={"proxy_exits": ["@pool"], "sticky_exit": False, "rate_limit_scope": "exit"},
+        )
+        del hot.scraping.site_config["wayback_official"]  # 同一主机, 默认固定出口, 合并后不核对
+        wayback = hot.scraping.site_config["wayback_dmm"]
+        wayback.proxy_exits, wayback.sticky_exit, wayback.rate_limit_scope = ["@pool"], False, "exit"
+        rig.mihomo.dead = set(CODES)
+        session = ByProxy({jp[0]: [_StubResponse(status=403)]})
+        client = rig.unconnected(session, hot)
+        response = await client.request("GET", "https://web.archive.org/web/x", rotate_on_block=False)
+        assert response.status_code == 200 and session.proxies == jp  # 别的网站: 换出口核对
+        rig.clock.now += 1
+        session.replies[jp[0]] = [_StubResponse(status=403)]
+        with pytest.raises(RequestError):
+            await client.request("GET", URL, rotate_on_block=False)
+        assert session.proxies[2:] == [jp[0]]  # 使用节点的网站: 不重发
+
     async def test_refused_request_is_not_sent_again_through_a_node(self, rig: Rig) -> None:
         session = ByProxy({GLOBAL: [_StubResponse(status=429, headers={"Retry-After": "900"})]})
         client = await rig.client(session)
