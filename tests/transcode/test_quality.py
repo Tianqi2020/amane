@@ -59,6 +59,12 @@ def test_the_worst_segment_counts() -> None:
     assert goal.margin(_trial(28, 94, 94, 94, 91), reference) >= 0
 
 
+@pytest.mark.parametrize(("limit", "more"), [(7, False), (10, True)])
+def test_the_limit_counts_every_trial_given(limit: int, more: bool) -> None:
+    trials = [_trial(20 + step, 99 - step / 100) for step in range(7)]
+    assert (next_cq(trials, Goal(3, 6, 95), limit) is not None) is more
+
+
 @pytest.mark.parametrize(
     ("scores", "passes"),
     [

@@ -17,6 +17,7 @@ from amane.app.alerts import AlertBoard
 from amane.concurrency import detached
 from amane.concurrency.detached import Stalled
 from amane.config import HotSettings
+from amane.config.manager import NfoLlmProvider
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import TaskStatus, TaskType
 from amane.db.transcode_models import (
@@ -248,17 +249,72 @@ async def test_does_not_wait_for_tasks_that_are_not_using_the_model(
     assert bench.work.given["library_score"] is library_score
 
 
-@pytest.mark.parametrize("allowed", [True, False])
-async def test_yields_to_a_recompute_that_may_call_the_model(bench: Bench, allowed: bool) -> None:
+_LOCAL = "http://127.0.0.1:11434/v1"
+_ONLINE = "https://model.example/v1"
+
+
+@pytest.mark.parametrize(
+    ("allowed", "llm", "nfo", "yields"),
+    [
+        (True, (True, _LOCAL), None, True),
+        (False, (True, _LOCAL), None, False),
+        (True, (True, _ONLINE), None, False),
+        (True, (False, _LOCAL), None, False),
+        (True, (False, _ONLINE), (True, "api", _LOCAL), True),
+        (True, (False, _ONLINE), (True, "claude_cli", _LOCAL), False),
+        (True, (False, _ONLINE), (True, "api", _ONLINE), False),
+    ],
+    ids=["本机翻译", "不许调模型", "在线翻译", "翻译关着", "本机裁决", "裁决走命令行", "在线裁决"],
+)
+async def test_yields_to_a_recompute_that_calls_a_local_model(
+    bench: Bench, allowed: bool, llm: tuple[bool, str], nfo: tuple[bool, str, str] | None, yields: bool
+) -> None:
+    bench.hot.llm.enabled, bench.hot.llm.base_url = llm
+    if nfo is not None:
+        bench.hot.nfo_import.llm_enabled = nfo[0]
+        bench.hot.nfo_import.provider = NfoLlmProvider(nfo[1])
+        bench.hot.nfo_import.base_url = nfo[2]
     await bench.repo.create_task(TaskType.RECOMPUTE, {"allow_model_calls": allowed})
     assert await bench.repo.claim_next_task() is not None
     bench.work.release.set()
     [job] = await bench.add("AAA-001")
-    if allowed:
+    if yields:
         await bench.until(lambda: bench.service.phase is TranscodePhase.GPU_BUSY, "等重算")
         assert (await bench.status(job)).status == TranscodeStatus.PENDING
     else:
         await bench.settled(job, TranscodeStatus.DONE)
+
+
+async def test_a_local_request_counts_even_with_translation_off(bench: Bench) -> None:
+    bench.hot.llm.enabled = False
+    async with local_model_turn().using():
+        assert await bench.service.gpu.taken()
+
+
+@pytest.mark.parametrize("how", ["pauses", "cancels"])
+async def test_stopped_while_the_gpu_was_being_cleared(bench: Bench, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    claim = bench.service.gpu.claim
+    claimed, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow() -> bool:
+        taken = await claim()
+        claimed.set()
+        await go_on.wait()
+        return taken
+
+    monkeypatch.setattr(bench.service.gpu, "claim", slow)
+    [job] = await bench.add("AAA-001")
+    await asyncio.wait_for(claimed.wait(), 5)
+    if how == "pauses":
+        await bench.service.pause()
+    else:
+        assert await bench.service.cancel(job.id or 0)
+    go_on.set()
+    await bench.until(lambda: not local_model_turn().taken, "归还显卡")
+    await bench.looked()
+    assert not bench.work.started.is_set()
+    expected = TranscodeStatus.PENDING if how == "pauses" else TranscodeStatus.CANCELED
+    assert (await bench.status(job)).status == expected
 
 
 async def test_gives_the_gpu_back_when_the_model_cannot_be_unloaded(

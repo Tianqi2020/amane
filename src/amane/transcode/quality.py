@@ -22,7 +22,8 @@ _HIGHEST_CQ = 40.0
 _STEP = 0.5
 _CLOSE = 0.25
 """超出目标不到这么多分就不再试更大的压缩."""
-_MAX_TRIALS = 7
+MAX_TRIALS = 7
+"""一次选数值最多新试这么多个."""
 BETTER = 0.5
 """与片库现有的一份比, 画质分高这么多才算更好; 差得更少算一样."""
 
@@ -79,11 +80,11 @@ def _snap(cq: float) -> float:
     return round(cq / _STEP) * _STEP
 
 
-def next_cq(trials: Sequence[Trial], goal: Goal) -> float | None:
-    """接下来试哪个质量数值; 空 = 已经找到."""
+def next_cq(trials: Sequence[Trial], goal: Goal, limit: int = MAX_TRIALS) -> float | None:
+    """接下来试哪个质量数值; 空 = 已经找到, 或 ``trials`` 有 ``limit`` 个了."""
     if not trials:
         return REFERENCE_CQ
-    if len(trials) >= _MAX_TRIALS:
+    if len(trials) >= limit:
         return None
     reference = trials[0]
     margins = {trial.cq: goal.margin(trial, reference) for trial in trials}

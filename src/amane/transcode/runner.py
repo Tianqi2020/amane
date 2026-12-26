@@ -36,8 +36,18 @@ from . import encoder
 from .encoder import Scene, Tools
 from .probe import MediaFacts, Unreadable, read_facts, read_frames
 from .process import ToolFailed, ToolStalled, run_tool
-from .quality import BETTER, REFERENCE_CQ, Goal, Trial, best, next_cq, windows
-from .records import MARK, Chunk, NotWorthIt, TranscodePlan, TranscodeTrouble, comment_for, ensure_free, plan_of
+from .quality import BETTER, MAX_TRIALS, REFERENCE_CQ, Goal, Trial, best, next_cq, windows
+from .records import (
+    MARK,
+    Chunk,
+    LibraryScore,
+    NotWorthIt,
+    TranscodePlan,
+    TranscodeTrouble,
+    comment_for,
+    ensure_free,
+    plan_of,
+)
 
 if TYPE_CHECKING:
     import threading
@@ -163,7 +173,7 @@ class Transcoder:
     window_s: float = _WINDOW_S
     """试转与核对时每个片段几秒."""
     progress: Progress = field(default_factory=Progress)
-    library_score: Callable[[TranscodeJob, Transcoder], Awaitable[float | None]] | None = None
+    library_score: Callable[[TranscodeJob, Transcoder], Awaitable[LibraryScore | None]] | None = None
     """片库里现有那一份的画质分 (``compare.py::library_score``); 空 = 不看片库."""
     chunk_frames: Callable[[MediaFacts], int] = field(
         default=lambda facts: _CHUNK if facts.video.pixels <= encoder.LARGE else _CHUNK_LARGE
@@ -257,7 +267,9 @@ class Transcoder:
         enough = profile.good_enough
         look = self.library_score if profile.beat_library else None
         if look is not None and (held := await look(job, self)) is not None:
-            enough = max(enough, held + BETTER + 0.1)  # 高出一点才换得进片库
+            enough = max(enough, held.score + BETTER + 0.1)  # 高出一点才换得进片库
+            plan = plan.model_copy(update={"library": held})
+            job = await self._save(job, plan)  # 马上记下: 打分慢, 停下以后不再打一次
         goal = Goal(profile.max_loss, profile.max_loss_worst, enough)
         plan = plan.model_copy(update={"profile": self.config.profile})
 
@@ -306,7 +318,8 @@ class Transcoder:
         if not trials or trials[0].cq != REFERENCE_CQ:
             trials = []
         self.progress.enter(Stage.SAMPLING, done=len(trials))
-        while (cq := next_cq(trials, goal)) is not None:
+        limit = len(trials) + MAX_TRIALS  # 沿用的不占次数: 换了档位照样能找到
+        while (cq := next_cq(trials, goal, limit)) is not None:
             if start is not None and len(trials) == 1:
                 cq = start
             if any(trial.cq == cq for trial in trials):

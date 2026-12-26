@@ -9,12 +9,13 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..cloud115.parts import special_of
+from ..concurrency.detached import within
 from ..db.transcode_models import TranscodeVerdict
 from ..parsing import parse_file_info
 from .encoder import Scene
 from .probe import Unreadable, read_facts, read_frames
 from .quality import BETTER
-from .records import Compared, TranscodeTrouble, ensure_free, plan_of
+from .records import Compared, LibraryScore, TranscodeTrouble, ensure_free, plan_of
 from .runner import Stage, confirm_reachable
 
 if TYPE_CHECKING:
@@ -70,18 +71,35 @@ async def _measure(job: TranscodeJob, path: Path, transcoder: Transcoder) -> tup
         return str(exc)
 
 
-async def library_score(job: TranscodeJob, transcoder: Transcoder) -> float | None:
-    """片库里现有那一份的画质分, 选质量数值时用. 没有对应的、就是原档自己、比不了时为空; 盘没有响应抛 ``Stalled``."""
+async def library_score(job: TranscodeJob, transcoder: Transcoder) -> LibraryScore | None:
+    """片库里现有那一份的画质分, 选质量数值时用. 没有对应的、就是原档自己、比不了时为空; 盘没有响应抛 ``Stalled``.
+
+    记录里已经有、文件没变的直接用.
+    """
     media = await _library_copy(job, transcoder)
     if media is None or Path(media.path) == Path(job.source):
         return None
-    transcoder.progress.enter(Stage.COMPARING)
     await ensure_free(transcoder.repo, job.number, [media.path])
-    found = await _measure(job, Path(media.path), transcoder)
+    path = Path(media.path)
+    try:
+        stat = await within(path.stat, path=path)
+    except OSError:
+        stat = None  # 下面打分时再分清是文件有问题还是盘读不到
+    known = plan_of(job).library
+    if (
+        stat is not None
+        and known is not None
+        and (known.path, known.size, known.mtime_ns) == (media.path, stat.st_size, stat.st_mtime_ns)
+    ):
+        return known
+    transcoder.progress.enter(Stage.COMPARING)
+    found = await _measure(job, path, transcoder)
     if isinstance(found, str):
         logger.warning("library copy cannot be scored", path=media.path, reason=found)
         return None
-    return found[1]
+    if stat is None:
+        stat = await within(path.stat, path=path)
+    return LibraryScore(path=media.path, size=stat.st_size, mtime_ns=stat.st_mtime_ns, score=found[1])
 
 
 async def compare(job: TranscodeJob, transcoder: Transcoder) -> Outcome:

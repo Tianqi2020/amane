@@ -1,7 +1,7 @@
 import { Box, Group, Paper, ScrollArea, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import type { AnyFieldApi } from "@tanstack/react-form";
-import { useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { useContext, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { isEmptyDictValue } from "../encode";
 import { useDictKeyI18n, useDictTagI18n } from "../hooks";
@@ -14,6 +14,9 @@ import {
   isSimpleScalar,
   isVisibleForKey,
 } from "../schema";
+import { entryErrors } from "../schema/validation"; // (fork)
+import { fieldError } from "./field-error"; // (fork)
+import { ServerErrorsContext } from "./server-errors"; // (fork)
 import classes from "./dict-field.module.css";
 import { asDict, DictEntryScope, dictEntryForm } from "./dict-entry-form";
 import { DictKeyTagFilter, filterKeysByTags, type KeyTagSelection } from "./dict-key-tag-filter";
@@ -25,6 +28,7 @@ import { FieldRouter } from "./field-router";
 import { focusWithin, useSettingsFocus } from "@/components/settings-layout/settings-focus"; // (fork)
 import { EmptyState } from "@/components/common/empty-state";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { toneColor } from "@/lib/ui-colors"; // (fork)
 
 /** 站点设置字典的绑定路径: 每个站点条目下附加 Cookie 导入区. */
 const SITE_CONFIG_PATH = "scraping.site_config";
@@ -55,6 +59,7 @@ export function DictField({
   const getKeyLabel = useDictKeyI18n(i18nPath, i18nPrefix);
   const { tagLabel, groupLabel } = useDictTagI18n(i18nPath, i18nPrefix);
   const { t: tc } = useTranslation("common"); // (fork) 占位与空态文案走 i18n
+  const serverErrors = useContext(ServerErrorsContext); // (fork)
   // Simple scalar values (str/number/enum/bool/path) render as a compact KV
   // list with a scrollbar; complex values (object/array/dict/multiline)
   // continue to use the tabbed layout.
@@ -125,7 +130,8 @@ export function DictField({
         };
 
         const handleAdd = () => {
-          if (!newKey.trim() || newKey in dictValue) return;
+          const added = renamable ? newKey.trim() : newKey; // (fork)
+          if (!newKey.trim() || added in dictValue) return;
 
           const defaultValue =
             "default" in valueSchema
@@ -138,8 +144,8 @@ export function DictField({
                     ? []
                     : null;
 
-          field.handleChange({ ...dictValue, [newKey]: defaultValue });
-          if (!simpleMode) setActiveTab(newKey);
+          field.handleChange({ ...dictValue, [added]: defaultValue });
+          if (!simpleMode) setActiveTab(added);
           setNewKey("");
         };
 
@@ -154,24 +160,45 @@ export function DictField({
         };
 
         // (fork) 改名保留条目的内容与次序.
-        const handleRename = (key: string, next: string): boolean => {
+        const handleRename = (key: string, next: string) => {
           const latest = asDict(field.state.value);
-          if (next === "" || next in latest) return false;
+          if (next in latest) return;
           field.handleChange(
             Object.fromEntries(
               Object.entries(latest).map(([k, value]) => [k === key ? next : k, value]),
             ),
           );
           setActiveTab(next);
-          return true;
         };
+
+        // (fork) 条目里各项的错误: 服务端的是 `字典.条目.项`, 条目内的控件只认项名, 这里换成它认的键.
+        const invalid = entryErrors(schema, dictValue, (key, opts) =>
+          String(tc(key as never, opts as never)),
+        );
+        const errorsOf = (key: string): Record<string, string> => {
+          const under = `${name}.${key}.`;
+          const found = Object.entries(serverErrors)
+            .filter(([path]) => path.startsWith(under))
+            .map(([path, message]) => [path.slice(under.length), message] as const);
+          const local = Object.entries(invalid)
+            .filter(([path]) => path.startsWith(`${key}.`))
+            .map(([path, message]) => [path.slice(key.length + 1), message] as const);
+          return Object.fromEntries([...found, ...local]);
+        };
+        const ownError = serverErrors[name] ?? fieldError(field);
+        const duplicateNew = renamable && newKey.trim() in dictValue;
 
         /** 一条的内容 (标题、删除按钮与各项字段). */
         const entryBody = (key: string): ReactNode => (
           <>
             <Group justify="space-between" mb="sm">
               {renamable ? (
-                <DictKeyName name={key} onRename={(next) => handleRename(key, next)} />
+                <DictKeyName
+                  key={key}
+                  name={key}
+                  taken={allKeys}
+                  onRename={(next) => handleRename(key, next)}
+                />
               ) : (
                 <Text size="sm" fw={500}>
                   {getKeyLabel(key)}
@@ -190,26 +217,34 @@ export function DictField({
               )}
             </Group>
 
+            {serverErrors[`${name}.${key}`] && (
+              <Text size="xs" c={`${toneColor("error")}.8`} mb="xs">
+                {serverErrors[`${name}.${key}`]}
+              </Text>
+            )}
+
             {isObject(valueSchema) && valueSchema.properties ? (
               <DictEntryScope parentField={field} entryKey={key} bindEntry={false}>
-                <Stack gap={0} pl="xs">
-                  {Object.entries(valueSchema.properties).map(
-                    ([fieldName, fieldSchema]) =>
-                      isVisibleForKey(fieldSchema, key) && (
-                        // (fork) 标出设置路径, 供搜索结果跳过来
-                        <Box key={fieldName} data-setting-path={`${name}.${key}.${fieldName}`}>
-                          <FieldRouter
-                            name={fieldName}
-                            // i18n lookup uses "$" wildcard so all dict entries share one translation set
-                            i18nPath={`${i18nPath}.$.${fieldName}`}
-                            i18nPrefix={i18nPrefix}
-                            schema={fieldSchema}
-                            form={dictEntryForm}
-                          />
-                        </Box>
-                      ),
-                  )}
-                </Stack>
+                <ServerErrorsContext.Provider value={errorsOf(key)}>
+                  <Stack gap={0} pl="xs">
+                    {Object.entries(valueSchema.properties).map(
+                      ([fieldName, fieldSchema]) =>
+                        isVisibleForKey(fieldSchema, key) && (
+                          // (fork) 标出设置路径, 供搜索结果跳过来
+                          <Box key={fieldName} data-setting-path={`${name}.${key}.${fieldName}`}>
+                            <FieldRouter
+                              name={fieldName}
+                              // i18n lookup uses "$" wildcard so all dict entries share one translation set
+                              i18nPath={`${i18nPath}.$.${fieldName}`}
+                              i18nPrefix={i18nPrefix}
+                              schema={fieldSchema}
+                              form={dictEntryForm}
+                            />
+                          </Box>
+                        ),
+                    )}
+                  </Stack>
+                </ServerErrorsContext.Provider>
                 {name === SITE_CONFIG_PATH && <SiteCookiePanel site={key} />}
               </DictEntryScope>
             ) : (
@@ -265,6 +300,7 @@ export function DictField({
                       w={{ base: 110, sm: 160 }}
                       placeholder={tc("dictField.newKey")}
                       value={newKey}
+                      error={duplicateNew ? tc("dictField.duplicate") : undefined}
                       onChange={(e) => setNewKey(e.target.value)}
                       onKeyDown={(e) => {
                         // Skip Enter while IME composition is active so the key
@@ -289,6 +325,12 @@ export function DictField({
                 </Group>
               )}
             </Group>
+
+            {ownError && (
+              <Text size="xs" c={`${toneColor("error")}.8`}>
+                {ownError}
+              </Text>
+            )}
 
             {entries.length === 0 ? (
               <Text size="sm" c="dimmed" ta="center" py="md">

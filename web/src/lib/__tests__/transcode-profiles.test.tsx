@@ -38,14 +38,16 @@ const schema = {
       "x-renamable": true,
       additionalProperties: {
         type: "object",
-        properties: { good_enough: { type: "number", default: 92 } },
+        properties: {
+          good_enough: { type: "number", default: 92, minimum: 60, maximum: 100 },
+        },
       },
     },
     profile: { type: "string", "x-widget": "TranscodeProfilePicker" },
   },
 } as unknown as JSONSchemaObject;
 
-async function form() {
+async function form(serverErrors?: Record<string, string>) {
   const onSave = vi.fn();
   await renderAt(
     "/page",
@@ -57,6 +59,7 @@ async function form() {
         i18nPrefix="settings:fields"
         onSave={onSave}
         saving={false}
+        serverErrors={serverErrors}
         deepPatch
       />
     </MantineProvider>,
@@ -114,10 +117,39 @@ describe("画质档位", () => {
     });
   });
 
-  it("重名与空名不改", async () => {
+  it("重名与空名不改, 重名时说明", async () => {
     await form();
     await screen.findByLabelText(i18n.t("common:dictField.rename", { name: "小" }));
-    for (const bad of ["大", "  "]) rename("小", bad);
+    rename("小", "  ");
+    expect(screen.queryByText(i18n.t("common:dictField.duplicate"))).toBeNull();
+    rename("小", " 大 ");
+    expect(screen.queryByText(i18n.t("common:dictField.duplicate"))).not.toBeNull();
     expect(options()).toEqual(["小", "大"]);
+  });
+
+  it("名字去掉首尾空格", async () => {
+    await form();
+    await add(" 中 ");
+    rename("中", " 适中 ");
+    expect(options()).toEqual(["小", "大", "适中"]);
+  });
+
+  it("服务端指出的项在那个档位里标红", async () => {
+    await form({ "transcode.profiles.小.good_enough": "超出范围" });
+    const shown = await screen.findByText("超出范围");
+    expect(shown.closest('[data-setting-path="transcode.profiles.小.good_enough"]')).not.toBeNull();
+  });
+
+  it("填了范围外的数当场标红, 不能保存", async () => {
+    await form();
+    await screen.findByLabelText(i18n.t("common:dictField.rename", { name: "小" }));
+    const input = document.querySelector(
+      '[data-setting-path="transcode.profiles.小.good_enough"] input',
+    );
+    fireEvent.change(input as Element, { target: { value: "5" } });
+    const message = i18n.t("common:validation.minimum", { limit: 60 });
+    await vi.waitFor(() => expect(screen.queryByText(message)).not.toBeNull());
+    const save = document.querySelector('button[type="submit"]') as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
   });
 });

@@ -407,7 +407,8 @@
     "filter": "Find an entry",
     "clearFilter": "Clear",
     "noMatch": "No match",
-    "rename": "Name of {{name}}"
+    "rename": "Name of {{name}}",
+    "duplicate": "There is already a profile with this name"
   },
   "emptyState": {
     "filtered": "No results match the current filters",

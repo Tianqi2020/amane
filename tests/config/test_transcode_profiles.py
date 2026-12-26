@@ -64,6 +64,20 @@ def test_add_rename_and_remove_survive_a_reload(tmp_path: Path) -> None:
     assert (saved.profile, list(saved.profiles), saved.chosen.good_enough) == ("适中", ["小", "适中"], 93)
 
 
+@pytest.mark.parametrize(
+    ("section", "used"),
+    [
+        ({"profile": "中"}, "小"),
+        ({"profiles": {"甲": {}, "乙": {}}}, "甲"),
+        ({"profile": "中", "profiles": {"乙": {}}}, "乙"),
+    ],
+)
+def test_a_saved_file_naming_a_missing_profile_still_loads(section: dict[str, Any], used: str) -> None:
+    assert HotSettings.load_lenient({"transcode": section}).transcode.profile == used
+    with pytest.raises(ValidationError):
+        HotSettings.model_validate({"transcode": section})
+
+
 @pytest.mark.parametrize("patch", [{"profiles": {"小": None}}, {"profiles": {"小": None, "大": None}}])
 def test_the_profile_in_use_cannot_be_removed_alone(tmp_path: Path, patch: dict[str, Any]) -> None:
     config = _manager(tmp_path)

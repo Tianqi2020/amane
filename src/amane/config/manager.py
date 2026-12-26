@@ -4923,8 +4923,8 @@ class TranscodeProfile(SettingsModel):
     beat_library: bool = Field(
         default=True,
         description=(
-            "片库里已经有这部片时, 把「到这个分数就够」抬到比片库现有的那一份高一点, 否则转好的换不进片库. "
-            "抬高以后仍不超过「能达到的最好成绩减去允许低的分数」"
+            "片库里已经有这部时, 转出来至少比那份好一点 (仍不超过能达到的最好成绩减去允许低的分数); "
+            "关掉后只按上面三项选, 可能换不进片库 (分数差不多而文件更小时也能换)"
         ),
     )
 
@@ -5229,6 +5229,9 @@ def _strip_invalid(data: dict[str, Any], exc: ValidationError) -> bool:
     removed = False
     for error in exc.errors():
         loc = tuple(error["loc"])
+        if loc == ("transcode", "profile") and _use_first_profile(data):  # (fork)
+            removed = True
+            continue
         if error["type"] == "extra_forbidden":
             target, reason = loc, "unknown key"
         elif loc and loc[-1] == "[key]":
@@ -5263,6 +5266,22 @@ def _strip_invalid(data: dict[str, Any], exc: ValidationError) -> bool:
                 )
                 removed = True
     return removed
+
+
+def _use_first_profile(data: dict[str, Any]) -> bool:
+    """(fork) 配置文件里「现在用的画质档位」不存在时改用第一个, 不让程序起不来."""
+    section = data.get("transcode")
+    if not isinstance(section, dict):
+        return False
+    profiles = section.get("profiles", _default_transcode_profiles())
+    if not isinstance(profiles, dict) or not profiles:
+        return False
+    first = next(iter(profiles))
+    if section.get("profile") == first:
+        return False
+    logger.warning("unknown transcode profile replaced on load", value=str(section.get("profile")), used=str(first))
+    section["profile"] = first
+    return True
 
 
 def _locate(data: Any, path: tuple[Any, ...]) -> Any:

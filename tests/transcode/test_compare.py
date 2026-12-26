@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,6 +15,7 @@ from amane.db.models import MediaFile
 from amane.db.repos import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeVerdict
 from amane.library.presence import RootState
+from amane.transcode import compare as comparing
 from amane.transcode import runner
 from amane.transcode.compare import compare, copy_of, judge, library_score
 from amane.transcode.encoder import Tools
@@ -113,8 +115,31 @@ async def test_the_library_copy_is_scored_on_its_own(
     else:
         _make(tools, film, path, *options)
     await _in_library(repo, path)
-    score = await library_score(_job(film), _transcoder(repo, tools, tmp_path))
-    assert (score is not None and 0 < score <= 100) is scored
+    found = await library_score(_job(film), _transcoder(repo, tools, tmp_path))
+    assert (found is not None and 0 < found.score <= 100) is scored
+
+
+async def test_a_known_score_is_used_until_the_copy_changes(
+    repo: Repository, tools: Tools, film: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _make(tools, film, tmp_path / "lib" / "ABC-123.mp4", "-vf", "scale=240:-2")
+    await _in_library(repo, path)
+    measured: list[Path] = []
+
+    async def measure(_job: TranscodeJob, path: Path, _transcoder: Transcoder) -> tuple[None, float]:
+        measured.append(path)
+        return None, 90.0
+
+    monkeypatch.setattr(comparing, "_measure", measure)
+    transcoder = _transcoder(repo, tools, tmp_path)
+    job = _job(film)
+    found = await library_score(job, transcoder)
+    assert found is not None
+    job.plan = TranscodePlan(library=found).model_dump(mode="json")
+    assert await library_score(job, transcoder) == found and len(measured) == 1
+    os.utime(path, ns=(found.mtime_ns + 10**9, found.mtime_ns + 10**9))
+    changed = await library_score(job, transcoder)
+    assert changed is not None and changed.mtime_ns != found.mtime_ns and len(measured) == 2
 
 
 async def test_no_library_copy_no_score(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:

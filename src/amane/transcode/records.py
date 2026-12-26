@@ -87,6 +87,15 @@ class Swap(BaseModel, frozen=True):
     """换出去的最后移到哪里."""
 
 
+class LibraryScore(BaseModel):
+    """片库里那一份的画质分, 与打分时它的样子."""
+
+    path: str
+    size: int
+    mtime_ns: int
+    score: float
+
+
 class TranscodePlan(BaseModel):
     facts: MediaFacts | None = None
     """原档的概况."""
@@ -97,6 +106,8 @@ class TranscodePlan(BaseModel):
     """选定的质量数值."""
     profile: str = ""
     """选 ``cq`` 时用的画质档位名; 以后改档位不影响已选好的."""
+    library: LibraryScore | None = None
+    """选 ``cq`` 前给片库现有那一份打的分; 文件没变就接着用. 从头转时作废."""
     estimate: int | None = None
     """按片段估计的大小, 实际的常大出一成左右."""
     settings: list[str] = Field(default_factory=list)
