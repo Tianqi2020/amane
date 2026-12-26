@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -9,16 +10,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.unmask import FieldUnmask
 from amane.db.models import TaskType
+from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, movie_targets
 from amane.lineage import append_only as ao
-from amane.lineage import recompute
+from amane.lineage import recompute as recompute_store
 from amane.lineage.rows import value_row
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
-from amane.lineage.store import VALUES
+from amane.lineage.store import TRANSLATIONS, VALUES
 from amane.media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 
 from .test_facet_rule_rerun import _run_actors
@@ -223,16 +226,16 @@ async def test_only_rows_stuck_on_identity_marks_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     lineage, sources = layers
-    cases: tuple[tuple[int, recompute.Status, str], ...] = (
+    cases: tuple[tuple[int, recompute_store.Status, str], ...] = (
         (1, "differs", "采用后快照身份标记仍没改: avbase"),
         (2, "differs", "采用后仍是原值: title"),
         (3, "same", "采用后快照身份标记仍没改: avbase"),
     )
     for metadata_id, status, note in cases:
-        row = recompute.result_row(
+        row = recompute_store.result_row(
             run_id="r", metadata_id=metadata_id, number=f"ZZT-04{metadata_id}", variant="", status=status
         )
-        await recompute.save_results(lineage, [row], note=note)
+        await recompute_store.save_results(lineage, [row], note=note)
     assert await movie_targets(["identity-marks-cleared"], repo, lineage, sources) == {1}
 
 
@@ -359,3 +362,59 @@ async def test_forced_refetch_does_not_force_the_sites_asked_for_a_weak_cast(
     [task] = await repo.rerun_tasks(REFETCH_SOURCE)
     assert task.payload["fresh_sites"] == ["sougouwiki_film"]
     assert set(task.payload["only_sites"]) > {"sougouwiki_film"}
+
+
+@pytest.mark.asyncio
+async def test_films_still_waiting_for_an_image_redo(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    for number, note in (("ZZT-031", "采用后等重做图片: thumb_urls"), ("ZZT-032", "采用后仍是原值: title")):
+        meta = await repo.upsert_metadata(number=number)
+        assert meta.id is not None
+        row = recompute_store.result_row(
+            run_id="r",
+            metadata_id=meta.id,
+            number=number,
+            variant="",
+            status="differs",
+            comparison=recompute_store.Comparison(status="differs"),
+        )
+        await recompute_store.save_results(lineage, [row], note=note)
+    waiting = await repo.get_metadata_by_number("ZZT-031")
+    assert waiting is not None
+    assert await movie_targets(["image-redo-wait"], repo, lineage, sources) == {waiting.id}
+
+
+@pytest.mark.asyncio
+async def test_films_translated_from_a_voided_restore(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    conn = await lineage.connection()
+    old, now = "改正前の集合地点は駅前です。", "■集合地点は駅前です。"
+
+    async def film(number: str, translated_from: str) -> int:
+        meta = await repo.upsert_metadata(number=number, plot="库里的译文")
+        assert meta.id is not None
+        for restored in (old, now):
+            record = FieldUnmask(field=MetadataField.PLOT, original=now, restored=restored, spans=[])
+            await repo.record_unmask(meta.id, [record])
+        row = {
+            "judgment_id": 1,
+            "metadata_id": meta.id,
+            "number": number,
+            "variant": "",
+            "field": "plot",
+            "item_index": 0,
+            "input_sha256": hashlib.sha256(translated_from.encode("utf-8")).hexdigest(),
+            "output": "库里的译文",
+        }
+        await ao.append_rows(
+            conn, TRANSLATIONS, [row], key_columns=("number", "variant", "field"), source="test", decided_by="system"
+        )
+        return meta.id
+
+    stale = await film("ZZT-041", old)
+    await film("ZZT-042", now)
+    assert await movie_targets(["plot-voided-restore"], repo, lineage, sources) == {stale}
