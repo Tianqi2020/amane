@@ -1,6 +1,6 @@
 import { MantineProvider } from "@mantine/core";
 import { fireEvent, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { JSONSchemaObject } from "@/components/schema-form/schema";
 import i18n from "@/i18n";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -20,6 +20,15 @@ globalThis.ResizeObserver ??= class {
   unobserve() {}
   disconnect() {}
 };
+
+// jsdom 没有 scrollIntoView, Mantine 下拉打开时要调.
+const scrollIntoView = Element.prototype.scrollIntoView;
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+});
+afterAll(() => {
+  Element.prototype.scrollIntoView = scrollIntoView;
+});
 
 const schema = {
   type: "object",
