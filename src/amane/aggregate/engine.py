@@ -1193,6 +1193,11 @@ async def execute_graph(
             demoted=state.demoted_keys,
             barred=state.image_barred,
         )
+        if not partial.title:
+            # (fork) 标题链上排在前面的来源可能也在第二段 (默认链里的 ``official``), 第一段取标题到它就中断, 后面第一段来源
+            # 已经给出的片名进不了 ``state.result``. 第二段按片名检索的来源 (``sod_select``) 要靠它, 所以只补进给第二段看的 ``partial``,
+            # 不影响最终取值. 旧 NFO 的片名不拿来当判断依据.
+            partial.title = _first_phase_title(graph, state, {node.cache_key for node in first})
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
         await _load_identity_names(load_actor_identity, state, second)
         if _check_identity(graph, state, second, crawlers):
@@ -2360,6 +2365,17 @@ def _reopen_rejected_series(
     current().info("series reopened", number=state.number, source=holder, reason=gate.rejected[holder])
     state.result.series = None
     del state.result.field_sources[MetadataField.SERIES]
+
+
+def _first_phase_title(graph: FetchGraph, state: ExecutionState, first: set[SourceKey]) -> str | None:
+    """(fork) 沿标题链找第一段节点里第一个可用的非空片名 (不含旧 NFO)."""
+    usable = state.usable
+    for node in graph.field_chains.get(MetadataField.TITLE, []):
+        if node.cache_key not in first or node.site == SiteName.LOCAL_NFO:
+            continue
+        if (data := usable.get(node.cache_key)) is not None and data.title:
+            return data.title
+    return None
 
 
 def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKind | None = None) -> None:

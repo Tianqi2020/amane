@@ -343,15 +343,22 @@ def parse_cdx(text: str, *, min_length: int = CDX_MIN_LENGTH) -> list[Snapshot]:
     return [Snapshot(original_url="", timestamp=ts) for ts, _ in sorted(found, reverse=True)]
 
 
+def _require_cdx(text: str, query: str) -> None:
+    """(fork) CDX 应答 200 但不是清单 (维护页、服务端异常文本): 按暂时取不到处理, 不能当成「没有快照」. 空正文与 ``[]`` 是没有."""
+    body = text.strip()
+    if body in ("", "[]") or any(_TIMESTAMP.fullmatch(line.split()[0]) for line in body.splitlines() if line.strip()):
+        return
+    raise SourceError(FailureReason.SERVER_ERROR, detail=f"CDX 应答不是快照清单: {query}")
+
+
 async def find_snapshots_cdx(client: HttpClient, url: str, *, min_length: int = CDX_MIN_LENGTH) -> list[Snapshot]:
     """按 CDX 接口列出该精确网址里 HTTP 200 且长度够大的快照 (新的在前; 没有为空). 可用性接口只给「最近一份」,
     最近一份常是年龄确认页 / 302, 所以要看全表. 查询失败按请求错误冒泡."""
     query = f"{CDX_ENDPOINT}?{urlencode({'url': url, 'fl': 'timestamp,statuscode,length', 'filter': 'statuscode:200'})}"
     raw = await _gated(client, lambda: client.get_bytes(query, fail_fast_statuses=_FAIL_FAST_429), url=query)
-    return [
-        Snapshot(original_url=url, timestamp=s.timestamp)
-        for s in parse_cdx(raw.decode("utf-8", errors="replace"), min_length=min_length)
-    ]
+    text = raw.decode("utf-8", errors="replace")
+    _require_cdx(text, query)
+    return [Snapshot(original_url=url, timestamp=s.timestamp) for s in parse_cdx(text, min_length=min_length)]
 
 
 async def find_snapshots_cdx_prefix(client: HttpClient, prefix: str, accept: Callable[[str], bool]) -> list[Snapshot]:
@@ -365,8 +372,10 @@ async def find_snapshots_cdx_prefix(client: HttpClient, prefix: str, accept: Cal
     }
     query = f"{CDX_ENDPOINT}?{urlencode(params)}"
     raw = await _gated(client, lambda: client.get_bytes(query, fail_fast_statuses=_FAIL_FAST_429), url=query)
+    text = raw.decode("utf-8", errors="replace")
+    _require_cdx(text, query)
     found: list[Snapshot] = []
-    for line in raw.decode("utf-8", errors="replace").splitlines():
+    for line in text.splitlines():
         parts = line.split()
         if len(parts) != 4 or not _TIMESTAMP.fullmatch(parts[0]) or parts[1] != "200" or not accept(parts[3]):
             continue

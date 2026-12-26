@@ -300,6 +300,7 @@ class TestMarrionAndUnfinished:
             "https://web.archive.org/web/20220101000000id_/"
             "http://marrion-av.com:80/img/products/mcp/mmus_001/package_l.jpg"
         ]
+        assert meta.plot == "散歩の一日を追った作品。\n二行目の紹介。\n三段目の紹介。"  # 信息段整段不进简介
         assert meta.archive is not None and meta.archive.original_url == MARRION_PAGE_URL
         assert meta.source_url == f"https://web.archive.org/web/20220101000000/{MARRION_PAGE_URL}"
 

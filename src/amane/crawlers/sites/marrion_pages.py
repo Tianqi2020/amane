@@ -50,8 +50,10 @@ _MINUTES = re.compile(r"(\d+)\s*(?:min|分)", re.IGNORECASE)
 _DATE = re.compile(r"(\d{4})\s*[年/]\s*(\d{1,2})\s*[月/]\s*(\d{1,2})")
 #: 作品コメント里的章节行 (``1.…``) 与单独的「特典映像」.
 _CHAPTER_LINE = re.compile(r"^(?:\d{1,2}[.．](?!\d).{0,40}|特典映像)$")
-#: 出现即说明简介结束: 演员资料与信息段.
-_PLOT_END = re.compile(r"プロフィール|身長[：:]|品番[：:]")
+#: 出现这样的行即说明简介结束 (演员资料).
+_PROFILE = re.compile(r"プロフィール|身長[：:]")
+#: 信息段的标志: 整段 (監督 / 出演 / 収録時間 … 几行在它前面) 都不是简介.
+_INFO = re.compile(r"品番[：:]")
 
 
 def _split(number: str) -> tuple[str, str] | None:
@@ -149,15 +151,18 @@ def _absolute(url: str, link: str) -> str:
 
 
 def _plot_lines(spec: Selector) -> Iterator[str]:
-    """「作品コメント」标题之后、下一个 ``h3`` 之前的段落; 遇到演员资料或信息段就停."""
+    """「作品コメント」标题之后、下一个 ``h3`` 之前的段落; 遇到信息段 (整段不要) 或演员资料 (到那一行为止) 就停."""
     heading = spec.xpath('(.//h3[contains(@class, "comment") or contains(., "作品コメント")])[1]')
     for node in heading.xpath("following-sibling::*"):
         if node.root.tag == "h3":
             return
         if node.root.tag != "p":
             continue
-        for line in _lines(node):
-            if _PLOT_END.search(line):
+        lines = _lines(node)
+        if any(_INFO.search(line) for line in lines):
+            return
+        for line in lines:
+            if _PROFILE.search(line):
                 return
             if not _CHAPTER_LINE.match(line):
                 yield line

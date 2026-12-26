@@ -10,7 +10,7 @@ import pytest
 from amane.crawlers import archive
 from amane.crawlers.archive import Snapshot, decode_html, fetch_snapshot_html, find_snapshot
 from amane.crawlers.http import HttpClient
-from amane.net.errors import SourceError
+from amane.net.errors import FailureReason, SourceError
 
 URL = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=tst00123/"
 
@@ -171,3 +171,25 @@ class TestFindSnapshotsByPrefix:
         web = AsyncMock()
         web.get_bytes.return_value = b""
         assert await archive.find_snapshots_cdx_prefix(_client(web), "example.invalid/x", lambda _: True) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"<html>maintenance</html>", b"java.lang.IllegalStateException: boom\n"])
+async def test_cdx_answer_that_is_not_a_listing_is_a_temporary_failure(body: bytes) -> None:
+    web = AsyncMock()
+    web.get_bytes.return_value = body
+    with pytest.raises(SourceError) as exact:
+        await archive.find_snapshots_cdx(_client(web), URL)
+    with pytest.raises(SourceError) as prefixed:
+        await archive.find_snapshots_cdx_prefix(_client(web), URL, lambda _: True)
+    assert exact.value.reason is FailureReason.SERVER_ERROR
+    assert prefixed.value.reason is FailureReason.SERVER_ERROR
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"", b"\n", b"[]"])
+async def test_empty_cdx_answer_means_no_snapshot(body: bytes) -> None:
+    web = AsyncMock()
+    web.get_bytes.return_value = body
+    assert await archive.find_snapshots_cdx(_client(web), URL) == []
+    assert await archive.find_snapshots_cdx_prefix(_client(web), URL, lambda _: True) == []

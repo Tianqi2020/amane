@@ -598,7 +598,8 @@ async def test_archive_429_on_a_node_drops_the_node(rig: Rig, monkeypatch: pytes
         rig.line.answered("archive", "aa-one")
     archived = HttpClient(web=client)
     while AA not in session.proxies:
-        await find_snapshots_cdx(archived, "https://www.example.com/a")
+        with contextlib.suppress(SourceError):  # (fork) 桩应答不是快照清单, 这里只看出口怎么换
+            await find_snapshots_cdx(archived, "https://www.example.com/a")
     assert _barred(rig) == {"aa-one": ["archive"]}  # 这次改走原线路, 不换别的节点
     assert session.proxies[-2] == AA and session.proxies[-1] in {None, GLOBAL}
     assert rig.health.paused_hosts() == {}

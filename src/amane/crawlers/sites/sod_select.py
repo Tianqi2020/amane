@@ -10,8 +10,9 @@ FANZA / MGS 的链接、没有简介, 且只能看最新一天的新作列表, �
 (品番带字母后缀, 如 ``START-511-V``) 与普通版两条时优先普通版, 只有特典版时取特典版 (番号去掉后缀). 找不到对得上的 → 未命中 (不算来源失败).
 
 **先按片名搜**: 按番号搜时站方把番号拆成词分别匹配, 要找的那部常排不进前几条; 用片名搜排第一. 所以本来源在第二段执行
-(``NEEDS_PARTIAL``), 拿前面来源的片名当关键词, 只取卡片片名与它足够像的几条详情页. 没有片名、片名太短或按片名没对上时退回按番号搜;
-有参照片名时番号搜索的候选也按同一相似度筛.
+(``NEEDS_PARTIAL``), 拿前面来源的片名当关键词, 只取卡片片名与它足够像的几条详情页. 没有片名、片名太短或按片名没找到普通版时退回按番号搜
+(按片名只找到特典版的留作后备); 有参照片名时番号搜索的候选也按同一相似度筛, 一条都不够像时 (参照片名可能与站上的写法完全不同) 仍核对
+最像的两条.
 
 字段: 标题 ``h1 .ttl_inner_videotitle``, 简介 ``div.slide_comment_omitted p``, 信息表 (メーカー / 収録時間 / 監督 / シリーズ / 出演者 / 品番 / タグ),
 封面 ``og:image``. **不写发售日**: 页面上的「出品日」是上架到 SOD select 的日期, 不是这部片的发售日. 不写剧照 (不改主路由的剧照顺序).
@@ -66,6 +67,7 @@ _TITLE_SIMILARITY = 0.6
 #: (fork) 截短的片名 (带「…」) 是全名的一部分时直接算同一个; 短的那个至少这么多字.
 _MIN_CONTAINED_LENGTH = 8
 _MAX_TITLE_CANDIDATES = 3
+_MAX_DISSIMILAR_CANDIDATES = 2
 _MASKS = frozenset("●○〇◯")
 #: 特典版的品番是普通版加字母后缀 (``START-511`` / ``START-511-V``).
 _EDITION_SUFFIX = re.compile(r"^(.*\d)-[A-Z]{1,3}$")
@@ -95,29 +97,37 @@ def _title_key(title: str) -> str:
     return _words(unicodedata.normalize("NFKC", title)).replace(" ", "").casefold()
 
 
-def _similarity(a: str, b: str) -> float:
-    """(fork) 两个归一化片名的相似度: 够长的一方整个出现在另一方里 (别的来源给的片名常是截短的) 记 1, 否则取二字组 Dice."""
-    short, long = sorted((a, b), key=len)
-    if len(short) >= _MIN_CONTAINED_LENGTH and short in long:
-        return 1.0
+def _dice(a: str, b: str) -> float:
+    """(fork) 两个归一化片名的二字组 Dice 相似度."""
     x = Counter(a[i : i + 2] for i in range(len(a) - 1))
     y = Counter(b[i : i + 2] for i in range(len(b) - 1))
     total = x.total() + y.total()
     return 2 * (x & y).total() / total if total else 0.0
 
 
-def title_candidates(html: str, reference: str) -> list[tuple[float, str]]:
-    """(fork) 检索结果页里片名与参照片名 (已归一化) 够像的卡片: (相似度, 站内 id), 保持页面顺序, 同一 id 只留一条."""
-    found: dict[str, float] = {}
+def _similarity(a: str, b: str) -> tuple[float, float]:
+    """(fork) (相似度, Dice): 够长的一方整个出现在另一方里 (别的来源给的片名常是截短的) 相似度记 1, 否则就是 Dice.
+    按这对数排序时, 完全相同的排在只是「包含」的前面."""
+    dice = _dice(a, b)
+    short, long = sorted((a, b), key=len)
+    contained = len(short) >= _MIN_CONTAINED_LENGTH and short in long
+    return (1.0 if contained else dice), dice
+
+
+def scored_cards(html: str, reference: str) -> list[tuple[tuple[float, float], str]]:
+    """(fork) 检索结果页的卡片与参照片名 (已归一化) 的相似度: (``_similarity``, 站内 id), 保持页面顺序, 同一 id 只留一条."""
+    found: dict[str, tuple[float, float]] = {}
     for heading in Selector(text=html).xpath('//h2[contains(@class, "videotitle")]'):
         link = _VIDEO_ID.search(heading.xpath("./parent::a/@href").get() or "")
         title = heading.xpath("./@title").get() or "".join(heading.xpath(".//text()").getall())
-        if link is None:
-            continue
-        score = _similarity(reference, _title_key(title))
-        if score >= _TITLE_SIMILARITY:
-            found.setdefault(link.group(1), score)
+        if link is not None:
+            found.setdefault(link.group(1), _similarity(reference, _title_key(title)))
     return [(score, video_id) for video_id, score in found.items()]
+
+
+def _ranked(cards: list[tuple[tuple[float, float], str]]) -> list[str]:
+    """(fork) 按相似度从高到低的站内 id (并列保持页面顺序)."""
+    return [video_id for _, video_id in sorted(cards, key=lambda card: card[0], reverse=True)]
 
 
 def _row(label: str) -> str:
@@ -172,29 +182,35 @@ class SodSelectCrawler(Crawler):
         if len(reference) < _MIN_TITLE_LENGTH:
             reference = ""
         checked: set[str] = set()
+        bonus: tuple[str, str] | None = None
         if reference:
-            ranked = sorted(
-                title_candidates(await self._listing(_words(title)[:_TERMS_LENGTH].strip()), reference),
-                key=lambda item: item[0],
-                reverse=True,
-            )
-            ids = [video_id for _, video_id in ranked[:_MAX_TITLE_CANDIDATES]]
+            cards = scored_cards(await self._listing(_words(title)[:_TERMS_LENGTH].strip()), reference)
+            alike = [card for card in cards if card[0][0] >= _TITLE_SIMILARITY]
+            ids = _ranked(alike)[:_MAX_TITLE_CANDIDATES]
             checked.update(ids)
-            if found := await self._match(ids, wanted):
-                return found
+            plain, bonus = await self._match(ids, wanted)
+            if plain is not None:
+                return self._take(plain)
         listing = await self._listing(number)
         if reference:
-            ids = [video_id for _, video_id in title_candidates(listing, reference)][:_MAX_CANDIDATES]
+            cards = scored_cards(listing, reference)
+            ids = [video_id for score, video_id in cards if score[0] >= _TITLE_SIMILARITY][:_MAX_CANDIDATES]
+            if not ids:
+                ids = (_ranked(cards) or candidate_ids(listing))[:_MAX_DISSIMILAR_CANDIDATES]
         else:
             ids = candidate_ids(listing)
-        return await self._match([video_id for video_id in ids if video_id not in checked], wanted)
+        plain, other = await self._match([video_id for video_id in ids if video_id not in checked], wanted)
+        found = plain or bonus or other
+        return None if found is None else self._take(found)
 
     async def _listing(self, keyword: str) -> str:
         return await self.client.get_text(f"{self.base_url}/show/{quote(keyword, safe='')}")
 
-    async def _match(self, video_ids: list[str], wanted: tuple[str, int] | None) -> str | None:
-        """逐个取详情页核对品番; 命中返回详情页地址并把页面留给 ``_scrape``."""
-        fallback: tuple[str, str] | None = None
+    async def _match(
+        self, video_ids: list[str], wanted: tuple[str, int] | None
+    ) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
+        """逐个取详情页核对品番; 返回 (普通版, 特典版) 的 (详情页地址, 页面), 碰到普通版就停."""
+        bonus: tuple[str, str] | None = None
         for video_id in video_ids:
             url = self._detail_url(video_id)
             text = await self.client.get_text(url)
@@ -203,14 +219,15 @@ class SodSelectCrawler(Crawler):
                 continue
             title = extract_text(Selector(text=text), "//h1//span[@class='ttl_inner_videotitle']/text()")
             if _BONUS not in title and _base_number(found) == found:
-                self._keep(url, text)
-                return url
-            if fallback is None:
-                fallback = (url, text)
-        if fallback is None:
-            return None
-        self._keep(*fallback)
-        return fallback[0]
+                return (url, text), bonus
+            if bonus is None:
+                bonus = (url, text)
+        return None, bonus
+
+    def _take(self, found: tuple[str, str]) -> str:
+        """把选中的详情页留给 ``_scrape``, 返回它的地址."""
+        self._keep(*found)
+        return found[0]
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = self._pages.pop(url, None)

@@ -241,11 +241,20 @@ async def test_title_search_reads_at_most_three_pages_then_falls_back() -> None:
 
 
 @pytest.mark.asyncio
-async def test_dissimilar_cards_are_never_fetched() -> None:
-    other = _cards((1, "まったく別の映像集"))
-    crawler, requested = _crawler({TITLE_URL: other, NUMBER_URL: other})
-    assert await crawler.fetch(_query(REFERENCE)) is None
-    assert requested == [TITLE_URL, NUMBER_URL]
+async def test_when_no_card_is_alike_the_two_closest_are_still_checked() -> None:
+    """参照片名与站上写法对不上: 按番号搜时仍核对最像的两条."""
+    cards = _cards((1, "まったく別の映像集"), (2, "テスト作品 夜の読書"), (3, "テスト作品 春の料理教室"))
+    crawler, requested = _crawler(
+        {
+            TITLE_URL: _cards((4, "無関係")),
+            NUMBER_URL: cards,
+            f"{BASE}/video/3/": _video("SDMU-201"),
+            f"{BASE}/video/2/": _video("SDMU-100"),
+        }
+    )
+    result = await crawler.fetch(_query(REFERENCE))
+    assert result is not None and result.source_url == f"{BASE}/video/2/"
+    assert requested == [TITLE_URL, NUMBER_URL, f"{BASE}/video/3/", f"{BASE}/video/2/"]
 
 
 @pytest.mark.asyncio
@@ -288,9 +297,43 @@ async def test_truncated_reference_title_matches_the_full_title(found_by: str) -
 
 @pytest.mark.asyncio
 async def test_short_contained_title_is_not_enough() -> None:
-    """不足 8 个字的片段不按包含关系认."""
+    """不足 8 个字的片段不按包含关系认: 按片名那一步不取它."""
     card = _cards((1, "春の散歩道" + "公園と川辺と商店街をゆっくり歩いて回る長い記録映像"))
     url = f"{BASE}/show/{quote('春の散歩道')}"
-    crawler, requested = _crawler({url: card, NUMBER_URL: card})
-    assert await crawler.fetch(_query("春の散歩道")) is None
-    assert requested == [url, NUMBER_URL]
+    crawler, requested = _crawler({url: card, NUMBER_URL: card, f"{BASE}/video/1/": _video("SDMU-100")})
+    assert await crawler.fetch(_query("春の散歩道")) is not None
+    assert requested == [url, NUMBER_URL, f"{BASE}/video/1/"]
+
+
+@pytest.mark.asyncio
+async def test_identical_title_ranks_before_one_that_only_contains_it() -> None:
+    title = "テスト作品 春の散歩 公園編"
+    crawler, requested = _crawler(
+        {
+            TITLE_URL: _cards((1, f"{title} おまけの長い続きの記録"), (2, title)),
+            f"{BASE}/video/2/": _video("SDMU-100"),
+        }
+    )
+    assert await crawler.fetch(_query(title)) is not None
+    assert requested == [TITLE_URL, f"{BASE}/video/2/"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plain_exists", [True, False])
+async def test_bonus_found_by_title_waits_for_the_number_search(plain_exists: bool) -> None:
+    """按片名只找到特典版: 按番号再找普通版, 没有才用特典版 (取过的页面不再请求)."""
+    title = "テスト作品 春の散歩 公園編"
+    cards = [(1, f"【特典版】{title}")] + ([(2, title)] if plain_exists else [])
+    pages = {
+        TITLE_URL: _cards(cards[0]),
+        NUMBER_URL: _cards(*cards),
+        f"{BASE}/video/1/": _video("SDMU-100-V", f"【特典版】{title}"),
+    }
+    if plain_exists:
+        pages[f"{BASE}/video/2/"] = _video("SDMU-100", title)
+    crawler, requested = _crawler(pages)
+    result = await crawler.fetch(_query(title))
+    assert result is not None
+    assert result.source_url == f"{BASE}/video/{2 if plain_exists else 1}/"
+    expected = [TITLE_URL, f"{BASE}/video/1/", NUMBER_URL] + ([f"{BASE}/video/2/"] if plain_exists else [])
+    assert requested == expected

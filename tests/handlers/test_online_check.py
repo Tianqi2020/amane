@@ -39,6 +39,7 @@ from amane.net.site_session import (
 )
 from amane.observability import SiteOutcomeKind, SiteOutcomeRecord
 from amane.parsing import ContentType
+from amane.sources.answered import ANSWERS_INVALID_BEFORE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -191,6 +192,46 @@ async def test_film_emptied_offline_is_checked_online_before_it_counts_as_source
     assert await _state(repo, meta) is CompletenessState.MISSING
     (check,) = (await repo.online_checks()).values()
     assert check.sites == ["avbase", "dmm", "javdb"] and check.checked_at is None
+
+
+async def _checked_film(repo: Repository, hot: HotSettings) -> Metadata:
+    """缺演员、各站都在 ``_T0`` 核完的片."""
+    meta = await _film(repo)
+    assert await queue_online_checks(repo, hot, now=_T0) == 1
+    (task,) = await _tasks(repo)
+    payload = ScrapePayload.model_validate(task.payload)
+    await note_online_scrape(repo, hot, meta, payload, outcomes=[], report=[], skip_reasons={}, now=_T0)
+    await _finish(repo)
+    return meta
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_voided_answer_is_asked_again_once(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 某站在核完之后登记了旧答复作废: 这部片重新列为候选, 重问过就不再列."""
+    hot = _hot()
+    meta = await _checked_film(repo, hot)
+    monkeypatch.setitem(ANSWERS_INVALID_BEFORE, "javdb", _T0 + timedelta(days=1))
+    assert await queue_online_checks(repo, hot, now=_T0 + timedelta(days=2)) == 1
+    (task,) = await _tasks(repo)
+    assert task.payload["only_sites"] == ["javdb"]
+    (check,) = (await repo.online_checks()).values()
+    assert check.sites == ["avbase", "dmm"] and check.attempts == 1 and check.checked_at is None
+
+    payload = ScrapePayload.model_validate(task.payload)
+    stamp = _T0 + timedelta(days=2)
+    await note_online_scrape(repo, hot, meta, payload, outcomes=[], report=[], skip_reasons={}, now=stamp)
+    await _finish(repo)
+    assert await queue_online_checks(repo, hot, now=_T0 + timedelta(days=30)) == 0
+    assert await queue_online_checks(repo, hot, now=_T0 + timedelta(days=60)) == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_answers_given_after_the_void_moment_stay(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 作废时刻早于核对时刻: 那次答复仍然算数."""
+    hot = _hot()
+    await _checked_film(repo, hot)
+    monkeypatch.setitem(ANSWERS_INVALID_BEFORE, "javdb", _T0 - timedelta(days=1))
+    assert await queue_online_checks(repo, hot, now=_T0 + timedelta(days=30)) == 0
 
 
 @pytest.mark.asyncio(loop_scope="function")

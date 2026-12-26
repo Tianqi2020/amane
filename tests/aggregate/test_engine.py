@@ -11,6 +11,7 @@ from amane.aggregate import (
     SCALAR_FIELDS,
     aggregate,
     build_graph,
+    cache_only_sites,
     compile_priority,
     execute_graph,
 )
@@ -1510,6 +1511,48 @@ class TestFacetRuleFallback:
         )
 
         assert [p.title if p else None for p in sod.partials] == ["テスト作品の春の散歩"]
+
+    @pytest.mark.asyncio
+    async def test_second_phase_gets_a_later_first_phase_title_without_changing_the_result(self) -> None:
+        """(fork) DMM 没有片名时, 标题链在第二段的 official 处中断; sod_select 仍要拿到 javdb 的片名, 最终取值次序不变."""
+        routes: defaultdict[MetadataField, list[SiteName]] = defaultdict(lambda: [OFF, SiteName.SOD_SELECT, DMM, DB])
+        sod = RecordingCrawler(MediaMetadata(number="SDMU-100", title="第二段片名"))
+        result = await aggregate(
+            SearchQuery("SDMU-100"),
+            {
+                str(OFF): RecordingCrawler(MediaMetadata(number="SDMU-100", title="テスト作品の春の散歩 公式版")),
+                str(SiteName.SOD_SELECT): sod,
+                str(DMM): MockCrawler(None),
+                str(DB): MockCrawler(MediaMetadata(number="SDMU-100", title="テスト作品の春の散歩")),
+            },
+            routes,
+            deferred_sites=frozenset({str(OFF), str(SiteName.SOD_SELECT)}),
+        )
+        assert [p.title if p else None for p in sod.partials] == ["テスト作品の春の散歩"]
+        assert result.metadata.title == "テスト作品の春の散歩 公式版"
+
+    @pytest.mark.asyncio
+    async def test_second_phase_title_comes_from_stored_snapshots_of_other_sites(self) -> None:
+        """(fork) 只补抓 sod_select 一个站: 别的站只用库里的快照, 片名照样拿得到."""
+        routes: defaultdict[MetadataField, list[SiteName]] = defaultdict(lambda: [OFF, SiteName.SOD_SELECT, DMM, DB])
+        sod = RecordingCrawler(MediaMetadata(number="SDMU-100", title="第二段片名"))
+        javdb = MockCrawler(None)
+        crawlers: dict[str, MockCrawler | RecordingCrawler] = {
+            str(OFF): MockCrawler(None),
+            str(SiteName.SOD_SELECT): sod,
+            str(DMM): MockCrawler(None),
+            str(DB): javdb,
+        }
+        with cache_only_sites([str(OFF), str(DMM), str(DB)]):
+            await aggregate(
+                SearchQuery("SDMU-100"),
+                crawlers,
+                routes,
+                cache={str(DB): MediaMetadata(number="SDMU-100", title="库里的片名").model_dump()},
+                deferred_sites=frozenset({str(OFF), str(SiteName.SOD_SELECT)}),
+            )
+        assert javdb.fetch_calls == []
+        assert [p.title if p else None for p in sod.partials] == ["库里的片名"]
 
     @pytest.mark.asyncio
     async def test_second_phase_does_not_requery_unmatched_names(self) -> None:

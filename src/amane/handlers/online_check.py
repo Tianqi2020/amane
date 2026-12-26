@@ -45,7 +45,7 @@ from ..net.errors import FailureReason
 from ..observability import SiteOutcomeKind
 from ..parsing import ContentType
 from ..sources import runtime as sources_runtime
-from ..sources.answered import Answers, known_miss_keys, load_movie_answers
+from ..sources.answered import Answers, invalid_before, known_miss_keys, load_movie_answers
 from . import backfill_run
 from .models import CacheKind, ScrapePayload
 
@@ -283,6 +283,16 @@ def _answered(meta: Metadata, answers: Answers) -> set[str]:
     return stored | {base_site(key) for key, a in found.items() if a.answered(base_site(key))}
 
 
+def _voided_sites(check: OnlineCheck, answered: Collection[str]) -> set[str]:
+    """(fork) 这一行记过「答复过」、之后那个站的旧答复被作废 (``answered.ANSWERS_INVALID_BEFORE``: 解析或检索改过), 且别处也没有
+    仍然有效的答复的站: 要重新问."""
+    stamp = check.checked_at or check.queued_at
+    if stamp is None:
+        return set()
+    moment = _aware(stamp)
+    return {site for site in check.sites if site not in answered and invalid_before(site) > moment}
+
+
 class HitTally:
     """(站, 项) → 别的站都没给这一项时, 这个站给了的比例 (分母是它答复过的片)."""
 
@@ -466,8 +476,10 @@ async def plan_online_checks(repo: Repository, hot: HotSettings, *, store: Sourc
         sites = sites_for(hot, ContentType(meta.content_type), need, meta.number)
         stored = checks.get(meta.id)
         same = stored is not None and {str(i) for i in need} <= set(stored.items)
-        known = set(stored.sites) if stored is not None else set[str]()
-        known |= _answered(meta, answers) & sites
+        answered = _answered(meta, answers)
+        voided = _voided_sites(stored, answered) if stored is not None else set[str]()  # (fork)
+        known = set(stored.sites) - voided if stored is not None else set[str]()
+        known |= answered & sites
         todo = sites - known
         check = OnlineCheck(metadata_id=meta.id, items=[str(item) for item in need], sites=sorted(known & sites))
         if stored is not None and (same or not todo - set(stored.sites)):
@@ -475,7 +487,8 @@ async def plan_online_checks(repo: Repository, hot: HotSettings, *, store: Sourc
         if not todo:
             check.checked_at = check.checked_at or now
         else:
-            if check.checked_at is not None:  # 核完之后路由里多了没问过的站
+            # 核完之后路由里多了没问过的站; (fork) 或记过的答复作废了
+            if check.checked_at is not None or voided & todo:
                 check.attempts, check.queued_at, check.checked_at = 0, None, None
             required = bool(required_items & set(need))
             film = (meta.id, meta.number, str(meta.content_type), meta.variant or "")
