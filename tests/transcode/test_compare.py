@@ -16,12 +16,12 @@ from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeVe
 from amane.library.presence import RootState
 from amane.transcode import runner
 from amane.transcode.compare import compare, copy_of, judge, library_score
+from amane.transcode.encoder import Tools
 from amane.transcode.records import TranscodePlan, TranscodeWaits
 from amane.transcode.runner import Source, Transcoder
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
-    from amane.transcode.encoder import Tools
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 

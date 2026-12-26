@@ -245,7 +245,7 @@ async def test_does_not_wait_for_tasks_that_are_not_using_the_model(
     bench.work.release.set()
     [job] = await bench.add("AAA-001")
     await bench.settled(job, TranscodeStatus.DONE)
-    assert bench.service.given["library_score"] is library_score
+    assert bench.work.given["library_score"] is library_score
 
 
 @pytest.mark.parametrize("allowed", [True, False])
@@ -288,7 +288,8 @@ async def test_gives_the_gpu_back_however_it_stops(bench: Bench, how: str) -> No
     else:
         bench.work.release.set()
         await bench.until(lambda: bench.alerts.items(), "告警")
-    assert not local_model_turn().taken
+    # 暂停在转码停下时就返回, 归还紧随其后
+    await bench.until(lambda: not local_model_turn().taken, "归还显卡")
     assert (await bench.status(job)).status == TranscodeStatus.WORKING
 
 

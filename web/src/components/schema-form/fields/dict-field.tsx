@@ -133,10 +133,10 @@ export function DictField({
               : renamable && isObject(valueSchema)
                 ? propertyDefaults(valueSchema) // (fork) 一项没改的新条目不能当空条目丢掉
                 : valueSchema.type === "object"
-                ? {}
-                : valueSchema.type === "array"
-                  ? []
-                  : null;
+                  ? {}
+                  : valueSchema.type === "array"
+                    ? []
+                    : null;
 
           field.handleChange({ ...dictValue, [newKey]: defaultValue });
           if (!simpleMode) setActiveTab(newKey);

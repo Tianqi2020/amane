@@ -186,6 +186,7 @@ async def test_request_failure_returns_none(monkeypatch):
         timeout: httpx2.Timeout | None = None,
         follow_redirects: bool = False,
         trust_env: bool = True,
+        transport: object = None,  # (fork)
     ) -> httpx2.AsyncClient:
         """顶替翻译自建的传输客户端: 请求由 MockTransport 承载, 不触网."""
         return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
@@ -210,6 +211,7 @@ def _translator_over(handler, monkeypatch):
         timeout: httpx2.Timeout | None = None,
         follow_redirects: bool = False,
         trust_env: bool = True,
+        transport: object = None,  # (fork)
     ) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
 
@@ -345,6 +347,7 @@ async def test_build_translator_builds_proxy_client(monkeypatch):
         timeout: httpx2.Timeout | None = None,
         follow_redirects: bool = False,
         trust_env: bool = True,
+        transport: object = None,  # (fork)
     ) -> httpx2.AsyncClient:
         client = real_client(proxy=proxy, timeout=timeout, follow_redirects=follow_redirects, trust_env=trust_env)
         captured.update(proxy=proxy, client=client)
