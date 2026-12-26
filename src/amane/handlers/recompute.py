@@ -28,6 +28,7 @@ from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
 from ..lineage.first_layer import match_first_layer  # (fork)
 from ..lineage.image_drift import last_materialized
+from ..lineage.recorder import still_holders  # (fork)
 from ..lineage.rule_changes import RULE_CHANGES, _last_processed_times
 from ..lineage.store import JUDGMENTS, VALUES, VERDICTS  # (fork)
 from ..llm.offline import OfflineGate, offline_gate
@@ -564,8 +565,12 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             )
 
 
+POSTER_UNSOURCED = "poster:unsourced"
+
+
 async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str]:
-    """(fork) 现行第二层记录里能改记成第一层某一份的快照哈希 (``lineage/first_layer.py``). 清理认快照在用只看取值与逐站结论两张表.
+    """(fork) 现行第二层记录里能改记成第一层某一份的快照哈希 (``lineage/first_layer.py``), 以及没认出来源、现在认得出是借了剧照的
+    海报 (记作 ``POSTER_UNSOURCED``). 清理认快照在用只看取值与逐站结论两张表.
 
     逐站结论只追加、从不标「已取代」, 只看现行那次判定的 (历史判定里的旧哈希改不掉, 算进来的话采用多少次都还是「有差异」)."""
     store = lineage_runtime.get_store()
@@ -580,6 +585,13 @@ async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str
     if judgments := await store.rows(JUDGMENTS, key):
         rows += await store.rows(VERDICTS, {**key, "judgment_id": judgments[-1]["id"]})
     stale = {str(row["payload_sha256"]) for row in rows if found.replacement(row) is not None}
+    if any(
+        row.get("field") == "poster_urls"
+        and row.get("origin") == "unsourced"
+        and still_holders(meta.raw or {}, (json.loads(row["value"]), row.get("resource_url")))
+        for row in rows
+    ):
+        stale.add(POSTER_UNSOURCED)
     return sorted(stale)
 
 

@@ -27,7 +27,7 @@ from ..db import raw_archive
 from ..enums import MetadataField
 from ..utils.text import decode_entities, normalize_long_text, strip_promo_boilerplate
 from . import fields as lineage_fields
-from .first_layer import FirstLayer
+from .first_layer import FirstLayer, snapshot_stills
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
 from .store import TRANSLATIONS, VALUES, VERDICTS, LineageStore, dumps, payload_sha256, value_hash
@@ -139,6 +139,19 @@ SOURCES_WITHOUT_SNAPSHOT = frozenset({"duga", "dmm_probed"})
 逐项记了它们就照记, 不按值在快照里找."""
 
 
+POSTER_FROM_STILLS = "from_extrafanart"
+"""步骤: 海报借的是这个站的剧照 (封面不规范时拿剧照首张当海报, ``media/pipeline.py``)."""
+
+
+def still_holders(snapshots: Mapping[str, Any], urls: Collection[Any]) -> list[str]:
+    """哪些站的快照剧照里有这张图 (``urls``: 库值与它的原始网址); 过期与缺失的快照不算."""
+    return [
+        key
+        for key, snap in snapshots.items()
+        if site_state(snap) not in ("stale", "missing") and any(url in snapshot_stills(snap) for url in urls if url)
+    ]
+
+
 def build_values(
     meta: Any,
     field_sources: Mapping[str, str],
@@ -179,6 +192,9 @@ def build_values(
         inherited = {(r.get("item_index"), r.get("item_group"), r.get("value_hash")): r for r in inherit.get(name, ())}
         for index, group, item in items:
             kept_row = inherited.get((index, group, value_hash(item))) if name in inherit else None
+            known_url: str | None = None
+            if kept_row is not None and name == "poster_urls" and kept_row.get("origin") == "unsourced":
+                known_url, kept_row = kept_row.get("resource_url"), None  # 当时没认出来源: 重新认一次
             if kept_row is not None:
                 rows.append(
                     value_row(
@@ -231,7 +247,21 @@ def build_values(
                         # 也不记成出自旧 NFO (它不是依据), 记在字段的来源站名下并标 processed.
                         supporters = [k for k in supporters if k != NFO]
                     leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]
-                    if supporters:
+                    original_url = (item_origins.get(item) or known_url) if isinstance(item, str) else None
+                    stills = (
+                        still_holders(snapshots, (item, original_url))
+                        if name == "poster_urls" and not supporters
+                        else []
+                    )
+                    if stills:
+                        preferred = [k for k in stills if k in usable] or stills
+                        row_source = source if source in preferred else preferred[0]
+                        steps.append(
+                            f"barred:{states[row_source]}"
+                            if states[row_source] in BARRED_STATES
+                            else POSTER_FROM_STILLS
+                        )
+                    elif supporters:
                         row_source = supporters[0] if source not in supporters else source
                     elif leaked and not _rewritten_from_source(name, source, usable, snapshots):
                         row_source = leaked[0]
@@ -267,7 +297,7 @@ def build_values(
                 row_origin = "unsourced"
             lookup = snap_key or row_source
             snap = snapshots.get(lookup) if lookup else None
-            original = item_origins.get(item) if isinstance(item, str) else None
+            original = (item_origins.get(item) or known_url) if isinstance(item, str) else None
             rows.append(
                 value_row(
                     name,

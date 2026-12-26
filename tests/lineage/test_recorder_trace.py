@@ -399,3 +399,19 @@ async def test_grouped_rows_find_their_verdict_by_the_group_key(store: LineageSt
     assert all("excluded" in r.later_verdicts for r in affected.rows)
     issues = await selfcheck(store, [{"number": "ABC-001", "lineage_judgment_id": 2, **values}])
     assert {i.field for i in issues if i.kind == "barred_source"} == set(fields)
+
+
+def test_a_poster_borrowed_from_the_stills_is_credited_to_that_site() -> None:
+    url = "https://img.example/x-jp-1.jpg"
+    raw = {"siteA": _snap("good", 120, poster="https://img.example/other.jpg", extrafanart=[url])}
+    meta = _meta(raw, poster_urls=["/api/resources/7"])
+    rows = build_values(meta, {}, raw, task_id=1, item_origins={"/api/resources/7": url})
+    (row,) = [r for r in rows if r["field"] == "poster_urls"]
+    assert (row["origin"], row["source_key"], row["steps"]) == ("site", "siteA", '["from_extrafanart"]')
+    assert row["payload_sha256"] == payload_sha256(raw["siteA"])
+
+    # 旧记录写成找不到来源的: 沿用时重新认一次, 原始网址从旧行取
+    old = {**row, "origin": "unsourced", "source_key": None, "payload_sha256": None, "steps": None}
+    again = build_values(meta, {}, raw, task_id=2, inherit={"poster_urls": [old]})
+    (row,) = [r for r in again if r["field"] == "poster_urls"]
+    assert (row["origin"], row["source_key"], row["resource_url"]) == ("site", "siteA", url)

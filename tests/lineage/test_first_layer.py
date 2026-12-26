@@ -18,6 +18,7 @@ from amane.handlers.models import CacheKind
 from amane.handlers.recompute import _stale_hashes
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.first_layer import FirstLayer, match_snapshots
+from amane.lineage.rows import value_row
 from amane.lineage.store import VALUES, VERDICTS, LineageStore
 from amane.lineage.trace import selfcheck
 from amane.observability.recorder import _recorder_ctx
@@ -299,3 +300,24 @@ async def test_inherited_image_rows_move_off_a_hash_the_first_layer_never_had(
     )
     assert second.result is not None and (second.result.same, second.result.differs) == (1, 0)
     assert "missing_snapshot" not in {i.kind for i in await selfcheck(lineage, current, snapshot_hashes=known)}
+
+
+@pytest.mark.asyncio
+async def test_an_unsourced_borrowed_poster_is_reported_until_adopted(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = stores
+    still = "http://dmm/e1.jpg"
+    data = with_extras(yonaka(), "dmm").model_copy(update={"poster_urls": []})
+    handler = ScrapeHandler(
+        repo=repo, factory=Factory({"dmm": data}), resource_store=resource_store, pipeline_config=hot(["dmm"])
+    )
+    cached = ScrapePayload(
+        number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, use_cache={CacheKind.metadata}
+    )
+    assert (await handler.handle(cached)).success
+    meta = await repo.upsert_metadata(number=NUMBER, poster_urls=[still])
+    row = value_row("poster_urls", 0, None, still, origin="unsourced", resource_url=still)
+    judgment = {"metadata_id": meta.id, "number": NUMBER, "variant": "", "settled": 1}
+    await lineage.record_judgment(judgment, [], [row], source="scrape")
+    assert await _stale_hashes(repo, meta, sources) == ["poster:unsourced"]
