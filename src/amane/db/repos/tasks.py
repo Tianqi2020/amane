@@ -151,6 +151,23 @@ def _not_only_sites(blocked: Collection[str]) -> ColumnElement[bool]:
     return cast("ColumnElement[bool]", clause)
 
 
+def _not_only_actor_sites(held: Collection[str]) -> ColumnElement[bool]:
+    """(fork) 候选不是「只补抓 ``held`` 里的站、且没有别的事要做」的演员刮削 (带离线重算 / 重解析 / 重核 / NFO 同步的照常认领)."""
+    clause = text(
+        "(tasks.type != :actor_type OR COALESCE(json_array_length(tasks.payload, '$.only_sites'), 0) = 0 "
+        "OR EXISTS (SELECT 1 FROM json_each(tasks.payload, '$.only_sites') ja WHERE ja.value NOT IN :held_sites) "
+        "OR COALESCE(json_array_length(tasks.payload, '$.reparse_sites'), 0) > 0 "
+        "OR COALESCE(json_array_length(tasks.payload, '$.refetch_sites'), 0) > 0 "
+        "OR COALESCE(json_extract(tasks.payload, '$.offline'), 0) "
+        "OR COALESCE(json_extract(tasks.payload, '$.recheck'), 0) "
+        "OR COALESCE(json_extract(tasks.payload, '$.sync_nfo'), 0))"
+    ).bindparams(
+        bindparam("actor_type", TaskType.ACTOR_SCRAPE.name),
+        bindparam("held_sites", sorted(set(held)), expanding=True),
+    )
+    return cast("ColumnElement[bool]", clause)
+
+
 def _is_translation_retry() -> ColumnElement[bool]:
     """(fork) 简介译文不合格后排到队尾的重译 (``ScrapePayload.translation_retry``)."""
     retry = func.coalesce(func.json_extract(col(Task.payload), "$.translation_retry", type_=Integer), 0)
@@ -619,6 +636,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     or (existing.payload.get("offline") is True and not row.payload.get("offline"))
                     # (审查第 3 轮) 在跑的那条可能已读过旧的数据: 另一位的判定 / 影片变了引出的重核要在它之后再跑一次
                     or row.payload.get("recheck")
+                    # (fork) 手动重刮要重问「没有」的站: 在跑的那条可能已沿用旧答复
+                    or (row.payload.get("recheck_misses") and not existing.payload.get("recheck_misses"))
                     # (fork) 解析改了要先重解析的站: 在跑的那条没带就另排
                     or not set(_str_list(row.payload.get("reparse_sites")))
                     <= set(_str_list(existing.payload.get("reparse_sites")))
@@ -652,6 +671,16 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 incoming_offline = row.payload.get("offline") is True
                 # (fork) 有一方是用户发起的 (sync_nfo) 就算用户发起的, 不论下面哪条分支替换载荷
                 sync_nfo = row.payload.get("sync_nfo") is True or existing.payload.get("sync_nfo") is True
+                # (fork) 重问类请求 (手动重刮 / 新增点名站) 并进排着的任务: 被打断过的任务不能沿用此前取到的 (``resume_since``)
+                resume_since = existing.payload.get("resume_since")
+                ask_again = row.payload.get("recheck_misses") is True or any(
+                    set(_str_list(row.payload.get(key))) - set(_str_list(existing.payload.get(key)))
+                    for key in ("refresh_sites", "refetch_sites", "reparse_sites")
+                )
+                # (fork) 手动重刮的 ``recheck_misses`` 同样取「或」
+                recheck_misses = (
+                    row.payload.get("recheck_misses") is True or existing.payload.get("recheck_misses") is True
+                )
                 # (fork) 点名先联网请求的站 (``refresh_sites``) 两边取并集, 不论下面哪条分支替换载荷都要并回去
                 refresh_union = list(
                     dict.fromkeys(
@@ -677,12 +706,9 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     and existing.payload.get("only_changed") is True
                     and not row.payload.get("only_changed")
                     and not _str_list(row.payload.get("only_sites"))
-                ):
-                    existing.payload = dict(row.payload)
-                    session.add(existing)
-                # (fork) 排队中的 javdb 补抓 (no_defer) 被一次不带 no_defer 的请求 (用户手动重刮等) 复用时, 同样以新请求的载荷为准
-                # (补抓只请求被放一边的站, 用户要的完整刮削不能被它吞掉); 优先级取两者中较大的.
-                elif (
+                ) or (
+                    # (fork) 排队中的 javdb 补抓 (no_defer) 被一次不带 no_defer 的请求 (用户手动重刮等) 复用时, 同样以新请求的载荷为准
+                    # (补抓只请求被放一边的站, 用户要的完整刮削不能被它吞掉).
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
                     and (
@@ -696,7 +722,6 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     )
                 ):
                     existing.payload = dict(row.payload)
-                    existing.priority = max(existing.priority, row.priority)
                     session.add(existing)
                 if (  # (fork) 两条点名站的补抓 (站点失败重试 / 新站补抓) 并在一起: 站取并集, 免得后来的站被吞掉
                     existing.type == TaskType.ACTOR_SCRAPE
@@ -734,6 +759,27 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "sync_nfo": sync_nfo}
                     session.add(existing)
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and recheck_misses
+                    and not existing.payload.get("recheck_misses")
+                ):
+                    existing.payload = {**existing.payload, "recheck_misses": True}
+                    session.add(existing)
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and not incoming_offline
+                ):
+                    if ask_again:
+                        resume_since = datetime.now(UTC).isoformat(timespec="seconds")
+                    if resume_since and resume_since != existing.payload.get("resume_since"):  # 换载荷时也不丢
+                        existing.payload = {**existing.payload, "resume_since": resume_since}
+                        session.add(existing)
+                # (fork) 并进排队中的任务时优先级取两者较大的: 高优先的请求 (离线重算等) 不被低优先的补抓拖慢
+                if existing.status == TaskStatus.QUEUED:
+                    existing.priority = max(existing.priority, row.priority)
                 wake(existing)  # (fork)
                 session.add(existing)
                 slots[index] = existing
@@ -1437,6 +1483,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     task = await session.get(Task, task_id)
                     if task is None or not _same_organize_options(task.payload or {}, data):
                         continue
+                    if priority > task.priority:  # (fork) 并进排队中的整理: 优先级取较大的
+                        task.priority = priority
+                        session.add(task)
                     for file_id in hits[task_id]:
                         covered.setdefault(file_id, task)
             rest = [i for i in ids if i not in covered]
@@ -1506,6 +1555,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     fresh.append(index)
                     continue
                 task.payload = _merge_queued_scrape(task.payload or {}, data)  # (fork)
+                task.priority = max(task.priority, 0)  # (fork) 不低于新建时的优先级 (原来可能是低优先的补问 / 重试)
                 wake(task)  # (fork)
                 if group_id is not None or task.group_id is None:
                     task.group_id = group
@@ -1698,6 +1748,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         only_types: Collection[TaskType] | None = None,
         min_priority: int | None = None,
         skip_only_sites: Collection[str] = (),
+        skip_actor_sites: Collection[str] = (),
         skip_translation_retries: bool = False,
         skip_translation_only: bool = False,
         skip_offline_scrapes: bool = False,
@@ -1707,6 +1758,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
 
         (fork) ``skip_only_sites`` 给出时, 只补抓这些站 (刮削载荷的 ``only_sites`` 非空且全部落在其中) 的刮削任务不参与认领: 站点现在发不出请求
         (暂停 / 预算用完 / 登录熔断), 任务留在队列里等它恢复, 不白跑整条管线 (见 ``scheduler/site_hold.py``).
+
+        (fork) ``skip_actor_sites``: 同上, 用于演员刮削 (只放任务结果报过「来源暂停」的站).
 
         (fork) ``skip_translation_retries`` 为真时, 简介译文不合格的重译任务 (载荷带 ``translation_retry``) 不参与认领 (见 ``scheduler/translation_hold.py``).
 
@@ -1732,6 +1785,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 query = query.where(col(Task.priority) >= min_priority)
             if skip_only_sites:
                 query = query.where(_not_only_sites(skip_only_sites))
+            if skip_actor_sites:  # (fork)
+                query = query.where(_not_only_actor_sites(skip_actor_sites))
             if skip_translation_retries:
                 query = query.where(~_is_translation_retry())
             if skip_translation_only:

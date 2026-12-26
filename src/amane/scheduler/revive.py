@@ -1,4 +1,7 @@
-"""(fork) 启动时补做以前因一时资源不够记了失败的任务. 整理只由用户本人发起: 整理任务不放回队列, 只进告警栏."""
+"""(fork) 启动时补做以前因一时资源不够记了失败的任务. 整理只由用户本人发起: 整理任务不放回队列, 只进告警栏.
+
+115 整理与撤销 (``CLOUD115_APPLY``) 也不放回: 以前失败的那些不能在升级后第一次启动时自己动用户的网盘.
+"""
 
 from __future__ import annotations
 
@@ -18,8 +21,9 @@ _LOOK_BACK = 1000
 
 
 async def revive_transient_failed(repo: Repository, task_types: Iterable[TaskType]) -> int:
-    """放回队列的条数; 整理任务不放, 只告诉用户有几个."""
-    revived = await repo.requeue_transient_failed(t for t in task_types if t is not TaskType.ORGANIZE)
+    """放回队列的条数; 整理任务不放, 只告诉用户有几个. 115 整理也不放."""
+    manual = (TaskType.ORGANIZE, TaskType.CLOUD115_APPLY)
+    revived = await repo.requeue_transient_failed(t for t in task_types if t not in manual)
     failed = await repo.list_tasks(statuses=(TaskStatus.FAILED,), task_types=(TaskType.ORGANIZE,), limit=_LOOK_BACK)
     stuck = [
         t

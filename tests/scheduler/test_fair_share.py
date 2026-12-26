@@ -106,3 +106,54 @@ async def test_claim_filters(repo: Repository) -> None:
     assert await repo.claim_next_task(min_priority=1) is None
     only = await repo.claim_next_task(only_types=[TaskType.ACTOR_SCRAPE])
     assert only is not None and only.type is TaskType.ACTOR_SCRAPE
+
+
+async def test_freed_slot_goes_to_recompute_not_to_older_site_backfill(repo: Repository, tmp_path: Path) -> None:
+    """大量 -4 补抓在跑 (含让位中) 时, 空出的下一个工作位给 -3 的重算, 不给更早创建的 -4 补抓."""
+    order: list[str] = []
+    gates: dict[str, asyncio.Event] = {}
+
+    class _Each(TaskHandler):
+        payload_type = dict
+
+        def __init__(self) -> None:
+            pass
+
+        async def handle(self, payload: dict):
+            order.append(payload["k"])
+            await gates.setdefault(payload["k"], asyncio.Event()).wait()
+            return TaskResult(success=True, result={})
+
+    async def started(count: int) -> None:
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+            while len(order) < count:
+                await asyncio.sleep(0.02)
+
+    ids = [
+        (await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": i, "k": f"b{i}"}, priority=-4)).id for i in range(5)
+    ]
+    config = _config(tmp_path, concurrency=1)
+    worker = AsyncWorker(
+        repo=repo,
+        handlers={TaskType.ACTOR_SCRAPE: _Each()},
+        concurrency=1,
+        poll_interval=0.05,
+        max_parked=2,
+        get_hot=lambda: config.hot,
+    )
+    worker.start()
+    try:
+        for n in (1, 2):
+            await started(n)
+            assert worker._parks.park(ids[n - 1] or 0)  # 模拟在限速门前让位
+        await started(3)
+        assert not worker._parks.park(ids[2] or 0)  # 让位名额满了: 第三条占着唯一的工作位
+        await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 100, "k": "recompute", "offline": True}, priority=-3)
+        gates[order[2]].set()
+        await started(4)
+        assert order == ["b0", "b1", "b2", "recompute"]
+    finally:
+        for i in range(5):
+            gates.setdefault(f"b{i}", asyncio.Event()).set()
+        gates.setdefault("recompute", asyncio.Event()).set()
+        await stop_worker(worker)

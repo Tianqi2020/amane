@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.aggregate.unmask import FieldUnmask
-from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, MetadataActor, TaskType
+from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, MetadataActor, TaskType
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
@@ -197,6 +197,27 @@ async def test_only_films_with_an_official_cover_of_another_edition_are_recomput
     await film("ZZT-044", [], prestige=plain, dmm=plain)  # 只有一种版次
     await film("ZZT-045", [], mgstage=special, prestige=plain)  # 文件是普通版: 官网封面本来就在候选里
     assert await movie_targets(["edition-cover"], repo, lineage, sources) == {found}
+
+
+@pytest.mark.asyncio
+async def test_only_films_with_bare_host_images_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    bare = "https://bare.invalid/"
+    found = await repo.upsert_metadata(number="ZZT-801", extrafanart_urls={"javdb": [bare]})
+    poster = await repo.upsert_metadata(number="ZZT-802", poster_urls=["https://img.invalid/a.jpg", bare])
+    await repo.upsert_metadata(number="ZZT-803", thumb_urls=[bare + "?u=x"])
+    discarded = await repo.upsert_metadata(number="ZZT-804", thumb_urls=[bare])
+    assert discarded.id is not None
+    async with repo._write_session() as session:
+        row = await session.get(Metadata, discarded.id)
+        assert row is not None
+        row.discarded_at = _AT
+        session.add(row)
+        await session.commit()
+
+    assert await movie_targets(["bare-host-images"], repo, lineage, sources) == {found.id, poster.id}
 
 
 @pytest.mark.asyncio

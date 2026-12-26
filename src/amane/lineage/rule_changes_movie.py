@@ -150,6 +150,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("plot-voided-restore", "2026-12-26T05:44:00Z", "", "打码还原改正后送翻译的文本算原文变了: 库里简介能证明是按作废的还原文本译的, 换成按现在文本译的"),
     ("identity-marks-cleared", "2026-12-26T08:00:00Z", "", "离线重算采用后的结算: 旧身份标记重判放行 (去掉标记) 的不再当成「标记没改」; 仍挂着「有差异」的片重算一次"),
     ("rerun-gaps", "2026-12-26T10:00:00Z", "", "重算没对上的几类: 素人百科存了系列页与作品表两页的重新解析时照抓取时合并; 来源重新解析后不再给的值变空照常采用; 两个独立完整演员表一致时撤下单一来源补进的人; 打码还原要问模型的随译文一起自动补算"),
+    ("bare-host-images", "2026-12-26T14:45:00Z", "", "图片: 库里备用的剧照 / 封面 / 海报 / 预告片里只有图床根地址、没有路径的网址撤掉, 含这种网址的片重做一次图片"),
     ("edition-cover", "2026-12-26T16:00:00Z", "", "版次与文件不同的片商官网封面 (如特典版影片的普通版大封面): 与现用封面是同一张且明显更大的换上, 来源海报比官网海报小的一并换; 有这样封面的片重做图片"),
 )
 # fmt: on
@@ -210,6 +211,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "legacy-identity-marks",
         "identity-marks-cleared",
         "image-redo-wait",
+        "bare-host-images",
         "plot-voided-restore",
         "edition-cover",
         "rerun-gaps",

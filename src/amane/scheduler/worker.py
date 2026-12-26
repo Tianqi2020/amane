@@ -28,7 +28,7 @@ from ..transient import NETWORK_RETRY_TYPES, RETRY_DELAYS_S, network_reason, tra
 from ..transient import RESULT_KEY as TRANSIENT_KEY
 from .offline_lane import OfflineLane, is_offline_scrape  # (fork)
 from .post_batch_dedup import chain_after  # (fork)
-from .site_hold import SiteHolds, holds_from_result, merge_blocked
+from .site_hold import BROWSER_PAUSED_HOLD_S, SiteHolds, holds_from_result, merge_blocked
 from .slot_park import ParkRegistry
 from .translation_hold import TranslationHold  # (fork)
 
@@ -144,6 +144,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
     TaskType.TRANSCODE_REPLACE: "(fork) 每个文件动手前先把几个位置写库, 重跑按磁盘上还有哪些文件接着做 (transcode/replace.py)",
     TaskType.CLOUD115_SCAN: "(fork) 只读 115, 每列完一个目录写一次索引, 重跑接着列没列完的目录",
+    TaskType.CLOUD115_APPLY: "(fork) 每一步先记账再改 115, 重跑先核实停在半路的那一步, 再按现在的清单接着做, 做完的不重做 (cloud115/settle.py); 中途改过归档方式就不执行",
     TaskType.RESCRAPE: "(fork) 只挑条目排后继, 后继与完成同一事务, 被打断时一个后继也没建",
     TaskType.RECOMPUTE: "(fork) 按当前规则和已存快照重算, 不动媒体库文件, 重跑结果相同",
     TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",
@@ -174,7 +175,6 @@ NO_REQUEUE_REASONS: dict[
     TaskType.LEGACY_CLEANUP: "删除类: 把旧文件挪进回收站",
     TaskType.CLEANUP: "删除类: 删记录与资源文件",
     TaskType.TEST_MODE_UNDO: "按账本挪回文件, 半途状态要人看",
-    TaskType.CLOUD115_APPLY: "删改用户 115 账号里的文件",
     TaskType.JAVLIBRARY_SYNC: "写用户的站点账号",
     TaskType.JAVLIBRARY_WANT: "写用户的站点账号",
     TaskType.FORUM_SEARCH: "用用户的论坛账号下载附件, 可能扣额度",
@@ -488,6 +488,8 @@ class AsyncWorker:
             exclude = {*exclude, TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
         blocked = self._blocked_sites()
         extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
+        if paused := self._site_holds.active():  # (fork) 演员单站任务只按任务结果报过的暂停挡
+            extra["skip_actor_sites"] = paused
         extra.update(payload_filters or {})  # (fork)
         if self._translation_hold.active():
             extra["skip_translation_retries"] = True
@@ -952,6 +954,19 @@ class AsyncWorker:
                     self._done_queue.put_nowait(task_id)
                     return
 
+                if result.paused_sites:  # (fork) 来源暂停: 同站的单站任务暂缓出队
+                    self._site_holds.hold(result.paused_sites, BROWSER_PAUSED_HOLD_S)
+                if result.postpone is not None:  # (fork) 原样放回队列: 优先级与重试次数不变, 不算失败
+                    note, count = result.postpone, await self._retry_count(task_id)
+                    await self._settle(
+                        lambda: self._repo.defer_task(
+                            task_id, count=count, not_before=time.time() + BROWSER_PAUSED_HOLD_S, note=note
+                        )
+                    )
+                    logger.info("task postponed, source paused", sites=list(result.paused_sites))
+                    await _finalize_recorder(success=False, error=note)
+                    self._done_queue.put_nowait(task_id)
+                    return
                 if task.type is TaskType.SCRAPE:
                     self._note_deferred_sites(result.as_dict())  # (fork) 站点「没发请求的推迟」: 同站的单站任务暂缓出队
                     self._translation_hold.note(result.as_dict())  # (fork)
