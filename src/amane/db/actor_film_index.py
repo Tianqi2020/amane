@@ -49,16 +49,22 @@ class ActorFilmIndex:
         async with self._lock:
             if not self._built:
                 self._stale = set()
+                self._films.clear()  # 上次没建完的
+                self._keys_of.clear()
                 await self._load(session, None)
                 self._built = True
             elif self._stale:
                 pending, self._stale = self._stale, set()
                 ordered = sorted(pending)
-                for actor_id in ordered:
-                    for key in self._keys_of.pop(actor_id, ()):
-                        self._films[key] = {row for row in self._films.get(key, ()) if row[0] != actor_id}
-                for start in range(0, len(ordered), _CHUNK):
-                    await self._load(session, ordered[start : start + _CHUNK])
+                try:
+                    for actor_id in ordered:
+                        for key in self._keys_of.pop(actor_id, ()):
+                            self._films[key] = {row for row in self._films.get(key, ()) if row[0] != actor_id}
+                    for start in range(0, len(ordered), _CHUNK):
+                        await self._load(session, ordered[start : start + _CHUNK])
+                except BaseException:
+                    self._stale |= pending  # 没读完 (出错 / 取消): 下次再补
+                    raise
             return set(self._films.get(film_key(number), ()))
 
     async def _load(self, session: AsyncSession, actor_ids: list[int] | None) -> None:
