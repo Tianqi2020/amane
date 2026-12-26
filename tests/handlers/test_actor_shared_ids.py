@@ -3,10 +3,11 @@
 import pytest
 from sqlmodel import select
 
+from amane.aggregate.actor_dup import normalize_id
 from amane.aggregate.actor_identity import build_film_refs, merge_actor_checked, resolve_site_results
 from amane.crawlers.actor import ActorMetadata
 from amane.db import Repository
-from amane.db.models import Actor, ActorCorrection
+from amane.db.models import Actor, ActorCorrection, ActorIdentityRecord
 from amane.db.repo_types import WriteMode
 from amane.db.repos.actor_field_reviews import RestoredValues
 from amane.handlers.actor_profile_fix import fix_profile
@@ -105,3 +106,71 @@ async def test_an_id_already_hers_stays_when_both_sides_have_evidence(repo: Repo
     assert fixed.provider_ids.get("tmdb") == "8"
     owner = await repo.get_actor(other.id)
     assert owner is not None and owner.provider_ids == {"tmdb": "8"}
+
+
+async def _claimed_page(repo: Repository, name: str, pages: dict[str, ActorMetadata]) -> int:
+    """建一位采用着这些页面的演员 (快照与采用记录都在库里)."""
+    raw = {site: page.model_dump(mode="json") for site, page in pages.items()}
+    async with repo._write_session() as session:
+        actor = Actor(name=name, raw=raw)
+        session.add(actor)
+        await session.commit()
+        assert actor.id is not None
+        session.add_all(
+            [ActorIdentityRecord(actor_id=actor.id, site=s, evidence="none", status="accepted") for s in pages]
+        )
+        await session.commit()
+        return actor.id
+
+
+async def _recompute(repo: Repository, actor_id: int) -> None:
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    pages = {site: ActorMetadata.model_validate(data) for site, data in (actor.raw or {}).items()}
+    library = build_film_refs([("ZZZ-001", [], "2020-01-01")])
+    resolution = resolve_site_results(pages, library, display_name=actor.name, order=list(pages))
+    merged = merge_actor_checked(pages, resolution, profile_sites=list(pages), image_sites=[])
+    fixed = await fix_profile(repo, actor, merged, resolution, pages, await repo.restored_actor_values(actor_id))
+    await repo.update_actor(actor_id, mode=WriteMode.AUTO, provider_ids=fixed.provider_ids)
+
+
+@pytest.mark.parametrize(
+    ("page_name", "expected"),
+    [("架空甲子", ("5", None)), ("架空別人", (None, None))],
+    ids=["site_page_names_the_first", "site_page_names_neither"],
+)
+@pytest.mark.parametrize("first", [0, 1])
+async def test_an_id_without_film_evidence_does_not_depend_on_who_is_computed_first(
+    repo: Repository, first: int, page_name: str, expected: tuple[str | None, str | None]
+) -> None:
+    people = [
+        await _claimed_page(
+            repo,
+            "架空甲子",
+            {
+                "wikidata": ActorMetadata(name="架空甲子", provider_ids={"wikidata": "Q1", "tmdb": "5"}),
+                "tmdb": ActorMetadata(name=page_name, provider_ids={"tmdb": "5"}),
+            },
+        ),
+        await _claimed_page(
+            repo,
+            "架空乙美",
+            {"wikidata": ActorMetadata(name="架空乙美", provider_ids={"wikidata": "Q2", "tmdb": "5"})},
+        ),
+    ]
+    for _ in range(2):
+        for actor_id in (people[first], people[1 - first]):
+            await _recompute(repo, actor_id)
+    found = []
+    for actor_id in people:
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        found.append((actor.provider_ids or {}).get("tmdb"))
+    assert tuple(found) == expected
+
+
+async def test_a_broken_link_value_is_not_an_id(repo: Repository) -> None:
+    broken = "https://twitter.com/https://twitter.com/someone"
+    assert normalize_id("twitter", broken) is None
+    assert normalize_id("instagram", "http:") is None
+    assert normalize_id("twitter", "https://twitter.com/someone") == "someone"
