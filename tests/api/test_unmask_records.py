@@ -379,3 +379,35 @@ async def test_word_group_rejects_bad_requests(
 ) -> None:
     await _word_films(repo)
     assert (await client.post("unmask-records/groups/resolve", json=body)).status_code == status
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_groups_over_one_page_keep_order_and_content(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 一次读全: 超过 200 条时与原来按页读的顺序 (条目、字段) 和内容一致."""
+    ids: list[int] = []
+    for i in range(205):
+        meta = await repo.upsert_metadata(f"ABC-{300 - i:03d}", title=TITLE)
+        assert meta.id is not None
+        ids.append(meta.id)
+        await repo.record_unmask(meta.id, [_title()], tags=_tags() if i % 50 == 0 else None)
+
+    paged = []
+    for offset in (0, 200):
+        page, total = await repo.page_unmask_records(offset=offset, limit=200)
+        paged.extend(page)
+    assert total == len(paged) == 210
+    for tags in (False, True):
+        rows = await repo.list_unmask_span_rows(tags=tags)
+        assert [(r.record_id, r.metadata_id, r.number, r.spans) for r in rows] == [
+            (p.record.id, p.record.metadata_id, p.number, p.record.spans)
+            for p in paged
+            if (p.record.field is MetadataField.TAGS) is tags
+        ]
+
+    body = (await client.get("unmask-records/groups")).json()
+    assert [(g["masked"], g["count"], g["pending"]) for g in body["items"]] == [("●", 205, 205)] * 2
+    for group in body["items"]:
+        assert [f["number"] for f in group["films"]] == sorted(f"ABC-{300 - i:03d}" for i in range(205))
+        assert {f["metadata_id"] for f in group["films"]} == set(ids)
+    sources = (await client.get("unmask-records/tag-sources")).json()
+    assert [(s["source"], s["titles"], s["categories"]) for s in sources["items"]] == [("javbus", 5, 5)]

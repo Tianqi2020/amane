@@ -1,6 +1,7 @@
 import hashlib
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, func, select
@@ -58,6 +59,16 @@ class UnmaskRecordRow:
     record: UnmaskRecord
     number: str
     title: str | None
+
+
+@dataclass(frozen=True)
+class UnmaskSpanRow:
+    """(fork) 归组 / 按来源统计用的几列 (见 ``list_unmask_span_rows``)."""
+
+    record_id: int
+    metadata_id: int
+    number: str
+    spans: list[dict[str, Any]]
 
 
 def decisions_by_field(rows: Sequence[UnmaskDecision]) -> tuple[Decisions, dict[str, SpanDecision]]:
@@ -225,6 +236,19 @@ class UnmaskRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
             total = (await session.exec(select(func.count()).select_from(UnmaskRecord).where(*conditions))).one()
         return [UnmaskRecordRow(record=r, number=number, title=title) for r, number, title in rows], total
+
+    async def list_unmask_span_rows(self, *, tags: bool) -> list[UnmaskSpanRow]:
+        """(fork) 一次读全当前有效的记录, 只取归组用得到的列, 按条目、字段排序; ``tags`` 只要标签行, 否则只要其余字段."""
+        is_tags = col(UnmaskRecord.field) == MetadataField.TAGS
+        stmt = (
+            select(col(UnmaskRecord.id), col(UnmaskRecord.metadata_id), col(Metadata.number), col(UnmaskRecord.spans))
+            .join(Metadata, col(Metadata.id) == col(UnmaskRecord.metadata_id))
+            .where(col(UnmaskRecord.superseded_at).is_(None), is_tags if tags else ~is_tags)
+            .order_by(col(UnmaskRecord.metadata_id), col(UnmaskRecord.field))
+        )
+        async with self._session() as session:
+            rows = (await (await session.connection()).execute(stmt)).all()
+        return [UnmaskSpanRow(int(row[0] or 0), row[1], row[2], row[3] or []) for row in rows]
 
     async def list_unmask_decisions(self, metadata_id: int) -> list[UnmaskDecision]:
         """这部当前有效的人工判定."""

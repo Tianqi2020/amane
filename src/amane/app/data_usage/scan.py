@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
-from ...db.models import Library, Resource, TaskStatus
+from ...db.models import Library, TaskStatus
 from ...handlers.file import collect_live_resource_refs
 from ...library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from ...utils.threads import in_thread
@@ -30,6 +31,7 @@ from .models import (
 from .scope import DISPLAY_NAMES, RESOURCES_DIRNAME, data_dir_groups, log_files, scan_resources, task_log_dirs
 
 if TYPE_CHECKING:
+    from ...media.resource_store import ResourceRef
     from ..runtime import AppRuntime
 
 logger = structlog.get_logger()
@@ -76,7 +78,7 @@ async def active_task_ids(runtime: AppRuntime) -> set[int]:
 @in_thread
 def _scan_data_dir_sync(
     data_dir: Path,
-    rows: list[Resource],
+    rows: list[ResourceRef],
     live_urls: set[str],
     live_hashes: set[str],
 ) -> list[DataUsageItem]:
@@ -196,6 +198,42 @@ async def _scan_library(lib: Library, timeout: float) -> tuple[list[DataUsageIte
     return items, where
 
 
+@dataclass
+class SharedScan:
+    """(fork) 一次进行中的扫描与在等它的请求数."""
+
+    task: asyncio.Task[DataUsageResponse]
+    waiters: int = 0
+
+
+async def shared_data_usage(runtime: AppRuntime, *, include_libraries: bool) -> DataUsageResponse:
+    """(fork) 同一时刻、``include_libraries`` 相同的请求共用一次扫描; 结束即丢, 不缓存结果.
+
+    某个请求被取消不影响别的请求; 等它的请求全部取消了才取消扫描本身. 清除之后由 ``forget_scans`` 让新请求重扫.
+    """
+    scans = runtime.data_usage_scans
+    shared = scans.get(include_libraries)
+    if shared is None or shared.task.done():
+        task = asyncio.create_task(scan_data_usage(runtime, include_libraries=include_libraries))
+        shared = scans[include_libraries] = SharedScan(task)
+    shared.waiters += 1
+    try:
+        return await asyncio.shield(shared.task)
+    finally:
+        shared.waiters -= 1
+        if shared.task.done() or not shared.waiters:
+            shared.task.cancel()  # 已结束的不受影响
+            if scans.get(include_libraries) is shared:
+                del scans[include_libraries]
+
+
+def forget_scans(runtime: AppRuntime) -> None:
+    """(fork) 清除动过数据: 之后来的请求不再接清除之前开始的扫描 (在等的请求照常拿到结果)."""
+    scans: dict[bool, SharedScan] | None = getattr(runtime, "data_usage_scans", None)
+    if scans:
+        scans.clear()
+
+
 async def scan_data_usage(
     runtime: AppRuntime, *, include_libraries: bool, library_timeout: float = LIBRARY_SCAN_TIMEOUT
 ) -> DataUsageResponse:
@@ -204,7 +242,7 @@ async def scan_data_usage(
     log_dir = cold.log_dir
     active = await active_task_ids(runtime)
     live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
-    resources = await runtime.resource_store.list_all()
+    resources = await runtime.resource_store.list_refs()
 
     data_items, log_items = await asyncio.gather(
         _scan_data_dir_sync(data_dir, resources, live_urls, live_hashes),
