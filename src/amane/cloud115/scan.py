@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.repos.cloud115 import ROOT_ID, ListedEntry, child_path
-from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
+from .api import Cloud115Error, Entry, Rejected, StopReason, Unreachable, stop_reason
 from .classify import derive
 
 if TYPE_CHECKING:
@@ -49,6 +49,8 @@ async def list_all(api: Cloud115Api, dir_id: str, page_size: int) -> list[Entry]
     offset = 0
     while True:
         page = await api.list_page(dir_id, offset, page_size)
+        if not page.entries and offset == 0 and page.total > 0:  # 不能当空文件夹: 空的会被删掉
+            raise Unreachable("115 目录列表不完整: 说有东西却没给出来")
         for entry in page.entries:
             seen.setdefault(entry.id, entry)
         offset += len(page.entries)

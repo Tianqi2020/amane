@@ -492,7 +492,11 @@ async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: Confi
     latest = await repo.cloud115_latest_scan()
     if latest is None or not latest.completed:
         raise HTTPException(status_code=409, detail="盘点还没做完: 先把盘点做完再整理")
-    payload = Cloud115ApplyPayload(kinds=list(dict.fromkeys(req.kinds)), until_done=req.until_done)
+    payload = Cloud115ApplyPayload(
+        kinds=list(dict.fromkeys(req.kinds)),
+        until_done=req.until_done,
+        archive_mode=config.hot.cloud115.archive_mode,
+    )
     return await submit(repo, config, TaskType.CLOUD115_APPLY, payload)
 
 
@@ -681,6 +685,7 @@ async def cloud115_plan(
         sizes[step.kind.value] += step.file.size
     kept = sum(step.kept for step in plan.deletes)
     counts.update(blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused, copied=plan.copied, kept=kept)
+    counts.update(unreturned=plan.unreturned, restore_paused=plan.restore_paused, restore_held=plan.restore_held)
     items, total = _plan_items(plan, view, lookup, offset, limit)
     copying = cfg.archive_mode == "copy"
     return Cloud115PlanPreview(

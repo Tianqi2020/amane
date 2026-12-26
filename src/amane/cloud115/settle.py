@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from ..db.cloud115_models import Cloud115OpKind
@@ -14,7 +15,7 @@ from .api import ROOT_ID, Rejected
 from .scan import list_all
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from ..db.cloud115_models import Cloud115Op
     from .api import Cloud115Api, Entry, RecycledEntry
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 _RECYCLE_PAGE = 100
 _RECYCLE_PAGES = 20
 """最多翻回收站的前这么多页找被删的文件 (最近删的在前)."""
+_SLACK = timedelta(minutes=5)
+"""115 的时刻与本机时钟的容差."""
 _COPY_NUMBER = re.compile(r"\(\d{1,3}\)(?=\.[^.]*$|$)")
 """115 给同名的新副本加的编号."""
 
@@ -53,7 +56,8 @@ class Drive:
         except Rejected:
             return None
 
-    async def recycled(self, file_id: str, name: str | None, size: int) -> RecycledEntry | None:
+    async def recycled(self, op: Cloud115Op) -> RecycledEntry | None:
+        """回收站里 ``op`` 删掉的那一项. 115 不给原文件 id: 名字、大小、删前所在文件夹都对上, 删除时刻不早于这条记录."""
         if self._recycled is None:
             items: list[RecycledEntry] = []
             for page in range(_RECYCLE_PAGES):
@@ -62,29 +66,43 @@ class Drive:
                 if len(found) < _RECYCLE_PAGE:
                     break
             self._recycled = items
-        by_id = next((item for item in self._recycled if item.file_id == file_id), None)
+        by_id = next((item for item in self._recycled if item.file_id == op.file_id), None)
         if by_id is not None:
             return by_id
-        return next(
-            (i for i in self._recycled if i.file_id is None and i.name == name and i.size == size),
-            None,
-        )
+        since = _utc(op.created_at)
+        matches = [
+            (item.deleted_at - since, item)
+            for item in self._recycled
+            if item.file_id is None
+            and item.name == op.name_before
+            and item.size == op.size
+            and item.parent_id is not None
+            and item.parent_id == op.parent_before
+            and item.deleted_at is not None
+            and item.deleted_at >= since - _SLACK
+        ]
+        return min(matches, key=lambda match: abs(match[0]))[1] if matches else None
 
     def forget_recycled(self, item: RecycledEntry) -> None:
         if self._recycled is not None:
             self._recycled.remove(item)
 
 
+def _utc(moment: datetime) -> datetime:
+    """库里读出来的时刻不带时区, 记的是 UTC."""
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
 def _same_name(listings: Sequence[dict[str, Entry] | None], name: str | None) -> bool:
     return name is not None and any(e.name == name for entries in listings if entries for e in entries.values())
 
 
-async def settle(drive: Drive, op: Cloud115Op) -> Verdict:
+async def settle(drive: Drive, op: Cloud115Op, indexed: Callable[[str], Awaitable[bool]]) -> Verdict:
     if op.kind == Cloud115OpKind.DELETE:
         source = await drive.entries(op.parent_before)
         if source is not None and op.file_id in source:
             return Verdict(False)
-        if await drive.recycled(op.file_id, op.name_before, op.size) is not None:
+        if await drive.recycled(op) is not None:
             return Verdict(True)
         return Verdict(None, "原处和回收站都查不到")
     if op.kind == Cloud115OpKind.MOVE:
@@ -96,7 +114,7 @@ async def settle(drive: Drive, op: Cloud115Op) -> Verdict:
             return Verdict(at_target)
         if at_source:
             return Verdict(None, "原处和新处都列到了它")
-        if await drive.recycled(op.file_id, op.name_before, op.size) is not None:
+        if await drive.recycled(op) is not None:
             return Verdict(None, "现在在 115 回收站里")
         why = "原处和新处都查不到" if source is not None and target is not None else "文件夹列不出, 查不到"
         if _same_name((source, target), op.name_after):
@@ -115,18 +133,22 @@ async def settle(drive: Drive, op: Cloud115Op) -> Verdict:
         if target is None:
             return Verdict(None, "目标文件夹列不出")
         wanted = {name.casefold() for name in (op.name_before, op.name_after) if name}
-        made = next(
-            (
-                e
-                for e in target.values()
-                if not e.is_dir
-                and e.size == op.size
-                and (not op.sha1 or e.sha1 == op.sha1)
-                and _COPY_NUMBER.sub("", e.name).casefold() in wanted
-            ),
-            None,
-        )
-        return Verdict(False) if made is None else Verdict(True, new_id=made.id)
+        since = _utc(op.created_at) - _SLACK
+        # 索引里早就有的、比这条记录还早的不是这次复制出来的 (多半是用户自己的 ``名字(1)``).
+        found = [
+            e
+            for e in target.values()
+            if not e.is_dir
+            and e.size == op.size
+            and (not op.sha1 or e.sha1 == op.sha1)
+            and _COPY_NUMBER.sub("", e.name).casefold() in wanted
+            and (e.created_at is None or _utc(e.created_at) >= since)
+            and not await indexed(e.id)
+        ]
+        found = [e for e in found if e.name.casefold() in wanted] or found
+        if len(found) > 1:
+            return Verdict(None, "目标文件夹里有几个一样的, 认不出哪个是这次复制的")
+        return Verdict(True, new_id=found[0].id) if found else Verdict(False)
     if op.kind == Cloud115OpKind.MKDIR:
         parent = await drive.entries(op.parent_after or ROOT_ID)
         if parent is None:

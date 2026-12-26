@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 import structlog
@@ -17,11 +18,12 @@ from ..cloud115 import retry_notice  # (fork)
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
-from ..cloud115.guard import GuardedApi
+from ..cloud115.guard import GuardedApi, read_only
 from ..cloud115.holds import HoldsUnavailable, film_holds
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
 from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, locate
+from ..cloud115.restore import originals_only_in_archive
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
@@ -65,6 +67,7 @@ STOP_TEXT: dict[StopReason, str] = {
     StopReason.LOGIN_LOST: "115 登录已失效 (被挤下线或过期): 请到「115 网盘」页重新登录, 之后接着做",
     StopReason.THROTTLED: "115 拒绝了请求 (风控或操作太频繁), 已停下: 过一段时间再来, 会接着做",
     StopReason.UNREACHABLE: "连不上 115, 已停下: 网络恢复后再来, 会接着做",
+    StopReason.OUTSIDE_ARCHIVE: "想动归档外的东西, 已停 (请求没有发出)",
     StopReason.TOO_MANY_REJECTED: "连续多项被 115 拒绝, 已停下: 多半是接口或登录出了问题, 详见结果里的说明",
 }
 """停下的原因给用户看的说明; 步数用完 (``LIMIT``) 不算失败, 不在这里."""
@@ -251,6 +254,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         if payload.undo_batch is None and not latest.completed:
             return TaskResult(False, error="盘点还没做完: 先把盘点做完再整理 (清单按盘点结果算)")
         cfg = self._ctx.cfg()
+        if payload.undo_batch is None and payload.archive_mode != cfg.archive_mode:
+            return TaskResult(False, error="提交这个任务以后归档方式改过 (或任务里没记), 没有执行: 请看过清单重新提交")
         classifier = Classifier.from_config(cfg)
         scope = Scope.from_config(cfg)
         inner = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
@@ -266,6 +271,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 step_limit=None if payload.until_done else cfg.ops_per_run,
                 page_size=cfg.page_size,
                 progress=self.report_progress,
+                read_only=partial(read_only, cfg),
             )
             self._report = applier.report
             if payload.undo_batch is not None:
@@ -287,7 +293,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         finally:
             await api.close()
         self._ctx.forget_login(report.stopped)
-        error = _failure_text(report.stopped, report.error)
+        error = report.refused or _failure_text(report.stopped, report.error)
         if error is None and report.unreturned:
             first = next((text for text in report.problems if "没搬回" in text), "")
             error = f"撤销没做完: {report.unreturned} 步没搬回. {first}".strip()
@@ -311,18 +317,14 @@ async def current_plan(
     if latest is not None and latest.rules_fp != classifier.fingerprint:
         rows = await asyncio.to_thread(_reclassified, rows, classifier)  # (fork) 索引还没按新规则写回: 只在内存里算
     scope = Scope.from_config(cfg)
-    moved_in = {
-        file_id
-        for file_id, before, after in await repo.cloud115_move_records()
-        if not scope.archived(before) and scope.archived(after)
-    }
+    only_copy = await originals_only_in_archive(repo, scope) if cfg.archive_mode == "copy" else {}
     return await asyncio.to_thread(
         build_plan,
         rows,
         classifier,
         scope=scope,
         copying=cfg.archive_mode == "copy",
-        moved_in=moved_in,
+        only_copy=only_copy,
         replaced=await repo.cloud115_replaced_contents(),
         layout=ArchiveLayout.from_config(cfg),
         versions=Versions.from_config(cfg),

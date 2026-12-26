@@ -24,6 +24,7 @@ from ..cloud115_models import (
     Cloud115Mark,
     Cloud115Op,
     Cloud115OpKind,
+    Cloud115OpReason,
     Cloud115OpStatus,
     Cloud115Scan,
 )
@@ -788,6 +789,26 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             session.add(mark)
             await self._resequence(session, entry.parent_id)
             await session.commit()
+
+    async def cloud115_made_by_copy(self, file_id: str) -> bool:
+        """这个文件是不是本软件复制出来、没撤销的."""
+        query = select(col(Cloud115Op.id)).where(
+            col(Cloud115Op.file_id) == file_id,
+            col(Cloud115Op.kind) == Cloud115OpKind.COPY.value,
+            col(Cloud115Op.status) != Cloud115OpStatus.UNDONE.value,
+        )
+        async with self._session() as session:
+            return (await session.exec(query.limit(1))).first() is not None
+
+    async def cloud115_restored_to(self) -> set[str]:
+        """「复制回原文件夹」做过、没撤销的目标路径."""
+        query = select(col(Cloud115Op.path_after)).where(
+            col(Cloud115Op.kind) == Cloud115OpKind.COPY.value,
+            col(Cloud115Op.reason) == Cloud115OpReason.RESTORE_ORIGINALS.value,
+            col(Cloud115Op.status) == Cloud115OpStatus.DONE.value,
+        )
+        async with self._session() as session:
+            return {path for path in (await session.exec(query)).all() if path}
 
     async def cloud115_move_records(self) -> list[tuple[str, str, str]]:
         """本软件移动过、没撤销的: (文件 id, 移动前路径, 移动后路径)."""

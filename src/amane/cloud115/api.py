@@ -82,6 +82,8 @@ class Page:
     entries: list[Entry]
     total: int
     """目录里的条目总数 (文件加目录), 用来判断是否还有下一页."""
+    trail: tuple[tuple[str, str], ...] | None = None
+    """从根到这个目录的完整链 (id, 名字), 不含根; 115 这次应答里没给为空."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,9 +93,12 @@ class RecycledEntry:
     recycle_id: str
     """还原接口要的 id."""
     file_id: str | None
-    """被删前的文件 id (115 给了才有)."""
+    """被删前的文件 id (实测 115 不给, 给了才有)."""
     name: str
     size: int
+    parent_id: str | None = None
+    """删除前所在文件夹的 id."""
+    deleted_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,11 +184,19 @@ class StopReason(StrEnum):
     UNREACHABLE = "unreachable"
     TOO_MANY_REJECTED = "too_many_rejected"
     """连续多项被 115 拒绝 (多半是接口或登录出了问题)."""
+    OUTSIDE_ARCHIVE = "outside_archive"
+    """复制归档方式下有一步想动归档外的东西 (请求没有发出)."""
     LIMIT = "limit"
     """本次的步数用完 (``cloud115.ops_per_run``)."""
 
 
+class OutsideArchive(Rejected):
+    """复制归档方式下请求要改归档文件夹以外的东西, 没有发出去."""
+
+
 def stop_reason(exc: Cloud115Error) -> StopReason:
+    if isinstance(exc, OutsideArchive):
+        return StopReason.OUTSIDE_ARCHIVE
     if isinstance(exc, LoginLost):
         return StopReason.LOGIN_LOST
     if isinstance(exc, Throttled):

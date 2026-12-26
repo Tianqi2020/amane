@@ -2,25 +2,38 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
 import pytest
 
-from amane.cloud115.api import LoginLost, Unreachable
+from amane.cloud115.api import LoginLost, OutsideArchive, Page, RecycledEntry, StopReason, Unreachable
 from amane.cloud115.apply import Applier
 from amane.cloud115.classify import Classifier
-from amane.cloud115.guard import GuardedApi, OutsideArchive
-from amane.cloud115.plan import Cloud115PlanKind
-from amane.cloud115.scan import Scanner
+from amane.cloud115.guard import FRESH_S, GuardedApi
+from amane.cloud115.layout import ArchiveLayout
+from amane.cloud115.plan import Cloud115PlanKind, build_plan
+from amane.cloud115.repack import service
+from amane.cloud115.repack.table import refresh_originals
+from amane.cloud115.scan import Scanner, list_all
 from amane.cloud115.scope import Scope
+from amane.cloud115.session_store import save_session
+from amane.cloud115.settle import Drive
+from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
+from amane.db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
+from amane.db.holds import HoldListState, ProcessingHoldSnapshot
 from amane.handlers.cloud115 import current_plan
+from amane.handlers.models import Cloud115ApplyPayload, Cloud115ScanPayload
 
-from .fake import FakeCloud115
+from .fake import FakeCloud115, file_row
+from .test_handlers import SESSION, _handlers
 
 pytestmark = [pytest.mark.usefixtures("holds_ready")]
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.cloud115.apply import ApplyReport
     from amane.cloud115.plan import Plan
     from amane.db.repository import Repository
@@ -224,8 +237,8 @@ async def test_old_move_batch_cannot_be_undone_while_copying(repo: Repository) -
     tree = fake.tree()
     fake.writes.clear()
     report = await (await _applier(fake, repo, "copy", 9)).undo(7)
-    assert report.unreturned > 0 and fake.outside() == []
-    assert set(_outside_files(fake)) == {path for path in tree if not path.startswith(_ARCHIVE)}
+    assert report.refused is not None and report.unreturned > 0
+    assert fake.writes == [] and fake.tree() == tree
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -236,7 +249,9 @@ async def test_held_files_are_not_restored(repo: Repository) -> None:
     await _scan(fake, repo, "copy")
     for row in await repo.cloud115_files():
         await repo.cloud115_annotate(row.id, hold=True)
-    assert [s for s in (await _plan(repo, "copy")).moves if s.kind == Cloud115PlanKind.RESTORE_ORIGINALS] == []
+    plan = await _plan(repo, "copy")
+    assert [s for s in plan.moves if s.kind == Cloud115PlanKind.RESTORE_ORIGINALS] == []
+    assert plan.unreturned == 3 and plan.restore_held == 3
 
 
 @pytest.mark.parametrize(
@@ -276,3 +291,242 @@ async def test_guard_refuses(repo: Repository, write: str, path: str, other: str
     with pytest.raises(OutsideArchive):  # 定不出路径的也拦
         await guard.delete("999999")
     assert (fake.tree(), fake.dirs()) == before
+
+
+def _id(fake: FakeCloud115, path: str) -> str:
+    return next(key for key in fake.nodes if fake.path_of(key) == path)
+
+
+@pytest.mark.parametrize("kinds", [{Cloud115PlanKind.JUNK}, _ORGANIZE])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_folder_dragged_out_of_the_archive_is_left_alone(repo: Repository, kinds: set[Cloud115PlanKind]) -> None:
+    """索引还以为在归档里, 网盘上已经整个拖到外面: 归档外一次写请求都没有."""
+    fake = Watched()
+    fake.add("/原档/旧处/SSIS-010/SSIS-010.mp4", size=40, sha1="A" * 40)
+    fake.add("/原档/旧处/SSIS-010/广告.url", size=1, sha1="D" * 40)
+    fake.add("/下载/空/", size=0)
+    await _scan(fake, repo, "copy")
+    plan = await _plan(repo, "copy")
+    assert plan.selected(kinds) != ([], [])
+    fake.nodes[_id(fake, "/原档/旧处")].parent_id = _id(fake, "/下载")
+    tree = fake.tree()
+    report = await _apply(fake, repo, "copy", kinds)
+    assert report.stopped is StopReason.OUTSIDE_ARCHIVE
+    assert fake.outside() == [] and fake.tree() == tree
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_guard_trusts_only_fresh_listings(repo: Repository) -> None:
+    fake = _drive()
+    fake.add("/原档/a/x.mp4", size=1, sha1="E" * 40)
+    cfg = _cfg("copy")
+    now = [0.0]
+    guard = GuardedApi(fake, repo, lambda: cfg, clock=lambda: now[0])
+    film, folder = _id(fake, "/原档/a/x.mp4"), _id(fake, "/原档/a")
+    await guard.list_page(folder, 0, 100)
+    await guard.rename(film, "y.mp4")
+    fake.nodes[folder].parent_id = _id(fake, "/下载")
+    now[0] = FRESH_S + 1
+    with pytest.raises(OutsideArchive):
+        await guard.delete(film)
+    # 索引里没有、也没列过的定不出路径.
+    with pytest.raises(OutsideArchive):
+        await GuardedApi(fake, repo, lambda: cfg).delete(film)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_guard_allows_junk_in_the_cloud_folder_without_index(repo: Repository) -> None:
+    fake = _drive()
+    cfg = _cfg("copy")
+    junk = fake.add(f"{cfg.cloud_folder}/SSIS-001/广告.url", size=1)
+    guard = GuardedApi(fake, repo, lambda: cfg)
+    await guard.list_page(fake.nodes[junk].parent_id, 0, 100)
+    await guard.delete(junk)
+    assert junk not in fake.nodes
+
+
+@pytest.mark.parametrize("rules", [True, False])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_copy_is_not_approved_deleted_or_repacked(repo: Repository, rules: bool) -> None:
+    """原件还只在归档里: 不删、不审核通过、不重新打包, 列「复制回原文件夹」."""
+    fake = _drive()
+    fake.nodes = {key: node for key, node in fake.nodes.items() if fake.path_of(key) != "/备份/SSIS-001.mp4"}
+    move = _cfg("move") if rules else _cfg("move").model_copy(update={"folder_rules": []})
+    copy = move.model_copy(update={"archive_mode": "copy"})
+    await _scan_cfg(fake, repo, move)
+    plan = await current_plan(repo, move, await repo.cloud115_library_films())
+    await (await _applier(fake, repo, "move", 7)).run(*plan.selected({*_ORGANIZE, Cloud115PlanKind.REVIEW}))
+    film = next(path for path in fake.tree() if path.endswith("SSIS-001.MP4"))
+    fake.add("/原档/多一份/SSIS-001.mp4", size=70, sha1="A" * 40)
+    await _scan_cfg(fake, repo, copy)
+    plan = await current_plan(repo, copy, await repo.cloud115_library_films())
+    only = {step.file.path for step in plan.moves if step.kind == Cloud115PlanKind.RESTORE_ORIGINALS}
+    assert plan.unreturned >= len(only) > 0 and (film in only or "/原档/多一份/SSIS-001.mp4" in only)
+    assert not only & {step.file.path for step in plan.deletes}
+    assert not only & {step.file.path for step in plan.moves if step.kind == Cloud115PlanKind.APPROVED}
+    selection = await refresh_originals(repo, copy)
+    assert not only & {row.path for original in selection.originals for row in original.files}
+
+
+async def _scan_cfg(fake: FakeCloud115, repo: Repository, cfg: Cloud115Config) -> None:
+    scanner = Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100)
+    assert (await scanner.run()).finished
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_originals_outside_the_current_scope_are_restored_once(repo: Repository) -> None:
+    fake = _drive()
+    await _scan(fake, repo, "move")
+    await _apply(fake, repo, "move", _ORGANIZE)
+    cfg = _cfg("copy").model_copy(update={"include_paths": ["/别处"]})
+    plan = await current_plan(repo, cfg, await repo.cloud115_library_films())
+    restores = [step for step in plan.moves if step.kind == Cloud115PlanKind.RESTORE_ORIGINALS]
+    assert restores
+    applier = await _applier(fake, repo, "copy", 8)
+    report = await applier.run([], restores)
+    assert (report.failed, report.copied) == (0, len(restores))
+    after = await current_plan(repo, cfg, await repo.cloud115_library_films())
+    assert after.moves == [] and after.unreturned == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_stopped_before_rename_is_finished_next_time(repo: Repository) -> None:
+    fake = _drive()
+    fake.nodes = {key: node for key, node in fake.nodes.items() if fake.path_of(key) != "/备份/SSIS-001.mp4"}
+    fake.nodes = {key: node for key, node in fake.nodes.items() if node.name != "广告.url"}
+    before = _outside_files(fake)
+    await _scan(fake, repo, "move")
+    await _apply(fake, repo, "move", _ORGANIZE)
+    await _scan(fake, repo, "copy")
+    fake.fail["rename"] = LoginLost("掉线")
+    await _apply(fake, repo, "copy", {Cloud115PlanKind.RESTORE_ORIGINALS}, batch=8)
+    assert _outside_files(fake) != before
+    await _scan(fake, repo, "copy")
+    await _apply(fake, repo, "copy", {Cloud115PlanKind.RESTORE_ORIGINALS}, batch=9)
+    assert _outside_files(fake) == before
+    await _scan(fake, repo, "copy")
+    assert (await _plan(repo, "copy")).moves == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_users_own_numbered_file_is_not_taken_as_our_copy(repo: Repository) -> None:
+    fake = _drive()
+    fake.add("/原档/a/SSIS-001(1).MP4", size=70, sha1="A" * 40)
+    await _scan(fake, repo, "copy")
+    applier = await _applier(fake, repo, "copy", 7)
+    await repo.cloud115_add_op(
+        Cloud115Op(
+            batch=7,
+            kind=Cloud115OpKind.COPY,
+            reason=Cloud115OpReason.ORGANIZE_OTHER,
+            file_id=_id(fake, "/下载/SSIS-001/SSIS-001.MP4"),
+            name_before="SSIS-001.MP4",
+            name_after="SSIS-001.MP4",
+            parent_after=_id(fake, "/原档/a"),
+            path_before="/下载/SSIS-001/SSIS-001.MP4",
+            path_after="/原档/a/SSIS-001.MP4",
+            size=70,
+            sha1="A" * 40,
+            status=Cloud115OpStatus.PENDING,
+        )
+    )
+    await applier.reconcile()
+    assert await repo.cloud115_ops(7) == []
+
+
+@pytest.mark.parametrize(("folder", "expected"), [("甲", "r1"), ("乙", "r2"), ("丙", None)])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recycled_item_is_matched_by_its_folder(folder: str, expected: str | None) -> None:
+    now = datetime.now(UTC)
+    items = [
+        RecycledEntry("r0", None, "x.mp4", 5, "甲", now - timedelta(days=1)),
+        RecycledEntry("r1", None, "x.mp4", 5, "甲", now),
+        RecycledEntry("r2", None, "x.mp4", 5, "乙", now),
+    ]
+
+    class Bin(FakeCloud115):
+        async def recycled(self, offset: int, limit: int) -> list[RecycledEntry]:
+            return items
+
+    op = Cloud115Op(
+        batch=1,
+        kind=Cloud115OpKind.DELETE,
+        reason=Cloud115OpReason.JUNK,
+        file_id="f",
+        name_before="x.mp4",
+        parent_before=folder,
+        size=5,
+        created_at=now,
+    )
+    found = await Drive(Bin(), 100).recycled(op)
+    assert (found.recycle_id if found else None) == expected
+
+
+def test_original_inside_a_pack_outside_the_archive_is_kept() -> None:
+    cfg = _cfg("copy")
+    files = [
+        file_row("a", "/下载/SSIS-001/SSIS-001.mp4", sha1="A" * 40, size=9),
+        file_row("p", "/下载/SSIS-001/SSIS-001.rar", sha1="B" * 40, size=8, category="archive"),
+    ]
+    plan = build_plan(
+        files,
+        Classifier.from_config(cfg),
+        scope=Scope.from_config(cfg),
+        layout=ArchiveLayout.from_config(cfg),
+        versions=Versions.from_config(cfg),
+        films={},
+        marks={},
+        holds=ProcessingHoldSnapshot(state=HoldListState.READY, keys=frozenset()),
+        packed={"a": "p"},
+        copying=True,
+    )
+    assert [step.kept for step in plan.deletes if step.in_pack] == [True]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_task_submitted_in_another_mode_does_not_run(repo: Repository, tmp_path: Path) -> None:
+    fake = _drive()
+    save_session(tmp_path, SESSION)
+    scan, apply = _handlers(repo, tmp_path, fake, mode="copy")
+    assert (await scan.handle(Cloud115ScanPayload())).success
+    before = fake.tree()
+    for mode in ("move", None):
+        result = await apply.handle(Cloud115ApplyPayload(archive_mode=mode, kinds=[Cloud115PlanKind.ORGANIZE_OTHER]))
+        assert not result.success and fake.tree() == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_folder_reporting_items_but_listing_none_is_not_empty() -> None:
+    class Partial(FakeCloud115):
+        async def list_page(self, dir_id: str, offset: int, limit: int) -> Page:
+            return Page(entries=[], total=2)
+
+    with pytest.raises(Unreachable):
+        await list_all(Partial(), "1", 100)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_transfer_check_goes_through_the_guard(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[object] = []
+
+    class Check:
+        def __init__(self, api: object, *_: object, **__: object) -> None:
+            seen.append(api)
+
+        async def run(self) -> None:
+            return None
+
+    class Clients:
+        web = downloads = uploads = None
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(service, "TransferCheck", Check)
+    monkeypatch.setattr(service, "TransferApi", lambda _: None)
+    monkeypatch.setattr(service, "OssClient", lambda _: None)
+    monkeypatch.setattr(service, "open_clients", lambda *_: Clients())
+    await service.check_web(SESSION, _cfg("copy"), tmp_path, tmp_path, None, lambda _: None, repo)
+    assert [type(api) for api in seen] == [GuardedApi]

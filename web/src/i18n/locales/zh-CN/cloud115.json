@@ -129,6 +129,7 @@
     "throttled": "115 拒绝了请求 (风控或太频繁), 过一段时间再接着做",
     "unreachable": "连不上 115",
     "too_many_rejected": "连续多项被 115 拒绝",
+    "outside_archive": "想动归档外的东西, 已停",
     "limit": "到了每次步数上限",
     "paused": "已暂停",
     "abandoned": "已中止"
@@ -160,6 +161,9 @@
     "stale": "清单按最近一次盘点计算. 执行时逐个核对 115 上的现状, 变了的跳过",
     "inPlace": "{{count}} 个视频和压缩包已在归档位置",
     "copied": "{{count}} 个文件已经复制过",
+    "unreturned": "{{count}} 个文件的原件现在只在归档里: 先复制回原文件夹",
+    "restorePaused": "其中 {{count}} 个是暂停处理的影片, 不复制回去",
+    "restoreHeld": "其中 {{count}} 个标了不整理, 不复制回去",
     "keptNote": "归档方式是「复制」: 归档文件夹以外的东西不删除, 也不复制它",
     "copyNote": "复制到「{{root}}」, 归档文件夹以外的原文件不动",
     "paused": "{{count}} 个文件属于暂停处理的影片, 不动",

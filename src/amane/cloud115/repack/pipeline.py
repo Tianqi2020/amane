@@ -40,6 +40,7 @@ from ..holds import film_holds
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
 from ..rar_headers import RarHeaderError, read_rar
+from ..restore import originals_only_in_archive
 from ..scan import list_all
 from ..staging import Staging
 from .fetching import blamed, download_parts, has_size, open_parts
@@ -522,7 +523,10 @@ class Repacker:
         async with self._remote:
             await self._ensure_free(row)
             old = await self._old_files(row)
-            stays = {item.id for item in old if self._setup.copying and not self._setup.scope.archived(item.path)}
+            stays: set[str] = set()
+            if self._setup.copying:  # 归档外的留着; 原件只在归档里的那一份也留着
+                only_copy = await originals_only_in_archive(self._repo, self._setup.scope)
+                stays = {item.id for item in old if not self._setup.scope.archived(item.path) or item.id in only_copy}
             old = [item for item in old if item.id not in stays]
             applier = Applier(
                 self._api,

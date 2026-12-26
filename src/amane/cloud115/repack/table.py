@@ -11,6 +11,7 @@ from ...db.repos.cloud115_originals import OriginalSeed
 from ..holds import film_holds
 from ..layout import UNKNOWN_FILM, ArchiveLayout, film_facts
 from ..plan import already_copied
+from ..restore import originals_only_in_archive
 from ..scope import Scope
 from ..versions import Versions
 from .originals import Cloud115Packing, select_originals
@@ -65,11 +66,16 @@ async def refresh_originals(repo: Repository, cfg: Cloud115Config) -> Selection:
     holds = await film_holds(repo)
     copies, replaced = await repo.cloud115_packed_copies(), await repo.cloud115_replaced_contents()
 
+    only_copy: dict[str, str] = {}
+    if cfg.archive_mode == "copy":
+        only_copy = await originals_only_in_archive(repo, Scope.from_config(cfg))
+
     def pick() -> tuple[Selection, list[OriginalSeed]]:
         scope = Scope.from_config(cfg)
         taken = set(packed)
         if cfg.archive_mode == "copy":  # 原件和归档里的副本只取一份: 取副本
             taken.update(already_copied(rows, marks, scope, copies, replaced))
+            taken.update(only_copy)  # 原件只在归档里的先复制回去
         selection = select_originals(
             rows,
             scope=scope,

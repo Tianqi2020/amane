@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from amane.cloud115.api import (
     ROOT_ID,
@@ -42,6 +43,8 @@ class FakeCloud115:
     fail_always: dict[str, Cloud115Error] = field(default_factory=dict)
     unanswered: dict[str, Cloud115Error] = field(default_factory=dict)
     """方法名 → 下一次做完以后抛的错误: 改动已经生效."""
+    deleted_at: dict[str, datetime] = field(default_factory=dict)
+    """回收站 id → 删除时刻."""
     overwritten: list[str] = field(default_factory=list)
     """被同名移动覆盖掉 (找不回) 的文件 id; 整理永远不该让它非空."""
     closed: bool = False
@@ -103,6 +106,15 @@ class FakeCloud115:
     def _children(self, dir_id: str) -> list[Node]:
         return [n for n in self.nodes.values() if n.parent_id == dir_id and n.id != ROOT_ID]
 
+    def trail(self, dir_id: str) -> tuple[tuple[str, str], ...]:
+        chain: list[tuple[str, str]] = []
+        current = dir_id
+        while current != ROOT_ID:
+            node = self.nodes[current]
+            chain.append((current, node.name))
+            current = node.parent_id
+        return tuple(reversed(chain))
+
     def _entry(self, node: Node) -> Entry:
         return Entry(
             id=node.id,
@@ -126,7 +138,8 @@ class FakeCloud115:
         if dir_id != ROOT_ID and (dir_id not in self.nodes or not self.nodes[dir_id].is_dir):
             raise Rejected("115 上没有这个目录")
         children = sorted(self._children(dir_id), key=lambda n: n.id)
-        return Page(entries=[self._entry(n) for n in children[offset : offset + limit]], total=len(children))
+        entries = [self._entry(n) for n in children[offset : offset + limit]]
+        return Page(entries=entries, total=len(children), trail=self.trail(dir_id))
 
     async def mkdir(self, parent_id: str, name: str) -> str:
         self._check("mkdir")
@@ -193,12 +206,20 @@ class FakeCloud115:
         for item in [node, *below]:
             del self.nodes[item.id]
         self.recycle.insert(0, (f"rb{file_id}", node, below))
+        self.deleted_at[f"rb{file_id}"] = datetime.now(UTC)
         self._answer("delete")
 
     async def recycled(self, offset: int, limit: int) -> list[RecycledEntry]:
         self._check("recycled")
         return [
-            RecycledEntry(recycle_id=rid, file_id=node.id, name=node.name, size=node.size)
+            RecycledEntry(  # 115 实测不给原文件 id
+                recycle_id=rid,
+                file_id=None,
+                name=node.name,
+                size=node.size,
+                parent_id=node.parent_id,
+                deleted_at=self.deleted_at.get(rid),
+            )
             for rid, node, _ in self.recycle[offset : offset + limit]
         ]
 

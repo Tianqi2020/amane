@@ -231,7 +231,7 @@ class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
     unavailable: str | None = Field(default=None, description="现在算不出清单、也不能执行的原因")
     counts: dict[str, int] = Field(
-        description="各类可执行的项数 + blocked + in_place + paused (暂停处理的影片) + copied (已复制过) + kept (不复制)"
+        description="各类可执行的项数 + blocked + in_place + paused (暂停处理的影片) + copied (已复制过) + kept (不复制) + unreturned (要先复制回原文件夹) 及其中不列的 restore_paused / restore_held"
     )
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView
