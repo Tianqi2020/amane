@@ -19,10 +19,13 @@ from amane.handlers.actor_site_backfill import (
     BACKFILL_PRIORITY,
     BASELINE_SITES,
     KEYED_SITES,
+    SITE_BACKFILL_PRIORITY,
+    align_site_backfill_priority,
     queue_actor_gap_backfill,
     queue_site_backfill,
     sync_new_profile_sites,
 )
+from amane.handlers.models import ActorScrapePayload
 from amane.handlers.online_check import PRIORITY as PRIORITY_BACKFILL
 from amane.sources import SOURCES_DB_NAME, SourcesStore
 from amane.sources import runtime as sources_runtime
@@ -75,7 +78,66 @@ async def test_queue_only_actors_without_the_site_snapshot(repo: Repository) -> 
     assert result == {"av_league": 1}
     [task] = await _queued(repo)
     assert task.payload["actor_id"] == missing and task.payload["only_sites"] == ["av_league"]
-    assert task.payload["no_organize"] is True and task.priority == BACKFILL_PRIORITY < PRIORITY
+    assert (
+        task.payload["no_organize"] is True and task.priority == SITE_BACKFILL_PRIORITY < BACKFILL_PRIORITY < PRIORITY
+    )
+
+
+async def test_offline_recompute_is_claimed_before_site_backfill(repo: Repository) -> None:
+    await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    await queue_site_backfill(repo, ["av_league"])
+    recompute = await repo.create_task(
+        TaskType.ACTOR_SCRAPE, {"actor_id": 9001, "offline": True}, priority=BACKFILL_PRIORITY
+    )
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == recompute.id
+
+
+async def test_recompute_merged_into_site_backfill_raises_its_priority(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    await queue_site_backfill(repo, ["av_league"])
+    [merged] = await repo.create_tasks(
+        TaskType.ACTOR_SCRAPE,
+        [{"actor_id": actor_id, "offline": True, "reparse_sites": ["minnano"]}],
+        priority=BACKFILL_PRIORITY,
+    )
+    [task] = await _queued(repo)
+    assert merged.id == task.id and task.priority == BACKFILL_PRIORITY
+    assert task.payload["only_sites"] == ["av_league"] and task.payload["reparse_sites"] == ["minnano"]
+
+
+async def test_startup_lowers_only_plain_queued_site_backfills_once(repo: Repository) -> None:
+    async def add(actor_id: int, priority: int = BACKFILL_PRIORITY, **extra: object) -> int:
+        payload = ActorScrapePayload.model_validate(
+            {"actor_id": actor_id, "only_sites": ["xslist"], "no_organize": True, **extra}
+        )
+        task = await repo.create_task(TaskType.ACTOR_SCRAPE, payload, priority=priority)
+        assert task.id is not None
+        return task.id
+
+    running = await add(1)
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == running
+    plain = await add(2)
+    kept = {
+        running: BACKFILL_PRIORITY,
+        await add(3, reparse_sites=["minnano"]): BACKFILL_PRIORITY,
+        await add(4, refetch_sites=["minnano"]): BACKFILL_PRIORITY,
+        await add(5, refresh_sites=["xslist"]): BACKFILL_PRIORITY,
+        await add(6, offline=True): BACKFILL_PRIORITY,
+        await add(7, recheck=1): BACKFILL_PRIORITY,
+        await add(8, no_organize=False): BACKFILL_PRIORITY,
+        await add(9, only_sites=[]): BACKFILL_PRIORITY,
+        await add(10, priority=-2): -2,
+    }
+
+    assert await align_site_backfill_priority(repo) == 1
+    by_id = {t.id: t.priority for t in await _queued(repo)}
+    assert by_id == {**kept, plain: SITE_BACKFILL_PRIORITY}
+    # 只做成一次: 之后被重算提回 BACKFILL_PRIORITY 的纯补抓形状不再降
+    later = await add(11)
+    assert await align_site_backfill_priority(repo) == 0
+    assert {t.id: t.priority for t in await _queued(repo)}[later] == BACKFILL_PRIORITY
 
 
 async def test_site_backfill_skips_known_misses(repo: Repository, tmp_path: Path) -> None:

@@ -28,7 +28,7 @@ from ..transient import NETWORK_RETRY_TYPES, RETRY_DELAYS_S, network_reason, tra
 from ..transient import RESULT_KEY as TRANSIENT_KEY
 from .offline_lane import OfflineLane, is_offline_scrape  # (fork)
 from .post_batch_dedup import chain_after  # (fork)
-from .site_hold import SiteHolds, holds_from_result, merge_blocked
+from .site_hold import BROWSER_PAUSED_HOLD_S, SiteHolds, holds_from_result, merge_blocked
 from .slot_park import ParkRegistry
 from .translation_hold import TranslationHold  # (fork)
 
@@ -488,6 +488,8 @@ class AsyncWorker:
             exclude = {*exclude, TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
         blocked = self._blocked_sites()
         extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
+        if paused := self._site_holds.active():  # (fork) 演员单站任务只按任务结果报过的暂停挡
+            extra["skip_actor_sites"] = paused
         extra.update(payload_filters or {})  # (fork)
         if self._translation_hold.active():
             extra["skip_translation_retries"] = True
@@ -952,6 +954,19 @@ class AsyncWorker:
                     self._done_queue.put_nowait(task_id)
                     return
 
+                if result.paused_sites:  # (fork) 来源暂停: 同站的单站任务暂缓出队
+                    self._site_holds.hold(result.paused_sites, BROWSER_PAUSED_HOLD_S)
+                if result.postpone is not None:  # (fork) 原样放回队列: 优先级与重试次数不变, 不算失败
+                    note, count = result.postpone, await self._retry_count(task_id)
+                    await self._settle(
+                        lambda: self._repo.defer_task(
+                            task_id, count=count, not_before=time.time() + BROWSER_PAUSED_HOLD_S, note=note
+                        )
+                    )
+                    logger.info("task postponed, source paused", sites=list(result.paused_sites))
+                    await _finalize_recorder(success=False, error=note)
+                    self._done_queue.put_nowait(task_id)
+                    return
                 if task.type is TaskType.SCRAPE:
                     self._note_deferred_sites(result.as_dict())  # (fork) 站点「没发请求的推迟」: 同站的单站任务暂缓出队
                     self._translation_hold.note(result.as_dict())  # (fork)

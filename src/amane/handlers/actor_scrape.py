@@ -4,6 +4,7 @@ import time
 import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
 from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace  # (fork)
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -105,7 +106,7 @@ from ..media.images import probe_oriented_size  # (fork)
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import retry_scope  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
-from ..net.errors import FailureReason, SourceError
+from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason, SourceError
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
@@ -153,6 +154,7 @@ from .actor_profile_fix import fix_profile  # (fork)
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_site_backfill import (  # (fork)
     BACKFILL_PRIORITY,
+    SITE_BACKFILL_PRIORITY,
     avbase_credit_mark,
     avbase_renamed_mark,
     page_mark,
@@ -178,6 +180,10 @@ if TYPE_CHECKING:
 
 # 仅「名字未命中」可以换下一个查找名; 其余失败属于站点级故障, 换名会向同一站点重复发出请求.
 _LOOKUP_MISS_REASONS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+
+
+_PAUSED_SITES: ContextVar[set[str] | None] = ContextVar("actor_paused_sites", default=None)
+"""(fork) 本任务里因来源被失败暂停而没请求成的站 (``_fetch_site`` 记)."""
 
 
 class ActorCrawlerFactoryLike(Protocol):
@@ -238,6 +244,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 actor_id=payload.actor_id, field_sources={}, failed_sites=[], image_count=0, skipped="backfill_off"
             )
             return TaskResult(success=True, result=off)
+        paused: set[str] = set()
+        token = _PAUSED_SITES.set(paused)  # (fork)
         try:
             if payload.reparse_sites:  # (fork) 解析改了: 先用存着的原文重新解析
                 await reparse_before_recompute(
@@ -252,6 +260,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 payload.actor_id, organize=not (payload.no_organize or payload.offline), stamp=not payload.offline
             )
             raise
+        finally:
+            _PAUSED_SITES.reset(token)
+        result.paused_sites = tuple(sorted(paused & {str(s) for s in payload.only_sites}))
+        if result.postpone is not None:
+            if not result.followups:
+                return result  # (fork) 原样放回队列: 不记刮削时间、不重判
+            result.postpone = None  # 这次另做了事 (拆分 / 改名后的重核): 照常完成, 暂停的站走下面的后继
+        if result.paused_sites and result.success:
+            _add_followups(result, [_paused_followup(payload, result.paused_sites)])
         stamp = True
         if (
             payload.offline
@@ -888,6 +905,25 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         queried = {*sites, *second} - not_configured
         if not_configured or second:
             rec.update_summary(sites_queried=[s for s in [*sites, *second] if s in queried])
+        # (fork) 点名的站全因来源暂停没请求成, 又没有别的事要做: 放回队列等暂停结束, 不按失败结束
+        requested = {str(s) for s in queried} & {str(s) for s in payload.only_sites}
+        if (
+            requested
+            and requested <= (_PAUSED_SITES.get() or set())
+            and not (payload.reparse_sites or payload.refetch_sites or payload.recheck or payload.sync_nfo)
+        ):
+            rec.info("actor scrape postponed, source paused", sites=sorted(requested))
+            return TaskResult(
+                success=True,
+                result=ActorScrapeResult(
+                    actor_id=payload.actor_id,
+                    field_sources={},
+                    failed_sites=[],
+                    image_count=0,
+                    skipped="来源暂停中, 任务留在队列里",
+                ),
+                postpone=f"来源 {'、'.join(sorted(requested))} 暂停中, 恢复后再试",
+            )
         if (
             payload.only_changed
             and not _changed_sites(results, cache_hits, stale_fallback)
@@ -1933,6 +1969,21 @@ def _add_followups(result: TaskResult[ActorScrapeResult], extra: Sequence[Follow
         result.keep_followups = True
 
 
+def _paused_followup(payload: ActorScrapePayload, sites: Sequence[str]) -> FollowupTask:
+    """(fork) 任务别的部分照做完了, 暂停的站另排一条只请求它们的补抓 (执行器在暂停期间不认领)."""
+    return FollowupTask(
+        key=f"actor-paused:{payload.actor_id}",
+        task_type=TaskType.ACTOR_SCRAPE,
+        payload=ActorScrapePayload(
+            actor_id=payload.actor_id,
+            only_sites=list(sites),
+            refresh_sites=[s for s in payload.refresh_sites if s in sites],
+            no_organize=True,
+        ).model_dump(mode="json"),
+        priority=SITE_BACKFILL_PRIORITY,
+    )
+
+
 def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str, Collection[str]]) -> dict[str, str]:
     """(fork) 这位演员已知的站点编号 (给 dmm、wikidata 与 tmdb 查人): ``wikidata`` 的 Q 号、``fanza`` 女优编号与 ``tmdb`` 人物编号.
 
@@ -2152,7 +2203,11 @@ async def _fetch_site(
                     return await fetch_with_queue_cap(_lookup_names, queue.clock, queue.cap)
                 return await _lookup_names()
         except SourceError as exc:
-            if exc.detail == QUEUE_CAP_DETAIL and queue is not None:  # (fork) 排队太久先放一边 = 没发完请求, 不记尝试
+            if exc.detail == BROWSER_PAUSED_DETAIL:  # (fork) 来源被失败暂停 = 没发请求: 第一层不记尝试 (同影片)
+                skipped.append(True)
+                if (paused := _PAUSED_SITES.get()) is not None:
+                    paused.add(str(site))
+            elif exc.detail == QUEUE_CAP_DETAIL and queue is not None:  # (fork) 排队太久先放一边 = 没发完请求, 不记尝试
                 queue.deferred.add(str(site))
                 if searched:  # (fork, Q230) 搜索已完成才放弃的: 把搜到的详情页带进补抓
                     queue.found_urls[str(site)] = searched[-1]
