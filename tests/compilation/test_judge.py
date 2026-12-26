@@ -652,3 +652,15 @@ def test_sound_finds_a_compilation_nobody_marked() -> None:
 
 def test_empty_library() -> None:
     assert judge([], [work("A-1", "B-1 B-2")]) == Judgment()
+
+
+@pytest.mark.parametrize(("kept", "judged"), [(False, False), (True, True)])
+def test_bonus_disc_pack_is_not_a_compilation(kept: bool, judged: bool) -> None:
+    films = [film(1, "AAA-001", title="新作 総集編付き2枚組", runtime=300), film(2, "AAA-002")]
+    heard = [SoundResult(number_key("AAA-001"), number_key("AAA-002"), (), True)]
+    edits = [edit("AAA-001", "AAA-002", True)] if kept else []
+
+    judgment = judge(films, [], edits, heard)
+
+    assert (1 in by_id(judgment)) is judged
+    assert sources(judgment, 1) == [("AAA-002", 2)]

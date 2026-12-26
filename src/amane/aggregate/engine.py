@@ -54,7 +54,7 @@ from ..crawlers.queue_clock import (
     current_queue_clock,  # (fork, Q229)
 )
 from ..crawlers.same_number import node_undecided_scope
-from ..crawlers.series_kinds import _has_keyword as _has_compilation_word  # (fork)
+from ..crawlers.series_kinds import mentions_compilation  # (fork)
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
@@ -740,7 +740,7 @@ async def _rule_cast(
         state.actor_identity,
         stated=_stated_headcount(state),
         compilation=any(
-            (data.title and _has_compilation_word(data.title)) or any("総集" in t or "总集" in t for t in data.tags)
+            (data.title and mentions_compilation(data.title)) or any("総集" in t or "总集" in t for t in data.tags)
             for data in snapshots.values()
         ),
         approved=state.approved_costars,

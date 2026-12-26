@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -9,7 +10,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.unmask import FieldUnmask
 from amane.db.models import ActorIdentityRecord, CostarRecord, CostarStatus, MetadataActor, TaskType
+from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, actor_targets, movie_targets
@@ -18,7 +21,7 @@ from amane.lineage import recompute as store_api
 from amane.lineage.rows import value_row
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
-from amane.lineage.store import VALUES
+from amane.lineage.store import TRANSLATIONS, VALUES
 from amane.media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 
 from .test_facet_rule_rerun import _run_actors
@@ -380,8 +383,8 @@ async def test_unread_costar_pages_are_the_ones_the_cast_rules_use(
     actors = await _actors(repo, *raws)
     async with repo._write_session() as session:
         for i, actor_id in enumerate(actors):
-            status = "rejected" if i == 5 else "accepted"
-            session.add(ActorIdentityRecord(actor_id=actor_id, site="sougouwiki", evidence="films", status=status))
+            status = "foreign" if i == 5 else "accepted"
+            session.add(ActorIdentityRecord(actor_id=actor_id, site="sougouwiki", evidence="confirmed", status=status))
         for i in (1, 2):
             session.add(MetadataActor(metadata_id=ids[i], actor_id=actors[i]))
         name = "虚构1"
@@ -390,3 +393,59 @@ async def test_unread_costar_pages_are_the_ones_the_cast_rules_use(
 
     assert set(await actor_targets(["actor-page-costars"], repo, actors)) == set(actors[:2])
     assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {ids[0], ids[1], ids[3], ids[4]}
+
+
+@pytest.mark.asyncio
+async def test_films_still_waiting_for_an_image_redo(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    for number, note in (("ZZT-031", "采用后等重做图片: thumb_urls"), ("ZZT-032", "采用后仍是原值: title")):
+        meta = await repo.upsert_metadata(number=number)
+        assert meta.id is not None
+        row = store_api.result_row(
+            run_id="r",
+            metadata_id=meta.id,
+            number=number,
+            variant="",
+            status="differs",
+            comparison=store_api.Comparison(status="differs"),
+        )
+        await store_api.save_results(lineage, [row], note=note)
+    waiting = await repo.get_metadata_by_number("ZZT-031")
+    assert waiting is not None
+    assert await movie_targets(["image-redo-wait"], repo, lineage, sources) == {waiting.id}
+
+
+@pytest.mark.asyncio
+async def test_films_translated_from_a_voided_restore(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    conn = await lineage.connection()
+    old, now = "改正前の集合地点は駅前です。", "■集合地点は駅前です。"
+
+    async def film(number: str, translated_from: str) -> int:
+        meta = await repo.upsert_metadata(number=number, plot="库里的译文")
+        assert meta.id is not None
+        for restored in (old, now):
+            record = FieldUnmask(field=MetadataField.PLOT, original=now, restored=restored, spans=[])
+            await repo.record_unmask(meta.id, [record])
+        row = {
+            "judgment_id": 1,
+            "metadata_id": meta.id,
+            "number": number,
+            "variant": "",
+            "field": "plot",
+            "item_index": 0,
+            "input_sha256": hashlib.sha256(translated_from.encode("utf-8")).hexdigest(),
+            "output": "库里的译文",
+        }
+        await ao.append_rows(
+            conn, TRANSLATIONS, [row], key_columns=("number", "variant", "field"), source="test", decided_by="system"
+        )
+        return meta.id
+
+    stale = await film("ZZT-041", old)
+    await film("ZZT-042", now)
+    assert await movie_targets(["plot-voided-restore"], repo, lineage, sources) == {stale}

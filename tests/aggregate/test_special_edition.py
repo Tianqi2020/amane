@@ -458,3 +458,30 @@ def test_deluxe_title_judged_special_by_runtime_keeps_tag() -> None:
     fetched = {k: _film(title, m, "2024-08-06") for k, m in {"dmm": 180, "javbus": 120, "avbase": 120}.items()}
     result = _deluxe_result(title, "dmm", 180)
     assert apply_special_edition_tag(result, fetched, kinds=decide(fetched).kinds) is True
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("新作スペシャル 総集編付き2枚組 豪華版", False),
+        ("新作スペシャル 総集篇ディスク付き", False),
+        ("新作スペシャル 総集編DISC同梱 2枚組", False),
+        ("新作スペシャル 総集編つき", False),
+        ("特典映像付き総集編", True),
+        ("傑作選 総集編付き2枚組", True),
+        ("8時間BEST 総集編付き2枚組", True),
+        ("人気作総集編 2枚組", True),
+        ("新作 総集編付 2枚組", False),
+        ("新作 総集編DVD付き 2枚組", False),
+        ("新作 総集編BD付き", False),
+        ("新作 総集編Blu-ray付き", False),
+        ("新作 総集編ブルーレイ同梱", False),
+        ("新作 総集編付き 豪華2枚組", False),
+        ("新作 総集編盤つき", False),
+        ("人気作総集編付録DVD", True),
+        ("人気作総集編付属", True),
+        ("人気作総集編つきあって", True),
+    ],
+)
+def test_bonus_disc_is_not_compilation(title: str, expected: bool):
+    assert is_compilation(title, 300) is expected

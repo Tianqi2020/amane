@@ -6,7 +6,8 @@ import pytest
 import pytest_asyncio
 
 from amane.compilation.avbase import AvbaseWork, WorkRef
-from amane.compilation.models import SoundResult
+from amane.compilation.kinds import LinkBasis
+from amane.compilation.models import Judgment, Link, SoundResult
 from amane.compilation.numbers import number_key
 from amane.compilation.service import load_library, recompute
 from amane.db.models import TaskType
@@ -149,6 +150,10 @@ async def test_list_and_detail_carry_the_badge(client: AsyncClient, films: dict[
     assert detail["metadata"]["compilation"] == items["BAZX-268"]
     contained = {name: (await client.get(f"metadata/{films[name]}")).json()["contained_in"] for name in films}
     assert contained == {"BAZX-268": 0, "ONEX-077": 0, "MDTM-729": 1, "MDTM-734": 2, "NSFS-190": 0}
+    for name, film_id in films.items():  # (fork) 收录关系条数, 页签据此显示
+        body = (await client.get(f"compilations/movie/{film_id}")).json()
+        listed = len(body["sources"]) + len(body["removed"])
+        assert (await client.get(f"metadata/{film_id}")).json()["contains"] == listed, name
 
 
 async def test_unknown_filter_value(client: AsyncClient) -> None:
@@ -209,3 +214,25 @@ async def test_detail_tells_what_the_sound_said(client: AsyncClient, repo: Repos
         ("MDTM-729", "confirmed", False, [{"start": 0, "end": 3000, "source_start": 600}]),
         ("MDTM-734", "stated", True, []),
     ]
+
+
+async def test_candidate_links_do_not_count_as_contents(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 只有「可能的」收录关系的片不算有名单 (不为它显示收录页签); 查实的与用户去掉的算."""
+    ids: dict[str, int] = {}
+    for number in ("AAA-001", "AAA-002", "BBB-001", "BBB-002", "CCC-001"):
+        meta = await repo.upsert_metadata(number)
+        assert meta.id is not None
+        ids[number] = meta.id
+
+    def link(owner: str, source: str, **values: Any) -> Link:
+        base: dict[str, Any] = {"bases": frozenset({LinkBasis.INFERRED})}
+        return Link(owner, source, ids[owner], ids[source], **(base | values))
+
+    links = (
+        link("AAA-001", "CCC-001", candidate=True),
+        link("AAA-002", "CCC-001", bases=frozenset({LinkBasis.SOUND})),
+        link("BBB-001", "CCC-001", candidate=True, removed=True),
+    )
+    await repo.replace_compilations(Judgment(films=(), links=links))
+    counts = {name: (await client.get(f"metadata/{ids[name]}")).json()["contains"] for name in ids}
+    assert counts == {"AAA-001": 0, "AAA-002": 1, "BBB-001": 1, "BBB-002": 0, "CCC-001": 0}
