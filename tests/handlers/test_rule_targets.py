@@ -16,6 +16,7 @@ from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_L
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
 
+from .test_facet_rule_rerun import _run_actors
 from .test_recompute import _first_scrape, _recompute, layers
 
 if TYPE_CHECKING:
@@ -144,6 +145,7 @@ async def test_an_empty_target_set_still_moves_the_chain_on(
 ) -> None:
     """一部受影响的都没有: 重算任务照排、照做完, 登记照记, 不会每次启动再排."""
     lineage, _ = layers
+    await lineage.connection()  # 正式库里第二层早就建好了; 没建时不记重跑
     await repo.upsert_metadata(number="ZZT-001")
     changes = (_movie_rule("lineage-sources"),)
     rerun = FacetRuleRerun(repo, lambda: lineage, changes)
@@ -165,7 +167,8 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
     ids = await _actors(
         repo,
         {"minnano": {"name": "甲"}, "sougouwiki": capped},
-        {"minnano": {"name": "乙"}, "avwiki_perfect": capped},
+        # 「错号（正号）」存的时候拆成两个番号, 被截断的会多于旧上限
+        {"minnano": {"name": "乙"}, "avwiki_perfect": {**capped, "film_numbers": [*capped["film_numbers"], "B-1"]}},
         {"minnano": {"name": "丙", "provider_ids": {"minnano": "901"}}},
         {"minnano": {"name": "丁", "provider_ids": {"minnano": "901"}}},
         {"minnano": {"name": "戊", "provider_ids": {"minnano": "902"}}},
@@ -189,6 +192,31 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
     assert await queued(films, shared) == sorted(ids[:4])
     assert await queued(films, _actor_rule("A9", targeted=False)) == sorted(ids)
     assert await repo.rerun_active([ACTOR_RERUN_SOURCE]) is False
+
+
+@pytest.mark.asyncio
+async def test_failed_actors_are_retried_even_after_their_list_was_reparsed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """重新解析先落库、随后刮削失败的: 她已不算被截断, 下次启动仍要重试, 不能当成做完."""
+    lineage, _ = layers
+    await lineage.connection()
+    films = [f"AAA-{i:03d}" for i in range(OLD_FILM_LIST_CAP)]
+
+    def raw(complete: bool) -> dict[str, Any]:
+        return {"minnano": {"name": "甲"}, "sougouwiki": {"film_numbers": films, "films_complete": complete}}
+
+    ids = await _actors(repo, *(raw(False) for _ in range(12)))
+    changes = (_actor_rule("actor-films-cap"),)
+    first = await FacetRuleRerun(repo, lambda: lineage, changes).queue()
+    assert first is not None
+    await _run_actors(repo, first, set(ids[2:]))
+    for actor_id in ids:
+        await repo.update_actor(actor_id, raw=raw(True))
+    again = await FacetRuleRerun(repo, lambda: lineage, changes).queue()  # 下次启动
+    assert again is not None and again != first
+    assert sorted(int(t.payload["actor_id"]) for t in await repo.find_tasks(group_id=again)) == sorted(ids[2:])
+    assert await rerun_rule_ids(lineage) == set()
 
 
 @pytest.mark.asyncio

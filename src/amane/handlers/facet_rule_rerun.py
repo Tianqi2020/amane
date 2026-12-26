@@ -336,7 +336,10 @@ class FacetRuleRerun:
         seen = await note_first_seen(store, ids, self.started_at)
         stale = await self._repo.stale_actor_ids(max(max(c.effective_at, seen[c.id]) for c in pending))
         if all(c.targeted for c in pending):
-            stale = await actor_targets(ids, self._repo, stale)
+            picked = set(await actor_targets(ids, self._repo, stale))
+            stale = [
+                i for i in stale if i in picked or i in outcomes
+            ]  # 排过的留着: 失败前已重新解析的不再入选, 也要重试
         left = [i for i in stale if outcomes.get(i) is not TaskStatus.DONE]
         failed = [i for i in left if i in outcomes]
         untried = [i for i in left if i not in outcomes]

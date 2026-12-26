@@ -129,7 +129,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
     async def actors_with_truncated_films(
         self, actor_ids: Sequence[int], sites: Sequence[str], cap: int
     ) -> dict[int, list[str]]:
-        """``actor_ids`` 里哪些人在 ``sites`` 的资料快照作品表没列全且条数正好是 ``cap`` (被旧上限截断): 演员 id -> 站."""
+        """``actor_ids`` 里哪些人在 ``sites`` 的资料快照作品表没列全且条数到了 ``cap`` (被旧上限截断; 存的时候「错号（正号）」会拆成两个, 可能多出几条): 演员 id -> 站."""
         out: dict[int, list[str]] = {}
         async with self._session() as session:
             for site in dict.fromkeys(sites):
@@ -137,7 +137,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                     stmt = select(col(Actor.id)).where(
                         col(Actor.id).in_(chunk),
                         func.json_extract(col(Actor.raw), f'$."{site}".films_complete') == 0,
-                        func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') == cap,
+                        func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') >= cap,
                     )
                     for actor_id in (await session.exec(stmt)).all():
                         if actor_id is not None:

@@ -500,7 +500,7 @@ async def test_weakly_backed_casts_are_asked_once_without_forcing(repo: Reposito
 @pytest.mark.asyncio(loop_scope="function")
 async def test_only_truncated_film_lists_may_be_refetched(repo: Repository) -> None:
     """演员页作品表放宽: 都从存着的原文重新解析; 没存原文时只有被旧上限截断的才允许联网补抓那一个站."""
-    capped = {"film_numbers": [f"AAA-{i:03d}" for i in range(200)], "films_complete": False}
+    capped = {"film_numbers": [f"AAA-{i:03d}" for i in range(205)], "films_complete": False}  # 存的时候拆号会多出几条
     await repo.upsert_metadata(number="ZZW-101", actors=["甲", "乙", "丙"])
     found = {a.name: a.id for a in await repo.get_actors_by_names(["甲", "乙", "丙"])}
     ids = [i for name in ("甲", "乙", "丙") if (i := found[name]) is not None]
