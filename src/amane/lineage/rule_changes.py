@@ -338,6 +338,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         refetch=("sougouwiki",),
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-alias-page-fill",
+        title="页面主名是已知别名、别名里有展示名、生日与核对通过的页面一致: 照用, 只填空",
+        effective_at=datetime(2026, 12, 26, 6, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

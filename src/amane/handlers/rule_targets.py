@@ -148,6 +148,10 @@ async def _unread_costar_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return await repo.actors_with_unread_film_costars([i for i in actor_ids if i in gaps])
 
 
+async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return await repo.actors_with_fillable_alias_pages(actor_ids)
+
+
 async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return await repo.actors_with_contested_ids()
 
@@ -164,6 +168,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-films-cap": _truncated_films,
     "PR429-actor-shared-id": _contested_ids,
     "actor-page-costars": _unread_costar_pages,
+    "actor-alias-page-fill": _alias_pages,
 }
 
 

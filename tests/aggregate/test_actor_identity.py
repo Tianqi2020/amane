@@ -31,6 +31,7 @@ from amane.aggregate.actor_identity import (
     resolve_site_results,
     vote_fields,
 )
+from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.crawlers.actor import ActorMetadata
 
 ORDER = ["minnano", "avbase", "wikipedia", "javdb", "sougouwiki"]
@@ -1563,3 +1564,42 @@ class TestAliasOnlyContradiction:
             }
         )
         assert res.status["minnano"] is SiteStatus.ACCEPTED
+
+
+_DAY = "1994-06-19"
+
+
+@pytest.mark.parametrize(
+    ("day", "backer", "placeholder", "filled"),
+    [
+        pytest.param(_DAY, "av_league", False, True, id="other-group-same-day"),
+        pytest.param("1994-07-19", "av_league", False, False, id="different-day"),
+        pytest.param("1994", "av_league", False, False, id="year-only"),
+        pytest.param(None, "av_league", False, False, id="no-birthday"),
+        pytest.param(_DAY, "avbase", False, False, id="same-group"),
+        pytest.param(_DAY, "av_league", True, False, id="placeholder"),
+    ],
+)
+def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
+    day: str | None, backer: str, placeholder: bool, filled: bool
+) -> None:
+    """页面主名是已知别名 (通用名也算)、别名里有展示名: 生日与别的独立来源组核对通过的页面同一天才认, 只填空, 不计票."""
+    results = {
+        backer: ActorMetadata(name="天月叶菜", birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name="なごみ", aliases=["天月叶菜"], birthday=day, overview="简介", height=170),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=["wikipedia", backer],
+        known_names={"なごみ": frozenset({"wikipedia"})},
+        placeholders=PlaceholderTable(month_days={"wikipedia": frozenset({"06-19"})}) if placeholder else None,
+    )
+
+    assert res.fill_only_sites == (frozenset({"wikipedia"}) if filled else frozenset())
+    assert (res.status["wikipedia"] is SiteStatus.ACCEPTED) is filled
+    if filled:
+        assert "只填空" in res.reasons["wikipedia"] and backer in res.reasons["wikipedia"]
+        assert "height" not in res.votes or res.votes["height"].winner_site != "wikipedia"
+        assert _merge(results, res).overview == "简介"

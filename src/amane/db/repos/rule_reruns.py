@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
+from ...aggregate.actor_fill_only import REFRESHABLE_FIELDS
+from ...aggregate.actor_identity import source_group
 from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
 from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
@@ -55,6 +57,22 @@ def _number_bucket(number: str) -> str:
         return f"fc2:{article}"
     runs = _DIGITS.findall(fold_number(number))
     return runs[-1] if runs else ""
+
+
+def _fills_a_gap(actor: Actor, aliases: Sequence[str], site: str, accepted: Sequence[str]) -> bool:
+    raw = actor.raw or {}
+    page = raw.get(site)
+    if not isinstance(page, Mapping):
+        return False
+    name, listed = page.get("name"), page.get("aliases") or ()
+    if not (name and is_among(str(name), aliases) and any(is_among(actor.name, [str(n)]) for n in listed)):
+        return False
+    day = str(page.get("birthday") or "")
+    backed = any(
+        source_group(other) != source_group(site) and str((raw.get(other) or {}).get("birthday") or "") == day
+        for other in accepted
+    )
+    return bool(day and backed) and any(page.get(f) and not getattr(actor, f, None) for f in REFRESHABLE_FIELDS)
 
 
 class RuleRecompute(NamedTuple):
@@ -258,6 +276,27 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                             continue
                     out.setdefault(actor_id, set()).add(metadata_id)
             return out
+
+    async def actors_with_fillable_alias_pages(self, actor_ids: Sequence[int]) -> set[int]:
+        """(fork) ``actor_ids`` 里有这种没采用的页面的: 主名是她的别名, 页面名字里有展示名, 生日与别的独立来源组已采用的页面同一天,
+        并且给得出她现在空着的字段 (``resolve_site_results`` 会把它认回来只填空)."""
+        out: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(actor_ids)):
+                stmt = select(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id).in_(chunk))
+                records: dict[int, list[ActorIdentityRecord]] = {}
+                for row in (await session.exec(stmt)).all():
+                    records.setdefault(row.actor_id, []).append(row)
+                for actor_id, rows in records.items():
+                    unused = [r.site for r in rows if "展示名只出现在页面别名里" in r.reason]
+                    if not unused or (actor := await session.get(Actor, actor_id)) is None:
+                        continue
+                    stmt = select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id)
+                    aliases = (await session.exec(stmt)).all()
+                    accepted = [r.site for r in rows if r.status == "accepted"]
+                    if any(_fills_a_gap(actor, aliases, site, accepted) for site in unused):
+                        out.add(actor_id)
+        return out
 
     async def costar_affected_ids(self) -> list[int]:
         """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 四类取并集: 有素人百科片条目快照的;

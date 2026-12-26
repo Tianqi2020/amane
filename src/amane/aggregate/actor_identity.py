@@ -1073,6 +1073,8 @@ class Resolution:
     """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
     far_birthday_sites: frozenset[str] = frozenset()
     """(fork, 用户 12-22) 生日与更强来源差很多、但有作品或全名互证而照用的页面: 生日不参与计票."""
+    fill_only_sites: frozenset[str] = frozenset()
+    """(fork) 页面主名是已知别名、别名里有展示名、生日与核对通过的页面一致的站 (``_birthday_backed_by``): 采用, 只填空, 不计票."""
     far_birthday_names: frozenset[str] = frozenset()
     """(fork, 用户 12-21) 生日年份与 ``strong_birth_year`` 相差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年的已采用页面的主名: 那是另一个人的名字, 不写进别名."""
     verified_names: tuple[str, ...] = ()
@@ -1550,6 +1552,7 @@ def resolve_site_results(
     }
     unvouched: set[str] = set()
     removed_sites: set[str] = set()
+    fill_only: set[str] = set()
     for site, meta in usable.items():
         # 没有主名的页面 (现有爬虫都给主名, 只在替身数据里见到) 无从按名字判断, 照旧不拦.
         if site in anchored or not meta.name:
@@ -1572,6 +1575,15 @@ def resolve_site_results(
         ):  # (fork) 单一来源、不是占位、没有冲突: 留在计票里, 依据记在身份记录 (用户 12-18 #9)
             res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
             continue
+        if (
+            verdict is not SourceVerdict.NOT_SAME
+            and key in stored_known  # 通用名别名也算: 还要展示名在页面上、生日一致
+            and _identity_keys(meta) & display_keys
+            and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
+        ):
+            res.reasons[site] = f"页面主名不是这个演员, 展示名在页面别名里, 生日与 {backer} 一致, 只填空"
+            fill_only.add(site)
+            continue
         if verdict is SourceVerdict.NOT_SAME:
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = why
@@ -1584,8 +1596,9 @@ def resolve_site_results(
             unvouched.add(site)
         removed_sites.add(site)
     res.unvouched_sites = frozenset(unvouched | claim_held | mixed_held)
+    res.fill_only_sites = frozenset(fill_only)
     usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
-    voting = {site: meta for site, meta in voting.items() if site not in removed_sites}
+    voting = {site: meta for site, meta in voting.items() if site not in removed_sites | fill_only}
     voting = {
         site: meta.model_copy(update={"birthday": None}) if site in res.far_birthday_sites else meta
         for site, meta in voting.items()
@@ -1619,6 +1632,41 @@ def resolve_site_results(
     res.kept = usable
     settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
+
+
+def _birthday_backed_by(
+    site: str,
+    res: Resolution,
+    usable: Mapping[str, ActorMetadata],
+    anchored: Mapping[str, ActorMetadata],
+    placeholders: PlaceholderTable | None,
+) -> str:
+    """(fork) 给 ``site`` 的生日作证的站 (没有是空串): 作品核对通过、已采用、别的独立来源组的页面写着同一个完整日期 (占位写法不算),
+    且没有反证: ``site`` 有作品反证或生日不参与计票, 或核对通过的页面里与它差一年以上的来源组多过同一天的."""
+
+    def full_day(name: str, meta: ActorMetadata) -> str:
+        day = meta.birthday or ""
+        if days_apart(day, day) is None or (placeholders is not None and placeholders.demote(name, day) != day):
+            return ""
+        return day[:10]
+
+    day = full_day(site, usable[site])
+    if not day or site in res.far_birthday_sites or res.assessments[site].counter:
+        return ""
+    same: dict[str, str] = {}
+    far: set[str] = set()
+    for other, meta in anchored.items():
+        a = res.assessments[other]
+        if other == site or a.evidence is not Evidence.CONFIRMED or a.detail.get(PAGE_MIXED):
+            continue
+        if other in res.far_birthday_sites or not (theirs := full_day(other, meta)):
+            continue
+        if theirs == day:
+            same.setdefault(source_group(other), other)
+        elif (days_apart(theirs, day) or 0) >= 365:
+            far.add(source_group(other))
+    same.pop(source_group(site), None)
+    return "" if not same or len(far) > len(same) else min(same.values())
 
 
 def _unsettled_verdict(
