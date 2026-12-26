@@ -471,6 +471,16 @@ def test_deluxe_title_judged_special_by_runtime_keeps_tag() -> None:
         ("傑作選 総集編付き2枚組", True),
         ("8時間BEST 総集編付き2枚組", True),
         ("人気作総集編 2枚組", True),
+        ("新作 総集編付 2枚組", False),
+        ("新作 総集編DVD付き 2枚組", False),
+        ("新作 総集編BD付き", False),
+        ("新作 総集編Blu-ray付き", False),
+        ("新作 総集編ブルーレイ同梱", False),
+        ("新作 総集編付き 豪華2枚組", False),
+        ("新作 総集編盤つき", False),
+        ("人気作総集編付録DVD 2枚組", True),
+        ("人気作総集編付属 2枚組", True),
+        ("人気作総集編つきあって 2枚組", True),
     ],
 )
 def test_bonus_disc_is_not_compilation(title: str, expected: bool):

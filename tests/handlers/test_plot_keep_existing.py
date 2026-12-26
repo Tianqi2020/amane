@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ import pytest
 import pytest_asyncio
 
 from amane.aggregate import AggregatedMetadata
+from amane.aggregate.unmask import FieldUnmask
 from amane.config import HotSettings
 from amane.crawlers.models import FilmActor
 from amane.enums import Language, MetadataField
@@ -90,6 +92,8 @@ async def _run(
     plot_records: dict[str, PriorTranslation] | None = None,
     existing_plot: str | None = STORED,
     plot_source: str | None = "official",
+    voided_plots: tuple[str, ...] = (),
+    retried: int = 0,
 ) -> tuple[AggregatedMetadata, list[str]]:
     hot = _hot()
     meta = _meta(plot)
@@ -105,6 +109,8 @@ async def _run(
         prior_plots=prior_plots,
         source_plot=source_plot,
         plot_records=plot_records,
+        voided_plots=voided_plots,
+        retried=retried,
     )
     return meta, failed
 
@@ -501,3 +507,90 @@ async def test_stored_translation_minus_boilerplate_is_adopted_without_the_model
         plot_source="local_nfo",
     )
     assert model.calls >= 1
+
+
+OLD_PLOT = PLOT.replace("駅前", "駅裏")
+"""(fork) 打码还原改正前的写法."""
+
+
+def _old_record() -> dict[str, PriorTranslation]:
+    """库里译文的记录: 送翻译的是改正前的文本."""
+    sha = hashlib.sha256(_sent(OLD_PLOT).encode("utf-8")).hexdigest()
+    return {sha: PriorTranslation(STORED, "m", None, BASIS_INFERRED)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("voided", "expected"), [((), STORED), ((OLD_PLOT,), CACHED_RESTORED)])
+async def test_translation_of_a_voided_restore_is_not_kept(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    voided: tuple[str, ...],
+    expected: str,
+) -> None:
+    translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
+    await _seed(cache, _sent(), CACHED, BASIS_INFERRED)
+    meta, failed = await _run(repo, resource_store, translator, plot_records=_old_record(), voided_plots=voided)
+    assert meta.plot == expected and failed == []
+
+
+@pytest.mark.asyncio
+async def test_voided_plots_include_the_current_unmask_record(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+) -> None:
+    """翻译在写还原记录之前: 规则刚改过的第一次采用, 旧还原结果还是现行记录."""
+    stored = await repo.upsert_metadata(number="TST-001", plot=STORED)
+    assert stored.id is not None
+    record = FieldUnmask(field=MetadataField.PLOT, original=PLOT, restored=OLD_PLOT, spans=[])
+    await repo.record_unmask(stored.id, [record])
+    voided = await _handler(repo, resource_store)._voided_plots(stored)
+    assert voided == [OLD_PLOT]
+
+    translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
+    await _seed(cache, _sent(), CACHED, BASIS_INFERRED)
+    meta, failed = await _run(repo, resource_store, translator, plot_records=_old_record(), voided_plots=tuple(voided))
+    assert meta.plot == CACHED_RESTORED and failed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("voided", "compared"), [((), STORED), ((OLD_PLOT,), None)])
+async def test_retry_does_not_weigh_the_voided_translation(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    monkeypatch: pytest.MonkeyPatch,
+    voided: tuple[str, ...],
+    compared: str | None,
+) -> None:
+    """排队重试时作废文本的旧译不参加比较, 否则会被选回并记成现在这份文本的译文."""
+    seen: list[str | None] = []
+
+    async def weigh(
+        _self: ScrapeHandler,
+        _translator: object,
+        _plot: str,
+        translated: str,
+        existing: str | None,
+        *_: object,
+        **__: object,
+    ) -> str:
+        seen.append(existing)
+        return translated
+
+    monkeypatch.setattr(ScrapeHandler, "_weigh_translation", weigh)
+    translator = LLMTranslator(CountingModel(CACHED).model(), cache, rate_limit=1000)
+    meta, _ = await _run(repo, resource_store, translator, plot_records=_old_record(), voided_plots=voided, retried=1)
+    assert seen == [compared] and meta.plot == CACHED_RESTORED
+
+
+@pytest.mark.asyncio
+async def test_offline_keeps_the_stored_translation_until_a_new_one_exists(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+) -> None:
+    translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
+    with offline.offline_gate(offline.OfflineGate()) as gate:
+        meta, failed = await _run(
+            repo, resource_store, translator, plot_records=_old_record(), voided_plots=(OLD_PLOT,)
+        )
+    assert meta.plot == STORED and failed == [str(MetadataField.PLOT)]
+    assert f"translate:{MetadataField.PLOT}" in gate.needs_model

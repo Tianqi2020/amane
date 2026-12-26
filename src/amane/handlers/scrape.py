@@ -1701,7 +1701,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 result.metadata.trailer_urls if MetadataField.TRAILER_URLS in keep_back.images else trailer_out,
             )
             if payload.offline and scope.images:  # 撤下后按候选重挑并下载
-                image_drifted = {**image_drifted, **{str(f): {} for f in keep_back.images}}
+                image_drifted = {  # 剧照在明细里叫 ``extrafanart_urls``
+                    **image_drifted,
+                    **{"extrafanart_urls" if f is MetadataField.EXTRAFANART else str(f): {} for f in keep_back.images},
+                }
         adopt_kept -= keep_back.fields
         image_kept -= keep_back.fields
         model_kept_links = model_kept_links and not keep_back.links
@@ -3785,8 +3788,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 译文里可能带出机翻的宣传套话 (缓存里的旧译文也一样), 落库前再清一遍; 清空则保留原文.
             translated = strip_promo_boilerplate(translated)
             if translated and target is not None:
+                # (fork) 按作废还原文本译的旧简介不参加比较: 选回它还会记成现在这份文本的译文, 以后再也认不出
+                stale = _plot_made_from_voided(existing_plot, metadata.plot, voided_plots, plot_records or {}, terms)
                 translated = await self._weigh_translation(
-                    translator, metadata.plot, translated, existing_plot, field_language, terms, retried=retried
+                    translator,
+                    metadata.plot,
+                    translated,
+                    None if stale else existing_plot,
+                    field_language,
+                    terms,
+                    retried=retried,
                 )
             if translated:
                 metadata.plot = translated
@@ -3921,10 +3932,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return known.rank < existing_rank or (known.rank == existing_rank and not known.from_record and not newer)
 
     async def _voided_plots(self, prior: Metadata | None) -> list[str]:
-        """(fork) 这部片简介还原记录里已作废的还原结果."""
+        """(fork) 这部片简介可能已经作废的还原结果: 被取代的, 加上现行记录的 (翻译在写还原记录之前, 规则刚改过时旧结果还是现行的;
+        与现在要译的文本相同的由 ``made_from_voided_text`` 跳过)."""
         if prior is None or prior.id is None:
             return []
-        return (await self._repo.list_voided_unmask(MetadataField.PLOT, prior.id)).get(prior.id, [])
+        old = (await self._repo.list_voided_unmask(MetadataField.PLOT, prior.id)).get(prior.id, [])
+        records = await self._repo.list_unmask_records(prior.id)
+        return [*old, *(r.restored for r in records if r.field == MetadataField.PLOT)]
 
     @staticmethod
     async def _record_materialized(meta: Metadata, inputs: str, covers: str | None) -> None:

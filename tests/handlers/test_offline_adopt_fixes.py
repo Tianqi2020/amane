@@ -214,8 +214,19 @@ async def test_offline_adopt_makes_no_request_and_keeps_stored_images(
     ],
 )
 async def test_offline_adopt_queues_an_image_redo_when_the_stored_image_left_the_candidates(
-    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, stored_cover: str, redo: bool
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    monkeypatch: pytest.MonkeyPatch,
+    stored_cover: str,
+    redo: bool,
 ) -> None:
+    queued: list[set[str] | None] = []  # (fork) 结算重算结果时带上这次真排了重做的字段
+
+    async def settle(*_: Any, images_queued: set[str] | None = None, **__: Any) -> None:
+        queued.append(images_queued)
+
+    monkeypatch.setattr("amane.handlers.scrape.settle_adopted", settle)
     thumb = "https://example.invalid/new.jpg"
     await _handler(repo, resource_store, "あらすじ", None, thumb=thumb).handle(_online())
     await repo.upsert_metadata(number=NUMBER, thumb_urls=[stored_cover], poster_urls=[stored_cover])
@@ -226,6 +237,7 @@ async def test_offline_adopt_queues_an_image_redo_when_the_stored_image_left_the
     assert after is not None and after.thumb_urls == [stored_cover]  # 采用本身不动图片
     followups = [f for f in result.followups if f.key.startswith("image-redo:")]
     assert len(followups) == int(redo)
+    assert len(queued) == 1 and ("thumb_urls" in (queued[0] or set())) is redo
     if redo:
         payload = ScrapePayload.model_validate(followups[0].payload)
         assert followups[0].task_type is TaskType.SCRAPE

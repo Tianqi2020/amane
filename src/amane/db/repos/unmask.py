@@ -195,6 +195,16 @@ class UnmaskRepoMixin(RepositoryMixinBase):
                 found.setdefault(film, []).append(restored)
         return found
 
+    async def current_unmask_restored(self, field: MetadataField) -> dict[int, str]:
+        """(fork) 现行还原记录的还原结果: 条目 id -> 文本."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(UnmaskRecord.metadata_id, UnmaskRecord.restored).where(
+                    col(UnmaskRecord.superseded_at).is_(None), col(UnmaskRecord.field) == field
+                )
+            )
+            return dict(rows.all())
+
     async def get_unmask_record(self, record_id: int) -> UnmaskRecord | None:
         async with self._session() as session:
             return await session.get(UnmaskRecord, record_id)

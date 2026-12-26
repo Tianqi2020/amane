@@ -1,6 +1,6 @@
 """要比哪些: 名单里的在前, 推测的按像不像排, 不该比的不列."""
 
-from amane.compilation.kinds import CompilationKind
+from amane.compilation.kinds import CompilationKind, LinkBasis
 from amane.compilation.models import CompilationFilm, LibraryFilm, Link
 from amane.compilation.sound.plan import SUSPECTS, Candidates, candidates_for
 
@@ -83,3 +83,18 @@ def test_prints_are_taken_for_only_a_few_suspects() -> None:
     assert len(found.suspects) == 38 and len(found.to_take) == 1 + SUSPECTS
     undated = film(60, "BEST-2", release=None)
     assert candidates_for([undated, *films], [compilation(60)], []) == [Candidates(undated)]
+
+
+def test_films_outside_the_compilations_are_still_compared() -> None:
+    """(fork) 附赠总集编碟的两碟装与声纹依据收录关系的收录方不在合集表里, 重比时照样要排, 否则关系没了找不回来."""
+    films = [
+        film(1, "NEW-1", release="2021-01-01", runtime=300, title="新作 総集編付き2枚組"),
+        film(2, "AAA-2"),
+        film(3, "NEW-3", release="2021-01-01", runtime=300),
+        film(4, "NEW-4", release="2021-01-01", runtime=300),
+    ]
+    heard = Link("NEW-3", "AAA-2", 3, 2, bases=frozenset({LinkBasis.SOUND}))
+    stated = Link("NEW-4", "AAA-2", 4, 2, bases=frozenset({LinkBasis.PLOT}))
+    found = candidates_for(films, [], [heard, stated])
+    assert [entry.film.number for entry in found] == ["NEW-1", "NEW-3"]
+    assert numbers(found[1].linked) == ["AAA-2"]

@@ -188,7 +188,10 @@ def _parts(number: str) -> tuple[str, int] | None:
     return (letters, int(digits)) if sep and digits.isdigit() else None
 
 
-_BONUS_DISC = re.compile(r"総集(?:編|篇)\s*(?:(?i:disc)|ディスク|盤)?\s*(?:付き|付|つき|同梱)(?:\s*\d+枚組)?")
+_BONUS_DISC = re.compile(
+    r"総集(?:編|篇)\s*(?:(?i:disc|dvd|bd|blu-?ray)|ディスク|ブルーレイ|盤)?\s*"
+    r"(?:付き(?![あ合])|付(?![録属き])|つき(?![あ合])|同梱)(?:\s*(?:豪華\s*)?\d+枚組)?"
+)
 """(fork) 「新片 + 附赠一张总集编碟」的写法 (``総集編付き2枚組``): 说的是赠品, 这部片本身不是总集编. 「付き」在前的
 (``特典映像付き総集編``) 本身就是总集编, 不匹配."""
 

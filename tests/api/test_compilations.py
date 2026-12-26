@@ -149,6 +149,10 @@ async def test_list_and_detail_carry_the_badge(client: AsyncClient, films: dict[
     assert detail["metadata"]["compilation"] == items["BAZX-268"]
     contained = {name: (await client.get(f"metadata/{films[name]}")).json()["contained_in"] for name in films}
     assert contained == {"BAZX-268": 0, "ONEX-077": 0, "MDTM-729": 1, "MDTM-734": 2, "NSFS-190": 0}
+    for name, film_id in films.items():  # (fork) 收录关系条数, 页签据此显示
+        body = (await client.get(f"compilations/movie/{film_id}")).json()
+        listed = sum(len(body[part]) for part in ("sources", "candidates", "removed"))
+        assert (await client.get(f"metadata/{film_id}")).json()["contains"] == listed, name
 
 
 async def test_unknown_filter_value(client: AsyncClient) -> None:

@@ -16,7 +16,6 @@ from ...aggregate.special_edition import COMPILATION_TAG, is_compilation
 from ...compilation.kinds import TAG_LEVELS, CompilationKind, LinkBasis, LinkLevel
 from ...compilation.models import USER_ONLY, CompilationFilm, Judgment, Link, UserEdit, summarize
 from ...compilation.numbers import number_key
-from ...crawlers.series_kinds import is_bonus_disc_pack
 from ...enums import MetadataField
 from ..compilation_models import CompilationEdit, CompilationLink, MovieCompilation
 from ..models import Metadata, MetadataTag, Resource, Tag
@@ -186,6 +185,12 @@ class CompilationsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return (await session.exec(select(func.count()).where(*_containing(metadata_id)))).one()
 
+    async def compilation_source_count(self, metadata_id: int) -> int:
+        """这部片收录关系的条数, 口径同 ``CompilationView.sources``."""
+        owned = col(CompilationLink.compilation_id) == metadata_id
+        async with self._session() as session:
+            return (await session.exec(select(func.count()).select_from(CompilationLink).where(owned))).one()
+
     async def movie_compilations(self, metadata_ids: Sequence[int]) -> dict[int, CompilationFilm]:
         out: dict[int, CompilationFilm] = {}
         async with self._session() as session:
@@ -327,6 +332,8 @@ async def _refresh_summary(session: AsyncSession, film: Metadata) -> None:
     if row is not None:
         await session.delete(row)
         await session.flush()
+    from ...crawlers.series_kinds import is_bonus_disc_pack  # (fork) 顶层导入会成环 (同 ``is_compilation``)
+
     refused = all(link.removed for link in links)
     # (fork) 附赠总集编碟的两碟装只有用户确认过收录时才算合集 (同 ``judge``)
     bonus = is_bonus_disc_pack(_original_title(film)) and not any(

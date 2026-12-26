@@ -10,7 +10,21 @@ import pytest
 
 @pytest.mark.parametrize(
     "module",
-    ["amane.api.routes", "amane.api.deps", "amane.app.bootstrap", "amane.handlers", "amane.library.rar"],
+    [
+        "amane.api.routes",
+        "amane.api.deps",
+        "amane.app.bootstrap",
+        "amane.handlers",
+        "amane.library.rar",
+        "amane.aggregate",
+        "amane.aggregate.engine",
+        "amane.aggregate.special_edition",
+        "amane.aggregate.actor_identity",
+        "amane.compilation.judge",
+        "amane.compilation.service",
+        "amane.lineage.recompute",
+        "amane.server",
+    ],
 )
 def test_module_imports_first_in_a_fresh_interpreter(module: str) -> None:
     done = subprocess.run(

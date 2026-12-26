@@ -138,23 +138,30 @@ async def _image_waiting(repo: Repository, lineage: LineageStore, sources: Sourc
         f"SELECT metadata_id FROM {RESULTS} WHERE superseded_at IS NULL AND status = 'differs' "
         "AND instr(note, '等重做图片') > 0"
     ) as cursor:
-        return {int(metadata_id) for (metadata_id,) in await cursor.fetchall()}
+        found = {int(metadata_id) for (metadata_id,) in await cursor.fetchall()}
+    return found & set(await repo.live_metadata_ids())
 
 
 async def _voided_plot_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """库里简介能证明是按作废的打码还原文本译的片 (同 ``ScrapeHandler._keep_existing_plot`` 的判法)."""
+    """库里简介能证明是按作废的打码还原文本译的片 (同 ``ScrapeHandler._keep_existing_plot`` 的判法).
+
+    启动时跑: 先只比还原文本变没变, 变了的才读译文记录与别名."""
     voided = await repo.list_voided_unmask(MetadataField.PLOT)
+    current = await repo.current_unmask_restored(MetadataField.PLOT)
+    live = set(await repo.live_metadata_ids())
     found: set[int] = set()
     for metadata_id, olds in voided.items():
+        now = current.get(metadata_id)
+        if metadata_id not in live or (now is not None and all(old == now for old in olds)):
+            continue
         meta = await repo.get_metadata(metadata_id)
         if meta is None or not meta.plot:
             continue
-        current = {r.field: r.restored for r in await repo.list_unmask_records(metadata_id)}
-        text = current.get(MetadataField.PLOT)
+        text = now
         if text is None:
             source = (meta.field_sources or {}).get(str(MetadataField.PLOT), "").split(",")[0]
             text = ((meta.raw or {}).get(source) or {}).get("plot")
-        if not text:
+        if not text or all(old == text for old in olds):
             continue
         rows = await lineage.rows(TRANSLATIONS, {"number": meta.number, "variant": meta.variant or ""})
         outputs = {
@@ -162,6 +169,8 @@ async def _voided_plot_films(repo: Repository, lineage: LineageStore, sources: S
             for row in rows
             if row["field"] == str(MetadataField.PLOT)
         }
+        if not outputs:
+            continue
         actors = await repo.get_actors_by_names(meta.actors)
         others = await repo.get_actor_aliases_map([a.id for a in actors if a.id is not None])
         aliases = [name for names in others.values() for name in names]
