@@ -246,4 +246,3 @@ async def test_only_the_identity_id_of_someone_elses_page_is_dropped(repo: Repos
     merged = merge_actor_checked(pages, resolution, profile_sites=list(pages), image_sites=[])
     fixed = await fix_profile(repo, mine, merged, resolution, pages, RestoredValues())
     assert fixed.provider_ids.get("twitter") == "kakuu_x" and "wikidata" not in fixed.provider_ids
-

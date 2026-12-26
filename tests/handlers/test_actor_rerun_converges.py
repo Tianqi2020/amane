@@ -463,7 +463,7 @@ async def test_page_id_page_of_another_actress_is_withdrawn(repo: Repository) ->
     assert "tmdb" not in once[owner][1] and "tmdb" not in once[mine][1]  # type: ignore[index]
     assert "架空葉子" not in once[mine][0]  # type: ignore[index]
     assert ("tmdb", "foreign", "foreign") in once[mine][3]  # type: ignore[index]
-    assert await repo.list_facet_dedup_reviews(FacetKind.ACTOR, FacetDedupStatus.PENDING) == []
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING], kind=FacetKind.ACTOR))[1] == 0
     for actor_id in (owner, mine):
         await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
     assert await _state(repo, [owner, mine]) == once
