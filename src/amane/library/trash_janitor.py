@@ -15,7 +15,7 @@ from pathlib import Path
 import structlog
 
 from .. import failures
-from ..utils.settle import write_in_thread
+from ..utils.settle import stop_requested, write_in_thread
 from . import fsops
 from .journal import get_journal
 from .recycle import (
@@ -81,6 +81,8 @@ def purge_expired(
     开始清到总量不超过 ``max_bytes`` (容量按批次整批清理, 因此可能清得比上限略多).
 
     ``ledger_only``: 没有台账的批次一律不碰 (库根之外的回收目录).
+
+    (fork) 调用方取消 (退出程序) 时做完手上这一批就停, 没清的下次再清.
     """
     summary = PurgeSummary()
     if get_journal().active or (retention_days <= 0 and max_bytes <= 0):
@@ -104,6 +106,8 @@ def purge_expired(
     batches: list[tuple[datetime, Path]] = []
     unreadable: LedgerUnreadable | None = None  # (fork)
     for child in children:
+        if stop_requested():  # (fork)
+            return summary
         manifest = read_manifest(child)
         if manifest is None and (child / BATCH_MANIFEST_NAME).exists():  # (fork) 清单在但读不出
             summary.failed.append(f"{child.name}: 批次清单读不出, 这一批不会自动清理")
@@ -145,16 +149,22 @@ def purge_expired(
 
     remaining: list[tuple[datetime, Path]] = []
     for started_at, batch_dir in batches:
+        if stop_requested():  # (fork)
+            return summary
         if retention_days > 0 and _expired(batch_dir, started_at, now=now, retention_days=retention_days):
             if not purge(batch_dir, f"超过保留期 {retention_days} 天"):
                 remaining.append((started_at, batch_dir))
         else:
             remaining.append((started_at, batch_dir))
     if max_bytes > 0:
-        sizes = {batch_dir: tree_size(batch_dir) for _started, batch_dir in remaining}
+        sizes: dict[Path, int] = {}
+        for _started, batch_dir in remaining:
+            if stop_requested():  # (fork)
+                return summary
+            sizes[batch_dir] = tree_size(batch_dir)
         total = sum(sizes.values())
         for _started, batch_dir in remaining:
-            if total <= max_bytes:
+            if total <= max_bytes or stop_requested():  # (fork)
                 break
             if purge(batch_dir, f"超过容量上限 {max_bytes} 字节"):
                 total -= sizes[batch_dir]
