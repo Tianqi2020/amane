@@ -209,10 +209,12 @@ def test_automatic_retries_drop_the_user_flag() -> None:
     assert sites is not None and sites.payload is not None and "refetch_images" not in sites.payload
 
 
-def test_auto_retry_of_unreachable_sources_drops_the_user_flag() -> None:
+def test_user_refetch_flag_survives_until_images_were_tried() -> None:
     payload = ScrapePayload(number=NUMBER, parts={ScrapePart.images}, refetch_images=True)
     found = site_failures.classify(
         [SiteOutcomeRecord(site="bbb", outcome=SiteOutcomeKind.FAILED, reason=FailureReason.TIMEOUT)]
     )
-    plan = site_failures.scrape_retry(payload, found, partial=False)
-    assert plan is not None and plan.payload is not None and "refetch_images" not in plan.payload
+    whole = site_failures.scrape_retry(payload, found, partial=False)
+    assert whole is not None and whole.payload is None  # 沿用原载荷, 标记还在
+    part = site_failures.scrape_retry(payload, found, partial=True)
+    assert part is not None and part.payload is not None and not part.payload.get("refetch_images")

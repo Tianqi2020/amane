@@ -765,7 +765,12 @@ class AsyncWorker:
         done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)
         too_far = plan.not_before is not None and plan.not_before - time.time() > RETRY_MAX_WAIT_S
         exhausted = done >= len(RETRY_DELAYS_S) or too_far  # 要等太久的也到此为止, 不长期占着排队
-        then = f"自动再试 {done} 次后仍没做成" if exhausted else "稍后自动只重做这几项"
+        if not exhausted:
+            then = "稍后自动只重做这几项"
+        elif too_far:
+            then = "一直连不上, 暂不自动再试, 可以手动重做"
+        else:
+            then = f"自动再试 {done} 次后仍没做成"
         result.warnings.append(
             TaskWarning(step="网络请求", subject=f"{plan.items} 项", reason=f"{plan.reason}; {then}", count=1)
         )

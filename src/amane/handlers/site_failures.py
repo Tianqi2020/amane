@@ -119,18 +119,15 @@ def scrape_retry(payload: ScrapePayload, found: SiteFailures, *, partial: bool) 
     if not found.network or payload.offline or payload.backfill:
         return None
     if not partial and found.only_network:
-        same = None  # 沿用原载荷; 自动重试不带用户的重取图片标记
-        if payload.refetch_images:
-            same = payload.model_copy(update={"refetch_images": False}).model_dump(mode="json")
-        return RetryPlan("来源连不上", same, len(found.network))
+        # 沿用原载荷: 图片这步还没跑到, 用户的重取图片标记要留着
+        return RetryPlan("来源连不上", items=len(found.network))
     update: dict[str, object] = {
         "only_sites": sorted(found.network),
         "fresh_sites": sorted(found.network),
         "use_cache": {*payload.use_cache, CacheKind.metadata},
-        "refetch_images": False,  # 自动重试不越过图片的再试间隔
     }
-    if partial:  # 条目已经有了: 不挂文件、不整理
-        update |= {"media_file_id": None, "legacy_nfo": False, "no_organize": True}
+    if partial:  # 条目已经有了: 不挂文件、不整理; 图片已按用户的要求取过一次, 自动重试不再越过再试间隔
+        update |= {"media_file_id": None, "legacy_nfo": False, "no_organize": True, "refetch_images": False}
     again = payload.model_copy(update=update)
     return RetryPlan(f"{'、'.join(sorted(found.network))} 连不上", again.model_dump(mode="json"), len(found.network))
 
