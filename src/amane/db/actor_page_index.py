@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Connection, Engine
     from sqlmodel.ext.asyncio.session import AsyncSession
 
-__all__ = ["MERGED", "TITLES", "ActorPageIndex", "actor_page_index"]
+__all__ = ["MERGED", "TITLES", "ActorPageIndex", "actor_page_index", "note_actor_rows"]
 
 MERGED = ""
 """``Actor.provider_ids`` (合并后写进库里的编号) 在索引里的「站」名."""
@@ -164,6 +164,11 @@ def _touched(_mapper: object, _connection: object, target: Actor) -> None:
     session = object_session(target)
     if session is not None and target.id is not None:
         session.info.setdefault(_TOUCHED_KEY, set()).add(target.id)
+
+
+def note_actor_rows(session: AsyncSession, actor_ids: Iterable[int]) -> None:
+    """(fork) 不经 ORM 的批量删改 (``delete(Actor)`` 之类) 不触发上面的监听: 由调用方登记, 提交后一样通知."""
+    session.info.setdefault(_TOUCHED_KEY, set()).update(actor_ids)
 
 
 _COMMIT_HOOKS: list[Callable[[Engine, Iterable[int]], None]] = []

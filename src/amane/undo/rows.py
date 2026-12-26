@@ -8,6 +8,7 @@ from sqlalchemy import Table, UniqueConstraint, text
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..db.actor_page_index import note_actor_rows
 from ..db.removal_log import record_row
 
 _IN_CHUNK = 500
@@ -139,6 +140,12 @@ async def find_row(session: AsyncSession, table: str, key: Mapping[str, Any]) ->
     return dict(row) if row is not None else None
 
 
+def _written(session: AsyncSession, table: str, *ids: Any) -> None:
+    """(fork) 这里的写入不经 ORM: 改到演员时登记, 提交后内存索引才会重读."""
+    if table == "actors":
+        note_actor_rows(session, [i for i in ids if i is not None])
+
+
 async def insert_row(session: AsyncSession, table: str, row: Mapping[str, Any]) -> int | None:
     """原样写回 (现在的表里没有的列丢掉). 返回 rowid; 撞唯一键没写进去返回 None."""
     conn = await session.connection()
@@ -150,7 +157,11 @@ async def insert_row(session: AsyncSession, table: str, row: Mapping[str, Any]) 
         text(f'INSERT OR IGNORE INTO "{table}" ({names}) VALUES ({marks})'),
         {f"p{i}": row[c] for i, c in enumerate(columns)},
     )
-    return (result.lastrowid or 0) if result.rowcount else None
+    if not result.rowcount:
+        return None
+    rowid = result.lastrowid or 0
+    _written(session, table, rowid)
+    return rowid
 
 
 async def update_row(session: AsyncSession, table: str, key: Mapping[str, Any], values: Mapping[str, Any]) -> None:
@@ -159,6 +170,7 @@ async def update_row(session: AsyncSession, table: str, key: Mapping[str, Any], 
     where = " AND ".join(f'"{c}" IS :k{i}' for i, c in enumerate(key))
     params = {f"p{i}": v for i, v in enumerate(values.values())} | {f"k{i}": v for i, v in enumerate(key.values())}
     await conn.execute(text(f'UPDATE "{table_of(table).name}" SET {sets} WHERE {where}'), params)
+    _written(session, table, key.get("id"))
 
 
 async def delete_rows(session: AsyncSession, table: str, rows: list[dict[str, Any]]) -> None:
@@ -171,6 +183,7 @@ async def delete_rows(session: AsyncSession, table: str, rows: list[dict[str, An
         text(f'DELETE FROM "{table_of(table).name}" WHERE id IN ({marks})'),
         {f"v{i}": row["id"] for i, row in enumerate(rows)},
     )
+    _written(session, table, *(row["id"] for row in rows))
 
 
 async def delete_row(session: AsyncSession, table: str, key: Mapping[str, Any]) -> None:
@@ -181,3 +194,4 @@ async def delete_row(session: AsyncSession, table: str, key: Mapping[str, Any]) 
     await conn.execute(
         text(f'DELETE FROM "{table_of(table).name}" WHERE {where}'), {f"k{i}": v for i, v in enumerate(key.values())}
     )
+    _written(session, table, key.get("id"))

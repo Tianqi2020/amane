@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import delete, update
 from sqlmodel import col, select
 
+from amane.db.actor_film_index import ActorFilmIndex
 from amane.db.models import (
     Actor,
     ActorAlias,
@@ -34,6 +35,7 @@ from amane.db.repos import OrphanCleanupBusy
 from amane.db.repos.orphans import OrphanKindScan, scan_orphans
 from amane.db.repository import Repository
 from amane.enums import ActorGender
+from amane.undo.rows import find_row, insert_row
 
 
 def _must(value: int | None) -> int:
@@ -618,3 +620,36 @@ async def test_replacing_costar_records_keeps_actors_with_a_reason_to_stay(repo:
         left = {a.name for a in (await session.exec(select(Actor))).all()}
     assert names[0] not in left
     assert set(names[1:]) <= left
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_removed_and_restored_actors_are_reread_by_the_film_index(repo: Repository) -> None:
+    """批量删除和撤销放回都不经 ORM: 按作品反查演员的内存索引要跟着变."""
+    page = {"minnano": {"name": "孤演员", "film_numbers": ["ABC-001"]}}
+    await _add(repo, Actor(name="孤演员", raw=page))
+    assert await repo.films_listed_by_many(["abc001"], actors=1) == {"abc001"}
+    async with repo._session() as session:
+        row = await find_row(session, "actors", {"name": "孤演员"})
+    assert row is not None
+    await repo.delete_orphan_facets([FacetKind.ACTOR])
+    assert await repo.films_listed_by_many(["abc001"], actors=1) == set()
+    async with repo._write_session() as session:
+        await insert_row(session, "actors", row)
+        await session.commit()
+    assert await repo.films_listed_by_many(["abc001"], actors=1) == {"abc001"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_film_index_keeps_changes_it_failed_to_read(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _add(repo, Actor(name="甲", raw={"minnano": {"film_numbers": ["ABC-001"]}}))
+    assert await repo.films_listed_by_many(["abc001"], actors=1) == {"abc001"}
+    await _add(repo, Actor(name="乙", raw={"minnano": {"film_numbers": ["ABC-001"]}}))
+    with monkeypatch.context() as patch:
+
+        async def broken(*_args: object) -> None:
+            raise OSError("读不到")
+
+        patch.setattr(ActorFilmIndex, "_load", broken)
+        with pytest.raises(OSError, match="读不到"):
+            await repo.films_listed_by_many(["abc001"], actors=2)
+    assert await repo.films_listed_by_many(["abc001"], actors=2) == {"abc001"}
