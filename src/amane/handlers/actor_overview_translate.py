@@ -39,7 +39,10 @@ from ..llm.translation_check import (
     restore_reading,
     severity,
 )
-from ..llm.translator import asking_from
+from ..llm.translator import (
+    LATEST_STRATEGY,
+    asking_from,
+)
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
 from ..utils.refusal import is_translation_refusal
@@ -55,7 +58,13 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["OVERVIEW_TRANSLATE_PRIORITY", "ActorOverviewTranslateHandler", "overview_translate_followups"]
+__all__ = [
+    "OVERVIEW_TRANSLATE_PRIORITY",
+    "QUALITY_FAILURES",
+    "RETRY_PRIORITY",
+    "ActorOverviewTranslateHandler",
+    "overview_translate_followups",
+]
 
 OVERVIEW_TRANSLATE_PRIORITY = -2
 """补译与演员刮削后继的优先级: 低于刮削、推送 (-1) 与一般任务, 不挤占它们."""
@@ -66,7 +75,7 @@ ROMANIZED_TRANSLATE_PRIORITY = OVERVIEW_TRANSLATE_PRIORITY - 1
 RETRY_PRIORITY = OVERVIEW_TRANSLATE_PRIORITY - 2
 """(fork) 译文有毛病的排到队尾再试."""
 MAX_QUALITY_RETRIES = 3
-_QUALITY_FAILURES = frozenset({str(TranslationFailureKind.NAMES_ALTERED), str(TranslationFailureKind.INVALID_OUTPUT)})
+QUALITY_FAILURES = frozenset({str(TranslationFailureKind.NAMES_ALTERED), str(TranslationFailureKind.INVALID_OUTPUT)})
 """(fork) 模型答了但不合格的失败 (连不上 / 超时 / 模型不存在不算): 没有可用译文时同样排队尾再试."""
 
 _FAILURES_LIMIT = 50
@@ -433,7 +442,10 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 result.translated += 1
                 return True
             noted = await self._repo.note_overview_translation_failure(
-                actor_id, source_hash=record.source_hash, error_kind=str(record.error_kind)
+                actor_id,
+                source_hash=record.source_hash,
+                error_kind=str(record.error_kind),
+                error_retry=record.error_retry,
             )
             result.failed += 1 if noted else 0
             result.unchanged += 0 if noted else 1
@@ -448,7 +460,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 result.translated += 1
             case OverviewTranslationStatus.FAILED:
                 result.failed += 1
-                if record.error_kind in _QUALITY_FAILURES:  # (fork)
+                if record.error_kind in QUALITY_FAILURES:  # (fork)
                     flawed.append(actor_id)
             case _:
                 result.skipped += 1
@@ -562,7 +574,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         record.status = OverviewTranslationStatus.FAILED
         record.error_kind = error_kind
         record.error_status_code = status_code
-        record.error_retry = event.retry if event else None
+        # (fork) 不合格的失败记下走到过的最新问法: 之后程序加了新问法才自动再试 (``scheduler/auto_retranslate.py``)
+        record.error_retry = LATEST_STRATEGY if error_kind in QUALITY_FAILURES else (event.retry if event else None)
         self._note(result, actor_name, error_kind)
 
     async def _terms(

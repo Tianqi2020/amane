@@ -1391,3 +1391,30 @@ async def test_romanized_source_goes_to_the_english_model(
     assert [e.model for e in events] == [expected_model]
     [cached] = await cache.candidates(text, Language.ZH_CN, MetadataField.TITLE)
     assert cached.model == expected_model
+
+
+@pytest.mark.asyncio
+async def test_last_method_holds_dates_of_the_flawed_sentence_only() -> None:
+    """(fork) 模型总给日期补一个年份: 前几种问法都不合格后逐句译, 合格的句子留下, 只把不合格那句的日期换成占位符重问."""
+    source = "彼女は温泉旅館の看板娘です。8月1日から特別な催しを開いています。"
+    seen: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        _, user = _prompts(messages)
+        seen.append(user)
+        first, second = "她是温泉旅馆的招牌店员。", "从1996年8月1日起举办特别活动。"
+        if "看板娘" in user and "催し" in user:
+            answer = first + second
+        elif "看板娘" in user:
+            answer = first
+        elif "⟦T1⟧" in user:
+            answer = "从⟦T1⟧起举办特别活动。"
+        else:
+            answer = second
+        return ModelResponse(parts=[TextPart(answer)])
+
+    with collect_failures() as recorder:
+        result = await _translator(FunctionModel(respond)).translate(source, Language.ZH_CN, MetadataField.PLOT)
+    assert result == "她是温泉旅馆的招牌店员。从8月1日起举办特别活动。"
+    assert recorder.failures == []
+    assert sum("看板娘" in user for user in seen) == 3  # 现有提示词、极简提示词、逐句的第一句各一次

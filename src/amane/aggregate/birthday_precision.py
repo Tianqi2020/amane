@@ -97,6 +97,12 @@ class PlaceholderTable:
     def demote(self, site: str, value: str | None) -> str | None:
         return demote_value(self, site, value)
 
+    def unwitnessed(self, site: str, value: str) -> bool:
+        """(fork) 这个完整日期不能当独立佐证: 在本站是占位写法, 或月-日在任一站是占位写法.
+
+        抄录站只抄到一部分占位日期, 自己的分布凑不到判定倍数, 写着同一个占位日期不算另一个来源核实过."""
+        return self.demote(site, value) != value or any(value[5:10] in found for found in self.month_days.values())
+
 
 def demote_value(table: PlaceholderTable, site: str, value: str | None) -> str | None:
     """命中该站占位写法的完整日期降精度; 其它原样."""

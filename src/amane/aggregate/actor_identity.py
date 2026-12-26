@@ -1508,7 +1508,7 @@ def resolve_site_results(
     birthdays = {site: meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES}
 
     def is_placeholder(site: str, day: str) -> bool:
-        return placeholders is not None and placeholders.demote(site, day) != day
+        return placeholders is not None and placeholders.unwitnessed(site, day)
 
     weak -= agreeing_sites(weak, birthdays, is_placeholder, source_group)
     if display_name and not is_generic_name(display_name):
@@ -1655,7 +1655,7 @@ def _birthday_backed_by(
 
     def full_day(name: str, meta: ActorMetadata) -> str:
         day = meta.birthday or ""
-        if days_apart(day, day) is None or (placeholders is not None and placeholders.demote(name, day) != day):
+        if days_apart(day, day) is None or (placeholders is not None and placeholders.unwitnessed(name, day)):
             return ""
         return day[:10]
 
@@ -1906,7 +1906,7 @@ def _apply_namesake_body(
     生日普遍不真实 (用户 12-22), 所以生日和身材要同时对不上. 官方档与人工确认过的页面不动."""
 
     def is_placeholder_day(site: str, day: str) -> bool:
-        return placeholders is not None and placeholders.demote(site, day) != day
+        return placeholders is not None and placeholders.unwitnessed(site, day)
 
     verified = {
         site: meta

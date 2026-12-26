@@ -145,7 +145,8 @@ async def _rerun_gap_films(repo: Repository, lineage: LineageStore, sources: Sou
     merged = {metadata_id for metadata_id, _ in pages if metadata_id is not None}
     merged |= await _films_numbered(repo, {number for metadata_id, number in pages if metadata_id is None})
     listed = set().union(*(await repo.sougouwiki_page_gaps()).values())  # 补取过演员页共演者的那些片
-    return merged | listed | await differs_movie_ids(lineage)
+    # 结果表、快照里还留着已弃置的片: 重算不碰它们, 挑进来登记永远记不完
+    return (merged | listed | await differs_movie_ids(lineage)) & set(await repo.live_metadata_ids())
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -236,6 +237,19 @@ async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return await repo.actors_with_fillable_alias_pages(actor_ids) | notices
 
 
+async def _shared_placeholder_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 某个资料页写的生日月-日是任一站的占位写法: 靠它作证的取值要重算."""
+    entries, _ = await repo.list_birthday_placeholders()
+    days = {e.value for e in entries if e.kind == "month_day"}
+    found: set[int] = set()
+    for actor_id in actor_ids if days else ():
+        actor = await repo.get_actor(actor_id)
+        pages = (actor.raw or {}).values() if actor is not None else ()
+        if any(str(page.get("birthday") or "")[5:10] in days for page in pages if isinstance(page, dict)):
+            found.add(actor_id)
+    return found
+
+
 async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return await repo.actors_with_contested_ids()
 
@@ -296,6 +310,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "duga-compare": _duga_compared,
     "legacy-identity-marks": _legacy_marked_films,
     "rerun-gaps": _rerun_gap_films,
+    "cast-mention-whole-name": _costar_pages,
     "identity-marks-cleared": _stuck_identity_marks,
     "image-redo-wait": _image_waiting,
     "plot-voided-restore": _voided_plot_films,
@@ -307,6 +322,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-page-costars": _unread_costar_pages,
     "actor-alias-page-fill": _alias_pages,
     "actor-namesake-body": _namesake_pages_and_credits,
+    "actor-shared-placeholder-birthday": _shared_placeholder_birthdays,
 }
 
 

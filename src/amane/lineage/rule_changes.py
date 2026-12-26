@@ -369,6 +369,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         note="没有资料快照的演员离线重算轮不到, 单人片署名的待审下次联网刮削时才提.",
     ),
+    RuleChange(
+        id="actor-shared-placeholder-birthday",
+        title="某一站认出的占位生日 (月-日), 别的站照抄时不再算独立佐证",
+        effective_at=datetime(2026, 12, 26, 13, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

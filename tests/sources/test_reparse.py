@@ -333,3 +333,36 @@ async def test_series_and_works_pages_are_merged_like_the_fetch(
     assert [page["title"] for page in reparsed["sougouwiki_film"]] == ["旧"]  # 被取代掉的旧内容
     multi = await sources.multi_page_movie_snapshots("sougouwiki_film")
     assert multi == ([(1, "TSTA-123")] if len(order) > 1 else [])
+
+
+@pytest.mark.asyncio
+async def test_reparsed_early_snapshot_without_film_id_is_matched_by_number(
+    sources: SourcesStore, lineage: LineageStore, repo: Repository
+) -> None:
+    """早期快照没记影片编号: 番号只对应一部片时照样同步进主库."""
+    old = {"number": "ZZZ-001", "title": "テスト作品", "actors": [{"name": "架空花子", "gender": "female"}]}
+    film = await repo.upsert_metadata("ZZZ-001", actors=["架空花子"], raw={"r18dev:jp": old})
+    assert film.id is not None
+    detail = R18VideoDetail(
+        video=R18Video(content_id="zzz00001", dvd_id="ZZZ-001", title_ja="テスト作品"),
+        actresses=[R18Person(id=4242, name_kanji="架空花子")],
+    )
+    row = _page(
+        "r18dev://zzz00001?lang=jp",
+        json.dumps(detail.model_dump(mode="json"), ensure_ascii=False),
+        origin_kind="db",
+    )
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key="ZZZ-001",
+        observations=[SiteObservation(key="r18dev:jp", payload=old, detail_url="", fetched_at=STAMP, pages=[row])],
+        metadata_id=None,
+    )
+    await reparse_movies(sources, lineage, sites=["r18dev"], metadata_ids=set(), numbers={"ZZZ-001"})
+
+    changed = await sync_reparsed(repo, sources, lineage, [film.id])
+
+    assert changed == 1
+    [ids] = (await repo.list_actor_site_ids()).values()
+    assert ids == {"r18dev": {"4242"}}
+    assert await sync_reparsed(repo, sources, lineage, [film.id]) == 0

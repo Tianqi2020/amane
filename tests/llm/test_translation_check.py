@@ -193,3 +193,12 @@ def test_one_character_nickname_in_chinese_counts_as_rewritten() -> None:
 )
 def test_words_ending_like_an_honorific_are_not_names(source: str) -> None:
     assert "name_rewritten" not in _codes("这位美丽小姐登场。", source)
+
+
+def test_mistyped_month_in_day_position_is_not_an_invented_date() -> None:
+    """(fork) 原文笔误「8月3月」, 译文写成 8月3日 不算编造."""
+    codes = [
+        i.code
+        for i in check_translation("2022年8月3日举行了活动。", "2022年8月3月にイベントが行われた。", Language.ZH_CN)
+    ]
+    assert "date_invented" not in codes

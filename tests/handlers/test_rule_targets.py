@@ -10,8 +10,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.birthday_precision import PlaceholderEntry
 from amane.aggregate.unmask import FieldUnmask
-from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, MetadataActor, TaskType
+from amane.db.models import (
+    Actor,
+    ActorIdentityRecord,
+    CostarRecord,
+    CostarStatus,
+    Metadata,
+    MetadataActor,
+    TaskType,
+)
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
@@ -376,6 +385,8 @@ async def test_rerun_gaps_takes_merged_wiki_pages_and_unadopted_differences(
     await store_api.save_results(lineage, rows)
 
     assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {two, differs}
+    await _discard(repo, differs)
+    assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {two}  # 弃置的片重算不碰, 不再挑
     with pytest.raises(RuntimeError, match="来源库未就绪"):
         await movie_targets(["rerun-gaps"], repo, lineage, None)
     assert await store_api.translation_pending_movie_ids(lineage) == {needs_model}
@@ -442,6 +453,16 @@ async def test_actors_with_namesake_pages_or_lookalike_credits_are_picked(repo: 
     assert lookalike.id is not None
     pick = ACTOR_TARGETS["actor-namesake-body"]
     assert await pick(repo, [*ids, lookalike.id]) == {ids[0], lookalike.id}
+
+
+@pytest.mark.asyncio
+async def test_pages_writing_a_placeholder_month_day_are_rerun(repo: Repository) -> None:
+    ids = [
+        await _actor_with_birthday(repo, name, day)
+        for name, day in (("虚那甲", "1990-01-01"), ("虚那乙", "1990-03-05"))
+    ]
+    await repo.replace_birthday_placeholders([PlaceholderEntry("wikipedia", "month_day", "01-01", 28, 1900, 5.2)])
+    assert await ACTOR_TARGETS["actor-shared-placeholder-birthday"](repo, ids) == {ids[0]}
 
 
 @pytest.mark.asyncio
@@ -541,3 +562,22 @@ async def test_narrowed_actor_rules_ignore_when_she_was_last_processed(
     await _run_actors(repo, group, set())
     assert await FacetRuleRerun(repo, lambda: lineage, changes).queue() is None  # 条数还是 200, 不再排
     assert await rerun_rule_ids(lineage) == {"actor-films-cap-rest"}
+
+
+async def _discard(repo: Repository, metadata_id: int) -> None:
+    async with repo._write_session() as session:
+        film = await session.get(Metadata, metadata_id)
+        assert film is not None
+        film.discarded_at = datetime.now(UTC)
+        session.add(film)
+        await session.commit()
+
+
+async def _actor_with_birthday(repo: Repository, name: str, birthday: str) -> int:
+    async with repo._write_session() as session:
+        row = Actor(name=name, raw={"minnano": {"name": name, "birthday": birthday}})
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+        assert row.id is not None
+        return row.id

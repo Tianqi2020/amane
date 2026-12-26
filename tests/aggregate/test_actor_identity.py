@@ -1732,3 +1732,21 @@ def test_namesake_rule_leaves_pages_vouched_through_works(monkeypatch: pytest.Mo
     monkeypatch.setattr(actor_identity, "assess_film_overlap", marked)
     resolution = _resolve_namesake(_namesake_pages())
     assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+def test_birthday_that_is_a_placeholder_elsewhere_backs_nothing() -> None:
+    """(fork) 占位月-日只在别的站认出来时, 照抄它的站也不能给另一页作证."""
+    results = {
+        "av_league": ActorMetadata(name="天月叶菜", birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name="なごみ", aliases=["天月叶菜"], birthday=_DAY, height=170),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=["wikipedia", "av_league"],
+        known_names={"なごみ": frozenset({"wikipedia"})},
+        placeholders=PlaceholderTable(month_days={"javstash": frozenset({_DAY[5:]})}),
+    )
+
+    assert res.fill_only_sites == frozenset()

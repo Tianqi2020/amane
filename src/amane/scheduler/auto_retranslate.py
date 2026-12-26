@@ -8,6 +8,9 @@
 - 每部片有退避: 第 n 次失败后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒再试, 最多 ``MAX_ATTEMPTS`` 次, 之后留给人工;
 - 只在没有排队中 / 进行中的任务时排 (不挤占用户的任务); 大模型翻译没开 (或简介不在翻译字段里) 时不排.
 
+演员简介的译文不合格、试过的问法用完的, 程序里加了新问法时 (``llm/translator.py::LATEST_STRATEGY``) 同样在空闲时再排一次,
+每种问法只排一次 (记在译文记录的 ``error_retry``).
+
 次数和上次时间存在库里 (``Repository.auto_retranslate_history``: 自动重译组下的任务), 重启 (开发版每次合入都会重启) 不清零.
 """
 
@@ -19,12 +22,14 @@ import structlog
 
 from .. import failures  # (fork)
 from ..config import HotSettings
-from ..db.models import TaskGroupKind, TaskStatus
+from ..db.models import TaskGroupKind, TaskStatus, TaskType
 from ..db.repository import Repository
 from ..enums import MetadataField
 from ..handlers import ScrapePayload
-from ..handlers.models import CacheKind, ScrapePart
+from ..handlers.actor_overview_translate import QUALITY_FAILURES, RETRY_PRIORITY
+from ..handlers.models import OVERVIEW_TRANSLATE_MAX_IDS, ActorOverviewTranslatePayload, CacheKind, ScrapePart
 from ..llm.availability import translation_gate
+from ..llm.translator import LATEST_STRATEGY
 
 logger = structlog.get_logger()
 
@@ -68,6 +73,19 @@ class AutoRetranslate:
     async def _idle(self) -> bool:
         return await self._repo.count_tasks(statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]) == 0
 
+    async def _retry_actor_overviews(self) -> int:
+        """演员简介: 有新问法没试过的排一条重译, 返回排了几个任务."""
+        ids = await self._repo.claim_overview_retries(QUALITY_FAILURES, LATEST_STRATEGY)
+        for start in range(0, len(ids), OVERVIEW_TRANSLATE_MAX_IDS):
+            # retried=1: 从靠后的问法起, 结果不如现有译文时保留现有的
+            payload = ActorOverviewTranslatePayload(
+                actor_ids=ids[start : start + OVERVIEW_TRANSLATE_MAX_IDS], force=True, retried=1
+            )
+            await self._repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload, priority=RETRY_PRIORITY)
+        if ids:
+            logger.info("auto retranslate queued actor overviews", actors=len(ids), strategy=LATEST_STRATEGY)
+        return len(range(0, len(ids), OVERVIEW_TRANSLATE_MAX_IDS))
+
     async def tick(self) -> int:
         """排一轮重译, 返回排了几个任务."""
         if not self.enabled() or not await self._idle():
@@ -77,6 +95,7 @@ class AutoRetranslate:
             # 翻译后端在等条件 (服务没起 / 模型不在列表里): 排了也只会再失败一次并耗掉一次重译机会, 留着等条件满足 (``llm/service_guard.py``)
             logger.info("auto retranslate waiting for translation backend", reason=str(paused))
             return 0
+        actor_tasks = await self._retry_actor_overviews()
         now = self._clock()
         files = await self._repo.list_untranslated_plot_files()
         history = await self._repo.auto_retranslate_history()
@@ -89,7 +108,7 @@ class AutoRetranslate:
                 continue
             due.append(f)
         if not due:
-            return 0
+            return actor_tasks
         group = await self._repo.create_task_group(
             TaskGroupKind.RETRANSLATE, "", {"auto": True, "matched": len(due), "scoped_ids": False}
         )
@@ -108,7 +127,7 @@ class AutoRetranslate:
         ]
         created = await self._repo.submit_scrape_tasks(payloads, group_id=group.id)
         logger.info("auto retranslate queued", matched=len(due), submitted=len(created))
-        return len(created)
+        return actor_tasks + len(created)
 
     async def run(self) -> None:
         while True:

@@ -150,6 +150,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("plot-voided-restore", "2026-12-26T05:44:00Z", "", "打码还原改正后送翻译的文本算原文变了: 库里简介能证明是按作废的还原文本译的, 换成按现在文本译的"),
     ("identity-marks-cleared", "2026-12-26T08:00:00Z", "", "离线重算采用后的结算: 旧身份标记重判放行 (去掉标记) 的不再当成「标记没改」; 仍挂着「有差异」的片重算一次"),
     ("rerun-gaps", "2026-12-26T10:00:00Z", "", "重算没对上的几类: 素人百科存了系列页与作品表两页的重新解析时照抓取时合并; 来源重新解析后不再给的值变空照常采用; 两个独立完整演员表一致时撤下单一来源补进的人; 打码还原要问模型的随译文一起自动补算"),
+    ("cast-mention-whole-name", "2026-12-26T13:00:00Z", "", "资料页条目点没点到某人按名字边界认, 短别名是别人名字的一部分时不算"),
 )
 # fmt: on
 
@@ -211,6 +212,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "image-redo-wait",
         "plot-voided-restore",
         "rerun-gaps",
+        "cast-mention-whole-name",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

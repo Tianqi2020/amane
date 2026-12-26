@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from sqlmodel import and_, col, delete, or_, select
@@ -195,7 +195,35 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
-    async def note_overview_translation_failure(self, actor_id: int, *, source_hash: str, error_kind: str) -> bool:
+    async def claim_overview_retries(self, error_kinds: Collection[str], strategy: str) -> list[int]:
+        """(fork) 当前原文的译文记录停在 ``error_kinds`` 这类失败、还没用 ``strategy`` 这种问法试过的演员; 返回前在同一事务里记上它,
+        每种新问法只自动再试一次."""
+        async with self._write_session() as session:
+            rows = await session.exec(
+                select(ActorOverviewTranslation, col(Actor.overview))
+                .join(Actor, col(Actor.id) == col(ActorOverviewTranslation.actor_id))
+                .where(
+                    col(ActorOverviewTranslation.error_kind).in_(list(error_kinds)),
+                    or_(
+                        col(ActorOverviewTranslation.error_retry).is_(None),
+                        col(ActorOverviewTranslation.error_retry) != strategy,
+                    ),
+                )
+                .order_by(col(ActorOverviewTranslation.actor_id))
+            )
+            claimed: list[int] = []
+            for record, overview in rows.all():
+                if record.source_hash != source_hash(overview):
+                    continue  # 旧原文的记录
+                record.error_retry = strategy
+                session.add(record)
+                claimed.append(record.actor_id)
+            await session.commit()
+            return claimed
+
+    async def note_overview_translation_failure(
+        self, actor_id: int, *, source_hash: str, error_kind: str, error_retry: str | None = None
+    ) -> bool:
         """在已有的译文记录上记一次失败尝试 (次数加一、记失败原因), 状态、译文与 ``translated_at`` 不动
         (``translated_at`` 仍是现有译文的生成时间); 记录不存在返回 False.
 
@@ -207,6 +235,8 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 return False
             existing.attempts += 1
             existing.error_kind = error_kind
+            if error_retry is not None:
+                existing.error_retry = error_retry
             existing.updated_at = _utcnow()
             session.add(existing)
             await session.commit()

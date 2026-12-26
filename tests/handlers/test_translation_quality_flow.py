@@ -12,9 +12,11 @@ from amane.db.actor_overview import display_overview, display_tagline
 from amane.db.models import OverviewTranslationStatus, TaskType
 from amane.enums import MetadataField
 from amane.handlers import ActorOverviewTranslateHandler, ActorOverviewTranslatePayload, ActorScrapeHandler
+from amane.handlers.actor_overview_translate import QUALITY_FAILURES
 from amane.handlers.translation_rejudge import REJUDGE_ID, rejudge_translations, relink_translation_records
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LINEAGE_DB_NAME, TRANSLATIONS, LineageStore
+from amane.llm.translator import LATEST_STRATEGY
 
 from .test_actor_overview_translate import FakeTranslator, _actor, _hot, _row, _shown
 
@@ -208,3 +210,16 @@ async def test_kept_old_translation_also_gets_the_reading_back(repo: Repository)
     broken = FakeTranslator(fail=True)
     await _run(repo, broken, actor_ids=[actor_id], force=True, retried=3)
     assert await _shown(repo, actor_id) == _RESTORED
+
+
+@pytest.mark.asyncio
+async def test_failed_translation_is_retried_once_per_new_method(repo: Repository) -> None:
+    """(fork) 次数用完的不合格记录, 出了没试过的问法时认领一次, 之后不再认领."""
+    actor_id = await _actor(repo, "甲野一子", JA)
+    translator = FakeTranslator({JA: "日本の女優。二〇一八年にデビューしたのです。"})
+    await _run(repo, translator, actor_ids=[actor_id])
+    row = await _row(repo, actor_id)
+    assert row is not None and row.error_retry == LATEST_STRATEGY  # 刚失败的已经试过现有最新问法
+    assert await repo.claim_overview_retries(QUALITY_FAILURES, LATEST_STRATEGY) == []
+    assert await repo.claim_overview_retries(QUALITY_FAILURES, "newer") == [actor_id]
+    assert await repo.claim_overview_retries(QUALITY_FAILURES, "newer") == []
