@@ -218,6 +218,24 @@ async def test_what_was_transcoded_or_canceled_is_not_taken(
     assert await shelf.take(row) is taken
 
 
+async def test_a_transcoded_special_does_not_block_the_film(shelf: Shelf) -> None:
+    await shelf.film("ABC-001.mp4")
+    [row] = await shelf.seeds(("DMM", 1080, VERIFIED))
+    job = TranscodeJob(
+        origin=TranscodeOrigin.FOLDER,
+        status=TranscodeStatus.DONE,
+        match_key="abc-1",
+        cd=-100,
+        version="DMM",
+        source="/in/sp.mp4",
+        source_size=1,
+        source_mtime_ns=1,
+    )
+    await shelf.repo.add_transcode_jobs([job])
+
+    assert await shelf.take(row)
+
+
 @pytest.mark.parametrize(
     ("copies", "inside", "chosen"),
     [

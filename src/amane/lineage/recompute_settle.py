@@ -24,6 +24,7 @@ _CHECKABLE_REASONS = (  # ``unresolved_reasons`` 核对得了的明细键
     "stale_hashes",
     "unmask_missing",
     "identity_marks",
+    "identity_marks_cleared",
     "voided_witness_marks",
 )
 
@@ -101,18 +102,24 @@ def unresolved_reasons(
         left.append(f"打码处仍没有还原记录: {'、'.join(fields)}")
     raw = metadata.raw or {}
     voided = set(detail.get("voided_witness_marks") or ())
-    unmarked = set(detail.get("identity_unmarked") or ())  # 重判后本来就该没有标记
+    cleared = set(detail.get("identity_marks_cleared") or ())  # (fork)
     marks: list[str] = []
     for key in sorted(voided | set(detail.get("identity_marks") or ())):
         snap = raw.get(key)
         if not isinstance(snap, Mapping):
             continue
         mark = snap.get(IDENTITY_MARK)
+        if key in cleared:  # (fork) 要做的是去掉旧标记
+            if is_legacy_mark(mark):
+                marks.append(key)
+            continue
         if (
             (isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark))
-            or (key not in voided and is_legacy_mark(mark))  # 重判过的旧标记还在
-            or (mark is None and key not in voided | unmarked and STALE_MARK in snap)  # 该打的排除标记没写进库
-        ):
+            or (
+                mark is None and key not in voided and STALE_MARK in snap  # 该打的排除标记没写进库
+            )
+            or (key not in voided and is_legacy_mark(mark))
+        ):  # 重判后换成新标记的没写进去, 旧标记还在
             marks.append(key)
     if marks:
         left.append(f"快照身份标记仍没改: {'、'.join(marks)}")

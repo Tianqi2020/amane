@@ -82,8 +82,14 @@ async def test_settle_adopted_rewrites_the_result_row(tmp_path: Path) -> None:
             "same",
         ),
         ({"unmask_missing": {"title": [[1, "●"]]}}, {"unmask_records": {"title": []}}, "differs"),
-        ({"identity_marks": ["javbus"]}, {}, "differs"),  # 新打的排除标记没写进库
-        ({"identity_marks": ["javbus"], "identity_unmarked": ["javbus"]}, {}, "same"),  # 重判后去掉了旧标记
+        ({"identity_marks": ["javbus"]}, {}, "differs"),  # 该打的标记没写进库
+        ({"identity_marks": ["javbus"]}, {"mark": {"state": "excluded"}}, "differs"),  # 换新标记的没写进去
+        ({"identity_marks": ["javbus"], "identity_marks_cleared": ["javbus"]}, {}, "same"),  # 放行: 本就该没有标记
+        (
+            {"identity_marks": ["javbus"], "identity_marks_cleared": ["javbus"]},
+            {"mark": {"state": "excluded"}},  # 旧格式标记还在
+            "differs",
+        ),
     ],
 )
 async def test_rows_without_changed_fields_are_settled_only_when_the_reason_is_gone(
@@ -97,9 +103,12 @@ async def test_rows_without_changed_fields_are_settled_only_when_the_reason_is_g
         )
         row["detail"] = store_api.pack_detail({}, extra=extra)
         await store_api.save_results(store, [row])
-        metadata = Metadata(id=1, number="AAA-001", field_sources={"plot": "local_nfo"}, raw={"javbus": {"_stale": {}}})
+        snapshot: dict = {"_stale": {}}
+        if mark := now.get("mark"):
+            snapshot["_identity"] = mark
+        metadata = Metadata(id=1, number="AAA-001", field_sources={"plot": "local_nfo"}, raw={"javbus": snapshot})
 
-        await settle_adopted(store, metadata, **now)
+        await settle_adopted(store, metadata, **{k: v for k, v in now.items() if k != "mark"})
 
         [after] = await ao.current_rows(await store.connection(), store_api.RESULTS)
         assert (after["status"], after["changed_fields"]) == (status, "[]")
@@ -109,10 +118,16 @@ async def test_rows_without_changed_fields_are_settled_only_when_the_reason_is_g
 
 
 def test_result_row_keeps_what_settling_needs() -> None:
-    cmp = store_api.Comparison(status="differs", identity_marks=["javbus"], unmask_missing={"title": [[1, "●"]]})
+    cmp = store_api.Comparison(
+        status="differs",
+        identity_marks=["javbus"],
+        identity_marks_cleared=["javbus"],
+        unmask_missing={"title": [[1, "●"]]},
+    )
     row = store_api.result_row(run_id="r", metadata_id=1, number="A-1", variant="", status="differs", comparison=cmp)
     detail = store_api.unpack_detail(row["detail"])
     assert detail["identity_marks"] == ["javbus"] and detail["unmask_missing"] == {"title": [[1, "●"]]}
+    assert detail["identity_marks_cleared"] == ["javbus"]
 
 
 async def _one_row(store: LineageStore, cmp: store_api.Comparison) -> None:

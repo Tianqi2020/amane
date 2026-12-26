@@ -199,6 +199,8 @@ class Cloud115PlanView(StrEnum):
     ORGANIZE_UNVERIFIED = "organize_unverified"
     REVIEW = "review"
     APPROVED = "approved"
+    NUMBER_PACKS = "number_packs"
+    RESTORE_ORIGINALS = "restore_originals"
     BLOCKED = "blocked"
 
 
@@ -209,6 +211,8 @@ class Cloud115PlanReason(StrEnum):
     IN_PACK = "in_pack"
     """同一个文件已经在重新打包的新包里."""
     ORGANIZE = "organize"
+    RENAME = "rename"
+    """只改名, 不移动."""
     OCCUPIED = "occupied"
     """归档位置已有同名的别的文件."""
 
@@ -219,16 +223,21 @@ class Cloud115PlanItem(BaseModel):
     rule_value: str | None = Field(default=None, description="垃圾: 命中的扩展名或关键词")
     target_path: str | None = Field(default=None, description="归档后的路径 (归档 / 归档位置被占)")
     keeper_path: str | None = Field(default=None, description="完全相同的副本: 留下的那一份, 或装着它的新包")
+    copy_only: bool = Field(default=False, description="复制过去, 原件不动")
+    kept: bool = Field(default=False, description="复制归档方式下归档外的垃圾与副本: 不删, 也不复制, 不能执行")
 
 
 class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
     unavailable: str | None = Field(default=None, description="现在算不出清单、也不能执行的原因")
-    counts: dict[str, int] = Field(description="各类的项数: 七种整理 + blocked + in_place + paused (暂停处理的影片)")
+    counts: dict[str, int] = Field(
+        description="各类可执行的项数 + blocked + in_place + paused (暂停处理的影片) + copied (已复制过) + kept (不复制) + unreturned (要先复制回原文件夹) 及其中不列的 restore_paused / restore_held"
+    )
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView
     items: list[Cloud115PlanItem]
     total: int = Field(description="当前这一类的项数 (分页用)")
+    copying: bool = Field(default=False, description="现在按复制归档方式算的清单")
 
 
 class Cloud115VersionChoice(BaseModel):

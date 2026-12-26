@@ -29,8 +29,8 @@ RECUT_RATIO = 0.75
 NEAR_DAYS = 60
 """短片与本片几乎同时上架时日期分不出先后: 晚于本片不超过这么多天的, 按同一对品番的多数定方向."""
 
-RULES_VERSION = "3"
-"""判定规则有改动、已有结果要重算时增加."""
+RULES_VERSION = "4"
+"""判定规则有改动、已有结果要重算时增加. (fork) 4: 装上后即跑一次, 给系列清单补日文标题."""
 
 
 def signature_with_rules(signature: str) -> str:

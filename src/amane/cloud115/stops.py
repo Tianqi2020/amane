@@ -43,6 +43,7 @@ class Cloud115PauseReason(StrEnum):
     BAD_FOLDER = "bad_folder"
     HOLDS_UNKNOWN = "holds_unknown"
     CLOUD_FULL = "cloud_full"
+    OUTSIDE_ARCHIVE = "outside_archive"
     DISK_FULL = "disk_full"
     FAILED = "failed"
     """程序出错, 详见日志."""

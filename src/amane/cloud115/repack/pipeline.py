@@ -37,9 +37,11 @@ from ..api import Rejected
 from ..apply import Applier, StepRefused
 from ..budget import space_needed
 from ..holds import film_holds
+from ..parts import is_fix
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
 from ..rar_headers import RarHeaderError, read_rar
+from ..restore import originals_only_in_archive
 from ..scan import list_all
 from ..staging import Staging
 from .fetching import blamed, download_parts, has_size, open_parts
@@ -108,6 +110,8 @@ class RepackSetup:
     scan_id: int
     work: Path
     """本机临时文件夹."""
+    copying: bool = False
+    """复制归档方式: 换包时归档外的旧文件留着."""
 
 
 class Intake(Protocol):
@@ -358,8 +362,11 @@ class Repacker:
 
     async def _check_duration(self, row: Cloud115Original, found: Findings) -> bool:
         assert row.number is not None
+        if row.cd is not None and row.cd < 0:  # 特典本来就比正片短
+            return False
         nominal = await self._runtimes(row.number)
         siblings = await self._repo.cloud115_original_siblings(row) if row.cd else []
+        siblings = [item for item in siblings if (item.cd or 0) > 0]
         compared = False
         with _tolerating(row):
             compared = check_duration(found, nominal, [item.duration_s for item in siblings], self._setup.duration)
@@ -425,7 +432,7 @@ class Repacker:
         for order in range(1, 100):
             folder = row.version_folder if order == 1 else f"{row.version_folder}-{order}"
             try:
-                name = pack_name(row.number, row.cd, folder, picture)
+                name = pack_name(row.number, row.cd, folder, picture, fix=is_fix(str(row.sources[0]["name"])))
             except ValueError as exc:
                 raise OriginalTrouble(Cloud115OriginalProblem.PACK_FAILED, str(exc)) from None
             taken = await self._repo.cloud115_claim_pack_name(row.id, name)
@@ -517,6 +524,11 @@ class Repacker:
         async with self._remote:
             await self._ensure_free(row)
             old = await self._old_files(row)
+            stays: set[str] = set()
+            if self._setup.copying:  # 归档外的留着; 原件只在归档里的那一份也留着
+                only_copy = await originals_only_in_archive(self._repo, self._setup.scope)
+                stays = {item.id for item in old if not self._setup.scope.archived(item.path) or item.id in only_copy}
+            old = [item for item in old if item.id not in stays]
             applier = Applier(
                 self._api,
                 self._repo,
@@ -526,6 +538,7 @@ class Repacker:
                 scope=self._setup.scope,
                 step_limit=None,
                 page_size=self._setup.page_size,
+                read_only=lambda path: self._setup.copying and not self._setup.scope.archived(path),
             )
             try:
                 with blamed(Cloud115OriginalProblem.CHANGED):
@@ -551,6 +564,7 @@ class Repacker:
             original_id,
             index_row(self._setup.classifier, self._on_cloud(row), row.path, parent_id, self._setup.scan_id),
             status=Cloud115OriginalStatus.VERIFIED if self._playable(row) else Cloud115OriginalStatus.PACKED,
+            stays=stays,
         )
 
     def _playable(self, row: Cloud115Original) -> bool:

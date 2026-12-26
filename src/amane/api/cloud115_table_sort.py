@@ -9,7 +9,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ..cloud115.classify import JunkRule
-from ..cloud115.plan import DeleteStep, MoveStep
+from ..cloud115.plan import Cloud115PlanKind, DeleteStep, MoveStep
 from ..db.cloud115_sort import Cloud115PlanSortField, Cloud115SourceSortField
 from ..db.models import SortOrder
 from .models.cloud115 import Cloud115PlanReason
@@ -32,9 +32,11 @@ def _sorted[T](rows: Sequence[T], key: Callable[[T], Any], order: SortOrder | No
     return [row for _, row in known] + [row for value, row in keyed if value is None]
 
 
-def _result(step: _Step) -> tuple[int, str]:
-    """「结果」列: 先按原因 (枚举的先后), 再按里面写的位置或命中的规则."""
+def _result(step: _Step) -> tuple[bool, int, str]:
+    """「结果」列: 复制归档方式下先把「不复制」「移到」的分开, 再按原因 (枚举的先后), 再按里面写的位置或命中的规则."""
+    apart = False
     if isinstance(step, DeleteStep):
+        apart = step.kept
         if step.keeper is not None:
             reason = Cloud115PlanReason.IN_PACK if step.in_pack else Cloud115PlanReason.IDENTICAL
             detail = step.keeper.path
@@ -43,10 +45,12 @@ def _result(step: _Step) -> tuple[int, str]:
             reason = Cloud115PlanReason.JUNK_KEYWORD if keyword else Cloud115PlanReason.JUNK_EXTENSION
             detail = step.junk.value if step.junk is not None else ""
     elif isinstance(step, MoveStep):
-        reason, detail = Cloud115PlanReason.ORGANIZE, step.target_path
+        apart = not step.copy
+        packs = step.kind is Cloud115PlanKind.NUMBER_PACKS
+        reason, detail = Cloud115PlanReason.RENAME if packs else Cloud115PlanReason.ORGANIZE, step.target_path
     else:
         reason, detail = Cloud115PlanReason.OCCUPIED, step.target_path
-    return _REASON_RANK[reason], detail.casefold()
+    return apart, _REASON_RANK[reason], detail.casefold()
 
 
 _PLAN_KEYS: dict[Cloud115PlanSortField, Callable[[_Step], Any]] = {

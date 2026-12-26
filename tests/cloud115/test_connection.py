@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from amane.cloud115.transfer.courier import Courier
+    from amane.db.repository import Repository
 
 
 class _Cloud(FakeCloud115):
@@ -37,7 +38,7 @@ class _Site:
     def __init__(self, data_dir: Path) -> None:
         self.hot = HotSettings()
         self.clouds: list[_Cloud] = []
-        self.hub = ConnectionHub(lambda: self.hot, data_dir, connect=self._connect)
+        self.hub = ConnectionHub(lambda: self.hot, data_dir, repo=cast("Repository", None), connect=self._connect)
 
     def _connect(self, _session: Session, _cfg: Cloud115Config, _data_dir: Path, _line: str | None) -> Connection:
         def courier(_lane: Lane) -> Courier:

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,7 @@ from ..apply import Applier, StepRefused
 from ..classify import Cloud115Category, same_film
 from ..cloud_download.api import VERIFY_CODE, AddOutcome, CloudTaskStatus
 from ..cloud_download.links import content_key, film_link_sets
+from ..guard import read_only
 from ..scan import child_path, ensure_folder, list_all
 from .copies import cloud_row
 from .local import film_folder
@@ -318,6 +320,7 @@ class _CloudDownload:
             scope=ctx.scope,
             step_limit=None,
             page_size=ctx.hot.cloud115.page_size,
+            read_only=partial(read_only, ctx.hot.cloud115),
         )
         try:
             async with ctx.connection.remote:

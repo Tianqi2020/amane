@@ -235,8 +235,8 @@ class Comparison:
     identity_marks: list[str] = field(default_factory=list)
     """(fork) 库里还留着以前用旧 NFO 当证人判出来的排除 / 搁置标记的站 (``voided_witness_marks``): 重算结果「相同」时没有任何东西去改写库里的标记;
     算 ``differs``, 采用 (离线刮削重判) 时旧标记让位给这次的判定, 或 (旧 NFO 与别的站一起判的、这次照旧沿用的) 去掉旧 NFO 这个依据."""
-    identity_unmarked: list[str] = field(default_factory=list)
-    """(fork) ``identity_marks`` 里这次重判后去掉了旧格式标记的站: 采用后快照没有标记就是结果, 不当成该打的标记没写进去."""
+    identity_marks_cleared: list[str] = field(default_factory=list)
+    """(fork) ``identity_marks`` 里这次该去掉标记 (不换新标记) 的旧格式键: 采用后标记不再是旧格式就算处理完, 快照带 ``_stale`` 也不算漏打."""
     unmask_records: list[str] = field(default_factory=list)
     """(fork) 打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 这次的判定里有记录里没有的打码处 (词表与来源都定不了的保留 / 待审也要有一条判定);
     采用 (离线刮削) 时补记."""
@@ -424,16 +424,11 @@ def compare(
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
+    rejudged = _rejudged_legacy_marks(stored, outcome)  # (fork)
+    written = getattr(outcome, "written_raw", None) or {}
+    result.identity_marks_cleared = sorted(key for key in rejudged if written[key].get(IDENTITY_MARK) is None)
     result.identity_marks = sorted(
-        {
-            *(getattr(outcome, "voided_witness_marks", None) or ()),
-            *_newly_excluded_stale(stored, outcome),
-            *_rejudged_legacy_marks(stored, outcome),  # (fork)
-        }
-    )
-    written: Mapping[str, Any] = getattr(outcome, "written_raw", None) or {}
-    result.identity_unmarked = sorted(
-        key for key in _rejudged_legacy_marks(stored, outcome) if IDENTITY_MARK not in written[key]
+        {*(getattr(outcome, "voided_witness_marks", None) or ()), *_newly_excluded_stale(stored, outcome), *rejudged}
     )
     if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
         for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items():
@@ -587,6 +582,8 @@ def candidate_digest(cmp: Comparison) -> str:
         body["_legacy_reviews"] = cmp.legacy_reviews
     if cmp.identity_marks:
         body["_identity_marks"] = cmp.identity_marks
+    if cmp.identity_marks_cleared:  # (fork)
+        body["_identity_marks_cleared"] = cmp.identity_marks_cleared
     if cmp.unmask_records:
         body["_unmask_records"] = cmp.unmask_records
     if cmp.stale_costars:
@@ -622,7 +619,7 @@ def result_row(
             "unmask_records": cmp.unmask_records,
             "unmask_missing": cmp.unmask_missing,
             "identity_marks": cmp.identity_marks,
-            "identity_unmarked": cmp.identity_unmarked,
+            "identity_marks_cleared": cmp.identity_marks_cleared,  # (fork)
             "stale_costars": cmp.stale_costars,
             "stale_hashes": cmp.stale_hashes,
         }

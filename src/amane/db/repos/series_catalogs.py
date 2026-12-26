@@ -30,6 +30,7 @@ from ...crawlers.series_facets import (
 from ...crawlers.series_facts import WorkFact, sort_release  # (fork)
 from ...crawlers.series_numbers import (
     group_same_work,
+    has_japanese,
     merge_columns,
     normalize_works,
     number_key,
@@ -50,6 +51,7 @@ from ..models import (
     SeriesKindSource,
     SeriesWorkKind,
     SeriesWorkStatus,
+    metadata_not_discarded,
     metadata_number_matches,
 )
 from ..repo_types import _utcnow
@@ -75,6 +77,32 @@ from .series_work_numbers import LibrarySpellings, load_library_spellings, renam
 class SeriesRef:
     id: int
     name: str
+
+
+@dataclass(frozen=True)
+class LibraryTitle:
+    """(fork) 片库里同番号的一部没弃置的影片."""
+
+    title: str | None
+    release: str | None
+    actors: list[str]
+
+
+@dataclass(frozen=True)
+class SeriesTitleGap:
+    """(fork) 标题没有日文的清单作品, 与片库里的同番号影片."""
+
+    work: SeriesCatalogWork
+    library: list[LibraryTitle]
+
+
+@dataclass(frozen=True)
+class SeriesTitleFill:
+    """(fork) 给一部清单作品补的内容; ``None`` / 空是不改."""
+
+    work_id: int
+    title: str | None = None
+    actors: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -1052,6 +1080,58 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 row.traits_checked = True
                 session.add(row)
             await session.commit()
+
+    async def list_series_title_gaps(self) -> list[SeriesTitleGap]:
+        """(fork) 全部清单里标题没有日文的作品. 片库影片按番号原样找, 没有时按同键的唯一写法 (``series_work_numbers``)."""
+        async with self._session() as session:
+            stmt = select(col(SeriesCatalogWork.id), col(SeriesCatalogWork.title)).order_by(col(SeriesCatalogWork.id))
+            ids = [
+                i for i, title in (await session.exec(stmt)).all() if i is not None and not has_japanese(title or "")
+            ]
+            works: list[SeriesCatalogWork] = []
+            for start in range(0, len(ids), 500):
+                found = select(SeriesCatalogWork).where(col(SeriesCatalogWork.id).in_(ids[start : start + 500]))
+                works.extend((await session.exec(found.order_by(col(SeriesCatalogWork.id)))).all())
+            spellings = await load_library_spellings(session, [w.number for w in works])
+            wanted = {
+                w.number: w.number.upper() if spellings.has(w.number) else spellings.spelling(w.number) for w in works
+            }
+            numbers = sorted({n for n in wanted.values() if n is not None})
+            library: defaultdict[str, list[LibraryTitle]] = defaultdict(list)
+            for start in range(0, len(numbers), 500):
+                films = select(
+                    col(Metadata.number), col(Metadata.title), col(Metadata.release), col(Metadata.actors)
+                ).where(col(Metadata.number).collate("NOCASE").in_(numbers[start : start + 500]))
+                films = films.where(metadata_not_discarded()).order_by(col(Metadata.id))
+                for number, title, release, actors in (await session.exec(films)).all():
+                    library[number.upper()].append(LibraryTitle(title, release, list(actors or [])))
+        return [SeriesTitleGap(w, library.get(wanted[w.number] or "", [])) for w in works]
+
+    async def fill_series_titles(self, fills: Sequence[SeriesTitleFill]) -> tuple[int, list[int]]:
+        """(fork) 补日文标题与空着的演员, 返回改了的作品数与它们所在的清单.
+
+        改了的作品规则版本归零 (人工分类的除外): 以前按英文标题问到的大模型答复作废, 下次分类重判."""
+        changed = 0
+        catalogs: set[int] = set()
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for fill in fills:
+                row = await session.get(SeriesCatalogWork, fill.work_id)
+                if row is None:
+                    continue
+                title = fill.title if fill.title and not has_japanese(row.title or "") else None
+                actors = fill.actors if not row.actors else []
+                if not title and not actors:
+                    continue
+                row.title = title or row.title
+                row.actors = actors or row.actors
+                if row.kind_source is not SeriesKindSource.MANUAL:
+                    row.kind_version = 0
+                session.add(row)
+                changed += 1
+                catalogs.add(row.catalog_id)
+            await session.commit()
+        return changed, sorted(catalogs)
 
     async def save_series_work_facts(self, facts: Sequence[WorkFact]) -> None:
         """(fork) 官方资料库的资料: 片长覆盖, 发售日与演员只补空的, 实体发售日另存."""

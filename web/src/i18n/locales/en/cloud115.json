@@ -131,6 +131,7 @@
     "throttled": "115 refused the request (risk control or too frequent), continue later",
     "unreachable": "Cannot reach 115",
     "too_many_rejected": "115 rejected several items in a row",
+    "outside_archive": "Stopped: a step would have changed something outside the archive folder",
     "limit": "Reached the step limit per run",
     "paused": "Paused",
     "abandoned": "Stopped"
@@ -164,7 +165,18 @@
     "inPlace_other": "{{count}} videos and archives are already filed",
     "paused_one": "{{count}} file of paused movies is left alone",
     "paused_other": "{{count}} files of paused movies are left alone",
+    "unreturned_one": "{{count}} original now exists only in the archive: copy it back to its folder first",
+    "unreturned_other": "{{count}} originals now exist only in the archive: copy them back to their folders first",
+    "restorePaused_one": "{{count}} of them belongs to a paused movie and is not copied back",
+    "restorePaused_other": "{{count}} of them belong to paused movies and are not copied back",
+    "restoreHeld_one": "{{count}} of them is marked do-not-organize and is not copied back",
+    "restoreHeld_other": "{{count}} of them are marked do-not-organize and are not copied back",
     "setSources": "Set sources",
+    "copied_one": "{{count}} file already copied",
+    "copied_other": "{{count}} files already copied",
+    "keptNote": "Archive mode is \"copy\": nothing outside the archive folder is deleted, and this file is not copied",
+    "copyNote": "Copies go to \"{{root}}\"; originals outside the archive folder are not touched",
+    "restoreNote": "\"Copy back to the original folder\": files are copied back; the copy in Amane stays",
     "empty": "Nothing to do in this group",
     "view": {
       "junk": "Junk",
@@ -174,6 +186,8 @@
       "organize_unverified": "File: unverified",
       "review": "Move to review",
       "approved": "Approve",
+      "number_packs": "Add version number",
+      "restore_originals": "Copy back to original folders",
       "blocked": "Name taken"
     },
     "viewHint": {
@@ -184,7 +198,14 @@
       "organize_unverified": "Content not verified: moves to the unverified folder in \"{{root}}\", one folder per number, and keeps the file name",
       "review": "Trusted films whose source is unknown, and sources marked for review: moves to the \"待审核\" (review) folder in \"{{root}}\", keeping the original folder structure and file names. Nothing is deleted",
       "approved": "Run after checking the review folder on 115: files everything in it into the archive. Mark films as excluded in Files first if you do not want them filed",
-      "blocked": "Another file already has this name at the target, left alone"
+      "number_packs": "Transcoded packs in the archive whose names have no version number: renamed in place to add v00, folders unchanged. Nothing is moved or deleted",
+      "restore_originals": "Files an earlier run moved into \"{{root}}\" whose original location is now empty: copied back to the original folder (recreated if gone); the copy in the archive stays",
+      "blocked": "Another file already has this name at the target, left alone",
+      "organize_library_copy": "Trusted and in the library: copies to \"{{root}}/group/series or prefix/number/source\"; originals stay. The number is added in front when the name lacks it",
+      "organize_other_copy": "Trusted and not in the library: copies to \"{{root}}/group/series or prefix/number/source\"; originals stay. The number is added in front when the name lacks it",
+      "organize_unverified_copy": "Content not verified: copies to the unverified folder in \"{{root}}\", one folder per number, keeping the file name; originals stay",
+      "review_copy": "Trusted films whose source is unknown, and sources marked for review: copies to the \"待审核\" (review) folder in \"{{root}}\", keeping the original folder structure and file names; originals stay",
+      "approved_copy": "Run after checking the review folder on 115: moves the copies in it into the archive; originals stay. Mark films as excluded in Files first if you do not want them filed"
     },
     "reason": {
       "junk_extension": "Extension {{value}}",
@@ -192,6 +213,9 @@
       "identical": "Keeps {{path}}",
       "in_pack": "Already inside {{path}}",
       "organize": "Move to {{path}}",
+      "rename": "Rename to {{path}}",
+      "copy": "Copy to {{path}}",
+      "kept": "Not copied",
       "occupied": "{{path}} exists"
     },
     "file": "File",
@@ -287,6 +311,7 @@
       "no_line": "Stopped: the dedicated line does not connect",
       "bad_folder": "Stopped: the temporary folder cannot be used",
       "holds_unknown": "Stopped: unknown which movies are on hold",
+      "outside_archive": "Stopped: a step would have changed something outside the archive folder",
       "cloud_full": "Stopped: not enough space on 115",
       "disk_full": "Stopped: not enough disk space",
       "failed": "Stopped: program error, see the log"
@@ -355,7 +380,8 @@
     "durationUnknown": {
       "unreadable": "Duration unreadable, not checked",
       "parts": "Parts missing or no known runtime, duration not checked",
-      "noLength": "No runtime in the library or the local r18.dev data, duration not checked"
+      "noLength": "No runtime in the library or the local r18.dev data, duration not checked",
+      "special": "Extras are not checked against the running time"
     },
     "selectPage": "Select this page",
     "select": "Select {{name}}",
@@ -393,6 +419,7 @@
     "undo": "Undo",
     "undoTitle": "Undo this batch",
     "undoConfirm": "Reverses each step of this batch in reverse order: deleted files are restored from the 115 recycle bin, moves and renames are put back. Files already purged from the recycle bin cannot be restored",
+    "undoConfirmCopy": "Reverses each step of this batch in reverse order: copies that were made go to the 115 recycle bin, renames and moves are put back. The original files were never touched",
     "details": "Details",
     "detailsTitle": "Batch from {{time}}",
     "reasonCount_one": "{{name}} {{count}}",
@@ -405,6 +432,8 @@
       "organize_unverified": "Filed (unverified)",
       "review": "Moved to review",
       "approved": "Filed after review",
+      "number_packs": "Version number added",
+      "restore_originals": "Copied back to original folder",
       "organize": "New target folders",
       "empty_dir": "Emptied folders",
       "repack": "Replaced by repacked archive",
@@ -415,7 +444,8 @@
       "mkdir": "New folder",
       "move": "Move",
       "rename": "Rename",
-      "delete": "Delete"
+      "delete": "Delete",
+      "copy": "Copy"
     },
     "status": {
       "pending": "Unconfirmed",
@@ -461,6 +491,8 @@
     "renamed": "{{count}} renamed",
     "dirsCreated_one": "{{count}} folder created",
     "dirsCreated_other": "{{count}} folders created",
+    "copied_one": "Copied {{count}}",
+    "copied_other": "Copied {{count}}",
     "dirsRemoved_one": "{{count}} empty folder removed",
     "dirsRemoved_other": "{{count}} empty folders removed",
     "skipped": "{{count}} skipped",
