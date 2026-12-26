@@ -629,3 +629,31 @@ async def _actor_with_pages(repo: Repository, name: str, birthdays: dict[str, st
         await session.refresh(row)
         assert row.id is not None
         return row.id
+
+
+@pytest.mark.asyncio
+async def test_early_day_and_pieced_measurement_targets(repo: Repository) -> None:
+    async def add(name: str, birthday: str, triple: tuple[int, int, int], pages: dict[str, Any]) -> int:
+        async with repo._write_session() as session:
+            row = Actor(name=name, raw=pages, birthday=birthday, bust=triple[0], waist=triple[1], hip=triple[2])
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            assert row.id is not None
+            return row.id
+
+    size = {"bust": 90, "waist": 60, "hip": 85}
+    early = await add(
+        "虚那甲",
+        "1990-01-18",
+        (90, 60, 85),
+        {"javdatabase": {"birthday": "1990-01-18", **size}, "minnano": {"birthday": "1990-01-19"}},
+    )
+    pieced = await add(
+        "虚那乙",
+        "1990-01-18",
+        (92, 60, 85),
+        {"minnano": {"birthday": "1990-01-18", **size}, "javdatabase": {"bust": 92, "waist": 58, "hip": 88}},
+    )
+    assert await ACTOR_TARGETS["actor-early-day-birthday"](repo, [early, pieced]) == {early}
+    assert await ACTOR_TARGETS["actor-whole-measurement-set"](repo, [early, pieced]) == {pieced}

@@ -1750,3 +1750,23 @@ def test_birthday_that_is_a_placeholder_elsewhere_backs_nothing() -> None:
     )
 
     assert res.fill_only_sites == frozenset()
+
+
+def test_measurements_are_taken_as_one_set_that_some_source_writes() -> None:
+    """(fork) 逐项投票会拼出谁都没写过的一套: 改用写同一整套的来源最多的那套, 罩杯跟着走."""
+    films = ["AAA-001", "AAA-002"]
+    sets = {
+        "minnano": (90, 55, 85, "G"),
+        "av_league": (90, 55, 85, "G"),
+        "wikipedia": (98, 60, 85, "H"),
+        "javstash": (98, 60, 95, "H"),
+        "avbase": (98, 65, 85, "H"),
+    }
+    results = {
+        site: ActorMetadata(name="天月叶菜", bust=b, waist=w, hip=h, cup=cup, film_numbers=films)
+        for site, (b, w, h, cup) in sets.items()
+    }
+    res = resolve_site_results(results, LIBRARY, display_name="天月叶菜", order=list(sets))
+    merged = merge_actor_checked(results, res, profile_sites=list(sets), image_sites=[])
+
+    assert (merged.bust, merged.waist, merged.hip, merged.cup) == (90, 55, 85, "G")

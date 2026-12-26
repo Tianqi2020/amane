@@ -551,6 +551,9 @@ class FieldVote:
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序; (fork) ``backing``: 作品核对通过的来源支持更多, 只有生日), 这时 ``conflict`` 为假、``winner`` 有值;
     调用方要记一条已结案的记录供改判."""
 
+    whole_set: bool = False
+    """(fork) 三围逐项投票拼出了哪个来源都没有的一套, 改用了某些来源写的整套 (``_settle_measurement_set``): 罩杯要跟这一套."""
+
     @property
     def tie_reason(self) -> str:
         """(fork) 打平后怎样定的, 写进结案记录."""
@@ -1636,11 +1639,69 @@ def resolve_site_results(
         order=order,
         tiers=tiers,
     )  # (fork)
+    _settle_measurement_set(res.votes, voting, evidence, current, decided, order)  # (fork)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
     settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
+
+
+_MEASUREMENT_SET = ("bust", "waist", "hip")
+
+
+def _settle_measurement_set(
+    votes: dict[str, FieldVote],
+    voting: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    current: Mapping[str, LibraryValue],
+    decided: Collection[str],
+    order: Sequence[str],
+) -> None:
+    """(fork) 胸、腰、臀各自投票, 可能拼出哪个来源都没有的一套. 三项选完后不是任何一个来源的整套时, 改用写同一整套的独立来源组最多的那套;
+    同样多时作品核对通过的站多的优先, 再按资料来源顺序. 没有哪一站三项齐全、或其中有用户定的值时照旧."""
+    if any(name in decided for name in _MEASUREMENT_SET):
+        return
+    written: dict[tuple[int, int, int], list[str]] = {}
+    for site, meta in voting.items():
+        bust, waist, hip = meta.bust, meta.waist, meta.hip
+        if bust is not None and waist is not None and hip is not None:
+            written.setdefault((bust, waist, hip), []).append(site)
+
+    def result(name: str) -> object:
+        vote = votes.get(name)
+        if vote is not None and not vote.conflict and vote.winner_site != LIBRARY_SITE:
+            return vote.winner
+        kept = current.get(name)
+        return kept.value if kept is not None else None
+
+    if not written or tuple(result(name) for name in _MEASUREMENT_SET) in written:
+        return
+    rank = {site: index for index, site in enumerate(order)}
+
+    def strength(values: tuple[int, int, int]) -> tuple[int, int, int]:
+        sites = written[values]
+        confirmed = sum(evidence.get(site) is Evidence.CONFIRMED for site in sites)
+        return len({source_group(s) for s in sites}), confirmed, -min(rank.get(s, len(rank)) for s in sites)
+
+    best = max(written, key=strength)
+    sites = sorted(written[best], key=lambda s: rank.get(s, len(rank)))
+    groups = len({source_group(s) for s in sites})
+    for name, value in zip(_MEASUREMENT_SET, best, strict=True):
+        vote = votes.get(name) or FieldVote(name, value, False, {})
+        votes[name] = dataclasses.replace(
+            vote,
+            winner=value,
+            winner_site=sites[0],
+            conflict=False,
+            groups=groups,
+            tied=(),
+            tiebreak="",
+            single_source=False,
+            settled="",
+            whole_set=True,
+            candidates={str(value): tuple(sites), **vote.candidates},
+        )
 
 
 def _birthday_backed_by(
@@ -2495,7 +2556,7 @@ def merge_actor_checked(
         kept,
         sites_profile,
         bust=bust.winner if bust is not None and not bust.conflict else stored_bust,
-        tolerance=NUMERIC_TOLERANCE["bust"],
+        tolerance=0 if bust is not None and bust.whole_set else NUMERIC_TOLERANCE["bust"],  # (fork) 整套的罩杯跟着整套
         group_of=source_group,
     )
 

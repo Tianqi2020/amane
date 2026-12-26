@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_identity import (
@@ -19,7 +20,7 @@ from ..aggregate.actor_identity import (
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.birthday_precision import table_from_entries
-from ..aggregate.birthday_slip import days_apart
+from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import PagePerson, named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
@@ -96,6 +97,10 @@ async def _weak_casts_asked(repo: Repository, lineage: LineageStore, sources: So
 
 async def _costar_pages(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     return set(await repo.costar_affected_ids())
+
+
+async def _other_film_entries(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    return await repo.films_with_other_film_entries()
 
 
 async def _mention_changed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -268,6 +273,10 @@ async def _unread_costar_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return await repo.actors_with_unread_film_costars([i for i in actor_ids if i in gaps])
 
 
+async def _undated_film_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return await repo.actors_with_undated_film_pages(actor_ids)
+
+
 async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     notices = await repo.actors_with_overview_notices(actor_ids)  # 同一条登记: 简介要按现行清理重出
     return await repo.actors_with_fillable_alias_pages(actor_ids) | notices
@@ -302,6 +311,54 @@ async def _shared_placeholder_birthdays(repo: Repository, actor_ids: Sequence[in
             if (actor.id, site) in mismatched:
                 found.add(actor.id)
         if any(len(groups) >= 2 for groups in witnesses.values()):
+            found.add(actor.id)
+    return found
+
+
+async def _used_pages(repo: Repository, actor_ids: Sequence[int]) -> AsyncIterator[tuple[Actor, dict[str, dict]]]:
+    """(fork) ``(演员, 站点 -> 资料页原始快照)``; 身份核对没采用的页面不在内."""
+    unused = {
+        (row.actor_id, row.site)
+        for row in await repo.list_actor_identity_records()
+        if row.status != SiteStatus.ACCEPTED
+    }
+    for actor in await repo.get_actors(actor_ids):
+        pages = {
+            site: page
+            for site, page in (actor.raw or {}).items()
+            if isinstance(page, dict) and (actor.id, site) not in unused
+        }
+        yield actor, pages
+
+
+async def _early_day_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 现生日只有常早一天的站写, 后一天有别的站写."""
+    found: set[int] = set()
+    async for actor, pages in _used_pages(repo, actor_ids):
+        now = str(actor.birthday or "")[:10]
+        if days_apart(now, now) is None:
+            continue
+        written: dict[str, set[str]] = {}
+        for site, page in pages.items():
+            written.setdefault(str(page.get("birthday") or "")[:10], set()).add(site)
+        later = (date.fromisoformat(now) + timedelta(days=1)).isoformat()
+        early = written.get(now, set())
+        if early and early <= EARLY_DAY_SITES and written.get(later, set()) - EARLY_DAY_SITES:
+            assert actor.id is not None
+            found.add(actor.id)
+    return found
+
+
+async def _pieced_measurements(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 现三围不是任何一个资料页写的整套, 而有资料页三项齐全."""
+    names = ("bust", "waist", "hip")
+    found: set[int] = set()
+    async for actor, pages in _used_pages(repo, actor_ids):
+        now = (actor.bust, actor.waist, actor.hip)
+        sets = [tuple(page.get(name) for name in names) for page in pages.values()]
+        complete = [values for values in sets if all(values)]
+        if all(now) and complete and now not in complete:
+            assert actor.id is not None
             found.add(actor.id)
     return found
 
@@ -368,6 +425,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "legacy-identity-marks": _legacy_marked_films,
     "rerun-gaps": _rerun_gap_films,
     "cast-mention-whole-name": _mention_changed,
+    "film-page-date": _other_film_entries,
     "identity-marks-cleared": _stuck_identity_marks,
     "image-redo-wait": _image_waiting,
     "plot-voided-restore": _voided_plot_films,
@@ -377,9 +435,12 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-films-cap": _truncated_films,
     "PR429-actor-shared-id": _contested_ids,
     "actor-page-costars": _unread_costar_pages,
+    "actor-film-page-date": _undated_film_pages,
     "actor-alias-page-fill": _alias_pages,
     "actor-namesake-body": _namesake_pages_and_credits,
     "actor-shared-placeholder-birthday": _shared_placeholder_birthdays,
+    "actor-early-day-birthday": _early_day_birthdays,
+    "actor-whole-measurement-set": _pieced_measurements,
 }
 
 
