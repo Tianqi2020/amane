@@ -112,6 +112,18 @@ async def test_files(client: AsyncClient, repo: Repository) -> None:
         },
         params={"category": "video"},
     )
+    # 不带分类时含文件夹: 按大小排, 升降序文件夹都在最后
+    response = await client.get("cloud115/files")
+    default = [item["name"] for item in response.json()["items"]]
+    folders = [name for name in default if not name.endswith(".mp4")]
+    assert {"a", "b", "c", "d"} <= set(folders)
+    await _check(
+        client,
+        "cloud115/files",
+        "name",
+        default,
+        {"size": ([three, none, two, one, *folders], [one, two, none, three, *folders])},
+    )
 
 
 async def test_sources(client: AsyncClient, repo: Repository) -> None:
@@ -165,7 +177,14 @@ async def test_plan(client: AsyncClient, repo: Repository) -> None:
 
 async def test_batches(client: AsyncClient, repo: Repository) -> None:
     done, undone, pending = Cloud115OpStatus.DONE, Cloud115OpStatus.UNDONE, Cloud115OpStatus.PENDING
-    batches = {1: (3, [done, done, done]), 2: (1, [undone]), 3: (2, [done, pending])}
+    failed = Cloud115OpStatus.UNDO_FAILED
+    batches = {
+        1: (3, [done, done, done]),
+        2: (1, [undone]),
+        3: (2, [done, pending]),
+        4: (4, [done, failed]),
+        5: (5, [undone, failed]),
+    }
     for batch, (hour, statuses) in batches.items():
         for status in statuses:
             await repo.cloud115_add_op(
@@ -183,11 +202,12 @@ async def test_batches(client: AsyncClient, repo: Repository) -> None:
         client,
         "cloud115/batches",
         "batch",
-        [3, 2, 1],
+        [5, 4, 3, 2, 1],
         {
-            "time": ([2, 3, 1], [1, 3, 2]),
-            "content": ([2, 3, 1], [1, 3, 2]),
-            "status": ([3, 1, 2], [2, 1, 3]),
+            "time": ([2, 3, 1, 4, 5], [5, 4, 1, 3, 2]),
+            "content": ([2, 5, 4, 3, 1], [1, 5, 4, 3, 2]),
+            # 有撤销失败的批按撤销失败排, 不论其余是完成还是已撤销
+            "status": ([3, 1, 2, 5, 4], [5, 4, 2, 1, 3]),
         },
     )
 

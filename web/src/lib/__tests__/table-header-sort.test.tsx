@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentType, ReactNode } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import { Cloud115BatchesTab } from "@/components/cloud115/batches-tab";
 import { Cloud115FilesTab } from "@/components/cloud115/files-tab";
@@ -294,7 +294,7 @@ describe("服务端分页的表", () => {
 describe("挑原档 (一次取全, 在前端排)", () => {
   const names = () => screen.getAllByText(/^ABC-00\d\.mp4$/).map((element) => element.textContent);
 
-  it("整张表按所选列排, 勾选像翻页一样留着", async () => {
+  it("整张表按所选列排, 改排序清掉勾选", async () => {
     const { history } = await open(<TranscodeOriginalsTab />, "/page?page=2");
     await click(await screen.findByRole("checkbox", { name: /selectPage/ }));
     await click(await header("originals.size"));
@@ -303,7 +303,25 @@ describe("挑原档 (一次取全, 在前端排)", () => {
     await click(await header("originals.size"));
     expect(names()).toEqual(["ABC-002.mp4", "ABC-003.mp4", "ABC-001.mp4"]);
     const boxes = screen.getAllByRole<HTMLInputElement>("checkbox");
-    expect(boxes.every((box) => box.checked)).toBe(true);
+    expect(boxes.some((box) => box.checked)).toBe(false);
+  });
+
+  it("翻页保留勾选", async () => {
+    const few = REPLIES["/api/transcode/originals"];
+    onTestFinished(() => {
+      REPLIES["/api/transcode/originals"] = few;
+    });
+    const items = Array.from({ length: 60 }, (_, at) => found(`ABC-${100 + at}`, at + 1));
+    REPLIES["/api/transcode/originals"] = { folders: ["/取回"], items };
+    await open(<TranscodeOriginalsTab />, "/page");
+    const checked = () =>
+      screen.getAllByRole<HTMLInputElement>("checkbox").filter((box) => box.checked);
+    await click(await screen.findByRole("checkbox", { name: /selectPage/ }));
+    expect(checked()).toHaveLength(51);
+    await click(await screen.findByRole("button", { name: "2" }));
+    await waitFor(() => expect(checked()).toHaveLength(0));
+    await click(await screen.findByRole("button", { name: "1" }));
+    await waitFor(() => expect(checked()).toHaveLength(51));
   });
 });
 

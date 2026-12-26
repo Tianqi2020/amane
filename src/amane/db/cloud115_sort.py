@@ -47,7 +47,10 @@ class Cloud115BatchSortField(StrEnum):
     CONTENT = "content"
     """这一批的操作件数."""
     STATUS = "status"
-    """状态一栏排在最前的那个徽标 (``Cloud115OpStatus`` 的先后)."""
+    """批里有撤销失败的按撤销失败排, 否则按状态一栏排在最前的那个徽标.
+
+    先后照 ``Cloud115OpStatus``.
+    """
 
 
 class Cloud115OriginalSortField(StrEnum):
@@ -72,7 +75,8 @@ def file_order(sort: Cloud115FileSortField | None, order: SortOrder | None) -> l
     columns = {
         Cloud115FileSortField.NAME: [func.lower(col(Cloud115File.name))],
         Cloud115FileSortField.NUMBER: [col(Cloud115File.match_key)],
-        Cloud115FileSortField.SIZE: [col(Cloud115File.size)],
+        # 文件夹的大小记 0、界面不显示, 当空值
+        Cloud115FileSortField.SIZE: [case((col(Cloud115File.is_dir).is_(False), col(Cloud115File.size)))],
     }
     default: list[Any] = [col(Cloud115File.path)]
     clauses = order_clauses(columns, sort, order, default)
@@ -82,10 +86,14 @@ def file_order(sort: Cloud115FileSortField | None, order: SortOrder | None) -> l
 
 def batch_order(sort: Cloud115BatchSortField | None, order: SortOrder | None) -> list[Any]:
     """按批分组查询的排序子句."""
+    status = col(Cloud115Op.status)
+    rank = enum_rank(status, Cloud115OpStatus)
+    failed = func.count(case((status == Cloud115OpStatus.UNDO_FAILED, 1)))
     columns = {
         Cloud115BatchSortField.TIME: [func.min(col(Cloud115Op.created_at))],
         Cloud115BatchSortField.CONTENT: [func.count()],
-        Cloud115BatchSortField.STATUS: [func.min(enum_rank(col(Cloud115Op.status), Cloud115OpStatus))],
+        # 撤销失败在枚举末位, 取最大值即它
+        Cloud115BatchSortField.STATUS: [case((failed > 0, func.max(rank)), else_=func.min(rank))],
     }
     return order_clauses(columns, sort, order, [col(Cloud115Op.batch).desc()])
 

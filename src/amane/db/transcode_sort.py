@@ -17,6 +17,7 @@ class TranscodeSortField(StrEnum):
     STATUS = "status"
     SOURCE_SIZE = "source_size"
     OUTPUT_SIZE = "output_size"
+    """实际的输出大小: 只有估计大小的行当空值."""
     VERDICT = "verdict"
     """「片库」列: 与片库现有的比出来的结论."""
 

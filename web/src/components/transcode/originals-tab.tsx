@@ -12,7 +12,7 @@ import {
 } from "@mantine/core";
 import { IconArrowBackUp, IconFolderSearch, IconPlaylistAdd } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { transcodeOriginals } from "@/client/sdk.gen";
 import type { TranscodeOriginal, TranscodeStatus } from "@/client/types.gen";
@@ -53,23 +53,23 @@ const isFresh = (item: TranscodeOriginal) => !item.transcoded && item.status == 
 type SortField = "name" | "number" | "size" | "library_size" | "status";
 const SORT_FIELDS = ["name", "number", "size", "library_size", "status"] as const;
 /** 状态按后端枚举定义的先后; 「转码过的」排在各状态之后, 什么都没有的当空值. */
-const STATUS_ORDER: readonly TranscodeStatus[] = [
-  "pending",
-  "working",
-  "waiting",
-  "problem",
-  "skipped",
-  "done",
-  "canceled",
-];
+const STATUS_ORDER: Record<TranscodeStatus, number> = {
+  pending: 0,
+  working: 1,
+  waiting: 2,
+  problem: 3,
+  skipped: 4,
+  done: 5,
+  canceled: 6,
+};
 const SORT_BY: SortAccessors<TranscodeOriginal, SortField> = {
   name: (item) => splitPath(item.path).name,
   number: (item) => item.number,
   size: (item) => item.size,
   library_size: (item) => item.library_size,
   status: (item) => {
-    if (item.transcoded) return STATUS_ORDER.length;
-    return item.status == null ? null : STATUS_ORDER.indexOf(item.status);
+    if (item.transcoded) return Object.keys(STATUS_ORDER).length;
+    return item.status == null ? null : STATUS_ORDER[item.status];
   },
 };
 
@@ -95,8 +95,9 @@ export function TranscodeOriginalsTab() {
   const place = typeof rawPlace === "string" ? rawPlace : "";
   const originals = useOriginals(place);
   const [looking, setLooking] = useState(false);
-  // 换筛选或换文件夹后勾选作废, 免得看不见的文件也一起排上; 翻页不清
-  const shown = JSON.stringify([show, place]);
+  const sort = useUrlSort(SORT_FIELDS);
+  // 换筛选、换文件夹或改排序后勾选作废, 免得看不见的文件也一起排上; 翻页不清
+  const shown = JSON.stringify([show, place, sort.sortBy, sort.order]);
   const [selection, setSelection] = useState({ shown, paths: NOTHING });
   const chosen = selection.shown === shown ? selection.paths : NOTHING;
   const setChosen = (paths: ReadonlySet<string>) => setSelection({ shown, paths });
@@ -104,13 +105,13 @@ export function TranscodeOriginalsTab() {
   const [numbers, setNumbers] = useState<Readonly<Record<string, string>>>({});
 
   const all = originals.data?.items ?? [];
-  const sort = useUrlSort(SORT_FIELDS);
-  const listed = useSortedRows(
-    show === "all" ? all : all.filter(isFresh),
-    SORT_BY,
-    sort.sortBy,
-    sort.order,
+  // 过滤结果记住引用, 否则每敲一个字都重排整张表
+  const found = originals.data?.items;
+  const kept = useMemo(
+    () => (show === "all" ? (found ?? []) : (found ?? []).filter(isFresh)),
+    [found, show],
   );
+  const listed = useSortedRows(kept, SORT_BY, sort.sortBy, sort.order);
   const pages = Math.max(1, Math.ceil(listed.length / PAGE_SIZE));
   const at = Math.min(page, pages);
   const items = listed.slice((at - 1) * PAGE_SIZE, at * PAGE_SIZE);
