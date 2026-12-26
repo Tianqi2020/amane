@@ -11,10 +11,11 @@ import errno
 import hashlib
 import json
 import sqlite3
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import structlog
 
@@ -54,7 +55,7 @@ _DISK_FULL_WINERRORS = (39, 112)
 
 
 @contextlib.contextmanager
-def writing() -> Iterator[None]:
+def writing() -> Generator[None]:
     """写记录、移文件时的系统错误换成代号: ``disk_full`` 或 ``write_failed``."""
     try:
         yield
@@ -349,7 +350,11 @@ def _give_up(data_dir: Path, state: State, name: str) -> None:
         if seal is not None:
             state.sealed[name] = replace(seal, mark=mark)
         return
-    record = {"event": "dismissed", "time": datetime.now(UTC).isoformat(timespec="seconds"), "file": name}
+    record: dict[str, Any] = {
+        "event": "dismissed",
+        "time": datetime.now(UTC).isoformat(timespec="seconds"),
+        "file": name,
+    }
     # 两种标记都先改: 改不成就整件事不做. 标记留着, 旧拷贝覆盖回来后靠它认出这份要钉住、封存
     if pin is not None and gone is not None:
         state.dismissed[name] = gone
