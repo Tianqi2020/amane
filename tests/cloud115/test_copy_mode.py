@@ -575,9 +575,10 @@ async def test_identical_files_are_each_restored(repo: Repository) -> None:
     """两个内容相同的都移进来了, 这次只回去一个: 另一个下次仍列."""
     fake = Watched()
     fake.add("/下载/甲/SSIS-001.mp4", size=70, sha1="A" * 40)
-    fake.add("/下载/乙/SSIS-001.mp4", size=70, sha1="A" * 40)
+    second = fake.add("/下载/乙/SSIS-002.mp4", size=70, sha1="B" * 40)
     await _scan(fake, repo, "move")
     await _apply(fake, repo, "move", _ORGANIZE)
+    fake.nodes[second].sha1 = "A" * 40  # 移进来以后才发现是同一份内容
     await _scan(fake, repo, "copy")
     plan = await _plan(repo, "copy")
     restores = [step for step in plan.moves if step.kind == Cloud115PlanKind.RESTORE_ORIGINALS]
