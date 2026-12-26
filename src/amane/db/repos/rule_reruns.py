@@ -16,14 +16,19 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
+from ...aggregate.actor_fill_only import REFRESHABLE_FIELDS
+from ...aggregate.actor_identity import source_group
 from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
 from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
+from ...utils.text import has_missing_target_notice
 from ..actor_film_index import actor_film_index
 from ..models import (
     Actor,
+    ActorAlias,
     ActorIdentityRecord,
     CostarRecord,
+    CostarStatus,
     Metadata,
     MetadataActor,
     Task,
@@ -33,7 +38,9 @@ from ..models import (
     TaskType,
     metadata_not_discarded,
 )
+from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .costars import PAGE_ADDED, is_among
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
 
 if TYPE_CHECKING:
@@ -52,6 +59,28 @@ def _number_bucket(number: str) -> str:
         return f"fc2:{article}"
     runs = _DIGITS.findall(fold_number(number))
     return runs[-1] if runs else ""
+
+
+def _fills_a_gap(actor: Actor, aliases: Sequence[str], site: str, accepted: Sequence[str]) -> bool:
+    raw = actor.raw or {}
+    page = raw.get(site)
+    if not isinstance(page, Mapping):
+        return False
+    name = page.get("name")
+    if not (name and is_among(str(name), aliases)):
+        return False
+    day = str(page.get("birthday") or "")
+    backed = any(
+        source_group(other) != source_group(site) and str((raw.get(other) or {}).get("birthday") or "") == day
+        for other in accepted
+    )
+    if not (day and backed):
+        return False
+    avbase = raw.get("avbase") or {}
+    names = [str(n) for n in (avbase.get("name"), avbase.get("current_name")) if n]
+    if names and is_among(str(name), names):  # 能给艺名规则当依据 (avbase 署着页面上的主名)
+        return True
+    return any(page.get(f) and not getattr(actor, f, None) for f in REFRESHABLE_FIELDS)
 
 
 class RuleRecompute(NamedTuple):
@@ -199,7 +228,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                     yield metadata_id, raw
 
     async def actors_with_truncated_films(
-        self, actor_ids: Sequence[int], sites: Sequence[str], cap: int
+        self, actor_ids: Sequence[int], sites: Sequence[str], cap: int, *, upto: int | None = None
     ) -> dict[int, list[str]]:
         """``actor_ids`` 里哪些人在 ``sites`` 的资料快照作品表没列全且条数到了 ``cap`` (被旧上限截断; 存的时候「错号（正号）」会拆成两个, 可能多出几条): 演员 id -> 站."""
         out: dict[int, list[str]] = {}
@@ -211,9 +240,105 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                         func.json_extract(col(Actor.raw), f'$."{site}".films_complete') == 0,
                         func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') >= cap,
                     )
+                    if upto is not None:  # (fork) 只要停在旧上限附近的, 不要现行上限截断的长表
+                        stmt = stmt.where(func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') <= upto)
                     for actor_id in (await session.exec(stmt)).all():
                         if actor_id is not None:
                             out.setdefault(actor_id, []).append(site)
+        return out
+
+    async def actors_with_unread_film_costars(self, actor_ids: Sequence[int]) -> set[int]:
+        """(fork) ``actor_ids`` 里素人百科演员页快照没解析过共演者的 (早先的代码抓的; 读过而页面没写的带 ``film_costars_read``)."""
+        out: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(actor_ids)):
+                stmt = select(col(Actor.id)).where(
+                    col(Actor.id).in_(chunk),
+                    func.json_type(col(Actor.raw), '$."sougouwiki"') == "object",
+                    func.json_extract(col(Actor.raw), '$."sougouwiki".film_costars').is_(None),
+                    func.json_extract(col(Actor.raw), '$."sougouwiki".film_costars_read').is_(None),
+                )
+                out |= {i for i in (await session.exec(stmt)).all() if i is not None}
+        return out
+
+    async def sougouwiki_page_gaps(self) -> dict[int, set[int]]:
+        """(fork) 身份核对已采用的素人百科演员页作品表列了库里的片, 而这位非男演员不在那部片的名单里、或只凭资料页补进去的:
+        演员 id -> 影片 id (比对同 ``get_film_page_people``, 只差开头数字的也算, 宁可多几部)."""
+        async with self._session() as session:
+            films = (
+                await session.exec(select(col(Metadata.id), col(Metadata.number)).where(metadata_not_discarded()))
+            ).all()
+            male = set((await session.exec(select(col(Actor.id)).where(col(Actor.gender) == ActorGender.MALE))).all())
+            stmt = select(col(ActorIdentityRecord.actor_id)).where(
+                col(ActorIdentityRecord.site) == SiteName.SOUGOUWIKI.value,
+                col(ActorIdentityRecord.status) == "accepted",
+                not_fill_only(),
+            )
+            accepted = set((await session.exec(stmt)).all()) - male
+            linked = set((await session.exec(select(MetadataActor.metadata_id, MetadataActor.actor_id))).all())
+            stmt = select(col(CostarRecord.metadata_id), col(CostarRecord.name)).where(
+                col(CostarRecord.status) == CostarStatus.ADOPTED, col(CostarRecord.reason) == PAGE_ADDED
+            )
+            added: dict[int, list[str]] = {}
+            for metadata_id, name in (await session.exec(stmt)).all():
+                added.setdefault(metadata_id, []).append(name)
+            index = actor_film_index(session)
+            out: dict[int, set[int]] = {}
+            names: dict[int, list[str]] = {}
+            for done, (metadata_id, number) in enumerate(films):
+                if done % 200 == 0:
+                    await asyncio.sleep(0)
+                if metadata_id is None:
+                    continue
+                for actor_id, site, _written in await index.listings(session, number):
+                    if site != SiteName.SOUGOUWIKI.value or actor_id not in accepted:
+                        continue
+                    if (metadata_id, actor_id) in linked:
+                        if metadata_id not in added:
+                            continue
+                        if actor_id not in names:
+                            actor = await session.get(Actor, actor_id)
+                            aliases = select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id)
+                            names[actor_id] = [
+                                *([actor.name] if actor else []),
+                                *(await session.exec(aliases)).all(),
+                            ]
+                        if not any(is_among(name, names[actor_id]) for name in added[metadata_id]):
+                            continue
+                    out.setdefault(actor_id, set()).add(metadata_id)
+            return out
+
+    async def actors_with_overview_notices(self, actor_ids: Sequence[int]) -> set[int]:
+        """(fork) 维基快照的简介里带消歧义模板报错的 (取用时由 ``normalize_long_text`` 清掉, 重算一次换上)."""
+        out: set[int] = set()
+        overview = func.json_extract(col(Actor.raw), "$.wikipedia.overview")
+        async with self._session() as session:
+            for chunk in chunks(list(actor_ids)):
+                stmt = select(col(Actor.id), overview).where(col(Actor.id).in_(chunk), overview.contains("面不存在"))
+                out.update(i for i, text in (await session.exec(stmt)).all() if i and has_missing_target_notice(text))
+        return out
+
+    async def actors_with_fillable_alias_pages(self, actor_ids: Sequence[int]) -> set[int]:
+        """(fork) ``actor_ids`` 里有这种没采用的页面的: 主名是她的别名, 生日与别的独立来源组作品核对通过的页面同一天,
+        并且给得出她现在空着的字段、或主名是 avbase 署的名字 (``resolve_site_results`` 会把它认回来只填空)."""
+        out: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(list(actor_ids)):
+                stmt = select(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id).in_(chunk))
+                records: dict[int, list[ActorIdentityRecord]] = {}
+                for row in (await session.exec(stmt)).all():
+                    records.setdefault(row.actor_id, []).append(row)
+                for actor_id, rows in records.items():
+                    unused = [
+                        r.site for r in rows if r.status in ("unused", "held")
+                    ]  # 不按理由文字挑: 各种措辞都要进来
+                    if not unused or (actor := await session.get(Actor, actor_id)) is None:
+                        continue
+                    stmt = select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id)
+                    aliases = (await session.exec(stmt)).all()
+                    accepted = [r.site for r in rows if r.status == "accepted" and r.evidence == "confirmed"]
+                    if any(_fills_a_gap(actor, aliases, site, accepted) for site in unused):
+                        out.add(actor_id)
         return out
 
     async def costar_affected_ids(self) -> list[int]:
@@ -244,7 +369,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             films = (await session.exec(select(col(Metadata.id), col(Metadata.number)).where(live))).all()
             male = set((await session.exec(select(col(Actor.id)).where(col(Actor.gender) == ActorGender.MALE))).all())
             stmt = select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
-                col(ActorIdentityRecord.status) == "accepted"
+                col(ActorIdentityRecord.status) == "accepted", not_fill_only()
             )
             accepted = {(actor_id, site) for actor_id, site in (await session.exec(stmt)).all() if actor_id not in male}
             linked = set((await session.exec(select(MetadataActor.metadata_id, MetadataActor.actor_id))).all())
@@ -430,6 +555,23 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 )
             )
             return {int(i) for i in rows.all() if i is not None}
+
+    async def actor_ids_fetching(self, sites: Collection[str]) -> set[int]:
+        """(fork) 有会请求 ``sites`` 里任一站的演员刮削在排队 / 运行的演员 id: 不限站的联网刮削, 或点名 / 补抓列表与之相交的."""
+        wanted = set(sites)
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Task.payload)).where(
+                    col(Task.type) == TaskType.ACTOR_SCRAPE, col(Task.status).in_(_ACTIVE_STATUSES)
+                )
+            )
+            found: set[int] = set()
+            for payload in rows.all():
+                only = payload.get("only_sites") or []
+                named = wanted & {*only, *(payload.get("refetch_sites") or [])}
+                if named or not (only or payload.get("offline")):
+                    found.add(int(payload["actor_id"]))
+            return found
 
     async def actor_rechecks_active(self) -> bool:
         """有连带重核 (``ActorScrapePayload.recheck``, 不论在哪个分组) 在排队 / 运行."""

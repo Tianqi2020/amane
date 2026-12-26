@@ -5,6 +5,9 @@
 - 每次分类整个清单重新跑一遍规则 (原片、基础番号在不在清单里是判定依据, 新作品会改变旧作品的结果), 规则定下的直接写入, 规则不再成立的退回正片;
 - 大模型只问「规则拿不准、且还没有当前规则版本的大模型答复」的作品; 把握度达到 0.8 (本模块固定, 不随调查重的门槛变) 才采用非正片的答复,
   不够的按正片显示, 理由留着; 没配大模型或请求失败时拿不准的一律按正片, 下次分类再问;
+- (fork) 规则没有结论 (没判定也没疑例) 时保留大模型的合集判定, 不看版本 (说的是作品自身, 补日文标题把版本归零后仍成立; 没有疑例就没有可重问的),
+  规则明确排除合集的除外; 有疑例时仍按版本: 版本旧的重问;
+- (fork) ``use_llm=False`` 时规则撤回了原来的非正片判定、改成疑例的, 先退回正片, 下次分类再问大模型;
 - 人工改过的 (``manual``) 不覆盖. ``dry_run`` 只算不写 (也不问大模型, 只数出要问的部数).
 """
 
@@ -143,7 +146,7 @@ class SeriesKindClassifier:
                 report.warnings.append(f"清单 {catalog.name}: {e}")
                 continue
             held = await self._repo.held_numbers([r.number for r in rows])  # (fork) 暂停的作品一个字也不送大模型
-            self._plan(catalog.name, rows, report, updates, pending, held)
+            self._plan(catalog.name, rows, report, updates, pending, held, use_llm=use_llm)
         if use_llm:
             await self._ask(pending, report, updates, dry_run=dry_run)
         # (fork) use_llm=False (规则登记的自动重跑): 规则判不出的作品原样不动 (不写「待大模型判定」, 免得盖掉以前大模型的判定)
@@ -219,6 +222,8 @@ class SeriesKindClassifier:
         updates: list[WorkKindUpdate],
         pending: list[_Pending],
         held: set[str],
+        *,
+        use_llm: bool,
     ) -> None:
         entries = [
             KindEntry(
@@ -253,8 +258,25 @@ class SeriesKindClassifier:
             elif kept_llm:
                 report.kinds[row.kind.value] += 1
                 continue
+            elif (
+                case is None
+                and row.kind_source is SeriesKindSource.LLM
+                and row.kind is SeriesWorkKind.COMPILATION
+                and row.number not in outcome.not_compilation
+            ):  # (fork)
+                report.kinds[row.kind.value] += 1
+                continue
             elif case is not None and row.number in held:
                 continue
+            elif (
+                case is not None
+                and not use_llm
+                and row.kind_source is SeriesKindSource.RULE
+                and row.kind is not SeriesWorkKind.ORIGINAL
+            ):  # (fork) 原来的规则判定已撤回; 这次不问大模型也不能留着
+                target = WorkKindUpdate(
+                    row.id, SeriesWorkKind.ORIGINAL, SeriesKindSource.RULE, f"待大模型判定 ({case.why})", None, 0
+                )
             elif case is not None:
                 entry = by_number[row.number]
                 origin = by_number.get(case.origin) if case.origin else None

@@ -86,7 +86,7 @@
 
 **javstash.org / stashdb.org** (stash-box, GraphQL) — JAVStash 排在 censored / amateur / uncensored 链尾, StashDB 排在 western 链尾; 需 `api_token` 与 `api_user`, 缺任一项不发请求. 只提供标题、发行日、片长、片商、导演、标签与出演者 (含该片署名), 不取简介与图片. 规则与接口坑见 [crawlers.md](crawlers.md)「stash-box 来源」.
 
-**hmv.co.jp** (HMV&BOOKS online, 零售站) — censored 默认表的最后一位, 低覆盖的兜底. 默认开 `on_demand` (用户 12-15 定兜底; 默认值机制与 javdb / javlibrary 同, `_SITE_DEFAULTS_FILL_MISSING`): 前面的来源缺字段或没结果、且有可比参照时才在第三段请求, 不是每部都请求; 默认每 2 秒一次, 关掉「按需抓取」即每部都请求. 不是 `RESCUE` 兜底来源. 年龄确认 cookie 写在 profile, 空壳页按 `AGE_VERIFICATION` 失败 (不是未命中); 检索须去掉番号短横线, 商品页「カタログNo」与番号相同才采用; 不取 studio / publisher (站内片商栏是 HMV 的发行商); robots.txt 禁 `/async/`; 细节见 `sites/hmv.py` 的模块注释. 演员: 自成站点组 (`actor_merge.site_group` 默认按站名), 名单合并里只当一票, 多出的人要第二个独立站点组也给出才补入; 只有链上没有别的来源给演员时它才是主选名单.
+**hmv.co.jp** (HMV&BOOKS online, 零售站) — censored 默认表的最后一位, 低覆盖的兜底. 默认开 `on_demand` (用户 12-15 定接入; 放末位兜底、按需请求是实现上的选择; 默认值机制与 javdb / javlibrary 同, `_SITE_DEFAULTS_FILL_MISSING`): 前面的来源缺字段或没结果、且有可比参照时才在第三段请求, 不是每部都请求; 默认每 2 秒一次, 关掉「按需抓取」即每部都请求. 不是 `RESCUE` 兜底来源. 年龄确认 cookie 写在 profile, 空壳页按 `AGE_VERIFICATION` 失败 (不是未命中); 检索须去掉番号短横线, 商品页「カタログNo」与番号相同才采用; 不取 studio / publisher (站内片商栏是 HMV 的发行商); robots.txt 禁 `/async/`; 细节见 `sites/hmv.py` 的模块注释. 演员: 自成站点组 (`actor_merge.site_group` 默认按站名), 名单合并里只当一票, 多出的人要第二个独立站点组也给出才补入; 只有链上没有别的来源给演员时它才是主选名单.
 
 **r18dev** — 未配 PG 直接 skip; dump 图片补全后是 DMM CDN, 见 [crawlers.md](crawlers.md).
 

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.cloud115.classify import Classifier
+from amane.cloud115.parts import BARE_SPECIAL
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
@@ -175,6 +176,24 @@ async def test_plan(client: AsyncClient, repo: Repository) -> None:
     )
 
 
+@pytest.mark.usefixtures("holds_ready")
+async def test_plan_keeps_what_is_not_copied_apart(client: AsyncClient, repo: Repository) -> None:
+    """复制归档方式: 归档外的垃圾只是不复制, 按「结果」排时不和真要删的混在一起."""
+    fake = FakeCloud115()
+    fake.add("/Amane/x/ABC-002.mp4", size=20, sha1="A2")  # 只清影片文件夹里的垃圾
+    fake.add("/片/a/ABC-001.mp4", size=10, sha1="A1")
+    fake.add("/Amane/x/c.xyz", size=1)
+    fake.add("/Amane/x/d.url", size=2)
+    fake.add("/片/a/a.url", size=3)
+    fake.add("/片/a/b.xyz", size=4)
+    await _scan(client, repo, fake, junk_extensions=[".url", ".xyz"])
+    for order, want in (("asc", ["d.url", "c.xyz", "a.url", "b.xyz"]), ("desc", ["b.xyz", "a.url", "c.xyz", "d.url"])):
+        response = await client.get("cloud115/plan", params={"view": "junk", "sort": "result", "order": order})
+        items = response.json()["items"]
+        assert [item["file"]["name"] for item in items] == want
+        assert [item["kept"] for item in items] == [name in {"a.url", "b.xyz"} for name in want]
+
+
 async def test_batches(client: AsyncClient, repo: Repository) -> None:
     done, undone, pending = Cloud115OpStatus.DONE, Cloud115OpStatus.UNDONE, Cloud115OpStatus.PENDING
     failed = Cloud115OpStatus.UNDO_FAILED
@@ -256,6 +275,31 @@ async def test_originals(client: AsyncClient, repo: Repository) -> None:
             "updated_at": ([3, 1, 2, 4], [4, 2, 1, 3]),
         },
     )
+
+
+async def test_original_specials_follow_the_parts(client: AsyncClient, repo: Repository) -> None:
+    async with repo._write_session() as session:
+        for index, cd in enumerate([-2, BARE_SPECIAL, 2, -1, 1], start=1):
+            session.add(
+                Cloud115Original(
+                    id=index,
+                    source_id=str(index),
+                    number="FC2-001",
+                    match_key="fc2001",
+                    cd=cd,
+                    version="DMM",
+                    version_folder="DMM-原版",
+                    origin=f"/片/{index}.mp4",
+                    path=f"/片/{index}.mp4",
+                    packing="bare",
+                    status=Cloud115OriginalStatus.PENDING,
+                    size=1,
+                    updated_at=_at(1),
+                )
+            )
+        await session.commit()
+    order = [5, 3, 2, 4, 1]  # CD1、CD2、SP、SP1、SP2
+    await _check(client, "cloud115/repack/originals", "id", order, {"number": (order, order[::-1])})
 
 
 async def test_transfers(app: FastAPI, client: AsyncClient, repo: Repository, stop_worker: None) -> None:

@@ -30,6 +30,8 @@
 第 3、4、6 条与作品表这一关以当前展示名为输入, 不会来回翻, 但换了展示名后护栏的结论会变, 一遍不一定到头: ``settle_current_name`` 拿定出的名字
 当展示名接着算, 到不动为止 (至多 ``MAX_SETTLE_ROUNDS`` 遍, 还在变就记警告、保留原名).
 
+只凭生日认回来的旧名页面 (``fill_only``) 照样作依据 (第 1 条的核对、第 2、5 条), 但不算「别站主名」的一票: 它的主名本来就可能是旧名.
+
 纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.latest_name``.
 """
 
@@ -82,11 +84,12 @@ def settle_current_name(
     display: str = "",
     official_names: Sequence[str] = (),
     credits: Sequence[NameCredit] = (),
+    fill_only: Collection[str] = (),
 ) -> CurrentName | None:
     """``decide_current_name`` 算到名字不动为止, 返回停下来的名字与改到它时的依据; 到上限还在变返回 ``None`` (不改名). 参数同它."""
     name, result = display, None
     for _ in range(MAX_SETTLE_ROUNDS):
-        step = decide_current_name(snapshots, sougouwiki, name, official_names, credits)
+        step = decide_current_name(snapshots, sougouwiki, name, official_names, credits, fill_only)
         if step is None or (result is not None and _same_name(step.name, name)):
             return result
         if _same_name(step.name, name):
@@ -109,20 +112,21 @@ def decide_current_name(
     display: str = "",
     official_names: Sequence[str] = (),
     credits: Sequence[NameCredit] = (),
+    fill_only: Collection[str] = (),
 ) -> CurrentName | None:
     """按模块说明的顺序定最新艺名; ``snapshots``: 可信的站点快照 (站 -> 快照, 不含 sougouwiki), ``sougouwiki``: 这次的 sougouwiki 结果.
 
     ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 用于第 2、5 条的两道护栏; ``display`` 为空不查.
-    ``credits``: 库里影片对她的署名 (第 3、4 条)."""
+    ``credits``: 库里影片对她的署名 (第 3、4 条); ``fill_only``: 不算主名票数的站."""
     avbase = snapshots.get(str(SiteName.AVBASE))
     denied = label_alias(avbase.current_name_basis) if avbase is not None else ""
-    mains = _main_names(snapshots, sougouwiki)
+    mains = _main_names(snapshots, sougouwiki, fill_only)
     settled: str | None = None
     if avbase is not None and avbase.current_name_basis:
         reason = avbase.current_name_basis
         if avbase.current_name:
             site = _vouching_site(avbase.current_name, snapshots, sougouwiki)
-            settled = _settled_elsewhere(avbase, snapshots, sougouwiki)
+            settled = _settled_elsewhere(avbase, snapshots, sougouwiki, fill_only)
             if site is not None and settled is None:
                 return CurrentName(avbase.current_name, f"{reason}, {site} 也记着这个名字")
             reason = f"avbase 署名「{avbase.current_name}」" + (
@@ -264,7 +268,10 @@ def _vouching_site(name: str, snapshots: Mapping[str, ActorMetadata], sougouwiki
 
 
 def _settled_elsewhere(
-    avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None
+    avbase: ActorMetadata,
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    fill_only: Collection[str],
 ) -> str | None:
     """avbase 的署名在别站都不是主名 / 现名, 而 ``MIN_MAIN_NAME_GROUPS`` 个以上来源组的主名一致时, 那个主名; 否则 ``None``.
 
@@ -277,7 +284,7 @@ def _settled_elsewhere(
         for _, meta in _other_pages(snapshots, sougouwiki)
     ):
         return None
-    mains = _main_names(snapshots, sougouwiki)
+    mains = _main_names(snapshots, sougouwiki, fill_only)
     top = max(mains, key=lambda k: len(mains[k]), default=None)
     if top is None or len(mains[top]) < MIN_MAIN_NAME_GROUPS:
         return None
@@ -288,11 +295,13 @@ def _main_name(meta: ActorMetadata) -> str:
     return meta.current_name or meta.name or ""
 
 
-def _main_names(snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None) -> dict[str, set[str]]:
+def _main_names(
+    snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None, fill_only: Collection[str]
+) -> dict[str, set[str]]:
     """资料站的主名 (有现名的取现名; 比对键) -> 这样写的来源组, 不含 avbase 一组."""
     groups: defaultdict[str, set[str]] = defaultdict(set)
     for site, meta in _other_pages(snapshots, sougouwiki):
-        if main := _main_name(meta):
+        if site not in fill_only and (main := _main_name(meta)):
             groups[match_key(main)].add(source_group(site))
     return dict(groups)
 

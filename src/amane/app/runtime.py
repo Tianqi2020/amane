@@ -1339,6 +1339,7 @@ def build_handlers(
         ),
         TaskType.TEST_MODE_UNDO: TestModeUndoHandler(
             repo,
+            data_dir=state_dir,  # (fork)
             library_locks=library_locks,
             discard_restore=DiscardRestoreHandler(
                 repo, hot, library_locks=library_locks, resource_store=resource_store

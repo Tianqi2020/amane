@@ -257,6 +257,9 @@ def barred_sites(outcome: SandboxOutcome) -> frozenset[str]:
     return frozenset(sites)
 
 
+UNMASK_LABEL = "adjudicate:unmask"
+"""(fork) 打码还原裁决要模型时记下的标签."""
+
 GATE_REJECTED_PREFIX = "gate_rejected:"
 """字段笔记的写法 ``gate_rejected:<来源键>:<理由>`` (``aggregate/engine.py`` 的 ``GATE_REJECTED_NOTE``)."""
 
@@ -282,6 +285,30 @@ def _gate_rejection(outcome: SandboxOutcome, name: str, stored: Any, candidate: 
             return {}
         reasons.append(body.removeprefix(f"{key}:"))
     return {"gate_rejected": reasons[0]} if reasons else {}
+
+
+def _reparsed_out(
+    outcome: SandboxOutcome,
+    name: str,
+    value: Any,
+    candidate: Any,
+    reparsed: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, str]:
+    """(fork) 候选是空、且库里这个值是某来源重新解析前的旧快照给的 (``reparsed``: 站点键 -> 旧内容)、这个来源用存着的原页重新解析后不再给 (解析规则改了): 返回 ``{"reparsed_out": 来源键}``,
+    自动重跑采用时照常采用. 重新抓取后页面少了值的 (不在 ``reparsed``)、这个来源被身份排除 / 搁置、或别的来源还给着这个值的, 返回空."""
+    if candidate not in (None, "", [], {}) or value in (None, "", [], {}):
+        return {}
+    after: Mapping[str, Any] = getattr(outcome, "written_raw", None) or {}
+    barred = barred_sites(outcome)
+    usable = {key: snap for key, snap in after.items() if key not in barred}
+    if any(_equal(name, value, snap.get(name)) for snap in usable.values()):
+        return {}
+    for key in sorted(reparsed.keys() & usable.keys()):
+        if usable[key].get(name) in (None, "", [], {}) and any(
+            _equal(name, value, old.get(name)) for old in reparsed[key]
+        ):
+            return {"reparsed_out": key}
+    return {}
 
 
 def _same_value(stored: Any, refused: Any) -> bool:
@@ -341,6 +368,7 @@ def compare(
     stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     stale_costar_names: Sequence[str] = (),
     stale_hashes: Collection[str] = (),
+    reparsed_sites: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
@@ -365,6 +393,7 @@ def compare(
             # (fork) 候选里还有定不下的打码处: 列出候选写法, 采用后进「打码还原」审核由人定
             **({"unmask_review": outcome.unmask_review[name]} if name in outcome.unmask_review else {}),
             **_gate_rejection(outcome, name, have[name], want[name]),
+            **_reparsed_out(outcome, name, have[name], want[name], reparsed_sites or {}),
         }
         if lock_name(name) in locked_now:
             result.locked.append(name)
@@ -578,6 +607,7 @@ def result_row(
     sites: Mapping[str, Any] | None = None,
     rejudge_conflict: Sequence[str] = (),
     voided_witness_marks: Sequence[str] = (),
+    agreed_cast: Sequence[Sequence[str]] = (),
     error: str | None = None,
 ) -> dict[str, Any]:
     cmp = comparison
@@ -605,6 +635,8 @@ def result_row(
         )
         else {}
     )
+    if agreed_cast and fields:  # (fork) 两个独立站点组一致的完整演员表, 自动采用据此撤下单一来源补入的人
+        extra = {**extra, "agreed_cast": [list(names) for names in agreed_cast]}
     return {
         "run_id": run_id,
         "metadata_id": metadata_id,
@@ -661,6 +693,21 @@ async def needs_model_movie_ids(store: LineageStore, prefix: str) -> set[int]:
         [prefix],
     ) as cur:
         return {int(r[0]) for r in await cur.fetchall()}
+
+
+async def translation_pending_movie_ids(store: LineageStore) -> set[int]:
+    """(fork) 上次重算记下要模型的片: 缺译文 (``translate``) 或打码还原裁决 (``adjudicate:unmask``)."""
+    translating = await needs_model_movie_ids(store, "translate")
+    return translating | await needs_model_movie_ids(store, UNMASK_LABEL)
+
+
+async def differs_movie_ids(store: LineageStore) -> set[int]:
+    """(fork) 当前结果行还是「有差异」(没采用的) 的片."""
+    if not Path(store.path).exists():
+        return set()
+    conn = await store.connection()
+    rows = await ao.current_rows(conn, RESULTS, {"status": "differs"})
+    return {int(row["metadata_id"]) for row in rows}
 
 
 async def run_metadata_ids(store: LineageStore, run_id: str) -> set[int]:

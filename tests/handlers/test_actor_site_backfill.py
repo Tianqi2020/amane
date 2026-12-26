@@ -195,22 +195,29 @@ async def test_id_only_site_backfills_only_actors_with_a_recorded_site_id(repo: 
 
 async def test_avbase_credit_backfill_queues_only_old_snapshots_that_could_rename(repo: Repository) -> None:
     """avbase 快照缺 current_name_basis 且有多个名義 / 展示名不是主名的存量由程序排 avbase 重刮补齐; 已有署名依据的、没有 avbase 快照的、只有一个名義的不排."""
-    from amane.handlers.actor_site_backfill import queue_avbase_credit_backfill
+    from amane.handlers.actor_site_backfill import avbase_credit_mark, queue_avbase_credit_backfill
 
     old = await _actor(repo, "甲", {"avbase": {"name": "甲", "aliases": ["甲甲"]}})
     await _actor(repo, "乙", {"avbase": {"name": "乙", "current_name_basis": "avbase 作品表第 1 页没有原创单体作品"}})
     await _actor(repo, "丙", {"minnano": {"name": "丙"}})
     await _actor(repo, "丁", {"avbase": {"name": "丁"}})  # 只有一个名義, 展示名就是主名
     renamed = await _actor(repo, "戊", {"avbase": {"name": "戊戊"}})  # 展示名不是主名
+    basis: dict[str, object] = {"name": "己己", "current_name_basis": "依据"}
+    uncredited = await _actor(repo, "己", {"avbase": basis})  # 有依据, 没有作品署名
+    await _actor(repo, "庚", {"avbase": {**basis, "name": "庚庚", "credited_names": {"庚": "2025-01-01"}}})
+    checked = await _actor(repo, "辛", {"avbase": {**basis, "name": "辛辛"}})  # 页面确实没有署名, 取过了
+    now = datetime.now(UTC)
+    await repo.record_site_backfill(avbase_credit_mark(checked), origin="backfill", actors=1, now=now)
+    await repo.record_site_backfill(f"avbase_credit_basis_actor:{uncredited}", origin="backfill", actors=1, now=now)
     hot = HotSettings()
-    assert await queue_avbase_credit_backfill(repo, hot) == 2
+    assert await queue_avbase_credit_backfill(repo, hot) == 3  # 旧标记不挡
     tasks = {t.payload["actor_id"]: t for t in await _queued(repo)}
-    assert set(tasks) == {old, renamed}
+    assert set(tasks) == {old, renamed, uncredited}
     assert all(
         t.payload["only_sites"] == ["avbase"] and t.payload["refresh_sites"] == ["avbase"] for t in tasks.values()
     )
-    assert await queue_avbase_credit_backfill(repo, hot) == 2  # 排队不记: 没补齐的下次启动还会再排 (入队层并成同一条)
-    assert len(await _queued(repo)) == 2
+    assert await queue_avbase_credit_backfill(repo, hot) == 3  # 排队不记: 没补齐的下次启动还会再排 (入队层并成同一条)
+    assert len(await _queued(repo)) == 3
 
 
 async def test_avbase_credit_backfill_waits_when_avbase_or_auto_scrape_is_off(repo: Repository) -> None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 from pydantic import ValidationError
@@ -49,6 +49,7 @@ def _handlers(
     batch: int | None = 5,
     include: tuple[str, ...] = ("/下载",),
     ops_per_run: int = 300,
+    mode: Literal["copy", "move"] = "move",
 ) -> tuple[Any, Any]:
     hot = HotSettings(
         cloud115=Cloud115Config(
@@ -57,6 +58,7 @@ def _handlers(
             folder_rules=[Cloud115FolderRule(path=path, version="DMM") for path in include],
             junk_keyword_max_mb=0,
             ops_per_run=ops_per_run,
+            archive_mode=mode,
         )
     )
 
@@ -74,7 +76,7 @@ async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, t
     scan, apply = _handlers(repo, tmp_path, fake)
     for handler, payload in (
         (scan, Cloud115ScanPayload()),
-        (apply, Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK])),
+        (apply, Cloud115ApplyPayload(archive_mode="move", kinds=[Cloud115PlanKind.JUNK])),
     ):
         result = await handler.handle(payload)
         assert not result.success and "页登录" in (result.error or "")
@@ -82,7 +84,7 @@ async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, t
     assert fake.calls == []
 
     save_session(tmp_path, SESSION)
-    result = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK]))
+    result = await apply.handle(Cloud115ApplyPayload(archive_mode="move", kinds=[Cloud115PlanKind.JUNK]))
     assert not result.success and "还没盘点过" in (result.error or "")
 
     fake.fail["list_page"] = LoginLost("请重新登录", code=99)
@@ -91,11 +93,11 @@ async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, t
     assert load_session(tmp_path) is None, "登录失效后会话文件删掉, 界面提示重新登录"
     assert fake.closed
     save_session(tmp_path, SESSION)
-    result = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK]))
+    result = await apply.handle(Cloud115ApplyPayload(archive_mode="move", kinds=[Cloud115PlanKind.JUNK]))
     assert not result.success and "盘点还没做完" in (result.error or "")
 
     _, no_batch = _handlers(repo, tmp_path, fake, batch=None)
-    result = await no_batch.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK]))
+    result = await no_batch.handle(Cloud115ApplyPayload(archive_mode="move", kinds=[Cloud115PlanKind.JUNK]))
     assert not result.success and "任务" in (result.error or "")
 
 
@@ -116,7 +118,9 @@ async def test_scan_apply_and_undo_report_results(repo: Repository, tmp_path: Pa
     assert scanned.success and scanned.result is not None and scanned.result.finished
     assert scanned.result.entries_seen == 4
 
-    done = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK, Cloud115PlanKind.ORGANIZE_OTHER]))
+    done = await apply.handle(
+        Cloud115ApplyPayload(archive_mode="move", kinds=[Cloud115PlanKind.JUNK, Cloud115PlanKind.ORGANIZE_OTHER])
+    )
     assert done.success and done.result is not None
     assert (done.result.batch, done.result.deleted, done.result.moved, done.result.renamed) == (5, 1, 1, 0)
     assert set(fake.tree()) == {"/Amane/未分类/SSIS/SSIS-001/DMM-原版/SSIS-001.mp4"}
@@ -134,7 +138,7 @@ async def test_until_done_ignores_the_step_limit(repo: Repository, tmp_path: Pat
     scan, apply = _handlers(repo, tmp_path, fake, ops_per_run=1)
     assert (await scan.handle(Cloud115ScanPayload())).success
     kinds = [Cloud115PlanKind.JUNK, Cloud115PlanKind.ORGANIZE_OTHER]
-    done = await apply.handle(Cloud115ApplyPayload(kinds=kinds, until_done=until_done))
+    done = await apply.handle(Cloud115ApplyPayload(archive_mode="move", kinds=kinds, until_done=until_done))
     assert done.success and done.result is not None
     assert (done.result.stopped, done.result.remaining, done.result.moved) == (
         (None, 0, 1) if until_done else ("limit", 1, 0)
@@ -161,7 +165,9 @@ async def test_an_undo_that_leaves_a_file_behind_is_not_reported_done(repo: Repo
     save_session(tmp_path, SESSION)
     scan, apply = _handlers(repo, tmp_path, fake)
     assert (await scan.handle(Cloud115ScanPayload())).success
-    assert (await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.ORGANIZE_OTHER]))).success
+    assert (
+        await apply.handle(Cloud115ApplyPayload(archive_mode="move", kinds=[Cloud115PlanKind.ORGANIZE_OTHER]))
+    ).success
     fake.add("/下载/SSIS-001/SSIS-001.mp4", size=3)  # 原处被别的同名文件占了
 
     _, undo = _handlers(repo, tmp_path, fake, batch=6)

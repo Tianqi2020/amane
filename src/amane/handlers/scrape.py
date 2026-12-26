@@ -200,7 +200,7 @@ from ..media.duga_cover import (  # (fork) DUGA / 版次官网大封面
     is_duga,
 )
 from ..media.placeholders import size_policy_from_config
-from ..media.rejections import release_scope  # (fork)
+from ..media.rejections import release_scope, retry_scope  # (fork)
 from ..media.resource_store import (
     IMAGE_FETCH_EGRESS,
     track_local_failures,  # (fork)
@@ -621,7 +621,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return TaskResult(success=True, result=off)
         task_id = get_task_id() or 0
         try:
-            with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
+            # (fork) 缺项补问自己的每天份额; 用户要求重取图片时, 整个任务里取图都不沿用之前没取到的记录
+            with backfill_share_scope(payload.daily_share), retry_scope(payload.refetch_images):
                 result = await self._handle_scoped(payload)
         except ArchiveWriteError:
             raise  # 快照留着, 重来时用
@@ -1375,6 +1376,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[dict(i) for i in result.rescue_report],
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
+                agreed_cast=[list(names) for names in result.agreed_cast],  # (fork)
                 same_number=same_number_states(
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),
@@ -2618,10 +2620,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception as e:
             current().warning("llm unmask failed, spans stay pending", error=str(e)[:300])
+            _note_unmask_needed()
             return unmasked
         for before, after in zip(unmasked, done, strict=True):
             if after.restored != before.restored:
                 set_field_value(result.metadata, after.field, after.restored)
+        if stats.failed:
+            _note_unmask_needed()
         if stats.asked:
             current().info(
                 "llm unmask adjudicated",
@@ -4490,6 +4495,13 @@ def _source_had_boilerplate(prior: Metadata | None) -> bool:
     snapshot = raw.get(source) or raw.get(source.split(":", 1)[0])
     plot = snapshot.get("plot") if isinstance(snapshot, Mapping) else None
     return isinstance(plot, str) and (strip_promo_boilerplate(plot) or "").strip() != plot.strip()
+
+
+def _note_unmask_needed() -> None:
+    """(fork) 离线重算里裁决请求失败: 记下仍要模型 (``adjudicate:unmask``), 自动补算才会再试."""
+    gate = offline.current_gate()
+    if gate is not None and "adjudicate:unmask" not in gate.needs_model:
+        gate.needs_model.append("adjudicate:unmask")
 
 
 def _unmask_blocked() -> bool:

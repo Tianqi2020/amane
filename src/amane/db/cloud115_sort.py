@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import case, func
 from sqlmodel import col
 
+from ..cloud115.parts import BARE_SPECIAL
 from .cloud115_models import (
     Cloud115File,
     Cloud115Job,
@@ -102,15 +103,20 @@ def original_order(sort: Cloud115OriginalSortField | None, order: SortOrder | No
     origin = col(Cloud115Original.origin)
     # 「文件夹」列显示的是原位置的上级目录: 去掉末尾不含 ``/`` 的一段, 再去掉 ``/``
     folder = func.rtrim(func.rtrim(origin, func.replace(origin, "/", "")), "/")
+    part = case(  # 正片各段在前, 特典按 SP、SP1、SP2
+        (col(Cloud115Original.cd) == BARE_SPECIAL, 1000),
+        (col(Cloud115Original.cd) < 0, 1000 - col(Cloud115Original.cd)),
+        else_=col(Cloud115Original.cd),
+    )
     columns = {
-        Cloud115OriginalSortField.NUMBER: [col(Cloud115Original.match_key), col(Cloud115Original.cd)],
+        Cloud115OriginalSortField.NUMBER: [col(Cloud115Original.match_key), part],
         Cloud115OriginalSortField.STATUS: [enum_rank(col(Cloud115Original.status), Cloud115OriginalStatus)],
         Cloud115OriginalSortField.FOLDER: [func.lower(folder)],
         Cloud115OriginalSortField.SIZE: [col(Cloud115Original.size)],
         Cloud115OriginalSortField.VIDEO: [col(Cloud115Original.height), col(Cloud115Original.duration_s)],
         Cloud115OriginalSortField.UPDATED_AT: [col(Cloud115Original.updated_at)],
     }
-    default = [col(Cloud115Original.match_key), col(Cloud115Original.cd), col(Cloud115Original.id)]
+    default = [col(Cloud115Original.match_key), part, col(Cloud115Original.id)]
     return order_clauses(columns, sort, order, default)
 
 

@@ -23,13 +23,13 @@
 
 所有第二层的表 (含和谐词线程的 `unmask_decisions`) 都用 `amane.lineage.append_only` 建表和写入, 公共列由底座填: `created_at` / `superseded_at` / `superseded_by` / `code_version` / `source` / `decided_by` / `note`. 用法与列含义见该模块的 docstring. 取代规则: 带 `key` 追加时, 同键旧行的 `superseded_at` 置为现在, `superseded_by` 填新行 id (值变空时填 0); 一批行用 `append_rows`, 旧行指向这批里同键的第一行. 读取: `current_rows` (只含当前有效) / `history_rows` (含已被取代).
 
-后续项 (留到下一期, 本期不做):
+还没做的 (2026-12-11 列的):
 
 - `unmask_decisions` 与 `unmask_records` 改用底座 helper 并迁进 `lineage.db` (统一格式; `unmask_records` 里的 `record_code_version` 一并改用 `build_info.code_version()`).
 - `llm_rulings.db` 的 `rulings` 表原样搬进 `lineage.db` (补通用列 `source` / `reason`); 搬完后 `identity_site_verdicts.ruling_id` 才能填 (现在大模型裁决记在 `llm_rulings.db`, 两库之间没有稳定的外键, 所以这一列本期留空).
 - 用户的选择只从一处读: 现在刮削读 `identity_reviews.resolution`, 第二层 `decided_by=user` 的判定是同一刻写的留痕; 要合成一处 (刮削改读第二层的用户判定、`resolution` 变成它的投影) 需要先迁移存量待审, 留到下一期.
 - 重读 `prior` 与 `upsert` 放进同一个事务: 本期没做. 放行标记的带过 (`_carry_released`) 要对新旧 raw 做比对 (`released_status`), 是纯函数但要在 `upsert_metadata` 的写锁内回调, 而 `upsert_metadata` 有大量调用者, 改它的合并路径风险大; 现在把读 prior 挪到写库前一刻, 窗口从「整个翻译 / 下载图片」缩到毫秒级.
-- lineage 写入量只增不减: 需要归档或压缩策略 (例如被取代超过 N 个月的行转存压缩文件、逐站结论只留变化行), 本期不做.
+- lineage 写入量只增不减, 现在还没有归档或压缩 (可以考虑: 被取代超过 N 个月的行转存压缩文件、逐站结论只留变化行).
 - 切换到正式版的脚本提示 (脚本在 amane 仓库之外).
 - 用户文档 (使用说明里的「来源追溯」「字段来源」「换源」).
 - 文件出处证据 (用户 12-11 预告: 以后接入视频下载来源 (论坛), 那里一般有视频名称等信息): 作为「用户文件这边的证据」接入 `FileWitness` (新视图种类, 如 `download_source`), 参与 `duration_screen` / `compare_views` 的吻合组; 第二层里记成独立的来源类别 (`origin='file_provenance'`, `source_key` 为出处站键), 帖子快照同样按 `payload_sha256` 归第一层. 接口不用改表结构.
@@ -122,7 +122,7 @@
 
 取值时丢掉 (`aggregate/media_urls.py`): 只有图床根地址的网址; DMM 样式预告片网址里的商品编号与本片任何已知编号都对不上的.
 
-(fork) **预告片取最高档** (`utils/trailer_quality.py`, 用户 12-09): 候选跨站按文件名看得出的清晰度从高到低排 (DMM `sm` < `dm` < `dmb` < `mhb` < `hhb` < `hhbs` < `4k` < `4ks`, 或 `1080p` 这类写法), 看不出的排在后面并保持字段链顺序; 下载按序尝试, 命中即停. 站内同样从高到低: FANZA TV 接口不说有哪几档, 列出 `{cid}_{mhb,dmb,dm,sm}_w.mp4` 全部; D2Pass 1080p 在 720p 前; r18 镜像一部片有多行时取最高. 不登记规则变更: 已有的预告片只在以后重刮或用户点重取时按新规则取, 不做全库重下.
+(fork) **预告片取最高码率** (`utils/trailer_quality.py`, 用户 12-08): 候选跨站按文件名看得出的清晰度从高到低排 (DMM `sm` < `dm` < `dmb` < `mhb` < `hhb` < `hhbs` < `4k` < `4ks`, 或 `1080p` 这类写法), 看不出的排在后面并保持字段链顺序; 下载按序尝试, 命中即停. 站内同样从高到低: FANZA TV 接口不说有哪几档, 列出 `{cid}_{mhb,dmb,dm,sm}_w.mp4` 全部; D2Pass 1080p 在 720p 前; r18 镜像一部片有多行时取最高. 不登记规则变更: 已有的预告片只在以后重刮或用户点重取时按新规则取, 不做全库重下.
 
 头像 (`aggregate/actor_avatar.py`): 占位图与横图 (宽超过高 1.2 倍) 不用, 短边不到 120 的排最后; `/avatars/` 下的头像不做水印判定.
 gfriends 只凭名字找图: 名字是通用名 (只有名没有姓、罗马字、库里另有别人叫这个名字) 时而资料页列得出作品时, 要有写了这个名字且作品对得上的一页; 同一张图另一位演员是凭全名查到的, 通用名一方不用.
@@ -139,5 +139,5 @@ gfriends 只凭名字找图: 名字是通用名 (只有名没有姓、罗马字�
 
 
 下到了但不采用的网址 (占位图、水印图、网页当图片) 记在数据目录 `image_rejections.json` (`media/rejections.py`), 下次直接沿用结论,
-不下载. 重新下一次: `RULE_VERSION` 变了、拒收满 30 天又有调用方来要、不用缓存重新取图、或把这份内容判成正常图. 下载失败与只按大小怀疑的不记.
+不下载. 重新下一次: `RULE_VERSION` 变了、拒收满 30 天又有调用方来要、不用缓存重新取图、或把这份内容判成正常图. 下载失败与只按大小怀疑的不记. 下载失败的图片网址按 `resource_fetches` 里的历史决定隔多久再取 (`media/fetch_backoff.py`, 不另存状态), 跳过时给调用方的结论与真的失败相同; 不用缓存重新取图、用户手动重取图片 (`ScrapePayload.refetch_images`) 或 `recheck_hours=0` 不拦; 要重试的网址都还在间隔内时, 自动补图照常计次但排到最早到期之后; 最早也要 2 小时以上的不再自动排.
 剧照怎么从各来源组里挑见 `media/still_choice.py` 开头的说明 (刮削与整理同一套); 存量补下不向 javdb 发请求.

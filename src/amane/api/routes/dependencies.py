@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import platform
 import re
 from importlib.metadata import PackageNotFoundError, requires, version
@@ -73,14 +74,19 @@ async def check_dependencies(service: ServiceDep) -> Overview:
 @router.get("/packages")
 def list_packages() -> PackageList:
     """本程序直接用到的 Python 包与装着的版本. 随本程序一起更新."""
-    names = sorted({found[0] for line in requires("amane") or [] if (found := re.match(r"[\w.-]+", line))})
     return PackageList(
         app=get_version(),
         python=platform.python_version(),
-        packages=[PackageItem(name=name, version=_installed(name)) for name in names],
+        packages=[PackageItem(name=name, version=_installed(name)) for name in _direct_requirements()],
     )
 
 
+@functools.cache  # (fork) 读安装目录很慢, 本进程内只读一次; 本路由是同步函数, 在线程池里跑
+def _direct_requirements() -> tuple[str, ...]:
+    return tuple(sorted({found[0] for line in requires("amane") or [] if (found := re.match(r"[\w.-]+", line))}))
+
+
+@functools.cache  # (fork)
 def _installed(name: str) -> str | None:
     try:
         return version(name)

@@ -17,11 +17,13 @@ from amane.db.models import (
     ActorFieldReviewKind,
     FacetDedupReview,
     FacetDedupSource,
+    FacetDedupStatus,
     FacetKind,
     Task,
     TaskStatus,
     TaskType,
 )
+from amane.db.repo_types import FacetGroupDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
@@ -306,3 +308,140 @@ async def test_recheck_not_requeued_when_inputs_are_unchanged(repo: Repository) 
     assert await queued() == []
     await repo.upsert_metadata(number="UC-6", actors=["甲乙"])  # 新挂上一部
     assert len(await queued()) == 1
+
+
+async def test_namesake_page_aliases_are_withdrawn(repo: Repository) -> None:
+    """(fork) 同艺名另一个人的页面写进来的别名撤掉; 核对通过的页面自己列的艺名留下."""
+    actor_id = await _actor(repo, "虚構ゆりな", "ZZK-001", gender=ActorGender.FEMALE)
+    for alias in ("虚叶", "虚偽ゆめ"):
+        await repo.add_actor_alias(actor_id, alias)
+    hers = ActorMetadata(
+        name="虚構ゆりな",
+        aliases=["虚叶"],
+        film_numbers=["ZZK-001"],
+        birthday="1990-08-19",
+        height=160,
+        bust=95,
+        waist=63,
+        hip=86,
+    )
+    namesake = ActorMetadata(
+        name="虚叶", aliases=["虚偽ゆめ"], birthday="1988-12-24", height=154, bust=83, waist=54, hip=82
+    )
+    factory = _Factory({"minnano": _Crawler(hers), "wikipedia": _Crawler(hers), "javstash": _Crawler(namesake)})
+    hot = _hot(SiteName.MINNANO, SiteName.WIKIPEDIA, SiteName.JAVSTASH)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
+    assert records["javstash"] == "foreign"
+    aliases = await repo.get_actor_aliases(actor_id)
+    assert "虚叶" in aliases and "虚偽ゆめ" not in aliases
+
+
+def _credit(name: str) -> dict[str, object]:
+    return {"actors": [{"name": name, "gender": "female"}]}
+
+
+@pytest.mark.parametrize(
+    ("other", "credits", "costar", "declined", "proposed"),
+    [
+        pytest.param(
+            "虚奈りく",
+            {"official": "虚那りく", "avbase": "虚奈りく", "avwiki": "仮名うみ"},
+            False,
+            False,
+            True,
+            id="两个来源组写成名字极像的另一位: 提",
+        ),
+        pytest.param(
+            "別名花子",
+            {"javlibrary": "別名花子", "javbus": "別名花子", "mousouzoku": "別名花子"},
+            False,
+            False,
+            False,
+            id="名字不像: 不提",
+        ),
+        pytest.param(
+            "虚奈りく",
+            {"dmm": "虚奈りく", "r18dev": "虚奈りく"},
+            False,
+            False,
+            False,
+            id="只有一个来源组: 不提",
+        ),
+        pytest.param("虚奈りく", {"avbase": "虚奈りく", "avwiki": "仮名うみ"}, True, False, False, id="多人片不看"),
+        pytest.param(
+            "虚奈りく", {"avbase": "虚奈りく", "avwiki": "仮名うみ"}, False, True, False, id="用户判过不是同一个"
+        ),
+    ],
+)
+async def test_solo_credits_under_a_lookalike_name_propose_a_merge(
+    repo: Repository, other: str, credits: dict[str, str], costar: bool, declined: bool, proposed: bool
+) -> None:
+    raw = {site: _credit(name) for site, name in credits.items()}
+    cast = ["虚那りく", *(["虚構共演"] if costar else [])]
+    await repo.upsert_metadata(number="ZZK-040", actors=cast, release="2020-03-01", raw=raw)
+    [mine] = await repo.get_actors_by_names(["虚那りく"])
+    assert mine.id is not None
+    await repo.update_actor(mine.id, gender=ActorGender.FEMALE)
+    actor_id = await _actor(repo, other, "ZZK-041", gender=ActorGender.FEMALE)
+    await repo.add_actor_alias(actor_id, "仮名うみ")
+    if declined:
+        draft = FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["虚那りく", other],
+            suggested_canonical=other,
+            reason="x",
+            source=FacetDedupSource.CAST_NAME,
+        )
+        row = await repo.add_pending_facet_dedup(draft)
+        assert row is not None
+        async with repo._write_session() as session:
+            stored = await session.get(FacetDedupReview, row.id)
+            assert stored is not None
+            stored.status = FacetDedupStatus.REJECTED
+            session.add(stored)
+            await session.commit()
+    factory = _Factory({"minnano": _Crawler(None)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=mine.id, use_cache=set()))
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetDedupReview))).all()
+    # 官方名单署别人的名字另有现名待审 (``rule``), 这里只看本条规则提的
+    pending = [r for r in rows if r.status is FacetDedupStatus.PENDING and r.source is FacetDedupSource.CAST_NAME]
+    if not proposed:
+        assert not pending
+        return
+    [row] = pending
+    assert set(row.names) == {"虚那りく", other}
+    assert "ZZK-040" in row.reason and "仮名うみ" in row.reason
+
+
+async def test_solo_credits_do_not_add_to_a_pair_already_waiting(repo: Repository) -> None:
+    raw = {"avbase": _credit("虚奈りく"), "avwiki": _credit("虚奈りく")}
+    actor_id = await _actor(repo, "虚那りく", "ZZK-042", gender=ActorGender.FEMALE, raw=raw)
+    await _actor(repo, "虚奈りく", "ZZK-043", gender=ActorGender.FEMALE)
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR, names=["虚那りく", "虚奈りく"], reason="旧", source=FacetDedupSource.SITE_ID
+    )
+    assert await repo.add_pending_facet_dedup(draft) is not None
+    factory = _Factory({"minnano": _Crawler(None)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    async with repo._session() as session:
+        [row] = (await session.exec(select(FacetDedupReview))).all()
+    assert row.source is FacetDedupSource.SITE_ID and row.reason == "旧"
+
+
+@pytest.mark.parametrize("scraped", ["虚那りく", "虚奈りく"])
+async def test_solo_credits_count_both_ways_and_suggest_the_same_name(repo: Repository, scraped: str) -> None:
+    """只有影片多的那一位的单人片投票: 刮哪一位都能提, 建议名都是影片多的那一位."""
+    raw = {"avbase": _credit("虚那りく"), "avwiki": _credit("虚那りく")}
+    await _actor(repo, "虚那りく", "ZZK-044", gender=ActorGender.FEMALE)
+    await _actor(repo, "虚奈りく", "ZZK-045", gender=ActorGender.FEMALE, raw=raw)
+    await repo.upsert_metadata(number="ZZK-046", actors=["虚奈りく"])
+    [person] = await repo.get_actors_by_names([scraped])
+    assert person.id is not None
+    factory = _Factory({"minnano": _Crawler(None)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=person.id, use_cache=set()))
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetDedupReview))).all()
+    [row] = [r for r in rows if r.status is FacetDedupStatus.PENDING and r.source is FacetDedupSource.CAST_NAME]
+    assert row.suggested_canonical == "虚奈りく" and row.names == ["虚奈りく", "虚那りく"]

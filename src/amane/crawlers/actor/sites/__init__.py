@@ -12,6 +12,7 @@ from .theporndb import ThePornDBActorCrawler
 from .tmdb import TmdbActorCrawler  # (fork) tmdb
 from .wikidata import WikidataActorCrawler  # (fork) wikidata
 from .wikipedia import WikipediaActorCrawler
+from .xslist import XsListActorCrawler  # (fork) xslist
 
 __all__ = [
     "AvLeagueActorCrawler",  # (fork) av_league
@@ -29,4 +30,5 @@ __all__ = [
     "TmdbActorCrawler",  # (fork) tmdb
     "WikidataActorCrawler",  # (fork) wikidata
     "WikipediaActorCrawler",
+    "XsListActorCrawler",  # (fork) xslist
 ]

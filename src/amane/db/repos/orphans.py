@@ -595,9 +595,18 @@ async def prune_dropped_facets(
     return {scan.kind: [item.name for item in scan.items] for scan in scans if scan.items}
 
 
-async def _active_task_exists(session: AsyncSession) -> bool:
+async def _active_task_exists(
+    session: AsyncSession, blocking: Collection[TaskType] | None = None, held: Collection[TaskType] = ()
+) -> bool:
+    """(fork) ``blocking`` 给出时只看这些类型: 运行中的, 加上排队而没被扣住 (``held``) 的."""
     conn = await session.connection()
-    stmt = select(literal(1)).where(col(Task.status).in_([TaskStatus.QUEUED, TaskStatus.RUNNING])).limit(1)
+    condition: ColumnElement[bool] = col(Task.status).in_([TaskStatus.QUEUED, TaskStatus.RUNNING])
+    if blocking is not None:
+        condition = or_(
+            and_(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(list(blocking))),
+            and_(col(Task.status) == TaskStatus.QUEUED, col(Task.type).in_(list(set(blocking) - set(held)))),
+        )
+    stmt = select(literal(1)).where(condition).limit(1)
     return (await conn.execute(stmt)).first() is not None
 
 
@@ -607,18 +616,23 @@ class OrphansRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await scan_orphans(session, kinds)
 
-    async def has_active_tasks(self) -> bool:
-        """有任何排队或运行中的任务."""
+    async def has_active_tasks(
+        self, blocking: Collection[TaskType] | None = None, held: Collection[TaskType] = ()
+    ) -> bool:
+        """有任何排队或运行中的任务; (fork) 参数见 ``_active_task_exists``."""
         async with self._session() as session:
-            return await _active_task_exists(session)
+            return await _active_task_exists(session, blocking, held)
 
     async def delete_orphan_facets(
         self,
         kinds: Iterable[FacetKind] = ORPHAN_KINDS,
         *,
         origin: str = "user",
+        blocking: Collection[TaskType] | None = None,  # (fork)
+        held: Collection[TaskType] = (),  # (fork)
     ) -> list[OrphanKindScan]:
-        """单个写事务内: 先确认没有任何排队 / 运行中的任务 (有则 ``OrphanCleanupBusy``), 再重新扫描并删除孤儿
+        """单个写事务内: 先确认没有任何排队 / 运行中的任务 (有则 ``OrphanCleanupBusy``; (fork) 定期清理用 ``blocking`` / ``held``
+        只挡会改分类引用的任务), 再重新扫描并删除孤儿
         (含别名行 / 系列清单关联等附属行); 返回这次事务内扫描到并已删除的结果 (``items`` 即被删的).
         (fork) 删之前记进撤销记录, 放回见修改记录.
 
@@ -626,7 +640,7 @@ class OrphansRepoMixin(RepositoryMixinBase):
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            if await _active_task_exists(session):
+            if await _active_task_exists(session, blocking, held):
                 raise OrphanCleanupBusy
             scans = await scan_orphans(session, kinds)
             async with staged(session) as records:

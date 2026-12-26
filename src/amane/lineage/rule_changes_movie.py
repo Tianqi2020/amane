@@ -148,8 +148,9 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("legacy-identity-marks", "2026-12-26T03:00:00Z", "", "没记理由的旧身份标记 (排除 / 搁置) 一律按现行规则重判: 同一部的去掉标记, 否则换成带理由的新标记"),
     ("image-redo-wait", "2026-12-26T05:44:00Z", "", "只重做图片做过、比完决定保留原图的不再记「等重做图片」: 还挂着这条的片重算结清"),
     ("plot-voided-restore", "2026-12-26T05:44:00Z", "", "打码还原改正后送翻译的文本算原文变了: 库里简介能证明是按作废的还原文本译的, 换成按现在文本译的"),
-    ("edition-cover", "2026-12-26T08:00:00Z", "", "版次与文件不同的片商官网封面 (如特典版影片的普通版大封面): 与现用封面是同一张且明显更大的换上, 来源海报比官网海报小的一并换; 有这样封面的片重做图片"),
     ("identity-marks-cleared", "2026-12-26T08:00:00Z", "", "离线重算采用后的结算: 旧身份标记重判放行 (去掉标记) 的不再当成「标记没改」; 仍挂着「有差异」的片重算一次"),
+    ("rerun-gaps", "2026-12-26T10:00:00Z", "", "重算没对上的几类: 素人百科存了系列页与作品表两页的重新解析时照抓取时合并; 来源重新解析后不再给的值变空照常采用; 两个独立完整演员表一致时撤下单一来源补进的人; 打码还原要问模型的随译文一起自动补算"),
+    ("edition-cover", "2026-12-26T16:00:00Z", "", "版次与文件不同的片商官网封面 (如特典版影片的普通版大封面): 与现用封面是同一张且明显更大的换上, 来源海报比官网海报小的一并换; 有这样封面的片重做图片"),
 )
 # fmt: on
 
@@ -174,6 +175,7 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
     ),
     "PR425-r18rec": ("r18dev_mirror",),
     "official-legacy": ("wayback_official",),
+    "rerun-gaps": ("sougouwiki_film",),
 }
 """影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
 
@@ -195,6 +197,7 @@ MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),
     "PR425-cast2": ("PR425-actor-costars",),  # 出演名单与补取读演员页重解析出的共演、别名
+    "rerun-gaps": ("actor-page-costars",),  # 要读补取回来的演员页共演者
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
@@ -209,6 +212,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "image-redo-wait",
         "plot-voided-restore",
         "edition-cover",
+        "rerun-gaps",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

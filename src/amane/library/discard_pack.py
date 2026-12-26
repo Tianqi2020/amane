@@ -14,9 +14,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..cloud115.parts import part_label
 from .rar import RarError, RarTool, locate_rar, nfc
 
 if TYPE_CHECKING:
@@ -68,6 +70,19 @@ def pack_stems(number: str, variant: str, cds: Sequence[int | None], taken: Coll
     def is_free(stem: str) -> bool:
         return nfc(stem).casefold() not in used
 
+    if any(cd is not None and cd < 0 for cd in cds):  # 特典按 SP 命名, 不能顶着分集号; 其余照旧
+        specials = [f"{base}-{part_label(cd)}" if cd is not None and cd < 0 else None for cd in cds]
+        named = [name for name in specials if name is not None]
+        if len(set(named)) != len(named):  # 几个特典同名: 依次编号
+            numbers = (f"{base}-SP{order}" for order in count(1))
+            free = (stem for stem in numbers if is_free(stem))
+            specials = [next(free) if name is not None else None for name in specials]
+        others = [cd for cd in cds if cd is None or cd >= 0]
+        rest = iter(pack_stems(number, variant, others, taken) if others else [])
+        stems = [name if name is not None else next(rest) for name in specials]
+        if len({nfc(stem).casefold() for stem in stems}) == len(stems) and all(is_free(stem) for stem in stems):
+            return stems
+        return [stem if is_free(stem) else f"{stem}-2" for stem in stems]
     if None not in cds and len(set(cds)) == len(cds):
         stems = [f"{base}-CD{cd}" for cd in cds]
     else:

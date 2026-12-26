@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
+from amane import task_outcome
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.actor_overview import display_overview, overview_source, source_hash, wiki_language
@@ -874,6 +875,40 @@ async def test_altered_names_twice_is_failed_and_not_stored(repo: Repository) ->
     assert row is not None and row.status is OverviewTranslationStatus.FAILED
     assert row.error_kind == "names_altered" and row.translated_text is None
     assert await _shown(repo, actor_id) == NAMES_JA  # 显示原文
+    [retry] = [f for f in res.followups if f.task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE]
+    assert (retry.payload["actor_ids"], retry.payload["retried"], retry.payload["force"]) == ([actor_id], 1, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "retried", "queued"),
+    [
+        (TranslationFailureKind.INVALID_OUTPUT, 0, True),
+        (TranslationFailureKind.NAMES_ALTERED, 2, True),
+        (TranslationFailureKind.NAMES_ALTERED, 3, False),  # 次数用完
+        (TranslationFailureKind.UNREACHABLE, 0, False),  # 服务连不上 / 超时 / 模型不存在不算答得不合格
+        (TranslationFailureKind.TIMEOUT, 0, False),
+        (TranslationFailureKind.MODEL_NOT_FOUND, 0, False),
+    ],
+)
+async def test_unusable_answer_without_an_earlier_translation_is_queued_again(
+    repo: Repository, kind: TranslationFailureKind, retried: int, queued: bool
+) -> None:
+    class Bad(FakeTranslator):
+        async def translate_overview(self, *a: object, **k: object) -> None:
+            record_failure(MetadataField.PLOT, kind)
+
+    actor_id = await _actor(repo, "Unusable", JA)
+    payload = ActorOverviewTranslatePayload(actor_ids=[actor_id], force=bool(retried), retried=retried)
+
+    res = await _run(repo, Bad(), payload)
+    judged = task_outcome.apply(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload.model_dump(mode="json"), res)
+
+    assert judged.success is False and judged.keep_followups  # 一条也没译成判失败, 后继照建
+    retries = [f for f in judged.followups if f.task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE]
+    assert len(retries) == int(queued)
+    if queued:
+        assert judged.retry is not None and not judged.retry.network  # 不再另排一份整任务自动重试
 
 
 @pytest.mark.asyncio

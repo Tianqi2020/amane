@@ -168,6 +168,9 @@ class ScrapePayload(BaseModel):
     parts: set[ScrapePart] = Field(default_factory=set, exclude_if=lambda v: not v)  # (fork)
     """只重做这几块 (``ScrapePart``); 空 = 整部, 不序列化, 旧载荷照常加载. 非空时除 ``only_sites`` 点名的站外都不请求来源站 (快照里没有的当没取到),
     不在范围内的字段保持库里现值 (``upsert_metadata(keep_fields=)``), 范围外的步骤 (翻译 / 图片 / 旧 NFO 导入) 不做."""
+    refetch_images: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 用户手动要求重取图片 (只重取图片、重做失败项): 之前没下到 / 没采用的网址现在就取, 不等退避 (``media/fetch_backoff.py``).
+    程序自己排的重试不带它. 默认关, 不序列化."""
     offline: bool = Field(default=False, exclude_if=lambda v: not v)
     """离线刮削 (采用离线重算的结果用, ``POST /api/recompute/adopt``): 所有站只用来源库里的当前快照 (同离线重算), 不请求、不调兜底站,
     模型闸门不放行 (只复用译文缓存与留存的答复); 其余与普通刮削一样**正常写库**与写第二层. 需要模型才能算出的字段会让这次刮削失败、什么也不写
@@ -999,7 +1002,7 @@ class RecomputePayload(BaseModel):
     )
     fields: list[Literal["actors", "tags", "studio", "dates", "translation", "rating"]] = Field(
         default_factory=list,
-        description="只重算这些字段组有值的影片 (演员 / 标签 / 片商与发行商 / 发行日期 / 上次因没开模型而没法翻译的 / 综合评分), 多选取并集; 空 = 不按字段缩小. 与 scope 取交集, 比对仍是整片",
+        description="只重算这些字段组有值的影片 (演员 / 标签 / 片商与发行商 / 发行日期 / 上次因没开模型而没法翻译或做打码还原裁决的 / 综合评分), 多选取并集; 空 = 不按字段缩小. 与 scope 取交集, 比对仍是整片",
     )
     sites: list[str] = Field(
         default_factory=list,
@@ -2867,6 +2870,8 @@ class Cloud115ApplyPayload(BaseModel):
     until_done: bool = False
     """不受每次步数上限约束, 一直做到清单做完."""
     undo_batch: int | None = None
+    archive_mode: str | None = None
+    """提交时的归档方式; 执行时和设置不一致 (含没记) 就不执行. 撤销不看它."""
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -2892,6 +2897,7 @@ class Cloud115ApplyResult(BaseModel):
     steps: int = 0
     deleted: int = 0
     moved: int = 0
+    copied: int = 0
     renamed: int = 0
     dirs_created: int = 0
     dirs_removed: int = 0

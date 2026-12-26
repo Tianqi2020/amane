@@ -22,6 +22,7 @@ from ..net.surfshark_city import surfshark_city
 from .api import LoginLost
 from .budget import SpaceBudget
 from .cloud_download.api import WebCloudDownload
+from .guard import GuardedApi
 from .password_login import has_credentials, relogin
 from .session_store import load_session
 from .transfer.api import TransferApi
@@ -189,9 +190,11 @@ class ConnectionHub:
         hot: Callable[[], HotSettings],
         data_dir: Path,
         *,
+        repo: Repository,
         catalog: NodeCatalog | None = None,
         connect: Connect = connect_web,
     ) -> None:
+        self._repo = repo
         self._hot = hot
         self._data_dir = data_dir
         self._catalog = catalog or NodeCatalog(data_dir / "surfshark" / "servers.json")
@@ -260,6 +263,7 @@ class ConnectionHub:
             line = await stack.enter_async_context(self.line())
             connection = self._connect(session, hot.cloud115, self._data_dir, line.url if line is not None else None)
             stack.push_async_callback(connection.close)
+            connection.api = GuardedApi(connection.api, self._repo, lambda: self._hot().cloud115)  # 所有写请求过闸
             return _Open(connection, line, connection_settings(hot), stack.pop_all())
 
     async def _give_back(self, current: _Open) -> None:

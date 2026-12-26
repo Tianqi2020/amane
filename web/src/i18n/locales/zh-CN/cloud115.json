@@ -129,6 +129,7 @@
     "throttled": "115 拒绝了请求 (风控或太频繁), 过一段时间再接着做",
     "unreachable": "连不上 115",
     "too_many_rejected": "连续多项被 115 拒绝",
+    "outside_archive": "想动归档外的东西, 已停",
     "limit": "到了每次步数上限",
     "paused": "已暂停",
     "abandoned": "已中止"
@@ -159,6 +160,13 @@
     "goScan": "去盘点",
     "stale": "清单按最近一次盘点计算. 执行时逐个核对 115 上的现状, 变了的跳过",
     "inPlace": "{{count}} 个视频和压缩包已在归档位置",
+    "copied": "{{count}} 个文件已经复制过",
+    "unreturned": "{{count}} 个文件的原件现在只在归档里: 先复制回原文件夹",
+    "restorePaused": "其中 {{count}} 个是暂停处理的影片, 不复制回去",
+    "restoreHeld": "其中 {{count}} 个标了不整理, 不复制回去",
+    "keptNote": "归档方式是「复制」: 归档文件夹以外的东西不删除, 也不复制它",
+    "copyNote": "复制到「{{root}}」, 归档文件夹以外的原文件不动",
+    "restoreNote": "「复制回原文件夹」: 复制回原来的文件夹, Amane 里那份留着",
     "paused": "{{count}} 个文件属于暂停处理的影片, 不动",
     "setSources": "去定来源",
     "empty": "这一类没有要处理的",
@@ -170,6 +178,8 @@
       "organize_unverified": "归档: 未核实",
       "review": "放到「待审核」",
       "approved": "审核通过",
+      "number_packs": "补版本号",
+      "restore_originals": "复制回原文件夹",
       "blocked": "位置被占"
     },
     "viewHint": {
@@ -180,7 +190,14 @@
       "organize_unverified": "内容没核实过的片: 移到「{{root}}」下的「未核实」文件夹, 按番号分开, 保留原文件名",
       "review": "来源可信、但看不出来源的片, 和登记表里标明要审核的来源: 先移到「{{root}}」下的「待审核」文件夹, 里面与原来的文件夹结构、文件名一样. 不删除任何文件",
       "approved": "在 115 上看过「待审核」里的片以后执行: 把里面的全部移到归档位置. 不想归档的先在「文件」页标「不整理」",
-      "blocked": "归档位置已有同名的别的文件, 不动"
+      "number_packs": "归档里还没带版本号的转码包: 原地改名, 文件名补上 v00, 文件夹不变. 不移动、不删除任何文件",
+      "restore_originals": "以前整理时移进「{{root}}」、原位置现在空着的文件: 复制回原来的文件夹 (文件夹没了就补建), 归档里那份留着",
+      "blocked": "归档位置已有同名的别的文件, 不动",
+      "organize_library_copy": "来源可信、片库里有的片: 复制到「{{root}}/分组/系列名或番号前缀/番号/来源」, 原文件不动. 名字里没有番号的在前面补上",
+      "organize_other_copy": "来源可信、片库里没有的片: 复制到「{{root}}/分组/系列名或番号前缀/番号/来源」, 原文件不动. 名字里没有番号的在前面补上",
+      "organize_unverified_copy": "内容没核实过的片: 复制到「{{root}}」下的「未核实」文件夹, 按番号分开, 保留原文件名, 原文件不动",
+      "review_copy": "来源可信、但看不出来源的片, 和登记表里标明要审核的来源: 先复制到「{{root}}」下的「待审核」文件夹, 里面与原来的文件夹结构、文件名一样, 原文件不动",
+      "approved_copy": "在 115 上看过「待审核」里的片以后执行: 把里面的全部移到归档位置 (动的是归档里那份, 原文件不动). 不想归档的先在「文件」页标「不整理」"
     },
     "reason": {
       "junk_extension": "扩展名 {{value}}",
@@ -188,6 +205,9 @@
       "identical": "留下 {{path}}",
       "in_pack": "已经在包 {{path}} 里",
       "organize": "移到 {{path}}",
+      "rename": "改名为 {{path}}",
+      "copy": "复制到 {{path}}",
+      "kept": "不复制",
       "occupied": "已有 {{path}}"
     },
     "file": "文件",
@@ -278,6 +298,7 @@
       "no_line": "停下了: 专用线路连不通",
       "bad_folder": "停下了: 临时文件夹不能用",
       "holds_unknown": "停下了: 不知道哪些影片暂停处理",
+      "outside_archive": "停下了: 想动归档外的东西",
       "cloud_full": "停下了: 115 空间不够",
       "disk_full": "停下了: 本机硬盘空间不够",
       "failed": "停下了: 程序出错, 详见日志"
@@ -344,7 +365,8 @@
     "durationUnknown": {
       "unreadable": "读不出时长, 没有核对",
       "parts": "分集没齐或查不到标称片长, 时长没有核对",
-      "noLength": "片库和本机 r18.dev 数据里没有这部片的片长, 时长没有核对"
+      "noLength": "片库和本机 r18.dev 数据里没有这部片的片长, 时长没有核对",
+      "special": "特典不核对片长"
     },
     "selectPage": "选中这一页",
     "select": "选中 {{name}}",
@@ -375,6 +397,7 @@
     "undo": "撤销",
     "undoTitle": "撤销这一批",
     "undoConfirm": "倒序把这一批的每一步做回去: 删掉的从 115 回收站还原, 移动和改名退回原处. 回收站里已清空的还原不了",
+    "undoConfirmCopy": "倒序把这一批的每一步做回去: 复制出来的删到 115 回收站, 改名和移动退回原处. 原来的文件本来就没动过",
     "details": "明细",
     "detailsTitle": "{{time}} 的整理",
     "reasonCount": "{{name}} {{count}}",
@@ -386,6 +409,8 @@
       "organize_unverified": "归档 (未核实)",
       "review": "放到「待审核」",
       "approved": "审核通过后归档",
+      "number_packs": "补版本号",
+      "restore_originals": "复制回原文件夹",
       "organize": "新建归档文件夹",
       "empty_dir": "变空的文件夹",
       "repack": "重新打包后换包",
@@ -396,7 +421,8 @@
       "mkdir": "新建文件夹",
       "move": "移动",
       "rename": "改名",
-      "delete": "删除"
+      "delete": "删除",
+      "copy": "复制"
     },
     "status": {
       "pending": "未确认",
@@ -437,6 +463,7 @@
     "restored": "还原 {{count}} 个",
     "deleted": "删到回收站 {{count}} 个",
     "moved": "移动 {{count}} 个",
+    "copied": "复制 {{count}} 个",
     "renamed": "改名 {{count}} 个",
     "dirsCreated": "新建文件夹 {{count}} 个",
     "dirsRemoved": "清掉空文件夹 {{count}} 个",

@@ -62,3 +62,21 @@ async def test_redo_failed_items_never_organizes(client: AsyncClient, app: FastA
     assert created is not None and created.payload == {**first.retry.payload, "reorganize": False}
     again = await handler.handle(NfoFieldSyncPayload.model_validate(created.payload))
     assert again.followups == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_redo_of_missing_images_fetches_them_now(client: AsyncClient, app: FastAPI) -> None:
+    """用户点「重做失败项」重做图片: 不等再试间隔."""
+    runtime = app.state.runtime
+    runtime.worker.retire()
+    await runtime.worker.wait_stopped()
+    task = await runtime.repo.create_task(TaskType.SCRAPE, {"number": "RDI-001"})
+    assert await runtime.repo.claim_next_task() is not None
+    only = {"number": "RDI-001", "parts": ["images"], "no_organize": True}
+    await runtime.repo.complete_task_with_followups(task.id, {RESULT_REDO_KEY: only}, [])
+
+    response = await client.post(f"tasks/{task.id}/redo-failed")
+
+    assert response.status_code == 202, response.text
+    created = await runtime.repo.get_task(response.json()["id"])
+    assert created is not None and created.payload == {**only, "refetch_images": True}

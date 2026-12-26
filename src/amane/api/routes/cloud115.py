@@ -24,6 +24,7 @@ from ...cloud115.api import (
 )
 from ...cloud115.classify import Cloud115Category, JunkRule, match_key
 from ...cloud115.holds import HoldsUnavailable
+from ...cloud115.jobs.copies import one_of_each
 from ...cloud115.password_login import has_credentials, password_login, send_sms, sms_login
 from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate
 from ...cloud115.scan import list_all
@@ -190,8 +191,9 @@ async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
     latest = await repo.cloud115_latest_scan()
     finished = await repo.cloud115_latest_scan(finished=True)
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.CLOUD115_SCAN, TaskType.CLOUD115_APPLY])
-    totals = await repo.cloud115_category_totals()
-    video_keys = await repo.cloud115_keys(Cloud115Category.VIDEO.value)
+    once = Scope.from_config(cfg).archive if cfg.archive_mode == "copy" else None
+    totals = await repo.cloud115_category_totals(once_under=once)
+    video_keys = await repo.cloud115_keys(Cloud115Category.VIDEO.value, once_under=once)
     packed_keys = await repo.cloud115_keys(Cloud115Category.ARCHIVE.value)
     unrecognized = video_keys.pop(None, 0)
     films = await repo.cloud115_library_films()
@@ -497,7 +499,11 @@ async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: Confi
     latest = await repo.cloud115_latest_scan()
     if latest is None or not latest.completed:
         raise HTTPException(status_code=409, detail="盘点还没做完: 先把盘点做完再整理")
-    payload = Cloud115ApplyPayload(kinds=list(dict.fromkeys(req.kinds)), until_done=req.until_done)
+    payload = Cloud115ApplyPayload(
+        kinds=list(dict.fromkeys(req.kinds)),
+        until_done=req.until_done,
+        archive_mode=config.hot.cloud115.archive_mode,
+    )
     return await submit(repo, config, TaskType.CLOUD115_APPLY, payload)
 
 
@@ -630,6 +636,7 @@ def _delete_item(step: DeleteStep, lookup: _Lookup) -> Cloud115PlanItem:
             file=_item(step.file, lookup),
             reason=Cloud115PlanReason.IN_PACK if step.in_pack else Cloud115PlanReason.IDENTICAL,
             keeper_path=step.keeper.path,
+            kept=step.kept,
         )
     # 垃圾都是同一套规则分出来的 (规则变了会先重分类), 不会没有命中
     hit = step.junk
@@ -637,6 +644,7 @@ def _delete_item(step: DeleteStep, lookup: _Lookup) -> Cloud115PlanItem:
         file=_item(step.file, lookup),
         reason=_JUNK_REASON[hit.rule] if hit is not None else Cloud115PlanReason.JUNK_EXTENSION,
         rule_value=hit.value if hit is not None else None,
+        kept=step.kept,
     )
 
 
@@ -653,11 +661,12 @@ def _plan_items(
         ], len(plan.blocked)
     kind = Cloud115PlanKind(view.value)
     steps = [step for step in [*plan.deletes, *plan.moves] if step.kind is kind]
+    reason = Cloud115PlanReason.RENAME if kind is Cloud115PlanKind.NUMBER_PACKS else Cloud115PlanReason.ORGANIZE
     return [
         _delete_item(step, lookup)
         if isinstance(step, DeleteStep)
         else Cloud115PlanItem(
-            file=_item(step.file, lookup), reason=Cloud115PlanReason.ORGANIZE, target_path=step.target_path
+            file=_item(step.file, lookup), reason=reason, target_path=step.target_path, copy_only=step.copy
         )
         for step in steps[offset : offset + limit]
     ], len(steps)
@@ -685,11 +694,16 @@ async def cloud115_plan(
         return Cloud115PlanPreview(ready=True, unavailable=str(exc), counts={}, sizes={}, view=view, items=[], total=0)
     counts = plan.counts()
     sizes = {kind.value: 0 for kind in Cloud115PlanKind}
-    for step in [*plan.deletes, *plan.moves]:
+    for step in [*(s for s in plan.deletes if not s.kept), *plan.moves]:
         sizes[step.kind.value] += step.file.size
-    counts.update(blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused)
+    kept = sum(step.kept for step in plan.deletes)
+    counts.update(blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused, copied=plan.copied, kept=kept)
+    counts.update(unreturned=plan.unreturned, restore_paused=plan.restore_paused, restore_held=plan.restore_held)
     items, total = _plan_items(plan, view, lookup, offset, limit)
-    return Cloud115PlanPreview(ready=True, counts=counts, sizes=sizes, view=view, items=items, total=total)
+    copying = cfg.archive_mode == "copy"
+    return Cloud115PlanPreview(
+        ready=True, counts=counts, sizes=sizes, view=view, items=items, total=total, copying=copying
+    )
 
 
 @router.get("/sources")
@@ -745,6 +759,7 @@ async def cloud115_movie(metadata_id: int, repo: RepoDep, config: ConfigDep) -> 
         raise HTTPException(status_code=404, detail="没有这部影片")
     scanned = await repo.cloud115_latest_scan(finished=True) is not None
     rows = await repo.cloud115_for_keys([match_key(number)])
+    rows = one_of_each(rows, Scope.from_config(config.hot.cloud115))
     lookup = await _lookup(repo, config, rows)
     files = [_item(row, lookup) for row in rows]
     return Cloud115MovieOriginals(
@@ -771,7 +786,7 @@ async def cloud115_originals(
     return [
         Cloud115NumberOriginals(
             number=number,
-            files=sorted((_item(row, lookup) for row in films[key]), key=_trust),
+            files=sorted((_item(row, lookup) for row in one_of_each(films[key], lookup.scope)), key=_trust),
         )
         for number, key in keys.items()
         if key in films

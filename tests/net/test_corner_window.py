@@ -501,6 +501,19 @@ async def test_pool_tries_solver_before_opening_corner_window() -> None:
 
 
 @pytest.mark.asyncio
+async def test_pool_solver_only_never_enters_corner_window() -> None:
+    launcher = _Launcher()
+    extra = _ChainBackend(("<html>patchright</html>", None))
+    corner = _backend(launcher)
+    assert await _fetch(corner) == (OK_HTML, None)  # 手里已有凭证: solver_only 也不用它
+    pool, solver = _pool(corner, solver=_ChainBackend(SOLVER_BLOCKED), extra=extra, extra_first=True)
+    opened = len(launcher.calls)
+
+    assert await pool.get_page(URL, scope="javlibrary", solver_only=True) == SOLVER_BLOCKED
+    assert (solver.calls, extra.calls, len(launcher.calls)) == (1, 0, opened)
+
+
+@pytest.mark.asyncio
 async def test_pool_opens_corner_window_only_after_solver_fails() -> None:
     launcher = _Launcher()
     corner = _backend(launcher)

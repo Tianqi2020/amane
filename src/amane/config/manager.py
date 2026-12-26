@@ -1031,6 +1031,8 @@ class SiteConfig(SettingsModel):
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
+    # (fork) xslist 只经过盾服务 (solver) 取页, 不退回本机浏览器 (与 javlibrary 一样连同一个服务): 同时一个请求、约每 5 秒一次.
+    SiteName.XSLIST: {"rate_limit": 0.2, "max_concurrency": 1, "browser_backend": [BrowserBackendName.SOLVER]},
     # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
     # (fork) 代理池里有可用出口时改走池, 每个出口 (公网 IP) 各按 0.25 req/s 算一份 (见 ``config/proxy_exits.py::SITE_FIELD_FILL_MISSING``); 池为空则仍直连.
     SiteName.WAYBACK_DMM: {
@@ -1109,8 +1111,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 _SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
-    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV}
-)  # (fork) HMV 来源
+    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST}
+)  # (fork) HMV 来源; xslist 只走过盾服务
 """已有设置条目缺某键时, 这些站点用 ``_SITE_CONFIG_DEFAULTS`` 补上, 而不是退回 ``SiteConfig`` 的类默认值.
 
 保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);
@@ -3466,9 +3468,9 @@ class MediaServerConfig(SettingsModel):
 LEGACY_SEEN_PROFILE_SITES: list[str] = [
     str(s)
     for s in default_profile_sites(ACTOR_PROFILE_SITES)
-    if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA, SiteName.DMM, SiteName.TMDB)
+    if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA, SiteName.DMM, SiteName.TMDB, SiteName.XSLIST)
 ]
-"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata`` / ``dmm`` / ``tmdb``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
+"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata`` / ``dmm`` / ``tmdb`` / ``xslist``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
 
 BirthdayTier = Literal["official", "personal", "agency", "dmm_profile", "high", "low", "wiki"]
 """生日来源档次名, 由高到低 (顺序与说明见 ``aggregate.actor_identity.BIRTHDAY_TIER_NAMES``)."""
@@ -3538,6 +3540,7 @@ DEFAULT_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
     "avwiki_perfect": "low",
     "sougouwiki": "low",
     "theporndb": "low",
+    "xslist": "low",
     # 5 Wikipedia / Wikidata (最低)
     "wikipedia": "wiki",
     "wikidata": "wiki",
@@ -4622,6 +4625,14 @@ class Cloud115Config(SettingsModel):
         max_length=80,
         description=(
             "Amane 在 115 上的顶层文件夹 (建在根目录下), 整理好的片都放在里面: 先按下面的分组, 再一部片一个文件夹"
+        ),
+    )
+    archive_mode: Literal["copy", "move"] = Field(
+        default="copy",
+        description=(
+            "归档时怎么处理归档文件夹以外的原文件. copy = 复制到归档位置 (默认): 原文件夹里的东西一个都不移动、改名、删除、新建, "
+            "两份都占 115 的空间. move = 移过去, 原位置不留. 从 copy 改回 move 以后, 复制过的原文件会列进「完全相同的副本」, "
+            "删不删由你决定"
         ),
     )
     trusted_paths: list[str] = Field(

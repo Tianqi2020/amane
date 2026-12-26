@@ -8,7 +8,8 @@
 """
 
 from collections.abc import Collection, Mapping
-from typing import Any
+from types import MappingProxyType
+from typing import Any, cast
 
 from sqlalchemy import and_
 from sqlalchemy.orm import aliased
@@ -16,6 +17,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...utils.name_key import match_key
+from .. import rules_cache
 from ..facet_rules import RuleEntry, RuleRow, RulesByKind, rules_from_rows
 from ..models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin
 
@@ -65,25 +67,30 @@ def with_key_matches(
 
 async def manual_rules_by_key(
     session: AsyncSession, kinds: Collection[FacetKind]
-) -> dict[FacetKind, dict[str, RuleEntry]]:
-    """这些分类里人手建的合并规则, 按比对键; alias 目标被 block 的照 ``rules_from_rows`` 收敛成 block, 不进."""
+) -> Mapping[FacetKind, Mapping[str, RuleEntry]]:
+    """这些分类里人手建的合并规则, 按比对键; alias 目标被 block 的照 ``rules_from_rows`` 收敛成 block, 不进. 返回值只读."""
     wanted = [kind for kind in kinds if kind in KEY_MATCH_KINDS]
     if not wanted:
         return {}
+    by_kind = await rules_cache.cached_read(session, "manual_by_key", _read_manual_by_key)
+    return {kind: by_kind[kind] for kind in wanted if kind in by_kind}
+
+
+async def _read_manual_by_key(session: AsyncSession) -> Mapping[FacetKind, Mapping[str, RuleEntry]]:
     target = aliased(FacetRule)
-    stmt = (
-        select(FacetRule, col(target.action).label("target_action"))
+    stmt = (  # 只取要用的列, 不建 ORM 对象
+        select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.action), col(FacetRule.target_name))
+        .add_columns(col(target.action))
         .outerjoin(
             target,
             and_(col(target.kind) == col(FacetRule.kind), col(target.source_name) == col(FacetRule.target_name)),
         )
-        .where(col(FacetRule.origin) == FacetRuleOrigin.MANUAL, col(FacetRule.kind).in_(wanted))
+        .where(col(FacetRule.origin) == FacetRuleOrigin.MANUAL, col(FacetRule.kind).in_(KEY_MATCH_KINDS))
     )
-    rows: list[RuleRow] = [
-        (rule.kind, rule.source_name, rule.action, rule.target_name, target_action)
-        for rule, target_action in (await session.exec(stmt)).all()
-    ]
-    return {kind: entries_by_key(rules) for kind, rules in rules_from_rows(rows).items() if rules}
+    rows: list[RuleRow] = [tuple(row) for row in (await session.exec(cast("Any", stmt))).all()]
+    return MappingProxyType(
+        {kind: MappingProxyType(entries_by_key(rules)) for kind, rules in rules_from_rows(rows).items() if rules}
+    )
 
 
 async def add_manual_key_rules(

@@ -374,3 +374,15 @@ async def test_a_decode_of_an_mp4_with_chapters_and_subtitles_is_quiet(tools: To
     """``film`` 同时有章节和 mov_text 字幕: ffmpeg 9.1 不带 ``-ignore_chapters`` 时报章节的告警."""
     _, said = await run_tool(decode(tools, film, hardware_decode=False, mp4=True))
     assert said == ""
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_stale_plan_does_not_drop_the_version_number(repo: Repository, tmp_path: Path) -> None:
+    source = tmp_path / "a.mp4"
+    source.write_bytes(b"x")
+    job = await _job(repo, source)
+    job = await repo.change_transcode_job(job.id or 0, output_sha1="AB")
+    stale = dict(job.plan)
+    assert await repo.transcode_generation(job.id or 0) == 1
+    job = await repo.change_transcode_job(job.id or 0, plan=stale)
+    assert job.plan["generations"] == {"AB": 1}

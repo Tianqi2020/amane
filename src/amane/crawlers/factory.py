@@ -125,7 +125,12 @@ class CrawlerFactory:
             site_config = self._site_configs.get(name)
             profile = cls.profile()
             client = self._http.for_source(
-                name, site_config, _profile_urls(cls), profile.login_probe, needs_browser=profile.needs_browser
+                name,
+                site_config,
+                _profile_urls(cls),
+                profile.login_probe,
+                needs_browser=profile.needs_browser,
+                solver_only=profile.solver_only,
             )
             # R18DevCrawler 额外注入只读 DB.
             if cls is R18DevCrawler:
@@ -214,7 +219,12 @@ class CrawlerFactory:
         # 年龄确认 / 登录 cookie 的处理都复用 HttpClient, 演员路径不另写一套.
         profile = cls.profile()
         client = self._http.for_source(
-            name, site_config, _profile_urls(cls), profile.login_probe, needs_browser=profile.needs_browser
+            name,
+            site_config,
+            _profile_urls(cls),
+            profile.login_probe,
+            needs_browser=profile.needs_browser,
+            solver_only=profile.solver_only,
         )
         if cls is GFriendsActorCrawler:
             instance: ActorCrawler = GFriendsActorCrawler(
