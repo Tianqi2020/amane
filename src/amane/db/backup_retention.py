@@ -87,6 +87,7 @@ from .backup_state import (
     PINS_FILE,
     STATE_FILES,
     VERIFIED_FILE,
+    PinMark,
     State,
     declared_removals,
     ensure_state,
@@ -98,6 +99,7 @@ from .backup_state import (
     pin_marker_path,
     save_state,
     sync_pin_markers,
+    write_pin_marker,
 )
 from .removal_log import recorded_removals
 
@@ -808,6 +810,8 @@ def _record_moves(data_dir: Path, followed: _Followed, state: State) -> None:
                                    "from": old, "file": new})  # fmt: skip
             if (seal := state.sealed.get(new)) is not None:
                 write_marker(data_dir / new, seal)
+            if (pin := state.pins.get(new)) is not None:  # 先把标记放到新位置, 再去掉原处的
+                write_pin_marker(data_dir / new, PinMark(pin, state.prints.get(new)))
             if _regular(data_dir / old) is None:  # 跟着改过去了, 原处的标记不用了
                 if old not in state.sealed:
                     marker_path(data_dir / old).unlink(missing_ok=True)
