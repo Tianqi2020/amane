@@ -180,6 +180,8 @@ async def test_plan(client: AsyncClient, repo: Repository) -> None:
 async def test_plan_keeps_what_is_not_copied_apart(client: AsyncClient, repo: Repository) -> None:
     """复制归档方式: 归档外的垃圾只是不复制, 按「结果」排时不和真要删的混在一起."""
     fake = FakeCloud115()
+    fake.add("/Amane/x/ABC-002.mp4", size=20, sha1="A2")  # 只清影片文件夹里的垃圾
+    fake.add("/片/a/ABC-001.mp4", size=10, sha1="A1")
     fake.add("/Amane/x/c.xyz", size=1)
     fake.add("/Amane/x/d.url", size=2)
     fake.add("/片/a/a.url", size=3)
