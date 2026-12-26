@@ -735,6 +735,7 @@ class AppRuntime:
                 lambda: self.worker.is_paused,
                 get_crawlers=lambda: self.factory,
                 unavailable_sites=self._unavailable_sites,
+                get_images=lambda: (self.resource_store, self.web_client),
             )
         self.actor_retry.start()
 
