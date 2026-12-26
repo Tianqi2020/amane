@@ -30,6 +30,7 @@ from ...library.pack_locate import PackNotFound, locate_pack, recorded_name
 from ...library.rar import RarError
 from ...media.packs import PackJob, pack_files, pack_sums, unpack
 from ...media.video_probe import media_report, probe_video_size
+from ..parts import special_of
 from ..repack.inspect import DurationRule
 from ..versions import Versions
 from .records import JobDropped, JobFile, JobTrouble, JobWaits, ensure_free, plan_of
@@ -71,7 +72,11 @@ class _Parcel:
 
     @property
     def cd(self) -> int | None:
-        found = _DISC.search(Path(recorded_name(self.archive.archive_path)).stem)
+        stem = Path(recorded_name(self.archive.archive_path)).stem
+        special = special_of(stem)
+        if special is not None:
+            return special
+        found = _DISC.search(stem)
         return int(found[1]) if found else None
 
 

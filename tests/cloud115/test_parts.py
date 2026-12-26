@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
 
 from amane.cloud115.classify import Classifier, derive
+from amane.cloud115.jobs.local import film_files
 from amane.cloud115.parts import Named, folder_parts, part_label
 from amane.cloud115.repack.originals import pack_name
 from amane.cloud115.scan import Scanner
@@ -17,6 +19,8 @@ from amane.parsing.file_info import parse_file_info
 from .fake import FakeCloud115
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
 
 _SP = -100
@@ -91,3 +95,22 @@ async def test_index_follows_the_folder(repo: Repository) -> None:
         lambda row, folders: derive(classifier, row.name, row.size, is_dir=row.is_dir, folders=folders), "别的指纹"
     )
     assert sorted(row.cd or 0 for row in await repo.cloud115_files()) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("name", "cd", "expected"),
+    [
+        ("NSPS-666_1.mp4", 1, "NSPS-666-CD1.mp4"),
+        ("OYCVR-025B.mp4", 2, "OYCVR-025-CD2.mp4"),
+        ("FC2-1261799_SP.mp4", _SP, "FC2-1261799-SP.mp4"),
+        ("ABC-123-cd2.mp4", 2, "ABC-123-cd2.mp4"),
+        ("ABC-123.mp4", None, "ABC-123.mp4"),
+    ],
+)
+def test_fetched_parts_get_names_the_library_reads(tmp_path: Path, name: str, cd: int | None, expected: str) -> None:
+    (tmp_path / name).write_bytes(b"x")
+    number = parse_file_info(text=name.rsplit(".", 1)[0]).number
+    assert number is not None
+    classifier = Classifier.from_config(Cloud115Config())
+    placed = film_files(tmp_path, number, cd, classifier, threading.Event())
+    assert [str(item.name) for item in placed] == [expected]
