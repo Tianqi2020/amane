@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 
 from ..aggregate.special_edition import is_compilation
-from ..crawlers.series_kinds import has_compilation_keyword
+from ..crawlers.series_kinds import has_compilation_keyword, is_bonus_disc_pack
 from ..utils.name_key import match_key
 from .avbase import AvbaseWork, WorkRef, pick_work
 from .infer import SeriesIndex
@@ -29,8 +29,8 @@ RECUT_RATIO = 0.75
 NEAR_DAYS = 60
 """短片与本片几乎同时上架时日期分不出先后: 晚于本片不超过这么多天的, 按同一对品番的多数定方向."""
 
-RULES_VERSION = "3"
-"""判定规则有改动、已有结果要重算时增加. (fork) 3: 装上后即跑一次, 给系列清单补日文标题."""
+RULES_VERSION = "4"
+"""判定规则有改动、已有结果要重算时增加. (fork) 4: 装上后即跑一次, 给系列清单补日文标题."""
 
 
 def signature_with_rules(signature: str) -> str:
@@ -294,6 +294,7 @@ def judge(
         if link.compilation_id is not None and link.compilation_id not in kinds and not is_tentative(link):
             kinds[link.compilation_id] = CompilationKind.SELECTION
     _drop_refused(kinds, links.values(), library)
+    _drop_bonus_packs(kinds, links.values(), library)
     ordered = sorted(
         (
             replace(link, compilation_kind=kinds.get(link.compilation_id)) if link.compilation_id is not None else link
@@ -320,6 +321,14 @@ def _drop_refused(kinds: dict[int, CompilationKind], links: Iterable[Link], libr
             refused[link.compilation_id] = refused.get(link.compilation_id, True) and against
     for film in library.films:
         if refused.get(film.id) and not is_compilation(film.title, film.runtime):
+            kinds.pop(film.id, None)
+
+
+def _drop_bonus_packs(kinds: dict[int, CompilationKind], links: Iterable[Link], library: _Library) -> None:
+    """附赠总集编碟的两碟装是普通片: 不记成合集 (查实的收录关系照留). 用户手动确认过收录的除外."""
+    kept = {link.compilation_id for link in links if LinkBasis.USER in link.bases and not link.removed}
+    for film in library.films:
+        if film.id not in kept and is_bonus_disc_pack(film.title):
             kinds.pop(film.id, None)
 
 

@@ -14,11 +14,13 @@ from ..aggregate.engine import ARCHIVE_RESCUE_SITES
 from ..aggregate.identity import is_legacy_mark
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.models import FilmActor, MediaMetadata
-from ..enums import ActorGender
+from ..enums import ActorGender, MetadataField
 from ..lineage.recompute import RESULTS
-from ..lineage.store import VALUES
+from ..lineage.store import TRANSLATIONS, VALUES
+from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from .conflict_rules import load_actor_identity
+from .translate_terms import film_terms
 
 if TYPE_CHECKING:
     from ..db.models import Metadata
@@ -126,14 +128,65 @@ async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
-async def _stuck_identity_marks(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行重算结果因「快照身份标记仍没改」挂着「有差异」的片 (``recompute_settle.unresolved_reasons`` 写的备注)."""
+async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
+    """现行重算结果是「有差异」且备注里有 ``note`` 的片."""
     conn = await lineage.connection()
+    async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (RESULTS,)) as cursor:
+        if await cursor.fetchone() is None:
+            return set()
     async with conn.execute(
-        f"SELECT DISTINCT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND status = 'differs' "
-        "AND instr(note, '快照身份标记仍没改') > 0"
+        f"SELECT metadata_id FROM {RESULTS} WHERE superseded_at IS NULL AND status = 'differs' AND instr(note, ?) > 0",
+        (note,),
     ) as cursor:
         return {int(metadata_id) for (metadata_id,) in await cursor.fetchall()}
+
+
+async def _stuck_identity_marks(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行重算结果因「快照身份标记仍没改」挂着「有差异」的片 (``recompute_settle.unresolved_reasons`` 写的备注)."""
+    return await _noted_results(lineage, "快照身份标记仍没改") & set(await repo.live_metadata_ids())
+
+
+async def _image_waiting(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行重算结果还记着「等重做图片」的片."""
+    return await _noted_results(lineage, "等重做图片") & set(await repo.live_metadata_ids())
+
+
+async def _voided_plot_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """库里简介能证明是按作废的打码还原文本译的片 (同 ``ScrapeHandler._keep_existing_plot`` 的判法).
+
+    启动时跑: 先只比还原文本变没变, 变了的才读译文记录与别名."""
+    voided = await repo.list_voided_unmask(MetadataField.PLOT)
+    current = await repo.current_unmask_restored(MetadataField.PLOT)
+    live = set(await repo.live_metadata_ids())
+    found: set[int] = set()
+    for metadata_id, olds in voided.items():
+        now = current.get(metadata_id)
+        if metadata_id not in live or (now is not None and all(old == now for old in olds)):
+            continue
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None or not meta.plot:
+            continue
+        text = now
+        if text is None:
+            source = (meta.field_sources or {}).get(str(MetadataField.PLOT), "").split(",")[0]
+            text = ((meta.raw or {}).get(source) or {}).get("plot")
+        if not text or all(old == text for old in olds):
+            continue
+        rows = await lineage.rows(TRANSLATIONS, {"number": meta.number, "variant": meta.variant or ""})
+        outputs = {
+            str(row["input_sha256"]): str(row["output"] or "")
+            for row in rows
+            if row["field"] == str(MetadataField.PLOT)
+        }
+        if not outputs:
+            continue
+        actors = await repo.get_actors_by_names(meta.actors)
+        others = await repo.get_actor_aliases_map([a.id for a in actors if a.id is not None])
+        aliases = [name for names in others.values() for name in names]
+        required, optional, _ = film_terms(meta.actors, meta.directors, aliases, [], text)
+        if made_from_voided_text(meta.plot, text, olds, outputs, required, optional):
+            found.add(metadata_id)
+    return found
 
 
 async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
@@ -151,6 +204,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "duga-compare": _duga_compared,
     "legacy-identity-marks": _legacy_marked_films,
     "identity-marks-cleared": _stuck_identity_marks,
+    "image-redo-wait": _image_waiting,
+    "plot-voided-restore": _voided_plot_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,

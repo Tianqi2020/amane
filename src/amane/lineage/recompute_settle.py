@@ -131,8 +131,12 @@ async def settle_adopted(
     stale_hashes: Collection[str] | None = (),
     unmask_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     images_redone: bool = False,
+    images_queued: Collection[str] | None = None,
 ) -> None:
-    """``images_redone``: 调用方是做成了的「只重做图片」: 只结清采用时记着在等它的行, 图片字段不再算没做完."""
+    """``images_redone``: 调用方是做成了的「只重做图片」: 只结清采用时记着在等它的行, 图片字段不再算没做完.
+
+    ``images_queued``: 这次采用排了「只重做图片」的字段 (``image_drift`` 判出的). 不在其中的图片字段是比过、决定保留现图的
+    (重做过一次之后 ``image_materializations`` 记着同样的输入与结果), 不再记「等重做图片」. ``None`` 是这次没核对图片."""
     conn = await store.connection()
     rows = await ao.current_rows(conn, RESULTS, {"metadata_id": metadata.id, "status": "differs"})
     if not rows:
@@ -146,6 +150,8 @@ async def settle_adopted(
         return  # 旧版写的行: 明细里没记原因, 核对不了, 不改成「相同」
     fields = detail.get("fields", {})
     images = [] if images_redone else waiting_images(changed, fields, metadata)
+    if images_queued is not None:
+        images = [name for name in images if name in images_queued]
     left = unadopted_fields([n for n in changed if n not in NOT_COMPARED_FIELDS], fields, stored_values(metadata))
     reasons = unresolved_reasons(
         detail,

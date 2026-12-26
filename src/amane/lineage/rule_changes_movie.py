@@ -146,7 +146,9 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("weak-cast", "2026-12-26T03:00:00Z", "", "出演名单两人以上、有人只有一个独立来源支持、又没有官方名单的, 请有完整演员表的站核一次 (没问过的片各补问一次)"),
     ("duga-compare", "2026-12-26T03:00:00Z", "", "DUGA 大封面比对: 条形码处不比 (印得不一样不再算两张图), 换掉或抹掉小字的算不是同一张; 比过的片按新规则重比, 换错的换回原封面"),
     ("legacy-identity-marks", "2026-12-26T03:00:00Z", "", "没记理由的旧身份标记 (排除 / 搁置) 一律按现行规则重判: 同一部的去掉标记, 否则换成带理由的新标记"),
-    ("identity-marks-cleared", "2026-12-26T07:00:00Z", "", "离线重算采用后的结算: 旧身份标记重判放行 (去掉标记) 的不再当成「标记没改」; 仍挂着「有差异」的片重算一次"),
+    ("identity-marks-cleared", "2026-12-26T08:00:00Z", "", "离线重算采用后的结算: 旧身份标记重判放行 (去掉标记) 的不再当成「标记没改」; 仍挂着「有差异」的片重算一次"),
+    ("image-redo-wait", "2026-12-26T05:44:00Z", "", "只重做图片做过、比完决定保留原图的不再记「等重做图片」: 还挂着这条的片重算结清"),
+    ("plot-voided-restore", "2026-12-26T05:44:00Z", "", "打码还原改正后送翻译的文本算原文变了: 库里简介能证明是按作废的还原文本译的, 换成按现在文本译的"),
 )
 # fmt: on
 
@@ -196,7 +198,16 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
 MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
-    {"PR425-cast2", "lineage-sources", "weak-cast", "duga-compare", "legacy-identity-marks", "identity-marks-cleared"}
+    {
+        "PR425-cast2",
+        "lineage-sources",
+        "weak-cast",
+        "duga-compare",
+        "legacy-identity-marks",
+        "identity-marks-cleared",
+        "image-redo-wait",
+        "plot-voided-restore",
+    }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.
 ``PR425-cast2`` 排在演员之后, 前面已经整库算过一遍, 不再整库算第二遍."""

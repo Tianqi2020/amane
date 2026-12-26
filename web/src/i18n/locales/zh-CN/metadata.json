@@ -95,6 +95,7 @@
     "containers": "这部片被 {{count}} 部合集收录",
     "containedIn": "被 {{count}} 部合集收录",
     "owned": "其中 {{owned}} / {{total}} 部在库里",
+    "listedSources": "收录的影片",
     "unknownSources": "是合集, 还没找到收录了哪些片",
     "unknownHint": "网站没有写明, 也推断不出来. 知道的话可以手动添加",
     "levelCounts": {
