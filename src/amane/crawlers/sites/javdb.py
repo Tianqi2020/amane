@@ -4,7 +4,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsp
 from parsel import Selector
 
 from ...enums import ActorGender, MetadataField, SiteName
-from ..base import Crawler, CrawlerProfile, login_wall_error, note_search_page_ok
+from ..base import Crawler, CrawlerProfile, broken_detail_error, login_wall_error, note_search_page_ok
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -166,13 +166,21 @@ class JavDBCrawler(Crawler):
         same = [href for href, found in candidates if select_number_index([found], candidates[index][1]) is not None]
         return list(dict.fromkeys(urljoin(self.base_url, href) for href in [candidates[index][0], *same]))
 
-    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+    async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return await self._scrape(url, options, from_search=True)
+
+    async def _scrape(
+        self, url: str, options: FetchOptions | None = None, *, from_search: bool = False
+    ) -> MediaMetadata | None:
         text = await self.client.get_html(url, cookies=self.cookies)
         html = Selector(text=text)
         reject_login_page(html, url=url)
 
         number = extract_text(html, '//a[@class="button is-white copy-to-clipboard"]/@data-clipboard-text')
         if not number:
+            # (fork) 搜索命中了但详情页没有番号 (半截页 / 出错页) 是暂时失败, 会再试; 已知地址与指定网址照旧返回 None.
+            if from_search:
+                raise broken_detail_error(text, url)
             return None
 
         title = extract_text(html, 'string(//h2[@class="title is-4"]/strong[@class="current-title"])')

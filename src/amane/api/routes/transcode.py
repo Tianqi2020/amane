@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from ...cloud115.classify import match_key
 from ...concurrency.detached import Stalled, within
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind
-from ...db.models import TaskType
+from ...db.models import SortOrder, TaskType
 from ...db.transcode_models import (
     REPLACEABLE,
     TranscodeJob,
@@ -21,6 +21,7 @@ from ...db.transcode_models import (
     TranscodeStatus,
     TranscodeVerdict,
 )
+from ...db.transcode_sort import TranscodeSortField
 from ...handlers.models import TranscodeReplacePayload
 from ...scheduler.interactive import interactive_priority
 from ...transcode.compare import copy_of
@@ -189,6 +190,8 @@ async def transcode_jobs(
     number: Annotated[str | None, Query(description="只要这个番号的")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: Annotated[TranscodeSortField | None, Query()] = None,
+    order: Annotated[SortOrder | None, Query()] = None,
 ) -> TranscodePage:
     rows, total = await repo.query_transcode_jobs(
         status or list(TranscodeStatus),
@@ -198,6 +201,8 @@ async def transcode_jobs(
         match_key=match_key(number) if number else None,
         offset=offset,
         limit=limit,
+        sort=sort,
+        order=order,
     )
     films = await _films(repo, rows)
     return TranscodePage(items=[_item(row, films.get((row.number or "", row.variant))) for row in rows], total=total)

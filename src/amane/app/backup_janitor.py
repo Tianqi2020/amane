@@ -186,12 +186,14 @@ def report_cleanup(alerts: AlertBoard, run: LastRun) -> None:
     )
 
 
-def watch_backup_cleanup(runner: CleanupRunner, alerts: AlertBoard) -> None:
-    """清理在别的线程里跑完, 回到事件循环上登记告警 (告警变化要在这里广播)."""
+def watch_backup_cleanup(runner: CleanupRunner, alerts: AlertBoard, finished: Callable[[], None] | None = None) -> None:
+    """清理在别的线程里跑完, 回到事件循环上登记告警 (告警变化要在这里广播); ``finished`` 同样在事件循环上调."""
     loop = asyncio.get_running_loop()
 
     def listen(run: LastRun) -> None:
         if not loop.is_closed():
+            if finished is not None:
+                loop.call_soon_threadsafe(finished)
             loop.call_soon_threadsafe(report_cleanup, alerts, run)
 
     runner.listen(listen)

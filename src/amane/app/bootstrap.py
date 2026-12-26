@@ -167,6 +167,8 @@ from .trash_janitor import TrashJanitor
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
 
+    from .data_usage.scan import SharedScan  # (fork)
+
 logger = structlog.get_logger()
 
 
@@ -431,7 +433,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     except Exception:
         logger.warning("undo record check failed", exc_info=True)
     release_retry.configure(cold.data_dir)  # (fork) 上次没排上的补排整理
-    watch_backup_cleanup(backup_cleanup, alerts)  # (fork)
+    data_usage_scans: dict[bool, SharedScan] = {}  # (fork) 数据管理页进行中的扫描; 备份清理删完后丢掉
+    watch_backup_cleanup(backup_cleanup, alerts, data_usage_scans.clear)  # (fork)
     sessions = SessionStore(
         persist=make_cookie_persister(config),
         on_login_state=login_state_listener(alerts),
@@ -894,6 +897,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     playback_state = PlaybackState()
     runtime = AppRuntime(
+        data_usage_scans=data_usage_scans,  # (fork)
         repo=repo,
         config=config,
         worker=worker,

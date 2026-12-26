@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import MagicMock
 
 import pytest
 
+from amane.app.backup_janitor import watch_backup_cleanup
 from amane.app.data_usage import clear_data_usage, shared_data_usage
 from amane.enums import Language, MetadataField
 from amane.llm.cache import TranslationCache
@@ -139,3 +141,21 @@ async def test_failed_shared_scan_reaches_every_waiter_and_the_next_request_resc
     assert all(isinstance(r, RuntimeError) for r in results)
     assert runtime.data_usage_scans == {}
     assert await _request(runtime) == 2
+
+
+@pytest.mark.asyncio
+async def test_backup_cleanup_finishing_drops_the_earlier_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    scans = Scans(monkeypatch)
+    runtime = _runtime()
+    listeners: list[Any] = []
+    runner = cast("Any", SimpleNamespace(listen=listeners.append))
+    watch_backup_cleanup(runner, cast("Any", MagicMock()), runtime.data_usage_scans.clear)
+    before = _request(runtime)
+    await _settle()
+    listeners[0](SimpleNamespace(skipped=None, warnings=[]))  # 清理线程跑完时调
+    await _settle()
+    after = _request(runtime)
+    await _settle()
+    assert len(scans.calls) == 2
+    scans.gate.set()
+    assert await asyncio.gather(before, after) == [1, 2]
