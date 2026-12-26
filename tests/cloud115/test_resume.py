@@ -286,7 +286,10 @@ async def test_a_subtitle_does_not_overtake_its_film_in_review(repo: Repository)
         include_paths=["/片"],
         trusted_paths=["/片"],
         folder_rules=[],
-        sources=[{"name": "DMM", "words": ["DMM"]}, {"name": "字幕", "words": ["外挂字幕"]}],  # 登记了「字幕」才单独归档字幕
+        sources=[
+            {"name": "DMM", "words": ["DMM"]},
+            {"name": "字幕", "words": ["外挂字幕"]},
+        ],  # 登记了「字幕」才单独归档字幕
     )
     await _scan(fake, repo, cfg)
     kinds = {Cloud115PlanKind.REVIEW, Cloud115PlanKind.ORGANIZE_OTHER}
