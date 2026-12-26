@@ -1,5 +1,6 @@
 """合集结果落库、标签、用户修改与任务 (真实 SQLite)."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +25,7 @@ from amane.db.repo_types import WriteMode
 from amane.db.repos import HoldEntry
 from amane.db.repository import Repository
 from amane.enums import SiteName, TaskType
-from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
+from amane.handlers.compilation_sync import LAST_FULL, CompilationSyncHandler, CompilationSyncPayload
 from amane.media.resource_store import ResourceStore
 
 from .fakes import FakeClient, page
@@ -384,6 +385,21 @@ async def test_offline_recompute_does_not_put_off_the_lookup(repo: Repository, t
     await repo.complete_task(task.id or 0, {})
     assert (await handler(repo, tmp_path, FakeClient({})).handle(CompilationSyncPayload())).success
     assert await auto.tick() is None
+
+
+@pytest.mark.parametrize(("version", "queued"), [(None, False), ("next", True)], ids=["规则没变", "规则变了"])
+async def test_new_rules_recompute_without_waiting_a_day(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None, queued: bool
+) -> None:
+    await add(repo, "BAZX-268")
+    assert (await handler(repo, tmp_path, FakeClient({})).handle(CompilationSyncPayload())).success
+    store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
+    await store.set_state(LAST_FULL, (datetime.now(UTC) - timedelta(hours=2)).isoformat())
+    await store.close()
+    if version is not None:
+        monkeypatch.setattr("amane.compilation.judge.RULES_VERSION", version)
+    auto = CompilationAuto(repo, SimpleNamespace(hot=HotSettings()), tmp_path)  # type: ignore[arg-type]
+    assert (await auto.tick() is not None) is queued
 
 
 async def test_auto_queues_once_and_only_when_enabled(repo: Repository, tmp_path: Path) -> None:

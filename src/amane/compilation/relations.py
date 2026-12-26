@@ -1,7 +1,7 @@
 """avbase 收录名单的归类. ``children`` 混着三种东西, 要按品番分组才看得出是哪一种:
 
 - 同一品番有两条以上: 真的收录了几部作品, 这一组就是名单. 几组都有两条以上时, 是同一批内容在几家的编号, 取最长的一组;
-  晚于本片发售的那几条是后来从它剪出来的, 不算.
+  晚于本片发售的那几条是后来从它剪出来或换番号再卖的, 不算收录 (只晚几天的见 ``judge._Library.listed``).
 - 编号就是本片番号加尾号或字母: 同一张 DVD 的配信拆段, 不是合集.
 - 每个品番只有一条: 同一部片换番号再卖, 是别名; 对照片库时别名与本片番号等价.
 """
@@ -31,7 +31,7 @@ class ChildrenVerdict:
     kind: ChildrenKind
     groups: tuple[tuple[WorkRef, ...], ...] = ()
     """收录名单 (``MERGED``), 条数最多的在前. 站点把后来从本片剪出的短片也写成 children, 哪一组真的被收录要看发售日
-    (``judge._Library.included``)."""
+    (``judge._Library.listed``), 其中换番号再卖的认作别名 (``judge._Library._resold``)."""
     aliases: tuple[WorkRef, ...] = ()
     """本片的其它番号: ``ALIAS`` 的全部, 与 ``MERGED`` 里只有一条的品番."""
 
