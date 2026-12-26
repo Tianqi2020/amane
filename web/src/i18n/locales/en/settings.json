@@ -2169,7 +2169,8 @@
         "idle_minutes": {
           "label": "Disconnect after idle (minutes)",
           "description": "All nodes disconnect after this long without a visit to the sites above"
-        }
+        },
+        "description": "Account key and node settings shared by the features that use Surfshark"
       },
       "default_exits": {
         "label": "Default exits for sites without an account",
@@ -2379,7 +2380,10 @@
           "forum_search": "Forum search and download",
           "cloud115_scan": "Inventory 115 drive",
           "cloud115_apply": "Organize 115 drive",
-          "transcode_replace": "Put transcodes in library"
+          "transcode_replace": "Put transcodes in library",
+          "actor_overview_translate": "Translate actor bios",
+          "name_localize": "Generate Chinese names",
+          "review_rejudge": "Re-judge pending reviews"
         }
       },
       "start_interval_exempt_types": {
