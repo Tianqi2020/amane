@@ -18,9 +18,11 @@
 """
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from ..parsing.actor_name import split_actor_aliases
 from .editions import parse_cid, special_title
 from .models import SeriesWork
 from .work_number import canonical_number, repair_number
@@ -177,6 +179,29 @@ def preferred_title(primary: str | None, other: str | None) -> str | None:
     if other and not has_japanese(primary) and has_japanese(other):
         return other
     return primary
+
+
+def _cast_names(actors: Iterable[str]) -> set[str]:
+    """名单里各人的本名 (去掉括号别名与空白, NFKC)."""
+    names = (split_actor_aliases(unicodedata.normalize("NFKC", actor))[0] for actor in actors)
+    return {"".join(name.split()) for name in names} - {""}
+
+
+def named_in_title(title: str | None, actors: Iterable[str]) -> bool:
+    """(fork) 至少两位、而且全部写在日文标题里的名单: 标题替名单作证."""
+    names = _cast_names(actors)
+    text = "".join(unicodedata.normalize("NFKC", title or "").split())
+    return len(names) >= 2 and has_japanese(text) and all(name in text for name in names)
+
+
+def shares_cast(first: Iterable[str], second: Iterable[str]) -> bool:
+    """(fork) 两份名单有没有同一个人 (按本名)."""
+    return bool(_cast_names(first) & _cast_names(second))
+
+
+def keeps_named_cast(title: str | None, stored: Sequence[str], incoming: Sequence[str]) -> bool:
+    """(fork) 已存的名单有标题作证、新来的与它一个人都不重合也没有作证: 保留已存的 (r18.dev 的演员会整批写错)."""
+    return named_in_title(title, stored) and not shares_cast(stored, incoming) and not named_in_title(title, incoming)
 
 
 _FILL = ("content_id", "title", "release", "cover_url", "actors", "runtime_mins", "category_ids")
