@@ -7,6 +7,7 @@ import pytest
 from amane.aggregate.unmask import (
     FieldUnmask,
     SourceGrade,
+    UnmaskMethod,
     UnmaskSpan,
     UnmaskStatus,
     original_sha256,
@@ -299,6 +300,7 @@ async def test_word_group_lists_every_film_with_how_it_was_decided(client: Async
         ("WRD-003", "word_manual", "校"),
         ("WRD-004", "film_manual", None),
     ]
+    assert {(f["title"], f["count"]) for f in group["films"]} == {(TITLE, 1)}
     assert group["word_decision"] is None
 
     decided = await repo.upsert_metadata("WRD-001", title=TITLE)
@@ -307,6 +309,83 @@ async def test_word_group_lists_every_film_with_how_it_was_decided(client: Async
     assert (await client.get("unmask-records/groups")).json()["items"] == []
     [again] = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
     assert again["pending"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_word_group_splits_a_film_by_how_each_spot_was_decided(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 同一部片里一处待审、两处大模型已定: 分两条, 各带处数, 合起来等于组的处数."""
+    await _word_films(repo)
+    meta = await repo.upsert_metadata("WRD-005", title=TITLE)
+    assert meta.id is not None
+    decided = _word_title(UnmaskStatus.APPLIED, fill="高", method="llm", by_word=True)
+    waiting = _word_title()
+    await repo.record_unmask(meta.id, [decided.model_copy(update={"spans": [*waiting.spans, *decided.spans * 2]})])
+
+    [group] = (await client.get("unmask-records/groups")).json()["items"]
+    assert (group["count"], group["pending"]) == (7, 2)
+    assert [(f["state"], f["fill"], f["count"]) for f in group["films"] if f["number"] == "WRD-005"] == [
+        ("pending", None, 1),
+        ("llm", "高", 2),
+    ]
+    assert sum(f["count"] for f in group["films"]) == group["count"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("state", "number"),
+    [("pending", "WRD-001"), ("llm", "WRD-002"), ("word_manual", "WRD-003"), ("film_manual", "WRD-004")],
+)
+async def test_word_group_scope_state_only_touches_that_block(
+    client: AsyncClient, repo: Repository, state: str, number: str
+) -> None:
+    """(fork) 只改某一块: 只给现在这样定的处写单部判定, 别的块与全库判定不动."""
+    ids = await _word_films(repo)
+    body = {"key": "word:女子校生/女子高生", "action": "fill", "fill": "校", "scope": "state", "state": state}
+    done = (await client.post("unmask-records/groups/resolve", json=body | {"rescrape": False})).json()
+    assert done == {"records": 1, "spans": 1, "failed": {}}
+    decided = {n: [(d.action, d.fill) for d in await repo.list_unmask_decisions(i)] for n, i in ids.items()}
+    assert decided == {n: [(UnmaskDecisionAction.FILL, "校")] if n == number else [] for n in ids}
+    # 还没重刮完就归到「单独定过」, 整组再定也不会改它
+    [group] = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
+    assert next((f["state"], f["fill"]) for f in group["films"] if f["number"] == number) == ("film_manual", "校")
+    assert await repo.list_unmask_word_decisions() == {}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_word_group_scope_state_leaves_other_spots_of_the_same_film(
+    client: AsyncClient, repo: Repository
+) -> None:
+    """(fork) 同一部片里一处待审、一处大模型已定: 只改待审的那处; 单独定过的那块可以整块撤销."""
+    waiting = _word_title().spans[0]
+    text = TITLE + TITLE
+    by_llm = waiting.model_copy(
+        update={
+            "start": 2 + len(TITLE),
+            "end": 3 + len(TITLE),
+            "status": UnmaskStatus.APPLIED,
+            "fill": "高",
+            "method": UnmaskMethod.LLM,
+        }
+    )
+    meta = await repo.upsert_metadata(
+        "WRD-006", title=text, raw={"dmm": {"title": text}}, field_sources={"title": "dmm"}
+    )
+    assert meta.id is not None
+    record = FieldUnmask(field=MetadataField.TITLE, original=text, restored=text, spans=[waiting, by_llm])
+    await repo.record_unmask(meta.id, [record])
+    body = {"key": "word:女子校生/女子高生", "scope": "state", "rescrape": False}
+    done = await client.post(
+        "unmask-records/groups/resolve", json=body | {"action": "fill", "fill": "校", "state": "pending"}
+    )
+    assert done.json() == {"records": 1, "spans": 1, "failed": {}}
+    assert [(d.start, d.fill) for d in await repo.list_unmask_decisions(meta.id)] == [(2, "校")]
+
+    # 按判定重新生成以后, 那一处归到「单独定过」
+    manual = waiting.model_copy(update={"status": UnmaskStatus.APPLIED, "fill": "校", "method": UnmaskMethod.MANUAL})
+    await repo.record_unmask(meta.id, [record.model_copy(update={"spans": [manual, by_llm]})])
+    revoked = await client.post("unmask-records/groups/resolve", json=body | {"action": None, "state": "film_manual"})
+    assert revoked.json() == {"records": 1, "spans": 1, "failed": {}}
+    assert await repo.list_unmask_decisions(meta.id) == []
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -326,8 +405,11 @@ async def test_word_group_scopes_all_and_chosen_films(client: AsyncClient, repo:
     assert scrapes == {"WRD-001", "WRD-002", "WRD-003"}
     for metadata_id in ids.values():
         assert await repo.list_unmask_decisions(metadata_id) == []  # 全库判定不写单部判定
-    [group] = (await client.get("unmask-records/groups")).json()["items"]
+    # (fork) 还没重刮完也按刚定的显示: 不再算待审, 单独定过的仍是单独定
+    assert (await client.get("unmask-records/groups")).json()["items"] == []
+    [group] = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
     assert group["word_decision"] == {"action": "fill", "word": "女子高生"}
+    assert [(f["state"], f["fill"]) for f in group["films"]] == [*[("word_manual", "高")] * 3, ("film_manual", None)]
 
     same = (
         await client.post("unmask-records/groups/resolve", json={"key": key, "action": "fill", "fill": "高"})
@@ -355,7 +437,7 @@ async def test_word_group_scopes_all_and_chosen_films(client: AsyncClient, repo:
     revoked = (
         await client.post("unmask-records/groups/resolve", json={"key": key, "action": None, "rescrape": False})
     ).json()
-    assert revoked["records"] == 3
+    assert revoked["records"] == 2  # WRD-002 刚单独定过, 不受影响
     assert await repo.list_unmask_word_decisions() == {}
 
 

@@ -162,7 +162,6 @@
       "pending": "Queued",
       "has_links": "Has links",
       "not_found": "Not found",
-      "discarded": "Discarded",
       "redownload": "Redownload"
     },
     "action": {

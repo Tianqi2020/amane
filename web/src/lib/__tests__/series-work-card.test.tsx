@@ -359,10 +359,10 @@ describe("作品卡: 下载按钮与角标", () => {
     expect(screen.queryByTestId("download-button-cancel")).toBeNull();
   });
 
-  it("弃置的只有资料的片: 弃置角标 + 「重新下载」", async () => {
+  it("弃置的只有资料的片: 只有一个「已弃置」, 按钮是「重新下载」", async () => {
     const target = work("TEST-012", { status: "metadata_only", discarded: true });
     await renderCard(target, [target]);
-    expect(screen.getByTestId("download-badge-discarded")).toBeTruthy();
+    expect(screen.getAllByText(/弃置/).map((node) => node.textContent)).toEqual(["已弃置"]);
     expect(screen.getByTestId("download-button-redownload")).toBeTruthy();
   });
 

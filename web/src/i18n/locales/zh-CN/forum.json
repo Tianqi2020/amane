@@ -158,7 +158,6 @@
       "pending": "待下载",
       "has_links": "有链接",
       "not_found": "没找到",
-      "discarded": "弃置",
       "redownload": "重下"
     },
     "action": {

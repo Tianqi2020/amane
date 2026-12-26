@@ -81,7 +81,7 @@ class CostarGroup(BaseModel):
     groups: list[str]
     """给出他的站点组 (各片合起来)."""
     films: list[CostarGroupFilm]
-    """涉及的前几部影片 (界面链到详情)."""
+    """涉及的全部影片 (界面链到详情)."""
 
 
 class CostarGroupListResponse(BaseModel):

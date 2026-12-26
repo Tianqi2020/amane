@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { OrganizeGate, UnresolvedSummaryResponse } from "@/client/types.gen";
 import { OriginLink } from "@/components/common/origin-link";
+import { ShowAllFilmsButton } from "@/components/reviews/expandable-films";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
 
@@ -17,16 +18,19 @@ const GATE_I18N_KEY = exhaustiveRecord<OrganizeGate>()({
 
 const GATES = Object.keys(GATE_I18N_KEY) as OrganizeGate[];
 
+const LOOSE_FILMS = 20;
+
 /** 待审项以外的门 (身份、重复、系列文件夹…): 各拦几部、是哪些片; 以及不挡整理的写法待审提示. */
 export function OrganizeGates({ summary }: { summary: UnresolvedSummaryResponse }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const [open, setOpen] = useState<OrganizeGate | null>(null);
+  const [allLoose, setAllLoose] = useState(false);
   const counts = summary.gate_films ?? {};
   const hits = (summary.gate_hits ?? []).filter((h) => h.gate === open);
   const loose = summary.nonblocking;
   const numberList = (numbers: string[]) => {
-    const list = numbers.slice(0, 20).join(t("common:settingsForm.nameSeparator"));
-    return numbers.length > 20 ? t("unresolved.andMore", { list }) : list;
+    const shown = allLoose ? numbers : numbers.slice(0, LOOSE_FILMS);
+    return shown.join(t("common:settingsForm.nameSeparator"));
   };
   return (
     <Stack gap="xs">
@@ -84,6 +88,13 @@ export function OrganizeGates({ summary }: { summary: UnresolvedSummaryResponse 
               numbers: numberList(loose.film_numbers),
             })}
           </Text>
+          {loose.film_numbers.length > LOOSE_FILMS && (
+            <ShowAllFilmsButton
+              all={allLoose}
+              total={loose.film_numbers.length}
+              onToggle={() => setAllLoose(!allLoose)}
+            />
+          )}
         </Group>
       )}
     </Stack>

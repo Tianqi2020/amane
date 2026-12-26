@@ -98,7 +98,7 @@ class UnmaskTagSourcesResponse(BaseModel):
 
 
 class UnmaskGroupFilmState(StrEnum):
-    """(fork) 组里一部片这一处现在是怎么定的."""
+    """(fork) 组里一部片的打码处现在是怎么定的."""
 
     PENDING = "pending"
     """待审."""
@@ -117,6 +117,9 @@ class UnmaskGroupFilm(BaseModel):
     state: UnmaskGroupFilmState = UnmaskGroupFilmState.PENDING
     fill: str | None = None
     """现在填的字 (保留打码 / 待审时为空)."""
+    title: str | None = None
+    count: int = 1
+    """这部片里这样定的处数."""
 
 
 class UnmaskWordDecisionView(BaseModel):
@@ -146,7 +149,7 @@ class UnmaskGroup(BaseModel):
     word_decision: UnmaskWordDecisionView | None = None
     """(fork) 当前的全库人工判定."""
     films: list[UnmaskGroupFilm]
-    """涉及的影片 (每部一条, 界面直接链到详情、可勾选)."""
+    """涉及的影片 (界面直接链到详情、可勾选): 每部按「怎么定的 + 填的字」各一条, 处数合起来等于组的 ``count``."""
     sample_contexts: list[str]
 
 
@@ -161,9 +164,11 @@ class UnmaskGroupResolveRequest(BaseModel):
     """``fill`` 填同一个字 / ``keep_masked`` 保留打码 / 空 = 撤销 (回到自动判定)."""
     fill: str | None = None
     """组的候选写法之一 (``options`` 里的)."""
-    scope: Literal["all", "films"] = "all"
+    scope: Literal["all", "films", "state"] = "all"
     """(fork) ``all``: 这一组全部 (按整词归的组写全库判定, 以后新进的片也照它; 单独定过的片不改);
-    ``films``: 只改 ``metadata_ids`` 里的几部 (写这几部的单部判定, 优先于全库判定)."""
+    ``films``: 只改 ``metadata_ids`` 里的几部 (写这几部的单部判定, 优先于全库判定);
+    ``state``: 只改现在是 ``state`` 这样定的处 (写单部判定), 同一部片里别的处不动."""
+    state: UnmaskGroupFilmState | None = None
     metadata_ids: list[int] = Field(default_factory=list, max_length=500)
     note: str | None = Field(default=None, max_length=500)
     rescrape: bool = True
@@ -177,6 +182,10 @@ class UnmaskGroupResolveRequest(BaseModel):
             raise ValueError("只有填字时才带 fill")
         if self.scope == "films" and not self.metadata_ids:
             raise ValueError("只改勾选的几部时要给出影片")
+        if (self.scope == "state") != (self.state is not None):
+            raise ValueError("只改某一块时要给出是哪一块, 别的范围不带")
+        if self.scope == "state" and self.action is None and self.state is not UnmaskGroupFilmState.FILM_MANUAL:
+            raise ValueError("这一块没有单独判定可以撤销")
         return self
 
 
