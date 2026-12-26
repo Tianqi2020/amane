@@ -4,8 +4,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsp
 from parsel import Selector
 
 from ...enums import ActorGender, MetadataField, SiteName
-from ...net.errors import FailureReason, SourceError, classify_block
-from ..base import Crawler, CrawlerProfile, login_wall_error, note_search_page_ok
+from ..base import Crawler, CrawlerProfile, broken_detail_error, login_wall_error, note_search_page_ok
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -181,9 +180,7 @@ class JavDBCrawler(Crawler):
         if not number:
             # (fork) 搜索命中了但详情页没有番号 (半截页 / 出错页) 是暂时失败, 会再试; 已知地址与指定网址照旧返回 None.
             if from_search:
-                raise SourceError(
-                    classify_block(text) or FailureReason.EMPTY_RESPONSE, detail="详情页不完整或是出错页", url=url
-                )
+                raise broken_detail_error(text, url)
             return None
 
         title = extract_text(html, 'string(//h2[@class="title is-4"]/strong[@class="current-title"])')

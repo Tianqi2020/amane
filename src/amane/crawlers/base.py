@@ -9,7 +9,7 @@ from ..enums import ActorGender, MetadataField
 from ..net.anon_wall import ANON_WALL_DETAIL, anon_walls
 from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
-from ..net.errors import FailureReason, SourceError
+from ..net.errors import FailureReason, SourceError, classify_block
 from ..net.site_accounts import AccountPicker, run_with_account  # (fork) 多账号
 from ..net.site_session import (
     ACCOUNT_SUSPENDED_DETAIL,
@@ -111,6 +111,18 @@ def login_wall_error(*, url: str, detail: str | None, page: str) -> SourceError:
     exc = SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=detail)
     setattr(exc, WALL_PAGE_ATTR, page)
     return exc
+
+
+class BrokenDetailError(SourceError):
+    """(fork) 搜索命中了但详情页没有番号 (半截页 / 认不出的出错页): 单独一条时是暂时失败, 同号有别的条目时跳过这一条."""
+
+
+def broken_detail_error(text: str, url: str) -> SourceError:
+    """认得出是被拦 / 登录墙的按那个原因抛, 其余按残缺页."""
+    detail = "详情页不完整或是出错页"
+    if (reason := classify_block(text)) is not None:
+        return SourceError(reason, detail=detail, url=url)
+    return BrokenDetailError(FailureReason.EMPTY_RESPONSE, detail=detail, url=url)
 
 
 def note_search_page_ok(client: HttpClient | None) -> None:
@@ -334,10 +346,14 @@ class Crawler(ABC):
         assert query.file_duration is not None
         fd = query.file_duration
         pages: dict[str, MediaMetadata] = {}
+        broken: BrokenDetailError | None = None  # (fork)
         for url in urls[: self.SAME_NUMBER_PROBE_LIMIT]:
             with capture_detail():
                 try:
                     page = await self._scrape_hit(url, options)
+                except BrokenDetailError as exc:  # (fork) 某一条长期残缺时, 别的条目照样能用
+                    broken = exc
+                    continue
                 except SourceError as exc:
                     if exc.reason is FailureReason.NOT_FOUND:
                         continue
@@ -346,6 +362,8 @@ class Crawler(ABC):
                 pages[url] = page
         if not pages:
             self.logger.warning("scrape failed", number=query.number, url=urls[0])
+            if broken is not None:
+                raise broken
             return None
         path_text = path_segments(query.file_path)
         cands = [

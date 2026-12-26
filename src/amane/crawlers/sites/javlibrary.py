@@ -5,7 +5,7 @@ from parsel import Selector
 
 from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError, classify_block
-from ..base import Crawler, CrawlerProfile
+from ..base import Crawler, CrawlerProfile, broken_detail_error
 from ..http import capture_response
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
@@ -159,9 +159,7 @@ class JavLibraryCrawler(Crawler):
         if not number:
             # (fork) 搜索命中了但详情页没有番号 (半截页 / 出错页) 是暂时失败, 会再试; 已知地址与指定网址照旧返回 None.
             if from_search:
-                raise SourceError(
-                    classify_block(text) or FailureReason.EMPTY_RESPONSE, detail="详情页不完整或是出错页", url=url
-                )
+                raise broken_detail_error(text, url)
             return None
 
         title = extract_text(html, '//h3[contains(@class, "post-title")]/a/text()')
