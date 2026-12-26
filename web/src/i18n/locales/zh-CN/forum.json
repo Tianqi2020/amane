@@ -133,7 +133,7 @@
         "quota_skipped": "板块次数用完, 明天再来",
         "failed": "失败, 明天重试",
         "expired": "已过追踪期",
-        "below_target": "链接还没达到目标, 继续搜索",
+        "below_target": "链接还没达到目标",
         "in_library": "片库里已有达标的视频"
       },
       "none": "-",

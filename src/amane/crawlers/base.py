@@ -310,13 +310,17 @@ class Crawler(ABC):
 
         # 只截详情阶段; 页面并入调用方在外层开的 ``collect_details()`` (没有外层则丢弃), 不挂在 crawler 实例上 (实例并发共用).
         with capture_detail():
-            result = await self._scrape(url, options)
+            result = await self._scrape_hit(url, options)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
             self.logger.warning("scrape failed", number=number, url=url, duration_s=elapsed)
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
         return result
+
+    async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        """(fork) 经搜索命中的详情页. 默认同 ``_scrape``; 页面取不到番号不代表查无此片的来源覆盖它, 抛暂时失败."""
+        return await self._scrape(url, options)
 
     async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str] | None:
         """(fork) 与 ``query`` 同号的全部条目的详情页地址 (站内排序); ``picks_by_file_evidence`` 的来源实现, 默认不支持 (``None``)."""
@@ -333,7 +337,7 @@ class Crawler(ABC):
         for url in urls[: self.SAME_NUMBER_PROBE_LIMIT]:
             with capture_detail():
                 try:
-                    page = await self._scrape(url, options)
+                    page = await self._scrape_hit(url, options)
                 except SourceError as exc:
                     if exc.reason is FailureReason.NOT_FOUND:
                         continue

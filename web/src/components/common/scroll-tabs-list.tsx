@@ -20,13 +20,14 @@ function useRevealSelected() {
   useEffect(() => {
     const list = ref.current;
     if (list == null) return;
-    let selected: string | null = null;
+    // 记元素本身: Mantine 的页签 id 挂载后会换一次, 按 id 比会把同一项当成换了选中项.
+    let selected: HTMLElement | null = null;
     let touched = false;
     const check = () => {
       const tab = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
       if (tab == null) return;
-      if (tab.id !== selected) {
-        selected = tab.id;
+      if (tab !== selected) {
+        selected = tab;
         touched = false;
       } else if (touched) return;
       reveal(list, tab);

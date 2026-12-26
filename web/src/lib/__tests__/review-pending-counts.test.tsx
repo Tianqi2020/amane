@@ -1,7 +1,7 @@
 // (fork) 待处理页签的待审数量, 与系列文件夹空列表的说明.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import {
   listDuplicateReviewsQueryKey,
@@ -18,6 +18,15 @@ import {
 import { useNfoPendingCount } from "@/components/reviews/use-nfo-pending-count";
 import i18n from "@/i18n";
 import { renderAt } from "./route-harness";
+
+beforeEach(() => {
+  // jsdom 没有 ResizeObserver, 分段控件要用.
+  window.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
 
 function serve(total: () => number, seen: URL[] = []) {
   apiClient.setConfig({
