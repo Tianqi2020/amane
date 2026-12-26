@@ -107,7 +107,8 @@
       "all": "All movies",
       "rule_change_id": "By rule change (not yet re-run)",
       "stale_since": "Last judged before a given time",
-      "metadata_ids": "Specific movie ids"
+      "metadata_ids": "Specific movie ids",
+      "rule_targets": "Movies affected by the rule change"
     },
     "ruleId": "Rule change id (e.g. PR142)",
     "ids": "Movie ids (space or comma separated)",

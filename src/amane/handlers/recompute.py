@@ -42,6 +42,7 @@ from .models import RecomputePayload, RecomputeResult, ScrapePayload
 from .protocol import FollowupTask, RetryPlan, TaskHandler, TaskResult
 from .recompute_pool import PoolUnavailable, RecomputePool, WorkerEntry, WorkerJob, auto_processes
 from .rule_rerun import adopt_followups
+from .rule_targets import movie_targets  # (fork)
 from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandbox
 from .translation_retry import retry_followups  # (fork)
 
@@ -112,6 +113,11 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         live = sorted(await self._repo.live_metadata_ids())
         if payload.scope == "all":
             return live
+        if payload.scope == "rule_targets":  # (fork)
+            sources = sources_runtime.get_store()
+            assert sources is not None  # ``handle`` 已查过
+            found = await movie_targets(payload.rule_change_ids, self._repo, lineage, sources)
+            return [i for i in live if i in found]
         if payload.scope == "rule_change_id":
             change = next((c for c in RULE_CHANGES if c.id == payload.rule_change_id), None)
             if change is None or change.subject != "movie":

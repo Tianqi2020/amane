@@ -25,24 +25,17 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 import structlog
 
-from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
-from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported  # (fork)
-from ..aggregate.engine import ARCHIVE_RESCUE_SITES
-from ..aggregate.stale import retry_decision
-from ..crawlers.models import FilmActor, MediaMetadata
 from ..db.models import FacetKind, TaskStatus, TaskType
-from ..enums import ActorGender
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
 from ..lineage.rule_reruns import mark_rerun, note_first_seen, rerun_rule_ids
 from .actor_site_backfill import BACKFILL_PRIORITY
-from .conflict_rules import load_actor_identity
 from .models import (
     ActorScrapePayload,
     FacetDedupPayload,
@@ -52,6 +45,7 @@ from .models import (
     SeriesRefreshPayload,
 )
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
+from .rule_targets import OLD_FILM_LIST_CAP, actor_targets, weak_casts
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -74,26 +68,6 @@ FAILED_ACTORS_PARAM = "failed_actors"
 _UNFINISHED_PARAM = "unfinished"
 """演员重跑分组的参数: 失败的太多, 没记已重跑; 之后的分组通知不再逐人核对, 等下次启动补排."""
 MAX_ACTOR_ATTEMPTS = 3
-OLD_FILM_LIST_CAP = 200
-"""(fork) 演员页作品表旧的条数上限: 到了这么多又没列全的是被它截断的."""
-_NOT_FRONT_SITES = COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya"}
-"""(fork) 不算前两段名单来源的站 (兜底站与旧 NFO)."""
-
-
-def _front_casts(raw: Mapping[str, Mapping[str, object]]) -> list[tuple[str, list[FilmActor]]]:
-    """(fork) 库里快照中前两段来源给的名单; 判成另一部片 / 身份未定的不算."""
-    found: list[tuple[str, list[FilmActor]]] = []
-    for key, snapshot in raw.items():
-        if key.split(":", 1)[0] in _NOT_FRONT_SITES or retry_decision(snapshot) in ("skip", "refetch"):
-            continue
-        try:
-            actors = MediaMetadata.model_validate(dict(snapshot)).actors
-        except ValueError:
-            continue
-        if actors:
-            found.append((key, actors))
-    return found
-
 
 _DETERMINISTIC = (FacetKind.SERIES, FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.TAG)
 _BY_KEY = (FacetKind.DIRECTOR, FacetKind.ACTOR)
@@ -299,25 +273,9 @@ class FacetRuleRerun:
     async def _films_weakly_cast(self) -> list[tuple[str, ContentType, str]]:
         """(fork) 库里名单支持不足 (``costar_gate.weakly_supported``)、还没有完整演员表来源快照的片 ``(番号, 类型, 版本)``.
         只有一个独立来源组的片原来的缺口规则就管, 不在其内."""
-        found: list[tuple[str, ContentType, str]] = []
-        async for meta in self._repo.iter_shared_casts():
-            raw = meta.raw or {}
-            if any(key.split(":", 1)[0] in COMPLETE_CAST_SITES for key in raw):
-                continue
-            front = _front_casts(raw)
-            if len({site_group(key) for key, _ in front}) < ACTOR_MIN_INDEPENDENT_SOURCES:
-                continue
-            male = {a.name for _, actors in front for a in actors if a.gender == ActorGender.MALE}
-            current = [
-                FilmActor(name=n, gender=ActorGender.MALE if n in male else ActorGender.UNKNOWN) for n in meta.actors
-            ]
-            if not weakly_supported(front, current, {}):
-                continue  # 查演员库只会把更多写法认成同一人, 按字面都不缺的不用查
-            names = {a.name for _, actors in front for a in actors} | set(meta.actors)
-            identity = await load_actor_identity(self._repo, names, number=meta.number)
-            if weakly_supported(front, current, identity):
-                found.append((meta.number, meta.content_type, meta.variant or ""))
-        return found
+        return [
+            (meta.number, meta.content_type, meta.variant or "") async for meta in weak_casts(self._repo, asked=False)
+        ]
 
     async def _films_to_refetch(self, site: str) -> list[tuple[str, ContentType, str]]:
         """(fork) 一个补取来源要重问的片 ``(番号, 类型, 版本)``: 存档站是取到过网页却记成没有的, 其余是等它出演名单的."""
@@ -374,6 +332,8 @@ class FacetRuleRerun:
         # 旧版在生效时刻之后、换上新版之前处理过的也算没按新规则算过
         seen = await note_first_seen(store, ids, self.started_at)
         stale = await self._repo.stale_actor_ids(max(max(c.effective_at, seen[c.id]) for c in pending))
+        if all(c.targeted for c in pending):
+            stale = await actor_targets(ids, self._repo, stale)
         left = [i for i in stale if outcomes.get(i) is not TaskStatus.DONE]
         failed = [i for i in left if i in outcomes]
         untried = [i for i in left if i not in outcomes]

@@ -989,7 +989,8 @@ class RecomputePayload(BaseModel):
     不请求网站、不读 NAS、不写主库 / ``field_values`` / ``identity_judgments`` / NFO / 图片, 不排后续任务 (``adopt_differs`` 除外); 默认不调模型 (需要模型才算得出的字段只记「需要模型」).
     只经 ``POST /api/recompute`` 提交."""
 
-    scope: Literal["all", "metadata_ids", "rule_change_id", "stale_since"] = "all"
+    scope: Literal["all", "metadata_ids", "rule_change_id", "stale_since", "rule_targets"] = "all"
+    """(fork) ``rule_targets``: 只算 ``rule_change_ids`` 这几条登记影响的影片 (``handlers/rule_targets.py``), 只由自动重跑排."""
     metadata_ids: list[int] = Field(default_factory=list, description="scope=metadata_ids 时的影片 id")
     rule_change_id: str | None = Field(
         default=None, description="scope=rule_change_id: 规则变更登记编号 (如 PR142), 范围是还没按它重跑过的影片"
