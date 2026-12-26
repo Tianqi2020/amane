@@ -118,8 +118,8 @@ MUTUALLY_EXCLUSIVE_TYPES += (frozenset({TaskType.CLOUD115_SCAN, TaskType.CLOUD11
 
 logger = structlog.get_logger()
 
-HELD_MARGIN_S = 5.0
-"""(fork) 网址还在再试间隔内时, 排到到期之后这么久."""
+RETRY_MAX_WAIT_S = 2 * 3600.0
+"""(fork) 要重做的网址最早也得过这么久才能再取时, 不再自动排 (留给以后重刮或用户手动重取)."""
 
 CANCEL_ERROR = TASK_CANCEL_ERROR
 SHUTDOWN_ERROR = "应用关闭, 任务被中断"
@@ -739,17 +739,14 @@ class AsyncWorker:
     async def _queue_partial_retry(self, task: Task, plan: RetryPlan, done: int) -> None:
         """(fork) 任务做完了但有一部分没做成: 排一个只重做那部分的后继."""
         assert task.id is not None and plan.payload is not None
-        if plan.held_until is None:
-            count, delay = done + 1, RETRY_DELAYS_S[done]
-            attempt = f"第 {count}/{len(RETRY_DELAYS_S)} 次"
-        else:  # 这次没发请求: 不计次数, 等到能取的时候
-            count, delay = done, max(plan.held_until + HELD_MARGIN_S - time.time(), RETRY_DELAYS_S[0])
-            attempt = "还没到再取的时间, 不计次数"
-        note = f"{plan.reason}, 约 {delay / 60:.0f} 分钟后自动再试 ({attempt})"
+        now = time.time()
+        # 网址还在再试间隔内: 早于它到期去取是空转
+        not_before = max(now + RETRY_DELAYS_S[done], plan.not_before or 0.0)
+        note = (
+            f"{plan.reason}, 约 {(not_before - now) / 60:.0f} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
+        )
         try:
-            await self._repo.create_retry_task(
-                task.id, plan.payload, count=count, not_before=time.time() + delay, note=note
-            )
+            await self._repo.create_retry_task(task.id, plan.payload, count=done + 1, not_before=not_before, note=note)
         except Exception:
             logger.warning("queueing partial retry failed", task_id=task.id, exc_info=True)
 
@@ -766,7 +763,8 @@ class AsyncWorker:
         ):
             return None, 0
         done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)
-        exhausted = done >= len(RETRY_DELAYS_S) and plan.held_until is None
+        too_far = plan.not_before is not None and plan.not_before - time.time() > RETRY_MAX_WAIT_S
+        exhausted = done >= len(RETRY_DELAYS_S) or too_far  # 要等太久的也到此为止, 不长期占着排队
         then = f"自动再试 {done} 次后仍没做成" if exhausted else "稍后自动只重做这几项"
         result.warnings.append(
             TaskWarning(step="网络请求", subject=f"{plan.items} 项", reason=f"{plan.reason}; {then}", count=1)

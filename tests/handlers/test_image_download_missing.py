@@ -5,14 +5,12 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane import task_issues
 from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
-from amane.db import TaskType
 from amane.enums import DownloadableResource
 from amane.handlers import ScrapeHandler, ScrapePayload, site_failures
 from amane.handlers.image_missing import images_redo
@@ -22,7 +20,6 @@ from amane.media.fetch_backoff import pending_backoff
 from amane.net.errors import FailureReason
 from amane.observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from amane.parsing import ContentType
-from amane.scheduler.worker import AsyncWorker
 from amane.sources import SOURCES_DB_NAME, SourcesStore
 from amane.sources import runtime as sources_runtime
 from tests.aggregate.test_engine import MockCrawler
@@ -62,7 +59,14 @@ class _Web:
 
 
 async def _run(
-    repo: Repository, store: ResourceStore, web: _Web, *, refetch: bool = False, cached: bool = False, **film: Any
+    repo: Repository,
+    store: ResourceStore,
+    web: _Web,
+    *,
+    refetch: bool = False,
+    cached: bool = False,
+    crop: bool = False,
+    **film: Any,
 ) -> Any:
     hot = HotSettings(
         nfo_import=NfoImportConfig(auto_on_scrape=False),
@@ -75,7 +79,7 @@ async def _run(
             content_routes={ContentType.CENSORED: ["dmm"]},
             rescue_routes={ContentType.CENSORED: []},
             extrafanart_archive_fallback=False,
-            crop_poster=False,
+            crop_poster=crop,
         ),
     )
     factory = _Factory({"dmm": MockCrawler(_film(**film))})
@@ -146,40 +150,29 @@ async def test_nothing_offered_or_all_downloaded_is_quiet(repo: Repository, reso
     assert _missing(outcome) == {}
 
 
+@pytest.mark.parametrize("crop", [False, True])
 @pytest.mark.asyncio
-async def test_blocked_auto_retry_waits_out_the_backoff_without_using_an_attempt(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_unreachable_cover_keeps_its_cause_and_retries_after_the_backoff(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crop: bool
 ) -> None:
-    """第一次连不上、几分钟后恢复: 被退避挡住的自动补图不计次, 排到十来分钟内能取到的时候."""
+    """第一次连不上、几分钟后恢复: 自动补图排在退避到期之后, 十来分钟内取到. 同一任务里裁海报再要封面也不丢原因."""
     sources = SourcesStore(tmp_path / SOURCES_DB_NAME)
     sources_runtime.set_store(sources)
     try:
         web = _Web({COVER: None})
-        first = await _run(repo, resource_store, web, thumb_urls=[COVER], cached=True)
-        assert first.retry is not None and first.retry.held_until is None  # 真去取了: 照常计次
+        first = await _run(repo, resource_store, web, crop=crop, thumb_urls=[COVER], cached=True)
+        assert _missing(first)["cover"]["cause"] == "network"
+        plan = first.retry
+        assert plan is not None and plan.network and plan.not_before is not None
+        assert 0 < plan.not_before - time.time() <= 600
+
         web.status.clear()  # 图床恢复
-
-        held = await _run(repo, resource_store, web, thumb_urls=[COVER], cached=True)  # 一分钟后的那次自动补图
-        assert held.retry is not None and held.retry.held_until is not None
-        assert 0 < held.retry.held_until - time.time() <= 600
-        assert set(_missing(held)) == {"cover"}
-        assert held.retry.payload is not None and "refetch_images" not in held.retry.payload
-
-        task = await repo.create_task(TaskType.SCRAPE, {"number": NUMBER})
-        claimed = await repo.claim_next_task()
-        assert claimed is not None and task.id is not None
-        await repo.complete_task(task.id, {})
-        await AsyncWorker._queue_partial_retry(cast("Any", SimpleNamespace(_repo=repo)), task, held.retry, 1)
-        child = max(await repo.list_tasks(limit=10), key=lambda t: t.id or 0)
-        state = (child.result or {})["_transient"]
-        assert state["count"] == 1  # 次数没增加
-        assert state["not_before"] >= held.retry.held_until
 
         def later(history: list[dict[str, Any]], **kwargs: Any) -> Any:
             return pending_backoff(history, now=datetime.now(UTC) + timedelta(minutes=6), **kwargs)
 
         monkeypatch.setattr(resource_store_module, "pending_backoff", later)
-        done = await _run(repo, resource_store, web, thumb_urls=[COVER], cached=True)
+        done = await _run(repo, resource_store, web, crop=crop, thumb_urls=[COVER], cached=True)
         assert _missing(done) == {}
     finally:
         sources_runtime.set_store(None)
@@ -214,3 +207,12 @@ def test_automatic_retries_drop_the_user_flag() -> None:
     )
     sites = site_failures.scrape_retry(payload, found, partial=True)
     assert sites is not None and sites.payload is not None and "refetch_images" not in sites.payload
+
+
+def test_auto_retry_of_unreachable_sources_drops_the_user_flag() -> None:
+    payload = ScrapePayload(number=NUMBER, parts={ScrapePart.images}, refetch_images=True)
+    found = site_failures.classify(
+        [SiteOutcomeRecord(site="bbb", outcome=SiteOutcomeKind.FAILED, reason=FailureReason.TIMEOUT)]
+    )
+    plan = site_failures.scrape_retry(payload, found, partial=False)
+    assert plan is not None and plan.payload is not None and "refetch_images" not in plan.payload

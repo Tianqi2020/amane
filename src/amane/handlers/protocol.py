@@ -33,8 +33,8 @@ class RetryPlan:
     """没做成的项数 (站数、条数)."""
     network: bool = True
     """原因是网络类暂时失败, 可以自动重做; 否则只给用户手动的「重做失败项」."""
-    held_until: float | None = None
-    """这次没发请求 (网址还在再试间隔内): 不计次数, 排到这个时间之后."""
+    not_before: float | None = None
+    """要重做的网址都还在再试间隔内时, 最早到期的时刻: 早于它重做取不到."""
 
 
 @dataclass

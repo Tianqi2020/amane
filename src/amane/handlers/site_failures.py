@@ -119,7 +119,10 @@ def scrape_retry(payload: ScrapePayload, found: SiteFailures, *, partial: bool) 
     if not found.network or payload.offline or payload.backfill:
         return None
     if not partial and found.only_network:
-        return RetryPlan("来源连不上", items=len(found.network))
+        same = None  # 沿用原载荷; 自动重试不带用户的重取图片标记
+        if payload.refetch_images:
+            same = payload.model_copy(update={"refetch_images": False}).model_dump(mode="json")
+        return RetryPlan("来源连不上", same, len(found.network))
     update: dict[str, object] = {
         "only_sites": sorted(found.network),
         "fresh_sites": sorted(found.network),

@@ -272,7 +272,8 @@ def _merge_queued_scrape(old: dict[str, object], new: dict[str, object]) -> dict
     ``reimport_reset`` 取「或」, 重置字段: 只有一方要重置用那一方的, 两方都要取并集, 有一方为空 (全部字段) 就是全部字段.
     """
     if not _is_partial_scrape(new):
-        return new
+        # 用户要过重取图片的, 被整部任务取代后仍要做到
+        return {**new, "refetch_images": True} if old.get("refetch_images") else new
     if not _is_partial_scrape(old):
         merged = dict(old)
         fresh = list(

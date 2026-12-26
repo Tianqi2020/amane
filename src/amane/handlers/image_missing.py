@@ -32,7 +32,7 @@ class Missing:
     transient: bool
     count: int = 1
     held_until: datetime | None = None
-    """可能过一会就好的那些网址这次都没发请求 (还在再试间隔内) 时, 最早哪个到期."""
+    """可能过一会就好的那些网址都还在再试间隔内时, 最早哪个到期."""
 
     def text(self) -> str:
         if self.cause == "network":
@@ -136,9 +136,9 @@ def images_retry(payload: ScrapePayload, found: Sequence[Missing]) -> RetryPlan 
     )
     waiting = [i.held_until for i in found if i.transient]
     until = min((t for t in waiting if t is not None), default=None)
-    if plan is None or until is None or None in waiting:  # 有一项是真去取了没取到: 照常计次
+    if plan is None or until is None or None in waiting:  # 有一项现在就能再取: 照原间隔
         return plan
-    return replace(plan, held_until=until.timestamp())
+    return replace(plan, not_before=until.timestamp())
 
 
 def images_redo(payload: ScrapePayload, reason: str, items: int, *, network: bool = True) -> RetryPlan | None:

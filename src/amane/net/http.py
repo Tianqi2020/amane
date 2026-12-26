@@ -101,11 +101,11 @@ _REPLACE_ATTEMPTS = 3
 FAILURE_SIZE_CAP = "size_cap"
 """``download(failure_out=...)`` 的取值: 正文超过 ``max_bytes``."""
 FAILURE_PERMANENT = "permanent"
+"""``download(failure_out=...)`` 的取值: 重试也不会好的请求错误 (TLS 校验失败、重定向超限、出站策略拒绝)."""
 FAILURE_LOCAL_WRITE = "local_write"
 """(fork) 本机写盘没写成."""
 FAILURE_LENGTH = "length"
 """(fork) 应答到了, 但长度与声明的对不上."""
-"""``download(failure_out=...)`` 的取值: 重试也不会好的请求错误 (TLS 校验失败、重定向超限、出站策略拒绝)."""
 _MAX_RESUMES = 3
 """单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
 

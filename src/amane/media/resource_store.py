@@ -389,7 +389,7 @@ class DownloadProblem:
     transient: bool = False
     """过一会再试可能就好."""
     held_until: datetime | None = None
-    """这次没发请求: 之前连不上, 到这个时间才再取 (``media/fetch_backoff.py``)."""
+    """连不上, 到这个时间才再取 (``media/fetch_backoff.py``)."""
 
 
 _LOCAL_FAILURES: ContextVar[list[str] | None] = ContextVar("resource_local_failures", default=None)
@@ -733,7 +733,7 @@ class ResourceStore:
     ) -> Path | None:
         # 缓存命中: 记录 + 文件存在, 再过本地大小与 (图片) 远端核对. 不看哈希: 超分是就地覆盖, 哈希每次都会变.
         # 唯一看哈希的是占位图: 命中占位表的行当作没有 (按核对间隔重试下载, 上游换成正常图才替换).
-        self._problems.pop(url, None)  # (fork)
+        before = self._problems.pop(url, None)  # (fork)
         record = await self.get_by_url(url)
         cached: Path | None = None
         placeholder_row = False
@@ -817,7 +817,9 @@ class ResourceStore:
         # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 预告片与存档副本各有自己的规则.
         if (wait := await self._held_back(url, record, kind, recheck_hours)) is not None:
             gone = wait.cause == "gone"
-            if url not in (_REQUESTED.get() or ()):
+            if url in (_REQUESTED.get() or ()) and before is not None:  # 本任务真请求过: 原因照旧
+                self._problems[url] = before
+            else:
                 self._note_problem(
                     url,
                     "gone" if gone else "network",
@@ -871,6 +873,10 @@ class ResourceStore:
                 sha256=sha256,
                 detail={"check": check, **info},
             )
+            # (fork) 刚记下的这次连不上起了再试间隔: 自动重试排到它之后
+            waits = transient and code is None and not self._own_retry_rules(url, record, kind)
+            if waits and (next_try := pending_backoff(await rc.fetch_history(url))) is not None:
+                self._note_problem(url, cause, code, transient=True, held_until=next_try.until)
             await self._note_rejected(
                 url,
                 placeholder_row=placeholder_row,
@@ -1177,14 +1183,17 @@ class ResourceStore:
         except OSError as e:
             logger.warning("cannot drop stale suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
 
+    def _own_retry_rules(self, url: str, record: Resource | None, kind: ResourceKind | None) -> bool:
+        """(fork) 预告片与存档副本不按图片的再试间隔走."""
+        if is_archive_key(url) or kind == VIDEO_KIND or urlsplit(url).path.lower().endswith(".mp4"):
+            return True
+        return record is not None and self._is_video(record, kind)
+
     async def _held_back(
         self, url: str, record: Resource | None, kind: ResourceKind | None, recheck_hours: float | None
     ) -> Backoff | None:
         """(fork) 这张图现在还不该再取 (``media/fetch_backoff.py``). 预告片与存档副本各有自己的规则."""
-        if recheck_hours == 0 or retry_requested() or is_archive_key(url):
-            return None
-        video = kind == VIDEO_KIND or urlsplit(url).path.lower().endswith(".mp4")
-        if video or (record is not None and self._is_video(record, kind)):
+        if recheck_hours == 0 or retry_requested() or self._own_retry_rules(url, record, kind):
             return None
         days = RETRY_DAYS if kind == "actor" else placeholder_retry_days()  # 「上游没有」与占位图同一间隔
         wait = pending_backoff(await rc.fetch_history(url), again=timedelta(days=days))
