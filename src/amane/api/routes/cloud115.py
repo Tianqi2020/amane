@@ -177,8 +177,9 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
     latest = await repo.cloud115_latest_scan()
     finished = await repo.cloud115_latest_scan(finished=True)
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.CLOUD115_SCAN, TaskType.CLOUD115_APPLY])
-    totals = await repo.cloud115_category_totals()
-    video_keys = await repo.cloud115_keys(Cloud115Category.VIDEO.value)
+    once = Scope.from_config(cfg).archive if cfg.archive_mode == "copy" else None
+    totals = await repo.cloud115_category_totals(once_under=once)
+    video_keys = await repo.cloud115_keys(Cloud115Category.VIDEO.value, once_under=once)
     packed_keys = await repo.cloud115_keys(Cloud115Category.ARCHIVE.value)
     unrecognized = video_keys.pop(None, 0)
     films = await repo.cloud115_library_films()

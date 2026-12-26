@@ -114,3 +114,18 @@ def test_fetched_parts_get_names_the_library_reads(tmp_path: Path, name: str, cd
     classifier = Classifier.from_config(Cloud115Config())
     placed = film_files(tmp_path, number, cd, classifier, threading.Event())
     assert [str(item.name) for item in placed] == [expected]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("holds_ready")
+async def test_copies_are_counted_once(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/片/SSIS-001.mp4", size=9, sha1="A" * 40)
+    fake.add("/片/SSIS-002.mp4", size=8, sha1="B" * 40)
+    fake.add("/Amane/未分类/SSIS/SSIS-001/SSIS-001.mp4", size=9, sha1="A" * 40)
+    cfg = Cloud115Config(include_paths=["/片"])
+    scope, classifier = Scope.from_config(cfg), Classifier.from_config(cfg)
+    await Scanner(fake, repo, classifier, scope=scope, page_size=100).run()
+    assert (await repo.cloud115_category_totals())["video"] == (3, 26)
+    assert (await repo.cloud115_category_totals(once_under=scope.archive))["video"] == (2, 17)
+    assert await repo.cloud115_keys("video", once_under=scope.archive) == {"ssis001": 1, "ssis002": 1}

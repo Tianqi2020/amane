@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, func, or_, update
+from sqlalchemy import delete, func, or_, tuple_, update
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
@@ -237,6 +237,17 @@ def _under(path: str) -> ColumnElement[bool]:
     """``path`` 之下 (不含它自己) 的行: 用前缀比较, 不用 LIKE (名字里可能有 ``%`` ``_``)."""
     prefix = f"{path.rstrip('/')}/"
     return func.substr(col(Cloud115File.path), 1, len(prefix)) == prefix
+
+
+def _once(archive: str | None) -> list[ColumnElement[bool]]:
+    """``archive`` 不为空 (复制归档): 归档外、归档里已有同内容的不再计一次."""
+    if archive is None:
+        return []
+    content = tuple_(col(Cloud115File.sha1), col(Cloud115File.size))
+    copied = sa_select(col(Cloud115File.sha1), col(Cloud115File.size)).where(
+        _under(archive), col(Cloud115File.sha1).is_not(None), col(Cloud115File.sha1) != ""
+    )
+    return [or_(_under(archive), col(Cloud115File.sha1).is_(None), content.not_in(copied))]
 
 
 async def _metadata_column[T](connection: AsyncConnection, column: Mapped[T]) -> dict[int, T]:
@@ -632,25 +643,25 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 result.extend(_row(row) for row in (await session.exec(stmt)).all())
         return sorted(result, key=lambda row: row.path)
 
-    async def cloud115_category_totals(self) -> dict[str, tuple[int, int]]:
+    async def cloud115_category_totals(self, *, once_under: str | None = None) -> dict[str, tuple[int, int]]:
         """各分类的 (个数, 总大小); 目录只计个数."""
         async with self._session() as session:
             rows = (
                 await session.exec(
                     select(col(Cloud115File.category), func.count(), func.coalesce(func.sum(Cloud115File.size), 0))
-                    .where(col(Cloud115File.id) != ROOT_ID)
+                    .where(col(Cloud115File.id) != ROOT_ID, *_once(once_under))
                     .group_by(col(Cloud115File.category))
                 )
             ).all()
         return {category: (int(count), int(size)) for category, count, size in rows}
 
-    async def cloud115_keys(self, category: str) -> dict[str | None, int]:
+    async def cloud115_keys(self, category: str, *, once_under: str | None = None) -> dict[str | None, int]:
         """一类文件按番号比对键的个数; 键为空 = 没认出番号 (或确认不是影片)."""
         async with self._session() as session:
             rows = (
                 await session.exec(
                     select(col(Cloud115File.match_key), func.count())
-                    .where(col(Cloud115File.category) == category)
+                    .where(col(Cloud115File.category) == category, *_once(once_under))
                     .group_by(col(Cloud115File.match_key))
                 )
             ).all()
