@@ -47,6 +47,7 @@ from ..net.errors import (
     SourceError,
     classify_block,
 )
+from ..net.exit_errors import ExitsUnavailable  # (fork)
 from ..net.host_exclusive import HostExclusive
 from ..net.proxy_pool import ExitRouter  # (fork)
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
@@ -306,6 +307,16 @@ def _detail_sink() -> PageCapture | None:
 def _captured_count() -> int:
     capture = _detail_sink()
     return len(capture.pages) if capture is not None else 0
+
+
+def captured_mark() -> int:
+    """(fork) 当前截取器里已有几页; 配合 ``drop_captured_since``."""
+    return _captured_count()
+
+
+def drop_captured_since(mark: int) -> None:
+    """(fork) 来源从正文认出拦截页时, 撤掉 ``mark`` 之后记下的页面."""
+    _drop_captured_since(mark)
 
 
 def _drop_captured_since(mark: int) -> None:
@@ -972,6 +983,17 @@ class HttpClient:
                     reason=FailureReason.CLOUDFLARE_CHALLENGE,
                 ),
             )
+        # (fork) 几个 IP 接连被限而整站暂停的主机: 浏览器与 solver 不走出口路由, 这里一并挡住
+        router = getattr(self._web, "exit_router", None)
+        if isinstance(router, ExitRouter) and (left := router.halted_for(urlparse(url).hostname)) > 0:
+            failure = RequestFailure(
+                kind=FailureKind.HTTP_STATUS,
+                status=429,
+                message="exits_cooling",
+                reason=FailureReason.RATE_LIMITED,
+                retry_after=left,
+            )
+            raise ExitsUnavailable(url, failure)
         # (fork) 只走过盾服务的来源不看后端顺序, 也就不需要按账号跳过 bsk
         options: dict[str, Any] = {"solver_only": True} if self._solver_only else self._skipped_backends(url)
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.

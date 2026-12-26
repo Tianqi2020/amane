@@ -60,6 +60,8 @@ FAULT_DAYS = 7
 """只计算最近几天内不好用的次数 (被拦、被限速、连接不上、断线)."""
 TRIAL_PASSES = 3
 """一个节点在一个网站上成功这么多次才算试用通过."""
+NO_NEW_S = 24 * 3600.0
+"""接连几个新节点第一次请求就被拦 (``HostLimits.max_new_blocked``) 后, 这么久内不再为这个站用没成功过的节点."""
 
 type LineState = Literal["off", "idle", "connecting", "running", "failed"]
 type NodeState = Literal["ready", "lost"]
@@ -189,7 +191,11 @@ class NodeLine:
         self._faults: dict[str, list[datetime]] = {}  # 节点 → 最近每次不好用的时间
         self._dead: dict[str, float] = {}
         self._barred: dict[tuple[str, str], float] = {}
+        self._held: dict[str, float] = {}  # 网站 → 整站暂停到何时, 期间不为它换节点
         self._passes: dict[tuple[str, str], int] = {}
+        self._new_blocked: dict[str, int] = {}  # 网站 → 接连几个没成功过的节点第一次就被拦
+        self._new_blocked_before: dict[tuple[str, str], int] = {}  # 节点第一次成功时清掉的计数
+        self._no_new: dict[str, float] = {}  # 网站 → 到何时为止不用没成功过的节点
         self._memory_path = home.with_name("nodes.json")
         self._saved: NodeMemory | None = None
         self._saving: asyncio.Task[None] | None = None
@@ -228,6 +234,8 @@ class NodeLine:
         if settings is None:
             return ()
         now = self._clock()
+        if self._capped(site) and not self._has_worked(site):
+            return ()  # 不为它换新节点, 也没有能用的: 不必为它连接
         self._wanted[site] = now
         if self._task is None or self._task.done():
             if now >= self._retry_at:
@@ -257,7 +265,20 @@ class NodeLine:
     def _usable(self, site: str) -> tuple[ExitSpec, ...]:
         if self._draining:
             return ()
-        return tuple(n.spec for n in self._nodes.values() if n.failures < LOST_AFTER and not self._is_barred(site, n))
+        capped = self._capped(site)
+        return tuple(
+            n.spec
+            for n in self._nodes.values()
+            if n.failures < LOST_AFTER
+            and not self._is_barred(site, n)
+            and (not capped or self.succeeded(site, n.info.code))
+        )
+
+    def _capped(self, site: str) -> bool:
+        return self._no_new.get(site, 0.0) > self._clock()
+
+    def _has_worked(self, site: str) -> bool:
+        return any(owner == site and passes > 0 for (owner, _), passes in self._passes.items())
 
     async def _run(self, settings: LineSettings) -> None:
         try:
@@ -372,15 +393,22 @@ class NodeLine:
         self._dead = {code: until for code, until in self._dead.items() if until > now}
         self._barred = {key: until for key, until in self._barred.items() if until > now}
         elsewhere = await self._in_use(settings.in_use_urls, lingering=True)
-        skip = settings.skip | elsewhere | self._dead.keys() | {code for _, code in self._barred}
+        active = self._active_sites(settings)
+        needing = [site for site in active if not self._capped(site)] or active
+        # 先只挑需要节点的网站都没停用的; 不够时再用只被一部分网站停用的补足 (别的网站照样能用).
+        # 反过来会每次挑回同一批, 被拦的那个网站永远换不到节点
+        barred_by_any = {code for site, code in self._barred if not needing or site in needing}
+        barred_by_all = {code for _, code in self._barred if all((site, code) in self._barred for site in needing)}
+        skip = settings.skip | elsewhere | self._dead.keys()
         faults = self._fault_counts()
-        nodes = choose_nodes(
-            await self._catalog.nodes(),
-            settings.count,
-            skip=skip,
-            prefer=(*sorted(settings.prefer, key=lambda code: faults.get(code, 0)), *self._last_used),
-            faults=faults,
-        )
+        prefer = (*sorted(settings.prefer, key=lambda code: faults.get(code, 0)), *self._last_used)
+        catalog = await self._catalog.nodes()
+        nodes = choose_nodes(catalog, settings.count, skip=skip | barred_by_any, prefer=prefer, faults=faults)
+        if len(nodes) < settings.count:
+            taken = {node.code for node in nodes}
+            nodes += choose_nodes(
+                catalog, settings.count - len(nodes), skip=skip | barred_by_all | taken, prefer=prefer, faults=faults
+            )
         if not nodes:
             raise LineError("没有可用的节点: 列表里的节点都被排除了")
         return nodes
@@ -430,7 +458,7 @@ class NodeLine:
                 self._settled.clear()
                 return True
             now = self._clock()
-            empty = any(not self._usable(site) for site in sites)
+            empty = any(not self._usable(site) for site in sites if not self._capped(site))  # 到上限的网站空着不催着换
             if now >= swap_at or (empty and now >= connected_at + EMPTY_SWAP_S):
                 swap_at = now + SWAP_S
                 if any(self._is_short(site, settings) for site in sites) and await self._has_others(settings):
@@ -455,8 +483,10 @@ class NodeLine:
         return [site for site, at in self._wanted.items() if now - at < settings.idle_s]
 
     def _is_short(self, site: str, settings: LineSettings) -> bool:
-        """``site`` 可用的节点不足, 并且没有达到换节点的上限."""
+        """``site`` 可用的节点不足, 并且没有达到换节点的上限, 也没有整站暂停."""
         now = self._clock()
+        if self._held.get(site, 0.0) > now or self._capped(site):
+            return False
         barred = sum(until > now for (barred_site, _), until in self._barred.items() if barred_site == site)
         return (settings.max_barred == 0 or barred < settings.max_barred) and len(self._usable(site)) < settings.count
 
@@ -480,6 +510,9 @@ class NodeLine:
             if code not in self._last_used and not self._is_barred(site, node):
                 self._last_used += (code,)
         self._answers[code] += 1
+        if not self.succeeded(site, code):  # 新节点成功: 从头数
+            self._new_blocked_before[(site, code)] = self._new_blocked.pop(site, 0)
+            self._no_new.pop(site, None)
         self._passes[(site, code)] = self._passes.get((site, code), 0) + 1
 
     def silent(self, code: str) -> None:
@@ -502,10 +535,26 @@ class NodeLine:
         """节点在 ``site`` 上是否已经试用通过."""
         return self._passes.get((site, code), 0) >= TRIAL_PASSES
 
-    def bar(self, site: str, code: str, reason: str) -> None:
+    def succeeded(self, site: str, code: str) -> bool:
+        """节点在 ``site`` 上成功过."""
+        return self._passes.get((site, code), 0) > 0
+
+    def bar(self, site: str, code: str, reason: str, *, max_new_blocked: int | None = None) -> None:
         """``site`` 拦了这个节点, ``BARRED_S`` 内不再用于该网站; 试用通过的只停 ``PROVEN_BARRED_S``."""
         passed = self.proven(site, code)
-        self._passes.pop((site, code), None)
+        passes = self._passes.pop((site, code), 0)
+        if reason == "challenge_page" and passes == 1:  # 唯一那次「成功」就是这张认不出的页面
+            self._new_blocked[site] = self._new_blocked_before.get((site, code), 0)
+            passes = 0
+        now = self._clock()
+        already = self._barred.get((site, code), float("-inf")) > now  # 同时发出的几个请求只算一次
+        if max_new_blocked is not None and passes == 0 and not already:
+            count = self._new_blocked.get(site, 0) + 1
+            self._new_blocked[site] = count
+            if count >= max_new_blocked:
+                del self._new_blocked[site]
+                self._no_new[site] = now + NO_NEW_S
+                logger.warning("surfshark new nodes stopped", site=site, blocked=count, stop_s=round(NO_NEW_S))
         self._stop_using(site, code, PROVEN_BARRED_S if passed else BARRED_S)
         logger.warning("surfshark node barred", site=site, node=code, reason=reason, passed_trial=passed)
 
@@ -514,6 +563,10 @@ class NodeLine:
         self._stop_using(site, code, seconds)
         logger.info("surfshark node limited", site=site, node=code, rest_s=round(seconds))
 
+    def hold(self, site: str, seconds: float) -> None:
+        """``site`` 整站暂停 ``seconds`` 秒: 换节点也没有用, 期间不为它换."""
+        self._held[site] = max(self._held.get(site, 0.0), self._clock() + seconds)
+
     def _stop_using(self, site: str, code: str, seconds: float) -> None:
         """能用的节点都没有了时, 从现在起就算「正在换节点」: 排队的请求等新节点, 不直接失败."""
         now = self._clock()
@@ -521,7 +574,7 @@ class NodeLine:
         if until <= now:  # 同时发出的几个请求被拦只算一次
             self._note_fault(code)
         self._barred[(site, code)] = max(until, now + seconds)
-        if self._nodes and not self._usable(site):
+        if self._nodes and not self._usable(site) and not self._capped(site):
             self._settled.clear()
 
     def _note_fault(self, code: str) -> None:
@@ -540,7 +593,14 @@ class NodeLine:
         now = self._clock()
         if self._retry_at > now:
             return self._retry_at - now
-        waits = (until - now for (barred_site, _), until in self._barred.items() if barred_site == site and until > now)
+        capped = self._capped(site)
+        waits = [
+            until - now
+            for (barred_site, code), until in self._barred.items()
+            if barred_site == site and until > now and (not capped or self.succeeded(site, code))
+        ]
+        if capped:
+            waits.append(self._no_new[site] - now)
         return min(waits, default=float("inf"))
 
     def status(self) -> LineStatus:

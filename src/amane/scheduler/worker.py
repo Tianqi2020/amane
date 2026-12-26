@@ -962,13 +962,16 @@ class AsyncWorker:
                     return
 
                 if result.paused_sites:  # (fork) 来源暂停: 同站的单站任务暂缓出队
-                    self._site_holds.hold(result.paused_sites, BROWSER_PAUSED_HOLD_S)
+                    holds = {s: result.pause_left.get(s, BROWSER_PAUSED_HOLD_S) for s in result.paused_sites}
+                    self._site_holds.hold(holds)
                 if result.postpone is not None:  # (fork) 原样放回队列: 优先级与重试次数不变, 不算失败
                     note, count = result.postpone, await self._retry_count(task_id)
+                    wait_s = min(
+                        (result.pause_left.get(s, BROWSER_PAUSED_HOLD_S) for s in result.paused_sites),
+                        default=BROWSER_PAUSED_HOLD_S,
+                    )
                     await self._settle(
-                        lambda: self._repo.defer_task(
-                            task_id, count=count, not_before=time.time() + BROWSER_PAUSED_HOLD_S, note=note
-                        )
+                        lambda: self._repo.defer_task(task_id, count=count, not_before=time.time() + wait_s, note=note)
                     )
                     logger.info("task postponed, source paused", sites=list(result.paused_sites))
                     await _finalize_recorder(success=False, error=note)

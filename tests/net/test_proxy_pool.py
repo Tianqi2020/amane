@@ -10,7 +10,7 @@ import structlog.testing
 from curl_cffi import CurlError
 
 from amane.app.runtime import build_network_stack
-from amane.config import HotSettings
+from amane.config import HotSettings, SiteConfig
 from amane.crawlers import host_gate
 from amane.crawlers.http import HttpClient
 from amane.net import proxy_pool
@@ -19,13 +19,17 @@ from amane.net.http import RateLimiters, WebClient
 from amane.net.proxy_pool import (
     ALL_COOLING_WAIT_MAX,
     BLOCK_LADDER,
+    PAUSE_LADDER,
     RECHECK_QUIET_S,
     REJECT_LADDER,
     REJECT_THRESHOLD,
+    SEVERAL_IPS_WINDOW,
     ExitHealth,
+    ExitLease,
     ExitRouter,
     ExitSpec,
     SitePlan,
+    _takes_default_exits,
     exit_key,
     pin_exit,
 )
@@ -1192,3 +1196,93 @@ def test_empty_pool_builds_no_router_even_with_direct_in_site_exits() -> None:
 
 def test_exit_spec_repr_hides_the_address() -> None:
     assert "FAKE-PW-1" not in repr(ExitSpec("jp1", JP1, "jp", "g1", "jp1-key"))
+
+
+class TestSeveralIpsLimited:
+    """``HOST_LIMITS`` 里标了 ``pause_all`` 的主机: 两个出口接连受限就整站暂停 (没有节点时)."""
+
+    @staticmethod
+    def _hit(
+        router: ExitRouter,
+        index: int,
+        *,
+        host: str = _WIKI_HOST,
+        status: int = 429,
+        challenged: bool = False,
+        pinned: bool = False,
+    ) -> bool:
+        plan = router.plan_for(host)
+        assert plan is not None
+        lease = ExitLease(router, plan, plan.exits[index], host, pinned=pinned)
+        return lease.failed(status=status, challenged=challenged)
+
+    @pytest.mark.parametrize(("status", "challenged"), [(429, False), (403, True)], ids=["429", "人机验证"])
+    def test_two_exits_pause_the_site(self, monkeypatch: pytest.MonkeyPatch, status: int, challenged: bool) -> None:
+        client, health = _wiki_client(monkeypatch, _StubSession())
+        router = client.exit_router
+        assert router is not None
+        self._hit(router, 0, status=status, challenged=challenged)
+        assert health.paused_hosts() == {}
+        with structlog.testing.capture_logs() as logs:
+            assert self._hit(router, 1, status=status, challenged=challenged) is False  # 不再换出口
+        assert health.paused_hosts() == {_WIKI_HOST: PAUSE_LADDER[0]}
+        assert health.paused_sites() == set(_WIKIS)
+        assert [row["reason"] for row in logs if row["event"] == "site paused"] == ["several_ips_limited"]
+
+    @pytest.mark.parametrize(
+        ("second", "gap", "kwargs"),
+        [
+            pytest.param(0, 0.0, {}, id="同一个出口两次"),
+            pytest.param(1, SEVERAL_IPS_WINDOW + 1, {}, id="相隔超过窗口"),
+            pytest.param(1, 0.0, {"status": 403}, id="普通403"),
+            pytest.param(1, 0.0, {"pinned": True}, id="钉住出口"),
+        ],
+    )
+    def test_no_pause(self, monkeypatch: pytest.MonkeyPatch, second: int, gap: float, kwargs: dict[str, Any]) -> None:
+        client, health = _wiki_client(monkeypatch, _StubSession())
+        router = client.exit_router
+        assert router is not None
+        clock = health.clock
+        assert isinstance(clock, FakeClock)
+        self._hit(router, 0)
+        clock.now += gap
+        self._hit(router, second, **kwargs)
+        assert health.paused_hosts() == {}
+
+    @pytest.mark.asyncio
+    async def test_paused_site_is_not_requested_until_it_expires(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = _ByExit({None: 429, JP1: 429, JP2: 429})
+        client, health = _wiki_client(monkeypatch, session)
+        clock = health.clock
+        assert isinstance(clock, FakeClock)
+        url = f"https://{_WIKI_HOST}/x"
+        with pytest.raises(RequestError):
+            await client.request("GET", url)
+        assert len(session.calls) == 2 and health.paused_in(_WIKI_HOST) == PAUSE_LADDER[0]
+        with pytest.raises(RequestError) as err:
+            await client.request("GET", url)
+        assert err.value.failure is not None and err.value.failure.message == "exits_cooling"
+        assert len(session.calls) == 2
+        clock.now += PAUSE_LADDER[0] + 1
+        session.statuses = {}
+        assert (await client.request("GET", url)).status_code == 200
+
+    def test_unlisted_host_is_not_paused(self) -> None:
+        router, health = _router(_hot(_THREE))
+        for index in range(3):
+            self._hit(router, index, host=HOST)
+        assert health.paused_hosts() == {}
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        pytest.param({}, True, id="没填密钥"),
+        pytest.param({"api_token": "  "}, True, id="空白"),
+        pytest.param({"api_token": "FAKE-KEY"}, False, id="api_token"),
+        pytest.param({"api_user": "FAKE-USER"}, False, id="api_user"),
+    ],
+)
+def test_sites_with_an_api_key_keep_one_exit(config: dict[str, str], expected: bool) -> None:
+    site = SiteConfig.model_validate({"use_proxy": True, **config})
+    assert _takes_default_exits("theporndb", site) is expected

@@ -497,7 +497,7 @@ async def test_profile_page_with_zero_cards_is_a_valid_miss(stored: Any) -> None
 async def test_page_without_act_profile_counts_as_not_fetched(stored: Any) -> None:
     stored("<html><body>blocked</body></html>")
     pages = {
-        ACTRESS: "<html><body>blocked</body></html>",
+        ACTRESS: "<html><head><title>みんなのAV.com</title></head><body></body></html>",  # 站点的页面, 但不是演员页
         SEARCH: _search_page(("actress1.html", "試験花子")),
         WORK: _work_page(),
     }

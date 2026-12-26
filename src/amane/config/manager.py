@@ -1894,7 +1894,7 @@ class SurfsharkConfig(SettingsModel):
         default=3.0,
         ge=1.0,
         le=10.0,
-        description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变",
+        description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变. 有些网站的上限更低 (みんなのAV 最多 4 倍)",
     )
     max_barred: int = Field(
         default=0,
@@ -1955,7 +1955,7 @@ class NetworkConfig(SettingsModel):
     default_exits: list[str] = Field(  # (fork) 限速桶: 无账号站按出口分担
         default_factory=list,
         json_schema_extra={"x-widget": "ProxyExitPicker"},
-        description="无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. 例外: seesaawiki.jp 的三个来源 (sougouwiki、sougouwiki_film、avwiki_perfect) 都没配出口、专用代理、cookie 时, 关了「使用代理」的也会用直连加默认出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用",
+        description="无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 和 API key 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. 例外: seesaawiki.jp 的三个来源 (sougouwiki、sougouwiki_film、avwiki_perfect) 都没配出口、专用代理、cookie 时, 关了「使用代理」的也会用直连加默认出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用",
     )
     """(fork) 见 ``net/proxy_pool.py::ExitRouter.from_config`` 与 ``docs/dev/proxy-pool.md``「无账号站的默认出口」; 写法同站点的 ``proxy_exits``."""
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
