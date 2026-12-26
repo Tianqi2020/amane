@@ -755,12 +755,16 @@ async def test_offline_adopt_writes_a_rejudged_legacy_mark_once(
     assert (await recompute()).identity_marks == []
 
 
-def test_marks_without_a_reason_do_not_guard_the_identity_fields() -> None:
+def test_rescue_marks_without_a_reason_do_not_guard_the_identity_fields() -> None:
     from types import SimpleNamespace
 
-    old = {"avbase": {"_identity": {"state": "excluded", "conflicts_with": [DMM], "dimensions": ["date"]}}}
+    mark = {"state": "excluded", "conflicts_with": [DMM], "dimensions": ["date"]}
     check: Any = ScrapeHandler._rejudge_conflict
+    old = {"avbase": {"_identity": mark}}
     assert check(SimpleNamespace(field_sources={"title": "avbase"}, witness=None), old) == []
+    # 主站的没记理由的旧标记照旧挡
+    old = {"javdb": {"_identity": mark}}
+    assert check(SimpleNamespace(field_sources={"title": "javdb"}, witness=None), old)
 
 
 def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:

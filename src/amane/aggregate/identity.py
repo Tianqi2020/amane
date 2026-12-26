@@ -1330,8 +1330,8 @@ def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
 
 
 def is_legacy_mark(mark: object) -> bool:
-    """(fork) 没有 ``reason`` 的旧格式排除 / 搁置标记 (12-15、12-16 旧规则打的, 没记依据): 离线重判时按现行规则重新判一次, 也不拿它挡回重判.
-    用户手改锁判出的 (``user_witness``) 不算."""
+    """(fork) 没有 ``reason`` 的旧格式排除 / 搁置标记 (12-15、12-16 旧规则打的, 没记依据): 离线重判时按现行规则重新判一次.
+    兜底站的这种标记也不拿它挡回重判; 主站的照旧挡 (``ScrapeHandler._rejudge_conflict``). 用户手改锁判出的 (``user_witness``) 不算."""
     return (
         isinstance(mark, Mapping)
         and mark.get("state") in ("excluded", "held")

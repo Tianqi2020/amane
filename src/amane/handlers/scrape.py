@@ -2998,7 +2998,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
         # (fork) 只靠旧 NFO 判出来的旧标记 (``is_nfo_witness_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
         # 重判后不再被它挡回. 旧 NFO 与网上的站一起判的 (27ID-009 的 javdb) 站与站之间的冲突仍在, 照旧计入. 见 ``_voided_witness_marks``.
-        # 没记依据的旧格式标记 (``is_legacy_mark``) 同样不计入, 否则标题 / 发行日一取自该站就整部退回, 永远清不掉.
+        # 兜底站的没记依据的旧格式标记 (``is_legacy_mark``) 同样不计入, 否则标题 / 发行日一取自该站就整部退回, 永远清不掉.
+        # 主站 (javdb / dmm / mgstage 等) 的旧格式标记照旧挡: 它们的排除可能是对的 (27ID-009 的形状).
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
@@ -3006,7 +3007,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
             and not is_nfo_witness_mark(snap[IDENTITY_MARK])
-            and not is_legacy_mark(snap[IDENTITY_MARK])
+            and not (base_site(key) in RESCUE_SOURCE_IDS and is_legacy_mark(snap[IDENTITY_MARK]))
         }
         if not marked:
             return []

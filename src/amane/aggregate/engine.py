@@ -1771,11 +1771,11 @@ async def _rejudge_legacy_marks(
             cleared.append(key)
         else:
             judged[key] = {**snapshot, IDENTITY_MARK: identity_mark(mark_state, stamp, _mark_details(exclusion))}
+    if not judged:
+        return snapshots
     # 放行的旧快照下次重算就是没标记的 ``_stale`` 快照, 会过 ``_judge_unfetched_stale``: 这次一并过, 免得两次结果不同
     stale_excluded = _judge_unfetched_stale(graph, state, {**snapshots, **judged}, stamp, quiet=True)
     judged.update({key: stale_excluded[key] for key in cleared if key in stale_excluded})
-    if not judged:
-        return snapshots
     state.legacy_rejudged.update(judged)
     state.rejudged_keys.update(judged)
     for key, snapshot in judged.items():

@@ -104,7 +104,7 @@ async def _films_numbered(repo: Repository, found: Collection[str]) -> set[int]:
     return {metadata_id for metadata_id, number in numbers.items() if number in found}
 
 
-async def _duga_compared(repo: Repository, lineage: LineageStore, sources: SourcesStore) -> set[int]:
+async def _duga_compared(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 或被判成不是同一张."""
     conn = await lineage.connection()
     async with conn.execute(
@@ -116,7 +116,7 @@ async def _duga_compared(repo: Repository, lineage: LineageStore, sources: Sourc
     return await _films_numbered(repo, found)
 
 
-async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore) -> set[int]:
+async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """有快照带没记理由的旧身份标记 (``identity.is_legacy_mark``) 的片."""
     return {
         metadata_id
