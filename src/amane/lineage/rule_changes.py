@@ -369,6 +369,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         note="没有资料快照的演员离线重算轮不到, 单人片署名的待审下次联网刮削时才提.",
     ),
+    RuleChange(
+        id="actor-page-id-owner",
+        title="靠别的页面写着的编号认的页面, 名字与生日都对不上的不用, 这一页的编号也撤掉",
+        effective_at=datetime(2026, 12, 26, 12, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
