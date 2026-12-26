@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -33,7 +34,7 @@ from amane.db.repo_types import ActorFieldChange, ActorMergeArchive, FacetGroupD
 from amane.db.repos import ActorIdentityDraft
 from amane.db.repos.actor_merge_archive import restore_target_fields
 from amane.enums import ActorField
-from amane.handlers import ActorDupMergeHandler, ActorDupMergePayload
+from amane.handlers import ActorDupMergeHandler, ActorDupMergePayload, actor_dup_merge
 from amane.handlers.actor_cast_namesake import votes_between
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 from amane.sources import SOURCES_DB_NAME, SourcesStore
@@ -197,6 +198,25 @@ async def test_strong_evidence_merges_keeps_aliases_moves_films_and_archives(
         and row.get("site") == "actor_row"
         for row in lines
     )
+
+
+async def test_judging_runs_off_the_event_loop(
+    repo: Repository, sources: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 两遍全库判重都不占事件循环."""
+    loop_thread = threading.current_thread()
+    seen: list[threading.Thread] = []
+    real = actor_dup_merge.judge_actor_duplicates
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(threading.current_thread())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(actor_dup_merge, "judge_actor_duplicates", spy)
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+    await _run(repo, sources, dry_run=True)
+    assert len(seen) == 2 and loop_thread not in seen
 
 
 async def test_tie_on_film_count_picks_smaller_id(repo: Repository, sources: SourcesStore) -> None:

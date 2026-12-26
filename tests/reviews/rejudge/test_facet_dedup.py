@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,6 +19,7 @@ from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_stage_name import StageNameUpdater
 from amane.handlers.models import ActorScrapePayload
+from amane.reviews.rejudge import facet_dedup
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 
 from .helpers import assert_no_forbidden_tasks, outcome_of, preview, run
@@ -101,6 +103,22 @@ async def test_pending_becomes_auto_merge_when_evidence_grows_and_can_be_undone(
     assert undone is not None
     await repo.mark_rejudge_undone(entry.id, "已撤销合并")  # type: ignore[arg-type]
     assert await repo.get_actors_by_names(["乙"])
+
+
+async def test_duplicate_index_is_judged_off_the_event_loop(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 全库判重不占事件循环."""
+    loop_thread = threading.current_thread()
+    seen: list[threading.Thread] = []
+    real = facet_dedup.judge_actor_duplicates
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(threading.current_thread())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(facet_dedup, "judge_actor_duplicates", spy)
+    rejudger = facet_dedup.FacetDedupRejudger(repo, _hot())
+    await rejudger._dup_index(StageNameUpdater(repo, _hot()))
+    assert seen and loop_thread not in seen
 
 
 async def test_sync_nfo_only_when_asked(repo: Repository) -> None:

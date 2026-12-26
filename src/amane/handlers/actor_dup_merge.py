@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
@@ -88,7 +89,9 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
 
         名单已整理: 去掉男优; javlibrary 名单恰为展示上限 (可能被截断) 的站记进 ``capped``, 本身不产生交叉署名, 但照样参与合演排除与锚.
         """
-        candidates = {m for g in judge_actor_duplicates(inputs) for m in g.members}  # 第一遍不带署名判, 只为找出候选
+        # 第一遍不带署名判, 只为找出候选. (fork) 判定是纯计算, 放到线程里不占事件循环
+        first = await asyncio.to_thread(judge_actor_duplicates, inputs)
+        candidates = {m for g in first for m in g.members}
         film_ids = {f for a in inputs if a.id in candidates for f in a.films}
         if not film_ids:
             return FilmCredits()  # 没有任何候选, 用不着来源库
@@ -121,8 +124,11 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             return TaskResult(
                 success=False, error="来源库不可用, 无法核对交叉署名; 不合并也不写待审 (预演仍可看), 来源库恢复后重跑"
             )
-        groups = judge_actor_duplicates(
-            inputs, credits or FilmCredits(), single_source_min=self._hot.facet_dedup.actor_single_source_min
+        groups = await asyncio.to_thread(  # (fork) 同上
+            judge_actor_duplicates,
+            inputs,
+            credits or FilmCredits(),
+            single_source_min=self._hot.facet_dedup.actor_single_source_min,
         )
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         result = ActorDupMergeResult(

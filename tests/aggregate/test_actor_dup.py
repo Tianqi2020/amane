@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from random import Random
 
 import pytest
 
@@ -18,7 +19,9 @@ from amane.aggregate.actor_dup import (
     judge_actor_duplicates,
     normalize_id,
     normalize_provider_ids,
+    one_char_candidates,
 )
+from amane.utils.name_key import has_han_or_kana, match_key
 
 MINNANO = {"minnano": "https://www.minnano-av.com/actress100.html"}
 
@@ -68,6 +71,105 @@ def _a(
 def _only(groups: list[DupGroup]) -> DupGroup:
     assert len(groups) == 1, groups
     return groups[0]
+
+
+def _edit_distance(a: str, b: str) -> int:
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+
+def _naive_one_char(actors: list[ActorDupInput]) -> dict[tuple[int, int], str]:
+    """对照用的两两比较版本."""
+    named = [(a, k) for a in actors if len(k := match_key(a.name)) >= 4 and has_han_or_kana(a.name)]
+    out: dict[tuple[int, int], str] = {}
+    for n, (x, kx) in enumerate(named):
+        for y, ky in named[n + 1 :]:
+            if x.id == y.id or abs(len(kx) - len(ky)) > 1 or _edit_distance(kx, ky) != 1:
+                continue
+            why: list[str] = []
+            shared = x.body.keys() & y.body.keys()
+            if (
+                x.birthday
+                and x.birthday == y.birthday
+                and len(shared) >= 3
+                and all(x.body[k] == y.body[k] for k in shared)
+            ):
+                why.append(f"生日与身材相同 ({x.birthday})")
+            dmm_x, dmm_y = x.site_ids.get("dmm", {}).get("dmm"), y.site_ids.get("dmm", {}).get("dmm")
+            if dmm_x and dmm_x == dmm_y:
+                why.append("DMM 女优编号相同")
+            if x.films & y.films:
+                why.append("有作品重合")
+            if why:
+                out[(min(x.id, y.id), max(x.id, y.id))] = "、".join(why)
+    return out
+
+
+def _random_actors(seed: int, count: int) -> list[ActorDupInput]:
+    """小字表里造名字, 有意造出相同、换一个字、增一个字、删一个字的."""
+    rng = Random(seed)
+    letters = "山田花子美咲あいアリ"
+    names: list[str] = []
+    for _ in range(count):
+        if names and rng.random() < 0.6:
+            name = rng.choice(names)
+            pos = rng.randrange(len(name))
+            op = rng.choice(("same", "swap", "add", "drop"))
+            if op == "swap":
+                name = name[:pos] + rng.choice(letters) + name[pos + 1 :]
+            elif op == "add" and len(name) < 7:
+                name = name[:pos] + rng.choice(letters) + name[pos:]
+            elif op == "drop" and len(name) > 3:
+                name = name[:pos] + name[pos + 1 :]
+        else:
+            name = "".join(rng.choices(letters, k=rng.randint(3, 7)))
+        names.append(name)
+    body = {"height": 160, "bust": 88, "waist": 58, "hip": 90}
+    ids = rng.sample(range(1, count * 3), count)  # id 次序与列表次序不一致
+    return [
+        ActorDupInput(
+            id=i,
+            name=name,
+            birthday=rng.choice((None, "1998-01-02", "1999-03-04")),
+            body=rng.choice(({}, body, {**body, "bust": 90})),
+            site_ids={"dmm": {"dmm": str(rng.randint(1, 4))}} if rng.random() < 0.3 else {},
+            films=frozenset(rng.sample(range(40), rng.randint(0, 3))),
+        )
+        for i, name in zip(ids, names, strict=True)
+    ]
+
+
+def test_one_char_candidates_match_pairwise_comparison() -> None:
+    actors = _random_actors(20261226, 500)
+    got = one_char_candidates(actors)
+    assert got == _naive_one_char(actors)
+    assert got
+    reasons = "".join(got.values())
+    assert all(word in reasons for word in ("生日与身材相同", "DMM 女优编号相同", "有作品重合"))
+    by_id = {a.id: match_key(a.name) for a in actors}
+    assert {abs(len(by_id[a]) - len(by_id[b])) for a, b in got} == {0, 1}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "found"),
+    [
+        ("架空ひまり", "架空ひかり", True),  # 换一个字
+        ("架空ひまり", "架空ひまりん", True),  # 增一个字
+        ("架空ひまり", "架空ひまり", False),  # 键相同不算
+        ("架空花", "架空音", False),  # 短于 4 个字不算
+        ("架空花子", "架空花", False),  # 较短的一边不到 4 个字
+    ],
+)
+def test_one_char_candidates_cases(first: str, second: str, found: bool) -> None:
+    actors = [
+        ActorDupInput(id=2, name=first, films=frozenset({1})),
+        ActorDupInput(id=1, name=second, films=frozenset({1})),
+    ]
+    assert one_char_candidates(actors) == ({(1, 2): "有作品重合"} if found else {})
 
 
 def test_two_independent_groups_without_conflict_is_strong() -> None:
