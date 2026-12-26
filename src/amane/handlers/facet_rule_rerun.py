@@ -358,7 +358,7 @@ class FacetRuleRerun:
         untried = [i for i in left if i not in outcomes]
         if untried:
             elsewhere = await self._repo.active_actor_ids()
-            # (fork) 要补取的即使别处排着也提交: 入队层把重新解析与补取并进那条 (那条未必问这个站)
+            # (fork) 要补取的即使别处排着也提交 (那条未必问这个站): 全被复用时这次不建组, 那条做完后的通知再提交
             free = [i for i in untried if i not in elsewhere or i in refetching]
             if ready := await self._repo.actors_with_snapshots(free):
                 return await self._queue_actors(ids, ready)

@@ -197,6 +197,10 @@ class ActorFieldRejudger(RowRejudger):
         if row.field in locked_fields_of(actor):
             return RejudgeOutcome.WITHDRAW, "这个字段已被人工锁定, 以锁定值为准", {}
         confirmed = frozenset(r.site for r in records if r.evidence == Evidence.CONFIRMED.value)
+        fill = {r.site for r in records if (r.detail or {}).get(FILL_ONLY)}  # (fork) 只填空的页不投票
+        candidates = {
+            value: kept for value, given in row.candidates.items() if (kept := [s for s in given if s not in fill])
+        }
         library = library_values(
             {row.field: getattr(actor, row.field, None)},
             actor.field_sources or {},
@@ -207,7 +211,7 @@ class ActorFieldRejudger(RowRejudger):
         ).get(row.field)
         vote = vote_for_candidates(
             row.field,
-            row.candidates,
+            candidates,
             order=order,
             confirmed_sites=confirmed,
             library=library,

@@ -689,7 +689,7 @@ async def test_affected_only_refetch_goes_to_the_picked_actors_and_is_waited_for
 async def test_refetch_goes_to_an_actor_already_queued_elsewhere(
     repo: Repository, lineage: LineageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """别处排着、不含要补取站的刮削不挡补取: 照样提交; 等待只看会问那个站的任务."""
+    """别处排着、不含要补取站的刮削做完 (盖了时间) 后, 补取照样提交; 等待只看会问那个站的任务."""
     await _movie(repo)
     picked = await _actor(repo, "甲")
 
@@ -700,7 +700,18 @@ async def test_refetch_goes_to_an_actor_already_queued_elsewhere(
     await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": picked, "only_sites": ["javdb"]}], priority=-9)
     assert await repo.actor_ids_fetching(["sougouwiki"]) == set()
 
-    await _rerun(repo, lineage, replace(_actor_change("R1"), affected_only=True, refetch=("sougouwiki",))).queue()
+    rerun = _rerun(repo, lineage, replace(_actor_change("R1"), affected_only=True, refetch=("sougouwiki",)))
+    await rerun.queue()
+    assert await rerun_rule_ids(lineage) == set()
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id is not None
+    await repo.complete_task(claimed.id, {})
+    actor = await repo.get_actor(picked)
+    assert actor is not None
+    actor.last_scraped_at = datetime.now(UTC)
+    await repo.save_actor(actor)
+
+    await rerun.queue()
 
     queued = await repo.find_tasks(task_types=[TaskType.ACTOR_SCRAPE], statuses=[TaskStatus.QUEUED])
     assert any("sougouwiki" in (t.payload.get("refetch_sites") or []) for t in queued)
