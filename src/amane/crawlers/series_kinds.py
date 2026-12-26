@@ -11,6 +11,7 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
   号码相同、标题去掉【】与括号后相同, 如 ``STARSBD-228`` / ``SDJSBD-304-V``); 都要基础作品在清单里.
   租赁 cid 的作品与另一个番号的同标题非租赁作品有同一部片的佐证 (见「重发」) 时也是版本 (租赁版), 不论先后, 配发售日最近的那部.
 - **合集**: r18dev 的「ベスト・総集編」分类, 加上标题关键词或 4 小时以上 (分类或片长) 至少一样; 标题关键词加 4 小时以上也算 (两条互相独立的证据);
+  (fork) 标题写明全部新拍且不提过去作时, 「N枚組 / Nタイトル」不算合集关键词.
   标题带 リマスター / ノーカット 的不算 (ノーカット 的合集分类、合集词、4 小时以上、三位以上出演者都齐时仍算).
   另一批合集写法 (``BEST8時間``、``フルコンプリート``) 单独用时, 没有分类且出演者只有一两位的交大模型.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
@@ -213,8 +214,18 @@ def mentions_compilation(title: str) -> bool:
     return _KEYWORDS.search(unicodedata.normalize("NFKC", title)) is not None
 
 
+_ALL_NEW = re.compile(r"(?:完全|全[編篇]|全て|全部|すべて|(?i:all))\s*(?:新作)?(?:の)?撮り?(?:下ろ|おろ)し")
+"""(fork) 写明整部都是新拍 (``完全撮り下ろし``、``ALL新作撮り下ろし``). 只写部分新拍的 (``撮り下ろし150分+過去作``、
+``撮り下ろし総勢15名``) 不匹配."""
+_VOLUME_COUNT = re.compile(r"\d+枚組|(?<!\d)(?:[2-9]|\d{2,})タイトル")
+
+
 def _has_keyword(title: str) -> bool:
-    return _KEYWORDS.search(_without_bonus(title)) is not None
+    text = _without_bonus(title)
+    # (fork) 全部新拍的大部头: 碟数与 タイトル 数说明不了是合集; 別的合集字样照算
+    if _ALL_NEW.search(text) is not None and "過去作" not in text:
+        text = _VOLUME_COUNT.sub(" ", text)
+    return _KEYWORDS.search(text) is not None
 
 
 def has_compilation_keyword(title: str) -> bool:
