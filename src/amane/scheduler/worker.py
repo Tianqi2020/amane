@@ -13,6 +13,7 @@ from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请�
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
 from ..config import HotSettings
+from ..crawlers.actor import actor_registry  # (fork)
 from ..db import raw_archive  # (fork)
 from ..db.models import RESULT_ERROR_KIND_KEY, RESULT_REDO_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
@@ -490,6 +491,8 @@ class AsyncWorker:
         extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
         if paused := self._site_holds.active():  # (fork) 演员单站任务只按任务结果报过的暂停挡
             extra["skip_actor_sites"] = paused
+        if TaskType.ACTOR_SCRAPE in self._handlers and (limits := actor_registry.running_task_limits()):
+            extra["actor_site_limits"] = limits  # (fork) 慢站同时只取少数几位演员
         extra.update(payload_filters or {})  # (fork)
         if self._translation_hold.active():
             extra["skip_translation_retries"] = True

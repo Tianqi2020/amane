@@ -196,6 +196,9 @@ class CrawlerProfile:
     solver_only: bool = False
     # (fork) 过盾拿到的 clearance 存进数据目录、重启后接着用 (``net.clearance_store``). 默认只在内存里.
     persist_clearance: bool = False
+    # (fork) 演员来源: 同时最多几个「只点本站、没有别的事要做」的演员刮削在跑, 其余留在队列里不认领 (见 ``claim_next_task``);
+    # ``None`` = 不限. 给请求严格串行、又慢的站: 一大批任务同时在跑会把页面请求摊到所有人身上, 谁都取不完.
+    max_running_actor_tasks: int | None = None
     # 库里已有该站快照且记着详情页地址时, 直接请求详情页 (跳过搜索, 一部片 1 次请求); 404 或番号对不上再退回搜索. 见 ``Crawler._fetch_known``.
     reuse_known_url: bool = False
     # 连通性探测的路径 (相对 base_url, 如 ``/top/``); 空 = 探首页. 首页是年龄确认页 (无对应 cookie 可预置) 而内容页直接可取的站声明它, 否则探测把可用的站报成「年龄验证拦截」. (fork)

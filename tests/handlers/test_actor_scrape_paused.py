@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,10 +13,11 @@ from sqlalchemy import update
 from sqlmodel import col, select
 
 from amane.config import ActorScrapingConfig, HotSettings
-from amane.crawlers.actor import ActorMetadata
+from amane.crawlers.actor import ActorMetadata, XsListActorCrawler
 from amane.db.models import Task, TaskStatus, TaskType
 from amane.enums import SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.net.errors import BROWSER_PAUSED_DETAIL, FailureReason, SourceError
 from amane.scheduler.worker import AsyncWorker
 from tests.handlers.test_actor_scrape import _actor_id, _FakeActorCrawler, _FakeFactory
@@ -106,3 +108,56 @@ async def test_held_sites_stay_queued_unless_there_is_other_work(repo: Repositor
     assert await repo.claim_next_task(skip_actor_sites=["xslist"]) is None
     released = await repo.claim_next_task()
     assert released is not None and released.id == plain.id
+
+
+async def test_site_limit_leaves_the_rest_queued(repo: Repository) -> None:
+    async def add(actor_id: int, sites: list[str], **extra: object) -> int:
+        payload = {"actor_id": actor_id, "only_sites": sites, **extra}
+        return (await repo.create_task(TaskType.ACTOR_SCRAPE, payload)).id or 0
+
+    async def claim(**kwargs: object) -> int | None:
+        task = await repo.claim_next_task(actor_site_limits={"xslist": 2}, **kwargs)  # ty: ignore[invalid-argument-type]
+        return task.id if task is not None else None
+
+    first, second, third = [await add(i, ["xslist"]) for i in range(3)]
+    assert [await claim(), await claim()] == [first, second]
+    assert await claim() is None  # 到上限: 留队
+    multi = await add(3, ["xslist", "minnano"])
+    merged = await add(4, ["xslist"], reparse_sites=["minnano"])
+    assert [await claim(), await claim()] == [multi, merged]  # 点了多个站 / 还有别的事: 不挡
+    other = await add(5, ["minnano"])
+    assert await claim(skip_actor_sites=["minnano"]) is None  # 与暂停条件同时生效, 两个条件各挡各的
+    stored = await repo.get_task(third)
+    assert stored is not None and stored.status is TaskStatus.QUEUED
+    await repo.complete_task(first, {})
+    assert await claim() == third  # 名额空出来立刻认领下一个
+    assert await claim() == other  # 别的站不受上限影响
+    assert await claim() is None
+
+
+async def test_worker_runs_few_xslist_only_tasks_at_once(repo: Repository) -> None:
+    active = 0
+    peak = 0
+
+    class _Handler(TaskHandler):
+        payload_type = dict
+
+        def __init__(self) -> None: ...
+
+        async def handle(self, payload: dict) -> TaskResult:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.05)
+            active -= 1
+            return TaskResult(success=True, result={})
+
+    for i in range(5):
+        await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": i, "only_sites": ["xslist"]})
+    worker = AsyncWorker(repo=repo, handlers={TaskType.ACTOR_SCRAPE: _Handler()}, concurrency=5, poll_interval=0.02)
+    worker.start()
+    try:
+        await recv(worker, 5)
+    finally:
+        await stop_worker(worker)
+    assert peak == XsListActorCrawler.profile().max_running_actor_tasks == 2

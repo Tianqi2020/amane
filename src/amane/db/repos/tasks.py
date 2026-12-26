@@ -162,10 +162,22 @@ def _not_only_actor_sites(held: Collection[str]) -> ColumnElement[bool]:
         "OR COALESCE(json_extract(tasks.payload, '$.recheck'), 0) "
         "OR COALESCE(json_extract(tasks.payload, '$.sync_nfo'), 0))"
     ).bindparams(
-        bindparam("actor_type", TaskType.ACTOR_SCRAPE.name),
-        bindparam("held_sites", sorted(set(held)), expanding=True),
+        # unique: 同一条查询里可能用多次 (暂停的站 + 各个到了在跑上限的站)
+        bindparam("actor_type", TaskType.ACTOR_SCRAPE.name, unique=True),
+        bindparam("held_sites", sorted(set(held)), expanding=True, unique=True),
     )
     return cast("ColumnElement[bool]", clause)
+
+
+async def _running_only_actor_site(session: AsyncSession, site: str) -> int:
+    """(fork) 在跑 (含让位等待中) 的「只点 ``site``、没有别的事要做」的演员刮削个数, 口径同 ``_not_only_actor_sites``."""
+    running = select(count()).where(
+        col(Task.status) == TaskStatus.RUNNING,
+        no_index(col(Task.type)) == TaskType.ACTOR_SCRAPE,  # 走状态索引
+    )
+    total = (await session.exec(running)).one()
+    others = (await session.exec(running.where(_not_only_actor_sites([site])))).one()
+    return total - others
 
 
 def _is_translation_retry() -> ColumnElement[bool]:
@@ -1749,6 +1761,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         min_priority: int | None = None,
         skip_only_sites: Collection[str] = (),
         skip_actor_sites: Collection[str] = (),
+        actor_site_limits: Mapping[str, int] | None = None,
         skip_translation_retries: bool = False,
         skip_translation_only: bool = False,
         skip_offline_scrapes: bool = False,
@@ -1760,6 +1773,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         (暂停 / 预算用完 / 登录熔断), 任务留在队列里等它恢复, 不白跑整条管线 (见 ``scheduler/site_hold.py``).
 
         (fork) ``skip_actor_sites``: 同上, 用于演员刮削 (只放任务结果报过「来源暂停」的站).
+
+        (fork) ``actor_site_limits`` (站 -> 上限): 只点该站、没有别的事要做的演员刮削, 在跑的已到上限时其余不认领.
 
         (fork) ``skip_translation_retries`` 为真时, 简介译文不合格的重译任务 (载荷带 ``translation_retry``) 不参与认领 (见 ``scheduler/translation_hold.py``).
 
@@ -1787,6 +1802,10 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 query = query.where(_not_only_sites(skip_only_sites))
             if skip_actor_sites:  # (fork)
                 query = query.where(_not_only_actor_sites(skip_actor_sites))
+            if actor_site_limits and TaskType.ACTOR_SCRAPE not in exclude_types:  # (fork)
+                for site, limit in actor_site_limits.items():
+                    if await _running_only_actor_site(session, site) >= limit:
+                        query = query.where(_not_only_actor_sites([site]))
             if skip_translation_retries:
                 query = query.where(~_is_translation_retry())
             if skip_translation_only:
