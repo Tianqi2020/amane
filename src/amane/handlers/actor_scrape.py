@@ -94,7 +94,15 @@ from ..db.actor_person import (
     locked_fields_of,
 )
 from ..db.actor_recheck import actor_recheck_scope
-from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, FacetDedupSource, FacetKind, TaskType
+from ..db.models import (
+    Actor,
+    ActorFieldReviewKind,
+    ActorFieldReviewStatus,
+    FacetDedupSource,
+    FacetDedupStatus,
+    FacetKind,
+    TaskType,
+)
 from ..db.repo_types import FacetChange, FacetGroupDraft, FacetRename, MetadataFacetChange
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
@@ -137,7 +145,7 @@ from . import (
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
 from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
 from .actor_avatar import pick_avatars  # (fork)
-from .actor_cast_namesake import alike_names, describe_votes, pair_votes  # (fork)
+from .actor_cast_namesake import alike_names, describe_votes, namesake_merge, pair_votes  # (fork)
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
@@ -1243,7 +1251,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             actor, resolution, by_site
         )  # 放在改名 / 现名待审之后: 同一对名字已有待审时不再重复提
         await self._propose_listed_pairs(pushed_actor_id, likely_same)  # 同上: 艺名那一步能直接合并的先合并
-        await self._propose_cast_namesakes(pushed_actor_id)  # (fork) 放最后: 同一对名字已有待审时不再重复提
+        # (fork) 放最后: 同一对名字已有待审时不再重复提; 证据够的直接合并, 之后用合并后还在的那个 id
+        pushed_actor_id = await self._propose_cast_namesakes(pushed_actor_id, sync_nfo=payload.sync_nfo)
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(
@@ -1254,7 +1263,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             not_configured_sites=sorted(not_configured),
             image_count=len(merged.image_urls),
         )
-        await queue_performer_flag_recompute(self._repo, self._config, actor_id=payload.actor_id)  # (fork)
+        await queue_performer_flag_recompute(self._repo, self._config, actor_id=pushed_actor_id)  # (fork)
         return TaskResult(
             success=True,
             retry=site_failures.actor_retry(payload, current().site_outcomes()),  # (fork)
@@ -1851,23 +1860,26 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 if await self._repo.add_pending_facet_dedup(draft) is not None:
                     current().info("actor cast-name merge proposed", actor_id=actor.id, other_id=other_id, site=site)
 
-    async def _propose_cast_namesakes(self, actor_id: int) -> None:
-        """(fork) 单人片里两个以上独立来源把她和名字极像的另一位互相写错 (``actor_cast_namesake.pair_votes``): 记「可能同一人」待审, 不自动合并.
-        建议名取库里影片多的一位 (一样多取 id 小的), 与先刮到谁无关. 有票就不看 ``settled_names`` 按资料页与身材的推断; 用户判过不是同一个的、任何一方在库里没有影片的、已有同一对待审的不提."""
+    async def _propose_cast_namesakes(self, actor_id: int, *, sync_nfo: bool = False) -> int:
+        """(fork) 单人片里两个以上独立来源把她和名字极像的另一位互相写错 (``actor_cast_namesake.pair_votes``): 证据够的直接合并
+        (``namesake_merge``: 留别的来源写的那个名字, 记 ``auto_merged``, 审核页可撤销; 已有的同一对待审随之撤回), 其余记「可能同一人」待审.
+        待审的建议名取库里影片多的一位 (一样多取 id 小的), 与先刮到谁无关. 有票就不看 ``settled_names`` 按资料页与身材的推断;
+        用户判过不是同一个的、任何一方在库里没有影片的不合也不提, 已有同一对待审的不重复提. 返回这位演员之后对应的 id (被并进另一位时是那一位的)."""
         actor = await self._repo.get_actor(actor_id)
         if actor is None:
-            return
+            return actor_id
         others = [
             other_id
             for other_id, name in await self._repo.list_actor_display_names()
             if other_id != actor_id and alike_names(actor.name, name)
         ]
         if not others:
-            return
+            return actor_id
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         for other_id in others:
+            actor = await self._repo.get_actor(actor_id)  # 上一轮可能刚合并过
             other = await self._repo.get_actor(other_id)
-            if other is None:
+            if actor is None or other is None or other_id == actor_id:
                 continue
             ranked = [
                 (-len(await self._repo.get_actor_film_numbers(person_id)), person_id, person)
@@ -1877,10 +1889,30 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             names = [first.name, second.name]
             if (
                 self._stage_names.is_declined(names, declined)
-                or await self._repo.has_pending_facet_dedup(FacetKind.ACTOR, names)
                 or await self._stage_names.has_no_films(names)
                 or not (films := await pair_votes(self._repo, first, second))
             ):
+                continue
+            if (found := await namesake_merge(self._repo, self._stage_names, first, second)) is not None:
+                gone, kept, basis = found
+                draft = FacetGroupDraft(
+                    kind=FacetKind.ACTOR,
+                    names=[gone.name, kept.name],
+                    suggested_canonical=kept.name,
+                    reason=f"单人片别的来源把「{gone.name}」署成「{kept.name}」, 是同一人: {basis}",
+                    source=FacetDedupSource.CAST_NAME,
+                )
+                merged = await self._repo.merge_facet_group(
+                    FacetKind.ACTOR, draft.names, kept.name, review=(draft, FacetDedupStatus.AUTO_MERGED)
+                )
+                if merged is not None:
+                    assert kept.id is not None
+                    if gone.id == actor_id:
+                        actor_id = kept.id
+                    await self._stage_names.follow_merged(merged.change, sync_nfo)
+                    current().info("actor cast namesake merged", actor_id=kept.id, merged_id=gone.id)
+                continue
+            if await self._repo.has_pending_facet_dedup(FacetKind.ACTOR, names):
                 continue
             draft = FacetGroupDraft(
                 kind=FacetKind.ACTOR,
@@ -1895,6 +1927,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             if await self._repo.add_pending_facet_dedup(draft) is not None:
                 current().info("actor cast namesake proposed", actor_id=actor_id, other_id=other_id)
+        return actor_id
 
     async def _apply_stage_name(
         self, actor_id: int, meta: ActorMetadata | None, *, sync_nfo: bool = False
