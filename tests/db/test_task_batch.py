@@ -395,9 +395,15 @@ async def test_chain_counts_walks_the_chain_once_and_counts_shared_children_once
             await session.exec(update(Task).where(col(Task.id) == tid).values(**values))
         for shared in (failed, untranslated, queued):
             session.add(TaskLink(parent_task_id=middle, child_task_id=shared, key=f"again:{shared}"))
+        grandchild = Task(type=TaskType.SCRAPE, payload={"number": "N-9"}, status=TaskStatus.FAILED, error="boom")
+        session.add(grandchild)  # 只挂在 middle 下: 从 parent 数要走到第二层
+        await session.flush()
+        assert grandchild.id is not None
+        session.add(TaskLink(parent_task_id=middle, child_task_id=grandchild.id, key="deep"))
         await session.commit()
-    assert await repo.chain_counts([parent, middle, queued]) == {parent: (1, 1, 1), middle: (1, 1, 1)}
-    assert await repo.descendant_counts([parent, middle, queued]) == {parent: (1, 1), middle: (1, 1)}
+    assert await repo.chain_counts([parent]) == {parent: (1, 2, 1)}
+    assert await repo.chain_counts([parent, middle, queued]) == {parent: (1, 2, 1), middle: (1, 2, 1)}
+    assert await repo.descendant_counts([parent, middle, queued]) == {parent: (1, 2), middle: (1, 2)}
     assert await repo.chain_counts([]) == {}
 
 

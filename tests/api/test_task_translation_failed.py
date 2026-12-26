@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import update
 from sqlmodel import col
 
-from amane.db.models import Task, TaskGroupKind, TaskStatus, TaskType
+from amane.db.models import Task, TaskGroupKind, TaskLink, TaskStatus, TaskType
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -56,6 +56,22 @@ async def test_list_flags_and_filters_translation_failed(
     filtered = (await client.get("tasks", params={"translation_failed": True})).json()
     assert [item["id"] for item in filtered["items"]] == [bad]
     assert filtered["total"] == 1
+
+
+async def test_list_counts_translation_failures_below_a_task(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    parent = await _done_scrape(repo, "AAA-006", _CLEAN_RESULT)
+    middle = await _done_scrape(repo, "AAA-007", _CLEAN_RESULT)
+    bad = await _done_scrape(repo, "AAA-008", _FAILED_RESULT)
+    async with repo._write_session() as session:
+        session.add(TaskLink(parent_task_id=parent, child_task_id=middle, key="a"))
+        session.add(TaskLink(parent_task_id=middle, child_task_id=bad, key="b"))
+        await session.commit()
+
+    items = (await client.get("tasks")).json()["items"]
+    counts = {item["id"]: item["translation_failed_descendants"] for item in items}
+    assert (counts[parent], counts[middle], counts[bad]) == (1, 1, 0)
 
 
 async def test_detail_result_lists_failure_fields_and_reasons(
