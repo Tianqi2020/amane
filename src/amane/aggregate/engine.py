@@ -149,6 +149,7 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     official_cast_settled,
     two_lists_agree,
     upgrade_given_cast,
+    weakly_supported,
 )
 from .disagreement import find_field_disagreements
 from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts, snapshot_kinds
@@ -5090,13 +5091,16 @@ def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[Sourc
 
 def _costar_gap(graph: FetchGraph, state: ExecutionState, *, cached_full_cast: bool = False) -> bool:
     """名单可能漏人, 值得请第三段核实: 前两段有来源列了不在最终名单里的非男共演 (``find_extra_costars``),
-    或名单只有一个独立来源 (站点组, 旧 NFO 不算) 撑着 (``ACTOR_MIN_INDEPENDENT_SOURCES`` 个都不到, 没有第二个来源能对出漏的人)."""
+    或名单只有一个独立来源 (站点组, 旧 NFO 不算) 撑着 (``ACTOR_MIN_INDEPENDENT_SOURCES`` 个都不到, 没有第二个来源能对出漏的人),
+    (fork) 或名单里有人只有一组支持、又没有官方名单 (``costar_gate.weakly_supported``)."""
     front = _front_sources(graph, state)
     if state.costar_narrow and official_cast_settled(front, state.result.actors, state.actor_identity):  # (fork)
         # 第三段有齐全演员表的站已有缓存快照时不受收窄限制 (缓存优先, 不联网; 见 ``costar_gate``)
         return cached_full_cast
     groups = {site_group(key) for key, _ in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
     if len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES:
+        return True
+    if weakly_supported(front, state.result.actors, state.actor_identity):  # (fork) 有人只有一组支持且没有官方名单
         return True
     # (fork) 主合并后按官方名单转了待审的人不算缺口: 补不补已由官方名单定了, 不为他们请求第三段
     ignore = [*state.suppressed_costars, *state.official_held]
