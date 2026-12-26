@@ -20,7 +20,7 @@ from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.lineage.store import LineageStore
 from amane.sources import runtime as sources_runtime
 from amane.sources.reparse import ReplayWebClient, StoredPage
-from amane.sources.reparse_actor import TRUNCATED_LOSS_ALLOWED, _lost, reparse_actor, reparse_payload
+from amane.sources.reparse_actor import reparse_actor, reparse_payload
 from amane.sources.store import SourcesStore
 
 if TYPE_CHECKING:
@@ -93,6 +93,31 @@ async def test_missing_pages_are_only_recorded_unless_the_rule_asks_to_refetch(
         await lineage.close()
 
 
+@pytest.mark.parametrize(("size", "complete", "asked"), [(200, False, True), (200, True, False), (199, False, False)])
+@pytest.mark.asyncio
+async def test_a_cut_short_list_that_the_stored_page_cannot_replace_is_refetched(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: int, complete: bool, asked: bool
+) -> None:
+    """存页比快照早, 缺一部: 不丢作品, 旧快照留着; 只有被旧上限截断的才联网补抓."""
+    old = _old(film_numbers=[f"TSTB-{i:03d}" for i in range(size)], films_complete=complete)
+    async with repo._write_session() as session:
+        actor = Actor(name=NAME, raw={"sougouwiki": old})
+        session.add(actor)
+        await session.commit()
+        assert actor.id is not None
+        actor_id = actor.id
+    monkeypatch.setattr("amane.sources.reparse_actor._pages", AsyncMock(return_value=(None, [_page(ENTRY)])))
+    sources, lineage = SourcesStore(tmp_path / "sources.db"), LineageStore(tmp_path / "lineage.db")
+    try:
+        found = await reparse_actor(repo, sources, lineage, actor_id, ["sougouwiki"], ["sougouwiki"])
+    finally:
+        await sources.close()
+        await lineage.close()
+    assert found == (["sougouwiki"] if asked else [])
+    kept = await repo.get_actor(actor_id)
+    assert kept is not None and (kept.raw or {})["sougouwiki"] == old
+
+
 @pytest.mark.parametrize(("refetch", "queued"), [((), 0), (("sougouwiki",), 1)])
 @pytest.mark.asyncio
 async def test_offline_recompute_reparses_first_and_queues_only_when_asked(
@@ -161,23 +186,3 @@ async def test_actor_page_is_captured_for_later_reparsing() -> None:
     finally:
         await web.close()
     assert [page.url for page in collector.pages] == [URL]
-
-
-@pytest.mark.parametrize(
-    ("size", "complete", "gone", "added", "kept"),
-    [
-        pytest.param(200, False, 1, 300, False, id="截断的旧表换成更长的新表"),
-        pytest.param(200, False, TRUNCATED_LOSS_ALLOWED, 300, False, id="容许的上限"),
-        pytest.param(200, False, TRUNCATED_LOSS_ALLOWED + 1, 300, True, id="缺太多"),
-        pytest.param(200, False, 1, 1, True, id="没有更长"),
-        pytest.param(200, True, 1, 300, True, id="旧表本来列全了"),
-        pytest.param(150, False, 1, 300, True, id="没被截断的变少仍保留旧的"),
-    ],
-)
-def test_a_truncated_list_may_lose_a_few_when_it_grows(
-    size: int, complete: bool, gone: int, added: int, kept: bool
-) -> None:
-    films = [f"AAA-{i:03d}" for i in range(size)]
-    old = {"film_numbers": films, "films_complete": complete}
-    new = {"film_numbers": [*films[gone:], *(f"BBB-{i:03d}" for i in range(added))], "films_complete": True}
-    assert bool(_lost(old, new)) is kept
