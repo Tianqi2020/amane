@@ -66,7 +66,7 @@ import { RetranslatePlotButton } from "@/components/metadata/retranslate-plot-bu
 import { PosterGrid } from "@/components/media/poster-grid";
 import { useFilmSelection, usePosterSelection } from "@/hooks/use-film-selection"; // (fork)
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
-import { useResettingState } from "@/hooks/use-resetting-state";
+import { useSearchInput } from "@/hooks/use-search-input";
 import { EMBEDDING_KINDS, FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_FILTER_PARAM, type FacetFilters, facetIdsOf, removeFacetId } from "@/lib/facets";
 import {
@@ -195,7 +195,7 @@ function MetaIndexPage() {
     void navigate({ search: (prev) => ({ ...prev, seed: newRandomSeed() }), replace: true });
   }, [search.sort_by, search.seed, navigate]);
 
-  const [searchInput, setSearchInput] = useResettingState(() => search.q ?? "", search.q);
+  const [searchInput, setSearchInput] = useSearchInput(search.q);
   // (fork) 筛选抽屉进页面默认关闭, 不跨页面 / 刷新保留.
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -337,7 +337,7 @@ function MetaIndexPage() {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       debounceRef.current = undefined;
-      void navigate({ search: (prev) => ({ ...prev, q: v || undefined, page: 1 }) });
+      void navigate({ search: (prev) => ({ ...prev, q: v.trim() || undefined, page: 1 }) });
     }, 300);
   }
 

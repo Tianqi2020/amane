@@ -41,9 +41,18 @@ for (const [name, term] of [
 test("片库搜索 只有空格等于没搜", async ({ page, manifest }) => {
   await page.goto("/meta?view=list");
   await expect.poll(() => shownNumbers(page)).toHaveLength(shelfPageLength(manifest));
-  await page.locator("main").getByPlaceholder("搜索番号、标题、演员…").fill("   ");
-  await settle(page);
+  const box = page.locator("main").getByPlaceholder("搜索番号、标题、演员…");
+  const keyword = () => new URL(page.url()).searchParams.get("q");
+  // 首尾空格不算进搜索词, 框里正在打的内容不动.
+  await box.fill(" ABC-005 ");
+  await expect.poll(() => shownNumbers(page)).toEqual(["ABC-005"]);
+  await expect.poll(keyword).toBe("ABC-005");
+  await expect(box).toHaveValue(" ABC-005 ");
+  // 改成只有空格: 等到地址里的搜索词撤掉 (防抖已过) 再看列表, 免得读到旧结果就算过.
+  await box.fill("   ");
+  await expect.poll(keyword).toBeNull();
   await expect.poll(() => shownNumbers(page)).toHaveLength(shelfPageLength(manifest));
+  await expect(box).toHaveValue("   ");
 });
 
 // 手改坏或从旧书签带来的参数: 认不出的一律当没给, 列出全部影片.
