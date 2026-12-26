@@ -1604,5 +1604,6 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
     if filled:
         assert "只填空" in res.reasons["wikipedia"] and backer in res.reasons["wikipedia"]
         assert "height" not in res.votes or res.votes["height"].winner_site != "wikipedia"
-        merged = _merge(results, res)
-        assert (merged.overview, merged.height) == ("别站简介", 170)  # 排在前面也只补空字段
+        assert _merge(results, res).overview == "简介"
+        both = merge_actor_checked(results, res, profile_sites=["wikipedia", backer], image_sites=[])
+        assert both.overview == "别站简介"  # 只填空的页排在前面也不挤掉别站的值

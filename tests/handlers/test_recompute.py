@@ -1226,4 +1226,6 @@ async def test_value_dropped_by_reparsing_is_adopted_after_the_library_raw_is_sy
 
     assert outcome.result is not None
     row = await store_api.get_result(layers[0], metadata_id)
-    assert (outcome.result.auto_adopted, outcome.result.auto_held) == (1, []), (outcome.result, row)
+    assert row is not None
+    why = f"{row['status']} {row.get('error')} {row.get('changed_fields')} {row.get('needs_model')} {row['detail']}"
+    assert (outcome.result.auto_adopted, outcome.result.auto_held) == (1, []), why
