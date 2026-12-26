@@ -37,6 +37,7 @@ _HOST_KEYS: dict[str, str] = {
     "iafd.com": "iafd",
     "freeones.com": "freeones",
     "indexxx.com": "indexxx",
+    "xslist.org": "xslist",  # (fork) 网页存档来源按这个编号查人, 本站从不请求
 }
 
 

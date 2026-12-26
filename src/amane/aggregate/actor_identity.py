@@ -151,6 +151,8 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
     "wikidata": "wikipedia",
     # (fork) tmdb 的编号由维基数据条目给出, 资料也多抄自维基: 不算两票.
     "tmdb": "wikipedia",
+    # (fork) xslist 的编号由 stash-box 的链接给出, JAVStash 的资料也常抄自它: 不算两票.
+    "xslist": "javstash",
 }
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
 
@@ -173,10 +175,14 @@ TIERED_FIELDS: tuple[str, ...] = ("birthday", "height")
 """先比来源档次再计票的字段 (沿用原范围): 官方档 (片商 / DMM 女优档案) 给了值就只有最高档计票. 三围仍按一站一票 (各站口径不一, 平票按资料来源顺序), 没有扩进来."""
 
 
+NO_GROUP_TIER: frozenset[str] = frozenset({"xslist"})
+"""(fork) 同组只为计一票的站: 档次表里没写时按低可信, 不沿用组里那一站的档次."""
+
+
 def tier_rank(tiers: Mapping[str, str] | None, site: str) -> int:
     """站点的档次序号 (``BIRTHDAY_TIER_NAMES`` 下标, 0 最高); 不在表里按低可信 (其余聚合站, 用户 12-19)."""
     table = DEFAULT_BIRTHDAY_TIERS if tiers is None else tiers  # 仅供 ``apply_year_only_rule`` 取档次排序
-    name = table.get(site) or table.get(source_group(site))
+    name = table.get(site) or (None if str(site) in NO_GROUP_TIER else table.get(source_group(site)))
     if name is None:
         category = site_roles.birthday_category(site)  # 片商官方站 / 其网页存档按站类别归档, 不逐站点名
         name = table.get(category) if category is not None else None

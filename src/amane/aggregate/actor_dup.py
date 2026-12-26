@@ -135,6 +135,7 @@ _MINNANO_RE = re.compile(r"actress(\d+)")
 _QID_RE = re.compile(r"Q\d+", re.IGNORECASE)
 _IMDB_RE = re.compile(r"nm\d+", re.IGNORECASE)
 _TMDB_RE = re.compile(r"(?:person/)?(\d+)")
+_XSLIST_RE = re.compile(r"model/(\d+)")
 _HOSTED_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//|^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/", re.IGNORECASE)
 
 
@@ -215,7 +216,7 @@ _BROKEN_IDS = frozenset({"http:", "https:"})
 def normalize_id(key: str, raw: object) -> str | None:
     """一个 provider_ids 值 -> 可比较的值 (空值给 ``None``).
 
-    网址与裸 id 归一: minnano 取 ``actress`` 后的数字; wikidata 取 ``Q`` 号; imdb 取 ``nm`` 号; tmdb 取人物数字; twitter / instagram 取用户名 (去 ``@``、网址、参数);
+    网址与裸 id 归一: minnano 取 ``actress`` 后的数字; xslist 取 ``model/`` 后的数字 (认不出给 ``None``); wikidata 取 ``Q`` 号; imdb 取 ``nm`` 号; tmdb 取人物数字; twitter / instagram 取用户名 (去 ``@``、网址、参数);
     其余取网址最后一段. 除 javdb (id 区分大小写) 外一律 casefold.
     """
     if not isinstance(raw, str):
@@ -233,6 +234,9 @@ def normalize_id(key: str, raw: object) -> str | None:
     if key == "minnano":
         found = _MINNANO_RE.search(value)
         return found.group(1) if found else value.casefold()
+    if key == "xslist":  # (fork)
+        found = _XSLIST_RE.search(value)
+        return found.group(1) if found else value if value.isdigit() else None
     if key == "wikidata":
         found = _QID_RE.search(value)
         return found.group().casefold() if found else value.casefold()
