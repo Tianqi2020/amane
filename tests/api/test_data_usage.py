@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import logging
 import os
@@ -25,6 +26,7 @@ from amane.app.data_usage.fs import remove_entry, walk_usage
 from amane.app.runtime import AppRuntime
 from amane.db import backup_retention, backup_trash
 from amane.db.backup_retention import get_cleanup_runner
+from amane.db.backup_state import State
 from amane.db.embeddings import EmbeddingKind, EmbeddingWrite
 from amane.db.models import TaskType
 from amane.enums import Language, MetadataField
@@ -819,3 +821,18 @@ async def test_confirming_a_drop_that_is_not_there_is_refused(client: AsyncClien
     assert (world.data_dir / OLD_BACKUP).is_file()
     runner = get_cleanup_runner()
     assert runner is not None and not runner.running
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_full_disk_is_reported_as_such_not_as_a_server_error(
+    client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_: object, **__: object) -> None:
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr("amane.db.backup_sealed._load", lambda _data: (State(), {}))
+    monkeypatch.setattr("amane.db.backup_sealed.save_state", full)
+
+    resp = await client.post("data-usage/backups/dismiss", json={"name": None})
+
+    assert (resp.status_code, resp.json()["detail"]) == (507, "disk_full")

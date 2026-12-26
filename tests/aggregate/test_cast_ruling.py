@@ -1,7 +1,9 @@
 """(fork) 出演名单与共演待审的收尾裁定 (``aggregate/cast_ruling.py``). 名字全是编的."""
 
+import pytest
+
 from amane.aggregate.actor_merge import ActorEntity
-from amane.aggregate.cast_ruling import PagePerson, declared_total, rule_cast, writing_key
+from amane.aggregate.cast_ruling import PagePerson, declared_total, named_in, rule_cast, writing_key
 from amane.aggregate.engine import RescueTrigger, asked_rescue_sites, with_asked_sites
 from amane.crawlers.models import FilmActor
 
@@ -370,3 +372,23 @@ def test_single_source_list_outvoted_by_two_independent_sites_waits_for_review()
         (["青空一花"], sources, {"approved": {"青空一花"}}),
     ):
         assert "海野二葉" not in _by_name(_rule(listed, other, **kwargs))
+
+
+@pytest.mark.parametrize(
+    ("written", "found"),
+    [
+        ("青空一花", True),
+        ("妻:青空一花ほか", True),
+        ("青空 一花、白石二子", True),
+        ("エキストラ：青空一花さん", True),
+        ("大青空一花", False),
+        ("青空一花子", False),
+    ],
+)
+def test_a_name_is_mentioned_only_as_a_whole_name(written: str, found: bool) -> None:
+    assert (writing_key("青空一花") in named_in([written])) is found
+
+
+@pytest.mark.parametrize("mark", ["＋", "+", "■", "*"])
+def test_symbols_between_names_break_them_apart(mark: str) -> None:
+    assert writing_key("青空一花") in named_in([f"青空一花{mark}総集編"])

@@ -2,6 +2,7 @@
 修改时间和指纹认出来.
 
 封存记在两处: 状态文件 (``backup_state``) 和备份旁的标记 ``<备份>.sealed``. 任何一处说封存就算封存.
+钉子同样在备份旁放标记 ``<备份>.pinned`` (内容见 ``backup_state``).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 from .backup_files import write_json
 
 SEAL_SUFFIX = ".sealed"
+PIN_SUFFIX = ".pinned"
 _UNKNOWN_TIME = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -87,11 +89,19 @@ def same_file(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> 
 
 
 def moved_here(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> bool:
-    """别处的文件是不是那一份挪过来的: 改名、移动不改修改时间; 只有内容相同的另一份 (时间不同) 不算."""
+    """别处的文件是不是那一份挪过来的: 改名、移动不改修改时间; 时间不同的见 ``copy_here``."""
     found = print_of(path)
     if found is None or (found.size, found.mtime_ns) != (mark.size, mark.mtime_ns):
         return False
     return mark.sha256 is None or digest(path) == mark.sha256
+
+
+def copy_here(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> bool:
+    """内容和那一份一样、修改时间不同: 可能是它在网盘、别的盘转了一圈, 也可能本来就是另一份, 认不准."""
+    found = print_of(path)
+    if found is None or found.size != mark.size or found.mtime_ns == mark.mtime_ns:
+        return False
+    return mark.sha256 is not None and digest(path) == mark.sha256
 
 
 def marker_path(backup: Path) -> Path:
@@ -103,22 +113,20 @@ def write_marker(backup: Path, seal: Seal) -> None:
 
 
 def read_marker(marker: Path) -> Seal:
-    """标记在就算封存, 里面读不懂只是少了细节."""
+    """标记在就算封存, 里面读不懂只是少了细节. 读不了 (被别的程序占着) 抛 ``OSError``."""
     try:
         return parse_seal(json.loads(marker.read_text(encoding="utf-8")))
-    except OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError:
+    except ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError:
         return Seal(_UNKNOWN_TIME)
 
 
-def find_markers(data_dir: Path, folder: str) -> dict[str, Seal]:
-    """数据目录顶层与 ``<data_dir>/<folder>`` 下 (含回收文件夹) 的标记: ``{备份的相对路径: 封存}``."""
-    found: dict[str, Seal] = {}
+def find_sidecars(data_dir: Path, folder: str, suffix: str) -> dict[str, Path]:
+    """数据目录顶层与 ``<data_dir>/<folder>`` 下 (含回收文件夹) 的 ``<备份>.bak<suffix>``: ``{备份的相对路径: 标记}``."""
+    found: dict[str, Path] = {}
 
     def add(path: Path) -> None:
-        if path.name.endswith(".bak" + SEAL_SUFFIX):
-            found[path.with_name(path.name.removesuffix(SEAL_SUFFIX)).relative_to(data_dir).as_posix()] = read_marker(
-                path
-            )
+        if path.name.endswith(".bak" + suffix):
+            found[path.with_name(path.name.removesuffix(suffix)).relative_to(data_dir).as_posix()] = path
 
     try:
         with os.scandir(data_dir) as entries:
@@ -132,6 +140,20 @@ def find_markers(data_dir: Path, folder: str) -> dict[str, Seal]:
         for name in names:
             add(Path(parent, name))
     return found
+
+
+def find_markers(data_dir: Path, folder: str) -> tuple[dict[str, Seal], list[str]]:
+    """``(全部封存标记, 这一刻读不了的标记)``."""
+    found: dict[str, Seal] = {}
+    unread: list[str] = []
+    for rel, path in find_sidecars(data_dir, folder, SEAL_SUFFIX).items():
+        try:
+            found[rel] = read_marker(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread.append(path.relative_to(data_dir).as_posix())
+    return found, unread
 
 
 def merge_markers(sealed: dict[str, Seal], markers: Mapping[str, Seal]) -> None:

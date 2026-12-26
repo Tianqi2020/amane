@@ -196,3 +196,39 @@ async def test_page_entry_with_the_same_day_and_title_is_this_work(repo: Reposit
     await _actor(repo, "森野四葉", {"javdb": ["XQ-800"]}, film_dates={"架空の物語 その一": "2019-01-01"})
     rows = {row[0]: PagePerson(*row).same_work for row in await repo.get_film_page_people("XQ-800")}
     assert rows == {"山川三奈": True, "森野四葉": False}
+
+
+@pytest.mark.asyncio
+async def test_a_page_entry_for_another_film_with_the_same_number_is_neither_evidence_nor_counter(
+    repo: Repository,
+) -> None:
+    """(fork) 别家用过同一个番号: 条目日期差 200 天以上、片名也对不上的不算; 同片名、缺日期的照旧."""
+    meta = await repo.upsert_metadata(number="XQ-700", release="2024-03-29", title="従順な新人の育て方 06")
+    assert meta.id is not None
+    cases = {
+        "山川三奈": "2015-07-17 ぜんぜん別の作品の題名",
+        "海野二葉": "2015-07-17 従順な新人の育て方 06",
+        "青空一花": " ぜんぜん別の作品の題名",
+    }
+    for name, entry in cases.items():
+        await _actor(repo, name, {"sougouwiki": ["XQ-700"]}, film_entries={"XQ-700": entry})
+
+    assert [row[0] for row in await repo.get_film_page_people("XQ-700")] == ["海野二葉", "青空一花"]
+    assert await repo.films_with_other_film_entries() == {meta.id}
+    [other] = await repo.get_actors_by_names(["山川三奈"])
+    assert other.id is not None
+    assert await repo.films_with_other_film_entries(other.id) == set()  # 不是凭资料页补进去的
+    await _page_added(repo, "XQ-700", "山川三奈", release="2024-03-29", title="従順な新人の育て方 06")
+    assert await repo.films_with_other_film_entries(other.id) == {meta.id}
+
+
+@pytest.mark.asyncio
+async def test_only_page_added_actors_with_undated_pages_are_reread(repo: Repository) -> None:
+    undated = await _actor(repo, "山川三奈", {"sougouwiki": ["XQ-710"]})
+    await _actor(repo, "海野二葉", {"sougouwiki": ["XQ-711"]}, film_entries={"XQ-711": "2020-01-01 題名"})
+    unused = await _actor(repo, "青空一花", {"sougouwiki": ["XQ-712"]})
+    await _page_added(repo, "XQ-710", "山川三奈")
+    await _page_added(repo, "XQ-711", "海野二葉")
+
+    assert await repo.actors_with_undated_film_pages() == {undated}
+    assert await repo.actors_with_undated_film_pages([unused]) == set()

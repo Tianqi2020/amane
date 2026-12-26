@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__all__ = ["split_segments"]
+__all__ = ["split_segments", "split_sentences"]
 
 _PER_SEGMENT = 4
 _ENDS = "。！？!?…♪"
@@ -33,6 +33,11 @@ def _sentences(text: str) -> list[tuple[str, str]]:
     if text[begin:].strip():
         out.append((text[begin:].strip(), ""))
     return out
+
+
+def split_sentences(text: str) -> list[tuple[str, str]]:
+    """``(句子, 后面的换行)``, 引号、括号里不断句."""
+    return _sentences(text)
 
 
 def split_segments(text: str) -> list[tuple[str, str]]:

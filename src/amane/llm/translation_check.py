@@ -151,6 +151,8 @@ _SLASH_DAY = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])")
 _BARE_DAY = re.compile(r"(?<![\d月])(\d{1,2})\s*日(?![間间本])")
 # 「8月17週」(那一周) 与「5月7・14日」
 _WEEK_DAY = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[週周]")
+# (fork) 原文笔误「8月3月」= 8月3日 (月份不接在「N个月」的意思上)
+_MISTYPED_DAY = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*月(?![以间間份])")
 _LISTED_DAYS = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[・、,~〜～-]\s*(\d{1,2})\s*日")
 _HALF_DECADE = re.compile(r"(\d0)\s*代(前半|半ば|中頃|後半)")
 _WRITTEN_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)\s*年(?!代)")
@@ -207,6 +209,7 @@ def _month_days(text: str) -> set[tuple[int, int]]:
     out |= {(int(m), int(d)) for _, m, d in _NUMERIC_DATE.findall(text)}
     out |= {(int(m), int(d)) for m, d in _SLASH_DAY.findall(text)}
     out |= {(int(m), int(d)) for m, d in _WEEK_DAY.findall(text)}
+    out |= {(int(m), int(d)) for m, d in _MISTYPED_DAY.findall(text)}  # (fork)
     for month, *days in _LISTED_DAYS.findall(text):
         out |= {(int(month), int(day)) for day in days}
     out |= {(_month_number(m), int(d)) for m, d in _EN_DATE.findall(text)}
