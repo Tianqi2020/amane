@@ -900,7 +900,7 @@ def test_actor_terms_tiers() -> None:
     assert required == ["水谷あおい", "三上悠亜"]
     assert optional == ["田中", "あおい"]  # 2 个汉字的其他演员名可省略
     renamed = ("水谷あおい", ["伊藤菜桜", "菜桜子"], "伊藤 菜桜（いとう なお）は女優。菜桜子とも。", known)
-    assert actor_terms(*renamed)[:2] == (["伊藤菜桜"], ["菜桜子"])  # 开头写的旧名是主语, 不可省略
+    assert actor_terms(*renamed)[:2] == (["伊藤菜桜", "菜桜子"], ["いとう なお"])  # 开头写的旧名与正文里的别名不可省略
     assert glossary == [
         "マドンナ",
         "無垢",
@@ -980,3 +980,18 @@ async def test_short_katakana_names_do_not_match_inside_words(repo: Repository) 
     sent = translator.calls[0][0]
     assert "ニックネーム" in sent and "テクニック" in sent  # 没被占位符切碎
     assert "レッドドラゴン" in sent or "⟦T" not in sent.replace("ドラゴン", "")
+
+
+def test_actor_terms_protect_the_opening_reading_and_aliases_in_prose() -> None:
+    from amane.handlers.translate_terms import actor_terms
+    from amane.llm.term_guard import protect
+    from amane.llm.translation_check import opening_readings
+
+    text = "春陽 モカ（はるひ モカ、2002年生まれ）は、日本のAV女優。七星ユリア名義もある（ゆりあ）。"
+    required, optional, _ = actor_terms("春陽 モカ", ["七星ユリア", "ゆりあ"], text, ([], [], []))
+    assert "はるひ モカ" in optional
+    assert "七星ユリア" in required
+    assert "ゆりあ" in optional  # 纯平假名、只在括号里的别名照旧可省略
+    guarded = protect(text, required, optional, droppable=opening_readings(text))
+    reading = guarded.terms.index("はるひ モカ")
+    assert reading in guarded.optional  # 读音里含着单独写出的名, 译文省掉读音仍不算丢名字

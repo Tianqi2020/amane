@@ -45,7 +45,7 @@ from .. import failures  # (fork)
 from ..utils.dmm_images import host_matches, is_dmm_sample
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
 
     from ..config import ScrapingConfig
 
@@ -248,6 +248,8 @@ DEFAULT_MIN_BYTES: dict[str, int] = {"cover": 20000, "poster": 6000, "fanart": 8
 """各类别的「疑似占位」大小下限 (字节), 0 不按大小判. 依据开发库 12-12 的分布: 封面 p1 130 KB、海报 p1 10.8 KB、
 剧照 p1 44 KB, 小于下限的全是占位图; 演员头像 (DMM actjpgs 正常就 3~6 KB) 与小样图不能按大小判."""
 DEFAULT_MIN_RATIO = 0.5
+REDOWNLOAD_MIN_SIDE_RATIO = 0.9
+"""(fork) 同一网址重下时, 长边缩到旧图的这个比例以下算明显变小 (分辨率降了, 字节数可能还过得去), 与 ``ratio`` 同样不替换."""
 FANART_MIN_LONG_SIDE = 400  # (fork) 剧照小图过滤
 """剧照 (``fanart`` 类) 长边不足这么多像素的不算可用剧照 (下架片的 javdb 样图列表里偶有 147x200 的封面缩略图, 2026-12-15 审计);
 DMM 的小样图 (``extrafanart_kind`` 为 ``other``) 本来就小, 不适用."""
@@ -480,24 +482,35 @@ class PlaceholderLedger:
         self, url: str, kind: str | None, size: int, sha256: str, reason: str, old_size: int | None = None
     ) -> None:
         """记一条疑似占位 (同网址只留最新一次); 已被用户裁决过的哈希不再记; 预览缩略图的网址不记 (fork)."""
-        if not_reviewable_reason(url) is not None:
+        self.add_suspects([(url, kind, size, sha256, reason)], old_size=old_size)
+
+    def add_suspects(
+        self, items: Iterable[tuple[str, str | None, int, str, str]], *, old_size: int | None = None
+    ) -> None:
+        """(fork) 同 ``add_suspect``, 一批 ``(网址, 类别, 大小, 哈希, 原因)`` 只写一次文件."""
+        wanted = [item for item in items if not_reviewable_reason(item[0]) is None]
+        if not wanted:
             return
         with self._lock:
             data = self._load()
-            if sha256 in data["confirmed_normal"] or sha256 in data["confirmed_placeholder"]:
-                return
-            entry: dict[str, Any] = {
-                "url": url,
-                "kind": kind,
-                "size": size,
-                "sha256": sha256,
-                "seen_at": utc_now_iso(),
-                "reason": reason,
-            }
-            if old_size is not None:
-                entry["old_size"] = old_size
-            data = {**data, "suspects": {**data["suspects"], url: entry}}
-            self._save(data)
+            suspects = dict(data["suspects"])
+            seen_at = utc_now_iso()
+            for url, kind, size, sha256, reason in wanted:
+                if sha256 in data["confirmed_normal"] or sha256 in data["confirmed_placeholder"]:
+                    continue
+                entry: dict[str, Any] = {
+                    "url": url,
+                    "kind": kind,
+                    "size": size,
+                    "sha256": sha256,
+                    "seen_at": seen_at,
+                    "reason": reason,
+                }
+                if old_size is not None:
+                    entry["old_size"] = old_size
+                suspects[url] = entry
+            if suspects != data["suspects"]:
+                self._save({**data, "suspects": suspects})
 
     def discard_suspect(self, url: str) -> bool:
         """这个网址后来被正常采用了: 清单里它的旧疑似项作废. 没有则不写文件."""

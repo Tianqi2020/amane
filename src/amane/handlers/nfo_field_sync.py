@@ -123,14 +123,14 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         failed_ids: list[int] = []  # (fork) 「重做失败项」只改这几部
         renames = [r for r in payload.renames if r.kind in NFO_SYNC_KINDS and r.old != r.new]
         result = NfoFieldSyncResult()
-        metadata = {m.id: m for m in await self._repo.get_metadata_by_ids(payload.metadata_ids) if m.id is not None}
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
 
         done = 0
         async with AsyncExitStack() as stack:
-            # (fork) 先上锁再读文件清单: 读完之后整理把文件挪走, 会改到旧路径. 全部库按 id 升序取 (与整理同序).
+            # (fork) 先上锁再读影片与文件清单: 等锁期间名字和路径都可能变. 全部库按 id 升序取 (与整理同序).
             for library_id in sorted(libraries):
                 await stack.enter_async_context(await self._locks.get(library_id))
+            metadata = {m.id: m for m in await self._repo.get_metadata_by_ids(payload.metadata_ids) if m.id is not None}
             files = await self._repo.list_media_files(metadata_ids=sorted(metadata), limit=None)
             by_library: dict[int, list[MediaFile]] = {}
             for media in files:

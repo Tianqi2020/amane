@@ -59,7 +59,7 @@ def _iso(moment: datetime) -> str:
     )
 
 
-async def _lineage_rows(task_id: int, started: datetime, finished: datetime) -> list[dict[str, Any]]:
+async def _lineage_rows(task_id: int, created: datetime, started: datetime, finished: datetime) -> list[dict[str, Any]]:
     """那次同步写下的第二层记录 (片商 / 发行商字段): 带任务号的, 或老记录没有任务号时按任务的起止时间找."""
     store = lineage_runtime.get_store()
     if store is None:
@@ -69,8 +69,9 @@ async def _lineage_rows(task_id: int, started: datetime, finished: datetime) -> 
     cursor = await conn.execute(
         "SELECT id, number, variant, field, value, before_value FROM field_values "
         "WHERE source = 'facet_names' AND field IN ('studio', 'publisher') "
-        "AND (task_id = ? OR (task_id IS NULL AND created_at >= ? AND created_at <= ?)) ORDER BY id",
-        (task_id, start, end),
+        "AND ((task_id = ? AND created_at >= ?) OR (task_id IS NULL AND created_at >= ? AND created_at <= ?)) "
+        "ORDER BY id",
+        (task_id, _iso(created), start, end),  # 早于任务创建的同号记录是清空任务记录前的旧任务
     )
     rows = await cursor.fetchall()
     return [
@@ -106,11 +107,11 @@ async def revert_sync(
     if task.status not in (TaskStatus.DONE, TaskStatus.FAILED) or task.started_at is None:
         raise RevertError(f"任务 {task_id} 还没跑完或没有开始, 不能撤回")
     finished = task.finished_at or datetime.now(UTC)
-    if any(marker.task_id == task_id for marker in await repo.list_reverts()):
+    if any(m.task_id == task_id and m.created_at >= task.created_at for m in await repo.list_reverts()):
         raise RevertError(f"任务 {task_id} 已经撤回过 (撤销过标记还在); 要重新撤回请先清掉那个标记")
 
     result = FacetNamesRevertOutcome(task_id=task_id)
-    rows = await _lineage_rows(task_id, task.started_at, finished)
+    rows = await _lineage_rows(task_id, task.created_at, task.started_at, finished)
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         grouped[row["field"], row["number"], row["variant"]].append(row)

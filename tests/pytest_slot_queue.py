@@ -6,17 +6,22 @@
 
 - 每组测试最多 `AMANE_PYTEST_WORKERS` (默认 4) 个 xdist 进程; `-n auto` / `-n logical` / 更大的 `-n` 一律改成 4.
   不传 `-n` 或 `-n 0` 的不改, 但同样占名额.
-- 全机最多 `AMANE_PYTEST_SLOTS` (默认 3) 组同时跑: 名额是锁目录里的 N 个文件锁 (Windows 用 `msvcrt.locking`,
+- 全机最多 `AMANE_PYTEST_SLOTS` (默认 1) 组同时跑: 名额是锁目录里的 N 个文件锁 (Windows 用 `msvcrt.locking`,
   posix 用 `fcntl.flock`), 进程退出或崩溃时由操作系统释放, 不会留下死锁. 抢不到就排队, 定时重试并打印中文提示.
 - 只有 xdist 主控进程 (或不开 xdist 的单进程) 抢名额, worker 不抢.
+- 拿到名额后把自己调成低于正常的优先级, xdist 进程跟着继承, 不和正在用电脑的人抢处理器.
 - 拿到名额后在环境变量 `AMANE_PYTEST_SLOT_HELD` 记下自己的 pid, 子进程 (嵌套 pytest) 继承后不再排队 (`-n` 照常改写).
 - CI (`CI` / `GITHUB_ACTIONS`) 与 `AMANE_PYTEST_NO_QUEUE=1` 不排队、不改 `-n`.
+
+另管临时目录 (CI 之外): pytest 的临时目录放到系统临时目录下自己的根 `amane-pytest`, 不和别的项目混在一起; 保留几轮由 pyproject 的
+`tmp_path_retention_*` 决定; 被强行结束的那一轮由下一次启动清掉.
 """
 
 from __future__ import annotations
 
 import atexit
 import contextlib
+import ctypes
 import os
 import sys
 import tempfile
@@ -26,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
+from _pytest.pathlib import rm_rf
 
 if sys.platform == "win32":
     import msvcrt
@@ -33,7 +39,7 @@ else:
     import fcntl
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, MutableMapping
     from typing import TextIO
 
 ENV_NO_QUEUE: Final = "AMANE_PYTEST_NO_QUEUE"
@@ -44,12 +50,14 @@ ENV_TIMEOUT: Final = "AMANE_PYTEST_QUEUE_TIMEOUT"
 ENV_POLL: Final = "AMANE_PYTEST_QUEUE_POLL"
 ENV_SLOT_HELD: Final = "AMANE_PYTEST_SLOT_HELD"  # 内部标记: 拿到名额的进程设为自己的 pid, 子进程继承后不再排队
 
-DEFAULT_SLOTS: Final = 3
+DEFAULT_SLOTS: Final = 1
 DEFAULT_WORKERS: Final = 4
 DEFAULT_TIMEOUT: Final = 7200.0
 DEFAULT_POLL: Final = 3.0
 _INFO_OFFSET: Final = 16  # 锁只占第 0 字节; 持有者信息写在其后, 排队的一方可以读到
 _PREFIX: Final = "[amane 测试排队]"
+ENV_TEMPROOT: Final = "PYTEST_DEBUG_TEMPROOT"  # pytest 自己认的变量: 临时目录建在它下面
+TEMPROOT_NAME: Final = "amane-pytest"
 
 
 @dataclass(frozen=True)
@@ -221,6 +229,20 @@ def acquire_slot(
         sleep(settings.poll)
 
 
+# ---- 优先级 ----
+
+
+def lower_priority() -> None:
+    """调成低于正常的优先级; 之后起的子进程跟着继承. 调不了就照原样跑."""
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.SetPriorityClass(ctypes.c_void_p(kernel32.GetCurrentProcess()), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+        return
+    with contextlib.suppress(OSError):
+        os.nice(5)
+
+
 # ---- -n 改写 ----
 
 
@@ -231,6 +253,63 @@ def clamp_numprocesses(value: object, max_workers: int) -> tuple[object, bool]:
     if isinstance(value, int) and not isinstance(value, bool) and value > max_workers:
         return max_workers, True
     return value, False
+
+
+# ---- 临时目录 ----
+
+
+def set_temproot(env: MutableMapping[str, str], *, basetemp: object, system_tmp: str) -> Path | None:
+    """把 pytest 的临时目录根指到 ``<系统临时目录>/amane-pytest`` 并返回它; CI、给了 ``--basetemp`` 或已经设过根时不动 (返回 None).
+
+    嵌套 pytest 继承到父进程设的值, 走「已经设过」这条."""
+    if _truthy(env.get("CI")) or _truthy(env.get("GITHUB_ACTIONS")) or basetemp is not None or env.get(ENV_TEMPROOT):
+        return None
+    root = Path(system_tmp) / TEMPROOT_NAME
+    root.mkdir(parents=True, exist_ok=True)
+    env[ENV_TEMPROOT] = str(root)
+    return root
+
+
+def pid_alive(pid: int) -> bool:
+    """进程还在不在; 查不清 (没权限等) 按在."""
+    if sys.platform == "win32":  # 不能用 os.kill(pid, 0): Windows 上 0 是 CTRL_C_EVENT
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER = 没有这个进程
+        code = ctypes.c_ulong()
+        ok = kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        return not ok or code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def remove_dead_runs(root: Path, alive: Callable[[int], bool] = pid_alive) -> int:
+    """删掉 ``root`` 里主控进程已经不在的那些轮次; 返回删了几个.
+
+    pytest 在每轮的目录里放 ``.lock`` (内容是主控 pid), 正常结束时删掉; 被强行结束的会留下, pytest 要等 3 天才认作过期.
+    没有 ``.lock`` 的归 pytest 自己清 (刚建、还没来得及写锁的也是这种, 不能碰)."""
+    removed = 0
+    for run in [*root.glob("pytest-of-*/pytest-*"), *root.glob("pytest-of-*/garbage-*")]:
+        if run.is_symlink() or run.is_junction():
+            continue
+        try:
+            pid = int((run / ".lock").read_text(encoding="ascii"))
+        except OSError, ValueError:
+            continue
+        if pid <= 0 or alive(pid):
+            continue
+        with contextlib.suppress(OSError):
+            rm_rf(run)
+            removed += 1
+    return removed
 
 
 # ---- pytest 钩子 ----
@@ -275,6 +354,14 @@ def pytest_cmdline_main(config: pytest.Config):
 
 def pytest_configure(config: pytest.Config) -> None:
     global _held
+    if not is_xdist_worker(config):  # worker 用主控传下来的 --basetemp
+        root = set_temproot(
+            os.environ,
+            basetemp=getattr(getattr(config, "option", None), "basetemp", None),
+            system_tmp=tempfile.gettempdir(),
+        )
+        if root is not None:
+            remove_dead_runs(root)
     if queue_disabled() or is_xdist_worker(config) or _held is not None:
         return
     if os.environ.get(ENV_SLOT_HELD):
@@ -287,6 +374,7 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError(str(exc)) from exc
     os.environ[ENV_SLOT_HELD] = str(os.getpid())
     atexit.register(_release_held)
+    lower_priority()
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

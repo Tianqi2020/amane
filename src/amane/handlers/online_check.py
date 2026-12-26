@@ -45,7 +45,7 @@ from ..net.errors import FailureReason
 from ..observability import SiteOutcomeKind
 from ..parsing import ContentType
 from ..sources import runtime as sources_runtime
-from ..sources.answered import Answers, known_miss_keys, load_movie_answers
+from ..sources.answered import Answers, invalid_before, known_miss_keys, load_movie_answers
 from . import backfill_run
 from .models import CacheKind, ScrapePayload
 
@@ -228,7 +228,12 @@ async def note_online_scrape(
             same = check is not None and set(need) <= set(check.items)
             if limited and (not same or not payload.only_sites):
                 return  # 没有整部问过的底子, 只补个别站说明不了什么: 留给定时补查
-            known = set(check.sites) if check is not None and same else set[str]()
+            # (fork) 继承的记录要先去掉作废的站: 下面把 ``checked_at`` 写成现在之后, 盘点就认不出它们了
+            voided = _voided_sites(check, (), stamp) if check is not None else set[str]()
+            if voided:  # 与盘点同一口径: 别处还有有效答复的不算作废
+                answers = await load_movie_answers(sources_runtime.get_store(), [meta.number])
+                voided -= _answered(meta, answers)
+            known = set(check.sites) - voided if check is not None and same else set[str]()
             sites = sites_for(hot, ContentType(meta.content_type), need, meta.number)
             silent = unanswered_sites(outcomes, report, skip_reasons) - snapshot_sites(meta)
             asked = {base_site(site) for site in payload.only_sites} if limited else sites
@@ -241,6 +246,8 @@ async def note_online_scrape(
                 asked = asked - (gated - heard)
             known = (known | (asked - silent)) & sites
             attempts = check.attempts if check is not None else 0
+            if voided & (sites - known):  # (fork) 作废的站这次仍没答复: 次数重新算, 原来排满的也能再问
+                attempts = 0
             if payload.backfill and silent and silent <= {base_site(site) for site in skip_reasons}:
                 attempts = max(attempts - 1, 0)  # 一个请求也没发出去 (预算 / 熔断): 不计次数
             await repo.save_online_checks(
@@ -281,6 +288,16 @@ def _answered(meta: Metadata, answers: Answers) -> set[str]:
     found = answers.get(meta.number.upper(), {})
     stored = {base_site(key) for key in (meta.raw or {})}
     return stored | {base_site(key) for key, a in found.items() if a.answered(base_site(key))}
+
+
+def _voided_sites(check: OnlineCheck, answered: Collection[str], now: datetime) -> set[str]:
+    """(fork) 这一行记过「答复过」、之后那个站的旧答复被作废 (``answered.ANSWERS_INVALID_BEFORE``: 解析或检索改过), 且别处也没有
+    仍然有效的答复的站: 要重新问. 作废时刻还没到的不算: 否则重问过的记录仍早于它, 每轮盘点都再问一次."""
+    stamp = check.checked_at or check.queued_at
+    if stamp is None:
+        return set()
+    moment = _aware(stamp)
+    return {site for site in check.sites if site not in answered and moment < invalid_before(site) <= now}
 
 
 class HitTally:
@@ -466,8 +483,10 @@ async def plan_online_checks(repo: Repository, hot: HotSettings, *, store: Sourc
         sites = sites_for(hot, ContentType(meta.content_type), need, meta.number)
         stored = checks.get(meta.id)
         same = stored is not None and {str(i) for i in need} <= set(stored.items)
-        known = set(stored.sites) if stored is not None else set[str]()
-        known |= _answered(meta, answers) & sites
+        answered = _answered(meta, answers)
+        voided = _voided_sites(stored, answered, now) if stored is not None else set[str]()  # (fork)
+        known = set(stored.sites) - voided if stored is not None else set[str]()
+        known |= answered & sites
         todo = sites - known
         check = OnlineCheck(metadata_id=meta.id, items=[str(item) for item in need], sites=sorted(known & sites))
         if stored is not None and (same or not todo - set(stored.sites)):
@@ -475,7 +494,8 @@ async def plan_online_checks(repo: Repository, hot: HotSettings, *, store: Sourc
         if not todo:
             check.checked_at = check.checked_at or now
         else:
-            if check.checked_at is not None:  # 核完之后路由里多了没问过的站
+            # 核完之后路由里多了没问过的站; (fork) 或记过的答复作废了
+            if check.checked_at is not None or voided & todo:
                 check.attempts, check.queued_at, check.checked_at = 0, None, None
             required = bool(required_items & set(need))
             film = (meta.id, meta.number, str(meta.content_type), meta.variant or "")

@@ -1,20 +1,62 @@
 """(fork) 放进线程池的写盘在任务被取消时停不下来: 等它做完再把取消抛出去, 库锁才不会在线程还在写时放掉."""
 
 import asyncio
+import sys
+import threading
 from collections.abc import Callable, Coroutine
+from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 
+import structlog
 
-async def settle[R](task: asyncio.Future[R], on_cancel: Callable[[], object] | None = None) -> R:
-    """等 ``task`` 做完才返回或抛出取消. 再取消几次都一样接着等 (用户连点取消、随后关程序)."""
+from .threads import in_thread
+
+logger = structlog.get_logger(__name__)
+
+_SLOW_AFTER_S = 3.0  # 桌面壳退出时只等 5 秒就强杀, 要赶在那之前记下
+_stop: ContextVar[threading.Event | None] = ContextVar("write_stop", default=None)
+
+
+def stop_requested() -> bool:
+    """``write_in_thread`` 的线程里问: 调用方是不是已经取消. 分批做的写盘做完手上这一批就停."""
+    event = _stop.get()
+    return event is not None and event.is_set()
+
+
+def _caller() -> str:
+    """本文件以外最近的调用处, 日志里认得出在等谁."""
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code.co_filename == __file__:
+        frame = frame.f_back
+    if frame is None:
+        return "?"
+    return f"{frame.f_code.co_qualname} ({Path(frame.f_code.co_filename).name}:{frame.f_lineno})"
+
+
+async def settle[R](
+    task: asyncio.Future[R], on_cancel: Callable[[], object] | None = None, *, what: str | None = None
+) -> R:
+    """等 ``task`` 做完才返回或抛出取消. 再取消几次都一样接着等 (用户连点取消、随后关程序).
+
+    取消后过 ``_SLOW_AFTER_S`` 秒还没做完记一条警告 (网络盘卡死时看得出卡在哪), 照样接着等."""
     cancelled: asyncio.CancelledError | None = None
+    loop = asyncio.get_running_loop()
+    warn_at: float | None = None
+    warned = False
     while not task.done():
+        timeout = None if warn_at is None or warned else max(warn_at - loop.time(), 0)
         try:
-            await asyncio.wait({task})
+            await asyncio.wait({task}, timeout=timeout)
         except asyncio.CancelledError as exc:
             cancelled = exc
+            if warn_at is None:
+                warn_at = loop.time() + _SLOW_AFTER_S
             if on_cancel is not None:
                 on_cancel()
+        if warn_at is not None and not warned and not task.done() and loop.time() >= warn_at:
+            warned = True
+            logger.warning("cancelled but still waiting for a write to finish", what=what, at=_caller())
     if cancelled is not None:
         if not task.cancelled():
             task.exception()  # 已按取消抛出, 标记异常取过
@@ -22,5 +64,18 @@ async def settle[R](task: asyncio.Future[R], on_cancel: Callable[[], object] | N
     return task.result()
 
 
-async def settle_before_cancel[R](write: Coroutine[Any, Any, R]) -> R:
-    return await settle(asyncio.ensure_future(write))
+async def settle_before_cancel[R](write: Coroutine[Any, Any, R], *, what: str | None = None) -> R:
+    stop = threading.Event()
+    token = _stop.set(stop)  # 下面建的任务与线程带着这份上下文
+    try:
+        return await settle(asyncio.ensure_future(write), stop.set, what=what)
+    finally:
+        _stop.reset(token)
+
+
+class write_in_thread[**P, R](in_thread[P, R]):
+    """写盘用的 ``in_thread``: 调用方被取消时等线程做完才抛取消."""
+
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Coroutine[Any, Any, R]:
+        what = getattr(self.sync, "__qualname__", None)
+        return settle_before_cancel(asyncio.to_thread(self.sync, *args, **kwargs), what=what)

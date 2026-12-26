@@ -71,6 +71,29 @@ async def test_ensure_indexes_skips_expressions_the_official_dump_already_indexe
     assert len(executed) == 1 and "maker_id" in executed[0]  # 只剩片商索引还没有
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True], ids=["ok", "failure_only_warns"])
+async def test_ensure_indexes_on_the_live_database_reports_what_it_built(
+    monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    executed: list[str] = []
+    engine = _fake_engine(executed, fail=fail)
+    urls: list[str] = []
+
+    def create(url: str, **_kwargs: object) -> MagicMock:
+        urls.append(url)
+        return engine
+
+    monkeypatch.setattr(importer_module, "create_async_engine", create)
+    config = R18Config(dsn="postgresql+asyncpg://u:p@localhost/postgres")
+    built = await R18Importer(config, MagicMock()).ensure_indexes()
+    assert urls == [config.admin_url(config.db_name)]
+    if fail:
+        assert built is None
+    else:
+        assert built == ["derived_video_upper_dvd_id_idx", "derived_video_lower_idx3", "derived_video_maker_id_idx"]
+
+
 @pytest.mark.parametrize(
     ("left", "right", "same"),
     [

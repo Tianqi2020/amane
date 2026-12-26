@@ -118,6 +118,7 @@ from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersec
 from ..support.holds import require_not_held
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
+from ..support.search_text import SearchText
 from ..support.site_dedupe import recent_ok_indexes
 from ..support.undo_header import offer_undo
 from .saved_queries import resolve_saved_query_id_subquery
@@ -242,7 +243,7 @@ async def list_metadata(
     runtime: RuntimeDep,
     config: ConfigDep,
     filters: Annotated[MetadataFilters, Depends(parse_metadata_filters)],
-    search: Annotated[str | None, Query()] = None,
+    search: Annotated[SearchText, Query()] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 20,
     sort_by: Annotated[MetadataSortField, Query(description="Sort field")] = MetadataSortField.UPDATED_AT,

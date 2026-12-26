@@ -151,6 +151,8 @@
     "qrMissing": "QR image unavailable",
     "alsoIn": "Also in:",
     "volumeMissing": "Missing volume {{volumes}}",
+    "volumeGuessed": "Possibly volume {{index}}/{{total}}",
+    "together": "{{n}} links in this post, you may need all of them",
     "volume": "Volume {{index}}/{{total}}"
   },
   "download": {

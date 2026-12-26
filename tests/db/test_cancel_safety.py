@@ -14,6 +14,7 @@ import amane.db.shielded as shielded
 from amane.db.engine import create_async_engine_from_path
 from amane.db.profiling import DbLogPolicy
 from amane.db.shielded import new_session, run_uncancellable
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 _SLOW_CTE = "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3000000) SELECT count(*) FROM c"
 
@@ -127,7 +128,7 @@ async def test_run_uncancellable_gives_up_on_a_hung_operation(monkeypatch: pytes
     await asyncio.sleep(0.01)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=2)
+        await asyncio.wait_for(task, timeout=LOAD_TOLERANT_TIMEOUT)
 
 
 @pytest.mark.asyncio(loop_scope="function")

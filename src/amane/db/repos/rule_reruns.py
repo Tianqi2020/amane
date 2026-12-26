@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -44,8 +44,9 @@ class RerunTask(NamedTuple):
     finished_at: datetime | None
 
 
-_TRAILING_TYPES = (TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH)
-"""演员重算带出来的收尾任务 (补译简介、推送到媒体服务器): 沿用重算的分组, 但不改名字与归属, 后面的步骤不等它们 (补译只有一条线, 可能排几个小时)."""
+_TRAILING_TYPES = (TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH, TaskType.OUTPUTS_STALE_CHECK)
+"""重算带出来的收尾任务 (补译简介、推送到媒体服务器、只读的 NFO 过期检查): 可能沿用重算的分组, 但不改名字与归属, 后面的步骤不等它们
+(补译只有一条线, 可能排几个小时; 过期检查的任务类型被扣住时会一直排着)."""
 
 
 def _source_in(sources: Collection[str]) -> ColumnElement[bool]:
@@ -100,6 +101,49 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             if m.id not in held and MetadataField.RELEASE not in (m.locked_fields or [])
         ]
 
+    async def iter_shared_casts(self) -> AsyncIterator[Metadata]:
+        """名单两人以上、没弃置也没暂停处理的影片, 按 id 分批读 (带来源快照, 一次全读太占内存)."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(Metadata)
+                        .where(
+                            col(Metadata.id) > last,
+                            func.json_array_length(col(Metadata.actors)) >= 2,
+                            col(Metadata.discarded_at).is_(None),
+                        )
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1].id or last
+            held = await self.held_metadata_ids([m.id for m in rows])
+            for meta in rows:
+                if meta.id not in held:
+                    yield meta
+
+    async def actors_with_truncated_films(
+        self, actor_ids: Sequence[int], sites: Sequence[str], cap: int
+    ) -> dict[int, list[str]]:
+        """``actor_ids`` 里哪些人在 ``sites`` 的资料快照作品表没列全且条数正好是 ``cap`` (被旧上限截断): 演员 id -> 站."""
+        out: dict[int, list[str]] = {}
+        async with self._session() as session:
+            for site in dict.fromkeys(sites):
+                for chunk in chunks(list(actor_ids)):
+                    stmt = select(col(Actor.id)).where(
+                        col(Actor.id).in_(chunk),
+                        func.json_extract(col(Actor.raw), f'$."{site}".films_complete') == 0,
+                        func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') == cap,
+                    )
+                    for actor_id in (await session.exec(stmt)).all():
+                        if actor_id is not None:
+                            out.setdefault(actor_id, []).append(site)
+        return out
+
     async def has_live_metadata(self) -> bool:
         """库里有没有未弃置的影片."""
         async with self._session() as session:
@@ -108,7 +152,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ).first() is not None
 
     async def recompute_busy(self) -> bool:
-        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组; 收尾的补译与推送不算)."""
+        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组; 收尾任务不算)."""
         async with self._session() as session:
             row = await session.exec(
                 select(col(Task.id))
@@ -123,7 +167,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             return row.first() is not None
 
     async def rerun_active(self, sources: Collection[str]) -> bool:
-        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务 (收尾的补译与推送不算)."""
+        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务 (收尾任务不算)."""
         async with self._session() as session:
             return await _source_active(session, sources)
 
@@ -196,7 +240,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ]
 
     async def group_finished_since(self, group_id: int, since: datetime) -> bool:
-        """这一组有没有任务在 ``since`` 之后才做完 / 失败 (收尾的补译与推送不算)."""
+        """这一组有没有任务在 ``since`` 之后才做完 / 失败 (收尾任务不算)."""
         async with self._session() as session:
             row = await session.exec(
                 select(col(Task.id))

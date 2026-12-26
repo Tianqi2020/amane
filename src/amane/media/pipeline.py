@@ -569,13 +569,15 @@ async def _materialize_images(
             )
 
     async def acquire_thumb(judge: RatioJudge | None = None) -> tuple[str | None, Path | None, CoverKind | None]:
+        # (fork) 锁定的图手上有就照用, 不做远端核对: 同网址换了内容也不自动替换 (D-18)
+        thumb_recheck = None if pinned_thumbs is not None else recheck
         if verify_cover:
             return await _acquire_cover(
                 thumb_candidates,
                 store,
                 client,
                 poster_ratio=config.scraping.poster_ratio,
-                recheck_hours=recheck,
+                recheck_hours=thumb_recheck,
                 size_policy=policy,
                 judge=judge,
                 trace=thumb_trace if judge is not None else None,
@@ -583,7 +585,7 @@ async def _materialize_images(
                 padded=content_type is ContentType.CENSORED,  # (fork) 4:3 封套 (宽高比 1.25~1.40) 只对有码片认
             )
         url, local = await _acquire_first(
-            thumb_candidates, store, client, recheck_hours=recheck, kind="cover", size_policy=policy
+            thumb_candidates, store, client, recheck_hours=thumb_recheck, kind="cover", size_policy=policy
         )
         return url, local, None
 
@@ -648,7 +650,9 @@ async def _materialize_images(
     if crop_from_pinned:
         pass
     elif pinned_posters is not None and DownloadableResource.poster in kinds:
-        poster_winner, _ = await _acquire_first(poster_urls[:1], store, client, recheck_hours=recheck, kind="poster")
+        poster_winner, _ = await _acquire_first(  # (fork) 锁定: 不做远端核对 (D-18)
+            poster_urls[:1], store, client, recheck_hours=None, kind="poster", size_policy=policy
+        )
     elif DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
         samples = _first_samples(extrafanart_urls)

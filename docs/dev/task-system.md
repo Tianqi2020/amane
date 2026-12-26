@@ -78,7 +78,7 @@ ORGANIZE 只读取范围内的 `MediaFile` 行: 缺省为该库全部索引, 显
 - **动态后继**: handler 在执行期间才确定后继数量与 payload, 经 `TaskResult.followups` 返回. REFRESH→SCRAPE、RESCRAPE→SCRAPE / ACTOR_SCRAPE、SCRAPE→ACTOR_SCRAPE、ACTOR_SCRAPE→ACTOR_PUSH 都是这一形态. ACTOR_PUSH 只在 media server 已配置且 actor_scraping.auto_push 开启时产生, 优先级为 -1; 推送失败不回传父任务.
 - **统一完成事务**: worker 成功路径调用 `Repository.complete_task_with_followups` — 一个事务内完成父任务、创建子任务 (复用 `create_task` 的入队互斥)、写 `TaskLink` 边; 父完成与子创建原子, 失败路径不产生后继. 两个父任务并发派生同一互斥键时复用同一行. 状态迁移一律为带源状态谓词的单条 UPDATE: 认领只认 QUEUED, 完成与运行中失败只认 RUNNING, 失败接受 QUEUED / RUNNING; 命中 0 行即状态已被并发改动, 不覆盖终态也不派生后继.
 - **`TaskLink`** 是父子边真值: `(parent_task_id, key)` 唯一, `key` 须在父节点内区分后继 (fan-out 带实体 id); 完成事务对同 key 只留第一条. 删除任务时清理其边, 不删除另一端任务.
-- **链聚合**: `tasks.root_task_id` 记录链根 (根指向自己), 一棵链一次 `list_tasks_by_root` 取回. 任务列表默认只显示链根, `child_count` / `child_status` 是直接后继的数量与状态分布, 折叠节点据此显示. `pending_descendants` 是仍排队 / 运行中的后裔数 (含多层, 菱形多父只算一次), 只对已完成 / 失败的任务按页批量计算 (`pending_descendant_counts`, 按层取边, 无逐任务查询), 其余为 0; 大于 0 的任务会被「清除」跳过 (后继还在排队, 删掉链根会让它们在列表里消失), 界面显示为「已完成, 后续排队 N」. `failed_descendants` 是失败的后裔数 (同批计算, 同一次遍历); 后续没有排队但有失败的任务, 单独「清除已完成」同样会被跳过 (失败子任务不在本次删除集合内), 界面显示「已完成, 后续失败 N」 (排队优先).
+- **链聚合**: `tasks.root_task_id` 记录链根 (根指向自己), 一棵链一次 `list_tasks_by_root` 取回. 任务列表默认只显示链根, `child_count` / `child_status` 是直接后继的数量与状态分布, 折叠节点据此显示. `pending_descendants` 是仍排队 / 运行中的后裔数 (含多层, 菱形多父只算一次), 只对已完成 / 失败的任务按页批量计算 (`db/repos/tasks.py::chain_counts`, 按层取边, 无逐任务查询), 其余为 0; 大于 0 的任务会被「清除」跳过 (后继还在排队, 删掉链根会让它们在列表里消失), 界面显示为「已完成, 后续排队 N」. `failed_descendants` 是失败的后裔数, `translation_failed_descendants` 是翻译失败的后裔刮削数 (同一次遍历); 后续没有排队但有失败的任务, 单独「清除已完成」同样会被跳过 (失败子任务不在本次删除集合内), 界面显示「已完成, 后续失败 N」 (排队优先).
 - **筛选与 roots_only 正交**: `GET /tasks` 带 status / type 筛选时在 SQL 中匹配**全部**任务 (含子任务), 再 `DISTINCT COALESCE(root_task_id, id)` 还原链根行, 因此「父已 DONE、子排队中」时仍能看到父根行. 裸任务 (root 为空) 按自身 id 精确匹配.
 - **删除保护**: 待删集合里存在**不在该集合内的后裔**的节点跳过; 「清除已完成」遇到父 DONE、子有成有败时保留父节点作为链根.
 - **刮削记录保留**: 批量清除 (按筛选 `POST /tasks/batch` 与按请求组 `POST /task-groups/clear`) 只保留来源库启用前 (`SourcesStore.live_since`, 最早一条 `source='scrape'` 的快照 / 尝试) 开始、且还没有 DONE 的**全范围** `SOURCES_BACKFILL` (`last_backfill_started_at`; 全范围 = `site_keys` 与 `metadata_ids` 都空且 `include_archive` 不为 false) 时的 SCRAPE / ACTOR_SCRAPE 记录, 计入 `skipped_retained` 并带 `note` (`db/repos/tasks.py::retained_scrapes`). 启用后的刮削每次都把快照连同任务号与时间实时写进来源库, 回填跳过同内容的当前行, 所以这些记录对回填没用; 来源库读不到时按全部早于启用算. 回填任务记录不再受保护: 删掉它只会让还在的启用前记录重新被保留, 再跑一次回填 (幂等) 即可. 点名删除单个任务 (`task_ids`) 不受限制.
@@ -299,7 +299,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 连接池等待超时、数据库被锁、磁盘读写出错不算任务失败: 重跑无害的类型 (`REQUEUE_REASONS`) 退回队列, 等 1 / 5 / 15 / 30 / 60 分钟再认领, 第 6 次仍失败才记失败并写中文原因; 次数与时刻存在任务 `result._transient`, 重启不丢. 其它类型直接失败, 错误里写明原因. 启动时把以前因此直接失败的任务放回队列一次. 写任务终态时数据库也忙, 隔 1 / 5 / 15 / 30 秒再写.
 
-主库连接池 (`db/pool.py`): 常驻 10, 峰值再开 `max(40, 2 × (并发 + 让位上限))`; 等连接超过 5 秒记 `waiting for a database connection` (谁占着、几个在等).
+主库连接池 (`db/pool.py`): 常驻 10, 峰值再开 `max(40, 2 × (并发 + 让位上限))`; 等连接超过 5 秒记 `waiting for a database connection` (谁占着、几个在等). 115 状态 (`GET /cloud115/status`, 页面定时重取, 每次读好几遍表) 经 `concurrency/single_run.py::SingleRun`: 同一时间只算一份, 请求不越积越多占满连接. 转码与重新打包的状态接口还没接.
 
 ### 失败后怎么办 (fork)
 
@@ -520,7 +520,7 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 
 (fork) **翻译失败自动重译** (`scheduler/auto_retranslate.py`): 每 10 分钟查一次, 队列里没有排队 / 进行中的任务、大模型翻译已开且简介在翻译字段里时, 把简介该译而没译成的影片 (留着日文或英文原文、或是拒答; 同 `POST /tasks/retranslate` 的候选口径) 排成 `parts=[translation]` + `no_organize` 的刮削 (分组种类 `RETRANSLATE`, 参数 `auto: true`). 每部片退避 `1800 * 2^(n-1)` 秒、最多 3 次; **次数与上次时间存在库里** (`Repository.auto_retranslate_history`: 自动重译组下的刮削任务与队尾重译 `translation_retry` 合计), 重启不清零; 任务被清空 (任务页清理) 后对应片的计数随之清掉. 手动入口与界面「翻译失败 N」不变.
 
-**演员站点失败定期重排 (`handlers/actor_retry.py::ActorRetryScheduler`, fork)**: 演员某个站最近一次请求失败且冷却 (`aggregate/stale.py::RETRY_COOLDOWN`) 已过时, 排一条只请求这些站的 `ACTOR_SCRAPE` (`only_sites`, 其余站只用库里快照); 查无此人不排 (走每月更新); 受 `actor_scraping.auto_scrape` 开关管. 轮询间隔、忙闲门槛、每站次数上限见模块开头. 失败的依据有两处: 有旧快照的看快照上的失败类 `_stale`; 从没取到过的站没有快照可标, 由 `handlers/actor_first_fetch.py` 记进 `actor_site_retries` (存量在启动时按来源库的尝试记录补记), 「没有快照」不能当作失败, 查无此人同样没有快照. 整站不通 (排过的演员里, 跑完的没有一位取到) 时每轮只探一位演员; 次数在排任务时加 1, 出口全在冷却、本机代理没开着等没发出请求的一次由 `actor_first_fetch.py::refund_unsent` 退回. 同一轮询还负责新资料站的存量补抓 (`handlers/actor_site_backfill.py`): 要密钥的站不算老站, 填好密钥后照新站补一次; 它与成批离线重算的优先级都低于失败重试 (`BACKFILL_PRIORITY`), 也不计入忙闲门槛, 两者同时进行.
+**演员站点失败定期重排 (`handlers/actor_retry.py::ActorRetryScheduler`, fork)**: 演员某个站最近一次请求失败且冷却 (`aggregate/stale.py::RETRY_COOLDOWN`) 已过时, 排一条只请求这些站的 `ACTOR_SCRAPE` (`only_sites`, 其余站只用库里快照); 查无此人不排 (走每月更新); 受 `actor_scraping.auto_scrape` 开关管. 轮询间隔、忙闲门槛、每站次数上限见模块开头. 失败的依据有两处: 有旧快照的看快照上的失败类 `_stale`; 从没取到过的站没有快照可标, 由 `handlers/actor_first_fetch.py` 记进 `actor_site_retries` (存量在启动时按来源库的尝试记录补记), 「没有快照」不能当作失败, 查无此人同样没有快照. 整站不通 (排过的演员里, 跑完的没有一位取到) 时每轮只探一位演员; 次数在排任务时加 1, 出口全在冷却、本机代理没开着等没发出请求的一次由 `actor_first_fetch.py::refund_unsent` 退回. 同一轮询还负责新资料站的存量补抓 (`handlers/actor_site_backfill.py`): 要密钥的站不算老站, 填好密钥后照新站补一次; 它与成批离线重算的优先级都低于失败重试 (`BACKFILL_PRIORITY`), 也不计入忙闲门槛, 两者同时进行. (fork) 同一定时检查另补下没下到的首选头像 (`handlers/actor_image_retry.py`, 只取图; 队列忙也做, 队列暂停时不做).
 
 ## 后台动作失败后怎么办 (fork)
 

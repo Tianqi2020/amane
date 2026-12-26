@@ -18,7 +18,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..db.repos import RescueOutcome, RescueRecordResult
-from ..db.repos.rescue_failures import FAILED_STATUSES
+from ..db.repos.rescue_failures import FAILED_STATUSES, NAMED_ASK
 from ..db.task_group_context import as_system_origin
 from ..enums import MetadataField, TaskType
 from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason
@@ -63,9 +63,8 @@ def empty_wanted_fields(meta: Metadata, fields: Sequence[str]) -> list[str]:
     """``fields`` (``MetadataField`` 的值, ``*`` = 任一关键字段) 里这部片现在仍为空的."""
     if ANY_FIELD in fields:
         fields = [str(f) for f in _ANY_FIELDS]
-    open_ = [
-        name for name in fields if name == INCOMPLETE_FIELD
-    ]  # (fork) 没做完的存档剧照兜底: 失败行没解决就一直算还缺
+    # (fork) 没做完的存档剧照兜底、点名问的站: 失败行没解决就一直算还缺
+    open_ = [name for name in fields if name in (INCOMPLETE_FIELD, NAMED_ASK)]
     empty: dict[str, bool] = {
         MetadataField.TITLE: not meta.title,
         MetadataField.PLOT: not meta.plot,
@@ -86,7 +85,10 @@ def empty_wanted_fields(meta: Metadata, fields: Sequence[str]) -> list[str]:
 
 
 def outcomes_from_report(
-    report: Sequence[Mapping[str, Any]], rescue_fields: Mapping[str, Any], meta: Metadata
+    report: Sequence[Mapping[str, Any]],
+    rescue_fields: Mapping[str, Any],
+    meta: Metadata,
+    named: Collection[str] = (),
 ) -> list[RescueOutcome]:
     """任务结果里的 ``rescue_report`` → 逐站结果. ``wanted``: 该站能补的字段里这部片这次结束仍为空的 (取不到时只能是它们没补上)."""
     out: list[RescueOutcome] = []
@@ -100,13 +102,14 @@ def outcomes_from_report(
         if status in FAILED_STATUSES and not reason:
             # 站点答复了 (200) 但没有数据、也没有失败原因: 是「查无此片」, 不是请求失败 (台账 Q214 复审 B2)
             status = "not_found"
+        asked = site in named  # (fork) 点名问的: 记号进 wanted, 不算「只因共演缺口」(两个补抓入口都要排它)
         out.append(
             RescueOutcome(
                 site=site,
                 status=status,
                 reason=reason,
-                wanted=tuple(empty_wanted_fields(meta, allowed)),
-                costar_only=triggers == [COSTAR_TRIGGER],
+                wanted=(*empty_wanted_fields(meta, allowed), *([NAMED_ASK] if asked else ())),
+                costar_only=triggers == [COSTAR_TRIGGER] and not asked,
             )
         )
     return out
@@ -137,12 +140,13 @@ async def record_rescue_report(
     task_id: int | None,
     report: Sequence[Mapping[str, Any]],
     rescue_fields: Mapping[str, Any],
+    named: Collection[str] = (),
 ) -> RescueRecordResult:
     """记录失败 / 解决 / 站点健康; 站点恢复且开了自动补抓时排补抓. 出错只记日志, 不挡刮削."""
     if meta.id is None or not report:
         return RescueRecordResult()
     try:
-        outcomes = outcomes_from_report(report, rescue_fields, meta)
+        outcomes = outcomes_from_report(report, rescue_fields, meta, named)
         result = await repo.record_rescue_outcomes(
             meta.id, task_id, outcomes, fault_threshold=hot.scraping.rescue_fault_threshold
         )
@@ -193,6 +197,7 @@ async def schedule_recovered_retries(
                 fresh_sites=[site],
                 only_sites=[site],
                 no_organize=True,
+                ask_named=NAMED_ASK in row.wanted,  # (fork)
             )
         )
         picked.append(row.id)

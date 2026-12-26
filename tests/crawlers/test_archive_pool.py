@@ -18,6 +18,7 @@ from amane.media.archive_still import SnapshotDownloader
 from amane.net.errors import FailureKind, RequestError, RequestFailure, SourceError
 from amane.net.http import RateLimiters
 from amane.net.proxy_pool import ExitHealth, ExitRouter, pinned_exit
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 URL = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=tst00123/"
 FOUND = {"archived_snapshots": {"closest": {"available": True, "status": "200", "timestamp": "20190608123456"}}}
@@ -398,7 +399,7 @@ class TestReleaseAndConnectFailover:
             await release_task
         assert key not in pool._busy  # pyright: ignore[reportPrivateUsage]
         pool._cond.release()  # pyright: ignore[reportPrivateUsage]
-        await asyncio.wait_for(woke.wait(), 1)
+        await asyncio.wait_for(woke.wait(), LOAD_TOLERANT_TIMEOUT)
         await wait_task
 
     @pytest.mark.asyncio

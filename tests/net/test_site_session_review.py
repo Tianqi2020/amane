@@ -305,8 +305,8 @@ async def test_permit_taken_after_slot_keeps_request_spacing(monkeypatch: pytest
     stub_web_session(monkeypatch, web, session)
     view = HttpClient(web=web, sessions=store)
     await asyncio.gather(*(view.get_text(f"{HOST}/{i}") for i in range(3)))
-    gaps = [b - a for a, b in zip(session.starts, session.starts[1:], strict=False)]
-    assert gaps[1] >= 0.18  # 第 2、3 个请求开始时刻的间隔 >= 限速间隔 (留一点计时误差)
+    # 第 3 个请求: 不早于慢应答结束 (0.6 秒) 之后再过一个限速间隔 (留一点计时误差). 对第 1 个比, 第 2 个启动得晚不影响.
+    assert session.starts[2] - session.starts[0] >= 0.6 + 0.18, session.starts
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -9,6 +10,7 @@ import structlog
 from pydantic import ValidationError
 from sqlalchemy import ColumnElement, func, or_, text, update
 from sqlalchemy import delete as sqla_delete
+from sqlalchemy import select as sa_select  # (fork)
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
@@ -783,6 +785,32 @@ class MetadataRepoMixin(RepositoryMixinBase):
             for index, item in enumerate(CompletenessItem)
         }
         return total, stats
+
+    async def image_url_rows(self, after_id: int, limit: int) -> list[tuple[int, str, Any, Any, Any]]:
+        """(fork) 按 id 分批: ``(id, 番号, 海报, 封面, 剧照)``."""
+        stmt = (
+            sa_select(
+                col(Metadata.id),
+                col(Metadata.number),
+                col(Metadata.poster_urls),
+                col(Metadata.thumb_urls),
+                col(Metadata.extrafanart_urls),
+            )
+            .where(col(Metadata.id) > after_id)
+            .order_by(col(Metadata.id))
+            .limit(limit)
+        )
+        async with self._session() as session:
+            rows = (await (await session.connection()).execute(stmt)).all()
+            return [(int(row[0] or 0), row[1], row[2], row[3], row[4]) for row in rows]
+
+    async def numbers_with_snapshot_url(self, url: str) -> set[str]:
+        """(fork) 各站快照里还列着这个网址的番号."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Metadata.number)).where(func.instr(col(Metadata.raw), json.dumps(url)) > 0)
+            )
+            return set(rows.all())
 
     async def usable_resource_keys(self, keys: Collection[str]) -> set[str]:
         """(fork) ``keys`` 里在资源表有行、且没被认成占位图的: 完整度判图片有没有真下到 (``completeness.resource_keys``)."""

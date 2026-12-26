@@ -34,6 +34,7 @@ from amane.net.surfshark_line import (
     read_memory,
     write_memory,
 )
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 from tests.net.surfshark_fakes import CODES, PRIVATE_KEY, Clock, FakeMihomo, server_list
 
 pytestmark = pytest.mark.asyncio
@@ -92,7 +93,7 @@ async def make(tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) ->
 async def _settled(line: NodeLine) -> list[str]:
     """请求一次, 等到连接成功或失败, 返回可用的节点."""
     line.exits(SITE)
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while line.status().state == "connecting":
             await asyncio.sleep(0.001)
     return _codes(line)
@@ -103,7 +104,7 @@ def _codes(line: NodeLine, site: str = SITE) -> list[str]:
 
 
 async def _until(line: NodeLine, state: str) -> None:
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while line.status().state != state:
             await asyncio.sleep(0.001)
 
@@ -141,7 +142,9 @@ async def test_same_settings_keep_the_connection_and_changes_reconnect(make: Mak
     assert await _settled(line) == ["ff-six"]
     assert "aa-one" not in mihomo.opened[1]
     line.configure(None)
-    await asyncio.sleep(0.01)
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while mihomo.running:
+            await asyncio.sleep(0.001)
     assert line.status().state == "off" and mihomo.running == 0
 
 
@@ -195,7 +198,10 @@ async def test_node_that_worked_before_is_tried_again_soon(
     mihomo.dead.clear()
     clock.now += RETRY_S + 1
     line.exits(SITE)
-    await asyncio.sleep(0.05)
+    if proven:
+        await _wait(line, mihomo, 2)  # 换节点在后台做
+    else:
+        await asyncio.sleep(0.05)
     assert await _settled(line) == (["bb-two", "aa-one"] if proven else ["bb-two"])
 
 
@@ -311,7 +317,7 @@ async def test_node_that_worked_is_tried_again_sooner(
 
 async def _wait(line: NodeLine, mihomo: FakeMihomo, opened: int) -> None:
     """等到第 ``opened`` 次连接完成."""
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while len(mihomo.opened) < opened or line.status().state != "running":
             await asyncio.sleep(0.001)
 
@@ -444,7 +450,7 @@ async def test_swapping_waits_for_requests_in_progress(make: Make, settings: Lin
     line.bar(SITE, "aa-one", "challenge")
     clock.now += SWAP_S + 1
     line.exits(SITE)
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while line.exits(SITE):
             await asyncio.sleep(0.001)
     await asyncio.sleep(0.02)
@@ -457,7 +463,7 @@ async def test_swapping_waits_for_requests_in_progress(make: Make, settings: Lin
     line.bar(SITE, "bb-two", "challenge")
     clock.now += SWAP_S + 1
     line.exits(SITE)
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while line.exits(SITE):
             await asyncio.sleep(0.001)
     clock.now += DRAIN_S + 1

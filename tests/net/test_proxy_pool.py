@@ -114,6 +114,20 @@ class TestPlanExpansion:
         only_other = _hot({"nonjp": _THREE["nonjp"]}, {"exit_region": "jp"})
         assert ExitRouter.from_config(only_other, SITE_URLS, {}, ExitHealth(), RateLimiters()) is None
 
+    @pytest.mark.parametrize(
+        ("site", "network"),
+        [
+            ({"exit_region": "jp"}, None),  # 站点自己选的出口里没有日本的
+            ({"exit_region": "jp", "proxy_exits": []}, {"default_exits": ["@pool"]}),  # 默认出口里没有日本的
+        ],
+    )
+    def test_unmet_region_is_warned(self, site: dict[str, Any], network: dict[str, Any] | None) -> None:
+        hot = _hot({"nonjp": _THREE["nonjp"]}, site, network)
+        with structlog.testing.capture_logs() as logs:
+            ExitRouter.from_config(hot, SITE_URLS, {}, ExitHealth(), RateLimiters())
+        warned = [e for e in logs if e["event"].startswith("proxy exit region unmet") and e["site"] == "wayback_dmm"]
+        assert warned and warned[0]["region"] == "jp"
+
     def test_explicit_empty_list_opts_out(self) -> None:
         assert (
             ExitRouter.from_config(_hot(_THREE, {"proxy_exits": []}), SITE_URLS, {}, ExitHealth(), RateLimiters())

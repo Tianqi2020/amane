@@ -77,6 +77,7 @@ class RescrapeHandler(TaskHandler[RescrapePayload, RescrapeResult]):
                     content_type=meta.content_type,
                     use_cache=_USE_CACHE,
                     variant=meta.variant,
+                    no_organize=True,  # (fork) 自动排的不带整理
                 ).model_dump(mode="json"),
                 priority=-1,
             )
@@ -93,7 +94,9 @@ class RescrapeHandler(TaskHandler[RescrapePayload, RescrapeResult]):
             FollowupTask(
                 key=f"actor-scrape:{actor_id}",
                 task_type=TaskType.ACTOR_SCRAPE,
-                payload=ActorScrapePayload(actor_id=actor_id, use_cache=_USE_CACHE).model_dump(mode="json"),
+                payload=ActorScrapePayload(actor_id=actor_id, use_cache=_USE_CACHE, no_organize=True).model_dump(
+                    mode="json"
+                ),
                 priority=-1,
             )
             for actor_id in (actor.id for actor in actors)

@@ -20,6 +20,7 @@ from ..library.undo import UndoOutcome, UndoStatus, plan_undo, sweep_undo_roots,
 from ..library.watch_suspension import get_watch_suspension
 from ..organize.worklog import RestoredMove, record_restored
 from ..utils.path import nfc_path, path_key
+from ..utils.settle import settle_before_cancel
 from ._common import LibraryTaskLocks
 from .discard import DiscardRestoreHandler
 from .file import wait_detached_organize
@@ -153,13 +154,13 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                                 resolved.add(entry.seq)
                                 if entry.op is JournalOp.MEDIA_PATH and entry.path and entry.dest:
                                     restored.append(entry)
-                                await asyncio.to_thread(journal.mark_undone, entry.seq)
+                                await settle_before_cancel(asyncio.to_thread(journal.mark_undone, entry.seq))
                                 if lib_id is not None:
                                     touched.add(lib_id)
                             case UndoStatus.NOOP:
                                 result.noop += 1
                                 resolved.add(entry.seq)
-                                await asyncio.to_thread(journal.mark_undone, entry.seq)
+                                await settle_before_cancel(asyncio.to_thread(journal.mark_undone, entry.seq))
                             case UndoStatus.SKIPPED | UndoStatus.FAILED:
                                 if outcome.status is UndoStatus.SKIPPED:
                                     result.skipped += 1
@@ -244,7 +245,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         try:
             if entry.op is JournalOp.MEDIA_PATH:
                 return await self._undo_media_path(entry)
-            return await asyncio.to_thread(undo_fs_entry, entry, blocked)
+            return await settle_before_cancel(asyncio.to_thread(undo_fs_entry, entry, blocked))
         except Exception as exc:
             logger.warning("test mode undo entry crashed", seq=entry.seq, error=str(exc), exc_info=True)
             return UndoOutcome(UndoStatus.FAILED, str(exc))

@@ -114,7 +114,8 @@ def reparse_sites(pending: Collection[str], changes: Sequence[RuleChange] = RULE
 async def queue_rule_rerun(
     repo: Repository, store: LineageStore | None, changes: Sequence[RuleChange] = RULE_CHANGES
 ) -> int | None:
-    """有还没重跑过的影片登记时排一次全库离线重算 (带自动采用), 返回任务 id; 没排返回 ``None``."""
+    """有还没重跑过的影片登记时排一次全库离线重算 (带自动采用), 返回任务 id; 没排返回 ``None``.
+    都标了 ``targeted`` 时只算受影响的片 (``rule_targets.py``), 一部都没有也照排: 记完成、排补取都跟在它后面."""
     if store is None:
         return None
     if not await repo.has_live_metadata():
@@ -131,7 +132,7 @@ async def queue_rule_rerun(
     task = await repo.create_task_if_none_active(
         TaskType.RECOMPUTE,
         RecomputePayload(
-            scope="all",
+            scope="rule_targets" if all(c.targeted for c in changes if c.id in pending) else "all",
             adopt_differs=True,
             rule_change_ids=pending,
             reparse_sites=reparse_sites(pending, changes),

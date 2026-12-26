@@ -149,6 +149,7 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     official_cast_settled,
     two_lists_agree,
     upgrade_given_cast,
+    weakly_supported,
 )
 from .disagreement import find_field_disagreements
 from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts, snapshot_kinds
@@ -1197,6 +1198,11 @@ async def execute_graph(
             demoted=state.demoted_keys,
             barred=state.image_barred,
         )
+        if not partial.title:
+            # (fork) 标题链上排在前面的来源可能也在第二段 (默认链里的 ``official``), 第一段取标题到它就中断, 后面第一段来源
+            # 已经给出的片名进不了 ``state.result``. 第二段按片名检索的来源 (``sod_select``) 要靠它, 所以只补进给第二段看的 ``partial``,
+            # 不影响最终取值. 旧 NFO 的片名不拿来当判断依据.
+            partial.title = _first_phase_title(graph, state, {node.cache_key for node in first})
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
         await _load_identity_names(load_actor_identity, state, second)
         if _check_identity(graph, state, second, crawlers):
@@ -2462,6 +2468,21 @@ def _reopen_rejected_series(
     del state.result.field_sources[MetadataField.SERIES]
 
 
+def _first_phase_title(graph: FetchGraph, state: ExecutionState, first: set[SourceKey]) -> str | None:
+    """(fork) 沿标题链找第一段节点里第一个可用的非空片名 (不含旧 NFO; 与标题取值同一口径, 乱码、目标是日文时的中文写法不要)."""
+    usable = state.usable
+    for node in graph.field_chains.get(MetadataField.TITLE, []):
+        if node.cache_key not in first or node.site == SiteName.LOCAL_NFO:
+            continue
+        if (
+            (data := usable.get(node.cache_key)) is not None
+            and data.title
+            and acceptable_text(MetadataField.TITLE, data.title, graph.field_language, strict=True)
+        ):
+            return data.title
+    return None
+
+
 def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKind | None = None) -> None:
     """沿字段链取第一个非空值. 链上仍有未处理节点时中断该字段, 不取后面已返回的站.
 
@@ -3672,7 +3693,8 @@ def _keep_stored_refs(state: ExecutionState, snapshots: Mapping[SourceKey, dict]
             if not stored:  # 这次问了、没取到, 库里也没有
                 continue
             mark = stored.get(IDENTITY_MARK)
-            if mark is not None and not (isinstance(mark, Mapping) and mark.get("state") == "released"):
+            released = isinstance(mark, Mapping) and mark.get("state") == "released"
+            if mark is not None and not released:
                 continue
         if originals and state.edition is not None and key not in state.edition.kinds:
             product = data if data is not None else MediaMetadata(**stored)
@@ -4595,8 +4617,11 @@ async def _collect_rescue(
     allowed_by_key: dict[SourceKey, frozenset[MetadataField]] = {}
     trigger_by_key: dict[SourceKey, list[str]] = {}
     asked: list[FetchNode] = []
+    # (fork) 任务点名的站一定要问: 下面「用不着问」的各条都不适用于它. 结果照旧过身份核对; 补字段只补空的, 但它给的日期照样参与计票,
+    # 剧照排在最后备用. 能给演员的点名站一并核对名单 (问到了就当次核对, 不等下次重算).
+    named = _ASKED_RESCUE.get()
     for node in kept:
-        if only_costar and node.site in ARCHIVE_RESCUE_SITES:
+        if only_costar and node.site in ARCHIVE_RESCUE_SITES and node.site not in named:
             # 只为核实共演时不查存档站: 存档里的 DMM 旧页与 dmm 同源 (不是独立来源), 官网旧页也要看存档有没有留着, 而存档门每 4 秒一次, 批量刮削会排长队.
             state.fetched[node.cache_key] = None
             state.rescue_reports[node.cache_key] = RescueSiteReport(
@@ -4606,6 +4631,7 @@ async def _collect_rescue(
         if (
             only_costar
             and state.costar_narrow
+            and node.site not in named  # (fork)
             and node.site not in on_demand
             and (
                 node.site not in COMPLETE_CAST_SITES
@@ -4632,7 +4658,10 @@ async def _collect_rescue(
                 continue
             # (fork) 简介为空时也补简介: 这页就是文件对应的 MGS 配信版 (含特典) 的商品页, 简介比旧 NFO 里存的更可靠 (旧 NFO 不是真源); 其它字段只供核对.
             wanted = frozenset({MetadataField.RUNTIME}) | (wanted & {MetadataField.PLOT})
-        if not wanted and not (is_on_demand and (identity_wanted or stale_wanted)):
+        if node.site in named and MetadataField.ACTORS in allowed[node.site]:  # (fork)
+            wanted = wanted | {MetadataField.ACTORS}
+            state.costar_triggered = True
+        if not wanted and node.site not in named and not (is_on_demand and (identity_wanted or stale_wanted)):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
             # (fork) 按需站只记报告, 不动 ``state.fetched``: 旧快照留在 usable 与 raw 里由 ``_freeze_unrequested_on_demand`` 冻结
             # (置 None 会让同轮别的按需站重组时丢掉它给过的剧照 / 图片地址 / 日期, field_sources 仍指向它而 raw 里没有 Q219).
@@ -4645,6 +4674,7 @@ async def _collect_rescue(
             continue
         if (
             is_on_demand
+            and node.site not in named  # (fork)
             and not (identity_wanted or stale_wanted)
             and not fillable_trigger_fields(on_demand_reasons, allowed[node.site], base_empty)
         ):
@@ -4909,7 +4939,8 @@ async def _collect_rescue(
         for index, batch in enumerate(batches(early)):
             await _run_round(batch, partial if index == 0 else copy.deepcopy(state.result))
             if _agreed(graph, state):
-                for node in early[(index + 1) * COSTAR_ASKED_AT_ONCE :]:
+                rest = early[(index + 1) * COSTAR_ASKED_AT_ONCE :]
+                for node in [n for n in rest if n.site not in named]:  # (fork)
                     if (
                         node.site not in on_demand
                     ):  # (fork) 按需站不动 state.fetched, 同 ``nothing_to_fill`` 一支 (Q219)
@@ -4917,6 +4948,8 @@ async def _collect_rescue(
                     state.rescue_reports[node.cache_key] = RescueSiteReport(
                         node.site, node.cache_key, RescueStatus.SKIPPED, COSTAR_AGREED
                     )
+                if asked_rest := [n for n in rest if n.site in named]:  # (fork)
+                    await _run_round(asked_rest, copy.deepcopy(state.result))
                 break
     elif early:
         await _run_round(early, partial)
@@ -4930,11 +4963,12 @@ async def _collect_rescue(
     for node in late:
         key = node.cache_key
         need = fillable_trigger_fields(on_demand_reasons, allowed[node.site], now_empty) - provisional
-        if not need and not (identity_wanted or node.site in stale_sites):
+        if not need and node.site not in named and not (identity_wanted or node.site in stale_sites):
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.SKIPPED, FILLED_BY_EARLIER)
             current().debug("rescue source skipped: filled by earlier round", site=node.site, number=query.number)
             continue
-        wanted_by_key[key] = frozenset(allowed[node.site] & now_empty)
+        cast = {MetadataField.ACTORS} if node.site in named else set()  # (fork) 同第一轮
+        wanted_by_key[key] = frozenset(allowed[node.site] & (now_empty | cast))
         run_late.append(node)
     if run_late:
         await _run_round(run_late, copy.deepcopy(state.result))
@@ -5184,13 +5218,16 @@ def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[Sourc
 
 def _costar_gap(graph: FetchGraph, state: ExecutionState, *, cached_full_cast: bool = False) -> bool:
     """名单可能漏人, 值得请第三段核实: 前两段有来源列了不在最终名单里的非男共演 (``find_extra_costars``),
-    或名单只有一个独立来源 (站点组, 旧 NFO 不算) 撑着 (``ACTOR_MIN_INDEPENDENT_SOURCES`` 个都不到, 没有第二个来源能对出漏的人)."""
+    或名单只有一个独立来源 (站点组, 旧 NFO 不算) 撑着 (``ACTOR_MIN_INDEPENDENT_SOURCES`` 个都不到, 没有第二个来源能对出漏的人),
+    (fork) 或名单里有人只有一组支持、又没有官方名单 (``costar_gate.weakly_supported``)."""
     front = _front_sources(graph, state)
     if state.costar_narrow and official_cast_settled(front, state.result.actors, state.actor_identity):  # (fork)
         # 第三段有齐全演员表的站已有缓存快照时不受收窄限制 (缓存优先, 不联网; 见 ``costar_gate``)
         return cached_full_cast
     groups = {site_group(key) for key, _ in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
     if len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES:
+        return True
+    if weakly_supported(front, state.result.actors, state.actor_identity):  # (fork) 有人只有一组支持且没有官方名单
         return True
     # (fork) 主合并后按官方名单转了待审的人不算缺口: 补不补已由官方名单定了, 不为他们请求第三段
     ignore = [*state.suppressed_costars, *state.official_held]

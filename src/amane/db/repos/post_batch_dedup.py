@@ -12,9 +12,10 @@ from typing import NamedTuple
 from sqlalchemy import and_, case, func, or_, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlmodel.sql.expression import SelectOfScalar
 
 from ..models import Director, Publisher, Series, Studio, Tag, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, no_index
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _loose_group_id, _payload_dict, _PendingTask
 
 POST_DEDUP_KEY = "post_dedup"
@@ -41,6 +42,15 @@ _SKIP_KINDS = (
     TaskGroupKind.HISTORY,
     TaskGroupKind.RETRANSLATE,
 )
+
+
+def _any_active_query(task_types: Collection[TaskType]) -> SelectOfScalar[int | None]:
+    """这些类型的一个排队 / 运行中任务. 类型条件不走索引: 按状态找只看没做完的行, 按类型找要读同类型的全部历史."""
+    return (
+        select(col(Task.id))
+        .where(no_index(col(Task.type)).in_(list(task_types)), col(Task.status).in_(_ACTIVE_STATUSES))
+        .limit(1)
+    )
 
 
 def _utc(value: datetime) -> datetime:
@@ -261,13 +271,7 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
         if not task_types:
             return False
         async with self._session() as session:
-            row = (
-                await session.exec(
-                    select(col(Task.id))
-                    .where(col(Task.type).in_(list(task_types)), col(Task.status).in_(_ACTIVE_STATUSES))
-                    .limit(1)
-                )
-            ).first()
+            row = (await session.exec(_any_active_query(task_types))).first()
         return row is not None
 
     async def queue_unique_system_tasks(self, wanted: Sequence[tuple[TaskType, dict[str, object]]]) -> list[Task]:

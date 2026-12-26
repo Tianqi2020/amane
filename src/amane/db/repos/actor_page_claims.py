@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 from sqlalchemy import func, or_
 from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_identity import PageClaim
@@ -16,9 +17,42 @@ from .base import RepositoryMixinBase
 __all__ = ["ActorPageClaimsRepoMixin"]
 
 
+async def _adopting(session: AsyncSession, actor_ids: set[int], key: str, norm: str) -> set[int]:
+    """``actor_ids`` 里, 给出这个编号的快照确实被采用的那些."""
+    if not actor_ids:
+        return set()
+    rows = await session.exec(
+        select(ActorIdentityRecord.actor_id, ActorIdentityRecord.site, Actor.raw)
+        .join(Actor, col(Actor.id) == col(ActorIdentityRecord.actor_id))
+        .where(col(ActorIdentityRecord.actor_id).in_(sorted(actor_ids)), col(ActorIdentityRecord.status) == "accepted")
+    )
+    found: set[int] = set()
+    for owner, site, raw in rows.all():
+        page = (raw or {}).get(site)
+        ids = page.get("provider_ids") if isinstance(page, dict) else None
+        if isinstance(ids, dict) and normalize_id(key, ids.get(key)) == norm:
+            found.add(int(owner))
+    return found
+
+
 class ActorPageClaimsRepoMixin(RepositoryMixinBase):
+    async def actors_with_contested_ids(self) -> set[int]:
+        """(fork) 有编号与别的演员相同的, 或库里存着写坏的编号 (归一后没有值) 的演员."""
+        async with self._session() as session:
+            shared = await actor_page_index(session).contested(session)
+            rows = await session.exec(select(Actor.id, Actor.provider_ids))
+            broken = {
+                int(actor_id)
+                for actor_id, ids in rows.all()
+                if actor_id is not None and any(v and normalize_id(k, v) is None for k, v in (ids or {}).items())
+            }
+        return shared | broken
+
     async def taken_provider_ids(self, actor_id: int, ids: Mapping[str, str]) -> dict[str, list[int]]:
-        """(fork, 审计 P4) 外部编号 ``ids`` (键 -> 值) 里已被库里别的演员写在 ``provider_ids`` 里的: 键 -> 那些演员的 id. 写入前查, 已被别人采用的不写."""
+        """(fork, 审计 P4) 外部编号 ``ids`` (键 -> 值) 里已被库里别的演员占着的: 键 -> 那些演员的 id. 写入前查, 已被别人采用的不写.
+
+        占着 = 写在她的 ``provider_ids`` 里, 或她被采用 (身份记录 ``accepted``) 的站点快照给着这个编号: 只看前者的话,
+        编号归谁随两人谁后计算而变."""
         wanted = {key: norm for key, value in ids.items() if (norm := normalize_id(key, value)) is not None}
         if not wanted:
             return {}
@@ -26,7 +60,9 @@ class ActorPageClaimsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             index = actor_page_index(session)
             for key, norm in wanted.items():
-                others = await index.owners(session, MERGED, {key: norm}) - {actor_id}
+                merged = await index.owners(session, MERGED, {key: norm}) - {actor_id}
+                listed = await index.owners_anywhere(session, key, norm) - merged - {actor_id}
+                others = merged | await _adopting(session, listed, key, norm)
                 if others:  # 再查一遍人还在不在: 整批清空条目不经 ORM, 索引里可能还留着
                     alive = (await session.exec(select(Actor.id).where(col(Actor.id).in_(sorted(others))))).all()
                     if ids_left := sorted(int(i) for i in alive if i is not None):

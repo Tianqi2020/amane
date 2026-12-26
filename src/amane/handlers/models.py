@@ -989,7 +989,8 @@ class RecomputePayload(BaseModel):
     不请求网站、不读 NAS、不写主库 / ``field_values`` / ``identity_judgments`` / NFO / 图片, 不排后续任务 (``adopt_differs`` 除外); 默认不调模型 (需要模型才算得出的字段只记「需要模型」).
     只经 ``POST /api/recompute`` 提交."""
 
-    scope: Literal["all", "metadata_ids", "rule_change_id", "stale_since"] = "all"
+    scope: Literal["all", "metadata_ids", "rule_change_id", "stale_since", "rule_targets"] = "all"
+    """(fork) ``rule_targets``: 只算 ``rule_change_ids`` 这几条登记影响的影片 (``handlers/rule_targets.py``), 只由自动重跑排."""
     metadata_ids: list[int] = Field(default_factory=list, description="scope=metadata_ids 时的影片 id")
     rule_change_id: str | None = Field(
         default=None, description="scope=rule_change_id: 规则变更登记编号 (如 PR142), 范围是还没按它重跑过的影片"
@@ -2787,7 +2788,7 @@ class ReviewRejudgeResult(BaseModel):
     follow_up_task_ids: list[int] = Field(default_factory=list)
     log_ids: list[int] = Field(default_factory=list)
     stale: bool = False
-    """预估摘要与现状不一致, 没有写任何东西."""
+    """预估摘要与现状不一致, 本轮什么也没写; 被打断后续做时 ``applied`` 是上一轮已经写下的条数."""
     preview: RejudgePreviewSnapshot | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
     """``dry_run`` 任务的预估结果; 真执行的任务没有."""
 

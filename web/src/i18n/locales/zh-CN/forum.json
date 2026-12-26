@@ -147,6 +147,8 @@
     "qrMissing": "二维码图片无法显示",
     "alsoIn": "也见于:",
     "volumeMissing": "缺第 {{volumes}} 卷",
+    "volumeGuessed": "可能是分卷 {{index}}/{{total}}",
+    "together": "同帖共 {{n}} 条, 可能需全部下载",
     "volume": "分卷 {{index}}/{{total}}"
   },
   "download": {

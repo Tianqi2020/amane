@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -415,3 +416,23 @@ async def test_folders_lists_subfolders_live(client: AsyncClient, monkeypatch: p
     fake.fail["list_page"] = Throttled("操作太频繁", code=990009)
     failed = await client.get("cloud115/folders")
     assert failed.status_code == 502 and "操作太频繁" in failed.json()["detail"]
+
+
+async def test_status_requests_are_computed_one_at_a_time(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """整机变慢时页面定时重取的状态请求会同时来好几个: 不各算一遍."""
+    original, active, runs = routes._status, 0, []
+
+    async def counted(repo: Repository, config: Any) -> Any:
+        nonlocal active
+        active += 1
+        runs.append(active)
+        await asyncio.sleep(0.05)
+        try:
+            return await original(repo, config)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(routes, "_status", counted)
+    answers = await asyncio.gather(*(client.get("cloud115/status") for _ in range(8)))
+    assert [r.status_code for r in answers] == [200] * 8
+    assert max(runs) == 1 and len(runs) <= 2

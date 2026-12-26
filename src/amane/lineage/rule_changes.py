@@ -33,7 +33,9 @@ from .rule_changes_movie import (
     MOVIE_RULES_AFTER,
     MOVIE_RULES_REFETCH,
     MOVIE_RULES_REFETCH_DATED,
+    MOVIE_RULES_REFETCH_WEAK,
     MOVIE_RULES_REPARSE,
+    MOVIE_RULES_TARGETED,
 )  # (fork) 影片规则登记数据
 from .rule_reruns import first_seen_times, rerun_rule_ids
 from .store import JUDGMENTS
@@ -75,6 +77,12 @@ class RuleChange:
     开的时候 ``note`` 写明理由和估计请求数."""
     refetch_dated: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是实体发售日取自该站快照的片; 默认是因没取到该站名单进了共演待审的片."""
+    refetch_weak: bool = False
+    """(fork) 影片登记: ``refetch`` 的对象是名单支持不足、没问过完整演员表来源的片 (按现行缺口条件挑)."""
+    targeted: bool = False
+    """(fork) 只影响一部分存量, 且挑得出是哪些 (``handlers/rule_targets.py`` 里有同名的一条): 自动重跑只算这些, 其余对象不算按旧规则处理过."""
+    refetch_truncated: tuple[str, ...] = ()
+    """(fork) 演员登记: ``reparse`` 里的站没存原文时, 只给作品表被旧上限截断的演员联网补抓 (``refetch`` 是给所有人)."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -282,6 +290,42 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="re-actor-alias-only",
+        title="页面只靠别名对上影片署名: 主名只被别的页面列成别名不算有来源支持, 生日对不上的按另一个人处置",
+        effective_at=datetime(2026, 12, 25, 20, 45, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="re-actor-alias-junk",
+        title="别名清洗: 说明、年龄、番号、混着别的文字的丢掉, 带年份的出处注记与黑话括号去掉",
+        effective_at=datetime(2026, 12, 25, 20, 45, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="actor-films-cap",
+        title="演员页作品表放宽到 1000 条: 以前被截断的从存着的原页重新解析, 没存原页的只重新请求那一个站",
+        effective_at=datetime(2026, 12, 25, 23, 5, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        reparse=("sougouwiki", "avwiki_perfect"),
+        refetch_truncated=("sougouwiki", "avwiki_perfect"),
+        targeted=True,
+    ),
+    RuleChange(
+        id="PR-ledger-actor-shared-id",
+        title="同一个外部编号两边都没作品证据时, 按编号那一站的页面认人, 结果与先算哪一位无关; 写坏的链接值不当编号",
+        effective_at=datetime(2026, 12, 25, 23, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        targeted=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
@@ -294,6 +338,8 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             reparse=MOVIE_RULES_REPARSE.get(rule_id, ()),
             refetch=MOVIE_RULES_REFETCH.get(rule_id, ()),
             refetch_dated=rule_id in MOVIE_RULES_REFETCH_DATED,
+            refetch_weak=rule_id in MOVIE_RULES_REFETCH_WEAK,
+            targeted=rule_id in MOVIE_RULES_TARGETED,
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),
@@ -313,8 +359,8 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
 
 
 def latest_rule_change(subject: Subject, changes: tuple[RuleChange, ...] = RULE_CHANGES) -> datetime | None:
-    """(fork) 这类对象最近一条规则变更的生效时间; 早于它处理过的对象是按旧规则算的."""
-    return max((c.effective_at for c in changes if c.subject == subject), default=None)
+    """(fork) 这类对象最近一条规则变更的生效时间; 早于它处理过的对象是按旧规则算的. 只影响一部分对象的登记 (``targeted``) 不算."""
+    return max((c.effective_at for c in changes if c.subject == subject and not c.targeted), default=None)
 
 
 def processed_before_latest_rule(
@@ -396,7 +442,7 @@ async def rule_change_statuses(
     out: list[RuleChangeStatus] = []
     recorded = (
         await rerun_rule_ids(store)
-        if store is not None and any(c.subject != "movie" or c.after for c in changes)
+        if store is not None and any(c.subject != "movie" or c.after or c.targeted for c in changes)
         else None
     )
     seen = await first_seen_times(store) if store is not None and recorded is not None else {}
@@ -407,6 +453,9 @@ async def rule_change_statuses(
         if change.subject == "actor" and recorded is not None and change.id in recorded:
             # (fork) 演员已整批重跑过: 离线重算只给真处理到的演员写处理时刻, 被它跳过的与个别失败的 (列在分组参数里) 不算还没跑完
             out.append(RuleChangeStatus(change, len(actor_ids), 0))
+            continue
+        if change.targeted and recorded is not None and change.id in recorded:  # (fork) 其余的片不受影响, 不用再算
+            out.append(RuleChangeStatus(change, len(movie_ids), 0))
             continue
         if change.subject == "movie":
             ids, times = movie_ids, movie_times

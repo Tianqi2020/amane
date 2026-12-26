@@ -208,6 +208,10 @@ class FilmCredits:
     """影片 id -> 名单被截断的站 (javlibrary 名单恰为展示上限): 名单可能漏了人, 本身不产生交叉署名, 但照样参与合演排除与锚的判断."""
 
 
+_BROKEN_IDS = frozenset({"http:", "https:"})
+"""网址套网址之类写坏的值归一后只剩协议头, 不是编号: 当作没有, 免得不同的人被当成同号."""
+
+
 def normalize_id(key: str, raw: object) -> str | None:
     """一个 provider_ids 值 -> 可比较的值 (空值给 ``None``).
 
@@ -240,8 +244,11 @@ def normalize_id(key: str, raw: object) -> str | None:
         return found.group(1) if found else value.casefold()
     if key in {"twitter", "instagram"}:
         name = segments[0] if hosted else value
-        return name.lstrip("@").strip().casefold() or None
+        name = name.lstrip("@").strip().casefold()
+        return None if name in _BROKEN_IDS else name or None
     last = segments[-1] if hosted else value
+    if last.casefold() in _BROKEN_IDS:
+        return None
     return last if key == "javdb" else last.casefold()
 
 
