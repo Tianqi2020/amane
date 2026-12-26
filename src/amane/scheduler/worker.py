@@ -576,8 +576,8 @@ class AsyncWorker:
                 exclude, cap=offline_cap, waiting=interval_wait > 0, exempt=exempt
             )
 
-            # 未暂停且有空闲容量时认领
-            if not self._paused and self._has_capacity():
+            # 未暂停且有空闲容量时认领; (fork) 类型全被排除时认领不到任何东西, 不查库, 照旧往下等
+            if not self._paused and self._has_capacity() and not exclude.issuperset(TaskType):
                 task = await self._claim(exclude, fair_slots=fair_slots, payload_filters=payload_filters)
                 failures.ok("worker_loop")  # (fork) 认领恢复了
                 if task is not None:

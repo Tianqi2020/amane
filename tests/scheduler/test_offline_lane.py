@@ -7,11 +7,12 @@ import asyncio
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from amane.config import ColdSettings, ConfigManager
-from amane.db.models import TaskType
+from amane.db.models import Task, TaskType
 from amane.db.repository import Repository
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.scheduler.offline_lane import OfflineLane
@@ -61,13 +62,15 @@ def _config(tmp_path: Path, **worker: object) -> ConfigManager:
     return config
 
 
-def _worker(repo: Repository, config: ConfigManager, gate: _Gate, *, start_interval: float = 0.0) -> AsyncWorker:
+def _worker(
+    repo: Repository, config: ConfigManager, gate: _Gate, *, start_interval: float = 0.0, poll_interval: float = 0.05
+) -> AsyncWorker:
     types = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE, TaskType.ORGANIZE, TaskType.FACET_NAMES_SYNC, TaskType.FACET_DEDUP)
     return AsyncWorker(
         repo=repo,
         handlers=dict.fromkeys(types, gate),
         concurrency=10,
-        poll_interval=0.05,
+        poll_interval=poll_interval,
         start_interval=start_interval,
         get_hot=lambda: config.hot,
     )
@@ -161,6 +164,87 @@ async def test_offline_cap_hot_change_applies(repo: Repository, tmp_path: Path) 
     await _settled(gate, {"off": 1})
     config.update({"worker": {"offline_scrape_concurrency": 3}})
     await _settled(gate, {"off": 3})
+    await _finish(worker, gate)
+
+
+class _Outcomes(TaskHandler):
+    """按载荷的 ``k``: ``hang`` 一直不结束 (等取消), ``boom`` 抛错, 其余成功."""
+
+    payload_type = dict
+
+    def __init__(self) -> None:
+        self.hanging = asyncio.Event()
+
+    async def handle(self, payload: dict):
+        if payload["k"] == "hang":
+            self.hanging.set()
+            await asyncio.Event().wait()
+        if payload["k"] == "boom":
+            raise RuntimeError("boom")
+        return TaskResult(success=True, result={})
+
+
+async def test_offline_slot_is_returned_after_success_error_and_cancel(repo: Repository, tmp_path: Path) -> None:
+    config = _config(tmp_path, offline_scrape_concurrency=2)
+    handler = _Outcomes()
+    worker = AsyncWorker(
+        repo=repo, handlers={TaskType.SCRAPE: handler}, concurrency=10, poll_interval=0.05, get_hot=lambda: config.hot
+    )
+    hang = await repo.create_task(TaskType.SCRAPE, {"k": "hang", "offline": True})
+    assert hang.id is not None
+    for key in ("boom", "ok", "ok", "ok"):
+        await repo.create_task(TaskType.SCRAPE, {"k": key, "offline": True})
+    worker.start()
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        await handler.hanging.wait()
+    assert await worker.cancel_task(hang.id)
+    await recv(worker, 5)  # 名额不还的话, 第三个起就领不到了
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while worker._offline.running:
+            await asyncio.sleep(0.01)
+    await stop_worker(worker)
+
+
+async def test_online_claimed_when_interval_ends_while_offline_is_full(repo: Repository, tmp_path: Path) -> None:
+    config = _config(tmp_path, offline_scrape_concurrency=1)
+    gate = _Gate()
+    # poll_interval 很长: 只能靠「间隔到点」醒来
+    worker = _worker(repo, config, gate, start_interval=1.5, poll_interval=10.0)
+    await _queue(repo, TaskType.SCRAPE, ON)
+    await _queue(repo, TaskType.SCRAPE, OFF, 2)
+    worker.start()
+    await _settled(gate, {"on": 1, "off": 1})
+    await _queue(repo, TaskType.SCRAPE, {"k": "vip"}, priority=10)
+    await _settled(gate, {"on": 1, "off": 1, "vip": 1})
+    at = {key: when for key, when, _ in gate.started}
+    assert 1.5 * 0.9 <= at["vip"] - at["on"] < 8.0
+    await _finish(worker, gate)
+
+
+async def test_no_claim_query_while_every_type_is_excluded(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path, offline_scrape_concurrency=1)
+    gate = _Gate()
+    worker = _worker(repo, config, gate, start_interval=NEVER)
+    await _queue(repo, TaskType.SCRAPE, ON)
+    await _queue(repo, TaskType.SCRAPE, OFF, 2)
+    worker.start()
+    await _settled(gate, {"on": 1, "off": 1})  # 间隔未满且离线占满
+    queries = 0
+    claim = repo.claim_next_task
+
+    async def counting(*args: Any, **kwargs: Any) -> Task | None:
+        nonlocal queries
+        queries += 1
+        return await claim(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "claim_next_task", counting)
+    await asyncio.sleep(0.4)  # 好几个 poll_interval
+    assert queries == 0
+    config.update({"worker": {"offline_scrape_concurrency": 2}})  # 设置改动照样生效
+    await _settled(gate, {"on": 1, "off": 2})
+    assert queries > 0
     await _finish(worker, gate)
 
 

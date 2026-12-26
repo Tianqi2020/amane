@@ -2216,7 +2216,7 @@
       },
       "start_interval": {
         "label": "Start interval",
-        "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait"
+        "description": "Seconds to wait after starting one task before claiming the next; 0 means no wait; offline scrapes are exempt"
       },
       "held_types": {
         "label": "Held task types",
@@ -2384,7 +2384,7 @@
       },
       "start_interval_exempt_types": {
         "label": "Types exempt from start interval",
-        "description": "Task types listed here are claimed without waiting for the start interval (empty by default: every type waits). E.g. pick Organize: it rarely touches the network and can be claimed back to back, while scrapes still keep the interval and are not delayed by it; the concurrency limit still applies; takes effect immediately",
+        "description": "Task types listed here are claimed without waiting for the start interval (empty by default: every type except offline scrapes waits). E.g. pick Organize: it rarely touches the network and can be claimed back to back, while scrapes still keep the interval and are not delayed by it; the concurrency limit still applies; takes effect immediately",
         "options": {
           "scrape": "Scrape",
           "organize": "Organize",

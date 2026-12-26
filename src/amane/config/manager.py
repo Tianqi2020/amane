@@ -2021,12 +2021,13 @@ class WorkerConfig(SettingsModel):
     concurrency: int = Field(default=10, ge=1, le=64)
     poll_interval: float = Field(default=2.0, ge=0.1, le=10, json_schema_extra={"x-hidden": True})
     start_interval: float = Field(default=0, ge=0, le=60)
-    """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值."""
+    """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值.
+    离线刮削除外 (不联网, 不等也不计时)."""
 
     shutdown_timeout: float = Field(default=3, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
 
     start_interval_exempt_types: list[TaskType] = Field(default_factory=list)
-    """不受 ``start_interval`` 限制的任务类型 (默认空: 所有类型都要等). 例如填整理: 整理几乎不联网, 可连续认领,
+    """不受 ``start_interval`` 限制的任务类型 (默认空: 除离线刮削外, 所有类型都要等). 例如填整理: 整理几乎不联网, 可连续认领,
     刮削照旧按间隔 (间隔只按受限类型计时, 整理不会推迟下一次刮削); 仍受并发上限约束. 改动即时生效."""
 
     type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
