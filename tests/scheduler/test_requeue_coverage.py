@@ -28,13 +28,12 @@ def test_dangerous_types_are_never_requeued() -> None:
         TaskType.DELETE,
         TaskType.DISCARD,
         TaskType.LEGACY_CLEANUP,
-        TaskType.CLOUD115_APPLY,
         TaskType.JAVLIBRARY_SYNC,
         TaskType.JAVLIBRARY_WANT,
         TaskType.POSTER_UPSCALE,
     ):
         assert kind in NO_REQUEUE_REASONS
-    assert TaskType.NFO_FIELD_SYNC in REQUEUE_REASONS
+    assert {TaskType.NFO_FIELD_SYNC, TaskType.CLOUD115_APPLY} <= set(REQUEUE_REASONS)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -52,6 +51,36 @@ async def test_every_interrupted_failure_is_alerted(repo: Repository) -> None:
         assert await alert_interrupted(repo) == 2
         text = str([item.params for item in board.items()])
         assert TASK_NAMES[TaskType.DELETE] in text and TASK_NAMES[TaskType.ACTOR_PUSH] in text and "重试" in text
+    finally:
+        failures.bind(None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_an_interrupted_task_done_again_later_is_not_alerted(repo: Repository) -> None:
+    """被打断后又提交过同样的任务并做完了, 旧的那条不再提示「没做完」; 载荷不同或排在它前面的不算."""
+    board = AlertBoard()
+    failures.bind(board)
+    try:
+
+        async def one(path: str, *, done: bool) -> int:
+            task = await repo.create_task(TaskType.DELETE, payload={"path": path})
+            assert task.id is not None and await repo.claim_next_task() is not None
+            if done:
+                assert await repo.complete_task(task.id, result={})
+            else:
+                assert await repo.fail_task(task.id, error=SHUTDOWN_ERROR)
+            return task.id
+
+        await one("a", done=True)
+        await one("a", done=False)
+        await one("a", done=False)
+        other = await one("b", done=False)
+        assert await alert_interrupted(repo) == 3
+
+        await one("a", done=True)
+        failures.bind(board := AlertBoard())
+        assert await alert_interrupted(repo) == 1
+        assert f"#{other}" in str([item.params for item in board.items()])
     finally:
         failures.bind(None)
 

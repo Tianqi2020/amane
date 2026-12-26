@@ -7,6 +7,7 @@ import pytest
 from amane.aggregate import aggregate
 from amane.aggregate.costar_gate import (
     COMPLETE_CAST_SITES,
+    agreeing_lists,
     batches,
     official_cast_settled,
     two_lists_agree,
@@ -61,6 +62,9 @@ def test_official_cast_settled(
 )
 def test_two_lists_agree(lists: list[tuple[str, list[FilmActor]]], expected: bool) -> None:
     assert two_lists_agree(lists, _f(A, B), {}) is expected
+    agreed = agreeing_lists(lists, _f(A, B), {})
+    assert (agreed is not None) is expected
+    assert agreed is None or len(agreed[0]) == len(agreed[1]) > 0
 
 
 @pytest.mark.parametrize(
@@ -219,6 +223,7 @@ class TestEngine:
         assert _names(result) == [A, B, C]
         assert all(not c.fetch_calls for c in later.values())
         assert _report(result)[AVW] == ("skipped", "costar_agreed")
+        assert result.agreed_cast == [[A, B, C], [A, B, C]]
 
     @pytest.mark.asyncio
     async def test_agreed_batch_leaves_the_on_demand_site_unrequested(self) -> None:

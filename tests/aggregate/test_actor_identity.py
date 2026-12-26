@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from typing import ClassVar
+from typing import ClassVar, cast
 
 import pytest
 
+from amane.aggregate import actor_identity
 from amane.aggregate.actor_identity import (
     CLAIM_HELD,
     DEFAULT_BIRTHDAY_TIERS,
     THIN_ZERO_OVERLAP,
     TIEBREAK_FIELDS,
+    Assessment,
     Evidence,
     FilmRefs,
     LibraryValue,
@@ -31,6 +33,8 @@ from amane.aggregate.actor_identity import (
     resolve_site_results,
     vote_fields,
 )
+from amane.aggregate.actor_identity_rules import IdentityRules
+from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.crawlers.actor import ActorMetadata
 
 ORDER = ["minnano", "avbase", "wikipedia", "javdb", "sougouwiki"]
@@ -1563,3 +1567,168 @@ class TestAliasOnlyContradiction:
             }
         )
         assert res.status["minnano"] is SiteStatus.ACCEPTED
+
+
+_DAY = "1994-06-19"
+
+
+@pytest.mark.parametrize(
+    ("day", "backer", "placeholder", "listed", "known", "filled"),
+    [
+        pytest.param(_DAY, "av_league", False, "天月叶菜", "なごみ", True, id="other-group-same-day"),
+        pytest.param(_DAY, "av_league", False, "和美", "なごみ", True, id="new-name-not-listed"),
+        pytest.param("1994-06-20", "av_league", False, "和美", "なごみ", False, id="one-day-off"),
+        pytest.param(_DAY, "av_league", False, "和美", "别的名字", False, id="main-name-not-an-alias"),
+        pytest.param("1994", "av_league", False, "天月叶菜", "なごみ", False, id="year-only"),
+        pytest.param(None, "av_league", False, "天月叶菜", "なごみ", False, id="no-birthday"),
+        pytest.param(_DAY, "avbase", False, "天月叶菜", "なごみ", False, id="same-group"),
+        pytest.param(_DAY, "av_league", True, "天月叶菜", "なごみ", False, id="placeholder"),
+    ],
+)
+def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
+    day: str | None, backer: str, placeholder: bool, listed: str, known: str, filled: bool
+) -> None:
+    """页面主名是已知别名 (通用名也算): 生日与别的独立来源组核对通过的页面同一天才认, 页面不必列展示名; 只填空, 不计票."""
+    results = {
+        backer: ActorMetadata(name="天月叶菜", birthday=_DAY, overview="别站简介", film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name="なごみ", aliases=[listed], birthday=day, overview="简介", height=170),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=["wikipedia", backer],
+        known_names={known: frozenset({"wikipedia"})},
+        placeholders=PlaceholderTable(month_days={"wikipedia": frozenset({"06-19"})}) if placeholder else None,
+    )
+
+    assert res.fill_only_sites == (frozenset({"wikipedia"}) if filled else frozenset())
+    assert (res.status["wikipedia"] is SiteStatus.ACCEPTED) is filled
+    if filled:
+        assert "只填空" in res.reasons["wikipedia"] and backer in res.reasons["wikipedia"]
+        assert "height" not in res.votes or res.votes["height"].winner_site != "wikipedia"
+        assert _merge(results, res).overview == "简介"
+        both = merge_actor_checked(results, res, profile_sites=["wikipedia", backer], image_sites=[])
+        assert both.overview == "别站简介"  # 只填空的页排在前面也不挤掉别站的值
+
+
+_NAMESAKE_ORDER = ["minnano", "wikipedia", "javstash"]
+
+
+def _namesake_pages(**other: object) -> dict[str, ActorMetadata | None]:
+    """(fork) 两页作品核对通过、生日身材一致, 把「虚叶」列成别名; javstash 上是另一位叫「虚叶」的人."""
+    hers: dict[str, object] = {"birthday": "1990-08-19", "height": 160, "bust": 95, "waist": 63, "hip": 86}
+    namesake: dict[str, object] = {
+        "name": "虚叶",
+        "aliases": ["虚偽ゆめ"],
+        "birthday": "1988-12-24",
+        "height": 154,
+        "bust": 83,
+        "waist": 54,
+        "hip": 82,
+    }
+    confirmed = {"name": "虚構ゆりな", "aliases": ["虚叶"], "film_numbers": ["AAA-001"], **hers}
+    return {
+        "minnano": ActorMetadata.model_validate(confirmed),
+        "wikipedia": ActorMetadata.model_validate(confirmed),
+        "javstash": ActorMetadata.model_validate({**namesake, **other}),
+    }
+
+
+def _resolve_namesake(results: Mapping[str, ActorMetadata | None], adopted: tuple[str, ...] = ()):
+    return resolve_site_results(
+        results, LIBRARY, display_name="虚構ゆりな", order=_NAMESAKE_ORDER, adopted_sites=adopted
+    )
+
+
+def test_page_of_another_person_with_the_same_stage_name_is_not_used() -> None:
+    results = _namesake_pages()
+    resolution = _resolve_namesake(results)
+    assert resolution.status["javstash"] is SiteStatus.FOREIGN
+    found = cast("dict[str, object]", resolution.assessments["javstash"].detail["body_contradiction"])
+    assert found["birthday"] == ["1988-12-24", ["1990-08-19"]] and found["bust"] == [83, [95]]
+    merged = merge_actor_checked(results, resolution, profile_sites=_NAMESAKE_ORDER, image_sites=[])
+    assert "虚叶" in merged.aliases and "虚偽ゆめ" not in merged.aliases
+    assert merged.raw["javstash"]["birthday"] == "1988-12-24"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"aliases": ["虚構ゆりな"]}, id="页面别名里有展示名"),
+        pytest.param({"name": "虚構ゆりな"}, id="主名就是展示名"),
+        pytest.param({"height": 160, "bust": 95}, id="身材只有两项对不上"),
+        pytest.param({"height": None, "bust": None}, id="能比的身材不足三项"),
+        pytest.param({"height": 160, "bust": 95, "waist": 63, "hip": 86}, id="身材一样"),
+        pytest.param({"birthday": "1988-08-19"}, id="月日相同只差年份"),
+        pytest.param({"birthday": "1990-02-01"}, id="相差不到一年"),
+        pytest.param({"birthday": "1988-00-00"}, id="只有年份"),
+    ],
+)
+def test_namesake_rule_needs_every_condition(change: dict[str, object]) -> None:
+    resolution = _resolve_namesake(_namesake_pages(**change))
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+def test_namesake_rule_leaves_confirmed_by_hand_pages_alone() -> None:
+    resolution = _resolve_namesake(_namesake_pages(), adopted=("javstash",))
+    assert resolution.status["javstash"] is SiteStatus.ACCEPTED
+
+
+@pytest.mark.parametrize("second", [None, "1990-03-03"], ids=["只有一个来源组写", "两个来源组写得不一样"])
+def test_namesake_rule_needs_two_groups_on_one_birthday(second: str | None) -> None:
+    results = _namesake_pages()
+    page = results["wikipedia"]
+    assert page is not None
+    results["wikipedia"] = page.model_copy(update={"birthday": second})
+    resolution = _resolve_namesake(results)
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+def test_namesake_rule_spares_a_page_sharing_works() -> None:
+    shared = ["ZZ-001", "ZZ-002", "ZZ-003"]
+    results = _namesake_pages(film_numbers=shared)
+    for site in ("minnano", "wikipedia"):
+        page = results[site]
+        assert page is not None
+        results[site] = page.model_copy(update={"film_numbers": ["AAA-001", *shared]})
+    resolution = _resolve_namesake(results)
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+def test_namesake_rule_skips_a_placeholder_birthday() -> None:
+    resolution = resolve_site_results(
+        _namesake_pages(),
+        LIBRARY,
+        display_name="虚構ゆりな",
+        order=_NAMESAKE_ORDER,
+        placeholders=PlaceholderTable(month_days={"javstash": frozenset({"12-24"})}),
+    )
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+@pytest.mark.parametrize(
+    ("body", "judged"),
+    [
+        pytest.param({"bust": 37, "waist": 25, "hip": 34}, False, id="换算后和她一样"),
+        pytest.param({"bust": 33, "waist": 21, "hip": 32}, True, id="换算后仍对不上"),
+    ],
+)
+def test_namesake_rule_compares_inches_as_centimetres(body: dict[str, int], judged: bool) -> None:
+    resolution = _resolve_namesake(_namesake_pages(**body))
+    assert ("body_contradiction" in resolution.assessments["javstash"].detail) is judged
+
+
+@pytest.mark.parametrize("mark", ["cross_site_with", "chain_weak"])
+def test_namesake_rule_leaves_pages_vouched_through_works(monkeypatch: pytest.MonkeyPatch, mark: str) -> None:
+    assess = actor_identity.assess_film_overlap
+
+    def marked(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRules | None = None) -> Assessment:
+        found = assess(meta, refs, rules)
+        if meta.name != "虚叶":
+            return found
+        return dataclasses.replace(found, detail={**found.detail, mark: True})
+
+    monkeypatch.setattr(actor_identity, "assess_film_overlap", marked)
+    resolution = _resolve_namesake(_namesake_pages())
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail

@@ -268,3 +268,9 @@ def test_cast_list_apart_by_two_sources_is_hard_even_with_two_alias_groups() -> 
     assert soft.ok and soft.note
     hard = find_second_evidence(*sides, apart=["AAA-001"], apart_hard=["AAA-001"])
     assert not hard.ok and not hard.note and "别名互列也推翻不了" in hard.contradictions[0]
+
+
+def test_fill_only_page_is_not_trusted() -> None:
+    raw: dict[str, object] = {"minnano": {"name": "甲"}}
+    assert set(trusted_snapshots(raw, {"minnano": "accepted"})) == {"minnano"}
+    assert trusted_snapshots(raw, {"minnano": "accepted"}, {"minnano"}) == {}

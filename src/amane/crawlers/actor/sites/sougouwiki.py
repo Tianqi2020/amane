@@ -1,6 +1,6 @@
 """素人系総合 wiki (seesaawiki.jp 上的 sougouwiki) 演员页: 只取艺名与作品番号, 用来判定最新艺名.
 
-页面是 EUC-JP (站点实际是 eucJP-ms, 带 NEC 选定扩展, Python 里按 ``euc_jis_2004`` 才能严格解码), 地址里的名字按同一编码; 站点禁止站内搜索 (robots), 因此只直接取 ``/d/<名字>`` 页.
+页面是 EUC-JP (站点实际是 eucJP-ms, 带 NEC 选定扩展, Python 里按 ``euc_jis_2004`` 才能严格解码), 地址里的名字按同一编码; 按演员名直接取 ``/d/<名字>`` 页.
 改名的旧名页是跳转页 (「リダイレクト：目标名」), 只跟一次. 正文第一行标题列出同一人的全部艺名 (``／`` 分隔,
 末尾可带读音括号); 之后是按日期倒序的作品条目 (``日期 番号``, 下一行标题, 可选「出演者：」行). FC2 作品写成「日期 FC2 PPV 商品 ID」.
 素人 / 企划演员的页面常不写日期与番号, 只有商品链接, 见 ``actor/sougouwiki_items.py``.
@@ -309,6 +309,7 @@ class SougouWikiActorCrawler(ActorCrawler):
             current_name=page_name if redirected else None,
             film_numbers=film_numbers_of(page.works),
             film_costars=film_costars_of(page.works, page.names),  # (fork)
+            film_costars_read=True,  # (fork)
             films_complete=complete,
             films_oldest=oldest,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),

@@ -45,6 +45,7 @@ __all__ = [
     "COSTAR_AGREED",
     "COSTAR_ASKED_AT_ONCE",
     "NOT_FULL_CAST",
+    "agreeing_lists",
     "batches",
     "official_cast_settled",
     "two_lists_agree",
@@ -130,10 +131,10 @@ def weakly_supported(
     return False
 
 
-def two_lists_agree(
+def agreeing_lists(
     lists: Sequence[tuple[str, Sequence[FilmActor]]], current: Sequence[FilmActor], identity: Mapping[str, ActorEntity]
-) -> bool:
-    """通过核对的兜底结果里, 有两个不同站点组给出一致的非男名单 (人数相同且互相都能对上)."""
+) -> tuple[list[str], list[str]] | None:
+    """通过核对的兜底结果里, 两个不同站点组给出的一致非男名单 (人数相同且互相都能对上); 没有返回 ``None``."""
     matcher = costar_matcher(identity, [current, *(actors for _, actors in lists)])
     named = [(site_group(key), _non_male(actors)) for key, actors in lists]
     for i, (group_a, names_a) in enumerate(named):
@@ -141,8 +142,15 @@ def two_lists_agree(
             if group_a == group_b or not names_a or len(names_a) != len(names_b):
                 continue
             if all(any(matcher.same(a, b) for b in names_b) for a in names_a):
-                return True
-    return False
+                return names_a, names_b
+    return None
+
+
+def two_lists_agree(
+    lists: Sequence[tuple[str, Sequence[FilmActor]]], current: Sequence[FilmActor], identity: Mapping[str, ActorEntity]
+) -> bool:
+    """有两个不同站点组给出一致的非男名单."""
+    return agreeing_lists(lists, current, identity) is not None
 
 
 def _pair_credits(

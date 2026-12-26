@@ -228,6 +228,7 @@ class TestFetch:
         assert meta.aliases == ["河北彩伽", "河北彩花"]
         assert meta.source_url == _url("河北彩花")
         assert meta.current_name is None  # 直接命中不说明改过名
+        assert meta.model_dump(mode="json")["film_costars_read"] is True  # 读过共演者, 页面没写也分得清
         assert meta.film_numbers[:2] == ["SNOS-535", "SNOS-422"]
         assert len(meta.film_numbers) == len(set(meta.film_numbers)) == 115
         assert meta.fetched_at is not None
@@ -325,14 +326,15 @@ class TestRegistration:
     def test_registered_last_so_it_never_outranks_profile_sites(self) -> None:
         # (fork) javdatabase / avwiki_perfect 按约定追加在所有现有来源之后; sougouwiki 只提供名字、不给档案字段, 排在它们前面不影响字段取值.
         classes = actor_registry.classes()
-        assert classes[-8] is SougouWikiActorCrawler
-        assert [cls.profile().name for cls in classes[-7:]] == [
+        assert classes[-9] is SougouWikiActorCrawler
+        assert [cls.profile().name for cls in classes[-8:]] == [
             SiteName.JAVDATABASE,
             SiteName.AVWIKI_PERFECT,
             SiteName.JAVSTASH,  # (fork) stash-box 来源
             SiteName.STASHDB,
             SiteName.AV_LEAGUE,  # (fork) 第二个生日来源
             SiteName.TMDB,  # (fork) 主要补简介, 只填空
+            SiteName.XSLIST,  # (fork) 聚合站, 经浏览器后端取页
             SiteName.WIKIDATA,  # (fork) 按编号查人, 低可信只填空
         ]
 

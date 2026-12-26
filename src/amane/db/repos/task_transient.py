@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_
 from sqlmodel import col, select
@@ -19,6 +19,11 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from sqlalchemy.sql.elements import ColumnElement
+
+
+def _same_task(task_type: TaskType, payload: Mapping[str, Any] | None) -> tuple[TaskType, str]:
+    """类型和载荷都相同的算同样的任务."""
+    return task_type, repr(sorted((payload or {}).items()))
 
 
 def transient_due_clause() -> ColumnElement[bool]:
@@ -189,13 +194,13 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             ).all()
             newest: dict[tuple[TaskType, str], int] = {}
             for task_id, task_type, payload in later:
-                key = (task_type, repr(sorted((payload or {}).items())))
+                key = _same_task(task_type, payload)
                 newest[key] = max(newest.get(key, 0), int(task_id or 0))
             groups: set[int | None] = set()
             told: list[tuple[int, dict]] = []
             count = 0
             for task in candidates:
-                if newest.get((task.type, repr(sorted((task.payload or {}).items()))), 0) > (task.id or 0):
+                if newest.get(_same_task(task.type, task.payload), 0) > (task.id or 0):
                     continue
                 task.status = TaskStatus.QUEUED
                 task.started_at = None
@@ -213,6 +218,26 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             announce_organize_dropped(task_id, payload)
         self._notify_groups(groups)
         return count
+
+    async def done_again_later(self, tasks: Collection[Task]) -> set[int]:
+        """(fork) ``tasks`` 里哪些之后又提交过同样的任务 (类型和载荷都相同) 并且做完了."""
+        if not tasks:
+            return set()
+        async with self._session() as session:
+            later = (
+                await session.exec(
+                    select(col(Task.id), col(Task.type), col(Task.payload)).where(
+                        col(Task.id) > min(t.id or 0 for t in tasks),
+                        col(Task.type).in_({t.type for t in tasks}),
+                        col(Task.status) == TaskStatus.DONE,
+                    )
+                )
+            ).all()
+        newest: dict[tuple[TaskType, str], int] = {}
+        for task_id, task_type, payload in later:
+            key = _same_task(task_type, payload)
+            newest[key] = max(newest.get(key, 0), int(task_id or 0))
+        return {t.id for t in tasks if t.id is not None and newest.get(_same_task(t.type, t.payload), 0) > t.id}
 
     async def organize_dropped_tasks(self, since: datetime) -> list[Task]:
         """(fork) 放回时去掉过整理、还没做完或 ``since`` 之后做完的任务."""

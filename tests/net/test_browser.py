@@ -2079,3 +2079,64 @@ async def test_solver_reports_site_error_statuses_as_failures(status: int, body:
     assert html is None
     assert failure is not None and failure.status == status
     assert classify_request_error(failure) is reason
+
+
+# (fork) ``solver_only`` 来源 (xslist): 只走 solver.
+
+
+def _solver_only_setup(
+    monkeypatch: pytest.MonkeyPatch, solver: _ScriptedBackend, **xslist: Any
+) -> tuple[Any, _ScriptedBackend]:
+    """全局后端列表 ``[solver, patchright]`` 下的爬虫工厂; 返回 (工厂, 本机引擎替身)."""
+    from amane.config import SiteConfig
+    from amane.crawlers.factory import CrawlerFactory
+    from amane.crawlers.http import HttpClient
+
+    web = _LimiterWeb(_sessionless_clearance_handler)
+    pool = BrowserPool(
+        default_backends=[_S, _P],
+        solver_url="http://solver.test:8191",
+        proxy=None,
+        web_client=web,  # type: ignore[arg-type]
+        timeout_ms=1000,
+    )
+    engine = _ScriptedBackend([("<html>engine</html>", None)])
+    _install(monkeypatch, pool, {_S: solver, _P: engine})
+    configs = {"javlibrary": SiteConfig()}
+    if xslist:
+        configs["xslist"] = SiteConfig(**xslist)
+    return CrawlerFactory(HttpClient(web=web, browser=pool), configs), engine  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("xslist", [{}, {"browser_backend": [_P]}], ids=["没有站点配置", "站点设成本机引擎"])
+async def test_solver_only_source_never_uses_local_engines(
+    monkeypatch: pytest.MonkeyPatch, xslist: dict[str, Any]
+) -> None:
+    solver = _ScriptedBackend([(None, _TIMEOUT)])
+    factory, engine = _solver_only_setup(monkeypatch, solver, **xslist)
+    crawler = await factory.get_actor("xslist")
+
+    with pytest.raises(RequestError):
+        await crawler.client.get_html("https://xslist.org/en/model/1.html")
+    assert (solver.calls, engine.calls) == (1, 0)
+
+    # javlibrary 照常按全局顺序换下一个后端
+    javlibrary = await factory.get("javlibrary")
+    assert await javlibrary.client.get_html("https://www.javlibrary.com/a") == "<html>engine</html>"
+    assert (solver.calls, engine.calls) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_solver_only_source_with_browser_off_does_not_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from amane.enums import BrowserMode
+    from amane.net.errors import SourceError
+
+    solver = _ScriptedBackend([("<html>ok</html>", None)])
+    factory, engine = _solver_only_setup(monkeypatch, solver, use_browser=BrowserMode.OFF)
+    crawler = await factory.get_actor("xslist")
+
+    with pytest.raises(SourceError) as caught:
+        await crawler.client.get_html("https://xslist.org/en/model/1.html")
+    assert caught.value.reason is FailureReason.CRAWLER_UNAVAILABLE
+    assert (solver.calls, engine.calls) == (0, 0)

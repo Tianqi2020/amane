@@ -40,6 +40,8 @@ class FetchAttempt:
     duration_ms: int | None = None
     http_status: int | None = None
     """来源抛 ``SourceError`` 时它自带的状态码; 没有时来源库取截到的最后一个页面的状态码."""
+    note: str | None = None
+    """(fork) 这条尝试自己的备注, 有时顶替整批的 ``note`` (演员的「没有」记当时拿什么去问, ``sources/actor_answers.py``)."""
 
 
 @dataclass
@@ -133,6 +135,10 @@ class AggregatedMetadata:
     物化的最后候选 (裁切没成功或关了 ``crop_poster`` 才用, 见 ``materialize_images``). 不在 ``item_sources`` 里, 真用上了才由刮削记入."""
     duga_covers: list[str] = field(default_factory=list)
     """(fork) 快照里的 DUGA 封面地址 (``media/duga_cover``, 刮削处理器填): 不进 ``thumb_urls`` 候选, 物化时与挑出的封面是同一张且更大才换上."""
+    edition_covers: list[str] = field(default_factory=list)
+    """(fork) 只因版次与文件不同而降级的片商官网快照的封面 (字段链顺序): 不进 ``thumb_urls`` 候选, 物化时与挑出的封面是同一张且更大才换上."""
+    edition_posters: dict[str, str] = field(default_factory=dict)
+    """(fork) ``edition_covers`` 里的封面 -> 同一快照的海报 (首张): 换上了那张封面、来源海报比它小时改用它."""
 
 
 @dataclass
@@ -222,5 +228,7 @@ class AggregateResult:
     """第三段补上的字段 → 给出被采用值 (含佐证) 的兜底来源键."""
     costars: list[dict[str, Any]] = field(default_factory=list)
     """名单之外的非男共演的处置 (``rescue.costar_entry``): ``name`` / ``status`` (已补入 / 待审) / ``reason`` / ``sources`` / ``groups`` / ``written``."""
+    agreed_cast: list[list[str]] = field(default_factory=list)
+    """(fork) 两个独立站点组一致的完整演员表 (非男, 各一份; ``costar_gate``)."""
     stills_context: StillsContext | None = None  # (fork) 下架片剧照兜底
     """聚合结束时第三段的身份核对参照, 供刮削下载完图片后的「只补剧照」回合沿用 (``stills_rescue``); 不入库."""

@@ -113,9 +113,13 @@ def unresolved_reasons(
             if is_legacy_mark(mark):
                 marks.append(key)
             continue
-        if (isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark)) or (
-            mark is None and key not in voided and STALE_MARK in snap  # 该打的排除标记没写进库
-        ):
+        if (
+            (isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark))
+            or (
+                mark is None and key not in voided and STALE_MARK in snap  # 该打的排除标记没写进库
+            )
+            or (key not in voided and is_legacy_mark(mark))
+        ):  # 重判后换成新标记的没写进去, 旧标记还在
             marks.append(key)
     if marks:
         left.append(f"快照身份标记仍没改: {'、'.join(marks)}")

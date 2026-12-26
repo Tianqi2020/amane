@@ -812,3 +812,13 @@ async def test_live_since_is_the_first_scrape_write(stores, writes: list[tuple[s
 async def test_live_since_is_none_when_the_store_cannot_open(tmp_path: Path) -> None:
     (tmp_path / SOURCES_DB_NAME).write_bytes(b"not a sqlite file")
     assert await SourcesStore(tmp_path / SOURCES_DB_NAME).live_since() is None
+
+
+@pytest.mark.asyncio
+async def test_attempt_note_wins_over_batch_note(stores) -> None:
+    store, _ = stores
+    attempts = [FetchAttempt("javdb", "miss", NOW, note="单条"), FetchAttempt("javbus", "miss", NOW)]
+    await _record(store, attempts=attempts, note="整批")
+    rows = await _all(store, "fetch_attempts")
+    assert {r["site_key"]: r["note"] for r in rows} == {"javdb": "单条", "javbus": "整批"}
+    await store.close()

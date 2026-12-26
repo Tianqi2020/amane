@@ -191,7 +191,14 @@ from ..media.dmm_dvd_cover import (
     trace_note,
     unverified_cids,
 )
-from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers, is_duga  # (fork) DUGA 大封面
+from ..media.duga_cover import (  # (fork) DUGA / 版次官网大封面
+    COMPARE_NOTES,
+    DUGA_SOURCE,
+    RETRY_NOTES,
+    USED_NOTE,
+    duga_covers,
+    is_duga,
+)
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import release_scope, retry_scope  # (fork)
 from ..media.resource_store import (
@@ -211,7 +218,7 @@ from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
-from ..sources.answered import known_misses_scope  # (fork)
+from ..sources.answered import known_misses_scope, misses_in  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
 from ..utils.refusal import is_translation_refusal
@@ -1369,6 +1376,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[dict(i) for i in result.rescue_report],
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
+                agreed_cast=[list(names) for names in result.agreed_cast],  # (fork)
                 same_number=same_number_states(
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),
@@ -1490,6 +1498,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                                 poster_tolerance=images_hot.scraping.poster_ratio_tolerance,
                             ),
                             duga_covers=result.metadata.duga_covers,  # (fork)
+                            edition_covers=result.metadata.edition_covers,
+                            edition_posters=result.metadata.edition_posters,
                         )
 
                 materialized = await materialize(materialize_thumbs)
@@ -1524,6 +1534,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     if stored_only
                     else cache_raw
                 )
+                # (fork) 兜底回合也沿用「没有」: 记忆里的, 加上这次刮削刚答过的
+                missing = set(remembered) | misses_in(collector.attempts)
                 source_hashes = {  # (fork) 下架片剧照兜底: 剧照全部失效时再请求只补剧照的兜底来源并重下
                     **source_hashes,
                     **await run_stills_round(
@@ -1547,6 +1559,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         task_id=get_task_id(),
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                         revalidate_remote=revalidate_images,
+                        known_missing=missing,  # (fork)
                     ),
                 }
                 cover_round = (
@@ -1564,6 +1577,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         snapshots=round_snapshots,
                         rematerialize=materialize,
                         record_sources=lambda c: self._record_sources(c, payload, variant),
+                        known_missing=missing,  # (fork)
                     )
                 )
                 source_hashes = {**source_hashes, **cover_round.hashes}
@@ -1587,9 +1601,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls
-                compared = [n for n in materialized.ratio_notes.get("thumb_urls", ()) if n.startswith("duga_cover:")]
-                if compared and not any(note.startswith(RETRY_NOTE) for note in compared):
-                    covers_checked = covers_input  # (fork) 原封面或 DUGA 图一时没下到的不算比过, 之后再试
+                compared = [n for n in materialized.ratio_notes.get("thumb_urls", ()) if n.startswith(COMPARE_NOTES)]
+                if compared and not any(note.startswith(RETRY_NOTES) for note in compared):
+                    covers_checked = covers_input  # (fork) 原封面或候选大图一时没下到的不算比过, 之后再试
                 elif (
                     not compared
                     and thumb_out[:1] == result.metadata.thumb_urls[:1]
@@ -2610,10 +2624,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception as e:
             current().warning("llm unmask failed, spans stay pending", error=str(e)[:300])
+            _note_unmask_needed()
             return unmasked
         for before, after in zip(unmasked, done, strict=True):
             if after.restored != before.restored:
                 set_field_value(result.metadata, after.field, after.restored)
+        if stats.failed:
+            _note_unmask_needed()
         if stats.asked:
             current().info(
                 "llm unmask adjudicated",
@@ -4482,6 +4499,13 @@ def _source_had_boilerplate(prior: Metadata | None) -> bool:
     snapshot = raw.get(source) or raw.get(source.split(":", 1)[0])
     plot = snapshot.get("plot") if isinstance(snapshot, Mapping) else None
     return isinstance(plot, str) and (strip_promo_boilerplate(plot) or "").strip() != plot.strip()
+
+
+def _note_unmask_needed() -> None:
+    """(fork) 离线重算里裁决请求失败: 记下仍要模型 (``adjudicate:unmask``), 自动补算才会再试."""
+    gate = offline.current_gate()
+    if gate is not None and "adjudicate:unmask" not in gate.needs_model:
+        gate.needs_model.append("adjudicate:unmask")
 
 
 def _unmask_blocked() -> bool:

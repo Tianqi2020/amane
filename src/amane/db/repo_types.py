@@ -410,6 +410,9 @@ PENDING_EVIDENCE_KEY = "evidence"
 BATCH_HOLD_KEY = "batch_hold"
 """待审行 ``affected`` 里记「不进建议批量确认」原因的键 (``FacetGroupDraft.batch_hold``)."""
 
+NAMESAKE_KEY = "namesake"
+"""(fork) 待审行 ``affected`` 里的键: 这一行是凭单人片署名投票提的 (``FacetGroupDraft.namesake``), 重审时票没了就撤回."""
+
 
 class FacetGroupDraft(BaseModel):
     """一组待记录的重名 (还没有审核行)."""
@@ -422,6 +425,8 @@ class FacetGroupDraft(BaseModel):
     source: FacetDedupSource
     batch_hold: str = ""
     """(fork) 原自动合并的护栏命中 (``pruned`` / ``variant`` / ``studio`` / ``id`` / ``declined``): 非空时这组不进「建议批量确认」, 界面显示原因; 存在待审行的 ``affected['batch_hold']``."""
+    namesake: bool = False
+    """(fork) 凭单人片署名投票提的 (``handlers/actor_cast_namesake.py``); 存在待审行的 ``affected[NAMESAKE_KEY]``."""
 
 
 class TagTranslationSnapshot(BaseModel):

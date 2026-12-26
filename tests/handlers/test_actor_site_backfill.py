@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlmodel import col, select
 
+from amane.aggregate.models import FetchAttempt
 from amane.config import HotSettings
 from amane.config.manager import ACTOR_PROFILE_SITES
 from amane.crawlers.actor.base import ActorCrawler
@@ -18,13 +19,21 @@ from amane.handlers.actor_site_backfill import (
     BACKFILL_PRIORITY,
     BASELINE_SITES,
     KEYED_SITES,
+    SITE_BACKFILL_PRIORITY,
+    align_site_backfill_priority,
     queue_actor_gap_backfill,
     queue_site_backfill,
     sync_new_profile_sites,
 )
+from amane.handlers.models import ActorScrapePayload
 from amane.handlers.online_check import PRIORITY as PRIORITY_BACKFILL
+from amane.sources import SOURCES_DB_NAME, SourcesStore
+from amane.sources import runtime as sources_runtime
+from amane.sources.actor_answers import encode_asked
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -69,7 +78,91 @@ async def test_queue_only_actors_without_the_site_snapshot(repo: Repository) -> 
     assert result == {"av_league": 1}
     [task] = await _queued(repo)
     assert task.payload["actor_id"] == missing and task.payload["only_sites"] == ["av_league"]
-    assert task.payload["no_organize"] is True and task.priority == BACKFILL_PRIORITY < PRIORITY
+    assert (
+        task.payload["no_organize"] is True and task.priority == SITE_BACKFILL_PRIORITY < BACKFILL_PRIORITY < PRIORITY
+    )
+
+
+async def test_offline_recompute_is_claimed_before_site_backfill(repo: Repository) -> None:
+    await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    await queue_site_backfill(repo, ["av_league"])
+    recompute = await repo.create_task(
+        TaskType.ACTOR_SCRAPE, {"actor_id": 9001, "offline": True}, priority=BACKFILL_PRIORITY
+    )
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == recompute.id
+
+
+async def test_recompute_merged_into_site_backfill_raises_its_priority(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    await queue_site_backfill(repo, ["av_league"])
+    [merged] = await repo.create_tasks(
+        TaskType.ACTOR_SCRAPE,
+        [{"actor_id": actor_id, "offline": True, "reparse_sites": ["minnano"]}],
+        priority=BACKFILL_PRIORITY,
+    )
+    [task] = await _queued(repo)
+    assert merged.id == task.id and task.priority == BACKFILL_PRIORITY
+    assert task.payload["only_sites"] == ["av_league"] and task.payload["reparse_sites"] == ["minnano"]
+
+
+async def test_startup_lowers_only_plain_queued_site_backfills_once(repo: Repository) -> None:
+    async def add(actor_id: int, priority: int = BACKFILL_PRIORITY, **extra: object) -> int:
+        payload = ActorScrapePayload.model_validate(
+            {"actor_id": actor_id, "only_sites": ["xslist"], "no_organize": True, **extra}
+        )
+        task = await repo.create_task(TaskType.ACTOR_SCRAPE, payload, priority=priority)
+        assert task.id is not None
+        return task.id
+
+    running = await add(1)
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == running
+    plain = await add(2)
+    kept = {
+        running: BACKFILL_PRIORITY,
+        await add(3, reparse_sites=["minnano"]): BACKFILL_PRIORITY,
+        await add(4, refetch_sites=["minnano"]): BACKFILL_PRIORITY,
+        await add(5, refresh_sites=["xslist"]): BACKFILL_PRIORITY,
+        await add(6, offline=True): BACKFILL_PRIORITY,
+        await add(7, recheck=1): BACKFILL_PRIORITY,
+        await add(8, no_organize=False): BACKFILL_PRIORITY,
+        await add(9, only_sites=[]): BACKFILL_PRIORITY,
+        await add(10, priority=-2): -2,
+    }
+
+    assert await align_site_backfill_priority(repo) == 1
+    by_id = {t.id: t.priority for t in await _queued(repo)}
+    assert by_id == {**kept, plain: SITE_BACKFILL_PRIORITY}
+    # 只做成一次: 之后被重算提回 BACKFILL_PRIORITY 的纯补抓形状不再降
+    later = await add(11)
+    assert await align_site_backfill_priority(repo) == 0
+    assert {t.id: t.priority for t in await _queued(repo)}[later] == BACKFILL_PRIORITY
+
+
+async def test_site_backfill_skips_known_misses(repo: Repository, tmp_path: Path) -> None:
+    missed = await _actor(repo, "甲", {})
+    renamed = await _actor(repo, "乙", {})
+    await _actor(repo, "丙", {})  # 没问过
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    previous = sources_runtime.get_store()
+    sources_runtime.set_store(store)
+    try:
+        for actor_id, name in ((missed, "甲"), (renamed, "乙")):
+            note = encode_asked({f"name:{name}"})
+            attempt = FetchAttempt("av_league", "miss", datetime.now(UTC), reason="not_found", note=note)
+            await store.record_observations(
+                subject_kind="actor", subject_key=str(actor_id), actor_id=actor_id, observations=[], attempts=[attempt]
+            )
+        actor = await repo.get_actor(renamed)
+        assert actor is not None
+        await repo.save_actor(actor, aliases=["新别名"])
+
+        assert await queue_site_backfill(repo, ["av_league"]) == {"av_league": 2}
+    finally:
+        sources_runtime.set_store(previous)
+        await store.close()
+    assert missed not in {t.payload["actor_id"] for t in await _queued(repo)}
 
 
 async def test_actors_without_works_are_skipped_by_default(repo: Repository) -> None:
@@ -195,22 +288,29 @@ async def test_id_only_site_backfills_only_actors_with_a_recorded_site_id(repo: 
 
 async def test_avbase_credit_backfill_queues_only_old_snapshots_that_could_rename(repo: Repository) -> None:
     """avbase 快照缺 current_name_basis 且有多个名義 / 展示名不是主名的存量由程序排 avbase 重刮补齐; 已有署名依据的、没有 avbase 快照的、只有一个名義的不排."""
-    from amane.handlers.actor_site_backfill import queue_avbase_credit_backfill
+    from amane.handlers.actor_site_backfill import avbase_credit_mark, queue_avbase_credit_backfill
 
     old = await _actor(repo, "甲", {"avbase": {"name": "甲", "aliases": ["甲甲"]}})
     await _actor(repo, "乙", {"avbase": {"name": "乙", "current_name_basis": "avbase 作品表第 1 页没有原创单体作品"}})
     await _actor(repo, "丙", {"minnano": {"name": "丙"}})
     await _actor(repo, "丁", {"avbase": {"name": "丁"}})  # 只有一个名義, 展示名就是主名
     renamed = await _actor(repo, "戊", {"avbase": {"name": "戊戊"}})  # 展示名不是主名
+    basis: dict[str, object] = {"name": "己己", "current_name_basis": "依据"}
+    uncredited = await _actor(repo, "己", {"avbase": basis})  # 有依据, 没有作品署名
+    await _actor(repo, "庚", {"avbase": {**basis, "name": "庚庚", "credited_names": {"庚": "2025-01-01"}}})
+    checked = await _actor(repo, "辛", {"avbase": {**basis, "name": "辛辛"}})  # 页面确实没有署名, 取过了
+    now = datetime.now(UTC)
+    await repo.record_site_backfill(avbase_credit_mark(checked), origin="backfill", actors=1, now=now)
+    await repo.record_site_backfill(f"avbase_credit_basis_actor:{uncredited}", origin="backfill", actors=1, now=now)
     hot = HotSettings()
-    assert await queue_avbase_credit_backfill(repo, hot) == 2
+    assert await queue_avbase_credit_backfill(repo, hot) == 3  # 旧标记不挡
     tasks = {t.payload["actor_id"]: t for t in await _queued(repo)}
-    assert set(tasks) == {old, renamed}
+    assert set(tasks) == {old, renamed, uncredited}
     assert all(
         t.payload["only_sites"] == ["avbase"] and t.payload["refresh_sites"] == ["avbase"] for t in tasks.values()
     )
-    assert await queue_avbase_credit_backfill(repo, hot) == 2  # 排队不记: 没补齐的下次启动还会再排 (入队层并成同一条)
-    assert len(await _queued(repo)) == 2
+    assert await queue_avbase_credit_backfill(repo, hot) == 3  # 排队不记: 没补齐的下次启动还会再排 (入队层并成同一条)
+    assert len(await _queued(repo)) == 3
 
 
 async def test_avbase_credit_backfill_waits_when_avbase_or_auto_scrape_is_off(repo: Repository) -> None:

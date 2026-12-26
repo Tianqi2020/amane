@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import datetime
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col, select
 
-from ..models import Actor, ActorSiteBackfill, ActorSiteId, MetadataActor
-from .base import RepositoryMixinBase, acquire_write_lock
+from ..models import Actor, ActorSiteBackfill, ActorSiteId, MetadataActor, Task, TaskStatus, TaskType
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
 class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
@@ -51,6 +52,35 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 )
             )
             await session.commit()
+
+    async def lower_site_backfill_priority(
+        self,
+        current: int,
+        lowered: int,
+        matches: Callable[[dict[str, object]], bool],
+        *,
+        mark: str,
+        now: datetime,
+    ) -> int:
+        """排队中优先级为 ``current`` 且载荷满足 ``matches`` 的演员刮削改成 ``lowered``, 返回改了几条.
+        ``mark`` 与改动同一事务记下; 已经记过的什么都不做."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            if await session.get(ActorSiteBackfill, mark) is not None:
+                return 0
+            rows = await session.exec(
+                select(Task.id, Task.payload).where(
+                    col(Task.status) == TaskStatus.QUEUED,
+                    col(Task.type) == TaskType.ACTOR_SCRAPE,
+                    col(Task.priority) == current,
+                )
+            )
+            ids = [task_id for task_id, payload in rows.all() if task_id is not None and matches(dict(payload))]
+            for chunk in chunks(ids):
+                await session.exec(update(Task).where(col(Task.id).in_(chunk)).values(priority=lowered))  # type: ignore[call-overload]
+            session.add(ActorSiteBackfill(site=mark, origin="align", actors=len(ids), queued_at=now))
+            await session.commit()
+        return len(ids)
 
     async def list_actor_ids_missing_site(
         self, site: str, *, only_with_works: bool = True, only_with_site_id: str | None = None
@@ -126,7 +156,7 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
             return out
 
     async def list_actor_ids_avbase_without_credit_basis(self, *, only_with_works: bool = True) -> list[int]:
-        """``list_actor_ids_avbase_renamable`` 里快照没有 ``current_name_basis`` (旧代码没看过作品署名) 的."""
+        """``list_actor_ids_avbase_renamable`` 里快照缺 ``current_name_basis`` 或 ``credited_names`` (旧代码抓的, 没看过作品署名) 的."""
         return await self.list_actor_ids_avbase_renamable(only_with_works=only_with_works, without_credit_basis=True)
 
     async def list_actor_ids_avbase_renamable(
@@ -151,7 +181,12 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 .order_by(col(Actor.id))
             )
             if without_credit_basis:
-                stmt = stmt.where(func.json_extract(col(Actor.raw), '$."avbase"."current_name_basis"').is_(None))
+                stmt = stmt.where(
+                    or_(
+                        func.json_extract(col(Actor.raw), '$."avbase"."current_name_basis"').is_(None),
+                        func.json_extract(col(Actor.raw), '$."avbase"."credited_names"').is_(None),
+                    )
+                )
             if only_with_works:
                 stmt = stmt.where(col(Actor.id).in_(select(col(MetadataActor.actor_id))))
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]

@@ -341,6 +341,9 @@ class BrowserClient(Protocol):
 
     def has_usable_backend(self, site_backends: Sequence[BrowserBackendName] | None = None) -> bool: ...
 
+    @property
+    def solver_configured(self) -> bool: ...  # (fork) 见 ``BrowserPool.solver_configured``
+
     async def get_page(
         self,
         url: str,
@@ -353,6 +356,7 @@ class BrowserClient(Protocol):
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
         proxy: str | None = None,
+        solver_only: bool = False,  # (fork) 只用 solver, 见 ``BrowserPool.get_page``
     ) -> BrowserPageResult: ...
 
     async def post_form(
@@ -436,6 +440,11 @@ class BrowserPool:
             return self._default
         site = tuple(b for b in dict.fromkeys(site_backends or ()) if b is not BrowserBackendName.OFF)
         return site or DEFAULT_BACKEND_ORDER
+
+    @property
+    def solver_configured(self) -> bool:
+        """(fork) 配了 solver 地址没有 (不看后端列表, 不连服务): ``solver_only`` 来源据此决定要不要发请求."""
+        return bool(self._solver_url)
 
     def has_usable_backend(self, site_backends: Sequence[BrowserBackendName] | None = None) -> bool:
         """按分发实际带的引擎判断是否有后端可用 (不连服务): 本地引擎要模块在, bsk 要 CLI 在, solver 只要配了地址."""
@@ -556,7 +565,9 @@ class BrowserPool:
         network_idle_timeout: float | None = None,
         proxy: str | None = None,
         skip: Collection[BrowserBackendName] = (),
+        solver_only: bool = False,
     ) -> BrowserPageResult:
+        """按后端顺序取一页. (fork) ``solver_only``: 只用 solver, 不看全局与网站的后端顺序, 不进角落小窗."""
         paused, probe = self._pause_gate(scope)
         if paused is not None:
             return None, paused
@@ -575,6 +586,7 @@ class BrowserPool:
                 proxy=proxy,
                 failed_backends=failed_backends,
                 skip=skip,
+                solver_only=solver_only,
             )
             deferred = failure is not None and failure.message == BROWSER_PAUSED_DETAIL  # (fork) 角落小窗推迟: 没发请求
             if (
@@ -611,15 +623,17 @@ class BrowserPool:
         proxy: str | None = None,
         failed_backends: list[str] | None = None,
         skip: Collection[BrowserBackendName] = (),
+        solver_only: bool = False,
     ) -> BrowserPageResult:
-        chain = tuple(name for name in self.resolve(backend) if name not in skip)
+        resolved = (BrowserBackendName.SOLVER,) if solver_only else self.resolve(backend)  # (fork)
+        chain = tuple(name for name in resolved if name not in skip)
         if not chain:
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled")
         order = self._ordered(chain, scope)
         last_failure: RequestFailure | None = None
         blocked_html: str | None = None
         effective_timeout = timeout if timeout is not None else self._timeout_ms
-        if self._corner is not None and self._corner.handles(scope):
+        if not solver_only and self._corner is not None and self._corner.handles(scope):
             # (fork) 角落小窗管的来源: 小窗凭证直连 -> solver 过盾 -> 屏幕角落开小窗; 本机开不了窗 (非 Windows 等) 时照常走后端链.
             corner = self._corner
             early = await corner.fetch(

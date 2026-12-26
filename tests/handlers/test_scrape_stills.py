@@ -60,6 +60,7 @@ async def _run(
     locked: set[str] | None = None,
     hot: HotSettings | None = None,
     recorder: Recorder | None = None,
+    known_missing: set[str] | None = None,
 ) -> dict[str, str]:
     hot = hot or HotSettings()
     return await run_stills_round(
@@ -80,6 +81,7 @@ async def _run(
         metadata_id=None,
         task_id=None,
         record_sources=recorder or Recorder(),
+        known_missing=known_missing,
     )
 
 
@@ -351,3 +353,16 @@ async def test_limited_rescrape_keeps_rescued_stills(
     assert meta is not None
     assert meta.extrafanart_urls.get(AVBASE) == DUGA
     assert meta.raw[AVBASE][RESCUE_MARK] is True
+
+
+@pytest.mark.asyncio
+async def test_known_misses_are_not_asked_again(resource_store: ResourceStore) -> None:
+    result = await _result()
+    avbase = MockCrawler(_film(verified_stills=DUGA))
+
+    await _run(
+        resource_store, result, _gone(), avbase=avbase, web=GoneFirstWeb(first_gone=False), known_missing={AVBASE}
+    )
+
+    assert avbase.fetch_calls == []
+    assert [r["status"] for r in result.rescue_report if r["key"] == AVBASE] == ["not_found"]

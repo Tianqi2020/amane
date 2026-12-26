@@ -10,7 +10,8 @@
 缺项还有站没问过的演员 (``queue_actor_gap_backfill``): 与影片补问同一条低优先通道、同一个开关与请求预算, 只点名没答复过的站
 (取到过快照或明确查无都算答复过); 每位演员每站只排一次 (请求失败的由 ``actor_retry`` 重排). DMM 官方演员档案很少补得到, 别的站都问过了才问它, 排最后.
 
-任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级低于失败重试.
+任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级低于失败重试. 新站存量补抓 (``queue_site_backfill``) 更低 (``SITE_BACKFILL_PRIORITY``):
+排在失败重试、成批离线重算等其它低优先任务之后.
 """
 
 from __future__ import annotations
@@ -19,19 +20,25 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
 import structlog
+from pydantic import ValidationError
 
+from .. import failures
 from ..aggregate.actor_identity import identity_key
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
+from ..db.actor_person import locked_fields_of
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import SiteName, TaskType
 from ..sources import runtime as sources_runtime
+from ..sources.actor_answers import DEFAULT_MISS_DAYS, asked_keys, load_actor_answers, miss_ttl, still_missing
 from . import backfill_run
+from .actor_known_person import known_person_of
 from .models import ActorScrapePayload
 from .online_check import PRIORITY, SiteAllowance, daily_shares
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
+    from datetime import timedelta
 
     from ..config import HotSettings
     from ..db.repository import Repository
@@ -45,6 +52,8 @@ __all__ = [
     "BACKFILL_PRIORITY",
     "BASELINE_SITES",
     "KEYED_SITES",
+    "SITE_BACKFILL_PRIORITY",
+    "align_site_backfill_priority",
     "avbase_credit_mark",
     "avbase_renamed_mark",
     "page_mark",
@@ -66,6 +75,12 @@ BACKFILL_PRIORITY = -3
 """存量补抓与成批离线重算的优先级, 低于失败重试 (``actor_retry.PRIORITY``): 一次有几千个, 不低于时重试要等它们全部做完.
 重试等待限速时让出工作位, 两者同时进行."""
 
+SITE_BACKFILL_PRIORITY = BACKFILL_PRIORITY - 1
+"""新站存量补抓 (``queue_site_backfill``) 的优先级: 一次几千条、可能很慢 (经过盾服务的站), 排在失败重试、成批离线重算等其它低优先任务之后."""
+
+SITE_BACKFILL_ALIGN_MARK = "priority_align:site_backfill"
+"""``actor_site_backfills`` 里记「旧版本排的新站补抓已降到 ``SITE_BACKFILL_PRIORITY``」的标记 (不是站名)."""
+
 
 SITE_ID_ONLY: dict[str, str] = {"dmm": "dmm"}
 """只按已知编号查的站 -> 影片署名里记该编号的来源站 (``actor_site_ids``): 补抓只排记过编号的演员."""
@@ -75,10 +90,53 @@ class CrawlerSource(Protocol):
     async def get_actor_crawlers(self, names: Iterable[str]) -> Mapping[str, object]: ...
 
 
+_ID_KEYS: dict[str, tuple[str, ...]] = {"wikidata": ("wikidata", "fanza"), "tmdb": ("tmdb",)}
+"""(fork) 按编号查人的站 -> 演员档案里的编号键 (``dmm`` 见 ``SITE_ID_ONLY``: 能进名单的都有编号)."""
+
+
+async def _has_site_id(repo: Repository, site: str, actor_id: int, provider_ids: Mapping[str, str]) -> bool:
+    if site in SITE_ID_ONLY:
+        return True
+    keys = _ID_KEYS.get(site, ())
+    if any(provider_ids.get(key) for key in keys):
+        return True
+    return "fanza" in keys and bool((await repo.get_actor_site_ids(actor_id)).get("dmm"))
+
+
+async def _without_known_misses(repo: Repository, site: str, ids: list[int], ttl: timedelta) -> list[int]:
+    """(fork) 去掉这个站期限内答过「没有」的演员 (``sources/actor_answers.py``). 有没问过的名字或有站点编号的照排,
+    由刮削时细判 (不该问的不发请求)."""
+    answers = await load_actor_answers(sources_runtime.get_store(), ids)
+    missed = [i for i in ids if site in answers.get(i, {})]
+    if not missed:
+        return ids
+    names = await repo.get_actor_names(missed)
+    aliases = await repo.get_actor_aliases_map(missed)
+    actors = {a.id: a for a in await repo.get_actors(missed)}
+    now = datetime.now(UTC)
+    skip: set[int] = set()
+    for actor_id in missed:
+        known = [n for n in (names.get(actor_id), *aliases.get(actor_id, [])) if n]
+        actor = actors.get(actor_id)
+        born = known_person_of(actor, known, locked=locked_fields_of(actor)).birthday if actor else None
+        keys = asked_keys(site, known, {}, None, born)
+        if still_missing(answers[actor_id][site], keys, now=now, ttl=ttl, site=site) and not await _has_site_id(
+            repo, site, actor_id, (actor.provider_ids or {}) if actor else {}
+        ):
+            skip.add(actor_id)
+    return [i for i in ids if i not in skip]
+
+
 async def queue_site_backfill(
-    repo: Repository, sites: Iterable[str], *, group_id: int | None = None, only_with_works: bool = True
+    repo: Repository,
+    sites: Iterable[str],
+    *,
+    group_id: int | None = None,
+    only_with_works: bool = True,
+    miss_days: int = DEFAULT_MISS_DAYS,
 ) -> dict[str, int]:
     """给每个站排存量补抓: 库里还没有这个站快照的演员各一条 ``only_sites=[站]`` 的演员刮削; 返回站 → 排了几位演员.
+    (fork) 这个站 ``miss_days`` 天内答过「没有」的不排.
 
     同一演员已有排队 / 运行中的演员刮削时由入队层并入 (``db/repos/tasks.py``: 点名站的并进已有任务的 ``only_sites``), 不重复建."""
     queued: dict[str, int] = {}
@@ -87,6 +145,7 @@ async def queue_site_backfill(
         ids = await repo.list_actor_ids_missing_site(
             site, only_with_works=only_with_works, only_with_site_id=SITE_ID_ONLY.get(site)
         )
+        ids = await _without_known_misses(repo, site, ids, miss_ttl(miss_days))  # (fork)
         for actor_id in ids:
             wanted.setdefault(actor_id, []).append(site)
         queued[site] = len(ids)
@@ -95,14 +154,45 @@ async def queue_site_backfill(
         await repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
             [ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True) for i, found in wanted.items()],
-            priority=BACKFILL_PRIORITY,
+            priority=SITE_BACKFILL_PRIORITY,
             group_id=group_id,
         )
     return queued
 
 
-AVBASE_CREDIT_MARK = "avbase_credit_basis_actor"
-"""``actor_site_backfills`` 里记「某位演员的 avbase 作品署名已补齐」的标记前缀 (不是站名, 只借这张表防重复; 每位演员一条, 见 ``avbase_credit_mark``)."""
+def _is_plain_site_backfill(payload: dict[str, object]) -> bool:
+    """载荷与 ``queue_site_backfill`` 排的一样: 只点名了站, 其余字段全是缺省值 (带任何让任务多做事的字段都不算)."""
+    try:
+        found = ActorScrapePayload.model_validate(payload)
+    except ValidationError:
+        return False
+    plain = ActorScrapePayload(actor_id=found.actor_id, only_sites=found.only_sites, no_organize=True)
+    return bool(found.only_sites) and found == plain
+
+
+async def align_site_backfill_priority(repo: Repository) -> int:
+    """启动时把旧版本按 ``BACKFILL_PRIORITY`` 排着的新站补抓降到 ``SITE_BACKFILL_PRIORITY`` (出错只记日志, 不挡启动); 返回改了几条.
+
+    只做成一次: 之后离线重算并进补抓会把它提回 ``BACKFILL_PRIORITY`` 而载荷不变, 每次启动都降又会把重算拖到最后."""
+    try:
+        with failures.startup("site_backfill_priority", "启动时新站补抓的优先级没调整成"):
+            changed = await repo.lower_site_backfill_priority(
+                BACKFILL_PRIORITY,
+                SITE_BACKFILL_PRIORITY,
+                _is_plain_site_backfill,
+                mark=SITE_BACKFILL_ALIGN_MARK,
+                now=datetime.now(UTC),
+            )
+    except Exception:
+        logger.warning("site backfill priority align failed", exc_info=True)
+        return 0
+    if changed:
+        logger.info("queued site backfill priority lowered", changed=changed, value=SITE_BACKFILL_PRIORITY)
+    return changed
+
+
+AVBASE_CREDIT_MARK = "avbase_credited_names_actor"
+"""``actor_site_backfills`` 里记「某位演员的 avbase 作品署名已补齐」的标记前缀 (不是站名, 只借这张表防重复; 每位演员一条, 见 ``avbase_credit_mark``). 要从作品署名多取一项时换一版名字, 存量再取一次."""
 
 
 def avbase_credit_mark(actor_id: int) -> str:
@@ -110,7 +200,7 @@ def avbase_credit_mark(actor_id: int) -> str:
 
 
 async def queue_avbase_credit_backfill(repo: Repository, hot: HotSettings, *, group_id: int | None = None) -> int:
-    """avbase 快照缺 ``current_name_basis`` (旧代码没取作品署名) 且展示名可能会改的存量演员 (avbase 有多个名義, 或展示名不是 avbase 主名) 各排一条
+    """avbase 快照缺 ``current_name_basis`` 或 ``credited_names`` (旧代码抓的) 且展示名可能会改的存量演员 (avbase 有多个名義, 或展示名不是 avbase 主名) 各排一条
     ``only_sites=["avbase"]`` + ``refresh_sites=["avbase"]`` 的刮削: 先联网请求 avbase (缓存有效也请求, 请求不到退回旧快照).
 
     只有刮削任务真取到 avbase 页后才按演员记 ``avbase_credit_mark`` (排队时不记): 请求失败的下次启动还会再排, 同一演员已排队的由入队层并入.

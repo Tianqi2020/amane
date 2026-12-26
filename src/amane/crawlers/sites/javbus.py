@@ -1,11 +1,14 @@
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import urljoin
 
 from parsel import Selector
 
 from ...enums import SiteName
 from ...parsing.placeholder import is_single_latin_letter
-from ..base import Crawler, CrawlerProfile
+from ..base import Crawler, CrawlerProfile, broken_detail_error
 from ..http import RequestError
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text, number_variants, select_number_index
@@ -25,6 +28,20 @@ def poster_url_for(base_url: str, cover: str | None) -> str | None:
     if match is None:
         return None
     return urljoin(base_url, f"{_POSTER_ROOTS[match.group('root')]}{match.group('stem')}.jpg")
+
+
+_STRICT: ContextVar[bool] = ContextVar("javbus_strict_miss", default=False)
+
+
+@contextmanager
+def strict_miss() -> Generator[None]:
+    """(fork) 块内只有明确的「没有」(404、结果里没有这个番号) 才返回 ``None``: 认不出结构的检索页、缺标题或識別碼的详情页
+    按被拦原因或残缺页抛出. 影片刮削不用, 那里照旧当没查到."""
+    token = _STRICT.set(True)
+    try:
+        yield
+    finally:
+        _STRICT.reset(token)
 
 
 class JavBusCrawler(Crawler):
@@ -91,6 +108,8 @@ class JavBusCrawler(Crawler):
             if (href := item.xpath("./@href").get())
             and (found := extract_text(item, "div[@class='photo-info']//date[1]/text()"))
         ]
+        if not candidates and _STRICT.get():  # (fork) 真没有时站点回 404
+            raise broken_detail_error(text, search_url)
         index = select_number_index([found for _, found in candidates], query_number)
         if index is None:
             return []
@@ -104,13 +123,13 @@ class JavBusCrawler(Crawler):
 
         title = extract_text(html, "//h3/text()")
         if not title:
-            return None
+            return self._unreadable(text, url)
 
         number = extract_text(
             html, '//span[@class="header"][contains(text(), "識別碼:")]/following-sibling::span/text()'
         )
         if not number:
-            return None
+            return self._unreadable(text, url)
 
         actors = extract_all_texts(html, '//div[@class="star-name"]/a/text()')
 
@@ -153,6 +172,11 @@ class JavBusCrawler(Crawler):
             source_url=url,
             external_id=url,
         )
+
+    @staticmethod
+    def _unreadable(text: str, url: str) -> None:
+        if _STRICT.get():  # (fork)
+            raise broken_detail_error(text, url)
 
     @staticmethod
     def _parse_runtime(text: str) -> int | None:

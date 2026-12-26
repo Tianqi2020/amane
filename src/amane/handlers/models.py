@@ -1002,7 +1002,7 @@ class RecomputePayload(BaseModel):
     )
     fields: list[Literal["actors", "tags", "studio", "dates", "translation", "rating"]] = Field(
         default_factory=list,
-        description="只重算这些字段组有值的影片 (演员 / 标签 / 片商与发行商 / 发行日期 / 上次因没开模型而没法翻译的 / 综合评分), 多选取并集; 空 = 不按字段缩小. 与 scope 取交集, 比对仍是整片",
+        description="只重算这些字段组有值的影片 (演员 / 标签 / 片商与发行商 / 发行日期 / 上次因没开模型而没法翻译或做打码还原裁决的 / 综合评分), 多选取并集; 空 = 不按字段缩小. 与 scope 取交集, 比对仍是整片",
     )
     sites: list[str] = Field(
         default_factory=list,
@@ -1801,6 +1801,10 @@ class ActorScrapePayload(BaseModel):
         default_factory=dict,
         description="(fork, Q230) 站名 → 已搜到的详情页网址: 排队放弃的站在补抓任务里直接取该页, 不重新搜索",
     )
+    recheck_misses: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 用户手动提交的重刮: 不沿用「查无」记忆 (``sources/actor_answers.py``), 上次说没有的站重新问. 默认关, 不序列化."""
+    resume_since: str | None = Field(default=None, exclude_if=lambda v: not v)
+    """(fork) 重问请求并进排着的任务时记下的时刻 (ISO 8601 UTC): 重跑只沿用这之后自己写进第一层的结果."""
     ask_javdb: bool = Field(
         default=False,
         description="(fork) 用户手动重刮: javdb 按需模式下也请求 javdb (``handlers/actor_javdb_gate.py``); 批量触发不设",

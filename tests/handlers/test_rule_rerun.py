@@ -23,7 +23,13 @@ from amane.db.models import (
 )
 from amane.enums import ActorGender
 from amane.handlers.facet_rule_rerun import FacetRuleRerun
-from amane.handlers.rule_rerun import ADOPT_PRIORITY, adopt_followups, lost_fields, queue_rule_rerun
+from amane.handlers.rule_rerun import (
+    ADOPT_PRIORITY,
+    adopt_followups,
+    lost_fields,
+    queue_rule_rerun,
+    superseded_costars,
+)
 from amane.lineage import recompute as store_api
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.lineage.rule_changes_movie import MOVIE_RULES
@@ -92,6 +98,16 @@ def test_movie_registrations_are_unique_in_time_order_and_belong_to_movies() -> 
         # 规则闸门明确拒绝造成的变空照常采用; 没有拒绝理由 (来源没了 / 抓取失败) 的仍留给人审
         ({"series": {"stored": "旧", "candidate": None, "gate_rejected": "官方没给系列, 单站不取"}}, ["series"], []),
         ({"series": {"stored": "旧", "candidate": None}}, ["series"], ["series"]),
+        # (fork) 重新解析后来源不再给的照常采用; 身份字段一起变了的仍留给人审
+        ({"release_digital": {"stored": "旧", "candidate": None, "reparsed_out": "prestige"}}, ["release_digital"], []),
+        (
+            {
+                "release_digital": {"stored": "旧", "candidate": None, "reparsed_out": "prestige"},
+                "release": {"stored": 1, "candidate": 2},
+            },
+            ["release_digital", "release"],
+            ["release_digital"],
+        ),
         # (fork) 身份字段 (标题 / 片商 / 发行日 / 片长) 一起变了: 可能是换成了另一部片, 闸门拒绝也留给人审 (27ID-009)
         *(
             (
@@ -342,3 +358,94 @@ async def test_an_empty_affected_range_still_refetches_and_gets_marked(repo: Rep
 def test_the_second_cast_registration_is_affected_only() -> None:
     by_id = {c.id: c for c in RULE_CHANGES}
     assert by_id["PR425-cast2"].affected_only and by_id["PR425-cast2"].after == ("PR425-actor-costars",)
+
+
+_OLD_DATE = "2023-05-10"
+
+
+@pytest.mark.parametrize(
+    ("reparsed", "after", "excluded", "expected"),
+    [
+        ({"prestige"}, {"prestige": None}, [], "prestige"),
+        (set(), {"prestige": None}, [], None),  # 重新抓取后页面少了值
+        ({"prestige"}, {"prestige": None}, ["prestige"], None),  # 来源被身份排除 / 搁置
+        ({"prestige"}, {"prestige": _OLD_DATE}, [], None),  # 重新解析后还给着
+        ({"prestige"}, {"prestige": None, "dmm": _OLD_DATE}, [], None),  # 别的来源还给着
+        ({"dmm"}, {"prestige": None, "dmm": None}, [], None),  # 库里旧快照没给过这个值
+    ],
+)
+def test_reparsed_out_needs_the_old_snapshot_to_have_given_the_value(
+    reparsed: set[str], after: dict[str, str | None], excluded: list[str], expected: str | None
+) -> None:
+    from types import SimpleNamespace
+
+    from amane.lineage.recompute import _reparsed_out
+
+    stored: Any = SimpleNamespace(raw={"prestige": {"release_digital": _OLD_DATE}, "dmm": {}})
+    outcome: Any = SimpleNamespace(
+        written_raw={key: {"release_digital": value} for key, value in after.items()},
+        excluded=[{"site": site} for site in excluded],
+        held=[],
+        not_aggregated={},
+    )
+
+    old = {key: [stored.raw.get(key, {})] for key in reparsed}
+
+    found = _reparsed_out(outcome, "release_digital", _OLD_DATE, None, old)
+
+    assert found == ({"reparsed_out": expected} if expected else {})
+    assert _reparsed_out(outcome, "release_digital", _OLD_DATE, "2024-01-01", old) == {}  # 没有变空
+
+
+@pytest.mark.parametrize(
+    ("candidate", "agreed", "expected"),
+    [
+        (["架空花子"], [["架空花子"], ["架空花子"]], ["架空月子", "架空星子"]),
+        (["架空花子"], [], []),  # 没有两份一致的名单
+        (["架空花子"], [["架空花子", "架空雪子"], ["架空花子", "架空雪子"]], []),  # 算出的名单不含一致名单
+        (["架空花子"], [["架空花子"], ["架空花子"], ["架空月子"]], ["架空星子"]),  # 名单里有的不撤
+    ],
+)
+def test_single_source_people_are_expected_to_drop_only_when_two_full_lists_agree(
+    candidate: list[str], agreed: list[list[str]], expected: list[str]
+) -> None:
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": candidate}}
+
+    assert superseded_costars(detail, agreed, ["架空月子", "架空星子"]) == expected
+
+
+@pytest.mark.asyncio
+async def test_agreed_full_lists_let_single_source_additions_be_withdrawn(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    agreed, plain, kept = [await _movie(repo, f"AAA-00{i}") for i in range(1, 4)]
+    async with repo._write_session() as session:
+        for film in (agreed, plain, kept):
+            session.add(
+                CostarRecord(
+                    metadata_id=film,
+                    name="架空月子",
+                    status=CostarStatus.ADOPTED,
+                    reason="profile_backed",
+                    # 两个站点组支持的人少了仍扣
+                    groups=["javbus", "javdb"] if film == kept else ["javbus"],
+                )
+            )
+        await session.commit()
+
+    def row(metadata_id: int, extra: dict[str, Any]) -> dict[str, Any]:
+        base = store_api.result_row(run_id="r1", metadata_id=metadata_id, number="X", variant="", status="differs")
+        detail = {"actors": {"stored": ["架空花子", "架空月子"], "candidate": ["架空花子"]}}
+        return {
+            **base,
+            "changed_fields": store_api._j(["actors"]),
+            "detail": store_api.pack_detail(detail, extra=extra),
+        }
+
+    lists = {"agreed_cast": [["架空花子"], ["架空花子"]]}
+    await store_api.save_results(lineage, [row(agreed, lists), row(plain, {}), row(kept, lists)])
+
+    followups, held = await adopt_followups(repo, lineage, "r1", hold_fewer_actors=True)
+
+    assert [f.key for f in followups] == [f"adopt:{agreed}"]
+    assert held == sorted([plain, kept])

@@ -1,0 +1,108 @@
+"""来源被失败暂停 (``browser_paused``) 时, 已认领的演员单站任务放回队列, 不算失败."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import update
+from sqlmodel import col, select
+
+from amane.config import ActorScrapingConfig, HotSettings
+from amane.crawlers.actor import ActorMetadata
+from amane.db.models import Task, TaskStatus, TaskType
+from amane.enums import SiteName
+from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.net.errors import BROWSER_PAUSED_DETAIL, FailureReason, SourceError
+from amane.scheduler.worker import AsyncWorker
+from tests.handlers.test_actor_scrape import _actor_id, _FakeActorCrawler, _FakeFactory
+from tests.scheduler.test_worker import recv, stop_worker
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+class _Failing:
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        raise SourceError(FailureReason.CLOUDFLARE_CHALLENGE, detail=self.detail)
+
+
+async def _run_one(repo: Repository, tmp_path: Path, crawlers: dict, only_sites: list[str]) -> tuple[int, Task]:
+    actor_id = await _actor_id(repo, "Alice")
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName.MINNANO], image_sites=[SiteName.GFRIENDS], download_images=False
+        )
+    )
+    handler = ActorScrapeHandler(repo, _FakeFactory(crawlers), AsyncMock(), hot, web_client=None)
+    task = await repo.create_task(
+        TaskType.ACTOR_SCRAPE, {"actor_id": actor_id, "only_sites": only_sites, "no_organize": True}, priority=-4
+    )
+    worker = AsyncWorker(
+        repo=repo, handlers={TaskType.ACTOR_SCRAPE: handler}, concurrency=1, poll_interval=0.05, log_dir=tmp_path
+    )
+    worker.start()
+    try:
+        await recv(worker, 1)
+    finally:
+        await stop_worker(worker)
+    stored = await repo.get_task(task.id or 0)
+    assert stored is not None
+    return actor_id, stored
+
+
+async def test_paused_source_puts_the_task_back_without_failure(repo: Repository, tmp_path: Path) -> None:
+    actor_id, task = await _run_one(repo, tmp_path, {"minnano": _Failing(BROWSER_PAUSED_DETAIL)}, ["minnano"])
+    assert task.status is TaskStatus.QUEUED and task.priority == -4
+    state = (task.result or {})["_transient"]
+    assert state["count"] == 0 and state["not_before"] > time.time()
+    assert not await repo.actor_site_retry_state()
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and "minnano" not in (actor.raw or {})
+    assert await repo.claim_next_task() is None  # 暂停期间不认领
+
+    async with repo._write_session() as session:  # 暂停结束
+        await session.exec(
+            update(Task).where(col(Task.id) == task.id).values(result={"_transient": {"count": 0, "not_before": 0}})
+        )
+        await session.commit()
+    again = await repo.claim_next_task()
+    assert again is not None and again.id == task.id
+
+
+async def test_other_failures_still_count(repo: Repository, tmp_path: Path) -> None:
+    actor_id, task = await _run_one(repo, tmp_path, {"minnano": _Failing("scripted")}, ["minnano"])
+    assert task.status in (TaskStatus.DONE, TaskStatus.FAILED)
+    assert (actor_id, "minnano") in await repo.actor_site_retry_state()
+
+
+async def test_other_sites_finish_and_paused_site_is_queued_again(repo: Repository, tmp_path: Path) -> None:
+    gfriends = _FakeActorCrawler({"Alice": ActorMetadata(name="Alice", image_urls=["https://img.example/a.jpg"])})
+    crawlers = {"minnano": _Failing(BROWSER_PAUSED_DETAIL), "gfriends": gfriends}
+    actor_id, task = await _run_one(repo, tmp_path, crawlers, ["minnano", "gfriends"])
+    assert task.status is TaskStatus.DONE
+    assert not await repo.actor_site_retry_state()
+    async with repo._session() as session:
+        queued = (await session.exec(select(Task).where(col(Task.status) == TaskStatus.QUEUED))).all()
+    [followup] = [t for t in queued if t.type == TaskType.ACTOR_SCRAPE]
+    assert followup.payload["actor_id"] == actor_id and followup.payload["only_sites"] == ["minnano"]
+
+
+async def test_held_sites_stay_queued_unless_there_is_other_work(repo: Repository) -> None:
+    plain = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 1, "only_sites": ["xslist"]})
+    merged = await repo.create_task(
+        TaskType.ACTOR_SCRAPE, {"actor_id": 2, "only_sites": ["xslist"], "reparse_sites": ["minnano"]}
+    )
+    first = await repo.claim_next_task(skip_actor_sites=["xslist"])
+    assert first is not None and first.id == merged.id
+    assert await repo.claim_next_task(skip_actor_sites=["xslist"]) is None
+    released = await repo.claim_next_task()
+    assert released is not None and released.id == plain.id

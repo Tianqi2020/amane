@@ -76,6 +76,17 @@ def has_entity(value: str) -> bool:
     )
 
 
+# (fork) 中文维基消歧义模板的报错 (「参数所指定的目标页面不存在…」) 和它列出的候选名 (不带句末标点、逗号顿号括号的短段).
+_MISSING_TARGET = re.compile(
+    r"^[参參]数?數?所指定的目[标標][页頁]面不存在[^\n]*(?:\n+(?![^\n]*[。！？!?])[^\n，,、（）()]{1,30}(?=\n|\Z))*",
+    re.MULTILINE,
+)
+
+
+def has_missing_target_notice(value: str) -> bool:
+    return _MISSING_TARGET.search(value) is not None
+
+
 def normalize_long_text(value: str | None) -> str | None:
     """长文本字段 (简介等) → 纯文本; 无有效内容返回 None."""
     if value is None:
@@ -88,6 +99,7 @@ def normalize_long_text(value: str | None) -> str | None:
     text = _UNICODE_SPACES.sub(" ", text)
     text = strip_illegal_xml_chars(text)
     text = "\n".join(line.strip() for line in text.split("\n"))
+    text = _MISSING_TARGET.sub("", text)  # (fork)
     return _BLANK_RUN.sub("\n\n", text).strip() or None
 
 

@@ -463,6 +463,8 @@ class DupGroup:
     """强证据的依据说明 (写进审核行理由); 空表示按默认的「站点 id 一致 + 交叉署名」."""
     weak_kind: WeakKind | None = None
     """弱证据的类别 (``WeakKind``), 调用方按类别决定: 记待审 / 记「不是同一人」/ 撤回 / 走第二条证据."""
+    dmm_apart: bool = False
+    """(fork) 两人的 DMM 女优编号不同: 「不是同一人」的硬依据."""
     links: list[tuple[int, int]] = field(default_factory=list)
     """(fork) 强证据组里有直接依据的成员对 (组是传递闭包, 不是每两个成员都有); 组里有驳回过的一对要拆开时按它分."""
 
@@ -983,6 +985,7 @@ def judge_actor_duplicates(
                 weak_reasons=reasons,
                 agree_groups=sorted(pair.agree),
                 weak_kind=kind,
+                dmm_apart=DMM_GROUP in pair.conflict_groups,
             )
         )
     out.sort(key=lambda g: (g.verdict is not Verdict.STRONG, g.primary, g.members))

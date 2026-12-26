@@ -8,7 +8,7 @@ import pytest
 from sqlmodel import col, select
 
 from amane.crawlers.actor import ActorMetadata
-from amane.db.models import Task, TaskStatus, TaskType
+from amane.db.models import FacetDedupStatus, FacetKind, Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
@@ -429,3 +429,41 @@ async def test_followups_of_the_split_off_actor_are_returned(repo: Repository, s
     result = await handler._scrape_settled(ActorScrapePayload(actor_id=me))
     assert [f.key for f in result.followups] == [translate.key]
     assert result.keep_followups is not success
+
+
+async def test_page_id_page_of_another_actress_is_withdrawn(repo: Repository) -> None:
+    """靠编号链采用着别人的页面, 认出来之后: 自己不用、编号撤掉; 那一位只凭名字采用, 不写编号, 也不记待审."""
+    owner = await _actor(repo, "架空花子", "PO-101", gender=ActorGender.FEMALE)
+    mine = await _actor(repo, "架空愛子", "PO-001", gender=ActorGender.FEMALE)
+    await repo.upsert_metadata(number="PO-002", actors=["架空愛子"], release="2020-03-01")
+    ids = {"tmdb": "99"}
+    films = ["PO-001", "PO-002"]
+    theirs = {
+        "minnano": ActorMetadata(name="架空花子", film_numbers=["PO-101"]),
+        "tmdb": ActorMetadata(name="架空花子", birthday="1995-06-15", provider_ids=ids),
+    }
+    hers = {
+        "minnano": ActorMetadata(name="架空愛子", birthday="1986-12-11", film_numbers=films),
+        "javstash": ActorMetadata(name="架空愛子", birthday="1986-12-11", film_numbers=films),
+        "wikipedia": ActorMetadata(name="架空愛子", film_numbers=films, provider_ids=ids),
+        "tmdb": ActorMetadata(name="架空葉子", provider_ids=ids),
+    }
+    hot = _hot(SiteName.MINNANO, SiteName.JAVSTASH, SiteName.WIKIPEDIA, SiteName.TMDB)
+    for actor_id, pages in ((owner, theirs), (mine, hers)):
+        factory = _Factory({site: _Crawler(meta) for site, meta in pages.items()})
+        await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    actor = await repo.get_actor(mine)
+    assert actor is not None and actor.provider_ids.get("tmdb") == "99"
+    # 那一页的生日取回来了, 和她的对不上
+    actor.raw = {**(actor.raw or {}), "tmdb": {**(actor.raw or {})["tmdb"], "birthday": "1995-06-15"}}
+    await repo.save_actor(actor)
+    for actor_id in (mine, owner):
+        await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    once = await _state(repo, [owner, mine])
+    assert "tmdb" not in once[owner][1] and "tmdb" not in once[mine][1]  # type: ignore[index]
+    assert "架空葉子" not in once[mine][0]  # type: ignore[index]
+    assert ("tmdb", "foreign", "foreign") in once[mine][3]  # type: ignore[index]
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING], kind=FacetKind.ACTOR))[1] == 0
+    for actor_id in (owner, mine):
+        await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert await _state(repo, [owner, mine]) == once
