@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 from sqlalchemy import ColumnElement, func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import normalize_id
-from ...aggregate.actor_identity import FILL_ONLY, PageClaim
+from ...aggregate.actor_identity import FILL_ONLY, PAGE_ID_OWNER, PageClaim
+from ...aggregate.page_claims import identity_key_of
 from ..actor_page_index import MERGED, actor_page_index
 from ..models import Actor, ActorIdentityRecord, MetadataActor
 from .base import RepositoryMixinBase
@@ -40,6 +41,21 @@ async def _adopting(session: AsyncSession, actor_ids: set[int], key: str, norm: 
     return found
 
 
+async def _disowning(session: AsyncSession, actor_ids: Collection[int], key: str, norm: str) -> set[int]:
+    """(fork) ``actor_ids`` 里认出「身份编号是它的那一页不是自己的」(``PAGE_ID_OWNER``) 的."""
+    if not actor_ids:
+        return set()
+    detail = col(ActorIdentityRecord.detail)
+    rows = await session.exec(
+        select(ActorIdentityRecord.actor_id, ActorIdentityRecord.site).where(
+            col(ActorIdentityRecord.actor_id).in_(sorted(actor_ids)),
+            func.json_extract(detail, f"$.{PAGE_ID_OWNER}") == 1,
+            func.json_extract(detail, f'$.page_ids."{key}"') == norm,
+        )
+    )
+    return {int(owner) for owner, site in rows.all() if identity_key_of(str(site)) == key}
+
+
 class ActorPageClaimsRepoMixin(RepositoryMixinBase):
     async def actors_with_contested_ids(self) -> set[int]:
         """(fork) 有编号与别的演员相同的演员."""
@@ -60,7 +76,9 @@ class ActorPageClaimsRepoMixin(RepositoryMixinBase):
             for key, norm in wanted.items():
                 merged = await index.owners(session, MERGED, {key: norm}) - {actor_id}
                 listed = await index.owners_anywhere(session, key, norm) - merged - {actor_id}
-                others = merged | await _adopting(session, listed, key, norm)
+                adopting = await _adopting(session, listed, key, norm)
+                # (fork) 认出那一页不是自己的 (``PAGE_ID_OWNER``): 别的页面写着这个编号不算她占着
+                others = merged | (adopting - await _disowning(session, adopting, key, norm))
                 if others:  # 再查一遍人还在不在: 整批清空条目不经 ORM, 索引里可能还留着
                     alive = (await session.exec(select(Actor.id).where(col(Actor.id).in_(sorted(others))))).all()
                     if ids_left := sorted(int(i) for i in alive if i is not None):

@@ -5,6 +5,7 @@
 
 1. 页面快照已不在, 或页面现在核对通过 / 判了不是她: 撤回 (由调用方处理).
 2. 编号链: 她别的核对通过的页面给出的「这个站的人物编号」就是这一页 -> 是她.
+   (fork) 例外: 页面的名字和她对不上、生日也和核对通过页面两个来源组写的那一天对不上 (``other_owner_birthday``) -> 是别人的页面.
 3. 作品表: 页面作品表和她别的核对通过页面的作品表有相同番号 (或同一天发售、标题相近) -> 是她. 通用短名要 2 部;
    页面上根本没列她的名字时要 ``MIN_UNNAMED`` 部 (与 ``actor_identity`` 的跨站作品号放行同一门槛).
    合集 (很多演员的资料页都列着的片, ``shared``) 不计数; 计数不足 ``MIN_CORROBORATED`` 部时另要一条旁证 (和她别的已采用页面
@@ -23,13 +24,15 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
 from ..crawlers.actor import ActorMetadata
+from ..parsing.alias_clean import clean_actor_aliases
 from .actor_dup import normalize_id
 from .actor_identity import (
+    PAGE_ID_OWNER,
     PAGE_MIXED,
     Assessment,
     Evidence,
@@ -37,13 +40,16 @@ from .actor_identity import (
     Resolution,
     SiteStatus,
     _dated_title_matches,
+    backed_birthdays,
     build_film_refs,
     fold_number,
     identity_key,
     is_namesake_page,
+    is_other_birthday,
     snapshot_fingerprint,
     source_group,
 )
+from .birthday_precision import PlaceholderTable
 from .name_strength import is_generic_name
 from .page_claims import own_page_ids
 
@@ -85,6 +91,26 @@ class Proof:
 
 def _films(page: ActorMetadata) -> set[str]:
     return {fold_number(n) for n in page.film_numbers if n}
+
+
+def _written_names(page: ActorMetadata) -> set[str]:
+    """页面写着的名字; 括注、连写的 (``菜々葉(愛羽なな)``) 拆开的每一段也算."""
+    written = [n for n in (page.name, page.current_name, *page.aliases) if n]
+    return {identity_key(part) for n in written for part in (n, *clean_actor_aliases(n))}
+
+
+def other_owner_birthday(
+    meta: ActorMetadata,
+    display_name: str,
+    adopted: Iterable[ActorMetadata],
+    days: Iterable[str],
+) -> str | None:
+    """(fork) 靠编号链认的页面其实是别人的: 页面的主名、现名、别名没有一个是她的展示名或她已认页面 (``adopted``) 写过的名字,
+    且页面生日与 ``days`` (``backed_birthdays``) 里的某一天是两个生日. 返回对不上的那一天, 否则 ``None``."""
+    hers = {identity_key(display_name or "")}.union(*(_written_names(page) for page in adopted))
+    if not meta.birthday or _written_names(meta) & (hers - {""}):
+        return None
+    return next((day for day in days if is_other_birthday(meta.birthday, day)), None)
 
 
 def chain_evidence(
@@ -210,6 +236,7 @@ def apply_chain(
     refs: FilmRefs | Mapping[str, FilmRefs],
     display_name: str,
     shared: Collection[str] = (),
+    placeholders: PlaceholderTable | None = None,
 ) -> None:
     """页面主名不是展示名、没有作品证据的页面, 经直接核对通过的页面能证明是她的, 记为作品核对通过 (只认直接核对通过的一层, 不层层传递)."""
     verified = verified_pages(res, present)
@@ -221,6 +248,12 @@ def apply_chain(
             adopted[site] = meta
     if not adopted:
         return
+
+    def is_placeholder_day(site: str, day: str) -> bool:
+        return placeholders is not None and placeholders.demote(site, day) != day
+
+    days = backed_birthdays(verified, is_placeholder_day)
+    settled = days if len(days) == 1 else []  # (fork) 两个不同的日期都达到两组: 不判
     for site, meta in present.items():
         a: Assessment = res.assessments[site]
         if a.evidence is not Evidence.NONE or a.counter or site in res.status:
@@ -231,7 +264,25 @@ def apply_chain(
             continue  # 主名带区分同名者的后缀、又不沾库里影片: 同名的另一位, 不经别的页面认
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         proof = chain_evidence(site, meta, verified, site_refs, display_name, adopted=adopted, shared=shared)
-        if proof is not None and proof.weak:  # 不采用, 记下来: 结案那一步跳过它, 留给人看
+        owner_day = (  # (fork) 只否决编号链: 作品表认的不看名字与生日
+            other_owner_birthday(meta, display_name, adopted.values(), settled)
+            if proof is not None
+            and proof.kind is ChainKind.PAGE_ID
+            and meta.birthday
+            and not is_placeholder_day(site, meta.birthday)
+            else None
+        )
+        if owner_day is not None and proof is not None:
+            res.assessments[site] = dataclasses.replace(
+                a,
+                evidence=Evidence.FOREIGN,
+                reason=(
+                    f"{proof.reason}, 但页面「{meta.name}」生日 {meta.birthday}, 名字里没有她的任何名字,"
+                    f" 生日也和核对通过页面写的 {owner_day} 对不上: 是另一个人的页面"
+                ),
+                detail={**a.detail, PAGE_ID_OWNER: True},
+            )
+        elif proof is not None and proof.weak:  # 不采用, 记下来: 结案那一步跳过它, 留给人看
             res.assessments[site] = dataclasses.replace(a, detail={**a.detail, "chain_weak": True})
         elif proof is not None:
             res.assessments[site] = dataclasses.replace(

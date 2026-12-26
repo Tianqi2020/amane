@@ -55,6 +55,36 @@ async def test_every_interrupted_failure_is_alerted(repo: Repository) -> None:
         failures.bind(None)
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_an_interrupted_task_done_again_later_is_not_alerted(repo: Repository) -> None:
+    """被打断后又提交过同样的任务并做完了, 旧的那条不再提示「没做完」; 载荷不同或排在它前面的不算."""
+    board = AlertBoard()
+    failures.bind(board)
+    try:
+
+        async def one(path: str, *, done: bool) -> int:
+            task = await repo.create_task(TaskType.DELETE, payload={"path": path})
+            assert task.id is not None and await repo.claim_next_task() is not None
+            if done:
+                assert await repo.complete_task(task.id, result={})
+            else:
+                assert await repo.fail_task(task.id, error=SHUTDOWN_ERROR)
+            return task.id
+
+        await one("a", done=True)
+        await one("a", done=False)
+        await one("a", done=False)
+        other = await one("b", done=False)
+        assert await alert_interrupted(repo) == 3
+
+        await one("a", done=True)
+        failures.bind(board := AlertBoard())
+        assert await alert_interrupted(repo) == 1
+        assert f"#{other}" in str([item.params for item in board.items()])
+    finally:
+        failures.bind(None)
+
+
 def test_only_our_old_tmps_are_removed(tmp_path: Path) -> None:
     old = time.time() - 3600
     ours = [tmp_path / "ZZN-1.nfo.1a2b3c4d.tmp", tmp_path / "movie.nfo.00ff00ff.tmp"]
