@@ -216,6 +216,19 @@ def test_cleaning_record_does_not_hide_the_first_layer_snapshot(cleaned: dict[st
             "new",
             id="本地裁切图按原网址",
         ),
+        pytest.param(
+            {
+                "field": "poster_urls",
+                "value": '"/api/resources/2"',
+                "resource_url": "http://d/cover.jpg",
+                "source_key": "dmm",
+            },
+            "new",
+            id="海报从大封面裁",
+        ),
+        pytest.param(
+            {"field": "thumb_urls", "value": '"http://d/p.jpg"', "source_key": "dmm"}, None, id="封面不认海报网址"
+        ),
         pytest.param({"field": "scores", "value": "8.0", "item_group": "dmm"}, "new", id="评分换成十分制"),
         pytest.param({"field": "source_urls", "value": '"http://d/x"', "item_group": "dmm"}, "new", id="来源网址"),
         pytest.param({"field": "title", "value": '"原题"', "source_key": "javdb"}, None, id="别的站的快照不算"),
@@ -227,7 +240,14 @@ def test_unknown_hash_is_replaced_by_the_snapshot_that_holds_the_value(
     old = _version(1, {**BASE, "title": "旧题"}, current=False)
     new = _version(
         2,
-        {**BASE, "extrafanart": ["http://d/e.jpg"], "poster_urls": ["http://d/p.jpg"], "score": 4.0, "score_max": 5.0},
+        {
+            **BASE,
+            "extrafanart": ["http://d/e.jpg"],
+            "poster_urls": ["http://d/p.jpg"],
+            "thumb_urls": ["http://d/cover.jpg"],
+            "score": 4.0,
+            "score_max": 5.0,
+        },
     )
     found = match_snapshots({}, [old, new])
     want = {"new": new.payload_sha256, "old": old.payload_sha256, None: None}[expected]
