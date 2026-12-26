@@ -354,12 +354,12 @@ def _r(number: str, cid: str, release: str, runtime: int = 120, actors: tuple[st
             {"REN-507": "SEL-455"},
             id="rental-earlier",
         ),
-        # 同标题的通常版有几部: 配发售日最近的那部
+        # 同标题的通常版有几部: 配发售日最近的那部 (同一字母段的两部要有共同出演者才算重发)
         pytest.param(
             [
                 _r("REN-100", "1ren100r", "2020-06-01"),
-                _r("SEL-001", "sel00001", "2019-01-01"),
-                _r("SEL-099", "sel00099", "2020-05-01"),
+                _r("SEL-001", "sel00001", "2019-01-01", actors=("甲",)),
+                _r("SEL-099", "sel00099", "2020-05-01", actors=("甲",)),
             ],
             {"REN-100": "SEL-099", "SEL-099": "SEL-001"},
             id="nearest-release",
@@ -375,7 +375,10 @@ def _r(number: str, cid: str, release: str, runtime: int = 120, actors: tuple[st
         ),
         # 两部都是租赁版: 没有通常版可配, 按先后判重发
         pytest.param(
-            [_r("REN-310", "1ren310r", "2020-06-01"), _r("REN-300", "1ren300r", "2020-05-01")],
+            [
+                _r("REN-310", "1ren310r", "2020-06-01", actors=("甲",)),
+                _r("REN-300", "1ren300r", "2020-05-01", actors=("甲",)),
+            ],
             {"REN-310": "REN-300"},
             id="both-rental",
         ),
