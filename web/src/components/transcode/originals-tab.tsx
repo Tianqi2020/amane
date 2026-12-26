@@ -12,20 +12,28 @@ import {
 } from "@mantine/core";
 import { IconArrowBackUp, IconFolderSearch, IconPlaylistAdd } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { transcodeOriginals } from "@/client/sdk.gen";
-import type { TranscodeOriginal } from "@/client/types.gen";
+import type { TranscodeOriginal, TranscodeStatus } from "@/client/types.gen";
 import { QueryError } from "@/components/common/query-error";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SelectionBar } from "@/components/common/selection-bar";
+import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { PathPicker } from "@/components/path-picker";
+import { type SortAccessors, useSortedRows } from "@/lib/table-sort";
 import { toneColor } from "@/lib/ui-colors";
-import { useRawSearchValue, useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
+import {
+  useRawSearchValue,
+  useSearchUpdater,
+  useUrlEnum,
+  useUrlPage,
+  useUrlSort,
+} from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { FolderNeeded } from "./folder-modal";
 import { splitPath } from "./format";
@@ -41,6 +49,29 @@ const LIVE: ReadonlySet<string> = new Set(["pending", "working", "waiting", "pro
 const canAdd = (item: TranscodeOriginal) =>
   !item.transcoded && !(item.status != null && LIVE.has(item.status));
 const isFresh = (item: TranscodeOriginal) => !item.transcoded && item.status == null;
+
+type SortField = "name" | "number" | "size" | "library_size" | "status";
+const SORT_FIELDS = ["name", "number", "size", "library_size", "status"] as const;
+/** 状态按后端枚举定义的先后; 「转码过的」排在各状态之后, 什么都没有的当空值. */
+const STATUS_ORDER: Record<TranscodeStatus, number> = {
+  pending: 0,
+  working: 1,
+  waiting: 2,
+  problem: 3,
+  skipped: 4,
+  done: 5,
+  canceled: 6,
+};
+const SORT_BY: SortAccessors<TranscodeOriginal, SortField> = {
+  name: (item) => splitPath(item.path).name,
+  number: (item) => item.number,
+  size: (item) => item.size,
+  library_size: (item) => item.library_size,
+  status: (item) => {
+    if (item.transcoded) return Object.keys(STATUS_ORDER).length;
+    return item.status == null ? null : STATUS_ORDER[item.status];
+  },
+};
 
 function useOriginals(place: string) {
   const paths = place === "" ? undefined : [place];
@@ -64,8 +95,9 @@ export function TranscodeOriginalsTab() {
   const place = typeof rawPlace === "string" ? rawPlace : "";
   const originals = useOriginals(place);
   const [looking, setLooking] = useState(false);
-  // 换筛选或换文件夹后勾选作废, 免得看不见的文件也一起排上; 翻页不清
-  const shown = JSON.stringify([show, place]);
+  const sort = useUrlSort(SORT_FIELDS);
+  // 换筛选、换文件夹或改排序后勾选作废, 免得看不见的文件也一起排上; 翻页不清
+  const shown = JSON.stringify([show, place, sort.sortBy, sort.order]);
   const [selection, setSelection] = useState({ shown, paths: NOTHING });
   const chosen = selection.shown === shown ? selection.paths : NOTHING;
   const setChosen = (paths: ReadonlySet<string>) => setSelection({ shown, paths });
@@ -73,7 +105,13 @@ export function TranscodeOriginalsTab() {
   const [numbers, setNumbers] = useState<Readonly<Record<string, string>>>({});
 
   const all = originals.data?.items ?? [];
-  const listed = show === "all" ? all : all.filter(isFresh);
+  // 过滤结果记住引用, 否则每敲一个字都重排整张表
+  const found = originals.data?.items;
+  const kept = useMemo(
+    () => (show === "all" ? (found ?? []) : (found ?? []).filter(isFresh)),
+    [found, show],
+  );
+  const listed = useSortedRows(kept, SORT_BY, sort.sortBy, sort.order);
   const pages = Math.max(1, Math.ceil(listed.length / PAGE_SIZE));
   const at = Math.min(page, pages);
   const items = listed.slice((at - 1) * PAGE_SIZE, at * PAGE_SIZE);
@@ -201,11 +239,16 @@ export function TranscodeOriginalsTab() {
                       }
                     />
                   </Table.Th>
-                  <Table.Th>{t("originals.file")}</Table.Th>
-                  <Table.Th>{t("originals.number")}</Table.Th>
-                  <Table.Th ta="right">{t("originals.size")}</Table.Th>
-                  <Table.Th ta="right">{t("originals.librarySize")}</Table.Th>
-                  <Table.Th miw={130}>{t("table.status")}</Table.Th>
+                  <SortableTh field="name" label={t("originals.file")} {...sort} />
+                  <SortableTh field="number" label={t("originals.number")} {...sort} />
+                  <SortableTh field="size" label={t("originals.size")} {...sort} ta="right" />
+                  <SortableTh
+                    field="library_size"
+                    label={t("originals.librarySize")}
+                    {...sort}
+                    ta="right"
+                  />
+                  <SortableTh field="status" label={t("table.status")} {...sort} miw={130} />
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>

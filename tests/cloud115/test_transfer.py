@@ -195,7 +195,7 @@ async def test_download_opens_link_no_more_than_allowed(
 
 
 async def test_download_waiting_for_its_own_link_leaves_slots_to_others(bench: Bench, tmp_path: Path) -> None:
-    bench.fake.link_query, bench.fake.open_limit, bench.fake.delay_s = "?c=1", 1, 0.03
+    bench.fake.link_query, bench.fake.open_limit, bench.fake.delay_s = "?c=1", 1, 0.2
     slots = Slots(3)
     await run_together(bench.download(tmp_path / f"{name}.rar", slots=slots).run() for name in "甲乙丙")
     assert bench.fake.most_active == 3 and bench.fake.refused == 0

@@ -14,7 +14,7 @@ from .models import (
     DataUsageResponse,
     DataUsageType,
 )
-from .scan import scan_data_usage
+from .scan import forget_scans, scan_data_usage, shared_data_usage
 
 __all__ = [
     "DataClearRequest",
@@ -29,5 +29,7 @@ __all__ = [
     "DataUsageResponse",
     "DataUsageType",
     "clear_data_usage",
+    "forget_scans",
     "scan_data_usage",
+    "shared_data_usage",
 ]

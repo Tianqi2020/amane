@@ -29,6 +29,7 @@ __all__ = [
     "cid_number",
     "fill_gaps",
     "group_same_work",
+    "has_japanese",
     "is_variant_listing",
     "listed_number",
     "merge_columns",
@@ -162,7 +163,8 @@ def pick_primary(items: Sequence[tuple[str, str | None]], members: Sequence[int]
     return min(members, key=rank)
 
 
-def _has_japanese(title: str) -> bool:
+def has_japanese(title: str) -> bool:
+    """标题里有假名或汉字 (纯汉字的原题也算); 括号标注里的不算."""
     return _JAPANESE.search(_TITLE_MARKS.sub("", title)) is not None
 
 
@@ -172,7 +174,7 @@ def preferred_title(primary: str | None, other: str | None) -> str | None:
     只有括号标注里有日文的不算 (罗马字片名加上「（ブルーレイディスク）」不比原片名更好)."""
     if not primary:
         return other or primary
-    if other and not _has_japanese(primary) and _has_japanese(other):
+    if other and not has_japanese(primary) and has_japanese(other):
         return other
     return primary
 

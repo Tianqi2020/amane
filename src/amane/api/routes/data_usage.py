@@ -12,7 +12,7 @@ from ...app.data_usage import (
     DataUsageRefusal,
     DataUsageResponse,
     clear_data_usage,
-    scan_data_usage,
+    shared_data_usage,
 )
 from ..deps import RuntimeDep
 
@@ -29,7 +29,7 @@ async def get_data_usage(
     ] = False,
 ) -> DataUsageResponse:
     """数据目录与日志目录总是统计; 媒体库按需统计."""
-    return await scan_data_usage(runtime, include_libraries=include_libraries)
+    return await shared_data_usage(runtime, include_libraries=include_libraries)
 
 
 @router.post("/clear")

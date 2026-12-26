@@ -3,17 +3,29 @@ import { Center, Loader } from "@mantine/core";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { transcodeJobsOptions } from "@/client/@tanstack/react-query.gen";
-import type { TranscodeItem, TranscodeJobsData, TranscodeStatusResponse } from "@/client/types.gen";
+import type {
+  TranscodeItem,
+  TranscodeJobsData,
+  TranscodeSortField,
+  TranscodeStatusResponse,
+} from "@/client/types.gen";
 import { QueryError } from "@/components/common/query-error";
 import { EmptyState } from "@/components/common/empty-state";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SelectionBar } from "@/components/common/selection-bar";
-import { useUrlPage } from "@/lib/url-state";
+import { useUrlPage, useUrlSort } from "@/lib/url-state";
 import { JobTable } from "./job-table";
 import { transcodePoll } from "./use-transcode";
 
 const PAGE_SIZE = 50;
 const NOTHING: ReadonlySet<number> = new Set();
+const SORT_FIELDS = [
+  "number",
+  "status",
+  "source_size",
+  "output_size",
+  "verdict",
+] as const satisfies readonly TranscodeSortField[];
 
 export function JobList({
   status,
@@ -24,7 +36,7 @@ export function JobList({
   renderActions,
 }: {
   status: TranscodeStatusResponse;
-  query: Omit<NonNullable<TranscodeJobsData["query"]>, "limit" | "offset">;
+  query: Omit<NonNullable<TranscodeJobsData["query"]>, "limit" | "offset" | "sort" | "order">;
   filtered?: boolean;
   onClearFilters?: () => void;
   empty: string;
@@ -32,13 +44,20 @@ export function JobList({
   renderActions: (picked: TranscodeItem[]) => ReactNode;
 }) {
   const [page, setPage] = useUrlPage();
+  const sort = useUrlSort(SORT_FIELDS);
   // 勾选只对当时看着的那一页有效
-  const shown = JSON.stringify([page, query]);
+  const shown = JSON.stringify([page, query, sort.sortBy, sort.order]);
   const [selection, setSelection] = useState({ shown, ids: NOTHING });
   const chosen = selection.shown === shown ? selection.ids : NOTHING;
   const jobs = useQuery({
     ...transcodeJobsOptions({
-      query: { ...query, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE },
+      query: {
+        ...query,
+        sort: sort.sortBy,
+        order: sort.order,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      },
     }),
     placeholderData: keepPreviousData,
     refetchInterval: transcodePoll(status),
@@ -70,6 +89,7 @@ export function JobList({
       <JobTable
         items={items}
         status={status}
+        sort={sort}
         chosen={chosen}
         onChoose={(ids) => setSelection({ shown, ids })}
       />

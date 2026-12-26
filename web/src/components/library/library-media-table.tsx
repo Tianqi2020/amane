@@ -68,6 +68,7 @@ import { RestoreNfoDialog } from "./restore-nfo-dialog";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
+import { localDate } from "@/lib/local-date";
 import { notificationColor } from "@/lib/ui-colors";
 import { confirm } from "@/lib/confirm";
 import { confirmOrganize } from "./confirm-organize"; // (fork)
@@ -950,7 +951,7 @@ export function LibraryMediaTable({
                 </Table.Td>
                 <Table.Td style={CELL_OVERFLOW} visibleFrom={COLUMN_VISIBLE_FROM.updated_at}>
                   <Text size="sm" truncate>
-                    {item.updated_at ? item.updated_at.slice(0, 10) : "—"}
+                    {item.updated_at ? localDate(item.updated_at) : "—"}
                   </Text>
                 </Table.Td>
                 <Table.Td>

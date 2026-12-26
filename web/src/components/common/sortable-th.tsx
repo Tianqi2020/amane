@@ -22,6 +22,8 @@ interface SortableThProps<T extends string> {
   order: "asc" | "desc" | undefined;
   onSort: (field: T) => void;
   w?: number | string;
+  /** (fork) 列的最小宽度. */
+  miw?: number | string;
   /** (fork) 数值列右对齐, 与单元格一致. */
   ta?: "left" | "right";
   /** 列宽拖拽柄; 传入后 th 相对定位并渲染右侧把手. */
@@ -59,6 +61,7 @@ export function SortableTh<T extends string>({
   order,
   onSort,
   w,
+  miw,
   ta,
   resizeHandle,
   visibleFrom,
@@ -69,6 +72,7 @@ export function SortableTh<T extends string>({
   return (
     <Table.Th
       w={w}
+      miw={miw}
       ta={ta}
       visibleFrom={visibleFrom}
       pos={resizeHandle ? "relative" : undefined}

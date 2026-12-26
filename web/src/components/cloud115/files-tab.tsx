@@ -29,7 +29,7 @@ import {
   cloud115FilesOptions,
   cloud115SourcesOptions,
 } from "@/client/@tanstack/react-query.gen";
-import type { Cloud115FileItem } from "@/client/types.gen";
+import type { Cloud115FileItem, Cloud115FileSortField } from "@/client/types.gen";
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
@@ -37,17 +37,25 @@ import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { OriginLink } from "@/components/common/origin-link";
+import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { CLOUD115_CATEGORIES } from "@/lib/exhaustive-maps";
 import { toneColor } from "@/lib/ui-colors";
-import { useRawSearchValue, useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
+import {
+  useRawSearchValue,
+  useSearchUpdater,
+  useUrlEnum,
+  useUrlPage,
+  useUrlSort,
+} from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { TRUST_TONE, useVideoInfo } from "./format";
 import { QueryError } from "@/components/common/query-error";
 import { useRefreshCloud115 } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
+const SORT_FIELDS = ["name", "number", "size"] as const satisfies readonly Cloud115FileSortField[];
 
 /** 「番号」筛选: 全部 / 没认出番号的视频 / 标了「不整理」的. */
 export const CLOUD115_FILE_STATES = ["all", "unrecognized", "held"] as const;
@@ -63,6 +71,7 @@ export function Cloud115FilesTab() {
   const category = CLOUD115_CATEGORIES.find((item) => item === rawCategory);
   const [search] = useDebouncedValue(text.trim(), 300);
   const [claiming, setClaiming] = useState<Cloud115FileItem | null>(null);
+  const sort = useUrlSort(SORT_FIELDS);
 
   const query = useQuery({
     ...cloud115FilesOptions({
@@ -71,6 +80,8 @@ export function Cloud115FilesTab() {
         text: search || undefined,
         unrecognized: state === "unrecognized",
         held: state === "held" ? true : undefined,
+        sort: sort.sortBy,
+        order: sort.order,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       },
@@ -163,9 +174,9 @@ export function Cloud115FilesTab() {
             <Table verticalSpacing="xs">
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>{t("files.name")}</Table.Th>
-                  <Table.Th>{t("files.number")}</Table.Th>
-                  <Table.Th ta="right">{t("files.size")}</Table.Th>
+                  <SortableTh field="name" label={t("files.name")} {...sort} />
+                  <SortableTh field="number" label={t("files.number")} {...sort} />
+                  <SortableTh field="size" label={t("files.size")} {...sort} ta="right" />
                   <Table.Th />
                 </Table.Tr>
               </Table.Thead>

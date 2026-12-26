@@ -160,6 +160,7 @@ if TYPE_CHECKING:
     from ..scheduler.feeds import FeedService
     from ..scheduler.service import WatcherService
     from ..transcode.service import TranscodeService
+    from .data_usage.scan import SharedScan
     from .proxy_failure_cache import ProxyFailureCache
 
 logger = structlog.get_logger()
@@ -552,6 +553,8 @@ class AppRuntime:
     playback_state: PlaybackState = field(default_factory=PlaybackState)
     library_locks: LibraryTaskLocks = field(default_factory=LibraryTaskLocks)
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
+    data_usage_scans: dict[bool, SharedScan] = field(default_factory=dict, repr=False)
+    """(fork) 数据管理页进行中的扫描, 键是 ``include_libraries`` (``app/data_usage/scan.py::shared_data_usage``)."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
     """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None
@@ -708,6 +711,7 @@ class AppRuntime:
                 lambda: self.config.hot,
                 lambda: self.worker.is_paused,
                 get_sessions=lambda: self.sessions,
+                challenge_ready=lambda site: not (self.browser is not None and self.browser.paused(site)),  # (fork)
             )
         self.rescue_backoff.start()
 
@@ -1278,6 +1282,9 @@ def build_handlers(
     # 裁决与分类查重共用一个 CLI 客户端: 信号量 (cli_max_concurrency) 与限额冷却都按整个应用算.
     nfo = hot.nfo_import
     cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
+    series_kinds = SeriesKindClassifier(
+        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
+    )  # (fork) 系列刷新与补日文标题共用
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
         TaskType.REFRESH: RefreshHandler(
             repo,
@@ -1393,10 +1400,7 @@ def build_handlers(
                     factory, hot_source.hot if hot_source is not None else lambda: hot, web_client
                 ),
             ),
-            SeriesKindClassifier(
-                repo,
-                build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
-            ),
+            series_kinds,
             pacing=lambda: (hot_source.hot() if hot_source is not None else hot).series_catalog,  # (fork)
         ),
         TaskType.FACET_DEDUP: FacetDedupHandler(
@@ -1425,6 +1429,7 @@ def build_handlers(
             raw_page_store=raw_page_store,
             hot_source=hot_source,
             resource_store=resource_store,
+            classifier=series_kinds,
         ),
         TaskType.REVIEW_REJUDGE: ReviewRejudgeHandler(  # (fork)
             repo, hot, hot_source=hot_source, resource_store=resource_store
