@@ -106,7 +106,7 @@ from ..aggregate.unmask import (
 )
 from ..aggregate.unmask_llm import UnmaskAsker, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
-from ..aggregate.unmask_word import apply_word_decisions
+from ..aggregate.unmask_word import apply_word_decisions, keep_filled
 from ..compilation.covers import defer_offer, stored_covers  # (fork)
 from ..compilation.service import apply_compilation_tag  # (fork)
 from ..config import NfoConfig
@@ -1147,6 +1147,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if scope.reads_text:  # (fork) 只重做图片时文本字段不动, 还原打码字词与它的记录都不碰
             unmasked = self._unmask(result, start_hot, text_decisions)
             unmasked = await self._word_unmask(result, unmasked)  # (fork) 全库同一打码的人工判定
+            unmasked = await self._keep_filled(result, unmasked, prior.id if prior is not None else None)
             unmasked = self._swap_masked_sources(
                 result,
                 unmasked,
@@ -2649,6 +2650,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if not any(record.pending for record in unmasked):
             return unmasked
         done = apply_word_decisions(unmasked, await self._repo.list_unmask_word_decisions())
+        for before, after in zip(unmasked, done, strict=True):
+            if after.restored != before.restored:
+                set_field_value(result.metadata, after.field, after.restored)
+        return done
+
+    async def _keep_filled(
+        self, result: AggregateResult, unmasked: list[FieldUnmask], metadata_id: int | None
+    ) -> list[FieldUnmask]:
+        """(fork) 库里已经填好的处不因规则改了退回打码 (见 ``unmask_word.keep_filled``), 本次取值同步改."""
+        if not unmasked:
+            return unmasked
+        words = await self._repo.list_unmask_word_decisions()
+        done = keep_filled(unmasked, await self._prior_unmask(metadata_id), words)
         for before, after in zip(unmasked, done, strict=True):
             if after.restored != before.restored:
                 set_field_value(result.metadata, after.field, after.restored)
