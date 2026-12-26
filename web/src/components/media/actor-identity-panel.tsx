@@ -1,4 +1,4 @@
-import { Badge, Button, Group, Stack, Text } from "@mantine/core";
+import { Badge, Button, Group, Stack, Text, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -24,7 +24,7 @@ const SOURCE_FIELD = "source:";
  * 以后不再撤它的内容, 并还原此前被撤的); 已采信的站可取消采信. 站名可点开该站页面核对. 没有需要关注的记录时不显示.
  */
 export function ActorIdentityPanel({ actorId }: { actorId: number }) {
-  const { t } = useTranslation("metadata");
+  const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
   const { data } = useQuery(getActorIdentityOptions({ path: { actor_id: actorId } }));
   const trustedQuery = useQuery(listTrustedSitesOptions({ path: { actor_id: actorId } }));
@@ -140,29 +140,33 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
               {record.reason ? ` · ${record.reason}` : ""}
             </Text>
             {review == null || record.status === "foreign" ? null : (
-              <Button
-                size="compact-xs"
-                variant="light"
-                loading={adopt.isPending && adopt.variables?.path.review_id === review.id}
-                onClick={() => {
-                  adopt.mutate({ path: { review_id: review.id } });
-                }}
-              >
-                {t("actors.identity.isHer")}
-              </Button>
+              <Tooltip label={t("common:actorIdentity.isHerHint")}>
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  loading={adopt.isPending && adopt.variables?.path.review_id === review.id}
+                  onClick={() => {
+                    adopt.mutate({ path: { review_id: review.id } });
+                  }}
+                >
+                  {t("common:actorIdentity.isHer")}
+                </Button>
+              </Tooltip>
             )}
             {review?.status === "resolved" && <RejudgeNote kind="actor_field" rowId={review.id} />}
             {trusted.includes(record.site) ? null : (
-              <Button
-                size="compact-xs"
-                variant="light"
-                loading={trust.isPending && trust.variables?.body?.site === record.site}
-                onClick={() => {
-                  trust.mutate({ path: { actor_id: actorId }, body: { site: record.site } });
-                }}
-              >
-                {t("actors.identity.trust")}
-              </Button>
+              <Tooltip label={t("common:actorIdentity.trustHint")}>
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  loading={trust.isPending && trust.variables?.body?.site === record.site}
+                  onClick={() => {
+                    trust.mutate({ path: { actor_id: actorId }, body: { site: record.site } });
+                  }}
+                >
+                  {t("actors.identity.trust")}
+                </Button>
+              </Tooltip>
             )}
           </Group>
         );

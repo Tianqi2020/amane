@@ -859,7 +859,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             recent = sorted(kept, key=lambda row: row[3] or "", reverse=True)
             cast_hits = await self._film_cast_hits(
-                session, actor_id, [(int(row[0]), str(row[1])) for row in recent if row[0] is not None]
+                session, actor_id, [(int(row[0] or 0), str(row[1])) for row in recent if row[0] is not None]
             )
             shared = await self._films_with_other_actresses(session, actor_id)
         refs = build_film_refs(
@@ -1231,6 +1231,18 @@ class FacetsRepoMixin(RepositoryMixinBase):
             else:
                 stmt = stmt.order_by(asc(col(Actor.id)))
             return list((await session.exec(stmt.offset(offset).limit(limit))).all())
+
+    async def actor_image_rows(self, after_id: int, limit: int) -> list[tuple[int, str, Any]]:
+        """(fork) 按 id 分批: ``(id, 名字, 图片网址)``."""
+        stmt = (
+            select(col(Actor.id), col(Actor.name), col(Actor.image_urls))
+            .where(col(Actor.id) > after_id)
+            .order_by(col(Actor.id))
+            .limit(limit)
+        )
+        async with self._session() as session:
+            rows = (await (await session.connection()).execute(stmt)).all()
+            return [(int(row[0] or 0), row[1], row[2]) for row in rows]
 
     async def browse_actors(
         self, params: ActorBrowseParams, *, id_subquery_sql: str | None = None

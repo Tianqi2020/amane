@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -125,8 +126,17 @@ class JobBench:
                 row = await self.repo.cloud115_job(job.id)
                 assert row is not None
                 if row.status not in _LIVE or paused:
+                    if paused and row.status in _LIVE:
+                        logging.getLogger(__name__).warning(
+                            "cloud115 transfers paused: %s", await self.why()
+                        )  # 失败时看得出为什么停
                     return row
                 await asyncio.sleep(0.01)
+
+    async def why(self) -> str:
+        """传输服务停没停、为什么停 (放进断言信息)."""
+        state = await self.repo.cloud115_job_state()
+        return f"paused={state.paused} stopped={state.stopped} error={state.error}"
 
     async def packs(self, number: str) -> dict[str, DiscardPack]:
         rows = [row for row in await self.repo.list_discard_packs() if match_key(row.number) == match_key(number)]

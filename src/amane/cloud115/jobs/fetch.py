@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import threading
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from ...db.cloud115_models import Cloud115JobProblem, Cloud115OriginalProblem, Cloud115OriginalStatus
@@ -22,16 +22,16 @@ from ..repack.fetching import download_parts, open_parts
 from ..repack.inspect import OriginalTrouble, check_numbers
 from ..repack.originals import Cloud115Packing
 from .copies import chosen_copies, cloud_copies
-from .local import all_there, check_room, film_files, film_folder, place, targets_of
+from .local import Placed, all_there, check_room, film_files, film_folder, place, targets_of
 from .records import JobFile, JobTrouble, JobWaits, ensure_free, plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from ...db.cloud115_models import Cloud115Job
+    from ..classify import Classifier
     from .copies import CloudCopy
-    from .local import Placed
-    from .records import CloudFile, JobContext
+    from .records import CloudFile, JobContext, JobPlan
 
 _GB = 1024**3
 _REPACKING_AGAIN_MIN = 10
@@ -75,6 +75,10 @@ async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
     if placed := plan_of(job).files:
         if await asyncio.to_thread(all_there, placed):  # 上次放完了, 没来得及记完成
             return
+        # (fork) 来源都还在就只补放剩下的, 不重新下
+        if rest := await asyncio.to_thread(_left, plan_of(job), root, ctx.work, ctx.classifier):
+            await _place(ctx, *rest)
+            return
         await asyncio.to_thread(shutil.rmtree, ctx.work, ignore_errors=True)  # 只放了一部分: 剩下的不全, 重新下
     copies = await _choose(job, ctx)
     size = sum(copy.size for copy in copies)
@@ -93,9 +97,34 @@ async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
         targets = targets_of(files, film_folder(root, job.number, job.variant))
         await _note(job, ctx, copies, files, targets)  # 放完再记的话, 中间断了就不知道放过哪些
         await ensure_free(ctx.repo, job.number)
-        cancel = threading.Event()
-        async with ctx.disk:
-            await in_thread(cancel, place, files, targets, cancel=cancel)
+        await _place(ctx, files, targets)
+
+
+async def _place(ctx: JobContext, files: Sequence[Placed], targets: Sequence[Path]) -> None:
+    cancel = threading.Event()
+    async with ctx.disk:
+        await in_thread(cancel, place, files, targets, cancel=cancel)
+
+
+def _left(plan: JobPlan, root: Path, work: Path, classifier: Classifier) -> tuple[list[Placed], list[Path]] | None:
+    """(fork) (同步) 上次放到一半: 每个文件不是已经在目标位置, 就是来源还在临时文件夹里时, 返回要放的; 否则空.
+
+    目标位置上的内容由 ``place`` 核对, 不一样的不覆盖.
+    """
+    if len(plan.staged) != len(plan.files):
+        return None
+    files: list[Placed] = []
+    targets: list[Path] = []
+    for item, staged in zip(plan.files, plan.staged, strict=True):
+        source, target = Path(staged), Path(item.local_path or "")
+        if not (target.is_relative_to(root) and source.is_relative_to(work)):
+            return None
+        if not target.exists() and not (source.is_file() and source.stat().st_size == item.size):
+            return None
+        category = classifier.classify(target.name, item.size, is_dir=False)
+        files.append(Placed(source, PurePosixPath(target.name), category, item.size, item.sha1 or ""))
+        targets.append(target)
+    return files, targets
 
 
 async def _note(
@@ -109,6 +138,7 @@ async def _note(
                 JobFile(name=target.name, size=item.size, sha1=item.sha1, local_path=str(target))
                 for item, target in zip(files, targets, strict=True)
             ],
+            "staged": [str(item.source) for item in files],  # (fork)
             "version": first.version.name if first.version is not None else None,
             "transcoded": first.transcoded,
             "generation": first.generation,

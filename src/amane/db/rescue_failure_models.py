@@ -35,7 +35,8 @@ class RescueFailure(SQLModel, table=True):
     """失败原因 (``FailureReason`` 的值, 或 ``cooldown`` / ``fetch_timeout`` / ``queue_timeout``); 取不到时为空."""
     http_status: int | None = None
     wanted: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
-    """失败时这个站打算补的字段 (影片当时为空、该站又允许补的); 自动补抓只在其中仍有空的字段时才排."""
+    """失败时这个站打算补的字段 (影片当时为空、该站又允许补的); 自动补抓只在其中仍有空的字段时才排. 另有记号值, 没答复前一直算还缺: ``incomplete`` (存档兜底没做完)、
+    ``named`` (任务点名问的, 补抓时照样点名)."""
     costar_only: bool = False
     """只因共演缺口请求的 (没有空字段要补): 自动补抓只在影片还有待审共演时才排."""
     task_id: int | None = None

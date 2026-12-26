@@ -3,7 +3,7 @@
   "searchPlaceholder": "Search by path or number...",
   "deleteLibrary": {
     "confirmTitle": "Delete Library",
-    "confirmDescEmpty": "This deletes the library \"{{name}}\". You can restore it under Data › Change history",
+    "confirmDescEmpty": "This deletes the library \"{{name}}\". You can restore it under Logs & data › Change history",
     "tooltip": "Delete this library",
     "autoOrganizeDisabled": "Auto-organize turned off for libraries whose organize target was deleted: {{names}}",
     "seriesCheckDisabled": "Series check set to \"none\" for libraries whose misfit target was deleted: {{names}}"
@@ -15,7 +15,7 @@
       "records": "Invalid records",
       "files": "Invalid files and leftover folders"
     },
-    "toTrash": "Old images and files left after organizing are in Data › Recycle bin"
+    "toTrash": "Old images and files left after organizing are in Logs & data › Recycle bin"
   },
   "actionGroups": {
     "menuLabel": "More actions",

@@ -270,6 +270,7 @@ async def list_task_group_tasks(
     ] = "films",
     translation_failed: Annotated[bool, Query(description="只列翻译失败 (影片仍是原文) 的刮削任务")] = False,
     rescue_failed: Annotated[bool, Query(description="(fork) 只列记过未解决的兜底站失败的任务")] = False,
+    has_warnings: Annotated[bool, Query(description="(fork) 只列做完但有问题的任务")] = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> TaskGroupTaskListResponse:
@@ -282,6 +283,7 @@ async def list_task_group_tasks(
         films_only=view == "films",
         translation_failed=translation_failed,
         rescue_failed=rescue_failed,  # (fork)
+        has_warnings=has_warnings,  # (fork)
         limit=limit,
         offset=offset,
     )

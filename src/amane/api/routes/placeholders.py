@@ -4,6 +4,7 @@ import structlog
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ValidationError
 
+from ...media.image_upkeep import _held  # (fork)
 from ...media.placeholder_auto import AutoReport, auto_adjudicate, undo_rule
 from ...media.placeholder_scan import RowInfo, ScanHit, ScanReport, Usage, scan_stored_resources
 from ...media.placeholders import size_policy_from_config
@@ -103,12 +104,14 @@ async def scan_placeholders(
         # (fork) 自动校准图源 / 同片别站比封面 / 同一网址多个番号共用 (``media/placeholder_auto.py``), 设置 scraping.placeholder_auto
         await auto_adjudicate(runtime.resource_store, repo, rows, usages, found, auto, policy=policy, apply=req.mark)
 
+    _, held = await _held(repo)  # (fork) 暂停处理的片引用的图不判、不打标记、不打开
     report = await scan_stored_resources(
         runtime.resource_store,
         repo,
         policy=policy,
         mark=req.mark,
         augment=augment if config.hot.scraping.placeholder_auto else None,
+        skip=held,
     )
     return PlaceholderScanResponse(
         scanned=report.scanned,

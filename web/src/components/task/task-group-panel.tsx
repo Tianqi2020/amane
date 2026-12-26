@@ -14,6 +14,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import {
   IconChevronRight,
+  IconAlertTriangle,
   IconLanguageOff,
   IconPlayerStop,
   IconPlugConnectedX,
@@ -104,9 +105,15 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   const [view, setView] = useLocalEnumPref("tasks.group.view", TASK_VIEWS, "films");
   const [translationFailedOnly, setTranslationFailedOnly] = useState(false);
   const [rescueFailedOnly, setRescueFailedOnly] = useState(false);
+  const [warningsOnly, setWarningsOnly] = useState(false); // (fork)
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [focusId, setFocusId] = useState<number | null>(null);
   const films = useFilmSelection(); // (fork) 逐部勾选取消
+  /** (fork) 换筛选或视图: 回第一页并清空勾选, 否则看不见的行也会被「取消所选」取消. */
+  const resetList = () => {
+    setPage(1);
+    films.setSelected(new Set());
+  };
   const { data, isLoading } = useQuery(
     listTaskGroupTasksOptions({
       path: { group_id: group.id },
@@ -114,6 +121,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
         view,
         translation_failed: translationFailedOnly || undefined,
         rescue_failed: rescueFailedOnly || undefined,
+        has_warnings: warningsOnly || undefined, // (fork)
         limit: TASK_PAGE_SIZE,
         offset: (page - 1) * TASK_PAGE_SIZE,
       },
@@ -225,7 +233,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
           getLabel={(v) => (v === "all" ? t("groups.view.all") : t("groups.view.films"))}
           onChange={(v) => {
             setView(v);
-            setPage(1);
+            resetList();
           }}
         />
         {((group.translation_failed ?? 0) > 0 || translationFailedOnly) && (
@@ -234,7 +242,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             icon={<IconLanguageOff size={14} />}
             onToggle={() => {
               setTranslationFailedOnly(!translationFailedOnly);
-              setPage(1);
+              resetList();
             }}
           >
             {t("translationFailed.filter")}
@@ -246,12 +254,23 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             icon={<IconPlugConnectedX size={14} />}
             onToggle={() => {
               setRescueFailedOnly(!rescueFailedOnly);
-              setPage(1);
+              resetList();
             }}
           >
             {t("rescueFailed.filter")}
           </FilterToggleButton>
         )}
+        {/* (fork) 分组没带问题计数, 开关常显 */}
+        <FilterToggleButton
+          active={warningsOnly}
+          icon={<IconAlertTriangle size={14} />}
+          onToggle={() => {
+            setWarningsOnly(!warningsOnly);
+            resetList();
+          }}
+        >
+          {t("warnings.filter")}
+        </FilterToggleButton>
         {(group.translation_failed ?? 0) > 0 && (
           <Button
             size="xs"

@@ -119,7 +119,19 @@ def report_missing(number: str, found: Sequence[Missing]) -> None:
 
 def images_retry(payload: ScrapePayload, found: Sequence[Missing]) -> RetryPlan | None:
     """只重做图片的办法 (条目已经写好: 不挂文件、不整理). 离线重算和缺项补问不排."""
-    if not found or payload.offline or payload.backfill:
+    if not found:
+        return None
+    return images_redo(
+        payload,
+        "; ".join(f"{_STEPS[i.kind]} ({i.text()})" for i in found),
+        len(found),
+        network=any(i.transient for i in found),
+    )
+
+
+def images_redo(payload: ScrapePayload, reason: str, items: int, *, network: bool = True) -> RetryPlan | None:
+    """``network`` 为真时任务执行器按 ``transient.RETRY_DELAYS_S`` 自动排 (次数有限、间隔递增), 否则只给手动的「重做失败项」."""
+    if payload.offline or payload.backfill:
         return None
     again = payload.model_copy(
         update={
@@ -132,9 +144,4 @@ def images_retry(payload: ScrapePayload, found: Sequence[Missing]) -> RetryPlan 
             "no_organize": True,
         }
     )
-    return RetryPlan(
-        "; ".join(f"{_STEPS[i.kind]} ({i.text()})" for i in found),
-        again.model_dump(mode="json"),
-        len(found),
-        network=any(i.transient for i in found),
-    )
+    return RetryPlan(reason, again.model_dump(mode="json"), items, network=network)

@@ -160,7 +160,7 @@ class WaitTimeout(AssertionError):
 def wait_for[T](
     fn: Callable[[], T],
     *,
-    timeout: float = 3.0,
+    timeout: float = LOAD_TOLERANT_TIMEOUT,
     interval: float = 0.1,
     duration: float = 0.0,
     ignore: tuple = (AssertionError,),
@@ -207,7 +207,7 @@ def wait_for[T](
 async def await_for[T](
     fn: Callable[[], Awaitable[T]],
     *,
-    timeout=5.0,
+    timeout=LOAD_TOLERANT_TIMEOUT,
     interval=0.1,
     duration: float = 0.0,
     ignore=(AssertionError,),

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -17,6 +18,8 @@ from amane.net.errors import FailureReason, SourceError
 from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
 
+from .test_marrion_pages import marrion_page, unfinished_page
+
 FIXTURES = Path(__file__).parent / "fixtures"
 WILL_URL = "https://s1s1s1.com/works/detail/tsta123"
 KMP_URL = "https://www.km-produce.com/works/tstk-123"
@@ -30,8 +33,22 @@ def _kmp_page() -> str:
     return (FIXTURES / "wayback_kmp_work_min.html").read_text(encoding="utf-8")
 
 
-def _snapshot(timestamp: str = "20230101000000") -> dict:
-    return {"archived_snapshots": {"closest": {"available": True, "status": "200", "timestamp": timestamp}}}
+def _web(page: bytes = b"", cdx: list[str] | None = None) -> AsyncMock:
+    """CDX 查询答一行 (``cdx`` 给出每次查询的应答), 其余网址答 ``page``."""
+    answers = None if cdx is None else iter(cdx)
+    web = AsyncMock()
+
+    async def get_bytes(url: str, **_: object) -> bytes:
+        if url.startswith(archive.CDX_ENDPOINT):
+            return (_row("20230101000000") if answers is None else next(answers)).encode()
+        return page
+
+    web.get_bytes.side_effect = get_bytes
+    return web
+
+
+def _row(timestamp: str) -> str:
+    return f"{timestamp} 200 20000\n"
 
 
 def _crawler(web: AsyncMock, config: SiteConfig | None = None) -> WaybackOfficialCrawler:
@@ -122,9 +139,7 @@ class TestRouting:
 class TestFetch:
     @pytest.mark.asyncio
     async def test_will_page_one_lookup_one_fetch(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = _will_page().encode()
+        web = _web(_will_page().encode())
         meta = await _crawler(web).fetch(
             SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
         )
@@ -137,7 +152,7 @@ class TestFetch:
         assert meta.plot == "テスト用のあらすじ一行目。\nテスト用のあらすじ二行目。"
         assert meta.thumb_urls == ["https://cdn.example.invalid/image/tst/cover.jpeg"]
         assert len(meta.extrafanart) == 2
-        assert web.get_json.await_count == 1 and web.get_bytes.await_count == 1
+        assert web.get_bytes.await_count == 2  # 一次查询 + 一次取页
         assert web.get_bytes.call_args.args[0] == f"https://web.archive.org/web/20230101000000id_/{WILL_URL}"
         assert meta.source_url == f"https://web.archive.org/web/20230101000000/{WILL_URL}"
         assert meta.archive is not None
@@ -146,9 +161,7 @@ class TestFetch:
 
     @pytest.mark.asyncio
     async def test_kmp_page(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = _kmp_page().encode()
+        web = _web(_kmp_page().encode())
         crawler = _crawler(web, SiteConfig(extra_number_prefixes=["TSTK"]))
         meta = await crawler.fetch(SearchQuery("TSTK-123"))
         assert meta is not None and meta.number == "TSTK-123"
@@ -157,9 +170,7 @@ class TestFetch:
 
     @pytest.mark.asyncio
     async def test_wrong_product_number_on_the_page_is_rejected(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = _will_page().replace("TSTA123", "TSTA999").encode()
+        web = _web(_will_page().replace("TSTA123", "TSTA999").encode())
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(
                 SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
@@ -168,31 +179,49 @@ class TestFetch:
 
     @pytest.mark.asyncio
     async def test_soft_404_page_is_rejected(self) -> None:
-        web = AsyncMock()
-        web.get_json.return_value = _snapshot()
-        web.get_bytes.return_value = b"<html><head><title>404 | official</title></head><body>not found</body></html>"
+        web = _web(b"<html><head><title>404 | official</title></head><body>not found</body></html>")
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(SearchQuery("SSIS-007"))
         assert info.value.reason is FailureReason.NOT_FOUND
 
     @pytest.mark.asyncio
-    async def test_no_snapshot_means_no_page_request(self) -> None:
+    async def test_newer_404_captures_do_not_hide_an_older_good_page(self) -> None:
+        gone = b"<html><head><title>404 | official</title></head><body>not found</body></html>"
         web = AsyncMock()
-        web.get_json.return_value = {"archived_snapshots": {}}
+        cdx = "".join(_row(f"20{year}0101000000") for year in (19, 24, 25))
+        web.get_bytes.side_effect = [cdx.encode(), gone, gone, _will_page().encode()]
+        meta = await _crawler(web).fetch(
+            SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
+        )
+        assert meta is not None and meta.source_url == f"https://web.archive.org/web/20190101000000/{WILL_URL}"
+        assert web.get_bytes.await_count == 4
+
+    @pytest.mark.asyncio
+    async def test_snapshot_tries_are_capped(self) -> None:
+        web = AsyncMock()
+        cdx = "".join(_row(f"20{year}0101000000") for year in range(15, 25))
+        web.get_bytes.side_effect = [cdx.encode(), *([b"<html></html>"] * 10)]
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(
+                SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
+            )
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert web.get_bytes.await_count == 1 + 4
+
+    @pytest.mark.asyncio
+    async def test_no_snapshot_means_no_page_request(self) -> None:
+        web = _web(cdx=[""])
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(SearchQuery("SSIS-007"))
         assert info.value.reason is FailureReason.NOT_FOUND
-        assert web.get_json.await_count == 1
-        web.get_bytes.assert_not_awaited()
+        assert web.get_bytes.await_count == 1  # 只有查询, 没有取页
 
 
 @pytest.mark.asyncio
 async def test_m3_archived_official_page_is_captured() -> None:
     from amane.crawlers.http import collect_details
 
-    web = AsyncMock()
-    web.get_json.return_value = _snapshot()
-    web.get_bytes.return_value = _will_page().encode()
+    web = _web(_will_page().encode())
     with collect_details() as capture:
         meta = await _crawler(web).fetch(
             SearchQuery("TSTA-123", partial_result=AggregatedMetadata(number="TSTA-123", studio="S1"))
@@ -200,3 +229,127 @@ async def test_m3_archived_official_page_is_captured() -> None:
     assert meta is not None
     assert [p.url for p in capture.pages] == [f"https://web.archive.org/web/20230101000000id_/{WILL_URL}"]
     assert capture.pages[0].body == _will_page().encode()
+
+
+MARRION_PAGE_URL = "http://marrion-av.com:80/products/mcp/mmus001/index.html"
+UNFINISHED_PAGE_URL = "https://unfinished-av.com/products/urkk_113.html"
+
+
+def _cdx_line(timestamp: str, original: str) -> str:
+    return f"{timestamp} 200 5000 {original}\n"
+
+
+def _routed_web(cdx: dict[str, str], page: bytes) -> tuple[AsyncMock, list[str]]:
+    """CDX 查询按 ``url`` 参数应答 (没登记的目录答空), 其余网址答 ``page``; 返回请求过的 CDX ``url`` 与取页地址."""
+    web = AsyncMock()
+    requested: list[str] = []
+
+    async def get_bytes(url: str, **_: object) -> bytes:
+        if not url.startswith(archive.CDX_ENDPOINT):
+            requested.append(url)
+            return page
+        params = parse_qs(urlsplit(url).query)
+        requested.append(params["url"][0])
+        return cdx.get(params["url"][0], "").encode()
+
+    web.get_bytes.side_effect = get_bytes
+    return web, requested
+
+
+class TestMarrionAndUnfinished:
+    def test_routing_order(self) -> None:
+        crawler = _crawler(AsyncMock())
+        assert crawler._original_url(SearchQuery("MMUS-001")) == "https://marrion-av.com/products/mcp/mmus001/"
+        assert crawler._original_url(SearchQuery("URKK-113")) == UNFINISHED_PAGE_URL
+        assert crawler.accepts(SearchQuery("MMUS-001")) and crawler.accepts(SearchQuery("URKK-113"))
+        with_extra = _crawler(AsyncMock(), SiteConfig(extra_number_prefixes=["MMUS"]))
+        assert with_extra._original_url(SearchQuery("MMUS-001")) == "https://www.km-produce.com/works/mmus-001"
+
+    @pytest.mark.asyncio
+    async def test_marrion_directories_are_tried_in_order(self) -> None:
+        original = "http://marrion-av.com/products/hipmonster/mmna007/"
+        base = "https://marrion-av.com/products"
+        web, requested = _routed_web(
+            {f"{base}/hipmonster/mmna007": _cdx_line("20200101000000", original)},
+            marrion_page().replace("MMUS-001", "MMNA-007").encode(),
+        )
+        meta = await _crawler(web).fetch(SearchQuery("MMNA-007"))
+        assert meta is not None and meta.number == "MMNA-007"
+        assert requested == [
+            f"{base}/nantomo/mmna007",
+            f"{base}/hipmonster/mmna007",
+            f"https://web.archive.org/web/20200101000000id_/{original}",
+        ]
+        query = parse_qs(urlsplit(web.get_bytes.call_args_list[0].args[0]).query)
+        assert query["matchType"] == ["prefix"] and query["fl"] == ["timestamp,statuscode,length,original"]
+
+    @pytest.mark.asyncio
+    async def test_marrion_page_variants_and_archived_cover(self) -> None:
+        prefix = "https://marrion-av.com/products/mcp/mmus001"
+        lines = (
+            _cdx_line("20240101000000", "http://marrion-av.com/products/mcp/mmus001/detail.html")
+            + _cdx_line("20230101000000", "http://marrion-av.com/products/mcp/mmus0010/")
+            + _cdx_line("20190101000000", "https://marrion-av.com/products/mcp/mmus001/")
+            + _cdx_line("20220101000000", MARRION_PAGE_URL)
+        )
+        web, requested = _routed_web({prefix: lines}, marrion_page().encode())
+        meta = await _crawler(web).fetch(SearchQuery("MMUS-001"))
+        assert meta is not None
+        assert requested == [prefix, f"https://web.archive.org/web/20220101000000id_/{MARRION_PAGE_URL}"]
+        assert meta.thumb_urls == [
+            "https://web.archive.org/web/20220101000000id_/"
+            "http://marrion-av.com:80/img/products/mcp/mmus_001/package_l.jpg"
+        ]
+        assert meta.plot == "散歩の一日を追った作品。\n二行目の紹介。\n三段目の紹介。"  # 信息段整段不进简介
+        assert meta.archive is not None and meta.archive.original_url == MARRION_PAGE_URL
+        assert meta.source_url == f"https://web.archive.org/web/20220101000000/{MARRION_PAGE_URL}"
+
+    @pytest.mark.asyncio
+    async def test_unfinished_uses_the_exact_url(self) -> None:
+        web, requested = _routed_web({UNFINISHED_PAGE_URL: _row("20250601000000")}, unfinished_page().encode())
+        meta = await _crawler(web).fetch(SearchQuery("URKK-113"))
+        assert meta is not None and meta.number == "URKK-113"
+        assert requested == [
+            UNFINISHED_PAGE_URL,
+            f"https://web.archive.org/web/20250601000000id_/{UNFINISHED_PAGE_URL}",
+        ]
+        assert "matchType" not in web.get_bytes.call_args_list[0].args[0]
+        assert meta.thumb_urls == [
+            "https://web.archive.org/web/20250601000000id_/"
+            "https://unfinished-av.com/img/products/urkk/113/img_main_l.jpg"
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("number", "cdx_url", "line", "page"),
+        [
+            (
+                "MMUS-001",
+                "https://marrion-av.com/products/mcp/mmus001",
+                _cdx_line("20220101000000", MARRION_PAGE_URL),
+                "<html><body><p>品番：MMUS-001</p></body></html>",
+            ),
+            (
+                "URKK-113",
+                UNFINISHED_PAGE_URL,
+                _row("20250601000000"),
+                "<html><body><ul><li>商品番号：URKK-113</li></ul></body></html>",
+            ),
+        ],
+    )
+    async def test_unparsable_page_with_the_number_is_a_parse_error(
+        self, number: str, cdx_url: str, line: str, page: str
+    ) -> None:
+        web, _ = _routed_web({cdx_url: line}, page.encode())
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(SearchQuery(number))
+        assert info.value.reason is FailureReason.PARSE_ERROR
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("number", "lookups"), [("MMNA-007", 3), ("URKK-113", 1)])
+    async def test_no_snapshot_is_not_found(self, number: str, lookups: int) -> None:
+        web, requested = _routed_web({}, b"")
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(SearchQuery(number))
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert len(requested) == lookups

@@ -13,6 +13,7 @@ from amane.concurrency import priority as prio
 from amane.crawlers import host_gate
 from amane.crawlers.http import HttpClient
 from amane.crawlers.priority_lock import PrioritySemaphore, actor_request
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 
 def _client(actor_first: bool = True) -> HttpClient:
@@ -127,7 +128,7 @@ async def test_cancelled_waiter_does_not_leak_slot() -> None:
     with pytest.raises(asyncio.CancelledError):
         await waiter
     sem.release()
-    await asyncio.wait_for(sem.acquire(), 1)  # 名额没丢
+    await asyncio.wait_for(sem.acquire(), LOAD_TOLERANT_TIMEOUT)  # 名额没丢
 
 
 @pytest.mark.asyncio
@@ -140,7 +141,7 @@ async def test_granted_then_cancelled_gives_slot_back() -> None:
     waiter.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiter
-    await asyncio.wait_for(sem.acquire(), 1)
+    await asyncio.wait_for(sem.acquire(), LOAD_TOLERANT_TIMEOUT)
 
 
 @pytest.mark.asyncio

@@ -28,8 +28,9 @@ from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
 from ..lineage.first_layer import match_first_layer  # (fork)
 from ..lineage.image_drift import last_materialized
+from ..lineage.recorder import still_holders  # (fork)
 from ..lineage.rule_changes import RULE_CHANGES, _last_processed_times
-from ..lineage.store import VALUES, VERDICTS  # (fork)
+from ..lineage.store import JUDGMENTS, VALUES, VERDICTS  # (fork)
 from ..llm.offline import OfflineGate, offline_gate
 from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
@@ -180,6 +181,12 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 ids = [i for i in ids if i not in finished]
             english = await self._repo.romanized_plot_ids()
             ids = [i for i in ids if i not in english] + [i for i in ids if i in english]
+        elif payload.scope == "metadata_ids" and payload.rule_change_ids and payload.after_id is None:
+            # (fork) 规则重跑缩小过的范围是排任务时现查的, 接着上次做时可能多出 id 更小的片: 按做过的跳过, 不看游标
+            after = None
+            if previous is not None:
+                finished = await store_api.run_metadata_ids(lineage, run_id)
+                ids = [i for i in ids if i not in finished]
         else:
             after = payload.after_id if payload.after_id is not None else (previous or {}).get("last_id")
             if after is not None:
@@ -289,6 +296,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             complete=True,
             duration_s=round(time.monotonic() - started, 2),
             processes=int(params["processes_used"]),
+            affected_only=payload.scope == "metadata_ids" and bool(payload.rule_change_ids),
         )
         followups: list[FollowupTask] = []
         if payload.adopt_differs:  # (fork) 规则登记的自动重跑: 有差异的排离线采用
@@ -303,6 +311,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             "recompute finished",
             run_id=run_id,
             scope=str(payload.scope),
+            affected_only=result.affected_only,
             total=result.total,
             done=result.done,
             same=result.same,
@@ -424,14 +433,6 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             raise next((e for e in errors if isinstance(e, asyncio.CancelledError)), errors[0])
         return [r for r in results if not isinstance(r, BaseException)]
 
-    async def _stale_costar_names(self, metadata_id: int) -> list[str]:
-        """库里这部片待审共演行里括号不配对的名字 (旧规则拆开的括号残段), 见 ``Comparison.stale_costars``."""
-        from ..db.models import CostarStatus
-        from ..parsing.actor_name import has_unbalanced_brackets
-
-        rows = await self._repo.list_costar_records(metadata_id)
-        return [r.name for r in rows if r.status is CostarStatus.PENDING and has_unbalanced_brackets(r.name)]
-
     async def _legacy_review_fields(self, metadata_id: int) -> list[str]:
         return await _legacy_review_fields_of(self._repo, metadata_id)
 
@@ -516,7 +517,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 legacy_review_fields=legacy,
                 materialized=materialized,
                 stored_unmask=stored_unmask,
-                stale_costar_names=await self._stale_costar_names(metadata_id),
+                stale_costar_names=await _stale_costar_names_of(self._repo, metadata_id),
                 stale_hashes=await _stale_hashes(self._repo, meta, sources),  # (fork)
             )
             row = store_api.result_row(
@@ -564,18 +565,43 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             )
 
 
+POSTER_UNSOURCED = "poster:unsourced"
+
+
+async def _stale_costar_names_of(repo: Any, metadata_id: int) -> list[str]:
+    """库里这部片待审共演行里括号不配对的名字 (旧规则拆开的括号残段), 见 ``Comparison.stale_costars``."""
+    from ..db.models import CostarStatus
+    from ..parsing.actor_name import has_unbalanced_brackets
+
+    rows = await repo.list_costar_records(metadata_id)
+    return [r.name for r in rows if r.status is CostarStatus.PENDING and has_unbalanced_brackets(r.name)]
+
+
 async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str]:
-    """(fork) 现行第二层记录里能改记成第一层原哈希的那些 (``lineage/first_layer.py``). 清理认快照在用只看取值与逐站结论两张表."""
+    """(fork) 现行第二层记录里能改记成第一层某一份的快照哈希 (``lineage/first_layer.py``), 以及没认出来源、现在认得出是借了剧照的
+    海报 (记作 ``POSTER_UNSOURCED``). 清理认快照在用只看取值与逐站结论两张表.
+
+    逐站结论只追加、从不标「已取代」, 只看现行那次判定的 (历史判定里的旧哈希改不掉, 算进来的话采用多少次都还是「有差异」)."""
     store = lineage_runtime.get_store()
     if store is None:
         return []
     by_number = len(await repo.list_metadata_by_number(meta.number)) < 2
     found = await match_first_layer(sources, meta.raw, metadata_id=meta.id, number=meta.number, by_number=by_number)
-    if not found.aliases:
+    if not found.versions and not found.aliases:
         return []
     key = {"number": meta.number, "variant": meta.variant or ""}
-    rows = [*await store.rows(VALUES, key), *await store.rows(VERDICTS, key)]
-    return sorted({str(row["payload_sha256"]) for row in rows if row.get("payload_sha256") in found.aliases})
+    rows = await store.rows(VALUES, key)
+    if judgments := await store.rows(JUDGMENTS, key):
+        rows += await store.rows(VERDICTS, {**key, "judgment_id": judgments[-1]["id"]})
+    stale = {str(row["payload_sha256"]) for row in rows if found.replacement(row) is not None}
+    if any(
+        row.get("field") == "poster_urls"
+        and row.get("origin") == "unsourced"
+        and still_holders(meta.raw or {}, (json.loads(row["value"]), row.get("resource_url")))
+        for row in rows
+    ):
+        stale.add(POSTER_UNSOURCED)
+    return sorted(stale)
 
 
 async def _legacy_review_fields_of(repo: Any, metadata_id: int) -> list[str]:

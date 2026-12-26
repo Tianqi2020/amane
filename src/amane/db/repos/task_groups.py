@@ -40,6 +40,7 @@ from .rescue_failures import rescue_failed_clause  # (fork)
 from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
 from .tasks import (
     _ids_with_external_descendants,
+    has_warnings_clause,  # (fork)
     last_backfill_started_at,
     retained_scrapes,
     translation_failed_clause,
@@ -435,6 +436,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         films_only: bool = True,
         translation_failed: bool = False,
         rescue_failed: bool = False,  # (fork)
+        has_warnings: bool = False,  # (fork)
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[Task], int]:
@@ -452,6 +454,8 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             conditions.append(translation_failed_clause())
         if rescue_failed:  # (fork) 记过未解决的兜底站失败
             conditions.append(rescue_failed_clause())
+        if has_warnings:  # (fork)
+            conditions.append(has_warnings_clause())
         if films_only:
             scrape_parent = aliased(Task)
             parent = exists().where(

@@ -163,7 +163,7 @@ function CatalogKindPage() {
     setSearchInput(v);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
-      void navigate({ search: (prev) => ({ ...prev, q: v || undefined, page: 1 }) });
+      void navigate({ search: (prev) => ({ ...prev, q: v.trim() || undefined, page: 1 }) });
     }, 300);
   }
 

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import pytest_asyncio
+from PIL import Image
 from sqlmodel import select
 
+from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.stale import IDENTITY_MARK
 from amane.compilation.avbase import AvbaseWork
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
@@ -18,16 +21,22 @@ from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.models import CacheKind, ScrapePart
 from amane.handlers.scrape_parts import PartsScope, covers_missing, sites_without_snapshot, stills_round_sites
-from amane.media.pipeline import MaterializedImages
+from amane.lineage import runtime as lineage_runtime
+from amane.lineage.image_drift import covers_digest, image_drift, last_materialized
+from amane.lineage.store import LineageStore
+from amane.media.duga_cover import COMPARE_VERSION, CoverComparison
+from amane.media.pipeline import MaterializedImages, materialize_images
 from amane.observability.recorder import Recorder, _recorder_ctx
 from amane.parsing import ContentType
+from tests.media.test_pipeline import FakeClient
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import AsyncIterator, Iterable, Iterator
     from pathlib import Path
 
     from amane.db.repository import Repository
     from amane.media import ResourceStore
+    from amane.net.http import WebClient
 
 P = ScrapePart
 _DIRS: list[Path] = []
@@ -445,3 +454,98 @@ async def test_locked_field_is_not_sent_to_the_model(
     assert original[locked] not in sent
     assert {v for f, v in original.items() if f is not locked} <= set(sent)
     assert getattr(await _meta(repo), str(locked)) == stored
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("part", [P.images, P.translation], ids=str)
+async def test_images_or_translation_part_leaves_costar_records_alone(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, part: ScrapePart
+) -> None:
+    """演员不在范围内: 共演待审行原样保留 (整组替换只跟着演员字段走)."""
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("テスト題名", thumb="http://a/1.jpg"))
+    await env.run()
+    meta = await _meta(repo)
+    entry = {"name": "Pending B", "status": "pending", "reason": "single_source", "sources": ["javdb"], "written": {}}
+    await repo.replace_costar_records(meta.id, [entry])
+    env.reset()
+
+    await env.run(parts={part}, use_cache={CacheKind.metadata})
+
+    assert [(r.name, str(r.status)) for r in await repo.list_costar_records(meta.id)] == [("Pending B", "pending")]
+
+
+_COVER = "http://a/1.jpg"
+_DUGA = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+
+
+def _real_images(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """换回真的物化, 下载的是按尺寸生成的纯色图."""
+    monkeypatch.setattr("amane.handlers.scrape.materialize_images", materialize_images)
+    env.handler._web_client = cast("WebClient", FakeClient({_COVER: (800, 538), _DUGA: (1000, 672)}))
+
+
+async def _poster_size(repo: Repository, store: ResourceStore) -> tuple[int, int]:
+    found = await store.get_by_url_hash((await _meta(repo)).poster_urls[0].rsplit("/", 1)[-1])
+    assert found is not None
+    with Image.open(found[1]) as image:
+        return image.size
+
+
+async def _assert_compared(repo: Repository, lineage: LineageStore, cover: str) -> None:
+    """记下的比对摘要是现行版本的, 图片不再算差异."""
+    candidate = AggregatedMetadata(number="MIDV-123", thumb_urls=[cover])
+    candidate.duga_covers = [_DUGA]
+    materialized = await last_materialized(lineage, "MIDV-123", "")
+    assert materialized is not None and materialized.covers == covers_digest(candidate)
+    assert image_drift(await _meta(repo), candidate, materialized=materialized) == {}
+
+
+@pytest_asyncio.fixture
+async def lineage(tmp_path: Path) -> AsyncIterator[LineageStore]:
+    store = LineageStore(tmp_path / "lineage.db")
+    lineage_runtime.set_store(store)
+    yield store
+    lineage_runtime.set_store(None)
+    await store.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_images_part_puts_the_original_cover_back_when_the_new_rules_reject_the_duga_one(
+    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("javdb title", thumb=_COVER))
+    _real_images(env, monkeypatch)
+    await env.run()
+    found = CompilationStore(resource_store.data_dir / COMPILATION_DB_NAME)
+    await found.put_works([AvbaseWork("MIDV-123", "", covers=(_DUGA,))])
+    await found.close()
+
+    # 旧版比对规则: 当成同一张, 换上 DUGA 图
+    monkeypatch.setattr("amane.lineage.image_drift.COMPARE_VERSION", COMPARE_VERSION - 1)
+    monkeypatch.setattr("amane.media.duga_cover.compare_covers", lambda *_: CoverComparison(0.0))
+    await env.run(parts={P.images}, use_cache=FULL)
+    assert (await _meta(repo)).thumb_urls[0] == _DUGA
+    assert await _poster_size(repo, resource_store) == (470, 672)
+
+    # 现行规则: 不是同一张
+    monkeypatch.setattr("amane.lineage.image_drift.COMPARE_VERSION", COMPARE_VERSION)
+    monkeypatch.setattr("amane.media.duga_cover.compare_covers", lambda *_: CoverComparison(float("inf")))
+    await env.run(parts={P.images}, use_cache=FULL)
+
+    assert (await _meta(repo)).thumb_urls[0] == _COVER
+    assert await _poster_size(repo, resource_store) == (376, 538)
+    await _assert_compared(repo, lineage, _COVER)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_first_choice_duga_cover_is_recorded_as_compared(
+    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """首选候选本来就是 DUGA 图: 无从比, 也记下摘要, 免得一直算没比过."""
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("javdb title", thumb=_DUGA))
+    _real_images(env, monkeypatch)
+
+    await env.run()
+
+    assert (await _meta(repo)).thumb_urls[0] == _DUGA
+    await _assert_compared(repo, lineage, _DUGA)

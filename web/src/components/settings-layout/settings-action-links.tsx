@@ -8,8 +8,9 @@ import { ActionLink, type ActionTarget } from "@/components/common/action-link";
 
 interface ActionEntry {
   target: ActionTarget;
-  /** common:settingsLink.* 的键. */
+  /** common:settingsLink.* 的键; 带 `ns` 时是那个命名空间里的完整键. */
   labelKey: string;
+  ns?: "cloud115" | "transcode";
   /** 文案里 {{place}} 的键 (common:settingsLink.*). */
   placeKey?: string;
 }
@@ -35,8 +36,19 @@ const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
   cleanup: [{ target: { to: "/data", tab: "trash" }, labelKey: "toTrash" }, TO_DEPENDENCIES],
   sites: [toAccount(), TO_DEPENDENCIES],
   media_server: [toAccount("mediaAccount")],
-  cloud115: [toAccount("cloud115Account")],
+  cloud115: [
+    toAccount("cloud115Account"),
+    { target: { to: "/cloud115" }, labelKey: "openPage", ns: "cloud115" },
+  ],
   transcode: [{ target: { to: "/transcode" }, labelKey: "toTranscode" }, TO_DEPENDENCIES],
+  // 声纹的设置在「转码」页
+  compilation: [
+    {
+      target: { to: "/settings", section: "transcode", block: "compilationSound" },
+      labelKey: "soundSettingsLink",
+      ns: "transcode",
+    },
+  ],
   llm: [toAccount("llmAccount"), TO_DEPENDENCIES],
   ruling: [toAccount("rulingAccount"), TO_DEPENDENCIES],
 };
@@ -86,7 +98,7 @@ export function SettingsActionLinks({
   pageId?: string;
   blockAnchor?: string;
 }) {
-  const { t } = useTranslation("common");
+  const { t } = useTranslation(["common", "cloud115", "transcode"]);
   const entries = pageId ? PAGE_ACTIONS[pageId] : blockAnchor ? BLOCK_ACTIONS[blockAnchor] : null;
   if (!entries) return null;
   return (
@@ -97,9 +109,11 @@ export function SettingsActionLinks({
     >
       {entries.map((entry) => {
         const key = (k: string) => t(`settingsLink.${k}` as never);
-        const label = entry.placeKey
-          ? t(`settingsLink.${entry.labelKey}` as never, { place: key(entry.placeKey) })
-          : key(entry.labelKey);
+        const label = entry.ns
+          ? t(`${entry.ns}:${entry.labelKey}` as never)
+          : entry.placeKey
+            ? t(`settingsLink.${entry.labelKey}` as never, { place: key(entry.placeKey) })
+            : key(entry.labelKey);
         return (
           <ActionLink
             key={`${entry.labelKey}:${entry.placeKey ?? ""}`}

@@ -11,6 +11,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { IconChevronDown, IconChevronUp } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
@@ -28,6 +29,7 @@ import {
   splitActorFieldReviewMutation,
   unreleaseUnresolvedMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { revertWithdrawBatch } from "@/client/sdk.gen";
 import type {
   UnresolvedFilm,
   UnresolvedItemResponse,
@@ -36,13 +38,15 @@ import type {
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
+import { SelectionBar } from "@/components/common/selection-bar";
 import { OrganizeGates } from "@/components/reviews/organize-gates";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm as confirmDialog } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
-import { toneColor } from "@/lib/ui-colors";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 20;
@@ -89,7 +93,67 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
   };
   const resolveActor = useMutation({ ...resolveActorFieldReviewMutation(), ...options });
   const adoptActor = useMutation({ ...adoptActorFieldReviewMutation(), ...options });
-  const splitActor = useMutation({ ...splitActorFieldReviewMutation(), ...options }); // (fork)
+  const queryClient = useQueryClient();
+  // (fork) 撤销入口只在这条提示里 (不进「修改记录」), 所以不自动消失
+  const undoSplit = async (batch: string) => {
+    notifications.hide(batch);
+    try {
+      const { data } = await revertWithdrawBatch({
+        path: { batch_id: batch },
+        throwOnError: true,
+      });
+      const partial = (data.skipped?.length ?? 0) > 0;
+      if (data.reverted === 0) {
+        notifications.show({ message: t("unresolved.splitUndoFailed"), color: "red" });
+      } else {
+        notifications.show({
+          message: t(partial ? "unresolved.splitUndoPartial" : "unresolved.splitUndone"),
+          color: partial ? "yellow" : "teal",
+        });
+      }
+    } catch (error) {
+      onError(error);
+    }
+    void queryClient.invalidateQueries();
+  };
+  const onError = options.onError;
+  const splitActor = useMutation({
+    ...splitActorFieldReviewMutation(),
+    onError,
+    onSuccess: ({ batch_id: batch }) => {
+      void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
+      notifications.show({
+        id: batch ?? undefined,
+        color: "teal",
+        autoClose: batch ? false : undefined,
+        message: (
+          <Group justify="space-between" wrap="nowrap">
+            <Text size="sm">{t("unresolved.splitDone")}</Text>
+            {batch && (
+              <Button
+                size="compact-sm"
+                variant="light"
+                style={{ flexShrink: 0 }}
+                onClick={() => void undoSplit(batch)}
+              >
+                {t("unresolved.splitUndo")}
+              </Button>
+            )}
+          </Group>
+        ),
+      });
+    },
+  }); // (fork)
+  const split = async (reviewId: number) => {
+    const ok = await confirmDialog({
+      title: t("unresolved.splitConfirmTitle"),
+      message: t("unresolved.splitConfirm"),
+      confirmLabel: t("unresolved.splitActor"),
+      danger: false,
+      confirmColor: toneColor("warning"),
+    });
+    if (ok) splitActor.mutate({ path: { review_id: reviewId } });
+  };
   const target = jumpTab(item.tab);
   return (
     <Group gap="sm" wrap="nowrap" align="flex-start">
@@ -111,10 +175,12 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
           onClick={() =>
             void navigate({
               to: "/nfo-reviews",
-              search:
-                item.ref_id != null
-                  ? { tab: target, focus: item.ref_id, film }
-                  : { tab: target, film },
+              search: {
+                tab: target,
+                ...(item.ref_id != null ? { focus: item.ref_id } : {}),
+                // (fork) 分类重名不能按影片筛, 不带 film.
+                ...(target === "facetDedup" ? {} : { film }),
+              },
             })
           }
         >
@@ -127,7 +193,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
               size="compact-xs"
               variant="light"
               loading={splitActor.isPending}
-              onClick={() => splitActor.mutate({ path: { review_id: item.ref_id as number } })}
+              onClick={() => void split(item.ref_id as number)}
             >
               {t("unresolved.splitActor")}
             </Button>
@@ -148,7 +214,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
             loading={resolveActor.isPending}
             onClick={() => resolveActor.mutate({ path: { review_id: item.ref_id as number } })}
           >
-            {t(item.split ? "unresolved.samePerson" : "unresolved.confirmKeep")}
+            {t(item.split ? "unresolved.confirmSame" : "unresolved.confirmKeep")}
           </Button>
         </Group>
       ) : null}
@@ -214,16 +280,16 @@ function FilmCard({
         </Group>
         <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
           {released && (
-            <Badge color={toneColor("success")} variant="light">
+            <Badge size="sm" color={toneColor("success")} variant="light">
               {t("unresolved.releasedBadge")}
             </Badge>
           )}
           {film.release === "reopened" && (
-            <Badge color={toneColor("danger")} variant="light">
+            <Badge size="sm" color={toneColor("danger")} variant="light">
               {t("unresolved.reopenedBadge")}
             </Badge>
           )}
-          <Badge color={toneColor("warning")} variant="light">
+          <Badge size="sm" color={toneColor("warning")} variant="light">
             {t("unresolved.itemCount", { count: film.items.length })}
           </Badge>
           {film.release === "none" || film.release === "reopened" ? (
@@ -280,7 +346,8 @@ export function UnresolvedReviews() {
   const [confirm, setConfirm] = useState<{ files: number; films: number; held: boolean } | null>(
     null,
   );
-  const { data, isLoading } = useQuery(
+  const [more, setMore] = useState(false);
+  const { data, isPending, error, refetch } = useQuery(
     listUnresolvedOptions({
       query: {
         offset: (page - 1) * PAGE_SIZE,
@@ -324,7 +391,7 @@ export function UnresolvedReviews() {
       setConfirm(null);
       notifications.show({
         message: t("unresolved.requeued", { count: res.queued_files }),
-        color: "teal",
+        color: notificationColor("submitted"),
       });
       if (res.organize_held && res.queued_files > 0) {
         notifications.show({ message: t("unresolved.requeuedHeld"), color: "yellow" });
@@ -363,7 +430,7 @@ export function UnresolvedReviews() {
                   {t("unresolved.released", { count: summary.released_films })}
                 </Badge>
                 {summary.gate_kinds.map((kind) => (
-                  <Badge key={kind} variant="outline">
+                  <Badge key={kind} size="sm" variant="light">
                     {t(KIND_I18N_KEY[kind])}: {summary.by_kind[kind] ?? 0}
                   </Badge>
                 ))}
@@ -384,31 +451,8 @@ export function UnresolvedReviews() {
           />
         }
         toolbar={
-          <Group gap="xs" wrap="wrap">
-            <Checkbox
-              label={t("unresolved.selectPage")}
-              checked={allOnPage}
-              onChange={(e) => {
-                const checked = e.currentTarget.checked;
-                setSelected((prev) => {
-                  const next = new Set(prev);
-                  for (const id of pageIds) {
-                    if (checked) next.add(id);
-                    else next.delete(id);
-                  }
-                  return next;
-                });
-              }}
-            />
-            <Button
-              size="sm"
-              variant="light"
-              disabled={selected.size === 0}
-              loading={releaseMany.isPending}
-              onClick={() => releaseMany.mutate({ body: { metadata_ids: [...selected], note } })}
-            >
-              {t("unresolved.releaseSelected", { count: selected.size })}
-            </Button>
+          <>
+            <ReviewSuggestButtons kind="actor_source" part="confirm" onChanged={refresh} />
             <Button
               size="sm"
               variant="default"
@@ -417,27 +461,69 @@ export function UnresolvedReviews() {
             >
               {t("unresolved.requeueButton")}
             </Button>
-            <RejudgeButton
-              kind="unresolved"
+            <Button
               size="sm"
-              metadataIds={selected.size > 0 ? [...selected] : undefined}
-              scope={selected.size > 0 ? "selected" : "all"}
-            />
-            <RejudgeButton kind="actor_field" size="sm" label={t("rejudge.buttonActorField")} />
-            <ReviewSuggestButtons kind="actor_source" size="sm" onChanged={refresh} />
-          </Group>
+              variant="default"
+              aria-expanded={more}
+              rightSection={more ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
+              onClick={() => setMore((v) => !v)}
+            >
+              {t("unresolved.more")}
+            </Button>
+          </>
         }
         belowToolbar={
-          <TextInput
-            size="sm"
-            value={note}
-            onChange={(e) => setNote(e.currentTarget.value)}
-            placeholder={t("unresolved.notePlaceholder")}
-            maxLength={200}
-          />
+          <Stack gap="xs">
+            {/* 收起时只是藏起来: 重审的确认框与「撤销本次」状态在按钮组件里, 卸掉就丢了. */}
+            <Group gap="xs" justify="flex-end" style={more ? undefined : { display: "none" }}>
+              <RejudgeButton
+                kind="unresolved"
+                metadataIds={selected.size > 0 ? [...selected] : undefined}
+                scope={selected.size > 0 ? "selected" : "all"}
+              />
+              <RejudgeButton kind="actor_field" label={t("rejudge.buttonActorField")} />
+              <ReviewSuggestButtons kind="actor_source" part="ask" onChanged={refresh} />
+            </Group>
+            <SelectionBar count={selected.size} usableWhenEmpty>
+              <Checkbox
+                label={t("unresolved.selectPage")}
+                checked={allOnPage}
+                onChange={(e) => {
+                  const checked = e.currentTarget.checked;
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    for (const id of pageIds) {
+                      if (checked) next.add(id);
+                      else next.delete(id);
+                    }
+                    return next;
+                  });
+                }}
+              />
+              <Button
+                size="xs"
+                variant="light"
+                disabled={selected.size === 0}
+                loading={releaseMany.isPending}
+                onClick={() => releaseMany.mutate({ body: { metadata_ids: [...selected], note } })}
+              >
+                {t("unresolved.releaseSelected")}
+              </Button>
+            </SelectionBar>
+            <TextInput
+              size="sm"
+              value={note}
+              onChange={(e) => setNote(e.currentTarget.value)}
+              placeholder={t("unresolved.notePlaceholder")}
+              maxLength={200}
+            />
+          </Stack>
         }
-        empty={films.length === 0 && !isLoading}
-        emptyMessage={t("unresolved.empty")}
+        loading={isPending}
+        error={error}
+        onRetry={() => void refetch()}
+        empty={films.length === 0}
+        emptyMessage={t(tab === "released" ? "unresolved.emptyReleased" : "unresolved.empty")}
         page={page}
         totalPages={totalPages}
         onPageChange={setPage}

@@ -32,6 +32,7 @@ SRC = Path(amane.__file__).parent
 
 USER_ENTRIES = {
     "agent/actor_ops.py": "用户在对话里让助手重刮演员",
+    "api/routes/actor_trust.py": "用户撤销拆开演员, 把拆分时改过的 NFO 名字改回; 普通撤回批次不排",
     "api/models/tasks.py": "任务页提交的查重 / 站点 id 合并, 可在提交时关掉",
     "api/routes/actors.py": "演员页重刮、按当前规则重算",
     "api/routes/localized_names.py": "名称页的「刷新维基名字」",

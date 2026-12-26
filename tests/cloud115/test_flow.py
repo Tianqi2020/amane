@@ -271,7 +271,7 @@ async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
     # 再算一次清单: 没有要做的.
     again = await _plan(repo)
     assert (again.deletes, again.moves, again.blocked) == ([], [], [])
-    batches = await repo.cloud115_batches()
+    batches, _ = await repo.cloud115_batches()
     assert [b.batch for b in batches] == [7] and batches[0].done == report.steps
 
     undo = Applier(

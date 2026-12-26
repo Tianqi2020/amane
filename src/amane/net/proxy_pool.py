@@ -870,6 +870,7 @@ class ExitRouter:
             reserved.update(keys)
             specs = _chosen_exits(site, cfg, named, direct, global_spec, warn=True)
             if not specs:
+                _warn_region_unmet(site, cfg.exit_region)
                 continue
             scope: Scope = "site" if site in _ACCOUNT_SITES else cfg.rate_limit_scope
             sticky = True if site in _ACCOUNT_SITES else cfg.sticky_exit
@@ -881,6 +882,8 @@ class ExitRouter:
         for site, keys in defaulted.items():  # (fork) 无账号站的默认出口: 每个出口各一份限速, 请求交给最先空出来的出口
             cfg = hot.scraping.site_config[site]
             specs = _expand(site, network.default_exits, named, direct, global_spec)
+            if specs and not any(_region_ok(s, cfg.exit_region) for s in specs):
+                _warn_region_unmet(site, cfg.exit_region)
             specs = [s for s in specs if _region_ok(s, cfg.exit_region)]
             free = [key for key in keys if key not in reserved]
             if not specs or not free:
@@ -1083,6 +1086,12 @@ def _region_ok(spec: ExitSpec, region: str) -> bool:
     if region == "any":
         return True
     return spec.region == ("jp" if region == "jp" else "other")
+
+
+def _warn_region_unmet(site: str, region: str) -> None:
+    """(fork) 站点限定了出口地区、池里却没有符合的: 会退回站点代理 / 全局代理, 出口地区多半不对, 记一条告警."""
+    if region != "any":
+        logger.warning("proxy exit region unmet, falling back to site or global proxy", site=str(site), region=region)
 
 
 def _expand(

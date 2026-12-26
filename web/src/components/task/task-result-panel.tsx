@@ -45,6 +45,7 @@ import {
 } from "@/components/task/discard-movie-nfo-result";
 import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-result";
 import { PagesCheckRescrape } from "@/components/task/pages-check-rescrape"; // (fork)
+import { FailedRejudgeUndo } from "@/components/reviews/failed-rejudge-undo"; // (fork)
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
@@ -1548,6 +1549,9 @@ function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "reco
   const blocked = Object.keys(result.blocked_side_effects ?? {});
   return (
     <Stack gap={4}>
+      {result.affected_only && (
+        <Text size="xs">{t("result.recompute.affectedOnly", { value: result.total ?? 0 })}</Text>
+      )}
       <Group gap="xs">
         <Badge variant="light" color="teal">
           {t("result.recompute.same", { value: result.same ?? 0 })}
@@ -2243,10 +2247,17 @@ function ReviewRejudgeCounts({
   const applied = result.applied ?? {};
   const appliedTotal = Object.values(applied).reduce((sum, n) => sum + n, 0);
   if (result.stale === true) {
+    const id = taskId ?? result.task_id;
+    // (fork) 被打断后续做才发现过期: 上一轮已经写下的行照样给撤销
     return (
-      <Badge variant="light" color="yellow">
-        {t("result.reviewRejudge.stale")}
-      </Badge>
+      <Group gap="xs">
+        <Badge variant="light" color="yellow">
+          {appliedTotal > 0
+            ? t("result.reviewRejudge.staleWritten", { value: appliedTotal })
+            : t("result.reviewRejudge.stale")}
+        </Badge>
+        {id != null && <FailedRejudgeUndo taskId={id} />}
+      </Group>
     );
   }
   if (result.preview != null) {
@@ -2919,7 +2930,7 @@ function rescueFailureLines(
 
 /**
  * 兜底来源请求失败: 固定失败 (重试也不会变好, 不自动重试, 可手动重试) 与暂时失败 (按退避自动重试, 显示下次时间) 分开列.
- * 暂时失败也能在来源追溯的站点缺口里一键补抓.
+ * 手动补抓的入口是影片页「更多刮削方式 › 只补指定站」 (兜底站也在可选之列), 说明文字指到那里.
  */
 function RescueFailedAlert({
   report,

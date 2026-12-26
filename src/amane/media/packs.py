@@ -81,7 +81,7 @@ class Packed:
 async def in_thread[**P, R](stop: threading.Event, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
     """放进线程池执行; 任务被取消时通知 rar 结束, 并等线程真正停下后才继续抛出取消 (之后的清理不会和它抢文件)."""
     task = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-    return await settle(task, stop.set)  # (fork) 取消几次都等线程停下
+    return await settle(task, stop.set, what=getattr(fn, "__name__", None))  # (fork) 取消几次都等线程停下
 
 
 async def pack_files(

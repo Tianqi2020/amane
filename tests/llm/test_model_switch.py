@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from amane.llm.model_switch import ModelSwitch
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 U = 0.05
 """时间单位 (秒): 各步相隔至少两个单位, 免得机器慢时先后颠倒."""
@@ -71,6 +72,6 @@ async def test_waiting_english_does_not_block_japanese_or_leak_counts() -> None:
     with pytest.raises(asyncio.CancelledError):
         await english
     await japanese
-    await asyncio.wait_for(_job(switch, "J2", True, 0.0, log), timeout=1)
+    await asyncio.wait_for(_job(switch, "J2", True, 0.0, log), timeout=LOAD_TOLERANT_TIMEOUT)
     assert log == ["+J1", "-J1", "+J2", "-J2"]
     assert switch.active is True

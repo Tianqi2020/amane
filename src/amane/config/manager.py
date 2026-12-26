@@ -1076,7 +1076,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.JAV321: {"rate_limit": 0.2},
     # (fork) jptt 直连可达 (无质询、无年龄确认、不用登录), 只在封面都没下到时请求, 一部片 1 次请求, 约每 5 秒一次.
     SiteName.JPTT: {"use_proxy": False, "rate_limit": 0.2},
-    # (fork) sod_select 要日本出口 (2026-12-18 实测走 127.0.0.1:1082 日本出口返回 200): 不设 use_proxy / proxy, 与 dmm / surugaya 一样走全局代理; 站点配了出口列表时只用日本出口; 约每 5 秒一次 (详情页逐个核对品番, 一部片最多 6 次请求).
+    # (fork) sod_select 要日本出口 (2026-12-18 实测走 127.0.0.1:1082 日本出口返回 200): 不设 use_proxy / proxy, 与 dmm / surugaya 一样走全局代理; 站点配了出口列表时只用日本出口; 约每 5 秒一次 (详情页逐个核对品番, 先按片名搜, 搜不到退回番号, 一部片最多 10 次请求).
     SiteName.SOD_SELECT: {"rate_limit": 0.2, "exit_region": "jp"},
     # (fork) HMV 来源: HMV 是零售站, 覆盖低、只当最低优先级的兜底 (用户 12-15 定): 默认按需抓取 (第三段, 前面的来源缺字段才请求, 不是每部都请求), 每 2 秒一次.
     SiteName.HMV: {"rate_limit": 0.5, "on_demand": True},
@@ -2413,16 +2413,35 @@ class UndoConfig(SettingsModel):
 class BackupConfig(SettingsModel):
     """(fork) 数据库备份: 每天做一次; 分层保留与自动清理 (``db/backup_retention``) 暂停用."""
 
-    enabled: bool = Field(default=True, description="每天自动备份主库. 暂不自动清理过期备份, 以后补好再开")
+    enabled: bool = Field(
+        default=True, description="每天自动备份主库. 目前只增不删, 旧备份要自己移走 (数据目录的 backups 子目录)"
+    )
     auto_cleanup: bool = Field(
         default=False,
         description="按保留规则移走、删除过期备份 (含手动清理与封存备份的操作). 补好之前不开, 界面上不显示",
         json_schema_extra={"x-hidden": True},
     )
-    keep_last: int = Field(default=3, ge=1, le=100, description="每个库最近这么多份备份始终保留, 总量超限也不删")
-    keep_days: int = Field(default=4, ge=0, le=366, description="每个库最近这么多个有备份的日子, 每天保留最后一份")
+    # (fork) 下面 4 个保留项只在自动清理开着时起作用, 随 auto_cleanup 一起不在界面上显示.
+    keep_last: int = Field(
+        default=3,
+        ge=1,
+        le=100,
+        description="每个库最近这么多份备份始终保留, 总量超限也不删",
+        json_schema_extra={"x-hidden": True},
+    )
+    keep_days: int = Field(
+        default=4,
+        ge=0,
+        le=366,
+        description="每个库最近这么多个有备份的日子, 每天保留最后一份",
+        json_schema_extra={"x-hidden": True},
+    )
     keep_weeks: int = Field(
-        default=3, ge=0, le=520, description="每个库最近这么多个有备份的星期 (周一起算), 每周保留最后一份"
+        default=3,
+        ge=0,
+        le=520,
+        description="每个库最近这么多个有备份的星期 (周一起算), 每周保留最后一份",
+        json_schema_extra={"x-hidden": True},
     )
     max_total_gb: float = Field(
         default=20,
@@ -2431,6 +2450,7 @@ class BackupConfig(SettingsModel):
         allow_inf_nan=False,
         description="全部库的备份合计上限 (GB, 不含回收文件夹), 超过时先清其它库的旧备份, 还超才清主库的, 各库最近几份不动. "
         "0 表示不限",
+        json_schema_extra={"x-hidden": True},
     )
 
 
@@ -2464,7 +2484,7 @@ class SourcesConfig(SettingsModel):
     auto_purge: bool = Field(
         default=False,
         description=(
-            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在「数据 › 占用与清理」手动清. "
+            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在「日志与数据 › 占用与清理」手动清. "
             '范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认'
         ),
     )
@@ -3181,7 +3201,7 @@ class FacetDedupConfig(SettingsModel):
             "不调大模型, 打码还原与相近写法一律进审核页; 不核对演员艺名 (要核对请手动提交演员查重); "
             "系列、制作商、发行商、标签也各查一次: 不靠大模型的自动合并照做 (比对键、DMM 系列编号、期号、复合片商、写法变体、打码还原), "
             "相近写法留给手动查重; "
-            "自动合并后会照常排 NFO 同步 (受「合并后同步 NFO」管, 会改 NFO 文件里的名字)"
+            "自动合并后会照常排 NFO 同步 (受「合并、改名、删除分类后同步改写 NFO」管, 会改 NFO 文件里的名字)"
         ),
     )
 

@@ -1048,6 +1048,7 @@ class RecomputePayload(BaseModel):
 class RecomputeResult(BaseModel):
     type: Literal[TaskType.RECOMPUTE] = TaskType.RECOMPUTE
     held: HeldCount = 0
+    affected_only: bool = Field(default=False, description="(fork) 规则重跑只算了受影响的片 (``total`` 部), 不是整库")
     run_id: str = ""
     scope: str = "all"
     total: int = 0
@@ -2787,7 +2788,7 @@ class ReviewRejudgeResult(BaseModel):
     follow_up_task_ids: list[int] = Field(default_factory=list)
     log_ids: list[int] = Field(default_factory=list)
     stale: bool = False
-    """预估摘要与现状不一致, 没有写任何东西."""
+    """预估摘要与现状不一致, 本轮什么也没写; 被打断后续做时 ``applied`` 是上一轮已经写下的条数."""
     preview: RejudgePreviewSnapshot | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
     """``dry_run`` 任务的预估结果; 真执行的任务没有."""
 

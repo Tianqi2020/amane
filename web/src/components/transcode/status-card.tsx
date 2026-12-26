@@ -1,5 +1,5 @@
 // (fork) 转码的开关: 现在在做什么、做到哪了、一共省了多少、文件放在哪.
-import { Alert, Button, Group, Paper, Progress, Stack, Text } from "@mantine/core";
+import { Alert, Button, Group, Paper, Progress, Stack, Text, Title } from "@mantine/core";
 import { IconPlayerPause, IconPlayerPlay } from "@tabler/icons-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -19,14 +19,12 @@ export function TranscodeStatusCard({ status }: { status: TranscodeStatusRespons
     <Paper withBorder radius="md" p="md" style={{ flexShrink: 0 }}>
       <Stack gap="sm">
         <Group justify="space-between" align="flex-start" gap="sm" wrap="wrap">
-          <Text
-            size="sm"
-            fw={500}
-            data-testid="transcode-line"
-            style={{ flex: "1 1 18rem", minWidth: 0 }}
-          >
-            <StatusLine status={status} />
-          </Text>
+          <Stack gap={2} style={{ flex: "1 1 18rem", minWidth: 0 }}>
+            <Title order={4}>{t("card.title")}</Title>
+            <Text size="sm" c="dimmed">
+              {t("card.hint")}
+            </Text>
+          </Stack>
           {paused ? (
             <Button
               size="sm"
@@ -48,6 +46,9 @@ export function TranscodeStatusCard({ status }: { status: TranscodeStatusRespons
             </Button>
           )}
         </Group>
+        <Text size="sm" fw={500} data-testid="transcode-line">
+          <StatusLine status={status} />
+        </Text>
         {status.progress != null && <Working progress={status.progress} />}
         {paused && status.stopped != null && (
           <Alert color={toneColor("warning")} variant="light">

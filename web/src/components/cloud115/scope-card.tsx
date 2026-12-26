@@ -21,7 +21,8 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
-import { QueryError } from "./query-error";
+import { TRUST_TONE } from "./format";
+import { QueryError } from "@/components/common/query-error";
 import {
   hasInside,
   isCovered,
@@ -121,17 +122,21 @@ function ScopeRow({
       <Text size="sm" style={{ overflowWrap: "anywhere" }}>
         {path}
       </Text>
-      <Badge size="sm" variant="light" color={toneColor(trusted ? "success" : "neutral")}>
+      <Badge
+        size="sm"
+        variant="light"
+        color={toneColor(TRUST_TONE[trusted ? "trusted" : "untrusted"])}
+      >
         {t(trusted ? "scope.trusted" : "scope.untrusted")}
       </Badge>
       {!trusted && inside.length > 0 && (
         <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
-          {t("scope.trustedInside", { paths: inside.join("、") })}
+          {t("scope.trustedInside", { paths: inside.join(t("listSeparator")) })}
         </Text>
       )}
       {skipped.length > 0 && (
         <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
-          {t("scope.skippedInside", { paths: skipped.join("、") })}
+          {t("scope.skippedInside", { paths: skipped.join(t("listSeparator")) })}
         </Text>
       )}
       {unlisted.includes(path) && (

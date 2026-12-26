@@ -1,8 +1,12 @@
 // (fork) 转码页的显示小件: 路径、画面、大小的对比、画质分.
-import { Anchor, Text } from "@mantine/core";
-import { Link } from "@tanstack/react-router";
+import { Text, Tooltip } from "@mantine/core";
 import type { TranscodeItem } from "@/client/types.gen";
+import { OriginLink } from "@/components/common/origin-link";
 import { formatFileSize, partLabel } from "@/lib/utils";
+import { videoFactParts } from "@/lib/video-facts";
+
+/** 触屏上点一下也能看到说明. */
+const TOUCH_TOO = { hover: true, focus: true, touch: true };
 
 /** 路径可能来自 Windows 或 Linux, 两种分隔符都认. */
 export function splitPath(path: string): { folder: string; name: string } {
@@ -11,8 +15,6 @@ export function splitPath(path: string): { folder: string; name: string } {
     ? { folder: "", name: path }
     : { folder: path.slice(0, cut), name: path.slice(cut + 1) };
 }
-
-const CODECS: Readonly<Record<string, string>> = { h264: "H264", hevc: "H265", av1: "AV1" };
 
 export interface Picture {
   codec: string;
@@ -24,16 +26,7 @@ export interface Picture {
 
 /** 「H264 · 1920x1080 · 59.94 fps · 6.0 Mbps」; 不知道的部分略去. */
 export function pictureFacts(picture: Picture): string {
-  return [
-    CODECS[picture.codec] ?? picture.codec.toUpperCase(),
-    picture.width > 0 ? `${picture.width}x${picture.height}` : "",
-    picture.fps != null && picture.fps > 0 ? `${Number(picture.fps.toFixed(2))} fps` : "",
-    picture.bitrate != null && picture.bitrate > 0
-      ? `${(picture.bitrate / 1_000_000).toFixed(1)} Mbps`
-      : "",
-  ]
-    .filter((part) => part !== "")
-    .join(" · ");
+  return videoFactParts(picture).join(" · ");
 }
 
 /** 转后占转前的百分之几; 转前大小不知道时为空. */
@@ -57,18 +50,9 @@ export function FilmName({ job }: { job: TranscodeItem }) {
   return (
     <>
       {job.metadata_id != null ? (
-        <Anchor
-          size="sm"
-          renderRoot={(props) => (
-            <Link
-              to="/meta/$metadataId"
-              params={{ metadataId: String(job.metadata_id) }}
-              {...props}
-            />
-          )}
-        >
-          {label}
-        </Anchor>
+        <OriginLink kind="meta" id={job.metadata_id}>
+          <Text size="sm">{label}</Text>
+        </OriginLink>
       ) : (
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
           {label}
@@ -80,9 +64,11 @@ export function FilmName({ job }: { job: TranscodeItem }) {
         </Text>
       )}
       {job.number != null && (
-        <Text size="xs" c="dimmed" title={folder} style={{ overflowWrap: "anywhere" }}>
-          {name}
-        </Text>
+        <Tooltip label={folder} multiline maw={360} events={TOUCH_TOO} disabled={folder === ""}>
+          <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+            {name}
+          </Text>
+        </Tooltip>
       )}
     </>
   );

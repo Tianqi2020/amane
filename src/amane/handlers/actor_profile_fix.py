@@ -18,6 +18,7 @@ from ..db.repo_types import FacetGroupDraft
 from ..db.repos.actor_field_reviews import ActorCorrectionDraft
 from ..enums import ActorField
 from ..observability import current
+from ..utils.name_key import match_key
 
 if TYPE_CHECKING:
     from ..aggregate.actor import AggregatedActor
@@ -31,6 +32,23 @@ _REJECTED = (SiteStatus.FOREIGN, SiteStatus.SUSPECT)
 
 def _page_id(meta: ActorMetadata | None, key: str) -> str | None:
     return normalize_id(key, meta.provider_ids.get(key)) if meta is not None else None
+
+
+def _snapshot(page: object) -> ActorMetadata | None:
+    if isinstance(page, ActorMetadata):
+        return page
+    return ActorMetadata.model_validate(page) if isinstance(page, dict) else None
+
+
+async def _names_her(repo: Repository, actor: Actor, pages: list[ActorMetadata]) -> bool:
+    """这些页面的主名、别名或生日对不对得上这位演员."""
+    assert actor.id is not None
+    hers = {match_key(n) for n in (actor.name, *await repo.get_actor_aliases(actor.id))} - {""}
+    return any(
+        any(match_key(n) in hers for n in (page.name, *page.aliases) if n)
+        or (actor.birthday is not None and page.birthday == actor.birthday)
+        for page in pages
+    )
 
 
 async def fix_profile(
@@ -122,7 +140,8 @@ async def _one_owner(
     results: Mapping[str, ActorMetadata | None],
     restored: RestoredValues,
 ) -> list[str]:
-    """同一个站的人物编号只能属于一位: 比作品证据, 有证据的留下; 两边都有证据进「可能是同一人」待审; 都没有的不写.
+    """同一个站的人物编号只能属于一位: 比作品证据, 有证据的留下; 两边都有证据进「可能是同一人」待审; 都没有的看编号那一站的
+    页面写的是谁, 只对上一位才归她, 否则两边都不写.
     任一边是手填或用户还原过的, 谁的都不撤, 进待审. 返回她身上原有、这次撤掉的键."""
     dropped: list[str] = []
     if actor.id is None or not ids:
@@ -165,11 +184,21 @@ async def _one_owner(
                 keep = keep and (by_hand or held)  # 本来就带着的两边都不动
             elif mine and not thin:
                 await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
-            else:
-                # 都没有证据: 不写给新来的; 两人早就都带着的 (存量) 两边都撤
-                if not theirs and held and not thin:
-                    await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
+            elif mine and not theirs and normalize_id(key, (other.provider_ids or {}).get(key)) != norm:
+                pass  # (fork) 自己只对上一两部, 但对方没有证据、身上也没写着: 归自己 (先算对方时也不会写给对方)
+            elif theirs or mine:  # 只有对方有证据, 或自己只对上一两部: 不写给自己, 也不撤别人的
                 keep = False
+            else:
+                # 都没有作品证据: 看编号那一站的页面写的是谁, 只对上一位才归她; 结果与先算哪一位无关
+                pages = [results.get(key), *((a.raw or {}).get(key) for a in (actor, other))]
+                named = [p for p in map(_snapshot, pages) if p is not None and _page_id(p, key) == norm]
+                named_me, named_them = [await _names_her(repo, who, named) for who in (actor, other)]
+                if named_me and not named_them:
+                    await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
+                else:
+                    keep = False
+                    if not named_them:
+                        await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
         if not keep:
             ids.pop(key)
             if held:

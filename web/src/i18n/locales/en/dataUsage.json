@@ -96,7 +96,7 @@
     },
     "database_backup": {
       "name": "Database backups",
-      "note": "Database copies taken daily and before upgrades and bulk changes. Clearing only moves out the ones expired under the retention rules; the latest ones stay, and moved ones wait 7 days in the trash folder."
+      "note": "Database copies taken daily and before upgrades and bulk changes. Backups are only added for now; move old ones away yourself. They are in the backups subfolder of the data folder (a few taken before upgrades sit directly in the data folder)."
     },
     "config": {
       "name": "Config and access tokens",
@@ -269,7 +269,6 @@
     "listError": "Failed to load recovery packages"
   },
   "placeholders": {
-    "title": "Suspected placeholders to review",
     "hint": "A downloaded image smaller than the size floor of its category (adjustable in settings), or far smaller than the old file on re-download, was not adopted (not stored on first download, does not replace on re-download); small images from uncalibrated hosts and images shared by different titles are only leads, the image stays in use. Confirm as placeholder: treated as a placeholder from then on; confirm as normal: no longer suspected.",
     "empty": "Nothing to review",
     "loadError": "Failed to load the review list",
@@ -294,7 +293,6 @@
     "confirmNormal": "Normal image"
   },
   "outputs": {
-    "title": "Output manifest",
     "hint": "Every write into the NAS media library (organized videos, NFO, images, links, subtitles) is recorded: what, when, which task, and the file's fingerprint. The check task is read-only: it compares the manifest with the disk to find files that went missing, were edited, or were replaced, and never changes the NAS.",
     "current": "{{value}} entries",
     "loadError": "Failed to load the output manifest",
@@ -395,12 +393,13 @@
         "fields": "Changed fields"
       },
       "needsRewrite": "Needs rewrite: {{fields}}",
-      "needsRewriteSettings": "Needs rewrite: NFO settings changed"
+      "needsRewriteSettings": "Needs rewrite: NFO settings changed",
+      "empty": "No NFO needs rewriting"
     }
   },
   "orphans": {
     "title": "Remove empty entries",
-    "hint": "Series, actors, directors, studios, publishers (labels) and tags with no film attached. Preview lists what would go without changing anything; Delete asks for confirmation first. Anything the user touched (favorites, alias rules, locked fields, person data, performer-flagged actors, ...) is kept and counted under Kept. The database is backed up first and the deleted rows are saved as jsonl under the data directory's archive folder.",
+    "hint": "Series, actors, directors, studios, publishers (labels) and tags with no film attached. Preview lists what would go without changing anything; Delete asks for confirmation first. Anything the user touched (favorites, alias rules, locked fields, person data, performer-flagged actors, ...) is kept and counted under Kept. The database is backed up first and deleted entries can be restored under Logs & data › Change history.",
     "kinds": {
       "series": "Series",
       "actor": "Actors",
@@ -415,7 +414,7 @@
     "failed": "Removing empty entries failed",
     "none": "No empty entries to remove",
     "confirmTitle": "Delete empty entries",
-    "confirmBody": "This deletes {{total}} entries that have no film attached ({{lines}}). The database is backed up first, and deleted entries can be restored under Change history. Continue?",
+    "confirmBody": "This deletes {{total}} entries that have no film attached ({{lines}}). The database is backed up first, and deleted entries can be restored under Logs & data › Change history. Continue?",
     "done": "Deleted {{total}} empty entries.",
     "backup": "Backup: {{path}}.",
     "truncated": "{{total}} in total",
@@ -442,7 +441,7 @@
       "manual_id": "Manual ID",
       "restored": "Restored"
     },
-    "history": "Removed entries can be restored under Change history"
+    "history": "Removed entries can be restored under Logs & data › Change history"
   },
   "backups": {
     "show": "Show each backup",
@@ -497,7 +496,7 @@
       "no_verified": "{{target}}: no backup passed verification, nothing is deleted for this database",
       "failed_check": "{{target}}: failed the check and is never deleted automatically. Once you have another verified backup you may move this file (with its -wal and -shm) elsewhere",
       "over_limit": "Still over the size cap {{target}} with only the latest and pinned backups left",
-      "delete_failed": "{{target}}: could not be moved or deleted. Close whatever holds it and clear again",
+      "delete_failed": "{{target}}: could not be moved or deleted. Close whatever holds it and click Clear selected again",
       "live_unreadable": "{{target}}: the database in use cannot be read, so nothing is deleted for it this time",
       "dropped": "Content shrank: in the backup of {{day}}, table {{table}} went from {{before}} to {{after}} rows. {{target}} is pinned; if this was a normal cleanup, choose \"Confirm as normal\" in the backup list",
       "live_dropped": "Rows suddenly dropped: table {{table}} of {{target}} in use now has {{after}} rows, the backup of {{day}} had {{before}}; nothing is deleted for this database this time",
@@ -587,7 +586,7 @@
       "partlyChecked": "Only movie, video file and actor entries and row counts were compared; other content (such as edited fields) cannot be checked.",
       "notChecked": "It cannot be checked what this backup holds that no other one does."
     },
-    "paused": "Automatic cleanup is paused: backups are only added, never deleted, until it is fixed.",
+    "paused": "Backups are only added for now; move old ones away yourself (backups subfolder of the data folder).",
     "refused": {
       "busy": "A cleanup or another backup operation is still running; try again when it finishes.",
       "changed": "What you were looking at is out of date; review the latest content and confirm again."
@@ -598,11 +597,11 @@
     "hint": "Ask only the sources that have never answered, for movies with missing items. Starting a run or the automatic setting uses your signed-in site accounts.",
     "loadError": "Could not load lookup status",
     "summary": "{{remaining}} movies left to ask, {{asked}} asked today",
-    "running": "A run is in progress (no daily share)",
-    "runningShare": "A run is in progress ({{share}} requests per day for sign-in sites without a daily limit)",
+    "running": "A run is in progress (no daily maximum)",
+    "runningShare": "A run is in progress (at most {{share}} requests per day for sign-in sites without a daily limit)",
     "auto": "Automatic lookups are on (in Settings)",
     "idle": "No run in progress",
-    "share": "Daily share (optional)",
+    "share": "Max requests per day (optional)",
     "start": "Start",
     "stop": "Stop",
     "stopped": "Stopped after too many attempts",
@@ -616,7 +615,9 @@
     "blocked": {
       "paused": "Paused or failing",
       "unavailable": "Account unavailable",
-      "budget": "Allowance used up"
-    }
+      "budget": "Today's limit reached"
+    },
+    "confirmBody": "This visits those sites with your signed-in accounts to fill in movies with missing items. Start now?",
+    "settings": "Automatic lookup settings"
   }
 }

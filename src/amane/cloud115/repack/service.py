@@ -432,6 +432,7 @@ class RepackService:
         if not (await self._repo.cloud115_repack_state()).running:  # 用户已经停下了
             return
         await self._repo.cloud115_set_repack_state(running=False, stopped=reason.value, error=detail)
+        logger.warning("cloud115 repack stopped", reason=reason.value, detail=detail)  # (fork)
         self._raise_alert(reason, detail)
 
     def _raise_alert(self, reason: Cloud115PauseReason, detail: str | None) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextlib import suppress  # (fork)
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -77,6 +78,7 @@ from ..llm.rulings import RulingStore
 from ..llm.service_process import pid_alive
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
+from ..media.daily_upkeep import daily_image_upkeep  # (fork)
 from ..media.discard_data import DeleteStores, finish_pending_deletes, migrate_discarded_resources
 from ..media.image_upkeep import run_image_upkeep  # (fork)
 from ..media.trailer_retention import (
@@ -337,6 +339,8 @@ class AppSession:
         if embeddings is not None:
             await embeddings.close()
         await cancel_scan_alert_rebuilds()
+        with suppress(Exception):  # (fork) 任务号记号文件; 写不进不挡关停
+            await self.runtime.repo.save_task_id_floor()
         await self._engine.dispose()
         set_archive_dir(None)
         set_journal(ChangeJournal(None))
@@ -585,6 +589,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
     # 仍会另建, 同一部片可能被先后整理两次 (重复写一次 NFO, 无害).
     steps = StartupSteps(alerts)  # (fork) 启动步骤出错不挡启动: 暂停自动任务并告警
+    await steps.run(  # (fork) 任务号只增不复用; 须在任何任务新建之前
+        "task_id_floor", "任务号起点没对齐", partial(repo.seed_task_id_floor, cold.data_dir, cold.log_dir), None
+    )
 
     # (fork) 暂停处理清单文件: 须先于任何后台任务与自动重跑; 文件坏了时下面的自动重跑都不启动
     async def _import_holds() -> bool:
@@ -708,7 +715,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             if waiting:
                 logger.info("files passed review, organize left to user", files=waiting)
 
-    facet_rule_rerun = FacetRuleRerun(repo, lambda: lineage_store)  # (fork) 规则登记的自动重跑
+    facet_rule_rerun = FacetRuleRerun(
+        repo, lambda: lineage_store, get_sources=lambda: sources_store
+    )  # (fork) 规则登记的自动重跑
     post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)
     outputs_stale_auto = OutputsStaleAuto(repo, facet_rule_rerun.underway)  # (fork) 自动重跑做完后的 NFO 过期检查
     worker = AsyncWorker(
@@ -856,7 +865,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir) if holds_ok else asyncio.sleep(0)
     )
     backup_cleanup_task = asyncio.create_task(
-        run_backup_cleanup_daily(backup_cleanup, partial(run_daily_backup, config, repo, alerts))
+        run_backup_cleanup_daily(
+            backup_cleanup,
+            partial(run_daily_backup, config, repo, alerts),
+            daily_image_upkeep(resource_store, repo, config) if holds_ok else None,
+        )
     )  # (fork)
 
     watcher_service = None

@@ -1,4 +1,4 @@
-import { Badge, Group, Stack, Text } from "@mantine/core";
+import { Badge, Group, Stack, Text, Tooltip } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import type { FacetNameBrief, FacetNameSourcesItem } from "@/client/types.gen";
 import { OriginLink } from "@/components/common/origin-link";
@@ -51,9 +51,11 @@ export function SourceCounts({
         <SourceBadge key={site} site={site} num={num} />
       ))}
       {inferred.length > 0 && (
-        <Text size="xs" c="dimmed" title={t("facetDedup.sources.inferredHint")}>
-          {t("facetDedup.sources.inferred")}
-        </Text>
+        <Tooltip label={t("facetDedup.sources.inferredHint")} multiline maw={320}>
+          <Text size="xs" c="dimmed">
+            {t("facetDedup.sources.inferred")}
+          </Text>
+        </Tooltip>
       )}
       {inferred.map(([site, num]) => (
         <SourceBadge key={`i-${site}`} site={site} num={num} inferred />

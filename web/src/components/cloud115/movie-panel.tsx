@@ -4,12 +4,13 @@ import { IconExternalLink } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { cloud115MovieOptions } from "@/client/@tanstack/react-query.gen";
+import { CountBadge } from "@/components/common/count-badge";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 import { FilmJobs } from "./discard-cloud";
 import { FetchButton } from "./fetch-modal";
-import { useVideoInfo } from "./format";
+import { TRUST_TONE, useVideoInfo } from "./format";
 import { useFilmTransfers } from "./use-transfers";
 
 export function Cloud115MoviePanel({ metadataId, number }: { metadataId: number; number: string }) {
@@ -33,9 +34,7 @@ export function Cloud115MoviePanel({ metadataId, number }: { metadataId: number;
           <Group gap="xs">
             <Title order={4}>{t("movie.title")}</Title>
             {data.files.length > 0 && (
-              <Badge variant="light" color={toneColor("success")}>
-                {t("movie.count", { count: data.files.length })}
-              </Badge>
+              <CountBadge count={data.files.length} color={toneColor("neutral")} />
             )}
           </Group>
           {fetchable && <FetchButton number={number} />}
@@ -62,7 +61,9 @@ export function Cloud115MoviePanel({ metadataId, number }: { metadataId: number;
                   size="sm"
                   variant="light"
                   color={toneColor(
-                    file.checked === true ? "success" : file.verified ? "progress" : "warning",
+                    TRUST_TONE[
+                      file.checked === true ? "checked" : file.verified ? "trusted" : "untrusted"
+                    ],
                   )}
                 >
                   {t(

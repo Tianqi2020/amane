@@ -61,12 +61,14 @@ export function useTranscodeActions() {
     add: useAppMutation({
       mutationOptions: transcodeAddMutation(),
       successToast: ({ changed: count }) => t("done.added", { count }),
+      toastKind: "submitted",
       onSuccess,
     }),
     retry: useAppMutation({
       mutationOptions: transcodeRetryMutation(),
       successToast: ({ changed: count }) =>
         count > 0 ? t("done.added", { count }) : t("done.cannotRestart"),
+      toastKind: ({ changed }) => (changed > 0 ? "submitted" : "warning"),
       onSuccess,
     }),
     cancel: useAppMutation({
@@ -79,23 +81,27 @@ export function useTranscodeActions() {
       mutationOptions: transcodeRecompareMutation(),
       successToast: ({ changed: count }) =>
         count > 0 ? t("done.added", { count }) : t("done.cannotCompare"),
+      toastKind: ({ changed }) => (changed > 0 ? "submitted" : "warning"),
       onSuccess,
     }),
     replace: useAppMutation({
       mutationOptions: transcodeReplaceMutation(),
       invalidates: [listTasksQueryKey()],
       successToast: () => t("done.replacing"),
+      toastKind: "submitted",
       onSuccess,
     }),
     restore: useAppMutation({
       mutationOptions: transcodeRestoreMutation(),
       invalidates: [listTasksQueryKey()],
       successToast: () => t("done.replacing"),
+      toastKind: "submitted",
       onSuccess,
     }),
     upload: useAppMutation({
       mutationOptions: transcodeUploadMutation(),
       successToast: ({ changed: count }) => t("done.uploading", { count }),
+      toastKind: "submitted",
       onSuccess,
     }),
     drop: useAppMutation({

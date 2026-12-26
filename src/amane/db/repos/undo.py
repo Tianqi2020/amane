@@ -412,7 +412,7 @@ class UndoRepoMixin(RepositoryMixinBase):
                     f"修改记录的留档超过上限 {max_bytes >> 20} MB, 剩下的都是没恢复过的, 不会自动删",
                     "undo archives over capacity",
                     threshold=1,
-                    hint="在「数据占用」里清空, 或在设置里调大上限",
+                    hint="在「日志与数据 › 占用与清理」里清空, 或在设置里调大上限",
                 )
             for row in doomed.values():
                 await session.delete(row)

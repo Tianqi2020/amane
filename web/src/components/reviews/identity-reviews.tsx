@@ -24,7 +24,7 @@ import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
-import { RetryToolbar } from "@/components/reviews/retry-toolbar";
+import { RetryAllButton, RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -83,7 +83,7 @@ export function IdentityReviews() {
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
 
-  const { data, isLoading } = useQuery(
+  const { data, isPending, error, refetch } = useQuery(
     listIdentityReviewsOptions({
       query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE, sort: sortBy, order },
     }),
@@ -92,6 +92,12 @@ export function IdentityReviews() {
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   const canRetry = status === "pending";
   const allOnPage = items.length > 0 && items.every((i) => selected.has(i.id));
+
+  /** 换排序即清空多选: 原先勾的行可能已经不在眼前. */
+  function sortBySelecting(field: Parameters<typeof onSort>[0]) {
+    setSelected(new Set());
+    onSort(field);
+  }
 
   function toggle(id: number, on: boolean) {
     setSelected((prev) => {
@@ -156,6 +162,19 @@ export function IdentityReviews() {
           }}
         />
       }
+      count={data?.total}
+      toolbar={
+        canRetry && (
+          <>
+            <RetryAllButton
+              retry={retry}
+              kind="identity"
+              onAccepted={() => setSelected(new Set())}
+            />
+            <RejudgeButton kind="identity" />
+          </>
+        )
+      }
       belowToolbar={
         canRetry && (
           <RetryToolbar
@@ -163,12 +182,14 @@ export function IdentityReviews() {
             kind="identity"
             selected={[...selected]}
             onAccepted={() => setSelected(new Set())}
-            extra={<RejudgeButton kind="identity" />}
           />
         )
       }
-      empty={items.length === 0 && !isLoading}
-      emptyMessage={t("identity.empty")}
+      loading={isPending}
+      error={error}
+      onRetry={() => void refetch()}
+      empty={items.length === 0}
+      emptyMessage={t(status === "pending" ? "identity.empty" : "identity.emptyResolved")}
       page={page}
       totalPages={totalPages}
       onPageChange={setPage}
@@ -193,7 +214,7 @@ export function IdentityReviews() {
                 label={t("columns.number")}
                 sortBy={sortBy}
                 order={order}
-                onSort={onSort}
+                onSort={sortBySelecting}
                 w={170}
               />
               <SortableTh
@@ -201,7 +222,7 @@ export function IdentityReviews() {
                 label={t("identity.columns.path")}
                 sortBy={sortBy}
                 order={order}
-                onSort={onSort}
+                onSort={sortBySelecting}
                 w={260}
               />
               <SortableTh
@@ -209,14 +230,14 @@ export function IdentityReviews() {
                 label={t("identity.columns.differences")}
                 sortBy={sortBy}
                 order={order}
-                onSort={onSort}
+                onSort={sortBySelecting}
               />
               <SortableTh
                 field="verdict"
                 label={t("identity.columns.verdict")}
                 sortBy={sortBy}
                 order={order}
-                onSort={onSort}
+                onSort={sortBySelecting}
                 w={220}
               />
               <Table.Th w={status === "pending" ? 300 : 160}>{t("columns.actions")}</Table.Th>
@@ -361,45 +382,25 @@ function ReviewRow({
         {item.kind === "duration" ? (
           <DurationDifference item={item} />
         ) : (
-          <>
-            {item.differences.some((d) => d.site != null) && (
-              <Text size="xs" c="dimmed">
-                {t("identity.sourceNote")}
-              </Text>
-            )}
-            <Table withRowBorders={false} verticalSpacing={2} horizontalSpacing="xs">
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th />
-                  <Table.Th>{t("columns.nfo")}</Table.Th>
-                  <Table.Th>{t("columns.online")}</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {item.differences.map((d) => (
-                  <Table.Tr key={`${d.field}:${d.site ?? ""}`}>
-                    <Table.Td>
-                      <Text size="xs">
-                        {d.site != null
-                          ? t("identity.siteField", { field: t(`fields.${d.field}`), site: d.site })
-                          : t(`fields.${d.field}`)}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="xs" style={{ wordBreak: "break-word" }}>
-                        {show(d.nfo)}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="xs" style={{ wordBreak: "break-word" }}>
-                        {show(d.online)}
-                      </Text>
-                    </Table.Td>
-                  </Table.Tr>
+          // (fork) 每项竖排: 并排的小表在 1440 宽下会被挤成一字一行
+          <Stack gap={6}>
+            {item.differences.length === 0 && <Text size="xs">-</Text>}
+            {item.differences.map((d) => (
+              <div key={`${d.field}:${d.site ?? ""}`}>
+                <Text size="xs" c="dimmed">
+                  {t(`fields.${d.field}`)}
+                </Text>
+                {[
+                  [d.site != null ? t("identity.mainSources") : t("columns.nfo"), d.nfo] as const,
+                  [d.site ?? t("columns.online"), d.online] as const,
+                ].map(([from, value]) => (
+                  <Text key={from} size="xs" style={{ overflowWrap: "anywhere" }}>
+                    {`${from}: ${show(value)}`}
+                  </Text>
                 ))}
-              </Table.Tbody>
-            </Table>
-          </>
+              </div>
+            ))}
+          </Stack>
         )}
       </Table.Td>
       <Table.Td>
@@ -423,19 +424,19 @@ function ReviewRow({
           )}
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("source_conflict") && (
-              <Badge size="sm" variant="outline" color={toneColor("warning")}>
+              <Badge size="sm" variant="light" color={toneColor("warning")}>
                 {t("identity.sourceConflictTag")}
               </Badge>
             )}
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("witness_conflict") && (
-              <Badge size="sm" variant="outline" color={toneColor("warning")}>
+              <Badge size="sm" variant="light" color={toneColor("warning")}>
                 {t("identity.witnessConflictTag")}
               </Badge>
             )}
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("witness_override") && (
-              <Badge size="sm" variant="outline" color={toneColor("warning")}>
+              <Badge size="sm" variant="light" color={toneColor("warning")}>
                 {t("identity.witnessOverrideTag")}
               </Badge>
             )}
@@ -488,15 +489,6 @@ function ReviewRow({
                   </Button>
                 </span>
               </Tooltip>
-              <Button
-                size="compact-xs"
-                variant="default"
-                onClick={() =>
-                  notifications.show({ message: t("identity.differentHint"), color: "blue" })
-                }
-              >
-                {t("identity.actions.different")}
-              </Button>
               {item.kind !== "duration" && (
                 <Button
                   size="compact-xs"
@@ -509,6 +501,11 @@ function ReviewRow({
                 </Button>
               )}
             </Group>
+            {item.kind !== "duration" && (
+              <Text size="xs" c="dimmed">
+                {t("identity.differentInline")}
+              </Text>
+            )}
           </Stack>
         ) : (
           item.resolution != null && (

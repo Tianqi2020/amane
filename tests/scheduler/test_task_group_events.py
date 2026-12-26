@@ -9,6 +9,7 @@ from amane.db.models import TaskGroupKind, TaskStatus, TaskType
 from amane.events import EventBus, EventType, TaskGroupUpdateThrottle
 from amane.handlers.protocol import FollowupTask, TaskHandler, TaskResult
 from amane.scheduler.worker import AsyncWorker
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 from tests.scheduler.test_worker import recv, stop_worker
 
 if TYPE_CHECKING:
@@ -29,6 +30,13 @@ class _Recorder(EventBus):
         return [d["group_ids"] for t, d in self.events if t is EventType.TASK_GROUP_UPDATED]
 
 
+async def _pushed(bus: _Recorder, count: int) -> None:
+    """等到推送了 ``count`` 次 (窗口靠定时器, 忙机器上固定睡一会儿不一定到)."""
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while len(bus.group_events()) < count:
+            await asyncio.sleep(0.01)
+
+
 async def test_marks_inside_a_window_merge_into_one_event() -> None:
     bus = _Recorder()
     throttle = TaskGroupUpdateThrottle(bus, interval=0.05)
@@ -36,10 +44,10 @@ async def test_marks_inside_a_window_merge_into_one_event() -> None:
         throttle.mark(1)
         throttle.mark(2)
     throttle.mark(None)
-    await asyncio.sleep(0.2)
+    await _pushed(bus, 1)
     assert bus.group_events() == [[1, 2]]
     throttle.mark(1)
-    await asyncio.sleep(0.2)
+    await _pushed(bus, 2)
     assert bus.group_events() == [[1, 2], [1]]
     await throttle.aclose()
 
@@ -54,7 +62,7 @@ async def test_before_emit_runs_and_failure_does_not_block_the_push() -> None:
 
     throttle = TaskGroupUpdateThrottle(bus, interval=0.02, before_emit=refresh)
     throttle.mark(3)
-    await asyncio.sleep(0.15)
+    await _pushed(bus, 1)
     assert seen == [[3]] and bus.group_events() == [[3]]
     await throttle.aclose()
 

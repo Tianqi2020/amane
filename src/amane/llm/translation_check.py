@@ -28,6 +28,8 @@ __all__ = [
     "check_translation",
     "issue_summary",
     "japanese_sentences",
+    "opening_readings",
+    "restore_reading",
     "severity",
 ]
 
@@ -311,10 +313,88 @@ def japanese_sentences(text: str) -> list[str]:
     return [s for s in _sentences(text) if _untranslated_sentences(s, ())]
 
 
+# ---------- 简介开头的名字读音 ----------
+
+# 简介开头「名字（读音、生日）は…」: 主语后第一个括号. 句号、引号之后的括号 (事务所名、栏目名) 不算.
+_OPENING = re.compile(
+    r"^\s*[^。！？、，,「」『』（()）\n]{1,40}?[（(](?P<inner>[^（）()]*(?:[（(][^（）()]*[）)][^（）()]*)*)[）)]"
+)
+_SEGMENT = re.compile(r"[^、，,；;/／]+")
+_DIGIT = re.compile(r"\d")
+_KANA_READING = re.compile(r"[ぁ-ゖァ-ヺー・･=＝ 　]+")
+_LANGUAGE_LABEL = re.compile(r"(?:日语|日語|日文|英语|英語|英文名?|读音|讀音|假名)\s*[:：]\s*")
+_FIELD_LABELS = frozenset(["生年月日", "出生年月日", "出生日期", "生日", "出生", "生于", "生於"])
+_ADDED_LABELS = (
+    (re.compile(r"(?:日语|日語|日文)\s*[:：]"), re.compile("日本語|日語|日语|日文")),
+    (re.compile(r"(?:英语|英語)\s*[:：]"), re.compile("英語|英语|英文")),
+)
+
+
+def _opening_segments(text: str) -> list[tuple[int, int, str]]:
+    """开头括号里第一个数字之前的各段 ``(起, 止, 文字)``; 没有这样的括号为空."""
+    match = _OPENING.match(text)
+    if match is None:
+        return []
+    inner = match["inner"]
+    digit = _DIGIT.search(inner)
+    found: list[tuple[int, int, str]] = []
+    for part in _SEGMENT.finditer(inner[: digit.start()] if digit else inner):
+        word = part[0].strip(" 　-–—~〜")
+        if word:
+            begin = match.start("inner") + part.start() + part[0].index(word)
+            found.append((begin, begin + len(word), word))
+    return found
+
+
+def opening_readings(text: str) -> list[str]:
+    """演员简介开头写的名字读音 (主语后第一个括号里的纯假名段)."""
+    return [
+        word
+        for _, _, word in _opening_segments(text)
+        if _KANA_READING.fullmatch(word) and len(_KANA.findall(word)) >= 2
+    ]
+
+
+def _rewritten_reading(translated: str, source: str) -> tuple[int, int, str] | None:
+    """译文开头括号里顶替了原文读音的那一段 ``(起, 止, 原文读音)``: 原文是假名, 译文成了原文没有的汉字或拉丁字母."""
+    readings = opening_readings(source)
+    if len(readings) != 1 or squash(readings[0]) in squash(translated):
+        return None
+    squashed = squash(source)
+    for begin, end, word in _opening_segments(translated):
+        bare = _LANGUAGE_LABEL.sub("", word, count=1)
+        if squash(bare) in squashed:
+            continue
+        if bare.startswith("原名") or bare in _FIELD_LABELS or not (_HAN.search(bare) or re.search("[A-Za-z]", bare)):
+            return None
+        return begin, end, readings[0]
+    return None
+
+
+def restore_reading(translated: str, source: str) -> str | None:
+    """把被改写的读音换回原文写法; 位置定不下来 (读音没被改写、或认不出是哪一段) 时返回 ``None``."""
+    place = _rewritten_reading(translated, source)
+    if place is None:
+        return None
+    begin, end, reading = place
+    return translated[:begin] + reading + translated[end:]
+
+
+def _bio_issues(translated: str, source: str) -> list[Issue]:
+    found: list[Issue] = []
+    if place := _rewritten_reading(translated, source):
+        found.append(Issue("reading_rewritten", False, translated[place[0] : place[1]]))
+    for added, present in _ADDED_LABELS:
+        if (match := added.search(translated)) and not present.search(source):
+            found.append(Issue("label_added", False, match[0]))
+            break
+    return found
+
+
 # ---------- 名字与零散假名 ----------
 
 _KANA_NAME = re.compile(
-    r"(?:(?<![ぁ-ゖァ-ヺー一-鿿々])|(?<=[一-鿿々][はのと]))([ぁ-ゖ]{2,5}(?<![のをたる])|(?<![ァ-ヺー])[ァ-ヺー]{2,7})(?=ちゃん|さん|くん|様|先生)"
+    r"(?:(?<![ぁ-ゖァ-ヺー一-鿿々])|(?<=[一-鿿々][はのと]))([ぁ-ゖ]{2,5}(?<![のをたる])|(?<![ァ-ヺー])[ァ-ヺー]{2,7})(?=ちゃん|さん|くん|様(?!々)|先生)"
 )
 _NOT_NAMES = frozenset(
     [
@@ -354,9 +434,11 @@ _NOT_NAMES = frozenset(
         "こ",
         "おまえ",
         "あなた",
+        "がん",
+        "ひっさつ",
     ]
 )
-_ZH_NICKNAME = re.compile("([一-鿿]{2})(?:酱|小姐|君(?![主王]))")
+_ZH_NICKNAME = re.compile("([一-鿿]{1,3})(?:酱|小姐|君(?![主王]))")
 _RUN = re.compile(r"[ぁ-ゖァ-ヺー]{2,}")
 _CLAUSE_END = re.compile(r"[。！？!?，,、；;\n]+")
 _READING = re.compile(r"[（(][ぁ-ゖァ-ヺー・\s]{2,30}[）)]")
@@ -373,7 +455,13 @@ def _name_issues(translated: str, source: str, keep: list[str]) -> list[Issue]:
     if all(match in known for match in _ZH_NICKNAME.findall(translated)):
         return found  # 没有冒出原文没有的「某某小姐 / 酱」
     for name in dict.fromkeys(_KANA_NAME.findall(source)):
-        if name in _NOT_NAMES or name in translated or is_genre_word(name) or is_common_katakana(name):
+        if (
+            name.endswith("っ")
+            or name in _NOT_NAMES
+            or name in translated
+            or is_genre_word(name)
+            or is_common_katakana(name)
+        ):
             continue
         found.append(Issue("name_rewritten", False, name))
         break
@@ -400,8 +488,12 @@ def _stray_words(translated: str, source: str, keep: list[str]) -> list[Issue]:
     return []
 
 
-def check_translation(translated: str, source: str, target: Language, keep: Iterable[str] = ()) -> list[Issue]:
+def check_translation(
+    translated: str, source: str, target: Language, keep: Iterable[str] = (), *, bio: bool = False
+) -> list[Issue]:
     """``translated`` 作为 ``source`` 的译文有哪些毛病 (空 = 合格). ``keep`` 是要原样保留的名字 (原文写法).
+
+    ``bio`` = 演员简介: 另查开头的名字读音与多出来的语言标签.
 
     ``source`` 可以是带占位符的送翻译写法 (那时占位符是合法的, 由调用方另核对)."""
     found = _leftovers(translated, source)
@@ -412,6 +504,8 @@ def check_translation(translated: str, source: str, target: Language, keep: Iter
         found += _number_issues(translated, source)
         found += _missing_sentences(translated, source)
         found += _name_issues(translated, source, names)
-        found += _stray_words(translated, source, names)
+        found += _stray_words(translated, source, [*names, *opening_readings(source)] if bio else names)
+        if bio:
+            found += _bio_issues(translated, source)
     found += _untranslated_sentences(translated, names)
     return found

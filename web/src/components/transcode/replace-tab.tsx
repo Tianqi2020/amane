@@ -3,7 +3,7 @@ import { Button, Center, Loader, Stack, Text } from "@mantine/core";
 import { IconCloudUpload, IconReplace, IconRestore, IconTrash } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type { TranscodeItem, TranscodeStatusResponse } from "@/client/types.gen";
-import { QueryError } from "@/components/cloud115/query-error";
+import { QueryError } from "@/components/common/query-error";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { toneColor } from "@/lib/ui-colors";
@@ -136,7 +136,7 @@ function UnsentActions({
       <Button
         size="xs"
         variant="light"
-        color={toneColor("neutral")}
+        color={toneColor("danger")}
         leftSection={<IconTrash size={14} />}
         disabled={picked.length === 0}
         onClick={() => ask.drop(picked)}

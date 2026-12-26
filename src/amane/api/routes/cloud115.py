@@ -46,6 +46,7 @@ from ..models.cloud115 import (
     Cloud115ApplyRequest,
     Cloud115BatchDetail,
     Cloud115BatchItem,
+    Cloud115BatchPage,
     Cloud115CategoryTotal,
     Cloud115FileAnnotation,
     Cloud115FileItem,
@@ -83,6 +84,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from ...cloud115.api import Cloud115Api
+    from ...config import ConfigManager
+    from ...db import Repository
 
 logger = structlog.get_logger()
 
@@ -172,7 +175,11 @@ def _trust(item: Cloud115FileItem) -> int:
 
 
 @router.get("/status")
-async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
+async def cloud115_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Cloud115Status:
+    return await runtime.cloud115_status.run(lambda: _status(repo, config))
+
+
+async def _status(repo: Repository, config: ConfigManager) -> Cloud115Status:
     cfg = config.hot.cloud115
     latest = await repo.cloud115_latest_scan()
     finished = await repo.cloud115_latest_scan(finished=True)
@@ -514,13 +521,18 @@ def _batch_item(summary: BatchSummary) -> Cloud115BatchItem:
 
 
 @router.get("/batches")
-async def cloud115_batches(repo: RepoDep) -> list[Cloud115BatchItem]:
-    return [_batch_item(summary) for summary in await repo.cloud115_batches()]
+async def cloud115_batches(
+    repo: RepoDep,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Cloud115BatchPage:
+    summaries, total = await repo.cloud115_batches(limit=limit, offset=offset)
+    return Cloud115BatchPage(items=[_batch_item(summary) for summary in summaries], total=total)
 
 
 @router.get("/batches/{batch}")
 async def cloud115_batch(batch: int, repo: RepoDep) -> Cloud115BatchDetail:
-    summaries = [summary for summary in await repo.cloud115_batches(limit=1000) if summary.batch == batch]
+    summaries, _ = await repo.cloud115_batches(batch=batch)
     if not summaries:
         raise HTTPException(status_code=404, detail="没有这一批整理")
     ops = await repo.cloud115_ops(batch)

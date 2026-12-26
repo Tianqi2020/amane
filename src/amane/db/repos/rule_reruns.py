@@ -6,16 +6,33 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+import asyncio
+import json
+import re
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
-from ...enums import MetadataField, SiteName
+from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
+from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
-from ..models import Actor, Metadata, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType, metadata_not_discarded
+from ..actor_film_index import actor_film_index
+from ..models import (
+    Actor,
+    ActorIdentityRecord,
+    CostarRecord,
+    Metadata,
+    MetadataActor,
+    Task,
+    TaskGroup,
+    TaskGroupKind,
+    TaskStatus,
+    TaskType,
+    metadata_not_discarded,
+)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
 
@@ -24,6 +41,17 @@ if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
 
 __all__ = ["RuleRecompute", "RuleRerunsRepoMixin"]
+
+
+_DIGITS = re.compile(r"\d+")
+
+
+def _number_bucket(number: str) -> str:
+    """``number_match`` 判为同一部的两种写法必然相同的键 (FC2 的商品号, 否则最后一段数字), 免得两两比对."""
+    if (article := fc2_article_id(number)) is not None:
+        return f"fc2:{article}"
+    runs = _DIGITS.findall(fold_number(number))
+    return runs[-1] if runs else ""
 
 
 class RuleRecompute(NamedTuple):
@@ -44,8 +72,9 @@ class RerunTask(NamedTuple):
     finished_at: datetime | None
 
 
-_TRAILING_TYPES = (TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH)
-"""演员重算带出来的收尾任务 (补译简介、推送到媒体服务器): 沿用重算的分组, 但不改名字与归属, 后面的步骤不等它们 (补译只有一条线, 可能排几个小时)."""
+_TRAILING_TYPES = (TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH, TaskType.OUTPUTS_STALE_CHECK)
+"""重算带出来的收尾任务 (补译简介、推送到媒体服务器、只读的 NFO 过期检查): 可能沿用重算的分组, 但不改名字与归属, 后面的步骤不等它们
+(补译只有一条线, 可能排几个小时; 过期检查的任务类型被扣住时会一直排着)."""
 
 
 def _source_in(sources: Collection[str]) -> ColumnElement[bool]:
@@ -100,6 +129,120 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             if m.id not in held and MetadataField.RELEASE not in (m.locked_fields or [])
         ]
 
+    async def iter_shared_casts(self) -> AsyncIterator[Metadata]:
+        """名单两人以上、没弃置也没暂停处理的影片, 按 id 分批读 (带来源快照, 一次全读太占内存)."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(Metadata)
+                        .where(
+                            col(Metadata.id) > last,
+                            func.json_array_length(col(Metadata.actors)) >= 2,
+                            col(Metadata.discarded_at).is_(None),
+                        )
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1].id or last
+            held = await self.held_metadata_ids([m.id for m in rows])
+            for meta in rows:
+                if meta.id not in held:
+                    yield meta
+
+    async def iter_identity_marked_raws(self) -> AsyncIterator[tuple[int, dict]]:
+        """来源快照里带 ``_identity`` 标记、没弃置的影片 (id, raw), 按 id 分批读; 只按文本粗筛, 标记的内容由调用方细看."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.raw))
+                        .where(
+                            col(Metadata.id) > last,
+                            func.instr(col(Metadata.raw), '"_identity"') > 0,
+                            col(Metadata.discarded_at).is_(None),
+                        )
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, raw in rows:
+                if metadata_id is not None and raw:
+                    yield metadata_id, raw
+
+    async def actors_with_truncated_films(
+        self, actor_ids: Sequence[int], sites: Sequence[str], cap: int
+    ) -> dict[int, list[str]]:
+        """``actor_ids`` 里哪些人在 ``sites`` 的资料快照作品表没列全且条数到了 ``cap`` (被旧上限截断; 存的时候「错号（正号）」会拆成两个, 可能多出几条): 演员 id -> 站."""
+        out: dict[int, list[str]] = {}
+        async with self._session() as session:
+            for site in dict.fromkeys(sites):
+                for chunk in chunks(list(actor_ids)):
+                    stmt = select(col(Actor.id)).where(
+                        col(Actor.id).in_(chunk),
+                        func.json_extract(col(Actor.raw), f'$."{site}".films_complete') == 0,
+                        func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') >= cap,
+                    )
+                    for actor_id in (await session.exec(stmt)).all():
+                        if actor_id is not None:
+                            out.setdefault(actor_id, []).append(site)
+        return out
+
+    async def costar_affected_ids(self) -> list[int]:
+        """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 四类取并集: 有素人百科片条目快照的;
+        有共演记录的; 番号写在某位演员的素人百科页共演线索 (``film_costars``) 里的 (比对同 ``costars.py``: ``number_match``);
+        身份核对已采用的资料页列了它、而那位非男演员不在它现在名单里的 (重算时会补人, 见 ``get_film_page_people``).
+        后两类要等演员重算做完才准."""
+        async with self._session() as session:
+            live = metadata_not_discarded()
+            stmt = select(col(Metadata.id)).where(
+                live, func.json_type(col(Metadata.raw), '$."sougouwiki_film"').is_not(None)
+            )
+            ids = {i for i in (await session.exec(stmt)).all() if i is not None}
+            stmt = (
+                select(col(Metadata.id))
+                .join(CostarRecord, col(CostarRecord.metadata_id) == col(Metadata.id))
+                .where(live)
+                .distinct()
+            )
+            ids |= {i for i in (await session.exec(stmt)).all() if i is not None}
+            written: dict[str, set[str]] = {}
+            stmt = select(func.json_extract(col(Actor.raw), "$.sougouwiki.film_costars")).where(
+                func.json_type(col(Actor.raw), "$.sougouwiki.film_costars") == "object"
+            )
+            for found in (await session.exec(stmt)).all():
+                for number in json.loads(found):
+                    written.setdefault(_number_bucket(number), set()).add(number)
+            films = (await session.exec(select(col(Metadata.id), col(Metadata.number)).where(live))).all()
+            male = set((await session.exec(select(col(Actor.id)).where(col(Actor.gender) == ActorGender.MALE))).all())
+            stmt = select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                col(ActorIdentityRecord.status) == "accepted"
+            )
+            accepted = {(actor_id, site) for actor_id, site in (await session.exec(stmt)).all() if actor_id not in male}
+            linked = set((await session.exec(select(MetadataActor.metadata_id, MetadataActor.actor_id))).all())
+            index = actor_film_index(session)
+            for done, (metadata_id, number) in enumerate(films):
+                if done % 200 == 0:
+                    await asyncio.sleep(0)  # 近万部逐部比对, 中间让出事件循环
+                if metadata_id is None or metadata_id in ids:
+                    continue
+                mentioned = written.get(_number_bucket(number), set()) | {
+                    listed
+                    for actor_id, site, listed in await index.listings(session, number)
+                    if (actor_id, site) in accepted and (metadata_id, actor_id) not in linked
+                }
+                if any(number_match(name, number) is not NumberMatch.NONE for name in mentioned):
+                    ids.add(metadata_id)
+        return sorted(ids)
+
     async def has_live_metadata(self) -> bool:
         """库里有没有未弃置的影片."""
         async with self._session() as session:
@@ -108,7 +251,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ).first() is not None
 
     async def recompute_busy(self) -> bool:
-        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组; 收尾的补译与推送不算)."""
+        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组; 收尾任务不算)."""
         async with self._session() as session:
             row = await session.exec(
                 select(col(Task.id))
@@ -123,7 +266,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             return row.first() is not None
 
     async def rerun_active(self, sources: Collection[str]) -> bool:
-        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务 (收尾的补译与推送不算)."""
+        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务 (收尾任务不算)."""
         async with self._session() as session:
             return await _source_active(session, sources)
 
@@ -196,7 +339,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ]
 
     async def group_finished_since(self, group_id: int, since: datetime) -> bool:
-        """这一组有没有任务在 ``since`` 之后才做完 / 失败 (收尾的补译与推送不算)."""
+        """这一组有没有任务在 ``since`` 之后才做完 / 失败 (收尾任务不算)."""
         async with self._session() as session:
             row = await session.exec(
                 select(col(Task.id))

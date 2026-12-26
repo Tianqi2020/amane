@@ -11,6 +11,7 @@ from sqlmodel import col, delete, func, select
 from ...reviews.rejudge.rows import ROW_MODELS, capture, restore, snapshot_of
 from ..repo_types import _utcnow
 from ..review_rejudge_models import ReviewRejudgeLog, ReviewRejudgePreview
+from ..task_ids import since_task
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
@@ -68,7 +69,9 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
     async def rejudge_done_rows(self, task_id: int) -> dict[tuple[str, int], tuple[int, str]]:
         """(fork) 这个任务已经写过的行: ``(类别, 行 id) -> (日志 id, 判定结果)``. 被中断后续做时不当成「期间被改过」."""
         async with self._session() as session:
-            stmt = select(ReviewRejudgeLog).where(col(ReviewRejudgeLog.task_id) == task_id)
+            stmt = select(ReviewRejudgeLog).where(
+                col(ReviewRejudgeLog.task_id) == task_id, since_task(col(ReviewRejudgeLog.created_at), task_id)
+            )
             logs = (await session.exec(stmt.order_by(col(ReviewRejudgeLog.id)))).all()
         return {(log.kind, log.row_id): (log.id, log.outcome) for log in logs if log.id is not None}
 
@@ -211,6 +214,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             conditions.append(col(ReviewRejudgeLog.kind) == kind)
         if task_id is not None:
             conditions.append(col(ReviewRejudgeLog.task_id) == task_id)
+            conditions.append(since_task(col(ReviewRejudgeLog.created_at), task_id))
         if row_id is not None:
             conditions.append(col(ReviewRejudgeLog.row_id) == row_id)
         if not include_undone:

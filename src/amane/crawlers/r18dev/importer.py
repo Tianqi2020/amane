@@ -222,10 +222,18 @@ class R18Importer:
         finally:
             await engine.dispose()
 
-    async def _ensure_indexes(self, db_name: str) -> None:
-        """补建查询依赖的索引; 失败只影响查询速度, 不拒绝导入."""
-        engine = create_async_engine(self.config.admin_url(db_name), isolation_level="AUTOCOMMIT", hide_parameters=True)
+    async def ensure_indexes(self) -> list[str] | None:
+        """(fork) 不导入时给正式库补建缺的索引; 返回新建的索引名, 建失败 (只告警) 为 ``None``."""
+        return await self._ensure_indexes(self.config.db_name)
+
+    async def _ensure_indexes(self, db_name: str) -> list[str] | None:
+        """补建查询依赖的索引; 失败只影响查询速度, 不拒绝导入. 返回新建的索引名, 失败为 ``None``."""
+        engine = None
+        built: list[str] = []
         try:
+            engine = create_async_engine(
+                self.config.admin_url(db_name), isolation_level="AUTOCOMMIT", hide_parameters=True
+            )
             async with engine.connect() as conn:
                 # 官方 dump 已带的索引名是 PG 自动取的, 与这里的名字不同: 按定义里的表达式比, 已有同样表达式的索引就不再建.
                 existing = {
@@ -238,11 +246,15 @@ class R18Importer:
                     if R18Repository.index_signature(statement) in existing:
                         continue
                     await conn.execute(text(statement))
+                    built.append(statement.split("IF NOT EXISTS ", 1)[-1].split()[0])
         except Exception as exc:
             task_issues.warn("r18 镜像建索引", db_name, exc)
             logger.warning("r18 import ensure indexes failed", db=db_name, exc_info=True)
+            return None
         finally:
-            await engine.dispose()
+            if engine is not None:
+                await engine.dispose()
+        return built
 
     async def _ensure_readonly_role(self, admin_template) -> None:
         async with admin_template.connect() as conn:

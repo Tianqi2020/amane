@@ -3,7 +3,6 @@
   "description": "盘点 115 上选定的文件夹, 按清单清理垃圾与重复、把影片按番号和来源归档. 删除只进 115 回收站, 每一批都能撤销",
   "settings": "115 设置",
   "loadFailed": "加载失败",
-  "retry": "重试",
   "submitted": "已提交, 在后台运行",
   "tabs": {
     "overview": "概况",
@@ -53,7 +52,8 @@
       "confirmed": "登录成功",
       "expired": "二维码已过期",
       "canceled": "手机上取消了登录"
-    }
+    },
+    "manage": "管理登录"
   },
   "scope": {
     "title": "整理范围",
@@ -315,7 +315,7 @@
       "packed": "上传中",
       "uploaded": "换旧包",
       "placed": "删旧包",
-      "swapped": "完成"
+      "swapped": "已完成"
     },
     "problemLabel": "问题",
     "allProblems": "全部问题",
@@ -419,7 +419,8 @@
     },
     "step": "操作",
     "path": "路径",
-    "close": "关闭"
+    "close": "关闭",
+    "noSteps": "这一批没有记录任何操作"
   },
   "movie": {
     "title": "115 原档",
@@ -479,7 +480,7 @@
       "working": "正在做",
       "waiting": "等待中",
       "problem": "有问题",
-      "done": "完成",
+      "done": "已完成",
       "canceled": "已取消"
     },
     "kind": {
@@ -544,7 +545,7 @@
       "untrusted": "未核实"
     },
     "held": "这部片暂停处理, 现在不能取回",
-    "already": "这部片已经在取回, 进度在「传输」页",
+    "already": "这部片已经在取回, 进度在「115 网盘 › 传输」",
     "onCloud": "115 上有",
     "transcode": "取回以后转码",
     "transcodeHint": "原档留在取回的位置, 转好的放到转码的输出文件夹",
@@ -598,5 +599,7 @@
     "organize": "整理",
     "transfer": "传输与打包",
     "files": "文件"
-  }
+  },
+  "listSeparator": "、",
+  "openPage": "去 115 网盘页"
 }

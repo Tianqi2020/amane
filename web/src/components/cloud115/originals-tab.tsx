@@ -55,7 +55,7 @@ import { useRawSearchValue, useSearchUpdater, useUrlPage } from "@/lib/url-state
 import { formatFileSize, partLabel } from "@/lib/utils";
 import { formatTime } from "./format";
 import { notCompared, OriginalDetails, OriginalNumberModal, videoFacts } from "./original-details";
-import { QueryError } from "./query-error";
+import { QueryError } from "@/components/common/query-error";
 import { RepackCard } from "./repack-card";
 import { REPACK_POLL_MS, useRepackActions, useRepackStatus } from "./use-repack";
 
@@ -68,7 +68,7 @@ const TONE: Record<Cloud115OriginalStatus, StatusTone> = {
   working: "progress",
   verified: "success",
   packed: "progress",
-  problem: "warning",
+  problem: "danger",
   ignored: "neutral",
 };
 
@@ -163,7 +163,7 @@ export function Cloud115OriginalsTab() {
         end={<ExportButton filter={filter} disabled={total === 0} />}
       />
       <BrowseFilterPanel opened={filterOpen}>
-        <BrowseFilterSection label={t("files.search")} icon={<IconSearch size={16} />}>
+        <BrowseFilterSection label={t("repack.search")} icon={<IconSearch size={16} />}>
           <TextInput
             size="sm"
             aria-label={t("repack.search")}

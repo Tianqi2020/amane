@@ -4,7 +4,7 @@ DUGA 的封面多为 1000 x 672, 不少片的 DMM 封面只有 800 x 538. 地址
 没有快照的由合集识别的补查顺路取到 (``compilation/covers.py``), 不用登录 DUGA.
 avbase 是聚合站, 挂的 DUGA 商品编号多半对不出番号, 所以不凭编号认: 先照常挑出封面, 再下 DUGA 图逐块比对, 是同一张而且更大才换.
 DUGA 会改封面: 用圆点盖掉片名里的字、把字换掉或打码 (T38-003、REAL-923、RCTD-644、NHDTB-397), 整张的感知哈希看不出来,
-对齐后逐小块比对才看得出, 这种不用.
+对齐后逐小块比对才看得出, 这种不用. 小字宣传语换掉或抹掉时平均差很小, 另看局部相关; 条形码两家印得不一样, 不比.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ DUGA_SOURCE = "duga"
 """DUGA 封面在 ``item_sources`` 里的来源标签 (地址虽取自 avbase 的快照, 图是 DUGA 的)."""
 
 USED_NOTE = "duga_cover:used"
+DIFFERENT_PICTURE_NOTE = "duga_cover:rejected:different_picture"
 """留痕前缀: 与原封面比对过, 换上了."""
 
 RETRY_NOTE = "duga_cover:retry"
@@ -43,9 +44,13 @@ RETRY_NOTE = "duga_cover:retry"
 MIN_GAIN = 1.1
 """宽和高都至少是现用封面的这么多倍才值得换."""
 
+COMPARE_VERSION = 2
+"""比对规则的版本, 算进比对记录的摘要 (``lineage/image_drift.covers_digest``). 改了判断就加一, 存量会重比."""
+
 MAX_BLOCK_DIFF = 18.0
-"""对齐后逐小块比对, 差得最多的那一块不超过它才算同一张图. 实测 (2026-12-25, DUGA 更大的 201 部): 盖字、换字的最低 21 (KRI-090 把片名打了码,
-DOCP-379 换了片长), 用圆点盖一个字的 32 以上; 没改过的几乎都在 18 以下, 超过的十来部 (条形码、马赛克不同) 留用原来的封面."""
+"""对齐后逐小块比对 (条形码处不算), 差得最多的那一块不超过它, 而且没有改过字的地方 (``_rewritten``) 才算同一张图.
+实测 (2026-12-25, DUGA 更大的 984 对): 只看块差时, 条形码混叠使 98 部没改过的超过 18 (最高约 40), 换掉或抹掉一句小字的
+(ABW-140、ABW-295) 反而在 18 以下."""
 
 _HOSTS = ("duga.jp",)
 _SIZE = (800, 536)
@@ -61,6 +66,24 @@ _MIN_TEXTURED = 40
 """有明暗变化的块少于这么多 (几乎是空白图) 时无从比较, 不算同一张. 实测的封面最少 322 块."""
 _MAX_RATIO_DIFF = 0.03
 """宽高比的相对差超过它是拉伸或裁过的, 不用."""
+_BAR_WINDOW = (16, 36)
+"""认条形码的窗 (沿条纹 x 跨条纹)."""
+_BAR_CONTRAST = 12.0
+_BAR_RATIO = 5.0
+"""窗内跨条纹的明暗起伏超过 ``_BAR_CONTRAST``, 且是沿条纹起伏的 ``_BAR_RATIO`` 倍以上, 算条形码."""
+_BAR_GRID = 4
+_BAR_MARGIN = 14
+"""逐块比时条形码处向外扩这么多: 模糊与缩放的混叠会漫出条纹本身."""
+_WINDOW = 16
+_WINDOW_STEP = 4
+"""局部相关的小窗边长与步长, 前者是后者的整数倍."""
+_WINDOW_REACH = 2
+_WINDOW_TEXTURE = 9.0
+"""现用图窗内的标准差小于它的不看: 纯色处的相关系数只反映噪声."""
+_LOW_CORRELATION = 0.75
+_MIN_CORRELATION = 0.7
+_MIN_WINDOWS = 8
+"""相关低于 ``_LOW_CORRELATION`` 的相邻小窗连成一片, 够 ``_MIN_WINDOWS`` 个且最低处低于 ``_MIN_CORRELATION`` 算改过字."""
 
 
 def cover_identity(thumb_urls: Sequence[str]) -> str:
@@ -154,7 +177,115 @@ def _colour(image: Image.Image, channel: str) -> np.ndarray:
     return values - np.median(values)
 
 
-def _worst(one: Image.Image, two: Image.Image) -> float:
+def _integral(values: np.ndarray) -> np.ndarray:
+    return np.pad(values, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+
+
+def _spread(points: np.ndarray, before: tuple[int, int], after: tuple[int, int]) -> np.ndarray:
+    """把每个点 ``p`` 铺成矩形 ``[p - before, p + after)``, 返回盖到的像素."""
+    total = _integral(points.astype(np.int32))
+    (y0, y1), (x0, x1) = (
+        (np.clip(np.arange(size) - end + 1, 0, size), np.clip(np.arange(size) + begin + 1, 0, size))
+        for size, begin, end in zip(points.shape, before, after, strict=True)
+    )
+    return total[np.ix_(y1, x1)] - total[np.ix_(y0, x1)] - total[np.ix_(y1, x0)] + total[np.ix_(y0, x0)] > 0
+
+
+def _upright_bars(gray: np.ndarray) -> np.ndarray:
+    """竖条纹 (条形码) 盖住的像素."""
+    height, width = _BAR_WINDOW
+    along = np.abs(np.diff(gray, axis=0, prepend=gray[:1]))
+    across = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+    mean_along, mean_across = (
+        (t[height:, width:] - t[:-height, width:] - t[height:, :-width] + t[:-height, :-width]) / (height * width)
+        for t in (_integral(along), _integral(across))
+    )
+    found = (mean_across > _BAR_CONTRAST) & (mean_across > _BAR_RATIO * mean_along)
+    points = np.zeros(gray.shape, dtype=bool)
+    points[: found.shape[0] : _BAR_GRID, : found.shape[1] : _BAR_GRID] = found[::_BAR_GRID, ::_BAR_GRID]
+    return _spread(points, (0, 0), _BAR_WINDOW)
+
+
+def _barcode(gray: np.ndarray) -> np.ndarray:
+    """横放和竖放的条形码."""
+    return _upright_bars(gray) | _upright_bars(gray.T).T
+
+
+def _widened(bars: np.ndarray) -> np.ndarray:
+    points = np.zeros_like(bars)
+    points[::_BAR_GRID, ::_BAR_GRID] = bars[::_BAR_GRID, ::_BAR_GRID]
+    return _spread(points, (_BAR_MARGIN, _BAR_MARGIN), (_BAR_MARGIN, _BAR_MARGIN))
+
+
+def _worst_outside(match: _Match, skipped: np.ndarray, block: int) -> float:
+    """差得最多的块; 一半以上落在 ``skipped`` 里的块不算."""
+    total = _integral(skipped.astype(np.int32))
+    rows, cols, bottom, side = match.rows, match.cols, match.rows + block, match.cols + block
+    count = (
+        total[np.ix_(bottom, side)]
+        - total[np.ix_(rows, side)]
+        - total[np.ix_(bottom, cols)]
+        + total[np.ix_(rows, cols)]
+    )
+    return float(np.where(count * 2 > block * block, 0.0, match.diff).max())
+
+
+def _window_means(values: np.ndarray) -> np.ndarray:
+    """每隔 ``_WINDOW_STEP`` 取一个小窗的均值 (先按步长分格求和, 再拼成窗)."""
+    step, cells = _WINDOW_STEP, _WINDOW // _WINDOW_STEP
+    rows, cols = values.shape[0] // step, values.shape[1] // step
+    total = _integral(values[: rows * step, : cols * step].reshape(rows, step, cols, step).sum(axis=(1, 3)))
+    return (
+        total[cells:, cells:] - total[:-cells, cells:] - total[cells:, :-cells] + total[:-cells, :-cells]
+    ) / _WINDOW**2
+
+
+def _correlation(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``left`` 每个小窗在 ``right`` 附近最高的相关系数, 以及 ``left`` 该窗的标准差."""
+    mean = _window_means(left)
+    variance = _window_means(left * left) - mean**2
+    best = np.full(mean.shape, -1.0)
+    for dy in range(-_WINDOW_REACH, _WINDOW_REACH + 1):
+        for dx in range(-_WINDOW_REACH, _WINDOW_REACH + 1):
+            moved = np.roll(right, (dy, dx), (0, 1))
+            other = _window_means(moved)
+            spread = np.maximum(variance, 1) * np.maximum(_window_means(moved * moved) - other**2, 1)
+            np.maximum(best, (_window_means(left * moved) - mean * other) / np.sqrt(spread), out=best)
+    return best, np.sqrt(np.maximum(variance, 0))
+
+
+def _rewritten(left: np.ndarray, right: np.ndarray, bars: np.ndarray) -> int:
+    """字被换掉或抹掉的小窗数: 块的平均差看不出细小的字, 相关系数看得出笔画对不上."""
+    correlation, texture = _correlation(left, right)
+    on_bars = _window_means(bars.astype(np.float64)) > 0
+    low = (correlation < _LOW_CORRELATION) & (texture >= _WINDOW_TEXTURE) & ~on_bars
+    left_over = {(int(y), int(x)) for y, x in zip(*np.nonzero(low), strict=True)}
+    found = 0
+    while left_over:
+        group = [left_over.pop()]
+        for y, x in group:  # 边走边往表尾加相邻的窗
+            for near in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+                if near in left_over:
+                    left_over.remove(near)
+                    group.append(near)
+        if len(group) >= _MIN_WINDOWS and min(correlation[at] for at in group) < _MIN_CORRELATION:
+            found += len(group)
+    return found
+
+
+@dataclass(frozen=True)
+class CoverComparison:
+    """两张封面比对的结果: 最不像的那一块的平均差 (对不齐为无穷大), 字改过的小窗数."""
+
+    diff: float
+    rewritten: int = 0
+
+    @property
+    def same(self) -> bool:
+        return self.diff <= MAX_BLOCK_DIFF and not self.rewritten
+
+
+def _compare(one: Image.Image, two: Image.Image) -> CoverComparison:
     a, b = one.getchannel("Y"), two.getchannel("Y")
     width, height = _SIZE
     half = (width // 2, height // 2)
@@ -164,7 +295,7 @@ def _worst(one: Image.Image, two: Image.Image) -> float:
     texture = np.array([[left[y : y + block, x : x + block].std() for x in found.cols] for y in found.rows])
     usable = (texture > _MIN_TEXTURE).ravel()
     if usable.sum() < _MIN_TEXTURED:
-        return float("inf")
+        return CoverComparison(float("inf"))
     xs, ys = np.meshgrid(found.cols + block // 2, found.rows + block // 2)
     kx, ox = _line(xs.ravel() * 2.0, found.dx.ravel() * 2, usable)
     ky, oy = _line(ys.ravel() * 2.0, found.dy.ravel() * 2, usable)
@@ -177,18 +308,19 @@ def _worst(one: Image.Image, two: Image.Image) -> float:
     )
     (x0, x1), (y0, y1) = _inside(width, kx, ox), _inside(height, ky, oy)
     if x1 - x0 < width // 2 or y1 - y0 < height // 2:
-        return float("inf")  # 对不齐: 不是同一张图
+        return CoverComparison(float("inf"))  # 对不齐: 不是同一张图
     box = (x0, y0, x1, y1)
     old, new = one.crop(box), aligned.crop(box)
-    pairs = [
-        (_levelled(old.getchannel("Y"), 1.2), _levelled(new.getchannel("Y"), 1.2)),
-        *((_colour(old, channel), _colour(new, channel)) for channel in ("Cb", "Cr")),
-    ]
-    return max(float(_match(left, right, *_FINE).diff.max()) for left, right in pairs)
+    gray = (_levelled(old.getchannel("Y"), 1.2), _levelled(new.getchannel("Y"), 1.2))
+    bars = _barcode(gray[0]) | _barcode(gray[1])
+    skipped = _widened(bars)
+    pairs = [gray, *((_colour(old, channel), _colour(new, channel)) for channel in ("Cb", "Cr"))]
+    diff = max(_worst_outside(_match(first, second, *_FINE), skipped, _FINE[0]) for first, second in pairs)
+    return CoverComparison(diff, _rewritten(*gray, bars))
 
 
-def worst_block_diff(a: Path, b: Path) -> float | None:
-    """两张图对齐后分小块比 (明暗与两个色度), 返回最不像的那一块的平均差; 读不出为 ``None``. ``b`` 是较大的那张."""
+def compare_covers(a: Path, b: Path) -> CoverComparison | None:
+    """两张图对齐后分小块比 (明暗与两个色度) 并找改过的字; 读不出为 ``None``. ``b`` 是较大的那张."""
     try:
         with Image.open(a) as one, Image.open(b) as two:
             small = one.convert("YCbCr").resize(_SIZE, Image.Resampling.LANCZOS)
@@ -196,7 +328,7 @@ def worst_block_diff(a: Path, b: Path) -> float | None:
     except Exception as error:
         logger.warning("cover not readable for comparison", current=str(a), candidate=str(b), error=str(error))
         return None
-    return _worst(small, large)
+    return _compare(small, large)
 
 
 @dataclass(frozen=True)
@@ -239,10 +371,16 @@ async def larger_duga_cover(
         if abs(size[0] * height / (size[1] * width) - 1) > _MAX_RATIO_DIFF:
             notes.append(f"duga_cover:rejected:different_shape:{text}")
             continue
-        diff = await asyncio.to_thread(worst_block_diff, current_local, local)
-        if diff is None or diff > MAX_BLOCK_DIFF:
-            notes.append(f"duga_cover:rejected:different_picture:{text}")
-            logger.info("duga cover differs from the current one", url=url, current=current_url, diff=diff)
+        result = await asyncio.to_thread(compare_covers, current_local, local)
+        if result is None or not result.same:
+            notes.append(f"{DIFFERENT_PICTURE_NOTE}:{text}")
+            logger.info(
+                "duga cover differs from the current one",
+                url=url,
+                current=current_url,
+                diff=result.diff if result else None,
+                rewritten_windows=result.rewritten if result else None,
+            )
             continue
         notes.append(f"{USED_NOTE}:{text}")
         logger.info("larger duga cover used", url=url, over=current_url, size=size, over_size=(width, height))

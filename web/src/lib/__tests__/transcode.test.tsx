@@ -1,7 +1,8 @@
+import { notifications } from "@mantine/notifications";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import type { TranscodeItem, TranscodeOriginal, TranscodeStatusResponse } from "@/client/types.gen";
 import { percentOf, pictureFacts, sizeOf, splitPath } from "@/components/transcode/format";
@@ -88,11 +89,13 @@ const sent: { method: string; path: string; body: unknown }[] = [];
 let status: TranscodeStatusResponse;
 let jobs: TranscodeItem[];
 let originals: { folders: string[]; items: TranscodeOriginal[] };
+let replies: Record<string, unknown>;
 
 beforeEach(() => {
   sent.length = 0;
   status = IDLE;
   jobs = [];
+  replies = {};
   originals = { folders: ["/取回"], items: [] };
   apiClient.setConfig({
     baseUrl: "http://localhost",
@@ -111,6 +114,7 @@ beforeEach(() => {
         "/originals": originals,
         "/replace": { task_id: 3 },
         "/restore": { task_id: 4 },
+        ...replies,
       };
       const listed = request.method === "GET" && path === "";
       return new Response(
@@ -374,6 +378,29 @@ describe("挑原档", () => {
     originals = { folders, items };
     open(<TranscodeOriginalsTab />);
     expect(await screen.findByText(message)).toBeTruthy();
+  });
+
+  it("换筛选后勾选作废, 看不见的不会一起排上", async () => {
+    originals.items = [original("ABC-001", {}), original("ABC-002", { status: "done" })];
+    open(<TranscodeOriginalsTab />, "/page?show=all");
+    await click((await rowOf("ABC-002.mp4")).getByRole("checkbox"));
+    const add = () => screen.getByRole("button", { name: /originals\.add/ });
+    expect(add()).toHaveProperty("disabled", false);
+    await click(screen.getByRole("radio", { name: /originals\.show\.fresh/ }));
+    await waitFor(() => expect(add()).toHaveProperty("disabled", true));
+  });
+
+  it.each([
+    [1, "blue"],
+    [0, "yellow"],
+  ])("排上 %i 件时提示是 %s", async (changed, color) => {
+    const shown = vi.spyOn(notifications, "show");
+    jobs = [job(1, { status: "problem", can_retry: true })];
+    replies = { "/retry": { changed } };
+    open(<TranscodeQueueTab />);
+    await click((await rowOf("ABC-001")).getByRole("button", { name: /actions\.retry/ }));
+    await waitFor(() => expect(shown).toHaveBeenCalledWith(expect.objectContaining({ color })));
+    shown.mockRestore();
   });
 
   it("没选输出文件夹时不能排队", async () => {

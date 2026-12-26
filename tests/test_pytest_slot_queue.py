@@ -28,6 +28,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         monkeypatch.delenv(key, raising=False)
     slot_dir = tmp_path / "slots"
     monkeypatch.setenv(psq.ENV_SLOT_DIR, str(slot_dir))
+    monkeypatch.setenv(psq.ENV_TEMPROOT, str(tmp_path))  # 不让被测插件去动真实的临时目录
     monkeypatch.setattr(psq, "_held", None)
     return slot_dir
 
@@ -194,11 +195,11 @@ def test_load_settings_from_env(tmp_path: Path) -> None:
     s = psq.load_settings(env)
     assert (s.slot_dir, s.slots, s.workers, s.timeout, s.poll) == (tmp_path, 5, 2, 30.0, 0.5)
     d = psq.load_settings({"LOCALAPPDATA": str(tmp_path), "HOME": str(tmp_path)})
-    assert (d.slots, d.workers, d.timeout) == (3, 4, 7200.0)
+    assert (d.slots, d.workers, d.timeout) == (1, 4, 7200.0)
     assert d.slot_dir.name == "amane-pytest-slots"
     assert "amane" + os.sep + "pytest-slots" not in str(d.slot_dir).lower()
     bad = psq.load_settings({psq.ENV_SLOTS: "x", psq.ENV_WORKERS: "0"})
-    assert (bad.slots, bad.workers) == (3, 1)
+    assert (bad.slots, bad.workers) == (1, 1)
 
 
 _HOLDER = textwrap.dedent(
@@ -244,6 +245,30 @@ def test_cross_process_lock_and_release_on_kill(clean_env: Path) -> None:
     handle.release()
 
 
+def test_lower_priority_reaches_child_processes() -> None:
+    show = (
+        "import ctypes; k = ctypes.WinDLL('kernel32'); k.GetCurrentProcess.restype = ctypes.c_void_p; "
+        "print(k.GetPriorityClass(ctypes.c_void_p(k.GetCurrentProcess())))"
+        if sys.platform == "win32"
+        else "import os; print(os.nice(0))"
+    )
+    code = (
+        "import subprocess, sys; from tests.pytest_slot_queue import lower_priority; lower_priority(); "
+        f"subprocess.run([sys.executable, '-c', {show!r}], check=True)"
+    )
+    before = 0 if sys.platform == "win32" else os.nice(0)
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert int(res.stdout) == (0x4000 if sys.platform == "win32" else min(before + 5, 19))
+
+
 def _run_pytest(
     tmp_path: Path, slot_dir: Path, *args: str, env_extra: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -286,11 +311,11 @@ def test_end_to_end_rewrites_n_and_runs(tmp_path: Path, clean_env: Path) -> None
 
 
 def test_end_to_end_queues_then_runs_and_times_out(tmp_path: Path, clean_env: Path) -> None:
-    holders = [_spawn_holder(clean_env, 3, 60) for _ in range(3)]
+    holders = [_spawn_holder(clean_env, 1, 60)]
     try:
         res = _run_pytest(tmp_path, clean_env, "-q", env_extra={psq.ENV_TIMEOUT: "1", psq.ENV_POLL: "0.2"})
         assert res.returncode != 0
-        assert "排队中: 前面还有 3 组在跑" in res.stderr
+        assert "排队中: 前面还有 1 组在跑" in res.stderr
         assert "排队超过 1 秒" in res.stderr
         # 逃生开关不排队
         res = _run_pytest(tmp_path, clean_env, "-q", env_extra={psq.ENV_NO_QUEUE: "1", psq.ENV_TIMEOUT: "1"})
@@ -349,3 +374,77 @@ def test_nested_pytest_does_not_block_when_slots_full(tmp_path: Path, clean_env:
     finally:
         for h in holders:
             h.release()  # type: ignore[union-attr]
+
+
+# ---- 临时目录 ----
+
+
+def test_temproot_is_our_own_directory_unless_ci_or_already_chosen(tmp_path: Path) -> None:
+    env: dict[str, str] = {}
+    root = psq.set_temproot(env, basetemp=None, system_tmp=str(tmp_path))
+    assert root is not None
+    assert root == tmp_path / "amane-pytest" and root.is_dir()
+    assert env == {psq.ENV_TEMPROOT: str(root)}
+    assert psq.set_temproot(env, basetemp=None, system_tmp=str(tmp_path)) is None  # 嵌套 pytest 继承到的
+    for given, basetemp in (({"CI": "true"}, None), ({"GITHUB_ACTIONS": "true"}, None), ({}, "x")):
+        untouched = dict(given)
+        assert psq.set_temproot(given, basetemp=basetemp, system_tmp=str(tmp_path)) is None
+        assert given == untouched
+
+
+def test_pid_alive() -> None:
+    assert psq.pid_alive(os.getpid())
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc.wait()
+    assert not psq.pid_alive(proc.pid)
+
+
+def test_only_runs_whose_master_is_gone_are_removed(tmp_path: Path) -> None:
+    user = tmp_path / "pytest-of-x"
+    for name, lock in (
+        ("pytest-1", "111"),
+        ("pytest-2", "222"),
+        ("pytest-3", None),
+        ("garbage-a", "111"),
+        ("other", "111"),
+    ):
+        run = user / name / "sub"
+        run.mkdir(parents=True)
+        (run / "f").write_text("x")
+        if name in ("pytest-1", "garbage-a"):  # 只读文件只放在会被删的里面, 别让它留在临时目录里
+            (run / "f").chmod(0o400)
+        if lock is not None:
+            (user / name / ".lock").write_text(lock)
+    assert psq.remove_dead_runs(tmp_path, alive=lambda pid: pid == 222) == 2
+    assert sorted(p.name for p in user.iterdir()) == ["other", "pytest-2", "pytest-3"]
+
+
+def test_end_to_end_temp_dirs_do_not_pile_up(tmp_path: Path, clean_env: Path) -> None:
+    system_tmp = tmp_path / "systmp"
+    stale = system_tmp / "amane-pytest" / "pytest-of-x" / "pytest-7"
+    stale.mkdir(parents=True)
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc.wait()
+    (stale / ".lock").write_text(str(proc.pid))
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "test_tmp.py").write_text(
+        "import os\ndef test_a(tmp_path):\n    assert os.environ['PYTEST_DEBUG_TEMPROOT'] in str(tmp_path.resolve())\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", psq.ENV_TEMPROOT)}
+    env = {k: v for k, v in env.items() if not k.startswith(("AMANE_PYTEST_", "PYTEST_XDIST"))}
+    env.update(PYTHONPATH=str(REPO_ROOT), PYTHONIOENCODING="utf-8", TEMP=str(system_tmp), TMP=str(system_tmp))
+    env.update(TMPDIR=str(system_tmp), **{psq.ENV_SLOT_DIR: str(clean_env)})
+    res = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "tests.pytest_slot_queue", "-p", "no:cacheprovider", "-q", "-n", "2"],
+        cwd=proj,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not stale.exists()

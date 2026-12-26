@@ -13,6 +13,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from ..enums import MetadataField, SiteName
+from ..media.duga_cover import cover_identity, is_duga
 from .identity import is_nfo_tainted_mark, is_nfo_witness_mark
 from .rescue import RescueReason
 from .stale import IDENTITY_MARK, NARROWED_REASON
@@ -82,11 +83,16 @@ def withdrawn_images(
 
     ``stored`` 是库里的现值 (``Metadata``), ``raw`` 是按这次结论算的快照 (带 ``_identity`` 标记), ``candidate`` 是这次聚合的结果.
     拿掉后一张不剩的字段由 ``candidate`` 补上 (别的来源的地址), 别的来源没有就留空. 锁定的字段 (``locked``) 不动.
-    由被撤的封面裁出的本地海报一起撤.
+    由被撤的封面裁出的本地海报一起撤. 封面是换上的 DUGA 大图时看它换下的原封面: 两张比对过是同一张, 原封面没被排除就不撤大图.
     """
     bad = barred_urls(raw)
+    if stored.thumb_urls and is_duga(cover := stored.thumb_urls[0]):
+        base = cover_identity(stored.thumb_urls)  # 被它换下的原封面; 没有原封面时是它自己
+        if base != cover and base not in bad:
+            bad = bad - {cover}
     out: dict[str, Any] = {}
-    cover_dropped = bool(stored.thumb_urls) and stored.thumb_urls[0] in bad
+    # 封面锁着就没撤: 由它裁出的海报也不撤
+    cover_dropped = bool(stored.thumb_urls) and stored.thumb_urls[0] in bad and "thumb_urls" not in locked
     for field in LIST_IMAGE_FIELDS:
         name = str(field)
         if name in locked:

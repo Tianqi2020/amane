@@ -1,5 +1,14 @@
-import { Alert, Code, Group, Loader, ScrollArea, Select, Stack, Switch, Text } from "@mantine/core";
-import { IconAlertCircle } from "@tabler/icons-react";
+import {
+  Center,
+  Code,
+  Group,
+  Loader,
+  ScrollArea,
+  Select,
+  Stack,
+  Switch,
+  Text,
+} from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,8 +17,9 @@ import {
   listDependenciesOptions,
 } from "@/client/@tanstack/react-query.gen";
 import type { Entry } from "@/client/types.gen";
+import { EmptyState } from "@/components/common/empty-state";
+import { QueryError } from "@/components/common/query-error";
 import { TabToolbar } from "@/components/common/tab-toolbar";
-import { extractErrorMessage } from "@/lib/api-error";
 import { type StatusTone, toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 
@@ -18,7 +28,7 @@ const OUTPUT_LINES = 500;
 
 const LEVEL_TONE: Record<Entry["level"], StatusTone | null> = {
   info: null,
-  warning: "danger",
+  warning: "warning",
   error: "danger",
 };
 
@@ -31,15 +41,19 @@ export function DependencyLog({
   onSelect: (name: string) => void;
 }) {
   const { t, i18n } = useTranslation("dependencies");
-  const { data: overview } = useQuery(listDependenciesOptions());
+  const overviewQuery = useQuery(listDependenciesOptions());
+  const overview = overviewQuery.data;
   const [refresh, setRefresh] = useState(true);
   const names = overview?.rows.map((row) => row.name) ?? [];
   const current = name ?? names[0];
-  const { data, error } = useQuery({
+  const log = useQuery({
     ...getDependencyLogOptions({ path: { name: current ?? "" }, query: { lines: OUTPUT_LINES } }),
     enabled: current != null,
     refetchInterval: refresh ? REFRESH_MS : false,
   });
+  const { data } = log;
+  // 清单读不到时日志查询不会发出, 也要显示出错, 不能一直转圈
+  const failed = overviewQuery.error ? overviewQuery : log.error ? log : null;
   const output = data?.output;
 
   return (
@@ -68,21 +82,25 @@ export function DependencyLog({
           />
         }
       />
-      {error && (
-        <Alert color={toneColor("danger")} variant="light" icon={<IconAlertCircle size={18} />}>
-          {extractErrorMessage(error, t("loadError"))}
-        </Alert>
+      {failed && (
+        <QueryError
+          title={t("loadError")}
+          error={failed.error}
+          onRetry={() => void failed.refetch()}
+        />
       )}
-      {!data && !error && <Loader size="sm" />}
+      {!data && !failed && (
+        <Center>
+          <Loader size="sm" />
+        </Center>
+      )}
       {data && (
         <>
           <Text fw={600} size="sm">
             {t("log.records")}
           </Text>
           {data.entries.length === 0 ? (
-            <Text size="sm" c="dimmed">
-              {t("log.empty")}
-            </Text>
+            <EmptyState message={t("log.empty")} />
           ) : (
             <Tail height={240} watch={data.entries.length}>
               <Stack gap={4}>

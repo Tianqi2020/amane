@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import os
 import shutil
 import stat
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,6 +89,34 @@ def _old_batch(root: Path, name: str, *, age_days: float, size: int, kind: str =
         json.dumps({"kind": kind, "started_at": started.isoformat()}), encoding="utf-8"
     )
     return batch_dir
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("limits", [(30, 0), (0, 1)], ids=["by_age", "by_capacity"])
+async def test_cancelling_the_purge_stops_after_the_batch_in_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limits: tuple[int, int]
+) -> None:
+    lib = tmp_path / "lib"
+    for name, age in (("a", 90), ("b", 80), ("c", 70)):
+        _old_batch(lib, name, age_days=age, size=10)
+    entered, release = threading.Event(), threading.Event()
+    real = fsops.purge
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        release.wait(5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fsops, "purge", slow)
+    task = asyncio.create_task(purge_expired(lib, retention_days=limits[0], max_bytes=limits[1]))
+    assert await asyncio.to_thread(entered.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert sorted(b.name for b in _trash_batches(lib)) == ["b", "c"]
 
 
 class TestDeleteMovesIntoTrash:

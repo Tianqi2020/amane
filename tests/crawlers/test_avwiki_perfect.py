@@ -529,8 +529,8 @@ class TestParseActorPage:
         assert meta is not None
         assert meta.name == "胡桃さくら" and meta.birthday == "2002-10-29"
         assert (meta.height, meta.bust, meta.waist, meta.hip, meta.cup) == (161, 89, 57, 85, "F")
-        assert len(meta.film_numbers) == 200 and meta.film_numbers[0] == "MDBK-444"
-        assert len(set(meta.film_numbers)) == 200
+        assert meta.film_numbers[0] == "MDBK-444"
+        assert len(meta.film_numbers) == len(set(meta.film_numbers)) == 243  # (fork) 整页都记, 不在 200 部截断
         # MGS 全码原样, FANZA cid 转写; 同一部的两种写法按规范番号去重只留一个.
         assert any(n.endswith("KOJA-072") for n in meta.film_numbers)
         assert meta.films_oldest is not None

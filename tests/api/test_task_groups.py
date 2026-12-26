@@ -514,3 +514,20 @@ class TestGroupApi:
         await _set(repo, task_b, status=TaskStatus.DONE, finished_at=_utcnow())
         res = (await client.post("task-groups/clear", json={"group_ids": [gid_a]})).json()
         assert res["cleared"] == 1 and await repo.get_task(task_b) is not None
+
+
+async def test_group_tasks_can_be_narrowed_to_warnings(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    resp = await client.post(
+        "tasks/batch/submit", json={"submissions": [{"type": "scrape", "number": f"WRN-{i}"} for i in range(2)]}
+    )
+    bad, fine = resp.json()["task_ids"]
+    await _set(repo, bad, status=TaskStatus.DONE, result={"_warnings": [{"step": "s", "reason": "r"}]})
+    await _set(repo, fine, status=TaskStatus.DONE, result={})
+    group_id = (await _group_of(repo, bad)).id
+    only = await client.get(f"task-groups/{group_id}/tasks", params={"has_warnings": True})
+    assert [item["id"] for item in only.json()["items"]] == [bad]
+    assert only.json()["total"] == 1
+    everything = await client.get(f"task-groups/{group_id}/tasks")
+    assert everything.json()["total"] == 2

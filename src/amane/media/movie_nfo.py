@@ -29,7 +29,7 @@ from ..library.rules import is_skipped_media
 from ..library.trash import TrashBatch, move_to_trash
 from ..parsing.nfo_files import MIRROR_MARK_RE, NFO_SUFFIX, mirror_source_name
 from ..utils.path import path_key
-from ..utils.threads import in_thread
+from ..utils.settle import write_in_thread
 from .stale_tmp import remove_stale_nfo_tmps  # (fork)
 
 logger = structlog.get_logger()
@@ -249,7 +249,7 @@ def _store(
     return MirrorResult(outcome=MirrorOutcome.WRITTEN, path=target, emby_nfos=emby)
 
 
-@in_thread
+@write_in_thread
 def ensure_movie_nfo(
     video: Path,
     *,
@@ -361,7 +361,7 @@ def _not_mirror(target: Path, reason: str) -> MirrorResult:
     return MirrorResult(outcome=MirrorOutcome.NOT_MIRROR, path=target, reason=f"movie.nfo 没有删除: {reason}")
 
 
-@in_thread
+@write_in_thread
 def remove_movie_nfo(folder: Path, *, library_root: Path | None, batch: TrashBatch) -> MirrorResult:
     """撤销弃置: 把文件夹里 Amane 写的 ``movie.nfo`` 挪进库里的回收目录 (可在界面还原; 测试模式同时记账).
 

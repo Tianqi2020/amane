@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 from curl_cffi.requests import AsyncSession
 
-from amane.aggregate.models import SiteObservation
+from amane.aggregate.models import FetchAttempt, SiteObservation
 from amane.crawlers.http import CapturedPage
 from amane.crawlers.r18dev.models import R18Person, R18Video, R18VideoDetail
 from amane.db.repository import Repository
@@ -232,6 +232,45 @@ def test_fewer_actors_are_left_for_a_person(candidate: list[str], held: bool) ->
     detail = {"actors": {"stored": ["架空花子", "架空月子", "架空　花子"], "candidate": candidate}}
 
     assert fewer_actors(detail, ["actors"]) is held
+
+
+_OFFICIAL_URL = "https://www.madonna-av.com/works/detail/zzz001"
+_ARCHIVED_URL = f"https://web.archive.org/web/20210101000000id_/{_OFFICIAL_URL}"
+
+
+@pytest.mark.asyncio
+async def test_a_page_once_recorded_as_missing_is_recovered(sources: SourcesStore, lineage: LineageStore) -> None:
+    """旧版式页当时记成「没有」: 现行解析认得出就从存着的原页补快照, 再跑一遍不重复补."""
+    body = (
+        '<html><head><meta property="og:title" content="テスト作品"></head><body>'
+        "<dl><dt>監督</dt><dd>鈴木一郎</dd><dt>品番</dt><dd>ZZZ001</dd></dl></body></html>"
+    )
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key="ZZZ-001",
+        observations=[],
+        attempts=[
+            FetchAttempt(
+                key="wayback_official",
+                outcome="miss",
+                reason="not_found",
+                fetched_at=STAMP,
+                pages=[_page(_ARCHIVED_URL, body)],
+            )
+        ],
+        metadata_id=1,
+    )
+
+    summary = await _reparse(sources, lineage)
+
+    [(_, payload, pages)] = await _current(sources)
+    assert (summary.recovered, payload["number"], payload["directors"], pages) == (1, "ZZZ-001", ["鈴木一郎"], 1)
+    assert payload["source_url"] == f"https://web.archive.org/web/20210101000000/{_OFFICIAL_URL}"
+    assert (await _reparse(sources, lineage)).recovered == 0
+
+
+def test_rule_rerun_reparses_the_old_official_layout() -> None:
+    assert "wayback_official" in reparse_sites(["official-legacy"], RULE_CHANGES)
 
 
 def test_withdrawing_people_added_from_actor_pages_is_not_held() -> None:

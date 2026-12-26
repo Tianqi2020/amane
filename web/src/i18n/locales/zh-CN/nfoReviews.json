@@ -1,10 +1,10 @@
 {
   "title": "待处理",
-  "empty": "没有待审核的冲突",
+  "empty": "没有待审的冲突",
   "status": {
-    "pending": "待审核",
-    "llm": "LLM 已判定",
-    "manual": "已人工选定",
+    "pending": "待审",
+    "llm": "大模型已判定",
+    "manual": "已处理",
     "superseded": "历史记录"
   },
   "columns": {
@@ -72,13 +72,13 @@
     "placeholders": "占位图"
   },
   "series": {
-    "empty": "没有待确认的系列文件夹",
+    "empty": "没有待审的系列文件夹",
     "rechecked": "已一致, 已加入整理",
     "released": "已放行, 已加入整理",
     "confirmAccept": "视频会按「{{name}}」重新整理, 可能移到别的文件夹. 确定?",
     "studioPublisher": "制作商 {{studio}} / 发行商 {{publisher}}",
     "status": {
-      "pending": "待确认",
+      "pending": "待审",
       "resolved": "已处理"
     },
     "resolution": {
@@ -95,10 +95,11 @@
       "changeSource": "换源",
       "keepFolder": "以文件夹为准",
       "acceptNew": "以新系列为准"
-    }
+    },
+    "emptyResolved": "还没有处理过的系列文件夹"
   },
   "duplicates": {
-    "empty": "没有待确认的重复影片",
+    "empty": "没有待审的重复影片",
     "resolved": "已处理",
     "confirmReplace": "库里已有的文件「{{path}}」会被挪进它所在库的 .amane_trash 回收目录 (可手动还原); 它所在的番号文件夹里没有别的视频时, 整个文件夹 (含 NFO、图片等) 一起挪进回收目录. 本次整理的文件继续整理. 确定?",
     "confirmKeepOld": "本次整理的文件「{{path}}」会被挪进它所在库的 .amane_trash 回收目录 (可手动还原); 它所在的番号文件夹里没有别的视频时, 整个文件夹一起挪进回收目录. 确定?",
@@ -111,7 +112,7 @@
     "yes": "有",
     "no": "无",
     "status": {
-      "pending": "待确认",
+      "pending": "待审",
       "resolved": "已处理"
     },
     "resolution": {
@@ -169,12 +170,12 @@
     "basisWebRuntimes": "依据 (网上资料): 各商品的网上片长 {{value}} 分钟",
     "basisProducts": "依据 (Amane NFO): 商品编号 / 来源地址不同的项 {{value}}",
     "looksSame": "两份大小一字节不差、时长一致, 看起来是同一个文件.",
-    "keepBothNames": "选「两个都留」后: 一份叫 {{original}}, 第二份叫 {{second}} (放在同一个文件夹, Emby 认作同一部片的两个版本)"
+    "keepBothNames": "选「两个都留」后: 一份叫 {{original}}, 第二份叫 {{second}} (放在同一个文件夹, Emby 认作同一部片的两个版本)",
+    "emptyResolved": "还没有处理过的重复影片"
   },
   "identity": {
-    "empty": "没有待确认的视频身份",
+    "empty": "没有待审的视频身份",
     "confirmed": "已确认, 该文件可以整理",
-    "differentHint": "该文件保持搁置. 请手动修改番号后重新刮削; 重新刮削判定为同一部片时, 这条待审会自动清除.",
     "fileDuration": "文件时长 {{minutes}} 分钟",
     "durationMismatch": "标称 {{expected}} 分 / 实际 {{actual}} 分",
     "durationHint": "文件实际时长 (多段相加) 与影片标称片长相差超出容差 (设置 › 任务与文件监控 › 片长核对). 视频确实是这部片时点「是同一部片」放行; 不是则修改番号后重新刮削.",
@@ -187,7 +188,7 @@
       "likelyExtra": "文件比各站标称长至少 {{minutes}} 分钟, 可能含预告或特典",
       "likelyTrimmed": "文件比各站标称短至少 {{minutes}} 分钟, 可能被剪短了"
     },
-    "sourceNote": "左: 主群来源, 右: 该来源",
+    "mainSources": "多数来源",
     "sourceConflict": "来源之间不是同一部片",
     "requestFailed": "裁决请求失败",
     "sourceConflictTag": "来源之间不一致",
@@ -195,9 +196,8 @@
     "witnessOverride": "用户文件的证据推翻了来源的多数",
     "witnessConflictTag": "文件与来源不一致",
     "witnessOverrideTag": "文件推翻来源",
-    "siteField": "{{field}} · {{site}}",
     "status": {
-      "pending": "待确认",
+      "pending": "待审",
       "resolved": "已处理"
     },
     "resolution": {
@@ -215,7 +215,7 @@
     },
     "columns": {
       "path": "视频文件",
-      "differences": "旧 NFO 与网上的差异",
+      "differences": "对不上的地方",
       "verdict": "判定"
     },
     "actions": {
@@ -223,28 +223,29 @@
       "online": "是网上那部",
       "release": "只放行整理",
       "undo": "撤销放行",
-      "rejudge": "按现规则重判",
-      "different": "不是"
+      "rejudge": "按现规则重判"
     },
     "actionHints": {
       "online": "以网上来源为准: 被扣着或被排除的来源改记为放行, 之后刮削照常使用它们的数据 (它们的内容改版后会重新核对). 会自动重新刮削一次; 这条待审不再拦着整理, 但整理仍要你自己发起.",
       "release": "只让这个文件不再被这条待审拦着, 可以整理; 不改变任何身份判定, 下次刮削仍按原来的方式核对.",
-      "undo": "撤销「是网上那部」: 去掉来源上的放行记录, 待审回到待确认, 下次刮削重新核对.",
-      "rejudge": "把这条待审转回待确认, 不再被当时的人工放行盖住; 下次刮削按现行规则重新判定 (判成同一部就自动清掉, 否则按本次内容留在待审). 会自动重新刮削一次 (不整理)."
+      "undo": "撤销「是网上那部」: 去掉来源上的放行记录, 回到待审, 下次刮削重新核对.",
+      "rejudge": "把这条转回待审, 不再被当时的人工放行盖住; 下次刮削按现行规则重新判定 (判成同一部就自动清掉, 否则按本次内容留在待审). 会自动重新刮削一次 (不整理)."
     },
-    "rejudged": "已转回待确认, 正在按现规则重刮 (不会整理)",
+    "rejudged": "已转回待审, 正在按现规则重刮 (不会整理)",
     "rejudgeConfirm": {
       "title": "按现规则重判",
-      "message": "「{{number}}」会转回待确认, 整理前需要重新刮削并判定. 确定吗?"
+      "message": "「{{number}}」会转回待审, 整理前需要重新刮削并判定. 确定吗?"
     },
-    "readyToOrganize": "已确认, 重新刮削完成后可以去整理（不会自动整理）"
+    "readyToOrganize": "已确认, 重新刮削完成后可以去整理 (不会自动整理)",
+    "emptyResolved": "还没有处理过的视频身份",
+    "differentInline": "不是这部片: 请手动改番号后重新刮削"
   },
   "facetDedup": {
     "view": {
       "pending": "待审",
       "history": "已处理"
     },
-    "emptyPending": "没有待确认的重名分类",
+    "emptyPending": "没有待审的重名分类",
     "emptyHistory": "还没有合并过的重名分类",
     "kinds": {
       "actor": "演员",
@@ -259,7 +260,7 @@
       "key": "写法只差符号或空格",
       "rule": "名称相近",
       "llm": "大模型判断",
-      "sougouwiki": "来源：sougouwiki",
+      "sougouwiki": "来源: sougouwiki",
       "manual": "手动操作",
       "unmask": "打码写法对上完整写法",
       "site_id": "资料站 id 一致",
@@ -318,7 +319,7 @@
       "other": "其他"
     },
     "batchHold": {
-      "hint": "这一组命中了自动合并的护栏, 不进「建议批量确认」, 请逐条看",
+      "hint": "这一组命中了自动合并的护栏, 不进「一键确认建议」, 请逐条看",
       "pruned": "已剔除部分成员, 大模型的把握度不再适用",
       "variant": "组内有写法变体依据, 可能是不同的写法",
       "studio": "两个系列的片商不相交, 多半是两家的同名系列",
@@ -345,7 +346,7 @@
     "batch": {
       "button": "一键确认建议 ({{total}} 组)",
       "confirmTitle": "批量确认建议",
-      "confirmMessage": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 组按各自的建议名合并。每组都写入记录, 可在「已合并」里单独撤销。",
+      "confirmMessage": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 组按各自的建议名合并. 每组都写入记录, 可在「已处理」里单独撤销.",
       "confirm": "全部合并",
       "done": "已合并 {{merged}} 组, {{failed}} 组没能合并 (留在待审)"
     }
@@ -353,7 +354,7 @@
   "retry": {
     "button": "重试",
     "retrying": "判定中",
-    "selected": "重试所选 ({{num}})",
+    "selected": "重试所选",
     "all": "重试全部待审",
     "confirmAll": "把全部待审条目重新交给大模型判定一次 (会产生大模型请求). 确定?",
     "select": "选择该条",
@@ -507,7 +508,8 @@
         "word_manual": "全库判定",
         "film_manual": "单独定"
       }
-    }
+    },
+    "sourceItem": "{{source}}「{{value}}」"
   },
   "unresolved": {
     "hint": "整理 (落盘) 前, 这些影片还有没处理的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等), 整理时会暂不落盘: 视频留在原处, 不移动、不写 NFO、不动图片. 逐项处理后下次整理自动放行; 不想挡某一类, 在「设置 › 整理规则 › 整理前检查」里关掉它. 「演员资料未刮削」等演员刮完自动解除.",
@@ -519,9 +521,16 @@
     "go": "去处理",
     "confirmKeep": "确认保留现值",
     "splitActor": "拆开",
-    "samePerson": "就是一个人",
     "confirmSame": "确认是同一人",
     "actorResolved": "已确认",
+    "splitDone": "已拆成两个演员",
+    "splitConfirmTitle": "拆成两个演员?",
+    "splitConfirm": "系统会按两个官方演员编号把这位演员拆成两个条目, 一部分影片会挪到新条目名下, 这些影片 NFO 里的演员名会照设置「合并、改名、删除分类后同步改写 NFO」跟着改, 撤销时也照它改回. 拆完的提示里有「撤销」按钮, 关掉提示或刷新页面后就没有撤回入口了 (「日志与数据 › 修改记录」里没有这一项). 撤销也不是完全还原: 拆分后在新条目上做的改动会丢掉, 拆分后改过或重算过的个别资料保持现状, 这条待审也不会再出现.",
+    "splitUndo": "撤销",
+    "splitUndone": "已撤销拆分, 两个条目合回一个.",
+    "splitUndoPartial": "已撤销拆分, 但拆分后改过或重算过的个别资料没有放回, 请到演员页看一下.",
+    "splitUndoFailed": "没能撤销: 拆出来的条目可能已经被删除或合并了",
+    "andMore": "{{list}} 等",
     "kind": {
       "nfo_field": "NFO 字段冲突",
       "actor_field": "演员字段",
@@ -544,7 +553,7 @@
     "releaseNote": "放行备注: {{note}}",
     "releasedCount": "已放行 {{count}} 部",
     "selectPage": "全选本页",
-    "releaseSelected": "放行所选 ({{count}})",
+    "releaseSelected": "放行所选",
     "requeueButton": "重新整理已放行的片",
     "requeued": "已排 {{count}} 条整理",
     "requeuedHeld": "整理处于暂停 / 搁置状态, 需要在任务页放行才会开始",
@@ -562,14 +571,16 @@
     "totals": "还没整理 {{pending}} 部 = 可以落盘 {{ready}} 部 + 整理时会被拦 {{held}} 部 (一部可能同时属于几类, 各类数相加会大于总数)",
     "gate": {
       "processing_hold": "暂停处理",
-      "identity": "视频身份待确认",
+      "identity": "视频身份待审",
       "duplicate": "同番号重复",
       "series_folder": "系列文件夹不一致",
       "missing_fields": "缺路径模板要用的资料"
     },
     "folderVsSeries": "文件夹「{{folder}}」, 系列「{{series}}」",
     "nonblockingCount": "不挡整理的写法或同一人待审: {{count}} 条",
-    "nonblockingHint": "落盘后再合并, {{films}} 部片的 NFO 会标成过期要重写: {{numbers}}"
+    "nonblockingHint": "落盘后再合并, {{films}} 部片的 NFO 会标成过期要重写: {{numbers}}",
+    "more": "更多",
+    "emptyReleased": "没有已放行的影片"
   },
   "images": {
     "hint": "刮削时发现封面可能有问题: 各站封面差别太大 (多半是别的片的图, 只拿横竖相同的图比)、只有低清图、或与已有本地图片不同. 同一部片的问题合成一张卡, 列出全部问题与全部候选: 点一张作封面 (这部片所有问题一起结案, 封面字段随之锁定, 重刮不再换, 旧封面裁的海报会清掉、整理时重裁), 或保持现状; 有「与已有图片不同」时要选「用新图」(整理会替换本地图) 或「保留本地图」. 已有的片要重刮 (不带整理) 才会生成这里的待审.",
@@ -600,9 +611,10 @@
       "resolved": "已处理"
     },
     "useNew": "用新图",
-    "keepLocal": "保留本地图"
+    "keepLocal": "保留本地图",
+    "emptyResolved": "还没有处理过的封面"
   },
-  "filmFilter": "只看影片 #{{id}} 的条目",
+  "filmFilter": "只看影片 {{number}} 的条目",
   "filmFilterClear": "显示全部",
   "rejudge": {
     "button": "重审",
@@ -665,8 +677,8 @@
     "confirmTitle": "批量确认建议",
     "confirm": "全部确认",
     "confirmMessage": {
-      "costar": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 条按各自的建议处理: 判是共演的采纳, 判不是的撤回。每条依据都留着, 可逐条撤回; 名单在下次重刮时才变。",
-      "actor_source": "把大模型把握度不低于 {{threshold}}% 判定「页面是另一个人」的 {{total}} 条确认保留库里现值。判定「是同一人」的不在这里, 仍逐条看。"
+      "costar": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 条按各自的建议处理: 判是共演的采纳, 判不是的撤回. 每条依据都留着, 可逐条撤回; 名单在下次重刮时才变.",
+      "actor_source": "把大模型把握度不低于 {{threshold}}% 判定「页面是另一个人」的 {{total}} 条确认保留库里现值. 判定「是同一人」的不在这里, 仍逐条看."
     }
   },
   "description": "需要你拍板的事, 按要定的是什么分成四组",
@@ -675,5 +687,9 @@
     "fields": "字段与名称",
     "images": "图片",
     "landing": "落盘"
-  }
+  },
+  "emptyLlm": "没有大模型已判定的冲突",
+  "emptyManual": "还没有处理过的冲突",
+  "emptySuperseded": "没有历史记录",
+  "totalCount": "共 {{num}} 条"
 }

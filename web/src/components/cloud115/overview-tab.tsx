@@ -9,7 +9,7 @@ import { useSearchUpdater } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { formatTime, useStoppedLabel } from "./format";
 import { LoginStatusCard } from "./login-status-card";
-import { QueryError } from "./query-error";
+import { QueryError } from "@/components/common/query-error";
 import { ScopeCard } from "./scope-card";
 import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
 
@@ -105,6 +105,7 @@ function ScanCard({ status }: { status: Cloud115Status }) {
             {status.scanning ? (
               <Button
                 size="sm"
+                variant="default"
                 leftSection={<IconPlayerPause size={16} />}
                 loading={stopScan.isPending}
                 disabled={submit.isPending}

@@ -356,10 +356,13 @@ async def list_forum_links(
                 for rid in merged.other_posts
             ],
             volume=(
-                ForumLinkVolume(index=volume.index, total=volume.total, missing=list(volume.missing))
+                ForumLinkVolume(
+                    index=volume.index, total=volume.total, missing=list(volume.missing), guessed=volume.guessed
+                )
                 if volume
                 else None
             ),
+            together=merged.together,
         )
 
     def by_number(items: list[LinkRow]) -> dict[str, list[LinkRow]]:

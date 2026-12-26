@@ -117,6 +117,7 @@ OTHER = [
     "series_catalog_works",
     "series_catalogs",
     "tag_translations",
+    "task_id_counter",
     "unmask_records",
     "transcode_jobs",  # 随转码功能并进来的两张表, 按主表
     "transcode_state",

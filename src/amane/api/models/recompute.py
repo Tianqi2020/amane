@@ -102,6 +102,10 @@ class RecomputeResultDetail(RecomputeResultItem):
         default_factory=list,
         description="打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 采用后补记每一处的判定 (保留 / 待审)",
     )
+    stale_hashes: list[str] = Field(
+        default_factory=list,
+        description="第二层记录里能改记成来源库某一份快照的哈希 (poster:unsourced 为没认出来源、现在认得出的海报): 字段没变也算有差异, 采用后改记",
+    )
 
 
 class RecomputeAdoptRequest(BaseModel):

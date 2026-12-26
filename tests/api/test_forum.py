@@ -793,7 +793,7 @@ async def test_links_merge_across_posts_and_mark_volumes(client: AsyncClient, re
     assert merged["also_in"] == [{"resource_id": "r2", "board_name": "板二", "title": "帖 r2"}]
     assert merged["volume"] is None
     parts = [link["volume"] for link in links if link["resource_id"] == "r4"]
-    assert parts == [{"index": 1, "total": 2, "missing": []}, {"index": 2, "total": 2, "missing": []}]
+    assert parts == [{"index": i, "total": 2, "missing": [], "guessed": False} for i in (1, 2)]
     # 总条数不受分页影响
     assert (await client.get("forum/links", params={"limit": 1})).json()["link_total"] == 4
     # 库里的记录原样保留
@@ -824,4 +824,4 @@ async def test_link_total_matches_what_the_pages_list(client: AsyncClient, repo:
     assert only["link_total"] == 2
     one = (await client.get("forum/links", params={"number": "AAA"})).json()["items"][0]["links"]
     volume = next(link["volume"] for link in one if link["volume"])
-    assert volume == {"index": 2, "total": 2, "missing": [1]}
+    assert volume == {"index": 2, "total": 2, "missing": [1], "guessed": False}

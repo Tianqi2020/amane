@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 import structlog
@@ -34,6 +35,7 @@ from ..models import (
     TaskGroup,
     TaskGroupKind,
     TaskGroupStatus,
+    TaskIdCounter,
     TaskLink,
     TaskSortField,
     TaskStatus,
@@ -43,6 +45,14 @@ from ..models import (
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..series_state import SERIES_INHERITED_KEY, SERIES_TOUCHED_KEY, activate_due
 from ..task_group_context import current_group_id, system_origin
+from ..task_ids import (
+    allocate_task_ids,
+    max_task_id_in_logs,
+    max_task_id_in_side_databases,
+    raise_task_id_floor,
+    read_floor_file,
+    write_floor_file,
+)
 from .actor_field_reviews import IDENTITY_INPUTS_KEY, actor_inputs_fingerprints  # (fork)
 from .base import (
     ENQUEUED_GROUPS_KEY,
@@ -50,6 +60,7 @@ from .base import (
     RELINK_AFTER_COMMIT_KEY,
     acquire_write_lock,
     chunks,
+    no_index,
 )
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
@@ -108,7 +119,7 @@ def _serial_conflict(task_type: TaskType, field: str) -> ColumnElement[bool]:
     running_key = func.json_extract(col(running.payload), path)
     running_keys = select(running_key).where(
         col(running.status) == TaskStatus.RUNNING,
-        col(running.type) == task_type,
+        no_index(col(running.type)) == task_type,  # (fork) 走状态索引, 否则每次把同类型全部历史行读一遍
         running_key.is_not(None),
     )
     return and_(col(Task.type) == task_type, key.is_not(None), key.in_(running_keys))
@@ -159,6 +170,15 @@ def _latest_scrape_ids() -> SelectOfScalar[int | None]:
     )
 
 
+def _records_translation_failure() -> ColumnElement[bool]:
+    """已完成的刮削任务, 自己的结果里记了翻译失败字段."""
+    return and_(
+        col(Task.type) == TaskType.SCRAPE,
+        col(Task.status) == TaskStatus.DONE,
+        func.json_extract(col(Task.result), "$.translation_failed").is_not(None),
+    )
+
+
 def translation_failed_clause() -> ColumnElement[bool]:
     """刮削任务的结果里记了翻译失败字段, 且这是该影片最近一次完成的刮削.
 
@@ -166,14 +186,17 @@ def translation_failed_clause() -> ColumnElement[bool]:
     以后一次为准: 补译成功则不再计; 仍失败则由后一次计, 多次失败只算一次. 结果里没有 ``metadata_id`` 的照旧计.
     """
     return and_(
-        col(Task.type) == TaskType.SCRAPE,
-        col(Task.status) == TaskStatus.DONE,
-        func.json_extract(col(Task.result), "$.translation_failed").is_not(None),
+        _records_translation_failure(),
         or_(
             func.json_extract(col(Task.result), "$.metadata_id").is_(None),
             col(Task.id).in_(_latest_scrape_ids()),
         ),
     )
+
+
+def has_warnings_clause() -> ColumnElement[bool]:
+    """(fork) 结果里记了「完成但有问题」."""
+    return func.json_extract(col(Task.result), f"$.{WARNINGS_KEY}").is_not(None)
 
 
 def _scope_tasks[T](
@@ -201,7 +224,7 @@ def _scope_tasks[T](
     if rescue_failed:  # (fork) 兜底站失败 (未解决的失败行记在该任务上)
         stmt = stmt.where(rescue_failed_clause())
     if has_warnings:  # (fork) 结果里记了「完成但有问题」
-        stmt = stmt.where(func.json_extract(col(Task.result), f"$.{WARNINGS_KEY}").is_not(None))
+        stmt = stmt.where(has_warnings_clause())
     return stmt
 
 
@@ -699,7 +722,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
         new_indexes.append(index)
 
     if new_rows:
-        last_id = (await session.exec(select(func.max(col(Task.id))))).one() or 0
+        first_id = await allocate_task_ids(session, len(new_rows))  # (fork) 任务号只增不复用
         stmt = insert(Task).returning(Task)
         for start in range(0, len(new_rows), _INSERT_CHUNK_SIZE):
             batch = new_rows[start : start + _INSERT_CHUNK_SIZE]
@@ -708,7 +731,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     stmt,
                     params=[
                         {
-                            "id": last_id + start + offset + 1,
+                            "id": first_id + start + offset,
                             "type": row.task_type,
                             "payload": row.payload,
                             "priority": row.priority,
@@ -721,7 +744,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             ).scalars()
             by_id = {task.id: task for task in inserted}
             for offset, index in enumerate(new_indexes[start : start + _INSERT_CHUNK_SIZE]):
-                slots[index] = by_id[last_id + start + offset + 1]
+                slots[index] = by_id[first_id + start + offset]
     for index, first in aliases.items():
         slots[index] = slots[first]
     # 新入队的任务让所属组回到活跃 (整组做完后又追加任务的情形).
@@ -756,6 +779,89 @@ def _matching_root_ids(
         rescue_failed=rescue_failed,  # (fork)
         has_warnings=has_warnings,  # (fork)
     ).distinct()
+
+
+class ChainCounts(NamedTuple):  # (fork)
+    pending: int = 0
+    failed: int = 0
+    translation_failed: int = 0
+
+
+async def _descend(session: AsyncSession, ids: Sequence[int]) -> tuple[dict[int, list[int]], list[int]]:
+    """(fork) 从 ``ids`` 往下按层取任务关系: ``({父: [子, ...]}, 走到的全部子任务)``."""
+    children_of: dict[int, list[int]] = {}
+    below: dict[int, None] = {}
+    walked = set(ids)
+    frontier = list(ids)
+    while frontier:
+        next_frontier: list[int] = []
+        for chunk in chunks(frontier):
+            rows = await session.exec(
+                select(TaskLink.parent_task_id, TaskLink.child_task_id).where(col(TaskLink.parent_task_id).in_(chunk))
+            )
+            for parent, child in rows.all():
+                children_of.setdefault(parent, []).append(child)
+                below[child] = None
+                if child not in walked:
+                    walked.add(child)
+                    next_frontier.append(child)
+        frontier = next_frontier
+    return children_of, list(below)
+
+
+async def _states_among(
+    session: AsyncSession, task_ids: list[int], *, translation: bool = False
+) -> tuple[set[int], set[int], set[int]]:
+    """(fork) ``task_ids`` 里 (排队 / 运行中的, 失败的, 仍算翻译失败的刮削任务); 被取消的不算失败.
+
+    ``translation`` 为假时不查翻译失败. 为真时先只按任务自己的结果挑候选, 有候选才用 ``translation_failed_clause`` 核对:
+    它要读全部刮削结果算每部影片最近一次, 不能每批算一遍.
+    """
+    pending: set[int] = set()
+    failed: set[int] = set()
+    candidates: list[int] = []
+    wanted = and_(
+        col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.FAILED)), not_cancelled_clause()
+    )
+    if translation:
+        wanted = or_(wanted, _records_translation_failure())
+    for chunk in chunks(task_ids):
+        for tid, status in (
+            await session.exec(select(Task.id, Task.status).where(col(Task.id).in_(chunk), wanted))
+        ).all():
+            if tid is None:
+                continue
+            if status == TaskStatus.DONE:
+                candidates.append(tid)
+            else:
+                (failed if status == TaskStatus.FAILED else pending).add(tid)
+    untranslated: set[int] = set()
+    for chunk in chunks(candidates):
+        rows = await session.exec(select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause()))
+        untranslated.update(tid for tid in rows.all() if tid is not None)
+    return pending, failed, untranslated
+
+
+def _count_below(
+    ids: Iterable[int], children_of: Mapping[int, list[int]], marks: Sequence[Collection[int]]
+) -> dict[int, tuple[int, ...]]:
+    """(fork) 每个起点的后裔里落在各个 ``marks`` 集合中的个数 (菱形多父只算一次, 不含起点自己); 全为 0 的不出现."""
+    out: dict[int, tuple[int, ...]] = {}
+    if not any(marks):
+        return out
+    for start in ids:
+        seen = {start}
+        stack = [start]
+        while stack:
+            for child in children_of.get(stack.pop(), []):
+                if child not in seen:
+                    seen.add(child)
+                    stack.append(child)
+        seen.discard(start)
+        numbers = tuple(sum(1 for tid in seen if tid in mark) for mark in marks)
+        if any(numbers):
+            out[start] = numbers
+    return out
 
 
 async def _ids_with_external_descendants(session: AsyncSession, ids: Sequence[int]) -> set[int]:
@@ -839,6 +945,33 @@ async def _without_placeholder_actors(session: AsyncSession, actor_ids: Collecti
 
 
 class TasksRepoMixin(ProcessingHoldsRepoMixin):
+    _task_floor_dir: Path | None = None  # (fork) 记号文件所在的数据目录
+
+    async def seed_task_id_floor(self, data_dir: Path, log_dir: Path) -> None:
+        """(fork) 启动时: 任务日志目录、别的库与记号文件里见过更大的任务号就抬高起点 (``db/task_ids.py``).
+
+        记号文件里记过的库每张表只看最新一段; 没记过的 (含文件没有或坏了) 整表扫.
+        """
+        self._task_floor_dir = data_dir
+        known, scanned = await asyncio.to_thread(read_floor_file, data_dir)
+        side, scanned = await asyncio.to_thread(max_task_id_in_side_databases, data_dir, scanned)
+        seen = max(known, side, await asyncio.to_thread(max_task_id_in_logs, log_dir))
+        async with self._write_session() as session:
+            last = await raise_task_id_floor(session, seen)
+            await session.commit()
+        await asyncio.to_thread(write_floor_file, data_dir, last, scanned)
+
+    async def save_task_id_floor(self) -> None:
+        """(fork) 关停时把这一轮发出的号记进记号文件 (主库之后被备份覆盖也不倒退)."""
+        data_dir = self._task_floor_dir
+        if data_dir is None:
+            return
+        _, scanned = await asyncio.to_thread(read_floor_file, data_dir)
+        async with self._session() as session:
+            counter = await session.get(TaskIdCounter, 1)
+        if counter is not None:
+            await asyncio.to_thread(write_floor_file, data_dir, counter.last, scanned)
+
     async def _relink_after_commit(self, names: Iterable[str]) -> None:
         """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).
 
@@ -899,7 +1032,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         await _insert_tasks(
             session,
             [
-                _PendingTask(TaskType.ACTOR_SCRAPE, {"actor_id": i}, ACTOR_FOLLOWUP_PRIORITY, None, group)
+                _PendingTask(
+                    TaskType.ACTOR_SCRAPE, {"actor_id": i, "no_organize": True}, ACTOR_FOLLOWUP_PRIORITY, None, group
+                )
                 for i in sorted(created)
             ],
         )
@@ -2035,117 +2170,24 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 out.update(tid for tid in rows.all() if tid is not None)
         return out
 
-    async def translation_failed_descendant_counts(self, task_ids: Iterable[int]) -> dict[int, int]:
-        """返回 {id: 翻译失败的后裔刮削任务数} (含多层, 菱形多父只算一次); 为 0 的不出现."""
-        ids = list(dict.fromkeys(task_ids))
-        if not ids:
-            return {}
-        children_of: dict[int, list[int]] = {}
-        visited = set(ids)
-        frontier = list(ids)
-        async with self._session() as session:
-            while frontier:
-                next_frontier: list[int] = []
-                for chunk in chunks(frontier):
-                    rows = await session.exec(
-                        select(TaskLink.parent_task_id, TaskLink.child_task_id).where(
-                            col(TaskLink.parent_task_id).in_(chunk)
-                        )
-                    )
-                    for parent, child in rows.all():
-                        if parent is None or child is None:
-                            continue
-                        children_of.setdefault(parent, []).append(child)
-                        if child not in visited:
-                            visited.add(child)
-                            next_frontier.append(child)
-                frontier = next_frontier
-            if not children_of:
-                return {}
-            flagged: set[int] = set()
-            for chunk in chunks(list(visited)):
-                rows = await session.exec(select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause()))
-                flagged.update(tid for tid in rows.all() if tid is not None)
-        out: dict[int, int] = {}
-        for start in ids:
-            seen = {start}
-            stack = [start]
-            n = 0
-            while stack:
-                for child in children_of.get(stack.pop(), []):
-                    if child in seen:
-                        continue
-                    seen.add(child)
-                    stack.append(child)
-                    if child in flagged:
-                        n += 1
-            if n:
-                out[start] = n
-        return out
-
     async def descendant_counts(self, task_ids: Iterable[int]) -> dict[int, tuple[int, int]]:
         """返回 {id: (排队/运行中的后裔数, 失败的后裔数)} (含多层, 菱形多父只算一次); 都为 0 的不出现.
         按层批量取边与状态, 不对每个任务单独查询.
         """
         ids = list(dict.fromkeys(task_ids))
-        if not ids:
-            return {}
-        children_of: dict[int, list[int]] = {}
-        visited = set(ids)
-        frontier = list(ids)
         async with self._session() as session:
-            while frontier:
-                next_frontier: list[int] = []
-                for chunk in chunks(frontier):
-                    rows = await session.exec(
-                        select(TaskLink.parent_task_id, TaskLink.child_task_id).where(
-                            col(TaskLink.parent_task_id).in_(chunk)
-                        )
-                    )
-                    for parent, child in rows.all():
-                        if parent is None or child is None:
-                            continue
-                        children_of.setdefault(parent, []).append(child)
-                        if child not in visited:
-                            visited.add(child)
-                            next_frontier.append(child)
-                frontier = next_frontier
-            if not children_of:
-                return {}
-            pending: set[int] = set()
-            failed: set[int] = set()
-            for chunk in chunks(list(visited)):
-                rows = await session.exec(
-                    select(Task.id, Task.status).where(
-                        col(Task.id).in_(chunk),
-                        col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.FAILED)),
-                        not_cancelled_clause(),  # (fork) 下级被取消不算「后续失败」
-                    )
-                )
-                for tid, status in rows.all():
-                    if tid is None:
-                        continue
-                    (failed if status == TaskStatus.FAILED else pending).add(tid)
-        if not pending and not failed:
-            return {}
-        out: dict[int, tuple[int, int]] = {}
-        for start in ids:
-            seen = {start}
-            stack = [start]
-            n_pending = n_failed = 0
-            while stack:
-                for child in children_of.get(stack.pop(), []):
-                    if child in seen:
-                        continue
-                    seen.add(child)
-                    stack.append(child)
-                    if child in pending:
-                        n_pending += 1
-                    elif child in failed:
-                        n_failed += 1
-            if n_pending or n_failed:
-                out[start] = (n_pending, n_failed)
-        return out
+            children_of, below = await _descend(session, ids)
+            pending, failed, _ = await _states_among(session, below)
+        return {tid: (p, f) for tid, (p, f) in _count_below(ids, children_of, (pending, failed)).items()}
+
+    async def chain_counts(self, task_ids: Iterable[int]) -> dict[int, ChainCounts]:
+        """(fork) 任务列表用: 在 ``descendant_counts`` 之外再数翻译失败的后裔刮削任务, 任务关系只走一遍; 全为 0 的不出现."""
+        ids = list(dict.fromkeys(task_ids))
+        async with self._session() as session:
+            children_of, below = await _descend(session, ids)
+            marks = await _states_among(session, below, translation=True)
+        counted = _count_below(ids, children_of, marks)
+        return {tid: ChainCounts(*numbers) for tid, numbers in counted.items()}
 
     async def pending_descendant_ids(self, task_ids: Iterable[int]) -> list[int]:  # (fork)
         """这些任务排队 / 运行中的后裔 id (含多层, 菱形多父只算一次, 不含起点本身); 任务页按影片取消时连同后续一起取消."""

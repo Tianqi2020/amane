@@ -134,6 +134,10 @@ class JobPlan(BaseModel):
     """内容核实过; 假的弃置后上传到「未核实」."""
     task_id: int | None = None
     """包取回来以后提交的撤销任务."""
+    staged: list[str] = Field(default_factory=list)
+    """(fork) 取回: 与 ``files`` 同序, 各自在临时文件夹里的来源. 放到一半被挡住时凭它接着放."""
+    blocked_since: datetime | None = None
+    """(fork) 从什么时候起被占用或没权限的本机文件挡住."""
     cloud: CloudProgress | None = None
     cloud_files: list[CloudFile] = Field(default_factory=list)
     """云下载好的影片文件; 取回的那一件也带着它, 没有 ``copies``."""

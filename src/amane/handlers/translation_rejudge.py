@@ -54,7 +54,7 @@ __all__ = [
     "repair_plot_entities",
 ]
 
-REJUDGE_ID = "translation-check-1"
+REJUDGE_ID = "translation-check-2"
 ENTITY_REPAIR_ID = "translation-entities-1"
 _BATCH = 200
 _WAIT_SECONDS = 60.0
@@ -194,7 +194,7 @@ def _bad_actors(texts: Sequence[_ActorText], known: KnownNames, target: Language
     return [
         actor_id
         for actor_id, name, aliases, source, shown in texts
-        if check_translation(shown, source, target, actor_terms(name, aliases, source, known)[0])
+        if check_translation(shown, source, target, actor_terms(name, aliases, source, known)[0], bio=True)
     ]
 
 

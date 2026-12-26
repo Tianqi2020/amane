@@ -21,7 +21,7 @@ import { SortMenu } from "@/components/common/sort-menu";
 import { FilmSelectionBar, FilmSelectToggle } from "@/components/media/film-selection";
 import { useConfig } from "@/hooks/use-config";
 import { useFilmSelection } from "@/hooks/use-film-selection";
-import { useResettingState } from "@/hooks/use-resetting-state";
+import { useSearchInput } from "@/hooks/use-search-input";
 import { SERIES_SHELF_SORTS } from "@/lib/exhaustive-maps";
 import {
   BROWSE_GC_TIME,
@@ -71,7 +71,7 @@ export function LibrarySeriesPage() {
   const selectionScope = JSON.stringify(query);
   const selection = useFilmSelection(selectionScope);
 
-  const [searchInput, setSearchInput] = useResettingState(() => search.q ?? "", search.q);
+  const [searchInput, setSearchInput] = useSearchInput(search.q);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(debounceRef.current), []);
 
@@ -97,7 +97,7 @@ export function LibrarySeriesPage() {
     clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       debounceRef.current = undefined;
-      void navigate({ search: (prev) => ({ ...prev, q: value || undefined, page: 1 }) });
+      void navigate({ search: (prev) => ({ ...prev, q: value.trim() || undefined, page: 1 }) });
     }, 300);
   }
 

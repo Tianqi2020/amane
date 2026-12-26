@@ -100,6 +100,8 @@ _SOLVER_DEFAULT_CONCURRENCY = 2
 # solver 的 HTTP 调用在服务端等待挑战之外留出的余量 (秒), 以及会话建立 / 销毁的调用时限.
 _SOLVER_HTTP_SLACK_S = 10.0
 _SOLVER_SESSION_TIMEOUT_S = 15.0
+_SOLVER_ERROR_BODY = 64 * 1024
+"""(fork) 站点错误页留多少字节给拦截判定."""
 # 直连复用的超时上限 (秒); 一次复用失败只多花这么久就回退 solver.
 _CLEARANCE_TIMEOUT_CAP_S = 15.0
 # 同一来源连续这么多次「刚记下就复用失败」后停用复用 (直到池重建): 说明出口 / 指纹对不上, 复用只是白费一次直连.
@@ -1353,6 +1355,14 @@ class SolverBackend:
         html = solution.get("response")
         if not isinstance(html, str):
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response")
+        status = solution.get("status")  # (fork) 站点自己的状态码: 限速 / 质询 / 服务器错误不能当成功的页面交出去
+        if isinstance(status, int) and (status in (403, 429) or 500 <= status < 600):
+            return None, RequestFailure(
+                kind=FailureKind.HTTP_STATUS,
+                message=f"HTTP {status} via solver",
+                status=status,
+                body=html.encode("utf-8")[:_SOLVER_ERROR_BODY],
+            )
         self._record_clearance(url, scope, solution)
         if cookies and classify_block(html) is FailureReason.AGE_VERIFICATION:
             # solver 的 ``request.get`` 不转发请求里的 cookie (12-15 实测): 带年龄确认 cookie 的站 (minnano 的 ``age_verified``) 第一次经 solver

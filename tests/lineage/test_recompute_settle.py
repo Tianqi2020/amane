@@ -62,3 +62,124 @@ async def test_settle_adopted_rewrites_the_result_row(tmp_path: Path) -> None:
         assert "external_ids" in second["note"]
     finally:
         await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extra", "now", "status"),
+    [
+        ({"stale_hashes": ["old"]}, {"stale_hashes": []}, "same"),
+        ({"stale_hashes": ["old"]}, {"stale_hashes": ["old"]}, "differs"),
+        ({"stale_hashes": ["old"]}, {"stale_hashes": None}, "differs"),
+        ({"legacy_reviews": ["title"]}, {}, "same"),
+        ({"legacy_reviews": ["title"]}, {"legacy_reviews": ["title"]}, "differs"),
+        ({"stale_costars": ["甲（"]}, {"stale_costars": ["甲（"]}, "differs"),
+        ({"source_changes": {"plot": {"stored": "local_nfo", "candidate": "dmm"}}}, {}, "differs"),
+        ({"source_changes": {"studio": {"stored": "local_nfo", "candidate": "dmm"}}}, {}, "same"),
+        (
+            {"unmask_missing": {"title": [[1, "●"]]}},
+            {"unmask_records": {"title": [{"start": 1, "masked": "●"}]}},
+            "same",
+        ),
+        ({"unmask_missing": {"title": [[1, "●"]]}}, {"unmask_records": {"title": []}}, "differs"),
+        ({"identity_marks": ["javbus"]}, {}, "differs"),
+    ],
+)
+async def test_rows_without_changed_fields_are_settled_only_when_the_reason_is_gone(
+    tmp_path: Path, extra: dict, now: dict, status: str
+) -> None:
+    store = LineageStore(tmp_path / "lineage.db")
+    try:
+        cmp = store_api.Comparison(status="differs")
+        row = store_api.result_row(
+            run_id="r", metadata_id=1, number="AAA-001", variant="", status="differs", comparison=cmp
+        )
+        row["detail"] = store_api.pack_detail({}, extra=extra)
+        await store_api.save_results(store, [row])
+        metadata = Metadata(id=1, number="AAA-001", field_sources={"plot": "local_nfo"}, raw={"javbus": {"_stale": {}}})
+
+        await settle_adopted(store, metadata, **now)
+
+        [after] = await ao.current_rows(await store.connection(), store_api.RESULTS)
+        assert (after["status"], after["changed_fields"]) == (status, "[]")
+        assert after["note"].startswith("已采用") is (status == "same")
+    finally:
+        await store.close()
+
+
+def test_result_row_keeps_what_settling_needs() -> None:
+    cmp = store_api.Comparison(status="differs", identity_marks=["javbus"], unmask_missing={"title": [[1, "●"]]})
+    row = store_api.result_row(run_id="r", metadata_id=1, number="A-1", variant="", status="differs", comparison=cmp)
+    detail = store_api.unpack_detail(row["detail"])
+    assert detail["identity_marks"] == ["javbus"] and detail["unmask_missing"] == {"title": [[1, "●"]]}
+
+
+async def _one_row(store: LineageStore, cmp: store_api.Comparison) -> None:
+    row = store_api.result_row(
+        run_id="r", metadata_id=1, number="AAA-001", variant="", status="differs", comparison=cmp
+    )
+    await store_api.save_results(store, [row])
+
+
+async def _after(store: LineageStore) -> dict:
+    [row] = await ao.current_rows(await store.connection(), store_api.RESULTS)
+    return dict(row)
+
+
+@pytest.mark.asyncio
+async def test_an_image_still_in_use_waits_for_the_redo(tmp_path: Path) -> None:
+    store = LineageStore(tmp_path / "lineage.db")
+    try:
+        cmp = store_api.Comparison(
+            status="differs",
+            changed=["poster_urls", "extrafanart_urls"],
+            detail={
+                "poster_urls": {"stored": "http://a/p", "candidate": "http://b/p"},
+                "extrafanart_urls": {"stored": "http://a/e", "candidate": "http://b/e"},
+            },
+        )
+        await _one_row(store, cmp)
+        old = Metadata(id=1, number="AAA-001", poster_urls=["http://a/p"], extrafanart_urls={"javbus": ["http://a/e"]})
+
+        before = await _after(store)
+        await settle_adopted(store, old, images_redone=True)  # 还没采用过: 重做图片不替它下结论
+        assert await _after(store) == before
+
+        await settle_adopted(store, old)
+        row = await _after(store)
+        assert (row["status"], row["changed_fields"]) == ("differs", '["poster_urls", "extrafanart_urls"]')
+        assert "等重做图片" in row["note"]
+
+        await settle_adopted(store, old, images_redone=True)
+        row = await _after(store)
+        assert (row["status"], row["changed_fields"]) == ("same", "[]")
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_an_image_already_replaced_is_settled(tmp_path: Path) -> None:
+    store = LineageStore(tmp_path / "lineage.db")
+    try:
+        cmp = store_api.Comparison(
+            status="differs",
+            changed=["thumb_urls"],
+            detail={"thumb_urls": {"stored": "http://a/t", "candidate": "http://b/t"}},
+        )
+        await _one_row(store, cmp)
+        await settle_adopted(store, Metadata(id=1, number="AAA-001", thumb_urls=["http://b/t"]))
+        assert (await _after(store))["status"] == "same"
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_an_old_row_without_any_reason_is_left_alone(tmp_path: Path) -> None:
+    store = LineageStore(tmp_path / "lineage.db")
+    try:
+        await _one_row(store, store_api.Comparison(status="differs"))
+        before = await _after(store)
+        await settle_adopted(store, Metadata(id=1, number="AAA-001"))
+        assert await _after(store) == before
+    finally:
+        await store.close()

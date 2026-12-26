@@ -59,6 +59,7 @@ export function useRepackActions() {
   const retry = useAppMutation({
     mutationOptions: cloud115RepackRetryMutation(),
     successToast: (data) => t("repack.retried", { count: data.changed }),
+    toastKind: "submitted",
     onSuccess: refresh,
   });
   const ignore = useAppMutation({

@@ -17,6 +17,7 @@ import structlog
 from ..library import fsops
 from ..parsing.nfo_files import NFO_SUFFIX, is_nfo, is_nfo_backup, mirror_source_name, nfo_backup_path
 from ..sources.safeopen import DatabaseUnavailable
+from ..utils.settle import write_in_thread
 from ..utils.threads import in_thread
 
 logger = structlog.get_logger()
@@ -216,7 +217,7 @@ def nfo_backup_times(video_path: Path) -> dict[NfoVersion, float] | None:
         return None
 
 
-@in_thread
+@write_in_thread
 def restore_nfo_backup(
     video_path: Path, *, library_root: Path | None = None, version: NfoVersion = NfoVersion.PREVIOUS
 ) -> RestoreOutcome:

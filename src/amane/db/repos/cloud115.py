@@ -947,17 +947,18 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 session.add(op)
                 await session.commit()
 
-    async def cloud115_batches(self, limit: int = 50) -> list[BatchSummary]:
-        """最近的整理批次 (新的在前) 与各批的操作统计. 重新打包的换包 (负的批次号, 一份一批) 不列."""
+    async def cloud115_batches(
+        self, limit: int = 50, offset: int = 0, batch: int | None = None
+    ) -> tuple[list[BatchSummary], int]:
+        """整理批次 (新的在前) 的一页与各批的操作统计, 附总批数. 重新打包的换包 (负的批次号, 一份一批) 不列."""
+        query = select(col(Cloud115Op.batch)).where(col(Cloud115Op.batch) > 0)
+        if batch is not None:
+            query = query.where(col(Cloud115Op.batch) == batch)
+        grouped_query = query.group_by(col(Cloud115Op.batch))
         async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(grouped_query.subquery()))).one()
             batch_ids = (
-                await session.exec(
-                    select(col(Cloud115Op.batch))
-                    .where(col(Cloud115Op.batch) > 0)
-                    .group_by(col(Cloud115Op.batch))
-                    .order_by(col(Cloud115Op.batch).desc())
-                    .limit(limit)
-                )
+                await session.exec(grouped_query.order_by(col(Cloud115Op.batch).desc()).offset(offset).limit(limit))
             ).all()
             ops = (
                 (await session.exec(select(Cloud115Op).where(col(Cloud115Op.batch).in_(list(batch_ids))))).all()
@@ -985,4 +986,4 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                     pending=statuses.get(Cloud115OpStatus.PENDING, 0),
                 )
             )
-        return summaries
+        return summaries, total
