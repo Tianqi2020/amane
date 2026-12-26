@@ -24,13 +24,15 @@ from ..aggregate.identity import is_legacy_mark
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.actor import ActorMetadata
+from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.models import FilmActor, MediaMetadata
-from ..enums import ActorGender, MetadataField
+from ..enums import ActorGender, MetadataField, SiteName
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
+from ..utils.name_key import match_key
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, namesake_votes
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
@@ -248,14 +250,8 @@ async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]
     return await repo.actors_with_contested_ids()
 
 
-async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """两类: 采用着可能是同艺名另一个人的页面的 (无作品证据, 名字与生日对不上; 身材不看, 占位生日不扣: 宁可多选几位);
-    和名字极像的另一位之间有单人片署名票的 (先按展示名挑, 只读这些人的影片)."""
-    wanted = set(actor_ids)
-    adopted: dict[int, dict[str, str]] = {}
-    for row in await repo.list_actor_identity_records():
-        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
-            adopted.setdefault(row.actor_id, {})[row.site] = row.evidence
+async def _namesake_voted(repo: Repository) -> Callable[[Actor], Awaitable[bool]]:
+    """(fork) 判一位演员和名字极像的另一位之间有没有单人片署名票 (任一方向); 先按展示名挑, 只读这些人的影片."""
     lookalikes = lookalike_ids(await repo.list_actor_display_names())
     votes: dict[int, dict[str, list[NamesakeVote]]] = {}
 
@@ -272,6 +268,18 @@ async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]
                 return True
         return False
 
+    return has_votes
+
+
+async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """两类: 采用着可能是同艺名另一个人的页面的 (无作品证据, 名字与生日对不上; 身材不看, 占位生日不扣: 宁可多选几位);
+    和名字极像的另一位之间有单人片署名票的 (先按展示名挑, 只读这些人的影片)."""
+    wanted = set(actor_ids)
+    adopted: dict[int, dict[str, str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            adopted.setdefault(row.actor_id, {})[row.site] = row.evidence
+    has_votes = await _namesake_voted(repo)
     found: set[int] = set()
     for actor_id in actor_ids:
         actor = await repo.get_actor(actor_id)
@@ -328,6 +336,22 @@ async def _page_id_owners(repo: Repository, actor_ids: Sequence[int]) -> set[int
     return found
 
 
+async def _namesake_merge_and_label_alias(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 两类: 单人片署名互相写错的两方; 展示名正是 avbase 判定的厂牌化名的."""
+    has_votes = await _namesake_voted(repo)
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        actor = await repo.get_actor(actor_id)
+        if actor is None:
+            continue
+        snapshot = (actor.raw or {}).get(SiteName.AVBASE.value)
+        basis = snapshot.get("current_name_basis") if isinstance(snapshot, Mapping) else None
+        alias = label_alias(basis if isinstance(basis, str) else None)
+        if (alias and match_key(alias) == match_key(actor.name)) or await has_votes(actor):
+            found.add(actor_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -348,6 +372,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-alias-page-fill": _alias_pages,
     "actor-namesake-body": _namesake_pages_and_credits,
     "actor-page-id-owner": _page_id_owners,
+    "actor-namesake-merge": _namesake_merge_and_label_alias,
 }
 
 
