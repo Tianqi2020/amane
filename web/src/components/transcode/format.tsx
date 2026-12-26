@@ -2,7 +2,7 @@
 import { Text, Tooltip } from "@mantine/core";
 import type { TranscodeItem } from "@/client/types.gen";
 import { OriginLink } from "@/components/common/origin-link";
-import { formatFileSize } from "@/lib/utils";
+import { formatFileSize, partLabel } from "@/lib/utils";
 import { videoFactParts } from "@/lib/video-facts";
 
 /** 触屏上点一下也能看到说明. */
@@ -46,9 +46,7 @@ export function formatScore(score: number): string {
 
 export function FilmName({ job }: { job: TranscodeItem }) {
   const { name, folder } = splitPath(job.source);
-  const label = [job.number ?? name, job.cd != null ? `CD${job.cd}` : ""]
-    .filter((part) => part !== "")
-    .join(" ");
+  const label = [job.number ?? name, partLabel(job.cd)].filter((part) => part !== "").join(" ");
   return (
     <>
       {job.metadata_id != null ? (

@@ -53,7 +53,7 @@ import { confirm } from "@/lib/confirm";
 import { CLOUD115_ORIGINAL_PROBLEMS, CLOUD115_ORIGINAL_STATUSES } from "@/lib/exhaustive-maps";
 import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage } from "@/lib/url-state";
-import { formatFileSize } from "@/lib/utils";
+import { formatFileSize, partLabel } from "@/lib/utils";
 import { formatTime } from "./format";
 import { notCompared, OriginalDetails, OriginalNumberModal, videoFacts } from "./original-details";
 import { QueryError } from "@/components/common/query-error";
@@ -385,7 +385,7 @@ function OriginalRow({
       </Table.Td>
       <Table.Td style={{ whiteSpace: "nowrap" }}>
         <Text size="sm" c={item.number == null ? "dimmed" : undefined}>
-          {[item.number ?? t("repack.noNumber"), item.cd != null ? `CD${item.cd}` : ""]
+          {[item.number ?? t("repack.noNumber"), partLabel(item.cd)]
             .filter((part) => part !== "")
             .join(" ")}
         </Text>

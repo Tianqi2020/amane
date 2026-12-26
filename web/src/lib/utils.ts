@@ -27,3 +27,10 @@ export function formatFileSize(bytes: number | null | undefined): string {
   }
   return `${value.toFixed(unitIndex === 0 ? 0 : 1)} ${FILE_SIZE_UNITS[unitIndex]}`;
 }
+
+/** (fork) 115 与转码里的分集号: 正数是 CD, 负数是特典 (-100 = 不带序号的 SP). */
+export function partLabel(cd: number | null | undefined): string {
+  if (cd == null || cd === 0) return "";
+  if (cd > 0) return `CD${cd}`;
+  return cd === -100 ? "SP" : `SP${-cd}`;
+}

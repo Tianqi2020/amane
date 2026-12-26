@@ -20,6 +20,7 @@ OTHER = "other"
 """删的是别的表 (或别的库)."""
 
 SITES: dict[tuple[str, str], tuple[int, str]] = {
+    ("cloud115/guard.py", "delete"): (1, OTHER),  # 115 接口的删除, 不是数据库语句
     ("compilation/sound/store.py", "answered"): (1, OTHER),
     ("compilation/sound/store.py", "ask"): (2, OTHER),
     ("compilation/sound/store.py", "judged"): (1, OTHER),

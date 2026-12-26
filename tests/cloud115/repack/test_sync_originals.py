@@ -178,3 +178,13 @@ async def test_nothing_changed_means_no_writes(repo: Repository) -> None:
 
     assert await _table(repo) == before
     assert not {"UPDATE", "INSERT", "DELETE"} & set(statements)
+
+
+async def test_a_part_keeps_its_number_after_the_others_are_done(repo: Repository) -> None:
+    await repo.cloud115_sync_originals([_seed("2", cd=2)])
+    await repo.cloud115_sync_originals([_seed("2", cd=None)])
+    [row] = await repo.cloud115_film_originals("zzt001")
+    assert row.cd == 2
+    await repo.cloud115_sync_originals([_seed("2", cd=None, sources=_sources("2", sha1="B"))])
+    [row] = await repo.cloud115_film_originals("zzt001")
+    assert row.cd is None

@@ -1,19 +1,22 @@
 """(fork) 115 网盘整理的数据访问: 文件索引、文件标注、盘点进度、操作记录. 业务见 ``amane.cloud115``.
 
 本模块不认番号、不分类: 写入的分类与番号由调用方算好传进来 (``cloud115.classify``), 这里只按比对键与片库对上.
+唯一例外是要看全文件夹才能定的分集号 (``cloud115.parts``): 文件夹里有进出或改名时重新认.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, func, or_, update
+from sqlalchemy import delete, func, or_, tuple_, update
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
+from ...cloud115.parts import Named, folder_parts
 from ...compilation.kinds import CompilationKind
 from ...crawlers.series_facets import WorkFormat, work_format
 from ..cloud115_models import (
@@ -21,11 +24,14 @@ from ..cloud115_models import (
     Cloud115File,
     Cloud115Mark,
     Cloud115Op,
+    Cloud115OpKind,
+    Cloud115OpReason,
     Cloud115OpStatus,
     Cloud115Scan,
 )
 from ..cloud115_sort import Cloud115BatchSortField, Cloud115FileSortField, batch_order, file_order
 from ..models import (
+    DiscardPack,
     Metadata,
     Series,
     SeriesCatalog,
@@ -37,7 +43,7 @@ from ..models import (
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from sqlalchemy import ColumnElement
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -50,6 +56,59 @@ if TYPE_CHECKING:
 ROOT_ID = "0"
 ROOT_PATH = "/"
 _PAGE = 5000
+
+
+_FILM_CATEGORIES = ("video", "archive")
+"""装着影片的分类 (同 ``cloud115.plan.FILM_CATEGORIES``)."""
+
+
+def _films(rows: Iterable[Cloud115File | FileRow]) -> list[Named]:
+    return [
+        Named(row.id, row.name, row.number if row.number_from == "name" else None)
+        for row in rows
+        if not row.is_dir and (row.category in _FILM_CATEGORIES or row.name.lower().endswith(".iso"))
+    ]
+
+
+def _rederived(rows: Sequence[FileRow], derive: Callable[[FileRow, list[str]], Derived]) -> dict[str, FileRow]:
+    """(同步) 按新规则算出来和现在不一样的行: id → 新值."""
+    changed: dict[str, FileRow] = {}
+    for row in rows:
+        folders = [part for part in row.path.split("/")[1:-1] if part]
+        found = derive(row, folders)
+        if (found.category, found.number, found.number_from, found.cd) != (
+            row.category,
+            row.number,
+            row.number_from,
+            row.cd,
+        ):
+            changed[row.id] = replace(
+                row,
+                category=found.category,
+                number=found.number,
+                number_from=found.number_from,
+                cd=found.cd,
+                match_key=_key_of(found.number, row.manual_number),
+            )
+    return changed
+
+
+def _all_parts(films: Mapping[str, Sequence[Named]]) -> dict[str, int | None]:
+    parts: dict[str, int | None] = {}
+    for members in films.values():
+        parts.update(folder_parts(members))
+    return parts
+
+
+def with_folder_parts(rows: Sequence[FileRow]) -> list[FileRow]:
+    """按整个文件夹补上分集号 (``_1``、``_2`` 这类), 返回副本."""
+    folders: dict[str, list[FileRow]] = {}
+    for row in rows:
+        folders.setdefault(row.parent_id, []).append(row)
+    parts: dict[str, int | None] = {}
+    for members in folders.values():
+        parts.update(folder_parts(_films(members)))
+    return [replace(row, cd=parts[row.id]) if row.id in parts and row.cd != parts[row.id] else row for row in rows]
 
 
 def library_key(number: str) -> str:
@@ -214,6 +273,17 @@ def _under(path: str) -> ColumnElement[bool]:
     return func.substr(col(Cloud115File.path), 1, len(prefix)) == prefix
 
 
+def _once(archive: str | None) -> list[ColumnElement[bool]]:
+    """``archive`` 不为空 (复制归档): 归档外、归档里已有同内容的不再计一次."""
+    if archive is None:
+        return []
+    content = tuple_(col(Cloud115File.sha1), col(Cloud115File.size))
+    copied = sa_select(col(Cloud115File.sha1), col(Cloud115File.size)).where(
+        _under(archive), col(Cloud115File.sha1).is_not(None), col(Cloud115File.sha1) != ""
+    )
+    return [or_(_under(archive), col(Cloud115File.sha1).is_(None), content.not_in(copied))]
+
+
 async def _metadata_column[T](connection: AsyncConnection, column: Mapped[T]) -> dict[int, T]:
     """``metadata`` 一列的全部值, 按条目 id. 列上要有索引, 才不读整行."""
     rows = await connection.execute(sa_select(col(Metadata.id), column))
@@ -258,6 +328,12 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(latest)
             return latest
+
+    async def cloud115_any_listed(self, scan_id: int) -> bool:
+        """这次盘点一开始就有按「已列过」算的目录 (只列一部分, 或续做)."""
+        query = select(col(Cloud115File.id)).where(col(Cloud115File.listed_scan) == scan_id).limit(1)
+        async with self._session() as session:
+            return (await session.exec(query)).first() is not None
 
     async def cloud115_partial_scan(self, path: str | None = None) -> bool:
         """在做完的盘点上新开一次只列一部分的: ``path`` 与它下面的, 不传时只列从没列过的 (新加进范围的). 其余按已列过算.
@@ -421,6 +497,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 row.excluded = entry.excluded
                 row.seen_scan = scan_id
                 session.add(row)
+            await self._resequence(session, dir_id)
             parent = await session.get(Cloud115File, dir_id)
             if parent is not None:
                 parent.listed_scan = scan_id
@@ -458,7 +535,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 await session.delete(row)
             await session.commit()
 
-    async def cloud115_finish_scan(self, scan_id: int, rules_fp: str) -> int:
+    async def cloud115_finish_scan(self, scan_id: int, rules_fp: str | None) -> int:
         """盘点做完: 本次没列到的行删除, 记完成时间. 返回删除的行数."""
         async with self._write_session() as session:
             result = await session.exec(
@@ -500,36 +577,44 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         """分类规则变了: 按新规则整表重算分类与番号 (不联网), 记到最近一次盘点上. 返回改动的行数."""
         changed = 0
         after = ""
-        while True:
+        films: dict[str, list[Named]] = {}
+        """上级 id → 影片文件: 分集号要看全文件夹."""
+        cds: dict[str, int | None] = {}
+        while True:  # 分批读; 计算放线程, 只有写回占写锁
+            async with self._session() as session:
+                stmt = select(Cloud115File).where(col(Cloud115File.id) > after, col(Cloud115File.id) != ROOT_ID)
+                rows = [
+                    _row(row) for row in (await session.exec(stmt.order_by(col(Cloud115File.id)).limit(_PAGE))).all()
+                ]
+            if not rows:
+                break
+            after = rows[-1].id
+            updates = await asyncio.to_thread(_rederived, rows, derive)
+            for row in rows:
+                new = updates.get(row.id, row)
+                if not new.is_dir:
+                    films.setdefault(new.parent_id, []).extend(_films([new]))
+                    cds[new.id] = new.cd
+            if updates:
+                async with self._write_session() as session:
+                    ids = list(updates)
+                    stored = await session.exec(select(Cloud115File).where(col(Cloud115File.id).in_(ids)))
+                    for item in stored.all():
+                        new = updates[item.id]
+                        item.category, item.number, item.number_from = new.category, new.number, new.number_from
+                        item.cd = new.cd
+                        # 读出来以后手填的番号可能改过: 比对键按现在的算.
+                        item.match_key = _key_of(new.number, item.manual_number)
+                        session.add(item)
+                    await session.commit()
+                changed += len(updates)
+        parts = await asyncio.to_thread(_all_parts, films)
+        moved = {file_id: part for file_id, part in parts.items() if cds.get(file_id) != part}
+        for chunk in chunks(list(moved)):
             async with self._write_session() as session:
-                rows = (
-                    await session.exec(
-                        select(Cloud115File)
-                        .where(col(Cloud115File.id) > after, col(Cloud115File.id) != ROOT_ID)
-                        .order_by(col(Cloud115File.id))
-                        .limit(_PAGE)
-                    )
-                ).all()
-                if not rows:
-                    break
-                after = rows[-1].id
-                for row in rows:
-                    folders = [part for part in row.path.split("/")[1:-1] if part]
-                    derived = derive(_row(row), folders)
-                    if (derived.category, derived.number, derived.number_from, derived.cd) == (
-                        row.category,
-                        row.number,
-                        row.number_from,
-                        row.cd,
-                    ):
-                        continue
-                    row.category = derived.category
-                    row.number = derived.number
-                    row.number_from = derived.number_from
-                    row.cd = derived.cd
-                    row.match_key = _key_of(derived.number, row.manual_number)
-                    session.add(row)
-                    changed += 1
+                for item in (await session.exec(select(Cloud115File).where(col(Cloud115File.id).in_(chunk)))).all():
+                    item.cd = moved[item.id]
+                    session.add(item)
                 await session.commit()
         async with self._write_session() as session:
             scan = (await session.exec(select(Cloud115Scan).order_by(col(Cloud115Scan.id).desc()).limit(1))).first()
@@ -610,25 +695,25 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 result.extend(_row(row) for row in (await session.exec(stmt)).all())
         return sorted(result, key=lambda row: row.path)
 
-    async def cloud115_category_totals(self) -> dict[str, tuple[int, int]]:
+    async def cloud115_category_totals(self, *, once_under: str | None = None) -> dict[str, tuple[int, int]]:
         """各分类的 (个数, 总大小); 目录只计个数."""
         async with self._session() as session:
             rows = (
                 await session.exec(
                     select(col(Cloud115File.category), func.count(), func.coalesce(func.sum(Cloud115File.size), 0))
-                    .where(col(Cloud115File.id) != ROOT_ID)
+                    .where(col(Cloud115File.id) != ROOT_ID, *_once(once_under))
                     .group_by(col(Cloud115File.category))
                 )
             ).all()
         return {category: (int(count), int(size)) for category, count, size in rows}
 
-    async def cloud115_keys(self, category: str) -> dict[str | None, int]:
+    async def cloud115_keys(self, category: str, *, once_under: str | None = None) -> dict[str | None, int]:
         """一类文件按番号比对键的个数; 键为空 = 没认出番号 (或确认不是影片)."""
         async with self._session() as session:
             rows = (
                 await session.exec(
                     select(col(Cloud115File.match_key), func.count())
-                    .where(col(Cloud115File.category) == category)
+                    .where(col(Cloud115File.category) == category, *_once(once_under))
                     .group_by(col(Cloud115File.match_key))
                 )
             ).all()
@@ -744,6 +829,70 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             session.add(mark)
             await session.commit()
 
+    async def cloud115_index_copied(self, entry: Cloud115File, *, origin: str | None, version: str | None) -> None:
+        """复制出来的新文件写进索引, 带上记录: 原件的位置、来源、手动番号与「不整理」."""
+        async with self._write_session() as session:
+            await session.merge(entry)
+            mark = await session.get(Cloud115Mark, entry.id) or Cloud115Mark(file_id=entry.id)
+            mark.origin, mark.version = origin, version
+            mark.manual_number, mark.hold = entry.manual_number, entry.hold
+            mark.updated_at = datetime.now(UTC)
+            session.add(mark)
+            await self._resequence(session, entry.parent_id)
+            await session.commit()
+
+    async def cloud115_made_by_copy(self, file_id: str) -> bool:
+        """这个文件是不是本软件复制出来、没撤销的."""
+        query = select(col(Cloud115Op.id)).where(
+            col(Cloud115Op.file_id) == file_id,
+            col(Cloud115Op.kind) == Cloud115OpKind.COPY.value,
+            col(Cloud115Op.status) != Cloud115OpStatus.UNDONE.value,
+        )
+        async with self._session() as session:
+            return (await session.exec(query.limit(1))).first() is not None
+
+    async def cloud115_restores(self) -> tuple[set[str], set[str]]:
+        """「复制回原文件夹」做过、没撤销的: (目标路径, 其中复制出来换了写法、还没改回名字的)."""
+        query = select(Cloud115Op).where(
+            col(Cloud115Op.reason) == Cloud115OpReason.RESTORE_ORIGINALS.value,
+            col(Cloud115Op.status) == Cloud115OpStatus.DONE.value,
+        )
+        async with self._session() as session:
+            ops = (await session.exec(query)).all()
+        renamed = {op.path_after for op in ops if op.kind == Cloud115OpKind.RENAME.value}
+        copies = [(op.path_after, op.name_after) for op in ops if op.kind == Cloud115OpKind.COPY.value]
+        restored = {path for path, _ in copies if path}
+        unrenamed = {path for path, name in copies if path and name != path.rsplit("/", 1)[-1] and path not in renamed}
+        return restored, unrenamed
+
+    async def cloud115_copied_as(self, op_id: int, name: str) -> None:
+        """复制出来的那一份实际叫什么 (记在 ``name_after``; ``path_after`` 仍是要叫的)."""
+        async with self._write_session() as session:
+            op = await session.get(Cloud115Op, op_id)
+            if op is not None:
+                op.name_after = name
+                session.add(op)
+                await session.commit()
+
+    async def cloud115_move_records(self) -> list[tuple[str, str, str]]:
+        """本软件移动过、没撤销的: (文件 id, 移动前路径, 移动后路径)."""
+        query = select(col(Cloud115Op.file_id), col(Cloud115Op.path_before), col(Cloud115Op.path_after)).where(
+            col(Cloud115Op.kind) == Cloud115OpKind.MOVE.value,
+            col(Cloud115Op.status).in_((Cloud115OpStatus.DONE.value, Cloud115OpStatus.UNDO_FAILED.value)),
+        )
+        async with self._session() as session:
+            return [(row[0], row[1] or "", row[2] or "") for row in (await session.exec(query)).all()]
+
+    async def _resequence(self, session: AsyncSession, *dir_ids: str) -> None:
+        """这些文件夹里的文件有进出或改名: 按现在的全部文件重新认分集."""
+        for dir_id in set(dir_ids):
+            rows = (await session.exec(select(Cloud115File).where(col(Cloud115File.parent_id) == dir_id))).all()
+            parts = folder_parts(_films(rows))
+            for row in rows:
+                if row.id in parts and row.cd != parts[row.id]:
+                    row.cd = parts[row.id]
+                    session.add(row)
+
     async def cloud115_annotate(
         self,
         file_id: str,
@@ -783,13 +932,18 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             row = await session.get(Cloud115File, file_id)
             if row is not None:
+                before = row.parent_id
                 if row.is_dir and row.path != path:
                     await session.exec(delete(Cloud115File).where(_under(row.path)))  # type: ignore[call-overload]
                 row.parent_id = parent_id
                 row.name = name
                 row.path = path
                 session.add(row)
-                await session.commit()
+                await self._resequence(session, before, parent_id)
+            # 弃置记录上的 115 位置跟着走 (找包用的是文件 id, 路径给界面与导出看)
+            moved = update(DiscardPack).where(col(DiscardPack.remote_id) == file_id).values(remote_path=path)
+            await session.exec(moved)  # type: ignore[call-overload]
+            await session.commit()
 
     async def cloud115_index_add_dir(self, dir_id: str, *, parent_id: str, name: str, path: str, scan_id: int) -> None:
         async with self._write_session() as session:
@@ -808,13 +962,17 @@ class Cloud115RepoMixin(RepositoryMixinBase):
     async def cloud115_index_remove(self, file_ids: Iterable[str]) -> None:
         ids = [file_id for file_id in file_ids if file_id != ROOT_ID]
         async with self._write_session() as session:
+            left: list[str] = []
             for file_id in ids:
                 row = await session.get(Cloud115File, file_id)
                 if row is None:
                     continue
                 if row.is_dir:
                     await session.exec(delete(Cloud115File).where(_under(row.path)))  # type: ignore[call-overload]
+                else:
+                    left.append(row.parent_id)
                 await session.delete(row)
+            await self._resequence(session, *left)
             await session.commit()
 
     # --- 操作记录 ---
