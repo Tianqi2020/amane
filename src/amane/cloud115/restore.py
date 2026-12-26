@@ -7,22 +7,26 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .plan import only_in_archive
+from .plan import MovedAway, only_in_archive
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
     from .scope import Scope
 
 
-async def originals_only_in_archive(repo: Repository, scope: Scope) -> dict[str, str]:
-    """文件 id → 原来的路径. 只在复制归档方式下用."""
+async def moved_away(repo: Repository, scope: Scope) -> MovedAway:
+    """移进归档还没回去的 (见 ``MovedAway``). 只在复制归档方式下用."""
     moved = {
         file_id
         for file_id, before, after in await repo.cloud115_move_records()
         if not scope.archived(before) and scope.archived(after)
     }
     if not moved:
-        return {}
-    return only_in_archive(
-        await repo.cloud115_files(), await repo.cloud115_marks(), scope, moved, await repo.cloud115_restored_to()
-    )
+        return MovedAway({}, {})
+    restored, unrenamed = await repo.cloud115_restores()
+    return only_in_archive(await repo.cloud115_files(), await repo.cloud115_marks(), scope, moved, restored, unrenamed)
+
+
+async def originals_only_in_archive(repo: Repository, scope: Scope) -> dict[str, str]:
+    """唯一一份在归档里的: 文件 id → 原来的路径."""
+    return (await moved_away(repo, scope)).only_copy

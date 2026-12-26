@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -18,7 +19,7 @@ from ...db.cloud115_models import (
 )
 from ..api import ROOT_ID, Entry
 from ..apply import Applier
-from ..guard import Allowance, allow
+from ..guard import Allowance, allow, read_only
 from ..scan import child_path, list_all
 from .cloud import cloud_folder, film_path
 from .records import JobTrouble, JobWaits, batch_of, ensure_free, plan_of
@@ -154,6 +155,7 @@ def _journal(ctx: JobContext, batch: int) -> Applier:
         scope=ctx.scope,
         step_limit=None,
         page_size=ctx.hot.cloud115.page_size,
+        read_only=partial(read_only, ctx.hot.cloud115),
     )
 
 

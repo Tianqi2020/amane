@@ -102,6 +102,7 @@ async def _apply(
         step_limit=limit,
         page_size=2,
         sleep=sleep,
+        read_only=lambda _: False,
     )
     deletes, moves = plan.selected(kinds)
     await applier.run(deletes, moves)
@@ -119,6 +120,7 @@ async def _undo(fake: FakeCloud115, repo: Repository, batch: int) -> None:
         scope=Scope.from_config(cfg),
         step_limit=None,
         page_size=100,
+        read_only=lambda _: False,
     )
     report = await undo.undo(batch)
     assert (report.stopped, report.skipped, report.failed) == (None, 0, 0), report.problems
@@ -283,6 +285,7 @@ async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
         scope=Scope.from_config(_cfg()),
         step_limit=1,
         page_size=2,
+        read_only=lambda _: False,
     )
     undone = await undo.undo(7)
     assert undone.stopped is None and (undone.skipped, undone.failed) == (0, 0)
@@ -402,6 +405,7 @@ async def test_undo_reports_what_it_could_not_put_back(repo: Repository) -> None
         scope=Scope.from_config(_cfg()),
         step_limit=300,
         page_size=2,
+        read_only=lambda _: False,
     ).undo(7)
     assert report.skipped >= 2 and fake.overwritten == []
     statuses = {op.path_before: (op.status, op.error) for op in await repo.cloud115_ops(7)}

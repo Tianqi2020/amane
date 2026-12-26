@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING
 
 from ...db.cloud115_models import Cloud115JobProblem, Cloud115OpReason
 from ...parsing import frame_rate_label
 from ..api import Cloud115Error, LoginLost, Throttled, Unreachable
 from ..apply import Applier, StepRefused
+from ..guard import read_only
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
 from ..repack.originals import pack_name, resolution_label
@@ -104,6 +105,7 @@ class Sender:
             scope=ctx.scope,
             step_limit=None,
             page_size=ctx.hot.cloud115.page_size,
+            read_only=partial(read_only, ctx.hot.cloud115),
         )
         try:
             if (kept := await self._same_content(pack.sha1, pack.size)) is not None:

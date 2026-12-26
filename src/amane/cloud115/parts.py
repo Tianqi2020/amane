@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 BARE_SPECIAL = -100
 """不带序号的 ``SP``."""
 _SPECIAL = re.compile(
-    r"[-_. ]SP(\d{0,2})(?=$|[-_. (\[]|FIX|\d{3,4}[pi](?![a-z])|[48]K)",
+    r"[-_. ]SP(?:(?=\d{3,4}[pi](?![a-z]))|(\d{0,2})(?=$|[-_. (\[]|FIX|[48]K))",
     re.IGNORECASE,
 )
 _FIX = re.compile(r"[-_]FIX(?![a-z0-9])", re.IGNORECASE)

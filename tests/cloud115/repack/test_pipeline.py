@@ -116,7 +116,15 @@ async def _tidy(bench: Bench) -> ApplyReport:
     plan = await current_plan(bench.repo, CONFIG, {})
     scope, classifier = Scope.from_config(CONFIG), Classifier.from_config(CONFIG)
     applier = Applier(
-        bench.cloud, bench.repo, classifier, batch=7, scan_id=1, scope=scope, step_limit=None, page_size=100
+        bench.cloud,
+        bench.repo,
+        classifier,
+        batch=7,
+        scan_id=1,
+        scope=scope,
+        step_limit=None,
+        page_size=100,
+        read_only=lambda _: False,
     )
     return await applier.run(*plan.selected({Cloud115PlanKind.IDENTICAL}))
 

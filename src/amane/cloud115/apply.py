@@ -174,7 +174,7 @@ class Applier:
         page_size: int,
         progress: Callable[[int, int, str], Awaitable[None]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        read_only: Callable[[str], bool] = lambda _: False,
+        read_only: Callable[[str], bool],
     ) -> None:
         self._api = api
         self._read_only = read_only
@@ -314,6 +314,8 @@ class Applier:
     async def _index_copy(self, op: Cloud115Op, entry: Entry) -> None:
         """复制出来的那一份写进索引."""
         assert op.parent_after is not None and op.path_after is not None and op.path_before is not None
+        if op.reason == Cloud115OpReason.RESTORE_ORIGINALS and op.id is not None:
+            await self._repo.cloud115_copied_as(op.id, entry.name)
         source_id = op.file_id if op.file_id != entry.id else None
         source = await self._repo.cloud115_file(source_id) if source_id is not None else None
         marks = await self._repo.cloud115_marks([source.id]) if source is not None else {}
@@ -425,7 +427,7 @@ class Applier:
             self.report.skipped += 1
             self.report.note(f"{label}: {exc}")
             return False
-        except OutsideArchive as exc:  # 清单本不该有这样的一步: 整个停下
+        except OutsideArchive as exc:  # 确认在归档外: 整个停下 (找不到的只算这一项失败)
             self.report.failed += 1
             self.report.note(f"{label}: {exc}")
             raise _Stop(StopReason.OUTSIDE_ARCHIVE) from None

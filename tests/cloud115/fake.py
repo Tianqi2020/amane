@@ -30,6 +30,7 @@ class Node:
     size: int = 0
     sha1: str | None = None
     pick_code: str | None = None
+    created_at: datetime | None = None
 
 
 @dataclass
@@ -117,6 +118,7 @@ class FakeCloud115:
 
     def _entry(self, node: Node) -> Entry:
         return Entry(
+            created_at=node.created_at,
             id=node.id,
             parent_id=node.parent_id,
             name=node.name,
@@ -178,7 +180,7 @@ class FakeCloud115:
             order += 1
             name = f"{stem}({order}){dot}{suffix}"
         new_id = str(next(self._ids))
-        self.nodes[new_id] = Node(new_id, to_dir_id, name, False, node.size, node.sha1)
+        self.nodes[new_id] = Node(new_id, to_dir_id, name, False, node.size, node.sha1, created_at=datetime.now(UTC))
         self._answer("copy")
 
     async def rename(self, file_id: str, name: str) -> None:

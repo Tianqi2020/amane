@@ -600,7 +600,9 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                     for item in stored.all():
                         new = updates[item.id]
                         item.category, item.number, item.number_from = new.category, new.number, new.number_from
-                        item.cd, item.match_key = new.cd, new.match_key
+                        item.cd = new.cd
+                        # 读出来以后手填的番号可能改过: 比对键按现在的算.
+                        item.match_key = _key_of(new.number, item.manual_number)
                         session.add(item)
                     await session.commit()
                 changed += len(updates)
@@ -839,15 +841,28 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return (await session.exec(query.limit(1))).first() is not None
 
-    async def cloud115_restored_to(self) -> set[str]:
-        """「复制回原文件夹」做过、没撤销的目标路径."""
-        query = select(col(Cloud115Op.path_after)).where(
-            col(Cloud115Op.kind) == Cloud115OpKind.COPY.value,
+    async def cloud115_restores(self) -> tuple[set[str], set[str]]:
+        """「复制回原文件夹」做过、没撤销的: (目标路径, 其中复制出来换了写法、还没改回名字的)."""
+        query = select(Cloud115Op).where(
             col(Cloud115Op.reason) == Cloud115OpReason.RESTORE_ORIGINALS.value,
             col(Cloud115Op.status) == Cloud115OpStatus.DONE.value,
         )
         async with self._session() as session:
-            return {path for path in (await session.exec(query)).all() if path}
+            ops = (await session.exec(query)).all()
+        renamed = {op.path_after for op in ops if op.kind == Cloud115OpKind.RENAME.value}
+        copies = [(op.path_after, op.name_after) for op in ops if op.kind == Cloud115OpKind.COPY.value]
+        restored = {path for path, _ in copies if path}
+        unrenamed = {path for path, name in copies if path and name != path.rsplit("/", 1)[-1] and path not in renamed}
+        return restored, unrenamed
+
+    async def cloud115_copied_as(self, op_id: int, name: str) -> None:
+        """复制出来的那一份实际叫什么 (记在 ``name_after``; ``path_after`` 仍是要叫的)."""
+        async with self._write_session() as session:
+            op = await session.get(Cloud115Op, op_id)
+            if op is not None:
+                op.name_after = name
+                session.add(op)
+                await session.commit()
 
     async def cloud115_move_records(self) -> list[tuple[str, str, str]]:
         """本软件移动过、没撤销的: (文件 id, 移动前路径, 移动后路径)."""

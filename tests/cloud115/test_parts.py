@@ -64,6 +64,9 @@ def _parts(*names: str) -> list[int | None]:
         (("ABC-123.SP.mp4",), [_SP]),
         (("ABC-123 SP (1).mp4",), [_SP]),
         (("ABC-123_SP_4K.mp4",), [_SP]),
+        (("ABC-123_SP1080p.mp4",), [_SP]),
+        (("ABC-123_SP2160p.mp4",), [_SP]),
+        (("ABC-123_SP2_1080p.mp4",), [-2]),
         (("ABC-123 [乙]-SP-DMM-原版.rar",), [_SP]),
         # FIX 不参与连续性与重号.
         (
@@ -176,6 +179,8 @@ def test_specials_sort_after_the_parts() -> None:
         ([1, 2, -1], (), ["ABC-001-CD1", "ABC-001-CD2", "ABC-001-SP1"]),
         ([_SP], (), ["ABC-001-SP"]),
         ([None, _SP], (), ["ABC-001", "ABC-001-SP"]),
+        ([_SP, _SP], (), ["ABC-001-SP1", "ABC-001-SP2"]),
+        ([-1, -1, 1], ("ABC-001-SP1",), ["ABC-001-SP2", "ABC-001-SP3", "ABC-001-CD1"]),
         ([_SP], ("ABC-001-SP",), ["ABC-001-SP-2"]),
     ],
 )
@@ -197,6 +202,12 @@ def test_uploaded_packs_read_the_original_name(tmp_path: Path, video: str, rar: 
     archive = DiscardedArchive(library_id=1, archive_path=rar, video=DiscardedMember(path=video, size=1))
     parcel = _Parcel(None, tmp_path / rar, archive)  # pyright: ignore[reportArgumentType]
     assert (parcel.cd, parcel.fix) == (cd, fix)
+
+
+def test_fetched_single_part_keeps_the_fix_mark(tmp_path: Path) -> None:
+    (tmp_path / "ABC-123_1_FIX.mp4").write_bytes(b"x")
+    placed = film_files(tmp_path, "ABC-123", 1, Classifier.from_config(Cloud115Config()), threading.Event())
+    assert [str(item.name) for item in placed] == ["ABC-123-CD1-FIX.mp4"]
 
 
 def test_fetched_pack_with_several_videos_gets_disc_names(tmp_path: Path) -> None:

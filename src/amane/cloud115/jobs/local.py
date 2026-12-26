@@ -111,7 +111,7 @@ def _renames(videos: Sequence[PurePosixPath], number: str, cd: int | None) -> di
     if len(videos) == 1:
         # ``_1``、``A`` 这类片库认不出是第几段: 取回以后改成认得出的名字, 几段才不会混在一起.
         plain = [name for name in videos if cd and parse_file_info(text=name.stem).cd != cd]
-        return {name.with_suffix(""): base for name in [*unknown, *plain]}
+        return {name.with_suffix(""): f"{base}-FIX" if is_fix(name.name) else base for name in [*unknown, *plain]}
     # 一包几个视频: 按同一套分集规则认得出的改成片库认得的名字; 认不出番号的附带视频只补番号, 不套分集号.
     renames = {name.with_suffix(""): f"{number.upper()} {name.stem}" for name in unknown}
     folders: dict[PurePosixPath, list[PurePosixPath]] = {}

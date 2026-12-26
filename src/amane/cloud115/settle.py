@@ -134,17 +134,21 @@ async def settle(drive: Drive, op: Cloud115Op, indexed: Callable[[str], Awaitabl
             return Verdict(None, "目标文件夹列不出")
         wanted = {name.casefold() for name in (op.name_before, op.name_after) if name}
         since = _utc(op.created_at) - _SLACK
-        # 索引里早就有的、比这条记录还早的不是这次复制出来的 (多半是用户自己的 ``名字(1)``).
-        found = [
+        # 比这条记录早的不是这次复制出来的 (多半是用户自己的 ``名字(1)``). 有时刻的按时刻认 (盘点可能已经把副本记进索引);
+        # 没有时刻的才看索引里有没有.
+        matching = [
             e
             for e in target.values()
             if not e.is_dir
             and e.size == op.size
             and (not op.sha1 or e.sha1 == op.sha1)
             and _COPY_NUMBER.sub("", e.name).casefold() in wanted
-            and (e.created_at is None or _utc(e.created_at) >= since)
-            and not await indexed(e.id)
         ]
+        found = [e for e in matching if e.created_at is not None and _utc(e.created_at) >= since]
+        untimed = [e for e in matching if e.created_at is None]
+        found += [e for e in untimed if not await indexed(e.id)]
+        if not found and untimed:
+            return Verdict(None, "目标文件夹里有一样的, 认不出是不是这次复制的")
         found = [e for e in found if e.name.casefold() in wanted] or found
         if len(found) > 1:
             return Verdict(None, "目标文件夹里有几个一样的, 认不出哪个是这次复制的")

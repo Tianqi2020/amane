@@ -22,8 +22,8 @@ from ..cloud115.guard import GuardedApi, read_only
 from ..cloud115.holds import HoldsUnavailable, film_holds
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
-from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, locate
-from ..cloud115.restore import originals_only_in_archive
+from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, MovedAway, Plan, build_plan, locate
+from ..cloud115.restore import moved_away
 from ..cloud115.rules import ensure_rules
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.scope import Scope
@@ -318,14 +318,15 @@ async def current_plan(
     if latest is not None and latest.rules_fp != classifier.fingerprint:
         rows = await asyncio.to_thread(_reclassified, rows, classifier)  # (fork) 索引还没按新规则写回: 只在内存里算
     scope = Scope.from_config(cfg)
-    only_copy = await originals_only_in_archive(repo, scope) if cfg.archive_mode == "copy" else {}
+    away = await moved_away(repo, scope) if cfg.archive_mode == "copy" else MovedAway({}, {})
     return await asyncio.to_thread(
         build_plan,
         rows,
         classifier,
         scope=scope,
         copying=cfg.archive_mode == "copy",
-        only_copy=only_copy,
+        only_copy=away.only_copy,
+        restoring=away.restoring,
         replaced=await repo.cloud115_replaced_contents(),
         layout=ArchiveLayout.from_config(cfg),
         versions=Versions.from_config(cfg),

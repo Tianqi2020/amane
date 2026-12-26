@@ -132,7 +132,6 @@
     "unreachable": "Cannot reach 115",
     "too_many_rejected": "115 rejected several items in a row",
     "outside_archive": "Stopped: a step would have changed something outside the archive folder",
-    "outside_archive": "Stopped: a step would have changed something outside the archive folder",
     "limit": "Reached the step limit per run",
     "paused": "Paused",
     "abandoned": "Stopped"
@@ -312,6 +311,7 @@
       "no_line": "Stopped: the dedicated line does not connect",
       "bad_folder": "Stopped: the temporary folder cannot be used",
       "holds_unknown": "Stopped: unknown which movies are on hold",
+      "outside_archive": "Stopped: a step would have changed something outside the archive folder",
       "cloud_full": "Stopped: not enough space on 115",
       "disk_full": "Stopped: not enough disk space",
       "failed": "Stopped: program error, see the log"

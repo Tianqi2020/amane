@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 import pytest
 
-from amane.cloud115.api import LoginLost, OutsideArchive, Page, RecycledEntry, StopReason, Unreachable
+from amane.cloud115.api import LoginLost, OutsideArchive, Page, RecycledEntry, Rejected, StopReason, Unreachable
 from amane.cloud115.apply import Applier
 from amane.cloud115.classify import Classifier
 from amane.cloud115.guard import FRESH_S, GuardedApi, read_only
@@ -271,7 +271,7 @@ async def test_held_files_are_not_restored(repo: Repository) -> None:
         await repo.cloud115_annotate(row.id, hold=True)
     plan = await _plan(repo, "copy")
     assert [s for s in plan.moves if s.kind == Cloud115PlanKind.RESTORE_ORIGINALS] == []
-    assert plan.unreturned == 2 and plan.restore_held == 2  # SSIS-001.MP4 在「备份」里还有同内容的一份
+    assert plan.unreturned == 3 and plan.restore_held == 3  # SSIS-001.MP4 在「备份」里还有同内容的一份, 照样要回去
 
 
 @pytest.mark.parametrize(
@@ -308,7 +308,7 @@ async def test_guard_refuses(repo: Repository, write: str, path: str, other: str
             await guard.copy(target, ids[other or "/"])
         else:
             await guard.mkdir(target, "新文件夹")
-    with pytest.raises(OutsideArchive):  # 定不出路径的也拦
+    with pytest.raises(Rejected, match="重新盘点"):  # 定不出路径的也拦
         await guard.delete("999999")
     assert (fake.tree(), fake.dirs()) == before
 
@@ -350,7 +350,7 @@ async def test_guard_trusts_only_fresh_listings(repo: Repository) -> None:
     with pytest.raises(OutsideArchive):
         await guard.delete(film)
     # 索引里没有、也没列过的定不出路径.
-    with pytest.raises(OutsideArchive):
+    with pytest.raises(Rejected, match="重新盘点"):
         await GuardedApi(fake, repo, lambda: cfg).delete(film)
 
 
@@ -431,7 +431,8 @@ async def test_restore_stopped_before_rename_is_finished_next_time(repo: Reposit
 @pytest.mark.asyncio(loop_scope="function")
 async def test_users_own_numbered_file_is_not_taken_as_our_copy(repo: Repository) -> None:
     fake = _drive()
-    fake.add("/原档/a/SSIS-001(1).MP4", size=70, sha1="A" * 40)
+    theirs = fake.add("/原档/a/SSIS-001(1).MP4", size=70, sha1="A" * 40)
+    fake.nodes[theirs].created_at = datetime.now(UTC) - timedelta(days=1)
     await _scan(fake, repo, "copy")
     applier = await _applier(fake, repo, "copy", 7)
     await repo.cloud115_add_op(
@@ -550,3 +551,132 @@ async def test_transfer_check_goes_through_the_guard(
     monkeypatch.setattr(service, "open_clients", lambda *_: Clients())
     await service.check_web(SESSION, _cfg("copy"), tmp_path, tmp_path, None, lambda _: None, repo)
     assert [type(api) for api in seen] == [GuardedApi]
+
+
+@pytest.mark.parametrize("copy_elsewhere", [True, False])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_originals_are_restored_even_with_a_copy_elsewhere(repo: Repository, copy_elsewhere: bool) -> None:
+    fake = _drive()
+    before = _outside_files(fake)
+    await _scan(fake, repo, "move")
+    await _apply(fake, repo, "move", _ORGANIZE)
+    if not copy_elsewhere:
+        fake.nodes = {key: node for key, node in fake.nodes.items() if fake.path_of(key) != "/备份/SSIS-001.mp4"}
+        del before["/备份/SSIS-001.mp4"]
+    await _scan(fake, repo, "copy")
+
+    await _apply(fake, repo, "copy", {Cloud115PlanKind.RESTORE_ORIGINALS}, batch=8)
+
+    assert _outside_files(fake) == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_identical_files_are_each_restored(repo: Repository) -> None:
+    """两个内容相同的都移进来了, 这次只回去一个: 另一个下次仍列."""
+    fake = Watched()
+    fake.add("/下载/甲/SSIS-001.mp4", size=70, sha1="A" * 40)
+    fake.add("/下载/乙/SSIS-001.mp4", size=70, sha1="A" * 40)
+    await _scan(fake, repo, "move")
+    await _apply(fake, repo, "move", _ORGANIZE)
+    await _scan(fake, repo, "copy")
+    plan = await _plan(repo, "copy")
+    restores = [step for step in plan.moves if step.kind == Cloud115PlanKind.RESTORE_ORIGINALS]
+    assert len(restores) == 2
+
+    await (await _applier(fake, repo, "copy", 8)).run([], restores[:1])
+    await _scan(fake, repo, "copy")
+
+    after = await _plan(repo, "copy")
+    left = [step.target_path for step in after.moves if step.kind == Cloud115PlanKind.RESTORE_ORIGINALS]
+    assert left == [restores[1].target_path] and after.unreturned == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rename_outside_the_scope_is_finished_next_time(repo: Repository) -> None:
+    """原位置不在整理范围里, 扩展名是大写, 停在改名前: 接着列、接着改."""
+    fake = _drive()
+    fake.nodes = {key: node for key, node in fake.nodes.items() if fake.path_of(key) != "/备份/SSIS-001.mp4"}
+    fake.nodes = {key: node for key, node in fake.nodes.items() if node.name != "广告.url"}
+    before = _outside_files(fake)
+    await _scan(fake, repo, "move")
+    await _apply(fake, repo, "move", _ORGANIZE)
+    cfg = _cfg("copy").model_copy(update={"include_paths": ["/别处"]})
+
+    async def restore(batch: int) -> None:
+        plan = await current_plan(repo, cfg, await repo.cloud115_library_films())
+        steps = [step for step in plan.moves if step.kind == Cloud115PlanKind.RESTORE_ORIGINALS]
+        await (await _applier(fake, repo, "copy", batch)).run([], steps)
+
+    fake.fail["rename"] = LoginLost("掉线")
+    await restore(8)
+    assert _outside_files(fake) != before
+    await restore(9)
+
+    assert _outside_files(fake) == before
+    assert (await current_plan(repo, cfg, await repo.cloud115_library_films())).unreturned == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_guard_forgets_paths_under_a_folder_that_moved(repo: Repository) -> None:
+    fake = _drive()
+    fake.add("/原档/甲/乙/x.mp4", size=1, sha1="E" * 40)
+    fake.add("/原档/甲/丙/y.mp4", size=1, sha1="F" * 40)
+    guard = GuardedApi(fake, repo, lambda: _cfg("copy"))
+    film = _id(fake, "/原档/甲/乙/x.mp4")
+    outer, inner, other = _id(fake, "/原档/甲"), _id(fake, "/原档/甲/乙"), _id(fake, "/原档/甲/丙")
+    await guard.list_page(inner, 0, 100)
+    fake.nodes[outer].parent_id = _id(fake, "/下载")
+    await guard.list_page(other, 0, 100)
+    with pytest.raises(OutsideArchive):
+        await guard.delete(film)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_guard_follows_folders_it_moved(repo: Repository) -> None:
+    fake = _drive()
+    fake.add("/原档/甲/乙/x.mp4", size=1, sha1="E" * 40)
+    fake.add("/原档/新/", size=0)
+    guard = GuardedApi(fake, repo, lambda: _cfg("copy"))
+    film = _id(fake, "/原档/甲/乙/x.mp4")
+    await guard.list_page(_id(fake, "/原档/甲/乙"), 0, 100)
+    await guard.move(_id(fake, "/原档/甲"), _id(fake, "/原档/新"))
+    await guard.rename(film, "z.mp4")
+    assert "/原档/新/甲/乙/z.mp4" in fake.tree()
+
+
+@pytest.mark.parametrize(("timed", "status"), [(True, Cloud115OpStatus.DONE), (False, Cloud115OpStatus.PENDING)])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_copy_already_in_the_index_is_still_recognized(
+    repo: Repository, timed: bool, status: Cloud115OpStatus
+) -> None:
+    """先盘点再核实: 有时刻的按时刻认; 没有时刻又已在索引里的说不准, 不判没做成."""
+    fake = _drive()
+    fake.add("/原档/a/", size=0)
+    await _scan(fake, repo, "copy")
+    applier = await _applier(fake, repo, "copy", 7)
+    source, folder = _id(fake, "/下载/SSIS-001/SSIS-001.MP4"), _id(fake, "/原档/a")
+    await repo.cloud115_add_op(
+        Cloud115Op(
+            batch=7,
+            kind=Cloud115OpKind.COPY,
+            reason=Cloud115OpReason.ORGANIZE_OTHER,
+            file_id=source,
+            name_before="SSIS-001.MP4",
+            name_after="SSIS-001.MP4",
+            parent_before=_id(fake, "/下载/SSIS-001"),
+            parent_after=folder,
+            path_before="/下载/SSIS-001/SSIS-001.MP4",
+            path_after="/原档/a/SSIS-001.MP4",
+            size=70,
+            sha1="A" * 40,
+            status=Cloud115OpStatus.PENDING,
+        )
+    )
+    await fake.copy(source, folder)
+    if not timed:
+        fake.nodes[_id(fake, "/原档/a/SSIS-001.mp4")].created_at = None
+    await _scan(fake, repo, "copy")
+
+    await applier.reconcile()
+
+    assert [op.status for op in await repo.cloud115_ops(7)] == [status]

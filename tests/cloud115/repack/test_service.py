@@ -510,7 +510,15 @@ async def test_undone_swap_is_left_alone(stage: Stage) -> None:
     async with stage.service.hub.quiet():
         scope, classifier = Scope.from_config(CONFIG), Classifier.from_config(CONFIG)
         applier = Applier(
-            stage.bench.cloud, repo, classifier, batch=99, scan_id=1, scope=scope, step_limit=None, page_size=100
+            stage.bench.cloud,
+            repo,
+            classifier,
+            batch=99,
+            scan_id=1,
+            scope=scope,
+            step_limit=None,
+            page_size=100,
+            read_only=lambda _: False,
         )
         report = await applier.undo(batch_of(row.id))
     assert (report.failed, report.skipped, report.restored) == (0, 0, 1)

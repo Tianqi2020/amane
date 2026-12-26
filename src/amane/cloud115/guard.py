@@ -100,6 +100,8 @@ class GuardedApi:
         now, path, parent = self._clock(), "", ROOT_ID
         for node, name in trail:
             path = f"{path}/{name}"
+            if (known := self._dirs.get(node)) is not None and known[0] != path:
+                self._forget_below(node)  # 上级被搬走或改名: 下面记过的都不能再用
             self._dirs[node] = (path, now)
             self._items[node] = (parent, name, now)
             parent = node
@@ -195,9 +197,15 @@ class GuardedApi:
     def _open(self) -> bool:
         return self._config().archive_mode == "move"
 
-    def _refuse(self, ok: bool, what: str, path: str | None, file_id: str) -> None:
-        if not ok:
-            raise OutsideArchive(f"想动归档外的东西: 没有{what} {path or file_id}")
+    async def _refuse(self, ok: bool, what: str, path: str | None, file_id: str, name: str | None = None) -> None:
+        if ok:
+            return
+        if path is None:  # 定不出在哪: 多半文件已经不在原处, 不等于在归档外
+            if name is None:
+                row = await self._repo.cloud115_file(file_id)
+                name = row.name if row is not None else file_id
+            raise Rejected(f"115 上找不到它, 请重新盘点 (没有{what} {name})")
+        raise OutsideArchive(f"想动归档外的东西: 没有{what} {path}")
 
     # --- 读 ---
 
@@ -230,7 +238,7 @@ class GuardedApi:
         if not self._open():
             parent = await self._dir(parent_id)
             path = child_path(parent, name) if parent is not None else None
-            self._refuse(self._makes(path), "新建文件夹", path, name)
+            await self._refuse(self._makes(path), "新建文件夹", path, name, name)
         made = await self._inner.mkdir(parent_id, name)
         now = self._clock()
         self._items[made] = (parent_id, name, now)
@@ -241,8 +249,8 @@ class GuardedApi:
     async def move(self, file_id: str, to_dir_id: str) -> None:
         if not self._open():
             source, target = await self._path(file_id), await self._dir(to_dir_id)
-            self._refuse(self._inside(source, file_id), "移动", source, file_id)
-            self._refuse(self._receives(target), "移动到", target, to_dir_id)
+            await self._refuse(self._inside(source, file_id), "移动", source, file_id)
+            await self._refuse(self._receives(target), "移动到", target, to_dir_id)
         known = self._items.get(file_id)
         try:
             await self._inner.move(file_id, to_dir_id)
@@ -255,13 +263,13 @@ class GuardedApi:
     async def copy(self, file_id: str, to_dir_id: str) -> None:
         if not self._open():
             target = await self._dir(to_dir_id)
-            self._refuse(self._receives(target), "复制到", target, to_dir_id)
+            await self._refuse(self._receives(target), "复制到", target, to_dir_id)
         await self._inner.copy(file_id, to_dir_id)
 
     async def rename(self, file_id: str, name: str) -> None:
         if not self._open():
             path = await self._path(file_id)
-            self._refuse(self._inside(path, file_id), "改名", path, file_id)
+            await self._refuse(self._inside(path, file_id), "改名", path, file_id)
         known = self._items.get(file_id)
         try:
             await self._inner.rename(file_id, name)
@@ -274,7 +282,7 @@ class GuardedApi:
     async def delete(self, file_id: str) -> None:
         if not self._open():
             path = await self._path(file_id)
-            self._refuse(self._inside(path, file_id), "删除", path, file_id)
+            await self._refuse(self._inside(path, file_id), "删除", path, file_id)
         try:
             await self._inner.delete(file_id)
         finally:
@@ -284,5 +292,6 @@ class GuardedApi:
     async def restore(self, recycle_id: str) -> None:
         if not self._open():
             allowed = _ALLOWED.get()
-            self._refuse(allowed is not None and allowed.restore, "还原回收站里的", None, recycle_id)
+            if allowed is None or not allowed.restore:
+                raise OutsideArchive(f"想动归档外的东西: 没有还原回收站里的 {recycle_id}")
         await self._inner.restore(recycle_id)

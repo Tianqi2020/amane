@@ -29,7 +29,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import count
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .classify import Cloud115Category, archived_name, has_copy_suffix, is_side_pack, looks_truncated, match_key
 from .holds import paused_files
@@ -312,11 +312,12 @@ def build_plan(
     packed: Mapping[str, str],
     copying: bool = False,
     only_copy: Mapping[str, str] = MappingProxyType({}),
+    restoring: Mapping[str, str] = MappingProxyType({}),
     replaced: Mapping[tuple[str, int], str] = MappingProxyType({}),
 ) -> Plan:
     """``packed``: 哪些文件原样装在重新打包的新包里 (文件 id → 新包的文件 id).
 
-    ``copying``: 复制归档方式. ``only_copy``: ``only_in_archive`` 的结果.
+    ``copying``: 复制归档方式. ``only_copy`` 与 ``restoring``: ``only_in_archive`` 的结果.
     """
     every = list(files)
     rows = [row for row in every if not row.is_dir and scope.covers(row.path)]
@@ -332,7 +333,7 @@ def build_plan(
 
     copied = already_copied(rows, marks, scope, packed, replaced) if copying else {}
     plan.copied = len(copied)
-    plan.unreturned = len(only_copy)
+    plan.unreturned = len(restoring)
 
     for row in rows:
         if scope.reviewing(row.path) or row.id in copied or row.id in only_copy:
@@ -427,7 +428,7 @@ def build_plan(
                 kind, film_folder = Cloud115PlanKind.REVIEW, None
             target = None
             unknown = known is None and not file.verified and row.category == Cloud115Category.ARCHIVE.value
-            if row.hold or unknown or (file.reviewing and row.id in only_copy):
+            if row.hold or unknown or (file.reviewing and (row.id in only_copy or row.id in restoring)):
                 pass
             elif file.undecided and not file.reviewing and scope.archived(row.path):
                 plan.in_place += 1  # 审核过的, 或用户直接放进归档的: 不知道来源也不再动
@@ -503,7 +504,9 @@ def build_plan(
 
     anywhere = {row.path: row for row in every}
     by_file = {row.id: row for row in every}
-    for file_id, origin in sorted(only_copy.items(), key=lambda item: item[1]):
+    # 原位置被别的文件占着的唯一一份也要报出来 (位置被占).
+    occupied = {file_id: origin for file_id, origin in only_copy.items() if origin in anywhere}
+    for file_id, origin in sorted({**occupied, **restoring}.items(), key=lambda item: item[1]):
         row = by_file[file_id]
         if file_id in paused:
             plan.restore_paused += 1
@@ -522,23 +525,33 @@ def build_plan(
     return plan
 
 
+class MovedAway(NamedTuple):
+    """本软件从归档外移进归档、没撤销的文件里还没回去的两类: 文件 id → 原来的路径."""
+
+    only_copy: dict[str, str]
+    """归档外没有同内容文件的: 不删、不审核通过、不打包."""
+    restoring: dict[str, str]
+    """要复制回去的: 原路径现在空着、没复制回去过. 和别处有没有同内容无关."""
+
+
 def only_in_archive(
     rows: Iterable[FileRow],
     marks: Mapping[str, FileMark],
     scope: Scope,
     moved_in: Collection[str],
     restored: Collection[str],
-) -> dict[str, str]:
-    """``moved_in`` (本软件从归档外移进归档、没撤销的) 里归档外没有同内容文件的: 文件 id → 原来的路径.
+    unrenamed: Collection[str] = (),
+) -> MovedAway:
+    """``restored``: 「复制回原文件夹」做过的目标路径; ``unrenamed``: 其中 115 改了写法、还没改回名字的.
 
-    原位置不在整理范围里的也算; 索引看不到那里, 复制回去过 (``restored``) 就算回去了.
+    原位置不在整理范围里时索引看不到那里: 复制回去过就算回去了, 停在改名前的除外.
     """
     files = [row for row in rows if not row.is_dir]
     outside = [row for row in files if not scope.archived(row.path)]
     contents = {key for row in outside if (key := _content_key(row)) is not None}
     paths = {row.path for row in outside}
     folded = {row.path.casefold() for row in outside}
-    found: dict[str, str] = {}
+    found = MovedAway({}, {})
     for row in files:
         mark = marks.get(row.id)
         origin = mark.origin if mark is not None else None
@@ -547,11 +560,12 @@ def only_in_archive(
         key = _content_key(row)
         there = key in contents if key is not None else origin in paths
         # 复制回去了但停在改名前 (115 把扩展名变了小写): 还要接着改.
-        if origin in restored and origin not in paths and origin.casefold() in folded:
-            there = False
-        if there or (not scope.covers(origin) and origin in restored):
-            continue
-        found[row.id] = origin
+        halfway = origin in restored and origin not in paths and (origin in unrenamed or origin.casefold() in folded)
+        done = origin in restored and not halfway and (there or not scope.covers(origin))
+        if not there and not done:
+            found.only_copy[row.id] = origin
+        if origin not in paths and not done:
+            found.restoring[row.id] = origin
     return found
 
 

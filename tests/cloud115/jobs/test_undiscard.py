@@ -75,6 +75,7 @@ async def test_packs_renamed_to_add_a_number_still_come_back(film: Film) -> None
             scope=Scope.from_config(cfg),
             step_limit=None,
             page_size=99,
+            read_only=lambda _: False,
         )
 
     async def where() -> tuple[str, str | None]:

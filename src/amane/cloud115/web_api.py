@@ -189,6 +189,7 @@ def _trail(body: Mapping[str, Any]) -> tuple[tuple[str, str], ...] | None:
     if not isinstance(path, list):
         return None
     chain: list[tuple[str, str]] = []
+    rooted = False
     for item in path:
         if not isinstance(item, dict):
             return None
@@ -196,7 +197,10 @@ def _trail(body: Mapping[str, Any]) -> tuple[tuple[str, str], ...] | None:
         node = _str(item.get("file_id")) if cid is None else _str(cid)
         if node == ROOT_ID:
             chain.clear()
+            rooted = True
             continue
+        if not rooted:  # 链不是从根开始的: 拼出来的路径是错的
+            return None
         name = _str(item.get("name")) or _str(item.get("file_name"))
         if node is None or name is None:
             return None

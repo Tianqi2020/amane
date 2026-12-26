@@ -538,6 +538,7 @@ class Repacker:
                 scope=self._setup.scope,
                 step_limit=None,
                 page_size=self._setup.page_size,
+                read_only=lambda path: self._setup.copying and not self._setup.scope.archived(path),
             )
             try:
                 with blamed(Cloud115OriginalProblem.CHANGED):
