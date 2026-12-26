@@ -38,7 +38,7 @@
 
 `COMPILATION_SYNC` (`handlers/compilation_sync.py`) 读留存的网页、按设置补查 avbase、重算. 由 `auto.py::CompilationAuto` 在片库有变化或隔一天时提交, 用户也可以手动提交; 有新的声纹结果时由声纹服务提交一次不联网的. 联网的一次约半小时, 途中有新的声纹结果时先重算一次. 不联网的一次不得更新「上次补查」的记录, 否则后台循环会推迟补查. 片库标识里并有 `judge.py::RULES_VERSION` (`signature_with_rules`): 判定规则的改动使已有结果需要重算时增加它, 后台循环即按片库有变化处理.
 
-同一任务还给系列清单里没有日文标题的作品补标题 (`handlers/series_titles.py`): 片库同番号影片 → avbase 缓存里核对是同一部的作品 → 缺的按番号补问 (`lookup.py::plan_title_lookups`, 排在最后, 查过的词加前缀 `titles:`); 改了标题的清单重新判种类.
+同一任务还给系列清单里没有日文标题的作品补标题 (`handlers/series_titles.py`): 片库同番号影片 (发售日冲突的是别的片, 不用) → avbase 缓存里核对是同一部的作品 → 缺的按番号补问 (`lookup.py::plan_title_lookups`, 排在最后, 查过的词加前缀 `titles:`); 改了标题的清单只按规则重新判种类, 不问大模型.
 
 补查顺带记下作品的 DUGA 封面地址 (`avbase_works.covers`), 供封面偏小的影片换大图 (`covers.py`, 规则见 [lineage.md](lineage.md)「DUGA 大封面」):
 

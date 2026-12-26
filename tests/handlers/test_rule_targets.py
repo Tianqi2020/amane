@@ -201,11 +201,12 @@ async def test_only_rows_stuck_on_identity_marks_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     lineage, sources = layers
-    for metadata_id, status, note in (
+    cases: tuple[tuple[int, recompute.Status, str], ...] = (
         (1, "differs", "采用后快照身份标记仍没改: avbase"),
         (2, "differs", "采用后仍是原值: title"),
         (3, "same", "采用后快照身份标记仍没改: avbase"),
-    ):
+    )
+    for metadata_id, status, note in cases:
         row = recompute.result_row(
             run_id="r", metadata_id=metadata_id, number=f"ZZT-04{metadata_id}", variant="", status=status
         )

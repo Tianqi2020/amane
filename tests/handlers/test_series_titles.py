@@ -12,9 +12,11 @@ from amane.compilation.lookup import RETRY_AFTER, plan_title_lookups
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.config import HotSettings
 from amane.crawlers.models import SeriesWork
+from amane.crawlers.series_kinds import RULE_VERSION
 from amane.crawlers.sites.avbase import AvbaseCrawler
 from amane.db.discard import DiscardRecord
-from amane.db.models import SeriesCatalogWork
+from amane.db.models import SeriesCatalogWork, SeriesKindSource, SeriesWorkKind
+from amane.db.repos.series_catalogs import WorkKindUpdate
 from amane.db.repository import Repository
 from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
 from amane.handlers.series_classify import SeriesKindClassifier
@@ -71,6 +73,47 @@ async def test_library_title_comes_first_and_discarded_films_do_not_count(repo: 
     titles = sorted(row.title or "" for row in rows.values())
     assert titles == sorted(["片庫の題名", "別の写法の題名", "English AAA-003"])
     assert left == ["AAA-003"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_the_only_library_film_is_refused_when_release_dates_conflict(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _work("AAA-001", release="2014-05-01"), _work("AAA-002", actors=["篠田ゆう"]))
+    await repo.upsert_metadata("AAA-001", title="十年後の別の作品", release="2024-05-01")
+    await repo.upsert_metadata("AAA-002", title="片庫の題名", release="2020-05-01", actors=["別名の表記"])
+
+    left = await _fill(repo)
+
+    rows = await _rows(repo, catalog_id)
+    assert (rows["AAA-001"].title, rows["AAA-002"].title) == ("English AAA-001", "片庫の題名")
+    assert left == ["AAA-001"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_filling_titles_does_not_ask_the_llm_or_touch_other_kinds(repo: Repository) -> None:
+    class Judge:
+        def __init__(self) -> None:
+            self.asked = 0
+
+        async def judge(self, questions: object) -> None:
+            self.asked += 1
+
+    catalog_id = await _catalog(repo, _work("AAA-001"), _work("KWD-001", title="ベストの題名"))
+    other = (await _rows(repo, catalog_id))["KWD-001"]
+    assert other.id is not None
+    # 旧规则版本下大模型的判定: 问大模型又问不到时会被冲成「正片、待判定」
+    old = WorkKindUpdate(
+        other.id, SeriesWorkKind.COMPILATION, SeriesKindSource.LLM, "以前的判定", None, RULE_VERSION - 1
+    )
+    await repo.apply_series_work_kinds([old])
+    before = (await _rows(repo, catalog_id))["KWD-001"].model_dump()
+    judge = Judge()
+
+    await fill_series_titles(repo, [_found("AAA-001")], SeriesKindClassifier(repo, judge))  # type: ignore[arg-type]
+
+    rows = await _rows(repo, catalog_id)
+    assert rows["AAA-001"].title == "日本語の題名"
+    assert judge.asked == 0
+    assert rows["KWD-001"].model_dump() == before
 
 
 @pytest.mark.asyncio(loop_scope="function")
