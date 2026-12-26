@@ -33,7 +33,7 @@ logger = structlog.get_logger(__name__)
 ACTOR_ANSWERS_INVALID_BEFORE: dict[str, str] = {
     "theporndb": "2026-12-16T00:00:00Z",  # 此前没设密钥, 没真发请求
     "wikipedia": "2026-12-23T12:00:00Z",  # 此前查人不准
-    "javdatabase": "2026-12-26T14:15:00Z",  # 此前没有罗马字名也记成没有
+    "javdatabase": "2026-12-26T14:45:00Z",  # 此前没有罗马字名也记成没有
 }
 """站键 → UTC 时刻 (ISO 8601): 早于它的演员「没有」作废. 改了某站的演员解析 / 检索代码, 在这里加一条."""
 
