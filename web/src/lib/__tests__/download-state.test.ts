@@ -51,10 +51,10 @@ describe("downloadUi", () => {
     }
   });
 
-  it("marks a discarded film and offers Download again", () => {
+  it("offers Download again for a discarded film without a second badge", () => {
     expect(
       downloadUi({ number: "ABC-001", status: "metadata_only", discarded: true, download: null }),
-    ).toMatchObject({ badge: "discarded", action: "redownload" });
+    ).toMatchObject({ badge: null, action: "redownload" });
   });
 
   it("shows the redownload badge while a redownload is active", () => {

@@ -431,7 +431,6 @@
       "count": "{{num}} 部",
       "adoptAll": "全部采纳",
       "revokeAll": "全部驳回",
-      "more": "等",
       "done": "已处理 {{num}} 条"
     }
   },
@@ -490,19 +489,39 @@
     "cardTitle": "打码还原依据",
     "groups": {
       "title": "按字词归组 ({{count}} 组)",
-      "hint": "几个整词都能填的打码按候选词归成一组, 全库一个判定: 选「这一组全部」后以后新进的片也照它, 单独定过的片不改; 选「只改勾选的」只改勾选的几部 (优先于全库判定). 只改某一部里的一处, 在下面逐条列表里改. 改过的影片会重刮一次",
+      "hint": "几个整词都能填的打码按候选词归成一组, 组里按现在怎么定的分块. 先选改哪些 (默认只改待审的), 再点填哪个字; 会改到多少处写在按钮上方. 只改某一部里的一处, 在下面逐条列表里改. 改过的影片会重刮一次",
       "count": "{{count}} 处",
       "fillAll": "填「{{fill}}」",
       "keepAll": "保留打码",
-      "more": "等 {{count}} 部",
+      "filmState": "{{fill}}（{{state}}）",
       "done": "已处理 {{spans}} 处 ({{records}} 条记录)",
-      "pending": "待审 {{count}} 处",
       "decidedWord": "全库: {{word}}",
       "decidedKeep": "全库: 保留打码",
-      "scopeAll": "这一组全部",
-      "scopeFilms": "只改勾选的",
+      "block": {
+        "pending": "待审 {{num}} 处",
+        "llm": "大模型判过 {{num}} 处",
+        "word_manual": "按全库判定 {{num}} 处",
+        "film_manual": "单独定过 {{num}} 处"
+      },
+      "scopeLabel": "改哪些",
+      "scope": {
+        "pending": "待审的全部",
+        "llm": "大模型判过的全部",
+        "word_manual": "按全库判定的全部",
+        "film_manual": "单独定过的全部",
+        "all": "整组全部",
+        "films": "只改勾选的"
+      },
+      "scopeHint": {
+        "state": "只改「{{block}}」这一块 ({{films}} 部), 改后记为单独定; 别的块和以后新进的片都不变",
+        "all": "会改 {{spans}} 处: {{list}}",
+        "kept": "单独定过的 {{num}} 处不动",
+        "future": "以后新进的片也照这次的选择",
+        "films": "已勾选 {{num}} 部: 这几部里这一组的每一处都会改, 改后记为单独定; 没勾的和以后新进的片都不变"
+      },
       "revokeAll": "撤销全库判定",
       "revokeFilms": "撤销勾选的单独判定",
+      "revokeBlock": "撤销这些单独判定",
       "includeDecided": "也显示已定的组",
       "state": {
         "pending": "待审",
@@ -532,7 +551,6 @@
     "splitUndone": "已撤销拆分, 两个条目合回一个.",
     "splitUndoPartial": "已撤销拆分, 但拆分后改过或重算过的个别资料没有放回, 请到演员页看一下.",
     "splitUndoFailed": "没能撤销: 拆出来的条目可能已经被删除或合并了",
-    "andMore": "{{list}} 等",
     "kind": {
       "nfo_field": "NFO 字段冲突",
       "actor_field": "演员字段",

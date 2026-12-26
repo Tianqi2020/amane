@@ -435,7 +435,6 @@
       "count": "{{num}} films",
       "adoptAll": "Adopt all",
       "revokeAll": "Revoke all",
-      "more": "and more",
       "done": "Handled {{num}} records"
     }
   },
@@ -494,34 +493,50 @@
     "cardTitle": "Unmask evidence",
     "groups": {
       "title": "Grouped by word ({{count}})",
-      "hint": "Masks that several whole words could fill are grouped by those words and decided once for the whole library: \"Whole group\" also applies to films added later, except films decided on their own; \"Only checked\" decides just the checked films (overrides the library decision). To change one spot in one film, use the list below. Changed films are rescraped once",
+      "hint": "Masks that several whole words could fill are grouped by those words, split by how each spot was decided. Choose what to change first (pending only by default), then the word to fill; the number of affected spots is shown above the buttons. To change one spot in one film, use the list below. Changed films are rescraped once",
       "count": "{{count}} spots",
       "fillAll": "Fill {{fill}}",
       "keepAll": "Keep masked",
-      "more": "and {{count}} more",
+      "filmState": "{{fill}} ({{state}})",
       "done": "Handled {{spans}} spots ({{records}} records)",
-      "title_one": "unmask.groups.title",
-      "title_other": "unmask.groups.title",
-      "count_one": "unmask.groups.count",
-      "count_other": "unmask.groups.count",
-      "pending": "{{count}} pending",
+      "title_one": "Grouped by word ({{count}})",
+      "title_other": "Grouped by word ({{count}})",
+      "count_one": "{{count}} spot",
+      "count_other": "{{count}} spots",
       "decidedWord": "Library: {{word}}",
       "decidedKeep": "Library: keep masked",
-      "scopeAll": "Whole group",
-      "scopeFilms": "Only checked",
+      "block": {
+        "pending": "Pending: {{num}}",
+        "llm": "LLM: {{num}}",
+        "word_manual": "Library: {{num}}",
+        "film_manual": "Own: {{num}}"
+      },
+      "scopeLabel": "What to change",
+      "scope": {
+        "pending": "All pending",
+        "llm": "All LLM-decided",
+        "word_manual": "All library-decided",
+        "film_manual": "All decided on their own",
+        "all": "Whole group",
+        "films": "Only checked"
+      },
+      "scopeHint": {
+        "state": "Changes only \"{{block}}\" ({{films}} films) as decisions of their own; other parts and films added later stay as they are",
+        "all": "Changes {{spans}} spots ({{list}})",
+        "kept": "{{num}} spots decided on their own stay as they are",
+        "future": "films added later follow this choice too",
+        "films": "{{num}} films checked: every spot of this group in them changes as a decision of its own; unchecked films and films added later stay as they are"
+      },
       "revokeAll": "Revoke library decision",
       "revokeFilms": "Revoke checked films' decisions",
+      "revokeBlock": "Revoke these decisions",
       "includeDecided": "Show decided groups",
       "state": {
         "pending": "pending",
         "llm": "LLM",
         "word_manual": "library",
         "film_manual": "own"
-      },
-      "pending_one": "{{count}} pending",
-      "pending_other": "{{count}} pending",
-      "more_one": "and {{count}} more",
-      "more_other": "and {{count}} more"
+      }
     },
     "sourceItem": "{{source}} \"{{value}}\""
   },
@@ -544,7 +559,6 @@
     "splitUndone": "Split undone; the two entries are one again.",
     "splitUndoPartial": "Split undone, but some details edited or recomputed since the split were not restored; check the performer page.",
     "splitUndoFailed": "Could not undo: the split-off entry may have been deleted or merged",
-    "andMore": "{{list}} and more",
     "kind": {
       "nfo_field": "NFO field conflict",
       "actor_field": "Actor field",

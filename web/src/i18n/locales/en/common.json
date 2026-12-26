@@ -41,6 +41,7 @@
     "expand": "Expand",
     "collapse": "Collapse"
   },
+  "showAllFilms": "Show all {{num}} films",
   "imageNotFound": "Image not found",
   "fanartThumb": "Fanart {{index}}",
   "lightbox": {
