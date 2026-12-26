@@ -11,6 +11,10 @@ archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健�
 - (fork) 固定失败的行 (``status == permanent``, 见 ``rescue_permanent``) 不排: 重试也不会变好, 界面标「固定失败 (原因)」, 要重试手动点;
 - 想补的字段已经有值的行直接结案 (``resolved_by=nothing_to_fill``), 影片按到期的行批量读取 (B12);
 - 站点此刻被判故障的不排 (等它恢复, 走恢复补抓), 避免对着挂掉的站空转;
+- (fork) 过盾类失败 (``budget_retry.CHALLENGE_REASONS``) 的行, 站此刻过不去 (浏览器通道暂停) 时不排、不计次数; 兜底站的过盾失败只由这里补抓
+  (``budget_retry`` 不排兜底行);
+- (fork) 队列里已有同号刮削任务 (排队或在跑) 的这一轮不排、不计次数;
+- (fork) 每轮排之前先把现行规则下不会再问的共演失败行结案 (``rescue_failures.resolve_never_asked``);
 - 不挤占正常队列: 任务优先级 ``-2`` (低于普通刮削与维护任务的 ``-1``), 队列里排队的刮削已多于 ``BUSY_QUEUED`` 时这一轮不排,
   每轮最多 ``BATCH`` 部; 任务队列暂停时不排;
 - 只补抓这个站 (``only_sites``) 且一律不整理 (``no_organize``).
@@ -38,9 +42,10 @@ from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
 from ..sources import runtime as sources_runtime
 from .actor_site_backfill import queue_actor_gap_backfill
+from .budget_retry import CHALLENGE_REASONS  # (fork)
 from .models import ScrapePayload
 from .online_check import queue_online_checks
-from .rescue_failures import empty_wanted_fields
+from .rescue_failures import empty_wanted_fields, fold_number, resolve_never_asked, scrape_numbers_in_queue
 
 if TYPE_CHECKING:
     from ..config.manager import HotSettings
@@ -68,6 +73,9 @@ TRANSIENT_REASONS = frozenset(
         "fetch_timeout",
         "queue_timeout",
         "cooldown",
+        # (fork) 过盾服务的角落小窗超时 / 冷却: 原来靠预算补抓重试, 现在归这里
+        "corner_timeout",
+        "corner_cooldown",
         "rate_limited",
         "server_error",
         "empty_response",
@@ -107,7 +115,12 @@ def next_auto_retry_at(row: RescueFailure, *, auto_retry: bool, retry_max: int) 
 
 
 async def schedule_backoff_retries(
-    repo: Repository, hot: HotSettings, *, now: datetime | None = None, limit: int = BATCH
+    repo: Repository,
+    hot: HotSettings,
+    *,
+    now: datetime | None = None,
+    limit: int = BATCH,
+    challenge_ready: Callable[[str], bool] = lambda site: True,  # (fork)
 ) -> int:
     """为到期的失败行排只补抓这个站的刮削 (不整理, 低优先级); 返回排了几个任务."""
     scraping = hot.scraping
@@ -129,6 +142,7 @@ async def schedule_backoff_retries(
     # (B12) 到期的行一次批量读影片 (原来逐行 get_metadata, 失败行多时是 N+1)
     films = {m.id: m for m in await repo.get_metadata_by_ids([row.metadata_id for row in due_rows])}
     nothing_to_fill: list[int] = []
+    in_queue = await scrape_numbers_in_queue(repo) if due_rows else set()  # (fork)
     for row in due_rows:
         assert row.id is not None
         meta = films.get(row.metadata_id)
@@ -140,6 +154,10 @@ async def schedule_backoff_retries(
             continue
         if len(payloads) >= limit:
             continue
+        if row.reason in CHALLENGE_REASONS and not challenge_ready(row.site):
+            continue  # (fork) 过盾暂时过不去: 不排、不计次数
+        if fold_number(meta.number) in in_queue:
+            continue  # (fork) 队列里已有同号任务: 这一轮不排、不计次数
         payloads.append(
             ScrapePayload(
                 number=meta.number,
@@ -173,6 +191,7 @@ class RescueBackoffScheduler:
         poll_seconds: float = POLL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         get_sessions: Callable[[], SessionStore | None] = lambda: None,
+        challenge_ready: Callable[[str], bool] = lambda site: True,  # (fork)
     ) -> None:
         self._repo = repo
         self._get_hot = get_hot
@@ -180,6 +199,7 @@ class RescueBackoffScheduler:
         self._poll = poll_seconds
         self._clock = clock
         self._get_sessions = get_sessions
+        self._challenge_ready = challenge_ready  # (fork)
         self._next_check = clock()
         self._task: asyncio.Task[None] | None = None
 
@@ -213,7 +233,8 @@ class RescueBackoffScheduler:
             return 0
         if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.SCRAPE]) > BUSY_QUEUED:
             return 0
-        queued = await schedule_backoff_retries(self._repo, self._get_hot())
+        await resolve_never_asked(self._repo, self._get_hot())  # (fork) 设置中途改了也能跟上
+        queued = await schedule_backoff_retries(self._repo, self._get_hot(), challenge_ready=self._challenge_ready)
         if queued:
             logger.info("rescue backoff retries queued", count=queued)
         if self._clock() >= self._next_check:

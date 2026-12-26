@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 from amane.config import HotSettings, ScrapingConfig
+from amane.db.models import TaskStatus
 from amane.db.repos import RescueOutcome
 from amane.enums import TaskType
+from amane.handlers.budget_retry import BudgetRetryScheduler
 from amane.handlers.rescue_backoff import (
     EXTRA_DAILY,
     PRIORITY,
@@ -33,6 +36,12 @@ def _fail(site: str = "wayback_dmm", reason: str | None = "cooldown", *, costar_
     return RescueOutcome(site=site, status="failed", reason=reason, wanted=("plot",), costar_only=costar_only)
 
 
+async def _drain(repo: Repository) -> None:
+    """排队的刮削标成结束: 队列里还有同号任务时退避重试不排下一次."""
+    for task in await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=[TaskType.SCRAPE]):
+        await repo.fail_task(task.id or 0, "done")
+
+
 def test_backoff_schedule_is_1h_6h_24h() -> None:
     assert due_at(_T0, None, 0) == _T0 + timedelta(hours=1)
     assert due_at(_T0, _T0 + timedelta(hours=1), 1) == _T0 + timedelta(hours=7)
@@ -53,6 +62,7 @@ async def test_no_request_failures_are_retried_on_backoff_not_counted_as_health(
     assert task.priority == PRIORITY < -1
     assert task.payload["only_sites"] == ["wayback_dmm"] and task.payload["no_organize"] is True
     assert task.payload["own_retry"] is True  # (fork) 自己管退避
+    await _drain(repo)
     # 第二次: 距上次补抓 6 小时
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=3)) == 0
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=7, minutes=2)) == 1
@@ -80,7 +90,9 @@ async def test_retry_cap_skips_rows_whose_last_failure_sent_no_request(
     await repo.record_rescue_outcomes(meta.id, 1, [_fail(site=site, reason=reason)], fault_threshold=99, now=_T0)
     hot = _hot(rescue_retry_max=2)
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=1, minutes=1)) == 1
+    await _drain(repo)
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=7, minutes=2)) == 1
+    await _drain(repo)
     # 两次用完: 第三次只排最近一次失败没发出请求的行, 间隔 24 小时
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=20)) == 0
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=31, minutes=3)) == int(after_cap)
@@ -181,10 +193,88 @@ async def test_transient_rows_go_daily_after_the_cap_and_survive_restart(repo: R
     hot = _hot(rescue_retry_max=1)
     now = _T0 + timedelta(days=1, hours=1)
     assert await schedule_backoff_retries(repo, hot, now=now) == 2
+    await _drain(repo)
     for day in range(1, EXTRA_DAILY + 1):
         now += timedelta(days=1, hours=1)
         restarted = type(repo)(repo._engine)  # 进程被强行中断后重新打开同一个库
         await restarted.recover_interrupted_tasks()
         assert await schedule_backoff_retries(restarted, hot, now=now) == 1, day
+        await _drain(restarted)
     assert await schedule_backoff_retries(repo, hot, now=now + timedelta(days=2)) == 0
     assert len(await repo.unresolved_rescue_failures()) == 2  # 仍不行的留在失败清单里
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_tick_closes_never_asked_rows_instead_of_queueing_them(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="SHKD-230")
+    await repo.record_rescue_outcomes(
+        meta.id or 0,
+        None,
+        [_fail(site="surugaya", reason="network", costar_only=True)],
+        fault_threshold=99,
+        now=datetime.now(UTC) - timedelta(days=2),
+    )
+    assert await RescueBackoffScheduler(repo, _hot).tick() == 0
+    assert await repo.unresolved_rescue_failures() == []
+    assert await schedule_backoff_retries(repo, _hot(), now=datetime.now(UTC) + timedelta(days=3)) == 0
+    assert await repo.list_tasks(task_types=[TaskType.SCRAPE]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_challenge_rows_wait_for_the_site_without_using_up_retries(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="SHKD-231")
+    await repo.record_rescue_outcomes(
+        meta.id or 0, None, [_fail(site="surugaya", reason="corner_timeout")], fault_threshold=99, now=_T0
+    )
+    later = _T0 + timedelta(hours=2)
+    assert await schedule_backoff_retries(repo, _hot(), now=later, challenge_ready=lambda _site: False) == 0
+    (row,) = await repo.unresolved_rescue_failures()
+    assert (row.retries, row.last_retry_at) == (0, None)
+    assert await schedule_backoff_retries(repo, _hot(), now=later, challenge_ready=lambda _site: True) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_film_already_in_the_scrape_queue_is_not_queued_again(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="SHKD-232")
+    await repo.record_rescue_outcomes(meta.id or 0, None, [_fail()], fault_threshold=99, now=_T0)
+    await repo.create_task(TaskType.SCRAPE, {"number": "shkd-232"})
+    later = _T0 + timedelta(hours=2)
+    assert await schedule_backoff_retries(repo, _hot(), now=later) == 0  # 排队中
+    assert await repo.claim_next_task() is not None
+    assert await schedule_backoff_retries(repo, _hot(), now=later) == 0  # 在跑
+    (row,) = await repo.unresolved_rescue_failures()
+    assert row.retries == 0
+    for task in await repo.find_tasks(statuses=[TaskStatus.RUNNING], task_types=[TaskType.SCRAPE]):
+        await repo.complete_task(task.id or 0)
+    assert await schedule_backoff_retries(repo, _hot(), now=later) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_fallback_challenge_failure_is_queued_once_by_backoff_only(repo: Repository) -> None:
+    """同一条兜底过盾失败: 预算补抓不排, 退避重试排一次, 1 小时内不重复."""
+    meta = await repo.upsert_metadata(number="SHKD-233")
+    await repo.record_rescue_outcomes(
+        meta.id or 0,
+        None,
+        [_fail(site="surugaya", reason="cloudflare_challenge")],
+        fault_threshold=99,
+        now=datetime.now(UTC) - timedelta(hours=2),
+    )
+    account = SimpleNamespace(
+        circuit_open=lambda: False,
+        suspended_until=None,
+        budget_exhausted=lambda _now: False,
+        hourly_limit=None,
+        daily_limit=None,
+    )
+    sessions = SimpleNamespace(
+        sessions=lambda: {"surugaya": account}, open_accounts=lambda _site: [account], wall_clock=lambda: 0.0
+    )
+    budget = BudgetRetryScheduler(repo, _hot, cast("Any", lambda: sessions), lambda: None)
+    assert await budget.tick() == 0
+    backoff = RescueBackoffScheduler(repo, _hot)
+    assert await backoff.tick() == 1
+    await _drain(repo)
+    assert await backoff.tick() == 0  # 距上次补抓不到 6 小时
+    assert await budget.tick() == 0
+    assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1

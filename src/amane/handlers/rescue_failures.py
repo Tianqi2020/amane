@@ -5,7 +5,8 @@
 算恢复. 恢复时 (``scraping.rescue_auto_retry`` 开) 为该站未解决的失败排只补抓这个站的刮削 (``only_sites``, 不整理):
 
 - 只补当时失败时影片仍空着、且该站能补的字段 (``wanted``) 现在仍空的片 (駿河屋没给出演者就不为演员补抓);
-- 只因共演缺口请求的 (``costar_only``) 恢复时不补抓, 由 ``rescue_backoff`` 按退避与次数上限补抓;
+- 只因共演缺口请求的 (``costar_only``) 恢复时不补抓, 由 ``rescue_backoff`` 按退避与次数上限补抓; (fork) 其中按现行规则已经不会去问的直接结案
+  (``resolve_never_asked``);
 - 每部片每站最多 ``rescue_retry_max`` 次, 一次最多 ``rescue_retry_batch`` 部.
 """
 
@@ -17,6 +18,10 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .. import failures  # (fork)
+from ..aggregate.costar_gate import COMPLETE_CAST_SITES  # (fork)
+from ..aggregate.engine import ARCHIVE_RESCUE_SITES  # (fork)
+from ..crawlers.site_roles import RESCUE_SOURCE_IDS  # (fork)
+from ..db.models import TaskStatus  # (fork)
 from ..db.repos import RescueOutcome, RescueRecordResult
 from ..db.repos.rescue_failures import FAILED_STATUSES, NAMED_ASK
 from ..db.task_group_context import as_system_origin
@@ -35,6 +40,7 @@ if TYPE_CHECKING:
     from ..config.manager import HotSettings
     from ..db.models import Metadata
     from ..db.repository import Repository
+    from ..db.rescue_failure_models import RescueFailure
     from ..observability import SiteOutcomeRecord
 
 COSTAR_TRIGGER = "costar_gap"
@@ -151,6 +157,7 @@ async def record_rescue_report(
             meta.id, task_id, outcomes, fault_threshold=hot.scraping.rescue_fault_threshold
         )
         await resolve_filled_elsewhere(repo, hot, [meta.id])  # (fork) 想补的字段已被别的站补齐的失败行标成已解决
+        await resolve_never_asked(repo, hot, [meta.id])  # (fork) 现行规则下不会再问的共演失败行结案
         for site in result.faulty_sites:
             current().warning("rescue site judged faulty", site=site, threshold=hot.scraping.rescue_fault_threshold)
         for site in result.recovered_sites:
@@ -177,6 +184,8 @@ async def schedule_recovered_retries(
     if hot.scraping.rescue_retry_max <= 0:
         return 0
     rows = await repo.unresolved_rescue_failures(site, reason=reason)
+    # (fork) 已经排着只补这个站的同号任务 (多半是退避重试刚排的) 就不再排. 只看排队中的: 本函数在一个正在跑的刮削里调用.
+    queued = await scrape_numbers_in_queue(repo, statuses=(TaskStatus.QUEUED,), only_site=site) if rows else set()
     payloads: list[ScrapePayload] = []
     picked: list[int] = []
     for row in rows:
@@ -188,6 +197,8 @@ async def schedule_recovered_retries(
             continue  # 按原因补抓可能频繁触发: 上一次补抓排了还没跑完 (之后没有新失败) 的行不重复排
         meta = await repo.get_metadata(row.metadata_id)
         if meta is None or meta.discarded_at is not None or not empty_wanted_fields(meta, row.wanted):
+            continue
+        if fold_number(meta.number) in queued:  # (fork)
             continue
         payloads.append(
             ScrapePayload(
@@ -209,6 +220,64 @@ async def schedule_recovered_retries(
         await repo.create_tasks(TaskType.SCRAPE, payloads)
     await repo.mark_rescue_retried(picked)
     return len(payloads)
+
+
+# --- (fork) 队列里已有哪些番号的刮削 (两个自动补抓入口与恢复补抓共用) ---
+
+
+def fold_number(number: str) -> str:
+    return number.strip().upper()
+
+
+async def scrape_numbers_in_queue(
+    repo: Repository,
+    *,
+    statuses: Collection[TaskStatus] = (TaskStatus.QUEUED, TaskStatus.RUNNING),
+    only_site: str | None = None,
+) -> set[str]:
+    """``statuses`` 里刮削任务的番号 (折叠大小写); ``only_site`` 给出时只算只补这一个站的任务."""
+    tasks = await repo.find_tasks(statuses=list(statuses), task_types=[TaskType.SCRAPE])
+    out: set[str] = set()
+    for task in tasks:
+        payload = task.payload or {}
+        if only_site is not None and payload.get("only_sites") != [only_site]:
+            continue
+        if number := payload.get("number"):
+            out.add(fold_number(str(number)))
+    return out
+
+
+# --- (fork) 按现行规则已经不会去问的共演失败行结案 ---
+# 这些站只因共演缺口触发时不再请求 (``skipped``), 旧的失败行补抓跑完也结不了案, 会一直重排空跑.
+# 接入点: 启动时全库一次 (``bootstrap``)、每次 ``record_rescue_report`` 之后对这部片、退避重试每轮排之前 (``rescue_backoff``).
+
+NEVER_ASKED = "never_asked"
+
+
+def is_never_asked(row: RescueFailure, hot: HotSettings) -> bool:
+    """只因共演缺口记下的失败行, 按现行规则这个站已经不会为它请求. 判据照 ``aggregate/engine.py`` 的 ``_collect_rescue`` 里
+    ``only_costar`` 的两处跳过 (``costar_archive`` / ``NOT_FULL_CAST``); 按需站的取法照 ``handlers/scrape.py``. 点名问的行不算."""
+    if not row.costar_only or NAMED_ASK in row.wanted:
+        return False
+    if row.site in ARCHIVE_RESCUE_SITES:
+        return True
+    if not hot.scraping.costar_gap_narrow or row.site in COMPLETE_CAST_SITES:
+        return False
+    config = hot.scraping.site_config.get(row.site)
+    on_demand = config is not None and config.on_demand and row.site not in RESCUE_SOURCE_IDS
+    return not on_demand
+
+
+async def resolve_never_asked(repo: Repository, hot: HotSettings, metadata_ids: Collection[int] | None = None) -> int:
+    """把 ``is_never_asked`` 的未解决失败行标成已解决; 返回行数. 出错只记日志."""
+    try:
+        with failures.watch("rescue_never_asked", "不会再问的兜底失败行没结案"):
+            rows = await repo.unresolved_rescue_failures(metadata_ids=metadata_ids)
+            done = [row.id for row in rows if row.id is not None and is_never_asked(row, hot)]
+            return await repo.resolve_rescue_failures(done, NEVER_ASKED)
+    except Exception:
+        logger.warning("resolve never asked rescue failures failed", exc_info=True)
+        return 0
 
 
 # --- (fork) 想补的字段已被别的站补齐的失败行标成已解决 ---

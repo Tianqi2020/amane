@@ -185,3 +185,20 @@ async def test_numbers_already_in_the_scrape_queue_are_not_queued_again(monkeypa
     scheduler = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=_gaps(4))
     assert await scheduler.tick() == 2
     assert {p.number for p in repo.created[0][1]} == {"FKF-003", "FKF-004"}
+
+
+@pytest.mark.asyncio
+async def test_fallback_rows_are_left_to_the_backoff_retry_but_counted_as_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """兜底行 (``source == "rescue"``) 不由预算补抓排; 浏览器暂停时的提示照样把它们算进 held."""
+    gaps = [
+        SiteGap(1, "FKF-001", "", "censored", "failed", "cloudflare_challenge", None, "raw"),
+        SiteGap(2, "FKF-002", "", "censored", "failed", "cloudflare_challenge", None, "rescue"),
+    ]
+    held: list[int] = []
+    monkeypatch.setattr(budget_retry.logger, "warning", lambda _event, **kw: held.append(kw["held"]))
+    unlimited = _Session(None, None, (0, 0))
+    assert await _scheduler(_Repo(), unlimited, monkeypatch, gaps=gaps, ready=False).tick() == 0
+    assert held == [2]
+    repo = _Repo()
+    assert await _scheduler(repo, unlimited, monkeypatch, gaps=gaps).tick() == 1
+    assert [p.number for p in repo.created[0][1]] == ["FKF-001"]

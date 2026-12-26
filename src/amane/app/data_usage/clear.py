@@ -39,7 +39,7 @@ from .models import (
     DataUsageRefusal,
     DataUsageType,
 )
-from .scan import active_task_ids
+from .scan import active_task_ids, forget_scans
 from .scope import classify_resource, data_dir_groups, log_files, task_log_dirs
 
 if TYPE_CHECKING:
@@ -372,6 +372,7 @@ async def clear_data_usage(runtime: AppRuntime, keys: list[str], *, confirm_loss
         raise DataUsageBusy(f"有 {running} 个任务正在执行, 请先到任务页暂停队列并等进行中的任务结束")
 
     results: list[DataClearResult] = []
+    forget_scans(runtime)  # (fork)
     for item in parsed:
         try:
             result = (await _clear_one(runtime, item)).result(item.key)
@@ -387,4 +388,5 @@ async def clear_data_usage(runtime: AppRuntime, keys: list[str], *, confirm_loss
             error=result.error,
         )
         results.append(result)
+        forget_scans(runtime)  # (fork) 清除期间开始的扫描看到的也是半途的数据
     return DataClearResponse(results=results, freed_bytes=sum(r.freed_bytes for r in results))

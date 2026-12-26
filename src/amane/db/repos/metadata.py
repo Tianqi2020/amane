@@ -1997,6 +1997,27 @@ class MetadataRepoMixin(RepositoryMixinBase):
             actors = await session.exec(select(col(Actor.image_urls)))
             return refs, [urls for urls in actors.all() if urls]
 
+    async def film_resource_ref_page(self, after_id: int, limit: int) -> list[tuple[int, FilmResourceRefs]]:
+        """(fork) 按 id 分批: ``(id, 引用的资源地址)``, 只取地址那几列. 含弃置的全部影片
+        (与 ``live_resource_columns`` 不同: 清理孤儿资源时弃置片引用的也算仍被引用)."""
+        stmt = (
+            select(
+                col(Metadata.id),
+                col(Metadata.poster_urls),
+                col(Metadata.thumb_urls),
+                col(Metadata.trailer_urls),
+                col(Metadata.extrafanart_urls),
+            )
+            .where(col(Metadata.id) > after_id)
+            .order_by(col(Metadata.id))
+            .limit(limit)
+        )
+        async with self._session() as session:
+            rows = (await (await session.connection()).execute(stmt)).all()
+            return [
+                (int(row[0]), FilmResourceRefs(row[1] or [], row[2] or [], row[3] or [], row[4] or {})) for row in rows
+            ]
+
     async def list_metadata_raw(self, *, offset: int = 0, limit: int = 200) -> list[dict[str, Any]]:
         """站点快照状态用 (只读, 按 id 分页, 不含已弃置的): 条目的身份键、内容类型与全部站点快照 ``raw``."""
         async with self._session() as session:

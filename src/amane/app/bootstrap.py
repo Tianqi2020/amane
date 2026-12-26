@@ -57,7 +57,7 @@ from ..handlers.file import reconcile_organize_intents
 from ..handlers.genre_canon import tag_target  # (fork)
 from ..handlers.genre_manual_audit import settle_manual_genre_mappings  # (fork)
 from ..handlers.op_recovery import offline_count, recover_interrupted_ops
-from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
+from ..handlers.rescue_failures import resolve_filled_elsewhere, resolve_never_asked  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
 from ..handlers.translation_rejudge import rejudge_translations  # (fork)
@@ -791,6 +791,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     await steps.run(
         "filled_elsewhere", "启动时已补到的失败记录没清掉", partial(resolve_filled_elsewhere, repo, hot), None
     )
+    # (fork) 现行规则下不会再问的共演失败行结案 (须在两个补抓调度器启动之前)
+    await steps.run("never_asked", "启动时不会再问的失败记录没清掉", partial(resolve_never_asked, repo, hot), None)
     # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
     await steps.run("followups", "启动时过时的补抓任务没撤掉", partial(cancel_unneeded_followups, repo, hot), None)
     await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
