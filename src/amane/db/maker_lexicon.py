@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import weakref
 from collections.abc import Iterable
@@ -21,40 +22,46 @@ logger = structlog.get_logger()
 
 _TTL = 120.0
 _CACHE: weakref.WeakKeyDictionary[Any, tuple[float, MakerLexicon]] = weakref.WeakKeyDictionary()
+_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
+"""同一引擎同时只有一个载入在跑: 并发的调用等它做完直接用缓存, 不各读一遍."""
 
 
 async def load_maker_lexicon(session: AsyncSession, *, fresh: bool = False) -> MakerLexicon:
     """库里已有的片商 / 发行商写法 (影片、实体表、自动规则的来源名与目标名) 与片商规则里复合名成对的上级写法; 只读, 同一引擎 120 秒内共用缓存."""
     engine = session.get_bind()
     cached = _CACHE.get(engine)
-    now = time.monotonic()
-    if not fresh and cached is not None and now - cached[0] < _TTL:
+    if not fresh and cached is not None and time.monotonic() - cached[0] < _TTL:
         return cached[1]
-    names: list[str | None] = []
-    for column in (Metadata.studio, Metadata.publisher):
-        names.extend((await session.exec(select(col(column)).distinct())).all())
-    names.extend((await session.exec(select(col(Studio.name)))).all())
-    names.extend((await session.exec(select(col(Publisher.name)))).all())
-    kinds = [FacetKind.STUDIO, FacetKind.PUBLISHER]
-    pairs: list[tuple[str, str | None]] = []
-    for kind, source, target in (
-        await session.exec(
-            select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)).where(
-                col(FacetRule.kind).in_(kinds)
+    async with _LOCKS.setdefault(engine, asyncio.Lock()):
+        now = time.monotonic()
+        cached = _CACHE.get(engine)
+        if not fresh and cached is not None and now - cached[0] < _TTL:
+            return cached[1]  # 排队期间别的调用已经载好了
+        names: list[str | None] = []
+        for column in (Metadata.studio, Metadata.publisher):
+            names.extend((await session.exec(select(col(column)).distinct())).all())
+        names.extend((await session.exec(select(col(Studio.name)))).all())
+        names.extend((await session.exec(select(col(Publisher.name)))).all())
+        kinds = [FacetKind.STUDIO, FacetKind.PUBLISHER]
+        pairs: list[tuple[str, str | None]] = []
+        for kind, source, target in (
+            await session.exec(
+                select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)).where(
+                    col(FacetRule.kind).in_(kinds)
+                )
             )
-        )
-    ).all():
-        names.extend((source, target))
-        if kind == FacetKind.STUDIO:
-            pairs.append((source, target))
-    lexicon = MakerLexicon.build(names, pairs)
-    _CACHE[engine] = (now, lexicon)
-    if lexicon.canonical:
-        groups: dict[str, list[str]] = {}
-        for key, unified in sorted(lexicon.canonical.items()):
-            groups.setdefault(unified, []).append(key)
-        logger.info("maker parent spellings unified", groups=groups)
-    return lexicon
+        ).all():
+            names.extend((source, target))
+            if kind == FacetKind.STUDIO:
+                pairs.append((source, target))
+        lexicon = MakerLexicon.build(names, pairs)
+        _CACHE[engine] = (now, lexicon)
+        if lexicon.canonical:
+            groups: dict[str, list[str]] = {}
+            for key, unified in sorted(lexicon.canonical.items()):
+                groups.setdefault(unified, []).append(key)
+            logger.info("maker parent spellings unified", groups=groups)
+        return lexicon
 
 
 def _raw_value(meta: Metadata, name: str) -> str | None:

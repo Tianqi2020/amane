@@ -2021,12 +2021,13 @@ class WorkerConfig(SettingsModel):
     concurrency: int = Field(default=10, ge=1, le=64)
     poll_interval: float = Field(default=2.0, ge=0.1, le=10, json_schema_extra={"x-hidden": True})
     start_interval: float = Field(default=0, ge=0, le=60)
-    """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值."""
+    """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值.
+    离线刮削除外 (不联网, 不等也不计时)."""
 
     shutdown_timeout: float = Field(default=3, ge=0, le=120.0, json_schema_extra={"x-hidden": True})
 
     start_interval_exempt_types: list[TaskType] = Field(default_factory=list)
-    """不受 ``start_interval`` 限制的任务类型 (默认空: 所有类型都要等). 例如填整理: 整理几乎不联网, 可连续认领,
+    """不受 ``start_interval`` 限制的任务类型 (默认空: 除离线刮削外, 所有类型都要等). 例如填整理: 整理几乎不联网, 可连续认领,
     刮削照旧按间隔 (间隔只按受限类型计时, 整理不会推迟下一次刮削); 仍受并发上限约束. 改动即时生效."""
 
     type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
@@ -2034,6 +2035,10 @@ class WorkerConfig(SettingsModel):
     内置默认另有几条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段)、演员刮削限为 4 (总速度由 javdb 限速决定;
     在限速门前排队的会让出工作位, 不计入上限) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
+
+    offline_scrape_concurrency: int = Field(default=8, ge=1, le=64)  # (fork)
+    """(fork) 离线刮削 (整库重算写回等, 不联网) 同时运行的上限 (仍不超过 ``concurrency`` 与刮削的类型上限). 离线刮削不受
+    ``start_interval`` 限制, 也不推迟下一次联网任务. 改动即时生效."""
 
     fair_share: bool = True  # (fork)
     """(fork) 工作位公平分配: 每种有排队任务的类型至少保证 ``fair_share_slots`` 个工作位, 不让优先级高的大批量类型 (整批刮削) 把别的类型
