@@ -683,3 +683,25 @@ async def test_affected_only_refetch_goes_to_the_picked_actors_and_is_waited_for
         await repo.complete_task(claimed.id, {})
     await rerun.on_groups([group])
     assert await rerun_rule_ids(lineage) == {"R1", "A1"}
+
+
+@pytest.mark.asyncio
+async def test_refetch_goes_to_an_actor_already_queued_elsewhere(
+    repo: Repository, lineage: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """别处排着、不含要补取站的刮削不挡补取: 照样提交; 等待只看会问那个站的任务."""
+    await _movie(repo)
+    picked = await _actor(repo, "甲")
+
+    async def only_picked(_repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+        return {picked} & set(actor_ids)
+
+    monkeypatch.setitem(ACTOR_TARGETS, "R1", only_picked)
+    await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": picked, "only_sites": ["javdb"]}], priority=-9)
+    assert await repo.actor_ids_fetching(["sougouwiki"]) == set()
+
+    await _rerun(repo, lineage, replace(_actor_change("R1"), affected_only=True, refetch=("sougouwiki",))).queue()
+
+    queued = await repo.find_tasks(task_types=[TaskType.ACTOR_SCRAPE], statuses=[TaskStatus.QUEUED])
+    assert any("sougouwiki" in (t.payload.get("refetch_sites") or []) for t in queued)
+    assert await repo.actor_ids_fetching(["sougouwiki"]) == {picked}

@@ -1184,3 +1184,45 @@ def test_compare_counts_stale_bracket_costar_rows_as_differs() -> None:
     assert same.status == "same" and cmp.status == "differs"
     assert cmp.changed == [] and cmp.stale_costars == ["丙子）", "甲子（乙子"]
     assert store_api.candidate_digest(cmp) != store_api.candidate_digest(same)
+
+
+@pytest.mark.asyncio
+async def test_value_dropped_by_reparsing_is_adopted_after_the_library_raw_is_synced(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 重新解析后来源不再给的值: 库里 raw 已换成新解析内容, 旧值要从来源库被取代的那一行认出, 自动重跑照常采用."""
+    from amane.aggregate.models import SiteObservation
+
+    _, sources = layers
+    factory = Factory({DMM: yonaka(directors=["架空監督"]), BUS: yonaka()})
+    scrape = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS]))
+    first = await scrape.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert first.result is not None and first.result.metadata_id is not None
+    metadata_id = first.result.metadata_id
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.directors == ["架空監督"]
+    conn = await sources.connection()
+    async with conn.execute(
+        "SELECT detail_url FROM snapshots WHERE site_key = ? AND superseded_by IS NULL", [DMM]
+    ) as cursor:
+        [(detail_url,)] = await cursor.fetchall()
+    current = await sources.current_movie_raw(metadata_id, NUMBER)
+    payload = {key: value for key, value in current[DMM].items() if key != "directors"}
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key=NUMBER,
+        observations=[
+            SiteObservation(key=DMM, payload=payload, detail_url=str(detail_url or ""), fetched_at=datetime.now(UTC))
+        ],
+        metadata_id=metadata_id,
+        source="reparse",
+    )
+    await repo.upsert_metadata(number=NUMBER, raw={**meta.raw, DMM: payload})  # 同 ``sync_reparsed``
+    handler, _ = _recompute(repo, resource_store)
+
+    outcome = await handler.handle(
+        RecomputePayload(scope="all", max_per_second=200, adopt_differs=True, rule_change_ids=["PR142"])
+    )
+
+    assert outcome.result is not None
+    assert (outcome.result.auto_adopted, outcome.result.auto_held) == (1, [])

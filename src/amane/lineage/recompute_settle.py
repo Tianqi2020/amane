@@ -6,7 +6,7 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ..aggregate.identity import is_nfo_tainted_mark
+from ..aggregate.identity import is_legacy_mark, is_nfo_tainted_mark
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from . import append_only as ao
 from .recompute import NOT_COMPARED_FIELDS, RESULTS, save_results, stored_values, unpack_detail
@@ -101,14 +101,17 @@ def unresolved_reasons(
         left.append(f"打码处仍没有还原记录: {'、'.join(fields)}")
     raw = metadata.raw or {}
     voided = set(detail.get("voided_witness_marks") or ())
+    unmarked = set(detail.get("identity_unmarked") or ())  # 重判后本来就该没有标记
     marks: list[str] = []
     for key in sorted(voided | set(detail.get("identity_marks") or ())):
         snap = raw.get(key)
         if not isinstance(snap, Mapping):
             continue
         mark = snap.get(IDENTITY_MARK)
-        if (isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark)) or (
-            mark is None and key not in voided and STALE_MARK in snap  # 该打的排除标记没写进库
+        if (
+            (isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark))
+            or (key not in voided and is_legacy_mark(mark))  # 重判过的旧标记还在
+            or (mark is None and key not in voided | unmarked and STALE_MARK in snap)  # 该打的排除标记没写进库
         ):
             marks.append(key)
     if marks:

@@ -449,3 +449,12 @@ async def test_films_translated_from_a_voided_restore(
     stale = await film("ZZT-041", old)
     await film("ZZT-042", now)
     assert await movie_targets(["plot-voided-restore"], repo, lineage, sources) == {stale}
+
+
+@pytest.mark.asyncio
+async def test_actors_whose_wiki_overview_carries_a_template_error_are_picked(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    notice = "参数所指定的目标页面不存在，建议更正。\n\n正文。"
+    actors = await _actors(repo, {"wikipedia": {"overview": notice}}, {"wikipedia": {"overview": "正文。"}})
+    assert await actor_targets(["actor-alias-page-fill"], repo, actors) == [actors[0]]

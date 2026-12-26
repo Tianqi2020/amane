@@ -21,6 +21,7 @@ from ...aggregate.actor_identity import source_group
 from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
 from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
+from ...utils.text import has_missing_target_notice
 from ..actor_film_index import actor_film_index
 from ..models import (
     Actor,
@@ -37,6 +38,7 @@ from ..models import (
     TaskType,
     metadata_not_discarded,
 )
+from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .costars import PAGE_ADDED, is_among
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
@@ -248,6 +250,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             stmt = select(col(ActorIdentityRecord.actor_id)).where(
                 col(ActorIdentityRecord.site) == SiteName.SOUGOUWIKI.value,
                 col(ActorIdentityRecord.status) == "accepted",
+                not_fill_only(),
             )
             accepted = set((await session.exec(stmt)).all()) - male
             linked = set((await session.exec(select(MetadataActor.metadata_id, MetadataActor.actor_id))).all())
@@ -282,6 +285,16 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                             continue
                     out.setdefault(actor_id, set()).add(metadata_id)
             return out
+
+    async def actors_with_overview_notices(self, actor_ids: Sequence[int]) -> set[int]:
+        """(fork) 维基快照的简介里带消歧义模板报错的 (取用时由 ``normalize_long_text`` 清掉, 重算一次换上)."""
+        out: set[int] = set()
+        overview = func.json_extract(col(Actor.raw), "$.wikipedia.overview")
+        async with self._session() as session:
+            for chunk in chunks(list(actor_ids)):
+                stmt = select(col(Actor.id), overview).where(col(Actor.id).in_(chunk), overview.contains("面不存在"))
+                out.update(i for i, text in (await session.exec(stmt)).all() if i and has_missing_target_notice(text))
+        return out
 
     async def actors_with_fillable_alias_pages(self, actor_ids: Sequence[int]) -> set[int]:
         """(fork) ``actor_ids`` 里有这种没采用的页面的: 主名是她的别名, 生日与别的独立来源组作品核对通过的页面同一天,
@@ -334,7 +347,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             films = (await session.exec(select(col(Metadata.id), col(Metadata.number)).where(live))).all()
             male = set((await session.exec(select(col(Actor.id)).where(col(Actor.gender) == ActorGender.MALE))).all())
             stmt = select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
-                col(ActorIdentityRecord.status) == "accepted"
+                col(ActorIdentityRecord.status) == "accepted", not_fill_only()
             )
             accepted = {(actor_id, site) for actor_id, site in (await session.exec(stmt)).all() if actor_id not in male}
             linked = set((await session.exec(select(MetadataActor.metadata_id, MetadataActor.actor_id))).all())
@@ -520,6 +533,23 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 )
             )
             return {int(i) for i in rows.all() if i is not None}
+
+    async def actor_ids_fetching(self, sites: Collection[str]) -> set[int]:
+        """(fork) 有会请求 ``sites`` 里任一站的演员刮削在排队 / 运行的演员 id: 不限站的联网刮削, 或点名 / 补抓列表与之相交的."""
+        wanted = set(sites)
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Task.payload)).where(
+                    col(Task.type) == TaskType.ACTOR_SCRAPE, col(Task.status).in_(_ACTIVE_STATUSES)
+                )
+            )
+            found: set[int] = set()
+            for payload in rows.all():
+                only = payload.get("only_sites") or []
+                named = wanted & {*only, *(payload.get("refetch_sites") or [])}
+                if named or not (only or payload.get("offline")):
+                    found.add(int(payload["actor_id"]))
+            return found
 
     async def actor_rechecks_active(self) -> bool:
         """有连带重核 (``ActorScrapePayload.recheck``, 不论在哪个分组) 在排队 / 运行."""

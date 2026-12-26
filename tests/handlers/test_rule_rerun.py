@@ -389,10 +389,12 @@ def test_reparsed_out_needs_the_old_snapshot_to_have_given_the_value(
         not_aggregated={},
     )
 
-    found = _reparsed_out(stored, outcome, "release_digital", _OLD_DATE, None, reparsed)
+    old = {key: [stored.raw.get(key, {})] for key in reparsed}
+
+    found = _reparsed_out(outcome, "release_digital", _OLD_DATE, None, old)
 
     assert found == ({"reparsed_out": expected} if expected else {})
-    assert _reparsed_out(stored, outcome, "release_digital", _OLD_DATE, "2024-01-01", reparsed) == {}  # 没有变空
+    assert _reparsed_out(outcome, "release_digital", _OLD_DATE, "2024-01-01", old) == {}  # 没有变空
 
 
 @pytest.mark.parametrize(

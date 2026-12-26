@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict, user_decided
 from ...aggregate.actor_identity import (
     CLAIM_HELD,
+    FILL_ONLY,
     LIBRARY_SITE,
     TIEBREAK_FIELDS,
     VOTE_FIELDS,
@@ -289,7 +290,9 @@ class ActorFieldRejudger(RowRejudger):
         decided: bool = False,
     ) -> Settled | None:
         """(fork) 用本人各站快照 (身份核对没通过的不算) 定生日 / 三围的冲突."""
-        unused = {r.site for r in records if r.status and r.status != "accepted"}
+        unused = {  # 只填空的页 (``FILL_ONLY``) 不参与定值
+            r.site for r in records if (r.status and r.status != "accepted") or (r.detail or {}).get(FILL_ONLY)
+        }
         metas: dict[str, ActorMetadata] = {}
         for site, snapshot in (actor.raw or {}).items():
             if site in unused or not isinstance(snapshot, dict):
@@ -339,7 +342,7 @@ class ActorFieldRejudger(RowRejudger):
         adopted: dict[str, ActorMetadata] = {}
         for other in records:
             page = (actor.raw or {}).get(other.site)
-            if other.status == "accepted" and isinstance(page, dict):
+            if other.status == "accepted" and not (other.detail or {}).get(FILL_ONLY) and isinstance(page, dict):
                 with contextlib.suppress(ValueError):
                     adopted[other.site] = ActorMetadata.model_validate(page)
         shared = await self._repo.films_listed_by_many(

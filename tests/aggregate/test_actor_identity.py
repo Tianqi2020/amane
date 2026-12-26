@@ -1587,7 +1587,7 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
 ) -> None:
     """页面主名是已知别名 (通用名也算): 生日与别的独立来源组核对通过的页面同一天才认, 页面不必列展示名; 只填空, 不计票."""
     results = {
-        backer: ActorMetadata(name="天月叶菜", birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
+        backer: ActorMetadata(name="天月叶菜", birthday=_DAY, height=160, film_numbers=["AAA-001", "AAA-002"]),
         "wikipedia": ActorMetadata(name="なごみ", aliases=[listed], birthday=day, overview="简介", height=170),
     }
     res = resolve_site_results(
@@ -1604,4 +1604,5 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
     if filled:
         assert "只填空" in res.reasons["wikipedia"] and backer in res.reasons["wikipedia"]
         assert "height" not in res.votes or res.votes["height"].winner_site != "wikipedia"
-        assert _merge(results, res).overview == "简介"
+        merged = _merge(results, res)
+        assert (merged.overview, merged.height) == ("简介", 160)  # 排在前面也只补空字段

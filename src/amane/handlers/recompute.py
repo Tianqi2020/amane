@@ -454,7 +454,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     run_id=run_id, metadata_id=metadata_id, number="", variant="", status="failed", error="影片已不存在"
                 )
             number, variant = meta.number, meta.variant or ""
-            reparsed: set[str] = set()
+            reparsed: dict[str, list[dict[str, Any]]] = {}
             snapshots = await current_snapshots(sources, self._repo, metadata_id, number, reparsed=reparsed)
             built = build_sandbox_raw(meta.raw or {}, snapshots)
             sb = Sandbox(raw=built.raw, number=number, variant=variant, gate=_model_gate(payload, slots))

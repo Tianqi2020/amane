@@ -235,6 +235,8 @@ class Comparison:
     identity_marks: list[str] = field(default_factory=list)
     """(fork) 库里还留着以前用旧 NFO 当证人判出来的排除 / 搁置标记的站 (``voided_witness_marks``): 重算结果「相同」时没有任何东西去改写库里的标记;
     算 ``differs``, 采用 (离线刮削重判) 时旧标记让位给这次的判定, 或 (旧 NFO 与别的站一起判的、这次照旧沿用的) 去掉旧 NFO 这个依据."""
+    identity_unmarked: list[str] = field(default_factory=list)
+    """(fork) ``identity_marks`` 里这次重判后去掉了旧格式标记的站: 采用后快照没有标记就是结果, 不当成该打的标记没写进去."""
     unmask_records: list[str] = field(default_factory=list)
     """(fork) 打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 这次的判定里有记录里没有的打码处 (词表与来源都定不了的保留 / 待审也要有一条判定);
     采用 (离线刮削) 时补记."""
@@ -286,21 +288,25 @@ def _gate_rejection(outcome: SandboxOutcome, name: str, stored: Any, candidate: 
 
 
 def _reparsed_out(
-    stored: Metadata, outcome: SandboxOutcome, name: str, value: Any, candidate: Any, reparsed: Collection[str]
+    outcome: SandboxOutcome,
+    name: str,
+    value: Any,
+    candidate: Any,
+    reparsed: Mapping[str, Sequence[Mapping[str, Any]]],
 ) -> dict[str, str]:
-    """(fork) 候选是空、且库里这个值是库里旧快照给的、同一来源用存着的原页重新解析后不再给 (解析规则改了): 返回 ``{"reparsed_out": 来源键}``,
+    """(fork) 候选是空、且库里这个值是某来源重新解析前的旧快照给的 (``reparsed``: 站点键 -> 旧内容)、这个来源用存着的原页重新解析后不再给 (解析规则改了): 返回 ``{"reparsed_out": 来源键}``,
     自动重跑采用时照常采用. 重新抓取后页面少了值的 (不在 ``reparsed``)、这个来源被身份排除 / 搁置、或别的来源还给着这个值的, 返回空."""
     if candidate not in (None, "", [], {}) or value in (None, "", [], {}):
         return {}
-    before: Mapping[str, Any] = stored.raw or {}
     after: Mapping[str, Any] = getattr(outcome, "written_raw", None) or {}
     barred = barred_sites(outcome)
     usable = {key: snap for key, snap in after.items() if key not in barred}
     if any(_equal(name, value, snap.get(name)) for snap in usable.values()):
         return {}
-    for key in sorted(set(reparsed) & usable.keys()):
-        old = before.get(key)
-        if isinstance(old, Mapping) and _equal(name, value, old.get(name)) and usable[key].get(name) in (None, ""):
+    for key in sorted(reparsed.keys() & usable.keys()):
+        if usable[key].get(name) in (None, "", [], {}) and any(
+            _equal(name, value, old.get(name)) for old in reparsed[key]
+        ):
             return {"reparsed_out": key}
     return {}
 
@@ -362,7 +368,7 @@ def compare(
     stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     stale_costar_names: Sequence[str] = (),
     stale_hashes: Collection[str] = (),
-    reparsed_sites: Collection[str] = (),
+    reparsed_sites: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
@@ -387,7 +393,7 @@ def compare(
             # (fork) 候选里还有定不下的打码处: 列出候选写法, 采用后进「打码还原」审核由人定
             **({"unmask_review": outcome.unmask_review[name]} if name in outcome.unmask_review else {}),
             **_gate_rejection(outcome, name, have[name], want[name]),
-            **_reparsed_out(stored, outcome, name, have[name], want[name], reparsed_sites),
+            **_reparsed_out(outcome, name, have[name], want[name], reparsed_sites or {}),
         }
         if lock_name(name) in locked_now:
             result.locked.append(name)
@@ -424,6 +430,10 @@ def compare(
             *_newly_excluded_stale(stored, outcome),
             *_rejudged_legacy_marks(stored, outcome),  # (fork)
         }
+    )
+    written: Mapping[str, Any] = getattr(outcome, "written_raw", None) or {}
+    result.identity_unmarked = sorted(
+        key for key in _rejudged_legacy_marks(stored, outcome) if IDENTITY_MARK not in written[key]
     )
     if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
         for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items():
@@ -612,6 +622,7 @@ def result_row(
             "unmask_records": cmp.unmask_records,
             "unmask_missing": cmp.unmask_missing,
             "identity_marks": cmp.identity_marks,
+            "identity_unmarked": cmp.identity_unmarked,
             "stale_costars": cmp.stale_costars,
             "stale_hashes": cmp.stale_hashes,
         }

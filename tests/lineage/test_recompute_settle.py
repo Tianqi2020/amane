@@ -82,7 +82,8 @@ async def test_settle_adopted_rewrites_the_result_row(tmp_path: Path) -> None:
             "same",
         ),
         ({"unmask_missing": {"title": [[1, "●"]]}}, {"unmask_records": {"title": []}}, "differs"),
-        ({"identity_marks": ["javbus"]}, {}, "differs"),
+        ({"identity_marks": ["javbus"]}, {}, "differs"),  # 新打的排除标记没写进库
+        ({"identity_marks": ["javbus"], "identity_unmarked": ["javbus"]}, {}, "same"),  # 重判后去掉了旧标记
     ],
 )
 async def test_rows_without_changed_fields_are_settled_only_when_the_reason_is_gone(

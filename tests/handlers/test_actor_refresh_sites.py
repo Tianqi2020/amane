@@ -538,3 +538,8 @@ async def test_old_name_page_fills_the_empty_overview_only(
     saved = await repo.get_actor(actor.id)
     assert saved is not None
     assert (saved.name, saved.overview) == ("天月叶菜", stored_overview or "维基简介")
+
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor.id, offline=True, no_organize=True))).success
+    again = await repo.get_actor(actor.id)
+    assert again is not None
+    assert (again.name, again.overview, again.field_sources) == (saved.name, saved.overview, saved.field_sources)

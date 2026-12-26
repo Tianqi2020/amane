@@ -99,6 +99,7 @@ async def test_queues_a_model_recompute_for_the_translation_pending_films(repo: 
     payload = task.payload
     assert payload["allow_model_calls"] is True and payload["adopt_differs"] is True
     assert payload["fields"] == ["translation"] and payload["reuse_cache"] is False
+    assert (payload["scope"], payload["metadata_ids"]) == ("metadata_ids", [1, 2])
 
 
 @pytest.mark.asyncio
@@ -182,3 +183,49 @@ async def test_attempt_limit_survives_restart(repo: Repository, pending_translat
     pending_translate.append(3)
     assert await restarted().tick() is not None
     assert RetryCounts(path).get("model_rerun").count == 1
+
+
+def _both_models() -> HotSettings:
+    hot = _hot()
+    hot.unmask.enabled = True
+    hot.nfo_import.llm_enabled = True
+    hot.nfo_import.api_key = "k"
+    return hot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("down", "expected"), [("unmask", [1]), ("translate", [3])])
+async def test_films_needing_the_unavailable_model_are_left_alone(
+    repo: Repository, pending_unmask: list[int], down: str, expected: list[int]
+) -> None:
+    """只有一类模型可用: 还要另一类的片整部不带, 那一类的标签不会被换掉."""
+    pending_unmask.extend([2, 3])
+    hot = _both_models()
+    gate = translation_gate()
+    if down == "unmask":
+        hot.nfo_import.llm_enabled = False
+    else:
+        gate.supervised = True
+        gate.set(Pause.MODEL_MISSING)
+    try:
+        assert await _with(repo, hot).tick() is not None
+    finally:
+        gate.clear()
+        gate.supervised = False
+    [task] = await _recomputes(repo)
+    assert task.payload["metadata_ids"] == expected
+
+
+@pytest.mark.asyncio
+async def test_each_model_counts_its_own_attempts(repo: Repository, pending_unmask: list[int], tmp_path: Path) -> None:
+    pending_unmask.append(3)
+    path = tmp_path / "retry_counts.json"
+    RetryCounts(path).set("model_rerun", RetryState(MAX_ATTEMPTS, 0.0, (1, 2)))
+    rerun = AutoModelRerun(repo, _both_models, lambda: object(), _Clock(), counts=RetryCounts(path))  # type: ignore[arg-type, return-value]
+
+    assert await rerun.tick() is not None
+
+    [task] = await _recomputes(repo)
+    assert task.payload["metadata_ids"] == [3]
+    assert RetryCounts(path).get("model_rerun").count == MAX_ATTEMPTS
+    assert RetryCounts(path).get("model_rerun_unmask").count == 1

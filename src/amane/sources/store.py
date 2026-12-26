@@ -851,7 +851,7 @@ class SourcesStore:
         *,
         by_number: bool = True,
         prefer_urls: Mapping[str, str] | None = None,
-        reparsed: set[str] | None = None,
+        reparsed: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """这部片各站的当前快照原文 (只读, 不写): ``{站点键: 快照内容}``, 供离线重算 (``RECOMPUTE``) 当沙盒里的快照.
 
@@ -860,7 +860,8 @@ class SourcesStore:
         ``by_number=False`` (同号有多个条目时) 只取明确记着这部片 ``metadata_id`` 的行, 忽略没有归属的按番号行 (可能是兄弟条目的).
         (fork) ``prefer_urls`` (站点键 -> 详情页网址, 取自库里 ``raw`` 里这部片现用的那一页): 同一个站键有多行时, 详情页与它一致的那一行先于「抓取时间最晚」
         的行. 一致性核对把选错片的站改取了另一页后, 错的那页内容变了重新抓到也不会让下次离线重算又拿到错片 (原始观测照留, 只是不当这部片的快照).
-        (fork) 给了 ``reparsed`` 时填入「取到的那一行是用存着的原页重新解析出来的」(``source = reparse``) 站点键.
+        (fork) 给了 ``reparsed`` 时, 「取到的那一行是用存着的原页重新解析出来的」(``source = reparse``) 的站填入它取代掉的旧内容
+        (往回取到第一份不是重新解析出来的为止).
         内容是第一层记下的快照 (已去掉 ``_`` 开头的内部标记); 标记由调用方从库里的 ``raw`` 叠加. 库不可用时抛 ``DatabaseUnavailable``.
         """
         latest: dict[str, tuple[tuple[int, str, int], bytes, str]] = {}
@@ -881,8 +882,29 @@ class SourcesStore:
                 if mid is None or metadata_id is None or int(mid) == metadata_id:
                     offer(site, order, blob, url, source)
         if reparsed is not None:
-            reparsed.update(site for site, (_, _, source) in latest.items() if source == REPARSE_SOURCE)
+            for site, (rank, _, source) in latest.items():
+                if source == REPARSE_SOURCE:
+                    reparsed[site] = await self._replaced_payloads(rank[2])
         return {site: decode_payload(blob) for site, (_, blob, _) in sorted(latest.items())}
+
+    async def _replaced_payloads(self, snapshot_id: int) -> list[dict[str, Any]]:
+        """(fork) 重新解析出来的影片快照 ``snapshot_id`` 取代掉的旧内容, 由近到远, 到第一份不是重新解析出来的为止."""
+        conn = await self.connection()
+        async with conn.execute(
+            f"SELECT s.id, s.superseded_by, s.source, s.payload FROM {SNAPSHOTS} w, {SNAPSHOTS} s "
+            "WHERE w.id = ? AND s.subject_kind = 'movie' AND s.subject_key = w.subject_key AND s.site_key = w.site_key",
+            [snapshot_id],
+        ) as cur:
+            replaced = {
+                int(by): (int(rid), str(source or ""), blob) for rid, by, source, blob in await cur.fetchall() if by
+            }
+        out: list[dict[str, Any]] = []
+        while snapshot_id in replaced:
+            snapshot_id, source, blob = replaced.pop(snapshot_id)
+            out.append(decode_payload(blob))
+            if source != REPARSE_SOURCE:
+                break
+        return out
 
     async def movie_actor_credits(
         self, films: Mapping[int, str]

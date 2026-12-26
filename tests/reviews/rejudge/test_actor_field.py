@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.actor_basis import KIND_MULTI, encode_basis
-from amane.aggregate.actor_identity import TIEBREAK_FIELDS
+from amane.aggregate.actor_identity import FILL_ONLY, TIEBREAK_FIELDS
 from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.config import HotSettings
 from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, TaskType
-from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
+from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft, ActorIdentityDraft
 from amane.enums import ActorField
 from amane.reviews.rejudge.actor_field import ActorFieldRejudger, vote_for_candidates
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
@@ -478,3 +478,29 @@ async def test_split_row_is_left_for_a_person(repo: Repository) -> None:
     rejudger = ActorFieldRejudger(repo, HotSettings())
     (verdict,) = await rejudger.judge_all([r.id for r in rows if r.id is not None])
     assert verdict.outcome is RejudgeOutcome.KEEP
+
+
+async def test_fill_only_page_is_not_a_vote(repo: Repository) -> None:
+    """(fork) 只填空采用的页不参与定值: 它的可信档再高, 库里的值也不换成它的."""
+    raw = {"minnano": {"name": "x", "birthday": "1990-05-05"}, "javdb": {"name": "x", "birthday": "1980-01-01"}}
+    actor_id = await _actor(repo, "只填", birthday="1980-01-01", raw=raw)
+    await repo.replace_actor_identity_records(
+        actor_id, [ActorIdentityDraft("minnano", "confirmed", "accepted", 0, 0, "", {FILL_ONLY: True}, None)]
+    )
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [
+            ActorFieldReviewDraft(
+                "birthday",
+                ActorFieldReviewKind.CONFLICT,
+                {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]},
+                "1980-01-01",
+                "冲突",
+            )
+        ],
+    )
+
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=(await preview(repo, RejudgeKind.ACTOR_FIELD)).token)
+
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1980-01-01"

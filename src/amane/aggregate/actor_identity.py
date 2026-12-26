@@ -2344,14 +2344,15 @@ def merge_actor_checked(
         kept[site] = kept[site].model_copy(update={"birthday": None, "provider_ids": {}})
     for site, meta in kept.items():  # (fork)
         kept[site] = sane_profile(meta)
-    sites_profile = [s for s in profile_sites if s in kept]
-    sites_image = [s for s in image_sites if s in kept]
+    fill = resolution.fill_only_sites  # (fork) 只填空的页排最后: 正常来源的值 (和新图) 先到
+    sites_profile = sorted((s for s in profile_sites if s in kept), key=lambda s: s in fill)
+    sites_image = [s for s in image_sites if s in kept and not (s in fill and s in sites_profile)]
     out = merge_actor_metadata(
         cast("Mapping[SiteName, ActorMetadata | None]", kept),
         profile_sites=cast("list[SiteName]", sites_profile),
         image_sites=cast("list[SiteName]", sites_image),
     )
-    prefer_wiki_overview(out, {site: kept[site] for site in sites_profile})  # (fork)
+    prefer_wiki_overview(out, {site: kept[site] for site in sites_profile if site not in fill})  # (fork)
 
     for site, meta in profiles.items():  # (fork) 原始数据不因判定 / 换算而删改: 快照照旧记页面原值
         if site in out.raw and kept[site] != meta:

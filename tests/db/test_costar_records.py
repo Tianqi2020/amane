@@ -400,3 +400,26 @@ async def test_page_film_sites_split_bracketed_numbers(
         actor_id = actor.id
     found = await repo.get_actor_page_film_sites([actor_id], number)
     assert found == ({actor_id: frozenset(expected)} if expected else {})
+
+
+@pytest.mark.asyncio
+async def test_fill_only_page_film_list_is_not_evidence(repo: Repository) -> None:
+    """(fork) 只填空采用的页, 它的作品列表不当佐证."""
+    await repo.upsert_metadata(number="ZZF-001", actors=["只填花子"])
+    [actor] = await repo.get_actors_by_names(["只填花子"])
+    assert actor.id is not None
+    await repo.update_actor(actor.id, raw={"avbase": {"film_numbers": ["ABC-123"]}})
+    async with repo._write_session() as session:
+        record = ActorIdentityRecord(actor_id=actor.id, site="avbase", evidence="confirmed", status="accepted")
+        session.add(record)
+        await session.commit()
+    assert await repo.get_actor_page_film_sites([actor.id], "ABC-123") == {actor.id: frozenset({"avbase"})}
+
+    async with repo._write_session() as session:
+        record.detail = {"fill_only": True}
+        session.add(record)
+        await session.commit()
+
+    assert await repo.get_actor_page_film_sites([actor.id], "ABC-123") == {}
+    verdicts = await repo.costar_identity_check({"只填花子": {actor.id}}, "ABC-123")
+    assert verdicts["只填花子"][0] != "confirmed"

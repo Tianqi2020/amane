@@ -49,6 +49,16 @@ CASES: list[tuple[str | None, str | None]] = [
 ]
 
 
+# (fork) 中文维基消歧义模板的报错与候选名去掉, 正文照留
+CASES += [
+    (
+        "参数所指定的目标页面不存在，建议更正成存在页面或直接建立下列一个页面（建立前请先搜寻）：\n\n架空玲\n\n架空铃（日语：架空りん），演员。",
+        "架空铃（日语：架空りん），演员。",
+    ),
+    ("參數所指定的目標頁面不存在，建議。\n架空玲\n架空鈴\n\n正文第一句。\n\n短行", "正文第一句。\n\n短行"),
+]
+
+
 @pytest.mark.parametrize(("raw", "expected"), CASES)
 def test_normalize_long_text(raw: str | None, expected: str | None) -> None:
     assert normalize_long_text(raw) == expected

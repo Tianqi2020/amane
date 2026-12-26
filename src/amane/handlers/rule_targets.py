@@ -203,7 +203,8 @@ async def _unread_costar_pages(repo: Repository, actor_ids: Sequence[int]) -> se
 
 
 async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    return await repo.actors_with_fillable_alias_pages(actor_ids)
+    notices = await repo.actors_with_overview_notices(actor_ids)  # 同一条登记: 简介要按现行清理重出
+    return await repo.actors_with_fillable_alias_pages(actor_ids) | notices
 
 
 async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:

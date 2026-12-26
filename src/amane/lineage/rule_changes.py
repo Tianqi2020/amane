@@ -341,7 +341,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-alias-page-fill",
-        title="页面主名是已知别名、完整生日与核对通过的页面一致: 照用, 只填空",
+        title="页面主名是已知别名、完整生日与核对通过的页面一致: 照用, 只填空; 维基简介开头的消歧义模板报错去掉",
         effective_at=datetime(2026, 12, 26, 6, 0, tzinfo=UTC),
         commit="",
         subject="actor",

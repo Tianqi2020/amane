@@ -414,7 +414,9 @@ class StageNameUpdater:
         statuses = dict.fromkeys(fresh, SiteStatus.ACCEPTED.value) | {r.site: r.status for r in records}
         confirmed = frozenset(r.site for r in records if r.common_films >= 1)
         films = fold_all(await self._repo.get_actor_film_numbers(actor.id))
-        return Side(actor.name, trusted_snapshots(actor.raw, statuses), films, confirmed, str(actor.gender.value))
+        fill = {r.site for r in records if r.detail.get(FILL_ONLY)}  # 只填空的页不当同一人的证据
+        pages = trusted_snapshots(actor.raw, statuses, fill)
+        return Side(actor.name, pages, films, confirmed, str(actor.gender.value))
 
     async def pair_context(self, first_id: int, second_id: int) -> PairCast:
         """出演名单把两人分开列的番号 / 库里挂多名演员的番号 / 多个来源都分开列的番号; 一次取好, 反证与第二条证据共用."""
@@ -474,7 +476,7 @@ class StageNameUpdater:
         pages = dict(side.snapshots)
         records = await self._repo.list_actor_identity_records(actor.id)
         site = str(SiteName.SOUGOUWIKI)
-        if any(r.site == site and r.status == SiteStatus.ACCEPTED for r in records):
+        if any(r.site == site and r.status == SiteStatus.ACCEPTED and not r.detail.get(FILL_ONLY) for r in records):
             with suppress(ValueError):  # 旧快照解析不出就当没有
                 pages[site] = ActorMetadata.model_validate((actor.raw or {}).get(site))
         listed = [n for m in pages.values() for n in (m.name, m.current_name, *m.aliases) if n]

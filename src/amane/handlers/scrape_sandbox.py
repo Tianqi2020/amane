@@ -252,7 +252,7 @@ class SandboxRaw:
 
 
 async def current_snapshots(
-    store: Any, repo: Any, metadata_id: int, number: str, *, reparsed: set[str] | None = None
+    store: Any, repo: Any, metadata_id: int, number: str, *, reparsed: dict[str, list[dict[str, Any]]] | None = None
 ) -> dict[str, dict[str, Any]]:
     """来源库里这部片的当前快照 (离线重算与离线采用共用): 同号有多个条目时只认明确归属这部片的快照行 (没有 metadata_id 的按番号行可能是兄弟条目的)."""
     by_number = len(await repo.list_metadata_by_number(number)) < 2

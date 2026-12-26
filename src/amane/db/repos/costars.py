@@ -7,6 +7,7 @@ from sqlalchemy.sql.selectable import ScalarSelect
 from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor_identity import FILL_ONLY
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
 from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
@@ -31,6 +32,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
+from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .orphans import _delete_scanned, scan_orphans
 
@@ -518,7 +520,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
             for batch in chunks(ids):
                 rows = await session.exec(
                     select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
-                        col(ActorIdentityRecord.actor_id).in_(batch), col(ActorIdentityRecord.status) == "accepted"
+                        col(ActorIdentityRecord.actor_id).in_(batch),
+                        col(ActorIdentityRecord.status) == "accepted",
+                        not_fill_only(),
                     )
                 )
                 for actor_id, site in rows.all():
@@ -661,7 +665,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
             accepted: dict[int, dict[str, ActorIdentityRecord]] = {}
             for batch in chunks(sorted(found)):
                 stmt = select(ActorIdentityRecord).where(
-                    col(ActorIdentityRecord.actor_id).in_(batch), col(ActorIdentityRecord.status) == "accepted"
+                    col(ActorIdentityRecord.actor_id).in_(batch),
+                    col(ActorIdentityRecord.status) == "accepted",
+                    not_fill_only(),
                 )
                 for record in (await session.exec(stmt)).all():
                     accepted.setdefault(record.actor_id, {})[record.site] = record
@@ -773,6 +779,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
             # (fork) 放行未核对的站也看作品列表; 这个人有被判不是他的站点结果时不看
             denied = any(r.status in _DENIED for r in recs)
             usable = accepted if denied else [r for r in recs if r.status in ("accepted", "unchecked")]
+            usable = [r for r in usable if not (r.detail or {}).get(FILL_ONLY)]  # 只填空页的作品表不作证
             sites = frozenset(
                 r.site
                 for r in usable

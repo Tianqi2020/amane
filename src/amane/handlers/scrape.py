@@ -2610,10 +2610,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception as e:
             current().warning("llm unmask failed, spans stay pending", error=str(e)[:300])
+            _note_unmask_needed()
             return unmasked
         for before, after in zip(unmasked, done, strict=True):
             if after.restored != before.restored:
                 set_field_value(result.metadata, after.field, after.restored)
+        if stats.failed:
+            _note_unmask_needed()
         if stats.asked:
             current().info(
                 "llm unmask adjudicated",
@@ -4482,6 +4485,13 @@ def _source_had_boilerplate(prior: Metadata | None) -> bool:
     snapshot = raw.get(source) or raw.get(source.split(":", 1)[0])
     plot = snapshot.get("plot") if isinstance(snapshot, Mapping) else None
     return isinstance(plot, str) and (strip_promo_boilerplate(plot) or "").strip() != plot.strip()
+
+
+def _note_unmask_needed() -> None:
+    """(fork) 离线重算里裁决请求失败: 记下仍要模型 (``adjudicate:unmask``), 自动补算才会再试."""
+    gate = offline.current_gate()
+    if gate is not None and "adjudicate:unmask" not in gate.needs_model:
+        gate.needs_model.append("adjudicate:unmask")
 
 
 def _unmask_blocked() -> bool:

@@ -321,15 +321,15 @@ async def test_series_and_works_pages_are_merged_like_the_fetch(
     }
     old = {"number": "TSTA-123", "title": "旧", "actors": [{"name": "試験花子"}], "source_url": _SERIES_URL}
     await _record(sources, "sougouwiki_film", old, _SERIES_URL, [pages[name] for name in order])
-    reparsed: set[str] = set()
+    reparsed: dict[str, list[dict[str, Any]]] = {}
     await sources.current_movie_raw(1, "TSTA-123", reparsed=reparsed)
-    assert reparsed == set()
+    assert reparsed == {}
 
     await _reparse(sources, lineage)
 
     [(_, payload, _)] = await _current(sources)
     assert (payload["release"], [a["name"] for a in payload["actors"]]) == (release, ["試験花子"])
     await sources.current_movie_raw(1, "TSTA-123", reparsed=reparsed)
-    assert reparsed == {"sougouwiki_film"}
+    assert [page["title"] for page in reparsed["sougouwiki_film"]] == ["旧"]  # 被取代掉的旧内容
     multi = await sources.multi_page_movie_snapshots("sougouwiki_film")
     assert multi == ([(1, "TSTA-123")] if len(order) > 1 else [])

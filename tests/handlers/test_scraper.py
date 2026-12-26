@@ -2077,6 +2077,34 @@ class TestScrapeUnmask:
         assert last["method"] == "llm" and last["confidence"] == 0.9 and "制服" in last["reason"]
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_failed_adjudication_request_still_counts_as_needing_the_model(
+        self, repo: Repository, resource_store
+    ):
+        """(fork) 裁决请求没成: 离线重算里记下仍要模型, 自动补算才会再试."""
+        from amane.llm.offline import OfflineGate, offline_gate
+
+        class _Down:
+            async def adjudicate_unmask(self, number, title, questions):
+                raise RuntimeError("down")
+
+            async def adjudicate(self, number, conflicts):
+                return {}
+
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": _MaskedCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+            adjudicator=_Down(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+
+        with offline_gate(OfflineGate(allow_calls=True)) as gate:
+            await h.handle(ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED))
+
+        assert "adjudicate:unmask" in gate.needs_model
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_rescrape_replaces_records_and_skips_locked(self, repo: Repository, resource_store):
         """重刮后当前记录换成这次的判定; 锁定字段库里仍是旧值, 不留它的记录; 关闭后当前记录全部取代."""
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
