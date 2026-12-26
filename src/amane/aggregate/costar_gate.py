@@ -14,6 +14,8 @@
 另有 (不随设置关闭) **只写名的官方名单换全名** (``upgrade_given_cast``): 非男署名全是只写名的写法时, 两个独立站点组的完整演员表一致给出全名, 名单换成全名
 (来源原样的写法, 不把原署名拼进括号: 带括号的整串会被当成展示名; 原署名留在官方来源的快照与日志里).
 
+另一个缺口 (``weakly_supported``): 没有官方名单、有人只有一个站点组列了时, 同样请完整演员表的站核一次.
+
 接入点: ``engine._costar_gap`` 与 ``engine._collect_rescue`` 标 ``(fork)`` 处.
 """
 
@@ -22,7 +24,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..enums import ActorGender
-from .actor_merge import NON_INDEPENDENT_SITES, OFFICIAL_ACTOR_SITES, costar_matcher, site_group
+from .actor_merge import (
+    ACTOR_MIN_INDEPENDENT_SOURCES,
+    NON_INDEPENDENT_SITES,
+    OFFICIAL_ACTOR_SITES,
+    costar_matcher,
+    site_group,
+)
 from .given_name import given_fits, given_only
 from .identity import person_name_keys
 
@@ -41,6 +49,7 @@ __all__ = [
     "official_cast_settled",
     "two_lists_agree",
     "upgrade_given_cast",
+    "weakly_supported",
 ]
 
 COMPLETE_CAST_SITES: frozenset[str] = frozenset(
@@ -98,6 +107,27 @@ def official_cast_settled(
         for key, actors in others
         if site_group(key) != site_group(off_key)
     )
+
+
+def weakly_supported(
+    front: Sequence[tuple[str, Sequence[FilmActor]]],
+    current: Sequence[FilmActor],
+    identity: Mapping[str, ActorEntity],
+) -> bool:
+    """名单两人以上、有人只有一个独立站点组列了、又没有官方名单: 各站各漏各的, 名单可能还缺人. 只写名的官方署名不算官方名单."""
+    usable = [(key, actors) for key, actors in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
+    names = _non_male(current)
+    if len(names) < 2 or any(
+        key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and _non_male(actors) and not given_only(_non_male(actors))
+        for key, actors in usable
+    ):
+        return False
+    matcher = costar_matcher(identity, [current, *(actors for _, actors in usable)])
+    for name in names:
+        groups = {site_group(key) for key, actors in usable if any(matcher.same(name, a.name) for a in actors)}
+        if 0 < len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES:
+            return True
+    return False
 
 
 def two_lists_agree(

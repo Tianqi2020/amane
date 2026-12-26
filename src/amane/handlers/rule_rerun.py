@@ -29,11 +29,13 @@ from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids, resumable_run_id
 from ..utils.name_key import match_key
 from .models import RecomputePayload, ScrapePayload
 from .protocol import FollowupTask
+from .rule_targets import movie_targets  # (fork)
 
 if TYPE_CHECKING:
     from ..db.models import Metadata
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
+    from ..sources.store import SourcesStore
 
 logger = structlog.get_logger()
 
@@ -112,9 +114,14 @@ def reparse_sites(pending: Collection[str], changes: Sequence[RuleChange] = RULE
 
 
 async def queue_rule_rerun(
-    repo: Repository, store: LineageStore | None, changes: Sequence[RuleChange] = RULE_CHANGES
+    repo: Repository,
+    store: LineageStore | None,
+    changes: Sequence[RuleChange] = RULE_CHANGES,
+    *,
+    sources: SourcesStore | None = None,
 ) -> int | None:
-    """有还没重跑过的影片登记时排一次全库离线重算 (带自动采用), 返回任务 id; 没排返回 ``None``."""
+    """有还没重跑过的影片登记时排一次全库离线重算 (带自动采用), 返回任务 id; 没排返回 ``None``.
+    都标了 ``affected_only`` 时只算受影响的片 (``rule_targets.py``), 一部都没有也照排: 记完成、排补取都跟在它后面."""
     if store is None:
         return None
     if not await repo.has_live_metadata():
@@ -128,7 +135,7 @@ async def queue_rule_rerun(
     # (fork) 全是「只算受影响的片」的登记时缩小范围 (现查; 空范围也照样排, 跑完才走得到补取与记完成)
     marked = {c.id for c in changes if c.affected_only}
     narrowed = all(rule_id in marked for rule_id in pending)
-    ids = await repo.costar_affected_ids() if narrowed else []
+    ids = sorted(await movie_targets(pending, repo, store, sources)) if narrowed else []
     params: dict[str, object] = {"source": "rule_rerun", "rule_changes": len(pending)}
     if narrowed:
         params["affected_films"] = len(ids)

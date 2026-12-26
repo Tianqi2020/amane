@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import structlog
+from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import UnaryExpression
 
+from ..rules_cache import WRITE_SESSION_KEY  # (fork)
 from ..shielded import PRE_COMMIT_KEY
 
 #: 写会话 ``info`` 里本事务入队任务所属分组 (``set[int]``) 的键, 提交后据此通知分组计数.
@@ -20,6 +23,8 @@ if TYPE_CHECKING:
     import asyncio
     from collections.abc import AsyncGenerator, Callable, Iterable, Iterator
 
+    from sqlalchemy.orm import Mapped
+    from sqlalchemy.sql.elements import ColumnElement
     from sqlmodel.ext.asyncio.session import AsyncSession
 
     from ...config.manager import RatingConfig
@@ -37,6 +42,12 @@ def chunks[T](items: list[T]) -> Iterator[list[T]]:
     """
     for start in range(0, len(items), SQL_IN_CHUNK_SIZE):
         yield items[start : start + SQL_IN_CHUNK_SIZE]
+
+
+def no_index[T](column: Mapped[T]) -> ColumnElement[T]:
+    """(fork) ``+列``: 这个条件不许 SQLite 用该列的索引, 让它走别的条件的索引. 值不变, 绑定参数仍按列类型."""
+    element = cast("ColumnElement[T]", column)
+    return UnaryExpression(element, operator=operators.custom_op("+"), type_=element.type)
 
 
 async def acquire_write_lock(session: AsyncSession) -> None:
@@ -74,6 +85,7 @@ class RepositoryMixinBase:
         async with self._write_lock, self._session() as session:
             # 本事务新建的演员在 commit 前、同一事务里排上 ACTOR_SCRAPE: 回滚时入队一起撤销, 取消也不丢任务.
             session.info[PRE_COMMIT_KEY] = self._enqueue_created_actors
+            session.info[WRITE_SESSION_KEY] = True  # (fork) 只有写会话用规则缓存
             yield session
             groups = session.info.pop(ENQUEUED_GROUPS_KEY, None)
             relink = session.info.pop(RELINK_AFTER_COMMIT_KEY, None)

@@ -25,7 +25,7 @@ from ..models import ActorMetadata
 _MALE_NOTE = "男優"
 # 备注是来源对这个人的分类标签, 不全是性别: 「男の娘」「ニューハーフ」没有对应的 ActorGender 值, 性别保持未知 (None),
 # 原文记进 ``ActorMetadata.note``; 性别未知的演员照常查女优站, 不因此被当成男优或被跳过.
-_MAX_FILMS = 200
+_MAX_FILMS = 1000
 _MONTHS = {
     m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)
 }

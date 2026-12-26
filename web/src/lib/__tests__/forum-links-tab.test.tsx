@@ -18,32 +18,51 @@ const item = {
   volume: { index: 2, total: 2, missing: [1] },
 };
 
+async function renderLinks(links: object[]) {
+  apiClient.setConfig({
+    baseUrl: "http://localhost",
+    fetch: (async () =>
+      new Response(
+        JSON.stringify({
+          items: [{ number: "ABC-001", links }],
+          total: 1,
+          link_total: links.length,
+          priority: [],
+          post_order: "quality_first",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch,
+  });
+  await renderAt(
+    "/page",
+    <QueryClientProvider client={new QueryClient()}>
+      <ForumLinksTab />
+    </QueryClientProvider>,
+  );
+}
+
 describe("ForumLinksTab: 合并条目与分卷", () => {
   it("分卷标记、也见于的板块名、按合并后的条数计数", async () => {
-    apiClient.setConfig({
-      baseUrl: "http://localhost",
-      fetch: (async () =>
-        new Response(
-          JSON.stringify({
-            items: [{ number: "ABC-001", links: [item] }],
-            total: 1,
-            link_total: 1,
-            priority: [],
-            post_order: "quality_first",
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        )) as typeof fetch,
-    });
-    await renderAt(
-      "/page",
-      <QueryClientProvider client={new QueryClient()}>
-        <ForumLinksTab />
-      </QueryClientProvider>,
-    );
+    await renderLinks([item]);
     expect(await screen.findByText("links.volume")).toBeTruthy();
     expect(screen.getByText("links.volumeMissing")).toBeTruthy();
     expect(screen.getByText("links.alsoIn")).toBeTruthy();
     const post = screen.getByText("板二").closest("a");
     expect(post?.getAttribute("href")).toBe("/api/forum/resources/r2/open");
+  });
+
+  it("看不出文件名的链接: 推出的分卷与同帖条数各有标记", async () => {
+    const plain = { ...item, source: "fichier", also_in: [] };
+    await renderLinks([
+      {
+        ...plain,
+        value: "https://1fichier.com/?a",
+        volume: { index: 1, total: 2, missing: [], guessed: true },
+      },
+      { ...plain, id: 2, value: "https://1fichier.com/?b", volume: null, together: 3 },
+    ]);
+    expect(await screen.findByText("links.volumeGuessed")).toBeTruthy();
+    expect(screen.getByText("links.together")).toBeTruthy();
+    expect(screen.queryByText("links.volume")).toBeNull();
   });
 });

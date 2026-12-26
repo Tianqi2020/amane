@@ -3,6 +3,7 @@
 - 合并: 同一番号下, 来源相同、内容相同 (见 ``content_id``)、提取码与解压密码也相同的几条算一条.
   分卷条目另外要求两帖的整组分卷内容完全相同, 否则不合 (免得一组被拆到两个帖子下).
 - 分卷: 同一帖子、同一来源里, 能从文件名认出的几段压缩包 (见 ``split_volumes``).
+- 网盘链接看不出文件名, 同帖有几条时只能提示 (见 ``hint_unnamed``), 不影响合并.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from ..enums import ForumSource
 from .qr_decode import DECODE_OK
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from ..db.repos import LinkRow
 
@@ -97,6 +98,8 @@ class Volume:
     """(帖子, 来源, 分卷写法, 去掉段号的文件名)."""
     missing: tuple[int, ...] = ()
     """1 到 ``total`` 之间帖子里没给的序号 (更靠后的缺段无从得知)."""
+    guessed: bool = False
+    """不是从文件名认出的, 是照同帖另一组分卷的条数和次序推的."""
 
 
 def _file_name(source: str, value: str) -> str:
@@ -169,6 +172,34 @@ def split_volumes(links: Sequence[MergeableLink]) -> dict[tuple[str, str, str], 
     return {key: Volume(index, max(present[group]), group, missing[group]) for key, (group, index) in pieces.items()}
 
 
+def hint_unnamed(
+    links: Sequence[MergeableLink], volumes: Mapping[tuple[str, str, str], Volume]
+) -> dict[tuple[str, str, str], Volume | int]:
+    """同一帖子里有几条看不出文件名的 1fichier 链接时该怎么提示: (帖子, 来源, 链接) -> 推出的分卷, 或同帖共几条.
+
+    同帖有条数相同、各段齐全的分卷 (别的来源写明了文件名; 有几种相同的都算) 时按次序当作第几卷; 没有就只说共几条, 可能都要下.
+    磁力与二维码不算: 同帖几条多半是不同的版本, 各下各的.
+    """
+    found: dict[str, list[MergeableLink]] = {}
+    for link in links:
+        if link.source == ForumSource.FICHIER.value and not _file_name(link.source, link.value):
+            found.setdefault(link.resource_id, []).append(link)
+    whole: dict[str, dict[tuple[str, str, str, str], int]] = {}
+    for volume in volumes.values():
+        if not volume.missing:
+            whole.setdefault(volume.group[0], {})[volume.group] = volume.total
+    hints: dict[tuple[str, str, str], Volume | int] = {}
+    for post, items in found.items():
+        total = len(items)
+        if total < 2:
+            continue
+        match = total in whole.get(post, {}).values()
+        for index, link in enumerate(items, 1):
+            group = (post, link.source, "guessed", "")
+            hints[(post, link.source, link.value)] = Volume(index, total, group, guessed=True) if match else total
+    return hints
+
+
 # -- 合并 ----------------------------------------------------------------------
 
 
@@ -179,6 +210,8 @@ class MergedLink:
     other_posts: tuple[str, ...]
     """同一条链接还出现在这些别的帖子里."""
     volume: Volume | None
+    together: int | None = None
+    """看不出文件名的链接: 同帖同来源共几条, 可能要全部下载 (推得出是第几卷时记在 ``volume``)."""
 
 
 def _bucket[L: MergeableLink](
@@ -216,14 +249,18 @@ def merge_links(links: Sequence[LinkRow], preferred: Collection[str] = ()) -> li
     """``links`` 是同一番号的链接; ``preferred`` 里的帖子优先当显示用的那一条."""
     ordered = sorted(links, key=lambda item: item.id or 0)
     volumes = split_volumes(ordered)
+    hints = hint_unnamed(ordered, volumes)
     merged: list[MergedLink] = []
     for rows in _bucket(ordered, volumes, preferred):
         shown = rows[0]
         first_id = min((row.id for row in rows if row.id is not None), default=None)
         posts = dict.fromkeys(row.resource_id for row in sorted(rows, key=lambda item: item.id or 0))
         posts.pop(shown.resource_id, None)
-        volume = volumes.get((shown.resource_id, shown.source, shown.value))
-        merged.append(MergedLink(replace(shown, id=first_id), tuple(posts), volume))
+        key = (shown.resource_id, shown.source, shown.value)
+        volume, hint = volumes.get(key), hints.get(key)
+        if isinstance(hint, Volume):
+            volume, hint = hint, None
+        merged.append(MergedLink(replace(shown, id=first_id), tuple(posts), volume, hint))
     return merged
 
 

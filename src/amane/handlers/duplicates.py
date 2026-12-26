@@ -27,6 +27,7 @@ from ..organize.multi_version import exclusive_subtitles, owner_stem
 from ..organize.subtitles import discover_subtitles
 from ..parsing.file_info import extract_number
 from ..utils.path import path_is_under
+from ..utils.settle import settle_before_cancel
 from ..utils.threads import existing_disk_path
 
 logger = structlog.get_logger()
@@ -313,10 +314,12 @@ async def trash_media_file(
     if folder is not None:
         others = await repo.list_media_files_under(library.id, str(folder)) if library.id is not None else []
         if all(other.id == media.id for other in others):
-            trashed = await asyncio.to_thread(_trash_folder_sync, video, folder, batch, library_root, done)
+            trashed = await settle_before_cancel(
+                asyncio.to_thread(_trash_folder_sync, video, folder, batch, library_root, done)
+            )
             if trashed is not None:
                 await prune_empty_dirs([folder.parent], library_root=library_root)
                 return trashed
     subtitles = await discover_subtitles(video, library.subtitle_extensions)
     own = await asyncio.to_thread(_own_files, video, subtitles, library.subtitle_extensions)
-    return await asyncio.to_thread(_trash_sync, video, own, batch, library_root, done)
+    return await settle_before_cancel(asyncio.to_thread(_trash_sync, video, own, batch, library_root, done))

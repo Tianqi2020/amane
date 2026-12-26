@@ -3,7 +3,7 @@
 与影片的自动重跑 (``handlers/rule_rerun.py``) 同一套记录 (``lineage/rule_reruns.py``) 与互斥, 区别在任务: 登记 (``lineage/rule_changes_facet.py``)
 指明要重跑哪些「方案」, 每个方案是几条不调模型的任务 (``plan_tasks``).
 
-**三类登记的先后**: 影片 (``rule_rerun.queue_rule_rerun``, 离线重算 + 采用, 全库; 只剩 ``affected_only`` 的登记时只算受影响的片) → 演员 (``subject=actor``: 每位各排一条离线演员刮削, 不联网) → 分类
+**三类登记的先后**: 影片 (``rule_rerun.queue_rule_rerun``, 离线重算 + 采用, 全库; 只剩 ``affected_only`` 的登记时只算受影响的片, 演员同理, 见 ``rule_targets.py``) → 演员 (``subject=actor``: 每位各排一条离线演员刮削, 不联网) → 分类
 (上面的方案). 前一类还在跑不排后一类: 重算采用会改系列 / 片商写法、演员重算会改名合并, 都要等它们做完再查重.
 
 (审查第 3 轮) 用到演员重算结果的影片登记 (``RuleChange.after``) 不进第一遍影片重算, 等演员那一类记完再单独排一遍, 之后才是分类. 演员失败太多没记的,
@@ -45,6 +45,7 @@ from .models import (
     SeriesRefreshPayload,
 )
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
+from .rule_targets import OLD_FILM_LIST_CAP, actor_targets, weak_casts
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -227,13 +228,23 @@ class FacetRuleRerun:
             for change in self._all
             if change.id in ids and change.refetch and not await self._repo.rerun_groups(REFETCH_SOURCE, [change.id])
         ]
+        if pending and await self._repo.rerun_active([REFETCH_SOURCE]):  # 反正排不上, 不必先挑片 (要扫全库)
+            return False
         wanted: dict[tuple[str, ContentType, str], list[str]] = {}
+        forced: dict[tuple[str, ContentType, str], list[str]] = {}  # 要强制重取的片与站 (点名站一定要问)
         for change in pending:
+            if change.refetch_weak:  # 只算一次: 片按缺口条件挑, 站全部点名
+                for film in await self._films_weakly_cast():
+                    sites = wanted.setdefault(film, [])
+                    sites.extend(site for site in change.refetch if site not in sites)
+                continue
             for site in change.refetch:
                 films = await (
                     self._repo.films_dated_by(site) if change.refetch_dated else self._films_to_refetch(site)
                 )
                 for film in films:
+                    if site not in forced.setdefault(film, []):
+                        forced[film].append(site)
                     sites = wanted.setdefault(film, [])
                     if site not in sites:
                         sites.append(site)
@@ -247,8 +258,9 @@ class FacetRuleRerun:
                     content_type=content_type,
                     variant=variant,
                     only_sites=sites,
-                    fresh_sites=sites,  # 以前答过「没有」的、库里有没写出演者的旧快照的, 都要真的再问
-                    ask_named=True,
+                    # 以前答过「没有」的、库里有没写出演者的旧快照的, 都要真的再问; 按缺口挑的片照现行缺口规则请求, 两站一致就停
+                    fresh_sites=forced.get((number, content_type, variant), []),
+                    ask_named=(number, content_type, variant) in forced,
                     no_organize=True,
                 ).model_dump(mode="json"),
             )
@@ -260,6 +272,13 @@ class FacetRuleRerun:
             return False
         logger.info("rule refetch queued", rule_changes=rule_ids, films=len(tasks))
         return True
+
+    async def _films_weakly_cast(self) -> list[tuple[str, ContentType, str]]:
+        """(fork) 库里名单支持不足 (``costar_gate.weakly_supported``)、还没有完整演员表来源快照的片 ``(番号, 类型, 版本)``.
+        只有一个独立来源组的片原来的缺口规则就管, 不在其内."""
+        return [
+            (meta.number, meta.content_type, meta.variant or "") async for meta in weak_casts(self._repo, asked=False)
+        ]
 
     async def _films_to_refetch(self, site: str) -> list[tuple[str, ContentType, str]]:
         """(fork) 一个补取来源要重问的片 ``(番号, 类型, 版本)``: 存档站是取到过网页却记成没有的, 其余是等它出演名单的."""
@@ -299,7 +318,7 @@ class FacetRuleRerun:
             return marked
         latest = next((r for r in recomputes if r.rule_ids & left), None)
         if (latest is None or self._retryable(latest.finished_at)) and await queue_rule_rerun(
-            self._repo, store, self._all
+            self._repo, store, self._all, sources=self._get_sources()
         ) is None:
             return marked if await self._repo.has_live_metadata() else marked | left  # 库里没有影片: 没有可重算的
         return marked
@@ -316,6 +335,11 @@ class FacetRuleRerun:
         # 旧版在生效时刻之后、换上新版之前处理过的也算没按新规则算过
         seen = await note_first_seen(store, ids, self.started_at)
         stale = await self._repo.stale_actor_ids(max(max(c.effective_at, seen[c.id]) for c in pending))
+        if all(c.affected_only for c in pending):
+            picked = set(await actor_targets(ids, self._repo, stale))
+            stale = [
+                i for i in stale if i in picked or i in outcomes
+            ]  # 排过的留着: 失败前已重新解析的不再入选, 也要重试
         left = [i for i in stale if outcomes.get(i) is not TaskStatus.DONE]
         failed = [i for i in left if i in outcomes]
         untried = [i for i in left if i not in outcomes]
@@ -342,11 +366,17 @@ class FacetRuleRerun:
     async def _queue_actors(self, rule_ids: Sequence[str], actor_ids: Sequence[int]) -> _ActorStep:
         sites = reparse_sites(rule_ids, self._actor_changes)  # (fork) 解析改了的站
         refetch = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch]  # (fork) 默认空
+        capped = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch_truncated]  # (fork)
+        truncated = await self._repo.actors_with_truncated_films(actor_ids, capped, OLD_FILM_LIST_CAP)
         tasks = [
             (
                 TaskType.ACTOR_SCRAPE,
                 ActorScrapePayload(
-                    actor_id=i, offline=True, no_organize=True, reparse_sites=sites, refetch_sites=refetch
+                    actor_id=i,
+                    offline=True,
+                    no_organize=True,
+                    reparse_sites=sites,
+                    refetch_sites=[*refetch, *truncated.get(i, [])],  # (fork) 作品表被截断的, 没存原文才联网补抓
                 ).model_dump(mode="json"),
             )
             for i in actor_ids

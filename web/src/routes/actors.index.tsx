@@ -22,7 +22,7 @@ import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
 import { ActorTable } from "@/components/media/actor-table";
 import { BrowseAppliedFacetGroup } from "@/components/media/browse-applied-facet-group";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
-import { useResettingState } from "@/hooks/use-resetting-state";
+import { useSearchInput } from "@/hooks/use-search-input";
 import {
   ACTOR_GENDERS,
   ACTOR_RANGE_FILTERS,
@@ -119,7 +119,7 @@ function ActorsIndexPage() {
     (hasActorFilters && hasNonDefaultActorFilters(filters)) || search.saved_query_id != null;
 
   const [filterReset, setFilterReset] = useState(0);
-  const [searchInput, setSearchInput] = useResettingState(() => search.q ?? "", search.q);
+  const [searchInput, setSearchInput] = useSearchInput(search.q);
   const hasFiltersToClear = hasActiveFilters || Boolean(searchInput);
   // (fork) 筛选抽屉进页面默认关闭, 不跨页面 / 刷新保留.
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -169,7 +169,7 @@ function ActorsIndexPage() {
     debounceRef.current = setTimeout(() => {
       debounceRef.current = undefined;
       void navigate({
-        search: (prev) => ({ ...prev, q: v || undefined, page: 1 }),
+        search: (prev) => ({ ...prev, q: v.trim() || undefined, page: 1 }),
       });
     }, 300);
   }

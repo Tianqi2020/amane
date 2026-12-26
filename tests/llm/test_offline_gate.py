@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator
-from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -18,7 +17,7 @@ from amane.enums import Language, MetadataField
 from amane.llm import LLMTranslator, TranslationCache, offline
 from amane.llm.adjudicator import OFFLINE_FAILURE, LLMAdjudicator, is_failure_reason
 from amane.llm.rulings import CallSignature, RulingStore
-from amane.llm.shared_slots import SharedModelSlots
+from amane.llm.shared_slots import PaceKey, SharedModelSlots
 
 F = MetadataField
 JA_TITLE = "テスト題名の作品"
@@ -215,14 +214,22 @@ async def test_shared_slot_limits_only_when_the_gate_carries_slots(
 )
 @pytest.mark.asyncio
 async def test_shared_slot_paces_request_starts_only_with_shared_state(
-    gate: offline.OfflineGate | None, interval: float, min_gap: float
+    gate: offline.OfflineGate | None, interval: float, min_gap: float, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """(fork) 带跨进程状态时同一客户端的发起按它的限速间隔错开 (名额够也一样); 其余情况什么也不做, 由客户端自己的限速器管.
 
-    间隔按排定的时刻算: 第 i 次不早于第一次之后 i 个间隔. 前一次醒得晚 (Windows 定时器精度约 16 ms) 时它与下一次的实际间隔会变短,
-    所以只核对相对第一次的偏移, 不核对相邻两次的间隔.
+    间隔按排定的时刻算: 第 i 次不早于开始调用之后 i 个间隔. 前一次醒得晚时它与后面几次的实际间隔会变短, 所以只对开始调用的时刻比.
+    不错开的几种不量耗时, 只看有没有按非零间隔占过时刻.
     """
     starts: list[float] = []
+    paced: list[float] = []
+    pace = SharedModelSlots.pace
+
+    async def recording_pace(self: SharedModelSlots, key: PaceKey, seconds: float) -> None:
+        paced.append(seconds)
+        await pace(self, key, seconds)
+
+    monkeypatch.setattr(SharedModelSlots, "pace", recording_pace)
 
     async def call() -> None:
         async with offline.shared_slot("llm", "translate", interval):
@@ -231,14 +238,14 @@ async def test_shared_slot_paces_request_starts_only_with_shared_state(
     async def all_calls() -> None:
         await asyncio.gather(*(call() for _ in range(3)))
 
+    begin = time.monotonic()
     if gate is None:
         await all_calls()
     else:
         with offline.offline_gate(gate):
             await all_calls()
-    gaps = [b - a for a, b in pairwise(starts)]
     assert len(starts) == 3
     if min_gap:
-        assert all(start - starts[0] >= i * min_gap for i, start in enumerate(starts)), starts
+        assert all(start >= begin + i * interval - 1e-6 for i, start in enumerate(starts)), starts
     else:
-        assert max(gaps) < 0.04
+        assert not any(seconds > 0 for seconds in paced), paced

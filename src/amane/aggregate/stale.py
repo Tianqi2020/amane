@@ -170,6 +170,7 @@ def is_rescue_rejudgeable(snapshot: object) -> bool:
 
     只读快照的重新合并 (``ScrapePart.metadata`` / 只补抓别的站) 遇到它时拿库里的数据按现行规则重新判一遍, 而不是整个丢掉;
     旧标记没有 ``reason`` 字段 (N 个快照就是这样), 同样按这类处理.
+    (fork) 离线重判另外把没有 ``reason`` 的旧标记全部重判一次, 带冲突的也算 (``identity.is_legacy_mark``).
     """
     mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
     return (

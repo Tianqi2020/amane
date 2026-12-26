@@ -281,3 +281,58 @@ async def test_not_enough_temporary_space(bench: JobBench, monkeypatch: pytest.M
     job = await bench.fetch("ABC-123", file_id)
 
     assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.NO_SPACE)
+
+
+@pytest.mark.parametrize("busy", [".srt", ".mp4"])
+async def test_busy_files_are_placed_later_without_downloading_again(
+    bench: JobBench, monkeypatch: pytest.MonkeyPatch, busy: str
+) -> None:
+    inside = {"abc-123.mp4": VIDEO, "abc-123.srt": b"1"}
+    file_id = bench.courier.put("/片/DMM/ABC-123.rar", archive(inside))
+    await bench.scan()
+    move = local.fsops.staged_move
+    blocked = [busy]
+
+    def occupied(source: Path, dest: Path) -> None:
+        if dest.suffix in blocked:
+            blocked.clear()
+            raise PermissionError(13, "另一个程序正在使用此文件", str(source), None, str(dest))
+        move(source, dest)
+
+    monkeypatch.setattr(local.fsops, "staged_move", occupied)
+    job = await bench.fetch("ABC-123", file_id)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.WAITING, Cloud115JobProblem.NO_FOLDER)
+    assert f"abc-123{busy}" in (job.detail or "")
+    assert not (await bench.repo.cloud115_job_state()).paused
+    downloads = bench.courier.downloads
+    assert job.id is not None and await bench.service.retry(job.id)
+    job = await bench.settled(job)
+
+    assert job.status == Cloud115JobStatus.DONE, job.detail
+    assert bench.courier.downloads == downloads
+    assert _placed(bench) == {f"ABC-123/{name}": body for name, body in inside.items()}
+
+
+async def test_a_file_put_there_while_waiting_is_not_overwritten(
+    bench: JobBench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file_id = bench.courier.put("/片/DMM/ABC-123.mp4", VIDEO)
+    await bench.scan()
+    move = local.fsops.staged_move
+
+    def occupied(source: Path, dest: Path) -> None:
+        raise PermissionError(13, "拒绝访问", str(dest))
+
+    monkeypatch.setattr(local.fsops, "staged_move", occupied)
+    job = await bench.fetch("ABC-123", file_id)
+    assert job.id is not None and job.status == Cloud115JobStatus.WAITING
+    monkeypatch.setattr(local.fsops, "staged_move", move)
+    mine = _home(bench) / "ABC-123" / "ABC-123.mp4"
+    mine.write_bytes(b"mine")
+
+    assert await bench.service.retry(job.id)
+    job = await bench.settled(job)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.TARGET_TAKEN)
+    assert mine.read_bytes() == b"mine"

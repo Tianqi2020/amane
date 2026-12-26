@@ -174,3 +174,37 @@ async def test_failed_tagline_is_retried_a_limited_number_of_times(repo: Reposit
     [retry] = outcome.followups
     assert (retry.payload["retried"], retry.payload["force"]) == (1, False)
     assert (await _run(repo, FakeTranslator({}), actor_ids=[actor_id], retried=3)).followups == []
+
+
+_BIO = "春陽 モカ（はるひ モカ）は日本の女優。"
+_REWRITTEN = "春阳茉香（春阳 茉香）是日本女演员。"
+_RESTORED = "春阳茉香（はるひ モカ）是日本女演员。"
+
+
+class _FixedTranslator(FakeTranslator):
+    async def translate_overview(self, text, target, *, use_cache=True, glossary=()):
+        return self.table[_BIO]
+
+
+@pytest.mark.asyncio
+async def test_rewritten_reading_is_restored_after_the_last_retry(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲野一子", _BIO)
+    translator = _FixedTranslator({_BIO: _REWRITTEN})
+    await _run(repo, translator, actor_ids=[actor_id])
+    await _run(repo, translator, actor_ids=[actor_id], force=True, retried=2)
+    assert await _shown(repo, actor_id) == _REWRITTEN
+
+    outcome = await _run(repo, translator, actor_ids=[actor_id], force=True, retried=3)
+    assert await _shown(repo, actor_id) == _RESTORED
+    row = await _row(repo, actor_id)
+    assert row is not None and row.error_kind is None
+    assert not [f for f in outcome.followups if f.task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE]
+
+
+@pytest.mark.asyncio
+async def test_kept_old_translation_also_gets_the_reading_back(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲野一子", _BIO)
+    await _run(repo, _FixedTranslator({_BIO: _REWRITTEN}), actor_ids=[actor_id])
+    broken = FakeTranslator(fail=True)
+    await _run(repo, broken, actor_ids=[actor_id], force=True, retried=3)
+    assert await _shown(repo, actor_id) == _RESTORED

@@ -585,6 +585,14 @@ class SourcesStore:
             return None
         return (rows[0]["kind"] or None) if rows else None
 
+    async def resource_fetch_history(self, url: str) -> list[dict[str, Any]]:
+        """(fork) 这个网址历次的 GET 观测, 旧的在前 (``detail`` 已解析成字典); 库不可用抛出."""
+        conn = await self.connection()
+        rows = await ao.history_rows(conn, RESOURCE_FETCHES, {"url": url, "method": "GET"})
+        for row in rows:
+            row["detail"] = json.loads(row["detail"]) if row.get("detail") else {}
+        return rows
+
     async def latest_resource_fetch(self, url: str) -> dict[str, Any] | None:  # (fork) 下架片剧照存档兜底的负缓存
         """这个网址当前那条 GET 观测 (``outcome`` / ``fetched_at`` / ``detail`` 已解析成字典); 没有、库不可用、出错都返回 ``None``."""
         try:
@@ -816,6 +824,12 @@ class SourcesStore:
                     if mid is None or metadata_id is None or int(mid) == metadata_id:
                         out[int(rid)] = SnapshotVersion(int(rid), str(site), str(sha), superseded is None, blob)
         return list(out.values())
+
+    async def movie_snapshot_hashes(self) -> set[str]:
+        """(fork) 来源库里全部影片快照的哈希 (含已被取代的); 第二层自检用."""
+        conn = await self.connection()
+        async with conn.execute(f"SELECT payload_sha256 FROM {SNAPSHOTS} WHERE subject_kind = 'movie'") as cur:
+            return {str(row[0]) for row in await cur.fetchall()}
 
     async def current_movie_raw(
         self,

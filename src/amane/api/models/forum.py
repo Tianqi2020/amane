@@ -91,6 +91,9 @@ class ForumLinkVolume(BaseModel):
     index: int = Field(description="第几卷")
     total: int = Field(description="同一帖里同组分卷看得到的最大序号")
     missing: list[int] = Field(default_factory=list, description="1 到 total 之间帖子里没给的卷号 (缺卷, 解压不出来)")
+    guessed: bool = Field(
+        default=False, description="链接里看不出文件名, 是照同帖另一组条数相同的分卷按次序推的 (可能是分卷)"
+    )
 
 
 class ForumLinkItem(BaseModel):
@@ -121,6 +124,10 @@ class ForumLinkItem(BaseModel):
         description="同一条链接 (来源、内容、提取码、解压密码都相同) 也出现在这些别的帖子里",
     )
     volume: ForumLinkVolume | None = Field(default=None, description="能从文件名认出是分卷压缩包时: 第几卷 / 共几卷")
+    together: int | None = Field(
+        default=None,
+        description="看不出文件名的 1fichier 链接: 同帖共几条, 可能需要全部下载 (只有一条或推得出第几卷时为空)",
+    )
 
 
 class ForumLinkGroup(BaseModel):

@@ -29,6 +29,7 @@ from amane.forum.offscreen import (
     guard_wanted,
     guarded,
 )
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -446,7 +447,9 @@ async def test_guard_scans_while_event_loop_is_blocked() -> None:
     async with guarded(
         _browser([]), PROFILE, ForumWindowMode.OFFSCREEN, platform="win32", ops_factory=lambda: ops, scale=0.05
     ):
-        time.sleep(0.3)  # noqa: ASYNC251 事件循环被占住: 守护在自己的线程里照样扫
+        deadline = time.monotonic() + LOAD_TOLERANT_TIMEOUT
+        while not ops.moved and time.monotonic() < deadline:
+            time.sleep(0.01)  # noqa: ASYNC251 事件循环被占住: 守护在自己的线程里照样扫
         assert ops.moved == [101]
 
 

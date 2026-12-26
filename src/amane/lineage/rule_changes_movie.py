@@ -142,6 +142,10 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("re-cast", "2026-12-26T00:51:00Z", "", "出演名单: 官方署名像角色名、只有一个来源写了真人的, 或名单只有一个来源而两个以上独立来源一致写着另一批人的, 那些名字进共演待审"),
     ("official-legacy", "2026-12-26T00:51:00Z", "", "官网旧版式详情页 (网页存档) 按标签文字解析; 以前记成「没有」的从存着的原页补上"),
     ("wayback-snapshots", "2026-12-26T00:51:00Z", "", "存档站不只看最近一份快照 (下架后的 404 页不再盖住以前的好页), DMM 配信页无效时继续试通販页; 以前记成「没有」的重问一次"),
+    ("lineage-sources", "2026-12-26T03:00:00Z", "", "来源记录: 第二层记的快照哈希在第一层找不到的, 改记该站里有这个值的那一份; 借剧照首张当的海报记上是哪个站的 (只补记录, 不改影片的值)"),
+    ("weak-cast", "2026-12-26T03:00:00Z", "", "出演名单两人以上、有人只有一个独立来源支持、又没有官方名单的, 请有完整演员表的站核一次 (没问过的片各补问一次)"),
+    ("duga-compare", "2026-12-26T03:00:00Z", "", "DUGA 大封面比对: 条形码处不比 (印得不一样不再算两张图), 换掉或抹掉小字的算不是同一张; 比过的片按新规则重比, 换错的换回原封面"),
+    ("legacy-identity-marks", "2026-12-26T03:00:00Z", "", "没记理由的旧身份标记 (排除 / 搁置) 一律按现行规则重判: 同一部的去掉标记, 否则换成带理由的新标记"),
 )
 # fmt: on
 
@@ -173,6 +177,7 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "PR425-cast2": ("sougouwiki_film",),
     "PR425-nagae-rental": ("nagae",),
     "wayback-snapshots": ("wayback_official", "wayback_dmm"),
+    "weak-cast": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
 存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑."""
@@ -180,14 +185,17 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
 MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
 """补取对象是实体发售日取自该站快照的片 (解析改了发售日口径、旧快照没存原文时用)."""
 
+MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
+"""补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
+
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),
     "PR425-cast2": ("PR425-actor-costars",),  # 出演名单与补取读演员页重解析出的共演、别名
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
-MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset({"PR425-cast2"})
-"""只算受影响的片的影片登记: 排在演员之后时前面已经整库算过一遍, 不再整库算第二遍 (用户 12-25 定). 范围
-(``db/repos/rule_reruns.py::costar_affected_ids``): 有素人百科片条目快照的、有共演记录的、番号写在某位演员的素人百科页共演线索里的、
-采用了的资料页列着它而那位非男演员不在它名单里的.
-这一轮待跑的登记全带它才缩小, 有一条不带照旧整库."""
+MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
+    {"PR425-cast2", "lineage-sources", "weak-cast", "duga-compare", "legacy-identity-marks"}
+)
+"""只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.
+``PR425-cast2`` 排在演员之后, 前面已经整库算过一遍, 不再整库算第二遍."""

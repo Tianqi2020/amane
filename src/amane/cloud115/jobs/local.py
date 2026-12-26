@@ -141,6 +141,8 @@ def place(files: Sequence[Placed], targets: Sequence[Path], *, cancel: threading
             target.parent.mkdir(parents=True, exist_ok=True)
             fsops.part_path(target).unlink(missing_ok=True)  # 上次放到一半留下的
             fsops.staged_move(source, target)
+        except PermissionError:  # (fork) 被占用或没权限: 过一会再试 (``JobService._file_busy``)
+            raise
         except OSError as exc:
             problem = Cloud115JobProblem.NO_SPACE if exc.errno == errno.ENOSPC else Cloud115JobProblem.NO_FOLDER
             raise JobTrouble(problem, f"放不到 {target}: {exc}") from exc

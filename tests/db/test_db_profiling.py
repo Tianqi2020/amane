@@ -193,3 +193,4 @@ def test_slow_events_are_merged_per_kind_and_minute() -> None:
         summary.add("slow db commit", "UPDATE tasks", 250, who="e")
     merged = [e for e in logs if e.get("who") == "b"]
     assert len(logs) == 2 and merged[0]["count"] == 3 and merged[0]["duration_ms"] == 900
+    assert merged[0]["total_ms"] == 1600 and logs[0]["total_ms"] == ALONE_MS

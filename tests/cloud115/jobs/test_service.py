@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
+from structlog.testing import capture_logs
 
 from amane.cloud115.api import LoginLost
 from amane.cloud115.jobs.records import JobContext, JobTrouble, JobWaits
 from amane.cloud115.session_store import load_session
+from amane.cloud115.stops import Cloud115PauseReason, local_limit
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 
 from .bench import until
@@ -205,3 +209,114 @@ async def test_a_canceled_discard_is_not_queued_again_until_discarded_anew(film:
     await asyncio.sleep(0.05)
 
     assert await bench.repo.cloud115_job_counts() == {Cloud115JobStatus.CANCELED: 1}
+
+
+async def test_stopping_by_itself_is_logged_once(bench: JobBench, work: Work) -> None:
+    work.errors["ABC-001"] = [LoginLost("登录过期")]
+    job = await _add(bench, "ABC-001")
+
+    with capture_logs() as logs:
+        await bench.settled(job)
+        await asyncio.sleep(0.1)  # 停着的几轮不再记
+
+    [stopped] = [entry for entry in logs if entry["event"] == "cloud115 transfers stopped"]
+    assert (stopped["log_level"], stopped["reason"], stopped["detail"]) == ("warning", "login_lost", "登录过期")
+
+
+async def test_nothing_is_logged_when_the_user_already_paused(bench: JobBench) -> None:
+    await bench.service.pause()
+
+    with capture_logs() as logs:
+        await bench.service._stop(Cloud115PauseReason.FAILED, "x")
+
+    assert logs == []
+
+
+async def test_a_busy_file_only_delays_its_own_job(bench: JobBench, work: Work) -> None:
+    work.errors["ABC-001"] = [PermissionError(13, "拒绝访问", "占着的.mp4")]
+    job = await _add(bench, "ABC-001")
+    other = await _add(bench, "ABC-002")
+
+    job = await bench.settled(job)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.WAITING, Cloud115JobProblem.NO_FOLDER)
+    assert "占着的.mp4" in (job.detail or "") and job.wait_until is not None
+    assert (await bench.settled(other)).status == Cloud115JobStatus.DONE
+    assert not (await bench.repo.cloud115_job_state()).paused
+
+
+def _busy() -> PermissionError:
+    return PermissionError(13, "拒绝访问", "占着的.mp4")
+
+
+async def _blocked_long_ago(bench: JobBench) -> Cloud115Job:
+    """挡住过一次、记下的时刻是一天多以前, 现在停在等待."""
+    job = await bench.settled(await _add(bench, "ABC-001"))
+    assert job.id is not None and job.status == Cloud115JobStatus.WAITING
+    long_ago = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    return await bench.repo.cloud115_change_job(job.id, plan={**job.plan, "blocked_since": long_ago})
+
+
+async def _again(bench: JobBench, work: Work, job: Cloud115Job) -> Cloud115Job:
+    """等待到点, 再做一次."""
+    assert job.id is not None
+    before = len(work.started)
+    await bench.repo.cloud115_change_job(job.id, wait_until=datetime.now(UTC) - timedelta(seconds=1))
+    bench.service.wake()
+    await until(lambda: len(work.started) > before)
+    return await bench.settled(job)
+
+
+async def test_a_file_that_stays_blocked_becomes_a_problem(bench: JobBench, work: Work) -> None:
+    work.errors["ABC-001"] = [_busy() for _ in range(3)]
+    job = await _blocked_long_ago(bench)
+
+    job = await _again(bench, work, job)  # 停机一天后: 试得不够多, 还不放弃
+    assert job.status == Cloud115JobStatus.WAITING
+    job = await _again(bench, work, job)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.NO_FOLDER)
+    assert job.plan["blocked_since"] is None
+    assert not list(bench.data_dir.rglob("半截"))
+
+
+async def test_retrying_starts_the_blocked_time_over(bench: JobBench, work: Work) -> None:
+    work.errors["ABC-001"] = [_busy() for _ in range(2)]
+    job = await _blocked_long_ago(bench)
+    assert job.id is not None and await bench.service.cancel(job.id)
+
+    assert await bench.service.retry(job.id)
+    job = await bench.settled(job)
+
+    assert job.status == Cloud115JobStatus.WAITING
+    since = datetime.fromisoformat(str(job.plan["blocked_since"]))
+    assert datetime.now(UTC) - since < timedelta(hours=1)
+
+
+async def test_another_problem_clears_the_blocked_time(bench: JobBench, work: Work) -> None:
+    work.errors["ABC-001"] = [_busy(), JobTrouble(Cloud115JobProblem.GONE, "没了")]
+    job = await _blocked_long_ago(bench)
+
+    job = await _again(bench, work, job)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.GONE)
+    assert job.plan["blocked_since"] is None
+
+
+async def test_files_vanishing_while_counting_space_are_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "amane-transfer"
+    work.mkdir()
+    (work / "gone").write_bytes(b"1")
+    real = Path.is_file
+
+    def vanishing(path: Path) -> bool:
+        found = real(path)
+        if path.name == "gone":
+            path.unlink()
+        return found
+
+    monkeypatch.setattr(Path, "is_file", vanishing)
+
+    assert local_limit(work, 100) == 100

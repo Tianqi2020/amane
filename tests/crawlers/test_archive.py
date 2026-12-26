@@ -10,7 +10,7 @@ import pytest
 from amane.crawlers import archive
 from amane.crawlers.archive import Snapshot, decode_html, fetch_snapshot_html, find_snapshot
 from amane.crawlers.http import HttpClient
-from amane.net.errors import SourceError
+from amane.net.errors import FailureReason, SourceError
 
 URL = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=tst00123/"
 
@@ -136,3 +136,60 @@ def test_archive_reference_from_a_snapshot() -> None:
     # 旧快照没有 archive 键, 读取照常; 带 archive 的快照来回序列化不丢.
     assert MediaMetadata.model_validate({"number": "A-1"}).archive is None
     assert MediaMetadata.model_validate(meta.model_dump()).archive == meta.archive
+
+
+class TestFindSnapshotsByPrefix:
+    @pytest.mark.asyncio
+    async def test_keeps_accepted_200_rows_newest_first(self) -> None:
+        web = AsyncMock()
+        base = "http://example.invalid/works/a001"
+        web.get_bytes.return_value = "\n".join(
+            [
+                f"20180101000000 200 100 {base}/",
+                f"20210101000000 200 100 {base}/index.html",
+                f"20220101000000 200 100 {base}/detail.html",
+                f"20230101000000 302 100 {base}/",
+                f"2024 200 100 {base}/",
+                f"20250101000000 200 - {base}/",
+                "20250101000000 200 100",
+            ]
+        ).encode()
+        found = await archive.find_snapshots_cdx_prefix(
+            _client(web), "example.invalid/works/a001", lambda url: not url.endswith("detail.html")
+        )
+        assert found == [
+            Snapshot(f"{base}/", "20250101000000"),
+            Snapshot(f"{base}/index.html", "20210101000000"),
+            Snapshot(f"{base}/", "20180101000000"),
+        ]
+        queried = web.get_bytes.call_args.args[0]
+        assert queried.startswith(archive.CDX_ENDPOINT)
+        assert "matchType=prefix" in queried and "fl=timestamp%2Cstatuscode%2Clength%2Coriginal" in queried
+
+    @pytest.mark.asyncio
+    async def test_no_rows_is_empty(self) -> None:
+        web = AsyncMock()
+        web.get_bytes.return_value = b""
+        assert await archive.find_snapshots_cdx_prefix(_client(web), "example.invalid/x", lambda _: True) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"<html>maintenance</html>", b"java.lang.IllegalStateException: boom\n"])
+async def test_cdx_answer_that_is_not_a_listing_is_a_temporary_failure(body: bytes) -> None:
+    web = AsyncMock()
+    web.get_bytes.return_value = body
+    with pytest.raises(SourceError) as exact:
+        await archive.find_snapshots_cdx(_client(web), URL)
+    with pytest.raises(SourceError) as prefixed:
+        await archive.find_snapshots_cdx_prefix(_client(web), URL, lambda _: True)
+    assert exact.value.reason is FailureReason.SERVER_ERROR
+    assert prefixed.value.reason is FailureReason.SERVER_ERROR
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"", b"\n", b"[]"])
+async def test_empty_cdx_answer_means_no_snapshot(body: bytes) -> None:
+    web = AsyncMock()
+    web.get_bytes.return_value = body
+    assert await archive.find_snapshots_cdx(_client(web), URL) == []
+    assert await archive.find_snapshots_cdx_prefix(_client(web), URL, lambda _: True) == []

@@ -46,6 +46,7 @@ from ..models import (
 )
 from ..support.facet_covers import FACET_LIST_MAX, facet_covers  # (fork)
 from ..support.facet_sync import submit_change_sync, submit_delete_sync
+from ..support.search_text import SearchText
 from ..support.undo_header import offer_undo
 
 logger = structlog.get_logger()
@@ -132,7 +133,7 @@ async def list_film_rules(
 async def list_facets(
     kind: FacetKind,
     repo: RepoDep,
-    search: Annotated[str | None, Query()] = None,
+    search: Annotated[SearchText, Query()] = None,
     favorite: Annotated[bool | None, Query(description="Filter by favorite marker")] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=FACET_LIST_MAX)] = 50,  # (fork) 分类页「全部」一次取完

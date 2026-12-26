@@ -10,7 +10,15 @@ from sqlmodel import col
 
 from amane.api.models.tasks import TaskBatchAction
 from amane.api.support.task_batch import cleanup_task_artifacts, execute_task_batch
-from amane.db.models import RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY, Task, TaskGroupKind, TaskStatus, TaskType
+from amane.db.models import (
+    RESULT_ERROR_KIND_KEY,
+    RESULT_RETRIED_BY_KEY,
+    Task,
+    TaskGroupKind,
+    TaskLink,
+    TaskStatus,
+    TaskType,
+)
 from amane.observability import task_dir_for
 from amane.scheduler.worker import CANCEL_ERROR
 from tests.helpers import finish_task
@@ -369,6 +377,34 @@ async def test_descendant_counts_failed_only(repo: Repository) -> None:
     await finish_task(repo, kids[0])
     await repo.fail_task(kids[1], error="boom")
     assert await repo.descendant_counts([parent]) == {parent: (0, 1)}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_chain_counts_walks_the_chain_once_and_counts_shared_children_once(repo: Repository) -> None:
+    """菱形多父只算一次; 被取消的不算失败; 后来又译成的影片不算翻译失败; 起点之间互为上下级时各算各的."""
+    parent, kids = await _done_parent_with_children(repo, 6)
+    failed, cancelled, untranslated, redone, middle, queued = kids
+    async with repo._write_session() as session:
+        for tid, values in {
+            failed: {"status": TaskStatus.FAILED, "error": "boom"},
+            cancelled: {"status": TaskStatus.FAILED, "error": CANCEL_ERROR},
+            untranslated: {"status": TaskStatus.DONE, "result": {"metadata_id": 1, "translation_failed": ["title"]}},
+            redone: {"status": TaskStatus.DONE, "result": {"metadata_id": 2, "translation_failed": ["title"]}},
+            middle: {"status": TaskStatus.DONE, "result": {"metadata_id": 2}},
+        }.items():
+            await session.exec(update(Task).where(col(Task.id) == tid).values(**values))
+        for shared in (failed, untranslated, queued):
+            session.add(TaskLink(parent_task_id=middle, child_task_id=shared, key=f"again:{shared}"))
+        grandchild = Task(type=TaskType.SCRAPE, payload={"number": "N-9"}, status=TaskStatus.FAILED, error="boom")
+        session.add(grandchild)  # 只挂在 middle 下: 从 parent 数要走到第二层
+        await session.flush()
+        assert grandchild.id is not None
+        session.add(TaskLink(parent_task_id=middle, child_task_id=grandchild.id, key="deep"))
+        await session.commit()
+    assert await repo.chain_counts([parent]) == {parent: (1, 2, 1)}
+    assert await repo.chain_counts([parent, middle, queued]) == {parent: (1, 2, 1), middle: (1, 2, 1)}
+    assert await repo.descendant_counts([parent, middle, queued]) == {parent: (1, 2), middle: (1, 2)}
+    assert await repo.chain_counts([]) == {}
 
 
 @pytest.mark.asyncio(loop_scope="function")

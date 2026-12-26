@@ -43,6 +43,7 @@ from ..organize.legacy_cleanup import (
     plan_film,
 )
 from ..utils.path import is_descendant, path_key
+from ..utils.settle import settle_before_cancel
 from ..utils.threads import in_thread, path_is_dir
 from ._common import LibraryTaskLocks
 from .models import LEGACY_CLEANUP_SKIP_LIMIT, LegacyCleanupPayload, LegacyCleanupResult, LegacyCleanupSkip
@@ -489,8 +490,15 @@ async def run_plans(
             summary.held += 1
             continue
         try:
-            outcome = await asyncio.to_thread(
-                execute_film, plan, plan.files, batch=batch, retain_dir=retain_dir, remove_empty_dirs=remove_empty_dirs
+            outcome = await settle_before_cancel(
+                asyncio.to_thread(
+                    execute_film,
+                    plan,
+                    plan.files,
+                    batch=batch,
+                    retain_dir=retain_dir,
+                    remove_empty_dirs=remove_empty_dirs,
+                )
             )
         except Exception as exc:  # 单部片出错 (权限、网络盘断开等): 记下继续下一部
             logger.error("legacy cleanup: film failed", number=inputs.number, error=str(exc), exc_info=exc)

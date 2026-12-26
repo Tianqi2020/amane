@@ -281,7 +281,7 @@ async def test_affected_only_registrations_recompute_just_the_films_the_actor_pa
         await session.commit()
     assert await repo.costar_affected_ids() == sorted([snapshot, costar, mentioned])
 
-    task_id = await queue_rule_rerun(repo, lineage, (_narrow("N1"), _narrow("N2")))
+    task_id = await queue_rule_rerun(repo, lineage, (_narrow("PR425-cast2"),))
     assert task_id is not None
     task = await repo.get_task(task_id)
     assert task is not None and task.payload["scope"] == "metadata_ids"
@@ -325,7 +325,7 @@ async def test_an_empty_affected_range_still_refetches_and_gets_marked(repo: Rep
     await lineage.connection()
     # 不在受影响范围里, 但补取要问它 (发售日取自 nagae)
     await _film(repo, "AAA-001", release_physical="2020-01-01", raw={"nagae": {"release_physical": "2020-01-01"}})
-    changes = (replace(_narrow("N1"), refetch=("nagae",), refetch_dated=True),)
+    changes = (replace(_narrow("PR425-cast2"), refetch=("nagae",), refetch_dated=True),)
     rerun = FacetRuleRerun(repo, lambda: lineage, changes)
     await rerun.queue()
     (task,) = await repo.find_tasks(task_types=[TaskType.RECOMPUTE])
@@ -334,7 +334,7 @@ async def test_an_empty_affected_range_still_refetches_and_gets_marked(repo: Rep
     assert claimed is not None and claimed.id is not None and claimed.group_id is not None
     await repo.complete_task(claimed.id, {"run_id": "run1"})
     await rerun.on_groups([claimed.group_id])
-    assert await rerun_rule_ids(lineage) == {"N1"}
+    assert await rerun_rule_ids(lineage) == {"PR425-cast2"}
     (refetch,) = await repo.find_tasks(task_types=[TaskType.SCRAPE])
     assert refetch.payload["number"] == "AAA-001"
 

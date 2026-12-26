@@ -1,6 +1,6 @@
 import { expect, test } from "./support/fixtures";
 import { MOVED_PAGES } from "../src/lib/moved-pages";
-import { libraryId, shelfMovies } from "./support/manifest";
+import { libraryId, shelfPageLength } from "./support/manifest";
 import { settle, shownNumbers } from "./support/page";
 
 /** UAT · 外壳与各页公共操作: 侧栏、旧地址、语言、主题、任务暂停、查询预设. 会改数据, 用自己的后端. */
@@ -170,7 +170,7 @@ test("查询预设: 新建后能打开看数据, 写错的 SQL 说明原因, 删
 
 test("片库筛选写进地址: 刷新与后退都还原", async ({ page, manifest }) => {
   await page.goto("/meta?view=list");
-  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfPageLength(manifest));
   await page.locator("main").getByPlaceholder("搜索番号、标题、演员…").fill("XYZ");
   const expected = manifest.movies.filter((m) => m.number.startsWith("XYZ")).map((m) => m.number);
   const sorted = async () => (await shownNumbers(page)).toSorted();

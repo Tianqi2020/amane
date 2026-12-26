@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from ..llm.plot_words import is_maker_name
 from ..llm.term_guard import HONORIFICS, compiled_term, is_katakana_name, squash, starts_a_word
 from ..llm.term_keep import is_common_katakana, is_genre_word
+from ..llm.translation_check import opening_readings
 from ..utils.language import has_han
 
 __all__ = [
@@ -30,6 +31,8 @@ __all__ = [
 _MIN_GLOBAL_LEN = 3
 _MAX_SHORT_KATAKANA = 3
 _SHORT_HIRAGANA_NAME = re.compile("[ぁ-ゟ]{3}")
+_HAS_KATAKANA = re.compile("[ァ-ヺｦ-ﾟ]")
+_PARENTHESES = re.compile(r"[(（][^()（）]*[)）]")
 _PAREN = re.compile(r"^(?P<base>[^()（）]+?)\s*[(（](?P<inner>[^()（）]+)[)）]$")
 
 
@@ -142,8 +145,8 @@ def actor_terms(
 ) -> tuple[list[str], list[str], list[str]]:
     """演员简介的术语表 ``(必需, 可省略, 片商系列参考表)``; ``known`` = ``Repository.list_protected_names()`` 的三组.
 
-    必需 = 本人展示名 (简介开头写的是别名时, 那个别名也算, 免得主语被译丢) 与单独写出的名 (不带姓), 加简介里出现的库内其他演员名;
-    可省略 = 本人别名、其他演员 3 字以上的别名、2 个汉字的其他演员名 (太短可能只是普通词; 译文可以省略, 保留则必须原样); 参考表 = 简介里出现的片商 / 系列 / 厂牌名
+    必需 = 本人展示名 (简介开头写的是别名时, 那个别名也算, 免得主语被译丢; 括号之外写到的汉字 / 片假名别名也算) 与单独写出的名 (不带姓),
+    加简介里出现的库内其他演员名; 可省略 = 开头的名字读音、本人别名、其他演员 3 字以上的别名、2 个汉字的其他演员名 (太短可能只是普通词; 译文可以省略, 保留则必须原样); 参考表 = 简介里出现的片商 / 系列 / 厂牌名
     (不做占位符, 只在提示词里要求不要音译成汉字).
     """
     index = known if isinstance(known, KnownNames) else KnownNames.of(known)
@@ -152,11 +155,15 @@ def actor_terms(
     own_names = [name, *own_aliases]
     required += [*given_name_tokens(own_names, text), *own_given_names(own_names, text)]
     required += [n for n in own_aliases if _opens(n, text)]
+    # (fork) 正文里 (括号之外) 写到的本人别名, 带汉字或片假名的不能省也不能改写
+    outside = _PARENTHESES.sub(" ", text)
+    required += [n for n in own_aliases if (has_han(n) or _HAS_KATAKANA.search(n)) and _in_text(n, outside)]
     optional: list[str] = []
     for n in index.people.found(text):
         (optional if len(n) <= 2 else required).append(n)
     optional += [n for n in own_aliases if _in_text(n, text)]
     optional += index.aliases.found(text)
+    optional += opening_readings(text)  # (fork) 开头的读音: 可以省掉, 保留就要原样
     required = [*dict.fromkeys(required)]
     return (
         required,

@@ -27,10 +27,11 @@ GAP = 0.2
 class _Site:
     def __init__(self) -> None:
         self.sent: list[tuple[str | None, float]] = []
+        self.delay = GAP / 2
 
     async def request(self, _method: str, _url: str, **kwargs: Any) -> _StubResponse:
         self.sent.append((kwargs.get("proxy"), time.monotonic()))
-        await asyncio.sleep(GAP / 2)
+        await asyncio.sleep(self.delay)
         return _StubResponse(content=b"<html>ok</html>")
 
 
@@ -65,6 +66,14 @@ async def _fetch(client: HttpClient, count: int) -> None:
     await asyncio.gather(*(one(i) for i in range(count)))
 
 
+def _offsets(site: _Site, begin: float) -> dict[str | None, list[float]]:
+    """各出口每次发出时刻距 ``begin`` (开始调用) 多久. 相邻两次的间隔会因前一次醒得晚而变短, 这个偏移只会变大."""
+    times: dict[str | None, list[float]] = defaultdict(list)
+    for proxy, at in site.sent:
+        times[proxy].append(at - begin)
+    return times
+
+
 def _gaps(site: _Site) -> dict[str | None, list[float]]:
     times: dict[str | None, list[float]] = defaultdict(list)
     for proxy, at in site.sent:
@@ -78,11 +87,12 @@ async def test_each_exit_keeps_its_own_interval(rig: tuple[HttpClient, ExitRoute
     plan = router.plan_for(OTHER)
     assert plan is not None
     router._occupy(plan.exits[0])  # 别的站正占着 jp1: 不能因此都挤到 jp2
+    begin = time.monotonic()
     await _fetch(client, 6)
     assert router.lanes(HOST) == 2
     assert [proxy for proxy, _ in site.sent].count(JP1) == 3
-    for gaps in _gaps(site).values():
-        assert len(gaps) == 2 and min(gaps) >= GAP * 0.9
+    for sent in _offsets(site, begin).values():
+        assert len(sent) == 3 and all(at >= i * GAP * 0.9 for i, at in enumerate(sent)), sent
 
 
 @pytest.mark.asyncio
@@ -91,12 +101,14 @@ async def test_a_cooling_exit_leaves_the_other_at_its_own_pace(rig: tuple[HttpCl
     plan = router.plan_for(HOST)
     assert plan is not None
     router.health.cool(plan.exits[0], HOST, 600)
+    site.delay = GAP * 0.9  # 响应慢到接近间隔: 按响应结束算起的话每次要隔 1.9 个间隔, 与下面的上限拉得开
+    begin = time.monotonic()
     await _fetch(client, 3)
     assert router.lanes(HOST) == 1
     assert {proxy for proxy, _ in site.sent} == {JP2}
-    gaps = _gaps(site)[JP2]
-    assert min(gaps) >= GAP * 0.9
-    assert min(gaps) < GAP * 1.45  # 从发出时刻算: 不是响应 (半个间隔) 结束后再等一个间隔
+    sent = _offsets(site, begin)[JP2]
+    assert all(at >= i * GAP * 0.9 for i, at in enumerate(sent)), sent
+    assert min(_gaps(site)[JP2]) < GAP * 1.7  # 从发出时刻算: 不是响应结束后再等一个间隔
 
 
 def test_other_hosts_still_go_one_at_a_time(rig: tuple[HttpClient, ExitRouter, _Site]) -> None:
