@@ -1329,6 +1329,17 @@ def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
     )
 
 
+def is_legacy_mark(mark: object) -> bool:
+    """(fork) 没有 ``reason`` 的旧格式排除 / 搁置标记 (12-15、12-16 旧规则打的, 没记依据): 离线重判时按现行规则重新判一次, 也不拿它挡回重判.
+    用户手改锁判出的 (``user_witness``) 不算."""
+    return (
+        isinstance(mark, Mapping)
+        and mark.get("state") in ("excluded", "held")
+        and "reason" not in mark
+        and mark.get("basis") != USER_WITNESS_BASIS
+    )
+
+
 def is_nfo_tainted_mark(mark: Mapping[str, Any]) -> bool:
     """(fork) 结论里掺了旧 NFO 当证人的排除 / 搁置标记: ``is_nfo_witness_mark`` (只靠旧 NFO 判的), 或没写 ``basis``、冲突对象里除了别的站还有
     ``file_witness`` 的 (12-15 那批 "旧 NFO 加别的站" 一起判的, 如 27ID-009 的 javdb). 用户 12-19 定旧 NFO 不参与身份判断, 这样的标记离线时都重新核对,

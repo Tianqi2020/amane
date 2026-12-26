@@ -715,6 +715,54 @@ async def test_sandbox_voids_old_file_witness_marks_and_does_not_report_a_confli
     assert sb.outcome.metadata.directors == ["マサルパンサー"]  # dmm 放回主群
 
 
+@pytest.mark.asyncio
+async def test_offline_adopt_writes_a_rejudged_legacy_mark_once(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 没记理由的旧标记重判放行: 字段没变也算 differs, 采用后库里标记没了, 再重算是 same."""
+    rescue = "wayback_dmm"
+    data = {DMM: yonaka(), BUS: yonaka(studio="Studio B"), rescue: yonaka(plot="存档里的あらすじ")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None
+    mark = {"state": "excluded", "at": "2026-12-16T07:09:59+00:00", "site": rescue, "conflicts_with": [DMM]}
+    raw = {**stored.raw, rescue: {**stored.raw[rescue], "_identity": mark}}
+    await repo.upsert_metadata(number=NUMBER, raw=raw)
+
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    payload = ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+
+    async def recompute() -> store_api.Comparison:
+        before = await repo.get_metadata(metadata_id)
+        assert before is not None
+        sb = await _sandbox_for(repo, layers[1], metadata_id)
+        with sandbox(sb), offline.offline_gate(sb.gate):
+            await handler.handle(payload)
+        assert sb.outcome is not None and sb.outcome.rejudge_conflict == []
+        return store_api.compare(before, sb.outcome, HotSettings().rating)
+
+    first = await recompute()
+    assert first.status == "differs" and first.identity_marks == [rescue]
+    assert (await handler.handle(payload)).success
+    adopted = await repo.get_metadata(metadata_id)
+    assert adopted is not None and "_identity" not in adopted.raw[rescue]
+    assert (await recompute()).identity_marks == []
+
+
+def test_marks_without_a_reason_do_not_guard_the_identity_fields() -> None:
+    from types import SimpleNamespace
+
+    old = {"avbase": {"_identity": {"state": "excluded", "conflicts_with": [DMM], "dimensions": ["date"]}}}
+    check: Any = ScrapeHandler._rejudge_conflict
+    assert check(SimpleNamespace(field_sources={"title": "avbase"}, witness=None), old) == []
+
+
 def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:
     from types import SimpleNamespace
 

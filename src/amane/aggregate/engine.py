@@ -176,6 +176,7 @@ from .identity import (
     exclude_by_witness,
     exclusions_by_key,
     image_barred_sites,
+    is_legacy_mark,
     is_nfo_tainted_mark,
     is_nfo_witness_mark,
     judge_new_sites,
@@ -577,7 +578,8 @@ async def aggregate(
         for k, v in state.fetched.items()
         if v is not None and k in state.excluded
     }
-    stale_excluded = _judge_unfetched_stale(graph, state, snapshots, stamp)  # (fork)
+    stale_excluded = _judge_unfetched_stale(graph, state, {**snapshots, **state.legacy_rejudged}, stamp)  # (fork)
+    identity_raw.update(state.legacy_rejudged)  # (fork) 放行的不带标记, 随 ``rejudged_keys`` 去掉库里的旧标记
     identity_raw.update(stale_excluded)
     # (fork) 这些快照的链接与编号在判定之前已照记 (``_keep_stored_refs``), 判成另一部片后撤掉.
     for key in stale_excluded:
@@ -990,6 +992,8 @@ class ExecutionState:
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与 ``_stale`` 标记原样保留, 不打任何标记."""
     rejudged_keys: set[str] = _f(default_factory=set)
     """(fork) 离线重判时去掉旧 ``_identity`` 标记重新核对过的快照键 (``rejudge_identity_marks``), 进 ``AggregateResult.rejudged_keys``."""
+    legacy_rejudged: dict[SourceKey, dict] = _f(default_factory=dict)
+    """(fork) 没进聚合、单独重判过的旧格式标记快照 (``_rejudge_legacy_marks``): 键 -> 去掉标记或换上新标记的快照, 进 ``identity_raw``."""
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
     clue_mismatch: set[SourceKey] = _f(default_factory=set)
     """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
@@ -1247,6 +1251,11 @@ async def execute_graph(
         load_actor_identity=load_actor_identity,
         check_costar_identity=check_costar_identity,
     )
+    if _REJUDGE_MARKS.get():  # (fork) 放在读快照标记的收尾步骤之前
+        try:
+            snapshots = await _rejudge_legacy_marks(graph, state, query, snapshots, load_actor_identity)
+        except Exception:
+            current().exception("legacy identity mark rejudge failed", number=query.number)
     other_film = _other_film_sites(graph, state, snapshots)  # (fork)
     await _rule_cast(state, load_actor_identity, load_cast_pages, other_film)  # (fork) 出演名单与共演待审的收尾裁定
     _fill_foreign_only_plot(graph, state)  # (fork)
@@ -1683,6 +1692,97 @@ def _judge_unfetched_stale(
             dimensions=exclusion.dimensions,
         )
     return out
+
+
+async def _rejudge_legacy_marks(
+    graph: FetchGraph,
+    state: ExecutionState,
+    query: SearchQuery,
+    snapshots: Mapping[SourceKey, dict],
+    load_actor_identity: LoadActorIdentity | None,
+) -> Mapping[SourceKey, dict]:
+    """(fork) 离线重判: 这次没进聚合的旧格式标记快照 (``is_legacy_mark``; 第三段没触发 / 没有要补的字段 / 站不在路由里) 按现行规则各判一次,
+    只改标记, 不拿它补字段. 兜底站用第三段的身份核对 (``judge_rescue``), 别的站与定下的主群比 (``judge_new_sites``).
+
+    同一部: 去掉标记; 否则写带 ``reason`` 的新标记, 以后不再算旧格式. 结果记进 ``state.legacy_rejudged``; 返回换上结果后的快照."""
+    stamp = datetime.now(UTC).isoformat()
+    judged: dict[SourceKey, dict] = {}
+    cleared: list[SourceKey] = []
+    for key, snapshot in snapshots.items():
+        site = key.split(":", 1)[0]
+        # 进了这次聚合的 (``fetched`` 有数据) 由站级 / 第三段核对写新标记
+        if state.fetched.get(key) is not None or key in state.excluded or not _legacy_rejudgeable(snapshot):
+            continue
+        bare = {k: v for k, v in snapshot.items() if k != IDENTITY_MARK}
+        try:
+            data = _normalize_source_text(MediaMetadata(**bare), site)
+        except TypeError, ValueError:
+            continue
+        if _contradicts_hint(site, data, query):
+            continue  # 对不上线索的快照不用, 也不改库里的标记
+        exclusion: SiteExclusion | None = None
+        mark_state = "excluded"
+        if site in RESCUE_SOURCE_IDS:
+            references = _rescue_references(graph, state)
+            await _load_names_identity(load_actor_identity, state, [data.actors, *(_ref_actors(r) for r in references)])
+            known_male = known_male_keys(
+                state.result.actors,
+                *(m.actors for m in _gender_sources(state).values() if m is not None),
+                data.actors,
+            )
+            with actor_entity_scope(state.actor_identity):
+                verdict = judge_rescue(
+                    site,
+                    data,
+                    references,
+                    known_male,
+                    state.witness.file_duration if state.witness is not None else None,
+                    _rescue_supporters(graph, state, key),
+                )
+            if not verdict.accepted:
+                exclusion = verdict.to_exclusion()
+        else:
+            await _load_names_identity(load_actor_identity, state, [data.actors])
+            with actor_entity_scope(state.actor_identity), prefix_maker_scope(_prefix_maker_keys(state)):
+                main_views = build_views(
+                    (node.site, state.usable.get(node.cache_key))
+                    for node in graph.nodes
+                    if node.site in state.main_sites and node.site != site
+                )
+                if not main_views:
+                    # 没有可比的主群: 照旧排除, 只补上理由
+                    judged[key] = {**snapshot, IDENTITY_MARK: {**snapshot[IDENTITY_MARK], "reason": "unspecified"}}
+                    continue
+                found = judge_new_sites(build_views([(site, data)]), main_views, state.first_site)
+            if site in found.excluded:
+                exclusion = found.excluded[site]
+            elif site in found.held:
+                mark_state, exclusion = "held", found.held[site]
+            elif site in found.disputed:
+                mark_state, exclusion = IDENTITY_DISPUTED, found.disputed[site]
+        if exclusion is None:
+            judged[key] = bare
+            cleared.append(key)
+        else:
+            judged[key] = {**snapshot, IDENTITY_MARK: identity_mark(mark_state, stamp, _mark_details(exclusion))}
+    # 放行的旧快照下次重算就是没标记的 ``_stale`` 快照, 会过 ``_judge_unfetched_stale``: 这次一并过, 免得两次结果不同
+    stale_excluded = _judge_unfetched_stale(graph, state, {**snapshots, **judged}, stamp, quiet=True)
+    judged.update({key: stale_excluded[key] for key in cleared if key in stale_excluded})
+    if not judged:
+        return snapshots
+    state.legacy_rejudged.update(judged)
+    state.rejudged_keys.update(judged)
+    for key, snapshot in judged.items():
+        if IDENTITY_MARK in snapshot:  # 链接与编号在第三段里可能已照记, 判成另一部后不挂
+            state.result.source_urls.pop(key, None)
+            state.result.external_ids.pop(key, None)
+    current().info(
+        "legacy identity marks rejudged",
+        number=state.number,
+        cleared=sorted(key for key, snap in judged.items() if IDENTITY_MARK not in snap),
+        marked=sorted(key for key, snap in judged.items() if IDENTITY_MARK in snap),
+    )
+    return {**snapshots, **judged}
 
 
 def _excluded_snapshots(
@@ -3739,7 +3839,8 @@ def rejudge_identity_marks(enabled: bool = True) -> Generator[None]:
     去掉标记让快照照常进聚合, 由现行规则的站级身份核对重判, 新的标记随结果写出; 否则放宽后的规则在离线时永远看不到这些站.
 
     只用快照里的数据与文件信息, 零请求. 站级核对本身不调模型 (大模型只在字段对不上时由处理器另问); 放行记录 (``released``)、
-    ``_stale`` 标记照旧. 兜底来源去掉标记后交第三段的身份核对重判 (``_rescue_rejudge_offline``)."""
+    ``_stale`` 标记照旧. 兜底来源去掉标记后交第三段的身份核对重判 (``_rescue_rejudge_offline``).
+    没有 ``reason`` 的旧格式标记 (``is_legacy_mark``) 不论第三段有没有请求那个站都重判一次 (``_rejudge_legacy_marks``)."""
     token = _REJUDGE_MARKS.set(enabled)
     try:
         yield
@@ -3875,6 +3976,11 @@ def _nfo_witness_marked(snapshot: Mapping[str, Any]) -> bool:
     return isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_witness_mark(mark)
 
 
+def _legacy_rejudgeable(snapshot: Mapping[str, Any]) -> bool:
+    """(fork) 旧格式标记 (``is_legacy_mark``), 且去掉后 ``_stale`` 仍允许使用; 不允许的原样留着, 等重新请求换掉整份快照."""
+    return is_legacy_mark(snapshot.get(IDENTITY_MARK)) and _rescue_rejudge_offline(snapshot)
+
+
 def is_identity_marked_or_noted(snapshot: Mapping[str, Any]) -> bool:
     """快照带需要重判的 ``_identity`` 标记 (排除 / 搁置 / 存疑 / 降级); 放行记录 (``released``) 不算."""
     if IDENTITY_MARK not in snapshot or is_identity_released(snapshot):
@@ -3975,7 +4081,8 @@ async def _fetch_one(
                 (_REJUDGE_MARKS.get() and not _rescue_class_marked(snap))
                 or (_VOID_WITNESS_MARKS.get() and _nfo_witness_marked(snap))
             )
-            and site not in RESCUE_SOURCE_IDS
+            # (fork) 兜底站的旧格式标记也走这里: 去掉后与没标记的兜底快照一样交第三段核对
+            and (site not in RESCUE_SOURCE_IDS or (_REJUDGE_MARKS.get() and _legacy_rejudgeable(snap)))
             and is_identity_marked_or_noted(snap)
         ):
             # 离线重算: 旧的身份标记按现行规则重判 (见 ``rejudge_identity_marks``), 去掉标记后 ``_stale`` 照旧决定能不能用.
@@ -5099,6 +5206,9 @@ def _stored_cast_sources(
     for site in sites:
         key = next((k for k in (site, *(f"{site}:{lang}" for lang in Language)) if k in snapshots), None)
         snap = snapshots.get(key) if key is not None else None
+        if snap is not None and _REJUDGE_MARKS.get() and _legacy_rejudgeable(snap):
+            # (fork) 旧格式标记这次会重判掉: 按没标记看, 否则重算两次的触发条件不一样
+            snap = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
         if key is None or not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
             continue
         try:

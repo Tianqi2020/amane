@@ -49,6 +49,7 @@ from ..aggregate.engine import (
 from ..aggregate.identity import (
     WitnessDecision,
     build_views,
+    is_legacy_mark,
     is_nfo_tainted_mark,
     is_nfo_witness_mark,
     released_status,
@@ -2912,6 +2913,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
         # (fork) 只靠旧 NFO 判出来的旧标记 (``is_nfo_witness_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
         # 重判后不再被它挡回. 旧 NFO 与网上的站一起判的 (27ID-009 的 javdb) 站与站之间的冲突仍在, 照旧计入. 见 ``_voided_witness_marks``.
+        # 没记依据的旧格式标记 (``is_legacy_mark``) 同样不计入, 否则标题 / 发行日一取自该站就整部退回, 永远清不掉.
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
@@ -2919,6 +2921,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
             and not is_nfo_witness_mark(snap[IDENTITY_MARK])
+            and not is_legacy_mark(snap[IDENTITY_MARK])
         }
         if not marked:
             return []
@@ -2977,11 +2980,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if key in result.raw or not isinstance(snap, Mapping):
                 continue
             mark = snap.get(IDENTITY_MARK)
-            if key in result.identity_raw:
-                state = (result.identity_raw[key].get(IDENTITY_MARK) or {}).get("state")
-                out[key] = f"identity:{state or 'unknown'}"
+            new = result.identity_raw.get(key)
+            if new is not None and IDENTITY_MARK in new:
+                out[key] = f"identity:{new[IDENTITY_MARK].get('state') or 'unknown'}"
             elif (
-                isinstance(mark, Mapping)
+                new is None  # (fork) 不带标记的 = 旧格式标记重判放行, 按没标记看
+                and isinstance(mark, Mapping)
                 and is_identity_marked(snap)
                 and (not rejudged or mark.get("reason") == NARROWED_REASON or base_site(key) in RESCUE_SOURCE_IDS)
             ):  # 重判开着时旧标记作废, 但大模型缩窄的排除与兜底站不重判, 仍挡在聚合外
