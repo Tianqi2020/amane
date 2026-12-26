@@ -104,6 +104,8 @@ describe("修改记录不露内部代号", () => {
     // 用户自己填的值原样, 不盖成「其他状态」
     expect(text()).toContain('系列 (含合集名) "old_folder_name" → "my_own_value"');
 
+    // 设置记录的内容已在标题里, 只有影片那条能展开
+    expect(screen.getAllByText("改了什么")).toHaveLength(1);
     await act(async () => fireEvent.click(screen.getAllByText("改了什么")[0]));
     await screen.findByText(/已刮削/);
     expect(text()).toContain("状态: 已刮削 → 待处理");

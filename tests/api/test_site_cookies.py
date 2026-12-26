@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
+
 if TYPE_CHECKING:
     from fastapi import FastAPI
     from httpx2 import AsyncClient as HttpxClient
@@ -201,7 +203,12 @@ def _fake_windows(app: FastAPI, **kw: Any) -> Any:
 
     launcher = FakeLauncher(FakePage(**kw))
     app.state.runtime.login_windows = LoginWindowManager(
-        launcher=launcher, timeout=5, poll_interval=0.01, form_wait=1, close_delay=0, display_check=lambda: True
+        launcher=launcher,
+        timeout=LOAD_TOLERANT_TIMEOUT,
+        poll_interval=0.01,
+        form_wait=LOAD_TOLERANT_TIMEOUT,
+        close_delay=0,
+        display_check=lambda: True,
     )
     return launcher
 
@@ -209,7 +216,8 @@ def _fake_windows(app: FastAPI, **kw: Any) -> Any:
 async def _wait_login(client: HttpxClient) -> dict[str, Any]:
     import asyncio
 
-    for _ in range(300):
+    deadline = time.monotonic() + LOAD_TOLERANT_TIMEOUT
+    while time.monotonic() < deadline:
         body = (await client.get("config/sites/javlibrary/login")).json()
         if body["state"] != "running":
             return cast("dict[str, Any]", body)

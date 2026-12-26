@@ -9,14 +9,18 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.config import HotSettings, ScrapingConfig
-from amane.db.models import Metadata
+from amane.db.models import CostarStatus, Metadata, TaskStatus
 from amane.db.repos import RescueOutcome
-from amane.enums import TaskType
+from amane.db.repos.rescue_failures import NAMED_ASK
+from amane.enums import SiteName, TaskType
 from amane.handlers.rescue_failures import (
     ANY_FIELD,
+    NEVER_ASKED,
     empty_wanted_fields,
+    is_never_asked,
     outcomes_from_report,
     record_rescue_report,
+    resolve_never_asked,
     schedule_recovered_retries,
 )
 from amane.lineage.site_gaps import list_site_gaps
@@ -286,3 +290,112 @@ async def test_paused_rows_are_requeued_when_the_site_first_answers(repo: Reposi
     )
     await record_rescue_report(repo, off, again, 7, answered, {})
     assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1
+
+
+@pytest.mark.parametrize(
+    ("site", "costar_only", "wanted", "narrow", "never"),
+    [
+        ("surugaya", True, ("actors",), True, True),
+        ("avbase", True, ("actors",), True, False),  # 给得出完整演员表: 还会问
+        ("surugaya", False, ("actors",), True, False),  # 不只因共演缺口
+        ("surugaya", True, (NAMED_ASK,), True, False),  # 点名问的
+        ("javlibrary", True, ("actors",), True, False),  # 按需站
+        ("surugaya", True, ("actors",), False, False),  # 收窄关掉: 照旧会问
+        ("wayback_dmm", True, ("actors",), False, True),  # 存档站与收窄无关
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_rows_the_rules_would_never_ask_again_are_closed(
+    repo: Repository, site: str, costar_only: bool, wanted: tuple[str, ...], narrow: bool, never: bool
+) -> None:
+    movie = await _movie(repo)
+    outcome = RescueOutcome(site=site, status="failed", reason="network", wanted=wanted, costar_only=costar_only)
+    await repo.record_rescue_outcomes(movie.id or 0, None, [outcome], fault_threshold=99)
+    hot = _hot(costar_gap_narrow=narrow, site_config={"javlibrary": {"on_demand": True}})  # conftest 默认把按需关掉
+    assert hot.scraping.site_config[SiteName.JAVLIBRARY].on_demand is True
+    (row,) = await repo.unresolved_rescue_failures()
+    assert is_never_asked(row, hot) is never
+    assert await resolve_never_asked(repo, hot) == int(never)
+    assert len(await repo.unresolved_rescue_failures()) == int(not never)
+    if never:
+        assert await list_site_gaps(repo, None, site, routes=_ROUTES, states=["failed"]) == []
+        assert await repo.reopen_rescue_failures(NEVER_ASKED) == 1  # 结案原因记的是 never_asked
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_record_report_closes_never_asked_rows_of_that_film_only(repo: Repository) -> None:
+    old = await _movie(repo, "ABP-001")
+    new = await _movie(repo, "ABP-002")
+    for movie in (old, new):
+        await repo.record_rescue_outcomes(movie.id or 0, None, [_fail(costar_only=True)], fault_threshold=99)
+    report = [
+        {
+            "site": "surugaya",
+            "key": "surugaya",
+            "status": "skipped",
+            "reason": "costar_not_full_cast",
+            "triggers": ["costar_gap"],
+        }
+    ]
+    await record_rescue_report(repo, _hot(), new, 1, report, {"surugaya": {"actors"}})
+    assert [r.metadata_id for r in await repo.unresolved_rescue_failures()] == [old.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_site_that_just_failed_is_not_closed_as_never_asked(repo: Repository) -> None:
+    movie = await _movie(repo, "ABP-001")
+    report = [
+        {"site": "surugaya", "key": "surugaya", "status": "failed", "reason": "timeout", "triggers": ["costar_gap"]}
+    ]
+    await record_rescue_report(repo, _hot(), movie, 1, report, {"surugaya": {"actors"}})
+    (row,) = await repo.unresolved_rescue_failures()
+    assert row.costar_only
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_films_with_an_approved_costar_keep_their_rows(repo: Repository) -> None:
+    movie = await _movie(repo, "ABP-001")
+    assert movie.id is not None
+    entry = {"name": "甲", "status": "pending", "reason": "single_source", "sources": [], "groups": [], "written": {}}
+    await repo.replace_costar_records(movie.id, [entry])
+    (record,) = await repo.list_costar_records(movie.id)
+    await repo.set_costar_decision(record.id or 0, CostarStatus.ADOPTED)
+    for site in ("surugaya", "wayback_dmm"):
+        await repo.record_rescue_outcomes(movie.id, None, [_fail(site, costar_only=True)], fault_threshold=99)
+    assert await resolve_never_asked(repo, _hot()) == 0
+    assert await resolve_never_asked(repo, _hot(costar_supplement=False)) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recovery_skips_films_with_a_queued_task_for_the_same_site(repo: Repository) -> None:
+    for number in ("ABP-001", "ABP-002", "ABP-003"):
+        movie = await _movie(repo, number)
+        await repo.record_rescue_outcomes(movie.id or 0, None, [_fail(wanted=("actors",))], fault_threshold=99)
+    # 在跑的同号任务 (恢复补抓就是在这样的任务里调用的) 不算, 排着补别的站的也不算
+    await repo.create_task(TaskType.SCRAPE, {"number": "ABP-002", "only_sites": ["surugaya"]})
+    running = await repo.claim_next_task()
+    assert running is not None and running.status == TaskStatus.RUNNING
+    await repo.create_task(TaskType.SCRAPE, {"number": "abp-001", "only_sites": ["surugaya"]})
+    await repo.create_task(TaskType.SCRAPE, {"number": "ABP-003", "only_sites": ["hmv"]})
+    assert await schedule_recovered_retries(repo, _hot(), "surugaya") == 2
+    retried = {r.metadata_id: r.retries for r in await repo.unresolved_rescue_failures("surugaya")}
+    assert sorted(retried.values()) == [0, 1, 1]
+
+
+@pytest.mark.parametrize(("site", "closed"), [("surugaya", True), ("avwiki", False)])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_narrow_skip_closes_the_row_even_with_an_approved_costar(
+    repo: Repository, site: str, closed: bool
+) -> None:
+    movie = await _movie(repo, "ABP-001")
+    assert movie.id is not None
+    entry = {"name": "甲", "status": "pending", "reason": "single_source", "sources": [], "groups": [], "written": {}}
+    await repo.replace_costar_records(movie.id, [entry])
+    (record,) = await repo.list_costar_records(movie.id)
+    await repo.set_costar_decision(record.id or 0, CostarStatus.ADOPTED)
+    await repo.record_rescue_outcomes(movie.id, None, [_fail(site, costar_only=True)], fault_threshold=99)
+    report = [
+        {"site": site, "key": site, "status": "skipped", "reason": "costar_not_full_cast", "triggers": ["costar_gap"]}
+    ]
+    await record_rescue_report(repo, _hot(), movie, 1, report, {site: {"actors"}})
+    assert len(await repo.unresolved_rescue_failures()) == int(not closed)

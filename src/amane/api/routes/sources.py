@@ -5,6 +5,7 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ...app.data_usage import forget_scans  # (fork)
 from ...db.models import TaskType
 from ...enum_text import category_text  # (fork)
 from ...handlers import SourcesBackfillPayload, SourcesPagesCheckPayload
@@ -100,7 +101,7 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
             and body.ids_digest is not None
             and body.retention_days is not None
         )
-        return await purger.purge(
+        report = await purger.purge(
             retention_days=settings.retention_days,
             scope=settings.purge_scope,
             expect=PurgeExpectation(
@@ -112,6 +113,8 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
                 retention_days=body.retention_days,
             ),
         )
+        forget_scans(runtime)  # (fork) 清理前开始的占用扫描是旧大小, 之后的请求要重扫
+        return report
     except PurgeError as exc:
         logger.warning("sources purge refused", dry_run=body.dry_run, reason=str(exc))
         raise _http(exc) from exc
@@ -137,7 +140,9 @@ async def remove_duplicate_pages(body: PageDedupeExpectation, runtime: RuntimeDe
     要带预览的 ``page_fetches`` / ``ids_digest``; 对不上 409; 要删的行不满足删除前核对 503. 失败什么都不删.
     """
     try:
-        return await _purger(runtime).dedupe_pages(expect=body)
+        report = await _purger(runtime).dedupe_pages(expect=body)
+        forget_scans(runtime)  # (fork)
+        return report
     except PurgeError as exc:
         logger.warning("sources duplicate pages removal refused", reason=str(exc))
         raise _http(exc) from exc
@@ -166,7 +171,9 @@ async def restore_source_purge(purge_id: int, runtime: RuntimeDep) -> RestoreRep
     包不在了 410; 路径不合法 400; 包与记下的哈希对不上 / 读不出来 409; 已还原或已到期 409; 没有这条记录 404.
     """
     try:
-        return await _purger(runtime).restore(purge_id)
+        report = await _purger(runtime).restore(purge_id)
+        forget_scans(runtime)  # (fork)
+        return report
     except PurgeError as exc:
         logger.warning("sources purge restore refused", purge_id=purge_id, reason=str(exc))
         raise _http(exc) from exc

@@ -1,4 +1,9 @@
-import type { DataUsageItem, DataUsageLevel, DataUsageLocation } from "@/client/types.gen";
+import type {
+  DataUsageItem,
+  DataUsageLevel,
+  DataUsageLocation,
+  DataUsageResponse,
+} from "@/client/types.gen";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
 
@@ -57,4 +62,18 @@ export function groupByType(items: readonly DataUsageItem[]): UsageGroup[] {
 /** 条目此刻能否被勾选: 协议级可清, 且没有被「有任务在执行」挡住. */
 export function isSelectable(item: DataUsageItem, runningTasks: number): boolean {
   return item.clearable && !(item.needs_idle_worker === true && runningTasks > 0);
+}
+
+/** 数据目录的结果比带媒体库的那份新时: 目录部分用新的, 媒体库部分沿用上次统计的. */
+export function withLibraryResults(
+  fresh: DataUsageResponse,
+  older: DataUsageResponse,
+): DataUsageResponse {
+  const known = new Set(fresh.locations.map((where) => where.location));
+  return {
+    ...fresh,
+    libraries_included: older.libraries_included,
+    locations: [...fresh.locations, ...older.locations.filter((w) => !known.has(w.location))],
+    items: [...fresh.items, ...older.items.filter((item) => !known.has(item.location))],
+  };
 }

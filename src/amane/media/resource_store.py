@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -181,6 +181,14 @@ USER_IMPORT_OP = "user_import"
 USER_IMPORT_PREFIX = "user-import:"
 ORPHAN_MIN_AGE_SECONDS = 30 * 60
 """``resources-sr`` 里修改时间不到这么久的文件一律不当孤儿 (可能是正在跑的超分刚写出、还没登记的成品)."""
+
+
+class ResourceRef(NamedTuple):
+    """(fork) 数据管理页对账用的几列 (见 ``ResourceStore.list_refs``)."""
+
+    url: str
+    file_path: str
+    mime_type: str | None
 
 
 @dataclass(frozen=True)
@@ -1589,6 +1597,24 @@ class ResourceStore:
         async with self._session() as session:
             result = await session.exec(select(Resource))
             return list(result.all())
+
+    async def list_refs(self, page: int = 5000) -> list[ResourceRef]:
+        """(fork) 全部资源行的网址、相对路径、类型. 只取这几列并按 id 分批, 批与批之间让出事件循环."""
+        out: list[ResourceRef] = []
+        after = -1
+        while True:
+            stmt = (
+                sa_select(col(Resource.id), col(Resource.url), col(Resource.file_path), col(Resource.mime_type))
+                .where(col(Resource.id) > after)
+                .order_by(col(Resource.id))
+                .limit(page)
+            )
+            async with self._session() as session:
+                rows = (await (await session.connection()).execute(stmt)).all()
+            out.extend(ResourceRef(row[1], row[2], row[3]) for row in rows)
+            if len(rows) < page:
+                return out
+            after = int(rows[-1][0] or 0)
 
     async def rows_for(self, urls: Iterable[str]) -> dict[str, Resource]:
         """(fork) 这些网址里已经登记、且不是占位 / 坏文件的资源行."""

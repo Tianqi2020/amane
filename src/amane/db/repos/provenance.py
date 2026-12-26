@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import case, func
+from sqlalchemy import select as sa_select  # (fork)
 from sqlmodel import col, select
 
 from ..models import Metadata, ScrapeProvenance, SortOrder
@@ -130,32 +131,24 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
     ) -> ProvenanceCounts:
         """各步骤的记录数与过期数; 哪些指纹算过期由调用方判定 (``observability/provenance.py::StageJudge``),
         影片没有该步骤的记录时不计入过期."""
+        columns: list[Any] = [func.count()]
+        for stage, stale in stale_fingerprints.items():
+            fingerprint = _fingerprint_of(stage)
+            # (fork) ``count`` 只数非空, 条件不成立 (含没有记录) 的 ``case`` 给空, 空表时得 0
+            columns += [
+                func.count(fingerprint),
+                func.count(case((fingerprint.in_(list(stale)), 1))),
+                func.count(case((_code_of(stage) != current_code, 1))),
+            ]
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(Metadata))).one()
-            with_row = (await session.exec(select(func.count()).select_from(ScrapeProvenance))).one()
-            stages: dict[str, StageCounts] = {}
-            for stage, stale in stale_fingerprints.items():
-                recorded_fp = _fingerprint_of(stage)
-                recorded_code = _code_of(stage)
-                recorded = (
-                    await session.exec(
-                        select(func.count()).select_from(ScrapeProvenance).where(recorded_fp.is_not(None))
-                    )
-                ).one()
-                stale_settings = (
-                    await session.exec(
-                        select(func.count()).select_from(ScrapeProvenance).where(recorded_fp.in_(list(stale)))
-                    )
-                ).one()
-                stale_code = (
-                    await session.exec(
-                        select(func.count())
-                        .select_from(ScrapeProvenance)
-                        .where(recorded_code.is_not(None), recorded_code != current_code)
-                    )
-                ).one()
-                stages[stage] = StageCounts(recorded=recorded, stale_settings=stale_settings, stale_code=stale_code)
-        return ProvenanceCounts(total=total, without_row=total - with_row, stages=stages)
+            stmt = sa_select(*columns).select_from(ScrapeProvenance)
+            row = (await (await session.connection()).execute(stmt)).one()
+        stages = {
+            stage: StageCounts(recorded=row[i], stale_settings=row[i + 1], stale_code=row[i + 2])
+            for i, stage in zip(range(1, len(row), 3), stale_fingerprints, strict=True)
+        }
+        return ProvenanceCounts(total=total, without_row=total - row[0], stages=stages)
 
     async def list_stale_provenance(
         self,

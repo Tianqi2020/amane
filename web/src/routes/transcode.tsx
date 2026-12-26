@@ -34,6 +34,9 @@ const transcodeSearchSchema = z.object({
   show: z.enum(TRANSCODE_ORIGINAL_SHOWS).optional().catch(undefined),
   /** 替换片库: 还没换的, 或换好了还没传到 115 的. */
   view: z.enum(TRANSCODE_REPLACE_VIEWS).optional().catch(undefined),
+  /** (fork) 表头排序; 各页签的字段不同, 换页签时清掉. */
+  sort: z.string().optional().catch(undefined),
+  order: z.enum(["asc", "desc"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/transcode")({
@@ -84,6 +87,8 @@ function TranscodePage() {
               folder: undefined,
               show: undefined,
               view: undefined,
+              sort: undefined,
+              order: undefined,
               ...tabView("/transcode", next), // 那个页签自己上次的筛选
             });
         }}
