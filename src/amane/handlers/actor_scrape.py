@@ -1286,7 +1286,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             followups=[
                 *await self._followups(pushed_actor_id, final_overview),
                 # (fork) 排队太久先放一边的站 (库里旧快照照常退回): 补抓一次, 补抓任务对它不看失败冷却, 真的去刷新
-                *deferred_followups(pushed_actor_id, sorted(deferred_by_queue), found_urls),
+                # (fork) 这位被并进另一位时, 搜到的网址是并掉那个名字的页面, 不带给补抓
+                *deferred_followups(
+                    pushed_actor_id,
+                    sorted(deferred_by_queue),
+                    found_urls if pushed_actor_id == payload.actor_id else None,
+                ),
             ],
         )
 

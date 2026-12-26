@@ -4,18 +4,26 @@
 (展示名, 或不是通用名的别名) 且不是她的任何名字, 记一票; 同一部片有两个以上独立来源组 (``actor_merge.site_group``) 投给同一位、两人展示名极像, 才提. 两个方向都算 (``pair_votes``), 提待审
 (``ActorScrapeHandler._propose_cast_namesakes``)、重审 (``reviews/rejudge/facet_dedup.py``) 与规则重跑的选人 (``handlers/rule_targets.py``) 共用这一份.
 
-有票的一对, 同一部单人片有三个以上独立来源组指向同一位、又没有反证时直接合并 (``namesake_merge``), 其余记待审.
+有票的一对, 同一部单人片有三个以上独立来源组指向同一位、多过署本人名字的组、又没有反证时直接合并 (``namesake_merge``), 其余记待审.
+合并用的独立来源组 (``_group``) 在同源站之外, 互相照抄的站也只算一组. 她的单人片有任何一处署成第三个人、各站给两人分立两页达三组、
+这一对的自动合并撤销过的, 都不合.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import birthday_conflict, normalize_id, profile_evidence
-from ..aggregate.actor_identity import FILL_ONLY, SiteStatus, identity_key
+from ..aggregate.actor_identity import (
+    FILL_ONLY,
+    INDEPENDENCE_GROUPS,
+    SiteStatus,
+    identity_key,
+    source_group,
+)
 from ..aggregate.actor_merge import site_group
 from ..aggregate.name_strength import is_generic_name
 from ..aggregate.stale import current_sources
@@ -47,6 +55,7 @@ __all__ = [
 _MIN_ALIKE_LEN = 3
 _MIN_GROUPS = 2
 _MIN_MERGE_GROUPS = 3
+_SPLIT_GROUPS = 3
 
 
 @dataclass(frozen=True)
@@ -54,6 +63,8 @@ class NamesakeVote:
     number: str
     written: Mapping[str, str]
     """站 -> 它写的名字."""
+    own: frozenset[str] = field(default=frozenset())
+    """这部片单人署名写她本人名字 (含别名) 的站."""
 
 
 def alike_names(a: str, b: str) -> bool:
@@ -84,9 +95,8 @@ def lookalike_ids(names: Iterable[tuple[int, str]]) -> dict[int, set[int]]:
     return out
 
 
-def _lone_names(raw: Mapping[str, object] | None) -> dict[str, str]:
-    """站 -> 它这部片唯一列出的名字; 列了几个人的不看. 同一站不同语言的快照各看各的."""
-    out: dict[str, str] = {}
+def _lone_entries(raw: Mapping[str, object] | None) -> Iterator[tuple[str, str]]:
+    """``(站, 它这部片唯一列出的名字)``; 列了几个人的不看. 同一站不同语言的快照各看各的."""
     for source, snapshot in sorted(current_sources(raw).items()):
         site = source.split(":", 1)[0]
         entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
@@ -99,7 +109,14 @@ def _lone_names(raw: Mapping[str, object] | None) -> dict[str, str]:
             if (key := identity_key(entry["name"]))
         }
         if len(names) == 1:
-            out.setdefault(site, next(iter(names.values())))
+            yield site, next(iter(names.values()))
+
+
+def _lone_names(raw: Mapping[str, object] | None) -> dict[str, str]:
+    """站 -> 它唯一列出的名字; 一个站几份快照时取第一份."""
+    out: dict[str, str] = {}
+    for site, name in _lone_entries(raw):
+        out.setdefault(site, name)
     return out
 
 
@@ -138,7 +155,8 @@ async def namesake_votes(repo: Repository, actor: Actor) -> dict[str, list[Names
             if len({site_group(site) for site in written}) >= _MIN_GROUPS:
                 other = owners[next(iter(written.values()))]
                 assert other is not None
-                out.setdefault(other.name, []).append(NamesakeVote(number, written))
+                own = frozenset(site for site, name in _lone_entries(raw) if identity_key(name) in hers)
+                out.setdefault(other.name, []).append(NamesakeVote(number, written, own))
     return out
 
 
@@ -156,6 +174,14 @@ async def votes_between(repo: Repository, names: Sequence[str]) -> list[Namesake
     """按两个展示名查 ``pair_votes``; 不是库里的两位演员时为空."""
     actors = await repo.get_actors_by_names(list(names))
     return await pair_votes(repo, actors[0], actors[1]) if len(actors) == 2 else []
+
+
+def _group(site: str) -> str:
+    """自动合并数来源用的独立来源组: 同源站 (``site_group``) 与互相照抄的站 (``INDEPENDENCE_GROUPS``) 都只算一组."""
+    base = site.split(":", 1)[0]
+    if base in INDEPENDENCE_GROUPS or base in INDEPENDENCE_GROUPS.values():
+        return source_group(base)
+    return site_group(base)
 
 
 async def _accepted_pages(repo: Repository, actor: Actor) -> dict[str, ActorMetadata]:
@@ -188,13 +214,30 @@ async def _body_apart(repo: Repository, a: Actor, b: Actor, theirs: Mapping[str,
 
 
 async def _dmm_apart(repo: Repository, a: Actor, b: Actor) -> bool:
-    """两人都有 DMM 署名给的女优编号且不同 (口径同 ``actor_dup``: 只认 DMM 自己的编号)."""
+    """两人都有影片署名给的 DMM 女优编号 (``dmm`` 与 ``r18dev`` 是同一套) 且没有一个相同."""
     assert a.id is not None and b.id is not None
-    first, second = [
-        {v for raw in (await repo.get_actor_site_ids(i)).get("dmm", ()) if (v := normalize_id("dmm", raw))}
-        for i in (a.id, b.id)
-    ]
-    return bool(first and second and first != second)
+    found: list[set[str]] = []
+    for actor_id in (a.id, b.id):
+        ids = await repo.get_actor_site_ids(actor_id)
+        found.append({v for site in ("dmm", "r18dev") for raw in ids.get(site, ()) if (v := normalize_id("dmm", raw))})
+    first, second = found
+    return bool(first and second and not first & second)
+
+
+async def _credited_elsewhere(repo: Repository, lone: Actor, other: Actor) -> bool:
+    """``lone`` 的任一部单人片里, 有来源单人署名指向库里这两位以外的演员 (名字像不像、几个来源都算)."""
+    assert lone.id is not None and other.id is not None
+    hers = {identity_key(n) for n in (lone.name, *await repo.get_actor_aliases(lone.id))}
+    names = {
+        name
+        for _, raw in await repo.get_actor_only_film_raws(lone.id)
+        for _, name in _lone_entries(raw)
+        if identity_key(name) not in hers
+    }
+    for name in sorted(names):
+        if any(a.id not in (lone.id, other.id) for a in await repo.find_actors_like_name(name)):
+            return True
+    return False
 
 
 async def _against(
@@ -211,6 +254,8 @@ async def _against(
         or any(ActorField.ALIASES in locked_fields_of(a) for a in (lone, other))
         or await repo.facet_name_pinned(FacetKind.ACTOR, lone.name)
         or updater.is_declined(names, await repo.list_facet_dedup_declined(FacetKind.ACTOR))
+        or await repo.facet_merge_undone(FacetKind.ACTOR, names)
+        or await _credited_elsewhere(repo, lone, other)
         or await updater.has_no_films(names)
         or birthday_conflict(lone.birthday, other.birthday)
         or await _dmm_apart(repo, lone, other)
@@ -218,26 +263,28 @@ async def _against(
     ):
         return True
     mine, others = [{fold_number(n) for n in await repo.get_actor_film_numbers(i)} for i in (lone.id, other.id)]
-    # ``settled`` 说的「各站各有两人各自的页面」不算反证: 写错的名字在站上本来就会另立一页
-    return bool(mine & others) or bool((await updater.pair_check(lone.id, other.id)).hard)
+    if mine & others:
+        return True
+    check = await updater.pair_check(lone.id, other.id)
+    # 写错的名字在站上本来就会另立一页, 不到 ``_SPLIT_GROUPS`` 组分立时不算反证 (``settled`` 的推断也不看)
+    return bool(check.hard) or len({_group(site) for site in check.second.apart_sites}) >= _SPLIT_GROUPS
 
 
 async def merge_basis(repo: Repository, updater: StageNameUpdater, lone: Actor, other: Actor) -> str | None:
     """``lone`` 的单人片别的来源写成 ``other``, 够不够直接把 ``lone`` 并进 ``other``: 够时返回依据, 否则 ``None``.
 
-    同一部单人片有三个以上独立来源组指向 ``other`` (单人署名写成这一位的站, 加上这一位采信着、作品表列着这部片的资料页),
-    ``lone`` 的单人片只指向这一位, 且没有反证 (``_against``)."""
-    votes = await namesake_votes(repo, lone)
-    if list(votes) != [other.name]:
+    同一部单人片有三个以上独立来源组 (``_group``) 指向 ``other`` (单人署名写成这一位的站, 加上这一位采信着、作品表列着这部片的
+    资料页), 且多过单人署名写 ``lone`` 本人名字的组; ``lone`` 的单人片没有一处署成第三个人, 且没有反证 (``_against``)."""
+    if not (films := (await namesake_votes(repo, lone)).get(other.name)):
         return None
     theirs = await _accepted_pages(repo, other)
-    for film in votes[other.name]:
+    for film in films:
         number = fold_number(film.number)
         listing = sorted(
             site for site, page in theirs.items() if number in {fold_number(n) for n in page.film_numbers if n}
         )
-        groups = {site_group(site) for site in (*film.written, *listing)}
-        if len(groups) >= _MIN_MERGE_GROUPS:
+        groups = {_group(site) for site in (*film.written, *listing)}
+        if len(groups) >= _MIN_MERGE_GROUPS and len(groups) > len({_group(site) for site in film.own}):
             break
     else:
         return None
