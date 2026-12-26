@@ -123,7 +123,9 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
             if exc.http_status == 429:  # 限速: 门冷却 (取 Retry-After, 没有就 COOLDOWN_DEFAULT, 封顶 COOLDOWN_MAX)
                 router = getattr(client.web_client, "exit_router", None)
                 left = router.rest_left(host) if isinstance(router, ExitRouter) else None  # (fork)
-                if left is None:
+                if isinstance(router, ExitRouter) and router.halted_for(host) > 0:
+                    pass  # (fork) 整站暂停由路由记着, 门不另外冷却
+                elif left is None:
                     retry_after = exc.failure.retry_after if exc.failure else None
                     gate.cool_down(min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX))
                 elif left > 0:  # (fork) 全部 IP 都不能用: 门停到最早恢复的一个, 不另外计时

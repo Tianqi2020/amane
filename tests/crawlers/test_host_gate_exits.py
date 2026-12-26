@@ -6,6 +6,7 @@ import asyncio
 import itertools
 import time
 from collections import defaultdict
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -186,8 +187,11 @@ async def test_wiki_runs_one_request_per_ip_at_its_own_interval(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_wiki_gate_rests_only_when_every_ip_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
-    client, _router, site = _wiki_rig(monkeypatch)
+@pytest.mark.parametrize("pause_all", [True, False], ids=["整站暂停", "只冷却门"])
+async def test_wiki_gate_rests_only_when_every_ip_is_limited(monkeypatch: pytest.MonkeyPatch, pause_all: bool) -> None:
+    limits = replace(proxy_pool.HOST_LIMITS[WIKI], pause_all=pause_all)
+    monkeypatch.setitem(proxy_pool.HOST_LIMITS, WIKI, limits)
+    client, router, site = _wiki_rig(monkeypatch)
     gate = host_gate.gate_for(client, WIKI)
     site.statuses = {None: 429}
     await _wiki_fetch(client, 1)
@@ -195,4 +199,7 @@ async def test_wiki_gate_rests_only_when_every_ip_is_limited(monkeypatch: pytest
     site.statuses = {None: 429, JP1: 429}
     with pytest.raises(RequestError):
         await _wiki_fetch(client, 2)
-    assert 800 < gate.cooldown_remaining() <= 900
+    if pause_all:  # 整站暂停由路由记着, 门不另外冷却
+        assert gate.cooldown_remaining() == 0 and 800 < router.health.paused_in(WIKI) <= 900
+    else:
+        assert 800 < gate.cooldown_remaining() <= 900

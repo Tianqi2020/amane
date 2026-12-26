@@ -159,6 +159,7 @@ class ExitHealth:
         self._refused_all: dict[str, float] = {}  # (fork) host → 核对发现两个出口都被拒的时刻
         self._pauses: dict[str, _Streak] = {}  # host → 整站暂停, 与出口无关
         self._paused_sites: dict[str, tuple[str, ...]] = {}  # host → 因此不能请求的来源
+        self._limited: dict[str, dict[str, float]] = {}  # (fork) host → 出口组 → 最近一次 429 / 人机验证
         self._specs: dict[str, ExitSpec] = {}
         self._notes: dict[str, str] = {}
         self._extras: dict[str, Any] = {}
@@ -209,6 +210,18 @@ class ExitHealth:
         entry.count += 1
         entry.until = now + seconds
         return seconds
+
+    def note_limited(self, group: str, host: str) -> int:
+        """(fork) 记下出口组在 host 上收到 429 或人机验证, 返回 ``SEVERAL_IPS_WINDOW`` 内这样的出口组数."""
+        now = self.clock()
+        seen = {g: at for g, at in self._limited.get(host, {}).items() if now - at <= SEVERAL_IPS_WINDOW}
+        seen[group] = now
+        self._limited[host] = seen
+        return len(seen)
+
+    def forget_limited(self, host: str) -> None:
+        """(fork) 整站暂停后重新计数: 暂停结束时一个出口受限不该立刻又停."""
+        self._limited.pop(host, None)
 
     def paused_in(self, host: str) -> float:
         """host 还要整站暂停多少秒; 0 = 没有暂停."""
@@ -420,10 +433,36 @@ def _cooling_error(host: str, wait: float, *, down: bool) -> ExitsUnavailable:
     return ExitsUnavailable(url, failure)
 
 
-EXIT_PACED_HOSTS: Mapping[str, float] = {"www.minnano-av.com": 6.0, "seesaawiki.jp": 5.0}
+@dataclass(frozen=True, slots=True)
+class HostLimits:
+    """(fork) 一个主机上叠加的几层限速 (依据见 ``docs/dev/proxy-pool.md``「限速的层次」). 账号与 API key 的限额不在这里: 那些站不分 IP."""
+
+    interval: float
+    """同一个 IP 相邻两次发出请求的最小间隔 (秒)."""
+    sources: tuple[str, ...]
+    """请求这个主机的来源, 整站暂停时一起停."""
+    single_flight: bool = False
+    """按出口各算时, 每个 IP 同时在途最多一个请求."""
+    total_multiple: float | None = None
+    """使用 Surfshark 节点时, 整站合计最多是单个 IP 的几倍 (与设置的 ``total_multiple`` 取小); ``None`` = 只看设置."""
+    pause_all: bool = False
+    """``SEVERAL_IPS_WINDOW`` 内有 ``SEVERAL_IPS`` 个出口组收到 429 或人机验证时整站暂停."""
+
+
+HOST_LIMITS: Mapping[str, HostLimits] = {
+    "www.minnano-av.com": HostLimits(6.0, ("minnano", "minnano_film"), total_multiple=4.0, pause_all=True),
+    "seesaawiki.jp": HostLimits(
+        5.0, ("sougouwiki", "sougouwiki_film", "avwiki_perfect"), single_flight=True, pause_all=True
+    ),
+}
+"""(fork) 主机 → 限速层次. 没有登记的主机只按站点设置限速."""
+SEVERAL_IPS = 2
+SEVERAL_IPS_WINDOW = 600.0
+
+EXIT_PACED_HOSTS: Mapping[str, float] = {host: limits.interval for host, limits in HOST_LIMITS.items()}
 """(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
 各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
-EXIT_SINGLE_FLIGHT_HOSTS = frozenset({"seesaawiki.jp"})
+EXIT_SINGLE_FLIGHT_HOSTS = frozenset(host for host, limits in HOST_LIMITS.items() if limits.single_flight)
 """(fork) 按出口各算时, 每个 IP 同时在途最多一个请求的主机."""
 DIRECT_AND_DEFAULT_SITES: Mapping[str, tuple[str, ...]] = {
     "seesaawiki.jp": ("sougouwiki", "sougouwiki_film", "avwiki_perfect")
@@ -457,6 +496,8 @@ class ExitLease:
         """(fork) ``accused`` 被拒那次用的指纹."""
         self.exonerated = False
         """(fork) 本次请求核对过且两个出口都被拒: 之后的 403 / 406 不算在出口头上."""
+        self.halted = False
+        """(fork) 本次失败使整站暂停 (或收到应答时已在暂停): 不换出口."""
         self._released = False
 
     @property
@@ -527,7 +568,35 @@ class ExitLease:
           或回了 404 / 410, 原出口按 ``BLOCK_LADDER`` 暂停; 也回 403 / 406 则与出口无关, ``RECHECK_QUIET_S`` 内不再核对, 这个请求之后的
           403 / 406 也不计数; 其他结果、或两次指纹不同, 不下结论.
         - 其余 (5xx / 404 / 解析错误) 是站点的事, 不归咎出口.
+        - (fork) ``HOST_LIMITS`` 里标了 ``pause_all`` 的主机: 几个出口组接连收到 429 或人机验证时整站暂停, 不换出口.
         """
+        switch = self._judge(
+            status=status,
+            error=error,
+            retry_after=retry_after,
+            owns_429=owns_429,
+            challenged=challenged,
+            fingerprint_trial=fingerprint_trial,
+        )
+        return not self._site_limited(status, retry_after, challenged) and switch
+
+    def _site_limited(self, status: int | None, retry_after: float | None, challenged: bool) -> bool:
+        """(fork) 记一次 429 / 人机验证, 返回整站是否因此 (或已经) 暂停. 账号站、粘性计划与钉住出口的请求不算."""
+        if (status == 429 or challenged) and not (self.pinned or self.plan.sticky or self.plan.accounts):
+            self.halted = self.router.note_limited(self, retry_after)
+        return self.halted
+
+    def _judge(
+        self,
+        *,
+        status: int | None,
+        error: BaseException | None,
+        retry_after: float | None,
+        owns_429: bool,
+        challenged: bool,
+        fingerprint_trial: bool,
+    ) -> bool:
+        """(fork) 这个出口自己的冷却与暂停, 返回值同 ``failed`` (整站暂停另算)."""
         router = self.router
         if self.plan.accounts:
             self._account_failed(status, error, retry_after, challenged, fingerprint_trial)
@@ -743,6 +812,40 @@ class ExitRouter:
         """(fork) ``host`` 上出口被拒时是否换出口核对."""
         return True
 
+    def note_limited(self, lease: ExitLease, retry_after: float | None) -> bool:
+        """(fork) ``lease`` 收到 429 或人机验证. 标了 ``pause_all`` 的主机上几个 IP 接连如此就整站暂停; 返回整站是否在暂停."""
+        host = lease.host
+        limits = HOST_LIMITS.get(host)
+        if limits is None or not limits.pause_all:
+            return False
+        if self.health.paused_in(host) > 0:
+            return True
+        if self.health.note_limited(lease.spec.group, host) < SEVERAL_IPS:
+            return False
+        self.health.forget_limited(host)
+        self._pause_limited(host, limits, retry_after, lease.name)
+        return True
+
+    def _pause_limited(self, host: str, limits: HostLimits, retry_after: float | None, exit_name: str) -> None:
+        seconds = self.health.pause_host(host, retry_after, limits.sources)
+        logger.warning(
+            "site paused",
+            hosts=[host],
+            sources=list(limits.sources),
+            pause_s=round(seconds),
+            exit=exit_name,
+            reason="several_ips_limited",
+        )
+
+    def halted_for(self, host: str | None) -> float:
+        """(fork) ``pause_all`` 的主机还要整站暂停多少秒; 别的主机与没有暂停时为 0."""
+        limits = HOST_LIMITS.get(host) if host else None
+        return self.health.paused_in(host) if host and limits is not None and limits.pause_all else 0.0
+
+    def halted(self, source: str) -> bool:
+        """(fork) ``source`` 请求的主机 (``pause_all`` 的) 正在整站暂停."""
+        return any(source in limits.sources and self.halted_for(host) > 0 for host, limits in HOST_LIMITS.items())
+
     def rests_each_ip(self, host: str) -> bool:
         """``host`` 被限速后, 各个 IP 的休息与整站暂停是否都由路由安排 (使用 Surfshark 节点的网站). 是则主机门不再另外冷却."""
         return False
@@ -856,24 +959,24 @@ class ExitRouter:
         if (
             ready and host in EXIT_PACED_HOSTS and plan.scope == "exit"
         ):  # 先选这个主机上最早轮到的 IP, 别的站占着哪个出口不影响; (fork) 单在途主机先避开正有请求的 IP
-            return (
-                min(
-                    ready,
-                    key=lambda s: (
-                        self._host_busy.get((host, s.group), 0),
-                        self._exit_limiter(plan, host, s).ready_in(),
-                        self._load(s),
-                    ),
-                ),
-                0.0,
-                False,
-            )
+            return self._earliest(plan, host, ready), 0.0, False
         if ready:
             return min(ready, key=self._load), 0.0, False
         considered = candidates or list(plan.exits)
         wait = min(self.health.available_in(spec, host) for spec in considered)
         down = not usable
         return None, wait, down
+
+    def _earliest(self, plan: SitePlan, host: str, specs: list[ExitSpec]) -> ExitSpec:
+        """(fork) ``specs`` 里在 ``host`` 上最早轮到的 IP."""
+        return min(
+            specs,
+            key=lambda s: (
+                self._host_busy.get((host, s.group), 0),
+                self._exit_limiter(plan, host, s).ready_in(),
+                self._load(s),
+            ),
+        )
 
     def _load(self, spec: ExitSpec) -> tuple[int, float]:
         use = self._use.get(spec.key)
@@ -1012,7 +1115,7 @@ class ExitRouter:
             if not named:
                 continue
             if not cfg.proxy_exits:
-                if network.default_exits and _takes_default_exits(site, cfg.use_proxy, cfg.proxy, cfg.cookie):
+                if network.default_exits and _takes_default_exits(site, cfg):
                     defaulted[site] = keys
                 else:
                     reserved.update(keys)
@@ -1088,10 +1191,11 @@ def _site_keys(
     return list(dict.fromkeys(keys))
 
 
-def _takes_default_exits(site: str, use_proxy: bool, proxy: str | None, cookie: Mapping[str, object]) -> bool:
+def _takes_default_exits(site: str, cfg: SiteConfig) -> bool:
     """(fork) 站点没配自己的出口时, 是否改走 ``network.default_exits``: 只限原本走全局代理 (``use_proxy`` 开、没填专用代理)、
-    没配 cookie (登录态可能绑 IP) 的无账号站. 账号站 (javdb / javlibrary) 永远不用默认出口."""
-    return site not in _ACCOUNT_SITES and use_proxy and not proxy and not cookie
+    没配 cookie (登录态可能绑 IP) 和 API key (限额按账号算, 换 IP 不会多) 的无账号站. 账号站 (javdb / javlibrary) 永远不用默认出口."""
+    keyed = (cfg.api_token or "").strip() or (cfg.api_user or "").strip()
+    return site not in _ACCOUNT_SITES and cfg.use_proxy and not cfg.proxy and not cfg.cookie and not keyed
 
 
 def _merge_direct_and_default(

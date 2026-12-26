@@ -2153,7 +2153,8 @@
           "$": {
             "options": {
               "av_league": "AV-LEAGUE",
-              "archive": "网页存档 (archive.org)"
+              "archive": "网页存档 (archive.org)",
+              "minnano": "みんなのAV"
             }
           }
         },
@@ -2163,7 +2164,7 @@
         },
         "total_multiple": {
           "label": "整站合计上限 (倍)",
-          "description": "一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内; 每个 IP 自己的频率不变"
+          "description": "一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内; 每个 IP 自己的频率不变. 有些网站的上限更低 (みんなのAV 最多 4 倍)"
         },
         "max_barred": {
           "label": "一天最多换掉几个被拦的节点",
@@ -2189,7 +2190,7 @@
       },
       "default_exits": {
         "label": "无账号站默认出口",
-        "description": "站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填站点代理)、没配 cookie 时, 改走这里的出口: 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口, 出口多就快. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用"
+        "description": "站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填站点代理)、没配 cookie 和 API key 时, 改走这里的出口: 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口, 出口多就快. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用"
       },
       "rate_header_adapt": {
         "label": "按站点响应头自适应限速",

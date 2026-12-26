@@ -115,6 +115,7 @@ from ..media.placeholders import size_policy_from_config
 from ..media.rejections import retry_scope  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason, SourceError
+from ..net.proxy_pool import ExitRouter  # (fork)
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
@@ -2112,6 +2113,13 @@ class QueueLimit:
     found_urls: dict[str, str] = field(default_factory=dict)
 
 
+def _site_halted(crawler: object, site: SiteName) -> bool:
+    """(fork) 这个来源的主机正在整站暂停 (``proxy_pool.HOST_LIMITS`` 的 ``pause_all``)."""
+    web = getattr(getattr(crawler, "client", None), "web_client", None)
+    router = getattr(web, "exit_router", None)
+    return isinstance(router, ExitRouter) and router.halted(str(site))
+
+
 async def _fetch_site(
     site: SiteName,
     crawler: ActorFetcher | None,
@@ -2249,7 +2257,11 @@ async def _fetch_site(
                     return await fetch_with_queue_cap(_lookup_names, queue.clock, queue.cap)
                 return await _lookup_names()
         except SourceError as exc:
-            if exc.detail == BROWSER_PAUSED_DETAIL:  # (fork) 来源被失败暂停 = 没发请求: 第一层不记尝试 (同影片)
+            # (fork) 来源被失败暂停 = 没发请求: 第一层不记尝试 (同影片). 几个 IP 接连被限而整站暂停的来源同样处理 (引起暂停的
+            # 那个请求也算), 任务留到暂停结束
+            if exc.detail == BROWSER_PAUSED_DETAIL or (
+                exc.reason not in _LOOKUP_MISS_REASONS and _site_halted(crawler, site)
+            ):
                 skipped.append(True)
                 if (paused := _PAUSED_SITES.get()) is not None:
                     paused.add(str(site))

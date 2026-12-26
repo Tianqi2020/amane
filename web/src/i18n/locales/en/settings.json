@@ -2153,7 +2153,8 @@
           "$": {
             "options": {
               "av_league": "AV-LEAGUE",
-              "archive": "Web archive (archive.org)"
+              "archive": "Web archive (archive.org)",
+              "minnano": "みんなのAV"
             }
           }
         },
@@ -2163,7 +2164,7 @@
         },
         "total_multiple": {
           "label": "Site total limit (times)",
-          "description": "The highest total request rate for one site, as a multiple of a single IP's rate, with the usual route included; each IP keeps its own rate"
+          "description": "The highest total request rate for one site, as a multiple of a single IP's rate, with the usual route included; each IP keeps its own rate. Some sites have a lower limit (みんなのAV: 4 times at most)"
         },
         "max_barred": {
           "label": "Blocked nodes to replace per day",
@@ -2189,7 +2190,7 @@
       },
       "default_exits": {
         "label": "Default exits for sites without an account",
-        "description": "A site that has no exits of its own, would use the global proxy (Use proxy on, no site proxy) and has no cookie uses these exits instead: each exit (public IP) gets its own copy of the site's rate limit and each request goes to the exit that frees up first, so more exits means faster. javdb / javlibrary are not affected. Sites that need a Japanese IP (DMM etc.) also go through here, so only list exits in the same region as the global proxy. Empty = off"
+        "description": "A site that has no exits of its own, would use the global proxy (Use proxy on, no site proxy) and has no cookie or API key uses these exits instead: each exit (public IP) gets its own copy of the site's rate limit and each request goes to the exit that frees up first, so more exits means faster. javdb / javlibrary are not affected. Sites that need a Japanese IP (DMM etc.) also go through here, so only list exits in the same region as the global proxy. Empty = off"
       },
       "rate_header_adapt": {
         "label": "Adapt to site rate-limit headers",

@@ -6,12 +6,14 @@ import asyncio
 import contextlib
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from curl_cffi import CurlError
 from pydantic import ValidationError
+from structlog.testing import capture_logs
 
 from amane.app.runtime import unavailable_sites_of
 from amane.concurrency.priority import bind_task_priority
@@ -21,7 +23,7 @@ from amane.crawlers.actor.sites import av_league
 from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler
 from amane.crawlers.archive import find_snapshot, find_snapshots_cdx
 from amane.crawlers.http import HttpClient
-from amane.net import surfshark_line
+from amane.net import proxy_pool, surfshark_line
 from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters, SpacedLimiter, WebClient, site_proxy_overrides
@@ -51,7 +53,15 @@ from tests.net.test_http import _StubResponse, _StubSession
 HOST = "www.av-league.com"
 URL = f"https://{HOST}/actress/1.html"
 ARCHIVE_URLS = ["https://archive.org/wayback/available", "https://web.archive.org/web"]
-SITE_URLS = {"av_league": [f"https://{HOST}"], "wayback_dmm": ARCHIVE_URLS, "wayback_official": ARCHIVE_URLS}
+MINNANO = "www.minnano-av.com"
+MINNANO_URL = f"https://{MINNANO}/actress1.html"
+SITE_URLS = {
+    "av_league": [f"https://{HOST}"],
+    "wayback_dmm": ARCHIVE_URLS,
+    "wayback_official": ARCHIVE_URLS,
+    "minnano": [f"https://{MINNANO}"],
+    "minnano_film": [f"https://{MINNANO}"],
+}
 GLOBAL = "http://global.exit.test:9"
 AA, BB, CC = (FakeMihomo.url(code) for code in ("aa-one", "bb-two", "cc-tri"))
 CHALLENGE = {"cf-mitigated": "challenge"}
@@ -734,3 +744,92 @@ def test_pause_gets_longer_when_repeated_and_resets_after_a_while() -> None:
     clock.now += PAUSE_LADDER[0] + 1
     assert health.pause_host(HOST, 1e9) == 3600  # 站点给的时间也封顶
     assert health.paused_in("other.example.test") == 0
+
+
+def _minnano(rig: Rig, **surfshark: Any) -> HotSettings:
+    return rig.hot(surfshark={"sites": ["minnano"], **surfshark})
+
+
+def _fast_minnano(monkeypatch: pytest.MonkeyPatch) -> None:
+    """每个 IP 的间隔缩到可以忽略, 免得按出口的限速桶真的等."""
+    limits = proxy_pool.HOST_LIMITS[MINNANO]
+    monkeypatch.setitem(proxy_pool.HOST_LIMITS, MINNANO, replace(limits, interval=0.001))
+    monkeypatch.setitem(proxy_pool.EXIT_PACED_HOSTS, MINNANO, 0.001)
+
+
+@pytest.mark.parametrize(("multiple", "times"), [(2.0, 2), (3.0, 3), (10.0, 4)])
+def test_minnano_total_rate_is_capped_by_its_own_limit(rig: Rig, multiple: float, times: int) -> None:
+    router = rig.router(_minnano(rig, total_multiple=multiple))
+    assert isinstance(router, NodeExitRouter)
+    found = router.node_hosts[MINNANO]
+    assert isinstance(found.total, SpacedLimiter)
+    assert found.total.base_interval == pytest.approx(6 / times)  # 站点设置的频率更快时按 6 秒算
+    assert found.max_lanes == times
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("site", "host", "lanes"), [("minnano", MINNANO, 4), ("av_league", HOST, 9)])
+async def test_lanes_and_per_ip_interval(rig: Rig, site: str, host: str, lanes: int) -> None:
+    hot = rig.hot(surfshark={"sites": [site], "node_count": 8, "total_multiple": 10})
+    client = await rig.client(ByProxy(), hot, site=site)
+    router = client.exit_router
+    assert router is not None and router.lanes(host) == lanes
+    lease = await router.begin(host)
+    assert lease is not None
+    limiter = router.limiter(lease)
+    assert isinstance(limiter, SpacedLimiter)
+    if site == "minnano":  # 原线路与节点一样, 每个 IP 6 秒
+        assert limiter.base_interval == pytest.approx(6)
+    lease.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "pause"),
+    [
+        pytest.param(_StubResponse(status=429, headers={"Retry-After": "900"}), 900, id="429"),
+        pytest.param(_StubResponse(status=403, headers=CHALLENGE), PAUSE_LADDER[0], id="人机验证"),
+    ],
+)
+async def test_minnano_pauses_when_two_ips_are_limited(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, reply: _StubResponse, pause: float
+) -> None:
+    _fast_minnano(monkeypatch)
+    session = ByProxy({url: [reply] * 30 for url in (GLOBAL, AA, BB)})
+    client = await rig.client(session, _minnano(rig), site="minnano")
+    with capture_logs() as logs:
+        for _ in range(4):
+            with contextlib.suppress(RequestError):
+                await client.request("GET", MINNANO_URL)
+            if rig.health.paused_hosts():
+                break
+    assert rig.health.paused_hosts() == {MINNANO: pause}
+    assert rig.health.paused_sites() == {"minnano", "minnano_film"}
+    assert [row["reason"] for row in logs if row["event"] == "site paused"] == ["several_ips_limited"]
+    assert len(set(session.proxies)) == 2
+    sent = len(session.calls)
+    with pytest.raises(ExitsUnavailable):
+        await client.request("GET", MINNANO_URL)
+    assert len(session.calls) == sent
+    rig.clock.now += SWAP_S + 1  # 暂停期间不为它换节点
+    await asyncio.sleep(0.02)
+    assert len(rig.mihomo.opened) == 1
+    rig.clock.now += pause
+    session.replies.clear()
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while True:  # 换节点时节点暂时不分配
+            with contextlib.suppress(RequestError):
+                if (await client.request("GET", MINNANO_URL)).status_code == 200:
+                    break
+            await asyncio.sleep(0.001)
+
+
+@pytest.mark.asyncio
+async def test_minnano_plain_403_is_not_a_site_limit(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast_minnano(monkeypatch)
+    session = ByProxy({url: [_StubResponse(status=403)] * 9 for url in (GLOBAL, AA, BB)})
+    client = await rig.client(session, _minnano(rig), site="minnano")
+    for _ in range(2):
+        with contextlib.suppress(RequestError):
+            await client.request("GET", MINNANO_URL, rotate_on_block=False)
+    assert rig.health.paused_hosts() == {}

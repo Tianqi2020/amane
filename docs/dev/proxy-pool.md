@@ -7,10 +7,27 @@
 - `network.proxy_exits: dict[名字, ProxyExit]`: `url` (带协议; 含密码, 按 `x-secret-bound-to` 随地址绑定, 改地址要走 rebind 确认)、`region` (`jp` / `other` / `unknown`)、`enabled`、`max_concurrency` (默认 8, 全部站点合计)、`egress_group` (公网 IP 相同的出口填同一组名: 冷却与限速合并计算; 留空 = 名字加地址摘要, 即各自独立, 改了地址就是另一个出口). 名字限小写字母 / 数字 / `_` / `-`, `direct` 与 `global` 保留. 名字校验、账号站校验与 wayback 默认值的补缺在 `config/proxy_exits.py`, `ProxyExit` 本身在 `config/manager.py` (要继承 `SettingsModel`).
 - 站点 `SiteConfig` 新增四个字段 (放在类末尾): `proxy_exits` (有序出口列表, 元素可写池里的名字、`direct`、`global`、`@pool`=池里全部可用出口; 留空 = 沿用 `use_proxy` / `proxy`)、`rate_limit_scope` (`site` / `exit`, `exit` = 每个出口各按站点限速算一份)、`sticky_exit`、`exit_region` (`any` / `jp` / `non_jp`; `direct` 与 `global` 地区未知, 选了 jp / non_jp 就不参与). 后三项在设置页只有该站配了 `proxy_exits` 时才显示 (`x-visible-when` 的 `non_empty` 写法).
 - 账号站 (`config/proxy_exits.py::SITES_WITHOUT_EXIT_SCOPE`: `javdb` / `javlibrary`, 以及按 API key 限次的 stash-box 两站 `javstash` / `stashdb`): 构建时强制 `rate_limit_scope=site` 与 `sticky_exit=true` (登录态与按账号限速); 配置校验也拒绝 `exit`. **一个账号固定一个出口**: `proxy_exits` 展开后多于一个时只用第一个 (`@pool` 即池里第一个, 记 warning `proxy exit account site single`), 出口断了只等或跳过, 不换 IP; 设置页的出口选择器对它们只能选一个、不提供「池里全部」(`x-single-keys`). 不报配置错误, 免得旧设置启动不了.
-- `network.default_exits` (无账号站默认出口, 写法同站点的 `proxy_exits`, 默认空 = 不启用): 站点**没配自己的出口、原本走全局代理 (`use_proxy` 开、没填 `proxy`)、没配 cookie**, 且不是账号站时, 改走这些出口, `rate_limit_scope=exit`、非粘性 (每个出口各一份站点限速, 请求交给在途最少的出口). 站点的 `exit_region` 照样过滤. 一个 host 只要被不适用的站点用到 (配了 cookie / 专用代理 / 直连 / 自己的出口 / 账号站), 就不给它加默认出口, 免得带 cookie 的请求换了 IP. 要日本 IP 的站 (DMM 等) 也会走默认出口, 只填与全局代理同地区的出口.
+- `network.default_exits` (无账号站默认出口, 写法同站点的 `proxy_exits`, 默认空 = 不启用): 站点**没配自己的出口、原本走全局代理 (`use_proxy` 开、没填 `proxy`)、没配 cookie、没填 `api_token` / `api_user`** (限额按账号算, 换 IP 不会多), 且不是账号站时, 改走这些出口, `rate_limit_scope=exit`、非粘性 (每个出口各一份站点限速, 请求交给在途最少的出口). 站点的 `exit_region` 照样过滤. 一个 host 只要被不适用的站点用到 (配了 cookie / API key / 专用代理 / 直连 / 自己的出口 / 账号站), 就不给它加默认出口, 免得带 cookie 的请求换了 IP. 要日本 IP 的站 (DMM 等) 也会走默认出口, 只填与全局代理同地区的出口.
 - **seesaawiki.jp 走直连加默认出口** (`proxy_pool.DIRECT_AND_DEFAULT_SITES`: `sougouwiki` / `sougouwiki_film` / `avwiki_perfect` 共用这个主机): 设了 `network.default_exits`, 且这三个站都没配自己的出口、专用代理、cookie 时, 主机的出口是直连 (排第一) 加默认出口, `rate_limit_scope=exit`、非粘性, 不看各站的 `use_proxy`. 站点限定了 `exit_region` 时出口要同时符合. 过滤后除直连外没有出口、或别的不适用默认出口的站也用这个主机时, 按上一条处理. 用户自己给三站之一配了多个出口、按出口限速 (`rate_limit_scope=exit`) 且不固定出口时, 这个主机同样按 IP 并行. 名单同步的 NHpedia 固定走直连 ([performer-flag.md](performer-flag.md)).
 - `wayback_dmm` / `wayback_official` / `wayback_mgstage` 默认 `proxy_exits=["direct", "@pool"]`、`rate_limit_scope="exit"`: 多一个不经代理的独立 IP. **池里没有任何启用的出口时不建路由 (`from_config` 返回 `None`), 全部走旧路径**, 即不配置 `proxy_exits` 时行为与旧版完全一致.
 - 浏览器渲染与 solver 不走出口池, 仍按 `network.proxy` / 站点 `proxy`; 配了多个账号的站例外, 走主账号现在的出口.
+
+## 限速的层次
+
+一个站可能同时受几层限制, 请求要同时满足每一层, 实际频率取最紧的那层. 按 IP 限速的站多几个 IP 能变快, 按账号或 API key 限额的站换 IP 不会多.
+
+| 类别 | 账号 / 密钥 | 每个 IP | 整站合计 | 依据 |
+| --- | --- | --- | --- | --- |
+| 账号站 (`javdb` / `javlibrary`) | 按账号: 一个账号一个固定出口、一份限速与请求预算 (见「多账号」) | 随账号的出口 | 未核实 | 登录态绑定 IP |
+| stash-box (`javstash` / `stashdb`) | 按 API key, 每分钟 60 次 | 不分 | 就是密钥那一份 | 站点公布的限额 |
+| 填了 `api_token` / `api_user` 的其他站 | 按账号: 走全局代理一个出口、整站一份限速 | 不分 | 就是站点限速那一份 | 限额数值未核实 |
+| `www.minnano-av.com` (`minnano` / `minnano_film`) | 无 | 间隔至少 6 秒 | 不用节点: 各默认出口各算; 用节点: 最多单个 IP 的 4 倍 (与设置 `total_multiple` 取小, 不低于原线路出口数) | 一个 IP 约 6 秒一次、一天约 3,200 次没有被拦; 两个出口同时出过一次人机验证. 整站是否另有合计上限未核实, 4 倍是本项目取的值 |
+| `seesaawiki.jp` (`sougouwiki` / `sougouwiki_film` / `avwiki_perfect`) | 无 | 间隔至少 5 秒, 同时最多 1 个 | 直连加默认出口各算; 拦机房 IP, 不用节点 | 一个 IP 5 秒一次、一天约 5,400 次没有被拦. 整站合计上限未核实 |
+| 其他没有账号的站 | 无 | 站点限速 (配了多个出口时每个出口一份) | 使用节点时最多单个 IP 的 `total_multiple` 倍; 其余没有单独的合计 | 站点各自的设置 |
+
+- 按主机的层次写在 `net/proxy_pool.py::HOST_LIMITS` (`HostLimits`): 每个 IP 的最小间隔、是否单在途、节点合计倍数、几个 IP 接连受限时是否整站停、有哪些来源. `EXIT_PACED_HOSTS` 与 `EXIT_SINGLE_FLIGHT_HOSTS` 由它得出. 没有登记的主机只按站点设置.
+- **几个 IP 接连受限就整站停** (`pause_all` 的主机, 有没有节点都一样): 10 分钟内 2 个及以上出口组收到 429 或人机验证 (普通 403 不算, 另有换出口核对; 同一出口组多次只算一个), 视为整站限速: `ExitHealth.pause_host` (有 `Retry-After` 用它, 否则走 `PAUSE_LADDER`), 这一次不换出口、不换节点, 记 `site paused` (`reason=several_ips_limited`). 暂停期内任何出口、浏览器与 solver 都不请求这个主机, 到期自动恢复; 主机门不另外冷却. 账号站、粘性计划与钉住出口的请求不计.
+- 整站暂停期间, 只请求这些来源的刮削任务留在队列里; 已经在跑的演员单站任务放回队列, 不算失败 (同来源被失败暂停).
 
 ## 路由与冷却
 
@@ -39,17 +56,17 @@
 
 ## Surfshark 节点
 
-`network.surfshark` 让不登录的网站 (`sites`, 可选范围是 `config/proxy_exits.py::NodeSite`) 在原线路之外再使用几个 Surfshark 节点. 节点由 `net/surfshark_exits.py::NodeExitRouter` 追加在站点原有的出口之后, 不进 `network.proxy_exits`, `@pool` 与出口选择器里都没有它.
+`network.surfshark` 让不登录的网站 (`sites`, 可选范围是 `config/proxy_exits.py::NodeSite`, 默认只有 `av_league`) 在原线路之外再使用几个 Surfshark 节点. 节点由 `net/surfshark_exits.py::NodeExitRouter` 追加在站点原有的出口之后, 不进 `network.proxy_exits`, `@pool` 与出口选择器里都没有它.
 
 - **分工**: `net/surfshark.py` 取服务器列表并挑选节点 (非官方文档的接口, 无需登录; 缓存一天, 取不到时沿用旧缓存), 不依赖代理池, 115 的专用线路用同一份 (`node_catalog`); `net/mihomo_exits.py` 用一个 mihomo 进程给每个节点开一个本机端口, 逐个确认能连接、公网 IP 互不相同; `net/surfshark_line.py::NodeLine` 管连接的起停与节点的好坏; `net/surfshark_exits.py` 把节点接到路由上. 启停 mihomo 的 `net/mihomo_line.py` 与 115 共用.
 - **起停**: `NodeLine` 是会话级的, 挂在 `ExitHealth.extra("surfshark", ...)`, 只由主进程在 `app/bootstrap.py` 登记; 重算子进程没有登记, 因而始终使用原线路. 首个请求只触发后台连接, 本身仍使用原线路 (成批补抓的请求, 以及原线路都在冷却或刚被拒绝过时, 等节点连接完成); `idle_minutes` 内没有请求就断开. 只连接 `node_count` 个. 连接失败 10 分钟后再试 (停用的节点先到期就到期时再试), 期间告警 `surfshark_unavailable`. 单个节点接不通时停用 `DEAD_S`, 以前能用的只停 10 分钟.
 - **密钥与程序**: 私钥 `private_key` 按机密项存储, 与 115 专用线路共用; mihomo 由 `net/mihomo_program.py` 下载; 设置里只存节点短名, 节点地址与公钥使用时从列表取. 同一把密钥可以同时连接不同节点; 程序不让它同时使用同一个节点: 115 专用线路的节点自动排除, 别的程序用同一把密钥时, 它在用的节点必须填进 `skip_nodes`, 或填写它的查询地址 (`in_use_urls`), 由 `net/nodes_in_use.py` 读出: 挑选节点时与使用期间都会读取, 使用中的节点被别的程序选中时立刻换掉; 读不到时视为没有使用.
-- **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). 每小时、每天的次数上限按整站计算. 来源自己的主机门 (`crawlers/host_gate.py`) 改为按 `ExitRouter.lanes` 个 IP (不含冷却中的) 放行, 否则各个 IP 只能轮流请求; 被限速后主机门不冷却 (`cool_host`), 各个 IP 的休息与整站暂停都由路由安排. 同时查询的演员数等于 IP 数 (`host_gate.py::one_visit`), 一位查完再开始下一位: 请求分散到所有排队的演员时, 中途暂停会使整批作废. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点; 整站暂停期间不排 (`ExitHealth.paused_sites`).
-- **被拦时**: 只停用被拦的那个 IP, 其余照常. 原线路 429 或连续 403 (按 `BLOCK_LADDER`) 冷却那个出口; 节点 429 就换一个, 到时间后可以再选 (`Retry-After` 优先, 否则按 `NODE_REST_LADDER`, 取到内容后从头算); 403 与人机验证使该节点停用 `BARRED_S`, 已通过试用 (前 3 次) 的只停 `PROVEN_BARRED_S` 再重新试用, 都不换指纹. 整站暂停 (`ExitHealth.pause_host`) 只有两种情况: 没有 IP 可用也没有节点可换时暂停到最早恢复的一个, 原线路的出口都遇到人机验证时暂停 1 小时. 同一个请求重发时只使用原线路. 钉住出口的存档请求经原线路收到 429 时整站暂停, 收到 403 不处理: 那是网页自己的限制. 质询页要到解析时才认得出的站点 (AV-LEAGUE) 由来源调用 `net/original_route.py::challenged_on_node` 处理; 经节点取到的页面只要认不出就按质询处理, 不得当成「站内没有」.
+- **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). `HOST_LIMITS` 里的主机 (minnano): 单个 IP 的频率取站点设置与最小间隔中较慢的, 倍数再与表里的取小, 主机门放行的 IP 数不超过这个倍数, 原线路与节点都按出口各算间隔, 分配请求时先选最早轮到的 IP. 每小时、每天的次数上限按整站计算. 来源自己的主机门 (`crawlers/host_gate.py`) 改为按 `ExitRouter.lanes` 个 IP (不含冷却中的) 放行, 否则各个 IP 只能轮流请求; 被限速后主机门不冷却 (`cool_host`), 各个 IP 的休息与整站暂停都由路由安排. 同时查询的演员数等于 IP 数 (`host_gate.py::one_visit`), 一位查完再开始下一位: 请求分散到所有排队的演员时, 中途暂停会使整批作废. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点; 整站暂停期间不排 (`ExitHealth.paused_sites`).
+- **被拦时**: 只停用被拦的那个 IP, 其余照常. 原线路 429 或连续 403 (按 `BLOCK_LADDER`) 冷却那个出口; 节点 429 就换一个, 到时间后可以再选 (`Retry-After` 优先, 否则按 `NODE_REST_LADDER`, 取到内容后从头算); 403 与人机验证使该节点停用 `BARRED_S`, 已通过试用 (前 3 次) 的只停 `PROVEN_BARRED_S` 再重新试用, 都不换指纹. 整站暂停 (`ExitHealth.pause_host`) 有两种情况: 没有 IP 可用也没有节点可换时暂停到最早恢复的一个, 原线路的出口都遇到人机验证时暂停 1 小时; minnano 另有「几个 IP 接连受限」一种 (见「限速的层次」). 同一个请求重发时只使用原线路. 钉住出口的存档请求经原线路收到 429 时整站暂停, 收到 403 不处理: 那是网页自己的限制. 质询页要到解析时才认得出的站点 (AV-LEAGUE) 由来源调用 `net/original_route.py::challenged_on_node` 处理; 经节点取到的页面只要认不出就按质询处理, 不得当成「站内没有」.
 - **网络错误**: 同一节点连续 3 次即视为断线, 6 小时内不再选它.
-- **换节点**: 正在访问的网站可用的节点不足 `node_count` 时, `NodeLine` 隔 `SWAP_S` 重连一次, 留下能用的, 其余换掉; 一个能用的都没有时提前到 `EMPTY_SWAP_S`, 期间原线路也不能使用的请求等新节点. 重连会断开全部节点, 因此先停止分配并等正在进行的请求结束. 挑选的顺序: 用户指定的、上次能用的、其余节点里最近 `FAULT_DAYS` 天不好用 (被拦、被限速、连接不上、断线) 次数少的. 这些记录与试用是否通过保存在 `<data_dir>/surfshark/nodes.json`, 重启后仍然有效. 次数上限 `max_barred` 默认为 0, 即不限制 (用户要求), 直到补足或列表里的节点都试过. 换节点不改变整站合计限速.
+- **换节点**: 正在访问的网站可用的节点不足 `node_count` 时, `NodeLine` 隔 `SWAP_S` 重连一次, 留下能用的, 其余换掉; 一个能用的都没有时提前到 `EMPTY_SWAP_S`, 期间原线路也不能使用的请求等新节点. 重连会断开全部节点, 因此先停止分配并等正在进行的请求结束. 挑选的顺序: 用户指定的、上次能用的、其余节点里最近 `FAULT_DAYS` 天不好用 (被拦、被限速、连接不上、断线) 次数少的. 这些记录与试用是否通过保存在 `<data_dir>/surfshark/nodes.json`, 重启后仍然有效. 次数上限 `max_barred` 默认为 0, 即不限制 (用户要求), 直到补足或列表里的节点都试过. 换节点不改变整站合计限速. 因几个 IP 接连受限而整站暂停期间不为这个站换节点 (`NodeLine.hold`).
 - `net/original_route.py` 独立成模块是为了避免循环导入: 来源代码不能导入 `surfshark_exits` (经 `mihomo_line` 会绕回配置).
-- `NodeSite` 现在只有 `av_league` 与 `archive`; 用途是不需要登录账户的任务 (用户 12-22).
+- `NodeSite` 有 `av_league`、`archive` (网页存档的三个来源) 与 `minnano` (`minnano` / `minnano_film`); 用途是不需要登录账户的任务 (用户 12-22).
 
 ## 限速桶
 
@@ -67,9 +84,9 @@
 
 `crawlers/host_gate.paced` 给各站点按主机限速 (同一出站通道上同一主机共用一个 `ArchiveGate`, 跨任务共享): 默认串行, 相邻请求在上一次结束后至少隔 `interval` 秒. 等门的时间记进取回的排队时间 (`QueueClock`), 不计入取回用时.
 
-`proxy_pool.EXIT_PACED_HOSTS` 里的主机 (minnano 6 秒, seesaawiki.jp 5 秒) 按出口各算间隔: 没有账号的站按 IP 限速, 几个出口能用就几个请求同时进行 (`ExitRouter.lanes`), 每个 IP 相邻两次发出至少隔这么久 (各出口自己的限速桶保证), 从发出时刻算. 出口冷却或不可达时名额随之减少, 只剩一个出口就是整站按这个间隔一次.
+`proxy_pool.EXIT_PACED_HOSTS` 里的主机 (来自 `HOST_LIMITS`: minnano 6 秒, seesaawiki.jp 5 秒) 按出口各算间隔: 没有账号的站按 IP 限速, 几个出口能用就几个请求同时进行 (`ExitRouter.lanes`), 每个 IP 相邻两次发出至少隔这么久 (各出口自己的限速桶保证), 从发出时刻算. 出口冷却或不可达时名额随之减少, 只剩一个出口就是整站按这个间隔一次.
 
-`SLOT_PACED_HOSTS` 里的主机 (现为 seesaawiki.jp) 按「发出时刻」限速: 响应回来不影响下一次的发出时刻. 只有一个 IP 时相邻两次发出至少隔 5 秒, 同时在途最多 1 个 (`SLOT_MAX_IN_FLIGHT`). 代理池给它几个 IP 时, 门的间隔是 5 秒除以 IP 数, 在途上限是 IP 数; 每个 IP 仍隔 5 秒、同时最多 1 个 (`EXIT_SINGLE_FLIGHT_HOSTS`, 路由的限速桶与名额保证). 429 冷却: 只有一个 IP 时冷却整个门 (取 `Retry-After`, 没有就 60 秒, 封顶 3600 秒); 有几个 IP 时由路由冷却那个出口并换出口, 全部出口都在休息时门才停到最早恢复的一个. 冷却期内排队中的和新来的请求直接以 `rate_limited` (`detail="cooldown"`) 失败.
+`SLOT_PACED_HOSTS` 里的主机 (现为 seesaawiki.jp) 按「发出时刻」限速: 响应回来不影响下一次的发出时刻. 只有一个 IP 时相邻两次发出至少隔 5 秒, 同时在途最多 1 个 (`SLOT_MAX_IN_FLIGHT`). 代理池给它几个 IP 时, 门的间隔是 5 秒除以 IP 数, 在途上限是 IP 数; 每个 IP 仍隔 5 秒、同时最多 1 个 (`EXIT_SINGLE_FLIGHT_HOSTS`, 路由的限速桶与名额保证). 429 冷却 (整站暂停时门不冷却): 只有一个 IP 时冷却整个门 (取 `Retry-After`, 没有就 60 秒, 封顶 3600 秒); 有几个 IP 时由路由冷却那个出口并换出口, 全部出口都在休息时门才停到最早恢复的一个. 冷却期内排队中的和新来的请求直接以 `rate_limited` (`detail="cooldown"`) 失败.
 
 ## 观测与界面
 

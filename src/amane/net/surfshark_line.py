@@ -189,6 +189,7 @@ class NodeLine:
         self._faults: dict[str, list[datetime]] = {}  # 节点 → 最近每次不好用的时间
         self._dead: dict[str, float] = {}
         self._barred: dict[tuple[str, str], float] = {}
+        self._held: dict[str, float] = {}  # 网站 → 整站暂停到何时, 期间不为它换节点
         self._passes: dict[tuple[str, str], int] = {}
         self._memory_path = home.with_name("nodes.json")
         self._saved: NodeMemory | None = None
@@ -455,8 +456,10 @@ class NodeLine:
         return [site for site, at in self._wanted.items() if now - at < settings.idle_s]
 
     def _is_short(self, site: str, settings: LineSettings) -> bool:
-        """``site`` 可用的节点不足, 并且没有达到换节点的上限."""
+        """``site`` 可用的节点不足, 并且没有达到换节点的上限, 也没有整站暂停."""
         now = self._clock()
+        if self._held.get(site, 0.0) > now:
+            return False
         barred = sum(until > now for (barred_site, _), until in self._barred.items() if barred_site == site)
         return (settings.max_barred == 0 or barred < settings.max_barred) and len(self._usable(site)) < settings.count
 
@@ -513,6 +516,10 @@ class NodeLine:
         """``site`` 限制了这个节点的访问次数: 换用别的, ``seconds`` 秒后可以再选它, 不用重新试用."""
         self._stop_using(site, code, seconds)
         logger.info("surfshark node limited", site=site, node=code, rest_s=round(seconds))
+
+    def hold(self, site: str, seconds: float) -> None:
+        """``site`` 整站暂停 ``seconds`` 秒: 换节点也没有用, 期间不为它换."""
+        self._held[site] = max(self._held.get(site, 0.0), self._clock() + seconds)
 
     def _stop_using(self, site: str, code: str, seconds: float) -> None:
         """能用的节点都没有了时, 从现在起就算「正在换节点」: 排队的请求等新节点, 不直接失败."""

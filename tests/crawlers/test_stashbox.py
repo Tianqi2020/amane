@@ -636,4 +636,4 @@ def test_stashbox_sites_are_single_exit_account_sites() -> None:
     """stash-box 按 API key 限每分钟 60 次: 不许按出口各限一份, 也不进无账号站的默认出口."""
     assert {SiteName.JAVSTASH, SiteName.STASHDB} <= set(SITES_WITHOUT_EXIT_SCOPE)
     assert frozenset(str(site) for site in SITES_WITHOUT_EXIT_SCOPE) == _ACCOUNT_SITES
-    assert not _takes_default_exits("javstash", True, None, {})
+    assert not _takes_default_exits("javstash", SiteConfig(use_proxy=True))

@@ -47,6 +47,7 @@ from ..net.errors import (
     SourceError,
     classify_block,
 )
+from ..net.exit_errors import ExitsUnavailable  # (fork)
 from ..net.host_exclusive import HostExclusive
 from ..net.proxy_pool import ExitRouter  # (fork)
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
@@ -972,6 +973,17 @@ class HttpClient:
                     reason=FailureReason.CLOUDFLARE_CHALLENGE,
                 ),
             )
+        # (fork) 几个 IP 接连被限而整站暂停的主机: 浏览器与 solver 不走出口路由, 这里一并挡住
+        router = getattr(self._web, "exit_router", None)
+        if isinstance(router, ExitRouter) and (left := router.halted_for(urlparse(url).hostname)) > 0:
+            failure = RequestFailure(
+                kind=FailureKind.HTTP_STATUS,
+                status=429,
+                message="exits_cooling",
+                reason=FailureReason.RATE_LIMITED,
+                retry_after=left,
+            )
+            raise ExitsUnavailable(url, failure)
         # (fork) 只走过盾服务的来源不看后端顺序, 也就不需要按账号跳过 bsk
         options: dict[str, Any] = {"solver_only": True} if self._solver_only else self._skipped_backends(url)
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.

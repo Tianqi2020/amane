@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,8 @@ from amane.db.models import Task, TaskStatus, TaskType
 from amane.enums import SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.net.errors import BROWSER_PAUSED_DETAIL, FailureReason, SourceError
+from amane.net.http import RateLimiters
+from amane.net.proxy_pool import ExitHealth, ExitRouter
 from amane.scheduler.worker import AsyncWorker
 from tests.handlers.test_actor_scrape import _actor_id, _FakeActorCrawler, _FakeFactory
 from tests.scheduler.test_worker import recv, stop_worker
@@ -106,3 +109,17 @@ async def test_held_sites_stay_queued_unless_there_is_other_work(repo: Repositor
     assert await repo.claim_next_task(skip_actor_sites=["xslist"]) is None
     released = await repo.claim_next_task()
     assert released is not None and released.id == plain.id
+
+
+async def test_site_wide_pause_puts_the_task_back(repo: Repository, tmp_path: Path) -> None:
+    """几个 IP 接连被限而整站暂停: 引起暂停的请求 (429) 与之后的请求一样, 任务放回队列."""
+    health = ExitHealth()
+    health.pause_host("www.minnano-av.com", 600, ("minnano", "minnano_film"))
+    router = ExitRouter({}, health, RateLimiters(default_rate=100))
+    crawler = _Failing("HTTP 429")
+    crawler.client = SimpleNamespace(web_client=SimpleNamespace(exit_router=router))  # type: ignore[attr-defined]
+    actor_id, task = await _run_one(repo, tmp_path, {"minnano": crawler}, ["minnano"])
+    assert task.status is TaskStatus.QUEUED
+    assert not await repo.actor_site_retry_state()
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and "minnano" not in (actor.raw or {})
