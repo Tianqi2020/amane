@@ -310,7 +310,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     RuleChange(
         id="actor-films-cap",
         title="演员页作品表放宽到 1000 条: 以前被截断的从存着的原页重新解析, 没存原页的只重新请求那一个站",
-        effective_at=datetime(2026, 12, 26, 1, 15, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 26, 3, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
@@ -321,7 +321,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     RuleChange(
         id="PR-ledger-actor-shared-id",
         title="同一个外部编号两边都没作品证据时, 按编号那一站的页面认人, 结果与先算哪一位无关; 写坏的链接值不当编号",
-        effective_at=datetime(2026, 12, 26, 1, 20, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 26, 3, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
