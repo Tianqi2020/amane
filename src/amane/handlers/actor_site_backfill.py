@@ -10,7 +10,8 @@
 缺项还有站没问过的演员 (``queue_actor_gap_backfill``): 与影片补问同一条低优先通道、同一个开关与请求预算, 只点名没答复过的站
 (取到过快照或明确查无都算答复过); 每位演员每站只排一次 (请求失败的由 ``actor_retry`` 重排). DMM 官方演员档案很少补得到, 别的站都问过了才问它, 排最后.
 
-任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级低于失败重试.
+任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级低于失败重试. 新站存量补抓 (``queue_site_backfill``) 更低 (``SITE_BACKFILL_PRIORITY``):
+排在失败重试、成批离线重算等其它低优先任务之后.
 """
 
 from __future__ import annotations
@@ -19,7 +20,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
 import structlog
+from pydantic import ValidationError
 
+from .. import failures
 from ..aggregate.actor_identity import identity_key
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
 from ..db.actor_person import locked_fields_of
@@ -49,6 +52,8 @@ __all__ = [
     "BACKFILL_PRIORITY",
     "BASELINE_SITES",
     "KEYED_SITES",
+    "SITE_BACKFILL_PRIORITY",
+    "align_site_backfill_priority",
     "avbase_credit_mark",
     "avbase_renamed_mark",
     "page_mark",
@@ -69,6 +74,12 @@ BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES) - KEYED_SI
 BACKFILL_PRIORITY = -3
 """存量补抓与成批离线重算的优先级, 低于失败重试 (``actor_retry.PRIORITY``): 一次有几千个, 不低于时重试要等它们全部做完.
 重试等待限速时让出工作位, 两者同时进行."""
+
+SITE_BACKFILL_PRIORITY = BACKFILL_PRIORITY - 1
+"""新站存量补抓 (``queue_site_backfill``) 的优先级: 一次几千条、可能很慢 (经过盾服务的站), 排在失败重试、成批离线重算等其它低优先任务之后."""
+
+SITE_BACKFILL_ALIGN_MARK = "priority_align:site_backfill"
+"""``actor_site_backfills`` 里记「旧版本排的新站补抓已降到 ``SITE_BACKFILL_PRIORITY``」的标记 (不是站名)."""
 
 
 SITE_ID_ONLY: dict[str, str] = {"dmm": "dmm"}
@@ -143,10 +154,41 @@ async def queue_site_backfill(
         await repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
             [ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True) for i, found in wanted.items()],
-            priority=BACKFILL_PRIORITY,
+            priority=SITE_BACKFILL_PRIORITY,
             group_id=group_id,
         )
     return queued
+
+
+def _is_plain_site_backfill(payload: dict[str, object]) -> bool:
+    """载荷与 ``queue_site_backfill`` 排的一样: 只点名了站, 其余字段全是缺省值 (带任何让任务多做事的字段都不算)."""
+    try:
+        found = ActorScrapePayload.model_validate(payload)
+    except ValidationError:
+        return False
+    plain = ActorScrapePayload(actor_id=found.actor_id, only_sites=found.only_sites, no_organize=True)
+    return bool(found.only_sites) and found == plain
+
+
+async def align_site_backfill_priority(repo: Repository) -> int:
+    """启动时把旧版本按 ``BACKFILL_PRIORITY`` 排着的新站补抓降到 ``SITE_BACKFILL_PRIORITY`` (出错只记日志, 不挡启动); 返回改了几条.
+
+    只做成一次: 之后离线重算并进补抓会把它提回 ``BACKFILL_PRIORITY`` 而载荷不变, 每次启动都降又会把重算拖到最后."""
+    try:
+        with failures.startup("site_backfill_priority", "启动时新站补抓的优先级没调整成"):
+            changed = await repo.lower_site_backfill_priority(
+                BACKFILL_PRIORITY,
+                SITE_BACKFILL_PRIORITY,
+                _is_plain_site_backfill,
+                mark=SITE_BACKFILL_ALIGN_MARK,
+                now=datetime.now(UTC),
+            )
+    except Exception:
+        logger.warning("site backfill priority align failed", exc_info=True)
+        return 0
+    if changed:
+        logger.info("queued site backfill priority lowered", changed=changed, value=SITE_BACKFILL_PRIORITY)
+    return changed
 
 
 AVBASE_CREDIT_MARK = "avbase_credited_names_actor"
