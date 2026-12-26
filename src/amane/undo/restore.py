@@ -160,6 +160,10 @@ class _Restorer:
         self.adopted_films: set[Any] = set()
         self.done: dict[str, Any] = {}
         """写回过的行 -> 它现在的编号 (认编号的表另带认人的值): 只放回一部分的记录再点时不重复写."""
+        self.written: set[tuple[str, int]] = set()
+        """放回时写进去的行 ``(表, 现在的编号)``, 含上次放回的: 它们不是「删除没提交而一直在」的行."""
+        self.returned: set[str] = set()
+        """从回收目录搬回来过的原路径, 含上次放回的."""
         self.adopted: dict[str, list[Any]] = {}
         """原影片编号 -> 接到的那部 ``[编号, 入库时间]``."""
         self.blocked_links: set[tuple[str, Any]] = set()
@@ -303,6 +307,7 @@ class _Restorer:
         if has_rowid_id(table):
             row.setdefault("id", rowid)
             self.ids[(table, original["id"])] = row["id"]
+            self.written.add((table, row["id"]))
         self.done[_done_key(table, original)] = self.identity(table, row)
         self.result.restored += 1
         self.result.inserted.append((table, row, root))
@@ -339,6 +344,9 @@ class _Restorer:
                     self.done.pop(_done_key(entry["t"], row), None)
         for key, value in self.done.items():
             table, ident = json.loads(key)
+            new = value[0] if isinstance(value, list) else value
+            if isinstance(new, int):
+                self.written.add((table, new))
             column = _IDENTITY.get(table)
             if column is None or not isinstance(value, list):
                 continue
@@ -409,13 +417,14 @@ class _Restorer:
                 value = self.done[key]
                 self.ids[(table, before["id"])] = value[0] if isinstance(value, list) else value
             return
-        if (
-            table == "media_files"
-            and self.unmoved is not None
-            and (why := why_absent(before["path"], self.unmoved) or self.replaced(before))
-        ):
-            self.miss(table, before, why)
-            return
+        if table == "media_files" and self.unmoved is not None:
+            why = why_absent(before["path"], self.unmoved)
+            # 同一路径的行已经在 (原位换过一份又扫进了库): 照常认领, 不比大小
+            if why is None and not await find_row(self.session, table, {"path": before["path"]}):
+                why = self.replaced(before)
+            if why:
+                self.miss(table, before, why)
+                return
         if table in _LINK_FK:
             film = self.ids.get(("metadata", before.get("metadata_id")), before.get("metadata_id"))
             if (table, film) in self.blocked_links:
@@ -443,7 +452,9 @@ class _Restorer:
         return "回收目录里的原文件已经不在了, 原位是另一个文件 (大小不同), 记录没有放回"
 
     async def still_there(self, table: str, row: Mapping[str, Any]) -> bool:
-        """编号和入库时间都相同的行还在: 就是它 (删除那一步没提交就断了), 当作已经在, 不算冲突也不再写一份.
+        """编号相同、除 ``updated_at`` 外整行相同的行还在: 就是它 (删除那一步没提交就断了), 当作已经在, 不算冲突也不再写一份.
+
+        放回时写进去的行不算: 换了新编号的前一行会正好落在后一行的旧编号上, 同一批写入的入库时间也相同.
 
         按路径认领的表 (``_ADOPT``) 另有接回绑定的规则, 整组重写的子表 (``_REWRITTEN``) 编号没有意义."""
         if table in _ADOPT or table in _REWRITTEN or table not in SQLModel.metadata.tables:
@@ -451,8 +462,16 @@ class _Restorer:
         ident, created = row.get("id"), row.get("created_at")
         if created is None or not has_rowid_id(table) or not isinstance(ident, int) or ident < 0:
             return False
+        if (table, ident) in self.written:
+            return False
         current = await find_row(self.session, table, {"id": ident})
-        if current is None or not _same(current.get("created_at"), created):
+        wanted, lost = self.remap(table, row)
+        if current is None or lost is not None:
+            return False
+        if any(
+            column != "updated_at" and column in current and not is_hidden(value) and not _same(current[column], value)
+            for column, value in wanted.items()
+        ):
             return False
         self.ids[(table, ident)] = ident
         self.done[_done_key(table, row)] = self.identity(table, current)
@@ -943,6 +962,8 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
         async def note() -> str:
             kept = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}
             progress: dict[str, Any] = {"done": restorer.done, "adopted": restorer.adopted}
+            if restorer.returned:
+                progress["returned"] = sorted(restorer.returned)
             if names := await restorer.aliases_now(entries):
                 progress |= {"aliases": names, "stale": sorted(restorer.stale_aliases)}
             return json.dumps({**kept, **progress}, ensure_ascii=False, default=str)
@@ -974,8 +995,19 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
             held = time.monotonic()
 
         if moved := payload.get("moved"):  # 先把文件搬回来, 文件真的在了才放回库行
-            restorer.gone = [Path(original) for original, stored in moved if not os.path.lexists(stored)]
+            returned = set(earlier.get("returned", []))
+            going = {o for o, stored in moved if os.path.lexists(stored) and not os.path.lexists(o)}
+            if going - returned:  # 先记下要搬哪些再搬: 中途断电后再点, 认得原位的是自己搬回去的
+                record.restored_note = json.dumps({**earlier, "returned": sorted(returned | going)}, ensure_ascii=False)
+                session.add(record)
+                await session.commit()
+                from ..db.repos.base import acquire_write_lock  # 放在这里: 顶层导入会和仓库层成环
+
+                await acquire_write_lock(session)
+                await session.refresh(record)
+            restorer.gone = [Path(o) for o, stored in moved if not os.path.lexists(stored) and o not in returned]
             restorer.unmoved = await asyncio.to_thread(move_back, moved)
+            restorer.returned = (returned | going) - set(restorer.unmoved)
             result.missing += [{"table": "files", "id": p, "reason": r} for p, r in restorer.unmoved.items()]
         for saved in body.get("parents", []):
             await restorer.parent(saved)
@@ -1017,6 +1049,9 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
         if complete or restorer.done or restorer.adopted:
             record.restored_at = datetime.now(UTC) if complete else None
             record.restored_note = await note()
+            session.add(record)
+        elif "returned" in json.loads(record.restored_note or "{}"):  # 一行都没放回: 只改记下的搬回名单
+            record.restored_note = json.dumps({**earlier, "returned": sorted(restorer.returned)}, ensure_ascii=False)
             session.add(record)
         new = await recorder.commit()
         result.record_id = new.id if new is not None else None

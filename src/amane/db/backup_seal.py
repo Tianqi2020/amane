@@ -89,11 +89,12 @@ def same_file(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> 
 
 
 def moved_here(path: Path, mark: Print, digest: Callable[[Path], str | None]) -> bool:
-    """别处的文件是不是那一份挪过来的: 改名、移动不改修改时间; 只有内容相同的另一份 (时间不同) 不算."""
+    """别处的文件是不是那一份挪过来的: 先比大小; 记过指纹的比指纹 (网盘、别的盘转一圈后修改时间会变),
+    没记过的比修改时间 (改名、移动不改它)."""
     found = print_of(path)
-    if found is None or (found.size, found.mtime_ns) != (mark.size, mark.mtime_ns):
+    if found is None or found.size != mark.size:
         return False
-    return mark.sha256 is None or digest(path) == mark.sha256
+    return found.mtime_ns == mark.mtime_ns if mark.sha256 is None else digest(path) == mark.sha256
 
 
 def marker_path(backup: Path) -> Path:
@@ -105,10 +106,10 @@ def write_marker(backup: Path, seal: Seal) -> None:
 
 
 def read_marker(marker: Path) -> Seal:
-    """标记在就算封存, 里面读不懂只是少了细节."""
+    """标记在就算封存, 里面读不懂只是少了细节. 读不了 (被别的程序占着) 抛 ``OSError``."""
     try:
         return parse_seal(json.loads(marker.read_text(encoding="utf-8")))
-    except OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError:
+    except ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError:
         return Seal(_UNKNOWN_TIME)
 
 
@@ -134,9 +135,18 @@ def find_sidecars(data_dir: Path, folder: str, suffix: str) -> dict[str, Path]:
     return found
 
 
-def find_markers(data_dir: Path, folder: str) -> dict[str, Seal]:
-    """全部封存标记."""
-    return {rel: read_marker(path) for rel, path in find_sidecars(data_dir, folder, SEAL_SUFFIX).items()}
+def find_markers(data_dir: Path, folder: str) -> tuple[dict[str, Seal], list[str]]:
+    """``(全部封存标记, 这一刻读不了的标记)``."""
+    found: dict[str, Seal] = {}
+    unread: list[str] = []
+    for rel, path in find_sidecars(data_dir, folder, SEAL_SUFFIX).items():
+        try:
+            found[rel] = read_marker(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread.append(path.relative_to(data_dir).as_posix())
+    return found, unread
 
 
 def merge_markers(sealed: dict[str, Seal], markers: Mapping[str, Seal]) -> None:

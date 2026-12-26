@@ -46,7 +46,7 @@ async def test_neither_the_clear_button_nor_the_actions_can_delete_a_backup(app:
     pin = {"name": SEEN["name"], "created_at": SEEN["created_at"], "tables": []}
     for url, body in (
         ("sealed/contents", {"items": [name]}),
-        ("sealed/remove", {"items": [name]}),
+        ("sealed/remove", {"items": [{**name, "basis": ""}]}),
         ("dismiss", {"name": None}),
         ("dismiss-missing", {"names": [name["name"]]}),
         ("confirm-preview", pin),

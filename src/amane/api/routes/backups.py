@@ -1,6 +1,7 @@
 """(fork) 数据库备份明细: 每份备份为什么留、有没有检查过, 以及最近的清理记录. 规则见 ``db/backup_retention``."""
 
 import asyncio
+from collections.abc import Sequence
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -133,6 +134,16 @@ class BackupSealedSelection(BaseModel):
     """页面上选中的几份."""
 
 
+class BackupSealedRemove(BackupSealedSeen):
+    basis: str
+    """``/sealed/contents`` 给这一份的值; 独有内容或作证的备份变了就对不上."""
+
+
+class BackupSealedRemoval(BaseModel):
+    items: list[BackupSealedRemove] = Field(min_length=1)
+    """看过独有内容的那几份, 和看的时候是同一批."""
+
+
 class BackupUniqueEntries(BaseModel):
     table: str
     count: int
@@ -153,6 +164,8 @@ class BackupUnique(BaseModel):
     """影片、媒体文件、演员的条目比过了; 否则核不出来."""
     entries: list[BackupUniqueEntries]
     more_rows: list[BackupMoreRows]
+    basis: str
+    """移走时原样带回."""
 
 
 class BackupDismiss(BaseModel):
@@ -332,19 +345,22 @@ def _require_cleanup(runtime: RuntimeDep) -> None:
 
 
 def _refused(exc: ConfirmError) -> HTTPException:
-    """磁盘满单独用 507, 别的拒绝都是 409; ``detail`` 是代号."""
-    return HTTPException(status_code=507 if exc.code == "disk_full" else 409, detail=exc.code)
+    """磁盘满单独用 507, 别的拒绝都是 409; ``detail`` 是代号, 批量做到一半的后面带 ``:已经做了几份``."""
+    detail = f"{exc.code}:{exc.moved}" if exc.moved else exc.code
+    return HTTPException(status_code=507 if exc.code == "disk_full" else 409, detail=detail)
 
 
-def _selected(body: BackupSealedSelection) -> list[tuple[str, int]]:
-    return [(item.name, item.size_bytes) for item in body.items]
+def _selected(items: Sequence[BackupSealedSeen]) -> list[tuple[str, int]]:
+    return [(item.name, item.size_bytes) for item in items]
 
 
 @router.post("/sealed/contents", dependencies=[Depends(_require_cleanup)])
 async def preview_database_backup_sealed(body: BackupSealedSelection, runtime: RuntimeDep) -> list[BackupUnique]:
     """移走前看选中的每一份里独有什么 (只算). 409: ``changed`` 页面上看到的已经过时."""
     try:
-        found = await asyncio.to_thread(backup_sealed.unique_contents, runtime.config.cold.data_dir, _selected(body))
+        found = await asyncio.to_thread(
+            backup_sealed.unique_contents, runtime.config.cold.data_dir, _selected(body.items)
+        )
     except ConfirmError as exc:
         raise _refused(exc) from exc
     return [
@@ -353,16 +369,18 @@ async def preview_database_backup_sealed(body: BackupSealedSelection, runtime: R
             checked=one.checked,
             entries=[BackupUniqueEntries(table=e.table, count=e.count, samples=e.samples) for e in one.entries],
             more_rows=[BackupMoreRows(table=m.table, rows=m.rows, others=m.others) for m in one.more_rows],
+            basis=one.basis,
         )
         for one in found
     ]
 
 
 @router.post("/sealed/remove", status_code=204, dependencies=[Depends(_require_cleanup)])
-async def remove_database_backup_sealed(body: BackupSealedSelection, runtime: RuntimeDep) -> None:
+async def remove_database_backup_sealed(body: BackupSealedRemoval, runtime: RuntimeDep) -> None:
     """移走选中的封存备份 (进回收文件夹, 7 天后真删). 409: ``changed`` / ``busy`` / ``write_failed``; 507: ``disk_full``."""
     try:
-        await asyncio.to_thread(backup_sealed.remove_sealed, runtime.config.cold.data_dir, _selected(body))
+        basis = {item.name: item.basis for item in body.items}
+        await asyncio.to_thread(backup_sealed.remove_sealed, runtime.config.cold.data_dir, _selected(body.items), basis)
     except ConfirmError as exc:
         raise _refused(exc) from exc
 

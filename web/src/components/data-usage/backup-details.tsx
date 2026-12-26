@@ -148,8 +148,12 @@ function refusal(
   fallback: string,
 ) {
   const detail = extractErrorMessage(error, fallback);
-  const code = REFUSALS.find((item) => item === detail);
-  return code ? t(`backups.refused.${code}`) : detail;
+  // 批量移走到一半失败: 代号后面带「:已经移走几份」
+  const [head, moved] = detail.split(":");
+  const code = REFUSALS.find((item) => item === head);
+  if (!code) return detail;
+  const reason = t(`backups.refused.${code}`);
+  return moved ? t("backups.refused.partly", { value: Number(moved), reason }) : reason;
 }
 
 function pinTableName(t: ReturnType<typeof useTranslation<"dataUsage">>["t"], key: string) {
@@ -383,10 +387,20 @@ function RemoveSealedButton({
       onRemoved?.();
       refresh();
     },
-    onError: refresh,
+    onError: (error) => {
+      refresh();
+      // 独有内容变了: 按现在的重新列, 看过再点
+      if (extractErrorMessage(error, "") === "changed") preview.mutate({ body: bodyOf(chosen) });
+    },
   });
   const bodyOf = (list: BackupSealedItem[]) => ({
     items: list.map((item) => ({ name: item.name, size_bytes: item.size_bytes })),
+  });
+  const removalOf = (list: BackupSealedItem[]) => ({
+    items: bodyOf(list).items.map((item) => ({
+      ...item,
+      basis: preview.data?.find((one) => one.name === item.name)?.basis ?? "",
+    })),
   });
   return (
     <>
@@ -415,7 +429,7 @@ function RemoveSealedButton({
         submitColor={toneColor("danger")}
         submitLabel={t("backups.sealed.remove")}
         cancelLabel={t("confirm.cancel")}
-        onSubmit={() => remove.mutate({ body: bodyOf(chosen) })}
+        onSubmit={() => remove.mutate({ body: removalOf(chosen) })}
         error={
           remove.error ? refusal(t, remove.error, t("backups.sealed.removeFailed")) : undefined
         }

@@ -485,3 +485,22 @@ async def test_delete_patch_on_a_current_nfo_stays_current(
         fsops.create(nfo, lambda: nfo.write_text("v2"), library_root=root)
     row = store.current_row(out.output_key(nfo))
     assert row is not None and (await classify(row, meta, options)).status == "current"
+
+
+@pytest.mark.parametrize(("vr", "plain", "kept"), [(True, True, True), (True, False, True), (False, True, False)])
+def test_a_protected_vr_tag_left_in_the_nfo_is_not_counted_as_removed(vr: bool, plain: bool, kept: bool) -> None:
+    """删标签的补丁不动 VR 的固定写法: NFO 里它还在, 依据不能更新成现在的."""
+    from amane.db.models import FacetKind, Metadata
+    from amane.db.repo_types import FacetRename
+    from amane.handlers.nfo_field_sync import _basis_patch
+    from amane.media.nfo import hash_value
+
+    removed = (["VR専用"] if vr else []) + (["乙"] if plain else [])
+    meta = Metadata(number="R-1", tags=["甲"])
+    renames = [FacetRename(kind=FacetKind.TAG, old=name, new="") for name in removed]
+
+    before, _ = _basis_patch(meta, renames, {}, NfoConfig())["tags"]
+
+    written = hash_value(["甲", *removed])  # 删除前写 NFO 时记下的
+    candidates = before if isinstance(before, tuple) else (before,)
+    assert (written in candidates) is not kept

@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
+import json
 import sqlite3
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,7 +42,7 @@ from .backup_retention import (
     _seal_targets,
     backup_stamp,
 )
-from .backup_seal import marker_path, print_data, print_of
+from .backup_seal import marker_path, print_data, print_of, write_marker
 from .backup_state import PinMark, State, pin_data, pin_marker_path, save_state, sync_pin_markers, write_pin_marker
 
 logger = structlog.get_logger()
@@ -96,6 +98,19 @@ class Unique:
     """影片等条目比过了; 否则只能说核不出来."""
     entries: list[OnlyEntries] = field(default_factory=list)
     more_rows: list[MoreRows] = field(default_factory=list)
+    basis: str = ""
+    """上面的结论和作证的那几份算出的值: 移走时带回来重算, 不一样就要重新看."""
+
+
+def _basis_of(result: Unique, only: Mapping[str, list[str]], witnesses: Sequence[tuple[str, int, int]]) -> str:
+    body = [
+        result.name,
+        result.checked,
+        only,
+        [(m.table, m.rows, m.others) for m in result.more_rows],
+        sorted(witnesses),
+    ]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _size_of(path: Path) -> int:
@@ -171,18 +186,23 @@ def _unique_of(data_dir: Path, view: _Preview, item: SealedItem, chosen: Collect
     path = data_dir / item.name
     mine = check_backup(path, with_digest=False)
     if mine.state is not CheckState.OK:
-        return Unique(item.name, checked=False)
+        result = Unique(item.name, checked=False)
+        result.basis = _basis_of(result, {}, [])
+        return result
 
     def usable(found: _Found) -> bool:
         return found.item.db == item.database and found.rel not in chosen
 
     rows: dict[str, int] = {}
     others: list[Path] = []
+    witnesses: list[tuple[str, int, int]] = []
     for found in filter(usable, view.found):
         check = view.checks[found.item.path] or check_backup(found.item.path, with_digest=False)
         if check.state is not CheckState.OK:
             continue
         others.append(found.item.path)
+        if (st := _regular(found.item.path)) is not None:
+            witnesses.append((found.rel, st.st_size, st.st_mtime_ns))
         for table, count in check.rows.items():
             rows[table] = max(rows.get(table, 0), count)
     result = Unique(item.name, checked=False)
@@ -193,19 +213,26 @@ def _unique_of(data_dir: Path, view: _Preview, item: SealedItem, chosen: Collect
     ]
     own = _entries_of(path) if item.database == _MAIN_DB else None
     if own is None:
+        result.basis = _basis_of(result, {}, witnesses)
         return result
     # 读不出清单的那份当它什么都没有: 只会多列
     rest = [_entries_of(other) or {} for other in others]
     result.checked = True
+    held: dict[str, list[str]] = {}
     for table in ENTRY_TABLES:
         only = sorted(own.get(table, {}).keys() - set().union(*(e.get(table, {}).keys() for e in rest)))
         if only:
+            held[table] = only
             result.entries.append(OnlyEntries(table, len(only), [own[table][k] for k in only[:_SAMPLES]]))
+    result.basis = _basis_of(result, held, witnesses)
     return result
 
 
-def remove_sealed(data_dir: Path, seen: Sequence[tuple[str, int]], *, now: datetime | None = None) -> None:
-    """用户移走选中的封存备份: 改名进回收文件夹 (连同旁文件), 7 天后真删."""
+def remove_sealed(
+    data_dir: Path, seen: Sequence[tuple[str, int]], basis: Mapping[str, str], *, now: datetime | None = None
+) -> None:
+    """用户移走选中的封存备份: 改名进回收文件夹 (连同旁文件), 7 天后真删. ``basis`` 是看独有内容时每份的那个值,
+    重算对不上 (作证的备份也移走了、内容变了) 就整批不做."""
     now = now or datetime.now(UTC)
     if not _APPLY_LOCK.acquire(blocking=False):
         raise ConfirmError("busy")
@@ -213,9 +240,17 @@ def remove_sealed(data_dir: Path, seen: Sequence[tuple[str, int]], *, now: datet
         view = _preview(data_dir, now)
         if view.state.damaged:  # 记录还没补好: 等下一次清理
             raise ConfirmError("busy")
-        for item in _find(data_dir, view, seen, now):
-            with writing():
-                _remove_one(data_dir, view.state, item, now)
+        items = _find(data_dir, view, seen, now)
+        chosen = {item.name for item in items}
+        if any(_unique_of(data_dir, view, item, chosen).basis != basis.get(item.name) for item in items):
+            raise ConfirmError("changed")
+        for item in items:
+            try:
+                with writing():
+                    _remove_one(data_dir, view.state, item, now)
+            except ConfirmError as exc:
+                exc.moved = sum(not (data_dir / other.name).exists() for other in items)
+                raise
     finally:
         _APPLY_LOCK.release()
 
@@ -315,13 +350,16 @@ def _give_up(data_dir: Path, state: State, name: str) -> None:
             state.sealed[name] = replace(seal, mark=mark)
         return
     record = {"event": "dismissed", "time": datetime.now(UTC).isoformat(timespec="seconds"), "file": name}
+    # 两种标记都先改: 改不成就整件事不做. 标记留着, 旧拷贝覆盖回来后靠它认出这份要钉住、封存
     if pin is not None and gone is not None:
         state.dismissed[name] = gone
-        write_pin_marker(path, gone)  # 标记先改: 改不成就整件事不做
+        write_pin_marker(path, gone)
         record |= pin_data(pin) | ({"print": print_data(old)} if old else {})
+    if seal is not None:
+        mark = seal.mark if seal.mark is not None and seal.mark.sha256 else old or seal.mark
+        state.sealed[name] = replace(seal, mark=mark, released=True)
+        if path.parent.is_dir():
+            write_marker(path, state.sealed[name])
     state.pins.pop(name, None)
     state.prints.pop(name, None)
-    if seal is not None:
-        state.sealed[name] = replace(seal, released=True)
-    marker_path(path).unlink(missing_ok=True)
     _append_log(data_dir, record)

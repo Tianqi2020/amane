@@ -40,7 +40,7 @@ _MAX_VALUE = 500
 _LABEL_COLUMNS = ("number", "name", "title", "path", "body", "url")
 
 
-_PROGRESS_KEYS = ("done", "adopted")
+_PROGRESS_KEYS = ("done", "adopted", "returned")
 """``restored_note`` 里给程序接着做用的进度: 几万行, 接口不回."""
 
 
@@ -48,7 +48,8 @@ def _item(record: UndoRecord) -> UndoRecordItem:
     item = to_resp(UndoRecordItem, record)
     if item.restored_note:
         note = json.loads(item.restored_note)
-        item.restored_note = json.dumps({k: v for k, v in note.items() if k not in _PROGRESS_KEYS}, ensure_ascii=False)
+        kept = {k: v for k, v in note.items() if k not in _PROGRESS_KEYS}
+        item.restored_note = json.dumps(kept, ensure_ascii=False) if kept else None  # 只有进度: 不算放回过一部分
     return item
 
 

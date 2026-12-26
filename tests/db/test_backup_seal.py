@@ -478,6 +478,12 @@ def _all_sealed(folder: Folder) -> set[Path]:
     }
 
 
+def _remove(folder: Folder, seen: list[tuple[str, int]], now: datetime) -> None:
+    """和页面一样: 先看独有内容, 带回每份的值移走."""
+    basis = {u.name: u.basis for u in backup_sealed.unique_contents(folder.data, seen, now=now)}
+    backup_sealed.remove_sealed(folder.data, seen, basis, now=now)
+
+
 def _sealed_item(folder: Folder, name: str, day: int) -> backup_sealed.SealedItem:
     items = backup_sealed.list_sealed(folder.data, now=FIRST + timedelta(days=day, hours=2))
     return next(item for item in items if item.name == name)
@@ -494,9 +500,9 @@ def test_a_sealed_backup_shows_what_only_it_has_and_leaves_only_when_the_user_sa
     assert unique.checked
     assert [(e.table, e.count) for e in unique.entries if e.table == "metadata"] == [("metadata", 10)]
     with pytest.raises(br.ConfirmError):
-        backup_sealed.remove_sealed(folder.data, [(item.name, item.size + 1)], now=later)
+        backup_sealed.remove_sealed(folder.data, [(item.name, item.size + 1)], {item.name: unique.basis}, now=later)
 
-    backup_sealed.remove_sealed(folder.data, [(item.name, item.size)], now=later)
+    backup_sealed.remove_sealed(folder.data, [(item.name, item.size)], {item.name: unique.basis}, now=later)
 
     path = folder.data / item.name
     assert not path.exists() and not path.with_name(f"{path.name}.sealed").exists()
@@ -631,6 +637,25 @@ def test_nothing_is_removed_when_a_pin_marker_cannot_be_written(
     results = folder.run(5, 20)
 
     assert not any(r.deleted for r in results)
+    named = {w.target for r in results for w in r.warnings if w.code is br.WarningCode.RECORDS_DAMAGED}
+    assert named == {br.PINS_FILE}, "系统没说是哪个文件时按状态文件报"
+
+
+def test_the_warning_names_the_file_that_cannot_be_written(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder.run(0, 5)
+    real = backup_state.write_json
+
+    def full_disk(path: Path, value: object) -> None:
+        if path.name.endswith(".pinned"):
+            raise OSError(errno.ENOSPC, "full", f"{path}.tmp")
+        real(path, value)
+
+    monkeypatch.setattr(backup_state, "write_json", full_disk)
+
+    results = folder.run(5, 20)
+
+    named = {w.target for r in results for w in r.warnings if w.code is br.WarningCode.RECORDS_DAMAGED}
+    assert named and all(name.startswith("backups/") and name.endswith(".pinned") for name in named), named
 
 
 # ==================== 不用再找之后又出现 ====================
@@ -662,20 +687,106 @@ def test_a_given_up_pinned_backup_is_pinned_again_when_it_returns(folder: Folder
         assert place.relative_to(folder.data).as_posix() in folder.plan(49).pins
 
 
-def test_a_given_up_sealed_backup_that_returns_under_another_name_is_still_sealed(
-    folder: Folder, tmp_path: Path
+@pytest.mark.parametrize("back_as", ["same-name", "renamed"])
+def test_a_given_up_sealed_backup_is_sealed_again_after_an_old_copy_comes_back(
+    folder: Folder, tmp_path: Path, back_as: str
 ) -> None:
-    names = _sealed_at_day_6(folder)
-    aside = tmp_path / "aside"
-    (folder.data / names[2]).rename(aside)
+    """拷贝是封存之前拷的, 覆盖后状态里没有封存这回事, 只有「不用再找」留下的标记记得."""
+    for day in range(6):
+        folder.add(day, {"metadata": 60 if day == 3 else 50, "wob": 100 + day})
+        folder.clean(day)
+    shutil.copytree(folder.data, tmp_path / "copy")
+    for name in BOTH:
+        (folder.root / name).unlink()
+    folder.add(6, {"wob": 106})
+    folder.clean(6)
+    full = folder.made[2]  # 没钉过: 只靠封存保着
+    rel = full.relative_to(folder.data).as_posix()
+    full.unlink()
     folder.run(7, 8, {"wob": 7})
-    backup_sealed.dismiss(folder.data, names[2], now=FIRST + timedelta(days=7, hours=2))
-    place = folder.root / Path(names[2]).name.replace("pre-x", "pre-back")
-    aside.rename(place)
+    backup_sealed.dismiss(folder.data, rel, now=FIRST + timedelta(days=7, hours=2))
 
+    shutil.copytree(tmp_path / "copy", folder.data, dirs_exist_ok=True)
+    if back_as == "renamed":
+        place = full.with_name(full.name.replace("pre-x", "pre-back"))
+        full.rename(place)
+        full = place
+    assert full.is_file()
     folder.run(8, 45, {"wob": 7})
 
+    assert full.is_file()
+    assert full.relative_to(folder.data).as_posix() in _sealed_names(folder)
+    full.unlink()  # 重新封存了: 再不见照样报
+    assert br.WarningCode.SEALED_MISSING in _codes(folder.run(45, 46, {"wob": 7})[0])
+
+
+def test_confirm_waits_for_the_check_results(folder: Folder) -> None:
+    folder.run(0, 10)
+    full = folder.made[4]
+    rel = full.relative_to(folder.data).as_posix()
+    pin = folder.plan(9).pins[rel]
+    (folder.root / "verified.json").unlink()
+    seen = br.SeenPin(rel, pin.at, pin.tables)
+
+    with pytest.raises(br.ConfirmError) as refused:
+        br.confirm_pin(folder.data, seen, POLICY, now=FIRST + timedelta(days=9, hours=2))
+
+    assert refused.value.code == "busy"
+    folder.clean(9)  # 重查完就能确认
+    br.confirm_pin(folder.data, seen, POLICY, now=FIRST + timedelta(days=9, hours=3))
+
+
+@pytest.mark.parametrize("day", [10, 20])
+def test_a_pinned_backup_is_recognised_after_its_name_and_time_both_change(folder: Folder, day: int) -> None:
+    folder.run(0, day)
+    full = folder.made[4]
+    place = full.with_name(full.name.replace("pre-x", "pre-cloud"))
+    full.rename(place)
+    os.utime(place, (place.stat().st_atime, place.stat().st_mtime + 3600))
+
+    results = folder.run(day, day + 40)
+
     assert place.is_file()
+    assert br.WarningCode.PIN_MISSING not in _codes(results[0])
+
+
+@pytest.mark.parametrize(
+    ("suffix", "released"), [("pinned", False), ("pinned", True), ("sealed", False), ("sealed", True)]
+)
+def test_a_marker_that_cannot_be_read_for_a_moment_stops_that_round_only(
+    folder: Folder, monkeypatch: pytest.MonkeyPatch, suffix: str, released: bool
+) -> None:
+    names = _sealed_at_day_6(folder)
+    folder.run(7, 8, {"wob": 7})
+    if released:
+        (folder.data / names[3]).unlink()
+        folder.run(8, 9, {"wob": 7})
+        backup_sealed.dismiss(folder.data, names[3], now=FIRST + timedelta(days=8, hours=2))
+    marker = folder.data / f"{names[3]}.{suffix}"
+    before = marker.read_bytes()
+    real_bytes, real_text = Path.read_bytes, Path.read_text
+
+    def busy_bytes(path: Path) -> bytes:
+        if path == marker:
+            raise PermissionError(errno.EACCES, "busy")
+        return real_bytes(path)
+
+    def busy_text(path: Path, *args: object, **kwargs: object) -> str:
+        if path == marker:
+            raise PermissionError(errno.EACCES, "busy")
+        return real_text(path, *args, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", busy_bytes)
+        patch.setattr(Path, "read_text", busy_text)
+        (result,) = folder.run(9, 10, {"wob": 7})
+
+    assert not result.deleted and br.WarningCode.RECORDS_DAMAGED in _codes(result)
+    assert marker.read_bytes() == before, "读不了的标记不覆盖"
+    after = folder.run(10, 30, {"wob": 7})
+    assert br.WarningCode.RECORDS_DAMAGED not in _codes(after[-1])
+    assert any(r.deleted for r in after)
+    assert all("marker~unreadable" not in pin.tables for pin in folder.plan(29).pins.values())
 
 
 # ==================== 只丢检查结果 ====================
@@ -736,10 +847,61 @@ def test_contents_held_only_by_the_selected_ones_are_listed(folder: Folder) -> N
     assert [[e.count for e in u.entries if e.table == "metadata"] for u in both] == [[10], [10]]
 
     with pytest.raises(br.ConfirmError):
-        backup_sealed.remove_sealed(folder.data, [seen[0], (seen[1][0], seen[1][1] + 1)], now=now)
+        _remove(folder, [seen[0], (seen[1][0], seen[1][1] + 1)], now)
     assert all(folder.made[d].is_file() for d in (2, 3))
-    backup_sealed.remove_sealed(folder.data, seen, now=now)
+    _remove(folder, seen, now)
     assert not any(folder.made[d].exists() for d in (2, 3))
+
+
+def _two_copies(folder: Folder) -> list[tuple[str, int]]:
+    """第 2、3 天两份都多 10 部影片, 互相作证; 之后全部封存."""
+    for day in range(6):
+        folder.add(day, {"metadata": 60 if day in (2, 3) else 50, "wob": 100 + day})
+        folder.clean(day)
+    for name in BOTH:
+        (folder.root / name).unlink()
+    folder.add(6, {"wob": 106})
+    folder.clean(6)
+    items = [_sealed_item(folder, folder.made[d].relative_to(folder.data).as_posix(), 6) for d in (2, 3)]
+    return [(item.name, item.size) for item in items]
+
+
+def test_two_pages_cannot_both_remove_copies_that_vouch_for_each_other(folder: Folder) -> None:
+    first, second = _two_copies(folder)
+    now = FIRST + timedelta(days=6, hours=2)
+    (a,) = backup_sealed.unique_contents(folder.data, [first], now=now)
+    (b,) = backup_sealed.unique_contents(folder.data, [second], now=now)
+
+    backup_sealed.remove_sealed(folder.data, [first], {first[0]: a.basis}, now=now)
+    with pytest.raises(br.ConfirmError) as refused:
+        backup_sealed.remove_sealed(folder.data, [second], {second[0]: b.basis}, now=now)
+
+    assert refused.value.code == "changed"
+    assert (folder.data / second[0]).is_file()
+    (again,) = backup_sealed.unique_contents(folder.data, [second], now=now)
+    assert [e.count for e in again.entries if e.table == "metadata"] == [10]
+
+
+def test_a_batch_that_fails_half_way_says_how_many_left(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _two_copies(folder)
+    now = FIRST + timedelta(days=6, hours=2)
+    basis = {u.name: u.basis for u in backup_sealed.unique_contents(folder.data, seen, now=now)}
+    real = backup_sealed._append_log
+    calls: list[int] = []
+
+    def full_second_time(*args: object, **kwargs: object) -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError(errno.ENOSPC, "full")
+        real(*args, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(backup_sealed, "_append_log", full_second_time)
+
+    with pytest.raises(br.ConfirmError) as refused:
+        backup_sealed.remove_sealed(folder.data, seen, basis, now=now)
+
+    assert (refused.value.code, refused.value.moved) == ("disk_full", 1)
+    assert [(folder.data / name).is_file() for name, _ in seen] == [False, True]
 
 
 @pytest.mark.parametrize("failing", ["write_atomic", "_append_log", "save_state"])
@@ -752,10 +914,12 @@ def test_a_full_disk_is_named_and_the_backup_stays(
     def full(*_: object, **__: object) -> None:
         raise OSError(errno.ENOSPC, "full")
 
+    now = FIRST + timedelta(days=6, hours=2)
+    (unique,) = backup_sealed.unique_contents(folder.data, [(item.name, item.size)], now=now)
     monkeypatch.setattr(backup_sealed, failing, full)
 
     with pytest.raises(br.ConfirmError) as refused:
-        backup_sealed.remove_sealed(folder.data, [(item.name, item.size)], now=FIRST + timedelta(days=6, hours=2))
+        backup_sealed.remove_sealed(folder.data, [(item.name, item.size)], {item.name: unique.basis}, now=now)
 
     assert refused.value.code == "disk_full"
     assert (folder.data / item.name).is_file()

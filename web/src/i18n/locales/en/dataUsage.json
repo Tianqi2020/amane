@@ -512,7 +512,7 @@
       "too_few_good": "{{target}}: fewer than 3 complete backups, nothing is deleted for this database this time",
       "pin_missing": "A pinned backup cannot be found: {{target}}. Put it back; nothing of that database is removed until it is found",
       "main_over": "Over the size cap {{target}}. Other databases were trimmed first; daily and weekly copies of the main database follow from {{day}}. Raise the cap to keep them",
-      "records_damaged": "Cleanup record {{target}} is missing, damaged or cannot be written, so nothing is removed this round. Backups continue; it was restored from the intact copy where possible and cleanup resumes next round",
+      "records_damaged": "Cleanup record {{target}} is missing, damaged, unreadable or cannot be written, so nothing is removed this round. Backups continue; it was restored from the intact copy where possible and cleanup resumes next round",
       "trash_unique": "{{target}}: due in the trash folder, but it holds entries found nowhere else or could not be checked, so it stays",
       "low_disk": "Only {{target}} of disk space left (under 20 GB). The trash folder is not emptied early",
       "sealed": "Cleanup records were lost, so the backups present then are sealed ({{target}} now): the program never moves or deletes them and they do not count toward the size cap. You can move them out under \"Sealed backups\"",
@@ -599,7 +599,8 @@
       "busy": "A cleanup or another backup operation is still running; try again when it finishes.",
       "changed": "What you were looking at is out of date; review the latest content and confirm again.",
       "disk_full": "The disk is full, so the record could not be written. Free some space on this disk first (for example move other files to another disk), then try again.",
-      "write_failed": "The record or file could not be written (permissions, or another program holds it). Check and try again."
+      "write_failed": "The record or file could not be written (permissions, or another program holds it). Check and try again.",
+      "partly": "Moved {{value}} before it failed; the rest were not moved: {{reason}}"
     },
     "markerUnreadable": "pin marker (unreadable, what it pinned is unknown)"
   },

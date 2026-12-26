@@ -159,10 +159,10 @@ def write_pin_marker(backup: Path, mark: PinMark) -> None:
 
 
 def _read_pin_marker(path: Path) -> PinMark:
-    """标记在就算钉住, 读不懂只是不知道钉的是什么."""
+    """标记在就算钉住, 读不懂只是不知道钉的是什么. 读不了 (被别的程序占着) 抛 ``OSError``."""
     try:
         return _parse_mark(json.loads(path.read_bytes()))
-    except (OSError, *_BROKEN):
+    except _BROKEN:
         return PinMark(Pin(datetime(1970, 1, 1, tzinfo=UTC), {UNREADABLE_PIN: (1, 0)}))
 
 
@@ -175,10 +175,17 @@ def sync_pin_markers(data_dir: Path, state: State) -> None:
             write_pin_marker(data_dir / rel, replace(gone, released=True))
 
 
-def merge_pin_markers(state: State, data_dir: Path, folder: str) -> None:
-    """标记并进状态: 只会多钉. 状态里还钉着的, 标记说不用再找也不放开."""
+def merge_pin_markers(state: State, data_dir: Path, folder: str) -> list[str]:
+    """标记并进状态: 只会多钉. 状态里还钉着的, 标记说不用再找也不放开. 返回这一刻读不了的标记."""
+    unread: list[str] = []
     for rel, path in find_sidecars(data_dir, folder, PIN_SUFFIX).items():
-        found = _read_pin_marker(path)
+        try:
+            found = _read_pin_marker(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread.append(path.relative_to(data_dir).as_posix())
+            continue
         if found.released:
             if rel not in state.pins:
                 state.dismissed.setdefault(rel, found)
@@ -186,6 +193,7 @@ def merge_pin_markers(state: State, data_dir: Path, folder: str) -> None:
         state.pins[rel] = merge_pin(state.pins.get(rel), found.pin)
         if found.mark is not None:
             state.prints.setdefault(rel, found.mark)
+    return unread
 
 
 def _parse(data: Any, serial: int) -> State:
