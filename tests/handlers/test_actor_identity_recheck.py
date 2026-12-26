@@ -405,10 +405,11 @@ async def test_solo_credits_under_a_lookalike_name_propose_a_merge(
     await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=mine.id, use_cache=set()))
     async with repo._session() as session:
         rows = (await session.exec(select(FacetDedupReview))).all()
-    pending = [r for r in rows if r.status is FacetDedupStatus.PENDING]
+    # 官方名单署别人的名字另有现名待审 (``rule``), 这里只看本条规则提的
+    pending = [r for r in rows if r.status is FacetDedupStatus.PENDING and r.source is FacetDedupSource.CAST_NAME]
     if not proposed:
         assert not pending
         return
     [row] = pending
-    assert row.source is FacetDedupSource.CAST_NAME and set(row.names) == {"虚那りく", other}
+    assert set(row.names) == {"虚那りく", other}
     assert "ZZK-040" in row.reason and "仮名うみ" in row.reason
