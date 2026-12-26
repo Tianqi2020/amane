@@ -969,6 +969,33 @@ def test_compare_counts_missing_unmask_records_as_differs() -> None:
 
 
 @pytest.mark.parametrize(
+    ("stored_span", "status", "expect"),
+    [
+        # 库里记的是保留, 这次判成待审: 值没变也要采用, 记录才进审核.
+        ({"status": "kept"}, "review", "differs"),
+        # 大模型填过的处, 离线不问模型算成待审: 不算差异.
+        ({"status": "applied", "method": "llm"}, "review", "same"),
+        ({"status": "applied", "method": "llm"}, "applied", "same"),
+        # 大模型填过、按新规则要保留: 算差异.
+        ({"status": "applied", "method": "llm"}, "kept", "differs"),
+        # 人工定过的处: 离线重算照人工判定, 状态一致.
+        ({"status": "kept", "method": "manual"}, "kept", "same"),
+    ],
+)
+def test_compare_unmask_status(stored_span: dict[str, str], status: str, expect: str) -> None:
+    from amane.db.models import Metadata
+
+    stored = Metadata(number="X-1", title="取れ●い", field_sources={"title": "dmm"})
+    _, outcome = _outcome(title="取れ●い")
+    outcome.field_sources = {"title": "dmm"}
+    outcome.unmask_spans = {"title": [{"start": 2, "masked": "●", "status": status}]}
+    records = {"title": [{"start": 2, "masked": "●", **stored_span}]}
+    cmp = store_api.compare(stored, outcome, HotSettings().rating, stored_unmask=records)
+    assert cmp.status == expect
+    assert cmp.unmask_missing == ({"title": [[2, "●", status]]} if expect == "differs" else {})
+
+
+@pytest.mark.parametrize(
     ("stored_source", "excluded", "held", "not_aggregated", "expect"),
     [
         # 库里记着的站这次被排除 / 搁置 / 因身份标记没进聚合: 值相同也要改记来源
