@@ -1,5 +1,6 @@
 import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import addFormats from "ajv-formats";
+import { isDict } from "./guards";
 import type { JSONSchemaObject } from "./types";
 import { isRecord } from "@/lib/utils";
 
@@ -126,11 +127,10 @@ export function entryErrors(
   t: Translate,
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  const entry = schema.type === "object" ? schema.additionalProperties : undefined;
-  if (schema["x-renamable"] !== true || typeof entry !== "object" || !isRecord(value)) return out;
+  if (!isDict(schema) || schema["x-renamable"] !== true || !isRecord(value)) return out;
   for (const [key, item] of Object.entries(value)) {
     if (!isRecord(item)) continue;
-    for (const [prop, propSchema] of Object.entries((entry as JSONSchemaObject).properties ?? {})) {
+    for (const [prop, propSchema] of Object.entries(schema.additionalProperties.properties ?? {})) {
       const error = constraintError(propSchema, item[prop], t);
       if (error !== undefined) out[`${key}.${prop}`] = error;
     }

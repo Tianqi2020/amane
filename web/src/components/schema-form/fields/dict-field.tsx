@@ -218,7 +218,7 @@ export function DictField({
             </Group>
 
             {serverErrors[`${name}.${key}`] && (
-              <Text size="xs" c={`${toneColor("error")}.8`} mb="xs">
+              <Text size="xs" c={`${toneColor("danger")}.8`} mb="xs">
                 {serverErrors[`${name}.${key}`]}
               </Text>
             )}
@@ -327,7 +327,7 @@ export function DictField({
             </Group>
 
             {ownError && (
-              <Text size="xs" c={`${toneColor("error")}.8`}>
+              <Text size="xs" c={`${toneColor("danger")}.8`}>
                 {ownError}
               </Text>
             )}
