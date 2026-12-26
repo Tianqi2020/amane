@@ -28,14 +28,17 @@ from amane.db.models import (
     TaskType,
 )
 from amane.db.performer_flag_models import ActorPerformerFlag
-from amane.db.repo_types import ActorFieldChange, ActorMergeArchive
+from amane.db.repo_types import ActorFieldChange, ActorMergeArchive, FacetGroupDraft
+from amane.db.repos import ActorIdentityDraft
 from amane.db.repos.actor_merge_archive import restore_target_fields
 from amane.enums import ActorField
 from amane.handlers import ActorDupMergeHandler, ActorDupMergePayload
+from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 from amane.sources import SOURCES_DB_NAME, SourcesStore
 from amane.sources import runtime as sources_runtime
 from amane.sources.safeopen import DatabaseUnavailable
 from amane.sources.store import StoreClosedError
+from tests.reviews.rejudge.helpers import outcome_of, preview
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -779,8 +782,6 @@ async def test_real_run_settles_an_existing_pending_row_for_different_people(
     for name, number, ids in (("测试乙", "B-1", ids_b), ("测试甲", "A-1", ids_a)):  # 同一个头像文件: 候选, 没有别名互提
         actor_id = await _actor(repo, name, [number], provider_ids=ids)
         await repo.update_actor(actor_id, source_urls={"gfriends": img})
-    from amane.db.repo_types import FacetGroupDraft
-
     pending = await repo.add_pending_facet_dedup(
         FacetGroupDraft(
             kind=FacetKind.ACTOR,
@@ -828,3 +829,74 @@ async def test_real_run_keeps_two_merges_pending_when_the_other_two_conflict(
     assert result.merged_groups == 0 and result.pending_added == 2
     assert all(g.action == "pending" and any("多个要合并的组" in r for r in g.reasons) for g in result.groups)
     assert await _exists(repo, a) and await _exists(repo, b) and await _exists(repo, c)
+
+
+_NAMESAKES = ("虚原那りく", "虚原奈りく")
+
+
+async def _solo_votes(repo: Repository) -> None:
+    """甲的单人片里两个来源把她署成乙."""
+    credit: dict[str, object] = {"actors": [{"name": _NAMESAKES[1], "gender": "female"}]}
+    await repo.upsert_metadata("ZZK-060", actors=[_NAMESAKES[0]], raw={"avbase": credit, "avwiki": credit})
+
+
+async def _waiting(repo: Repository, source: FacetDedupSource) -> int:
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=list(_NAMESAKES),
+            suggested_canonical=_NAMESAKES[0],
+            reason="旧",
+            source=source,
+            namesake=source is FacetDedupSource.CAST_NAME,
+        )
+    )
+    assert row is not None and row.id is not None
+    return row.id
+
+
+@pytest.mark.parametrize("voted", [True, False])
+async def test_solo_credit_votes_keep_a_pending_row_from_being_withdrawn(
+    repo: Repository, sources: SourcesStore, voted: bool
+) -> None:
+    """(fork) 两人在 avbase、javstash 各有一页、胸围差很大 (资料上不构成同一人的证据): 有单人片署名票的待审不撤, 没票的照旧撤."""
+    for index, (name, number, bust) in enumerate(zip(_NAMESAKES, ("ZZK-061", "ZZK-062"), (80, 90), strict=True)):
+        if index and voted:
+            await _solo_votes(repo)
+        pages: dict[str, dict[str, object]] = {
+            site: {"name": name, "provider_ids": {site: str(index + 1)}, "bust": bust}
+            for site in ("avbase", "javstash")
+        }
+        actor_id = await _actor(repo, name, [number], aliases=[_NAMESAKES[0]] if index else None, raw=pages)
+        await repo.update_actor(actor_id, bust=bust)
+        await repo.replace_actor_identity_records(
+            actor_id, [ActorIdentityDraft(site, "none", "accepted", 0, 0, "", {}, None) for site in pages]
+        )
+    await _waiting(repo, FacetDedupSource.CAST_NAME)
+    result = await _run(repo, sources, dry_run=False, cross=False)
+    assert result.groups[0].outcome == ("nothing" if voted else "withdrawn")
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.status is (FacetDedupStatus.PENDING if voted else FacetDedupStatus.WITHDRAWN)
+
+
+@pytest.mark.parametrize("dmm_apart", [False, True])
+async def test_solo_credit_votes_outweigh_different_site_ids_but_not_different_dmm_ids(
+    repo: Repository, sources: SourcesStore, dmm_apart: bool
+) -> None:
+    img = "https://github.com/gfriends/gfriends/blob/master/Content/2-X/%E6%9C%89%E6%9C%AC.jpg"
+    for index, (name, number) in enumerate(zip(_NAMESAKES, ("ZZK-061", "ZZK-062"), strict=True)):
+        if index:
+            await _solo_votes(repo)
+        ids = {"minnano": f"https://www.minnano-av.com/actress{index + 1}.html", "javdb": f"ID{index}"}
+        raw: dict[str, dict[str, object]] = (
+            {"dmm": {"name": name, "provider_ids": {"dmm": str(index + 1)}}} if dmm_apart else {}
+        )
+        actor_id = await _actor(repo, name, [number], provider_ids=ids, raw=raw)
+        await repo.update_actor(actor_id, source_urls={"gfriends": img})
+    row_id = await _waiting(repo, FacetDedupSource.SITE_ID)
+    judged = outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, HotSettings()), row_id)
+    assert judged is (RejudgeOutcome.AUTO if dmm_apart else RejudgeOutcome.KEEP)
+    result = await _run(repo, sources, dry_run=False, cross=False)
+    assert result.groups[0].outcome == ("auto_declined" if dmm_apart else "nothing")
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.status is (FacetDedupStatus.REJECTED if dmm_apart else FacetDedupStatus.PENDING)

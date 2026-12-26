@@ -23,7 +23,15 @@ if TYPE_CHECKING:
     from ..db.models import Actor
     from ..db.repository import Repository
 
-__all__ = ["NamesakeVote", "alike_names", "describe_votes", "lookalike_ids", "namesake_votes", "pair_votes"]
+__all__ = [
+    "NamesakeVote",
+    "alike_names",
+    "describe_votes",
+    "lookalike_ids",
+    "namesake_votes",
+    "pair_votes",
+    "votes_between",
+]
 
 _MIN_ALIKE_LEN = 3
 _MIN_GROUPS = 2
@@ -130,6 +138,12 @@ async def pair_votes(repo: Repository, first: Actor, second: Actor) -> list[Name
         *(await namesake_votes(repo, first)).get(second.name, []),
         *(await namesake_votes(repo, second)).get(first.name, []),
     ]
+
+
+async def votes_between(repo: Repository, names: Sequence[str]) -> list[NamesakeVote]:
+    """按两个展示名查 ``pair_votes``; 不是库里的两位演员时为空."""
+    actors = await repo.get_actors_by_names(list(names))
+    return await pair_votes(repo, actors[0], actors[1]) if len(actors) == 2 else []
 
 
 def describe_votes(films: Sequence[NamesakeVote]) -> str:

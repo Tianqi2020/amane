@@ -1745,7 +1745,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
     async def _propose_cast_namesakes(self, actor_id: int) -> None:
         """(fork) 单人片里两个以上独立来源把她和名字极像的另一位互相写错 (``actor_cast_namesake.pair_votes``): 记「可能同一人」待审, 不自动合并.
-        有票就不看 ``settled_names`` 按资料页与身材的推断; 用户判过不是同一个的、任何一方在库里没有影片的、已有同一对待审的不提."""
+        建议名取库里影片多的一位 (一样多取 id 小的), 与先刮到谁无关. 有票就不看 ``settled_names`` 按资料页与身材的推断; 用户判过不是同一个的、任何一方在库里没有影片的、已有同一对待审的不提."""
         actor = await self._repo.get_actor(actor_id)
         if actor is None:
             return
@@ -1761,18 +1761,23 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             other = await self._repo.get_actor(other_id)
             if other is None:
                 continue
-            names = [actor.name, other.name]
+            ranked = [
+                (-len(await self._repo.get_actor_film_numbers(person_id)), person_id, person)
+                for person_id, person in ((actor_id, actor), (other_id, other))
+            ]
+            first, second = (person for *_, person in sorted(ranked, key=lambda item: item[:2]))
+            names = [first.name, second.name]
             if (
                 self._stage_names.is_declined(names, declined)
                 or await self._repo.has_pending_facet_dedup(FacetKind.ACTOR, names)
                 or await self._stage_names.has_no_films(names)
-                or not (films := await pair_votes(self._repo, actor, other))
+                or not (films := await pair_votes(self._repo, first, second))
             ):
                 continue
             draft = FacetGroupDraft(
                 kind=FacetKind.ACTOR,
                 names=names,
-                suggested_canonical=actor.name,
+                suggested_canonical=first.name,
                 reason=(
                     f"{len(films)} 部单人片别的来源把一位署成另一位 ({describe_votes(films)}), 两人展示名极像:"
                     " 疑似同一人, 需要人工确认"

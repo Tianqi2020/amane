@@ -689,3 +689,26 @@ async def test_solo_credit_votes_outweigh_separate_pages_until_they_are_gone(rep
         await session.commit()
     assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row.id) is RejudgeOutcome.WITHDRAW
     await assert_no_forbidden_tasks(repo)
+
+
+async def test_solo_credit_row_without_any_page_is_withdrawn_once_the_votes_are_gone(repo: Repository) -> None:
+    """(fork) 两人都没有资料页 (没有可供推断的材料): 凭票提的行在票没了之后靠标记撤回."""
+    names = ["虚原那りく", "虚原奈りく"]
+    credit: dict[str, object] = {"actors": [{"name": names[1], "gender": "female"}]}
+    await repo.upsert_metadata("ZZK-053", actors=[names[0]], raw={"avbase": credit, "avwiki": credit})
+    await repo.upsert_metadata("ZZK-054", actors=[names[0]])
+    await repo.upsert_metadata("ZZK-055", actors=[names[1]])
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR, names=names, reason="x", source=FacetDedupSource.CAST_NAME, namesake=True
+    )
+    row = await repo.add_pending_facet_dedup(draft)
+    assert row is not None and row.id is not None
+    hot = _hot()
+    assert await StageNameUpdater(repo, hot).settled_names(names) is None
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row.id) is RejudgeOutcome.KEEP
+    async with repo._write_session() as session:
+        film = (await session.exec(select(Metadata).where(Metadata.number == "ZZK-053"))).one()
+        film.raw = {}
+        session.add(film)
+        await session.commit()
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row.id) is RejudgeOutcome.WITHDRAW

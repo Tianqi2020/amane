@@ -20,11 +20,13 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import Verdict, WeakKind, birthday_conflict
+from .actor_cast_namesake import describe_votes, votes_between  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from ..aggregate.actor_dup import ActorDupInput, DupGroup
+    from ..db.repository import Repository
     from .actor_stage_name import StageNameUpdater
 
 __all__ = [
@@ -33,6 +35,7 @@ __all__ = [
     "RefinedAction",
     "conflicting_merges",
     "demote",
+    "kept_by_votes",
     "refine_group",
     "weak_of",
 ]
@@ -57,6 +60,24 @@ class Refined:
     """合并 / 待审时落库用的组 (合并时 verdict 为 strong)."""
     reasons: list[str] = field(default_factory=list)
     """给人看的理由 (待审的原因 / 记为不同人的依据 / 撤回的原因 / 合并时的补充依据)."""
+
+
+async def kept_by_votes(
+    refined: Refined, names: Sequence[str], repo: Repository, updater: StageNameUpdater
+) -> str | None:
+    """(fork) 要撤回、或只凭站点 id 不同要记「不是同一人」, 而单人片里别的来源现在仍把一方署成另一方 (``actor_cast_namesake``): 返回那些票,
+    这一对留给人工. 「不是同一人」有硬依据 (DMM 女优编号不同 / ``pair_check`` 的硬冲突) 的照旧判. 演员重复核对任务与离线重审共用."""
+    if refined.action not in (RefinedAction.DECLINE, RefinedAction.WITHDRAW):
+        return None
+    films = await votes_between(repo, names)
+    if not films:
+        return None
+    group = refined.group
+    if refined.action is RefinedAction.DECLINE and (
+        group.dmm_apart or (await updater.pair_check(*group.members[:2])).hard
+    ):
+        return None
+    return describe_votes(films)
 
 
 async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], updater: StageNameUpdater) -> Refined:

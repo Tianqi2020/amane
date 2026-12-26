@@ -428,3 +428,20 @@ async def test_solo_credits_do_not_add_to_a_pair_already_waiting(repo: Repositor
     async with repo._session() as session:
         [row] = (await session.exec(select(FacetDedupReview))).all()
     assert row.source is FacetDedupSource.SITE_ID and row.reason == "旧"
+
+
+@pytest.mark.parametrize("scraped", ["虚那りく", "虚奈りく"])
+async def test_solo_credits_count_both_ways_and_suggest_the_same_name(repo: Repository, scraped: str) -> None:
+    """只有影片多的那一位的单人片投票: 刮哪一位都能提, 建议名都是影片多的那一位."""
+    raw = {"avbase": _credit("虚那りく"), "avwiki": _credit("虚那りく")}
+    await _actor(repo, "虚那りく", "ZZK-044", gender=ActorGender.FEMALE)
+    await _actor(repo, "虚奈りく", "ZZK-045", gender=ActorGender.FEMALE, raw=raw)
+    await repo.upsert_metadata(number="ZZK-046", actors=["虚奈りく"])
+    [person] = await repo.get_actors_by_names([scraped])
+    assert person.id is not None
+    factory = _Factory({"minnano": _Crawler(None)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=person.id, use_cache=set()))
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetDedupReview))).all()
+    [row] = [r for r in rows if r.status is FacetDedupStatus.PENDING and r.source is FacetDedupSource.CAST_NAME]
+    assert row.suggested_canonical == "虚奈りく" and row.names == ["虚奈りく", "虚那りく"]

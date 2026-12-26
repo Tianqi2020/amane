@@ -45,8 +45,8 @@ from ...db.repo_types import NAMESAKE_KEY, _utcnow
 from ...db.repos.facet_dedup_reviews import pending_evidence
 from ...enum_text import enum_text  # (fork)
 from ...enums import ActorField, SiteName
-from ...handlers.actor_cast_namesake import describe_votes, pair_votes  # (fork)
-from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
+from ...handlers.actor_cast_namesake import describe_votes, votes_between  # (fork)
+from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, kept_by_votes, refine_group
 from ...handlers.actor_official_name import official_name_of  # (fork)
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, UNBACKED_PAGE, StageNameUpdater
 from ...handlers.facet_dedup import (
@@ -182,9 +182,8 @@ class FacetDedupRejudger(RowRejudger):
         return None
 
     async def _namesake_link(self, row: FacetDedupReview) -> str | None:
-        """(fork) 单人片里别的来源现在仍把一方署成另一方 (``actor_cast_namesake.pair_votes``): 资料页与身材的推断盖不过它, 留给人工."""
-        actors = await self._repo.get_actors_by_names(row.names)
-        if len(actors) != 2 or not (films := await pair_votes(self._repo, actors[0], actors[1])):
+        """(fork) 单人片里别的来源现在仍把一方署成另一方 (``actor_cast_namesake.votes_between``): 资料页与身材的推断盖不过它, 留给人工."""
+        if not (films := await votes_between(self._repo, row.names)):
             return None
         return f"单人片别的来源仍把一位署成另一位 ({describe_votes(films)})"
 
@@ -479,6 +478,8 @@ class FacetDedupRejudger(RowRejudger):
             return RejudgeOutcome.KEEP, "名字组不是两个名字 / 候选组多于两人, 离线不重判", {}
         refined = await refine_group(group, index.by_id, index.updater)
         evidence = list(group.evidence)
+        if votes := await kept_by_votes(refined, names, self._repo, index.updater):  # (fork)
+            return RejudgeOutcome.KEEP, f"单人片别的来源仍把一位署成另一位 ({votes}), 仍交人工", {}
         match refined.action:
             case RefinedAction.DECLINE:
                 return (
