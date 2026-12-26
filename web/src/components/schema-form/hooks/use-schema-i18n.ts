@@ -110,6 +110,7 @@ export function useDictTagI18n(fieldPath: string, prefix: string) {
 /**
  * i18n for dict keys (e.g., field_language/field_priority tab labels).
  * Looks up `${keyPath}.${fieldPath}.options.${key}` for display name.
+ * (fork) 查不到就照原样显示, 不告警: 键可能是用户起的名字 (出口、环境变量) 或站点代号, 本来就没有译文.
  */
 export function useDictKeyI18n(fieldPath: string, prefix: string) {
   const { ns, keyPath } = parsePrefix(prefix);
@@ -117,8 +118,6 @@ export function useDictKeyI18n(fieldPath: string, prefix: string) {
 
   return (key: string): string => {
     const i18nKey = buildKey(keyPath, fieldPath, `options.${key}`);
-    if (i18n.exists(i18nKey, { ns: ns as never })) return t(i18nKey as never);
-    devLog.warn(TAG, `Missing i18n key: ${i18nKey}`);
-    return key;
+    return i18n.exists(i18nKey, { ns: ns as never }) ? t(i18nKey as never) : key;
   };
 }

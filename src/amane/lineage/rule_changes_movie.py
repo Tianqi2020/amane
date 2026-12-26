@@ -150,7 +150,9 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("plot-voided-restore", "2026-12-26T05:44:00Z", "", "打码还原改正后送翻译的文本算原文变了: 库里简介能证明是按作废的还原文本译的, 换成按现在文本译的"),
     ("identity-marks-cleared", "2026-12-26T08:00:00Z", "", "离线重算采用后的结算: 旧身份标记重判放行 (去掉标记) 的不再当成「标记没改」; 仍挂着「有差异」的片重算一次"),
     ("rerun-gaps", "2026-12-26T10:00:00Z", "", "重算没对上的几类: 素人百科存了系列页与作品表两页的重新解析时照抓取时合并; 来源重新解析后不再给的值变空照常采用; 两个独立完整演员表一致时撤下单一来源补进的人; 打码还原要问模型的随译文一起自动补算"),
+    ("cast-mention-whole-name", "2026-12-26T13:00:00Z", "", "资料页条目点没点到某人按名字边界认, 短别名是别人名字的一部分时不算"),
     ("bare-host-images", "2026-12-26T14:45:00Z", "", "图片: 库里备用的剧照 / 封面 / 海报 / 预告片里只有图床根地址、没有路径的网址撤掉, 含这种网址的片重做一次图片"),
+    ("film-page-date", "2026-12-26T16:00:00Z", "", "资料页同番号的条目日期与片名都对不上的按另一部片处理"),
 )
 # fmt: on
 
@@ -198,6 +200,7 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),
     "PR425-cast2": ("PR425-actor-costars",),  # 出演名单与补取读演员页重解析出的共演、别名
     "rerun-gaps": ("actor-page-costars",),  # 要读补取回来的演员页共演者
+    "film-page-date": ("actor-film-page-date",),  # 要读演员页补上的条目日期与片名
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
@@ -211,8 +214,10 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "identity-marks-cleared",
         "image-redo-wait",
         "bare-host-images",
+        "film-page-date",
         "plot-voided-restore",
         "rerun-gaps",
+        "cast-mention-whole-name",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

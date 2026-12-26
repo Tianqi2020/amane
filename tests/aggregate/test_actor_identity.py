@@ -1732,3 +1732,54 @@ def test_namesake_rule_leaves_pages_vouched_through_works(monkeypatch: pytest.Mo
     monkeypatch.setattr(actor_identity, "assess_film_overlap", marked)
     resolution = _resolve_namesake(_namesake_pages())
     assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+def test_birthday_that_is_a_placeholder_elsewhere_backs_nothing() -> None:
+    """(fork) 占位月-日只在别的站认出来时, 照抄它的站也不能给另一页作证."""
+    results = {
+        "av_league": ActorMetadata(name="天月叶菜", birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name="なごみ", aliases=["天月叶菜"], birthday=_DAY, height=170),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=["wikipedia", "av_league"],
+        known_names={"なごみ": frozenset({"wikipedia"})},
+        placeholders=PlaceholderTable(month_days={"javstash": frozenset({_DAY[5:]})}),
+    )
+
+    assert res.fill_only_sites == frozenset()
+
+
+def test_measurements_are_taken_as_one_set_that_some_source_writes() -> None:
+    """(fork) 逐项投票会拼出谁都没写过的一套: 改用两个以上来源组写的整套, 罩杯在写这一套的站里取."""
+    films = ["AAA-001", "AAA-002"]
+    sets = {
+        "minnano": (90, 55, 85, "G"),
+        "av_league": (90, 55, 85, "G"),
+        "wikipedia": (98, 60, 85, "H"),
+        "javstash": (98, 60, 95, "H"),
+        "avbase": (98, 65, 85, "H"),
+    }
+    results = {
+        site: ActorMetadata(name="天月叶菜", bust=b, waist=w, hip=h, cup=cup, film_numbers=films)
+        for site, (b, w, h, cup) in sets.items()
+    }
+    res = resolve_site_results(results, LIBRARY, display_name="天月叶菜", order=list(sets))
+    merged = merge_actor_checked(results, res, profile_sites=list(sets), image_sites=[])
+
+    assert (merged.bust, merged.waist, merged.hip, merged.cup) == (90, 55, 85, "G")
+
+
+def test_a_set_only_one_source_writes_is_not_taken() -> None:
+    """(fork) 没有两个来源组写同一整套时照逐项结果."""
+    films = ["AAA-001", "AAA-002"]
+    sets = {"minnano": (90, 55, 85), "wikipedia": (98, 60, 85), "javstash": (98, 62, 95)}
+    results = {
+        site: ActorMetadata(name="天月叶菜", bust=b, waist=w, hip=h, film_numbers=films)
+        for site, (b, w, h) in sets.items()
+    }
+    res = resolve_site_results(results, LIBRARY, display_name="天月叶菜", order=list(sets))
+
+    assert not any(vote.whole_set for vote in res.votes.values())

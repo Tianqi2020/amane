@@ -21,8 +21,9 @@ from ...aggregate.actor_identity import source_group
 from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
 from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
+from ...utils.film_page_date import other_film
 from ...utils.text import has_missing_target_notice
-from ..actor_film_index import actor_film_index
+from ..actor_film_index import actor_film_index, film_key
 from ..models import (
     Actor,
     ActorAlias,
@@ -270,11 +271,11 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
 
     async def sougouwiki_page_gaps(self) -> dict[int, set[int]]:
         """(fork) 身份核对已采用的素人百科演员页作品表列了库里的片, 而这位非男演员不在那部片的名单里、或只凭资料页补进去的:
-        演员 id -> 影片 id (比对同 ``get_film_page_people``, 只差开头数字的也算, 宁可多几部)."""
+        演员 id -> 影片 id (比对同 ``get_film_page_people``, 只差开头数字的也算, 宁可多几部; 番号相同的另一部片不算)."""
         async with self._session() as session:
-            films = (
-                await session.exec(select(col(Metadata.id), col(Metadata.number)).where(metadata_not_discarded()))
-            ).all()
+            stmt = select(col(Metadata.id), col(Metadata.number), col(Metadata.release), col(Metadata.title))
+            films = (await session.exec(stmt.where(metadata_not_discarded()))).all()
+            entries = await _film_entries(session)
             male = set((await session.exec(select(col(Actor.id)).where(col(Actor.gender) == ActorGender.MALE))).all())
             stmt = select(col(ActorIdentityRecord.actor_id)).where(
                 col(ActorIdentityRecord.site) == SiteName.SOUGOUWIKI.value,
@@ -292,13 +293,15 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             index = actor_film_index(session)
             out: dict[int, set[int]] = {}
             names: dict[int, list[str]] = {}
-            for done, (metadata_id, number) in enumerate(films):
+            for done, (metadata_id, number, release, title) in enumerate(films):
                 if done % 200 == 0:
                     await asyncio.sleep(0)
                 if metadata_id is None:
                     continue
-                for actor_id, site, _written in await index.listings(session, number):
+                for actor_id, site, written in await index.listings(session, number):
                     if site != SiteName.SOUGOUWIKI.value or actor_id not in accepted:
+                        continue
+                    if other_film(entries.get(actor_id, {}).get(written), release or "", title):
                         continue
                     if (metadata_id, actor_id) in linked:
                         if metadata_id not in added:
@@ -314,6 +317,111 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                             continue
                     out.setdefault(actor_id, set()).add(metadata_id)
             return out
+
+    async def costar_mention_inputs(self) -> list[tuple[int, list[set[str]], list[tuple[str, ...]]]]:
+        """(fork) 有素人百科页写了共演者的片: ``(影片 id, 各位相关演员的名字与别名, 各页条目写的人)``. 名单里的、资料页列了本片的算相关.
+
+        全库一次读完在内存里比 (启动时挑范围用, 不逐部查库)."""
+        async with self._session() as session:
+            written: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+            stmt = select(func.json_extract(col(Actor.raw), "$.sougouwiki.film_costars")).where(
+                func.json_type(col(Actor.raw), "$.sougouwiki.film_costars") == "object"
+            )
+            for found in (await session.exec(stmt)).all():
+                for number, people in json.loads(found).items():
+                    written.setdefault(film_key(number), []).append((number, tuple(people)))
+            spellings: dict[int, set[str]] = {}
+            for actor_id, name in [
+                *(await session.exec(select(col(Actor.id), col(Actor.name)))).all(),
+                *(await session.exec(select(col(ActorAlias.actor_id), col(ActorAlias.name)))).all(),
+            ]:
+                if actor_id is not None:
+                    spellings.setdefault(actor_id, set()).add(name)
+            # 资料页快照里的主名与别名: 判名单时也认
+            paged = text(
+                "SELECT actors.id, json_extract(sites.value, '$.name'), json_extract(sites.value, '$.aliases') "
+                "FROM actors, json_each(actors.raw) AS sites WHERE sites.type = 'object'"
+            )
+            for actor_id, name, aliases in (await session.execute(paged)).all():  # type: ignore[deprecated]  # ty: ignore[deprecated]
+                found = [name, *(json.loads(aliases) if aliases else ())]
+                spellings.setdefault(actor_id, set()).update(n for n in found if isinstance(n, str) and n)
+            cast: dict[int, list[int]] = {}
+            stmt = select(col(MetadataActor.metadata_id), col(MetadataActor.actor_id))
+            for metadata_id, actor_id in (await session.exec(stmt)).all():
+                cast.setdefault(metadata_id, []).append(actor_id)
+            films = (
+                await session.exec(select(col(Metadata.id), col(Metadata.number)).where(metadata_not_discarded()))
+            ).all()
+            index = actor_film_index(session)
+            out: list[tuple[int, list[set[str]], list[tuple[str, ...]]]] = []
+            for done, (metadata_id, number) in enumerate(films):
+                if done % 200 == 0:
+                    await asyncio.sleep(0)
+                texts = [
+                    people
+                    for listed, people in written.get(film_key(number), ())
+                    if number_match(listed, number) is not NumberMatch.NONE
+                ]
+                if metadata_id is None or not texts:
+                    continue
+                related = {*cast.get(metadata_id, ()), *(row[0] for row in await index.listings(session, number))}
+                out.append((metadata_id, [spellings[i] for i in related if i in spellings], texts))
+        return out
+
+    async def films_with_other_film_entries(self, actor_id: int | None = None) -> set[int]:
+        """(fork) 有演员的素人百科作品表里同番号那一条其实是另一部片 (``other_film``) 的片; 给 ``actor_id`` 时只看这位,
+        并且只算凭资料页把这位补进名单的片."""
+        async with self._session() as session:
+            stmt = select(col(Metadata.id), col(Metadata.number), col(Metadata.release), col(Metadata.title))
+            films = (await session.exec(stmt.where(metadata_not_discarded()))).all()
+            entries = await _film_entries(session, actor_id)
+            if not entries:
+                return set()
+            if actor_id is not None:
+                wanted = {number for found in entries.values() for number in found}
+                buckets = {_number_bucket(number) for number in wanted}
+                added = await _page_added(session)
+                actor = await session.get(Actor, actor_id)
+                aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
+                names = [*([actor.name] if actor else []), *aliases.all()]
+                films = [
+                    f
+                    for f in films
+                    if f[0] in added
+                    and _number_bucket(f[1]) in buckets
+                    and any(is_among(name, names) for name in added[f[0]])
+                ]
+            index = actor_film_index(session)
+            out: set[int] = set()
+            for done, (metadata_id, number, release, title) in enumerate(films):
+                if done % 200 == 0:
+                    await asyncio.sleep(0)
+                if metadata_id is None or not release:
+                    continue
+                for found_id, site, written in await index.listings(session, number):
+                    if site == SiteName.SOUGOUWIKI.value and other_film(
+                        entries.get(found_id, {}).get(written), release, title
+                    ):
+                        out.add(metadata_id)
+            return out
+
+    async def actors_with_undated_film_pages(self, actor_ids: Sequence[int] | None = None) -> set[int]:
+        """(fork) 凭资料页补进过某部片、而素人百科演员页快照没解析过条目日期与片名的演员; ``actor_ids`` 非空时只看其中的."""
+        async with self._session() as session:
+            names = {name for found in (await _page_added(session)).values() for name in found}
+        used = set((await cast("Any", self).actor_ids_by_name(names)).values())  # 另一个混入类的方法
+        if actor_ids is not None:
+            used &= set(actor_ids)
+        out: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(sorted(used)):
+                stmt = select(col(Actor.id)).where(
+                    col(Actor.id).in_(chunk),
+                    func.json_array_length(col(Actor.raw), '$."sougouwiki".film_numbers') > 0,
+                    func.json_extract(col(Actor.raw), '$."sougouwiki".film_entries').is_(None),
+                )
+                out |= {i for i in (await session.exec(stmt)).all() if i is not None}
+        return out
 
     async def actors_with_overview_notices(self, actor_ids: Sequence[int]) -> set[int]:
         """(fork) 维基快照的简介里带消歧义模板报错的 (取用时由 ``normalize_long_text`` 清掉, 重算一次换上)."""
@@ -647,3 +755,30 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             )
             await session.commit()
             return True
+
+
+async def _film_entries(session: AsyncSession, actor_id: int | None = None) -> dict[int, dict[str, str]]:
+    """(fork) 身份核对已采用的素人百科页的 ``film_entries``: 演员 id -> 番号 -> 「日期 片名开头」."""
+    stmt = (
+        select(col(Actor.id), func.json_extract(col(Actor.raw), '$."sougouwiki".film_entries'))
+        .join(ActorIdentityRecord, col(ActorIdentityRecord.actor_id) == col(Actor.id))
+        .where(
+            col(ActorIdentityRecord.site) == SiteName.SOUGOUWIKI.value,
+            col(ActorIdentityRecord.status) == "accepted",
+            func.json_type(col(Actor.raw), '$."sougouwiki".film_entries') == "object",
+        )
+    )
+    if actor_id is not None:
+        stmt = stmt.where(col(Actor.id) == actor_id)
+    return {i: json.loads(found) for i, found in (await session.exec(stmt)).all() if i is not None}
+
+
+async def _page_added(session: AsyncSession) -> dict[int, list[str]]:
+    """(fork) 影片 id -> 只凭演员资料页补进名单的名字."""
+    stmt = select(col(CostarRecord.metadata_id), col(CostarRecord.name)).where(
+        col(CostarRecord.status) == CostarStatus.ADOPTED, col(CostarRecord.reason) == PAGE_ADDED
+    )
+    out: dict[int, list[str]] = {}
+    for metadata_id, name in (await session.exec(stmt)).all():
+        out.setdefault(metadata_id, []).append(name)
+    return out

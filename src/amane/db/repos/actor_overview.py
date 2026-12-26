@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from sqlmodel import and_, col, delete, or_, select
@@ -195,7 +195,41 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
-    async def note_overview_translation_failure(self, actor_id: int, *, source_hash: str, error_kind: str) -> bool:
+    async def overview_retry_candidates(self, error_kinds: Collection[str], strategy: str) -> list[int]:
+        """(fork) 当前原文的译文记录停在 ``error_kinds`` 这类失败、还没用 ``strategy`` 这种问法试过的演员. 只读: 记不记由翻译任务
+        真试过之后定 (任务没跑成、服务连不上时留着, 下次再排)."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(
+                    col(ActorOverviewTranslation.actor_id),
+                    col(ActorOverviewTranslation.source_hash),
+                    col(Actor.overview),
+                )
+                .join(Actor, col(Actor.id) == col(ActorOverviewTranslation.actor_id))
+                .where(
+                    col(ActorOverviewTranslation.error_kind).in_(list(error_kinds)),
+                    or_(
+                        col(ActorOverviewTranslation.error_retry).is_(None),
+                        col(ActorOverviewTranslation.error_retry) != strategy,
+                    ),
+                )
+                .order_by(col(ActorOverviewTranslation.actor_id))
+            )
+            return [actor_id for actor_id, hashed, overview in rows.all() if hashed == source_hash(overview)]
+
+    async def mark_overview_retried(self, actor_id: int, *, source_hash: str, strategy: str) -> None:
+        """(fork) 这种问法试过了而现有译文不用换: 只记下问法, 不算一次失败."""
+        async with self._write_session() as session:
+            existing = await session.get(ActorOverviewTranslation, (actor_id, source_hash))
+            if existing is None:
+                return
+            existing.error_retry = strategy
+            session.add(existing)
+            await session.commit()
+
+    async def note_overview_translation_failure(
+        self, actor_id: int, *, source_hash: str, error_kind: str, error_retry: str | None = None
+    ) -> bool:
         """在已有的译文记录上记一次失败尝试 (次数加一、记失败原因), 状态、译文与 ``translated_at`` 不动
         (``translated_at`` 仍是现有译文的生成时间); 记录不存在返回 False.
 
@@ -207,6 +241,8 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 return False
             existing.attempts += 1
             existing.error_kind = error_kind
+            if error_retry is not None:
+                existing.error_retry = error_retry
             existing.updated_at = _utcnow()
             session.add(existing)
             await session.commit()

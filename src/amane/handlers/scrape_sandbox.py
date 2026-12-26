@@ -57,6 +57,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "movie_compilations",  # (fork) 合集识别
         "held_media_ids",
         "actor_ids_by_name",
+        "actors_with_undated_film_pages",
         "lookup_actors_by_name",
         "actor_ids_by_match_key",
         "actor_male_names",

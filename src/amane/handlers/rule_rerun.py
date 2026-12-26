@@ -62,22 +62,26 @@ FILM_FIELDS = frozenset({"title", "studio", "release", "runtime"})
 """(fork) 认「是哪一部片」的字段: 它们会改时, 别的字段变空可能是换成了另一部片的后果, 不能只凭闸门的理由放行."""
 
 
-def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mapping[str, Any]) -> list[str]:
-    """(fork) 链接 / 站内编号少了键、而那个站没有被身份排除或降级的字段: 同样不自动采用.
+def _withdrawn(key: str, sites: Mapping[str, Any]) -> bool:
+    """(fork) 这个键 (``站`` 或 ``站:语言``) 的快照是不是被身份排除或降级了. 按键认: 同站另一语言的键被排除不算.
 
-    被排除的旧快照这次没重取也没重判时, 只记在 ``not_aggregated`` (``identity:excluded``) 里, 一样认."""
-    gone = {
-        key.split(":", 1)[0]
-        for key, info in sites.items()
-        if info.get("identity") or info.get("demoted") or info.get("not_aggregated") == "identity:excluded"
-    }
+    本次判定按站名记 (盖住它的各语言键); 只记在 ``not_aggregated`` 里的是这次没重取也没重判的旧快照, 按完整键."""
+    own = sites.get(key) or {}
+    if own.get("identity") or own.get("demoted") or own.get("not_aggregated") == "identity:excluded":
+        return True
+    whole = sites.get(key.split(":", 1)[0]) or {}
+    return not own.get("not_aggregated") and bool(whole.get("identity") or whole.get("demoted"))
+
+
+def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mapping[str, Any]) -> list[str]:
+    """(fork) 链接 / 站内编号少了键、而那个键没有被身份排除或降级的字段: 同样不自动采用."""
     out = []
     for name in ("external_ids", "source_urls"):
         diff = detail.get(name)
         if name not in changed or not isinstance(diff, Mapping):
             continue
         missing = set(diff.get("stored") or {}) - set(diff.get("candidate") or {})
-        if any(key.split(":", 1)[0] not in gone for key in missing):
+        if not all(_withdrawn(key, sites) for key in missing):
             out.append(name)
     return out
 

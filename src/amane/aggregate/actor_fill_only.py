@@ -12,11 +12,13 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from ..enums import ActorGender
 from .actor import _SCALAR_FIELDS, AggregatedActor, _scalar_empty
 from .actor_basis import VOTE_FIELDS
+from .birthday_slip import EARLY_DAY_SITES
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -53,6 +55,8 @@ def apply_fill_only(
         if field == "cup" and out.field_sources[field] == (out if out.bust else current).field_sources.get("bust"):
             continue  # 胸围排在罩杯前面, 此时 ``out.bust`` 已剔过
         value = getattr(out, field)
+        if field == "birthday" and _fixes_early_day(current, str(value)):  # (fork)
+            continue
         if any(getattr(meta, field, None) == value for meta in others.values()):
             continue  # 别的来源给了同值: 这是普通来源的取值, 不动
         setattr(out, field, ActorGender.UNKNOWN if field == "gender" else None)
@@ -69,6 +73,16 @@ def apply_fill_only(
         if not out.image_urls:
             out.field_sources.pop("image_urls", None)
     return out
+
+
+def _fixes_early_day(current: AggregatedActor, birthday: str) -> bool:
+    """(fork) 现生日来自常早一天的站, 新值正好是它的后一天 (``birthday_slip.better_day`` 改正的就是这一种)."""
+    if current.field_sources.get("birthday") not in EARLY_DAY_SITES:
+        return False
+    try:
+        return date.fromisoformat(str(current.birthday)) + timedelta(days=1) == date.fromisoformat(birthday)
+    except ValueError:
+        return False
 
 
 def _names(metas: Iterable[ActorMetadata]) -> set[str]:

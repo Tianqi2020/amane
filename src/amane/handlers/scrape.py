@@ -140,6 +140,7 @@ from ..db.raw_archive import (
     payload_sha256,
 )
 from ..db.repo_types import MANUAL_FIELD_SOURCE, FacetGroupDraft, parse_genre_codes
+from ..db.repos.costars import PAGE_ADDED
 from ..db.repos.metadata import KEEPABLE_FIELDS
 from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
@@ -1958,6 +1959,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if scope.actor_followups
             else []
         )
+        if scope.actor_followups:  # (fork)
+            actor_followups += await self._film_page_followups(result.costars)
         image_followups = _image_redo_followups(payload, variant, meta.id, sorted(image_drifted))  # (fork)
         retry_translation = retry_followups(  # (fork)
             plot_result,
@@ -3595,6 +3598,32 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ]
         except Exception:
             current().warning("failed to build actor scrape followups", actors=actor_names)
+            return []
+
+    async def _film_page_followups(self, costars: Sequence[Mapping[str, object]]) -> list[FollowupTask]:
+        """(fork) 凭资料页补进名单的人, 素人百科页还没解析过条目日期与片名的: 重新解析 (没存原页的请求一次). 失败不阻断主流程."""
+        names = {str(entry["name"]) for entry in costars if entry.get("reason") == PAGE_ADDED}
+        if not names:
+            return []
+        try:
+            ids = await self._repo.actor_ids_by_name(names)
+            return [
+                FollowupTask(
+                    key=f"actor-film-page:{actor_id}",
+                    task_type=TaskType.ACTOR_SCRAPE,
+                    payload=ActorScrapePayload(
+                        actor_id=actor_id,
+                        offline=True,
+                        no_organize=True,
+                        reparse_sites=["sougouwiki"],
+                        refetch_sites=["sougouwiki"],
+                    ).model_dump(mode="json"),
+                    priority=ACTOR_FOLLOWUP_PRIORITY,
+                )
+                for actor_id in sorted(await self._repo.actors_with_undated_film_pages(list(ids.values())))
+            ]
+        except Exception:
+            current().warning("failed to build film page followups", actors=sorted(names))
             return []
 
     async def translate_value(

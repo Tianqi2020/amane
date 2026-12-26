@@ -25,6 +25,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 
 from ..crawlers.models import FilmActor
@@ -58,6 +59,9 @@ _HIRAGANA_SHIFT = str.maketrans({chr(c): chr(c - 0x60) for c in range(0x30A1, 0x
 _TOTAL_IN = re.compile(r"(?:ほか|他)\s*計\s*([0-9０-９]+)\s*[名人]")
 _MORE_IN = re.compile(r"(?:ほか|他)\s*([0-9０-９]+)\s*[名人]")
 _PARTIAL_IN = re.compile(r"ほか\s*$|他多数\s*$")
+_MENTION_BREAK = re.compile(r"[:,/()\[\]【】「」『』&×;。、→⇒~〜|+■*]+")  # NFKC 之后: 全角标点已是半角
+_WORD_BREAK = re.compile(r"[\s・·]+")
+_HONORIFIC = re.compile(r"(?:ほか|他|さん|ちゃん)+$")
 
 
 def writing_key(name: str) -> str:
@@ -505,10 +509,23 @@ def _entry(film: _Film, name: str, status: str, reason: str) -> dict[str, Any]:
     }
 
 
+def named_in(texts: Sequence[str]) -> set[str]:
+    """文字里按名字边界能读出的全部写法键: 说明和标点处断开, 段内按空格、中点分词, 任意几个连续的词都算 (姓和名之间可能隔开)."""
+    keys: set[str] = set()
+    for text in texts:
+        for part in _MENTION_BREAK.split(unicodedata.normalize("NFKC", text)):
+            words = [word for word in _WORD_BREAK.split(part) if word]
+            for start, end in combinations(range(len(words) + 1), 2):
+                run = " ".join(words[start:end])
+                keys.update((writing_key(run), writing_key(_HONORIFIC.sub("", run))))
+    return keys
+
+
 def _mentions(film: _Film, texts: Sequence[str], name: str) -> bool:
-    """页面条目的共演者文字里写没写这个人: 条目常把几个人连同「妻：」「エキストラ：」这类说明写在一起, 按含不含她的某个写法认."""
-    written = writing_key(" ".join(texts))
-    return any(len(key := writing_key(n)) >= MIN_NAME_PART and key in written for n in _spellings(film, name))
+    """页面条目的共演者文字里写没写这个人: 条目常把几个人连同「妻：」「エキストラ：」这类说明写在一起, 要她的某个写法整个对上
+    其中一个名字 (短别名是别人名字的一部分时不算点到)."""
+    named = named_in(texts)
+    return any(len(key := writing_key(n)) >= MIN_NAME_PART and key in named for n in _spellings(film, name))
 
 
 def _crowded(film: _Film, listed: Sequence[str], candidates: Sequence[PagePerson], stated: int | None) -> str:
