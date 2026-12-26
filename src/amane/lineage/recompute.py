@@ -237,6 +237,8 @@ class Comparison:
     unmask_records: list[str] = field(default_factory=list)
     """(fork) 打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 这次的判定里有记录里没有的打码处 (词表与来源都定不了的保留 / 待审也要有一条判定);
     采用 (离线刮削) 时补记."""
+    unmask_missing: dict[str, list[list[Any]]] = field(default_factory=dict)
+    """(fork) ``unmask_records`` 各字段缺的打码处 ``[起点, 打码写法]``: 采用后据此核对是否记上了."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
     stale_hashes: list[str] = field(default_factory=list)
@@ -382,14 +384,15 @@ def compare(
         {*(getattr(outcome, "voided_witness_marks", None) or ()), *_newly_excluded_stale(stored, outcome)}
     )
     if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
-        result.unmask_records = sorted(
-            name
-            for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items()
-            if lock_name(name) not in locked_now
-            and name not in blocked
-            and {(item["start"], item["masked"]) for item in spans}
-            - {(item.get("start"), item.get("masked")) for item in stored_unmask.get(name, ())}
-        )
+        for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items():
+            if lock_name(name) in locked_now or name in blocked:
+                continue
+            missing = {(item["start"], item["masked"]) for item in spans} - {
+                (item.get("start"), item.get("masked")) for item in stored_unmask.get(name, ())
+            }
+            if missing:
+                result.unmask_missing[name] = [list(item) for item in sorted(missing)]
+        result.unmask_records = sorted(result.unmask_missing)
     result.stale_costars = sorted(set(stale_costar_names))
     result.stale_hashes = sorted(set(stale_hashes))  # (fork)
     if (
@@ -564,12 +567,21 @@ def result_row(
             "source_changes": cmp.source_changes,
             "legacy_reviews": cmp.legacy_reviews,
             "unmask_records": cmp.unmask_records,
+            "unmask_missing": cmp.unmask_missing,
+            "identity_marks": cmp.identity_marks,
             "stale_costars": cmp.stale_costars,
             "stale_hashes": cmp.stale_hashes,
         }
         if cmp is not None
         and cmp.status == "differs"
-        and (cmp.source_changes or cmp.legacy_reviews or cmp.unmask_records or cmp.stale_costars or cmp.stale_hashes)
+        and (
+            cmp.source_changes
+            or cmp.legacy_reviews
+            or cmp.unmask_records
+            or cmp.identity_marks
+            or cmp.stale_costars
+            or cmp.stale_hashes
+        )
         else {}
     )
     return {

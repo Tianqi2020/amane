@@ -2914,8 +2914,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             stored = await self._repo.get_metadata(metadata_id)
             store = lineage_runtime.get_store()
-            if stored is not None and store is not None:
-                await settle_adopted(store, stored)
+            if stored is None or store is None:
+                return
+            from .recompute import _legacy_review_fields_of, _stale_costar_names_of, _stale_hashes  # 该模块引用本模块
+
+            sources = sources_runtime.get_store()
+            await settle_adopted(
+                store,
+                stored,
+                legacy_reviews=await _legacy_review_fields_of(self._repo, metadata_id),
+                stale_costars=await _stale_costar_names_of(self._repo, metadata_id),
+                stale_hashes=None if sources is None else await _stale_hashes(self._repo, stored, sources),
+                unmask_records={str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)},
+            )
         except Exception:
             current().exception("recompute result not settled", metadata_id=metadata_id)
 

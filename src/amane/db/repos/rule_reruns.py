@@ -44,8 +44,9 @@ class RerunTask(NamedTuple):
     finished_at: datetime | None
 
 
-_TRAILING_TYPES = (TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH)
-"""演员重算带出来的收尾任务 (补译简介、推送到媒体服务器): 沿用重算的分组, 但不改名字与归属, 后面的步骤不等它们 (补译只有一条线, 可能排几个小时)."""
+_TRAILING_TYPES = (TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH, TaskType.OUTPUTS_STALE_CHECK)
+"""重算带出来的收尾任务 (补译简介、推送到媒体服务器、只读的 NFO 过期检查): 可能沿用重算的分组, 但不改名字与归属, 后面的步骤不等它们
+(补译只有一条线, 可能排几个小时; 过期检查的任务类型被扣住时会一直排着)."""
 
 
 def _source_in(sources: Collection[str]) -> ColumnElement[bool]:
@@ -108,7 +109,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ).first() is not None
 
     async def recompute_busy(self) -> bool:
-        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组; 收尾的补译与推送不算)."""
+        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组; 收尾任务不算)."""
         async with self._session() as session:
             row = await session.exec(
                 select(col(Task.id))
@@ -123,7 +124,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             return row.first() is not None
 
     async def rerun_active(self, sources: Collection[str]) -> bool:
-        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务 (收尾的补译与推送不算)."""
+        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务 (收尾任务不算)."""
         async with self._session() as session:
             return await _source_active(session, sources)
 
@@ -196,7 +197,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ]
 
     async def group_finished_since(self, group_id: int, since: datetime) -> bool:
-        """这一组有没有任务在 ``since`` 之后才做完 / 失败 (收尾的补译与推送不算)."""
+        """这一组有没有任务在 ``since`` 之后才做完 / 失败 (收尾任务不算)."""
         async with self._session() as session:
             row = await session.exec(
                 select(col(Task.id))

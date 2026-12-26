@@ -589,11 +589,13 @@ async def test_underway_pushes_the_chain_on_before_saying_it_is_over(repo: Repos
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("trailing", [TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH])
+@pytest.mark.parametrize(
+    "trailing", [TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.ACTOR_PUSH, TaskType.OUTPUTS_STALE_CHECK]
+)
 async def test_trailing_tasks_of_actors_do_not_hold_up_facets(
     repo: Repository, lineage: LineageStore, trailing: TaskType
 ) -> None:
-    """演员重算带出来的补译与推送沿用同一个分组, 可能排几个小时: 演员做完就接着排分类, 不等它们."""
+    """演员重算带出来的收尾任务沿用同一个分组, 可能排几个小时或被扣住: 演员做完就接着排分类, 不等它们."""
     await _movie(repo)
     actor_id = await _actor(repo)
     rerun = _rerun(repo, lineage, _actor_change("A1"), _facet("F1", "dedup"))
