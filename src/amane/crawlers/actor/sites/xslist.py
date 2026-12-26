@@ -173,6 +173,8 @@ class XsListActorCrawler(ActorCrawler):
             needs_browser=True,
             solver_only=True,
             persist_clearance=True,
+            solver_fresh_session=True,
+            max_running_actor_tasks=2,
             capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
             genders=frozenset({ActorGender.FEMALE}),
         )

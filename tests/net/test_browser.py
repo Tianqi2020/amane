@@ -14,6 +14,7 @@ from structlog.testing import capture_logs
 
 from amane.crawlers.queue_clock import QueueClock, bind_queue_clock
 from amane.enums import BrowserBackendName
+from amane.net.backends import fresh_session_scopes
 from amane.net.browser import (
     DEFAULT_BACKEND_ORDER,
     BrowserPageResult,
@@ -2140,3 +2141,231 @@ async def test_solver_only_source_with_browser_off_does_not_fetch(monkeypatch: p
         await crawler.client.get_html("https://xslist.org/en/model/1.html")
     assert caught.value.reason is FailureReason.CRAWLER_UNAVAILABLE
     assert (solver.calls, engine.calls) == (0, 0)
+
+
+class _SpacingClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def _scripted_solver(pages: list[object], clock: _SpacingClock, **kwargs: Any) -> tuple[SolverBackend, _SolverWeb]:
+    """会话命令一律 ok, 页面请求按顺序给 ``pages``."""
+
+    def handler(payload: dict[str, Any]) -> object:
+        return {"status": "ok"} if payload["cmd"].startswith("sessions.") else pages.pop(0)
+
+    web = _SolverWeb(handler)
+    solver = SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url="http://solver.test:8191",
+        default_timeout=1000,
+        sleep=clock.sleep,
+        monotonic=clock,
+        fresh_session_scopes=fresh_session_scopes(),
+        **kwargs,
+    )
+    return solver, web
+
+
+def _site_answer(status: int, body: str = "<html>nothing here</html>") -> dict[str, Any]:
+    return {"status": "ok", "solution": {"response": body, "status": status}}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"status": "error", "message": "challenge-persisted"},
+        {"status": "error", "message": "page returned empty content"},
+        _site_answer(200, ""),
+        _site_answer(403),
+    ],
+    ids=["challenge", "empty-error", "empty-page", "403"],
+)
+@pytest.mark.asyncio
+async def test_solver_fresh_session_after_failure_and_spaced_retry(bad: dict[str, Any]) -> None:
+    clock = _SpacingClock()
+    solver, web = _scripted_solver([bad, _SOLVER_OK, _SOLVER_OK], clock)
+
+    await solver.get_page("https://xslist.org/1", scope="xslist")
+    clock.now += 5
+    await solver.get_page("https://xslist.org/2", scope="xslist")
+    await solver.get_page("https://xslist.org/3", scope="xslist")
+
+    assert [call["cmd"] for call in web.calls] == [
+        "sessions.create",
+        "request.get",
+        "sessions.destroy",
+        "sessions.create",
+        "request.get",
+        "request.get",  # 成功后会话照常复用
+    ]
+    names = [call["session"] for call in web.calls]
+    assert names[:3] == ["xslist"] * 3
+    assert names[3] != "xslist"
+    assert names[3:] == [names[3]] * 3
+    assert clock.sleeps == [15.0]  # 只有失败之后等, 成功之后不等
+
+
+@pytest.mark.parametrize("status", [404, 429, 500])
+@pytest.mark.asyncio
+async def test_solver_fresh_session_kept_on_site_answers(status: int) -> None:
+    clock = _SpacingClock()
+    solver, web = _scripted_solver([_site_answer(status), _SOLVER_OK], clock)
+
+    await solver.get_page("https://xslist.org/1", scope="xslist")
+    await solver.get_page("https://xslist.org/2", scope="xslist")
+
+    assert [call["cmd"] for call in web.calls].count("sessions.destroy") == 0
+
+
+@pytest.mark.asyncio
+async def test_solver_javlibrary_keeps_session_and_does_not_wait() -> None:
+    assert fresh_session_scopes() == {"xslist"}
+    clock = _SpacingClock()
+    solver, web = _scripted_solver([_SOLVER_BAD, _SOLVER_BAD, _SOLVER_OK], clock)
+
+    for i in range(3):
+        await solver.get_page(f"https://www.javlibrary.com/{i}", scope="javlibrary")
+
+    assert [call["cmd"] for call in web.calls] == ["sessions.create", *["request.get"] * 3]
+    assert clock.sleeps == []
+
+
+@pytest.mark.asyncio
+async def test_solver_spacing_wait_does_not_hold_the_global_slot() -> None:
+    clock = _SpacingClock()
+    release = asyncio.Event()
+    waiting = asyncio.Event()
+
+    async def blocked_sleep(seconds: float) -> None:
+        waiting.set()
+        await release.wait()
+
+    solver, _ = _scripted_solver([_SOLVER_BAD, _SOLVER_OK, _SOLVER_OK], clock, concurrency=1)
+    solver._sleep = blocked_sleep
+    await solver.get_page("https://xslist.org/1", scope="xslist")
+    retry = asyncio.create_task(solver.get_page("https://xslist.org/2", scope="xslist"))
+    await asyncio.wait_for(waiting.wait(), 5)
+
+    other = await asyncio.wait_for(solver.get_page("https://b.example/1", scope="site-b"), 5)
+
+    assert other == ("<html>ok</html>", None)
+    release.set()
+    assert await asyncio.wait_for(retry, 5) == ("<html>ok</html>", None)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        TimeoutError("boom"),
+        asyncio.CancelledError(),
+        (500, {"status": "error", "message": "Error: browser is stuck"}),
+    ],
+    ids=["timeout", "cancelled", "error-answer"],
+)
+@pytest.mark.asyncio
+async def test_solver_failed_destroy_uses_new_name_and_retries_on_close(broken: object) -> None:
+    clock = _SpacingClock()
+    destroyed: list[str] = []
+    pages: list[object] = [_SOLVER_BAD, _SOLVER_OK]
+    healthy = False
+
+    def handler(payload: dict[str, Any]) -> object:
+        if payload["cmd"] == "request.get":
+            return pages.pop(0)
+        if payload["cmd"] == "sessions.destroy":
+            destroyed.append(payload["session"])
+            if not healthy:
+                if isinstance(broken, BaseException):
+                    raise broken
+                return broken
+        return {"status": "ok"}
+
+    web = _SolverWeb(handler)
+    solver = SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url="http://solver.test:8191",
+        default_timeout=1000,
+        sleep=clock.sleep,
+        monotonic=clock,
+        fresh_session_scopes=fresh_session_scopes(),
+    )
+
+    if isinstance(broken, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await solver.get_page("https://xslist.org/1", scope="xslist")
+    else:
+        with capture_logs() as logs:
+            await solver.get_page("https://xslist.org/1", scope="xslist")
+        assert [e["session"] for e in logs if e["event"] == "solver session destroy failed"] == ["xslist"]
+    assert await solver.get_page("https://xslist.org/2", scope="xslist") == ("<html>ok</html>", None)
+
+    new_name = web.calls[-1]["session"]
+    assert new_name != "xslist"
+    healthy = True
+    destroyed.clear()
+    await solver.close()
+    assert sorted(destroyed) == sorted(["xslist", new_name])
+
+
+@pytest.mark.asyncio
+async def test_solver_destroy_of_missing_session_is_not_retried() -> None:
+    clock = _SpacingClock()
+    pages: list[object] = [_SOLVER_BAD]
+
+    def handler(payload: dict[str, Any]) -> object:
+        if payload["cmd"] == "request.get":
+            return pages.pop(0)
+        if payload["cmd"] == "sessions.destroy":
+            return 500, {"status": "error", "message": "Error: The session doesn't exist."}
+        return {"status": "ok"}
+
+    web = _SolverWeb(handler)
+    solver = SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url="http://solver.test:8191",
+        default_timeout=1000,
+        sleep=clock.sleep,
+        monotonic=clock,
+        fresh_session_scopes=fresh_session_scopes(),
+    )
+
+    await solver.get_page("https://xslist.org/1", scope="xslist")
+    await solver.close()
+
+    assert [call["cmd"] for call in web.calls].count("sessions.destroy") == 1
+
+
+@pytest.mark.asyncio
+async def test_solver_queued_request_with_new_clearance_does_not_wait() -> None:
+    clock = _SpacingClock()
+    solution = {
+        "response": "<html>ok</html>",
+        "status": 200,
+        "userAgent": "Firefox",
+        "cookies": [{"name": "cf_clearance", "value": "abc", "domain": ".xslist.org"}],
+    }
+
+    async def fetcher(*args: object) -> tuple[int, str]:
+        return 200, "<html>direct</html>"
+
+    solver, web = _scripted_solver([], clock, reuse_clearance=True, clearance_fetcher=fetcher)
+    solver._solver_failed_at["xslist"] = clock()
+    lock = solver._lock_for("xslist")
+    await lock.acquire()
+    queued = asyncio.create_task(solver.get_page("https://xslist.org/2", scope="xslist"))
+    await asyncio.sleep(0)
+    solver._record_clearance("https://xslist.org/1", "xslist", solution)
+    lock.release()
+
+    assert await asyncio.wait_for(queued, 5) == ("<html>direct</html>", None)
+    assert clock.sleeps == []
+    assert web.calls == []

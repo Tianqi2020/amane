@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import math
 import os
 import shutil
@@ -103,6 +104,10 @@ _SOLVER_HTTP_SLACK_S = 10.0
 _SOLVER_SESSION_TIMEOUT_S = 15.0
 _SOLVER_ERROR_BODY = 64 * 1024
 """(fork) 站点错误页留多少字节给拦截判定."""
+_SOLVER_REVERIFY_INTERVAL_S = 20.0
+"""(fork) 打开了 ``solver_fresh_session`` 的来源: 一次送 solver 取页失败后, 至少隔这么久才再送 (成功后不等)."""
+# (fork) 换会话时新会话名的序号; 进程内共用, 池热重建后也不会撞上没销毁掉的旧名.
+_SESSION_SERIAL = itertools.count(1)
 # 直连复用的超时上限 (秒); 一次复用失败只多花这么久就回退 solver.
 _CLEARANCE_TIMEOUT_CAP_S = 15.0
 # 同一来源连续这么多次「刚记下就复用失败」后停用复用 (直到池重建): 说明出口 / 指纹对不上, 复用只是白费一次直连.
@@ -405,8 +410,10 @@ class BrowserPool:
         failure_pause_s: float = 0.0,
         corner: CornerWindowBackend | None = None,
         clearance_store: ClearanceStore | None = None,  # (fork) 见 ``net.clearance_store``
+        solver_fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 见 ``CrawlerProfile.solver_fresh_session``
     ) -> None:
         self._clearance_store = clearance_store
+        self._solver_fresh_session_scopes = solver_fresh_session_scopes
         self._corner = corner  # (fork) 角落小窗过盾 (见 ``net.corner_window``); 没有 = 不启用
         if corner is not None:
             # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新
@@ -862,6 +869,7 @@ class BrowserPool:
                     # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新.
                     acquire=lambda url: self._web.acquire(url),
                     clearance_store=self._clearance_store,  # (fork)
+                    fresh_session_scopes=self._solver_fresh_session_scopes,  # (fork)
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -1263,8 +1271,15 @@ class SolverBackend:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         clearance_store: ClearanceStore | None = None,  # (fork) 打开了跨重启保留的来源见它; 其余来源只在内存
+        fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 失败后换会话、两次送 solver 隔开的来源
     ) -> None:
         self._monotonic = monotonic
+        self._fresh_session_scopes = fresh_session_scopes
+        self._solver_failed_at: dict[
+            str, float
+        ] = {}  # (fork) 来源 -> 上一次 solver 取页失败的时刻 (成功即清; 只记上面这些来源)
+        self._session_names: dict[str, str] = {}  # (fork) 来源 -> 换过之后的会话名; 没换过的就是来源名
+        self._stale_sessions: dict[str, str] = {}  # (fork) 还没销毁成功的旧会话名 -> 来源
         self._clearance_poster = clearance_poster or _curl_clearance_post  # (fork) JavLibrary 状态同步
         self._acquire = acquire
         self._sleep = sleep
@@ -1320,11 +1335,15 @@ class SolverBackend:
         # 就不会各自占着信号量干等, 饿死别的来源.
         lock = self._lock_for(scope)
         # 已确认不支持会话的来源不依赖会话标签, 不必同 scope 串行; 其余来源持锁直到确认会话状态.
-        held = scope not in self._sessionless
+        fresh = scope in self._fresh_session_scopes  # (fork) 要隔开重试的来源即使没有会话也串行
+        held = fresh or scope not in self._sessionless
         if held:
             with _queue_wait():  # (fork) 等 scope 锁记入排队时间 (不计入第三段取回时限)
                 await lock.acquire()
         try:
+            # (fork) 在拿全局信号量之前等, 不挡别的来源; 排队期间别的请求记下了新 clearance 的直接去复用, 不等.
+            if fresh and not (self.has_clearance(scope) and self._clearances.get(scope) is not tried):
+                await self._space_out(scope)
             async with _queued(self._semaphore):  # (fork) 等全局信号量同上
                 current = self._clearances.get(scope)
                 if current is not None and current is not tried:
@@ -1339,14 +1358,74 @@ class SolverBackend:
                     session = await self._ensure_session(scope, proxy)
                 except RequestError as exc:
                     return None, exc.failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=exc.message)
-                if held and session is None and scope in self._sessionless:
+                if held and not fresh and session is None and scope in self._sessionless:
                     # 探测刚确认不支持会话 (或排队期间别人已确认): 本次请求起不再占用 scope 锁.
                     lock.release()
                     held = False
-                return await self._fetch(url, scope, session, effective, cookies, proxy)
+                failed = True  # (fork) 被取消或抛错也按失败隔开
+                try:
+                    html, failure = await self._fetch(url, scope, session, effective, cookies, proxy)
+                    failed = _unusable_page(html, failure) is not None
+                finally:
+                    if fresh:  # (fork)
+                        if failed:
+                            self._solver_failed_at[scope] = self._monotonic()
+                        else:
+                            self._solver_failed_at.pop(scope, None)
+            if fresh:  # (fork) 信号量已放开, scope 锁还拿着
+                await self._reset_failed_session(scope, html, failure)
+            return html, failure
         finally:
             if held:
                 lock.release()
+
+    async def _space_out(self, scope: str) -> None:
+        """(fork) 本来源上一次 solver 取页失败不足 ``_SOLVER_REVERIFY_INTERVAL_S`` 就等够; 记作排队时间."""
+        failed_at = self._solver_failed_at.get(scope)
+        if failed_at is None:
+            return
+        wait = failed_at + _SOLVER_REVERIFY_INTERVAL_S - self._monotonic()
+        if wait > 0:
+            with _queue_wait():
+                await self._sleep(wait)
+
+    async def _reset_failed_session(self, scope: str, html: str | None, failure: RequestFailure | None) -> None:
+        """(fork) 这次没取到可用页面: 换掉本来源的 solver 会话, 下一次请求用新名字新建."""
+        why = _unusable_page(html, failure)
+        if why is None or self._closed:
+            return
+        if scope not in self._sessions:  # 这次没带会话: 只补销毁欠着的旧会话
+            await self._destroy_stale_sessions()
+            return
+        logger.info("solver session reset", scope=scope, why=why)
+        await self._retire_session(scope)
+
+    def _session_name(self, scope: str) -> str:
+        return self._session_names.get(scope, scope)
+
+    async def _retire_session(self, scope: str) -> None:
+        """丢掉本来源当前的会话并销毁.
+
+        (fork) 要隔开重试的来源换新名字: 销毁不掉时远端那个卡住的会话还在, 同名 ``sessions.create`` 会回 ok 接着用它.
+        """
+        self._sessions.discard(scope)
+        self._session_proxy.pop(scope, None)
+        if scope not in self._fresh_session_scopes:
+            await self._destroy_session(scope, scope)
+            return
+        # 先换名并记下旧名再发销毁: 中途超时、抛错或任务被取消都不会回到旧名, 旧名留到下次再销毁.
+        self._stale_sessions[self._session_name(scope)] = scope
+        self._session_names[scope] = f"{scope}-{next(_SESSION_SERIAL)}"
+        await self._destroy_stale_sessions()
+
+    async def _destroy_stale_sessions(self) -> None:
+        """(fork) 销毁欠着的旧会话; 不成的留着下次再试."""
+
+        async def destroy(name: str, scope: str) -> None:
+            if await self._destroy_session(scope, name):
+                self._stale_sessions.pop(name, None)
+
+        await asyncio.gather(*(destroy(name, scope) for name, scope in list(self._stale_sessions.items())))
 
     async def _fetch(
         self,
@@ -1716,7 +1795,7 @@ class SolverBackend:
         连不上服务 (``RequestError``) 照常抛出: 那不是「不支持会话」, 不能据此永久放弃会话.
         """
         if scope in self._sessions and self._session_proxy.get(scope) == proxy:
-            return scope
+            return self._session_name(scope)
         if scope in self._sessionless:
             if self._closed:
                 raise self._closed_error()
@@ -1726,12 +1805,12 @@ class SolverBackend:
                 raise self._closed_error()
             if scope in self._sessions:
                 if self._session_proxy.get(scope) == proxy:
-                    return scope
-                self._sessions.discard(scope)
-                await self._destroy_session(scope)
+                    return self._session_name(scope)
+                await self._retire_session(scope)
             if scope in self._sessionless:
                 return None
-            create: dict[str, Any] = {"cmd": "sessions.create", "session": scope}
+            name = self._session_name(scope)
+            create: dict[str, Any] = {"cmd": "sessions.create", "session": name}
             if proxy:
                 # FlareSolverr 带会话的请求忽略请求体里的代理, 会话自己的代理在创建时确定.
                 create["proxy"] = solver_proxy(proxy)
@@ -1757,11 +1836,11 @@ class SolverBackend:
                 return None
             if self._closed:
                 # close 的销毁快照可能错过本次创建; 立即回收, 不写回 _sessions.
-                await self._destroy_session(scope)
+                await self._destroy_session(scope, name)
                 raise self._closed_error()
             self._sessions.add(scope)
             self._session_proxy[scope] = proxy
-            return scope
+            return name
 
     def _closed_error(self) -> RequestError:
         return RequestError(self._url, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver backend closed"))
@@ -1807,18 +1886,31 @@ class SolverBackend:
 
     async def close(self) -> None:
         self._closed = True
-        sessions = list(self._sessions)
+        sessions = [(scope, self._session_name(scope)) for scope in self._sessions]
         self._sessions.clear()
         self._session_proxy.clear()
         self._sessionless.clear()
         self._clearances.clear()
-        await asyncio.gather(*(self._destroy_session(scope) for scope in sessions))
+        await asyncio.gather(
+            *(self._destroy_session(scope, name) for scope, name in sessions),
+            self._destroy_stale_sessions(),  # (fork)
+        )
 
-    async def _destroy_session(self, scope: str) -> None:
+    async def _destroy_session(self, scope: str, name: str) -> bool:
+        """销毁名为 ``name`` 的会话, 返回远端是否确实没有它了; 失败只记日志, 不抛出."""
+        fresh = scope in self._fresh_session_scopes
         try:
-            await self._post({"cmd": "sessions.destroy", "session": scope}, timeout_s=_SOLVER_SESSION_TIMEOUT_S)
+            data = await self._post({"cmd": "sessions.destroy", "session": name}, timeout_s=_SOLVER_SESSION_TIMEOUT_S)
         except Exception as exc:
-            logger.debug("solver session destroy failed (ignored)", session=scope, error=str(exc))
+            if fresh:  # (fork)
+                logger.warning("solver session destroy failed", scope=scope, session=name, error=type(exc).__name__)
+            else:
+                logger.debug("solver session destroy failed (ignored)", session=name, error=str(exc))
+            return False
+        if not fresh or _solver_ok(data) or _is_gone_session(_solver_message(data)):
+            return True
+        logger.warning("solver session destroy failed", scope=scope, session=name, error="SolverError")  # (fork)
+        return False
 
 
 def _normalize_fetch(result: tuple[int, str] | tuple[int, str, str | None]) -> tuple[int, str, str | None]:
@@ -1845,9 +1937,27 @@ def _solver_failure(message: str) -> RequestFailure:
     return RequestFailure(kind=FailureKind.UNEXPECTED, message=message)
 
 
+def _unusable_page(html: str | None, failure: RequestFailure | None) -> str | None:
+    """(fork) solver 取页没拿到可用页面的类别: 质询 / 拦截 / 空页 / solver 自己出错. 站点的正常答复 (404、429、5xx) 返回 ``None``."""
+    if failure is None:
+        block = classify_block(html or "")
+        return str(block) if block in _FAILOVER_BLOCKS else None
+    if failure.status is None or failure.body is None:  # solver 自己的失败: 报错 / 超时 / 连不上 / 应答残缺
+        return str(failure.reason or failure.kind)
+    block = classify_block("", failure=failure)  # 带正文的是站点状态码
+    if block in _FAILOVER_BLOCKS:
+        return str(block)
+    return "http_403" if failure.status == 403 else None
+
+
 def _is_missing_session(message: str) -> bool:
     lower = message.lower()
     return "session" in lower and ("not found" in lower or "does not exist" in lower or "unknown" in lower)
+
+
+def _is_gone_session(message: str) -> bool:
+    """(fork) 销毁会话的应答说它本来就不在 (FlareSolverr: ``The session doesn't exist.``)."""
+    return _is_missing_session(message) or "doesn't exist" in message.lower()
 
 
 def _is_existing_session(message: str) -> bool:

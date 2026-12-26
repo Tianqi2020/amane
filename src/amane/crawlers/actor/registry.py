@@ -23,5 +23,10 @@ class ActorCrawlerRegistry:
     def sites(self) -> list[str]:
         return sorted(self._classes)
 
+    def running_task_limits(self) -> dict[str, int]:
+        """(fork) 声明了 ``max_running_actor_tasks`` 的来源 -> 上限."""
+        limits = {name: cls.profile().max_running_actor_tasks for name, cls in self._classes.items()}
+        return {name: limit for name, limit in limits.items() if limit is not None}
+
 
 actor_registry = ActorCrawlerRegistry()

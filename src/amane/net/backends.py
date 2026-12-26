@@ -199,3 +199,14 @@ def persisted_clearance_scopes() -> frozenset[str]:
 
     classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
     return frozenset(str(cls.profile().name) for cls in classes if cls is not None and cls.profile().persist_clearance)
+
+
+def fresh_session_scopes() -> frozenset[str]:
+    """(fork) 声明 ``solver_fresh_session`` 的来源: solver 取页失败后换新名字的会话, 隔一会儿才重试."""
+    from ..crawlers import registry
+    from ..crawlers.actor.registry import actor_registry
+
+    classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
+    return frozenset(
+        str(cls.profile().name) for cls in classes if cls is not None and cls.profile().solver_fresh_session
+    )
