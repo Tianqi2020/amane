@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 from urllib.parse import quote
 
@@ -19,7 +20,11 @@ from amane.aggregate import AggregatedMetadata
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import SearchQuery, film_actors
 from amane.crawlers.sites.sod_select import SOD_SELECT_PREFIXES, SodSelectCrawler, candidate_ids, page_number
+from amane.net.errors import RequestError
 from amane.plugins.models import SourceTrait
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 FIXTURES = Path(__file__).parent / "fixtures" / "sod_select"
 BASE = "https://sod-select.com"
@@ -33,7 +38,7 @@ def _listing(*ids: int) -> str:
     return "<html><body>" + "".join(f'<a href="{BASE}/video/{i}/">x</a>' for i in ids) + "</body></html>"
 
 
-def _crawler(pages: dict[str, str]) -> tuple[SodSelectCrawler, list[str]]:
+def _crawler(pages: Mapping[str, str | Exception]) -> tuple[SodSelectCrawler, list[str]]:
     """按 URL 应答的假通道; 返回请求过的 URL 列表 (没登记的地址当测试错误)."""
     web = AsyncMock()
     requested: list[str] = []
@@ -41,7 +46,10 @@ def _crawler(pages: dict[str, str]) -> tuple[SodSelectCrawler, list[str]]:
     async def get_text(url: str, **kwargs: object) -> str:
         requested.append(url)
         assert url in pages, f"多出的请求: {url}"
-        return pages[url]
+        page = pages[url]
+        if isinstance(page, Exception):
+            raise page
+        return page
 
     web.get_text.side_effect = get_text
     return SodSelectCrawler(HttpClient(web=web)), requested
@@ -255,6 +263,63 @@ async def test_when_no_card_is_alike_the_two_closest_are_still_checked() -> None
     result = await crawler.fetch(_query(REFERENCE))
     assert result is not None and result.source_url == f"{BASE}/video/2/"
     assert requested == [TITLE_URL, NUMBER_URL, f"{BASE}/video/3/", f"{BASE}/video/2/"]
+
+
+@pytest.mark.asyncio
+async def test_reference_unlike_every_card_counts_as_no_reference() -> None:
+    """参照片名与全部卡片毫无相同之处 (别的语言): 按番号搜时核对前 5 条."""
+    cards = _cards(*((i, f"まったく別の映像集{i}") for i in range(1, 7)))
+    pages = {f"{BASE}/video/{i}/": _video(f"SDMU-20{i}") for i in range(1, 5)}
+    pages[f"{BASE}/video/5/"] = _video("SDMU-100")
+    title = "Spring Walk in the Park"
+    url = f"{BASE}/show/{quote(title)}"
+    crawler, requested = _crawler({url: _cards(), NUMBER_URL: cards, **pages})
+    result = await crawler.fetch(_query(title))
+    assert result is not None and result.source_url == f"{BASE}/video/5/"
+    assert requested == [url, NUMBER_URL, *(f"{BASE}/video/{i}/" for i in range(1, 6))]
+
+
+@pytest.mark.asyncio
+async def test_two_closest_are_checked_when_every_alike_card_was_already_checked() -> None:
+    title = "テスト作品 春の散歩 公園編"
+    alike = (1, title)
+    crawler, requested = _crawler(
+        {
+            TITLE_URL: _cards(alike),
+            NUMBER_URL: _cards(
+                alike, (4, "まったく別の映像集"), (2, "テスト作品 夜の読書"), (3, "テスト作品 春の料理教室")
+            ),
+            f"{BASE}/video/1/": _video("SDMU-201"),
+            f"{BASE}/video/3/": _video("SDMU-202"),
+            f"{BASE}/video/2/": _video("SDMU-100"),
+        }
+    )
+    result = await crawler.fetch(_query(REFERENCE))
+    assert result is not None and result.source_url == f"{BASE}/video/2/"
+    assert requested == [TITLE_URL, f"{BASE}/video/1/", NUMBER_URL, f"{BASE}/video/3/", f"{BASE}/video/2/"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", [NUMBER_URL, f"{BASE}/video/2/"], ids=["检索页", "详情页"])
+async def test_bonus_found_by_title_survives_a_failing_number_search(failing: str) -> None:
+    title = "テスト作品 春の散歩 公園編"
+    bonus = (1, f"【特典版】{title}")
+    pages: dict[str, str | Exception] = {
+        TITLE_URL: _cards(bonus),
+        NUMBER_URL: _cards(bonus, (2, title)),
+        f"{BASE}/video/1/": _video("SDMU-100-V", f"【特典版】{title}"),
+    }
+    pages[failing] = RequestError(failing, "boom")
+    crawler, _ = _crawler(pages)
+    result = await crawler.fetch(_query(title))
+    assert result is not None and result.source_url == f"{BASE}/video/1/"
+
+
+@pytest.mark.asyncio
+async def test_failing_number_search_without_a_fallback_is_an_error() -> None:
+    crawler, _ = _crawler({TITLE_URL: _cards(), NUMBER_URL: RequestError(NUMBER_URL, "boom")})
+    with pytest.raises(RequestError):
+        await crawler.fetch(_query(REFERENCE))
 
 
 @pytest.mark.asyncio

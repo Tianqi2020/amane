@@ -2368,12 +2368,16 @@ def _reopen_rejected_series(
 
 
 def _first_phase_title(graph: FetchGraph, state: ExecutionState, first: set[SourceKey]) -> str | None:
-    """(fork) 沿标题链找第一段节点里第一个可用的非空片名 (不含旧 NFO)."""
+    """(fork) 沿标题链找第一段节点里第一个可用的非空片名 (不含旧 NFO; 与标题取值同一口径, 乱码、目标是日文时的中文写法不要)."""
     usable = state.usable
     for node in graph.field_chains.get(MetadataField.TITLE, []):
         if node.cache_key not in first or node.site == SiteName.LOCAL_NFO:
             continue
-        if (data := usable.get(node.cache_key)) is not None and data.title:
+        if (
+            (data := usable.get(node.cache_key)) is not None
+            and data.title
+            and acceptable_text(MetadataField.TITLE, data.title, graph.field_language, strict=True)
+        ):
             return data.title
     return None
 

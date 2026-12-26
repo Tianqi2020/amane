@@ -1532,6 +1532,26 @@ class TestFacetRuleFallback:
         assert result.metadata.title == "テスト作品の春の散歩 公式版"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("title", ["春日散步的记录", "テスト作品\ufffd"], ids=["中文写法", "乱码"])
+    async def test_second_phase_is_not_given_an_unusable_first_phase_title(self, title: str) -> None:
+        """(fork) 第一段只有中文写法 / 乱码的片名: 不拿给第二段去检索."""
+        routes: defaultdict[MetadataField, list[SiteName]] = defaultdict(lambda: [OFF, SiteName.SOD_SELECT, DMM, DB])
+        sod = RecordingCrawler(MediaMetadata(number="SDMU-100", title="第二段片名"))
+        await aggregate(
+            SearchQuery("SDMU-100"),
+            {
+                str(OFF): RecordingCrawler(MediaMetadata(number="SDMU-100", title="公式の片名")),
+                str(SiteName.SOD_SELECT): sod,
+                str(DMM): MockCrawler(MediaMetadata(number="SDMU-100", title=title)),
+                str(DB): MockCrawler(None),
+            },
+            routes,
+            {MetadataField.TITLE: Language.JP},
+            deferred_sites=frozenset({str(OFF), str(SiteName.SOD_SELECT)}),
+        )
+        assert [p.title if p else None for p in sod.partials] == [None]
+
+    @pytest.mark.asyncio
     async def test_second_phase_title_comes_from_stored_snapshots_of_other_sites(self) -> None:
         """(fork) 只补抓 sod_select 一个站: 别的站只用库里的快照, 片名照样拿得到."""
         routes: defaultdict[MetadataField, list[SiteName]] = defaultdict(lambda: [OFF, SiteName.SOD_SELECT, DMM, DB])

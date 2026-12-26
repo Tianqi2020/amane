@@ -11,8 +11,8 @@ FANZA / MGS 的链接、没有简介, 且只能看最新一天的新作列表, �
 
 **先按片名搜**: 按番号搜时站方把番号拆成词分别匹配, 要找的那部常排不进前几条; 用片名搜排第一. 所以本来源在第二段执行
 (``NEEDS_PARTIAL``), 拿前面来源的片名当关键词, 只取卡片片名与它足够像的几条详情页. 没有片名、片名太短或按片名没找到普通版时退回按番号搜
-(按片名只找到特典版的留作后备); 有参照片名时番号搜索的候选也按同一相似度筛, 一条都不够像时 (参照片名可能与站上的写法完全不同) 仍核对
-最像的两条.
+(按片名只找到特典版的留作后备, 之后番号搜索请求出错时就用它); 有参照片名时番号搜索的候选也按同一相似度筛, 去掉核对过的之后一条都不够像时
+(参照片名可能与站上的写法不同) 仍核对最像的两条; 全部卡片的相似度都是 0 时 (多半是别的语言) 按没有参照片名处理.
 
 字段: 标题 ``h1 .ttl_inner_videotitle``, 简介 ``div.slide_comment_omitted p``, 信息表 (メーカー / 収録時間 / 監督 / シリーズ / 出演者 / 品番 / タグ),
 封面 ``og:image``. **不写发售日**: 页面上的「出品日」是上架到 SOD select 的日期, 不是这部片的发售日. 不写剧照 (不改主路由的剧照顺序).
@@ -29,6 +29,7 @@ from urllib.parse import quote
 from parsel import Selector
 
 from ...enums import SiteName
+from ...net.errors import SourceError
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
@@ -130,6 +131,16 @@ def _ranked(cards: list[tuple[tuple[float, float], str]]) -> list[str]:
     return [video_id for _, video_id in sorted(cards, key=lambda card: card[0], reverse=True)]
 
 
+def _number_ids(html: str, reference: str, checked: set[str]) -> list[str]:
+    """(fork) 番号搜索结果页里要核对的站内 id (不含已核对过的). 参照片名与全部卡片都毫无相同之处时比不出远近, 按页面顺序取."""
+    cards = scored_cards(html, reference) if reference else []
+    if not any(score[0] for score, _ in cards):
+        return [video_id for video_id in candidate_ids(html) if video_id not in checked]
+    unchecked = [card for card in cards if card[1] not in checked]
+    alike = [video_id for score, video_id in unchecked if score[0] >= _TITLE_SIMILARITY][:_MAX_CANDIDATES]
+    return alike or _ranked(unchecked)[:_MAX_DISSIMILAR_CANDIDATES]
+
+
 def _row(label: str) -> str:
     """信息表 ``<th>标签</th><td>值</td>`` 的 ``td`` 路径."""
     return f'//div[contains(@class, "video_detail_info")]//th[normalize-space()="{label}"]/following-sibling::td[1]'
@@ -191,15 +202,15 @@ class SodSelectCrawler(Crawler):
             plain, bonus = await self._match(ids, wanted)
             if plain is not None:
                 return self._take(plain)
-        listing = await self._listing(number)
-        if reference:
-            cards = scored_cards(listing, reference)
-            ids = [video_id for score, video_id in cards if score[0] >= _TITLE_SIMILARITY][:_MAX_CANDIDATES]
-            if not ids:
-                ids = (_ranked(cards) or candidate_ids(listing))[:_MAX_DISSIMILAR_CANDIDATES]
-        else:
-            ids = candidate_ids(listing)
-        plain, other = await self._match([video_id for video_id in ids if video_id not in checked], wanted)
+        try:
+            listing = await self._listing(number)
+            plain, other = await self._match(_number_ids(listing, reference, checked), wanted)
+        except SourceError as exc:
+            if bonus is None:
+                raise
+            # (fork) 按片名已经找到特典版: 找普通版的请求出错不丢掉它
+            self.logger.info("number search failed, using bonus edition", number=query.number, reason=exc.reason)
+            return self._take(bonus)
         found = plain or bonus or other
         return None if found is None else self._take(found)
 
