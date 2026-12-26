@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from ...utils.name_key import match_key
 from ..infer import MIN_RUNTIME
-from ..kinds import CompilationKind
+from ..kinds import CompilationKind, LinkBasis
 from ..models import CompilationFilm, LibraryFilm, Link
 
 __all__ = ["SUSPECTS", "Candidates", "candidates_for"]
@@ -40,6 +40,8 @@ def candidates_for(
     asked: Collection[int] = (),
 ) -> list[Candidates]:
     """短片合并的原片不会在片库里, 不列. ``asked``: 用户要求核对的影片, 没判成合集的也列, 排在最前."""
+    from ...crawlers.series_kinds import is_bonus_disc_pack  # (fork)
+
     by_id = {film.id: film for film in films}
     kinds = {film.metadata_id: film.kind for film in compilations}
     linked: dict[int, list[Link]] = {}
@@ -47,6 +49,15 @@ def candidates_for(
         if link.compilation_id is not None and link.source_id is not None and not link.removed:
             linked.setdefault(link.compilation_id, []).append(link)
     wanted = [i for i in kinds if i not in asked and kinds[i] is not CompilationKind.CLIPS]
+    # (fork) 附赠总集编碟的两碟装不记成合集, 赠品碟仍要比声纹: 否则换声纹或升版本后收录关系没了就再也找不回来.
+    # 凡有声纹依据收录关系的收录方都照样重比
+    wanted += [
+        film.id
+        for film in films
+        if film.id not in kinds
+        and film.id not in asked
+        and (is_bonus_disc_pack(film.title) or any(LinkBasis.SOUND in link.bases for link in linked.get(film.id, ())))
+    ]
     out: list[Candidates] = []
     for metadata_id in (*asked, *wanted):
         film = by_id.get(metadata_id)
