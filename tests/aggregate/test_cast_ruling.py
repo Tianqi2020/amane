@@ -3,7 +3,7 @@
 import pytest
 
 from amane.aggregate.actor_merge import ActorEntity
-from amane.aggregate.cast_ruling import PagePerson, _named_in, declared_total, rule_cast, writing_key
+from amane.aggregate.cast_ruling import PagePerson, declared_total, named_in, rule_cast, writing_key
 from amane.aggregate.engine import RescueTrigger, asked_rescue_sites, with_asked_sites
 from amane.crawlers.models import FilmActor
 
@@ -386,4 +386,4 @@ def test_single_source_list_outvoted_by_two_independent_sites_waits_for_review()
     ],
 )
 def test_a_name_is_mentioned_only_as_a_whole_name(written: str, found: bool) -> None:
-    assert (writing_key("青空一花") in _named_in([written])) is found
+    assert (writing_key("青空一花") in named_in([written])) is found

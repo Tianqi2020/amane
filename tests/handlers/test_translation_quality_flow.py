@@ -213,13 +213,20 @@ async def test_kept_old_translation_also_gets_the_reading_back(repo: Repository)
 
 
 @pytest.mark.asyncio
-async def test_failed_translation_is_retried_once_per_new_method(repo: Repository) -> None:
-    """(fork) 次数用完的不合格记录, 出了没试过的问法时认领一次, 之后不再认领."""
+async def test_new_method_counts_only_after_it_was_really_tried(repo: Repository) -> None:
+    """(fork) 不合格的记录: 出了没试过的问法时是候选; 服务连不上的那次不算, 记录原样; 真试过才记下."""
     actor_id = await _actor(repo, "甲野一子", JA)
-    translator = FakeTranslator({JA: "日本の女優。二〇一八年にデビューしたのです。"})
-    await _run(repo, translator, actor_ids=[actor_id])
+    bad = FakeTranslator({JA: "日本の女優。二〇一八年にデビューしたのです。"})
+    await _run(repo, bad, actor_ids=[actor_id])
     row = await _row(repo, actor_id)
     assert row is not None and row.error_retry == LATEST_STRATEGY  # 刚失败的已经试过现有最新问法
-    assert await repo.claim_overview_retries(QUALITY_FAILURES, LATEST_STRATEGY) == []
-    assert await repo.claim_overview_retries(QUALITY_FAILURES, "newer") == [actor_id]
-    assert await repo.claim_overview_retries(QUALITY_FAILURES, "newer") == []
+    assert await repo.overview_retry_candidates(QUALITY_FAILURES, LATEST_STRATEGY) == []
+    assert await repo.overview_retry_candidates(QUALITY_FAILURES, "newer") == [actor_id]
+    assert await repo.overview_retry_candidates(QUALITY_FAILURES, "newer") == [actor_id]  # 只读, 不认领
+
+    await repo.mark_overview_retried(actor_id, source_hash=row.source_hash, strategy="older")
+    down = FakeTranslator(fail=True)  # 超时: 没问成
+    await _run(repo, down, actor_ids=[actor_id], force=True, retried=1)
+    kept = await _row(repo, actor_id)
+    assert kept is not None and (kept.error_kind, kept.error_retry) == (row.error_kind, "older")
+    assert await repo.overview_retry_candidates(QUALITY_FAILURES, LATEST_STRATEGY) == [actor_id]

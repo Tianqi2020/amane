@@ -45,14 +45,16 @@ async def sync_reparsed(
         rows = [(row[0], int(row[1])) for row in await cursor.fetchall()]
     wanted = set(metadata_ids)
     conn = await sources.connection()
-    rows = [
-        (metadata_id if metadata_id is not None else await _numbered_film(repo, conn, snapshot_id), snapshot_id)
-        for metadata_id, snapshot_id in rows
-    ]
     todo: dict[int, list[int]] = {}
+    early: set[int] = set()
     for metadata_id, snapshot_id in rows:
-        if metadata_id in wanted:
+        if metadata_id is None:
+            early.add(snapshot_id)
+        elif metadata_id in wanted:
             todo.setdefault(int(metadata_id), []).append(snapshot_id)
+    if early:
+        for snapshot_id, film in (await _early_snapshots(repo, conn, wanted, early)).items():
+            todo.setdefault(film, []).append(snapshot_id)
     changed = 0
     for chunk in batched(sorted(todo), _BATCH, strict=False):
         updates: dict[int, dict[str, dict[str, Any]]] = {}
@@ -72,14 +74,30 @@ async def sync_reparsed(
     return changed
 
 
-async def _numbered_film(repo: Repository, conn: Any, snapshot_id: int) -> int | None:
-    """早期快照没记影片编号: 按番号认, 只在这个番号只有一部片时认 (同离线重算读快照的口径)."""
-    async with conn.execute(f"SELECT subject_key FROM {SNAPSHOTS} WHERE id = ?", [snapshot_id]) as cursor:
-        found = await cursor.fetchone()
-    if found is None:
-        return None
-    films = await repo.list_metadata_by_number(str(found[0]))
-    return films[0].id if len(films) == 1 else None
+async def _early_snapshots(repo: Repository, conn: Any, wanted: set[int], snapshot_ids: set[int]) -> dict[int, int]:
+    """早期快照没记影片编号: 按番号认, 只在这个番号只有一部片时认 (同离线重算读快照的口径). 返回 {快照 id: 影片 id}.
+
+    本函数按批被反复调用, 早期行很多: 从 ``wanted`` 这几部的番号去找它们的早期行, 不相干的行不查."""
+    by_key: dict[str, str] = {}
+    for number in (await repo.get_metadata_numbers(wanted)).values():
+        by_key[number] = by_key[number.upper()] = number
+    matched: dict[str, list[int]] = {}
+    for chunk in batched(sorted(by_key), _BATCH, strict=False):
+        marks = ",".join("?" * len(chunk))
+        async with conn.execute(
+            f"SELECT id, subject_key FROM {SNAPSHOTS} WHERE subject_kind = 'movie' AND subject_key IN ({marks}) "
+            "AND metadata_id IS NULL AND superseded_by IS NULL",
+            list(chunk),
+        ) as cursor:
+            for snapshot_id, key in await cursor.fetchall():
+                if int(snapshot_id) in snapshot_ids:
+                    matched.setdefault(by_key[str(key)], []).append(int(snapshot_id))
+    out: dict[int, int] = {}
+    for number, ids in matched.items():
+        films = await repo.list_metadata_by_number(number)
+        if len(films) == 1 and films[0].id in wanted:
+            out.update(dict.fromkeys(ids, films[0].id))
+    return out
 
 
 def _merge(current: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any] | None:

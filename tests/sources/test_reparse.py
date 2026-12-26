@@ -366,3 +366,45 @@ async def test_reparsed_early_snapshot_without_film_id_is_matched_by_number(
     [ids] = (await repo.list_actor_site_ids()).values()
     assert ids == {"r18dev": {"4242"}}
     assert await sync_reparsed(repo, sources, lineage, [film.id]) == 0
+
+
+@pytest.mark.asyncio
+async def test_syncing_one_film_does_not_look_up_unrelated_early_snapshots(
+    sources: SourcesStore, lineage: LineageStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    films = []
+    for i in range(5):
+        number = f"ZZZ-00{i}"
+        old = {"number": number, "title": "テスト作品", "actors": [{"name": "架空花子", "gender": "female"}]}
+        film = await repo.upsert_metadata(number, actors=["架空花子"], raw={"r18dev:jp": old})
+        assert film.id is not None
+        films.append(film.id)
+        detail = R18VideoDetail(
+            video=R18Video(content_id=f"zzz0000{i}", dvd_id=number, title_ja="テスト作品"),
+            actresses=[R18Person(id=4242 + i, name_kanji="架空花子")],
+        )
+        row = _page(
+            f"r18dev://zzz0000{i}?lang=jp",
+            json.dumps(detail.model_dump(mode="json"), ensure_ascii=False),
+            origin_kind="db",
+        )
+        await sources.record_observations(
+            subject_kind="movie",
+            subject_key=number,
+            observations=[SiteObservation(key="r18dev:jp", payload=old, detail_url="", fetched_at=STAMP, pages=[row])],
+            metadata_id=None,
+        )
+    await reparse_movies(
+        sources, lineage, sites=["r18dev"], metadata_ids=set(), numbers={f"ZZZ-00{i}" for i in range(5)}
+    )
+    looked_up: list[str] = []
+    original = repo.list_metadata_by_number
+
+    async def counted(number: str):
+        looked_up.append(number)
+        return await original(number)
+
+    monkeypatch.setattr(repo, "list_metadata_by_number", counted)
+
+    assert await sync_reparsed(repo, sources, lineage, [films[0]]) == 1
+    assert looked_up == ["ZZZ-000"]

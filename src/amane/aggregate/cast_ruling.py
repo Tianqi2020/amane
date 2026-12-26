@@ -509,7 +509,7 @@ def _entry(film: _Film, name: str, status: str, reason: str) -> dict[str, Any]:
     }
 
 
-def _named_in(texts: Sequence[str]) -> set[str]:
+def named_in(texts: Sequence[str]) -> set[str]:
     """文字里按名字边界能读出的全部写法键: 说明和标点处断开, 段内按空格、中点分词, 任意几个连续的词都算 (姓和名之间可能隔开)."""
     keys: set[str] = set()
     for text in texts:
@@ -524,7 +524,7 @@ def _named_in(texts: Sequence[str]) -> set[str]:
 def _mentions(film: _Film, texts: Sequence[str], name: str) -> bool:
     """页面条目的共演者文字里写没写这个人: 条目常把几个人连同「妻：」「エキストラ：」这类说明写在一起, 要她的某个写法整个对上
     其中一个名字 (短别名是别人名字的一部分时不算点到)."""
-    named = _named_in(texts)
+    named = named_in(texts)
     return any(len(key := writing_key(n)) >= MIN_NAME_PART and key in named for n in _spellings(film, name))
 
 

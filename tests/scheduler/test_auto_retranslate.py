@@ -31,9 +31,8 @@ class FakeRepo:
     async def list_untranslated_plot_files(self) -> list[UntranslatedPlotFile]:
         return list(self.files)
 
-    async def claim_overview_retries(self, error_kinds, strategy) -> list[int]:
-        claimed, self.actors = self.actors, []
-        return claimed
+    async def overview_retry_candidates(self, error_kinds, strategy) -> list[int]:
+        return list(self.actors)
 
     async def create_task(self, task_type, payload, priority=0):
         self.created.append((task_type, payload, priority))
@@ -126,15 +125,23 @@ async def test_backoff_and_attempt_cap_survive_a_restart() -> None:
 
 
 @pytest.mark.asyncio
-async def test_actor_overviews_with_an_untried_method_are_queued_once() -> None:
+async def test_actor_overviews_with_an_untried_method_are_queued_with_backoff() -> None:
+    """任务没跑成 (记录没变) 时按退避再排, 有次数上限; 试过了 (不再是候选) 就不排."""
     repo = FakeRepo([])
     repo.actors = [3, 5]
-    auto = AutoRetranslate(repo, lambda: _hot(), clock=lambda: T0)  # type: ignore[arg-type]
+    now = [T0]
+    auto = AutoRetranslate(repo, lambda: _hot(), clock=lambda: now[0])  # type: ignore[arg-type]
     assert await auto.tick() == 1
     [(task_type, payload, priority)] = repo.created
     assert task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE
     assert (payload.actor_ids, payload.force, payload.retried) == ([3, 5], True, 1)
     assert priority < 0
+    assert await auto.tick() == 0  # 退避未到
+    now[0] = T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+    assert await auto.tick() == 1
+    now[0] += timedelta(seconds=BACKOFF_BASE_SECONDS * 2)
+    assert await auto.tick() == 1
+    now[0] += timedelta(days=365)
     assert await auto.tick() == 0
 
 

@@ -195,12 +195,16 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
-    async def claim_overview_retries(self, error_kinds: Collection[str], strategy: str) -> list[int]:
-        """(fork) 当前原文的译文记录停在 ``error_kinds`` 这类失败、还没用 ``strategy`` 这种问法试过的演员; 返回前在同一事务里记上它,
-        每种新问法只自动再试一次."""
-        async with self._write_session() as session:
+    async def overview_retry_candidates(self, error_kinds: Collection[str], strategy: str) -> list[int]:
+        """(fork) 当前原文的译文记录停在 ``error_kinds`` 这类失败、还没用 ``strategy`` 这种问法试过的演员. 只读: 记不记由翻译任务
+        真试过之后定 (任务没跑成、服务连不上时留着, 下次再排)."""
+        async with self._session() as session:
             rows = await session.exec(
-                select(ActorOverviewTranslation, col(Actor.overview))
+                select(
+                    col(ActorOverviewTranslation.actor_id),
+                    col(ActorOverviewTranslation.source_hash),
+                    col(Actor.overview),
+                )
                 .join(Actor, col(Actor.id) == col(ActorOverviewTranslation.actor_id))
                 .where(
                     col(ActorOverviewTranslation.error_kind).in_(list(error_kinds)),
@@ -211,15 +215,17 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 )
                 .order_by(col(ActorOverviewTranslation.actor_id))
             )
-            claimed: list[int] = []
-            for record, overview in rows.all():
-                if record.source_hash != source_hash(overview):
-                    continue  # 旧原文的记录
-                record.error_retry = strategy
-                session.add(record)
-                claimed.append(record.actor_id)
+            return [actor_id for actor_id, hashed, overview in rows.all() if hashed == source_hash(overview)]
+
+    async def mark_overview_retried(self, actor_id: int, *, source_hash: str, strategy: str) -> None:
+        """(fork) 这种问法试过了而现有译文不用换: 只记下问法, 不算一次失败."""
+        async with self._write_session() as session:
+            existing = await session.get(ActorOverviewTranslation, (actor_id, source_hash))
+            if existing is None:
+                return
+            existing.error_retry = strategy
+            session.add(existing)
             await session.commit()
-            return claimed
 
     async def note_overview_translation_failure(
         self, actor_id: int, *, source_hash: str, error_kind: str, error_retry: str | None = None

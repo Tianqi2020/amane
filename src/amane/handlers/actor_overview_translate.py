@@ -425,8 +425,21 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                             )
                             if actor_id not in flawed:
                                 flawed.append(actor_id)
+                        elif current_row.error_kind in QUALITY_FAILURES:
+                            await self._repo.mark_overview_retried(
+                                actor_id, source_hash=record.source_hash, strategy=LATEST_STRATEGY
+                            )
                         result.unchanged += 1
                         return False
+        if (
+            record.status is OverviewTranslationStatus.FAILED
+            and record.error_kind not in QUALITY_FAILURES
+            and current_row is not None
+            and current_row.error_kind in QUALITY_FAILURES
+        ):
+            # (fork) 服务连不上之类这次没问成: 记录停在原来的「不合格」上, 新问法以后还能自动再试
+            result.failed += 1
+            return False
         if (
             record.status is OverviewTranslationStatus.FAILED
             and current_row is not None

@@ -9,7 +9,7 @@
 - 只在没有排队中 / 进行中的任务时排 (不挤占用户的任务); 大模型翻译没开 (或简介不在翻译字段里) 时不排.
 
 演员简介的译文不合格、试过的问法用完的, 程序里加了新问法时 (``llm/translator.py::LATEST_STRATEGY``) 同样在空闲时再排一次,
-每种问法只排一次 (记在译文记录的 ``error_retry``).
+每种问法只要真试过一次就不再排 (翻译任务记在译文记录的 ``error_retry``); 任务没跑成的按同样的退避与次数上限再排 (次数只记在内存).
 
 次数和上次时间存在库里 (``Repository.auto_retranslate_history``: 自动重译组下的任务), 重启 (开发版每次合入都会重启) 不清零.
 """
@@ -66,6 +66,7 @@ class AutoRetranslate:
         self._repo = repo
         self._get_hot = get_hot
         self._clock = clock
+        self._actor_tries: dict[int, tuple[int, datetime]] = {}
 
     def enabled(self) -> bool:
         return plot_translation_configured(self._get_hot())
@@ -74,8 +75,17 @@ class AutoRetranslate:
         return await self._repo.count_tasks(statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]) == 0
 
     async def _retry_actor_overviews(self) -> int:
-        """演员简介: 有新问法没试过的排一条重译, 返回排了几个任务."""
-        ids = await self._repo.claim_overview_retries(QUALITY_FAILURES, LATEST_STRATEGY)
+        """演员简介: 有新问法没试过的排一条重译, 返回排了几个任务. 只在队列空闲时调用, 不会与排着的同类任务重复."""
+        now = self._clock()
+        ids = []
+        for actor_id in await self._repo.overview_retry_candidates(QUALITY_FAILURES, LATEST_STRATEGY):
+            count, last = self._actor_tries.get(actor_id, (0, now))
+            if count >= MAX_ATTEMPTS or (
+                count and last + timedelta(seconds=BACKOFF_BASE_SECONDS * 2 ** (count - 1)) > now
+            ):
+                continue
+            self._actor_tries[actor_id] = (count + 1, now)
+            ids.append(actor_id)
         for start in range(0, len(ids), OVERVIEW_TRANSLATE_MAX_IDS):
             # retried=1: 从靠后的问法起, 结果不如现有译文时保留现有的
             payload = ActorOverviewTranslatePayload(

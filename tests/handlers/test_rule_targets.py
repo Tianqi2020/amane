@@ -456,13 +456,48 @@ async def test_actors_with_namesake_pages_or_lookalike_credits_are_picked(repo: 
 
 
 @pytest.mark.asyncio
-async def test_pages_writing_a_placeholder_month_day_are_rerun(repo: Repository) -> None:
+async def test_only_actors_whose_birthday_evidence_changes_are_rerun(repo: Repository) -> None:
+    """(fork) 占位只被 wikipedia 认出: 两个别的站写同一天的要重算; 只有一页、或 wikipedia 自己认出的不用; 正被判对不上的要."""
+    day = "1990-01-01"
     ids = [
-        await _actor_with_birthday(repo, name, day)
-        for name, day in (("虚那甲", "1990-01-01"), ("虚那乙", "1990-03-05"))
+        await _actor_with_pages(repo, name, pages)
+        for name, pages in (
+            ("虚那甲", {"minnano": day, "javstash": day}),
+            ("虚那乙", {"minnano": day, "javstash": "1990-03-05"}),
+            ("虚那丙", {"wikipedia": day, "minnano": day}),
+            ("虚那丁", {"javstash": day}),
+        )
     ]
     await repo.replace_birthday_placeholders([PlaceholderEntry("wikipedia", "month_day", "01-01", 28, 1900, 5.2)])
-    assert await ACTOR_TARGETS["actor-shared-placeholder-birthday"](repo, ids) == {ids[0]}
+    detail = {"body_contradiction": {"birthday": [day, ["1988-02-02"]]}}
+    await repo.replace_actor_identity_records(
+        ids[3], [ActorIdentityDraft("javstash", "foreign", "foreign", 0, 0, "", detail, None)]
+    )
+    assert await ACTOR_TARGETS["actor-shared-placeholder-birthday"](repo, ids) == {ids[0], ids[3]}
+
+
+@pytest.mark.asyncio
+async def test_only_films_whose_mention_verdict_changes_are_rerun(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lineage, sources = layers
+    films = [
+        await repo.upsert_metadata(number="ZZT-050", actors=["白石花"]),
+        await repo.upsert_metadata(number="ZZT-051", actors=["白石花"]),
+    ]
+    ids = [film.id for film in films if film.id is not None]
+    costars = {"ZZT-050": ("大白石花子",), "ZZT-051": ("白石花",)}
+
+    async def affected() -> list[int]:
+        return ids
+
+    async def people(number: str) -> list[tuple[Any, ...]]:
+        return [("青山葵", ("sougouwiki",), (), False, "", (), costars[number])]
+
+    monkeypatch.setattr(repo, "costar_affected_ids", affected)
+    monkeypatch.setattr(repo, "get_film_page_people", people)
+
+    assert await movie_targets(["cast-mention-whole-name"], repo, lineage, sources) == {ids[0]}
 
 
 @pytest.mark.asyncio
@@ -573,9 +608,9 @@ async def _discard(repo: Repository, metadata_id: int) -> None:
         await session.commit()
 
 
-async def _actor_with_birthday(repo: Repository, name: str, birthday: str) -> int:
+async def _actor_with_pages(repo: Repository, name: str, birthdays: dict[str, str]) -> int:
     async with repo._write_session() as session:
-        row = Actor(name=name, raw={"minnano": {"name": name, "birthday": birthday}})
+        row = Actor(name=name, raw={site: {"name": name, "birthday": day} for site, day in birthdays.items()})
         session.add(row)
         await session.commit()
         await session.refresh(row)
