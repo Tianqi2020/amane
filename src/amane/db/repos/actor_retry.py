@@ -11,6 +11,7 @@ from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col, select
 
+from ...enums import ActorField
 from ..models import Actor, ActorSiteRetry, Task, TaskStatus, TaskType
 from .base import RepositoryMixinBase, acquire_write_lock
 
@@ -135,3 +136,13 @@ class ActorRetryRepoMixin(RepositoryMixinBase):
                     )
                 )
             await session.commit()
+
+    async def list_unlocked_actor_images(self) -> list[tuple[int, list[str]]]:
+        """(fork) 有头像网址且头像字段没锁定的演员: ``(id, image_urls)``."""
+        async with self._session() as session:
+            stmt = select(Actor.id, Actor.image_urls, Actor.locked_fields).order_by(col(Actor.id))
+            return [
+                (int(actor_id), list(urls))
+                for actor_id, urls, locked in (await session.exec(stmt)).all()
+                if actor_id is not None and urls and str(ActorField.IMAGE_URLS) not in (locked or [])
+            ]
