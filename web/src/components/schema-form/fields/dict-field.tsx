@@ -17,6 +17,7 @@ import {
 import classes from "./dict-field.module.css";
 import { asDict, DictEntryScope, dictEntryForm } from "./dict-entry-form";
 import { DictKeyTagFilter, filterKeysByTags, type KeyTagSelection } from "./dict-key-tag-filter";
+import { DictKeyName } from "./dict-key-name"; // (fork)
 import { DictKeyPicker, filterKeys } from "./dict-key-picker"; // (fork)
 import { DictTable, isTableDictValue } from "./dict-table";
 import { SiteCookiePanel } from "@/components/site-cookie/site-cookie-panel";
@@ -27,6 +28,15 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 /** 站点设置字典的绑定路径: 每个站点条目下附加 Cookie 导入区. */
 const SITE_CONFIG_PATH = "scraping.site_config";
+
+/** (fork) 对象 schema 各项的缺省值. */
+function propertyDefaults(schema: JSONSchemaObject): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(schema.properties ?? {}).flatMap(([key, field]) =>
+      "default" in field ? [[key, field.default]] : [],
+    ),
+  );
+}
 
 export function DictField({
   name,
@@ -41,6 +51,7 @@ export function DictField({
   const readonly = schema["x-readonly"] ?? false;
   const frozenKeys = isFrozenKeys(schema);
   const canModifyKeys = !readonly && !frozenKeys;
+  const renamable = canModifyKeys && schema["x-renamable"] === true; // (fork)
   const getKeyLabel = useDictKeyI18n(i18nPath, i18nPrefix);
   const { tagLabel, groupLabel } = useDictTagI18n(i18nPath, i18nPrefix);
   const { t: tc } = useTranslation("common"); // (fork) 占位与空态文案走 i18n
@@ -119,7 +130,9 @@ export function DictField({
           const defaultValue =
             "default" in valueSchema
               ? valueSchema.default
-              : valueSchema.type === "object"
+              : renamable && isObject(valueSchema)
+                ? propertyDefaults(valueSchema) // (fork) 一项没改的新条目不能当空条目丢掉
+                : valueSchema.type === "object"
                 ? {}
                 : valueSchema.type === "array"
                   ? []
@@ -140,13 +153,30 @@ export function DictField({
           }
         };
 
+        // (fork) 改名保留条目的内容与次序.
+        const handleRename = (key: string, next: string): boolean => {
+          const latest = asDict(field.state.value);
+          if (next === "" || next in latest) return false;
+          field.handleChange(
+            Object.fromEntries(
+              Object.entries(latest).map(([k, value]) => [k === key ? next : k, value]),
+            ),
+          );
+          setActiveTab(next);
+          return true;
+        };
+
         /** 一条的内容 (标题、删除按钮与各项字段). */
         const entryBody = (key: string): ReactNode => (
           <>
             <Group justify="space-between" mb="sm">
-              <Text size="sm" fw={500}>
-                {getKeyLabel(key)}
-              </Text>
+              {renamable ? (
+                <DictKeyName name={key} onRename={(next) => handleRename(key, next)} />
+              ) : (
+                <Text size="sm" fw={500}>
+                  {getKeyLabel(key)}
+                </Text>
+              )}
               {canModifyKeys && (
                 <HintedActionIcon
                   label={tc("form.removeNamed", { name: key })}

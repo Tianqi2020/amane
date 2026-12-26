@@ -157,7 +157,7 @@
       "r18Account": "How to connect to the local r18.dev database.",
       "discardPasswords": "Passwords used to pack discarded films. One default is enough; the three archive types can each have their own. After a change, the key records below still show which key an existing archive uses.",
       "actorIdentity": "How to tell apart people with the same name, who is not a real performer, and what height gap needs a check.",
-      "transcodeQuality": "A few clips of each movie are tried first, and the smallest bitrate that reaches the target quality score (VMAF, out of 100) is used. The same bitrate looks very different from movie to movie, so the target is how far a movie may fall below its own best score, not a fixed bitrate."
+      "transcodeQuality": "A few clips of each movie are tried first, and the smallest bitrate that reaches the target quality score (VMAF, out of 100) is used. The same bitrate looks very different from movie to movie, so the target is how far a movie may fall below its own best score, not a fixed bitrate. The requirements are kept as profiles; pick the one to use."
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual.",
@@ -185,7 +185,7 @@
       "discardPasswords": "key | encryption | discard password",
       "trailerPlayback": "mute | sound | volume | speaker | video",
       "cover_marks": "Badges | Marks | Overlay | Poster | Cover | Age | Censored | Score | Font | Color | Size | Position | Reset",
-      "transcode": "audio fingerprint | compilation | H265 | HEVC | compress | bitrate | quality | video | originals | replace | NVENC | GPU",
+      "transcode": "audio fingerprint | compilation | H265 | HEVC | compress | bitrate | quality | sharpness | profile | video | originals | replace | NVENC | GPU",
       "cloud115": "115 | QR code | sources | plan | transfers | originals | scan | archive | repack"
     },
     "unsaved": "Unsaved changes"
@@ -4686,17 +4686,31 @@
         "label": "Upload to 115 after replacing",
         "description": "The new file is packed, encrypted and uploaded to the NAS folder of its source, then the local copy is deleted. When off, choose under Transcode › Replace in library"
       },
-      "max_loss": {
-        "label": "Points below the best, at most",
-        "description": "How far the average of the clips may fall below the best score this movie can reach. Smaller means better quality and larger files; about 6 points are needed to see a difference"
+      "profiles": {
+        "label": "Quality profiles",
+        "description": "Each profile is one set of quality requirements. Edit, add, remove or rename them",
+        "$": {
+          "max_loss": {
+            "label": "Points below the best",
+            "description": "How far the average of the clips may fall below the best score this movie can reach. Smaller means better quality and a bigger file; about 6 points is where it starts to be visible"
+          },
+          "max_loss_worst": {
+            "label": "Worst clip, points below",
+            "description": "How far the worst of the clips may fall. It cannot be smaller than the value above"
+          },
+          "good_enough": {
+            "label": "Good enough at",
+            "description": "A score this high counts as reaching the target, and no bitrate is added for more. A single clip may fall lower by the difference of the two values above"
+          },
+          "beat_library": {
+            "label": "Better than the library copy",
+            "description": "When the library already has this movie, raise the good enough score slightly above that copy, otherwise the result cannot replace it. It still stays within the allowed points below the best"
+          }
+        }
       },
-      "max_loss_worst": {
-        "label": "Points for the worst clip, at most",
-        "description": "How far the worst of the clips may fall. It cannot be smaller than the value above"
-      },
-      "good_enough": {
-        "label": "Good enough at",
-        "description": "A score this high counts as reaching the target, and no bitrate is added for more"
+      "profile": {
+        "label": "Profile in use",
+        "description": "Only affects movies whose quality has not been chosen yet"
       },
       "min_saving_percent": {
         "label": "Save at least (%)",
@@ -5025,6 +5039,9 @@
     "lastFailed": "Last run failed: {{error}}",
     "deletedTotal_one": "{{count}} film deleted from the library",
     "deletedTotal_other": "{{count}} films deleted from the library"
+  },
+  "transcodeProfile": {
+    "missing": "There is no profile called {{name}} any more (renamed or removed). Pick another one"
   },
   "proxyExits": {
     "pool": "Every available exit in the pool (@pool)",

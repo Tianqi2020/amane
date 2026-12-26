@@ -36,12 +36,12 @@ from . import encoder
 from .encoder import Scene, Tools
 from .probe import MediaFacts, Unreadable, read_facts, read_frames
 from .process import ToolFailed, ToolStalled, run_tool
-from .quality import REFERENCE_CQ, Goal, Trial, best, next_cq, windows
+from .quality import BETTER, REFERENCE_CQ, Goal, Trial, best, next_cq, windows
 from .records import MARK, Chunk, NotWorthIt, TranscodePlan, TranscodeTrouble, comment_for, ensure_free, plan_of
 
 if TYPE_CHECKING:
     import threading
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Sequence
 
     from ..config.manager import TranscodeConfig
     from ..db.repository import Repository
@@ -163,6 +163,8 @@ class Transcoder:
     window_s: float = _WINDOW_S
     """试转与核对时每个片段几秒."""
     progress: Progress = field(default_factory=Progress)
+    library_score: Callable[[TranscodeJob, Transcoder], Awaitable[float | None]] | None = None
+    """片库里现有那一份的画质分 (``compare.py::library_score``); 空 = 不看片库."""
     chunk_frames: Callable[[MediaFacts], int] = field(
         default=lambda facts: _CHUNK if facts.video.pixels <= encoder.LARGE else _CHUNK_LARGE
     )
@@ -251,8 +253,19 @@ class Transcoder:
         facts, frames = source.facts, source.frames
         plan = plan_of(job).model_copy(update={"facts": facts, "frames": frames.total, "chunks": []})
         length = self._window(facts)
-        goal = Goal(self.config.max_loss, self.config.max_loss_worst, self.config.good_enough)
-        trials = await self._search(source, windows(frames.total, length, _SAMPLES), goal, plan.trials, None)
+        profile = self.config.chosen
+        enough = profile.good_enough
+        look = self.library_score if profile.beat_library else None
+        if look is not None and (held := await look(job, self)) is not None:
+            enough = max(enough, held + BETTER + 0.1)  # 高出一点才换得进片库
+        goal = Goal(profile.max_loss, profile.max_loss_worst, enough)
+        plan = plan.model_copy(update={"profile": self.config.profile})
+
+        async def keep(trials: list[Trial]) -> None:
+            nonlocal job
+            job = await self._save(job, plan.model_copy(update={"trials": trials}))
+
+        trials = await self._search(source, windows(frames.total, length, _SAMPLES), goal, plan.trials, None, keep)
         chosen = best(trials, goal)
         # 换几个位置再试一次: 选中的数值在没试过的地方也要达标, 否则按这几个位置重新选.
         checks = await self._search(source, windows(frames.total, length, _CHECKS, between=True), goal, [], chosen.cq)
@@ -277,9 +290,18 @@ class Transcoder:
         return await self._save(job, plan, TranscodeStep.CHOSEN)
 
     async def _search(
-        self, source: Source, spans: Sequence[tuple[int, int]], goal: Goal, known: Sequence[Trial], start: float | None
+        self,
+        source: Source,
+        spans: Sequence[tuple[int, int]],
+        goal: Goal,
+        known: Sequence[Trial],
+        start: float | None,
+        keep: Callable[[list[Trial]], Awaitable[None]] | None = None,
     ) -> list[Trial]:
-        """``known``: 上次试过的. ``start``: 参照之后先试这个数值, 达标就不再试更大的."""
+        """``known``: 上次试过的. ``start``: 参照之后先试这个数值, 达标就不再试更大的.
+
+        ``keep``: 每试完一个数值就交给它记下, 中途停下后不用从头来.
+        """
         trials = [trial for trial in known if len(trial.scores) == len(spans)]
         if not trials or trials[0].cq != REFERENCE_CQ:
             trials = []
@@ -291,6 +313,8 @@ class Transcoder:
                 break
             trials.append(await self._try(source, spans, cq))
             self.progress.done = len(trials)
+            if keep is not None:
+                await keep(list(trials))
             if start is not None and len(trials) == 2 and goal.margin(trials[1], trials[0]) >= 0:
                 break
         return trials

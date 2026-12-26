@@ -602,9 +602,19 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "performer_flag.av_somurie": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
     "performer_flag.nhpedia": ("tests/performer_flag/test_sync_and_handler.py::test_handler_source_switches",),
     "transcode.output_folder": ("tests/transcode/test_service.py::test_nothing_happens_without_a_folder",),
-    "transcode.max_loss": ("tests/transcode/test_quality.py::test_each_part_of_the_goal_changes_the_choice",),
-    "transcode.max_loss_worst": ("tests/transcode/test_quality.py::test_each_part_of_the_goal_changes_the_choice",),
-    "transcode.good_enough": ("tests/transcode/test_quality.py::test_each_part_of_the_goal_changes_the_choice",),
+    "transcode.profile": ("tests/transcode/test_runner.py::test_the_chosen_profile_and_the_library_copy_decide",),
+    "transcode.profiles.*.max_loss": (
+        "tests/transcode/test_quality.py::test_each_part_of_the_goal_changes_the_choice",
+    ),
+    "transcode.profiles.*.max_loss_worst": (
+        "tests/transcode/test_quality.py::test_each_part_of_the_goal_changes_the_choice",
+    ),
+    "transcode.profiles.*.good_enough": (
+        "tests/transcode/test_quality.py::test_each_part_of_the_goal_changes_the_choice",
+    ),
+    "transcode.profiles.*.beat_library": (
+        "tests/transcode/test_runner.py::test_the_chosen_profile_and_the_library_copy_decide",
+    ),
     "transcode.min_saving_percent": ("tests/transcode/test_runner.py::test_the_saving_wanted_is_adjustable",),
     "transcode.hours_start": ("tests/transcode/test_service.py::test_hours",),
     "transcode.hours_end": ("tests/transcode/test_service.py::test_hours",),

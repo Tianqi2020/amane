@@ -990,7 +990,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         cloud115_jobs.start()  # 与 115 传输: 接着做没做完的
         cloud115_repack.mirror = lambda: runtime.r18_db  # 片库里没有的片拿它的片长核对
         cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
-        transcode.gpu.worker_paused = lambda: runtime.worker.is_paused
         transcode.start()  # 视频转码: 接着做没做完的
         sound.start()  # 声纹: 转好的影片随转随取, 片库现有的在设定的时段补取
         runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理

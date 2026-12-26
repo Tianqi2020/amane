@@ -28,9 +28,10 @@ from amane.db.transcode_models import (
     TranscodeVerdict,
 )
 from amane.library.presence import RootState
+from amane.llm.local_turn import local_model_turn
 from amane.transcode import process, runner
 from amane.transcode import service as service_module
-from amane.transcode.compare import Outcome
+from amane.transcode.compare import Outcome, library_score
 from amane.transcode.encoder import Tools
 from amane.transcode.gpu import GpuTurn
 from amane.transcode.intake import TAKEN_FOLDER
@@ -74,9 +75,12 @@ class Work:
     started: asyncio.Event = field(default_factory=asyncio.Event)
     release: asyncio.Event = field(default_factory=asyncio.Event)
     fails: dict[str, Exception] = field(default_factory=dict)
+    given: dict[str, object] = field(default_factory=dict)
+    """服务造 ``Transcoder`` 时另外给的参数."""
 
     def make(self, *, repo: Repository, work: Path, progress: Progress, tools: Tools, **rest: object) -> Transcoder:
         outer = self
+        outer.given = rest
 
         class Fake(Transcoder):
             async def run(self, job: TranscodeJob) -> TranscodeJob:
@@ -116,6 +120,7 @@ class Bench:
     output: Path
     memory: list[int]
     now: list[datetime]
+    model_clock: list[float]
 
     async def add(self, *names: str) -> list[TranscodeJob]:
         jobs = [
@@ -154,7 +159,7 @@ class Bench:
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def bench(repo: Repository, tmp_path: Path):
+async def bench(repo: Repository, tmp_path: Path, model_clock: list[float]):
     output = tmp_path / "out"
     output.mkdir()
     hot = HotSettings.model_validate(
@@ -180,7 +185,7 @@ async def bench(repo: Repository, tmp_path: Path):
         look_every=0.02,
     )
     service.start()
-    yield Bench(repo, hot, service, work, ollama, alerts, output, memory, now)
+    yield Bench(repo, hot, service, work, ollama, alerts, output, memory, now, model_clock)
     await service.aclose()
 
 
@@ -197,14 +202,21 @@ async def test_does_them_one_by_one_the_urgent_first(bench: Bench) -> None:
     await bench.until(lambda: bench.service.phase is TranscodePhase.IDLE, "空闲")
 
 
-async def test_yields_to_translation_and_continues(bench: Bench) -> None:
+async def test_yields_to_a_model_request_and_continues(bench: Bench) -> None:
     [job] = await bench.add("AAA-001")
     await bench.work.started.wait()
-    await bench.repo.create_task(TaskType.SCRAPE, {})
-    task = await bench.repo.claim_next_task()
-    assert task is not None
+    sent: list[bool] = []
+    answered = asyncio.Event()
+
+    async def request() -> None:
+        async with local_model_turn().using():
+            sent.append(bench.service.busy)
+            await answered.wait()
+
+    asking = asyncio.create_task(request())
+    await bench.until(lambda: sent, "请求发出")
+    assert sent == [False], "转码停下以后请求才发出去"
     await bench.until(lambda: bench.service.phase is TranscodePhase.GPU_BUSY, "让出显卡")
-    assert not bench.service.busy
     assert (await bench.status(job)).status == TranscodeStatus.WORKING
     assert (bench.output / WORK_FOLDER / str(job.id) / "000000000.chunk").exists(), "做了一半的要留着"
 
@@ -212,23 +224,72 @@ async def test_yields_to_translation_and_continues(bench: Bench) -> None:
     bench.work.release.set()
     await bench.looked()
     assert bench.work.done == []
-    await bench.repo.complete_task(task.id or 0, {})
+    answered.set()
+    await asking
+    await bench.looked()
+    assert bench.work.done == [], "刚用过, 再等一会"
+    bench.model_clock[0] += 181
     await bench.settled(job, TranscodeStatus.DONE)
     assert bench.ollama.unloaded == ["big"], "轮到转码时先卸载翻译模型"
+    assert not local_model_turn().taken
 
 
-@pytest.mark.parametrize("excuse", ["paused", "held", "not_ollama"])
-async def test_does_not_wait_for_tasks_that_cannot_run(bench: Bench, excuse: str) -> None:
-    await bench.repo.create_task(TaskType.SCRAPE, {})
-    if excuse == "paused":
-        bench.service.gpu.worker_paused = lambda: True
-    elif excuse == "held":
-        bench.hot.worker.held_types = [TaskType.SCRAPE]
-    else:
-        bench.ollama.models = None
+@pytest.mark.parametrize("running", [False, True], ids=["排队", "在跑"])
+@pytest.mark.parametrize("kind", [TaskType.SCRAPE, TaskType.ACTOR_SCRAPE])
+async def test_does_not_wait_for_tasks_that_are_not_using_the_model(
+    bench: Bench, kind: TaskType, running: bool
+) -> None:
+    await bench.repo.create_task(kind, {})
+    if running:
+        assert await bench.repo.claim_next_task() is not None
     bench.work.release.set()
     [job] = await bench.add("AAA-001")
     await bench.settled(job, TranscodeStatus.DONE)
+    assert bench.service.given["library_score"] is library_score
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_yields_to_a_recompute_that_may_call_the_model(bench: Bench, allowed: bool) -> None:
+    await bench.repo.create_task(TaskType.RECOMPUTE, {"allow_model_calls": allowed})
+    assert await bench.repo.claim_next_task() is not None
+    bench.work.release.set()
+    [job] = await bench.add("AAA-001")
+    if allowed:
+        await bench.until(lambda: bench.service.phase is TranscodePhase.GPU_BUSY, "等重算")
+        assert (await bench.status(job)).status == TranscodeStatus.PENDING
+    else:
+        await bench.settled(job, TranscodeStatus.DONE)
+
+
+async def test_gives_the_gpu_back_when_the_model_cannot_be_unloaded(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refuses(_model: str) -> None:
+        raise OSError("拒绝")
+
+    await bench.service.aclose()
+    monkeypatch.setattr(bench.ollama, "unload", refuses)
+    bench.ollama.models = ["big"]
+    assert not await bench.service.gpu.claim()
+    assert not local_model_turn().taken
+
+
+@pytest.mark.parametrize("how", ["closes", "pauses", "fails"])
+async def test_gives_the_gpu_back_however_it_stops(bench: Bench, how: str) -> None:
+    if how == "fails":
+        bench.work.fails["AAA-001"] = RuntimeError("bug")
+    [job] = await bench.add("AAA-001")
+    await bench.work.started.wait()
+    assert local_model_turn().taken
+    if how == "closes":
+        await bench.service.aclose()
+    elif how == "pauses":
+        await bench.service.pause()
+    else:
+        bench.work.release.set()
+        await bench.until(lambda: bench.alerts.items(), "告警")
+    assert not local_model_turn().taken
+    assert (await bench.status(job)).status == TranscodeStatus.WORKING
 
 
 @pytest.mark.parametrize("status", [TaskStatus.QUEUED, TaskStatus.RUNNING])

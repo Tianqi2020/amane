@@ -13,6 +13,7 @@ from ..db.transcode_models import TranscodeVerdict
 from ..parsing import parse_file_info
 from .encoder import Scene
 from .probe import Unreadable, read_facts, read_frames
+from .quality import BETTER
 from .records import Compared, TranscodeTrouble, ensure_free, plan_of
 from .runner import Stage, confirm_reachable
 
@@ -24,8 +25,6 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-BETTER = 0.5
-"""画质分高这么多才算更好; 差得更少算一样."""
 _SMALLER = 0.98
 _DURATION_SLACK_S = 3.0
 _SHIFTS = (0, -1, 1, -2, 2)
@@ -52,10 +51,42 @@ def copy_of(job: TranscodeJob, copies: list[MediaFile]) -> MediaFile | None:
     return max(same, key=lambda item: item.size or 0, default=None)
 
 
+async def _library_copy(job: TranscodeJob, transcoder: Transcoder) -> MediaFile | None:
+    copies = await transcoder.repo.library_copies(job.number, job.variant) if job.number else []
+    return copy_of(job, copies)
+
+
+async def _measure(job: TranscodeJob, path: Path, transcoder: Transcoder) -> tuple[MediaFacts, float] | str:
+    """片库里那一份的信息与画质分; 比不了时返回原因, 盘没有响应或读不到抛 ``Stalled``."""
+    try:
+        source = await transcoder.open(job)
+        facts = await read_facts(transcoder.tools.ffprobe, path)
+        apart = abs(facts.duration - source.facts.duration)
+        if apart > _DURATION_SLACK_S:
+            return f"时长差 {apart:.0f} 秒, 可能不是同一个版本"
+        return facts, await _score(path, facts, source, transcoder)
+    except (Unreadable, OSError, TranscodeTrouble) as exc:
+        await confirm_reachable(path, Path(job.source))
+        return str(exc)
+
+
+async def library_score(job: TranscodeJob, transcoder: Transcoder) -> float | None:
+    """片库里现有那一份的画质分, 选质量数值时用. 没有对应的、就是原档自己、比不了时为空; 盘没有响应抛 ``Stalled``."""
+    media = await _library_copy(job, transcoder)
+    if media is None or Path(media.path) == Path(job.source):
+        return None
+    transcoder.progress.enter(Stage.COMPARING)
+    await ensure_free(transcoder.repo, job.number, [media.path])
+    found = await _measure(job, Path(media.path), transcoder)
+    if isinstance(found, str):
+        logger.warning("library copy cannot be scored", path=media.path, reason=found)
+        return None
+    return found[1]
+
+
 async def compare(job: TranscodeJob, transcoder: Transcoder) -> Outcome:
     """比不了时 ``UNKNOWN``, 不影响转码的结果. 盘没有响应或读不到抛 ``Stalled``, 以后再比: 结论一下, 原档可能就删了."""
-    copies = await transcoder.repo.library_copies(job.number, job.variant) if job.number else []
-    media = copy_of(job, copies)
+    media = await _library_copy(job, transcoder)
     if media is None:
         return Outcome(TranscodeVerdict.ABSENT)
     transcoder.progress.enter(Stage.COMPARING)
@@ -63,21 +94,12 @@ async def compare(job: TranscodeJob, transcoder: Transcoder) -> Outcome:
     path = Path(media.path)
     unknown = Compared(path=media.path, size=media.size or 0)
 
-    def failed(note: str) -> Outcome:
-        return Outcome(TranscodeVerdict.UNKNOWN, media.id, unknown.model_copy(update={"note": note}))
-
-    try:
-        if path == Path(job.source):
-            return Outcome(TranscodeVerdict.ORIGINAL, media.id, Compared(path=media.path, size=job.source_size))
-        source = await transcoder.open(job)
-        facts = await read_facts(transcoder.tools.ffprobe, path)
-        apart = abs(facts.duration - source.facts.duration)
-        if apart > _DURATION_SLACK_S:
-            return failed(f"时长差 {apart:.0f} 秒, 可能不是同一个版本")
-        old = await _score(path, facts, source, transcoder)
-    except (Unreadable, OSError, TranscodeTrouble) as exc:
-        await confirm_reachable(path, Path(job.source))
-        return failed(str(exc))
+    if path == Path(job.source):
+        return Outcome(TranscodeVerdict.ORIGINAL, media.id, Compared(path=media.path, size=job.source_size))
+    found = await _measure(job, path, transcoder)
+    if isinstance(found, str):
+        return Outcome(TranscodeVerdict.UNKNOWN, media.id, unknown.model_copy(update={"note": found}))
+    facts, old = found
     new = plan_of(job).score
     video = facts.video
     compared = Compared(

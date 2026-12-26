@@ -23,6 +23,8 @@ _STEP = 0.5
 _CLOSE = 0.25
 """超出目标不到这么多分就不再试更大的压缩."""
 _MAX_TRIALS = 7
+BETTER = 0.5
+"""与片库现有的一份比, 画质分高这么多才算更好; 差得更少算一样."""
 
 
 class Trial(BaseModel, frozen=True):
@@ -58,12 +60,19 @@ class Goal:
     """到了这个分数就算达标, 不管参照有多高."""
 
     def margin(self, trial: Trial, reference: Trial) -> float:
-        """超出目标多少分; 负数 = 没达标. 平均与每个片段都要达标, 取最差的一项."""
-        lines = [
-            (trial.mean, reference.mean - self.loss),
-            *((score, best - self.worst_loss) for score, best in zip(trial.scores, reference.scores, strict=True)),
-        ]
-        return min(score - min(line, self.enough) for score, line in lines)
+        """超出目标多少分; 负数 = 没达标. 平均与每个片段都要达标, 取最差的一项.
+
+        「够好」那条线上, 单个片段比平均放低 ``worst_loss - loss``: 一个难压的片段不该把整部的目标抬高.
+        """
+        line = min(reference.mean - self.loss, self.enough)
+        floor = self.enough - (self.worst_loss - self.loss)
+        return min(
+            trial.mean - line,
+            *(
+                score - min(best - self.worst_loss, floor)
+                for score, best in zip(trial.scores, reference.scores, strict=True)
+            ),
+        )
 
 
 def _snap(cq: float) -> float:

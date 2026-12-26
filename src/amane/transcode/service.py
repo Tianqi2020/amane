@@ -25,7 +25,7 @@ from ..db.transcode_models import TranscodeProblem, TranscodeStatus, TranscodeSt
 from ..dependencies.fetch import FetchError, WebFetch
 from ..dependencies.programs import ProgramError
 from ..library.journal import get_journal
-from .compare import compare
+from .compare import compare, library_score
 from .folders import BadFolder, outside_libraries
 from .gpu import GpuTurn
 from .intake import Intake
@@ -421,8 +421,11 @@ class TranscodeService:
                     logger.info("transcoding yields", job=job.id, reason=reason.value)
                     break
         finally:
-            await self._halt()
-            self._task, self._job_id = None, None
+            try:
+                await self._halt()
+                self._task, self._job_id = None, None
+            finally:
+                self.gpu.release()
         if task.cancelled():
             if reason is not None:
                 self.phase = reason
@@ -443,6 +446,7 @@ class TranscodeService:
             output=output,
             work=work,
             progress=self._progress,
+            library_score=library_score,
         )
         try:
             job = await transcoder.run(job)

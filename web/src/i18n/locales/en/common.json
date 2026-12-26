@@ -405,7 +405,8 @@
     "newKey": "New key...",
     "filter": "Find an entry",
     "clearFilter": "Clear",
-    "noMatch": "No match"
+    "noMatch": "No match",
+    "rename": "Name of {{name}}"
   },
   "emptyState": {
     "filtered": "No results match the current filters",

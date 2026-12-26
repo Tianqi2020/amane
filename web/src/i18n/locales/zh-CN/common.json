@@ -394,7 +394,8 @@
     "newKey": "新键...",
     "filter": "按名字找",
     "clearFilter": "清空",
-    "noMatch": "没有对得上的"
+    "noMatch": "没有对得上的",
+    "rename": "{{name}} 的名称"
   },
   "emptyState": {
     "filtered": "没有符合筛选条件的结果",

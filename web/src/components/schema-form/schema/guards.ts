@@ -77,6 +77,11 @@ export function isProxyExitPicker(schema: JSONSchemaObject): schema is ArrayJSON
   return schema.type === "array" && schema["x-widget"] === "ProxyExitPicker";
 }
 
+/** (fork) 画质档位下拉 (x-widget: "TranscodeProfilePicker"): 选项是表单里兄弟字段 `profiles` 的键 */
+export function isTranscodeProfilePicker(schema: JSONSchemaObject): schema is TextJSONSchema {
+  return isText(schema) && schema["x-widget"] === "TranscodeProfilePicker";
+}
+
 /** (fork) Surfshark 节点选择器 (x-widget: "SurfsharkNodePicker"): 节点短名, 选项来自服务器列表. 列表字段多选, 字符串字段单选 */
 export function isSurfsharkNodePicker(
   schema: JSONSchemaObject,

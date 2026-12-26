@@ -19,6 +19,7 @@ import {
   isProxyExitPicker,
   isSurfsharkNodePicker, // (fork)
   isText,
+  isTranscodeProfilePicker, // (fork)
 } from "../schema";
 import { ApplyTimingContext } from "./apply-note";
 import { FieldServerErrorContext, ServerErrorsContext } from "./server-errors";
@@ -36,6 +37,7 @@ import { SimpleArrayField } from "./simple-array-field";
 import { TextField } from "./text-field";
 import { ProxyExitPicker } from "@/components/proxy-exits/proxy-exit-picker"; // (fork)
 import { SurfsharkNodePicker } from "@/components/proxy-exits/surfshark-node-picker"; // (fork)
+import { TranscodeProfilePicker } from "@/components/transcode/profile-picker"; // (fork)
 
 const TAG = "FieldRouter";
 
@@ -136,6 +138,12 @@ function FieldRouterBody({
     // (fork) Surfshark 节点
     devLog.info(TAG, `→ SurfsharkNodePicker: ${name}`);
     return <SurfsharkNodePicker schema={schema} {...basic} />;
+  }
+
+  if (isTranscodeProfilePicker(schema)) {
+    // (fork) 画质档位
+    devLog.info(TAG, `→ TranscodeProfilePicker: ${name}`);
+    return <TranscodeProfilePicker schema={schema} {...basic} />;
   }
 
   if (isText(schema)) {

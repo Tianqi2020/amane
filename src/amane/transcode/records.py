@@ -95,6 +95,8 @@ class TranscodePlan(BaseModel):
     """试转过的质量数值."""
     cq: float | None = None
     """选定的质量数值."""
+    profile: str = ""
+    """选 ``cq`` 时用的画质档位名; 以后改档位不影响已选好的."""
     estimate: int | None = None
     """按片段估计的大小, 实际的常大出一成左右."""
     settings: list[str] = Field(default_factory=list)
