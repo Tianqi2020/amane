@@ -19,7 +19,7 @@ from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.actor.base import known_site_ids
 from amane.crawlers.block import FailureReason
 from amane.crawlers.http import CapturedPage
-from amane.db.models import FacetKind, Task, TaskStatus, TaskType
+from amane.db.models import ActorAlias, ActorIdentityRecord, FacetKind, Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_site_backfill import (
@@ -483,3 +483,63 @@ async def test_scrape_naming_one_site_still_passes_the_known_ids(repo: Repositor
     )
     assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, only_sites=["dmm"], no_organize=True))).success
     assert seen == [{"fanza": "1034355"}]
+
+
+@pytest.mark.parametrize(
+    ("stored_overview", "listed", "why"),
+    [
+        (None, "天月叶菜", "展示名只出现在页面别名里"),
+        ("原有的简介", "天月叶菜", "展示名只出现在页面别名里"),
+        (None, "和美", "页面名字里没有展示名"),
+    ],
+)
+async def test_old_name_page_fills_the_empty_overview_only(
+    repo: Repository, stored_overview: str | None, listed: str, why: str
+) -> None:
+    """离线重算认回旧名页面: 空着的简介补上, 已有的不换; 范围函数只挑给得出空字段的人."""
+    day = "1994-06-19"
+    await repo.upsert_metadata(number="RS-001", actors=["天月叶菜"])
+    [actor] = await repo.get_actors_by_names(["天月叶菜"])
+    assert actor.id is not None
+    actor.gender = ActorGender.FEMALE
+    actor.overview = stored_overview
+    actor.raw = {
+        "avbase": {"name": "天月叶菜", "birthday": day, "film_numbers": ["RS-001"]},
+        "minnano": {"name": "天月叶菜", "birthday": day, "film_numbers": ["RS-001"]},
+        "wikipedia": {"name": "なごみ", "aliases": [listed], "birthday": day, "overview": "维基简介"},
+    }
+    await repo.save_actor(actor)
+    async with repo._write_session() as session:
+        session.add(ActorAlias(actor_id=actor.id, name="なごみ"))
+        session.add(
+            ActorIdentityRecord(
+                actor_id=actor.id,
+                site="wikipedia",
+                evidence="none",
+                status="unused",
+                reason=f"页面主名不是这个演员, {why}",
+            )
+        )
+        session.add(ActorIdentityRecord(actor_id=actor.id, site="minnano", evidence="confirmed", status="accepted"))
+        await session.commit()
+    picked = await repo.actors_with_fillable_alias_pages([actor.id])
+    assert picked == ({actor.id} if stored_overview is None else set())
+
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName.WIKIPEDIA, SiteName.MINNANO, SiteName.AVBASE],
+            image_sites=[],
+            download_images=False,
+        )
+    )
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), hot, web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor.id, offline=True, no_organize=True))).success
+
+    saved = await repo.get_actor(actor.id)
+    assert saved is not None
+    assert (saved.name, saved.overview) == ("天月叶菜", stored_overview or "维基简介")
+
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor.id, offline=True, no_organize=True))).success
+    again = await repo.get_actor(actor.id)
+    assert again is not None
+    assert (again.name, again.overview, again.field_sources) == (saved.name, saved.overview, saved.field_sources)

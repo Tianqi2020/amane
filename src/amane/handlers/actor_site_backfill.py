@@ -149,8 +149,8 @@ async def queue_site_backfill(
     return queued
 
 
-AVBASE_CREDIT_MARK = "avbase_credit_basis_actor"
-"""``actor_site_backfills`` 里记「某位演员的 avbase 作品署名已补齐」的标记前缀 (不是站名, 只借这张表防重复; 每位演员一条, 见 ``avbase_credit_mark``)."""
+AVBASE_CREDIT_MARK = "avbase_credited_names_actor"
+"""``actor_site_backfills`` 里记「某位演员的 avbase 作品署名已补齐」的标记前缀 (不是站名, 只借这张表防重复; 每位演员一条, 见 ``avbase_credit_mark``). 要从作品署名多取一项时换一版名字, 存量再取一次."""
 
 
 def avbase_credit_mark(actor_id: int) -> str:
@@ -158,7 +158,7 @@ def avbase_credit_mark(actor_id: int) -> str:
 
 
 async def queue_avbase_credit_backfill(repo: Repository, hot: HotSettings, *, group_id: int | None = None) -> int:
-    """avbase 快照缺 ``current_name_basis`` (旧代码没取作品署名) 且展示名可能会改的存量演员 (avbase 有多个名義, 或展示名不是 avbase 主名) 各排一条
+    """avbase 快照缺 ``current_name_basis`` 或 ``credited_names`` (旧代码抓的) 且展示名可能会改的存量演员 (avbase 有多个名義, 或展示名不是 avbase 主名) 各排一条
     ``only_sites=["avbase"]`` + ``refresh_sites=["avbase"]`` 的刮削: 先联网请求 avbase (缓存有效也请求, 请求不到退回旧快照).
 
     只有刮削任务真取到 avbase 页后才按演员记 ``avbase_credit_mark`` (排队时不记): 请求失败的下次启动还会再排, 同一演员已排队的由入队层并入.

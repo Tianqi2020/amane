@@ -98,7 +98,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         if payload.fields:
             keep = await self._repo.metadata_ids_filtered(fields=[f for f in payload.fields if f != "translation"])
             if "translation" in payload.fields:
-                translating = await store_api.needs_model_movie_ids(lineage, "translate")
+                translating = await store_api.translation_pending_movie_ids(lineage)
                 keep = translating if len(payload.fields) == 1 else keep | translating
         if payload.sites:
             by_site = await self._repo.metadata_ids_filtered(sites=payload.sites)
@@ -454,7 +454,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     run_id=run_id, metadata_id=metadata_id, number="", variant="", status="failed", error="影片已不存在"
                 )
             number, variant = meta.number, meta.variant or ""
-            snapshots = await current_snapshots(sources, self._repo, metadata_id, number)
+            reparsed: dict[str, list[dict[str, Any]]] = {}
+            snapshots = await current_snapshots(sources, self._repo, metadata_id, number, reparsed=reparsed)
             built = build_sandbox_raw(meta.raw or {}, snapshots)
             sb = Sandbox(raw=built.raw, number=number, variant=variant, gate=_model_gate(payload, slots))
             scrape_payload = ScrapePayload(
@@ -519,6 +520,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 stored_unmask=stored_unmask,
                 stale_costar_names=await _stale_costar_names_of(self._repo, metadata_id),
                 stale_hashes=await _stale_hashes(self._repo, meta, sources),  # (fork)
+                reparsed_sites=reparsed,  # (fork)
             )
             row = store_api.result_row(
                 run_id=run_id,
@@ -534,6 +536,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 sites=store_api.site_states(sb.outcome),
                 rejudge_conflict=sb.outcome.rejudge_conflict,
                 voided_witness_marks=sb.outcome.voided_witness_marks,
+                agreed_cast=sb.outcome.agreed_cast,  # (fork)
             )
             # 逐片的附加计数 (运行汇总用, 落表前由调用方取走, 不是结果表的列)
             row["_needs_model_fields"] = list(cmp.needs_model) if cmp.labels else []

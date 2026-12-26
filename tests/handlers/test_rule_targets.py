@@ -11,14 +11,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.aggregate.unmask import FieldUnmask
-from amane.db.models import Actor, Metadata, TaskType
+from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, MetadataActor, TaskType
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
-from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
+from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
 from amane.handlers.rule_rerun import queue_rule_rerun
-from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, movie_targets
+from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, actor_targets, movie_targets
 from amane.lineage import append_only as ao
-from amane.lineage import recompute as recompute_store
+from amane.lineage import recompute as store_api
 from amane.lineage.rows import value_row
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
@@ -178,6 +178,27 @@ async def test_only_films_whose_duga_comparison_could_change_are_recomputed(
 
 
 @pytest.mark.asyncio
+async def test_only_films_with_bare_host_images_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    bare = "https://bare.invalid/"
+    found = await repo.upsert_metadata(number="ZZT-801", extrafanart_urls={"javdb": [bare]})
+    poster = await repo.upsert_metadata(number="ZZT-802", poster_urls=["https://img.invalid/a.jpg", bare])
+    await repo.upsert_metadata(number="ZZT-803", thumb_urls=[bare + "?u=x"])
+    discarded = await repo.upsert_metadata(number="ZZT-804", thumb_urls=[bare])
+    assert discarded.id is not None
+    async with repo._write_session() as session:
+        row = await session.get(Metadata, discarded.id)
+        assert row is not None
+        row.discarded_at = _AT
+        session.add(row)
+        await session.commit()
+
+    assert await movie_targets(["bare-host-images"], repo, lineage, sources) == {found.id, poster.id}
+
+
+@pytest.mark.asyncio
 async def test_only_films_with_marks_lacking_a_reason_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
@@ -205,7 +226,7 @@ async def test_only_rows_stuck_on_identity_marks_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     lineage, sources = layers
-    cases: tuple[tuple[str, recompute_store.Status, str], ...] = (
+    cases: tuple[tuple[str, store_api.Status, str], ...] = (
         ("ZZT-041", "differs", "采用后快照身份标记仍没改: avbase"),
         ("ZZT-042", "differs", "采用后仍是原值: title"),
         ("ZZT-043", "same", "采用后快照身份标记仍没改: avbase"),
@@ -215,8 +236,8 @@ async def test_only_rows_stuck_on_identity_marks_are_recomputed(
         meta = await repo.upsert_metadata(number=number)
         assert meta.id is not None
         ids.append(meta.id)
-        row = recompute_store.result_row(run_id="r", metadata_id=meta.id, number=number, variant="", status=status)
-        await recompute_store.save_results(lineage, [row], note=note)
+        row = store_api.result_row(run_id="r", metadata_id=meta.id, number=number, variant="", status=status)
+        await store_api.save_results(lineage, [row], note=note)
     assert await movie_targets(["identity-marks-cleared"], repo, lineage, sources) == {ids[0]}
 
 
@@ -260,9 +281,9 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
         rerun = FacetRuleRerun(repo, lambda: lineage, changes)
         picked: list[int] = []
 
-        async def note(rule_ids: object, actor_ids: list[int]) -> int:
+        async def note(rule_ids: object, actor_ids: list[int]) -> _ActorStep:
             picked.extend(actor_ids)
-            return 1
+            return _ActorStep(blocks=True, group_id=1)
 
         rerun._queue_actors = note  # type: ignore[method-assign, assignment]
         await rerun._advance_actors(lineage, changes)
@@ -346,6 +367,77 @@ async def test_forced_refetch_does_not_force_the_sites_asked_for_a_weak_cast(
 
 
 @pytest.mark.asyncio
+async def test_rerun_gaps_takes_merged_wiki_pages_and_unadopted_differences(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """两页原页的素人百科快照与还是「有差异」的片; 只差打码裁决的不在内 (由模型补算处理)."""
+    lineage, sources = layers
+    rows_ = [await repo.upsert_metadata(number=f"ZZT-10{i}") for i in range(5)]
+    two, one, differs, needs_model, same = [m.id for m in rows_ if m.id is not None]
+    conn = await sources.connection()
+    for film, urls in ((two, ("a", "b")), (one, ("a",))):
+        cursor = await conn.execute(
+            "INSERT INTO snapshots (subject_kind, subject_key, metadata_id, site_key, payload_sha256, payload, "
+            "fetched_at, created_at, code_version) VALUES ('movie', ?, ?, 'sougouwiki_film', 'h', x'00', 't', 't', 'v')",
+            (f"K{film}", film),
+        )
+        for url in urls:
+            await conn.execute(
+                "INSERT INTO page_fetches (snapshot_id, url, fetched_at, created_at, code_version) "
+                "VALUES (?, ?, 't', 't', 'v')",
+                (cursor.lastrowid, url),
+            )
+    await conn.commit()
+    cases: list[tuple[int, store_api.Status]] = [(differs, "differs"), (needs_model, "needs_model"), (same, "same")]
+    rows = [
+        store_api.result_row(run_id="r", metadata_id=film, number="X", variant="", status=status)
+        for film, status in cases
+    ]
+    rows[1]["needs_model"] = '["adjudicate:unmask"]'
+    await store_api.save_results(lineage, rows)
+
+    assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {two, differs}
+    with pytest.raises(RuntimeError, match="来源库未就绪"):
+        await movie_targets(["rerun-gaps"], repo, lineage, None)
+    assert await store_api.translation_pending_movie_ids(lineage) == {needs_model}
+
+
+@pytest.mark.asyncio
+async def test_unread_costar_pages_are_the_ones_the_cast_rules_use(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """演员页列了库里的片、她不在名单里或只凭资料页补进去, 而快照没解析过共演者: 才补取; 影片范围是她列的那些片."""
+    lineage, sources = layers
+    films = [await repo.upsert_metadata(number=f"ZZT-20{i}") for i in range(6)]
+    ids = [m.id for m in films if m.id is not None]
+
+    def page(i: int, **extra: Any) -> dict[str, Any]:
+        return {"sougouwiki": {"name": "x", "film_numbers": [f"ZZT-20{i}"], **extra}}
+
+    raws = [
+        page(0),  # 不在名单里
+        page(1),  # 只凭资料页补进去的
+        page(2),  # 名单本来就有她
+        page(3, film_costars_read=True),  # 解析过, 页面没写
+        page(4, film_costars={"ZZT-204": ["别人"]}),
+        page(5),  # 身份没采用
+    ]
+    actors = await _actors(repo, *raws)
+    async with repo._write_session() as session:
+        for i, actor_id in enumerate(actors):
+            status = "foreign" if i == 5 else "accepted"
+            session.add(ActorIdentityRecord(actor_id=actor_id, site="sougouwiki", evidence="confirmed", status=status))
+        for i in (1, 2):
+            session.add(MetadataActor(metadata_id=ids[i], actor_id=actors[i]))
+        name = "虚构1"
+        session.add(CostarRecord(metadata_id=ids[1], name=name, status=CostarStatus.ADOPTED, reason="actor_pages"))
+        await session.commit()
+
+    assert set(await actor_targets(["actor-page-costars"], repo, actors)) == set(actors[:2])
+    assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {ids[0], ids[1], ids[3], ids[4]}
+
+
+@pytest.mark.asyncio
 async def test_actors_with_namesake_pages_or_lookalike_credits_are_picked(repo: Repository) -> None:
     hers = {"name": "虚構0", "birthday": "1990-08-19"}
     other = {"name": "虚偽叶", "birthday": "1988-12-24"}
@@ -381,15 +473,15 @@ async def test_films_still_waiting_for_an_image_redo(
     for number, note in (("ZZT-031", "采用后等重做图片: thumb_urls"), ("ZZT-032", "采用后仍是原值: title")):
         meta = await repo.upsert_metadata(number=number)
         assert meta.id is not None
-        row = recompute_store.result_row(
+        row = store_api.result_row(
             run_id="r",
             metadata_id=meta.id,
             number=number,
             variant="",
             status="differs",
-            comparison=recompute_store.Comparison(status="differs"),
+            comparison=store_api.Comparison(status="differs"),
         )
-        await recompute_store.save_results(lineage, [row], note=note)
+        await store_api.save_results(lineage, [row], note=note)
     waiting = await repo.get_metadata_by_number("ZZT-031")
     assert waiting is not None
     assert await movie_targets(["image-redo-wait"], repo, lineage, sources) == {waiting.id}
@@ -430,24 +522,12 @@ async def test_films_translated_from_a_voided_restore(
 
 
 @pytest.mark.asyncio
-async def test_only_films_with_bare_host_images_are_recomputed(
+async def test_actors_whose_wiki_overview_carries_a_template_error_are_picked(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
-    lineage, sources = layers
-    bare = "https://bare.invalid/"
-    found = await repo.upsert_metadata(number="ZZT-801", extrafanart_urls={"javdb": [bare]})
-    poster = await repo.upsert_metadata(number="ZZT-802", poster_urls=["https://img.invalid/a.jpg", bare])
-    await repo.upsert_metadata(number="ZZT-803", thumb_urls=[bare + "?u=x"])
-    discarded = await repo.upsert_metadata(number="ZZT-804", thumb_urls=[bare])
-    assert discarded.id is not None
-    async with repo._write_session() as session:
-        row = await session.get(Metadata, discarded.id)
-        assert row is not None
-        row.discarded_at = _AT
-        session.add(row)
-        await session.commit()
-
-    assert await movie_targets(["bare-host-images"], repo, lineage, sources) == {found.id, poster.id}
+    notice = "参数所指定的目标页面不存在，建议更正。\n\n正文。"
+    actors = await _actors(repo, {"wikipedia": {"overview": notice}}, {"wikipedia": {"overview": "正文。"}})
+    assert await actor_targets(["actor-alias-page-fill"], repo, actors) == [actors[0]]
 
 
 @pytest.mark.asyncio

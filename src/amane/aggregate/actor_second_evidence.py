@@ -154,11 +154,16 @@ class SecondEvidence:
         return f"{shown}{more}" + "".join(f"; {n}" for n in (self.note, self.id_note) if n)
 
 
-def trusted_snapshots(raw: Mapping[str, object] | None, statuses: Mapping[str, str]) -> dict[str, ActorMetadata]:
-    """``Actor.raw`` 里可信的站点快照 (见模块说明); 解析失败或不是字典的忽略. ``statuses``: 站 -> 身份核对状态."""
+def trusted_snapshots(
+    raw: Mapping[str, object] | None, statuses: Mapping[str, str], fill_only: Collection[str] = ()
+) -> dict[str, ActorMetadata]:
+    """``Actor.raw`` 里可信的站点快照 (见模块说明); 解析失败或不是字典的忽略. ``statuses``: 站 -> 身份核对状态;
+    ``fill_only``: (fork) 只填空采用的站, 当证据时不算数."""
     out: dict[str, ActorMetadata] = {}
     for site, payload in (raw or {}).items():
         status = statuses.get(site)
+        if site in fill_only:
+            continue
         if site in EXCLUDED_SITES or status is None or status in UNTRUSTED_STATUSES or not isinstance(payload, dict):
             continue
         try:

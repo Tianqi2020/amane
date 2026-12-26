@@ -1002,7 +1002,7 @@ class RecomputePayload(BaseModel):
     )
     fields: list[Literal["actors", "tags", "studio", "dates", "translation", "rating"]] = Field(
         default_factory=list,
-        description="只重算这些字段组有值的影片 (演员 / 标签 / 片商与发行商 / 发行日期 / 上次因没开模型而没法翻译的 / 综合评分), 多选取并集; 空 = 不按字段缩小. 与 scope 取交集, 比对仍是整片",
+        description="只重算这些字段组有值的影片 (演员 / 标签 / 片商与发行商 / 发行日期 / 上次因没开模型而没法翻译或做打码还原裁决的 / 综合评分), 多选取并集; 空 = 不按字段缩小. 与 scope 取交集, 比对仍是整片",
     )
     sites: list[str] = Field(
         default_factory=list,
