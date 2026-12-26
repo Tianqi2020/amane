@@ -406,9 +406,9 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 (fork) **生日作证与占位写法** (`aggregate/birthday_precision.py::PlaceholderTable.unwitnessed`): 生日的月-日在任一站被判为占位写法时, 别的站照抄它也不算独立佐证 (抄录站自己的分布凑不到判定倍数); 票值降精度仍按各站自己的判定.
 
-(fork) **生日早一天** (`aggregate/birthday_slip.py::better_day`): `javdatabase`、`javstash`、`stashdb`、`xslist` 常比原站早一天、从不晚一天 (`EARLY_DAY_SITES`). 早的那天只有这几个站写、后一天有别的站写时取后一天, 不要求更多来源; 否则后一天的来源组更多时才取.
+(fork) **生日早一天** (`aggregate/birthday_slip.py::better_day`): `javdatabase`、`javstash`、`stashdb`、`xslist` 常比原站早一天、从不晚一天 (`EARLY_DAY_SITES`). 早的那天只有这几个站写、后一天有别的站写时取后一天, 不要求更多来源; 否则后一天的来源组更多时才取. 现值来自这几个站时, 后一天的值即使出自只填空来源也照写.
 
-(fork) **三围按整套**: 胸、腰、臀各自计票后, 结果不等于任何一个可用来源的整套时, 改用写同一整套的独立来源组最多的那套 (同样多时作品核对通过的站多的优先, 再按资料来源顺序), 罩杯跟着这一套; 没有哪一站三项齐全时照旧, 用户定的和锁定的不动.
+(fork) **三围按整套**: 胸、腰、臀各自计票后, 结果不等于任何一个可用来源的整套时, 从至少两个独立来源组写着的整套里选: 三项各自写同一个值的组数之和最大的, 再比写整套的组数, 再取与逐项结果相差最少的, 最后按作品核对通过的站数与资料来源顺序; 罩杯只在写这一整套的站里取. 没有这样的整套、某项要从 4 组以上支持的值换成 2 组以下支持的、三项里有用户定的或锁定的值时, 照逐项结果.
 
 **链式自动触发**: `actor_scraping.auto_scrape` 开启 (默认) 时, 影片 SCRAPE 成功后在 `ScrapeHandler` 末尾按清洗解析后的 `meta.actors` 查询 Actor 实体, **`Actor.raw` 里有 sougouwiki 以外的站点快照 (已刮过) 则跳过** (艺名核对只留 sougouwiki 快照, 不算已刮过), 其余以 **`priority=-1`** 入队 (不抢占影片任务优先级); 同 `actor_id` 已有 queued / running 时复用入队互斥. 链式块内异常只记录 warning, 不阻断刮削主流程.
 

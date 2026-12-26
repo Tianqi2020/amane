@@ -337,6 +337,14 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ]:
                 if actor_id is not None:
                     spellings.setdefault(actor_id, set()).add(name)
+            # 资料页快照里的主名与别名: 判名单时也认
+            paged = text(
+                "SELECT actors.id, json_extract(sites.value, '$.name'), json_extract(sites.value, '$.aliases') "
+                "FROM actors, json_each(actors.raw) AS sites WHERE sites.type = 'object'"
+            )
+            for actor_id, name, aliases in (await session.execute(paged)).all():  # type: ignore[deprecated]  # ty: ignore[deprecated]
+                found = [name, *(json.loads(aliases) if aliases else ())]
+                spellings.setdefault(actor_id, set()).update(n for n in found if isinstance(n, str) and n)
             cast: dict[int, list[int]] = {}
             stmt = select(col(MetadataActor.metadata_id), col(MetadataActor.actor_id))
             for metadata_id, actor_id in (await session.exec(stmt)).all():
@@ -401,7 +409,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
         """(fork) 凭资料页补进过某部片、而素人百科演员页快照没解析过条目日期与片名的演员; ``actor_ids`` 非空时只看其中的."""
         async with self._session() as session:
             names = {name for found in (await _page_added(session)).values() for name in found}
-        used = set((await self.actor_ids_by_name(names)).values())
+        used = set((await cast("Any", self).actor_ids_by_name(names)).values())  # 另一个混入类的方法
         if actor_ids is not None:
             used &= set(actor_ids)
         out: set[int] = set()

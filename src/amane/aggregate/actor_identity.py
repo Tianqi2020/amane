@@ -58,7 +58,7 @@ from ..utils.name_key import has_han_or_kana, match_key
 from ..utils.name_variants import variant_matches
 from .actor import AggregatedActor, merge_actor_metadata
 from .actor_basis import KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
-from .actor_cup_pick import pair_cup_with_bust  # (fork)
+from .actor_cup_pick import pair_cup_with_bust, pick_set_cup  # (fork)
 from .actor_identity_rules import (
     DEFAULT_FEMALE_ONLY_SITES,
     IdentityRules,
@@ -551,8 +551,8 @@ class FieldVote:
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序; (fork) ``backing``: 作品核对通过的来源支持更多, 只有生日), 这时 ``conflict`` 为假、``winner`` 有值;
     调用方要记一条已结案的记录供改判."""
 
-    whole_set: bool = False
-    """(fork) 三围逐项投票拼出了哪个来源都没有的一套, 改用了某些来源写的整套 (``_settle_measurement_set``): 罩杯要跟这一套."""
+    whole_set: tuple[str, ...] = ()
+    """(fork) 三围逐项投票拼出了哪个来源都没有的一套, 改用了某些来源写的整套 (``_settle_measurement_set``): 写这一整套的站; 罩杯在其中取."""
 
     @property
     def tie_reason(self) -> str:
@@ -1648,6 +1648,9 @@ def resolve_site_results(
 
 
 _MEASUREMENT_SET = ("bust", "waist", "hip")
+_WELL_BACKED = 4
+_BARELY_BACKED = 2
+"""(fork) 换整套时, 某项从 ``_WELL_BACKED`` 组以上支持的值换成 ``_BARELY_BACKED`` 组以下的算差很多, 不换."""
 
 
 def _settle_measurement_set(
@@ -1658,13 +1661,19 @@ def _settle_measurement_set(
     decided: Collection[str],
     order: Sequence[str],
 ) -> None:
-    """(fork) 胸、腰、臀各自投票, 可能拼出哪个来源都没有的一套. 三项选完后不是任何一个来源的整套时, 改用写同一整套的独立来源组最多的那套;
-    同样多时作品核对通过的站多的优先, 再按资料来源顺序. 没有哪一站三项齐全、或其中有用户定的值时照旧."""
+    """(fork) 胸、腰、臀各自投票, 可能拼出哪个来源都没有的一套. 三项选完后不是任何一个来源的整套时, 从至少两个独立来源组写着的整套里选:
+    三项各自写同一个值的来源组数之和最大的, 再比写这一整套的组数, 再取与逐项结果相差最少的, 最后看作品核对通过的站数与资料来源顺序.
+    没有这样的整套、某项要从很多组支持的值换成很少组支持的、或三项里有用户定的值时, 照逐项结果."""
     if any(name in decided for name in _MEASUREMENT_SET):
         return
     written: dict[tuple[int, int, int], list[str]] = {}
+    backing: list[dict[int, set[str]]] = [{}, {}, {}]
     for site, meta in voting.items():
-        bust, waist, hip = meta.bust, meta.waist, meta.hip
+        values = (meta.bust, meta.waist, meta.hip)
+        for found, value in zip(backing, values, strict=True):
+            if value is not None:
+                found.setdefault(value, set()).add(source_group(site))
+        bust, waist, hip = values
         if bust is not None and waist is not None and hip is not None:
             written.setdefault((bust, waist, hip), []).append(site)
 
@@ -1675,16 +1684,32 @@ def _settle_measurement_set(
         kept = current.get(name)
         return kept.value if kept is not None else None
 
-    if not written or tuple(result(name) for name in _MEASUREMENT_SET) in written:
+    results = tuple(result(name) for name in _MEASUREMENT_SET)
+    if results in written:
         return
     rank = {site: index for index, site in enumerate(order)}
 
-    def strength(values: tuple[int, int, int]) -> tuple[int, int, int]:
-        sites = written[values]
-        confirmed = sum(evidence.get(site) is Evidence.CONFIRMED for site in sites)
-        return len({source_group(s) for s in sites}), confirmed, -min(rank.get(s, len(rank)) for s in sites)
+    def supported(index: int, value: object) -> int:
+        return len(backing[index].get(value, ())) if isinstance(value, int) else 0
 
-    best = max(written, key=strength)
+    def much_worse(values: tuple[int, int, int]) -> bool:
+        return any(
+            supported(i, now) >= _WELL_BACKED and supported(i, value) <= _BARELY_BACKED
+            for i, (now, value) in enumerate(zip(results, values, strict=True))
+        )
+
+    def strength(values: tuple[int, int, int]) -> tuple[int, int, int, int, int]:
+        sites = written[values]
+        items = sum(supported(i, value) for i, value in enumerate(values))
+        gap = sum(abs(value - now) for value, now in zip(values, results, strict=True) if isinstance(now, int))
+        confirmed = sum(evidence.get(site) is Evidence.CONFIRMED for site in sites)
+        first = min(rank.get(s, len(rank)) for s in sites)
+        return items, len({source_group(s) for s in sites}), -gap, confirmed, -first
+
+    shared = [v for v, sites in written.items() if len({source_group(s) for s in sites}) >= 2 and not much_worse(v)]
+    if not shared:
+        return
+    best = max(shared, key=strength)
     sites = sorted(written[best], key=lambda s: rank.get(s, len(rank)))
     groups = len({source_group(s) for s in sites})
     for name, value in zip(_MEASUREMENT_SET, best, strict=True):
@@ -1699,7 +1724,7 @@ def _settle_measurement_set(
             tiebreak="",
             single_source=False,
             settled="",
-            whole_set=True,
+            whole_set=tuple(sites),
             candidates={str(value): tuple(sites), **vote.candidates},
         )
 
@@ -2551,14 +2576,17 @@ def merge_actor_checked(
                         KIND_MULTI, vote.winner_site, vote.winner, vote.groups
                     )
     bust = resolution.votes.get("bust")
-    pair_cup_with_bust(  # (fork)
-        out,
-        kept,
-        sites_profile,
-        bust=bust.winner if bust is not None and not bust.conflict else stored_bust,
-        tolerance=0 if bust is not None and bust.whole_set else NUMERIC_TOLERANCE["bust"],  # (fork) 整套的罩杯跟着整套
-        group_of=source_group,
-    )
+    if bust is not None and bust.whole_set:  # (fork) 整套的罩杯在写这一整套的站里取
+        pick_set_cup(out, kept, bust.whole_set, group_of=source_group)
+    else:
+        pair_cup_with_bust(  # (fork)
+            out,
+            kept,
+            sites_profile,
+            bust=bust.winner if bust is not None and not bust.conflict else stored_bust,
+            tolerance=NUMERIC_TOLERANCE["bust"],
+            group_of=source_group,
+        )
 
     aliases: list[str] = []
     # (fork, 用户 12-21 第 2 轮) 采用的页面的名字照写 (名字规则采用的页面给的读音、旧名多半只有它有, 不要求第二个来源组印证);

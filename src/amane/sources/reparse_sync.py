@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from itertools import batched
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..aggregate.actor_site_ids import actor_site_id_entries
@@ -61,6 +62,8 @@ async def sync_all_reparsed(repo: Repository, sources: SourcesStore, lineage: Li
     """全库现行的重新解析快照补进主库一次 (以前只同步当前代码版本判「有变化」的, 早期快照漏了). 不重算.
 
     按快照 id 分批, 每批记进度: 中断后接着做, 做完的不再扫."""
+    if not Path(lineage.path).exists():  # 第二层从没建过就没解析过; 不为此建库
+        return 0
     progress = await lineage.connection()
     await ao.ensure_table(progress, _PROGRESS, "name TEXT NOT NULL, last_id INTEGER NOT NULL, done INTEGER NOT NULL")
     rows = await ao.current_rows(progress, _PROGRESS, {"name": _BACKFILL})
