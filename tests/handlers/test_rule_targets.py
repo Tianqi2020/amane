@@ -229,7 +229,7 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
         {"minnano": {"name": "丁", "provider_ids": {"minnano": "901"}}},
         {"minnano": {"name": "戊", "provider_ids": {"minnano": "902"}}},
     )
-    films, shared = _actor_rule("actor-films-cap"), _actor_rule("PR-ledger-actor-shared-id")
+    films, shared = _actor_rule("actor-films-cap"), _actor_rule("PR429-actor-shared-id")
 
     async def queued(*changes: RuleChange) -> list[int]:
         rerun = FacetRuleRerun(repo, lambda: lineage, changes)

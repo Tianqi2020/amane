@@ -142,7 +142,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,
-    "PR-ledger-actor-shared-id": _contested_ids,
+    "PR429-actor-shared-id": _contested_ids,
 }
 
 

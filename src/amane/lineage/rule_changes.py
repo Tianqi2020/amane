@@ -319,7 +319,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
-        id="PR-ledger-actor-shared-id",
+        id="PR429-actor-shared-id",
         title="同一个外部编号两边都没作品证据时, 按编号那一站的页面认人, 结果与先算哪一位无关; 写坏的链接值不当编号",
         effective_at=datetime(2026, 12, 26, 3, 0, tzinfo=UTC),
         commit="",
