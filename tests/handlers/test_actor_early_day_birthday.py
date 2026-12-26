@@ -10,7 +10,7 @@ import pytest
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import FacetKind
-from amane.enums import ActorGender
+from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
 from tests.handlers.test_actor_scrape_fill_only import _Crawler, _Factory
@@ -71,7 +71,9 @@ async def test_offline_rescrape_moves_an_early_birthday_one_day_later(
     repo: Repository, source: str, now: str, pages: dict[str, str], expected: str
 ) -> None:
     hot = HotSettings(
-        actor_scraping=ActorScrapingConfig(profile_sites=list(pages), image_sites=[], download_images=False)
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName(s) for s in pages], image_sites=[], download_images=False
+        )
     )
     await repo.upsert_metadata(number="ED-001", actors=["虚那甲"])
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
