@@ -93,7 +93,9 @@ async def test_skipped_download_reports_like_a_failed_one(
     cause: str,
     status: int | None,
 ) -> None:
-    """第二次不发请求, 给调用方的结论与第一次真的失败一样; 用户要求重新取图时照旧请求."""
+    """第二次不发请求, 给调用方的结论与第一次真的失败一样; 用户要求重新取图时照旧请求.
+
+    连不上的两次都带着同一个再取时刻 (第一次失败时就起了间隔, 自动重试据此排在它之后); 「上游没有」的不自动重试, 不带."""
     client = _Client(_png())
     client.fail_status = statuses
     seen: list[tuple[list[str], rs.DownloadProblem | None]] = []
@@ -105,6 +107,7 @@ async def test_skipped_download_reports_like_a_failed_one(
     assert seen[0] == seen[1]
     assert seen[0][0] == verdicts
     assert (problem := seen[0][1]) is not None and (problem.cause, problem.status) == (cause, status)
+    assert (problem.held_until is not None) is (cause == "network")
 
     with retry_scope():
         await resource_store.acquire(IMG, _wc(client))
