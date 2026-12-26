@@ -133,6 +133,44 @@ def test_configure_holds_and_unconfigure_releases(clean_env: Path) -> None:
     again.release()
 
 
+_PRIORITY_SAMPLE = """
+import os, sys
+
+def _low():
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        return kernel32.GetPriorityClass(ctypes.c_void_p(kernel32.GetCurrentProcess())) in (0x4000, 0x40)
+    return os.nice(0) >= 10
+
+def test_runs_in_a_low_priority_worker():
+    assert "PYTEST_XDIST_WORKER" in os.environ
+    assert _low()
+"""
+
+
+def test_workers_run_at_low_priority(tmp_path: Path, clean_env: Path) -> None:
+    (tmp_path / "test_sample.py").write_text(_PRIORITY_SAMPLE, encoding="utf-8")
+    result = subprocess.run(
+        [
+            *(sys.executable, "-m", "pytest", "-q", "-n", "1", "-p", "tests.pytest_slot_queue"),
+            *("-p", "no:cacheprovider", f"--rootdir={tmp_path}", str(tmp_path / "test_sample.py")),
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        # 外层测试自己多半已是低优先级: 明写正常优先级起, 才验得出是插件降的
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0),
+    )
+    assert "1 passed" in result.stdout, result.stdout + result.stderr
+
+
 def test_collect_only_takes_no_slot(clean_env: Path) -> None:
     psq.pytest_configure(SimpleNamespace(getoption=lambda *_a, **_k: True))  # type: ignore[arg-type]
     assert psq._held is None

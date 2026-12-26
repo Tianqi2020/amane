@@ -10,7 +10,9 @@
   posix 用 `fcntl.flock`), 进程退出或崩溃时由操作系统释放, 不会留下死锁. 抢不到就排队, 定时重试并打印中文提示.
 - 只有 xdist 主控进程 (或不开 xdist 的单进程) 抢名额, worker 不抢.
 - 拿到名额后在环境变量 `AMANE_PYTEST_SLOT_HELD` 记下自己的 pid, 子进程 (嵌套 pytest) 继承后不再排队 (`-n` 照常改写).
-- CI (`CI` / `GITHUB_ACTIONS`) 与 `AMANE_PYTEST_NO_QUEUE=1` 不排队、不改 `-n`.
+- 拿到名额前把自己降到低优先级, 之后起的 worker 与子进程跟着低 (Windows 上子进程继承「低于正常」及以下的优先级,
+  posix 继承 nice 值): 电脑忙时让给别的程序.
+- CI (`CI` / `GITHUB_ACTIONS`) 与 `AMANE_PYTEST_NO_QUEUE=1` 不排队、不改 `-n`、不降优先级.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 
 if sys.platform == "win32":
+    import ctypes
     import msvcrt
 else:
     import fcntl
@@ -221,6 +224,26 @@ def acquire_slot(
         sleep(settings.poll)
 
 
+# ---- 优先级 ----
+
+_BELOW_NORMAL: Final = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
+_IDLE: Final = 0x40  # IDLE_PRIORITY_CLASS
+_NICE: Final = 10
+
+
+def lower_priority() -> None:
+    """把本进程降到低优先级; 已经更低的不动, 改不了就算了 (不影响测试)."""
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        me = ctypes.c_void_p(kernel32.GetCurrentProcess())
+        if kernel32.GetPriorityClass(me) not in (_BELOW_NORMAL, _IDLE):
+            kernel32.SetPriorityClass(me, _BELOW_NORMAL)
+    else:
+        with contextlib.suppress(OSError):
+            os.nice(max(0, _NICE - os.nice(0)))
+
+
 # ---- -n 改写 ----
 
 
@@ -281,6 +304,7 @@ def pytest_configure(config: pytest.Config) -> None:
         return  # 祖先进程已持有名额 (嵌套 pytest): 再排队会和父进程互相等死
     if config.getoption("collectonly", False):
         return  # 只收集不跑, 不占名额
+    lower_priority()  # 赶在 xdist 起 worker 之前, 它们才会跟着低
     try:
         _held = acquire_slot(load_settings())
     except QueueTimeoutError as exc:
