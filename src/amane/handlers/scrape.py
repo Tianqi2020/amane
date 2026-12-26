@@ -2013,6 +2013,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             else []
         )
         image_missing.report_missing(payload.number, missing)
+        if (  # (fork) 「只重做图片」做成了: 采用时记着「等重做图片」的重算结果结清; 图片步没做完的保持原样
+            payload.parts == {ScrapePart.images}
+            and not payload.offline
+            and payload.no_organize
+            and sb is None
+            and meta.id is not None
+            and images_materialized
+            and not image_incomplete
+            and not missing
+        ):
+            await self._settle_recompute(meta.id, images_redone=True)
         retry = None
         if sb is None:
             retry = (
@@ -2909,7 +2920,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ):
                 entry["status"] = str(CostarStatus.ADOPTED)
 
-    async def _settle_recompute(self, metadata_id: int) -> None:
+    async def _settle_recompute(self, metadata_id: int, *, images_redone: bool = False) -> None:
         """(fork) 这部片的「重算有差异」记成现在的实情; 第二层写不进只记日志."""
         try:
             stored = await self._repo.get_metadata(metadata_id)
@@ -2926,6 +2937,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 stale_costars=await _stale_costar_names_of(self._repo, metadata_id),
                 stale_hashes=None if sources is None else await _stale_hashes(self._repo, stored, sources),
                 unmask_records={str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)},
+                images_redone=images_redone,
             )
         except Exception:
             current().exception("recompute result not settled", metadata_id=metadata_id)
