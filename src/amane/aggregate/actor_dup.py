@@ -479,16 +479,25 @@ ONE_CHAR_MIN_BODY = 3
 """「三围相同」至少要有这么多项 (身高、胸、腰、臀里) 两边都有且相等."""
 
 
-def _one_char_apart(a: str, b: str) -> bool:
-    """编辑距离恰为 1 (换、增、删一个字)."""
-    if a == b or abs(len(a) - len(b)) > 1:
-        return False
-    if len(a) > len(b):
-        a, b = b, a
-    head = 0
-    while head < len(a) and a[head] == b[head]:
-        head += 1
-    return a[head:] == b[head + 1 :] if len(a) < len(b) else a[head + 1 :] == b[head + 1 :]
+def _one_char_pairs(keys: Sequence[str]) -> set[tuple[int, int]]:
+    """(fork) 比对键编辑距离恰为 1 (换、增、删一个字) 的下标对 (小, 大). 建索引找, 不两两比: 演员有几千位时两两比要几百万次."""
+    by_key: dict[str, list[int]] = defaultdict(list)
+    buckets: dict[tuple[int, str], list[int]] = defaultdict(list)
+    """(位置, 去掉该位置的字后剩下的串) -> 下标: 同桶且键不相等的两个只在这一位不同 (长度必然相同)."""
+    for i, key in enumerate(keys):
+        by_key[key].append(i)
+        for pos in range(len(key)):
+            buckets[(pos, key[:pos] + key[pos + 1 :])].append(i)
+    found: set[tuple[int, int]] = set()
+    for members in buckets.values():
+        if len(members) < 2:
+            continue
+        for n, i in enumerate(members):
+            found.update((i, j) for j in members[n + 1 :] if keys[i] != keys[j])
+    for i, key in enumerate(keys):  # 增删一个字: 去掉一个字后正好是另一个较短的键
+        for pos in range(len(key)):
+            found.update((min(i, j), max(i, j)) for j in by_key.get(key[:pos] + key[pos + 1 :], ()))
+    return found
 
 
 def one_char_candidates(actors: Sequence[ActorDupInput]) -> dict[tuple[int, int], str]:
@@ -497,30 +506,26 @@ def one_char_candidates(actors: Sequence[ActorDupInput]) -> dict[tuple[int, int]
     named = [
         (a, k) for a in actors if (k := match_key(a.name)) and len(k) >= ONE_CHAR_MIN_KEY and has_han_or_kana(a.name)
     ]
-    by_length: dict[int, list[tuple[ActorDupInput, str]]] = defaultdict(list)
-    for item in named:
-        by_length[len(item[1])].append(item)
     out: dict[tuple[int, int], str] = {}
-    for length, group in by_length.items():
-        for x, kx in group:
-            for y, ky in [*group, *by_length.get(length + 1, ())]:
-                if x.id == y.id or (len(kx) == len(ky) and x.id > y.id) or not _one_char_apart(kx, ky):
-                    continue
-                why: list[str] = []
-                same_body = [k for k in x.body.keys() & y.body.keys() if x.body[k] == y.body[k]]
-                if (
-                    x.birthday
-                    and x.birthday == y.birthday
-                    and len(same_body) >= ONE_CHAR_MIN_BODY
-                    and len(same_body) == len(x.body.keys() & y.body.keys())
-                ):
-                    why.append(f"生日与身材相同 ({x.birthday})")
-                if _dmm_ids(x) & _dmm_ids(y):
-                    why.append("DMM 女优编号相同")
-                if x.films & y.films:
-                    why.append("有作品重合")
-                if why:
-                    out[(min(x.id, y.id), max(x.id, y.id))] = "、".join(why)
+    for i, j in _one_char_pairs([k for _, k in named]):
+        x, y = named[i][0], named[j][0]
+        if x.id == y.id:
+            continue
+        why: list[str] = []
+        same_body = [k for k in x.body.keys() & y.body.keys() if x.body[k] == y.body[k]]
+        if (
+            x.birthday
+            and x.birthday == y.birthday
+            and len(same_body) >= ONE_CHAR_MIN_BODY
+            and len(same_body) == len(x.body.keys() & y.body.keys())
+        ):
+            why.append(f"生日与身材相同 ({x.birthday})")
+        if _dmm_ids(x) & _dmm_ids(y):
+            why.append("DMM 女优编号相同")
+        if x.films & y.films:
+            why.append("有作品重合")
+        if why:
+            out[(min(x.id, y.id), max(x.id, y.id))] = "、".join(why)
     return out
 
 

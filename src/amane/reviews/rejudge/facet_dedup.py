@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -459,9 +460,13 @@ class FacetDedupRejudger(RowRejudger):
         inputs = await self._repo.list_actor_dup_inputs()
         by_id = {a.id: a for a in inputs}
         groups: dict[frozenset[str], DupGroup] = {}
-        for group in judge_actor_duplicates(
-            inputs, FilmCredits(), single_source_min=self._hot.facet_dedup.actor_single_source_min
-        ):
+        judged = await asyncio.to_thread(  # (fork) 纯计算, 全库两三千位演员要算一阵, 不占事件循环
+            judge_actor_duplicates,
+            inputs,
+            FilmCredits(),
+            single_source_min=self._hot.facet_dedup.actor_single_source_min,
+        )
+        for group in judged:
             members = [by_id[m].name for m in group.members if m in by_id]
             for i, a in enumerate(members):
                 for b in members[i + 1 :]:
