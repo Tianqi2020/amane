@@ -12,7 +12,7 @@ from amane.config import HotSettings, ScrapingConfig
 from amane.db.models import CostarStatus, Metadata, TaskStatus
 from amane.db.repos import RescueOutcome
 from amane.db.repos.rescue_failures import NAMED_ASK
-from amane.enums import TaskType
+from amane.enums import SiteName, TaskType
 from amane.handlers.rescue_failures import (
     ANY_FIELD,
     NEVER_ASKED,
@@ -311,7 +311,8 @@ async def test_only_rows_the_rules_would_never_ask_again_are_closed(
     movie = await _movie(repo)
     outcome = RescueOutcome(site=site, status="failed", reason="network", wanted=wanted, costar_only=costar_only)
     await repo.record_rescue_outcomes(movie.id or 0, None, [outcome], fault_threshold=99)
-    hot = _hot(costar_gap_narrow=narrow)
+    hot = _hot(costar_gap_narrow=narrow, site_config={"javlibrary": {"on_demand": True}})  # conftest 默认把按需关掉
+    assert hot.scraping.site_config[SiteName.JAVLIBRARY].on_demand is True
     (row,) = await repo.unresolved_rescue_failures()
     assert is_never_asked(row, hot) is never
     assert await resolve_never_asked(repo, hot) == int(never)
