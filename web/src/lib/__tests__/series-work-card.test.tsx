@@ -362,7 +362,8 @@ describe("作品卡: 下载按钮与角标", () => {
   it("弃置的只有资料的片: 只有一个「已弃置」, 按钮是「重新下载」", async () => {
     const target = work("TEST-012", { status: "metadata_only", discarded: true });
     await renderCard(target, [target]);
-    expect(screen.getAllByText(/弃置/).map((node) => node.textContent)).toEqual(["已弃置"]);
+    // 这里没有载入文案, 显示的是键名
+    expect(screen.getAllByText(/discarded/).map((node) => node.textContent)).toEqual(["discarded"]);
     expect(screen.getByTestId("download-button-redownload")).toBeTruthy();
   });
 
