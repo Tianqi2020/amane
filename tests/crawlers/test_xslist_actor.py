@@ -101,7 +101,7 @@ class TestParseModel:
         assert meta.birthplace is None
         assert (meta.height, meta.bust, meta.waist, meta.hip, meta.cup) == (164, 89, 58, 88, "G")
         assert meta.overview is None
-        assert meta.image_urls == [f"{BASE}/kojav/model2/0/116.jpg"]
+        assert meta.image_urls == []  # 头像在质询后面, 不收
         assert meta.provider_ids == {"xslist": "116"}
         assert meta.source_url == MODEL_URL
         assert meta.film_numbers[:2] == ["HRV-061", "HRV-053"]
@@ -143,7 +143,7 @@ class TestParseModel:
         assert "Born in Nagano." in meta.overview and "Debuted in 2016." in meta.overview
         assert not meta.overview.startswith("Biography")
 
-    def test_works_skip_unknown_number_and_placeholder_image(self) -> None:
+    def test_works_skip_unknown_number(self) -> None:
         rows = (
             "<tr><td><strong>n/a</strong></td><td>First</td><td>01/02/2015</td></tr>"
             "<tr><td><strong>abc-001</strong></td><td>Second</td><td>03/04/2016</td></tr>"
