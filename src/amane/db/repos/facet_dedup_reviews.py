@@ -1402,6 +1402,24 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.refresh(review)
             return review
 
+    async def decline_pending_actor_pair(self, names: Collection[str], reason: str) -> int:
+        """(fork) 这一对演员的待审记「不是同一个」(``reason`` 写在原因前面), 返回条数."""
+        wanted = set(names)
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == FacetKind.ACTOR,
+                col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+            )
+            rows = [row for row in (await session.exec(stmt)).all() if set(row.names) == wanted]
+            for row in rows:
+                row.status = FacetDedupStatus.REJECTED
+                row.reason = f"{reason} | {row.reason}"
+                row.decided_at = _utcnow()
+                session.add(row)
+            await session.commit()
+            return len(rows)
+
     async def merge_facet_group(
         self,
         kind: FacetKind,

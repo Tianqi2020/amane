@@ -39,9 +39,9 @@ __all__ = ["APPLIED_BY", "WithdrawOutcome", "plan_actor_withdrawal", "untrusted_
 
 APPLIED_BY = "actor_scrape.withdraw"
 
-WRONG_PAGE_DETAILS = ("misfiled_page", "two_people", GENERIC_CHAIN)
+WRONG_PAGE_DETAILS = ("misfiled_page", "two_people", "borrowed_name", GENERIC_CHAIN)
 """(fork) ``Assessment.detail`` 里说明页面不是她一个人的键 (``actor_identity._apply_misfiled_pages`` / ``_apply_two_people_pages``,
-``actor_unverified.apply_chain`` 的通用名链)."""
+``actor_unverified.apply_chain`` 的通用名链, ``handlers/actor_borrowed_name.py``)."""
 
 
 @dataclass(frozen=True)

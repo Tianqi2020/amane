@@ -569,6 +569,19 @@ async def _active_exclusive_ids(session: AsyncSession, task_type: TaskType, fiel
     return {key: task_id for key, (_, task_id) in best.items()}
 
 
+async def _queued_offline_ids(session: AsyncSession) -> dict[int, int]:
+    """(fork) 还在排队的演员离线重算: 演员 id -> 任务 id (最早的一条)."""
+    path = func.json_extract(col(Task.payload), "$.actor_id")
+    stmt = select(path, func.min(col(Task.id))).where(
+        col(Task.type) == TaskType.ACTOR_SCRAPE,
+        col(Task.status) == TaskStatus.QUEUED,
+        func.json_type(col(Task.payload), "$.actor_id") == "integer",
+        func.json_type(col(Task.payload), "$.offline") == "true",
+    )
+    rows = (await session.exec(stmt.group_by(path))).all()
+    return {int(value): task_id for value, task_id in rows if task_id is not None}
+
+
 async def _queued_overview_translate(session: AsyncSession, payload: Mapping[str, object]) -> Task | None:
     """(fork) 还在排队、载荷完全相同的补译简介任务; 已经在跑的可能读过旧简介, 不算."""
     stmt = (
@@ -604,12 +617,16 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
         field = _EXCLUSIVE_FIELDS.get(row.task_type)
         values.append(_exclusive_value(row.payload, field) if field is not None else None)
 
+    offline_ids: dict[int, int] = {}
+    if any(row.task_type == TaskType.ACTOR_SCRAPE and row.payload.get("offline") is True for row in pending):
+        offline_ids = await _queued_offline_ids(session)
     # 命中的活跃行按 id 一次取回; 逐个 session.get 会让复用型的大批入队退化成逐行查询.
     hit_ids = {
         active[row.task_type][value]
         for row, value in zip(pending, values, strict=True)
         if value is not None and value in active[row.task_type]
     }
+    hit_ids |= {offline_ids[v] for v in values if v is not None and v in offline_ids}
     reused: dict[int, Task] = {}
     for chunk in chunks(sorted(hit_ids)):
         for task in (await session.exec(select(Task).where(col(Task.id).in_(chunk)))).all():
@@ -655,6 +672,16 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             ):
                 # (fork) 点名站的补抓与排着的离线重算各排一条: 重算连带失败标记的快照也使用, 又被规则重跑按分组等待, 补抓不能顶替它.
                 existing = None
+            elif (
+                existing is not None
+                and value is not None
+                and existing.type == TaskType.ACTOR_SCRAPE
+                and existing.status == TaskStatus.QUEUED
+                and existing.payload.get("only_sites")
+                and row.payload.get("offline") is True
+            ):
+                # (fork) 反过来也各排一条: 补抓要等站点放行, 可能排上一天, 重算不能跟着等; 已有排着的重算就复用那条.
+                existing = reused.get(offline_ids.get(value, 0))
             if existing is not None:
                 # 被多个请求共享的互斥任务 (如演员刮削) 只留首个组: 计数按 group_id 记, 后来的请求不改归属.
                 if row.root_task_id is not None and existing.root_task_id is None:
