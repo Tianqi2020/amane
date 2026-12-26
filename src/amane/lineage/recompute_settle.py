@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ..aggregate.identity import is_nfo_tainted_mark
+from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from . import append_only as ao
 from .recompute import RESULTS, save_results, stored_values, unpack_detail
 
@@ -37,18 +39,89 @@ def unadopted_fields(changed: list[str], detail: Mapping[str, Any], current: Map
     return left
 
 
-async def settle_adopted(store: LineageStore, metadata: Metadata) -> None:
+def unresolved_reasons(
+    detail: Mapping[str, Any],
+    metadata: Metadata,
+    *,
+    legacy_reviews: Collection[str] = (),
+    stale_costars: Collection[str] = (),
+    stale_hashes: Collection[str] | None = (),
+    unmask_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+) -> list[str]:
+    """字段值之外让这部片算「有差异」的原因里, 采用后仍然成立的. 其余参数是库里现在的实情 (``stale_hashes`` 为 ``None``: 来源库读不到, 没法核对)."""
+    left: list[str] = []
+    sources = metadata.field_sources or {}
+    if kept := sorted(
+        name
+        for name, change in (detail.get("source_changes") or {}).items()
+        if change.get("stored") is not None and sources.get(name) == change["stored"]
+    ):
+        left.append(f"来源仍记着原来的站: {'、'.join(kept)}")
+    if rows := sorted(set(detail.get("legacy_reviews") or ()) & set(legacy_reviews)):
+        left.append(f"旧 NFO 判定行还在: {'、'.join(rows)}")
+    if names := sorted(set(detail.get("stale_costars") or ()) & set(stale_costars)):
+        left.append(f"共演待审里括号残段还在: {'、'.join(names)}")
+    if hashes := detail.get("stale_hashes"):
+        if stale_hashes is None:
+            left.append("来源库读不到, 快照哈希没法核对")
+        elif set(hashes) & set(stale_hashes):
+            left.append("快照哈希仍没改记")
+    recorded = unmask_records or {}
+    if fields := sorted(
+        name
+        for name, spans in (detail.get("unmask_missing") or {}).items()
+        if {(start, masked) for start, masked in spans}
+        - {(item.get("start"), item.get("masked")) for item in recorded.get(name, ())}
+    ):
+        left.append(f"打码处仍没有还原记录: {'、'.join(fields)}")
+    raw = metadata.raw or {}
+    voided = set(detail.get("voided_witness_marks") or ())
+    marks: list[str] = []
+    for key in sorted(voided | set(detail.get("identity_marks") or ())):
+        snap = raw.get(key)
+        if not isinstance(snap, Mapping):
+            continue
+        mark = snap.get(IDENTITY_MARK)
+        if (isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark)) or (
+            mark is None and key not in voided and STALE_MARK in snap  # 该打的排除标记没写进库
+        ):
+            marks.append(key)
+    if marks:
+        left.append(f"快照身份标记仍没改: {'、'.join(marks)}")
+    return left
+
+
+async def settle_adopted(
+    store: LineageStore,
+    metadata: Metadata,
+    *,
+    legacy_reviews: Collection[str] = (),
+    stale_costars: Collection[str] = (),
+    stale_hashes: Collection[str] | None = (),
+    unmask_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+) -> None:
     conn = await store.connection()
     rows = await ao.current_rows(conn, RESULTS, {"metadata_id": metadata.id, "status": "differs"})
     if not rows:
         return
     row = dict(rows[0])
     changed = json.loads(row.get("changed_fields") or "[]")
-    if not changed:
-        return
-    left = unadopted_fields(changed, unpack_detail(row.get("detail")).get("fields", {}), stored_values(metadata))
+    detail = unpack_detail(row.get("detail"))
+    left = unadopted_fields(changed, detail.get("fields", {}), stored_values(metadata))
+    reasons = unresolved_reasons(
+        detail,
+        metadata,
+        legacy_reviews=legacy_reviews,
+        stale_costars=stale_costars,
+        stale_hashes=stale_hashes,
+        unmask_records=unmask_records,
+    )
+    if left:
+        reasons.insert(0, f"仍是原值: {'、'.join(left)}")
     new = {k: v for k, v in row.items() if k not in _ROW_META}
-    note = f"采用后仍是原值: {'、'.join(left)}" if left else "已采用 (或保留原值: 候选没有多出内容)"
-    new["status"] = "differs" if left else "same"
+    note = f"采用后{'; '.join(reasons)}" if reasons else "已采用 (或保留原值: 候选没有多出内容)"
+    # 没处理掉的照旧「有差异」; 处理完但还有要模型才能比的字段, 记「要模型」
+    waiting = json.loads(row.get("needs_model") or "[]")
+    new["status"] = "differs" if reasons else "needs_model" if waiting else "same"
     new["changed_fields"] = json.dumps(left)
     await save_results(store, [new], note=note)
