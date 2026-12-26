@@ -353,7 +353,9 @@ async def test_without_a_folder_at_home_the_film_stays_on_115_until_asked(bench:
 
     bench.change(fetch_folder=home)
     fetching = await bench.service.fetch_cloud(job.id)
-    assert fetching is not None and (await bench.settled(fetching)).status == Cloud115JobStatus.DONE
+    assert fetching is not None
+    fetched = await bench.settled(fetching)
+    assert fetched.status == Cloud115JobStatus.DONE, await bench.why()
     assert _home(bench) == {"ABC-123/ABC-123.mp4"}
 
 

@@ -3,6 +3,11 @@ name: UI test
 
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: 跑定时那次的全量 (三三组合与上万部影片)
+        type: boolean
+        default: false
   # 每晚跑更大的一轮: 三三组合与上万部影片的片库.
   schedule:
     - cron: "17 9 * * *"
@@ -22,7 +27,7 @@ on:
       - ".gitignore"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' || inputs.full == true }}
   cancel-in-progress: true
 
 permissions:
@@ -36,7 +41,7 @@ jobs:
   ui:
     name: just ci-ui
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 25 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.full) && 60 || 25 }}
     steps:
       - uses: actions/checkout@v7
 
@@ -73,8 +78,8 @@ jobs:
       - name: just ci-ui
         env:
           AMANE_E2E_WORKERS: "3"
-          AMANE_E2E_STRENGTH: ${{ github.event_name == 'schedule' && '3' || '2' }}
-          AMANE_E2E_BULK: ${{ github.event_name == 'schedule' && '10000' || '0' }}
+          AMANE_E2E_STRENGTH: ${{ (github.event_name == 'schedule' || inputs.full) && '3' || '2' }}
+          AMANE_E2E_BULK: ${{ (github.event_name == 'schedule' || inputs.full) && '10000' || '0' }}
         run: just ci-ui
 
       # 界面控件的增减与搬动: 写进运行摘要, 只供核对, 失败也不影响结果.

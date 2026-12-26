@@ -13,6 +13,7 @@ from ...handlers.test_mode import entry_library
 from ...library.journal import get_journal
 from ...library.undo import clear_residues, commit_journal, find_residues, undo_roots, undo_storage_bytes
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
+from ...utils.settle import settle_before_cancel
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     TestModeClearResiduesResponse,
@@ -114,7 +115,7 @@ async def commit_test_mode(repo: RepoDep, runtime: RuntimeDep) -> TestModeCommit
         for lib_id in sorted(lib.id for lib in libraries if lib.id is not None):
             await stack.enter_async_context(await runtime.library_locks.get(lib_id))
         try:
-            result = await asyncio.to_thread(commit_journal, get_journal())
+            result = await settle_before_cancel(asyncio.to_thread(commit_journal, get_journal()))
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"清空失败, 记录已保留: {exc}") from exc
     logger.info("test mode committed", removed_stores=result.removed_stores, orphans=len(result.orphans))
@@ -132,6 +133,6 @@ async def clear_test_mode_residues(repo: RepoDep, runtime: RuntimeDep) -> TestMo
             await stack.enter_async_context(await runtime.library_locks.get(lib_id))
         entries = await asyncio.to_thread(get_journal().entries)
         residues = await asyncio.to_thread(find_residues, [Path(r) for lib in libraries for r in lib.roots], entries)
-        result = await asyncio.to_thread(clear_residues, residues)
+        result = await settle_before_cancel(asyncio.to_thread(clear_residues, residues))
     logger.info("test mode residues cleared", removed=result.removed, failed=len(result.failed))
     return TestModeClearResiduesResponse(removed=result.removed, failed=result.failed)

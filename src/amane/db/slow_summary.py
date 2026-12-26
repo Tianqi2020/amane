@@ -43,6 +43,7 @@ def statement_kind(statement: str) -> str:
 @dataclass
 class _Bucket:
     count: int = 0
+    total_ms: float = 0.0
     slowest_ms: float = 0.0
     fields: dict[str, Any] = field(default_factory=dict)
 
@@ -58,13 +59,16 @@ class SlowSummary:
         if self._buckets and self._clock() - self._since >= WINDOW_S:
             self.flush()
         if duration_ms >= ALONE_MS:
-            logger.warning(event, kind=kind, duration_ms=round(duration_ms, 1), count=1, **fields)
+            logger.warning(
+                event, kind=kind, duration_ms=round(duration_ms, 1), count=1, total_ms=round(duration_ms, 1), **fields
+            )
             return
         if not self._buckets:
             self._since = self._clock()
             self._schedule()
         bucket = self._buckets.setdefault((event, kind), _Bucket())
         bucket.count += 1
+        bucket.total_ms += duration_ms
         if duration_ms >= bucket.slowest_ms:
             bucket.slowest_ms, bucket.fields = duration_ms, fields
 
@@ -82,5 +86,10 @@ class SlowSummary:
         buckets, self._buckets = self._buckets, {}
         for (event, kind), bucket in buckets.items():
             logger.warning(
-                event, kind=kind, count=bucket.count, duration_ms=round(bucket.slowest_ms, 1), **bucket.fields
+                event,
+                kind=kind,
+                count=bucket.count,
+                total_ms=round(bucket.total_ms, 1),
+                duration_ms=round(bucket.slowest_ms, 1),
+                **bucket.fields,
             )

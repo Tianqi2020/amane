@@ -36,6 +36,6 @@ ACTOR_RULE_PATHS: tuple[str, ...] = (
 
 ACTOR_RULE_EXCLUDES: tuple[str, ...] = (
     r"/crawlers/actor/(?:__init__|registry)\.py$",
-    r"/handlers/actor_(?:defer|enqueue|organize_followup|push|retry|javdb_gate)\.py$",
+    r"/handlers/actor_(?:defer|enqueue|image_retry|organize_followup|push|retry|javdb_gate)\.py$",
 )
 """排队、推送、限速之类与取值无关的文件."""

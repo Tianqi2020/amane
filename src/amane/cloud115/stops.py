@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from contextlib import suppress
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -97,7 +98,12 @@ def local_limit(work: Path, limit: int) -> int:
     """(同步) 临时文件夹最多能占多少: 设置里的上限, 且给硬盘留出一些. ``work`` 是其中一种用途的 (``WORK_FOLDERS``)."""
     work.mkdir(parents=True, exist_ok=True)
     folders = [work.parent / name for name in WORK_FOLDERS]
-    used = sum(path.stat().st_size for folder in folders for path in folder.rglob("*") if path.is_file())
+    used = 0
+    for folder in folders:
+        for path in folder.rglob("*"):
+            with suppress(FileNotFoundError):  # (fork) 别的传输正在清自己的临时文件
+                if path.is_file():
+                    used += path.stat().st_size
     room = shutil.disk_usage(work).free + used - KEEP_FREE
     if room <= 0:
         raise NotReady(

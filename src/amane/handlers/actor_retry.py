@@ -31,13 +31,17 @@ from ..aggregate.stale import DEFAULT_COOLDOWN, is_failure_reason, retry_decisio
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
+from ..sources import runtime as sources_runtime
 from .actor_first_fetch import NOT_REQUEST_PROBLEMS
+from .actor_image_retry import retry_missing_avatars
 from .actor_site_backfill import PAGE_SITES, CrawlerSource, queue_page_backfill, sync_new_profile_sites
 from .models import ActorScrapePayload
 
 if TYPE_CHECKING:
     from ..config.manager import HotSettings
     from ..db.repository import Repository
+    from ..media.resource_store import ResourceStore
+    from ..net.http import WebClient
 
 logger = structlog.get_logger(__name__)
 
@@ -177,10 +181,12 @@ class ActorRetryScheduler:
         poll_seconds: float = POLL_SECONDS,
         get_crawlers: Callable[[], CrawlerSource | None] = lambda: None,
         unavailable_sites: Callable[[], Collection[str]] = tuple,
+        get_images: Callable[[], tuple[ResourceStore, WebClient] | None] = lambda: None,
     ) -> None:
         """``get_crawlers`` 每轮取当前的抓取器工厂: 保存设置会重建工厂, 持有旧的就看不到新填的密钥."""
         self._get_crawlers = get_crawlers
         self._unavailable_sites = unavailable_sites
+        self._get_images = get_images
         self._repo = repo
         self._get_hot = get_hot
         self._worker_paused = worker_paused
@@ -190,6 +196,7 @@ class ActorRetryScheduler:
         """本次运行里为补存原页排过的演员, 按站."""
         self._last_round: dict[str, set[int]] = {}
         """每站上一轮排过的演员, 判断整站是否恢复; 只在内存里, 重启后第一轮照常成批排."""
+        self._unrecorded_images: dict[str, tuple[int, datetime]] = {}  # (fork) 补头像失败但没留下记录的网址
 
     def start(self) -> None:
         if self._task is None:
@@ -215,12 +222,29 @@ class ActorRetryScheduler:
                 logger.warning("actor site retry tick failed", exc_info=True)
             await asyncio.sleep(self._poll)
 
+    async def _retry_images(self) -> None:
+        images, sources = self._get_images(), sources_runtime.get_store()
+        if images is None or sources is None:
+            return
+        try:  # 补图出错不挡后面的站点重试
+            with failures.watch("actor_image_retry", "演员头像补下一直失败"):
+                await retry_missing_avatars(
+                    self._repo,
+                    *images,
+                    self._get_hot(),
+                    history=sources.resource_fetch_history,
+                    unrecorded=self._unrecorded_images,
+                )
+        except Exception:
+            logger.warning("actor image retry failed", exc_info=True)
+
     async def tick(self) -> int:
         """查一次: 队列暂停 / 正忙时不排, 否则排到期的重试; 返回排了几个.
 
         (fork) 顺带检查新增 / 新启用的资料站有没有对存量演员补抓过、演员页原文有没有补存完 (``actor_site_backfill``): 没有就排."""
         if self._worker_paused():
             return 0
+        await self._retry_images()  # (fork) 补下没下到的头像: 不进任务队列, 队列忙也做
         scale = round_scale(self._get_hot())
         # 等待限速的任务也是 RUNNING (已让出工作位), 只计算 QUEUED 会一轮一轮越积越多
         # 存量补抓与成批离线重算一次有几千个, 计算在内时重试要等它们全部做完

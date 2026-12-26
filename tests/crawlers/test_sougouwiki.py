@@ -245,11 +245,11 @@ class TestFetch:
         assert meta.current_name == "河北彩花"  # 旧名页跳到新名页: 改过名
 
     @pytest.mark.asyncio
-    async def test_film_numbers_capped_newest_first(self) -> None:
+    async def test_film_numbers_newest_first(self) -> None:
         crawler, _ = _crawler({_url("つぼみ"): _page("tsubomi")})
         meta = await crawler.fetch("つぼみ")
         assert meta is not None
-        assert len(meta.film_numbers) == 200
+        assert len(meta.film_numbers) > 200  # 早年的作品也留着
         # 日期最新的在前, 与页面章节顺序无关 (这里最新的是年份章节之外的精选集).
         assert meta.film_numbers[:2] == ["IBW-991", "AKO-514"]
         assert meta.aliases == ["つぼみ", "のぞみ"]

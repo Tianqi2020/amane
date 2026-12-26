@@ -10,10 +10,11 @@ from amane.aggregate.costar_gate import (
     batches,
     official_cast_settled,
     two_lists_agree,
+    weakly_supported,
 )
 from amane.crawlers.models import FilmActor, SearchQuery
 from amane.enums import ActorGender
-from tests.aggregate.test_costar_supplement import AVB, SGW, A, B, C, _dmm, _f, _names
+from tests.aggregate.test_costar_supplement import AVB, SGW, A, B, C, _dmm, _f, _full_dmm, _names
 from tests.aggregate.test_engine import MockCrawler
 from tests.aggregate.test_rescue import BUS, DB, DMM, NUMBER, _film, _priority
 
@@ -62,6 +63,23 @@ def test_two_lists_agree(lists: list[tuple[str, list[FilmActor]]], expected: boo
     assert two_lists_agree(lists, _f(A, B), {}) is expected
 
 
+@pytest.mark.parametrize(
+    ("front", "current", "expected"),
+    [
+        pytest.param([("javdb", _f(A)), ("javbus", _f(A, B))], _f(A, B), True, id="有人只有一个站点组"),
+        pytest.param([("javdb", _f(A, B)), ("javbus", _f(A, B))], _f(A, B), False, id="每人都有两组"),
+        pytest.param([("javdb", _f(A)), ("javbus", _f(A))], _f(A), False, id="名单只有一人"),
+        pytest.param([("dmm", _f(A, B)), ("javdb", _f(A))], _f(A, B), False, id="有官方名单"),
+        pytest.param([("javdb", _f(A)), ("javbus", _f(A))], [*_f(A), _male("男優甲")], False, id="男优不计"),
+        pytest.param(
+            [("javdb", _f(A)), ("local_nfo", _f(A, B)), ("javbus", _f(A, B))], _f(A, B), True, id="旧 NFO 不算"
+        ),
+    ],
+)
+def test_weakly_supported(front: list[tuple[str, list[FilmActor]]], current: list[FilmActor], expected: bool) -> None:
+    assert weakly_supported(front, current, {}) is expected
+
+
 def test_batches_and_complete_cast_sites() -> None:
     assert batches([1, 2, 3, 4, 5]) == [[1, 2], [3, 4], [5]]
     assert batches([]) == []
@@ -85,6 +103,26 @@ async def _run(crawlers: dict, rescue: list[str], *, narrow: bool = True, **kw: 
 
 
 class TestEngine:
+    @pytest.mark.asyncio
+    async def test_a_name_backed_by_one_group_only_asks_the_full_cast_sites(self) -> None:
+        """两个独立站点组都有名单, 但有人只有一组列了、又没有官方名单: 可能漏人, 请完整演员表的站核一次."""
+        avb = MockCrawler(_film(actors=_f(A, B, C)))
+        sgw = MockCrawler(_film(actors=_f(A, B, C)))
+        crawlers = {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(_full_dmm().model_copy(update={"actors": _f(A, B)})),
+            BUS: MockCrawler(_film(actors=_f(A))),
+            AVB: avb,
+            SGW: sgw,
+        }
+
+        async def profiled(ids_by_name):
+            return {n: ("profiled", frozenset()) for n in ids_by_name}
+
+        result = await _run(crawlers, [AVB, SGW], check_costar_identity=profiled)
+        assert len(avb.fetch_calls) == len(sgw.fetch_calls) == 1
+        assert _names(result) == [A, B, C]
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("narrow", [True, False])
     async def test_settled_official_list_does_not_trigger_the_third_phase(self, narrow: bool) -> None:

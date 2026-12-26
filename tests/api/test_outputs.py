@@ -91,7 +91,7 @@ async def test_present_only_and_unrecorded_since_last_check(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unrecorded_since_check_counts_from_last_check(
-    client: AsyncClient, store: OutputsStore, repo: Repository
+    client: AsyncClient, store: OutputsStore, repo: Repository, stop_worker: None
 ) -> None:
     from amane.handlers import OutputsCheckResult
     from tests.helpers import finish_task
@@ -120,7 +120,7 @@ async def test_disabled_manifest_endpoints_return_empty_not_500(client: AsyncCli
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_scoped_check_does_not_reset_unrecorded_baseline(
-    client: AsyncClient, store: OutputsStore, repo: Repository
+    client: AsyncClient, store: OutputsStore, repo: Repository, stop_worker: None
 ) -> None:
     """只核对一部片 / 一个库的核对不清零「上次核对以来」的基线, 只有全库核对才清零."""
     from amane.handlers import OutputsCheckResult
@@ -142,7 +142,7 @@ async def test_scoped_check_does_not_reset_unrecorded_baseline(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_only_scoped_checks_leave_baseline_at_zero(
-    client: AsyncClient, store: OutputsStore, repo: Repository
+    client: AsyncClient, store: OutputsStore, repo: Repository, stop_worker: None
 ) -> None:
     from amane.handlers import OutputsCheckResult
     from tests.helpers import finish_task

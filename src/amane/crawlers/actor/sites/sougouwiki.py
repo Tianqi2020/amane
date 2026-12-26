@@ -55,7 +55,8 @@ _REDIRECT_XPATH = (
 )
 _TITLE_XPATH = '(//div[contains(@class,"user-area")]//h3)[1]'
 _LATEST_WORKS = 10
-_MAX_NUMBERS = 200
+_MAX_NUMBERS = 1000
+"""作品番号最多留这么多. 高产演员有几百部, 留得太少时库里早几年的片一部也对不上, 她的页面就当不了依据."""
 
 
 @dataclass(frozen=True)
@@ -241,7 +242,7 @@ def parse_page(text: str) -> SougouPage:
 
 
 def film_numbers_of(works: list[SougouWork]) -> list[str]:
-    """作品番号去重保序 (页面上新的在前), 最多 200 个."""
+    """作品番号去重保序 (页面上新的在前), 最多 ``_MAX_NUMBERS`` 个."""
     return list(dict.fromkeys(work.number for work in sorted(works, key=lambda w: w.date, reverse=True)))[:_MAX_NUMBERS]
 
 

@@ -15,6 +15,7 @@ from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.net.site_session import SiteSession
 from amane.scheduler.site_hold import SiteHolds, holds_from_result, session_unavailable
 from amane.scheduler.worker import AsyncWorker
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 from tests.scheduler.test_worker import Tracker, recv, stop_worker
 
 ASYNC = pytest.mark.asyncio(loop_scope="function")
@@ -134,6 +135,9 @@ class TestWorkerHold:
         try:
             await recv(worker, 1)
             await asyncio.sleep(0.4)
+            async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):  # 已出队的做完再数, 免得数到认领了还没进处理器的
+                while worker.occupied_count:
+                    await asyncio.sleep(0.01)
             # 并发槽位里最多已有少数几条在第一条结果回来前就出了队; 其余的留在队里, 不会 4 条全撞一遍
             assert handler.calls[0] == "CCC-000" and len(handler.calls) < 4
             queued = await repo.count_tasks([TaskStatus.QUEUED], [TaskType.SCRAPE])

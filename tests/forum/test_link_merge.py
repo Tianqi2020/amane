@@ -214,3 +214,32 @@ def test_equal_volume_sets_merge_as_a_whole_into_one_post(preferred: tuple[str, 
     shown = {m.link.resource_id for m in merged}
     assert shown == ({"r2"} if preferred == ("r2",) else {"r1"})
     assert [m.volume.index for m in adjoin_volumes(merged, lambda m: m.volume) if m.volume] == [1, 2]
+
+
+def _hints(rows: list[LinkRow]) -> list[tuple[int, int, bool] | int | None]:
+    merged = sorted(merge_links(rows), key=lambda m: m.link.id or 0)
+    return [(m.volume.index, m.volume.total, m.volume.guessed) if m.volume else m.together for m in merged]
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["x.part1.rar", "x.part2.rar"], [(1, 2, True), (2, 2, True)]),
+        (["x.part1.rar", "x.part2.rar", "x.part3.rar"], [2, 2]),  # 条数对不上
+        (["x.part2.rar"], [2, 2]),  # 那一组自己就缺卷
+        (["x.mp4"], [2, 2]),
+        ([], [2, 2]),
+    ],
+)
+def test_nameless_links_in_one_post_are_hinted(names: list[str], expected: list[tuple[int, int, bool] | int]) -> None:
+    """1fichier 链接里没有文件名: 同帖有条数相同的齐全分卷时推第几卷, 否则只提示同帖共几条; 合并后的条数不变."""
+    rows = [_row(1, "r1", "https://1fichier.com/?a", "fichier"), _row(2, "r1", "https://1fichier.com/?b", "fichier")]
+    rows += [_row(i, "r1", _ed2k(name)) for i, name in enumerate(names, 3)]
+    assert _hints(rows)[:2] == expected
+    assert count_distinct(rows) == len(rows)
+
+
+def test_hints_need_several_links_in_the_same_post() -> None:
+    fichier = [_row(1, "r1", "https://1fichier.com/?a", "fichier"), _row(2, "r2", "https://1fichier.com/?b", "fichier")]
+    magnets = [_row(i, "r1", f"magnet:?xt=urn:btih:ABC{i}", "magnet") for i in (3, 4)]  # 多半是不同版本
+    assert _hints([*fichier, *magnets]) == [None] * 4

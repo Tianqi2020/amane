@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from .. import failures  # (fork)
 from ..library.rules import WORK_LOG_FILENAME, WORK_PROGRESS_FILENAME
 from ..utils.path import is_any_descendant
+from ..utils.settle import write_in_thread
 from ..utils.threads import in_thread
 
 logger = structlog.get_logger()
@@ -86,7 +87,7 @@ def _queue(pending: Path, directory: Path, row: Sequence[str]) -> int:
     return sum(item["directory"] == str(directory) for item in _read_pending(pending))
 
 
-@in_thread
+@write_in_thread
 def _append_row(
     directory: Path, safe_dirs: Sequence[Path] | None, row: Sequence[str], pending: Path | None = None
 ) -> None:
@@ -123,7 +124,7 @@ def _write_rows(target: Path, rows: Sequence[Sequence[str]]) -> None:
         handle.flush()
 
 
-@in_thread
+@write_in_thread
 def _write_progress(
     directory: Path,
     safe_dirs: Sequence[Path] | None,

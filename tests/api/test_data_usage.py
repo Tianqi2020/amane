@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import os
 import sqlite3
 import sys
 from contextlib import closing
 from dataclasses import dataclass
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -142,6 +144,13 @@ async def world(
     _write(data_dir / "sources.db-wal", 10)
 
     # 日志目录: 当前日志 + 轮转备份 + 三个任务目录.
+    # (fork) 先让程序自己不再写这个目录: 清除动作本身与忙机器上的警告都会写进 app.log, 字节数就对不上了.
+    # 文件处理器套在 ``log_queue`` 的排队处理器后面 (``target``), 写盘在另一个线程, 所以停掉它的 ``emit``.
+    for logger in (logging.getLogger("amane"), logging.getLogger("amane.request")):
+        for handler in logger.handlers:
+            target = getattr(handler, "target", handler)
+            if isinstance(target, RotatingFileHandler) and Path(target.baseFilename).parent == log_dir:
+                monkeypatch.setattr(target, "emit", lambda _record: None)
     _write(log_dir / "app.log", 700)
     _write(log_dir / "app.log.1", 300)
     _write(log_dir / "request.log", 50)

@@ -230,6 +230,7 @@ JUDGMENT_ALLOWED: dict[tuple[str, str], str] = {
     ("aggregate/engine.py", "_judge_unfetched_stale"): "排除: 旧快照与主群比对时跳过旧 NFO",
     ("aggregate/engine.py", "_other_film_sites"): "排除: 同番号另一部片的来源里不算旧 NFO",
     ("aggregate/engine.py", "_title_candidates"): "排除: 补全片名的候选不含旧 NFO",
+    ("aggregate/engine.py", "_first_phase_title"): "排除: 给第二段检索用的片名不取旧 NFO",
     ("aggregate/identity_corroboration.py", "_views"): "排除: 旧 NFO 的快照不生成旁证视图",
     ("aggregate/engine.py", "<module>"): "排除: 常量 (MGS 片长站或旧 NFO 都不当文件片长的反证)",
 }

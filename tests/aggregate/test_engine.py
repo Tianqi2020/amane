@@ -11,15 +11,20 @@ from amane.aggregate import (
     SCALAR_FIELDS,
     aggregate,
     build_graph,
+    cache_only_sites,
     compile_priority,
     execute_graph,
 )
-from amane.aggregate.engine import _cache_key
+from amane.aggregate.engine import _cache_key, anchor_priority
 from amane.aggregate.models import AggregatedMetadata
+from amane.config import HotSettings
 from amane.crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
+from amane.crawlers.site_roles import builtin_descriptors
 from amane.db.facet_rules import RuleEntry
 from amane.db.models import SCRAPE_FACET_KINDS, FacetKind, FacetRuleAction
 from amane.enums import ActorGender, Language, MetadataField, SiteName
+from amane.parsing.file_info import ContentType
+from amane.plugins.models import SourceTrait
 from amane.utils.text import normalize_long_text
 
 # --- 辅助工具 ---
@@ -500,7 +505,7 @@ class TestTwoPhaseExecution:
         )
 
         assert declared.partials[0] is not None
-        assert declared.partials[0].title is None
+        assert declared.partials[0].title == "T_DB"  # (fork) 第一段给出的片名只给第二段按片名检索用, 不进结果
         assert declared.partials[0].studio is None
         assert state.result.title == "T_OFF"
         assert state.result.studio == "S_OFF"
@@ -1476,6 +1481,98 @@ class TestFacetRuleFallback:
         assert calls[1][FacetKind.TAG] == ["第二段标签"]
         assert result.metadata.series == "系列A"
         assert result.metadata.tags == ["第二段标签"]
+
+    @pytest.mark.asyncio
+    async def test_sod_select_receives_the_first_phase_title_under_default_routes(self) -> None:
+        """(fork) 默认路由与字段顺序下, sod_select 在第二段拿得到第一段 DMM 给的片名 (它按片名检索)."""
+        scraping = HotSettings().scraping
+        content_type = ContentType.CENSORED
+        route = scraping.content_routes[content_type]
+        partial_sources = {d.id for d in builtin_descriptors() if SourceTrait.NEEDS_PARTIAL in d.traits}
+        priority = compile_priority(
+            route,
+            anchor_priority(
+                scraping.field_priority, scraping.preferred_sites.get(content_type, []), scraping.preferred_fields
+            ),
+            scraping.field_blacklist,
+        )
+        crawlers: dict[str, MockCrawler | RecordingCrawler] = {str(site): MockCrawler(None) for site in route}
+        crawlers[str(SiteName.DMM)] = MockCrawler(MediaMetadata(number="SDMU-100", title="テスト作品の春の散歩"))
+        sod = RecordingCrawler(MediaMetadata(number="SDMU-100", title="テスト作品の春の散歩"))
+        crawlers[str(SiteName.SOD_SELECT)] = sod
+        assert str(SiteName.SOD_SELECT) in partial_sources and str(SiteName.SOD_SELECT) in route
+
+        await aggregate(
+            SearchQuery("SDMU-100", content_type=content_type),
+            crawlers,
+            priority,
+            scraping.field_language,
+            deferred_sites=frozenset(name for name in crawlers if name in partial_sources),
+        )
+
+        assert [p.title if p else None for p in sod.partials] == ["テスト作品の春の散歩"]
+
+    @pytest.mark.asyncio
+    async def test_second_phase_gets_a_later_first_phase_title_without_changing_the_result(self) -> None:
+        """(fork) DMM 没有片名时, 标题链在第二段的 official 处中断; sod_select 仍要拿到 javdb 的片名, 最终取值次序不变."""
+        routes: defaultdict[MetadataField, list[SiteName]] = defaultdict(lambda: [OFF, SiteName.SOD_SELECT, DMM, DB])
+        sod = RecordingCrawler(MediaMetadata(number="SDMU-100", title="第二段片名"))
+        result = await aggregate(
+            SearchQuery("SDMU-100"),
+            {
+                str(OFF): RecordingCrawler(MediaMetadata(number="SDMU-100", title="テスト作品の春の散歩 公式版")),
+                str(SiteName.SOD_SELECT): sod,
+                str(DMM): MockCrawler(None),
+                str(DB): MockCrawler(MediaMetadata(number="SDMU-100", title="テスト作品の春の散歩")),
+            },
+            routes,
+            deferred_sites=frozenset({str(OFF), str(SiteName.SOD_SELECT)}),
+        )
+        assert [p.title if p else None for p in sod.partials] == ["テスト作品の春の散歩"]
+        assert result.metadata.title == "テスト作品の春の散歩 公式版"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("title", ["春日散步的记录", "テスト作品\ufffd"], ids=["中文写法", "乱码"])
+    async def test_second_phase_is_not_given_an_unusable_first_phase_title(self, title: str) -> None:
+        """(fork) 第一段只有中文写法 / 乱码的片名: 不拿给第二段去检索."""
+        routes: defaultdict[MetadataField, list[SiteName]] = defaultdict(lambda: [OFF, SiteName.SOD_SELECT, DMM, DB])
+        sod = RecordingCrawler(MediaMetadata(number="SDMU-100", title="第二段片名"))
+        await aggregate(
+            SearchQuery("SDMU-100"),
+            {
+                str(OFF): RecordingCrawler(MediaMetadata(number="SDMU-100", title="公式の片名")),
+                str(SiteName.SOD_SELECT): sod,
+                str(DMM): MockCrawler(MediaMetadata(number="SDMU-100", title=title)),
+                str(DB): MockCrawler(None),
+            },
+            routes,
+            {MetadataField.TITLE: Language.JP},
+            deferred_sites=frozenset({str(OFF), str(SiteName.SOD_SELECT)}),
+        )
+        assert [p.title if p else None for p in sod.partials] == [None]
+
+    @pytest.mark.asyncio
+    async def test_second_phase_title_comes_from_stored_snapshots_of_other_sites(self) -> None:
+        """(fork) 只补抓 sod_select 一个站: 别的站只用库里的快照, 片名照样拿得到."""
+        routes: defaultdict[MetadataField, list[SiteName]] = defaultdict(lambda: [OFF, SiteName.SOD_SELECT, DMM, DB])
+        sod = RecordingCrawler(MediaMetadata(number="SDMU-100", title="第二段片名"))
+        javdb = MockCrawler(None)
+        crawlers: dict[str, MockCrawler | RecordingCrawler] = {
+            str(OFF): MockCrawler(None),
+            str(SiteName.SOD_SELECT): sod,
+            str(DMM): MockCrawler(None),
+            str(DB): javdb,
+        }
+        with cache_only_sites([str(OFF), str(DMM), str(DB)]):
+            await aggregate(
+                SearchQuery("SDMU-100"),
+                crawlers,
+                routes,
+                cache={str(DB): MediaMetadata(number="SDMU-100", title="库里的片名").model_dump()},
+                deferred_sites=frozenset({str(OFF), str(SiteName.SOD_SELECT)}),
+            )
+        assert javdb.fetch_calls == []
+        assert [p.title if p else None for p in sod.partials] == ["库里的片名"]
 
     @pytest.mark.asyncio
     async def test_second_phase_does_not_requery_unmatched_names(self) -> None:

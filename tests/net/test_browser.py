@@ -31,6 +31,7 @@ from amane.net.browser import (
     solver_proxy,
 )
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, classify_request_error
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 
 class _Resp:
@@ -663,7 +664,7 @@ async def test_local_backend_idle_closes_browser():
 
     await backend.get_page("https://a.example/", scope="site-a")
 
-    await asyncio.wait_for(backend.browser_closed.wait(), timeout=2)
+    await asyncio.wait_for(backend.browser_closed.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
     assert backend.closed_browsers == 1
 
 
@@ -674,7 +675,7 @@ async def test_local_backend_idle_close_not_interrupted_by_new_request():
     backend.close_gate.clear()
 
     await backend.get_page("https://a.example/", scope="site-a")
-    await asyncio.wait_for(backend.close_started.wait(), timeout=2)
+    await asyncio.wait_for(backend.close_started.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
     second = asyncio.create_task(backend.get_page("https://b.example/", scope="site-b"))
     await asyncio.sleep(0)
@@ -1321,7 +1322,9 @@ async def test_solver_scope_queue_does_not_starve_other_scopes():
     queued = [asyncio.create_task(solver.get_page(f"https://a.example/{i}", scope="site-a")) for i in (2, 3)]
     await asyncio.sleep(0.05)
 
-    other = await asyncio.wait_for(solver.get_page("https://b.example/1", scope="site-b"), timeout=2)
+    other = await asyncio.wait_for(
+        solver.get_page("https://b.example/1", scope="site-b"), timeout=LOAD_TOLERANT_TIMEOUT
+    )
     assert other == ("<html>https://b.example/1</html>", None)
 
     web.release.set()
@@ -1902,12 +1905,31 @@ async def test_pool_pause_doubles_when_probe_fails_and_zero_disables(monkeypatch
 
 
 class _HangingBackend:
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+
     async def get_page(self, url: str, **kwargs: Any) -> BrowserPageResult:
+        self.entered.set()
         await asyncio.sleep(60)
         return "<html>late</html>", None
 
     async def close(self) -> None:
         pass
+
+
+async def _time_out_once_hanging(pool: BrowserPool, hanging: _HangingBackend) -> None:
+    """外层时限在挂住的后端已经开始之后才到期 (固定时限在忙机器上会赶在前一个后端失败之前)."""
+    hanging.entered.clear()
+    with pytest.raises(asyncio.TimeoutError):
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT) as deadline:
+            call = asyncio.create_task(pool.get_page("https://a.example/", scope="a"))
+            try:
+                await hanging.entered.wait()
+                deadline.reschedule(asyncio.get_running_loop().time())
+                await call
+            finally:
+                call.cancel()
+                await asyncio.wait({call})
 
 
 @pytest.mark.asyncio
@@ -1927,11 +1949,11 @@ async def test_pool_counts_outer_cancellation_after_a_backend_failed_toward_paus
         failure_pause_threshold=2,
         failure_pause_s=60.0,
     )
-    _install(monkeypatch, pool, {_P: _ScriptedBackend([(None, _TIMEOUT)]), _C: _HangingBackend()})
+    hanging = _HangingBackend()
+    _install(monkeypatch, pool, {_P: _ScriptedBackend([(None, _TIMEOUT)]), _C: hanging})
 
     for _ in range(2):
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(pool.get_page("https://a.example/", scope="a"), timeout=0.2)
+        await _time_out_once_hanging(pool, hanging)
     assert pool.paused("a")
 
     hang_first = BrowserPool(
@@ -1943,9 +1965,9 @@ async def test_pool_counts_outer_cancellation_after_a_backend_failed_toward_paus
         failure_pause_threshold=1,
         failure_pause_s=60.0,
     )
-    _install(monkeypatch, hang_first, {_C: _HangingBackend()})
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(hang_first.get_page("https://a.example/", scope="a"), timeout=0.2)
+    hanging = _HangingBackend()
+    _install(monkeypatch, hang_first, {_C: hanging})
+    await _time_out_once_hanging(hang_first, hanging)
     assert not hang_first.paused("a")
 
 

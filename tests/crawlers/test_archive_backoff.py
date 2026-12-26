@@ -12,6 +12,7 @@ from amane.crawlers.host_gate import paced
 from amane.crawlers.http import HttpClient
 from amane.crawlers.queue_clock import QueueClock, bind_queue_clock
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 URL = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=tst00123/"
 FOUND = {"archived_snapshots": {"closest": {"available": True, "status": "200", "timestamp": "20190608123456"}}}
@@ -222,10 +223,10 @@ class TestQueueClockAndLimit:
         call = AsyncMock()
         t0 = time.monotonic()
         with bind_queue_clock(clock), pytest.raises(SourceError) as exc_info:
-            await gate.run(0.0, call, queue_limit=0.1)
+            await asyncio.wait_for(gate.run(0.0, call, queue_limit=0.1), LOAD_TOLERANT_TIMEOUT)
         assert exc_info.value.reason is FailureReason.TIMEOUT and exc_info.value.detail == "queue_timeout"
-        assert 0.09 <= time.monotonic() - t0 < 1.0
-        assert clock.abort == "queue_timeout" and 0.09 <= clock.waited() < 1.0
+        assert 0.09 <= time.monotonic() - t0 < LOAD_TOLERANT_TIMEOUT
+        assert clock.abort == "queue_timeout" and 0.09 <= clock.waited() < LOAD_TOLERANT_TIMEOUT
         call.assert_not_awaited()
         release.set()
         await holder

@@ -40,13 +40,22 @@ def test_avbase_oldest_date_follows_the_kept_works() -> None:
             "work_id": f"AAA-{i:03d}",
             "min_date": f"Fri Mar {i % 28 + 1:02d} 2027 09:00:00 GMT+0900 (Japan Standard Time)",
         }
-        for i in range(300)
+        for i in range(1100)
     ]
     works.append({"work_id": "OLD-001", "min_date": "Mon Jan 01 2001 09:00:00 GMT+0900 (Japan Standard Time)"})
-    meta = build_metadata({"primary": {"name": "X"}}, url="u", works=works, total=301)
+    meta = build_metadata({"primary": {"name": "X"}}, url="u", works=works, total=1101)
     assert meta is not None
     assert "OLD-001" not in meta.film_numbers and meta.films_oldest == "2027-03-01"
     assert meta.films_complete is False
+
+
+def test_long_careers_keep_their_old_works() -> None:
+    """高产演员的早期作品也要留在作品表里: 库里的片多是几年前的."""
+    works = [{"work_id": f"AAA-{i:03d}"} for i in range(600)]
+    meta = build_metadata({"primary": {"name": "X"}}, url="u", works=works, total=600)
+    assert meta is not None and len(meta.film_numbers) == 600 and meta.films_complete is True
+    dated = [SougouWork(date="2020/01/01", number=f"BBB-{i:03d}") for i in range(600)]
+    assert len(film_numbers_of(dated)) == 600 and film_window_of(dated)[0] is True
 
 
 def test_avbase_real_page_sample() -> None:
@@ -157,6 +166,6 @@ def test_sougouwiki_window_covers_the_kept_works() -> None:
     works = [SougouWork(date=f"2020/01/{day:02d}", number=f"AAA-{day:03d}") for day in range(1, 11)]
     assert film_window_of(works) == (True, "2020-01-01")
     assert film_numbers_of(works)[0] == "AAA-010"
-    many = [SougouWork(date="2000/01/01", number=f"OLD-{i:03d}") for i in range(250)]
+    many = [SougouWork(date="2000/01/01", number=f"OLD-{i:04d}") for i in range(1050)]
     complete, oldest = film_window_of([*works, *many])
     assert complete is False and oldest == "2000-01-01"

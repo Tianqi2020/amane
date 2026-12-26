@@ -322,19 +322,19 @@ class TestExchangeQueueTime:
 
     @pytest.mark.asyncio
     async def test_rate_limit_wait_counts_as_queue_not_elapsed(self, monkeypatch: pytest.MonkeyPatch):
-        client, recorder = self._setup(monkeypatch, _StubSession(_StubResponse()), limiter_delay=0.4)
+        client, recorder = self._setup(monkeypatch, _StubSession(_StubResponse()), limiter_delay=1.5)
         await client.request("GET", "https://example.com/x")
         [ex] = recorder.exchanges
-        assert ex["queue_ms"] >= 350
-        assert ex["elapsed_ms"] < 200
+        assert ex["queue_ms"] >= 1450
+        assert ex["elapsed_ms"] < 1000
 
     @pytest.mark.asyncio
     async def test_slow_request_counts_as_elapsed_not_queue(self, monkeypatch: pytest.MonkeyPatch):
-        client, recorder = self._setup(monkeypatch, _SlowSession(0.4, _StubResponse()), limiter_delay=0.0)
+        client, recorder = self._setup(monkeypatch, _SlowSession(1.5, _StubResponse()), limiter_delay=0.0)
         await client.request("GET", "https://example.com/x")
         [ex] = recorder.exchanges
-        assert ex["elapsed_ms"] >= 350
-        assert ex["queue_ms"] < 200
+        assert ex["elapsed_ms"] >= 1450
+        assert ex["queue_ms"] < 1000
 
     @pytest.mark.asyncio
     async def test_failed_request_also_splits_queue(self, monkeypatch: pytest.MonkeyPatch):
@@ -342,11 +342,11 @@ class TestExchangeQueueTime:
         recorder = _FakeRecorder()
         monkeypatch.setattr("amane.net.recording._recorder_lookup", lambda: recorder)
         stub_web_session(monkeypatch, client, _StubSession(_StubResponse(status=404)))
-        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(0.4))
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(1.5))
         with pytest.raises(RequestError):
             await client.request("GET", "https://example.com/x")
         [ex] = recorder.exchanges
-        assert ex["queue_ms"] >= 350 and ex["elapsed_ms"] < 200
+        assert ex["queue_ms"] >= 1450 and ex["elapsed_ms"] < 1000
 
 
 _REAL_SLEEP = asyncio.sleep
@@ -383,11 +383,11 @@ class TestQueueTimeAccounting:
         stub_web_session(monkeypatch, client, _StubSession(_StubResponse(status=503), _StubResponse()))
         monkeypatch.setattr(asyncio, "sleep", _no_sleep)  # 重试间隔不真等; 排队用 _REAL_SLEEP
         monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(0.0))
-        monkeypatch.setattr(client._limiters, "slot", _slow_slot(0.2))
+        monkeypatch.setattr(client._limiters, "slot", _slow_slot(0.75))
         await client.request("GET", "https://example.com/x")
         [ex] = recorder.exchanges
-        assert ex["queue_ms"] >= 380  # 两次尝试各等一次名额
-        assert ex["elapsed_ms"] < 200
+        assert ex["queue_ms"] >= 1450  # 两次尝试各等一次名额
+        assert ex["elapsed_ms"] < 1000
 
     @pytest.mark.asyncio
     async def test_queue_interrupted_by_error_still_counts(self, monkeypatch: pytest.MonkeyPatch):
@@ -395,22 +395,22 @@ class TestQueueTimeAccounting:
         monkeypatch.setattr("amane.net.recording._recorder_lookup", lambda: recorder)
         client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100))
         stub_web_session(monkeypatch, client, _StubSession(_StubResponse()))
-        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _FailingLimiter(0.4))
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _FailingLimiter(1.5))
         with pytest.raises(RequestError):
             await client.request("GET", "https://example.com/x")
         [ex] = recorder.exchanges
-        assert ex["queue_ms"] >= 350 and ex["elapsed_ms"] < 200
+        assert ex["queue_ms"] >= 1450 and ex["elapsed_ms"] < 1000
 
     @pytest.mark.asyncio
     async def test_request_failed_log_duration_excludes_queue(self, monkeypatch: pytest.MonkeyPatch):
         client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100))
         stub_web_session(monkeypatch, client, _StubSession(_StubResponse(status=404)))
-        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(0.4))
+        monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: _SlowLimiter(1.5))
         with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
             await client.request("GET", "https://example.com/x")
         [failed] = [e for e in logs if e["event"] == "request failed"]
-        assert failed["queue_s"] >= 0.35
-        assert failed["duration_s"] < 0.2
+        assert failed["queue_s"] >= 1.45
+        assert failed["duration_s"] < 1.0
 
 
 async def _no_sleep(_seconds: float) -> None:

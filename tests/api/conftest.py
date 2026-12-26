@@ -192,7 +192,7 @@ async def seed_library(repo: Repository) -> Repository:
 
 
 @pytest_asyncio.fixture
-async def stop_worker(app: FastAPI, client: AsyncClient) -> None:
+async def stop_worker(app: FastAPI, client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """停掉后台 worker (lifespan 已由 ``client`` 进入).
 
     用于直接操纵任务状态 (claim / 改状态) 的测试: 后台 worker 会并发认领排队
@@ -200,6 +200,14 @@ async def stop_worker(app: FastAPI, client: AsyncClient) -> None:
     """
     runtime = app.state.runtime
     await runtime.stop_workers(closing=False)
+    # (fork) 改设置 / 插件会重建并启动新的 worker (``stop_workers`` 之后再调是空操作, 停不掉它): 新建的直接退役, 不认领.
+    rebuild = runtime._rebuild
+
+    def rebuild_retired() -> None:
+        rebuild()
+        runtime.worker.retire()
+
+    monkeypatch.setattr(runtime, "_rebuild", rebuild_retired)
 
 
 @pytest.fixture(autouse=True)

@@ -315,6 +315,7 @@ _NOT_DETAIL_PAGES = frozenset(
         ("amane.crawlers.sites.giga", "_request_age_gate"),
         ("amane.crawlers.sites.wayback_dmm", "_image_alive"),  # DMM 图床探测 (HEAD), 不是详情页
         ("amane.crawlers.archive", "find_snapshots_cdx"),  # 存档快照清单 (CDX 文本), 不是详情页
+        ("amane.crawlers.archive", "find_snapshots_cdx_prefix"),  # (fork) 同上, 按网址前缀列的
         ("amane.crawlers.sites.mgstage", "_refresh_index"),
         ("amane.crawlers.sites.prestige", "_refresh_index"),
     }

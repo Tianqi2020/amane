@@ -195,11 +195,11 @@ def test_load_settings_from_env(tmp_path: Path) -> None:
     s = psq.load_settings(env)
     assert (s.slot_dir, s.slots, s.workers, s.timeout, s.poll) == (tmp_path, 5, 2, 30.0, 0.5)
     d = psq.load_settings({"LOCALAPPDATA": str(tmp_path), "HOME": str(tmp_path)})
-    assert (d.slots, d.workers, d.timeout) == (3, 4, 7200.0)
+    assert (d.slots, d.workers, d.timeout) == (1, 4, 7200.0)
     assert d.slot_dir.name == "amane-pytest-slots"
     assert "amane" + os.sep + "pytest-slots" not in str(d.slot_dir).lower()
     bad = psq.load_settings({psq.ENV_SLOTS: "x", psq.ENV_WORKERS: "0"})
-    assert (bad.slots, bad.workers) == (3, 1)
+    assert (bad.slots, bad.workers) == (1, 1)
 
 
 _HOLDER = textwrap.dedent(
@@ -245,6 +245,30 @@ def test_cross_process_lock_and_release_on_kill(clean_env: Path) -> None:
     handle.release()
 
 
+def test_lower_priority_reaches_child_processes() -> None:
+    show = (
+        "import ctypes; k = ctypes.WinDLL('kernel32'); k.GetCurrentProcess.restype = ctypes.c_void_p; "
+        "print(k.GetPriorityClass(ctypes.c_void_p(k.GetCurrentProcess())))"
+        if sys.platform == "win32"
+        else "import os; print(os.nice(0))"
+    )
+    code = (
+        "import subprocess, sys; from tests.pytest_slot_queue import lower_priority; lower_priority(); "
+        f"subprocess.run([sys.executable, '-c', {show!r}], check=True)"
+    )
+    before = 0 if sys.platform == "win32" else os.nice(0)
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert int(res.stdout) == (0x4000 if sys.platform == "win32" else min(before + 5, 19))
+
+
 def _run_pytest(
     tmp_path: Path, slot_dir: Path, *args: str, env_extra: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -287,11 +311,11 @@ def test_end_to_end_rewrites_n_and_runs(tmp_path: Path, clean_env: Path) -> None
 
 
 def test_end_to_end_queues_then_runs_and_times_out(tmp_path: Path, clean_env: Path) -> None:
-    holders = [_spawn_holder(clean_env, 3, 60) for _ in range(3)]
+    holders = [_spawn_holder(clean_env, 1, 60)]
     try:
         res = _run_pytest(tmp_path, clean_env, "-q", env_extra={psq.ENV_TIMEOUT: "1", psq.ENV_POLL: "0.2"})
         assert res.returncode != 0
-        assert "排队中: 前面还有 3 组在跑" in res.stderr
+        assert "排队中: 前面还有 1 组在跑" in res.stderr
         assert "排队超过 1 秒" in res.stderr
         # 逃生开关不排队
         res = _run_pytest(tmp_path, clean_env, "-q", env_extra={psq.ENV_NO_QUEUE: "1", psq.ENV_TIMEOUT: "1"})

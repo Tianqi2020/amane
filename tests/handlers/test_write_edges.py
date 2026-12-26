@@ -81,6 +81,29 @@ async def test_sync_reads_file_list_after_taking_the_lock(repo: Repository, tmp_
     assert NEW in (moved / "NFS-101.nfo").read_text(encoding="utf-8")
 
 
+async def test_sync_reads_film_names_after_taking_the_lock(repo: Repository, tmp_path: Path) -> None:
+    """等锁期间这部片多了同一比对键的另一个标签 (已写进 NFO): 同步不能把它改掉."""
+    root = tmp_path / "lib"
+    library = await repo.create_library(name="lib", path=str(root))
+    assert library.id is not None
+    meta_id, _, nfo = await _film(repo, library.id, root, "NFS-201", nfo="<movie>\n  <tag>条件</tag>\n</movie>\n")
+    await repo.upsert_metadata("NFS-201", tags=["新名"])
+    locks = LibraryTaskLocks()
+    payload = NfoFieldSyncPayload(
+        renames=[FacetRename(kind=FacetKind.TAG, old="条件", new="新名")], metadata_ids=[meta_id]
+    )
+
+    async with await locks.get(library.id):
+        task = asyncio.create_task(NfoFieldSyncHandler(repo, HotSettings(), library_locks=locks).handle(payload))
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+        await repo.upsert_metadata("NFS-201", tags=["新名", "條件"])
+        nfo.write_text("<movie>\n  <tag>新名</tag>\n  <tag>條件</tag>\n</movie>\n", encoding="utf-8")
+    await task
+
+    assert "<tag>條件</tag>" in nfo.read_text(encoding="utf-8")
+
+
 async def test_cancel_waits_for_the_write_thread() -> None:
     release, finished = threading.Event(), threading.Event()
 

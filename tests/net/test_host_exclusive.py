@@ -8,6 +8,7 @@ import contextvars
 import pytest
 
 from amane.net.host_exclusive import HostExclusive
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -32,7 +33,7 @@ async def test_own_requests_pass_inside_the_segment_and_others_wait() -> None:
 
 async def test_other_hosts_are_not_blocked() -> None:
     ex = HostExclusive()
-    async with ex.exclusive("a"), asyncio.timeout(1), ex.shared("b"):
+    async with ex.exclusive("a"), asyncio.timeout(LOAD_TOLERANT_TIMEOUT), ex.shared("b"):
         pass
 
 

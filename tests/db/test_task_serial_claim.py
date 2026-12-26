@@ -8,6 +8,7 @@ from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlmodel import col, select
 
 from amane.db.models import Task, TaskStatus, TaskType
+from amane.db.repos.post_batch_dedup import _any_active_query
 from amane.db.repos.tasks import _SERIAL_FIELDS, _serial_conflict
 from amane.db.repository import Repository
 from tests.schema_template import copy_schema
@@ -107,3 +108,33 @@ def test_serial_check_is_not_per_candidate_under_skewed_stats(tmp_path: Path) ->
     with sqlite3.connect(db_path) as conn:
         plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
     assert plan and not [step for step in plan if "CORRELATED" in step], plan
+
+
+@pytest.mark.parametrize("history", [2_000, 40_000])
+def test_running_and_active_checks_skip_the_type_index(tmp_path: Path, history: int) -> None:
+    """(fork, Q44) 历史行很多、排队里有演员任务时, 串行检查与「还有没有在跑」都按状态找, 不把同类型历史行读一遍."""
+    db_path = tmp_path / "amane.db"
+    copy_schema(db_path)
+    claim = select(col(Task.id)).where(col(Task.status) == TaskStatus.QUEUED)
+    for serial_type, field in _SERIAL_FIELDS.items():
+        claim = claim.where(~_serial_conflict(serial_type, field))
+    active = _any_active_query([TaskType.ACTOR_SCRAPE, TaskType.SCRAPE])
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany(
+            "INSERT INTO tasks (type, status, priority, retries, payload, created_at) "
+            "VALUES ('ACTOR_SCRAPE', ?, 0, 0, '{}', '2026-01-01')",
+            [("DONE",)] * history + [("QUEUED",)] * 50,
+        )
+        conn.execute("ANALYZE")
+        # 按类型看更有选择性的统计 (开发版启动时采样刷新后出现过), 规划器据此会挑 ix_tasks_type.
+        conn.execute("DELETE FROM sqlite_stat1 WHERE tbl = 'tasks'")
+        conn.executemany(
+            "INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES ('tasks', ?, ?)",
+            [("ix_tasks_status", f"{history} {history // 4}"), ("ix_tasks_type", f"{history} 10")],
+        )
+        conn.commit()
+    for query in (claim, active):
+        sql = str(query.compile(dialect=sqlite_dialect.dialect(), compile_kwargs={"literal_binds": True}))
+        with sqlite3.connect(db_path) as conn:
+            plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
+        assert plan and not [step for step in plan if "ix_tasks_type" in step], plan

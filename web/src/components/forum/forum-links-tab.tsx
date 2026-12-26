@@ -338,9 +338,17 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
         )}
         {link.volume && (
           <Badge color="gray" variant="light" style={{ flexShrink: 0 }}>
-            {t("links.volume", { index: link.volume.index, total: link.volume.total })}
+            {t(link.volume.guessed ? "links.volumeGuessed" : "links.volume", {
+              index: link.volume.index,
+              total: link.volume.total,
+            })}
           </Badge>
         )}
+        {link.together ? (
+          <Badge color="gray" variant="light" style={{ flexShrink: 0 }}>
+            {t("links.together", { n: link.together })}
+          </Badge>
+        ) : null}
         {link.volume?.missing?.length ? (
           <Badge color="yellow" variant="light" style={{ flexShrink: 0 }}>
             {t("links.volumeMissing", { volumes: link.volume.missing.join(", ") })}

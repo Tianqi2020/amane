@@ -22,7 +22,7 @@ from typing import Literal
 import structlog
 
 from ..utils.path import existing_disk_path, path_is_under, resolved_path
-from ..utils.threads import in_thread
+from ..utils.settle import write_in_thread
 from . import fsops
 from .journal import get_journal
 from .presence import confirm_missing
@@ -106,7 +106,7 @@ class PruneResult:
     failed: int = 0
 
 
-@in_thread
+@write_in_thread
 def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> DeleteOutcome:
     """删除一个目标 (文件、符号链接或目录).
 
@@ -218,7 +218,7 @@ def ancestor_dirs(path: Path, *, library_root: Path) -> list[Path]:
     return out
 
 
-@in_thread
+@write_in_thread
 def prune_empty_dirs(directories: Iterable[Path], *, library_root: Path) -> PruneResult:
     """自底向上删除已经空的目录, 只尝试传入的目录, 不向库根扩展.
 

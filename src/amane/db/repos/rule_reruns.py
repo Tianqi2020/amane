@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -128,6 +128,73 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             for m in rows
             if m.id not in held and MetadataField.RELEASE not in (m.locked_fields or [])
         ]
+
+    async def iter_shared_casts(self) -> AsyncIterator[Metadata]:
+        """名单两人以上、没弃置也没暂停处理的影片, 按 id 分批读 (带来源快照, 一次全读太占内存)."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(Metadata)
+                        .where(
+                            col(Metadata.id) > last,
+                            func.json_array_length(col(Metadata.actors)) >= 2,
+                            col(Metadata.discarded_at).is_(None),
+                        )
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1].id or last
+            held = await self.held_metadata_ids([m.id for m in rows])
+            for meta in rows:
+                if meta.id not in held:
+                    yield meta
+
+    async def iter_identity_marked_raws(self) -> AsyncIterator[tuple[int, dict]]:
+        """来源快照里带 ``_identity`` 标记、没弃置的影片 (id, raw), 按 id 分批读; 只按文本粗筛, 标记的内容由调用方细看."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.raw))
+                        .where(
+                            col(Metadata.id) > last,
+                            func.instr(col(Metadata.raw), '"_identity"') > 0,
+                            col(Metadata.discarded_at).is_(None),
+                        )
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, raw in rows:
+                if metadata_id is not None and raw:
+                    yield metadata_id, raw
+
+    async def actors_with_truncated_films(
+        self, actor_ids: Sequence[int], sites: Sequence[str], cap: int
+    ) -> dict[int, list[str]]:
+        """``actor_ids`` 里哪些人在 ``sites`` 的资料快照作品表没列全且条数到了 ``cap`` (被旧上限截断; 存的时候「错号（正号）」会拆成两个, 可能多出几条): 演员 id -> 站."""
+        out: dict[int, list[str]] = {}
+        async with self._session() as session:
+            for site in dict.fromkeys(sites):
+                for chunk in chunks(list(actor_ids)):
+                    stmt = select(col(Actor.id)).where(
+                        col(Actor.id).in_(chunk),
+                        func.json_extract(col(Actor.raw), f'$."{site}".films_complete') == 0,
+                        func.json_array_length(col(Actor.raw), f'$."{site}".film_numbers') >= cap,
+                    )
+                    for actor_id in (await session.exec(stmt)).all():
+                        if actor_id is not None:
+                            out.setdefault(actor_id, []).append(site)
+        return out
 
     async def costar_affected_ids(self) -> list[int]:
         """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 四类取并集: 有素人百科片条目快照的;

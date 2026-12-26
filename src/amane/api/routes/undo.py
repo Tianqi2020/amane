@@ -28,6 +28,7 @@ from ..models.undo import (
     UndoSkipped,
 )
 from ..support.facet_sync import submit_nfo_sync
+from ..support.search_text import SearchText
 from .facet_dedup_reviews import _BRIEF_CACHES
 
 logger = structlog.get_logger()
@@ -110,7 +111,7 @@ def _restore_response(result: RestoreResult) -> UndoRestoreResponse:
 async def list_undo_records(
     repo: RepoDep,
     kind: str | None = None,
-    q: str | None = None,
+    q: SearchText = None,
     entity: str | None = None,
     entity_id: int | None = None,
     since: datetime | None = None,
