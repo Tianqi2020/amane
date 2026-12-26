@@ -445,6 +445,24 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-cast-miscredit",
+        title="多人片里名字写错一个字建出来的演员自动并回",
+        effective_at=datetime(2026, 12, 26, 19, 42, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-borrowed-name",
+        title="影片侧佐证不再把库里另一位的资料页收给她, 撤掉后两人各立一页的记为不是同一人",
+        effective_at=datetime(2026, 12, 26, 19, 42, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

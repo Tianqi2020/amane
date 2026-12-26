@@ -1078,6 +1078,8 @@ class Resolution:
 
     strong_birth_year: int | None = None
     """(fork, 用户 12-21) 强来源定下的生日年份 (官方档, 或两个以上作品核对通过的独立来源组一致; ``_apply_birthday_contradiction``); 定不了为 ``None``."""
+    borrowed_names: tuple[str, ...] = ()
+    """(fork) 影片侧佐证收进来、其实属于库里另一位的页面 (``borrowed``) 独家列的名字: 库里的照撤."""
     predebut_names: tuple[str, ...] = ()
     """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
     far_birthday_sites: frozenset[str] = frozenset()
@@ -1369,6 +1371,7 @@ def resolve_site_results(
     decided: Collection[str] = (),
     page_ids: Mapping[str, Mapping[str, str]] | None = None,
     two_people: Mapping[str, str] | None = None,
+    borrowed: Mapping[str, str] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -1388,6 +1391,8 @@ def resolve_site_results(
     ``stored`` 是库里已有的全部值 (``stored_values``), 用来判「新值只有一个来源又与库里值差一年以上」转人工审.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
     ``two_people`` (fork) 是混着她和库里另一位的站 -> 那一位的展示名 (``handlers/actor_mixed_pages.py``).
+    ``borrowed`` (fork) 是只靠影片侧佐证核对通过、其实属于库里另一位的站 -> 那一位的展示名 (``handlers/actor_borrowed_name.py``):
+    影片侧佐证不成立, 整页不用 (``UNUSED``), 它独家列的名字记 ``Resolution.borrowed_names``.
     ``placeholders`` 是各站的生日占位写法 (``birthday_precision``): 计票时命中占位的生日降精度 (只有年份 / 年月), 只参与年份的表决;
     站点原始结果 (``raw``) 不改, 降精度的站记在 ``Resolution.birthday_demoted``.
     """
@@ -1408,6 +1413,13 @@ def resolve_site_results(
                 window=assessed.window,
                 detail={**assessed.detail, "adopted": True},
             )
+    borrowed = {s: who for s, who in (borrowed or {}).items() if s in present and s not in adopted_sites}
+    for site, other in borrowed.items():  # (fork) 要在认名字、当锚之前去掉
+        a = res.assessments[site]
+        detail = {k: v for k, v in a.detail.items() if k not in ("cast_name", "cast_matched_numbers")}
+        res.assessments[site] = Assessment(
+            Evidence.NONE, listed=a.listed, reason=a.reason, detail={**detail, "borrowed_name": other}
+        )
     _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
@@ -1424,6 +1436,11 @@ def resolve_site_results(
             )
     evidence = {site: a.evidence for site, a in res.assessments.items()}
     mixed_held: set[str] = set()
+    for site, other in borrowed.items():  # (fork)
+        res.status[site] = SiteStatus.UNUSED
+        res.reasons[site] = (
+            f"页面主名「{present[site].name}」是库里「{other}」的名字, 写本人展示名的来源比写它的多: 这一页是那一位的, 不用"
+        )
     # (fork, 用户 12-21 第 2 轮) 她自己的名字只认展示名、直接核对通过的页面的主名与没有站点来源的别名 (手工 / 合并 / 旧 NFO):
     # 库里站点写进去的别名每遍重算都可能变, 拿它作证结果不收敛
     own_keys = {
@@ -1509,6 +1526,16 @@ def resolve_site_results(
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
+    if borrowed:  # (fork) 别的照用页面也列着的名字不算独家
+        kept_keys = {k for m in usable.values() for k in _identity_keys(m)} | display_keys
+        res.borrowed_names = tuple(
+            dict.fromkeys(
+                n
+                for site in sorted(borrowed)
+                for n in (present[site].name, present[site].current_name, *present[site].aliases)
+                if n and identity_key(n) not in kept_keys
+            )
+        )
     weak = weak_sites(res, usable)
     # (fork) 以下只管生日计票; 别名与外部编号仍按弱页面处理
     birthdays = {site: meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES}

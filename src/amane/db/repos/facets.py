@@ -1173,6 +1173,17 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ).all()
         return PairCast(apart, [str(n) for n in multi], hard)
 
+    async def get_actor_film_raws(self, actor_id: int) -> list[tuple[str, dict[str, object]]]:
+        """(fork) 她出演的影片 (含多人片): ``(番号, raw)``, 按番号升序; 弃置的不算."""
+        async with self._session() as session:
+            stmt = (
+                select(Metadata.number, Metadata.raw)
+                .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.discarded_at).is_(None))
+                .order_by(col(Metadata.number))
+            )
+            return [(str(number), dict(raw or {})) for number, raw in (await session.exec(stmt)).all()]
+
     async def get_actor_only_film_raws(self, actor_id: int) -> list[tuple[str, dict[str, object]]]:
         """(fork) 库里只挂着她一位演员的影片: ``(番号, raw)``, 按番号升序; 弃置的不算."""
         own = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == actor_id)
