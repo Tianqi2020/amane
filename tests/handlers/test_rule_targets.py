@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.aggregate.unmask import FieldUnmask
-from amane.db.models import TaskType
+from amane.db.models import Metadata, TaskType
 from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
 from amane.handlers.rule_rerun import queue_rule_rerun
@@ -378,3 +378,24 @@ async def test_films_translated_from_a_voided_restore(
     stale = await film("ZZT-041", old)
     await film("ZZT-042", now)
     assert await movie_targets(["plot-voided-restore"], repo, lineage, sources) == {stale}
+
+
+@pytest.mark.asyncio
+async def test_only_films_with_bare_host_images_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    bare = "https://bare.invalid/"
+    found = await repo.upsert_metadata(number="ZZT-801", extrafanart_urls={"javdb": [bare]})
+    poster = await repo.upsert_metadata(number="ZZT-802", poster_urls=["https://img.invalid/a.jpg", bare])
+    await repo.upsert_metadata(number="ZZT-803", thumb_urls=[bare + "?u=x"])
+    discarded = await repo.upsert_metadata(number="ZZT-804", thumb_urls=[bare])
+    assert discarded.id is not None
+    async with repo._write_session() as session:
+        row = await session.get(Metadata, discarded.id)
+        assert row is not None
+        row.discarded_at = _AT
+        session.add(row)
+        await session.commit()
+
+    assert await movie_targets(["bare-host-images"], repo, lineage, sources) == {found.id, poster.id}

@@ -12,6 +12,7 @@ from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDE
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES
 from ..aggregate.identity import is_legacy_mark
+from ..aggregate.media_urls import is_bare_host
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender, MetadataField
@@ -128,6 +129,11 @@ async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
+async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """图片字段里有只有图床根地址的网址的片."""
+    return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
+
+
 async def _image_waiting(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """现行重算结果还记着「等重做图片」的片."""
     conn = await lineage.connection()
@@ -196,6 +202,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "legacy-identity-marks": _legacy_marked_films,
     "image-redo-wait": _image_waiting,
     "plot-voided-restore": _voided_plot_films,
+    "bare-host-images": _bare_host_images,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,
