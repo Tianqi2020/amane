@@ -7,7 +7,7 @@
 - `handlers/scrape.py::ScrapeHandler._handle` 里取 `sb = current_sandbox()` (`handlers/scrape_sandbox.py`). `sb is None` (所有普通刮削) 时行为与以前完全一样; 非空时:
   - 快照来自 `SourcesStore.current_movie_raw` (站集合以库里 `raw` 为准, 内容取来源库当前行, 再叠加 `_stale` / `_identity` / `_rescue` / `_restored_from` 标记; 来源库没有当前行的站退回库里的快照, 记进 `raw_only_sites`);
   - 所有站只用缓存: 不请求网站、不请求兜底站、不读 NAS 上的旧 NFO、不算 oshash / 文件见证里的磁盘部分;
-  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, 不逐值比较, 只看库里正在用的那张 (剧照是首组第一张) 还在不在候选里 (`lineage/image_drift.py`, 不在就算进 `changed`). 物化会用上离线算不出的图 (剧照当海报、探测封面、兜底站补图), 所以联网物化写库后在第二层记下这次的候选与库值 (`image_materializations`), 两者都没变时不算差异.
+  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, 不逐值比较, 只看库里正在用的那张 (剧照是首组第一张) 还在不在候选里 (`lineage/image_drift.py`, 不在就算进 `changed`; 任何图片字段含只有图床根地址的网址也算差异). 物化会用上离线算不出的图 (剧照当海报、探测封面、兜底站补图), 所以联网物化写库后在第二层记下这次的候选与库值 (`image_materializations`), 两者都没变时不算差异.
 - 沙盒里的仓库是 `SandboxRepo` 代理: 只读方法 (前缀 `get_` / `list_` / `has_` / `count_` / `find_` / `load_` 与 `READ_METHODS`) 照常转给真仓库, 其余方法抛 `SandboxWriteBlocked` 并记入 `blocked_writes` (出现就是程序缺陷, 该片记 `failed`).
 - 合同测试 `tests/handlers/test_scrape_sandbox_contract.py` 用 AST 检查: `_handle` 里每一处写操作 (仓库写方法、登记过的写函数、把 `self._repo` 交给未登记函数) 必须在 `if sb is None` 保护下, 或在「沙盒停点」之后. 新增写操作忘了挂保护, 测试就不过.
 
@@ -48,7 +48,7 @@
 
 `ScrapePayload.offline`: 与沙盒同一份快照 (来源库当前行)、所有站只用缓存、不请求兜底站、模型闸门不放行, 但**正常写库、写第二层**; 这部片需要模型才算得出的字段会让这次刮削失败、什么也不写 (免得没译的原文盖掉库里的译文). 所以采用写出的值等于审过的候选值. 采用时标签收敛不登记未知类别、不落译名、解锁与翻译健康记录都放在「确定不需要模型」之后 (或跳过), 需要模型时什么都不写.
 
-**采用本身不联网**: 离线刮削 (`offline=True`) 只写文本字段, 图片字段保持库里现值; 同一判据 (`lineage/image_drift.py`) 判出图片现值已不在候选里时, 写库后排一个「只重做图片」的后继 (`handlers/scrape.py::_image_redo_followups`, `parts={images}`、先用缓存、不整理), 联网只为下载图片. 采用也可能排其它后续任务 (如 `ACTOR_SCRAPE`). 离线重算本身 (只算不采用) 完全不联网.
+**采用本身不联网**: 离线刮削 (`offline=True`) 只写文本字段, 图片字段保持库里现值; 同一判据 (`lineage/image_drift.py`) 判出图片现值已不在候选里 (或任何图片字段含只有图床根地址的网址) 时, 写库后排一个「只重做图片」的后继 (`handlers/scrape.py::_image_redo_followups`, `parts={images}`、先用缓存、不整理), 联网只为下载图片. 采用也可能排其它后续任务 (如 `ACTOR_SCRAPE`). 离线重算本身 (只算不采用) 完全不联网.
 
 (fork) 自动采用时, 链接与站内编号少了键的, 只有那个键 (`站` 或 `站:语言`) 被身份排除或降级才放行 (`handlers/rule_rerun.py::lost_refs`): 同站另一语言的键被排除不算.
 

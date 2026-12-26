@@ -466,12 +466,15 @@ class FacetsRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(ids)))).all()
             return {int(i): str(n) for i, n in rows if i is not None}
 
-    async def list_actor_ids_needing_scrape(self, *, failed_retry_after: timedelta, now: datetime) -> list[int]:
+    async def list_actor_ids_needing_scrape(
+        self, *, failed_retry_after: timedelta, now: datetime, scraped_within: timedelta
+    ) -> list[int]:
         """没有任何资料站快照 (sougouwiki 的艺名核对快照不算) 且没有「已安排过」的 ACTOR_SCRAPE 任务的演员 id.
 
         启动兜底扫描用: 新建演员的入队若曾失败 / 被开关挡住, 这类演员永远没人补排. 「已安排过」指有 QUEUED、RUNNING、
         DONE 的任务 (任务状态里没有 CANCELLED, 取消的任务被删除); 只有 FAILED 任务的演员, 最后一次失败距今超过
         ``failed_retry_after`` 才重排. 这样所有站都没资料的演员 (任务 DONE) 不会每次启动都重排.
+        (fork) 一条任务记录都没有 (清掉了) 时看 ``last_scraped_at``: 不满 ``scraped_within`` 的不排.
         """
         async with self._session() as session:
             actor_id = func.json_extract(col(Task.payload), "$.actor_id")
@@ -497,12 +500,21 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for failed_id, at in last_failure.items():
                 if now.replace(tzinfo=None) - at.replace(tzinfo=None) <= failed_retry_after:
                     blocked.add(failed_id)
-            rows = (await session.exec(select(Actor.id, Actor.raw, Actor.name).order_by(col(Actor.id)))).all()
+            rows = (
+                await session.exec(
+                    select(Actor.id, Actor.raw, Actor.name, Actor.last_scraped_at).order_by(col(Actor.id))
+                )
+            ).all()
         return [
             int(i)
-            for i, raw, name in rows
+            for i, raw, name, scraped_at in rows
             if i is not None
             and i not in blocked
+            and not (  # (fork) 任务记录清掉了, 但近期刮过
+                i not in last_failure
+                and scraped_at is not None
+                and now.replace(tzinfo=None) - scraped_at.replace(tzinfo=None) < scraped_within
+            )
             and all(site == "sougouwiki" for site in raw or {})
             and not is_placeholder(name)  # (Q236) 占位名 (``-`` 等) 不是人, 不排
         ]

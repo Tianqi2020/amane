@@ -76,7 +76,7 @@ from ..aggregate.stale import (
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.actor.base import film_window_start, known_site_ids, searched_urls  # (fork, Q230)
-from ..crawlers.actor.known_person import known_person  # (fork)
+from ..crawlers.actor.known_person import current_person, known_person  # (fork)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.http import collect_details  # (fork)
@@ -113,6 +113,17 @@ from ..observability.models import SiteOutcomeKind
 from ..parsing.actor_name import normalize_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
+from ..sources.actor_answers import (  # (fork) 查无记忆与打断续做
+    ActorAnswer,
+    TaskAnswers,
+    answers_of_task,
+    asked_keys,
+    encode_asked,
+    load_actor_answers,
+    miss_ttl,
+    still_missing,
+)
+from ..sources.answered import REMEMBERED_MISS  # (fork)
 from ..sources.reparse_actor import reparse_before_recompute  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import needs_llm_translation
@@ -660,6 +671,29 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         progress_total = len(sites) + len(deferred) + 2
         done = 0
 
+        # (fork) 期限内答过「没有」的站不再请求 (``sources/actor_answers.py``); 手动重刮、核对模式、不用资料缓存时照常请求
+        store = sources_runtime.get_store()
+        answers: dict[str, ActorAnswer] = {}
+        resume = TaskAnswers()
+        if store is not None and actor.id is not None and not payload.offline:
+            if use_metadata_cache and not payload.only_changed and not payload.recheck_misses:
+                answers = (await load_actor_answers(store, [actor.id])).get(actor.id, {})
+            # (fork) 重启打断后接着跑的任务 (任务号不变): 沿用它自己已写进第一层的结果
+            task_id = get_task_id()
+            task = await self._repo.get_task(task_id) if task_id is not None else None
+            if task_id is not None and task is not None:
+                since = task.created_at if task.created_at.tzinfo else task.created_at.replace(tzinfo=UTC)
+                if payload.resume_since:  # 排队中并进过重问请求: 此前取到的不沿用
+                    since = max(since, datetime.fromisoformat(payload.resume_since))
+                resume = await answers_of_task(
+                    store,
+                    actor.id,
+                    task_id,
+                    since,
+                    fresh_sites={*payload.refresh_sites, *payload.refetch_sites, *payload.reparse_sites},
+                )
+        ttl = miss_ttl(cfg.cache_max_age_days)
+
         async def _fetch_phase(phase: Sequence[SiteName]) -> None:
             nonlocal done
             crawlers = await self._factory.get_actor_crawlers(phase)
@@ -680,34 +714,69 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
-                meta, cache_hit = await _fetch_site(
-                    site,
-                    crawlers.get(site),
-                    _names_for(crawlers.get(site), names, romaji),  # (fork)
-                    raw_cache,
-                    stale_fallback,
-                    observations=observations,
-                    attempts=attempts,
-                    only_changed=payload.only_changed,  # (fork)
-                    offline=payload.offline,
-                    expired=str(site) in expired_sites,
-                    legacy_raw=actor_raw,  # (fork)
-                    known_url=known_urls.get(str(site)),  # (fork)
-                    force_retry=(payload.no_defer and str(site) in DEFERRABLE_SITES)
-                    or str(site) in payload.refresh_sites,  # (fork)
-                    queue=QueueLimit(  # (fork)
-                        clocks[str(site)],
-                        cap_for(
-                            str(site),
-                            enabled=cfg.defer_slow_sites,
-                            seconds=cfg.defer_max_wait_seconds,
-                            retry=payload.no_defer
-                            or named_sites,  # 点名站的任务 (失败重试) 本身就是为这个站来的: 不自己放弃再排一个
-                        ),
-                        deferred_by_queue,
-                        found_urls,
-                    ),
+                site_names = _names_for(crawlers.get(site), names, romaji)  # (fork)
+                known_url = known_urls.get(str(site))  # (fork)
+                resumed = _actor_from_raw(resume.snapshots.get(str(site)))  # (fork) 本任务打断前取到的
+                remembered = resumed is None and (  # (fork)
+                    str(site) in resume.misses
+                    or (
+                        str(site) not in actor_raw
+                        and str(site) not in payload.refresh_sites
+                        and still_missing(
+                            answers.get(str(site)),
+                            asked_keys(
+                                str(site),
+                                site_names,
+                                known_site_ids.get() or {},
+                                known_url,
+                                current_person().birthday,
+                            ),
+                            now=datetime.now(UTC),
+                            ttl=ttl,
+                            site=str(site),
+                        )
+                    )
                 )
+                # (fork) 每站自己收第一层记录, 取完马上写: 任务中途被打断也不丢
+                site_observations: list[SiteObservation] = []
+                site_attempts: list[FetchAttempt] = []
+                try:
+                    meta, cache_hit = await _fetch_site(
+                        site,
+                        crawlers.get(site),
+                        site_names,
+                        raw_cache,
+                        stale_fallback,
+                        observations=site_observations,
+                        attempts=site_attempts,
+                        only_changed=payload.only_changed,  # (fork)
+                        offline=payload.offline,
+                        expired=str(site) in expired_sites,
+                        legacy_raw=actor_raw,  # (fork)
+                        known_url=known_url,  # (fork)
+                        force_retry=(payload.no_defer and str(site) in DEFERRABLE_SITES)
+                        or str(site) in payload.refresh_sites,  # (fork)
+                        queue=QueueLimit(  # (fork)
+                            clocks[str(site)],
+                            cap_for(
+                                str(site),
+                                enabled=cfg.defer_slow_sites,
+                                seconds=cfg.defer_max_wait_seconds,
+                                retry=payload.no_defer
+                                or named_sites,  # 点名站的任务 (失败重试) 本身就是为这个站来的: 不自己放弃再排一个
+                            ),
+                            deferred_by_queue,
+                            found_urls,
+                        ),
+                        remembered=remembered,  # (fork)
+                        resumed=resumed,  # (fork)
+                    )
+                finally:
+                    if resumed is None:  # (fork) 沿用的快照已在第一层, 不重复写
+                        # shield: 取消时这一站的写入不被打断
+                        await asyncio.shield(self._record_sources(actor, site_observations, site_attempts))
+                    observations.extend(site_observations)
+                    attempts.extend(site_attempts)
                 if cache_hit:
                     cache_hits.add(str(site))
                 done += 1
@@ -827,8 +896,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         ):  # (fork)
             # 核对模式: 每个取到的站内容都与库里快照相同、上次处理也不早于最新的演员规则 (``lineage/rule_changes.py``),
             # 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
-            # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
-            await self._record_sources(actor, observations, attempts)
+            # 第一层的来源记录已逐站写过; 有身份未定的站时不提前返回, 走完整流程重新核对.
             await self._mark_refreshed(
                 payload, actor.name, observations, attempts
             )  # (fork) 取到的 avbase 页与库里相同也算补过
@@ -1044,8 +1112,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ),
         )
         stale_now = stale_sites(merged.raw, stamp.isoformat())
-        # 第一层 (来源库): 本次真请求的快照 / 页面 / 失败尝试, 在写演员之前写; 失败只记 error, 不挡刮削.
-        await self._record_sources(actor, observations, attempts)
         merged = await fix_profile(self._repo, actor, merged, resolution, by_site, restored)  # (fork)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
@@ -1606,7 +1672,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
     async def _expired_snapshot_sites(self, actor: Actor, max_age_days: int) -> set[str]:
         """库里快照超过 ``max_age_days`` 天 (0 = 不看时间) 的站. 快照时间: 第一层 sources.db 当前快照的取得时间优先, 其次快照自带的
-        ``fetched_at``, 都没有按过期. 带失败 / 身份标记的快照由 ``retry_decision`` 另行处理, 这里只管没标记的 (``reuse``)."""
+        ``fetched_at``, 都没有按过期. 第一层时间晚于 ``Actor.last_scraped_at`` 的也按过期: 那份是被打断的任务取到、没写进库的
+        (正常做完的任务先写第一层、结束时才盖时间, 不需要容差). 带失败 / 身份标记的快照由 ``retry_decision`` 另行处理, 这里只管没标记的 (``reuse``)."""
         if max_age_days <= 0 or not actor.raw:
             return set()
         exhausted = actor.data_exhausted_at
@@ -1624,6 +1691,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if recorded is None:  # (fork) 来源库读不出: 不知道快照多旧, 这次不按过期处理
             return set()
         limit = datetime.now(UTC) - timedelta(days=max_age_days)
+        scraped = actor.last_scraped_at
+        if scraped is not None and scraped.tzinfo is None:
+            scraped = scraped.replace(tzinfo=UTC)
         expired: set[str] = set()
         for site, snapshot in actor.raw.items():
             if retry_decision(snapshot) != "reuse":
@@ -1636,7 +1706,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     moment = None
             if moment is not None and moment.tzinfo is None:
                 moment = moment.replace(tzinfo=UTC)
-            if moment is None or moment < limit:
+            unsaved = site in recorded and scraped is not None and moment is not None and moment > scraped
+            if moment is None or moment < limit or unsaved:
                 expired.add(site)
         return expired
 
@@ -1961,6 +2032,8 @@ async def _fetch_site(
     known_url: str | None = None,  # (fork) 库里已记、身份判定通过的详情页网址 (``accepts_known_url`` 的来源跳过搜索)
     offline: bool = False,
     expired: bool = False,
+    remembered: bool = False,  # (fork) 期限内 / 本任务里答过「没有」: 不请求
+    resumed: ActorMetadata | None = None,  # (fork) 本任务打断前取到的: 当作这次取到, 不请求
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
@@ -1984,6 +2057,21 @@ async def _fetch_site(
             rec.info("actor site cache hit (offline)", site=site)
             rec.note_cache_hit(site)
         return stored, stored is not None
+    if resumed is not None:
+        # (fork) 本任务打断前取到、已写进第一层的: 优先于库里快照 (不论过期与否都是它新), 按这次取到返回 (调用方不再写第一层)
+        rec.info("actor site resumed", site=site)
+        rec.record_site_outcome(site=site, outcome=SiteOutcomeKind.OK)
+        if observations is not None:  # 点名重取的完成标记看它 (``refresh_settled``)
+            observations.append(
+                SiteObservation(
+                    key=str(site),
+                    payload=resumed.model_dump(exclude_none=False),
+                    detail_url=resumed.source_url,
+                    fetched_at=datetime.now(UTC),
+                    pages=[],
+                )
+            )
+        return resumed, False
     decision = retry_decision(snapshot)
     if decision == "skip":
         # 只有影片快照会带 _identity; 演员快照万一带了 (另一个人 / 身份未定) 又在失败冷却期内: 不请求也不当缓存用.
@@ -2040,6 +2128,11 @@ async def _fetch_site(
                     pages=[],
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
+                    note=encode_asked(  # (fork)
+                        asked_keys(str(site), names, known_site_ids.get() or {}, known_url, current_person().birthday)
+                    )
+                    if outcome == "miss"
+                    else None,
                 )
             )
 
@@ -2049,6 +2142,10 @@ async def _fetch_site(
     )  # (fork, Q230) 爬虫搜索阶段把拿到的详情页网址追加进来 (任务上下文是拷贝, 共享列表带得出来)
 
     async def _by_lookup_name() -> ActorMetadata | None:
+        # (fork) 沿用「没有」放在 try 之前: 没发请求, 不记尝试, 「没有」的期限从真问的那次算
+        if remembered:
+            skipped.append(True)
+            raise SourceError(FailureReason.NOT_FOUND, detail=REMEMBERED_MISS)
         try:
             async with crawler.visit() if isinstance(crawler, ActorCrawler) else nullcontext():  # (fork)
                 if queue is not None:  # (fork)

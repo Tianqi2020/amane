@@ -250,3 +250,32 @@ async def test_limited_rescrape_keeps_the_rescued_cover(
     assert outcome.result is not None
     report = next(r for r in outcome.result.rescue_report if r.key == JPTT)
     assert report.status == "accepted"
+
+
+@pytest.mark.parametrize(("known", "asked"), [({JPTT}, []), (None, [NUMBER])])
+@pytest.mark.asyncio
+async def test_known_misses_are_not_asked_again(known: set[str] | None, asked: list[str]) -> None:
+    main = {"dmm": MockCrawler(_film(thumb_urls=[GONE]))}
+    result = await aggregate(SearchQuery(NUMBER), main, defaultdict(lambda: list(main)))  # type: ignore[arg-type]
+    jptt = MockCrawler(None)
+
+    async def rematerialize(thumbs: list[str], sources: Any) -> MaterializedImages:
+        raise AssertionError("不该重新物化")
+
+    await run_cover_round(
+        missing=True,
+        locked=set(),
+        query=SearchQuery(NUMBER),
+        crawlers={JPTT: jptt},  # type: ignore[dict-item]
+        result=result,
+        rescue_sites=[JPTT],
+        rescue_fields={JPTT: frozenset({MetadataField.THUMB_URLS})},
+        rescue_ids={JPTT},
+        on_demand=(),
+        snapshots=None,
+        rematerialize=rematerialize,
+        record_sources=_no_sources,
+        known_missing=known,
+    )
+
+    assert jptt.fetch_calls == asked

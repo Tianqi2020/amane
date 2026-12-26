@@ -269,14 +269,15 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 batch=batch,
                 scan_id=latest.id,
                 scope=scope,
-                step_limit=None if payload.until_done else cfg.ops_per_run,
+                step_limit=None if payload.until_done else cfg.ops_per_run,  # 重跑时打断之前的步数也在内
                 page_size=cfg.page_size,
                 progress=self.report_progress,
                 read_only=partial(read_only, cfg),
             )
             self._report = applier.report
             if payload.undo_batch is not None:
-                report = await applier.undo(payload.undo_batch)
+                task = await self._ctx.repo.get_task(batch)
+                report = await applier.undo(payload.undo_batch, since=task.created_at if task else None)
             elif not await applier.recover():
                 report = applier.report
             else:

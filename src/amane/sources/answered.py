@@ -24,6 +24,7 @@ from ..net.errors import FailureReason
 if TYPE_CHECKING:
     from collections.abc import Collection, Generator, Mapping
 
+    from ..aggregate.models import FetchAttempt
     from .store import SourcesStore
 
 logger = structlog.get_logger(__name__)
@@ -154,6 +155,11 @@ def known_miss_keys(answers: Mapping[str, SiteAnswer], release: str | None, now:
         if now - found.miss_at < ttl:
             out.add(site_key)
     return frozenset(out)
+
+
+def misses_in(attempts: Collection[FetchAttempt]) -> set[str]:
+    """这批尝试里明确答复「没有」的站键 (同一次刮削里的兜底回合不再问)."""
+    return {a.key for a in attempts if a.outcome == "miss" and a.reason in _DEFINITE_REASONS}
 
 
 _KNOWN_MISSES: ContextVar[frozenset[str]] = ContextVar("known_misses", default=frozenset())

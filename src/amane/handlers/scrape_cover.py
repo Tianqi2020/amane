@@ -17,6 +17,7 @@ from .. import task_issues  # (fork)
 from ..aggregate.cover_rescue import COVER_GONE_TRIGGER, cover_sources, rescue_cover
 from ..aggregate.models import ObservationCollector
 from ..enums import MetadataField
+from ..sources.answered import known_misses_scope  # (fork)
 
 if TYPE_CHECKING:
     from ..aggregate.engine import CrawlerLike
@@ -65,10 +66,12 @@ async def run_cover_round(
     rematerialize: Rematerialize,
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
     stored_only: Collection[str] = (),
+    known_missing: set[str] | None = None,
 ) -> CoverOutcome:
     """跑一次「只补封面」回合 (``missing`` 为假或封面锁着时什么都不做). 不抛异常.
 
-    ``stored_only``: ``rescue_sites`` 里这次不许请求的站 (限定范围的刮削), 只读 ``snapshots`` 里它们的快照."""
+    ``stored_only``: ``rescue_sites`` 里这次不许请求的站 (限定范围的刮削), 只读 ``snapshots`` 里它们的快照.
+    ``known_missing``: 已答过「没有」、这次不再请求的站键."""
     out = CoverOutcome()
     if not missing:
         return out
@@ -90,16 +93,17 @@ async def run_cover_round(
             out.images = images
             return True
 
-        outcome = await rescue_cover(
-            query,
-            crawlers,
-            result,
-            sites=sites,
-            snapshots=snapshots,
-            attempted=result.metadata.thumb_urls,
-            retry=retry,
-            stored_only=stored_only,
-        )
+        with known_misses_scope(known_missing or ()):  # (fork)
+            outcome = await rescue_cover(
+                query,
+                crawlers,
+                result,
+                sites=sites,
+                snapshots=snapshots,
+                attempted=result.metadata.thumb_urls,
+                retry=retry,
+                stored_only=stored_only,
+            )
         if outcome.observations or outcome.attempts:
             collector = ObservationCollector()
             collector.observations.extend(outcome.observations)
