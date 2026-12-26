@@ -91,7 +91,7 @@ def _tolerance(reference: float) -> float:
     return max(LENGTH_TOLERANCE_MINUTES, reference * LENGTH_TOLERANCE_RATIO)
 
 
-def _evidence(snapshots: Mapping[str, MediaMetadata]) -> dict[str, MediaMetadata]:
+def evidence_snapshots(snapshots: Mapping[str, MediaMetadata]) -> dict[str, MediaMetadata]:
     """能当日期证据的快照: 旧 NFO (``local_nfo``) 不是可靠来源, 它的日期不参与版次判定."""
     return {key: data for key, data in snapshots.items() if key.split(":", 1)[0] != _NFO_SITE}
 
@@ -99,7 +99,7 @@ def _evidence(snapshots: Mapping[str, MediaMetadata]) -> dict[str, MediaMetadata
 def _earliest(snapshots: Mapping[str, MediaMetadata]) -> date | None:
     days = [
         d
-        for data in _evidence(snapshots).values()
+        for data in evidence_snapshots(snapshots).values()
         for value in (data.release_physical, data.release_digital, data.release)
         if (d := parse_date(value)) is not None
     ]
@@ -108,7 +108,9 @@ def _earliest(snapshots: Mapping[str, MediaMetadata]) -> date | None:
 
 def _earliest_physical(snapshots: Mapping[str, MediaMetadata]) -> date | None:
     """各快照声明的实体发售日里最早的 (至少两个快照有实体日才有比较的意义)."""
-    days = [d for data in _evidence(snapshots).values() if (d := parse_date(data.release_physical)) is not None]
+    days = [
+        d for data in evidence_snapshots(snapshots).values() if (d := parse_date(data.release_physical)) is not None
+    ]
     return min(days) if len(days) >= 2 else None
 
 
@@ -127,7 +129,7 @@ def _reissue_by_suffix_and_date(key: str, snapshots: Mapping[str, MediaMetadata]
         return False
     own = parse_date(data.release_physical) or parse_date(data.release_reissue) or parse_date(data.release)
     others = [parse_date(data.release_digital)]
-    for other_key, other in _evidence(snapshots).items():
+    for other_key, other in evidence_snapshots(snapshots).items():
         if other_key != key:  # 同组的镜像 (r18dev) 也是原版的证据, 只排除自己
             others += [parse_date(other.release_physical), parse_date(other.release_digital), parse_date(other.release)]
     return late_enough_for_reissue(own, others)
@@ -222,7 +224,9 @@ def _kind_by_runtime(
     被剪短的文件恰好落在分段版片长附近不能因此判成分段版)."""
     # 「只有一个普通版来源」按独立站点组数 (同源的站只算一组: r18dev 的各语言、dmm 与 r18dev), 旧 NFO 不是来源
     standard_groups = {
-        site_group(k) for k, d in _evidence(snapshots).items() if kinds.get(k) is EditionKind.STANDARD and d.runtime
+        site_group(k)
+        for k, d in evidence_snapshots(snapshots).items()
+        if kinds.get(k) is EditionKind.STANDARD and d.runtime
     }
     sole = len(standard_groups) == 1
     hits: set[EditionKind] = set()
@@ -243,7 +247,7 @@ def _matches_no_snapshot(
     没有非普通版快照时不算 (文件比普通版长就是特典版, 只是没收到那一版的快照); 只是普通版各站片长写法不同也不算."""
     others = {
         d.runtime
-        for k, d in _evidence(snapshots).items()
+        for k, d in evidence_snapshots(snapshots).items()
         if d.runtime and k in kinds and not _same_product(kinds[k], EditionKind.STANDARD)
     }
     return bool(others) and all(abs(minutes - r) > _tolerance(r) for r in others)
@@ -332,7 +336,7 @@ def _kinds_matching_file(
     minutes = facts.seconds / 60
     return {
         kinds[k]
-        for k, d in _evidence(snapshots).items()
+        for k, d in evidence_snapshots(snapshots).items()
         if k in kinds and d.runtime and abs(minutes - d.runtime) <= max(MATCH_MINUTES, d.runtime * MATCH_RATIO)
     }
 
@@ -352,7 +356,7 @@ def unmatched_minutes(snapshots: Mapping[str, MediaMetadata], facts: EditionFact
     if not (decision.undecided and decision.undecided_reason == UNDECIDED_NO_MATCH and facts.seconds):
         return None
     minutes = facts.seconds / 60
-    gaps = [minutes - d.runtime for d in _evidence(snapshots).values() if d.runtime]
+    gaps = [minutes - d.runtime for d in evidence_snapshots(snapshots).values() if d.runtime]
     return round(min(gaps, key=abs)) or None if gaps else None
 
 
