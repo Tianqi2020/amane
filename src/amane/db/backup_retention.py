@@ -749,20 +749,31 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
     def is_sealed(rel: str) -> bool:
         return (held := state.sealed.get(rel)) is not None and not held.released
 
+    def fill_pin(kept: list[str], pin: Pin) -> None:
+        """``kept`` 是已经钉着的同内容备份: 都缺 ``pin`` 里的某张表时并进其中一份, 原来那份放开后这张表的记录还在."""
+        if any(pin.tables.keys() <= state.pins[rel].tables.keys() for rel in kept):
+            return
+        target = min(kept)
+        state.pins[target] = merge_pin(state.pins[target], pin)
+        result.revived.append(target)
+
     def also_keep(rel: str, mark: Print, pin: Pin | None, seal: Seal | None) -> None:
         """内容和 ``rel`` 那份一样的备份里至少钉住、封存一份; 已经有一份保着就不再加 (内容没变过的库每份都一样).
-        ``rel`` 的记录不动."""
+        它缺的钉住的表并进去. ``rel`` 的记录不动."""
         twins = copies(rel, mark)
         if not twins:
             return
         held = elsewhere(rel, mark) + twins
         other = min(twins, key=lambda f: f.rel)
         own = print_of(other.item.path, mark.sha256)
-        if pin is not None and not any(f.rel in state.pins for f in held):
-            state.pins[other.rel] = pin
-            if own is not None:
-                state.prints.setdefault(other.rel, own)
-            result.revived.append(other.rel)
+        if pin is not None:
+            if pinned := [f.rel for f in held if f.rel in state.pins]:
+                fill_pin(pinned, pin)
+            else:
+                state.pins[other.rel] = pin
+                if own is not None:
+                    state.prints.setdefault(other.rel, own)
+                result.revived.append(other.rel)
         if seal is not None and not any(is_sealed(f.rel) for f in held):
             state.sealed[other.rel] = replace(seal, released=False, mark=own)
             result.resealed.append(other.rel)
@@ -779,6 +790,7 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
             if twins and not kept:
                 back.append(twins[0])
         if not back and kept:  # 有一份保着了: 原处「不用再找」的标记照改名处理掉, 以后不再往别的备份上钉
+            fill_pin(kept, gone.pin)
             result.moved.append((rel, kept[0]))
             del state.dismissed[rel]
             continue

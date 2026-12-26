@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import shutil
 import sqlite3
@@ -999,3 +1000,38 @@ def test_opening_the_page_again_does_not_reread_the_backups(folder: Folder, monk
     folder.plan(11)
 
     assert first and len(read) == first == len(set(read))
+
+
+@pytest.mark.parametrize("twin_comes", ["before", "after-giving-up"])
+def test_the_tables_of_a_missing_pin_move_onto_the_copy_that_is_kept(
+    folder: Folder, tmp_path: Path, twin_comes: str
+) -> None:
+    """复看新 5: 原件因两张表钉着, 同内容的那份只因一张钉着; 放弃原件后另一张的记录不能丢."""
+    folder.run(0, 10)
+    full = folder.made[4]
+    rel = full.relative_to(folder.data).as_posix()
+    marker = json.loads(_pin_marker(full).read_bytes())
+    twin = full.with_name(full.name.replace("pre-x", "pre-twin"))
+    aside = tmp_path / "twin"
+    shutil.copy2(full, aside)
+    os.utime(aside, (aside.stat().st_atime, aside.stat().st_mtime + 3600))
+    one_table = {key: value for key, value in marker.items() if key != "print"}
+    marker["tables"]["wob"] = [2000, 1]
+    _pin_marker(full).write_text(json.dumps(marker), encoding="utf-8")
+
+    def bring_twin() -> None:
+        shutil.copy2(aside, twin)
+        _pin_marker(twin).write_text(json.dumps(one_table), encoding="utf-8")
+
+    if twin_comes == "before":
+        bring_twin()
+    full.unlink()
+    folder.run(10, 11)
+    backup_sealed.dismiss(folder.data, rel, now=FIRST + timedelta(days=10, hours=2))
+    if twin_comes == "after-giving-up":
+        bring_twin()
+
+    folder.run(11, 14)
+
+    pins = folder.plan(13).pins
+    assert set(pins[twin.relative_to(folder.data).as_posix()].tables) >= {"reviews", "wob"}
