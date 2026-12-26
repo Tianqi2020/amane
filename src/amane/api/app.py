@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ..app.bootstrap import start_app
+from ..concurrency.thread_switch import quick_thread_switch  # (fork)
 from ..db.holds import ProcessingHoldUnavailable
 from ..undo import UndoWriteError  # (fork)
 from ..version import get_version
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """进程编排在 ``amane.app.bootstrap``; 此处把 ``AppSession.runtime`` 写入 ``app.state``, 退出时 ``aclose``."""
+    quick_thread_switch()  # (fork)
     session = await start_app()
     app.state.runtime = session.runtime
     try:

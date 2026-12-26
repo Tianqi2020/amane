@@ -190,9 +190,11 @@ def _handler(fake: Fake115) -> type[BaseHTTPRequestHandler]:
             assert asked["user_id"] == USER_ID
             found = {}
             if code in fake.files:
-                fake.link_generation += 1
+                with fake.lock:
+                    fake.link_generation += 1
+                    generation = fake.link_generation
                 host = self.headers["Host"]
-                address = f"http://{host}/cdn/{fake.link_generation}/{code}{fake.link_query}"
+                address = f"http://{host}/cdn/{generation}/{code}{fake.link_query}"
                 found = {"1": {"pick_code": code, "url": {"url": address}}}
             self._json({"state": True, "data": fake.seal_response(found)}, headers={"Set-Cookie": "link=ok; Path=/cdn"})
 
@@ -260,16 +262,19 @@ def _handler(fake: Fake115) -> type[BaseHTTPRequestHandler]:
             if size >= 1000 and not sign_key:
                 self._reply(seal_form({"status": 7, "sign_key": "K1", "sign_check": "3-12"}))
                 return
-            code = f"pick{len(fake.uploads) + len(fake.stored) + 1}"
-            if sha1 in fake.known:
-                self._reply(seal_form({"status": 2, "pickcode": code}))
-                return
-            if form["filename"].startswith("拒绝"):
+            if form["filename"].startswith("拒绝") and sha1 not in fake.known:
                 self._reply(seal_form({"status": 0, "statuscode": 10002, "statusmsg": "校验失败"}))
                 return
-            pending = PendingUpload(form["filename"], size, sha1, form["target"], code)
-            pending.parts = {}
-            fake.uploads[code] = pending
+            with fake.lock:  # 几个文件同时登记时, 取号和占号之间不能插进别的线程, 否则两个文件同号
+                code = f"pick{len(fake.uploads) + len(fake.stored) + 1}"
+                reused = sha1 in fake.known
+                if not reused:
+                    pending = PendingUpload(form["filename"], size, sha1, form["target"], code)
+                    pending.parts = {}
+                    fake.uploads[code] = pending
+            if reused:
+                self._reply(seal_form({"status": 2, "pickcode": code}))
+                return
             self._reply(seal_form({"status": 1, "pickcode": code, **_ticket(code)}))
 
         def do_resume(self, path: str, query: dict[str, str], body: bytes) -> None:
@@ -328,11 +333,14 @@ def _handler(fake: Fake115) -> type[BaseHTTPRequestHandler]:
             assert body.count(b"<Part>") == len(pending.parts)
             assert json.loads(b64decode(self.headers["x-oss-callback"])) == {"u": pending.pick_code}
             content = b"".join(pending.parts.values())
-            del fake.uploads[pending.pick_code]
-            if hashlib.sha1(content).hexdigest().upper() != pending.sha1:
+            matches = hashlib.sha1(content).hexdigest().upper() == pending.sha1
+            with fake.lock:  # 移出和存入要一起做, 中间的总数少一个, 新登记的文件会取到用过的号
+                del fake.uploads[pending.pick_code]
+                if matches:
+                    fake.stored[pending.pick_code] = (pending.target, pending.name, content)
+            if not matches:
                 self._json({"state": False, "message": "sha1 不一致"})
                 return
-            fake.stored[pending.pick_code] = (pending.target, pending.name, content)
             if fake.lose_finish_reply:
                 self.close_connection = True
                 return

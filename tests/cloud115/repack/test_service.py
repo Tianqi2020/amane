@@ -119,10 +119,12 @@ async def _until(check: Callable[[], object]) -> None:
 
 
 async def _settled(stage: Stage) -> Cloud115RepackState:
-    """等到自己停下."""
+    """等到自己停下. 状态先写进库再登记告警, 告警也要等到."""
     async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
         while (state := await stage.state()).running:
             await asyncio.sleep(0.01)
+    if state.stopped is not None:
+        await _until(lambda: stage.reason() == state.stopped)
     return state
 
 

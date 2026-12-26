@@ -89,6 +89,18 @@ def letter_before_digit(text: str, s: int, e: int) -> bool:
     )
 
 
+def in_place_name(text: str, breaks: Collection[int], s: int, e: int) -> bool:
+    """打码处在地名里: 后面紧跟地名用字, 或前面四个字内有区、市、町、村 (「新宿区●町」)."""
+    rest = "" if e in breaks else text[e:]
+    if rest.startswith(_PLACE_SUFFIXES) and not rest.startswith(_NOT_PLACE):
+        return True
+    # 「都市」「町内」不是行政区划名.
+    return any(
+        text[i] in "区市町村" and text[max(0, i - 1) : i + 1] != "都市" and text[i : i + 2] != "町内"
+        for i in range(max(0, s - 4), s)
+    )
+
+
 def word_start(restored: str, s: int, e: int, word: str) -> int | None:
     """填好的文本里, 盖住 ``[s, e)`` 的 ``word`` 从哪里开始."""
     for at in range(max(0, e - len(word)), s + 1):

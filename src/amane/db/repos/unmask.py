@@ -275,6 +275,21 @@ class UnmaskRepoMixin(RepositoryMixinBase):
             rows = (await (await session.connection()).execute(stmt)).all()
         return [UnmaskSpanRow(int(row[0] or 0), row[1], row[2], row[3] or []) for row in rows]
 
+    async def list_unmask_originals(self) -> list[tuple[int, str, list[dict[str, Any]]]]:
+        """(fork) 没弃置影片当前的标题 / 系列 / 简介还原记录: (条目 id, 原文, 各处判定)."""
+        stmt = (
+            select(col(UnmaskRecord.metadata_id), col(UnmaskRecord.original), col(UnmaskRecord.spans))
+            .join(Metadata, col(Metadata.id) == col(UnmaskRecord.metadata_id))
+            .where(
+                col(UnmaskRecord.superseded_at).is_(None),
+                col(UnmaskRecord.field) != MetadataField.TAGS,
+                col(Metadata.discarded_at).is_(None),
+            )
+        )
+        async with self._session() as session:
+            rows = (await (await session.connection()).execute(stmt)).all()
+        return [(row[0], row[1], row[2] or []) for row in rows]
+
     async def list_unmask_decisions(self, metadata_id: int) -> list[UnmaskDecision]:
         """这部当前有效的人工判定."""
         async with self._session() as session:

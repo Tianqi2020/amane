@@ -21,6 +21,7 @@ from ...performer_flag.kinds import FlagLevel  # (fork)
 from ...undo import BATCH_SIZE, Staged, new_batch, staged  # (fork)
 from ...undo.finish import ORPHAN_KIND, RESTORED_MARK  # (fork)
 from ...utils.name_key import match_key  # (fork)
+from ..actor_page_index import note_actor_rows  # (fork)
 from ..actor_trust_models import ActorTrustedSite  # (fork)
 from ..models import (
     Actor,
@@ -530,6 +531,8 @@ async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]
                 ).all():
                     record_actor(row_id, created)
             await session.exec(sqla_delete(model).where(col(model.id).in_(chunk)))
+            if scan.kind is FacetKind.ACTOR:  # (fork) 批量删除不触发 ORM 监听, 内存索引要另外通知
+                note_actor_rows(session, chunk)
         await _withdraw_pending_reviews(session, scan.kind, [item.name for item in scan.items])  # (fork)
 
 
