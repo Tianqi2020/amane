@@ -13,7 +13,7 @@ from amane.aggregate.actor_identity import (
     merge_actor_checked,
     resolve_site_results,
 )
-from amane.aggregate.actor_unverified import NO_EVIDENCE
+from amane.aggregate.actor_unverified import GENERIC_CHAIN, NO_EVIDENCE, unbacked_generic_chain
 from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.crawlers.actor import ActorMetadata
 
@@ -177,18 +177,29 @@ def test_page_id_page_that_names_her_in_brackets_is_used() -> None:
         pytest.param(True, None, True, id="有共同影片"),
     ],
 )
+@pytest.mark.parametrize("through_chain", [True, False], ids=["作品表链", "跨站作品号重合放行"])
 def test_generic_name_does_not_take_another_persons_page_by_film_chain(
-    library_film: bool, birthday: str | None, adopted: bool
+    library_film: bool, birthday: str | None, adopted: bool, through_chain: bool
 ) -> None:
-    films = ["OUT-100", "OUT-101", "OUT-102"]
-    hers = ActorMetadata(name="かな", film_numbers=["LIB-001", "LIB-002", *films], birthday="1990-05-05")
+    hers_only, alt = ["OUT-100", "OUT-101", "OUT-102"], ["ALT-200", "ALT-201", "ALT-202"]
+    films = alt if through_chain else hers_only
+    hers = ActorMetadata(name="かな", film_numbers=["LIB-001", "LIB-002", *hers_only], birthday="1990-05-05")
     page = ActorMetadata(
         name="架空別人",
         aliases=["かな"],
         film_numbers=[*films, *(["LIB-001"] if library_film else [])],
         birthday=birthday,
     )
-    res = resolve_site_results(
-        {"minnano": hers, "javdb": page}, _refs("LIB-001", "LIB-002"), display_name="かな", order=ORDER
-    )
+    results = {"minnano": hers, "javdb": page}
+    if through_chain:  # 旁证页自己靠跨站放行认下, ``page`` 只和它的作品表重合
+        results["javstash"] = ActorMetadata(name="かな", film_numbers=[*hers_only, *alt])
+    res = resolve_site_results(results, _refs("LIB-001", "LIB-002"), display_name="かな", order=ORDER)
     assert (res.status["javdb"] is SiteStatus.ACCEPTED) is adopted
+    assert (GENERIC_CHAIN in res.assessments["javdb"].detail) is not adopted
+
+
+def test_main_name_written_in_the_other_kana_backs_a_generic_name() -> None:
+    hers = ActorMetadata(name="NAOMI", aliases=["なおみ"], film_numbers=["LIB-001", "LIB-002", "OUT-100"])
+    page = ActorMetadata(name="ナオミ", aliases=["NAOMI"], film_numbers=["OUT-100"])
+    assert not unbacked_generic_chain(page, "NAOMI", (), [hers])
+    assert unbacked_generic_chain(page.model_copy(update={"name": "架空別人"}), "NAOMI", (), [hers])

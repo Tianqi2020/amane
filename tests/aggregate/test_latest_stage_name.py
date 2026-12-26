@@ -505,7 +505,7 @@ def test_original_works_do_not_move_the_name(snapshots: dict[str, ActorMetadata]
 
 
 def test_a_name_never_listed_beside_the_shown_one_is_not_taken() -> None:
-    avbase = _avbase("架空他", None, UNDECIDED).model_copy(update={"original_credits": {"架空新": _works(*_THREE)}})
+    avbase = _avbase("架空新", None, UNDECIDED).model_copy(update={"original_credits": {"架空新": _works(*_THREE)}})
     snapshots = {"avbase": avbase, "javstash": ActorMetadata(name="架空新")}
     decided = settle_current_name(snapshots, None, "架空旧")
     assert decided is None or decided.name == "架空旧"
@@ -513,12 +513,62 @@ def test_a_name_never_listed_beside_the_shown_one_is_not_taken() -> None:
 
 def test_taken_name_stays_when_the_old_one_has_no_original_work() -> None:
     """旧名只在合集上署过: 改到新名后, 库里影片或别的条不能再改回去."""
-    snapshots = _original({"架空新": _works(*_THREE)}, javstash="架空新")
+    snapshots = _without_old_originals({"架空旧": "", "架空新": "2024-03-01"})
     first = settle_current_name(snapshots, None, "架空旧")
     assert first is not None and first.name == "架空新"
 
     again = settle_current_name(snapshots, None, "架空新")
     assert again is not None and again.name == "架空新"
+
+
+def _without_old_originals(credited: dict[str, str], main: str = "架空旧") -> dict[str, ActorMetadata]:
+    """旧名一部原创都没有; ``credited``: avbase 作品表的署名, ``main``: avbase 页面主名."""
+    snapshots = _original({"架空新": _works(*_THREE)}, javstash="架空新")
+    update = {"name": main, "aliases": ["架空旧", "架空新"], "credited_names": credited}
+    return {**snapshots, "avbase": snapshots["avbase"].model_copy(update=update)}
+
+
+@pytest.mark.parametrize(
+    ("credited", "main", "expected"),
+    [
+        pytest.param({"架空新": "2024-03-01"}, "架空旧", "架空旧", id="avbase 没署过旧名: 不改"),
+        pytest.param({"架空新": "2024-03-01", "架空旧": ""}, "架空旧", "架空新", id="署过旧名"),
+        pytest.param({"架空新": "2024-03-01"}, "架空新", "架空新", id="avbase 主名就是新名"),
+    ],
+)
+def test_old_name_without_original_work_needs_a_credit_or_the_main_name(
+    credited: dict[str, str], main: str, expected: str
+) -> None:
+    decided = settle_current_name(_without_old_originals(credited, main), None, "架空旧")
+    assert (decided.name if decided is not None else "架空旧") == expected
+
+
+def test_name_taken_from_another_pages_alias_stays() -> None:
+    """旧名没有原创、avbase 别名里也没有, 只在别站页面的别名里: 改到 avbase 主名后仍停得住."""
+    snapshots = _without_old_originals({"架空新": "2024-03-01"}, "架空新")
+    avbase = snapshots["avbase"].model_copy(update={"aliases": []})
+    pages = {"avbase": avbase, "javstash": ActorMetadata(name="架空新", aliases=["架空旧"])}
+    first = settle_current_name(pages, None, "架空旧")
+    assert first is not None and first.name == "架空新"
+
+    again = settle_current_name(pages, None, "架空新")
+    assert again is not None and again.name == "架空新"
+
+
+def test_computed_current_name_does_not_count_as_an_updated_main_name() -> None:
+    """avbase 的 ``current_name`` 是按作品算的: minnano 与 avbase 页面主名都还是展示名时照样不改."""
+    snapshots = _original(_moved(*_THREE), current="架空他", javstash="架空新", minnano="架空旧")
+    decided = settle_current_name(snapshots, None, "架空旧")
+    assert decided is None or decided.name == "架空旧"
+
+
+def test_computed_current_name_does_not_lift_the_later_unsettled_work() -> None:
+    """更晚还有认不出的作品署着旧名时要的是 avbase 页面主名, 算出来的 ``current_name`` 不算."""
+    snapshots = _original(_moved(*_THREE), current="架空新", javstash="架空旧", javdb="架空旧")
+    avbase = snapshots["avbase"].model_copy(update={"credited_names": {"架空旧": "2025-06-01", "架空新": "2024-03-01"}})
+    vouching = ActorMetadata(name="架空旧", aliases=["架空新"])
+    decided = settle_current_name({**snapshots, "avbase": avbase, "wikipedia": vouching}, None, "架空旧")
+    assert decided is None or decided.name == "架空旧"
 
 
 def _credited_after(main: str) -> dict[str, ActorMetadata]:

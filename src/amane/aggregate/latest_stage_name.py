@@ -10,8 +10,10 @@
 2. 看原创作品的先后 (``_reassigned``; 快照的 ``original_credits``, 旧快照没有时不走): 更晚的署名多半是合集 / 再版署的旧名, 只有原创作品说明得了方向.
    以展示名 D 最后一部原创为界, 之后的非素人原创只署着一个别的名字 N, 来自至少 ``MIN_NEW_NAME_MAKERS`` 家片商 (一两家可能是厂牌给的化名,
    或两个名字并用), N 不是通用名 / 厂牌化名 / 带年份的写法, 别的来源组的页面也记着它, 就用 N. 素人番号 / 素人片商的作品不算 (D 的界线按全部原创).
-   不改的情形: minnano 与 avbase 的主名 (有现名取现名) 都还是 D (这两站改名后会更新主名, 别的站常停在旧名); D 与 N 没在同一张已收的页面上
-   出现过 (主名、现名、别名或 avbase 作品表署名), 可能是认错了人; 比 N 更晚还有认不出是不是原创的作品署着 D, 而 avbase 的主名不是 N.
+   同一部作品的几段、几种片商写法只算一次 (解析端归并, 见 ``avbase_credits``).
+   不改的情形: minnano 的主名 (有现名取现名) 与 avbase 的页面主名都还是 D (这两站改名后会更新主名, 别的站常停在旧名); D 与 N 没在同一张已收的页面上
+   出现过 (主名、现名、别名或 avbase 作品表署名), 可能是认错了人; D 一部原创都没有, 而 avbase 作品表没署过 D、avbase 页面主名也不是 N;
+   比 N 更晚还有认不出是不是原创的作品署着 D, 而 avbase 的页面主名不是 N. avbase 一侧只看页面主名, 不看按作品算出的 ``current_name``.
    别站主名的多少不作依据: 刚改名时多数站写的是旧名.
    排在第 1 条之后: 第 1 条没采用的、第 4 条「展示名是并用名字之一」的都让位给它. 展示名已经是按它改到的名字时停住 (那两站一致写着另一个名字时除外).
 3. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没通过第 1 条的核对时: minnano 与 avbase 的主名是同一写法就用它.
@@ -231,8 +233,11 @@ def _reassigned(
     shown = _reading_key(display)
     if _updated_main_name(avbase, snapshots) not in (None, shown):
         return None  # 改名后会更新主名的两站一致写着另一个名字: 可能又改了名, 交给第 3 条
-    # 改过来的旧名可能一部原创都没有 (只在合集上署过、或只有资料站写着): 页面上出现过的名字都拿来核对
-    pages = (_main_name(meta) for _, meta in _other_pages(snapshots, sougouwiki))
+    # 改过来的旧名可能一部原创都没有 (只在合集上署过、或只有资料站写着): 页面上出现过的名字 (含别名) 都拿来核对,
+    # 范围不能比 ``_listed_together`` 窄, 否则从某页别名里的旧名改过来后停不住
+    pages = (
+        n for _, meta in _other_pages(snapshots, sougouwiki) for n in (meta.name, meta.current_name, *meta.aliases)
+    )
     for other in dict.fromkeys([*avbase.original_credits, *avbase.credited_names, *avbase.aliases, *pages]):
         if not other or _reading_key(other) == shown:
             continue
@@ -243,9 +248,10 @@ def _reassigned(
 
 
 def _updated_main_name(avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata]) -> str | None:
-    """minnano 与 avbase 一致的主名 (比对键); 不一致或缺一站时 ``None``."""
+    """minnano 的主名 (有现名取现名) 与 avbase 的页面主名一致时的比对键; 不一致或缺一站时 ``None``."""
     minnano = snapshots.get(str(SiteName.MINNANO))
-    key = _reading_key(_main_name(avbase))
+    # avbase 只看页面主名: 它的 ``current_name`` 是我们按作品算的, 不是站点更新的主名
+    key = _reading_key(avbase.name or "")
     return key if key and minnano is not None and _reading_key(_main_name(minnano)) == key else None
 
 
@@ -268,6 +274,9 @@ def _moved_from(
     if len(newer) != 1:
         return None
     ((key, after),) = newer.items()
+    main = _reading_key(avbase.name or "")
+    if not cut and main != key and shown not in {_reading_key(n) for n in avbase.credited_names}:
+        return None  # 旧名一部原创都没有: avbase 作品表里署过它, 或 avbase 主名已是新名, 才认得出是从它改的
     last, _, _, name = max(after)
     makers = {w[1] for w in after if w[1]}
     unsettled = max((day for n, day in avbase.credited_names.items() if _reading_key(n) == shown), default="")
@@ -276,7 +285,7 @@ def _moved_from(
         or is_generic_name(name)
         or year_marked_base(name)
         or match_key(name) == match_key(label_alias(avbase.current_name_basis))
-        or (unsettled > last and _reading_key(_main_name(avbase)) != key)
+        or (unsettled > last and main != key)
         or (site := _vouching_site(name, snapshots, sougouwiki)) is None
         or not _listed_together(old, name, avbase, snapshots, sougouwiki)
     ):

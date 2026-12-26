@@ -642,12 +642,14 @@ async def test_generic_names_chained_to_another_person_are_picked(repo: Reposito
     ids = [i for name in names if (i := found[name]) is not None]
     for actor_id, name in zip(ids, names, strict=True):
         other = {"name": "架空他人", "aliases": [name]}
-        await repo.update_actor(actor_id, raw={"minnano": {"name": name}, "avbase": other})
+        # javdb 是经链认下的页面: 它写着同一个主名也不替 avbase 页作证
+        await repo.update_actor(actor_id, raw={"minnano": {"name": name}, "avbase": other, "javdb": other})
     for actor_id in ids:  # 第二位是全名, 不算
         await repo.replace_actor_identity_records(
             actor_id,
             [
                 ActorIdentityDraft("minnano", "confirmed", "accepted", 0, 0, "", {}, None),
+                ActorIdentityDraft("javdb", "confirmed", "accepted", 3, 30, "", {"chain": "films"}, None),
                 ActorIdentityDraft(
                     "avbase", "confirmed", "accepted", 3, 30, "", {"chain": "films", "zero_overlap": True}, None
                 ),

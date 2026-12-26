@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapp
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_identity import (
+    PAGE_MIXED,
     ZERO_OVERLAP,
     Evidence,
     SiteStatus,
@@ -414,7 +415,7 @@ async def _later_credit_names(repo: Repository, actor_ids: Sequence[int]) -> set
 
 
 async def _generic_name_chains(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(Q277) 通用展示名的演员靠作品表链认下、与库里影片零重合、名字与生日都对不上的页面."""
+    """(Q277) 通用展示名的演员靠作品表链或跨站作品号重合认下、与库里影片零重合、名字与生日都对不上的页面."""
     wanted = set(actor_ids)
     records: dict[int, dict[str, tuple[str, Mapping[str, object]]]] = {}
     for row in await repo.list_actor_identity_records():
@@ -422,7 +423,12 @@ async def _generic_name_chains(repo: Repository, actor_ids: Sequence[int]) -> se
             records.setdefault(row.actor_id, {})[row.site] = (row.evidence, row.detail or {})
     found: set[int] = set()
     for actor_id, sites in records.items():
-        chained = [s for s, (_, d) in sites.items() if d.get("chain") == ChainKind.FILMS and d.get(ZERO_OVERLAP)]
+        chained = [
+            s
+            for s, (_, d) in sites.items()
+            if (d.get("chain") == ChainKind.FILMS and d.get(ZERO_OVERLAP))
+            or (d.get("cross_site_with") and not d.get("matched_numbers"))
+        ]
         if not chained or (actor := await repo.get_actor(actor_id)) is None:
             continue
         pages: dict[str, ActorMetadata] = {}
@@ -433,10 +439,20 @@ async def _generic_name_chains(repo: Repository, actor_ids: Sequence[int]) -> se
                 continue
         own = identity_key(actor.name)
         for site in chained:
+            # 与 ``apply_chain`` 同一口径: 直接核对通过的 (经链认下的、混了别人作品的不算), 加主名就是展示名的
             others = [
                 m
                 for s, m in pages.items()
-                if s != site and ((sites[s][0] == Evidence.CONFIRMED) or (m.name and identity_key(m.name) == own))
+                if s != site
+                and (
+                    (
+                        sites[s][0] == Evidence.CONFIRMED
+                        and not sites[s][1].get("chain")
+                        and not sites[s][1].get("cross_site_with")
+                        and not sites[s][1].get(PAGE_MIXED)
+                    )
+                    or (sites[s][0] != Evidence.FOREIGN and m.name and identity_key(m.name) == own)
+                )
             ]
             if site in pages and unbacked_generic_chain(pages[site], actor.name, (), others):
                 found.add(actor_id)

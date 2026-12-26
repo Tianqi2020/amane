@@ -74,7 +74,8 @@ class LatestCredit:
     credited: Mapping[str, str] = field(default_factory=dict)
     """作品表里的每个署名 -> 没被认作合集 / 再版的作品里最近一部的日期 (``YYYY-MM-DD``); 只在合集 / 再版上署过的为空串."""
     originals: Mapping[str, list[list[str]]] = field(default_factory=dict)
-    """每个署名 -> 它的原创作品 ``[日期, 片商, 作品号]``; 只收认得准是原创的 (``_originality`` 为 ``True``)."""
+    """每个署名 -> 它的原创作品 ``[日期, 片商, 作品号]``, 按日期、作品号排; 只收认得准是原创的 (``_originality`` 为 ``True``).
+    一部作品一项 (``_one_per_work``)."""
 
 
 def is_original_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:
@@ -185,7 +186,7 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
     released = release_dates(works)
     whole: dict[str, str] = {}
     credited: dict[str, str] = {}
-    originals: defaultdict[str, list[list[str]]] = defaultdict(list)
+    originals: defaultdict[str, defaultdict[str, list[_Listing]]] = defaultdict(lambda: defaultdict(list))
     labels: defaultdict[str, set[str]] = defaultdict(set)
     saw_cast = False
     for work in works:
@@ -206,13 +207,25 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         if original is None:
             unsettled.append((when, name, number))
             continue
-        originals[name].append([when.isoformat(), _maker(work), number])
         credits.append((when, name, number))
-        whole[number] = _whole_number(work)
+        whole[number] = unit = _whole_number(work)
+        maker = _maker(work)
+        originals[name][unit or when.isoformat()].append((number != unit, not maker, when.isoformat(), unit, maker))
     if not saw_cast:
         return None
     name, basis = _newest_name(credits, unsettled, whole, labels)
-    return LatestCredit(name, basis, credited, dict(originals))
+    return LatestCredit(name, basis, credited, {n: _one_per_work(originals[n]) for n in sorted(originals)})
+
+
+_Listing = tuple[bool, bool, str, str, str]
+"""作品表里一部原创的一项: (是分段, 没写片商, 日期, 完整版的作品号, 片商)."""
+
+
+def _one_per_work(works: Mapping[str, Sequence[_Listing]]) -> list[list[str]]:
+    """分段、重复列出 (片商写法可能不同) 的同一部作品只留一项, 这部作品就只算一家片商: 先取完整版那一项, 再取写了片商的, 再取日期最早、
+    片商名排最前的. 结果按日期、作品号排, 与作品表的次序无关."""
+    picked = (min(listed) for listed in works.values())
+    return sorted(([day, maker, number] for _, _, day, number, maker in picked), key=lambda w: (w[0], w[2], w[1]))
 
 
 def _newest_name(

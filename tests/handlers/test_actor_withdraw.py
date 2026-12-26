@@ -190,6 +190,7 @@ def test_untrusted_sites_of_uses_prior_verdict_for_absent_sites() -> None:
     [
         ({"two_people": "乙野みく"}, {"javdb": "foreign"}),
         ({"misfiled_page": "乙野みく"}, {"javdb": "foreign"}),
+        ({"generic_chain": "架空別人"}, {"javdb": "foreign"}),
         ({"excluded_actor_ids": [2]}, {"javdb": "unused"}),
     ],
 )
@@ -201,6 +202,19 @@ def test_page_of_someone_else_is_withdrawn_as_foreign(detail: dict[str, object],
     }
     status = {"javdb": SiteStatus.UNUSED, "minnano": SiteStatus.ACCEPTED}
     assert untrusted_sites_of(Resolution(status=status, assessments=assessments), {}) == expected
+
+
+def test_aliases_of_a_generic_chain_page_are_withdrawn() -> None:
+    """通用名链认不得的页面: 只有它列过的别名撤掉, 展示名不是多人共用的短名也撤."""
+    resolution = Resolution(
+        status={"minnano": SiteStatus.HELD},
+        assessments={"minnano": Assessment(Evidence.NONE, detail={"generic_chain": "桃谷りり"})},
+    )
+    untrusted = untrusted_sites_of(resolution, {})
+
+    plan = _plan(untrusted=untrusted, display_shared=False)
+
+    assert [a.name for a in plan.aliases] == ["桃谷りり"]
 
 
 async def _seed(repo: Repository) -> int:

@@ -390,7 +390,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     RuleChange(
         id="actor-original-credit",
         title="按原创作品的先后改用现艺名",
-        effective_at=datetime(2026, 12, 26, 17, 48, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 26, 18, 43, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
@@ -399,8 +399,8 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-generic-chain",
-        title="Q277 通用展示名不再只凭作品表链收下主名不同、零共同影片的页面",
-        effective_at=datetime(2026, 12, 26, 17, 48, tzinfo=UTC),
+        title="Q277 通用展示名不再只凭作品表链 / 跨站作品号重合收下主名不同、零共同影片的页面",
+        effective_at=datetime(2026, 12, 26, 18, 43, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,

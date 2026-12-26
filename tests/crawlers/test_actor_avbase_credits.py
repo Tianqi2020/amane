@@ -415,4 +415,27 @@ def test_original_works_are_listed_under_each_credit_with_their_maker() -> None:
     ]
     credit = latest_original_credit(works, ME)
     assert credit is not None
-    assert credit.originals == {"最上ゆら": [["2025-12-27", "架空母厂", "NEW-001"], ["2025-11-01", "", "NEW-002"]]}
+    assert credit.originals == {"最上ゆら": [["2025-11-01", "", "NEW-002"], ["2025-12-27", "架空母厂", "NEW-001"]]}
+
+
+def test_parts_and_repeated_listings_of_one_work_count_as_one_maker_in_any_order() -> None:
+    def made_by(work: dict[str, object], maker: str) -> dict[str, object]:
+        return {**work, "products": [{"maker": {"name": maker}}]}
+
+    whole = {"relworks": {"parents": [{"work_id": "NEW-001", "min_date": _js_date("2099 Jan 01")}]}}
+    works = [
+        made_by({**_work("NEW-00101", "2025 Dec 01", "最上ゆら"), **whole}, "架空甲分段"),
+        made_by(_work("NEW-001", "2025 Dec 27", "最上ゆら"), "架空甲"),
+        made_by({**_work("NEW-00102", "2025 Dec 01", "最上ゆら"), **whole}, "架空甲分段二"),
+        made_by(_work("NEW-002", "2025 Nov 01", "最上ゆら"), "架空乙写法"),
+        made_by(_work("NEW-002", "2025 Nov 01", "最上ゆら"), "架空乙"),
+        made_by(_work("NEW-003", "2025 Nov 01", "最上ゆら"), "架空丙"),
+    ]
+    expected = [
+        ["2025-11-01", "架空乙", "NEW-002"],
+        ["2025-11-01", "架空丙", "NEW-003"],
+        ["2025-12-27", "架空甲", "NEW-001"],
+    ]
+    for listed in (works, works[::-1]):
+        credit = latest_original_credit(listed, ME)
+        assert credit is not None and credit.originals == {"最上ゆら": expected}

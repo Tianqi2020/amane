@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import PriorVerdict, Resolution, SiteStatus, identity_key
+from ..aggregate.actor_unverified import GENERIC_CHAIN
 from ..aggregate.actor_withdraw import (
     POSITIVE_EVIDENCE_STATUSES,
     UNTRUSTED_STATUSES,
@@ -38,8 +39,9 @@ __all__ = ["APPLIED_BY", "WithdrawOutcome", "plan_actor_withdrawal", "untrusted_
 
 APPLIED_BY = "actor_scrape.withdraw"
 
-WRONG_PAGE_DETAILS = ("misfiled_page", "two_people")
-"""(fork) ``Assessment.detail`` 里说明页面不是她一个人的键 (``actor_identity._apply_misfiled_pages`` / ``_apply_two_people_pages``)."""
+WRONG_PAGE_DETAILS = ("misfiled_page", "two_people", GENERIC_CHAIN)
+"""(fork) ``Assessment.detail`` 里说明页面不是她一个人的键 (``actor_identity._apply_misfiled_pages`` / ``_apply_two_people_pages``,
+``actor_unverified.apply_chain`` 的通用名链)."""
 
 
 @dataclass(frozen=True)
@@ -53,7 +55,7 @@ def untrusted_sites_of(
     resolution: Resolution | None, prior: Mapping[str, PriorVerdict], *, user_trusted: Collection[str] = ()
 ) -> dict[str, str]:
     """站 -> 处置: 本次判为不可信的站, 加上本次不在场、上次判定记录为不可信的站; 用户认定可信的站不算.
-    (fork) 页面归错人、一页混着两个人的 (``WRONG_PAGE_DETAILS``) 按 ``foreign`` 撤: 只有它列过的名字是另一位的."""
+    (fork) 页面归错人、一页混着两个人、通用名链认不得的 (``WRONG_PAGE_DETAILS``) 按 ``foreign`` 撤: 只有它列过的名字是另一位的."""
     this = resolution.status if resolution is not None else {}
     bad = {site: status.value for site, status in this.items() if status.value in UNTRUSTED_STATUSES}
     if resolution is not None:
