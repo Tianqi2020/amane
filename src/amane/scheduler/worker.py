@@ -118,6 +118,9 @@ MUTUALLY_EXCLUSIVE_TYPES += (frozenset({TaskType.CLOUD115_SCAN, TaskType.CLOUD11
 
 logger = structlog.get_logger()
 
+HELD_MARGIN_S = 5.0
+"""(fork) 网址还在再试间隔内时, 排到到期之后这么久."""
+
 CANCEL_ERROR = TASK_CANCEL_ERROR
 SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 # 被中断 (优雅关停或强杀重启) 后放回队列自动重跑的类型白名单: 只收「重跑无害」的, 每个类型写明理由 (逐个核对过处理器的副作用).
@@ -736,11 +739,16 @@ class AsyncWorker:
     async def _queue_partial_retry(self, task: Task, plan: RetryPlan, done: int) -> None:
         """(fork) 任务做完了但有一部分没做成: 排一个只重做那部分的后继."""
         assert task.id is not None and plan.payload is not None
-        delay = RETRY_DELAYS_S[done]
-        note = f"{plan.reason}, 约 {delay / 60:g} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
+        if plan.held_until is None:
+            count, delay = done + 1, RETRY_DELAYS_S[done]
+            attempt = f"第 {count}/{len(RETRY_DELAYS_S)} 次"
+        else:  # 这次没发请求: 不计次数, 等到能取的时候
+            count, delay = done, max(plan.held_until + HELD_MARGIN_S - time.time(), RETRY_DELAYS_S[0])
+            attempt = "还没到再取的时间, 不计次数"
+        note = f"{plan.reason}, 约 {delay / 60:.0f} 分钟后自动再试 ({attempt})"
         try:
             await self._repo.create_retry_task(
-                task.id, plan.payload, count=done + 1, not_before=time.time() + delay, note=note
+                task.id, plan.payload, count=count, not_before=time.time() + delay, note=note
             )
         except Exception:
             logger.warning("queueing partial retry failed", task_id=task.id, exc_info=True)
@@ -758,7 +766,7 @@ class AsyncWorker:
         ):
             return None, 0
         done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)
-        exhausted = done >= len(RETRY_DELAYS_S)
+        exhausted = done >= len(RETRY_DELAYS_S) and plan.held_until is None
         then = f"自动再试 {done} 次后仍没做成" if exhausted else "稍后自动只重做这几项"
         result.warnings.append(
             TaskWarning(step="网络请求", subject=f"{plan.items} 项", reason=f"{plan.reason}; {then}", count=1)

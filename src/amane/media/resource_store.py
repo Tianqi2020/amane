@@ -388,15 +388,22 @@ class DownloadProblem:
     status: int | None = None
     transient: bool = False
     """过一会再试可能就好."""
+    held_until: datetime | None = None
+    """这次没发请求: 之前连不上, 到这个时间才再取 (``media/fetch_backoff.py``)."""
 
 
 _LOCAL_FAILURES: ContextVar[list[str] | None] = ContextVar("resource_local_failures", default=None)
+
+
+_REQUESTED: ContextVar[set[str] | None] = ContextVar("resource_requested", default=None)
+"""(fork) 本任务里真发过请求的网址: 同一任务里再要同一张被退避挡住时, 保留真请求的失败原因 (它照常计一次自动重试)."""
 
 
 def track_local_failures() -> list[str]:
     """(fork) 从现在起把本上下文 (含它起的子任务) 里写盘 / 写库没写成的网址记进返回的列表."""
     failures: list[str] = []
     _LOCAL_FAILURES.set(failures)
+    _REQUESTED.set(set())
     return failures
 
 
@@ -697,9 +704,17 @@ class ResourceStore:
         """(fork) ``url`` 最近一次没取到的原因; 取到过或没试过为 ``None``."""
         return self._problems.get(url)
 
-    def _note_problem(self, url: str, cause: str, status: int | None = None, *, transient: bool = False) -> None:
+    def _note_problem(
+        self,
+        url: str,
+        cause: str,
+        status: int | None = None,
+        *,
+        transient: bool = False,
+        held_until: datetime | None = None,
+    ) -> None:
         self._problems.pop(url, None)
-        self._problems[url] = DownloadProblem(cause, status, transient)
+        self._problems[url] = DownloadProblem(cause, status, transient, held_until)
         while len(self._problems) > _PROBLEMS_KEPT:
             del self._problems[next(iter(self._problems))]
 
@@ -802,7 +817,14 @@ class ResourceStore:
         # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 预告片与存档副本各有自己的规则.
         if (wait := await self._held_back(url, record, kind, recheck_hours)) is not None:
             gone = wait.cause == "gone"
-            self._note_problem(url, "gone" if gone else "network", wait.status, transient=not gone)
+            if url not in (_REQUESTED.get() or ()):
+                self._note_problem(
+                    url,
+                    "gone" if gone else "network",
+                    wait.status,
+                    transient=not gone,
+                    held_until=None if gone else wait.until,
+                )
             if verdict_out is not None:
                 verdict_out.extend((CHECK_SOURCE_GONE,) if gone else (CHECK_CHANGED_UNFETCHED, VERDICT_TRANSIENT))
             return fallback
@@ -872,6 +894,7 @@ class ResourceStore:
         # 上游改派占位图时下载通道在应答头到达后即放弃, 不读正文: 终址取自这次 GET, 不另发 HEAD 探测.
         placeholder: list[str] = []
         statuses: list[int] = []
+        failed_why: list[str] = []  # (fork)
         info_out: list[RemoteInfo] = []
 
         def reject_placeholder(final_url: str) -> bool:
@@ -880,6 +903,8 @@ class ResourceStore:
                 return True
             return False
 
+        if (requested := _REQUESTED.get()) is not None:  # (fork)
+            requested.add(url)
         try:
             if not await client.download(
                 url,
@@ -888,6 +913,7 @@ class ResourceStore:
                 max_bytes=max_bytes,
                 reject_final_url=reject_placeholder,
                 status_out=statuses,
+                failure_out=failed_why,
                 info_out=info_out,
             ):
                 if placeholder:
@@ -904,7 +930,11 @@ class ResourceStore:
                     return await rejected(CHECK_SOURCE_GONE, {"status": gone}, rc.OUTCOME_HTTP_ERROR, status=gone)
                 return await rejected(
                     CHECK_CHANGED_UNFETCHED,
-                    {"download": "failed", "status": statuses[-1] if statuses else None},
+                    {
+                        "download": "failed",
+                        "status": statuses[-1] if statuses else None,
+                        **({"failure": failed_why[-1]} if failed_why else {}),  # (fork) 退避按它区分连不上
+                    },
                     rc.OUTCOME_HTTP_ERROR,
                     status=statuses[-1] if statuses else None,
                 )
@@ -1156,7 +1186,8 @@ class ResourceStore:
         video = kind == VIDEO_KIND or urlsplit(url).path.lower().endswith(".mp4")
         if video or (record is not None and self._is_video(record, kind)):
             return None
-        wait = pending_backoff(await rc.fetch_history(url))
+        days = RETRY_DAYS if kind == "actor" else placeholder_retry_days()  # 「上游没有」与占位图同一间隔
+        wait = pending_backoff(await rc.fetch_history(url), again=timedelta(days=days))
         if wait is not None:
             logger.debug("resource failed before, not retrying yet", url=url, until=wait.until.isoformat())
         return wait

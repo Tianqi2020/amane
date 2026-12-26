@@ -101,6 +101,10 @@ _REPLACE_ATTEMPTS = 3
 FAILURE_SIZE_CAP = "size_cap"
 """``download(failure_out=...)`` 的取值: 正文超过 ``max_bytes``."""
 FAILURE_PERMANENT = "permanent"
+FAILURE_LOCAL_WRITE = "local_write"
+"""(fork) 本机写盘没写成."""
+FAILURE_LENGTH = "length"
+"""(fork) 应答到了, 但长度与声明的对不上."""
 """``download(failure_out=...)`` 的取值: 重试也不会好的请求错误 (TLS 校验失败、重定向超限、出站策略拒绝)."""
 _MAX_RESUMES = 3
 """单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
@@ -1480,7 +1484,8 @@ class WebClient:
         ``status_out`` 给定时, 失败于 HTTP 错误状态 (404 等) 就把状态码追加进去, 调用方据此区分「上游确实没有」与
         连接 / 超时之类的瞬时失败.
         ``failure_out`` 给定时, 失败于「超过 ``max_bytes``」追加 ``FAILURE_SIZE_CAP``, 失败于重试也不会好的请求错误
-        (TLS 证书校验失败、重定向超限、出站策略拒绝) 追加 ``FAILURE_PERMANENT``; 其余失败不追加.
+        (TLS 证书校验失败、重定向超限、出站策略拒绝) 追加 ``FAILURE_PERMANENT``; (fork) 写盘失败追加 ``FAILURE_LOCAL_WRITE``,
+        长度对不上追加 ``FAILURE_LENGTH``; 其余失败不追加.
 
         ``info_out`` 给定时, 下载成功后把最终应答的 ``RemoteInfo`` (长度 / ETag / Last-Modified / 终址) 追加进去.
 
@@ -1522,6 +1527,8 @@ class WebClient:
                 )
             return True
         except OSError as e:
+            if failure_out is not None:
+                failure_out.append(FAILURE_LOCAL_WRITE)  # (fork)
             logger.error("file write failed", path=str(dest), error=str(e))
             task_issues.warn("下载的文件写不进磁盘", dest.name, e)  # (fork)
             return False
@@ -1614,6 +1621,8 @@ class WebClient:
                             expected_total=expected,
                             got_total=total,
                         )
+                        if failure_out is not None:
+                            failure_out.append(FAILURE_LENGTH)  # (fork)
                         return None
                     if expected is None:
                         # 首次应答没给长度: 用续传应答的总长补上, 让末尾的长度校验生效.
@@ -1641,6 +1650,8 @@ class WebClient:
                                 except OSError as e:
                                     logger.error("file write failed", path=str(tmp), error=str(e))
                                     task_issues.warn("下载的文件写不进磁盘", tmp.name, e)  # (fork)
+                                    if failure_out is not None:
+                                        failure_out.append(FAILURE_LOCAL_WRITE)  # (fork)
                                     return None
                         except CurlError as e:
                             # curl 的读流异常 (超时 / 断连 / 读不全) 同时是 OSError 子类, 须先于写盘错误判定.
@@ -1648,6 +1659,8 @@ class WebClient:
                 except OSError as e:
                     logger.error("file write failed", path=str(tmp), error=str(e))
                     task_issues.warn("下载的文件写不进磁盘", tmp.name, e)  # (fork)
+                    if failure_out is not None:
+                        failure_out.append(FAILURE_LOCAL_WRITE)  # (fork)
                     return None
                 except Exception as e:
                     logger.error("download stream failed", url=url, error=f"{type(e).__name__}: {e}")
@@ -1657,6 +1670,8 @@ class WebClient:
 
             if expected is not None and written > expected:
                 logger.error("download length mismatch", url=url, expected=expected, got=written)
+                if failure_out is not None:
+                    failure_out.append(FAILURE_LENGTH)  # (fork)
                 return None
             if expected == written or (expected is None and interrupted is None):
                 if info_out is not None and info is not None:
@@ -1667,6 +1682,8 @@ class WebClient:
             reason = f"{type(interrupted).__name__}: {interrupted}" if interrupted else "short body"
             if resumes > _MAX_RESUMES:
                 logger.error("download stream failed", url=url, written=written, expected=expected, error=reason)
+                if failure_out is not None and interrupted is None:
+                    failure_out.append(FAILURE_LENGTH)  # (fork) 每次都正常收完却不够长
                 return None
             logger.warning("download interrupted, resuming", url=url, written=written, expected=expected, error=reason)
             await asyncio.sleep(random.uniform(1, 2))

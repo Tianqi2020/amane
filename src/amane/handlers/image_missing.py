@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from .. import task_issues
@@ -15,6 +15,8 @@ from .models import CacheKind, ScrapePart
 from .protocol import RetryPlan
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from ..media.resource_store import DownloadProblem, ResourceStore
     from .models import ScrapePayload
 
@@ -29,6 +31,8 @@ class Missing:
     status: int | None
     transient: bool
     count: int = 1
+    held_until: datetime | None = None
+    """可能过一会就好的那些网址这次都没发请求 (还在再试间隔内) 时, 最早哪个到期."""
 
     def text(self) -> str:
         if self.cause == "network":
@@ -56,6 +60,8 @@ def _describe(
 ) -> Missing:
     problems: list[tuple[str, DownloadProblem]] = [(u, p) for u in urls if (p := store.problem(u)) is not None]
     url, problem = next((item for item in problems if item[1].transient), problems[0] if problems else (urls[0], None))
+    retryable = [p for _, p in problems if p.transient]
+    held = [p.held_until for p in retryable if p.held_until is not None]
     return Missing(
         kind,
         sites.get(url) or "?",
@@ -63,6 +69,7 @@ def _describe(
         problem.status if problem is not None else None,
         problem.transient if problem is not None else False,
         count,
+        min(held) if held and len(held) == len(retryable) else None,
     )
 
 
@@ -121,12 +128,17 @@ def images_retry(payload: ScrapePayload, found: Sequence[Missing]) -> RetryPlan 
     """只重做图片的办法 (条目已经写好: 不挂文件、不整理). 离线重算和缺项补问不排."""
     if not found:
         return None
-    return images_redo(
+    plan = images_redo(
         payload,
         "; ".join(f"{_STEPS[i.kind]} ({i.text()})" for i in found),
         len(found),
         network=any(i.transient for i in found),
     )
+    waiting = [i.held_until for i in found if i.transient]
+    until = min((t for t in waiting if t is not None), default=None)
+    if plan is None or until is None or None in waiting:  # 有一项是真去取了没取到: 照常计次
+        return plan
+    return replace(plan, held_until=until.timestamp())
 
 
 def images_redo(payload: ScrapePayload, reason: str, items: int, *, network: bool = True) -> RetryPlan | None:
@@ -142,6 +154,7 @@ def images_redo(payload: ScrapePayload, reason: str, items: int, *, network: boo
             "media_file_id": None,
             "legacy_nfo": False,
             "no_organize": True,
+            "refetch_images": False,
         }
     )
     return RetryPlan(reason, again.model_dump(mode="json"), items, network=network)

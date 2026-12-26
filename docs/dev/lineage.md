@@ -137,5 +137,5 @@ gfriends 只凭名字找图: 名字是通用名 (只有名没有姓、罗马字�
 
 
 下到了但不采用的网址 (占位图、水印图、网页当图片) 记在数据目录 `image_rejections.json` (`media/rejections.py`), 下次直接沿用结论,
-不下载. 重新下一次: `RULE_VERSION` 变了、拒收满 30 天又有调用方来要、不用缓存重新取图、或把这份内容判成正常图. 下载失败与只按大小怀疑的不记. 下载失败的图片网址按 `resource_fetches` 里的历史决定隔多久再取 (`media/fetch_backoff.py`, 不另存状态), 跳过时给调用方的结论与真的失败相同; 不用缓存重新取图或 `recheck_hours=0` 不拦.
+不下载. 重新下一次: `RULE_VERSION` 变了、拒收满 30 天又有调用方来要、不用缓存重新取图、或把这份内容判成正常图. 下载失败与只按大小怀疑的不记. 下载失败的图片网址按 `resource_fetches` 里的历史决定隔多久再取 (`media/fetch_backoff.py`, 不另存状态), 跳过时给调用方的结论与真的失败相同; 不用缓存重新取图、用户手动重取图片 (`ScrapePayload.refetch_images`) 或 `recheck_hours=0` 不拦; 被「连不上」挡住的自动补图不计重试次数, 排到到期之后.
 剧照怎么从各来源组里挑见 `media/still_choice.py` 开头的说明 (刮削与整理同一套); 存量补下不向 javdb 发请求.

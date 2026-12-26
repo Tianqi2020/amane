@@ -481,6 +481,7 @@ class ScrapeRequest(BaseModel):
                     only_sites=list(self.only_sites),
                     fresh_sites=list(self.fresh_sites),
                     recheck_misses=True,  # (fork) 用户手动提交: 不沿用「查无」记忆
+                    refetch_images=ScrapePart.images in self.parts,  # (fork)
                 )
             parsed = parse_file_info(media.path)
             assert parsed.number is not None
@@ -496,6 +497,7 @@ class ScrapeRequest(BaseModel):
                 only_sites=list(self.only_sites),
                 fresh_sites=list(self.fresh_sites),
                 recheck_misses=True,  # (fork)
+                refetch_images=ScrapePart.images in self.parts,  # (fork)
             )
         assert self.number is not None
         return ScrapePayload(
@@ -508,6 +510,7 @@ class ScrapeRequest(BaseModel):
             only_sites=list(self.only_sites),
             fresh_sites=list(self.fresh_sites),
             recheck_misses=True,  # (fork)
+            refetch_images=ScrapePart.images in self.parts,  # (fork)
         )
 
 

@@ -298,7 +298,7 @@ def _merge_queued_scrape(old: dict[str, object], new: dict[str, object]) -> dict
     old_cache, new_cache = old.get("use_cache"), new.get("use_cache")
     if isinstance(old_cache, list) and isinstance(new_cache, list):
         merged["use_cache"] = sorted(set(map(str, old_cache)) & set(map(str, new_cache)))
-    for flag in ("legacy_nfo", "readjudicate", "no_organize"):
+    for flag in ("legacy_nfo", "readjudicate", "no_organize", "refetch_images"):
         if old.get(flag) or new.get(flag):
             merged[flag] = True
     if old.get("reimport_reset") or new.get("reimport_reset"):

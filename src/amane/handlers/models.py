@@ -168,6 +168,9 @@ class ScrapePayload(BaseModel):
     parts: set[ScrapePart] = Field(default_factory=set, exclude_if=lambda v: not v)  # (fork)
     """只重做这几块 (``ScrapePart``); 空 = 整部, 不序列化, 旧载荷照常加载. 非空时除 ``only_sites`` 点名的站外都不请求来源站 (快照里没有的当没取到),
     不在范围内的字段保持库里现值 (``upsert_metadata(keep_fields=)``), 范围外的步骤 (翻译 / 图片 / 旧 NFO 导入) 不做."""
+    refetch_images: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 用户手动要求重取图片 (只重取图片、重做失败项): 之前没下到 / 没采用的网址现在就取, 不等退避 (``media/fetch_backoff.py``).
+    程序自己排的重试不带它. 默认关, 不序列化."""
     offline: bool = Field(default=False, exclude_if=lambda v: not v)
     """离线刮削 (采用离线重算的结果用, ``POST /api/recompute/adopt``): 所有站只用来源库里的当前快照 (同离线重算), 不请求、不调兜底站,
     模型闸门不放行 (只复用译文缓存与留存的答复); 其余与普通刮削一样**正常写库**与写第二层. 需要模型才能算出的字段会让这次刮削失败、什么也不写

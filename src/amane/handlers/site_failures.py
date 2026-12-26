@@ -124,6 +124,7 @@ def scrape_retry(payload: ScrapePayload, found: SiteFailures, *, partial: bool) 
         "only_sites": sorted(found.network),
         "fresh_sites": sorted(found.network),
         "use_cache": {*payload.use_cache, CacheKind.metadata},
+        "refetch_images": False,  # 自动重试不越过图片的再试间隔
     }
     if partial:  # 条目已经有了: 不挂文件、不整理
         update |= {"media_file_id": None, "legacy_nfo": False, "no_organize": True}
