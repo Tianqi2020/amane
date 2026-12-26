@@ -87,6 +87,11 @@ def _unsent() -> ColumnElement[bool]:
     )
 
 
+def _generations(job: TranscodeJob) -> dict[str, int]:
+    given = job.plan.get("generations")
+    return {str(k): v for k, v in given.items() if isinstance(v, int)} if isinstance(given, dict) else {}
+
+
 class TranscodeRepoMixin(RepositoryMixinBase):
     async def add_transcode_jobs(self, jobs: Sequence[TranscodeJob]) -> list[TranscodeJob]:
         """排队. 同一个文件还没结束的不重复排, 返回新排上的."""
@@ -260,6 +265,35 @@ class TranscodeRepoMixin(RepositoryMixinBase):
                 col(TranscodeJob.match_key) == match_key, col(TranscodeJob.output_sha1).is_not(None)
             )
             return list((await session.exec(stmt.order_by(col(TranscodeJob.id).desc()))).all())
+
+    async def transcode_generation(self, job_id: int) -> int:
+        """这件的成品传到 115 是第几版 (从 1 起). 给过的记在 ``plan.generations``, 同一份成品以后照用.
+
+        同番号、区分值、光盘里, 排在前面、换进过片库或传过 115 的各算一版. 换回旧文件会清掉 ``replaced_at``,
+        重做会换掉成品, 因此新号还要大于给过的全部号.
+        """
+        async with self._write_session() as session:
+            row = await session.get(TranscodeJob, job_id)
+            if row is None or row.output_sha1 is None:
+                raise LookupError(f"没有这件转好的转码 {job_id}")
+            if (given := _generations(row).get(row.output_sha1)) is not None:
+                return given
+            stmt = select(TranscodeJob).where(
+                col(TranscodeJob.match_key) == row.match_key,
+                col(TranscodeJob.variant) == row.variant,
+                col(TranscodeJob.cd) == row.cd,
+            )
+            films = (await session.exec(stmt)).all()
+            earlier = sum(
+                (other.id or 0) < job_id and (other.replaced_at is not None or other.uploaded_at is not None)
+                for other in films
+            )
+            highest = max((number for other in films for number in _generations(other).values()), default=0)
+            given = max(earlier, highest) + 1
+            row.plan = {**row.plan, "generations": {**_generations(row), row.output_sha1: given}}
+            session.add(row)
+            await session.commit()
+            return given
 
     async def transcodes_unsent(self, match_key: str | None = None) -> list[TranscodeJob]:
         """换进了片库、还没传到 115、转好的文件还在的. ``match_key``: 只要这个番号的."""

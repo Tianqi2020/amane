@@ -199,6 +199,7 @@ class Cloud115PlanView(StrEnum):
     ORGANIZE_UNVERIFIED = "organize_unverified"
     REVIEW = "review"
     APPROVED = "approved"
+    NUMBER_PACKS = "number_packs"
     BLOCKED = "blocked"
 
 
@@ -209,6 +210,8 @@ class Cloud115PlanReason(StrEnum):
     IN_PACK = "in_pack"
     """同一个文件已经在重新打包的新包里."""
     ORGANIZE = "organize"
+    RENAME = "rename"
+    """只改名, 不移动."""
     OCCUPIED = "occupied"
     """归档位置已有同名的别的文件."""
 

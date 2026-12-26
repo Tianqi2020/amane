@@ -8,9 +8,13 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.cloud115.api import Rejected
-from amane.cloud115.classify import match_key
+from amane.cloud115.apply import Applier
+from amane.cloud115.classify import Classifier, match_key
+from amane.cloud115.plan import Cloud115PlanKind
+from amane.cloud115.scope import Scope
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from amane.enums import TaskType
+from amane.handlers.cloud115 import current_plan
 
 from ...handlers.test_discard_internal import _restore
 from ..repack.bench import VIDEO
@@ -47,6 +51,48 @@ async def test_packs_come_back_and_the_film_is_restored(film: Film) -> None:
     back = await _restore(film.case, film.store)
     assert back.success is True and back.result is not None and back.result.notes == []
     assert film.case.videos[0].read_bytes() == VIDEO
+
+
+async def test_packs_renamed_to_add_a_number_still_come_back(film: Film) -> None:
+    """早先传的包名没有版本号: 补 v00 只改名, 弃置记录的位置跟着改, 撤销照旧取得回来; 改名能撤销."""
+    await _uploaded(film)
+    bench, cfg = film.bench, film.bench.hot.cloud115
+    packs = await bench.packs("ABC-123")
+    file_id, named = packs["video"].remote_id or "", packs["video"].remote_path or ""
+    old = named.replace("-v00", "")
+    await bench.cloud.rename(file_id, old.rsplit("/", 1)[-1])
+    await bench.scan()
+
+    async def applier(batch: int) -> Applier:
+        latest = await bench.repo.cloud115_latest_scan(finished=True)
+        assert latest is not None and latest.id is not None
+        return Applier(
+            bench.cloud,
+            bench.repo,
+            Classifier.from_config(cfg),
+            batch=batch,
+            scan_id=latest.id,
+            scope=Scope.from_config(cfg),
+            step_limit=None,
+            page_size=99,
+        )
+
+    async def where() -> tuple[str, str | None]:
+        pack = (await bench.packs("ABC-123"))["video"]
+        assert pack.remote_id == file_id
+        return bench.cloud.path_of(file_id), pack.remote_path
+
+    plan = await current_plan(bench.repo, cfg, await bench.repo.cloud115_library_films())
+    await (await applier(7)).run(*plan.selected({Cloud115PlanKind.NUMBER_PACKS}))
+    assert await where() == (named, named)
+    await (await applier(8)).undo(7)
+    assert await where() == (old, old)
+    await (await applier(9)).run(*plan.selected({Cloud115PlanKind.NUMBER_PACKS}))
+    shutil.rmtree(film.case.root / "已上传")
+
+    assert (await _undiscard(film)).status == Cloud115JobStatus.DONE
+
+    assert (await _restore(film.case, film.store)).success is True
 
 
 async def test_packs_still_here_are_not_downloaded(film: Film) -> None:

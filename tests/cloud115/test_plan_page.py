@@ -59,10 +59,9 @@ def _all_items(plan: Plan, view: Cloud115PlanView, lookup: _Lookup) -> list[Clou
         ]
     kind = Cloud115PlanKind(view.value)
     items = [routes._delete_item(step, lookup) for step in plan.deletes if step.kind is kind]
+    reason = Cloud115PlanReason.RENAME if kind is Cloud115PlanKind.NUMBER_PACKS else Cloud115PlanReason.ORGANIZE
     items.extend(
-        Cloud115PlanItem(
-            file=routes._item(step.file, lookup), reason=Cloud115PlanReason.ORGANIZE, target_path=step.target_path
-        )
+        Cloud115PlanItem(file=routes._item(step.file, lookup), reason=reason, target_path=step.target_path)
         for step in plan.moves
         if step.kind is kind
     )

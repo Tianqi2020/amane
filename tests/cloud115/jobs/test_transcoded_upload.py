@@ -84,7 +84,7 @@ async def test_goes_to_the_transcoded_folder_of_its_source(
     job = await bench.settled(await _queue(bench))
 
     assert (job.status, job.problem, job.detail) == (Cloud115JobStatus.DONE, None, None)
-    name = f"{FOLDER}/{folder}/ABC-123-{folder}-{TAIL}"
+    name = f"{FOLDER}/{folder}/ABC-123-{folder}-v01-{TAIL}"
     assert bench.on_cloud() == {name}
     [node] = [i for i in bench.cloud.nodes if bench.cloud.path_of(i) == name]
     packed = json.loads(bench.courier.content[node])
@@ -120,7 +120,39 @@ async def test_an_unverified_original_stays_unverified(
     job = await bench.settled(await _queue(bench))
 
     assert (job.status, job.problem, job.detail) == (Cloud115JobStatus.DONE, None, None)
-    assert bench.on_cloud() == {f"/原档/{root}/ABC/ABC-123/DMM-NAS版/ABC-123-DMM-NAS版-{TAIL}"}
+    assert bench.on_cloud() == {f"/原档/{root}/ABC/ABC-123/DMM-NAS版/ABC-123-DMM-NAS版-v01-{TAIL}"}
+
+
+async def test_each_transcode_sent_gets_the_next_number(bench: JobBench, tmp_path: Path) -> None:
+    await _replaced(bench, tmp_path)
+    assert (await bench.settled(await _queue(bench))).status == Cloud115JobStatus.DONE
+    await _replaced(bench, tmp_path, "ABC-123-again")
+    assert (await bench.settled(await _queue(bench))).status == Cloud115JobStatus.DONE
+
+    assert bench.on_cloud() == {f"{FOLDER}/DMM-NAS版/ABC-123-DMM-NAS版-v0{n}-{TAIL}" for n in (1, 2)}
+
+
+async def test_numbers_are_kept_and_never_given_twice(bench: JobBench, tmp_path: Path) -> None:
+    """按换进过片库或传过 115 的先后数, 各光盘、各区分值分开; 换回、重做都不会用到给过的号."""
+    repo = bench.repo
+
+    async def number(job: TranscodeJob) -> int:
+        return await repo.transcode_generation(job.id or 0)
+
+    first = await _replaced(bench, tmp_path, "a")
+    unused = await _replaced(bench, tmp_path, "b", replaced_at=None)
+    third = await _replaced(bench, tmp_path, "c")
+    disc = await _replaced(bench, tmp_path, "d", cd=2)
+    other = await _replaced(bench, tmp_path, "e", variant="乙")
+    assert [await number(job) for job in (first, third, disc, other)] == [1, 2, 1, 1]
+    assert await number(unused) == 3
+
+    await repo.change_transcode_job(first.id or 0, replaced_at=None)
+    assert await number(first) == 1
+    after = await _replaced(bench, tmp_path, "f")
+    assert await number(after) == 4
+    await repo.change_transcode_job(first.id or 0, output_sha1="AB" * 20)
+    assert await number(first) == 5
 
 
 async def test_queues_itself_once_for_each_replacement(bench: JobBench, tmp_path: Path) -> None:
@@ -135,7 +167,7 @@ async def test_queues_itself_once_for_each_replacement(bench: JobBench, tmp_path
     second = await _replaced(bench, tmp_path, "ABC-123-CD2", cd=2)
     await _sent(bench, second)
 
-    names = {f"{FOLDER}/DMM-NAS版/ABC-123-CD{cd}-DMM-NAS版-{TAIL}" for cd in (1, 2)}
+    names = {f"{FOLDER}/DMM-NAS版/ABC-123-CD{cd}-DMM-NAS版-v01-{TAIL}" for cd in (1, 2)}
     assert bench.on_cloud() == names and bench.courier.uploads == 2
 
 

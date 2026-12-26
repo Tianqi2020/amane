@@ -46,6 +46,30 @@ UNKNOWN_LEVEL = len(Cloud115Grade) + 1
 _GRADES = tuple(Cloud115Grade)
 _FC2_FOLDER = re.compile(r"FC2", re.IGNORECASE)
 _FC2_NUMBER = re.compile(r"\d{5,}")
+_GENERATION = re.compile(rf"{TRANSCODED_LABEL}{SEPARATOR}v(\d{{2,}})(?![a-z0-9])", re.IGNORECASE)
+
+
+def generation_label(folder: str, generation: int) -> str:
+    """转码包名里的版本说法: 版本文件夹名后面接版本号; 文件夹名本身不带."""
+    return f"{folder}{SEPARATOR}v{generation:02d}"
+
+
+def generation_of(name: str) -> int:
+    """转码包名里写的版本号; 没写的按 0 (不是本程序转的)."""
+    found = _GENERATION.search(name)
+    return int(found[1]) if found else 0
+
+
+def unnumbered_pack(name: str, folder: str, number: str) -> str | None:
+    """``folder`` 是转码版文件夹、``name`` 是我们的包名而没有版本号时, 返回补上 v00 的名字; 否则为空."""
+    if folder != TRANSCODED_LABEL and not folder.endswith(f"{SEPARATOR}{TRANSCODED_LABEL}"):
+        return None
+    film = rf"{re.escape(number)}(?: \[[^\]]*\])?(?:{SEPARATOR}CD\d+)?"
+    pattern = rf"({film}{SEPARATOR}{re.escape(folder)})((?:{SEPARATOR}.*)?\.rar)"
+    found = re.fullmatch(pattern, name, re.IGNORECASE)
+    if found is None or _GENERATION.search(name):
+        return None
+    return f"{generation_label(found[1], 0)}{found[2]}"
 
 
 @lru_cache(maxsize=65536)

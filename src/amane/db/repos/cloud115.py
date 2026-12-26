@@ -25,6 +25,7 @@ from ..cloud115_models import (
     Cloud115Scan,
 )
 from ..models import (
+    DiscardPack,
     Metadata,
     Series,
     SeriesCatalog,
@@ -779,7 +780,10 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 row.name = name
                 row.path = path
                 session.add(row)
-                await session.commit()
+            # 弃置记录上的 115 位置跟着走 (找包用的是文件 id, 路径给界面与导出看)
+            moved = update(DiscardPack).where(col(DiscardPack.remote_id) == file_id).values(remote_path=path)
+            await session.exec(moved)  # type: ignore[call-overload]
+            await session.commit()
 
     async def cloud115_index_add_dir(self, dir_id: str, *, parent_id: str, name: str, path: str, scan_id: int) -> None:
         async with self._write_session() as session:

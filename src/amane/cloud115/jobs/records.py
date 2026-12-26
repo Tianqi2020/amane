@@ -126,6 +126,8 @@ class JobPlan(BaseModel):
     version: str | None = None
     """取回的这一份的来源 (``cloud115.versions.Version.name``)."""
     transcoded: bool = False
+    generation: int = 0
+    """取回的这一份包名里的版本号 (``versions.generation_of``)."""
     transcode: bool = False
     """取回以后自动排队转码 (``transcode.sources``)."""
     verified: bool = True

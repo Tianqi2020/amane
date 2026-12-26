@@ -5,6 +5,8 @@
 1. 由本程序转码的 (``transcode_jobs``): 来源沿用转码前的原档; 原档是取回来的, 核实过没有也照取回时那样.
 2. 从 115 取回来的: 来源沿用取回的那一份; SHA-1 没变的照取回时那样, 变了的是转码后的.
 3. 115 上这个番号的原档只有一种来源, 且时长不矛盾: 由它转码来的.
+
+转码后的另带版本号, 写在包名里: 本程序转的从 1 起 (``transcode_generation``); 从 115 取回、内容没变的沿用取回那份的; 其余为 0.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ class Provenance:
     version: str | None = None
     """来源名, 待定为空."""
     verified: bool = True
+    generation: int | None = None
+    """转码后的第几版; 原版为空."""
 
 
 async def provenance(
@@ -45,23 +49,33 @@ async def provenance(
 ) -> Provenance:
     """``sums``: 包里各文件的 SHA-1 (要打开包, 用得上时才取); ``seconds``: 视频时长."""
 
+    generation = 0
+
     def settled(name: str | None, *, transcoded: bool, verified: bool) -> Provenance:
+        number = generation if transcoded else None
         version = versions.named(name, transcoded=transcoded) if name is not None else None
         if version is not None:
-            return Provenance(version.folder, version.name, verified)
-        return Provenance(TRANSCODED_LABEL if transcoded else "", None, verified)
+            return Provenance(version.folder, version.name, verified, number)
+        return Provenance(TRANSCODED_LABEL if transcoded else "", None, verified, number)
 
+    mine = None
     fetched = [plan_of(job) for job in await repo.cloud115_done_jobs(match_key, Cloud115JobKind.FETCH)]
     if made := await repo.transcodes_made(match_key):
         present = {item.upper() for item in await sums()}
-        known = next((job for job in made if job.output_sha1 in present and job.version is not None), None)
-        if known is not None:
+        ours = [job for job in made if job.output_sha1 in present]
+        known = next((job for job in ours if job.version is not None), None)
+        mine = known or next(iter(ours), None)
+        if mine is not None and mine.id is not None:
+            generation = await repo.transcode_generation(mine.id)
+        if known is not None and known.version is not None:
             original = next((plan for plan in fetched if _holds(plan, known.source_sha1)), None)
             return settled(known.version, transcoded=True, verified=original is None or original.verified)
     if fetched:
         present = set(await sums())
         same = next((plan for plan in fetched if present & {item.sha1 for item in plan.files if item.sha1}), None)
         plan = same or fetched[0]
+        if mine is None and same is not None:
+            generation = same.generation
         return settled(plan.version, transcoded=same is None or plan.transcoded, verified=plan.verified)
     originals = [row for row in await repo.cloud115_film_originals(match_key) if row.version != SUBTITLE]
     names = {row.version for row in originals}

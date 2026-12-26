@@ -29,6 +29,7 @@
 ## 版本文件夹
 
 - 番号文件夹之下按版本分子文件夹, 版本 = 来源或破解模型 + 原版/转码后 (`versions.py`). 名称的分隔符只由 `versions.py::SEPARATOR` 决定.
+- 版本号 `vNN` 只写在转码包的文件名里 (`versions.py::generation_label`), 文件夹名不带. 本程序转的从 1 起 (`db/repos/transcode.py::transcode_generation`), 取回后内容没变的沿用包名里的 (`jobs/records.py::JobPlan.generation`), 其余为 0. 归档里没带号的包由清单原地改名补 `v00` (`Cloud115PlanKind.NUMBER_PACKS`); 改名不换文件 id, 找包一律按 id.
 - 版本只由**归档之前的路径**、设置 (`sources`, `crack_models`, `folder_rules`) 与用户对单个文件的选择推出, 优先级见 `versions.py` 的模块说明. 归档会丢掉原文件夹名, 因此归档前的路径写入 `cloud115_marks`, 从头盘点不得清除此表. 设置改变后已归档的文件按原路径重新推出版本并在下次整理时移动.
 - 片名与番号里也可能出现来源词, 因此只匹配完整的词; 只凭「AI」「H265」等字样不判定破解或转码后. 来源未定的转码后文件放 `versions.py::TRANSCODED_LABEL` 子文件夹, 它记着「转码后」.
 - 可信文件夹里推不出版本的影片、登记表里标明要审核的来源 (`Cloud115Source.review`) 先移到归档文件夹里的「待审核」(`scope.py::REVIEW`), 里面与原来的文件夹结构、文件名一致. 用户看过以后执行「审核通过」(`Cloud115PlanKind.APPROVED`) 才归档, 推不出版本的归在「未核实」, 保留原文件名与最里一级文件夹名. 在此之前不删、不重新打包, 腾空的来源文件夹也留着. 不可信文件夹里的直接归到「未核实」.

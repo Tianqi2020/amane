@@ -99,6 +99,19 @@ async def test_choices_list_better_sources_first(bench: JobBench) -> None:
     assert [copy.version.name if copy.version else None for copy in found] == [*words.values(), None]
 
 
+async def test_later_transcodes_come_first_and_their_number_is_noted(bench: JobBench) -> None:
+    ids = [bench.courier.put(f"/片/DMM-NAS版/ABC-123-DMM-NAS版-v{n:02d}.mp4", VIDEO + bytes([n])) for n in (0, 2)]
+    bench.change(folder_rules=[])
+    await bench.scan()
+
+    found = await copies_of(bench.repo, bench.hot.cloud115, match_key("ABC-123"))
+
+    assert [copy.id for copy in found] == ids[::-1]
+    job = await bench.fetch("ABC-123", ids[1])
+    assert job.status == Cloud115JobStatus.DONE, job.detail
+    assert (plan_of(job).transcoded, plan_of(job).generation) == (True, 2)
+
+
 async def test_split_archives_need_every_part(bench: JobBench) -> None:
     first = bench.courier.put("/片/DMM/ABC-123.part1.rar", archive({"abc-123.mp4": VIDEO}))
     bench.courier.put("/片/DMM/ABC-123.part3.rar", b"3")

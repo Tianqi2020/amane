@@ -19,6 +19,7 @@ from ..plan import MoveStep
 from ..repack.originals import pack_name, resolution_label
 from ..scan import child_path, list_all
 from ..staging import Staging
+from ..versions import generation_label
 from .records import JobTrouble, batch_of, ensure_free
 
 if TYPE_CHECKING:
@@ -74,10 +75,13 @@ class Sender:
             resolution_label(picture.width, picture.height) if picture is not None else None,
             frame_rate_label(picture.frame_rate) if picture is not None else None,
         )
-        folders = [source.folder, *(f"{source.folder}-{order}".strip("-") for order in range(2, _MAX_SAME_NAME))]
+        base = source.folder
+        if source.generation is not None:
+            base = generation_label(base, source.generation)
+        versions = [base, *(f"{base}-{order}".strip("-") for order in range(2, _MAX_SAME_NAME))]
         job = self._job
         try:
-            return [pack_name(job.number, cd, folder, labels, variant=job.variant) for folder in folders]
+            return [pack_name(job.number, cd, version, labels, variant=job.variant) for version in versions]
         except ValueError as exc:
             raise JobTrouble(Cloud115JobProblem.REJECTED, str(exc)) from None
 

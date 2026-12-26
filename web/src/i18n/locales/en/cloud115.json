@@ -174,6 +174,7 @@
       "organize_unverified": "File: unverified",
       "review": "Move to review",
       "approved": "Approve",
+      "number_packs": "Add version number",
       "blocked": "Name taken"
     },
     "viewHint": {
@@ -184,6 +185,7 @@
       "organize_unverified": "Content not verified: moves to the unverified folder in \"{{root}}\", one folder per number, and keeps the file name",
       "review": "Trusted films whose source is unknown, and sources marked for review: moves to the \"待审核\" (review) folder in \"{{root}}\", keeping the original folder structure and file names. Nothing is deleted",
       "approved": "Run after checking the review folder on 115: files everything in it into the archive. Mark films as excluded in Files first if you do not want them filed",
+      "number_packs": "Transcoded packs in the archive whose names have no version number: renamed in place to add v00, folders unchanged. Nothing is moved or deleted",
       "blocked": "Another file already has this name at the target, left alone"
     },
     "reason": {
@@ -192,6 +194,7 @@
       "identical": "Keeps {{path}}",
       "in_pack": "Already inside {{path}}",
       "organize": "Move to {{path}}",
+      "rename": "Rename to {{path}}",
       "occupied": "{{path}} exists"
     },
     "file": "File",
@@ -405,6 +408,7 @@
       "organize_unverified": "Filed (unverified)",
       "review": "Moved to review",
       "approved": "Filed after review",
+      "number_packs": "Version number added",
       "organize": "New target folders",
       "empty_dir": "Emptied folders",
       "repack": "Replaced by repacked archive",

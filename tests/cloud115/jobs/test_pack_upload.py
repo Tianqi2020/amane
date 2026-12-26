@@ -38,11 +38,11 @@ async def test_a_film_goes_up_whole_and_can_still_be_undiscarded(film: Film) -> 
     job = await film.bench.upload(film.id)
 
     assert (job.status, job.problem, job.detail) == (Cloud115JobStatus.DONE, None, None)
-    # 来源不知道: 视频包放「NAS版」, 等用户选了来源再归位.
-    assert film.bench.on_cloud() == {f"{FOLDER}/NAS版/ABC-123-NAS版-{TAIL}", *SIDE}
+    # 来源不知道: 视频包放「NAS版」, 等用户选了来源再归位. 不是本程序转的, 版本号 v00.
+    assert film.bench.on_cloud() == {f"{FOLDER}/NAS版/ABC-123-NAS版-v00-{TAIL}", *SIDE}
     packs = await film.bench.packs("ABC-123")
     assert {kind: row.remote_path for kind, row in packs.items()} == {
-        "video": f"{FOLDER}/NAS版/ABC-123-NAS版-{TAIL}",
+        "video": f"{FOLDER}/NAS版/ABC-123-NAS版-v00-{TAIL}",
         "data": f"{FOLDER}/ABC-123.data",
         "internal": f"{FOLDER}/ABC-123.internal",
     }
@@ -77,7 +77,7 @@ async def test_source_follows_the_only_original_on_115(film: Film, originals: li
     job = await film.bench.upload(film.id)
 
     assert job.status == Cloud115JobStatus.DONE, job.detail
-    assert f"{FOLDER}/{folder}/ABC-123-{folder}-{TAIL}" in film.bench.on_cloud()
+    assert f"{FOLDER}/{folder}/ABC-123-{folder}-v00-{TAIL}" in film.bench.on_cloud()
 
 
 async def test_same_content_is_not_sent_twice(film: Film) -> None:
@@ -93,7 +93,7 @@ async def test_same_content_is_not_sent_twice(film: Film) -> None:
 
 async def test_another_file_with_the_name_is_never_overwritten(film: Film) -> None:
     await film.discard()
-    film.bench.courier.put(f"{FOLDER}/NAS版/abc-123-nas版-{TAIL}", b"someone else")
+    film.bench.courier.put(f"{FOLDER}/NAS版/abc-123-nas版-v00-{TAIL}", b"someone else")
     film.bench.courier.put(f"{FOLDER}/ABC-123.data", b"someone else")
     await film.bench.scan()
 
@@ -104,7 +104,7 @@ async def test_another_file_with_the_name_is_never_overwritten(film: Film) -> No
     await film.bench.cloud.delete(taken)
     assert job.id is not None and await film.bench.service.retry(job.id)
     assert (await film.bench.settled(job)).status == Cloud115JobStatus.DONE
-    assert f"{FOLDER}/NAS版/ABC-123-NAS版-2-{TAIL}" in film.bench.on_cloud()
+    assert f"{FOLDER}/NAS版/ABC-123-NAS版-v00-2-{TAIL}" in film.bench.on_cloud()
 
 
 @pytest.mark.parametrize("password", [None, "旧密码"])
@@ -127,7 +127,7 @@ async def test_packs_without_media_info_or_password_are_packed_again(film: Film,
 
     assert job.status == Cloud115JobStatus.DONE, job.detail
     [name] = [path for path in film.bench.on_cloud() if path.endswith(".rar")]
-    assert name == f"{FOLDER}/NAS版/ABC-123-NAS版-{TAIL}"
+    assert name == f"{FOLDER}/NAS版/ABC-123-NAS版-v00-{TAIL}"
     [body] = [film.bench.courier.content[i] for i in film.bench.cloud.nodes if film.bench.cloud.path_of(i) == name]
     packed = json.loads(body)
     assert packed["password"] == KEY.password and MEDIA_NAME in packed["files"]

@@ -12,6 +12,7 @@
 - 文件名不改 (分卷不能单独改名, 名字里常带清晰度、分段与修正标记); 只有名字里认不出番号的在前面补上番号, 离开原文件夹后才认得出 (定不了来源的与放「待审核」的不补).
 - 跟着走的文件: 与影片同一文件夹、番号相同的字幕、图片、说明等, 影片全部去同一处时一起移. 弃置时打的 data / internal 包跟着番号文件夹走, 不当成原档.
   单独存放的字幕移到番号文件夹的「字幕」里; 几份同名时, 内容相同的留一份, 不同的都留, 后面的加序号.
+- 补版本号: 归档里转码版文件夹中还没带版本号的我们的包, 原地改名补 v00 (``versions.unnumbered_pack``). 这次要移动或删除的不列.
 
 标了「不整理」的文件、用户确认不是影片的文件都不进清单; 「暂停处理」的影片 (``holds.paused_files``) 的全部文件, 连同与它们内容相同的, 一概不动. 清单每次执行前按当时的索引重算, 预览只是参考.
 """
@@ -30,7 +31,7 @@ from .classify import Cloud115Category, archived_name, has_copy_suffix, is_side_
 from .holds import paused_files
 from .layout import UNKNOWN_FILM
 from .scope import REVIEW
-from .versions import SUBTITLE, UNKNOWN_LEVEL
+from .versions import SUBTITLE, UNKNOWN_LEVEL, unnumbered_pack
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
@@ -63,6 +64,8 @@ class Cloud115PlanKind(StrEnum):
     """定不了来源的、要审核的来源的, 先移到「待审核」."""
     APPROVED = "approved"
     """用户看过以后, 从「待审核」移到归档位置."""
+    NUMBER_PACKS = "number_packs"
+    """给归档里没带版本号的转码包补上 v00, 只改名."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,4 +419,13 @@ def build_plan(
             film = film or _Target(_organize_kind(facts), number.upper(), layout.folders(number, facts))
             folders = (*film.folders, subtitles.folder)
             place_subtitle(MoveStep(film.kind, row, film.number, folders, archived_name(row, film.number)))
+
+    listed = {step.file.id for step in (*plan.moves, *plan.deletes)} | {item.file.id for item in plan.blocked}
+    for file in originals:
+        row, number = file.row, file.row.effective_number
+        if number is None or row.id in listed or row.hold or file.reviewing or not scope.archived(row.path):
+            continue
+        folders = tuple(_parent(row.path).strip("/").split("/"))
+        if (name := unnumbered_pack(row.name, folders[-1], number)) is not None:
+            place(MoveStep(Cloud115PlanKind.NUMBER_PACKS, row, number, folders, name))
     return plan

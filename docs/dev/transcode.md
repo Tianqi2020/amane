@@ -37,7 +37,7 @@
 | 取回以后转码 | `sources.py::fetched_jobs` | 取回记录里的 SHA-1 与来源直接沿用, 转码不重新计算 |
 | 重新打包时留下原档 | `intake.py::Intake`, 由 `cloud115/repack/pipeline.py` 在新包打好以后调用 | 先移走文件夹再写表: 中途退出时文件夹没有对应的行, 启动时删除, 115 上的原档不受影响 |
 | 空间不够 | `Intake.full` | 重新打包在下载之前询问, 占满时停在 `TRANSCODING`; 重新打包自己的空间预留不包含这部分 |
-| 上传成品 | `cloud115/jobs/transcoded_upload.py` | 只传换进片库的, 读的是输出文件夹里的一份; 归在原档来源的转码版 |
+| 上传成品 | `cloud115/jobs/transcoded_upload.py` | 只传换进片库的, 读的是输出文件夹里的一份; 归在原档来源的转码版; 包名带版本号, 给过的号记在 `plan.generations`, 重做、换回都不清 |
 | 弃置片的来源 | `cloud115/jobs/source.py` | 本程序转码的影片以 `transcode_jobs` 的记录为最先 |
 
 - 同一番号只留来源级别最高的一份, 级别取自 `cloud115.versions`, 不另定取舍.

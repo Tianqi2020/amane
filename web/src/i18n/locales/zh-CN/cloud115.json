@@ -170,6 +170,7 @@
       "organize_unverified": "归档: 未核实",
       "review": "放到「待审核」",
       "approved": "审核通过",
+      "number_packs": "补版本号",
       "blocked": "位置被占"
     },
     "viewHint": {
@@ -180,6 +181,7 @@
       "organize_unverified": "内容没核实过的片: 移到「{{root}}」下的「未核实」文件夹, 按番号分开, 保留原文件名",
       "review": "来源可信、但看不出来源的片, 和登记表里标明要审核的来源: 先移到「{{root}}」下的「待审核」文件夹, 里面与原来的文件夹结构、文件名一样. 不删除任何文件",
       "approved": "在 115 上看过「待审核」里的片以后执行: 把里面的全部移到归档位置. 不想归档的先在「文件」页标「不整理」",
+      "number_packs": "归档里还没带版本号的转码包: 原地改名, 文件名补上 v00, 文件夹不变. 不移动、不删除任何文件",
       "blocked": "归档位置已有同名的别的文件, 不动"
     },
     "reason": {
@@ -188,6 +190,7 @@
       "identical": "留下 {{path}}",
       "in_pack": "已经在包 {{path}} 里",
       "organize": "移到 {{path}}",
+      "rename": "改名为 {{path}}",
       "occupied": "已有 {{path}}"
     },
     "file": "文件",
@@ -386,6 +389,7 @@
       "organize_unverified": "归档 (未核实)",
       "review": "放到「待审核」",
       "approved": "审核通过后归档",
+      "number_packs": "补版本号",
       "organize": "新建归档文件夹",
       "empty_dir": "变空的文件夹",
       "repack": "重新打包后换包",

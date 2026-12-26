@@ -11,7 +11,7 @@ from ..classify import derive, match_key
 from ..plan import FILM_CATEGORIES
 from ..repack.originals import Cloud115Packing, grouped
 from ..scope import Scope
-from ..versions import SUBTITLE, UNKNOWN_LEVEL, Versions
+from ..versions import SUBTITLE, UNKNOWN_LEVEL, Versions, generation_of
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence
@@ -50,6 +50,10 @@ class CloudCopy:
         return self.version.level if self.version is not None else UNKNOWN_LEVEL
 
     @property
+    def generation(self) -> int:
+        return generation_of(self.files[0].name)
+
+    @property
     def cd(self) -> int | None:
         return self.files[0].cd
 
@@ -59,7 +63,7 @@ class CloudCopy:
 
 
 async def copies_of(repo: Repository, cfg: Cloud115Config, match_key: str) -> list[CloudCopy]:
-    """番号对得上的全部影片文件, 核实过的在前, 级别高的在前, 再按路径."""
+    """番号对得上的全部影片文件, 核实过的在前, 级别高的在前, 同级的转码版本号大的在前, 再按路径."""
     scope, versions = Scope.from_config(cfg), Versions.from_config(cfg)
     rows = [
         row
@@ -94,7 +98,7 @@ async def copies_of(repo: Repository, cfg: Cloud115Config, match_key: str) -> li
                 original=originals.get(first.id),
             )
         )
-    return sorted(copies, key=lambda copy: (not copy.verified, copy.level, copy.files[0].path))
+    return sorted(copies, key=lambda copy: (not copy.verified, copy.level, -copy.generation, copy.files[0].path))
 
 
 async def chosen_copies(repo: Repository, cfg: Cloud115Config, match_key: str, ids: Collection[str]) -> list[CloudCopy]:

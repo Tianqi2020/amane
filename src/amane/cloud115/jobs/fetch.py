@@ -111,6 +111,7 @@ async def _note(
             ],
             "version": first.version.name if first.version is not None else None,
             "transcoded": first.transcoded,
+            "generation": first.generation,
             "verified": all(copy.verified for copy in copies),
         }
     )

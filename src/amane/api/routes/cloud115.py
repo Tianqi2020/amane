@@ -630,12 +630,11 @@ def _plan_items(
         ], len(plan.blocked)
     kind = Cloud115PlanKind(view.value)
     steps = [step for step in [*plan.deletes, *plan.moves] if step.kind is kind]
+    reason = Cloud115PlanReason.RENAME if kind is Cloud115PlanKind.NUMBER_PACKS else Cloud115PlanReason.ORGANIZE
     return [
         _delete_item(step, lookup)
         if isinstance(step, DeleteStep)
-        else Cloud115PlanItem(
-            file=_item(step.file, lookup), reason=Cloud115PlanReason.ORGANIZE, target_path=step.target_path
-        )
+        else Cloud115PlanItem(file=_item(step.file, lookup), reason=reason, target_path=step.target_path)
         for step in steps[offset : offset + limit]
     ], len(steps)
 
