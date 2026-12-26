@@ -389,7 +389,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-original-credit",
-        title="按原创作品的先后与资料站主名改用现艺名",
+        title="按原创作品的先后改用现艺名",
         effective_at=datetime(2026, 12, 26, 17, 48, tzinfo=UTC),
         commit="",
         subject="actor",

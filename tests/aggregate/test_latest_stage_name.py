@@ -463,18 +463,10 @@ def _moved(*makers: str, **extra: list[list[str]]) -> dict[str, list[list[str]]]
 @pytest.mark.parametrize(
     "snapshots",
     [
-        pytest.param(_original(_moved("架空甲", "架空乙", "架空丙"), javstash="架空新"), id="甲: 三家片商改署新名"),
-        pytest.param(_original(_moved("架空甲"), javstash="架空新", javdb="架空新"), id="乙: 多数主名加一部原创"),
+        pytest.param(_original(_moved("架空甲", "架空乙", "架空丙"), javstash="架空新"), id="三家片商改署新名"),
         pytest.param(
-            _original(
-                _moved("架空甲"),
-                current="架空旧",
-                basis=_parallel("架空旧", "架空新"),
-                javstash="架空新",
-                javdb="架空新",
-            )
-            | {"avbase": _original(_moved("架空甲"), basis=_parallel("架空新", "架空旧"))["avbase"]},
-            id="两个名字并用: 让位给乙",
+            _original(_moved("架空甲", "架空乙", "架空丙"), basis=_parallel("架空新", "架空旧"), javstash="架空新"),
+            id="两个名字并用: 让位给它",
         ),
     ],
 )
@@ -498,7 +490,7 @@ _THREE = ("架空甲", "架空乙", "架空丙")
             _original(_moved(*_THREE, 架空別=_works("架空丁", start=2025)), javstash="架空新"), id="有第三个名字"
         ),
         pytest.param(_original(_moved(*_THREE)), id="没有佐证"),
-        pytest.param(_original(_moved("架空甲"), javstash="架空新"), id="来源组数不够"),
+        pytest.param(_original(_moved("架空甲"), javstash="架空新", javdb="架空新"), id="多数主名加一部原创不够"),
         pytest.param(_original({"架空旧": _OLD_WORKS}, javstash="架空新", javdb="架空新"), id="新名只在合集上署过"),
         pytest.param(_original(None, javstash="架空新", javdb="架空新"), id="旧快照没有原创字段"),
         pytest.param(
@@ -527,3 +519,27 @@ def test_taken_name_stays_when_the_old_one_has_no_original_work() -> None:
 
     again = settle_current_name(snapshots, None, "架空新")
     assert again is not None and again.name == "架空新"
+
+
+def _credited_after(main: str) -> dict[str, ActorMetadata]:
+    """新名之后还有认不出是不是原创的作品署着旧名; ``main``: avbase 的主名."""
+    snapshots = _original(_moved(*_THREE), javstash="架空新")
+    dated = {"架空旧": "2025-06-01", "架空新": "2024-03-01"}
+    avbase = snapshots["avbase"].model_copy(
+        update={"name": main, "aliases": ["架空旧", "架空新"], "credited_names": dated}
+    )
+    return {**snapshots, "avbase": avbase}
+
+
+@pytest.mark.parametrize(("main", "expected"), [("架空旧", "架空旧"), ("架空新", "架空新")])
+def test_later_unsettled_work_under_the_old_name_needs_the_main_name(main: str, expected: str) -> None:
+    decided = settle_current_name(_credited_after(main), None, "架空旧")
+    assert (decided.name if decided is not None else "架空旧") == expected
+
+
+def test_a_name_both_updated_sites_agree_on_is_not_held_back() -> None:
+    """已按原创改到的名字不挡住下一次改名: minnano 与 avbase 又一致写着更新的名字."""
+    snapshots = _original(_moved(*_THREE), javstash="架空新", minnano="架空再")
+    avbase = snapshots["avbase"].model_copy(update={"name": "架空再", "aliases": ["架空旧", "架空新"]})
+    decided = settle_current_name({**snapshots, "avbase": avbase}, None, "架空新")
+    assert decided is not None and decided.name == "架空再"

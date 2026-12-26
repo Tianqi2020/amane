@@ -8,12 +8,12 @@
    (素人企划给职业演员起的化名, avbase 也归到本人名下). 别站都只把它记作别名, 而至少 ``MIN_MAIN_NAME_GROUPS`` 个来源组的主名
    一致写着另一个名字时也不采用 (``_settled_elsewhere``): 那是她的一个化名, 不是改名.
 2. 看原创作品的先后 (``_reassigned``; 快照的 ``original_credits``, 旧快照没有时不走): 更晚的署名多半是合集 / 再版署的旧名, 只有原创作品说明得了方向.
-   以展示名 D 最后一部原创为界, 之后的非素人原创只署着一个别的名字 N (或一部都没有而库里影片最近署的是 N), N 不是通用名 / 厂牌化名 / 带年份的写法,
-   别的来源组的页面记着它, 并且满足其一: (甲) 界线之后署 N 的原创来自至少 ``MIN_NEW_NAME_MAKERS`` 家片商; (乙) 拿 N 当主名的来源组至少
-   ``MIN_NEWER_MAIN_GROUPS`` 个且多于拿 D 的, 界线之后有 N 的原创, 或库里影片最近署 N 且晚于 D 与界线.
-   minnano 与 avbase 的主名 (有现名取现名) 都还是 D 时甲乙都不改: 这两站改名后会更新主名, 别的站常停在旧名, 多数站写 N 往往说明 N 是旧名.
-   甲乙都还要求 D 与 N 在同一张已收的页面上出现过 (主名、现名、别名或 avbase 作品表署名): 否则可能是认错了人, 不能靠它改名. 素人番号 / 素人片商的作品不算 (D 的界线按全部原创).
-   排在第 1 条之后: 第 1 条没采用的、第 4 条「展示名是并用名字之一」的都让位给它. 展示名已经是按它改到的名字时停住.
+   以展示名 D 最后一部原创为界, 之后的非素人原创只署着一个别的名字 N, 来自至少 ``MIN_NEW_NAME_MAKERS`` 家片商 (一两家可能是厂牌给的化名,
+   或两个名字并用), N 不是通用名 / 厂牌化名 / 带年份的写法, 别的来源组的页面也记着它, 就用 N. 素人番号 / 素人片商的作品不算 (D 的界线按全部原创).
+   不改的情形: minnano 与 avbase 的主名 (有现名取现名) 都还是 D (这两站改名后会更新主名, 别的站常停在旧名); D 与 N 没在同一张已收的页面上
+   出现过 (主名、现名、别名或 avbase 作品表署名), 可能是认错了人; 比 N 更晚还有认不出是不是原创的作品署着 D, 而 avbase 的主名不是 N.
+   别站主名的多少不作依据: 刚改名时多数站写的是旧名.
+   排在第 1 条之后: 第 1 条没采用的、第 4 条「展示名是并用名字之一」的都让位给它. 展示名已经是按它改到的名字时停住 (那两站一致写着另一个名字时除外).
 3. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没通过第 1 条的核对时: minnano 与 avbase 的主名是同一写法就用它.
    avbase 快照没看过作品 (旧格式, 没有 ``current_name_basis``) 时不走这条: 主名可能早已改过, 不能用旧快照把已经按作品定下的名字改回去
    (这样的存量由 ``handlers/actor_site_backfill.py::queue_avbase_credit_backfill`` 排 avbase 重刮补齐, 补齐后再按本规则定名).
@@ -48,7 +48,6 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
 
 import structlog
 
@@ -84,13 +83,7 @@ MIN_MAIN_NAME_GROUPS = 2
 """这么多个来源组 (不含 avbase 一组) 的主名一致, 才足以否定 avbase 的署名."""
 
 MIN_NEW_NAME_MAKERS = 3
-"""第 2 条甲: 界线之后署新名的原创来自这么多家片商, 才算改名 (一两家可能是厂牌给的化名)."""
-
-MIN_NEWER_MAIN_GROUPS = 2
-"""第 2 条乙: 拿新名当主名的来源组至少这么多个."""
-
-NOT_CORROBORATING_SITES = frozenset({str(SiteName.AV_LEAGUE), str(SiteName.GFRIENDS)})
-"""第 2 条数主名时不计: av_league 每个艺名各立一页, gfriends 按名字找图, 旧名新名都「有」."""
+"""第 2 条: 界线之后署新名的原创来自这么多家片商, 才算改名 (一两家可能是厂牌给的化名)."""
 
 AMATEUR_MAKER_WORDS = (
     "素人",
@@ -177,7 +170,7 @@ def decide_current_name(
             denied = avbase.current_name
         elif denied:  # 厂牌化名: avbase 没给现名, 照样看别站是否一致写着另一个主名 (第 7 条)
             settled = _settled_elsewhere(avbase, denied, snapshots, sougouwiki, fill_only)
-        if (moved := _reassigned(avbase, snapshots, sougouwiki, display, credits, fill_only)) is not None:
+        if (moved := _reassigned(avbase, snapshots, sougouwiki, display)) is not None:
             return moved
         minnano = snapshots.get(str(SiteName.MINNANO))
         if (
@@ -228,93 +221,70 @@ def _reading_key(name: str) -> str:
 
 
 def _reassigned(
-    avbase: ActorMetadata,
-    snapshots: Mapping[str, ActorMetadata],
-    sougouwiki: ActorMetadata | None,
-    display: str,
-    credits: Sequence[NameCredit],
-    fill_only: Collection[str],
+    avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None, display: str
 ) -> CurrentName | None:
     """第 2 条. 展示名就是按它改到的名字时返回展示名本身 (停住, 不被后面的条改回去)."""
     if not avbase.original_credits or not display:
         return None
-    if (moved := _moved_from(avbase, snapshots, sougouwiki, display, credits, fill_only)) is not None:
+    if (moved := _moved_from(avbase, snapshots, sougouwiki, display)) is not None:
         return moved
     shown = _reading_key(display)
+    if _updated_main_name(avbase, snapshots) not in (None, shown):
+        return None  # 改名后会更新主名的两站一致写着另一个名字: 可能又改了名, 交给第 3 条
     # 改过来的旧名可能一部原创都没有 (只在合集上署过、或只有资料站写着): 页面上出现过的名字都拿来核对
     pages = (_main_name(meta) for _, meta in _other_pages(snapshots, sougouwiki))
     for other in dict.fromkeys([*avbase.original_credits, *avbase.credited_names, *avbase.aliases, *pages]):
         if not other or _reading_key(other) == shown:
             continue
-        back = _moved_from(avbase, snapshots, sougouwiki, other, credits, fill_only)
+        back = _moved_from(avbase, snapshots, sougouwiki, other)
         if back is not None and _reading_key(back.name) == shown:
             return CurrentName(display, back.basis)
     return None
 
 
-def _moved_from(
-    avbase: ActorMetadata,
-    snapshots: Mapping[str, ActorMetadata],
-    sougouwiki: ActorMetadata | None,
-    old: str,
-    credits: Sequence[NameCredit],
-    fill_only: Collection[str],
-) -> CurrentName | None:
-    """第 2 条: 署着 ``old`` 的人按原创作品与资料站是不是已改用另一个名字."""
+def _updated_main_name(avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata]) -> str | None:
+    """minnano 与 avbase 一致的主名 (比对键); 不一致或缺一站时 ``None``."""
     minnano = snapshots.get(str(SiteName.MINNANO))
-    if minnano is not None and _reading_key(_main_name(minnano)) == _reading_key(_main_name(avbase)) == _reading_key(
-        old
-    ):
-        return None  # 改名后会更新主名的两站都还写着它
+    key = _reading_key(_main_name(avbase))
+    return key if key and minnano is not None and _reading_key(_main_name(minnano)) == key else None
+
+
+def _moved_from(
+    avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None, old: str
+) -> CurrentName | None:
+    """第 2 条: 署着 ``old`` 的人按原创作品是不是已改用另一个名字."""
+    shown = _reading_key(old)
+    if _updated_main_name(avbase, snapshots) == shown:
+        return None
     works: defaultdict[str, list[tuple[str, str, str, str]]] = defaultdict(list)  # 名字 -> (日期, 片商, 番号, 写法)
     for credited, listed in avbase.original_credits.items():
         works[_reading_key(credited)].extend((day, maker, number, credited) for day, maker, number in listed)
-    shown = _reading_key(old)
     cut = max((w[0] for w in works.get(shown, ())), default="")
     newer = {
         key: found
         for key, listed in works.items()
         if key != shown and (found := [w for w in listed if w[0] > cut and not _is_amateur_work(w[1], w[2])])
     }
-    if len(newer) > 1:
+    if len(newer) != 1:
         return None
-    if newer:
-        ((key, after),) = newer.items()
-        name = max(after)[3]
-    else:
-        newest = max((f for f in credits if f.name), key=lambda f: f.release, default=None)
-        if newest is None or _reading_key(newest.name or "") == shown:
-            return None
-        key, name, after = _reading_key(newest.name or ""), newest.name or "", []
+    ((key, after),) = newer.items()
+    last, _, _, name = max(after)
+    makers = {w[1] for w in after if w[1]}
+    unsettled = max((day for n, day in avbase.credited_names.items() if _reading_key(n) == shown), default="")
     if (
-        is_generic_name(name)
+        len(makers) < MIN_NEW_NAME_MAKERS
+        or is_generic_name(name)
         or year_marked_base(name)
         or match_key(name) == match_key(label_alias(avbase.current_name_basis))
-        or _vouching_site(name, snapshots, sougouwiki) is None
+        or (unsettled > last and _reading_key(_main_name(avbase)) != key)
+        or (site := _vouching_site(name, snapshots, sougouwiki)) is None
         or not _listed_together(old, name, avbase, snapshots, sougouwiki)
     ):
         return None
-    excluded = {*fill_only, *NOT_CORROBORATING_SITES}
-    mains = _main_names(snapshots, sougouwiki, excluded)
-    backers = mains.get(match_key(name), set())
-    makers = {w[1] for w in after if w[1]}
-    majority = len(backers) >= MIN_NEWER_MAIN_GROUPS and len(backers) > len(mains.get(match_key(old), ()))
-    if len(makers) < MIN_NEW_NAME_MAKERS and not (majority and (after or _credited_later(credits, key, shown, cut))):
-        return None
-    sites = [
-        site
-        for site, meta in _other_pages(snapshots, sougouwiki)
-        if site not in excluded and match_key(_main_name(meta)) == match_key(name)
-    ]
-    days = sorted(w[0] for w in after)
-    seen = (
-        f"{len(after)} 部原创署「{name}」({days[0]} 至 {days[-1]}), {len(makers)} 家片商"
-        if after
-        else f"库里影片最近署「{name}」"
-    )
     return CurrentName(
         name,
-        f"avbase「{old}」最后一部原创 ({cut or '无'}) 之后 {seen}; 主名是它的站: {'、'.join(sites) or '无'}",
+        f"avbase「{old}」最后一部原创 ({cut or '无'}) 之后 {len(after)} 部原创署「{name}」"
+        f"({min(after)[0]} 至 {last}), {len(makers)} 家片商, {site} 也记着这个名字",
     )
 
 
@@ -335,22 +305,6 @@ def _listed_together(
 
 def _is_amateur_work(maker: str, number: str) -> bool:
     return is_amateur_label(number) or any(word in maker.upper() for word in AMATEUR_MAKER_WORDS)
-
-
-def _credited_later(credits: Sequence[NameCredit], new: str, old: str, cut: str) -> bool:
-    """库里影片署名最近的一部是 ``new``, 且晚于 ``old`` 的最近一部 (``old`` 没署过的证明不了) 与 ``cut`` (``old`` 最后一部原创的日期)."""
-    last: dict[str, date] = {}
-    for film in credits:
-        if film.name:
-            key = _reading_key(film.name)
-            last[key] = max(last.get(key, film.release), film.release)
-    return (
-        new in last
-        and old in last
-        and last[new] > last[old]
-        and last[new] == max(last.values())
-        and last[new].isoformat() > cut
-    )
 
 
 def _is_outdated(
