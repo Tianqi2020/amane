@@ -7,6 +7,7 @@
 
 import asyncio
 import json
+import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -14,6 +15,7 @@ from datetime import UTC, datetime
 from functools import cache
 from graphlib import CycleError, TopologicalSorter
 from itertools import batched, groupby
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import DateTime, text
@@ -170,6 +172,8 @@ class _Restorer:
         self.stopped_tasks = 0
         self.unmoved: dict[str, str] | None = None
         """文件进过回收目录的记录: 没搬回原位的 ``原路径 -> 原因``; 别的记录为 None."""
+        self.gone: list[Path] = []
+        """回收目录里已经没有、这次不是从那里搬回来的原路径: 原位的东西不一定还是原来那个."""
 
     def remap(self, table: str, row: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
         """把指向别表的列换成现在的编号; 第二项是指向的对象没放回来的列."""
@@ -405,7 +409,11 @@ class _Restorer:
                 value = self.done[key]
                 self.ids[(table, before["id"])] = value[0] if isinstance(value, list) else value
             return
-        if table == "media_files" and self.unmoved is not None and (why := why_absent(before["path"], self.unmoved)):
+        if (
+            table == "media_files"
+            and self.unmoved is not None
+            and (why := why_absent(before["path"], self.unmoved) or self.replaced(before))
+        ):
             self.miss(table, before, why)
             return
         if table in _LINK_FK:
@@ -416,7 +424,39 @@ class _Restorer:
         if table == "actor_aliases" and self.stale(before["actor_id"]):
             self.skip(table, before.get("id"), "name", f"别名「{before.get('name')}」: 之后改过别名, 保留现在的")
             return
+        if await self.still_there(table, before):
+            return
         await self.insert(entry)
+
+    def replaced(self, row: Mapping[str, Any]) -> str | None:
+        """原位是不是另一个文件: 只看回收目录里已经没有原件的, 比大小."""
+        path = Path(row["path"])
+        size = row.get("size")
+        if size is None or not any(path == gone or gone in path.parents for gone in self.gone):
+            return None
+        try:
+            actual = path.stat().st_size
+        except OSError:
+            return None
+        if actual == size:
+            return None
+        return "回收目录里的原文件已经不在了, 原位是另一个文件 (大小不同), 记录没有放回"
+
+    async def still_there(self, table: str, row: Mapping[str, Any]) -> bool:
+        """编号和入库时间都相同的行还在: 就是它 (删除那一步没提交就断了), 当作已经在, 不算冲突也不再写一份.
+
+        按路径认领的表 (``_ADOPT``) 另有接回绑定的规则, 整组重写的子表 (``_REWRITTEN``) 编号没有意义."""
+        if table in _ADOPT or table in _REWRITTEN or table not in SQLModel.metadata.tables:
+            return False
+        ident, created = row.get("id"), row.get("created_at")
+        if created is None or not has_rowid_id(table) or not isinstance(ident, int) or ident < 0:
+            return False
+        current = await find_row(self.session, table, {"id": ident})
+        if current is None or not _same(current.get("created_at"), created):
+            return False
+        self.ids[(table, ident)] = ident
+        self.done[_done_key(table, row)] = self.identity(table, current)
+        return True
 
     def stale(self, actor: Any) -> bool:
         return self.ids.get(("actors", actor), actor) in self.stale_aliases
@@ -934,6 +974,7 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
             held = time.monotonic()
 
         if moved := payload.get("moved"):  # 先把文件搬回来, 文件真的在了才放回库行
+            restorer.gone = [Path(original) for original, stored in moved if not os.path.lexists(stored)]
             restorer.unmoved = await asyncio.to_thread(move_back, moved)
             result.missing += [{"table": "files", "id": p, "reason": r} for p, r in restorer.unmoved.items()]
         for saved in body.get("parents", []):

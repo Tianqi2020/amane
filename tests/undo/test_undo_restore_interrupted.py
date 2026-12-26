@@ -349,3 +349,55 @@ async def test_discard_keeps_files_it_cannot_move(tmp_path, repo: Repository, mo
         raw_archive.set_archive_dir(None)
         await lineage.close()
         await sources.close()
+
+
+async def test_rows_that_were_never_deleted_count_as_already_there(repo: Repository) -> None:
+    """断电正好落在「留档已写、事务没提交」之间: 编号和入库时间都相同的行还在, 不算冲突, 评论也不写第二份."""
+    film = await repo.upsert_metadata("TST-001", actors=["甲"])
+    await repo.create_comment(film.id or 0, "一直在的")
+    await repo.create_comment(film.id or 0, "真删了的")
+    await repo.delete_comment(2)
+    record = (await _records(repo))[0]
+    async with repo._session() as session:
+        directory = undo_dir(session)
+    body = read_archive(directory, record.file)
+    for table in ("metadata", "actors", "comments"):
+        columns = [c.name for c in SQLModel.metadata.tables[table].columns]
+        pairs = ", ".join(f"'{c}', \"{c}\"" for c in columns)
+        [(row,)] = await _sql(repo, f'select json_object({pairs}) from "{table}" order by id limit 1')
+        body["entries"].append({"t": table, "before": json.loads(row), "after": None, "root": False})
+    write_archive(directory, record.file, body)
+
+    result = await _restore(repo, record)
+
+    assert not result.missing
+    assert sorted(await _sql(repo, "select body from comments")) == [("一直在的",), ("真删了的",)]
+    assert await _sql(repo, "select count(*) from metadata") == [(1,)]
+    assert await _sql(repo, "select count(*) from metadata_actors") == [(1,)]
+
+
+@pytest.mark.parametrize("new_size", [3, 4], ids=["另一个文件", "同一个大小"])
+async def test_a_different_file_at_the_old_place_is_not_reported_restored(
+    repo: Repository, tmp_path, new_size: int
+) -> None:
+    library = await repo.create_library(name="库", path=str(tmp_path))
+    video = tmp_path / "a.mp4"
+    async with repo._session() as session:
+        media = MediaFile(path=str(video), path_key=str(video), library_id=library.id or 0, size=4)
+        session.add(media)
+        await session.commit()
+        await session.refresh(media)
+    stored = tmp_path / "recycle" / "a.mp4"  # 回收目录里的已经被清掉
+    await repo.delete_media_file(media.id or 0, moved=[(video, stored)])
+    video.write_bytes(b"x" * new_size)
+    record = (await _records(repo))[0]
+
+    result = await _restore(repo, record)
+
+    restored = await _sql(repo, "select count(*) from media_files")
+    again = await _records(repo)
+    if new_size == 4:
+        assert not result.missing and restored == [(1,)]
+    else:
+        assert restored == [(0,)] and "另一个文件" in result.missing[0]["reason"]
+        assert next(r for r in again if r.id == record.id).restored_at is None

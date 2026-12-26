@@ -442,3 +442,46 @@ async def test_discard_mark_patch_updates_only_the_discarded_basis(
     assert {k for k in new if new[k] != old[k]} == {"discarded"}
     discarded_meta = meta.model_copy(update={"discarded_at": datetime.now(UTC)})
     assert (await classify(after, discarded_meta, options)).status == "current"
+
+
+@pytest.mark.parametrize(
+    ("kind", "before", "after"),
+    [
+        ("tag", {"tags": ["甲", "乙", "丙"]}, {"tags": ["甲", "丙"]}),
+        ("tag", {"tags": ["甲", "乙", "丙", "丁"]}, {"tags": ["甲", "丙"]}),
+        ("studio", {"studio": "乙"}, {"studio": None}),
+    ],
+    ids=["删一个", "删两个", "片商"],
+)
+@pytest.mark.asyncio
+async def test_delete_patch_on_a_current_nfo_stays_current(
+    repo: Repository, store: OutputsStore, tmp_path: Path, kind: str, before: dict, after: dict
+) -> None:
+    """删分类后 NFO 里已经删掉了, 不该再标「需要重写」."""
+    from amane.db.models import FacetKind
+    from amane.db.repo_types import FacetRename
+    from amane.handlers.nfo_field_sync import _basis_patch
+    from amane.library import fsops
+
+    meta = await repo.upsert_metadata(number="R-3", **before)
+    options = NfoConfig()
+    basis = out.OutputBasis(
+        judgment_id=None,
+        values_digest="d",
+        fields=basis_field_hashes(meta, options=options),
+        sources_digest=None,
+        settings=render_settings_fingerprint(options),
+    )
+    root = tmp_path / "lib"
+    root.mkdir()
+    nfo = root / "R-3.nfo"
+    with output_owner(metadata_id=meta.id, number="R-3", basis=basis):
+        fsops.create(nfo, lambda: nfo.write_text("v1"), library_root=root)
+    deleted = ["乙", "丁"] if "丁" in str(before) else ["乙"]
+    meta.tags = list(after.get("tags") or [])
+    meta.studio = after.get("studio")
+    patch = _basis_patch(meta, [FacetRename(kind=FacetKind(kind), old=n, new="") for n in deleted], {}, options)
+    with output_owner(metadata_id=meta.id, basis_patch=patch):
+        fsops.create(nfo, lambda: nfo.write_text("v2"), library_root=root)
+    row = store.current_row(out.output_key(nfo))
+    assert row is not None and (await classify(row, meta, options)).status == "current"

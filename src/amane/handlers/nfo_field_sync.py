@@ -37,13 +37,15 @@ logger = structlog.get_logger()
 
 def _basis_patch(
     metadata: Metadata, renames: Sequence[FacetRename], genders: Mapping[str, ActorGender], options: NfoConfig
-) -> dict[str, tuple[str | None, str]]:
+) -> dict[str, tuple[str | tuple[str, ...], str]]:
     """分类改名补丁的依据更新: 字段 -> (改前哈希, 改后哈希). 改前取值 = 现在的取值把改名倒回去 (新名换回旧名, 去掉随新名带出的其余名字);
-    上一行记的哈希不等于改前哈希 (补丁前就已过期, 或多个旧名合并成一个新名无法倒推) 时不更新, 该字段仍按过期算."""
+    上一行记的哈希不等于改前哈希 (补丁前就已过期, 或多个旧名合并成一个新名无法倒推) 时不更新, 该字段仍按过期算.
+    删掉的名字 (新名为空) 原来排在哪认不出, 改前哈希给出它插在每个位置的几种, 对上任一种都算."""
     after = basis_field_values(metadata, actor_genders=genders, options=options)
-    out: dict[str, tuple[str | None, str]] = {}
+    out: dict[str, tuple[str | tuple[str, ...], str]] = {}
     for name in {_BASIS_FIELD[r.kind] for r in renames if r.kind in _BASIS_FIELD}:
         current = after[name]
+        deleted = [r.old for r in renames if _BASIS_FIELD.get(r.kind) == name and r.old and not r.new]
         if isinstance(current, list):
             undone = list(current)
             for r in renames:
@@ -56,8 +58,31 @@ def _basis_patch(
             for r in renames:
                 if _BASIS_FIELD.get(r.kind) == name and undone == r.new:
                     undone = r.old or None
-        out[name] = (hash_value(undone), hash_value(current))
+        if not deleted:
+            before: str | tuple[str, ...] = hash_value(undone)
+        elif isinstance(undone, list):
+            before = tuple(hash_value(value) for value in _with_deleted(undone, deleted))
+        else:
+            earlier = [undone, *deleted] if undone is None else [undone]
+            before = tuple(hash_value(value) for value in earlier)
+        out[name] = (before, hash_value(current))
     return out
+
+
+_MAX_CANDIDATES = 2000
+
+
+def _with_deleted(names: list, deleted: Sequence[str]) -> list[list]:
+    """``names`` 里插回删掉的名字的各种可能 (这部片本来没有某个名字也算一种). 删掉的在新旧名单里相对次序不变,
+    所以任一种对得上, 补丁删掉它之后都正好是现在的名单. 种类过多时不再展开 (只会多标过期)."""
+    found = {tuple(names): None}
+    for name in dict.fromkeys(deleted):
+        for base in list(found):
+            if name in base or len(found) >= _MAX_CANDIDATES:
+                continue
+            for at in range(len(base) + 1):
+                found[(*base[:at], name, *base[at:])] = None
+    return [list(value) for value in found]
 
 
 _BASIS_FIELD: dict[FacetKind, str] = {
