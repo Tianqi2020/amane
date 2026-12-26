@@ -271,6 +271,14 @@ def rejection_reason(
     return reason
 
 
+def _rejected_detail(result: str, source: str, target: Language, field: MetadataField) -> str | None:
+    """(fork) 译后检查里「必须重译」的各条具体是什么 (多出来的年份、日期等), 写进日志供查是真写错还是误拦."""
+    if field is not MetadataField.PLOT:
+        return None
+    found = [f"{i.code}: {i.detail}"[:80] for i in check_translation(result, source, target) if i.blocking]
+    return "; ".join(found[:5]) or None
+
+
 SEGMENTED_STRATEGY = "segmented"
 """(fork) 第三种问法的标识: 原文按句子分段, 各段用极简提示词分别译再拼起来."""
 
@@ -741,7 +749,14 @@ class LLMTranslator:
                     logger.info("translation recovered by retry", field=str(field), strategy=retry_tag)
                 break
         if invalid is not None:
-            logger.warning("translation still invalid, dropped", field=str(field), reason=invalid, strategy=retry_tag)
+            detail = _rejected_detail(result, text, target, field)
+            logger.warning(
+                "translation still invalid, dropped",
+                field=str(field),
+                reason=invalid,
+                strategy=retry_tag,
+                detail=detail,
+            )
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
         if is_garbled(result):

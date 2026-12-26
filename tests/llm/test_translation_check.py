@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 
 from amane.enums import Language, MetadataField
 from amane.llm.segments import split_segments
@@ -134,8 +135,11 @@ async def test_queued_retry_starts_with_a_later_method() -> None:
 @pytest.mark.asyncio
 async def test_invented_age_is_never_adopted() -> None:
     model, users = _model(lambda user, count: GOOD.replace("25岁", "65岁"))
-    assert await LLMTranslator(model, rate_limit=1000).translate(SOURCE, ZH, MetadataField.PLOT) is None
+    with capture_logs() as logs:
+        assert await LLMTranslator(model, rate_limit=1000).translate(SOURCE, ZH, MetadataField.PLOT) is None
     assert len(users) == 2
+    (dropped,) = [entry for entry in logs if entry["event"] == "translation still invalid, dropped"]
+    assert "65" in dropped["detail"], "日志要写出多出来的是哪个数字"
 
 
 _BIO = "春陽 モカ（はるひ モカ、2002年5月27日 - ）は、日本のAV女優。"
