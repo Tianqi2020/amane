@@ -190,7 +190,14 @@ from ..media.dmm_dvd_cover import (
     trace_note,
     unverified_cids,
 )
-from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers, is_duga  # (fork) DUGA 大封面
+from ..media.duga_cover import (  # (fork) DUGA / 版次官网大封面
+    COMPARE_NOTES,
+    DUGA_SOURCE,
+    RETRY_NOTES,
+    USED_NOTE,
+    duga_covers,
+    is_duga,
+)
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import (
@@ -1487,6 +1494,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                                 poster_tolerance=images_hot.scraping.poster_ratio_tolerance,
                             ),
                             duga_covers=result.metadata.duga_covers,  # (fork)
+                            edition_covers=result.metadata.edition_covers,
+                            edition_posters=result.metadata.edition_posters,
                         )
 
                 materialized = await materialize(materialize_thumbs)
@@ -1584,9 +1593,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 poster_out = materialized.poster_urls
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls
-                compared = [n for n in materialized.ratio_notes.get("thumb_urls", ()) if n.startswith("duga_cover:")]
-                if compared and not any(note.startswith(RETRY_NOTE) for note in compared):
-                    covers_checked = covers_input  # (fork) 原封面或 DUGA 图一时没下到的不算比过, 之后再试
+                compared = [n for n in materialized.ratio_notes.get("thumb_urls", ()) if n.startswith(COMPARE_NOTES)]
+                if compared and not any(note.startswith(RETRY_NOTES) for note in compared):
+                    covers_checked = covers_input  # (fork) 原封面或候选大图一时没下到的不算比过, 之后再试
                 elif (
                     not compared
                     and thumb_out[:1] == result.metadata.thumb_urls[:1]

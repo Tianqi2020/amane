@@ -3617,11 +3617,46 @@ def _without_disputed(values: dict[str, Any], state: ExecutionState) -> dict[str
     return kept or values
 
 
+EDITION_COVER_SITES: frozenset[str] = STUDIO_OFFICIAL_SITES - {SiteName.MGSTAGE}
+"""(fork) 版次封面认的片商官网: MGStage 是商店 (声明成官方页面只为演员生日分档), 它的图不算."""
+
+
+def _collect_edition_covers(graph: FetchGraph, state: ExecutionState) -> None:
+    """(fork) 只因版次与文件不同而降级的片商官网快照的封面与海报: 多是同一张封套的更大扫描, 交给物化比对后决定用不用.
+
+    身份上有问题的快照 (排除 / held 由 ``usable`` 挡掉, 另一件商品、存疑、图片禁用在这里挡) 与另一版重制的不收; 已在封面候选里的不重复收.
+    """
+    result = state.result
+    result.edition_covers, result.edition_posters = [], {}
+    if state.edition is None:
+        return
+    other = {*state.demoted, *state.image_barred, *_foreign_remaster_keys(state)}
+    disputed = _disputed_site_names(state)
+    fetched = state.usable
+    for node in graph.field_chains[MetadataField.THUMB_URLS]:
+        key = node.cache_key
+        site = key.split(":", 1)[0]
+        if key not in state.edition.demoted or key in other or site in disputed or site not in EDITION_COVER_SITES:
+            continue
+        data = fetched.get(key)
+        if data is None:
+            continue
+        for url in data.thumb_urls:
+            if not url or url in result.thumb_urls or url in result.edition_covers:
+                continue
+            result.edition_covers.append(url)
+            result.item_sources.setdefault("thumb_urls", {})[url] = key
+            if poster := next((item for item in data.poster_urls if item), None):
+                result.edition_posters[url] = poster
+                result.item_sources.setdefault("poster_urls", {}).setdefault(poster, key)
+
+
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
     _refresh_editions(state)
     fetched = state.usable
     _assemble_url_fields(graph, fetched, state.result, demoted=state.demoted_keys, barred=state.image_barred)
+    _collect_edition_covers(graph, state)  # (fork)
     _resolve_release_dates(graph, state)
 
     extrafanart: dict[str, list[str]] = {}

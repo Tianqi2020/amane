@@ -1,4 +1,5 @@
 """(fork) DUGA 的大封面: 现用的封面有同一张更大的 DUGA 图时换成它 (用户 2026-12-24 定), 来源单独标成 ``duga``, 不混进 DMM.
+同一套比对与换图规则也用于版次与文件不同的片商官网封面 (``AggregatedMetadata.edition_covers``), 留痕前缀 ``edition_cover``.
 
 DUGA 的封面多为 1000 x 672, 不少片的 DMM 封面只有 800 x 538. 地址就在 avbase 的快照里 (一个作品列出各店商品),
 没有快照的由合集识别的补查顺路取到 (``compilation/covers.py``), 不用登录 DUGA.
@@ -41,8 +42,19 @@ DIFFERENT_PICTURE_NOTE = "duga_cover:rejected:different_picture"
 RETRY_NOTE = "duga_cover:retry"
 """留痕前缀: 一时没下到 (不是上游答复的「没有」), 这次不算比过."""
 
+EDITION_NOTE = "edition_cover"
+"""版次官网封面的留痕前缀 (DUGA 的是 ``duga_cover``)."""
+
+COMPARE_NOTES = ("duga_cover:", f"{EDITION_NOTE}:")
+"""比对过候选封面的留痕前缀."""
+
+RETRY_NOTES = (RETRY_NOTE, f"{EDITION_NOTE}:retry")
+
 MIN_GAIN = 1.1
 """宽和高都至少是现用封面的这么多倍才值得换."""
+
+_SHRINK_OVER, _SHRINK_TO = 1200, 1000
+"""较大那张宽过 ``_SHRINK_OVER`` 时先缩到 ``_SHRINK_TO`` 宽: 对齐用的仿射变换不抗锯齿, 大图直接缩下来混叠会被当成改过字."""
 
 COMPARE_VERSION = 2
 """比对规则的版本, 算进比对记录的摘要 (``lineage/image_drift.covers_digest``). 改了判断就加一, 存量会重比."""
@@ -325,6 +337,9 @@ def compare_covers(a: Path, b: Path) -> CoverComparison | None:
         with Image.open(a) as one, Image.open(b) as two:
             small = one.convert("YCbCr").resize(_SIZE, Image.Resampling.LANCZOS)
             large = two.convert("YCbCr")
+        if large.width > _SHRINK_OVER:
+            height = round(large.height * _SHRINK_TO / large.width)
+            large = large.resize((_SHRINK_TO, height), Image.Resampling.LANCZOS)
     except Exception as error:
         logger.warning("cover not readable for comparison", current=str(a), candidate=str(b), error=str(error))
         return None
@@ -332,15 +347,24 @@ def compare_covers(a: Path, b: Path) -> CoverComparison | None:
 
 
 @dataclass(frozen=True)
-class DugaPick:
-    """换上的 DUGA 封面."""
+class CoverPick:
+    """换上的更大封面."""
 
     url: str
     local: Path
     size: tuple[int, int]
 
 
-async def larger_duga_cover(
+def same_shape(size: tuple[int, int], reference: tuple[int, int]) -> bool:
+    """宽高比相近 (不是拉伸或裁过的)."""
+    return abs(size[0] * reference[1] / (size[1] * reference[0]) - 1) <= _MAX_RATIO_DIFF
+
+
+def clearly_larger(size: tuple[int, int], reference: tuple[int, int]) -> bool:
+    return size[0] >= reference[0] * MIN_GAIN and size[1] >= reference[1] * MIN_GAIN
+
+
+async def larger_cover(
     urls: Iterable[str],
     current: tuple[str, Path, tuple[int, int]],
     store: ResourceStore,
@@ -348,41 +372,46 @@ async def larger_duga_cover(
     *,
     recheck_hours: float | None = None,
     size_policy: SizePolicy | None = None,
-) -> tuple[DugaPick | None, list[str]]:
-    """``current`` (地址, 本地文件, 原始尺寸) 是照常挑出的封面; 返回同一张更大的 DUGA 图 (没有为 ``None``) 与留痕."""
+    note: str = "duga_cover",
+) -> tuple[CoverPick | None, list[str]]:
+    """``current`` (地址, 本地文件, 原始尺寸) 是现在的封面; 返回 ``urls`` 里第一张同一画面且更大的 (没有为 ``None``) 与留痕 (前缀 ``note``).
+
+    DUGA 那一轮 (``note`` 缺省) 现用的已是 DUGA 图时不比."""
     current_url, current_local, (width, height) = current
     notes: list[str] = []
-    if is_duga(current_url):
+    if note == "duga_cover" and is_duga(current_url):
         return None, notes
     for url in urls:
+        if url == current_url:
+            continue
         verdicts: list[str] = []
         local = await store.acquire(
             url, client, recheck_hours=recheck_hours, kind="cover", size_policy=size_policy, verdict_out=verdicts
         )
         size = await asyncio.to_thread(probe_oriented_size, local) if local is not None else None
         if local is None or size is None:
-            state = RETRY_NOTE if VERDICT_TRANSIENT in verdicts else "duga_cover:rejected:unavailable"
+            state = f"{note}:retry" if VERDICT_TRANSIENT in verdicts else f"{note}:rejected:unavailable"
             notes.append(f"{state}:{short_hash(url)}")
             continue
         text = f"{size[0]}x{size[1]}:vs:{width}x{height}:{short_hash(url)}"
-        if size[0] < width * MIN_GAIN or size[1] < height * MIN_GAIN:
-            notes.append(f"duga_cover:rejected:not_larger:{text}")
+        if not clearly_larger(size, (width, height)):
+            notes.append(f"{note}:rejected:not_larger:{text}")
             continue
-        if abs(size[0] * height / (size[1] * width) - 1) > _MAX_RATIO_DIFF:
-            notes.append(f"duga_cover:rejected:different_shape:{text}")
+        if not same_shape(size, (width, height)):
+            notes.append(f"{note}:rejected:different_shape:{text}")
             continue
         result = await asyncio.to_thread(compare_covers, current_local, local)
         if result is None or not result.same:
-            notes.append(f"{DIFFERENT_PICTURE_NOTE}:{text}")
+            notes.append(f"{note}:rejected:different_picture:{text}")
             logger.info(
-                "duga cover differs from the current one",
+                "larger cover differs from the current one",
                 url=url,
                 current=current_url,
                 diff=result.diff if result else None,
                 rewritten_windows=result.rewritten if result else None,
             )
             continue
-        notes.append(f"{USED_NOTE}:{text}")
-        logger.info("larger duga cover used", url=url, over=current_url, size=size, over_size=(width, height))
-        return DugaPick(url, local, size), notes
+        notes.append(f"{note}:used:{text}")
+        logger.info("larger cover used", url=url, over=current_url, size=size, over_size=(width, height), kind=note)
+        return CoverPick(url, local, size), notes
     return None, notes

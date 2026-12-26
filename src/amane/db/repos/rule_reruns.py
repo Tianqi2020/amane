@@ -154,6 +154,26 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if meta.id not in held:
                     yield meta
 
+    async def iter_live_raws(self) -> AsyncIterator[tuple[int, list[str], dict]]:
+        """没弃置的影片 (id, 标签, raw), 按 id 分批读."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.tags), col(Metadata.raw))
+                        .where(col(Metadata.id) > last, col(Metadata.discarded_at).is_(None))
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, tags, raw in rows:
+                if metadata_id is not None and raw:
+                    yield metadata_id, tags or [], raw
+
     async def iter_identity_marked_raws(self) -> AsyncIterator[tuple[int, dict]]:
         """来源快照里带 ``_identity`` 标记、没弃置的影片 (id, raw), 按 id 分批读; 只按文本粗筛, 标记的内容由调用方细看."""
         last = 0

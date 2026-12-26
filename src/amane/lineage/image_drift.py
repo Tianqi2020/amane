@@ -97,8 +97,12 @@ def inputs_digest(candidate: AggregatedMetadata) -> str:
 
 
 def covers_digest(candidate: AggregatedMetadata) -> str:
-    """拿 DUGA 封面与挑出的封面比对时的输入: 比对规则版本、封面候选与 DUGA 封面. 与别的图片候选分开算, 它们变了不必重比."""
-    return _digest([COMPARE_VERSION, list(candidate.thumb_urls or []), list(candidate.duga_covers)])
+    """拿 DUGA / 版次官网封面与挑出的封面比对时的输入: 比对规则版本、封面候选与这两类封面 (及官网海报).
+    与别的图片候选分开算, 它们变了不必重比. 没有版次官网封面时与只有 DUGA 时的值相同."""
+    value: list[Any] = [COMPARE_VERSION, list(candidate.thumb_urls or []), list(candidate.duga_covers)]
+    if candidate.edition_covers:
+        value.append([[url, candidate.edition_posters.get(url)] for url in candidate.edition_covers])
+    return _digest(value)
 
 
 def outputs_digest(meta: Metadata) -> str:
@@ -195,19 +199,21 @@ def image_drift(
     封面 / 海报 / 预告片看列表第一项 (正在用的那张), 现值是本地资源 (海报由封面裁切等) 时不比; 剧照看首组 (正在用的那组)
     的第一张在不在候选首组里. 候选为空的不算 (离线算不出候选, 不等于现值不对); 锁着的字段 (``locked``, 用户选定过的图) 不动.
     ``materialized`` (``last_materialized``) 的输入与结果都和这次的候选、库值相同时整个不算: 上次就是按这些候选物化出的这些图.
-    有 DUGA 封面 (``duga_covers``) 而还没拿它们与现在的封面候选比过 (``Materialized.covers``) 时封面算差异: 能不能换上要下载比对才知道.
-    正在用的就是 DUGA 图时只在留有比对记录、且记录对不上时算 (重比可能换回原封面); 没比对过的维持现状.
+    有 DUGA / 版次官网封面 (``duga_covers`` / ``edition_covers``) 而还没拿它们与现在的封面候选比过 (``Materialized.covers``) 时封面算差异:
+    能不能换上要下载比对才知道. 正在用的就是 DUGA 图、又没有版次官网封面时只在留有比对记录、且记录对不上时算 (重比可能换回原封面);
+    没比对过的维持现状.
     """
     thumbs = str(MetadataField.THUMB_URLS)
     current_cover = _first_remote(stored.thumb_urls or [])
-    on_duga = current_cover in candidate.duga_covers
+    extra_covers = [*candidate.edition_covers, *candidate.duga_covers]
+    on_extra = current_cover in extra_covers
     compared = materialized.covers if materialized is not None else None
     untried = bool(
-        candidate.duga_covers
+        extra_covers
         and candidate.thumb_urls
         and thumbs not in locked
         and current_cover is not None
-        and (compared is not None or not on_duga)
+        and (compared is not None or not on_extra or candidate.edition_covers)
         and compared != covers_digest(candidate)
     )
     if (
@@ -219,7 +225,7 @@ def image_drift(
         return {}
     out: dict[str, dict[str, Any]] = {}
     if untried:
-        against = cover_identity(candidate.thumb_urls) if on_duga else candidate.duga_covers[0]
+        against = cover_identity(candidate.thumb_urls) if on_extra else extra_covers[0]
         out[thumbs] = {"stored": current_cover, "candidate": against}
     for field in LIST_FIELDS:
         name = str(field)
@@ -229,7 +235,9 @@ def image_drift(
         options: list[str] = list(getattr(candidate, name) or [])
         if current is None or not options:
             continue
-        if current in options or (name == thumbs and current in candidate.duga_covers):
+        if name == str(MetadataField.POSTER_URLS) and current in candidate.edition_posters.values():
+            continue
+        if current in options or (name == thumbs and current in extra_covers):
             continue
         out[name] = {"stored": current, "candidate": options[0]}
     if str(MetadataField.EXTRAFANART) not in locked:

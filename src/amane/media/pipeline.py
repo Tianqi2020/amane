@@ -4,7 +4,7 @@
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -28,7 +28,7 @@ from .cover_ratio import (  # (fork) 来源取舍
     short_hash,
 )
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
-from .duga_cover import larger_duga_cover  # (fork)
+from .duga_cover import EDITION_NOTE, clearly_larger, larger_cover, same_shape  # (fork)
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -406,6 +406,26 @@ async def _tall_poster_candidate(
     return winner, size
 
 
+async def _larger_poster(
+    url: str,
+    current: str,
+    store: ResourceStore,
+    client: WebClient,
+    recheck_hours: float | None,
+    size_policy: SizePolicy,
+) -> tuple[int, int] | None:
+    """(fork) ``url`` 比现在要用的海报 ``current`` 明显大且宽高比相近时返回它的尺寸."""
+    sizes: list[tuple[int, int]] = []
+    for item in (current, url):
+        local = await store.acquire(item, client, recheck_hours=recheck_hours, kind="poster", size_policy=size_policy)
+        size = await _sizes_unscaled(store, item, local)
+        if size is None:
+            return None
+        sizes.append(size)
+    old, new = sizes
+    return new if clearly_larger(new, old) and same_shape(new, old) else None
+
+
 async def materialize_images(
     poster_urls: list[str],
     thumb_urls: list[str],
@@ -423,6 +443,8 @@ async def materialize_images(
     pin_poster: bool = False,
     revalidate_remote: bool = True,
     duga_covers: Sequence[str] = (),
+    edition_covers: Sequence[str] = (),
+    edition_posters: Mapping[str, str] | None = None,
 ) -> MaterializedImages:
     """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
     之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
@@ -476,6 +498,8 @@ async def materialize_images(
                 fanart_task=fanart_task,
                 extrafanart_report=extrafanart_report,
                 duga_covers=duga_covers,  # (fork)
+                edition_covers=edition_covers,
+                edition_posters=edition_posters,
             )
     except BaseException:
         background = [task for task in (trailer_task, fanart_task) if task is not None]
@@ -506,6 +530,8 @@ async def _materialize_images(
     fanart_task: asyncio.Task[None] | None = None,
     extrafanart_report: ExtrafanartReport | None = None,
     duga_covers: Sequence[str] = (),
+    edition_covers: Sequence[str] = (),
+    edition_posters: Mapping[str, str] | None = None,
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
@@ -612,22 +638,33 @@ async def _materialize_images(
         crop_enabled = False
         logger.warning("no jacket scan among covers, poster not cropped", cover=thumb_src, kind=thumb_kind)
     thumb_size = await _sizes_unscaled(store, thumb_src, thumb_local)
-    # (fork) 同一张封面有更大的 DUGA 图: 换成它, 海报要裁时也从它裁. ``thumb_size`` 仍是原来那张的: 海报用来源的还是裁的, 取舍不因此改变.
+    # (fork) 同一张封面有更大的版次官网图 / DUGA 图: 换成它, 海报要裁时也从它裁. 先官网后 DUGA (换上官网图后 DUGA 要更大才再换).
+    # ``thumb_size`` 仍是原来那张的: 海报用来源的还是裁的, 取舍不因此改变.
     ratio_thumb = thumb_winner
-    duga_notes: list[str] = []
-    if duga_covers and pinned_thumbs is None and thumb_winner and thumb_local and thumb_size:
-        duga, duga_notes = await larger_duga_cover(
-            duga_covers,
-            (thumb_winner, thumb_local, thumb_size),
-            store,
-            client,
-            recheck_hours=recheck,
-            size_policy=policy,
-        )
-        if duga is not None:
+    larger_notes: list[str] = []
+    edition_pick: str | None = None
+    if (edition_covers or duga_covers) and pinned_thumbs is None and thumb_winner and thumb_local and thumb_size:
+        current_size = thumb_size
+        for note, covers in ((EDITION_NOTE, edition_covers), ("duga_cover", duga_covers)):
+            if not covers:
+                continue
+            pick, notes = await larger_cover(
+                covers,
+                (thumb_winner, thumb_local, current_size),
+                store,
+                client,
+                recheck_hours=recheck,
+                size_policy=policy,
+                note=note,
+            )
+            larger_notes += notes
+            if pick is None:
+                continue
             thumb_urls = _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)  # 原封面紧跟在它后面
-            thumb_src = thumb_winner = duga.url
-            thumb_local = duga.local
+            thumb_src = thumb_winner = pick.url
+            thumb_local, current_size = pick.local, pick.size
+            if note == EDITION_NOTE:
+                edition_pick = pick.url
     # (fork) 锁定的封面是用户手动导入的而海报没锁: 海报一律从这张封面裁, 不用来源海报 (能裁时).
     # 选定的来源封面不强制: 来源海报可能比裁出的清晰, 照常按高度取舍.
     crop_from_pinned = bool(
@@ -822,6 +859,20 @@ async def _materialize_images(
         if low_pick is not None and cand_size is not None and cand_size[1] >= min_height:
             low_pick = None
 
+    # (fork) 换上了版次官网封面、而要用的来源海报明显比同一快照的官网海报小: 改用官网那张 (同一封套的正面). 要裁时从大封面裁, 不用换.
+    official_poster = (edition_posters or {}).get(edition_pick) if edition_pick is not None else None
+    if (
+        official_poster is not None
+        and DownloadableResource.poster in kinds
+        and pinned_posters is None
+        and not will_crop
+        and poster_winner is not None
+        and poster_winner != official_poster
+    ):
+        larger = await _larger_poster(official_poster, poster_winner, store, client, recheck, policy)
+        if larger is not None:
+            poster_winner, cand_size, low_pick = official_poster, larger, None
+
     if DownloadableResource.poster in kinds:
         if will_crop and thumb_local:
             ratio = config.scraping.poster_ratio
@@ -873,8 +924,8 @@ async def _materialize_images(
     ratio_notes: dict[str, list[str]] = {}
     if thumb_judge is not None and (notes := thumb_trace.notes(ratio_thumb)):
         ratio_notes["thumb_urls"] = notes
-    if duga_notes:  # (fork)
-        ratio_notes["thumb_urls"] = [*ratio_notes.get("thumb_urls", []), *duga_notes]
+    if larger_notes:  # (fork)
+        ratio_notes["thumb_urls"] = [*ratio_notes.get("thumb_urls", []), *larger_notes]
     if poster_judge is not None and (
         notes := poster_trace.notes(result_poster_urls[0] if result_poster_urls else None)
     ):
