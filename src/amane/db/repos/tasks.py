@@ -600,6 +600,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     or (existing.payload.get("offline") is True and not row.payload.get("offline"))
                     # (审查第 3 轮) 在跑的那条可能已读过旧的数据: 另一位的判定 / 影片变了引出的重核要在它之后再跑一次
                     or row.payload.get("recheck")
+                    # (fork) 手动重刮要重问「没有」的站: 在跑的那条可能已沿用旧答复
+                    or (row.payload.get("recheck_misses") and not existing.payload.get("recheck_misses"))
                     # (fork) 解析改了要先重解析的站: 在跑的那条没带就另排
                     or not set(_str_list(row.payload.get("reparse_sites")))
                     <= set(_str_list(existing.payload.get("reparse_sites")))
@@ -633,6 +635,10 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 incoming_offline = row.payload.get("offline") is True
                 # (fork) 有一方是用户发起的 (sync_nfo) 就算用户发起的, 不论下面哪条分支替换载荷
                 sync_nfo = row.payload.get("sync_nfo") is True or existing.payload.get("sync_nfo") is True
+                # (fork) 手动重刮的 ``recheck_misses`` 同样取「或」
+                recheck_misses = (
+                    row.payload.get("recheck_misses") is True or existing.payload.get("recheck_misses") is True
+                )
                 # (fork) 点名先联网请求的站 (``refresh_sites``) 两边取并集, 不论下面哪条分支替换载荷都要并回去
                 refresh_union = list(
                     dict.fromkeys(
@@ -714,6 +720,14 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     and not existing.payload.get("sync_nfo")
                 ):
                     existing.payload = {**existing.payload, "sync_nfo": sync_nfo}
+                    session.add(existing)
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and recheck_misses
+                    and not existing.payload.get("recheck_misses")
+                ):
+                    existing.payload = {**existing.payload, "recheck_misses": True}
                     session.add(existing)
                 wake(existing)  # (fork)
                 session.add(existing)

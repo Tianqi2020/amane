@@ -26,12 +26,14 @@ from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import SiteName, TaskType
 from ..sources import runtime as sources_runtime
+from ..sources.actor_answers import DEFAULT_MISS_DAYS, asked_keys, load_actor_answers, miss_ttl, still_missing
 from . import backfill_run
 from .models import ActorScrapePayload
 from .online_check import PRIORITY, SiteAllowance, daily_shares
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
+    from datetime import timedelta
 
     from ..config import HotSettings
     from ..db.repository import Repository
@@ -75,10 +77,51 @@ class CrawlerSource(Protocol):
     async def get_actor_crawlers(self, names: Iterable[str]) -> Mapping[str, object]: ...
 
 
+_ID_KEYS: dict[str, tuple[str, ...]] = {"wikidata": ("wikidata", "fanza"), "tmdb": ("tmdb",)}
+"""(fork) 按编号查人的站 -> 演员档案里的编号键 (``dmm`` 见 ``SITE_ID_ONLY``: 能进名单的都有编号)."""
+
+
+async def _has_site_id(repo: Repository, site: str, actor_id: int, provider_ids: Mapping[str, str]) -> bool:
+    if site in SITE_ID_ONLY:
+        return True
+    keys = _ID_KEYS.get(site, ())
+    if any(provider_ids.get(key) for key in keys):
+        return True
+    return "fanza" in keys and bool((await repo.get_actor_site_ids(actor_id)).get("dmm"))
+
+
+async def _without_known_misses(repo: Repository, site: str, ids: list[int], ttl: timedelta) -> list[int]:
+    """(fork) 去掉这个站期限内答过「没有」的演员 (``sources/actor_answers.py``). 有没问过的名字或有站点编号的照排,
+    由刮削时细判 (不该问的不发请求)."""
+    answers = await load_actor_answers(sources_runtime.get_store(), ids)
+    missed = [i for i in ids if site in answers.get(i, {})]
+    if not missed:
+        return ids
+    names = await repo.get_actor_names(missed)
+    aliases = await repo.get_actor_aliases_map(missed)
+    provider_ids = {a.id: a.provider_ids or {} for a in await repo.get_actors(missed)}
+    now = datetime.now(UTC)
+    skip: set[int] = set()
+    for actor_id in missed:
+        known = [n for n in (names.get(actor_id), *aliases.get(actor_id, [])) if n]
+        keys = asked_keys(site, known, {}, None)
+        if still_missing(answers[actor_id][site], keys, now=now, ttl=ttl, site=site) and not await _has_site_id(
+            repo, site, actor_id, provider_ids.get(actor_id, {})
+        ):
+            skip.add(actor_id)
+    return [i for i in ids if i not in skip]
+
+
 async def queue_site_backfill(
-    repo: Repository, sites: Iterable[str], *, group_id: int | None = None, only_with_works: bool = True
+    repo: Repository,
+    sites: Iterable[str],
+    *,
+    group_id: int | None = None,
+    only_with_works: bool = True,
+    miss_days: int = DEFAULT_MISS_DAYS,
 ) -> dict[str, int]:
     """给每个站排存量补抓: 库里还没有这个站快照的演员各一条 ``only_sites=[站]`` 的演员刮削; 返回站 → 排了几位演员.
+    (fork) 这个站 ``miss_days`` 天内答过「没有」的不排.
 
     同一演员已有排队 / 运行中的演员刮削时由入队层并入 (``db/repos/tasks.py``: 点名站的并进已有任务的 ``only_sites``), 不重复建."""
     queued: dict[str, int] = {}
@@ -87,6 +130,7 @@ async def queue_site_backfill(
         ids = await repo.list_actor_ids_missing_site(
             site, only_with_works=only_with_works, only_with_site_id=SITE_ID_ONLY.get(site)
         )
+        ids = await _without_known_misses(repo, site, ids, miss_ttl(miss_days))  # (fork)
         for actor_id in ids:
             wanted.setdefault(actor_id, []).append(site)
         queued[site] = len(ids)

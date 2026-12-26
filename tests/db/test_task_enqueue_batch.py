@@ -520,3 +520,30 @@ async def test_running_and_queued_rows_pick_queued_deterministically(repo: Repos
         assert again.id == queued.id
     [offline] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 55, "offline": True}], priority=0)
     assert offline.id == queued.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recheck_misses_survives_merging(repo: Repository) -> None:
+    """(fork) 手动重刮的 recheck_misses: 排队中取「或」, 换载荷时不丢."""
+    queued = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 61, "recheck_misses": True})
+    [again] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 61}])
+    assert again.id == queued.id
+    stored = await repo.get_task(queued.id or 0)
+    assert stored is not None and stored.payload["recheck_misses"] is True
+
+    check = await repo.create_task(
+        TaskType.ACTOR_SCRAPE, {"actor_id": 62, "only_changed": True, "recheck_misses": True}
+    )
+    [manual] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 62}])
+    assert manual.id == check.id
+    stored = await repo.get_task(check.id or 0)
+    assert stored is not None and stored.payload == {"actor_id": 62, "recheck_misses": True}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recheck_misses_is_queued_beside_a_running_task(repo: Repository) -> None:
+    running = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 63})
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == running.id
+    [manual] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 63, "recheck_misses": True}])
+    assert manual.id != running.id

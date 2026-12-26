@@ -1157,6 +1157,7 @@ class SourcesStore:
             duration_ms: int | None,
             http_status: int | None = None,
             kept: Sequence[str | None] | None = None,
+            own_note: str | None = None,  # (fork)
         ) -> None:
             status = http_status if http_status is not None else _last_status(pages)
             if outcome == "miss" and status is not None and status >= 400 and status != 404:
@@ -1180,7 +1181,7 @@ class SourcesStore:
                 },
                 source=source,
                 decided_by=decided_by,
-                note=note,
+                note=own_note or note,
                 commit=False,
             )
             await write_pages(pages, shas, stored, attempt_id=attempt_id)
@@ -1275,6 +1276,7 @@ class SourcesStore:
                         att.duration_ms,
                         att.http_status,
                         attempt_shas[id(att)][1],
+                        att.note,  # (fork)
                     )
                 await conn.commit()
             except BaseException:

@@ -113,6 +113,15 @@ from ..observability.models import SiteOutcomeKind
 from ..parsing.actor_name import normalize_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
+from ..sources.actor_answers import (  # (fork) 查无记忆与打断续做
+    ActorAnswer,
+    asked_keys,
+    encode_asked,
+    load_actor_answers,
+    miss_ttl,
+    still_missing,
+)
+from ..sources.answered import REMEMBERED_MISS  # (fork)
 from ..sources.reparse_actor import reparse_before_recompute  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.language import needs_llm_translation
@@ -659,6 +668,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         progress_total = len(sites) + len(deferred) + 2
         done = 0
 
+        # (fork) 期限内答过「没有」的站不再请求 (``sources/actor_answers.py``); 手动重刮、核对模式、不用资料缓存时照常请求
+        store = sources_runtime.get_store()
+        answers: dict[str, ActorAnswer] = {}
+        recalls = use_metadata_cache and not (payload.offline or payload.only_changed or payload.recheck_misses)
+        if store is not None and actor.id is not None and recalls:
+            answers = (await load_actor_answers(store, [actor.id])).get(actor.id, {})
+        ttl = miss_ttl(cfg.cache_max_age_days)
+
         async def _fetch_phase(phase: Sequence[SiteName]) -> None:
             nonlocal done
             crawlers = await self._factory.get_actor_crawlers(phase)
@@ -679,10 +696,23 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
+                site_names = _names_for(crawlers.get(site), names, romaji)  # (fork)
+                known_url = known_urls.get(str(site))  # (fork)
+                remembered = (  # (fork)
+                    str(site) not in actor_raw
+                    and str(site) not in payload.refresh_sites
+                    and still_missing(
+                        answers.get(str(site)),
+                        asked_keys(str(site), site_names, known_site_ids.get() or {}, known_url),
+                        now=datetime.now(UTC),
+                        ttl=ttl,
+                        site=str(site),
+                    )
+                )
                 meta, cache_hit = await _fetch_site(
                     site,
                     crawlers.get(site),
-                    _names_for(crawlers.get(site), names, romaji),  # (fork)
+                    site_names,
                     raw_cache,
                     stale_fallback,
                     observations=observations,
@@ -691,7 +721,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     offline=payload.offline,
                     expired=str(site) in expired_sites,
                     legacy_raw=actor_raw,  # (fork)
-                    known_url=known_urls.get(str(site)),  # (fork)
+                    known_url=known_url,  # (fork)
                     force_retry=(payload.no_defer and str(site) in DEFERRABLE_SITES)
                     or str(site) in payload.refresh_sites,  # (fork)
                     queue=QueueLimit(  # (fork)
@@ -706,6 +736,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         deferred_by_queue,
                         found_urls,
                     ),
+                    remembered=remembered,  # (fork)
                 )
                 if cache_hit:
                     cache_hits.add(str(site))
@@ -1913,6 +1944,7 @@ async def _fetch_site(
     known_url: str | None = None,  # (fork) 库里已记、身份判定通过的详情页网址 (``accepts_known_url`` 的来源跳过搜索)
     offline: bool = False,
     expired: bool = False,
+    remembered: bool = False,  # (fork) 期限内答过「没有」: 不请求
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
@@ -1992,6 +2024,9 @@ async def _fetch_site(
                     pages=[],
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
+                    note=encode_asked(asked_keys(str(site), names, known_site_ids.get() or {}, known_url))  # (fork)
+                    if outcome == "miss"
+                    else None,
                 )
             )
 
@@ -2001,6 +2036,10 @@ async def _fetch_site(
     )  # (fork, Q230) 爬虫搜索阶段把拿到的详情页网址追加进来 (任务上下文是拷贝, 共享列表带得出来)
 
     async def _by_lookup_name() -> ActorMetadata | None:
+        # (fork) 沿用放在 try 之前: 没发请求, 不记尝试, 「没有」的期限从真问的那次算
+        if remembered:
+            skipped.append(True)
+            raise SourceError(FailureReason.NOT_FOUND, detail=REMEMBERED_MISS)
         try:
             async with crawler.visit() if isinstance(crawler, ActorCrawler) else nullcontext():  # (fork)
                 if queue is not None:  # (fork)

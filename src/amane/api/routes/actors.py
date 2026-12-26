@@ -234,16 +234,23 @@ async def overview_translate_count(repo: RepoDep) -> OverviewTranslateCountRespo
 
 
 @router.post("/site-backfill", status_code=202)
-async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> ActorSiteBackfillResponse:
+async def backfill_actor_sites(
+    req: ActorSiteBackfillRequest, repo: RepoDep, config: ConfigDep
+) -> ActorSiteBackfillResponse:
     """(fork) 对存量演员补抓指定的资料站 (新增 / 新启用的站会自动补一次, 这里用于手动再补; 站点限速与失败重试沿用各站设定).
 
-    (fork) 只给程序 / 脚本用, 界面没有入口.
+    (fork) 只给程序 / 脚本用, 界面没有入口. 这个站期限内答过「没有」的不排.
     """
     known = set(actor_registry.sites())
     unknown = [site for site in req.sites if site not in known]
     if unknown:
         raise HTTPException(status_code=422, detail=f"不是演员资料来源: {', '.join(unknown)}")
-    queued = await queue_site_backfill(repo, req.sites, only_with_works=req.only_with_works)
+    queued = await queue_site_backfill(
+        repo,
+        req.sites,
+        only_with_works=req.only_with_works,
+        miss_days=config.hot.actor_scraping.cache_max_age_days,  # (fork)
+    )
     return ActorSiteBackfillResponse(queued=queued)
 
 
@@ -490,7 +497,7 @@ async def scrape_actor(actor_id: int, repo: RepoDep, req: ActorScrapeRequest | N
     task = await repo.create_task(
         task_type=TaskType.ACTOR_SCRAPE,
         payload=ActorScrapePayload(
-            actor_id=actor_id, use_cache=body.use_cache, ask_javdb=True, sync_nfo=True
+            actor_id=actor_id, use_cache=body.use_cache, ask_javdb=True, sync_nfo=True, recheck_misses=True
         ),  # (fork) javdb 按需: 手动重刮要问
     )
     logger.info("actor scrape task created", actor_id=actor_id, task_id=task.id)
