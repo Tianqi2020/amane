@@ -345,6 +345,9 @@ async def test_word_group_scope_state_only_touches_that_block(
     assert done == {"records": 1, "spans": 1, "failed": {}}
     decided = {n: [(d.action, d.fill) for d in await repo.list_unmask_decisions(i)] for n, i in ids.items()}
     assert decided == {n: [(UnmaskDecisionAction.FILL, "校")] if n == number else [] for n in ids}
+    # 还没重刮完就归到「单独定过」, 整组再定也不会改它
+    [group] = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
+    assert next((f["state"], f["fill"]) for f in group["films"] if f["number"] == number) == ("film_manual", "校")
     assert await repo.list_unmask_word_decisions() == {}
 
 
@@ -402,8 +405,11 @@ async def test_word_group_scopes_all_and_chosen_films(client: AsyncClient, repo:
     assert scrapes == {"WRD-001", "WRD-002", "WRD-003"}
     for metadata_id in ids.values():
         assert await repo.list_unmask_decisions(metadata_id) == []  # 全库判定不写单部判定
-    [group] = (await client.get("unmask-records/groups")).json()["items"]
+    # (fork) 还没重刮完也按刚定的显示: 不再算待审, 单独定过的仍是单独定
+    assert (await client.get("unmask-records/groups")).json()["items"] == []
+    [group] = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
     assert group["word_decision"] == {"action": "fill", "word": "女子高生"}
+    assert [(f["state"], f["fill"]) for f in group["films"]] == [*[("word_manual", "高")] * 3, ("film_manual", None)]
 
     same = (
         await client.post("unmask-records/groups/resolve", json={"key": key, "action": "fill", "fill": "高"})
@@ -431,7 +437,7 @@ async def test_word_group_scopes_all_and_chosen_films(client: AsyncClient, repo:
     revoked = (
         await client.post("unmask-records/groups/resolve", json={"key": key, "action": None, "rescrape": False})
     ).json()
-    assert revoked["records"] == 3
+    assert revoked["records"] == 2  # WRD-002 刚单独定过, 不受影响
     assert await repo.list_unmask_word_decisions() == {}
 
 

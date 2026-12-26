@@ -330,7 +330,8 @@ export function UnmaskGroupRow({
   busy: boolean;
   /** 这一组正在提交: 只有它的按钮转圈. */
   spinning: boolean;
-  onResolve: (body: UnmaskGroupResolveRequest) => void;
+  /** ``done`` 在提交成功后调用. */
+  onResolve: (body: UnmaskGroupResolveRequest, done: () => void) => void;
 }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const [picked, setPicked] = useState<GroupScope | null>(null);
@@ -348,14 +349,18 @@ export function UnmaskGroupRow({
         : "films";
   const disabled = scope === "films" && chosen.length === 0;
   const submit = (action: UnmaskDecisionAction | null, fill?: string) =>
-    onResolve({
-      key: group.key,
-      action,
-      fill: fill ?? null,
-      scope: scope === "all" || scope === "films" ? scope : "state",
-      state: scope === "all" || scope === "films" ? null : scope,
-      metadata_ids: scope === "films" ? chosen : [],
-    });
+    onResolve(
+      {
+        key: group.key,
+        action,
+        fill: fill ?? null,
+        scope: scope === "all" || scope === "films" ? scope : "state",
+        state: scope === "all" || scope === "films" ? null : scope,
+        metadata_ids: scope === "films" ? chosen : [],
+      },
+      // 勾选只管这一次: 留着的话, 再勾别的片时会把刚定的一起改掉.
+      () => setChosen([]),
+    );
   const label = (option: string, index: number) =>
     byWord ? (group.words?.[index] ?? option) : option;
   const decision = group.word_decision;
@@ -495,7 +500,7 @@ function UnmaskGroups() {
             group={group}
             busy={resolve.isPending}
             spinning={resolve.isPending && resolve.variables?.body.key === group.key}
-            onResolve={(body) => resolve.mutate({ body })}
+            onResolve={(body, done) => resolve.mutate({ body }, { onSuccess: done })}
           />
         ))}
         <ListPagination totalPages={totalPages} page={page} onChange={setPage} />

@@ -1,6 +1,6 @@
 // (fork) 归组里的影片: 能列全、能收起; 打码处的待审与已判过分两块; 勾选格旁有番号、来源与片名.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UnmaskGroup } from "@/client/types.gen";
 import { OrganizeGates } from "@/components/reviews/organize-gates";
@@ -110,7 +110,7 @@ describe("打码处的一组影片", () => {
     await showGroup();
     expect(screen.getByText(/^只改「待审 2 处」这一块 \(2 部\)/)).toBeTruthy();
     fill();
-    expect(submitted).toHaveBeenLastCalledWith({
+    expect(submitted.mock.lastCall?.[0]).toEqual({
       ...base,
       scope: "state",
       state: "pending",
@@ -119,7 +119,7 @@ describe("打码处的一组影片", () => {
 
     pick("大模型判过的全部");
     fill();
-    expect(submitted).toHaveBeenLastCalledWith({
+    expect(submitted.mock.lastCall?.[0]).toEqual({
       ...base,
       scope: "state",
       state: "llm",
@@ -133,7 +133,7 @@ describe("打码处的一组影片", () => {
       ),
     ).toBeTruthy();
     fill();
-    expect(submitted).toHaveBeenLastCalledWith({
+    expect(submitted.mock.lastCall?.[0]).toEqual({
       ...base,
       scope: "all",
       state: null,
@@ -146,7 +146,7 @@ describe("打码处的一组影片", () => {
     expect(screen.queryByRole("button", { name: /^撤销/ })).toBeNull();
     pick("单独定过的全部");
     fireEvent.click(screen.getByRole("button", { name: "撤销这些单独判定" }));
-    expect(submitted).toHaveBeenLastCalledWith({
+    expect(submitted.mock.lastCall?.[0]).toEqual({
       key: group.key,
       action: null,
       fill: null,
@@ -169,13 +169,14 @@ describe("打码处的一组影片", () => {
     const both = screen.getAllByRole<HTMLInputElement>("checkbox", { name: /ABC-003/ });
     expect(both.map((box) => box.checked)).toEqual([true, true]);
     fill();
-    expect(submitted).toHaveBeenLastCalledWith({
+    expect(submitted.mock.lastCall?.[0]).toEqual({
       ...base,
       scope: "films",
       state: null,
       metadata_ids: [3],
     });
-    fireEvent.click(both[1] as HTMLInputElement);
+    // 提交成功后清掉勾选, 下一次不会连带改到
+    act(() => submitted.mock.lastCall?.[1]());
     expect(both.map((box) => box.checked)).toEqual([false, false]);
   });
 

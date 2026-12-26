@@ -50,10 +50,12 @@ export function EnumToggle<T extends string | number>(
   const labelsKey = data.map((item) => item.label).join("\u0000");
 
   const controlRef = useRef<HTMLDivElement>(null);
-  const [clipped, setClipped] = useState(false);
+  // 记的是哪一组标签放不下: 标签变了就回到 Segmented 重测.
+  const [clippedKey, setClippedKey] = useState<string | null>(null);
+  const clipped = clippedKey === labelsKey;
 
   // 窗口变宽时先回到 Segmented, 由下面的 effect 在绘制前重测; 否则一次变窄就永远停在下拉.
-  useWindowEvent("resize", () => setClipped(false));
+  useWindowEvent("resize", () => setClippedKey(null));
 
   // 裁切下 `scrollWidth` 仍是内容宽度, 与可视宽度比较即可知道放不放得下.
   // 用 ResizeObserver 而非只测一次: 弹窗动画期间宽度为 0, 容器宽度也常在挂载之后才确定.
@@ -62,7 +64,7 @@ export function EnumToggle<T extends string | number>(
     if (el === null) return;
     const measure = () => {
       if (!el.isConnected || el.clientWidth === 0) return;
-      setClipped(el.scrollWidth > el.clientWidth + 1);
+      setClippedKey(el.scrollWidth > el.clientWidth + 1 ? labelsKey : null);
     };
     measure();
     const observer = new ResizeObserver(measure);
