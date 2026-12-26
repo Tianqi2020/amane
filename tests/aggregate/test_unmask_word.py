@@ -49,7 +49,7 @@ def test_real_ambiguous_span_carries_aligned_words() -> None:
 @pytest.mark.parametrize(
     ("decision", "status", "fill", "reason_tail"),
     [
-        (WordDecision(A.FILL, "甲丁"), UnmaskStatus.APPLIED, "高", "全库同一打码)"),
+        (WordDecision(A.FILL, "女子高生"), UnmaskStatus.APPLIED, "高", "全库同一打码)"),
         (WordDecision(A.KEEP_MASKED), UnmaskStatus.KEPT, None, "全库同一打码)"),
         (WordDecision(A.FILL, "女子大生"), UnmaskStatus.REVIEW, None, ""),  # 候选里没有这个词: 不套
         (WordDecision(A.FILL, None), UnmaskStatus.REVIEW, None, ""),
@@ -77,7 +77,7 @@ def test_apply_word_decisions_leaves_decided_spans() -> None:
     """单部判定已套过 (不再待审) 的处不受全库判定影响."""
     kept = _span(["校", "高"], ["女子校生", "女子高生"], UnmaskStatus.KEPT)
     record = FieldUnmask(field=MetadataField.TITLE, original="女子●生", restored="女子●生", spans=[kept])
-    [out] = apply_word_decisions([record], {"女子校生/女子高生": WordDecision(A.FILL, "甲丁")})
+    [out] = apply_word_decisions([record], {"女子校生/女子高生": WordDecision(A.FILL, "女子高生")})
     assert out.spans == [kept]
 
 
