@@ -141,7 +141,7 @@ class UnmaskRejudger:
                 restored=row.restored,
                 spans=[UnmaskSpan.model_validate(item) for item in row.spans],
             )
-            [record] = keep_filled([record], [stored])
+            [record] = keep_filled([record], [stored], self._words)
             left = record.pending
             resolved = row.pending - left
             asking = count_askable([record])

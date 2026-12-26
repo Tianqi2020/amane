@@ -2661,7 +2661,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """(fork) 库里已经填好的处不因规则改了退回打码 (见 ``unmask_word.keep_filled``), 本次取值同步改."""
         if not unmasked:
             return unmasked
-        done = keep_filled(unmasked, await self._prior_unmask(metadata_id))
+        words = await self._repo.list_unmask_word_decisions()
+        done = keep_filled(unmasked, await self._prior_unmask(metadata_id), words)
         for before, after in zip(unmasked, done, strict=True):
             if after.restored != before.restored:
                 set_field_value(result.metadata, after.field, after.restored)

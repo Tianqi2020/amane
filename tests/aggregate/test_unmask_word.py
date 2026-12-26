@@ -49,7 +49,7 @@ def test_real_ambiguous_span_carries_aligned_words() -> None:
 @pytest.mark.parametrize(
     ("decision", "status", "fill", "reason_tail"),
     [
-        (WordDecision(A.FILL, "女子高生"), UnmaskStatus.APPLIED, "高", "全库同一打码)"),
+        (WordDecision(A.FILL, "甲丁"), UnmaskStatus.APPLIED, "高", "全库同一打码)"),
         (WordDecision(A.KEEP_MASKED), UnmaskStatus.KEPT, None, "全库同一打码)"),
         (WordDecision(A.FILL, "女子大生"), UnmaskStatus.REVIEW, None, ""),  # 候选里没有这个词: 不套
         (WordDecision(A.FILL, None), UnmaskStatus.REVIEW, None, ""),
@@ -77,7 +77,7 @@ def test_apply_word_decisions_leaves_decided_spans() -> None:
     """单部判定已套过 (不再待审) 的处不受全库判定影响."""
     kept = _span(["校", "高"], ["女子校生", "女子高生"], UnmaskStatus.KEPT)
     record = FieldUnmask(field=MetadataField.TITLE, original="女子●生", restored="女子●生", spans=[kept])
-    [out] = apply_word_decisions([record], {"女子校生/女子高生": WordDecision(A.FILL, "女子高生")})
+    [out] = apply_word_decisions([record], {"女子校生/女子高生": WordDecision(A.FILL, "甲丁")})
     assert out.spans == [kept]
 
 
@@ -116,7 +116,7 @@ def _one(status: UnmaskStatus, fill: str | None, method: UnmaskMethod | None, or
 @pytest.mark.parametrize("method", [UnmaskMethod.LEXICON, UnmaskMethod.SOURCE, UnmaskMethod.LLM])
 def test_filled_span_is_not_masked_again(status: UnmaskStatus, method: UnmaskMethod) -> None:
     old = _one(UnmaskStatus.APPLIED, "丙", method)
-    [kept] = keep_filled([_one(status, None, None)], [old])
+    [kept] = keep_filled([_one(status, None, None)], [old], {})
     assert kept.restored == "甲乙丙丁"
     assert kept.spans == old.spans
 
@@ -133,4 +133,22 @@ def test_filled_span_is_not_masked_again(status: UnmaskStatus, method: UnmaskMet
     ids=["new-fill-wins", "kept-by-hand", "manual-fill-withdrawn", "was-not-filled", "original-changed"],
 )
 def test_filled_span_is_not_carried_over(new: FieldUnmask, old: FieldUnmask) -> None:
-    assert keep_filled([new], [old]) == [new]
+    assert keep_filled([new], [old], {}) == [new]
+
+
+@pytest.mark.parametrize("decision", [WordDecision(A.KEEP_MASKED), WordDecision(A.FILL, "甲丁")])
+def test_filled_span_does_not_override_a_library_wide_decision(decision: WordDecision) -> None:
+    """规则改了候选后全库判定按新键查不到: 旧填字也不能盖过人定的."""
+    old = _one(UnmaskStatus.APPLIED, "丙", UnmaskMethod.LLM)
+    old.spans[0].options, old.spans[0].words = ["丙", "丁"], ["甲丙", "甲丁"]
+    new = _one(UnmaskStatus.KEPT, None, None)
+    assert keep_filled([new], [old], {"甲丁/甲丙": decision}) == [new]
+    assert keep_filled([new], [old], {"乙丁/乙丙": decision})[0].restored == "甲乙丙丁"
+
+
+def test_filled_span_with_a_gap_between_masks_is_not_carried_over() -> None:
+    gap = UnmaskSpan(start=1, end=4, masked="●●", context="", status=UnmaskStatus.REVIEW)
+    new = FieldUnmask(field=MetadataField.PLOT, original="甲● ●乙", restored="甲● ●乙", spans=[gap])
+    filled = gap.model_copy(update={"status": UnmaskStatus.APPLIED, "fill": "丙丁", "method": UnmaskMethod.SOURCE})
+    old = new.model_copy(update={"restored": "甲丙 丁乙", "spans": [filled]})
+    assert keep_filled([new], [old], {}) == [new]
