@@ -394,7 +394,7 @@ function OriginalRow({
         </Text>
       </Table.Td>
       <Table.Td>
-        <Badge size="sm" variant="light" color={toneColor(TONE[item.status])}>
+        <Badge size="sm" variant="light" color={toneColor(TONE[item.status])} miw="max-content">
           {item.status === "working"
             ? t(`repack.step.${item.step}`)
             : t(`repack.status.${item.status}`)}

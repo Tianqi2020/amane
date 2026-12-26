@@ -177,15 +177,15 @@ export function Cloud115SourcesTab() {
           page={page}
           onChange={setPage}
         >
-          <Table.ScrollContainer minWidth={820}>
+          <Table.ScrollContainer minWidth={900}>
             <Table verticalSpacing="xs">
               <Table.Thead>
                 <Table.Tr>
                   <SortableTh field="folder" label={t("sources.folder")} {...sort} />
                   <SortableTh field="files" label={t("sources.files")} {...sort} ta="right" />
-                  <Table.Th>{t("sources.recognized")}</Table.Th>
-                  <Table.Th>{t("sources.source")}</Table.Th>
-                  <Table.Th>{t("sources.transcoded")}</Table.Th>
+                  <Table.Th style={{ whiteSpace: "nowrap" }}>{t("sources.recognized")}</Table.Th>
+                  <Table.Th style={{ whiteSpace: "nowrap" }}>{t("sources.source")}</Table.Th>
+                  <Table.Th style={{ whiteSpace: "nowrap" }}>{t("sources.transcoded")}</Table.Th>
                   <Table.Th />
                 </Table.Tr>
               </Table.Thead>
@@ -244,13 +244,19 @@ function SourceRow({
             type="button"
             size="sm"
             ta="left"
+            miw={180}
             style={{ overflowWrap: "anywhere" }}
             onClick={onEnter}
           >
             {name}
           </Anchor>
         ) : (
-          <Text size="sm" c={own ? "dimmed" : undefined} style={{ overflowWrap: "anywhere" }}>
+          <Text
+            size="sm"
+            c={own ? "dimmed" : undefined}
+            miw={180}
+            style={{ overflowWrap: "anywhere" }}
+          >
             {name}
           </Text>
         )}
