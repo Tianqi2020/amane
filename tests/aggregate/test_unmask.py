@@ -4,11 +4,12 @@ import pytest
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.unmask import (
+    UNRECOGNIZED_GENERIC,
     UNRECOGNIZED_LATIN,
     UNRECOGNIZED_MARK,
+    UNRECOGNIZED_PLACE,
     UNRECOGNIZED_PLACEHOLDER,
     UNRECOGNIZED_SEPARATOR,
-    UNRECOGNIZED_UNKNOWN,
     DecisionAction,
     LexiconClass,
     SourceGrade,
@@ -139,9 +140,9 @@ def test_not_a_censor_mask_is_left_alone(value: str) -> None:
         # 英文品牌里的打码
         ("Y●uTuber", S.KEPT, UNRECOGNIZED_LATIN),
         ("T●KT●K", S.KEPT, UNRECOGNIZED_LATIN),
-        # 站点审查的打码, 词表没有能填的词: 无源可还原, 保留 (没有候选不进待审)
-        ("新●区●落合", S.KEPT, UNRECOGNIZED_UNKNOWN),
-        ("●●は、僕達の性処理", S.KEPT, UNRECOGNIZED_UNKNOWN),
+        # 词表里没有能填的词的站点打码: 认得出是哪一类的保留, 其余见 test_unmask_gaps.py
+        ("新●区●落合", S.KEPT, UNRECOGNIZED_PLACE),
+        ("●●は、僕達の性処理", S.KEPT, UNRECOGNIZED_GENERIC),
     ],
 )
 def test_unrecognized_masks_are_recorded(value: str, status: UnmaskStatus, reason: str) -> None:

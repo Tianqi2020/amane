@@ -2,7 +2,7 @@
 
 只做纯函数 (出题、套答案), 不联网; 请求由 ``llm.adjudicator`` 的 ``adjudicate_unmask`` 发出 (沿用 NFO 字段裁决同一套模型、限速、留存).
 
-- 只问「候选不止一个、没有来源明文、没有同片证据」的待审处; 来源之间写法不一、旧 NFO
+- 只问「候选不止一个、没有来源明文、没有同片证据」的待审处 (一个候选也问的两种见 ``_single_allowed``); 来源之间写法不一、旧 NFO
   补的字 (旧 NFO 不是真源, 题面里把它的补字换回打码) 都照样问或不问, 但**不把旧 NFO 的补字当提示**.
 - 答案必须落在候选里, 把握度不低于门槛 (``nfo_import.min_confidence``); 否则这一处仍待审. 采用的记 ``method=llm``、把握度与理由,
   审核页能看到, 人工判定 (第二层) 优先于它, 用户可以改判.
@@ -20,7 +20,15 @@ from pydantic import BaseModel, Field
 
 from ..enums import MetadataField
 from . import unmask_guards as guards
-from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
+from .unmask import (
+    UNSEEN_REASON,
+    FieldUnmask,
+    UnmaskMethod,
+    UnmaskSpan,
+    UnmaskStatus,
+    load_lexicon,
+    school_blocked,
+)
 
 _WINDOW = 40
 """题面里打码两侧各取几个字."""
@@ -54,11 +62,21 @@ class UnmaskAnswer(BaseModel):
     rulings: list[UnmaskRuling] = Field(default_factory=list)
 
 
+def _single_allowed(span: UnmaskSpan) -> bool:
+    """只有一个候选也问: 只露一个假名、词表不自动填的; 全库标题里没见过这样打码的 (清单 A-32: 模型先判), 涉及学段、年龄的词除外."""
+    if span.reason == guards.ASK_MODEL_REASON:
+        return True
+    if span.reason != UNSEEN_REASON or len(span.words) != 1 or len(span.options) != 1:
+        return False
+    word = span.words[0]
+    return not word.startswith("幼") and not any(m in word for m in load_lexicon().minor)
+
+
 def askable(span: UnmaskSpan) -> bool:
-    """这一处值不值得问大模型: 待审、候选不止一个 (只露一个假名、词表不自动填的一个候选也问)、没有来源给的写法、不是按设置留给人定的未成年词."""
+    """这一处值不值得问大模型: 待审、候选不止一个 (一个也问的见 ``_single_allowed``)、没有来源给的写法."""
     return (
         span.status is UnmaskStatus.REVIEW
-        and len(span.options) >= (1 if span.reason == guards.ASK_MODEL_REASON else 2)
+        and len(span.options) >= (1 if _single_allowed(span) else 2)
         and not span.sources
         and len(span.masked) == span.end - span.start
         and all(len(option) == len(span.masked) for option in span.options)
@@ -75,8 +93,19 @@ def _refused(record: FieldUnmask, span: UnmaskSpan, choice: str) -> bool:
     return reason is not None and reason != guards.WEAK_KANA_REASON
 
 
+def _school_single(record: FieldUnmask, span: UnmaskSpan) -> bool:
+    """(fork) 因「全库没见过」只有一个候选的处, 涉及学段、年龄或长相的不问 (仍留人工)."""
+    if span.reason != UNSEEN_REASON or len(span.options) != 1 or len(span.words) != 1:
+        return False
+    return school_blocked(record.original, span.start, span.end, span.options[0], span.words[0], load_lexicon())
+
+
 def _askable_in(record: FieldUnmask, span: UnmaskSpan) -> bool:
-    return askable(span) and not all(_refused(record, span, option) for option in span.options)
+    return (
+        askable(span)
+        and not _school_single(record, span)
+        and not all(_refused(record, span, option) for option in span.options)
+    )
 
 
 def _window(record: FieldUnmask, span: UnmaskSpan) -> str:

@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.aggregate.unmask import FieldUnmask
+from amane.aggregate.unmask import (
+    UNRECOGNIZED_UNKNOWN,
+    UNSEEN_REASON,
+    FieldUnmask,
+    UnmaskSpan,
+    UnmaskStatus,
+)
 from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, MetadataActor, TaskType
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
@@ -610,3 +617,35 @@ async def test_narrowed_actor_rules_ignore_when_she_was_last_processed(
     await _run_actors(repo, group, set())
     assert await FacetRuleRerun(repo, lambda: lineage, changes).queue() is None  # 条数还是 200, 不再排
     assert await rerun_rule_ids(lineage) == {"actor-films-cap-rest"}
+
+
+@pytest.mark.asyncio
+async def test_films_whose_masks_the_new_unmask_rules_judge_differently(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """旧的「没有能填的词」保留项、单一候选的「全库没见过」待审项、切开打码段、新词、跨段填词能对上的片; 别的片不挑."""
+    lineage, sources = layers
+
+    def span(reason: str, options: Sequence[str] = ()) -> UnmaskSpan:
+        status = UnmaskStatus.REVIEW if options else UnmaskStatus.KEPT
+        return UnmaskSpan(start=0, end=1, masked="●", context="●", status=status, reason=reason, options=list(options))
+
+    cases = [
+        ("取れ●い", span(UNRECOGNIZED_UNKNOWN)),
+        ("ル●ン", span(UNSEEN_REASON, ["イ"])),
+        ("章 凌●×", span("x")),
+        ("W Ma○ko Device", span("x")),
+        ("人●売●の", span("x")),
+        ("痴●電車", span("x")),
+        ("人妻×ギャル", span("x")),
+        ("ル●ン", span(UNSEEN_REASON, ["イ", "ウ"])),
+    ]
+    ids: list[int] = []
+    for i, (original, item) in enumerate(cases):
+        meta = await repo.upsert_metadata(number=f"ZZT-30{i}")
+        assert meta.id is not None
+        record = FieldUnmask(field=MetadataField.TITLE, original=original, restored=original, spans=[item])
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
+
+    assert await movie_targets(["unmask-review"], repo, lineage, sources) == set(ids[:5])

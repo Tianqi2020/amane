@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,7 @@ from ..aggregate.identity import is_legacy_mark
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
+from ..aggregate.unmask import UNRECOGNIZED_UNKNOWN, UNSEEN_REASON, Lexicon, load_lexicon, new_rules_touch
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
@@ -197,6 +199,30 @@ async def _rerun_gap_films(repo: Repository, lineage: LineageStore, sources: Sou
     merged |= await _films_numbered(repo, {number for metadata_id, number in pages if metadata_id is None})
     listed = set().union(*(await repo.sougouwiki_page_gaps()).values())  # 补取过演员页共演者的那些片
     return merged | listed | await differs_movie_ids(lineage)
+
+
+def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], lexicon: Lexicon) -> set[int]:
+    found: set[int] = set()
+    for metadata_id, original, spans in rows:
+        if metadata_id in found:
+            continue
+        for span in spans:
+            options = span.get("options")
+            unseen_single = span.get("reason") == UNSEEN_REASON and isinstance(options, list) and len(options) == 1
+            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single:
+                found.add(metadata_id)
+                break
+        else:
+            if new_rules_touch(original, lexicon):
+                found.add(metadata_id)
+    return found
+
+
+async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行打码还原记录里有旧的「没有能填的词」保留项、单一候选的「全库没见过」待审项 (现在要问模型) 的片, 与原文里有
+    切开打码段、新增的词、跨段填词能对上的打码处的片."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -383,6 +409,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "identity-marks-cleared": _stuck_identity_marks,
     "image-redo-wait": _image_waiting,
     "plot-voided-restore": _voided_plot_films,
+    "unmask-review": _unmask_review_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
