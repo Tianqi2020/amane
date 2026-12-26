@@ -82,6 +82,16 @@ async def test_settle_adopted_rewrites_the_result_row(tmp_path: Path) -> None:
             "same",
         ),
         ({"unmask_missing": {"title": [[1, "●"]]}}, {"unmask_records": {"title": []}}, "differs"),
+        (  # 采用后记成了待审: 结案
+            {"unmask_missing": {"title": [[1, "●", "review"]]}},
+            {"unmask_records": {"title": [{"start": 1, "masked": "●", "status": "review"}]}},
+            "same",
+        ),
+        (
+            {"unmask_missing": {"title": [[1, "●", "review"]]}},
+            {"unmask_records": {"title": [{"start": 1, "masked": "●", "status": "kept"}]}},
+            "differs",
+        ),
         ({"identity_marks": ["javbus"]}, {}, "differs"),  # 该打的标记没写进库
         ({"identity_marks": ["javbus"]}, {"mark": {"state": "excluded"}}, "differs"),  # 换新标记的没写进去
         ({"identity_marks": ["javbus"], "identity_marks_cleared": ["javbus"]}, {}, "same"),  # 放行: 本就该没有标记

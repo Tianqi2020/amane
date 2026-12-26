@@ -210,7 +210,8 @@ def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]
             options = span.get("options")
             unseen_single = span.get("reason") == UNSEEN_REASON and isinstance(options, list) and len(options) == 1
             young = "幼" in str(span.get("fill") or "") and span.get("method") in ("lexicon", "context", "rule")
-            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single or young:
+            only_young = options == ["幼"] and span.get("status") == "review"
+            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single or young or only_young:
                 found.add(metadata_id)
                 break
         else:

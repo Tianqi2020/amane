@@ -65,6 +65,12 @@ def waiting_images(changed: list[str], detail: Mapping[str, Any], metadata: Meta
     return left
 
 
+def _recorded(span: Sequence[Any], records: Sequence[Mapping[str, Any]]) -> bool:
+    """``[起点, 打码写法, 状态]`` 已记在库里. 旧结果行只有前两项."""
+    keys = ("start", "masked", "status")[: len(span)]
+    return any([item.get(key) for key in keys] == list(span) for item in records)
+
+
 def unresolved_reasons(
     detail: Mapping[str, Any],
     metadata: Metadata,
@@ -96,8 +102,7 @@ def unresolved_reasons(
     if fields := sorted(
         name
         for name, spans in (detail.get("unmask_missing") or {}).items()
-        if {(start, masked) for start, masked in spans}
-        - {(item.get("start"), item.get("masked")) for item in recorded.get(name, ())}
+        if any(not _recorded(span, recorded.get(name, ())) for span in spans)
     ):
         left.append(f"打码处仍没有还原记录: {'、'.join(fields)}")
     raw = metadata.raw or {}

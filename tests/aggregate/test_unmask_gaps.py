@@ -11,7 +11,9 @@ from amane.aggregate.unmask import (
     UNRECOGNIZED_PLACE,
     UNRECOGNIZED_SCHOOL,
     UNSEEN_REASON,
+    DecisionAction,
     FieldUnmask,
+    SpanDecision,
     UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
@@ -84,12 +86,17 @@ def test_new_paths_keep_masks_near_school_words(value: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "hint", ["生", "学", "校", "児", "園", "幼", "歳", "才", "娘", "少女", "女子", "少年", "思春期", "ロリ"]
+    "hint",
+    [
+        *("生", "学", "校", "児", "園", "幼", "歳", "才", "娘", "少女", "女子", "少年", "思春期", "ロリ"),
+        *("子供", "子ども", "こども", "ショタ", "未成年", "JK", "JC", "JS", "J●", "J○"),
+    ],
 )
 def test_unknown_mask_near_every_school_word_is_kept(hint: str) -> None:
     for value in (f"{hint}、ぬ●ぬ", f"ぬ●ぬ、{hint}"):
         _, spans = _spans(value)
-        assert [(s.status, s.reason) for s in spans] == [(S.KEPT, UNRECOGNIZED_SCHOOL)], value
+        [span] = [s for s in spans if value[s.start - 1] == "ぬ"]
+        assert (span.status, span.reason) == (S.KEPT, UNRECOGNIZED_SCHOOL), value
         assert _asked(value) == []
 
 
@@ -147,3 +154,74 @@ def test_single_candidate_near_school_words_is_not_asked() -> None:
         field=MetadataField.TITLE, original="恥●の学園", restored="恥●の学園", spans=[_unseen("恥辱", "辱")]
     )
     assert build_questions([record]) == []
+
+
+@pytest.mark.parametrize("value", ["ロ●×", "中●×", "ショ●×", "子●×", "少●×", "J●×", "小●×", "女子●×"])
+def test_split_off_mask_of_a_young_word_stays_masked(value: str) -> None:
+    got, spans = _spans(value)
+    assert got == value
+    assert (spans[0].status, spans[0].reason, spans[0].options, spans[0].fill) == (
+        S.KEPT,
+        UNRECOGNIZED_SCHOOL,
+        [],
+        None,
+    )
+    assert _asked(value) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "source"),
+    [("女子●×の話", "女子校×の話"), ("あの中●×の話", "あの中学×の話"), ("あのぬ●×の話", "あのぬ少×の話")],
+)
+def test_split_off_young_mask_ignores_source_text(value: str, source: str) -> None:
+    got, spans = unmask_text(value, {"javbus": source.replace("ぬ少", "ぬ幼")}, DEFAULT)
+    assert got == value
+    assert (spans[0].status, spans[0].reason, spans[0].sources) == (S.KEPT, UNRECOGNIZED_SCHOOL, {})
+
+
+@pytest.mark.parametrize("value", ["JKの恥●", "未成年の恥●", "子供の恥●", "JKにMa○ko"])
+def test_added_words_stay_masked_near_young_hints(value: str) -> None:
+    got, spans = _spans(value)
+    assert got == value
+    assert [(s.status, s.reason) for s in spans] == [(S.KEPT, UNRECOGNIZED_SCHOOL)]
+    assert _asked(value) == []
+
+
+@pytest.mark.parametrize("value", ["近●相●", "援●交際", "人●売●"])
+def test_words_across_masks_are_never_filled_from_the_lexicon(value: str) -> None:
+    got, spans = _spans(value)
+    assert "親" not in got and "身" not in got
+    if value == "援●交際":  # 只在一段打码里, 照原样判
+        assert got == "援助交際"
+    else:
+        assert spans[0].status is S.REVIEW and spans[0].fill is None
+
+
+def test_assisted_dating_word_does_not_span_masks() -> None:
+    _, spans = _spans("援●交●")
+    assert all(span.fill is None and "助" not in span.options for span in spans)
+
+
+@pytest.mark.parametrize(
+    ("value", "status", "reason"),
+    [
+        # 「人妻」不是量词, 「都市」「町内」不是行政区划.
+        ("ぬ●人妻", S.REVIEW, UNRECOGNIZED_PENDING),
+        ("都市のぬ●ぬ", S.REVIEW, UNRECOGNIZED_PENDING),
+        ("町内のぬ●ぬ", S.REVIEW, UNRECOGNIZED_PENDING),
+        ("港区のぬ●ぬ", S.KEPT, UNRECOGNIZED_PLACE),
+    ],
+)
+def test_not_a_counter_or_district(value: str, status: UnmaskStatus, reason: str) -> None:
+    _, [span] = _spans(value)
+    assert (span.status, span.reason) == (status, reason)
+
+
+def test_marks_are_dropped_before_manual_decisions_apply() -> None:
+    value = "ぬ●ぬ、ね●ね、む●む"
+    _, spans = _spans(value)
+    assert [s.reason for s in spans] == [UNRECOGNIZED_MARKS] * 3
+    mine = {(spans[0].start, "●"): SpanDecision(DecisionAction.FILL, "め")}
+    got, after = unmask_text(value, {}, DEFAULT, decisions=mine)
+    assert got == "ぬめぬ、ね●ね、む●む"
+    assert [(s.status, s.reason) for s in after[1:]] == [(S.KEPT, UNRECOGNIZED_MARKS)] * 2

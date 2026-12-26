@@ -29,7 +29,7 @@ from ..aggregate.content_retype import retyped
 from ..aggregate.identity import is_legacy_mark
 from ..aggregate.rating import compute_rating, score_counts_from_raw
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
-from ..aggregate.unmask import wildcard_equal
+from ..aggregate.unmask import UnmaskMethod, UnmaskStatus, wildcard_equal
 from ..enums import MetadataField
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
@@ -241,7 +241,7 @@ class Comparison:
     """(fork) 打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 这次的判定里有记录里没有的打码处 (词表与来源都定不了的保留 / 待审也要有一条判定);
     采用 (离线刮削) 时补记."""
     unmask_missing: dict[str, list[list[Any]]] = field(default_factory=dict)
-    """(fork) ``unmask_records`` 各字段缺的打码处 ``[起点, 打码写法]``: 采用后据此核对是否记上了."""
+    """(fork) ``unmask_records`` 各字段库里没记上的打码判定 ``[起点, 打码写法, 状态]``: 采用后据此核对是否记上了."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
     stale_hashes: list[str] = field(default_factory=list)
@@ -355,6 +355,25 @@ def _compare_withdrawn(result: Comparison, stored: Metadata, outcome: SandboxOut
             result.changed.append(name)
 
 
+def _unmask_changes(
+    spans: Sequence[Mapping[str, Any]], stored: Sequence[Mapping[str, Any]]
+) -> set[tuple[int, str, str]]:
+    """(fork) 这次的打码判定里库里记录没有的 ``(起点, 打码写法, 状态)``. 库里是大模型填的、这次待审的不算: 离线重算不问模型,
+    待审只说明这次没有沿用上答复, 采用了反而把填好的变回待审."""
+    have = {(item.get("start"), item.get("masked"), item.get("status")) for item in stored}
+    by_model = {
+        (item.get("start"), item.get("masked"))
+        for item in stored
+        if item.get("method") == UnmaskMethod.LLM and item.get("status") == UnmaskStatus.APPLIED
+    }
+    return {
+        (item["start"], item["masked"], item["status"])
+        for item in spans
+        if (item["start"], item["masked"], item["status"]) not in have
+        and not (item["status"] == UnmaskStatus.REVIEW and (item["start"], item["masked"]) in by_model)
+    }
+
+
 def compare(
     stored: Metadata,
     outcome: SandboxOutcome,
@@ -434,9 +453,7 @@ def compare(
         for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items():
             if lock_name(name) in locked_now or name in blocked:
                 continue
-            missing = {(item["start"], item["masked"]) for item in spans} - {
-                (item.get("start"), item.get("masked")) for item in stored_unmask.get(name, ())
-            }
+            missing = _unmask_changes(spans, stored_unmask.get(name, ()))
             if missing:
                 result.unmask_missing[name] = [list(item) for item in sorted(missing)]
         result.unmask_records = sorted(result.unmask_missing)
