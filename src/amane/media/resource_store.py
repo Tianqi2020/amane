@@ -1614,7 +1614,7 @@ class ResourceStore:
             out.extend(ResourceRef(row[1], row[2], row[3]) for row in rows)
             if len(rows) < page:
                 return out
-            after = int(rows[-1][0])
+            after = int(rows[-1][0] or 0)
 
     async def rows_for(self, urls: Iterable[str]) -> dict[str, Resource]:
         """(fork) 这些网址里已经登记、且不是占位 / 坏文件的资源行."""

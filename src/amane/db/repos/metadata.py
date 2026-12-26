@@ -2001,7 +2001,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """(fork) 按 id 分批: ``(id, 引用的资源地址)``, 只取地址那几列. 含弃置的全部影片
         (与 ``live_resource_columns`` 不同: 清理孤儿资源时弃置片引用的也算仍被引用)."""
         stmt = (
-            select(
+            sa_select(
                 col(Metadata.id),
                 col(Metadata.poster_urls),
                 col(Metadata.thumb_urls),
@@ -2015,7 +2015,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (await (await session.connection()).execute(stmt)).all()
             return [
-                (int(row[0]), FilmResourceRefs(row[1] or [], row[2] or [], row[3] or [], row[4] or {})) for row in rows
+                (int(row[0] or 0), FilmResourceRefs(row[1] or [], row[2] or [], row[3] or [], row[4] or {}))
+                for row in rows
             ]
 
     async def list_metadata_raw(self, *, offset: int = 0, limit: int = 200) -> list[dict[str, Any]]:

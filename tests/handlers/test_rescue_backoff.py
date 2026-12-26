@@ -305,11 +305,32 @@ async def test_challenge_rows_have_no_permanent_retry_cap(repo: Repository) -> N
     (row,) = await repo.unresolved_rescue_failures()
     for _ in range(EXTRA_DAILY + 3):
         await repo.mark_rescue_retried([row.id or 0], now=_T0)
+    # 补抓后又写回一次过盾失败: 仍每天一次
+    failed_again = _T0 + timedelta(minutes=5)
+    await repo.record_rescue_outcomes(
+        meta.id or 0, None, [_fail(site="surugaya", reason="corner_cooldown")], fault_threshold=99, now=failed_again
+    )
     (row,) = await repo.unresolved_rescue_failures()
+    assert row.retries == EXTRA_DAILY + 3
     assert next_auto_retry_at(row, auto_retry=True, retry_max=1) == _T0 + timedelta(hours=24)
     hot = _hot(rescue_retry_max=1)
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=23)) == 0
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=25)) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_challenge_rows_slow_down_to_weekly_when_retries_write_nothing_back(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="SHKD-245")
+    outcome = _fail(site="surugaya", reason="cloudflare_challenge")
+    await repo.record_rescue_outcomes(meta.id or 0, None, [outcome], fault_threshold=99, now=_T0)
+    (row,) = await repo.unresolved_rescue_failures()
+    for _ in range(EXTRA_DAILY + 1):
+        await repo.mark_rescue_retried([row.id or 0], now=_T0)
+    (row,) = await repo.unresolved_rescue_failures()
+    assert next_auto_retry_at(row, auto_retry=True, retry_max=1) == _T0 + timedelta(days=7)
+    hot = _hot(rescue_retry_max=1)
+    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(days=6)) == 0
+    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(days=7, minutes=1)) == 1  # 只放慢, 不停
 
 
 @pytest.mark.asyncio(loop_scope="function")

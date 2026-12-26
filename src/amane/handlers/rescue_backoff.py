@@ -9,6 +9,7 @@ archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健�
   用完后再每天排一次, 最多 ``EXTRA_DAILY`` 次, 仍不行留在失败清单里手动重试; (fork) 最近一次失败是没发出请求 / 被限流的行
   (``NO_REQUEST_REASONS`` / ``NO_REQUEST_SITE_REASONS``) 不受次数上限, 按最后一档每天重试: 这类失败不说明这个站没有这部片;
   (fork) 过盾类失败 (``budget_retry.CHALLENGE_REASONS``) 的行同样没有永久上限: 过不了盾也不说明没有这部片;
+  其中用完原有次数、上次补抓又没写回新失败的放慢到每 7 天一次 (多半没真去问, 见 ``row_due_at``);
 - (fork) 固定失败的行 (``status == permanent``, 见 ``rescue_permanent``) 不排: 重试也不会变好, 界面标「固定失败 (原因)」, 要重试手动点;
 - 想补的字段已经有值的行直接结案 (``resolved_by=nothing_to_fill``), 影片按到期的行批量读取 (B12);
 - 站点此刻被判故障的不排 (等它恢复, 走恢复补抓), 避免对着挂掉的站空转; (fork) 例外: 过盾类失败的行在过盾通道可用时, 每站每轮放行 1 部
@@ -66,6 +67,8 @@ BATCH = 20
 BUSY_QUEUED = 20
 """队列里排队的刮削任务多于这个数时这一轮不排."""
 PRIORITY = -2
+QUIET_RETRY = timedelta(days=7)
+"""(fork) 过盾类的行用完原上限、上次补抓又没写回新失败时的间隔 (见 ``row_due_at``)."""
 EXTRA_DAILY = 5
 """一时原因的失败, ``rescue_retry_max`` 用完后再按天补抓的次数."""
 TRANSIENT_REASONS = frozenset(
@@ -102,20 +105,36 @@ def due_at(last_failed_at: datetime, last_retry_at: datetime | None, retries: in
     return base + BACKOFF[min(retries, len(BACKOFF) - 1)]
 
 
+def _attempt_limit(row: RescueFailure, retry_max: int) -> int:
+    return retry_max + (EXTRA_DAILY if row.reason in TRANSIENT_REASONS else 0)
+
+
+def row_due_at(row: RescueFailure, retry_max: int) -> datetime:
+    """(fork) 这一行下一次自动补抓的时刻. 过盾类的行补抓次数已达原上限、而上次补抓后没有写回新的失败时放慢到 ``QUIET_RETRY``:
+    多半是引擎没问这个站 (没有触发原因等), 每天排一次只是空跑; 但任务也可能是被取消或中途失败, 所以只放慢, 不停也不结案."""
+    if (
+        row.reason in CHALLENGE_REASONS
+        and row.retries >= _attempt_limit(row, retry_max)
+        and row.last_retry_at is not None
+        and _aware(row.last_retry_at) >= _aware(row.last_failed_at)
+    ):
+        return _aware(row.last_retry_at) + QUIET_RETRY
+    return due_at(row.last_failed_at, row.last_retry_at, row.retries)
+
+
 def capped(row: RescueFailure, retry_max: int) -> bool:
     """次数已用完; 最近一次失败是没发出请求 / 被限流 / (fork) 过盾类的行不算 (见模块说明)."""
     if row.reason in CHALLENGE_REASONS:
         return False
     no_request = row.reason in NO_REQUEST_REASONS or (row.site, row.reason) in NO_REQUEST_SITE_REASONS
-    limit = retry_max + (EXTRA_DAILY if row.reason in TRANSIENT_REASONS else 0)
-    return row.retries >= limit and not no_request
+    return row.retries >= _attempt_limit(row, retry_max) and not no_request
 
 
 def next_auto_retry_at(row: RescueFailure, *, auto_retry: bool, retry_max: int) -> datetime | None:
     """(fork) 暂时失败的行下一次自动补抓的时刻 (界面「下次自动重试」); 固定失败 / 已用完次数 / 关了自动补抓的行没有."""
     if not auto_retry or retry_max <= 0 or capped(row, retry_max) or is_permanent_row(row.status):
         return None
-    return due_at(row.last_failed_at, row.last_retry_at, row.retries)
+    return row_due_at(row, retry_max)
 
 
 async def schedule_backoff_retries(
@@ -142,7 +161,7 @@ async def schedule_backoff_retries(
             continue
         if is_permanent_row(row.status):
             continue
-        if stamp < due_at(row.last_failed_at, row.last_retry_at, row.retries):
+        if stamp < row_due_at(row, scraping.rescue_retry_max):
             continue
         due_rows.append(row)
     # (B12) 到期的行一次批量读影片 (原来逐行 get_metadata, 失败行多时是 N+1)

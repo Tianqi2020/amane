@@ -248,7 +248,7 @@ class UnmaskRepoMixin(RepositoryMixinBase):
         )
         async with self._session() as session:
             rows = (await (await session.connection()).execute(stmt)).all()
-        return [UnmaskSpanRow(int(row[0]), row[1], row[2], row[3] or []) for row in rows]
+        return [UnmaskSpanRow(int(row[0] or 0), row[1], row[2], row[3] or []) for row in rows]
 
     async def list_unmask_decisions(self, metadata_id: int) -> list[UnmaskDecision]:
         """这部当前有效的人工判定."""
