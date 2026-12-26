@@ -16,13 +16,16 @@ import { useTranslation } from "react-i18next";
 import type {
   TranscodeItem,
   TranscodeProgress,
+  TranscodeSortField,
   TranscodeStatus,
   TranscodeStatusResponse,
   TranscodeVerdict,
 } from "@/client/types.gen";
 import { formatLength, formatTime } from "@/components/cloud115/format";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { SortableTh } from "@/components/common/sortable-th";
 import { confirm } from "@/lib/confirm";
+import type { TableSort } from "@/lib/table-sort";
 import { toneColor, type StatusTone } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 import { FilmName, formatScore, pictureFacts, sizeOf } from "./format";
@@ -103,11 +106,13 @@ export function JobTable({
   status,
   chosen,
   onChoose,
+  sort,
 }: {
   items: readonly TranscodeItem[];
   status: TranscodeStatusResponse;
   chosen: ReadonlySet<number>;
   onChoose: (ids: ReadonlySet<number>) => void;
+  sort: TableSort<TranscodeSortField>;
 }) {
   const { t } = useTranslation("transcode");
   const picked = items.filter((job) => chosen.has(job.id)).length;
@@ -127,11 +132,11 @@ export function JobTable({
                 }
               />
             </Table.Th>
-            <Table.Th miw={150}>{t("table.film")}</Table.Th>
-            <Table.Th miw={150}>{t("table.status")}</Table.Th>
-            <Table.Th>{t("table.original")}</Table.Th>
-            <Table.Th>{t("table.result")}</Table.Th>
-            <Table.Th miw={170}>{t("table.library")}</Table.Th>
+            <SortableTh field="number" label={t("table.film")} {...sort} miw={150} />
+            <SortableTh field="status" label={t("table.status")} {...sort} miw={150} />
+            <SortableTh field="source_size" label={t("table.original")} {...sort} />
+            <SortableTh field="output_size" label={t("table.result")} {...sort} />
+            <SortableTh field="verdict" label={t("table.library")} {...sort} miw={170} />
             <Table.Th />
           </Table.Tr>
         </Table.Thead>

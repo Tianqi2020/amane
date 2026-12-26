@@ -11,7 +11,7 @@
   --tree-line: light-dark(var(--mantine-color-gray-4), var(--mantine-color-dark-3));
   --row-rule: light-dark(var(--mantine-color-gray-3), var(--mantine-color-dark-4));
   --tree-indent: 28px;
-  --row-cols: minmax(12rem, 1fr) minmax(6rem, 12rem) 6rem 4.5rem 4.5rem 5rem;
+  --row-cols: minmax(12rem, 1fr) minmax(3rem, 12rem) 12rem 4.5rem 4.5rem 5rem;
   --task-accent: var(--mantine-color-gray-5);
 }
 
@@ -43,7 +43,7 @@
 /* 六列出行的宽度下界只在 sm 及以上成立: 窄屏无此下界, 行宽随容器收敛. */
 @media (min-width: 48em) {
   .row {
-    min-width: 42rem;
+    min-width: 45rem;
   }
 }
 
@@ -196,6 +196,26 @@
 .cell {
   min-width: 0;
   overflow: hidden;
+}
+
+/* 状态徽标要看得全 (如「已完成, 后续失败 3」): 放不下时在徽标内折成两行, 不截断. */
+.cell .statusBadge {
+  height: auto;
+  min-height: var(--badge-height);
+  line-height: 1.3;
+  padding-block: 2px;
+}
+
+.cell .statusLabel {
+  white-space: normal;
+  text-align: center;
+}
+
+/* 窄屏状态列按内容宽, 长文字限宽折行, 给标题留位置. */
+@media (max-width: 47.99em) {
+  .cell .statusBadge {
+    max-width: 7.5rem;
+  }
 }
 
 .cellNum {

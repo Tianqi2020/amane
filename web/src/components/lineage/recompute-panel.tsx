@@ -495,7 +495,9 @@ export function RecomputePanel() {
                     <Table.Td>
                       <RunSummary run={run} />
                     </Table.Td>
-                    <Table.Td>{run.finished_at ?? run.created_at}</Table.Td>
+                    <Table.Td>
+                      {new Date(run.finished_at ?? run.created_at).toLocaleString()}
+                    </Table.Td>
                     <Table.Td>
                       {resumable(run) && (
                         <Button

@@ -20,8 +20,9 @@ from ..cloud115_models import (
     Cloud115Mark,
     Cloud115Original,
 )
+from ..cloud115_sort import Cloud115JobSortField, job_order
 from ..discard import DiscardRecord
-from ..models import DiscardPack, Metadata
+from ..models import DiscardPack, Metadata, SortOrder
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -138,25 +139,22 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
             return row
 
     async def cloud115_query_jobs(
-        self, statuses: Collection[Cloud115JobStatus], *, metadata_id: int | None = None, offset: int, limit: int
+        self,
+        statuses: Collection[Cloud115JobStatus],
+        *,
+        metadata_id: int | None = None,
+        offset: int,
+        limit: int,
+        sort: Cloud115JobSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[Cloud115Job], int]:
-        """正在做的在前, 其余新的在前. ``metadata_id``: 只要这部片的."""
+        """默认正在做的在前, 其余新的在前. ``metadata_id``: 只要这部片的."""
         chosen = col(Cloud115Job.status).in_(list(statuses))
         if metadata_id is not None:
             chosen = and_(chosen, col(Cloud115Job.metadata_id) == metadata_id)
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(Cloud115Job).where(chosen))).one()
-            stmt = (
-                select(Cloud115Job)
-                .where(chosen)
-                .order_by(
-                    case((col(Cloud115Job.status) == Cloud115JobStatus.WORKING, 0), else_=1),
-                    col(Cloud115Job.updated_at).desc(),
-                    col(Cloud115Job.id).desc(),
-                )
-                .offset(offset)
-                .limit(limit)
-            )
+            stmt = select(Cloud115Job).where(chosen).order_by(*job_order(sort, order)).offset(offset).limit(limit)
             return list((await session.exec(stmt)).all()), int(total)
 
     async def cloud115_job_counts(self) -> dict[Cloud115JobStatus, int]:

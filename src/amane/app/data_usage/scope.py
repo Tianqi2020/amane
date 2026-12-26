@@ -5,11 +5,12 @@ from __future__ import annotations
 import os
 import re
 import stat
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from ...config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE
-from ...db.models import Resource
 from ...db.raw_archive import ARCHIVE_DIRNAME
 from ...db.sqlite_migrate import BACKUP_DIRNAME
 from ...library.journal import TEST_MODE_DIRNAME
@@ -147,7 +148,18 @@ def task_log_dirs(log_dir: Path) -> dict[int, Path]:
     return out
 
 
-def is_video_resource(resource: Resource) -> bool:
+class ResourceLike(Protocol):
+    """(fork) 分类只看这三项: 整行 ``Resource`` 与只取几列的 ``ResourceRef`` 都行."""
+
+    @property
+    def url(self) -> str: ...
+    @property
+    def file_path(self) -> str: ...
+    @property
+    def mime_type(self) -> str | None: ...
+
+
+def is_video_resource(resource: ResourceLike) -> bool:
     mime = resource.mime_type or ""
     if mime.startswith("video/"):
         return True
@@ -156,7 +168,7 @@ def is_video_resource(resource: Resource) -> bool:
     return Path(resource.file_path).suffix.lower() in _VIDEO_SUFFIXES
 
 
-def classify_resource(resource: Resource, live_urls: set[str], live_hashes: set[str]) -> DataUsageType:
+def classify_resource(resource: ResourceLike, live_urls: set[str], live_hashes: set[str]) -> DataUsageType:
     """被 Metadata / Actor 引用的按图片 / 预告片分, 其余一律算未被引用 (与整理后的清理任务同一判定).
     (fork) 弃置片挪进 ``discarded/`` 的行 (还没打包成功) 单独一类、受保护, 清图片 / 预告片缓存都不碰."""
     if is_discarded_rel(resource.file_path):
@@ -177,7 +189,7 @@ class ResourceScan:
 
 
 def scan_resources(
-    resources_dir: Path, rows: list[Resource], live_urls: set[str], live_hashes: set[str]
+    resources_dir: Path, rows: Iterable[ResourceLike], live_urls: set[str], live_hashes: set[str]
 ) -> ResourceScan:
     """一次遍历目录, 与记录对账: 有记录的按引用情况分类, 盘上没有记录的文件另算一类."""
     on_disk: dict[str, int] = {}

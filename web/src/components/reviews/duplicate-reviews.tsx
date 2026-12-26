@@ -115,6 +115,14 @@ function formatResolution(info: DuplicateFileInfo): string {
 
 type FileSide = "file" | "other";
 
+/** 待审标签上的待审数量. */
+export function useDuplicatePendingCount(): number {
+  const { data } = useQuery(
+    listDuplicateReviewsOptions({ query: { status: "pending", offset: 0, limit: 1 } }),
+  );
+  return data?.total ?? 0;
+}
+
 /** 重复影片审核: 整理时库里已有同番号同版本 (或版本不同但内容明显不同) 的文件而被拦下的文件. */
 export function DuplicateReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);

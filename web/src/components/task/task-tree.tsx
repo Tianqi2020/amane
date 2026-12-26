@@ -339,6 +339,7 @@ function TaskTreeNode({
           <Badge
             size="sm"
             variant="light"
+            classNames={{ root: classes.statusBadge, label: classes.statusLabel }}
             color={
               task.status === "done" && (task.warning_count ?? 0) > 0
                 ? toneColor("warning")

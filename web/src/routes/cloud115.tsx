@@ -64,6 +64,9 @@ const cloud115SearchSchema = z.object({
   problem: z.enum(CLOUD115_ORIGINAL_PROBLEMS).optional().catch(undefined),
   /** 传输页看哪种状态. */
   job: z.enum(CLOUD115_JOB_STATUSES).optional().catch(undefined),
+  /** (fork) 表头排序; 各页签的字段不同, 换页签时清掉. */
+  sort: z.string().optional().catch(undefined),
+  order: z.enum(["asc", "desc"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/cloud115")({
@@ -105,6 +108,8 @@ function Cloud115Page() {
       status: undefined,
       problem: undefined,
       job: undefined,
+      sort: undefined,
+      order: undefined,
       ...tabView("/cloud115", next), // 那个页签自己上次的筛选
     });
   }

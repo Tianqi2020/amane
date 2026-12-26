@@ -3029,41 +3029,42 @@ def _add_resource_ref(url: str, live_urls: set[str], live_hashes: set[str]) -> N
 
 add_resource_ref = _add_resource_ref  # (fork) 数据管理页清缓存时认暂停片引用的资源
 
+LIVE_REFS_PAGE = 500
+"""(fork) ``collect_live_resource_refs`` 每批读多少行."""
+
 
 async def collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[str]]:
-    """Metadata 与 Actor 仍引用的资源: (外部 URL 集合, 内部 ``/api/resources/{hash}`` 的 hash 集合)."""
+    """Metadata 与 Actor 仍引用的资源: (外部 URL 集合, 内部 ``/api/resources/{hash}`` 的 hash 集合).
+
+    (fork) 只取地址那几列, 按 id 分批 (整行读全库太慢). 清理任务按这份结果删图, 弃置的影片与全部演员都要算进来.
+    """
     live_urls: set[str] = set()
     live_hashes: set[str] = set()
-    offset = 0
-    page = 500
+    after = -1
     # 收集 Metadata 仍引用的 locator / url_hash.
     while True:
-        batch, _total = await repo.list_metadata(offset=offset, limit=page)
-        if not batch:
-            break
-        for meta in batch:
-            for u in (*meta.poster_urls, *meta.thumb_urls, *meta.trailer_urls):
+        films = await repo.film_resource_ref_page(after, LIVE_REFS_PAGE)
+        for _id, film in films:
+            for u in (*film.poster_urls, *film.thumb_urls, *film.trailer_urls):
                 _add_resource_ref(u, live_urls, live_hashes)
-            for site_urls in meta.extrafanart_urls.values():
+            for site_urls in film.extrafanart_urls.values():
                 for u in site_urls:
                     _add_resource_ref(u, live_urls, live_hashes)
                 live_urls.update(archive_refs(site_urls))  # (fork) 下架片剧照存档兜底: 存档副本的资源键也算被引用
-        offset += len(batch)
-        if len(batch) < page:
+        if len(films) < LIVE_REFS_PAGE:
             break
+        after = films[-1][0]
 
-    offset = 0
+    after = -1
     # 收集 Actor 头像 URL.
     while True:
-        actors = await repo.list_actors(offset=offset, limit=page)
-        if not actors:
-            break
-        for actor in actors:
-            for u in actor.image_urls or []:
+        actors = await repo.actor_image_rows(after, LIVE_REFS_PAGE)
+        for _id, _name, image_urls in actors:
+            for u in image_urls or []:
                 _add_resource_ref(u, live_urls, live_hashes)
-        offset += len(actors)
-        if len(actors) < page:
+        if len(actors) < LIVE_REFS_PAGE:
             break
+        after = actors[-1][0]
     return live_urls, live_hashes
 
 

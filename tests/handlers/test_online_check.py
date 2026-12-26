@@ -483,6 +483,9 @@ def test_named_on_demand_site_that_answered_closes_its_failure_row() -> None:
     ]
     entries = named_site_answers(["javdb", "hmv", "javlibrary"], outcomes, [])
     assert entries == [{"site": "javdb", "status": "unused"}, {"site": "hmv", "status": "not_found"}]
+    # 搜到了页面但没有这部片, 与第三段一样算「查无此片」
+    unusable = [_outcome("hmv", FailureReason.NO_USABLE_METADATA)]
+    assert named_site_answers(["hmv"], unusable, []) == [{"site": "hmv", "status": "not_found"}]
     assert named_site_answers(["javdb"], outcomes, [{"site": "javdb", "status": "accepted"}]) == []
 
 

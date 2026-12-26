@@ -28,6 +28,8 @@ export interface ReviewTabLayoutProps {
   /** 列表为空时显示 `EmptyState`. */
   empty?: boolean;
   emptyMessage?: ReactNode;
+  /** 空状态下方的额外内容 (补充说明、去别处的链接). */
+  emptyAction?: ReactNode;
   page?: number;
   totalPages?: number;
   onPageChange?: PageChange;
@@ -51,6 +53,7 @@ export function ReviewTabLayout({
   errorTitle,
   empty = false,
   emptyMessage,
+  emptyAction,
   page = 1,
   totalPages = 1,
   onPageChange,
@@ -96,7 +99,7 @@ export function ReviewTabLayout({
           <Skeleton h={40} />
         </Stack>
       ) : blank ? null : empty ? (
-        <EmptyState message={emptyMessage} />
+        <EmptyState message={emptyMessage} action={emptyAction} />
       ) : (
         children
       )}
