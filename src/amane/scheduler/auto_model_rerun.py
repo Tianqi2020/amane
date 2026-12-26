@@ -5,7 +5,7 @@
 
 - 对象: 当前重算结果里「要模型」标签以 ``translate`` 开头或是 ``adjudicate:unmask`` 的片 (``lineage.recompute.needs_model_movie_ids``), 只重算这些片 (``scope="metadata_ids"``, ``fields=["translation"]``), 关掉沿用上次结果 (``reuse_cache=False``, 否则「输入没变且上次要模型」会原样沿用), 带模型, 跑完离线采用差异;
 - 条件 (两类各看各的模型): 缺译文的要翻译模型已启用、配好、简介在翻译字段里 (与 ``AutoRetranslate`` 同一口径, 看 ``hot.llm``), 翻译后端的闸合着
-  (连不上 / 模型不在列表) 时等; 打码还原的要打码还原开着、裁决模型 (``nfo_import``) 配好. 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看. 同时还要另一类模型而那类暂时用不了的片整部先不算;
+  (连不上 / 模型不在列表) 时等; 打码还原的要打码还原开着、裁决模型 (``nfo_import``) 配好. 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看. 要译文而翻译模型暂时用不了的片整部先不算 (裁决模型没配置 / 关掉时不挡译文);
 - 退避 (两类各记各的次数、各报各的用尽): 第 n 次后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (次数存盘, 重启不清零; 出现上次没有的片才重新计数);
 - ``llm.english_model`` 为空而这批片里有原文是罗马字的, 日志提示一次 (同一次运行里不重复, 不改设置).
 """
@@ -110,12 +110,11 @@ class AutoModelRerun:
             await self._hint_english_model(translating)
         can_translate = configured and self.translation_ready()
         can_unmask = self.unmask_ready()
-        # 还要另一类模型、而它暂时用不了的片整部先不算: 重算会把那一类的「要模型」标签也换掉
+        # 翻译模型配好了却暂时用不了时, 要译文的片整部先不算: 重算会把「要译文」标签换掉.
+        # 裁决模型只有配没配 (没有暂时连不上的状态), 没配置 / 关掉时不挡译文
         blocked: set[int] = set()
         if configured and not can_translate:
             blocked |= translating
-        if hot.unmask.enabled and not can_unmask:
-            blocked |= unmasking
         due: list[tuple[_Kind, set[int], int]] = []
         for kind, films, ready in ((_TRANSLATE, translating, can_translate), (_UNMASK, unmasking, can_unmask)):
             if not films:

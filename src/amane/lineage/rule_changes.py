@@ -319,6 +319,17 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-films-cap-rest",
+        title="作品表仍停在 200 部的素人百科演员页: actor-films-cap 漏掉的和重新解析后被整份保留的补上",
+        effective_at=datetime(2026, 12, 26, 9, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        reparse=("sougouwiki",),
+        refetch_truncated=("sougouwiki",),
+        affected_only=True,
+    ),
+    RuleChange(
         id="PR429-actor-shared-id",
         title="同一个外部编号两边都没作品证据时, 按编号那一站的页面认人, 结果与先算哪一位无关; 写坏的链接值不当编号",
         effective_at=datetime(2026, 12, 26, 3, 0, tzinfo=UTC),

@@ -187,6 +187,18 @@ async def latest_fetch(url: str) -> dict[str, Any] | None:  # (fork) 下架片�
     return await store.latest_resource_fetch(url)
 
 
+async def fetch_history(url: str) -> list[dict[str, Any]]:
+    """(fork) 这个网址历次的 GET 观测, 旧的在前 (``media/fetch_backoff.py`` 用); 读不出、没启用来源库为空 (即照常下载)."""
+    store = runtime.get_store()
+    if store is None or not url:
+        return []
+    try:
+        return await store.resource_fetch_history(url)
+    except Exception:
+        logger.warning("resource fetch history lookup failed", url=url, exc_info=True)
+        return []
+
+
 async def inherited_kind(url: str) -> str | None:
     """这个网址最近一条 GET 观测的 ``kind``: 取回原图 (不再知道当初是海报还是预告) 的记录沿用它; 没有记录、没启用来源库为 ``None``."""
     store = runtime.get_store()

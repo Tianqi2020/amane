@@ -423,3 +423,23 @@ async def test_fill_only_page_film_list_is_not_evidence(repo: Repository) -> Non
     assert await repo.get_actor_page_film_sites([actor.id], "ABC-123") == {}
     verdicts = await repo.costar_identity_check({"只填花子": {actor.id}}, "ABC-123")
     assert verdicts["只填花子"][0] != "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_fill_only_film_table_is_not_counter_evidence(repo: Repository) -> None:
+    """(fork) 只填空采用的页缺了本片, 不当反证."""
+    cur = await repo.upsert_metadata(number="NOW-001", release="2012-05-01", actors=["老演员"])
+    for number, date in (("SPAN-001", "2009-01-01"), ("SPAN-002", "2020-01-01")):
+        await repo.upsert_metadata(number=number, release=date, actors=["老演员"])
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "老演员"))).one()
+        assert actor.id
+        actor.raw = {"avbase": {"film_numbers": ["SPAN-001", "SPAN-002"]}}
+        session.add(actor)
+        record = ActorIdentityRecord(actor_id=actor.id, site="avbase", evidence="confirmed", status="accepted")
+        record.detail = {"fill_only": True}
+        session.add(record)
+        await session.commit()
+        actor_id = actor.id
+    verdicts = await repo.costar_identity_check({"老演员": {actor_id}}, "NOW-001", exclude_metadata_id=cur.id)
+    assert verdicts["老演员"][0] != "unknown"

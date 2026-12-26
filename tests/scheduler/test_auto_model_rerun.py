@@ -194,11 +194,11 @@ def _both_models() -> HotSettings:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("down", "expected"), [("unmask", [1]), ("translate", [3])])
+@pytest.mark.parametrize(("down", "expected"), [("unmask", [1, 2]), ("translate", [3])])
 async def test_films_needing_the_unavailable_model_are_left_alone(
     repo: Repository, pending_unmask: list[int], down: str, expected: list[int]
 ) -> None:
-    """只有一类模型可用: 还要另一类的片整部不带, 那一类的标签不会被换掉."""
+    """翻译暂时用不了: 要译文的片整部不带; 裁决模型没配置则不挡译文."""
     pending_unmask.extend([2, 3])
     hot = _both_models()
     gate = translation_gate()

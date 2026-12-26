@@ -788,7 +788,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
             contradicted = (
                 bool(accepted)
                 and not sites
-                and self._film_missing_in_covered_period(accepted, raws, release, library_dates)
+                and self._film_missing_in_covered_period(  # 只填空页不作证, 也不当反证
+                    [r for r in accepted if not (r.detail or {}).get(FILL_ONLY)], raws, release, library_dates
+                )
             )
             if sites:
                 verdict = "confirmed"

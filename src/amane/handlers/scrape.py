@@ -193,7 +193,7 @@ from ..media.dmm_dvd_cover import (
 )
 from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers, is_duga  # (fork) DUGA 大封面
 from ..media.placeholders import size_policy_from_config
-from ..media.rejections import release_scope  # (fork)
+from ..media.rejections import release_scope, retry_scope  # (fork)
 from ..media.resource_store import (
     IMAGE_FETCH_EGRESS,
     track_local_failures,  # (fork)
@@ -614,7 +614,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return TaskResult(success=True, result=off)
         task_id = get_task_id() or 0
         try:
-            with backfill_share_scope(payload.daily_share):  # (fork) 缺项补问自己的每天份额
+            # (fork) 缺项补问自己的每天份额; 用户要求重取图片时, 整个任务里取图都不沿用之前没取到的记录
+            with backfill_share_scope(payload.daily_share), retry_scope(payload.refetch_images):
                 result = await self._handle_scoped(payload)
         except ArchiveWriteError:
             raise  # 快照留着, 重来时用
