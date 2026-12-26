@@ -2021,7 +2021,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and meta.id is not None
             and images_materialized
             and not image_incomplete
-            and not missing
+            and not any(m.transient for m in missing)  # 会自动再试的才等; 来源上已经没有的图不再等
         ):
             await self._settle_recompute(meta.id, images_redone=True)
         retry = None
