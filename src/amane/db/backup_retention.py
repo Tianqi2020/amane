@@ -786,8 +786,9 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
         if not same:
             (result.missing_pins if rel in state.pins else result.missing_sealed).append(rel)
             # 照样报找不到; 内容一样的先保住, 用户点了「不用再找」它也还在
-            for twin in [] if mark is None else copies(rel, mark):
-                also_keep(twin, mark, state.pins.get(rel), seal)
+            if mark is not None:  # 没记过指纹的认不出内容, 只能照样报找不到
+                for twin in copies(rel, mark):
+                    also_keep(twin, mark, state.pins.get(rel), seal)
             continue
         pin = state.pins.get(rel)
         for other in same:  # 认不准是哪一份时都钉住: 只会多留
