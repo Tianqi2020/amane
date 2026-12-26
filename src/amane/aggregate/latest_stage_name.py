@@ -12,7 +12,8 @@
    或两个名字并用), N 不是通用名 / 厂牌化名 / 带年份的写法, 别的来源组的页面也记着它, 就用 N. 素人番号 / 素人片商的作品不算 (D 的界线按全部原创).
    同一部作品的几段、几种片商写法只算一次 (解析端归并, 见 ``avbase_credits``).
    不改的情形: minnano 的主名 (有现名取现名) 与 avbase 的页面主名都还是 D (这两站改名后会更新主名, 别的站常停在旧名); D 与 N 没在同一张已收的页面上
-   出现过 (主名、现名、别名或 avbase 作品表署名), 可能是认错了人; D 一部原创都没有, 而 avbase 作品表没署过 D、avbase 页面主名也不是 N;
+   出现过 (主名、现名、别名或 avbase 作品表署名), 可能是认错了人; D 一部原创都没有, 而 minnano 的主名是 D, 或 avbase 作品表没在合集 / 再版以外
+   署过 D、avbase 页面主名也不是 N (D 可能才是刚改的新名);
    比 N 更晚还有认不出是不是原创的作品署着 D, 而 avbase 的页面主名不是 N. avbase 一侧只看页面主名, 不看按作品算出的 ``current_name``.
    别站主名的多少不作依据: 刚改名时多数站写的是旧名.
    排在第 1 条之后: 第 1 条没采用的、第 4 条「展示名是并用名字之一」的都让位给它. 展示名已经是按它改到的名字时停住 (那两站一致写着另一个名字时除外).
@@ -275,11 +276,15 @@ def _moved_from(
         return None
     ((key, after),) = newer.items()
     main = _reading_key(avbase.name or "")
-    if not cut and main != key and shown not in {_reading_key(n) for n in avbase.credited_names}:
-        return None  # 旧名一部原创都没有: avbase 作品表里署过它, 或 avbase 主名已是新名, 才认得出是从它改的
+    unsettled = max((day for n, day in avbase.credited_names.items() if _reading_key(n) == shown), default="")
+    if not cut:  # 旧名一部原创都没有, 分不清谁先谁后: 它其实可能是刚改的新名
+        minnano = snapshots.get(str(SiteName.MINNANO))
+        if minnano is not None and _reading_key(_main_name(minnano)) == shown:
+            return None
+        if not unsettled and main != key:
+            return None
     last, _, _, name = max(after)
     makers = {w[1] for w in after if w[1]}
-    unsettled = max((day for n, day in avbase.credited_names.items() if _reading_key(n) == shown), default="")
     if (
         len(makers) < MIN_NEW_NAME_MAKERS
         or is_generic_name(name)

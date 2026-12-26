@@ -513,7 +513,7 @@ def test_a_name_never_listed_beside_the_shown_one_is_not_taken() -> None:
 
 def test_taken_name_stays_when_the_old_one_has_no_original_work() -> None:
     """旧名只在合集上署过: 改到新名后, 库里影片或别的条不能再改回去."""
-    snapshots = _without_old_originals({"架空旧": "", "架空新": "2024-03-01"})
+    snapshots = _without_old_originals({"架空旧": "", "架空新": "2024-03-01"}, "架空新")
     first = settle_current_name(snapshots, None, "架空旧")
     assert first is not None and first.name == "架空新"
 
@@ -532,7 +532,8 @@ def _without_old_originals(credited: dict[str, str], main: str = "架空旧") ->
     ("credited", "main", "expected"),
     [
         pytest.param({"架空新": "2024-03-01"}, "架空旧", "架空旧", id="avbase 没署过旧名: 不改"),
-        pytest.param({"架空新": "2024-03-01", "架空旧": ""}, "架空旧", "架空新", id="署过旧名"),
+        pytest.param({"架空新": "2024-03-01", "架空旧": ""}, "架空旧", "架空旧", id="只在合集上署过旧名: 不改"),
+        pytest.param({"架空新": "2024-03-01", "架空旧": "2023-05-01"}, "架空旧", "架空新", id="署过旧名"),
         pytest.param({"架空新": "2024-03-01"}, "架空新", "架空新", id="avbase 主名就是新名"),
     ],
 )
@@ -541,6 +542,14 @@ def test_old_name_without_original_work_needs_a_credit_or_the_main_name(
 ) -> None:
     decided = settle_current_name(_without_old_originals(credited, main), None, "架空旧")
     assert (decided.name if decided is not None else "架空旧") == expected
+
+
+@pytest.mark.parametrize("main", ["架空新", "架空旧"])
+def test_minnano_main_name_without_original_work_is_not_changed_back(main: str) -> None:
+    """展示名还没有原创作品, 但 minnano 已经用它作主名: 可能是刚改的新名, 不改回有原创的旧名."""
+    snapshots = _without_old_originals({"架空新": "2024-03-01", "架空旧": "2024-05-01"}, main)
+    decided = settle_current_name({**snapshots, "minnano": ActorMetadata(name="架空旧")}, None, "架空旧")
+    assert decided is None or decided.name == "架空旧"
 
 
 def test_name_taken_from_another_pages_alias_stays() -> None:

@@ -202,4 +202,5 @@ def test_main_name_written_in_the_other_kana_backs_a_generic_name() -> None:
     hers = ActorMetadata(name="NAOMI", aliases=["なおみ"], film_numbers=["LIB-001", "LIB-002", "OUT-100"])
     page = ActorMetadata(name="ナオミ", aliases=["NAOMI"], film_numbers=["OUT-100"])
     assert not unbacked_generic_chain(page, "NAOMI", (), [hers])
-    assert unbacked_generic_chain(page.model_copy(update={"name": "架空別人"}), "NAOMI", (), [hers])
+    for other in ("架空別人", "なおみ（熟女）", "가나다"):
+        assert unbacked_generic_chain(page.model_copy(update={"name": other}), "NAOMI", (), [hers])

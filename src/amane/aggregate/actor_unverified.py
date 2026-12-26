@@ -24,6 +24,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import unicodedata
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -122,9 +123,13 @@ def other_owner_birthday(
     return next((day for day in days if is_other_birthday(meta.birthday, day)), None)
 
 
-def _kana_folded(key: str) -> str:
-    """片假名 / 平假名、异体字归一: ``ナオミ`` 与 ``なおみ`` 是同一个名字的两种写法."""
-    return match_key(norm_person_name(to_standard(key)))
+def _kana_folded(keys: Iterable[str]) -> set[str]:
+    """片假名 / 平假名、异体字归一: ``ナオミ`` 与 ``なおみ`` 是同一个名字的两种写法. 带括号后缀的不归一 (归一会去掉括号, ``かな(熟女)``
+    就成了 ``かな``); 归一后为空的 (没有汉字、假名、拉丁字母) 不算名字."""
+    folded = (
+        k if "(" in unicodedata.normalize("NFKC", k) else match_key(norm_person_name(to_standard(k))) for k in keys
+    )
+    return {k for k in folded if k}
 
 
 def unbacked_generic_chain(
@@ -138,8 +143,8 @@ def unbacked_generic_chain(
     if not is_generic_name(display_name) or _films(meta) & set(numbers):
         return False
     others = list(others)
-    hers = {_kana_folded(n) for n in {identity_key(display_name)}.union(*(_written_names(page) for page in others))}
-    mains = {_kana_folded(identity_key(n)) for n in (meta.name, meta.current_name) if n}
+    hers = _kana_folded({identity_key(display_name)}.union(*(_written_names(page) for page in others)))
+    mains = _kana_folded(identity_key(n) for n in (meta.name, meta.current_name) if n)
     return not mains & hers and not (meta.birthday and any(m.birthday == meta.birthday for m in others))
 
 
