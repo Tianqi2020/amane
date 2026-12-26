@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from ..concurrency.thread_switch import quick_thread_switch
 from ..config import ConfigManager, RatingConfig
 from ..db.engine import BUSY_TIMEOUT_MS
 from ..db.models import TaskType
@@ -175,4 +176,5 @@ def worker_main(conn: PipeEnd, job: WorkerJob) -> None:
         forward_logs(job.logs)
     else:
         setup_logging("WARNING")
+    quick_thread_switch()
     asyncio.run(_serve(conn, job))

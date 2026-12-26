@@ -1,4 +1,3 @@
-import sys
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
@@ -6,6 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ..app.bootstrap import start_app
+from ..concurrency.thread_switch import quick_thread_switch  # (fork)
 from ..db.holds import ProcessingHoldUnavailable
 from ..undo import UndoWriteError  # (fork)
 from ..version import get_version
@@ -20,15 +20,10 @@ if TYPE_CHECKING:
     from fastapi.routing import APIRoute
 
 
-THREAD_SWITCH_S = 0.0005
-"""(fork) 线程之间多久可以换手. sqlite 每读一行都要重新拿一次解释器锁, 有别的线程在计算时每行都要等这么久. 默认的 5 毫秒在 Windows
-上会拉长到一个系统时钟周期 (约 16 毫秒), 任务多时读几万行要几十秒; 小于 1 毫秒才不受时钟周期限制."""
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """进程编排在 ``amane.app.bootstrap``; 此处把 ``AppSession.runtime`` 写入 ``app.state``, 退出时 ``aclose``."""
-    sys.setswitchinterval(THREAD_SWITCH_S)  # (fork)
+    quick_thread_switch()  # (fork)
     session = await start_app()
     app.state.runtime = session.runtime
     try:

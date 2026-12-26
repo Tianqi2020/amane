@@ -178,7 +178,8 @@ async def test_films_listed_by_many_follow_page_changes(repo: Repository) -> Non
             raw = {f"site{i}": {"name": name, "film_numbers": films} for i, films in enumerate(pages)}
             actor = Actor(name=name, raw=raw)
             session.add(actor)
-            await session.flush()
+            await session.commit()
+            await session.refresh(actor)
             assert actor.id is not None
             return actor.id
 
@@ -190,5 +191,6 @@ async def test_films_listed_by_many_follow_page_changes(repo: Repository) -> Non
         assert actor is not None
         actor.raw = {"site0": {"name": "乙", "film_numbers": ["ABC-002"]}}
         session.add(actor)
+        await session.commit()
     assert await repo.films_listed_by_many(["abc001", "abc002"], actors=2) == {"abc002"}
     assert await repo.films_listed_by_many([], actors=2) == set()
