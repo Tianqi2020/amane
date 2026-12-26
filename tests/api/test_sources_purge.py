@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.aggregate.models import SiteObservation
+from amane.app.data_usage import shared_data_usage
 from amane.config.manager import SourcesPurgeScope
 from amane.db.models import TaskType
 from amane.lineage import append_only as ao
@@ -348,3 +349,43 @@ async def test_duplicate_pages_preview_and_remove(client: AsyncClient) -> None:
     restored = await client.post(f"sources/purges/{entry['id']}/restore")
     assert restored.status_code == 200 and restored.json()["page_fetches"] == 2
     assert len(await ao.history_rows(conn, "page_fetches")) == 3
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_data_usage_request_after_purge_or_restore_does_not_join_earlier_scan(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 清理 / 还原之前开始的占用扫描是旧大小: 之后的请求另起一次."""
+    runtime: AppRuntime = client._transport.app.state.runtime  # pyright: ignore[reportAttributeAccessIssue]
+    await _seed(runtime)
+    gate = asyncio.Event()
+    calls = 0
+
+    async def scan(_runtime: Any, *, include_libraries: bool) -> int:
+        nonlocal calls
+        calls += 1
+        number = calls
+        await gate.wait()
+        return number
+
+    monkeypatch.setattr("amane.app.data_usage.scan.scan_data_usage", scan)
+
+    async def request() -> asyncio.Task[Any]:
+        task = asyncio.create_task(shared_data_usage(runtime, include_libraries=False))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return task
+
+    preview = (await client.post("sources/purge", json={})).json()
+    before = await request()
+    # 只预览不动数据: 仍接同一次扫描
+    await client.post("sources/purge", json={})
+    shared = await request()
+    done = await client.post("sources/purge", json=_confirm(preview))
+    assert done.status_code == 200
+    after_purge = await request()
+    restored = await client.post(f"sources/purges/{done.json()['purge_id']}/restore")
+    assert restored.status_code == 200
+    after_restore = await request()
+    gate.set()
+    assert await asyncio.gather(before, shared, after_purge, after_restore) == [1, 1, 2, 3]

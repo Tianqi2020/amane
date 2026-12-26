@@ -134,7 +134,9 @@
         "no_links": "Posts found but no links extracted",
         "quota_skipped": "Board quota used up, back tomorrow",
         "failed": "Failed, retry tomorrow",
-        "expired": "Past the tracking window"
+        "expired": "Past the tracking window",
+        "below_target": "Links below target",
+        "in_library": "The library already has a video that meets the target"
       },
       "none": "-",
       "removeConfirm": "Stop tracking {{number}}?",

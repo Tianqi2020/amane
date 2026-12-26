@@ -1,6 +1,7 @@
-import { Badge, Button, Group, Stack, Table, Text } from "@mantine/core";
+import { Anchor, Badge, Button, Group, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
@@ -30,6 +31,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
+import { tabView } from "@/lib/last-view";
 import { toneColor } from "@/lib/ui-colors";
 import { OriginLink } from "@/components/common/origin-link";
 
@@ -59,6 +61,14 @@ function folderNameFor(item: SeriesFolderReviewItem): string | null {
 }
 
 const SORT_FIELDS = ["number", "folder"] as const satisfies readonly SeriesFolderReviewSortField[];
+
+/** 待审标签上的待审数量. */
+export function useSeriesFolderPendingCount(): number {
+  const { data } = useQuery(
+    listSeriesFolderReviewsOptions({ query: { status: "pending", offset: 0, limit: 1 } }),
+  );
+  return data?.total ?? 0;
+}
 
 /** 系列文件夹审核: 整理时因系列与文件夹不一致而被拦下的文件. */
 export function SeriesFolderReviews() {
@@ -164,6 +174,23 @@ export function SeriesFolderReviews() {
         onRetry={() => void refetch()}
         empty={items.length === 0}
         emptyMessage={t(status === "pending" ? "series.empty" : "series.emptyResolved")}
+        emptyAction={
+          status === "pending" && (
+            <>
+              <Text size="sm" c="dimmed" ta="center" maw={560}>
+                {t("series.onlyBlocked")}
+              </Text>
+              <Link
+                to="/nfo-reviews"
+                search={{ ...tabView("/nfo-reviews", "unresolved"), tab: "unresolved" }}
+              >
+                <Anchor component="span" size="sm">
+                  {t("series.toUnresolved")}
+                </Anchor>
+              </Link>
+            </>
+          )
+        }
         page={page}
         totalPages={totalPages}
         onPageChange={setPage}

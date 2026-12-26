@@ -131,3 +131,21 @@ async def test_counts_and_stale_list(repo: Repository) -> None:
     assert (rows, total) == ([], 1)
     assert await repo.list_stale_provenance_ids("translate", {"t-old", "unknown"}) == [ids[2]]
     assert await repo.list_stale_provenance_ids("translate", set()) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_counts_on_empty_tables(repo: Repository) -> None:
+    """(fork) 没有任何记录、没有过期指纹、没有步骤时计数都是 0, 不是空值."""
+    counts = await repo.provenance_counts({"aggregate": set(), "translate": {"t"}}, "cur")
+    assert (counts.total, counts.without_row) == (0, 0)
+    for stage in counts.stages.values():
+        assert (stage.recorded, stage.stale_settings, stage.stale_code) == (0, 0, 0)
+    meta = await repo.upsert_metadata("ABC-020")
+    assert meta.id is not None
+    await repo.record_provenance(meta.id, code_version="old", task_id=1, stages={"aggregate": _entry("a")})
+    counts = await repo.provenance_counts({"aggregate": set(), "translate": {"t"}}, "cur")
+    assert (counts.total, counts.without_row) == (1, 0)
+    aggregate, translate = counts.stages["aggregate"], counts.stages["translate"]
+    assert (aggregate.recorded, aggregate.stale_settings, aggregate.stale_code) == (1, 0, 1)
+    assert (translate.recorded, translate.stale_settings, translate.stale_code) == (0, 0, 0)
+    assert (await repo.provenance_counts({}, "cur")).stages == {}

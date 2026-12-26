@@ -34,11 +34,18 @@ from ...cloud115.versions import Versions
 from ...cloud115.web_api import new_http, qr_image, qr_login, qr_status, qr_token
 from ...db import TaskStatus
 from ...db.cloud115_models import SCAN_PAUSED, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
-from ...db.models import TaskType
+from ...db.cloud115_sort import (
+    Cloud115BatchSortField,
+    Cloud115FileSortField,
+    Cloud115PlanSortField,
+    Cloud115SourceSortField,
+)
+from ...db.models import SortOrder, TaskType
 from ...db.repos.cloud115 import ROOT_ID, BatchSummary, FileMark, FileQuery, FileRow, LibraryFilm, child_path
 from ...handlers import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from ...handlers.cloud115 import NO_SCOPE_TEXT, build_web_api, current_plan, located_films
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
+from ..cloud115_table_sort import sort_plan, sort_sources
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115 import (
     Cloud115Account,
@@ -523,8 +530,10 @@ async def cloud115_batches(
     repo: RepoDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: Annotated[Cloud115BatchSortField | None, Query()] = None,
+    order: Annotated[SortOrder | None, Query()] = None,
 ) -> Cloud115BatchPage:
-    summaries, total = await repo.cloud115_batches(limit=limit, offset=offset)
+    summaries, total = await repo.cloud115_batches(limit=limit, offset=offset, sort=sort, order=order)
     return Cloud115BatchPage(items=[_batch_item(summary) for summary in summaries], total=total)
 
 
@@ -571,6 +580,8 @@ async def cloud115_files(
     held: bool | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: Annotated[Cloud115FileSortField | None, Query()] = None,
+    order: Annotated[SortOrder | None, Query()] = None,
 ) -> Cloud115FilePage:
     query = FileQuery(
         category=category.value if category is not None else None,
@@ -580,7 +591,7 @@ async def cloud115_files(
         unrecognized=unrecognized,
         held=held,
     )
-    rows, total = await repo.cloud115_query(query, offset=offset, limit=limit)
+    rows, total = await repo.cloud115_query(query, offset=offset, limit=limit, sort=sort, order=order)
     lookup = await _lookup(repo, config, rows)
     return Cloud115FilePage(items=[_item(row, lookup) for row in rows], total=total)
 
@@ -659,6 +670,8 @@ async def cloud115_plan(
     view: Annotated[Cloud115PlanView, Query()] = Cloud115PlanView.JUNK,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: Annotated[Cloud115PlanSortField | None, Query()] = None,
+    order: Annotated[SortOrder | None, Query()] = None,
 ) -> Cloud115PlanPreview:
     """整理清单预览 (按当前索引与设置算; 执行时会再算一次)."""
     cfg = config.hot.cloud115
@@ -667,7 +680,7 @@ async def cloud115_plan(
         return Cloud115PlanPreview(ready=False, counts={}, sizes={}, view=view, items=[], total=0)
     lookup = await _lookup(repo, config)
     try:
-        plan = await current_plan(repo, cfg, lookup.films, config.hot.compilation.folder_kinds)
+        plan = sort_plan(await current_plan(repo, cfg, lookup.films, config.hot.compilation.folder_kinds), sort, order)
     except HoldsUnavailable as exc:
         return Cloud115PlanPreview(ready=True, unavailable=str(exc), counts={}, sizes={}, view=view, items=[], total=0)
     counts = plan.counts()
@@ -687,6 +700,8 @@ async def cloud115_sources(
     undecided_only: Annotated[bool, Query(description="只列里面有定不了来源的")] = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: Annotated[Cloud115SourceSortField | None, Query()] = None,
+    order: Annotated[SortOrder | None, Query()] = None,
 ) -> Cloud115Sources:
     """按文件夹列出里面的片认成了什么来源, 供用户给文件夹定来源 (存在设置 ``cloud115.folder_rules``)."""
     cfg = config.hot.cloud115
@@ -695,6 +710,7 @@ async def cloud115_sources(
     folders = source_folders(files, scope.archive, scope.include, parent)
     if undecided_only:
         folders = [folder for folder in folders if folder.undecided > 0]
+    folders = sort_sources(folders, parent, sort, order)
     rules = {rule.path: rule for rule in cfg.folder_rules}
     return Cloud115Sources(
         ready=await repo.cloud115_latest_scan() is not None,

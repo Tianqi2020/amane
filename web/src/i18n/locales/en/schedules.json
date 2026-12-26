@@ -100,7 +100,9 @@
   },
   "labels": {
     "nextRun": "Next",
-    "never": "Never"
+    "never": "Never",
+    "disabled": "Disabled",
+    "utcCron": "{{cron}} (UTC)"
   },
   "actions": {
     "trigger": "Trigger"
