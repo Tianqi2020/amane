@@ -456,7 +456,8 @@ class _Candidate:
 
 
 _ADDED_WORDS = frozenset({"Manko", "オメコ", "恥辱", "ストーキング", "パワハラ"})
-"""(fork) 没按全库重数过打码样式的词 (按「没见过」走待审 / 问大模型): 只有它们能填的处, 先过学段那一道 (``_near_school``)."""
+"""(fork) 没按全库重数过打码样式的词: 只有它们能填的处, 先过学段那一道 (``_near_school``). ``Ma●ko`` 的部数是片库里 r18dev 快照标题数出来的
+下限 (全库只会更多), 够自动填; 别的按「没见过」走待审 / 问大模型."""
 
 _SCHOOL_HINTS = ("生", "学", "校", "児", "園", "幼", "歳", "才", "娘", "少女", "女子", "少年", "思春期", "ロリ")
 """(fork) 涉及学段、年龄或长相的字."""
@@ -819,7 +820,16 @@ def unmask_text(
             for k, ch in zip(range(s, e), span.fill, strict=True):
                 chars[base.index[k]] = ch
         spans.append(span)
-    return "".join(chars), spans
+    return "".join(chars), _drop_marks(spans)
+
+
+def _drop_marks(spans: list[UnmaskSpan]) -> list[UnmaskSpan]:
+    """(fork) 一份文字里判不出的打码多到像分隔符号时, 都保留, 不进审核."""
+    pending = [span for span in spans if span.status is UnmaskStatus.REVIEW and span.reason == UNRECOGNIZED_PENDING]
+    if len(pending) < _MARKS_AT_LEAST:
+        return spans
+    kept = {"status": UnmaskStatus.KEPT, "reason": UNRECOGNIZED_MARKS}
+    return [span.model_copy(update=kept) if span in pending else span for span in spans]
 
 
 @dataclass(frozen=True)
@@ -943,10 +953,13 @@ UNRECOGNIZED_GENERIC = "连着两个以上打码字, 是片商写的泛指占位
 UNRECOGNIZED_PLACE = "地名里的打码, 保留打码"
 UNRECOGNIZED_NAME = "两侧都是片假名, 多半是人名、角色名或品牌, 保留打码"
 UNRECOGNIZED_COUNT = "后面是量词, 是数字占位, 保留打码"
+UNRECOGNIZED_MARKS = "同一份文字里有几处都判不出, 多半是分隔符号, 保留打码"
 UNRECOGNIZED_PENDING = "站点打码 (●), 词表里没有能填的词、也没有来源给明文, 判不出"
 """进审核 (没有候选, 人手填或定为保留)."""
 
 _COUNTERS = tuple("万円人回発分")
+_MARKS_AT_LEAST = 3
+"""一份文字里判不出的打码有这么多处, 就是拿 ● 当分隔符写的 (「射精●掃除中に暴発●…」)."""
 
 
 _UNRECOGNIZED_REASONS = (
@@ -961,6 +974,7 @@ _UNRECOGNIZED_REASONS = (
             UNRECOGNIZED_PLACE,
             UNRECOGNIZED_NAME,
             UNRECOGNIZED_COUNT,
+            UNRECOGNIZED_MARKS,
             UNRECOGNIZED_PENDING,
         }
     )
@@ -1071,11 +1085,12 @@ def _judge(
     assert decision.fill is not None
     assert decision.word is not None
     reason = guards.option_reason(base.text, base.breaks, s, e, decision.fill, decision.word)
-    # (fork) 「只露一个假名」这一道不管未成年相关的词 (「幼…」与 ``minor``): 它们的判定保持原样.
-    if reason == guards.WEAK_KANA_REASON and (
-        decision.word.startswith("幼") or _minor_word(base.text, s, e, decision.fill, lexicon) is not None
-    ):
+    # (fork) 「只露一个假名」这一道不管未成年相关的词 (``minor``): 它们的判定保持原样.
+    if reason == guards.WEAK_KANA_REASON and _minor_word(base.text, s, e, decision.fill, lexicon) is not None:
         reason = None
+    # (fork) 「幼」只按来源或同片证据填, 不按词表填: 「欲情して●い」是吸い, 「絶頂●淫乱」的 ● 是分隔符.
+    if "幼" in decision.fill:
+        reason = UNRECOGNIZED_SCHOOL
     if reason is not None:
         if guards.letter_before_digit(base.text, s, e):
             reason = guards.LETTER_DIGIT_REASON

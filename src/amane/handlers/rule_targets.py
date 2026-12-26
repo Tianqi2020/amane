@@ -209,7 +209,8 @@ def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]
         for span in spans:
             options = span.get("options")
             unseen_single = span.get("reason") == UNSEEN_REASON and isinstance(options, list) and len(options) == 1
-            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single:
+            young = "幼" in str(span.get("fill") or "") and span.get("method") in ("lexicon", "context", "rule")
+            if span.get("reason") == UNRECOGNIZED_UNKNOWN or unseen_single or young:
                 found.add(metadata_id)
                 break
         else:
@@ -219,7 +220,7 @@ def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]
 
 
 async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行打码还原记录里有旧的「没有能填的词」保留项、单一候选的「全库没见过」待审项 (现在要问模型) 的片, 与原文里有
+    """现行打码还原记录里有旧的「没有能填的词」保留项、单一候选的「全库没见过」待审项 (现在要问模型)、按词表填的「幼」(现在保留打码) 的片, 与原文里有
     切开打码段、新增的词、跨段填词能对上的打码处的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())

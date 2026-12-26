@@ -5,6 +5,7 @@ import pytest
 from amane.aggregate.unmask import (
     UNRECOGNIZED_COUNT,
     UNRECOGNIZED_GENERIC,
+    UNRECOGNIZED_MARKS,
     UNRECOGNIZED_NAME,
     UNRECOGNIZED_PENDING,
     UNRECOGNIZED_PLACE,
@@ -52,7 +53,6 @@ def test_separators_and_maker_words_behave_as_before(value: str, restored: str) 
 @pytest.mark.parametrize(
     ("value", "fill"),
     [
-        ("W Ma○ko Device", "n"),
         ("オ●コ", "メ"),
         ("入りに恥●トレーニング", "辱"),
         ("撃のパワ●ラ映像", "ハ"),
@@ -107,6 +107,20 @@ def test_unknown_bullet_mask_by_kind(value: str, status: UnmaskStatus, reason: s
     got, [span] = _spans(value)
     assert got == value
     assert (span.status, span.reason, span.options, span.suggestion) == (status, reason, [], None)
+
+
+def test_counted_added_word_is_filled() -> None:
+    assert _spans("W Ma○ko Device")[0] == "W Manko Device"
+
+
+@pytest.mark.parametrize(("count", "status"), [(2, S.REVIEW), (3, S.KEPT)])
+def test_many_unknown_masks_in_one_text_are_marks(count: int, status: UnmaskStatus) -> None:
+    value = "ぬ●ぬ、散歩の記録と青空、" * count
+    got, spans = _spans(value)
+    assert got == value
+    assert [s.status for s in spans] == [status] * count
+    if status is S.KEPT:
+        assert {s.reason for s in spans} == {UNRECOGNIZED_MARKS}
 
 
 def _unseen(word: str, option: str) -> UnmaskSpan:

@@ -636,7 +636,9 @@ async def test_films_whose_masks_the_new_unmask_rules_judge_differently(
         ("章 凌●×", span("x")),
         ("W Ma○ko Device", span("x")),
         ("人●売●の", span("x")),
+        ("欲情して●い", span("").model_copy(update={"fill": "幼", "method": "lexicon"})),
         ("痴●電車", span("x")),
+        ("お●い顔", span("").model_copy(update={"fill": "幼", "method": "source"})),
         ("人妻×ギャル", span("x")),
         ("ル●ン", span(UNSEEN_REASON, ["イ", "ウ"])),
     ]
@@ -648,4 +650,4 @@ async def test_films_whose_masks_the_new_unmask_rules_judge_differently(
         await repo.record_unmask(meta.id, [record])
         ids.append(meta.id)
 
-    assert await movie_targets(["unmask-review"], repo, lineage, sources) == set(ids[:5])
+    assert await movie_targets(["unmask-review"], repo, lineage, sources) == set(ids[:6])
