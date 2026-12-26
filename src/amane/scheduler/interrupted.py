@@ -13,6 +13,7 @@ from ..db.repos.task_transient import announce_organize_dropped
 from ..media.stale_tmp import STALE_AFTER_S, remove_stale_nfo_tmps
 
 if TYPE_CHECKING:
+    from ..db.models import Task
     from ..db.repository import Repository
 
 ALERT_GROUP = "interrupted_tasks"
@@ -80,20 +81,24 @@ _NFO_WRITERS = (TaskType.NFO_FIELD_SYNC, TaskType.FILE_MARKS, TaskType.ORGANIZE)
 
 
 async def alert_interrupted(repo: Repository) -> int:
-    """最近几天被打断、还没重试过的任务合成一条告警; 返回条数."""
+    """最近几天被打断、还没重试过、之后也没有同样的任务做完过的合成一条告警; 返回条数."""
     since = datetime.now(UTC) - RECENT
-    rows = await repo.list_tasks(statuses=[TaskStatus.FAILED], task_types=list(TaskType), limit=1000)
-    found = 0
-    for task in rows:
+    cut: list[Task] = []
+    for task in await repo.list_tasks(statuses=[TaskStatus.FAILED], task_types=list(TaskType), limit=1000):
         finished = task.finished_at
         if finished is not None and finished.tzinfo is None:
             finished = finished.replace(tzinfo=UTC)
-        error = task.error or ""
-        if not error.startswith(INTERRUPTED_MARKERS) or (finished is not None and finished < since):
+        if not (task.error or "").startswith(INTERRUPTED_MARKERS) or (finished is not None and finished < since):
             continue
-        if (task.result or {}).get("_retried_by") is not None:
+        if (task.result or {}).get("_retried_by") is None:
+            cut.append(task)
+    settled = await repo.done_again_later(cut)
+    found = 0
+    for task in cut:
+        if task.id in settled:
             continue
         found += 1
+        error = task.error or ""
         name = TASK_NAMES[task.type]
         note = " (落盘只由你本人发起; 已挪过去的文件由整理记录对账接上)" if task.type is TaskType.ORGANIZE else ""
         failures.item(

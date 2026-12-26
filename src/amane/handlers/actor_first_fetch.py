@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ..net.anon_wall import SKIP_DETAILS_ALL
-from ..net.errors import FailureReason
+from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason
 from ..net.exit_errors import proxy_was_down
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 
@@ -23,7 +23,13 @@ if TYPE_CHECKING:
 
 NOT_REQUEST_PROBLEMS: frozenset[str] = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
 """页面本身没有这个人 / 没有可用资料: 重试没有意义."""
-UNSENT_DETAILS: frozenset[str] = SKIP_DETAILS_ALL | {"cooldown", "exits_cooling", "exits_down", "queue_timeout"}
+UNSENT_DETAILS: frozenset[str] = SKIP_DETAILS_ALL | {
+    "cooldown",
+    "exits_cooling",
+    "exits_down",
+    "queue_timeout",
+    BROWSER_PAUSED_DETAIL,
+}
 """``SiteOutcomeRecord.detail``: 出口全在冷却 / 不可达、排队超时或被闸门拦下, 没有真正发出请求."""
 
 
@@ -35,8 +41,8 @@ async def note_first_fetches(
     missed: set[tuple[int, str]] = set()
     for row in outcomes:
         site = row.site.split(":", 1)[0]
-        if row.outcome is not SiteOutcomeKind.FAILED or site in (raw or {}):
-            continue
+        if row.outcome is not SiteOutcomeKind.FAILED or site in (raw or {}) or row.detail == BROWSER_PAUSED_DETAIL:
+            continue  # 来源暂停 = 没发请求, 不记失败
         (missed if row.reason in NOT_REQUEST_PROBLEMS else failed).add((actor_id, site))
     if failed:
         now = datetime.now(UTC)

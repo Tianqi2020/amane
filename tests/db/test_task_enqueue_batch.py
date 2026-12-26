@@ -421,7 +421,16 @@ async def test_offline_recompute_does_not_downgrade_queued_online_task(
     stored = await repo.get_task(queued.id or 0)
     assert stored is not None
     assert stored.payload == existing_payload
-    assert stored.priority == -2
+    assert stored.priority == -1  # 优先级取两者较大的
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merged_scrape_submission_takes_the_higher_priority(repo: Repository) -> None:
+    from amane.handlers.models import ScrapePayload
+
+    queued = await repo.create_task(TaskType.SCRAPE, {"number": "TEST-001", "media_file_id": 1}, priority=-4)
+    [(task, overwritten)] = await repo.submit_scrape_tasks([ScrapePayload(number="TEST-001", media_file_id=1)])
+    assert overwritten and task.id == queued.id and task.priority == 0
 
 
 @pytest.mark.asyncio(loop_scope="function")
