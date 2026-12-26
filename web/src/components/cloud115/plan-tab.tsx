@@ -34,6 +34,7 @@ const PAGE_SIZE = 50;
 
 export function Cloud115PlanTab() {
   const { t } = useTranslation("cloud115");
+  const { data: config } = useConfig();
   const patchSearch = useSearchUpdater();
   const [view, setView] = useUrlEnum("view", CLOUD115_PLAN_VIEWS, "junk");
   const [page, setPage] = useUrlPage();
@@ -149,7 +150,12 @@ export function Cloud115PlanTab() {
         }
       />
       <Text size="sm" c="dimmed" style={{ flexShrink: 0 }}>
-        {t(`plan.viewHint.${shown}`, { root: archiveRoot })}
+        {t(
+          config?.cloud115?.archive_mode !== "move" && hasCopyHint(shown)
+            ? `plan.viewHint.${shown}_copy`
+            : `plan.viewHint.${shown}`,
+          { root: archiveRoot },
+        )}
       </Text>
       {data.items.length === 0 ? (
         <EmptyState message={t("plan.empty")} />
@@ -179,6 +185,19 @@ export function Cloud115PlanTab() {
       )}
     </Stack>
   );
+}
+
+/** 复制方式下说法不同的几类. */
+const COPY_HINTS = [
+  "organize_library",
+  "organize_other",
+  "organize_unverified",
+  "review",
+  "approved",
+] as const;
+
+function hasCopyHint(view: string): view is (typeof COPY_HINTS)[number] {
+  return (COPY_HINTS as readonly string[]).includes(view);
 }
 
 function PlanRow({ item }: { item: Cloud115PlanItem }) {
@@ -253,6 +272,7 @@ function ExecutePanel({
           {config?.cloud115?.archive_mode !== "move" && (
             <Text size="sm">{t("plan.copyNote", { root: status.data?.archive_root ?? "" })}</Text>
           )}
+          {kinds.includes("restore_originals") && <Text size="sm">{t("plan.restoreNote")}</Text>}
           <Text size="sm">
             {t(untilDone ? "plan.executeNoteUntilDone" : "plan.executeNote", {
               limit: config?.cloud115?.ops_per_run ?? "",
