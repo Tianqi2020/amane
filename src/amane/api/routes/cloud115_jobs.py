@@ -24,6 +24,8 @@ from ...db.cloud115_models import (
     Cloud115JobStatus,
     Cloud115OriginalStatus,
 )
+from ...db.cloud115_sort import Cloud115JobSortField
+from ...db.models import SortOrder
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115_jobs import (
     Cloud115CloudQueued,
@@ -142,9 +144,11 @@ async def cloud115_jobs(
     metadata_id: Annotated[int | None, Query(description="只要这部影片的")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: Annotated[Cloud115JobSortField | None, Query()] = None,
+    order: Annotated[SortOrder | None, Query()] = None,
 ) -> Cloud115JobPage:
     rows, total = await repo.cloud115_query_jobs(
-        status or list(Cloud115JobStatus), metadata_id=metadata_id, offset=offset, limit=limit
+        status or list(Cloud115JobStatus), metadata_id=metadata_id, offset=offset, limit=limit, sort=sort, order=order
     )
     live, versions = service.live, Versions.from_config(config.hot.cloud115)
     clouds = {row.match_key for row in rows if row.kind == Cloud115JobKind.CLOUD}

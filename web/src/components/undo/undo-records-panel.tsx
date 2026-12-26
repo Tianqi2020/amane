@@ -300,15 +300,18 @@ export function UndoRecordsPanel({ scope, end }: { scope?: UndoScope; end?: Reac
                           ) : null}
                         </Stack>
                         <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
-                          <Button
-                            size="compact-xs"
-                            variant="subtle"
-                            style={{ flexShrink: 0 }}
-                            aria-expanded={open === item.id}
-                            onClick={() => setOpen(open === item.id ? null : item.id)}
-                          >
-                            {open === item.id ? t("detailHide") : t("detail")}
-                          </Button>
+                          {/* 设置改动的内容已写在标题里, 没有可展开的明细. */}
+                          {item.kind !== "config_change" && (
+                            <Button
+                              size="compact-xs"
+                              variant="subtle"
+                              style={{ flexShrink: 0 }}
+                              aria-expanded={open === item.id}
+                              onClick={() => setOpen(open === item.id ? null : item.id)}
+                            >
+                              {open === item.id ? t("detailHide") : t("detail")}
+                            </Button>
+                          )}
                           {!item.restored_at && item.restored_note ? (
                             <Badge size="sm" variant="light" color="gray" style={{ flexShrink: 0 }}>
                               {t("states.partial")}
