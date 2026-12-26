@@ -9,7 +9,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
-from ..models import MediaFile, Metadata, metadata_number_predicate
+from ..models import MediaFile, Metadata, SortOrder, metadata_number_predicate
 from ..transcode_models import (
     REPLACEABLE,
     TranscodeJob,
@@ -20,6 +20,7 @@ from ..transcode_models import (
     TranscodeStep,
     TranscodeVerdict,
 )
+from ..transcode_sort import TranscodeSortField, job_order
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -175,10 +176,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         match_key: str | None = None,
         offset: int = 0,
         limit: int = 50,
+        sort: TranscodeSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[TranscodeJob], int]:
         """``replaceable``: 只要可以替换的; ``unsent``: 只要换进了片库还没传的; ``restorable``: 只要可以换回旧文件的.
 
-        等着做的按次序, 其余新的在前.
+        默认等着做的按次序, 其余新的在前.
         """
         if replaceable:
             chosen = _replaceable()
@@ -190,17 +193,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             chosen = col(TranscodeJob.status).in_(list(statuses))
         if match_key is not None:
             chosen &= col(TranscodeJob.match_key) == match_key
-        waiting = col(TranscodeJob.status).in_((TranscodeStatus.PENDING, TranscodeStatus.WORKING))
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(TranscodeJob).where(chosen))).one()
             stmt = (
                 select(TranscodeJob)
                 .where(chosen)
-                .order_by(
-                    case((col(TranscodeJob.status) == TranscodeStatus.WORKING, 0), (waiting, 1), else_=2),
-                    col(TranscodeJob.urgent).desc(),
-                    case((waiting, col(TranscodeJob.id)), else_=-col(TranscodeJob.id)),
-                )
+                .order_by(*job_order(sort, order))
                 .offset(offset)
                 .limit(limit)
             )

@@ -25,21 +25,30 @@ import {
 import type {
   Cloud115FolderRule,
   Cloud115SourceFolder,
+  Cloud115SourceSortField,
   Cloud115VersionChoice,
 } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
+import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { toneColor } from "@/lib/ui-colors";
-import { useRawSearchValue, useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
+import {
+  useRawSearchValue,
+  useSearchUpdater,
+  useUrlEnum,
+  useUrlPage,
+  useUrlSort,
+} from "@/lib/url-state";
 import { crumbs, replaceRule } from "./folder-rules";
 import { QueryError } from "@/components/common/query-error";
 import { useCloud115Status, useCloud115Tasks, useRefreshCloud115 } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
+const SORT_FIELDS = ["folder", "files"] as const satisfies readonly Cloud115SourceSortField[];
 
 /** 「来源」页看全部文件夹, 还是只看里面有定不了来源的. */
 export const CLOUD115_SOURCE_SHOWS = ["all", "undecided"] as const;
@@ -51,6 +60,7 @@ export function Cloud115SourcesTab() {
   const [show, setShow] = useUrlEnum("show", CLOUD115_SOURCE_SHOWS, "all");
   const rawFolder = useRawSearchValue("folder");
   const folder = typeof rawFolder === "string" ? rawFolder : undefined;
+  const sort = useUrlSort(SORT_FIELDS);
   const status = useCloud115Status();
   const refresh = useRefreshCloud115();
   const { scan } = useCloud115Tasks();
@@ -59,6 +69,8 @@ export function Cloud115SourcesTab() {
       query: {
         parent: folder,
         undecided_only: show === "undecided",
+        sort: sort.sortBy,
+        order: sort.order,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       },
@@ -87,7 +99,13 @@ export function Cloud115SourcesTab() {
           <Button
             size="xs"
             variant="default"
-            onClick={() => patch({ tab: undefined, show: undefined, folder: undefined })}
+            onClick={() => patch({
+                tab: undefined,
+                show: undefined,
+                folder: undefined,
+                sort: undefined,
+                order: undefined,
+              })}
           >
             {t("plan.goScan")}
           </Button>
@@ -161,8 +179,8 @@ export function Cloud115SourcesTab() {
             <Table verticalSpacing="xs">
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>{t("sources.folder")}</Table.Th>
-                  <Table.Th ta="right">{t("sources.files")}</Table.Th>
+                  <SortableTh field="folder" label={t("sources.folder")} {...sort} />
+                  <SortableTh field="files" label={t("sources.files")} {...sort} ta="right" />
                   <Table.Th>{t("sources.recognized")}</Table.Th>
                   <Table.Th>{t("sources.source")}</Table.Th>
                   <Table.Th>{t("sources.transcoded")}</Table.Th>
