@@ -947,6 +947,7 @@ class WebClient:
                     lease = await self.exit_router.begin(host, after=left)
                     if lease is not None:
                         lease.url = url
+                        lease.fingerprint = impersonate  # (fork) 换出口核对要比同一个指纹
                 exit_name = lease.name if lease is not None else self._exit_label(host, use_proxy)  # (fork)
                 if self._buckets is not None:  # (fork)
                     bucket = (host or "", exit_name or "direct")

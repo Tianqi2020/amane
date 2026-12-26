@@ -74,11 +74,13 @@ MAX_FAILOVERS = 3
 """单次请求最多换几次出口 (再受 ``len(exits) - 1`` 限制)."""
 
 RECHECK_QUIET_S = 1800.0
-"""(fork) 换出口核对发现两个出口都被拒 (不是出口的事) 之后, 这么多秒内该 host 不再核对 (期间有过成功则立即解除)."""
+"""(fork) 换出口核对发现两个出口都被拒 (不是出口的事) 之后, 这么多秒内该 host 不再核对."""
 _CURL_CONNECT_CODES = frozenset({5, 7, 97})
 """libcurl: 解析不了代理 (5) / 连不上 (7) / 代理握手失败 (97)."""
 _CURL_TIMEOUT_CODE = 28
 _REJECT_STATUSES = frozenset({403, 406})
+_ANSWERED_STATUSES = frozenset({404, 410})
+"""(fork) 换出口核对时, 除成功外算「站点对这个 IP 正常应答」的状态码."""
 
 type Scope = Literal["site", "exit"]
 
@@ -153,6 +155,7 @@ class ExitHealth:
         ] = {}  # 被拒暂停的升档计数, 与 429 / 质询的 ``_Streak.count`` 分开
         self._ok_at: dict[tuple[str, str], float] = {}
         self._blocked_rungs: dict[tuple[str, str], int] = {}  # (fork) 经换出口核对证实被拒的升档计数
+        self._blocked_until: dict[tuple[str, str], float] = {}  # (fork) 按核对结果暂停到什么时刻
         self._refused_all: dict[str, float] = {}  # (fork) host → 核对发现两个出口都被拒的时刻
         self._pauses: dict[str, _Streak] = {}  # host → 整站暂停, 与出口无关
         self._paused_sites: dict[str, tuple[str, ...]] = {}  # host → 因此不能请求的来源
@@ -180,6 +183,7 @@ class ExitHealth:
         self._reject_rungs = {k: v for k, v in self._reject_rungs.items() if k[0] in groups}
         self._ok_at = {k: v for k, v in self._ok_at.items() if k[0] in groups}
         self._blocked_rungs = {k: v for k, v in self._blocked_rungs.items() if k[0] in groups}
+        self._blocked_until = {k: v for k, v in self._blocked_until.items() if k[0] in groups}
         self._notes = {k: v for k, v in self._notes.items() if k in keep}
 
     def ready_in(self, group: str, host: str) -> float:
@@ -272,7 +276,7 @@ class ExitHealth:
         self._rejects.pop((spec.group, host), None)
         self._reject_rungs.pop((spec.group, host), None)
         self._blocked_rungs.pop((spec.group, host), None)
-        self._refused_all.pop(host, None)
+        self._blocked_until.pop((spec.group, host), None)
         self._ok_at[(spec.group, host)] = self.clock()
         if (spec.key, host) in self._down:
             del self._down[(spec.key, host)]
@@ -282,6 +286,8 @@ class ExitHealth:
         """记一次站点拒绝 (403 / 406, 没有质询特征). 连续达到 ``REJECT_THRESHOLD`` 次、且 ``others`` 里有一个出口在这个 host 上成功过
         并且现在可用时, 暂停该出口组 × host (``REJECT_LADDER`` 升档) 并返回暂停秒数; 其余情况只计数、返回 ``None`` (维持现状)."""
         key = (spec.group, host)
+        if self._blocked_until.get(key, 0.0) > self.clock():
+            return None  # (fork) 已按核对结果暂停: 迟到的 403 不计数, 否则到期后短档熔断会抢在核对前面
         count = self._rejects.get(key, 0) + 1
         self._rejects[key] = count
         if count < REJECT_THRESHOLD:
@@ -311,16 +317,20 @@ class ExitHealth:
 
     def block_rejected(self, spec: ExitSpec, host: str) -> float | None:
         """(fork) 换出口核对证实只有这个出口被拒: 按 ``BLOCK_LADDER`` 暂停该出口组 × host, 返回暂停秒数.
-        已在暂停中 (同时发出的请求陆续核对完) 时不升档, 返回 ``None``."""
+        已按核对结果暂停中 (同时发出的请求陆续核对完) 时不升档, 返回 ``None``; 别的原因的较短暂停 (如短档熔断) 延长到这一档.
+        连续被拒的计数与短档的升档一并清掉: 这个出口之后归这条规则管."""
         key = (spec.group, host)
-        if self.ready_in(spec.group, host) > 0:
+        if self._blocked_until.get(key, 0.0) > self.clock():
             return None
+        self._rejects.pop(key, None)
+        self._reject_rungs.pop(key, None)
         self.remember(spec)
         rung = self._blocked_rungs.get(key, 0)
         seconds = BLOCK_LADDER[min(rung, len(BLOCK_LADDER) - 1)]
         self._blocked_rungs[key] = rung + 1
         entry = self._cool.setdefault(key, _Streak())
         entry.until = max(entry.until, self.clock() + seconds)
+        self._blocked_until[key] = entry.until
         self._notes[spec.key] = f"rejected @ {host}"
         return seconds
 
@@ -329,7 +339,7 @@ class ExitHealth:
         self._refused_all[host] = self.clock()
 
     def refused_everywhere(self, host: str) -> bool:
-        """(fork) 最近 ``RECHECK_QUIET_S`` 秒内有过「两个出口都被拒」且之后没有成功过."""
+        """(fork) 最近 ``RECHECK_QUIET_S`` 秒内有过「两个出口都被拒」."""
         at = self._refused_all.get(host)
         return at is not None and self.clock() - at < RECHECK_QUIET_S
 
@@ -360,6 +370,9 @@ class ExitHealth:
 
 
 # ---- 出口选择 ----
+
+DIRECT_EXIT = ExitSpec(EXIT_DIRECT, None, "unknown", EXIT_DIRECT, EXIT_DIRECT)
+"""直连出口."""
 
 _PIN: ContextVar[ExitSpec | None] = ContextVar("amane_pinned_exit", default=None)
 
@@ -438,6 +451,12 @@ class ExitLease:
         """(fork) 这个出口回了 403 / 406, 下一次尝试要换别的出口组核对."""
         self.accused: ExitSpec | None = None
         """(fork) 本次尝试在核对的出口 (它刚拒绝过同一个请求)."""
+        self.fingerprint: str | None = None
+        """(fork) 本次尝试用的 TLS 指纹."""
+        self.accused_fingerprint: str | None = None
+        """(fork) ``accused`` 被拒那次用的指纹."""
+        self.exonerated = False
+        """(fork) 本次请求核对过且两个出口都被拒: 之后的 403 / 406 不算在出口头上."""
         self._released = False
 
     @property
@@ -447,6 +466,11 @@ class ExitLease:
     @property
     def proxy(self) -> str | None:
         return self.spec.proxy
+
+    @property
+    def _comparable(self) -> bool:
+        """(fork) 本次是核对, 且与被核对那次同一个指纹 (别的请求可能中途换了指纹, 那样两次没法比)."""
+        return self.accused is not None and self.fingerprint == self.accused_fingerprint
 
     @property
     def can_mark_down(self) -> bool:
@@ -473,7 +497,7 @@ class ExitLease:
 
     def ok(self) -> None:
         self.router.health.succeed(self.spec, self.host)
-        if self.accused is not None:  # (fork) 别的出口成功了: 原出口确实被拒
+        if self._comparable:  # (fork) 别的出口成功了: 原出口确实被拒
             self._confirm_rejected()
         if self.plan.accounts:
             self.router.rejected_urls.pop((self.spec.group, self.host), None)
@@ -500,8 +524,8 @@ class ExitLease:
         - 没有质询特征的 403 / 406 (``fingerprint_trial``: 正在换指纹试探的质询不算): 非粘性、非钉住、计划里有多个出口时按出口计连续次数,
           达到 ``REJECT_THRESHOLD`` 且别的出口近 30 分钟内在该 host 上成功过并现在可用 (只对页面 host, 资源下载不计), 暂停该出口组 (``REJECT_LADDER``) 并换.
         - (fork) 上一条没到暂停条件时换别的出口组核对一次 (``_ask_other_exit``, ``ExitRouter.rechecks`` 为假的 host 不做): 核对的请求成功,
-          或回了 403 / 406 / 429 / 质询之外的 4xx, 原出口按 ``BLOCK_LADDER`` 暂停; 也回 403 / 406 则与出口无关, ``RECHECK_QUIET_S`` 内
-          不再核对; 其他结果不下结论.
+          或回了 404 / 410, 原出口按 ``BLOCK_LADDER`` 暂停; 也回 403 / 406 则与出口无关, ``RECHECK_QUIET_S`` 内不再核对, 这个请求之后的
+          403 / 406 也不计数; 其他结果、或两次指纹不同, 不下结论.
         - 其余 (5xx / 404 / 解析错误) 是站点的事, 不归咎出口.
         """
         router = self.router
@@ -535,8 +559,12 @@ class ExitLease:
             and router.is_page_host(self.host)  # 图床 / 资源下载的 403 (缺图等) 与出口无关
         ):
             if self.accused is not None:  # (fork) 核对的出口也被拒: 不是出口的事, 谁都不暂停
-                router.health.note_refused_everywhere(self.host)
+                if self._comparable:
+                    self.exonerated = True
+                    router.health.note_refused_everywhere(self.host)
                 return False
+            if self.exonerated:  # (fork) 换指纹重发又被拒: 不计数; 出口已在暂停中的照旧换
+                return router.health.ready_in(self.spec.group, self.host) > 0 and self._ask_other_exit()
             seconds = router.health.reject(self.spec, self.host, self.plan.exits)
             if seconds is not None:
                 logger.info(
@@ -551,14 +579,8 @@ class ExitLease:
                 return True
             return self._ask_other_exit()  # (fork)
         if (
-            self.accused is not None
-            and status is not None
-            and 400 <= status < 500
-            and status not in _REJECT_STATUSES
-            and status != 429
-            and not challenged
-            and not fingerprint_trial
-        ):  # (fork) 比如 404: 站点对这个 IP 正常应答
+            self._comparable and status in _ANSWERED_STATUSES and not challenged and not fingerprint_trial
+        ):  # (fork) 站点对这个 IP 正常应答
             self._confirm_rejected()
         return False
 
@@ -771,14 +793,15 @@ class ExitRouter:
             others = tuple(s for s in plan.exits if s.group != after.spec.group)
             if (other := self._choose(replace(plan, exits=others), host)[0]) is not None:
                 lease = self._lease(plan, other, host, pinned=False)
-                lease.checked, lease.accused = True, after.spec
+                lease.checked, lease.accused, lease.accused_fingerprint = True, after.spec, after.fingerprint
                 return lease
         down = False
         for _ in range(3):  # 等过一次仍没有 (被别的请求抢先重新冷却) 就再等一轮, 最多三轮
             spec, wait, down = self._choose(plan, host)
             if spec is not None:
                 lease = self._lease(plan, spec, host, pinned=False)
-                lease.checked = after is not None and after.checked  # (fork)
+                if after is not None:  # (fork)
+                    lease.checked, lease.exonerated = after.checked, after.exonerated
                 return lease
             if wait > ALL_COOLING_WAIT_MAX:
                 logger.warning(
@@ -1134,7 +1157,7 @@ def _known_exits(network: NetworkConfig) -> tuple[dict[str, ExitSpec], ExitSpec,
             key=exit_key(name, cfg.url),
             max_concurrency=cfg.max_concurrency,
         )
-    direct = ExitSpec(EXIT_DIRECT, None, "unknown", EXIT_DIRECT, EXIT_DIRECT)
+    direct = DIRECT_EXIT
     global_key = exit_key(EXIT_GLOBAL, network.proxy)
     return named, direct, ExitSpec(EXIT_GLOBAL, network.proxy, "unknown", global_key, global_key)
 
