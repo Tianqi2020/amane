@@ -218,7 +218,8 @@ async def test_rule_is_not_done_while_its_refetch_cannot_be_queued(repo: Reposit
             assert await hook._advance_movies(store, set(done)) == set()
             mark.assert_not_awaited()
 
-            patch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))  # 上一组做完了
+            patch.setattr(repo, "rerun_active", AsyncMock(return_value=False))  # 上一组做完了
+            patch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))
             assert await hook._advance_movies(store, set(done)) == {"wayback-snapshots"}
     finally:
         await sources.close()
@@ -418,7 +419,8 @@ async def test_date_rule_is_not_done_while_the_list_refetch_is_active(
     assert await hook._advance_movies(store, set(done)) == set()
     mark.assert_not_awaited()
 
-    monkeypatch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))  # 上一组做完了
+    monkeypatch.setattr(repo, "rerun_active", AsyncMock(return_value=False))  # 上一组做完了
+    monkeypatch.setattr(repo, "create_rerun_group", AsyncMock(return_value=2))
     assert await hook._advance_movies(store, set(done)) == {"PR425-nagae-rental"}
 
 

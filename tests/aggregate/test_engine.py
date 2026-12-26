@@ -505,7 +505,7 @@ class TestTwoPhaseExecution:
         )
 
         assert declared.partials[0] is not None
-        assert declared.partials[0].title is None
+        assert declared.partials[0].title == "T_DB"  # (fork) 第一段给出的片名只给第二段按片名检索用, 不进结果
         assert declared.partials[0].studio is None
         assert state.result.title == "T_OFF"
         assert state.result.studio == "S_OFF"

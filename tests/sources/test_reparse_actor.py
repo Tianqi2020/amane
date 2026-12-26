@@ -126,6 +126,7 @@ async def test_offline_recompute_reparses_first_and_queues_only_when_asked(
 async def test_rule_rerun_passes_the_sites_to_each_actor() -> None:
     """接线: 规则重跑排演员任务时带上要重解析的站; 登记默认不带补抓."""
     repo = AsyncMock()
+    repo.actors_with_truncated_films.return_value = {}
     rerun = FacetRuleRerun(repo, lambda: None)
     await rerun._queue_actors(["PR425-actor-costars"], [7])
     ((_, payload),) = repo.create_rerun_group.await_args.args[2]
