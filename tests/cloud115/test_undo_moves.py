@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -47,8 +48,8 @@ async def _moved_then_copied_back(fake: Watched, repo: Repository) -> dict[str, 
     return before
 
 
-async def _undo(fake: Watched, repo: Repository, batch: int, by: int) -> ApplyReport:
-    return await (await _applier(fake, repo, _COPY, by)).undo(batch)
+async def _undo(fake: Watched, repo: Repository, batch: int, by: int, since: datetime | None = None) -> ApplyReport:
+    return await (await _applier(fake, repo, _COPY, by)).undo(batch, since=since)
 
 
 async def test_the_same_files_are_put_back(repo: Repository) -> None:
@@ -105,6 +106,24 @@ async def test_interrupted_while_putting_back(repo: Repository, how: str) -> Non
     report = await _undo(fake, repo, 7, 22)
     assert (report.stopped, report.failed, report.unreturned) == (None, 0, 0), report.problems
     assert _paths(fake) == before and fake.overwritten == []
+
+
+async def test_a_restart_does_not_try_the_failed_ones_again(repo: Repository) -> None:
+    fake = Watched()
+    before = await _moved_then_copied_back(fake, repo)
+    submitted = datetime.now(UTC)
+    assert (await _undo(fake, repo, 7, 20, submitted)).unreturned == 3  # 复制品都还在
+    await _undo(fake, repo, 8, 21)
+    fake.writes.clear()
+
+    resumed = await _undo(fake, repo, 7, 20, submitted)  # 同一个任务重启后接着做
+    left = sum(op.status == Cloud115OpStatus.UNDO_FAILED for op in await repo.cloud115_ops(7))  # 含没空的文件夹
+    assert (resumed.moved, resumed.unreturned, resumed.skipped, resumed.remaining) == (0, 3, left, 0)
+    assert fake.writes == [] and sum("没搬回" in text for text in resumed.problems) == 3
+
+    await _undo(fake, repo, 9, 22)
+    again = await _undo(fake, repo, 7, 23, datetime.now(UTC) + timedelta(seconds=1))  # 另提交一次: 都再试
+    assert (again.moved, again.unreturned) == (3, 0) and _paths(fake) == before
 
 
 async def test_a_file_put_there_meanwhile_is_not_overwritten(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
