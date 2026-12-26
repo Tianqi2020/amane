@@ -1,6 +1,6 @@
 // (fork) 数据库备份明细: 每份备份的去留与检查结果, 以及最近的清理记录.
 
-import { Alert, Button, Group, Loader, Stack, Table, Text } from "@mantine/core";
+import { Alert, Button, Checkbox, Group, Loader, Stack, Table, Text } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,6 +9,7 @@ import {
   databaseBackupCleanupStatusOptions,
   databaseBackupCleanupStatusQueryKey,
   dismissDatabaseBackupNoticeMutation,
+  dismissMissingDatabaseBackupsMutation,
   getDataUsageQueryKey,
   listDatabaseBackupsOptions,
   listDatabaseBackupsQueryKey,
@@ -30,6 +31,11 @@ import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
+
+/** 长路径在窄屏上要能折行. */
+const WRAP = { wordBreak: "break-all", minWidth: 0 } as const;
+
+const REFUSALS = ["busy", "changed", "disk_full", "write_failed"] as const;
 
 /** 变少的常见原因查清过的表. */
 const CAUSES = ["nfo_field_reviews", "actor_field_reviews", "actors~lost"] as const;
@@ -135,17 +141,19 @@ export function BackupClearNote() {
 }
 
 /** 表名; `表#列` 是有值的行数, `表~lost` 是按条目比出的无故不见. */
-/** (fork) 接口拒绝时回的是代号 (busy / changed), 换成说明. */
+/** (fork) 接口拒绝时回的是代号 (busy / changed / disk_full / write_failed), 换成说明. */
 function refusal(
   t: ReturnType<typeof useTranslation<"dataUsage">>["t"],
   error: unknown,
   fallback: string,
 ) {
   const detail = extractErrorMessage(error, fallback);
-  return detail === "busy" || detail === "changed" ? t(`backups.refused.${detail}`) : detail;
+  const code = REFUSALS.find((item) => item === detail);
+  return code ? t(`backups.refused.${code}`) : detail;
 }
 
 function pinTableName(t: ReturnType<typeof useTranslation<"dataUsage">>["t"], key: string) {
+  if (key === "marker~unreadable") return t("backups.markerUnreadable");
   const [table, part] = key.split(/[#~]/);
   const name = t(`backups.tables.${table}`, { defaultValue: table });
   if (key.includes("~")) return t("backups.lostTable", { value: name });
@@ -259,27 +267,63 @@ function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
   const { t } = useTranslation("dataUsage");
   const refresh = useBackupRefresh();
   const dismiss = useMutation({ ...dismissDatabaseBackupNoticeMutation(), onSettled: refresh });
-  return warnings
-    .filter((warning) => ["sealed", "pin_missing", "sealed_missing"].includes(warning.code))
-    .map((warning) => (
-      <Group key={`${warning.code}:${warning.target}`} gap="xs">
-        <Button
-          size="compact-xs"
-          variant="light"
-          loading={dismiss.isPending}
-          onClick={() =>
-            dismiss.mutate({ body: { name: warning.code === "sealed" ? null : warning.target } })
-          }
-        >
-          {t(warning.code === "sealed" ? "backups.sealed.seen" : "backups.sealed.forget")}
-        </Button>
-        {warning.code === "sealed" ? null : (
-          <Text size="xs" c="dimmed" ff="monospace">
-            {warning.target}
-          </Text>
-        )}
-      </Group>
-    ));
+  const dismissAll = useMutation({
+    ...dismissMissingDatabaseBackupsMutation(),
+    onSettled: refresh,
+  });
+  const missing = warnings
+    .filter((warning) => warning.code === "sealed_missing")
+    .map((warning) => warning.target);
+  const error = dismiss.error ?? dismissAll.error;
+  return (
+    <>
+      {warnings
+        .filter((warning) => ["sealed", "pin_missing", "sealed_missing"].includes(warning.code))
+        .map((warning) => (
+          <Group key={`${warning.code}:${warning.target}`} gap="xs" wrap="nowrap">
+            <Button
+              size="compact-xs"
+              variant="light"
+              style={{ flexShrink: 0 }}
+              loading={dismiss.isPending}
+              onClick={() => {
+                dismissAll.reset();
+                dismiss.mutate({
+                  body: { name: warning.code === "sealed" ? null : warning.target },
+                });
+              }}
+            >
+              {t(warning.code === "sealed" ? "backups.sealed.seen" : "backups.sealed.forget")}
+            </Button>
+            {warning.code === "sealed" ? null : (
+              <Text size="xs" c="dimmed" ff="monospace" style={WRAP}>
+                {warning.target}
+              </Text>
+            )}
+          </Group>
+        ))}
+      {missing.length > 1 ? (
+        <Group gap="xs">
+          <Button
+            size="compact-xs"
+            variant="light"
+            loading={dismissAll.isPending}
+            onClick={() => {
+              dismiss.reset();
+              dismissAll.mutate({ body: { names: missing } });
+            }}
+          >
+            {t("backups.sealed.forgetAll", { value: missing.length })}
+          </Button>
+        </Group>
+      ) : null}
+      {error ? (
+        <Text size="xs" c={toneColor("danger")}>
+          {refusal(t, error, t("backups.sealed.forgetFailed"))}
+        </Text>
+      ) : null}
+    </>
+  );
 }
 
 /** 这一份里有、别的备份没有的; 核不出来就写核不出来. */
@@ -316,37 +360,54 @@ function UniqueContents({ data }: { data: BackupUnique }) {
   );
 }
 
-function RemoveSealedButton({ item }: { item: BackupSealedItem }) {
+/** 移走选中的封存备份: 先逐份列出独有内容 (和没选中的比), 再确认一次. */
+function RemoveSealedButton({
+  items,
+  label,
+  onRemoved,
+}: {
+  items: BackupSealedItem[];
+  label: string;
+  onRemoved?: () => void;
+}) {
   const { t } = useTranslation("dataUsage");
   const refresh = useBackupRefresh();
   const [opened, setOpened] = useState(false);
+  // 打开时定下是哪几份: 对话框开着时列表刷新不换内容
+  const [chosen, setChosen] = useState<BackupSealedItem[]>([]);
   const preview = useMutation({ ...previewDatabaseBackupSealedMutation(), onError: refresh });
   const remove = useMutation({
     ...removeDatabaseBackupSealedMutation(),
     onSuccess: () => {
       setOpened(false);
+      onRemoved?.();
       refresh();
     },
     onError: refresh,
   });
-  const body = { name: item.name, size_bytes: item.size_bytes };
+  const bodyOf = (list: BackupSealedItem[]) => ({
+    items: list.map((item) => ({ name: item.name, size_bytes: item.size_bytes })),
+  });
   return (
     <>
       <Button
         size="compact-xs"
         variant="light"
+        disabled={items.length === 0}
+        style={{ flexShrink: 0 }}
         onClick={() => {
           remove.reset();
+          setChosen(items);
           setOpened(true);
-          preview.mutate({ body });
+          preview.mutate({ body: bodyOf(items) });
         }}
       >
-        {t("backups.sealed.remove")}
+        {label}
       </Button>
       <FormModal
         opened={opened}
         onClose={() => setOpened(false)}
-        title={t("backups.sealed.removeTitle")}
+        title={t("backups.sealed.removeTitle", { value: chosen.length })}
         size="simple"
         stickyFooter={false}
         submitting={remove.isPending}
@@ -354,23 +415,30 @@ function RemoveSealedButton({ item }: { item: BackupSealedItem }) {
         submitColor={toneColor("danger")}
         submitLabel={t("backups.sealed.remove")}
         cancelLabel={t("confirm.cancel")}
-        onSubmit={() => remove.mutate({ body })}
+        onSubmit={() => remove.mutate({ body: bodyOf(chosen) })}
         error={
           remove.error ? refusal(t, remove.error, t("backups.sealed.removeFailed")) : undefined
         }
       >
         <Stack gap="xs">
-          <Text size="xs" ff="monospace">
-            {item.name}
-          </Text>
           {preview.isPending ? <Loader size="sm" /> : null}
           {preview.error ? (
             <QueryError
               error={refusal(t, preview.error, t("backups.sealed.removeFailed"))}
-              onRetry={() => preview.mutate({ body })}
+              onRetry={() => preview.mutate({ body: bodyOf(chosen) })}
             />
           ) : null}
-          {preview.data ? <UniqueContents data={preview.data} /> : null}
+          {chosen.map((item) => {
+            const unique = preview.data?.find((one) => one.name === item.name);
+            return (
+              <Stack key={item.name} gap={4}>
+                <Text size="xs" ff="monospace" style={WRAP}>
+                  {item.name}
+                </Text>
+                {unique ? <UniqueContents data={unique} /> : null}
+              </Stack>
+            );
+          })}
           <Text size="xs" c="dimmed">
             {t("backups.sealed.removeNote")}
           </Text>
@@ -380,11 +448,13 @@ function RemoveSealedButton({ item }: { item: BackupSealedItem }) {
   );
 }
 
-/** 封存的备份: 为什么封存、占多大; 只有用户能逐份移走. */
+/** 封存的备份: 为什么封存、占多大; 只有用户能移走. */
 function SealedList({ items }: { items: BackupSealedItem[] }) {
   const { t } = useTranslation("dataUsage");
+  const [picked, setPicked] = useState<string[]>([]);
   if (items.length === 0) return null;
   const size = items.reduce((total, item) => total + item.size_bytes, 0);
+  const selected = items.filter((item) => picked.includes(item.name));
   return (
     <Stack gap={4} data-testid="backup-sealed">
       <Text size="sm" fw={600}>
@@ -393,10 +463,41 @@ function SealedList({ items }: { items: BackupSealedItem[] }) {
       <Text size="xs" c="dimmed">
         {t("backups.sealed.note")}
       </Text>
+      {items.length > 1 ? (
+        <Group gap="xs">
+          <Checkbox
+            size="xs"
+            label={t("backups.sealed.selectAll")}
+            checked={selected.length === items.length}
+            indeterminate={selected.length > 0 && selected.length < items.length}
+            onChange={(event) =>
+              setPicked(event.currentTarget.checked ? items.map((item) => item.name) : [])
+            }
+          />
+          <RemoveSealedButton
+            items={selected}
+            label={t("backups.sealed.removeSelected", { value: selected.length })}
+            onRemoved={() => setPicked([])}
+          />
+        </Group>
+      ) : null}
       {items.map((item) => (
         <Group key={item.name} gap="xs" wrap="nowrap">
-          <RemoveSealedButton item={item} />
-          <Text size="xs" c="dimmed">
+          {items.length > 1 ? (
+            <Checkbox
+              size="xs"
+              aria-label={item.name}
+              checked={picked.includes(item.name)}
+              onChange={(event) => {
+                const on = event.currentTarget.checked;
+                setPicked((now) =>
+                  on ? [...now, item.name] : now.filter((name) => name !== item.name),
+                );
+              }}
+            />
+          ) : null}
+          <RemoveSealedButton items={[item]} label={t("backups.sealed.remove")} />
+          <Text size="xs" c="dimmed" style={WRAP}>
             {t("backups.sealed.item", {
               name: item.name,
               size: formatFileSize(item.size_bytes),

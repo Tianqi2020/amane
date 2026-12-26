@@ -14,7 +14,7 @@
 删除前的保险: 只有核对通过 (能打开、``PRAGMA quick_check`` 通过、里面有表) 的备份参与分层; 一个库没有任何一份通过时,
 这个库一份都不删; 没通过的、检查不了的、做完不到 10 分钟的不删; 删之前先把记录写进 ``backups/cleanup-log.jsonl``
 并落盘. 时间在未来或看不出来的留着, 不占名额, 不参与任何比较. 状态、清理记录、检查结果有任何一样对不上, 这一轮一份都不删
-(``backup_state``); 没有可以照着补的那种, 把在场的备份封存 (``backup_seal``): 从此不移走、不真删, 不占名额和总量,
+(``backup_state``; 只是 ``verified.json`` 不见了不算, 重查即可); 没有可以照着补的那种, 把在场的备份封存 (``backup_seal``): 从此不移走、不真删, 不占名额和总量,
 之后新做的照常管.
 
 内容变少的判定见 ``backup_judge``: 内容变少的照常占名额; 钉住的好备份不占名额、不删, 直到用户按表确认
@@ -68,7 +68,9 @@ from .backup_entries import (
 from .backup_files import append_line, write_atomic, write_json
 from .backup_judge import NOISE_TABLES, Candidate, Judgement, Pin, Verdict, dropped_column, judge, merge_pin
 from .backup_seal import (
+    PIN_SUFFIX,
     SEAL_SUFFIX,
+    Print,
     Seal,
     find_markers,
     marker_path,
@@ -86,14 +88,16 @@ from .backup_state import (
     STATE_FILES,
     VERIFIED_FILE,
     State,
-    cache_readable,
     declared_removals,
     ensure_state,
     ignores_data,
     load_ignores,
     load_state,
+    merge_pin_markers,
     pin_data,
+    pin_marker_path,
     save_state,
+    sync_pin_markers,
 )
 from .removal_log import recorded_removals
 
@@ -109,7 +113,7 @@ _TRACES = frozenset(
 """``backups/`` 里有其中任何一样 (或备份的登记、清单、人工数据小文件), 就是做过备份或清理了."""
 TOP_TRACE = "backups.started"
 """数据目录顶层的记号: 整个 ``backups/`` 没了也认得出不是第一次."""
-_TOP_SIDECARS = (".bak" + MANIFEST_SUFFIX, ".bak" + ENTRIES_SUFFIX, ".bak" + SEAL_SUFFIX)
+_TOP_SIDECARS = tuple(f".bak{suffix}" for suffix in (MANIFEST_SUFFIX, ENTRIES_SUFFIX, SEAL_SUFFIX, PIN_SUFFIX))
 
 OVER_NOTICE = timedelta(days=1)
 """只减其它库还超总量时, 提醒满这么久才动主库的每天 / 每周那几份."""
@@ -695,6 +699,8 @@ class _Followed:
     missing_sealed: list[str] = field(default_factory=list)
     moved: list[tuple[str, str]] = field(default_factory=list)
     """``(原来的相对路径, 现在的)``."""
+    revived: list[str] = field(default_factory=list)
+    """「不用再找」过、又出现了而重新钉上的."""
 
 
 def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult | None], state: State) -> _Followed:
@@ -707,6 +713,36 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
         return check.sha256 if check is not None and check.sha256 else digest_of(path)
 
     result = _Followed()
+
+    def elsewhere(rel: str, mark: Print) -> list[_Found]:
+        db = _database_of(Path(rel).name, databases)
+        return [f for f in found if f.rel != rel and f.item.db == db and moved_here(f.item.path, mark, digest)]
+
+    # 「不用再找」过的又出现了 (原处, 或改了名、挪了位置): 重新钉上
+    for rel, gone in list(state.dismissed.items()):
+        back = [rel] if rel not in state.pins and _regular(data_dir / rel) is not None else []
+        if gone.mark is not None:
+            back += [f.rel for f in elsewhere(rel, gone.mark)]
+        if not back:
+            continue
+        for other in back:
+            state.pins[other] = merge_pin(state.pins.get(other), gone.pin)
+            if gone.mark is not None and same_file(data_dir / other, gone.mark, digest):
+                state.prints[other] = gone.mark
+            elif other == rel:
+                state.prints.pop(other, None)  # 原处换了内容: 按现在这份重新记
+            if other != rel:
+                result.moved.append((rel, other))
+            result.revived.append(other)
+        del state.dismissed[rel]
+    # 移走或「不用再找」过的封存备份换了名字、位置又出现: 照样封存
+    for rel, seal in list(state.sealed.items()):
+        if not seal.released or seal.mark is None or _regular(data_dir / rel) is not None:
+            continue
+        for back_as in elsewhere(rel, seal.mark):
+            if back_as.rel not in state.sealed:
+                state.sealed[back_as.rel] = replace(seal, released=False)
+                result.moved.append((rel, back_as.rel))
     expected = set(state.pins) | {rel for rel, seal in state.sealed.items() if not seal.released}
     for rel in sorted(expected):
         seal = state.sealed.get(rel)
@@ -715,12 +751,7 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
         in_place = (here or rel.startswith(_TRASH_REL)) and _regular(data_dir / rel) is not None
         if in_place and (mark is None or same_file(data_dir / rel, mark, digest)):
             continue
-        db = _database_of(Path(rel).name, databases)
-        same = (
-            []
-            if mark is None
-            else [f for f in found if f.rel != rel and f.item.db == db and moved_here(f.item.path, mark, digest)]
-        )
+        same = [] if mark is None else elsewhere(rel, mark)
         if not same:
             (result.missing_pins if rel in state.pins else result.missing_sealed).append(rel)
             continue
@@ -777,10 +808,21 @@ def _record_moves(data_dir: Path, followed: _Followed, state: State) -> None:
                                    "from": old, "file": new})  # fmt: skip
             if (seal := state.sealed.get(new)) is not None:
                 write_marker(data_dir / new, seal)
-            if old not in state.sealed and _regular(data_dir / old) is None:
-                marker_path(data_dir / old).unlink(missing_ok=True)  # 跟着改过去了, 原处的标记不用了
+            if _regular(data_dir / old) is None:  # 跟着改过去了, 原处的标记不用了
+                if old not in state.sealed:
+                    marker_path(data_dir / old).unlink(missing_ok=True)
+                if old not in state.pins and old not in state.dismissed:
+                    pin_marker_path(data_dir / old).unlink(missing_ok=True)
         except OSError:
             logger.warning("moved backup not recorded", file=new, exc_info=True)
+    for rel in followed.revived:  # 记一笔钉住: 状态丢了按记录重放时不会又当成不用再找
+        if (pin := state.pins.get(rel)) is not None:
+            mark = state.prints.get(rel)
+            record = {"event": "pinned", "time": datetime.now(UTC).isoformat(timespec="seconds"), "file": rel}
+            try:
+                _append_log(data_dir, record | pin_data(pin) | ({"print": print_data(mark)} if mark else {}))
+            except OSError:
+                logger.warning("revived pin not recorded", file=rel, exc_info=True)
 
 
 @dataclass
@@ -1102,6 +1144,7 @@ def _load(data_dir: Path) -> tuple[State, dict[str, dict[str, set[str]]]]:
     root = data_dir / BACKUP_DIRNAME
     state = load_state(root, started=_started(data_dir))
     merge_markers(state.sealed, find_markers(data_dir, BACKUP_DIRNAME))
+    merge_pin_markers(state, data_dir, BACKUP_DIRNAME)
     if _unlistable(root):
         state.damaged = (*state.damaged, BACKUP_DIRNAME)
         state.busy = True
@@ -1118,6 +1161,8 @@ class _Preview:
     state: State
     ignores: dict[str, dict[str, set[str]]]
     lists: dict[str, Entries]
+    followed: _Followed = field(default_factory=_Followed)
+    """试算里认出的改名、挪位置: 要存状态的调用方照着处理原处的标记."""
 
 
 def _preview(data_dir: Path, now: datetime) -> _Preview:
@@ -1135,7 +1180,7 @@ def _planned(
 ) -> tuple[RetentionPlan, State]:
     if view.state.seal_needed:  # 下一次清理会封存; 现在就照封存了算
         _seal_all(data_dir, view.found, view.state, now)
-    followed = _follow(data_dir, view.found, view.checks, view.state)
+    followed = view.followed = _follow(data_dir, view.found, view.checks, view.state)
     judged = _judge(data_dir, view.found, view.checks, view.state, view.ignores, view.lists)
     plan = _plan(view.found, view.checks, policy, now, tz, judged.judgement, view.state, view.live, followed)
     return plan, judged.state
@@ -1171,12 +1216,13 @@ class SeenPin:
 
 def _confirmation(
     data_dir: Path, seen: SeenPin, policy: RetentionPolicy, now: datetime
-) -> tuple[RetentionPlan, RetentionPlan, State, dict[str, dict[str, set[str]]]]:
-    """``(确认前的计划, 确认后的计划, 要保存的状态, 要保存的确认记录)``; 和用户看到的不一致抛 ``changed``."""
+) -> tuple[RetentionPlan, RetentionPlan, State, dict[str, dict[str, set[str]]], _Followed]:
+    """``(确认前的计划, 确认后的计划, 要保存的状态, 要保存的确认记录, 认出的改名)``; 和用户看到的不一致抛 ``changed``."""
     view = _preview(data_dir, now)
     if view.state.damaged:  # 等下一次清理补齐记录再确认
         raise ConfirmError("busy")
     before, state = _planned(view, data_dir, policy, now, None)
+    followed = view.followed
     pin = before.pins.get(seen.name)
     if pin is None or pin.at != seen.at or pin.tables != seen.tables:
         raise ConfirmError("changed")
@@ -1190,14 +1236,14 @@ def _confirmation(
     del state.pins[seen.name]  # 只放开这一份上他看到的这几张表
     view.state = state
     after, _ = _planned(view, data_dir, policy, now, None)
-    return before, after, state, ignores
+    return before, after, state, ignores, followed
 
 
 def confirm_preview(
     data_dir: Path, seen: SeenPin, policy: RetentionPolicy, *, now: datetime | None = None
 ) -> list[str]:
     """确认之后哪几份会变成可清的."""
-    before, after, _, _ = _confirmation(data_dir, seen, policy, now or datetime.now(UTC))
+    before, after, *_ = _confirmation(data_dir, seen, policy, now or datetime.now(UTC))
     kept = {e.name for e in before.entries if e.keep}
     return [e.name for e in after.entries if not e.keep and e.name in kept]
 
@@ -1207,7 +1253,7 @@ def confirm_pin(data_dir: Path, seen: SeenPin, policy: RetentionPolicy, *, now: 
     if not _APPLY_LOCK.acquire(blocking=False):
         raise ConfirmError("busy")
     try:
-        _, _, state, ignores = _confirmation(data_dir, seen, policy, now or datetime.now(UTC))
+        _, _, state, ignores, followed = _confirmation(data_dir, seen, policy, now or datetime.now(UTC))
         root = data_dir / BACKUP_DIRNAME
         record = {
             "event": "confirmed",
@@ -1216,7 +1262,11 @@ def confirm_pin(data_dir: Path, seen: SeenPin, policy: RetentionPolicy, *, now: 
             "tables": {t: list(v) for t, v in seen.tables.items()},
         }
         _append_log(data_dir, record)
+        pin_marker_path(data_dir / seen.name).unlink(missing_ok=True)  # 先去标记: 存不成时状态里还钉着
+        state.dismissed.pop(seen.name, None)
+        _record_moves(data_dir, followed, state)  # 改过名的: 原处的标记不去掉, 下次又钉回来
         save_state(root, state)
+        sync_pin_markers(data_dir, state)
         write_json(root / CONFIRMED_FILE, ignores_data(ignores))
     finally:
         _APPLY_LOCK.release()
@@ -1279,8 +1329,8 @@ def _record_state(
             state.over_since = state.over_since or now
         elif not any(e.drop_reason is DropReason.OVER_LIMIT and e.item.db == _MAIN_DB for e in plan.entries):
             state.over_since = None
-        state.checked = state.checked or (data_dir / BACKUP_DIRNAME / VERIFIED_FILE).is_file()
         save_state(data_dir / BACKUP_DIRNAME, state)
+        sync_pin_markers(data_dir, state)  # 标记写不进同样算没记下: 这一轮不清
     except OSError:
         logger.warning("backup cleanup state not saved", data_dir=str(data_dir), exc_info=True)
         return False
@@ -1371,12 +1421,12 @@ def apply_retention(
             _settle_part(data_dir, part, result, now, paused=paused)
         if parts:
             found = _scan(data_dir, now)
-        if sealing:  # 要在重新检查之前记下: 检查会把丢了的 verified.json 写回来
+        if sealing:
             damaged = saved.damaged
             targets = _seal_all(data_dir, found, saved, now)
             for rel in targets:
                 _mark_sealed(data_dir, rel, saved.sealed[rel])
-            saved.notice, saved.checked, saved.seal_needed = True, False, False
+            saved.notice, saved.seal_needed = True, False
             try:
                 save_state(root, saved)
             except OSError:
@@ -1935,12 +1985,6 @@ class CleanupRunner:
         try:
             rel = backup.absolute().relative_to(self.data_dir.absolute()).as_posix()
         except ValueError:
-            return
-        root = self.data_dir / BACKUP_DIRNAME
-        try:  # 检查结果丢了要留给清理去发现: 这里写回去就看不出来了
-            if not cache_readable(root / VERIFIED_FILE) and load_state(root, started=True).checked:
-                return
-        except OSError:
             return
         _remember(self.data_dir, rel, signature, check, datetime.now(UTC))
 

@@ -2,6 +2,7 @@
 修改时间和指纹认出来.
 
 封存记在两处: 状态文件 (``backup_state``) 和备份旁的标记 ``<备份>.sealed``. 任何一处说封存就算封存.
+钉子同样在备份旁放标记 ``<备份>.pinned`` (内容见 ``backup_state``).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 from .backup_files import write_json
 
 SEAL_SUFFIX = ".sealed"
+PIN_SUFFIX = ".pinned"
 _UNKNOWN_TIME = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -110,15 +112,13 @@ def read_marker(marker: Path) -> Seal:
         return Seal(_UNKNOWN_TIME)
 
 
-def find_markers(data_dir: Path, folder: str) -> dict[str, Seal]:
-    """数据目录顶层与 ``<data_dir>/<folder>`` 下 (含回收文件夹) 的标记: ``{备份的相对路径: 封存}``."""
-    found: dict[str, Seal] = {}
+def find_sidecars(data_dir: Path, folder: str, suffix: str) -> dict[str, Path]:
+    """数据目录顶层与 ``<data_dir>/<folder>`` 下 (含回收文件夹) 的 ``<备份>.bak<suffix>``: ``{备份的相对路径: 标记}``."""
+    found: dict[str, Path] = {}
 
     def add(path: Path) -> None:
-        if path.name.endswith(".bak" + SEAL_SUFFIX):
-            found[path.with_name(path.name.removesuffix(SEAL_SUFFIX)).relative_to(data_dir).as_posix()] = read_marker(
-                path
-            )
+        if path.name.endswith(".bak" + suffix):
+            found[path.with_name(path.name.removesuffix(suffix)).relative_to(data_dir).as_posix()] = path
 
     try:
         with os.scandir(data_dir) as entries:
@@ -132,6 +132,11 @@ def find_markers(data_dir: Path, folder: str) -> dict[str, Seal]:
         for name in names:
             add(Path(parent, name))
     return found
+
+
+def find_markers(data_dir: Path, folder: str) -> dict[str, Seal]:
+    """全部封存标记."""
+    return {rel: read_marker(path) for rel, path in find_sidecars(data_dir, folder, SEAL_SUFFIX).items()}
 
 
 def merge_markers(sealed: dict[str, Seal], markers: Mapping[str, Seal]) -> None:

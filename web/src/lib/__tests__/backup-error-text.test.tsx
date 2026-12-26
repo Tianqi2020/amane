@@ -61,6 +61,7 @@ describe("备份页: 被拒的原因", () => {
   for (const [code, words] of [
     ["busy", "别的备份操作"],
     ["changed", "过时"],
+    ["disk_full", "磁盘满了"],
   ] as const) {
     it(`${code} 显示中文说明`, async () => {
       await i18n.changeLanguage("zh-CN");
