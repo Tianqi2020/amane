@@ -97,7 +97,8 @@ def test_unknown_mask_near_every_school_word_is_kept(hint: str) -> None:
         _, spans = _spans(value)
         [span] = [s for s in spans if value[s.start - 1] == "ぬ"]
         assert (span.status, span.reason) == (S.KEPT, UNRECOGNIZED_SCHOOL), value
-        assert _asked(value) == []
+        record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=value, spans=[span])
+        assert build_questions([record]) == []
 
 
 @pytest.mark.parametrize(

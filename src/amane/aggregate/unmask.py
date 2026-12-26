@@ -1117,7 +1117,9 @@ def _judge(
                 return evidence
         if guards.letter_before_digit(base.text, s, e):
             return where.span(UnmaskStatus.KEPT, reason=guards.LETTER_DIGIT_REASON)
-        if decision.options == ("幼",):  # (fork) 「幼」只按来源或同片证据填, 只有它能填时也不进审核
+        if decision.options == ("幼",):  # (fork) 「幼」只按来源或同片证据填, 只有它能填时不当候选
+            if decision.reason == _ORPHAN_REASON:  # 「妖●な」: 多半是别的词 (妖艶), 仍由人看
+                return where.span(UnmaskStatus.REVIEW, reason=_ORPHAN_REASON)
             return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_SCHOOL)
         return where.span(
             UnmaskStatus.REVIEW,

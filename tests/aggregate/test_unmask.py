@@ -435,7 +435,7 @@ def test_orphaned_kanji_neighbor_goes_to_review() -> None:
     """「妖●な人妻」: 妖精 的样式「妖●」全库没出现过; 剩下的幼な只露一个字、盖不住紧挨的「妖」, 多半是妖艶."""
     got, [span] = unmask_text("妖●な人妻", {}, DEFAULT)
     assert got == "妖●な人妻"
-    assert span.status is S.REVIEW
+    assert (span.status, span.options) == (S.REVIEW, [])
     assert "别的词" in span.reason
 
 
