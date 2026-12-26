@@ -1194,20 +1194,21 @@ async def test_value_dropped_by_reparsing_is_adopted_after_the_library_raw_is_sy
     from amane.aggregate.models import SiteObservation
 
     _, sources = layers
-    factory = Factory({DMM: yonaka(directors=["架空監督"]), BUS: yonaka()})
+    # 用发行日期里的配信日: 标题 / 导演等来源都不给时本来就保持库里现值 (``UNSUPPLIED_KEEP_FIELDS``), 轮不到这条规则
+    factory = Factory({DMM: yonaka(release_digital="2021-11-01"), BUS: yonaka()})
     scrape = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS]))
     first = await scrape.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
     assert first.result is not None and first.result.metadata_id is not None
     metadata_id = first.result.metadata_id
     meta = await repo.get_metadata(metadata_id)
-    assert meta is not None and meta.directors == ["架空監督"]
+    assert meta is not None and meta.release_digital == "2021-11-01"
     conn = await sources.connection()
     async with conn.execute(
         "SELECT detail_url FROM snapshots WHERE site_key = ? AND superseded_by IS NULL", [DMM]
     ) as cursor:
         [(detail_url,)] = await cursor.fetchall()
     current = await sources.current_movie_raw(metadata_id, NUMBER)
-    payload = {key: value for key, value in current[DMM].items() if key != "directors"}
+    payload = {key: value for key, value in current[DMM].items() if key != "release_digital"}
     await sources.record_observations(
         subject_kind="movie",
         subject_key=NUMBER,
