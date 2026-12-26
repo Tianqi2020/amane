@@ -142,7 +142,7 @@ async def fix_profile(
 async def _disowned_ids(
     repo: Repository, actor: Actor, resolution: Resolution, results: Mapping[str, ActorMetadata | None]
 ) -> set[tuple[str, str]]:
-    """(fork) 认出不是她的页面 (``PAGE_ID_OWNER``) 的身份编号; 这次没核对的站按上次的判定记录."""
+    """(fork) 认出不是她的页面 (``PAGE_ID_OWNER``) 的身份编号; 这次没核对的站按上次的判定记录. 采用着的页面自己就是这个编号的不算."""
     found = {
         item
         for site, a in resolution.assessments.items()
@@ -154,7 +154,12 @@ async def _disowned_ids(
             if row.site not in resolution.assessments and (row.detail or {}).get(PAGE_ID_OWNER):
                 ids = (row.detail or {}).get("page_ids", {})
                 found.update((k, v) for k, v in ids.items() if k == identity_key_of(row.site))
-    return found
+    return found - {
+        item
+        for site, status in resolution.status.items()
+        if status is SiteStatus.ACCEPTED and (page := results.get(site)) is not None
+        for item in identity_ids(site, page).items()
+    }
 
 
 async def _one_owner(

@@ -226,8 +226,9 @@ async def test_a_broken_link_value_is_not_an_id(repo: Repository) -> None:
     assert normalize_id("twitter", "https://twitter.com/someone") == "someone"
 
 
-async def test_only_the_identity_id_of_someone_elses_page_is_dropped(repo: Repository) -> None:
-    """被否决的 wiki 页和她核对通过的页面写着同一个推特号: 撤 wikidata 编号, 推特号留着."""
+@pytest.mark.parametrize(("lister", "kept"), [("stashdb", False), ("wikidata", True)])
+async def test_only_the_identity_id_of_someone_elses_page_is_dropped(repo: Repository, lister: str, kept: bool) -> None:
+    """被否决的 wiki 页和她核对通过的页面写着同一个推特号: 撤 wikidata 编号, 推特号留着. 她采用着的页面自己就是这个编号时编号也留着."""
     async with repo._write_session() as session:
         mine = Actor(name="架空壬子")
         session.add(mine)
@@ -237,7 +238,7 @@ async def test_only_the_identity_id_of_someone_elses_page_is_dropped(repo: Repos
     pages = {
         "minnano": hers,
         "javstash": hers,
-        "wikidata": ActorMetadata(name="架空壬子", film_numbers=["AAA-001"], provider_ids=ids),
+        lister: ActorMetadata(name="架空壬子", film_numbers=["AAA-001"], provider_ids=ids),
         "wikipedia": ActorMetadata(name="架空葉子", birthday="1995-06-15", provider_ids=ids),
     }
     library = build_film_refs([("AAA-001", [], "2020-01-01")])
@@ -245,4 +246,4 @@ async def test_only_the_identity_id_of_someone_elses_page_is_dropped(repo: Repos
     assert resolution.status["wikipedia"] is SiteStatus.FOREIGN
     merged = merge_actor_checked(pages, resolution, profile_sites=list(pages), image_sites=[])
     fixed = await fix_profile(repo, mine, merged, resolution, pages, RestoredValues())
-    assert fixed.provider_ids.get("twitter") == "kakuu_x" and "wikidata" not in fixed.provider_ids
+    assert fixed.provider_ids.get("twitter") == "kakuu_x" and ("wikidata" in fixed.provider_ids) is kept
