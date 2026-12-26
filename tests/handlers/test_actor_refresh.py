@@ -137,7 +137,8 @@ async def test_nothing_changed_still_records_first_layer_sources(
     result = await handler.handle(_check(actor_id))
 
     assert result.result is not None and result.result.unchanged is True
-    recorder.assert_awaited_once()
+    assert recorder.await_count == 2  # 每站取到就写一次
+    assert {o.key for call in recorder.await_args_list for o in call.args[1]} == {"minnano", "gfriends"}
 
 
 @pytest.mark.asyncio(loop_scope="function")

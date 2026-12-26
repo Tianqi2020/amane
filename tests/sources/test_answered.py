@@ -12,6 +12,8 @@ from amane.aggregate.models import FetchAttempt
 from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
 from amane.crawlers.models import MediaMetadata
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers.scrape_cover import CoverOutcome
+from amane.media.pipeline import MaterializedImages
 from amane.net.errors import FailureReason, SourceError
 from amane.parsing import ContentType
 from amane.sources import answered
@@ -120,3 +122,51 @@ async def test_scrape_reuses_a_miss_until_the_user_rescrapes(
     assert (dmm.calls, hmv.calls) == (1, 1)
     assert (await handler.handle(ScrapePayload(number="ABC-123", recheck_misses=True))).success
     assert (dmm.calls, hmv.calls) == (1, 2)
+
+
+@pytest.mark.asyncio
+async def test_rescue_rounds_skip_sites_that_just_said_no(
+    repo: Repository, resource_store: ResourceStore, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """主流程这次刚答「没有」的站, 剧照 / 封面兜底回合也拿到, 整条刮削里只问一次."""
+    seen: dict[str, set[str]] = {}
+
+    async def stills(**kwargs: Any) -> dict[str, str]:
+        seen["stills"] = set(kwargs["known_missing"])
+        return {}
+
+    async def cover(**kwargs: Any) -> CoverOutcome:
+        seen["cover"] = set(kwargs["known_missing"])
+        return CoverOutcome()
+
+    async def materialized(posters: list[str], thumbs: list[str], trailers: list[str], *_: Any, **__: Any) -> Any:
+        return MaterializedImages(poster_urls=posters, thumb_urls=thumbs, trailer_urls=trailers)
+
+    monkeypatch.setattr("amane.handlers.scrape.run_stills_round", stills)
+    monkeypatch.setattr("amane.handlers.scrape.run_cover_round", cover)
+    monkeypatch.setattr("amane.handlers.scrape.materialize_images", materialized)
+    good = MediaMetadata(number="ABC-123", title="朝の散歩と夏の約束", release="2018-08-19", runtime=148)
+    dmm, hmv = _Crawler(good), _Crawler(None)
+    hot = HotSettings(
+        scraping=ScrapingConfig.model_validate(
+            {
+                "content_routes": {ContentType.CENSORED: ["dmm", "hmv"]},
+                "content_routes_seen": ScrapingConfig().content_routes_seen,
+                "rescue_routes": {ContentType.CENSORED: []},
+                "rescue_routes_seen": ScrapingConfig().rescue_routes_seen,
+                "site_config": {"hmv": {"on_demand": False}},
+            }
+        ),
+        nfo_import=NfoImportConfig(auto_on_scrape=False),
+    )
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory({"dmm": dmm, "hmv": hmv}),
+        resource_store=resource_store,
+        pipeline_config=hot,
+        web_client=object(),  # type: ignore[arg-type]
+    )
+
+    assert (await handler.handle(ScrapePayload(number="ABC-123"))).success
+
+    assert "hmv" in seen["stills"] and "hmv" in seen["cover"]

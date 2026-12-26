@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 OLD = "https://old.invalid/a.jpg"
 NEW = "https://new.invalid/a.jpg"
 LOCAL = "/api/resources/0123456789abcdef"
+BARE = "https://bare.invalid/"
 
 
 @pytest.mark.parametrize(
@@ -83,6 +84,31 @@ LOCAL = "/api/resources/0123456789abcdef"
             ("extrafanart",),
             {},
             id="剧照锁着",
+        ),
+        pytest.param(
+            {"extrafanart_urls": {"dmm": [NEW], "javdb": [BARE]}},
+            {"extrafanart_urls": {"dmm": [NEW]}},
+            (),
+            {"extrafanart_urls": {"stored": BARE, "candidate": NEW}},
+            id="备用组只有图床根地址",
+        ),
+        pytest.param(
+            {"extrafanart_urls": {"javdb": [BARE]}},
+            {"extrafanart_urls": {}},
+            (),
+            {"extrafanart_urls": {"stored": BARE, "candidate": None}},
+            id="根地址候选为空也算",
+        ),
+        pytest.param(
+            {"extrafanart_urls": {"javdb": [BARE]}}, {"extrafanart_urls": {}}, ("extrafanart",), {}, id="根地址锁着不动"
+        ),
+        pytest.param({"thumb_urls": [BARE + "?u=x"]}, {"thumb_urls": []}, (), {}, id="带查询串的不算根地址"),
+        pytest.param(
+            {"thumb_urls": [NEW, BARE]},
+            {"thumb_urls": [NEW]},
+            (),
+            {"thumb_urls": {"stored": BARE, "candidate": NEW}},
+            id="封面列表备用项是根地址",
         ),
     ],
 )
@@ -160,3 +186,12 @@ async def test_materialization_record_round_trip(tmp_path: Path) -> None:
             await reader.close()
     finally:
         await store.close()
+
+
+def test_bare_host_url_drifts_even_when_the_materialization_record_matches_nothing_new() -> None:
+    """输入、结果都和记录一样时整个不算: 去不掉的根地址不会反复排重做."""
+    stored = Metadata(number="X-1", extrafanart_urls={"javdb": [BARE]})
+    candidate = AggregatedMetadata(number="X-1")
+    record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored))
+    assert image_drift(stored, candidate, materialized=record) == {}
+    assert list(image_drift(stored, candidate)) == ["extrafanart_urls"]

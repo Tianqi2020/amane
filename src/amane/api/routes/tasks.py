@@ -592,6 +592,7 @@ async def _resolve_batch_submission(
             use_cache=submission.use_cache,
             ask_javdb=submission.ask_javdb,
             sync_nfo=True,
+            recheck_misses=True,  # (fork) 用户手动提交: 不沿用「查无」记忆
         )  # (fork) javdb 按需: 只有单个演员页的提交带 ask_javdb
     return await resolve_submission(submission, repo)
 
