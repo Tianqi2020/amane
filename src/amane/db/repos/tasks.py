@@ -789,9 +789,7 @@ _IS_CHAIN_ROOT = (col(Task.root_task_id).is_(None)) | (col(Task.root_task_id) ==
 def _matching_root_ids(
     statuses: Iterable[TaskStatus] | None,
     task_types: Iterable[TaskType] | None,
-    translation_failed: bool = False,
     rescue_failed: bool = False,  # (fork)
-    has_warnings: bool = False,  # (fork)
 ) -> SelectOfScalar[int | None]:
     """含匹配任务的链的根任务 id (裸任务即自身).
 
@@ -802,15 +800,35 @@ def _matching_root_ids(
         select(col(Task.id)),
         statuses=statuses,
         task_types=task_types,
-        translation_failed=translation_failed,
         rescue_failed=rescue_failed,  # (fork)
-        has_warnings=has_warnings,  # (fork)
     )
     has_root = col(Task.root_task_id).is_not(None)
     parents = select(col(Task.root_task_id)).where(has_root, literal_column("+tasks.id", Integer).in_(matched))
     candidates = union(matched.correlate(None), parents.correlate(None)).subquery()
     non_roots = select(col(Task.id)).where(has_root, col(Task.root_task_id) != col(Task.id))
     return select(candidates.c.id).where(candidates.c.id.not_in(non_roots.correlate(None)))
+
+
+def _chain_roots_clause(
+    statuses: Iterable[TaskStatus] | None,
+    task_types: Iterable[TaskType] | None,
+    translation_failed: bool = False,
+    rescue_failed: bool = False,  # (fork)
+    has_warnings: bool = False,  # (fork)
+) -> ColumnElement[bool]:
+    """(fork) 这条任务是含匹配任务的链的根. 按翻译失败 / 有问题筛时条件本身要解析结果, 只从索引取根号的写法反而慢一倍, 用原写法."""
+    if translation_failed or has_warnings:
+        stmt = select(coalesce(col(Task.root_task_id), col(Task.id)))
+        matched = _scope_tasks(
+            stmt,
+            statuses=statuses,
+            task_types=task_types,
+            translation_failed=translation_failed,
+            rescue_failed=rescue_failed,
+            has_warnings=has_warnings,
+        ).distinct()
+        return and_(col(Task.id).in_(matched), _IS_CHAIN_ROOT)
+    return col(Task.id).in_(_matching_root_ids(statuses, task_types, rescue_failed=rescue_failed))
 
 
 class ChainCounts(NamedTuple):  # (fork)
@@ -2027,9 +2045,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             if roots_only and (statuses or task_types or translation_failed or rescue_failed or has_warnings):
                 # roots_only 只约束列表显示哪一层: 筛选仍匹配全部任务, 再还原链根.
                 stmt = select(Task).where(
-                    col(Task.id).in_(
-                        _matching_root_ids(statuses, task_types, translation_failed, rescue_failed, has_warnings)
-                    )
+                    _chain_roots_clause(statuses, task_types, translation_failed, rescue_failed, has_warnings)
                 )
             else:
                 stmt = _scope_tasks(
@@ -2101,9 +2117,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         async with self._session() as session:
             if roots_only and (statuses or task_types or translation_failed or rescue_failed or has_warnings):
                 stmt = select(count()).where(
-                    col(Task.id).in_(
-                        _matching_root_ids(statuses, task_types, translation_failed, rescue_failed, has_warnings)
-                    )
+                    _chain_roots_clause(statuses, task_types, translation_failed, rescue_failed, has_warnings)
                 )
             else:
                 base = _scope_tasks(
