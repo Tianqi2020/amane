@@ -38,6 +38,9 @@ known_site_ids: ContextVar[Mapping[str, str] | None] = ContextVar("actor_known_s
 """(fork) 演员刮削设成库里已知的这位演员的站点编号 (键对齐 ``aggregate/actor_dup.py::SITE_KEYS``: ``wikidata`` 的 Q 号、``fanza`` 的女优编号、
 ``tmdb`` 的人物编号); 按编号查人的来源读它: ``wikidata`` 没有编号时不请求, ``tmdb`` 改按名字搜."""
 
+lookup_names: ContextVar[tuple[str, ...]] = ContextVar("actor_lookup_names", default=())
+"""(fork) 演员刮削设成这位演员的全部查找名; 按编号查人的来源 (``xslist``) 拿它核对取回的页面是不是她."""
+
 MAX_EXTRA_FILM_PAGES = 3
 """为覆盖库里影片的日期最多多翻几页. 每翻一页多 1 次请求 (同一个站点主机、同样的限速), 一位演员最多多 3 次, 只发生在作品表没列全、
 最早日期仍晚于库里最早影片时; 列全了、或第一页已经够早的演员一次也不多."""

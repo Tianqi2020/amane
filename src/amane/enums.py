@@ -83,6 +83,7 @@ class SiteName(StrEnum):
     WIKIDATA = "wikidata"  # (fork) Wikidata 按编号查人 (各站编号对照 / 多语言别名), 低可信只填空
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"
+    XSLIST = "xslist"  # (fork) XsList 演员页的网页存档 (只读 archive.org, 按链接里的编号查)
 
 
 class Language(StrEnum):

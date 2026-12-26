@@ -1051,6 +1051,14 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "proxy_exits": ["direct", "@pool"],
         "rate_limit_scope": "exit",
     },
+    # (fork) xslist 只读网页存档 (本站回人机验证, 从不请求): 与上面的存档站同一套, 另关掉浏览器.
+    SiteName.XSLIST: {
+        "use_proxy": False,
+        "rate_limit": 0.25,
+        "proxy_exits": ["direct", "@pool"],
+        "rate_limit_scope": "exit",
+        "use_browser": "off",
+    },
     # 兜底来源 wiki 类: AV-wiki 直连可达, 素人系総合 wiki 的作品查询 (1081 出口被站方按 IP 403) 直连, 各约每 5 秒一次;
     # みんなのAV 作品页每 6 秒一次 (与演员资料来源合计由主机门保证).
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},

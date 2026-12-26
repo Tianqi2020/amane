@@ -23,6 +23,7 @@ from .sites import (
     TmdbActorCrawler,  # (fork) tmdb
     WikidataActorCrawler,  # (fork) wikidata
     WikipediaActorCrawler,
+    XsListActorCrawler,  # (fork) xslist
 )
 
 actor_registry.register(
@@ -44,6 +45,7 @@ actor_registry.register(StashDbActorCrawler)  # (fork) stash-box 来源 (注册�
 actor_registry.register(AvLeagueActorCrawler)  # (fork) av_league (第二个生日来源, 默认顺序见 profile_order.py)
 actor_registry.register(TmdbActorCrawler)  # (fork) tmdb (要令牌, 主要补简介, 只填空)
 actor_registry.register(WikidataActorCrawler)  # (fork) wikidata (按编号查人, 低可信只填空, 注册在最后)
+actor_registry.register(XsListActorCrawler)  # (fork) xslist (网页存档, 按编号查, 只填空)
 
 __all__ = [
     "ActorCrawler",
@@ -63,6 +65,7 @@ __all__ = [
     "TmdbActorCrawler",  # (fork) tmdb
     "WikidataActorCrawler",  # (fork) wikidata
     "WikipediaActorCrawler",
+    "XsListActorCrawler",  # (fork) xslist
     "actor_registry",
     "filter_sites_for_gender",
     "site_allows_actor_gender",

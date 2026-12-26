@@ -24,6 +24,7 @@ PROFILE_ORDER: tuple[SiteName, ...] = (
     SiteName.JAVDB,
     SiteName.TMDB,
     SiteName.WIKIDATA,
+    SiteName.XSLIST,  # (fork) 网页存档, 只填空
 )
 """实测排序: 资料量多到少, 同量按等待短到长; theporndb 只管欧美, 排在 javdb 之前."""
 

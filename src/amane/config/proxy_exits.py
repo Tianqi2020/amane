@@ -31,7 +31,7 @@ NodeSite = Literal["av_league", "archive"]
 """可以使用 Surfshark 节点的网站 (``network.surfshark.sites`` 的取值): 不需要登录, 允许程序访问, 不要求日本 IP."""
 NODE_SITE_SOURCES: Mapping[NodeSite, tuple[SiteName, ...]] = {
     "av_league": (SiteName.AV_LEAGUE,),
-    "archive": (SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL, SiteName.WAYBACK_MGSTAGE),
+    "archive": (SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL, SiteName.WAYBACK_MGSTAGE, SiteName.XSLIST),
 }
 """网站 -> 它对应的来源. 增加网站时先逐个节点实测是否被拦; 账号站不得加入."""
 
@@ -42,6 +42,7 @@ SITE_FIELD_FILL_MISSING: dict[SiteName, frozenset[str]] = {
     SiteName.WAYBACK_DMM: frozenset({"proxy_exits", "rate_limit_scope"}),
     SiteName.WAYBACK_OFFICIAL: frozenset({"proxy_exits", "rate_limit_scope"}),
     SiteName.WAYBACK_MGSTAGE: frozenset({"proxy_exits", "rate_limit_scope"}),
+    SiteName.XSLIST: frozenset({"proxy_exits", "rate_limit_scope", "use_browser"}),
 }
 """已有设置条目缺这些键时, 用站点默认值补上; 条目里其它键缺了仍退回类默认值.
 
