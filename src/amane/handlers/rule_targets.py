@@ -35,6 +35,7 @@ from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
+from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.editions import EditionKind
@@ -46,7 +47,9 @@ from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
-from .actor_cast_namesake import NamesakeVote, lookalike_ids, namesake_votes
+from .actor_borrowed_name import stored_borrowed
+from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
+from .actor_stage_name import StageNameUpdater
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
 
@@ -564,6 +567,29 @@ async def _generic_name_chains(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _miscredited_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 多人片里名字写错一个字、现行规则要合并的两位 (``miscredit_merge``)."""
+    lookalikes = lookalike_ids(await repo.list_actor_display_names())
+    updater = StageNameUpdater(repo, HotSettings())
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        actor = await repo.get_actor(actor_id)
+        for other_id in sorted(lookalikes.get(actor_id, ())):
+            other = await repo.get_actor(other_id)
+            if actor is not None and other is not None and await miscredit_merge(repo, updater, actor, other):
+                found |= {actor_id, other_id}
+    return found
+
+
+async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 采用着只靠影片侧佐证、其实属于库里另一位的页面的 (``borrowed_pages``)."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is not None and await stored_borrowed(repo, actor):
+            found.add(actor.id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -594,6 +620,8 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-namesake-merge": _namesake_merge_and_label_alias,
     "actor-original-credit": _later_credit_names,
     "actor-generic-chain": _generic_name_chains,
+    "actor-cast-miscredit": _miscredited_names,
+    "actor-borrowed-name": _borrowed_name_pages,
 }
 
 

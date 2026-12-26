@@ -14,6 +14,8 @@
 - (fork) ``cast_name`` (演员刮削: 靠影片侧证据采信的页面名字是另一位演员的名字): 只有单人片署名证据够的自动合并 (``actor_cast_namesake.namesake_merge``, 可撤销), 其余只撤回不合并. 名字已不存在 / 用户判过 / 一方没有作品 -> 撤回;
   任一方靠影片侧证据采信的站点快照仍命中对方时, 连接按 ``StageNameUpdater.link_weakness`` 判: 有一条可靠就保持待审, 命中的全是多人共用别名 /
   短假名 -> 撤回; 找不到命中对方的快照时不离线判, 保持.
+- (fork) ``cast_name`` 与 ``site_id`` 待审里一位是影片名单写错一个字建出来的 (``actor_cast_namesake.miscredit_merge``) -> 自动合并;
+  ``cast_name`` 待审里各站给两人各立一页的 (``actor_borrowed_name.separate_people``) -> 记为不是同一人.
 - (fork) 单人片署名投票 (``actor_cast_namesake.pair_votes``): 现在仍有票的保持待审, 下一条的推断也不撤它; 凭票提的行 (``affected[NAMESAKE_KEY]``) 票没了、页面也连不上 -> 撤回.
 - (fork) 演员的待审按上面判为保持的, 再看库里材料是否已说明不构成同一人的证据 (``aggregate/actor_pair_settle.py``, 与提待审同一口径) -> 撤回.
 """
@@ -46,7 +48,8 @@ from ...db.repo_types import NAMESAKE_KEY, _utcnow
 from ...db.repos.facet_dedup_reviews import pending_evidence
 from ...enum_text import enum_text  # (fork)
 from ...enums import ActorField, SiteName
-from ...handlers.actor_cast_namesake import describe_votes, namesake_merge, votes_between  # (fork)
+from ...handlers.actor_borrowed_name import DECLINE_PREFIX, separate_people  # (fork)
+from ...handlers.actor_cast_namesake import describe_votes, miscredit_merge, namesake_merge, votes_between  # (fork)
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, kept_by_votes, refine_group
 from ...handlers.actor_official_name import official_name_of  # (fork)
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, UNBACKED_PAGE, StageNameUpdater
@@ -72,7 +75,6 @@ from .protocol import (
 )
 
 WITHDRAW_PREFIX = "重审撤回: "
-DECLINE_PREFIX = "按现行规则记为不是同一人: "
 _UNTRUSTED = UNTRUSTED_STATUSES
 _SOUGOUWIKI = str(SiteName.SOUGOUWIKI)
 
@@ -289,6 +291,10 @@ class FacetDedupRejudger(RowRejudger):
                 {},
             )
         first, second = actors[names[0]], actors[names[1]]
+        if why := await separate_people(self._repo, first, second):  # (fork) 各站给两人各立一页
+            return RejudgeOutcome.AUTO, f"明确不是同一人: {why}", {"decline": True, "names": names}
+        if miscredit := await self._miscredit(updater, names):
+            return miscredit
         if merge := await namesake_merge(self._repo, updater, first, second):
             gone, kept, basis = merge
             assert gone.id is not None and kept.id is not None
@@ -326,6 +332,21 @@ class FacetDedupRejudger(RowRejudger):
         if weak:
             return RejudgeOutcome.WITHDRAW, weak[0], {"link_lost": True}
         return RejudgeOutcome.KEEP, "找不到命中对方的已采信页面快照, 离线不重判", {}
+
+    async def _miscredit(
+        self, updater: StageNameUpdater, names: Sequence[str]
+    ) -> tuple[RejudgeOutcome, str, dict[str, Any]] | None:
+        """(fork) 一位是影片名单写错一个字建出来的 (``miscredit_merge``): 自动合并."""
+        actors = await self._repo.get_actors_by_names(list(names))
+        if len(actors) != 2 or not (merge := await miscredit_merge(self._repo, updater, actors[0], actors[1])):
+            return None
+        gone, kept, basis = merge
+        assert gone.id is not None and kept.id is not None
+        return (
+            RejudgeOutcome.AUTO,
+            f"影片名单写错一个字, 别的来源把「{gone.name}」署成「{kept.name}」, 是同一人: {basis}, 合并成 {kept.name}",
+            {"names": [gone.name, kept.name], "canonical": kept.name, "basis": basis, "ids": [kept.id, gone.id]},
+        )
 
     async def _judge_sougouwiki(
         self, row: FacetDedupReview, updater: StageNameUpdater, declined: Sequence[frozenset[str]]
@@ -482,6 +503,8 @@ class FacetDedupRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "名字已不存在 (被合并 / 改名)", {}
         if any(frozenset(names) <= known for known in declined):
             return RejudgeOutcome.WITHDRAW, "用户已判过这两个名字不是同一个 (或合并后撤销过)", {}
+        if len(names) == 2 and (miscredit := await self._miscredit(index.updater, names)):  # (fork)
+            return miscredit
         wanted = [frozenset((a, b)) for i, a in enumerate(names) for b in names[i + 1 :]]
         group = next((index.groups[p] for p in wanted if p in index.groups), None)
         if group is None:
