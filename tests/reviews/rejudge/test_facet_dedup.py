@@ -654,7 +654,7 @@ async def test_cast_name_pending_is_rejudged_with_the_stage_name_rules(
 async def test_solo_credit_votes_outweigh_separate_pages_until_they_are_gone(repo: Repository) -> None:
     """(fork) 两人在 avbase、javstash 各有一页、胸围差很大, 但单人片里别的来源把一位署成另一位: 照样提, 重审不撤; 票没了才撤."""
     names = ("虚原那りく", "虚原奈りく")
-    credit = {"actors": [{"name": names[1], "gender": "female"}]}
+    credit: dict[str, object] = {"actors": [{"name": names[1], "gender": "female"}]}
     await repo.upsert_metadata("ZZK-050", actors=[names[0]], raw={"avbase": credit, "avwiki": credit})
     await repo.upsert_metadata("ZZK-051", actors=[names[1]])
     a, b = await _female(repo, names[0]), await _female(repo, names[1])
