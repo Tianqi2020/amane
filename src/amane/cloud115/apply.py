@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -45,7 +46,7 @@ from .classify import derive, match_key
 from .guard import Allowance, allow
 from .plan import Cloud115PlanKind, DeleteStep
 from .scan import list_all, listed_entries
-from .settle import Drive, settle
+from .settle import Drive, as_utc, settle
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator, Sequence
@@ -122,6 +123,10 @@ class _Stop(Exception):
         super().__init__(reason.value)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 def _same_content(entry: Entry, size: int, sha1: str | None) -> bool:
     return not entry.is_dir and entry.size == size and (not sha1 or entry.sha1 == sha1)
 
@@ -174,12 +179,14 @@ class Applier:
         page_size: int,
         progress: Callable[[int, int, str], Awaitable[None]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        now: Callable[[], datetime] = _utc_now,
         read_only: Callable[[str], bool],
     ) -> None:
         self._api = api
         self._read_only = read_only
         """复制归档方式下不能动的位置."""
         self._sleep = sleep
+        self._now_utc = now
         self._repo = repo
         self._classifier = classifier
         self._scan_id = scan_id
@@ -194,6 +201,11 @@ class Applier:
         """有文件被移走或删掉的来源目录: id → 路径."""
         self._drive = Drive(api, page_size)
         self._recovered = False
+        self._moving = False
+        """同一批打断之前已经做到移动阶段: 清单里的删除都排在它前面, 不再执行."""
+        self._reviewed_ids: set[str] = set()
+        self._reviewed_paths: set[str] = set()
+        """同一批打断之前放进「待审核」的文件: 这一批不能接着就「审核通过」."""
         self._unanswered = False
         """正在做的这一步有没有发出去却没等到应答过: 有的话之后的拒绝说明不了它没做成."""
         self._consecutive = 0
@@ -360,7 +372,7 @@ class Applier:
         """
         for op in await self._repo.cloud115_pending_ops(batch):
             assert op.id is not None
-            verdict = await settle(self._drive, op, self._indexed)
+            verdict = await settle(self._drive, op, self._indexed, sleep=self._sleep, now=self._now_utc)
             if verdict.done:
                 file_id = verdict.new_id or op.file_id
                 await self._index_done(op, file_id)
@@ -378,16 +390,59 @@ class Applier:
         return await self._repo.cloud115_file(file_id) is not None
 
     async def recover(self) -> bool:
-        """整理前核实上次停在半路的步骤 (整理清单要按核实后的索引算). 接口不通时记下停止原因并返回假."""
+        """整理前核实上次停在半路的步骤 (整理清单要按核实后的索引算), 并接上同一批打断之前做过的 (``_resume``).
+
+        接口不通时记下停止原因并返回假.
+        """
         if not self._recovered:
+            # 核实之前看: 停在半路、核实下来没做成的记录会被删掉, 但它说明当时已经做到那一步了.
+            earlier = await self._repo.cloud115_ops(self.report.batch)
+            self._moving = any(op.kind != Cloud115OpKind.DELETE for op in earlier)
             try:
                 await self.reconcile()
             except Cloud115Error as exc:
                 self.report.stopped = stop_reason(exc)
                 self.report.error = str(exc)
+                await self._resume()
                 return False
+            await self._resume()
             self._recovered = True
         return True
+
+    async def _resume(self) -> None:
+        """重跑时用同一批的记录: 报告数字与步数接着算, 记下腾空过的来源文件夹与放进「待审核」的文件."""
+        report = self.report
+        report.steps = report.deleted = report.moved = report.copied = 0
+        report.renamed = report.dirs_created = report.dirs_removed = 0
+        for op in await self._repo.cloud115_ops(report.batch):
+            if op.status == Cloud115OpStatus.UNDONE:
+                continue
+            if op.reason == Cloud115OpReason.REVIEW:  # 核实不了的也算: 宁可不动
+                self._reviewed_ids.add(op.file_id)
+                if op.path_after is not None:
+                    self._reviewed_paths.add(op.path_after)
+            if op.status != Cloud115OpStatus.DONE:
+                continue
+            report.steps += 1
+            match op.kind:
+                case Cloud115OpKind.DELETE if op.reason == Cloud115OpReason.EMPTY_DIR:
+                    report.dirs_removed += 1
+                case Cloud115OpKind.DELETE:
+                    report.deleted += 1
+                case Cloud115OpKind.MOVE:
+                    report.moved += 1
+                case Cloud115OpKind.COPY:
+                    report.copied += 1
+                case Cloud115OpKind.RENAME:
+                    report.renamed += 1
+                case Cloud115OpKind.MKDIR:
+                    report.dirs_created += 1
+            left = op.kind == Cloud115OpKind.DELETE or (
+                op.kind == Cloud115OpKind.MOVE and op.reason != Cloud115OpReason.REVIEW
+            )
+            source, before = op.parent_before, op.path_before
+            if left and source is not None and before is not None and not self._read_only(before):
+                self._emptied[source] = _parent_path(before)
 
     def _op(
         self,
@@ -465,11 +520,12 @@ class Applier:
         """``paused``: 列清单时已经跳过的暂停处理的文件数."""
         report = self.report
         report.held = paused
-        report.total = len(deletes) + len(moves)
         done = 0
         if not await self.recover():
-            report.remaining = report.total
+            report.total = report.remaining = len(deletes) + len(moves)
             return report
+        deletes, moves = self._still_wanted(deletes, moves)
+        report.total = len(deletes) + len(moves)
         try:
             for step in deletes:
                 if not self._budget_left():
@@ -506,6 +562,23 @@ class Applier:
         if report.stopped is not None and report.stopped is not StopReason.LIMIT:
             logger.warning("cloud115 apply stopped", reason=report.stopped.value, error=report.error)
         return report
+
+    def _still_wanted(
+        self, deletes: list[DeleteStep], moves: list[MoveStep]
+    ) -> tuple[list[DeleteStep], list[MoveStep]]:
+        """重跑时清单是按本批前半段改过的现状重算的: 去掉因本批自己的改动才长出来的项."""
+        if self._moving and deletes:
+            self.report.note(f"重启前这一批已经做到移动, 现在清单里的 {len(deletes)} 项删除没有执行")
+            deletes = []
+        kept = [
+            step
+            for step in moves
+            if step.kind != Cloud115PlanKind.APPROVED
+            or (step.file.id not in self._reviewed_ids and step.file.path not in self._reviewed_paths)
+        ]
+        if len(kept) != len(moves):
+            self.report.note(f"这一批刚放进「待审核」的 {len(moves) - len(kept)} 个文件留在那里, 等看过再通过")
+        return deletes, kept
 
     async def place(self, new: MoveStep, old: Sequence[FileRow]) -> str:
         """换包的前一半: 确认旧文件都还在、都没变, 再把已经传到 115 的新包移到位, 返回它所在文件夹的 id.
@@ -719,7 +792,9 @@ class Applier:
         if target.taken(step.name, by_other_than=row.id):
             raise _Skip(f"{step.target_path} 已有同名文件")
         if not self._scope.archived(row.path):
-            await self._repo.cloud115_mark_origin(row.id, row.path)
+            # 改了名还没移动就被打断的: 归档前叫什么看改名记录.
+            origin = await self._repo.cloud115_renamed_from(self.report.batch, row.id)
+            await self._repo.cloud115_mark_origin(row.id, origin or row.path)
         source_path = _parent_path(row.path)
         current_path = row.path
         if live.name != step.name:
@@ -816,10 +891,11 @@ class Applier:
 
     # --- 撤销 ---
 
-    async def undo(self, batch: int) -> ApplyReport:
+    async def undo(self, batch: int, *, since: datetime | None = None) -> ApplyReport:
         """把批次 ``batch`` 做过的步骤倒序做回去; 已撤销的跳过, 上次撤销失败的再试一次.
 
         不受每次步数上限约束: 一批本来就是按上限做出来的, 撤到一半停下会留下半批.
+        ``since``: 这个撤销任务建立的时刻; 之后撤销掉的是它打断之前做的, 计进结果.
         """
         report = self.report
         report.undo = True
@@ -827,7 +903,9 @@ class Applier:
         done = 0
         try:
             await self.reconcile(noted=False)  # 下面逐条说明本批的
-            ops = [op for op in await self._repo.cloud115_ops(batch) if op.status != Cloud115OpStatus.UNDONE]
+            every = await self._repo.cloud115_ops(batch)
+            self._count_undone(every, since)
+            ops = [op for op in every if op.status != Cloud115OpStatus.UNDONE]
             report.total = len(ops)
             if touching := [op for op in ops if self._changes_outside(op)]:
                 report.unreturned = sum(self._is_file_op(op) for op in touching)
@@ -877,6 +955,26 @@ class Applier:
         report.remaining = report.total - done
         await self._refresh(refresh)
         return report
+
+    def _count_undone(self, ops: Sequence[Cloud115Op], since: datetime | None) -> None:
+        report = self.report
+        for op in ops:
+            if op.status != Cloud115OpStatus.UNDONE:
+                continue
+            if since is not None and (op.undone_at is None or as_utc(op.undone_at) < as_utc(since)):
+                continue  # 更早的另一个撤销任务做的
+            report.steps += 1
+            match op.kind:
+                case Cloud115OpKind.COPY:
+                    report.deleted += 1
+                case Cloud115OpKind.DELETE:
+                    report.restored += 1
+                case Cloud115OpKind.MOVE:
+                    report.moved += 1
+                case Cloud115OpKind.RENAME:
+                    report.renamed += 1
+                case Cloud115OpKind.MKDIR:
+                    report.dirs_removed += 1
 
     def _changes_outside(self, op: Cloud115Op) -> bool:
         """撤销这一步要不要改只读位置的东西. 撤销自己的复制、自己建的文件夹不算."""
@@ -955,7 +1053,12 @@ class Applier:
             here = _Listing([])
         live = here.by_id.get(op.file_id)
         if live is None:
-            raise _Skip("副本已不在整理后的位置")
+            # 上次撤销删了副本、还没记成已撤销就断了: 回收站里有它就算撤完.
+            if (item := await self._drive.recycled(op, copy=True)) is None:
+                raise _Skip("副本已不在整理后的位置")
+            self._drive.forget_recycled(item)
+            await self._copy_removed(op)
+            return
         if not _same_content(live, op.size, op.sha1):
             raise _Skip("副本的内容变了, 没删")
         originals = await self._drive.entries(op.parent_before)
@@ -965,6 +1068,9 @@ class Applier:
             raise _Skip("原件已经不在原来的文件夹里, 副本留着")
         await self._send_delete(op.file_id, op.parent_after)
         here.pop(op.file_id)
+        await self._copy_removed(op)
+
+    async def _copy_removed(self, op: Cloud115Op) -> None:
         self.report.deleted += 1
         self.report.steps += 1
         await self._repo.cloud115_index_remove([op.file_id])

@@ -1021,13 +1021,16 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 ).all()
             )
 
-    async def cloud115_steps_done(self, batch: int) -> int:
-        """这一批已经做完的步数."""
-        query = select(func.count()).where(
-            col(Cloud115Op.batch) == batch, col(Cloud115Op.status) == Cloud115OpStatus.DONE.value
+    async def cloud115_renamed_from(self, batch: int, file_id: str) -> str | None:
+        """这一批给这个文件改名 (没撤销) 之前, 它在哪."""
+        query = select(col(Cloud115Op.path_before)).where(
+            col(Cloud115Op.batch) == batch,
+            col(Cloud115Op.file_id) == file_id,
+            col(Cloud115Op.kind) == Cloud115OpKind.RENAME.value,
+            col(Cloud115Op.status) != Cloud115OpStatus.UNDONE.value,
         )
         async with self._session() as session:
-            return (await session.exec(query)).one()
+            return (await session.exec(query.order_by(col(Cloud115Op.id)).limit(1))).first()
 
     async def cloud115_op_status(self, op_id: int, status: Cloud115OpStatus, error: str | None = None) -> None:
         async with self._write_session() as session:
