@@ -273,6 +273,10 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **同键串行** (`db/repos/tasks.py::_SERIAL_FIELDS`, 台账 Q195): 同一个库 (`payload.library_id`) 的 `REFRESH` 同一时刻只跑一个; 有同库刷新在跑时, 排队中的同库刷新认领时跳过 (留在队列, 不挡别的库与别的任务), 前一个结束后再跑. 不合并: 两次刷新的选项 (只扫描 / 扫描后刮削) 可能不同, 各跑各的. 判定在认领语句里查全表的 RUNNING 行, 多个 worker 也成立.
 
+### 离线刮削的单独通道 (fork, `scheduler/offline_lane.py`)
+
+`payload.offline` 为真的 `SCRAPE` 不联网: 启动间隔未满时照样认领 (与免限类型一起), 认领它也不推迟下一次联网任务; 同时运行数另限 `worker.offline_scrape_concurrency`, 满了就跳过它们、认领别的. 暂停、`held_types`、互斥组、公平分配照旧, `type_concurrency` 的 `scrape` 仍按联网与离线合计.
+
 ### 工作位软让位 (fork, `concurrency/net_activity.py` + `concurrency/slot_lease.py` + `scheduler/slot_park.py`)
 
 限速在项目层面按「站点 × 账号 × 出口」算 (各站的限速器、并发名额与代理池的出口, 见 [proxy-pool.md](proxy-pool.md)「限速桶」), 跨任务共享; 任务层不再为限速占着工作位. 一个任务的请求全在限速门前排队时 (典型: javdb 每 10~30 秒一次, 每部要排十几秒到几十分钟), 它让出工作位, 不需要那个站的任务可以先开始. `worker.max_parked` (留空 = `DEFAULT_MAX_PARKED` = 200, 本 fork 默认打开; `0` = 关闭, 同上游) 是同时让位的上限. 让位中的任务仍是 RUNNING, 只是并发判断里不再算它.

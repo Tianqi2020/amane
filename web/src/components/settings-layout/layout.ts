@@ -653,7 +653,7 @@ export const SETTINGS_LAYOUT = [
         blocks: [
           {
             section: "worker",
-            advanced: ["start_interval_exempt_types", "type_concurrency", "max_parked"],
+            advanced: ["start_interval_exempt_types", "type_concurrency", "offline_scrape_concurrency", "max_parked"],
           },
           { section: "watcher", advanced: ["debounce_seconds", "poll_interval_seconds"] },
           { section: "video_info", advanced: ["probe_concurrency"] },

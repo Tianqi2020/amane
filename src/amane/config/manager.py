@@ -2035,6 +2035,10 @@ class WorkerConfig(SettingsModel):
     在限速门前排队的会让出工作位, 不计入上限) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
+    offline_scrape_concurrency: int = Field(default=8, ge=1, le=64)  # (fork)
+    """(fork) 离线刮削 (整库重算写回等, 不联网) 同时运行的上限 (仍不超过 ``concurrency`` 与刮削的类型上限). 离线刮削不受
+    ``start_interval`` 限制, 也不推迟下一次联网任务. 改动即时生效."""
+
     fair_share: bool = True  # (fork)
     """(fork) 工作位公平分配: 每种有排队任务的类型至少保证 ``fair_share_slots`` 个工作位, 不让优先级高的大批量类型 (整批刮削) 把别的类型
     (演员刮削等, 用的是另一批站点) 一直挡在后面. 交互 / 管理任务 (优先级高于 0) 照旧最先; 同一类型内部照旧按优先级排; 类型上限、

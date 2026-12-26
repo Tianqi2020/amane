@@ -26,6 +26,7 @@ from ..secret_scrub import scrub_text
 from ..task_warnings import TaskWarning  # (fork)
 from ..transient import NETWORK_RETRY_TYPES, RETRY_DELAYS_S, network_reason, transient_reason  # (fork)
 from ..transient import RESULT_KEY as TRANSIENT_KEY
+from .offline_lane import OfflineLane, is_offline_scrape  # (fork)
 from .post_batch_dedup import chain_after  # (fork)
 from .site_hold import SiteHolds, holds_from_result, merge_blocked
 from .slot_park import ParkRegistry
@@ -255,6 +256,7 @@ class AsyncWorker:
         self._cancel_errors: dict[int, str] = {}  # (fork) 系统取消登记的错误文案, 取消落库时取走
         self._reached: dict[int, str] = {}  # (fork) 任务做到哪一步, 停机打断时写进错误
         self._active_types: dict[int, TaskType] = {}  # 按类型计数, 供 worker.type_concurrency 判断
+        self._offline = OfflineLane()  # (fork) 在跑的离线刮削: 不等启动间隔, 另有上限
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
         # 分组计数变化合并成每窗口一条推送, 不随任务逐条广播.
@@ -433,6 +435,7 @@ class AsyncWorker:
         self._active_tasks.pop(task_id, None)
         self._active_types.pop(task_id, None)
         self._parks.release(task_id)  # (fork) 让位中结束 (取消 / 崩溃 / 关停) 也要清掉登记
+        self._offline.finished(task_id)  # (fork)
         self._slot_freed.set()
         if task.cancelled() and not self._shutting_down:
             cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=self._cancel_error(task_id)))
@@ -471,11 +474,18 @@ class AsyncWorker:
             self._held_logged = blocked
         return blocked
 
-    async def _claim(self, exclude: Collection[TaskType], *, fair_slots: int) -> Task | None:
+    async def _claim(
+        self,
+        exclude: Collection[TaskType],
+        *,
+        fair_slots: int,
+        payload_filters: Mapping[str, bool] | None = None,  # (fork) 离线通道按载荷筛选 (``offline_lane``)
+    ) -> Task | None:
         if raw_archive.archive_blocked():  # (fork) 写不进归档时刮到了也存不下, 先不认领
             exclude = {*exclude, TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
         blocked = self._blocked_sites()
         extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
+        extra.update(payload_filters or {})  # (fork)
         if self._translation_hold.active():
             extra["skip_translation_retries"] = True
         if translation_gate().reason is not None:  # (fork) 后端在等条件: 手动重译也留队, 与横幅一致
@@ -545,43 +555,46 @@ class AsyncWorker:
             exempt: Collection[TaskType] = ()
             type_caps: Mapping[TaskType, int] = {}
             fair_slots = 0
+            offline_cap: int | None = None  # (fork)
             if self._get_hot is not None:
                 worker_cfg = self._get_hot().worker
                 held = worker_cfg.held_types
                 exempt = worker_cfg.start_interval_exempt_types
                 type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
                 fair_slots = worker_cfg.fair_share_slots if worker_cfg.fair_share else 0
+                offline_cap = worker_cfg.offline_scrape_concurrency  # (fork)
             # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
             extra = self._extra_held_types() if self._extra_held_types is not None else ()
             exclude: Collection[TaskType] = {*held, *extra, *self._capped_types(type_caps), *self._exclusive_blocked()}
             interval_wait = 0.0
             if not self._paused:
                 # 启动间隔: 认领一个受限类型的任务后等满再认领下一个; 可被 retire() 立刻唤醒.
-                # 间隔未满时, 有免限类型就只认领它们 (不受限的类型不计时、也不推迟受限类型的下一次); 否则整体等待.
+                # 间隔未满时只认领免限类型与离线刮削 (它们不计时、也不推迟受限任务的下一次).
                 interval_wait = self._next_claim_at - time.monotonic()
-                if interval_wait > 0:
-                    if not exempt:
-                        # 至多等一个 poll_interval 就回来重读配置: 期间新加的免限类型不必等满整个间隔.
-                        await self._sleep_until_woken(min(self._poll_interval, interval_wait))
-                        continue
-                    exclude = {*exclude, *(t for t in TaskType if t not in exempt)}
+            # (fork) 按间隔与离线上限定本轮排除的类型与载荷筛选
+            exclude, payload_filters = self._offline.claim_filters(
+                exclude, cap=offline_cap, waiting=interval_wait > 0, exempt=exempt
+            )
 
             # 未暂停且有空闲容量时认领
             if not self._paused and self._has_capacity():
-                task = await self._claim(exclude, fair_slots=fair_slots)
+                task = await self._claim(exclude, fair_slots=fair_slots, payload_filters=payload_filters)
                 failures.ok("worker_loop")  # (fork) 认领恢复了
                 if task is not None:
-                    if self._start_interval > 0 and task.type not in exempt:
+                    offline = is_offline_scrape(task.type, task.payload)  # (fork)
+                    if self._start_interval > 0 and task.type not in exempt and not offline:
                         self._next_claim_at = time.monotonic() + self._start_interval
                     task_id = task.id
                     assert task_id is not None
+                    if offline:  # (fork)
+                        self._offline.started(task_id)
                     claimed = asyncio.create_task(self._execute(task))
                     self._active_tasks[task_id] = claimed
                     self._active_types[task_id] = task.type
                     claimed.add_done_callback(lambda done, tid=task_id: self._on_task_done(tid, done))
                     continue  # 立即检查更多任务, 不等待 poll_interval
 
-            # 可被 retire() 或任务结束立刻唤醒, 不必等满 poll_interval; 间隔期间只领免限类型而没领到时, 间隔一满就回来认领受限类型.
+            # 可被 retire() 或任务结束立刻唤醒, 不必等满 poll_interval; 间隔期间没领到时, 间隔一满就回来认领受限任务.
             wait = min(self._poll_interval, interval_wait) if interval_wait > 0 else self._poll_interval
             await self._sleep_until_woken(wait)
 
