@@ -242,6 +242,24 @@ async def test_old_move_batch_cannot_be_undone_while_copying(repo: Repository) -
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_unverified_copy_follows_a_source_given_to_the_original_folder(repo: Repository) -> None:
+    """先归到「未核实」的那份, 之后给原件所在文件夹定了来源: 按原来的位置 (``marks.origin``) 认."""
+    fake = _drive()
+    before = _outside_files(fake)
+    await _scan(fake, repo, "copy")
+    unsure = _cfg("copy").model_copy(update={"trusted_paths": [], "folder_rules": []})
+    plan = await current_plan(repo, unsure, await repo.cloud115_library_films())
+    await (await _applier(fake, repo, "copy", 7)).run(*plan.selected(_ORGANIZE))
+    await _scan(fake, repo, "copy")
+
+    moves = (await _plan(repo, "copy")).moves
+
+    assert moves and all(step.file.path.startswith(f"{_ARCHIVE}/未核实/") for step in moves)
+    assert all("未核实" not in step.target_path and "DMM" in step.target_path for step in moves)
+    assert _outside_files(fake) == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_held_files_are_not_restored(repo: Repository) -> None:
     fake = _drive()
     await _scan(fake, repo, "move")
