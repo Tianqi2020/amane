@@ -169,9 +169,7 @@ function activeScopeKey(runId: string | null, status: string, field: string): st
 
 function resumable(run: RecomputeRunItem): boolean {
   // 指定影片 id 的范围没有存 id 列表 (只存个数), 续跑不了; 其它范围用 run_id 接着做.
-  // (fork) rule_targets 由自动重跑自己接着做
-  const own = run.scope === "metadata_ids" || run.scope === "rule_targets";
-  return (run.state === "interrupted" || run.state === "failed") && !own;
+  return (run.state === "interrupted" || run.state === "failed") && run.scope !== "metadata_ids";
 }
 
 function RunSummary({ run }: { run: RecomputeRunItem }) {

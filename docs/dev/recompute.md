@@ -25,7 +25,7 @@
 
 ## 任务 `RECOMPUTE`
 
-载荷 `RecomputePayload`: `scope` = `all` / `metadata_ids` / `rule_change_id` (登记表里还没按该规则重跑的影片, 口径同 `lineage/rule_changes.py`) / `stale_since` (最近一次判定早于某时刻的影片) / `rule_targets` (只由自动重跑排, 见「规则登记与自动重跑」), `allow_model_calls` (默认 false), `max_per_second` (默认 30, 几个子进程合计), `concurrency` / `processes` (见下), `batch` (默认 200), `run_id` / `after_id` (续跑; 调模型的运行把简介是英文的片排到最后、不按 id 顺序, 续跑跳过这次运行已写进结果表的片).
+载荷 `RecomputePayload`: `scope` = `all` / `metadata_ids` / `rule_change_id` (登记表里还没按该规则重跑的影片, 口径同 `lineage/rule_changes.py`) / `stale_since` (最近一次判定早于某时刻的影片), `allow_model_calls` (默认 false), `max_per_second` (默认 30, 几个子进程合计), `concurrency` / `processes` (见下), `batch` (默认 200), `run_id` / `after_id` (续跑; 调模型的运行把简介是英文的片排到最后、不按 id 顺序, 续跑跳过这次运行已写进结果表的片).
 
 - 按影片 id 升序分批; 每批结束写一次结果与进度 (`last_id`); 取消 / 中断后用 `run_id` 续跑, 沿用编号与计数, 从 `last_id` 之后接着做. 限速是各部开始时刻至少相隔 `1 / max_per_second`.
 - **并行两层**: `concurrency` 是一个进程里同时算几部 (叠起数据库等待; 本进程调模型时不超过 `llm.max_concurrency`); `processes` 是分给几个子进程 (`handlers/recompute_pool.py`): 一个 Python 进程同一时刻只有一个线程在算, 计算 (聚合、规整、比对) 只用到一个核. 空 = 自动 (影片不少于 `AUTO_MIN_MOVIES` 时取逻辑核数的三分之一, 最多 `AUTO_MAX_PROCESSES`), 允许调模型时也分: 父进程建跨进程状态 (`llm/shared_slots.py`, 随 `WorkerJob.slots` 交给子进程, 挂在模型闸门上), 各模型调用点经 `offline` 的接入点合用并发名额 (`llm.max_concurrency` 与 CLI 并发)、各客户端的发起间隔与 CLI 额度冷却; 译文缓存与裁决留存由子进程直接写, CLI 单次时限缩到 `recompute.CLI_TIMEOUT_SECONDS`. 父进程只分发 (小份、谁空给谁、限速在交出前) 与按 id 顺序落表, 游标 / 计数 / 续跑 / 取消语义不变; 取消或出错时子进程直接结束, 子进程起不来退回本进程 (`RecomputeResult.processes` 记实际用了几个). 子进程的组装在 `app/recompute_worker.py`: 与 `start_app` 同一份设置与 `build_handlers`, 只读 (主库与 `lineage.db` 都 `query_only`, 后者也不建表、不回填; 不迁移、不起 worker 与定时任务), 日志经队列转回父进程写 app.log (`observability/process_logs.py`, 带 task_id 与 `worker_pid`); 入口经 bootstrap 注入 (`AppRuntime.recompute_worker`), 打包版靠 `scripts/pyinstaller_entry.py` 的 `freeze_support`. 单进程与多进程的结果应逐部相同, 用 `scripts/recompute_bench.py` 在数据副本上比对与测速.
@@ -57,7 +57,7 @@
 
 演员登记 (`subject=actor`) 与分类登记 (`lineage/rule_changes_facet.py`) 同样自动重跑, 三类依次排: **影片 → 演员 → 分类 → NFO 过期检查**, 用到演员重算结果的影片登记 (`RuleChange.after`, 写在 `rule_changes_movie.MOVIE_RULES_AFTER`) 不进第一遍影片重算, 等演员记完 (连带重核 `recheck` 任务也都做完或失败, 不论在哪个分组) 再单独重算一遍, 然后才是分类; 由 `handlers/facet_rule_rerun.py::FacetRuleRerun` 调度. 启动时 (worker 启动前) 与每次分组通知走同一段代码, 只看库里的状态 (任务、分组、已重跑记录), 重启与改设置 (重建 worker) 都接着做:
 
-- 只影响一部分存量的登记标 `targeted` (影片写进 `MOVIE_RULES_TARGETED`), 并在 `handlers/rule_targets.py` 写一个同名的挑选函数: 待跑的影片登记都标了时, 重算范围是 `scope=rule_targets` (各挑选函数的并集), 混着一条没标的就照旧全库; 演员同理. 一部都没挑到也照排一次空的重算 (记完成与补取跟在它后面). 挑选宁可多不能漏; 说不清影响哪些的不要标. 记完之后登记表的「待重跑」算 0 (其余对象本来就不受影响).
+- 只影响一部分存量的登记标 `affected_only` (影片写进 `MOVIE_RULES_AFFECTED_ONLY`, 演员直接写在条目上), 并在 `handlers/rule_targets.py` 写一个同名的挑选函数: 这一轮待跑的影片登记都带它时, 排任务时现查各函数的并集, 只算这些 (`scope=metadata_ids`); 混着一条不带的就照旧全库; 演员同理. 一部都没挑到也照排一次空的重算 (记完成与补取跟在它后面). 挑选宁可多不能漏; 说不清影响哪些的不要标. 记完之后登记表的「待重跑」算 0 (其余对象本来就不受影响).
 - 影片登记在重算与它采用出来的刮削都做完之后才记已重跑; 有别的离线重算在跑就等它. 重算被打断的从那次运行记下的位置续跑 (规则与代码都没变时).
 - 演员只排上次处理早于规则生效、有资料站快照的. 生效从登记的 `effective_at` 与这个库第一次见到这条登记的时刻 (表 `rule_change_first_seen`, 即换上新版的那次启动) 里较晚的算起: 登记填的时刻总早于换版本, 两者之间被旧版处理过的也要重算. 失败不超过 5 位或 5% (取大的), 或已试满 3 组, 照样记已重跑, 名单写进分组参数 `failed_actors`; 失败更多的不记, 下次启动只补失败的. 两种都不挡分类.
 - 分类有任务失败的不记, 下次启动只补没做成的几条.

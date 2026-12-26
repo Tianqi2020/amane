@@ -103,8 +103,7 @@
       "all": "全部影片",
       "rule_change_id": "按规则变更 (还没按它重跑的)",
       "stale_since": "最近一次判定早于某时刻的",
-      "metadata_ids": "指定影片 id",
-      "rule_targets": "这次规则变更影响的影片"
+      "metadata_ids": "指定影片 id"
     },
     "fieldGroups": {
       "label": "只重算这些字段有值的片",

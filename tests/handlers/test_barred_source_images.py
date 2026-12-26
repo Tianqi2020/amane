@@ -77,6 +77,10 @@ def test_withdrawn_images_refills_from_the_candidate_and_respects_locks() -> Non
     assert withdrawn_images(stored, raw, candidate, locked={"thumb_urls", "poster_urls", "extrafanart"}) == {}
     empty = Metadata(number="X-1")
     assert withdrawn_images(stored, raw, empty)["extrafanart_urls"] == {}
+    # 只锁封面: 封面没撤, 由它裁出的海报也留着
+    assert withdrawn_images(stored, raw, candidate, locked={"thumb_urls"}) == {
+        "extrafanart_urls": {"dmm": ["http://dmm/e"]}
+    }
 
 
 @pytest.mark.parametrize("base_excluded", [False, True])

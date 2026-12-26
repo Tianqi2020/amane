@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import re
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -13,9 +16,23 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
-from ...enums import MetadataField, SiteName
+from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
+from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
-from ..models import Actor, Metadata, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType, metadata_not_discarded
+from ..actor_film_index import actor_film_index
+from ..models import (
+    Actor,
+    ActorIdentityRecord,
+    CostarRecord,
+    Metadata,
+    MetadataActor,
+    Task,
+    TaskGroup,
+    TaskGroupKind,
+    TaskStatus,
+    TaskType,
+    metadata_not_discarded,
+)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
 
@@ -24,6 +41,17 @@ if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
 
 __all__ = ["RuleRecompute", "RuleRerunsRepoMixin"]
+
+
+_DIGITS = re.compile(r"\d+")
+
+
+def _number_bucket(number: str) -> str:
+    """``number_match`` 判为同一部的两种写法必然相同的键 (FC2 的商品号, 否则最后一段数字), 免得两两比对."""
+    if (article := fc2_article_id(number)) is not None:
+        return f"fc2:{article}"
+    runs = _DIGITS.findall(fold_number(number))
+    return runs[-1] if runs else ""
 
 
 class RuleRecompute(NamedTuple):
@@ -143,6 +171,53 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                         if actor_id is not None:
                             out.setdefault(actor_id, []).append(site)
         return out
+
+    async def costar_affected_ids(self) -> list[int]:
+        """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 四类取并集: 有素人百科片条目快照的;
+        有共演记录的; 番号写在某位演员的素人百科页共演线索 (``film_costars``) 里的 (比对同 ``costars.py``: ``number_match``);
+        身份核对已采用的资料页列了它、而那位非男演员不在它现在名单里的 (重算时会补人, 见 ``get_film_page_people``).
+        后两类要等演员重算做完才准."""
+        async with self._session() as session:
+            live = metadata_not_discarded()
+            stmt = select(col(Metadata.id)).where(
+                live, func.json_type(col(Metadata.raw), '$."sougouwiki_film"').is_not(None)
+            )
+            ids = {i for i in (await session.exec(stmt)).all() if i is not None}
+            stmt = (
+                select(col(Metadata.id))
+                .join(CostarRecord, col(CostarRecord.metadata_id) == col(Metadata.id))
+                .where(live)
+                .distinct()
+            )
+            ids |= {i for i in (await session.exec(stmt)).all() if i is not None}
+            written: dict[str, set[str]] = {}
+            stmt = select(func.json_extract(col(Actor.raw), "$.sougouwiki.film_costars")).where(
+                func.json_type(col(Actor.raw), "$.sougouwiki.film_costars") == "object"
+            )
+            for found in (await session.exec(stmt)).all():
+                for number in json.loads(found):
+                    written.setdefault(_number_bucket(number), set()).add(number)
+            films = (await session.exec(select(col(Metadata.id), col(Metadata.number)).where(live))).all()
+            male = set((await session.exec(select(col(Actor.id)).where(col(Actor.gender) == ActorGender.MALE))).all())
+            stmt = select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                col(ActorIdentityRecord.status) == "accepted"
+            )
+            accepted = {(actor_id, site) for actor_id, site in (await session.exec(stmt)).all() if actor_id not in male}
+            linked = set((await session.exec(select(MetadataActor.metadata_id, MetadataActor.actor_id))).all())
+            index = actor_film_index(session)
+            for done, (metadata_id, number) in enumerate(films):
+                if done % 200 == 0:
+                    await asyncio.sleep(0)  # 近万部逐部比对, 中间让出事件循环
+                if metadata_id is None or metadata_id in ids:
+                    continue
+                mentioned = written.get(_number_bucket(number), set()) | {
+                    listed
+                    for actor_id, site, listed in await index.listings(session, number)
+                    if (actor_id, site) in accepted and (metadata_id, actor_id) not in linked
+                }
+                if any(number_match(name, number) is not NumberMatch.NONE for name in mentioned):
+                    ids.add(metadata_id)
+        return sorted(ids)
 
     async def has_live_metadata(self) -> bool:
         """库里有没有未弃置的影片."""

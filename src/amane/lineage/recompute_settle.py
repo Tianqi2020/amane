@@ -9,13 +9,23 @@ from typing import TYPE_CHECKING, Any
 from ..aggregate.identity import is_nfo_tainted_mark
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from . import append_only as ao
-from .recompute import RESULTS, save_results, stored_values, unpack_detail
+from .recompute import NOT_COMPARED_FIELDS, RESULTS, save_results, stored_values, unpack_detail
 
 if TYPE_CHECKING:
     from ..db.models import Metadata
     from .store import LineageStore
 
 _ROW_META = frozenset({"id", *ao.COMMON_COLUMNS})
+_REDO_NOTE = "等重做图片"
+_CHECKABLE_REASONS = (  # ``unresolved_reasons`` 核对得了的明细键
+    "source_changes",
+    "legacy_reviews",
+    "stale_costars",
+    "stale_hashes",
+    "unmask_missing",
+    "identity_marks",
+    "voided_witness_marks",
+)
 
 
 def _plain(value: Any) -> Any:
@@ -36,6 +46,21 @@ def unadopted_fields(changed: list[str], detail: Mapping[str, Any], current: Map
         if isinstance(before, dict) and isinstance(wanted or {}, dict) and (wanted or {}).items() <= before.items():
             continue  # 候选只是少了几项: 保留原值就是结论
         left.append(name)
+    return left
+
+
+def waiting_images(changed: list[str], detail: Mapping[str, Any], metadata: Metadata) -> list[str]:
+    """图片字段里被点名的那个地址还在库里的 (采用不动图片, 另排的「只重做图片」还没换掉它). 图片地址不在 ``stored_values`` 里, 单独取."""
+    left: list[str] = []
+    for name in changed:
+        diff = detail.get(name)
+        if name not in NOT_COMPARED_FIELDS or not isinstance(diff, Mapping) or not (url := diff.get("stored")):
+            continue
+        urls = getattr(metadata, name) or []
+        if isinstance(urls, Mapping):  # 剧照按站分组
+            urls = [item for group in urls.values() for item in group]
+        if url in urls:
+            left.append(name)
     return left
 
 
@@ -99,15 +124,23 @@ async def settle_adopted(
     stale_costars: Collection[str] = (),
     stale_hashes: Collection[str] | None = (),
     unmask_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    images_redone: bool = False,
 ) -> None:
+    """``images_redone``: 调用方是做成了的「只重做图片」: 只结清采用时记着在等它的行, 图片字段不再算没做完."""
     conn = await store.connection()
     rows = await ao.current_rows(conn, RESULTS, {"metadata_id": metadata.id, "status": "differs"})
     if not rows:
         return
     row = dict(rows[0])
+    if images_redone and _REDO_NOTE not in (row.get("note") or ""):
+        return  # 没采用过的行: 重做图片 (缺图补做等) 不替它下结论
     changed = json.loads(row.get("changed_fields") or "[]")
     detail = unpack_detail(row.get("detail"))
-    left = unadopted_fields(changed, detail.get("fields", {}), stored_values(metadata))
+    if not changed and not any(detail.get(key) for key in _CHECKABLE_REASONS):
+        return  # 旧版写的行: 明细里没记原因, 核对不了, 不改成「相同」
+    fields = detail.get("fields", {})
+    images = [] if images_redone else waiting_images(changed, fields, metadata)
+    left = unadopted_fields([n for n in changed if n not in NOT_COMPARED_FIELDS], fields, stored_values(metadata))
     reasons = unresolved_reasons(
         detail,
         metadata,
@@ -118,10 +151,12 @@ async def settle_adopted(
     )
     if left:
         reasons.insert(0, f"仍是原值: {'、'.join(left)}")
+    if images:
+        reasons.append(f"{_REDO_NOTE}: {'、'.join(images)}")
     new = {k: v for k, v in row.items() if k not in _ROW_META}
     note = f"采用后{'; '.join(reasons)}" if reasons else "已采用 (或保留原值: 候选没有多出内容)"
     # 没处理掉的照旧「有差异」; 处理完但还有要模型才能比的字段, 记「要模型」
     waiting = json.loads(row.get("needs_model") or "[]")
     new["status"] = "differs" if reasons else "needs_model" if waiting else "same"
-    new["changed_fields"] = json.dumps(left)
+    new["changed_fields"] = json.dumps([*left, *images])
     await save_results(store, [new], note=note)

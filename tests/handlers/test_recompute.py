@@ -267,6 +267,19 @@ async def test_one_failure_does_not_stop_the_batch_and_resume_continues(
     )
     assert again.result is not None and again.result.done == 2 and again.result.run_id == run_id
 
+    # (fork) 规则重跑缩小过的范围: 续跑按做过的跳过, 现查多出来的 id 更小的片照算, 做过的不重来
+    narrowed = await handler.handle(
+        RecomputePayload(
+            scope="metadata_ids",
+            metadata_ids=[0, metadata_id, metadata_id + 500],
+            rule_change_ids=["N1"],
+            run_id=run_id,
+            max_per_second=200,
+        )
+    )
+    assert narrowed.result is not None and narrowed.result.affected_only
+    assert (narrowed.result.done, narrowed.result.same, narrowed.result.failed) == (3, 1, 2)
+
 
 @pytest.mark.asyncio
 async def test_movie_with_only_a_local_nfo_snapshot_is_no_online_source_not_failed(
