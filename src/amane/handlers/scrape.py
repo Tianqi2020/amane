@@ -189,7 +189,7 @@ from ..media.dmm_dvd_cover import (
     trace_note,
     unverified_cids,
 )
-from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers  # (fork) DUGA 大封面
+from ..media.duga_cover import DUGA_SOURCE, RETRY_NOTE, USED_NOTE, duga_covers, is_duga  # (fork) DUGA 大封面
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
@@ -1565,6 +1565,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 compared = [n for n in materialized.ratio_notes.get("thumb_urls", ()) if n.startswith("duga_cover:")]
                 if compared and not any(note.startswith(RETRY_NOTE) for note in compared):
                     covers_checked = covers_input  # (fork) 原封面或 DUGA 图一时没下到的不算比过, 之后再试
+                elif (
+                    not compared
+                    and thumb_out[:1] == result.metadata.thumb_urls[:1]
+                    and any(map(is_duga, thumb_out[:1]))
+                ):
+                    covers_checked = covers_input  # (fork) 首选候选本来就是 DUGA 图, 无从比: 记下, 免得一直算没比过
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
                 cover_missing = materialized.cover_missing

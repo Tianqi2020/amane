@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from pathlib import Path
 
 import pytest
@@ -24,10 +25,11 @@ from amane.lineage.store import LineageStore
 from amane.media.duga_cover import (
     MAX_BLOCK_DIFF,
     RETRY_NOTE,
+    CoverComparison,
+    compare_covers,
     cover_identity,
     duga_covers,
     larger_duga_cover,
-    worst_block_diff,
 )
 from amane.media.stills_round import VERDICT_TRANSIENT
 
@@ -49,6 +51,38 @@ def _cover(path: Path, size: tuple[int, int], *, dot: bool = False, shift: int =
     if shift:
         base = base.transform(base.size, Image.Transform.AFFINE, (1, 0, shift, 0, 1, shift))
     base.resize(size, Image.Resampling.LANCZOS).save(path, quality=90)
+    return path
+
+
+def _barcode_cover(path: Path, size: tuple[int, int], *, shrink: int = 0) -> Path:
+    """右下角带条形码的假封面; ``shrink`` 把每条黑纹印细几个像素 (两家印得不一样)."""
+    with Image.open(_cover(path, (1600, 1076))) as opened:
+        picture = opened.convert("RGB")
+    draw = ImageDraw.Draw(picture)
+    draw.rectangle((1080, 800, 1520, 1010), fill="white")
+    at, index = 1100, 0
+    while at < 1500:
+        width = 8 * (1 + index * 7 % 3)
+        draw.rectangle((at, 820, at + width - 1 - shrink, 990), fill="black")
+        at += width + 8 * (1 + index * 5 % 2)
+        index += 1
+    picture.resize(size, Image.Resampling.LANCZOS).save(path, quality=90)
+    return path
+
+
+def _lettered_cover(path: Path, size: tuple[int, int], *, tone: int, words: int | None = 0) -> Path:
+    """底部带一行淡色小字的假封面; ``tone`` 是字的深浅, ``words`` 换一套字, ``None`` 抹掉."""
+    with Image.open(_cover(path, (1600, 1076))) as opened:
+        picture = opened.convert("RGB")
+    draw = ImageDraw.Draw(picture)
+    draw.rectangle((300, 940, 940, 1000), fill=(120, 120, 120))
+    if words is not None:
+        rng = random.Random(words)
+        for left in range(320, 900, 44):
+            corners = [(left + x, 950 + y) for x in (0, 16, 32) for y in (0, 20, 40)]
+            for _ in range(5):
+                draw.line(rng.sample(corners, 2), fill=(tone, tone, tone), width=3)
+    picture.resize(size, Image.Resampling.LANCZOS).save(path, quality=90)
     return path
 
 
@@ -75,16 +109,35 @@ def test_duga_covers_reads_snapshots_and_skips_excluded_sites():
     assert duga_covers(None) == []
 
 
-def test_worst_block_diff_separates_same_picture_from_altered_ones(tmp_path: Path):
+def _compared(a: Path, b: Path) -> CoverComparison:
+    result = compare_covers(a, b)
+    assert result is not None
+    return result
+
+
+def test_compare_covers_separates_same_picture_from_altered_ones(tmp_path: Path):
     small = _cover(tmp_path / "small.jpg", (800, 538))
-    same = worst_block_diff(small, _cover(tmp_path / "same.jpg", (1000, 672)))
-    moved = worst_block_diff(small, _cover(tmp_path / "moved.jpg", (1000, 672), shift=8))
-    dotted = worst_block_diff(small, _cover(tmp_path / "dot.jpg", (1000, 672), dot=True))
-    other = worst_block_diff(small, _cover(tmp_path / "other.jpg", (1000, 672), seed=5))
-    assert same is not None and moved is not None and dotted is not None and other is not None
-    assert max(same, moved) < MAX_BLOCK_DIFF < min(dotted, other)
+    assert _compared(small, _cover(tmp_path / "same.jpg", (1000, 672))).same
+    assert _compared(small, _cover(tmp_path / "moved.jpg", (1000, 672), shift=8)).same
+    assert _compared(small, _cover(tmp_path / "dot.jpg", (1000, 672), dot=True)).diff > MAX_BLOCK_DIFF
+    assert _compared(small, _cover(tmp_path / "other.jpg", (1000, 672), seed=5)).diff > MAX_BLOCK_DIFF
     (tmp_path / "bad.jpg").write_bytes(b"not an image")
-    assert worst_block_diff(small, tmp_path / "bad.jpg") is None
+    assert compare_covers(small, tmp_path / "bad.jpg") is None
+
+
+def test_a_differently_printed_barcode_is_still_the_same_picture(tmp_path: Path):
+    small = _barcode_cover(tmp_path / "small.jpg", (800, 538))
+    for shrink in (2, 4):
+        assert _compared(small, _barcode_cover(tmp_path / f"{shrink}.jpg", (1000, 672), shrink=shrink)).same
+
+
+@pytest.mark.parametrize(("words", "tone"), [(1, 150), (None, 147)], ids=["replaced", "erased"])
+def test_small_print_changed_is_a_different_picture(tmp_path: Path, words: int | None, tone: int):
+    """块的平均差够不着 ``MAX_BLOCK_DIFF``, 靠局部相关拦下."""
+    small = _lettered_cover(tmp_path / "small.jpg", (800, 538), tone=tone)
+    assert _compared(small, _lettered_cover(tmp_path / "same.jpg", (1000, 672), tone=tone)).same
+    changed = _compared(small, _lettered_cover(tmp_path / "changed.jpg", (1000, 672), tone=tone, words=words))
+    assert changed.diff <= MAX_BLOCK_DIFF and changed.rewritten and not changed.same
 
 
 @pytest.mark.asyncio
@@ -106,18 +159,17 @@ async def test_larger_duga_cover(tmp_path: Path, size, dot, missing, note):
     assert len(notes) == 1 and notes[0].startswith(note)
 
 
-def test_worst_block_diff_sees_a_colour_only_change_and_refuses_blank_pictures(tmp_path: Path):
+def test_compare_covers_sees_a_colour_only_change_and_refuses_blank_pictures(tmp_path: Path):
     small = _cover(tmp_path / "small.jpg", (800, 538))
     with Image.open(small) as opened:
         picture = opened.convert("YCbCr")
     y, cb, cr = picture.split()
     cr.paste(230, (360, 250, 440, 290))  # 亮度不变, 只有颜色不同
     Image.merge("YCbCr", (y, cb, cr)).convert("RGB").save(tmp_path / "red.png")
-    changed = worst_block_diff(small, tmp_path / "red.png")
-    assert changed is not None and changed > MAX_BLOCK_DIFF
+    assert _compared(small, tmp_path / "red.png").diff > MAX_BLOCK_DIFF
     Image.new("RGB", (800, 538), "white").save(tmp_path / "white.jpg")
     Image.new("RGB", (1000, 672), "black").save(tmp_path / "black.jpg")
-    assert worst_block_diff(tmp_path / "white.jpg", tmp_path / "black.jpg") == float("inf")
+    assert _compared(tmp_path / "white.jpg", tmp_path / "black.jpg").diff == float("inf")
 
 
 @pytest.mark.asyncio
@@ -170,7 +222,9 @@ def test_untried_duga_cover_counts_as_drift_until_compared():
     assert _drift(DMM) == {"thumb_urls": {"stored": DMM, "candidate": DUGA}}
     assert _drift(DMM, checked="old") == {"thumb_urls": {"stored": DMM, "candidate": DUGA}}
     assert _drift(DMM, checked="same") == {}, "已经比过; 别的图片候选变了不必重比"
-    assert _drift(DUGA) == {} and _drift(DUGA, checked="old") == {}  # 已在用
+    assert _drift(DUGA) == {}, "在用 DUGA 图而没有比对记录: 维持现状"
+    assert _drift(DUGA, checked="same") == {}
+    assert _drift(DUGA, checked="old") == {"thumb_urls": {"stored": DUGA, "candidate": DMM}}, "比对规则改了: 重比"
     assert _drift(DMM, duga=False) == {}
     assert _drift(DMM, locked=("thumb_urls",)) == {}
 
