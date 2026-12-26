@@ -111,6 +111,8 @@ class PairCheck:
     """硬冲突 (性别不同 / 名单分列没被推翻); 非空就不自动合并."""
     settled: str | None = None
     """(fork) 库里的材料已说明这一对不构成同一人的证据 (``aggregate/actor_pair_settle.py``): 不提待审, 已有的重审时撤回."""
+    listed_apart: str | None = None
+    """(fork) ``hard`` 里「出演名单把两人分开列」那一条; 按来源组数另判同片的调用方把它排除."""
 
     @property
     def note(self) -> str:
@@ -448,9 +450,12 @@ class StageNameUpdater:
         hard: list[str] = []
         if (g := gender_contradiction(side_a, side_b)) is not None:
             hard.append(g)
+        apart: str | None = None
         if ctx.apart and not evidence.note:  # 名单分列是软反证, 被多站别名推翻 (note) 才放行; 多个来源都分列则推翻不了
-            hard.append(f"出演名单把两人分开列 ({len(ctx.apart)} 部, 例 {min(ctx.apart)})")
-        return PairCheck(evidence, hard, await self._settled(first, second, side_a, side_b, evidence, weak, far))
+            apart = f"出演名单把两人分开列 ({len(ctx.apart)} 部, 例 {min(ctx.apart)})"
+            hard.append(apart)
+        settled = await self._settled(first, second, side_a, side_b, evidence, weak, far)
+        return PairCheck(evidence, hard, settled, apart)
 
     async def weak_names(self, first: str, second: str) -> list[str]:
         """(fork) 一对展示名里的弱名 (短假名 / 多人共用 / 太短或不含汉字假名)."""

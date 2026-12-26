@@ -291,8 +291,6 @@ class FacetDedupRejudger(RowRejudger):
                 {},
             )
         first, second = actors[names[0]], actors[names[1]]
-        if why := await separate_people(self._repo, first, second):  # (fork) 各站给两人各立一页
-            return RejudgeOutcome.AUTO, f"明确不是同一人: {why}", {"decline": True, "names": names}
         if miscredit := await self._miscredit(updater, names):
             return miscredit
         if merge := await namesake_merge(self._repo, updater, first, second):
@@ -305,6 +303,9 @@ class FacetDedupRejudger(RowRejudger):
             )
         if found := await self._namesake_link(row):
             return RejudgeOutcome.KEEP, f"{found}, 仍交人工", {}
+        # (fork) 各站给两人各立一页; 单人片还有票的不走到这里
+        if why := await separate_people(self._repo, first, second):
+            return RejudgeOutcome.AUTO, f"明确不是同一人: {why}", {"decline": True, "names": names}
         weak: list[str] = []
         for owner, other in ((first, second), (second, first)):
             assert owner.id is not None

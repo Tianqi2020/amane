@@ -1506,7 +1506,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             site: [live for claim in found if (live := await self._live_claim(site, claim)) is not None]
             for site, found in claims.items()
         }
-        cast_pages: dict[str, list[str]] = {}
+        cast_pages: dict[str, tuple[str, list[str]]] = {}
         verified_works: set[str] = set()
         for site, meta in results.items():
             if meta is None:
@@ -1514,8 +1514,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             detail = assess_film_overlap(meta, refs[site], rules).detail
             if detail.get("matched_numbers"):
                 verified_works.add(site)
-            if isinstance(numbers := detail.get("cast_matched_numbers"), list) and site not in trusted:
-                cast_pages[site] = [str(n) for n in numbers]
+            numbers, name = detail.get("cast_matched_numbers"), detail.get("cast_name")
+            if (
+                isinstance(numbers, list)
+                and isinstance(name, str)
+                and site not in trusted
+                and site not in adopted_sites
+            ):
+                cast_pages[site] = (name, [str(n) for n in numbers])
         borrowed = await borrowed_pages(  # (fork)
             self._repo, actor_id, display_name, cast_pages, results, verified_works
         )
@@ -1823,15 +1829,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
     async def _decline_borrowed(self, actor_id: int, resolution: Resolution) -> None:
         """(fork) 撤掉了另一位的页面之后, 两人各有各的页面的, 已有的待审记「不是同一人」(``separate_people``)."""
-        others = sorted(
-            {str(a.detail["borrowed_name"]) for a in resolution.assessments.values() if a.detail.get("borrowed_name")}
-        )
-        for name in others:
+        borrowed = {s: str(who) for s, a in resolution.assessments.items() if (who := a.detail.get("borrowed_name"))}
+        for name in sorted(set(borrowed.values())):
             actor = await self._repo.get_actor(actor_id)
             found = await self._repo.get_actors_by_names([name])
             if actor is None or not found or found[0].id == actor_id:
                 continue
-            if (why := await separate_people(self._repo, actor, found[0])) is None:
+            if (why := await separate_people(self._repo, actor, found[0], without=borrowed)) is None:
                 continue
             if await self._repo.decline_pending_actor_pair([actor.name, name], f"{DECLINE_PREFIX}{why}"):
                 current().info("actor pair declined: separate pages", actor_id=actor_id, other_id=found[0].id)
@@ -1933,7 +1937,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             films = await pair_votes(self._repo, first, second)
             prefix = "单人片别的来源把"
             found = await namesake_merge(self._repo, self._stage_names, first, second) if films else None
-            miscredit = found is None
             if found is None:
                 prefix = "影片名单写错一个字: 别的来源把"
                 found = await miscredit_merge(self._repo, self._stage_names, first, second)
@@ -1951,7 +1954,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     draft.names,
                     kept.name,
                     review=(draft, FacetDedupStatus.AUTO_MERGED),
-                    archive_actors=miscredit,
                 )
                 if merged is not None:
                     assert kept.id is not None

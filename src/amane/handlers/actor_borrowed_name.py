@@ -4,23 +4,27 @@
 那一位的资料页就被收给了她, 生日、身材、别名跟着过来. 这里按两条认出这种页面 (``borrowed_pages``):
 
 1. 页面主名不是她的展示名, 她自己作品核对通过的页面也没列着它; 它是库里另一位的展示名或别名, 那一位有作品核对通过的页面列着它;
-2. 作佐证的那些片里, 写她展示名的独立来源组 (她主名就是展示名、作品表列着这部片的页面也算) 多过写页面主名的.
+2. 作佐证的名字就是页面主名, 那些片里写它的来源组数大于 0, 且写她展示名的独立来源组 (她主名就是展示名、作品表列着这部片的页面也算) 更多.
 
-撤掉之后两人若各有各的页面就记「不是同一人」(``separate_people``), 提审与重审共用.
+这样得出的只是可疑页: 改名的人也是这个样子. 假设这些页不算她的, 两人确实各有各的页面 (``separate_people``) 才当成另一位的页面撤掉.
+撤掉之后记「不是同一人」也用 ``separate_people``, 提审与重审共用.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import FILL_ONLY, SiteStatus, identity_key, source_group
+from ..aggregate.name_keyed_pages import NAME_KEYED_SITES
 from ..aggregate.stale import REASON_NOT_FETCHED, STALE_MARK, current_sources, is_identity_marked
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..enums import SiteName
+from ..utils.name_key import match_key
+from ..utils.name_variants import has_kana, kana_key
 
 if TYPE_CHECKING:
     from ..db.models import Actor
@@ -28,9 +32,12 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DECLINE_PREFIX",
+    "MIN_ALIKE_LEN",
     "accepted_pages",
+    "alike_names",
     "borrowed_pages",
     "cast_keys",
+    "dmm_apart",
     "separate_people",
     "source_unit",
     "stored_borrowed",
@@ -38,7 +45,29 @@ __all__ = [
 
 DECLINE_PREFIX = "按现行规则记为不是同一人: "
 
+MIN_ALIKE_LEN = 3
 _SEPARATE_GROUPS = 3
+_NOT_OWN_PAGE = frozenset({*NAME_KEYED_SITES, SiteName.GFRIENDS.value, SiteName.AVWIKI_PERFECT.value})
+"""不算「给一个人单立一页」的站: gfriends 的编号就是名字, javdatabase 按罗马字归页, avwiki_perfect 同样按名字."""
+
+
+def alike_names(a: str, b: str) -> bool:
+    """两个名字极像: 比对键等长 (至少 ``MIN_ALIKE_LEN``) 只差一个字, 或假名读音相同."""
+    ka, kb = match_key(a), match_key(b)
+    if len(ka) == len(kb) >= MIN_ALIKE_LEN and sum(x != y for x, y in zip(ka, kb, strict=True)) == 1:
+        return True
+    return has_kana(a) and has_kana(b) and kana_key(a) == kana_key(b)
+
+
+async def dmm_apart(repo: Repository, a: Actor, b: Actor) -> bool:
+    """两人都有影片署名给的 DMM 女优编号 (``dmm`` 与 ``r18dev`` 是同一套) 且没有一个相同."""
+    assert a.id is not None and b.id is not None
+    found: list[set[str]] = []
+    for actor_id in (a.id, b.id):
+        ids = await repo.get_actor_site_ids(actor_id)
+        found.append({v for site in ("dmm", "r18dev") for raw in ids.get(site, ()) if (v := normalize_id("dmm", raw))})
+    first, second = found
+    return bool(first and second and not first & second)
 
 
 def source_unit(site: str) -> str:
@@ -97,19 +126,23 @@ def _main_keys(meta: ActorMetadata) -> set[str]:
     return {key for n in (meta.name, meta.current_name) if n and (key := identity_key(n))}
 
 
+def _person_ids(found: Iterable[Mapping[str, str]]) -> set[tuple[str, str]]:
+    return {(k, v) for one in found for k, raw in one.items() if (v := normalize_id(k, raw))}
+
+
 def _films(numbers: Collection[str]) -> set[str]:
     return {fold_number(n) for n in numbers if n}
 
 
-async def _owner_of(repo: Repository, actor_id: int, name: str) -> str | None:
-    """库里另一位的展示名或别名是 ``name``, 且那一位有作品核对通过的页面列着它: 返回那一位的展示名."""
+async def _owner_of(repo: Repository, actor_id: int, name: str) -> Actor | None:
+    """库里另一位的展示名或别名是 ``name``, 且那一位有作品核对通过的页面列着它: 返回那一位."""
     key = identity_key(name)
     for other in await repo.find_actors_like_name(name, exclude_id=actor_id):
         if other.id is None or other.id == actor_id:
             continue
         for meta, detail in (await accepted_pages(repo, other)).values():
             if detail.get("matched_numbers") and key in _page_keys(meta):
-                return other.name
+                return other
     return None
 
 
@@ -117,25 +150,25 @@ async def borrowed_pages(
     repo: Repository,
     actor_id: int,
     display_name: str,
-    cast_pages: Mapping[str, Collection[str]],
+    cast_pages: Mapping[str, tuple[str, Collection[str]]],
     pages: Mapping[str, ActorMetadata | None],
     verified: Collection[str],
 ) -> dict[str, str]:
     """只靠影片侧佐证核对通过、其实属于库里另一位的站 -> 那一位的展示名 (判据见模块说明).
 
-    ``cast_pages``: 影片侧佐证的站 -> 作佐证的番号; ``pages``: 本次全部站点结果; ``verified``: 作品表直接对上她影片的站."""
+    ``cast_pages``: 影片侧佐证的站 -> (作佐证的名字, 番号); ``pages``: 本次全部站点结果; ``verified``: 作品表直接对上她影片的站."""
     display = identity_key(display_name)
     own: set[str] = set()
     for site in verified:
         if (meta := pages.get(site)) is not None:
             own |= _page_keys(meta)
-    found: dict[str, str] = {}
+    suspects: dict[str, Actor] = {}
     films: list[tuple[str, dict[str, object]]] | None = None
-    for site, numbers in cast_pages.items():
+    for site, (cast_name, numbers) in cast_pages.items():
         meta = pages.get(site)
         if meta is None or not meta.name or not (main := identity_key(meta.name)):
             continue
-        if not display or display in _main_keys(meta) or main in own:
+        if not display or display in _main_keys(meta) or main in own or identity_key(cast_name) != main:
             continue
         if (owner := await _owner_of(repo, actor_id, meta.name)) is None:
             continue
@@ -155,9 +188,16 @@ async def borrowed_pages(
             }
             hers += len(mine)
             theirs += len({source_unit(s) for s, keys in listed.items() if main in keys})
-        if hers > theirs:
-            found[site] = owner
-    return found
+        if hers > theirs > 0:
+            suspects[site] = owner
+    actor = await repo.get_actor(actor_id) if suspects else None
+    if actor is None:
+        return {}
+    apart: dict[int | None, bool] = {}
+    for owner in suspects.values():  # 按另一位分组判 (一次可能有两位); 哪一组的可疑页都先不算她的
+        if owner.id not in apart:
+            apart[owner.id] = await separate_people(repo, actor, owner, pages=pages, without=suspects) is not None
+    return {site: owner.name for site, owner in suspects.items() if apart[owner.id]}
 
 
 async def stored_borrowed(repo: Repository, actor: Actor) -> dict[str, str]:
@@ -169,37 +209,64 @@ async def stored_borrowed(repo: Repository, actor: Actor) -> dict[str, str]:
         with suppress(ValueError):
             pages[site] = ActorMetadata.model_validate(payload)
     trusted = await repo.trusted_actor_sites(actor.id)
-    cast_pages: dict[str, list[str]] = {}
+    cast_pages: dict[str, tuple[str, list[str]]] = {}
     for record in records:
-        numbers = record.detail.get("cast_matched_numbers")
-        if isinstance(numbers, list) and record.site not in trusted and not record.detail.get("adopted"):
-            cast_pages[record.site] = [str(n) for n in numbers]
+        numbers, name = record.detail.get("cast_matched_numbers"), record.detail.get("cast_name")
+        if (
+            isinstance(numbers, list)
+            and isinstance(name, str)
+            and record.site not in trusted
+            and not record.detail.get("adopted")
+        ):
+            cast_pages[record.site] = (name, [str(n) for n in numbers])
     verified = {r.site for r in records if r.detail.get("matched_numbers")}
     return await borrowed_pages(repo, actor.id, actor.name, cast_pages, pages, verified)
 
 
-async def separate_people(repo: Repository, first: Actor, second: Actor) -> str | None:
-    """两位是否能记「不是同一人」: 三个以上独立来源组给两人各立一页 (编号或网址不同), 没有一致的人物编号, 作品不重叠,
-    采信的页面也没有一页列着对方的展示名. 成立时返回依据."""
+async def separate_people(
+    repo: Repository,
+    first: Actor,
+    second: Actor,
+    *,
+    pages: Mapping[str, ActorMetadata | None] | None = None,
+    without: Collection[str] = (),
+) -> str | None:
+    """两位是否能记「不是同一人」: 三个以上独立来源组给两人各立一页 (编号或网址不同, ``_NOT_OWN_PAGE`` 的站不算), 没有一致的人物编号,
+    作品不重叠, 采信的页面也没有一页列着对方的展示名; 两个展示名极像 (``alike_names``) 的还要 DMM 女优编号不同. 成立时返回依据.
+
+    ``pages``: ``first`` 这次取到、还没存库的站点结果 (盖在采信页上; 还没有身份记录的站也算她的).
+    ``without``: 假设这些站的页面不是 ``first`` 的: 页面的编号、作品表、名字都不算, ``first.provider_ids`` 里只比别的页面也写着的."""
     assert first.id is not None and second.id is not None
-    people = [(a, {s: m for s, (m, _) in (await accepted_pages(repo, a)).items()}) for a in (first, second)]
-    (_, mine), (_, theirs) = people
-    for (_, pages), other in ((people[0], second), (people[1], first)):
-        if any(identity_key(other.name) in _page_keys(m) for m in pages.values()):
+    if alike_names(first.name, second.name) and not await dmm_apart(repo, first, second):
+        return None
+    mine = {s: m for s, (m, _) in (await accepted_pages(repo, first)).items()}
+    if pages:
+        recorded = {r.site for r in await repo.list_actor_identity_records(first.id)}
+        for site, meta in pages.items():
+            if meta is not None and site != SiteName.LOCAL_NFO and (site in mine or site not in recorded):
+                mine[site] = meta
+    mine = {s: m for s, m in mine.items() if s not in without}
+    theirs = {s: m for s, (m, _) in (await accepted_pages(repo, second)).items()}
+    people = [(first, mine), (second, theirs)]
+    for (_, found), other in ((people[0], second), (people[1], first)):
+        if any(identity_key(other.name) in _page_keys(m) for m in found.values()):
             return None
     ids: list[set[tuple[str, str]]] = []
     films: list[set[str]] = []
-    for actor, pages in people:
+    for actor, found in people:
         assert actor.id is not None
-        found = [actor.provider_ids or {}, *(m.provider_ids for m in pages.values())]
-        ids.append({(k, v) for one in found for k, raw in one.items() if (v := normalize_id(k, raw))})
+        from_pages = _person_ids(m.provider_ids for m in found.values())
+        stored = _person_ids([actor.provider_ids or {}])
+        if without and actor is first:
+            stored &= from_pages
+        ids.append(stored | from_pages)
         films.append(
-            _films(await repo.get_actor_film_numbers(actor.id)).union(*(_films(m.film_numbers) for m in pages.values()))
+            _films(await repo.get_actor_film_numbers(actor.id)).union(*(_films(m.film_numbers) for m in found.values()))
         )
     if ids[0] & ids[1] or films[0] & films[1]:
         return None
     apart: dict[str, list[str]] = {}
-    for site in sorted(mine.keys() & theirs.keys()):
+    for site in sorted((mine.keys() & theirs.keys()) - _NOT_OWN_PAGE):
         one, two = (str(m.provider_ids.get(site) or m.source_url or "") for m in (mine[site], theirs[site]))
         if not one or not two:
             continue
@@ -208,5 +275,5 @@ async def separate_people(repo: Repository, first: Actor, second: Actor) -> str 
         apart.setdefault(source_group(site), []).append(site)
     if len(apart) < _SEPARATE_GROUPS:
         return None
-    sites = "、".join(site for found in apart.values() for site in found)
+    sites = "、".join(site for found_sites in apart.values() for site in found_sites)
     return f"{sites} 给两人各立一页 ({len(apart)} 个独立来源组), 作品不重叠, 没有一致的人物编号"

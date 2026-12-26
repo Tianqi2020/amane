@@ -3,22 +3,28 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
 from amane.aggregate.actor_identity import FilmRefs, SiteStatus, identity_key, resolve_site_results
-from amane.config import HotSettings
-from amane.crawlers.actor import ActorMetadata
+from amane.config import ActorScrapingConfig, HotSettings
+from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetGroupDraft
 from amane.db.repos import ActorIdentityDraft
+from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_borrowed_name import borrowed_pages, separate_people
 from amane.handlers.actor_cast_namesake import miscredit_merge
+from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_stage_name import StageNameUpdater
 from amane.handlers.actor_withdraw import untrusted_sites_of
+from amane.handlers.models import ActorScrapePayload
 from amane.handlers.rule_targets import ACTOR_TARGETS
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from amane.db.models import Actor
     from amane.db.repository import Repository
 
@@ -49,6 +55,7 @@ async def _merge(repo: Repository) -> tuple[str, str] | None:
 
 _BOTH_SPELLINGS = [_RIGHT, _WRONG, _MATE]
 _BASE = {"dmm": [_RIGHT, _MATE], "javbus": [_RIGHT, _MATE], "nagae": [_WRONG, _MATE]}
+_SINGLE = {s: [_RIGHT, _MATE] for s in ("javbus", "avbase", "javlibrary")}
 
 
 @pytest.mark.asyncio
@@ -60,6 +67,9 @@ _BASE = {"dmm": [_RIGHT, _MATE], "javbus": [_RIGHT, _MATE], "nagae": [_WRONG, _M
         ({**_BASE, "nagae": [_WRONG], "avbase": [_RIGHT]}, True),  # 三组
         ({"dmm": [_RIGHT, _WRONG], "javbus": [_RIGHT, _WRONG], "avbase": [_RIGHT]}, False),  # 多数来源同列两人
         ({**_BASE, "javlibrary": ["架空第三者", _MATE]}, False),  # 有来源在这一位上署了第三个人
+        ({**_SINGLE, "javdb": [_RIGHT, _WRONG]}, True),  # 只有一个非官方组同列
+        ({**_SINGLE, "dmm": [_RIGHT, _WRONG]}, False),  # 官方来源同列两人
+        ({**_SINGLE, "javdb": [_RIGHT, _WRONG], "avwiki": [_RIGHT, _WRONG]}, False),  # 两个独立来源组同列
     ],
 )
 async def test_one_wrong_character_in_a_multi_cast(repo: Repository, casts: dict[str, list[str]], merged: bool) -> None:
@@ -114,6 +124,70 @@ async def test_miscredited_pair_is_picked_for_the_rerun(repo: Repository) -> Non
     assert await ACTOR_TARGETS["actor-cast-miscredit"](repo, ids) == set(ids) - {mate}
 
 
+class _Crawler:
+    def __init__(self, meta: ActorMetadata):
+        self._meta = meta
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        return self._meta
+
+
+class _Factory:
+    def __init__(self, crawlers: dict[str, ActorFetcher]):
+        self._crawlers = crawlers
+
+    async def get_actor_crawlers(self, names: Iterable[str]) -> dict[str, ActorFetcher]:
+        return {n: self._crawlers[n] for n in names if n in self._crawlers}
+
+
+async def _scrape(repo: Repository, actor_id: int, pages: dict[str, ActorMetadata]) -> None:
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName(s) for s in pages], image_sites=[], download_images=False
+        )
+    )
+    factory = _Factory({site: _Crawler(meta) for site, meta in pages.items()})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert result.success, result.error
+
+
+@pytest.mark.asyncio
+async def test_film_listed_on_both_pages_of_one_site_counts_as_listed_together(repo: Repository) -> None:
+    """库外片: 同一个站给两人立的页都列着它."""
+    await _film(repo, "ZZT-001", _BOTH_SPELLINGS, _BASE)
+    for name, ident in ((_WRONG, "w"), (_RIGHT, "r")):
+        await _pages_of(repo, await _actor(repo, name), {"avbase": _page(name, films=("ZZT-020",), ident=ident)})
+    assert await _merge(repo) is None
+
+
+@pytest.mark.asyncio
+async def test_each_film_needs_as_many_sources_for_the_right_name(repo: Repository) -> None:
+    """三部片各一个不同的站写对的名字, 同样两个站都写另一个: 跨片并集够数也不合."""
+    for number, site in (("ZZT-001", "avbase"), ("ZZT-002", "javlibrary"), ("ZZT-003", "avwiki")):
+        casts = {"javdb": [_WRONG, _MATE], "javbus": [_WRONG, _MATE], site: [_RIGHT, _MATE]}
+        await _film(repo, number, _BOTH_SPELLINGS, casts)
+    assert await _merge(repo) is None
+
+
+@pytest.mark.asyncio
+async def test_solo_film_merge_can_be_undone(repo: Repository) -> None:
+    """单人片署名的自动合并要存档: 撤销后两位和保留那位原来的字段都还原."""
+    casts = {s: [_RIGHT] for s in ("avbase", "javbus", "javlibrary")}
+    await _film(repo, "ZZT-001", [_WRONG], casts)
+    await repo.upsert_metadata("ZZT-002", actors=[_RIGHT])
+    wrong = await _actor(repo, _WRONG)
+    assert wrong.id is not None
+    await repo.update_actor(wrong.id, height=160)
+    await _scrape(repo, wrong.id, {"minnano": ActorMetadata(name="架空无关")})
+    rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR)
+    [row] = [r for r in rows if r.status is FacetDedupStatus.AUTO_MERGED]
+    assert row.id is not None and (await _actor(repo, _RIGHT)).height == 160
+    assert await repo.undo_facet_group(row.id) is not None
+    assert (await _actor(repo, _RIGHT)).height is None
+    assert (await _actor(repo, _WRONG)).height == 160
+
+
 _HERS, _THEIRS, _OTHER = "架空甲子", "架空丙美", "架空丁香"
 """本人展示名、别人那页的主名 (另一位的别名)、另一位的展示名."""
 
@@ -124,37 +198,56 @@ def _page(name: str, *, films: tuple[str, ...] = (), aliases: tuple[str, ...] = 
     )
 
 
-async def _borrowed_setup(repo: Repository, casts: dict[str, list[str]]) -> tuple[Actor, Actor]:
+_APART_SITES = ("avbase", "javstash", "av_league")
+"""三个独立来源组."""
+
+
+def _own_pages(name: str, mark: str, films: tuple[str, ...]) -> dict[str, ActorMetadata]:
+    return {s: _page(name, films=films, ident=f"{mark}-{s}") for s in _APART_SITES}
+
+
+async def _borrowed_setup(repo: Repository, casts: dict[str, list[str]], *, apart: bool = True) -> tuple[Actor, Actor]:
+    """``apart``: 两人在三个独立来源组各有一页."""
     await _film(repo, "ZZT-001", [_HERS], casts)
     await repo.upsert_metadata("ZZT-002", actors=[_OTHER])
     hers, other = await _actor(repo, _HERS), await _actor(repo, _OTHER)
-    assert other.id is not None
+    assert hers.id is not None and other.id is not None
     await repo.save_actor(other, aliases=[_THEIRS])
-    page = _page(_THEIRS, films=("ZZT-002",))
-    await repo.update_actor(other.id, raw={"avbase": page.model_dump(mode="json")})
-    await repo.replace_actor_identity_records(
-        other.id,
-        [ActorIdentityDraft("avbase", "confirmed", "accepted", 1, 1, "", {"matched_numbers": ["zzt002"]}, None)],
-    )
-    return hers, await _actor(repo, _OTHER)
+    pages = _own_pages(_OTHER, "b", ("ZZT-002",))
+    pages["avbase"] = _page(_THEIRS, films=("ZZT-002",), ident="b-avbase")
+    if not apart:
+        pages = {"avbase": pages["avbase"]}
+    await _pages_of(repo, other, pages, matched=("zzt002",))
+    if apart:
+        await _pages_of(repo, hers, _own_pages(_HERS, "a", ("ZZT-001",)), matched=("zzt001",))
+    return await _actor(repo, _HERS), await _actor(repo, _OTHER)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("casts", "own_aliases", "borrowed"),
+    ("casts", "cast_name", "own_aliases", "apart", "borrowed"),
     [
-        ({"javlibrary": [_HERS], "avwiki": [_THEIRS]}, (), True),
-        ({"javlibrary": [_HERS], "avwiki": [_THEIRS], "javbus": [_THEIRS]}, (), False),  # 写页面主名的不比写她的少
-        ({"javlibrary": [_HERS], "avwiki": [_THEIRS]}, (_THEIRS,), False),  # 她自己核对通过的页面也列着这个名字
+        ({"javlibrary": [_HERS], "avwiki": [_THEIRS]}, _THEIRS, (), True, True),
+        ({"javlibrary": [_HERS], "avwiki": [_THEIRS], "javbus": [_THEIRS]}, _THEIRS, (), True, False),  # 写主名的不更少
+        ({"javlibrary": [_HERS], "avwiki": [_THEIRS]}, _THEIRS, (_THEIRS,), True, False),  # 她核对通过的页面也列着
+        ({"javlibrary": [_HERS], "avwiki": ["架空别名"]}, "架空别名", (), True, False),  # 靠别名佐证
+        ({"javlibrary": [_HERS], "avwiki": ["架空别名"]}, _THEIRS, (), True, False),  # 没有来源写主名
+        ({"javlibrary": [_HERS], "avwiki": [_THEIRS]}, _THEIRS, (), False, False),  # 改名: 两人没有各自分立的页
     ],
 )
 async def test_page_of_another_actor_is_recognised(
-    repo: Repository, casts: dict[str, list[str]], own_aliases: tuple[str, ...], borrowed: bool
+    repo: Repository,
+    casts: dict[str, list[str]],
+    cast_name: str,
+    own_aliases: tuple[str, ...],
+    apart: bool,
+    borrowed: bool,
 ) -> None:
-    hers, _ = await _borrowed_setup(repo, casts)
+    hers, _ = await _borrowed_setup(repo, casts, apart=apart)
     assert hers.id is not None
-    pages = {"minnano": _page(_THEIRS), "avbase": _page(_HERS, films=("ZZT-001",), aliases=own_aliases)}
-    found = await borrowed_pages(repo, hers.id, _HERS, {"minnano": ["zzt001"]}, pages, {"avbase"})
+    avbase = _page(_HERS, films=("ZZT-001",), aliases=own_aliases, ident="a-avbase")
+    pages = {"minnano": _page(_THEIRS, aliases=("架空别名",), ident="m"), "avbase": avbase}
+    found = await borrowed_pages(repo, hers.id, _HERS, {"minnano": (cast_name, ["zzt001"])}, pages, {"avbase"})
     assert found == ({"minnano": _OTHER} if borrowed else {})
 
 
@@ -162,13 +255,54 @@ async def test_page_of_another_actor_is_recognised(
 async def test_borrowed_page_holder_is_picked_for_the_rerun(repo: Repository) -> None:
     hers, other = await _borrowed_setup(repo, {"javlibrary": [_HERS], "avwiki": [_THEIRS]})
     assert hers.id is not None and other.id is not None
-    raw = {"minnano": _page(_THEIRS), "avbase": _page(_HERS, films=("ZZT-001",))}
-    await repo.update_actor(hers.id, raw={s: m.model_dump(mode="json") for s, m in raw.items()})
+    pages = {**_own_pages(_HERS, "a", ("ZZT-001",)), "minnano": _page(_THEIRS, ident="m")}
+    await repo.update_actor(hers.id, raw={s: m.model_dump(mode="json") for s, m in pages.items()})
     detail = {"cast_name": _THEIRS, "cast_matched_numbers": ["zzt001"]}
     await repo.replace_actor_identity_records(
-        hers.id, [ActorIdentityDraft("minnano", "confirmed", "accepted", 1, 0, "", detail, None)]
+        hers.id,
+        [
+            ActorIdentityDraft(s, "confirmed", "accepted", 1, 0, "", detail if s == "minnano" else {}, None)
+            for s in pages
+        ],
     )
     assert await ACTOR_TARGETS["actor-borrowed-name"](repo, [hers.id, other.id]) == {hers.id}
+
+
+@pytest.mark.asyncio
+async def test_scrape_drops_the_borrowed_page_and_declines_the_pair(repo: Repository) -> None:
+    hers, _ = await _borrowed_setup(repo, {"javlibrary": [_HERS], "avwiki": [_THEIRS]}, apart=False)
+    assert hers.id is not None
+    other = await _actor(repo, _OTHER)
+    theirs = _own_pages(_OTHER, "b", ("ZZT-002",))  # avbase 页主名是展示名, 别名列着另一位的名字
+    theirs["avbase"] = _page(_OTHER, films=("ZZT-002",), aliases=(_THEIRS,), ident="b-avbase")
+    await _pages_of(repo, other, theirs, matched=("zzt002",))
+    await repo.update_actor(hers.id, gender=ActorGender.FEMALE)
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=[_HERS, _OTHER],
+        suggested_canonical=_HERS,
+        reason="x",
+        source=FacetDedupSource.CAST_NAME,
+    )
+    assert await repo.add_pending_facet_dedup(draft) is not None
+    pages = {**_own_pages(_HERS, "a", ("ZZT-001",)), "minnano": _page(_THEIRS, ident="m")}
+    for _ in range(2):  # 再刮一遍结果不变
+        await _scrape(repo, hers.id, pages)
+        records = {r.site: r.status for r in await repo.list_actor_identity_records(hers.id)}
+        assert records["minnano"] == SiteStatus.UNUSED
+        assert all(records[s] == SiteStatus.ACCEPTED for s in _APART_SITES)
+        rows, _total = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR)
+        assert [r.status for r in rows] == [FacetDedupStatus.REJECTED]
+
+
+@pytest.mark.asyncio
+async def test_alike_names_are_never_declined_on_pages(repo: Repository) -> None:
+    """展示名极像的两位各立三页也不记「不是同一人」(没有不同的 DMM 女优编号)."""
+    await repo.upsert_metadata("ZZT-001", actors=[_RIGHT])
+    await repo.upsert_metadata("ZZT-002", actors=[_WRONG])
+    first = await _pages_of(repo, await _actor(repo, _RIGHT), _own_pages(_RIGHT, "a", ("ZZT-001",)))
+    second = await _pages_of(repo, await _actor(repo, _WRONG), _own_pages(_WRONG, "b", ("ZZT-002",)))
+    assert await separate_people(repo, first, second) is None
 
 
 def test_borrowed_page_is_unused_and_its_names_withdrawn() -> None:
@@ -187,11 +321,19 @@ def test_borrowed_page_is_unused_and_its_names_withdrawn() -> None:
     assert untrusted_sites_of(resolution, {}) == {"minnano": "foreign"}
 
 
-async def _pages_of(repo: Repository, actor: Actor, pages: dict[str, ActorMetadata]) -> Actor:
+async def _pages_of(
+    repo: Repository, actor: Actor, pages: dict[str, ActorMetadata], *, matched: tuple[str, ...] = ()
+) -> Actor:
     assert actor.id is not None
     await repo.update_actor(actor.id, raw={s: m.model_dump(mode="json") for s, m in pages.items()})
     await repo.replace_actor_identity_records(
-        actor.id, [ActorIdentityDraft(s, "none", "accepted", 0, 0, "", {}, None) for s in pages]
+        actor.id,
+        [
+            ActorIdentityDraft(
+                s, "none", "accepted", 0, 0, "", {"matched_numbers": list(matched)} if matched else {}, None
+            )
+            for s in pages
+        ],
     )
     return await _actor(repo, actor.name)
 
