@@ -104,7 +104,7 @@ class RecomputeResultDetail(RecomputeResultItem):
     )
     stale_hashes: list[str] = Field(
         default_factory=list,
-        description="第二层记录里能改记成来源库原哈希的快照哈希: 字段没变也算有差异, 采用后改记",
+        description="第二层记录里能改记成来源库某一份快照的哈希: 字段没变也算有差异, 采用后改记",
     )
 
 

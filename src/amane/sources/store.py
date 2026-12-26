@@ -817,6 +817,12 @@ class SourcesStore:
                         out[int(rid)] = SnapshotVersion(int(rid), str(site), str(sha), superseded is None, blob)
         return list(out.values())
 
+    async def movie_snapshot_hashes(self) -> set[str]:
+        """(fork) 来源库里全部影片快照的哈希 (含已被取代的); 第二层自检用."""
+        conn = await self.connection()
+        async with conn.execute(f"SELECT payload_sha256 FROM {SNAPSHOTS} WHERE subject_kind = 'movie'") as cur:
+            return {str(row[0]) for row in await cur.fetchall()}
+
     async def current_movie_raw(
         self,
         metadata_id: int | None,

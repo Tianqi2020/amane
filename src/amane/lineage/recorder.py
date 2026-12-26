@@ -27,6 +27,7 @@ from ..db import raw_archive
 from ..enums import MetadataField
 from ..utils.text import decode_entities, normalize_long_text, strip_promo_boilerplate
 from . import fields as lineage_fields
+from .first_layer import FirstLayer
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
 from .store import TRANSLATIONS, VALUES, VERDICTS, LineageStore, dumps, payload_sha256, value_hash
@@ -400,15 +401,12 @@ def _stored_form(event: Any) -> str:
     return decode_entities(value)  # (fork)
 
 
-def _use_first_layer_hashes(aliases: Mapping[str, str], *tables: Sequence[dict[str, Any]]) -> None:
+def _use_first_layer_hashes(first_layer: FirstLayer, *tables: Sequence[dict[str, Any]]) -> None:
     """(fork) 就地把各表行的快照哈希换成第一层那一份的 (沿用上一条判定的行也一样)."""
-    if not aliases:
-        return
     for rows in tables:
         for row in rows:
-            sha = row.get("payload_sha256")
-            if sha is not None and sha in aliases:
-                row["payload_sha256"] = aliases[sha]
+            if (found := first_layer.replacement(row)) is not None:
+                row["payload_sha256"] = found
 
 
 def translation_marks(events: Sequence[Any]) -> dict[tuple[str, str], str]:
@@ -486,7 +484,7 @@ async def record_scrape(
     translations: Sequence[Any] = (),
     keep_translations: bool = False,
     keep_translation_fields: Collection[str] = (),
-    hash_aliases: Mapping[str, str] | None = None,
+    first_layer: FirstLayer | None = None,
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
 
@@ -495,7 +493,7 @@ async def record_scrape(
     对不上的行至少按库里合并后的 ``meta.field_sources`` 认来源, 不用这次聚合结果的 ``field_sources`` (那是没写库的值).
     ``keep_translations``: 这次没有翻译器 (没有译文可记): 所有字段的现行译文记录原样保留, 不标为被取代.
     ``keep_translation_fields`` (fork): 这次没送翻译的字段 (锁定等), 现行译文记录原样保留.
-    ``hash_aliases`` (``lineage/first_layer.py``): 按 ``snapshots`` 现算的哈希 -> 第一层原来那一份的哈希, 记后者.
+    ``first_layer`` (``lineage/first_layer.py``): 这部片在第一层的快照; 按 ``snapshots`` 现算的哈希改记第一层原来那一份的.
     """
     witness = result.witness or {}
     judgment = {
@@ -518,7 +516,8 @@ async def record_scrape(
     fresh = {k for k in (*result.raw, *result.identity_raw) if k not in set(reused_sites)}
     current_verdicts = await store.rows(VERDICTS, {"number": meta.number, "variant": meta.variant or ""})
     prior = {str(v["site_key"]): (v["payload_sha256"], v["snapshot_task_id"]) for v in current_verdicts}
-    aliases = dict(hash_aliases or {})
+    first_layer = first_layer or FirstLayer()
+    aliases = first_layer.aliases
     computed = {first: sha for sha, first in aliases.items()}
     prior = {key: (computed.get(sha, sha), task) for key, (sha, task) in prior.items()}
     verdicts = build_verdicts(
@@ -572,7 +571,7 @@ async def record_scrape(
                 translation_rows.append({**successor_row(row, meta.plot), "field": plot, "task_id": task_id})
             if kind is not None:
                 break
-    _use_first_layer_hashes(aliases, verdicts, values, translation_rows)  # (fork)
+    _use_first_layer_hashes(first_layer, verdicts, values, translation_rows)  # (fork)
     judgment_id = await store.record_judgment(
         judgment,
         verdicts,

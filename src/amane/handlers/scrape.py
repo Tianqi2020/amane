@@ -1755,7 +1755,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             bound,
             payload,
             translation_events,
-            hash_aliases=first_layer.aliases,
+            first_layer=first_layer,
             kept=adopt_kept | set(unsupplied_kept) | image_kept,
             kept_links=model_kept_links,
             no_translator=translator is None,
@@ -2201,7 +2201,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         kept_links: bool = False,
         no_translator: bool = False,
         untranslated: Collection[str] = (),
-        hash_aliases: Mapping[str, str] | None = None,
+        first_layer: FirstLayer | None = None,
     ) -> None:
         """第二层: 写这次刮削的判定、逐站结论与每个库值的来源. 写失败只记 error, 不挡刮削, 指针不更新 (自检会列出这部片)."""
         store = lineage_runtime.get_store()
@@ -2230,7 +2230,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translations=translations,
                 keep_translations=no_translator,
                 keep_translation_fields=untranslated,
-                hash_aliases=hash_aliases,
+                first_layer=first_layer,
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:

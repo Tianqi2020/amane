@@ -565,7 +565,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
 
 
 async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str]:
-    """(fork) 现行第二层记录里能改记成第一层原哈希的那些 (``lineage/first_layer.py``). 清理认快照在用只看取值与逐站结论两张表.
+    """(fork) 现行第二层记录里能改记成第一层某一份的快照哈希 (``lineage/first_layer.py``). 清理认快照在用只看取值与逐站结论两张表.
 
     逐站结论只追加、从不标「已取代」, 只看现行那次判定的 (历史判定里的旧哈希改不掉, 算进来的话采用多少次都还是「有差异」)."""
     store = lineage_runtime.get_store()
@@ -573,13 +573,14 @@ async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str
         return []
     by_number = len(await repo.list_metadata_by_number(meta.number)) < 2
     found = await match_first_layer(sources, meta.raw, metadata_id=meta.id, number=meta.number, by_number=by_number)
-    if not found.aliases:
+    if not found.versions and not found.aliases:
         return []
     key = {"number": meta.number, "variant": meta.variant or ""}
     rows = await store.rows(VALUES, key)
     if judgments := await store.rows(JUDGMENTS, key):
         rows += await store.rows(VERDICTS, {**key, "judgment_id": judgments[-1]["id"]})
-    return sorted({str(row["payload_sha256"]) for row in rows if row.get("payload_sha256") in found.aliases})
+    stale = {str(row["payload_sha256"]) for row in rows if found.replacement(row) is not None}
+    return sorted(stale)
 
 
 async def _legacy_review_fields_of(repo: Any, metadata_id: int) -> list[str]:
